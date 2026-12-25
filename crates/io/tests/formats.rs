@@ -519,20 +519,26 @@ fn the_step_from_2_to_3_scales_to_si_and_keeps_the_journal() {
 }
 
 /// Saving a migrated model writes the current format; reading that gives the same model, and
-/// saving it again the same bytes.
+/// saving it again the same bytes. Format 1 and format 3 files alike (#1087): a format 3 file
+/// keeps its embedded geometry, which the save embeds again; its dropped results' note, like a
+/// migration's notes, belongs to the old file, not the saved one.
 #[test]
 fn migrated_fixtures_save_and_reopen_bit_identical() {
-    for f in fixtures(1) {
+    let save = |file: &fieldcraft_io::ModelFile| {
+        let embed = file.embedded.values().map(|b| (fieldcraft_io::sha256_hex(b), b.as_slice())).collect();
+        let extras = fieldcraft_io::Extras { embed, run: file.run.clone(), ..Default::default() };
+        fieldcraft_io::write_with(&file.model, &file.geometry, &file.journal, &file.journal_header, &file.view, &extras).unwrap()
+    };
+    for f in fixtures(1).into_iter().chain(fixtures(3)) {
         let name = f.name();
         let (file, _) = read_versioned(&std::fs::read(&f.path).unwrap()).unwrap();
-        let saved = write(&file.model, &file.geometry, &file.journal, &file.journal_header, &file.view).unwrap();
+        let saved = save(&file);
         assert_eq!(format_of(Cursor::new(&saved)), Some(FORMAT_VERSION), "{name}");
         let (again, format) = read_versioned(&saved).unwrap();
         assert_eq!(format, FORMAT_VERSION, "{name}");
-        // The same model; the migration's note is the old file's, not the saved one's.
-        assert!(again.notes.is_empty(), "{name}");
-        assert_eq!(again, fieldcraft_io::ModelFile { notes: Vec::new(), ..file }, "{name}");
-        assert_eq!(write(&again.model, &again.geometry, &again.journal, &again.journal_header, &again.view).unwrap(), saved, "{name}: bytes");
+        assert!(again.notes.is_empty() && again.results_note.is_none(), "{name}");
+        assert_eq!(again, fieldcraft_io::ModelFile { notes: Vec::new(), results_note: None, ..file }, "{name}");
+        assert_eq!(save(&again), saved, "{name}: bytes");
         let manifest: Value = serde_json::from_slice(&parts(&saved)["fieldcraft.json"]).unwrap();
         assert_eq!(manifest["format"], FORMAT);
     }

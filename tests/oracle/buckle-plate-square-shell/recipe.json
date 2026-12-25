@@ -1,0 +1,16 @@
+[
+ {"command": "mesh.block", "params": {"body": "Plate", "kind": "quad4", "corners": [[0, 0, 0], [25.0, 0, 0], [25.0, 25.0, 0], [0, 25.0, 0]], "divisions": [16, 16], "edges": [{"corners": [4, 1], "name": "x0"}, {"corners": [1, 2], "name": "y0"}, {"corners": [2, 3], "name": "x1"}, {"corners": [3, 4], "name": "y1"}]}},
+ {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Plate", "face": "area"}]}},
+ {"command": "model.set.create", "params": {"name": "x0", "geometry": [{"body": "Plate", "edge": "x0"}]}},
+ {"command": "model.set.create", "params": {"name": "y0", "geometry": [{"body": "Plate", "edge": "y0"}]}},
+ {"command": "model.set.create", "params": {"name": "x1", "geometry": [{"body": "Plate", "edge": "x1"}]}},
+ {"command": "model.set.create", "params": {"name": "y1", "geometry": [{"body": "Plate", "edge": "y1"}]}},
+ {"command": "model.material.create", "params": {"name": "Mat", "elastic": {"type": "isotropic", "young": 1000.0, "poisson": 0.3}}},
+ {"command": "model.section.create", "params": {"name": "plate", "set": "all", "material": "Mat", "kind": {"type": "shell", "thickness": 0.5}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "push", "type": "displacement", "target": {"set": "x0"}, "values": [0.025, null, 0.0, 0.0, null, null]}},
+ {"command": "model.boundary_condition.create", "params": {"name": "ssy", "type": "displacement", "target": {"set": "y0"}, "values": [null, null, 0.0, null, 0.0, null]}},
+ {"command": "model.boundary_condition.create", "params": {"name": "symx", "type": "symmetry", "target": {"set": "x1"}, "plane": "x"}},
+ {"command": "model.boundary_condition.create", "params": {"name": "symy", "type": "symmetry", "target": {"set": "y1"}, "plane": "y"}},
+ {"command": "model.step.create", "params": {"name": "Buckle", "procedure": {"type": "buckle", "modes": 1}, "boundary_conditions": ["push", "ssy", "symx", "symy"]}},
+ {"command": "solve.buckle", "params": {"step": "Buckle"}, "id": "solve"}
+]

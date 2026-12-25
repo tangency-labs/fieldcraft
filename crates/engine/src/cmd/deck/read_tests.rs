@@ -368,30 +368,50 @@ fn displacement_field(s: &Session, step: &str) -> Vec<(u32, [f64; 3])> {
     }
 }
 
-/// NAFEMS LE7 with axisymmetric shells under its internal pressure (element `*DLOAD` P) solves to the same displacement field, node by node and sign by sign, after a round trip: a pressure read with the wrong sign or on the wrong edges would move it.
-#[test]
-fn pressurised_axisymmetric_shell_model_solves_the_same_field() {
-    let dir = folder();
-    let path = dir.join("le7-shell.inp");
-    let recipe = include_str!("../../../../../tests/oracle/nafems-le7-axisymmetric-shell/recipe.json");
+/// Solves the first step of an oracle recipe, writes the model, reads it back and solves it again: every node's
+/// displacement must agree component by component, sign included. Returns the two solves' replies and the largest
+/// displacement component.
+fn assert_same_field_after_round_trip(case: &str, recipe: &str) -> (Value, Value, f64) {
+    let path = folder().join(format!("{case}.inp"));
     let mut s = Session::default();
     s.run_script(&recipe_commands(recipe, |command| is_command(command, "solve.static"))).unwrap();
     let step = s.model.steps()[0].name.clone();
-    s.execute("solve.static", &json!({ "step": step })).unwrap();
+    let original = s.execute("solve.static", &json!({ "step": step })).unwrap();
     let before = displacement_field(&s, &step);
     s.execute("deck.write", &json!({"format":"abaqus","path":path,"units":"mm-t-s-N-MPa"})).unwrap();
     let read = s.execute("deck.read", &json!({"format":"abaqus","path":path,"units":"mm-t-s-N-MPa"})).unwrap();
-    assert_eq!(read["history_imported"], true, "{read}");
-    s.execute("solve.static", &json!({ "step": step })).unwrap();
+    assert_eq!(read["history_imported"], true, "{case}: {read}");
+    let resumed = s.execute("solve.static", &json!({ "step": step })).unwrap();
     let after = displacement_field(&s, &step);
     let scale = before.iter().flat_map(|(_, u)| u.iter().map(|v| v.abs())).fold(0.0, f64::max);
-    assert!(scale > 0.0);
-    assert_eq!(before.len(), after.len());
+    assert!(scale > 0.0, "{case}");
+    assert_eq!(before.len(), after.len(), "{case}");
     for ((n, u), (m, v)) in before.iter().zip(&after) {
-        assert_eq!(n, m);
+        assert_eq!(n, m, "{case}");
         for k in 0..3 {
-            assert!(close(u[k], v[k], scale), "node {n} component {k}: {} vs {}", u[k], v[k]);
+            assert!(close(u[k], v[k], scale), "{case}: node {n} component {k}: {} vs {}", u[k], v[k]);
         }
+    }
+    (original, resumed, scale)
+}
+
+/// NAFEMS LE7 with axisymmetric shells under its internal pressure (element `*DLOAD` P) solves to the same displacement field, node by node and sign by sign, after a round trip: a pressure read with the wrong sign or on the wrong edges would move it.
+#[test]
+fn pressurised_axisymmetric_shell_model_solves_the_same_field() {
+    let recipe = include_str!("../../../../../tests/oracle/nafems-le7-axisymmetric-shell/recipe.json");
+    assert_same_field_after_round_trip("le7-shell", recipe);
+}
+
+/// Lamé's closed-ended cylinder in generalized plane strain, its bore pressure a `*DSLOAD` P on element edges and its cap force on the reference point, solves to the same field and the same reference-point motion after a round trip.
+#[test]
+fn pressurised_generalized_plane_strain_model_solves_the_same_field() {
+    let recipe = include_str!("../../../../../tests/oracle/lame-cylinder-generalized-plane-strain/recipe.json");
+    let (before, after, scale) = assert_same_field_after_round_trip("lame-cpeg", recipe);
+    let motion = |reply: &Value| reply["reference_points"][0]["displacement"].as_array().unwrap().clone();
+    let (before, after) = (motion(&before), motion(&after));
+    assert_eq!(before.len(), after.len());
+    for (a, b) in before.iter().zip(&after) {
+        assert!(close(a.as_f64().unwrap(), b.as_f64().unwrap(), scale), "reference point {before:?} vs {after:?}");
     }
 }
 

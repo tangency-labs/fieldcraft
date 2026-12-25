@@ -245,7 +245,7 @@ fn expected_frame_steps(segments: &[Segment], k: u64, frames: u32, finished: boo
 
 fn expected_history_steps(segments: &[Segment], k: u64) -> Result<Vec<u64>> {
     let mut steps = Vec::new();
-    let cap = usize::try_from(k).unwrap_or(usize::MAX).saturating_add(1).min(10_000_001);
+    let cap = usize::try_from(k).unwrap_or(usize::MAX).saturating_add(1).min(crate::Limits::MAX_STEPS as usize + 1);
     for (idx, seg) in segments.iter().enumerate() {
         let end = segments.get(idx + 1).map_or(k, |next| next.from_step);
         let every = seg.total_steps.div_ceil(crate::solve::MAX_HISTORY).max(1);

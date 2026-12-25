@@ -35,8 +35,23 @@ const ZERO_LENGTH: f64 = 1e-12; // unit-factors: relative to the sketch's size
 /// A curve's length agrees with its pieces' to this, relative to the longer (the pieces' lengths
 /// summed in another order round differently).
 const LENGTH_AGREES: f64 = 1e-9; // unit-factors: relative to the curve's length
+/// A record edge is behind a tessellated edge when their ends agree this closely, relative to the
+/// body's size: the tessellation's ends are the edge's vertices.
+const EDGE_ENDS: f64 = 1e-7;
+/// The least of that reach, in millimetres, for a body of no size.
+const EDGE_ENDS_MIN: f64 = 1e-9; // unit-factors: a floor in millimetres, not a conversion
 /// The ends of a curve this close, relative to its length, close it.
 const CLOSES: f64 = 1e-9; // unit-factors: relative to the curve's length
+/// How far an arc's axes may be from unit length and from square to each other: rounding of
+/// directions computed from a plane or a record, not a different arc.
+const ORTHONORMAL: f64 = 1e-9; // unit-factors: a dot product of directions, not a conversion
+/// The kernel's closest-point solve tolerance, relative to the curve's length.
+const CLOSEST: f64 = 1e-12; // unit-factors: relative to the curve's length
+/// Samples along a free-form piece its closest point is first looked for among, and the most
+/// golden-section steps refining it (each shrinks the bracket by 0.618: past 100 it is below the
+/// parameter's rounding).
+const FREEFORM_SAMPLES: usize = 32;
+const GOLDEN_STEPS: usize = 100;
 
 /// The curves of one sketch.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -164,14 +179,25 @@ fn kernel(e: impl std::fmt::Display) -> KernelError {
 }
 
 impl Piece {
-    /// Its numbers are finite and evaluate to points: an arc has a radius and a sweep above zero,
-    /// a free-form piece a length that is not negative, a polyline two points or more. A line may
-    /// have no length.
+    /// Its numbers are finite and evaluate to points: an arc has a radius and a sweep above zero
+    /// and axes of unit length square to each other (so its length is its radius times its
+    /// sweep), a free-form piece a length that is not negative, a polyline two points or more. A
+    /// line may have no length.
     fn sound(&self) -> bool {
         match self {
             Piece::Line { a, b } => finite(*a) && finite(*b),
             Piece::Arc { center, x_axis, y_axis, radius, sweep } => {
-                finite(*center) && finite(*x_axis) && finite(*y_axis) && radius.is_finite() && *radius > 0.0 && sweep.is_finite() && *sweep > 0.0
+                let orthonormal = (dot(*x_axis, *x_axis) - 1.0).abs() <= ORTHONORMAL
+                    && (dot(*y_axis, *y_axis) - 1.0).abs() <= ORTHONORMAL
+                    && dot(*x_axis, *y_axis).abs() <= ORTHONORMAL;
+                finite(*center)
+                    && finite(*x_axis)
+                    && finite(*y_axis)
+                    && orthonormal
+                    && radius.is_finite()
+                    && *radius > 0.0
+                    && sweep.is_finite()
+                    && *sweep > 0.0
             }
             Piece::FreeForm { length, .. } => length.is_finite() && *length >= 0.0,
             Piece::Polyline { points } => points.len() >= 2 && points.iter().all(|p| finite(*p)),
@@ -363,7 +389,12 @@ impl SketchCurve {
         let (first, last) = guard("ends of a sketch curve", || {
             let first = self.pieces.first().ok_or_else(|| KernelError::Invalid(format!("curve `{}` has no pieces", self.id)))?;
             let last = self.pieces.last().ok_or_else(|| KernelError::Invalid(format!("curve `{}` has no pieces", self.id)))?;
-            Ok((first.start()?, last.end()?))
+            let (start, end) = (first.start()?, last.end()?);
+            // An end whose numbers are finite may still not be a point (an arc far out).
+            if !(finite(start) && finite(end)) {
+                return Err(KernelError::Invalid(format!("curve `{}`: an end is not a finite point", self.id)));
+            }
+            Ok((start, end))
         })?;
         let inner: Vec<f64> = (1..divisions).map(|k| self.length * (k as f64 / divisions as f64)).collect();
         let mut out = Vec::with_capacity(divisions + 1);
@@ -390,6 +421,32 @@ impl Design {
             .iter()
             .map(|ss| history.placed_sketches.get(&ss.feature).unwrap_or(ss))
             .map(|ss| guard("sketch curves", || Ok(sketch_curves(ss))).map_err(Error::from))
+            .collect()
+    }
+}
+
+impl Design {
+    /// The design's sketches that have a drawn curve, in timeline order, as a form offers them to
+    /// mesh, without measuring any curve: each by its name, or by its feature id `F<id>` where
+    /// the name is another sketch's id (which `mesh.line.generate` reads first). A sketch the
+    /// command refuses is not offered: one whose name another sketch or a body shares (its members
+    /// would share their tags; renaming it makes it meshable).
+    pub fn sketch_names(&self) -> Vec<String> {
+        let Some(history) = self.history.as_deref() else { return Vec::new() };
+        let sketches = &history.state.sketches;
+        let mut uses: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        for ss in sketches {
+            *uses.entry(ss.name.as_str()).or_default() += 1;
+        }
+        let ids: std::collections::BTreeSet<String> = sketches.iter().map(|ss| format!("F{}", ss.feature)).collect();
+        sketches
+            .iter()
+            .filter(|ss| ss.sketch.curves.iter().any(drawn) || ss.sketch.wires.iter().any(|w| w.ink_diameter.is_none()))
+            .filter(|ss| uses.get(ss.name.as_str()).copied().unwrap_or(0) == 1 && self.body(&ss.name).is_none())
+            .map(|ss| {
+                let own_id = format!("F{}", ss.feature);
+                if ss.name == own_id || !ids.contains(&ss.name) { ss.name.clone() } else { own_id }
+            })
             .collect()
     }
 }
@@ -530,6 +587,283 @@ fn wire_pieces(w: &Wire) -> std::result::Result<(Vec<Piece>, bool, bool), String
     }
 }
 
+/// The length of `a` without squaring it: finite whenever the length is (a point 1e200 from the
+/// curve is 1e200 away, not infinitely).
+fn distance_of(a: [f64; 3]) -> f64 {
+    libm::hypot(libm::hypot(a[0], a[1]), a[2])
+}
+
+/// The arc length along `piece` of its closest point to `p`, and the distance there.
+fn piece_closest(piece: &Piece, p: [f64; 3]) -> std::result::Result<(f64, f64), KernelError> {
+    // Projected on the segment's unit direction, not on the segment itself: a point far off
+    // projects to a finite length, where its terms with the segment's would overflow and cancel.
+    let along_segment = |a: [f64; 3], b: [f64; 3]| {
+        let ab = sub(b, a);
+        let l = distance_of(ab);
+        let s = if l > 0.0 { dot(sub(p, a), ab.map(|c| c / l)).clamp(0.0, l) } else { 0.0 };
+        let t = if l > 0.0 { s / l } else { 0.0 };
+        (s, distance_of(sub(add(a, scale(ab, t)), p)))
+    };
+    match piece {
+        Piece::Line { a, b } => Ok(along_segment(*a, *b)),
+        Piece::Arc { center, x_axis, y_axis, radius, sweep } => {
+            let q = sub(p, *center);
+            let mut t = libm::atan2(dot(q, *y_axis), dot(q, *x_axis));
+            if t < 0.0 {
+                t += std::f64::consts::TAU;
+            }
+            let at = |t: f64| add(*center, add(scale(*x_axis, radius * libm::cos(t)), scale(*y_axis, radius * libm::sin(t))));
+            let mut best = (0.0, distance_of(sub(at(0.0), p)));
+            for t in [*sweep, t] {
+                let d = distance_of(sub(at(t), p));
+                if t <= *sweep && d < best.1 {
+                    best = (radius * t, d);
+                }
+            }
+            Ok(best)
+        }
+        Piece::Polyline { points } => {
+            let mut best = (0.0, f64::INFINITY);
+            let mut before = 0.0;
+            for w in points.windows(2) {
+                let (s, d) = along_segment(w[0], w[1]);
+                if d < best.1 {
+                    best = (before + s, d);
+                }
+                before += norm(sub(w[1], w[0]));
+            }
+            Ok(best)
+        }
+        Piece::FreeForm { length, exact, .. } => {
+            use solidcraft_kernel::curves::{arc_length, closest_point, curve_point, point_at_arc_length};
+            let (start, end) = (
+                point_at_arc_length(&exact.curve, exact.interval, exact.from_end, 0.0).map_err(kernel)?,
+                point_at_arc_length(&exact.curve, exact.interval, !exact.from_end, 0.0).map_err(kernel)?,
+            );
+            let (t0, t1) = (start.parameter.min(end.parameter), start.parameter.max(end.parameter));
+            let mut best = (0.0, distance_of(sub(start.point, p)));
+            let d = distance_of(sub(end.point, p));
+            if d < best.1 {
+                best = (*length, d);
+            }
+            // The closest point on the piece: SolidCraft's closest point on the whole curve when it
+            // falls in the piece's interval, and the best of samples along the interval refined by
+            // golden-section search (Kiefer 1953) between its neighbours, as the curve's closest
+            // point may lie off the piece (or a period away) while a nearer point is on it. A
+            // refusal of the whole curve's closest point leaves the samples to answer.
+            let gap = |t: f64| curve_point(&exact.curve, t).map(|q| distance_of(sub(xyz(q), p)));
+            let mut near: Option<(f64, f64)> = None;
+            let mut keep = |t: f64, d: Option<f64>| {
+                if let Some(d) = d.filter(|d| d.is_finite())
+                    && near.is_none_or(|(_, b)| d < b)
+                {
+                    near = Some((t, d));
+                }
+            };
+            let solve = (CLOSEST * length).max(f64::MIN_POSITIVE);
+            if let Ok(Some(c)) = closest_point(&exact.curve, p, solve)
+                && (t0..=t1).contains(&c.parameter)
+            {
+                keep(c.parameter, gap(c.parameter));
+            }
+            let at = |k: usize| t0 + (t1 - t0) * k as f64 / FREEFORM_SAMPLES as f64;
+            let sampled = (0..=FREEFORM_SAMPLES).filter_map(|k| gap(at(k)).map(|d| (k, d))).min_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some((k, _)) = sampled {
+                let (mut lo, mut hi) = (at(k.saturating_sub(1)), at((k + 1).min(FREEFORM_SAMPLES)));
+                let ratio = (5f64.sqrt() - 1.0) / 2.0;
+                for _ in 0..GOLDEN_STEPS {
+                    let (a, b) = (hi - ratio * (hi - lo), lo + ratio * (hi - lo));
+                    if a.is_nan() || b.is_nan() || a >= b {
+                        break;
+                    }
+                    match (gap(a), gap(b)) {
+                        (Some(da), Some(db)) if da <= db => hi = b,
+                        (Some(_), Some(_)) => lo = a,
+                        _ => break,
+                    }
+                }
+                let t = 0.5 * (lo + hi);
+                keep(t, gap(t));
+                keep(at(k), gap(at(k)));
+            }
+            if let Some((t, d)) = near
+                && d < best.1
+            {
+                let from = if start.parameter <= end.parameter { [start.parameter, t] } else { [t, start.parameter] };
+                let s = if from[1] > from[0] { arc_length(&exact.curve, Some(from)).map_err(kernel)? } else { 0.0 };
+                best = (s.clamp(0.0, *length), d);
+            }
+            Ok(best)
+        }
+    }
+}
+
+impl SketchCurve {
+    /// The point of the curve halfway along it: every point of the curve is within half its
+    /// length of it, a bound for searches.
+    pub fn middle(&self) -> Result<[f64; 3]> {
+        self.point_at(0.5 * self.length)
+    }
+
+    /// The arc length along the curve of its closest point to `p`, and the distance there (on the
+    /// samples for a curve that is not [`exact`](Self::exact)).
+    pub fn closest(&self, p: [f64; 3]) -> Result<(f64, f64)> {
+        if !finite(p) {
+            return Err(Error::Invalid(format!("curve `{}`: the point must be finite", self.id)));
+        }
+        self.check()?;
+        guard("closest point on a curve", || {
+            let mut best = (0.0, f64::INFINITY);
+            let mut before = 0.0;
+            for piece in &self.pieces {
+                let (s, d) = piece_closest(piece, p)?;
+                if d < best.1 {
+                    best = (before + s, d);
+                }
+                before += piece.length();
+            }
+            // No piece gave a finite distance: no point is nearest, never the starting guess.
+            if !best.1.is_finite() {
+                return Err(KernelError::Invalid(format!("curve `{}` has no point nearest the point", self.id)));
+            }
+            Ok(best)
+        })
+        .map_err(Error::from)
+    }
+}
+
+impl crate::Shape {
+    /// The B-rep edges `names` of the body (persistent names, [`crate::Shape::edges`]) as curves
+    /// with the edge's exact geometry, each named after its edge. An edge with no one B-rep edge
+    /// behind it (edges joined across merged faces, a mesh body's) is refused: its nodes would
+    /// follow the display polyline, never the edge. A name the body does not have is an error
+    /// naming the first few it has.
+    pub fn edge_curves(&self, names: &[String]) -> Result<Vec<SketchCurve>> {
+        if names.len() > MAX_SKETCH_CURVES {
+            return Err(Error::Invalid(format!("{} edges named; at most {MAX_SKETCH_CURVES} are read", names.len())));
+        }
+        let edges = self.edges()?;
+        let size = self.size()?;
+        let chord = (size * crate::EDGE_TOLERANCE).max(1e-4);
+        // The ends of a tessellated edge are its vertices, evaluated: a record edge whose ends
+        // agree only to the chord tolerance ends elsewhere (an edge clipped by a face split).
+        let end_reach = (size * EDGE_ENDS).max(EDGE_ENDS_MIN);
+        let record = self.body.record();
+        guard("edge curves", || {
+            // Every record edge evaluated once, indexed by the cells of its ends: an edge's
+            // candidates are those with an end near its first point, whatever the number of
+            // edges named. Face indices are not compared: after a face merge or split the
+            // tessellation's faces are numbered apart from the record's.
+            struct Placed {
+                curve: RecordCurve,
+                interval: [f64; 2],
+                loop_edge: bool,
+                a: [f64; 3],
+                b: [f64; 3],
+                m: [f64; 3],
+            }
+            let cell = end_reach.max(chord);
+            let key = |p: [f64; 3]| p.map(|c| libm::floor(c / cell) as i64);
+            let mut placed: Vec<Placed> = Vec::with_capacity(record.edges.len());
+            let mut by_end: std::collections::BTreeMap<[i64; 3], Vec<usize>> = std::collections::BTreeMap::new();
+            for be in &record.edges {
+                let curve = be.nurbs.clone().unwrap_or_else(|| be.curve.clone());
+                let [t0, t1] = be.interval;
+                let (Some(a), Some(b), Some(m)) = (
+                    solidcraft_kernel::curves::curve_point(&curve, t0),
+                    solidcraft_kernel::curves::curve_point(&curve, t1),
+                    solidcraft_kernel::curves::curve_point(&curve, 0.5 * (t0 + t1)),
+                ) else {
+                    continue;
+                };
+                let (a, b, m) = (xyz(a), xyz(b), xyz(m));
+                if !(finite(a) && finite(b) && finite(m)) {
+                    continue;
+                }
+                let i = placed.len();
+                for k in [key(a), key(b)] {
+                    let list = by_end.entry(k).or_default();
+                    if list.last() != Some(&i) {
+                        list.push(i);
+                    }
+                }
+                placed.push(Placed { curve, interval: be.interval, loop_edge: be.vertices[0] == be.vertices[1], a, b, m });
+            }
+            let mut out = Vec::with_capacity(names.len());
+            for name in names {
+                let Some(e) = edges.iter().find(|e| &e.name == name) else {
+                    let known: Vec<&str> = edges.iter().map(|e| e.name.as_str()).take(12).collect();
+                    let shown: String = name.chars().take(96).collect();
+                    return Err(KernelError::Invalid(format!("body `{}` has no edge `{shown}`; it has {}", self.name, known.join(", "))));
+                };
+                let (Some(first), Some(last)) = (e.points.first().copied(), e.points.last().copied()) else {
+                    return Err(KernelError::Invalid(format!("edge `{name}` of body `{}` has no points", self.name)));
+                };
+                let reach = 2.0 * chord;
+                let poly = Piece::Polyline { points: e.points.clone() };
+                // The B-rep edge behind it: one whose ends are the polyline's (to `end_reach`) and
+                // whose middle lies on it. None, or two that fit, refuse the edge: its nodes
+                // would follow the display polyline's chords, not the edge.
+                let k = key(first);
+                let mut candidates: Vec<usize> = Vec::new();
+                for dx in -1..=1i64 {
+                    for dy in -1..=1i64 {
+                        for dz in -1..=1i64 {
+                            let cell = [k[0].saturating_add(dx), k[1].saturating_add(dy), k[2].saturating_add(dz)];
+                            candidates.extend(by_end.get(&cell).into_iter().flatten().copied());
+                        }
+                    }
+                }
+                candidates.sort_unstable();
+                candidates.dedup();
+                let mut found = Vec::new();
+                for i in candidates {
+                    let Some(pl) = placed.get(i) else { continue };
+                    let near = |p: [f64; 3], q: [f64; 3]| norm(sub(p, q)) <= end_reach;
+                    let ends = if pl.loop_edge {
+                        near(pl.a, first) && near(pl.a, last)
+                    } else {
+                        (near(pl.a, first) && near(pl.b, last)) || (near(pl.a, last) && near(pl.b, first))
+                    };
+                    if ends && piece_closest(&poly, pl.m)?.1 <= reach {
+                        found.push((pl.curve.clone(), pl.interval, pl.loop_edge));
+                        if found.len() > 1 {
+                            break;
+                        }
+                    }
+                }
+                // Closed by the edge's topology (one vertex at both ends).
+                let (piece, closed) = match found.as_slice() {
+                    [(curve, interval, loop_edge)] => {
+                        (free_form("edge", curve.clone(), Some(*interval)).and_then(checked).map_err(KernelError::Failed)?, *loop_edge)
+                    }
+                    [] => {
+                        return Err(KernelError::Invalid(format!(
+                            "not supported yet: edge `{name}` of body `{}` has no single B-rep edge behind it (edges merged into one); \
+                             mesh the edges it joins, or a sketch drawn on it",
+                            self.name
+                        )));
+                    }
+                    _ => {
+                        return Err(KernelError::Invalid(format!(
+                            "edge `{name}` of body `{}` fits more than one B-rep edge, so its exact curve is not known",
+                            self.name
+                        )));
+                    }
+                };
+                let is_exact = matches!(piece, Piece::FreeForm { .. });
+                let length = piece.length();
+                if !(length.is_finite() && length > 0.0) {
+                    return Err(KernelError::Invalid(format!("edge `{name}` of body `{}` has no length", self.name)));
+                }
+                out.push(SketchCurve { id: name.clone(), three_d: true, exact: is_exact, closed, length, pieces: vec![piece] });
+            }
+            Ok(out)
+        })
+        .map_err(Error::from)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -577,6 +911,49 @@ mod tests {
         assert!(circle.closed && close(circle.length, 2.0 * PI * 5.0, 1e-12), "{circle:?}");
         assert!(s.curves.iter().all(|c| c.exact && !c.three_d));
         assert!(s.curves[..4].iter().all(|c| !c.closed));
+    }
+
+    #[test]
+    fn sketches_with_drawn_curves_are_named() {
+        let d = design("XY", portal());
+        assert_eq!(d.sketch_names(), ["Frame"]);
+        let mut only_construction = Sketch::new();
+        let a = only_construction.add_point(Vec2::new(0.0, 0.0), None).unwrap();
+        let b = only_construction.add_point(Vec2::new(1.0, 0.0), None).unwrap();
+        let l = only_construction.add_line_pts(a, b, None).unwrap();
+        only_construction.curves[l].construction = true;
+        assert!(design("XY", only_construction).sketch_names().is_empty());
+    }
+
+    /// Two sketches of one name are not offered: the command refuses both.
+    #[test]
+    fn sketches_sharing_a_name_are_not_offered() {
+        let mut doc = Document::new("Two");
+        doc.add_feature(FeatureKind::Sketch { plane: PlaneRef::Origin { name: "XY".into() }, sketch: portal() }, Some("Rail")).unwrap();
+        // SolidCraft keeps names apart only within a component (sketches of two components may
+        // share one): the second takes the first's name after it is added.
+        let second =
+            doc.add_feature(FeatureKind::Sketch { plane: PlaneRef::Origin { name: "XZ".into() }, sketch: portal() }, Some("Rail 2")).unwrap();
+        doc.feature_mut(second).unwrap().name = "Rail".into();
+        let d = crate::design::rebuild(&doc).unwrap();
+        let all = d.sketch_curves().unwrap();
+        assert_eq!((all[0].name.as_str(), all[1].name.as_str()), ("Rail", "Rail"));
+        assert!(d.sketch_names().is_empty());
+    }
+
+    /// A sketch named after another sketch's feature id is offered by its own id, which names it
+    /// alone; the other keeps its name.
+    #[test]
+    fn a_name_that_is_another_sketchs_id_is_offered_as_an_id() {
+        let mut doc = Document::new("Two");
+        doc.add_feature(FeatureKind::Sketch { plane: PlaneRef::Origin { name: "XY".into() }, sketch: portal() }, Some("Alpha")).unwrap();
+        let first = crate::design::rebuild(&doc).unwrap().sketch_curves().unwrap()[0].sketch;
+        let posing = format!("F{first}");
+        doc.add_feature(FeatureKind::Sketch { plane: PlaneRef::Origin { name: "XZ".into() }, sketch: portal() }, Some(&posing)).unwrap();
+        let d = crate::design::rebuild(&doc).unwrap();
+        let second = d.sketch_curves().unwrap()[1].sketch;
+        assert_ne!(first, second);
+        assert_eq!(d.sketch_names(), ["Alpha".to_string(), format!("F{second}")]);
     }
 
     #[test]
@@ -712,6 +1089,14 @@ mod tests {
         let far = Piece::Arc { center: [1e308, 0.0, 0.0], x_axis: [1.0, 0.0, 0.0], y_axis: [0.0, 1.0, 0.0], radius: 1e308, sweep: 1.0 };
         let far = SketchCurve { id: "a1".into(), three_d: false, exact: true, closed: false, length: far.length(), pieces: vec![far] };
         assert!(far.point_at(0.0).is_err());
+        // Its ends too, which `points` takes as they are.
+        assert!(far.points(1).is_err());
+        // An arc whose axes are not a unit basis: its length is not its radius times its sweep.
+        for (x_axis, y_axis) in [([0.0; 3], [0.0; 3]), ([2.0, 0.0, 0.0], [0.0, 2.0, 0.0]), ([1.0, 0.0, 0.0], [1.0, 0.0, 0.0])] {
+            let arc = Piece::Arc { center: [0.0; 3], x_axis, y_axis, radius: 1.0, sweep: 1.0 };
+            let c = SketchCurve { id: "a1".into(), three_d: false, exact: true, closed: false, length: 1.0, pieces: vec![arc] };
+            assert!(c.point_at(0.5).is_err() && c.points(2).is_err(), "{x_axis:?} {y_axis:?}");
+        }
     }
 
     #[test]
@@ -720,6 +1105,7 @@ mod tests {
         let c = SketchCurve { id: "a1".into(), three_d: false, exact: true, closed: false, length: 0.0, pieces: vec![arc] };
         assert!(c.point_at(0.0).is_err());
         assert!(c.points(1).is_err());
+        assert!(c.closest([1.0, 0.0, 0.0]).is_err());
         // A line of no length is still a curve: its one point.
         let dot = SketchCurve { pieces: vec![Piece::Line { a: [1.0, 2.0, 3.0], b: [1.0, 2.0, 3.0] }], ..c };
         assert_eq!(dot.point_at(0.0).unwrap(), [1.0, 2.0, 3.0]);
@@ -735,5 +1121,118 @@ mod tests {
         assert!(close(outline.curves.iter().map(|c| c.length).sum(), 2.0 * (40.0 + 30.0), 1e-12));
         let hole = all.iter().find(|s| s.name == "Hole sketch").unwrap();
         assert!(hole.curves.len() == 1 && hole.curves[0].closed && close(hole.curves[0].length, PI * 10.0, 1e-12), "{hole:?}");
+    }
+
+    /// A point far away is that far, not infinitely: the distance is not found by squaring it.
+    #[test]
+    fn a_far_point_has_a_finite_distance() {
+        let line = SketchCurve {
+            id: "l1".into(),
+            three_d: false,
+            exact: true,
+            closed: false,
+            length: 1.0,
+            pieces: vec![Piece::Line { a: [0.0; 3], b: [1.0, 0.0, 0.0] }],
+        };
+        let (s, d) = line.closest([0.0, 1e200, 0.0]).unwrap();
+        assert!(s == 0.0 && (d / 1e200 - 1.0).abs() < 1e-12, "{s} {d}");
+        // Across a diagonal, the projection's terms are each past the largest finite number and
+        // cancel: projected on the unit direction it is 0, the distance finite.
+        let diagonal = SketchCurve { length: 8f64.sqrt(), pieces: vec![Piece::Line { a: [0.0; 3], b: [2.0, 2.0, 0.0] }], ..line };
+        let (s, d) = diagonal.closest([1e308, -1e308, 0.0]).unwrap();
+        assert!(s.abs() < 1e-9 && (d / (2f64.sqrt() * 1e308) - 1.0).abs() < 1e-12, "{s} {d}");
+    }
+
+    #[test]
+    fn closest_points_on_lines_arcs_and_3d_arcs() {
+        let d = design("XY", portal());
+        let s = &d.sketch_curves().unwrap()[0];
+        // The top line from (0, 40) to (30, 40): its closest point to (12, 47) is 12 along it, 7 off.
+        let (along, off) = s.curves[1].closest([12.0, 47.0, 0.0]).unwrap();
+        assert!(close(along, 12.0, 1e-12) && close(off, 7.0, 1e-12), "{along} {off}");
+        // The quarter arc about (100, 0), radius 10, from (110, 0): (100 + 20 cos 30°, 20 sin 30°)
+        // is a third of the way round it, 10 off.
+        let a = PI / 6.0;
+        let (along, off) = s.curves[3].closest([100.0 + 20.0 * libm::cos(a), 20.0 * libm::sin(a), 0.0]).unwrap();
+        assert!(close(along, 10.0 * a, 1e-12) && close(off, 10.0, 1e-12), "{along} {off}");
+        // Beyond the arc's end its end is the closest point.
+        let (along, _) = s.curves[3].closest([90.0, 5.0, 0.0]).unwrap();
+        assert!(close(along, s.curves[3].length, 1e-12));
+        assert!(s.curves[0].closest([f64::NAN, 0.0, 0.0]).is_err());
+        // The middle bounds the curve: every point within half its length of it.
+        for c in &s.curves {
+            let m = c.middle().unwrap();
+            for q in c.points(16).unwrap() {
+                assert!(norm(sub(q, m)) <= 0.5 * c.length + 1e-9, "{}", c.id);
+            }
+        }
+    }
+
+    /// On half an ellipse 200 × 20 about the origin (from just past its +x end over +y to just
+    /// before its -x end), the nearest point to (0, -1) is its top, 11 off, though the whole
+    /// ellipse's nearest point is its bottom, 9 off and not on the piece.
+    #[test]
+    fn a_free_form_piece_finds_its_own_closest_point_not_the_curves() {
+        let frame = solidcore_record::brep::Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], y_axis: [0.0, 1.0, 0.0] };
+        let curve = RecordCurve::Ellipse { frame, radii: [100.0, 10.0] };
+        let piece = free_form("ellipse", curve.clone(), Some([0.3, PI - 0.3])).unwrap();
+        let (along, off) = piece_closest(&piece, [0.0, -1.0, 0.0]).unwrap();
+        let top = solidcraft_kernel::curves::arc_length(&curve, Some([0.3, PI / 2.0])).unwrap();
+        assert!(close(off, 11.0, 1e-9) && close(along, top, 1e-4), "{along} {off} (top at {top})");
+    }
+
+    /// A point far off a free-form piece (1e200 above the half ellipse's plane, whose squared
+    /// distance overflows) is at a finite distance, as on a line.
+    #[test]
+    fn a_far_point_has_a_finite_distance_from_a_free_form_piece() {
+        let frame = solidcore_record::brep::Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], y_axis: [0.0, 1.0, 0.0] };
+        let piece = free_form("ellipse", RecordCurve::Ellipse { frame, radii: [100.0, 10.0] }, Some([0.3, PI - 0.3])).unwrap();
+        let (along, off) = piece_closest(&piece, [0.0, 0.0, 1e200]).unwrap();
+        assert!((off / 1e200 - 1.0).abs() < 1e-12 && (0.0..=piece.length()).contains(&along), "{along} {off}");
+    }
+
+    #[test]
+    fn a_plates_edges_have_their_exact_curves() {
+        let d = crate::open_design(&crate::sample::plate_design(&crate::sample::Plate::default()).unwrap()).unwrap();
+        let body = &d.bodies[0];
+        let edges = body.edges().unwrap();
+        let names: Vec<String> = edges.iter().map(|e| e.name.clone()).collect();
+        let curves = body.edge_curves(&names).unwrap();
+        assert_eq!(curves.len(), 15);
+        assert!(curves.iter().all(|c| c.exact), "{:?}", curves.iter().filter(|c| !c.exact).map(|c| &c.id).collect::<Vec<_>>());
+        // The two rims of the 10 mm hole are circles of 10π; the through-thickness edges 10 long.
+        let rims = curves.iter().filter(|c| close(c.length, 10.0 * PI, 1e-9)).count();
+        assert_eq!(rims, 2, "{:?}", curves.iter().map(|c| c.length).collect::<Vec<_>>());
+        for c in curves.iter().filter(|c| close(c.length, 10.0 * PI, 1e-9)) {
+            assert!(c.closed);
+            for q in c.points(12).unwrap() {
+                assert!(close(norm(sub([q[0], q[1], 0.0], [15.0, 15.0, 0.0])), 5.0, 1e-9), "{q:?}");
+            }
+        }
+        assert!(body.edge_curves(&["nope".to_string()]).is_err());
+    }
+
+    /// On a plate 1000 wide and 1 thick, the thickness edges are shorter than the tessellation's
+    /// reach but stay open, and each long edge takes its own exact curve, not the one 1 below it.
+    #[test]
+    fn a_thin_plates_short_edges_stay_open_and_long_edges_keep_their_own_curve() {
+        let plate = crate::sample::Plate { width: 1000.0, depth: 1000.0, thickness: 1.0, ..crate::sample::Plate::default() };
+        let d = crate::open_design(&crate::sample::plate_design(&plate).unwrap()).unwrap();
+        let body = &d.bodies[0];
+        let edges = body.edges().unwrap();
+        let names: Vec<String> = edges.iter().map(|e| e.name.clone()).collect();
+        let curves = body.edge_curves(&names).unwrap();
+        for (e, c) in edges.iter().zip(&curves) {
+            if close(c.length, 1.0, 1e-9) {
+                assert!(!c.closed, "{}", c.id);
+                let [a, b] = [c.point_at(0.0).unwrap(), c.point_at(c.length).unwrap()];
+                assert!(close(norm(sub(a, b)), 1.0, 1e-9), "{}: {a:?} {b:?}", c.id);
+            }
+            if c.length > 900.0 {
+                assert!(c.exact, "{}", c.id);
+                let z = e.points[0][2];
+                assert!((c.point_at(0.5 * c.length).unwrap()[2] - z).abs() < 1e-9, "{}", c.id);
+            }
+        }
     }
 }

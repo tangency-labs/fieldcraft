@@ -2301,7 +2301,7 @@ mod tests {
         let limits = crate::Limits::default();
         let mesh = crate::system::Mesh::new(&model, &resolved, limits.max_dofs).unwrap();
         let graph = pattern(&mesh);
-        let setup = Setup { model: &model, resolved: &resolved, mesh: &mesh, step };
+        let setup = Setup { model: &model, resolved: &resolved, mesh: &mesh, step, sector: None };
         let reduced = reduction(&setup, true, &graph, budget(&limits, &mesh, &graph, 1), &mut Vec::new()).unwrap();
         let [kff] = reduced.reduce([&assemble(&mesh, &graph, None).unwrap().k]).unwrap();
         kff

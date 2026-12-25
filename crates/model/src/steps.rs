@@ -1863,6 +1863,9 @@ pub enum OutputVariable {
     ReactionForce,
     Stress,
     Strain,
+    /// The equivalent plastic strain of plastic materials: at the integration points and
+    /// averaged at the nodes, per frame of a nonlinear static step.
+    PlasticStrain,
     /// Nodal temperatures (heat transfer).
     Temperature,
     /// Heat flux at the integration points (heat transfer).
@@ -1887,6 +1890,7 @@ impl OutputVariable {
             OutputVariable::ReactionForce => "reaction_force",
             OutputVariable::Stress => "stress",
             OutputVariable::Strain => "strain",
+            OutputVariable::PlasticStrain => "plastic_strain",
             OutputVariable::Temperature => "temperature",
             OutputVariable::HeatFlux => "heat_flux",
             OutputVariable::ElectricField => "electric_field",
@@ -1903,6 +1907,8 @@ impl OutputVariable {
             // A harmonic step keeps the complex displacements only.
             OutputVariable::ReactionForce | OutputVariable::Stress | OutputVariable::Strain if matches!(procedure, Procedure::Harmonic(_)) => false,
             OutputVariable::MagneticPotential | OutputVariable::MagneticField => procedure.is_magnetostatic(),
+            // Plastic materials act in nonlinear static and explicit steps only.
+            OutputVariable::PlasticStrain => matches!(procedure, Procedure::NonlinearStatic(_) | Procedure::ExplicitDynamic(_)),
             _ => procedure.is_structural(),
         }
     }
@@ -1957,7 +1963,9 @@ pub struct StepInputs<'a> {
     elements: &'a BTreeMap<u32, crate::Element>,
     classification: &'a crate::Classification,
     sets: BTreeMap<&'a str, &'a crate::Set>,
-    materials: &'a BTreeMap<String, crate::Material>,
+    /// Without their fatigue data, which no solver reads: adding or changing it keeps results
+    /// current (a material without it serializes as before, so older results' hashes hold).
+    materials: std::borrow::Cow<'a, BTreeMap<String, crate::Material>>,
     sections: &'a BTreeMap<String, crate::Section>,
     reference_points: &'a BTreeMap<String, crate::ReferencePoint>,
     couplings: &'a BTreeMap<String, crate::Coupling>,
@@ -1965,6 +1973,8 @@ pub struct StepInputs<'a> {
     ties: &'a BTreeMap<String, crate::Tie>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     bonds: &'a BTreeMap<String, crate::Bond>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    cyclic_symmetries: &'a BTreeMap<String, crate::CyclicSymmetry>,
     masses: &'a BTreeMap<String, crate::PointMass>,
     springs: &'a BTreeMap<String, crate::Spring>,
     connectors: &'a BTreeMap<String, crate::Connector>,
@@ -2098,13 +2108,18 @@ impl Model {
             elements: &self.elements,
             classification: &self.classification,
             sets: own.sets,
-            materials: &self.materials,
+            materials: if self.materials.values().any(|m| m.fatigue.is_some()) {
+                std::borrow::Cow::Owned(self.materials.iter().map(|(n, m)| (n.clone(), crate::Material { fatigue: None, ..m.clone() })).collect())
+            } else {
+                std::borrow::Cow::Borrowed(&self.materials)
+            },
             sections: &self.sections,
             reference_points: &self.reference_points,
             couplings: &self.couplings,
             contacts: &self.contacts,
             ties: &self.ties,
             bonds: &self.bonds,
+            cyclic_symmetries: &self.cyclic_symmetries,
             masses: &self.masses,
             springs: &self.springs,
             connectors: &self.connectors,
@@ -2346,6 +2361,15 @@ impl Model {
                 }
             }
         }
+        // A fatigue assessment reads a linear static step's stress: a procedure that is not
+        // linear static would leave a model that cannot be opened again.
+        if self.fatigue.contains_key(&step.name) && !matches!(step.procedure, Procedure::Static {}) {
+            return Err(Error::Invalid(format!(
+                "step `{}` has a fatigue assessment, which needs a linear static step: delete the assessment (model.fatigue.delete) before changing the procedure to {}",
+                step.name,
+                step.procedure.name()
+            )));
+        }
         let name = step.name.clone();
         *self.step_mut(&name)? = step;
         Ok(())
@@ -2368,6 +2392,8 @@ impl Model {
             .collect();
         crate::not_in_use("step", name, referrers)?;
         self.steps.remove(i);
+        // Its fatigue assessment belongs to it.
+        self.fatigue.remove(name);
         Ok(())
     }
 

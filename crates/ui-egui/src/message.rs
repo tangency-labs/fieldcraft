@@ -40,6 +40,7 @@ pub(crate) fn own(command: &str, v: &Value) -> Option<String> {
             Some(if found.is_empty() { "No coincident nodes, duplicate elements, crack faces or free edges".to_string() } else { found.join(", ") })
         }
         "mesh.cells" => cells(v),
+        "mesh.line.generate" => line_mesh(v),
         "mesh.size.global" => Some(format!("Global size {}", length(v, v.get("size")?.as_f64()?))),
         "mesh.size.set" => {
             let on: Vec<&str> = v["on"].as_array().into_iter().flatten().filter_map(|o| o["target"].as_str()).collect();
@@ -203,14 +204,104 @@ fn elements(v: &Value, units: &DisplaySystem) -> Option<String> {
     Some(format!("{n} {kind} elements{quality}{}{stopped}", octree.unwrap_or_default()))
 }
 
+/// Line Mesh's reply: the elements, then what was not joined, so a crossing or an end between a
+/// kept member's nodes is seen and not only in the reply ("15 beam2 elements on 4 curves; 1
+/// crossing not joined: l1 × l3 at (500, 500, 0) mm").
+fn line_mesh(v: &Value) -> Option<String> {
+    let n = fieldcraft_engine::thousands(usize::try_from(v.get("elements")?.as_u64()?).unwrap_or(usize::MAX));
+    let mut out = format!("{n} {} elements on {}", v.get("kind")?.as_str()?, count(v.get("curves")?.as_u64()?, "curve"));
+    let crossings = v.pointer("/crossings/count").and_then(Value::as_u64).unwrap_or(0);
+    if crossings > 0 {
+        out.push_str(&format!("; {} not joined", count(crossings, "crossing")));
+        if let Some(first) = v.pointer("/crossings/listed/0") {
+            let ids: Vec<&str> = first["curves"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            out.push_str(&format!(": {} at {}", ids.join(" × "), point(v, first["at"].as_array()?)));
+            if crossings > 1 {
+                // The reply lists at most 100 of them.
+                let listed = v.pointer("/crossings/listed").and_then(Value::as_array).map_or(0, Vec::len) as u64;
+                if listed >= crossings {
+                    out.push_str(&format!(" and {} more (listed in the reply)", crossings - 1));
+                } else {
+                    out.push_str(&format!(" and {} more (the reply lists {listed})", crossings - 1));
+                }
+            }
+        }
+    }
+    // A beam frame's members: the sections made, and how many members have none. Rods take none.
+    let beams = v.get("kind").and_then(Value::as_str).is_some_and(|k| k.starts_with("beam"));
+    if beams && v.get("frame").is_some_and(Value::is_string) {
+        out.push_str(&format!("; {}", count(v.get("sections").and_then(Value::as_u64).unwrap_or(0), "beam section")));
+        // The reply's count, as `members` lists at most 100 of them.
+        let bare = v.get("unsectioned").and_then(Value::as_u64).unwrap_or_else(|| {
+            v.get("members").and_then(Value::as_array).map_or(0, |m| m.iter().filter(|m| m["unsectioned"].is_string()).count() as u64)
+        });
+        if bare > 0 {
+            out.push_str(&format!(" ({} without one)", count(bare, "member")));
+        }
+    }
+    let unjoined = v.pointer("/unjoined/count").and_then(Value::as_u64).unwrap_or(0);
+    if unjoined > 0 {
+        let listed = v.pointer("/unjoined/listed").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        let mut on: Vec<&str> = listed.iter().filter_map(|u| u["curve"].as_str()).collect();
+        on.sort_unstable();
+        on.dedup();
+        match on.as_slice() {
+            [one] if listed.len() as u64 == unjoined => {
+                out.push_str(&format!("; {} between the nodes of {one} (mesh it again to join)", count(unjoined, "end")))
+            }
+            _ => out.push_str(&format!(
+                "; {} between the nodes of kept curves{} (mesh them again to join)",
+                count(unjoined, "end"),
+                if on.is_empty() { String::new() } else { format!(" such as {}", on.iter().take(5).copied().collect::<Vec<_>>().join(", ")) }
+            )),
+        }
+    }
+    let skipped = v.get("skipped").and_then(Value::as_array).map_or(0, Vec::len) as u64;
+    if skipped > 0 {
+        let what = if v.get("frame").is_some_and(Value::is_string) { "member" } else { "curve" };
+        out.push_str(&format!("; {} skipped", count(skipped, what)));
+    }
+    if v.get("checked") == Some(&Value::Bool(false)) {
+        out.push_str("; the joint or crossing search stopped at its cap");
+    }
+    Some(out)
+}
+
+/// A model change whose reply needs the user's attention, so the desktop shows it whole: Line
+/// Mesh's crossings, unjoined ends, skipped curves and searches cut short, with every listed place
+/// and reason, and a beam frame's members left without a section, each with why (a rod frame's
+/// members take none by design).
+pub(crate) fn keeps_report(command: &str, v: &Value) -> bool {
+    let some = |x: &Value| x.as_u64().is_some_and(|n| n > 0);
+    let beams = v["kind"].as_str().is_some_and(|k| k.starts_with("beam"));
+    command == "mesh.line.generate"
+        && (some(&v["crossings"]["count"])
+            || some(&v["unjoined"]["count"])
+            || v["checked"] == Value::Bool(false)
+            || v["skipped"].as_array().is_some_and(|a| !a.is_empty())
+            || (beams && v["frame"].is_string() && some(&v["unsectioned"])))
+}
+
 /// Engine text as a sentence for a person: each name in backticks in the words `word` gives it
 /// ("Face 3 · bottom"), else the name itself.
 pub(crate) fn plain(text: &str, word: &dyn Fn(&str) -> Option<String>) -> String {
     text.split('`').enumerate().map(|(i, part)| if i % 2 == 1 { word(part).unwrap_or_else(|| part.to_string()) } else { part.to_string() }).collect()
 }
 
+/// A reply's warnings but for a CAD file's import notes; `solve.run`'s are its steps', each with the step's name.
+pub(crate) fn warning_list(v: &Value) -> Vec<String> {
+    let texts = |v: &Value| -> Vec<String> { other_warnings(v).into_iter().map(String::from).collect() };
+    let mut out = texts(v);
+    for step in v.get("steps").and_then(Value::as_array).into_iter().flatten() {
+        let name = step.get("step").and_then(Value::as_str).unwrap_or_default();
+        out.extend(step.get("summary").map(texts).unwrap_or_default().into_iter().map(|w| format!("{name}: {w}")));
+    }
+    out
+}
+
 /// A reply's tone: a warning when it says its result is invalid, not closed, stopped early,
-/// refused or skipped part of it, carries warnings, or is a check that found something.
+/// refused or skipped part of it, carries warnings or an import note to check, or is a check
+/// that found something.
 pub(crate) fn tone(command: &str, v: &Value) -> Tone {
     let Some(o) = v.as_object() else { return Tone::Ok };
     let positive = |x: &Value| x.as_u64().is_some_and(|n| n > 0);
@@ -218,10 +309,13 @@ pub(crate) fn tone(command: &str, v: &Value) -> Tone {
     let warns = o.get("valid") == Some(&Value::Bool(false))
         || o.get("open_after").is_some_and(positive)
         || o.get("invalid").is_some_and(|x| positive(x) || x.get("count").is_some_and(positive))
-        || ["refused", "skipped", "warnings", "findings"].into_iter().any(listed)
+        || ["refused", "skipped", "findings"].into_iter().any(listed)
+        || warnings(v).is_some()
+        || crate::reply::import_notes(v).iter().any(|n| n.check)
         || stopped(v, 0)
         || (command == "model.check" && (positive(&v["errors"]) || positive(&v["warnings"])))
-        || (command == "mesh.check.duplicates" && v["counts"].as_object().is_some_and(|c| c.values().any(positive)));
+        || (command == "mesh.check.duplicates" && v["counts"].as_object().is_some_and(|c| c.values().any(positive)))
+        || keeps_report(command, v);
     if warns { Tone::Warning } else { Tone::Ok }
 }
 
@@ -245,10 +339,23 @@ fn stopped(v: &Value, depth: usize) -> bool {
     }
 }
 
-/// The reply's warnings, joined: "cell `B/a` has a boundary no mesher takes (…); …".
+/// The reply's warnings, joined: "cell `B/a` has a boundary no mesher takes (…); …". A CAD
+/// file's import notes are left out: the panel tells them, the line only counts them (#1480).
 pub(crate) fn warnings(v: &Value) -> Option<String> {
-    let w: Vec<&str> = v.get("warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+    let w = warning_list(v);
     (!w.is_empty()).then(|| w.join("; "))
+}
+
+/// The reply's warnings that are not a CAD file's import notes, one by one.
+pub(crate) fn other_warnings(v: &Value) -> Vec<&str> {
+    let notes = crate::reply::import_notes(v);
+    v.get("warnings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|w| !notes.iter().any(|n| n.text == *w))
+        .collect()
 }
 
 /// A surface check's verdict: closed, or what keeps it from being closed.
@@ -387,6 +494,36 @@ mod tests {
         let cells = json!({"cells": [{"kind": "hex8", "method": "extrude"}, {"kind": "hex8", "method": "mapped"}, {"kind": "tet4", "method": "tet"}],
             "interfaces": [{"joined": "merged"}, {"joined": "merged"}, {"joined": "tied"}], "elements": 900});
         assert_eq!(line("mesh.cells", cells), "3 cells: 2 hex, 1 tet; 2 interfaces merged, 1 tied");
+        let frame = json!({"elements": 15, "kind": "beam2", "curves": 4, "crossings": {"count": 0, "listed": []}, "unjoined": {"count": 0, "listed": []}, "checked": true});
+        assert_eq!(line("mesh.line.generate", frame.clone()), "15 beam2 elements on 4 curves");
+        assert_eq!(tone("mesh.line.generate", &frame), Tone::Ok);
+        let crossed = json!({"elements": 6, "kind": "rod2", "curves": 2, "units": {"length": "mm"},
+            "crossings": {"count": 1, "listed": [{"curves": ["l1", "l2"], "at": [500.0, 500.0, 0.0]}]}, "unjoined": {"count": 0, "listed": []}, "checked": true});
+        assert_eq!(line("mesh.line.generate", crossed.clone()), "6 rod2 elements on 2 curves; 1 crossing not joined: l1 × l2 at (500, 500, 0) mm");
+        assert_eq!(tone("mesh.line.generate", &crossed), Tone::Warning);
+        let portal = json!({"elements": 11, "kind": "beam2", "curves": 3, "frame": "Frame Member 1", "sections": 2,
+            "members": [{"unsectioned": null}, {"unsectioned": null}, {"unsectioned": "its rounded corners …"}],
+            "crossings": {"count": 0, "listed": []}, "unjoined": {"count": 0, "listed": []}, "checked": true});
+        assert_eq!(line("mesh.line.generate", portal.clone()), "11 beam2 elements on 3 curves; 2 beam sections (1 member without one)");
+        // The member without a section keeps the report, with its reason; a rod frame's do not.
+        let mut portal = portal;
+        portal["unsectioned"] = json!(1);
+        assert!(keeps_report("mesh.line.generate", &portal));
+        let mut rods = portal.clone();
+        rods["kind"] = json!("rod2");
+        rods["unsectioned"] = json!(3);
+        assert!(!keeps_report("mesh.line.generate", &rods));
+        assert_eq!(line("mesh.line.generate", rods), "11 rod2 elements on 3 curves");
+        // A skipped curve is said, and keeps the report with its reason.
+        let skipped = json!({"elements": 4, "kind": "beam2", "curves": 1, "skipped": [{"curve": "s1", "why": "it has no length"}],
+            "crossings": {"count": 0, "listed": []}, "unjoined": {"count": 0, "listed": []}, "checked": true});
+        assert_eq!(line("mesh.line.generate", skipped.clone()), "4 beam2 elements on 1 curve; 1 curve skipped");
+        assert!(keeps_report("mesh.line.generate", &skipped));
+        // More crossings than the reply lists.
+        let listed: Vec<serde_json::Value> = (0..100).map(|_| json!({"curves": ["l1", "l2"], "at": [0.0, 0.0, 0.0]})).collect();
+        let many = json!({"elements": 6, "kind": "beam2", "curves": 2, "units": {"length": "mm"},
+            "crossings": {"count": 225, "listed": listed}, "unjoined": {"count": 0, "listed": []}, "checked": true});
+        assert!(line("mesh.line.generate", many).ends_with("and 224 more (the reply lists 100)"));
         let open = json!({"name": "hollow-box", "bodies": ["Case"], "errors": [], "model": "kept"});
         assert_eq!(line("geometry.open", open), "Opened hollow-box: 1 body");
         let failed = json!({"name": "bracket", "bodies": ["A", "B"], "errors": [{"feature": "Fillet1"}], "model": "new"});
@@ -424,6 +561,11 @@ mod tests {
         assert_eq!(tone("mesh.check.duplicates", &json!({"counts": {"coincident": 7, "cracks": 0}})), Tone::Warning);
         assert_eq!(tone("mesh.check.duplicates", &json!({"counts": {"coincident": 0, "cracks": 0}})), Tone::Ok);
         assert_eq!(tone("model.check", &json!({"errors": 2, "warnings": 0})), Tone::Warning);
+        // Solve runs every step: a step's warnings are its reply's.
+        let solved = json!({"steps": [{"step": "Heat", "summary": {"warnings": ["too cold"]}}, {"step": "Load", "summary": {}}]});
+        assert_eq!((tone("solve.run", &solved), warning_list(&solved)), (Tone::Warning, vec!["Heat: too cold".to_string()]));
+        assert_eq!(warnings(&solved).as_deref(), Some("Heat: too cold"));
+        assert_eq!(tone("solve.run", &json!({"steps": [{"step": "Load", "summary": {"warnings": []}}]})), Tone::Ok);
         assert_eq!(tone("geometry.partition", &json!({"cells": [], "warnings": ["cell `B/a` has a boundary no mesher takes"]})), Tone::Warning);
     }
 

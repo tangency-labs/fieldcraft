@@ -387,7 +387,7 @@ fn spring_mass_under_a_ramp_amplitude() {
     model.add_spring("k", Spring::Spring { first: n.clone(), second: None, direction: Direction::Dof(1), stiffness: k }).unwrap();
     model.add_mass("m", PointMass { target: n.clone(), mass: Some(Mass::Isotropic(m)), inertia: None }).unwrap();
     hold(&mut model, "yz", n.clone(), [None, Some(0.0), Some(0.0), None, None, None]);
-    let ramp = Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: end, value: 1.0 }] };
+    let ramp = Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: end, value: 1.0 }].into() };
     model.add_amplitude("ramp", ramp).unwrap();
     model.add_load("pull", Load::Force { target: n, vector: [f, 0.0, 0.0], distribution: Distribution::Total }).unwrap();
     model.set_load_amplitude("pull", Some("ramp")).unwrap();
@@ -476,7 +476,10 @@ fn on_inclined_plane(
     model.add_mass("m", PointMass { target: n.clone(), mass: Some(Mass::Isotropic(1.0)), inertia: None }).unwrap();
     model.add_amplitude("s", Amplitude::SmoothStep { start_time: 0.0, start_value: 0.0, end_time: end, end_value: 1.0 }).unwrap();
     model
-        .add_amplitude("r", Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: end, value: 1.0 }] })
+        .add_amplitude(
+            "r",
+            Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: end, value: 1.0 }].into() },
+        )
         .unwrap();
     let plane = Symmetry::from_normal([1.0, 1.0, 0.0]).unwrap();
     model.add_boundary_condition("plane", BoundaryCondition::Symmetry { target: n.clone(), plane }).unwrap();

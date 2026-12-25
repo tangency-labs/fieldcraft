@@ -308,6 +308,13 @@ impl Classification {
         self.elements.remove(&label);
     }
 
+    /// Move the tags of element `label` to each of `pieces`, elements of its kind.
+    pub(crate) fn split_element(&mut self, label: u32, pieces: &[u32]) {
+        if let Some(tags) = self.elements.remove(&label) {
+            self.elements.extend(pieces.iter().map(|&p| (p, tags.clone())));
+        }
+    }
+
     /// Tag a node with a tag already interned (the caller checked both).
     pub(crate) fn tag_node_unchecked(&mut self, label: u32, tag: u32) {
         self.nodes.insert(label, tag);
@@ -401,6 +408,11 @@ impl Model {
         self.check_tag(tag, 0)?;
         self.classification.nodes.insert(node, tag);
         Ok(())
+    }
+
+    /// Forget the vertex a node lies on: a name that moved to another node. The tag it had, if any.
+    pub fn untag_node(&mut self, node: u32) -> Option<u32> {
+        self.classification.nodes.remove(&node)
     }
 
     /// The elements that fill `body` (their region is the body or one of its faces or edges), in

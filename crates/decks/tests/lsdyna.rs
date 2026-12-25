@@ -1045,7 +1045,7 @@ fn a_distributing_coupling_on_faces_writes_a_card_per_node() {
 #[test]
 fn amplitudes_are_refused_by_name() {
     let mut m = cantilever();
-    let ramp = Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: 1e-3, value: 1.0 }] };
+    let ramp = Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: 1e-3, value: 1.0 }].into() };
     m.add_amplitude("ramp", ramp).unwrap();
     assert_eq!(lsdyna::write(&m).unwrap(), lsdyna::write(&cantilever()).unwrap(), "an amplitude nothing follows changes nothing");
     m.replace_step(step("Bend", Procedure::Static {}, &["clamp"], &[])).unwrap();

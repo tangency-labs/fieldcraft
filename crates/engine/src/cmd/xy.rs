@@ -21,7 +21,7 @@ use fieldcraft_model::DisplaySystem;
 pub const XY: CommandSpec = CommandSpec {
     id: "results.xy",
     label: "XY Plot",
-    params: r#"{"step": "Load", "y": {"field": "displacement_z", "node": 21}, "x": "auto", "every": 1, "path": "tip.csv"} — a quantity of a solved step against its natural axis: `x` "load_factor" (nonlinear static), "time" (explicit, transient heat), "mode" (frequency and buckling), "frequency" (harmonic: one point per frequency of the sweep, a frequency response) or "auto" (the step's own, the default). `y` is {"field": <a contour field id>, "node": <label>} (a nodal field per frame or mode: on nonlinear static steps the displacements, whose frames start at load factor 0; on heat steps the temperature; on harmonic steps the displacements (the real part), amplitude, phase and imaginary part), {"energy": "kinetic|internal|hourglass|viscous|external|constraint|contact|friction|plastic|eroded|added_kinetic|balance"}, {"history": "constraint_force_x|_y|_z|momentum_x|_y|_z|increment"}, {"history_node": 21, "quantity": "displacement|displacement_x|…|velocity_z"} (explicit histories), {"reaction": "top", "component": "x|y|z|magnitude"} (nonlinear static: the reaction sum on a set per frame), "frequency" (frequency steps) or "load_factor" (buckling steps). On nonlinear static steps `x` may instead be {"displacement": "top", "component": "x|y|z|magnitude"} (the mean displacement of a set's nodes per frame) or {"displacement_node": 21, "component": …}: a reaction against it is a force–travel curve. An explicit step's `constraint_force` history is its reaction against time. At most 100000 points: `every` keeps one in so many (by default enough to fit). A stale result is refused. With `path` the series is written as CSV (a header line, then x,y rows). Replies {step, x: {label, values}, y: {label, values}, points, every, frames?} (`frames`: the field frame of each point, for results.frame)"#,
+    params: r#"{"step": "Load", "y": {"field": "displacement_z", "node": 21}, "x": "auto", "every": 1, "path": "tip.csv"} — a quantity of a solved step against its natural axis: `x` "load_factor" (nonlinear static), "time" (explicit, transient heat), "mode" (frequency and buckling), "frequency" (harmonic: one point per frequency of the sweep, a frequency response) or "auto" (the step's own, the default). `y` is {"field": <a contour field id>, "node": <label>} (a nodal field per frame or mode: on nonlinear static steps the displacements, whose frames start at load factor 0, and the stress, equivalent plastic strain and contact fields when every frame kept them; on heat steps the temperature; on harmonic steps the displacements (the real part), amplitude, phase and imaginary part), {"energy": "kinetic|internal|hourglass|viscous|external|constraint|contact|friction|plastic|eroded|added_kinetic|balance"}, {"history": "constraint_force_x|_y|_z|momentum_x|_y|_z|increment"}, {"history_node": 21, "quantity": "displacement|displacement_x|…|velocity_z"} (explicit histories), {"reaction": "top", "component": "x|y|z|magnitude"} (nonlinear static: the reaction sum on a set per frame), "frequency" (frequency steps) or "load_factor" (buckling steps). On nonlinear static steps `x` may instead be {"displacement": "top", "component": "x|y|z|magnitude"} (the mean displacement of a set's nodes per frame) or {"displacement_node": 21, "component": …}: a reaction against it is a force–travel curve. An explicit step's `constraint_force` history is its reaction against time. At most 100000 points: `every` keeps one in so many (by default enough to fit). A stale result is refused. With `path` the series is written as CSV (a header line, then x,y rows). Replies {step, x: {label, values}, y: {label, values}, points, every, frames?} (`frames`: the field frame of each point, for results.frame)"#,
     form: Some(super::forms::RESULTS_XY),
     kind: CommandKind::Session,
     requires: &[Requirement::Result],
@@ -134,12 +134,19 @@ fn node_label(y: &Value, key: &str) -> Result<u32> {
 pub fn plottable(r: &StepResult) -> Vec<Field> {
     let shapes = [Field::Displacement, Field::DisplacementX, Field::DisplacementY, Field::DisplacementZ];
     match r.kind() {
-        // Nonlinear frames keep their stress (when the step's output requests it) and contact
-        // fields while the step had room for them: a field plots when every frame kept it.
+        // Nonlinear frames keep their stress and plastic strain (when the step's output requests
+        // them) and contact fields while the step had room for them: a field plots when every
+        // frame kept it.
         Kind::Static(StaticResult { nonlinear: Some(h), .. }) => {
             let stress = h.frames.iter().all(|f| f.has_stress());
+            let plastic = h.frames.iter().all(|f| f.has_plastic_strain());
             let contact = h.frames.iter().all(|f| f.has_contacts());
-            shapes.into_iter().chain(Field::available(r).filter(|f| if f.is_stress() { stress } else { contact && f.is_contact() })).collect()
+            let kept = |f: &Field| match f {
+                Field::PlasticStrain => plastic,
+                f if f.is_stress() => stress,
+                f => contact && f.is_contact(),
+            };
+            shapes.into_iter().chain(Field::available(r).filter(kept)).collect()
         }
         Kind::Static(_) | Kind::Frequency(_) | Kind::Buckling(_) => shapes.to_vec(),
         Kind::Explicit(_) => Field::available(r).collect(),

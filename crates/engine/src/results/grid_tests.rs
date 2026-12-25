@@ -59,6 +59,7 @@ fn square(step: &str) -> GridResult {
         temperature: None,
         nonlinear: None,
         contacts: Vec::new(),
+        plastic_strain: Vec::new(),
     };
     GridResult {
         design: DesignStamp::default(),

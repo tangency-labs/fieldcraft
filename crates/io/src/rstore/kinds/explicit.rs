@@ -7,9 +7,14 @@
 //! in the one-row table `summary`, never in the head.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 use fieldcraft_explicit::contact::Adjustment;
-use fieldcraft_explicit::{ContactSummary, ControllingElement, Energies, ErodedElement, ExplicitResult, Failure, Frame, History, MassScalingSummary};
+use fieldcraft_explicit::{
+    BeamForces, BeamFrame, ContactSummary, ControllingElement, Energies, ErodedElement, ExplicitResult, Failure, Frame, History, MassScalingSummary,
+    ShellFrame, ShellStress,
+};
+use fieldcraft_fem::frame::Axes;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -56,7 +61,7 @@ struct Field {
 }
 
 /// The f64 frame fields, in the order of `values_of`.
-const FIELDS: [Field; 7] = [
+const FIELDS: [Field; 9] = [
     Field { name: "displacement", on: "nodes", components: 3, quantity: "length" },
     Field { name: "velocity", on: "nodes", components: 3, quantity: "velocity" },
     Field { name: "stress", on: "elements", components: 6, quantity: "pressure" },
@@ -64,6 +69,8 @@ const FIELDS: [Field; 7] = [
     Field { name: "plastic_strain", on: "elements", components: 1, quantity: "dimensionless" },
     Field { name: "damage", on: "elements", components: 1, quantity: "dimensionless" },
     Field { name: "temperature", on: "elements", components: 1, quantity: "temperature" },
+    Field { name: "rotation", on: "nodes", components: 3, quantity: "angle" },
+    Field { name: "angular_velocity", on: "nodes", components: 3, quantity: "angular_velocity" },
 ];
 
 /// The boolean frame field: one flag per element.
@@ -99,7 +106,9 @@ fn count_of(f: &Frame, i: usize) -> usize {
         3 => f.strain.len(),
         4 => f.plastic_strain.len(),
         5 => f.damage.len(),
-        _ => f.temperature.len(),
+        6 => f.temperature.len(),
+        7 => f.rotation.len(),
+        _ => f.angular_velocity.len(),
     };
     entries.saturating_mul(FIELDS[i].components)
 }
@@ -113,7 +122,9 @@ fn flat_field(f: &Frame, i: usize) -> Cow<'_, [f64]> {
         3 => Cow::Owned(flat(f.strain.as_slice())),
         4 => Cow::Borrowed(f.plastic_strain.as_slice()),
         5 => Cow::Borrowed(f.damage.as_slice()),
-        _ => Cow::Borrowed(f.temperature.as_slice()),
+        6 => Cow::Borrowed(f.temperature.as_slice()),
+        7 => Cow::Owned(flat(f.rotation.as_slice())),
+        _ => Cow::Owned(flat(f.angular_velocity.as_slice())),
     }
 }
 
@@ -238,7 +249,213 @@ fn write_frames<S: WriteStore + ?Sized>(
         let present: Vec<bool> = frames.iter().map(|f| !f.failed.is_empty()).collect();
         w.column_bool(store, "frames", &format!("{FAILED}_present"), &present)?;
     }
+    if frames.iter().any(|f| !f.beams.is_empty()) {
+        write_frame_beams(store, w, frames)?;
+    }
+    if frames.iter().any(|f| !f.shells.is_empty()) {
+        write_frame_shells(store, w, frames)?;
+    }
     Ok(())
+}
+
+fn write_frame_shells<S: WriteStore + ?Sized>(store: &mut S, w: &mut StepWriter, frames: &[Frame]) -> Result<()> {
+    let frame_at = ragged_offsets(frames.iter().map(|f| f.shells.len()))?;
+    let all = || frames.iter().flat_map(|f| f.shells.iter());
+    let labels: Vec<u32> = all().map(|s| s.label).collect();
+    w.ragged_u32(store, "tables/frames/shell_label", &frame_at, &labels)?;
+    let axes: Vec<f64> = all().flat_map(|s| s.stress.axes.iter().flatten().copied()).collect();
+    w.ragged_f64(store, "tables/frames/shell_axes", 9, &frame_at, &axes)?;
+    let write_rows = |store: &mut S, w: &mut StepWriter, name: &str, k: usize, counts: Vec<usize>, values: Vec<f64>| -> Result<()> {
+        let at = ragged_offsets(counts)?;
+        w.ragged_f64(store, name, k, &at, &values)
+    };
+    write_rows(
+        store,
+        w,
+        "tables/frame_shells/forces",
+        8,
+        all().map(|s| s.stress.forces.len()).collect(),
+        all().flat_map(|s| flat(&s.stress.forces)).collect(),
+    )?;
+    write_rows(
+        store,
+        w,
+        "tables/frame_shells/bottom",
+        6,
+        all().map(|s| s.stress.bottom.len()).collect(),
+        all().flat_map(|s| flat(&s.stress.bottom)).collect(),
+    )?;
+    write_rows(
+        store,
+        w,
+        "tables/frame_shells/middle",
+        6,
+        all().map(|s| s.stress.middle.len()).collect(),
+        all().flat_map(|s| flat(&s.stress.middle)).collect(),
+    )?;
+    write_rows(store, w, "tables/frame_shells/top", 6, all().map(|s| s.stress.top.len()).collect(), all().flat_map(|s| flat(&s.stress.top)).collect())
+}
+
+fn read_frame_shells<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, count: usize) -> Result<Vec<Vec<ShellFrame>>> {
+    let (label_offsets, label_values) = r.ragged_u32("tables/frames/shell_label")?;
+    let axes = read_optional_ragged_f64::<_, 9>(r, "tables/frames/shell_axes", count)?;
+    let labels_absent = label_offsets.is_empty() && label_values.is_empty();
+    let total_shells = label_values.len();
+    let forces = read_optional_ragged_f64::<_, 8>(r, "tables/frame_shells/forces", total_shells)?;
+    let bottom = read_optional_ragged_f64::<_, 6>(r, "tables/frame_shells/bottom", total_shells)?;
+    let middle = read_optional_ragged_f64::<_, 6>(r, "tables/frame_shells/middle", total_shells)?;
+    let top = read_optional_ragged_f64::<_, 6>(r, "tables/frame_shells/top", total_shells)?;
+    if labels_absent && axes.is_none() && forces.is_none() && bottom.is_none() && middle.is_none() && top.is_none() {
+        return Ok(vec![Vec::new(); count]);
+    }
+    let (Some(axes), Some(forces), Some(bottom), Some(middle), Some(top)) = (axes, forces, bottom, middle, top) else {
+        return Err(Error::Invalid("the frame shell tables are incomplete".into()));
+    };
+    if labels_absent {
+        return Err(Error::Invalid("the frame shell labels are missing".into()));
+    }
+    check_count("tables/frames/shell_label", label_offsets.len().saturating_sub(1), count, false)?;
+    let labels = label_offsets
+        .windows(2)
+        .map(|w| {
+            let [start, end] = w else {
+                return Err(Error::Invalid("the offsets of `tables/frames/shell_label` are not pairs".into()));
+            };
+            let start = usize::try_from(*start).map_err(|_| Error::Invalid("the offsets of `tables/frames/shell_label` are out of range".into()))?;
+            let end = usize::try_from(*end).map_err(|_| Error::Invalid("the offsets of `tables/frames/shell_label` are out of range".into()))?;
+            if start > end || end > label_values.len() {
+                return Err(Error::Invalid("the offsets of `tables/frames/shell_label` are out of range".into()));
+            }
+            label_values
+                .get(start..end)
+                .map(<[u32]>::to_vec)
+                .ok_or_else(|| Error::Invalid("the items of `tables/frames/shell_label` are out of range".into()))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut forces = forces.into_iter();
+    let mut bottom = bottom.into_iter();
+    let mut middle = middle.into_iter();
+    let mut top = top.into_iter();
+    let mut out = Vec::with_capacity(count);
+    for (ls, ax) in labels.into_iter().zip(axes) {
+        check_count("a frame's shell axes", ax.len(), ls.len(), false)?;
+        let mut frame_shells = Vec::with_capacity(ls.len());
+        for (label, a) in ls.into_iter().zip(ax) {
+            frame_shells.push(ShellFrame {
+                label,
+                stress: ShellStress {
+                    axes: axes_of(&a),
+                    forces: next_of(&mut forces, "frame_shells")?,
+                    bottom: next_of(&mut bottom, "frame_shells")?,
+                    middle: next_of(&mut middle, "frame_shells")?,
+                    top: next_of(&mut top, "frame_shells")?,
+                },
+            });
+        }
+        out.push(frame_shells);
+    }
+    Ok(out)
+}
+
+fn write_frame_beams<S: WriteStore + ?Sized>(store: &mut S, w: &mut StepWriter, frames: &[Frame]) -> Result<()> {
+    let at = ragged_offsets(frames.iter().map(|f| f.beams.len()))?;
+    let all = || frames.iter().flat_map(|f| f.beams.iter());
+    let labels: Vec<u32> = all().map(|b| b.label).collect();
+    w.ragged_u32(store, "tables/frames/beam_label", &at, &labels)?;
+    let first: Vec<f64> = all().flat_map(|b| b.forces.axes[0].iter().flatten().copied()).collect();
+    w.ragged_f64(store, "tables/frames/beam_first_axes", 9, &at, &first)?;
+    let second: Vec<f64> = all().flat_map(|b| b.forces.axes[1].iter().flatten().copied()).collect();
+    w.ragged_f64(store, "tables/frames/beam_second_axes", 9, &at, &second)?;
+    let ends: Vec<f64> = all().flat_map(|b| flat(&b.forces.ends)).collect();
+    w.ragged_f64(store, "tables/frames/beam_ends", 12, &at, &ends)
+}
+
+fn axes_of(a: &[f64; 9]) -> Axes {
+    let [a0, a1, a2, a3, a4, a5, a6, a7, a8] = *a;
+    [[a0, a1, a2], [a3, a4, a5], [a6, a7, a8]]
+}
+
+fn beam_ends(e: &[f64; 12]) -> Result<[[f64; 6]; 2]> {
+    records::<6>(e)?.try_into().map_err(|_| Error::Invalid("the beam ends are not two rows".into()))
+}
+
+fn read_optional_ragged_f64<S: ReadStore + ?Sized, const K: usize>(
+    r: &StepReader<'_, S>,
+    name: &str,
+    count: usize,
+) -> Result<Option<Vec<Vec<[f64; K]>>>> {
+    let (offsets, values) = r.ragged_f64(name, K)?;
+    if offsets.is_empty() && values.is_empty() {
+        return Ok(None);
+    }
+    check_count(name, offsets.len().saturating_sub(1), count, false)?;
+    let items = records::<K>(&values)?;
+    let rows = offsets
+        .windows(2)
+        .map(|w| {
+            let [start, end] = w else {
+                return Err(Error::Invalid(format!("the offsets of `{name}` are not pairs")));
+            };
+            let start = usize::try_from(*start).map_err(|_| Error::Invalid(format!("the offsets of `{name}` are out of range")))?;
+            let end = usize::try_from(*end).map_err(|_| Error::Invalid(format!("the offsets of `{name}` are out of range")))?;
+            if start > end || end > items.len() {
+                return Err(Error::Invalid(format!("the offsets of `{name}` are not within its {} items", items.len())));
+            }
+            items.get(start..end).map(<[[f64; K]]>::to_vec).ok_or_else(|| Error::Invalid(format!("the items of `{name}` are out of range")))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Some(rows))
+}
+
+fn read_frame_beams<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, count: usize) -> Result<Vec<Vec<BeamFrame>>> {
+    let (label_offsets, label_values) = r.ragged_u32("tables/frames/beam_label")?;
+    let first = read_optional_ragged_f64::<_, 9>(r, "tables/frames/beam_first_axes", count)?;
+    let second = read_optional_ragged_f64::<_, 9>(r, "tables/frames/beam_second_axes", count)?;
+    let ends = read_optional_ragged_f64::<_, 12>(r, "tables/frames/beam_ends", count)?;
+    let labels_absent = label_offsets.is_empty() && label_values.is_empty();
+    if labels_absent && first.is_none() && second.is_none() && ends.is_none() {
+        return Ok(vec![Vec::new(); count]);
+    }
+    let (Some(first), Some(second), Some(ends)) = (first, second, ends) else {
+        return Err(Error::Invalid("the frame beam tables are incomplete".into()));
+    };
+    if labels_absent {
+        return Err(Error::Invalid("the frame beam labels are missing".into()));
+    }
+    check_count("tables/frames/beam_label", label_offsets.len().saturating_sub(1), count, false)?;
+    let labels = label_offsets
+        .windows(2)
+        .map(|w| {
+            let [start, end] = w else {
+                return Err(Error::Invalid("the offsets of `tables/frames/beam_label` are not pairs".into()));
+            };
+            let start = usize::try_from(*start).map_err(|_| Error::Invalid("the offsets of `tables/frames/beam_label` are out of range".into()))?;
+            let end = usize::try_from(*end).map_err(|_| Error::Invalid("the offsets of `tables/frames/beam_label` are out of range".into()))?;
+            if start > end || end > label_values.len() {
+                return Err(Error::Invalid("the offsets of `tables/frames/beam_label` are out of range".into()));
+            }
+            label_values
+                .get(start..end)
+                .map(<[u32]>::to_vec)
+                .ok_or_else(|| Error::Invalid("the items of `tables/frames/beam_label` are out of range".into()))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut out = Vec::with_capacity(count);
+    for (((ls, fs), ss), es) in labels.into_iter().zip(first).zip(second).zip(ends) {
+        let n = ls.len();
+        check_count("a frame's beam first axes", fs.len(), n, false)?;
+        check_count("a frame's beam second axes", ss.len(), n, false)?;
+        check_count("a frame's beam ends", es.len(), n, false)?;
+        let frame_beams = ls
+            .into_iter()
+            .zip(fs)
+            .zip(ss)
+            .zip(es)
+            .map(|(((label, f), s), e)| Ok(BeamFrame { label, forces: BeamForces { axes: [axes_of(&f), axes_of(&s)], ends: beam_ends(&e)? } }))
+            .collect::<Result<Vec<_>>>()?;
+        out.push(frame_beams);
+    }
+    Ok(out)
 }
 
 /// Reads the frame set back. A field is declared when its `<field>_present` column exists (the store is the one
@@ -275,6 +492,8 @@ fn read_frames<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, nodes: usize, eleme
         Some(flags) if flags.contains(&true) => Some(r.frames_bool("frames", FAILED)?),
         _ => None,
     };
+    let mut beams = read_frame_beams(r, count)?.into_iter();
+    let mut shells = read_frame_shells(r, count)?.into_iter();
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
         let mut values: Vec<Vec<f64>> = Vec::with_capacity(FIELDS.len());
@@ -290,8 +509,8 @@ fn read_frames<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, nodes: usize, eleme
             Some(all) if failed_here => frame_of(all, i, elements)?.to_vec(),
             _ => Vec::new(),
         };
-        let [displacement, velocity, stress, strain, plastic_strain, damage, temperature] =
-            <[Vec<f64>; 7]>::try_from(values).map_err(|_| Error::Invalid("a frame's fields are not all there".into()))?;
+        let [displacement, velocity, stress, strain, plastic_strain, damage, temperature, rotation, angular_velocity] =
+            <[Vec<f64>; 9]>::try_from(values).map_err(|_| Error::Invalid("a frame's fields are not all there".into()))?;
         out.push(Frame {
             time: next_of(&mut axis, "frames")?,
             displacement: records::<3>(&displacement)?,
@@ -302,6 +521,10 @@ fn read_frames<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, nodes: usize, eleme
             damage,
             temperature,
             failed: failed_flags,
+            rotation: records::<3>(&rotation)?,
+            angular_velocity: records::<3>(&angular_velocity)?,
+            beams: next_of(&mut beams, "frames")?,
+            shells: next_of(&mut shells, "frames")?,
         });
     }
     Ok(out)
@@ -316,8 +539,14 @@ fn write_history<S: WriteStore + ?Sized>(store: &mut S, w: &mut StepWriter, h: &
     check_count("the history contact forces", h.contact_force.len(), samples, false)?;
     check_count("the history displacements", h.displacement.len(), samples, false)?;
     check_count("the history velocities", h.velocity.len(), samples, false)?;
+    check_count("the constraint moment history", h.constraint_moment.len(), samples, true)?;
+    check_count("the rotation history", h.rotation.len(), samples, true)?;
+    check_count("the angular velocity history", h.angular_velocity.len(), samples, true)?;
     for list in h.displacement.iter().chain(&h.velocity) {
         check_count("a history sample's nodal values", list.len(), h.nodes.len(), true)?;
+    }
+    for list in h.rotation.iter().chain(&h.angular_velocity) {
+        check_count("a history sample's rotational values", list.len(), h.nodes.len(), false)?;
     }
     if !h.nodes.is_empty() {
         w.column_u32(store, "history_nodes", "label", &h.nodes)?;
@@ -331,9 +560,19 @@ fn write_history<S: WriteStore + ?Sized>(store: &mut S, w: &mut StepWriter, h: &
     w.column_f64(store, "history", "energies", 12, &energies)?;
     w.column_f64(store, "history", "momentum", 3, &flat(&h.momentum))?;
     w.column_f64(store, "history", "constraint_force", 3, &flat(&h.constraint_force))?;
+    if !h.constraint_moment.is_empty() {
+        w.column_f64(store, "history", "constraint_moment", 3, &flat(&h.constraint_moment))?;
+    }
     ragged_scalars(store, w, "tables/history/contact_force", &h.contact_force)?;
     ragged_records(store, w, "tables/history/displacement", &h.displacement)?;
-    ragged_records(store, w, "tables/history/velocity", &h.velocity)
+    ragged_records(store, w, "tables/history/velocity", &h.velocity)?;
+    if !h.rotation.is_empty() {
+        ragged_records(store, w, "tables/history/rotation", &h.rotation)?;
+    }
+    if !h.angular_velocity.is_empty() {
+        ragged_records(store, w, "tables/history/angular_velocity", &h.angular_velocity)?;
+    }
+    Ok(())
 }
 
 fn ragged_scalars<S: WriteStore + ?Sized>(store: &mut S, w: &mut StepWriter, name: &str, lists: &[Vec<f64>]) -> Result<()> {
@@ -360,11 +599,18 @@ fn read_history<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<History>
     check_count("the history momentum", momentum.len(), samples, false)?;
     let constraint_force = records::<3>(&r.column_f64("history", "constraint_force", 3)?)?;
     check_count("the history constraint forces", constraint_force.len(), samples, false)?;
+    let constraint_moment = records::<3>(&r.column_f64("history", "constraint_moment", 3)?)?;
+    check_count("the constraint moment history", constraint_moment.len(), samples, true)?;
     let contact_force = scalars(ragged::<_, 1>(r, "tables/history/contact_force", samples)?);
     let displacement = ragged::<_, 3>(r, "tables/history/displacement", samples)?;
     let velocity = ragged::<_, 3>(r, "tables/history/velocity", samples)?;
+    let rotation = read_optional_ragged_f64::<_, 3>(r, "tables/history/rotation", samples)?.unwrap_or_default();
+    let angular_velocity = read_optional_ragged_f64::<_, 3>(r, "tables/history/angular_velocity", samples)?.unwrap_or_default();
     for list in displacement.iter().chain(&velocity) {
         check_count("a history sample's nodal values", list.len(), nodes.len(), true)?;
+    }
+    for list in rotation.iter().chain(&angular_velocity) {
+        check_count("a history sample's rotational values", list.len(), nodes.len(), false)?;
     }
     Ok(History {
         time,
@@ -376,6 +622,9 @@ fn read_history<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<History>
         nodes,
         displacement,
         velocity,
+        constraint_moment,
+        rotation,
+        angular_velocity,
     })
 }
 
@@ -566,12 +815,49 @@ pub fn check(e: &ExplicitResult) -> Result<()> {
     for f in &e.frames {
         check_count("a frame's displacement", f.displacement.len(), e.nodes.len(), true)?;
         check_count("a frame's velocity", f.velocity.len(), e.nodes.len(), true)?;
+        check_count("a frame's rotation", f.rotation.len(), e.nodes.len(), true)?;
+        check_count("a frame's angular velocity", f.angular_velocity.len(), e.nodes.len(), true)?;
+        if f.rotation.is_empty() != f.angular_velocity.is_empty() {
+            return Err(Error::Invalid("a frame's rotation and angular velocity must be both present or both empty".into()));
+        }
         check_count("a frame's stress", f.stress.len(), e.elements.len(), true)?;
         check_count("a frame's strain", f.strain.len(), e.elements.len(), true)?;
         check_count("a frame's plastic strain", f.plastic_strain.len(), e.elements.len(), true)?;
         check_count("a frame's damage", f.damage.len(), e.elements.len(), true)?;
         check_count("a frame's temperature", f.temperature.len(), e.elements.len(), true)?;
         check_count("a frame's erosion", f.failed.len(), e.elements.len(), true)?;
+        if !f.beams.is_empty() {
+            let mut seen = HashSet::with_capacity(f.beams.len());
+            for beam in &f.beams {
+                if !seen.insert(beam.label) {
+                    return Err(Error::Invalid(format!("a frame lists beam element {} twice", beam.label)));
+                }
+                if e.elements.binary_search(&beam.label).is_err() {
+                    return Err(Error::Invalid(format!("a frame's beam element {} is not in the solved elements", beam.label)));
+                }
+            }
+        }
+        if !f.shells.is_empty() {
+            let mut seen = HashSet::with_capacity(f.shells.len());
+            for shell in &f.shells {
+                if !seen.insert(shell.label) {
+                    return Err(Error::Invalid(format!("a frame lists shell element {} twice", shell.label)));
+                }
+                if e.elements.binary_search(&shell.label).is_err() {
+                    return Err(Error::Invalid(format!("a frame's shell element {} is not in the solved elements", shell.label)));
+                }
+            }
+        }
+    }
+    let samples = e.history.time.len();
+    check_count("the constraint moment history", e.history.constraint_moment.len(), samples, true)?;
+    check_count("the rotation history", e.history.rotation.len(), samples, true)?;
+    check_count("the angular velocity history", e.history.angular_velocity.len(), samples, true)?;
+    if e.history.rotation.is_empty() != e.history.angular_velocity.is_empty() {
+        return Err(Error::Invalid("the rotation and angular velocity histories must be both present or both empty".into()));
+    }
+    for list in e.history.rotation.iter().chain(&e.history.angular_velocity) {
+        check_count("a history sample's rotational values", list.len(), e.history.nodes.len(), false)?;
     }
     Ok(())
 }

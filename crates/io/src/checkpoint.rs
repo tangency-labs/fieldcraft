@@ -109,13 +109,15 @@ impl Write for Capped {
     }
 }
 
+const MAX_CHANGED_FIELDS: usize = 4;
+
 /// The first few fields whose values differ between two descriptions, as `` `a.b`, `c` ``.
 fn changed(old: &[u8], new: &[u8]) -> Option<String> {
     fn walk(old: &serde_json::Value, new: &serde_json::Value, path: &str, out: &mut Vec<String>) {
         use serde_json::Value::{Array, Object};
         let below = |key: &str| if path.is_empty() { key.to_string() } else { format!("{path}.{key}") };
         match (old, new) {
-            _ if old == new || out.len() >= 4 => {}
+            _ if old == new || out.len() >= MAX_CHANGED_FIELDS => {}
             (Object(a), Object(b)) => {
                 for (key, v) in a {
                     walk(v, b.get(key).unwrap_or(&serde_json::Value::Null), &below(key), out);
@@ -509,6 +511,29 @@ mod tests {
         let err = CpuCheckpoint::new(path, id, CheckpointOptions { resume: ResumeMode::Newest, ..keep2 }).err().unwrap().to_string();
         assert!(err.contains("directory"), "{err}");
     }
+    #[test]
+    fn corrupt_previous_payload_is_refused_and_keep_one_from_previous_enforces_pair_bound() {
+        let temp = Temp::new().unwrap();
+        let path = temp.file();
+        let prev_path = previous_path(&path);
+        let id = RunIdentity::exact([5; 32], 10_000_000);
+        let keep2 = CheckpointOptions { keep: 2, ..CheckpointOptions::fresh(10, 4096) };
+        let mut store = CpuCheckpoint::new(path.clone(), id, keep2).unwrap();
+        save(&mut store, b"first payload bytes").unwrap();
+        save(&mut store, b"second payload bytes").unwrap();
+        let valid_prev = std::fs::read(&prev_path).unwrap();
+        let mut corrupt_prev = valid_prev.clone();
+        corrupt_prev[HEADER + 1] ^= 0xff;
+        std::fs::write(&prev_path, &corrupt_prev).unwrap();
+        let err = CpuCheckpoint::new(path.clone(), id, CheckpointOptions { resume: ResumeMode::Newest, ..keep2 }).err().unwrap().to_string();
+        assert!(err.contains("damaged"), "{err}");
+        std::fs::write(&prev_path, &valid_prev).unwrap();
+        let tight = CheckpointOptions { resume: ResumeMode::Previous, keep: 1, ..CheckpointOptions::fresh(10, valid_prev.len() as u64 + HEADER as u64 + 16) };
+        let mut store = CpuCheckpoint::new(path, id, tight).unwrap();
+        assert!(load(&mut store, b"first payload bytes").unwrap());
+        let err = save(&mut store, b"third").unwrap_err().to_string();
+        assert!(err.contains("byte bound"), "{err}");
+    }
 }
 
 /// One explicitly granted destination. Checkpoints are kept after success and cancellation;
@@ -647,9 +672,34 @@ impl CpuCheckpoint {
 }
 
 /// Check that the previous generation at `path`, beside the checkpoint used, is the same run's at
-/// any length, so it may be replaced; its step, when its header holds one.
+/// any length and passes its full trailing SHA-256 payload checksum, so it may be replaced; its
+/// step, when its header holds one.
 fn kept_beside(path: &Path, identity: &RunIdentity, max_bytes: u64) -> Result<Option<u64>> {
-    let header = fs::read_stream(path, max_bytes, |r| Ok(Header::read(r)?.0));
+    let header = fs::read_stream(path, max_bytes, |r| {
+        let (header, mut hash) = Header::read(r)?;
+        // Stream remaining bytes while retaining a 32-byte tail for the trailing SHA-256 digest.
+        let mut tail = Vec::with_capacity(64 * 1024 + 32);
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = r.read(&mut buf).map_err(|e| format!("read previous checkpoint: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            tail.extend_from_slice(&buf[..n]);
+            if tail.len() > 32 {
+                let feed = tail.len() - 32;
+                hash.update(&tail[..feed]);
+                tail.drain(..feed);
+            }
+        }
+        if tail.len() != 32 {
+            return Err("checkpoint state checksum is missing; the file is damaged".to_string());
+        }
+        if <[u8; 32]>::from(hash.finalize()) != tail.as_slice() {
+            return Err("checkpoint state checksum differs; the file is damaged".to_string());
+        }
+        Ok(header)
+    });
     match header {
         Ok(h) if h.split.as_ref().map_or(h.full == identity.full, |s| s.base == identity.base) => Ok(h.step()),
         Ok(_) => Err("it is a checkpoint of another model, geometry or solver settings".to_string()),
@@ -871,7 +921,7 @@ impl Store for CpuCheckpoint {
         let should_rotate = self.keep == 2 && !self.discard_newest && existing_main.is_some();
         let prev_after = if should_rotate {
             existing_main.unwrap_or(0)
-        } else if self.keep == 2 && self.has_previous {
+        } else if self.has_previous {
             fs::regular_file_len(&prev_path).map_err(lbm)?.unwrap_or(0)
         } else {
             0

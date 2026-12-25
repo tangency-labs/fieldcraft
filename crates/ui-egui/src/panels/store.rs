@@ -249,36 +249,23 @@ const LEGACY_RESULTS: (&str, &str) = ("results", "fieldcraft.results");
 /// The right column's id in layouts saved while Study filled it.
 const LEGACY_RIGHT_COLUMN: &str = "col-right";
 
-/// Migrates a layout saved before the dock and the compact Study card: the History section takes
-/// the folded dock's height when it holds the old fixed strip height, Results becomes Study in its
-/// place (its section, size and column), and a Study docked in the old right column gets the
-/// compact card's placement ([`compact_study`]); `None` when none applies.
+/// Migrates a layout saved before the dock and the compact Study card: History's placements take
+/// the dock's heights ([`history_heights`]), Results becomes Study in its place (its section, size
+/// and column), and a Study docked in the old right column gets the compact card's placement
+/// ([`compact_study`]); `None` when none applies.
 fn migrate(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut raw: serde_json::Value = serde_json::from_slice(bytes).ok()?;
     let layout = raw.get_mut("layout")?;
-    let folded = f64::from(crate::dock::height(false));
-    let dock_heights = [folded, f64::from(crate::dock::height(true))];
-    let mut old_strip = false;
+    let mut changed = false;
     for section in layout.get_mut("sections")?.as_array_mut()?.iter_mut().filter_map(serde_json::Value::as_object_mut) {
-        let holds_history = section.get("tabs").and_then(serde_json::Value::as_array).is_some_and(|t| t.iter().any(|t| *t == PANEL_HISTORY));
-        let height = section.get("size").and_then(|s| s.get("height")).and_then(serde_json::Value::as_f64);
-        // The dock's heights are whole points, saved exactly.
-        let outside = height.is_some_and(|h| !dock_heights.contains(&h));
-        if let (true, true, Some(size)) = (holds_history, outside, section.get_mut("size").and_then(serde_json::Value::as_object_mut)) {
-            size.insert("height".into(), folded.into());
-            old_strip = true;
+        if section.get("tabs").and_then(serde_json::Value::as_array).is_some_and(|t| t.iter().any(|t| *t == PANEL_HISTORY)) {
+            changed |= history_heights(section);
         }
     }
     let instances = layout.get_mut("instances")?.as_array_mut()?;
-    let history_size = instances
-        .iter_mut()
-        .find(|i| i["id"] == PANEL_HISTORY)
-        .and_then(|i| i.get_mut("memory")?.get_mut("size")?.as_object_mut())
-        .filter(|_| old_strip);
-    if let Some(size) = history_size {
-        size.insert("height".into(), folded.into());
+    if let Some(memory) = instances.iter_mut().find(|i| i["id"] == PANEL_HISTORY).and_then(|i| i.get_mut("memory")?.as_object_mut()) {
+        changed |= history_heights(memory);
     }
-    let mut changed = old_strip;
     let has_study = instances.iter().any(|i| i["id"] == PANEL_STUDY);
     let results = if has_study {
         None
@@ -304,6 +291,33 @@ fn migrate(bytes: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     serde_json::to_vec(&raw).ok()
+}
+
+/// History's heights in a placement saved before the dock (`place`: a section or the panel's
+/// memory, with its `location` and `size`): docked at the bottom, or returning there from a native
+/// window, a height other than the dock's (the old fixed strip's) takes the folded dock's; floating
+/// or in a window, a height under the dock's lane (History's least) rises to it.
+fn history_heights(place: &mut serde_json::Map<String, serde_json::Value>) -> bool {
+    let folded = f64::from(crate::dock::height(false));
+    // The dock's heights are whole points, saved exactly.
+    let dock = [folded, f64::from(crate::dock::height(true))];
+    let fit = |size: Option<&mut serde_json::Value>, bottom: bool| {
+        let Some(size) = size.and_then(serde_json::Value::as_object_mut) else { return false };
+        let Some(h) = size.get("height").and_then(serde_json::Value::as_f64) else { return false };
+        let to = if bottom && !dock.contains(&h) { folded } else { h.max(f64::from(crate::dock::LANE)) };
+        if to == h {
+            return false;
+        }
+        size.insert("height".into(), to.into());
+        true
+    };
+    let location = place.get("location").cloned().unwrap_or_default();
+    let mut changed = fit(place.get_mut("size"), location["type"] == "dock" && location["zone"] == "bottom");
+    if let Some(back) = place.get_mut("location").and_then(|l| l.get_mut("return_to")).and_then(serde_json::Value::as_object_mut) {
+        let bottom = back.get("zone").is_some_and(|z| *z == "bottom");
+        changed |= fit(back.get_mut("size"), bottom);
+    }
+    changed
 }
 
 /// The browser's default width before the compact browser: a saved width of exactly this was
@@ -609,6 +623,32 @@ mod tests {
         let history = loaded.containing(&InstanceId::new(PANEL_HISTORY).unwrap()).unwrap();
         assert!((history.size.height - crate::dock::height(false)).abs() < 1e-6);
         assert_compact_study(&loaded);
+    }
+
+    /// A v0.10.1 layout with History in a native window that returns to the old 40 pt strip loads
+    /// kept: the return takes the folded dock's height and the window keeps its own.
+    #[test]
+    fn a_v0_10_1_native_history_carries_over() {
+        let reg = build_registry().unwrap();
+        let mut saved: serde_json::Value = serde_json::from_str(include_str!("testdata/layout-v0.10.1.json")).unwrap();
+        let window = json!({"type": "window", "host": "win-history", "origin": {"x": 40.0, "y": 60.0},
+            "return_to": {"zone": "bottom", "index": 3, "size": {"width": 640.0, "height": 40.0}, "collapsed": false}});
+        for section in saved["layout"]["sections"].as_array_mut().unwrap().iter_mut().filter(|s| s["id"] == "sec-history") {
+            section["location"] = window.clone();
+            section["size"] = json!({"width": 640.0, "height": 300.0});
+        }
+        for instance in saved["layout"]["instances"].as_array_mut().unwrap().iter_mut().filter(|i| i["id"] == PANEL_HISTORY) {
+            instance["memory"]["location"] = window.clone();
+            instance["memory"]["size"] = json!({"width": 640.0, "height": 300.0});
+        }
+        let raw = RawJson::from_json_string(saved.to_string()).unwrap();
+        let (loaded, _) = FieldCraftLayoutStore::load_from_prefs(&Prefs { panel_layout: Some(raw), ..Prefs::default() }, &reg, true).unwrap();
+        let browser = loaded.containing(&InstanceId::new(PANEL_BROWSER).unwrap()).unwrap();
+        assert!((browser.size.width - 333.0).abs() < 1e-6, "the saved layout is kept, not reset");
+        let history = loaded.containing(&InstanceId::new(PANEL_HISTORY).unwrap()).unwrap();
+        let SectionLocation::Window { return_to, .. } = &history.location else { panic!("{:?}", history.location) };
+        assert!((return_to.size.height - crate::dock::height(false)).abs() < 1e-6, "{return_to:?}");
+        assert!((history.size.height - 300.0).abs() < 1e-6, "the window keeps its height: {:?}", history.size);
     }
 
     /// Study's compact placement: docked right in [`STUDY_COLUMN`], the card's width, no dragged height.

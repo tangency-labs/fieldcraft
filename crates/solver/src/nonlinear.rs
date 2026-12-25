@@ -267,6 +267,17 @@ pub struct Frame {
     /// without contact or once the frames hold [`MAX_FIELD_VALUES`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contacts: Vec<ContactResult>,
+    /// The equivalent plastic strain at the increment's converged and committed state, averaged
+    /// at the nodes as [`StaticResult::plastic_strain`] is, per node in [`StaticResult::nodes`]
+    /// order; empty when the step's output does not request plastic strain, no element is
+    /// plastic, or once the step's frames hold [`MAX_FIELD_VALUES`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plastic_strain: Vec<f64>,
+    /// The same at the integration points, per element in [`StaticResult::elements`] order, as
+    /// [`ElementStress::plastic_strain`] (empty for an elastic element); empty when
+    /// [`Frame::plastic_strain`] is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub element_plastic_strain: Vec<Vec<f64>>,
 }
 
 impl Frame {
@@ -280,6 +291,12 @@ impl Frame {
     /// step with contact pairs).
     pub fn has_contacts(&self) -> bool {
         !self.contacts.is_empty()
+    }
+
+    /// Whether the frame kept the equivalent plastic strain (only with plastic strain in the
+    /// step's output and a plastic element, and not past [`MAX_FIELD_VALUES`]).
+    pub fn has_plastic_strain(&self) -> bool {
+        !self.plastic_strain.is_empty()
     }
 
     /// The reaction force at the node of index `i` (zero when it carries none).
@@ -328,6 +345,15 @@ pub struct History {
 }
 
 impl History {
+    /// Whether frame `k` is the step's final state, whose fields the result holds itself: the
+    /// last frame, with every converged increment's frame kept (none dropped at the frame cap),
+    /// at the final `displacement`.
+    pub fn is_final_frame(&self, k: usize, displacement: &[[f64; 3]]) -> bool {
+        k.checked_add(1) == Some(self.frames.len())
+            && self.increments.iter().filter(|i| i.converged).count().checked_add(1) == Some(self.frames.len())
+            && self.frames.get(k).is_some_and(|f| f.displacement == displacement)
+    }
+
     /// The load factor of every frame.
     pub fn load_factors(&self) -> Vec<f64> {
         self.frames.iter().map(|f| f.load_factor).collect()
@@ -339,9 +365,10 @@ impl History {
 pub const MAX_FRAME_VALUES: usize = 30_000_000;
 
 /// Most values the frames of one step keep for their fields, apart from [`MAX_FRAME_VALUES`]
-/// (6 per node per frame for the stress when the step's output requests it,
-/// [`CONTACT_FRAME_VALUES`] per secondary node for each contact): past it the frames keep
-/// displacements and reactions only, as many as before.
+/// (6 per node per frame for the stress when the step's output requests it, with a plastic
+/// element one per node and one per integration point of a plastic element for the plastic
+/// strain when the output requests that, [`CONTACT_FRAME_VALUES`] per secondary node for each
+/// contact): past it the frames keep displacements and reactions only, as many as before.
 pub const MAX_FIELD_VALUES: usize = 30_000_000;
 
 /// The values a frame keeps per secondary node of a contact: pressure, multiplier, gap and
@@ -1629,7 +1656,7 @@ fn scheduled(
     for (name, path) in &settings.load_paths {
         let load = model.load(name).ok_or_else(|| Error::Invalid(format!("load `{name}` is missing")))?;
         let refused = match load {
-            Load::Temperature { .. } => Some("a temperature load (the step's temperature field ramps as a whole)"),
+            l if l.is_temperature() => Some("a temperature load (the step's temperature field ramps as a whole)"),
             l if l.is_thermal() => Some("a heat load (the step's temperature field ramps as a whole)"),
             Load::Pressure { .. } if settings.nonlinear_geometry => Some("a follower pressure"),
             _ => None,
@@ -1775,7 +1802,7 @@ fn chain_results(
     Ok(out)
 }
 
-/// The model with a buckling mode, scaled to a largest component of `scale`, added to its node
+/// The model with a buckling mode, scaled to a largest translation of `scale`, added to its node
 /// coordinates (the buckling step solved first), and a note saying so.
 fn imperfect(model: &Model, imperfection: &Imperfection, limits: &Limits) -> Result<(Model, String)> {
     let Imperfection { step, mode, scale } = imperfection;
@@ -1894,7 +1921,7 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
             None => MaterialModel::from_elasticity(&e.d, e.hyperelastic.as_ref()),
         })
         .collect();
-    let setup = Setup { model, resolved: &resolved, mesh: &mesh, step };
+    let setup = Setup { model, resolved: &resolved, mesh: &mesh, step, sector: None };
     let red = reduction_from(&setup, true, &graph, budget(limits, &mesh, &graph, 1), prev_state.map(|_| u0.as_slice()), &mut warnings)?;
     let couplings = FiniteCouplings::new(model, &resolved, &mesh, step, &red, settings.nonlinear_geometry)?;
     if prev_state.is_some() && !couplings.is_empty() {
@@ -1998,7 +2025,18 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
     let neq = problem.red.neq();
     let frame_stress = step.output.contains(&OutputVariable::Stress);
     let stress_values = if frame_stress { 6 * mesh.labels.len() } else { 0 };
-    let fields = stress_values + problem.contacts.iter().map(|c| CONTACT_FRAME_VALUES * c.nodes.len()).sum::<usize>();
+    // The plastic strain: one value per node, and one per integration point of a plastic element
+    // (its history holds `history_len` values per point).
+    let plastic_points: usize = problem
+        .materials
+        .iter()
+        .zip(&problem.committed0)
+        .filter(|(m, _)| matches!(m, MaterialModel::Plastic(_)))
+        .map(|(m, h)| h.len() / m.history_len().max(1))
+        .sum();
+    let frame_plastic = step.output.contains(&OutputVariable::PlasticStrain) && plastic_points > 0;
+    let plastic_values = if frame_plastic { mesh.labels.len() + plastic_points } else { 0 };
+    let fields = stress_values + plastic_values + problem.contacts.iter().map(|c| CONTACT_FRAME_VALUES * c.nodes.len()).sum::<usize>();
     let (init_scale, init_moment) = if let Some(es) = prev_state {
         let (ef, em) = norm_inf_split(&es.external, &rotation);
         let (inf, inm) = norm_inf_split(&es.internal, &rotation);
@@ -2014,6 +2052,7 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
         fields_full: false,
         values: 3 * mesh.labels.len(),
         frame_stress,
+        frame_plastic,
         fields,
     };
     let mut run = Run {
@@ -2234,6 +2273,7 @@ struct FrameRecorder {
     fields_full: bool,
     values: usize,
     frame_stress: bool,
+    frame_plastic: bool,
     fields: usize,
 }
 
@@ -2294,12 +2334,12 @@ impl FrameRecorder {
             point_motion.into_iter().zip(point_reaction).map(|(displacement, reaction)| PointFrame { displacement, reaction }).collect();
         if !self.fields_full && self.field_values.saturating_add(self.fields) > MAX_FIELD_VALUES {
             warnings.push(format!(
-                "the frames keep their stress and contact fields up to the one before load factor {lambda}: the step keeps at most {MAX_FIELD_VALUES} field values"
+                "the frames keep their stress, plastic strain and contact fields up to the one before load factor {lambda}: the step keeps at most {MAX_FIELD_VALUES} field values"
             ));
             self.fields_full = true;
         }
-        let (stress, contacts) = if self.fields_full {
-            (Vec::new(), Vec::new())
+        let (stress, contacts, plastic_strain, element_plastic_strain) = if self.fields_full {
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new())
         } else {
             self.field_values += self.fields;
             let augmentations = history.increments.iter().map(|i| i.augmentations).sum();
@@ -2307,10 +2347,24 @@ impl FrameRecorder {
                 Some(s) => s.contacts,
                 None => run.problem.contacts.iter().zip(&at.contact).map(|(c, s)| c.result(mesh, s, augmentations)).collect(),
             };
-            let stress = if self.frame_stress { stresses(mesh, &run.problem, u, &displacement, lambda, &at.history)?.1 } else { Vec::new() };
-            (stress, contacts)
+            let state = if self.frame_stress { Some(stresses(mesh, &run.problem, u, &displacement, lambda, &at.history)?) } else { None };
+            let (at_points, plastic) = match (self.frame_plastic, state.as_ref()) {
+                (false, _) => (Vec::new(), Vec::new()),
+                (true, Some(s)) => (s.elements.iter().map(|e| e.plastic_strain.clone()).collect(), s.plastic_strain.clone()),
+                (true, None) => plastic_strains(mesh, &run.problem, &at.history)?,
+            };
+            (state.map(|s| s.stress).unwrap_or_default(), contacts, plastic, at_points)
         };
-        history.frames.push(Frame { load_factor: lambda, displacement, reaction, reference_points, stress, contacts });
+        history.frames.push(Frame {
+            load_factor: lambda,
+            displacement,
+            reaction,
+            reference_points,
+            stress,
+            contacts,
+            plastic_strain,
+            element_plastic_strain,
+        });
         Ok(())
     }
 }
@@ -2360,7 +2414,7 @@ fn finish(
         .zip(point_motion.iter().zip(&point_reaction))
         .map(|(p, (d, r))| PointResult { name: p.name.clone(), label: p.label, displacement: *d, reaction: *r })
         .collect();
-    let (elements, stress) = stresses(mesh, problem, &u, &displacement, lambda, committed)?;
+    let State { elements, stress, plastic_strain } = stresses(mesh, problem, &u, &displacement, lambda, committed)?;
     let von_mises = stress.iter().map(von_mises).collect();
     let scale = crate::system::balance_scale(&applied_total, &reaction_total, &reaction);
     let ground = mesh.discrete.ground_force(&u, mesh);
@@ -2389,22 +2443,34 @@ fn finish(
         temperature: None,
         nonlinear: Some(history),
         contacts,
+        plastic_strain,
     })
+}
+
+/// The element and nodal fields of one state ([`stresses`]).
+struct State {
+    elements: Vec<ElementStress>,
+    /// Averaged at the nodes over the elements that share them.
+    stress: Vec<[f64; 6]>,
+    /// The equivalent plastic strain averaged at the nodes over the plastic elements that share
+    /// them (zero at nodes of elastic elements only); empty when no element is plastic.
+    plastic_strain: Vec<f64>,
 }
 
 /// The stresses at the state `u`, λ with the material history `committed`: every element's at its
 /// integration points and extrapolated to its nodes (with the equivalent plastic strain of a
 /// plastic material), and their average at the mesh's nodes (`displacement` is `u` per node).
-fn stresses(
-    mesh: &Mesh,
-    problem: &Problem,
-    u: &[f64],
-    displacement: &[[f64; 3]],
-    lambda: f64,
-    committed: &[Vec<f64>],
-) -> Result<(Vec<ElementStress>, Vec<[f64; 6]>)> {
-    #[allow(clippy::type_complexity)]
-    let all_points = parallel::map_grained(mesh.elements.len(), GRAIN, |i| -> Result<(Vec<PointStress>, Vec<f64>, &'static ElementType, Rule)> {
+///
+/// The equivalent plastic strain goes to the nodes as the stresses do, by the element's
+/// extrapolation from its integration points (Hinton and Campbell 1974), and is then averaged
+/// over the plastic elements at each node only. An elastic element's zero would halve the value
+/// at the edge of a plastic region and hide it from a strain-limit check. Extrapolation may
+/// overshoot below zero near the elastic–plastic boundary; the equivalent plastic strain never
+/// decreases from zero (its rate is √(2/3) times the non-negative consistency parameter, Simo and
+/// Hughes, *Computational Inelasticity*, Springer 1998, Box 3.2), so a negative extrapolated
+/// value is taken as zero.
+fn stresses(mesh: &Mesh, problem: &Problem, u: &[f64], displacement: &[[f64; 3]], lambda: f64, committed: &[Vec<f64>]) -> Result<State> {
+    let all_points = parallel::map_grained(mesh.elements.len(), GRAIN, |i| -> Result<(Vec<PointStress>, &'static ElementType, Rule)> {
         let el = mesh.elements.get(i).ok_or_else(|| Error::Internal("element index".into()))?;
         let at = |err| Error::element(el.label, err);
         let ue = problem.element_vector(i, u);
@@ -2423,41 +2489,102 @@ fn stresses(
             }
         }
         .map_err(at)?;
-        let len = material.history_len();
-        let plastic: Vec<f64> = if len > 0 {
-            kernel.points_history(material, history).chunks(len).filter_map(|h| material.plastic_strain(h)).collect()
-        } else {
-            Vec::new()
-        };
-        Ok((points, plastic, kernel.ty(), kernel.rule()))
+        Ok((points, kernel.ty(), kernel.rule()))
     });
-    let mut extrapolations: Vec<(&'static ElementType, Rule, Extrapolation)> = Vec::new();
+    let (at_points, plastic_strain) = plastic_strains(mesh, problem, committed)?;
+    let mut extrapolations = Extrapolations::default();
     let mut elements = Vec::with_capacity(mesh.elements.len());
-    let mut sum = vec![[0.0; 6]; mesh.labels.len()];
-    let mut count = vec![0u32; mesh.labels.len()];
-    for (el, computed) in mesh.elements.iter().zip(all_points) {
-        let (points, plastic_strain, ty, rule) = computed?;
+    let mut nodal_stress = NodalAverage::new(mesh.labels.len());
+    for ((el, computed), plastic_strain) in mesh.elements.iter().zip(all_points).zip(at_points) {
+        let (points, ty, rule) = computed?;
         let values: Vec<[f64; 6]> = points.iter().map(|p| p.stress).collect();
-        let index = match extrapolations.iter().position(|(t, r, _)| std::ptr::eq(*t, ty) && *r == rule) {
+        let nodal = extrapolations.of(ty, rule, el.label)?.apply(&values);
+        nodal_stress.add(&el.nodes, &nodal);
+        elements.push(ElementStress { label: el.label, kind: el.kind, points, nodal, plastic_strain });
+    }
+    Ok(State { elements, stress: nodal_stress.mean(), plastic_strain })
+}
+
+/// The equivalent plastic strain of the material history `committed`: per element at its
+/// integration points (empty for an elastic element), and at the nodes as [`stresses`] says
+/// (empty when no element is plastic). Only the history is read, so a frame that keeps the
+/// plastic strain without the stress costs no stress recovery.
+fn plastic_strains(mesh: &Mesh, problem: &Problem, committed: &[Vec<f64>]) -> Result<(Vec<Vec<f64>>, Vec<f64>)> {
+    let mut extrapolations = Extrapolations::default();
+    let mut at_points = Vec::with_capacity(mesh.elements.len());
+    let mut nodal = NodalAverage::new(mesh.labels.len());
+    for (i, el) in mesh.elements.iter().enumerate() {
+        let material = problem.materials.get(i).ok_or_else(|| Error::Internal("element material".into()))?;
+        let len = material.history_len();
+        if !matches!(material, MaterialModel::Plastic(_)) || len == 0 {
+            at_points.push(Vec::new());
+            continue;
+        }
+        let kernel = el.kernel()?;
+        let history = committed.get(i).map(Vec::as_slice).unwrap_or_default();
+        let values: Vec<f64> = kernel.points_history(material, history).chunks(len).filter_map(|h| material.plastic_strain(h)).collect();
+        let x = extrapolations.of(kernel.ty(), kernel.rule(), el.label)?;
+        // One value per integration point, as the stresses.
+        if values.len() != x.points {
+            return Err(Error::Internal(format!(
+                "element {}: {} equivalent plastic strains for the {} integration points its extrapolation takes",
+                el.label,
+                values.len(),
+                x.points
+            )));
+        }
+        let at_nodes = x.apply(&values.iter().map(|v| [*v]).collect::<Vec<_>>());
+        nodal.add(&el.nodes, &at_nodes.iter().map(|[v]| [v.max(0.0)]).collect::<Vec<_>>());
+        at_points.push(values);
+    }
+    let any = at_points.iter().any(|p| !p.is_empty());
+    let nodal = if any { nodal.mean().into_iter().map(|[v]| v).collect() } else { Vec::new() };
+    Ok((at_points, nodal))
+}
+
+/// The extrapolations of the element types and rules met so far.
+#[derive(Default)]
+struct Extrapolations(Vec<(&'static ElementType, Rule, Extrapolation)>);
+
+impl Extrapolations {
+    fn of(&mut self, ty: &'static ElementType, rule: Rule, label: u32) -> Result<&Extrapolation> {
+        let index = match self.0.iter().position(|(t, r, _)| std::ptr::eq(*t, ty) && *r == rule) {
             Some(i) => i,
             None => {
-                extrapolations.push((ty, rule, extrapolation(ty, rule).map_err(|err| Error::element(el.label, err))?));
-                extrapolations.len() - 1
+                self.0.push((ty, rule, extrapolation(ty, rule).map_err(|err| Error::element(label, err))?));
+                self.0.len() - 1
             }
         };
-        let nodal = extrapolations.get(index).map(|(_, _, x)| x.apply(&values)).unwrap_or_default();
-        for (n, s) in el.nodes.iter().zip(&nodal) {
-            if let (Some(acc), Some(c)) = (sum.get_mut(*n), count.get_mut(*n)) {
-                for k in 0..6 {
-                    acc[k] += s[k];
+        self.0.get(index).map(|(_, _, x)| x).ok_or_else(|| Error::Internal("extrapolation".into()))
+    }
+}
+
+/// Element values at their nodes, summed and counted per mesh node, then averaged (zero where
+/// no element added any).
+struct NodalAverage<const N: usize> {
+    sum: Vec<[f64; N]>,
+    count: Vec<u32>,
+}
+
+impl<const N: usize> NodalAverage<N> {
+    fn new(nodes: usize) -> Self {
+        NodalAverage { sum: vec![[0.0; N]; nodes], count: vec![0; nodes] }
+    }
+
+    fn add(&mut self, nodes: &[usize], values: &[[f64; N]]) {
+        for (n, v) in nodes.iter().zip(values) {
+            if let (Some(acc), Some(c)) = (self.sum.get_mut(*n), self.count.get_mut(*n)) {
+                for k in 0..N {
+                    acc[k] += v[k];
                 }
                 *c += 1;
             }
         }
-        elements.push(ElementStress { label: el.label, kind: el.kind, points, nodal, plastic_strain });
     }
-    let stress: Vec<[f64; 6]> = sum.iter().zip(&count).map(|(s, c)| s.map(|v| if *c > 0 { v / f64::from(*c) } else { 0.0 })).collect();
-    Ok((elements, stress))
+
+    fn mean(self) -> Vec<[f64; N]> {
+        self.sum.into_iter().zip(self.count).map(|(s, c)| if c > 0 { s.map(|v| v / f64::from(c)) } else { [0.0; N] }).collect()
+    }
 }
 
 /// What one arc-length increment starts from: the tangent at the converged state, factored, and
@@ -2849,7 +2976,7 @@ mod tests {
         let mesh = Mesh::new(model, &resolved, limits.max_dofs).unwrap();
         let graph = pattern(&mesh);
         let mut warnings = Vec::new();
-        let setup = Setup { model, resolved: &resolved, mesh: &mesh, step };
+        let setup = Setup { model, resolved: &resolved, mesh: &mesh, step, sector: None };
         let red = reduction(&setup, true, &graph, budget(&limits, &mesh, &graph, 1), &mut warnings).unwrap();
         let couplings = FiniteCouplings::new(model, &resolved, &mesh, step, &red, settings.nonlinear_geometry).unwrap();
         let dead = loads(model, &resolved, &mesh, step, &red.active).unwrap();
@@ -3289,7 +3416,7 @@ mod tests {
         let Procedure::NonlinearStatic(settings) = &step.procedure else { panic!("expected nonlinear static step") };
         let graph = pattern(mesh);
         let mut warnings = Vec::new();
-        let setup = Setup { model, resolved, mesh, step };
+        let setup = Setup { model, resolved, mesh, step, sector: None };
         let red = reduction(&setup, true, &graph, budget(&limits, mesh, &graph, 1), &mut warnings).unwrap();
         let couplings = FiniteCouplings::new(model, resolved, mesh, step, &red, settings.nonlinear_geometry).unwrap();
         let mut dead_end = loads(model, resolved, mesh, step, &red.active).unwrap();

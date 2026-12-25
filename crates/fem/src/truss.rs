@@ -141,6 +141,40 @@ impl<'a> Truss<'a> {
         Ok(k)
     }
 
+    /// The initial-stress (geometric) stiffness of the member under the stresses of
+    /// [`Self::stresses_with`] at its integration points (3n × 3n, translations node by node):
+    /// K_σ,ab = ∫ N (Nₐ′/J)(N_b′/J) I ds with the axial force N = A tᵀ σ t. This is the solids'
+    /// ∫ (∇Nₐ · σ ∇N_b) I dV for a uniaxial stress along the tangent: for rod2 the string
+    /// matrix (N/L) [[I, −I], [−I, I]] of the total Lagrangian truss at its reference state
+    /// (K.-J. Bathe, *Finite Element Procedures*, 2nd ed., 2014, ch. 6; Cook, Malkus, Plesha &
+    /// Witt 2002, ch. 18), which gives a member in tension a transverse stiffness N/L
+    /// and nothing for bending: a truss carries no moment, so it never buckles on its own, only
+    /// as part of a mechanism the preload stiffens or softens.
+    pub fn geometric_stiffness(&self, area: f64, stress: &[[f64; 6]]) -> Result<Matrix> {
+        let points = self.points()?;
+        if stress.len() != points.len() {
+            return Err(Error::Invalid(format!("{} stresses for {} integration points", stress.len(), points.len())));
+        }
+        let n = self.nodes();
+        let mut k = Matrix::zeros(3 * n);
+        for (p, s) in points.iter().zip(stress) {
+            if s.iter().any(|v| !v.is_finite()) {
+                return Err(Error::Invalid("stresses must be finite".into()));
+            }
+            let force = area * axial(s, p.tangent, false);
+            let factor = force * p.weight * p.jacobian;
+            for i in 0..n {
+                for j in 0..n {
+                    let v = factor * p.ds[i] * p.ds[j];
+                    for c in 0..3 {
+                        k.add(3 * i + c, 3 * j + c, v);
+                    }
+                }
+            }
+        }
+        Ok(k)
+    }
+
     /// The consistent mass per direction (n × n).
     pub fn mass(&self, density: f64, area: f64) -> Result<Matrix> {
         let n = self.nodes();
@@ -349,6 +383,45 @@ mod tests {
             x.push([0, 1, 2].map(|k| (a[k] + b[k]) / 2.0));
         }
         x
+    }
+
+    #[test]
+    fn a_rod_in_tension_has_the_string_stiffness() {
+        // Under a uniform axial force N, rod2 and rod3 give the string matrix's N/L per unit
+        // relative end motion, the same along every direction.
+        let (area, force) = (3.0, 12.0);
+        for kind in [ElementKind::Rod2, ElementKind::Rod3] {
+            let x = straight(kind);
+            let t = Truss::new(kind, &x).unwrap();
+            let l = t.length().unwrap();
+            let dir = [2.0 / l, 2.0 / l, 1.0 / l];
+            let stress = vec![uniaxial(force / area, dir, 1.0); t.abscissae().len()];
+            let k = t.geometric_stiffness(area, &stress).unwrap();
+            for i in 0..k.n {
+                for j in 0..k.n {
+                    assert!((k.get(i, j) - k.get(j, i)).abs() < 1e-14);
+                }
+            }
+            // A transverse motion linear along the member (one end held): work N/L per unit².
+            let normal = [1.0 / 3f64.sqrt(), -1.0 / 3f64.sqrt(), 0.0];
+            let normal = {
+                let d = normal.iter().zip(&dir).map(|(a, b)| a * b).sum::<f64>();
+                let v = [0, 1, 2].map(|c| normal[c] - d * dir[c]);
+                let m = norm(v);
+                v.map(|c| c / m)
+            };
+            let s_of = |p: &[f64; 3]| (0..3).map(|c| (p[c] - x[0][c]) * dir[c]).sum::<f64>() / l;
+            let u: Vec<f64> = x.iter().flat_map(|p| normal.map(|c| c * s_of(p))).collect();
+            let work: f64 = u.iter().zip(k.mul_vec(&u)).map(|(a, b)| a * b).sum();
+            assert!((work - force / l).abs() < 1e-12, "{kind:?} {work} {}", force / l);
+            // Rigid translations carry no geometric stiffness.
+            for d in 0..3 {
+                let u: Vec<f64> = (0..k.n).map(|a| if a % 3 == d { 1.0 } else { 0.0 }).collect();
+                assert!(k.mul_vec(&u).iter().all(|f| f.abs() < 1e-12), "{kind:?}");
+            }
+            assert!(t.geometric_stiffness(area, &stress[1..]).is_err());
+            assert!(t.geometric_stiffness(area, &vec![[f64::NAN; 6]; stress.len()]).is_err());
+        }
     }
 
     #[test]

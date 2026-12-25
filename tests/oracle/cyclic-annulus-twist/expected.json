@@ -1,0 +1,76 @@
+{
+ "title": "Annulus twisted in its plane, one sector of twelve by cyclic symmetry",
+ "kind": "theory",
+ "source": "Timoshenko and Goodier, Theory of Elasticity, 3rd ed., McGraw-Hill 1970, ch. 4 (plane stress in polar coordinates, stress function C θ): u_θ = A r + B/r between u_θ(a) = 0 and u_θ(b) = δ",
+ "quantities": [
+  {
+   "id": "ut_low",
+   "quantity": "tangential displacement u_y at r = 60 on the low cut (60, 0)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Twist",
+     "at": [
+      [
+       60.0,
+       0,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/1"
+   },
+   "value": 0.005555555555555556,
+   "tolerance": {
+    "relative": 0.001
+   },
+   "reason": "32 quadratic elements resolve A r + B/r to well under 0.1%"
+  },
+  {
+   "id": "ux_high",
+   "quantity": "u_x = −u_θ sin 30° at r = 60 on the high cut, 30° on",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Twist",
+     "at": [
+      [
+       51.96152422706632,
+       29.999999999999996,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": -0.0027777777777777775,
+   "tolerance": {
+    "relative": 0.001
+   },
+   "reason": "as on the low cut, turned by one sector"
+  },
+  {
+   "id": "shear_bore",
+   "quantity": "shear stress τ_rθ = σ_xy at the bore on the low cut (20, 0)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Twist",
+     "at": [
+      [
+       20.0,
+       0,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/stress/3"
+   },
+   "value": 16.826923076923077,
+   "tolerance": {
+    "relative": 0.01
+   },
+   "reason": "stress extrapolated to the bore, where a²/r² is steepest"
+  }
+ ]
+}

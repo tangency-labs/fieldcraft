@@ -108,6 +108,9 @@ pub enum Source {
     /// A frictionless or cylindrical support: d · u = value along a direction of its own at a
     /// node ([`support_rows`]).
     Support,
+    /// A cyclic symmetry: the high cut's node follows the low cut's turned by a sector
+    /// (`crate::cyclic`).
+    Cyclic,
     /// A mechanical connector kinematic constraint ([`connector_rows`]).
     Connector {
         grounded: bool,
@@ -120,6 +123,7 @@ impl Source {
             Source::Coupling => "coupling",
             Source::Symmetry | Source::Support => "boundary condition",
             Source::Tie => "tie",
+            Source::Cyclic => "cyclic symmetry",
             Source::Connector { .. } => "connector",
         }
     }
@@ -131,7 +135,7 @@ const NEGLIGIBLE: f64 = 1e-10;
 /// A tie row whose free coefficients, once the constraints before it are substituted, are all
 /// below this fraction of the coefficients that cancelled to give them nearly repeats those
 /// constraints: eliminating it would divide by round-off (#389), so it is a conflict.
-const NEARLY_REPEATED: f64 = 1e-4;
+pub(crate) const NEARLY_REPEATED: f64 = 1e-4;
 
 /// A row held by prescribed values alone is consistent with them when its residual is below this
 /// fraction of the size of its terms.
@@ -139,6 +143,15 @@ const CONSISTENT: f64 = 1e-9; // unit-factors: relative to the row's terms
 
 /// Bytes in a gigabyte, for messages.
 const GIGABYTE: f64 = 1e9; // unit-factors: bytes of memory, not a physical quantity
+
+/// The degree of freedom of a row's largest coefficient, the first of equal ones.
+pub(crate) fn largest_term(terms: &[(usize, f64)]) -> Option<usize> {
+    let largest = terms.iter().fold(None, |best: Option<(usize, f64)>, t| match best {
+        Some(b) if b.1.abs() >= t.1.abs() => Some(b),
+        _ => Some(*t),
+    });
+    largest.map(|(dof, _)| dof)
+}
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
@@ -356,15 +369,6 @@ pub fn connector_rows<'m>(model: &Model, resolved: &'m Resolved, mesh: &Mesh) ->
         let slot = mesh.layout.slot(label)?;
         mesh.layout.kinds(slot).contains(kind).then(|| mesh.layout.dof(slot, kind)).flatten()
     };
-    let best_pivot = |terms: &[(usize, f64)]| -> Option<usize> {
-        terms
-            .iter()
-            .fold(None, |best: Option<(usize, f64)>, &t| match best {
-                Some(b) if b.1.abs() >= t.1.abs() => Some(b),
-                _ => Some(t),
-            })
-            .map(|(d, _)| d)
-    };
     for c in &resolved.connectors {
         let locked = c.kind.locked_dofs();
         if !locked.iter().any(|&l| l) {
@@ -421,7 +425,7 @@ pub fn connector_rows<'m>(model: &Model, resolved: &'m Resolved, mesh: &Mesh) ->
                         }
                     }
                 }
-                if let Some(pivot) = best_pivot(&b_terms).or_else(|| best_pivot(&terms)) {
+                if let Some(pivot) = largest_term(&b_terms).or_else(|| largest_term(&terms)) {
                     rows.push(Row { terms, pivot, value: 0.0, coupling: &c.name, source });
                 }
             } else {
@@ -433,7 +437,7 @@ pub fn connector_rows<'m>(model: &Model, resolved: &'m Resolved, mesh: &Mesh) ->
                         dof(c.first, k).ok_or_else(|| Error::Invalid(format!("connector `{}`: node {} lacks translation {k}", c.name, c.first)))?;
                     terms.push((da, ek));
                 }
-                if let Some(pivot) = best_pivot(&terms) {
+                if let Some(pivot) = largest_term(&terms) {
                     rows.push(Row { terms, pivot, value: 0.0, coupling: &c.name, source });
                 }
             }
@@ -461,7 +465,7 @@ pub fn connector_rows<'m>(model: &Model, resolved: &'m Resolved, mesh: &Mesh) ->
                     terms.push((db, ek));
                     terms.push((da, -ek));
                 }
-                if let Some(pivot) = best_pivot(&b_terms).or_else(|| best_pivot(&terms)) {
+                if let Some(pivot) = largest_term(&b_terms).or_else(|| largest_term(&terms)) {
                     rows.push(Row { terms, pivot, value: 0.0, coupling: &c.name, source });
                 }
             } else {
@@ -473,7 +477,7 @@ pub fn connector_rows<'m>(model: &Model, resolved: &'m Resolved, mesh: &Mesh) ->
                         dof(c.first, 3 + k).ok_or_else(|| Error::Invalid(format!("connector `{}`: node {} lacks rotation {k}", c.name, c.first)))?;
                     terms.push((da, ek));
                 }
-                if let Some(pivot) = best_pivot(&terms) {
+                if let Some(pivot) = largest_term(&terms) {
                     rows.push(Row { terms, pivot, value: 0.0, coupling: &c.name, source });
                 }
             }
@@ -524,11 +528,8 @@ pub fn symmetry_rows<'m>(model: &Model, resolved: &Resolved, mesh: &Mesh, step: 
                         if rotation { "rotation" } else { "translation" }
                     )));
                 }
-                let pivot = terms.iter().fold(None, |best: Option<(usize, f64)>, t| match best {
-                    Some(b) if b.1.abs() >= t.1.abs() => Some(b),
-                    _ => Some(*t),
-                });
-                Ok(pivot.map(|(pivot, _)| Row { terms, pivot, value: 0.0, coupling: name, source: Source::Symmetry }))
+                let pivot = largest_term(&terms);
+                Ok(pivot.map(|pivot| Row { terms, pivot, value: 0.0, coupling: name, source: Source::Symmetry }))
             };
             rows.extend(row(n, false)?);
             rows.extend(row(t1, true)?);
@@ -577,11 +578,8 @@ pub fn support_rows<'m>(
                     }
                 }
             }
-            let pivot = terms.iter().fold(None, |best: Option<(usize, f64)>, t| match best {
-                Some(b) if b.1.abs() >= t.1.abs() => Some(b),
-                _ => Some(*t),
-            });
-            if let Some((pivot, _)) = pivot {
+            let pivot = largest_term(&terms);
+            if let Some(pivot) = pivot {
                 rows.push(Row { terms, pivot, value: if values { h.value } else { 0.0 }, coupling: name, source: Source::Support });
             }
         }
@@ -2409,8 +2407,8 @@ mod tests {
     fn set_values_checks_the_ties_new_dropped() {
         use fieldcraft_model::{Amplitude, AmplitudePoint};
         let point = |time, value| AmplitudePoint { time, value };
-        let a = Amplitude::Tabular { points: vec![point(0.0, 0.0), point(2.0, 1.0)] };
-        let b = Amplitude::Tabular { points: vec![point(0.0, 0.0), point(1.0, 1.0), point(2.0, 1.0)] };
+        let a = Amplitude::Tabular { points: vec![point(0.0, 0.0), point(2.0, 1.0)].into() };
+        let b = Amplitude::Tabular { points: vec![point(0.0, 0.0), point(1.0, 1.0), point(2.0, 1.0)].into() };
         let layout = DofLayout::uniform(0..2, DofSet::TRANSLATIONS);
         let graph = NodeGraph::new(layout.nodes(), std::iter::empty::<&[usize]>());
         let xyz = vec![[0.0; 3]; layout.nodes()];
@@ -2467,7 +2465,7 @@ mod tests {
     #[test]
     fn set_values_checks_a_dropped_row_with_its_value() {
         use fieldcraft_model::{Amplitude, AmplitudePoint};
-        let a = Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: 1.0, value: 1.0 }] };
+        let a = Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: 1.0, value: 1.0 }].into() };
         let rows = [support(vec![(0, 1.0), (1, 2.0)], 0, 3.0)];
         let mut r = reduce(&rows, &[0, 1], 1.5).unwrap();
         assert_eq!(r.neq(), 4, "u₀ and u₁ held, the row dropped");

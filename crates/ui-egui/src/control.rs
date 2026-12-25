@@ -99,7 +99,7 @@ fn render_dim(p: &Value, key: &str, default: usize) -> Result<usize, String> {
 
 /// The keys that make `ui.select` change the viewport's selection (without them it selects a
 /// definition in the browser, `{kind, name}`).
-pub const VIEWPORT_SELECT: [&str; 10] = ["filter", "box_mode", "mode", "clear", "at", "box", "geometry", "nodes", "elements", "faces"];
+pub const VIEWPORT_SELECT: [&str; 11] = ["filter", "box_mode", "on_geometry", "mode", "clear", "at", "box", "geometry", "nodes", "elements", "faces"];
 
 /// The viewport's selection: the filter, the items, their set members and the hover.
 pub fn selection_json(app: &ModelApp) -> Value {
@@ -107,6 +107,7 @@ pub fn selection_json(app: &ModelApp) -> Value {
     json!({
         "filter": app.pick.filter,
         "box_mode": app.pick.tool.by == crate::selection::tools::By::Box,
+        "on_geometry": app.pick.tool.on_geometry,
         "count": s.len(),
         "capped": s.capped(),
         "summary": s.summary(),
@@ -135,14 +136,34 @@ fn points<const N: usize>(v: &Value, key: &str, what: &str) -> Result<[f32; N], 
 /// the selection by `mode`; `clear` empties it first.
 fn select(app: &mut ModelApp, p: &Value) -> Result<Value, String> {
     use crate::selection::{Filter, Mode, items_from_params};
-    if let Some(f) = p.get("filter") {
-        app.pick.filter = serde_json::from_value::<Filter>(f.clone())
-            .map_err(|_| format!("`filter` must be one of {}", Filter::ALL.map(|f| json!(f).as_str().unwrap_or_default().to_string()).join(", ")))?;
-    }
-    if let Some(on) = p.get("box_mode") {
-        let on = on.as_bool().ok_or("`box_mode` must be true or false")?;
-        app.pick.tool.by = if on { crate::selection::tools::By::Box } else { crate::selection::tools::By::Click };
-    }
+    // Every setting is read first and applied only once the whole request is valid: a refused
+    // request leaves the filter, box mode and geometry picking as they were.
+    let filter = p
+        .get("filter")
+        .map(|f| {
+            serde_json::from_value::<Filter>(f.clone())
+                .map_err(|_| format!("`filter` must be one of {}", Filter::ALL.map(|f| json!(f).as_str().unwrap_or_default().to_string()).join(", ")))
+        })
+        .transpose()?;
+    let by = p
+        .get("box_mode")
+        .map(|on| {
+            let on = on.as_bool().ok_or("`box_mode` must be true or false")?;
+            Ok::<_, String>(if on { crate::selection::tools::By::Box } else { crate::selection::tools::By::Click })
+        })
+        .transpose()?;
+    // Select on geometry: picks of a mesh kind are made on this geometry kind (null: off).
+    let on_geometry = p
+        .get("on_geometry")
+        .map(|on| match on {
+            Value::Null => Ok(None),
+            v => serde_json::from_value::<Filter>(v.clone())
+                .ok()
+                .filter(|f| f.geometry())
+                .map(Some)
+                .ok_or_else(|| "`on_geometry` must be bodies, faces, edges, vertices or null".to_string()),
+        })
+        .transpose()?;
     let mode = match p.get("mode") {
         None => Mode::Replace,
         Some(m) => serde_json::from_value::<Mode>(m.clone()).map_err(|_| "`mode` must be replace, add, remove or toggle".to_string())?,
@@ -153,6 +174,15 @@ fn select(app: &mut ModelApp, p: &Value) -> Result<Value, String> {
         return Err("the viewport has not been drawn yet".into());
     }
     let items = items_from_params(p)?;
+    if let Some(f) = filter {
+        app.pick.filter = f;
+    }
+    if let Some(by) = by {
+        app.pick.tool.by = by;
+    }
+    if let Some(on) = on_geometry {
+        app.pick.tool.on_geometry = on;
+    }
     if p.get("clear").and_then(Value::as_bool) == Some(true) {
         app.clear_selection();
     }
@@ -244,7 +274,7 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
             // A solve or a mesher runs as a job: the window keeps drawing its progress, and the
             // reply comes when it is done however long that takes (or at once with `"wait":
             // false`, then `job.status` / `job.wait` / `job.cancel`).
-            if crate::files::is_long(id) {
+            if app.takes_job(id, &params) {
                 return match app.start_job(id, params) {
                     Err(e) => err(e),
                     Ok(job) if p.get("wait").and_then(Value::as_bool) == Some(false) => ok(json!({"job": job})),
@@ -284,6 +314,7 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
                 "viewport": app.viewport.rect.map(|r| json!([r.left(), r.top(), r.width(), r.height()])),
                 "renderer": if app.viewport.gpu.is_some() { "gpu" } else { "cpu" },
                 "gpu": app.gpu_info,
+                "graphics_lost": app.graphics_lost,
                 "dialog": app.dialog.as_ref().map(|d| json!({"command": d.command, "text": d.text, "error": d.error})),
                 "file_picker": app.picker.is_some(),
                 "status": app.status,
@@ -509,7 +540,18 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
                 }
                 if let Some(d) = app.dialog.as_mut() {
                     d.text = params.to_string();
+                    // A section's Kind given is chosen: its region no longer refits it (#1355);
+                    // parameters without one leave Kind to the region again.
+                    if d.command == "model.section.create" {
+                        d.touched.retain(|p| p != "kind" && !p.starts_with("kind/"));
+                        if params.get("kind").is_some_and(|k| !k.is_null()) {
+                            d.touched.insert("kind".into());
+                        }
+                    }
                 }
+                app.follow_section_kind();
+                // New Set's members are the selection: the given ones become it.
+                crate::set_form::load(app);
             }
             // The form's Target row: the viewport's selection into the parameters.
             if b("use_selection")
@@ -558,12 +600,13 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
                 (Some("isolate"), _) => crate::menu::Action::Isolate,
                 (Some("show_all"), _) => crate::menu::Action::ShowAll,
                 (Some("delete"), _) => crate::menu::Action::Delete,
+                (Some("select_mesh"), _) => crate::menu::Action::SelectMesh,
                 (Some(a @ ("activate" | "deactivate")), Some(step)) => {
                     crate::menu::Action::Active { step: step.to_string(), active: a == "activate" }
                 }
                 (a, _) => {
                     return err(format!(
-                        "`action` {a:?}: edit, rename, suppress, unsuppress, hide, show, isolate, show_all, delete, or activate/deactivate with `step`"
+                        "`action` {a:?}: edit, rename, suppress, unsuppress, hide, show, isolate, show_all, delete, select_mesh, or activate/deactivate with `step`"
                     ));
                 }
             };
@@ -867,7 +910,7 @@ pub fn save_screenshot(image: &egui::ColorImage, path: Option<&str>) -> Value {
 /// The results report as drawn: while Animate plays, the view's frame is the animation's (the frame the picture shows),
 /// not the one last picked by `results.frame`, which the animation leaves as it is.
 fn inspect_results(app: &mut ModelApp) -> Value {
-    let mut report = app.session.results_report();
+    let mut report = app.session.results_report_now();
     if let Some(plot) = app.plot().filter(|p| p.view.animate)
         && let Some(k) = plot.pick.frame
     {
@@ -938,6 +981,11 @@ mod tests {
         let r = call(&mut app, "ui.camera", json!({"yaw": 30, "pitch": 20, "target": [1, 2, 3], "distance": 40}));
         assert!(app.cam.target.dist(fieldcraft_render::Vec3::new(0.001, 0.002, 0.003)) < 1e-15 && (app.cam.distance - 0.04).abs() < 1e-15, "{r}");
         assert_eq!(r["result"]["target"], json!({"x": 1.0, "y": 2.0, "z": 3.0}), "{r}");
+        let placed = (app.cam.target, app.cam.distance);
+        let r = call(&mut app, "ui.camera", json!({"yaw": 0, "pitch": 0, "fit": true}));
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!((app.cam.target, app.cam.distance), placed);
+        assert_eq!((app.cam.yaw, app.cam.pitch), (0.0, 0.0));
         let r = call(&mut app, "ui.camera", json!({"yaw": 30, "pitch": 20, "target": {"center_of": "mass"}, "fit": true}));
         assert_eq!(r["ok"], true, "{r}");
         assert!(app.cam.target.dist(fieldcraft_render::Vec3::new(0.001, 0.002, 0.003)) > 1e-3 && app.cam.distance < 1e5, "{r}");
@@ -1070,6 +1118,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Select on geometry (#1584): with element faces or nodes picked on faces, a click on the
+    /// cantilever's free end selects the mesh of that kind on the end face; Cmd (toggle) takes it
+    /// out again, and with it off a click picks one element face.
+    #[test]
+    fn a_click_on_a_face_selects_the_mesh_on_it() {
+        let mut app = ModelApp::new(Session::default());
+        app.open_sample("cantilever");
+        app.wait_loaded();
+        let ctx = egui::Context::default();
+        assert_eq!(call_in(&mut app, &ctx, "ui.view", json!({"view": "right"}))["ok"], true);
+        app.fit_view();
+        frame(&mut app, &ctx);
+        let at = crate::viewport::to_screen(&app, crate::results::tests::mm([100.0, 2.5, 7.5])).unwrap();
+        let r = call_in(&mut app, &ctx, "ui.select", json!({"filter": "element_faces", "on_geometry": "faces", "at": [at.x, at.y]}));
+        assert_eq!((&r["result"]["count"], &r["result"]["on_geometry"]), (&json!(8), &json!("faces")), "{r}");
+        let r = call_in(&mut app, &ctx, "ui.select", json!({"filter": "nodes", "at": [at.x, at.y]}));
+        assert_eq!(r["result"]["count"], 15, "{r}");
+        let r = call_in(&mut app, &ctx, "ui.select", json!({"at": [at.x, at.y], "mode": "toggle"}));
+        assert_eq!(r["result"]["count"], 0, "{r}");
+        assert_eq!(call_in(&mut app, &ctx, "ui.select", json!({"on_geometry": "nodes"}))["ok"], false);
+        // A refused request changes none of the pick settings it carried.
+        let r = call_in(&mut app, &ctx, "ui.select", json!({"filter": "elements", "box_mode": true, "on_geometry": null, "mode": "sideways"}));
+        assert_eq!(r["ok"], false, "{r}");
+        assert!(app.pick.filter == crate::selection::Filter::Nodes, "the filter stays");
+        assert!(app.pick.tool.on_geometry == Some(crate::selection::Filter::Faces), "geometry picking stays");
+        assert!(app.pick.tool.by == crate::selection::tools::By::Click, "box mode stays off");
+        let r = call_in(&mut app, &ctx, "ui.select", json!({"on_geometry": null, "filter": "element_faces", "at": [at.x, at.y]}));
+        assert_eq!((&r["result"]["count"], &r["result"]["on_geometry"]), (&json!(1), &Value::Null), "{r}");
+        // The end face's menu offers Select Mesh on This, which selects its element faces.
+        let r = call_in(&mut app, &ctx, "ui.item", json!({"kind": "mesh", "name": "Beam", "action": "select_mesh"}));
+        assert_eq!(r["ok"], true, "{r}");
+        let picked = &app.pick.selection;
+        assert!(picked.filter() == Some(crate::selection::Filter::ElementFaces) && picked.len() > 8, "the beam's skin: {}", picked.summary());
+    }
+
     /// The cantilever's free end (x = 100), looked at from +x: picked by a simulated click and
     /// by `ui.select`, made into a set through the set form's Target row, and resolved.
     #[test]
@@ -1146,6 +1229,60 @@ mod tests {
         assert_eq!(bc["target"], json!({"set": "Pin-set"}), "{bc}");
         assert_eq!(app.session.model.resolve_set("Pin-set").unwrap().nodes, [1, 2]);
         assert_eq!(app.selected, Some((crate::browser::Def::BoundaryCondition, "Pin".into())), "what OK made is selected");
+        // The picks the condition took are spent: the next form starts with nothing picked (#1590).
+        frame(&mut app, &ctx);
+        assert_eq!(call_in(&mut app, &ctx, "ui.selection", json!({}))["result"]["count"], 0);
+        let r = call_in(&mut app, &ctx, "ui.start", json!({"command": "model.load.create"}));
+        assert_eq!(r["ok"], true, "{r}");
+        let load = app.dialog.as_ref().map(|d| d.text.clone()).expect("the load form is open");
+        assert!(!load.contains("Pin-set"), "{load}");
+        app.close_dialog();
+        // A condition on a set that is not the picks leaves them picked.
+        let r = call_in(&mut app, &ctx, "ui.select", json!({"nodes": [1, 2]}));
+        assert_eq!(r["result"]["count"], 2, "{r}");
+        call_in(&mut app, &ctx, "ui.start", json!({"command": "model.boundary_condition.create"}));
+        let held = json!({"name": "Held", "type": "fixed", "target": {"set": "end"}});
+        let r = call_in(&mut app, &ctx, "ui.dialog", json!({"params": held, "run": true}));
+        assert_eq!(r["ok"], true, "{r}");
+        frame(&mut app, &ctx);
+        assert_eq!(call_in(&mut app, &ctx, "ui.selection", json!({}))["result"]["count"], 2);
+        // The set the form names is the one checked, not the first set with the same members: one
+        // made while the form is open, sorting before it, does not keep the picks.
+        call_in(&mut app, &ctx, "ui.start", json!({"command": "model.boundary_condition.create"}));
+        let r = call_in(&mut app, &ctx, "ui.dialog", json!({"params": {"name": "Pin2", "type": "fixed"}, "use_selection": true}));
+        assert_eq!(r["ok"], true, "{r}");
+        app.run("model.set.create", json!({"name": "A-copy", "nodes": [1, 2]})).unwrap();
+        app.run_dialog().unwrap();
+        frame(&mut app, &ctx);
+        assert_eq!(call_in(&mut app, &ctx, "ui.selection", json!({}))["result"]["count"], 0);
+        // A form whose command runs as a background job (a long History edit) spends only the
+        // picks it was submitted with: picks the open form takes while it runs stay picked.
+        app.run("model.set.create", json!({"name": "one", "nodes": [1]})).unwrap();
+        let r = call_in(&mut app, &ctx, "ui.select", json!({"nodes": [1, 2]}));
+        assert_eq!(r["result"]["count"], 2, "{r}");
+        call_in(&mut app, &ctx, "ui.start", json!({"command": "model.boundary_condition.create"}));
+        let r = call_in(&mut app, &ctx, "ui.dialog", json!({"params": {"name": "Pin3", "type": "fixed"}, "use_selection": true}));
+        assert_eq!(r["ok"], true, "{r}");
+        // A frame first, so the form follows the picks made after OK.
+        frame(&mut app, &ctx);
+        app.note_spent_picks();
+        let names =
+            |app: &ModelApp| app.dialog.as_ref().map(|d| (d.picked_set.as_ref().map(|p| p.0.clone()), d.spent_picks.as_ref().map(|p| p.0.clone())));
+        let spent = names(&app).and_then(|(_, spent)| spent);
+        assert!(spent.is_some(), "OK noted the picks it took");
+        let r = call_in(&mut app, &ctx, "ui.select", json!({"nodes": [1]}));
+        assert_eq!(r["result"]["count"], 1, "{r}");
+        frame(&mut app, &ctx);
+        assert_eq!(names(&app), Some((Some("one".into()), spent.clone())), "the form follows the new picks; OK's stay noted");
+        // A second OK while the job runs is refused, and leaves the picks the job spends as they were.
+        app.start_job("model.info", json!({})).unwrap();
+        assert!(app.run_dialog().is_err());
+        assert_eq!(names(&app), Some((Some("one".into()), spent)));
+        app.cancel_loading();
+        app.form_done();
+        frame(&mut app, &ctx);
+        assert_eq!(call_in(&mut app, &ctx, "ui.selection", json!({}))["result"]["count"], 1);
+        app.close_dialog();
         // Escape clears the selection.
         call_in(&mut app, &ctx, "ui.key", json!({"key": "Escape"}));
         frame(&mut app, &ctx);
@@ -1233,6 +1370,29 @@ mod tests {
         frame(&mut app, &ctx);
     }
 
+    /// New Set over the control channel: its members are the ones `ui.dialog` gives, a draw in
+    /// between keeps them, and a submit with nothing picked is refused with why, as Create waits.
+    #[test]
+    fn new_sets_members_follow_ui_dialog() {
+        let ctx = egui::Context::default();
+        let mut session = Session::default();
+        session.model = crate::selection::tests::bar(2, 1, 1);
+        let mut app = ModelApp::new(session);
+        call_in(&mut app, &ctx, "ui.start", json!({"command": "model.set.create"}));
+        frame(&mut app, &ctx);
+        let r = call_in(&mut app, &ctx, "ui.dialog", json!({"params": {"name": "End"}, "submit": true}));
+        assert_eq!(r["ok"], false, "{r}");
+        assert!(r["error"].as_str().is_some_and(|e| e.contains("Pick what the set holds")), "{r}");
+        call_in(&mut app, &ctx, "ui.dialog", json!({"params": {"name": "End", "nodes": [1]}}));
+        frame(&mut app, &ctx);
+        call_in(&mut app, &ctx, "ui.dialog", json!({"params": {"name": "End", "nodes": [2]}}));
+        frame(&mut app, &ctx);
+        assert_eq!(app.pick.selection.items().iter().cloned().collect::<Vec<_>>(), vec![crate::selection::Item::Node(2)]);
+        let r = call_in(&mut app, &ctx, "ui.dialog", json!({"submit": true}));
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(app.session.model.set("End").map(|s| s.nodes.clone()), Some(vec![2]));
+    }
+
     #[test]
     fn the_command_form_is_driven_after_ui_start() {
         let mut app = ModelApp::new(Session::default());
@@ -1246,6 +1406,28 @@ mod tests {
         let r = call(&mut app, "ui.dialog", json!({"params": {"label": 3, "xyz": [1, 2, 3]}, "run": true}));
         assert_eq!(r["ok"], true, "{r}");
         assert!(app.dialog.is_none() && app.session.model.node(3).is_some());
+    }
+
+    /// A section's Kind given through `ui.dialog` is kept: its region does not refit it (#1355).
+    #[test]
+    fn a_kind_given_through_the_form_is_kept() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("mesh.block", json!({"body": "P", "kind": "quad4", "corners": [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], "divisions": [1, 1]}))
+            .unwrap();
+        app.run("model.set.create", json!({"name": "P", "geometry": [{"body": "P"}]})).unwrap();
+        app.run("model.material.create", json!({"name": "M", "elastic": {"type": "isotropic", "young": 1000, "poisson": 0.3}})).unwrap();
+        app.open_form("model.section.create", json!({}));
+        let kind = json!({"type": "plane_strain", "thickness": 4});
+        let r = call(&mut app, "ui.dialog", json!({"params": {"name": "S", "set": "P", "material": "M", "kind": kind}}));
+        assert_eq!(r["ok"], true, "{r}");
+        app.follow_section_kind();
+        let text: Value = serde_json::from_str(&app.dialog.as_ref().unwrap().text).unwrap();
+        assert_eq!(text["kind"], kind);
+        // Parameters without a Kind give it back to the region.
+        call(&mut app, "ui.dialog", json!({"params": {"name": "S", "set": "P", "material": "M"}}));
+        app.follow_section_kind();
+        let text: Value = serde_json::from_str(&app.dialog.as_ref().unwrap().text).unwrap();
+        assert_eq!(text["kind"]["type"], "shell", "{text}");
     }
 
     /// A form started from anywhere but its tab (`ui.start`, the search, the browser) brings the

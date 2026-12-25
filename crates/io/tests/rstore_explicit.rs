@@ -4,7 +4,10 @@
 mod common;
 
 use fieldcraft_explicit::contact::Adjustment;
-use fieldcraft_explicit::{ContactSummary, ControllingElement, Energies, ErodedElement, ExplicitResult, Failure, Frame, History, MassScalingSummary};
+use fieldcraft_explicit::{
+    BeamForces, BeamFrame, ContactSummary, ControllingElement, Energies, ErodedElement, ExplicitResult, Failure, Frame, History, MassScalingSummary,
+    ShellFrame, ShellStress,
+};
 use fieldcraft_io::Error;
 use fieldcraft_io::rstore::ReadBudget;
 use fieldcraft_io::rstore::kinds::explicit;
@@ -48,6 +51,10 @@ fn frame(time: f64, s: f64, stress: bool, failed: [bool; 2]) -> Frame {
         damage: vec![0.0, 0.5 * s],
         temperature: Vec::new(),
         failed: failed.to_vec(),
+        rotation: Vec::new(),
+        angular_velocity: Vec::new(),
+        beams: Vec::new(),
+        shells: Vec::new(),
     }
 }
 
@@ -71,6 +78,9 @@ fn base() -> ExplicitResult {
             nodes: vec![1, 9],
             displacement: (0..samples).map(|i| vec![[sample(i), 0.0, 0.0], [0.0, 0.0, sample(i)]]).collect(),
             velocity: (0..samples).map(|i| vec![[0.0, sample(i), 0.0], [0.0, 0.0, -sample(i)]]).collect(),
+            constraint_moment: Vec::new(),
+            rotation: Vec::new(),
+            angular_velocity: Vec::new(),
         },
         controlling: vec![ControllingElement { label: 2, increment: 1e-3 }, ControllingElement { label: 3, increment: 8e-4 }],
         initial_increment: 1e-6,
@@ -171,7 +181,7 @@ fn rewrite(store: &mut MemoryStore, path: &str, edit: impl FnOnce(&mut Vec<u8>, 
     write_array(store, &at, &meta, &data)
 }
 
-fn invalid<T: std::fmt::Debug>(result: &Result<T, Error>) -> bool {
+fn invalid<T>(result: &Result<T, Error>) -> bool {
     matches!(result, Err(Error::Invalid(_)))
 }
 
@@ -295,11 +305,120 @@ fn unknown_failure_name_is_refused() -> Result<(), Error> {
     Ok(())
 }
 
+/// A run with rotational nodal fields, per-frame beam section forces, and rotational histories.
+fn with_beams() -> ExplicitResult {
+    let mut r = base();
+    let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    for (k, f) in r.frames.iter_mut().enumerate() {
+        let s = (k + 1) as f64;
+        f.rotation = vec![[0.0; 3], [0.01 * s, -0.02 * s, 0.15 * s], [0.0, 0.0, 0.05 * s]];
+        f.angular_velocity = vec![[0.0; 3], [1.5 * s, -2.5 * s, 12.0 * s], [0.0, 0.0, 4.0 * s]];
+        if k != 1 {
+            f.beams = vec![BeamFrame {
+                label: 2,
+                forces: BeamForces { axes: [axes; 2], ends: [[100.0 * s, 10.0, 0.0, 5.0, 0.0, -40.0], [100.0 * s, 10.0, 0.0, 5.0, 0.0, 0.0]] },
+            }];
+        }
+    }
+    let samples = r.history.time.len();
+    r.history.constraint_moment = (0..samples).map(|i| [0.0, 0.0, -4.0 * i as f64]).collect();
+    r.history.rotation = (0..samples).map(|i| vec![[0.0, 0.0, 0.01 * i as f64], [0.02 * i as f64, 0.0, 0.0]]).collect();
+    r.history.angular_velocity = (0..samples).map(|i| vec![[0.0, 0.0, 0.5 * i as f64], [1.0 * i as f64, 0.0, 0.0]]).collect();
+    r
+}
+
+/// A run with rotational nodal fields, per-frame shell section forces/stresses, and rotational histories.
+fn with_shells() -> ExplicitResult {
+    let mut r = with_beams();
+    let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    for (k, f) in r.frames.iter_mut().enumerate() {
+        let s = (k + 1) as f64;
+        if k != 1 {
+            f.shells = vec![ShellFrame {
+                label: 3,
+                stress: ShellStress {
+                    axes,
+                    forces: vec![[10.0 * s, 2.0, 0.5, 1.0, 0.2, 0.1, 0.3, -0.4]; 3],
+                    bottom: vec![[1e6 * s, 0.0, 0.0, 0.0, 0.0, 0.0]; 3],
+                    middle: vec![[0.5e6 * s, 0.0, 0.0, 0.0, 0.0, 0.0]; 3],
+                    top: vec![[-1e6 * s, 0.0, 0.0, 0.0, 0.0, 0.0]; 3],
+                },
+            }];
+        }
+    }
+    r
+}
+
+#[test]
+fn rotational_and_beam_fields_are_validated() {
+    // Frame rotation and angular velocity must be both present or both empty.
+    let mut only_rot = with_beams();
+    only_rot.frames[0].angular_velocity.clear();
+    assert!(invalid(&stored(&only_rot, Encoding::LOSSLESS)));
+
+    let mut only_ang = with_beams();
+    only_ang.frames[0].rotation.clear();
+    assert!(invalid(&stored(&only_ang, Encoding::LOSSLESS)));
+
+    // History rotation and angular velocity must be both present or both empty, with one entry per history node.
+    let mut hist_only_rot = with_beams();
+    hist_only_rot.history.angular_velocity.clear();
+    assert!(invalid(&stored(&hist_only_rot, Encoding::LOSSLESS)));
+
+    let mut hist_only_ang = with_beams();
+    hist_only_ang.history.rotation.clear();
+    assert!(invalid(&stored(&hist_only_ang, Encoding::LOSSLESS)));
+
+    let mut hist_short_row = with_beams();
+    hist_short_row.history.rotation[0].pop();
+    assert!(invalid(&stored(&hist_short_row, Encoding::LOSSLESS)));
+
+    // Beam labels must be unique per frame and belong to the solved elements.
+    let mut dup_beam = with_beams();
+    let first = dup_beam.frames[0].beams[0];
+    dup_beam.frames[0].beams.push(first);
+    assert!(invalid(&stored(&dup_beam, Encoding::LOSSLESS)));
+
+    let mut unknown_beam = with_beams();
+    unknown_beam.frames[0].beams[0].label = 999;
+    assert!(invalid(&stored(&unknown_beam, Encoding::LOSSLESS)));
+
+    // Shell labels must be unique per frame and belong to the solved elements.
+    let mut dup_shell = with_shells();
+    let first_shell = dup_shell.frames[0].shells[0].clone();
+    dup_shell.frames[0].shells.push(first_shell);
+    assert!(invalid(&stored(&dup_shell, Encoding::LOSSLESS)));
+
+    let mut unknown_shell = with_shells();
+    unknown_shell.frames[0].shells[0].label = 999;
+    assert!(invalid(&stored(&unknown_shell, Encoding::LOSSLESS)));
+}
+
+/// Beams added arrays to the `explicit` kind (nodal rotation and angular velocity, section forces, constraint moment,
+/// rotational histories), each written only when the run has it, and no new schema: a run stored without them (every run
+/// stored before beams) has none of those arrays and reads with them empty, so older results keep opening.
+#[test]
+fn a_run_stored_without_beams_has_none_of_their_arrays_and_reads_with_them_empty() -> Result<(), Error> {
+    let paths = ["frames/rotation", "frames/angular_velocity", "tables/history/constraint_moment"];
+    let (old, new) = (stored(&base(), Encoding::LOSSLESS)?, stored(&with_beams(), Encoding::LOSSLESS)?);
+    for path in paths {
+        let at = key(STEP)?.join(path)?;
+        assert!(Array::open(&old, &at).is_err(), "`{path}` in a run without beams");
+        assert!(Array::open(&new, &at).is_ok(), "`{path}` in a run with beams");
+    }
+    let back = read_back(&old)?;
+    assert!(back.frames.iter().all(|f| f.rotation.is_empty() && f.angular_velocity.is_empty() && f.beams.is_empty()));
+    assert!(back.history.constraint_moment.is_empty() && back.history.rotation.is_empty() && back.history.angular_velocity.is_empty());
+    assert_eq!(back, base());
+    assert_eq!(explicit::SCHEMA, 1, "the added arrays are optional members: the schema of the kind does not change");
+    Ok(())
+}
+
 /// Every fixture reads back bit for bit with every array it wrote read, optional members absent or present.
 #[test]
 fn every_fixture_reads_back_with_every_array_read() {
     use fieldcraft_io::results::SolvedRef;
-    for r in [base(), empty()] {
+    for r in [base(), empty(), with_beams(), with_shells()] {
         common::assert_bit_exact(SolvedRef::Explicit(&r));
     }
 }

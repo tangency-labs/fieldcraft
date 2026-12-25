@@ -332,7 +332,7 @@ impl BoundarySurface {
         }
         check_input(positions, triangles)?;
 
-        let welded = weld::weld(positions, triangles, options.weld_tolerance, options.weld_distance)?;
+        let welded = weld::weld(positions, triangles, options.weld_tolerance, options.weld_distance, MAX_ELEMENTS)?;
         if welded.triangles.is_empty() {
             return Err(Error::Invalid("every triangle collapses when the vertices are welded".into()));
         }
@@ -495,6 +495,16 @@ impl BoundarySurface {
             }
         }
         if self.points.is_empty() { 0.0 } else { norm(sub(hi, lo)) }
+    }
+
+    /// Clone this validated surface with its triangle face tags relabeled by a bijection `map`,
+    /// preserving vertices, triangles, topology, shells, and feature edges verbatim (no re-welding).
+    pub(crate) fn with_remapped_face_tags(&self, map: impl Fn(u32) -> u32) -> Self {
+        let mut out = self.clone();
+        for tag in &mut out.tri_face {
+            *tag = map(*tag);
+        }
+        out
     }
 
     /// Welded vertex positions.

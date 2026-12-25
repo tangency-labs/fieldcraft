@@ -637,3 +637,108 @@ fn free_tri_mesh_drops_super_triangle_and_has_no_orphan_nodes() {
     assert!(used.into_iter().all(|u| u), "every node belongs to a triangle");
     assert!(fine.nodes.iter().all(|p| p[0] >= -1e-12 && p[0] <= 10.0 + 1e-12 && p[1] >= -1e-12 && p[1] <= 6.0 + 1e-12));
 }
+
+/// `insert_point` refuses a point outside the region, even one outside the super-triangle, and
+/// leaves the triangulation as it was; one inside goes in.
+#[test]
+fn insert_point_refuses_points_outside_and_changes_nothing() {
+    let r = domain::region(&[vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]]).unwrap();
+    let mut cdt = cdt::Cdt::build(&r, 1000).unwrap();
+    for far in [[100.0, 100.0], [-1e6, 3.0], [2.0, 0.5]] {
+        assert!(!cdt.insert_point(far, 0.0).unwrap(), "{far:?}");
+    }
+    assert!(cdt.insert_point([0.5, 0.5], 0.1).unwrap());
+    let t = cdt.into_triangulation();
+    assert_eq!((t.pts.len(), t.tris.len()), (4 + 1, 4));
+}
+
+#[test]
+fn the_inside_limit_refuses_a_point_and_changes_nothing() {
+    // The square's two triangles fit a limit of 2 (the seven outside it do not count); a point
+    // inside would make four. A point refused for another reason is no overrun.
+    let r = domain::region(&[vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]]).unwrap();
+    let mut cdt = cdt::Cdt::build(&r, 1000).unwrap();
+    cdt.limit_inside(2);
+    assert!(!cdt.insert_point([0.5, 0.5], 10.0).unwrap());
+    assert!(matches!(cdt.insert_point([0.5, 0.5], 0.1), Err(Error::Limit(_))));
+    cdt.limit_inside(4);
+    assert!(cdt.insert_point([0.5, 0.5], 0.1).unwrap());
+    assert!(matches!(cdt.insert_point([0.25, 0.5], 0.1), Err(Error::Limit(_))));
+    let t = cdt.into_triangulation();
+    assert_eq!((t.pts.len(), t.tris.len()), (4 + 1, 4));
+}
+
+#[test]
+fn refinement_skips_a_circumcentre_outside_the_super_triangle() {
+    // The flat triangle's circumcentre lies about 500 below it, far outside the super-triangle;
+    // its centroid is too near a vertex, so the triangle stays, and that is no error.
+    let r = domain::region(&[vec![[0.0, 0.0], [2.0, 0.0], [1.0, 0.001]]]).unwrap();
+    let mut cdt = cdt::Cdt::build(&r, 1000).unwrap();
+    cdt.refine(&UniformSize(1.0), 1.0, &|_, _| true).unwrap();
+    assert_eq!(cdt.into_triangulation().tris.len(), 1);
+}
+
+#[test]
+fn a_full_triangulation_refuses_a_point_and_stays_whole() {
+    // The super-triangle and two more per boundary point: seven, all the room there is.
+    let r = domain::region(&[vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]]).unwrap();
+    let mut cdt = cdt::Cdt::build(&r, 7).unwrap();
+    assert!(matches!(cdt.insert_point([0.25, 0.25], 0.0), Err(Error::Limit(_))));
+    assert_eq!(cdt.verify(), Ok(()));
+    let t = cdt.into_triangulation();
+    assert_eq!((t.pts.len(), t.tris.len()), (3, 1));
+}
+
+#[test]
+fn a_cancelled_command_stops_the_triangulation_of_the_boundary() {
+    let r = domain::region(&[vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]]).unwrap();
+    let progress = fieldcraft_model::progress::Progress::new();
+    progress.cancel();
+    let built = fieldcraft_model::progress::scoped(Some(progress), || cdt::Cdt::build(&r, 1000).map(|_| ()));
+    assert!(matches!(built, Err(Error::Model(fieldcraft_model::Error::Cancelled))), "{built:?}");
+}
+
+/// A 2 × 2 square whose boundary nodes are the lattice points of spacing 1 on it: the missing
+/// point in the middle is a gap (the four midpoints round it lie on a circle of radius 1).
+fn square_with_a_gap() -> cdt::Cdt {
+    let ring = vec![[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [2.0, 1.0], [2.0, 2.0], [1.0, 2.0], [0.0, 2.0], [0.0, 1.0]];
+    cdt::Cdt::build(&domain::region(&[ring]).unwrap(), 1000).unwrap()
+}
+
+#[test]
+fn a_gap_gets_its_lattice_point_and_otherwise_its_circumcentre() {
+    use cdt::Fill;
+    let anywhere = |_: &crate::predicates::Point2, _: f64| true;
+    // The lattice point nearest the gap's circumcentre: the middle, a lattice point.
+    let mut cdt = square_with_a_gap();
+    let nearest = |c: [f64; 2]| Some([c[0].round(), c[1].round()]);
+    assert_eq!(cdt.fill_gaps(&UniformSize(1.0), &anywhere, &nearest).unwrap(), [Fill::Lattice]);
+    let t = cdt.into_triangulation();
+    assert_eq!((t.pts.len(), t.tris.len()), (9, 8));
+    assert_eq!(t.pts[8], [1.0, 1.0]);
+    // The new point was the first inserted after the boundary's eight.
+    assert_eq!(t.inserted, [None, None, None, None, None, None, None, None, Some(0)]);
+    // No lattice point, or one outside the gap's circumcircle: the circumcentre, the middle too,
+    // counted as such.
+    let middle = |p: [f64; 2]| (p[0] - 1.0).abs() < 1e-12 && (p[1] - 1.0).abs() < 1e-12;
+    for lattice in [None, Some([5.0, 5.0])] {
+        let mut cdt = square_with_a_gap();
+        assert_eq!(cdt.fill_gaps(&UniformSize(1.0), &anywhere, &|_| lattice).unwrap(), [Fill::Circumcentre]);
+        let t = cdt.into_triangulation();
+        assert_eq!(t.pts.len(), 9);
+        assert!(middle(t.pts[8]), "{:?}", t.pts[8]);
+    }
+    // A lattice point off the circumcentre but inside the circle goes where the lattice says.
+    let mut cdt = square_with_a_gap();
+    assert_eq!(cdt.fill_gaps(&UniformSize(1.0), &anywhere, &|_| Some([0.9, 1.1])).unwrap(), [Fill::Lattice]);
+    assert_eq!(cdt.into_triangulation().pts[8], [0.9, 1.1]);
+    // The caller's clearance refuses the lattice point: the circumcentre goes in. Refusing
+    // everything leaves the gap.
+    let mut cdt = square_with_a_gap();
+    let not_there = |p: &crate::predicates::Point2, _: f64| p.coords() != [0.9, 1.1];
+    assert_eq!(cdt.fill_gaps(&UniformSize(1.0), &not_there, &|_| Some([0.9, 1.1])).unwrap(), [Fill::Circumcentre]);
+    assert!(middle(cdt.into_triangulation().pts[8]));
+    let mut cdt = square_with_a_gap();
+    assert_eq!(cdt.fill_gaps(&UniformSize(1.0), &|_, _| false, &nearest).unwrap(), []);
+    assert_eq!(cdt.into_triangulation().pts.len(), 8);
+}

@@ -3,7 +3,7 @@
 //! A `.fieldcraft` file ([`write`], [`read`]; docs/formats/fieldcraft.md) is a ZIP package of four
 //! parts and the optional ones, stored uncompressed so each can be read with any unzip tool:
 //!
-//! - `fieldcraft.json`: the manifest. The format tag (`fieldcraft/6`), the program that wrote
+//! - `fieldcraft.json`: the manifest. The format tag (`fieldcraft/8`), the program that wrote
 //!   it, the geometry the model is built on (the SolidCraft design and the imported meshes,
 //!   each a path, the SHA-256 of its content and, for a mesh read in a unit of its own, that
 //!   unit; opened again when the model is), the view state
@@ -16,7 +16,7 @@
 //!   form ([`mesh`]).
 //! - `journal.json`: the commands that built the model, one per line, as typed: a script that
 //!   replays, headed by the unit system its bare numbers are in ([`JournalHeader`]).
-//! - `results/<key>` (optional, format 7): every solved step's result, packed as the entries of a
+//! - `results/<key>` (optional, from format 7): every solved step's result, packed as the entries of a
 //!   results store, with the manifest's count, size and SHA-256 over them ([`packed`]); formats 3
 //!   to 6 keep them in `results.bin` ([`results`]). A model opens with its results.
 //! - `external.bin` (optional): imported result frames with their visualization grids and fields.
@@ -37,6 +37,7 @@
 
 pub mod checkpoint;
 pub mod codec;
+pub mod csv;
 pub mod external;
 pub mod fs;
 pub mod gmsh;
@@ -67,10 +68,10 @@ use sha2::{Digest, Sha256};
 
 /// The format version of the files this version writes, and the latest it reads (it reads every
 /// earlier one through [`migrate`]).
-pub const FORMAT_VERSION: u32 = 7;
+pub const FORMAT_VERSION: u32 = 8;
 
 /// The format tag of the files this version writes: `fieldcraft/<FORMAT_VERSION>`.
-pub const FORMAT: &str = "fieldcraft/7";
+pub const FORMAT: &str = "fieldcraft/8";
 
 /// The file name extension a model is saved with.
 pub const EXTENSION: &str = "fc";
@@ -621,6 +622,29 @@ pub fn write_with(
     view: &View,
     extras: &Extras,
 ) -> Result<Vec<u8>> {
+    write_with_text_cap(model, geometry, journal, header, view, extras, MAX_TEXT_PART_BYTES)
+}
+
+fn check_text_part_limit(part: &str, len: usize, cap: u64, hint: &str) -> Result<()> {
+    if len as u64 > cap {
+        return Err(Error::Limit(format!(
+            "`{part}` is {} MB ({len} bytes), above the {} MB ({cap} bytes) limit so it could not be reopened: {hint}",
+            len >> 20,
+            cap >> 20,
+        )));
+    }
+    Ok(())
+}
+
+fn write_with_text_cap(
+    model: &Model,
+    geometry: &Geometry,
+    journal: &[JournalEntry],
+    header: &JournalHeader,
+    view: &View,
+    extras: &Extras,
+    text_part_cap: u64,
+) -> Result<Vec<u8>> {
     if geometry.meshes.len() > MAX_MESH_SOURCES {
         return Err(Error::Limit(format!("a model refers to at most {MAX_MESH_SOURCES} imported meshes")));
     }
@@ -629,8 +653,10 @@ pub fn write_with(
     check_run(&extras.run)?;
     let mut model_json = serde_json::to_vec_pretty(&model.without_mesh()).map_err(|e| json_error(MODEL, e))?;
     model_json.push(b'\n');
+    check_text_part_limit(MODEL, model_json.len(), text_part_cap, "reduce large tabular amplitudes or definitions")?;
     let mesh = mesh::encode(model)?;
     let journal = journal_text(header, journal)?;
+    check_text_part_limit(JOURNAL, journal.len(), text_part_cap, "shorten or split large inline commands in the journal")?;
     let mut parts: Vec<(String, std::borrow::Cow<'_, [u8]>)> =
         vec![(MODEL.into(), model_json.into()), (MESH.into(), mesh.into()), (JOURNAL.into(), journal.into())];
     let (packed_entries, packed_digest) = if extras.results.is_empty() {
@@ -691,6 +717,7 @@ pub fn write_with(
     };
     let mut manifest_json = serde_json::to_vec_pretty(&manifest).map_err(|e| json_error(MANIFEST, e))?;
     manifest_json.push(b'\n');
+    check_text_part_limit(MANIFEST, manifest_json.len(), text_part_cap, "reduce the number of embedded files or metadata entries")?;
 
     let total = std::iter::once(manifest_json.len())
         .chain(parts.iter().map(|(_, bytes)| bytes.len()))
@@ -774,7 +801,7 @@ pub fn read_versioned(bytes: &[u8]) -> Result<(ModelFile, u32)> {
     if format < 5 && manifest.get("external_view").is_some() {
         return invalid(format!("`{MANIFEST}` of format {format} cannot carry external_view"));
     }
-    // Format 6 keeps its results in `results.bin`; format 7 packs them under `results/`.
+    // Format 6 keeps its results in `results.bin`; format 7 and later pack them under `results/`.
     let optional = |name: &str| {
         (format >= 3 && ((format < 7 && name == results::PART) || check_geometry_part(name).is_ok()))
             || (format >= 5 && name == external::PART)
@@ -961,4 +988,30 @@ fn read_journal(lines: Vec<JournalLine>) -> Result<Vec<JournalEntry>> {
             Ok((line.command, line.params))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use fieldcraft_model::{Amplitude, AmplitudePoint};
+
+    use super::*;
+
+    #[test]
+    fn write_refuses_text_parts_over_limit_before_writing() {
+        let mut model = Model::default();
+        let pts: Vec<AmplitudePoint> = (0..40).map(|i| AmplitudePoint { time: f64::from(i), value: f64::from(i) }).collect();
+        model.add_amplitude("Long", Amplitude::Tabular { points: pts.into() }).unwrap();
+        let header = JournalHeader::default();
+        let err_model =
+            write_with_text_cap(&model, &Geometry::default(), &[], &header, &View::default(), &Extras::default(), 256).unwrap_err().to_string();
+        assert!(err_model.contains(MODEL) && err_model.contains("bytes") && err_model.contains("reopened"), "{err_model}");
+
+        let small = Model::default();
+        let big_journal: Vec<JournalEntry> =
+            (0..20).map(|i| ("model.amplitude.create".into(), serde_json::json!({"name": format!("A{i}"), "type": "smooth_step"}))).collect();
+        let err_journal = write_with_text_cap(&small, &Geometry::default(), &big_journal, &header, &View::default(), &Extras::default(), 256)
+            .unwrap_err()
+            .to_string();
+        assert!(err_journal.contains(JOURNAL) && err_journal.contains("bytes") && err_journal.contains("reopened"), "{err_journal}");
+    }
 }

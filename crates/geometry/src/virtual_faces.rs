@@ -524,6 +524,16 @@ mod tests {
         let hole = halves(&d);
         assert_eq!(hole.len(), 2, "{hole:?}");
         let before = d.bodies[0].tessellate(0.01).unwrap();
+        // The middle of a seam between the halves, on the body's edge nearest it.
+        let half = |f: &u32| hole.contains(&d.bodies[0].faces()[*f as usize].name);
+        let seam = before.edges.iter().zip(&before.edge_faces).find(|(_, fs)| fs.len() == 2 && fs[0] != fs[1] && fs.iter().all(half)).unwrap().0;
+        let (a, b) = (seam[0], *seam.last().unwrap());
+        let on_seam: [f64; 3] = std::array::from_fn(|k| 0.5 * (a[k] + b[k]));
+        assert!(close(d.bodies[0].closest_edge_point(on_seam).unwrap().unwrap(), on_seam, 1e-6));
+        // A point of a rim, away from the seams.
+        let one_half = |fs: &[u32]| fs.iter().filter(|f| half(f)).count() == 1;
+        let rim = before.edges.iter().zip(&before.edge_faces).find(|(_, fs)| one_half(fs)).unwrap().0;
+        let on_rim = rim[rim.len() / 2];
         let body = d.bodies[0].name.clone();
         let d = d.merged(&[Merge { name: "Hole".into(), body, faces: hole.clone(), into: None }]).unwrap();
         assert!(d.errors.is_empty(), "{:?}", d.errors);
@@ -533,6 +543,9 @@ mod tests {
         assert!(body.face_index(&hole[0]).is_none());
         assert!(matches!(body.face_surfaces().unwrap()[f as usize], Some(FaceSurface::Cylinder { .. })));
         assert_eq!(body.merged_faces(), vec![(f, 2)]);
+        // The seam is no edge of the merged face, so none answers there; a rim still does.
+        assert_eq!(body.closest_edge_point(on_seam).unwrap(), None);
+        assert!(close(body.closest_edge_point(on_rim).unwrap().unwrap(), on_rim, 0.02));
         let mesh = body.tessellate(0.01).unwrap();
         assert_eq!(mesh.triangles, before.triangles);
         let tags: BTreeSet<u32> = mesh.tri_face.iter().copied().collect();

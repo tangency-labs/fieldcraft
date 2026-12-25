@@ -34,6 +34,18 @@
 //!   absolute (the model is in kelvin); faces see only the ambient, not each other. Without
 //!   radiation the solve is linear and factored once, as above.
 //!
+//! **Extremes over the history.** A transient step keeps the lowest and the highest temperature of
+//! every increment, saved as a frame or not ([`HeatHistory`]), and the range its conditions allow:
+//! by the maximum principle of the heat equation the temperature of a body without internal heat
+//! stays between the smallest and the largest of its initial, prescribed, sink and ambient
+//! temperatures (M. H. Protter, H. F. Weinberger, *Maximum Principles in Differential Equations*,
+//! Prentice-Hall 1967, ch. 3); heat that only enters leaves the lower bound standing, heat that
+//! only leaves the upper one. The Galerkin solution with a consistent capacity need not obey it: a
+//! sudden change on a coarse mesh undershoots, at small increments more than at large ones (E.
+//! Rank, C. Katz, H. Werner, *On the importance of the discrete maximum principle in transient
+//! analysis using finite element methods*, IJNME 19:1771–1782, 1983). The temperatures are never
+//! clipped; what lies outside the range is reported.
+//!
 //! The heat flux −k∇T is reported at the integration points and averaged at the nodes; the heat
 //! flow at prescribed temperatures is the reaction K T − f (C Ṫ included in transient steps).
 //!
@@ -283,6 +295,187 @@ pub struct ElementFlux {
     pub points: Vec<PointFlux>,
 }
 
+/// The lowest or highest temperature a transient step reached, and where and when first.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeatExtreme {
+    pub value: f64,
+    pub node: u32,
+    pub time: f64,
+    /// The increment, from 1 (0: the initial temperature).
+    pub increment: usize,
+    /// The saved frame of that increment, `None` when it was thinned out.
+    pub frame: Option<usize>,
+}
+
+/// The temperatures of a transient step over all its increments, and the bounds its conditions set.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeatHistory {
+    pub min: HeatExtreme,
+    pub max: HeatExtreme,
+    /// The lowest temperature the conditions allow, `None` when some heat leaves by a source or
+    /// flux: the body may then get colder than anything around it.
+    pub lower: Option<f64>,
+    /// The highest, `None` when some heat enters by a source or flux.
+    pub upper: Option<f64>,
+    /// The largest absolute temperature the conditions give, with or without a bound on its side.
+    pub scale: f64,
+}
+
+/// An extreme lies outside its bound when it passes it by more than this share of the largest
+/// absolute temperature the conditions give: far above the solves' own tolerances
+/// ([`PICARD_TOLERANCE`], [`RADIATION_TOLERANCE`]), a third of a millikelvin at room temperature.
+pub const BOUND_TOLERANCE: f64 = 1e-6; // unit-factors: relative to the largest bounding temperature
+
+impl HeatHistory {
+    fn tolerance(&self) -> f64 {
+        BOUND_TOLERANCE * self.scale
+    }
+
+    /// The lowest temperature when it lies below its bound, with the bound.
+    pub fn below(&self) -> Option<(HeatExtreme, f64)> {
+        self.lower.filter(|b| self.min.value < b - self.tolerance()).map(|b| (self.min, b))
+    }
+
+    /// The highest temperature when it lies above its bound, with the bound.
+    pub fn above(&self) -> Option<(HeatExtreme, f64)> {
+        self.upper.filter(|b| self.max.value > b + self.tolerance()).map(|b| (self.max, b))
+    }
+
+    /// The warning about the temperatures outside their bounds, if any; `temperature` and `time`
+    /// write a value with its unit.
+    pub fn message(&self, temperature: impl Fn(f64) -> String, time: impl Fn(f64) -> String) -> Option<String> {
+        let one = |(at, bound): (HeatExtreme, f64), what: &str, side: &str| {
+            let frame = at.frame.map_or_else(|| "not a saved frame".to_string(), |f| format!("frame {f}"));
+            format!(
+                "{what} {} at node {} at time {} (increment {}, {frame}), {side} {}",
+                temperature(at.value),
+                at.node,
+                time(at.time),
+                at.increment,
+                temperature(bound)
+            )
+        };
+        let found: Vec<String> = self
+            .below()
+            .map(|b| one(b, "the lowest is", "below the smallest initial or surrounding temperature"))
+            .into_iter()
+            .chain(self.above().map(|b| one(b, "the highest is", "above the largest initial or surrounding temperature")))
+            .collect();
+        (!found.is_empty()).then(|| {
+            format!(
+                "temperatures passed the range the step's conditions allow: {}. The mesh and the increment do not resolve the temperature's change there: refine the mesh near it and choose the increment with it (on the same mesh a smaller increment can make this worse, and so can a larger one when theta is below 1). The results are left as computed",
+                found.join("; ")
+            )
+        })
+    }
+}
+
+/// The extremes and bounds of a transient step, gathered as it runs.
+struct HistoryRecord<'m> {
+    /// The temperatures the conditions prescribe, with their amplitudes.
+    prescribed: Vec<(Option<&'m fieldcraft_model::Amplitude>, f64)>,
+    /// The temperatures of what surrounds the body, with their amplitudes.
+    surroundings: Vec<(Option<&'m fieldcraft_model::Amplitude>, f64)>,
+    /// The heat sources and fluxes, with their amplitudes.
+    supplies: Vec<(Option<&'m fieldcraft_model::Amplitude>, f64)>,
+    range: [f64; 2],
+    heated: bool,
+    cooled: bool,
+    /// (value, node index, time, increment, frame).
+    min: (f64, usize, f64, usize, Option<usize>),
+    max: (f64, usize, f64, usize, Option<usize>),
+}
+
+impl<'m> HistoryRecord<'m> {
+    fn new(model: &'m Model, resolved: &Resolved, mesh: &HeatMesh, step: &Step, initial: f64) -> HistoryRecord<'m> {
+        let mut prescribed = Vec::new();
+        let mut surroundings = Vec::new();
+        let mut supplies = Vec::new();
+        for name in &step.boundary_conditions {
+            let Some(bc) = model.boundary_condition(name) else { continue };
+            // As [`prescribed`] does: nodes outside the mesh are not held.
+            let holds = resolved.target_nodes(bc.target()).iter().any(|label| mesh.layout.node(*label).is_some());
+            if let Some(v) = bc.value(TEMPERATURE_DOF).filter(|_| holds) {
+                prescribed.push((model.amplitude_of_boundary_condition(name), v));
+            }
+        }
+        for name in &step.loads {
+            let amplitude = model.load_amplitude(name).and_then(|a| model.amplitude(a));
+            let Some(load) = model.load(name) else { continue };
+            // As [`assemble`] does: a flux, film or radiation acts on its set's faces, a source on its elements.
+            let set = load.set().and_then(|s| resolved.sets.get(s));
+            let acts = if matches!(load, Load::HeatSource { .. }) {
+                set.is_some_and(|s| !s.elements.is_empty())
+            } else {
+                set.is_some_and(|s| !s.faces.is_empty())
+            };
+            if !acts {
+                continue;
+            }
+            match load {
+                Load::Convection { sink, .. } => surroundings.push((amplitude, *sink)),
+                Load::Radiation { ambient, .. } => surroundings.push((None, *ambient)),
+                Load::SurfaceFlux { flux, .. } => supplies.push((amplitude, *flux)),
+                Load::HeatSource { power, .. } => supplies.push((amplitude, *power)),
+                _ => {}
+            }
+        }
+        let start = (initial, 0, 0.0, 0, Some(0));
+        HistoryRecord { prescribed, surroundings, supplies, range: [initial; 2], heated: false, cooled: false, min: start, max: start }
+    }
+
+    /// The conditions at the end `t` of an increment.
+    fn conditions(&mut self, t: f64) {
+        for (a, v) in &self.prescribed {
+            let v = a.map_or(*v, |a| v * a.value(t));
+            self.range = [self.range[0].min(v), self.range[1].max(v)];
+        }
+        self.exchanges(t);
+    }
+
+    /// The surroundings and the heat supplied at time `t`. The first increment takes them at 0 too when `theta` is below 1;
+    /// a prescribed temperature holds from its end on.
+    fn exchanges(&mut self, t: f64) {
+        let at = |(a, v): &(Option<&fieldcraft_model::Amplitude>, f64)| a.map_or(*v, |a| v * a.value(t));
+        for v in self.surroundings.iter().map(at) {
+            self.range = [self.range[0].min(v), self.range[1].max(v)];
+        }
+        for q in self.supplies.iter().map(at) {
+            self.heated |= q > 0.0;
+            self.cooled |= q < 0.0;
+        }
+    }
+
+    /// The temperatures `t` at the end of `increment`, saved as `frame`.
+    fn state(&mut self, t: &[f64], time: f64, increment: usize, frame: Option<usize>) {
+        for (i, v) in t.iter().enumerate() {
+            if *v < self.min.0 {
+                self.min = (*v, i, time, increment, frame);
+            }
+            if *v > self.max.0 {
+                self.max = (*v, i, time, increment, frame);
+            }
+        }
+    }
+
+    fn finish(&self, labels: &[u32]) -> HeatHistory {
+        let extreme = |(value, node, time, increment, frame): (f64, usize, f64, usize, Option<usize>)| HeatExtreme {
+            value,
+            node: labels.get(node).copied().unwrap_or_default(),
+            time,
+            increment,
+            frame,
+        };
+        HeatHistory {
+            min: extreme(self.min),
+            max: extreme(self.max),
+            lower: (!self.cooled).then_some(self.range[0]),
+            upper: (!self.heated).then_some(self.range[1]),
+            scale: self.range[0].abs().max(self.range[1].abs()),
+        }
+    }
+}
+
 /// The heat flow through one heat load.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LoadFlow {
@@ -325,6 +518,10 @@ pub struct HeatResult {
     /// (none when read back), so results saved before it read unchanged.
     #[serde(skip)]
     pub table_ranges: Vec<TableRange>,
+    /// The extremes over every increment of a transient step and their bounds (`None` for a steady
+    /// step). Reported by the solve, not saved, like the table ranges.
+    #[serde(skip)]
+    pub history: Option<HeatHistory>,
 }
 
 impl HeatResult {
@@ -649,6 +846,7 @@ struct Solution {
     factor_entries: usize,
     warnings: Vec<String>,
     ranges: Vec<TableRange>,
+    history: Option<HeatHistory>,
 }
 
 impl Solution {
@@ -736,6 +934,7 @@ fn run(model: &Model, resolved: &Resolved, step: &Step, limits: &Limits) -> Resu
         supplied.into_iter().filter_map(|(a, g)| model.amplitude(&a).map(|a| (a, g))).collect();
     let n = mesh.labels.len();
     let mut p = Problem { model, resolved, step, limits, graph, mesh, eqs, radiation, k, c, f, taken, factored: None, entries: 0 };
+    let mut history = None;
     let (times, frames, rate, radiated) = match transient.filter(|_| p.c.is_some()) {
         Some(tr) => {
             let steps = tr.increments();
@@ -746,6 +945,10 @@ fn run(model: &Model, resolved: &Resolved, step: &Step, limits: &Limits) -> Resu
             let mut previous = t.clone();
             let (mut frames, mut times) = (vec![t.clone()], vec![0.0]);
             let mut stopped = None;
+            let mut record = HistoryRecord::new(model, resolved, &p.mesh, step, tr.initial_temperature);
+            if tr.theta < 1.0 {
+                record.exchanges(0.0);
+            }
             // A = C + θΔt K and B = C − (1 − θ)Δt K, built once when nothing makes them follow
             // the temperature.
             let scaled = |p: &Problem| -> Result<(Csr, Csr)> {
@@ -799,11 +1002,15 @@ fn run(model: &Model, resolved: &Resolved, step: &Step, limits: &Limits) -> Resu
                 }
                 radiated = lost;
                 previous = std::mem::replace(&mut t, next);
-                if i % every == 0 || i == steps {
+                let kept = i % every == 0 || i == steps;
+                record.conditions(t_end);
+                record.state(&t, t_end, i, kept.then_some(frames.len()));
+                if kept {
                     frames.push(t.clone());
                     times.push(if i == steps { tr.end_time } else { i as f64 * dt });
                 }
             }
+            history = Some(record.finish(&p.mesh.labels));
             if let Some(i) = stopped {
                 warnings.push(unsettled(&format!("first in increment {i}"), p.cap()));
             }
@@ -838,7 +1045,7 @@ fn run(model: &Model, resolved: &Resolved, step: &Step, limits: &Limits) -> Resu
     };
     let ranges = p.mesh.ranges(&frames, transient.is_some());
     let Problem { mesh, eqs, k, c, f, entries: factor_entries, .. } = p;
-    Ok(Solution { mesh, eqs, k, c, f, times, frames, rate, radiated, factor_entries, warnings, ranges })
+    Ok(Solution { mesh, eqs, k, c, f, times, frames, rate, radiated, factor_entries, warnings, ranges, history })
 }
 
 /// The increment an error of a transient step happened in, when it is a radiation solve that
@@ -1061,6 +1268,7 @@ pub fn solve_heat(model: &Model, step: Option<&str>, limits: &Limits) -> Result<
         stats,
         warnings,
         table_ranges: s.ranges,
+        history: s.history,
     })
 }
 

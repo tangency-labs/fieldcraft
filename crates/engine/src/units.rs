@@ -178,6 +178,8 @@ pub fn frame(id: &str) -> Frame {
         "mesh.element.add",
         "mesh.element.remove",
         "mesh.member.create",
+        "mesh.member.subdivide",
+        "mesh.member.extrude",
         "mesh.clear",
         "mesh.renumber",
         "mesh.tag",
@@ -217,6 +219,16 @@ pub fn read(v: &Value, q: Quantity, input: &DisplaySystem) -> Option<std::result
 trait Leaf {
     /// `v` at `path`, of quantity `q` (`None`: no unit), a bare number in `fixed` when set.
     fn number(&mut self, v: &mut Value, q: Option<Quantity>, fixed: Option<&'static str>, path: &str) -> Result<()>;
+    /// The input system, whose unit of a quantity a unit-name field left out or empty takes.
+    fn input(&self) -> &DisplaySystem;
+}
+
+/// A unit-name field ([`Field::unit_of`]) left out, null or empty: the input unit of `q`.
+fn unit_name(obj: &mut Map<String, Value>, key: &str, q: Quantity, input: &DisplaySystem) {
+    let v = obj.entry(key).or_insert(Value::Null);
+    if v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty()) {
+        *v = json!(input.symbol(q));
+    }
 }
 
 /// Converts every number to `target`: bare ones are in `input` (or their fixed unit).
@@ -238,6 +250,10 @@ impl ToTarget<'_> {
 }
 
 impl Leaf for ToTarget<'_> {
+    fn input(&self) -> &DisplaySystem {
+        self.input
+    }
+
     fn number(&mut self, v: &mut Value, q: Option<Quantity>, fixed: Option<&'static str>, path: &str) -> Result<()> {
         // A field of a fixed unit is given to its command in that unit; the others in the target.
         let fixed_unit = fixed.map(Unit::parse).transpose().map_err(|e| unit_error(path, e))?;
@@ -281,6 +297,10 @@ struct Annotate<'a> {
 }
 
 impl Leaf for Annotate<'_> {
+    fn input(&self) -> &DisplaySystem {
+        self.input
+    }
+
     fn number(&mut self, v: &mut Value, q: Option<Quantity>, fixed: Option<&'static str>, _: &str) -> Result<()> {
         if let (Value::Number(n), Some(q), None) = (&*v, q, fixed)
             && let Some(x) = n.as_f64()
@@ -309,7 +329,9 @@ fn walk(fields: &[Field], obj: &mut Map<String, Value>, prefix: &str, leaf: &mut
             }
             continue;
         }
-        if let Some(v) = obj.get_mut(f.key) {
+        if let Some(q) = f.unit_of {
+            unit_name(obj, f.key, q, leaf.input());
+        } else if let Some(v) = obj.get_mut(f.key) {
             field(f, v, &parent, &join(prefix, f.key), leaf, depth)?;
         }
     }
@@ -531,6 +553,7 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
     ("view.section", &[("/origin", Dim::Length)]),
     ("results.openfoam", &[("/spacing", Dim::Length), ("/end_time", Dim::Time), ("/max_speed", Dim::Velocity)]),
     ("model.initial_field.map", &[("/max_distance", Dim::Length), ("/tolerance", Dim::Length)]),
+    ("model.amplitude.import_csv", &[("/time_range", Dim::Time)]),
     (
         "interaction.bond.find",
         &[("/tolerance", Dim::Length), ("/pairs/*/tolerance", Dim::Length), ("/pairs/*/area", Dim::Area), ("/pairs/*/faces/*/area", Dim::Area)],
@@ -586,6 +609,12 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
             ("/end_time", Dim::Time),
             ("/min_temperature/value", Dim::Temperature),
             ("/max_temperature/value", Dim::Temperature),
+            ("/lowest_temperature/value", Dim::Temperature),
+            ("/lowest_temperature/time", Dim::Time),
+            ("/highest_temperature/value", Dim::Temperature),
+            ("/highest_temperature/time", Dim::Time),
+            ("/temperature_bounds/lower", Dim::Temperature),
+            ("/temperature_bounds/upper", Dim::Temperature),
             ("/heat_supplied", Dim::Power),
             ("/heat_removed", Dim::Power),
             ("/heat_flows/loads/*/heat", Dim::Power),
@@ -699,6 +728,8 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         &[
             ("/time_step", Dim::Time),
             ("/end_time", Dim::Time),
+            ("/extended/original_end_time", Dim::Time),
+            ("/extended/new_end_time", Dim::Time),
             ("/velocity_scale", Dim::Velocity),
             ("/frames", Dim::Time),
             ("/max_speed", Dim::Velocity),
@@ -747,9 +778,12 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
             ("/energies/*/*", Dim::Of(Quantity::Energy)),
             ("/momentum", Dim::Momentum),
             ("/constraint_force", Dim::Force),
+            ("/constraint_moment", Dim::Moment),
             ("/contact_force", Dim::Force),
             ("/nodes/*/displacement", Dim::Length),
             ("/nodes/*/velocity", Dim::Velocity),
+            ("/nodes/*/rotation", Dim::Of(Quantity::Angle)),
+            ("/nodes/*/angular_velocity", Dim::AngularVelocity),
             ("/sets/*/displacement", Dim::Length),
             ("/sets/*/reaction", Dim::Force),
             ("/reference_points/*/displacement", Dim::Motion),
@@ -913,6 +947,22 @@ const GEOMETRY_REPLIES: &[(&str, Numbers)] = &[
     ),
     ("mesh.tet.generate", MESHED),
     ("mesh.shell", &[("/size", Dim::Length)]),
+    (
+        "mesh.line.generate",
+        &[
+            ("/size", Dim::Length),
+            ("/shortest", Dim::Length),
+            ("/longest", Dim::Length),
+            ("/crossings/listed/*/at", Dim::Length),
+            ("/unjoined/listed/*/at", Dim::Length),
+            ("/members/*/section/width", Dim::Length),
+            ("/members/*/section/height", Dim::Length),
+            ("/members/*/section/radius", Dim::Length),
+            ("/members/*/section/thickness", Dim::Length),
+            ("/members/*/section/web", Dim::Length),
+            ("/members/*/section/flange", Dim::Length),
+        ],
+    ),
     ("mesh.hex.generate", MESHED),
     (
         "mesh.hex.detect",
@@ -1262,7 +1312,8 @@ mod tests {
     fn fluid_peak_and_final_speeds_and_peak_time_follow_display_units() {
         let original = json!({
             "step": "Flow", "steps": 24, "max_speed": 0.05, "final_max_speed": 0.01,
-            "max_speed_time": 0.125, "frames": [0.0, 0.125, 0.25]
+            "max_speed_time": 0.125, "frames": [0.0, 0.125, 0.25],
+            "extended": {"original_end_time": 0.125, "new_end_time": 0.25}
         });
         for preset in Preset::ALL {
             let display = DisplaySystem::new(preset);
@@ -1271,6 +1322,9 @@ mod tests {
             for (key, quantity) in [("max_speed", Quantity::Velocity), ("final_max_speed", Quantity::Velocity), ("max_speed_time", Quantity::Time)] {
                 let expected = display.express(quantity, original[key].as_f64().unwrap()).unwrap();
                 assert_eq!(reply[key].as_f64(), Some(expected), "{preset:?}: {key}: {reply}");
+            }
+            for (sub, orig) in [("original_end_time", 0.125), ("new_end_time", 0.25)] {
+                assert_eq!(reply["extended"][sub].as_f64(), Some(display.express(Quantity::Time, orig).unwrap()), "{preset:?}: {sub}");
             }
             assert_eq!(reply["units"]["velocity"], display.symbol(Quantity::Velocity));
             assert_eq!(reply["units"]["time"], display.symbol(Quantity::Time));

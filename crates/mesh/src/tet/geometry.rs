@@ -5,8 +5,11 @@
 //! feature curve) by projection. [`BoundaryGeometry`] answers the projection. Two sources:
 //! - [`AnalyticSurface`]: the exact surface of a face when the geometry kernel knows it (plane,
 //!   cylinder, cone, sphere, torus), with closed-form closest points;
-//! - [`Tessellation`]: the boundary surface's own triangles of that face, the fallback for
-//!   free-form faces (the projection is then accurate to the tessellation's chordal tolerance).
+//! - [`ExactFaceSurfaces`]: the geometry kernel's closest point on any other face's exact
+//!   surface (splines), when the caller gives one;
+//! - [`Tessellation`]: the boundary surface's own triangles of that face, the fallback where
+//!   neither answers (the projection is then accurate to the tessellation's chordal tolerance),
+//!   counted when an exact surface was there but gave no point near the face.
 //!
 //! A point on a feature curve between faces `A` and `B` is projected onto the curve's polyline
 //! in the tessellation, then refined by alternating projections onto `A` and `B` when both are
@@ -505,6 +508,29 @@ pub fn closest_on_segment(p: P, a: P, b: P) -> P {
     measure::lerp(a, b, t)
 }
 
+/// The exact surfaces of faces with no closed form ([`AnalyticSurface`]), from the geometry
+/// kernel: free-form faces, by the tessellation's face tags.
+pub trait ExactFaceSurfaces: Send + Sync {
+    /// Whether face `face` has an exact surface here.
+    fn has(&self, face: u32) -> bool;
+    /// The point of face `face`'s exact surface nearest `p`, not held to the face's trims;
+    /// `None` where there is none (no surface, no convergence).
+    fn closest(&self, face: u32, p: P) -> Option<P>;
+}
+
+/// A [`Tessellation`]'s free-form exact surfaces, and how many answers it could not use.
+#[derive(Clone, Default)]
+struct Freeform {
+    surfaces: Option<std::sync::Arc<dyn ExactFaceSurfaces>>,
+    fallbacks: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl std::fmt::Debug for Freeform {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Freeform").field("surfaces", &self.surfaces.is_some()).field("fallbacks", &self.fallbacks).finish()
+    }
+}
+
 /// The boundary surface as projection target, optionally with exact surfaces per face.
 #[derive(Debug, Clone)]
 pub struct Tessellation {
@@ -526,6 +552,8 @@ pub struct Tessellation {
     /// when no face is merged.
     tri_piece: Vec<u32>,
     piece_analytic: Vec<Option<AnalyticSurface>>,
+    /// The exact surfaces of faces with no closed form ([`Tessellation::with_exact_faces`]).
+    freeform: Freeform,
 }
 
 /// The B-rep faces of merged faces: per triangle of the surface a [`Tessellation`] is built on
@@ -612,6 +640,36 @@ impl Tessellation {
             analytic,
             tri_piece: Vec::new(),
             piece_analytic: Vec::new(),
+            freeform: Freeform::default(),
+        }
+    }
+
+    /// The same target with the exact surfaces of its free-form faces: a point of such a face
+    /// goes onto its surface (when the answer lies near the face's triangles) instead of onto
+    /// its triangles.
+    pub fn with_exact_faces(mut self, surfaces: Option<std::sync::Arc<dyn ExactFaceSurfaces>>) -> Tessellation {
+        self.freeform.surfaces = surfaces;
+        self
+    }
+
+    /// How many projections onto a free-form face's exact surface found no point near the face
+    /// and kept the tessellation's (a search that did not converge, or reached another part of
+    /// the surface): each such point is off the exact surface by up to the chordal tolerance.
+    pub fn exact_fallbacks(&self) -> usize {
+        self.freeform.fallbacks.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The point of free-form face `face`'s exact surface nearest `p`, kept when it lies within
+    /// `tol` of `near` (the face's tessellation point); a miss is counted. `None` without an
+    /// exact surface for the face, or on a miss.
+    fn freeform_point(&self, face: u32, p: P, near: P, tol: f64) -> Option<P> {
+        let s = self.freeform.surfaces.as_ref().filter(|s| s.has(face))?;
+        match s.closest(face, p) {
+            Some(q) if measure::dist(q, near) <= tol => Some(q),
+            _ => {
+                self.freeform.fallbacks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                None
+            }
         }
     }
 
@@ -649,6 +707,12 @@ impl Tessellation {
     /// a face with a surface of its own or without pieces).
     fn same_piece(&self, face: u32, t: u32, u: u32) -> bool {
         self.analytic(face).is_some() || self.tri_piece.get(t as usize) == self.tri_piece.get(u as usize)
+    }
+
+    /// The closest point to `p` of face `face`'s triangles: on the tessellation, within its
+    /// chordal tolerance of the face, whatever kind of surface the face is.
+    pub fn closest_on_face(&self, face: u32, p: P) -> Option<P> {
+        self.nearest_triangle(face, p).map(|(q, _)| q)
     }
 
     /// The nearest triangle of face `face` to `p` and the closest point on it.
@@ -708,6 +772,14 @@ impl Tessellation {
     }
 }
 
+/// How far an exact surface's point may lie from the tessellation's point `near` (projecting
+/// `p`; `len` the local triangle or segment size) and still be on the same part of the face:
+/// the tessellation deviates from its surface by far less than half its elements' size, so a
+/// point further away is on another part of the surface (the far side of a cylinder).
+fn on_same_part(len: f64, p: P, near: P) -> f64 {
+    (0.5 * len).max(2.0 * measure::dist(p, near))
+}
+
 /// How far off a face's triangles, in triangle sizes, a point of its surface may lie and still
 /// be on the face, beyond the triangles' own gap to the surface (rounding only).
 const PLANE_SLACK: f64 = 1e-6; // unit-factors: relative to the triangles' size
@@ -729,7 +801,7 @@ impl Tessellation {
         };
         let (near, nearest) = self.nearest_triangle(face, p)?;
         let accept = |t: u32| self.tri_face.get(t as usize) == Some(&face) && self.same_piece(face, nearest, t);
-        let Some(surface) = self.exact(face, nearest) else { return Some(near) };
+        let Some(surface) = self.exact(face, nearest) else { return Some(self.trimmed_freeform(face, p, near, nearest)) };
         let Some(q) = surface.project(p) else { return Some(near) };
         // The nearest triangle to the surface's point, with its slack: the largest gap between
         // the triangle and the surface (at its edges' midpoints and centre: a chord's deepest
@@ -764,27 +836,59 @@ impl Tessellation {
     }
 }
 
+impl Tessellation {
+    /// [`Tessellation::project_trimmed`] on a free-form face: the exact surface's point
+    /// (`near` the face's tessellation point, `nearest` its triangle) when it lies on the trimmed
+    /// face, by the closed-form rule: no further from the face's nearest triangle than twice
+    /// that triangle's own deepest gap to the surface (at its edges' midpoints and centre), and a
+    /// millionth of its size for rounding. Else, and without an exact surface, `near`; a point
+    /// refused is counted.
+    fn trimmed_freeform(&self, face: u32, p: P, near: P, nearest: u32) -> P {
+        let corners = |t: u32| {
+            let tri = self.triangles.get(t as usize).copied().unwrap_or([0; 3]);
+            (self.pt(tri[0]), self.pt(tri[1]), self.pt(tri[2]))
+        };
+        let size = |t: u32| {
+            let (a, b, c) = corners(t);
+            measure::dist(a, b).max(measure::dist(b, c)).max(measure::dist(c, a))
+        };
+        let Some(q) = self.freeform_point(face, p, near, on_same_part(size(nearest), p, near)) else { return near };
+        let Some(s) = self.freeform.surfaces.as_ref() else { return near };
+        let Some((o, t)) = self.nearest_triangle(face, q) else { return near };
+        let (a, b, c) = corners(t);
+        let mid = |u: P, v: P| scale(add(u, v), 0.5);
+        let gap = |x: P| s.closest(face, x).map_or(0.0, |y| measure::dist(x, y));
+        let deepest = [mid(a, b), mid(b, c), mid(c, a), scale(add(add(a, b), c), 1.0 / 3.0)].into_iter().map(gap).fold(0.0, f64::max);
+        if measure::dist(o, q) <= 2.0 * deepest + PLANE_SLACK * size(t) {
+            q
+        } else {
+            self.freeform.fallbacks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            near
+        }
+    }
+}
+
 impl BoundaryGeometry for Tessellation {
     fn project_face(&self, face: u32, p: P) -> Option<P> {
         let (near, scale_len, t) = self.on_tessellation(face, p)?;
+        // The exact surface's closest point, kept when it is near the tessellation's
+        // ([`on_same_part`]); a free-form face's from the kernel, by the same rule.
+        let tol = on_same_part(scale_len, p, near);
         match self.exact(face, t) {
-            // The exact surface's closest point, kept when it is near the tessellation's: the
-            // tessellation deviates from its surface by far less than half its triangles' size,
-            // so a point further away is a projection onto another part of the surface (the far
-            // side of a cylinder) and the tessellation's point is used.
             Some(s) => {
                 let q = s.project(p)?;
-                let tol = (0.5 * scale_len).max(2.0 * measure::dist(p, near));
                 Some(if measure::dist(q, near) <= tol { q } else { near })
             }
-            None => Some(near),
+            None => Some(self.freeform_point(face, p, near, tol).unwrap_or(near)),
         }
     }
 
     fn project_curve(&self, faces: [u32; 2], p: P) -> Option<P> {
         let (near, seg_len) = self.on_polyline(faces, p)?;
-        let (Some(a), Some(b)) = (self.analytic(faces[0]), self.analytic(faces[1])) else { return Some(near) };
-        let tol = (0.5 * seg_len).max(2.0 * measure::dist(p, near));
+        let tol = on_same_part(seg_len, p, near);
+        let (Some(a), Some(b)) = (self.analytic(faces[0]), self.analytic(faces[1])) else {
+            return Some(self.freeform_curve(faces, p, near, tol).unwrap_or(near));
+        };
         // The exact point is found from `p` itself, so a point already on the curve stays where
         // it is (starting from the polyline instead slides it along the curve towards the
         // polyline's vertices a little on every call, #674); from the polyline's point when that
@@ -808,19 +912,88 @@ impl BoundaryGeometry for Tessellation {
     }
 }
 
+impl Tessellation {
+    /// The point of the feature curve between faces `faces` near `p` (`near` its polyline's
+    /// point), where one face or both have only a free-form exact surface: the two faces' exact
+    /// surfaces meet there, found by alternating projections when they cross transversally (their
+    /// normals, the tessellation's for a free-form face, at least 10° apart). Where they meet
+    /// tangentially (a face split along a cut, a smooth join) the curve lies on both, and the
+    /// point goes onto the first one's exact surface. The answer is kept within `tol` of `near`;
+    /// a miss is counted. `None` then, and where a face has no exact surface (counted with the
+    /// faces left on their tessellation).
+    fn freeform_curve(&self, faces: [u32; 2], p: P, near: P, tol: f64) -> Option<P> {
+        let s = self.freeform.surfaces.as_ref()?;
+        let onto = |f: u32| -> Option<Box<dyn Fn(P) -> Option<P> + '_>> {
+            match self.analytic(f) {
+                Some(a) => Some(Box::new(move |x| a.project(x))),
+                None if s.has(f) => Some(Box::new(move |x| s.closest(f, x))),
+                None => None,
+            }
+        };
+        let (pa, pb) = (onto(faces[0])?, onto(faces[1])?);
+        let normal = |f: u32| self.analytic(f).and_then(|a| a.normal_at(near)).or_else(|| self.face_normal(f, near));
+        let one_surface = faces[0] == faces[1] || norm(cross(normal(faces[0])?, normal(faces[1])?)) < TRANSVERSAL_SIN;
+        // From `p`, then from the polyline's point when that answer strays; a search that does
+        // not converge is not repeated (each step is a kernel search).
+        let near_enough = |q: P| measure::dist(q, near) <= tol;
+        let attempt = |from: P| if one_surface { pa(from) } else { meet(&*pa, &*pb, from, true) };
+        let found = match attempt(p) {
+            Some(q) if near_enough(q) => Some(q),
+            Some(_) => attempt(near).filter(|q| near_enough(*q)),
+            None => None,
+        };
+        if found.is_none() {
+            self.freeform.fallbacks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        found
+    }
+}
+
 /// The point where the transversal surfaces `a` and `b` meet near `p`, by alternating
 /// projections; `None` unless both agree there.
 fn intersection(a: &AnalyticSurface, b: &AnalyticSurface, p: P) -> Option<P> {
+    meet(&|x| a.project(x), &|x| b.project(x), p, false)
+}
+
+/// Most alternating projections of [`meet`].
+const MEET_STEPS: usize = 40;
+
+/// The point where two transversal surfaces, given by their closest-point maps `a` and `b`,
+/// meet near `p`, by alternating projections (von Neumann); `None` unless both agree there.
+///
+/// With `give_up` (a free-form face's curve, where every step is a kernel search) the search
+/// also stops once it cannot finish: alternating projections converge linearly (Kayalar and
+/// Weinert, Math. Control Signals Systems 1, 1988), so a step `s` shrinking by the ratio `r` of
+/// the last two reaches about `s·rⁿ` after the `n` steps left, and the search ends when that is
+/// still above the stop (or the steps stop shrinking). Faces meeting at 10°, the
+/// [`TRANSVERSAL_SIN`] limit, shrink a step by cos² 10° ≈ 0.97 each time and can take a few
+/// hundred steps; those that cannot finish within [`MEET_STEPS`] are counted, not hidden.
+fn meet(a: &dyn Fn(P) -> Option<P>, b: &dyn Fn(P) -> Option<P>, p: P, give_up: bool) -> Option<P> {
     let mut q = p;
-    for _ in 0..40 {
-        let qb = b.project(a.project(q)?)?;
+    let mut last = f64::INFINITY;
+    for k in 0..MEET_STEPS {
+        let qb = b(a(q)?)?;
         let step = measure::dist(qb, q);
         q = qb;
-        if step <= 1e-13 * (1.0 + norm(q)) {
+        let stop = 1e-13 * (1.0 + norm(q));
+        if step <= stop {
             break;
         }
+        if give_up && last.is_finite() {
+            let ratio = step / last;
+            if !(ratio < 1.0) {
+                return None;
+            }
+            // The step after the steps left, at this ratio (by repeated products: no `powi`,
+            // whose rounding may differ between platforms).
+            let reach = (k + 1..MEET_STEPS).fold(step, |s, _| s * ratio);
+            if reach > stop {
+                return None;
+            }
+        }
+        last = step;
     }
-    let gap = measure::dist(a.project(q)?, q);
+    let gap = measure::dist(a(q)?, q);
     (gap <= ROUND_OFF * (1.0 + norm(q))).then_some(q)
 }
 
@@ -834,7 +1007,7 @@ impl Tessellation {
         let target = add(p, d);
         let (near, scale_len, t) = self.on_tessellation(face, target)?;
         if let Some(q) = self.exact(face, t).and_then(|s| s.slide(p, d)) {
-            let tol = (0.5 * scale_len).max(2.0 * measure::dist(target, near));
+            let tol = on_same_part(scale_len, target, near);
             if measure::dist(q, near) <= tol {
                 return Some(q);
             }
@@ -943,9 +1116,15 @@ pub fn curvature_radii(surface: &BoundarySurface, geometry: &Tessellation) -> Ve
 }
 
 /// A size field from a global size and the boundary's curvature, graded: the size at `x` is
-/// `min(global, min_i (h_i + g |x − x_i|))` over curvature samples `h_i = θ r_i` (θ radians per
-/// element along a curve of radius `r_i`), stored on a background grid relaxed by fast sweeping
-/// and interpolated trilinearly.
+/// about `min(global, min_i (h_i + g |x − x_i|))` over curvature samples `h_i = θ r_i` (θ radians
+/// per element along a curve of radius `r_i`), stored on a background grid relaxed by fast
+/// sweeping and interpolated trilinearly.
+///
+/// An approximation of that field, not the field itself: the sweep measures distances along
+/// the grid's axes, so off the axes through a seed the size grows faster than `g` per unit of
+/// Euclidean length (by up to √2 in a coordinate plane and √3 along a cube diagonal), and
+/// trilinear interpolation smooths the seeds' values over a cell. The exact field, without a
+/// grid, is [`crate::size::RegionSize`].
 #[derive(Debug, Clone)]
 pub struct GradedSize {
     global: f64,
@@ -957,35 +1136,34 @@ pub struct GradedSize {
 
 /// The most nodes of the background grid.
 pub const MAX_GRID_NODES: usize = 1 << 21;
+/// The most grids [`GradedSize`] relaxes besides the first for local sizes with a growth rate of
+/// their own ([`LocalSize::growth`]), one per rate.
+pub const MAX_RATES: usize = 8;
 
-impl GradedSize {
-    /// `samples`: points with their local size. `grading`: the largest change of size per unit
-    /// length.
-    ///
-    /// `locals`: regions with their size ([`crate::size::LocalSize`]), seeded at every grid node
-    /// within a cell of the region (boxes and balls: inside too) at the local size plus the
-    /// grading times the distance, then graded with the rest.
-    pub fn new(global: f64, samples: &[(P, f64)], locals: &[LocalSize], lo: P, hi: P, grading: f64) -> GradedSize {
-        let diag = measure::dist(lo, hi).max(f64::MIN_POSITIVE);
-        let finest = samples.iter().map(|s| s.1).chain(locals.iter().map(|l| l.size)).filter(|h| *h > 0.0).fold(global, f64::min).max(diag * 1e-4);
-        let mut cell = finest.max(diag / 64.0) * 0.5;
-        let dims_for = |c: f64| [0, 1, 2].map(|k| (((hi[k] - lo[k]) / c).ceil().max(1.0) as usize) + 2);
-        let mut dims = dims_for(cell);
-        while dims.iter().product::<usize>() > MAX_GRID_NODES {
-            cell *= 1.25;
-            dims = dims_for(cell);
-        }
-        let lo = [lo[0] - cell, lo[1] - cell, lo[2] - cell];
-        let n = dims.iter().product::<usize>();
-        let mut values = vec![global; n];
-        let idx = |i: usize, j: usize, k: usize| (k * dims[1] + j) * dims[0] + i;
-        let g = grading.max(0.0);
-        // Seed: each sample's cell corners.
+/// The background grid of a [`GradedSize`]: its lowest node, its spacing and its node counts.
+struct Grid {
+    lo: P,
+    cell: f64,
+    dims: [usize; 3],
+}
+
+impl Grid {
+    fn idx(&self, i: usize, j: usize, k: usize) -> usize {
+        (k * self.dims[1] + j) * self.dims[0] + i
+    }
+
+    fn node(&self, i: usize, j: usize, k: usize) -> P {
+        [self.lo[0] + i as f64 * self.cell, self.lo[1] + j as f64 * self.cell, self.lo[2] + k as f64 * self.cell]
+    }
+
+    /// Seed each sample's cell corners: the sample's size plus `g` times the distance to it.
+    fn seed_samples(&self, values: &mut [f64], samples: &[(P, f64)], g: f64) {
+        let dims = self.dims;
         for &(x, h) in samples {
             if !(h > 0.0 && h.is_finite()) {
                 continue;
             }
-            let c = [0, 1, 2].map(|k| ((x[k] - lo[k]) / cell).floor().max(0.0) as usize);
+            let c = [0, 1, 2].map(|k| ((x[k] - self.lo[k]) / self.cell).floor().max(0.0) as usize);
             for dk in 0..2 {
                 for dj in 0..2 {
                     for di in 0..2 {
@@ -993,35 +1171,59 @@ impl GradedSize {
                         if i >= dims[0] || j >= dims[1] || k >= dims[2] {
                             continue;
                         }
-                        let node = [lo[0] + i as f64 * cell, lo[1] + j as f64 * cell, lo[2] + k as f64 * cell];
-                        let v = h + g * measure::dist(node, x);
-                        if let Some(s) = values.get_mut(idx(i, j, k)) {
+                        let v = h + g * measure::dist(self.node(i, j, k), x);
+                        if let Some(s) = values.get_mut(self.idx(i, j, k)) {
                             *s = s.min(v);
                         }
                     }
                 }
             }
         }
-        // Seed: the grid nodes near each local region.
+    }
+
+    /// Seed the grid nodes within a cell of each local region (boxes and balls: inside too) at
+    /// the local size plus `g` times the distance. A region (or part of one) outside the grid
+    /// seeds the grid's boundary nodes nearest it, at their true distance, so its refinement
+    /// still reaches the grid. Local sizes not below `global` change nothing.
+    fn seed_locals(&self, values: &mut [f64], locals: &[&LocalSize], g: f64, global: f64) {
+        let (lo, cell, dims) = (self.lo, self.cell, self.dims);
         let reach = cell * 3f64.sqrt();
-        let range = |a: f64, b: f64, k: usize| -> (usize, usize) {
-            let first = ((a - reach - lo[k]) / cell).ceil().max(0.0);
-            let last = ((b + reach - lo[k]) / cell).floor().min((dims[k] - 1) as f64);
-            if first.is_finite() && last.is_finite() && first <= last { (first as usize, last as usize) } else { (1, 0) }
+        // The nodes within `reach` of [a, b] along axis k, and whether [a, b] lies beyond
+        // `reach` outside the grid along it: then the grid's nearest layer of nodes.
+        let range = |a: f64, b: f64, k: usize| -> (usize, usize, bool) {
+            let top = (dims[k] - 1) as f64;
+            let first = ((a - reach - lo[k]) / cell).ceil();
+            let last = ((b + reach - lo[k]) / cell).floor();
+            let outside = first > top || last < 0.0;
+            let (first, last) = (first.clamp(0.0, top), last.clamp(0.0, top));
+            if first.is_finite() && last.is_finite() && first <= last { (first as usize, last as usize, outside) } else { (1, 0, false) }
         };
         let mut seed_near = |a: P, b: P, h: f64, distance: &dyn Fn(P) -> f64| {
             let r = [0, 1, 2].map(|k| range(a[k], b[k], k));
-            for k in r[2].0..=r[2].1 {
-                for j in r[1].0..=r[1].1 {
-                    for i in r[0].0..=r[0].1 {
-                        let node = [lo[0] + i as f64 * cell, lo[1] + j as f64 * cell, lo[2] + k as f64 * cell];
-                        let d = distance(node);
-                        if d <= reach
-                            && let Some(s) = values.get_mut(idx(i, j, k))
-                        {
-                            *s = s.min(h + g * d);
+            let outside = r.iter().any(|x| x.2);
+            // A region outside the grid only geometrically (a large ball beside a corner, its
+            // bounds across the grid) has no node within `reach`: then a second pass seeds every
+            // node in range, as the boundary layer of one outside by its bounds.
+            let mut near = false;
+            for all in [outside, true] {
+                for k in r[2].0..=r[2].1 {
+                    for j in r[1].0..=r[1].1 {
+                        for i in r[0].0..=r[0].1 {
+                            let d = distance(self.node(i, j, k));
+                            near |= d <= reach;
+                            // Any node may take h + g d at its true distance d (never finer
+                            // than asked); a region outside the grid seeds the nodes nearest it
+                            // whatever the distance, so its refinement reaches the grid.
+                            if (d <= reach || all)
+                                && let Some(s) = values.get_mut(self.idx(i, j, k))
+                            {
+                                *s = s.min(h + g * d);
+                            }
                         }
                     }
+                }
+                if near || all {
+                    break;
                 }
             }
         };
@@ -1043,38 +1245,102 @@ impl GradedSize {
                 }
             }
         }
-        // Fast sweeping: eight sweep orders, each relaxing against the three axis neighbours
-        // behind the sweep direction (and diagonals through them over passes).
-        if g > 0.0 {
-            for _ in 0..2 {
-                for dir in 0..8 {
-                    let rev = [dir & 1 != 0, dir & 2 != 0, dir & 4 != 0];
-                    for kk in 0..dims[2] {
-                        let k = if rev[2] { dims[2] - 1 - kk } else { kk };
-                        for jj in 0..dims[1] {
-                            let j = if rev[1] { dims[1] - 1 - jj } else { jj };
-                            for ii in 0..dims[0] {
-                                let i = if rev[0] { dims[0] - 1 - ii } else { ii };
-                                let mut best = values.get(idx(i, j, k)).copied().unwrap_or(global);
-                                let back = |x: usize, r: bool, n: usize| -> Option<usize> {
-                                    if r { (x + 1 < n).then_some(x + 1) } else { x.checked_sub(1) }
-                                };
-                                if let Some(pi) = back(i, rev[0], dims[0]) {
-                                    best = best.min(values.get(idx(pi, j, k)).copied().unwrap_or(global) + g * cell);
-                                }
-                                if let Some(pj) = back(j, rev[1], dims[1]) {
-                                    best = best.min(values.get(idx(i, pj, k)).copied().unwrap_or(global) + g * cell);
-                                }
-                                if let Some(pk) = back(k, rev[2], dims[2]) {
-                                    best = best.min(values.get(idx(i, j, pk)).copied().unwrap_or(global) + g * cell);
-                                }
-                                if let Some(s) = values.get_mut(idx(i, j, k)) {
-                                    *s = best;
-                                }
+    }
+
+    /// Fast sweeping: eight sweep orders, each relaxing against the three axis neighbours behind
+    /// the sweep direction (and diagonals through them over passes), so the values grow by at
+    /// most `g` per unit length along the grid's axes. Off the axes the path through axis
+    /// neighbours is longer than the straight line, so the values there are larger than
+    /// `h + g d` with `d` the Euclidean distance (up to √3 times the growth, along a diagonal):
+    /// never finer than asked, but coarser than the exact field off the axes.
+    fn sweep(&self, values: &mut [f64], g: f64, global: f64) {
+        if !(g > 0.0) {
+            return;
+        }
+        let dims = self.dims;
+        let step = g * self.cell;
+        for _ in 0..2 {
+            for dir in 0..8 {
+                let rev = [dir & 1 != 0, dir & 2 != 0, dir & 4 != 0];
+                for kk in 0..dims[2] {
+                    let k = if rev[2] { dims[2] - 1 - kk } else { kk };
+                    for jj in 0..dims[1] {
+                        let j = if rev[1] { dims[1] - 1 - jj } else { jj };
+                        for ii in 0..dims[0] {
+                            let i = if rev[0] { dims[0] - 1 - ii } else { ii };
+                            let mut best = values.get(self.idx(i, j, k)).copied().unwrap_or(global);
+                            let back =
+                                |x: usize, r: bool, n: usize| -> Option<usize> { if r { (x + 1 < n).then_some(x + 1) } else { x.checked_sub(1) } };
+                            if let Some(pi) = back(i, rev[0], dims[0]) {
+                                best = best.min(values.get(self.idx(pi, j, k)).copied().unwrap_or(global) + step);
+                            }
+                            if let Some(pj) = back(j, rev[1], dims[1]) {
+                                best = best.min(values.get(self.idx(i, pj, k)).copied().unwrap_or(global) + step);
+                            }
+                            if let Some(pk) = back(k, rev[2], dims[2]) {
+                                best = best.min(values.get(self.idx(i, j, pk)).copied().unwrap_or(global) + step);
+                            }
+                            if let Some(s) = values.get_mut(self.idx(i, j, k)) {
+                                *s = best;
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+impl GradedSize {
+    /// `samples`: points with their local size. `grading`: the largest change of size per unit
+    /// length.
+    ///
+    /// `locals`: regions with their size ([`crate::size::LocalSize`]), seeded at every grid node
+    /// within a cell of the region (boxes and balls: inside too) at the local size plus the
+    /// grading times the distance, then graded with the rest. A local size with a growth rate of
+    /// its own grows at it: those are graded on grids of their own rates ([`MAX_RATES`] at most)
+    /// and the field is the smallest of the grids.
+    pub fn new(global: f64, samples: &[(P, f64)], locals: &[LocalSize], lo: P, hi: P, grading: f64) -> GradedSize {
+        let diag = measure::dist(lo, hi).max(f64::MIN_POSITIVE);
+        let finest = samples.iter().map(|s| s.1).chain(locals.iter().map(|l| l.size)).filter(|h| *h > 0.0).fold(global, f64::min).max(diag * 1e-4);
+        let mut cell = finest.max(diag / 64.0) * 0.5;
+        let dims_for = |c: f64| [0, 1, 2].map(|k| (((hi[k] - lo[k]) / c).ceil().max(1.0) as usize) + 2);
+        let mut dims = dims_for(cell);
+        while dims.iter().product::<usize>() > MAX_GRID_NODES {
+            cell *= 1.25;
+            dims = dims_for(cell);
+        }
+        let lo = [lo[0] - cell, lo[1] - cell, lo[2] - cell];
+        let grid = Grid { lo, cell, dims };
+        let n = dims.iter().product::<usize>();
+        let g = grading.max(0.0);
+        // The samples and the controls at the field's rate on one grid; each control with a rate
+        // of its own on a grid of its rate's; the field the smallest of them (Persson 2006: a
+        // minimum of fields of slope at most g_c has slope at most max g_c).
+        let mut values = vec![global; n];
+        grid.seed_samples(&mut values, samples, g);
+        let rate = |l: &LocalSize| l.growth.filter(|r| *r > 0.0 && r.is_finite()).unwrap_or(g);
+        let own: Vec<&LocalSize> = locals.iter().filter(|l| rate(l) == g).collect();
+        grid.seed_locals(&mut values, &own, g, global);
+        grid.sweep(&mut values, g, global);
+        // Only the controls that refine take a grid (seed_locals skips the others).
+        let refines = |l: &&LocalSize| l.size > 0.0 && l.size.is_finite() && l.size < global;
+        let mut rates: Vec<f64> = locals.iter().filter(refines).map(rate).filter(|r| *r != g).collect();
+        rates.sort_by(f64::total_cmp);
+        rates.dedup();
+        // At most MAX_RATES grids more: past that, neighbouring rates share the grid of the
+        // smallest of them, which grades no faster than any of them asks.
+        let per = rates.len().div_ceil(MAX_RATES).max(1);
+        for group in rates.chunks(per) {
+            let (Some(&first), Some(&last)) = (group.first(), group.last()) else { continue };
+            // Not the controls at the field's rate, between two of these though it may be: they
+            // grow at it, on the first grid.
+            let these: Vec<&LocalSize> = locals.iter().filter(refines).filter(|l| rate(l) != g && (first..=last).contains(&rate(l))).collect();
+            let mut layer = vec![global; n];
+            grid.seed_locals(&mut layer, &these, first, global);
+            grid.sweep(&mut layer, first, global);
+            for (v, l) in values.iter_mut().zip(&layer) {
+                *v = v.min(*l);
             }
         }
         GradedSize { global, lo, cell, dims, values }
@@ -1137,6 +1403,55 @@ mod tests {
         }
     }
 
+    /// A free-form face's exact surface: a sphere of radius 2 about the origin, standing in for
+    /// the kernel's answer, or an answer far off the face.
+    struct Ball {
+        far: bool,
+    }
+
+    impl ExactFaceSurfaces for Ball {
+        fn has(&self, face: u32) -> bool {
+            face == 0
+        }
+
+        fn closest(&self, _face: u32, p: P) -> Option<P> {
+            if self.far { Some([0.0, 0.0, -2.0]) } else { unit(p).map(|u| scale(u, 2.0)) }
+        }
+    }
+
+    /// A free-form face's points go onto its exact surface when the answer lies near the face's
+    /// triangles; an answer far from them (another part of the surface, beyond the trims) is
+    /// refused, the tessellation's point kept, and the miss counted (#1346 review). A face with
+    /// no exact surface keeps to its triangles uncounted.
+    #[test]
+    fn free_form_faces_project_onto_their_exact_surface() {
+        // One flat triangle near the top of the ball (face 0), one beside it (face 1).
+        let points = vec![[-0.5, -0.5, 1.9], [0.5, -0.5, 1.9], [0.0, 0.6, 1.9], [0.5, 0.6, 1.9]];
+        let triangles = vec![[0, 1, 2], [1, 3, 2]];
+        let target = |far: bool| {
+            Tessellation::of_faces(points.clone(), triangles.clone(), vec![0, 1], Vec::new())
+                .with_exact_faces(Some(std::sync::Arc::new(Ball { far })))
+        };
+        let near = target(false);
+        let q = near.project_face(0, [0.0, 0.0, 1.95]).unwrap();
+        assert!(measure::dist(q, [0.0, 0.0, 2.0]) < 1e-12, "{q:?}");
+        assert_eq!(near.exact_fallbacks(), 0);
+        let on_flat = near.project_face(1, [0.4, 0.4, 1.95]).unwrap();
+        assert!((on_flat[2] - 1.9).abs() < 1e-12 && near.exact_fallbacks() == 0, "{on_flat:?}");
+        let far = target(true);
+        let q = far.project_face(0, [0.0, 0.0, 1.95]).unwrap();
+        assert!((q[2] - 1.9).abs() < 1e-12, "the tessellation's point: {q:?}");
+        assert_eq!(far.exact_fallbacks(), 1);
+        let q = far.project_trimmed(0, [0.0, 0.0, 1.95]).unwrap();
+        assert!((q[2] - 1.9).abs() < 1e-12 && far.exact_fallbacks() == 2, "{q:?}");
+        // Beyond the face's trims (past its triangles' edge) the exact surface's point is not on
+        // the trimmed face: `project_trimmed` keeps the triangles' point and counts it.
+        let q = near.project_trimmed(0, [1.0, 0.0, 1.9]).unwrap();
+        assert!((q[2] - 1.9).abs() < 1e-12 && near.exact_fallbacks() == 1, "{q:?}");
+        let inside = near.project_trimmed(0, [0.0, 0.0, 1.95]).unwrap();
+        assert!(measure::dist(inside, [0.0, 0.0, 2.0]) < 1e-12 && near.exact_fallbacks() == 1, "{inside:?}");
+    }
+
     #[test]
     fn closest_points() {
         let (a, b, c) = ([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
@@ -1149,8 +1464,8 @@ mod tests {
 
     #[test]
     fn graded_size_takes_local_regions() {
-        let boxed = LocalSize { region: Region::Box { lo: [8.0; 3], hi: [12.0; 3] }, size: 2.0 };
-        let face = LocalSize { region: Region::Triangles(vec![[[0.0, 0.0, 20.0], [20.0, 0.0, 20.0], [0.0, 20.0, 20.0]]]), size: 1.0 };
+        let boxed = LocalSize { region: Region::Box { lo: [8.0; 3], hi: [12.0; 3] }, size: 2.0, growth: None };
+        let face = LocalSize { region: Region::Triangles(vec![[[0.0, 0.0, 20.0], [20.0, 0.0, 20.0], [0.0, 20.0, 20.0]]]), size: 1.0, growth: None };
         let f = GradedSize::new(8.0, &[], &[boxed, face], [0.0; 3], [20.0, 20.0, 20.0], 0.5);
         let inside = f.size([10.0, 10.0, 10.0]);
         assert!((inside - 2.0).abs() < 0.3, "{inside}");
@@ -1160,6 +1475,87 @@ mod tests {
         let off = f.size([10.0, 10.0, 4.0]);
         assert!((off - 4.0).abs() < 0.6, "{off}");
         assert_eq!(f.size([20.0, 20.0, 0.0]), 8.0);
+    }
+
+    /// Local sizes with rates of their own grow at them, on the same field as the samples and the
+    /// local sizes at the field's rate (#1595).
+    #[test]
+    fn graded_size_takes_each_local_sizes_own_rate() {
+        let at = |lo: f64, growth: Option<f64>| LocalSize { region: Region::Box { lo: [lo, 4.0, 4.0], hi: [lo + 2.0, 6.0, 6.0] }, size: 1.0, growth };
+        let field = |slow: Option<f64>| GradedSize::new(10.0, &[], &[at(0.0, slow), at(38.0, None)], [0.0; 3], [40.0, 10.0, 10.0], 0.5);
+        let f = field(Some(0.1));
+        // Six units off the slow box: 1 + 0.1 × 6; four off the other: 1 + 0.5 × 4.
+        let slow = f.size([8.0, 5.0, 5.0]);
+        assert!((slow - 1.6).abs() < 0.3, "{slow}");
+        let fast = f.size([34.0, 5.0, 5.0]);
+        assert!((fast - 3.0).abs() < 0.3, "{fast}");
+        // At the field's rate the slow box's surroundings are coarser.
+        let plain = field(None).size([8.0, 5.0, 5.0]);
+        assert!((plain - 4.0).abs() < 0.3, "{plain}");
+        // A rate of its own equal to the field's is the field's.
+        assert_eq!(field(Some(0.5)).size([8.0, 5.0, 5.0]), plain);
+    }
+
+    /// A box outside the grid whose refinement reaches the body still refines it, at its own
+    /// rate and at the field's (the grid's boundary nodes nearest it are seeded at their true
+    /// distance).
+    #[test]
+    fn graded_size_takes_local_regions_outside_the_grid() {
+        let outside = |growth: Option<f64>| LocalSize { region: Region::Box { lo: [-30.0, 0.0, 0.0], hi: [-25.0, 20.0, 20.0] }, size: 1.0, growth };
+        let f = GradedSize::new(10.0, &[], &[outside(Some(0.05))], [0.0; 3], [20.0; 3], 0.5);
+        // 25 units from the box at 0.05: about 1 + 0.05 × 25 = 2.25.
+        let near = f.size([0.0, 10.0, 10.0]);
+        assert!((near - 2.25).abs() < 0.3, "{near}");
+        // 5 units off at the field's 0.5: about 1 + 0.5 × 5 = 3.5.
+        let close = LocalSize { region: Region::Box { lo: [-6.0, 0.0, 0.0], hi: [-5.0, 20.0, 20.0] }, ..outside(None) };
+        let f = GradedSize::new(10.0, &[], &[close], [0.0; 3], [20.0; 3], 0.5);
+        let near = f.size([0.0, 10.0, 10.0]);
+        assert!((near - 3.5).abs() < 0.5, "{near}");
+        // Too far to reach the body: nothing changes.
+        let far = LocalSize { region: Region::Box { lo: [-80.0, 0.0, 0.0], hi: [-75.0, 20.0, 20.0] }, ..outside(None) };
+        assert_eq!(GradedSize::new(10.0, &[], &[far], [0.0; 3], [20.0; 3], 0.5).size([0.0, 10.0, 10.0]), 10.0);
+    }
+
+    /// A region outside the grid only geometrically, its bounds across the grid (a large ball
+    /// beside a corner), still refines it: no node lies within a cell of it, so every node in
+    /// range is seeded at its true distance (#1595).
+    #[test]
+    fn graded_size_takes_a_ball_beside_a_corner() {
+        let ball = LocalSize { region: Region::Sphere { center: [-100.0, -100.0, 10.0], radius: 110.0 }, size: 1.0, growth: None };
+        let f = GradedSize::new(10.0, &[], &[ball], [0.0; 3], [20.0; 3], 0.05);
+        // 31.4 units from the ball at 0.05: about 2.57.
+        let expected = 1.0 + 0.05 * (measure::dist([0.0, 0.0, 10.0], [-100.0, -100.0, 10.0]) - 110.0);
+        let corner = f.size([0.0, 0.0, 10.0]);
+        assert!((corner - expected).abs() < 0.05, "{corner}, expected {expected}");
+    }
+
+    /// A control at the field's rate grows at it, even when the rates of their own share grids
+    /// in groups and one group's spans the field's (#1595).
+    #[test]
+    fn graded_size_keeps_field_rate_controls_off_the_other_grids() {
+        let g = 0.2;
+        let near = LocalSize { region: Region::Box { lo: [0.0; 3], hi: [2.0; 3] }, size: 1.0, growth: None };
+        // Nine rates of their own: grids in pairs, the first .1 to .3.
+        let rates = [0.1, 0.3, 0.4, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1];
+        let mut locals = vec![near];
+        locals.extend(rates.iter().map(|&r| LocalSize { region: Region::Sphere { center: [18.0; 3], radius: 0.5 }, size: 1.0, growth: Some(r) }));
+        let f = GradedSize::new(10.0, &[], &locals, [0.0; 3], [20.0; 3], g);
+        // Six units off the box at 0.2: 2.2 (at 0.1 it would be 1.6).
+        let off = f.size([8.0, 1.0, 1.0]);
+        assert!((off - 2.2).abs() < 0.1, "{off}");
+    }
+
+    /// Controls that do not refine take no grid of their own, so they never make the refining
+    /// rates share one (#1595).
+    #[test]
+    fn graded_size_gives_grids_only_to_refining_rates() {
+        let at =
+            |x: f64, growth: f64| LocalSize { region: Region::Box { lo: [x, 4.0, 4.0], hi: [x + 1.0, 6.0, 6.0] }, size: 1.0, growth: Some(growth) };
+        let mut locals: Vec<LocalSize> = (0..MAX_RATES).map(|k| at(5.0 * k as f64, 0.1 + 0.1 * k as f64)).collect();
+        let alone = GradedSize::new(10.0, &[], &locals, [0.0; 3], [40.0, 10.0, 10.0], 0.05);
+        locals.push(LocalSize { size: 20.0, ..at(0.0, 1.5) });
+        let with_coarse = GradedSize::new(10.0, &[], &locals, [0.0; 3], [40.0, 10.0, 10.0], 0.05);
+        assert_eq!(alone.values, with_coarse.values);
     }
 
     #[test]

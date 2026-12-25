@@ -367,7 +367,7 @@ fn node_drag(app: &mut ModelApp, ui: &egui::Ui, response: &egui::Response, boxin
 /// scene or the filter change.
 fn hover(app: &mut ModelApp, response: &egui::Response) {
     let at = response.hover_pos().filter(|_| !response.dragged() && app.pick.dragging.is_none());
-    let key = (at, app.cam, app.scene_key(), app.pick.filter, app.viewport.rect);
+    let key = (at, app.cam, app.scene_key(), app.pick_filter(), app.viewport.rect);
     if app.pick.hover_key == Some(key) {
         return;
     }

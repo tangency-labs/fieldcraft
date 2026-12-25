@@ -2,7 +2,7 @@
 //!
 //! The manifest's `format` is `fieldcraft/<N>`, N an integer that grows by one with every change
 //! to what a file holds or how ([`FORMAT_VERSION`] is the one this version writes). Parts with an
-//! encoding of their own also carry its version: `mesh.bin` starts with `MCMESH02`.
+//! encoding of their own also carry its version: `mesh.bin` starts with `MCMESH03`.
 //!
 //! A file of any format up to [`FORMAT_VERSION`] is read: its parts are parsed (the JSON parts to
 //! [`Value`], `mesh.bin` kept as bytes), then [`migrate`] applies the steps `N → N+1`, one after
@@ -57,7 +57,7 @@ pub struct Parts {
 type Step = fn(&mut Parts) -> Result<()>;
 
 /// `STEPS[i]` takes format `i + 1` to `i + 2`.
-const STEPS: [Step; FORMAT_VERSION as usize - 1] = [v1_to_v2, v2_to_v3::v2_to_v3, v3_to_v4, v4_to_v5, v5_to_v6, v6_to_v7];
+const STEPS: [Step; FORMAT_VERSION as usize - 1] = [v1_to_v2, v2_to_v3::v2_to_v3, v3_to_v4, v4_to_v5, v5_to_v6, v6_to_v7, v7_to_v8];
 
 /// The format version a manifest declares, checked before anything else in it is read: a later
 /// format than this version reads is [`Error::Version`] (naming the program that wrote it), a
@@ -166,6 +166,26 @@ fn v6_to_v7(parts: &mut Parts) -> Result<()> {
     set_format(parts, 7)
 }
 
+/// Format 7 → 8 (#1033, #1536). Format 8 adds optional stress-life fatigue data to a material and
+/// fatigue assessments to the model, and `mesh.bin` becomes `MCMESH03` with a table of beams that
+/// have their own orientation; a format 7 file has none of them, so its `MCMESH02` part gains a
+/// zero count of oriented beams after its five counts and every other byte stays. FieldCraft
+/// 0.11 wrote format 7 and refuses fields it does not know: a later format is how it refuses a
+/// file that may carry them, with its "update FieldCraft" message.
+fn v7_to_v8(parts: &mut Parts) -> Result<()> {
+    const COUNTS_END: usize = 8 + 5 * 8;
+    if parts.mesh.get(..8) != Some(crate::mesh::MAGIC_02.as_slice()) || parts.mesh.len() < COUNTS_END {
+        return invalid("`mesh.bin` of format 7 must start with MCMESH02 and its five counts");
+    }
+    let mut mesh = Vec::with_capacity(parts.mesh.len() + 8);
+    mesh.extend_from_slice(crate::mesh::MAGIC);
+    mesh.extend_from_slice(parts.mesh.get(8..COUNTS_END).unwrap_or_default());
+    mesh.extend_from_slice(&0u64.to_le_bytes());
+    mesh.extend_from_slice(parts.mesh.get(COUNTS_END..).unwrap_or_default());
+    parts.mesh = mesh;
+    set_format(parts, 8)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -173,10 +193,17 @@ mod tests {
     use super::*;
     use crate::FORMAT;
 
+    /// An empty mesh in the encoding of `format`: MCMESH01 (formats 1 and 2) and MCMESH02 (3 to 7)
+    /// have five zero counts, MCMESH03 (8) six.
     fn parts(format: &str) -> Parts {
-        // An empty MCMESH01 mesh: the magic and five zero counts.
-        let mut mesh = b"MCMESH01".to_vec();
-        mesh.extend_from_slice(&[0; 40]);
+        let n = format.strip_prefix(TAG_PREFIX).and_then(|n| n.parse::<u32>().ok()).unwrap_or(0);
+        let (magic, counts) = match n {
+            0..3 => (b"MCMESH01", 5),
+            3..8 => (b"MCMESH02", 5),
+            _ => (crate::mesh::MAGIC, 6),
+        };
+        let mut mesh = magic.to_vec();
+        mesh.resize(mesh.len() + 8 * counts, 0);
         Parts { manifest: json!({"format": format, "generator": "FieldCraft 0.7.0"}), model: json!({}), mesh, journal: json!([]), notes: Vec::new() }
     }
 
@@ -275,6 +302,26 @@ mod tests {
         expected.manifest["format"] = json!("fieldcraft/7");
         step(&mut p, 6).unwrap();
         assert_eq!(p, expected);
+    }
+
+    /// Step 7 → 8 keeps `model.json` and the journal, and rewrites the mesh as MCMESH03 with a zero
+    /// count of oriented beams inserted after the five counts; a part that is not MCMESH02 is refused.
+    #[test]
+    fn v7_to_v8_inserts_no_oriented_beams_into_the_mesh() {
+        let mut p = parts("fieldcraft/7");
+        p.model = json!({"materials": {"Steel": {"elastic": {"type": "isotropic", "young": 2.1e11, "poisson": 0.3}}}});
+        // Five counts, then one table byte standing for the records after them.
+        p.mesh[8..16].copy_from_slice(&1u64.to_le_bytes());
+        p.mesh.push(0xAB);
+        let mut expected = p.clone();
+        expected.manifest["format"] = json!("fieldcraft/8");
+        expected.mesh = [b"MCMESH03".as_slice(), &1u64.to_le_bytes(), &[0u8; 32], &[0u8; 8], &[0xABu8]].concat();
+        step(&mut p, 7).unwrap();
+        assert_eq!(p, expected);
+        for bad in [parts("fieldcraft/2").mesh, b"MCMESH02".to_vec(), Vec::new()] {
+            let mut p = Parts { mesh: bad, ..parts("fieldcraft/7") };
+            assert!(step(&mut p, 7).is_err());
+        }
     }
 
     #[test]

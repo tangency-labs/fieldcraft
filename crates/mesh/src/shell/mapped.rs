@@ -179,6 +179,7 @@ struct Snapshot {
     tris: Vec<[u32; 3]>,
     face: Vec<u32>,
     corner_curves: BTreeMap<u32, Vec<u32>>,
+    curve_of: BTreeMap<(u32, u32), u32>,
     report: super::ShellReport,
 }
 
@@ -190,6 +191,7 @@ impl Snapshot {
             tris: w.tris.clone(),
             face: w.face.clone(),
             corner_curves: w.corner_curves.clone(),
+            curve_of: w.curve_of.clone(),
             report: w.report.clone(),
         }
     }
@@ -200,6 +202,7 @@ impl Snapshot {
         w.tris.clone_from(&self.tris);
         w.face.clone_from(&self.face);
         w.corner_curves.clone_from(&self.corner_curves);
+        w.curve_of.clone_from(&self.curve_of);
         w.report = self.report.clone();
     }
 }
@@ -565,6 +568,7 @@ impl Work<'_> {
         let mv = index(self.points.len())?;
         self.points.push(p);
         self.place.push(curve.map_or(Place::Corner, Place::Curve));
+        self.split_curve_edge(a, b, mv);
         self.hold(mv);
         for t in on {
             let Some(tri) = self.tris.get(t).copied() else { continue };

@@ -30,7 +30,7 @@
 
 mod face;
 mod flatten;
-mod locate;
+pub(crate) mod locate;
 
 pub use face::{BodyFace, FaceQuadMesh, face_quad_mesh};
 #[cfg(test)]
@@ -126,11 +126,22 @@ impl<'a> Chart<'a> {
         Ok(self.0.boundary(&[points.to_vec()])?.concat().iter().map(|b| b.uv).collect())
     }
 
+    /// The place in the plane of the face's tessellation point `v`.
+    pub(crate) fn vertex(&self, v: u32) -> Option<[f64; 2]> {
+        self.0.uv.get(v as usize).copied()
+    }
+
     /// The point of the face's tessellation at `q`, and the map's scale there (plane length over
     /// face length).
     pub(crate) fn to_face(&self, q: [f64; 2]) -> Result<(P, f64)> {
         let (p, _, s) = self.0.lift(q)?;
         Ok((p, s))
+    }
+
+    /// The face's triangle at `q` of the plane (the one `q` is least outside of) and `q`'s
+    /// barycentric coordinates in it, not clamped.
+    pub(crate) fn locate(&self, q: [f64; 2]) -> Result<(usize, [f64; 3])> {
+        self.0.locate(q)
     }
 }
 
@@ -373,6 +384,21 @@ impl<'a> Flat<'a> {
 
     /// The point of the face at `q` of the plane, the face normal there, and the map's scale.
     fn lift(&self, q: [f64; 2]) -> Result<(P, P, f64)> {
+        let (t, l) = self.locate(q)?;
+        // Clamp onto the triangle (a point just outside the flat face, from round-off).
+        let c = l.map(|x| x.max(0.0));
+        let s = (c[0] + c[1] + c[2]).max(f64::MIN_POSITIVE);
+        let tri = self.face.triangles[t];
+        let mut p = [0.0; 3];
+        for (k, &v) in tri.iter().enumerate() {
+            p = add(p, scale(self.face.points[v as usize], c[k] / s));
+        }
+        Ok((p, self.normal[t], self.scale[t]))
+    }
+
+    /// The flat triangle at `q` (the one whose smallest barycentric coordinate of `q` is largest)
+    /// and those coordinates.
+    fn locate(&self, q: [f64; 2]) -> Result<(usize, [f64; 3])> {
         let mut near = Vec::new();
         // Start at the round-off of a coordinate of a cell, which reaches a point on a shared edge.
         let mut r = self.flat_grid.cell_size() * f64::EPSILON;
@@ -396,15 +422,7 @@ impl<'a> Flat<'a> {
         let Some((_, t, l)) = best else {
             return Err(Error::Failed(format!("a point ({:e}, {:e}) of the flattening lies in no flat triangle", q[0], q[1])));
         };
-        // Clamp onto the triangle (a point just outside the flat face, from round-off).
-        let c = l.map(|x| x.max(0.0));
-        let s = (c[0] + c[1] + c[2]).max(f64::MIN_POSITIVE);
-        let tri = self.face.triangles[t];
-        let mut p = [0.0; 3];
-        for (k, &v) in tri.iter().enumerate() {
-            p = add(p, scale(self.face.points[v as usize], c[k] / s));
-        }
-        Ok((p, self.normal[t], self.scale[t]))
+        Ok((t, l))
     }
 
     /// The exact surface's normal at `p` (on the surface), turned to agree with the

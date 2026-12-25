@@ -274,10 +274,14 @@ mod disk {
                 && path.is_file()
             {
                 let prev_tmp = temp_beside(prev, "prev");
-                let rotated = fs::copy(path, &prev_tmp)
-                    .and_then(|_| OpenOptions::new().write(true).open(&prev_tmp))
-                    .and_then(|f| f.sync_all())
-                    .and_then(|_| fs::rename(&prev_tmp, prev));
+                let mut dst = OpenOptions::new().write(true).create_new(true).open(&prev_tmp).map_err(|e| io_error(prev, e))?;
+                let rotated = (|| -> std::io::Result<()> {
+                    let mut src = fs::File::open(path)?;
+                    std::io::copy(&mut src, &mut dst)?;
+                    dst.sync_all()?;
+                    drop(dst);
+                    fs::rename(&prev_tmp, prev)
+                })();
                 if let Err(e) = rotated {
                     let _ = fs::remove_file(&prev_tmp);
                     return Err(io_error(prev, e));
@@ -310,10 +314,11 @@ mod disk {
     /// Flush the directory entry (the rename) to disk where the platform allows it.
     pub(crate) fn sync_dir(path: &Path) {
         #[cfg(unix)]
-        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty())
-            && let Ok(d) = fs::File::open(dir)
         {
-            let _ = d.sync_all();
+            let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+            if let Ok(d) = fs::File::open(dir) {
+                let _ = d.sync_all();
+            }
         }
         #[cfg(not(unix))]
         let _ = path;
@@ -592,6 +597,29 @@ mod disk {
             assert!(matches!(read_capped(&p, 99), Err(Error::Limit(_))));
             assert!(read_capped(&d, 1 << 20).is_err());
             assert!(read_capped(&d.join("missing"), 1 << 20).is_err());
+            let _ = fs::remove_dir_all(&d);
+        }
+
+        #[test]
+        fn rotated_output_stream_rotates_and_sync_dir_handles_bare_filenames() {
+            sync_dir(Path::new("bare-filename.restart"));
+            let d = dir("rotate");
+            let p = d.join("flow.restart");
+            let prev = d.join("flow.restart.prev");
+            write_output_stream_rotated(&p, Some(&prev), |w| {
+                w.write_all(b"gen1")?;
+                Ok(())
+            })
+            .unwrap();
+            assert!(!prev.exists());
+            write_output_stream_rotated(&p, Some(&prev), |w| {
+                w.write_all(b"gen2")?;
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(fs::read(&prev).unwrap(), b"gen1");
+            assert_eq!(fs::read(&p).unwrap(), b"gen2");
+            assert!(stale_temps(&p).is_empty() && stale_temps(&prev).is_empty());
             let _ = fs::remove_dir_all(&d);
         }
     }

@@ -737,6 +737,17 @@ fn kernels(device: &ComputeDevice, variant: Variant) -> Result<(Arc<Kernels>, f6
     })
 }
 
+/// The links the device streams. A link that only pulls across a periodic face (`Rule::Pull`) is left out: both device
+/// layouts read the periodic image through wrapped addressing (`wrapped` and `stream` in lbm.wgsl), so its gather and
+/// scatter write back the value already in place. In a box one cell thick along a periodic axis that is every cell's
+/// links across it, most of the link passes' cost. With heat they stay: the temperature lattice streams by links.
+fn device_links(flow: &Flow) -> std::borrow::Cow<'_, [fieldcraft_lbm::flow::Link]> {
+    if flow.thermal().is_some() {
+        return std::borrow::Cow::Borrowed(flow.links());
+    }
+    std::borrow::Cow::Owned(flow.links().iter().filter(|l| !matches!(l.rule, Rule::Pull { .. })).copied().collect())
+}
+
 impl GpuFlow {
     /// `flow` on the device `FIELDCRAFT_GPU` picks.
     pub fn from_env(flow: &Flow) -> Result<GpuFlow> {
@@ -894,6 +905,7 @@ impl GpuFlow {
         // The state and the flags. The populations go up one direction at a time (below), so
         // the host never holds a whole single-precision copy of them beside the flow's.
         let thermal = flow.thermal();
+        let device_links = device_links(flow);
         let t0 = thermal.map_or(0.0, |t| t.initial());
         let mut fluid = filled(n, false, "cell flags")?;
         for cell in 0..n {
@@ -910,7 +922,7 @@ impl GpuFlow {
         // streaming shift the populations reflected into them (`bounce_shift`).
         let bounce = flow.wall_bounce();
         if let Some(walls) = flow.walls().filter(|_| flow.wall_model() || bounce) {
-            let links = flow.links();
+            let links = &device_links;
             for (cell, link, distance, velocity, second) in walls.wall_cells() {
                 let second = if bounce { (distance == 0.5).then_some(cell) } else { second };
                 let Some(second) = second else { continue };
@@ -953,7 +965,7 @@ impl GpuFlow {
         // the interior node and the sample (rows 1 … rows − 1) relax with the mixing length.
         let layer_rows = flow.wall_nodes().map_or(0, |n| n.rows().saturating_sub(1));
         if let Some(nodes) = flow.wall_nodes() {
-            let links = flow.links();
+            let links = &device_links;
             let [nx, ny, _] = flow.grid().cells;
             let rows = nodes.rows();
             for (node, w) in nodes.nodes().iter().enumerate() {
@@ -1000,7 +1012,7 @@ impl GpuFlow {
         let wall_count = wall_rows.len() / WALL_ROW;
 
         // The links, by cell, and the ones with a force by group.
-        let links = flow.links();
+        let links = &device_links;
         // With interpolated walls, also each link's fraction and each group's wall velocity
         // (lbm.wgsl, `link_f`).
         let interpolations = flow.interpolations();
@@ -1213,7 +1225,10 @@ impl GpuFlow {
         }
 
         // Buffers, with the device's out-of-memory errors caught.
-        let scopes = [wgpu::ErrorFilter::OutOfMemory, wgpu::ErrorFilter::Validation].map(|f| device.push_error_scope(f));
+        // Two bindings, not an array: an early return drops them in reverse order, so the scopes pop
+        // innermost first (an array drops its first element first, and wgpu panics on that order).
+        let oom_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let storage = |label: &str, bytes: &[u8]| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(label),
@@ -1446,7 +1461,7 @@ impl GpuFlow {
             };
             bind.insert(name.clone(), [group(0)?, group(1)?]);
         }
-        for scope in scopes.into_iter().rev() {
+        for scope in [validation_scope, oom_scope] {
             if let Some(e) = pollster::block_on(scope.pop()) {
                 return Err(gpu_error(e));
             }

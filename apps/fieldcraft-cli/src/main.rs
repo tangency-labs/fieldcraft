@@ -5,7 +5,7 @@
 //! fieldcraft-cli mcp [--connect ADDR | --headless] [--automation-read-root DIR] [--automation-write-root DIR]
 //! fieldcraft-cli crashes [list [--json] | show <id> | replay <id> | dir | clear [<id>]]
 //! fieldcraft-cli update --check | --install
-//! fieldcraft-cli --version
+//! fieldcraft-cli --version [--verbose | --json]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
@@ -60,7 +60,10 @@ usage:
   fieldcraft-cli update --check        is a newer FieldCraft published? (app.update.check; JSON)
   fieldcraft-cli update --install      download the latest release, verify its signature and
                                        checksum, and install it over this copy (docs/updates.md)
-  fieldcraft-cli --version             print the version
+  fieldcraft-cli --version [--verbose|--json]
+                                       print the version; --verbose adds what it was built
+                                       from (commit, target, profile, compiler), --json gives
+                                       the same as JSON (app.version)
 ";
 
 /// Why a subcommand failed.
@@ -96,6 +99,14 @@ impl From<&str> for Error {
 const MAX_SCRIPT_BYTES: u64 = 256 * 1024 * 1024;
 
 fn main() -> ExitCode {
+    // What this binary was built from, for `app.version` and a solve's provenance.
+    fieldcraft_engine::provenance::register(fieldcraft_engine::provenance::Build {
+        commit: fieldcraft_build_info::COMMIT,
+        modified: fieldcraft_build_info::modified(),
+        target: fieldcraft_build_info::TARGET,
+        profile: fieldcraft_build_info::PROFILE,
+        rustc: fieldcraft_build_info::RUSTC,
+    });
     // The lattice Boltzmann GPU backend, for `solve.fluid` with `backend: "gpu"` (scripts and MCP).
     fieldcraft_lbm_gpu::register();
     // The finite-volume GPU stepper, for `solve.fluid` on a finite-volume step.
@@ -138,9 +149,32 @@ fn command(args: &[String], out: &mut impl Write) -> Result<(), Error> {
         Some("update") => update::run(args.get(1..).unwrap_or(&[]), out)?,
         Some("snapshot") => snapshot::run(args.get(1..).unwrap_or(&[]), out)?,
         Some("run") => run(args.get(1..).unwrap_or(&[]), out)?,
-        Some("-V" | "--version") => writeln!(out, "fieldcraft-cli {}", fieldcraft_update::VERSION)?,
+        Some("-V" | "--version") => version(args.get(1..).unwrap_or(&[]), out)?,
         Some("-h" | "--help" | "help") | None => write!(out, "{USAGE}")?,
         Some(other) => return Err(format!("unknown command `{other}`\n\n{USAGE}").into()),
+    }
+    Ok(())
+}
+
+/// `--version`: the version alone, or with what this binary was built from.
+fn version(args: &[String], out: &mut impl Write) -> Result<(), Error> {
+    let build = fieldcraft_engine::provenance::build();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        [] => writeln!(out, "fieldcraft-cli {}", fieldcraft_update::VERSION)?,
+        ["--json"] => writeln!(out, "{}", serde_json::to_string_pretty(&build).map_err(|e| e.to_string())?)?,
+        ["--verbose"] => {
+            writeln!(out, "fieldcraft-cli {}", fieldcraft_update::VERSION)?;
+            for key in ["commit", "modified", "target", "profile", "rustc"] {
+                let value = match &build[key] {
+                    serde_json::Value::Null => "unknown".to_string(),
+                    serde_json::Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                writeln!(out, "{key}: {value}")?;
+            }
+        }
+        _ => return Err("--version takes --verbose or --json".into()),
     }
     Ok(())
 }

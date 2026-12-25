@@ -4,8 +4,8 @@
 //! Little-endian throughout:
 //!
 //! ```text
-//! "MCMESH02"                                   magic, 8 bytes
-//! u64 nodes, u64 elements, u64 entities, u64 tagged elements, u64 tagged nodes
+//! "MCMESH03"                                   magic, 8 bytes
+//! u64 nodes, u64 elements, u64 entities, u64 tagged elements, u64 tagged nodes, u64 oriented beams
 //! nodes      × { u32 label, f64 x, f64 y, f64 z }            labels ascending, metres
 //! elements   × { u32 label, u8 kind, u32 node × n(kind) }    labels ascending
 //! entities   × { u8 kind (0 body, 1 face, 2 edge, 3 vertex),
@@ -14,9 +14,11 @@
 //!                     u8 count, count × { u8 face, u32 tag },
 //!                     u8 count, count × { u8 edge, u32 tag } }  elements ascending
 //! tagged nodes × { u32 node, u32 tag }                        nodes ascending
+//! oriented beams × { u32 element, f64 x, f64 y, f64 z }       elements ascending
 //! ```
 //!
-//! Element kinds are numbered by [`KIND_CODES`] (fixed by the format, never by the enum's
+//! `MCMESH02` ([`MAGIC_02`]) is the same without the oriented beams' count and table, read as a mesh
+//! with none. Element kinds are numbered by [`KIND_CODES`] (fixed by the format, never by the enum's
 //! order). A tag is an index into the entity list. The part's integrity is checked by its SHA-256
 //! in the manifest; decoding checks every count against the bytes present before reading, and
 //! every value through the model's own checked methods.
@@ -26,11 +28,15 @@ use fieldcraft_model::{ElementKind, Entity, GeometryRef, MAX_ELEMENTS, MAX_NODES
 
 use crate::{Error, MAX_FILE_BYTES, Result, invalid, model_error};
 
-/// The magic bytes the part starts with (the `02` is the mesh encoding's version: `01`, of
-/// formats 1 and 2, had the same layout with coordinates in the model's own length unit). A new
-/// encoding is a new magic, brought in by a new file format whose migration step rewrites older
-/// parts.
-pub const MAGIC: &[u8; 8] = b"MCMESH02";
+/// The magic bytes the part starts with (the `03` is the mesh encoding's version: `02`, of
+/// formats 3 to 7, had no oriented beams; `01`, of formats 1 and 2, had `02`'s layout with
+/// coordinates in the model's own length unit). A new encoding is a new magic, brought in by a
+/// new file format whose migration step rewrites older parts.
+pub const MAGIC: &[u8; 8] = b"MCMESH03";
+
+/// The encoding before oriented beams, read as one with none: format 8 files written before the
+/// encoding moved to `03` hold it (formats 3 to 7 are migrated to `03`).
+pub const MAGIC_02: &[u8; 8] = b"MCMESH02";
 
 /// Largest mesh part read.
 pub const MAX_BYTES: u64 = MAX_FILE_BYTES;
@@ -67,14 +73,15 @@ fn kind_of(code: u8) -> Option<ElementKind> {
     KIND_CODES.iter().find(|(_, c)| *c == code).map(|(k, _)| *k)
 }
 
-/// Bytes of the fixed header.
-const HEADER: usize = 8 + 5 * 8;
+/// Bytes of the fixed header: the magic and six counts.
+pub const HEADER: usize = 8 + 6 * 8;
 /// Smallest record of each table (for the count checks before reading).
 const NODE_BYTES: u64 = 4 + 3 * 8;
 const MIN_ELEMENT_BYTES: u64 = 4 + 1 + 2 * 4;
 const MIN_ENTITY_BYTES: u64 = 1 + 2 + 1;
 const MIN_ELEMENT_TAG_BYTES: u64 = 4 + 4 + 1 + 1;
 const NODE_TAG_BYTES: u64 = 4 + 4;
+const ORIENTED_BEAM_BYTES: u64 = 4 + 3 * 8;
 
 fn put_u32(out: &mut Vec<u8>, v: u32) {
     out.extend_from_slice(&v.to_le_bytes());
@@ -96,9 +103,16 @@ fn put_name(out: &mut Vec<u8>, name: &str) -> Result<()> {
 pub fn encode(model: &Model) -> Result<Vec<u8>> {
     let c = model.classification();
     let element_bytes: usize = model.elements().values().map(|e| 5 + 4 * e.nodes.len()).sum();
-    let mut out = Vec::with_capacity(HEADER + model.nodes().len() * NODE_BYTES as usize + element_bytes + c.nodes().len() * NODE_TAG_BYTES as usize);
+    let oriented: Vec<(u32, [f64; 3])> = model.elements().iter().filter_map(|(&l, e)| e.beam_orientation.map(|v| (l, v))).collect();
+    let mut out = Vec::with_capacity(
+        HEADER
+            + model.nodes().len() * NODE_BYTES as usize
+            + element_bytes
+            + c.nodes().len() * NODE_TAG_BYTES as usize
+            + oriented.len() * ORIENTED_BEAM_BYTES as usize,
+    );
     out.extend_from_slice(MAGIC);
-    for n in [model.nodes().len(), model.elements().len(), c.entities().len(), c.elements().len(), c.nodes().len()] {
+    for n in [model.nodes().len(), model.elements().len(), c.entities().len(), c.elements().len(), c.nodes().len(), oriented.len()] {
         put_u64(&mut out, n);
     }
     for (&label, node) in model.nodes() {
@@ -141,6 +155,12 @@ pub fn encode(model: &Model) -> Result<Vec<u8>> {
     for (&node, &tag) in c.nodes() {
         put_u32(&mut out, node);
         put_u32(&mut out, tag);
+    }
+    for (element, v) in oriented {
+        put_u32(&mut out, element);
+        for x in v {
+            out.extend_from_slice(&x.to_le_bytes());
+        }
     }
     Ok(out)
 }
@@ -226,8 +246,9 @@ pub fn decode_into(model: &mut Model, bytes: &[u8]) -> Result<()> {
         return Err(Error::Limit(format!("{PART} is larger than {} MB", MAX_BYTES >> 20)));
     }
     let mut r = Reader { bytes, pos: 0 };
-    match r.take(MAGIC.len()).ok() {
-        Some(m) if m == MAGIC.as_slice() => {}
+    let with_oriented_beams = match r.take(MAGIC.len()).ok() {
+        Some(m) if m == MAGIC.as_slice() => true,
+        Some(m) if m == MAGIC_02.as_slice() => false,
         // Another encoding of ours: the file's format migrates it before decoding, so one left
         // here is not what the format says.
         Some(m) if m.starts_with(&MAGIC[..6]) => {
@@ -238,12 +259,13 @@ pub fn decode_into(model: &mut Model, bytes: &[u8]) -> Result<()> {
             )));
         }
         _ => return invalid(format!("{PART} is not a FieldCraft mesh (no {} header)", String::from_utf8_lossy(MAGIC))),
-    }
+    };
     let nodes = count(&mut r, "nodes", MAX_NODES)?;
     let elements = count(&mut r, "elements", MAX_ELEMENTS)?;
     let entities = count(&mut r, "geometry entities", MAX_ENTITIES)?;
     let tagged_elements = count(&mut r, "tagged elements", elements)?;
     let tagged_nodes = count(&mut r, "tagged nodes", nodes)?;
+    let oriented_beams = if with_oriented_beams { count(&mut r, "oriented beams", elements)? } else { 0 };
     // Every table's smallest size must fit in what is left, before anything is read.
     let least = [
         (nodes, NODE_BYTES),
@@ -251,6 +273,7 @@ pub fn decode_into(model: &mut Model, bytes: &[u8]) -> Result<()> {
         (entities, MIN_ENTITY_BYTES),
         (tagged_elements, MIN_ELEMENT_TAG_BYTES),
         (tagged_nodes, NODE_TAG_BYTES),
+        (oriented_beams, ORIENTED_BEAM_BYTES),
     ]
     .iter()
     .try_fold(0u64, |sum, &(n, size)| (n as u64).checked_mul(size).and_then(|b| sum.checked_add(b)));
@@ -315,6 +338,13 @@ pub fn decode_into(model: &mut Model, bytes: &[u8]) -> Result<()> {
         let node = r.u32()?;
         ascending("tagged node", &mut last, node)?;
         model.tag_node(node, r.u32()?).map_err(|e| model_error(PART, e))?;
+    }
+    let mut last = None;
+    for _ in 0..oriented_beams {
+        let element = r.u32()?;
+        ascending("oriented beam", &mut last, element)?;
+        let v = [r.f64()?, r.f64()?, r.f64()?];
+        model.set_beam_orientation(element, v).map_err(|e| model_error(PART, e))?;
     }
     if r.remaining() != 0 {
         return invalid(format!("{PART} has {} bytes after its last table", r.remaining()));

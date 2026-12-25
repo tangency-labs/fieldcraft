@@ -127,6 +127,18 @@ impl Projector {
         s.iter().all(|v| v.is_finite()).then_some(s)
     }
 
+    /// The point of segment `a`–`b` that projects to fraction `k` (0 at `a`, 1 at `b`) of the
+    /// segment between their projections, as [`segment_distance`] gives it. Perspective-correct:
+    /// on screen 1/w varies linearly along a segment, not the segment's own parameter (Heckbert
+    /// and Moreton, "Interpolation for Polygon Texture Mapping and Shading", 1991). In an
+    /// orthographic view it is `a + (b - a) k`.
+    pub fn along(&self, a: Vec3, b: Vec3, k: f64) -> Vec3 {
+        let (wa, wb) = (self.vp.apply(a)[3], self.vp.apply(b)[3]);
+        let den = (1.0 - k) * wb + k * wa;
+        let t = if den.is_finite() && den > 0.0 { (k * wa / den).clamp(0.0, 1.0) } else { k };
+        a + (b - a) * t
+    }
+
     /// The picking ray through pixel (x, y): origin and unit direction ([`Camera::ray`]).
     pub fn ray(&self, x: f64, y: f64) -> (Vec3, Vec3) {
         self.cam.ray(x, y, self.w, self.h)
@@ -294,5 +306,29 @@ mod tests {
         assert!(big.depth.len() <= MAX_DEPTH_PIXELS + 2 * 2048 + 1);
         let hostile = Projector::new(&cam, f64::NAN, -1.0, f64::INFINITY);
         assert!(DepthMap::new(&hostile, SQUARE).is_some());
+    }
+
+    /// The point `along` gives projects where `segment_distance`'s fraction lies on screen, in
+    /// perspective too, where interpolating the segment's own parameter misses it.
+    #[test]
+    fn along_finds_the_point_that_projects_to_the_screen_fraction() {
+        let mut cam = Camera { distance: 10.0, fov: 0.8, ..Camera::default() };
+        cam.set_view(StandardView::Iso);
+        let p = Projector::new(&cam, 400.0, 300.0, 6.0);
+        // From near the eye to far behind the target.
+        let (a, b) = (cam.back() * 4.0 + Vec3::X, cam.back() * -4.0 + Vec3::Y);
+        let (sa, sb) = (p.screen(a).unwrap(), p.screen(b).unwrap());
+        let off = |q: Vec3, k: f64| {
+            let s = p.screen(q).unwrap();
+            (s[0] - (sa[0] + (sb[0] - sa[0]) * k)).hypot(s[1] - (sa[1] + (sb[1] - sa[1]) * k))
+        };
+        for k in [0.0, 0.25, 0.5, 0.9, 1.0] {
+            assert!(off(p.along(a, b, k), k) < 1e-6, "k = {k}: {} px off", off(p.along(a, b, k), k));
+        }
+        assert!(off(a + (b - a) * 0.5, 0.5) > 1.0, "the segment's own midpoint projects elsewhere");
+        // Orthographic: the segment's own parameter.
+        let ortho = Projector::new(&Camera { fov: 0.0, ..cam }, 400.0, 300.0, 6.0);
+        let miss = ortho.along(a, b, 0.25) - (a + (b - a) * 0.25);
+        assert!(miss.dot(miss) < 1e-18, "{miss:?}");
     }
 }

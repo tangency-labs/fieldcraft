@@ -385,7 +385,7 @@ impl crate::schema::Collection {
             C::FluidRegion => Requirement::FluidRegion,
             C::Step => Requirement::Step,
             C::SolvedStep => Requirement::Result,
-            C::Body | C::Instance => Requirement::Design,
+            C::Body | C::Instance | C::Sketch => Requirement::Design,
             C::Datum => Requirement::Datum,
             C::DatumPlane => Requirement::DatumPlane,
             C::DatumAxis => Requirement::DatumAxis,

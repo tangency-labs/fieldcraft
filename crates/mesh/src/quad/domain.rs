@@ -14,6 +14,8 @@ pub const MAX_BOUNDARY_POINTS: usize = 1 << 20;
 pub const MAX_LOOPS: usize = 1 << 14;
 /// The most segment-cell insertions and pair tests of the intersection check.
 const MAX_CHECK_WORK: usize = 1 << 28;
+/// Units of check work between two polls of the cancel flag.
+const POLL: usize = 1 << 12;
 
 /// A validated region: the points in input order and the loops as point ids, the outer loop
 /// first and counterclockwise, holes clockwise.
@@ -201,6 +203,9 @@ pub(crate) fn check_simple(r: &Region) -> Result<()> {
         for cy in bx[1]..=bx[3] {
             for cx in bx[0]..=bx[2] {
                 work += 1;
+                if work.is_multiple_of(POLL) {
+                    fieldcraft_model::progress::check()?;
+                }
                 if let Some(c) = grid.get_mut(cy * g + cx) {
                     c.push(i as u32);
                 }
@@ -226,6 +231,9 @@ pub(crate) fn check_simple(r: &Region) -> Result<()> {
                 work += 1;
                 if work > MAX_CHECK_WORK {
                     return Err(Error::Limit("boundary intersection check exceeded its work limit".into()));
+                }
+                if work.is_multiple_of(POLL) {
+                    fieldcraft_model::progress::check()?;
                 }
                 if segments_conflict(r, si, sj)? {
                     return Err(Error::Invalid(format!(
@@ -311,6 +319,8 @@ pub(crate) fn check_nesting(r: &Region) -> Result<()> {
     }
     let outer = r.loops.first().cloned().unwrap_or_default();
     for (k, hole) in r.loops.iter().enumerate().skip(1) {
+        // Each hole costs a pass over the boundary points.
+        fieldcraft_model::progress::check()?;
         let first = hole.first().copied().ok_or_else(|| Error::Invalid(format!("loop {k} is empty")))?;
         let p = r.point(first)?;
         if winding(r, &outer, p)? == 0 {

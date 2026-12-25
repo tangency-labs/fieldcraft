@@ -87,17 +87,18 @@ pub fn step<'a>(model: &'a Model, name: Option<&str>) -> Result<&'a Step> {
 
 /// What the model holds that the grid would leave out: it joins bodies by bonds alone.
 fn refuse_interactions(model: &Model) -> Result<()> {
-    let kinds: [(&str, Vec<&str>); 5] = [
+    let kinds: [(&str, Vec<&str>); 6] = [
         ("contact", model.contacts().keys().map(String::as_str).collect()),
         ("tie", model.ties().keys().map(String::as_str).collect()),
         ("coupling", model.couplings().keys().map(String::as_str).collect()),
         ("point mass", model.masses().keys().map(String::as_str).collect()),
         ("spring", model.springs().keys().map(String::as_str).collect()),
+        ("cyclic symmetry", model.cyclic_symmetries().keys().map(String::as_str).collect()),
     ];
     for (what, names) in kinds {
         if !names.is_empty() {
             return Err(Error::Refused(format!(
-                "the model has {what} {}: the grid joins bodies by bonds alone, without contacts, ties, couplings, point masses or springs (solve.static solves them on a mesh)",
+                "the model has {what} {}: the grid joins bodies by bonds alone, without contacts, ties, couplings, point masses, springs or cyclic symmetry (solve.static solves them on a mesh)",
                 listed(names.into_iter())
             )));
         }
@@ -1039,6 +1040,28 @@ pub fn solve(problem: &Problem, mut warnings: Vec<String>) -> Result<Solved> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sector would be solved as the whole part: the grid has no cuts to tie.
+    #[test]
+    fn a_sector_of_a_cyclic_part_is_refused() {
+        let mut m = Model::default();
+        for (set, node) in [("low", 1), ("high", 2)] {
+            m.add_set(set, fieldcraft_model::Set { nodes: vec![node], ..Default::default() }).unwrap();
+        }
+        m.add_step(Step::new("Load", Procedure::Static {}), None).unwrap();
+        assert!(step(&m, None).is_ok());
+        let sector = fieldcraft_model::CyclicSymmetry {
+            axis_origin: [0.0; 3],
+            axis_direction: [0.0, 0.0, 1.0],
+            sectors: 6,
+            low: "low".into(),
+            high: "high".into(),
+            tolerance: None,
+        };
+        m.add_cyclic_symmetry("cyc", sector).unwrap();
+        let e = step(&m, None).unwrap_err().to_string();
+        assert!(e.contains("cyclic symmetry") && e.contains("`cyc`"), "{e}");
+    }
 
     /// The numbers after a word are read, each once.
     #[test]

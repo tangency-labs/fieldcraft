@@ -2453,6 +2453,7 @@ dependencies = [
  "eframe",
  "egui",
  "embed-resource",
+ "fieldcraft-build-info",
  "fieldcraft-engine",
  "fieldcraft-fv-gpu",
  "fieldcraft-io",
@@ -2473,9 +2474,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fieldcraft-build-info"
+version = "0.11.0"
+
+[[package]]
 name = "fieldcraft-cli"
 version = "0.11.0"
 dependencies = [
+ "fieldcraft-build-info",
  "fieldcraft-engine",
  "fieldcraft-fv-gpu",
  "fieldcraft-gpu",

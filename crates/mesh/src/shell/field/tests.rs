@@ -3,7 +3,7 @@ use super::*;
 /// A grid of `n` × `m` cells of two triangles each over `(i, j) ↦ at(i, j)`, counter-clockwise
 /// when `at` runs along `i` then `j` counter-clockwise about the normal; `wrap` joins column `n`
 /// to column 0. Returns the points and triangles, vertex `(i, j)` numbered `j·cols + i`.
-fn grid(n: usize, m: usize, wrap: bool, at: impl Fn(usize, usize) -> P) -> (Vec<P>, Vec<[u32; 3]>) {
+pub(super) fn grid(n: usize, m: usize, wrap: bool, at: impl Fn(usize, usize) -> P) -> (Vec<P>, Vec<[u32; 3]>) {
     let cols = if wrap { n } else { n + 1 };
     let mut points = Vec::new();
     for j in 0..=m {
@@ -23,7 +23,7 @@ fn grid(n: usize, m: usize, wrap: bool, at: impl Fn(usize, usize) -> P) -> (Vec<
 }
 
 fn field_with(points: &[P], triangles: &[[u32; 3]], curve_edges: &[(u32, u32, u32)], options: &FieldOptions) -> Result<CrossField> {
-    cross_field(&FieldInput { points, triangles, curve_edges, corners: &[] }, options)
+    cross_field(&FieldInput { points, triangles, curve_edges, corners: &[], nodes: &[] }, options)
 }
 
 fn field(points: &[P], triangles: &[[u32; 3]], curve_edges: &[(u32, u32, u32)]) -> CrossField {
@@ -31,7 +31,7 @@ fn field(points: &[P], triangles: &[[u32; 3]], curve_edges: &[(u32, u32, u32)]) 
 }
 
 /// The unit square in 12 × 12 cells, its four sides curves 0 to 3.
-fn square() -> (Vec<P>, Vec<[u32; 3]>, Vec<(u32, u32, u32)>) {
+pub(super) fn square() -> (Vec<P>, Vec<[u32; 3]>, Vec<(u32, u32, u32)>) {
     let n = 12;
     let (points, tris) = grid(n, n, false, |i, j| [i as f64 / n as f64, j as f64 / n as f64, 0.0]);
     let id = |i: usize, j: usize| (j * (n + 1) + i) as u32;
@@ -47,7 +47,7 @@ fn square() -> (Vec<P>, Vec<[u32; 3]>, Vec<(u32, u32, u32)>) {
 
 /// An open cylinder of radius 1 about z from z = 0 to 2, normals outwards, its end circles curves
 /// 0 and 1.
-fn cylinder() -> (Vec<P>, Vec<[u32; 3]>, Vec<(u32, u32, u32)>) {
+pub(super) fn cylinder() -> (Vec<P>, Vec<[u32; 3]>, Vec<(u32, u32, u32)>) {
     let (n, m) = (32, 12);
     let (points, tris) = grid(n, m, true, |i, j| {
         let a = std::f64::consts::TAU * i as f64 / n as f64;
@@ -64,7 +64,7 @@ fn cylinder() -> (Vec<P>, Vec<[u32; 3]>, Vec<(u32, u32, u32)>) {
 
 /// The unit sphere: an icosahedron with each triangle split in four `levels` times, the new points
 /// put on the sphere; normals outwards.
-fn sphere(levels: usize) -> (Vec<P>, Vec<[u32; 3]>) {
+pub(super) fn sphere(levels: usize) -> (Vec<P>, Vec<[u32; 3]>) {
     let g = (1.0 + 5f64.sqrt()) / 2.0;
     let mut points: Vec<P> = [
         [-1.0, g, 0.0],
@@ -154,9 +154,13 @@ fn quarter_turns(f: &CrossField, tris: &[[u32; 3]]) -> i64 {
     f.singularities(tris).iter().map(|s| i64::from(s.quarter_turns)).sum()
 }
 
-/// The largest angle (radians) between the cross at `v` and the frame `x`, `y`.
+/// The largest angle (radians) between the cross at `v` and the frame `x`, `y`; infinite for a
+/// direction that is not finite, so no check passes on a NaN.
 fn off_frame(f: &CrossField, v: usize, x: P, y: P) -> f64 {
     let o = f.directions[v];
+    if !o.iter().all(|c| c.is_finite()) {
+        return f64::INFINITY;
+    }
     dot(o, x).abs().max(dot(o, y).abs()).min(1.0).acos()
 }
 
@@ -274,14 +278,26 @@ fn the_one_corner_of_a_loop_stays_free() {
     };
     let (edges, ends) = (curve_edges(&mesh), corners(&mesh));
     assert_eq!(ends, vec![0]);
-    let free =
-        cross_field(&FieldInput { points: &points, triangles: &triangles, curve_edges: &edges, corners: &ends }, &FieldOptions::default()).unwrap();
+    let free = cross_field(
+        &FieldInput { points: &points, triangles: &triangles, curve_edges: &edges, corners: &ends, nodes: &[] },
+        &FieldOptions::default(),
+    )
+    .unwrap();
     assert!(!free.constrained[0] && free.constrained[1..].iter().all(|c| *c), "{:?}", free.constrained);
     assert_eq!((free.report.corners, free.report.constrained), (1, 3));
     // A smooth closed loop (the cap's rim) declares no corner, and every rim vertex follows it.
     let (points, tris, curves) = cap();
     let rim = field(&points, &tris, &curves);
     assert_eq!(rim.report.corners, 0);
+}
+
+#[test]
+fn faces_touching_at_a_point_have_a_corner_there() {
+    // Two fans of faces 0 and 1 that share only their apex, vertex 0, and have no curve edges:
+    // the apex is a corner, as the shell's own classification has it; the other vertices are not.
+    let points = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [-1.0, -1.0, 0.0]];
+    let mesh = ShellMesh { points, triangles: vec![[0, 1, 2], [0, 3, 4]], tri_face: vec![0, 1], ..ShellMesh::default() };
+    assert_eq!(corners(&mesh), vec![0]);
 }
 
 #[test]
@@ -315,6 +331,10 @@ fn the_debug_lines_draw_the_cross() {
     let f = field(&points, &tris, &curves);
     let lines = f.segments(&points, 0.1).unwrap();
     assert_eq!(lines.len(), 2 * points.len());
+    // A length whose half rounds to nothing draws no lines of no length.
+    assert!(f.segments(&points, f64::from_bits(1)).is_err());
+    // A triangle with a vertex the field does not have is not measured for a turn.
+    assert!(f.singularities(&[[0, 1, points.len() as u32]]).is_empty());
     for (k, [a, b]) in lines.iter().enumerate() {
         let p = points[k / 2];
         assert!((crate::vec3::dist(*a, *b) - 0.1).abs() < 1e-15);
@@ -502,6 +522,33 @@ fn a_normal_along_the_chord_is_kept_square_to_it() {
     assert!(f.constrained[0]);
     assert!(dot(n, o).abs() < 1e-12 && (norm(n) - 1.0).abs() < 1e-12, "{n:?} {o:?}");
     assert!((norm(turn(o, n)) - 1.0).abs() < 1e-12);
+}
+
+#[test]
+fn a_tiny_triangle_keeps_its_own_normal() {
+    // A triangle in the YZ plane whose normal's length squared underflows: its normal is still
+    // ±X and its directions lie in its plane, at any size.
+    // Below about 1e-160 the cross product of its sides underflows too.
+    for l in [1.0, 1e-70, 1e-80, 1e-90, 1e-170] {
+        let f = field(&[[0.0; 3], [0.0, l, 0.0], [0.0, 0.0, l]], &[[0, 1, 2]], &[]);
+        for (n, d) in f.normals.iter().zip(&f.directions) {
+            assert!((n[0] - 1.0).abs() < 1e-12 && n[1] == 0.0 && n[2] == 0.0, "side {l:e}: normal {n:?}");
+            assert!(d[0].abs() < 1e-12 && (norm(*d) - 1.0).abs() < 1e-12, "side {l:e}: direction {d:?}");
+        }
+    }
+}
+
+#[test]
+fn a_tiny_curve_is_still_followed() {
+    // Two edges of one curve whose chord's length squared underflows: the vertex between them
+    // is inside the curve, not a corner.
+    for l in [1.0, 1e-80, 1e-170] {
+        let points = [[0.0; 3], [l, 0.0, 0.0], [2.0 * l, 0.0, 0.0], [l, l, 0.0]];
+        let f = field(&points, &[[0, 1, 3], [1, 2, 3]], &[(0, 1, 0), (1, 2, 0)]);
+        assert!(f.constrained[1], "edges {l:e} long");
+        assert!(norm(sub(f.directions[1], [1.0, 0.0, 0.0])) < 1e-12, "edges {l:e} long: {:?}", f.directions[1]);
+        assert_eq!(f.report.corners, 2, "edges {l:e} long");
+    }
 }
 
 #[test]

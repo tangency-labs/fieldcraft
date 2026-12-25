@@ -7,18 +7,20 @@
 //! two sets hold the same number of nodes. [`pair_sector_nodes`] finds those pairs; a node
 //! without a partner is refused by its label, never dropped.
 //!
-//! This module only defines and pairs. The solvers do not yet tie the cut faces, so a model
-//! that holds a cyclic symmetry is refused by the check until they do (the sector must not be
-//! solved as if it were the whole part).
+//! This module only defines and pairs. Linear static steps tie the cut faces (the solver's
+//! `cyclic` module); [`Model::resolve`] refuses a model that holds a cyclic symmetry for every
+//! other analysis and for the decks, so the sector is never taken for the whole part.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Model, Result, context, insert_new, remove_existing, replace_existing, require};
+use crate::{Error, Model, Procedure, Result, Step, context, insert_new, remove_existing, replace_existing, require};
 
 /// Most cyclic symmetries in a model.
 pub const MAX_CYCLIC_SYMMETRIES: usize = 100;
+/// What analyses take a sector, for messages ([`Model::solves_a_sector`]).
+pub const SECTOR_STEPS: &str = "only linear static steps on a mesh solve a sector so far";
 /// Fewest sectors: one sector is the whole part, so two is the first periodic case.
 pub const MIN_SECTORS: u32 = 2;
 /// Most sectors (a periodic part with more is not a bladed disk or a bolted flange).
@@ -256,7 +258,64 @@ pub fn pair_sector_nodes(
     Ok(pairs)
 }
 
+/// The nodes of a sector's cuts, paired.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SectorPairs {
+    /// `(low node, high node)`, sorted; a node on the axis is paired with itself.
+    pub pairs: Vec<(u32, u32)>,
+    /// The tolerance the pairs were found with (m).
+    pub tolerance: f64,
+}
+
+/// The diagonal of the nodes' bounding box (0 for no nodes).
+fn cut_size<'a>(nodes: impl Iterator<Item = &'a (u32, [f64; 3])>) -> f64 {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for (_, p) in nodes {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    if lo[0] > hi[0] {
+        return 0.0;
+    }
+    (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt()
+}
+
 impl Model {
+    /// The nodes of a cyclic symmetry's two cuts, paired on the current mesh
+    /// ([`pair_sector_nodes`]) within its tolerance, or [`DEFAULT_RELATIVE_TOLERANCE`] of the
+    /// cuts' size.
+    pub fn sector_pairs(&self, c: &CyclicSymmetry) -> Result<SectorPairs> {
+        let cut = |set: &str| -> Result<Vec<(u32, [f64; 3])>> {
+            let nodes = self.resolve_set(set)?.nodes;
+            if nodes.is_empty() {
+                return Err(Error::Invalid(format!("the cut `{set}` has no nodes")));
+            }
+            let place =
+                |label: u32| self.node(label).map(|n| (label, n.xyz)).ok_or_else(|| Error::NotFound(format!("node {label} of the cut `{set}`")));
+            nodes.into_iter().map(place).collect()
+        };
+        let (low, high) = (cut(&c.low)?, cut(&c.high)?);
+        let tolerance = match c.tolerance {
+            Some(t) => t,
+            None => {
+                let size = cut_size(low.iter().chain(&high));
+                if !(size > 0.0 && size.is_finite()) {
+                    return Err(Error::Invalid(format!("the cuts `{}` and `{}` have no size to take a default tolerance from", c.low, c.high)));
+                }
+                DEFAULT_RELATIVE_TOLERANCE * size
+            }
+        };
+        Ok(SectorPairs { pairs: pair_sector_nodes(&low, &high, c.axis_origin, c.axis_direction, c.sectors, tolerance)?, tolerance })
+    }
+
+    /// Whether the solver ties a sector's cuts in `step` (linear static steps so far).
+    pub fn solves_a_sector(step: &Step) -> bool {
+        matches!(step.procedure, Procedure::Static {})
+    }
+
     pub fn cyclic_symmetries(&self) -> &BTreeMap<String, CyclicSymmetry> {
         &self.cyclic_symmetries
     }
@@ -360,6 +419,31 @@ mod tests {
     }
 
     #[test]
+    fn the_cut_size_is_the_bounding_box_diagonal() {
+        let nodes = [(1, [0.0, 0.0, 0.0]), (2, [3.0, 4.0, 0.0])];
+        assert!((cut_size(nodes.iter()) - 5.0).abs() < 1e-12);
+        assert_eq!(cut_size(std::iter::empty()), 0.0);
+    }
+
+    #[test]
+    fn a_step_s_inputs_hold_the_symmetry_and_its_cuts() {
+        let mut m = Model::default();
+        for (set, node) in [("low", 1), ("high", 2)] {
+            m.add_set(set, crate::Set { nodes: vec![node], ..Default::default() }).unwrap();
+        }
+        m.add_step(Step::new("Spin", Procedure::Static {}), None).unwrap();
+        let inputs = |m: &Model| serde_json::to_string(&m.step_inputs("Spin").unwrap()).unwrap();
+        let before = inputs(&m);
+        let c = CyclicSymmetry { axis_origin: O, axis_direction: Z, sectors: 6, low: "low".into(), high: "high".into(), tolerance: None };
+        m.add_cyclic_symmetry("cyc", c.clone()).unwrap();
+        let six = inputs(&m);
+        assert_ne!(before, six, "a result solved without the symmetry is out of date");
+        assert!(six.contains("\"low\""), "{six}");
+        m.replace_cyclic_symmetry("cyc", CyclicSymmetry { sectors: 7, ..c }).unwrap();
+        assert_ne!(six, inputs(&m));
+    }
+
+    #[test]
     fn the_model_checks_its_sets_and_counts() {
         let mut m = Model::default();
         m.add_set("low", crate::Set { nodes: vec![1], ..Default::default() }).unwrap();
@@ -368,8 +452,15 @@ mod tests {
         m.add_set("high", crate::Set { nodes: vec![2], ..Default::default() }).unwrap();
         m.add_cyclic_symmetry("cyc", c.clone()).unwrap();
         assert!(m.add_cyclic_symmetry("cyc", c.clone()).is_err(), "names are unique");
-        let refused = m.check().iter().any(|d| d.to_string().contains("cyclic symmetry `cyc`"));
-        assert!(refused, "the check refuses a sector the solvers cannot tie yet");
+        // Only linear static steps tie the cuts.
+        let refused = |m: &Model| m.check().iter().any(|d| d.severity == crate::Severity::Error && d.subject == "cyclic symmetry `cyc`");
+        assert!(!refused(&m), "a sector alone is no error");
+        m.add_step(Step::new("Modes", Procedure::Frequency { modes: 1, min_hz: None, max_hz: None }), None).unwrap();
+        assert!(refused(&m), "no step of the model can solve the sector");
+        m.add_step(Step::new("Spin", Procedure::Static {}), None).unwrap();
+        assert!(!refused(&m), "the static step can");
+        m.add_cyclic_symmetry("another", c.clone()).unwrap();
+        assert!(refused(&m), "one sector, one symmetry");
         assert!(CyclicSymmetry { sectors: 1, ..c.clone() }.validate().is_err());
         assert!(CyclicSymmetry { high: "low".into(), ..c }.validate().is_err());
     }

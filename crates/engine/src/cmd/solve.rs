@@ -8,7 +8,7 @@ use fieldcraft_mesh::surface::{BoundarySurface, SurfaceOptions};
 use fieldcraft_mesh::tet::geometry::AnalyticSurface;
 use fieldcraft_model::FluidDomain;
 use fieldcraft_model::units::Quantity;
-use fieldcraft_model::{BoxFace, DisplaySystem, Procedure};
+use fieldcraft_model::{BoxFace, DisplaySystem, Model, Procedure, SectionKind};
 use fieldcraft_parallel as parallel;
 use fieldcraft_solver::{
     FrequencyOptions, HarmonicOptions, Limits, Location, MassKind, StaticResult, StepResult as ImplicitResult, solve_buckle, solve_cavity,
@@ -17,6 +17,7 @@ use fieldcraft_solver::{
 use serde_json::{Value, json};
 
 use super::{labels, opt, points, req};
+use crate::provenance::Device;
 use crate::requirement::Requirement;
 use crate::{CommandKind, CommandSpec, EngineError, Result, Session, StepResult};
 
@@ -43,7 +44,7 @@ pub const STATIC: CommandSpec = CommandSpec {
 pub const NONLINEAR: CommandSpec = CommandSpec {
     id: "solve.nonlinear",
     label: "Solve Nonlinear Static Step",
-    params: r#"{"step": "Inflate", "max_dofs": 6000000, "max_factor_entries": 400000000, "max_newton_iterations": 100000, "threads": 8} — solves a nonlinear static step (the only one when `step` is left out) in load increments with Newton–Raphson iterations and keeps the result in the session: the final displacements, reactions, Cauchy stresses and logarithmic strains (small strains without nonlinear geometry), the equivalent plastic strain of plastic materials (the largest in the summary), every increment's load factor, iterations and residuals (force, displacement and energy, relative to their tolerances' scales), and a frame per converged increment (its displacements, reactions and contact states, and its nodal stresses when the step's `output` requests stress, for results.frame), and with contact pairs (interaction.contact.pair: mortar contact by augmented Lagrangian, Coulomb friction by a return map) each contact's force, normal force, largest pressure, closed and slipping nodes, deepest penetration and augmentations (solve.probe gives each secondary node's pressure, gap and status, and with friction its shear traction and slip); `max_dofs` and `max_newton_iterations` may only be lowered (the latter over the whole step); `max_factor_entries` and `threads` as for solve.static"#,
+    params: r#"{"step": "Inflate", "max_dofs": 6000000, "max_factor_entries": 400000000, "max_newton_iterations": 100000, "threads": 8} — solves a nonlinear static step (the only one when `step` is left out) in load increments with Newton–Raphson iterations and keeps the result in the session: the final displacements, reactions, Cauchy stresses and logarithmic strains (small strains without nonlinear geometry), the equivalent plastic strain of plastic materials (the largest in the summary), every increment's load factor, iterations and residuals (force, displacement and energy, relative to their tolerances' scales), and a frame per converged increment (its displacements, reactions and contact states, its nodal stresses when the step's `output` requests stress, and with a plastic material its equivalent plastic strain at the nodes and the integration points when the output requests plastic_strain, for results.frame and solve.probe), and with contact pairs (interaction.contact.pair: mortar contact by augmented Lagrangian, Coulomb friction by a return map) each contact's force, normal force, largest pressure, closed and slipping nodes, deepest penetration and augmentations (solve.probe gives each secondary node's pressure, gap and status, and with friction its shear traction and slip); `max_dofs` and `max_newton_iterations` may only be lowered (the latter over the whole step); `max_factor_entries` and `threads` as for solve.static"#,
     form: Some(super::forms::SOLVE_NONLINEAR),
     kind: CommandKind::Model,
     requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
@@ -53,7 +54,7 @@ pub const NONLINEAR: CommandSpec = CommandSpec {
 pub const HEAT: CommandSpec = CommandSpec {
     id: "solve.heat",
     label: "Solve Heat Transfer Step",
-    params: r#"{"step": "Heat", "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — steady or transient heat conduction of a heat transfer step (the only one when `step` is left out): temperatures, heat flux and the heat flow at prescribed temperatures, kept in the session; `max_dofs` may only be lowered; `max_factor_entries` and `threads` as for solve.static"#,
+    params: r#"{"step": "Heat", "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — steady or transient heat conduction of a heat transfer step (the only one when `step` is left out): temperatures, heat flux and the heat flow at prescribed temperatures, kept in the session; a transient step also replies the `lowest_temperature` and `highest_temperature` over every increment ({node, value, time, increment, frame}; `frame` is null when that increment was not saved) and the `temperature_bounds` its initial, prescribed, sink and ambient temperatures set (`lower` null when a source or flux takes heat out, `upper` null when one puts heat in), with a warning when the temperatures passed them; `max_dofs` may only be lowered; `max_factor_entries` and `threads` as for solve.static"#,
     form: Some(super::forms::SOLVE_STATIC),
     kind: CommandKind::Model,
     requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
@@ -103,7 +104,7 @@ pub const CAVITY: CommandSpec = CommandSpec {
 pub const DRIVEN: CommandSpec = CommandSpec {
     id: "solve.driven",
     label: "Solve Driven Step",
-    params: r#"{"step": "Sweep", "far_field": {"min": [x, y, z], "max": [x, y, z], "panels": [4, 4, 4], "points": 4, "angles": [[theta, phi], …] (degrees)}, "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — a driven electromagnetic step driven by its sources (dipole and plane_wave loads) radiates through its absorbing boundaries and matched layer: with `far_field`, the reply gives per frequency `far_field` with the `power` out through the Huygens box (min to max, round the sources and scatterers and clear of the layer) and per direction `e_theta`, `e_phi` (r e^{jkr} E, [re, im], V), `directivity` and, for one plane wave, the bistatic `cross_section`; otherwise the S-matrix of a driven electromagnetic step's waveguide ports over its frequency sweep, on Nédélec edge elements of its tetrahedra: each port driven in turn in its TE₁₀ mode with the others matched, perfect_conductor faces held and conductor faces by their surface impedance; the reply gives each port's mode (`width`, `height`, `cutoff`, `next_cutoff`) and per frequency `s` (S[q][p] as [re, im], the wave leaving port q when port p is driven, normalised to unit power, reference planes at the ports), each port's propagation constant `beta` ([re, im], 1/m) and `absorbed` (the share of each driven port's power the model absorbs, over the propagating ports; null when the driven port's mode is below cutoff); ports are rectangles in a coordinate plane with one medium behind them, for now, a square port and a frequency at a cutoff are refused, and the reply warns below cutoff and above the next mode's; the result stays in the session and is saved with the results, read by results.sparameters, results.port_modes and results.far_field; `max_factor_entries` and `threads` as for solve.static"#,
+    params: r#"{"step": "Sweep", "far_field": {"min": [x, y, z], "max": [x, y, z], "panels": [4, 4, 4], "points": 4, "angles": [[theta, phi], …] (degrees)}, "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — a driven electromagnetic step driven by its sources (dipole and plane_wave loads) radiates through its absorbing boundaries and matched layer: with `far_field`, the reply gives per frequency `far_field` with the `power` out through the Huygens box (min to max, round the sources and scatterers and clear of the layer) and per direction `e_theta`, `e_phi` (r e^{jkr} E, [re, im], V), `directivity` and, for one plane wave, the bistatic `cross_section`; otherwise the S-matrix of a driven electromagnetic step's waveguide ports over its frequency sweep, on Nédélec edge elements of its tetrahedra: each port driven in turn in its mode (TE₁₀ of a rectangle, TEM of a ring between two conductors) with the others matched, perfect_conductor faces held and conductor faces by their surface impedance; the reply gives each port's mode (`width`, `height`, `cutoff`, `next_cutoff`) and per frequency `s` (S[q][p] as [re, im], the wave leaving port q when port p is driven, normalised to unit power, reference planes at the ports), each port's propagation constant `beta` ([re, im], 1/m) and `absorbed` (the share of each driven port's power the model absorbs, over the propagating ports; null when the driven port's mode is below cutoff); ports are rectangles, or rings between two conductors, in a coordinate plane with one medium behind them, for now, a square port and a frequency at a cutoff are refused, and the reply warns below cutoff and above the next mode's (for a ring an estimate from above, so no warning just under it does not prove one mode); the result stays in the session and is saved with the results, read by results.sparameters, results.port_modes and results.far_field; `max_factor_entries` and `threads` as for solve.static"#,
     form: Some(super::forms::SOLVE_DRIVEN),
     kind: CommandKind::Model,
     requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
@@ -113,7 +114,7 @@ pub const DRIVEN: CommandSpec = CommandSpec {
 pub const BUCKLE: CommandSpec = CommandSpec {
     id: "solve.buckle",
     label: "Solve Buckling Step",
-    params: r#"{"step": "Buckle", "max_dofs": 6000000, "max_factor_entries": 400000000, "max_iterations": 3000, "threads": 8} — linear buckling of a buckling step (the only one when `step` is left out): the step's loads as a linear preload, then the lowest load factors λ with (K + λ K_σ) φ = 0 and their mode shapes (largest component 1), or those above the step's shift (whose LDLᵀ factor counts the load factors below it); negative load factors found are reported; the result stays in the session and its modes display like frequency modes; `max_factor_entries` and `threads` as for solve.static"#,
+    params: r#"{"step": "Buckle", "max_dofs": 6000000, "max_factor_entries": 400000000, "max_iterations": 3000, "threads": 8} — linear buckling of a buckling step (the only one when `step` is left out): the step's loads as a linear preload, then the lowest load factors λ with (K + λ K_σ) φ = 0 and their mode shapes (largest translation 1), or those above the step's shift (whose LDLᵀ factor counts the load factors below it); negative load factors found are reported; the result stays in the session and its modes display like frequency modes; `max_factor_entries` and `threads` as for solve.static"#,
     form: Some(super::forms::SOLVE_BUCKLE),
     kind: CommandKind::Model,
     requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
@@ -195,7 +196,7 @@ fn outlet_reflection(_: &mut Session, p: &Value) -> Result<Value> {
 pub const FLUID: CommandSpec = CommandSpec {
     id: "solve.fluid",
     label: "Solve Fluid Step",
-    params: r#"{"step": "Flow", "backend": "cpu", "max_cells": 16000000, "max_steps": 10000000, "max_cell_updates": 1e12, "max_frame_bytes": 2e9, "threads": 8, "estimate": false} — runs a fluid step with the lattice Boltzmann solver (the only fluid step when `step` is left out): obstacles are triangulated from the open design or taken from imported surfaces; returns `execution` (`completed` or `diverged`), the time step, relaxation time, Mach number (`mach`: an estimate from the characteristic velocity), `max_mach` and `max_lattice_speed` (the true largest local Mach number and lattice speed over every fluid cell at the sampled steps, open layers included; a run above Mach 0.1 warns; `mach_basis` is `lattice` for these), mass, `validity` (density ratios and local Mach extrema including open layers, measured on the field reads the run makes anyway (frames, steady-monitor samples, the final field), at most one per `field_every_steps`, with the caps; force peak/jump ratios; the proposed 0.02 density-departure and 0.2 Mach envelope is a study diagnostic, never validation; excursions between samples are unknown), the largest speed of all frames (`max_speed`, at `max_speed_time`) and of the last frame (`final_max_speed`), over interior fluid cells (the open-boundary layers are excluded, convective outlets too, because a wake reaching a uniform pressure outlet distorts the last layer), the final force on every wall and, with heat, the thermal relaxation time, the fluid's temperature range and the heat into every wall, and per conducting solid (`solids`) its temperature range and mean, its power, the heat its faces give the fluid, its `peak` temperature (at `peak_time`: the steady value when the run reached steady state, else the highest over the frames), its `limit`, the `margin` (limit less peak; negative over it) and `ok`, and over them `components_ok` (null when no solid has a limit); `ports` reports each open box face's separate inflow and outflow: volume flow, reference-density mass flow, flow-weighted temperature and static gauge pressure, and advective sensible heat relative to its stated temperature reference (not a complete energy balance); the same ports follow the displayed frame in results.* replies and Results > Inlets and outlets; with fans, porous zones and actuator disks, each one's volume flow and its pressure rise (a fan's operating point: `pressure_rise` from its curve, and `measured_pressure_rise`; an actuator disk's `pressure_rise` is its imposed thrust over its effective area) or `pressure_drop`; the measured values are the static-pressure difference between the fluid cell layers just outside the zone, so they include the wall friction over its thickness plus one cell (final and mean over the last quarter of the run); an actuator disk with no fluid cell on one side to read (an obstacle or the box's end) has a null `measured_pressure_rise`: not measured; with a free surface, `free_surface`: the liquid's `initial_mass`, its `mass` at the end, what the inlets `injected` and the `mass_error` of that balance (round-off when all is well), the `fill` share of the fluid cells that is liquid and the counts of liquid, interface and gas cells; with a steady rule, `stop`: why and when the run stopped, its monitors' history (in the display units, `units`) and, with averaging, `averages`: per quantity its mean, its root mean square about the mean (`rms`, a difference: a temperature's in `rms_unit`, without the scale's offset) and its extremes over the samples averaged from `from` on; `backend` is `cpu` (the default: double precision, the same result on every machine) or `gpu` (the step on the GPU `FIELDCRAFT_GPU` picks, single precision, within the backend's stated tolerance of the CPU; an error when the build has none); left out, it is FIELDCRAFT_SOLVE_BACKEND's when that is set, else the step's saved preference (solve.settings), which on a machine with no suitable GPU falls back as it says, with a `notice` (the reply's `backend_choice` says what chose it), else the CPU; `max_steps` may only be lowered; `max_cells` (16000000 by default), `max_cell_updates` (1e12) and `max_frame_bytes` (2e9) may be raised up to what the machine's memory bound holds (half its physical memory), and a run with a raised `max_cells` or `max_frame_bytes` must fit in that bound; the reply's `memory` gives the run's estimate (`flow_bytes`, `frame_bytes` at about 16 bytes per cell per frame, 20 with heat, `total_bytes`) against `bound_bytes`, the `frames_that_fit` and each cap's `ceilings`, and on the GPU the population buffer against the device's limit per buffer; `"estimate": true` returns only that, without solving; a run over a cap is refused before it starts, saying what to change; `checkpoint` is an explicit native CPU restart path; `checkpoint_every` is required with a checkpoint path (including on resume) and saves every N steps and at a sound final stop; choose its interval for the run size and storage cost; `checkpoint_keep` is `1` (default) or `2` (keeps the previous generation beside `<checkpoint>` as `<checkpoint>.prev`, rotated atomically; both files count together against the memory bound); `resume: true` restores the newest generation (or `resume: "previous"` the older `<checkpoint>.prev`) with matching model, triangulated geometry and solver settings; a fresh run refuses to replace an existing checkpoint of the same identity unless `overwrite: true` is passed; `extend: true` with `resume` allows a longer `end_time`/`steps` and a raised `max_steps`, at the checkpoint's time step (a refusal gives it, to set as the step's `time_step`): saved frames and histories stay, later ones follow the new length's schedule, and `extended` reports both; thread count and checkpoint cadence may change; checkpoints are kept after success/cancellation, use atomic replacement and report last_checkpoint/resumed_from; GPU/browser/other solvers and automatic discovery are not supported yet; `threads` as for solve.static"#,
+    params: r#"{"step": "Flow", "backend": "cpu", "max_cells": 16000000, "max_steps": 10000000, "max_cell_updates": 1e12, "max_frame_bytes": 2e9, "threads": 8, "estimate": false} — runs a fluid step with the lattice Boltzmann solver (the only fluid step when `step` is left out): obstacles are triangulated from the open design or taken from imported surfaces; returns `execution` (`completed` or `diverged`), the time step, relaxation time, Mach number (`mach`: an estimate from the characteristic velocity), `max_mach` and `max_lattice_speed` (the true largest local Mach number and lattice speed over every fluid cell at the sampled steps, open layers included; a run above Mach 0.1 warns; `mach_basis` is `lattice` for these), mass, `validity` (density ratios and local Mach extrema including open layers, measured on the field reads the run makes anyway (frames, steady-monitor samples, the final field), at most one per `field_every_steps`, with the caps; force peak/jump ratios; the proposed 0.02 density-departure and 0.2 Mach envelope is a study diagnostic, never validation; excursions between samples are unknown), the largest speed of all frames (`max_speed`, at `max_speed_time`) and of the last frame (`final_max_speed`), over interior fluid cells (the open-boundary layers are excluded, convective outlets too, because a wake reaching a uniform pressure outlet distorts the last layer), the final force on every wall and, with heat, the thermal relaxation time, the fluid's temperature range and the heat into every wall, and per conducting solid (`solids`) its temperature range and mean, its power, the heat its faces give the fluid, its `peak` temperature (at `peak_time`: the steady value when the run reached steady state, else the highest over the frames), its `limit`, the `margin` (limit less peak; negative over it) and `ok`, and over them `components_ok` (null when no solid has a limit); `ports` reports each open box face's separate inflow and outflow: volume flow, reference-density mass flow, flow-weighted temperature and static gauge pressure, and advective sensible heat relative to its stated temperature reference (not a complete energy balance); the same ports follow the displayed frame in results.* replies and Results > Inlets and outlets; with fans, porous zones and actuator disks, each one's volume flow and its pressure rise (a fan's operating point: `pressure_rise` from its curve, and `measured_pressure_rise`; an actuator disk's `pressure_rise` is its imposed thrust over its effective area) or `pressure_drop`; the measured values are the static-pressure difference between the fluid cell layers just outside the zone, so they include the wall friction over its thickness plus one cell (final and mean over the last quarter of the run); an actuator disk with no fluid cell on one side to read (an obstacle or the box's end) has a null `measured_pressure_rise`: not measured; with a free surface, `free_surface`: the liquid's `initial_mass`, its `mass` at the end, what the inlets `injected` and the `mass_error` of that balance (round-off when all is well), the `fill` share of the fluid cells that is liquid and the counts of liquid, interface and gas cells; with a steady rule, `stop`: why and when the run stopped, its monitors' history (in the display units, `units`) and, with averaging, `averages`: per quantity its mean, its root mean square about the mean (`rms`, a difference: a temperature's in `rms_unit`, without the scale's offset) and its extremes over the samples averaged from `from` on; `backend` is `cpu` (the default: double precision, the same result on every machine) or `gpu` (the step on the GPU `FIELDCRAFT_GPU` picks, single precision, within the backend's stated tolerance of the CPU; an error when the build has none); left out, it is FIELDCRAFT_SOLVE_BACKEND's when that is set, else the step's saved preference (solve.settings), which on a machine with no suitable GPU falls back as it says, with a `notice` (the reply's `backend_choice` says what chose it), else the CPU; `max_steps` may only be lowered; `max_cells` (16000000 by default), `max_cell_updates` (1e12) and `max_frame_bytes` (2e9) may be raised up to what the machine's memory bound holds (half its physical memory), and a run with a raised `max_cells` or `max_frame_bytes` must fit in that bound; the reply's `memory` gives the run's estimate (`flow_bytes`, `frame_bytes` at about 16 bytes per cell per frame, 20 with heat, `total_bytes`) against `bound_bytes`, the `frames_that_fit` and each cap's `ceilings`, and on the GPU the population buffer against the device's limit per buffer; `"estimate": true` returns only that, without solving; a run over a cap is refused before it starts, saying what to change; `checkpoint` is an explicit native CPU restart path; `checkpoint_every` is required with a checkpoint path (including on resume) and saves every N steps and at a sound final stop; choose its interval for the run size and storage cost; `checkpoint_keep` is `1` (default) or `2` (keeps the previous generation beside `<checkpoint>` as `<checkpoint>.prev`, rotated atomically; both files count together against the memory bound); `resume: true` restores the newest generation (or `resume: "previous"` the older `<checkpoint>.prev`) with matching model, triangulated geometry and solver settings; a fresh run refuses to replace an existing checkpoint of the same identity unless `overwrite: true` is passed; `extend: true` with `resume` allows a longer `end_time`/`steps` and a raised `max_steps`, at the checkpoint's time step (a refusal gives it, to set as the step's `time_step`): saved frames and histories stay, later ones follow the new length's schedule, and `extended` reports both; thread count and checkpoint cadence may change; checkpoints are kept after success/cancellation, use atomic replacement and report last_checkpoint/resumed_from; GPU/browser/other solvers and automatic discovery are not supported yet; `threads` as for solve.static; the reply's `provenance` says what made the result: `version`, `commit` (null when the build recorded none), `modified` (whether the sources had changes since it), `target`, `profile` and `rustc` of the build (as app.version), `backend` (`cpu` or `gpu`), `gpu` (null on the CPU; its `adapter`, and its `api`, `driver` and `driver_info`, null where the backend did not report them), `threads` (null on the GPU) and `checkpoint_identity` (with a checkpoint: the hex hash of the step's inputs, geometry and settings, the same for every run that may resume it)"#,
     form: Some(super::forms::SOLVE_FLUID),
     kind: CommandKind::Model,
     requires: &[Requirement::FluidAnalysis, Requirement::Step],
@@ -205,7 +206,7 @@ pub const FLUID: CommandSpec = CommandSpec {
 pub const PROBE: CommandSpec = CommandSpec {
     id: "solve.probe",
     label: "Probe Results",
-    params: r#"{"step": "Load", "nodes": [1, 2] (or "set": "fillet", a set's nodes), "mode": 1, "frame": 0} — the stored result at nodes (with `max_von_mises`, the largest among them, for static steps): displacement, rotation, reaction, reaction moment, stress, principal stresses (the values, largest first, without their directions) and von Mises (static, with `elements` each element's results: solid, 2D and truss nodal stresses (and, in a nonlinear step, the equivalent plastic strain at the integration points of a plastic element), shell section forces (N, M, Q per length in the element's axes) and bottom, middle and top stresses, beam end forces (`ends`: N, V_y, V_z, T, M_y, M_z at each end in that end's `axes`, which differ along a curved beam3; a pipe under a pipe pressure also gives `pipe`: the wall's `radial` and `hoop` stresses at the bore and at the outside, and its `axial` stress N/A at the two ends)), the shape of mode `mode` with its rotations (frequency, from 1), a harmonic step's response at frame `frame` (one per frequency of its sweep, from 0, the last by default; the reply's `frequency`): the real (`displacement`) and imaginary (`displacement_imag`) parts and each component's `amplitude` and `phase` (radians; u = amplitude cos(ωt + phase)), or displacement and velocity in field frame `frame` (explicit, from 0; the last by default) at `nodes` (or at the nodes nearest to points: "at": [[x, y, z], ...], lowest label on a tie, each entry then giving its `xyz` and `distance`) and, with `elements` (explicit), each element's stress, von Mises stress, strain, equivalent plastic strain, damage, temperature and whether it has eroded; a coupled reference point's label gives its six displacements (translations, rotations) and reactions (forces, moments). Heat transfer steps: `frame` selects temperature and heat_flux together (from 0, the last by default); reaction is included only in the last frame, including the sole frame of a steady step. Fluid steps: {"step": "Flow", "points": [[x, y, z]], "frame": 10 (default the last)} gives velocity, pressure and (with heat) temperature in the cells at the points; {"step": "Flow", "forces": ["x_min", "F2:top", "Body1/F2:top"]} gives those walls' force histories and {"step": "Flow", "heat": ["y_min"]} the heat into them over time (power, positive into the wall); {"step": "Flow", "line": {"from": [x, y, z], "to": [x, y, z], "count": 65 (default one point per cell spacing), "field": "velocity_x|velocity_y|velocity_z|speed|pressure|temperature|fill|wall_heat_flux", "face": "x_min" (wall_heat_flux: the box wall the line lies on)}, "frame": 10} gives the field at `count` points evenly along the line (`xyz`; trilinear between the cell centres, null outside the fluid; within half a cell of a box face the nearest cell centre's value, so a temperature line run onto a held wall reads the first cell, not the wall) and its `max` and `min` with their `xyz`, located between the samples by the parabola through the extreme sample and its neighbours; `wall_heat_flux` is the heat per area into a box wall (positive into the wall): at a held temperature from the second-order one-sided difference through the wall and the two cell layers beside it, at a flux face its flux, at an adiabatic face zero; `fill` is a free surface's fill level, 1 liquid to 0 gas; {"step": "Flow", "front": {"axis": "x", "end": "max", "at": [[x, y, z], …]}} gives a free surface's liquid front: the liquid's extent along the axis at every history time (the `max` (default) or `min` face of the cells at least half full) and its `volume`, and per point in `at` the time the extent first reached the point's coordinate along the axis, coming or going (`arrivals`; between two samples by linear interpolation; null when it never did); {"step": "Flow", "depth": {"axis": "z", "at": [[x, y, z], …]}, "frame": 10} gives, per point, the liquid in the column of cells through it along the axis in that frame (the fill levels summed times the spacing: a wave gauge's depth, a collapsing column's height at its wall). Grid steps (solve.static.grid): the result at the points it is sampled at on the body's surface, those nearest the points of `at` or those of `nodes` (labels its replies give), each with its `face`; `set` and `elements` are refused. Finite-volume steps: {"step": "Flow", "points": [[x, y, z]], "frame": 10 (default the last)} gives per point the cell with the nearest centre (the mean of its nodes) with its label, `xyz` and `distance`, and its velocity, speed, pressure and vorticity"#,
+    params: r#"{"step": "Load", "nodes": [1, 2] (or "set": "fillet", a set's nodes), "mode": 1, "frame": 0} — the stored result at nodes (with `max_von_mises`, the largest among them, for static steps): displacement, rotation, reaction, reaction moment, stress, principal stresses (the values, largest first, without their directions) and von Mises (static, with `fatigue` per node when the step has a fatigue assessment (model.fatigue.set): life, log10_life, damage, safety_factor, material, stress_amplitude, mean_stress, equivalent_amplitude, static_failure, above_yield, extrapolated; with `elements` each element's results: solid, 2D and truss nodal stresses (and, in a nonlinear step, the equivalent plastic strain at the integration points of a plastic element), shell section forces (N, M, Q per length in the element's axes) and bottom, middle and top stresses, beam end forces (`ends`: N, V_y, V_z, T, M_y, M_z at each end in that end's `axes`, which differ along a curved beam3; a pipe under a pipe pressure also gives `pipe`: the wall's `radial` and `hoop` stresses at the bore and at the outside, and its `axial` stress N/A at the two ends)), with a plastic material each node's equivalent plastic strain (`plastic_strain`, averaged over the plastic elements at the node), a nonlinear static step's frame `frame` (one per converged increment, from 0; the last, the final state, by default; the reply's `frame` and `load_factor`): its displacements, reactions and contact states, and its nodal stress and plastic strain when the step's `output` requests them (null otherwise), with `elements` each element's equivalent plastic strain at its integration points in that frame (element stresses are kept for the final state only, so a frame before it refuses `elements` without plastic strain), the shape of mode `mode` with its rotations (frequency, from 1), a harmonic step's response at frame `frame` (one per frequency of its sweep, from 0, the last by default; the reply's `frequency`): the real (`displacement`) and imaginary (`displacement_imag`) parts and each component's `amplitude` and `phase` (radians; u = amplitude cos(ωt + phase)), or displacement and velocity in field frame `frame` (explicit, from 0; the last by default) at `nodes` (or at the nodes nearest to points: "at": [[x, y, z], ...], lowest label on a tie, each entry then giving its `xyz` and `distance`) and, with `elements` (explicit), each element's stress, von Mises stress, strain, equivalent plastic strain, damage, temperature and whether it has eroded; a coupled reference point's label gives its six displacements (translations, rotations) and reactions (forces, moments). Heat transfer steps: `frame` selects temperature and heat_flux together (from 0, the last by default); reaction is included only in the last frame, including the sole frame of a steady step. Fluid steps: {"step": "Flow", "points": [[x, y, z]], "frame": 10 (default the last)} gives velocity, pressure and (with heat) temperature in the cells at the points; {"step": "Flow", "forces": ["x_min", "F2:top", "Body1/F2:top"]} gives those walls' force histories and {"step": "Flow", "heat": ["y_min"]} the heat into them over time (power, positive into the wall); {"step": "Flow", "line": {"from": [x, y, z], "to": [x, y, z], "count": 65 (default one point per cell spacing), "field": "velocity_x|velocity_y|velocity_z|speed|pressure|temperature|fill|wall_heat_flux", "face": "x_min" (wall_heat_flux: the box wall the line lies on)}, "frame": 10} gives the field at `count` points evenly along the line (`xyz`; trilinear between the cell centres, null outside the fluid; within half a cell of a box face the nearest cell centre's value, so a temperature line run onto a held wall reads the first cell, not the wall) and its `max` and `min` with their `xyz`, located between the samples by the parabola through the extreme sample and its neighbours; `wall_heat_flux` is the heat per area into a box wall (positive into the wall): at a held temperature from the second-order one-sided difference through the wall and the two cell layers beside it, at a flux face its flux, at an adiabatic face zero; `fill` is a free surface's fill level, 1 liquid to 0 gas; {"step": "Flow", "front": {"axis": "x", "end": "max", "at": [[x, y, z], …]}} gives a free surface's liquid front: the liquid's extent along the axis at every history time (the `max` (default) or `min` face of the cells at least half full) and its `volume`, and per point in `at` the time the extent first reached the point's coordinate along the axis, coming or going (`arrivals`; between two samples by linear interpolation; null when it never did); {"step": "Flow", "depth": {"axis": "z", "at": [[x, y, z], …]}, "frame": 10} gives, per point, the liquid in the column of cells through it along the axis in that frame (the fill levels summed times the spacing: a wave gauge's depth, a collapsing column's height at its wall). Grid steps (solve.static.grid): the result at the points it is sampled at on the body's surface, those nearest the points of `at` or those of `nodes` (labels its replies give), each with its `face`; `set` and `elements` are refused. Finite-volume steps: {"step": "Flow", "points": [[x, y, z]], "frame": 10 (default the last)} gives per point the cell with the nearest centre (the mean of its nodes) with its label, `xyz` and `distance`, and its velocity, speed, pressure and vorticity"#,
     form: Some(super::forms::SOLVE_PROBE),
     kind: CommandKind::Model,
     requires: &[Requirement::Result],
@@ -483,6 +484,13 @@ fn run_heat(s: &mut Session, p: &Value) -> Result<Value> {
     let model = &s.model;
     let r = with_threads(threads(s, p)?, || solve_heat(model, step.as_deref(), &limits))?;
     let t = r.temperature();
+    let mut warnings = warnings_with(&r.warnings, &r.table_ranges, s.units(), "");
+    warnings.extend(r.history.as_ref().and_then(|h| {
+        use fieldcraft_model::units::{Quantity, format_number};
+        let show = |q: Quantity, v: f64, si: &str| q.format(v, s.units()).unwrap_or_else(|_| format!("{} {si}", format_number(v)));
+        h.message(|v| show(Quantity::Temperature, v, "K"), |v| show(Quantity::Time, v, "s"))
+    }));
+    let reached = |e: &fieldcraft_solver::heat::HeatExtreme| json!({"node": e.node, "value": e.value, "time": e.time, "increment": e.increment, "frame": e.frame});
     let summary = json!({
         "step": r.step,
         "dofs": r.stats.dofs,
@@ -492,10 +500,13 @@ fn run_heat(s: &mut Session, p: &Value) -> Result<Value> {
         "end_time": r.times.last(),
         "min_temperature": smallest(r.nodes.iter().copied().zip(t.iter().copied())),
         "max_temperature": largest(r.nodes.iter().copied().zip(t.iter().copied())),
+        "lowest_temperature": r.history.as_ref().map(|h| reached(&h.min)),
+        "highest_temperature": r.history.as_ref().map(|h| reached(&h.max)),
+        "temperature_bounds": r.history.as_ref().map(|h| json!({"lower": h.lower, "upper": h.upper})),
         "heat_supplied": r.applied_total,
         "heat_removed": r.reaction_total,
         "heat_flows": crate::results::heat_flows(&r, crate::units::si()),
-        "warnings": warnings_with(&r.warnings, &r.table_ranges, s.units(), ""),
+        "warnings": warnings,
     });
     s.store_result(StepResult::Implicit(ImplicitResult::Heat(r)));
     Ok(summary)
@@ -690,16 +701,51 @@ fn run_explicit(s: &mut Session, p: &Value) -> Result<Value> {
     let model = &s.model;
     let planar = model.sections().values().any(|sec| sec.kind.is_continuum_2d());
     let r = with_threads(threads(s, p)?, || solve_explicit(model, step.as_deref(), &limits))?;
-    let summary = explicit_summary(&r, planar);
+    let summary = explicit_summary(&r, model, planar);
     s.store_result(StepResult::Explicit(r));
     Ok(summary)
 }
 
-fn explicit_summary(r: &ExplicitResult, planar: bool) -> Value {
-    let dofs_per_node = if planar { 2 } else { 3 };
+fn explicit_dofs(r: &ExplicitResult, model: &Model, planar: bool) -> usize {
+    let mut rotational = std::collections::BTreeSet::new();
+    if let Some(frame) = r.frames.first() {
+        for b in &frame.beams {
+            if let Some(el) = model.element(b.label) {
+                rotational.extend(el.nodes.iter().copied());
+            }
+        }
+        for s in &frame.shells {
+            if let Some(el) = model.element(s.label) {
+                rotational.extend(el.nodes.iter().copied());
+            }
+        }
+    }
+    for sec in model.sections().values() {
+        if matches!(sec.kind, SectionKind::Beam { .. } | SectionKind::Shell { .. })
+            && let Ok(resolved) = model.resolve_set(&sec.set)
+        {
+            for &el in &resolved.elements {
+                if let Some(elem) = model.element(el) {
+                    rotational.extend(elem.nodes.iter().copied());
+                }
+            }
+        }
+    }
+    r.nodes
+        .iter()
+        .map(|l| match (planar, rotational.contains(l)) {
+            (true, true) => 3,
+            (true, false) => 2,
+            (false, true) => 6,
+            (false, false) => 3,
+        })
+        .sum()
+}
+
+fn explicit_summary(r: &ExplicitResult, model: &Model, planar: bool) -> Value {
     json!({
         "step": r.step,
-        "dofs": dofs_per_node * r.nodes.len(),
+        "dofs": explicit_dofs(r, model, planar),
         "elements": r.elements.len(),
         "increments": r.increments,
         "time": r.time,
@@ -740,19 +786,25 @@ fn history(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Params(format!("{samples} samples in steps of {every} are more than {MAX_HISTORY_SAMPLES}; raise `every`")));
     }
     let pick = |v: &dyn Fn(usize) -> Value| -> Vec<Value> { (0..samples).step_by(every).map(v).collect() };
+    let has_rotations = !h.rotation.is_empty();
     let nodes: Vec<Value> = h
         .nodes
         .iter()
         .enumerate()
         .map(|(k, label)| {
-            json!({
+            let mut obj = json!({
                 "node": label,
                 "displacement": pick(&|i| json!(h.displacement.get(i).and_then(|d| d.get(k)))),
                 "velocity": pick(&|i| json!(h.velocity.get(i).and_then(|d| d.get(k)))),
-            })
+            });
+            if has_rotations && let Some(map) = obj.as_object_mut() {
+                map.insert("rotation".into(), json!(pick(&|i| json!(h.rotation.get(i).and_then(|d| d.get(k))))));
+                map.insert("angular_velocity".into(), json!(pick(&|i| json!(h.angular_velocity.get(i).and_then(|d| d.get(k))))));
+            }
+            obj
         })
         .collect();
-    Ok(json!({
+    let mut out = json!({
         "step": step,
         "every": every,
         "time": pick(&|i| json!(h.time.get(i))),
@@ -763,7 +815,13 @@ fn history(s: &mut Session, p: &Value) -> Result<Value> {
         "contact_force": pick(&|i| json!(h.contact_force.get(i))),
         "contacts": r.contacts.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
         "nodes": nodes,
-    }))
+    });
+    if !h.constraint_moment.is_empty()
+        && let Some(map) = out.as_object_mut()
+    {
+        map.insert("constraint_moment".into(), json!(pick(&|i| json!(h.constraint_moment.get(i)))));
+    }
+    Ok(out)
 }
 
 /// solve.history of a nonlinear static step: per frame the load factor, per set the mean
@@ -1135,6 +1193,11 @@ pub fn fluid_estimate(s: &Session, p: &Value) -> Result<FluidEstimate> {
     Ok(FluidEstimate { memory, limits, physical: crate::machine::physical_memory(), problem, backend: chosen })
 }
 
+/// What the GPU backend of the running command observed while it opened its device.
+fn observed_backend() -> Option<fieldcraft_model::progress::BackendDiagnostic> {
+    fieldcraft_model::progress::current().and_then(|p| p.backend_diagnostic())
+}
+
 fn run_fluid(s: &mut Session, p: &Value) -> Result<Value> {
     // A finite-volume step (one named, or the only fluid step) goes to its own solver.
     let named = opt::<String>(p, "step")?;
@@ -1230,6 +1293,7 @@ fn run_fluid(s: &mut Session, p: &Value) -> Result<Value> {
     let selected_step = selected_step.name.clone();
     let obstacles = obstacles(s, domain)?;
     let thread_count = threads(s, p)?;
+    let mut identity = None;
     let mut checkpoint = if let Some(path) = checkpoint_path {
         use fieldcraft_io::roots::Access;
         let path = s.checked_path(&path, Access::Write)?;
@@ -1256,7 +1320,7 @@ fn run_fluid(s: &mut Session, p: &Value) -> Result<Value> {
             "max_cell_updates":limits.max_cell_updates,"max_frame_bytes":limits.max_frame_bytes});
         let base_settings = serde_json::to_vec(&caps).map_err(|e| EngineError::Params(e.to_string()))?;
         let inputs = fieldcraft_io::checkpoint::describe(&s.model, &selected_step, &caps);
-        let full = fieldcraft_io::checkpoint::identity(definition, &settings, &obstacles);
+        let full = *identity.insert(fieldcraft_io::checkpoint::identity(definition, &settings, &obstacles));
         let base = fieldcraft_io::checkpoint::identity(base_definition, &base_settings, &obstacles);
         let (step_count, end_time) = match s.model.step(&selected_step).map(|st| &st.procedure) {
             Some(Procedure::Fluid { steps, end_time, .. }) => (*steps, *end_time),
@@ -1276,11 +1340,14 @@ fn run_fluid(s: &mut Session, p: &Value) -> Result<Value> {
         None
     };
     let model = &s.model;
-    let mut r = with_threads(thread_count, || match checkpoint.as_mut() {
-        Some(store) => fieldcraft_lbm::solve::solve_fluid_checkpointed(model, step.as_deref(), &obstacles, &limits, store),
-        None => fieldcraft_lbm::solve_fluid_on(model, step.as_deref(), &obstacles, &limits, backend),
-    })
-    .map_err(|e| match checkpoint.as_ref().filter(|c| c.last_step.is_some()) {
+    let (ran_on, solved) = with_threads(thread_count, || {
+        let solved = match checkpoint.as_mut() {
+            Some(store) => fieldcraft_lbm::solve::solve_fluid_checkpointed(model, step.as_deref(), &obstacles, &limits, store),
+            None => fieldcraft_lbm::solve_fluid_on(model, step.as_deref(), &obstacles, &limits, backend),
+        };
+        (parallel::current_threads(), solved)
+    });
+    let mut r = solved.map_err(|e| match checkpoint.as_ref().filter(|c| c.last_step.is_some()) {
         Some(c) => EngineError::context(format!("last atomic CPU checkpoint: {} at step {}", c.path().display(), c.last_step.unwrap_or(0)), e),
         None => EngineError::from(e),
     })?;
@@ -1294,6 +1361,14 @@ fn run_fluid(s: &mut Session, p: &Value) -> Result<Value> {
     summary["max_lattice_speed"] = json!(peak.map(|m| m * fieldcraft_lbm::lattice::CS2.sqrt()));
     summary["memory"] = estimate.to_json();
     summary["backend_choice"] = chosen.to_json();
+    let observed = observed_backend();
+    summary["provenance"] = crate::provenance::solve(
+        match backend {
+            fieldcraft_lbm::Choice::Cpu => Device::Cpu(ran_on),
+            fieldcraft_lbm::Choice::Device => Device::Gpu(observed.as_ref(), &r.stats.backend),
+        },
+        identity,
+    );
     if let Some(c) = checkpoint {
         summary["checkpoint_every"] = json!(checkpoint_every);
         let mut last_checkpoint = json!({"path": c.path(), "step": c.last_step, "kept": true});
@@ -1932,6 +2007,12 @@ pub(crate) fn probe(s: &mut Session, p: &Value) -> Result<Value> {
     if let (Some((node, value)), Some(obj)) = (peak, out.as_object_mut()) {
         obj.insert("max_von_mises".into(), json!({"node": node, "value": value}));
     }
+    // A linear static step with a fatigue assessment: each node's fatigue too.
+    if let StepResult::Implicit(ImplicitResult::Static(_)) = result.as_ref()
+        && s.model.fatigue(&step).is_some()
+    {
+        super::fatigue::add_to_probe(&s.model, result, &mut out);
+    }
     if let (Some(found), Some(entries)) = (located, out.get_mut("nodes").and_then(Value::as_array_mut)) {
         for (entry, (_, xyz, distance)) in entries.iter_mut().zip(found) {
             if let Some(obj) = entry.as_object_mut() {
@@ -1974,7 +2055,19 @@ fn probe_quantity(r: &StepResult, display: &fieldcraft_model::DisplaySystem, key
         "reaction" if len == 6 && index >= 3 => Q::Moment,
         "reaction" | "force" | "final" | "mean" if !heat => Q::Force,
         "reaction_moment" => Q::Moment,
-        "stress" | "principal" | "von_mises" | "pressure" | "shear" | "nodal" | "bottom" | "middle" | "top" | "value" => Q::Pressure,
+        "stress"
+        | "principal"
+        | "von_mises"
+        | "pressure"
+        | "shear"
+        | "nodal"
+        | "bottom"
+        | "middle"
+        | "top"
+        | "value"
+        | "stress_amplitude"
+        | "mean_stress"
+        | "equivalent_amplitude" => Q::Pressure,
         // A pipe's wall stresses.
         "radial" | "hoop" | "axial" => Q::Pressure,
         // Shell section forces N_x, N_y, N_xy, M_x, M_y, M_xy, Q_x, Q_y, per unit length.
@@ -1997,6 +2090,7 @@ fn probe_quantity(r: &StepResult, display: &fieldcraft_model::DisplaySystem, key
         "density" => Q::Density,
         "heat_flux" => Q::HeatFlux,
         "velocity" | "speed" => Q::Velocity,
+        "angular_velocity" => Q::AngularVelocity,
         "vorticity" => Q::StrainRate,
         "extent" | "depth" => Q::Length,
         "volume" => Q::Volume,
@@ -2011,6 +2105,18 @@ fn probe_quantity(r: &StepResult, display: &fieldcraft_model::DisplaySystem, key
 fn show_probe(out: &mut Value, r: &StepResult, display: &fieldcraft_model::DisplaySystem) {
     let mut units = serde_json::Map::new();
     crate::units::show_by_key(out, display, &|key, len, index| probe_quantity(r, display, key, len, index), &mut units);
+    // A beam end holds forces then moments: both units, not the first's.
+    if let Some(unit) = units.get_mut("ends") {
+        use fieldcraft_model::units::Quantity as Q;
+        *unit = json!(format!("{} (N, V_y, V_z), {} (T, M_y, M_z)", display.symbol(Q::Force), display.symbol(Q::Moment)));
+    }
+    // A shell's section forces hold forces per length then moments per length (force units).
+    if let Some(unit) = units.get_mut("forces") {
+        use fieldcraft_model::units::Quantity as Q;
+        if *unit == json!(display.symbol(Q::ForcePerLength)) {
+            *unit = json!(format!("{} (N_x, N_y, N_xy, Q_x, Q_y), {} (M_x, M_y, M_xy)", display.symbol(Q::ForcePerLength), display.symbol(Q::Force)));
+        }
+    }
     if let Some(o) = out.as_object_mut() {
         o.insert("units".into(), Value::Object(units));
     }
@@ -2123,6 +2229,12 @@ fn probe_implicit(model: &fieldcraft_model::Model, result: &ImplicitResult, step
             .locate(label)
             .ok_or_else(|| EngineError::Params(format!("node {label} has no result (it belongs to no solved element or coupled reference point)")))
     };
+    // A frame of a nonlinear static step (from 0, the last by default) before its final state.
+    if let ImplicitResult::Static(r) = result
+        && let Some((k, f)) = nonlinear_frame(r, step, opt::<usize>(p, "frame")?)?
+    {
+        return probe_nonlinear_frame(r, step, k, f, nodes, &elements, locate);
+    }
     let out: Vec<Value> = match result {
         ImplicitResult::Static(r) => nodes
             .iter()
@@ -2144,20 +2256,10 @@ fn probe_implicit(model: &fieldcraft_model::Model, result: &ImplicitResult, step
                             "von_mises": r.von_mises.get(i),
                             "temperature": r.temperature.as_ref().and_then(|t| t.get(i)),
                         });
-                        // The contacts the node is a secondary node of: pressure, gap, status.
-                        let contact: Vec<Value> = r
-                            .contacts
-                            .iter()
-                            .filter_map(|c| {
-                                let k = c.nodes.binary_search(&l).ok()?;
-                                let mut entry = json!({"contact": c.name, "pressure": c.pressure.get(k), "gap": c.gap.get(k), "status": c.status.get(k)});
-                                if let (Some(shear), Some(slip)) = (c.shear.get(k), c.slip.get(k)) {
-                                    entry["shear"] = json!(shear);
-                                    entry["slip"] = json!(slip);
-                                }
-                                Some(entry)
-                            })
-                            .collect();
+                        if let Some(ep) = r.plastic_strain.get(i) {
+                            v["plastic_strain"] = json!(ep);
+                        }
+                        let contact = contact_entries(&r.contacts, l);
                         if !contact.is_empty() {
                             v["contact"] = Value::Array(contact);
                         }
@@ -2284,12 +2386,115 @@ fn probe_implicit(model: &fieldcraft_model::Model, result: &ImplicitResult, step
         }
     };
     let mut response = json!({"step": step, "nodes": out});
+    // The final state of a nonlinear step: its last frame, which `frame` may name.
+    // The final state: its load factor, and the frame that holds it unless a frame cap stopped
+    // the frames before it.
+    if let ImplicitResult::Static(r @ StaticResult { nonlinear: Some(h), .. }) = result {
+        let last = h.frames.len().saturating_sub(1);
+        if h.is_final_frame(last, &r.displacement) {
+            response["frame"] = json!(last);
+        }
+        response["load_factor"] = json!(h.increments.iter().rev().find(|i| i.converged).map_or(0.0, |i| i.load_factor));
+    }
     if let ImplicitResult::Static(r) = result
         && !elements.is_empty()
     {
         let found: Vec<Value> = elements
             .iter()
             .map(|&l| element_result(r, l).ok_or_else(|| EngineError::Params(format!("element {l} has no result in step `{step}`"))))
+            .collect::<Result<_>>()?;
+        response["elements"] = Value::Array(found);
+    }
+    Ok(response)
+}
+
+/// The contacts node `label` is a secondary node of: its pressure, gap and status, and with
+/// friction its shear traction and slip.
+fn contact_entries(contacts: &[fieldcraft_solver::contact::ContactResult], label: u32) -> Vec<Value> {
+    contacts
+        .iter()
+        .filter_map(|c| {
+            let k = c.nodes.binary_search(&label).ok()?;
+            let mut entry = json!({"contact": c.name, "pressure": c.pressure.get(k), "gap": c.gap.get(k), "status": c.status.get(k)});
+            if let (Some(shear), Some(slip)) = (c.shear.get(k), c.slip.get(k)) {
+                entry["shear"] = json!(shear);
+                entry["slip"] = json!(slip);
+            }
+            Some(entry)
+        })
+        .collect()
+}
+
+/// The frame `frame` of nonlinear static result `r` when it is not its final state; `None`
+/// without `frame`, for a linear step (it has one state), and for the final frame (the result's
+/// own fields hold it). A frame past the last is refused.
+fn nonlinear_frame<'r>(r: &'r StaticResult, step: &str, frame: Option<usize>) -> Result<Option<(usize, &'r fieldcraft_solver::nonlinear::Frame)>> {
+    let (Some(k), Some(h)) = (frame, &r.nonlinear) else { return Ok(None) };
+    let f = h
+        .frames
+        .get(k)
+        .ok_or_else(|| EngineError::Params(format!("`frame` must be from 0 to {} for step `{step}`", h.frames.len().saturating_sub(1))))?;
+    Ok(if h.is_final_frame(k, &r.displacement) { None } else { Some((k, f)) })
+}
+
+/// [`probe`] of frame `k` of a nonlinear static step before its final state: what the frame kept.
+/// Displacements and reactions always; the nodal stress and the equivalent plastic strain when
+/// the step's output requested them (otherwise null); contact states. Element results at a frame
+/// are the equivalent plastic strains at the integration points, kept with the plastic strain:
+/// the element stresses are kept for the final state only, so they are not given (the frame's
+/// nodal stresses are).
+fn probe_nonlinear_frame(
+    r: &StaticResult,
+    step: &str,
+    k: usize,
+    f: &fieldcraft_solver::nonlinear::Frame,
+    nodes: &[u32],
+    elements: &[u32],
+    locate: impl Fn(u32) -> Result<Location>,
+) -> Result<Value> {
+    let out: Vec<Value> = nodes
+        .iter()
+        .map(|&l| {
+            Ok(match locate(l)? {
+                Location::Point(p) => {
+                    let at = f.reference_points.get(p);
+                    json!({"node": l, "reference_point": r.reference_points.get(p).map(|p| &p.name), "displacement": at.map(|p| p.displacement), "reaction": at.map(|p| p.reaction)})
+                }
+                Location::Node(i) => {
+                    let stress = f.stress.get(i);
+                    let mut v = json!({
+                        "node": l,
+                        "displacement": f.displacement.get(i),
+                        "reaction": f.reaction_at(i),
+                        "stress": stress,
+                        "principal": stress.map(fieldcraft_fem::principal),
+                        "von_mises": stress.map(fieldcraft_fem::von_mises),
+                        "plastic_strain": f.plastic_strain.get(i),
+                    });
+                    let contact = contact_entries(&f.contacts, l);
+                    if !contact.is_empty() {
+                        v["contact"] = Value::Array(contact);
+                    }
+                    v
+                }
+            })
+        })
+        .collect::<Result<_>>()?;
+    let mut response = json!({"step": step, "frame": k, "load_factor": f.load_factor, "nodes": out});
+    if !elements.is_empty() {
+        if !f.has_plastic_strain() {
+            return Err(EngineError::Params(format!(
+                "step `{step}` kept no element results at frame {k}: a frame keeps the equivalent plastic strain at the integration points when the step's output requests plastic_strain and an element is plastic, and the element stresses are kept for the final state only (leave out `frame`, or probe `nodes` for the frame's nodal stress)"
+            )));
+        }
+        let found: Vec<Value> = elements
+            .iter()
+            .map(|&l| {
+                let missing = || EngineError::Params(format!("element {l} has no result in step `{step}`"));
+                let i = r.elements.binary_search_by_key(&l, |e| e.label).map_err(|_| missing())?;
+                let e = r.elements.get(i).ok_or_else(missing)?;
+                Ok(json!({"element": l, "kind": e.kind.name(), "plastic_strain": f.element_plastic_strain.get(i)}))
+            })
             .collect::<Result<_>>()?;
         response["elements"] = Value::Array(found);
     }
@@ -2333,15 +2538,18 @@ fn probe_frame(r: &ExplicitResult, step: &str, nodes: &[u32], elements: &[u32], 
     if nodes.is_empty() && elements.is_empty() {
         return Err(EngineError::Params("give `nodes`, `elements` or both".into()));
     }
-    if !elements.is_empty() && f.stress.is_empty() {
-        return Err(EngineError::Params(format!("step `{step}` does not output stresses")));
+    // Element results: the stress (with its strain, damage and temperature) or the plastic strain
+    // alone, when the step's output requests plastic_strain without stress. A beam's end forces are
+    // in the frame without stress output.
+    if f.stress.is_empty() && f.plastic_strain.is_empty() && !elements.iter().all(|l| f.beams.iter().any(|b| b.label == *l)) {
+        return Err(EngineError::Params(format!("step `{step}` does not output stresses or plastic strains")));
     }
     let element_values: Vec<Value> = elements
         .iter()
         .map(|&l| {
             let i =
                 r.elements.binary_search(&l).map_err(|_| EngineError::Params(format!("element {l} has no result (it is not a solved element)")))?;
-            Ok(json!({
+            let mut obj = json!({
                 "element": l,
                 "stress": f.stress.get(i),
                 "von_mises": f.stress.get(i).map(fieldcraft_fem::von_mises),
@@ -2350,7 +2558,18 @@ fn probe_frame(r: &ExplicitResult, step: &str, nodes: &[u32], elements: &[u32], 
                 "damage": f.damage.get(i),
                 "temperature": f.temperature.get(i),
                 "eroded": f.failed.get(i),
-            }))
+            });
+            if let Some(beam) = by_label(&f.beams, l, |b| b.label)
+                && let Some(map) = obj.as_object_mut()
+            {
+                map.insert("beam".into(), json!(beam.forces));
+            }
+            if let Some(shell) = by_label(&f.shells, l, |s| s.label)
+                && let Some(map) = obj.as_object_mut()
+            {
+                map.insert("shell".into(), json!(shell.stress));
+            }
+            Ok(obj)
         })
         .collect::<Result<_>>()?;
     if nodes.is_empty() {
@@ -2359,12 +2578,18 @@ fn probe_frame(r: &ExplicitResult, step: &str, nodes: &[u32], elements: &[u32], 
     if f.displacement.is_empty() {
         return Err(EngineError::Params(format!("step `{step}` does not output displacements")));
     }
+    let has_rotations = !f.rotation.is_empty();
     let out: Vec<Value> = nodes
         .iter()
         .map(|&l| {
             let i =
                 r.nodes.binary_search(&l).map_err(|_| EngineError::Params(format!("node {l} has no result (it belongs to no solved element)")))?;
-            Ok(json!({"node": l, "displacement": f.displacement.get(i), "velocity": f.velocity.get(i)}))
+            let mut obj = json!({"node": l, "displacement": f.displacement.get(i), "velocity": f.velocity.get(i)});
+            if has_rotations && let Some(map) = obj.as_object_mut() {
+                map.insert("rotation".into(), json!(f.rotation.get(i)));
+                map.insert("angular_velocity".into(), json!(f.angular_velocity.get(i)));
+            }
+            Ok(obj)
         })
         .collect::<Result<_>>()?;
     Ok(json!({"step": step, "frame": k, "time": f.time, "nodes": out, "elements": element_values}))
@@ -2388,7 +2613,8 @@ fn run_fluid_fv(s: &mut Session, p: &Value, step: &str) -> Result<Value> {
     let options = crate::fv::run::Options { backend, max_steps };
     let thread_count = threads(s, p)?;
     let model = &s.model;
-    let run = with_threads(thread_count, || crate::fv::run::solve(model, step, &options))?;
+    let (ran_on, run) = with_threads(thread_count, || (parallel::current_threads(), crate::fv::run::solve(model, step, &options)));
+    let run = run?;
     let r = &run.result;
     let mut summary = json!({
         "step": step,
@@ -2428,6 +2654,9 @@ fn run_fluid_fv(s: &mut Session, p: &Value, step: &str) -> Result<Value> {
     if let Some(n) = &run.notice {
         summary["notice"] = json!(n);
     }
+    let observed = observed_backend();
+    let device = if r.stats.backend.starts_with("gpu: ") { Device::Gpu(observed.as_ref(), &r.stats.backend) } else { Device::Cpu(ran_on) };
+    summary["provenance"] = crate::provenance::solve(device, None);
     s.store_result(StepResult::FluidFv(Box::new(run.result)));
     Ok(summary)
 }
@@ -2967,6 +3196,12 @@ pub(crate) mod tests {
         let resumed = fresh.execute("solve.fluid", &resume).unwrap();
         assert_eq!(resumed["resumed_from"], saved["last_checkpoint"]["step"]);
         let mut comparable = resumed.clone();
+        // Runs that may resume one another name the same checkpoint identity.
+        let identity = saved["provenance"]["checkpoint_identity"].as_str().unwrap();
+        assert!(identity.len() == 64 && identity.bytes().all(|b| b.is_ascii_hexdigit()), "{identity}");
+        assert_eq!(resumed["provenance"], saved["provenance"]);
+        assert_eq!(comparable["provenance"]["checkpoint_identity"].take(), identity);
+        assert_eq!((&normal["provenance"]["backend"], &normal["provenance"]["threads"]), (&json!("cpu"), &json!(3)));
         for key in ["checkpoint_every", "last_checkpoint", "resumed_from", "checkpoint_solver_bytes"] {
             comparable.as_object_mut().unwrap().remove(key);
         }
@@ -4655,6 +4890,222 @@ pub(crate) mod tests {
         assert!(contour["contour"]["range"]["max"]["value"].as_f64().unwrap() > 0.0, "{contour}");
     }
 
+    /// An explicit beam cantilever driven by a smooth tip load and moment through commands: checks
+    /// rotations, beam end forces, constraint moments, histories, contours, and the 6-DOF gate.
+    #[test]
+    fn explicit_beam_through_commands() {
+        let mut s = Session::default();
+        let script = json!([
+            {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0.0, 0.0, 0.0]}},
+            {"command": "mesh.node.add", "params": {"label": 2, "xyz": [0.25, 0.0, 0.0]}},
+            {"command": "mesh.node.add", "params": {"label": 3, "xyz": [0.5, 0.0, 0.0]}},
+            {"command": "mesh.node.add", "params": {"label": 4, "xyz": [0.75, 0.0, 0.0]}},
+            {"command": "mesh.element.add", "params": {"label": 1, "kind": "beam2", "nodes": [1, 2]}},
+            {"command": "mesh.element.add", "params": {"label": 2, "kind": "beam2", "nodes": [2, 3]}},
+            {"command": "mesh.element.add", "params": {"label": 3, "kind": "beam2", "nodes": [3, 4]}},
+            {"command": "model.material.create", "params": {
+                "name": "Steel", "elastic": {"type": "isotropic", "young": 2.1e11, "poisson": 0.3}, "density": 7850.0
+            }},
+            {"command": "model.set.create", "params": {"name": "beam", "elements": [1, 2, 3]}},
+            {"command": "model.set.create", "params": {"name": "root", "nodes": [1]}},
+            {"command": "model.set.create", "params": {"name": "tip", "nodes": [4]}},
+            {"command": "model.section.create", "params": {
+                "name": "Bar", "set": "beam", "material": "Steel",
+                "kind": {"type": "beam", "profile": {"type": "rectangle", "width": 0.02, "height": 0.04}, "orientation": [0, 1, 0]}
+            }},
+            {"command": "model.boundary_condition.create", "params": {"name": "clamp", "type": "fixed", "target": {"set": "root"}}},
+            {"command": "model.amplitude.create", "params": {
+                "name": "ramp", "type": "smooth_step", "start_time": 0.0, "start_value": 0.0, "end_time": 1.0e-3, "end_value": 1.0
+            }},
+            {"command": "model.load.create", "params": {
+                "name": "tip_force", "type": "force", "target": {"set": "tip"}, "vector": [0.0, 200.0, 0.0], "amplitude": "ramp"
+            }},
+            {"command": "model.load.create", "params": {
+                "name": "tip_moment", "type": "moment", "target": {"set": "tip"}, "vector": [0.0, 0.0, 10.0], "amplitude": "ramp"
+            }},
+            {"command": "model.step.create", "params": {
+                "name": "Flex",
+                "procedure": {
+                    "type": "explicit_dynamic",
+                    "end_time": 2.0e-3,
+                    "dt_scale": 0.8,
+                    "nonlinear_geometry": true,
+                    "output_interval": 5.0e-4,
+                    "history_interval": 2.0e-4,
+                    "history_nodes": "tip"
+                },
+                "boundary_conditions": ["clamp"],
+                "loads": ["tip_force", "tip_moment"]
+            }}
+        ]);
+        s.run_script(&script).unwrap();
+        let r = s.execute("solve.explicit", &json!({"step": "Flex"})).unwrap();
+        assert_eq!(r["completed"].as_bool(), Some(true), "{r}");
+        assert_eq!(r["dofs"].as_u64(), Some(24), "4 beam nodes * 6 DOFs: {r}");
+        assert!(r["energy_balance"].as_f64().unwrap() < 0.02, "{r}");
+
+        let probe = s.execute("solve.probe", &json!({"step": "Flex", "nodes": [4], "elements": [1]})).unwrap();
+        assert!(probe["nodes"][0]["displacement"][1].as_f64().unwrap() > 0.0, "{probe}");
+        assert!(probe["nodes"][0]["rotation"][2].as_f64().unwrap() > 0.0, "{probe}");
+        assert!(probe["nodes"][0]["angular_velocity"][2].as_f64().unwrap().abs() > 0.0, "{probe}");
+        assert_eq!(probe["units"]["rotation"], "rad", "{probe}");
+        assert_eq!(probe["units"]["angular_velocity"], "rad/s", "{probe}");
+        assert!(probe["elements"][0]["beam"]["ends"].as_array().is_some(), "{probe}");
+        assert!(probe["elements"][0]["von_mises"].as_f64().unwrap() > 0.0, "{probe}");
+
+        // Default Session display system is mm-t-s-N-MPa (moment = N·mm, angle = rad, angular_velocity = rad/s).
+        let hist = s.execute("solve.history", &json!({"step": "Flex", "every": 1})).unwrap();
+        assert!(!hist["constraint_moment"].as_array().unwrap().is_empty(), "{hist}");
+        assert!(!hist["nodes"][0]["rotation"].as_array().unwrap().is_empty(), "{hist}");
+        assert!(!hist["nodes"][0]["angular_velocity"].as_array().unwrap().is_empty(), "{hist}");
+        assert_eq!(hist["units"]["moment"], "N·mm", "{hist}");
+        assert_eq!(hist["units"]["angle"], "rad", "{hist}");
+        assert_eq!(hist["units"]["angular_velocity"], "rad/s", "{hist}");
+
+        // Switching display units converts and labels constraint_moment, rotation, and
+        // angular_velocity in both solve.history and solve.probe.
+        s.execute("model.units", &json!({"system": "m-kg-s-N-Pa"})).unwrap();
+        let probe_si = s.execute("solve.probe", &json!({"step": "Flex", "nodes": [4], "elements": [1]})).unwrap();
+        let hist_si = s.execute("solve.history", &json!({"step": "Flex", "every": 1})).unwrap();
+        assert_eq!(hist_si["units"]["moment"], "N·m", "{hist_si}");
+        let last_i = hist["constraint_moment"].as_array().unwrap().len() - 1;
+        let cm_si = hist_si["constraint_moment"][last_i][2].as_f64().unwrap();
+        let cm_nmm = hist["constraint_moment"][last_i][2].as_f64().unwrap();
+        assert!((cm_nmm - cm_si * 1e3).abs() < 1e-9 * cm_nmm.abs().max(1.0), "{cm_nmm} vs {}", cm_si * 1e3);
+
+        s.execute("model.units", &json!({"system": "mm-kg-ms-kN-GPa", "overrides": {"angle": "deg"}})).unwrap();
+        let probe_mm = s.execute("solve.probe", &json!({"step": "Flex", "nodes": [4], "elements": [1]})).unwrap();
+        assert_eq!(probe_mm["units"]["rotation"], "deg", "{probe_mm}");
+        assert_eq!(probe_mm["units"]["angular_velocity"], "rad/ms", "{probe_mm}");
+        let rot_si = probe_si["nodes"][0]["rotation"][2].as_f64().unwrap();
+        let rot_deg = probe_mm["nodes"][0]["rotation"][2].as_f64().unwrap();
+        assert!((rot_deg - rot_si.to_degrees()).abs() < 1e-9 * rot_deg.abs().max(1.0), "{rot_deg} vs {}", rot_si.to_degrees());
+        let w_si = probe_si["nodes"][0]["angular_velocity"][2].as_f64().unwrap();
+        let w_ms = probe_mm["nodes"][0]["angular_velocity"][2].as_f64().unwrap();
+        assert!((w_ms - w_si * 1e-3).abs() < 1e-9 * w_ms.abs().max(1.0), "{w_ms} vs {}", w_si * 1e-3);
+
+        let hist_mm = s.execute("solve.history", &json!({"step": "Flex", "every": 1})).unwrap();
+        assert_eq!(hist_mm["units"]["moment"], "kN·mm", "{hist_mm}");
+        assert_eq!(hist_mm["units"]["angle"], "deg", "{hist_mm}");
+        assert_eq!(hist_mm["units"]["angular_velocity"], "rad/ms", "{hist_mm}");
+        let cm_knmm = hist_mm["constraint_moment"][last_i][2].as_f64().unwrap();
+        assert!((cm_knmm - cm_si).abs() < 1e-9 * cm_knmm.abs().max(1.0), "{cm_knmm} vs {cm_si}");
+        let hr_si = hist_si["nodes"][0]["rotation"][last_i][2].as_f64().unwrap();
+        let hr_deg = hist_mm["nodes"][0]["rotation"][last_i][2].as_f64().unwrap();
+        assert!((hr_deg - hr_si.to_degrees()).abs() < 1e-9 * hr_deg.abs().max(1.0), "{hr_deg} vs {}", hr_si.to_degrees());
+        let hw_si = hist_si["nodes"][0]["angular_velocity"][last_i][2].as_f64().unwrap();
+        let hw_ms = hist_mm["nodes"][0]["angular_velocity"][last_i][2].as_f64().unwrap();
+        assert!((hw_ms - hw_si * 1e-3).abs() < 1e-9 * hw_ms.abs().max(1.0), "{hw_ms} vs {}", hw_si * 1e-3);
+
+        s.execute("model.units", &json!({"system": "default"})).unwrap();
+
+        let contour = s.execute("results.contour", &json!({"step": "Flex", "field": "von_mises"})).unwrap();
+        assert_eq!(contour["contour"]["field"], "von_mises", "{contour}");
+
+        let err = s.execute("solve.explicit", &json!({"step": "Flex", "max_dofs": 23})).unwrap_err().to_string();
+        assert!(err.contains("24 degrees of freedom") && err.contains("23"), "expected 24-DOF limit error, got: {err}");
+    }
+
+    #[test]
+    fn explicit_shell_through_commands() {
+        let mut s = Session::default();
+        let mut script = Vec::new();
+        for (label, xyz) in [(1, [0, 0, 0]), (2, [10, 0, 0]), (3, [20, 0, 0]), (4, [0, 5, 0]), (5, [10, 5, 0]), (6, [20, 5, 0])] {
+            script.push(json!({"command": "mesh.node.add", "params": {"label": label, "xyz": xyz}}));
+        }
+        script.extend([
+            json!({"command": "mesh.element.add", "params": {"label": 1, "kind": "quad4", "nodes": [1, 2, 5, 4]}}),
+            json!({"command": "mesh.element.add", "params": {"label": 2, "kind": "quad4", "nodes": [2, 3, 6, 5]}}),
+            json!({"command": "model.material.create", "params": {
+                "name": "Steel", "elastic": {"type": "isotropic", "young": 210_000.0, "poisson": 0.3}, "density": 7.85e-9
+            }}),
+            json!({"command": "model.set.create", "params": {"name": "plate", "elements": [1, 2]}}),
+            json!({"command": "model.set.create", "params": {"name": "root", "nodes": [1, 4]}}),
+            json!({"command": "model.set.create", "params": {"name": "tip", "nodes": [3, 6]}}),
+            json!({"command": "model.section.create", "params": {
+                "name": "skin", "set": "plate", "material": "Steel",
+                "kind": {"type": "shell", "thickness": 1.0, "points": 3},
+                "formulation": {"integration": "reduced"}
+            }}),
+            json!({"command": "model.boundary_condition.create", "params": {
+                "name": "clamp", "type": "fixed", "target": {"set": "root"}
+            }}),
+            json!({"command": "model.amplitude.create", "params": {
+                "name": "ramp", "type": "smooth_step", "start_time": 0.0, "start_value": 0.0, "end_time": 5.0e-5, "end_value": 1.0
+            }}),
+            json!({"command": "model.load.create", "params": {
+                "name": "push", "type": "force", "target": {"set": "tip"}, "vector": [0.0, 0.0, -5.0], "amplitude": "ramp"
+            }}),
+            json!({"command": "model.load.create", "params": {
+                "name": "twist", "type": "moment", "target": {"set": "tip"}, "vector": [0.0, 10.0, 0.0], "amplitude": "ramp"
+            }}),
+            json!({"command": "model.step.create", "params": {
+                "name": "Bend",
+                "procedure": {"type": "explicit_dynamic", "end_time": 1.5e-4, "dt_scale": 0.5, "output_interval": 5.0e-5, "history_interval": 1.0e-5, "history_nodes": "tip"},
+                "boundary_conditions": ["clamp"],
+                "loads": ["push", "twist"]
+            }}),
+        ]);
+        s.run_script(&Value::Array(script)).unwrap();
+        let r = s.execute("solve.explicit", &json!({"step": "Bend"})).unwrap();
+        assert_eq!(r["completed"].as_bool(), Some(true), "{r}");
+        assert_eq!(r["dofs"].as_u64(), Some(36), "6 nodes * 6 active DOFs: {r}");
+        assert!(r["energy_balance"].as_f64().unwrap() < 0.05, "{r}");
+
+        let probe = s.execute("solve.probe", &json!({"step": "Bend", "nodes": [3], "elements": [1]})).unwrap();
+        assert!(probe["nodes"][0]["displacement"][2].as_f64().unwrap() < 0.0, "{probe}");
+        assert!(probe["nodes"][0]["rotation"][1].as_f64().unwrap() > 0.0, "{probe}");
+        assert_eq!(probe["nodes"][0]["angular_velocity"].as_array().unwrap().len(), 3, "{probe}");
+        assert_eq!(probe["units"]["rotation"], "rad", "{probe}");
+        assert_eq!(probe["units"]["angular_velocity"], "rad/s", "{probe}");
+        assert_eq!(probe["elements"][0]["shell"]["forces"].as_array().unwrap().len(), 4, "{probe}");
+        let force_units = probe["units"]["forces"].as_str().unwrap();
+        assert!(force_units.contains("(N_x, N_y, N_xy, Q_x, Q_y)") && force_units.contains("(M_x, M_y, M_xy)"), "{probe}");
+        assert!(probe["elements"][0]["shell"]["forces"][0][3].as_f64().unwrap().abs() > 0.0, "{probe}");
+
+        let hist = s.execute("solve.history", &json!({"step": "Bend", "every": 1})).unwrap();
+        assert!(!hist["time"].as_array().unwrap().is_empty(), "{hist}");
+        assert!(!hist["nodes"][0]["rotation"].as_array().unwrap().is_empty(), "{hist}");
+        assert!(!hist["nodes"][0]["angular_velocity"].as_array().unwrap().is_empty(), "{hist}");
+        assert!(!hist["constraint_moment"].as_array().unwrap().is_empty(), "{hist}");
+        // Session::default() displays in mm-t-s-N-MPa, so SI N·m moments convert ×1000 to N·mm.
+        assert_eq!(hist["units"]["moment"], "N·mm", "{hist}");
+        assert_eq!(hist["units"]["angle"], "rad", "{hist}");
+        assert_eq!(hist["units"]["angular_velocity"], "rad/s", "{hist}");
+        let raw_last_moment = match s.result("Bend").unwrap().as_ref() {
+            StepResult::Explicit(er) => *er.history.constraint_moment.last().unwrap(),
+            other => panic!("expected explicit result, got {other:?}"),
+        };
+        let shown_last_moment = hist["constraint_moment"].as_array().unwrap().last().unwrap();
+        for k in 0..3 {
+            let got = shown_last_moment[k].as_f64().unwrap();
+            let want = raw_last_moment[k] * 1000.0;
+            assert!((got - want).abs() <= 1e-9 * (1.0 + want.abs()), "moment[{k}]: {got} vs {want}");
+        }
+
+        // A saved .fieldcraft keeps the rotational and shell fields (optional arrays of the `explicit` kind).
+        let dir = std::env::temp_dir().join(format!("fieldcraft-explicit-shell-io-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shell.fieldcraft");
+        s.execute("file.save_as", &json!({"path": path})).unwrap();
+        let mut reopened = Session::default();
+        let opened = reopened.execute("file.open", &json!({"path": path})).unwrap();
+        assert_eq!(opened["warnings"], json!([]), "{opened}");
+        assert_eq!(reopened.execute("solve.probe", &json!({"step": "Bend", "nodes": [3], "elements": [1]})).unwrap(), probe);
+        assert_eq!(reopened.execute("solve.history", &json!({"step": "Bend", "every": 1})).unwrap(), hist);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let contour = s.execute("results.contour", &json!({"step": "Bend", "field": "von_mises"})).unwrap();
+        assert_eq!(contour["contour"]["field"], "von_mises", "{contour}");
+        assert!(contour["contour"]["range"]["max"]["value"].as_f64().unwrap() > 0.0, "{contour}");
+
+        // Hostile parameter: max_dofs below 36 (6 nodes * 6) is refused and preserves the stored result.
+        let err = s.execute("solve.explicit", &json!({"step": "Bend", "max_dofs": 35})).unwrap_err().to_string();
+        assert!(err.contains("36 degrees of freedom") && err.contains("35"), "expected shell DOF-limit error, got: {err}");
+        let probe_after = s.execute("solve.probe", &json!({"step": "Bend", "nodes": [3], "elements": [1]})).unwrap();
+        assert_eq!(probe_after, probe);
+    }
+
     /// A mass on a spring and a dashpot, defined, solved and written through commands; editing
     /// and deleting them goes through the same checks as every definition.
     #[test]
@@ -4936,6 +5387,9 @@ pub(crate) mod tests {
         assert!((probe["nodes"][0]["heat_flux"][0].as_f64().unwrap() + 20.0).abs() < 1e-9, "{probe}");
         let w = s.execute("solve.heat", &json!({"step": "Warm"})).unwrap();
         assert_eq!(w["frames"], 11, "{w}");
+        let bounds = ["lower", "upper"].map(|k| w["temperature_bounds"][k].as_f64().unwrap());
+        assert!(bounds[0].abs() < 1e-9 && (bounds[1] - 100.0).abs() < 1e-9, "{w}");
+        assert!(r["lowest_temperature"].is_null() && r["temperature_bounds"].is_null(), "a steady step has no history: {r}");
         let early = s.execute("solve.probe", &json!({"step": "Warm", "nodes": [6], "frame": 1})).unwrap();
         assert_eq!(early["time"], 1.0);
         assert!(s.execute("solve.probe", &json!({"step": "Warm", "nodes": [6], "frame": 99})).is_err());
@@ -5000,7 +5454,7 @@ pub(crate) mod tests {
 
     /// A plastic 10×1×1 bar: step `Preload` pulls 0.05 at one end, step `Service` continues from it with a
     /// pull of 0.02.
-    fn chained_bar(s: &mut Session) {
+    pub(crate) fn chained_bar(s: &mut Session) {
         s.run_script(&json!([
             {"command": "mesh.block", "params": {"body": "Bar", "kind": "hex8", "corners": [[0, 0, 0], [10, 0, 0], [10, 1, 0], [0, 1, 0], [0, 0, 1], [10, 0, 1], [10, 1, 1], [0, 1, 1]], "divisions": [2, 1, 1], "faces": {"6": "x0", "3": "y0", "1": "z0", "4": "x10"}}},
             {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Bar"}]}},
@@ -5037,6 +5491,70 @@ pub(crate) mod tests {
         let hist = s.execute("solve.history", &json!({"step": "Service", "sets": ["x10"]})).unwrap();
         let rx_sum = hist["sets"][0]["reaction"].as_array().unwrap().last().unwrap()[0].as_f64().unwrap();
         assert!((rx_sum + 209.744).abs() < 1e-2, "{rx_sum}");
+    }
+
+    /// #1305: a plastic bar pulled out and pushed back in one step (the `#1304` bar on a load path)
+    /// keeps the equivalent plastic strain of every frame. Uniaxial stress, E = 200 000,
+    /// σ_y = 200, isotropic hardening H = 2000, the end pulled to a strain of 0.005 at fraction 0.5,
+    /// then back to 0.0035 and 0.002: in closed form ε_p = (ε − 0.001) E / (E + H) while loading,
+    /// constant while unloading elastically, and reverse yielding at −(200 + H ε_p) = −207.92.
+    #[test]
+    fn plastic_strain_follows_each_frame_of_a_load_path() {
+        // (fraction, ε_p): 0.0015 E/(E+H), 0.004 E/(E+H), unchanged, then the reverse yield's Δε_p = 184.16/202 000.
+        let share: f64 = 200_000.0 / 202_000.0;
+        let peak = 0.004 * share;
+        let delta = (200_000.0 * (peak - 0.002) - (200.0 + 2000.0 * peak)) / 202_000.0;
+        let expected = [0.0, 0.0015 * share, peak, peak, peak + delta];
+        assert!((expected[4] - 0.0048721).abs() < 1e-7, "the issue's closed form: {expected:?}");
+        let mut s = Session::default();
+        chained_bar(&mut s);
+        s.run_script(&json!([
+            {"command": "model.step.delete", "params": {"name": "Service"}},
+            {"command": "model.step.edit", "params": {"name": "Preload", "procedure": {"type": "nonlinear_static", "nonlinear_geometry": false, "initial_increment": 0.25, "max_increment": 0.25, "load_path": [[0, 0], [0.5, 1], [1, 0.4]]}, "output": ["displacement", "reaction_force", "stress", "plastic_strain"]}},
+        ]))
+        .unwrap();
+        let solved = s.execute("solve.nonlinear", &json!({"step": "Preload"})).unwrap();
+        assert!((solved["max_plastic_strain"]["value"].as_f64().unwrap() - expected[4]).abs() < 1e-9, "{solved}");
+        for (k, want) in expected.iter().enumerate() {
+            let probe = s.execute("solve.probe", &json!({"step": "Preload", "nodes": [1], "elements": [1, 2], "frame": k})).unwrap();
+            assert_eq!(probe["frame"], k, "{probe}");
+            for e in probe["elements"].as_array().unwrap() {
+                for v in e["plastic_strain"].as_array().unwrap() {
+                    assert!((v.as_f64().unwrap() - want).abs() < 1e-9, "frame {k}: {probe}");
+                }
+            }
+            let at_node = probe["nodes"][0]["plastic_strain"].as_f64().unwrap();
+            assert!((at_node - want).abs() < 1e-9, "frame {k}: {probe}");
+            // The frame's contour, and the same through results.frame.
+            s.execute("results.frame", &json!({"step": "Preload", "frame": k})).unwrap();
+            let contour = s.execute("results.contour", &json!({"step": "Preload", "field": "equivalent_plastic_strain"})).unwrap();
+            let max = contour["contour"]["range"]["max"]["value"].as_f64().unwrap();
+            assert!((max - want).abs() < 1e-9, "frame {k}: {contour}");
+        }
+        // The same per frame as an XY plot against the load factor.
+        let xy = s.execute("results.xy", &json!({"step": "Preload", "y": {"field": "equivalent_plastic_strain", "node": 1}})).unwrap();
+        let plotted: Vec<f64> = xy["y"]["values"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        assert_eq!(plotted.len(), expected.len(), "{xy}");
+        assert!(plotted.iter().zip(&expected).all(|(a, b)| (a - b).abs() < 1e-9), "{plotted:?} against {expected:?}");
+        // Frames out of range are refused by name.
+        let err = s.execute("solve.probe", &json!({"step": "Preload", "nodes": [1], "frame": 5})).unwrap_err().to_string();
+        assert!(err.contains("`frame` must be from 0 to 4"), "{err}");
+
+        // Without plastic_strain in the output the frames keep none: the final state still has it,
+        // an earlier frame's nodal value is null and its element results are refused by name.
+        s.execute("model.step.edit", &json!({"name": "Preload", "output": ["displacement", "reaction_force", "stress"]})).unwrap();
+        s.execute("solve.nonlinear", &json!({"step": "Preload"})).unwrap();
+        let last = s.execute("solve.probe", &json!({"step": "Preload", "nodes": [1], "elements": [1]})).unwrap();
+        assert!((last["elements"][0]["plastic_strain"][0].as_f64().unwrap() - expected[4]).abs() < 1e-9, "{last}");
+        assert_eq!(last["frame"], 4, "{last}");
+        let early = s.execute("solve.probe", &json!({"step": "Preload", "nodes": [1], "frame": 2})).unwrap();
+        assert!(early["nodes"][0]["plastic_strain"].is_null(), "{early}");
+        assert!(early["nodes"][0]["stress"].is_array(), "the frame's own stress: {early}");
+        let err = s.execute("solve.probe", &json!({"step": "Preload", "elements": [1], "frame": 2})).unwrap_err().to_string();
+        assert!(err.contains("plastic_strain"), "{err}");
+        s.execute("results.frame", &json!({"step": "Preload", "frame": 2})).unwrap();
+        let contour = s.execute("results.contour", &json!({"step": "Preload", "field": "equivalent_plastic_strain"})).unwrap();
+        assert!(contour["contour_unavailable"].as_str().is_some_and(|e| e.contains("was not saved at nonlinear increment 2")), "{contour}");
     }
 
     /// Solving a continued step first, with no results shown, shows that step, not the ancestor
