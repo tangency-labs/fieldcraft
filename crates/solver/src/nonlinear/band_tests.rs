@@ -86,6 +86,7 @@ fn with_run<T>(model: &Model, f: impl FnOnce(&mut Run<'_>) -> T) -> T {
         nonlinear_elements,
         finite: false,
         element_dofs,
+        truss_dofs: Vec::new(),
         element_kinds: kinds,
         materials,
         prev_temps: None,

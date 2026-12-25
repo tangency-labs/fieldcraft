@@ -13,7 +13,7 @@ materials from locking.
 | **Step procedure** | `"nonlinear_static"` |
 | **Solver** | `crates/solver` (CPU, f64): `fieldcraft_solver::nonlinear`, `fieldcraft_solver::contact`; element and material kernels in `crates/fem` |
 | **Method** | Total Lagrangian finite strain, Newton–Raphson with the consistent tangent (Bathe 2014 §8.4; Crisfield 1991 ch. 9); J2 plasticity by Simo's exponential return map (Simo 1992) or the Lagrangian logarithmic-strain return (Miehe, Apel & Lambrecht 2002); arc length after Riks (1979) and Crisfield (1981) |
-| **Verified by** | `crates/solver/tests/{nonlinear,plasticity,hybrid,nonlinear_thermal,arc_length}.rs`; oracle cases `nl-*`, `j2-bauschinger`, `j2-heated-bar`, `plastic-thick-cylinder`, `plastic-hinge-cantilever`, `arc-shallow-arch` |
+| **Verified by** | `crates/solver/tests/{nonlinear,plasticity,hybrid,nonlinear_thermal,nonlinear_beams,arc_length}.rs`; oracle cases `nl-*`, `j2-bauschinger`, `j2-heated-bar`, `plastic-thick-cylinder`, `plastic-hinge-cantilever`, `arc-shallow-arch` |
 
 ## Synopsis
 
@@ -188,7 +188,9 @@ of its forces.
 | generalized plane strain (tri3, tri6, quad4, quad8; hybrid refused) | total Lagrangian with F₃₃ = λz = 1 + r(x)·q at the current position (ring-sector reading of Rivlin's flexure); the point's forces and tangent are symmetric for a hyperelastic material; pressure and contact refused with nonlinear geometry |
 | hex8 and quad4 incompatible modes (plane strain, axisymmetric) | enhanced assumed strain (Simo & Armero 1992): F = I + Σ u_a ⊗ ∇₀N_a + Σ α_k ⊗ G̃_k with the linear element's mapped mode gradients; the modes α solved element by element at every evaluation (bounded local Newton iteration from the last converged α) and condensed into the consistent tangent; an hourglass check stops the step in large compression (see Limitations) |
 | plane stress | refused |
-| trusses, shells, beams | refused |
+| trusses (rod2, rod3) | total Lagrangian: E_m = ½ (g·g / λ_θ² − 1) with g the deformed slope along the reference arc, S = E E_m; linear elastic materials only |
+| beams (beam2, beam3) | refused; linear without nonlinear geometry |
+| shells | refused |
 
 Without nonlinear geometry (`"nonlinear_geometry": false`) an elastic element is the linear one
 (K u), and an element of a plastic material runs the same loops with small strain
@@ -532,6 +534,9 @@ Tests:
 - `crates/solver/tests/nonlinear_thermal.rs`: free and fully held expansion at a thermal stretch
   of 1.2 (full and hybrid), a bar held at its ends heated past yield, the linear limit against
   the linear and coupled solvers, tangents with a temperature field.
+- `crates/solver/tests/nonlinear_beams.rs`: trusses under large stretch, rotation and heating, the
+  snap-through of a two-bar truss, small-displacement cantilever beams against theory and the linear
+  solver, a solid with a beam and contact, and the refusals.
 - `crates/solver/tests/plasticity.rs`: includes `#1304` two-step 10×1×1 bar (`0.05 mm` then `0.02 mm`, matching single-step `load_path` `-209.74 N` reaction and `0.0048721` plastic strain bit-for-bit across threads), split `j2-bauschinger` (small and finite strain), and BC-release springback.
 - `crates/solver/tests/nonlinear.rs` and `crates/solver/tests/contact.rs`: continued step carryover for dead loads, follower pressures, and frictional contact preload + tangential slip.
 - `crates/solver/tests/arc_length.rs`: the shallow arch's snap-through (path within 1.9 % of the
@@ -539,8 +544,10 @@ Tests:
 
 ## Limitations
 
-- Trusses, shells and beams are refused (large rotations of structural elements are not
-  implemented).
+- Shells are refused, and beams with nonlinear geometry (large rotations of structural elements are
+  not implemented). Without it beams follow the linear element and take no thermal strain (a warning
+  says so).
+- Trusses and beams of a plastic or hyperelastic material are refused.
 - Plane stress is refused (σ_zz = 0 needs a local iteration for the thickness).
 - Incompatible-mode hex8 and quad4 hourglass in large compression (Wriggers & Reese 1996), and no
   published stabilisation (Glaser & Armero 1997; Reese, Wriggers & Reddy 2000) is implemented.

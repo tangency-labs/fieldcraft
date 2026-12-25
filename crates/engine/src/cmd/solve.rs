@@ -6501,4 +6501,106 @@ pub(crate) mod tests {
             }
         }
     }
+
+    #[test]
+    fn solve_nonlinear_and_probe_accept_trusses_and_small_beams_and_refuse_large_beams() {
+        let mut s = Session::default();
+        for (cmd, params) in [
+            ("mesh.node.add", json!({"label": 1, "xyz": [0.0, 0.0, 0.0]})),
+            ("mesh.node.add", json!({"label": 2, "xyz": [10.0, 0.0, 0.0]})),
+            ("mesh.node.add", json!({"label": 3, "xyz": [10.0, 0.0, 5.0]})),
+            ("mesh.element.add", json!({"label": 1, "kind": "beam2", "nodes": [1, 2]})),
+            ("mesh.element.add", json!({"label": 2, "kind": "rod2", "nodes": [2, 3]})),
+            ("model.set.create", json!({"name": "beam", "elements": [1]})),
+            ("model.set.create", json!({"name": "rod", "elements": [2]})),
+            ("model.set.create", json!({"name": "fix", "nodes": [1, 3]})),
+            ("model.set.create", json!({"name": "tip", "nodes": [2]})),
+            ("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 2.0e5, "poisson": 0.3}})),
+            (
+                "model.section.create",
+                json!({
+                    "name": "BeamSec",
+                    "set": "beam",
+                    "material": "Steel",
+                    "kind": {"type": "beam", "profile": {"type": "rectangle", "width": 1.0, "height": 1.0}, "orientation": [0, 1, 0]}
+                }),
+            ),
+            ("model.section.create", json!({"name": "RodSec", "set": "rod", "material": "Steel", "kind": {"type": "rod", "area": 0.5}})),
+            ("model.boundary_condition.create", json!({"name": "Fix", "type": "fixed", "target": {"set": "fix"}})),
+            ("model.load.create", json!({"name": "Push", "type": "force", "target": {"set": "tip"}, "vector": [0.0, 0.0, -50.0]})),
+            (
+                "model.step.create",
+                json!({
+                    "name": "SmallNL",
+                    "procedure": {"type": "nonlinear_static", "nonlinear_geometry": false, "initial_increment": 0.5, "max_increment": 0.5},
+                    "boundary_conditions": ["Fix"],
+                    "loads": ["Push"]
+                }),
+            ),
+        ] {
+            s.execute(cmd, &params).unwrap_or_else(|e| panic!("{cmd}: {e}"));
+        }
+        let reply = s.execute("solve.nonlinear", &json!({"step": "SmallNL"})).unwrap();
+        assert_eq!(reply["step"], "SmallNL", "{reply}");
+        let probe = s.execute("solve.probe", &json!({"step": "SmallNL", "nodes": [2], "elements": [1, 2]})).unwrap();
+        assert!(probe["nodes"][0]["displacement"][2].as_f64().is_some_and(|w| w < 0.0), "{probe}");
+        assert!(probe["elements"][0]["ends"][0][2].as_f64().is_some_and(|v| v.abs() > 0.0), "{probe}");
+        assert!(probe["elements"][1]["stress"][0].is_array(), "{probe}");
+
+        // Saving and reopening a nonlinear result containing a truss succeeds, keeps the result
+        // current, preserves probed values, and supports continuing the step.
+        let dir = std::env::temp_dir().join(format!("fieldcraft-nl-truss-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("beam_truss.fieldcraft");
+        s.execute("file.save_as", &json!({"path": path})).unwrap();
+        let mut reopened = Session::default();
+        let opened = reopened.execute("file.open", &json!({"path": path})).unwrap();
+        assert_eq!(opened["results"], json!([{"step": "SmallNL", "stale": false}]), "{opened}");
+        let reopened_probe = reopened.execute("solve.probe", &json!({"step": "SmallNL", "nodes": [2], "elements": [1, 2]})).unwrap();
+        assert_eq!(reopened_probe, probe);
+        reopened
+            .execute("model.load.create", &json!({"name": "Push2", "type": "force", "target": {"set": "tip"}, "vector": [0.0, 0.0, -100.0]}))
+            .unwrap();
+        reopened
+            .execute(
+                "model.step.create",
+                &json!({
+                    "name": "SmallNL2",
+                    "procedure": {
+                        "type": "nonlinear_static",
+                        "nonlinear_geometry": false,
+                        "continues_from": "SmallNL",
+                        "initial_increment": 0.5,
+                        "max_increment": 0.5
+                    },
+                    "boundary_conditions": ["Fix"],
+                    "loads": ["Push2"]
+                }),
+            )
+            .unwrap();
+        let cont = reopened.execute("solve.nonlinear", &json!({"step": "SmallNL2"})).unwrap();
+        assert_eq!(cont["step"], "SmallNL2", "{cont}");
+        let cont_probe = reopened.execute("solve.probe", &json!({"step": "SmallNL2", "nodes": [2], "elements": [1, 2]})).unwrap();
+        let w1 = probe["nodes"][0]["displacement"][2].as_f64().unwrap();
+        let w2 = cont_probe["nodes"][0]["displacement"][2].as_f64().unwrap();
+        assert!((w2 - 2.0 * w1).abs() < 1e-6 * w1.abs(), "continued tip deflection {w2} vs 2 * {w1}");
+        reopened.execute("file.save_as", &json!({"path": path})).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Switching to nonlinear_geometry: true refuses beams clearly without mutating results.
+        s.execute(
+            "model.step.edit",
+            &json!({
+                "name": "SmallNL",
+                "procedure": {"type": "nonlinear_static", "nonlinear_geometry": true}
+            }),
+        )
+        .unwrap();
+        let before = s.model.clone();
+        let err = s.execute("solve.nonlinear", &json!({"step": "SmallNL"})).unwrap_err().to_string();
+        assert!(err.contains("beams") && err.contains("large rotations"), "{err}");
+        assert_eq!(s.model, before);
+        // Hostile parameter on solve.nonlinear with beams.
+        assert!(s.execute("solve.nonlinear", &json!({"step": "SmallNL", "max_dofs": 0})).is_err());
+    }
 }

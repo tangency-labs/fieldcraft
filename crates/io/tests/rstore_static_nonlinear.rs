@@ -234,6 +234,7 @@ fn history() -> History {
         internal: vec![-0.0; 9],
         follower_mags: BTreeMap::from([("load_a".to_string(), 0.5), ("load_b".to_string(), -1.25)]),
         temperatures: Some((vec![1.0, 0.5, 0.25], vec![20.0, 21.0, 22.0])),
+        ..EndState::default()
     };
     History {
         increments,
@@ -521,5 +522,141 @@ fn plastic_strain_round_trip() -> Result<(), Error> {
         f.element_plastic_strain[0].pop();
     }
     assert!(matches!(round_trip(&bad), Err(Error::Invalid(_))));
+    Ok(())
+}
+
+#[test]
+fn structural_end_state_serde_default_and_rstore_round_trip() -> Result<(), Error> {
+    use fieldcraft_fem::beam::BeamForces;
+    use fieldcraft_fem::pipe::PipePressure;
+    use fieldcraft_solver::analysis::BeamResult;
+
+    let mut r = nonlinear_result();
+    r.beams = vec![BeamResult {
+        label: 1,
+        kind: ElementKind::Beam2,
+        forces: BeamForces {
+            axes: [[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]; 2],
+            ends: [[10.0, 0.0, -5.0, 0.0, 2.5, 0.0], [-10.0, 0.0, 5.0, 0.0, 2.5, 0.0]],
+        },
+        pipe: None,
+    }];
+    let es = &mut r.nonlinear.as_mut().unwrap().end_state;
+    es.structural_body_forces = vec![[0.0, 0.0, -78_000.0]];
+    es.structural_pipe_pressures = vec![Some(PipePressure { internal: 1.0e7, external: 2.0e6 })];
+
+    let mut es_value = serde_json::to_value(&*es).unwrap();
+    let obj = es_value.as_object_mut().unwrap();
+    obj.remove("structural_body_forces");
+    obj.remove("structural_pipe_pressures");
+    let legacy: EndState = serde_json::from_value(es_value).unwrap();
+    assert!(legacy.structural_body_forces.is_empty());
+    assert!(legacy.structural_pipe_pressures.is_empty());
+
+    let back = round_trip(&r)?;
+    assert_eq!(back, r);
+    Ok(())
+}
+
+/// Trusses add stress rows to `StaticResult::elements`, while `EndState::committed` stores history
+/// only for solid and 2D elements. Both truss-only and mixed solid+truss nonlinear results must
+/// round-trip bit-for-bit, and mismatched history row counts must be refused.
+#[test]
+fn nonlinear_truss_results_round_trip_and_check_history_count() -> Result<(), Error> {
+    let rod = |label: u32, kind: ElementKind| ElementStress { label, kind, points: Vec::new(), nodal: Vec::new(), plastic_strain: Vec::new() };
+
+    // (a) Mixed solid + truss result: 2 Hex8 + 1 Rod2 + 1 Rod3 => 2 committed history entries.
+    let mut mixed = nonlinear_result();
+    mixed.elements.push(rod(12, ElementKind::Rod2));
+    mixed.elements.push(rod(13, ElementKind::Rod3));
+    if let Some(h) = mixed.nonlinear.as_mut() {
+        for f in &mut h.frames {
+            if !f.element_plastic_strain.is_empty() {
+                f.element_plastic_strain.push(Vec::new());
+                f.element_plastic_strain.push(Vec::new());
+            }
+        }
+    }
+    let back = round_trip(&mixed)?;
+    assert_eq!(back, mixed);
+    assert_eq!(format!("{back:?}"), format!("{mixed:?}"));
+
+    // Sizing `committed` by the full `elements.len()` (including trusses) is refused on write.
+    let mut bad_mixed = mixed.clone();
+    bad_mixed.nonlinear.as_mut().unwrap().end_state.committed.push(Vec::new());
+    assert!(invalid(&round_trip(&bad_mixed)));
+
+    // (b) Truss-only nonlinear result: 1 Rod2 => 0 committed history entries.
+    let truss_only = StaticResult {
+        step: "TrussNL".into(),
+        nodes: vec![1, 2],
+        displacement: vec![[0.0; 3], [0.05, 0.0, 0.0]],
+        rotation: Vec::new(),
+        reaction: vec![[-100.0, 0.0, 0.0], [100.0, 0.0, 0.0]],
+        reaction_moment: Vec::new(),
+        stress: vec![[200.0, 0.0, 0.0, 0.0, 0.0, 0.0]; 2],
+        von_mises: vec![200.0; 2],
+        elements: vec![rod(1, ElementKind::Rod2)],
+        shells: Vec::new(),
+        beams: Vec::new(),
+        reference_points: Vec::new(),
+        applied_total: [100.0, 0.0, 0.0],
+        reaction_total: [-100.0, 0.0, 0.0],
+        stats: Stats { dofs: 6, equations: 1, factor_entries: 1, lanczos_vectors: 0 },
+        warnings: Vec::new(),
+        table_ranges: Vec::new(),
+        temperature: None,
+        nonlinear: Some(History {
+            increments: vec![Increment {
+                number: 1,
+                load_factor: 1.0,
+                size: 1.0,
+                iterations: vec![iteration(1e-12)],
+                converged: true,
+                cutback: None,
+                negative_pivots: 0,
+                augmentations: 0,
+            }],
+            frames: vec![Frame {
+                load_factor: 1.0,
+                displacement: vec![[0.0; 3], [0.05, 0.0, 0.0]],
+                reaction: vec![(0, [-100.0, 0.0, 0.0]), (1, [100.0, 0.0, 0.0])],
+                reference_points: Vec::new(),
+                stress: vec![[200.0, 0.0, 0.0, 0.0, 0.0, 0.0]; 2],
+                contacts: Vec::new(),
+                plastic_strain: Vec::new(),
+                element_plastic_strain: Vec::new(),
+            }],
+            iterations: 1,
+            critical_points: Vec::new(),
+            end_state: EndState {
+                u: vec![0.0, 0.0, 0.0, 0.05, 0.0, 0.0],
+                committed: Vec::new(),
+                contact: Vec::new(),
+                external: vec![0.0, 0.0, 0.0, 100.0, 0.0, 0.0],
+                dead_external: vec![0.0, 0.0, 0.0, 100.0, 0.0, 0.0],
+                internal: vec![-100.0, 0.0, 0.0, 100.0, 0.0, 0.0],
+                ..EndState::default()
+            },
+        }),
+        contacts: Vec::new(),
+        plastic_strain: Vec::new(),
+    };
+    let back = round_trip(&truss_only)?;
+    assert_eq!(back, truss_only);
+    assert_eq!(format!("{back:?}"), format!("{truss_only:?}"));
+
+    // Writing a committed history entry for a truss-only result is refused.
+    let mut bad_truss = truss_only.clone();
+    bad_truss.nonlinear.as_mut().unwrap().end_state.committed.push(Vec::new());
+    assert!(invalid(&round_trip(&bad_truss)));
+
+    // Reading a store whose committed offsets include a row for the truss is refused.
+    let mut store = stored(&truss_only, Encoding::LOSSLESS)?;
+    rewrite(&mut store, "tables/end_state_elements/committed_offsets", |data, _| {
+        data.extend_from_slice(&0u64.to_le_bytes());
+    })?;
+    assert!(invalid(&read_back(&store)));
+
     Ok(())
 }
