@@ -1011,7 +1011,7 @@ pub static CATALOGUE: &[Capability] = &[
     ready("results.xy", "XY Plot", Graphs, "Plots", "Plot a quantity against the load factor, time or mode").short("XY"),
     ready("results.path", "Path Plot", Graphs, "Plots", "Interpolate a solid nodal field along a reference-coordinate path, with CSV export").short("Path"),
     ready("solve.history", "Result Histories", Graphs, "Plots", "Time histories of a solved explicit step: energies, momentum, constraint and contact forces"),
-    soon("results.frequency_response", "Frequency Response", Graphs, "Frequency", "M16", "Response against frequency"),
+    ready("results.frequency_response", "Frequency Response", Graphs, "Frequency", "A node's amplitude and phase over a harmonic step's frequencies, with each peak's natural frequency and damping"),
     soon("results.spectrum", "Spectrum", Graphs, "Frequency", "M16", "The frequency content of a response"),
     soon("results.psd_response", "PSD Response", Graphs, "Frequency", "M16", "Random vibration response over frequency"),
     soon("results.s_parameters", "S-Parameters", Graphs, "Frequency", "M19", "Scattering parameters over frequency"),

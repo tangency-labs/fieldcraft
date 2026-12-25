@@ -163,6 +163,8 @@ pub(crate) enum Want {
     Fluid,
     /// Driven electromagnetic steps: their S-matrix and far field.
     Driven,
+    /// Harmonic steps: the response over their frequencies.
+    Harmonic,
     /// Steps solved on the model's mesh, for the command named, which reads a result through
     /// the mesh's nodes and elements: not a grid solve's ([`crate::StepResult::on_mesh`]).
     Mesh(&'static str),
@@ -176,8 +178,8 @@ impl Want {
             (Want::Modes, Kind::Frequency(_) | Kind::Buckling(_) | Kind::Cavity(_)) => true,
             (Want::Frames, Kind::Explicit(_) | Kind::Harmonic(_) | Kind::FluidFv(_)) => true,
             (Want::Frames, Kind::Static(r)) => r.nonlinear.is_some(),
-            (Want::Driven, Kind::Driven(_)) => true,
-            (Want::Modes | Want::Frames | Want::Fluid | Want::Driven, _) => false,
+            (Want::Driven, Kind::Driven(_)) | (Want::Harmonic, Kind::Harmonic(_)) => true,
+            (Want::Modes | Want::Frames | Want::Fluid | Want::Driven | Want::Harmonic, _) => false,
         })
     }
     fn name(self) -> &'static str {
@@ -187,6 +189,7 @@ impl Want {
             Want::Frames => "explicit, fluid, nonlinear static or harmonic",
             Want::Fluid => "fluid",
             Want::Driven => "driven",
+            Want::Harmonic => "harmonic",
             Want::Mesh(_) => "mesh-solved",
         }
     }

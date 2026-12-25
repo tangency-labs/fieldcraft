@@ -4558,6 +4558,15 @@ pub const RESULTS_XY: &[Field] = &[
     int("every", "Keep one in", 1, 1_000_000_000).help("Keep one point in this many; by default enough to fit 100000 points."),
     path("path", "CSV file", true).help("Also write the series as a two-column CSV."),
 ];
+pub const FREQUENCY_RESPONSE: &[Field] = &[
+    SOLVED,
+    int("node", "Node", 1, u32::MAX as i64).help("The node whose response to show.").req(),
+    choice("component", "Component", XY_COMPONENTS).help("One direction, with its phase; or the three together.").def("\"magnitude\""),
+    choice("quantity", "Quantity", &[("displacement", "Displacement"), ("velocity", "Velocity"), ("acceleration", "Acceleration")])
+        .help("The response, or its first or second derivative in time.")
+        .def("\"displacement\""),
+    path("path", "CSV file", true).help("Also write the response as CSV: frequency, amplitude and phase."),
+];
 pub const RESULTS_PATH: &[Field] = &[
     SOLVED,
     choice("field", "Nodal field", NODAL_FIELDS).req().help("The nodal field to interpolate along the path.").def("\"displacement\""),
@@ -4796,6 +4805,7 @@ mod tests {
         // The 2D mesher takes a polygon or a body's face: one of two groups of fields.
         "give either",
         "is not an explicit",
+        "is not a harmonic step",
         "is not a finite-volume step",
         "is neither an explicit dynamic nor a nonlinear static step",
         "has no explicit dynamics step",

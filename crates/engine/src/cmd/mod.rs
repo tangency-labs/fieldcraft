@@ -16,6 +16,7 @@ mod extrude;
 mod fatigue;
 pub(crate) mod file;
 pub(crate) mod forms;
+mod frequency_response;
 mod geometry;
 mod hex;
 mod image;
@@ -352,6 +353,7 @@ pub static ALL: &[CommandSpec] = &[
     results::CLEAR,
     results::VIEW_SAVE,
     xy::XY,
+    frequency_response::FREQUENCY_RESPONSE,
     path::PATH,
     linearize::LINEARIZE,
     fatigue::REPORT,

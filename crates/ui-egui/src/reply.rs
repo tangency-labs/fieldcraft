@@ -244,6 +244,10 @@ fn displayed(command: &str, params: &Value, v: &Value, units: &DisplaySystem) ->
             let what = v.pointer("/y/label").and_then(Value::as_str).unwrap_or("the series");
             Some(format!("Plotted {what}: {}", plural(points, "point")))
         }
+        "results.frequency_response" => {
+            let peaks = v.get("peaks").and_then(Value::as_array).map_or(0, Vec::len);
+            Some(format!("Response of node {}: {}", v["node"], plural(peaks as u64, "peak")))
+        }
         "file.sample" => {
             let label = v.get("sample").and_then(Value::as_str).and_then(fieldcraft_engine::sample::find).map(|s| s.label);
             label.map(|l| format!("Opened the {l} sample"))
@@ -1851,6 +1855,29 @@ mod tests {
         app.reply = Some(Reply { command, label, params: json!({}), value: v, can_rerun: false });
         let texts = shown_texts(&mut app);
         for text in ["Amplitude [mm]", "7.250 at 2.000", "Phase [deg]", "0.0625"] {
+            assert!(texts.iter().any(|t| t.contains(text)), "{text} in {texts:?}");
+        }
+    }
+
+    /// A frequency response opens as plots of its amplitude and phase, with its peaks below (#1755).
+    #[test]
+    fn a_frequency_response_is_plotted() {
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        app.run_script(&json!([
+            {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+            {"command": "model.set.create", "params": {"name": "n", "nodes": [1]}},
+            {"command": "model.mass.create", "params": {"name": "m", "target": {"set": "n"}, "mass": 1}},
+            {"command": "model.spring.create", "params": {"name": "k", "type": "spring", "first": {"set": "n"}, "direction": {"dof": 1}, "stiffness": 100}},
+            {"command": "model.boundary_condition.create", "params": {"name": "yz", "type": "displacement", "target": {"set": "n"}, "values": [null, 0, 0, null, null, null]}},
+            {"command": "model.load.create", "params": {"name": "F", "type": "force", "target": {"set": "n"}, "vector": [1, 0, 0]}},
+            {"command": "model.step.create", "params": {"name": "Shake", "procedure": {"type": "harmonic", "start_hz": 1, "stop_hz": 2, "points": 41, "damping": {"alpha": 1}}, "boundary_conditions": ["yz"], "loads": ["F"]}},
+            {"command": "solve.harmonic", "params": {"step": "Shake"}},
+        ]))
+        .unwrap();
+        app.run("results.frequency_response", json!({"node": 1, "component": "x"})).unwrap();
+        assert_eq!(app.reply.as_ref().map(|r| r.command.as_str()), Some("results.frequency_response"));
+        let texts = shown_texts(&mut app);
+        for text in ["Displacement amplitude X at node 1", "Displacement phase X at node 1", "Largest", "PEAKS (1)"] {
             assert!(texts.iter().any(|t| t.contains(text)), "{text} in {texts:?}");
         }
     }
