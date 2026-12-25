@@ -30,7 +30,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use fieldcraft_model::{
-    Elastic, ElementKind, Hyperelastic, Integration, Load, Model, Resolved, SectionKind, Step, Target, centrifugal_acceleration, step_temperatures,
+    Elastic, ElementKind, Hyperelastic, Integration, Load, Model, Resolved, SectionKind, Step, Target, centrifugal_acceleration, held_on_axis,
+    step_temperatures,
 };
 
 use crate::analysis::MassKind;
@@ -1024,16 +1025,12 @@ pub fn prescribed(
             }
         }
     }
-    // Axisymmetric: a node on the axis cannot move radially, nor around the axis with twist
-    // (u_θ is continuous through r = 0).
+    // Axisymmetric: what symmetry holds at the nodes on the axis.
     if mesh.theory == Some(Theory::Axisymmetric) {
-        let held: &[(DofKind, &str)] = if mesh.twist { &[(DofKind::Ux, "radial"), (DofKind::Uz, "hoop")] } else { &[(DofKind::Ux, "radial")] };
         for (n, p) in mesh.xyz.iter().enumerate() {
-            if p[0] != 0.0 {
-                continue;
-            }
-            for (kind, what) in held {
-                let index = mesh.dof(n, *kind)?;
+            for (axis, what) in held_on_axis(*p, mesh.twist) {
+                let kind = DofKind::translation(*axis).ok_or_else(|| Error::Internal("no translation along an axis".into()))?;
+                let index = mesh.dof(n, kind)?;
                 if !active.get(index).copied().unwrap_or(false) {
                     continue;
                 }
