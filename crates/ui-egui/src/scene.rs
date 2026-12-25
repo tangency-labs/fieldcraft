@@ -575,6 +575,7 @@ mod tests {
                         feature: true,
                         wire: false,
                         shared: false,
+                        outline: false,
                     }
                 })
                 .collect();
@@ -586,6 +587,7 @@ mod tests {
                 feature: true,
                 wire: false,
                 shared: false,
+                outline: false,
             });
             d
         };
@@ -627,6 +629,7 @@ mod tests {
                     feature: true,
                     wire: false,
                     shared: false,
+                    outline: false,
                 });
             }
         }
