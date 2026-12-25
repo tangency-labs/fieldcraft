@@ -10,7 +10,7 @@ of threads.
 
 | | |
 |---|---|
-| **Commands** | `solve.static` (and `solve.run`); `solve.probe`, `results.contour`, `results.reactions`, `results.export.vtu`, `results.export.csv` |
+| **Commands** | `solve.static` (and `solve.run`); `solve.probe`, `results.contour`, `results.extremes`, `results.reactions`, `results.export.vtu`, `results.export.csv` |
 | **Step procedure** | `{"type": "static"}`; `{"type": "coupled_temperature_displacement"}` is solved by the same command ([Heat transfer](heat-transfer.md)) |
 | **Solver** | `crates/solver` (CPU, f64) |
 | **Method** | isoparametric displacement elements (Zienkiewicz, Taylor & Zhu 2013; Hughes 2000); master–slave elimination of constraints (Cook et al. 2002, §9.2); nested dissection (George 1973); supernodal Cholesky (Ng & Peyton 1993) |
@@ -239,7 +239,9 @@ per element the integration-point and nodal stresses; per shell section forces a
 stresses; per beam end forces. `solve.probe` reads them at nodes (`nodes`, `set` or the nearest
 nodes to points `at`) with the principal stresses, and with `elements` per element.
 `results.contour` draws `displacement`, `displacement_x/y/z`, `von_mises`,
-`max/mid/min_principal` and `stress_xx` … `stress_yz`; `results.reactions` sums reaction forces
+`max/mid/min_principal` and `stress_xx` … `stress_yz`; `results.extremes` locates global, scoped,
+and top-N spatially separated field maxima and minima with coordinates, geometry tags, and
+adjacent elements ([Field extremes](../../field-extremes.md)); `results.reactions` sums reaction forces
 and moments over sets about a point; `results.export.vtu` writes displacement, rotation, reaction,
 stress and von Mises for ParaView.
 
