@@ -86,6 +86,7 @@ pub use tags::mesh_on_geometry;
 mod tet_join;
 pub(crate) mod typed_path;
 pub mod update;
+mod vectors;
 pub(crate) mod view;
 pub(crate) mod views;
 mod virtual_faces;
@@ -340,6 +341,7 @@ pub static ALL: &[CommandSpec] = &[
     results::DEFORMED,
     results::CONTOUR,
     isosurface::ISOSURFACE,
+    vectors::VECTORS,
     results::MODES,
     results::ANIMATE,
     results::FRAME,
