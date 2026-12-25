@@ -1,5 +1,7 @@
 //! Linear static and frequency analysis of a model's step, and their results.
 
+use std::collections::BTreeMap;
+
 use fieldcraft_fem::ElementType;
 use fieldcraft_fem::beam::BeamForces;
 use fieldcraft_fem::element::{Extrapolation, extrapolation};
@@ -298,6 +300,42 @@ pub(crate) const GRAIN: usize = 16;
 
 /// Assemble the stiffness (and the mass when `mass` is set) on the mesh's node graph.
 pub(crate) fn assemble(mesh: &Mesh, graph: &NodeGraph, mass: Option<MassKind>) -> Result<Assembled> {
+    let mut all = assemble_elements(mesh, graph, mass, None)?;
+    mesh.discrete.add_stiffness(&mut all.k)?;
+    if let Some(mm) = all.m.as_mut() {
+        mesh.discrete.add_mass(mm)?;
+    }
+    Ok(all)
+}
+
+/// The materials' Rayleigh damping, Σₑ (αₑ Mₑ + βₑ Kₑ) over the elements with the α and β of each
+/// one's material ([`fieldcraft_model::Material::damping`]); `None` when no material in use has
+/// any. Springs, connectors and point masses are of no material and take none.
+pub(crate) fn material_damping(model: &Model, resolved: &Resolved, mesh: &Mesh, graph: &NodeGraph, mass: MassKind) -> Result<Option<Csr>> {
+    let mut factors = BTreeMap::new();
+    for section in model.sections().values() {
+        let Some(d) = model.material(&section.material).and_then(|m| m.damping).filter(|d| !d.is_undamped()) else { continue };
+        let set = resolved.sets.get(&section.set).ok_or_else(|| Error::Invalid(format!("set `{}` is not resolved", section.set)))?;
+        factors.extend(set.elements.iter().map(|e| (*e, [d.beta, d.alpha])));
+    }
+    if factors.is_empty() {
+        return Ok(None);
+    }
+    let Assembled { k, m } = assemble_elements(mesh, graph, Some(mass), Some(&factors))?;
+    let m = m.ok_or_else(|| Error::Internal("mass matrix".into()))?;
+    k.add_scaled(1.0, &m).map(Some)
+}
+
+/// The elements' stiffness (and mass), without the springs, connectors and point masses. With
+/// `factors` each element's two matrices are multiplied by its factors, by label (zero for one
+/// not listed).
+fn assemble_elements(mesh: &Mesh, graph: &NodeGraph, mass: Option<MassKind>, factors: Option<&BTreeMap<u32, [f64; 2]>>) -> Result<Assembled> {
+    let weigh = |label: u32, stiffness: &mut [f64], mass: Option<&mut [f64]>| {
+        let Some(factors) = factors else { return };
+        let [a, b] = factors.get(&label).copied().unwrap_or_default();
+        stiffness.iter_mut().for_each(|x| *x *= a);
+        mass.into_iter().flatten().for_each(|x| *x *= b);
+    };
     let layout = &mesh.layout;
     let mut k = graph.zero_matrix(layout);
     let mut m = mass.map(|_| graph.zero_matrix(layout));
@@ -311,8 +349,8 @@ pub(crate) fn assemble(mesh: &Mesh, graph: &NodeGraph, mass: Option<MassKind>) -
             let Some(e) = elements.get(i) else { return Err(Error::Internal("element index".into())) };
             let kernel = e.kernel()?;
             let at = |err| Error::element(e.label, err);
-            let stiffness = kernel.stiffness(&e.d).map_err(at)?.data;
-            let element_mass = match mass {
+            let mut stiffness = kernel.stiffness(&e.d).map_err(at)?.data;
+            let mut element_mass = match mass {
                 None => None,
                 Some(kind) => {
                     let rho = e.density.ok_or_else(|| Error::Invalid(format!("element {} has no density", e.label)))?;
@@ -322,6 +360,7 @@ pub(crate) fn assemble(mesh: &Mesh, graph: &NodeGraph, mass: Option<MassKind>) -
                     })
                 }
             };
+            weigh(e.label, &mut stiffness, element_mass.as_deref_mut());
             Ok((kernel.dofs().node, stiffness, element_mass))
         })
         .into_iter()
@@ -372,8 +411,8 @@ pub(crate) fn assemble(mesh: &Mesh, graph: &NodeGraph, mass: Option<MassKind>) -
             let Some(t) = trusses.get(i) else { return Err(Error::Internal("element index".into())) };
             let truss = t.truss()?;
             let at = |err| Error::element(t.label, err);
-            let stiffness = translation_block(&truss.stiffness(t.young, t.area).map_err(at)?.data, t.nodes.len(), kinds);
-            let element_mass = match mass {
+            let mut stiffness = translation_block(&truss.stiffness(t.young, t.area).map_err(at)?.data, t.nodes.len(), kinds);
+            let mut element_mass = match mass {
                 None => None,
                 Some(kind) => {
                     let rho = t.density.ok_or_else(|| Error::Invalid(format!("element {} has no density", t.label)))?;
@@ -383,6 +422,7 @@ pub(crate) fn assemble(mesh: &Mesh, graph: &NodeGraph, mass: Option<MassKind>) -
                     })
                 }
             };
+            weigh(t.label, &mut stiffness, element_mass.as_deref_mut());
             Ok((stiffness, element_mass))
         })
         .into_iter()
@@ -415,14 +455,15 @@ pub(crate) fn assemble(mesh: &Mesh, graph: &NodeGraph, mass: Option<MassKind>) -
             let Some(s) = elements.get(i) else { return Err(Error::Internal("element index".into())) };
             let kernel = s.kernel()?;
             let at = |err| Error::element(s.label, err);
-            let stiffness = kind_block(&kernel.stiffness().map_err(at)?.data, s.nodes.len(), DofSet::STRUCTURAL, structural);
-            let element_mass = match mass {
+            let mut stiffness = kind_block(&kernel.stiffness().map_err(at)?.data, s.nodes.len(), DofSet::STRUCTURAL, structural);
+            let mut element_mass = match mass {
                 Some(kind) => {
                     let rho = s.density.ok_or_else(|| Error::Invalid(format!("element {} has no density", s.label)))?;
                     Some(kind_block(&kernel.mass(rho, kind).map_err(at)?.data, s.nodes.len(), DofSet::STRUCTURAL, structural))
                 }
                 None => None,
             };
+            weigh(s.label, &mut stiffness, element_mass.as_deref_mut());
             Ok((stiffness, element_mass))
         })
         .into_iter()
@@ -444,10 +485,6 @@ pub(crate) fn assemble(mesh: &Mesh, graph: &NodeGraph, mass: Option<MassKind>) -
                 .collect();
             scatter.add(mm, layout, &m_entries)?;
         }
-    }
-    mesh.discrete.add_stiffness(&mut k)?;
-    if let Some(mm) = m.as_mut() {
-        mesh.discrete.add_mass(mm)?;
     }
     Ok(Assembled { k, m })
 }

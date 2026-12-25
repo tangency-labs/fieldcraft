@@ -2,8 +2,8 @@
 //! the HHT-α method and the generalised-α method.
 //!
 //! The equations of motion of the discretised structure, M ü + C u̇ + K u = F, with K the
-//! stiffness, M the mass (consistent or lumped) and C = αM + βK + C_d (the step's Rayleigh damping
-//! and the model's dashpots), are integrated from the step's initial state (u₀ and v₀ its initial
+//! stiffness, M the mass (consistent or lumped) and C = αM + βK + C_d (the step's Rayleigh damping,
+//! with C_d the model's dashpots and its materials' own Rayleigh damping Σₑ (αₑMₑ + βₑKₑ)), are integrated from the step's initial state (u₀ and v₀ its initial
 //! displacements and velocities, zero by default, or the end of the step it continues from, see
 //! below) in n constant increments h by the HHT-α method (H. M. Hilber,
 //! T. J. R. Hughes, R. L. Taylor, *Improved numerical dissipation for time integration algorithms
@@ -145,7 +145,9 @@ use fieldcraft_model::{Amplitude, Load, Model, OutputVariable, Procedure, Resolv
 use fieldcraft_parallel as parallel;
 
 use self::base::{Base, State};
-use crate::analysis::{Assembled, GRAIN, MassKind, Setup, Stats, assemble, budget, factor_error, factor_raw, pattern, reduction, split};
+use crate::analysis::{
+    Assembled, GRAIN, MassKind, Setup, Stats, assemble, budget, factor_error, factor_raw, material_damping, pattern, reduction, split,
+};
 use crate::cholesky::FactorError;
 use crate::constraints::{NEGLIGIBLE, Reduction};
 use crate::sparse::Csr;
@@ -427,6 +429,9 @@ fn solve_step(
     let m = m.ok_or_else(|| Error::Internal("mass matrix".into()))?;
     let mut cd = graph.zero_matrix(&mesh.layout);
     mesh.discrete.add_damping(&mut cd)?;
+    if let Some(damping) = material_damping(model, resolved, &mesh, &graph, options.mass)? {
+        cd = cd.add_scaled(1.0, &damping)?;
+    }
     fieldcraft_model::progress::check()?;
     let fq = red.rhs(&f, &k);
     let mut scaled = Vec::with_capacity(followed.len());
@@ -867,7 +872,7 @@ fn translation(full: &[f64], mesh: &Mesh, slot: usize) -> [f64; 3] {
 struct Full<'a> {
     k: &'a Csr,
     m: &'a Csr,
-    /// The dashpots' damping, when the model has dashpots.
+    /// The dashpots' and the materials' damping, when the model has any.
     cd: Option<&'a Csr>,
     f: &'a [f64],
     rayleigh: Damping,

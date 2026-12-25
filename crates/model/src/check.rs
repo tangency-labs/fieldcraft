@@ -1032,6 +1032,14 @@ impl Model {
                 // The fluid region holds its own conditions: nothing structural applies to it.
                 Procedure::FluidFv(_) => continue,
                 Procedure::ExplicitDynamic(e) => {
+                    for name in self.sections.values().map(|x| x.material.as_str()).collect::<std::collections::BTreeSet<_>>() {
+                        if self.materials.get(name).and_then(|m| m.damping).is_some_and(|d| !d.is_undamped()) {
+                            d.warning(
+                                &subject,
+                                format!("material `{name}` has Rayleigh damping, which acts in implicit dynamic and harmonic steps only: this explicit step leaves it out"),
+                            );
+                        }
+                    }
                     let moves = e.initial_velocities.iter().any(|v| v.velocity.iter().any(|c| *c != 0.0));
                     if s.loads.is_empty() && !prescribes_motion && !moves {
                         d.warning(&subject, "nothing loads or moves the model in this step");

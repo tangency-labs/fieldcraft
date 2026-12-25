@@ -276,6 +276,16 @@ const PVT: Field = variants(
 )
 .help("Specific volume against temperature and pressure (the modified two-domain Tait equation of a polymer): its density ρ = 1/v where the state is known.");
 
+const MATERIAL_DAMPING: Field = group(
+    "damping",
+    "Rayleigh damping",
+    &[
+        positive("alpha", "Rayleigh α", D::StrainRate).help("Mass-proportional damping αM of its elements: ζ = α/(2ω).").hint("0"),
+        positive("beta", "Rayleigh β", D::Time).help("Stiffness-proportional damping βK of its elements: ζ = βω/2.").hint("0"),
+    ],
+)
+.help("Damping of this material's elements in implicit dynamic and harmonic steps, added to the step's own.");
+
 const PHASE_CHANGE: Field = group(
     "phase_change",
     "Phase change",
@@ -364,6 +374,7 @@ pub const MATERIAL: &[Field] = &[
     ELECTROMAGNETIC.adds(BEHAVIOUR),
     PVT.adds(BEHAVIOUR),
     PHASE_CHANGE.adds(BEHAVIOUR),
+    MATERIAL_DAMPING.adds(BEHAVIOUR),
     FATIGUE.adds(BEHAVIOUR),
     variants(
         "fluid",

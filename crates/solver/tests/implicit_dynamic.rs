@@ -1663,3 +1663,56 @@ fn listed_times_get_a_frame_and_a_history_sample() {
         assert_eq!(listed.history.energies[k], every.history.energies[i]);
     }
 }
+
+/// A block that swings from an initial velocity, with Rayleigh damping `step` on the step and
+/// `material` on its material.
+fn swinging_block(step: Damping, material: Option<Damping>) -> DynamicResult {
+    let mut g = grid([3, 1, 1], ElementKind::Hex8, |q| q);
+    let nodes: Vec<u32> = g.model.nodes().keys().copied().collect();
+    g.model.add_set("everything", Set { nodes, ..Set::default() }).unwrap();
+    let settings = ImplicitDynamic {
+        rho_infinity: Some(0.8),
+        damping: step,
+        initial_velocities: vec![InitialVelocity { set: "everything".into(), velocity: [0.0, 0.0, 1.0] }],
+        ..ImplicitDynamic::new(0.5, 0.01)
+    };
+    g.define(iso(1000.0, 0.3), Some(2.0), full(), Procedure::ImplicitDynamic(settings));
+    g.fixed("root", |q| near(q[0], 0.0));
+    let mut m = g.model.material("Mat").cloned().unwrap();
+    m.damping = material;
+    g.model.replace_material("Mat", m).unwrap();
+    solve(&g.model)
+}
+
+/// The one material's damping is the step's: the same motion, reactions and energy account, to
+/// round-off; and the two add up.
+#[test]
+fn a_material_s_damping_is_the_step_s_over_its_elements() {
+    let (d, half) = (Damping::rayleigh(0.6, 4e-3), Damping::rayleigh(0.3, 2e-3));
+    let step = swinging_block(d, None);
+    let lost = step.energy.damping;
+    assert!(lost > 0.01 * step.initial_kinetic, "{:?}", step.energy);
+    for r in [swinging_block(Damping::default(), Some(d)), swinging_block(half, Some(half))] {
+        assert!((r.energy.damping / lost - 1.0).abs() < 1e-9, "{:?} vs {:?}", r.energy, step.energy);
+        assert_eq!(r.frames.len(), step.frames.len());
+        for (a, b) in r.frames.iter().zip(&step.frames) {
+            for (x, y) in a.displacement.iter().flatten().zip(b.displacement.iter().flatten()) {
+                assert!((x - y).abs() < 1e-9, "{x} vs {y}");
+            }
+        }
+        assert_eq!(r.history.constraint_force.len(), step.history.constraint_force.len());
+        let most = step.history.constraint_force.iter().flatten().fold(0.0_f64, |m, x| m.max(x.abs()));
+        assert!(most > 0.0);
+        for (x, y) in r.history.constraint_force.iter().flatten().zip(step.history.constraint_force.iter().flatten()) {
+            assert!((x - y).abs() < 1e-9 * most, "{x} vs {y}");
+        }
+    }
+}
+
+/// A structural loss factor on a material is refused: it is a harmonic step's.
+#[test]
+fn a_material_takes_no_structural_loss_factor() {
+    let m = Material { density: Some(1.0), damping: Some(Damping { structural: 0.02, ..Damping::default() }), ..Material::default() };
+    let e = m.validate().unwrap_err().to_string();
+    assert!(e.contains("structural loss factor"), "{e}");
+}

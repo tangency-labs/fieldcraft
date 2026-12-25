@@ -167,6 +167,10 @@ acceleration, integrate it twice to a displacement history first.
 
 ### Rayleigh damping
 
+A material may carry its own coefficients, `"damping": {"alpha", "beta"}` on `model.material.create`:
+its elements add αₑ Mₑ + βₑ Kₑ to C, on top of the step's α_R M + β_R K. Springs, connectors and point
+masses take the step's only.
+
 C = α_R M + β_R K damps a mode of angular frequency ω_r by the fraction of critical damping
 
 ```text
@@ -239,7 +243,7 @@ first sample is the starting equilibrium M a₀ + C v₀ + K u₀ = F.
    matrices; each amplitude's prescribed motion is kept apart, and
    the reduction holds at zero. Every
    unknown held: "every degree of freedom is held; nothing moves".
-3. **Assemble** K, M and the dashpots' C_d on one pattern, reduce them, and form
+3. **Assemble** K, M and C_d (the dashpots and the materials' own damping) on one pattern, reduce them, and form
    C = C_d + α_R M + β_R K on the free equations.
 4. **Start.** u₀ and v₀ from `initial_displacements` and `initial_velocities` (zero by default;
    those on held or constrained unknowns are left out, with a warning), or, with `continues_from`,

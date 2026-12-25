@@ -838,6 +838,11 @@ pub struct Material {
     /// so it is left out of what a step's result depends on: [`Model::step_inputs`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fatigue: Option<Fatigue>,
+    /// Rayleigh damping of its elements, C = αM + βK over them, in implicit dynamic and harmonic
+    /// steps, besides the step's own and the dashpots (the structural loss factor is the
+    /// step's alone).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damping: Option<crate::steps::Damping>,
 }
 
 impl Material {
@@ -882,6 +887,14 @@ impl Material {
         }
         if let Some(d) = self.density {
             positive("density", d)?;
+        }
+        if let Some(d) = &self.damping {
+            d.validate()?;
+            if d.structural != 0.0 {
+                return Err(Error::Invalid(
+                    "a material's damping takes the Rayleigh alpha and beta; the structural loss factor is a harmonic step's".into(),
+                ));
+            }
         }
         if let Some(p) = &self.plastic {
             if !matches!(self.elastic, Some(Elastic::Isotropic { .. })) {
