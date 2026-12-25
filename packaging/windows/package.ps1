@@ -7,7 +7,7 @@
     fieldcraft-<version>-windows-x64.zip   fieldcraft.exe, fieldcraft-cli.exe, README.md and the
                                            licence files (LICENSE-MIT, LICENSE-APACHE, NOTICE,
                                            THIRD-PARTY-LICENSES.txt)
-    fieldcraft-<version>-windows-x64.msi   the same files as an installer for all users
+    fieldcraft-<version>-windows-x64.msi   the same files as an installer, for one user or all
                                            (fieldcraft.wxs)
 
   The binaries link the C runtime statically (+crt-static, .cargo/config.toml), so nothing else

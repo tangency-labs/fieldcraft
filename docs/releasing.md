@@ -15,7 +15,7 @@ are in `packaging/` and run the same way on a developer machine.
 | macOS 11+, Apple silicon (aarch64; no Intel build since 0.8.0) | `fieldcraft-<v>-macos-aarch64.dmg` (FieldCraft.app, including `Contents/MacOS/fieldcraft-cli`, on a drag-to-Applications image), `fieldcraft-cli-<v>-macos-aarch64.zip` | `packaging/macos/package.sh` |
 | Linux x86_64, glibc 2.35+ | `fieldcraft-<v>-linux-x86_64.tar.gz` (`bin/`, `share/`), `fieldcraft-<v>-linux-x86_64.AppImage`, `fieldcraft_<v>_amd64.deb` (Debian, Ubuntu 22.04+), `fieldcraft-<v>.x86_64.rpm` (Fedora, RHEL, openSUSE) | `packaging/linux/package.sh` |
 | Linux x86_64 Flatpak | `fieldcraft-<v>-linux-x86_64.flatpak`: built from source with flatpak-builder on the freedesktop runtime (`org.freedesktop.Platform` 26.08, Rust from the `rust-stable` SDK extension), offline against the crates `cargo vendor` fetched (into `vendor/crates`, with the package inputs of SolidCraft's git crates staged under each crate's `embedded/`); the job installs it and runs both programs. Attached to the release since 0.10.1 ([Flatpak repository](#flatpak-repository)) | `packaging/linux/flatpak-bundle.sh`, manifest `packaging/linux/flatpak/io.github.tangencylabs.fieldcraft.yml` |
-| Windows x64 | `fieldcraft-<v>-windows-x64.zip` (`fieldcraft.exe`, `fieldcraft-cli.exe`), `fieldcraft-<v>-windows-x64.msi` (the same files, installed for all users in `Program Files\FieldCraft`, with a Start menu shortcut and the folder on the `PATH`) | `packaging/windows/package.ps1`, `packaging/windows/fieldcraft.wxs` |
+| Windows x64 | `fieldcraft-<v>-windows-x64.zip` (`fieldcraft.exe`, `fieldcraft-cli.exe`), `fieldcraft-<v>-windows-x64.msi` (the same files, installed for the current user in `%LocalAppData%\Programs\FieldCraft` or for everyone in `Program Files\FieldCraft`, with a Start menu shortcut and the folder on the `PATH`) | `packaging/windows/package.ps1`, `packaging/windows/fieldcraft.wxs` |
 
 Plus `SHA256SUMS.txt`, its signature `SHA256SUMS.txt.minisig` (below), and the notes from `.github/release-notes.md` followed by GitHub's
 generated list of changes. Every package carries `README.md`, `LICENSE-MIT`, `LICENSE-APACHE`,
@@ -52,7 +52,13 @@ The `.msi` is built with WiX v5 (pinned in `release.yml`). Its `UpgradeCode` nev
 MSI replaces the one before it. An MSI version has no pre-release part: `0.12.0-nightly.…` installs as
 `0.12.0`, and a package of the same number replaces it. The Windows job runs
 `packaging/windows/check-msi.ps1`, which installs the MSI silently, runs the installed
-`fieldcraft-cli --version`, reinstalls it and checks that uninstalling leaves nothing behind.
+`fieldcraft-cli --version`, reinstalls it and checks that uninstalling leaves nothing behind, once per
+install scope.
+
+`msiexec /i <file> /qn` installs for the current user without an administrator, and with `ALLUSERS=1`
+for everyone. An update must run in the scope of the installed copy: the wizard preselects it, and a
+run in the other scope stops without changing anything. Deployment tools that run as the system
+account need `ALLUSERS=1`.
 
 ## Signing
 
