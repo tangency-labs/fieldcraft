@@ -42,6 +42,12 @@ pub fn datums(s: &mut Scene, session: &fieldcraft_engine::Session, bounds: &Aabb
     fieldcraft_render::glyphs::datums(&session.model, bounds, &shown, selected, &t.glyph_colors(), s)
 }
 
+/// Draw the coordinate systems the session's view shows into `s`, as [`datums`] does the datums.
+pub fn coordinate_systems(s: &mut Scene, session: &fieldcraft_engine::Session, bounds: &Aabb3, selected: Option<&str>, t: &Tokens) -> Aabb3 {
+    let shown = |name: &str| session.shows(fieldcraft_engine::ItemKind::CoordinateSystem, name);
+    fieldcraft_render::glyphs::coordinate_systems(&session.model, bounds, &shown, selected, &t.glyph_colors(), s)
+}
+
 /// A datum being defined in a form, drawn highlighted (through the part) where OK would put it.
 pub fn datum_preview(s: &mut Scene, datum: fieldcraft_model::Datum, bounds: &Aabb3, t: &Tokens) -> Aabb3 {
     const NAME: &str = "preview";
