@@ -22,6 +22,7 @@ mod image;
 mod implicit_dynamic;
 mod initial;
 mod instances;
+mod line_mesh;
 mod linearize;
 pub(crate) mod mesh;
 mod step;
@@ -75,6 +76,7 @@ pub(crate) mod stitch;
 mod supports;
 mod symmetry;
 mod tags;
+pub use tags::mesh_on_geometry;
 mod tet_join;
 pub(crate) mod typed_path;
 pub mod update;
@@ -162,6 +164,7 @@ pub static ALL: &[CommandSpec] = &[
     mesh::SURFACE_CHECK,
     mesh::PLANAR,
     shell::SHELL,
+    line_mesh::LINE_GENERATE,
     mesh::TET_GENERATE,
     octree::HEX_OCTREE,
     block::BLOCK,
@@ -196,6 +199,7 @@ pub static ALL: &[CommandSpec] = &[
     node_move::MOVE,
     tags::TAG,
     tags::TAG_CLEAR,
+    tags::MESH_ON,
     model::UNITS,
     model::CHECK,
     model::SET_RESOLVE,

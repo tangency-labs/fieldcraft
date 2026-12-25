@@ -138,6 +138,45 @@ impl Preset {
     }
 }
 
+/// Units offered for a quantity besides the presets' own ([`choices`]): those datasheets,
+/// handbooks and drawings give values in. Each parses to its quantity's dimension
+/// (`every_choice_is_an_override`).
+const EXTRA: &[(Quantity, &[&str])] = {
+    use Quantity as Q;
+    &[
+        (Q::Angle, &["deg"]),
+        (Q::Length, &["cm", "µm", "ft"]),
+        (Q::Mass, &["g", "lb"]),
+        (Q::Density, &["g/cm³"]),
+        (Q::Time, &["min", "h"]),
+        (Q::Frequency, &["MHz", "GHz", AUTO]),
+        (Q::AngularVelocity, &["rpm", "deg/s"]),
+        (Q::Acceleration, &["G"]),
+        (Q::Force, &["mN", "MN"]),
+        (Q::Moment, &["kN·m"]),
+        (Q::Pressure, &["kPa", "bar", "ksi"]),
+        (Q::Energy, &["kJ"]),
+        (Q::Power, &["kW"]),
+        (Q::Temperature, &["°F"]),
+        (Q::SpecificHeat, &["kJ/(kg·K)"]),
+        (Q::ElectricalConductivity, &["MS/m"]),
+    ]
+};
+
+/// The units `q` can be shown and typed in from a picker: its unit in each preset (SI first),
+/// then the [`EXTRA`] ones, each once. Any other unit of its dimension is still accepted as an
+/// override typed by hand.
+pub fn choices(q: Quantity) -> Vec<&'static str> {
+    let extra = EXTRA.iter().filter(|(o, _)| *o == q).flat_map(|(_, units)| units.iter().copied());
+    let mut out: Vec<&'static str> = Vec::new();
+    for unit in Preset::ALL.iter().map(|p| p.symbol(q)).chain(extra) {
+        if !out.contains(&unit) {
+            out.push(unit);
+        }
+    }
+    out
+}
+
 /// Most per-quantity overrides a display system holds (one per quantity).
 const MAX_OVERRIDES: usize = 64;
 
@@ -247,7 +286,10 @@ impl DisplaySystem {
     }
 
     /// Shows `q` in `unit` instead of the preset's unit; refused when the dimension differs.
-    /// [`AUTO`] shows each value of `q` with the prefix that suits it (frequency only).
+    /// [`AUTO`] shows each value of `q` with the prefix that suits it (frequency only). A unit
+    /// that is the preset's own is no override, except for a per-degree quantity: that one is
+    /// kept, so it stays put under a temperature override, whichever is set first (ΔT in K
+    /// while temperatures show in °F). [`Self::without_override`] lets it follow again.
     pub fn with_override(mut self, q: Quantity, unit: &str) -> Result<DisplaySystem, UnitError> {
         if unit == AUTO {
             let ladder = LADDERS.iter().find(|(o, _)| *o == q).ok_or(UnitError::NoAuto(q.name()))?.1;
@@ -263,12 +305,26 @@ impl DisplaySystem {
         q.express(0.0, &unit)?;
         self.overrides.retain(|(o, _)| *o != q);
         self.auto.retain(|(o, _)| *o != q);
-        if unit.symbol() != self.preset.symbol(q) {
+        if unit.symbol() != self.preset.symbol(q) || PER_DEGREE.contains(&q) {
             self.overrides.push((q, unit));
             self.overrides.sort_by_key(|(o, _)| *o);
         }
         self.build();
         Ok(self)
+    }
+
+    /// `q` back in the unit the system gives it: the preset's, or the temperature's step for a
+    /// per-degree quantity under a temperature override.
+    pub fn without_override(mut self, q: Quantity) -> DisplaySystem {
+        self.overrides.retain(|(o, _)| *o != q);
+        self.auto.retain(|(o, _)| *o != q);
+        self.build();
+        self
+    }
+
+    /// Whether `q` has an override of its own (a unit or [`AUTO`]).
+    pub fn is_overridden(&self, q: Quantity) -> bool {
+        self.overrides.iter().any(|(o, _)| *o == q) || self.is_auto(q)
     }
 
     /// The unit `q` is shown and typed in.
@@ -470,6 +526,45 @@ mod tests {
         // Other quantities keep their units.
         assert_eq!(d.symbol(Quantity::Time), "ms");
         assert_eq!(d.unit_for(Quantity::Time, 5.0).symbol(), "ms");
+    }
+
+    /// Every unit a picker offers is one the quantity takes as an override (#1592), and kg/m³ is
+    /// offered for density.
+    #[test]
+    fn every_choice_is_an_override() {
+        for &q in Quantity::ALL {
+            let offered = choices(q);
+            assert_eq!(offered.first().copied(), Some(Preset::MKgS.symbol(q)), "{q:?}: SI first");
+            for unit in &offered {
+                let d = DisplaySystem::default().with_override(q, unit).unwrap_or_else(|e| panic!("{q:?} {unit}: {e}"));
+                assert!(d.is_auto(q) || d.symbol(q) == *unit, "{q:?} {unit}");
+            }
+        }
+        let density = choices(Quantity::Density);
+        assert!(["kg/m³", "t/mm³", "g/cm³"].iter().all(|u| density.contains(u)), "{density:?}");
+        assert_eq!(density.iter().filter(|u| **u == "kg/m³").count(), 1);
+    }
+
+    /// A per-degree quantity set to the preset's own unit keeps it under a temperature override,
+    /// set before or after, and through a stored round trip; clearing it follows the temperature
+    /// again. Other quantities still drop an override to the preset's own unit.
+    #[test]
+    fn a_per_degree_override_to_the_preset_unit_stays_under_a_temperature_override() {
+        use Quantity as Q;
+        let mm = DisplaySystem::new(Preset::MmTonneS);
+        let after = mm.clone().with_override(Q::Temperature, "°F").unwrap().with_override(Q::TemperatureDifference, "K").unwrap();
+        let before = mm.clone().with_override(Q::TemperatureDifference, "K").unwrap().with_override(Q::Temperature, "°F").unwrap();
+        for d in [&after, &before] {
+            assert_eq!((d.symbol(Q::TemperatureDifference), d.symbol(Q::ThermalExpansion)), ("K", "°F⁻¹"));
+            assert!(d.is_overridden(Q::TemperatureDifference));
+        }
+        assert_eq!(after, before);
+        let stored: DisplaySystem = serde_json::from_value(serde_json::to_value(&after).unwrap()).unwrap();
+        assert_eq!(stored, after);
+        let follows = after.without_override(Q::TemperatureDifference);
+        assert_eq!(follows.symbol(Q::TemperatureDifference), "°F");
+        assert!(!follows.is_overridden(Q::TemperatureDifference));
+        assert!(!mm.clone().with_override(Q::Energy, "mJ").unwrap().is_overridden(Q::Energy));
     }
 
     #[test]

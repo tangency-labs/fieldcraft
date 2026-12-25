@@ -212,6 +212,8 @@ pub(crate) struct EdgeSystem {
     pub(crate) sides: BTreeMap<[u32; 3], u32>,
     /// The good conductors' faces (sorted corner labels).
     lossy: BTreeSet<[u32; 3]>,
+    /// Those faces' edges (sorted corner labels).
+    lossy_edges: BTreeSet<[u32; 2]>,
     /// Each slot's point (an edge's or a face's centre), for the fill-reducing order.
     pub(crate) points: Vec<Vec3>,
     /// The corners of every tetrahedron, by place.
@@ -274,8 +276,9 @@ impl EdgeSystem {
             })
             .collect();
         let xyz = tets.iter().map(|t| t.corners.map(node)).collect();
-        let lossy = walls.lossy.iter().map(|f| f.nodes).collect();
-        Ok(EdgeSystem { order, tets, index, walls, layout, slots, sides, lossy, points, xyz })
+        let lossy: BTreeSet<[u32; 3]> = walls.lossy.iter().map(|f| f.nodes).collect();
+        let lossy_edges = lossy.iter().flat_map(|[a, b, c]| [[*a, *b], [*a, *c], [*b, *c]]).collect();
+        Ok(EdgeSystem { order, tets, index, walls, layout, slots, sides, lossy, lossy_edges, points, xyz })
     }
 
     /// The edge element at place `i` of the tetrahedra.
@@ -472,6 +475,11 @@ impl EdgeSystem {
     /// Whether a face (sorted corner labels) is a perfect or a good conductor's.
     pub(crate) fn conductor_face(&self, key: &[u32; 3]) -> bool {
         self.walls.faces.contains(key) || self.lossy.contains(key)
+    }
+
+    /// Whether an edge (sorted labels) lies on a perfect or a good conductor's face.
+    pub(crate) fn conductor_edge(&self, edge: &[u32; 2]) -> bool {
+        self.walls.edges.contains(edge) || self.lossy_edges.contains(edge)
     }
 
     /// The corners (m) of tetrahedron `i`'s face `key` (its node labels, [`faces_of_tet`]).

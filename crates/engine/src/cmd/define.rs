@@ -24,6 +24,13 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 fn fields<T: DeserializeOwned>(p: &Value, what: &str) -> Result<T> {
     let mut obj = p.as_object().cloned().ok_or_else(|| EngineError::Params(format!("the parameters of a {what} are a JSON object")))?;
     obj.remove("name");
+    // The mark a remesh leaves on a set of labels ([`fieldcraft_model::Set::stale`]) is the
+    // model's own: a definition given here is new, and its labels mean the mesh of now.
+    if what == "set" && obj.contains_key("stale") {
+        return Err(EngineError::Params(
+            "set: `stale` is set by a remesh, not by a command: leave it out, and defining the set again clears it".into(),
+        ));
+    }
     serde_json::from_value(Value::Object(obj)).map_err(|e| EngineError::Params(format!("{what}: {e}")))
 }
 
@@ -598,7 +605,7 @@ attached_definition_commands!(
     BoundaryCondition,
     "boundary_condition",
     "Boundary Condition",
-    r#"{"name": "clamp", "type": "fixed", "target": {"set": "root"} | {"reference_point": "RP"}} | {"name", "type": "displacement", "target", "values": [u1, u2, u3, ur1, ur2, ur3] (null leaves a degree of freedom free)} | {"name", "type": "symmetry", "target", "plane": "x|y|z" | {"normal": [nx, ny, nz]} (the plane's normal; an inclined plane holds n · u = 0 and the rotations about its in-plane axes)} | {"name", "type": "perfect_conductor", "target": {"set": "…"} (element faces: E × n = 0)} | {"name", "type": "conductor", "target": {"set": "…"}, "conductivity": 5.8e7 (electrical conductivity: S/m in every preset, or with its unit, "58 MS/m"), "permeability": 1 (relative, default 1)} (element faces of an unmeshed metal wall: cavity steps hold it as a perfect conductor and give each mode's quality factor from the power it absorbs through its surface resistance; driven steps take it by its surface impedance) | {"name", "type": "waveguide_port", "target": {"set": "…"}, "port": 1} (the element faces of a waveguide's cross-section where a driven step's mode enters and leaves; ports numbered 1 to 64) | {"name", "type": "absorbing", "target": {"set": "…"}} (element faces of the model's outer boundary where a driven step's waves leave as into open space) | {"name", "type": "matched_layer", "target": {"set": "…"}, "reflection": 1e-6} (elements of a shell around the rest of the model's box where a driven step's waves decay; reflection between 0 and 1, at normal incidence there and back) | {"name", "type": "frictionless", "target": {"set": "…"}} (element faces, flat or curved, or a 2D model's element edges: the motion normal to them is held at zero, along them free) | {"name", "type": "cylindrical", "target": {"set": "…"}, "origin": [x, y, z] (a point on the axis), "axis": [ax, ay, az], "radial": 0, "axial": null, "tangential": 0} (each node held about the axis in any of its radial, axial and tangential displacements, at zero or a value; null or left out is free; a node on the axis holds only its axial one); "amplitude": "ramp" (optional, a displacement or a temperature: its value times the amplitude's factor at each time of an explicit dynamic or transient heat step; refused in steps without a time) — active in the steps that list it (model.step.activate)"#,
+    r#"{"name": "clamp", "type": "fixed", "target": {"set": "root"} | {"reference_point": "RP"}} | {"name", "type": "displacement", "target", "values": [u1, u2, u3, ur1, ur2, ur3] (null leaves a degree of freedom free)} | {"name", "type": "symmetry", "target", "plane": "x|y|z" | {"normal": [nx, ny, nz]} (the plane's normal; an inclined plane holds n · u = 0 and the rotations about its in-plane axes)} | {"name", "type": "perfect_conductor", "target": {"set": "…"} (element faces: E × n = 0)} | {"name", "type": "conductor", "target": {"set": "…"}, "conductivity": 5.8e7 (electrical conductivity: S/m in every preset, or with its unit, "58 MS/m"), "permeability": 1 (relative, default 1)} (element faces of an unmeshed metal wall: cavity steps hold it as a perfect conductor and give each mode's quality factor from the power it absorbs through its surface resistance; driven steps take it by its surface impedance) | {"name", "type": "waveguide_port", "target": {"set": "…"}, "port": 1} (the element faces of a waveguide's or a coaxial line's cross-section where a driven step's mode enters and leaves: TE₁₀ of a rectangle, TEM of a ring whose two rims are on conductors; ports numbered 1 to 64) | {"name", "type": "absorbing", "target": {"set": "…"}} (element faces of the model's outer boundary where a driven step's waves leave as into open space) | {"name", "type": "matched_layer", "target": {"set": "…"}, "reflection": 1e-6} (elements of a shell around the rest of the model's box where a driven step's waves decay; reflection between 0 and 1, at normal incidence there and back) | {"name", "type": "frictionless", "target": {"set": "…"}} (element faces, flat or curved, or a 2D model's element edges: the motion normal to them is held at zero, along them free) | {"name", "type": "cylindrical", "target": {"set": "…"}, "origin": [x, y, z] (a point on the axis), "axis": [ax, ay, az], "radial": 0, "axial": null, "tangential": 0} (each node held about the axis in any of its radial, axial and tangential displacements, at zero or a value; null or left out is free; a node on the axis holds only its axial one); "amplitude": "ramp" (optional, a displacement or a temperature: its value times the amplitude's factor at each time of an explicit dynamic or transient heat step; refused in steps without a time) — active in the steps that list it (model.step.activate)"#,
     super::forms::BOUNDARY_CONDITION,
     super::forms::BOUNDARY_CONDITION_DELETE,
     add_boundary_condition,
@@ -1016,6 +1023,25 @@ pub(crate) mod tests {
         s.execute("mesh.tag", &json!({"geometry": {"body": "Bar"}, "elements": [1, 2]})).unwrap();
         s.execute("mesh.tag", &json!({"geometry": {"body": "Bar", "face": "left"}, "faces": [{"element": 1, "face": 6}]})).unwrap();
         s.execute("mesh.tag", &json!({"geometry": {"body": "Bar", "face": "right"}, "faces": [{"element": 2, "face": 4}]})).unwrap();
+    }
+
+    /// Only a remesh marks a set stale: the set commands refuse the mark, whatever it says, and
+    /// an edit without it clears it (#1599).
+    #[test]
+    fn a_command_cannot_mark_a_set_stale_or_keep_the_mark() {
+        let mut s = Session::default();
+        tagged_bar(&mut s);
+        let e = s.execute("model.set.create", &json!({"name": "s", "nodes": [1], "stale": "anything"})).unwrap_err();
+        assert!(e.to_string().contains("`stale`"), "{e}");
+        assert!(s.model.set("s").is_none());
+        s.execute("model.set.create", &json!({"name": "s", "nodes": [1]})).unwrap();
+        s.model.mark_sets_stale(&["s".to_string()], "a remesh replaced the mesh they were on");
+        for stale in [json!("a remesh replaced the mesh they were on"), json!(null)] {
+            assert!(s.execute("model.set.edit", &json!({"name": "s", "nodes": [1, 2], "stale": stale})).is_err());
+        }
+        assert!(s.model.set("s").is_some_and(|set| set.stale.is_some() && set.nodes == [1]), "a refused edit changes nothing");
+        s.execute("model.set.edit", &json!({"name": "s", "nodes": [1, 2]})).unwrap();
+        assert!(s.model.set("s").is_some_and(|set| set.stale.is_none()));
     }
 
     #[test]

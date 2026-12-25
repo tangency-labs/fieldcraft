@@ -183,10 +183,12 @@ pub enum Kind {
     /// A list of element faces or edges, `{"element", "face"}` or `{"element", "edge"}` (at most
     /// [`MAX_LABELS`]).
     Sides(Side),
-    /// A list whose every element is `item`'s value (`item.key` is unused), at most `max` long:
-    /// a mesh outline's holes, a probe's walls.
+    /// A list whose every element is `item`'s value (`item.key` is unused), at least `min` and at
+    /// most `max` long: a mesh outline's holes, a probe's walls. `min` is what the schema states;
+    /// the command refuses a shorter list with its own reason.
     List {
         item: &'static Field,
+        min: usize,
         max: usize,
     },
     /// A name (`name`, a [`Kind::Ref`] or [`Kind::Choice`] whose key is unused) as a bare string,
@@ -327,6 +329,8 @@ pub enum Collection {
     SavedView,
     /// A render (`results.render.save`).
     Render,
+    /// A sketch of the open design with drawn curves (`mesh.line.generate`).
+    Sketch,
 }
 
 impl Collection {
@@ -368,6 +372,7 @@ impl Collection {
             Collection::Relaxation => "relaxation field",
             Collection::SavedView => "saved view",
             Collection::Render => "render",
+            Collection::Sketch => "sketch",
         }
     }
 }
@@ -430,6 +435,9 @@ impl Session {
             Collection::Relaxation => Box::new(m.relaxations().keys().map(String::as_str)),
             Collection::SavedView => Box::new(self.view.views.iter().map(|v| v.name.as_str())),
             Collection::Render => Box::new(self.view.renders.iter().map(|r| r.name.as_str())),
+            Collection::Sketch => {
+                return self.design.as_deref().map(|d| d.sketch_names()).unwrap_or_default().into_iter().take(MAX_NAMES).collect();
+            }
         };
         names.take(MAX_NAMES).map(str::to_string).collect()
     }
@@ -637,9 +645,16 @@ impl Dim {
     /// dependent dimensions give the unit of their usual case (a translation, a spring along
     /// a direction).
     pub fn unit(self, display: &DisplaySystem) -> Option<String> {
-        self.unit_at(display, None, 0)
+        self.unit_in(display, None)
     }
 
+    /// Its unit in `display` for a value held in `parent` ([`Dim::resolve`]): a rotational
+    /// spring's stiffness in N·mm/rad, not N/mm.
+    pub fn unit_in(self, display: &DisplaySystem, parent: Option<&Value>) -> Option<String> {
+        self.unit_at(display, parent, 0)
+    }
+
+    /// Its unit in `display` for component `index` of a value held in `parent` ([`Dim::resolve`]).
     pub fn unit_at(self, display: &DisplaySystem, parent: Option<&Value>, index: usize) -> Option<String> {
         if let Some(fixed) = self.fixed() {
             return Some(fixed.to_string());
@@ -752,13 +767,14 @@ impl Field {
 
     /// The help as the form's tooltip shows it: [`Field::help`] and the unit.
     pub fn help_text(&self, display: &DisplaySystem) -> String {
-        self.help_text_at(display, None)
+        self.help_text_in(display, None)
     }
 
-    /// [`Field::help_text`] with the unit resolved against `parent` (component `0` for vectors).
-    pub fn help_text_at(&self, display: &DisplaySystem, parent: Option<&Value>) -> String {
+    /// [`Field::help_text`] for a value held in `parent` ([`Dim::unit_in`]): a rotational
+    /// spring's stiffness says N·mm/rad, as its field shows it, not N/mm.
+    pub fn help_text_in(&self, display: &DisplaySystem, parent: Option<&Value>) -> String {
         let mut out = self.help.to_string();
-        if let Some(unit) = self.unit_label_at(display, parent, 0) {
+        if let Some(unit) = self.dim().and_then(|d| d.unit_in(display, parent)) {
             if !out.is_empty() {
                 out.push('\n');
             }
@@ -888,7 +904,12 @@ pub const fn tuple_from(key: &'static str, label: &'static str, labels: &'static
 }
 /// A list of `item`'s values, at most `max`.
 pub const fn list(key: &'static str, label: &'static str, item: &'static Field, max: usize) -> Field {
-    field(key, label, Kind::List { item, max })
+    field(key, label, Kind::List { item, min: 0, max })
+}
+/// A [`list`] that, when given, has at least one element: an empty one is refused, as leaving the
+/// key out is not.
+pub const fn non_empty_list(key: &'static str, label: &'static str, item: &'static Field, max: usize) -> Field {
+    field(key, label, Kind::List { item, min: 1, max })
 }
 /// A name as `name` gives it, or a value as `value` gives it.
 pub const fn name_or_value(key: &'static str, label: &'static str, name: &'static Field, value: &'static Field) -> Field {
@@ -1534,7 +1555,7 @@ fn value_problem(f: &'static Field, v: &Value, path: &str, out: &mut Vec<Problem
                 format!("{min_len} to {} numbers", labels.len())
             })),
         },
-        Kind::List { item, max } => match v.as_array() {
+        Kind::List { item, max, .. } => match v.as_array() {
             Some(a) if a.len() <= max && depth <= MAX_DEPTH => {
                 for (i, x) in a.iter().enumerate() {
                     let at = format!("{path}/{i}");
@@ -1681,7 +1702,13 @@ fn field_schema(f: &Field, depth: usize) -> Value {
             _ => json!({"type": "object", "properties": {o.key: field_schema(o, depth + 1)}, "required": [o.key], "additionalProperties": false}),
         }).collect::<Vec<_>>()}),
         Kind::Rows { fields, max } if depth <= MAX_DEPTH => json!({"type": "array", "items": object_schema(fields, depth + 1), "maxItems": max}),
-        Kind::List { item, max } if depth <= MAX_DEPTH => json!({"type": "array", "items": field_schema(item, depth + 1), "maxItems": max}),
+        Kind::List { item, min, max } if depth <= MAX_DEPTH => {
+            let mut s = json!({"type": "array", "items": field_schema(item, depth + 1), "maxItems": max});
+            if min > 0 {
+                s["minItems"] = json!(min);
+            }
+            s
+        }
         Kind::NameOrValue { name, value } if depth <= MAX_DEPTH => {
             json!({"oneOf": [field_schema(name, depth + 1), field_schema(value, depth + 1)]})
         }
@@ -1838,6 +1865,8 @@ mod tests {
         assert_eq!(s.names(Collection::SavedView), ["Front"]);
         assert_eq!(s.names(Collection::Render), ["Clip"]);
         assert_eq!(Collection::MeshPlan.label(), "mesh plan");
+        // Sketches come from the open design: none without one.
+        assert!(s.names(Collection::Sketch).is_empty());
     }
 
     #[test]
@@ -1862,6 +1891,11 @@ mod tests {
         assert_eq!(Dim::ConnectorDamping.unit_at(&mm, None, 3).as_deref(), Some("N·mm·s/rad"));
         assert_eq!(Dim::ConnectorStopMotion.unit_at(&mm, Some(&json!({"component": 4})), 0).as_deref(), Some("rad"));
         assert_eq!(Dim::ConnectorStopStiffness.unit_at(&mm, Some(&json!({"component": 4})), 0).as_deref(), Some("N·mm/rad"));
+        // The tooltip names the unit the field shows: a torsional spring's, not a linear one's.
+        let k = num("stiffness", "Stiffness", Dim::SpringStiffness);
+        let rotational = format!("Unit: {}.", mm.symbol(Quantity::RotationalStiffness));
+        assert!(k.help_text_in(&mm, Some(&torsional)).contains(&rotational), "{}", k.help_text_in(&mm, Some(&torsional)));
+        assert!(k.help_text(&mm).contains(&format!("Unit: {}.", mm.symbol(Quantity::Stiffness))));
     }
 
     const LOADISH: &[Field] = &[

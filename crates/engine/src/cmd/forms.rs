@@ -355,7 +355,7 @@ pub const MATERIAL: &[Field] = &[
     ELASTIC,
     group("strength", "Strength", STRENGTH_FIELDS).help("Explicit strengths for post-processing; separate from constitutive plasticity."),
     positive("density", "Density", D::Density)
-        .help("Mass per volume; needed for dynamics, frequencies and gravity. Steel ≈ 7850 kg/m³, aluminium ≈ 2700 kg/m³."),
+        .help("Mass per volume; needed for dynamics, frequencies and gravity. Steel ≈ 7850 kg/m³, aluminium ≈ 2700 kg/m³. Type a value with its unit (7850 kg/m³) to give it in another unit than the field's."),
     PLASTIC.adds(BEHAVIOUR),
     HYPERELASTIC.adds(BEHAVIOUR),
     DAMAGE.adds(BEHAVIOUR),
@@ -888,7 +888,7 @@ pub const BOUNDARY_CONDITION: &[Field] = &[
                 "Waveguide port",
                 &[
                     target("target", "Faces")
-                        .help("A set of element faces across a waveguide, in one coordinate plane and filling a rectangle: its TE₁₀ mode enters and leaves there (driven steps).")
+                        .help("A set of element faces across a waveguide, in one coordinate plane and filling a rectangle, whose TE₁₀ mode enters and leaves there, or across a coaxial line, a ring between two conductors, whose TEM mode does (driven steps).")
                         .req(),
                     int("port", "Port", 1, 64).help("The port's number in the S-matrix.").req().def("1"),
                 ],
@@ -2929,6 +2929,48 @@ pub const PLANAR: &[Field] = &[
     int("max_elements", "Max elements", 1, 4_000_000).help("Cap on the elements created."),
 ];
 
+/// Line Mesh sizes its elements by a length or by a count per curve, not both.
+const LINE_SIZING: &str = "Size by";
+const LINE_MEMBER: Field = text("", "Member").help("A member of the frame, by its body's name.").req();
+const LINE_EDGE: Field = text("", "Edge").help("An edge of the body, by its persistent name (geometry.bodies).").req();
+const LINE_CURVE: Field = text("", "Curve").help("A drawn curve of the sketch, by its id (l3, a1, or a 3D curve's id).").req();
+pub const LINE_GENERATE: &[Field] = &[
+    reference("sketch", "Sketch", C::Sketch)
+        .help("The sketch whose curves become members: its name, or F<id> as the feature graph names it.")
+        .hint("or a body's edges"),
+    non_empty_list("curves", "Curves", &LINE_CURVE, super::line_mesh::MAX_LINE_CURVES)
+        .help("The curves to mesh; construction geometry is never meshed.")
+        .hint("every drawn curve"),
+    reference("body", "Body", C::Body).help("A body whose edges become members, in place of a sketch.").hint("instead of a sketch"),
+    list("edges", "Edges", &LINE_EDGE, super::line_mesh::MAX_LINE_CURVES)
+        .help("The body's edges, by persistent name; its shell or solid mesh's nodes on them are shared."),
+    text("frame", "Frame member")
+        .help("A SolidCraft Frame Member feature whose members become beams, by name or F<id>, in place of a sketch.")
+        .hint("instead of a sketch"),
+    list("members", "Members", &LINE_MEMBER, super::line_mesh::MAX_LINE_CURVES)
+        .help("The frame's members to mesh, by body name.")
+        .hint("every member"),
+    reference("material", "Material", C::Material)
+        .help("With a frame: each member whose profile is a beam profile gets a section of this material, oriented as it was drawn. Left empty, a first mesh makes no sections and a remesh keeps the material of the sections the last run made.")
+        .hint("no sections, or the last run's"),
+    choice(
+        "kind",
+        "Element",
+        &[("beam2", "Beam (beam2)"), ("beam3", "Quadratic beam (beam3)"), ("rod2", "Rod (rod2)"), ("rod3", "Quadratic rod (rod3)")],
+    )
+    .help("Beams carry bending and torsion; rods (trusses) only axial force.")
+    .def("\"beam2\""),
+    above_zero("size", "Size", D::Length)
+        .help("Target element length along the curves.")
+        .hint("the global size, else 1/25 of the curves' diagonal")
+        .one_of(LINE_SIZING),
+    int("divisions", "Divisions", 1, super::line_mesh::MAX_LINE_DIVISIONS as i64)
+        .help("Elements per curve, or per piece of a curve between joints, in place of a size.")
+        .hint("from the size")
+        .one_of(LINE_SIZING),
+    int("max_elements", "Max elements", 1, fieldcraft_model::MAX_ELEMENTS as i64).help("Cap on the elements created.").hint("1000000"),
+];
+
 pub const SHELL: &[Field] = &[
     positive("size", "Element size", D::Length).help("Target element edge length.").hint("the global size, else 1/25 of the bodies' diagonal"),
     choice("kind", "Elements", &[("tri3", "Triangles (tri3)"), ("quad4", "Quadrilaterals (quad4)")])
@@ -2957,6 +2999,9 @@ pub const SHELL: &[Field] = &[
     flag("straighten", "Straighten folding nodes")
         .help("With projected mid-side nodes: one that would fold an element stays on its chord; off, such a mesh is refused.")
         .def("true"),
+    flag("project_corners", "Nodes on exact edges")
+        .help("Move the nodes along each edge from its tessellation onto the edge's exact curve (arcs, ellipses, splines), where no element would fold. Off: they follow the tessellation.")
+        .def("false"),
 ];
 
 pub const QUALITY: &[Field] = &[
@@ -3229,6 +3274,9 @@ pub const SIZE_SET: &[Field] = &[
         ],
     )
     .help("A sphere to refine."),
+    range("growth", "Growth rate", D::None, 0.05, 2.0)
+        .help("How fast elements grow away from this region: the largest change of element size per unit length, so neighbouring elements differ by about 1 + rate (0.1: about 1.1 times, 0.5: about 1.5 times).")
+        .hint("the model's rate"),
 ];
 
 pub const SIZE_GLOBAL: &[Field] = &[positive("size", "Element size", D::Length)
@@ -3260,6 +3308,24 @@ pub const TAG: &[Field] = &[
     sides("faces", "Element faces", Side::Face).help("Element faces as element:face: 1-20:3, 25:1.").hint("element:face"),
     sides("edges", "Element edges", Side::Edge).help("Element edges as element:edge: 1-20:3, 25:1.").hint("element:edge"),
     labels("nodes", "Nodes", LabelOf::Node).help("Node labels."),
+];
+
+pub const MESH_ON: &[Field] = &[
+    rows(
+        "geometry",
+        "Geometry",
+        &[
+            reference("body", "Body", C::Body).help("A body of the open design.").req(),
+            topology("face", "Face", Side3::Face, "body").help("A persistent face name of the body; the whole body when empty."),
+            topology("edge", "Edge", Side3::Edge, "body").help("A persistent edge name of the body."),
+            topology("vertex", "Vertex", Side3::Vertex, "body").help("A persistent vertex name of the body."),
+        ],
+    )
+    .help("The bodies, faces, edges or vertices whose mesh to find.")
+    .req(),
+    choice("kind", "Find", &[("nodes", "Nodes"), ("elements", "Elements"), ("faces", "Element faces"), ("edges", "Element edges")])
+        .help("What to find on the geometry: its nodes, its elements (those filling it and those touching it by a face or edge), its element faces or its element edges.")
+        .req(),
 ];
 
 // ---- Geometry and files ----

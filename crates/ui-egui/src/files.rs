@@ -277,6 +277,7 @@ pub const BACKGROUND: &[&str] = &[
     "mesh.node.relax",
     "mesh.plan.apply",
     "mesh.cells",
+    "mesh.line.generate",
     "geometry.export.step",
     "geometry.partition",
     "results.path",
@@ -1348,6 +1349,7 @@ impl ModelApp {
             return;
         }
         let Ok((command, params)) = self.dialog_params() else { return };
+        self.note_spent_picks();
         let opening = self.dialog.as_ref().map(|d| d.opening);
         let (undo_len, _) = self.session.undo_depth();
         let oldest_undo = self.session.journal.len().saturating_sub(undo_len);
@@ -1403,6 +1405,7 @@ impl ModelApp {
             return;
         }
         let Ok((command, params)) = self.form_command() else { return };
+        self.note_spent_picks();
         self.submit_background(command, params);
     }
 
@@ -1781,6 +1784,18 @@ impl ModelApp {
                 params: json!({"format":o.reply["format"], "path":o.reply["path"], "units":o.reply["units"]}),
                 value: o.reply.clone(),
                 can_rerun: true,
+            });
+        }
+        // A reply that needs the user's attention (Line Mesh's crossings, unjoined ends, skipped
+        // curves) shows whole in the context panel, as when it runs on the window's thread.
+        if crate::message::keeps_report(o.command, &o.reply) {
+            crate::context::opened(self, crate::context::Opened::Reply);
+            self.reply = Some(crate::reply::Reply {
+                command: o.command.into(),
+                label: crate::command_label(o.command).into(),
+                params: json!({}),
+                value: o.reply.clone(),
+                can_rerun: false,
             });
         }
         if o.command == "file.sample" && !self.session.model.steps().is_empty() {
