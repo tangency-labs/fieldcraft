@@ -483,4 +483,95 @@ mod tests {
         assert!(warnings.iter().any(|d| d.subject == "step `Modes`" && d.message.contains("frequency steps do not carry")), "{warnings:?}");
         assert!(warnings.iter().any(|d| d.subject == "step `Buckle`" && d.message.contains("buckling steps do not carry")), "{warnings:?}");
     }
+
+    #[test]
+    fn the_check_withholds_the_nonlinear_offer_when_elements_are_unsupported() {
+        let mut m = Model::default();
+        m.set_node(1, [0.0, 0.0, 0.0]).unwrap();
+        m.set_node(2, [1.0, 0.0, 0.0]).unwrap();
+        m.set_element(1, crate::ElementKind::Rod2, vec![1, 2]).unwrap();
+        m.add_set("bars", Set { elements: vec![1], ..Set::default() }).unwrap();
+        let elastic = Some(crate::Elastic::Isotropic { young: 1e6, poisson: 0.3 });
+        m.add_material("Mat", crate::Material { elastic, ..Default::default() }).unwrap();
+        let rod = crate::Section {
+            set: "bars".into(),
+            material: "Mat".into(),
+            kind: crate::SectionKind::Rod { area: 1.0 },
+            formulation: Default::default(),
+            reference_point: None,
+        };
+        m.add_section("bars", rod).unwrap();
+        m.add_contact("all", Contact::new(ContactSurfaces::General { surface: None })).unwrap();
+        m.add_step(crate::Step::new("Linear", crate::Procedure::Static {}), None).unwrap();
+        let warnings: Vec<_> = m.check().into_iter().filter(|d| d.severity == crate::Severity::Warning).collect();
+        assert!(
+            !warnings.iter().any(|d| d.message.contains(crate::check::CONTACT_LINEAR_STEP_HINT)),
+            "must not offer nonlinear static when trusses are present: {warnings:?}"
+        );
+        assert!(warnings.iter().any(|d| d.subject == "step `Linear`" && d.message.contains("trusses")), "{warnings:?}");
+
+        let mut cent = Model::default();
+        cent.set_node(1, [0.0, 0.0, 0.0]).unwrap();
+        cent.set_node(2, [1.0, 0.0, 0.0]).unwrap();
+        cent.set_node(3, [0.0, 1.0, 0.0]).unwrap();
+        cent.set_node(4, [0.0, 0.0, 1.0]).unwrap();
+        cent.set_element(1, crate::ElementKind::Tet4, vec![1, 2, 3, 4]).unwrap();
+        cent.add_contact("all", Contact::new(ContactSurfaces::General { surface: None })).unwrap();
+        cent.add_load("spin", crate::Load::Centrifugal { angular_velocity: 10.0, point: [0.0; 3], axis: [0.0, 0.0, 1.0], set: None }).unwrap();
+        let mut step = crate::Step::new("Spin", crate::Procedure::Static {});
+        step.loads.insert("spin".into());
+        cent.add_step(step, None).unwrap();
+        let warnings: Vec<_> = cent.check().into_iter().filter(|d| d.severity == crate::Severity::Warning).collect();
+        assert!(
+            !warnings.iter().any(|d| d.message.contains(crate::check::CONTACT_LINEAR_STEP_HINT)),
+            "must not offer nonlinear static when centrifugal loads are active: {warnings:?}"
+        );
+        assert!(warnings.iter().any(|d| d.subject == "step `Spin`" && d.message.contains("centrifugal loads")), "{warnings:?}");
+    }
+
+    /// What it says to do instead is something the solvers do: explicit dynamics has trusses and
+    /// centrifugal loads but no beams, and its contact acts on 3D solids only.
+    #[test]
+    fn the_blocker_says_what_can_be_solved_instead() {
+        use crate::{Elastic, Hyperelastic, Load, Material, Procedure, Section, SectionKind, Step};
+        let step = Step::new("Linear", Procedure::Static {});
+        let mut solid = Model::default();
+        for (label, xyz) in [(1, [0.0, 0.0, 0.0]), (2, [1.0, 0.0, 0.0]), (3, [0.0, 1.0, 0.0]), (4, [0.0, 0.0, 1.0])] {
+            solid.set_node(label, xyz).unwrap();
+        }
+        solid.set_element(1, crate::ElementKind::Tet4, vec![1, 2, 3, 4]).unwrap();
+        solid.add_set("all", crate::Set { elements: vec![1], ..crate::Set::default() }).unwrap();
+        let elastic = Some(Elastic::Isotropic { young: 1e6, poisson: 0.3 });
+        solid.add_material("Mat", Material { elastic, ..Material::default() }).unwrap();
+        let section = |kind| Section { set: "all".into(), material: "Mat".into(), kind, formulation: Default::default(), reference_point: None };
+        solid.add_section("s", section(SectionKind::Solid {})).unwrap();
+        assert_eq!(solid.nonlinear_small_sliding_blocker(&step), None);
+
+        let mut beams = solid.clone();
+        let profile = crate::BeamProfile::Circle { radius: 0.1 };
+        beams.add_section("beams", section(SectionKind::Beam { profile, orientation: [0.0, 0.0, 1.0] })).unwrap();
+        let why = beams.nonlinear_small_sliding_blocker(&step).unwrap();
+        assert!(why.starts_with("beams: explicit dynamic steps do not"), "{why}");
+
+        let mut trusses = solid.clone();
+        trusses.add_section("bars", section(SectionKind::Rod { area: 1.0 })).unwrap();
+        let why = trusses.nonlinear_small_sliding_blocker(&step).unwrap();
+        assert!(why.starts_with("trusses: solve an explicit dynamic step"), "{why}");
+
+        let mut spinning = Model::default();
+        spinning.add_material("Mat", Material { elastic, ..Material::default() }).unwrap();
+        spinning.add_set("all", crate::Set { elements: vec![1], ..crate::Set::default() }).unwrap();
+        spinning.add_section("s", section(SectionKind::PlaneStrain { thickness: 1.0 })).unwrap();
+        spinning.add_load("spin", Load::Centrifugal { angular_velocity: 10.0, point: [0.0; 3], axis: [0.0, 0.0, 1.0], set: None }).unwrap();
+        let mut spin = step.clone();
+        spin.loads.insert("spin".into());
+        let why = spinning.nonlinear_small_sliding_blocker(&spin).unwrap();
+        assert!(why.starts_with("centrifugal loads: explicit dynamic steps do not"), "explicit contact is 3D: {why}");
+
+        let mut rubber = solid.clone();
+        let hyperelastic = Some(Hyperelastic::MooneyRivlin { c01: 1e4 });
+        rubber.replace_material("Mat", Material { elastic, hyperelastic, ..Material::default() }).unwrap();
+        let why = rubber.nonlinear_small_sliding_blocker(&step).unwrap();
+        assert!(why.starts_with("hyperelastic materials: make it a nonlinear static step with `nonlinear_geometry` true"), "{why}");
+    }
 }
