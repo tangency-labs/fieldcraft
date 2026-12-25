@@ -1109,6 +1109,37 @@ mod tests {
         }
     }
 
+    #[test]
+    fn loft_transition_has_good_hex8_and_hex20_jacobians() {
+        let part = corpus::read_recipe(&corpus::corpus_dir().join("loft-transition")).unwrap();
+        let (loaded, _) = load(&part).unwrap();
+        let result = StructuredHex.run(&loaded).unwrap();
+        assert_eq!(result.status, "ok: sweep", "{:?}", result.cells);
+        for metric in ["hex8_min_sj", "hex20_min_sj"] {
+            let (_, value) = result.values.iter().find(|(name, _)| *name == metric).unwrap();
+            assert!(value.value() >= 0.2, "{metric}: {}", value.value());
+        }
+    }
+
+    #[test]
+    fn loft_transition_reports_the_plain_sweep_fallback() {
+        use fieldcraft_mesh::hex::HexMethod;
+
+        let part = corpus::read_recipe(&corpus::corpus_dir().join("loft-transition")).unwrap();
+        let (loaded, _) = load(&part).unwrap();
+        let surface = hex_surface(&loaded.surfaces[0]).unwrap();
+        let faces: Vec<_> = loaded.design.bodies[0].face_surfaces().unwrap().into_iter().map(|f| f.map(analytic)).collect();
+        let opts = HexOptions { method: HexMethod::Sweep, chordal_tolerance: loaded.tolerance, ..HexOptions::default() };
+        let size = HEX_RELATIVE_SIZE * loaded.diagonal;
+        // Make the collar's inset too large while keeping all edge divisions unchanged.
+        let field = |[x, y, _]: [f64; 3]| if x.hypot(y) < size { loaded.diagonal } else { size };
+        let mesh = hex_mesh(&surface, &faces, &field, &opts).unwrap();
+        assert!(mesh.report.gate.passed());
+        let description = mesh.report.description.to_string();
+        assert!(description.contains("used plain sweep because the O-grid collar was refused"), "{description}");
+        assert!(description.contains("the mapped section could not take an O-grid collar"), "{description}");
+    }
+
     /// The partitioned bracket's 30 cells mesh into one conforming hex mesh.
     #[test]
     fn partitioned_bracket_meshes_as_blocks() {

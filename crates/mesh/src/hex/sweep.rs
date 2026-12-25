@@ -36,6 +36,10 @@
 //! generating all-hex meshes on two-and-one-half dimensional geometries*, Proc. 7th International
 //! Meshing Roundtable, 1998). The last layer is projected onto the target face.
 //!
+//! **Corner-to-smooth transitions.** A source corner swept to a smooth parallel cap puts
+//! two nearly tangent edges on one quad. Inset the shell mesh and add an O-grid collar
+//! so each boundary edge has its own quad before the least-squares sweep (B8.4).
+//!
 //! **Curved sources.** The source is meshed in its least squares conformal flattening
 //! ([`crate::quad::curved`]) the same way, and its nodes are lifted onto it. No affine map
 //! of the plane carries the source ring onto a layer, so each interior node runs on a straight
@@ -89,8 +93,54 @@ pub(crate) struct Topology {
 }
 
 /// Sweep the body, with the source's curves `2^refine` times finer than the size asks.
-pub(crate) fn mesh(ctx: &Ctx, refine: u32) -> Result<Raw> {
-    build(ctx, &find(ctx)?, refine)
+pub(crate) fn mesh(ctx: &Ctx, refine: u32) -> Result<super::HexMesh> {
+    let topo = find(ctx)?;
+    let (mut mesh, refused) = with_collar(ctx, &topo, |collar| {
+        let raw = build(ctx, &topo, refine, collar)?;
+        super::finish(&super::Cells::one(ctx), raw, super::HexMethod::Sweep)
+    })?;
+    if let Some(reason) = refused {
+        mesh.report.description = mesh
+            .report
+            .description
+            .then(message!["; used plain sweep because the O-grid collar was refused ("])
+            .then(super::plain(&reason))
+            .then(message![")"]);
+    }
+    Ok(mesh)
+}
+
+/// Keep the plain sweep available if the inset or the finished mesh fails certification.
+fn with_collar<T>(ctx: &Ctx, topo: &Topology, attempt: impl Fn(bool) -> Result<T>) -> Result<(T, Option<Error>)> {
+    let mut refused = None;
+    if corner_to_smooth(ctx.brep, topo) {
+        match attempt(true) {
+            Ok(m) => return Ok((m, None)),
+            Err(e @ Error::Model(_)) => return Err(e),
+            Err(e) => refused = Some(e),
+        }
+        fieldcraft_model::progress::check()?;
+    }
+    Ok((attempt(false)?, refused))
+}
+
+/// A single four-cornered planar source closes on a smooth, parallel cap. Classify each
+/// cap in the same planar frame so the existing angle criteria apply to both.
+fn corner_to_smooth(brep: &Brep, topo: &Topology) -> bool {
+    let (Some(source), Some(target)) = (brep.faces.get(topo.source), brep.faces.get(topo.target)) else { return false };
+    let (Some((point, normal)), Some((_, target_normal))) = (source.plane, target.plane) else { return false };
+    if source.loops.len() != 1 || target.loops.len() != 1 || dot(normal, target_normal).abs() <= 1.0 - SAME_DIRECTION {
+        return false;
+    }
+    let Some(frame) = Frame::translate(point, scale(normal, -1.0)) else { return false };
+    let scheme = |loops: &[Vec<(usize, bool)>]| {
+        let curves = loops
+            .iter()
+            .map(|lp| lp.iter().map(|&(e, f)| brep.edge_points(e, f).iter().map(|p| frame.coords(*p).0).collect()).collect())
+            .collect::<Vec<_>>();
+        region::classify(&curves)
+    };
+    matches!(scheme(&source.loops), region::Scheme::Mapped(_)) && scheme(&target.loops) == region::Scheme::Disk
 }
 
 impl Topology {
@@ -312,8 +362,8 @@ fn chain(edge_nodes: &[Vec<u32>], uses: &[(usize, bool)]) -> Vec<u32> {
     out
 }
 
-fn build(ctx: &Ctx, topo: &Topology, refine: u32) -> Result<Raw> {
-    with_chart(ctx, topo, |chart| build_on(ctx, topo, refine, chart))
+fn build(ctx: &Ctx, topo: &Topology, refine: u32, collar: bool) -> Result<Raw> {
+    with_chart(ctx, topo, |chart| build_on(ctx, topo, refine, chart, collar))
 }
 
 /// `f` of the source's plane: its own for a planar source (u × v along the sweep, into the
@@ -361,7 +411,7 @@ pub(crate) fn path(ctx: &Ctx, topo: &Topology) -> Result<Vec<P>> {
 pub(crate) fn grid(ctx: &Ctx, topo: &Topology) -> Result<super::SweepGrid> {
     with_chart(ctx, topo, |chart| {
         let l = layers(ctx, topo, 0, chart)?;
-        let Section { mesh, ring0, .. } = section(ctx, topo, chart, &l)?;
+        let Section { mesh, ring0, .. } = with_collar(ctx, topo, |collar| section(ctx, topo, chart, &l, collar))?.0;
         let boundary: Vec<u32> = ring0.concat();
         let mut nodes: Vec<P> = boundary.iter().map(|&i| l.nodes.get(i)).collect();
         for p in mesh.nodes.iter().skip(boundary.len()) {
@@ -557,7 +607,7 @@ struct Section {
 /// ([`super::section::shell_region`]) on the source's edges as held curves (each edge's nodes and
 /// its own polyline, so a corner's turn is measured on the edge), all quadrilaterals for a
 /// hex-only sweep (or hex20), quad-dominant otherwise.
-fn section(ctx: &Ctx, topo: &Topology, chart: &Source, layers: &Layers) -> Result<Section> {
+fn section(ctx: &Ctx, topo: &Topology, chart: &Source, layers: &Layers, collar: bool) -> Result<Section> {
     let Layers { nodes, edge_nodes, rings_by_layer, .. } = layers;
     let ring0: Vec<Vec<u32>> = rings_by_layer.iter().map(|l| l.first().cloned().unwrap_or_default()).collect();
     let loops2: Vec<Vec<[f64; 2]>> =
@@ -580,7 +630,17 @@ fn section(ctx: &Ctx, topo: &Topology, chart: &Source, layers: &Layers) -> Resul
         }
         sides.push(loop_sides);
     }
-    let mesh = super::section::shell_region(&sides, all_quad(ctx), &ctx.opts.quad)?;
+    let mut mesh = super::section::shell_region(&sides, all_quad(ctx), &ctx.opts.quad)?;
+    // Split the two edges meeting at each source corner between separate quads
+    // before they become nearly tangent on the smooth cap. Keep the held nodes.
+    if collar {
+        let [outer] = loops2.as_slice() else { return Err(Error::Failed("an O-grid collar needs one loop".into())) };
+        let limit = ctx.opts.quad.max_elements.min(ctx.opts.max_elements / layers.n_layers.max(1));
+        let size = |q| crate::size::checked_size(ctx.field, chart.face(q)?);
+        if !region::add_outer_ring(&mut mesh, outer, size, limit)? {
+            return Err(Error::Failed("the mapped section could not take an O-grid collar".into()));
+        }
+    }
     Ok(Section { mesh, ring0, loops2 })
 }
 
@@ -590,10 +650,10 @@ fn all_quad(ctx: &Ctx) -> bool {
     ctx.opts.elements == super::SweepElements::HexOnly || ctx.opts.quadratic
 }
 
-fn build_on(ctx: &Ctx, topo: &Topology, refine: u32, chart: &Source) -> Result<Raw> {
+fn build_on(ctx: &Ctx, topo: &Topology, refine: u32, chart: &Source, collar: bool) -> Result<Raw> {
     let brep = ctx.brep;
     let built = layers(ctx, topo, refine, chart)?;
-    let Section { mesh, ring0, loops2 } = section(ctx, topo, chart, &built)?;
+    let Section { mesh, ring0, loops2 } = section(ctx, topo, chart, &built, collar)?;
     let Layers { mut nodes, rings_by_layer, n_layers, .. } = built;
     let n_boundary = ring0.iter().map(Vec::len).sum::<usize>();
     let interior2: Vec<[f64; 2]> = mesh.nodes.iter().skip(n_boundary).copied().collect();
@@ -665,12 +725,13 @@ fn build_on(ctx: &Ctx, topo: &Topology, refine: u32, chart: &Source) -> Result<R
     }
     let stages: usize = topo.rings.first().map_or(0, Vec::len);
     let description = crate::message![format!(
-        "swept from face {} to face {} through {stages} stage{} of linking faces: {n_layers} layers of {} source quadrilaterals and {} triangles",
+        "swept from face {} to face {} through {stages} stage{} of linking faces: {n_layers} layers of {} source quadrilaterals and {} triangles{}",
         brep.face_tag(topo.source),
         brep.face_tag(topo.target),
         if stages == 1 { "" } else { "s" },
         mesh.quads.len(),
         mesh.tris.len(),
+        if collar { " with an O-grid collar" } else { "" },
     )];
     // General sweeps keep the least-squares placement. The loft corpus case gains
     // less than 0.001 in minimum scaled Jacobian for about three times the hex time.
@@ -1112,7 +1173,7 @@ mod tests {
         let outer = (0..brep.faces.len()).find(|&f| brep.faces[f].id == 1).unwrap();
         let topo = topology(&brep, inner).unwrap();
         assert_eq!(topo.target, outer);
-        let raw = build(&ctx, &topo, 0).unwrap();
+        let raw = build(&ctx, &topo, 0, false).unwrap();
         assert!(raw.hexes.len() > 100, "{}", raw.hexes.len());
         assert!(raw.hexes.iter().all(|h| corners_positive(&raw.nodes, h)), "an inverted hex");
         // Every node between the spheres; the volume of the shell sector.
