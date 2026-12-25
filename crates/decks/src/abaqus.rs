@@ -26,7 +26,7 @@
 //! exterior face, a surface with a blank partner for self contact, and a
 //! `*CONTACT PROPERTY ASSIGNMENT` line per contact. FieldCraft's penalty scale and its refusal of
 //! initial overclosure have no Abaqus counterpart and are noted in comments (Abaqus chooses its
-//! own penalty and resolves overclosure in the first increment).
+//! own penalty and resolves overclosure in the first increment). An interference fit is refused.
 //!
 //! # Ties
 //!
@@ -584,6 +584,7 @@ fn check_expressible(model: &Model) -> Result<()> {
     }
     bad.extend(crate::thermal_items(model));
     bad.extend(crate::amplitude_items(model));
+    bad.extend(crate::interference_items(model));
     for (name, c) in model.couplings() {
         if c.kind == CouplingKind::Distributing && !(1..=3).all(|d| c.dofs.contains(d)) {
             bad.insert(format!("coupling `{name}`: an Abaqus distributing coupling always couples translations 1-3"));
@@ -1716,6 +1717,7 @@ impl Deck {
                             ));
                             ""
                         }
+                        InitialPenetration::Interference(_) => return unsupported(FORMAT, crate::interference_items(model)),
                     };
                     self.line(&format!("*CONTACT PAIR, INTERACTION={interaction}, TYPE=SURFACE TO SURFACE{adjust}"));
                     self.line(&format!("{secondary}, {main}"));

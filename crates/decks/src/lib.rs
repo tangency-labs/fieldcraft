@@ -215,6 +215,13 @@ pub(crate) fn amplitude_items(model: &Model) -> BTreeSet<String> {
     loads.chain(bcs).collect()
 }
 
+/// Interference fits, which no writer expresses yet: every contact with one, by name. A deck that
+/// dropped the interference would leave the parts of a press fit touching without pressure.
+pub(crate) fn interference_items(model: &Model) -> BTreeSet<String> {
+    let fits = model.contacts().iter().filter(|(_, c)| c.initial_penetration.interference().is_some());
+    fits.map(|(name, _)| format!("contact `{name}`: an interference fit (not written to decks yet)")).collect()
+}
+
 /// The concentrated loads of a set of active loads: the resolved nodal values of every force,
 /// traction, hydrostatic pressure, bearing load and remote load (degrees of freedom 1–3) and
 /// moment (4–6), summed per node and degree of freedom so
