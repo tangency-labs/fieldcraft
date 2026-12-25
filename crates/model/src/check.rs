@@ -1041,8 +1041,24 @@ impl Model {
                     }
                     continue;
                 }
-                // The fluid region holds its own conditions: nothing structural applies to it.
-                Procedure::FluidFv(_) => continue,
+                // The fluid region holds its own conditions too; its cells are the mesh's.
+                Procedure::FluidFv(flow) => {
+                    if let Some(r) = self.fluid_regions.get(&flow.domain) {
+                        for w in r.setup_warnings() {
+                            d.warning(&subject, w);
+                        }
+                        let cell = |e: &crate::Element| matches!(e.kind, ElementKind::Hex8 | ElementKind::Wedge6);
+                        let meshed = if r.bodies.is_empty() {
+                            self.elements.values().any(cell)
+                        } else {
+                            r.bodies.iter().flat_map(|b| self.body_elements(b)).any(|e| self.elements.get(&e).is_some_and(cell))
+                        };
+                        if !meshed {
+                            d.warning(&subject, "no hex8 or wedge6 elements to be the fluid region's cells: mesh its bodies with them");
+                        }
+                    }
+                    continue;
+                }
                 Procedure::ExplicitDynamic(e) => {
                     let moves = e.initial_velocities.iter().any(|v| v.velocity.iter().any(|c| *c != 0.0));
                     if s.loads.is_empty() && !prescribes_motion && !moves {
