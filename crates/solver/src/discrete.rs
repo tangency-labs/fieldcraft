@@ -89,8 +89,7 @@ pub fn dof_of(mesh: &Mesh, label: u32, d: usize) -> Option<usize> {
 }
 
 fn label_xyz(mesh: &Mesh, label: u32) -> Option<[f64; 3]> {
-    let slot = mesh.layout.slot(label)?;
-    if slot < mesh.labels.len() { mesh.xyz.get(slot).copied() } else { mesh.points.get(slot - mesh.labels.len()).map(|p| p.xyz) }
+    mesh.slot_xyz(mesh.layout.slot(label)?).ok()
 }
 
 fn missing(what: &str, name: &str, label: u32, d: usize) -> Error {

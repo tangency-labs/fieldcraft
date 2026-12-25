@@ -85,6 +85,7 @@ use fieldcraft_parallel as parallel;
 use crate::analysis::{Assembled, GRAIN, MassKind, Setup, Stats, assemble, budget, factor_error, factor_raw, pattern, reduction, split};
 use crate::cholesky::FactorError;
 use crate::constraints::Reduction;
+use crate::mass::model_mass;
 use crate::sparse::Csr;
 use crate::system::{Mesh, loads, refuse_contact};
 use crate::{Error, Limits, Result};
@@ -276,7 +277,7 @@ pub fn solve_implicit_dynamic(model: &Model, step: Option<&str>, options: &Impli
     drop(cdq);
     let damped = cq.val.iter().any(|v| *v != 0.0);
     let cd = cd.val.iter().any(|v| *v != 0.0).then_some(cd);
-    let total_mass = translational_mass(&m, &mesh);
+    let total_mass = model_mass(model, &[], options.mass)?.total.mass();
 
     // The initial state: undeformed, with the step's initial velocities.
     let mut u = vec![0.0; neq];
@@ -468,22 +469,6 @@ fn initial_velocities(settings: &ImplicitDynamic, resolved: &Resolved, mesh: &Me
 /// What a free equation is, in the user's terms.
 fn describe(column: usize, mesh: &Mesh, red: &Reduction) -> String {
     red.eq_dof.get(column).map_or_else(|| "an unknown degree of freedom".to_string(), |d| mesh.describe_dof(*d))
-}
-
-/// The model's mass from the mass matrix: every entry between translations of the same
-/// direction summed, the mean over the directions (as a frequency step reports it).
-fn translational_mass(m: &Csr, mesh: &Mesh) -> f64 {
-    let translation: Vec<bool> = (0..m.n).map(|d| mesh.kind(d).and_then(DofKind::direction).is_some_and(|c| c < 3)).collect();
-    let mut total = 0.0;
-    for d in (0..m.n).filter(|d| translation.get(*d).copied().unwrap_or(false)) {
-        let (cols, vals) = m.row(d);
-        for (c, v) in cols.iter().zip(vals) {
-            if translation.get(*c).copied().unwrap_or(false) {
-                total += v;
-            }
-        }
-    }
-    total / mesh.translation_kinds().len() as f64
 }
 
 /// The solid, 2D and truss elements by label.

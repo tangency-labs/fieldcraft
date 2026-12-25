@@ -3,6 +3,7 @@
 use fieldcraft_fem::ElementType;
 use fieldcraft_fem::beam::BeamForces;
 use fieldcraft_fem::element::{Extrapolation, extrapolation};
+use fieldcraft_fem::frame::sub;
 use fieldcraft_fem::pipe::PipeStress;
 use fieldcraft_fem::plane::Theory;
 use fieldcraft_fem::quadrature::Rule;
@@ -18,6 +19,7 @@ use crate::constraints::{Budget, Reduction, connector_rows, coupling_rows, suppo
 use crate::cyclic::Sector;
 use crate::eigen::{Operator, Wanted, lanczos};
 use crate::ldlt::{Kind, Symmetric};
+use crate::mass::{drilling_products, model_mass, rotated};
 use crate::sparse::{Csr, ElementMatrix, NodeGraph, Scatter};
 use crate::system::{
     InitialState, Mesh, StructuralKernel, add_thermal_loads, inelastic_warnings, kind_block, kind_spread, loads, pipe_pressures, prescribed,
@@ -201,13 +203,13 @@ pub struct FrequencyResult {
     /// The coupled reference points' names and labels.
     pub reference_points: Vec<(String, u32)>,
     pub modes: Vec<Mode>,
-    /// Mass of the model.
+    /// Mass of the model. This, its centre and its inertia are [`crate::model_mass`]'s.
     pub total_mass: f64,
     pub stats: Stats,
     pub warnings: Vec<String>,
     /// Total translational mass along each axis (`r_dᵀ M r_d`, for X, Y, Z).
     pub total_mass_axis: [f64; 3],
-    /// Centre of mass computed from the assembled mass matrix.
+    /// Centre of mass.
     pub center_of_mass: [f64; 3],
     /// Total rotational moments of inertia `[I_xx, I_yy, I_zz]` about [`Self::center_of_mass`].
     pub total_inertia: [f64; 3],
@@ -921,117 +923,47 @@ pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOpt
     let Assembled { k, m } = assemble(&mesh, &graph, Some(options.mass))?;
     fieldcraft_model::progress::check()?;
     let m = m.ok_or_else(|| Error::Internal("mass matrix".into()))?;
-    // Rigid-body influence vectors r_0..r_5 (unit translations along X, Y, Z, then unit rotations
-    // about X, Y, Z through the centre of mass) on the full DOF space. r_dᵀ M r_d is the mass along
-    // axis d, and the first moments give the exact centre of mass (consistent mass, lumped mass,
-    // beams, shells, point masses). Only motions that are rigid in the model's own space count: a
-    // plane model has X and Y translation and rotation about Z; an axisymmetric model (axis Y, the
-    // body of revolution) has axial translation and, with twist, rotation about its axis; a
-    // radial translation or a rotation about a radial axis is not axisymmetric.
-    let theory = mesh.theory;
-    let rigid_translation = match theory {
-        None => [true; 3],
-        Some(Theory::Axisymmetric) => [false, true, false],
-        Some(_) => [true, true, false],
+    // The mass, centre and inertia of the model, the one calculation the mass check also makes
+    // ([`crate::mass`]). Only motions that are rigid in the model's own space count: a plane model
+    // has X and Y translation and rotation about Z; an axisymmetric model (axis Y, the body of
+    // revolution) has axial translation and, with twist, rotation about its axis; a radial
+    // translation or a rotation about a radial axis is not axisymmetric.
+    let rigid = match mesh.theory {
+        None => [true; 6],
+        Some(Theory::Axisymmetric) => [false, true, false, false, mesh.twist, false],
+        Some(_) => [true, true, false, false, false, true],
     };
-    let rigid_rotation = match theory {
-        None => [true; 3],
-        Some(Theory::Axisymmetric) => [false, mesh.twist, false],
-        Some(_) => [false, false, true],
-    };
-    let slot_xyz = |slot: usize| -> Result<[f64; 3]> {
-        mesh.xyz
-            .get(slot)
-            .copied()
-            .or_else(|| slot.checked_sub(mesh.labels.len()).and_then(|k| mesh.points.get(k)).map(|p| p.xyz))
-            .ok_or_else(|| Error::Internal(format!("degree of freedom slot {slot} has no position")))
-    };
-    let mut r_full: Vec<Vec<f64>> = vec![vec![0.0; m.n]; 6];
+    let body = model_mass(model, &[], options.mass)?.total;
+    let total_mass = body.mass();
+    let center_of_mass = body.center();
+    let inertia = body.inertia_about(center_of_mass);
+    let total_mass_axis = std::array::from_fn(|d| if rigid[d] { body.axis()[d] } else { 0.0 });
+    let total_inertia = std::array::from_fn(|a| if rigid[a + 3] { inertia[a][a] } else { 0.0 });
+    // M r_d of the rigid-body influence vectors r_0..r_5 on the full DOF space: unit translations
+    // along X, Y, Z, then unit rotations about X, Y, Z through the centre of mass,
+    // u = θ × (p − x_c), with the rotation θ itself on a rotation DOF (Chopra §13.2; Bathe §9.3).
     let mut mr_full: Vec<Vec<f64>> = vec![vec![0.0; m.n]; 6];
-    for dof in 0..m.n {
-        let Some((_, kind)) = mesh.layout.locate(dof) else { continue };
-        let axis = match kind {
-            DofKind::Ux => 0,
-            DofKind::Uy => 1,
-            DofKind::Uz => 2,
-            _ => continue,
-        };
-        if rigid_translation[axis] {
-            r_full[axis][dof] = 1.0;
-        }
-    }
-    let mut total_mass_axis = [0.0; 3];
-    for d in 0..3 {
-        m.mul(&r_full[d], &mut mr_full[d]);
-        total_mass_axis[d] = r_full[d].iter().zip(&mr_full[d]).map(|(a, b)| a * b).sum();
-    }
-    let active_axes = rigid_translation.iter().filter(|r| **r).count();
-    let total_mass = total_mass_axis.iter().sum::<f64>() / active_axes.max(1) as f64;
-    // Centre of mass from the translational mass products M r_d; a body of revolution has it on
-    // its axis.
-    let mut moment = [0.0; 3];
-    let mut weight_sum = 0.0;
-    for d in (0..3).filter(|d| total_mass_axis[*d] > 0.0) {
-        weight_sum += total_mass_axis[d];
-        for dof in 0..m.n {
-            let rv = r_full[d][dof];
-            if rv != 0.0
-                && let Some((slot, _)) = mesh.layout.locate(dof)
-            {
-                let p = slot_xyz(slot)?;
-                let w = rv * mr_full[d][dof];
-                for (acc, x) in moment.iter_mut().zip(p) {
-                    *acc += w * x;
+    let mut motion = vec![0.0; m.n];
+    for (d, products) in mr_full.iter_mut().enumerate().filter(|(d, _)| rigid[*d]) {
+        for slot in 0..mesh.layout.slots() {
+            let turned = if d < 3 { [0.0; 3] } else { rotated(d - 3, sub(mesh.slot_xyz(slot)?, center_of_mass)) };
+            for (dof, kind) in mesh.layout.range(slot).zip(mesh.layout.kinds(slot).iter()) {
+                if let (Some(u), Some(along)) = (motion.get_mut(dof), kind.direction()) {
+                    *u = if along == d { 1.0 } else { turned.get(along).copied().unwrap_or(0.0) };
                 }
             }
         }
+        m.mul(&motion, products);
     }
-    let mut center_of_mass = if weight_sum > 0.0 { moment.map(|v| v / weight_sum) } else { [0.0; 3] };
-    if theory == Some(Theory::Axisymmetric) {
-        center_of_mass[0] = 0.0;
-        center_of_mass[2] = 0.0;
-    }
-    // Rotational influence vectors u = θ × (p − x_c), with the rotation θ itself on a rotation
-    // DOF (Chopra §13.2; Bathe §9.3).
-    for dof in 0..m.n {
-        let Some((slot, kind)) = mesh.layout.locate(dof) else { continue };
-        let p = slot_xyz(slot)?;
-        let [dx, dy, dz] = [p[0] - center_of_mass[0], p[1] - center_of_mass[1], p[2] - center_of_mass[2]];
-        if rigid_rotation[0] {
-            // RX: θ = (1, 0, 0) => u = (0, -dz, dy)
-            r_full[3][dof] = match kind {
-                DofKind::Uy => -dz,
-                DofKind::Uz => dy,
-                DofKind::Rx => 1.0,
-                _ => 0.0,
-            };
-        }
-        if rigid_rotation[1] {
-            // RY: θ = (0, 1, 0) => u = (dz, 0, -dx)
-            r_full[4][dof] = match kind {
-                DofKind::Ux => dz,
-                DofKind::Uz => -dx,
-                DofKind::Ry => 1.0,
-                _ => 0.0,
-            };
-        }
-        if rigid_rotation[2] {
-            // RZ: θ = (0, 0, 1) => u = (-dy, dx, 0)
-            r_full[5][dof] = match kind {
-                DofKind::Ux => -dy,
-                DofKind::Uy => dx,
-                DofKind::Rz => 1.0,
-                _ => 0.0,
-            };
+    drop(motion);
+    // The drilling inertia of shells is the mass matrix's, not the body's: it takes no part.
+    if let Some(drilling) = drilling_products(&mesh, options.mass)? {
+        for (a, extra) in drilling.iter().enumerate().filter(|(a, _)| rigid[a + 3]) {
+            for (v, x) in mr_full[a + 3].iter_mut().zip(extra) {
+                *v -= x;
+            }
         }
     }
-    let mut total_inertia = [0.0; 3];
-    for a in 0..3 {
-        let d = a + 3;
-        m.mul(&r_full[d], &mut mr_full[d]);
-        total_inertia[a] = r_full[d].iter().zip(&mr_full[d]).map(|(u, v)| u * v).sum();
-    }
-    drop(r_full);
     let neq = red.neq();
     if neq == 0 {
         return Err(Error::Invalid("every degree of freedom is held; there is nothing to vibrate".into()));

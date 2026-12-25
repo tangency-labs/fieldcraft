@@ -30,7 +30,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use fieldcraft_model::{
-    Elastic, ElementKind, Hyperelastic, Integration, Load, Model, Resolved, SectionKind, Step, Target, centrifugal_acceleration, step_temperatures,
+    BeamTheory, Elastic, ElementKind, Hyperelastic, Integration, Load, Model, Resolved, SectionKind, Step, Target, centrifugal_acceleration,
+    step_temperatures,
 };
 
 use crate::analysis::MassKind;
@@ -404,6 +405,29 @@ pub enum Section {
     AxiShell(ShellSection),
 }
 
+impl Section {
+    /// That of a shell or beam section; `None` for a section of another kind.
+    pub(crate) fn of(kind: &SectionKind, elastic: &Elastic, theory: BeamTheory) -> fieldcraft_fem::Result<Option<Section>> {
+        Ok(Some(match kind {
+            SectionKind::Shell { thickness, offset, .. } => Section::Shell(ShellSection::new(*thickness, *offset, elastic)?),
+            SectionKind::AxisymmetricShell { thickness } => Section::AxiShell(ShellSection::new(*thickness, 0.0, elastic)?),
+            SectionKind::Beam { profile, orientation } => {
+                Section::Beam { section: BeamSection::new(profile, elastic, theory)?, orientation: *orientation }
+            }
+            _ => return Ok(None),
+        }))
+    }
+}
+
+/// What a model has of trusses or beams, which an axisymmetric one refuses.
+pub(crate) fn line_sections(model: &Model) -> Option<&'static str> {
+    model.sections().values().find_map(|s| match s.kind {
+        SectionKind::Rod { .. } => Some("trusses"),
+        SectionKind::Beam { .. } => Some("beams"),
+        _ => None,
+    })
+}
+
 /// A shell or beam element ready for its kernel: six degrees of freedom per node.
 #[derive(Debug, Clone)]
 pub struct Structural {
@@ -428,19 +452,22 @@ pub enum StructuralKernel {
 
 impl Structural {
     pub fn kernel(&self) -> Result<StructuralKernel> {
-        let k = match self.section {
-            Section::Shell(s) => Shell::new(self.kind, &self.xyz, s).map(StructuralKernel::Shell),
-            Section::Beam { section, orientation } if self.kind == ElementKind::Beam3 => {
-                Beam3::new(&self.xyz, orientation, section).map(|b| StructuralKernel::Beam3(Box::new(b)))
-            }
-            Section::Beam { section, orientation } => Beam::new(&self.xyz, orientation, section).map(StructuralKernel::Beam),
-            Section::AxiShell(s) => AxiShell::new(&self.xyz, s).map(StructuralKernel::AxiShell),
-        };
-        k.map_err(|e| Error::element(self.label, e))
+        StructuralKernel::new(self.kind, &self.xyz, &self.section).map_err(|e| Error::element(self.label, e))
     }
 }
 
 impl StructuralKernel {
+    pub fn new(kind: ElementKind, xyz: &[[f64; 3]], section: &Section) -> fieldcraft_fem::Result<StructuralKernel> {
+        match *section {
+            Section::Shell(s) => Shell::new(kind, xyz, s).map(StructuralKernel::Shell),
+            Section::Beam { section, orientation } if kind == ElementKind::Beam3 => {
+                Beam3::new(xyz, orientation, section).map(|b| StructuralKernel::Beam3(Box::new(b)))
+            }
+            Section::Beam { section, orientation } => Beam::new(xyz, orientation, section).map(StructuralKernel::Beam),
+            Section::AxiShell(s) => AxiShell::new(xyz, s).map(StructuralKernel::AxiShell),
+        }
+    }
+
     pub fn stiffness(&self) -> fieldcraft_fem::Result<Matrix> {
         match self {
             StructuralKernel::Shell(s) => s.stiffness(),
@@ -476,7 +503,7 @@ impl StructuralKernel {
 }
 
 /// The matrix with `values` on its diagonal.
-fn diagonal(values: &[f64]) -> Matrix {
+pub(crate) fn diagonal(values: &[f64]) -> Matrix {
     let mut m = Matrix::zeros(values.len());
     for (i, v) in values.iter().enumerate() {
         m.add(i, i, *v);
@@ -644,6 +671,12 @@ impl Mesh {
         self.layout.locate(dof).map(|(_, kind)| kind)
     }
 
+    /// The position of layout slot `slot` (a mesh node or reference point).
+    pub(crate) fn slot_xyz(&self, slot: usize) -> Result<[f64; 3]> {
+        let point = || slot.checked_sub(self.labels.len()).and_then(|k| self.points.get(k)).map(|p| p.xyz);
+        self.xyz.get(slot).copied().or_else(point).ok_or_else(|| Error::Internal(format!("degree of freedom slot {slot} has no position")))
+    }
+
     /// What a degree of freedom is, in the user's terms.
     pub fn describe_dof(&self, dof: usize) -> String {
         let Some((slot, kind)) = self.layout.locate(dof) else { return format!("degree of freedom {dof}") };
@@ -665,18 +698,10 @@ impl Mesh {
         // A model is 2D as a whole (the model check refuses a mix).
         let planar = model.sections().iter().map(|(name, s)| model_theory(model, name, s)).find_map(Result::transpose).transpose()?;
         if matches!(planar, Some(Theory::Axisymmetric))
-            && let Some(what) = model
-                .sections()
-                .values()
-                .find_map(|s| match s.kind {
-                    SectionKind::Rod { .. } => Some("trusses"),
-                    SectionKind::Beam { .. } => Some("beams"),
-                    _ => None,
-                })
-                .or_else(|| {
-                    (!model.masses().is_empty() || !model.springs().is_empty() || !model.connectors().is_empty())
-                        .then_some("point masses, springs, dashpots and connectors")
-                })
+            && let Some(what) = line_sections(model).or_else(|| {
+                (!model.masses().is_empty() || !model.springs().is_empty() || !model.connectors().is_empty())
+                    .then_some("point masses, springs, dashpots and connectors")
+            })
         {
             return Err(Error::NotSupported(format!("{what} in axisymmetric models")));
         }
@@ -711,30 +736,22 @@ impl Mesh {
                 fieldcraft_fem::Error::NotSupported(m) => Error::NotSupported(format!("section `{name}`: {m}")),
                 e => Error::Invalid(format!("section `{name}`, material `{}`: {e}", section.material)),
             };
-            let shared = match &section.kind {
-                SectionKind::Shell { thickness, offset, .. } => {
+            match &section.kind {
+                SectionKind::Shell { .. } => {
                     if section.formulation.integration == Integration::Reduced {
                         warnings.push(format!(
                             "section `{name}`: shells are MITC elements with full integration; reduced integration is solved the same way"
                         ));
                     }
-                    Some(Section::Shell(ShellSection::new(*thickness, *offset, elastic).map_err(bad)?))
                 }
-                SectionKind::Beam { profile, orientation } => {
-                    if planar.is_some() && (orientation[0] != 0.0 || orientation[1] != 0.0) {
-                        return Err(Error::Invalid(format!(
-                            "section `{name}`: in a 2D model a beam's orientation vector is along Z (the profile's width out of the plane, its height in it)"
-                        )));
-                    }
-                    Some(Section::Beam {
-                        section: BeamSection::new(profile, elastic, section.formulation.beam_theory).map_err(bad)?,
-                        orientation: *orientation,
-                    })
+                SectionKind::Beam { orientation, .. } if planar.is_some() && (orientation[0] != 0.0 || orientation[1] != 0.0) => {
+                    return Err(Error::Invalid(format!(
+                        "section `{name}`: in a 2D model a beam's orientation vector is along Z (the profile's width out of the plane, its height in it)"
+                    )));
                 }
-                SectionKind::AxisymmetricShell { thickness } => Some(Section::AxiShell(ShellSection::new(*thickness, 0.0, elastic).map_err(bad)?)),
-                _ => None,
-            };
-            if let Some(body) = shared {
+                _ => {}
+            }
+            if let Some(body) = Section::of(&section.kind, elastic, section.formulation.beam_theory).map_err(bad)? {
                 for &label in &set.elements {
                     let el = model.element(label).ok_or_else(|| Error::Invalid(format!("element {label} is missing")))?;
                     let body = match body {
