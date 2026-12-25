@@ -208,7 +208,7 @@ pub fn solve_magnetostatic(model: &Model, step: Option<&str>, limits: &Limits) -
         }
     }
     let fixed = prescribed(model, &resolved, &mesh, step)?;
-    let budget = Budget { max_bytes: limits.max_factor_entries.saturating_mul(8), pattern_entries: graph.entries(layout), matrices: 1 };
+    let budget = Budget { max_bytes: limits.max_store_entries().saturating_mul(8), pattern_entries: graph.entries(layout), matrices: 1 };
     let eqs = Reduction::ordered(layout, std::iter::empty(), &graph, &mesh.xyz, &[], |_| Ok(fixed), budget)?;
     if eqs.neq() == 0 {
         return Err(Error::Invalid("every magnetic potential is prescribed; there is nothing to solve".into()));

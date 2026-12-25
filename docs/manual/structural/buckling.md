@@ -45,7 +45,7 @@ The first `load_factor` in the reply times the applied loads is the critical loa
 |---|---|---|---|
 | `step` | step name | the only buckling step | |
 | `max_dofs` | 1 to 6 000 000 | 6 000 000 | may only be lowered |
-| `max_factor_entries` | 1 to 2 000 000 000 | 400 000 000 | factor entries, also bounding the Lanczos basis ([Linear solvers](linear-solvers.md#memory-limits)) |
+| `max_factor_entries` | 1 to 2 000 000 000, or more with memory | 400 000 000 | factor entries, also bounding the Lanczos basis ([Linear solvers](linear-solvers.md#memory-limits)) |
 | `max_iterations` | 1 to 3000 | 3000 | cap on the Lanczos vectors; may only be lowered |
 | `threads` | 1 to 256 | the session's | changes the time, never the result |
 
@@ -119,7 +119,7 @@ the scale; a mode with no translation at all is scaled by its largest rotation.
    returned are those above it".
 5. **Lanczos** as for [natural frequencies](frequency.md#algorithm): block size 6, full
    reorthogonalization, relative residual 10⁻⁹, the basis capped by `max_iterations` and by
-   `max_factor_entries` / (2 n). Without a shift, positive θ give the load factors and the
+   min(`max_factor_entries`, 2 000 000 000) / (2 n). Without a shift, positive θ give the load factors and the
    converged negative θ the reversed-load factors; with a positive shift the load factors returned
    are those above σ.
 6. **Modes.** Each expanded to every node and scaled to a largest translation of 1. Fewer than

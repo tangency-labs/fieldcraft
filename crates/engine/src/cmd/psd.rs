@@ -64,7 +64,7 @@ fn run_psd(s: &mut Session, p: &Value) -> Result<Value> {
     };
 
     let input = PsdInput { direction, damping, table, interpolation, max_modes };
-    let limits = super::solve::limits(p)?;
+    let limits = super::solve::limits(s, p)?;
     let out = solve_psd(&s.model, freq, &input, &limits)?;
 
     let mut probed = Vec::with_capacity(requested_nodes.len());

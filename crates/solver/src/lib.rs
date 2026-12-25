@@ -119,7 +119,8 @@ impl Error {
 pub struct Limits {
     /// Degrees of freedom of the mesh.
     pub max_dofs: usize,
-    /// Entries of the Cholesky factor (8 bytes each); also bounds the Lanczos basis memory.
+    /// Entries of the Cholesky factor (8 bytes each); also bounds the reduced matrices and the
+    /// Lanczos basis ([`Limits::max_store_entries`]).
     pub max_factor_entries: usize,
     /// Lanczos vectors (iterations × block size).
     pub max_lanczos_vectors: usize,
@@ -135,9 +136,18 @@ pub struct Limits {
 impl Limits {
     pub const MAX_DOFS: usize = 6_000_000;
     pub const MAX_FACTOR_ENTRIES: usize = 400_000_000;
+    /// The most [`Limits::max_store_entries`] allows, however far `max_factor_entries` is raised.
+    pub const MAX_STORE_ENTRIES: usize = 2_000_000_000;
     pub const MAX_LANCZOS_VECTORS: usize = 3_000;
     pub const MAX_NEWTON_ITERATIONS: usize = 100_000;
     pub const MAX_RESULT_VALUES: usize = 50_000_000;
+
+    /// Entries (8 bytes each) of each store held beside the factor: the reduced matrices and the
+    /// Lanczos basis. The factor's cap up to [`Limits::MAX_STORE_ENTRIES`], so that a factor
+    /// allowed half the machine's memory does not allow each of them another half.
+    pub fn max_store_entries(&self) -> usize {
+        self.max_factor_entries.min(Limits::MAX_STORE_ENTRIES)
+    }
 }
 
 impl Default for Limits {
@@ -158,12 +168,29 @@ mod tests {
 
     #[test]
     fn factor_limit_estimates_bytes_without_allocating_the_factor() {
-        for (entries, bytes) in [(467_000_000, "3736000000"), (2_000_000_000, "16000000000")] {
+        for (entries, bytes) in [(467_000_000u64, "3736000000"), (2_000_000_000, "16000000000"), (8_000_000_000, "64000000000")] {
+            let Ok(entries) = usize::try_from(entries) else {
+                continue;
+            };
             let e = Error::factor_limit(entries, 400_000_000).to_string();
             assert!(e.contains(&format!("{entries} entries ({bytes} bytes of factor values alone")), "{e}");
             assert!(e.contains("indices and workspace are additional"), "{e}");
             assert!(e.contains("limit is 400000000 entries"), "{e}");
             assert!(e.contains("raise max_factor_entries"), "{e}");
+        }
+    }
+
+    #[test]
+    fn max_store_entries_stops_at_the_fixed_store_cap() {
+        for (factor, expected) in [
+            (1, 1),
+            (Limits::MAX_FACTOR_ENTRIES, Limits::MAX_FACTOR_ENTRIES),
+            (Limits::MAX_STORE_ENTRIES, Limits::MAX_STORE_ENTRIES),
+            (Limits::MAX_STORE_ENTRIES + 1, Limits::MAX_STORE_ENTRIES),
+            (usize::MAX, Limits::MAX_STORE_ENTRIES),
+        ] {
+            let limits = Limits { max_factor_entries: factor, ..Limits::default() };
+            assert_eq!(limits.max_store_entries(), expected, "{factor}");
         }
     }
 }

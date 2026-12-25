@@ -54,7 +54,7 @@ loads are refused by the solve, and so is contact.
 | `step` | step name | the only harmonic step | |
 | `mass` | `consistent`, `lumped` | `consistent` | the mass matrix |
 | `max_dofs` | 1 to 6 000 000 | 6 000 000 | may only be lowered |
-| `max_factor_entries` | 1 to 2 000 000 000 | 400 000 000 | factor entries; a complex entry counts twice ([Linear solvers](linear-solvers.md#memory-limits)) |
+| `max_factor_entries` | 1 to 2 000 000 000, or more with memory | 400 000 000 | factor entries; a complex entry counts twice ([Linear solvers](linear-solvers.md#memory-limits)) |
 | `max_result_values` | 1 to 50 000 000 | 50 000 000 | the real and imaginary parts kept at every node and frequency; may only be lowered |
 | `threads` | 1 to 256 | the session's | changes the time, never the result |
 

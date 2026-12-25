@@ -62,7 +62,7 @@ Step-level fields belong beside `procedure` (not inside it):
 | `step` | step name | the only implicit dynamic step | |
 | `mass` | `consistent`, `lumped` | `consistent` | the mass matrix |
 | `max_dofs` | 1 to 6 000 000 | 6 000 000 | may only be lowered |
-| `max_factor_entries` | 1 to 2 000 000 000 | 400 000 000 | factor entries ([Linear solvers](linear-solvers.md#memory-limits)) |
+| `max_factor_entries` | 1 to 2 000 000 000, or more with memory | 400 000 000 | factor entries ([Linear solvers](linear-solvers.md#memory-limits)) |
 | `max_output_values` | 1 to 50 000 000 | 50 000 000 | numbers kept in frames and histories together (8 bytes each); may only be lowered |
 | `threads` | 1 to 256 | the session's | changes the time, never the result |
 

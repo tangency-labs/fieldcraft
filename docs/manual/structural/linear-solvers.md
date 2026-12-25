@@ -29,7 +29,7 @@ threads with the same result as on one.
 
 | Field | Value | Default | Meaning |
 |---|---|---|---|
-| `max_factor_entries` | 1 to 2 000 000 000 | 400 000 000 | cap on the entries of the factor L (8 bytes each); may be raised deliberately for one solve |
+| `max_factor_entries` | 1 to 2 000 000 000, or more with memory | 400 000 000 | cap on the entries of the factor L (8 bytes each); may be raised deliberately for one solve |
 | `max_dofs` | 1 to 6 000 000 | 6 000 000 | cap on the model's unknowns; may only be lowered |
 | `max_iterations` | 1 to 3000 | 3000 | frequency and buckling: cap on the Lanczos vectors; may only be lowered |
 | `threads` | 1 to 256 | the session's (`FIELDCRAFT_THREADS` or the cores) | changes the time, never the result |
@@ -208,11 +208,15 @@ not to be positive definite, LDLᵀ on the same symbolic factorization.
 
 `solve.static`, `solve.nonlinear`, `solve.heat`, `solve.frequency` and `solve.buckle` accept
 `max_factor_entries`: 400 000 000 by default, or an explicit whole number from 1 to
-2 000 000 000. `{"step": "Load", "max_factor_entries": 500000000}` deliberately raises the cap
-for that solve; it does not change the default of later solves. The other work and iteration caps
-can only be lowered.
+2 000 000 000, or up to one entry per 16 bytes of physical memory where that is more (8 000 000 000
+on a 128 GB machine; a container's memory limit counts, and the browser keeps 2 000 000 000).
+`{"step": "Load", "max_factor_entries": 500000000}` deliberately raises the cap for that solve; it
+does not change the default of later solves. The other work and iteration caps can only be
+lowered. `solve.driven` accepts at most 2 000 000 000 on every machine: its port matrices and
+right-hand sides are held to the same cap.
 
-Each factor value is 8 bytes: the default allows 3.2 GB of values, and the ceiling 16 GB. These
+Each factor value is 8 bytes: the default allows 3.2 GB of values, and the ceiling 16 GB or half
+the physical memory, whichever is more. The memory other programs use is not looked at. These
 are factor values alone, not total RAM: indices, assembled matrices, numeric workspace and other
 solver storage need additional memory. Raising the cap neither reserves memory nor guarantees
 that it is available. A factor over the cap is reported before its values are allocated, with the
@@ -220,7 +224,7 @@ required entry count and its byte estimate: "the factorization needs N entries (
 values alone; indices and workspace are additional); the limit is M entries (refine less or raise
 max_factor_entries)". An allocation that fails is "not enough memory for the factorization (N
 entries)". 32-bit builds remain limited by addressable allocation sizes. The ceiling is defined
-once, as `FACTOR_ENTRY_CEILING` in `crates/engine/src/cmd/solve.rs`.
+once, as `factor_ceiling` in `crates/engine/src/cmd/solve.rs`.
 
 **Workspace.** Beyond the factor's values, the numeric factorization takes memory for its dense
 kernels: the product of an update until it is subtracted (no more than about the rows times the
@@ -233,9 +237,10 @@ its tile is done. The supernodes above the subtree tasks are factored one at a t
 products of several updates at once, `BATCH_BYTES` (32 MB) in all on any number of threads; an
 update whose product is larger is held alone, as every update is inside a task and on one thread.
 
-The same entry budget guards two more stores:
+The same entry budget, up to 2 000 000 000 entries (`Limits::MAX_STORE_ENTRIES`; a cap raised
+further is the factor's alone), guards two more stores:
 
-- **Constraint reduction** (`constraints::Budget`, 8 × `max_factor_entries` bytes over the matrices
+- **Constraint reduction** (`constraints::Budget`, 8 bytes per entry of the budget over the matrices
   being reduced): a held distributing coupling makes every coupled node depend on every other, a
   dense (3N)² block, estimated from the rows and refused before anything is built ("distributing
   coupling `name` couples N nodes and its reference point is held …; split the surface into
@@ -243,8 +248,8 @@ The same entry budget guards two more stores:
   counts its entries and stops at the budget before allocating ("reduced matrices need more
   than …").
 - **The Lanczos basis** (vectors and their mass products, 2 n × vectors): at most
-  `max_factor_entries` / (2 n) vectors, within `max_iterations`. At 6 000 000 equations this is 33
-  vectors with the default cap and 166 at the ceiling.
+  the budget / (2 n) vectors, within `max_iterations`. At 6 000 000 equations this is 33
+  vectors with the default cap and 166 from 2 000 000 000 entries up.
 
 ## Algorithm
 
@@ -396,9 +401,9 @@ CI on any change of a frozen result beyond its band (10⁻⁹ of the value).
 | `crates/solver/src/ldlt.rs` | `LdltFactor`, `Inertia`, `Kind`, `Symmetric` (`new`, `solve`, `solve_refined`, `inertia`) |
 | `crates/solver/src/constraints.rs` | `Reduction`, `Budget` |
 | `crates/solver/src/analysis.rs` | `pattern`, `factor_raw`, `factor_symmetric`, `factor_error`, `budget`, `lanczos_basis` |
-| `crates/solver/src/lib.rs` | `Limits`, `Error::factor_limit` |
+| `crates/solver/src/lib.rs` | `Limits`, `Limits::max_store_entries`, `Error::factor_limit` |
 | `crates/solver/tests/speed.rs` | the static solve's times on a tet10 and a hex20 block |
-| `crates/engine/src/cmd/solve.rs` | `limits`, `FACTOR_ENTRY_CEILING`, `threads` |
+| `crates/engine/src/cmd/solve.rs` | `limits`, `FACTOR_ENTRY_CEILING`, `factor_ceiling`, `threads` |
 
 ## References
 

@@ -321,7 +321,7 @@ struct Setup<'a> {
 }
 
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
-    let limits = limits(p)?;
+    let limits = limits(s, p)?;
     let threads = threads(s, p)?;
     // Every body's options but its cell size.
     let settings = options(p, 1.0)?;
