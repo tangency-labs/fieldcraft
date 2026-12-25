@@ -47,41 +47,41 @@ pub const DELETE: CommandSpec = CommandSpec {
     run: delete,
 };
 
-fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(super) fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(super) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(super) fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
-fn norm(a: [f64; 3]) -> f64 {
+pub(super) fn norm(a: [f64; 3]) -> f64 {
     dot(a, a).sqrt()
 }
 
 /// `a + t b`.
-fn along(a: [f64; 3], t: f64, b: [f64; 3]) -> [f64; 3] {
+pub(super) fn along(a: [f64; 3], t: f64, b: [f64; 3]) -> [f64; 3] {
     [a[0] + t * b[0], a[1] + t * b[1], a[2] + t * b[2]]
 }
 
 /// The area centroid and area vector (outward) of an element face, by the triangles of its corners.
-struct Facet {
-    centroid: [f64; 3],
+pub(super) struct Facet {
+    pub centroid: [f64; 3],
     vector: [f64; 3],
 }
 
 /// The corner positions of an element face.
-fn corners(model: &Model, face: ElementFace) -> Option<Vec<[f64; 3]>> {
+pub(super) fn corners(model: &Model, face: ElementFace) -> Option<Vec<[f64; 3]>> {
     let nodes = model.face_nodes(face)?;
     let count = if nodes.len() == 3 || nodes.len() == 6 { 3 } else { 4 };
     nodes.iter().take(count).map(|&n| model.node(n).map(|n| n.xyz)).collect()
 }
 
-fn facet(corners: &[[f64; 3]]) -> Option<Facet> {
+pub(super) fn facet(corners: &[[f64; 3]]) -> Option<Facet> {
     let (&o, rest) = corners.split_first()?;
     let (mut area, mut moment, mut vector) = (0.0, [0.0; 3], [0.0; 3]);
     for (&a, &b) in rest.iter().zip(rest.iter().skip(1)) {
@@ -240,7 +240,7 @@ impl Names {
 }
 
 /// Refuse a connection's name when `longest`, the longest name made from it, is longer than names may be.
-fn short_enough(name: &str, longest: usize) -> Result<()> {
+pub(super) fn short_enough(name: &str, longest: usize) -> Result<()> {
     match longest.saturating_sub(MAX_NAME_LEN) {
         0 => Ok(()),
         _ => {
@@ -292,7 +292,7 @@ fn bearings_of_holes(s: &mut Session, p: &Value, holes: &str, diameter: f64, nam
 
 /// The round profile of a shank or a nugget, whose section constants (up to the fourth power of
 /// its diameter) must be numbers.
-fn round(diameter: f64) -> Result<BeamProfile> {
+pub(super) fn round(diameter: f64) -> Result<BeamProfile> {
     let fourth = diameter * diameter * diameter * diameter;
     if diameter > 0.0 && fourth > 0.0 && fourth.is_finite() {
         Ok(BeamProfile::Circle { radius: diameter / 2.0 })
@@ -301,13 +301,51 @@ fn round(diameter: f64) -> Result<BeamProfile> {
     }
 }
 
+/// One end of a fastener's beam: the names of the reference point its node follows (and of the
+/// coupling that spreads the point over a face), of the set of that node (and of the coupling that
+/// holds it to the point), and of the set of the face.
+pub(super) struct End<'a> {
+    pub point: &'a str,
+    pub held: &'a str,
+    pub face: &'a str,
+}
+
+/// Fasten the beam's end node `label` to the element faces of `end.face`, about the node.
+pub(super) fn fasten(model: &mut Model, end: &End, label: u32) -> Result<()> {
+    let xyz = model.node(label).ok_or_else(|| EngineError::Params(format!("node {label} is not in the mesh")))?.xyz;
+    model.add_reference_point(end.point, ReferencePoint { xyz, label: 0 })?;
+    model.add_set(end.held, Set { nodes: vec![label], ..Set::default() })?;
+    let coupling = |set: &str, kind| Coupling { reference_point: end.point.to_string(), set: set.to_string(), kind, dofs: Dofs::all() };
+    model.add_coupling(end.point, coupling(end.face, CouplingKind::Distributing))?;
+    model.add_coupling(end.held, coupling(end.held, CouplingKind::Kinematic))?;
+    Ok(())
+}
+
+/// Whether `end`'s point, set and couplings are those [`fasten`] makes.
+pub(super) fn is_fastened(model: &Model, end: &End, node: u32) -> bool {
+    let on = |coupling: &str, set: &str| model.coupling(coupling).is_some_and(|c| c.reference_point == end.point && c.set == set);
+    on(end.point, end.face)
+        && on(end.held, end.held)
+        && model.reference_point(end.point).is_some()
+        && model.set(end.held).is_some_and(|h| h.nodes == [node])
+}
+
+/// Undo [`fasten`]. The face's set stays; the node can go once its element has.
+pub(super) fn unfasten(model: &mut Model, end: &End) -> Result<()> {
+    model.remove_coupling(end.point)?;
+    model.remove_coupling(end.held)?;
+    model.remove_set(end.held)?;
+    model.remove_reference_point(end.point)?;
+    Ok(())
+}
+
 /// A label after the highest in use.
-fn next(last: Option<&u32>) -> Result<u32> {
+pub(super) fn next(last: Option<&u32>) -> Result<u32> {
     last.map_or(Some(1), |l| l.checked_add(1)).ok_or_else(|| EngineError::Params("no label is left for the bolt's beam".into()))
 }
 
 /// A node label after `last` that no reference point has.
-fn next_node(model: &Model, last: Option<&u32>) -> Result<u32> {
+pub(super) fn next_node(model: &Model, last: Option<&u32>) -> Result<u32> {
     let taken: std::collections::BTreeSet<u32> = model.reference_points().values().map(|p| p.label).collect();
     let mut label = next(last)?;
     while taken.contains(&label) {
@@ -375,11 +413,7 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
     let mut ends = Vec::new();
     for (i, b) in bearings.iter().enumerate() {
         let (Some(point), Some(held), Some(&label)) = (names.points.get(i), names.nodes.get(i), nodes.get(i)) else { continue };
-        s.model.add_reference_point(point, ReferencePoint { xyz: b.centre, label: 0 })?;
-        s.model.add_set(held, Set { nodes: vec![label], ..Set::default() })?;
-        let coupling = |set: &String, kind| Coupling { reference_point: point.clone(), set: set.clone(), kind, dofs: Dofs::all() };
-        s.model.add_coupling(point, coupling(&b.set, CouplingKind::Distributing))?;
-        s.model.add_coupling(held, coupling(held, CouplingKind::Kinematic))?;
+        fasten(&mut s.model, &End { point, held, face: &b.set }, label)?;
         let mut end = json!({"reference_point": point, "set": b.set, "xyz": b.centre, "area": b.area, "node": label});
         if let Some(ring) = rings.as_ref().and_then(|r| r.get(i)) {
             end["ring_area"] = json!(ring);
@@ -393,9 +427,14 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(reply)
 }
 
+/// Whether the section `name` is the round beam of the connection of that name, on its set.
+pub(super) fn is_round_section_of(model: &Model, name: &str) -> bool {
+    model.section(name).is_some_and(|s| s.set == name && matches!(s.kind, SectionKind::Beam { profile: BeamProfile::Circle { .. }, .. }))
+}
+
 /// Refuse to delete a beam that is in a set, or one of whose nodes is or a step watches: they would
 /// keep labels that no longer exist.
-fn not_in_use(model: &Model, element: u32, nodes: &[u32]) -> Result<()> {
+pub(super) fn not_in_use(model: &Model, element: u32, nodes: &[u32]) -> Result<()> {
     let holds = |set: &Set| {
         let on =
             set.edges.iter().map(|e| e.element).chain(set.faces.iter().map(|f| f.element)).chain(set.elements.iter().copied()).any(|e| e == element);
@@ -420,37 +459,31 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     let names = Names::of(&name);
     let missing = || EngineError::Params(format!("`{name}` names no bolt made by interaction.bolt"));
     let shank = s.model.set(&name).ok_or_else(missing)?.elements.clone();
-    let whole = s.model.section(&name).is_some_and(|sec| matches!(sec.kind, SectionKind::Beam { profile: BeamProfile::Circle { .. }, .. }))
-        && names.points.iter().zip(&names.nodes).all(|(point, held)| {
-            [point, held].iter().all(|c| s.model.coupling(c).is_some_and(|c| c.reference_point == *point)) && s.model.set(held).is_some()
-        });
+    let own = is_round_section_of(&s.model, &name);
     let &[element] = shank.as_slice() else { return Err(missing()) };
-    let ends = s.model.element(element).filter(|e| e.kind == ElementKind::Beam2).map(|e| e.nodes.clone()).ok_or_else(missing)?;
-    // The beam is the one the couplings hold, and the section its own: the set may have been edited.
-    let own = s.model.section(&name).is_some_and(|sec| sec.set == name)
-        && ends.iter().zip(&names.nodes).all(|(&end, held)| s.model.set(held).is_some_and(|h| h.nodes == [end]));
-    if !(whole && own) {
+    let nodes = s.model.element(element).filter(|e| e.kind == ElementKind::Beam2).map(|e| e.nodes.clone()).ok_or_else(missing)?;
+    let mut faces = Vec::new();
+    for point in &names.points {
+        faces.push(s.model.coupling(point).ok_or_else(missing)?.set.clone());
+    }
+    let ends: Vec<End> = names.points.iter().zip(&names.nodes).zip(&faces).map(|((point, held), face)| End { point, held, face }).collect();
+    if !own || !ends.iter().zip(&nodes).all(|(e, &n)| is_fastened(&s.model, e, n)) {
         return Err(missing());
     }
     // The bearing sets are the bolt's own when it was made from holes, which makes both.
-    let made = |(point, face): (&String, &String)| {
-        s.model.coupling(point).is_some_and(|c| c.set == *face) && s.model.set(face).is_some_and(|f| f.geometry.is_empty())
-    };
-    let own: &[String] = if names.points.iter().zip(&names.faces).all(made) { &names.faces } else { &[] };
-    for c in names.points.iter().chain(&names.nodes) {
-        s.model.remove_coupling(c)?;
-    }
+    let made = ends.iter().zip(&names.faces).all(|(end, made)| end.face == made && s.model.set(made).is_some_and(|f| f.geometry.is_empty()));
     s.model.remove_section(&name)?;
-    for set in std::iter::once(&name).chain(&names.nodes).chain(own) {
-        s.model.remove_set(set)?;
+    s.model.remove_set(&name)?;
+    for end in &ends {
+        unfasten(&mut s.model, end)?;
+        if made {
+            s.model.remove_set(end.face)?;
+        }
     }
-    not_in_use(&s.model, element, &ends)?;
+    not_in_use(&s.model, element, &nodes)?;
     s.model.remove_element(element)?;
-    for n in ends {
+    for n in nodes {
         s.model.remove_node(n)?;
-    }
-    for point in &names.points {
-        s.model.remove_reference_point(point)?;
     }
     Ok(json!({"removed": name}))
 }
