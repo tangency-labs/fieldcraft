@@ -1615,6 +1615,90 @@ fn a_cylinder_whose_side_is_one_face_sweeps_across_its_seam() {
     assert!(e.contains("boundary loops"), "{e}");
 }
 
+/// A vase revolved about z from the profile `r(z)` (height `h`): its side one free-form face
+/// (tag 0, no analytic surface) with a seam at angle 0, the bottom (1) and top (2) fans round
+/// their centres; `n` segments round, `m` rows up. With `split = Some(k)` the side is two faces
+/// instead, meeting at angles 0 and `k` segments round: tag 0 up to `k`, tag 3 after, no seam.
+fn seamed_vase(r: &dyn Fn(f64) -> f64, h: f64, n: usize, m: usize, split: Option<usize>) -> (BoundarySurface, Vec<Option<Surface>>) {
+    let mut g = Revolved { pts: Vec::new(), tris: Vec::new(), tags: Vec::new() };
+    for j in 0..=m {
+        let z = h * j as f64 / m as f64;
+        for k in 0..n {
+            let t = angle(k, n);
+            g.pts.push([r(z) * t.cos(), r(z) * t.sin(), z]);
+        }
+    }
+    let id = |j: usize, k: usize| (j * n + k % n) as u32;
+    let (bottom, top) = (g.pts.len() as u32, g.pts.len() as u32 + 1);
+    g.pts.push([0.0, 0.0, 0.0]);
+    g.pts.push([0.0, 0.0, h]);
+    for j in 0..m {
+        for k in 0..n {
+            let t = angle(2 * k + 1, 2 * n);
+            let out = [t.cos(), t.sin(), 0.0];
+            g.tri([id(j, k), id(j, k + 1), id(j + 1, k + 1)], out);
+            g.tri([id(j, k), id(j + 1, k + 1), id(j + 1, k)], out);
+            let tag = if split.is_some_and(|s| k >= s) { 3 } else { 0 };
+            g.tags.extend([tag, tag]);
+        }
+    }
+    for k in 0..n {
+        g.tri([bottom, id(0, k), id(0, k + 1)], [0.0, 0.0, -1.0]);
+        g.tri([top, id(m, k), id(m, k + 1)], [0.0, 0.0, 1.0]);
+        g.tags.extend([1, 2]);
+    }
+    let seams: Vec<Vec<u32>> = if split.is_some() { Vec::new() } else { vec![(0..=m).map(|j| id(j, 0)).collect()] };
+    let surfaces = vec![
+        None,
+        Some(Surface::Plane { point: [0.0; 3], normal: [0.0, 0.0, -1.0] }),
+        Some(Surface::Plane { point: [0.0, 0.0, h], normal: [0.0, 0.0, 1.0] }),
+        None,
+    ];
+    (g.surface(&seams), surfaces)
+}
+
+/// A vase whose wall bulges out and draws in (radius 20 at foot and lip, 28 and 12 between, over a
+/// height of 70) sweeps from cap to cap with level layers, its side one seamed face or two faces
+/// meeting a quarter turn apart: each hexahedron's nodes lie at two heights, its bottom layer's and
+/// its top layer's.
+#[test]
+fn a_vase_sweeps_level_layers_whatever_its_side_faces() {
+    let profile = |z: f64| 20.0 + 8.0 * (std::f64::consts::TAU * z / 70.0).sin();
+    for split in [None, Some(16)] {
+        let (s, faces) = seamed_vase(&profile, 70.0, 64, 35, split);
+        let opts = HexOptions { method: HexMethod::Sweep, ..HexOptions::default() };
+        let m = hex_mesh(&s, &faces, &UniformSize(5.0), &opts).unwrap();
+        assert_eq!(m.report.method, HexMethod::Sweep);
+        assert!(m.report.min_scaled_jacobian > 0.2, "{split:?}: {}", m.report.min_scaled_jacobian);
+        let d = m.report.description.to_string();
+        assert!(!d.contains("unsettled") && !d.contains("no closed section"), "{d}");
+        for e in 0..m.hexes() {
+            let mut z: Vec<f64> = m.element(e).unwrap().iter().map(|&v| m.nodes[v as usize][2]).collect();
+            z.sort_by(f64::total_cmp);
+            let (low, high) = (&z[..4], &z[4..]);
+            assert!(low[3] - low[0] < 0.25 && high[3] - high[0] < 0.25, "{split:?}: hexahedron {e} leans: {z:?}");
+        }
+    }
+}
+
+/// A stage path that has not settled when its passes run out says so in the mesh's description;
+/// with the passes it needs, the vase's settles and the description says nothing of it.
+#[test]
+fn an_unsettled_sweep_path_is_reported() {
+    let profile = |z: f64| 20.0 + 8.0 * (std::f64::consts::TAU * z / 70.0).sin();
+    let (s, faces) = seamed_vase(&profile, 70.0, 64, 35, None);
+    let brep = Brep::composite(&s, &faces).unwrap();
+    let tree = TriangleTree::new(&s).unwrap();
+    let opts = HexOptions { method: HexMethod::Sweep, ..HexOptions::default() };
+    let field = UniformSize(5.0);
+    let ctx = Ctx::new(&brep, &tree, &field, &opts).unwrap();
+    let topo = sweep::find(&ctx).unwrap();
+    let one = sweep::build_passes(&ctx, &topo, 0, 1).unwrap().description.to_string();
+    assert!(one.contains("path stopped unsettled after 1 passes"), "{one}");
+    let enough = sweep::build_passes(&ctx, &topo, 0, sweep::MAX_PATH_PASSES).unwrap().description.to_string();
+    assert!(!enough.contains("unsettled"), "{enough}");
+}
+
 /// A torus in one face, with its seams: the meridian seam is a level of the revolution, so the
 /// torus revolves; without the seams it has no level to revolve from.
 #[test]
