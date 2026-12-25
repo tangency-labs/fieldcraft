@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use fieldcraft_model::units::{DisplaySystem, Preset, Quantity};
-use fieldcraft_model::{Diagnostic, Entity, Severity};
+use fieldcraft_model::{Diagnostic, Entity, Procedure, Severity};
 use serde_json::{Value, json};
 
 use super::{listed, name};
@@ -101,6 +101,21 @@ fn units(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn check(s: &mut Session, _: &Value) -> Result<Value> {
     let mut diagnostics = s.model.check();
+    for step in s.model.steps() {
+        let Procedure::Fluid { domain, .. } = &step.procedure else { continue };
+        // The box's own cells: refinement only adds to them.
+        let Some(Ok(cells)) = s.model.fluid_domain(domain).map(|d| d.cells()) else { continue };
+        let (cells, most) = (cells.iter().copied().fold(1, u64::saturating_mul), fieldcraft_lbm::Limits::MAX_CELLS);
+        if cells > most {
+            diagnostics.push(Diagnostic {
+                severity: Severity::Warning,
+                subject: format!("step `{}`", step.name),
+                message: format!(
+                    "the domain has {cells} cells, more than the {most} solve.fluid takes unless told otherwise: use a larger `spacing`, or give solve.fluid `max_cells`"
+                ),
+            });
+        }
+    }
     if let Some(design) = s.design.as_deref() {
         let surfaces: BTreeSet<_> = s.surfaces.iter().map(|surface| surface.name.as_str()).collect();
         for (set, definition) in s.model.sets() {
@@ -179,5 +194,51 @@ mod temperature_tests {
         ] {
             assert!(s.execute("model.units", &bad).is_err(), "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod fluid_check_tests {
+    use serde_json::{Value, json};
+
+    use crate::Session;
+
+    /// A box of fluid is checked for what drives it and lets it out, and for its size, before it
+    /// is solved.
+    #[test]
+    fn the_check_names_what_a_fluid_step_is_missing() {
+        let mut s = Session::default();
+        for (id, p) in [
+            ("model.units", json!({"system": "m-kg-s-N-Pa"})),
+            ("model.material.create", json!({"name": "Oil", "density": 1.0, "fluid": {"type": "newtonian", "viscosity": 0.1}})),
+            ("model.fluid_domain.create", json!({"name": "Duct", "material": "Oil", "min": [0, 0, 0], "max": [4, 1, 1], "spacing": 0.25})),
+            ("model.step.create", json!({"name": "Flow", "procedure": {"type": "fluid", "domain": "Duct", "end_time": 1}})),
+        ] {
+            s.execute(id, &p).unwrap();
+        }
+        let said = |s: &mut Session| -> Vec<String> {
+            let r = s.execute("model.check", &json!({})).unwrap();
+            assert_eq!(r["errors"], 0, "{r}");
+            let all = r["diagnostics"].as_array().unwrap();
+            all.iter().filter(|d| d["subject"] == "step `Flow`").filter_map(|d| d["message"].as_str().map(str::to_string)).collect()
+        };
+        let boundary = |s: &mut Session, at: &str, condition: Value| {
+            s.execute("model.fluid_domain.boundary", &json!({"domain": "Duct", "at": at, "condition": condition})).unwrap();
+        };
+        let w = said(&mut s);
+        assert!(w.len() == 1 && w[0].contains("nothing moves the fluid"), "{w:?}");
+        boundary(&mut s, "x_min", json!({"type": "velocity", "velocity": [0.1, 0, 0]}));
+        let w = said(&mut s);
+        assert!(w.len() == 1 && w[0].contains("can't leave"), "{w:?}");
+        boundary(&mut s, "x_max", json!({"type": "pressure", "pressure": 0}));
+        assert_eq!(said(&mut s), Vec::<String>::new());
+        // 1024 × 256 × 256 cells.
+        let fine = json!({
+            "name": "Duct", "material": "Oil", "min": [0, 0, 0], "max": [4, 1, 1], "spacing": 0.00390625,
+            "faces": {"x_min": {"type": "velocity", "velocity": [0.1, 0, 0]}, "x_max": {"type": "pressure", "pressure": 0}}
+        });
+        s.execute("model.fluid_domain.edit", &fine).unwrap();
+        let w = said(&mut s);
+        assert!(w.len() == 1 && w[0].contains("67108864 cells") && w[0].contains("max_cells"), "{w:?}");
     }
 }

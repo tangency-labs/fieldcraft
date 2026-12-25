@@ -95,6 +95,11 @@ step's preferred backend with the model, outside its definition. With a GPU pref
 machine without a suitable GPU the solve falls back to the CPU with a `notice` (`fallback: "none"`
 refuses instead). `FIELDCRAFT_SOLVE_BACKEND=cpu|gpu` overrides every preference on a machine.
 
+`model.check` looks at a fluid step before it is solved, and warns when nothing moves the fluid, when
+fluid enters and no face lets it out, when nothing heats or cools a domain with heat, when heat goes in
+with no way out, and when the box has more cells than `solve.fluid` takes by default. They are warnings:
+a flow left to come to rest, for one, is a model like any other.
+
 ## Theory
 
 ### The lattice
