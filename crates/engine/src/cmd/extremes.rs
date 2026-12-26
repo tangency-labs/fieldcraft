@@ -322,7 +322,10 @@ fn resolve_field(model: &Model, result: &StepResult, step: &str, p: &Value) -> R
             Field::parse(id).ok_or_else(|| EngineError::invalid("field", format!("unknown field `{id}` (use a supported nodal contour field id)")))?
         }
     };
-    if !available_in(model, result).contains(&field) {
+    let has_field = available_in(model, result).contains(&field)
+        || matches!(result.kind(), Kind::Explicit(e) if e.frames.iter().any(|frame| explicit_frame_has_field(frame, field)))
+        || matches!(result.kind(), Kind::Static(st) if st.nonlinear.as_ref().is_some_and(|h| (0..h.frames.len()).any(|k| nonlinear_frame_has_field(h, st, k, field))));
+    if !has_field {
         if field.is_fatigue() {
             let availability = crate::fatigue::availability(model, result)?;
             if field == Field::FatigueLogLife && availability.once {
@@ -1783,5 +1786,41 @@ mod tests {
                 assert!((d_m - base_def_m[k]).abs() <= 1e-14, "{preset:?}: deformed_xyz[{k}]");
             }
         }
+    }
+
+    #[test]
+    fn explicit_early_frame_stress_is_resolved_even_when_last_frame_omits_it() {
+        let f0 = fieldcraft_explicit::Frame {
+            time: 0.0,
+            displacement: vec![[0.0; 3]],
+            stress: vec![[100.0, 0.0, 0.0, 0.0, 0.0, 0.0]],
+            ..fieldcraft_explicit::Frame::default()
+        };
+        let f1 = fieldcraft_explicit::Frame { time: 1.0, displacement: vec![[0.1, 0.0, 0.0]], ..fieldcraft_explicit::Frame::default() };
+        let explicit = StepResult::Explicit(Box::new(fieldcraft_explicit::ExplicitResult {
+            step: "Expl".into(),
+            nodes: vec![1],
+            elements: vec![1],
+            frames: vec![f0, f1],
+            history: fieldcraft_explicit::History::default(),
+            controlling: Vec::new(),
+            initial_increment: 1.0,
+            increments: 1,
+            time: 1.0,
+            completed: true,
+            total_mass: 1.0,
+            energy: fieldcraft_explicit::Energies::default(),
+            initial_kinetic: 0.0,
+            eroded: Vec::new(),
+            contacts: Vec::new(),
+            mass_scaling: None,
+            warnings: Vec::new(),
+        }));
+        let model = Model::default();
+        let resolved = resolve_field(&model, &explicit, "Expl", &json!({"field": "von_mises"})).unwrap();
+        assert_eq!(resolved, Field::VonMises);
+        let plan = build_scan_plan(&explicit, "Expl", Field::VonMises, FrameSpec::All, None).unwrap();
+        assert_eq!(plan.frames, vec![Some(0)]);
+        assert_eq!(plan.frames_skipped, 1);
     }
 }
