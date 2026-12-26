@@ -4270,7 +4270,7 @@ pub const SOLVE_PROBE: &[Field] = &[
     points("at", "Points", D::Length, 10_000).help("Points to read at the nearest nodes."),
     int("mode", "Mode", 1, 1_000_000).help("The mode to read, for frequency and buckling steps."),
     int("frame", "Frame", 0, 1_000_000_000).help("The frame to read, for explicit and transient steps."),
-    flag("elements", "Element results").help("Also read element results (stresses) around the nodes."),
+    labels("elements", "Elements", LabelOf::Element).help("Elements whose results (stresses) to read too.").hint("none"),
     points("points", "Fluid points", D::Length, 10_000).help("Points in the fluid to read."),
     list("forces", "Fluid walls", &PROBE_WALL, PROBE_WALLS).help("Walls whose fluid force histories to read."),
     list("heat", "Fluid walls (heat)", &PROBE_WALL, PROBE_WALLS).help("Walls whose heat histories to read."),
