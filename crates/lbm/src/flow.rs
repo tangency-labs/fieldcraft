@@ -1186,9 +1186,9 @@ impl Flow {
         let mut interface: Vec<Interface> = Vec::new();
 
         let domain = &setup.domain;
-        let baffles = crate::baffle::Baffle::prepare(setup, &mut groups)?;
-        for b in &baffles {
-            b.validate_cells(&grid, &fluid)?;
+        let mut baffles = crate::baffle::Baffle::prepare(setup, &mut groups)?;
+        for b in &mut baffles {
+            b.meet(&grid, &fluid)?;
         }
         let periodic = [domain.faces.periodic(0), domain.faces.periodic(1), domain.faces.periodic(2)];
         let wall_velocity = |face: BoxFace| match *domain.faces.get(face) {
@@ -1363,15 +1363,23 @@ impl Flow {
                 counts.no_crossing += 1;
                 return rule;
             };
-            // The next fluid cell away from the wall, across periodic faces.
-            let next = crate::surface::neighbour(&grid, periodic, grid.coords(cell), q).filter(|n| fluid.get(*n).copied().unwrap_or(false));
+            // The next fluid cell away from the wall, across periodic faces but not across a sheet or an opening's rim.
+            let further = |from: usize| {
+                let at = grid.coords(from);
+                crate::surface::neighbour(&grid, periodic, at, q).filter(|&n| {
+                    let to = grid.coords(n);
+                    fluid.get(n).copied().unwrap_or(false)
+                        && baffles.iter().all(|b| b.group_for(to, C[q]).is_none())
+                        && !(has_openings && BoxFace::ALL.into_iter().any(|f| crate::opening_rim(&opened, f, grid.cells, at, to)))
+                })
+            };
+            let next = further(cell);
             if frac < 0.5 && next.is_none() {
                 counts.no_second_node += 1;
                 return rule;
             }
             // The quadratic form reads one node more in line, on walls at rest.
-            let next2 =
-                next.and_then(|n| crate::surface::neighbour(&grid, periodic, grid.coords(n), q)).filter(|n| fluid.get(*n).copied().unwrap_or(false));
+            let next2 = next.and_then(further);
             let nodes = next.is_some() && (frac >= 0.5 || next2.is_some());
             let quadratic = quadratic_walls && du == 0.0 && nodes;
             counts.interpolated += 1;
@@ -1437,7 +1445,9 @@ impl Flow {
                     }
                 }
                 let crossed_faces = || crossed.iter().flatten().copied();
-                if let Some(group) = sheet {
+                // A sheet lies between the cell and a solid one: the obstacle's surface, at rest where the sheet is.
+                let solid_across = sheet.is_some() && crossed_faces().next().is_none() && !fluid.get(index(s) as usize).copied().unwrap_or(false);
+                if let Some(group) = sheet.filter(|_| !solid_across) {
                     // Through a sheet: bounce-back at it, or at its edge on a box wall, the wall's
                     // (with a moving wall's term, its force to the wall).
                     let rule = match crossed_faces().filter(|f| !opened(*f, ijk)).find_map(|f| wall_velocity(f).map(|u| (f, u))) {
@@ -1464,11 +1474,14 @@ impl Flow {
                             (true, false) => continue,
                             (true, true) => Rule::Pull { from },
                             (false, _) => {
-                                let rule = obstacle_link(cell, from, q);
+                                let rule = match obstacle_link(cell, from, q) {
+                                    Rule::Bounce { group, .. } if solid_across => Rule::Bounce { group, du: 0.0 },
+                                    rule => rule,
+                                };
                                 if let (true, Some(solid), Rule::Bounce { group, .. }) = (q < QT, conducting_at(from as usize), rule) {
                                     interface.push(Interface { cell: cell as u32, q: q as u8, solid, group, link: links.len() as u32, weight: 0.0 });
                                 }
-                                match wall_links.as_mut() {
+                                match wall_links.as_mut().filter(|_| !solid_across) {
                                     Some(counts) => interpolated(cell, from, q, rule, counts, &mut interpolations),
                                     None => rule,
                                 }

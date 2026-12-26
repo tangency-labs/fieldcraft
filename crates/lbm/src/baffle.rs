@@ -4,6 +4,9 @@
 //! edge itself, which belongs to the sheet: the link bounces back, and so does the one the other way, so no mass is
 //! gained or lost there.
 //!
+//! A sheet may run up to an obstacle, along its surface or through it. A face of the sheet with a solid cell on either
+//! side passes no heat of its own: the fluid there meets the obstacle, with the obstacle's conditions (`Baffle::meet`).
+//!
 //! Halfway no-slip bounce-back uses Ladd (1994); the scalar boundary uses the
 //! anti-bounce-back relation of the double-distribution scheme (Krüger et al.,
 //! 2017, ch. 8) with Fourier's law through the sheet (Incropera et al. 2011,
@@ -49,6 +52,8 @@ pub(crate) struct Baffle {
     /// The box's cells on those axes where it is periodic.
     wrap: [Option<usize>; 2],
     pub group: u32,
+    /// Whether each face, in [`Baffle::each_face`]'s order, has fluid on both sides; empty where all have.
+    live: Vec<bool>,
     exchange: Option<Exchange>,
     pub result: BaffleResult,
 }
@@ -105,6 +110,7 @@ impl Baffle {
                 span,
                 wrap: tangents.map(|a| setup.grid.cells.get(a).copied().filter(|_| setup.domain.faces.periodic(a))),
                 group,
+                live: Vec::new(),
                 exchange,
                 result: BaffleResult {
                     name: b.name.clone(),
@@ -143,30 +149,20 @@ impl Baffle {
         ((dest < plane) != (source < plane) && (column(0) || column(1))).then_some(self.group + u32::from(dest >= plane))
     }
 
-    /// Refuses a sheet with a solid cell on either side of it, or next to its edge.
-    pub fn validate_cells(&self, grid: &Grid, fluid: &[bool]) -> Result<()> {
-        // The columns along the sheet and one past each edge, across the seam where periodic, as
-        // `group_for` reaches them.
-        let [across, along] = [0, 1].map(|k| {
-            let n = grid.cells[(self.axis + 1 + k) % 3];
-            let [lo, hi] = self.span[k];
-            match self.wrap[k] {
-                Some(n) => (lo + n - 1..hi + n + 1).map(|i| i % n).collect::<Vec<_>>(),
-                None => (lo.saturating_sub(1)..(hi + 1).min(n)).collect(),
-            }
-        });
-        let mut ok = true;
-        for &j in &along {
-            for &i in &across {
-                let (low, high) = self.face(grid, i, j);
-                ok &= [low, high].iter().all(|&c| fluid.get(c).copied().unwrap_or(false));
-            }
+    /// Takes the obstacles' solid cells into account: only the faces with fluid on both sides are the sheet's. Refuses a
+    /// sheet that has none.
+    pub fn meet(&mut self, grid: &Grid, fluid: &[bool]) -> Result<()> {
+        let mut live = Vec::new();
+        self.each_face(grid, self.span, |low, high| live.push([low, high].iter().all(|&c| fluid.get(c).copied().unwrap_or(false))));
+        let faces = live.iter().filter(|l| **l).count();
+        if faces == 0 {
+            return Err(Error::Invalid(format!("baffle `{}` lies wholly in or on obstacles: no fluid on both sides of it", self.result.name)));
         }
-        if ok {
-            Ok(())
-        } else {
-            Err(Error::Invalid(format!("baffle `{}` touches an obstacle: sheet/solid junctions are not supported yet", self.result.name)))
+        if faces < live.len() {
+            self.result.area = faces as f64 * grid.spacing * grid.spacing;
+            self.live = live;
         }
+        Ok(())
     }
 
     /// Calls `f` with the cells either side of each face of the sheet's plane over `span`, low side first.
@@ -198,7 +194,13 @@ impl Baffle {
         let q = 1 + 2 * self.axis;
         let mut sum = [0.0; 2];
         let mut total = 0.0;
+        let mut faces = 0usize;
+        let mut live = self.live.iter();
         self.each_face(grid, self.span, |cell, other| {
+            if live.next() == Some(&false) {
+                return;
+            }
+            faces += 1;
             let a = g.get(q * stride + cell).copied().unwrap_or(0.0);
             let b = g.get((q + 1) * stride + other).copied().unwrap_or(0.0);
             let h = (a - b) * mix;
@@ -212,8 +214,7 @@ impl Baffle {
             sum[1] += 8.0 * b + 4.0 * h;
             total += h;
         });
-        let faces = self.span.iter().map(|[lo, hi]| hi.saturating_sub(*lo)).product::<usize>() as f64;
-        self.result.temperature = Some(sum.map(|s| s / faces + zero));
+        self.result.temperature = Some(sum.map(|s| s / faces as f64 + zero));
         let flux = total * scale / self.result.area;
         self.result.heat_flux = Some([flux, -flux]);
         for (side, value) in [total, -total].into_iter().enumerate() {

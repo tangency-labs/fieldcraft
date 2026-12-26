@@ -98,8 +98,10 @@ Sheets in one domain are parallel and do not overlap; two on the same lattice fa
 between them. A sheet reaches an inlet or outlet face, which parts it into separate passages (under
 the same condition, or each with its own through [openings](boundary-conditions.md)), or stays at least 4 cells from it, past the cells the face is worked out from.
 It never closes the whole box in front of one: a splitter plate or a deflector in a duct takes
-`min` and `max`. For now periodic faces go only along the sheet, and
-sheets are clear of obstacles, with laminar flow without phase change or a free surface, on the CPU; anything else is
+`min` and `max`. A sheet may end at an obstacle, pass through it or lie on it. Where an obstacle is on either side
+the sheet has no part of its own: the fluid there meets the obstacle with the obstacle's conditions, the
+conductance is left out, and `area` and the mean temperatures leave that part out too. For now periodic faces go only
+along the sheet, with laminar flow without phase change or a free surface, on the CPU; anything else is
 refused. Where a sheet meets a moving box wall, the links through its edge take the wall's
 motion and give it their force, as at an edge of the box. The solve reports, per sheet, its
 `area` and, with heat, the mean `temperature` of its low and high sides and the `heat_flux` into
@@ -460,6 +462,8 @@ heavy).
 | A splitter plate in a duct with an inlet and an outlet, 8 cells per passage | plane Poiseuille flow in each passage: the parabola, a pressure gradient of 12 μ U / h², half the flow each; the same mass through every section | 1 %, 1.5 %, 1 %; 1e-3 | `a_splitter_plate_in_a_duct_gives_two_poiseuille_flows` |
 | Moving fluid either side, G 0, 0.05, 10¹² | each passage's mass; total heat; G = 0 passes none | 1e-11 | `baffle_conserves_heat_and_each_passages_mass` |
 | A thin wall through commands | units in and out; side difference = flux / G; refusals | 1e-9 | `a_thin_wall_reports_both_sides` (engine) |
+| Sheet that meets three obstacles, every wall treatment | each side is the flow and temperature of a box of its own with a wall there | 1e-12 | `a_sheet_meets_obstacles_as_a_wall_would` |
+| Conducting sheet beside an insulating post | q = ΔT / (L/k_f + 1/G) over the sheet's own faces; side temperatures | 1e-9 | `a_sheet_conducts_only_beside_an_obstacle` |
 | Powered die and lid, contact | solids gain power less what leaves, every step | 1e-9 | `heat_crosses_a_contact_conserved_and_a_contact_must_touch` |
 | Heat-generating slab | half the power to each plate; parabola, error s Δx² / (8 k_s), second order | 1e-6; 2 %; order > 1.8 | `a_heat_generating_slab_balances_and_converges` |
 | Heated wall under a channel flow | the conduction solution | 2e-3 | `a_heated_wall_under_a_channel_flow_conducts_across_it` |
@@ -514,7 +518,7 @@ conductor filling the box and a low-capacity solid, temperature and heat within 
   error of first order for insulating inclusions.
 - There is no contact resistance between a solid and the fluid.
 - Thin walls are planar and grid-aligned, without in-plane conduction or heat
-  capacity; obstacles touching a sheet, sheets that end 1 to 3 cells from an inlet or outlet, turbulence, phase change, free
+  capacity; sheets that end 1 to 3 cells from an inlet or outlet, turbulence, phase change, free
   surfaces and the GPU refuse them for now.
 - Radiation goes from conducting solids to the surroundings only: no exchange between surfaces
   (no view factors), no radiation from non-conducting obstacles or box walls, a transparent
