@@ -3161,10 +3161,29 @@ impl ModelApp {
         self.probe.as_ref().filter(|p| p.shows_on(&plot))
     }
 
-    /// Clear what the user picked in the viewport, the selection and the probe: Esc, Clear
-    /// selection and the selection bar's close button.
+    /// Whether a definition or seed is selected in the browser that a click in the view or Esc
+    /// deselects. Not with a form open: it may be the one the form edits or starts from.
+    pub(crate) fn browser_selection_clears(&self) -> bool {
+        self.dialog.is_none() && (self.selected.is_some() || self.selected_seed.is_some())
+    }
+
+    /// Deselect the definition or seed selected in the browser, and with it its highlight in the
+    /// view, when [`Self::browser_selection_clears`]; whether it did.
+    pub(crate) fn clear_browser_selection(&mut self) -> bool {
+        let clears = self.browser_selection_clears();
+        if clears {
+            self.selected = None;
+            self.selected_seed = None;
+            self.set_status("Selection cleared", false);
+        }
+        clears
+    }
+
+    /// Clear what the user picked in the viewport, the selection and the probe, and what is
+    /// selected in the browser: Esc, Clear selection and the selection bar's close button.
     pub fn clear_picks(&mut self) {
-        let selected = !self.pick.selection.is_empty();
+        let browser = self.prompt.is_none() && self.clear_browser_selection();
+        let selected = browser || !self.pick.selection.is_empty();
         self.clear_selection();
         if self.close_probe() && selected {
             self.set_status("Selection cleared, probe closed", false);
@@ -3172,12 +3191,16 @@ impl ModelApp {
     }
 
     /// Pick at window point `at` and change the selection by it; a plain click on nothing clears
-    /// the selection. Returns what was picked.
+    /// the selection, and any plain click deselects what is selected in the browser. Returns what
+    /// was picked.
     pub fn select_at(&mut self, at: egui::Pos2, mode: selection::Mode) -> Option<selection::Item> {
         // A click where the hover was just worked out picks what is highlighted.
         let key = (Some(at), self.cam, self.scene_key(), self.pick_filter(), self.viewport.rect);
         let current = self.pick.hover_key == Some(key);
         let item = if current { self.pick.hover.clone() } else { self.pick_at(at) };
+        if mode == selection::Mode::Replace {
+            self.clear_browser_selection();
+        }
         match &item {
             Some(i) => {
                 let (tool, filter) = (self.pick.tool.clone(), self.pick_filter());
@@ -3199,6 +3222,9 @@ impl ModelApp {
         let tool = self.pick.tool.clone();
         let items = self.with_picker(|p| tool.refine(p, filter, p.pick_box(&proj, r, filter, tool.through)));
         let n = items.len();
+        if mode == selection::Mode::Replace {
+            self.clear_browser_selection();
+        }
         self.select_picked(items, mode);
         n
     }
@@ -4135,8 +4161,11 @@ impl ModelApp {
             self.node_move_cancel();
         }
         // Escape clears the viewport's selection and probe first; a second one cancels an open
-        // form. A form that picks keeps picking: its picks are dropped, then it closes.
-        if (!self.pick.selection.is_empty() || self.shown_probe().is_some())
+        // form. A form that picks keeps picking: its picks are dropped, then it closes. What is
+        // selected in the browser goes too, unless a prompt is open. A text field's Esc never
+        // gets here ([`Self::shortcuts`]); a browser row may hold the keyboard.
+        let browser = self.browser_selection_clears() && self.prompt.is_none();
+        if (!self.pick.selection.is_empty() || self.shown_probe().is_some() || browser)
             && self.ui.menu.is_none()
             && !self.ui.palette
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
@@ -7581,6 +7610,42 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A set selected in the browser loses its highlight with a plain click in the view, on
+    /// nothing or on something else, and with Esc's clear; Shift clicks and an open form keep it.
+    #[test]
+    fn a_click_in_the_view_deselects_the_browser_set() {
+        let mut app = ModelApp::new(Session::default());
+        let corners = [[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0], [0, 0, 10], [10, 0, 10], [10, 10, 10], [0, 10, 10]];
+        app.run("mesh.block", json!({"body": "Bar", "kind": "hex8", "corners": corners, "divisions": [2, 2, 2], "faces": {"4": "tip"}})).unwrap();
+        app.run("model.set.create", json!({"name": "Tip", "geometry": [{"body": "Bar", "face": "tip"}]})).unwrap();
+        app.viewport.rect = Some(egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(800.0, 600.0)));
+        app.set_view(StandardView::Right);
+        app.fit_view();
+        let on = viewport::to_screen(&app, results::tests::mm([10.0, 5.5, 4.5])).unwrap();
+        let beside = egui::pos2(105.0, 55.0);
+        let drawn = |app: &mut ModelApp| {
+            let s = app.overlay().1;
+            !(s.tris.is_empty() && s.lines.is_empty())
+        };
+        let tip = || Some((browser::Def::Set, "Tip".to_string()));
+        app.select_definition(tip());
+        assert!(drawn(&mut app), "the set is highlighted");
+        app.select_at(beside, selection::Mode::Add);
+        assert_eq!(app.selected, tip(), "a Shift click on nothing changes nothing");
+        assert_eq!(app.select_at(beside, selection::Mode::Replace), None);
+        assert!(app.selected.is_none() && !drawn(&mut app), "a click on nothing clears the highlight");
+        app.select_definition(tip());
+        assert!(app.select_at(on, selection::Mode::Replace).is_some());
+        assert!(app.selected.is_none() && !app.pick.selection.is_empty(), "a pick replaces the set");
+        app.select_definition(tip());
+        app.clear_picks();
+        assert!(app.selected.is_none() && !drawn(&mut app));
+        app.select_definition(tip());
+        app.start("model.load.create").unwrap();
+        app.select_at(beside, selection::Mode::Replace);
+        assert_eq!(app.selected, tip(), "an open form keeps it");
     }
 
     /// A face picked by name stays selected through a remesh and highlights the new mesh's faces;
