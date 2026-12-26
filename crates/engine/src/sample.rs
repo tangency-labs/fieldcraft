@@ -871,8 +871,8 @@ mod tests {
     /// R10 whose centres lie 33 mm from the spindle axis, R23 + R10). The elements at the cusp,
     /// whose two curved sides meet tangentially, stay valid.
     #[test]
-    #[ignore = "known failure: the quad shell mesher turns a quadrilateral over in the cross-section (#1509)"]
-    fn known_failure_hex20_extrudes_the_crank_with_tangent_root_arcs() {
+    #[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
+    fn hex20_extrudes_the_crank_with_tangent_root_arcs() {
         let mut script = CRANK_ARM.to_string();
         for (from, to) in [
             ("15.883151316213851, 28.354461805265395", "16.9566899202338, 28.310257274511628"),
@@ -975,15 +975,16 @@ mod tests {
 
     /// The whole crank extruded all-hex at 5 mm meshes, its elements as square as at 2 and 3 mm.
     #[test]
-    #[ignore = "known failure: a free node within rounding of a held edge folds the size-5 crank section (#1501)"]
-    fn known_failure_the_crank_extrudes_square_at_5_mm() {
+    fn the_crank_extrudes_square_at_5_mm() {
         crank_extrudes_square(&[5.0]);
     }
 
-    /// The crank sample's hex20 elements have an edge ratio of at most 10.
+    /// The crank sample's hex20 elements have an edge ratio of at most 10. The arm's 0.9 mm root
+    /// arc at the pedal boss, running tangentially into the arm's side, once kept nodes of its
+    /// own: a 0.16 mm section edge beside it under 2.7 mm layers, an edge ratio of 17 (#1501).
     #[test]
-    #[ignore = "known failure: a 0.16 mm section edge on the pedal boss's rim under 2.7 mm layers, edge ratio 17 (#1501)"]
-    fn known_failure_the_crank_samples_edge_ratio_is_at_most_10() {
+    #[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
+    fn the_crank_samples_edge_ratio_is_at_most_10() {
         let mut s = open("crank-arm");
         let q = s.execute("mesh.quality", &json!({})).unwrap();
         assert!(q["metrics"]["edge_ratio"]["max"].as_f64().unwrap() <= 10.0, "{q}");

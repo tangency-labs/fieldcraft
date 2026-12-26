@@ -403,6 +403,34 @@ impl<'a> Brep<'a> {
             .collect()
     }
 
+    /// Whether the two faces of edge `e` meet smoothly along it, as [`Brep::composite`] joins
+    /// faces: two faces, each with the surface its vertices lie on ([`Face::snap`]), whose normals
+    /// at the middle of every segment of the edge are within [`SMOOTH_ANGLE`] of parallel, the
+    /// two triangles there facing the same side.
+    pub(crate) fn smooth_edge(&self, e: usize) -> bool {
+        let Some(edge) = self.edges.get(e) else { return false };
+        let [f, g] = edge.faces;
+        let (Some(sf), Some(sg)) = (self.faces.get(f).and_then(|x| x.snap), self.faces.get(g).and_then(|x| x.snap)) else {
+            return false;
+        };
+        if f == g || edge.points.len() < 2 {
+            return false;
+        }
+        let cos_min = libm::cos(SMOOTH_ANGLE);
+        let tri_normal = |t: u32| {
+            self.surface.triangles().get(t as usize).and_then(|tri| {
+                let [a, b, c] = tri.map(|v| self.point(v));
+                unit(cross(sub(b, a), sub(c, a)))
+            })
+        };
+        edge.points.windows(2).all(|w| {
+            let (a, b) = (w[0].min(w[1]), w[0].max(w[1]));
+            let m = scale(add(self.point(a), self.point(b)), 0.5);
+            let same_side = self.edge_triangles.get(&(a, b)).and_then(|[s, t]| Some(dot(tri_normal(*s)?, tri_normal(*t)?) > 0.0)).unwrap_or(false);
+            same_side && matches!((sf.normal(m), sg.normal(m)), (Some(x), Some(y)) if dot(x, y).abs() >= cos_min)
+        })
+    }
+
     /// Whether edge `e` is a seam: the one face on both of its sides.
     pub(crate) fn is_seam(&self, e: usize) -> bool {
         self.edges.get(e).is_some_and(|x| x.faces[0] == x.faces[1])

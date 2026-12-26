@@ -186,6 +186,101 @@ fn a_short_curve_grades_its_neighbours_divisions() {
     assert!(m.report.min_scaled_jacobian > 0.3, "{}", m.report.description);
 }
 
+/// A block whose side y = 0 runs straight into a quarter-round fillet of radius `r` about
+/// (10, r) and straight on up x = 10 + r: the polygon, its side tags (the fillet 5) and faces.
+fn filleted_block(r: f64) -> (BoundarySurface, Vec<Option<Surface>>, Vec<[f64; 3]>) {
+    use std::f64::consts::FRAC_PI_2;
+    let arc = 12;
+    let x = 10.0 + r;
+    let mut poly = vec![[0.0, 0.0]];
+    let mut tags = vec![2];
+    let mut fillet = Vec::new();
+    for k in 0..=arc {
+        let t = -FRAC_PI_2 + FRAC_PI_2 * k as f64 / arc as f64;
+        fillet.push([10.0 + r * t.cos(), r + r * t.sin(), 0.0]);
+    }
+    for p in fillet.iter().take(arc) {
+        poly.push([p[0], p[1]]);
+        tags.push(5);
+    }
+    poly.extend([[x, r], [x, 7.0], [0.0, 7.0]]);
+    tags.extend([3, 4, 6]);
+    let surface = tagged_prism(&poly, &tags, 0.0, 6.0);
+    let plane = |point: [f64; 3], normal: [f64; 3]| Some(Surface::Plane { point, normal });
+    let faces = vec![
+        plane([0.0; 3], [0.0, 0.0, -1.0]),
+        plane([0.0, 0.0, 6.0], [0.0, 0.0, 1.0]),
+        plane([0.0; 3], [0.0, -1.0, 0.0]),
+        plane([x, 0.0, 0.0], [1.0, 0.0, 0.0]),
+        plane([0.0, 7.0, 0.0], [0.0, 1.0, 0.0]),
+        Some(Surface::Cylinder { origin: [10.0, r, 0.0], axis: [0.0, 0.0, 1.0], radius: r }),
+        plane([0.0; 3], [-1.0, 0.0, 0.0]),
+    ];
+    (surface, faces, fillet)
+}
+
+/// Walls meeting tangentially are one side of an extruded section where one of them is narrower
+/// than an element (#1501): a 10 mm side running straight into a quarter-round fillet of radius
+/// 1.5 (2.4 mm) and straight on again holds no node at the two tangent points at 3 mm, but
+/// does at 1 mm, where the fillet is wider than an element. The nodes along it lie on the
+/// fillet's cylinder or the sides' planes. A seed on one of the edges keeps its ends as curve
+/// ends.
+#[test]
+fn walls_meeting_tangentially_are_one_side_of_an_extruded_section() {
+    let r = 1.5;
+    let (surface, faces, _) = filleted_block(r);
+    let opts = HexOptions { method: HexMethod::Extrude, ..HexOptions::default() };
+    let m = hex_mesh(&surface, &faces, &UniformSize(3.0), &opts).unwrap();
+    let on = |m: &HexMesh, q: [f64; 2]| m.nodes.iter().any(|p| (p[0] - q[0]).hypot(p[1] - q[1]) < 1e-9);
+    assert!(!on(&m, [10.0, 0.0]) && !on(&m, [10.0 + r, r]), "a node at a tangent point");
+    // The side's nodes (those within 0.25 of it; the next ones inside are farther) on the
+    // fillet's cylinder or on the planes y = 0 and x = 10 + r.
+    for p in &m.nodes {
+        let (dx, dy) = (p[0] - 10.0, p[1] - r);
+        let off = if dx > 0.0 && dy < 0.0 {
+            (dx.hypot(dy) - r).abs()
+        } else if p[0] <= 10.0 {
+            p[1].abs()
+        } else {
+            (p[0] - 10.0 - r).abs()
+        };
+        assert!(off < 1e-9 || off > 0.25, "{p:?} is {off} off the side");
+    }
+    assert!(m.report.min_scaled_jacobian > 0.3, "{}", m.report.description);
+    // At 1 mm the fillet is wider than an element: both tangent edges keep their lines of
+    // nodes, so a set on either face ends on them.
+    let fine = hex_mesh(&surface, &faces, &UniformSize(1.0), &opts).unwrap();
+    assert!(on(&fine, [10.0, 0.0]) && on(&fine, [10.0 + r, r]), "a tangent edge lost its nodes at 1 mm");
+    // An exact seed on the straight side's bottom edge keeps its ends: 3 divisions from (0, 0)
+    // to the tangent point (10, 0).
+    let seeds = vec![seed("side", vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]], 3, None, fieldcraft_model::SeedConstraint::Exact)];
+    let m = hex_mesh(&surface, &faces, &UniformSize(3.0), &HexOptions { seeds, ..opts }).unwrap();
+    let xs = along(&m, 0, |p| p[1].abs() < 1e-9 && p[2].abs() < 1e-9);
+    assert_eq!(xs.len(), 4, "{xs:?}");
+    assert!(xs.last().is_some_and(|x| (x - 10.0).abs() < 1e-9), "{xs:?}");
+}
+
+/// The arc of a joined curve keeps the divisions its own turn needs (#1501): the fillet of
+/// [`filleted_block`] joined to its long sides at 3 mm holds at least as many edges as its
+/// quarter turn alone needs ([`super::curve_floor`]), not the share of the 13.4 mm side its
+/// length would get.
+#[test]
+fn a_joined_curves_arc_keeps_the_edges_its_turn_needs() {
+    let r = 1.5;
+    let (surface, faces, fillet) = filleted_block(r);
+    let opts = HexOptions { method: HexMethod::Extrude, chordal_tolerance: 0.01, ..HexOptions::default() };
+    let floor = super::curve_floor(&fillet, opts.chordal_tolerance);
+    assert!(floor >= 3, "{floor}");
+    let m = hex_mesh(&surface, &faces, &UniformSize(3.0), &opts).unwrap();
+    // The section's nodes strictly inside the fillet, on its cylinder.
+    let inside = m
+        .nodes
+        .iter()
+        .filter(|p| p[2].abs() < 1e-9 && p[0] > 10.0 + 1e-9 && p[1] < r - 1e-9 && ((p[0] - 10.0).hypot(p[1] - r) - r).abs() < 1e-9)
+        .count();
+    assert!(inside + 1 >= floor, "{inside} nodes inside the fillet, its turn needs {floor} edges");
+}
+
 /// A sweep held to a count of layers makes that many, and its preview counts the mesh it makes.
 #[test]
 fn a_sweep_held_to_its_layers_makes_them() {
@@ -1961,6 +2056,125 @@ fn a_free_region_beside_short_held_edges_keeps_the_20_degree_rule() {
         assert!(least_corner(&p) >= crate::shell::POOR_ANGLE, "a triangle {p:?} has a corner of {}°", least_corner(&p));
     }
 }
+
+/// A cross-section region of the crank with its root arcs tangent to the spindle boss, at the
+/// size the extrusion first tries: the outline's three sides, then the spindle hole's side, nodes
+/// and geometry as the section mesher passes them to [`super::section::shell_region`].
+#[rustfmt::skip]
+const CRANK_REGION: &[(&[[f64; 2]], &[[f64; 2]])] = &[
+    // Loop 0, side 0.
+    (
+        &[
+            [10.415835559271505, -31.582932377298533], [9.872622189911372, -30.83262074878408],
+            [9.189389268595498, -30.010126737748863], [8.229600556857608, -29.029344939925494],
+            [6.843701011908648, -27.88435092898584], [4.835522708696183, -26.648010286893623],
+            [1.9615407896606376, -25.532581620349305], [-1.9999999963257713, -25.0], [-5.961540787871966, -25.532581619859513],
+            [-8.835522711253137, -26.64801028820264], [-10.843701013068026, -27.884350929832124],
+            [-12.229600553272807, -29.029344936582845], [-13.189389276774536, -30.010126746910004],
+            [-13.872622195191521, -30.8326207556224], [-14.415835559271503, -31.582932377298533],
+        ],
+        &[
+            [10.415835559271505, -31.582932377298533], [9.391818774204399, -30.241595160289563],
+            [8.172941972548013, -28.97678578529971], [5.179835702940633, -26.829959784466183],
+            [1.603150113466858, -25.439185831148592], [-2.244195720731781, -25.001987850052387],
+            [-5.98637167757939, -25.539403855712123], [-9.299198800341234, -26.89573745405346],
+            [-12.054858900088888, -28.86897073495433], [-13.29710430949429, -30.13210082031614],
+            [-14.415835559271503, -31.582932377298533],
+        ],
+    ),
+    // Loop 0, side 1.
+    (
+        &[
+            [-14.415835559271503, -31.582932377298533], [-14.945720609827776, -32.4231723068107],
+            [-15.560792947984824, -33.58869010093218], [-16.214209717889915, -35.20873272548445],
+            [-16.781453833642068, -37.44879977972954], [-16.992151419798216, -40.48517605654257],
+            [-16.338047368082712, -44.40685802705468], [-14.280622621907876, -48.613147393275256],
+            [-11.014453629858401, -51.989146164557866], [-6.864258097416612, -54.18939720924453],
+            [-2.237036056221351, -54.99812701333241], [2.4134315615216932, -54.33602531567814],
+            [6.631084183902612, -52.26802289736963],
+        ],
+        &[
+            [-14.415835559271503, -31.582932377298533], [-15.052075291330453, -32.607887271595416],
+            [-15.617816650166564, -33.71071787224915], [-16.48979893677763, -36.12111784507985],
+            [-16.9464354327476, -38.73348199590086], [-16.93112510241724, -41.43579357010887],
+            [-16.429165469833766, -44.09868074435633], [-15.472338969603424, -46.595156001802025],
+            [-14.132832222967771, -48.820112371694336], [-12.50872129061396, -50.703587101350536],
+            [-8.476989299284446, -53.529545802315596], [-6.018249537993279, -54.451770502274655],
+            [-3.3723875215873775, -54.93708647931689], [-0.6601791678646078, -54.94004284256826],
+            [1.9872426273279036, -54.460356020196], [4.448861905176673, -53.54297530559512],
+            [6.631084183902612, -52.26802289736963],
+        ],
+    ),
+    // Loop 0, side 2.
+    (
+        &[
+            [6.631084183902612, -52.26802289736963], [10.037757388678047, -48.949435571661894],
+            [12.232987578651976, -44.73519425007453], [12.983394119832122, -40.70562075492458],
+            [12.80366848122447, -37.5810333822061], [12.238294505446813, -35.28078718681144],
+            [11.5770589978675, -33.623208567906175], [10.952966997640958, -32.43556704319323],
+            [10.415835559271505, -31.582932377298533],
+        ],
+        &[
+            [6.631084183902612, -52.26802289736963], [8.705623773379385, -50.50664644988373],
+            [10.485601133410402, -48.31322827410514], [11.872972324843719, -45.704440277022854],
+            [12.737016584787629, -42.796487471757075], [12.998003789191662, -39.755291317291864],
+            [12.647437938042046, -36.76695780243952], [11.748319206514925, -34.00135690378457],
+            [10.415835559271505, -31.582932377298533],
+        ],
+    ),
+    // Loop 1, side 0.
+    (
+        &[
+            [2.0272667579478103, -45.72548010740837], [0.895123485082415, -46.37324564143927],
+            [-0.3401853330836708, -46.800368759963675], [-1.6279722772636758, -46.99010696438302],
+            [-2.957865420249886, -46.93415415437889], [-4.206133282628831, -46.643265457534994],
+            [-5.437409325557033, -46.09788628367025], [-6.48322142321595, -45.37593951513756],
+            [-7.425226788431871, -44.42345049639772], [-8.135250736243666, -43.370266814871115],
+            [-8.665105321643251, -42.13924543972928], [-8.941883821501568, -40.900138327577736],
+            [-8.985362646255565, -39.547552544158975], [-8.788714728509326, -38.29314548513352],
+            [-8.371223898032095, -37.10043002478915], [-7.769827702132429, -36.03653077623849],
+            [-6.991482445038607, -35.09234241201867], [-6.033121196241892, -34.27864234500029],
+            [-4.902394993357055, -33.63006253542977], [-3.666784414563381, -33.201336181618615],
+            [-2.3799882401921897, -33.01032125650147], [-1.0493836437183006, -33.064848340290666],
+            [0.1987126088481017, -33.354274842901475], [1.4309067933426194, -33.89845277200976],
+            [2.4728220691315377, -34.61540505349848], [3.355005538143657, -35.491794626855295],
+            [4.0552035161802324, -36.4879478395618], [4.578217533453261, -37.60687357572397],
+            [4.900852541009354, -38.82601779943434], [4.997955592945206, -40.16916713382696],
+            [4.84980305938468, -41.442289169218384], [4.452952198769251, -42.712822869337316],
+            [3.8391027424185182, -43.860683768904295], [3.0195776926634084, -44.87891789102014],
+            [2.0272667579478103, -45.72548010740837],
+        ],
+        &[
+            [2.0272667579478103, -45.72548010740837], [-0.3630134204412925, -46.80590000942897],
+            [-3.200818175305095, -46.8962334436892], [-5.841068834238979, -45.85202445403624],
+            [-7.725480107408344, -44.027266757947785], [-8.805900009428909, -41.63698657955871],
+            [-8.896233443689137, -38.79918182469493], [-7.852024454036185, -36.15893116576103],
+            [-6.02726675794773, -34.274519892591655], [-3.6369865795586582, -33.19409999057109],
+            [-0.7991818246948565, -33.10376655631086], [1.8410688342390271, -34.147975545963845],
+            [3.7254801074083925, -35.97273324205227], [4.8059000094289575, -38.36301342044135],
+            [4.896233443689186, -41.20081817530516], [3.8520244540362345, -43.84106883423905],
+            [2.0272667579478103, -45.72548010740837],
+        ],
+    ),
+];
+
+#[test]
+fn the_crank_section_with_tangent_root_arcs_meshes_all_quad() {
+    let side = |&(nodes, geometry): &(&[[f64; 2]], &[[f64; 2]])| held_side(nodes.to_vec(), Some(geometry.to_vec()));
+    let (outer, hole) = CRANK_REGION.split_at(3);
+    let loops = vec![outer.iter().map(side).collect(), hole.iter().map(side).collect()];
+    let m = super::section::shell_region(&loops, true, &crate::quad::QuadOptions::default()).unwrap();
+    assert!(m.tris.is_empty() && !m.quads.is_empty());
+    for q in &m.quads {
+        let p = q.map(|v| m.nodes[v as usize]);
+        for k in 0..4 {
+            let (a, b, c) = (p[(k + 3) % 4], p[k], p[(k + 1) % 4]);
+            let turn = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+            assert!(turn > 0.0, "a quadrilateral {p:?} turns over at {b:?}");
+        }
+    }
+}
+
 /// A slot's corner arc keeps an inside edge at its middle node (a quad with two edges on the arc once folded hex20).
 #[test]
 fn a_slot_corner_arc_keeps_an_inside_edge_at_its_middle_node() {
