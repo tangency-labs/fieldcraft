@@ -1096,7 +1096,7 @@ pub static CATALOGUE: &[Capability] = &[
         &["results.render.save","results.render.delete"],
     ),
     soon("results.report", "Report", Export, "Report", "M9", "A report of the model and its results"),
-    soon("results.compare", "Compare Runs", Export, "Report", "M9", "Compare the results of two runs"),
+    ready("results.compare", "Compare Runs", Export, "Report", "The main outcomes of two solved steps side by side, with their differences and relative changes"),
     soon("results.library", "Results Library", Export, "Report", "M9", "Keep and reuse results"),
     // Renaming starts from a definition's item menu (Rename…); the search finds it here too.
     ready_more("model.info", "Model Info", Tools, "Model", "Node and element counts and the model summary", &["model.rename"]),

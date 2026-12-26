@@ -72,6 +72,7 @@ fn square(step: &str) -> GridResult {
             FaceReaction { body: "Block".into(), face: "Top".into(), force: [-1.0, 0.0, 0.0] },
             FaceReaction { body: "Block".into(), face: "Side".into(), force: [-2.0, 0.0, 0.0] },
         ],
+        forces: 6.0,
     }
 }
 
