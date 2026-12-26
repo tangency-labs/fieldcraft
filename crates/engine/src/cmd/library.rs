@@ -9,7 +9,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const LIST: CommandSpec = CommandSpec {
     id: "model.material.library.list",
     label: "Browse Material Library",
-    params: r#"{"family"?: "steel|stainless|cast_iron|aluminium|copper|titanium|fluid"} — list the fixed cited catalogue, with properties in display units, temperature curves (cited points, linear between them), conditions and unavailable properties. Read-only. Strengths are informational, never selected plasticity or failure criteria."#,
+    params: r#"{"family"?: "steel|stainless|cast_iron|aluminium|copper|titanium|polymer|fluid"} — list the fixed cited catalogue, with properties in display units, temperature curves (cited points, linear between them), conditions and unavailable properties. Read-only. Strengths are informational, never selected plasticity or failure criteria."#,
     form: Some(super::forms::MATERIAL_LIBRARY_LIST),
     kind: CommandKind::Model,
     requires: &[],
@@ -19,7 +19,7 @@ pub const LIST: CommandSpec = CommandSpec {
 pub const ADD: CommandSpec = CommandSpec {
     id: "model.material.library.add",
     label: "Add Library Material",
-    params: r#"{"entry": "EN10025-S235|EN10025-S275|EN10025-S355|EN10025-S460N|EN10083-C45-QT|EN10083-42CrMo4-QT|ASME-SA106-B|ASME-SA516-70|API5L-X52|API5L-X65|ASME-SA387-11-Cl2|ASME-SA387-22-Cl2|EN10088-14301|EN10088-14401|ASME-SA312-TP304|ASME-SA312-TP316L|EN1561-GJL-250|EN1563-GJS-400-15|AA5083-H111|AA6061-T6|AA6063-T6|AA6082-T6|AA7075-T6|AA2024-T3|Cu-ETP-R240|CuZn37-R350|Ti6Al4V-annealed|air", "name"?: "Steel" (default: entry id), "reference_temperature"?: 20 (default 20 °C; bare numbers in display units, or a value with its unit), "temperature"?: 20 (default 20 °C: where temperature-dependent properties give their constants)} — create an isotropic material (a Newtonian fluid for air) from cited properties, refusing duplicate names. Temperature curves are saved with the material: heat transfer follows its conductivity, specific heat and density curves, a fluid step with heat its viscosity curve; other solvers use the constants taken at `temperature`, with a warning when it lies outside a curve (the end value is taken). The stress-free temperature is your modelling choice. Missing data stays absent; strength data is reported but never applied as plasticity/damage/failure criteria."#,
+    params: r#"{"entry": "EN10025-S235|EN10025-S275|EN10025-S355|EN10025-S460N|EN10083-C45-QT|EN10083-42CrMo4-QT|ASME-SA106-B|ASME-SA516-70|API5L-X52|API5L-X65|ASME-SA387-11-Cl2|ASME-SA387-22-Cl2|EN10088-14301|EN10088-14401|ASME-SA312-TP304|ASME-SA312-TP316L|EN1561-GJL-250|EN1563-GJS-400-15|AA5083-H111|AA6061-T6|AA6063-T6|AA6082-T6|AA7075-T6|AA2024-T3|Cu-ETP-R240|CuZn37-R350|Ti6Al4V-annealed|FR-4|gap-pad|air|water|ethylene-glycol-50", "name"?: "Steel" (default: entry id), "reference_temperature"?: 20 (default 20 °C; bare numbers in display units, or a value with its unit), "temperature"?: 20 (default 20 °C: where temperature-dependent properties give their constants)} — create an isotropic material (a Newtonian fluid for air, a conductivity in the plane and through the thickness for FR-4) from cited properties, refusing duplicate names. Temperature curves are saved with the material: heat transfer follows its conductivity, specific heat and density curves, a fluid step with heat its viscosity curve; other solvers use the constants taken at `temperature`, with a warning when it lies outside a curve (the end value is taken). The stress-free temperature is your modelling choice. Missing data stays absent; strength data is reported but never applied as plasticity/damage/failure criteria."#,
     form: Some(super::forms::MATERIAL_LIBRARY),
     kind: CommandKind::Model,
     requires: &[],
@@ -51,7 +51,8 @@ fn report(s: &Session, e: &Entry) -> Result<Value> {
         if e.is_fluid() {
             matches!(p, Property::Density | Property::Conductivity | Property::SpecificHeat | Property::Viscosity)
         } else {
-            *p != Property::Viscosity
+            // Only a laminate has a conductivity of its own through its thickness.
+            !matches!(p, Property::Viscosity | Property::ThroughConductivity)
         }
     };
     let unavailable: Vec<_> =
@@ -60,7 +61,7 @@ fn report(s: &Session, e: &Entry) -> Result<Value> {
         "id": e.id, "name": e.name, "family": e.family, "designation": e.designation,
         "display_units": s.units().label(), "values": applied, "curves": e.report_curves(s.units())?,
         "not_applied": information, "unavailable": unavailable,
-        "limits": "Isotropic properties within each source's stated conditions; curves are linear between their points and held at their end values outside them. Strengths are informational; no plasticity, damage, safety factor or failure criterion is selected. Missing properties must be supplied before analyses that need them."
+        "limits": "Isotropic properties (a `through_conductivity` is along the material's axis 3, `conductivity` then along axes 1 and 2) within each source's stated conditions; curves are linear between their points and held at their end values outside them. Strengths are informational; no plasticity, damage, safety factor or failure criterion is selected. Missing properties must be supplied before analyses that need them."
     }))
 }
 
@@ -68,7 +69,7 @@ fn list(s: &mut Session, p: &Value) -> Result<Value> {
     let p = parameters(p, &["family"])?;
     let family = text(p, "family")?;
     if family.is_some_and(|f| !library::FAMILIES.iter().any(|(id, _)| *id == f)) {
-        return Err(EngineError::invalid("family", "choose steel, stainless, cast_iron, aluminium, copper, titanium or fluid"));
+        return Err(EngineError::invalid("family", "choose steel, stainless, cast_iron, aluminium, copper, titanium, polymer or fluid"));
     }
     let entries = library::entries()?.iter().filter(|e| family.is_none_or(|f| e.family == f)).map(|e| report(s, e)).collect::<Result<Vec<_>>>()?;
     Ok(json!({"count": entries.len(), "entries": entries}))
@@ -124,7 +125,7 @@ mod tests {
         let mut s = Session::default();
         let before = s.revision();
         let all = s.execute(LIST.id, &json!({})).unwrap();
-        assert_eq!(all["count"], 28);
+        assert_eq!(all["count"], 32);
         let steel = s.execute(LIST.id, &json!({"family": "steel"})).unwrap();
         assert_eq!(steel["count"], 12);
         let stainless = s.execute(LIST.id, &json!({"family": "stainless"})).unwrap();
@@ -252,11 +253,68 @@ mod tests {
         assert_eq!(air.density, Some(library::entry("air").unwrap().curves[&Property::Density].points.0.last().unwrap()[1]));
         assert!(air.elastic.is_none());
         let fluids = s.execute(LIST.id, &json!({"family": "fluid"})).unwrap();
-        assert_eq!(fluids["count"], 1);
+        assert_eq!(fluids["count"], 3);
         let before = s.model.clone();
         for bad in [json!({"entry": "air", "name": "A2", "temperature": "-1 K"}), json!({"entry": "air", "name": "A3", "temperature": "hot"})] {
             assert!(s.execute(ADD.id, &bad).is_err());
             assert_eq!(s.model, before);
+        }
+    }
+
+    /// Natural convection between a warm and a cool wall (Ra near 1000) with the library's air agrees with the Standard's
+    /// values for it at the mean temperature typed by hand (#838).
+    #[test]
+    fn natural_convection_agrees_in_library_air_and_typed_air() {
+        let run = |air: Value| {
+            let mut s = Session::default();
+            s.execute("model.units", &json!({"system": "m-kg-s-N-Pa", "temperature": "K"})).unwrap();
+            s.execute(air["command"].as_str().unwrap(), &air["params"]).unwrap();
+            let thermal = json!({
+                "initial_temperature": 300, "gravity": [0, -9.81, 0], "expansion": 1.0 / 300.0,
+                "faces": {"x_min": {"type": "temperature", "value": 305}, "x_max": {"type": "temperature", "value": 295}},
+            });
+            let periodic = json!({"type": "periodic"});
+            let cavity = json!({
+                "name": "Cavity", "material": "Air", "min": [0, 0, 0], "max": [0.0104, 0.0104, 0.00065], "spacing": 0.00065,
+                "faces": {"z_min": periodic, "z_max": periodic}, "thermal": thermal,
+            });
+            s.execute("model.fluid_domain.create", &cavity).unwrap();
+            let procedure = json!({"type": "fluid", "domain": "Cavity", "time_step": 5e-4, "steps": 2000, "frames": 1});
+            s.execute("model.step.create", &json!({"name": "Run", "procedure": procedure})).unwrap();
+            let reply = s.execute("solve.fluid", &json!({})).unwrap();
+            ["heat", "max_speed", "temperature"].map(|k| reply[k].clone())
+        };
+        let library = run(json!({"command": ADD.id, "params": {"entry": "air", "name": "Air", "temperature": 300}}));
+        // The Standard's equations (42), (51) and (53) and its perfect-gas specific heat, at 300 K.
+        let t: f64 = 300.0;
+        let viscosity = |t: f64| 1.458e-6 * t.powf(1.5) / (t + 110.4);
+        let conductivity = 2.64638e-3 * t.powf(1.5) / (t + 245.4 * 10f64.powf(-12.0 / t));
+        let typed = run(json!({"command": "model.material.create", "params": {
+            "name": "Air",
+            "density": 101_325.0 * 28.9644 / (8314.32 * t),
+            "fluid": {"type": "newtonian", "viscosity": viscosity(t)},
+            "thermal": {"conductivity": conductivity, "specific_heat": 1.4 / 0.4 * 8314.32 / 28.9644},
+        }}));
+        // The library's viscosity follows its curve cell by cell, typed air's is constant: they differ by at most this share.
+        let share = viscosity(305.0) / viscosity(t) - 1.0;
+        let numbers = |v: &Value| -> Vec<f64> {
+            fn walk(v: &Value, out: &mut Vec<f64>) {
+                match v {
+                    Value::Number(n) => out.extend(n.as_f64()),
+                    Value::Array(a) => a.iter().for_each(|v| walk(v, out)),
+                    Value::Object(o) => o.values().for_each(|v| walk(v, out)),
+                    _ => {}
+                }
+            }
+            let mut out = Vec::new();
+            walk(v, &mut out);
+            out
+        };
+        for (a, b) in library.iter().zip(&typed) {
+            let (a, b) = (numbers(a), numbers(b));
+            assert!(!a.is_empty() && a.len() == b.len(), "{a:?} {b:?}");
+            let size = a.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            assert!(size > 0.0 && a.iter().zip(&b).all(|(a, b)| (a - b).abs() <= share * size), "{a:?} {b:?}");
         }
     }
 

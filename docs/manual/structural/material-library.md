@@ -2,8 +2,8 @@
 
 The Material menu offers **Browse Material Library** and **Add Library Material**. The same
 actions are `model.material.library.list` and `model.material.library.add` in scripts, the CLI and
-MCP. Browse all twenty-eight entries, or filter `family` to `steel`, `stainless`, `cast_iron`,
-`aluminium`, `copper`, `titanium` or `fluid`. Adding an entry creates an ordinary editable
+MCP. Browse every entry, or filter `family` to `steel`, `stainless`, `cast_iron`,
+`aluminium`, `copper`, `titanium`, `polymer` or `fluid`. Adding an entry creates an ordinary editable
 material; it refuses a taken name.
 
 ```json
@@ -48,7 +48,11 @@ not supplied by this small catalogue. No network request or external data file i
 | `Cu-ETP-R240` | Rolled Cu-ETP (CW004A / C11000) copper strip in R240 temper; Wieland room-temperature physical values |
 | `CuZn37-R350` | Rolled CuZn37 (CW508L / C27200) brass strip in R350 temper; Wieland room-temperature physical values |
 | `Ti6Al4V-annealed` | Annealed Ti-6Al-4V; strength row for ASTM B265 sheet/plate, 0.025-1 inch |
+| `FR-4` | FR-4 glass-epoxy laminate without copper: conductivity 0.81 W/(m K) in the plane, 0.35 through the thickness, density and specific heat; no elastic constants |
+| `gap-pad` | A typical thermal interface pad, filled silicone (Bergquist GAP PAD 1500): conductivity, density and specific heat; no elastic constants |
 | `air` | Dry air, 200-400 K: viscosity, conductivity and sea-level density curves, perfect-gas specific heat |
+| `water` | Liquid water at 0.1 MPa, 273.15-373.15 K: viscosity, conductivity, specific heat and density curves |
+| `ethylene-glycol-50` | Ethylene glycol and water, 50 % glycol by mass, 243.15-348.15 K: viscosity, conductivity, specific heat and density curves |
 
 ## Temperature-dependent properties
 
@@ -61,6 +65,8 @@ constant. A curve is linear between its points and held at its end values outsid
 | `EN10025-S235`, `EN10025-S275`, `EN10025-S355`, `EN10025-S460N` | conductivity and specific heat 20-1200 C, through the 5000 J/(kg K) specific heat peak at 735 C | The EN 1993-1-2:2005 (3.4.1) carbon-steel design equations as an open paper reproduces them (Abeysiriwardena and Mahendran, Thin-Walled Structures 180 (2022) 109792, accepted manuscript on QUT ePrints, p. 19, Eqs. (27)-(32)), evaluated densely enough that specific-heat interpolation stays within 0.1 % of its equations |
 | `EN1561-GJL-250` | conductivity 100-500 C every 100 K (at default 20 C, the 100 C end value 48.5 W/(m K) is held with a range warning) | Ductile Castings, Grey Cast Irons Technical Data (BS EN 1561-2023, undated sheet), p. 1 |
 | `air` | viscosity, conductivity, density, 200-400 K every 10 K | U.S. Standard Atmosphere 1976, eq. (51) and (53) p. 19, eq. (42) at 101325 Pa p. 15 |
+| `water` | viscosity, conductivity, specific heat, density of the liquid at 0.1 MPa, 273.15-373.15 K every 2.5 K | IAPWS SR6-08(2011), eq. (1), (2), (7) and (8) with Tables 1, 2, 5 and 6; interpolation stays within 0.2 % of its equations. Metastable above about 372.8 K |
+| `ethylene-glycol-50` | viscosity, conductivity, specific heat, density of the liquid at a glycol mass fraction of 0.5, 243.15-348.15 K every 2.5 K, without inhibitors | M. Conde, *Thermophysical Properties of Brines: Models*, 2011, equations for Px and LN(Px) with Table I; the source states no uncertainty |
 
 Adding such an entry makes a material that keeps the whole curves (saved in the model, so a later
 library update never changes its results) and takes each curve's value at `temperature`
@@ -75,9 +81,7 @@ deck writers use the constants. A `temperature` outside a curve takes its end va
 reply warns.
 
 Every curve cites a document a reader can open and check. Aluminium has no curves yet: the
-EN 1999-1-2 design equations are not reproduced in any open source we could check. Liquid water is
-not in the library yet: the published tables we found are NIST Standard Reference Data, which may not be
-redistributed without NIST's permission.
+EN 1999-1-2 design equations are not reproduced in any open source we could check.
 
 The air density is that of the perfect gas at the sea-level pressure; at another pressure, edit
 the density. The Standard notes its viscosity equation fails at very high and very low
@@ -94,9 +98,30 @@ units never changes them. The legacy `unspecified` alias means the mm-tonne-seco
 and `default` follows the user's setting. Thermal properties support the selected temperature
 scale, including Fahrenheit.
 
+## Interface materials
+
+`gap-pad` is one product's typical figures (Bergquist GAP PAD 1500, 1.5 W/(m K)), standing for a
+common silicone pad. Give it to a meshed pad at its compressed thickness; the contact resistance at
+its faces is not in the conductivity. In a flow, a thin layer is better given as a `contacts`
+entry of the fluid domain, with this conductivity and its thickness.
+
+## Laminates
+
+`FR-4` conducts more in its plane than through it. Its report gives both, `conductivity` (axes 1
+and 2) and `through_conductivity` (axis 3), and the material holds them as [0.81, 0.81, 0.35]
+W/(m K). Material axes are the global axes, and the box's axes in a fluid step: model the board
+flat, its thickness along z, or reorder the three values in the material's form.
+
+The in-plane value is Graebner's measurement of a board without continuous copper (Electronics
+Cooling, October 1995, sample PC5). The one through the thickness, the density and the specific
+heat are the Nelco N4000-6 data sheet's, the middle of the range where it gives one (0.3-0.4
+W/(m K), 1.2-1.4 J/(g K)). Copper is not in them: the same article measured 8-16 W/(m K) in the
+plane of boards with one or two copper planes. The entry has no elastic constants, so it serves
+heat transfer and conducting solids in a flow, not stress analysis.
+
 ## Scope and source choices
 
-These are constant isotropic approximations, with each property's own basis and conditions.
+These are constant approximations, isotropic but for `FR-4`'s conductivity, with each property's own basis and conditions.
 `design` identifies a source's nominal calculation constant, `minimum` a published minimum for
 its specified product/condition, and `typical` a representative physical value. They are not
 interchangeable. Yield and tensile strengths are informational only: adding an entry never
@@ -128,7 +153,8 @@ stainless pipe entries (`ASME-SA312-TP304`, `ASME-SA312-TP316L`) are kept separa
 physical properties differ.
 Stainless physical values
 are from Outokumpu's public Core/Supra Table 7. NASA's public 1972 alloy handbooks identify the
-6061/7075 elastic constants and physical-property temperature ranges. Ti-6Al-4V combines NASA's
+6061/7075 elastic constants and physical-property temperature ranges, and 6061-T6's conductivity (at 25 C) and
+specific heat (at 100 C). Ti-6Al-4V combines NASA's
 nominal design tensile modulus with TIMET's cited room-temperature physical values: it is an
 isotropic approximation, not a single measured lot or texture-dependent stiffness tensor.
 
@@ -138,8 +164,8 @@ catalogue](https://quicksearch.dla.mil/qsDocDetails.aspx?ident_number=53876), wh
 superseding 5J (2003); these values are deliberately not relabelled as that edition. Older
 handbook constants do not establish current procurement requirements or design allowables.
 
-Missing properties stay absent. For example, 2024 has elasticity and density here, 6061/7075
-have no conductivity or specific heat, C45+QT/42CrMo4+QT and the ASME/API steel entries also omit conductivity and specific
+Missing properties stay absent. For example, 2024 has elasticity and density here, 7075
+has no conductivity or specific heat, C45+QT/42CrMo4+QT and the ASME/API steel entries also omit conductivity and specific
 heat (Ovako lists them only as ranges, whereas ASME II-D Table TCD is not openly checkable; EN-GJL-250 stores the lower end of its 103-118 GPa
 modulus range as a `minimum` value because solid entries require Young's modulus), 6082 has conductivity but no
 specific heat, EN-GJL-250 omits `yield` (the sheet lists Rp0.1 rather than Rp0.2), and
