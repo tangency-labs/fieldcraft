@@ -1193,7 +1193,9 @@ record or the publisher; the others are cited by venue only.
   even (or multiple-of-four) loop sums, minimum loop sums, and dominance (`Σ_A ≥ Σ_B + d`: a side of a
   triangle primitive shorter than the other two together). `hex::interval` uses incremental repair from the
   rounded goals with increments only, chosen by squared relative error; it is bounded and reports an
-  infeasible system instead of looping. Mitchell's integer-linear-algebra solver (Hermite normal form plus
+  infeasible system instead of looping. A four-cornered section region whose transfinite grid turns an element
+  over at its goal counts (an L whose fillets leave it four corners) gets the free region's constraints, not equal
+  sides (`hex::section::schemes`). Mitchell's integer-linear-algebra solver (Hermite normal form plus
   nullspace improvement) is the upgrade if the increment-only scheme proves too coarse. A curve's goal is
   its length in units of the size field, raised to a floor from the curve's chordal deviation: the
   geometric size map of a curve (P. J. Frey, P.-L. George, *Mesh Generation: Application to Finite

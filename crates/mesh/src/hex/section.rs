@@ -199,7 +199,12 @@ pub(crate) fn schemes(arr: &Arrangement, used: &[bool], ia: &mut Intervals) -> V
             continue;
         }
         let polylines: Vec<Vec<Vec<Q>>> = region.loops.iter().map(|lp| lp.iter().map(|&(c, f)| oriented(c, f)).collect()).collect();
-        let scheme = region::classify(&polylines);
+        let mut scheme = region::classify(&polylines);
+        if let (Scheme::Mapped(corners), Some(lp), Some(sides)) = (scheme, region.loops.first(), polylines.first())
+            && grid_folds(sides, corners, &|k| lp.get(k).and_then(|&(c, _)| ia.goals.get(c)).copied().unwrap_or(1.0))
+        {
+            scheme = Scheme::Free;
+        }
         let vars: Vec<Vec<usize>> = region.loops.iter().map(|lp| lp.iter().map(|x| x.0).collect()).collect();
         region::constrain(ia, &vars, scheme);
         if let Some(slot) = schemes.get_mut(r) {
@@ -207,6 +212,36 @@ pub(crate) fn schemes(arr: &Arrangement, used: &[bool], ia: &mut Intervals) -> V
         }
     }
     schemes
+}
+
+/// Whether the transfinite grid of the four-sided loop `curves` (each curve's points, the loop's way;
+/// its corners at the starts of the curves `corners`) turns an element over, each side divided evenly
+/// into the larger of its own and its opposite side's division goals (`goal`, by curve). The shell
+/// mesher leaves such a grid out, so holding the opposite sides to one count would only crowd the
+/// shorter one: a web 2 mm wide under a 30 mm flange would be cut as finely across as the flange is
+/// long. A loop no grid can be tried on says nothing, and keeps its scheme.
+fn grid_folds(curves: &[Vec<Q>], corners: [usize; 4], goal: &dyn Fn(usize) -> f64) -> bool {
+    let n = curves.len();
+    let sides: [Vec<usize>; 4] = std::array::from_fn(|k| {
+        let (a, b) = (corners[k], corners.get(k + 1).copied().unwrap_or(corners[0] + n));
+        (a..b).map(|i| i % n.max(1)).collect()
+    });
+    let wanted: [f64; 4] = std::array::from_fn(|k| sides[k].iter().map(|&i| goal(i)).sum());
+    let (mut boundary, mut starts): (Vec<Q>, [usize; 4]) = (Vec::new(), [0; 4]);
+    for (k, side) in sides.iter().enumerate() {
+        let divisions = super::interval::round_goal(wanted[k].max(wanted[(k + 2) % 4])).max(1.0) as usize;
+        let mut line: Vec<[f64; 3]> = Vec::new();
+        for q in side.iter().filter_map(|&i| curves.get(i)).flatten() {
+            let p = [q[0], q[1], 0.0];
+            if line.last() != Some(&p) {
+                line.push(p);
+            }
+        }
+        let Ok(points) = crate::size::divide_polyline(&crate::size::UniformSize(1.0), &line, divisions) else { return false };
+        starts[k] = boundary.len();
+        boundary.extend(points.iter().take(divisions).map(|p| [p[0], p[1]]));
+    }
+    matches!(crate::quad::mapped_or_fold(&boundary, starts, &QuadOptions::default()), Ok(Err(_)))
 }
 
 /// Each curve's count even, so an all-quadrilateral section ([`shell_section`]) can hold a curve
@@ -512,6 +547,39 @@ mod tests {
         assert_eq!(super::on_loop_edge(&square, [1.0, 0.0]).unwrap(), Some(([0.0, 0.0], [3.0, 0.0])));
         assert_eq!(super::on_loop_edge(&square, [1.0, 1e-12]).unwrap(), None);
         assert_eq!(super::on_loop_edge(&square, [3.0, 0.0]).unwrap(), None);
+    }
+
+    /// Opposite sides are held to one count only where their grid is valid: an L-section whose fillet and rounded
+    /// toe leave it four corners is no grid at any count, a rectangle and a tapered bar are.
+    #[test]
+    fn a_four_cornered_section_whose_grid_folds_is_seen() {
+        let arc = |c: [f64; 2], r: f64, from: f64, to: f64| -> Vec<[f64; 2]> {
+            (0..=12)
+                .map(|k| {
+                    let a = (from + (to - from) * f64::from(k) / 12.0).to_radians();
+                    [c[0] + r * a.cos(), c[1] + r * a.sin()]
+                })
+                .collect()
+        };
+        let l = vec![
+            vec![[0.0, 0.0], [2.0, 0.0]],
+            vec![[2.0, 0.0], [2.0, 22.0]],
+            arc([8.0, 22.0], 6.0, 180.0, 90.0),
+            vec![[8.0, 28.0], [27.0, 28.0]],
+            arc([27.0, 31.0], 3.0, -90.0, 0.0),
+            vec![[30.0, 31.0], [30.0, 38.0]],
+            vec![[30.0, 38.0], [0.0, 38.0]],
+            vec![[0.0, 38.0], [0.0, 0.0]],
+        ];
+        for size in [7.62, 3.0, 1.0] {
+            let goal = |k: usize| l[k].windows(2).map(|w| (w[0][0] - w[1][0]).hypot(w[0][1] - w[1][1])).sum::<f64>() / size;
+            assert!(super::grid_folds(&l, [0, 1, 6, 7], &goal), "size {size}");
+        }
+        for top in [4.0, 10.0] {
+            let p = [[0.0, 0.0], [10.0, 0.0], [top, 6.0], [0.0, 6.0]];
+            let sides: Vec<Vec<[f64; 2]>> = (0..4).map(|k| vec![p[k], p[(k + 1) % 4]]).collect();
+            assert!(!super::grid_folds(&sides, [0, 1, 2, 3], &|_| 5.0), "top {top}");
+        }
     }
 
     /// A cut snapped along a round hole stays a cut only while it keeps out of the hole.
