@@ -50,6 +50,23 @@ pub struct RegionBoundary {
     pub condition: RegionCondition,
 }
 
+/// An absorbing layer of a region: within `width` of the plane of one open face (an inflow or an outflow) the flow is
+/// pulled toward the face's far field, so sound leaves instead of coming back. The cells inside it are not physical flow.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegionLayer {
+    /// A flat face that a boundary row names.
+    pub face: GeometryRef,
+    /// How far the layer reaches from the face's plane into the region (m).
+    pub width: f64,
+    /// The fraction of the amplitude of sound square to the face the layer may send back, above 0 and below 1.
+    pub reflection: f64,
+    /// The far-field velocity the layer pulls toward (m/s): required at an outflow, refused at an inflow, whose layer
+    /// pulls toward the inflow's own velocity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_velocity: Option<[f64; 3]>,
+}
+
 /// Two face groups whose cells are matched across a translation (the two sides of a periodic direction).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -88,6 +105,9 @@ pub struct FluidRegion {
     pub boundaries: Vec<RegionBoundary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub periodic: Vec<PeriodicPair>,
+    /// Absorbing layers next to open faces, at most one per face.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<RegionLayer>,
     #[serde(default, skip_serializing_if = "Depth::is_auto")]
     pub depth: Depth,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -111,6 +131,48 @@ fn finite_vector(what: &str, v: &[f64; 3]) -> Result<()> {
 }
 
 impl FluidRegion {
+    /// The condition of the boundary row that names `face`.
+    pub fn condition_of(&self, face: &GeometryRef) -> Option<&RegionCondition> {
+        self.boundaries.iter().find(|r| r.faces.contains(face)).map(|r| &r.condition)
+    }
+
+    /// Whether `layer` goes with its face's condition: an open face, with a reference velocity at an outflow only.
+    fn layer_fits(&self, layer: &RegionLayer) -> Result<()> {
+        match (self.condition_of(&layer.face), &layer.reference_velocity) {
+            (Some(RegionCondition::Inflow { .. }), None) | (Some(RegionCondition::Outflow { .. }), Some(_)) => Ok(()),
+            (Some(RegionCondition::Inflow { .. }), Some(_)) => {
+                Err(Error::Invalid("an inflow's layer pulls toward the inflow's own velocity; leave out reference_velocity".into()))
+            }
+            (Some(RegionCondition::Outflow { .. }), None) => {
+                Err(Error::Invalid("an outflow's layer needs a reference_velocity: the far-field velocity it pulls toward".into()))
+            }
+            _ => Err(Error::Invalid("an absorbing layer goes on a face that a boundary row makes an inflow or an outflow".into())),
+        }
+    }
+
+    fn validate_layers(&self) -> Result<()> {
+        let mut faces: BTreeSet<&GeometryRef> = BTreeSet::new();
+        for l in &self.layers {
+            let mut check = || {
+                if !faces.insert(&l.face) {
+                    return Err(Error::Invalid("a face takes one absorbing layer".into()));
+                }
+                if finite("the layer's width", l.width)? <= 0.0 {
+                    return Err(Error::Invalid(format!("the layer's width must be positive, got {}", l.width)));
+                }
+                if !(finite("the layer's reflection", l.reflection)? > 0.0 && l.reflection < 1.0) {
+                    return Err(Error::Invalid(format!("the layer's reflection must be above 0 and below 1, got {}", l.reflection)));
+                }
+                if let Some(v) = &l.reference_velocity {
+                    finite_vector("the layer's reference velocity", v)?;
+                }
+                self.layer_fits(l)
+            };
+            check().map_err(|e: Error| context("absorbing layer", &l.face.to_string(), e))?;
+        }
+        Ok(())
+    }
+
     /// Check the region's own numbers and counts; its material and names are checked by the model.
     pub fn validate(&self) -> Result<()> {
         if self.boundaries.len() > MAX_REGION_BOUNDARIES {
@@ -167,7 +229,7 @@ impl FluidRegion {
                 }
             }
         }
-        Ok(())
+        self.validate_layers()
     }
 }
 
@@ -248,8 +310,25 @@ impl Model {
         }
     }
 
+    /// Set (with `Some`) or remove (with `None`) the absorbing layer on `face` of region `name`.
+    pub fn set_fluid_region_layer(&mut self, name: &str, face: &GeometryRef, layer: Option<RegionLayer>) -> Result<()> {
+        let mut region = self.fluid_region(name).cloned().ok_or_else(|| Error::NotFound(format!("fluid region `{name}`")))?;
+        let held = region.layers.iter().position(|l| l.face == *face);
+        match (layer, held) {
+            (Some(l), Some(i)) => {
+                if let Some(slot) = region.layers.get_mut(i) {
+                    *slot = l;
+                }
+            }
+            (Some(l), None) => region.layers.push(l),
+            (None, Some(_)) => region.layers.retain(|l| l.face != *face),
+            (None, None) => return Err(Error::NotFound(format!("absorbing layer on {face} of fluid region `{name}`"))),
+        }
+        self.replace_fluid_region(name, region)
+    }
+
     /// Give `faces` the condition `condition`: they leave the rows that named them (rows left empty are dropped),
-    /// and the new row is appended. Errors with `NotFound` when the region is not there.
+    /// and the new row is appended. An absorbing layer the new condition does not take is dropped. Errors with `NotFound` when the region is not there.
     pub fn set_fluid_region_boundary(&mut self, name: &str, faces: Vec<GeometryRef>, condition: RegionCondition) -> Result<()> {
         if faces.len() > MAX_REGION_FACES {
             return Err(Error::Limit(format!("a fluid region names at most {MAX_REGION_FACES} faces, got {}", faces.len())));
@@ -261,6 +340,8 @@ impl Model {
         }
         region.boundaries.retain(|row| !row.faces.is_empty());
         region.boundaries.push(RegionBoundary { faces, condition });
+        let layers = std::mem::take(&mut region.layers);
+        region.layers = layers.into_iter().filter(|l| region.layer_fits(l).is_ok()).collect();
         self.replace_fluid_region(name, region)
     }
 
@@ -308,6 +389,7 @@ mod tests {
             bodies: vec![],
             boundaries,
             periodic: vec![],
+            layers: vec![],
             depth: Depth::Auto,
             initial_velocity: [0.0; 3],
             acceleration: [0.0; 3],
@@ -349,6 +431,45 @@ mod tests {
 
         let json = serde_json::to_string(&m).unwrap();
         assert_eq!(serde_json::from_str::<Model>(&json).unwrap(), m);
+    }
+
+    #[test]
+    fn absorbing_layers_go_on_open_faces() {
+        let mut m = model_with_air();
+        let open = vec![
+            row("x_min", RegionCondition::Inflow { velocity: [1.0, 0.0, 0.0], gust: None }),
+            row("x_max", RegionCondition::Outflow { pressure: 0.0 }),
+            row("y_max", RegionCondition::Wall {}),
+        ];
+        m.add_fluid_region("Wake", region(open)).unwrap();
+        let layer = |name: &str, reference_velocity| RegionLayer { face: face(name), width: 0.5, reflection: 0.01, reference_velocity };
+        let far = Some([1.0, 0.0, 0.0]);
+        let mut set = |l: RegionLayer| m.set_fluid_region_layer("Wake", &l.face.clone(), Some(l));
+        set(layer("x_min", None)).unwrap();
+        set(layer("x_max", far)).unwrap();
+        for bad in [
+            layer("x_min", far),
+            layer("x_max", None),
+            layer("y_max", None),
+            layer("z_min", None),
+            RegionLayer { width: 0.0, ..layer("x_min", None) },
+            RegionLayer { width: f64::NAN, ..layer("x_min", None) },
+            RegionLayer { reflection: 1.0, ..layer("x_min", None) },
+            RegionLayer { reflection: f64::NAN, ..layer("x_min", None) },
+            layer("x_max", Some([f64::INFINITY, 0.0, 0.0])),
+        ] {
+            assert!(set(bad.clone()).is_err(), "{bad:?}");
+        }
+        assert_eq!(m.fluid_region("Wake").unwrap().layers.len(), 2);
+        let json = serde_json::to_string(&m).unwrap();
+        assert_eq!(serde_json::from_str::<Model>(&json).unwrap(), m);
+
+        // A face that becomes a wall drops its layer; removing one that is not there is an error.
+        m.set_fluid_region_boundary("Wake", vec![face("x_max")], RegionCondition::Wall {}).unwrap();
+        assert_eq!(m.fluid_region("Wake").unwrap().layers, vec![layer("x_min", None)]);
+        m.set_fluid_region_layer("Wake", &face("x_min"), None).unwrap();
+        assert!(m.set_fluid_region_layer("Wake", &face("x_min"), None).is_err());
+        assert!(m.fluid_region("Wake").unwrap().layers.is_empty());
     }
 
     #[test]

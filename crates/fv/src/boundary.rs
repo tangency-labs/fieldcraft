@@ -4,6 +4,7 @@
 //! cell layers from outside each step, so the first computed cell's gradient stencil reads only
 //! imposed values (Suss, Mary, Le Garrec & Marié 2023, AIAA 2023-3433, §III.A and §IV.A).
 
+use crate::absorb::Layers;
 use crate::mesh::{Mesh, Side};
 use crate::vec3::{add, cross, scale, sub};
 use crate::{Error, Result};
@@ -95,6 +96,7 @@ impl Condition {
 /// The condition of every boundary patch of a mesh.
 pub struct Boundaries {
     conditions: Vec<Option<Condition>>,
+    layers: Layers,
 }
 
 impl Boundaries {
@@ -150,7 +152,18 @@ impl Boundaries {
                 return Err(Error::Invalid(format!("patch {k} has boundary faces and no condition")));
             }
         }
-        Ok(Boundaries { conditions: slots })
+        Ok(Boundaries { conditions: slots, layers: Layers::default() })
+    }
+
+    /// The same conditions with the absorbing layers `layers`. `Error::Invalid` for a layer whose numbers make none.
+    pub fn with_layers(self, layers: Layers) -> Result<Boundaries> {
+        layers.check()?;
+        Ok(Boundaries { layers, ..self })
+    }
+
+    /// The absorbing layers.
+    pub fn layers(&self) -> &Layers {
+        &self.layers
     }
 
     /// The condition of `patch`, None for a patch with no condition.

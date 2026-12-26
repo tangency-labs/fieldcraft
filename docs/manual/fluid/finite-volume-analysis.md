@@ -58,6 +58,7 @@ Numbers are in the display units (`model.units`); the model stores SI.
 | `bodies` | body names | every hex8 and wedge6 element | The cells; a body names its partition cells too |
 | `boundaries` | rows `{faces, condition}` | none: every boundary face a wall | Conditions below; a face named in two rows is refused |
 | `periodic` | `[{a: faces, b: faces}]` | none | Explicit periodic pairs (at most three); `b` is `a` moved by the translation between their centres |
+| `layers` | rows `{face, width, reflection, reference_velocity}` | none | Absorbing layers next to flat inflow and outflow faces, one per face (below) |
 | `depth` | `auto` or `three_dimensional` | `auto` | `auto`: a mesh one cell deep is 2D, its two plane faces paired periodic |
 | `initial_velocity` | velocity | at rest | The field at t = 0 |
 | `acceleration` | acceleration | none | A body force per mass (gravity, a pressure gradient) |
@@ -70,6 +71,14 @@ Numbers are in the display units (`model.units`); the model stores SI.
 | `rotating_wall` | `spin` (rad/s along the axis), `about` (a point) | No slip, turning |
 | `inflow` | `velocity`, `gust` (0 < g ≤ 0.5, optional) | A uniform velocity, raised over the start-up ramp; `gust` adds a sideways half sine of that fraction of the speed over the ramp, so a symmetric flow starts shedding |
 | `outflow` | `pressure` | The gauge pressure; the flow leaves with no normal velocity gradient |
+
+An **absorbing layer** (`model.fluid_region.absorbing_layer`) lets the start-up's sound leave instead of ringing between
+the open boundaries. Within `width` of the face the flow is pulled toward the far field: at an inflow, the inflow's own
+velocity and the outflow's pressure (outflows at different pressures are refused there); at an outflow, `reference_velocity` and the outflow's pressure. `reflection` is the
+fraction of a sound wave's amplitude, square to the face, that comes back. For sound at an angle make the layer about
+two wavelengths wide. The cells inside it are not physical flow, so keep walls, probes and the wake you measure out of
+it. The CPU solves a region with layers; the GPU backend does not take them yet
+([method](finite-volume.md#absorbing-layers)).
 
 ### Finite-volume step (`fluid_fv`)
 

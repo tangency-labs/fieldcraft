@@ -136,6 +136,28 @@ A receiver port imposes its two cell layers from outside each step, so the first
 gradient stencil reads only imposed values (Suss, Mary, Le Garrec & Marié 2023, §III.A and §IV.A).
 The imposed velocity and density come from the caller; the increment solved for is zero there.
 
+### Absorbing layers
+
+An absorbing layer (`absorb.rs`) lets sound leave through an inflow or an outflow, which otherwise reflect it. Within
+its width W of the face's plane the density and the momentum relax to the far field at one rate σ(d), d the distance
+from the plane (damping and cooling at equal rates: Israeli & Orszag 1981):
+
+∂ρ/∂t + ∇·(ρu) = −σ(ρ − ρ_far), ∂(ρu)/∂t + … = −σ(ρu − (ρu)_far).
+
+- **Sound square to the face.** The combinations c_s ρ' ± (ρu)' then each decay on their own, so the layer itself
+  reflects nothing, whatever its profile. Sound that crosses it, reflects fully and crosses it again keeps
+  R = exp(−2∫σ dd/c_s). For a given R, σ = 3 c_s ln(1/R)/(2W) · (1 − d/W)², averaged over each cell exactly, so the
+  layer holds its ∫σ on any mesh.
+- **Sound at an angle.** The two directions couple where σ varies, so the layer reflects a little itself (Mani 2012).
+  A layer two wavelengths wide returns less than R at 30° for R = 0.1 and 0.01 (`tests/absorbing.rs`). A thinner layer
+  or a steeper angle can return more than a small R.
+- **In the step.** The relaxation is implicit and inside the projection: with s = σΔt and g = 1/(1 + s), the predicted
+  momentum is (ρu)ⁿ + g(Δt R/V − s((ρu)ⁿ − (ρu)_far)), a_f and the pressure force take the factor g, and the mass term
+  4V/(c_s²Δt²) the factor 1 + s. A wave e^(iωt) meets σ(1 + i tan(ωΔt/2)) in both equations, so R holds at any Δt,
+  also when sound crosses the whole layer in a step.
+
+The far field's velocity rises with the inflow's start-up. The cells in a layer do not hold physical flow.
+
 ### Wall force
 
 The force on a wall patch is the sum over its faces of the traction −p n + τ n, with pressure and
@@ -202,7 +224,7 @@ In short:
 
 - **Theory.** A uniform stream on distorted cells; plane Couette and Poiseuille flow; the Taylor–Green
   vortex at second order, and its inviscid energy drift; a plane sound wave's speed, loss and viscous
-  decay; Suss et al.'s Gaussian pulse; the stability of skewed cells at several acoustic CFL numbers.
+  decay; Suss et al.'s Gaussian pulse; an absorbing layer's reflection; the stability of skewed cells at several acoustic CFL numbers.
 - **Benchmarks.** The lid-driven cavity at Re 100 against Ghia, Ghia & Shin (1982); the Schäfer–Turek
   2D-1 and 2D-2 cylinder in a channel (1996).
 - **Known misses,** recorded in the tests and kept as floors or ceilings, so a regression fails:
@@ -220,8 +242,8 @@ In short:
 - The coupling with the lattice (receiver ports) is not reached from a command yet.
 - No turbulence model, no subgrid model and no wall function. The crate is laminar and wall-resolved.
 - The viscous term is explicit: Δt is bounded by the viscous number limit above.
-- The GPU zone takes periodic pairs, walls, inflows and pressure outflows. A receiver port is refused
-  with "not supported yet", and so are started inflows of different start-up times (one ramp per zone).
+- The GPU zone takes periodic pairs, walls, inflows and pressure outflows. A receiver port or an absorbing layer is
+  refused with "not supported yet", and so are started inflows of different start-up times (one ramp per zone).
 - The GPU step is single precision and deterministic per device, not across devices.
 - The CPU step does not speed up with threads yet (see the measured cost above).
 - A grid-scale pressure noise in the lift of the 2D cylinder grows in an open domain over long runs.
@@ -240,6 +262,7 @@ In short:
 - `pressure.rs`: the line solve, Chebyshev iteration, parallel over fixed blocks.
 - `flux.rs`: convection, viscous stress, face pressures, the positive face filter.
 - `boundary.rs`: conditions, receiver ports and their layers.
+- `absorb.rs`: absorbing layers next to open boundaries.
 - `step.rs`: the fractional step, `Fluid`, `State`, `Solver`.
 - `force.rs`: wall forces and moments.
 
@@ -269,6 +292,8 @@ In short:
 - M. Kreutzer, G. Hager, G. Wellein, H. Fehske, A. R. Bishop, SIAM J. Sci. Comput. 36:C401–C423, 2014.
 - J. Skilling, AIP Conf. Proc. 707:381–387, 2004.
 - G. Suss, M. Mary, T. Le Garrec, S. Marié, AIAA 2023-3433 (receiver ports; Gaussian pulse; convected vortex).
+- M. Israeli, S. A. Orszag, J. Comput. Phys. 41:115–135, 1981 (radiation boundary conditions by damping layers).
+- A. Mani, J. Comput. Phys. 231:704–716, 2012 (sponge layers and oblique incidence).
 - U. Ghia, K. N. Ghia, C. T. Shin, J. Comput. Phys. 48:387–411, 1982, doi 10.1016/0021-9991(82)90058-4.
 - M. Schäfer, S. Turek et al., *Benchmark computations of laminar flow around a cylinder*, 1996,
   doi 10.1007/978-3-322-89849-4_39.

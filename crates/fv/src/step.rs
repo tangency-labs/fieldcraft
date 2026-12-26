@@ -36,19 +36,24 @@
 //! a computed cell and a receiver takes the receiver's acceleration from its imposed momentum and
 //! its extrapolated pressure gradient.
 //!
+//! Absorbing layers ([`crate::absorb`]) relax the momentum and the density of their cells inside the projection: with
+//! s = σΔt and g = 1/(1 + s), the predicted momentum is (ρu)ⁿ + g (Δt R/V − s ((ρu)ⁿ − (ρu)_far)), the pressure force and
+//! a_f take the factor g, and the mass balance gains s V (ρⁿ⁺¹ − ρ_far)/Δt.
+//!
 //! Every array of a step lives in [`Work`], sized once in [`Solver::new`]; a step writes each element it reads
 //! and swaps buffers at its end, so it allocates nothing.
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
+use crate::absorb::Damping;
 use crate::boundary::{Boundaries, Condition, receivers};
 use crate::flux::{self, FilterScratch, TransposeScratch};
 use crate::force::{WallForce, wall_force_by};
 use crate::geometry::{CELLS_PER_TASK, FACES_PER_TASK, NO_CELL, fill, map_in_place};
 use crate::gradient::{DifferenceFit, LeastSquares};
 use crate::mesh::Mesh;
-use crate::pressure::{LineSolve, SolveWork, for_zone};
+use crate::pressure::{LineSolve, SolveWork, for_damped_zone, for_zone};
 use crate::vec3::{V3, add, dot, scale, sub};
 use crate::{Error, Limits, Result};
 
@@ -204,6 +209,8 @@ struct Model<'a> {
     dt: f64,
     zone: Zone,
     difference_fit: DifferenceFit,
+    /// The relaxation of the absorbing layers, when the boundaries have any.
+    damping: Option<Damping>,
 }
 
 /// A fractional-step solver on one mesh at a fixed time step.
@@ -587,13 +594,14 @@ impl<'a> Solver<'a> {
         limits: &Limits,
     ) -> Result<Solver<'a>> {
         check_inputs(mesh, boundaries, &fluid, dt, limits)?;
-        let zone = Zone::new(mesh, boundaries, fluid.sound_speed, dt, limits)?;
+        let damping = Damping::new(mesh, boundaries, &fluid, dt)?;
+        let zone = Zone::new(mesh, boundaries, fluid.sound_speed, dt, limits, damping.as_ref())?;
         let eval = Evaluator::new(mesh, boundaries, fluid)?;
         let difference_fit = DifferenceFit::new(mesh, &boundaries.pressure_given(), &boundaries.walls())?;
 
         let state = initial_state(mesh, boundaries, initial)?;
         let work = Work::new(mesh, &zone.solve);
-        Ok(Solver { model: Model { eval, dt, zone, difference_fit }, state, history: None, work, steps: 0, max_steps: limits.max_steps })
+        Ok(Solver { model: Model { eval, dt, zone, difference_fit, damping }, state, history: None, work, steps: 0, max_steps: limits.max_steps })
     }
 
     pub fn state(&self) -> &State {
@@ -798,6 +806,9 @@ fn green_gauss_into(mesh: &Mesh, face_p: &[f64], out: &mut [V3]) -> Result<()> {
 /// pass 2) and its midpoint gradient. Solves for the increment e on δp̃ and writes the pass into `out`.
 fn project(model: &Model, state: &State, ctx: &StepContext, force: &[V3], guess: Guess, scratch: &mut Scratch, out: &mut Projection) -> Result<()> {
     let (mesh, fluid, zone, dt) = (model.eval.mesh, model.eval.fluid, &model.zone, model.dt);
+    let damping = model.damping.as_ref();
+    // The pressure force's step in a cell: Δt, or gΔt in an absorbing layer.
+    let pressure_step = |c: usize| damping.map_or(dt, |d| d.pressure_step(c, dt));
     let c2 = fluid.sound_speed * fluid.sound_speed;
     let (rho, m, flux_n) = (&state.density, &state.momentum, &state.flux);
     let volumes = mesh.volumes();
@@ -809,14 +820,26 @@ fn project(model: &Model, state: &State, ctx: &StepContext, force: &[V3], guess:
     fill(ahead, CELLS_PER_TASK, |c| {
         let accel =
             if zone.receiver[c] { add(scale(sub(ctx.m_imposed[c], m[c]), 1.0 / dt), ctx.gg_half[c]) } else { scale(force[c], 1.0 / volumes[c]) };
-        add(m[c], scale(accel, dt))
+        match damping {
+            Some(d) => d.ahead(c, m[c], accel, dt, state.time + dt),
+            None => add(m[c], scale(accel, dt)),
+        }
     });
-    fill(m_hat, CELLS_PER_TASK, |c| if zone.receiver[c] { ctx.m_imposed[c] } else { sub(ahead[c], scale(guess.grad[c], dt)) });
+    fill(m_hat, CELLS_PER_TASK, |c| if zone.receiver[c] { ctx.m_imposed[c] } else { sub(ahead[c], scale(guess.grad[c], pressure_step(c))) });
 
     // Face fluxes F* = T(m̂) − Δt D(p̂) on the projected faces, written into the pass's flux.
     half_pressure_into(&ctx.p, guess.dp, p_half);
     let outflow = |f: usize| model.eval.outflow(f).unwrap_or(f64::NAN);
-    flux::filtered_difference_flux_into(mesh, &model.difference_fit, p_half, &outflow, FILTER_ORDER, filter_scratch, filter)?;
+    flux::filtered_difference_flux_into(
+        mesh,
+        &model.difference_fit,
+        p_half,
+        &outflow,
+        FILTER_ORDER,
+        damping.map(|d| d.face_gain.as_slice()),
+        filter_scratch,
+        filter,
+    )?;
     // T(m̂) is the transpose of the pressure integral (module doc, item 2), including the vertex points of walled corner
     // cells, whose weight rides the faces of their path (`LeastSquares::transpose_into`).
     let excess = |f: usize| match zone.face_role.get(f) {
@@ -836,6 +859,12 @@ fn project(model: &Model, state: &State, ctx: &StepContext, force: &[V3], guess:
     fill(sum, FACES_PER_TASK, |f| out.flux[f] + flux_n[f]);
     flux::net_outflow_into(mesh, sum, net)?;
     fill(shifted, CELLS_PER_TASK, |c| -2.0 / dt * (net[c] + 2.0 * volumes[c] * guess.dp[c] / (c2 * dt)));
+    if let Some(d) = damping {
+        // The relaxation's part of the mass balance: s (δp̃ + pⁿ − p_far) V/(c_s²Δt), with the equation's factor −4/Δt.
+        map_in_place(shifted, CELLS_PER_TASK, |c, b| {
+            b - 4.0 * volumes[c] * d.s[c] * (guess.dp[c] + ctx.p[c] - fluid.pressure(d.density[c])) / (c2 * dt * dt)
+        });
+    }
     zone.solve.solve(shifted, e, solve_work)?;
 
     // Corrections: Fⁿ⁺¹ = F* − (Δt/2) a (e_N − e_P) on the projected faces; δp = δp̃ + e.
@@ -846,7 +875,7 @@ fn project(model: &Model, state: &State, ctx: &StepContext, force: &[V3], guess:
                 NO_CELL => 0.0,
                 n => e[n as usize],
             };
-            x - 0.5 * dt * g.coeff[f] * (other - e[g.owner[f] as usize])
+            x - 0.5 * dt * g.coeff[f] * damping.map_or(1.0, |d| d.face_gain[f]) * (other - e[g.owner[f] as usize])
         } else {
             x
         }
@@ -855,7 +884,11 @@ fn project(model: &Model, state: &State, ctx: &StepContext, force: &[V3], guess:
     half_pressure_into(&ctx.p, &out.dp, p_half);
     pressure_gradient(model, p_half, pressure, pressure_face, &mut out.grad)?;
     fill(&mut out.rho, CELLS_PER_TASK, |c| if zone.receiver[c] { ctx.rho1[c] } else { rho[c] + out.dp[c] / c2 });
-    fill(&mut out.momentum, CELLS_PER_TASK, |c| if zone.receiver[c] { ctx.m_imposed[c] } else { sub(ahead[c], scale(out.grad[c], dt)) });
+    fill(
+        &mut out.momentum,
+        CELLS_PER_TASK,
+        |c| if zone.receiver[c] { ctx.m_imposed[c] } else { sub(ahead[c], scale(out.grad[c], pressure_step(c))) },
+    );
     Ok(())
 }
 
@@ -870,7 +903,7 @@ fn check_finite(rho: &[f64], m: &[V3], t: f64) -> Result<()> {
 }
 
 impl Zone {
-    fn new(mesh: &Mesh, boundaries: &Boundaries, sound_speed: f64, dt: f64, limits: &Limits) -> Result<Zone> {
+    fn new(mesh: &Mesh, boundaries: &Boundaries, sound_speed: f64, dt: f64, limits: &Limits, damping: Option<&Damping>) -> Result<Zone> {
         let receiver = receivers(mesh, &boundaries.ports())?;
         let computed = |c: usize| !receiver.get(c).copied().unwrap_or(true);
         let face_role = mesh
@@ -885,7 +918,10 @@ impl Zone {
             })
             .collect();
 
-        let (_, solve) = for_zone(mesh, boundaries, sound_speed, dt, PRESSURE_TOLERANCE, limits)?;
+        let solve = match damping {
+            Some(d) => for_damped_zone(mesh, boundaries, sound_speed, dt, PRESSURE_TOLERANCE, limits, d)?,
+            None => for_zone(mesh, boundaries, sound_speed, dt, PRESSURE_TOLERANCE, limits)?.1,
+        };
         Ok(Zone { receiver, face_role, solve })
     }
 }

@@ -244,6 +244,9 @@ method and the GPU step are on the [finite-volume page](manual/fluid/finite-volu
 | Plane sound wave, inviscid loss | Scheme's own symbol | Within 1 % at 10 and 20 points per wavelength | `acoustics::plane_wave_loss_matches_the_symbol` |
 | Plane sound wave, viscous decay | ν k² | Within 2 % at 20 and 40 points per wavelength | `acoustics::plane_wave_decays_at_nu_k_squared` |
 | Gaussian pulse (Suss et al. 2023) | Hankel transform, closed form | L² error second order (heavy: 50 and 100 cells per L) | `acoustics::gaussian_pulse_is_second_order` |
+| Absorbing layer, sound square to the face | Design reflection R = exp(−2∫σ dd/c_s) | Within 15 % of R = 0.1 and 0.01 at 0.58 and 8 cells of sound travel a step | `absorbing::a_layer_sends_back_its_reflection` |
+| Absorbing layer, sound at 30° | Design reflection | Below R = 0.1 and 0.01, layer two wavelengths wide | `absorbing::an_oblique_wave_comes_back_below_the_reflection` |
+| Uniform stream through absorbing layers | Free stream | Preserved to rounding | `absorbing::a_stream_at_the_far_field_stays_uniform` |
 | Viscous limit | Scheme's bound | A step past 3/4 of the AB2 limit is refused; one at it runs stable for 200 steps | `stability::time_step_past_the_viscous_limit_is_refused`, `stability::time_step_at_the_viscous_limit_is_stable` |
 | Density ripple on a stream | No growth | Sound speeds 5, 20, 80 | `stability::ripple_on_a_stream_does_not_grow` |
 | Skewed cells at rest | No growth | Acoustic CFL 2.5 (heavy: 0.25, 2.5, 25; 13° and 42°) | `stability::skewed_cells_at_rest_are_stable` |

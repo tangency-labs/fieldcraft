@@ -863,6 +863,7 @@ pub static CATALOGUE: &[Capability] = &[
             "model.fluid_domain.absorbing_layer",
             "model.fluid_domain.actuator_disk",
             "model.fluid_region.boundary",
+            "model.fluid_region.absorbing_layer",
             "model.fluid_region.check",
         ],
     ).short("Inlet / Outlet"),

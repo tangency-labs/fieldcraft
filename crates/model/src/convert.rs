@@ -510,9 +510,15 @@ impl Quantities for FluidDomain {
 
 impl Quantities for FluidRegion {
     fn quantities(&mut self, f: &mut dyn FnMut(Q, &mut f64)) {
-        let FluidRegion { material: _, bodies: _, boundaries, periodic: _, depth: _, initial_velocity, acceleration, mach: _ } = self;
+        let FluidRegion { material: _, bodies: _, boundaries, periodic: _, layers, depth: _, initial_velocity, acceleration, mach: _ } = self;
         each(initial_velocity, Q::Velocity, f);
         each(acceleration, Q::Acceleration, f);
+        for RegionLayer { face: _, width, reflection: _, reference_velocity } in layers {
+            f(Q::Length, width);
+            if let Some(v) = reference_velocity {
+                each(v, Q::Velocity, f);
+            }
+        }
         for RegionBoundary { faces: _, condition } in boundaries {
             match condition {
                 RegionCondition::Wall {} => {}
@@ -1084,6 +1090,7 @@ mod tests {
             bodies: vec![],
             boundaries: vec![inflow],
             periodic: vec![],
+            layers: vec![],
             depth: Depth::Auto,
             initial_velocity: [0.0; 3],
             acceleration: [0.0; 3],
