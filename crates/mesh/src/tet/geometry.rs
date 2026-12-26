@@ -16,7 +16,7 @@
 //! analytic (von Neumann's alternating projections converge to the intersection for surfaces
 //! meeting transversally); the result is kept only when it stays close to the polyline.
 
-use crate::size::{LocalSize, Region, SizeField};
+use crate::size::{LocalSize, Region, RegionSize, SizeField};
 use crate::surface::BoundarySurface;
 
 use super::measure::{self, P, add, cross, dot, norm, scale, sub};
@@ -1132,6 +1132,10 @@ pub struct GradedSize {
     cell: f64,
     dims: [usize; 3],
     values: Vec<f64>,
+    /// The local sizes on curves and at points ([`Region::Segments`]), exactly: they lie between
+    /// the grid's nodes, where the grid would give a size coarser than asked by up to the growth
+    /// over a cell, all there is of a refinement at a vertex.
+    curves: Option<RegionSize>,
 }
 
 /// The most nodes of the background grid.
@@ -1299,8 +1303,13 @@ impl GradedSize {
     /// within a cell of the region (boxes and balls: inside too) at the local size plus the
     /// grading times the distance, then graded with the rest. A local size with a growth rate of
     /// its own grows at it: those are graded on grids of their own rates ([`MAX_RATES`] at most)
-    /// and the field is the smallest of the grids.
+    /// and the field is the smallest of the grids. Local sizes on curves and at points take no
+    /// grid: the exact field of theirs ([`RegionSize`]) is taken with the grids'.
     pub fn new(global: f64, samples: &[(P, f64)], locals: &[LocalSize], lo: P, hi: P, grading: f64) -> GradedSize {
+        let on_curves = |l: &&LocalSize| matches!(l.region, Region::Segments(_));
+        let curves: Vec<LocalSize> = locals.iter().filter(on_curves).cloned().collect();
+        let curves = (!curves.is_empty()).then(|| RegionSize::graded(global, grading.max(0.0), curves));
+        let locals: Vec<&LocalSize> = locals.iter().filter(|l| !on_curves(l)).collect();
         let diag = measure::dist(lo, hi).max(f64::MIN_POSITIVE);
         let finest = samples.iter().map(|s| s.1).chain(locals.iter().map(|l| l.size)).filter(|h| *h > 0.0).fold(global, f64::min).max(diag * 1e-4);
         let mut cell = finest.max(diag / 64.0) * 0.5;
@@ -1320,12 +1329,12 @@ impl GradedSize {
         let mut values = vec![global; n];
         grid.seed_samples(&mut values, samples, g);
         let rate = |l: &LocalSize| l.growth.filter(|r| *r > 0.0 && r.is_finite()).unwrap_or(g);
-        let own: Vec<&LocalSize> = locals.iter().filter(|l| rate(l) == g).collect();
+        let own: Vec<&LocalSize> = locals.iter().copied().filter(|l| rate(l) == g).collect();
         grid.seed_locals(&mut values, &own, g, global);
         grid.sweep(&mut values, g, global);
         // Only the controls that refine take a grid (seed_locals skips the others).
         let refines = |l: &&LocalSize| l.size > 0.0 && l.size.is_finite() && l.size < global;
-        let mut rates: Vec<f64> = locals.iter().filter(refines).map(rate).filter(|r| *r != g).collect();
+        let mut rates: Vec<f64> = locals.iter().copied().filter(refines).map(rate).filter(|r| *r != g).collect();
         rates.sort_by(f64::total_cmp);
         rates.dedup();
         // At most MAX_RATES grids more: past that, neighbouring rates share the grid of the
@@ -1335,7 +1344,8 @@ impl GradedSize {
             let (Some(&first), Some(&last)) = (group.first(), group.last()) else { continue };
             // Not the controls at the field's rate, between two of these though it may be: they
             // grow at it, on the first grid.
-            let these: Vec<&LocalSize> = locals.iter().filter(refines).filter(|l| rate(l) != g && (first..=last).contains(&rate(l))).collect();
+            let these: Vec<&LocalSize> =
+                locals.iter().copied().filter(refines).filter(|l| rate(l) != g && (first..=last).contains(&rate(l))).collect();
             let mut layer = vec![global; n];
             grid.seed_locals(&mut layer, &these, first, global);
             grid.sweep(&mut layer, first, global);
@@ -1343,7 +1353,7 @@ impl GradedSize {
                 *v = v.min(*l);
             }
         }
-        GradedSize { global, lo, cell, dims, values }
+        GradedSize { global, lo, cell, dims, values, curves }
     }
 
     fn at(&self, i: usize, j: usize, k: usize) -> f64 {
@@ -1352,10 +1362,9 @@ impl GradedSize {
         let k = k.min(self.dims[2] - 1);
         self.values.get((k * self.dims[1] + j) * self.dims[0] + i).copied().unwrap_or(self.global)
     }
-}
 
-impl SizeField for GradedSize {
-    fn size(&self, p: [f64; 3]) -> f64 {
+    /// The grid's size at `p`.
+    fn on_grid(&self, p: P) -> f64 {
         let f = [0, 1, 2].map(|k| ((p[k] - self.lo[k]) / self.cell).clamp(0.0, (self.dims[k] - 1) as f64));
         if f.iter().any(|x| !x.is_finite()) {
             return self.global;
@@ -1374,6 +1383,13 @@ impl SizeField for GradedSize {
             }
         }
         if h > 0.0 && h.is_finite() { h.min(self.global) } else { self.global }
+    }
+}
+
+impl SizeField for GradedSize {
+    fn size(&self, p: [f64; 3]) -> f64 {
+        let h = self.on_grid(p);
+        self.curves.as_ref().map_or(h, |c| h.min(c.size(p)))
     }
 }
 
@@ -1475,6 +1491,22 @@ mod tests {
         let off = f.size([10.0, 10.0, 4.0]);
         assert!((off - 4.0).abs() < 0.6, "{off}");
         assert_eq!(f.size([20.0, 20.0, 0.0]), 8.0);
+    }
+
+    /// A size on an edge or at a vertex is exact however coarse the grid, and leaves the grid as it
+    /// is without it.
+    #[test]
+    fn graded_size_is_exact_on_edges_and_at_vertices() {
+        let vertex = LocalSize { region: Region::Segments(vec![[[3.3, 4.4, 5.5]; 2]]), size: 0.01, growth: None };
+        let edge = LocalSize { region: Region::Segments(vec![[[0.0, 90.0, 90.0], [90.0, 90.0, 90.0]]]), size: 0.02, growth: Some(0.1) };
+        let samples = [([50.0; 3], 2.0)];
+        let f = GradedSize::new(10.0, &samples, &[vertex, edge], [0.0; 3], [100.0; 3], 0.5);
+        assert_eq!(f.size([3.3, 4.4, 5.5]), 0.01);
+        assert!((f.size([3.3, 4.4, 7.5]) - 1.01).abs() < 1e-12);
+        assert!((f.size([33.3, 90.0, 92.0]) - 0.22).abs() < 1e-12);
+        let without = GradedSize::new(10.0, &samples, &[], [0.0; 3], [100.0; 3], 0.5);
+        assert_eq!(f.size([50.0, 50.0, 52.0]), without.size([50.0, 50.0, 52.0]));
+        assert!(f.size([f64::NAN; 3]) == 10.0);
     }
 
     /// Local sizes with rates of their own grow at them, on the same field as the samples and the

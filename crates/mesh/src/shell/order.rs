@@ -5,8 +5,9 @@
 //! along it shares, so the mesh conforms across faces, bodies and T-junctions wherever the
 //! corners do. By default it is the chord's midpoint: straight-sided elements, valid as the
 //! first-order ones are, at no cost. With [`ShellOptions::project_midside`](super::ShellOptions::project_midside)
-//! (opt-in, for the projections and the validity check below) it goes onto the geometry. The
-//! exact geometry is the geometry kernel's, which the caller answers ([`ExactGeometry`]: the
+//! (opt-in, for the projections and the validity check below), or near a refined region that asks
+//! for it ([`MidsideRules`], which decide in place of the option there), it goes onto the geometry.
+//! The exact geometry is the geometry kernel's, which the caller answers ([`ExactGeometry`]: the
 //! mesher has no kernel): its closest point on any face's exact surface and on any B-rep edge's
 //! own curve, splines, lofts and blends included, with no recogniser per kind of surface or
 //! curve:
@@ -48,6 +49,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Curve, GRAIN, Segments, ShellMesh, index, only_curve_near};
 use crate::Result;
+use crate::size::MidsideRules;
 use crate::tet::geometry::Tessellation;
 use crate::vec3::{add, cross, dist, dot, mid, scale, sub, unit};
 
@@ -85,10 +87,16 @@ pub trait ExactGeometry {
 }
 
 /// `mesh` with a mid-side node on every element edge ([`ShellMesh::tri_mids`],
-/// [`ShellMesh::quad_mids`]): on its chord, or with `project` on the geometry: `exact`'s where it
-/// answers near the surface the mesh was made on, `target` (the module's method), the nodes put
+/// [`ShellMesh::quad_mids`]): on its chord, or with `project` (near the regions of `rules`, where
+/// they say so in place of it) on the geometry: `exact`'s where it answers near the surface the mesh was made on, `target` (the module's method), the nodes put
 /// back on their chords and those `exact` gave no point for counted in the report.
-pub(super) fn second_order(mut mesh: ShellMesh, target: &Tessellation, exact: Option<&dyn ExactGeometry>, project: bool) -> Result<ShellMesh> {
+pub(super) fn second_order(
+    mut mesh: ShellMesh,
+    target: &Tessellation,
+    exact: Option<&dyn ExactGeometry>,
+    project: bool,
+    rules: &MidsideRules,
+) -> Result<ShellMesh> {
     fieldcraft_model::progress::stage("shell: second order", None, "");
     fieldcraft_model::progress::check()?;
     let quads = mesh.quads.len();
@@ -144,7 +152,7 @@ pub(super) fn second_order(mut mesh: ShellMesh, target: &Tessellation, exact: Op
         let Some(&(a, b)) = order.get(i) else { return Placed { chord: [0.0; 3], at: [0.0; 3], length: 0.0, reference: [0.0; 3], on: On::Chord } };
         let (pa, pb) = (pt(a), pt(b));
         let (chord, length) = (mid(pa, pb), dist(pa, pb));
-        if !project {
+        if !rules.at(chord).unwrap_or(project) {
             return Placed { chord, at: chord, length, reference: chord, on: On::Chord };
         }
         let (reference, q, on) = match (curve_of.get(&(a, b)), edges.get(&(a, b)).and_then(|e| e.1)) {
@@ -160,6 +168,7 @@ pub(super) fn second_order(mut mesh: ShellMesh, target: &Tessellation, exact: Op
         };
         Placed { chord, at: if q.iter().all(|c| c.is_finite()) { q } else { chord }, length, reference, on }
     });
+    let project = project || rules.projects();
     let fallbacks = match exact {
         Some(exact) if project => on_exact(&mut placed, curves, &segments, exact)?,
         _ => 0,

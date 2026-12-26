@@ -358,7 +358,7 @@ impl BodyNames {
     }
 
     /// The reference to B-rep vertex `name` of this body.
-    fn vertex(&self, name: &str) -> Option<GeometryRef> {
+    pub fn vertex(&self, name: &str) -> Option<GeometryRef> {
         GeometryRef::new(self.name.clone(), Entity::Vertex(name.to_string())).ok()
     }
 
@@ -1252,6 +1252,8 @@ pub enum Target {
     /// The selected geometry faces as `faces: [{body, face}]`, in place of a sphere or labels
     /// (the faces Relax Nodes relaxes, the faces a local size refines).
     Faces,
+    /// The selected B-rep vertices as `vertices: [{body, vertex}]` (the points a refinement is at).
+    Vertices,
     /// What a hex method is held to ([`with_hex_picks`]): a face as its `source` (a sweep's
     /// `target` once it has one), an edge as an extrusion's `direction` or a revolution's
     /// `axis`, all on one `body`; picked bodies alone as `bodies`.
@@ -1275,6 +1277,8 @@ pub fn target(id: &str, params: &Value) -> Option<Target> {
         "mesh.hex.extrude" => Some(Target::ExtrudeFaces),
         "mesh.node.relax" | "mesh.seed.face" => Some(Target::Faces),
         "mesh.size.set" => match SizeRegion::of(params) {
+            SizeRegion::Points => Some(Target::Vertices),
+            SizeRegion::Edges => Some(Target::Edges),
             SizeRegion::Faces => Some(Target::Faces),
             SizeRegion::Bodies => Some(Target::Bodies),
             SizeRegion::Box | SizeRegion::Sphere => None,
@@ -1298,10 +1302,12 @@ pub fn target(id: &str, params: &Value) -> Option<Target> {
     }
 }
 
-/// The one region a local size (`mesh.size.set`) refines, by the key its parameters hold: faces
-/// (also while none is given), bodies, a box or a sphere.
+/// The one region a refinement (`mesh.size.set`) is in, by the key its parameters hold: points,
+/// edges, faces (also while none is given), bodies, a box or a sphere.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SizeRegion {
+    Points,
+    Edges,
     Faces,
     Bodies,
     Box,
@@ -1309,11 +1315,14 @@ pub enum SizeRegion {
 }
 
 impl SizeRegion {
-    pub const ALL: [SizeRegion; 4] = [SizeRegion::Faces, SizeRegion::Bodies, SizeRegion::Box, SizeRegion::Sphere];
+    pub const ALL: [SizeRegion; 6] =
+        [SizeRegion::Points, SizeRegion::Edges, SizeRegion::Faces, SizeRegion::Bodies, SizeRegion::Box, SizeRegion::Sphere];
 
     /// The parameter that holds this region.
     pub fn key(self) -> &'static str {
         match self {
+            SizeRegion::Points => "vertices",
+            SizeRegion::Edges => "edges",
             SizeRegion::Faces => "faces",
             SizeRegion::Bodies => "bodies",
             SizeRegion::Box => "box",
@@ -1323,29 +1332,48 @@ impl SizeRegion {
 
     pub fn label(self) -> &'static str {
         match self {
-            SizeRegion::Faces => "Faces",
-            SizeRegion::Bodies => "Bodies",
+            SizeRegion::Points => "Point",
+            SizeRegion::Edges => "Edge",
+            SizeRegion::Faces => "Face",
+            SizeRegion::Bodies => "Body",
             SizeRegion::Box => "Box",
             SizeRegion::Sphere => "Sphere",
         }
     }
 
-    /// The region `params` holds: the first of bodies, box and sphere present, else faces.
+    /// Whether the region is picked in the view, not typed.
+    pub fn picked(self) -> bool {
+        !matches!(self, SizeRegion::Box | SizeRegion::Sphere)
+    }
+
+    /// The region a refinement opened with `selection` starts on: points or edges when only those
+    /// are selected, else its usual faces (`None`).
+    pub fn selected(selection: &Selection) -> Option<SizeRegion> {
+        let all = |vertices: bool| {
+            !selection.is_empty()
+                && selection.items().iter().all(|i| match i {
+                    Item::Geometry(g) if vertices => matches!(g.entity, Entity::Vertex(_)),
+                    Item::Geometry(g) => matches!(g.entity, Entity::Edge(_)),
+                    _ => false,
+                })
+        };
+        if all(true) { Some(SizeRegion::Points) } else { all(false).then_some(SizeRegion::Edges) }
+    }
+
+    /// The region `params` holds: the first one present, else faces.
     pub fn of(params: &Value) -> SizeRegion {
-        [SizeRegion::Bodies, SizeRegion::Box, SizeRegion::Sphere]
-            .into_iter()
-            .find(|r| params.get(r.key()).is_some_and(|v| !v.is_null()))
-            .unwrap_or(SizeRegion::Faces)
+        SizeRegion::ALL.into_iter().find(|r| params.get(r.key()).is_some_and(|v| !v.is_null())).unwrap_or(SizeRegion::Faces)
     }
 }
 
 /// The filter command `id`'s form picks with, when its target is one kind of entity: edges for
-/// edge seeds, faces for face seeds, an extrusion and a local size on faces, bodies for cells and
-/// a local size on bodies, the vertex, edge or face a datum point is defined on, and what the Hex
+/// edge seeds, faces for face seeds and an extrusion, what a refinement is on (points, edges, faces
+/// or bodies), bodies for cells, the vertex, edge or face a datum point is defined on, and what the Hex
 /// form's active pick `slot` takes.
 pub fn form_filter(id: &str, params: &Value, slot: Option<Slot>) -> Option<Filter> {
     match (target(id, params), id) {
         (Some(Target::Edges), _) => return Some(Filter::Edges),
+        (Some(Target::Vertices), _) => return Some(Filter::Vertices),
         (Some(Target::ExtrudeFaces | Target::Face), _) | (Some(Target::Faces), "mesh.seed.face" | "mesh.size.set" | "geometry.faces.merge") => {
             return Some(Filter::Faces);
         }
@@ -1376,6 +1404,7 @@ pub fn form_filter(id: &str, params: &Value, slot: Option<Slot>) -> Option<Filte
 pub fn form_picks(target: Target, params: &Value) -> Vec<Item> {
     let geometry = match target {
         Target::Edges => params.get("edges").cloned(),
+        Target::Vertices => params.get("vertices").cloned(),
         Target::Faces => params.get("faces").cloned(),
         Target::Bodies => Some(picked_bodies(params)),
         Target::Face => {
@@ -1586,6 +1615,24 @@ pub fn with_edges(params: &Value, selection: &Selection) -> Option<Value> {
     Some(Value::Object(out))
 }
 
+/// `params` with the selection's B-rep vertices as `vertices`; `None` when none is selected.
+pub fn with_vertices(params: &Value, selection: &Selection) -> Option<Value> {
+    let vertices: Vec<Value> = selection
+        .items()
+        .iter()
+        .filter_map(|i| match i {
+            Item::Geometry(g) if matches!(g.entity, Entity::Vertex(_)) => Some(json!(g)),
+            _ => None,
+        })
+        .collect();
+    if vertices.is_empty() {
+        return None;
+    }
+    let mut out = params.as_object().cloned().unwrap_or_default();
+    out.insert("vertices".into(), Value::Array(vertices));
+    Some(Value::Object(out))
+}
+
 /// `params` with the selection's geometry faces as `faces`, and no sphere, nodes or elements
 /// (what Relax Nodes relaxes); `None` when no face is selected.
 pub fn with_faces(params: &Value, selection: &Selection) -> Option<Value> {
@@ -1687,6 +1734,7 @@ pub fn with_set(params: &Value, target: Target, set: &str) -> Value {
         }
         Target::Members
         | Target::Edges
+        | Target::Vertices
         | Target::Position
         | Target::DatumPoint
         | Target::Bodies

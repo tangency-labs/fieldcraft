@@ -1497,7 +1497,8 @@ faces and bodies share an edge.
   against the CPU's within stated tolerances, and the mesh built and certified on the CPU.
 - **Second-order shells** (`shell::order`, `"order": 2`, #1354): a node on the middle of every
   edge of the finished tri3 or quad4 mesh (tri6, quad8), one per edge whatever the elements along
-  it, on its chord unless asked to project (`"project_midside": true`, opt-in for its cost).
+  it, on its chord unless asked to project (`"project_midside": true`, opt-in for its cost;
+  a size control may say it for the elements near its region).
   Projected, the geometry is the kernel's (`shell::ExactGeometry`, answered from
   `Shape::exact_surfaces` (the seeded closest-point search, from the nearest of a 12 × 12 grid) and `Shape::closest_edge_point`, SolidCraft's closest-point
   queries): inside a face the chord's midpoint, put on the face's tessellation, goes onto the

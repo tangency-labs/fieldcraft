@@ -167,7 +167,9 @@ fn cells(s: &mut Session, p: &Value) -> Result<Value> {
     // The cells are meshed at one size, so the size controls apply to all of them alike.
     let sizing = super::sizes::sizing(s)?.joint(&names.iter().map(String::as_str).collect::<Vec<_>>());
     let (tet_options, quality) = quality_options(&tet_params, s.limits.max_tets as u64)?;
-    let tet_options = sizing.tet_options("", &tet_params, &tet_options);
+    let mut tet_options = sizing.tet_options("", &tet_params, &tet_options);
+    // The cells beside place their mid-side nodes themselves, and the nodes they share must agree.
+    tet_options.midside = Default::default();
     let cdt = CdtOptions { max_steiner: s.limits.max_steiner, max_tets: tet_options.max_tets };
 
     let seeds = super::seeds::edge_seeds(s)?;

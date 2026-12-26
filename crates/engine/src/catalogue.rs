@@ -580,10 +580,10 @@ pub static CATALOGUE: &[Capability] = &[
     ).short("Edge Seeds"),
     ready_more(
         "mesh.size.set",
-        "Local Size",
+        "Refine Mesh",
         Mesh,
         "Seed",
-        "Element size on faces or bodies, in a box or in a sphere, growing away at a set rate; every mesher honours it",
+        "Local element size at vertices, edges, faces or bodies, in a box or in a sphere, with its own growth rate and mid-side node placement",
         &["mesh.size.clear", "mesh.size.list"],
     ),
     ready_more("mesh.size.global", "Global Size", Mesh, "Seed", "One element size for the whole model; every mesher starts from it", &["mesh.size.global.clear"])

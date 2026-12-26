@@ -314,6 +314,11 @@ pub fn divide_polyline(field: &dyn SizeField, polyline: &[[f64; 3]], n: usize) -
 /// The most triangles the local sizes of one field hold.
 pub const MAX_REGION_TRIANGLES: usize = 1 << 20;
 
+/// The most edge segments the local sizes of one field hold: as many as triangles, so every edge of a body whose
+/// faces fit can be refined too. A face bounded by `n` segments has at least `n − 2` triangles, and an edge
+/// bounds two faces, so a body of `T` triangles in `F` faces of two or more has at most `T/2 + F ≤ T` segments.
+pub const MAX_REGION_SEGMENTS: usize = MAX_REGION_TRIANGLES;
+
 /// Where a [`LocalSize`] applies.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Region {
@@ -323,6 +328,9 @@ pub enum Region {
     Sphere { center: [f64; 3], radius: f64 },
     /// A surface, as triangles (a B-rep face's tessellation).
     Triangles(Vec<[[f64; 3]; 3]>),
+    /// Curves and points, as segments (a B-rep edge's polyline; a B-rep vertex is a segment from
+    /// itself to itself).
+    Segments(Vec<[[f64; 3]; 2]>),
 }
 
 impl Region {
@@ -337,6 +345,19 @@ impl Region {
             Region::Triangles(tris) => {
                 tris.iter().map(|[a, b, c]| dist(p, crate::tet::geometry::closest_on_triangle(p, *a, *b, *c))).fold(f64::INFINITY, f64::min)
             }
+            Region::Segments(segments) => segments.iter().map(|s| crate::seeds::distance_to(s, p)).fold(f64::INFINITY, f64::min),
+        }
+    }
+
+    /// Whether `p` lies within `reach` of the region: [`Region::distance`] at most `reach`, without
+    /// the distance to every triangle of a surface.
+    pub fn within(&self, p: [f64; 3], reach: f64) -> bool {
+        match self {
+            Region::Triangles(tris) => tris.iter().any(|t| {
+                let near = |k: usize| t.iter().any(|c| c[k] >= p[k] - reach) && t.iter().any(|c| c[k] <= p[k] + reach);
+                (0..3).all(near) && dist(p, crate::tet::geometry::closest_on_triangle(p, t[0], t[1], t[2])) <= reach
+            }),
+            region => region.distance(p) <= reach,
         }
     }
 
@@ -345,19 +366,23 @@ impl Region {
         match self {
             Region::Box { lo, hi } => (*lo, *hi),
             Region::Sphere { center, radius } => (center.map(|c| c - radius), center.map(|c| c + radius)),
-            Region::Triangles(tris) => {
-                let mut lo = [f64::INFINITY; 3];
-                let mut hi = [f64::NEG_INFINITY; 3];
-                for p in tris.iter().flatten() {
-                    for k in 0..3 {
-                        lo[k] = lo[k].min(p[k]);
-                        hi[k] = hi[k].max(p[k]);
-                    }
-                }
-                (lo, hi)
-            }
+            Region::Triangles(tris) => bounds_of(tris.as_flattened()),
+            Region::Segments(segments) => bounds_of(segments.as_flattened()),
         }
     }
+}
+
+/// The bounding box of `points`; inside out (infinite) without any.
+fn bounds_of(points: &[[f64; 3]]) -> ([f64; 3], [f64; 3]) {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for p in points {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    (lo, hi)
 }
 
 /// A local size: elements of about `size` in `region`.
@@ -375,6 +400,55 @@ impl LocalSize {
     /// distances the same), as a mesher that works in multiples of the element size takes it.
     pub fn scaled(&self, k: f64) -> LocalSize {
         LocalSize { region: self.region.clone(), size: self.size * k, growth: self.growth.map(|g| g * k) }
+    }
+}
+
+/// Where the mid-side nodes of second-order elements near a refined region lie.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MidsideRule {
+    pub region: Region,
+    /// The element size asked for in the region: the rule holds for the element edges whose middle
+    /// lies within one such element of it, so also for the elements that only touch it (those
+    /// round a vertex, or beside an edge).
+    pub size: f64,
+    /// On the geometry, or on the chord of their element edge.
+    pub project: bool,
+}
+
+/// The [`MidsideRule`]s of a mesh. An element edge has one mid-side node, shared by every element
+/// along it, so one rule decides each: where several hold, the finest region's (as the size there
+/// is its), and of equal sizes one that projects.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MidsideRules {
+    /// In the order they decide, each with its reach's bounding box.
+    rules: Vec<(MidsideRule, [f64; 3], [f64; 3])>,
+}
+
+impl MidsideRules {
+    /// The rules of `rules` with a finite, positive size, in the order they decide.
+    pub fn new(rules: Vec<MidsideRule>) -> MidsideRules {
+        let mut rules: Vec<_> = rules
+            .into_iter()
+            .filter(|r| r.size > 0.0 && r.size.is_finite())
+            .map(|r| {
+                let (lo, hi) = r.region.bounds();
+                let reach = r.size;
+                (r, lo.map(|c| c - reach), hi.map(|c| c + reach))
+            })
+            .collect();
+        rules.sort_by(|(a, ..), (b, ..)| a.size.total_cmp(&b.size).then(b.project.cmp(&a.project)));
+        MidsideRules { rules }
+    }
+
+    /// Whether any rule puts nodes on the geometry.
+    pub fn projects(&self) -> bool {
+        self.rules.iter().any(|r| r.0.project)
+    }
+
+    /// Whether the mid-side node of the element edge with middle `p` goes on the geometry (`true`)
+    /// or stays on its chord (`false`); `None` where no rule holds, for the mesher's own setting.
+    pub fn at(&self, p: [f64; 3]) -> Option<bool> {
+        self.rules.iter().find(|(r, lo, hi)| (0..3).all(|k| p[k] >= lo[k] && p[k] <= hi[k]) && r.region.within(p, r.size)).map(|(r, ..)| r.project)
     }
 }
 
@@ -396,7 +470,7 @@ impl RegionSize {
     /// A checked field: a finite, positive `global` and local sizes, `growth` finite and
     /// positive (and a local size's own rate), regions with finite coordinates and at most
     /// [`MAX_REGION_TRIANGLES`] triangles in all (a surface several local sizes share counted
-    /// once). Local sizes not below `global` change nothing and are dropped.
+    /// once) and [`MAX_REGION_SEGMENTS`] segments. Local sizes not below `global` change nothing and are dropped.
     pub fn new(global: f64, growth: f64, locals: Vec<LocalSize>) -> Result<RegionSize> {
         // A length named with its value as data (the caller shows its unit).
         let positive = |what: &str, v: f64| {
@@ -424,8 +498,11 @@ impl RegionSize {
         if triangles > MAX_REGION_TRIANGLES {
             return Err(Error::Limit(format!("size regions hold {triangles} triangles; the limit is {MAX_REGION_TRIANGLES}")));
         }
-        let mut out = Vec::with_capacity(locals.len());
-        for l in locals {
+        let segments: usize = locals.iter().map(|l| if let Region::Segments(s) = &l.region { s.len() } else { 0 }).sum();
+        if segments > MAX_REGION_SEGMENTS {
+            return Err(Error::Limit(format!("size regions hold {segments} edge segments; the limit is {MAX_REGION_SEGMENTS}")));
+        }
+        for l in &locals {
             positive("a local size", l.size)?;
             if let Some(g) = l.growth
                 && !(g > 0.0 && g.is_finite())
@@ -439,18 +516,28 @@ impl RegionSize {
                     positive("a sphere's radius", *radius)?;
                 }
                 Region::Triangles(t) => fieldcraft_model::check_coordinates(t.as_flattened().as_flattened())?,
+                Region::Segments(s) => fieldcraft_model::check_coordinates(s.as_flattened().as_flattened())?,
             }
-            if l.size >= global {
+        }
+        Ok(RegionSize::graded(global, growth, locals))
+    }
+
+    /// The field of [`RegionSize::new`] from numbers already checked; a local size that is not a
+    /// positive number changes nothing.
+    pub(crate) fn graded(global: f64, growth: f64, locals: Vec<LocalSize>) -> RegionSize {
+        let mut out = Vec::with_capacity(locals.len());
+        for l in locals {
+            if !(l.size > 0.0 && l.size < global) {
                 continue;
             }
             let (lo, hi) = l.region.bounds();
             if (0..3).any(|k| !(lo[k] <= hi[k])) {
-                continue; // no triangles
+                continue; // no triangles or segments
             }
             let reach = (global - l.size) / l.growth.unwrap_or(growth);
             out.push((l, lo.map(|c| c - reach), hi.map(|c| c + reach)));
         }
-        Ok(RegionSize { global, growth, locals: out })
+        RegionSize { global, growth, locals: out }
     }
 
     pub fn global(&self) -> f64 {
@@ -585,6 +672,54 @@ mod tests {
         assert_eq!(c, vec![3, 2, 3, 2]);
         let c = loop_divisions(&[1.0, 1.0, 1.0]).unwrap();
         assert_eq!(c, vec![2, 1, 1]);
+    }
+
+    /// Edges and vertices refine as faces do: the size grows with the distance to the nearest
+    /// segment, a vertex being a segment of no length.
+    #[test]
+    fn segments_refine_along_curves_and_at_points() {
+        let edge = Region::Segments(vec![[[0.0; 3], [4.0, 0.0, 0.0]], [[4.0, 0.0, 0.0], [4.0, 3.0, 0.0]]]);
+        assert_eq!(edge.distance([2.0, 0.0, 2.0]), 2.0);
+        assert_eq!(edge.distance([7.0, 3.0, 4.0]), 5.0);
+        assert_eq!(edge.bounds(), ([0.0; 3], [4.0, 3.0, 0.0]));
+        assert!(edge.within([2.0, 0.0, 2.0], 2.0) && !edge.within([2.0, 0.0, 2.0], 1.9));
+        let vertex = Region::Segments(vec![[[30.0, 0.0, 0.0]; 2]]);
+        assert_eq!(vertex.distance([30.0, 3.0, 4.0]), 5.0);
+        let local = |region: &Region, size: f64, growth| LocalSize { region: region.clone(), size, growth };
+        let f = RegionSize::new(4.0, 0.5, vec![local(&edge, 1.0, None), local(&vertex, 0.5, Some(0.1))]).unwrap();
+        assert_eq!(f.size([2.0, 0.0, 0.0]), 1.0);
+        assert_eq!(f.size([2.0, 0.0, 2.0]), 2.0);
+        assert_eq!(f.size([30.0, 0.0, 0.0]), 0.5);
+        assert_eq!(f.size([30.0, 3.0, 4.0]), 1.0);
+        assert_eq!(f.size([0.0, 100.0, 0.0]), 4.0);
+        let empty = Region::Segments(vec![]);
+        assert!(RegionSize::new(4.0, 0.5, vec![local(&empty, 1.0, None)]).unwrap().is_uniform());
+        let bad = Region::Segments(vec![[[f64::NAN; 3]; 2]]);
+        assert!(RegionSize::new(4.0, 0.5, vec![local(&bad, 1.0, None)]).is_err());
+    }
+
+    /// One rule decides each mid-side node: the finest region's within one element of it, of equal
+    /// sizes the one that projects, and none away from them all.
+    #[test]
+    fn the_finest_midside_rule_near_a_node_decides() {
+        let at = |x: f64| Region::Segments(vec![[[x, 0.0, 0.0]; 2]]);
+        let rule = |x: f64, size: f64, project: bool| MidsideRule { region: at(x), size, project };
+        let rules = MidsideRules::new(vec![rule(0.0, 2.0, true), rule(1.0, 1.0, false)]);
+        assert!(rules.projects());
+        assert_eq!(rules.at([0.5, 0.0, 0.0]), Some(false), "both hold: the finer");
+        assert_eq!(rules.at([-1.5, 0.0, 0.0]), Some(true));
+        assert_eq!(rules.at([5.0, 0.0, 0.0]), None);
+        let tie = MidsideRules::new(vec![rule(0.0, 1.0, false), rule(0.0, 1.0, true)]);
+        assert_eq!(tie.at([0.0; 3]), Some(true));
+        assert!(!MidsideRules::new(vec![rule(0.0, 1.0, false)]).projects());
+        assert_eq!(MidsideRules::new(vec![rule(0.0, f64::NAN, true), rule(0.0, 0.0, true)]).at([0.0; 3]), None);
+        assert_eq!(MidsideRules::default().at([0.0; 3]), None);
+        // On a surface: within the size of a triangle, measured to the triangle itself.
+        let face = Region::Triangles(vec![[[0.0; 3], [4.0, 0.0, 0.0], [0.0, 4.0, 0.0]]]);
+        let rules = MidsideRules::new(vec![MidsideRule { region: face, size: 0.5, project: true }]);
+        assert_eq!(rules.at([1.0, 1.0, 0.4]), Some(true));
+        assert_eq!(rules.at([1.0, 1.0, 0.6]), None);
+        assert_eq!(rules.at([3.5, 3.5, 0.0]), None, "in its box, off the triangle");
     }
 
     #[test]

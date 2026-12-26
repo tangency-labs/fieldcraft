@@ -3197,6 +3197,11 @@ const SEED_EDGES: &[Field] = &[
         .req(),
 ];
 
+const VERTEX_ROW: &[Field] = &[
+    reference("body", "Body", C::Body).help("The body the point is on.").req(),
+    topology("vertex", "Point", Side3::Vertex, "body").help("The persistent vertex name (geometry.bodies lists them).").req(),
+];
+
 /// A seed divides its edges by a count or by an element size.
 const DIVIDE_BY: &str = "Divide by";
 
@@ -3250,8 +3255,10 @@ pub const SEED_CLEAR: &[Field] = &[
 pub const SIZE_SET: &[Field] = &[
     NAME,
     positive("size", "Element size", D::Length).help("The element size in the region.").req(),
-    face_rows("faces", "Faces").help("Faces to refine: click them in the view.").hint("or bodies, a box or a sphere"),
-    references("bodies", "Bodies", C::Body).help("Whole bodies meshed at this size.").hint("or faces, a box or a sphere"),
+    rows("vertices", "Points", VERTEX_ROW).help("Points (B-rep vertices) to refine at: click them in the view.").hint("or edges, faces, bodies, a box or a sphere"),
+    rows("edges", "Edges", SEED_EDGES).help("Edges to refine along: click them in the view.").hint("or points, faces, bodies, a box or a sphere"),
+    face_rows("faces", "Faces").help("Faces to refine: click them in the view.").hint("or points, edges, bodies, a box or a sphere"),
+    references("bodies", "Bodies", C::Body).help("Whole bodies meshed at this size.").hint("or points, edges, faces, a box or a sphere"),
     group(
         "box",
         "Box",
@@ -3273,6 +3280,9 @@ pub const SIZE_SET: &[Field] = &[
     range("growth", "Growth rate", D::None, 0.05, 2.0)
         .help("How fast elements grow away from this region: the largest change of element size per unit length, so neighbouring elements differ by about 1 + rate (0.1: about 1.1 times, 0.5: about 1.5 times).")
         .hint("the model's rate"),
+    flag("project_midside", "Project midside nodes")
+        .help("Second-order elements within one element size of this region: their midside nodes on the geometry (curved edges) or on the straight line between the corners. Left out, as the mesher places them elsewhere. Tetrahedra and shells take it.")
+        .hint("by the mesher"),
 ];
 
 pub const SIZE_GLOBAL: &[Field] = &[positive("size", "Element size", D::Length)
