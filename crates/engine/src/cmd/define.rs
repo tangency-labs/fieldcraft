@@ -184,7 +184,7 @@ definition_commands!(
     Material,
     "material",
     "Material",
-    r#"{"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3} | {"type": "engineering_constants", "young": [E1, E2, E3], "poisson": [ν12, ν13, ν23], "shear": [G12, G13, G23]}, "density": 7.85e-9, "fluid": {"type": "newtonian", "viscosity": 1.0e-9} (dynamic viscosity) | {"type": "power_law", "consistency": K, "index": n, "reference_shear_rate"?: 1 (default 1/s)} (η = K (γ̇/γ̇_ref)^(n−1): K is the viscosity at the reference rate) | {"type": "carreau_yasuda", "zero_shear_viscosity": η₀, "infinite_shear_viscosity"?: η∞ (default 0, at most η₀), "time_constant": λ, "a"?: 2, "index": n} (η = η∞ + (η₀ − η∞) (1 + (λγ̇)^a)^((n−1)/a)) | {"type": "cross", "zero_shear_viscosity": η₀, "time_constant": λ, "index": n (0 < n < 1)} (η = η₀ / (1 + (λγ̇)^(1−n))) | {"type": "cross_wlf", "d1", "d2" (temperature), "a1", "a2" (temperature difference), "critical_stress": τ*, "index": n (0 < n < 1)} (η = η₀ / (1 + (η₀ γ̇/τ*)^(1−n)), η₀ = D1 exp(−A1 (T − D2) / (A2 + T − D2)); needs heat in the fluid domain) (γ̇ the local shear rate; n from 0 to 5; a fluid needs a density), "plastic": {…} (see model.material.plasticity), "damage": {…}, "erosion": {…} (see model.material.damage), "hyperelastic": {"type": "neo_hookean"} | {"type": "mooney_rivlin", "c01": 0.1} (C10 = μ/2 − C01) | {"type": "yeoh", "c20": -0.01, "c30": 0.001} (C10 = μ/2) (large strain in nonlinear steps, from the isotropic constants: μ = E/(2(1 + ν)), κ = E/(3(1 − 2ν)); without it an elastic material is St Venant–Kirchhoff there), "thermal": {"conductivity": 0.05 | [kx, ky, kz], "specific_heat": 4.6e8, "expansion": 1.2e-5 | [αx, αy, αz], "reference_temperature": 20 (zero thermal strain; default 0 °C)} (heat transfer and thermal strain; each key optional), "electromagnetic": {"permittivity": 1, "permeability": 1} (relative εᵣ and μᵣ, for cavity steps; each defaults to 1), "pvt": {…} (see model.material.pvt), "phase_change": {…} (see model.material.phase_change), "fatigue": {…} (stress-life data, see model.material.fatigue)} — numbers in the display units (model.units), or with their unit ("210 GPa")"#,
+    r#"{"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3} | {"type": "engineering_constants", "young": [E1, E2, E3], "poisson": [ν12, ν13, ν23], "shear": [G12, G13, G23]}, "density": 7.85e-9, "fluid": {"type": "newtonian", "viscosity": 1.0e-9} (dynamic viscosity) | {"type": "power_law", "consistency": K, "index": n, "reference_shear_rate"?: 1 (default 1/s)} (η = K (γ̇/γ̇_ref)^(n−1): K is the viscosity at the reference rate) | {"type": "carreau_yasuda", "zero_shear_viscosity": η₀, "infinite_shear_viscosity"?: η∞ (default 0, at most η₀), "time_constant": λ, "a"?: 2, "index": n} (η = η∞ + (η₀ − η∞) (1 + (λγ̇)^a)^((n−1)/a)) | {"type": "cross", "zero_shear_viscosity": η₀, "time_constant": λ, "index": n (0 < n < 1)} (η = η₀ / (1 + (λγ̇)^(1−n))) | {"type": "cross_wlf", "d1", "d2" (temperature), "a1", "a2" (temperature difference), "critical_stress": τ*, "index": n (0 < n < 1)} (η = η₀ / (1 + (η₀ γ̇/τ*)^(1−n)), η₀ = D1 exp(−A1 (T − D2) / (A2 + T − D2)); needs heat in the fluid domain) (γ̇ the local shear rate; n from 0 to 5; a fluid needs a density), "plastic": {…} (see model.material.plasticity), "damage": {…}, "erosion": {…} (see model.material.damage), "hyperelastic": {"type": "neo_hookean"} | {"type": "mooney_rivlin", "c01": 0.1} (C10 = μ/2 − C01) | {"type": "yeoh", "c20": -0.01, "c30": 0.001} (C10 = μ/2) (large strain in nonlinear steps, from the isotropic constants: μ = E/(2(1 + ν)), κ = E/(3(1 − 2ν)); without it an elastic material is St Venant–Kirchhoff there), "thermal": {"conductivity": 0.05 | [kx, ky, kz], "specific_heat": 4.6e8, "expansion": 1.2e-5 | [αx, αy, αz], "reference_temperature": 20 (zero thermal strain; default 0 °C)} (heat transfer and thermal strain; each key optional), "electromagnetic": {"permittivity": 1, "permeability": 1} (relative εᵣ and μᵣ, for cavity steps; each defaults to 1), "pvt": {…} (see model.material.pvt), "phase_change": {…} (see model.material.phase_change), "fatigue": {…} (stress-life data, see model.material.fatigue), "temperature_dependent": {"conductivity": [[20, 0.05], [200, 0.045]], "specific_heat": [[T, c], …], "density": [[T, ρ], …], "viscosity": [[T, μ], …]} (each optional, 2 to 256 rows of rising temperature, linear between them; each needs its constant, which the solvers that do not follow the table use)} — numbers in the display units (model.units), or with their unit ("210 GPa")"#,
     super::forms::MATERIAL,
     super::forms::MATERIAL_DELETE,
     add_material,
@@ -1270,6 +1270,43 @@ pub(crate) mod tests {
         assert!(s.model.set("s").is_some_and(|set| set.stale.is_some() && set.nodes == [1]), "a refused edit changes nothing");
         s.execute("model.set.edit", &json!({"name": "s", "nodes": [1, 2]})).unwrap();
         assert!(s.model.set("s").is_some_and(|set| set.stale.is_none()));
+    }
+
+    /// #1166: a material with temperature tables (every library entry with curves) opens in its
+    /// form and is edited, its tables unchanged.
+    #[test]
+    fn a_material_with_temperature_tables_can_be_edited() {
+        let mut s = Session::default();
+        for entry in ["air", "EN10025-S355"] {
+            s.execute("model.material.library.add", &json!({"entry": entry, "name": entry})).unwrap();
+            let before = s.model.material(entry).unwrap().temperature_dependent.clone().unwrap();
+            let mut shown =
+                crate::units::shown_params("model.material.edit", &serde_json::to_value(s.model.material(entry)).unwrap(), s.units()).unwrap();
+            shown["name"] = json!(entry);
+            assert_eq!(crate::schema::problems(super::super::forms::MATERIAL, &shown).len(), 0, "{shown}");
+            s.execute("model.material.edit", &shown).unwrap();
+            let after = s.model.material(entry).unwrap().temperature_dependent.clone().unwrap();
+            assert_eq!(before.tables().count(), after.tables().count());
+            for ((what, a), (_, b)) in before.tables().zip(after.tables()) {
+                assert_eq!(a.0.len(), b.0.len(), "{what}");
+                for (p, q) in a.0.iter().zip(&b.0) {
+                    assert!((0..2).all(|i| (p[i] - q[i]).abs() <= 1e-12 * p[i].abs()), "{what}: {p:?} {q:?}");
+                }
+            }
+        }
+        // Rows in the display units: °C and mW/(mm·K) here.
+        let base = json!({"name": "Bar", "density": 7.85e-9, "thermal": {"conductivity": 50}});
+        let with = |table: serde_json::Value| {
+            let mut p = base.clone();
+            p["temperature_dependent"] = json!({"conductivity": table});
+            p
+        };
+        s.execute("model.material.create", &with(json!([[0, 50], [100, "45 W/(m·K)"]]))).unwrap();
+        let k = s.model.material("Bar").unwrap().temperature_dependent.clone().unwrap().conductivity.unwrap();
+        assert!((k.0[0][0] - 273.15).abs() < 1e-9 && (k.0[0][1] - 50.0).abs() < 1e-9 && (k.0[1][1] - 45.0).abs() < 1e-9, "{k:?}");
+        for bad in [json!([]), json!([[0, 50]]), json!([[100, 50], [0, 45]]), json!([[0, -1], [1, 1]]), json!([[0], [1]]), json!("x")] {
+            assert!(s.execute("model.material.edit", &with(bad.clone())).is_err(), "{bad}");
+        }
     }
 
     #[test]
