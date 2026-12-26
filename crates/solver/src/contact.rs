@@ -1325,8 +1325,10 @@ impl Interface {
                 // Small sliding: linear in the positions.
                 ((0..ns).map(|a| fixed.gradient(a, ns, xm.len())).collect(), None)
             } else if xs.len() > 4 || xm.len() > 4 {
-                let Some(terms) = quadratic_terms(&xs, &xm, &apart, tangent.then_some(pressure.as_slice())) else { return Ok(None) };
-                terms
+                // On the main face the search integrated the gap over.
+                let pressure = tangent.then_some(pressure.as_slice());
+                let Some(terms) = quadratic_terms(&xs, &interference::carry(carried, xm), &apart, pressure) else { return Ok(None) };
+                interference::terms_on_nodes(carried, xs.len(), terms)
             } else if tangent {
                 let (vs, vm) = variables(&xs, &xm, Hyper::var);
                 let Some(g) = weighted_gaps(f.extent, &vs, &interference::carry(carried, vm), &apart) else { return Ok(None) };
@@ -1669,6 +1671,108 @@ mod normal_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fieldcraft_model::{Elastic, Formulation, Interference, Material, NonlinearStatic, Procedure, Section, SectionKind, Set, Step};
+
+    /// A cube of 1 m in elements of `kind` on one of hex8, with the lower one's first corner at
+    /// `at` and the upper one drawn `overlap` deep in it: the lower one's top (the main surface)
+    /// and the upper one's bottom, pressed apart by `interference`, under finite sliding.
+    fn pressed_cubes(kind: ElementKind, at: Vec3, overlap: f64, interference: Interference) -> (Mesh, Interface) {
+        let cube: [Vec3; 8] = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.], [0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.]];
+        let mut model = Model::default();
+        let mut last = 0u32;
+        for (label, name, kind, height, side) in [(1, "main", ElementKind::Hex8, 0.0, 1.0), (2, "secondary", kind, 1.0 - overlap, 0.0)] {
+            let mut x = cube.to_vec();
+            if kind == ElementKind::Hex20 {
+                for e in kind.edges() {
+                    let (a, b) = (cube[e[0]], cube[e[1]]);
+                    x.push([0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 0.5 * (a[2] + b[2])]);
+                }
+            }
+            let nodes: Vec<u32> = (last + 1..).take(x.len()).collect();
+            for (n, x) in nodes.iter().zip(&x) {
+                model.set_node(*n, [at[0] + x[0], at[1] + x[1], at[2] + (height + x[2])]).unwrap();
+                last = *n;
+            }
+            model.set_element(label, kind, nodes).unwrap();
+            let face = kind.faces().iter().position(|f| f.iter().all(|i| x[*i][2] == side)).unwrap();
+            model.add_set(name, Set { faces: vec![ElementFace { element: label, face: face as u8 + 1 }], ..Set::default() }).unwrap();
+        }
+        model.add_set("all", Set { elements: vec![1, 2], ..Set::default() }).unwrap();
+        model.add_material("Mat", Material { elastic: Some(Elastic::Isotropic { young: 1000., poisson: 0.0 }), ..Material::default() }).unwrap();
+        let section = Section {
+            set: "all".into(),
+            material: "Mat".into(),
+            kind: SectionKind::Solid {},
+            formulation: Formulation::default(),
+            reference_point: None,
+        };
+        model.add_section("solid", section).unwrap();
+        let mut contact = Contact::new(ContactSurfaces::Pair { main: "main".into(), secondary: "secondary".into() });
+        contact.initial_penetration = InitialPenetration::Interference(interference);
+        model.add_contact("Fit", contact).unwrap();
+        model.add_step(Step::new("Press", Procedure::NonlinearStatic(NonlinearStatic::default())), None).unwrap();
+        let resolved = model.resolve().unwrap();
+        let mesh = Mesh::new(&model, &resolved, crate::Limits::default().max_dofs).unwrap();
+        let fit = Interface::all(&model, &resolved, &mesh, true, |_| (0.0, 1.0), &mut Vec::new()).unwrap().remove(0);
+        (mesh, fit)
+    }
+
+    /// The force and the tangent of a fit are the derivatives of the weighted gaps its pressure
+    /// comes from, on a main face that is carried on past flush ends and for linear and quadratic
+    /// secondary faces: against central differences of the gaps and of the force, with the upper
+    /// cube slid over the ends of the lower one, where only what the face is carried on by is
+    /// below it.
+    #[test]
+    fn a_fit_carried_on_past_its_ends_differentiates_exactly() {
+        for kind in [ElementKind::Hex8, ElementKind::Hex20] {
+            let (mesh, fit) = pressed_cubes(kind, [0.0; 3], 0.0, Interference::Length(0.05));
+            assert!(fit.carried(0).is_some(), "{kind:?}");
+            let n = mesh.dofs();
+            let reference = vec![0.0; n];
+            // Every node a little out of its place, so that no face is flat or parallel.
+            let mut u: Vec<f64> = (0..n).map(|d| 0.004 * ((d * 7 % 11) as f64 / 11.0 - 0.5)).collect();
+            for (i, _) in mesh.labels.iter().enumerate().filter(|(_, label)| **label > 8) {
+                for (d, slid) in translations(&mesh, i).unwrap().into_iter().zip([0.02, -0.03, 0.0]) {
+                    u[d] += slid;
+                }
+            }
+            let at = |u: &[f64], tangent: bool| {
+                let (mut force, mut blocks) = (vec![0.0; n], Vec::new());
+                let state = fit.evaluate(&mesh, u, &reference, &fit.committed(), 1.0, 0.0, tangent, &mut force, &mut blocks).unwrap();
+                (state, force, blocks)
+            };
+            let (state, force, blocks) = at(&u, true);
+            assert!(state.pressure.iter().all(|p| *p > 0.0), "{kind:?}: {:?}", state.pressure);
+            let mut stiffness = vec![0.0; n * n];
+            for (nodes, data) in &blocks {
+                let dofs: Vec<usize> = nodes.iter().flat_map(|i| translations(&mesh, *i).unwrap()).collect();
+                for (r, row) in dofs.iter().zip(data.chunks(dofs.len())) {
+                    for (c, v) in dofs.iter().zip(row) {
+                        stiffness[r * n + c] += v;
+                    }
+                }
+            }
+            let largest = |v: &[f64]| v.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            let (most_force, most_stiffness) = (largest(&force), largest(&stiffness));
+            let weighted = |s: &State, i: usize| s.gap[i].unwrap() * s.normalization.at(i).unwrap().0;
+            let h = 1e-6;
+            for d in 0..n {
+                let moved = |by: f64| {
+                    let mut u = u.clone();
+                    u[d] += by;
+                    at(&u, false)
+                };
+                let ((up, force_up, _), (down, force_down, _)) = (moved(h), moved(-h));
+                let slope: f64 = state.pressure.iter().enumerate().map(|(i, p)| p * (weighted(&up, i) - weighted(&down, i)) / (2.0 * h)).sum();
+                assert!((force[d] + slope).abs() < 1e-6 * most_force, "{kind:?}, force {d}: {} vs {}", force[d], -slope);
+                for r in 0..n {
+                    let slope = (force_up[r] - force_down[r]) / (2.0 * h);
+                    let k = stiffness[r * n + d];
+                    assert!((k - slope).abs() < 1e-6 * most_stiffness, "{kind:?}, K({r}, {d}): {k} vs {slope}");
+                }
+            }
+        }
+    }
 
     /// The weighted gaps of a pair of any order, by value, less the nodes' separation.
     fn gaps(xs: &[Vec3], xm: &[Vec3], apart: &[f64]) -> [f64; FACE_NODES] {

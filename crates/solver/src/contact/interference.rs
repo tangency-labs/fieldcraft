@@ -156,6 +156,28 @@ pub(super) fn on_nodes(weights: Option<&Carried>, own: usize, row: Vec<f64>) -> 
         .collect()
 }
 
+/// Per secondary node the gradient of its weighted gap over a pair's translations, and the pair's
+/// tangent block (`own` secondary nodes, then the main ones).
+pub(super) type Terms = (Vec<Vec<f64>>, Option<Vec<f64>>);
+
+/// The terms of a pair whose main face is carried on by `weights`, from those over the corners
+/// it is carried on to. The corners x' = W x are fixed combinations of the nodes, so the gap
+/// g̃(x_s, W x_m) has with P = diag(1, W) the gradient ∂g̃/∂x = (∂g̃/∂x') P ([`on_nodes`]) and
+/// the second derivatives Pᵀ (∂²g̃/∂x'²) P, with no other term.
+pub(super) fn terms_on_nodes(weights: Option<&Carried>, own: usize, (gradient, block): Terms) -> Terms {
+    if weights.is_none() {
+        return (gradient, block);
+    }
+    let width = gradient.first().map_or(0, Vec::len).max(1);
+    // (B P)ᵀ, which taken twice is Pᵀ B P.
+    let turned = |block: Vec<f64>| -> Vec<f64> {
+        let rows: Vec<Vec<f64>> = block.chunks(width).map(|row| on_nodes(weights, own, row.to_vec())).collect();
+        (0..width).flat_map(|c| rows.iter().map(move |row| row.get(c).copied().unwrap_or(0.0))).collect()
+    };
+    let block = block.map(|b| turned(turned(b)));
+    (gradient.into_iter().map(|row| on_nodes(weights, own, row)).collect(), block)
+}
+
 /// A side of a face by its index, with its corners as [`sides`] gives them.
 type Side = (usize, Vec<(usize, usize)>);
 
