@@ -11,13 +11,18 @@
 //! (`partition:<name>:a` and `:b`) are not geometry: a node on one moves freely, and the cells on
 //! both sides share it, so the mesh stays conforming across the cut. A node on the skin whose
 //! geometry is unknown (an imported mesh) stays.
+//!
+//! **Shell meshes** (#1598): a node on a free edge has one face, as a node inside the face has, so
+//! the element edges say which it is ([`shell_places`]): inside a face it slides on the face, on a
+//! free edge or a junction along that B-rep edge, and where the edges change it stays.
 
 use fieldcraft_model::units::{Quantity, Typed};
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use fieldcraft_mesh::relax::{self, Constraints, Falloff, Freedom, RegionQuality, Relaxed};
 use fieldcraft_mesh::surface::{BoundarySurface, SurfaceOptions};
-use fieldcraft_mesh::tet::geometry::{AnalyticSurface, Tessellation};
+use fieldcraft_mesh::tet::geometry::{AnalyticSurface, EdgeCurve, Tessellation};
 use fieldcraft_model::geometry::{Entity, GeometryRef};
 use fieldcraft_model::{Model, Relaxation};
 use serde_json::{Value, json};
@@ -32,6 +37,11 @@ const SAME_DIRECTION: f64 = 1e-9; // unit-factors: a component of a unit vector
 const SAME_ANGLE: f64 = 1e-9; // unit-factors: an angle in radians
 /// The tessellation of a body found again, relative to its size.
 const RELATIVE_TOLERANCE: f64 = 1e-3; // unit-factors: relative to the body's size
+/// The same for a shell's body: a free edge has no second face to put a node back on its exact
+/// curve, so its nodes are as near the curve as its polyline is. A tenth of the tolerance the mesher
+/// follows curves to by default ([`fieldcraft_mesh::DEFAULT_RELATIVE_TOLERANCE`]): what the polyline takes a node
+/// off its curve stays an order below what meshing already did.
+const SHELL_TOLERANCE: f64 = fieldcraft_mesh::DEFAULT_RELATIVE_TOLERANCE / 10.0;
 /// The finest tessellation of a body found again.
 const MIN_TOLERANCE: Typed = Typed::new(1e-6, "mm"); // unit-factors: a floor on a tolerance, in the geometry frame's millimetres
 /// Surfaces this close, relative to the coordinates' size, are one surface.
@@ -40,7 +50,7 @@ const SAME_SURFACE: f64 = 1e-6; // unit-factors: relative to the coordinates' si
 pub const RELAX: CommandSpec = CommandSpec {
     id: "mesh.node.relax",
     label: "Relax Nodes",
-    params: r#"{"center": [x, y, z], "radius": length (the sphere of influence) | "around_element": label (a sphere round that element; radius default twice its longest edge) | "faces": [{"body": "Base", "face": "F3"}] (persistent B-rep face names, as model.set.create takes them: every node on those faces and the nodes of the elements touching them; pick faces in the view) | "nodes": [labels] | "elements": [labels] (their nodes), "bodies"?: ["Body1"] (only their nodes; a partitioned body's cells count as it), "iterations"?: 5 (1..=100), "strength"?: 1 (0..1], "falloff"?: "smooth" (default: weight 1 at the centre to 0 at the radius) | "linear" | "none", "field"?: "Name" (the relaxation field to keep; default Relax1, Relax2, …), "reapply"?: false (apply the field again after each remesh of these bodies), "mode"?: "guarded" (default) | "strong", "below"?: 0.7 (strong: the elements below this scaled Jacobian are the bad ones), "reach"?: length (strong: nodes this close to a bad node follow it; default five times the bad elements' mean edge length), "guards"?: "valid" (default) | "strict" (strong: when a cluster's morph is kept)} — moves the nodes to improve the worst elements around them (smart Laplacian, then optimization of the worst element; a move is kept only when the worst element around the node does not get worse, and never inverts one). `"mode": "strong"` morphs the region instead (`bodies` alone is the whole body, nothing listed the whole mesh; `iterations` are rounds, default 20, 1..=200): each round moves the corner nodes of the elements below `below` to better places (their own optimisation, the rest held) and carries that displacement to the nodes within `reach` by harmonic (graph Laplacian) interpolation, zero beyond; nodes on B-rep edges and vertices are held, nodes on faces put back on them, nodes outside the reach unchanged. A cluster's morph is kept whenever no element it touches inverts (`"guards": "valid"`); with `"guards": "strict"` it is kept (at full or a halved scale) only when besides no element gets longer than the longest was, and the worst element it touches improves. The result is the round with the highest smallest scaled Jacobian, never lower than the start. Its reply adds the mean scaled Jacobian and, per round, the bad elements and nodes, their clusters (bad nodes within the reach of each other, each morphed and checked on its own) and how many were kept, the region's nodes, the reach and the min and mean (`rounds`). Nodes on a B-rep face slide in its UV parameters and stay on it, nodes on a B-rep edge slide along it, nodes on vertices stay; nodes on partition cut faces move freely (shared by both cells); mid-side nodes follow, on the geometry. Reports the nodes moved, the largest displacement, the region's smallest scaled Jacobian, largest edge ratio and worst elements before and after, the field kept, and the listed faces no mesh is tagged with (`faces_without_mesh`; an error when none is). Solid meshes only: a shell mesh (2D elements on a surface body) is refused as not supported yet. One undo step"#,
+    params: r#"{"center": [x, y, z], "radius": length (the sphere of influence) | "around_element": label (a sphere round that element; radius default twice its longest edge) | "faces": [{"body": "Base", "face": "F3"}] (persistent B-rep face names, as model.set.create takes them: every node on those faces and the nodes of the elements touching them; pick faces in the view) | "nodes": [labels] | "elements": [labels] (their nodes), "bodies"?: ["Body1"] (only their nodes; a partitioned body's cells count as it), "iterations"?: 5 (1..=100), "strength"?: 1 (0..1], "falloff"?: "smooth" (default: weight 1 at the centre to 0 at the radius) | "linear" | "none", "field"?: "Name" (the relaxation field to keep; default Relax1, Relax2, …), "reapply"?: false (apply the field again after each remesh of these bodies), "mode"?: "guarded" (default) | "strong", "below"?: 0.7 (strong: the elements below this scaled Jacobian are the bad ones), "reach"?: length (strong: nodes this close to a bad node follow it; default five times the bad elements' mean edge length), "guards"?: "valid" (default) | "strict" (strong: when a cluster's morph is kept)} — moves the nodes to improve the worst elements around them (smart Laplacian, then optimization of the worst element; a move is kept only when the worst element around the node does not get worse, and never inverts one). `"mode": "strong"` morphs the region instead (`bodies` alone is the whole body, nothing listed the whole mesh; `iterations` are rounds, default 20, 1..=200): each round moves the corner nodes of the elements below `below` to better places (their own optimisation, the rest held) and carries that displacement to the nodes within `reach` by harmonic (graph Laplacian) interpolation, zero beyond; nodes on B-rep edges and vertices are held, nodes on faces put back on them, nodes outside the reach unchanged. A cluster's morph is kept whenever no element it touches inverts (`"guards": "valid"`); with `"guards": "strict"` it is kept (at full or a halved scale) only when besides no element gets longer than the longest was, and the worst element it touches improves. The result is the round with the highest smallest scaled Jacobian, never lower than the start. Its reply adds the mean scaled Jacobian and, per round, the bad elements and nodes, their clusters (bad nodes within the reach of each other, each morphed and checked on its own) and how many were kept, the region's nodes, the reach and the min and mean (`rounds`). Nodes on a B-rep face slide in its UV parameters and stay on it, nodes on a B-rep edge slide along it, nodes on vertices stay; nodes on partition cut faces move freely (shared by both cells); mid-side nodes follow, on the geometry. Reports the nodes moved, the largest displacement, the region's smallest scaled Jacobian, largest edge ratio and worst elements before and after, the field kept, and the listed faces no mesh is tagged with (`faces_without_mesh`; an error when none is), and `exact_fallbacks`: on a shell, the moves tried on a free-form (spline) face or edge that found no point on its exact surface and kept to its tessellation. On a shell mesh (mesh.shell) a node inside a face slides on it, a node on a free edge or where faces meet slides along that B-rep edge, and corners stay; a quadrilateral's scaled Jacobian falls with its warp as with its corner angles, so both are improved. One undo step"#,
     form: Some(super::forms::NODE_RELAX),
     kind: CommandKind::Model,
     requires: &[Requirement::Mesh],
@@ -81,6 +91,7 @@ const REMESH: &[&str] = &[
     "mesh.hex.octree",
     "mesh.cells",
     "mesh.block",
+    "mesh.shell",
 ];
 
 const DEFAULT_ITERATIONS: usize = 5;
@@ -185,9 +196,25 @@ pub(crate) struct DesignGeometry {
     bodies: Vec<Tessellation>,
     /// Face ids: (body, B-rep face).
     faces: Vec<(usize, u32)>,
-    /// Curve ids: (body, the two B-rep faces).
-    curves: Vec<(usize, [u32; 2])>,
+    /// Curve ids.
+    curves: Vec<(usize, Curve)>,
     freedom: BTreeMap<u32, Freedom>,
+}
+
+impl DesignGeometry {
+    /// The moves that found no point on a free-form face's exact surface and kept its tessellation's.
+    fn exact_fallbacks(&self) -> usize {
+        self.bodies.iter().map(Tessellation::exact_fallbacks).sum()
+    }
+}
+
+/// A curve nodes slide along, on one body.
+#[derive(Debug, Clone, Copy)]
+enum Curve {
+    /// Where two B-rep faces of a solid meet.
+    Between([u32; 2]),
+    /// One B-rep edge of a shell's body ([`Tessellation::with_edges`]).
+    Edge(u32),
 }
 
 impl Constraints for DesignGeometry {
@@ -199,29 +226,152 @@ impl Constraints for DesignGeometry {
         self.bodies.get(b)?.slide_face(f, p, d)
     }
     fn slide_curve(&self, curve: u32, p: [f64; 3], d: [f64; 3]) -> Option<[f64; 3]> {
-        let &(b, f) = self.curves.get(curve as usize)?;
-        self.bodies.get(b)?.slide_curve(f, p, d)
+        let &(b, c) = self.curves.get(curve as usize)?;
+        let body = self.bodies.get(b)?;
+        match c {
+            Curve::Between(faces) => body.slide_curve(faces, p, d),
+            Curve::Edge(edge) => body.slide_edge(edge, p, d),
+        }
     }
 }
 
-/// The constraints of `nodes` from the mesh's tags and the open design. With `refuse_shells`
-/// (relaxation), a node of a shell mesh's surface body is refused: that body is no closed boundary
-/// to slide on. mesh.node.move passes false and keeps the face it moves a node on.
-pub(crate) fn design_geometry(s: &Session, nodes: &BTreeSet<u32>, refuse_shells: bool) -> Result<DesignGeometry> {
+/// Where a node of a shell mesh lies on its geometry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ShellPlace {
+    /// Inside the face with this tag.
+    Face(u32),
+    /// Along the B-rep edge with these tags (each body meeting there names its own).
+    Edge(BTreeSet<u32>),
+    /// At a corner, on a curve the design has no edge for, or shared with a solid.
+    Held,
+}
+
+/// The faces on the two sides of a shell element edge (one for a free edge, more at a junction),
+/// sorted, and the B-rep edges it is tagged with.
+type EdgeSides = (Vec<u32>, BTreeSet<u32>);
+
+/// Where the nodes of `nodes` that belong to shell meshes (2D elements on a body meshed with no
+/// solids) lie. The faces alone do not say: a node on a free edge has one face, as a node inside
+/// it has. An element edge lies inside a face when exactly two elements of that face share it; any
+/// other is on a curve. A node on a curve slides along it when the element edges on both its sides
+/// have the same faces and the same B-rep edges, and is held where those change.
+fn shell_places(model: &Model, nodes: &BTreeSet<u32>) -> BTreeMap<u32, ShellPlace> {
+    let c = model.classification();
+    let mut sheet: BTreeMap<&str, bool> = BTreeMap::new();
+    let mut sides: BTreeMap<[u32; 2], EdgeSides> = BTreeMap::new();
+    // Node → the faces of its elements; mid-side node → its element edge.
+    let mut faces: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    let mut mids: BTreeMap<u32, [u32; 2]> = BTreeMap::new();
+    let mut solid: BTreeSet<u32> = BTreeSet::new();
+    for (&label, e) in model.elements() {
+        if !e.nodes.iter().any(|n| nodes.contains(n)) {
+            continue;
+        }
+        if e.kind.dimension() == 3 {
+            solid.extend(e.nodes.iter().copied());
+        }
+        if e.kind.dimension() != 2 {
+            continue;
+        }
+        // An element with no geometry says nothing of where its nodes may go.
+        let Some(tags) = c.elements().get(&label) else { continue };
+        let Some((region, body)) = tags.region.and_then(|r| Some((r, c.entity(r)?.body.as_str()))) else { continue };
+        if !*sheet.entry(body).or_insert_with(|| c.body_dimension(body) == Some(2)) {
+            continue;
+        }
+        for &n in &e.nodes {
+            faces.entry(n).or_default().insert(region);
+        }
+        for (k, edge) in e.kind.edges().iter().enumerate() {
+            let at = |i: usize| edge.get(i).and_then(|&j| e.nodes.get(j)).copied();
+            let (Some(a), Some(b)) = (at(0), at(1)) else { continue };
+            let key = [a.min(b), a.max(b)];
+            let side = sides.entry(key).or_default();
+            side.0.push(region);
+            let tag = u8::try_from(k + 1).ok().and_then(|k| tags.edges.get(&k));
+            side.1.extend(tag.filter(|t| c.entity(**t).is_some_and(|g| matches!(g.entity, Entity::Edge(_)))));
+            if let Some(m) = at(2) {
+                mids.insert(m, key);
+            }
+        }
+    }
+    // The element edges on curves at each corner node.
+    let mut on_curve: BTreeMap<u32, Vec<[u32; 2]>> = BTreeMap::new();
+    for (key, side) in &mut sides {
+        side.0.sort_unstable();
+        let inside = matches!(side.0.as_slice(), [x, y] if x == y);
+        if !inside {
+            for n in key {
+                on_curve.entry(*n).or_default().push(*key);
+            }
+        }
+    }
+    let mut places = BTreeMap::new();
+    for (n, faces) in faces {
+        if !nodes.contains(&n) {
+            continue;
+        }
+        let curve: Vec<&EdgeSides> = match mids.get(&n) {
+            // A mid-side node is on its own element edge only.
+            Some(key) => {
+                let end = key.first().and_then(|a| on_curve.get(a)).is_some_and(|keys| keys.contains(key));
+                if end { sides.get(key).into_iter().collect() } else { Vec::new() }
+            }
+            None => on_curve.get(&n).into_iter().flatten().filter_map(|k| sides.get(k)).collect(),
+        };
+        let place = match (curve.as_slice(), mids.contains_key(&n)) {
+            _ if solid.contains(&n) => ShellPlace::Held,
+            ([], _) => match (faces.len(), faces.first()) {
+                (1, Some(face)) => ShellPlace::Face(*face),
+                _ => ShellPlace::Held,
+            },
+            ([one], true) if !one.1.is_empty() => ShellPlace::Edge(one.1.clone()),
+            ([a, b], false) if a == b && !a.1.is_empty() => ShellPlace::Edge(a.1.clone()),
+            _ => ShellPlace::Held,
+        };
+        places.insert(n, place);
+    }
+    places
+}
+
+/// A shell's body among [`DesignGeometry::bodies`], and its B-rep edges by name.
+struct ShellBody {
+    index: usize,
+    edges: BTreeMap<String, u32>,
+}
+
+/// The tessellation of a shell's body, open or closed, with its edges.
+fn shell_body(shape: &fieldcraft_geometry::Shape, g: &mut DesignGeometry) -> Result<ShellBody> {
+    let tol = (shape.size()? * SHELL_TOLERANCE).max(crate::units::geometry_amount(Quantity::Length, MIN_TOLERANCE));
+    let mesh = shape.tessellate(tol)?;
+    let names = shape.edge_names(&mesh);
+    let mut edges = BTreeMap::new();
+    let mut curves = Vec::new();
+    for (k, points) in mesh.edges.iter().enumerate() {
+        let of = mesh.edge_faces.get(k).map(Vec::as_slice).unwrap_or(&[]);
+        let (Some(&first), Some(name)) = (of.first(), names.get(k)) else { continue };
+        let second = of.iter().copied().find(|f| *f != first).unwrap_or(first);
+        edges.insert(name.clone(), curves.len() as u32);
+        curves.push(EdgeCurve { points: points.clone(), faces: [first, second] });
+    }
+    let analytic = super::mesh::analytic_surfaces(shape);
+    let freeform = super::mesh::freeform_surfaces(shape, (0..shape.faces().len() as u32).collect());
+    g.bodies.push(Tessellation::of_faces(mesh.positions, mesh.triangles, mesh.tri_face, analytic).with_edges(curves).with_exact_faces(freeform));
+    Ok(ShellBody { index: g.bodies.len() - 1, edges })
+}
+
+/// The constraints of `nodes` from the mesh's tags and the open design: a solid's nodes by the
+/// faces they lie on, a shell's by [`shell_places`].
+pub(crate) fn design_geometry(s: &Session, nodes: &BTreeSet<u32>) -> Result<DesignGeometry> {
     let tags = node_tags(&s.model, nodes);
+    let places = shell_places(&s.model, nodes);
     let mut g = DesignGeometry { bodies: Vec::new(), faces: Vec::new(), curves: Vec::new(), freedom: BTreeMap::new() };
+    let mut shells: BTreeMap<String, ShellBody> = BTreeMap::new();
     // Body name → (index into `g.bodies`, its exact surfaces), built when first needed.
     let mut loaded: BTreeMap<String, Option<(usize, Vec<Option<AnalyticSurface>>)>> = BTreeMap::new();
     let mut load = |name: &str, g: &mut DesignGeometry| -> Result<Option<(usize, Vec<Option<AnalyticSurface>>)>> {
         if let Some(l) = loaded.get(name) {
             return Ok(l.clone());
-        }
-        // A shell mesh's body is open: its tessellation is no closed boundary surface to relax on.
-        if refuse_shells && s.model.classification().body_dimension(name) == Some(2) {
-            return Err(EngineError::Params(format!(
-                "not supported yet: relaxing a shell mesh (surface body `{}`); mesh.node.relax moves the nodes of solid meshes",
-                name.chars().take(80).collect::<String>()
-            )));
         }
         let shape = s.design.as_deref().and_then(|d| d.body(name));
         let entry = match shape {
@@ -246,9 +396,50 @@ pub(crate) fn design_geometry(s: &Session, nodes: &BTreeSet<u32>, refuse_shells:
     let tol = SAME_SURFACE * s.model.nodes().values().fold(0.0f64, |m, n| m.max(n.xyz.iter().fold(0.0f64, |a, x| a.max(x.abs())))).max(1.0);
     let mut face_ids: BTreeMap<(usize, u32), u32> = BTreeMap::new();
     let mut curve_ids: BTreeMap<(usize, [u32; 2]), u32> = BTreeMap::new();
+    let mut edge_ids: BTreeMap<(usize, u32), u32> = BTreeMap::new();
     for &n in nodes {
         if tags.vertex.contains(&n) {
             g.freedom.insert(n, Freedom::Fixed);
+            continue;
+        }
+        if let Some(place) = places.get(&n) {
+            // The B-rep face or edge it lies on: the first tag the open design knows.
+            let tagged: Vec<u32> = match place {
+                ShellPlace::Face(tag) => vec![*tag],
+                ShellPlace::Edge(tags) => tags.iter().copied().collect(),
+                ShellPlace::Held => Vec::new(),
+            };
+            let mut freedom = Freedom::Fixed;
+            for at in tagged.iter().filter_map(|t| s.model.classification().entity(*t)) {
+                let Some(shape) = s.design.as_deref().and_then(|d| d.body(&at.body)) else { continue };
+                let body = match shells.entry(at.body.clone()) {
+                    Entry::Occupied(known) => known.into_mut(),
+                    Entry::Vacant(new) => new.insert(shell_body(shape, &mut g)?),
+                };
+                match &at.entity {
+                    Entity::Face(name) => {
+                        let Some(f) = shape.face_index(name) else { continue };
+                        let next = g.faces.len() as u32;
+                        let id = *face_ids.entry((body.index, f)).or_insert(next);
+                        if id == next {
+                            g.faces.push((body.index, f));
+                        }
+                        freedom = Freedom::Face(id);
+                    }
+                    Entity::Edge(name) => {
+                        let Some(&e) = body.edges.get(name) else { continue };
+                        let next = g.curves.len() as u32;
+                        let id = *edge_ids.entry((body.index, e)).or_insert(next);
+                        if id == next {
+                            g.curves.push((body.index, Curve::Edge(e)));
+                        }
+                        freedom = Freedom::Curve(id);
+                    }
+                    _ => continue,
+                }
+                break;
+            }
+            g.freedom.insert(n, freedom);
             continue;
         }
         let Some(refs) = tags.faces.get(&n) else {
@@ -297,7 +488,7 @@ pub(crate) fn design_geometry(s: &Session, nodes: &BTreeSet<u32>, refuse_shells:
                         let next = g.curves.len() as u32;
                         let id = *curve_ids.entry(key).or_insert(next);
                         if id == next {
-                            g.curves.push(key);
+                            g.curves.push((key.0, Curve::Between(key.1)));
                         }
                         Freedom::Curve(id)
                     }
@@ -537,7 +728,7 @@ pub fn preview(s: &Session, params: &Value) -> Option<Preview> {
     let framed = crate::units::geometry_session(s).ok()?;
     let params = crate::units::geometry_params(s, RELAX.id, params).ok()?;
     let (w, sphere) = weights(&framed.model, &params).ok()?;
-    let g = design_geometry(&framed, &touched(&framed.model, &w), true).ok()?;
+    let g = design_geometry(&framed, &touched(&framed.model, &w)).ok()?;
     let mut relaxed = relax::relax(&framed.model, &w, iterations(&params).ok()?, &g).ok()?;
     for p in relaxed.positions.values_mut() {
         *p = crate::units::geometry_point(*p);
@@ -602,7 +793,7 @@ fn relax_strong(s: &mut Session, p: &Value) -> Result<Value> {
     if nodes.is_empty() {
         return Err(EngineError::Params("no mesh nodes in the region to relax".into()));
     }
-    let g = design_geometry(s, &touched(&s.model, &nodes.iter().map(|&n| (n, 1.0)).collect()), true)?;
+    let g = design_geometry(s, &touched(&s.model, &nodes.iter().map(|&n| (n, 1.0)).collect()))?;
     let r = relax::morph(&s.model, &nodes, relax::MorphOptions { below, reach, rounds, guards }, &g)?;
     let field_name = match super::opt::<String>(p, "field")? {
         Some(n) => n,
@@ -659,6 +850,7 @@ fn relax_strong(s: &mut Session, p: &Value) -> Result<Value> {
         "after": after,
         "field": (!r.positions.is_empty()).then_some(field_name),
         "faces_without_mesh": unmeshed_faces(&s.model, p),
+        "exact_fallbacks": g.exact_fallbacks(),
         "summary": summary,
     }))
 }
@@ -677,7 +869,7 @@ fn relax_nodes(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Params("no mesh nodes in the region to relax".into()));
     }
     let iterations = iterations(p)?;
-    let g = design_geometry(s, &touched(&s.model, &w), true)?;
+    let g = design_geometry(s, &touched(&s.model, &w))?;
     let r = relax::relax(&s.model, &w, iterations, &g)?;
     let field_name = match super::opt::<String>(p, "field")? {
         Some(n) => n,
@@ -714,6 +906,7 @@ fn relax_nodes(s: &mut Session, p: &Value) -> Result<Value> {
         "after": quality_json(&r.after),
         "field": (!r.positions.is_empty()).then_some(field_name),
         "faces_without_mesh": unmeshed_faces(&s.model, p),
+        "exact_fallbacks": g.exact_fallbacks(),
         "summary": summary,
     }))
 }
@@ -740,7 +933,7 @@ fn apply_field(s: &mut Session, name: &str, bodies: &[String], polish: f64, lock
     }
     // Only nodes the field reaches need constraints.
     nodes.retain(|n| !locked.contains(n) && s.model.node(*n).is_some_and(|p| relax::field_displacement(&field.cells, p.xyz).is_some()));
-    let g = design_geometry(s, &nodes, true)?;
+    let g = design_geometry(s, &nodes)?;
     let r = relax::apply_field(&s.model, &field.cells, Some(&nodes), &g, polish)?;
     for (n, x) in &r.positions {
         s.model.set_node(*n, *x)?;
@@ -787,13 +980,15 @@ pub(crate) fn after_remesh(s: &mut Session, id: &str, mut reply: Value) -> Resul
         return Ok(reply);
     }
     let fields: Vec<String> = s.model.relaxations().iter().filter(|(_, f)| f.reapply).map(|(n, _)| n.clone()).collect();
-    let tet_bodies = (id == "mesh.tet.generate" && reply["meshing"] == "together")
+    let together = id == "mesh.tet.generate" && reply["meshing"] == "together";
+    // These meshers say which bodies they meshed: a field moves no other body again.
+    let meshed = (together || id == "mesh.shell")
         .then(|| reply["bodies"].as_array().into_iter().flatten().filter_map(|b| b["body"].as_str().map(str::to_owned)).collect::<Vec<_>>());
-    let locked = if tet_bodies.is_some() && !fields.is_empty() { tet_remesh_locks(s, &reply) } else { BTreeSet::new() };
+    let locked = if together && !fields.is_empty() { tet_remesh_locks(s, &reply) } else { BTreeSet::new() };
     let mut applied = Vec::new();
     for name in fields {
         let mut scope = Vec::new();
-        if let Some(bodies) = &tet_bodies {
+        if let Some(bodies) = &meshed {
             let original = &s.model.relaxation(&name).ok_or_else(|| EngineError::Params(format!("no relaxation field `{name}`")))?.bodies;
             scope.extend(bodies.iter().filter(|b| original.is_empty() || original.contains(b)).cloned());
             if scope.is_empty() {

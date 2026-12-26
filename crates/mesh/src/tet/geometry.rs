@@ -554,6 +554,17 @@ pub struct Tessellation {
     piece_analytic: Vec<Option<AnalyticSurface>>,
     /// The exact surfaces of faces with no closed form ([`Tessellation::with_exact_faces`]).
     freeform: Freeform,
+    /// The B-rep edges points slide along by number ([`Tessellation::with_edges`]).
+    edges: Vec<EdgeCurve>,
+}
+
+/// One B-rep edge as a target ([`Tessellation::slide_edge`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EdgeCurve {
+    /// Its polyline, start to end; a closed edge ends where it starts.
+    pub points: Vec<P>,
+    /// Two of the faces it bounds; one face twice for the free edge of a surface body.
+    pub faces: [u32; 2],
 }
 
 /// The B-rep faces of merged faces: per triangle of the surface a [`Tessellation`] is built on
@@ -641,7 +652,16 @@ impl Tessellation {
             tri_piece: Vec::new(),
             piece_analytic: Vec::new(),
             freeform: Freeform::default(),
+            edges: Vec::new(),
         }
+    }
+
+    /// The same target with the body's B-rep edges, each slid along on its own
+    /// ([`Tessellation::slide_edge`]): a surface body's outline is several edges of one face, which
+    /// a pair of faces does not tell apart.
+    pub fn with_edges(mut self, edges: Vec<EdgeCurve>) -> Tessellation {
+        self.edges = edges;
+        self
     }
 
     /// The same target with the exact surfaces of its free-form faces: a point of such a face
@@ -885,6 +905,14 @@ impl BoundaryGeometry for Tessellation {
 
     fn project_curve(&self, faces: [u32; 2], p: P) -> Option<P> {
         let (near, seg_len) = self.on_polyline(faces, p)?;
+        self.onto_curve(faces, p, near, seg_len)
+    }
+}
+
+impl Tessellation {
+    /// The exact point near `p` of the curve between faces `faces`, `near` its polyline's closest
+    /// point on a segment `seg_len` long; `near` itself where no exact point is found.
+    fn onto_curve(&self, faces: [u32; 2], p: P, near: P, seg_len: f64) -> Option<P> {
         let tol = on_same_part(seg_len, p, near);
         let (Some(a), Some(b)) = (self.analytic(faces[0]), self.analytic(faces[1])) else {
             return Some(self.freeform_curve(faces, p, near, tol).unwrap_or(near));
@@ -936,7 +964,10 @@ impl Tessellation {
         // From `p`, then from the polyline's point when that answer strays; a search that does
         // not converge is not repeated (each step is a kernel search).
         let near_enough = |q: P| measure::dist(q, near) <= tol;
-        let attempt = |from: P| if one_surface { pa(from) } else { meet(&*pa, &*pb, from, true) };
+        // Two faces tangent here fix no line between them: only the cut's own point is corrected, as projecting
+        // the displaced one would take it off the cut along the surface.
+        let tangential = one_surface && faces[0] != faces[1];
+        let attempt = |from: P| if one_surface { pa(if tangential { near } else { from }) } else { meet(&*pa, &*pb, from, true) };
         let found = match attempt(p) {
             Some(q) if near_enough(q) => Some(q),
             Some(_) => attempt(near).filter(|q| near_enough(*q)),
@@ -1019,6 +1050,49 @@ impl Tessellation {
     /// (the curve's closest point to `p + d`: the move along the curve's parameter).
     pub fn slide_curve(&self, faces: [u32; 2], p: P, d: P) -> Option<P> {
         self.project_curve(faces, add(p, d))
+    }
+
+    /// Move a point of B-rep edge `edge` ([`Tessellation::with_edges`]) by `d` and keep it on the
+    /// edge: the edge's closest point to `p + d`, on the exact curve where two faces' exact
+    /// surfaces cross, else on the polyline (and the face's exact surface when known). `None` past
+    /// an end of an open edge: the point would leave the edge or fall on its vertex. A zero `d` keeps `p` as it is.
+    pub fn slide_edge(&self, edge: u32, p: P, d: P) -> Option<P> {
+        let e = self.edges.get(edge as usize)?;
+        if d == [0.0; 3] {
+            return Some(p);
+        }
+        let target = add(p, d);
+        let mut best: Option<(f64, P, [P; 2])> = None;
+        for w in e.points.windows(2) {
+            let &[a, b] = w else { continue };
+            let q = closest_on_segment(target, a, b);
+            let off = measure::dist(q, target);
+            if best.is_none_or(|(least, _, _)| off < least) {
+                best = Some((off, q, [a, b]));
+            }
+        }
+        let (_, near, [a, b]) = best?;
+        let len = measure::dist(a, b);
+        let (first, last) = (*e.points.first()?, *e.points.last()?);
+        let same = |x: P, y: P| measure::dist(x, y) <= PLANE_SLACK * len;
+        let open = !same(first, last);
+        if open && (same(near, first) || same(near, last)) {
+            return None;
+        }
+        // The exact curve's point can lie past an end its chord's point is short of.
+        let past = |q: P| {
+            let along = |end: P, inside: P| dot(sub(q, end), sub(inside, end)) <= PLANE_SLACK * len * len;
+            open && ((a == first && along(a, b)) || (b == last && along(b, a)))
+        };
+        if e.faces[0] == e.faces[1] {
+            // Off the edge the surface goes on: only the polyline's own point may be corrected.
+            let on = match self.analytic(e.faces[0]) {
+                Some(s) => s.project(near).filter(|q| measure::dist(*q, near) <= 0.5 * len),
+                None => self.freeform_point(e.faces[0], near, near, 0.5 * len),
+            };
+            return Some(on.unwrap_or(near)).filter(|q| !past(*q));
+        }
+        self.onto_curve(e.faces, target, near, len).filter(|q| !past(*q))
     }
 }
 
@@ -1568,6 +1642,56 @@ mod tests {
         assert!((mid - 3.0).abs() < 0.8, "{mid}");
         assert_eq!(far, 10.0);
         assert!(f.size([f64::NAN, 0.0, 0.0]) > 0.0);
+    }
+
+    /// A surface body's outline: a point slides along its own edge only, never past the edge's end
+    /// or into the face; a rim between two exact surfaces is followed exactly.
+    #[test]
+    fn a_point_slides_along_one_edge() {
+        let plane = AnalyticSurface::Plane { normal: [0.0, 0.0, 1.0], point: [0.0; 3] };
+        let tube = AnalyticSurface::Cylinder { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], radius: 1.0 };
+        let mut rim: Vec<P> = (0..32)
+            .map(|k| {
+                let (s, c) = sin_cos(std::f64::consts::TAU * f64::from(k) / 32.0);
+                [c, s, 0.0]
+            })
+            .collect();
+        rim.push(rim[0]);
+        // The same circle, open: its first chord ends at 0.02 rad.
+        let arc: Vec<P> = [0.0, 0.02, 0.2]
+            .map(|a| {
+                let (s, c) = sin_cos(a);
+                [c, s, 0.0]
+            })
+            .to_vec();
+        let edges = vec![
+            EdgeCurve { points: vec![[0.0; 3], [2.0, 0.0, 0.0]], faces: [0, 0] },
+            EdgeCurve { points: vec![[2.0, 0.0, 0.0], [2.0, 2.0, 0.0]], faces: [0, 0] },
+            EdgeCurve { points: rim, faces: [0, 1] },
+            EdgeCurve { points: arc, faces: [0, 1] },
+            EdgeCurve { points: vec![[0.8, 0.6, 0.0], [0.6, 0.8, 0.0]], faces: [1, 1] },
+        ];
+        let square = vec![[0.0; 3], [2.0, 0.0, 0.0], [2.0, 2.0, 0.0], [0.0, 2.0, 0.0]];
+        let t = Tessellation::of_faces(square, vec![[0, 1, 2], [0, 2, 3]], vec![0, 0], vec![Some(plane), Some(tube)]).with_edges(edges);
+        // Pulled into the face, it stays on the side.
+        let q = t.slide_edge(0, [1.0, 0.0, 0.0], [0.3, 0.4, 0.0]).unwrap();
+        assert!(measure::dist(q, [1.3, 0.0, 0.0]) < 1e-12, "{q:?}");
+        // Past the corner is refused, though the next side is near.
+        assert_eq!(t.slide_edge(0, [1.9, 0.0, 0.0], [0.2, 0.1, 0.0]), None);
+        assert_eq!(t.slide_edge(0, [0.1, 0.0, 0.0], [-0.2, 0.0, 0.0]), None);
+        // Round the closed rim, through its start, on both surfaces.
+        for d in [[0.0, 0.1, 0.0], [0.0, -0.1, 0.02]] {
+            let q = t.slide_edge(2, [1.0, 0.0, 0.0], d).unwrap();
+            assert!(((q[0] * q[0] + q[1] * q[1]).sqrt() - 1.0).abs() < 1e-9 && q[2].abs() < 1e-9 && (q[1] - d[1]).abs() < 0.01, "{q:?}");
+        }
+        // The chord's nearest point is short of the arc's end, the circle's past it.
+        let start = [1.0, 0.0, 0.0];
+        assert_eq!(t.slide_edge(3, start, [-0.1, -0.0005, 0.0]), None);
+        assert!(t.slide_edge(3, start, [0.0, 0.01, 0.0]).is_some());
+        // No displacement leaves a point on an edge known by its chords alone where it is.
+        let half = [0.5f64.sqrt(), 0.5f64.sqrt(), 0.0];
+        assert_eq!(t.slide_edge(4, half, [0.0; 3]), Some(half));
+        assert_eq!(t.slide_edge(5, [0.0; 3], [0.1, 0.0, 0.0]), None);
     }
 
     /// A slide in UV keeps the point exactly on every kind of surface, moves it by the tangential

@@ -1130,6 +1130,11 @@ input points), Steiner points kept half the local spacing from the boundary.
   free-form faces fall back to projection onto the face's tessellation (SolidCraft's kernel exposes the analytic
   surfaces only). Nodes on a B-rep edge slide along it; vertex nodes are held; partition cut faces are not
   geometry, so their nodes move freely.
+- **Shell meshes.** An element edge shared by exactly two elements of one face lies inside that face; any other is
+  on a free edge or a junction. A node there slides along the B-rep edge its element edges are tagged with, to the
+  closest point of the edge's polyline (on the exact curve where two exact surfaces cross), and is held where the
+  faces or the B-rep edge change, so the outline and the corners keep their shape. A quadrilateral's scaled Jacobian
+  is measured against the normal of its diagonals, so it falls with warp as well as with the corner angles.
 - **Relaxation fields.** What a relaxation did is kept as the relaxed region's cells before and after; a later
   mesh takes the displacement at each node's parametric coordinates in the old cell holding it (barycentric or
   trilinear shape functions), slides it onto its face or edge, undoes any move that would invert an element, and

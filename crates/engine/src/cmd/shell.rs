@@ -145,6 +145,8 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
         ))));
     }
     let mut inputs: Vec<Input> = Vec::with_capacity(names.len());
+    // Each body's edges by their persistent names: the design's, whatever was split to mesh it.
+    let mut wholes: Vec<Whole> = Vec::with_capacity(names.len());
     // Each body as meshed: split for blocks (quadrilaterals), else as the design has it.
     let mut shapes: Vec<fieldcraft_geometry::Shape> = Vec::with_capacity(names.len());
     let mut analytic = Vec::new();
@@ -169,20 +171,32 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
             }
         };
         largest = largest.max(tol);
+        let design_faces: Vec<String> = shape.faces().iter().map(|f| f.name.clone()).collect();
         // A planar face with a right-angled hole and a round one is split between them, for
         // the fast method's quadrilaterals only: a submapped half and an O-grid half; the halves
         // keep its name. The field method's rows run through the whole face.
-        let (shape, original, splits) = match (options.kind, options.method) {
+        let (shape, whole) = match (options.kind, options.method) {
             (ShellKind::Quad4 | ShellKind::QuadDominant, QuadMethod::Fast) => split_for_blocks(shape, tol, options.corner_angle, size)?,
-            _ => (shape.clone(), shape.faces().iter().map(|f| f.name.clone()).collect(), 0),
+            _ => (shape.clone(), None),
         };
-        virtual_splits += splits;
         let mut input = super::hex::shape_input(&shape, Some(tol)).map_err(|e| EngineError::context(format!("body `{name}`"), e))?;
         let mut surfaces = super::mesh::analytic_surfaces(&shape);
         surfaces.resize(input.face_names.len(), None);
         analytic.extend(surfaces);
-        input.face_names = original;
+        let whole = match whole {
+            Some(whole) => {
+                virtual_splits += whole.faces.len().saturating_sub(design_faces.len());
+                input.face_names = whole.faces.iter().map(|&f| design_faces.get(f as usize).cloned().unwrap_or_default()).collect();
+                whole
+            }
+            None => {
+                input.face_names = design_faces;
+                let faces = (0..u32::try_from(input.face_names.len()).unwrap_or(u32::MAX)).collect();
+                Whole { names: shape.edge_names(&input.mesh), mesh: input.mesh.clone(), faces }
+            }
+        };
         inputs.push(input);
+        wholes.push(whole);
         shapes.push(shape);
     }
     // One surface of all the bodies, faces numbered across them.
@@ -286,7 +300,6 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
         s.model.tag_element(label, tag)?;
     }
     // Element edges on curves, with the B-rep edge of the element's own body they lie on.
-    let edge_names: Vec<Vec<String>> = inputs.iter().zip(&shapes).map(|(i, shape)| shape.edge_names(&i.mesh)).collect();
     let mut edge_tags: BTreeMap<(u32, usize), Option<u32>> = BTreeMap::new();
     for &(t, k, c) in &mesh.curve_edges {
         let Some(&g) = element_face.get(t as usize) else { continue };
@@ -300,7 +313,7 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
         let tag = if let Some(t) = edge_tags.get(&(c, b)) {
             *t
         } else {
-            let t = match (brep_edge(&mesh, c, b, &owner, &inputs, &edge_names, 2.0 * largest), inputs.get(b)) {
+            let t = match (brep_edge(&mesh, c, b, &owner, &wholes, 2.0 * largest), inputs.get(b)) {
                 (Some(name), Some(i)) => Some(s.model.geometry_tag(&GeometryRef::new(i.name.clone(), Entity::Edge(name))?)?),
                 _ => None,
             };
@@ -335,7 +348,7 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
     for &(c, g) in &free_curves {
         let Some(&(b, _)) = owner.get(g as usize) else { continue };
         let body = inputs.get(b).map_or("?", |i| i.name.as_str());
-        let name = match brep_edge(&mesh, c, b, &owner, &inputs, &edge_names, 2.0 * largest) {
+        let name = match brep_edge(&mesh, c, b, &owner, &wholes, 2.0 * largest) {
             Some(edge) => format!("`{edge}` of `{body}`"),
             None => format!("a curve of face `{}` of `{body}`", face_name(g).map_or("?", |(_, f)| f)),
         };
@@ -451,13 +464,22 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(cleared.report(s, reply))
 }
 
+/// A body as the design has it, whose faces the mesher split for blocks: every piece keeps its face's name, and
+/// the mesh's curves are named by the body's own edges.
+struct Whole {
+    mesh: SurfaceMesh,
+    /// The persistent names of `mesh`'s edges.
+    names: Vec<String>,
+    /// Per face of the split shape, the body's face it is a piece of.
+    faces: Vec<u32>,
+}
+
 /// `shape` with each planar face that has four corners, a hole with four corners and a round
 /// hole (a plate with a window and a bore) split between the two holes along a line of its
 /// outline's frame, so the quadrilateral mesher can submap the window's half; then each face with
 /// one round hole in four corners split round it by [`blocks::frame_cuts`], so the hole is an O-grid in
 /// a square frame and the rest rectangles (each a face the mesher maps:
-/// [`fieldcraft_mesh::shell`]); the faces' original names by index of the split shape (every
-/// piece keeps the face's), and the splits made. The shape is
+/// [`fieldcraft_mesh::shell`]); and `shape` as it was ([`Whole`]) when any face was split. The shape is
 /// tessellated within `tol` to read the faces' loops; corners turn by more than `corner_angle`
 /// degrees, as the mesher finds them.
 fn split_for_blocks(
@@ -465,21 +487,19 @@ fn split_for_blocks(
     tol: f64,
     corner_angle: f64,
     size: f64,
-) -> Result<(fieldcraft_geometry::Shape, Vec<String>, usize)> {
-    let mut names: Vec<String> = shape.faces().iter().map(|f| f.name.clone()).collect();
-    let mesh = shape.tessellate(tol)?;
+) -> Result<(fieldcraft_geometry::Shape, Option<Whole>)> {
+    let mut faces: Vec<u32> = (0..u32::try_from(shape.faces().len()).unwrap_or(u32::MAX)).collect();
+    let whole = shape.tessellate(tol)?;
     let surfaces = super::mesh::analytic_surfaces(shape);
     let mut out = shape.clone();
-    let mut splits = 0;
     for (f, name) in shape.faces().iter().map(|f| f.name.clone()).enumerate() {
         let Ok(tag) = u32::try_from(f) else { break };
         let Some(Some(fieldcraft_mesh::tet::geometry::AnalyticSurface::Plane { normal, .. })) = surfaces.get(f) else { continue };
-        let Some((point, along)) = face_loops(&mesh, tag, corner_angle).and_then(|f| blocks::block_cut(&f, *normal)) else { continue };
+        let Some((point, along)) = face_loops(&whole, tag, corner_angle).and_then(|f| blocks::block_cut(&f, *normal)) else { continue };
         let b = out.faces().len();
         out = out.split_face(&format!("blocks{f}"), &name, point, along)?;
         if out.faces().len() > b {
-            names.push(name);
-            splits += 1;
+            faces.push(tag);
         }
     }
     // Each face with one round hole in a four-cornered outline: a square frame round the hole,
@@ -492,7 +512,7 @@ fn split_for_blocks(
         let Ok(tag) = u32::try_from(f) else { break };
         let Some(Some(fieldcraft_mesh::tet::geometry::AnalyticSurface::Plane { normal, .. })) = surfaces.get(f) else { continue };
         let Some(frame) = face_loops(&mesh, tag, corner_angle).and_then(|f| blocks::frame_cuts(&f, *normal, size)) else { continue };
-        let original = names.get(f).cloned().unwrap_or_default();
+        let Some(&original) = faces.get(f) else { continue };
         // The piece with the hole, which each cut splits again.
         let mut hole = f;
         for (k, &(point, normal, positive)) in frame.cuts.iter().enumerate() {
@@ -500,8 +520,7 @@ fn split_for_blocks(
             let b = out.faces().len();
             out = out.split_face(&format!("frame{f}-{k}"), &piece, point, normal)?;
             if out.faces().len() > b {
-                names.push(original.clone());
-                splits += 1;
+                faces.push(original);
                 if positive {
                     hole = b;
                 }
@@ -524,7 +543,7 @@ fn split_for_blocks(
         });
         let Some(g) = wall else { continue };
         walls.insert(g);
-        let original = names.get(g).cloned().unwrap_or_default();
+        let Some(&original) = faces.get(g) else { continue };
         let cross = |d: P3| {
             unit3([
                 frame.normal[1] * d[2] - frame.normal[2] * d[1],
@@ -539,19 +558,18 @@ fn split_for_blocks(
         if out.faces().len() <= b {
             continue;
         }
-        names.push(original.clone());
-        splits += 1;
+        faces.push(original);
         for (k, half) in [g, b].into_iter().enumerate() {
             let Some(piece) = out.faces().get(half).map(|face| face.name.clone()) else { continue };
             let before = out.faces().len();
             out = out.split_face(&format!("wall{g}-1-{k}"), &piece, frame.centre, m2)?;
             if out.faces().len() > before {
-                names.push(original.clone());
-                splits += 1;
+                faces.push(original);
             }
         }
     }
-    Ok((out, names, splits))
+    let split = faces.len() > shape.faces().len();
+    Ok((out, split.then(|| Whole { names: shape.edge_names(&whole), mesh: whole, faces })))
 }
 
 type P3 = [f64; 3];
@@ -688,22 +706,15 @@ fn spread(s: Option<Spread>) -> Value {
 /// exactly the body's faces along the curve whose polyline passes within `reach` of the curve's
 /// middle point, the nearest when several do. A curve on no such edge (a free edge imprinted inside
 /// a face) gets none.
-fn brep_edge(
-    mesh: &fieldcraft_mesh::shell::ShellMesh,
-    c: u32,
-    b: usize,
-    owner: &[(usize, u32)],
-    inputs: &[Input],
-    names: &[Vec<String>],
-    reach: f64,
-) -> Option<String> {
+fn brep_edge(mesh: &fieldcraft_mesh::shell::ShellMesh, c: u32, b: usize, owner: &[(usize, u32)], wholes: &[Whole], reach: f64) -> Option<String> {
     let curve = mesh.curves.get(c as usize)?;
-    let mut faces: Vec<u32> = curve.faces.iter().filter_map(|g| owner.get(*g as usize)).filter(|(ob, _)| *ob == b).map(|(_, f)| *f).collect();
+    let whole = wholes.get(b)?;
+    let of_body = curve.faces.iter().filter_map(|g| owner.get(*g as usize)).filter(|(ob, _)| *ob == b);
+    let mut faces: Vec<u32> = of_body.filter_map(|(_, f)| whole.faces.get(*f as usize).copied()).collect();
     faces.sort_unstable();
     faces.dedup();
-    let input = inputs.get(b)?;
     let middle = *curve.points.get(curve.points.len() / 2)?;
-    input
+    whole
         .mesh
         .edge_faces
         .iter()
@@ -714,7 +725,7 @@ fn brep_edge(
             ef.dedup();
             ef == faces
         })
-        .filter_map(|(e, _)| Some((polyline_distance(input.mesh.edges.get(e)?, middle), names.get(b)?.get(e)?.clone())))
+        .filter_map(|(e, _)| Some((polyline_distance(whole.mesh.edges.get(e)?, middle), whole.names.get(e)?.clone())))
         .filter(|(d, _)| *d <= reach)
         .min_by(|x, y| x.0.total_cmp(&y.0))
         .map(|x| x.1)
@@ -1260,6 +1271,21 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         }
+        // So do its edges, also those between two pieces: every edge tagged is one of the design's.
+        let edges: Vec<String> = shape.edges().unwrap().into_iter().map(|e| e.name).collect();
+        let tagged: Vec<&String> = c
+            .entities()
+            .iter()
+            .filter_map(|r| match &r.entity {
+                fieldcraft_model::Entity::Edge(e) => Some(e),
+                _ => None,
+            })
+            .collect();
+        assert!(!tagged.is_empty() && tagged.iter().all(|e| edges.contains(e)), "{tagged:?}\nnot all in\n{edges:?}");
+        // The bore's two rims are among them, meshed as pieces of the split wall and faces.
+        let round = shape.edges().unwrap().into_iter().filter(|e| (e.length - std::f64::consts::PI * 16.0).abs() < 0.1).map(|e| e.name);
+        let rims: Vec<String> = round.collect();
+        assert!(rims.len() == 2 && rims.iter().all(|e| tagged.contains(&e)), "{rims:?}");
     }
 
     #[test]
