@@ -358,6 +358,50 @@ fn a_plate_along_the_heat_flow_shortens_its_channel() {
     assert!((without - 2.0 * h / length).abs() < 1e-9, "{without}");
 }
 
+/// A plate 20 times as conductive as the fluid, along the heat flow in the middle half of a channel, as a thin wall and
+/// resolved as a conducting solid 2 and 1 cells thick. The thin wall leaves out the plate's end faces and the fluid it
+/// displaces, both proportional to its thickness: the heat through the channel differs by 6.1 % at a thickness of 1/8 of
+/// the height and 2.5 % at 1/16. Without conduction along it the thin wall would leave the channel's ½, 20 % or more off.
+#[test]
+fn a_plate_along_the_heat_flow_matches_the_resolved_plate() {
+    let (n, alpha, ratio) = (16usize, 0.05, 20.0);
+    let dx = 1.0 / n as f64;
+    let through = |thickness: f64, resolved: bool| {
+        let mut d = domain([0.0; 3], [2.0, 1.0, dx], dx);
+        d.faces.z_min = FaceCondition::Periodic {};
+        d.faces.z_max = FaceCondition::Periodic {};
+        let mut t = FluidThermal { initial_temperature: 0.5, temperature_zero: 0.0, ..FluidThermal::default() };
+        t.faces.x_min = ThermalCondition::Temperature { value: 1.0 };
+        t.faces.x_max = ThermalCondition::Temperature { value: 0.0 };
+        let conductivity = ratio * alpha;
+        let mut obstacles = vec![];
+        if resolved {
+            t.solids = vec![conducting("Slab", 0.0)];
+            d.obstacles = vec!["Slab".into()];
+            obstacles.push(obstacle("Slab", cuboid([0.5, 0.5, -1.0], [1.5, 0.5 + thickness, 1.0]), &CUBOID_FACES));
+        } else {
+            d.baffles = vec![ThinWall {
+                min: Some([0.5, 0.5, 0.0]),
+                max: Some([1.5, 0.5, dx]),
+                thickness: Some(thickness),
+                in_plane_conductivity: Some(conductivity),
+                ..wall(Axis::Y, conductivity / thickness)
+            }];
+        }
+        d.thermal = Some(t);
+        let m = cht_model([1.0, 0.1, alpha], (1.0, [conductivity; 3], 1.0), d, step(10.0 / alpha, dx * dx / (8.0 * alpha), None));
+        let (setup, mut flow) = prepare(&m, &obstacles);
+        run_all(&setup, &mut flow);
+        flow.heat()[BoxFace::XMax.index()] * setup.thermal.as_ref().unwrap().heat_scale / (alpha * dx)
+    };
+    for (thickness, tolerance) in [(0.125, 0.065), (0.0625, 0.027)] {
+        let [solid, thin] = [true, false].map(|resolved| through(thickness, resolved));
+        println!("plate {thickness} thick: resolved {solid:.5}, thin {thin:.5}");
+        assert!((thin / solid - 1.0).abs() < tolerance, "{thickness}: {thin} vs {solid}");
+        assert!(0.5 / solid < 0.8, "{thickness}: {solid}");
+    }
+}
+
 /// A sheet over part of a periodic channel lets the flow round both its edges, loses no mass at them, and does not care
 /// where the periodic seam is: moved so that one edge lies on the seam, the flow is the same, moved.
 #[test]
