@@ -153,7 +153,7 @@ pub(crate) fn unsupported(format: &'static str, items: BTreeSet<String>) -> Resu
 /// Heat transfer in a model, which no writer expresses yet: heat transfer and coupled
 /// temperature–displacement steps, temperature boundary conditions, heat loads, temperature
 /// fields and initial (temperature or stress) fields. Thermal material properties alone are left out of the decks (nothing uses them).
-/// Frictionless and cylindrical supports, which no writer expresses yet either.
+/// Frictionless, cylindrical and one-sided supports, which no writer expresses yet either.
 /// Electromagnetics, which no deck format describes: its steps, perfect conductors and the
 /// materials with electromagnetic properties.
 pub(crate) fn thermal_items(model: &Model) -> BTreeSet<String> {
@@ -177,6 +177,11 @@ pub(crate) fn thermal_items(model: &Model) -> BTreeSet<String> {
     for (name, bc) in model.boundary_conditions().iter().filter(|(_, b)| b.holds_directions()) {
         let kind = if matches!(bc, BoundaryCondition::Frictionless { .. }) { "frictionless" } else { "cylindrical" };
         out.insert(format!("boundary condition `{name}`: {kind} supports (not written to decks yet; FieldCraft's own solvers take them)"));
+    }
+    for name in model.boundary_conditions().iter().filter(|(_, b)| b.is_one_sided()).map(|(n, _)| n) {
+        out.insert(format!(
+            "boundary condition `{name}`: one-sided supports (not written to decks yet; FieldCraft's own nonlinear static steps take them)"
+        ));
     }
     for name in model.boundary_conditions().iter().filter(|(_, b)| b.is_magnetostatic()).map(|(n, _)| n) {
         out.insert(format!("boundary condition `{name}`: prescribed magnetic potentials (no deck format describes them)"));

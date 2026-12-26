@@ -310,6 +310,8 @@ impl Quantities for BoundaryCondition {
                     f(Q::Length, v);
                 }
             }
+            // The blocked direction is a ratio.
+            BoundaryCondition::OneSided { target: _, blocked: _, gap } => f(Q::Length, gap),
             BoundaryCondition::MagneticPotential { target: _, value } => f(Q::MagneticVectorPotential, value),
         }
     }

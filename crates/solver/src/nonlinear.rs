@@ -1359,6 +1359,11 @@ impl Run<'_> {
             eval = next;
             if !self.problem.contacts.is_empty() {
                 let set = active_sets(&eval);
+                // A support that opens or closes nodes changes the system Newton solves: only
+                // a residual that grows with the same nodes closed says that it diverges.
+                if set != sets.1 && self.problem.contacts.iter().any(Interface::is_stop) {
+                    history.clear();
+                }
                 if sets.0 == Some(set) && set != sets.1 {
                     flips += 1;
                     if flips >= contact::CHATTER_LIMIT {
@@ -1405,7 +1410,7 @@ impl Run<'_> {
 
     /// The augmented Lagrangian loop of a converged increment (Uzawa: the contacts' multipliers
     /// take the converged pressures, and the increment is solved again from its solution) until
-    /// the gaps are within [`contact::GAP_TOLERANCE`] ([`Interface::augmentation_error`]), at
+    /// the gaps are within [`Interface::gap_tolerance`] ([`Interface::augmentation_error`]), at
     /// most [`contact::MAX_AUGMENTATIONS`] times (then with a warning). Without contact it
     /// returns the increment as it is.
     #[allow(clippy::too_many_arguments)]
@@ -1423,14 +1428,16 @@ impl Run<'_> {
             return Ok(c);
         }
         loop {
-            let error = self
+            // The largest error, and whether every one is within its own tolerance.
+            let (error, met) = self
                 .problem
                 .contacts
                 .iter()
                 .zip(&self.contact)
                 .zip(&c.evaluation.contact)
-                .fold(0.0f64, |m, ((i, l), s)| m.max(i.augmentation_error(&l.multipliers, s)));
-            if error <= contact::GAP_TOLERANCE {
+                .map(|((i, l), s)| (i.augmentation_error(&l.multipliers, s), i.gap_tolerance()))
+                .fold((0.0f64, true), |(m, met), (e, tolerance)| (m.max(e), met && e <= tolerance));
+            if met {
                 return Ok(c);
             }
             if *count >= contact::MAX_AUGMENTATIONS {
@@ -1574,6 +1581,11 @@ fn check_supported(
         && settings.arc_length.is_some()
     {
         return Err(at(format!("contact (`{name}`) with arc-length control")));
+    }
+    if settings.arc_length.is_some()
+        && let Some(name) = model.one_sided_support(step)
+    {
+        return Err(at(format!("one-sided supports (`{name}`) with arc-length control")));
     }
     if settings.nonlinear_geometry
         && let Some(name) = model.connectors().keys().next()
@@ -1948,7 +1960,19 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
     } else {
         None
     };
-    let contacts = Interface::all(model, &resolved, &mesh, settings.nonlinear_geometry, &mut warnings)?;
+    let mut contacts = Interface::all(model, &resolved, &mesh, settings.nonlinear_geometry, &mut warnings)?;
+    contacts.extend(Interface::stops(model, &resolved, &mesh, step)?);
+    if let Some(p) = prev.filter(|p| !p.contacts.iter().map(|c| &c.name).eq(contacts.iter().map(|c| &c.name))) {
+        let names =
+            |n: Vec<&String>| if n.is_empty() { "none".into() } else { n.into_iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ") };
+        return Err(Error::NotSupported(format!(
+            "continuing step `{}` with other contacts and one-sided supports ({}) than step `{}` ended with ({})",
+            step.name,
+            names(contacts.iter().map(|c| &c.name).collect()),
+            p.step,
+            names(p.contacts.iter().map(|c| &c.name).collect())
+        )));
+    }
     let element_kinds = mesh.elements.iter().map(|e| Ok(e.kernel()?.dofs().node)).collect::<Result<Vec<_>>>()?;
     let element_dofs = mesh.elements.iter().zip(&element_kinds).map(|(e, kinds)| e.dofs(&mesh.layout, *kinds)).collect::<Result<Vec<_>>>()?;
     // Elements on their linear stiffness take the thermal strain as the equivalent nodal
@@ -2316,7 +2340,9 @@ impl FrameRecorder {
             (s.reaction.clone(), s.points.clone())
         } else if reacted {
             let out_of_balance: Vec<f64> = at.internal.iter().zip(&at.external).map(|(a, b)| a - b).collect();
-            let (nodes, _, points) = split(&run.problem.couplings.reactions(couplings, &run.problem.red, &out_of_balance), mesh);
+            let mut reactions = run.problem.couplings.reactions(couplings, &run.problem.red, &out_of_balance);
+            run.problem.contacts.iter().zip(&at.contact).for_each(|(c, s)| c.add_reactions(s, &mut reactions));
+            let (nodes, _, points) = split(&reactions, mesh);
             let reaction = nodes.into_iter().enumerate().filter(|(_, f)| f.iter().any(|c| *c != 0.0)).collect();
             (reaction, points)
         } else {
@@ -2389,7 +2415,8 @@ fn finish(
 ) -> Result<StaticResult> {
     let (displacement, rotation, point_motion) = split(&u, mesh);
     let out_of_balance: Vec<f64> = e.internal.iter().zip(&e.external).map(|(a, b)| a - b).collect();
-    let reactions = problem.couplings.reactions(couplings, red, &out_of_balance);
+    let mut reactions = problem.couplings.reactions(couplings, red, &out_of_balance);
+    problem.contacts.iter().zip(&e.contact).for_each(|(c, s)| c.add_reactions(s, &mut reactions));
     let (reaction, reaction_moment, point_reaction) = split(&reactions, mesh);
     let (mut applied_total, mut reaction_total) = ([0.0; 3], [0.0; 3]);
     for (dof, (fv, rv)) in e.external.iter().zip(&reactions).enumerate() {

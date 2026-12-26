@@ -1828,6 +1828,7 @@ impl Deck {
                 | BoundaryCondition::LumpedPort { .. }
                 | BoundaryCondition::Frictionless { .. }
                 | BoundaryCondition::Cylindrical { .. }
+                | BoundaryCondition::OneSided { .. }
                 | BoundaryCondition::Absorbing { .. }
                 | BoundaryCondition::MatchedLayer { .. } => {}
                 BoundaryCondition::Displacement { values, .. } => {

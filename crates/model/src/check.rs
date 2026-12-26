@@ -145,6 +145,14 @@ pub(crate) fn moved(now: [f64; 3], at: [f64; 3]) -> bool {
     !now.iter().zip(at).all(|(a, b)| (a - b).abs() <= PLACE_ROUNDING * f64::EPSILON * largest)
 }
 
+/// Why a step of procedure `procedure` refuses the one-sided support `name`: holding it both ways
+/// would pull, dropping it would let the part through.
+pub fn one_sided_refusal(name: &str, procedure: &str) -> String {
+    format!(
+        "boundary condition `{name}` is a one-sided support, which opens and closes: a {procedure} step cannot; use a nonlinear_static step (or a frictionless support, which holds both ways)"
+    )
+}
+
 impl Model {
     /// The elements of `faces` on the smaller side of a flip: the faces joined by edges that
     /// exactly two of them share (by corner nodes) are taken from the first face of each such
@@ -772,6 +780,14 @@ impl Model {
             {
                 d.error(&subject, format!("set `{s}` has no element faces (or 2D element edges) whose normal a frictionless support holds"));
             }
+            // So does a one-sided support without a direction of its own.
+            if let BoundaryCondition::OneSided { target: Target::Set(s), blocked: None, .. } = bc
+                && !set_of(s).nodes.is_empty()
+                && set_of(s).faces.is_empty()
+                && resolved.planar_edges(s).is_empty()
+            {
+                d.error(&subject, format!("set `{s}` has no element faces (or 2D element edges) whose normal a one-sided support blocks: give the direction it blocks (`blocked`)"));
+            }
         }
 
         // Point masses, springs, dashpots and connectors.
@@ -1149,6 +1165,11 @@ impl Model {
                             "no temperature boundary condition, convection or radiation is active, so the temperature level is undetermined",
                         );
                     }
+                }
+            }
+            if s.procedure.is_structural() && !matches!(s.procedure, Procedure::NonlinearStatic(_)) {
+                for b in s.boundary_conditions.iter().filter(|b| self.boundary_conditions.get(*b).is_some_and(BoundaryCondition::is_one_sided)) {
+                    d.error(&subject, one_sided_refusal(b, s.procedure.name()));
                 }
             }
             for l in s.loads.iter().filter(|l| self.loads.get(*l).is_some_and(|l| l.is_thermal() && !s.procedure.is_thermal())) {
