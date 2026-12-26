@@ -1692,7 +1692,13 @@ const PROCEDURE: Field = variants(
     "procedure",
     "Procedure",
     &[
-        variant("static", "Static, linear", &[]),
+        variant(
+            "static",
+            "Static, linear",
+            &[flag("inertia_relief", "Inertia relief")
+                .help("Balance an unsupported or partly supported body with its rigid-body inertia; needs material densities.")
+                .def("false")],
+        ),
         variant(
             "nonlinear_static",
             "Static, nonlinear",
@@ -2151,6 +2157,7 @@ const UNIT_OVERRIDES: &[Field] = &[
         .help("Shows and takes frequency values in this unit. auto shows each value with the prefix that suits it (Hz to THz) and takes Hz.")
         .hint("Hz in SI, or auto"),
     text("angular_velocity", "Angular velocity").help("Shows and takes angular velocity values in this unit.").hint("rad/s in SI"),
+    text("angular_acceleration", "Angular acceleration").help("Shows and takes angular acceleration values in this unit.").hint("rad/s² in SI"),
     text("strain_rate", "Strain rate").help("Shows and takes strain rate values in this unit.").hint("1/s in SI"),
     text("eigenvalue", "Eigenvalue").help("Shows and takes eigenvalue values in this unit.").hint("1/s² in SI"),
     text("velocity", "Velocity").help("Shows and takes velocity values in this unit.").hint("m/s in SI"),

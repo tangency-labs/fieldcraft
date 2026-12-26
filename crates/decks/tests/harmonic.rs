@@ -47,7 +47,7 @@ fn every_format_refuses_a_harmonic_step() {
         }
     }
     // The same model with a static step is written.
-    let m = model(Procedure::Static {});
+    let m = model(Procedure::Static { inertia_relief: false });
     for (format, result) in
         [("abaqus", abaqus::write(&m).map(drop)), ("nastran", nastran::write(&m).map(drop)), ("lsdyna", lsdyna::write(&m).map(drop))]
     {

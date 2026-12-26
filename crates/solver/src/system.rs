@@ -961,7 +961,7 @@ pub fn refuse_contact(model: &Model, analysis: &str) -> Result<()> {
 /// [`refuse_contact`], naming the step when it is a linear static step that can be switched to
 /// nonlinear static.
 pub fn refuse_contact_in_step(model: &Model, step: &Step, analysis: &str) -> Result<()> {
-    let linear_step = matches!(step.procedure, fieldcraft_model::Procedure::Static {}).then_some(step.name.as_str());
+    let linear_step = matches!(step.procedure, fieldcraft_model::Procedure::Static { .. }).then_some(step.name.as_str());
     refuse_contact_in(model, linear_step, analysis)
 }
 

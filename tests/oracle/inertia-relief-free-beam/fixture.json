@@ -1,0 +1,37 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "angular_acceleration_y": {
+      "band": 2.0382165605095542e-8,
+      "value": 20.38216560509553
+    },
+    "linear_acceleration_z": {
+      "band": 0.000010191082802547772,
+      "value": 10191.082802547762
+    },
+    "moment_free_end": {
+      "band": 0.001,
+      "value": -9.086065233532281e-10
+    },
+    "moment_midspan": {
+      "band": 0.00045000000000000004,
+      "value": -449999.9999999988
+    },
+    "moment_peak": {
+      "band": 0.0005333333333333405,
+      "value": -533333.3333333405
+    },
+    "shear_midspan": {
+      "band": 3.0000000000001814e-7,
+      "value": 300.00000000001813
+    },
+    "shear_peak": {
+      "band": 0.00001,
+      "value": 2.9046987037872896e-11
+    },
+    "tip_deflection": {
+      "band": 3.5265306122448983e-10,
+      "value": 0.35264318783069315
+    }
+  }
+}

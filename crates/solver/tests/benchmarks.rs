@@ -63,7 +63,7 @@ impl Cylinder {
                 },
             )
             .unwrap();
-        model.add_step(Step::new("Step", Procedure::Static {}), None).unwrap();
+        model.add_step(Step::new("Step", Procedure::Static { inertia_relief: false }), None).unwrap();
         Cylinder { model, n }
     }
 

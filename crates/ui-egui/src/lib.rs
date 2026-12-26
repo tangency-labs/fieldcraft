@@ -2630,7 +2630,13 @@ impl ModelApp {
     /// Linear static steps of the model, by name, for the contact dialog and Check Model's
     /// one-click conversion to nonlinear static.
     pub(crate) fn linear_static_steps(&self) -> Vec<String> {
-        self.session.model.steps().iter().filter(|s| matches!(s.procedure, fieldcraft_model::Procedure::Static {})).map(|s| s.name.clone()).collect()
+        self.session
+            .model
+            .steps()
+            .iter()
+            .filter(|s| matches!(s.procedure, fieldcraft_model::Procedure::Static { .. }))
+            .map(|s| s.name.clone())
+            .collect()
     }
 
     /// Linear static steps to warn about while a contact dialog is open.

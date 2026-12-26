@@ -79,7 +79,13 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// The static step to solve (the only one when `name` is None), refused when the model holds
 /// what a grid solve would leave out.
 pub fn step<'a>(model: &'a Model, name: Option<&str>) -> Result<&'a Step> {
-    let step = model.select_step(name, |procedure| matches!(procedure, Procedure::Static {}), "static")?;
+    let step = model.select_step(name, |procedure| matches!(procedure, Procedure::Static { .. }), "static")?;
+    if matches!(step.procedure, Procedure::Static { inertia_relief: true }) {
+        return Err(Error::Refused(format!(
+            "step `{}` uses inertia relief: solve it on a mesh with solve.static (the finite cell grid has no inertia relief yet)",
+            step.name
+        )));
+    }
     refuse_interactions(model)?;
     refuse_fields_and_amplitudes(model, step)?;
     Ok(step)
@@ -1048,7 +1054,7 @@ mod tests {
         for (set, node) in [("low", 1), ("high", 2)] {
             m.add_set(set, fieldcraft_model::Set { nodes: vec![node], ..Default::default() }).unwrap();
         }
-        m.add_step(Step::new("Load", Procedure::Static {}), None).unwrap();
+        m.add_step(Step::new("Load", Procedure::Static { inertia_relief: false }), None).unwrap();
         assert!(step(&m, None).is_ok());
         let sector = fieldcraft_model::CyclicSymmetry {
             axis_origin: [0.0; 3],

@@ -358,7 +358,7 @@ fn plan<'a>(model: &'a Model, r: &Resolved) -> Result<Plan<'a>> {
                 ));
             }
         }
-        let is_static = matches!(step.procedure, Procedure::Static {} | Procedure::NonlinearStatic(_));
+        let is_static = matches!(step.procedure, Procedure::Static { .. } | Procedure::NonlinearStatic(_));
         for b in &step.boundary_conditions {
             let Some(bc) = model.boundary_conditions().get(b) else { continue };
             match bc.target() {
@@ -1054,14 +1054,17 @@ fn dof_code(dof: u8) -> i32 {
 fn write_step(d: &mut Deck, model: &Model, r: &Resolved, plan: &Plan, step: &Step, n: u32, constraint_id: &mut u32) -> Result<()> {
     d.line("*TITLE");
     d.line(&step.name);
-    let is_static = matches!(step.procedure, Procedure::Static {} | Procedure::NonlinearStatic(_));
+    let is_static = matches!(step.procedure, Procedure::Static { .. } | Procedure::NonlinearStatic(_));
     let first_increment = if let Procedure::NonlinearStatic(n) = &step.procedure { n.initial_increment } else { 1.0 };
     d.line("*CONTROL_IMPLICIT_GENERAL");
     d.header(&["imflag", "dt0"]);
     d.card([Field::from(1), Field::from(first_increment)]);
     match &step.procedure {
         Procedure::Fluid { .. } | Procedure::FluidFv(_) => return Err(crate::fluid_step(FORMAT, &step.name)),
-        Procedure::Static {} => {
+        Procedure::Static { inertia_relief } => {
+            if *inertia_relief {
+                return Err(Error::Unsupported { format: FORMAT, what: format!("step `{}`: inertia relief", step.name) });
+            }
             d.line("*CONTROL_IMPLICIT_SOLUTION");
             d.header(&["nsolvr"]);
             d.card([Field::from(1)]);

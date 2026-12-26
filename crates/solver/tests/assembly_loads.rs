@@ -36,7 +36,7 @@ fn a_remote_load_is_carried_to_the_support() {
     let cases = [([0.0, 0.0, -1.0], [0.5, 0.0, 0.0], [0.0, 0.0, 1.0], [-0.5, -10.0, 0.0]), ([0.0; 3], [0.0, 0.0, 2.0], [0.0; 3], [0.0, 0.0, -2.0])];
     for (force, moment, reaction, reaction_moment) in cases {
         let mut g = grid([8, 1, 1], ElementKind::Hex8, |q| [8.0 * q[0], q[1], q[2]]);
-        g.define(iso(1000.0, 0.3), None, full(), Procedure::Static {});
+        g.define(iso(1000.0, 0.3), None, full(), Procedure::Static { inertia_relief: false });
         g.fixed("clamp", |q| near(q[0], 0.0));
         g.face_set("end", |q| near(q[0], 1.0));
         g.load("remote", Load::RemoteLoad { set: "end".into(), point: [10.0, 0.5, 0.5], force, moment });
@@ -55,7 +55,7 @@ fn a_remote_load_is_carried_to_the_support() {
 #[test]
 fn hydrostatic_pressure_is_reacted_by_the_support() {
     let mut g = grid([1, 2, 3], ElementKind::Hex8, |q| [0.5 * q[0], 2.0 * q[1], 3.0 * q[2]]);
-    g.define(iso(1000.0, 0.3), None, full(), Procedure::Static {});
+    g.define(iso(1000.0, 0.3), None, full(), Procedure::Static { inertia_relief: false });
     g.fixed("back", |q| near(q[0], 1.0));
     g.face_set("wall", |q| near(q[0], 0.0));
     g.load("water", Load::HydrostaticPressure { set: "wall".into(), density: 1000.0, level: 3.0, gravity: Some(9.81), up: Some([0.0, 0.0, 1.0]) });
@@ -73,7 +73,7 @@ fn a_bearing_load_is_reacted_by_the_support() {
         let t = 2.0 * std::f64::consts::PI * q[1];
         [(1.0 + q[0]) * libm::cos(t), (1.0 + q[0]) * libm::sin(t), q[2]]
     });
-    g.define(iso(1000.0, 0.3), None, full(), Procedure::Static {});
+    g.define(iso(1000.0, 0.3), None, full(), Procedure::Static { inertia_relief: false });
     g.fixed("outside", |q| near(q[0], 1.0));
     g.face_set("bore", |q| near(q[0], 0.0));
     g.load("pin", Load::BearingLoad { set: "bore".into(), origin: [0.0; 3], axis: [0.0, 0.0, 1.0], force: [0.0, 500.0, 0.0] });

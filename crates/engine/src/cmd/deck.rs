@@ -200,7 +200,7 @@ mod tests {
             },
         )
         .unwrap();
-        let mut step = Step::new("Rotate", Procedure::Static {});
+        let mut step = Step::new("Rotate", Procedure::Static { inertia_relief: false });
         step.boundary_conditions.insert("spin".into());
         m.add_step(step, None).unwrap();
 

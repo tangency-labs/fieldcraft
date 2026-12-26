@@ -95,6 +95,7 @@ fn full() -> StaticResult {
         nonlinear: None,
         contacts: Vec::new(),
         plastic_strain: vec![0.0, 1.5e-3, 2.25e-3],
+        inertia_relief: None,
     }
 }
 
@@ -122,6 +123,7 @@ fn bare() -> StaticResult {
         nonlinear: None,
         contacts: Vec::new(),
         plastic_strain: Vec::new(),
+        inertia_relief: None,
     }
 }
 
@@ -372,4 +374,13 @@ fn every_fixture_reads_back_with_every_array_read() {
     for r in [full(), bare()] {
         common::assert_bit_exact(SolvedRef::Implicit(&StepResult::Static(r)));
     }
+    let with_ir = fieldcraft_solver::StaticResult {
+        inertia_relief: Some(Box::new(fieldcraft_solver::InertiaReliefResult {
+            linear: [1.5, -2.25, 3.0],
+            angular: [0.0, 0.25, -0.5],
+            center_of_mass: [1.0, 0.5, 0.25],
+        })),
+        ..bare()
+    };
+    common::assert_bit_exact(SolvedRef::Implicit(&StepResult::Static(with_ir)));
 }

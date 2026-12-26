@@ -44,7 +44,7 @@ fn patch_test_every_element() {
     };
     for (kind, formulation, name) in variants() {
         let mut g = grid([2, 2, 2], kind, map);
-        g.define(iso(young, nu), None, formulation, Procedure::Static {});
+        g.define(iso(young, nu), None, formulation, Procedure::Static { inertia_relief: false });
         let on_boundary = |p: [f64; 3]| p.iter().any(|c| near(*c, 0.0) || near(*c, 1.0));
         for (i, label) in g.nodes_where(on_boundary).into_iter().enumerate() {
             let x = g.model.node(label).unwrap().xyz;
@@ -91,7 +91,7 @@ fn hex_pyramid_tet_transition_passes_the_patch_test() {
     let mut g = transition_grid([4, 2, 2], map);
     let kinds: std::collections::BTreeSet<&str> = g.model.elements().values().map(|e| e.kind.name()).collect();
     assert_eq!(kinds.into_iter().collect::<Vec<_>>(), ["hex8", "pyramid5", "tet4"]);
-    g.define(iso(1000.0, 0.25), None, full(), Procedure::Static {});
+    g.define(iso(1000.0, 0.25), None, full(), Procedure::Static { inertia_relief: false });
     let on_boundary = |p: [f64; 3]| p.iter().any(|c| near(*c, 0.0) || near(*c, 1.0));
     for (i, label) in g.nodes_where(on_boundary).into_iter().enumerate() {
         let u = field(g.model.node(label).unwrap().xyz);
@@ -114,7 +114,7 @@ fn hex_pyramid_tet_transition_passes_the_patch_test() {
     // Uniaxial tension with symmetry planes: σxx = p and ux = p x / E everywhere.
     let (young, nu, p) = (2000.0, 0.3, 5.0);
     let mut g = transition_grid([4, 2, 2], map);
-    g.define(iso(young, nu), None, full(), Procedure::Static {});
+    g.define(iso(young, nu), None, full(), Procedure::Static { inertia_relief: false });
     g.symmetry("x0", Symmetry::X, |q| near(q[0], 0.0));
     g.symmetry("y0", Symmetry::Y, |q| near(q[1], 0.0));
     g.symmetry("z0", Symmetry::Z, |q| near(q[2], 0.0));
@@ -139,7 +139,7 @@ fn uniaxial_tension_by_pressure() {
             let b = (PI * q[0]).sin() * (PI * q[1]).sin() * (PI * q[2]).sin();
             [lx * q[0] + 0.2 * b, ly * q[1] + 0.1 * b, lz * q[2] - 0.1 * b]
         });
-        g.define(iso(young, nu), None, formulation, Procedure::Static {});
+        g.define(iso(young, nu), None, formulation, Procedure::Static { inertia_relief: false });
         g.symmetry("x0", Symmetry::X, |q| near(q[0], 0.0));
         g.symmetry("y0", Symmetry::Y, |q| near(q[1], 0.0));
         g.symmetry("z0", Symmetry::Z, |q| near(q[2], 0.0));
@@ -166,7 +166,7 @@ fn uniaxial_tension_by_pressure() {
 #[test]
 fn gravity_and_body_force_totals() {
     let mut g = grid([3, 2, 2], ElementKind::Hex20, |q| [4.0 * q[0], 2.0 * q[1], q[2]]);
-    g.define(iso(1000.0, 0.3), Some(2.5), full(), Procedure::Static {});
+    g.define(iso(1000.0, 0.3), Some(2.5), full(), Procedure::Static { inertia_relief: false });
     g.fixed("base", |q| near(q[2], 0.0));
     g.load("g", Load::Gravity { acceleration: [0.0, 0.0, -9.81], set: None });
     g.load("b", Load::BodyForce { set: "all".into(), vector: [1.0, 0.0, 0.0] });
@@ -185,7 +185,7 @@ fn gravity_and_body_force_totals() {
 fn cantilever_tip(kind: ElementKind, formulation: fieldcraft_model::Formulation, n: [usize; 3]) -> f64 {
     let (l, b, h, young, p) = (10.0, 1.0, 1.0, 1000.0, 1.0);
     let mut g = grid(n, kind, |q| [l * q[0], b * q[1], h * q[2]]);
-    g.define(iso(young, 0.0), None, formulation, Procedure::Static {});
+    g.define(iso(young, 0.0), None, formulation, Procedure::Static { inertia_relief: false });
     g.fixed("root", |q| near(q[0], 0.0));
     g.face_set("end", |q| near(q[0], 1.0));
     g.load("shear", Load::Traction { set: "end".into(), vector: [0.0, 0.0, -p / (b * h)] });
@@ -259,7 +259,7 @@ fn lame_thick_cylinder() {
             let (r, th) = (a + (b - a) * q[0], PI / 2.0 * q[1]);
             [r * th.cos(), r * th.sin(), t * q[2]]
         });
-        g.define(iso(young, nu), None, formulation, Procedure::Static {});
+        g.define(iso(young, nu), None, formulation, Procedure::Static { inertia_relief: false });
         g.symmetry("y0", Symmetry::Y, |q| near(q[1], 0.0));
         g.symmetry("x0", Symmetry::X, |q| near(q[1], 1.0));
         g.node_set("ends", |q| near(q[2], 0.0) || near(q[2], 1.0));
@@ -316,7 +316,7 @@ fn kirsch_plate_with_hole() {
         (ElementKind::Hex8, incompatible(), [24, 32, 1], "hex8 incompatible"),
     ] {
         let mut g = grid(n, kind, map);
-        g.define(iso(1000.0, 0.3), None, formulation, Procedure::Static {});
+        g.define(iso(1000.0, 0.3), None, formulation, Procedure::Static { inertia_relief: false });
         g.symmetry("x0", Symmetry::X, |q| near(q[1], 1.0));
         g.symmetry("y0", Symmetry::Y, |q| near(q[1], 0.0));
         g.symmetry("z0", Symmetry::Z, |q| near(q[2], 0.0));
@@ -402,7 +402,7 @@ fn results_are_deterministic() {
 fn errors_name_the_problem() {
     // No boundary condition in a static step: singular, naming a node.
     let mut g = grid([2, 1, 1], ElementKind::Hex8, |q| q);
-    g.define(iso(1000.0, 0.3), None, full(), Procedure::Static {});
+    g.define(iso(1000.0, 0.3), None, full(), Procedure::Static { inertia_relief: false });
     g.face_set("end", |q| near(q[0], 1.0));
     g.load("p", Load::Pressure { set: "end".into(), magnitude: 1.0 });
     let e = solve_static(&g.model, Some("Step"), &Limits::default()).unwrap_err().to_string();
@@ -425,7 +425,7 @@ fn errors_name_the_problem() {
 fn plastic_materials_solve_elastically_with_a_warning() {
     let solve = |plastic: bool| {
         let mut g = grid([4, 1, 1], ElementKind::Hex20, |q| [4.0 * q[0], q[1], q[2]]);
-        g.define(iso(1000.0, 0.3), None, full(), Procedure::Static {});
+        g.define(iso(1000.0, 0.3), None, full(), Procedure::Static { inertia_relief: false });
         if plastic {
             let mut m = g.model.material("Mat").unwrap().clone();
             m.plastic = Some(fieldcraft_model::Plastic::Bilinear { yield_stress: 1.0, hardening_modulus: 0.0, hardening: Default::default() });

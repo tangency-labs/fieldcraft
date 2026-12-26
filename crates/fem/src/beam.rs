@@ -360,6 +360,18 @@ impl Beam {
     /// under a uniform force per volume `body` acting on the element and, in a pipe, the
     /// pressure inside and around it: N is then the force in the wall.
     pub fn forces(&self, u: &[f64], body: [f64; 3], pressure: Option<PipePressure>) -> Result<BeamForces> {
+        self.forces_with_inertia(u, body, pressure, None)
+    }
+
+    /// As [`Self::forces`], adding the element's consistent inertial nodal forces `M_e a_e`
+    /// (`(density, acceleration)` in global axes, 12 values) when inertia relief balances a free body.
+    pub fn forces_with_inertia(
+        &self,
+        u: &[f64],
+        body: [f64; 3],
+        pressure: Option<PipePressure>,
+        inertia: Option<(f64, &[f64])>,
+    ) -> Result<BeamForces> {
         if u.len() != 12 {
             return Err(Error::Invalid(format!("{} values for a beam element with 12 degrees of freedom", u.len())));
         }
@@ -370,7 +382,16 @@ impl Beam {
             None => [0.0; 12],
         };
         let ku = self.local(0.0).0.mul_vec(&rotate_to_local(u, &self.axes));
-        let end: Vec<f64> = ku.iter().zip(self.local_body_force(body)).zip(initial).map(|((a, b), c)| a - b - c).collect();
+        let ma = match inertia {
+            Some((density, accel)) => {
+                if accel.len() != 12 {
+                    return Err(Error::Invalid(format!("{} acceleration values for a beam element with 12 degrees of freedom", accel.len())));
+                }
+                self.local(density).1.mul_vec(&rotate_to_local(accel, &self.axes))
+            }
+            None => vec![0.0; 12],
+        };
+        let end: Vec<f64> = ku.iter().zip(self.local_body_force(body)).zip(initial).zip(ma).map(|(((a, b), c), d)| a - b - c + d).collect();
         let at = |i: usize| end.get(i).copied().unwrap_or(0.0);
         Ok(BeamForces { axes: [self.axes; 2], ends: [std::array::from_fn(|c| -at(c)), std::array::from_fn(|c| at(6 + c))] })
     }

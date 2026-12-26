@@ -2287,7 +2287,7 @@ mod tests {
                 },
             )
             .unwrap();
-        let mut step = Step::new("Load", Procedure::Static {});
+        let mut step = Step::new("Load", Procedure::Static { inertia_relief: false });
         model.add_boundary_condition("fixed", BoundaryCondition::Fixed { target: Target::Set("base".into()) }).unwrap();
         step.boundary_conditions.insert("fixed".into());
         if roller {
@@ -2297,7 +2297,7 @@ mod tests {
         }
         model.add_step(step, None).unwrap();
         let resolved = model.resolve().unwrap();
-        let step = model.select_step(None, |p| matches!(p, Procedure::Static {}), "static").unwrap();
+        let step = model.select_step(None, |p| matches!(p, Procedure::Static { .. }), "static").unwrap();
         let limits = crate::Limits::default();
         let mesh = crate::system::Mesh::new(&model, &resolved, limits.max_dofs).unwrap();
         let graph = pattern(&mesh);

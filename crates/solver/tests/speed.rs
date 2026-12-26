@@ -15,7 +15,7 @@ use fieldcraft_solver::{Limits, StaticResult, solve_static};
 /// A unit block of `n` cells a side, held at z = 0, with a force along x on its top.
 fn block(n: usize, kind: ElementKind) -> Grid {
     let mut g = grid([n; 3], kind, |p| p);
-    g.define(iso(210e9, 0.3), None, full(), Procedure::Static {});
+    g.define(iso(210e9, 0.3), None, full(), Procedure::Static { inertia_relief: false });
     g.fixed("base", |p| near(p[2], 0.0));
     g.node_set("top", |p| near(p[2], 1.0));
     g.load("push", Load::Force { target: Target::Set("top".into()), vector: [1000.0, 0.0, 0.0], distribution: Distribution::Total });

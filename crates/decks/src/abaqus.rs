@@ -509,13 +509,16 @@ fn check_expressible(model: &Model) -> Result<()> {
             Ok(_) => {}
         }
     }
+    for step in model.steps().iter().filter(|s| matches!(s.procedure, Procedure::Static { inertia_relief: true })) {
+        bad.insert(format!("step `{}`: inertia relief (not written to Abaqus input yet)", step.name));
+    }
     for step in model.steps().iter().filter(|s| matches!(s.procedure, Procedure::ExplicitDynamic(_))) {
         bad.insert(format!("step `{}`: explicit dynamic steps (not written to Abaqus input yet)", step.name));
     }
     if has_nonlinear_step(model)
         && let Some(material) = model.hyperelastic_in_use().into_iter().next()
     {
-        for step in model.steps().iter().filter(|s| matches!(s.procedure, Procedure::Static {})) {
+        for step in model.steps().iter().filter(|s| matches!(s.procedure, Procedure::Static { .. })) {
             bad.insert(format!(
                 "step `{}`: a linear static step beside nonlinear steps of hyperelastic material `{material}` (Abaqus's general static step applies the hyperelastic law; write the linear step to its own deck)",
                 step.name
@@ -536,7 +539,7 @@ fn check_expressible(model: &Model) -> Result<()> {
         }
     }
     let general_steps: Vec<&Step> =
-        model.steps().iter().filter(|s| matches!(s.procedure, Procedure::Static {} | Procedure::NonlinearStatic(_))).collect();
+        model.steps().iter().filter(|s| matches!(s.procedure, Procedure::Static { .. } | Procedure::NonlinearStatic(_))).collect();
     for (idx, step) in general_steps.iter().enumerate() {
         if let Procedure::NonlinearStatic(n) = &step.procedure
             && let Some(target) = &n.continues_from
@@ -2056,7 +2059,7 @@ impl Deck {
             self.comment(&format!("Step {}", step.name));
             match step.procedure {
                 Procedure::Fluid { .. } | Procedure::FluidFv(_) => return Err(crate::fluid_step(FORMAT, &step.name)),
-                Procedure::Static {} | Procedure::NonlinearStatic(_) => {
+                Procedure::Static { .. } | Procedure::NonlinearStatic(_) => {
                     if let Procedure::NonlinearStatic(n) = &step.procedure {
                         if n.imperfection.is_some() {
                             return Err(Error::Unsupported {

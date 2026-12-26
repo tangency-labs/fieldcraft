@@ -61,7 +61,7 @@ fn mapped_sphere_under_external_pressure_follows_lame() {
         let mut grid = Grid { model, param, kind: mesh.kind };
         let (young, nu, pressure) = (1000.0, 0.25, 1.0);
         let strain = -pressure * (1.0 - 2.0 * nu) / young;
-        grid.define(iso(young, nu), None, full(), Procedure::Static {});
+        grid.define(iso(young, nu), None, full(), Procedure::Static { inertia_relief: false });
         // A 3-2-1 gauge removes rigid motions while allowing the exact hydrostatic strain.
         // Pick separated nodes so the gauge does not rely on nodes remaining on symmetry planes.
         let nearest = |target: [f64; 3]| {

@@ -236,7 +236,7 @@ impl Model {
     /// linear static step.
     pub fn set_fatigue(&mut self, step: &str, assessment: FatigueAssessment) -> Result<()> {
         let s = self.step(step).ok_or_else(|| Error::NotFound(format!("step `{step}`")))?;
-        if !matches!(s.procedure, Procedure::Static {}) {
+        if !matches!(s.procedure, Procedure::Static { .. }) {
             return Err(Error::Invalid(format!(
                 "step `{step}` is a {} step: fatigue assesses linear static steps (their stress is proportional to the load)",
                 s.procedure.name()
@@ -265,7 +265,7 @@ mod tests {
 
     fn model() -> Model {
         let mut m = Model::default();
-        m.add_step(Step::new("Load", Procedure::Static {}), None).unwrap();
+        m.add_step(Step::new("Load", Procedure::Static { inertia_relief: false }), None).unwrap();
         m.add_step(Step::new("Modes", Procedure::Frequency { modes: 3, min_hz: None, max_hz: None }), None).unwrap();
         m
     }
@@ -298,7 +298,7 @@ mod tests {
         let e = m.replace_step(nonlinear.clone()).unwrap_err().to_string();
         assert!(e.contains("fatigue assessment") && e.contains("model.fatigue.delete") && e.contains("`Load`"), "{e}");
         assert_eq!(m, before);
-        nonlinear.procedure = Procedure::Static {};
+        nonlinear.procedure = Procedure::Static { inertia_relief: false };
         m.replace_step(nonlinear).unwrap();
         m.rename(crate::rename::Kind::Step, "Load", "Service").unwrap();
         assert!(m.fatigue("Load").is_none() && m.fatigue("Service").is_some());

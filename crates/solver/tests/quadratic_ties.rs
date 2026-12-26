@@ -176,7 +176,7 @@ fn run_uniaxial_patch(main_kind: ElementKind, sec_kind: ElementKind) {
         .unwrap();
     b.model.add_tie("glue", Tie::new("lower_top", "upper_bottom")).unwrap();
 
-    b.model.add_step(Step::new("Pull", Procedure::Static {}), None).unwrap();
+    b.model.add_step(Step::new("Pull", Procedure::Static { inertia_relief: false }), None).unwrap();
     for (name, set, vals) in [
         ("x0", "x0", [Some(0.0), None, None, None, None, None]),
         ("y0", "y0", [None, Some(0.0), None, None, None, None]),
@@ -265,7 +265,7 @@ fn solve_tet10_cantilever(left_div: [usize; 3], right_div: [usize; 3]) -> (f64, 
     b.model
         .add_coupling("tip_c", Coupling { reference_point: "TipRP".into(), set: "tip".into(), kind: CouplingKind::Distributing, dofs: Dofs::all() })
         .unwrap();
-    b.model.add_step(Step::new("Bend", Procedure::Static {}), None).unwrap();
+    b.model.add_step(Step::new("Bend", Procedure::Static { inertia_relief: false }), None).unwrap();
     b.model.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
     b.model.set_boundary_condition_active("Bend", "clamp", true).unwrap();
     b.model
