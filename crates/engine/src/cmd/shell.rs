@@ -1418,7 +1418,8 @@ mod tests {
     }
 
     /// #1486: at 2.5 mm the bent plate is all square quadrilaterals, and the bracket keeps fewer
-    /// triangles than the 30 of #1464, each with a cause and none beside another.
+    /// triangles than the 30 of #1464, each with a cause. Whether some lie beside each other depends
+    /// on the size: of fifteen from 2 to 6 mm, two have none that do (#1498).
     #[test]
     fn the_field_method_leaves_triangles_only_where_the_field_needs_them() {
         let params = json!({"size": 2.5, "kind": "quad4", "method": "field", "allow_triangles": true});
@@ -1435,7 +1436,7 @@ mod tests {
         assert_eq!(causes.iter().sum::<u64>(), triangles, "{r}");
         assert!(triangles < 30, "{r}");
         assert_eq!((left["adjacent"].as_u64(), left["other"].as_u64()), (Some(0), Some(0)), "{r}");
-        // No two triangles of the model share an edge.
+        // The edges two triangles of the model share.
         let mut edges: Vec<(u32, u32)> = Vec::new();
         for e in bracket.model.elements().values().filter(|e| e.kind == fieldcraft_model::ElementKind::Tri3) {
             for k in 0..3 {
@@ -1446,10 +1447,10 @@ mod tests {
         let all = edges.len();
         edges.sort_unstable();
         edges.dedup();
-        assert_eq!(edges.len(), all, "{r}");
+        let shared = all - edges.len();
         // The counts, frozen.
-        let counts = (r["quads"].as_u64().unwrap(), triangles, causes);
-        assert_eq!(counts, (3552, 22, [22, 0, 0, 0, 0]), "{r}");
+        let counts = (r["quads"].as_u64().unwrap(), triangles, causes, shared);
+        assert_eq!(counts, (3554, 28, [28, 0, 0, 0, 0], 4), "{r}");
     }
 
     /// A quad-dominant second-order mesh with triangles left writes both kinds: quad8 for the

@@ -359,7 +359,7 @@ fn an_unknown_edge_between_corners_has_no_curve() {
 }
 
 /// A working mesh of `tris` on `points`, every triangle on face 0, projected onto `target`.
-fn work<'a>(points: Vec<P>, tris: Vec<[u32; 3]>, target: &'a Tessellation, size: f64) -> Work<'a> {
+pub(super) fn work<'a>(points: Vec<P>, tris: Vec<[u32; 3]>, target: &'a Tessellation, size: f64) -> Work<'a> {
     let n = points.len();
     Work {
         points,
@@ -2308,4 +2308,25 @@ fn a_loop_s_tip_stays_and_an_unmoved_node_is_not_counted() {
     corners::project_corners(&mut still, &Lift { by: 0.0 }, 1.0, false).unwrap();
     assert_eq!(still.points, loop_with_a_tip().points);
     assert_eq!((still.report.corners_projected, still.report.corner_fallbacks, still.report.corners_kept), (0, 0, 0));
+}
+
+/// Three nodes along a straight slanted edge away from the origin have an area by the rounding of their coordinates
+/// alone (nodes a field mesh of size 1 put on one line): no step leaves a triangle on them.
+#[test]
+fn no_step_leaves_a_triangle_flat_to_the_rounding_of_its_nodes() {
+    let line = [
+        [7.009249915800807, 23.480257589582987, 11.480257589582987],
+        [7.31416177485184, 23.02469558589265, 11.024695585892655],
+        [7.517061204076129, 22.721548076928197, 10.7215480769282],
+    ];
+    let n = normal(line[0], line[1], line[2]);
+    assert!(norm(n) > 0.0, "rounding gives it a normal");
+    let u = sub(line[1], line[0]);
+    // The third node off the line, on the side its rounded normal says.
+    let out = cross(scale(n, 1.0 / norm(n)), scale(u, 0.5 / norm(u)));
+    let off = add(line[2], out);
+    let target = Tessellation::of_faces(vec![line[0], line[1], off], vec![[0, 1, 2]], vec![0], vec![None]);
+    let w = work(vec![line[0], line[1], off], vec![[0, 1, 2]], &target, 1.0);
+    assert!(w.keeps_triangles(2, add(line[2], scale(out, 0.1)), &[0], &[]), "a thin triangle has an area");
+    assert!(!w.keeps_triangles(2, line[2], &[0], &[]), "a flat one has none");
 }

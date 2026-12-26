@@ -152,11 +152,20 @@ pub const POOR_ANGLE: f64 = 20.0; // degrees
 /// Two angles facing an edge must add up to this much more than 180° (degrees) for a Delaunay
 /// flip, so round-off cannot flip an edge back and forth.
 const DELAUNAY_SLACK: f64 = 1e-6; // unit-factors: an angle in degrees
-/// A triangle's area, relative to the target length squared, below which it has none: the
-/// cross product of two edges of at most the target length has components with rounding error
-/// below 4ε·size² (each a difference of two products), a normal below √3 of that (under 8ε·size²)
-/// has no direction, and the area is half the normal.
+/// A triangle's area below which it has none, over the target length h times h + m, m its largest
+/// coordinate. The cross product of two edges of at most h has components with rounding error below
+/// 4ε·h² (each a difference of two products), so a normal below √3 of that (under 8ε·h²) has no
+/// direction, and the area is half the normal. A corner's coordinates are themselves rounded: one
+/// put on a line is off it by up to ε·m along each axis (a rounding of half that in each of the
+/// product and the sum that place it), √3·ε·m in all, which is an area of up to half that times an
+/// edge, so three nodes of a straight edge away from the origin have an area by rounding alone.
 const MIN_AREA: f64 = 4.0 * f64::EPSILON;
+
+/// The least area triangle `x` of a mesh of target length `size` may keep ([`MIN_AREA`]).
+fn min_area(x: &[P; 3], size: f64) -> f64 {
+    let reach = x.iter().flatten().fold(0.0, |m: f64, c| m.max(c.abs()));
+    MIN_AREA * size * (size + reach)
+}
 
 /// How [`shell_mesh`] meshes.
 #[derive(Debug, Clone, PartialEq)]
@@ -951,11 +960,6 @@ impl Work<'_> {
         ((field / SPLIT_ABOVE).ceil() as usize).max(1)
     }
 
-    /// Twice this is the least area a triangle may keep.
-    fn min_area(&self) -> f64 {
-        MIN_AREA * self.size * self.size
-    }
-
     fn tri_normal(&self, t: &[u32; 3]) -> P {
         normal(self.pt(t[0]), self.pt(t[1]), self.pt(t[2]))
     }
@@ -1316,7 +1320,7 @@ impl Work<'_> {
     fn keeps(&self, before: [P; 3], after: [P; 3]) -> bool {
         let (nb, na) = (normal(before[0], before[1], before[2]), normal(after[0], after[1], after[2]));
         let (lb, la) = (norm(nb), norm(na));
-        0.5 * la > self.min_area() && dot(nb, na) > FOLD_COSINE * lb * la && exact::same_facing(before, after)
+        0.5 * la > min_area(&after, self.size) && dot(nb, na) > FOLD_COSINE * lb * la && exact::same_facing(before, after)
     }
 
     /// Per vertex, the triangles around it.
@@ -1845,10 +1849,11 @@ impl Work<'_> {
         let (n1, n2) = (self.tri_normal(&tri1), self.tri_normal(&tri2));
         let old = add(scale(n1, 1.0 / norm(n1).max(f64::MIN_POSITIVE)), scale(n2, 1.0 / norm(n2).max(f64::MIN_POSITIVE)));
         let (m1, m2) = (self.tri_normal(&new1), self.tri_normal(&new2));
-        let kept = |n: P| 0.5 * norm(n) > self.min_area() && dot(n, old) > FOLD_COSINE * norm(n) * norm(old);
+        let kept =
+            |n: P, x: &[u32; 3]| 0.5 * norm(n) > min_area(&x.map(|v| self.pt(v)), self.size) && dot(n, old) > FOLD_COSINE * norm(n) * norm(old);
         let at = |t: &[u32; 3]| t.map(|x| self.pt(x));
         let turned = [new1, new2].iter().any(|m| [tri1, tri2].iter().any(|o| !exact::same_facing(at(o), at(m))));
-        kept(m1) && kept(m2) && !turned && dot(m1, m2) > FOLD_COSINE * norm(m1) * norm(m2)
+        kept(m1, &new1) && kept(m2, &new2) && !turned && dot(m1, m2) > FOLD_COSINE * norm(m1) * norm(m2)
     }
 
     /// The least corner (degrees) of the triangle on positions `p`.
