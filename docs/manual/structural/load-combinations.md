@@ -86,8 +86,10 @@ results, marked as stale, and the checks run once its steps are solved again.
 | a step without a result, solved on a grid (`solve.static.grid`), or solved on other nodes or elements than the first | when it is read |
 
 `model.check` warns about a combination whose steps can no longer be added, and `view.restore` gives
-the reason in its warnings when a saved view shows one. A view that waited for its steps gives it in
-the warnings of the solve that completes them.
+the reason in its warnings when a saved view shows one. A view waits while a step of its combination
+has no result. Once each has one and they cannot be added, a stale result of another mesh among them,
+the reason is in the warnings of the solve that completed them, or in its error when a later step of
+`solve.run` failed, and the view waits no more: solve the steps and show it again.
 
 Supports are compared by the motion they hold, not by the values they give or by their type: a
 cylindrical support about an axis along X that holds the axial direction only (radial and tangential

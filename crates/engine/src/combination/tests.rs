@@ -328,25 +328,34 @@ fn a_view_says_why_its_combination_cannot_be_formed() {
     assert!(e.contains("combination `Sum`") && e.contains("hold different degrees of freedom"), "{e}");
 }
 
+/// The bar, not solved, with the combination `Sum` of its steps and the view `Both` that waits to
+/// show it.
+fn waiting() -> Session {
+    let mut s = solved();
+    run(&mut s, "results.contour", json!({"step": "Sum", "field": "von_mises"}));
+    run(&mut s, "view.save", json!({"name": "Both"}));
+    let mut t = bar([4, 1, 1]);
+    run(&mut t, "model.combination.create", combination("Sum", &[("S0", 1.0), ("S1", 1.0)]));
+    t.view = s.view.clone();
+    assert_eq!(run(&mut t, "view.restore", json!({"name": "Both"}))["pending"], true);
+    t
+}
+
+/// What the warnings of `reply` say of the view `Both`.
+fn told(reply: &Value) -> Vec<String> {
+    let warnings = reply["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str);
+    warnings.filter(|w| w.starts_with("view `Both`: ")).map(str::to_string).collect()
+}
+
 /// A view that waited for its combination's last step comes back with the reason in the reply of the
 /// solve that completes it, and waits for nothing any more.
 #[test]
 fn a_waiting_view_says_why_its_combination_cannot_be_formed() {
-    let mut s = solved();
-    run(&mut s, "results.contour", json!({"step": "Sum", "field": "von_mises"}));
-    run(&mut s, "view.save", json!({"name": "Both"}));
     let hold = json!({"name": "hold", "type": "displacement", "target": {"set": "tip"}, "values": [null, 0, null, null, null, null]});
-    let told = |reply: &Value| {
-        let warnings = reply["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str);
-        warnings.filter(|w| w.starts_with("view `Both`: ")).map(str::to_string).collect::<Vec<_>>()
-    };
     for together in [false, true] {
-        let mut t = bar([4, 1, 1]);
-        run(&mut t, "model.combination.create", combination("Sum", &[("S0", 1.0), ("S1", 1.0)]));
+        let mut t = waiting();
         run(&mut t, "model.boundary_condition.create", hold.clone());
         run(&mut t, "model.step.activate", json!({"step": "S1", "boundary_conditions": ["hold"]}));
-        t.view = s.view.clone();
-        assert_eq!(run(&mut t, "view.restore", json!({"name": "Both"}))["pending"], true);
         let reply = if together {
             run(&mut t, "solve.run", json!({}))
         } else {
@@ -360,6 +369,78 @@ fn a_waiting_view_says_why_its_combination_cannot_be_formed() {
         // It is told once.
         assert!(told(&run(&mut t, "solve.static", json!({"step": "S1"}))).is_empty());
     }
+}
+
+/// The solve that completes the combination and fails at a later step has no reply: its error gives
+/// the reason, once.
+#[test]
+fn a_failed_solve_says_why_a_waiting_view_is_not_shown() {
+    let mut s = waiting();
+    let hold = json!({"name": "hold", "type": "displacement", "target": {"set": "tip"}, "values": [null, 0, null, null, null, null]});
+    run(&mut s, "model.boundary_condition.create", hold);
+    run(&mut s, "model.step.activate", json!({"step": "S1", "boundary_conditions": ["hold"]}));
+    // Nothing holds the bar in the last step.
+    run(&mut s, "model.step.create", json!({"name": "Loose", "procedure": {"type": "static"}, "loads": ["L0"]}));
+    let e = refused(&mut s, "solve.run", json!({}));
+    assert!(e.starts_with("step `Loose`: ") && e.contains("singular"), "{e}");
+    assert_eq!(e.matches("view `Both`: combination `Sum`: ").count(), 1, "{e}");
+    assert!(e.contains("is held along Y in `S1`, not in `S0`"), "{e}");
+    assert!(s.result("S0").is_some() && s.result("S1").is_some() && s.pending_view.is_none());
+    // Told: neither the next reply nor the next failure says it again.
+    assert!(told(&run(&mut s, "solve.static", json!({"step": "S1"}))).is_empty());
+    let e = refused(&mut s, "solve.run", json!({}));
+    assert!(e.starts_with("step `Loose`: ") && !e.contains("view `Both`"), "{e}");
+}
+
+/// Move a node between the ends of the bar: the results so far are of another mesh.
+fn move_a_node(s: &mut Session) {
+    let node = s.model.nodes().iter().find(|(_, n)| (n.xyz[0] - 0.1).abs() < 1e-9).map(|(label, _)| *label).unwrap();
+    run(s, "mesh.node.move", json!({"nodes": [node], "by": [0.5, 0.5, 0.5], "on_geometry": false, "guard": "none"}));
+}
+
+/// A stale result is there, so the view does not wait for it: solved on another mesh than the last
+/// missing one, it is the reason in the reply of that one's solve.
+#[test]
+fn a_waiting_view_says_that_its_steps_were_solved_on_two_meshes() {
+    let mut s = waiting();
+    run(&mut s, "solve.static", json!({"step": "S0"}));
+    move_a_node(&mut s);
+    let reply = run(&mut s, "solve.static", json!({"step": "S1"}));
+    let why = told(&reply);
+    assert!(matches!(why.as_slice(), [w] if w.contains("combination `Sum`: ") && w.contains("solve both on one mesh")), "{reply}");
+    assert!(s.result("S0").is_none() && s.latest_result("S0").is_some());
+    assert!(s.pending_view.is_none() && s.latest_result("Sum").is_none());
+    // Showing it again says the same.
+    let shown = run(&mut s, "view.restore", json!({"name": "Both"}));
+    assert_eq!((&shown["pending"], told(&shown)), (&json!(false), why), "{shown}");
+    // Its steps solved again, it is shown.
+    run(&mut s, "solve.static", json!({"step": "S0"}));
+    let shown = run(&mut s, "view.restore", json!({"name": "Both"}));
+    assert!(told(&shown).is_empty() && shown["results"]["view"]["step"] == "Sum", "{shown}");
+}
+
+/// `solve.run` solves the stale step too, before or after the missing one: the view is shown and
+/// has nothing to say. One that fails on the way leaves it waiting.
+#[test]
+fn a_waiting_view_is_shown_when_the_stale_step_is_solved_again() {
+    for first in ["S0", "S1"] {
+        let mut s = waiting();
+        run(&mut s, "solve.static", json!({"step": first}));
+        move_a_node(&mut s);
+        let reply = run(&mut s, "solve.run", json!({}));
+        assert!(told(&reply).is_empty() && s.pending_view.is_none(), "{first}: {reply}");
+        assert_eq!(s.results_view.as_ref().map(|v| v.step.as_str()), Some("Sum"), "{first}");
+    }
+    let mut s = waiting();
+    run(&mut s, "solve.static", json!({"step": "S1"}));
+    move_a_node(&mut s);
+    run(&mut s, "model.step.edit", json!({"name": "S1", "boundary_conditions": []}));
+    let e = refused(&mut s, "solve.run", json!({}));
+    assert!(e.starts_with("step `S1`: ") && !e.contains("view `Both`"), "{e}");
+    let reply = run(&mut s, "model.step.edit", json!({"name": "S1", "boundary_conditions": ["clamp"]}));
+    assert!(told(&reply).is_empty() && s.pending_view.as_deref() == Some("Both"), "{reply}");
+    assert!(told(&run(&mut s, "solve.static", json!({"step": "S1"}))).is_empty());
+    assert_eq!(s.results_view.as_ref().map(|v| v.step.as_str()), Some("Sum"));
 }
 
 /// The form offers the steps the command takes, by the command's own rule.

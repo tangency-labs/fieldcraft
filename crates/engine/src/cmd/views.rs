@@ -30,7 +30,7 @@ pub const SAVE: CommandSpec = CommandSpec {
 pub const RESTORE: CommandSpec = CommandSpec {
     id: "view.restore",
     label: "Show Saved View",
-    params: r#"{"name": "Cutaway"} — shows a saved view: runs its results commands in turn and aims the camera (the reply's `camera`, in the display units; the app's viewport and MCP pictures follow it); it becomes the current view. A view of a step not solved yet is shown once it is (`pending`); what no longer applies (a field the step has not, a load combination whose steps cannot be added any more) comes back in `warnings`, for a view that waited in those of the solve that completes it"#,
+    params: r#"{"name": "Cutaway"} — shows a saved view: runs its results commands in turn and aims the camera (the reply's `camera`, in the display units; the app's viewport and MCP pictures follow it); it becomes the current view. A view of a step not solved yet is shown once it is (`pending`); what no longer applies (a field the step has not, a load combination whose steps cannot be added any more) comes back in `warnings`, for a view that waited in those of the solve that completes it (in its error when a later step fails)"#,
     form: Some(super::forms::VIEW_NAME),
     kind: CommandKind::Session,
     requires: &[],
@@ -238,10 +238,10 @@ fn apply_saved(s: &mut Session, name: &str, restore_camera: bool) -> Result<Valu
     let mut warnings = Vec::new();
     let mut pending = false;
     if let Some(r) = &view.results {
-        // A combination waits for its steps to be solved, like a step; when all are and they
-        // cannot be added, there is nothing to wait for.
+        // A combination waits for its steps to be solved, like a step; when all have a result,
+        // current or stale, and they cannot be added, there is nothing to wait for.
         let refused = s.model.combination(&r.step).is_some().then(|| s.combine(&r.step).err()).flatten();
-        if let Some(e) = refused.filter(|_| s.steps_of(&r.step).iter().all(|step| s.result(step).is_some())) {
+        if let Some(e) = refused.filter(|_| s.steps_of(&r.step).iter().all(|step| s.latest_result(step).is_some())) {
             warnings.push(format!("view `{name}`: {e}"));
             s.pending_view = None;
         } else if s.latest_result(&r.step).is_some() {
@@ -272,8 +272,9 @@ fn apply_saved(s: &mut Session, name: &str, restore_camera: bool) -> Result<Valu
 }
 
 /// After a step's result is stored: the view waiting for that step, or for a combination whose
-/// last missing result it is, is shown. Its warnings (a combination that cannot be formed) go into
-/// the running command's reply ([`Session::late_warnings`]).
+/// last missing result it is, is shown. A combination that cannot be formed with a stale result
+/// waits for the end of the running command ([`settle_pending`]): `solve.run` may solve that step
+/// next.
 pub(crate) fn show_pending(s: &mut Session, step: &str) {
     let Some(name) = s.pending_view.clone() else { return };
     let Some(wanted) = s.view.saved(&name).and_then(|v| v.results.as_ref()).map(|r| r.step.clone()) else { return };
@@ -281,9 +282,29 @@ pub(crate) fn show_pending(s: &mut Session, step: &str) {
     if !steps.contains(&step) || steps.iter().any(|step| s.latest_result(step).is_none()) {
         return;
     }
-    if let Ok(mut shown) = show(s, &name)
-        && let Some(Value::Array(warnings)) = shown.get_mut("warnings").map(Value::take)
+    let stale = steps.iter().any(|step| s.result(step).is_none());
+    if stale && s.combine(&wanted).is_err() {
+        s.pending_view_due = true;
+        return;
+    }
+    show_late(s, &name);
+}
+
+/// When the running command has succeeded: the view whose results do not fit together and were not
+/// solved again by it says so, and waits no more. A command that fails leaves it waiting.
+pub(crate) fn settle_pending(s: &mut Session) {
+    if std::mem::take(&mut s.pending_view_due)
+        && let Some(name) = s.pending_view.clone()
     {
+        show_late(s, &name);
+    }
+}
+
+/// Show the view that waited; its warnings (a combination that cannot be formed) go into the
+/// running command's reply or error ([`Session::late_warnings`]).
+fn show_late(s: &mut Session, name: &str) {
+    if let Ok(shown) = show(s, name) {
+        let warnings = shown["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string);
         s.late_warnings.extend(warnings);
     }
 }

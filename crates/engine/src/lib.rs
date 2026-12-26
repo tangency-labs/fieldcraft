@@ -101,6 +101,10 @@ pub enum EngineError {
     /// in the display units at the command's boundary ([`EngineError::shown`]).
     #[error("{context}: {source}")]
     Context { context: String, source: Box<EngineError> },
+    /// An error of a command that has something else to tell of what it did before it failed,
+    /// which a reply would have in its `warnings`.
+    #[error("{source} (warnings: {})", .warnings.join("; "))]
+    Warned { source: Box<EngineError>, warnings: Vec<String> },
 }
 
 impl EngineError {
@@ -108,7 +112,7 @@ impl EngineError {
     /// ([`fieldcraft_model::progress::Progress::cancel`]).
     pub fn is_cancelled(&self) -> bool {
         use fieldcraft_model::Error::Cancelled;
-        if let EngineError::Context { source, .. } = self {
+        if let EngineError::Context { source, .. } | EngineError::Warned { source, .. } = self {
             return source.is_cancelled();
         }
         matches!(
@@ -146,6 +150,7 @@ impl EngineError {
             EngineError::Mesh(e) => EngineError::Mesh(e.shown(&units)),
             EngineError::Fluid(fieldcraft_lbm::Error::Mesh(e)) => EngineError::Fluid(fieldcraft_lbm::Error::Mesh(e.shown(&units))),
             EngineError::Context { context, source } => EngineError::Context { context, source: Box::new(source.shown(from, to)) },
+            EngineError::Warned { source, warnings } => EngineError::Warned { source: Box::new(source.shown(from, to)), warnings },
             e => e,
         }
     }
@@ -483,8 +488,12 @@ pub struct Session {
     /// file before the step is solved).
     pending_view: Option<String>,
     /// What a view that waited for a result had to say when the running command's solve showed
-    /// it: added to the `warnings` of the command's reply.
-    late_warnings: Vec<Value>,
+    /// it: added to the `warnings` of the command's reply, or to its error.
+    late_warnings: Vec<String>,
+    /// The results the waiting view needs are all there and do not fit together, one of them being
+    /// of an earlier state of the model: looked at again when the running command has succeeded,
+    /// which may solve that one next (`cmd::views::settle_pending`).
+    pending_view_due: bool,
     /// The camera pictures are aimed with, in the display units: the one last aimed by a host
     /// (the app's viewport, an MCP picture; what `view.save` keeps), or asked for by a saved
     /// view ([`Session::request_camera`]). Session state, like the results view.
@@ -587,12 +596,17 @@ impl Session {
             self.combine_named(spec.form.unwrap_or_default(), &converted)?;
             let shown = self.units().clone();
             let mut reply = self
-                .in_frame(&target, |s| (spec.run)(s, &converted).and_then(|v| cmd::relax::after_remesh(s, id, v)))
+                .in_frame(&target, |s| {
+                    s.pending_view_due = false;
+                    let reply = (spec.run)(s, &converted).and_then(|v| cmd::relax::after_remesh(s, id, v))?;
+                    cmd::views::settle_pending(s);
+                    Ok(reply)
+                })
                 .map_err(|e| e.shown(&target, &shown))?;
             units::convert_reply(id, &mut reply, &target, &shown)?;
             Ok(reply)
         }));
-        let mut result = match outcome {
+        let result = match outcome {
             Ok(Err(EngineError::Param(p))) => Err(EngineError::Param(match spec.form {
                 Some(form) => schema::refine(form, params, p),
                 None => p,
@@ -632,19 +646,27 @@ impl Session {
             self.refresh_results();
         }
         self.settle_combinations();
-        let late = std::mem::take(&mut self.late_warnings);
-        if !late.is_empty()
-            && let Ok(Value::Object(reply)) = &mut result
-            && let Some(warnings) = reply.entry("warnings").or_insert_with(|| Value::Array(Vec::new())).as_array_mut()
-        {
-            warnings.extend(late);
-        }
         drop(scope);
         let changed = self.revision != revision
             || self.opened != opened
             || external.is_some_and(|(generation, view)| generation != self.external_generation || view != self.external_view);
         crash::command_done(self, journaled, changed, id, params, &result);
-        result
+        // After the crash record, which knows a panic by the kind of the error.
+        let late = std::mem::take(&mut self.late_warnings);
+        if late.is_empty() {
+            return result;
+        }
+        match result {
+            Ok(mut reply) => {
+                if let Some(o) = reply.as_object_mut()
+                    && let Some(warnings) = o.entry("warnings").or_insert_with(|| Value::Array(Vec::new())).as_array_mut()
+                {
+                    warnings.extend(late.into_iter().map(Value::from));
+                }
+                Ok(reply)
+            }
+            Err(e) => Err(EngineError::Warned { source: Box::new(e), warnings: late }),
+        }
     }
 
     /// Run a script: a JSON array of `{"command": id, "params": {...}}` (bare numbers in the
