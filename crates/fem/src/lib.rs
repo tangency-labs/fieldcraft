@@ -72,6 +72,7 @@ pub mod axishell;
 pub mod basis;
 pub mod beam;
 pub mod beam3;
+pub mod bolted_joint;
 pub mod constitutive;
 pub mod contact;
 pub mod dense;
