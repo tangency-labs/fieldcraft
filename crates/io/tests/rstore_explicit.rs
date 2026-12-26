@@ -339,6 +339,7 @@ fn with_shells() -> ExplicitResult {
                 stress: ShellStress {
                     axes,
                     forces: vec![[10.0 * s, 2.0, 0.5, 1.0, 0.2, 0.1, 0.3, -0.4]; 3],
+                    node_axes: vec![],
                     bottom: vec![[1e6 * s, 0.0, 0.0, 0.0, 0.0, 0.0]; 3],
                     middle: vec![[0.5e6 * s, 0.0, 0.0, 0.0, 0.0, 0.0]; 3],
                     top: vec![[-1e6 * s, 0.0, 0.0, 0.0, 0.0, 0.0]; 3],

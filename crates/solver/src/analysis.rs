@@ -770,6 +770,7 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
         let stress = match s.kernel()? {
             StructuralKernel::Shell(shell) => shell.stresses(&ue).map_err(at)?,
             StructuralKernel::AxiShell(shell) => shell.stresses(&ue).map_err(at)?,
+            StructuralKernel::CurvedShell(shell) => shell.stresses(&ue).map_err(at)?,
             StructuralKernel::Beam(beam) => {
                 let forces = beam.forces(&ue, *body, *pressure).map_err(at)?;
                 let pipe = pressure.map(|p| beam.pipe_stress(&forces, p)).transpose().map_err(at)?;
