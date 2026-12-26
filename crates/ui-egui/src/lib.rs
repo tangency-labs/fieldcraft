@@ -37,6 +37,7 @@ pub mod dock;
 mod document;
 pub mod elide;
 mod external_results;
+mod far_field;
 pub mod feature_graph;
 pub mod fields;
 pub mod files;
