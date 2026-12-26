@@ -1954,12 +1954,15 @@ impl Flow {
         interpolations.shrink_to_fit();
         let openings: Vec<OpenRegion> = open_regions.into_iter().filter(|r| r.opening.is_some()).collect();
 
-        // Each no-slip group's wall velocity, in group order (the box faces, then the obstacle
-        // faces), for Van Driest's damping, the wall model and interpolated walls.
-        let group_walls: Vec<Option<[f64; 3]>> = BoxFace::ALL.iter().map(|f| wall_velocity(*f)).chain(obstacle_walls).collect();
+        // Each no-slip group's wall velocity, in group order (the box faces, the obstacle
+        // faces, the thin walls' sides and the openings' rims, at rest), for Van Driest's damping, the wall model and interpolated walls.
+        let mut group_walls: Vec<Option<[f64; 3]>> = BoxFace::ALL.iter().map(|f| wall_velocity(*f)).chain(obstacle_walls).collect();
+        for b in &baffles {
+            group_walls.resize(b.group as usize, None);
+            group_walls.extend([(!b.slip()).then_some([0.0; 3]); 2]);
+        }
         let wall_velocities = if interpolate {
             let mut v: Vec<[f64; 3]> = group_walls.iter().map(|w| w.unwrap_or([0.0; 3])).collect();
-            // The thin walls' and the openings' rims' groups, after them, are at rest.
             v.resize(groups.len(), [0.0; 3]);
             v
         } else {
@@ -2000,7 +2003,7 @@ impl Flow {
                         let (axis, up) = (k / 2, k % 2 == 1);
                         *side = match beside(&grid, periodic, mask, parted, p, axis, up) {
                             Some(nb) => Side::Cell(nb as u32),
-                            // A boundary node or a solid cell across, or the box face.
+                            // A boundary node, a solid cell or a thin wall across, or the box face.
                             None => match across(&grid, periodic, p, axis, up) {
                                 Some(nb) if is_node(nb) => Side::Node,
                                 Some(_) => Side::Wall,
