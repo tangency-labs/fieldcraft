@@ -283,6 +283,7 @@ pub const BACKGROUND: &[&str] = &[
     "geometry.partition",
     "model.mass",
     "results.path",
+    "results.extremes",
 ];
 
 /// Most entries the recent-files list keeps, and the longest path it keeps.
