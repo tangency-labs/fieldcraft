@@ -1122,6 +1122,8 @@ fn thin_walls_are_refused_clearly() {
         position: 2.0,
         conductance: 1.0,
         slip: false,
+        thickness: None,
+        in_plane_conductivity: None,
         min: None,
         max: None,
     };

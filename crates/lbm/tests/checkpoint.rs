@@ -495,6 +495,8 @@ fn a_thin_wall_between_two_streams_resumes_bit_for_bit() {
         axis: fieldcraft_model::Axis::Y,
         position: height,
         slip: false,
+        thickness: Some(0.01),
+        in_plane_conductivity: Some(1.0),
         min: None,
         max: None,
         conductance: 0.05,

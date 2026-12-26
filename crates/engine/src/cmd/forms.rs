@@ -1620,6 +1620,12 @@ pub const FLUID_DOMAIN: &[Field] = &[
             positive("conductance", "Conductance per area", D::FilmCoefficient)
                 .help("The wall's conductivity over its thickness (or one over its resistance per area); zero insulates. Used with heat.")
                 .req(),
+            above_zero("thickness", "Thickness", D::Length)
+                .help("With the in-plane conductivity: the wall also conducts along itself. Takes no room in the flow.")
+                .hint("no conduction along the wall"),
+            above_zero("in_plane_conductivity", "In-plane conductivity", D::Conductivity)
+                .help("The wall's conductivity along itself, with its thickness.")
+                .hint("no conduction along the wall"),
             flag("slip", "Slip").help("The fluid slides along both sides without friction instead of sticking to them."),
             xyz("min", "From", D::Length)
                 .help("For a sheet over part of its plane: one corner of a box round that part, its sides along the sheet on lattice faces.")

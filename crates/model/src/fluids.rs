@@ -502,7 +502,7 @@ impl ThermalContact {
 }
 
 /// A planar sheet between fluid cells, no-slip or slip, across the whole box or part of it. Its position must lie on a
-/// lattice face. The sheet has no thermal storage or in-plane conduction.
+/// lattice face. The sheet has no thermal storage.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThinWall {
@@ -511,6 +511,12 @@ pub struct ThinWall {
     pub position: f64,
     /// Conductance per area (W/(m² K)); zero is an insulating baffle.
     pub conductance: f64,
+    /// The sheet's thickness, with its `in_plane_conductivity`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thickness: Option<f64>,
+    /// The conductivity along the sheet, with its `thickness`: it then conducts in its plane too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_plane_conductivity: Option<f64>,
     /// Whether the fluid slides along it without friction on both sides, instead of sticking to it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub slip: bool,
@@ -520,6 +526,31 @@ pub struct ThinWall {
     pub min: Option<[f64; 3]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max: Option<[f64; 3]>,
+}
+
+impl ThinWall {
+    /// The heat per degree along the sheet, per width over length (W/K): its conductivity times its thickness. `None`
+    /// where it does not conduct in its plane.
+    pub fn sheet_conductance(&self) -> Option<f64> {
+        self.thickness.zip(self.in_plane_conductivity).map(|(t, k)| t * k)
+    }
+
+    fn validate_heat(&self) -> Result<()> {
+        nonnegative("its conductance", self.conductance)?;
+        match (self.thickness, self.in_plane_conductivity) {
+            (None, None) => return Ok(()),
+            (Some(t), Some(k)) => {
+                positive("its thickness", t)?;
+                positive("its in-plane conductivity", k)?;
+                positive("its thickness times its in-plane conductivity", t * k)?;
+            }
+            _ => return Err(Error::Invalid("conduction along the sheet needs both `thickness` and `in_plane_conductivity`".into())),
+        }
+        if self.conductance == 0.0 {
+            return Err(Error::Invalid("a sheet that insulates (`conductance` 0) takes no heat to conduct along itself".into()));
+        }
+        Ok(())
+    }
 }
 
 /// An inlet or outlet on part of a wall of the box: a vent of an enclosure, or one passage's end where sheets part the
@@ -1441,7 +1472,7 @@ impl FluidDomain {
         for b in &self.baffles {
             let check = || -> Result<(crate::Axis, [[u64; 2]; 3])> {
                 GeometryRef::body(b.name.as_str())?;
-                nonnegative("its conductance", b.conductance)?;
+                b.validate_heat()?;
                 let cells = self.sheet_cells(b)?;
                 if self.faces.periodic(b.axis.index()) {
                     return Err(Error::Invalid("periodic faces normal to a sheet are not supported yet".into()));

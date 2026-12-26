@@ -1233,6 +1233,11 @@ pub(crate) mod tests {
             json!([sheet(json!("nan"), json!(1))]),
             json!([sheet(json!(5), json!(-1))]),
             json!([sheet(json!(5), json!("inf"))]),
+            // conduction along the sheet: both numbers, above zero, and a sheet that takes heat
+            json!([{"name": "Sheet", "axis": "y", "position": 5, "conductance": 1, "thickness": 1}]),
+            json!([{"name": "Sheet", "axis": "y", "position": 5, "conductance": 1, "thickness": 1, "in_plane_conductivity": 0}]),
+            json!([{"name": "Sheet", "axis": "y", "position": 5, "conductance": 1, "thickness": 1e300, "in_plane_conductivity": 1e300}]),
+            json!([{"name": "Sheet", "axis": "y", "position": 5, "conductance": 0, "thickness": 1, "in_plane_conductivity": 1}]),
             json!([sheet(json!(5), json!(1)), sheet(json!(6), json!(1))]),
             json!([{"name": "A", "axis": "x", "position": 0.5, "conductance": 1}]),
             json!([{"name": "Sheet", "axis": "w", "position": 5, "conductance": 1}]),

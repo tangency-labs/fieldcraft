@@ -434,12 +434,18 @@ impl Quantities for FluidDomain {
                 each(v, Q::Velocity, f);
             }
         }
-        for ThinWall { name: _, axis: _, position, conductance, slip: _, min, max } in baffles {
+        for ThinWall { name: _, axis: _, position, conductance, thickness, in_plane_conductivity, slip: _, min, max } in baffles {
             f(Q::Length, position);
             for corner in [min, max].into_iter().flatten() {
                 each(corner, Q::Length, f);
             }
             f(Q::HeatTransferCoefficient, conductance);
+            if let Some(t) = thickness {
+                f(Q::Length, t);
+            }
+            if let Some(k) = in_plane_conductivity {
+                f(Q::ThermalConductivity, k);
+            }
         }
         for FluidOpening { name: _, face: _, min, max, condition, temperature } in openings {
             each(min, Q::Length, f);

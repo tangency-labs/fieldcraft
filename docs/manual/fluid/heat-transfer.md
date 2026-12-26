@@ -92,6 +92,7 @@ through the thickness as a conductance per area. Without `thermal` it is a wall 
 | `axis` | `x`, `y` or `z` | The sheet's normal. |
 | `position` | length | Where it crosses the axis: on a lattice face strictly inside the box. |
 | `conductance` | ≥ 0, power per area and temperature | Conductivity over thickness, k / t (or 1 / R); 0 insulates. |
+| `thickness`, `in_plane_conductivity` | above 0, both or neither | The sheet also conducts along itself, with this thickness and conductivity: a fin, or a wall that spreads heat from a hot spot. The sheet still takes no cells and stores no heat, and loses none by its edges or to an obstacle. `conductance` stays the conduction through it and must be above 0. |
 | `slip` | true or false (the default) | The fluid slides along both sides without friction instead of sticking to them. Along the sheet's edges, and where it meets a box wall or an obstacle, the diagonal links still bounce back. |
 | `min`, `max` | [x, y, z] each, both or neither | The sheet is the part of its plane inside this box: a partition with an opening, a deflector. The sides along the sheet lie on lattice faces, and `position` is between the two. Left out, the whole plane. |
 
@@ -239,6 +240,18 @@ then closes it:
 ```text
 H = (a − b) G / (G + 1/8),   G = conductance Δt / ((ρ c)_f Δx)
 ```
+
+A sheet with an in-plane conductivity has a temperature T_s of its own on each face, halfway through its thickness,
+with half the resistance on either side. What the two sides give a face leaves along the sheet, by the
+five-point finite-volume conduction (Patankar 1980, ch. 4):
+
+```text
+H_low + H_high = Σ K (T_s − T_neighbour),   H = 2 G (T_side − T_s),   K = conductivity thickness Δt / ((ρ c)_f Δx³)
+```
+
+This is solved over the whole sheet every step, by conjugate gradients (Hestenes and Stiefel 1952) from the last
+step's temperatures, so there is no stability limit; whatever imbalance the solve leaves goes back to the two sides, so
+heat is conserved to round-off. A thick, highly conductive sheet in a gas takes the most iterations.
 
 At a free edge of a sheet over part of its plane, the diagonal links that pass exactly through the edge
 bounce back too, both ways, so no mass is gained or lost there.
@@ -465,7 +478,9 @@ heavy).
 | A thin wall through commands | units in and out; side difference = flux / G; refusals | 1e-9 | `a_thin_wall_reports_both_sides` (engine) |
 | Sheet that meets three obstacles, every wall treatment | each side is the flow and temperature of a box of its own with a wall there | 1e-12 | `a_sheet_meets_obstacles_as_a_wall_would` |
 | Slip sheet between walls, flow driven by a body force | u = g y (2h − y) / (2ν) on each side, no drag on the sheet | 1e-8 m/s | `a_slip_sheet_takes_no_shear` |
-| Conducting sheet beside an insulating post | q = ΔT / (L/k_f + 1/G) over the sheet's own faces; side temperatures | 1e-9 | `a_sheet_conducts_only_beside_an_obstacle` |
+| Plate that conducts perfectly along the heat flow in a channel of half height h, 8 and 16 cells across | the channel shortened by (4 h / π) ln cosh(π L / 4 h) (conformal map); heat in against heat out; no effect without in-plane conduction | 2 % and 1 %, first order; 1e-9; 1e-9 | `a_plate_along_the_heat_flow_shortens_its_channel` |
+| Conduction along a strip whose sides vary as a wave, free or joined ends | the five-point conduction's exact damping | 1e-12 (1 + 8K) | `the_sheet_smooths_a_wave_as_the_five_point_conduction_does` (`crates/lbm/src/baffle.rs`) |
+| Conducting sheet beside an insulating post, with and without in-plane conduction | q = ΔT / (L/k_f + 1/G) over the sheet's own faces; side temperatures | 1e-9 | `a_sheet_conducts_only_beside_an_obstacle` |
 | Powered die and lid, contact | solids gain power less what leaves, every step | 1e-9 | `heat_crosses_a_contact_conserved_and_a_contact_must_touch` |
 | Heat-generating slab | half the power to each plate; parabola, error s Δx² / (8 k_s), second order | 1e-6; 2 %; order > 1.8 | `a_heat_generating_slab_balances_and_converges` |
 | Heated wall under a channel flow | the conduction solution | 2e-3 | `a_heated_wall_under_a_channel_flow_conducts_across_it` |
@@ -519,8 +534,7 @@ conductor filling the box and a low-capacity solid, temperature and heat within 
 - Solid–fluid interfaces are staircases of cell faces: curved interfaces lose accuracy, an
   error of first order for insulating inclusions.
 - There is no contact resistance between a solid and the fluid.
-- Thin walls are planar and grid-aligned, without in-plane conduction or heat
-  capacity; sheets that end 1 to 3 cells from an inlet or outlet, turbulence, phase change, free
+- Thin walls are planar and grid-aligned, without heat capacity; sheets that end 1 to 3 cells from an inlet or outlet, turbulence, phase change, free
   surfaces and the GPU refuse them for now.
 - Radiation goes from conducting solids to the surroundings only: no exchange between surfaces
   (no view factors), no radiation from non-conducting obstacles or box walls, a transparent

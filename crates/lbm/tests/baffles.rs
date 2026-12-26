@@ -6,7 +6,17 @@ use fieldcraft_lbm::{Flow, backend::Backend};
 use fieldcraft_model::{Axis, BoxFace, FaceCondition, FluidOpening, FluidThermal, Procedure, ThermalCondition, ThinWall, WallTreatment};
 
 fn wall(axis: Axis, conductance: f64) -> ThinWall {
-    ThinWall { name: "Sheet".into(), axis, position: 0.5, conductance, slip: false, min: None, max: None }
+    ThinWall {
+        name: "Sheet".into(),
+        axis,
+        position: 0.5,
+        conductance,
+        slip: false,
+        thickness: None,
+        in_plane_conductivity: None,
+        min: None,
+        max: None,
+    }
 }
 
 fn plates(axis: Axis, conductance: f64) -> fieldcraft_model::Model {
@@ -157,7 +167,17 @@ fn sheet_divides_an_isothermal_flow_driven_by_a_moving_wall_across_its_edge() {
         d.baffles = baffles;
         model(1.0, 0.05, d, step(0.5, 0.01, None))
     };
-    let sheet = ThinWall { name: "Sheet".into(), axis: Axis::Z, position: 0.5, conductance: 0.0, slip: false, min: None, max: None };
+    let sheet = ThinWall {
+        name: "Sheet".into(),
+        axis: Axis::Z,
+        position: 0.5,
+        conductance: 0.0,
+        slip: false,
+        thickness: None,
+        in_plane_conductivity: None,
+        min: None,
+        max: None,
+    };
     let (setup, mut full) = prepare(&driven(1.0, speed, vec![sheet]), &[]);
     let (_, mut below) = prepare(&driven(0.5, speed, vec![]), &[]);
     let (_, mut above) = prepare(&driven(0.5, -speed, vec![]), &[]);
@@ -289,6 +309,53 @@ fn heat_through_a_slit_meets_its_constriction_resistance() {
     println!("slit: {coarse:.5}, {fine:.5} of {exact:.6} (the whole channel: {b})");
     assert!(coarse.abs() < 0.021 && fine.abs() < 0.0105, "{coarse} {fine}");
     assert!((1.8..2.2).contains(&(coarse / fine)), "first order: {coarse} {fine}");
+}
+
+/// A plate that conducts perfectly, lying along the heat flow in the middle of a channel of half height h: it shortens
+/// the channel by ΔL = (4 h / π) ln cosh(π L / 4 h), L its length. By symmetry the plate and the plane through its middle
+/// are at the mean temperature, so a quarter of the channel is a half-infinite strip whose end and the first L/2 of whose
+/// side are isothermal; cosh(π z / h) maps it to a half-plane with one isothermal segment, whose potential is the real
+/// part of an arccosh (our own derivation). The held ends are ¾ from the plate, which changes this by about
+/// exp(−2π · 0.75 / h), 1e-4. The field is singular at the plate's edges, so the lattice converges at first order. The same plate
+/// without conduction along it leaves the channel's ½, and the heat that enters leaves.
+#[test]
+fn a_plate_along_the_heat_flow_shortens_its_channel() {
+    use std::f64::consts::PI;
+    let (alpha, h, length, plate) = (0.05, 0.5, 2.0, 0.5);
+    let through = |cells: usize, in_plane: Option<f64>| {
+        let dx = 1.0 / cells as f64;
+        let mut d = domain([0.0; 3], [length, 2.0 * h, dx], dx);
+        d.faces.z_min = FaceCondition::Periodic {};
+        d.faces.z_max = FaceCondition::Periodic {};
+        let [from, to] = [0.5 * (length - plate), 0.5 * (length + plate)];
+        d.baffles = vec![ThinWall {
+            min: Some([from, h, 0.0]),
+            max: Some([to, h, dx]),
+            thickness: in_plane.map(|_| 1.0),
+            in_plane_conductivity: in_plane,
+            ..wall(Axis::Y, 1e8)
+        }];
+        let mut t = FluidThermal { initial_temperature: 0.5, temperature_zero: 0.0, ..FluidThermal::default() };
+        t.faces.x_min = ThermalCondition::Temperature { value: 1.0 };
+        t.faces.x_max = ThermalCondition::Temperature { value: 0.0 };
+        d.thermal = Some(t);
+        let m = hot_model(1.0, 0.1, alpha, d, step(10.0 / alpha, dx * dx / (8.0 * alpha), None));
+        let (setup, mut flow) = prepare(&m, &[]);
+        run_all(&setup, &mut flow);
+        let sheet = flow.baffles().remove(0);
+        assert!(sheet.heat_flux.unwrap().iter().sum::<f64>().abs() < 1e-9, "{sheet:?}");
+        let [hot, cold] = [BoxFace::XMin, BoxFace::XMax].map(|f| flow.heat()[f.index()]);
+        assert!((hot + cold).abs() < 1e-9 * cold.abs(), "{hot} {cold}");
+        // over k ΔT and the depth (k = α with ρ = c = 1)
+        cold * setup.thermal.as_ref().unwrap().heat_scale / (alpha * dx)
+    };
+    let exact = 2.0 * h / (length - 4.0 * h / PI * (PI * plate / (4.0 * h)).cosh().ln());
+    let [coarse, fine] = [8, 16].map(|n| through(n, Some(1e5)) / exact - 1.0);
+    println!("plate: {coarse:.5}, {fine:.5} of {exact:.6}");
+    assert!(coarse.abs() < 0.02 && fine.abs() < 0.01, "{coarse} {fine}");
+    assert!((1.8..2.2).contains(&(coarse / fine)), "first order: {coarse} {fine}");
+    let without = through(8, None);
+    assert!((without - 2.0 * h / length).abs() < 1e-9, "{without}");
 }
 
 /// A sheet over part of a periodic channel lets the flow round both its edges, loses no mass at them, and does not care
@@ -665,8 +732,9 @@ fn a_sheet_meets_obstacles_as_a_wall_would() {
 }
 
 /// An insulating body from plate to plate through a conducting sheet: beside it the heat crosses the fluid and the sheet
-/// in series, so the sheet's flux over its own faces, those with fluid on both sides, is the closed form's. A sheet with
-/// no such face is refused.
+/// in series, so the sheet's flux over its own faces, those with fluid on both sides, is the closed form's. Its faces are
+/// then at one temperature, so conduction along the sheet changes nothing, and the post takes none of it. A sheet with no
+/// such face is refused.
 #[test]
 fn a_sheet_conducts_only_beside_an_obstacle() {
     let (n, alpha, conductance) = (8usize, 0.05, 0.05);
@@ -681,17 +749,23 @@ fn a_sheet_conducts_only_beside_an_obstacle() {
     d.thermal = Some(thermal);
     d.obstacles = vec!["Post".into()];
     d.baffles = vec![wall(Axis::Y, conductance)];
-    let m = hot_model(1.0, 0.1, alpha, d, step(10.0 / alpha, 0.125 * dx * dx / alpha, None));
+    let mut along = d.clone();
+    (along.baffles[0].thickness, along.baffles[0].in_plane_conductivity) = (Some(0.01), Some(100.0));
+    let [m, along] = [d, along].map(|d| hot_model(1.0, 0.1, alpha, d, step(10.0 / alpha, 0.125 * dx * dx / alpha, None)));
     let post = |y: [f64; 2], x: f64| [obstacle("Post", cuboid([-1.0, y[0], -1.0], [x, y[1], 1.0]), &CUBOID_FACES)];
-    let (setup, mut flow) = prepare(&m, &post([-1.0, 2.0], dx));
-    run_all(&setup, &mut flow);
-    let sheet = flow.baffles().remove(0);
-    assert!((sheet.area - 3.0 * dx * dx).abs() < 1e-15, "{}", sheet.area);
-    let flux = 1.0 / (1.0 / alpha + 1.0 / conductance);
-    let sides = [1.0 - flux * 0.5 / alpha, flux * 0.5 / alpha];
-    assert!((sheet.heat_flux.unwrap()[0] / flux - 1.0).abs() < 1e-9, "{sheet:?} vs {flux}");
-    for (got, exact) in sheet.temperature.unwrap().into_iter().zip(sides) {
-        assert!((got - exact).abs() < 1e-9, "{got} vs {exact}");
+    let sheets = [&m, &along].map(|m| {
+        let (setup, mut flow) = prepare(m, &post([-1.0, 2.0], dx));
+        run_all(&setup, &mut flow);
+        flow.baffles().remove(0)
+    });
+    for sheet in sheets {
+        assert!((sheet.area - 3.0 * dx * dx).abs() < 1e-15, "{}", sheet.area);
+        let flux = 1.0 / (1.0 / alpha + 1.0 / conductance);
+        let sides = [1.0 - flux * 0.5 / alpha, flux * 0.5 / alpha];
+        assert!((sheet.heat_flux.unwrap()[0] / flux - 1.0).abs() < 1e-9, "{sheet:?} vs {flux}");
+        for (got, exact) in sheet.temperature.unwrap().into_iter().zip(sides) {
+            assert!((got - exact).abs() < 1e-9, "{got} vs {exact}");
+        }
     }
 
     let covering = post([0.4, 0.6], 2.0);
