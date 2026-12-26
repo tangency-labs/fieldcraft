@@ -1,6 +1,7 @@
 //! A cancelled job ([`fieldcraft_model::progress::Progress::cancel`]) stops every solver and
 //! mesher promptly with `cancelled` and leaves the model as it was.
 
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use fieldcraft_geometry::sample::Plate;
@@ -17,42 +18,28 @@ const PROMPT: Duration = Duration::from_secs(5);
 /// Run `command` on `s` the way a job does and cancel it once it reports the stage `stage`
 /// (mid-run), or before it starts (`None`): it must fail with `cancelled`, soon after, leaving
 /// the model and the journal as they were.
-fn cancel(s: &mut Session, command: &str, params: Value, stage: Option<&str>) {
+fn cancel(s: &mut Session, command: &str, params: Value, stage: Option<&'static str>) {
     cancel_when(s, command, params, stage.map(|stage| move |now: &progress::State| now.stage.starts_with(stage) && now.done > 0.0));
 }
 
-/// [`cancel`] once the reported state passes `when` (before it starts with `None`).
-fn cancel_when(s: &mut Session, command: &str, params: Value, when: Option<impl Fn(&progress::State) -> bool>) {
+/// [`cancel`] at the first report whose state passes `when` (before it starts with `None`). The
+/// report itself cancels, so a stage of any length is caught on a machine of any load (#1859).
+fn cancel_when(s: &mut Session, command: &str, params: Value, when: Option<impl Fn(&progress::State) -> bool + Send + Sync + 'static>) {
     let (model, journal) = (s.model.clone(), s.journal.len());
     let design = s.design.as_ref().map(|d| d.bodies.iter().map(|b| b.name.clone()).collect::<Vec<_>>());
     let p = Progress::new();
-    if when.is_none() {
-        p.cancel();
-    }
-    let (r, waited) = std::thread::scope(|scope| {
-        let worker = {
-            let p = p.clone();
-            let s = &mut *s;
-            let params = params.clone();
-            scope.spawn(move || progress::scoped(Some(p), || s.execute(command, &params)))
-        };
-        let mut at = Instant::now();
-        if let Some(when) = &when {
-            let deadline = Instant::now() + Duration::from_secs(600);
-            while !worker.is_finished() && Instant::now() < deadline {
-                let now = p.snapshot();
-                if when(&now) {
-                    at = Instant::now();
-                    p.cancel();
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            assert!(p.is_cancelled(), "{command}: never reached the stage ({:?})", p.snapshot());
+    let start = Instant::now();
+    let cancelled_at = Arc::new(OnceLock::new());
+    match when {
+        Some(when) => {
+            let at = cancelled_at.clone();
+            p.cancel_when(move |now| when(now) && at.set(Instant::now()).is_ok());
         }
-        let r = worker.join().unwrap();
-        (r, at.elapsed())
-    });
+        None => p.cancel(),
+    }
+    let r = progress::scoped(Some(p.clone()), || s.execute(command, &params));
+    let waited = cancelled_at.get().unwrap_or(&start).elapsed();
+    assert!(p.is_cancelled(), "{command}: never reached the stage ({:?})", p.snapshot());
     let e = r.expect_err(&format!("{command}: ran to the end although cancelled"));
     assert!(e.is_cancelled(), "{command}: {e}");
     assert_eq!(e.to_string(), "cancelled", "{command}");
