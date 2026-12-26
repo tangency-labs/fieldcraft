@@ -80,6 +80,7 @@ pub mod shell;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod spacemouse;
 pub mod spacemouse_settings;
+mod sparameters;
 pub mod start;
 pub mod status_bar;
 pub mod study;
@@ -1151,7 +1152,8 @@ impl ModelApp {
         // The results display commands reply with what is shown, which the viewport shows.
         // The reaction sums and the forces show in the results panel, not the context panel.
         let in_panel = matches!(id, "results.reactions" | "results.fluid.forces");
-        let display = (id.starts_with("results.") && !in_panel) || id == "solve.run";
+        // The S-parameters are a query drawn as a chart in their reply's card, not a change of view.
+        let display = (id.starts_with("results.") && !in_panel && id != "results.sparameters") || id == "solve.run";
         // The reaction sums show in the results panel, however they were asked for.
         if id == "results.reactions"
             && let Ok(v) = &r
