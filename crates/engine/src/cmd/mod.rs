@@ -12,6 +12,7 @@ pub(crate) mod define;
 pub mod diagnostics;
 pub(crate) mod edit;
 mod em_results;
+mod energy;
 mod extrude;
 mod fatigue;
 pub(crate) mod file;
@@ -354,6 +355,7 @@ pub static ALL: &[CommandSpec] = &[
     xy::XY,
     path::PATH,
     linearize::LINEARIZE,
+    energy::ENERGY_BALANCE,
     fatigue::REPORT,
     diagnostics::CRASH_REPORTS,
     diagnostics::CRASH_REPORT,

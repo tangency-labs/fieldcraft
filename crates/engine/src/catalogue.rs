@@ -1028,6 +1028,7 @@ pub static CATALOGUE: &[Capability] = &[
     ready_more("results.reactions", "Reactions", Evaluate, "Values", "Reaction force and moment sums per set", &[]),
     soon("results.free_body", "Free Body", Evaluate, "Values", "M9", "Free-body forces across a cut"),
     soon("results.extremes", "Max / Min", Evaluate, "Values", "M9", "The largest and smallest values of a field, located"),
+    ready("results.energy_balance", "Energy Balance", Evaluate, "Assess", "Each energy of an explicit step at its peak and end, and how far the account is from closing"),
     ready(
         "results.linearize",
         "Linearize",
@@ -1061,7 +1062,6 @@ pub static CATALOGUE: &[Capability] = &[
         "Flow",
         "A finite-volume step's wall forces: C_d and C_l over an averaging window, and the Strouhal number",
     ),
-    soon("results.energy_balance", "Energy Balance", Evaluate, "Flow", "M9", "Energy balance of a transient step"),
     ready_more(
         "results.export.vtu",
         "Export VTU",
