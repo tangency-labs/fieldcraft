@@ -65,7 +65,7 @@ pub const CENTRE: CommandSpec = CommandSpec {
 pub const CHECK: CommandSpec = CommandSpec {
     id: "geometry.check",
     label: "Check Geometry",
-    params: r#"{"body"?: "Body1" (default: every body of the open design), "size"?: length (the target element size; default a twentieth of the smallest checked body's bounding-box diagonal), "short_edge": 0.3, "small_face": 0.1, "sliver": 0.3, "gap": 0.3 (fractions of the size, 0..=10), "parallel_angle": 10 (degrees, 0..=60)} — before meshing, finds what is small against the size (read-only): `short_edge` edges shorter than short_edge × size, `small_face` faces with area below small_face × size², `sliver_face` faces narrower (2 × area / perimeter) than sliver × size, and `near_faces` pairs of faces within parallel_angle of parallel that are closer than gap × size without touching (a gap between bodies or cells, an overlap, or a wall thinner than the gap; faces within twice the tessellation tolerance touch). Replies `size`, `counts` per kind, `summary`, and `findings` (by kind, worst first, at most 1000; `truncated` says when more were found), each with `kind`, `body`, `edge`, `faces` (persistent names; near faces: the second on `other_body`), `value` (a length; an area for `small_face`), `limit` and `at` (a point on it). `mark` (default true): the viewport and pictures mark the findings in the marker colour (their faces, short edges as lines, and a dot at each `at`) until the design changes or a check with `mark: false` or nothing found"#,
+    params: r#"{"body"?: "Body1" (default: every body of the open design), "size"?: length (the target element size; default a twentieth of the smallest checked body's bounding-box diagonal), "short_edge": 0.3, "small_face": 0.1, "sliver": 0.3, "gap": 0.3 (fractions of the size, 0..=10), "parallel_angle": 10 (degrees, 0..=60), "interference"?: true} — before meshing, finds what is small or overlapping against the size (read-only): `short_edge` edges shorter than short_edge × size, `small_face` faces with area below small_face × size², `sliver_face` faces narrower (2 × area / perimeter) than sliver × size, and `near_faces` pairs of faces within parallel_angle of parallel that are closer than gap × size without touching (a gap between bodies or cells, an overlap, or a wall thinner than the gap; faces within twice the tessellation tolerance touch), and, with `interference` and two or more bodies, `interference` pairs of solid bodies whose overlap is thicker than a skin of the kernel's tolerance (bodies that only touch are not listed; the smaller body is `body`; a pair the kernel cannot intersect is listed in `unchecked`, and `stopped` is set when the cap of 1000 pairs is reached). Replies `size`, `counts` per kind, `summary`, and `findings` (by kind, worst first, at most 1000; `truncated` says when more were found), each with `kind`, `body`, `edge`, `faces` (persistent names; near faces: the second on `other_body`), `value` (a length; an area for `small_face`; a volume for `interference`), `limit`, `share` (the overlap's part of the smaller body, for `interference`) and `at` (a point on it), and `warnings` for what the check could not do. `mark` (default true): the viewport and pictures mark the findings in the marker colour (their faces, short edges and overlap edges as lines, and a dot at each `at`) until the design changes or a check with `mark: false` or nothing found"#,
     form: Some(super::forms::GEOMETRY_CHECK),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -567,7 +567,13 @@ fn check(s: &mut Session, p: &Value) -> Result<Value> {
         None => true,
         Some(v) => v.as_bool().ok_or_else(|| EngineError::Params("`mark` must be true or false".into()))?,
     };
-    let findings = check::check(&shapes, &options)?;
+    let interference = match p.get("interference") {
+        None => true,
+        Some(v) => v.as_bool().ok_or_else(|| EngineError::Params("`interference` must be true or false".into()))?,
+    };
+    let mut findings = check::check(&shapes, &options)?;
+    let overlaps = if interference && shapes.len() > 1 { check::interference(&shapes)? } else { check::Interference::default() };
+    findings.extend(overlaps.findings);
     s.geometry_marks = s.design.as_ref().filter(|_| mark && !findings.is_empty()).map(|design| {
         let marks = findings
             .iter()
@@ -579,18 +585,30 @@ fn check(s: &mut Session, p: &Value) -> Result<Value> {
                     Vec::new()
                 } else if f.kind == Kind::NearFaces {
                     f.face_indices.iter().enumerate().map(|(k, &i)| (on(k), i)).collect()
+                } else if f.kind == Kind::Interference {
+                    f.mark_faces.clone()
                 } else {
                     f.face_indices.iter().map(|&i| (f.body.clone(), i)).collect()
                 };
                 let small =
                     matches!(f.kind, Kind::SmallFace | Kind::SliverFace).then(|| f.faces.first().map(|n| (f.body.clone(), n.clone()))).flatten();
-                crate::view::GeometryMark { faces, path: f.path.clone(), at: f.at, small }
+                crate::view::GeometryMark { faces, path: f.path.clone(), polylines: f.polylines.clone(), at: f.at, small }
             })
             .collect();
         Arc::new(crate::view::GeometryMarks { design: Arc::downgrade(design), marks })
     });
     let counts: serde_json::Map<String, Value> =
         Kind::ALL.iter().map(|k| (k.name().to_string(), json!(findings.iter().filter(|f| f.kind == *k).count()))).collect();
+    let mut warnings = overlaps.warnings;
+    if let Some((checked, candidates)) = overlaps.stopped {
+        warnings.push(format!(
+            "checked {checked} of {candidates} pairs of bodies close enough to overlap (the cap); check fewer bodies, or set `interference` to false"
+        ));
+    }
+    if !overlaps.unchecked.is_empty() {
+        let n = overlaps.unchecked.len();
+        warnings.push(format!("{n} pair{} of bodies could not be checked for overlap (listed in `unchecked`)", if n == 1 { "" } else { "s" }));
+    }
     let shown = crate::units::shown_length(s, size);
     let summary = if findings.is_empty() {
         format!("nothing small against size {shown}")
@@ -604,11 +622,12 @@ fn check(s: &mut Session, p: &Value) -> Result<Value> {
             .collect();
         format!("{} against size {shown}", parts.join(", "))
     };
+    let summary = if warnings.is_empty() { summary } else { format!("{summary}; {}", warnings.join("; ")) };
     let listed: Vec<Value> = findings
         .iter()
         .take(MAX_FINDINGS)
         .map(|f| {
-            json!({
+            let mut item = json!({
                 "kind": f.kind.name(),
                 "body": f.body,
                 "edge": f.edge,
@@ -617,16 +636,30 @@ fn check(s: &mut Session, p: &Value) -> Result<Value> {
                 "value": f.value,
                 "limit": f.limit,
                 "at": f.at,
-            })
+            });
+            if let Some(share) = f.share {
+                item["share"] = json!(share);
+            }
+            item
         })
         .collect();
-    Ok(json!({
+    let mut out = json!({
         "size": size,
         "counts": counts,
         "summary": summary,
         "findings": listed,
         "truncated": findings.len() > MAX_FINDINGS,
-    }))
+    });
+    if !overlaps.unchecked.is_empty() {
+        out["unchecked"] = overlaps.unchecked.iter().map(|u| json!({"body": u.body, "other_body": u.other_body, "reason": u.reason})).collect();
+    }
+    if overlaps.stopped.is_some() {
+        out["stopped"] = json!(true);
+    }
+    if !warnings.is_empty() {
+        out["warnings"] = json!(warnings);
+    }
+    Ok(out)
 }
 
 fn tessellate(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1036,6 +1069,42 @@ END-ISO-10303-21;
         assert!((d["size"].as_f64().unwrap() - 300f64.sqrt() / 20.0).abs() < 1e-9, "{d}");
     }
 
+    /// A pin through a plate overlaps it: listed with the overlap volume and its share of the
+    /// pin, marked by its edges and a dot, and left out with `interference: false`; a block
+    /// resting on the plate only touches it. In metres the volume is converted as a volume.
+    #[test]
+    fn check_finds_bodies_that_overlap() {
+        let (_dir, mut s) = design(json!([
+            {"command": "solid.box", "params": {"length": 20, "width": 20, "height": 5, "body_name": "Plate"}},
+            {"command": "solid.box", "params": {"length": 2, "width": 2, "height": 10, "corner": [9, 9, -2], "body_name": "Pin"}},
+            {"command": "solid.box", "params": {"length": 4, "width": 4, "height": 4, "corner": [0, 0, 5], "body_name": "Rest"}},
+        ]));
+        let r = s.execute("geometry.check", &json!({"size": 1})).unwrap();
+        let overlaps: Vec<&Value> = r["findings"].as_array().unwrap().iter().filter(|f| f["kind"] == "interference").collect();
+        assert_eq!(overlaps.len(), 1, "{r}");
+        let f = overlaps[0];
+        assert_eq!((f["body"].as_str(), f["other_body"].as_str()), (Some("Pin"), Some("Plate")), "{f}");
+        assert!((f["value"].as_f64().unwrap() - 20.0).abs() < 1e-6, "2 × 2 × 5 mm³: {f}");
+        assert!((f["share"].as_f64().unwrap() - 0.5).abs() < 1e-9, "{f}");
+        assert!((f["at"][2].as_f64().unwrap() - 2.5).abs() < 1e-6, "{f}");
+        assert_eq!(r["counts"]["interference"], 1, "{r}");
+        assert!(r.get("unchecked").is_none() && r.get("stopped").is_none() && r.get("warnings").is_none(), "{r}");
+        assert!(r["summary"].as_str().unwrap().contains("1 interference"), "{r}");
+        let p = crate::view::Palette::LIGHT;
+        let (scene, _, _) = crate::view::scene(&s, &p);
+        let lines = scene.on_top.iter().filter(|l| l.color == p.marked && l.a != l.b).count();
+        assert!(lines >= 12, "the overlap's edges are drawn: {lines}");
+
+        let off = s.execute("geometry.check", &json!({"size": 1, "interference": false})).unwrap();
+        assert_eq!(off["counts"]["interference"], 0, "{off}");
+
+        s.execute("model.units", &json!({"system": "m-kg-s-N-Pa"})).unwrap();
+        let rm = s.execute("geometry.check", &json!({"size": 0.001})).unwrap();
+        let fm = rm["findings"].as_array().unwrap().iter().find(|f| f["kind"] == "interference").unwrap().clone();
+        assert!((fm["value"].as_f64().unwrap() - 20e-9).abs() < 1e-15, "{fm}");
+        assert!((fm["at"][2].as_f64().unwrap() - 0.0025).abs() < 1e-9, "{fm}");
+    }
+
     #[test]
     fn check_rejects_hostile_parameters() {
         let mut s = Session::default();
@@ -1048,6 +1117,8 @@ END-ISO-10303-21;
             json!({"size": 1e308, "gap": 1e308}),
             json!({"short_edge": -1}),
             json!({"sliver": 1e9}),
+            json!({"interference": "yes"}),
+            json!({"interference": 1}),
             json!({"parallel_angle": 90}),
             json!({"body": "Nope"}),
             json!({"body": 3}),

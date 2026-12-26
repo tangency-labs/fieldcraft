@@ -1200,3 +1200,67 @@ fn a_set_of_labels_from_a_replaced_mesh_is_refused_while_used() {
 fn of_set_is_clean(m: &Model, name: &str) -> bool {
     m.check().iter().all(|d| d.subject != format!("set `{name}`"))
 }
+
+/// A pin meshed on its own beside the clamped bar: nothing connects it to the clamp, so the
+/// static step names it (the frequency step may have free parts); a tie or a grounded spring
+/// connects it, and a general contact over every face may.
+#[test]
+fn the_check_names_a_part_nothing_holds() {
+    let mut m = defined();
+    let pin = m.geometry_tag(&GeometryRef::body("Pin").unwrap()).unwrap();
+    for (i, xyz) in
+        [[5.0, 0.0, 0.0], [6.0, 0.0, 0.0], [6.0, 1.0, 0.0], [5.0, 1.0, 0.0], [5.0, 0.0, 1.0], [6.0, 0.0, 1.0], [6.0, 1.0, 1.0], [5.0, 1.0, 1.0]]
+            .into_iter()
+            .enumerate()
+    {
+        m.set_node(1001 + i as u32, xyz).unwrap();
+    }
+    m.set_element(1001, ElementKind::Hex8, (1001..=1008).collect()).unwrap();
+    m.tag_element(1001, pin).unwrap();
+    m.add_set("pin", Set { elements: vec![1001], ..Set::default() }).unwrap();
+    m.add_set("pin-face", Set { faces: vec![ElementFace { element: 1001, face: 6 }], ..Set::default() }).unwrap();
+    m.add_section(
+        "pin",
+        Section {
+            set: "pin".into(),
+            material: "Steel".into(),
+            kind: SectionKind::Solid {},
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
+    )
+    .unwrap();
+    let floating = |m: &Model| -> Vec<Diagnostic> {
+        m.check().into_iter().filter(|d| d.message.contains("not connected to any active boundary condition")).collect()
+    };
+    let found = floating(&m);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].severity, Severity::Warning);
+    assert_eq!(found[0].subject, "step `Bend`", "a frequency step may be free-free");
+    assert!(found[0].message.starts_with("body `Pin` (1 element) is not connected"), "{}", found[0].message);
+    assert!(m.check().iter().all(|d| d.severity == Severity::Warning), "{:?}", m.check());
+    assert!(m.resolve().is_ok(), "a warning, not an error");
+
+    // Tied to the bar's end it is held through the bar.
+    m.add_tie("pin-to-bar", Tie::new("end", "pin-face")).unwrap();
+    assert_eq!(floating(&m), vec![]);
+    assert!(m.resolve().is_ok(), "{:?}", m.check());
+    m.remove_tie("pin-to-bar").unwrap();
+    assert_eq!(floating(&m).len(), 1);
+
+    // A spring to the ground holds it; a spring to the bar connects it.
+    m.add_set("pin-corner", Set { nodes: vec![1001], ..Set::default() }).unwrap();
+    let spring =
+        |second: Option<Target>| Spring::Spring { first: Target::Set("pin-corner".into()), second, direction: Direction::Dof(1), stiffness: 1e3 };
+    m.add_spring("ground", spring(None)).unwrap();
+    assert_eq!(floating(&m), vec![]);
+    m.remove_spring("ground").unwrap();
+    m.add_spring("to-bar", spring(Some(Target::ReferencePoint("RP".into())))).unwrap();
+    assert_eq!(floating(&m), vec![], "the reference point is coupled to the bar's end");
+    m.remove_spring("to-bar").unwrap();
+    assert_eq!(floating(&m).len(), 1);
+
+    // A general contact over every exterior face may connect anything: nothing is certainly free.
+    m.add_contact("all", Contact::new(ContactSurfaces::General { surface: None })).unwrap();
+    assert_eq!(floating(&m), vec![]);
+}

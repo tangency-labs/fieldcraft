@@ -37,6 +37,8 @@ pub mod sample;
 #[cfg(feature = "scripts")]
 mod script;
 mod step_export;
+use std::collections::BTreeSet;
+
 pub use step_export::{StepBody, export_named_step};
 pub mod stitch;
 pub mod virtual_faces;
@@ -101,7 +103,7 @@ fn tess_error(e: solidcore_tess::TessError) -> KernelError {
 }
 
 /// SolidCraft's linear modelling tolerance (mm): points closer than this are the same point.
-const LINEAR_TOLERANCE: f64 = solidcraft_geom::LINEAR_TOL;
+pub(crate) const LINEAR_TOLERANCE: f64 = solidcraft_geom::LINEAR_TOL;
 
 /// The smallest triangle angle the analysis mesh of the B-rep faces is shaped to (degrees; at
 /// most `solidcore_tess::MAX_MESH_MIN_ANGLE`, 30). Ruppert refinement is guaranteed to end for
@@ -189,6 +191,23 @@ pub struct Measure {
     pub bbox_min: [f64; 3],
     pub bbox_max: [f64; 3],
     pub faces: usize,
+}
+
+/// Most edge polylines kept from one overlap, for marking it.
+pub const MAX_OVERLAP_EDGES: usize = 200;
+
+/// What two solids have in common ([`Shape::overlap`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Overlap {
+    /// Volume, area, centroid and box of the common solid.
+    pub measure: Measure,
+    /// The faces of the first shape and of the other (indices into their [`Shape::faces`]) that
+    /// bound the common solid.
+    pub faces: Vec<u32>,
+    pub other_faces: Vec<u32>,
+    /// The common solid's edges as polylines (at most [`MAX_OVERLAP_EDGES`]), or why it could not
+    /// be tessellated.
+    pub edges: std::result::Result<Vec<Vec<[f64; 3]>>, String>,
 }
 
 /// A triangulated boundary surface: the input to volume meshing.
@@ -405,6 +424,56 @@ impl Shape {
         Ok(guard("shells", || Ok(self.body.shell_count()))?)
     }
 
+    /// The solid `self` and `other` have in common (a kernel boolean intersection): `None` when
+    /// they are apart or only touch (a shared face or edge encloses no volume).
+    pub fn overlap(&self, other: &Shape) -> Result<Option<Overlap>> {
+        let common = guard("overlap", || solidcraft_kernel::boolean(&self.body, &other.body, solidcraft_kernel::BoolOp::Intersect))?;
+        let Some(body) = common else { return Ok(None) };
+        let m = guard("measure overlap", || solidcraft_kernel::measure(&body))?;
+        let measure = Measure {
+            volume: m.volume,
+            area: m.area,
+            centroid: xyz(m.centroid),
+            bbox_min: xyz(m.bbox.min),
+            bbox_max: xyz(m.bbox.max),
+            faces: m.faces,
+        };
+        // The faces of each operand the overlap's boundary came from (the boolean's history), as
+        // this shape's faces: merged faces as one, a split face as the pieces the overlap reaches.
+        let (mut mine, mut theirs) = (BTreeSet::new(), BTreeSet::new());
+        if let Some(h) = body.history() {
+            for origin in h.faces.iter().flat_map(|f| &f.origins) {
+                if let solidcraft_kernel::history::FaceOrigin::Face { operand, face } = *origin {
+                    let (shape, into) = match operand {
+                        0 => (self, &mut mine),
+                        1 => (other, &mut theirs),
+                        _ => continue,
+                    };
+                    into.extend(shape.faces_of_brep(face, &measure));
+                }
+            }
+        }
+        let shape = Shape { name: String::new(), body, faces: Vec::new(), face_map: Vec::new(), cuts: Vec::new(), color: None };
+        let edges = shape
+            .size()
+            .and_then(|diagonal| shape.tessellate((diagonal * EDGE_TOLERANCE).max(1e-4)))
+            .map(|mesh| shape.edges_of(&mesh).into_iter().map(|e| e.points).filter(|p| p.len() >= 2).take(MAX_OVERLAP_EDGES).collect());
+        Ok(Some(Overlap {
+            measure,
+            faces: mine.into_iter().collect(),
+            other_faces: theirs.into_iter().collect(),
+            edges: edges.map_err(|e| e.to_string()),
+        }))
+    }
+
+    /// The faces of this shape (indices into [`Shape::faces`]) that B-rep face `face` became: its
+    /// merged face, or the pieces of a split face that `near`'s box reaches.
+    fn faces_of_brep(&self, face: usize, near: &Measure) -> Vec<u32> {
+        let merged = if self.face_map.is_empty() { u32::try_from(face).ok() } else { self.face_map.get(face).copied() };
+        let Some(v) = merged else { return Vec::new() };
+        face_split::pieces(&self.cuts, v, near.bbox_min, near.bbox_max)
+    }
+
     pub fn measure(&self) -> Result<Measure> {
         let m = guard("measure", || solidcraft_kernel::measure(&self.body))?;
         Ok(Measure {
@@ -567,6 +636,11 @@ impl Shape {
             edges: m.edges.into_iter().map(|e| e.into_iter().map(xyz).collect()).collect(),
             edge_faces: m.edge_faces,
         })
+    }
+
+    /// Whether the body is a triangle mesh rather than a B-rep (an imported surface).
+    pub fn is_mesh(&self) -> bool {
+        self.body.is_mesh()
     }
 
     /// Whether some face is made of several B-rep faces ([`virtual_faces`]).
