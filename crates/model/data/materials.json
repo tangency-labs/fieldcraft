@@ -6576,5 +6576,68 @@
         "applicability": "Ethylene glycol and water, 50 % glycol by mass, without inhibitors; evaluated every 2.5 K from 243.15 K to 348.15 K, inside the range the source charts (from freezing, about 239 K at this mass fraction, to 75 \u00b0C). The source states no uncertainty."
       }
     }
+  },
+  {
+    "id": "FR-4",
+    "name": "FR-4 glass-epoxy laminate",
+    "family": "polymer",
+    "designation": {
+      "standard": "NEMA FR-4 (Nelco N4000-6; in-plane conductivity from a measured printed wiring board)",
+      "grade": "FR-4",
+      "condition": "Woven glass and epoxy laminate without copper. Axes 1 and 2 lie in the plane of the board, axis 3 is its thickness. Laminates differ with resin content and weave: take your supplier's figures where they matter."
+    },
+    "properties": {
+      "density": {
+        "value": 1920.0,
+        "unit": "kg/m\u00b3",
+        "basis": "typical",
+        "source": {
+          "document": "Park/Nelco N4000-6 High Tg Multifunctional Epoxy Laminate & Prepreg data sheet",
+          "edition": "Rev C 4-02",
+          "location": "Typical Engineering Values, Chemical / Physical, Density [50% resin content] (1.92 g/cm3)",
+          "page": "1",
+          "url": "https://www.epectec.com/downloads/Nelco-N4000-6-Data-Sheet.pdf"
+        },
+        "applicability": "Laminate of 50 % resin content, converted from 1.92 g/cm3; manufacturer's internal method."
+      },
+      "conductivity": {
+        "value": 0.81,
+        "unit": "W/(m\u00b7K)",
+        "basis": "typical",
+        "source": {
+          "document": "J. E. Graebner, Thermal conductivity of printed wiring boards, Electronics Cooling",
+          "edition": "October 1, 1995",
+          "location": "Table of samples, board PC5 (no continuous copper layer, no topical circuitry), K_P",
+          "url": "https://www.electronics-cooling.com/1995/10/thermal-conductivity-of-printed-wiring-boards/"
+        },
+        "applicability": "In the plane of the board (axes 1 and 2), measured with the heat flowing along a 1.56 mm glass-epoxy board without continuous copper; taken as the same along warp and weft. Copper planes raise a real board's in-plane conductivity to 8-16 W/(m\u00b7K) in the same table: model them, or use the board's own figure."
+      },
+      "through_conductivity": {
+        "value": 0.35,
+        "unit": "W/(m\u00b7K)",
+        "basis": "typical",
+        "source": {
+          "document": "Park/Nelco N4000-6 High Tg Multifunctional Epoxy Laminate & Prepreg data sheet",
+          "edition": "Rev C 4-02",
+          "location": "Typical Engineering Values, Mechanical, Thermal Conductivity (0.3-0.4 W/mK, ASTM E1461-92)",
+          "page": "1",
+          "url": "https://www.epectec.com/downloads/Nelco-N4000-6-Data-Sheet.pdf"
+        },
+        "applicability": "Through the thickness (axis 3), the middle of the sheet's 0.3-0.4 W/(m\u00b7K) by laser flash (ASTM E1461). Graebner's article derives 0.59 W/(m\u00b7K) across boards with copper layers."
+      },
+      "specific_heat": {
+        "value": 1300.0,
+        "unit": "J/(kg\u00b7K)",
+        "basis": "typical",
+        "source": {
+          "document": "Park/Nelco N4000-6 High Tg Multifunctional Epoxy Laminate & Prepreg data sheet",
+          "edition": "Rev C 4-02",
+          "location": "Typical Engineering Values, Mechanical, Specific Heat (1.2-1.4 J/gK, ASTM E1461-92)",
+          "page": "1",
+          "url": "https://www.epectec.com/downloads/Nelco-N4000-6-Data-Sheet.pdf"
+        },
+        "applicability": "The middle of the sheet's 1.2-1.4 J/(g\u00b7K), whose temperature it does not state; matters in transient steps only."
+      }
+    }
   }
 ]

@@ -58,6 +58,7 @@ pub const CHOICES: &[(&str, &str)] = &[
     ("Cu-ETP-R240", "Cu-ETP (CW004A) R240 copper"),
     ("CuZn37-R350", "CuZn37 (CW508L) R350 brass"),
     ("Ti6Al4V-annealed", "Ti-6Al-4V annealed"),
+    ("FR-4", "FR-4 glass-epoxy laminate"),
     ("air", "Air, dry"),
     ("water", "Water, liquid"),
     ("ethylene-glycol-50", "Ethylene glycol/water, 50 % by mass"),
@@ -70,6 +71,7 @@ pub const FAMILIES: &[(&str, &str)] = &[
     ("aluminium", "Aluminium"),
     ("copper", "Copper alloy"),
     ("titanium", "Titanium"),
+    ("polymer", "Polymer and composite"),
     ("fluid", "Fluid"),
 ];
 
@@ -79,7 +81,10 @@ pub enum Property {
     Young,
     Poisson,
     Density,
+    /// Every direction, or the plane of a laminate that also has a [`Property::ThroughConductivity`].
     Conductivity,
+    /// Through a laminate's thickness, the material's axis 3.
+    ThroughConductivity,
     SpecificHeat,
     Expansion,
     Yield,
@@ -93,7 +98,7 @@ impl Property {
             Self::Young | Self::Yield | Self::Tensile => Quantity::Pressure,
             Self::Poisson => Quantity::Dimensionless,
             Self::Density => Quantity::Density,
-            Self::Conductivity => Quantity::ThermalConductivity,
+            Self::Conductivity | Self::ThroughConductivity => Quantity::ThermalConductivity,
             Self::SpecificHeat => Quantity::SpecificHeat,
             Self::Expansion => Quantity::ThermalExpansion,
             Self::Viscosity => Quantity::DynamicViscosity,
@@ -107,6 +112,7 @@ impl Property {
             Self::Poisson => "Poisson's ratio",
             Self::Density => "density",
             Self::Conductivity => "conductivity",
+            Self::ThroughConductivity => "through-thickness conductivity",
             Self::SpecificHeat => "specific heat",
             Self::Expansion => "expansion",
             Self::Yield => "yield strength",
@@ -116,11 +122,12 @@ impl Property {
     }
 
     /// Every property, in report order.
-    pub const ALL: [Property; 9] = [
+    pub const ALL: [Property; 10] = [
         Property::Young,
         Property::Poisson,
         Property::Density,
         Property::Conductivity,
+        Property::ThroughConductivity,
         Property::SpecificHeat,
         Property::Expansion,
         Property::Viscosity,
@@ -272,7 +279,7 @@ fn plausible(e: &Entry, p: Property, value: f64) -> Result<()> {
         // A gas is light; a solid or a liquid is not.
         Property::Density if e.is_fluid() => (0.01..=30_000.0).contains(&value),
         Property::Density => (100.0..=30_000.0).contains(&value),
-        Property::Conductivity => (0.01..=2000.0).contains(&value),
+        Property::Conductivity | Property::ThroughConductivity => (0.01..=2000.0).contains(&value),
         Property::SpecificHeat => (1.0..=20_000.0).contains(&value),
         Property::Expansion => (0.0..=MAX_EXPANSION).contains(&value),
         Property::Viscosity => (MIN_VISCOSITY..=MAX_VISCOSITY).contains(&value),
@@ -328,7 +335,8 @@ impl Entry {
         let (young, poisson) = (self.value(Property::Young), self.value(Property::Poisson));
         let elastic = match (young, poisson) {
             (Some(young), Some(poisson)) => Some(Elastic::Isotropic { young, poisson }),
-            (None, None) if self.is_fluid() => None,
+            // A solid with a conductivity and no elastic constants is for heat transfer alone.
+            (None, None) if self.is_fluid() || self.value(Property::Conductivity).is_some() => None,
             _ => return Err(Error::Invalid(format!("material library entry {} needs both isotropic elastic constants", self.id))),
         };
         let fluid = match self.value_at(Property::Viscosity, temperature) {
@@ -336,7 +344,18 @@ impl Entry {
             None if self.is_fluid() => return Err(Error::Invalid(format!("material library entry {} needs a viscosity", self.id))),
             None => None,
         };
-        let conductivity = self.value_at(Property::Conductivity, temperature).map(Directional::Isotropic);
+        let conductivity = match (self.value_at(Property::Conductivity, temperature), self.value(Property::ThroughConductivity)) {
+            (Some(plane), Some(through)) if !self.curves.contains_key(&Property::Conductivity) => {
+                Some(Directional::Orthotropic([plane, plane, through]))
+            }
+            (k, None) => k.map(Directional::Isotropic),
+            _ => {
+                return Err(Error::Invalid(format!(
+                    "material library entry {} needs a constant in-plane conductivity beside its through-thickness one",
+                    self.id
+                )));
+            }
+        };
         let specific_heat = self.value_at(Property::SpecificHeat, temperature);
         let expansion = self.value(Property::Expansion).map(Directional::Isotropic);
         let thermal = (conductivity.is_some() || specific_heat.is_some() || expansion.is_some()).then_some(Thermal {
@@ -442,7 +461,7 @@ mod tests {
     #[test]
     fn catalogue_is_cited_and_materials_remain_si_in_every_display_system() {
         let all = entries().unwrap();
-        assert_eq!(all.len(), 30);
+        assert_eq!(all.len(), 31);
         validate(all).unwrap();
         for e in all {
             let material = e.material(293.15, 293.15).unwrap();
@@ -742,6 +761,34 @@ mod tests {
         }
         let m = entry("water").unwrap().material(DEFAULT_TEMPERATURE, 298.15).unwrap();
         assert!(m.elastic.is_none() && (m.density.unwrap() / 997.047013 - 1.0).abs() < 1e-4);
+    }
+
+    /// FR-4 conducts by Graebner's copper-free board in its plane (axes 1 and 2) and by the
+    /// laminate's sheet through its thickness, and has no elastic constants to calculate with.
+    #[test]
+    fn fr4_conducts_more_in_its_plane_than_through_it() {
+        let e = entry("FR-4").unwrap();
+        assert_eq!(e.family, "polymer");
+        let sheet =
+            [(Property::Density, 1920.0), (Property::Conductivity, 0.81), (Property::ThroughConductivity, 0.35), (Property::SpecificHeat, 1300.0)];
+        assert_eq!(e.properties.len(), sheet.len());
+        for (p, v) in sheet {
+            assert!(close(e.value(p).unwrap(), v), "{p:?}");
+        }
+        let m = e.material(293.15, 293.15).unwrap();
+        assert!(m.elastic.is_none() && m.fluid.is_none() && m.temperature_dependent.is_none());
+        assert_eq!(m.thermal.unwrap().conductivity, Some(Directional::Orthotropic([0.81, 0.81, 0.35])));
+
+        // A through-thickness value needs the in-plane one beside it, as a constant.
+        let mut bad = e.clone();
+        bad.properties.remove(&Property::Conductivity);
+        assert!(bad.material(293.15, 293.15).is_err());
+        let mut bad = e.clone();
+        let plane = bad.properties.remove(&Property::Conductivity).unwrap();
+        let points = TemperatureTable(vec![[273.15, 0.8], [373.15, 0.9]]);
+        let curve = Curve { unit: plane.unit, points, basis: plane.basis, source: plane.source, applicability: plane.applicability };
+        bad.curves.insert(Property::Conductivity, curve);
+        assert!(bad.material(293.15, 293.15).is_err());
     }
 
     #[test]

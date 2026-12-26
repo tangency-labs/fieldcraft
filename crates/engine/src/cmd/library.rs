@@ -9,7 +9,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const LIST: CommandSpec = CommandSpec {
     id: "model.material.library.list",
     label: "Browse Material Library",
-    params: r#"{"family"?: "steel|stainless|cast_iron|aluminium|copper|titanium|fluid"} — list the fixed cited catalogue, with properties in display units, temperature curves (cited points, linear between them), conditions and unavailable properties. Read-only. Strengths are informational, never selected plasticity or failure criteria."#,
+    params: r#"{"family"?: "steel|stainless|cast_iron|aluminium|copper|titanium|polymer|fluid"} — list the fixed cited catalogue, with properties in display units, temperature curves (cited points, linear between them), conditions and unavailable properties. Read-only. Strengths are informational, never selected plasticity or failure criteria."#,
     form: Some(super::forms::MATERIAL_LIBRARY_LIST),
     kind: CommandKind::Model,
     requires: &[],
@@ -19,7 +19,7 @@ pub const LIST: CommandSpec = CommandSpec {
 pub const ADD: CommandSpec = CommandSpec {
     id: "model.material.library.add",
     label: "Add Library Material",
-    params: r#"{"entry": "EN10025-S235|EN10025-S275|EN10025-S355|EN10025-S460N|EN10083-C45-QT|EN10083-42CrMo4-QT|ASME-SA106-B|ASME-SA516-70|API5L-X52|API5L-X65|ASME-SA387-11-Cl2|ASME-SA387-22-Cl2|EN10088-14301|EN10088-14401|ASME-SA312-TP304|ASME-SA312-TP316L|EN1561-GJL-250|EN1563-GJS-400-15|AA5083-H111|AA6061-T6|AA6063-T6|AA6082-T6|AA7075-T6|AA2024-T3|Cu-ETP-R240|CuZn37-R350|Ti6Al4V-annealed|air|water|ethylene-glycol-50", "name"?: "Steel" (default: entry id), "reference_temperature"?: 20 (default 20 °C; bare numbers in display units, or a value with its unit), "temperature"?: 20 (default 20 °C: where temperature-dependent properties give their constants)} — create an isotropic material (a Newtonian fluid for air) from cited properties, refusing duplicate names. Temperature curves are saved with the material: heat transfer follows its conductivity, specific heat and density curves, a fluid step with heat its viscosity curve; other solvers use the constants taken at `temperature`, with a warning when it lies outside a curve (the end value is taken). The stress-free temperature is your modelling choice. Missing data stays absent; strength data is reported but never applied as plasticity/damage/failure criteria."#,
+    params: r#"{"entry": "EN10025-S235|EN10025-S275|EN10025-S355|EN10025-S460N|EN10083-C45-QT|EN10083-42CrMo4-QT|ASME-SA106-B|ASME-SA516-70|API5L-X52|API5L-X65|ASME-SA387-11-Cl2|ASME-SA387-22-Cl2|EN10088-14301|EN10088-14401|ASME-SA312-TP304|ASME-SA312-TP316L|EN1561-GJL-250|EN1563-GJS-400-15|AA5083-H111|AA6061-T6|AA6063-T6|AA6082-T6|AA7075-T6|AA2024-T3|Cu-ETP-R240|CuZn37-R350|Ti6Al4V-annealed|FR-4|air|water|ethylene-glycol-50", "name"?: "Steel" (default: entry id), "reference_temperature"?: 20 (default 20 °C; bare numbers in display units, or a value with its unit), "temperature"?: 20 (default 20 °C: where temperature-dependent properties give their constants)} — create an isotropic material (a Newtonian fluid for air, a conductivity in the plane and through the thickness for FR-4) from cited properties, refusing duplicate names. Temperature curves are saved with the material: heat transfer follows its conductivity, specific heat and density curves, a fluid step with heat its viscosity curve; other solvers use the constants taken at `temperature`, with a warning when it lies outside a curve (the end value is taken). The stress-free temperature is your modelling choice. Missing data stays absent; strength data is reported but never applied as plasticity/damage/failure criteria."#,
     form: Some(super::forms::MATERIAL_LIBRARY),
     kind: CommandKind::Model,
     requires: &[],
@@ -51,7 +51,8 @@ fn report(s: &Session, e: &Entry) -> Result<Value> {
         if e.is_fluid() {
             matches!(p, Property::Density | Property::Conductivity | Property::SpecificHeat | Property::Viscosity)
         } else {
-            *p != Property::Viscosity
+            // Only a laminate has a conductivity of its own through its thickness.
+            !matches!(p, Property::Viscosity | Property::ThroughConductivity)
         }
     };
     let unavailable: Vec<_> =
@@ -60,7 +61,7 @@ fn report(s: &Session, e: &Entry) -> Result<Value> {
         "id": e.id, "name": e.name, "family": e.family, "designation": e.designation,
         "display_units": s.units().label(), "values": applied, "curves": e.report_curves(s.units())?,
         "not_applied": information, "unavailable": unavailable,
-        "limits": "Isotropic properties within each source's stated conditions; curves are linear between their points and held at their end values outside them. Strengths are informational; no plasticity, damage, safety factor or failure criterion is selected. Missing properties must be supplied before analyses that need them."
+        "limits": "Isotropic properties (a `through_conductivity` is along the material's axis 3, `conductivity` then along axes 1 and 2) within each source's stated conditions; curves are linear between their points and held at their end values outside them. Strengths are informational; no plasticity, damage, safety factor or failure criterion is selected. Missing properties must be supplied before analyses that need them."
     }))
 }
 
@@ -68,7 +69,7 @@ fn list(s: &mut Session, p: &Value) -> Result<Value> {
     let p = parameters(p, &["family"])?;
     let family = text(p, "family")?;
     if family.is_some_and(|f| !library::FAMILIES.iter().any(|(id, _)| *id == f)) {
-        return Err(EngineError::invalid("family", "choose steel, stainless, cast_iron, aluminium, copper, titanium or fluid"));
+        return Err(EngineError::invalid("family", "choose steel, stainless, cast_iron, aluminium, copper, titanium, polymer or fluid"));
     }
     let entries = library::entries()?.iter().filter(|e| family.is_none_or(|f| e.family == f)).map(|e| report(s, e)).collect::<Result<Vec<_>>>()?;
     Ok(json!({"count": entries.len(), "entries": entries}))
@@ -124,7 +125,7 @@ mod tests {
         let mut s = Session::default();
         let before = s.revision();
         let all = s.execute(LIST.id, &json!({})).unwrap();
-        assert_eq!(all["count"], 30);
+        assert_eq!(all["count"], 31);
         let steel = s.execute(LIST.id, &json!({"family": "steel"})).unwrap();
         assert_eq!(steel["count"], 12);
         let stainless = s.execute(LIST.id, &json!({"family": "stainless"})).unwrap();
