@@ -460,12 +460,20 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' || needs.version.outputs.nightly == 'true' }}
       - name: Generate THIRD-PARTY-LICENSES.txt (fails when a crate's licence can't be resolved)
         run: cargo xtask licences
-      - name: Build and package (zip)
+      - name: Install WiX
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add -g WixToolset.UI.wixext/5.0.2
+      - name: Build and package (zip, msi)
         shell: pwsh
         env:
           # The analytics project key (docs/privacy.md), built in; never printed.
           FIELDCRAFT_POSTHOG_KEY: ${{ secrets.POSTHOG_KEY }}
         run: ./packaging/windows/package.ps1
+      - name: Install, reinstall and remove the MSI
+        shell: pwsh
+        run: ./packaging/windows/check-msi.ps1 -Msi "dist/release/fieldcraft-$env:FIELDCRAFT_VERSION-windows-x64.msi" -Version $env:FIELDCRAFT_VERSION
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-windows-x64
@@ -523,6 +531,7 @@ jobs:
         working-directory: artifacts
         run: |
           cp -- "fieldcraft-$VERSION-windows-x64.zip" fieldcraft-windows-x64.zip
+          cp -- "fieldcraft-$VERSION-windows-x64.msi" fieldcraft-windows-x64.msi
           cp -- "fieldcraft-$VERSION-macos-aarch64.dmg" fieldcraft-macos-aarch64.dmg
           cp -- "fieldcraft-$VERSION-linux-x86_64.AppImage" fieldcraft-linux-x86_64.AppImage
           cp -- "fieldcraft-$VERSION-linux-x86_64.tar.gz" fieldcraft-linux-x86_64.tar.gz
@@ -535,7 +544,7 @@ jobs:
             "fieldcraft-$VERSION-linux-x86_64.tar.gz" "fieldcraft-$VERSION-linux-x86_64.AppImage" \
             "fieldcraft_${VERSION}_amd64.deb" "fieldcraft-$VERSION.x86_64.rpm" \
             "fieldcraft-$VERSION-linux-x86_64.flatpak" \
-            "fieldcraft-$VERSION-windows-x64.zip" THIRD-PARTY-LICENSES.txt; do
+            "fieldcraft-$VERSION-windows-x64.zip" "fieldcraft-$VERSION-windows-x64.msi" THIRD-PARTY-LICENSES.txt; do
             test -s "artifacts/$f" || { echo "::error::missing $f"; exit 1; }
           done
           (cd artifacts && sha256sum -- * | tee SHA256SUMS.txt)
