@@ -25,12 +25,32 @@
 //! than [`super::lattice::MIN_QUAD_QUALITY`]), so the mesh's worst corner does not drop. The
 //! triangles are taken in ascending order and their neighbours too, so the result is the same on
 //! every run.
+//!
+//! **Moving a node so two triangles pair** (#1498). Two triangles still side by side after that
+//! make a quadrilateral below the pairing's floor, or one with a corner turned over: round a
+//! singularity of the fields their shared node has too many or too few elements round it for the
+//! lattice's place to suit them all. [`Work::pair_by_moving`] moves one corner of their
+//! quadrilateral that lies inside the face (never a node on a curve or a corner), by the compass
+//! search of the shell's other smoothing on the max–min objective of optimization-based smoothing
+//! (L. A. Freitag, C. Ollivier-Gooch, *Tetrahedral mesh improvement using swapping and smoothing*,
+//! IJNME 40(21):3979–4002, 1997; L. A. Freitag, P. Plassmann, *Local optimization-based
+//! simplicial mesh untangling and improvement*, IJNME 49(1–2):109–125, 2000): the smallest corner
+//! scaled Jacobian of each element round the node, the new quadrilateral counted with them, over
+//! what the move must leave it (below), so the search climbs towards a move it may keep (P. M.
+//! Knupp, *Algebraic mesh quality metrics*, SIAM J. Sci. Comput. 23(1):193–218, 2001; a
+//! triangle's divided by its value on the equilateral triangle, sin 60°, as in C. J. Stimpson et
+//! al., *The Verdict Geometric Quality Library*, SAND2007-1751, 2007). The move is kept only when
+//! the new quadrilateral passes the pairing's own floor and exact corner check, every element
+//! round the node still faces its face, exactly, and none drops below that floor or below where
+//! it was. It runs after the paths above, so it moves nodes only where they left triangles side by
+//! side, at most [`MAX_MOVE_TRIES`] pairs, each corner by one bounded search ([`Work::compass_search`]).
 
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use super::{P, Work};
+use super::{P, Place, Rows, Work};
 use crate::predicates::Sign;
+use crate::vec3::{cross, dot, norm, sub};
 use crate::{Error, Result};
 
 const NONE: u32 = u32::MAX;
@@ -41,6 +61,9 @@ pub const MAX_PATH_QUADS: usize = 2;
 pub const MAX_TRIES: usize = 64;
 /// Rounds over the triangles left: a path found in one round can open another in the next.
 pub const MAX_ROUNDS: usize = 4;
+
+/// The most pairs of triangles left side by side [`Work::pair_by_moving`] tries to join.
+pub const MAX_MOVE_TRIES: usize = 1 << 16;
 
 /// A new pair: its triangles and their quadrilateral.
 type Pair = (u32, u32, [u32; 4]);
@@ -345,6 +368,181 @@ impl Work<'_> {
         relink(nbr, y_ad, y, x);
         relink(nbr, x_bc, x, y);
         Ok(Some(undo))
+    }
+}
+
+/// An element round a node, with its face: a quadrilateral of the pairing or a triangle left.
+#[derive(Debug, Clone, Copy)]
+enum Element {
+    Quad([u32; 4], u32),
+    Tri([u32; 3], u32),
+}
+
+/// Whether no element's score drops below `floor`, or below where it was when that was lower:
+/// each of `after` at least the lesser of `floor` and its own in `before` (the same elements in
+/// the same order).
+pub(super) fn none_drops(before: &[f64], after: &[f64], floor: f64) -> bool {
+    before.len() == after.len() && after.iter().zip(before).all(|(a, b)| *a >= b.min(floor))
+}
+
+impl Element {
+    fn corners(&self) -> &[u32] {
+        match self {
+            Element::Quad(q, _) => q.as_slice(),
+            Element::Tri(t, _) => t.as_slice(),
+        }
+    }
+}
+
+impl Work<'_> {
+    /// Join two triangles `pairing` leaves side by side, inside one face, by moving a corner of
+    /// their quadrilateral so it scores `min_quality` and passes the exact corner check (the
+    /// module's method); `nbr` is each triangle's neighbours as [`Work::repair_pairing`] gives
+    /// them. At most `tries` pairs are tried ([`MAX_MOVE_TRIES`]). The pairs it made, and whether
+    /// it stopped at that cap with another pair still to try.
+    pub(super) fn pair_by_moving(&mut self, pairing: &mut Pairing, nbr: &[[u32; 3]], min_quality: f64, mut tries: usize) -> Result<(usize, bool)> {
+        if nbr.is_empty() || !pairing.partner.contains(&NONE) {
+            return Ok((0, false));
+        }
+        let around = self.vertex_tris();
+        let mut made = 0;
+        for s in 0..self.tris.len() as u32 {
+            if s.is_multiple_of(super::GRAIN as u32) {
+                fieldcraft_model::progress::check()?;
+            }
+            let Some(&ns) = nbr.get(s as usize) else { continue };
+            for (k, &u) in ns.iter().enumerate() {
+                // A pair is tried once, from its lower triangle.
+                if u == NONE || u < s || !pairing.free(s) || !pairing.free(u) {
+                    continue;
+                }
+                if tries == 0 {
+                    return Ok((made, true));
+                }
+                tries -= 1;
+                let Some(tri) = self.tris.get(s as usize).copied() else { continue };
+                if let Some(quad) = self.move_to_pair(s, u, (tri[k], tri[(k + 1) % 3]), &around, pairing, min_quality)? {
+                    pairing.set((s, u, quad));
+                    made += 1;
+                }
+            }
+        }
+        Ok((made, false))
+    }
+
+    /// Move one corner of the quadrilateral of triangles `s` and `u` across `edge`, in its
+    /// order, to where the elements round it, that quadrilateral counted, best clear the scores
+    /// they must keep ([`Work::search_node`]); keep the
+    /// first move that lets them pair (the module's conditions) and give their quadrilateral.
+    /// `None`, with no node moved, when no corner does.
+    fn move_to_pair(&mut self, s: u32, u: u32, (a, b): (u32, u32), around: &Rows, pairing: &Pairing, min_quality: f64) -> Result<Option<[u32; 4]>> {
+        let Some(corners) = self.pair_corners(s, u, a, b) else { return Ok(None) };
+        let face = self.face.get(s as usize).copied().unwrap_or(0);
+        let joined = Element::Quad(corners, face);
+        for v in corners {
+            if self.place_of(v) != Place::Face(face) || self.fixed.contains(&v) {
+                continue;
+            }
+            let others = self.elements_round(v, (s, u), around, pairing);
+            let Some(before) = self.scores(&others) else { continue };
+            let Some(at) = self.search_node(v, face, &others, &before, joined, min_quality)? else { continue };
+            let Some(slot) = self.points.get_mut(v as usize) else { continue };
+            let old = std::mem::replace(slot, at);
+            if self.scores(&others).is_some_and(|after| none_drops(&before, &after, min_quality))
+                && self.all_face(&others)?
+                && let Some((_, quad)) = self.quad_of(s, u, a, b, &|q| q >= min_quality)?
+            {
+                return Ok(Some(quad));
+            }
+            if let Some(slot) = self.points.get_mut(v as usize) {
+                *slot = old;
+            }
+        }
+        Ok(None)
+    }
+
+    /// The elements round node `v` but the two triangles `skip`: each quadrilateral of `pairing`
+    /// once, and each triangle it leaves.
+    fn elements_round(&self, v: u32, skip: (u32, u32), around: &Rows, pairing: &Pairing) -> Vec<Element> {
+        let mut out = Vec::new();
+        let mut seen: Vec<u32> = Vec::new();
+        for &t in around.of(v) {
+            if t == skip.0 || t == skip.1 {
+                continue;
+            }
+            let f = self.face.get(t as usize).copied().unwrap_or(0);
+            let p = pairing.partner(t);
+            if p == NONE {
+                if let Some(&tri) = self.tris.get(t as usize) {
+                    out.push(Element::Tri(tri, f));
+                }
+            } else if !seen.contains(&t.min(p)) {
+                seen.push(t.min(p));
+                if let Some(q) = pairing.quad.get(t.min(p) as usize).copied().flatten() {
+                    out.push(Element::Quad(q, f));
+                }
+            }
+        }
+        out
+    }
+
+    /// An element's smallest corner scaled Jacobian about its face's normal at each corner
+    /// (negative where a corner turns over), a triangle's divided by sin 60° so the equilateral
+    /// one scores 1 as the square does. `None` without a normal.
+    fn score(&self, e: Element) -> Option<f64> {
+        match e {
+            Element::Quad(q, f) => Some(self.quad_quality(q, self.quad_normal(q, f)?)),
+            Element::Tri(t, f) => {
+                let c = t.map(|v| self.pt(v));
+                let mut least = f64::INFINITY;
+                for (i, &p) in c.iter().enumerate() {
+                    let n = self.face_normal_at(f, p)?;
+                    let (x, y) = (sub(c[(i + 1) % 3], p), sub(c[(i + 2) % 3], p));
+                    least = least.min(dot(cross(x, y), n) / (norm(x) * norm(y)).max(f64::MIN_POSITIVE));
+                }
+                Some(least / 0.75f64.sqrt())
+            }
+        }
+    }
+
+    /// Each of `elements`' scores, in order, `None` when one has no normal.
+    fn scores(&self, elements: &[Element]) -> Option<Vec<f64>> {
+        elements.iter().map(|&e| self.score(e)).collect()
+    }
+
+    /// Whether every corner of every element turns left about its face, decided exactly.
+    fn all_face(&self, elements: &[Element]) -> Result<bool> {
+        for &e in elements {
+            let ok = match e {
+                Element::Quad(q, f) => match self.quad_normal(q, f) {
+                    Some(n) => self.quad_valid(q, n)?,
+                    None => false,
+                },
+                Element::Tri(t, f) => self.facing_face(t.map(|v| self.pt(v)), f) == Some(Sign::Positive),
+            };
+            if !ok {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Where node `v` on face `face` leaves the most room above the scores the move must keep:
+    /// `floor` for `joined`, and for each of `others` the lesser of `floor` and its score `before`,
+    /// so the room is not negative exactly where [`none_drops`] and the floor allow the move. The
+    /// least room over the elements is made largest, by compass
+    /// search ([`Work::compass_search`]) along the face's eight directions ([`Work::compass`]).
+    /// `None` when no trial is better. The node is left where it was.
+    fn search_node(&mut self, v: u32, face: u32, others: &[Element], before: &[f64], joined: Element, floor: f64) -> Result<Option<P>> {
+        let objective = |w: &Self| -> Option<f64> {
+            others.iter().zip(before).try_fold(w.score(joined)? - floor, |least, (&e, b)| Some(least.min(w.score(e)? - b.min(floor))))
+        };
+        let old = self.pt(v);
+        let (Some(start), Some(directions)) = (objective(&*self), self.compass(face, old)) else { return Ok(None) };
+        let reach = others.iter().chain([&joined]).flat_map(|e| e.corners()).map(|&c| norm(sub(self.pt(c), old))).fold(0.0, f64::max);
+        let at = self.compass_search(v, Place::Face(face), &directions, reach, start, |w| Ok(objective(w)), |a, b| a > b)?;
+        fieldcraft_model::progress::check()?;
+        Ok(at)
     }
 }
 

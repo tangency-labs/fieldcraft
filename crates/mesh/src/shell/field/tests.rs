@@ -568,3 +568,14 @@ fn a_cancelled_command_stops_the_sweeps() {
     let out = fieldcraft_model::progress::scoped(Some(progress), || field_with(&points, &tris, &[], &FieldOptions::default()));
     assert!(matches!(out, Err(Error::Model(fieldcraft_model::Error::Cancelled))), "{out:?}");
 }
+
+/// Weights so small that their sum's reciprocal overflows are taken relative to the largest: the
+/// mean is still the weighted one, not NaN.
+#[test]
+fn a_mean_of_subnormal_weights_is_finite() {
+    let m = mean([([1.0, 0.0, 0.0], 1e-310), ([4.0, 0.0, 0.0], 2e-310)].into_iter());
+    assert!((m[0] - 3.0).abs() < 1e-9 && m[1] == 0.0 && m[2] == 0.0, "{m:?}");
+    // Ordinary weights: as before.
+    let m = mean([([1.0, 0.0, 0.0], 1.0), ([4.0, 0.0, 0.0], 2.0)].into_iter());
+    assert!((m[0] - 3.0).abs() < 1e-12, "{m:?}");
+}
