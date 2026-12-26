@@ -8,7 +8,7 @@
 
 use fieldcraft_model::{
     AbsorbingLayer, ActuatorDisk, Amplitude, BoundaryCondition, BoxFace, Connector, Coupling, FaceCondition, FluidBoundary, FluidDomain, FluidRegion,
-    Load, Material, Model, PointMass, ReferencePoint, Section, Set, Spring, Step, Strength, ThermalCondition,
+    Load, Material, Model, Owner, PointMass, ReferencePoint, Section, Set, Spring, Step, Strength, ThermalCondition,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -24,20 +24,214 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 fn fields<T: DeserializeOwned>(p: &Value, what: &str) -> Result<T> {
     let mut obj = p.as_object().cloned().ok_or_else(|| EngineError::Params(format!("the parameters of a {what} are a JSON object")))?;
     obj.remove("name");
-    // The mark a remesh leaves on a set of labels ([`fieldcraft_model::Set::stale`]) is the
-    // model's own: a definition given here is new, and its labels mean the mesh of now.
-    if what == "set" && obj.contains_key("stale") {
-        return Err(EngineError::Params(
-            "set: `stale` is set by a remesh, not by a command: leave it out, and defining the set again clears it".into(),
-        ));
+    if what == "set" {
+        refuse_stale(&obj, what)?;
     }
     serde_json::from_value(Value::Object(obj)).map_err(|e| EngineError::Params(format!("{what}: {e}")))
+}
+
+/// The element faces a set form's parameters (`params`, as the form holds them: bare numbers in
+/// the session's input units) would load: the set resolved against the current mesh with its
+/// `side`, before OK. `None` while the parameters name no side or are not a set yet (the form
+/// says what is missing); `Err` says why the side cannot be decided, as `model.set.create` would.
+pub fn side_preview(s: &Session, params: &Value) -> Option<std::result::Result<Vec<fieldcraft_model::ElementFace>, String>> {
+    params.get("side").filter(|v| !v.is_null())?;
+    let si = match crate::units::convert_params(super::forms::SET, params, s.input_units(), crate::units::si()) {
+        Ok(si) => si,
+        Err(e) => return Some(Err(e.to_string())),
+    };
+    let set = match fields::<Set>(&si, "set") {
+        Ok(set) => set,
+        Err(e) => return Some(Err(e.to_string())),
+    };
+    // Nothing picked yet: nothing to preview.
+    if set.is_empty() {
+        return None;
+    }
+    let set = match set.normalized() {
+        Ok(set) => set,
+        Err(e) => return Some(Err(e.to_string())),
+    };
+    // A missing member is the form's to say; only the side's own refusal stops the preview.
+    let name = params.get("name").and_then(Value::as_str);
+    Some(s.model.resolve_draft(name, &set).map(|resolved| resolved.faces))
+}
+
+/// Refuse a set or region `obj` given as stale. The mark a remesh leaves on a set of labels
+/// ([`fieldcraft_model::Set::stale`]) is the model's own: a definition given here is new, and its labels mean the mesh
+/// of now.
+fn refuse_stale(obj: &serde_json::Map<String, Value>, what: &str) -> Result<()> {
+    if obj.contains_key("stale") {
+        return Err(EngineError::Params(format!(
+            "{what}: `stale` is set by a remesh, not by a command: leave it out, and defining the {} again clears it",
+            if what == "set" { "set" } else { "region" }
+        )));
+    }
+    Ok(())
+}
+
+/// How a definition that may own a region names its owner ([`Owner`]); `None` for kinds that
+/// take no inline region.
+type RegionOwner = Option<fn(String) -> Owner>;
+
+/// Take an inline region out of `obj`: `"region": {set members}` or `"sets": [names]` (their
+/// union). `None` when neither is there.
+fn take_region(obj: &mut serde_json::Map<String, Value>, what: &str) -> Result<Option<Set>> {
+    match (obj.remove("region"), obj.remove("sets")) {
+        (None, None) => Ok(None),
+        (Some(_), Some(_)) => Err(EngineError::Params(format!("{what}: give `region` or `sets`, not both"))),
+        (Some(region), None) => {
+            if let Some(given) = region.as_object() {
+                refuse_stale(given, &format!("{what}: region"))?;
+            }
+            let set: Set = serde_json::from_value(region).map_err(|e| EngineError::Params(format!("{what}: region: {e}")))?;
+            if set.owner.is_some() {
+                return Err(EngineError::Params(format!("{what}: a region has no `owner`")));
+            }
+            Ok(Some(set))
+        }
+        (None, Some(sets)) => {
+            let sets: Vec<String> =
+                serde_json::from_value(sets).map_err(|e| EngineError::Params(format!("{what}: `sets` is a list of set names: {e}")))?;
+            Ok(Some(Set::of_sets(sets)))
+        }
+    }
+}
+
+/// The parameters with an inline region (`"target": {"region": …}` or `{"sets": […]}`, or
+/// `"region"` / `"sets"` in place of `"set"`) replaced by the set the definition owns for it: its
+/// existing one when it has one, otherwise a new set `<name>-region`. Parameters without one come
+/// back unchanged.
+fn inline_region(s: &mut Session, p: &Value, owner: RegionOwner, what: &str) -> Result<Value> {
+    let Some(owner) = owner else { return Ok(p.clone()) };
+    let n = name(p)?;
+    let owner = owner(n.to_string());
+    let mut obj = p.as_object().cloned().ok_or_else(|| EngineError::Params(format!("the parameters of a {what} are a JSON object")))?;
+    let mut in_target = false;
+    let mut region = None;
+    if let Some(Value::Object(target)) = obj.get_mut("target") {
+        region = take_region(target, what)?;
+        if region.is_some() {
+            if !target.is_empty() {
+                return Err(EngineError::Params(format!("{what}: a target is one of `set`, `reference_point`, `region` and `sets`")));
+            }
+            in_target = true;
+        }
+    }
+    if region.is_none() {
+        region = take_region(&mut obj, what)?;
+        if region.is_some() && obj.contains_key("set") {
+            return Err(EngineError::Params(format!("{what}: give `set`, `region` or `sets`, not two of them")));
+        }
+    }
+    let Some(mut set) = region else { return Ok(p.clone()) };
+    set.owner = Some(owner.clone());
+    // An edit that says nothing of the shell side keeps the region's, as one naming the set does.
+    let says_side =
+        p.get("side").is_some() || [p.get("region"), p.pointer("/target/region")].into_iter().flatten().any(|region| region.get("side").is_some());
+    if !says_side {
+        set.side = s.model.owned_set(&owner).and_then(|old| s.model.set(old)).and_then(|old| old.side);
+    }
+    let owned = s.model.owned_set(&owner).map(str::to_string);
+    let set_name = put_region(s, &owner, n, owned, set)?;
+    if in_target {
+        obj.insert("target".into(), json!({"set": set_name}));
+    } else {
+        obj.insert("set".into(), json!(set_name));
+    }
+    Ok(Value::Object(obj))
+}
+
+/// Store `set` as the region of `owner` (the definition called `n`) and return its name: `owned`,
+/// the set it owns already, while no other definition uses that one. A set shared with another
+/// definition is given up as a named set, unchanged, and the region gets a new one
+/// (`<n>-region`), so the other definition keeps what it acts on.
+fn put_region(s: &mut Session, owner: &Owner, n: &str, owned: Option<String>, set: Set) -> Result<String> {
+    if let Some(old) = owned {
+        if s.model.set_users(&old).iter().all(|u| *u == owner.to_string()) {
+            s.model.replace_set(&old, set)?;
+            return Ok(old);
+        }
+        if let Some(mut given_up) = s.model.set(&old).cloned() {
+            given_up.owner = None;
+            s.model.replace_set(&old, given_up)?;
+        }
+    }
+    let name = s.model.free_set_name(&format!("{n}-region"))?;
+    s.model.add_set(&name, set)?;
+    Ok(name)
+}
+
+/// The commands that take a region inline ([`inline_region`]).
+pub(crate) const INLINE_REGION_COMMANDS: &[&str] = &[
+    "model.load.create",
+    "model.load.edit",
+    "model.boundary_condition.create",
+    "model.boundary_condition.edit",
+    "model.section.create",
+    "model.section.edit",
+];
+
+/// Whether `params` give a region inline: `region` or `sets` at the top, or in `target`.
+pub(crate) fn has_inline_region(params: &Value) -> bool {
+    let inline = |v: Option<&Value>| v.and_then(Value::as_object).is_some_and(|o| o.contains_key("region") || o.contains_key("sets"));
+    inline(Some(params)) || inline(params.get("target"))
+}
+
+/// A load's `side` (pressures and tractions on shells, #1357): taken out of the parameters and
+/// given to the region the load acts on, so a region picked in the load form loads the side
+/// chosen there. Only the load's own region takes it: a named set is shared, and its side is set
+/// in its own form (`model.set.edit`). Left out, the region keeps its side; null clears it.
+fn region_side(s: &mut Session, p: &Value, owner: RegionOwner, what: &str) -> Result<Value> {
+    let Some(side) = p.get("side") else { return Ok(p.clone()) };
+    // Only these push on faces: what other kinds and definitions act on has no loaded side.
+    let presses = what == "load" && matches!(p.get("type").and_then(Value::as_str), Some("pressure" | "traction"));
+    let Some(owner) = owner.filter(|_| presses) else {
+        return Err(EngineError::Params(format!("{what}: `side` is for a pressure or traction on shells")));
+    };
+    let side: Option<fieldcraft_model::ShellSide> =
+        serde_json::from_value(side.clone()).map_err(|e| EngineError::Params(format!("{what}: side: {e}")))?;
+    let mut obj = p.as_object().cloned().ok_or_else(|| EngineError::Params(format!("the parameters of a {what} are a JSON object")))?;
+    obj.remove("side");
+    let n = name(p)?;
+    let set_name = obj
+        .get("set")
+        .and_then(Value::as_str)
+        .ok_or_else(|| EngineError::Params(format!("{what} `{n}`: `side` needs the region it is for (`set` or `region`)")))?
+        .to_string();
+    let mut set = s.model.set(&set_name).cloned().ok_or_else(|| EngineError::Params(format!("{what} `{n}`: set `{set_name}` does not exist")))?;
+    let owner = owner(n.to_string());
+    if set.owner.as_ref() != Some(&owner) {
+        return Err(EngineError::Params(format!(
+            "{what} `{n}`: set `{set_name}` is a named set that other definitions may share: give it its side in its own form (model.set.edit), or pick the region in this form"
+        )));
+    }
+    if set.side == side {
+        return Ok(Value::Object(obj));
+    }
+    set.side = side;
+    let region = put_region(s, &owner, n, Some(set_name), set)?;
+    obj.insert("set".into(), json!(region));
+    Ok(Value::Object(obj))
+}
+
+/// After an edit: drop the region `owner` no longer uses.
+fn prune_region(s: &mut Session, p: &Value, owner: RegionOwner) -> Result<()> {
+    if let Some(owner) = owner {
+        s.model.prune_owned_sets(&owner(name(p)?.to_string()));
+    }
+    Ok(())
 }
 
 /// Create, edit and delete commands for one kind of definition.
 macro_rules! definition_commands {
     ($what:literal, $ty:ty, $id:literal, $label:literal, $doc:literal, $form:expr, $delete_form:expr, $add:ident, $replace:ident, $remove:ident,
      $CREATE:ident, $EDIT:ident, $DELETE:ident, requires: $requires:expr, exists: $exists:ident) => {
+        definition_commands!($what, $ty, $id, $label, $doc, $form, $delete_form, $add, $replace, $remove, $CREATE, $EDIT, $DELETE,
+            requires: $requires, exists: $exists, region: None);
+    };
+    ($what:literal, $ty:ty, $id:literal, $label:literal, $doc:literal, $form:expr, $delete_form:expr, $add:ident, $replace:ident, $remove:ident,
+     $CREATE:ident, $EDIT:ident, $DELETE:ident, requires: $requires:expr, exists: $exists:ident, region: $region:expr) => {
         pub const $CREATE: CommandSpec = CommandSpec {
             id: concat!("model.", $id, ".create"),
             label: concat!("New ", $label),
@@ -46,6 +240,7 @@ macro_rules! definition_commands {
             kind: CommandKind::Model,
             requires: $requires,
             run: |s: &mut Session, p: &Value| {
+                let p = &inline_region(s, p, $region, $what)?;
                 let n = name(p)?;
                 s.model.$add(n, fields::<$ty>(p, $what)?)?;
         Ok(json!({"name": n}))
@@ -59,8 +254,10 @@ macro_rules! definition_commands {
             kind: CommandKind::Model,
             requires: &[Requirement::$exists],
             run: |s: &mut Session, p: &Value| {
+                let p = &inline_region(s, p, $region, $what)?;
                 let n = name(p)?;
                 s.model.$replace(n, fields::<$ty>(p, $what)?)?;
+                prune_region(s, p, $region)?;
         Ok(json!({"name": n}))
             },
         };
@@ -98,7 +295,7 @@ fn fields_and_amplitude<T: DeserializeOwned>(p: &Value, what: &str) -> Result<(T
 /// conditions): `amplitude` names it, and an edit that leaves it out follows none.
 macro_rules! attached_definition_commands {
     ($what:literal, $ty:ty, $id:literal, $label:literal, $doc:literal, $form:expr, $delete_form:expr, $add:ident, $replace:ident, $remove:ident,
-     $attach:ident, $CREATE:ident, $EDIT:ident, $DELETE:ident, requires: $requires:expr, exists: $exists:ident) => {
+     $attach:ident, $CREATE:ident, $EDIT:ident, $DELETE:ident, requires: $requires:expr, exists: $exists:ident, region: $region:expr) => {
         pub const $CREATE: CommandSpec = CommandSpec {
             id: concat!("model.", $id, ".create"),
             label: concat!("New ", $label),
@@ -107,6 +304,8 @@ macro_rules! attached_definition_commands {
             kind: CommandKind::Model,
             requires: $requires,
             run: |s: &mut Session, p: &Value| {
+                let p = &inline_region(s, p, $region, $what)?;
+                let p = &region_side(s, p, $region, $what)?;
                 let n = name(p)?;
                 let (value, amplitude) = fields_and_amplitude::<$ty>(p, $what)?;
                 s.model.$add(n, value)?;
@@ -122,12 +321,15 @@ macro_rules! attached_definition_commands {
             kind: CommandKind::Model,
             requires: &[Requirement::$exists],
             run: |s: &mut Session, p: &Value| {
+                let p = &inline_region(s, p, $region, $what)?;
+                let p = &region_side(s, p, $region, $what)?;
                 let n = name(p)?;
                 let (value, amplitude) = fields_and_amplitude::<$ty>(p, $what)?;
                 // Let go of the old amplitude first: the new kind may take none.
                 s.model.$attach(n, None)?;
                 s.model.$replace(n, value)?;
                 s.model.$attach(n, amplitude.as_deref())?;
+                prune_region(s, p, $region)?;
         Ok(json!({"name": n}))
             },
         };
@@ -166,7 +368,7 @@ definition_commands!(
     Set,
     "set",
     "Set",
-    r#"{"name": "root", "geometry": [{"body": "Body1", "face": "F2:top"}, {"body": "Body1", "edge": "…"}, {"body": "Body1", "vertex": "…"}, {"body": "Body1"}], "nodes": [labels], "elements": [labels], "faces": [{"element": 1, "face": 3}], "edges": [{"element": 1, "edge": 2}]} — any of the member lists (element edges: where a 2D model's surface loads act); geometry members resolve against the mesh's geometry tags after every remesh (a face name also selects its split pieces `name#0`, `name#1`, …)"#,
+    r#"{"name": "root", "geometry": [{"body": "Body1", "face": "F2:top"}, {"body": "Body1", "edge": "…"}, {"body": "Body1", "vertex": "…"}, {"body": "Body1"}], "nodes": [labels], "elements": [labels], "faces": [{"element": 1, "face": 3}], "edges": [{"element": 1, "edge": 2}], "sets": ["left", "right"], "side"?: {"type": "inside"} | {"type": "outside"} | {"type": "towards", "point": [x, y, z]} | {"type": "away_from", "point": [x, y, z]} | {"type": "towards_axis", "point": [x, y, z], "direction": [dx, dy, dz]} | {"type": "away_from_axis", …} | {"type": "positive"} | {"type": "negative"}} — any of the member lists (element edges: where a 2D model's surface loads act; `sets`: every member of these sets, a union one level deep); `side` makes each shell element of the set (by geometry or label) add its face on that side, so a pressure or traction on it acts there (not contact, which shells do not take yet; plane stress, plane strain and axisymmetric elements are not shells): inside/outside of the volume the shells enclose (openings allowed; a flat region is refused), towards or away from a point or an axis, or face 1/2 by the element's own normal; decided again after every remesh; geometry members resolve against the mesh's geometry tags after every remesh (a face name also selects its split pieces `name#0`, `name#1`, …)"#,
     super::forms::SET,
     super::forms::SET_DELETE,
     add_set,
@@ -178,6 +380,27 @@ definition_commands!(
     requires: &[],
     exists: Set
 );
+
+pub const SET_FROM_REGION: CommandSpec = CommandSpec {
+    id: "model.set.from_region",
+    label: "Save Region as Set",
+    params: r#"{"kind": "load" | "boundary_condition" | "section", "of": "push", "name": "pad"} — the region a definition was given inline (its `region` or `sets`) becomes the named set `name`: listed with the other sets, usable by other definitions, and kept when the definition is deleted. The definition then targets the set"#,
+    form: Some(super::forms::SET_FROM_REGION),
+    kind: CommandKind::Model,
+    requires: &[],
+    run: |s: &mut Session, p: &Value| {
+        let of: String = req(p, "of")?;
+        let owner = match req::<String>(p, "kind")?.as_str() {
+            "load" => Owner::Load(of),
+            "boundary_condition" => Owner::BoundaryCondition(of),
+            "section" => Owner::Section(of),
+            other => return Err(EngineError::Params(format!("kind `{other}` owns no region: load, boundary_condition or section"))),
+        };
+        let n = name(p)?;
+        s.model.save_region_as_set(&owner, n)?;
+        Ok(json!({"name": n}))
+    },
+};
 
 definition_commands!(
     "material",
@@ -340,7 +563,7 @@ definition_commands!(
     Section,
     "section",
     "Section",
-    r#"{"name": "web", "set": "all", "material": "Steel", "kind": {"type": "solid"} | {"type": "shell", "thickness": 2, "offset": 0 (-0.5..=0.5 of the thickness), "points": 5} | {"type": "beam", "profile": {"type": "rectangle", "width", "height"} | {"type": "circle", "radius"} | {"type": "pipe", "radius", "thickness"} | {"type": "i", "height", "width", "web", "flange"} | {"type": "box", "width", "height", "thickness"} | {"type": "general", "area", "iy", "iz", "torsion", "shear_y", "shear_z"} (section properties in the local axes: iy = ∫ z² dA, iz = ∫ y² dA, shear areas along local 1 and 2), "orientation": [x, y, z]} | {"type": "rod", "area": 10} | {"type": "plane_stress", "thickness": 1} | {"type": "plane_strain", "thickness": 1 (default)} | {"type": "generalized_plane_strain", "thickness": 1 (default)} (with "reference_point": "RP", whose Z motion and rotations about X and Y are the bounding planes' relative motion: εzz = (w + θx (y − y_RP) − θy (x − x_RP)) / thickness; an axial force and moments about X and Y act on it) | {"type": "axisymmetric", "twist": false} (2D: elements in the XY plane; axisymmetric about Y with x the radius, forces totals over the circumference; with the twist flag set to true the hoop displacement is added as degree of freedom 3, for torsion: forces and tractions may then have a Z (hoop) component and a moment [0, T, 0] on a set is a torque about the axis) | {"type": "axisymmetric_shell", "thickness": 2} (beam2 meridians of a shell of revolution about Y in an axisymmetric model, nodes on the mid-surface; the normal is node 1 → node 2 turned clockwise, and a positive pressure pushes against it), "formulation": {"integration": "full|reduced", "incompatible_modes": false, "hybrid": false, "beam_theory": "timoshenko|euler_bernoulli" (beam sections)}}"#,
+    r#"{"name": "web", "set": "all" (or "region": {set members}, owned by the section, or "sets": ["web", "flange"], their union), "material": "Steel", "kind": {"type": "solid"} | {"type": "shell", "thickness": 2, "offset": 0 (-0.5..=0.5 of the thickness), "points": 5} | {"type": "beam", "profile": {"type": "rectangle", "width", "height"} | {"type": "circle", "radius"} | {"type": "pipe", "radius", "thickness"} | {"type": "i", "height", "width", "web", "flange"} | {"type": "box", "width", "height", "thickness"} | {"type": "general", "area", "iy", "iz", "torsion", "shear_y", "shear_z"} (section properties in the local axes: iy = ∫ z² dA, iz = ∫ y² dA, shear areas along local 1 and 2), "orientation": [x, y, z]} | {"type": "rod", "area": 10} | {"type": "plane_stress", "thickness": 1} | {"type": "plane_strain", "thickness": 1 (default)} | {"type": "generalized_plane_strain", "thickness": 1 (default)} (with "reference_point": "RP", whose Z motion and rotations about X and Y are the bounding planes' relative motion: εzz = (w + θx (y − y_RP) − θy (x − x_RP)) / thickness; an axial force and moments about X and Y act on it) | {"type": "axisymmetric", "twist": false} (2D: elements in the XY plane; axisymmetric about Y with x the radius, forces totals over the circumference; with the twist flag set to true the hoop displacement is added as degree of freedom 3, for torsion: forces and tractions may then have a Z (hoop) component and a moment [0, T, 0] on a set is a torque about the axis) | {"type": "axisymmetric_shell", "thickness": 2} (beam2 meridians of a shell of revolution about Y in an axisymmetric model, nodes on the mid-surface; the normal is node 1 → node 2 turned clockwise, and a positive pressure pushes against it), "formulation": {"integration": "full|reduced", "incompatible_modes": false, "hybrid": false, "beam_theory": "timoshenko|euler_bernoulli" (beam sections)}}"#,
     super::forms::SECTION,
     super::forms::SECTION_DELETE,
     add_section,
@@ -350,7 +573,8 @@ definition_commands!(
     SECTION_EDIT,
     SECTION_DELETE,
     requires: &[Requirement::Material, Requirement::Set],
-    exists: Section
+    exists: Section,
+    region: Some(Owner::Section)
 );
 
 /// The section kind (its `type`) that fits the elements `set` resolves to, for a section form to
@@ -605,7 +829,7 @@ attached_definition_commands!(
     BoundaryCondition,
     "boundary_condition",
     "Boundary Condition",
-    r#"{"name": "clamp", "type": "fixed", "target": {"set": "root"} | {"reference_point": "RP"}} | {"name", "type": "displacement", "target", "values": [u1, u2, u3, ur1, ur2, ur3] (null leaves a degree of freedom free)} | {"name", "type": "symmetry", "target", "plane": "x|y|z" | {"normal": [nx, ny, nz]} (the plane's normal; an inclined plane holds n · u = 0 and the rotations about its in-plane axes)} | {"name", "type": "perfect_conductor", "target": {"set": "…"} (element faces: E × n = 0)} | {"name", "type": "conductor", "target": {"set": "…"}, "conductivity": 5.8e7 (electrical conductivity: S/m in every preset, or with its unit, "58 MS/m"), "permeability": 1 (relative, default 1)} (element faces of an unmeshed metal wall: cavity steps hold it as a perfect conductor and give each mode's quality factor from the power it absorbs through its surface resistance; driven steps take it by its surface impedance) | {"name", "type": "waveguide_port", "target": {"set": "…"}, "port": 1} (the element faces of a waveguide's or a coaxial line's cross-section where a driven step's mode enters and leaves: TE₁₀ of a rectangle, TEM of a ring whose two rims are on conductors; ports numbered 1 to 64) | {"name", "type": "absorbing", "target": {"set": "…"}} (element faces of the model's outer boundary where a driven step's waves leave as into open space) | {"name", "type": "matched_layer", "target": {"set": "…"}, "reflection": 1e-6} (elements of a shell around the rest of the model's box where a driven step's waves decay; reflection between 0 and 1, at normal incidence there and back) | {"name", "type": "frictionless", "target": {"set": "…"}} (element faces, flat or curved, or a 2D model's element edges: the motion normal to them is held at zero, along them free) | {"name", "type": "cylindrical", "target": {"set": "…"}, "origin": [x, y, z] (a point on the axis), "axis": [ax, ay, az], "radial": 0, "axial": null, "tangential": 0} (each node held about the axis in any of its radial, axial and tangential displacements, at zero or a value; null or left out is free; a node on the axis holds only its axial one); "amplitude": "ramp" (optional, a displacement or a temperature: its value times the amplitude's factor at each time of an explicit dynamic or transient heat step; refused in steps without a time) — active in the steps that list it (model.step.activate)"#,
+    r#"{"name": "clamp", "type": "fixed", "target": {"set": "root"} | {"reference_point": "RP"} | {"region": {"geometry": [{"body": "Body1", "face": "F2"}], "nodes": [...], …} (the members model.set.create takes, owned by the boundary condition: no set is listed, it goes when the boundary condition is deleted; model.set.from_region names it)} | {"sets": ["left", "right"]} (their union)} | {"name", "type": "displacement", "target", "values": [u1, u2, u3, ur1, ur2, ur3] (null leaves a degree of freedom free)} | {"name", "type": "symmetry", "target", "plane": "x|y|z" | {"normal": [nx, ny, nz]} (the plane's normal; an inclined plane holds n · u = 0 and the rotations about its in-plane axes)} | {"name", "type": "perfect_conductor", "target": {"set": "…"} (element faces: E × n = 0)} | {"name", "type": "conductor", "target": {"set": "…"}, "conductivity": 5.8e7 (electrical conductivity: S/m in every preset, or with its unit, "58 MS/m"), "permeability": 1 (relative, default 1)} (element faces of an unmeshed metal wall: cavity steps hold it as a perfect conductor and give each mode's quality factor from the power it absorbs through its surface resistance; driven steps take it by its surface impedance) | {"name", "type": "waveguide_port", "target": {"set": "…"}, "port": 1} (the element faces of a waveguide's or a coaxial line's cross-section where a driven step's mode enters and leaves: TE₁₀ of a rectangle, TEM of a ring whose two rims are on conductors; ports numbered 1 to 64) | {"name", "type": "absorbing", "target": {"set": "…"}} (element faces of the model's outer boundary where a driven step's waves leave as into open space) | {"name", "type": "matched_layer", "target": {"set": "…"}, "reflection": 1e-6} (elements of a shell around the rest of the model's box where a driven step's waves decay; reflection between 0 and 1, at normal incidence there and back) | {"name", "type": "frictionless", "target": {"set": "…"}} (element faces, flat or curved, or a 2D model's element edges: the motion normal to them is held at zero, along them free) | {"name", "type": "cylindrical", "target": {"set": "…"}, "origin": [x, y, z] (a point on the axis), "axis": [ax, ay, az], "radial": 0, "axial": null, "tangential": 0} (each node held about the axis in any of its radial, axial and tangential displacements, at zero or a value; null or left out is free; a node on the axis holds only its axial one); "amplitude": "ramp" (optional, a displacement or a temperature: its value times the amplitude's factor at each time of an explicit dynamic or transient heat step; refused in steps without a time) — active in the steps that list it (model.step.activate)"#,
     super::forms::BOUNDARY_CONDITION,
     super::forms::BOUNDARY_CONDITION_DELETE,
     add_boundary_condition,
@@ -616,7 +840,8 @@ attached_definition_commands!(
     BOUNDARY_CONDITION_EDIT,
     BOUNDARY_CONDITION_DELETE,
     requires: &[Requirement::Target],
-    exists: BoundaryCondition
+    exists: BoundaryCondition,
+    region: Some(Owner::BoundaryCondition)
 );
 
 attached_definition_commands!(
@@ -624,7 +849,7 @@ attached_definition_commands!(
     Load,
     "load",
     "Load",
-    r#"{"name": "push", "type": "force|moment", "target": {"set": "…"} | {"reference_point": "…"}, "vector": [x, y, z], "distribution": "total" (default: the vector is the total, split by area over the set's faces, or equally over its nodes) | "per_node" (at every node: depends on the mesh)} | {"name", "type": "traction", "set", "vector" (per area, on the set's faces)} | {"name", "type": "pressure", "set", "magnitude" (positive pushes in)} | {"name", "type": "gravity", "acceleration": [x, y, z], "set" (optional, default the whole model)} | {"name", "type": "body_force", "set", "vector" (per volume)} | {"name", "type": "pipe_pressure", "set" (beam elements whose profile is a pipe with a bore), "internal", "external" (the pressures inside and around the pipes, default 0, not both zero; they stress the wall and act on the pipes' closed ends)} | {"name", "type": "hydrostatic_pressure", "set" (element faces), "density" (the liquid's), "level" (the free surface's height along the up direction), "gravity" (optional, default the model's gravity load's magnitude), "up": [x, y, z] (optional, default opposite to the model's gravity load): pressure ρ g max(0, level − x·normalized(up)) pushing into the faces} | {"name", "type": "bearing_load", "set" (cylindrical element faces), "origin": [x, y, z] (on the axis), "axis": [x, y, z], "force": [x, y, z] (normal to the axis): radial compressive pressure cos φ (a + b sin φ) on the half of the faces the force points to (p₀ cos φ when symmetric), balancing the force with zero transverse resultant and refused if tension is needed} | {"name", "type": "remote_load", "set" (faces, edges or nodes), "point": [x, y, z], "force": [x, y, z], "moment": [x, y, z] (default 0, not both zero): nodal forces whose total force and moment about the point are these} | {"name", "type": "centrifugal", "angular_velocity" (rad per time unit), "point": [x, y, z] (on the axis), "axis": [x, y, z], "set" (optional)} | {"name", "type": "surface_flux", "set", "flux" (heat per area into the set's faces)} | {"name", "type": "convection", "set", "film" (film coefficient h), "sink" (surrounding temperature): heat flux h (sink − T) into the set's faces} | {"name", "type": "radiation", "set", "emissivity" (0 < ε ≤ 1), "ambient" (the surroundings' temperature): heat flux ε σ (T⁴ − ambient⁴) out of the set's faces, to the surroundings only (no view factors between faces)} | {"name", "type": "heat_source", "set", "power" (heat per volume in the set's elements)} | {"name", "type": "temperature", "target": {"set": "…"} | {"reference_point": "…"}, "value" (a temperature that strains the material in stress steps)} | {"name", "type": "temperature_field", "target": {"set": "…"}, "expression": "sqrt(x^2 + y^2) + z" (the temperature at each node from its coordinates: + - * / ^, parentheses, pi, sqrt, abs, exp, ln, log10, sin, cos, tan, asin, acos, atan, atan2, min, max, pow; radians), "length_unit": "mm", "temperature_unit": "°C" (the units the expression is written in; left out, the input units') (a temperature that varies over the part and strains it in stress steps)} | {"name", "type": "dipole", "point": [x, y, z], "moment": [x, y, z] (current moment I·l in A·m)} | {"name", "type": "plane_wave", "direction": [x, y, z], "field": [x, y, z] (E₀ in V/m at the origin, normal to the direction; the step solves for the scattered field)} — electromagnetic sources drive driven steps; heat loads act in heat transfer and coupled steps; 2D models: in-plane vectors, surface loads on element edges; "amplitude": "ramp" (optional, forces, moments, tractions, pressures, gravity, body forces, surface fluxes and heat sources: the load times the amplitude's factor at each time of an explicit dynamic or transient heat step; refused in steps without a time); active in the steps that list it (model.step.activate)"#,
+    r#"Every "set" of a load may instead be "region": {set members} or "sets": [names], and a "target": {"region": …} or {"sets": […]}: a region owned by the load (no set is listed, it goes with the load; model.set.from_region names it), or the union of the sets. {"name": "push", "type": "force|moment", "target": {"set": "…"} | {"reference_point": "…"}, "vector": [x, y, z], "distribution": "total" (default: the vector is the total, split by area over the set's faces, or equally over its nodes) | "per_node" (at every node: depends on the mesh)} | {"name", "type": "traction", "set", "vector" (per area, on the set's faces)} | {"name", "type": "pressure", "set", "magnitude" (positive pushes in)} (a pressure or traction may also give "side": as model.set.create's, for its own region (one given inline or picked in its form): the side of its shell elements it acts on; null clears it, left out keeps it) | {"name", "type": "gravity", "acceleration": [x, y, z], "set" (optional, default the whole model)} | {"name", "type": "body_force", "set", "vector" (per volume)} | {"name", "type": "pipe_pressure", "set" (beam elements whose profile is a pipe with a bore), "internal", "external" (the pressures inside and around the pipes, default 0, not both zero; they stress the wall and act on the pipes' closed ends)} | {"name", "type": "hydrostatic_pressure", "set" (element faces), "density" (the liquid's), "level" (the free surface's height along the up direction), "gravity" (optional, default the model's gravity load's magnitude), "up": [x, y, z] (optional, default opposite to the model's gravity load): pressure ρ g max(0, level − x·normalized(up)) pushing into the faces} | {"name", "type": "bearing_load", "set" (cylindrical element faces), "origin": [x, y, z] (on the axis), "axis": [x, y, z], "force": [x, y, z] (normal to the axis): radial compressive pressure cos φ (a + b sin φ) on the half of the faces the force points to (p₀ cos φ when symmetric), balancing the force with zero transverse resultant and refused if tension is needed} | {"name", "type": "remote_load", "set" (faces, edges or nodes), "point": [x, y, z], "force": [x, y, z], "moment": [x, y, z] (default 0, not both zero): nodal forces whose total force and moment about the point are these} | {"name", "type": "centrifugal", "angular_velocity" (rad per time unit), "point": [x, y, z] (on the axis), "axis": [x, y, z], "set" (optional)} | {"name", "type": "surface_flux", "set", "flux" (heat per area into the set's faces)} | {"name", "type": "convection", "set", "film" (film coefficient h), "sink" (surrounding temperature): heat flux h (sink − T) into the set's faces} | {"name", "type": "radiation", "set", "emissivity" (0 < ε ≤ 1), "ambient" (the surroundings' temperature): heat flux ε σ (T⁴ − ambient⁴) out of the set's faces, to the surroundings only (no view factors between faces)} | {"name", "type": "heat_source", "set", "power" (heat per volume in the set's elements)} | {"name", "type": "temperature", "target": {"set": "…"} | {"reference_point": "…"}, "value" (a temperature that strains the material in stress steps)} | {"name", "type": "temperature_field", "target": {"set": "…"}, "expression": "sqrt(x^2 + y^2) + z" (the temperature at each node from its coordinates: + - * / ^, parentheses, pi, sqrt, abs, exp, ln, log10, sin, cos, tan, asin, acos, atan, atan2, min, max, pow; radians), "length_unit": "mm", "temperature_unit": "°C" (the units the expression is written in; left out, the input units') (a temperature that varies over the part and strains it in stress steps)} | {"name", "type": "dipole", "point": [x, y, z], "moment": [x, y, z] (current moment I·l in A·m)} | {"name", "type": "plane_wave", "direction": [x, y, z], "field": [x, y, z] (E₀ in V/m at the origin, normal to the direction; the step solves for the scattered field)} — electromagnetic sources drive driven steps; heat loads act in heat transfer and coupled steps; 2D models: in-plane vectors, surface loads on element edges; "amplitude": "ramp" (optional, forces, moments, tractions, pressures, gravity, body forces, surface fluxes and heat sources: the load times the amplitude's factor at each time of an explicit dynamic or transient heat step; refused in steps without a time); active in the steps that list it (model.step.activate)"#,
     super::forms::LOAD,
     super::forms::LOAD_DELETE,
     add_load,
@@ -635,7 +860,8 @@ attached_definition_commands!(
     LOAD_EDIT,
     LOAD_DELETE,
     requires: &[],
-    exists: Load
+    exists: Load,
+    region: Some(Owner::Load)
 );
 
 definition_commands!(
@@ -1270,6 +1496,18 @@ pub(crate) mod tests {
         assert!(s.model.set("s").is_some_and(|set| set.stale.is_some() && set.nodes == [1]), "a refused edit changes nothing");
         s.execute("model.set.edit", &json!({"name": "s", "nodes": [1, 2]})).unwrap();
         assert!(s.model.set("s").is_some_and(|set| set.stale.is_none()));
+        // Nor may a region given in a definition's own target; a remesh marks that region, and giving it again clears it.
+        let hold = |region: Value| json!({"name": "hold", "type": "fixed", "target": {"region": region}});
+        let e = s.execute("model.boundary_condition.create", &hold(json!({"nodes": [1], "stale": "anything"}))).unwrap_err();
+        assert!(e.to_string().contains("`stale`"), "{e}");
+        assert!(s.model.sets().len() == 1 && s.model.boundary_conditions().is_empty(), "a refused region leaves no set");
+        s.execute("model.boundary_condition.create", &hold(json!({"nodes": [1]}))).unwrap();
+        let of = |s: &Session| s.model.owned_set(&Owner::BoundaryCondition("hold".into())).map(str::to_string).unwrap();
+        let region = of(&s);
+        s.model.mark_sets_stale(std::slice::from_ref(&region), "a remesh replaced the mesh they were on");
+        assert!(s.execute("model.boundary_condition.edit", &hold(json!({"nodes": [1, 2], "stale": null}))).is_err());
+        s.execute("model.boundary_condition.edit", &hold(json!({"nodes": [1, 2]}))).unwrap();
+        assert!(s.model.set(&of(&s)).is_some_and(|set| set.stale.is_none() && set.nodes == [1, 2]));
     }
 
     #[test]
@@ -1317,6 +1555,160 @@ pub(crate) mod tests {
         let along = json!({"name": "bad", "type": "bearing_load", "set": "end", "origin": [0, 0, 0], "axis": [1, 0, 0], "force": [5, 0, 0]});
         assert!(s.execute("model.load.create", &along).is_err());
         assert!(s.execute("model.load.create", &json!({"name": "bad", "type": "remote_load", "set": "end", "point": [0, 0, 0]})).is_err());
+    }
+
+    /// A set's shell side takes its point in the display units and stores SI (1000 mm is
+    /// 1 m); its axis direction keeps its numbers. A zero axis is refused.
+    #[test]
+    fn a_shell_side_point_is_stored_si() {
+        use fieldcraft_model::ShellSide;
+        let mut s = Session::default();
+        tagged_bar(&mut s);
+        s.execute("model.units", &json!({"system": "mm-t-s-N-MPa"})).unwrap();
+        let side = json!({"type": "towards_axis", "point": [1000, 0, 500], "direction": [0, 0, 2]});
+        s.execute("model.set.create", &json!({"name": "wall", "elements": [1], "side": side})).unwrap();
+        let Some(ShellSide::TowardsAxis { point, direction }) = s.model.set("wall").and_then(|set| set.side) else {
+            panic!("{:?}", s.model.set("wall"))
+        };
+        assert!((point[0] - 1.0).abs() < 1e-12 && point[1] == 0.0 && (point[2] - 0.5).abs() < 1e-12, "{point:?}");
+        assert_eq!(direction, [0.0, 0.0, 2.0]);
+        let zero = json!({"name": "bad", "elements": [1], "side": {"type": "towards_axis", "point": [0, 0, 0], "direction": [0, 0, 0]}});
+        assert!(s.execute("model.set.create", &zero).is_err());
+    }
+
+    /// The set form's preview resolves its picks with the side before OK, reading the point in
+    /// the display units (500 mm below a plate at 1 m, not 500 m above it); a point in the plate's
+    /// plane gives the side's own refusal, and no side or no picks give no preview.
+    #[test]
+    fn a_set_side_preview_reads_the_form_in_display_units() {
+        use fieldcraft_model::ElementFace;
+        let mut s = Session::default();
+        s.execute("model.units", &json!({"system": "mm-t-s-N-MPa"})).unwrap();
+        for (label, xyz) in [(1, [0, 0, 1000]), (2, [1000, 0, 1000]), (3, [0, 1000, 1000]), (4, [1000, 1000, 1000])] {
+            s.execute("mesh.node.add", &json!({"label": label, "xyz": xyz})).unwrap();
+        }
+        // Element 1's normal points up, element 2's down.
+        s.execute("mesh.element.add", &json!({"label": 1, "kind": "tri3", "nodes": [1, 2, 3]})).unwrap();
+        s.execute("mesh.element.add", &json!({"label": 2, "kind": "tri3", "nodes": [2, 3, 4]})).unwrap();
+        let below = json!({"name": "S", "elements": [1, 2], "side": {"type": "towards", "point": [300, 300, 500]}});
+        let faces = super::side_preview(&s, &below).unwrap().unwrap();
+        assert_eq!(faces, vec![ElementFace { element: 1, face: 2 }, ElementFace { element: 2, face: 1 }]);
+        let in_plane = json!({"name": "S", "elements": [1, 2], "side": {"type": "towards", "point": [300, 300, 1000]}});
+        let why = super::side_preview(&s, &in_plane).unwrap().unwrap_err();
+        assert!(why.contains("face neither way"), "{why}");
+        // More missing labels than the summary lists still leave the side's refusal.
+        let labels: Vec<u32> = (1..=2).chain(100..121).collect();
+        let many_missing = json!({"name": "S", "elements": labels, "side": {"type": "towards", "point": [300, 300, 1000]}});
+        let why = super::side_preview(&s, &many_missing).unwrap().unwrap_err();
+        assert!(why.contains("face neither way"), "{why}");
+        assert!(super::side_preview(&s, &json!({"name": "S", "elements": [1, 2]})).is_none());
+        // An edit is previewed as it will be: the elements it adds to a plane stress section's set
+        // are no shells, as they will not be after OK.
+        s.execute("model.set.create", &json!({"name": "P", "elements": [1]})).unwrap();
+        s.execute("model.material.create", &json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}})).unwrap();
+        let plate = json!({"name": "plate", "set": "P", "material": "Steel", "kind": {"type": "plane_stress", "thickness": 2}});
+        s.execute("model.section.create", &plate).unwrap();
+        let edited = |name: &str| super::side_preview(&s, &json!({"name": name, "elements": [1, 2], "side": {"type": "positive"}})).unwrap().unwrap();
+        assert_eq!(edited("P"), vec![]);
+        assert_eq!(edited("other"), vec![ElementFace { element: 2, face: 1 }]);
+        assert!(super::side_preview(&s, &json!({"name": "S", "side": {"type": "positive"}})).is_none());
+    }
+
+    /// A pressure picked in its own form chooses the side of its shells there (#1357): the side
+    /// goes to the load's own region, in the display units, and the region then loads one face
+    /// of each shell. An edit that leaves it out keeps it, null clears it, and a named set, which
+    /// other definitions may share, takes its side only in its own form.
+    #[test]
+    fn a_pressure_chooses_the_side_of_its_own_region() {
+        use fieldcraft_model::{ElementFace, Owner, ShellSide};
+        let mut s = Session::default();
+        s.execute("model.units", &json!({"system": "mm-t-s-N-MPa"})).unwrap();
+        for (label, xyz) in [(1, [0, 0, 1000]), (2, [1000, 0, 1000]), (3, [0, 1000, 1000]), (4, [1000, 1000, 1000])] {
+            s.execute("mesh.node.add", &json!({"label": label, "xyz": xyz})).unwrap();
+        }
+        // Element 1's normal points up, element 2's down.
+        s.execute("mesh.element.add", &json!({"label": 1, "kind": "tri3", "nodes": [1, 2, 3]})).unwrap();
+        s.execute("mesh.element.add", &json!({"label": 2, "kind": "tri3", "nodes": [2, 3, 4]})).unwrap();
+        let below = json!({"type": "towards", "point": [300, 300, 500]});
+        let p = json!({"name": "p", "type": "pressure", "region": {"elements": [1, 2]}, "side": below, "magnitude": 1});
+        s.execute("model.load.create", &p).unwrap();
+        let region = s.model.owned_set(&Owner::Load("p".into())).unwrap().to_string();
+        let Some(ShellSide::Towards { point }) = s.model.set(&region).and_then(|set| set.side) else { panic!("{:?}", s.model.set(&region)) };
+        assert!((point[2] - 0.5).abs() < 1e-12, "{point:?}");
+        let faces = s.model.resolve_set(&region).unwrap().faces;
+        assert_eq!(faces, vec![ElementFace { element: 1, face: 2 }, ElementFace { element: 2, face: 1 }]);
+        // Left out, the side stays; null clears it.
+        s.execute("model.load.edit", &json!({"name": "p", "type": "pressure", "set": region, "magnitude": 2})).unwrap();
+        assert!(s.model.set(&region).and_then(|set| set.side).is_some());
+        s.execute("model.load.edit", &json!({"name": "p", "type": "pressure", "set": region, "side": null, "magnitude": 2})).unwrap();
+        assert!(s.model.set(&region).and_then(|set| set.side).is_none());
+        // A named set is refused, and the model is unchanged.
+        s.execute("model.set.create", &json!({"name": "plate", "elements": [1, 2]})).unwrap();
+        let named = json!({"name": "q", "type": "pressure", "set": "plate", "side": {"type": "inside"}, "magnitude": 1});
+        let e = s.execute("model.load.create", &named).unwrap_err().to_string();
+        assert!(e.contains("its own form"), "{e}");
+        assert!(s.model.load("q").is_none() && s.model.set("plate").and_then(|set| set.side).is_none());
+        // Even one the set already has: whether a load may give one does not depend on its value.
+        s.execute("model.set.edit", &json!({"name": "plate", "elements": [1, 2], "side": {"type": "positive"}})).unwrap();
+        for side in [json!({"type": "positive"}), json!(null)] {
+            let same = json!({"name": "q", "type": "pressure", "set": "plate", "side": side, "magnitude": 1});
+            assert!(s.execute("model.load.create", &same).is_err(), "{same}");
+        }
+        // Only pressures and traction take a side: gravity on a region of its own does not.
+        let gravity = json!({"name": "g", "type": "gravity", "acceleration": [0, 0, -1], "region": {"elements": [1]}, "side": {"type": "inside"}});
+        assert!(s.execute("model.load.create", &gravity).is_err());
+        let bc = json!({"name": "b", "type": "fixed", "target": {"region": {"elements": [1]}}, "side": {"type": "inside"}});
+        assert!(s.execute("model.boundary_condition.create", &bc).is_err());
+    }
+
+    /// A region given inline reads its own side's point in the display units; picked again without
+    /// a side it keeps the side it had; and when another load acts on the region too, a new side
+    /// goes to a region of the load's own and leaves the other what it loads.
+    #[test]
+    fn an_inline_region_keeps_its_side_and_shares_none() {
+        use fieldcraft_model::{Owner, ShellSide};
+        let mut s = Session::default();
+        s.execute("model.units", &json!({"system": "mm-t-s-N-MPa"})).unwrap();
+        for (label, xyz) in [(1, [0, 0, 1000]), (2, [1000, 0, 1000]), (3, [0, 1000, 1000]), (4, [1000, 1000, 1000])] {
+            s.execute("mesh.node.add", &json!({"label": label, "xyz": xyz})).unwrap();
+        }
+        s.execute("mesh.element.add", &json!({"label": 1, "kind": "tri3", "nodes": [1, 2, 3]})).unwrap();
+        s.execute("mesh.element.add", &json!({"label": 2, "kind": "tri3", "nodes": [2, 3, 4]})).unwrap();
+        let region_of = |s: &Session, load: &str| s.model.load(load).and_then(|l| l.set()).unwrap().to_string();
+        let below = json!({"type": "towards", "point": [300, 300, 500]});
+        let p = json!({"name": "p", "type": "pressure", "region": {"elements": [1, 2], "side": below}, "magnitude": 1});
+        s.execute("model.load.create", &p).unwrap();
+        let region = region_of(&s, "p");
+        let point = |s: &Session, set: &str| match s.model.set(set).and_then(|set| set.side) {
+            Some(ShellSide::Towards { point }) => point,
+            other => panic!("{other:?}"),
+        };
+        assert!((point(&s, &region)[2] - 0.5).abs() < 1e-12, "500 mm is 0.5 m");
+        // A force's target takes one the same way.
+        let f = json!({"name": "f", "type": "force", "target": {"region": {"elements": [1], "side": below}}, "vector": [0, 0, 1]});
+        s.execute("model.load.create", &f).unwrap();
+        assert!((point(&s, &region_of(&s, "f"))[2] - 0.5).abs() < 1e-12);
+
+        // Picked again without a side: kept.
+        s.execute("model.load.edit", &json!({"name": "p", "type": "pressure", "region": {"elements": [1]}, "magnitude": 1})).unwrap();
+        let region = region_of(&s, "p");
+        assert_eq!(s.model.set(&region).unwrap().elements, vec![1]);
+        assert!((point(&s, &region)[2] - 0.5).abs() < 1e-12);
+
+        // Another load on the same region keeps its side when `p` takes another.
+        s.execute("model.load.create", &json!({"name": "q", "type": "pressure", "set": region, "magnitude": 1})).unwrap();
+        let edit = json!({"name": "p", "type": "pressure", "set": region, "side": {"type": "negative"}, "magnitude": 1});
+        s.execute("model.load.edit", &edit).unwrap();
+        assert_eq!(region_of(&s, "q"), region);
+        point(&s, &region);
+        let own = region_of(&s, "p");
+        assert_ne!(own, region);
+        let set = s.model.set(&own).unwrap();
+        assert_eq!((set.side, set.owner.clone()), (Some(ShellSide::Negative {}), Some(Owner::Load("p".into()))));
+        // Cleared with the region itself.
+        let clear = json!({"name": "p", "type": "pressure", "region": {"elements": [1], "side": null}, "magnitude": 1});
+        s.execute("model.load.edit", &clear).unwrap();
+        assert!(s.model.set(&region_of(&s, "p")).unwrap().side.is_none());
     }
 
     #[test]
@@ -1556,6 +1948,125 @@ pub(crate) mod tests {
         s.execute("model.set.delete", &json!({"name": "end"})).unwrap();
         s.execute("model.step.delete", &json!({"name": "Pre"})).unwrap();
         assert!(s.execute("model.step.delete", &json!({"name": "Pre"})).is_err());
+    }
+
+    /// Loads, boundary conditions and sections take a region inline or several sets: no set is
+    /// listed for them, an edit keeps or drops the region, and deleting the definition deletes it
+    /// (#1583).
+    #[test]
+    fn inline_regions_and_unions_of_sets_need_no_set_of_their_own() {
+        let mut s = Session::default();
+        defined_bar(&mut s);
+        let right = json!({"geometry": [{"body": "Bar", "face": "right"}]});
+        s.execute("model.boundary_condition.create", &json!({"name": "hold", "type": "fixed", "target": {"region": right}})).unwrap();
+        let owned = fieldcraft_model::Owner::BoundaryCondition("hold".into());
+        assert_eq!(s.model.owned_set(&owned), Some("hold-region"));
+        assert_eq!(s.model.boundary_condition("hold").and_then(|b| b.target().set()), Some("hold-region"));
+        assert_eq!(s.model.resolve_set("hold-region").unwrap().nodes, vec![9, 10, 11, 12]);
+
+        // A set-keyed load and a section take `region` or `sets` in place of `set`.
+        s.execute("model.load.create", &json!({"name": "both", "type": "pressure", "sets": ["root", "end"], "magnitude": 1})).unwrap();
+        assert_eq!(s.model.resolve_set("both-region").unwrap().faces.len(), 2);
+        s.execute(
+            "model.section.edit",
+            &json!({"name": "bar", "region": {"geometry": [{"body": "Bar"}]}, "material": "Steel", "kind": {"type": "solid"}}),
+        )
+        .unwrap();
+        assert_eq!(s.model.section("bar").map(|x| x.set.as_str()), Some("bar-region"));
+
+        // An edit with a new region keeps the set's name; one naming a set drops the region.
+        let left = json!({"geometry": [{"body": "Bar", "face": "left"}]});
+        s.execute("model.boundary_condition.edit", &json!({"name": "hold", "type": "fixed", "target": {"region": left}})).unwrap();
+        assert_eq!(s.model.resolve_set("hold-region").unwrap().nodes, vec![1, 2, 3, 4]);
+        s.execute("model.boundary_condition.edit", &json!({"name": "hold", "type": "fixed", "target": {"set": "hold-region"}})).unwrap();
+        assert!(s.model.set("hold-region").is_some(), "the form sends its own region back");
+        s.execute("model.boundary_condition.edit", &json!({"name": "hold", "type": "fixed", "target": {"set": "root"}})).unwrap();
+        assert!(s.model.set("hold-region").is_none());
+
+        // Refused, with nothing changed: two targets at once, a missing set, an owner given.
+        let journal = s.journal.len();
+        let sets = s.model.sets().len();
+        assert!(s.execute("model.load.create", &json!({"name": "x", "type": "pressure", "set": "end", "sets": ["root"], "magnitude": 1})).is_err());
+        assert!(s.execute("model.load.create", &json!({"name": "x", "type": "pressure", "region": left, "sets": ["root"], "magnitude": 1})).is_err());
+        assert!(s.execute("model.load.create", &json!({"name": "x", "type": "pressure", "sets": ["nope"], "magnitude": 1})).is_err());
+        let rp = json!({"reference_point": "RP", "sets": ["root"]});
+        assert!(s.execute("model.boundary_condition.create", &json!({"name": "x", "type": "fixed", "target": rp})).is_err());
+        let with_owner = json!({"nodes": [1], "owner": {"load": "x"}});
+        assert!(s.execute("model.load.create", &json!({"name": "x", "type": "pressure", "region": with_owner, "magnitude": 1})).is_err());
+        assert_eq!((s.journal.len(), s.model.sets().len()), (journal, sets), "refusals change nothing");
+
+        // A named set tagged with a definition's name, but used by another, is not overwritten by
+        // that definition's region: it is given up as a named set and the region gets its own.
+        s.execute("model.set.create", &json!({"name": "tagged", "nodes": [1], "owner": {"load": "pin"}})).unwrap();
+        s.execute("model.boundary_condition.create", &json!({"name": "other", "type": "fixed", "target": {"set": "tagged"}})).unwrap();
+        s.execute("model.load.create", &json!({"name": "pin", "type": "pressure", "region": right, "magnitude": 1})).unwrap();
+        assert_eq!(s.model.set("tagged").map(|x| (x.nodes.clone(), x.is_owned())), Some((vec![1], false)));
+        let pin = fieldcraft_model::Owner::Load("pin".into());
+        assert_ne!(s.model.owned_set(&pin), Some("tagged"));
+        assert_eq!(s.model.load("pin").and_then(|l| l.set()), s.model.owned_set(&pin));
+        // A set a union includes cannot become a definition's region: the union could not load.
+        s.execute("model.set.create", &json!({"name": "both-ends", "sets": ["root", "end"]})).unwrap();
+        let root = s.model.set("root").cloned().unwrap();
+        let owned = fieldcraft_model::Set { owner: Some(pin.clone()), ..root.clone() };
+        assert!(s.model.replace_set("root", owned).is_err(), "model.set.edit's replace refuses it");
+        assert_eq!(s.model.set("root"), Some(&root));
+
+        // Saved as a set, a region is a set of the model's own; deleting a definition deletes its region.
+        s.execute("model.set.from_region", &json!({"kind": "load", "of": "both", "name": "ends"})).unwrap();
+        assert!(s.model.set("ends").is_some_and(|x| !x.is_owned()));
+        assert!(s.execute("model.set.from_region", &json!({"kind": "load", "of": "both", "name": "again"})).is_err());
+        s.execute("model.load.create", &json!({"name": "drop", "type": "pressure", "region": right, "magnitude": 1})).unwrap();
+        s.execute("model.load.delete", &json!({"name": "drop"})).unwrap();
+        assert!(s.model.set("drop-region").is_none());
+        s.undo().unwrap();
+        assert!(s.model.set("drop-region").is_some(), "undo brings the region back with its load");
+        assert!(s.model.check().iter().all(|d| d.severity != fieldcraft_model::Severity::Error), "{:?}", s.model.check());
+    }
+
+    /// A model with no set or reference point yet takes a boundary condition and a section on an
+    /// inline region, and a union set (keys their forms do not show); without one they still
+    /// need a set (#1583).
+    #[test]
+    fn an_inline_region_needs_no_set_of_the_models() {
+        let mut s = Session::default();
+        tagged_bar(&mut s);
+        assert!(s.model.sets().is_empty() && s.model.reference_points().is_empty());
+        assert!(s.execute("model.boundary_condition.create", &json!({"name": "c", "type": "fixed", "target": {"set": "nope"}})).is_err());
+        let left = json!({"geometry": [{"body": "Bar", "face": "left"}]});
+        s.execute("model.boundary_condition.create", &json!({"name": "c", "type": "fixed", "target": {"region": left}})).unwrap();
+        s.execute("model.material.create", &json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}})).unwrap();
+        s.execute(
+            "model.section.create",
+            &json!({"name": "bar", "region": {"geometry": [{"body": "Bar"}]}, "material": "Steel", "kind": {"type": "solid"}}),
+        )
+        .unwrap();
+        s.execute("model.set.create", &json!({"name": "right", "geometry": [{"body": "Bar", "face": "right"}]})).unwrap();
+        s.execute("model.set.create", &json!({"name": "ends", "sets": ["c-region", "right"]})).unwrap_err();
+        s.execute("model.set.from_region", &json!({"kind": "boundary_condition", "of": "c", "name": "left"})).unwrap();
+        s.execute("model.set.create", &json!({"name": "ends", "sets": ["left", "right"]})).unwrap();
+        assert_eq!(s.model.resolve_set("ends").unwrap().faces.len(), 2);
+        // A key no command reads is still refused.
+        let e = s.execute("model.material.create", &json!({"name": "Al", "sets": ["left"]})).unwrap_err().to_string();
+        assert!(e.contains("no parameter `sets`"), "{e}");
+    }
+
+    /// Saving a region as a set names the set the definition targets, not another set merely
+    /// tagged with the same owner (#1583).
+    #[test]
+    fn saving_a_region_names_the_set_the_definition_targets() {
+        let mut s = Session::default();
+        tagged_bar(&mut s);
+        let left = json!({"geometry": [{"body": "Bar", "face": "left"}]});
+        s.execute("model.boundary_condition.create", &json!({"name": "c", "type": "fixed", "target": {"region": left}})).unwrap();
+        let right = json!([{"body": "Bar", "face": "right"}]);
+        // "a" sorts before "c-region": the first set tagged with the owner is not its region.
+        s.execute("model.set.create", &json!({"name": "a", "geometry": right, "owner": {"boundary_condition": "c"}})).unwrap();
+        let region = s.model.set("c-region").cloned().unwrap();
+        s.execute("model.set.from_region", &json!({"kind": "boundary_condition", "of": "c", "name": "left"})).unwrap();
+        assert_eq!(s.model.boundary_condition("c").and_then(|b| b.target().set()), Some("left"));
+        assert_eq!(s.model.set("left").map(|x| (&x.geometry, x.is_owned())), Some((&region.geometry, false)));
+        assert!(s.model.set("c-region").is_none());
+        assert_eq!(s.model.set("a").map(|x| x.geometry.len()), Some(1), "the other tagged set is left alone");
     }
 
     /// A step that continues from another is appended with its link kept, and inserting it before

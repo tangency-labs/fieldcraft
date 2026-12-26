@@ -1744,13 +1744,15 @@ fn takes(id: &str, params: &Value, key: &str) -> bool {
 /// parameters), if any.
 pub fn same_set(model: &Model, set: &Value) -> Option<String> {
     let wanted = members_set(set)?;
-    model.sets().iter().find(|(_, s)| **s == wanted).map(|(n, _)| n.clone())
+    // Another definition's own region is not shared (it goes when that definition goes).
+    model.sets().iter().find(|(_, s)| !s.is_owned() && **s == wanted).map(|(n, _)| n.clone())
 }
 
 /// Whether set `name` of `model` has exactly the members of `set` (`model.set.create`'s
-/// parameters), whatever other set has them too.
+/// parameters), whatever other set has them too and whichever definition owns it.
 pub fn set_holds(model: &Model, name: &str, set: &Value) -> bool {
-    members_set(set).is_some_and(|wanted| model.set(name) == Some(&wanted))
+    let held = model.set(name).map(|s| Set { owner: None, ..s.clone() });
+    held.is_some() && held == members_set(set)
 }
 
 /// The members of a set given as `model.set.create`'s parameters (its name left out), as a

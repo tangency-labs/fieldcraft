@@ -29,6 +29,7 @@ mod step;
 
 pub use datum::edit_params as datum_edit_params;
 pub use datum::preview as datum_preview;
+pub use define::side_preview as set_side_preview;
 pub use fieldcraft_mesh::relax::{ElementChange, Moved as NodeMoved};
 pub use hex::detect as hex_detect;
 pub use mesh::analytic_surfaces;
@@ -206,6 +207,7 @@ pub static ALL: &[CommandSpec] = &[
     define::SET_CREATE,
     define::SET_EDIT,
     define::SET_DELETE,
+    define::SET_FROM_REGION,
     instances::LIST,
     instances::SET,
     instances::RENAME,

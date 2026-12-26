@@ -1090,6 +1090,41 @@ fn axis_ends(bounds: &Aabb3, p: Vec3, a: Vec3) -> (Vec3, Vec3) {
     (p + a * (t0 - margin), p + a * (t1 + margin))
 }
 
+/// The most faces [`face_sides`] marks; a larger list is strided down to this many.
+pub const MAX_SIDE_MARKS: usize = 20_000;
+
+/// Mark the side each of `faces` (element faces of `model`) is loaded from, as a pressure on it
+/// would push: an arrow onto the face's centre along its inward normal, from the side its outward
+/// normal points to. For a shell element's face that is the side the face names (face 1: the
+/// side its normal points to). Each arrow is as long as the face's mean centre-to-corner
+/// distance, so it reads at any mesh size and stays within its own face's reach; the lines are
+/// depth-tested, so an arrow on the hidden side of a shell stays hidden. Lists longer than
+/// [`MAX_SIDE_MARKS`] are strided down to that many; returns how many arrows were drawn.
+pub fn face_sides(model: &Model, faces: &[ElementFace], color: Rgb, scene: &mut Scene) -> usize {
+    let stride = faces.len().div_ceil(MAX_SIDE_MARKS).max(1);
+    let mut drawn = 0;
+    for &f in faces.iter().step_by(stride) {
+        let Some(labels) = face_corners(model, f) else { continue };
+        let Some(p) = labels.iter().map(|&n| xyz(model, n)).collect::<Option<Vec<_>>>() else { continue };
+        let Some(n) = polygon_normal(&p) else { continue };
+        let c = centre(&p);
+        let len = p.iter().map(|q| q.dist(c)).sum::<f64>() / p.len().max(1) as f64;
+        if !(len.is_finite() && len > 0.0) {
+            continue;
+        }
+        let line = |a: Vec3, b: Vec3| SceneLine { a, b, color, width: LINE_WIDTH };
+        scene.lines.push(line(c + n * len, c));
+        // An open head at the face, its barbs back along the shaft.
+        let (u, v) = perpendiculars(n);
+        let head = 0.3 * len;
+        for e in [u, -u, v, -v] {
+            scene.lines.push(line(c, c + n * head + e * (0.4 * head)));
+        }
+        drawn += 1;
+    }
+    drawn
+}
+
 /// Draw the model's datum planes (an outlined rectangle with a light translucent fill: the model's extent
 /// within the plane, `bounds`, plus a margin), axes (a line along the model's extent) and points
 /// (a small cross), each with its name; returns the box around them. Only the datums `shown`
@@ -1438,6 +1473,30 @@ mod tests {
 
     fn near(v: &[Vec3], p: Vec3) -> usize {
         v.iter().filter(|q| q.dist(p) < 1e-9).count()
+    }
+
+    /// Each marked face gets an arrow onto its centre from the side it names: face 1 of a shell
+    /// from where its normal points, face 2 from the other side; a face of a missing element is
+    /// left out.
+    #[test]
+    fn face_sides_point_onto_each_face_from_its_side() {
+        let mut m = Model::default();
+        for (label, xyz) in [(1, [0.0, 0.0, 0.0]), (2, [1.0, 0.0, 0.0]), (3, [0.0, 1.0, 0.0])] {
+            m.set_node(label, xyz).unwrap();
+        }
+        // Normal +z.
+        m.set_element(1, ElementKind::Tri3, vec![1, 2, 3]).unwrap();
+        let c = Vec3::new(1.0 / 3.0, 1.0 / 3.0, 0.0);
+        for (face, from_above) in [(1, true), (2, false)] {
+            let mut s = Scene::default();
+            let drawn = face_sides(&m, &[ElementFace { element: 1, face }, ElementFace { element: 9, face: 1 }], COLORS.load, &mut s);
+            assert_eq!(drawn, 1);
+            // The shaft ends on the centre and starts on the loaded side.
+            let shaft = s.lines.first().unwrap();
+            assert!(shaft.b.dist(c) < 1e-12, "{shaft:?}");
+            assert_eq!(shaft.a.z > 0.0, from_above, "{shaft:?}");
+            assert!(s.lines.iter().all(|l| l.color == COLORS.load));
+        }
     }
 
     #[test]

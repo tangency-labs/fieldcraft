@@ -577,6 +577,17 @@ type DatumPreview = (Option<(u64, &'static str, String)>, Option<fieldcraft_mode
 type MergePreview = (Option<(u64, String)>, Arc<Vec<u32>>);
 /// The open Relax Nodes form's preview, by model revision and form text.
 type RelaxPreview = (Option<(u64, String)>, Option<Arc<fieldcraft_engine::cmd::RelaxPreview>>);
+/// The element faces the open set form's shell side would load, or why the side cannot be
+/// decided, by what they were worked out from.
+type SidePreview = (Option<SideKey>, Option<Result<Arc<Vec<fieldcraft_model::ElementFace>>, String>>);
+/// What a side preview follows: the model, the form's text, the set picked in it for OK to make,
+/// and the units its bare numbers are in.
+struct SideKey {
+    revision: u64,
+    text: String,
+    picked: Option<Value>,
+    units: fieldcraft_model::DisplaySystem,
+}
 /// The open mesher form's automatic size (SI, smallest and largest over its bodies), by model
 /// revision, command and form text.
 type AutoSize = (Option<(u64, &'static str, String)>, Option<(f64, f64)>);
@@ -648,6 +659,10 @@ pub struct ModelApp {
     preview: std::cell::RefCell<DatumPreview>,
     merge_preview: std::cell::RefCell<MergePreview>,
     relax_preview: std::cell::RefCell<RelaxPreview>,
+    side_preview: std::cell::RefCell<SidePreview>,
+    /// Whether the mesh has 2D elements, with the model revision it is of: the set form offers a
+    /// shell side only then.
+    has_shells: std::cell::Cell<Option<(u64, bool)>>,
     face_words: std::cell::RefCell<FaceWordsCache>,
     /// The Hex form's active pick box, chosen for one opening and method, and why the last pick
     /// aimed at it was refused, with the selection generation refused: (opening, method, slot,
@@ -923,6 +938,8 @@ impl ModelApp {
             preview: Default::default(),
             merge_preview: Default::default(),
             relax_preview: Default::default(),
+            side_preview: Default::default(),
+            has_shells: Default::default(),
             face_words: Default::default(),
             hex_slot: None,
             hex_detect: Default::default(),
@@ -1727,6 +1744,9 @@ impl ModelApp {
             let name = set.get("name").and_then(Value::as_str);
             name.is_some() && [params.pointer("/target/set"), params.get("set")].into_iter().flatten().any(|v| v.as_str() == name)
         });
+        // A load's, boundary condition's or section's set is its own region (#1583): left out of
+        // Sets, deleted with it and renamed with it; model.set.from_region keeps it as a set.
+        let pending = pending.map(|set| owned_by(command, &params, set));
         if let Some(set) = &pending
             && let Err(e) = self.session.execute("model.set.create", set)
         {
@@ -2200,6 +2220,113 @@ impl ModelApp {
             *cache = (Some(key), preview.map(Arc::new));
         }
         cache.1.clone()
+    }
+
+    /// The element faces the open New or Edit Set form, or a load form giving a side, would load
+    /// with it, or why the side cannot be decided: worked out once per form text, set picked in the
+    /// form, model revision and input units (the form's bare numbers are in them). `None` without
+    /// such a form, a side or picks.
+    pub fn set_side_preview(&self) -> Option<Result<Arc<Vec<fieldcraft_model::ElementFace>>, String>> {
+        let d = self.dialog.as_ref().filter(|d| set_form::is_set_form(d.command) || is_load_form(d.command))?;
+        let units = self.session.input_units();
+        let mut cache = self.side_preview.borrow_mut();
+        let fresh = |k: &SideKey| k.revision == self.revision && k.text == d.text && k.picked == d.pending_set && k.units == *units;
+        if !cache.0.as_ref().is_some_and(fresh) {
+            let params = serde_json::from_str::<Value>(&d.text).ok();
+            let params = if is_load_form(d.command) { params.and_then(|p| self.load_side_set(d, &p)) } else { params };
+            let preview = params.and_then(|p| fieldcraft_engine::cmd::set_side_preview(&self.session, &p));
+            let key = SideKey { revision: self.revision, text: d.text.clone(), picked: d.pending_set.clone(), units: units.clone() };
+            *cache = (Some(key), preview.map(|r| r.map(Arc::new)));
+        }
+        cache.1.clone()
+    }
+
+    /// A load form's region with the side it chooses, as a set form's parameters (#1357): the
+    /// region it picked (made on OK) or the set it names, and its `side`. `None` while it gives no
+    /// side or names no set.
+    fn load_side_set(&self, d: &ParamsDialog, p: &Value) -> Option<Value> {
+        let side = p.get("side").filter(|v| !v.is_null())?.clone();
+        let name = p.get("set").and_then(Value::as_str)?;
+        let mut set = self.form_set(d, name)?;
+        let o = set.as_object_mut()?;
+        o.insert("name".into(), json!(name));
+        o.insert("side".into(), side);
+        Some(set)
+    }
+
+    /// The set `name` as form `d` has it: the one it picked for OK to make, else the model's.
+    fn form_set(&self, d: &ParamsDialog, name: &str) -> Option<Value> {
+        let picked = d.pending_set.as_ref().filter(|set| set.get("name").and_then(Value::as_str) == Some(name));
+        let mut set = match picked {
+            Some(set) => set.clone(),
+            None => serde_json::to_value(self.session.model.set(name)?).ok()?,
+        };
+        set.as_object_mut()?.remove("name");
+        Some(set)
+    }
+
+    /// Whether the mesh has 2D elements (shells), worked out once per model revision.
+    pub(crate) fn has_shells(&self) -> bool {
+        match self.has_shells.get() {
+            Some((revision, has)) if revision == self.revision => has,
+            _ => {
+                let has = self.session.model.elements().values().any(|e| e.kind.dimension() == 2);
+                self.has_shells.set(Some((self.revision, has)));
+                has
+            }
+        }
+    }
+
+    /// The set whose shell faces the view marks with their loaded side: the open load form's,
+    /// else that of the load or the set selected in the browser.
+    fn side_set(&self) -> Option<String> {
+        if let Some(d) = self.dialog.as_ref().filter(|d| matches!(d.command, "model.load.create" | "model.load.edit")) {
+            // A pressure names its set; a force, moment or temperature its target, a set or a
+            // reference point (which has no shells).
+            let p = serde_json::from_str::<Value>(&d.text).ok()?;
+            return p.get("set").or_else(|| p.get("target")?.get("set")).and_then(Value::as_str).map(str::to_string);
+        }
+        match &self.selected {
+            Some((browser::Def::Set, name)) => Some(name.clone()),
+            Some((browser::Def::Load, name)) => self.session.model.load(name)?.set().map(str::to_string),
+            _ => None,
+        }
+    }
+
+    /// The element faces whose loaded side the view marks: the open set or load form's preview
+    /// while it gives a side, else the faces of [`Self::side_set`], read from the set picked in the
+    /// open form when OK has yet to make it, and without its side when the form clears that
+    /// (`"side": null`). Faces of elements the view hides are left out, as the mesh is.
+    fn side_faces(&self) -> Option<Arc<Vec<fieldcraft_model::ElementFace>>> {
+        if self.dialog.as_ref().is_some_and(|d| set_form::is_set_form(d.command)) {
+            return self.set_side_preview()?.ok().map(|faces| self.shown_faces(faces));
+        }
+        // A load form choosing a side shows the faces it will load before OK.
+        if let Some(preview) = self.set_side_preview() {
+            return preview.ok().map(|faces| self.shown_faces(faces));
+        }
+        let name = self.side_set()?;
+        let model = &self.session.model;
+        let faces = match self.dialog.as_ref().filter(|d| is_load_form(d.command)) {
+            Some(d) => {
+                let mut set: fieldcraft_model::Set = serde_json::from_value(self.form_set(d, &name)?).ok()?;
+                if serde_json::from_str::<Value>(&d.text).ok()?.get("side").is_some_and(Value::is_null) {
+                    set.side = None;
+                }
+                model.resolve_draft(Some(&name), &set).ok()?.faces
+            }
+            None => model.resolve_set_partial(&name)?.faces,
+        };
+        Some(self.shown_faces(Arc::new(faces)))
+    }
+
+    /// `faces` without those of elements the view hides.
+    fn shown_faces(&self, faces: Arc<Vec<fieldcraft_model::ElementFace>>) -> Arc<Vec<fieldcraft_model::ElementFace>> {
+        let hidden = self.session.hidden_elements();
+        if hidden.is_empty() {
+            return faces;
+        }
+        Arc::new(faces.iter().copied().filter(|f| !hidden.contains(&f.element)).collect())
     }
 
     /// The element size, in SI, the open mesher form meshes at without a global size (smallest and
@@ -3244,10 +3371,20 @@ impl ModelApp {
         let mid_key = self.dialog.as_ref().filter(|d| d.command == midsurface_form::COMMAND).map(|d| d.text.clone());
         // Only what the Line Mesh form selects redraws its curves, not its size or element kind.
         let line_key = self.dialog.as_ref().filter(|d| d.command == "mesh.line.generate").map(|d| line_selection(&d.text));
+        // The shell sides drawn follow the set or load form's text, read in the input units, the
+        // set it has picked for OK to make, and the browser's selection.
+        let side_key = (
+            self.dialog
+                .as_ref()
+                .filter(|d| set_form::is_set_form(d.command) || matches!(d.command, "model.load.create" | "model.load.edit"))
+                .map(|d| (d.text.clone(), format!("{:?}", self.session.input_units()), d.pending_set.as_ref().map(Value::to_string))),
+            self.selected.clone(),
+        );
         // Over result contours the selection is an outline, as the hover is (#207).
         let fill = self.plot.1.is_none();
-        let selected =
-            hash(&|h| (scene, self.pick.generation, &set, &cut, &*merge, &relax_key, &move_key, &hex_key, &mid_key, &line_key, fill).hash(h));
+        let selected = hash(&|h| {
+            (scene, self.pick.generation, &set, &cut, &*merge, &relax_key, &move_key, &hex_key, &mid_key, &line_key, &side_key, fill).hash(h)
+        });
         let key = hash(&|h| (selected, self.pick.hover_generation).hash(h));
         if self.pick.overlay.0 == Some(key) {
             return (key, self.pick.overlay.1.clone());
@@ -3269,6 +3406,12 @@ impl ModelApp {
                 s.tris.extend(m.tris);
                 s.lines.extend(m.lines);
                 s.points.extend(m.points);
+            }
+            // The loaded side of the shells of the set or load in hand (#1358): an arrow onto
+            // each face from the side a pressure pushes from. Not over a results plot, whose
+            // shape is deformed.
+            if fill && let Some(faces) = self.side_faces() {
+                scene::shell_sides(&mut s, &self.session.model, &faces, &t);
             }
             // The bodies the open Partition form would cut (#347).
             if !cut.is_empty() {
@@ -3631,7 +3774,7 @@ impl ModelApp {
                         return Err("a section takes faces that shells fill: pick bodies, or only faces of a shell mesh".into());
                     }
                 }
-                let base = params.get("name").and_then(Value::as_str).map(|n| format!("{n}-set"));
+                let base = params.get("name").and_then(Value::as_str).map(|n| format!("{n}-region"));
                 let set = self.selection_set(base.as_deref())?;
                 // A set with exactly these members is used as it is; otherwise the new one is made
                 // on OK ([`ParamsDialog::pending_set`]) — except when editing in place, where
@@ -4953,6 +5096,29 @@ fn takes_picks_as_region(command: &str, text: &str, set: &str) -> bool {
     selection::region(command, &params) == Some(set)
 }
 
+/// Whether `command` is the load form's.
+fn is_load_form(command: &str) -> bool {
+    matches!(command, "model.load.create" | "model.load.edit")
+}
+
+/// `model.set.create`'s parameters `set` made the region of the load, boundary condition or
+/// section `command` creates or edits (by the name its `params` give), so it is not listed as a
+/// set of its own; any other command's set is returned unchanged.
+fn owned_by(command: &str, params: &Value, mut set: Value) -> Value {
+    let kind = match command {
+        "model.load.create" | "model.load.edit" => "load",
+        "model.boundary_condition.create" | "model.boundary_condition.edit" => "boundary_condition",
+        "model.section.create" | "model.section.edit" => "section",
+        _ => return set,
+    };
+    if let (Some(name), Some(obj)) = (params.get("name").and_then(Value::as_str), set.as_object_mut()) {
+        let mut owner = serde_json::Map::new();
+        owner.insert(kind.into(), json!(name));
+        obj.insert("owner".into(), Value::Object(owner));
+    }
+    set
+}
+
 #[cfg(test)]
 mod tests {
     use fieldcraft_render::Vec3;
@@ -5888,7 +6054,8 @@ mod tests {
     }
 
     /// Pick a face or a curve, click Boundary Condition on the ribbon: the form already targets
-    /// a set of the pick, which OK makes as an ordinary set (#1459). Cancel leaves no set.
+    /// a set of the pick, which OK makes as the condition's own region (#1459, #1583): not listed
+    /// under Sets, and deleted with it. Cancel leaves no set.
     #[test]
     fn a_ribbon_form_targets_the_picked_face_or_curve() {
         let mut app = ModelApp::new(Session::default());
@@ -5917,7 +6084,7 @@ mod tests {
             assert!(app.dialog.as_ref().unwrap().pending_set.is_some());
             app.close_dialog();
             assert_eq!(app.session.model.sets().len(), sets);
-            // OK: the condition holds a new, ordinary set of exactly the pick.
+            // OK: the condition holds a new set of exactly the pick, its own region.
             app.start("model.boundary_condition.create").unwrap();
             let d = app.dialog.as_mut().unwrap();
             let mut params: Value = serde_json::from_str(&d.text).unwrap();
@@ -5929,7 +6096,11 @@ mod tests {
             assert_eq!(app.session.model.sets().len(), sets + 1);
             let set = app.session.model.set(&target).unwrap();
             assert_eq!(set.geometry, vec![picked], "{target}");
+            assert_eq!(set.owner, Some(fieldcraft_model::Owner::BoundaryCondition(format!("Hold{n}"))));
         }
+        // Deleting a condition deletes its region.
+        app.run("model.boundary_condition.delete", json!({"name": "Hold0"})).unwrap();
+        assert!(app.session.model.owned_set(&fieldcraft_model::Owner::BoundaryCondition("Hold0".into())).is_none());
         // An edit keeps the region it has, whatever is picked.
         for edit in ["model.boundary_condition.edit", "model.load.edit", "model.section.edit"] {
             assert!(!app.selection_targets(edit), "{edit}");

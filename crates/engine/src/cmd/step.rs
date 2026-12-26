@@ -15,7 +15,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const EXPORT: CommandSpec = CommandSpec {
     id: "geometry.export.step",
     label: "Export Named STEP",
-    params: r#"{"path": "named.step"} — writes the current placed CAD bodies to a STEP file before or after meshing. Body and face references in model.set.create sets supply the solid and boundary names; every selected face receives the set name. Other bodies and faces keep their CAD names. Mesh, edge and vertex members do not supply names. A missing body or face or two different set names for the same entity stop the export. An existing CAD file is protected; choose a new STEP file name."#,
+    params: r#"{"path": "named.step"} — writes the current placed CAD bodies to a STEP file before or after meshing. Body and face references in model.set.create sets supply the solid and boundary names; every selected face receives the set name. Other bodies and faces keep their CAD names. Mesh, edge and vertex members, and the regions a load, boundary condition or section owns, do not supply names. A missing body or face or two different set names for the same entity stop the export. An existing CAD file is protected; choose a new STEP file name."#,
     form: Some(super::forms::EXPORT_STEP),
     kind: CommandKind::Session,
     requires: &[Requirement::Design],
@@ -38,6 +38,11 @@ fn named_bodies<'a>(design: &'a Design, model: &'a Model) -> Result<Vec<StepBody
     let mut face_names = BTreeMap::new();
     let mut by_body: BTreeMap<&str, SetNames<'_>> = BTreeMap::new();
     for (set, members) in model.sets() {
+        // A region a load, boundary condition or section owns is not a named set: it supplies no
+        // name, so it never clashes with a named set on the same face.
+        if members.is_owned() {
+            continue;
+        }
         for reference in &members.geometry {
             if matches!(reference.entity, Entity::Edge(_) | Entity::Vertex(_)) {
                 continue;
@@ -135,6 +140,19 @@ mod tests {
         assert_eq!(s.journal.len(), journal);
         assert!(s.execute("geometry.export.step", &json!({"path":path})).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), step);
+    }
+
+    #[test]
+    fn an_owned_region_on_a_named_face_supplies_no_second_name() {
+        let (_dir, mut s, path, faces) = airbox();
+        let face = json!({"body": "Box", "face": faces[0]["name"]});
+        s.execute("model.set.create", &json!({"name": "end", "geometry": [face]})).unwrap();
+        s.execute("model.boundary_condition.create", &json!({"name": "pin", "type": "fixed", "target": {"region": {"geometry": [face]}}})).unwrap();
+        assert!(s.model.set("pin-region").is_some_and(fieldcraft_model::Set::is_owned));
+        s.execute("geometry.export.step", &json!({"path": path})).unwrap();
+        let step = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(step.matches("ADVANCED_FACE('end',").count(), 1);
+        assert!(!step.contains("pin-region"));
     }
 
     #[test]

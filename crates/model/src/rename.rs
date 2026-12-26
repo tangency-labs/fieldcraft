@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::{Error, Model, Procedure, Result, Target, check_name};
+use crate::{Error, Model, Owner, Procedure, Result, Target, check_name};
 
 /// A kind of definition [`Model::rename`] renames.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,6 +161,18 @@ impl Model {
 
     /// Every reference to `from` of `kind` now names `to`.
     fn rewrite_references(&mut self, kind: Kind, from: &str, to: &str) {
+        // The region a load, boundary condition or section owns follows it.
+        let owner = |n: &str| match kind {
+            Kind::Load => Some(Owner::Load(n.to_string())),
+            Kind::BoundaryCondition => Some(Owner::BoundaryCondition(n.to_string())),
+            Kind::Section => Some(Owner::Section(n.to_string())),
+            _ => None,
+        };
+        if let (Some(old), Some(new)) = (owner(from), owner(to)) {
+            for s in self.sets.values_mut().filter(|s| s.owner.as_ref() == Some(&old)) {
+                s.owner = Some(new.clone());
+            }
+        }
         match kind {
             Kind::Set | Kind::ReferencePoint => {
                 let set = kind == Kind::Set;
@@ -311,6 +323,12 @@ impl Model {
 
     /// The references only a set has: sections, contacts, ties, bonds and dynamic steps.
     fn rewrite_set_only(&mut self, from: &str, to: &str) {
+        for s in self.sets.values_mut() {
+            for included in &mut s.sets {
+                swap(included, from, to);
+            }
+            s.sets.sort();
+        }
         for s in self.sections.values_mut() {
             swap(&mut s.set, from, to);
         }

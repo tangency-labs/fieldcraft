@@ -33,6 +33,13 @@ macro_rules! existing {
 }
 
 pub const SET_DELETE: &[Field] = existing!("Set", C::Set);
+pub const SET_FROM_REGION: &[Field] = &[
+    choice("kind", "Kind", &[("load", "Load"), ("boundary_condition", "Boundary condition"), ("section", "Section")])
+        .help("The kind of definition whose picked region becomes a set.")
+        .req(),
+    text("of", "Definition").help("The load, boundary condition or section, by name.").req(),
+    text("name", "Set name").help("The new set: listed with the other sets, and kept when the definition is deleted.").req(),
+];
 pub const MATERIAL_DELETE: &[Field] = existing!("Material", C::Material);
 pub const MATERIAL_LIBRARY_LIST: &[Field] =
     &[choice("family", "Family", fieldcraft_model::library::FAMILIES).help("Optional family filter; empty lists every cited entry.")];
@@ -87,6 +94,30 @@ pub const SET: &[Field] = &[
     sides("edges", "Element edges", Side::Edge)
         .help("Element edges as element:edge (local edge number), ranges of elements sharing one: 1-20:3, 25:1.")
         .hint("element:edge, e.g. 1-20:3"),
+    variants("side", "Shell side", SHELL_SIDE)
+        .help(
+            "The side of the set's shell elements that pressures and tractions act on: each shell element then adds its face on that side, decided again after every remesh. Inside: the side facing the volume the shells enclose (openings allowed). Solid, plane stress, plane strain and axisymmetric elements are not affected (contact on shells is not supported yet)."
+        )
+        .hint("none: shells give no faces"),
+];
+
+/// The point the shell side faces, or faces away from.
+const SIDE_POINT: Field = xyz("point", "Point", D::Length).help("A point the side faces (or faces away from).").req();
+/// An axis the shell side faces, or faces away from.
+const SIDE_AXIS: &[Field] = &[
+    xyz("point", "Point on axis", D::Length).help("A point on the axis.").req(),
+    xyz("direction", "Axis direction", D::None).help("The axis direction; its length does not matter.").req(),
+];
+
+const SHELL_SIDE: &[Variant] = &[
+    variant("inside", "Inside", &[]),
+    variant("outside", "Outside", &[]),
+    variant("towards", "Towards a point", &[SIDE_POINT]),
+    variant("away_from", "Away from a point", &[SIDE_POINT]),
+    variant("towards_axis", "Towards an axis", SIDE_AXIS),
+    variant("away_from_axis", "Away from an axis", SIDE_AXIS),
+    variant("positive", "Positive normal (face 1)", &[]),
+    variant("negative", "Negative normal (face 2)", &[]),
 ];
 
 /// One load's load path in a nonlinear static step's `load_paths`: rows of step fraction (0 to 1)
@@ -941,6 +972,12 @@ const DISTRIBUTION: Field = choice("distribution", "Distribution", &[("total", "
     .help("Total: the value is split over the target's nodes. Per node: every node gets the full value.")
     .def("\"total\"");
 const LOAD_SET: Field = reference("set", "Region", C::Set).help("The faces or elements the load acts on.").req();
+/// The side of the load's own region's shells that a pressure or traction acts on (#1357).
+const LOAD_SIDE: Field = variants("side", "Shell side", SHELL_SIDE)
+    .help(
+        "On shells: the side the load acts on, for a region picked here (a named set takes its side in its own form). Inside: the side facing the volume the shells enclose (openings allowed). Left out, a new region's shells give no faces to press on, and a region edited here keeps the side it has.",
+    )
+    .hint("left out: no side, or the one the region has");
 
 pub const LOAD: &[Field] = &[
     NAME,
@@ -963,6 +1000,7 @@ pub const LOAD: &[Field] = &[
                 "Pressure",
                 &[
                     LOAD_SET,
+                    LOAD_SIDE,
                     num("magnitude", "Pressure", D::Stress)
                         .help("Pressure normal to the faces; positive pushes into the surface. 1 MPa = 1 N/mm².")
                         .req()
@@ -972,7 +1010,7 @@ pub const LOAD: &[Field] = &[
             variant(
                 "traction",
                 "Traction",
-                &[LOAD_SET, xyz("vector", "Traction", D::Stress).help("Force per area on the faces, X, Y and Z components.").req()],
+                &[LOAD_SET, LOAD_SIDE, xyz("vector", "Traction", D::Stress).help("Force per area on the faces, X, Y and Z components.").req()],
             ),
             variant(
                 "gravity",

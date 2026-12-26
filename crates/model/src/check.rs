@@ -341,6 +341,7 @@ impl Model {
         }
         // Sets.
         for (name, set) in &self.sets {
+            let subject = self.set_subject(name);
             // Labels of a mesh a remesh replaced name other elements now, or none (#1599).
             if let Some(why) = &set.stale {
                 let mut listed = Vec::new();
@@ -359,14 +360,14 @@ impl Model {
                     listed.join(", ")
                 );
                 if self.set_users(name).is_empty() {
-                    d.warning(format!("set `{name}`"), message);
+                    d.warning(&subject, message);
                 } else {
-                    d.error(format!("set `{name}`"), message);
+                    d.error(&subject, message);
                 }
             }
             let (r, missing) = self.resolve_definition(set);
             for m in missing {
-                d.error(format!("set `{name}`"), m);
+                d.error(&subject, m);
             }
             if r.is_empty() {
                 // Name what it lists that the mesh lacks: a face the design renamed or lost.
@@ -380,9 +381,9 @@ impl Model {
                     )
                 };
                 if self.set_users(name).is_empty() {
-                    d.warning(format!("set `{name}`"), message);
+                    d.warning(&subject, message);
                 } else {
-                    d.error(format!("set `{name}`"), message);
+                    d.error(&subject, message);
                 }
             }
             resolved.sets.insert(name.clone(), r);
@@ -790,7 +791,15 @@ impl Model {
                     d.error(&subject, format!("{target} has no nodes with rotations; apply the moment to a reference point coupled to it"))
                 }
                 Load::Pressure { set, .. } if set_of(set).faces.is_empty() && resolved.planar_edges(set).is_empty() => {
-                    d.error(&subject, format!("set `{set}` has no element faces (or 2D element edges) to press on"))
+                    // Shells have two faces, one per side: the set names which one.
+                    let shells =
+                        !resolved.is_planar() && set_of(set).elements.iter().any(|l| self.elements.get(l).is_some_and(|e| e.kind.dimension() == 2));
+                    let hint = if shells {
+                        "; its shell elements have two sides: give the set a `side` (positive, negative, inside, outside, or towards a point or an axis) to choose the one it presses on"
+                    } else {
+                        ""
+                    };
+                    d.error(&subject, format!("set `{set}` has no element faces (or 2D element edges) to press on{hint}"))
                 }
                 Load::CurrentDensity { set, .. } if set_of(set).elements.is_empty() => {
                     d.error(&subject, format!("set `{set}` has no elements to carry the current"))
@@ -851,6 +860,49 @@ impl Model {
                              the loaded side flips across their shared edges (an element face picked from the wrong side, \
                              or shell elements whose normals disagree)",
                             first_labels(&flipped)
+                        ),
+                    );
+                }
+            }
+            // A uniform pressure on the inside or outside of shells that enclose a volume pushes a
+            // net force through each opening (free edges of the loaded surface): name them.
+            if let Load::Pressure { set, magnitude } = load
+                && let Some((faces, side)) = self.enclosing_faces(set, &resolved.sets)
+            {
+                let all = &set_of(set).faces;
+                // An opening that the rest of the loaded surface covers is none.
+                let mut loops = self.open_loops(&faces).unwrap_or_else(|| {
+                    d.warning(
+                        &subject,
+                        format!("the openings of set `{set}`'s surface were not looked for: it has too many free edges along each other to compare"),
+                    );
+                    Vec::new()
+                });
+                if !loops.is_empty() && faces.len() < all.len() && self.open_loops(all).is_some_and(|l| l.is_empty()) {
+                    loops.clear();
+                }
+                if !loops.is_empty() {
+                    let show = |q: crate::units::Quantity, v: f64| q.format(v, &shown).unwrap_or_else(|_| format!("{v:e} {}", q.si_symbol()));
+                    let length = |v: f64| show(crate::units::Quantity::Length, v);
+                    let force = |a: [f64; 3]| show(crate::units::Quantity::Force, magnitude.abs() * a.iter().map(|c| c * c).sum::<f64>().sqrt());
+                    let net = loops.iter().fold([0.0; 3], |s, l| [s[0] + l.area[0], s[1] + l.area[1], s[2] + l.area[2]]);
+                    let each: Vec<String> = loops
+                        .iter()
+                        .take(LISTED)
+                        .map(|l| format!("around ({}, {}, {}): {}", length(l.centre[0]), length(l.centre[1]), length(l.centre[2]), force(l.area)))
+                        .collect();
+                    let more = loops.len().saturating_sub(LISTED);
+                    let more = if more > 0 { format!("; and {more} more") } else { String::new() };
+                    let plural = if loops.len() == 1 { "" } else { "s" };
+                    d.warning(
+                        &subject,
+                        format!(
+                            "set `{set}` is loaded on the {side} of the volume its shells enclose, but the surface is open along {} loop{plural} of free edges, \
+                             where the pressure has nothing to push against: a net force of {}. {}{more}. Cover the openings, \
+                             or carry their thrust (the pressure times each opening's area) with a load",
+                            loops.len(),
+                            force(net),
+                            each.join("; ")
                         ),
                     );
                 }
@@ -1581,6 +1633,28 @@ impl Model {
         }
     }
 
+    /// The faces of set `name` loaded on the inside or outside of the volume its shells enclose,
+    /// and that side's name: all of them when that is the set's own side; without a side of its
+    /// own, those of the sets it includes that have one. `None` when no shells are loaded so.
+    fn enclosing_faces(&self, name: &str, resolved: &BTreeMap<String, crate::ResolvedSet>) -> Option<(Vec<crate::ElementFace>, &'static str)> {
+        let enclosing = |n: &str| match self.sets.get(n)?.side? {
+            crate::ShellSide::Inside {} => Some("inside"),
+            crate::ShellSide::Outside {} => Some("outside"),
+            _ => None,
+        };
+        let set = self.sets.get(name)?;
+        let of: Vec<(&str, &'static str)> = match set.side {
+            Some(_) => vec![(name, enclosing(name)?)],
+            None => set.sets.iter().filter_map(|n| Some((n.as_str(), enclosing(n)?))).collect(),
+        };
+        let &(_, first) = of.first()?;
+        let side = if of.iter().all(|(_, s)| *s == first) { first } else { "inside or outside" };
+        let mut faces: Vec<crate::ElementFace> = of.iter().filter_map(|(n, _)| resolved.get(*n)).flat_map(|r| r.faces.iter().copied()).collect();
+        faces.sort_unstable();
+        faces.dedup();
+        Some((faces, side))
+    }
+
     /// A load in a 2D model: in the XY plane, and a rotation about the axis the model can carry.
     /// With twist the Z component of a force or traction is the hoop one (a ring force, a hoop
     /// shear traction), and a moment is a torque about the Y axis. `generalized`: the load acts
@@ -1821,6 +1895,32 @@ mod side_tests {
 
     fn face(element: u32, face: u8) -> ElementFace {
         ElementFace { element, face }
+    }
+
+    /// A pressure on a set of shell elements is refused until the set names a side, with a
+    /// message that says so; with one, it presses on the faces on that side.
+    #[test]
+    fn a_pressure_on_shells_presses_on_the_side_its_set_names() {
+        let press = |side: Option<crate::ShellSide>| {
+            let mut m = strip(3, &[2]);
+            m.add_set("S", Set { elements: vec![1, 2, 3], side, ..Set::default() }).unwrap();
+            m.add_load("P", Load::Pressure { set: "S".into(), magnitude: 1.0 }).unwrap();
+            let resolved = m.resolve_set("S").unwrap();
+            let messages: Vec<String> = m.check().into_iter().filter(|d| d.subject == "load `P`").map(|d| d.message).collect();
+            (resolved.faces, messages)
+        };
+        let (faces, messages) = press(None);
+        assert!(faces.is_empty());
+        assert!(messages.iter().any(|m| m.contains("to press on") && m.contains("`side`")), "{messages:?}");
+        // Towards a point above the strip: face 1 of the elements whose normal points up, face 2
+        // of the one numbered the other way, and no flip between them.
+        let (faces, messages) = press(Some(crate::ShellSide::Towards { point: [1.5, 0.5, 2.0] }));
+        assert_eq!(faces, vec![face(1, 1), face(2, 2), face(3, 1)]);
+        assert!(!messages.iter().any(|m| m.contains("press on") || m.contains("other side")), "{messages:?}");
+        // Positive takes face 1 throughout, which flips on element 2: the check names it.
+        let (faces, messages) = press(Some(crate::ShellSide::Positive {}));
+        assert_eq!(faces, vec![face(1, 1), face(2, 1), face(3, 1)]);
+        assert!(messages.iter().any(|m| m.contains("elements 2 of set `S`")), "{messages:?}");
     }
 
     /// Face 1 of a shell is the side its normal points to: on a strip whose second element is

@@ -496,7 +496,8 @@ impl Def {
     /// How many definitions of this kind the model has.
     pub fn count(self, m: &Model) -> usize {
         match self {
-            Def::Set => m.sets().len(),
+            // A load's, boundary condition's or section's own region is shown with it, not here.
+            Def::Set => m.sets().values().filter(|s| !s.is_owned()).count(),
             Def::Material => m.materials().len(),
             Def::Section => m.sections().len(),
             Def::Step => m.steps().len(),
@@ -564,7 +565,7 @@ impl Def {
     /// The names of this kind's definitions, in the model's order.
     pub fn names(self, m: &Model) -> Vec<String> {
         match self {
-            Def::Set => m.sets().keys().cloned().collect(),
+            Def::Set => m.sets().iter().filter(|(_, s)| !s.is_owned()).map(|(n, _)| n.clone()).collect(),
             Def::Material => m.materials().keys().cloned().collect(),
             Def::Section => m.sections().keys().cloned().collect(),
             Def::Step => m.steps().iter().map(|s| s.name.clone()).collect(),
@@ -694,6 +695,21 @@ pub fn definition(m: &Model, kind: Def, name: &str) -> Option<Value> {
         };
         if let Some(a) = amplitude {
             o.insert("amplitude".into(), json!(a));
+        }
+        // The side a load's own region loads is kept on the region; its edit form shows it, so an
+        // edit keeps it (#1357). Only pressures and tractions take one: a load edited into another
+        // kind keeps it on its region, unshown.
+        if kind == Def::Load
+            && let Some(side) = m
+                .load(name)
+                .filter(|l| matches!(l, fieldcraft_model::Load::Pressure { .. } | fieldcraft_model::Load::Traction { .. }))
+                .and_then(|l| l.set())
+                .and_then(|set| m.set(set))
+                .filter(|set| set.owner == Some(fieldcraft_model::Owner::Load(name.to_string())))
+                .and_then(|set| set.side)
+            && let Ok(side) = serde_json::to_value(side)
+        {
+            o.insert("side".into(), side);
         }
     }
     Some(v)
