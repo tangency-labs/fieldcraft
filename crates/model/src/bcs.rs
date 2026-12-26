@@ -263,6 +263,21 @@ pub enum BoundaryCondition {
     /// cross-section (a rectangle's TE₁₀, or the TEM mode of a ring between two conductors, such as
     /// a coaxial line's: D. M. Pozar, *Microwave Engineering*, 4th ed., Wiley 2012, §3.3, §3.5). Other steps ignore it.
     WaveguidePort { target: Target, port: u32 },
+    /// A lumped port on the faces of the target set, in driven electromagnetic steps: a source of
+    /// reference resistance R across the gap between two conductors, where the model has no guide
+    /// or line for a mode to enter by. The faces are a flat rectangle of the model's boundary, a
+    /// uniform resistive sheet of Zₛ = R w / l with an incident wave impressed on it, l the gap
+    /// along `direction` and w the width across it (docs/rfc/0001-phase3-driven.md §3.2). `port`
+    /// is its number in the S-matrix, shared with the waveguide ports. Other steps ignore it.
+    LumpedPort {
+        target: Target,
+        port: u32,
+        /// The reference resistance R, Ω.
+        resistance: f64,
+        /// Along the gap, from one conductor to the other (not necessarily of unit length): the
+        /// way the port's voltage is counted.
+        direction: [f64; 3],
+    },
     /// A frictionless support on the element faces of the target set (in a 2D model, its element
     /// edges): at every node of those faces the translation along the faces' normal is zero and
     /// the motion along them is free; rotations are free. The normal at a node is the average of
@@ -602,6 +617,7 @@ impl BoundaryCondition {
             | BoundaryCondition::PerfectConductor { target }
             | BoundaryCondition::Conductor { target, .. }
             | BoundaryCondition::WaveguidePort { target, .. }
+            | BoundaryCondition::LumpedPort { target, .. }
             | BoundaryCondition::Frictionless { target }
             | BoundaryCondition::Cylindrical { target, .. }
             | BoundaryCondition::Absorbing { target }
@@ -619,6 +635,7 @@ impl BoundaryCondition {
             | BoundaryCondition::PerfectConductor { .. }
             | BoundaryCondition::Conductor { .. }
             | BoundaryCondition::WaveguidePort { .. }
+            | BoundaryCondition::LumpedPort { .. }
             | BoundaryCondition::Frictionless { .. }
             | BoundaryCondition::Cylindrical { .. }
             | BoundaryCondition::Absorbing { .. }
@@ -645,6 +662,7 @@ impl BoundaryCondition {
             | BoundaryCondition::PerfectConductor { .. }
             | BoundaryCondition::Conductor { .. }
             | BoundaryCondition::WaveguidePort { .. }
+            | BoundaryCondition::LumpedPort { .. }
             | BoundaryCondition::Absorbing { .. }
             | BoundaryCondition::MatchedLayer { .. } => false,
         }
@@ -683,6 +701,7 @@ impl BoundaryCondition {
             BoundaryCondition::PerfectConductor { .. }
                 | BoundaryCondition::Conductor { .. }
                 | BoundaryCondition::WaveguidePort { .. }
+                | BoundaryCondition::LumpedPort { .. }
                 | BoundaryCondition::Absorbing { .. }
                 | BoundaryCondition::MatchedLayer { .. }
         )
@@ -694,6 +713,7 @@ impl BoundaryCondition {
             BoundaryCondition::PerfectConductor { .. } => "perfect conductor",
             BoundaryCondition::Conductor { .. } => "conductor",
             BoundaryCondition::WaveguidePort { .. } => "waveguide port",
+            BoundaryCondition::LumpedPort { .. } => "lumped port",
             BoundaryCondition::Absorbing { .. } => "absorbing boundary",
             BoundaryCondition::MatchedLayer { .. } => "matched layer",
             _ => return None,
@@ -714,6 +734,7 @@ impl BoundaryCondition {
             BoundaryCondition::PerfectConductor { .. }
             | BoundaryCondition::Conductor { .. }
             | BoundaryCondition::WaveguidePort { .. }
+            | BoundaryCondition::LumpedPort { .. }
             | BoundaryCondition::Absorbing { .. }
             | BoundaryCondition::MatchedLayer { .. } => None,
             // Their directions are not global degrees of freedom.
@@ -733,10 +754,16 @@ impl BoundaryCondition {
         {
             return Err(Error::Invalid(format!("a matched layer's reflection lies between 0 and 1 (1e-6 is −120 dB), got {reflection}")));
         }
-        if let BoundaryCondition::WaveguidePort { port, .. } = self
+        if let BoundaryCondition::WaveguidePort { port, .. } | BoundaryCondition::LumpedPort { port, .. } = self
             && !(1..=MAX_PORTS).contains(port)
         {
             return Err(Error::Invalid(format!("ports are numbered 1 to {MAX_PORTS}, got {port}")));
+        }
+        if let BoundaryCondition::LumpedPort { resistance, direction, .. } = self {
+            crate::positive("a lumped port's resistance", *resistance)?;
+            if unit(*direction).is_none() {
+                return Err(Error::Invalid(format!("a lumped port's direction must be a finite, non-zero vector, got {direction:?}")));
+            }
         }
         if let BoundaryCondition::Conductor { conductivity, permeability, .. } = self {
             crate::positive("conductivity", *conductivity)?;

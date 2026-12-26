@@ -66,7 +66,24 @@
 //! the cutoff of its section's next mode, found from above ([`crate::tem`]): near it, no warning is
 //! no proof of one mode.
 //!
-//! **Size.** Each port adds the dense block c_p c_pᵀ over its unknowns to the matrix. Its
+//! **Lumped ports.** A lumped port is a flat rectangle of the model's boundary between two
+//! conductors, l long along the gap and w wide across it: a uniform resistive sheet of
+//! Z_s = R w / l, which between its ends is a resistor R, with an incident wave impressed on it.
+//! With the uniform field e = l̂ / √(w l) (∫ e · e dS = 1) in a mode's place and Z_s in its wave
+//! impedance's, the ports' equations above hold: the sheet's current is that of the conductors'
+//! condition, so its term is j k₀ η₀ / Z_s ∮ E_t · W_t dS, the source 2 j k₀ η₀ / Z_s ∫ e · W dS
+//! for a = 1, b = ∫ E · e dS − a, and the wave carries the power |a|² / (2 Z_s). The port's voltage
+//! is the mean of ∫ E · dl over its width, V = (1/w) ∫ E · l̂ dS = √(l/w) (a + b), so |a|² / (2 Z_s)
+//! is |V_inc|² / (2R): S is the matrix of a network of ports of reference R. The term is local to
+//! the port's faces and adds no dense block. It also absorbs what of the tangential field is not
+//! uniform, which V does not count, so the share `absorbed` holds that power too.
+//!
+//! The gap's two ends lie on conductors and no other edge of the port does, for a conductor along
+//! a side of the gap or across it shorts it. The mean over a side d of a wave of phase k d along it
+//! is sin(k d / 2) / (k d / 2) ≈ 1 − (k d)² / 24 of the wave: the step warns where that loses more
+//! than [`LUMPED_LOSS`], the port being no lumped element there.
+//!
+//! **Size.** Each waveguide port adds the dense block c_p c_pᵀ over its unknowns to the matrix. Its
 //! entries count against the factor's cap ([`Limits::max_factor_entries`]): a port face too
 //! large for it is refused, not left to grow the factor without bound.
 //!
@@ -123,8 +140,8 @@ pub struct DrivenPoint {
     /// [`DrivenResult::ports`]' order.
     pub s: Vec<Vec<[f64; 2]>>,
     /// Each port mode's propagation constant β, 1/m, as (real, imaginary): real above cutoff,
-    /// negative imaginary below it.
-    pub beta: Vec<[f64; 2]>,
+    /// negative imaginary below it; `None` for a lumped port, which has no mode.
+    pub beta: Vec<Option<[f64; 2]>>,
     /// For each driven port p, the share of its incident power the model absorbs:
     /// 1 − Σ_q |S_qp|² over the ports q whose mode propagates (an evanescent mode carries no
     /// power away). `None` when p's own mode is below cutoff: it brings no power in.
@@ -219,18 +236,30 @@ pub fn decibels_and_phase(s: [f64; 2]) -> [f64; 2] {
 pub struct PortMode {
     /// The port's number (its boundary condition's `port`).
     pub port: u32,
-    /// The mode's name: `TE10` of a rectangle, `TEM` of a ring between two conductors.
+    /// The mode's name: `TE10` of a rectangle, `TEM` of a ring between two conductors, or
+    /// [`LUMPED`] for a lumped port.
     pub mode: String,
-    /// The broad and the narrow side of the port's rectangle, or of a ring's extent, m.
+    /// The broad and the narrow side of the port's rectangle, or of a ring's extent, m; a
+    /// lumped port's width across the gap and the gap's length.
     pub width: f64,
     pub height: f64,
-    /// The cutoff frequency, Hz; 0 for TEM.
-    pub cutoff: f64,
+    /// The cutoff frequency, Hz; 0 for TEM, `None` for a lumped port.
+    pub cutoff: Option<f64>,
     /// The next mode's cutoff frequency, Hz: above it the port holds its mode alone no more. A
     /// TEM port's is estimated on its faces' mesh, from above: a little below it the port may
-    /// already carry two modes, with no warning.
-    pub next_cutoff: f64,
+    /// already carry two modes, with no warning. `None` for a lumped port.
+    pub next_cutoff: Option<f64>,
+    /// A lumped port's reference resistance R, Ω; `None` for a mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resistance: Option<f64>,
 }
+
+/// A lumped port's name in [`PortMode::mode`].
+pub const LUMPED: &str = "lumped";
+
+/// The share of a wave's amplitude a lumped port's mean over a side may lose to the wave's phase
+/// before the step warns: 1 %, which (k d)² / 24 reaches at d ≈ λ / 13 (the module's docs).
+const LUMPED_LOSS: f64 = 0.01;
 
 /// What a driven step computes.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -254,11 +283,12 @@ pub struct DrivenResult {
 /// pattern keeps each pair of those slots for the whole sweep too (an index, one unit).
 const DENSE_WEIGHT: usize = 10;
 
-/// A waveguide port: its faces and its mode.
+/// A port: its faces and its mode.
 struct Port {
     number: u32,
     faces: Vec<Face>,
-    /// The longer and the shorter side of the faces' extent.
+    /// The longer and the shorter side of the faces' extent; a lumped port's side across the gap
+    /// and the gap.
     width: f64,
     height: f64,
     mode: Mode,
@@ -273,6 +303,16 @@ enum Mode {
     Te10 { across: usize, along: usize, start: f64 },
     /// A ring's TEM mode, its field by the place of the port's faces.
     Tem(TemMode),
+    /// A lumped port: the axis of the gap, which way along it the voltage counts (±1), and R.
+    Lumped { along: usize, sign: f64, resistance: f64 },
+}
+
+/// What a boundary condition asks of a port: its number, and for a lumped one R and the gap's
+/// direction.
+#[derive(Clone, Copy)]
+struct Request {
+    number: u32,
+    lumped: Option<(f64, Vec3)>,
 }
 
 impl Port {
@@ -282,6 +322,10 @@ impl Port {
             Mode::Te10 { across, along, start } => {
                 let u = p.get(*across).copied().unwrap_or(0.0) - start;
                 let amplitude = (2.0 / (self.width * self.height)).sqrt() * libm::sin(std::f64::consts::PI * u / self.width);
+                std::array::from_fn(|k| if k == *along { amplitude } else { 0.0 })
+            }
+            Mode::Lumped { along, sign, .. } => {
+                let amplitude = sign * self.uniform();
                 std::array::from_fn(|k| if k == *along { amplitude } else { 0.0 })
             }
             Mode::Tem(mode) => match (self.faces.get(face), mode.field.get(face)) {
@@ -298,6 +342,7 @@ impl Port {
         match self.mode {
             Mode::Te10 { .. } => "TE10",
             Mode::Tem(_) => "TEM",
+            Mode::Lumped { .. } => LUMPED,
         }
     }
 
@@ -306,21 +351,36 @@ impl Port {
         match self.mode {
             Mode::Te10 { .. } => "TE₁₀",
             Mode::Tem(_) => "TEM",
+            Mode::Lumped { .. } => LUMPED,
         }
     }
 
-    /// k_c², 1/m².
+    /// The uniform field's size 1 / √(w l), without the product, which underflows on a tiny port.
+    fn uniform(&self) -> f64 {
+        1.0 / (self.width.sqrt() * self.height.sqrt())
+    }
+
+    /// A lumped port's sheet impedance Z_s = R w / l, Ω per square; `None` for a mode.
+    fn sheet(&self) -> Option<f64> {
+        match self.mode {
+            Mode::Lumped { resistance, .. } => Some(resistance * (self.width / self.height)),
+            _ => None,
+        }
+    }
+
+    /// k_c², 1/m²: 0 for a lumped port, which has none.
     fn cutoff2(&self) -> f64 {
         match self.mode {
             Mode::Te10 { .. } => {
                 let k = std::f64::consts::PI / self.width;
                 k * k
             }
-            Mode::Tem(_) => 0.0,
+            Mode::Tem(_) | Mode::Lumped { .. } => 0.0,
         }
     }
 
-    /// The next mode's k_c²: TE₂₀'s (2π/a)², or TE₀₁'s (π/b)² when b > a/2; a ring's own.
+    /// The next mode's k_c²: TE₂₀'s (2π/a)², or TE₀₁'s (π/b)² when b > a/2; a ring's own; 0 for
+    /// a lumped port, which has none.
     fn next_cutoff2(&self) -> f64 {
         match &self.mode {
             Mode::Te10 { .. } => {
@@ -328,6 +388,7 @@ impl Port {
                 (k20 * k20).min(k01 * k01)
             }
             Mode::Tem(mode) => mode.next_cutoff2,
+            Mode::Lumped { .. } => 0.0,
         }
     }
 
@@ -344,7 +405,8 @@ impl Port {
 }
 
 /// A port's shape, mode and medium from its faces.
-fn port(number: u32, name: &str, faces: Vec<Face>, system: &EdgeSystem, elements: &[EdgeTet], degree: u8, limits: &Limits) -> Result<Port> {
+fn port(request: Request, name: &str, faces: Vec<Face>, system: &EdgeSystem, elements: &[EdgeTet], degree: u8, limits: &Limits) -> Result<Port> {
+    let Request { number, lumped } = request;
     let tets = &system.tets;
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     let mut area = 0.0;
@@ -363,6 +425,12 @@ fn port(number: u32, name: &str, faces: Vec<Face>, system: &EdgeSystem, elements
         }
         area += g.area;
         match medium {
+            // A lumped port's sheet does not depend on the medium: the slowest wave's, for its size.
+            Some((nu, eps)) if lumped.is_some() => {
+                if t.eps / t.nu > eps / nu {
+                    medium = Some((t.nu, t.eps));
+                }
+            }
             Some((nu, eps)) if nu != t.nu || eps != t.eps => {
                 return Err(Error::NotSupported(format!("port `{name}`: more than one material behind its faces (homogeneous ports only, for now)")));
             }
@@ -385,19 +453,74 @@ fn port(number: u32, name: &str, faces: Vec<Face>, system: &EdgeSystem, elements
     let (eu, ev) = (extent.get(u).copied().unwrap_or(0.0), extent.get(v).copied().unwrap_or(0.0));
     // A ring between two conductors is a line's port; anything else has to be a rectangle.
     let triangles = triangles(&faces, tets, elements)?;
+    if let Some((resistance, direction)) = lumped {
+        let edges = rectangle(name, &triangles, area, (lo, hi), [u, v], "a lumped port is a flat rectangle")?;
+        // The gap's axis: the side `direction` runs along, compared after scaling by its largest
+        // part, so its length does not matter.
+        let largest = direction.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+        let part = |d: usize| direction.get(d).copied().unwrap_or(0.0) / largest;
+        let runs = |d: usize| (0..3).all(|k| if k == d { part(k).abs() == 1.0 } else { part(k).abs() <= TOLERANCE });
+        let Some(along) = [u, v].into_iter().find(|d| runs(*d)) else {
+            return Err(Error::Invalid(format!(
+                "lumped port `{name}`: its direction {direction:?} does not run along a side of its faces, from one conductor to the other"
+            )));
+        };
+        let end = |x: Vec3, bound: Vec3| matches!((x.get(along), bound.get(along)), (Some(c), Some(b)) if (c - b).abs() <= TOLERANCE * size);
+        // Whether an edge lies in an end of the gap, and whether on a conductor.
+        let (mut open, mut shorted) = (false, false);
+        for (nodes, (_, [p, q])) in &edges {
+            let at_end = [lo, hi].into_iter().any(|bound| end(*p, bound) && end(*q, bound));
+            let held = system.conductor_edge(nodes);
+            open |= at_end && !held;
+            shorted |= held && !at_end;
+        }
+        // The open end first: a direction along the wrong side gives both.
+        if open {
+            return Err(Error::Invalid(format!(
+                "lumped port `{name}`: an end of its gap is not on a conductor (a perfect_conductor or conductor boundary condition); its direction runs from one conductor to the other"
+            )));
+        }
+        if shorted {
+            return Err(Error::Invalid(format!(
+                "lumped port `{name}`: a conductor runs along a side of its gap or across it, which shorts the port; only the gap's two ends lie on conductors"
+            )));
+        }
+        let (across, gap) = if along == u { (ev, eu) } else { (eu, ev) };
+        let mode = Mode::Lumped { along, sign: part(along).signum(), resistance };
+        return Port { number, faces, width: across, height: gap, mode, nu, eps }.finite(name);
+    }
     if let Some(ring) = crate::tem::find_ring(name, &triangles, axis, |e| system.conductor_edge(&e))? {
         let mode = Mode::Tem(crate::tem::solve(&triangles, &ring, degree, limits)?);
         return Port { number, faces, width: eu.max(ev), height: eu.min(ev), mode, nu, eps }.finite(name);
     }
-    if !((area - eu * ev).abs() <= TOLERANCE * eu * ev && eu > 0.0 && ev > 0.0) {
+    rectangle(name, &triangles, area, (lo, hi), [u, v], "nor a ring between two conductors (rectangular and two-conductor ports only, for now)")?;
+    if (eu - ev).abs() <= TOLERANCE * size {
         return Err(Error::NotSupported(format!(
-            "port `{name}`: its faces do not fill the rectangle of their extent, nor a ring between two conductors (rectangular and two-conductor ports only, for now)"
+            "port `{name}`: a square port's TE₁₀ and TE₀₁ have one cutoff, and a single-mode port cannot tell them apart"
         )));
+    }
+    // TE₁₀: the field along the narrow side, varying across the broad one.
+    let (across, along, width, height) = if eu >= ev { (u, v, eu, ev) } else { (v, u, ev, eu) };
+    let start = lo.get(across).copied().unwrap_or(0.0);
+    Port { number, faces, width, height, mode: Mode::Te10 { across, along, start }, nu, eps }.finite(name)
+}
+
+/// The edges of a port's faces, each by its sorted labels: how many faces hold it and its ends.
+type FaceEdges = BTreeMap<[u32; 2], (u32, [Vec3; 2])>;
+
+/// The edges of `triangles`, of total `area`, if they tile the rectangle from `lo` to `hi` along
+/// the axes `u` and `v`; `other` ends the message of faces that do not fill it.
+fn rectangle(name: &str, triangles: &[Triangle], area: f64, (lo, hi): (Vec3, Vec3), [u, v]: [usize; 2], other: &str) -> Result<FaceEdges> {
+    let extent = |d: usize| hi.get(d).copied().unwrap_or(0.0) - lo.get(d).copied().unwrap_or(0.0);
+    let (eu, ev) = (extent(u), extent(v));
+    let size = eu.max(ev);
+    if !((area - eu * ev).abs() <= TOLERANCE * eu * ev && eu > 0.0 && ev > 0.0) {
+        return Err(Error::NotSupported(format!("port `{name}`: its faces do not fill the rectangle of their extent, {other}")));
     }
     // The area alone cannot see a gap that an overlap fills: the faces must also join edge to
     // edge, each edge on one or two of them, and an edge on one only lies on the rectangle's rim.
-    let mut edges: BTreeMap<[u32; 2], (u32, [Vec3; 2])> = BTreeMap::new();
-    for t in &triangles {
+    let mut edges = FaceEdges::new();
+    for t in triangles {
         let ([a, b, c], [pa, pb, pc]) = (t.labels, t.corners);
         for ((m, p), (n, q)) in [((a, pa), (b, pb)), ((b, pb), (c, pc)), ((a, pa), (c, pc))] {
             edges.entry([m.min(n), m.max(n)]).or_insert((0, [p, q])).0 += 1;
@@ -413,15 +536,7 @@ fn port(number: u32, name: &str, faces: Vec<Face>, system: &EdgeSystem, elements
             )));
         }
     }
-    if (eu - ev).abs() <= TOLERANCE * size {
-        return Err(Error::NotSupported(format!(
-            "port `{name}`: a square port's TE₁₀ and TE₀₁ have one cutoff, and a single-mode port cannot tell them apart"
-        )));
-    }
-    // TE₁₀: the field along the narrow side, varying across the broad one.
-    let (across, along, width, height) = if eu >= ev { (u, v, eu, ev) } else { (v, u, ev, eu) };
-    let start = lo.get(across).copied().unwrap_or(0.0);
-    Port { number, faces, width, height, mode: Mode::Te10 { across, along, start }, nu, eps }.finite(name)
+    Ok(edges)
 }
 
 /// The faces' triangles, their corners in each face's order.
@@ -453,6 +568,7 @@ impl Port {
         let field = match &self.mode {
             Mode::Te10 { .. } => true,
             Mode::Tem(m) => m.impedance_over_eta.is_finite() && m.field.iter().flatten().flatten().all(|v| v.is_finite()),
+            Mode::Lumped { .. } => self.uniform().is_finite() && self.sheet().is_some_and(|z| z.is_finite() && z > 0.0),
         };
         if !(field && values.iter().all(|v| v.is_finite())) {
             return Err(Error::Invalid(format!(
@@ -895,8 +1011,16 @@ fn sweep(
     let mut taken: BTreeMap<[u32; 3], u32> = BTreeMap::new();
     let mut ports: Vec<Port> = Vec::new();
     for name in &step.boundary_conditions {
-        if let Some(BoundaryCondition::WaveguidePort { target, port: number }) = model.boundary_condition(name) {
-            if ports.iter().any(|p| p.number == *number) {
+        let asked = match model.boundary_condition(name) {
+            Some(BoundaryCondition::WaveguidePort { target, port }) => Some((target, Request { number: *port, lumped: None })),
+            Some(BoundaryCondition::LumpedPort { target, port, resistance, direction }) => {
+                Some((target, Request { number: *port, lumped: Some((*resistance, *direction)) }))
+            }
+            _ => None,
+        };
+        if let Some((target, request)) = asked {
+            let number = request.number;
+            if ports.iter().any(|p| p.number == number) {
                 return Err(Error::Invalid(format!("port {number} is given twice (boundary condition `{name}`)")));
             }
             let faces = system.faces_of(model, &resolved, name, target)?;
@@ -913,20 +1037,27 @@ fn sweep(
                         "port `{name}`: a face of it is also a conductor's; a port's faces are its aperture alone (edges on its rim may be shared)"
                     )));
                 }
-                if let Some(other) = taken.insert(key, *number) {
+                if let Some(other) = taken.insert(key, number) {
                     return Err(Error::Invalid(format!("ports {other} and {number} share a face (boundary condition `{name}`)")));
                 }
             }
-            ports.push(port(*number, name, faces, &system, &elements, degree, limits)?);
+            ports.push(port(request, name, faces, &system, &elements, degree, limits)?);
         }
     }
     ports.sort_by_key(|p| p.number);
 
     // The face terms: the conductors', one per metal (σ, μ_c) in the order the walls list them,
-    // then the absorbing faces', one per medium behind them, each face once. An absorbing face
-    // is a face of the model's boundary and no port's or conductor's. The matched layer: one
-    // shell of elements round the rest.
+    // then the lumped ports', then the absorbing faces', one per medium behind them, each face
+    // once. An absorbing face is a face of the model's boundary and no port's or conductor's. The
+    // matched layer: one shell of elements round the rest.
     let mut faces = system.conductor_terms(&elements)?;
+    for p in &ports {
+        if let Some(resistance) = p.sheet() {
+            for face in &p.faces {
+                system.add_face(&mut faces, Impedance::Sheet { resistance }, face, &elements)?;
+            }
+        }
+    }
     let mut open: BTreeSet<[u32; 3]> = BTreeSet::new();
     let mut layer: Option<Layer> = None;
     for name in &step.boundary_conditions {
@@ -962,6 +1093,13 @@ fn sweep(
         }
     }
     let in_layer = |t: usize| layer.as_ref().is_some_and(|l| l.contains(t));
+    // In the layer space is stretched, so ∫ E · dl across a gap there is no voltage.
+    if let Some(p) = ports.iter().find(|p| p.sheet().is_some() && p.faces.iter().any(|f| in_layer(f.tet))) {
+        return Err(Error::Invalid(format!(
+            "lumped port {} lies on the matched layer, which only absorbs waves; a port feeds the model inside it",
+            p.number
+        )));
+    }
 
     // The sources, each dipole in the element that holds it ([`locate`], its tests counted
     // against the factor's cap like the far field's).
@@ -987,12 +1125,9 @@ fn sweep(
         }
     }
     match (ports.is_empty(), sources.is_empty()) {
-        (true, true) => return Err(Error::Invalid(format!("step `{}` has no waveguide port or source to drive it", step.name))),
+        (true, true) => return Err(Error::Invalid(format!("step `{}` has no waveguide port, lumped port or source to drive it", step.name))),
         (false, false) => {
-            return Err(Error::NotSupported(format!(
-                "step `{}` is driven by its waveguide ports and by sources; one or the other, for now",
-                step.name
-            )));
+            return Err(Error::NotSupported(format!("step `{}` is driven by its ports and by sources; one or the other, for now", step.name)));
         }
         (false, true) if far.is_some() => {
             return Err(Error::Invalid(format!("step `{}` is driven by its ports: a far field needs sources", step.name)));
@@ -1055,8 +1190,9 @@ fn sweep(
         projections.push(c);
     }
 
-    // The pattern: the elements', and each port's dense coupling c_p c_pᵀ over the slots its
-    // mode reaches, so the sweep adds the port terms in place.
+    // The pattern: the elements', and each waveguide port's dense coupling c_p c_pᵀ over the slots
+    // its mode reaches, so the sweep adds the port terms in place. A lumped port's sheet couples
+    // the unknowns of one element at a time, which the pattern has.
     let mut slot_of = vec![0; layout.dofs()];
     for s in 0..layout.slots() {
         for d in layout.range(s) {
@@ -1070,8 +1206,9 @@ fn sweep(
     for c in &mut projections {
         c.retain(|d, _| slot_of.get(*d).is_some_and(|s| !system.held(*s)));
     }
+    let modal = || ports.iter().zip(&projections).filter(|(p, _)| p.sheet().is_none()).map(|(_, c)| c);
     let couplings: Vec<Vec<usize>> =
-        projections.iter().map(|c| c.keys().filter_map(|d| slot_of.get(*d).copied()).collect::<BTreeSet<usize>>().into_iter().collect()).collect();
+        modal().map(|c| c.keys().filter_map(|d| slot_of.get(*d).copied()).collect::<BTreeSet<usize>>().into_iter().collect()).collect();
     for (p, c) in ports.iter().zip(&projections) {
         if c.is_empty() {
             return Err(Error::Invalid(format!("port {}: its mode reaches no free unknown (are its faces on a perfect conductor?)", p.number)));
@@ -1165,6 +1302,7 @@ fn sweep(
     let mut out = Vec::with_capacity(frequencies.len());
     let mut factor_entries = 0;
     let (mut evanescent, mut multimode): (BTreeSet<u32>, BTreeMap<u32, &str>) = (BTreeSet::new(), BTreeMap::new());
+    let mut long: BTreeSet<u32> = BTreeSet::new();
     for f in frequencies {
         fieldcraft_model::progress::check()?;
         let omega = 2.0 * std::f64::consts::PI * f;
@@ -1182,6 +1320,13 @@ fn sweep(
         }
         for p in &ports {
             let k2 = k0 * k0 * p.eps / p.nu;
+            if p.sheet().is_some() {
+                let side = p.width.max(p.height);
+                if k2 * side * side / 24.0 > LUMPED_LOSS {
+                    long.insert(p.number);
+                }
+                continue;
+            }
             if (k2 - p.cutoff2()).abs() <= TOLERANCE * p.cutoff2() {
                 return Err(Error::Invalid(format!(
                     "{f} Hz is port {}'s cutoff: its mode carries no power there (β = 0); leave it out of the sweep",
@@ -1192,8 +1337,10 @@ fn sweep(
                 multimode.insert(p.number, p.display_name());
             }
         }
-        let betas: Vec<Complex64> = ports.iter().map(|p| p.beta(k0)).collect();
+        // Each port's β; none for a lumped port, whose sheet is among the face terms.
+        let betas: Vec<Option<Complex64>> = ports.iter().map(|p| p.sheet().is_none().then(|| p.beta(k0))).collect();
         for ((p, c), beta) in ports.iter().zip(&projections).zip(&betas) {
+            let Some(beta) = beta else { continue };
             if beta.im != 0.0 {
                 evanescent.insert(p.number);
             }
@@ -1237,9 +1384,13 @@ fn sweep(
             .zip(&betas)
             .map(|((p, c), beta)| {
                 let mut b = vec![Complex64::new(0.0, 0.0); a.n];
+                let source = match beta {
+                    Some(beta) => 2.0 * j * beta * p.nu,
+                    None => 2.0 * Impedance::Sheet { resistance: p.sheet().unwrap_or_default() }.coefficient(omega),
+                };
                 for (r, cr) in c {
                     if let Some(x) = b.get_mut(*r) {
-                        *x = 2.0 * j * beta * p.nu * cr;
+                        *x = source * cr;
                     }
                 }
                 b
@@ -1249,8 +1400,14 @@ fn sweep(
             let mut views: Vec<&mut [Complex64]> = rhs.iter_mut().map(Vec::as_mut_slice).collect();
             factor.solve_many(&mut views)?;
         }
-        let impedance: Vec<Complex64> =
-            ports.iter().zip(&betas).map(|(p, beta)| Complex64::new(omega * VACUUM_PERMEABILITY / p.nu, 0.0) / beta).collect();
+        let impedance: Vec<Complex64> = ports
+            .iter()
+            .zip(&betas)
+            .map(|(p, beta)| match beta {
+                Some(beta) => Complex64::new(omega * VACUUM_PERMEABILITY / p.nu, 0.0) / beta,
+                None => Complex64::new(p.sheet().unwrap_or_default(), 0.0),
+            })
+            .collect();
         let mut s = vec![vec![[0.0; 2]; ports.len()]; ports.len()];
         for (pi, x) in rhs.iter().enumerate() {
             for (qi, c) in projections.iter().enumerate() {
@@ -1267,7 +1424,7 @@ fn sweep(
                 }
             }
         }
-        let propagating: Vec<bool> = betas.iter().map(|b| b.im == 0.0).collect();
+        let propagating: Vec<bool> = betas.iter().map(|b| b.is_none_or(|b| b.im == 0.0)).collect();
         let absorbed = (0..ports.len())
             .map(|pi| {
                 propagating.get(pi).copied().unwrap_or(false).then(|| {
@@ -1277,7 +1434,7 @@ fn sweep(
                 })
             })
             .collect();
-        out.push(DrivenPoint { frequency: f, s, beta: betas.iter().map(|b| [b.re, b.im]).collect(), absorbed, far_field: None });
+        out.push(DrivenPoint { frequency: f, s, beta: betas.iter().map(|b| b.map(|b| [b.re, b.im])).collect(), absorbed, far_field: None });
         if keep_fields {
             fields.push(DrivenField { frequency: f, fields: rhs.iter().map(|x| whole(x)).collect() });
         }
@@ -1290,6 +1447,11 @@ fn sweep(
             "port {number} carries more than {mode} above its next mode's cutoff, at some frequencies of the sweep; the port absorbs {mode} alone, so S there is wrong"
         ));
     }
+    for number in long {
+        warnings.push(format!(
+            "lumped port {number} is not small against the wavelength at some frequencies of the sweep: a side of it is longer than about 1/13 of it, so the field across it is not uniform and S there is not a lumped element's"
+        ));
+    }
     let modes = ports
         .iter()
         .map(|p| PortMode {
@@ -1297,8 +1459,12 @@ fn sweep(
             mode: p.result_name().into(),
             width: p.width,
             height: p.height,
-            cutoff: p.hz(p.cutoff2()),
-            next_cutoff: p.hz(p.next_cutoff2()),
+            cutoff: p.sheet().is_none().then(|| p.hz(p.cutoff2())),
+            next_cutoff: p.sheet().is_none().then(|| p.hz(p.next_cutoff2())),
+            resistance: match p.mode {
+                Mode::Lumped { resistance, .. } => Some(resistance),
+                _ => None,
+            },
         })
         .collect();
     let stats = Stats { dofs: layout.dofs(), equations: free.len(), factor_entries, lanczos_vectors: 0 };

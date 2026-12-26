@@ -34,6 +34,7 @@ const ENERGY: Dimension = Dimension::new(2, 1, -2, 0);
 const POWER: Dimension = Dimension::new(2, 1, -3, 0);
 const FREQUENCY: Dimension = Dimension::new(0, 0, -1, 0);
 const CURRENT: Dimension = Dimension::CURRENT;
+const RESISTANCE: Dimension = Dimension::new(2, 1, -3, 0).with_current(-2);
 /// Tesla: kg/(A·s²).
 const FLUX_DENSITY: Dimension = Dimension::new(0, 1, -2, 0).with_current(-1);
 /// Electrical conductance, A²·s³/(kg·m²).
@@ -135,6 +136,11 @@ const ATOMS: &[Atom] = &[
     ten(&["mS"], CONDUCTANCE, -3),
     ten(&["kS"], CONDUCTANCE, 3),
     ten(&["MS"], CONDUCTANCE, 6),
+    // Resistance (ohm): the Greek omega, the ohm sign or the word.
+    ten(&["Ω", "Ω", "ohm"], RESISTANCE, 0),
+    ten(&["mΩ", "mΩ", "mohm"], RESISTANCE, -3),
+    ten(&["kΩ", "kΩ", "kohm"], RESISTANCE, 3),
+    ten(&["MΩ", "MΩ", "Mohm"], RESISTANCE, 6),
     // Magnetic flux density (tesla): the magnetic vector potential is T·m.
     ten(&["T"], FLUX_DENSITY, 0),
     ten(&["mT"], FLUX_DENSITY, -3),

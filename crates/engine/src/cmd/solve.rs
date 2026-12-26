@@ -104,7 +104,7 @@ pub const CAVITY: CommandSpec = CommandSpec {
 pub const DRIVEN: CommandSpec = CommandSpec {
     id: "solve.driven",
     label: "Solve Driven Step",
-    params: r#"{"step": "Sweep", "far_field": {"min": [x, y, z], "max": [x, y, z], "panels": [4, 4, 4], "points": 4, "angles": [[theta, phi], …] (degrees)}, "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — a driven electromagnetic step driven by its sources (dipole and plane_wave loads) radiates through its absorbing boundaries and matched layer: with `far_field`, the reply gives per frequency `far_field` with the `power` out through the Huygens box (min to max, round the sources and scatterers and clear of the layer) and per direction `e_theta`, `e_phi` (r e^{jkr} E, [re, im], V), `directivity` and, for one plane wave, the bistatic `cross_section`; otherwise the S-matrix of a driven electromagnetic step's waveguide ports over its frequency sweep, on Nédélec edge elements of its tetrahedra: each port driven in turn in its mode (TE₁₀ of a rectangle, TEM of a ring between two conductors) with the others matched, perfect_conductor faces held and conductor faces by their surface impedance; the reply gives each port's mode (`width`, `height`, `cutoff`, `next_cutoff`) and per frequency `s` (S[q][p] as [re, im], the wave leaving port q when port p is driven, normalised to unit power, reference planes at the ports), each port's propagation constant `beta` ([re, im], 1/m) and `absorbed` (the share of each driven port's power the model absorbs, over the propagating ports; null when the driven port's mode is below cutoff); ports are rectangles, or rings between two conductors, in a coordinate plane with one medium behind them, for now, a square port and a frequency at a cutoff are refused, and the reply warns below cutoff and above the next mode's (for a ring an estimate from above, so no warning just under it does not prove one mode); the result stays in the session and is saved with the results, read by results.sparameters, results.port_modes and results.far_field; `max_factor_entries` and `threads` as for solve.static"#,
+    params: r#"{"step": "Sweep", "far_field": {"min": [x, y, z], "max": [x, y, z], "panels": [4, 4, 4], "points": 4, "angles": [[theta, phi], …] (degrees)}, "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — a driven electromagnetic step driven by its sources (dipole and plane_wave loads) radiates through its absorbing boundaries and matched layer: with `far_field`, the reply gives per frequency `far_field` with the `power` out through the Huygens box (min to max, round the sources and scatterers and clear of the layer) and per direction `e_theta`, `e_phi` (r e^{jkr} E, [re, im], V), `directivity` and, for one plane wave, the bistatic `cross_section`; otherwise the S-matrix of a driven electromagnetic step's waveguide and lumped ports over its frequency sweep, on Nédélec edge elements of its tetrahedra: each port driven in turn in its mode (TE₁₀ of a rectangle, TEM of a ring between two conductors), or a lumped port through its resistance, with the others matched, perfect_conductor faces held and conductor faces by their surface impedance; the reply gives each port's mode (`width`, `height`, `cutoff`, `next_cutoff`; a lumped port's is `lumped`, with its `resistance`, its width across the gap, the gap as its height and no cutoffs or β: null) and per frequency `s` (S[q][p] as [re, im], the wave leaving port q when port p is driven, normalised to unit power, reference planes at the ports), each port's propagation constant `beta` ([re, im], 1/m) and `absorbed` (the share of each driven port's power the model absorbs, over the propagating ports; null when the driven port's mode is below cutoff); waveguide ports are rectangles, or rings between two conductors, in a coordinate plane with one medium behind them, for now, a square port and a frequency at a cutoff are refused, and the reply warns when a lumped port is not small against the wavelength, below cutoff and above the next mode's (for a ring an estimate from above, so no warning just under it does not prove one mode); the result stays in the session and is saved with the results, read by results.sparameters, results.port_modes and results.far_field; `max_factor_entries` and `threads` as for solve.static"#,
     form: Some(super::forms::SOLVE_DRIVEN),
     kind: CommandKind::Model,
     requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
@@ -5661,6 +5661,96 @@ pub(crate) mod tests {
         ] {
             assert!(s.execute("model.step.create", &json!({"name": "Bad", "procedure": bad})).is_err(), "{bad}");
         }
+    }
+
+    /// A lumped port through the commands: its resistance in ohms or with its unit, stored in SI;
+    /// it drives a step with no waveguide port; wrong and hostile values are refused.
+    #[test]
+    fn a_lumped_port_is_defined_through_the_commands() {
+        let mut s = Session::default();
+        cavity_box(&mut s, "tet4", [2, 1, 2]);
+        let port = |resistance: Value, direction: Value| json!({"name": "feed", "type": "lumped_port", "target": {"set": "in"}, "port": 1, "resistance": resistance, "direction": direction});
+        s.execute("model.set.create", &json!({"name": "in", "geometry": [{"body": "Box", "face": "z0"}]})).unwrap();
+        s.execute("model.boundary_condition.create", &port(json!("0.05 kΩ"), json!([0, 2, 0]))).unwrap();
+        let stored = |s: &Session| match s.model.boundary_condition("feed") {
+            Some(fieldcraft_model::BoundaryCondition::LumpedPort { resistance, direction, .. }) => (*resistance, *direction),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(stored(&s), (50.0, [0.0, 2.0, 0.0]));
+        s.execute("model.boundary_condition.edit", &port(json!(75), json!([0, 1, 0]))).unwrap();
+        assert_eq!(stored(&s), (75.0, [0.0, 1.0, 0.0]));
+        let step = json!({"name": "Sweep", "procedure": {"type": "driven", "start_hz": 2e8, "stop_hz": 2e8}, "boundary_conditions": ["feed"]});
+        s.execute("model.step.create", &step).unwrap();
+        let check = s.execute("model.check", &json!({})).unwrap().to_string();
+        assert!(!check.contains("needs a waveguide port"), "{check}");
+        assert!(!check.contains("a cavity step ignores it"), "{check}");
+        // A cavity step says that the port's resistance does not load its modes.
+        s.execute("model.step.activate", &json!({"step": "Modes", "boundary_conditions": ["feed"]})).unwrap();
+        let check = s.execute("model.check", &json!({})).unwrap().to_string();
+        assert!(check.contains("a cavity step ignores it and its resistance"), "{check}");
+        let up = json!([0, 1, 0]);
+        for bad in [
+            port(json!(0), up.clone()),
+            port(json!(-50), up.clone()),
+            port(json!("1e999 Ω"), up.clone()),
+            port(json!("50 V"), up.clone()),
+            port(json!(null), up.clone()),
+            port(json!(50), json!([0, 0, 0])),
+            port(json!(50), json!([0, 1])),
+            port(json!(50), json!(null)),
+            json!({"name": "feed", "type": "lumped_port", "target": {"set": "in"}, "port": 65, "resistance": 50, "direction": up}),
+        ] {
+            assert!(s.execute("model.boundary_condition.edit", &bad).is_err(), "{bad}");
+        }
+        assert_eq!(stored(&s), (75.0, [0.0, 1.0, 0.0]));
+    }
+
+    /// Two lumped ports, 50 Ω and 100 Ω, across the ends of a parallel-plate line through
+    /// solve.driven: the reply gives their resistances and no β, and the stored result reads back.
+    #[test]
+    fn lumped_ports_give_a_lines_s_matrix() {
+        let mut s = Session::default();
+        // In the session's millimetres: plates 3 mm wide, 0.5 mm apart, 10 mm long.
+        let corners = json!([[0, 0, 0], [3, 0, 0], [3, 0.5, 0], [0, 0.5, 0], [0, 0, 10], [3, 0, 10], [3, 0.5, 10], [0, 0.5, 10]]);
+        let faces = json!({"1": "z0", "2": "z1", "3": "y0", "4": "x1", "5": "y1", "6": "x0"});
+        let port = |name: &str, number: u32, ohms: f64| json!({"name": name, "type": "lumped_port", "target": {"set": name}, "port": number, "resistance": ohms, "direction": [0, 1, 0]});
+        for (cmd, params) in [
+            ("mesh.block", json!({"body": "Box", "kind": "tet4", "corners": corners, "divisions": [2, 1, 6], "faces": faces})),
+            ("model.set.create", json!({"name": "all", "geometry": [{"body": "Box"}]})),
+            ("model.set.create", json!({"name": "plates", "geometry": [{"body": "Box", "face": "y0"}, {"body": "Box", "face": "y1"}]})),
+            ("model.set.create", json!({"name": "in", "geometry": [{"body": "Box", "face": "z0"}]})),
+            ("model.set.create", json!({"name": "out", "geometry": [{"body": "Box", "face": "z1"}]})),
+            ("model.material.create", json!({"name": "Air", "electromagnetic": {}})),
+            ("model.section.create", json!({"name": "air", "set": "all", "material": "Air", "kind": {"type": "solid"}})),
+            ("model.boundary_condition.create", json!({"name": "plates", "type": "perfect_conductor", "target": {"set": "plates"}})),
+            ("model.boundary_condition.create", port("in", 1, 50.0)),
+            ("model.boundary_condition.create", port("out", 2, 100.0)),
+            (
+                "model.step.create",
+                json!({"name": "Sweep", "procedure": {"type": "driven", "start_hz": 5e9, "stop_hz": 5e9}, "boundary_conditions": ["plates", "in", "out"]}),
+            ),
+        ] {
+            s.execute(cmd, &params).unwrap_or_else(|e| panic!("{cmd}: {e}"));
+        }
+        let reply = s.execute("solve.driven", &json!({})).unwrap();
+        for (k, ohms) in [(0, 50.0), (1, 100.0)] {
+            let p = &reply["ports"][k];
+            assert_eq!((&p["mode"], &p["resistance"], &p["cutoff"]), (&json!("lumped"), &json!(ohms), &json!(null)), "{reply}");
+            assert!((p["width"].as_f64().unwrap() - 3.0).abs() < 1e-9 && (p["height"].as_f64().unwrap() - 0.5).abs() < 1e-9, "{reply}");
+        }
+        // The network's |S21|² = 4 R₁ R₂ / |(R₁ + R₂) cos βL + j (Z₀ + R₁ R₂ / Z₀) sin βL|², Z₀ = η d / w
+        // (Pozar table 4.1 and §4.4).
+        let c0 = fieldcraft_solver::cavity::SPEED_OF_LIGHT;
+        let z0 = fieldcraft_solver::cavity::VACUUM_PERMEABILITY * c0 / 6.0;
+        let (sin, cos) = (std::f64::consts::TAU * 5e9 / c0 * 0.01).sin_cos();
+        let expected = 2.0 * 5000f64.sqrt() / (150.0 * cos).hypot((z0 + 5000.0 / z0) * sin);
+        let s21 = &reply["points"][0]["s"][1][0];
+        let magnitude = s21[0].as_f64().unwrap().hypot(s21[1].as_f64().unwrap());
+        assert!((magnitude - expected).abs() < 1e-3, "|S21| {magnitude}, {expected}");
+        let modes = s.execute("results.port_modes", &json!({"step": "Sweep"})).unwrap();
+        assert_eq!(modes["ports"], reply["ports"]);
+        assert_eq!((&modes["points"][0]["beta"], &modes["points"][0]["guide_wavelength"]), (&json!([null, null]), &json!([null, null])));
+        assert_eq!(s.execute("results.sparameters", &json!({"step": "Sweep"})).unwrap()["modes"], json!(["lumped", "lumped"]));
     }
 
     /// Open boundaries and sources through the commands: an absorbing boundary, a matched layer,

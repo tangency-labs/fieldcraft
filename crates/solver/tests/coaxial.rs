@@ -129,12 +129,12 @@ fn a_matched_line_passes_its_mode_with_the_phase_of_its_length() {
     assert!(r.warnings.is_empty(), "{:?}", r.warnings);
     let k0 = 2.0 * PI * test_frequency() / SPEED_OF_LIGHT;
     for p in &r.ports {
-        assert_eq!((p.mode.as_str(), p.cutoff), ("TEM", 0.0));
+        assert_eq!((p.mode.as_str(), p.cutoff), ("TEM", Some(0.0)));
         // The next mode is TE₁₁, whose k_c is near 2 / (a + b) (Pozar §3.5; exactly in `tem`'s tests).
-        assert!((p.next_cutoff / (2.0 * test_frequency()) - 1.0).abs() < 0.05, "{} {}", p.next_cutoff, 2.0 * test_frequency());
+        assert!((p.next_cutoff.unwrap() / (2.0 * test_frequency()) - 1.0).abs() < 0.05, "{} {}", p.next_cutoff.unwrap(), 2.0 * test_frequency());
     }
     // β = k₀, with no cutoff.
-    assert!(r.points[0].beta.iter().all(|b| (b[0] / k0 - 1.0).abs() <= TOLERANCE && b[1] == 0.0));
+    assert!(r.points[0].beta.iter().all(|b| b.is_some_and(|b| (b[0] / k0 - 1.0).abs() <= TOLERANCE && b[1] == 0.0)));
     let (s11, s21, s12) = (s(&r, 0, 0), s(&r, 1, 0), s(&r, 0, 1));
     // Lossless and reciprocal to rounding.
     assert!((s11.norm_sqr() + s21.norm_sqr() - 1.0).abs() <= TOLERANCE, "{s11} {s21}");
@@ -226,8 +226,8 @@ fn a_filled_line_is_slower() {
         solve(&line([1, 8, 3], 1, vacuum, None, (test_frequency(), test_frequency(), 1))),
         solve(&line([1, 8, 3], 1, |_| 4.0, None, (test_frequency() / 2.0, test_frequency() / 2.0, 1))),
     );
-    assert!((filled.points[0].beta[0][0] / empty.points[0].beta[0][0] - 1.0).abs() <= TOLERANCE);
-    assert!((2.0 * filled.ports[0].next_cutoff / empty.ports[0].next_cutoff - 1.0).abs() <= TOLERANCE);
+    assert!((filled.points[0].beta[0].unwrap()[0] / empty.points[0].beta[0].unwrap()[0] - 1.0).abs() <= TOLERANCE);
+    assert!((2.0 * filled.ports[0].next_cutoff.unwrap() / empty.ports[0].next_cutoff.unwrap() - 1.0).abs() <= TOLERANCE);
 }
 
 /// A medium of μᵣ = 4 has the β, the next cutoff and the S-matrix of one of εᵣ = 4: with ν = 1/μᵣ the
@@ -241,8 +241,8 @@ fn a_magnetic_filling_solves_as_its_dielectric_twin() {
     g.model.replace_material("medium0", Material { electromagnetic: Some(magnetic), ..Material::default() }).unwrap();
     let magnetic = solve(&g);
     let k0 = 2.0 * PI * sweep.0 / SPEED_OF_LIGHT;
-    assert!((magnetic.points[0].beta[0][0] / (2.0 * k0) - 1.0).abs() <= TOLERANCE);
-    assert!((magnetic.ports[0].next_cutoff / dielectric.ports[0].next_cutoff - 1.0).abs() <= TOLERANCE);
+    assert!((magnetic.points[0].beta[0].unwrap()[0] / (2.0 * k0) - 1.0).abs() <= TOLERANCE);
+    assert!((magnetic.ports[0].next_cutoff.unwrap() / dielectric.ports[0].next_cutoff.unwrap() - 1.0).abs() <= TOLERANCE);
     for (q, p) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
         assert!((s(&magnetic, q, p) - s(&dielectric, q, p)).norm() <= TOLERANCE, "S{q}{p}");
     }

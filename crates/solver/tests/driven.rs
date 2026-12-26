@@ -142,9 +142,9 @@ fn a_matched_guide_passes_its_mode_with_the_phase_of_its_length() {
     let exact = beta(F, 1.0) * SIDES[2];
     within(phase(s21, exact), exact, 3.9e-4);
     // β and the cutoffs are the closed form's (TE₂₀ and TE₀₁ share the next one here).
-    assert!((r.points[0].beta[0][0] / beta(F, 1.0) - 1.0).abs() <= TOLERANCE);
-    assert!((r.ports[0].cutoff / (SPEED_OF_LIGHT / 2.0) - 1.0).abs() <= TOLERANCE);
-    assert!((r.ports[0].next_cutoff / SPEED_OF_LIGHT - 1.0).abs() <= TOLERANCE);
+    assert!((r.points[0].beta[0].unwrap()[0] / beta(F, 1.0) - 1.0).abs() <= TOLERANCE);
+    assert!((r.ports[0].cutoff.unwrap() / (SPEED_OF_LIGHT / 2.0) - 1.0).abs() <= TOLERANCE);
+    assert!((r.ports[0].next_cutoff.unwrap() / SPEED_OF_LIGHT - 1.0).abs() <= TOLERANCE);
 }
 
 #[test]
@@ -182,7 +182,7 @@ fn a_dielectric_slab_reflects_as_its_line_section() {
 fn below_cutoff_the_mode_is_reflected_and_the_step_warns() {
     let r = solve(&guide([3, 1, 6], 1, vacuum, pec(), (0.5 * F, 0.5 * F, 1)));
     assert!(r.warnings.iter().any(|w| w.contains("below cutoff")), "{:?}", r.warnings);
-    assert!(r.points[0].beta[0][1] < 0.0 && r.points[0].beta[0][0] == 0.0);
+    assert!(r.points[0].beta[0].unwrap()[1] < 0.0 && r.points[0].beta[0].unwrap()[0] == 0.0);
     // An evanescent mode brings no power in: no absorbed share.
     assert_eq!(r.points[0].absorbed, vec![None, None]);
     // The field decays as e^{−αL}, α = √(k_c² − k₀²); this coarse first-order mesh lets 1.51 times

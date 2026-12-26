@@ -99,7 +99,7 @@ beyond the first (§8.4).
 - **Waveguide ports:** a 2D eigenproblem on the port face (edge elements on triangles, the same
   Lanczos) gives the modal fields and propagation constants. A modal boundary condition excites
   and absorbs them (Jin 2014, ch. 8).
-- **Lumped ports:** a gap source with a reference impedance.
+- **Lumped ports:** a gap source with a reference impedance (0001-phase3-driven.md §3.2).
 - **Open boundaries:** a first-order absorbing boundary condition, then a PML as an anisotropic
   material (Z. S. Sacks, D. M. Kingsland, R. Lee, J.-F. Lee, *A perfectly matched anisotropic
   absorber for use as an absorbing boundary condition*, IEEE Trans. Antennas Propag.

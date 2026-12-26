@@ -2133,9 +2133,9 @@ mod tests {
         assert!(refused(&|r| r.points[0].frequency = -1.0), "a negative frequency");
         assert!(refused(&|r| r.ports.swap(0, 1)), "ports out of order");
         assert!(refused(&|r| r.ports[0].width = f64::NAN), "a port width that is not a number");
-        assert!(refused(&|r| r.ports[1].next_cutoff = f64::INFINITY), "an infinite next cutoff");
+        assert!(refused(&|r| r.ports[1].next_cutoff = Some(f64::INFINITY)), "an infinite next cutoff");
         assert!(refused(&|r| r.points[0].s[0][0] = [f64::NAN, 0.0]), "an S-parameter that is not a number");
-        assert!(refused(&|r| r.points[0].beta[0][1] = f64::INFINITY), "an infinite β");
+        assert!(refused(&|r| r.points[0].beta[0] = Some([1.0, f64::INFINITY])), "an infinite β");
         let direction = |f: fn(&mut fieldcraft_solver::PatternPoint)| {
             move |r: &mut fieldcraft_solver::DrivenResult| {
                 if let Some(p) = r.points[0].far_field.as_mut() {

@@ -290,6 +290,7 @@ impl Quantities for BoundaryCondition {
             // SI); the permeability is a ratio.
             BoundaryCondition::Conductor { target: _, conductivity, permeability: _ } => f(Q::ElectricalConductivity, conductivity),
             BoundaryCondition::WaveguidePort { target: _, port: _ } | BoundaryCondition::Absorbing { target: _ } => {}
+            BoundaryCondition::LumpedPort { target: _, port: _, resistance, direction: _ } => f(Q::ElectricalResistance, resistance),
             // A reflection is a ratio.
             BoundaryCondition::MatchedLayer { target: _, reflection: _ } => {}
             // Three displacements, then three rotations.
