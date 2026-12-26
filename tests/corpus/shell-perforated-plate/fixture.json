@@ -4,15 +4,11 @@
     "linux-x86_64": {
       "stages": {},
       "values": {}
-    },
-    "macos-aarch64": {
-      "stages": {},
-      "values": {}
     }
   },
   "stages": {
     "build": "ok",
-    "shell_quad4": "error: mesh.shell failed",
+    "shell_quad4": "ok",
     "shell_tri3": "ok"
   },
   "values": {
@@ -28,41 +24,117 @@
       "band": 0,
       "value": 2104
     },
+    "shell_quad4.angle_max_deg": {
+      "band": 1.4965028236021102e-7,
+      "value": 149.649282360211
+    },
+    "shell_quad4.angle_min_deg": {
+      "band": 3.2315823662739565e-8,
+      "value": 32.31482366273956
+    },
+    "shell_quad4.angle_p5_deg": {
+      "band": 6.000025861850767e-8,
+      "value": 59.99925861850766
+    },
+    "shell_quad4.angle_p95_deg": {
+      "band": 1.223028560603571e-7,
+      "value": 122.3018560603571
+    },
+    "shell_quad4.area_vs_solidcraft": {
+      "band": 1e-9,
+      "value": 0.004866078438367599
+    },
+    "shell_quad4.d4": {
+      "band": 9.060461204557787e-10,
+      "value": 0.9050461204557786
+    },
+    "shell_quad4.efficiency": {
+      "band": 6.443632651657681e-10,
+      "value": 0.6433632651657681
+    },
+    "shell_quad4.elements": {
+      "band": 0,
+      "value": 2099
+    },
+    "shell_quad4.eta_mean": {
+      "band": 7.32395676854751e-10,
+      "value": 0.731395676854751
+    },
+    "shell_quad4.eta_min": {
+      "band": 3.382301959976555e-10,
+      "value": 0.33723019599765547
+    },
+    "shell_quad4.interior_vertices": {
+      "band": 0,
+      "value": 1843
+    },
+    "shell_quad4.nodes": {
+      "band": 0,
+      "value": 2309
+    },
+    "shell_quad4.quads": {
+      "band": 0,
+      "value": 2099
+    },
+    "shell_quad4.regular_vertices": {
+      "band": 0,
+      "value": 1668
+    },
+    "shell_quad4.scaled_jacobian_mean": {
+      "band": 8.957730449976178e-10,
+      "value": 0.8947730449976178
+    },
+    "shell_quad4.scaled_jacobian_min": {
+      "band": 5.062916949886314e-10,
+      "value": 0.5052916949886314
+    },
+    "shell_quad4.triangles": {
+      "band": 0,
+      "value": 0
+    },
+    "shell_quad4.warp_max_deg": {
+      "band": 1e-12,
+      "value": 0.0
+    },
+    "shell_quad4.warp_p95_deg": {
+      "band": 1e-12,
+      "value": 0.0
+    },
     "shell_tri3.angle_max_deg": {
-      "band": 1.1884717680851882e-7,
-      "value": 118.8461768085188
+      "band": 1.236452118797898e-7,
+      "value": 123.6442118797898
     },
     "shell_tri3.angle_min_deg": {
-      "band": 2.42036890041112e-8,
-      "value": 24.202689004111196
+      "band": 2.113113844988013e-8,
+      "value": 21.13013844988013
     },
     "shell_tri3.angle_p5_deg": {
-      "band": 4.471973902514614e-8,
-      "value": 44.718739025146135
+      "band": 4.405284703881518e-8,
+      "value": 44.051847038815175
     },
     "shell_tri3.angle_p95_deg": {
-      "band": 7.65170409403874e-8,
-      "value": 76.51604094038738
+      "band": 7.730619952765707e-8,
+      "value": 77.30519952765707
     },
     "shell_tri3.area_vs_solidcraft": {
       "band": 1e-9,
-      "value": 0.029018400807206433
+      "value": 0.0036595576495124893
     },
     "shell_tri3.efficiency": {
-      "band": 8.93945917159114e-10,
-      "value": 0.8929459171591139
+      "band": 6.82777792889911e-10,
+      "value": 0.6817777928899109
     },
     "shell_tri3.elements": {
       "band": 0,
-      "value": 1844
+      "value": 3700
     },
     "shell_tri3.interior_vertices": {
       "band": 0,
-      "value": 777
+      "value": 1571
     },
     "shell_tri3.nodes": {
       "band": 0,
-      "value": 1021
+      "value": 2083
     },
     "shell_tri3.quads": {
       "band": 0,
@@ -74,7 +146,7 @@
     },
     "shell_tri3.triangles": {
       "band": 0,
-      "value": 1844
+      "value": 3700
     }
   }
 }
