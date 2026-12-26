@@ -324,3 +324,62 @@ fn a_partial_sheet_lets_the_flow_round_it_wherever_the_seam_is() {
     }
     assert!(through > 1e-6, "nothing goes through the opening: {through}");
 }
+
+/// A splitter plate along a channel from a uniform inlet to a pressure outlet: half the flow takes each passage, and
+/// between its ends each is plane Poiseuille flow, u ∝ y (h − y) with the pressure falling by 12 μ U / h².
+/// The mass through every section is the same.
+#[test]
+fn a_splitter_plate_in_a_duct_gives_two_poiseuille_flows() {
+    let (nu, dx, speed) = (0.1, 1.0 / 32.0, 0.02);
+    let h = 0.25;
+    let mut d = domain([0.0; 3], [2.0, 2.0 * h, dx], dx);
+    d.faces.x_min = FaceCondition::Velocity { velocity: [speed, 0.0, 0.0], profile: Default::default() };
+    d.faces.x_max = FaceCondition::Pressure { pressure: 0.0, outflow: Default::default(), sigma: None };
+    d.faces.z_min = FaceCondition::Periodic {};
+    d.faces.z_max = FaceCondition::Periodic {};
+    let plate = ThinWall { min: Some([0.375, h, 0.0]), max: Some([1.625, h, dx]), position: h, ..wall(Axis::Y, 0.0) };
+    d.baffles = vec![plate.clone()];
+    let dt = dx * dx / (6.0 * nu);
+    let (setup, mut flow) = prepare(&model(1.0, nu, d.clone(), step(8000.0 * dt, dt, None)), &[]);
+    run_all(&setup, &mut flow);
+    let grid = *flow.grid();
+    let at = |i: usize, j: usize| {
+        let (rho, u) = flow.moments(grid.index([i, j, 0])).unwrap();
+        (rho, u[0] * dx / dt)
+    };
+    let through = |i: usize| (0..16).map(|j| at(i, j)).map(|(rho, u)| rho * u).sum::<f64>();
+    let [upstream, middle, downstream] = [8, 32, 56].map(through);
+    assert!((upstream / middle - 1.0).abs() < 1e-3 && (downstream / middle - 1.0).abs() < 1e-3, "{upstream} {middle} {downstream}");
+    for side in [0, 8] {
+        let mean = (0..8).map(|j| at(32, side + j).1).sum::<f64>() / 8.0;
+        assert!((mean / speed - 1.0).abs() < 0.01, "half the flow on each side: {mean}");
+        let shape = |j: usize| (j as f64 + 0.5) * (7.5 - j as f64);
+        let total = (0..8).map(shape).sum::<f64>() / 8.0;
+        for j in 0..8 {
+            let (got, want) = (at(32, side + j).1 / mean, shape(j) / total);
+            assert!((got - want).abs() < 0.01, "{j}: {got} vs {want}");
+        }
+        let pressure = |i: usize| (0..8).map(|j| setup.gauge_pressure(at(i, side + j).0)).sum::<f64>() / 8.0;
+        let fall = (pressure(28) - pressure(36)) / (8.0 * dx);
+        // the mean of a parabola over 8 cell centres is above its integral's by 1 / 128
+        let exact = 12.0 * nu * mean / (1.0 + 1.0 / 128.0) / (h * h);
+        println!("passage {side}: mean {mean:.6}, pressure gradient {fall:.6} against {exact:.6}");
+        assert!((fall / exact - 1.0).abs() < 0.015, "{fall} vs {exact}");
+    }
+    // Too near an open face, or right across the box, it is refused.
+    for (min, max) in [([0.0625, h, 0.0], [1.0, h, dx]), ([1.0, h, 0.0], [2.0, h, dx])] {
+        let mut near = d.clone();
+        near.baffles = vec![ThinWall { min: Some(min), max: Some(max), ..plate.clone() }];
+        assert!(refused(near).contains("from the inlet or outlet face"));
+    }
+    let mut across = d;
+    across.baffles = vec![ThinWall { position: 1.0, ..wall(Axis::X, 0.0) }];
+    assert!(refused(across).contains("closes the whole box"));
+}
+
+/// Why a model refuses the domain.
+fn refused(d: fieldcraft_model::FluidDomain) -> String {
+    let mut m = fieldcraft_model::Model::default();
+    m.add_material("Fluid", hot_fluid(1.0, 0.1, 0.05)).unwrap();
+    m.add_fluid_domain("Flow", d).unwrap_err().to_string()
+}

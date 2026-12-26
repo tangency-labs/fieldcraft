@@ -1602,7 +1602,7 @@ pub const FLUID_DOMAIN: &[Field] = &[
             xyz("max", "To", D::Length).help("The opposite corner of that box.").hint("the whole plane"),
         ],
     )
-    .help("Zero-thickness no-slip sheets across the box or part of it; with heat they conduct through their thickness and each side's temperature and heat flux are reported. For now: closed boxes, clear of obstacles, laminar, no phase change or free surface, CPU only."),
+    .help("Zero-thickness no-slip sheets across the box or part of it; with heat they conduct through their thickness and each side's temperature and heat flux are reported. For now: 4 cells or more from inlets and outlets, clear of obstacles, laminar, no phase change or free surface, CPU only."),
     rows(
         "layers",
         "Absorbing layers",
