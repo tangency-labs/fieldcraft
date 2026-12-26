@@ -766,6 +766,9 @@ impl GpuFlow {
         if flow.has_baffles() {
             return Err(Error::Invalid("baffles are not supported on the GPU yet: solve on the CPU".into()));
         }
+        if flow.has_openings() {
+            return Err(Error::Invalid("openings are not supported on the GPU yet: solve on the CPU (`backend: \"cpu\"`)".into()));
+        }
         if flow.characteristic_outlet_cells() > 0 {
             return Err(Error::Invalid("the characteristic outlet is not supported on the GPU yet: solve on the CPU".into()));
         }

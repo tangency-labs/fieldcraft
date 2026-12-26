@@ -515,6 +515,7 @@ fn refuse_unsupported(d: &FluidDomain, notes: &mut Vec<String>) -> Result<()> {
         (!d.fans.is_empty(), "fans"),
         (!d.actuator_disks.is_empty(), "actuator disks"),
         (!d.baffles.is_empty(), "thin walls (baffles)"),
+        (!d.openings.is_empty(), "openings in a wall of the box"),
         (!d.layers.is_empty(), "absorbing layers"),
         (d.free_surface.is_some(), "a free surface"),
         (d.acceleration.iter().any(|a| *a != 0.0), "a body acceleration"),

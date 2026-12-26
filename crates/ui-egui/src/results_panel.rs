@@ -1527,7 +1527,7 @@ fn heat_flows(ui: &mut egui::Ui, flows: &Value, units: &fieldcraft_model::Displa
 /// Directional open-face transport from the displayed fluid frame.
 fn port_transport(ui: &mut egui::Ui, f: &FluidResult, pick: fieldcraft_engine::results::Pick, units: &fieldcraft_model::DisplaySystem) {
     let Ok(frame) = fieldcraft_engine::flow::frame_index(f, pick) else { return };
-    if !f.open_faces.contains(&true) {
+    if !f.open_faces.contains(&true) && f.openings.is_empty() {
         return;
     }
     kit::section(ui, "fc_inlets_outlets", "Inlets and outlets", false, |ui| {
@@ -1540,7 +1540,7 @@ fn port_transport(ui: &mut egui::Ui, f: &FluidResult, pick: fieldcraft_engine::r
         let format =
             |v: &Value, quantity: &str| v.as_f64().map(|v| with_unit(number(v), report["units"][quantity].as_str())).unwrap_or_else(|| "—".into());
         for face in faces {
-            let name = face["face"].as_str().unwrap_or("?");
+            let name = face["opening"].as_str().or_else(|| face["face"].as_str()).unwrap_or("?");
             kit::text(ui, name, kit::Text::Heading("fc_port"));
             let rows: Vec<Vec<String>> = [
                 ("Volume flow", "volume_flow", "volume_flow"),
