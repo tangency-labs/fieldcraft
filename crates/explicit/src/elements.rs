@@ -221,6 +221,7 @@ impl State {
             .map(|s| ShellStress {
                 axes: s.shell.shell().axes(),
                 forces: vec![[0.0; 8]; s.node_count],
+                node_axes: Vec::new(),
                 bottom: vec![[0.0; 6]; s.node_count],
                 middle: vec![[0.0; 6]; s.node_count],
                 top: vec![[0.0; 6]; s.node_count],
