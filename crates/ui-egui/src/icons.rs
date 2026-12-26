@@ -145,6 +145,7 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     ("results.export.vtu", "export_tray", ACCENT),
     ("results.animate", "play", ACCENT),
     ("results.fluid.forces", "airfoil", ACCENT),
+    ("results.extremes", "min_radius", ACCENT),
     ("solve.probe", "inspect", ACCENT),
     ("model.section.compute", "compute", ACCENT),
     // Time stepping, until an implicit dynamic icon of FieldCraft's own is drawn in the icon library.
