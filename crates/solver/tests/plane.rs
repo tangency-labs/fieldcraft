@@ -1244,7 +1244,7 @@ fn uniaxial(c10: f64, c01: f64, kappa: f64, lambda: f64) -> (f64, f64) {
         let mean = (2.0 * t(bt) + t(bz)) / 3.0;
         ((2.0 / j) * (t(bt) - mean) + kappa * (j - 1.0), (2.0 / j) * (t(bz) - mean) + kappa * (j - 1.0))
     };
-    let (mut lo, mut hi) = (0.3f64, 1.0f64);
+    let (mut lo, mut hi) = if lambda < 1.0 { (1.0f64, 2.0f64) } else { (0.3f64, 1.0f64) };
     for _ in 0..200 {
         let mid = 0.5 * (lo + hi);
         if sigma(mid).0 < 0.0 {
@@ -1529,10 +1529,170 @@ fn a_held_reference_point_is_plane_strain_in_a_nonlinear_step() {
     assert!(rp.reaction[2] != 0.0, "the held planes carry the axial stress: {:?}", rp.reaction);
 }
 
-/// Pressure and contact on a generalized plane strain section are refused by name with nonlinear geometry, and hostile reference motion is an error.
+/// The lateral and axial stretches of a decoupled neo-Hookean prism with Cauchy stresses (−p, −p, 0). The mean stress
+/// −2p/3 = κ (J − 1) gives J; with the isochoric axial stretch a, the axial deviator 2p/3 = (2/3)(μ/J)(a² − 1/a) gives a.
+fn squeezed(mu: f64, kappa: f64, p: f64) -> (f64, f64) {
+    let j = 1.0 - 2.0 * p / (3.0 * kappa);
+    let (mut lo, mut hi) = (1.0f64, 3.0f64);
+    for _ in 0..200 {
+        let a = 0.5 * (lo + hi);
+        if mu / j * (a * a - 1.0 / a) < p {
+            lo = a;
+        } else {
+            hi = a;
+        }
+    }
+    let a = 0.5 * (lo + hi);
+    (j.cbrt() / a.sqrt(), j.cbrt() * a)
+}
+
+/// A pressure round a prism whose ends are free to move apart: the uniform state (−p, −p, 0) of the closed form. A pressure
+/// on the unstretched thickness would leave p/λz.
 #[test]
-fn generalized_plane_strain_refuses_pressure_and_contact_with_nonlinear_geometry() {
-    let build = |nonlinear_geometry: bool, pressure: bool| {
+fn a_prism_under_lateral_pressure_lengthens_as_the_closed_form() {
+    let (young, nu, t, p) = (10.0f64, 0.3f64, 2.0f64, 1.0f64);
+    let (mu, kappa) = (young / (2.0 * (1.0 + nu)), young / (3.0 * (1.0 - 2.0 * nu)));
+    let (l, lz) = squeezed(mu, kappa, p);
+    assert!(lz > 1.04, "the ends move apart: {lz}");
+    let tight = NonlinearStatic { tolerances: Tolerances { force: 1e-8, displacement: 1e-7, energy: 1e-14 }, ..NonlinearStatic::default() };
+    for (kind, f) in [
+        (ElementKind::Quad8, full()),
+        (ElementKind::Quad8, reduced()),
+        (ElementKind::Quad4, full()),
+        (ElementKind::Quad4, incompatible()),
+        (ElementKind::Tri6, full()),
+        (ElementKind::Tri3, full()),
+    ] {
+        let mut g = stretched_prism(kind, f, Some(Hyperelastic::NeoHookean {}), 1.0, t, Procedure::NonlinearStatic(tight.clone()));
+        let planes =
+            BoundaryCondition::Displacement { target: Target::ReferencePoint("RP".into()), values: [None, None, None, Some(0.0), Some(0.0), None] };
+        g.model.replace_boundary_condition("pull", planes).unwrap();
+        g.edge_set("side", |q| near(q[0], 1.0));
+        g.edge_set("top", |q| near(q[1], 1.0));
+        g.load("side", Load::Pressure { set: "side".into(), magnitude: p });
+        g.load("top", Load::Pressure { set: "top".into(), magnitude: p });
+        let r = solve_nonlinear_grid(&g);
+        let close = |a: f64, b: f64| (a - b).abs() <= 1e-6 * b.abs();
+        let rp = r.reference_points.iter().find(|q| q.name == "RP").unwrap();
+        assert!(close(rp.displacement[2], (lz - 1.0) * t), "{kind:?}: w {} vs {}", rp.displacement[2], (lz - 1.0) * t);
+        let u = r.displacement[at(&r, g.nodes_where(|q| near(q[0], 1.0) && near(q[1], 1.0))[0])];
+        assert!(close(u[0], 10.0 * (l - 1.0)) && close(u[1], 5.0 * (l - 1.0)), "{kind:?}: corner {u:?}");
+        for q in r.elements.iter().flat_map(|e| &e.points) {
+            assert!(close(q.stress[0], -p) && close(q.stress[1], -p) && q.stress[2].abs() < 1e-6 * p, "{kind:?}: {:?}", q.stress);
+        }
+    }
+}
+
+/// A strip bent between its bounding planes into a sector, with a pressure on its inner face: the pressure acts on the arc
+/// t λz of that face, and the sector is in radial balance, N θ = R + p b t λz with the axial force N and the outer face's
+/// reaction R, whatever the mesh.
+#[test]
+fn a_bent_strip_under_pressure_balances() {
+    let (t, b, h, p, w, theta) = (5.0f64, 2.5f64, 10.0f64, 0.5f64, 0.5f64, 0.3f64);
+    let mut g = grid([1, 4], ElementKind::Quad8, |q| [b * q[0], h * q[1]]);
+    let tight = NonlinearStatic { tolerances: Tolerances { force: 1e-9, displacement: 1e-7, energy: 1e-14 }, ..NonlinearStatic::default() };
+    g.define(STRAIN, 10.0, 0.3, None, full(), Procedure::NonlinearStatic(tight));
+    let elastic = Some(Elastic::Isotropic { young: 10.0, poisson: 0.3 });
+    g.model.replace_material("Mat", Material { elastic, hyperelastic: Some(Hyperelastic::NeoHookean {}), ..Material::default() }).unwrap();
+    generalize(&mut g, t, [0.0, 0.0], full());
+    g.symmetry("width", Symmetry::X, |_| true);
+    g.symmetry("outer", Symmetry::Y, |q| near(q[1], 1.0));
+    g.bc(
+        "bend",
+        BoundaryCondition::Displacement { target: Target::ReferencePoint("RP".into()), values: [None, None, Some(w), Some(theta), Some(0.0), None] },
+    );
+    g.edge_set("inner", |q| near(q[1], 0.0));
+    g.load("p", Load::Pressure { set: "inner".into(), magnitude: p });
+    let r = solve_nonlinear_grid(&g);
+    let inner = r.displacement[at(&r, g.nodes_where(|q| near(q[0], 0.0) && near(q[1], 0.0))[0])][1];
+    let push = p * b * (t + w + theta * inner);
+    assert!((push / (p * b * t) - 1.0).abs() > 0.05, "the stretch of the loaded face matters: {push}");
+    assert!((r.applied_total[1] - push).abs() < 1e-9 * push, "applied {:?} vs {push}", r.applied_total);
+    let reaction: f64 = g.nodes_where(|q| near(q[1], 1.0)).iter().map(|n| r.reaction[at(&r, *n)][1]).sum();
+    let axial = r.reference_points.iter().find(|q| q.name == "RP").unwrap().reaction[2];
+    assert!((axial * theta - (reaction + push)).abs() < 1e-6 * push, "{axial} θ vs {reaction} + {push}");
+}
+
+/// Two blocks of one generalized plane strain section, meshed 3 and 2 elements wide, squeezed together with their sides held
+/// and their ends free: one prism with the stretches (1, λ, l) and no axial stress, whose contact passes −σyy on the current
+/// area 10 · t l. A contact on the unstretched thickness would miss the factor l. (Free sides would leave the two blocks'
+/// corners level on the interface, where the overlap has a kink.)
+#[test]
+fn blocks_in_generalized_plane_strain_press_as_one_prism() {
+    let (young, nu, t, squeeze) = (10.0f64, 0.3f64, 2.0f64, 1.5f64);
+    let (mu, kappa) = (young / (2.0 * (1.0 + nu)), young / (3.0 * (1.0 - 2.0 * nu)));
+    // The neo-Hookean Cauchy stresses at the stretches (1, λ, l); l is where the axial one vanishes.
+    let stresses = |l: f64| {
+        let squares = [1.0, (1.0 - squeeze / 10.0).powi(2), l * l];
+        let j = (1.0 - squeeze / 10.0) * l;
+        let mean = squares.iter().sum::<f64>() / 3.0;
+        squares.map(|b| mu * j.powf(-5.0 / 3.0) * (b - mean) + kappa * (j - 1.0))
+    };
+    let (mut lo, mut hi) = (1.0f64, 2.0f64);
+    for _ in 0..100 {
+        let mid = 0.5 * (lo + hi);
+        if stresses(mid)[2] < 0.0 { lo = mid } else { hi = mid }
+    }
+    let l = 0.5 * (lo + hi);
+    let [side, stress, _] = stresses(l);
+    assert!(l > 1.04 && stress < 0.0, "the prism lengthens: {l} {stress}");
+    let mut g = Grid { model: Model::default(), param: BTreeMap::new() };
+    for (block, wide) in [(0u32, 3u32), (1, 2)] {
+        let label = |i: u32, j: u32| 100 * block + 1 + i + (wide + 1) * j;
+        for j in 0..=2 {
+            for i in 0..=wide {
+                let p = [f64::from(i) / f64::from(wide), 0.5 * f64::from(block) + 0.25 * f64::from(j)];
+                g.model.set_node(label(i, j), [10.0 * p[0], 10.0 * p[1], 0.0]).unwrap();
+                g.param.insert(label(i, j), p);
+            }
+        }
+        for j in 0..2 {
+            for i in 0..wide {
+                let nodes = vec![label(i, j), label(i + 1, j), label(i + 1, j + 1), label(i, j + 1)];
+                g.model.set_element(100 * block + 1 + i + wide * j, ElementKind::Quad4, nodes).unwrap();
+            }
+        }
+    }
+    let tight = NonlinearStatic { tolerances: Tolerances { force: 1e-8, displacement: 1e-7, energy: 1e-14 }, ..NonlinearStatic::default() };
+    g.define(STRAIN, young, nu, None, full(), Procedure::NonlinearStatic(tight));
+    let elastic = Some(Elastic::Isotropic { young, poisson: nu });
+    g.model.replace_material("Mat", Material { elastic, hyperelastic: Some(Hyperelastic::NeoHookean {}), ..Material::default() }).unwrap();
+    generalize(&mut g, t, [0.0, 0.0], full());
+    let (upper, lower): (Vec<_>, Vec<_>) = g.edges_where(|p| near(p[1], 0.5)).into_iter().partition(|e| e.element > 100);
+    g.model.add_set("upper", Set { edges: upper, ..Set::default() }).unwrap();
+    g.model.add_set("lower", Set { edges: lower, ..Set::default() }).unwrap();
+    let surfaces = fieldcraft_model::ContactSurfaces::Pair { main: "lower".into(), secondary: "upper".into() };
+    g.model.add_contact("touch", fieldcraft_model::Contact::new(surfaces)).unwrap();
+    g.symmetry("sides", Symmetry::X, |_| true);
+    g.symmetry("y0", Symmetry::Y, |p| near(p[1], 0.0));
+    let top = g.nodes_where(|p| near(p[1], 1.0));
+    g.model.add_set("top", Set { nodes: top, ..Set::default() }).unwrap();
+    let down = [None, Some(-squeeze), None, None, None, None];
+    g.bc("squeeze", BoundaryCondition::Displacement { target: Target::Set("top".into()), values: down });
+    let level = [None, None, None, Some(0.0), Some(0.0), None];
+    g.bc("level", BoundaryCondition::Displacement { target: Target::ReferencePoint("RP".into()), values: level });
+    let r = solve_nonlinear_grid(&g);
+
+    // The gaps the augmentation leaves enter the forces with finite sliding (tests/contact.rs has the same bound).
+    let close = |a: f64, b: f64, scale: f64| (a - b).abs() < 1e-4 * scale;
+    let force = -stress * 10.0 * (t * l);
+    let contact = &r.contacts[0];
+    assert!(close(contact.normal_force, force, force), "contact force {} vs {force}", contact.normal_force);
+    assert!(contact.pressure.iter().all(|p| close(*p, -stress, -stress)), "{:?} vs {}", contact.pressure, -stress);
+    let pushed: f64 = g.nodes_where(|p| near(p[1], 0.0)).iter().map(|n| r.reaction[at(&r, *n)][1]).sum();
+    assert!(close(pushed, force, force), "reaction {pushed} vs {force}");
+    let w = reference(&r)[2];
+    assert!(close(w, t * (l - 1.0), t), "the ends move apart by {w} vs {}", t * (l - 1.0));
+    for q in r.elements.iter().flat_map(|e| &e.points) {
+        let s = q.stress;
+        assert!(close(s[1], stress, -stress) && close(s[0], side, -stress) && close(s[2], 0.0, -stress), "{s:?} vs {stress}");
+    }
+}
+
+/// A pressure on a generalized plane strain section solves with nonlinear geometry and without, and hostile reference motion is an error.
+#[test]
+fn generalized_plane_strain_takes_a_pressure_and_refuses_folded_fibres() {
+    let build = |nonlinear_geometry: bool| {
         let mut g = grid([1, 2], ElementKind::Quad4, |p| [p[0], p[1]]);
         let procedure = Procedure::NonlinearStatic(NonlinearStatic { nonlinear_geometry, ..NonlinearStatic::default() });
         g.define(STRAIN, 10.0, 0.3, None, full(), procedure);
@@ -1552,22 +1712,11 @@ fn generalized_plane_strain_refuses_pressure_and_contact_with_nonlinear_geometry
         g.fixed("bottom", |p| near(p[1], 0.0));
         g.bc("planes", BoundaryCondition::Fixed { target: Target::ReferencePoint("RP".into()) });
         g.edge_set("top", |p| near(p[1], 1.0));
-        if pressure {
-            g.load("p", Load::Pressure { set: "top".into(), magnitude: 1.0 });
-        }
+        g.load("p", Load::Pressure { set: "top".into(), magnitude: 1.0 });
         g
     };
-    let e = solve_nonlinear(&build(true, true).model, Some("Step"), &Limits::default()).unwrap_err().to_string();
-    assert!(e.contains("not supported yet") && e.contains("pressure") && e.contains("generalized plane strain"), "{e}");
-    assert!(solve_nonlinear(&build(false, true).model, Some("Step"), &Limits::default()).is_ok());
-
-    let mut touching = build(true, false);
-    touching
-        .model
-        .add_contact("touch", fieldcraft_model::Contact::new(fieldcraft_model::ContactSurfaces::General { surface: Some("top".into()) }))
-        .unwrap();
-    let e = solve_nonlinear(&touching.model, Some("Step"), &Limits::default()).unwrap_err().to_string();
-    assert!(e.contains("contact") && e.contains("generalized plane strain"), "{e}");
+    assert!(solve_nonlinear(&build(true).model, Some("Step"), &Limits::default()).is_ok());
+    assert!(solve_nonlinear(&build(false).model, Some("Step"), &Limits::default()).is_ok());
 
     // A prescribed Uz that folds the fibres (λz ≤ 0 at r = 1/t, q = −2t) is an error, not a panic.
     let mut folded = stretched_prism(
@@ -1598,8 +1747,7 @@ fn generalized_plane_strain_refuses_pressure_and_contact_with_nonlinear_geometry
 
 /// A plane strain region carrying follower pressure or contact beside a generalized plane strain
 /// region carrying neither is allowed with nonlinear geometry, using each section's own thickness
-/// (not the first 2D section's); pressure or contact on the generalized plane strain region itself
-/// is still refused.
+/// (not the first 2D section's); so are a pressure and a contact on the generalized plane strain region itself.
 #[test]
 fn plane_strain_next_to_generalized_plane_strain_allows_pressure_and_contact() {
     let (young, poisson, t_ps, t_gps) = (10.0, 0.3, 3.0, 1.0);
@@ -1738,19 +1886,20 @@ fn plane_strain_next_to_generalized_plane_strain_allows_pressure_and_contact() {
     let top_reaction: f64 = [7u32, 8].iter().map(|l| r.reaction[r.nodes.binary_search(l).unwrap()][1]).sum();
     assert!((c.normal_force + top_reaction).abs() < 1e-4 * want_normal_force, "normal_force {} vs top reaction {top_reaction}", c.normal_force);
 
-    // Pressure or contact on the GPS section itself in the same mixed model is refused.
+    // On the GPS section itself in the same mixed model a pressure is taken, and so is a contact.
     let mut pressure_gps = model.clone();
     pressure_gps.add_load("p_gps", Load::Pressure { set: "gps_top".into(), magnitude: 1.0 }).unwrap();
     pressure_gps.set_load_active("Step", "p_gps", true).unwrap();
-    let e = solve_nonlinear(&pressure_gps, Some("Step"), &Limits::default()).unwrap_err().to_string();
-    assert!(e.contains("not supported yet") && e.contains("pressure") && e.contains("generalized plane strain"), "{e}");
+    let r = solve_nonlinear(&pressure_gps, Some("Step"), &Limits::default()).unwrap();
+    let width = 1.0 + r.displacement[at(&r, 11)][0] - r.displacement[at(&r, 12)][0];
+    assert!((r.applied_total[1] + t_gps * width).abs() < 1e-9 * width, "applied {:?} vs -{width}", r.applied_total);
 
-    let mut contact_gps = model;
+    let mut contact_gps = pressure_gps;
     contact_gps
         .add_contact("touch_gps", fieldcraft_model::Contact::new(fieldcraft_model::ContactSurfaces::General { surface: Some("gps_top".into()) }))
         .unwrap();
-    let e = solve_nonlinear(&contact_gps, Some("Step"), &Limits::default()).unwrap_err().to_string();
-    assert!(e.contains("not supported yet") && e.contains("contact") && e.contains("generalized plane strain"), "{e}");
+    let touching = solve_nonlinear(&contact_gps, Some("Step"), &Limits::default()).unwrap();
+    assert_eq!(touching.displacement, r.displacement, "the edge faces nothing, so its contact changes nothing");
 }
 
 /// Each frame of a nonlinear step carries the reference points' motion and reaction.

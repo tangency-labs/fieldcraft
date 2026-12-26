@@ -615,11 +615,32 @@ pub fn integrate_faces<T: Real>(secondary: &[Point<T>], main: &[Point<T>], mut f
     Some(())
 }
 
-/// The out-of-plane measure of a 2D model at a point: the thickness, or 2π x.
-fn measure<T: Real>(extent: Extent, x: T) -> T {
-    match extent {
-        Extent::Thickness(t) => T::cst(t),
-        Extent::Revolved => x * (2.0 * std::f64::consts::PI),
+/// How far a 2D model extends out of its plane at a point.
+#[derive(Debug, Clone, Copy)]
+pub enum OutOfPlane<T> {
+    /// The section's own extent: its thickness, or 2π x.
+    Section(Extent),
+    /// The length of the fibre between the bounding planes of generalized plane strain, `thickness` apart before their
+    /// relative motion (w, θx, θy) about `reference`: t + w + θx (y − y_r) − θy (x − x_r) at the current position.
+    BetweenPlanes { thickness: f64, reference: [f64; 2], motion: [T; 3] },
+}
+
+impl<T> From<Extent> for OutOfPlane<T> {
+    fn from(extent: Extent) -> OutOfPlane<T> {
+        OutOfPlane::Section(extent)
+    }
+}
+
+impl<T: Real> OutOfPlane<T> {
+    /// The extent at the current position (`x`, `y`).
+    pub fn at(&self, x: T, y: T) -> T {
+        match *self {
+            OutOfPlane::Section(Extent::Thickness(t)) => T::cst(t),
+            OutOfPlane::Section(Extent::Revolved) => x * (2.0 * std::f64::consts::PI),
+            OutOfPlane::BetweenPlanes { thickness, reference, motion: [w, tx, ty] } => {
+                w + thickness + tx * (y - reference[1]) - ty * (x - reference[0])
+            }
+        }
     }
 }
 
@@ -641,7 +662,7 @@ fn edge_frame<T: Real>(x: &[Point<T>]) -> Option<(Flat<T>, T)> {
 pub fn edge_area_vector<T: Real>(x: &[Point<T>], extent: Extent) -> Option<Point<T>> {
     let (t, length) = edge_frame(x)?;
     let [a, b] = x else { return None };
-    let size = length * measure(extent, (a[0] + b[0]) * 0.5);
+    let size = length * OutOfPlane::Section(extent).at((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5);
     Some([t[1] * size, -(t[0] * size), T::cst(0.0)])
 }
 
@@ -651,7 +672,13 @@ pub fn edge_area_vector<T: Real>(x: &[Point<T>], extent: Extent) -> Option<Point
 /// edge's (t_y, −t_x, 0) and the weight carries the out-of-plane measure `extent` at the
 /// secondary point. `None` when an edge does not have two corners or the secondary one has no
 /// length; edges that do not overlap, or a main edge along the normal, give no point.
-pub fn integrate_edges<T: Real>(secondary: &[Point<T>], main: &[Point<T>], extent: Extent, mut f: impl FnMut(&Sample<T>)) -> Option<()> {
+pub fn integrate_edges<T: Real>(
+    secondary: &[Point<T>],
+    main: &[Point<T>],
+    extent: impl Into<OutOfPlane<T>>,
+    mut f: impl FnMut(&Sample<T>),
+) -> Option<()> {
+    let extent = extent.into();
     let (t, length) = edge_frame(secondary)?;
     let ([s0, s1], [m0, m1]) = (secondary, main) else { return None };
     let inv = T::cst(1.0) / length;
@@ -679,7 +706,7 @@ pub fn integrate_edges<T: Real>(secondary: &[Point<T>], main: &[Point<T>], exten
         let xs = [s0[0] + (s1[0] - s0[0]) * xi, s0[1] + (s1[1] - s0[1]) * xi, zero];
         let xm = [m0[0] + (m1[0] - m0[0]) * eta, m0[1] + (m1[1] - m0[1]) * eta, zero];
         f(&Sample {
-            weight: size * measure(extent, xs[0]) * (0.5 * w),
+            weight: size * extent.at(xs[0], xs[1]) * (0.5 * w),
             secondary: [one - xi, xi, zero, zero],
             main: [one - eta, eta, zero, zero],
             xs,
