@@ -4224,6 +4224,49 @@ pub const SOLVE_HISTORY: &[Field] = &[
     int("node", "Node", 1, 4_294_967_295).help("Nonlinear static steps: a node whose displacement to give per frame."),
 ];
 const OMEGA: Field = above("", "Angular frequency", D::None, 0.0, std::f64::consts::PI).help("Radians per lattice step, above 0 and at most π.");
+/// A command a study runs, with its parameters as that command takes them.
+const STUDY_PARAMS: Field = group("params", "Parameters", &[]).help("The command's own parameters, as JSON.");
+const STUDY_QUANTITY: Field = text("", "With a unit").help("A value with its unit, such as 2 m/s.");
+const STUDY_NUMBER: Field = num("", "Number", D::None).help("A bare number, in the display units of where it goes.");
+const STUDY_VALUE: Field = name_or_value("", "Value", &STUDY_QUANTITY, &STUDY_NUMBER).help("One value of the parameter.");
+pub const STUDY_RUN: &[Field] = &[
+    text("parameter", "Parameter").help("What the study varies, for the table's first column.").hint("value"),
+    list("values", "Values", &STUDY_VALUE, super::study::MAX_POINTS).help("The values to solve at, one solve each; or give a range."),
+    group(
+        "range",
+        "Range",
+        &[
+            num("from", "From", D::None).help("The first value.").req(),
+            num("to", "To", D::None).help("The last value.").req(),
+            int("count", "Points", 2, super::study::MAX_POINTS as i64).help("How many values, evenly spaced, both ends included.").req(),
+        ],
+    )
+    .help("Evenly spaced values, instead of the list."),
+    rows(
+        "edits",
+        "Edits",
+        &[text("command", "Command").help("A command that changes the model or its mesh, such as model.load.edit.").req(), STUDY_PARAMS.req()],
+    )
+    .help("What each point changes: commands with \"$value\" where the value goes.")
+    .req(),
+    group("solve", "Solve", &[text("command", "Command").help("The solver to run, such as solve.static.").req(), STUDY_PARAMS])
+        .help("How each point is solved.")
+        .hint("every step (solve.run)"),
+    rows(
+        "outputs",
+        "Outputs",
+        &[
+            text("name", "Name").help("The column's name.").req(),
+            text("command", "Command").help("The command whose reply holds the number, such as solve.probe.").hint("the solve's reply"),
+            STUDY_PARAMS,
+            text("value", "Value").help("Where the number is in the reply, as a JSON pointer: /max_displacement/value.").req(),
+            text("unit", "Unit").help("Where the number's unit is in the reply, as a JSON pointer.").hint("none"),
+        ],
+    )
+    .help("The numbers to tabulate.")
+    .req(),
+    path("path", "File", true).help("Where to write the table as CSV.").hint("not written"),
+];
 pub const OUTLET_REFLECTION: &[Field] = &[
     above("sigma", "Relaxation σ", D::None, 0.0, 1.0)
         .help("The characteristic outlet's relaxation, above 0 and at most 1 (0.25 is the outflow's default).")
@@ -4270,7 +4313,7 @@ pub const SOLVE_PROBE: &[Field] = &[
     points("at", "Points", D::Length, 10_000).help("Points to read at the nearest nodes."),
     int("mode", "Mode", 1, 1_000_000).help("The mode to read, for frequency and buckling steps."),
     int("frame", "Frame", 0, 1_000_000_000).help("The frame to read, for explicit and transient steps."),
-    flag("elements", "Element results").help("Also read element results (stresses) around the nodes."),
+    labels("elements", "Elements", LabelOf::Element).help("Elements whose results (stresses) to read too.").hint("none"),
     points("points", "Fluid points", D::Length, 10_000).help("Points in the fluid to read."),
     list("forces", "Fluid walls", &PROBE_WALL, PROBE_WALLS).help("Walls whose fluid force histories to read."),
     list("heat", "Fluid walls (heat)", &PROBE_WALL, PROBE_WALLS).help("Walls whose heat histories to read."),

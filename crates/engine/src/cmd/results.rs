@@ -1403,7 +1403,7 @@ impl Table {
 }
 
 /// A column name with its unit: `ux [mm]`.
-fn titled(name: &str, unit: Option<&str>) -> String {
+pub(super) fn titled(name: &str, unit: Option<&str>) -> String {
     match unit {
         Some(u) => format!("{name} [{u}]"),
         None => name.to_string(),

@@ -103,6 +103,18 @@ fn the_outlet_reflection_check_stops_between_lattice_steps() {
 }
 
 #[test]
+fn a_study_stops_and_leaves_the_model() {
+    let mut s = Session::default();
+    s.execute("file.sample", &json!({"name": "rubber-seal"})).unwrap();
+    let study = json!({
+        "values": [0.45, 0.46],
+        "edits": [{"command": "model.rename", "params": {"kind": "$value", "from": "a", "to": "b"}}],
+        "outputs": [{"name": "nodes", "command": "model.info", "value": "/nodes"}],
+    });
+    cancel(&mut s, "study.run", study, None);
+}
+
+#[test]
 fn nonlinear_stops_between_increments() {
     let mut s = Session::default();
     s.execute("file.sample", &json!({"name": "rubber-seal"})).unwrap();
