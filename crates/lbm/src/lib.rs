@@ -86,6 +86,7 @@ pub mod sa;
 pub mod sa_law;
 pub mod sa_layer;
 pub mod setup;
+pub mod shared;
 pub mod solve;
 pub mod statistics;
 pub mod steady;
@@ -102,6 +103,7 @@ pub use memory::{DeviceBuffer, Memory};
 pub use ports::{FaceMean, Port, PortProperties, Stream};
 pub use setup::{ContactSetup, PhaseSetup, SolidSetup, SurfaceSetup, ThermalSetup};
 pub use setup::{GHOST_LAYERS, LevelSetup, Obstacle, SaSetup, Setup, ZoneKind, ZoneSetup, fluid_step};
+pub use shared::{SharedWall, SharedWallResult, SharedWallSetup, SharedWallState, solve_shared};
 pub use solve::{
     ComponentCheck, FluidResult, FluidStats, ForceHistory, Frame, FreeSurfaceStats, HeatHistory, Peak, ShearDependentTau, SolidResult,
     SurfaceHistory, ZoneHistory, run, solve_fluid, solve_fluid_on,
