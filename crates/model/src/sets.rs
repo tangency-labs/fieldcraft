@@ -17,6 +17,12 @@
 //! - a vertex: the node on it;
 //! - node labels: those nodes; element labels: those elements and their nodes; element faces:
 //!   those faces and their nodes; element edges: those edges and their nodes.
+//!
+//! A shell element has two faces, one per side, so a set of shells (by geometry or by label)
+//! holds no element faces until it names a `side` ([`ShellSide`]): each of its shell elements
+//! then also contributes its face on that side, decided again on every remesh, so a pressure or
+//! traction on the set acts there (`crate::shell_side`). Plane stress, plane strain and
+//! axisymmetric elements are not shells: their surface loads act on the set's edges.
 
 use std::collections::BTreeMap;
 
@@ -24,6 +30,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::check::ResolvedSet;
 use crate::mesh::check_label;
+use crate::shell_side::ShellSide;
 use crate::{
     ElementEdge, ElementFace, Entity, Error, GeometryRef, MAX_ELEMENTS, MAX_NODES, Model, Result, context, insert_new, not_in_use, remove_existing,
     replace_existing,
@@ -51,6 +58,10 @@ pub struct Set {
     /// `None` while they still name what they were made on. Defining the set again clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stale: Option<String>,
+    /// The loaded side of the set's shell elements: with it, each shell element of the set also
+    /// contributes its face on that side. The faces of solid elements are not affected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<ShellSide>,
 }
 
 impl Set {
@@ -85,6 +96,9 @@ impl Set {
         }
         if let Some(e) = self.edges.iter().find(|e| e.edge == 0) {
             return Err(Error::Invalid(format!("element {} edge 0: edges are numbered from 1", e.element)));
+        }
+        if let Some(side) = &self.side {
+            side.validate()?;
         }
         for v in [&mut self.nodes, &mut self.elements] {
             v.sort_unstable();
@@ -189,6 +203,16 @@ impl Model {
     pub fn resolve_set(&self, name: &str) -> Result<ResolvedSet> {
         let set = self.sets.get(name).ok_or_else(|| Error::NotFound(format!("set `{name}`")))?;
         let (resolved, missing) = self.resolve_definition(set);
+        if missing.is_empty() { Ok(resolved) } else { Err(Error::NotFound(format!("set `{name}`: {}", missing.join("; ")))) }
+    }
+
+    /// Resolve one set's members against the current mesh without its shell side: its nodes,
+    /// elements, element faces and edges, but not the faces the side adds (for what acts on the
+    /// shells themselves, such as turning their normals, which must not wait on the side being
+    /// decidable). The error names every member that is not on the mesh.
+    pub fn resolve_set_members(&self, name: &str) -> Result<ResolvedSet> {
+        let set = self.sets.get(name).ok_or_else(|| Error::NotFound(format!("set `{name}`")))?;
+        let (resolved, missing) = self.resolve_definition(&Set { side: None, ..set.clone() });
         if missing.is_empty() { Ok(resolved) } else { Err(Error::NotFound(format!("set `{name}`: {}", missing.join("; ")))) }
     }
 
@@ -323,6 +347,19 @@ impl Model {
         }
         elements.sort_unstable();
         elements.dedup();
+        // The faces on the set's side of its shell elements.
+        if let Some(side) = &set.side {
+            // Plane stress, plane strain and axisymmetric elements are 2D too, but their surface
+            // loads act on their edges: only the other 2D elements are shells. (Their sections'
+            // sets are resolved without a side, which adds no elements.)
+            let planar = self.continuum_2d_elements();
+            let shells: Vec<u32> =
+                elements.iter().copied().filter(|l| !planar.contains(l) && self.elements.get(l).is_some_and(|e| e.kind.dimension() == 2)).collect();
+            match self.shell_side_faces(&shells, side) {
+                Ok(on_side) => faces.extend(on_side),
+                Err(m) => missing.push(m),
+            }
+        }
         faces.sort_unstable();
         faces.dedup();
         edges.sort_unstable();
