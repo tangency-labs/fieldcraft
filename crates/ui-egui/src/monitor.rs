@@ -23,7 +23,7 @@ use crate::scene::Show;
 use crate::theme::{Tokens, rgb};
 
 /// The commands whose live record is a fluid solve's monitor (a solve with no fluid step reports no steps).
-const FLUID_SOLVES: [&str; 2] = ["solve.run", "solve.fluid"];
+const FLUID_SOLVES: [&str; 3] = ["solve.run", "solve.fluid", "solve.fluid.coupled"];
 /// The series the Forces plot draws (their names start with these, one per wall group).
 const DRAG: &str = "c_d:";
 const LIFT: &str = "c_l:";

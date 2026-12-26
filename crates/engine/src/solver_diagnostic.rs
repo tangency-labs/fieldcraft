@@ -31,6 +31,7 @@ pub(crate) fn is_solve(id: &str) -> bool {
             | "solve.explicit"
             | "solve.implicit_dynamic"
             | "solve.fluid"
+            | "solve.fluid.coupled"
     )
 }
 
