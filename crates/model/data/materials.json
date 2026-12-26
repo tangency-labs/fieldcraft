@@ -5094,5 +5094,1601 @@
         "applicability": "Perfect-gas density at 101325 Pa, evaluated every 10 K from 200 K to 400 K; scale with the pressure for other pressures."
       }
     }
+  },
+  {
+    "id": "water",
+    "name": "Water",
+    "family": "fluid",
+    "designation": {
+      "standard": "IAPWS SR6-08(2011)",
+      "grade": "Ordinary water",
+      "condition": "Liquid at 0.1 MPa; 273.15 K to 373.15 K."
+    },
+    "properties": {},
+    "curves": {
+      "viscosity": {
+        "unit": "Pa\u00b7s",
+        "points": [
+          [
+            273.15,
+            0.001791782429834176
+          ],
+          [
+            275.65,
+            0.00164593120867267
+          ],
+          [
+            278.15,
+            0.0015181983418720126
+          ],
+          [
+            280.65,
+            0.001405642749637429
+          ],
+          [
+            283.15,
+            0.0013059017277544198
+          ],
+          [
+            285.65,
+            0.0012170592178452223
+          ],
+          [
+            288.15,
+            0.0011375478201724662
+          ],
+          [
+            290.65,
+            0.0010660750569091043
+          ],
+          [
+            293.15,
+            0.0010015672646030015
+          ],
+          [
+            295.65,
+            0.0009431264485285877
+          ],
+          [
+            298.15,
+            0.000889996773678783
+          ],
+          [
+            300.65,
+            0.000841538297664585
+          ],
+          [
+            303.15,
+            0.0007972062022678064
+          ],
+          [
+            305.65,
+            0.000756534241079142
+          ],
+          [
+            308.15,
+            0.000719121449738728
+          ],
+          [
+            310.65,
+            0.0006846214027803929
+          ],
+          [
+            313.15,
+            0.0006527334742093661
+          ],
+          [
+            315.65,
+            0.000623195686425735
+          ],
+          [
+            318.15,
+            0.0005957788268993122
+          ],
+          [
+            320.65,
+            0.0005702815831573578
+          ],
+          [
+            323.15,
+            0.0005465265005450516
+          ],
+          [
+            325.65,
+            0.0005243566083978652
+          ],
+          [
+            328.15,
+            0.0005036325919830352
+          ],
+          [
+            330.65,
+            0.0004842304121844284
+          ],
+          [
+            333.15,
+            0.0004660392941469922
+          ],
+          [
+            335.65,
+            0.00044896002123679844
+          ],
+          [
+            338.15,
+            0.0004329034826578848
+          ],
+          [
+            340.65,
+            0.00041778943260876924
+          ],
+          [
+            343.15,
+            0.000403545426497709
+          ],
+          [
+            345.65,
+            0.00039010590587669534
+          ],
+          [
+            348.15,
+            0.0003774114087149485
+          ],
+          [
+            350.65,
+            0.00036540788565693797
+          ],
+          [
+            353.15,
+            0.00035404610618734804
+          ],
+          [
+            355.65,
+            0.0003432811413044239
+          ],
+          [
+            358.15,
+            0.000333071911500647
+          ],
+          [
+            360.65,
+            0.00032338079065823974
+          ],
+          [
+            363.15,
+            0.00031417325796010754
+          ],
+          [
+            365.65,
+            0.00030541759115326956
+          ],
+          [
+            368.15,
+            0.0002970845955287112
+          ],
+          [
+            370.65,
+            0.0002891473638368396
+          ],
+          [
+            373.15,
+            0.0002815810630719923
+          ]
+        ],
+        "basis": "typical",
+        "source": {
+          "document": "IAPWS SR6-08(2011), Revised Supplementary Release on Properties of Liquid Water at 0.1 MPa (International Association for the Properties of Water and Steam)",
+          "edition": "September 2011",
+          "location": "3.2, eq. (7) and Table 5",
+          "page": "8",
+          "url": "https://iapws.org/technical-guidance/release/LiquidWater"
+        },
+        "applicability": "Liquid water at 0.1 MPa, evaluated every 2.5 K from 273.15 K to 373.15 K; metastable liquid above its boiling point there (about 372.76 K). The release gives 1 % uncertainty."
+      },
+      "conductivity": {
+        "unit": "W/(m\u00b7K)",
+        "points": [
+          [
+            273.15,
+            0.5556476751276744
+          ],
+          [
+            275.65,
+            0.5618889308578496
+          ],
+          [
+            278.15,
+            0.5678049230286895
+          ],
+          [
+            280.65,
+            0.5734283834154377
+          ],
+          [
+            283.15,
+            0.5787872607365375
+          ],
+          [
+            285.65,
+            0.5839054127114122
+          ],
+          [
+            288.15,
+            0.5888032011037038
+          ],
+          [
+            290.65,
+            0.5934980032664324
+          ],
+          [
+            293.15,
+            0.5980046517984032
+          ],
+          [
+            295.65,
+            0.6023358122895504
+          ],
+          [
+            298.15,
+            0.606502307735785
+          ],
+          [
+            300.65,
+            0.6105133970066089
+          ],
+          [
+            303.15,
+            0.6143770137219002
+          ],
+          [
+            305.65,
+            0.6180999710129111
+          ],
+          [
+            308.15,
+            0.6216881368854908
+          ],
+          [
+            310.65,
+            0.6251465842528681
+          ],
+          [
+            313.15,
+            0.6284797191456799
+          ],
+          [
+            315.65,
+            0.6316913901252537
+          ],
+          [
+            318.15,
+            0.6347849815113924
+          ],
+          [
+            320.65,
+            0.6377634926784794
+          ],
+          [
+            323.15,
+            0.6406296053656136
+          ],
+          [
+            325.65,
+            0.6433857406807073
+          ],
+          [
+            328.15,
+            0.6460341072491342
+          ],
+          [
+            330.65,
+            0.6485767417595063
+          ],
+          [
+            333.15,
+            0.6510155429881526
+          ],
+          [
+            335.65,
+            0.6533523002361139
+          ],
+          [
+            338.15,
+            0.6555887169847805
+          ],
+          [
+            340.65,
+            0.6577264304659018
+          ],
+          [
+            343.15,
+            0.6597670277462236
+          ],
+          [
+            345.65,
+            0.6617120588444646
+          ],
+          [
+            348.15,
+            0.6635630473269022
+          ],
+          [
+            350.65,
+            0.665321498766063
+          ],
+          [
+            353.15,
+            0.6669889073935471
+          ],
+          [
+            355.65,
+            0.6685667612317543
+          ],
+          [
+            358.15,
+            0.6700565459492899
+          ],
+          [
+            360.65,
+            0.671459747650175
+          ],
+          [
+            363.15,
+            0.6727778547770735
+          ],
+          [
+            365.65,
+            0.6740123592828396
+          ],
+          [
+            368.15,
+            0.6751647572023117
+          ],
+          [
+            370.65,
+            0.6762365487369326
+          ],
+          [
+            373.15,
+            0.6772292379480689
+          ]
+        ],
+        "basis": "typical",
+        "source": {
+          "document": "IAPWS SR6-08(2011), Revised Supplementary Release on Properties of Liquid Water at 0.1 MPa (International Association for the Properties of Water and Steam)",
+          "edition": "September 2011",
+          "location": "4.2, eq. (8) and Table 6",
+          "page": "9",
+          "url": "https://iapws.org/technical-guidance/release/LiquidWater"
+        },
+        "applicability": "Liquid water at 0.1 MPa, evaluated every 2.5 K from 273.15 K to 373.15 K; metastable liquid above its boiling point there (about 372.76 K). From the release's equation, whose own range starts at 273.15 K."
+      },
+      "specific_heat": {
+        "unit": "J/(kg\u00b7K)",
+        "points": [
+          [
+            273.15,
+            4219.3182596739825
+          ],
+          [
+            275.65,
+            4211.426847206542
+          ],
+          [
+            278.15,
+            4204.921173209246
+          ],
+          [
+            280.65,
+            4199.558317506016
+          ],
+          [
+            283.15,
+            4195.14226250976
+          ],
+          [
+            285.65,
+            4191.5143792082135
+          ],
+          [
+            288.15,
+            4188.546017894257
+          ],
+          [
+            290.65,
+            4186.132630812484
+          ],
+          [
+            293.15,
+            4184.189078396928
+          ],
+          [
+            295.65,
+            4182.645873939509
+          ],
+          [
+            298.15,
+            4181.446178557689
+          ],
+          [
+            300.65,
+            4180.543396596587
+          ],
+          [
+            303.15,
+            4179.899250793538
+          ],
+          [
+            305.65,
+            4179.482240089206
+          ],
+          [
+            308.15,
+            4179.266402252148
+          ],
+          [
+            310.65,
+            4179.230319223413
+          ],
+          [
+            313.15,
+            4179.356315834794
+          ],
+          [
+            315.65,
+            4179.629812794975
+          ],
+          [
+            318.15,
+            4180.038803012388
+          ],
+          [
+            320.65,
+            4180.573426820064
+          ],
+          [
+            323.15,
+            4181.225626818588
+          ],
+          [
+            325.65,
+            4181.988867136189
+          ],
+          [
+            328.15,
+            4182.85790514754
+          ],
+          [
+            330.65,
+            4183.82860627904
+          ],
+          [
+            333.15,
+            4184.897794606344
+          ],
+          [
+            335.65,
+            4186.063133638098
+          ],
+          [
+            338.15,
+            4187.323033073834
+          ],
+          [
+            340.65,
+            4188.676578500921
+          ],
+          [
+            343.15,
+            4190.123482019708
+          ],
+          [
+            345.65,
+            4191.664052711281
+          ],
+          [
+            348.15,
+            4193.299186736583
+          ],
+          [
+            350.65,
+            4195.030377722517
+          ],
+          [
+            353.15,
+            4196.859748992681
+          ],
+          [
+            355.65,
+            4198.790110180874
+          ],
+          [
+            358.15,
+            4200.825041871364
+          ],
+          [
+            360.65,
+            4202.969013193683
+          ],
+          [
+            363.15,
+            4205.227538822775
+          ],
+          [
+            365.65,
+            4207.607383670811
+          ],
+          [
+            368.15,
+            4210.116825793901
+          ],
+          [
+            370.65,
+            4212.765990784885
+          ],
+          [
+            373.15,
+            4215.567274318551
+          ]
+        ],
+        "basis": "typical",
+        "source": {
+          "document": "IAPWS SR6-08(2011), Revised Supplementary Release on Properties of Liquid Water at 0.1 MPa (International Association for the Properties of Water and Steam)",
+          "edition": "September 2011",
+          "location": "2.2, Table 2 (cp0, from eq. (1)) and Table 1",
+          "page": "4, 5",
+          "url": "https://iapws.org/technical-guidance/release/LiquidWater"
+        },
+        "applicability": "Liquid water at 0.1 MPa, evaluated every 2.5 K from 273.15 K to 373.15 K; metastable liquid above its boiling point there (about 372.76 K). The release gives 0.1 % uncertainty."
+      },
+      "density": {
+        "unit": "kg/m\u00b3",
+        "points": [
+          [
+            273.15,
+            999.8423832451549
+          ],
+          [
+            275.65,
+            999.9564946237884
+          ],
+          [
+            278.15,
+            999.9659811933586
+          ],
+          [
+            280.65,
+            999.8788053878023
+          ],
+          [
+            283.15,
+            999.7018638961915
+          ],
+          [
+            285.65,
+            999.4411758355288
+          ],
+          [
+            288.15,
+            999.1020300788845
+          ],
+          [
+            290.65,
+            998.6891019054126
+          ],
+          [
+            293.15,
+            998.2065464241155
+          ],
+          [
+            295.65,
+            997.6580742406791
+          ],
+          [
+            298.15,
+            997.0470133997646
+          ],
+          [
+            300.65,
+            996.3763605963692
+          ],
+          [
+            303.15,
+            995.6488238980035
+          ],
+          [
+            305.65,
+            994.8668586729297
+          ],
+          [
+            308.15,
+            994.032698019951
+          ],
+          [
+            310.65,
+            993.1483787005416
+          ],
+          [
+            313.15,
+            992.215763354935
+          ],
+          [
+            315.65,
+            991.2365596193034
+          ],
+          [
+            318.15,
+            990.2123366365392
+          ],
+          [
+            320.65,
+            989.1445393579389
+          ],
+          [
+            323.15,
+            988.0345009597268
+          ],
+          [
+            325.65,
+            986.8834536414493
+          ],
+          [
+            328.15,
+            985.6925380289271
+          ],
+          [
+            330.65,
+            984.4628113697383
+          ],
+          [
+            333.15,
+            983.1952546820579
+          ],
+          [
+            335.65,
+            981.8907789964522
+          ],
+          [
+            338.15,
+            980.5502308137098
+          ],
+          [
+            340.65,
+            979.1743968889797
+          ],
+          [
+            343.15,
+            977.7640084425658
+          ],
+          [
+            345.65,
+            976.3197448899281
+          ],
+          [
+            348.15,
+            974.8422371769841
+          ],
+          [
+            350.65,
+            973.3320708008796
+          ],
+          [
+            353.15,
+            971.7897885899777
+          ],
+          [
+            355.65,
+            970.2158933086358
+          ],
+          [
+            358.15,
+            968.6108501407392
+          ],
+          [
+            360.65,
+            966.9750890887059
+          ],
+          [
+            363.15,
+            965.3090072987903
+          ],
+          [
+            365.65,
+            963.6129712849246
+          ],
+          [
+            368.15,
+            961.8873189665336
+          ],
+          [
+            370.65,
+            960.1323613533847
+          ],
+          [
+            373.15,
+            958.348383592442
+          ]
+        ],
+        "basis": "typical",
+        "source": {
+          "document": "IAPWS SR6-08(2011), Revised Supplementary Release on Properties of Liquid Water at 0.1 MPa (International Association for the Properties of Water and Steam)",
+          "edition": "September 2011",
+          "location": "2.2, 1/v0 of eq. (2) and Table 1",
+          "page": "3, 4",
+          "url": "https://iapws.org/technical-guidance/release/LiquidWater"
+        },
+        "applicability": "Liquid water at 0.1 MPa, evaluated every 2.5 K from 273.15 K to 373.15 K; metastable liquid above its boiling point there (about 372.76 K). The release gives 0.0001 % uncertainty in the stable liquid."
+      }
+    }
+  },
+  {
+    "id": "ethylene-glycol-50",
+    "name": "Ethylene glycol/water 50/50",
+    "family": "fluid",
+    "designation": {
+      "standard": "Conde 2011",
+      "grade": "Aqueous ethylene glycol, 50 % by mass",
+      "condition": "Liquid; 243.15 K to 348.15 K."
+    },
+    "properties": {},
+    "curves": {
+      "viscosity": {
+        "unit": "Pa\u00b7s",
+        "points": [
+          [
+            243.15,
+            0.04654977844017458
+          ],
+          [
+            245.65,
+            0.03940820604135666
+          ],
+          [
+            248.15,
+            0.03356783673117511
+          ],
+          [
+            250.65,
+            0.028761531766883532
+          ],
+          [
+            253.15,
+            0.02478237566610449
+          ],
+          [
+            255.65,
+            0.021469010909165864
+          ],
+          [
+            258.15,
+            0.01869478609423153
+          ],
+          [
+            260.65,
+            0.016359667698275095
+          ],
+          [
+            263.15,
+            0.014384169563751775
+          ],
+          [
+            265.65,
+            0.01270476612973811
+          ],
+          [
+            268.15,
+            0.011270404302837728
+          ],
+          [
+            270.65,
+            0.010039834253296373
+          ],
+          [
+            273.15,
+            0.008979554573126339
+          ],
+          [
+            275.65,
+            0.008062221200109337
+          ],
+          [
+            278.15,
+            0.007265408530254372
+          ],
+          [
+            280.65,
+            0.0065706395381593926
+          ],
+          [
+            283.15,
+            0.005962622523024753
+          ],
+          [
+            285.65,
+            0.005428647424974458
+          ],
+          [
+            288.15,
+            0.004958106018611171
+          ],
+          [
+            290.65,
+            0.004542108762551489
+          ],
+          [
+            293.15,
+            0.00417317743569287
+          ],
+          [
+            295.65,
+            0.003844997479382694
+          ],
+          [
+            298.15,
+            0.003552217593329538
+          ],
+          [
+            300.65,
+            0.003290286896909798
+          ],
+          [
+            303.15,
+            0.003055322082998686
+          ],
+          [
+            305.65,
+            0.002843998618434855
+          ],
+          [
+            308.15,
+            0.0026534613023300947
+          ],
+          [
+            310.65,
+            0.0024812504691278303
+          ],
+          [
+            313.15,
+            0.0023252408839096344
+          ],
+          [
+            315.65,
+            0.0021835909728892215
+          ],
+          [
+            318.15,
+            0.002054700500107526
+          ],
+          [
+            320.65,
+            0.0019371751707717262
+          ],
+          [
+            323.15,
+            0.001829796934394349
+          ],
+          [
+            325.65,
+            0.001731498993696756
+          ],
+          [
+            328.15,
+            0.0016413447110890903
+          ],
+          [
+            330.65,
+            0.0015585097534312033
+          ],
+          [
+            333.15,
+            0.0014822669354827977
+          ],
+          [
+            335.65,
+            0.0014119733190151242
+          ],
+          [
+            338.15,
+            0.0013470592027131497
+          ],
+          [
+            340.65,
+            0.0012870187014589782
+          ],
+          [
+            343.15,
+            0.0012314016652797415
+          ],
+          [
+            345.65,
+            0.0011798067304779006
+          ],
+          [
+            348.15,
+            0.0011318753300726828
+          ]
+        ],
+        "basis": "typical",
+        "source": {
+          "document": "M. Conde, Thermophysical Properties of Brines: Models (M. Conde Engineering, Zurich)",
+          "edition": "2011",
+          "location": "Table I, column mu, and the equation for LN(Px) at mass fraction 0.5",
+          "page": "2",
+          "url": "https://ktc.pwr.edu.pl/fcp/sGBUKOQtTKlQhbx08SlkTUgNAUWRuHQwFDBoIVURNWHtWFVZpCFghUHcKVigEQUw/172/public/dydaktyka/esn120016p/condem_-_thermophysical_properties_of_brines.pdf"
+        },
+        "applicability": "Ethylene glycol and water, 50 % glycol by mass, without inhibitors; evaluated every 2.5 K from 243.15 K to 348.15 K, inside the range the source charts (from freezing, about 239 K at this mass fraction, to 75 \u00b0C). The source states no uncertainty."
+      },
+      "conductivity": {
+        "unit": "W/(m\u00b7K)",
+        "points": [
+          [
+            243.15,
+            0.41483743884723967
+          ],
+          [
+            245.65,
+            0.41470762214496415
+          ],
+          [
+            248.15,
+            0.41452926651579936
+          ],
+          [
+            250.65,
+            0.41430533974323835
+          ],
+          [
+            253.15,
+            0.4140386331063285
+          ],
+          [
+            255.65,
+            0.4137317728795292
+          ],
+          [
+            258.15,
+            0.41338723099923325
+          ],
+          [
+            260.65,
+            0.4130073349638784
+          ],
+          [
+            263.15,
+            0.4125942770286718
+          ],
+          [
+            265.65,
+            0.41215012275059537
+          ],
+          [
+            268.15,
+            0.4116768189345378
+          ],
+          [
+            270.65,
+            0.4111762010270175
+          ],
+          [
+            273.15,
+            0.41064999999999996
+          ],
+          [
+            275.65,
+            0.41009984876371386
+          ],
+          [
+            278.15,
+            0.4095272881441151
+          ],
+          [
+            280.65,
+            0.4089337724576728
+          ],
+          [
+            283.15,
+            0.40832067471346434
+          ],
+          [
+            285.65,
+            0.4076892914701099
+          ],
+          [
+            288.15,
+            0.40704084737284085
+          ],
+          [
+            290.65,
+            0.40637649939396514
+          ],
+          [
+            293.15,
+            0.40569734079813013
+          ],
+          [
+            295.65,
+            0.4050044048520903
+          ],
+          [
+            298.15,
+            0.4042986682971397
+          ],
+          [
+            300.65,
+            0.4035810546009452
+          ],
+          [
+            303.15,
+            0.40285243700423135
+          ],
+          [
+            305.65,
+            0.40211364137657296
+          ],
+          [
+            308.15,
+            0.4013654488944652
+          ],
+          [
+            310.65,
+            0.40060859855384917
+          ],
+          [
+            313.15,
+            0.399843789528351
+          ],
+          [
+            315.65,
+            0.3990716833836549
+          ],
+          [
+            318.15,
+            0.39829290615765955
+          ],
+          [
+            320.65,
+            0.39750805031535696
+          ],
+          [
+            323.15,
+            0.396717676586721
+          ],
+          [
+            325.65,
+            0.39592231569529324
+          ],
+          [
+            328.15,
+            0.39512246998459755
+          ],
+          [
+            330.65,
+            0.39431861494900877
+          ],
+          [
+            333.15,
+            0.3935112006752296
+          ],
+          [
+            335.65,
+            0.39270065320009245
+          ],
+          [
+            338.15,
+            0.3918873757900103
+          ],
+          [
+            340.65,
+            0.39107175014702056
+          ],
+          [
+            343.15,
+            0.39025413754603455
+          ],
+          [
+            345.65,
+            0.38943487990757975
+          ],
+          [
+            348.15,
+            0.3886143008100365
+          ]
+        ],
+        "basis": "typical",
+        "source": {
+          "document": "M. Conde, Thermophysical Properties of Brines: Models (M. Conde Engineering, Zurich)",
+          "edition": "2011",
+          "location": "Table I, column lambda, and the equation for Px at mass fraction 0.5",
+          "page": "2",
+          "url": "https://ktc.pwr.edu.pl/fcp/sGBUKOQtTKlQhbx08SlkTUgNAUWRuHQwFDBoIVURNWHtWFVZpCFghUHcKVigEQUw/172/public/dydaktyka/esn120016p/condem_-_thermophysical_properties_of_brines.pdf"
+        },
+        "applicability": "Ethylene glycol and water, 50 % glycol by mass, without inhibitors; evaluated every 2.5 K from 243.15 K to 348.15 K, inside the range the source charts (from freezing, about 239 K at this mass fraction, to 75 \u00b0C). The source states no uncertainty."
+      },
+      "specific_heat": {
+        "unit": "J/(kg\u00b7K)",
+        "points": [
+          [
+            243.15,
+            3128.9886500667326
+          ],
+          [
+            245.65,
+            3137.476988519432
+          ],
+          [
+            248.15,
+            3146.1588200213314
+          ],
+          [
+            250.65,
+            3155.0175562209706
+          ],
+          [
+            253.15,
+            3164.0376864015866
+          ],
+          [
+            255.65,
+            3173.2047043409975
+          ],
+          [
+            258.15,
+            3182.50504059806
+          ],
+          [
+            260.65,
+            3191.9259997831123
+          ],
+          [
+            263.15,
+            3201.455702409339
+          ],
+          [
+            265.65,
+            3211.0830309577
+          ],
+          [
+            268.15,
+            3220.7975798202815
+          ],
+          [
+            270.65,
+            3230.5896088161294
+          ],
+          [
+            273.15,
+            3240.4500000000003
+          ],
+          [
+            275.65,
+            3250.370217508414
+          ],
+          [
+            278.15,
+            3260.3422702090797
+          ],
+          [
+            280.65,
+            3270.358676939452
+          ],
+          [
+            283.15,
+            3280.4124341381075
+          ],
+          [
+            285.65,
+            3290.4969856888374
+          ],
+          [
+            288.15,
+            3300.6061948122083
+          ],
+          [
+            290.65,
+            3310.734317852797
+          ],
+          [
+            293.15,
+            3320.875979822584
+          ],
+          [
+            295.65,
+            3331.0261515722264
+          ],
+          [
+            298.15,
+            3341.1801284721037
+          ],
+          [
+            300.65,
+            3351.3335104944335
+          ],
+          [
+            303.15,
+            3361.4821835962375
+          ],
+          [
+            305.65,
+            3371.6223023107877
+          ],
+          [
+            308.15,
+            3381.7502734622826
+          ],
+          [
+            310.65,
+            3391.862740925069
+          ],
+          [
+            313.15,
+            3401.9565713547336
+          ],
+          [
+            315.65,
+            3412.028840823859
+          ],
+          [
+            318.15,
+            3422.076822300335
+          ],
+          [
+            320.65,
+            3432.097973910734
+          ],
+          [
+            323.15,
+            3442.089927935518
+          ],
+          [
+            325.65,
+            3452.050480486782
+          ],
+          [
+            328.15,
+            3461.9775818228363
+          ],
+          [
+            330.65,
+            3471.869327257262
+          ],
+          [
+            333.15,
+            3481.7239486231156
+          ],
+          [
+            335.65,
+            3491.539806255802
+          ],
+          [
+            338.15,
+            3501.3153814607226
+          ],
+          [
+            340.65,
+            3511.049269434202
+          ],
+          [
+            343.15,
+            3520.740172608434
+          ],
+          [
+            345.65,
+            3530.38689439321
+          ],
+          [
+            348.15,
+            3539.9883332890918
+          ]
+        ],
+        "basis": "typical",
+        "source": {
+          "document": "M. Conde, Thermophysical Properties of Brines: Models (M. Conde Engineering, Zurich)",
+          "edition": "2011",
+          "location": "Table I, column Cp, and the equation for Px at mass fraction 0.5",
+          "page": "2",
+          "url": "https://ktc.pwr.edu.pl/fcp/sGBUKOQtTKlQhbx08SlkTUgNAUWRuHQwFDBoIVURNWHtWFVZpCFghUHcKVigEQUw/172/public/dydaktyka/esn120016p/condem_-_thermophysical_properties_of_brines.pdf"
+        },
+        "applicability": "Ethylene glycol and water, 50 % glycol by mass, without inhibitors; evaluated every 2.5 K from 243.15 K to 348.15 K, inside the range the source charts (from freezing, about 239 K at this mass fraction, to 75 \u00b0C). The source states no uncertainty."
+      },
+      "density": {
+        "unit": "kg/m\u00b3",
+        "points": [
+          [
+            243.15,
+            1101.4032623818057
+          ],
+          [
+            245.65,
+            1100.7181517410872
+          ],
+          [
+            248.15,
+            1099.9650405228072
+          ],
+          [
+            250.65,
+            1099.1483868236803
+          ],
+          [
+            253.15,
+            1098.272377852244
+          ],
+          [
+            255.65,
+            1097.3409477630298
+          ],
+          [
+            258.15,
+            1096.3577941904005
+          ],
+          [
+            260.65,
+            1095.326393586908
+          ],
+          [
+            263.15,
+            1094.250015461753
+          ],
+          [
+            265.65,
+            1093.131735606517
+          ],
+          [
+            268.15,
+            1091.9744483877612
+          ],
+          [
+            270.65,
+            1090.7808781792073
+          ],
+          [
+            273.15,
+            1089.55359
+          ],
+          [
+            275.65,
+            1088.2949994199012
+          ],
+          [
+            278.15,
+            1087.0073817871537
+          ],
+          [
+            280.65,
+            1085.6928808300938
+          ],
+          [
+            283.15,
+            1084.3535166793702
+          ],
+          [
+            285.65,
+            1082.991193353778
+          ],
+          [
+            288.15,
+            1081.6077057492153
+          ],
+          [
+            290.65,
+            1080.2047461670738
+          ],
+          [
+            293.15,
+            1078.7839104154768
+          ],
+          [
+            295.65,
+            1077.346703514105
+          ],
+          [
+            298.15,
+            1075.8945450309388
+          ],
+          [
+            300.65,
+            1074.4287740770174
+          ],
+          [
+            303.15,
+            1072.9506539832967
+          ],
+          [
+            305.65,
+            1071.461376681821
+          ],
+          [
+            308.15,
+            1069.9620668117316
+          ],
+          [
+            310.65,
+            1068.4537855690676
+          ],
+          [
+            313.15,
+            1066.9375343178942
+          ],
+          [
+            315.65,
+            1065.414257978972
+          ],
+          [
+            318.15,
+            1063.8848482109797
+          ],
+          [
+            320.65,
+            1062.3501463981947
+          ],
+          [
+            323.15,
+            1060.8109464575164
+          ],
+          [
+            325.65,
+            1059.2679974767764
+          ],
+          [
+            328.15,
+            1057.7220061954215
+          ],
+          [
+            330.65,
+            1056.173639337857
+          ],
+          [
+            333.15,
+            1054.6235258089991
+          ],
+          [
+            335.65,
+            1053.0722587609284
+          ],
+          [
+            338.15,
+            1051.520397538874
+          ],
+          [
+            340.65,
+            1049.96846951423
+          ],
+          [
+            343.15,
+            1048.416971811728
+          ],
+          [
+            345.65,
+            1046.8663729374284
+          ],
+          [
+            348.15,
+            1045.3171143137188
+          ]
+        ],
+        "basis": "typical",
+        "source": {
+          "document": "M. Conde, Thermophysical Properties of Brines: Models (M. Conde Engineering, Zurich)",
+          "edition": "2011",
+          "location": "Table I, column rho, and the equation for Px at mass fraction 0.5",
+          "page": "2",
+          "url": "https://ktc.pwr.edu.pl/fcp/sGBUKOQtTKlQhbx08SlkTUgNAUWRuHQwFDBoIVURNWHtWFVZpCFghUHcKVigEQUw/172/public/dydaktyka/esn120016p/condem_-_thermophysical_properties_of_brines.pdf"
+        },
+        "applicability": "Ethylene glycol and water, 50 % glycol by mass, without inhibitors; evaluated every 2.5 K from 243.15 K to 348.15 K, inside the range the source charts (from freezing, about 239 K at this mass fraction, to 75 \u00b0C). The source states no uncertainty."
+      }
+    }
+  },
+  {
+    "id": "FR-4",
+    "name": "FR-4 glass-epoxy laminate",
+    "family": "polymer",
+    "designation": {
+      "standard": "NEMA FR-4 (Nelco N4000-6; in-plane conductivity from a measured printed wiring board)",
+      "grade": "FR-4",
+      "condition": "Woven glass and epoxy laminate without copper. Axes 1 and 2 lie in the plane of the board, axis 3 is its thickness. Laminates differ with resin content and weave: take your supplier's figures where they matter."
+    },
+    "properties": {
+      "density": {
+        "value": 1920.0,
+        "unit": "kg/m\u00b3",
+        "basis": "typical",
+        "source": {
+          "document": "Park/Nelco N4000-6 High Tg Multifunctional Epoxy Laminate & Prepreg data sheet",
+          "edition": "Rev C 4-02",
+          "location": "Typical Engineering Values, Chemical / Physical, Density [50% resin content] (1.92 g/cm3)",
+          "page": "1",
+          "url": "https://www.epectec.com/downloads/Nelco-N4000-6-Data-Sheet.pdf"
+        },
+        "applicability": "Laminate of 50 % resin content, converted from 1.92 g/cm3; manufacturer's internal method."
+      },
+      "conductivity": {
+        "value": 0.81,
+        "unit": "W/(m\u00b7K)",
+        "basis": "typical",
+        "source": {
+          "document": "J. E. Graebner, Thermal conductivity of printed wiring boards, Electronics Cooling",
+          "edition": "October 1, 1995",
+          "location": "Table of samples, board PC5 (no continuous copper layer, no topical circuitry), K_P",
+          "url": "https://www.electronics-cooling.com/1995/10/thermal-conductivity-of-printed-wiring-boards/"
+        },
+        "applicability": "In the plane of the board (axes 1 and 2), measured with the heat flowing along a 1.56 mm glass-epoxy board without continuous copper; taken as the same along warp and weft. Copper planes raise a real board's in-plane conductivity to 8-16 W/(m\u00b7K) in the same table: model them, or use the board's own figure."
+      },
+      "through_conductivity": {
+        "value": 0.35,
+        "unit": "W/(m\u00b7K)",
+        "basis": "typical",
+        "source": {
+          "document": "Park/Nelco N4000-6 High Tg Multifunctional Epoxy Laminate & Prepreg data sheet",
+          "edition": "Rev C 4-02",
+          "location": "Typical Engineering Values, Mechanical, Thermal Conductivity (0.3-0.4 W/mK, ASTM E1461-92)",
+          "page": "1",
+          "url": "https://www.epectec.com/downloads/Nelco-N4000-6-Data-Sheet.pdf"
+        },
+        "applicability": "Through the thickness (axis 3), the middle of the sheet's 0.3-0.4 W/(m\u00b7K) by laser flash (ASTM E1461). Graebner's article derives 0.59 W/(m\u00b7K) across boards with copper layers."
+      },
+      "specific_heat": {
+        "value": 1300.0,
+        "unit": "J/(kg\u00b7K)",
+        "basis": "typical",
+        "source": {
+          "document": "Park/Nelco N4000-6 High Tg Multifunctional Epoxy Laminate & Prepreg data sheet",
+          "edition": "Rev C 4-02",
+          "location": "Typical Engineering Values, Mechanical, Specific Heat (1.2-1.4 J/gK, ASTM E1461-92)",
+          "page": "1",
+          "url": "https://www.epectec.com/downloads/Nelco-N4000-6-Data-Sheet.pdf"
+        },
+        "applicability": "The middle of the sheet's 1.2-1.4 J/(g\u00b7K), whose temperature it does not state; matters in transient steps only."
+      }
+    }
+  },
+  {
+    "id": "gap-pad",
+    "name": "Thermal gap pad, silicone, 1.5 W/(m\u00b7K)",
+    "family": "polymer",
+    "designation": {
+      "standard": "Manufacturer's typical properties (Bergquist GAP PAD 1500)",
+      "grade": "Gap pad, 1.5 W/(m\u00b7K)",
+      "condition": "Filled silicone pad between a component and its heat sink, 0.5-5 mm thick, -60 to 200 \u00b0C. One product standing for a typical pad: others run from below 1 to 5 W/(m\u00b7K) in the same guide, so take your product's figure."
+    },
+    "properties": {
+      "density": {
+        "value": 2100.0,
+        "unit": "kg/m\u00b3",
+        "basis": "typical",
+        "source": {
+          "document": "Henkel, Thermal Interface Materials Selection Guide",
+          "edition": "4282_US/LT-8116 (3/17)",
+          "location": "Typical properties of GAP PAD 1500, Density (Bulk Rubber) (2.1 g/cc, ASTM D792)",
+          "page": "18",
+          "url": "https://media.digikey.com/pdf/Data%20Sheets/Bergquist%20PDFs/Thermal_Interface_Materials_Catalog.pdf"
+        },
+        "applicability": "Bulk of the uncompressed pad, converted from 2.1 g/cc."
+      },
+      "conductivity": {
+        "value": 1.5,
+        "unit": "W/(m\u00b7K)",
+        "basis": "typical",
+        "source": {
+          "document": "Henkel, Thermal Interface Materials Selection Guide",
+          "edition": "4282_US/LT-8116 (3/17)",
+          "location": "Typical properties of GAP PAD 1500, Thermal Conductivity (1.5 W/m-K, ASTM D5470)",
+          "page": "18",
+          "url": "https://media.digikey.com/pdf/Data%20Sheets/Bergquist%20PDFs/Thermal_Interface_Materials_Catalog.pdf"
+        },
+        "applicability": "The pad's bulk. The contact resistance at its two faces is not in it, and neither is the thinning under pressure: model the compressed thickness."
+      },
+      "specific_heat": {
+        "value": 1000.0,
+        "unit": "J/(kg\u00b7K)",
+        "basis": "typical",
+        "source": {
+          "document": "Henkel, Thermal Interface Materials Selection Guide",
+          "edition": "4282_US/LT-8116 (3/17)",
+          "location": "Typical properties of GAP PAD 1500, Heat Capacity (1.0 J/g-K, ASTM E1269)",
+          "page": "18",
+          "url": "https://media.digikey.com/pdf/Data%20Sheets/Bergquist%20PDFs/Thermal_Interface_Materials_Catalog.pdf"
+        },
+        "applicability": "Converted from 1.0 J/(g\u00b7K); matters in transient steps only."
+      }
+    }
   }
 ]
