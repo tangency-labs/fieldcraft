@@ -58,6 +58,8 @@ fn details(e: &Entry, units: &DisplaySystem) -> Vec<String> {
         let relevant = match p {
             Property::Density | Property::Conductivity | Property::SpecificHeat => true,
             Property::Viscosity => e.is_fluid(),
+            // Only a material that conducts otherwise through its thickness has one.
+            Property::ThroughConductivity => false,
             _ => !e.is_fluid(),
         };
         if e.curves.contains_key(&p) {
@@ -187,6 +189,9 @@ mod tests {
         let steel = of("EN10025-S355");
         assert!(steel.contains("Young's modulus: ") && steel.contains("Density: "), "{steel}");
         assert!(steel.contains("Yield strength: ") && steel.contains("(for information)"), "{steel}");
+        // Only a laminate conducts otherwise through its thickness: a steel does not miss it.
+        let through = fieldcraft_model::library::Property::ThroughConductivity.name();
+        assert!(!steel.to_lowercase().contains(through) && of("FR-4").to_lowercase().contains(through), "{steel}");
         let air = of("air");
         assert!(air.contains("Viscosity") && !air.contains("Young") && !air.contains("strength"), "{air}");
     }
