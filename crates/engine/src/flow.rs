@@ -1022,6 +1022,12 @@ pub(crate) mod tests {
         let e = s.execute("model.fluid_domain.limit", &json!({"domain": "Tank", "body": "Body2", "limit": 90})).unwrap_err().to_string();
         assert!(e.contains("`Body2` is not a conducting solid"), "{e}");
         assert!(s.execute("model.fluid_domain.limit", &json!({"domain": "Tank", "body": "Body1", "limit": "-300 °C"})).is_err());
+        // so does the power, typed in any unit; the solid's other settings stay
+        s.execute("model.fluid_domain.power", &json!({"domain": "Tank", "body": "Body1", "power": "250 W"})).unwrap();
+        let solid = s.model.fluid_domain("Tank").and_then(|d| d.solids().next()).cloned().unwrap();
+        assert!((solid.power - 250.0).abs() < 1e-9 && solid.material == "Alu", "{solid:?}");
+        let e = s.execute("model.fluid_domain.power", &json!({"domain": "Tank", "body": "Body2", "power": 1})).unwrap_err().to_string();
+        assert!(e.contains("`Body2` is not a conducting solid"), "{e}");
         // radiation to the room (#839): the ambient typed in °C, stored in kelvin; the solve
         // reports what the plate radiates, power that does not reach the water
         let glow = json!([{"body": "Body1", "material": "Alu", "power": 2e5, "radiation": {"emissivity": 0.9, "ambient": 20}}]);

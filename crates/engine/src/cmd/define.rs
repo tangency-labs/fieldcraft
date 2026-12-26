@@ -979,6 +979,24 @@ fn fluid_component_limit(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"domain": domain, "body": body}))
 }
 
+pub const FLUID_COMPONENT_POWER: CommandSpec = CommandSpec {
+    id: "model.fluid_domain.power",
+    label: "Component Power",
+    params: r#"{"domain": "Flow", "body": "Die" (a conducting solid of the domain), "power": 5 (the heat it generates, spread over its volume; negative draws heat out, 0 for none)} — sets one conducting solid's power"#,
+    form: Some(super::forms::FLUID_COMPONENT_POWER),
+    kind: CommandKind::Model,
+    requires: &[Requirement::FluidDomain],
+    run: fluid_component_power,
+};
+
+fn fluid_component_power(s: &mut Session, p: &Value) -> Result<Value> {
+    let domain: &str = req(p, "domain")?;
+    let body: &str = req(p, "body")?;
+    let power: f64 = req(p, "power")?;
+    s.model.set_component_power(domain, body, power)?;
+    Ok(json!({"domain": domain, "body": body}))
+}
+
 pub const FLUID_ABSORBING_LAYER: CommandSpec = CommandSpec {
     id: "model.fluid_domain.absorbing_layer",
     label: "Absorbing Layer (preview)",

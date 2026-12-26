@@ -96,9 +96,18 @@ impl Stage {
         }
     }
 
-    /// Where that command is on the toolbar ("Properties › Material").
-    fn place(self) -> String {
-        let command = self.command();
+    /// The command it starts in a model with these domains: the heat comes from the conducting solids' power when there
+    /// are some and none has any yet.
+    fn command_for(self, domains: &BTreeMap<String, FluidDomain>) -> &'static str {
+        let mut solids = domains.values().flat_map(FluidDomain::solids).peekable();
+        if self == Stage::Heat && solids.peek().is_some() && solids.all(|s| s.power == 0.0) {
+            return "model.fluid_domain.power";
+        }
+        self.command()
+    }
+
+    /// Where `command` is on the toolbar ("Properties › Material").
+    fn place(command: &str) -> String {
         crate::catalogue::entry_of(command).map_or_else(|| command.to_string(), |e| format!("{} › {}", e.tab.label(), e.label))
     }
 
@@ -209,7 +218,7 @@ impl Session {
                     Stage::Loads => modal_only || driven || dynamic_only,
                     _ => false,
                 };
-                let command = stage.command();
+                let command = stage.command_for(domains);
                 let blocked = match crate::find_command(command).map(|spec| self.availability(spec)) {
                     Some(Err(u)) => Some(u.lines()),
                     _ if stage == Stage::Solve => first_error.clone(),
@@ -231,7 +240,7 @@ impl Session {
                     next_given = true;
                     (Status::Next, missing)
                 };
-                StageState { stage, label: stage.label(), status, command, place: stage.place(), detail }
+                StageState { stage, label: stage.label(), status, command, place: Stage::place(command), detail }
             })
             .collect()
     }
@@ -380,6 +389,22 @@ mod tests {
         run(&mut s, "model.step.create", json!({"name": "Flow", "procedure": {"type": "fluid", "domain": "Duct", "steps": 10, "frames": 1}}));
         assert_eq!(at(&s, Stage::Solve).status, Next);
         assert_eq!(s.progress().len(), Stage::FLUID.len());
+    }
+
+    /// The heat stage starts with the power of a domain's solids while none has any, then with its faces.
+    #[test]
+    fn unpowered_solids_are_given_their_power_first() {
+        let mut d: FluidDomain = serde_json::from_value(json!({"material": "Air", "min": [0, 0, 0], "max": [1, 1, 1], "spacing": 0.1})).unwrap();
+        let command = |d: &FluidDomain| Stage::Heat.command_for(&BTreeMap::from([("Box".to_string(), d.clone())]));
+        assert_eq!(command(&d), "model.fluid_domain.thermal_boundary");
+        let solid = |power: f64| json!({"body": "Die", "material": "Silicon", "power": power});
+        d.thermal = Some(serde_json::from_value(json!({"initial_temperature": 293.15, "solids": [solid(0.0), solid(0.0)]})).unwrap());
+        assert_eq!(command(&d), "model.fluid_domain.power");
+        assert_eq!(Stage::Flow.command_for(&BTreeMap::from([("Box".to_string(), d.clone())])), "model.fluid_domain.boundary");
+        assert!(crate::find_command(command(&d)).is_some());
+        assert_eq!(Stage::place(command(&d)), Stage::place("model.fluid_domain.boundary"));
+        d.thermal = Some(serde_json::from_value(json!({"initial_temperature": 293.15, "solids": [solid(0.0), solid(5.0)]})).unwrap());
+        assert_eq!(command(&d), "model.fluid_domain.thermal_boundary");
     }
 
     #[test]
