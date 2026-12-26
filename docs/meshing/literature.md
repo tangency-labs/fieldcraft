@@ -1244,6 +1244,11 @@ ON (the blocks of 2.5D bodies, `shell::blocks`).**
   cut's ends are curve ends with a count on each side, and meshes each region on its held curves with the
   shell mesher (`hex::section::shell_region`), which maps, submaps, rings or butterflies it. A cut ending
   inside a curve with a biased seed is not made.
+- **The whole layout.** On a face, `mesh.shell` takes each frame cut from edge to edge where every piece stays
+  four-sided: three by three blocks meeting corner to corner. A row or column of blocks is then one
+  chain of opposite sides with one count (B8.5, Tam and Armstrong 1993; Mitchell 1997, as
+  `shell::mapped` assigns them), evenly spaced on every cut, so the grid lines are straight across the face
+  and meet the frame's nodes. A swept section still cuts only the region with the hole.
 - **Graded section sizes.** P.-O. Persson. *Mesh size functions for implicit geometries and PDE-based
   gradient limiting.* Engineering with Computers 22:95–109, 2006: `h(x) = min_y (h0(y) + g |x − y|)`.
   H. Borouchaki, F. Hecht, P. J. Frey. *Mesh gradation control.* IJNME 43:1143–1165, 1998. Where a curve's
