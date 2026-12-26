@@ -1071,9 +1071,11 @@ fn run_checkpointed(
         _ if halted.is_some() => "stopped",
         Some(StopReason::MaxTime) | None => "completed",
     };
+    // Read before the run is published as finished: a failed readback fails it.
+    let baffles = Box::new(flow.read_baffles()?);
     fieldcraft_model::progress::live_stop(reason, live_time(k), None);
     Ok(FluidResult {
-        baffles: Box::new(flow.baffles()),
+        baffles,
         port_properties: Some(crate::PortProperties { density: setup.density, specific_heat: setup.thermal.as_ref().map(|t| t.specific_heat) }),
         step: setup.step.clone(),
         grid: setup.grid,
