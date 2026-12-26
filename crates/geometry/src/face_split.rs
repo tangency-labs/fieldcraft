@@ -36,6 +36,15 @@ pub struct FaceSplit {
     pub normal: [f64; 3],
 }
 
+/// A split of one face of a [`Shape`] by a plane: see [`Shape::split_face`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlaneSplit {
+    pub name: String,
+    pub face: String,
+    pub point: [f64; 3],
+    pub normal: [f64; 3],
+}
+
 /// One split as a body applies it: the face it cuts (kept as the `a` side), the `b` face's
 /// index, and the plane (unit normal).
 #[derive(Debug, Clone, PartialEq)]
@@ -92,33 +101,50 @@ impl Shape {
     /// This shape with face `face` split along the plane through `point` normal to `normal`:
     /// `split:<name>:a` on its negative side, `split:<name>:b` on the other.
     pub fn split_face(&self, name: &str, face: &str, point: [f64; 3], normal: [f64; 3]) -> Result<Shape> {
-        let len = normal.iter().map(|v| v * v).sum::<f64>().sqrt();
-        if !(point.iter().chain(&normal).all(|v| v.is_finite() && v.abs() <= MAX_COORD) && len > MIN_NORMAL) {
-            return Err(Error::Invalid("a split needs a plane with a finite point and a non-zero normal".into()));
-        }
-        let named = self.faces_named(face);
-        let [a] = named.as_slice() else {
-            return Err(Error::Invalid(format!("body `{}` has no face `{face}` (or several pieces of it: name one)", self.name)));
-        };
-        let (an, bn) = (format!("split:{name}:a"), format!("split:{name}:b"));
-        if self.faces.iter().any(|f| f.name == an || f.name == bn) {
-            return Err(Error::Invalid(format!("body `{}` already has the faces of a split `{name}`", self.name)));
-        }
-        let b = u32::try_from(self.faces.len()).map_err(|_| Error::Invalid("too many faces".into()))?;
+        self.split_faces(&[PlaneSplit { name: name.into(), face: face.into(), point, normal }])
+    }
+
+    /// This shape with each of `splits` made in turn, as [`Shape::split_face`] makes one (a split
+    /// may name a face an earlier one made), or the first error: the body is tessellated once for
+    /// all of them.
+    pub fn split_faces(&self, splits: &[PlaneSplit]) -> Result<Shape> {
         let mut shape = self.clone();
-        let original = shape.faces.get(*a as usize).cloned().ok_or_else(|| Error::Invalid("no such face".into()))?;
-        let members = if original.members.is_empty() { vec![original.name.clone()] } else { original.members.clone() };
-        if let Some(f) = shape.faces.get_mut(*a as usize) {
-            *f = Face { name: an, exact: original.exact, members: members.clone(), kept_surface: original.kept_surface };
-        }
-        shape.faces.push(Face { name: bn, exact: original.exact, members, kept_surface: original.kept_surface });
-        shape.cuts.push(Cut { a: *a, b, point, normal: normal.map(|v| v / len) });
-        // The plane must cross the face: both pieces have triangles.
-        let mesh = shape.tessellate((self.size()? * EDGE_TOLERANCE).max(1e-4))?;
-        for side in [*a, b] {
-            if !mesh.tri_face.contains(&side) {
-                return Err(Error::Invalid(format!("the plane does not cross face `{face}` of body `{}`", self.name)));
+        let mut mesh: Option<SurfaceMesh> = None;
+        for PlaneSplit { name, face, point, normal } in splits {
+            let len = normal.iter().map(|v| v * v).sum::<f64>().sqrt();
+            if !(point.iter().chain(normal).all(|v| v.is_finite() && v.abs() <= MAX_COORD) && len > MIN_NORMAL) {
+                return Err(Error::Invalid("a split needs a plane with a finite point and a non-zero normal".into()));
             }
+            let named = shape.faces_named(face);
+            let [a] = named.as_slice() else {
+                return Err(Error::Invalid(format!("body `{}` has no face `{face}` (or several pieces of it: name one)", self.name)));
+            };
+            let a = *a;
+            let (an, bn) = (format!("split:{name}:a"), format!("split:{name}:b"));
+            if shape.faces.iter().any(|f| f.name == an || f.name == bn) {
+                return Err(Error::Invalid(format!("body `{}` already has the faces of a split `{name}`", self.name)));
+            }
+            let b = u32::try_from(shape.faces.len()).map_err(|_| Error::Invalid("too many faces".into()))?;
+            let original = shape.faces.get(a as usize).cloned().ok_or_else(|| Error::Invalid("no such face".into()))?;
+            let members = if original.members.is_empty() { vec![original.name.clone()] } else { original.members.clone() };
+            if let Some(f) = shape.faces.get_mut(a as usize) {
+                *f = Face { name: an, exact: original.exact, members: members.clone(), kept_surface: original.kept_surface };
+            }
+            shape.faces.push(Face { name: bn, exact: original.exact, members, kept_surface: original.kept_surface });
+            let c = Cut { a, b, point: *point, normal: normal.map(|v| v / len) };
+            let mut cut_mesh = match mesh.take() {
+                Some(m) => m,
+                None => self.tessellate((self.size()? * EDGE_TOLERANCE).max(1e-4))?,
+            };
+            cut(&mut cut_mesh, &c);
+            shape.cuts.push(c);
+            // The plane must cross the face: both pieces have triangles.
+            for side in [a, b] {
+                if !cut_mesh.tri_face.contains(&side) {
+                    return Err(Error::Invalid(format!("the plane does not cross face `{face}` of body `{}`", self.name)));
+                }
+            }
+            mesh = Some(cut_mesh);
         }
         Ok(shape)
     }
@@ -347,6 +373,30 @@ mod tests {
     use crate::sample::{self, Plate};
 
     use super::*;
+
+    /// Splits made together are the splits made one by one, and one that misses fails them all.
+    #[test]
+    fn splits_made_together_are_the_splits_made_in_turn() {
+        let d = open_design(&sample::plate_design(&Plate::default()).unwrap()).unwrap();
+        let b = &d.bodies[0];
+        let surfaces = b.face_surfaces().unwrap();
+        let top = surfaces.iter().position(|s| matches!(s, Some(crate::FaceSurface::Plane { normal, point }) if normal[2] > 0.5 && point[2] > 9.0));
+        let top = b.faces()[top.unwrap()].name.clone();
+        let split = |name: &str, face: &str, point: [f64; 3], normal: [f64; 3]| PlaneSplit { name: name.into(), face: face.into(), point, normal };
+        let mut splits = vec![
+            split("X", &top, [30.0, 0.0, 0.0], [2.0, 0.0, 0.0]),
+            split("Y", "split:X:a", [0.0, 25.0, 0.0], [0.0, 1.0, 0.0]),
+            split("Z", "split:X:b", [0.0, 25.0, 0.0], [0.0, 1.0, 0.0]),
+        ];
+        let together = b.split_faces(&splits).unwrap();
+        let mut one = b.clone();
+        for s in &splits {
+            one = one.split_face(&s.name, &s.face, s.point, s.normal).unwrap();
+        }
+        assert_eq!((&together.faces, &together.cuts), (&one.faces, &one.cuts));
+        splits.push(split("W", "split:Z:a", [90.0, 0.0, 0.0], [1.0, 0.0, 0.0]));
+        assert!(b.split_faces(&splits).is_err());
+    }
 
     /// The plate's top (z = 10, 40 × 30 with the Ø10 hole at (15, 15)) split at x = 30: two
     /// faces on the top's plane, a straight cut edge between them along x = 30, the top's rim
