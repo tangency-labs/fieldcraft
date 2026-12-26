@@ -1984,6 +1984,7 @@ mod tests {
             "results.fluid.measure",
             "results.fluid.forces",
             "results.linearize",
+            "results.difference",
             "results.xy",
             "results.path",
             "results.streamlines",

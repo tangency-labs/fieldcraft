@@ -185,6 +185,26 @@ von Mises yield check for ductile materials, not a failure, fatigue, buckling, o
 prediction. The factor reflects nodal stress averaging and is sensitive to mesh and stress
 recovery; it is not a design certification.
 
+## Difference of two results
+
+`results.difference` subtracts a nodal field of one solved step from the same field of another on
+the same mesh, node by node: two load cases, or two stored frames of one step. It replies the
+smallest and the largest difference with their nodes and the field's value in each result, and the
+same for each node of `nodes` or `set`. A difference that is no finite number, as of the infinite
+safety factors of a node without stress, is `null` in the list and left out of the extremes; `min`
+and `max` are `null` when no node has one.
+
+```json
+{"command": "results.difference", "params": {"step": "Hot", "minus": "Cold", "field": "von_mises", "set": "fillet"}}
+```
+
+The field is computed in each result and then subtracted. A displacement component or a stress
+component is linear, so between two linear steps with the same stiffness, supports and prescribed
+values its difference is the response to the difference of the loads with those prescribed values
+set to zero. A magnitude is not linear, nor is a von Mises stress: the difference of two
+`displacement` magnitudes is not the magnitude of the difference. Mode shapes, whose size is
+arbitrary, are refused.
+
 ## Algorithm
 
 1. **Select and check.** The step named, or the only static or coupled step. A model with
