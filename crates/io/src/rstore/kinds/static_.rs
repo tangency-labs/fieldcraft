@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use fieldcraft_fem::beam::BeamForces;
 use fieldcraft_fem::element::PointStress;
 use fieldcraft_fem::frame::Axes;
-use fieldcraft_fem::pipe::PipeStress;
+use fieldcraft_fem::pipe::{PipePressure, PipeStress};
 use fieldcraft_fem::shell::ShellStress;
 use fieldcraft_solver::analysis::{BeamResult, ElementStress, PointResult, ShellResult, StaticResult, Stats};
 use fieldcraft_solver::contact::ContactResult;
@@ -54,15 +54,18 @@ struct Head {
 struct HistoryHead {
     iterations: usize,
     end_state_temperatures: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    end_state_structural: bool,
 }
 
-/// The counts a history is checked against: the nodes, the dofs, the elements and the end-of-step contacts.
+/// The counts a history is checked against: the nodes, the dofs, the elements, the end-of-step contacts and the structural elements.
 #[derive(Clone, Copy)]
 struct Shape {
     nodes: usize,
     dofs: usize,
     elements: usize,
     contacts: usize,
+    structural: usize,
 }
 
 /// A reaction's support array and the field over its rows.
@@ -128,7 +131,8 @@ pub(super) fn write_unchecked<S: WriteStore + ?Sized>(
     write_summary(store, w, "applied_total", &r.applied_total)?;
     write_summary(store, w, "reaction_total", &r.reaction_total)?;
 
-    let shape = Shape { nodes: n, dofs: r.stats.dofs, elements: r.elements.len(), contacts: r.contacts.len() };
+    let shape =
+        Shape { nodes: n, dofs: r.stats.dofs, elements: r.elements.len(), contacts: r.contacts.len(), structural: r.shells.len() + r.beams.len() };
     let status = contacts::status_names()?;
     let end_contacts: Vec<(Option<u32>, &ContactResult)> = r.contacts.iter().map(|c| (None, c)).collect();
     contacts::write(store, w, "contacts", &status, &end_contacts)?;
@@ -184,7 +188,8 @@ pub fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<StaticResult
     let reference_points = read_points(r)?;
     let names = head.contact_status_names;
     let contact_list: Vec<ContactResult> = contacts::read(r, "contacts", &names)?.into_iter().map(|(_, c)| c).collect();
-    let shape = Shape { nodes: n, dofs: head.stats.dofs, elements: elements.len(), contacts: contact_list.len() };
+    let shape =
+        Shape { nodes: n, dofs: head.stats.dofs, elements: elements.len(), contacts: contact_list.len(), structural: shells.len() + beams.len() };
     let points: Vec<usize> = elements.iter().map(|e| e.plastic_strain.len()).collect();
     let nonlinear = if head.nonlinear { Some(read_history(r, head.history, shape, &points, &contact_list, &names)?) } else { None };
     Ok(StaticResult {
@@ -454,7 +459,8 @@ fn write_history<S: WriteStore + ?Sized>(
     write_end_state(store, w, &h.end_state)?;
     let follower: Vec<(String, f64)> = h.end_state.follower_mags.iter().map(|(name, v)| (name.clone(), *v)).collect();
     write_named(store, w, FOLLOWER_LOADS, "magnitude", &follower)?;
-    let head = HistoryHead { iterations: h.iterations, end_state_temperatures: h.end_state.temperatures.is_some() };
+    let end_state_structural = !h.end_state.structural_body_forces.is_empty() || !h.end_state.structural_pipe_pressures.is_empty();
+    let head = HistoryHead { iterations: h.iterations, end_state_temperatures: h.end_state.temperatures.is_some(), end_state_structural };
     let sets = if frames == 0 { Vec::new() } else { vec![("frames".to_string(), frames)] };
     Ok((head, sets))
 }
@@ -807,6 +813,22 @@ fn write_end_state<S: WriteStore + ?Sized>(store: &mut S, w: &mut StepWriter, es
         w.field_f64(store, "end_state_temperature_weights", "nodes", 1, None, weights, Encoding::LOSSLESS)?;
         w.field_f64(store, "end_state_temperature_offsets", "nodes", 1, None, offsets, Encoding::LOSSLESS)?;
     }
+    if !es.structural_body_forces.is_empty() {
+        w.column_f64(store, "end_state_structural", "body_forces", 3, &flat(&es.structural_body_forces))?;
+    }
+    if !es.structural_pipe_pressures.is_empty() {
+        let present: Vec<bool> = es.structural_pipe_pressures.iter().map(Option::is_some).collect();
+        let values: Vec<f64> = es
+            .structural_pipe_pressures
+            .iter()
+            .flat_map(|p| {
+                let p = p.unwrap_or_default();
+                [p.internal, p.external]
+            })
+            .collect();
+        w.column_bool(store, "end_state_structural", "pipe_pressure_present", &present)?;
+        w.column_f64(store, "end_state_structural", "pipe_pressures", 2, &values)?;
+    }
     Ok(())
 }
 
@@ -818,7 +840,7 @@ fn read_history<S: ReadStore + ?Sized>(
     contact_list: &[ContactResult],
     names: &[String],
 ) -> Result<History> {
-    let HistoryHead { iterations, end_state_temperatures } = head;
+    let HistoryHead { iterations, end_state_temperatures, end_state_structural } = head;
     let follower = read_named(r, FOLLOWER_LOADS, "magnitude")?;
     let count = follower.len();
     let follower_mags: BTreeMap<String, f64> = follower.into_iter().collect();
@@ -829,13 +851,14 @@ fn read_history<S: ReadStore + ?Sized>(
     let critical_points = read_critical_points(r)?;
     let frame_contacts = contacts::read(r, "frame_contacts", names)?;
     let frames = read_frames(r, shape.nodes, points, frame_contacts)?;
-    let end_state = read_end_state(r, end_state_temperatures, follower_mags, shape, contact_list)?;
+    let end_state = read_end_state(r, end_state_temperatures, end_state_structural, follower_mags, shape, contact_list)?;
     Ok(History { increments, frames, iterations, critical_points, end_state })
 }
 
 fn read_end_state<S: ReadStore + ?Sized>(
     r: &StepReader<'_, S>,
     temperatures: bool,
+    structural: bool,
     follower_mags: BTreeMap<String, f64>,
     shape: Shape,
     contact_list: &[ContactResult],
@@ -884,7 +907,31 @@ fn read_end_state<S: ReadStore + ?Sized>(
     } else {
         None
     };
-    Ok(EndState { u, committed, contact, external, dead_external, internal, follower_mags, temperatures })
+    let (structural_body_forces, structural_pipe_pressures) = if structural {
+        let body = records::<3>(&r.column_f64("end_state_structural", "body_forces", 3)?)?;
+        check_count("the end state's structural body forces", body.len(), shape.structural, true)?;
+        let present = r.column_bool("end_state_structural", "pipe_pressure_present")?;
+        check_count("the end state's structural pipe pressure flags", present.len(), shape.structural, true)?;
+        let raw_p = records::<2>(&r.column_f64("end_state_structural", "pipe_pressures", 2)?)?;
+        check_count("the end state's structural pipe pressures", raw_p.len(), present.len(), false)?;
+        let pressures =
+            present.into_iter().zip(raw_p).map(|(has, [internal, external])| has.then_some(PipePressure { internal, external })).collect();
+        (body, pressures)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    Ok(EndState {
+        u,
+        committed,
+        contact,
+        external,
+        dead_external,
+        internal,
+        follower_mags,
+        temperatures,
+        structural_body_forces,
+        structural_pipe_pressures,
+    })
 }
 
 /// The record of one point: xyz, then six strain and six stress components.
@@ -978,6 +1025,9 @@ pub fn check(s: &StaticResult) -> Result<()> {
             check_count("the end state's temperature weights", weights.len(), n, false)?;
             check_count("the end state's temperature offsets", offsets.len(), n, false)?;
         }
+        let structural = s.shells.len() + s.beams.len();
+        check_count("the end state's structural body forces", es.structural_body_forces.len(), structural, true)?;
+        check_count("the end state's structural pipe pressures", es.structural_pipe_pressures.len(), structural, true)?;
     }
     let frame_contacts = s.nonlinear.iter().flat_map(|h| &h.frames).flat_map(|f| &f.contacts);
     for c in s.contacts.iter().chain(frame_contacts) {

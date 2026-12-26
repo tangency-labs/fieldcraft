@@ -234,6 +234,7 @@ fn history() -> History {
         internal: vec![-0.0; 9],
         follower_mags: BTreeMap::from([("load_a".to_string(), 0.5), ("load_b".to_string(), -1.25)]),
         temperatures: Some((vec![1.0, 0.5, 0.25], vec![20.0, 21.0, 22.0])),
+        ..EndState::default()
     };
     History {
         increments,
@@ -521,5 +522,38 @@ fn plastic_strain_round_trip() -> Result<(), Error> {
         f.element_plastic_strain[0].pop();
     }
     assert!(matches!(round_trip(&bad), Err(Error::Invalid(_))));
+    Ok(())
+}
+
+#[test]
+fn structural_end_state_serde_default_and_rstore_round_trip() -> Result<(), Error> {
+    use fieldcraft_fem::beam::BeamForces;
+    use fieldcraft_fem::pipe::PipePressure;
+    use fieldcraft_solver::analysis::BeamResult;
+
+    let mut r = nonlinear_result();
+    r.beams = vec![BeamResult {
+        label: 1,
+        kind: ElementKind::Beam2,
+        forces: BeamForces {
+            axes: [[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]; 2],
+            ends: [[10.0, 0.0, -5.0, 0.0, 2.5, 0.0], [-10.0, 0.0, 5.0, 0.0, 2.5, 0.0]],
+        },
+        pipe: None,
+    }];
+    let es = &mut r.nonlinear.as_mut().unwrap().end_state;
+    es.structural_body_forces = vec![[0.0, 0.0, -78_000.0]];
+    es.structural_pipe_pressures = vec![Some(PipePressure { internal: 1.0e7, external: 2.0e6 })];
+
+    let mut es_value = serde_json::to_value(&*es).unwrap();
+    let obj = es_value.as_object_mut().unwrap();
+    obj.remove("structural_body_forces");
+    obj.remove("structural_pipe_pressures");
+    let legacy: EndState = serde_json::from_value(es_value).unwrap();
+    assert!(legacy.structural_body_forces.is_empty());
+    assert!(legacy.structural_pipe_pressures.is_empty());
+
+    let back = round_trip(&r)?;
+    assert_eq!(back, r);
     Ok(())
 }
