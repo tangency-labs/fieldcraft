@@ -1045,7 +1045,7 @@ pub static CATALOGUE: &[Capability] = &[
         &["model.fatigue.set", "model.fatigue.delete"],
     ),
     soon("results.failure_criteria", "Failure Criteria", Evaluate, "Assess", "M18", "Failure indices of composite layups"),
-    soon("results.buckling_factors", "Buckling Factors", Evaluate, "Assess", "M9", "Buckling load factors of a buckling step"),
+    ready("results.buckling_factors", "Buckling Factors", Evaluate, "Assess", "A buckling step's load factors, the critical one, and its reserve against a required factor"),
     ready_more(
         "results.fluid.measure",
         "Fluid Measurements",
