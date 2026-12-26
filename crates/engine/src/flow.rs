@@ -991,6 +991,39 @@ pub(crate) mod tests {
         }
     }
 
+    /// Openings through commands: their corners, velocity and temperature are typed in the display system (mm-t-s: mm,
+    /// mm/s and °C) and stored in SI (m, m/s and K); one on another's cells is refused with the model unchanged.
+    #[test]
+    fn openings_are_typed_in_the_display_system() {
+        let mut s = crate::Session::default();
+        let domain = |out_from: f64| {
+            json!({"name": "Box", "material": "Water", "min": [0, 0, 0], "max": [10, 8, 4], "spacing": 1,
+            "thermal": {"initial_temperature": 20},
+            "openings": [
+                {"name": "Hot in", "face": "x_min", "min": [0, 1, 1], "max": [0, 3, 3], "condition": {"type": "velocity", "velocity": [50, 0, 0]}, "temperature": 80},
+                {"name": "Out", "face": "x_min", "min": [0, out_from, 1], "max": [0, 7, 3], "condition": {"type": "pressure", "pressure": 0}},
+            ]})
+        };
+        s.run_script(&json!([
+            {"command": "model.material.create", "params": {"name": "Water", "density": 1e-9, "fluid": {"type": "newtonian", "viscosity": 1e-9},
+                "thermal": {"conductivity": 0.6, "specific_heat": 4.2e9}}},
+            {"command": "model.fluid_domain.create", "params": domain(5.0)},
+        ]))
+        .unwrap();
+        let openings = s.model.fluid_domain("Box").map(|d| d.openings.clone()).unwrap();
+        let near = |a: &[f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-12);
+        assert!(near(&openings[0].min, [0.0, 1e-3, 1e-3]) && near(&openings[0].max, [0.0, 3e-3, 3e-3]), "{openings:?}");
+        assert!(
+            matches!(openings[0].condition, fieldcraft_model::FaceCondition::Velocity { velocity, .. } if near(&velocity, [0.05, 0.0, 0.0])),
+            "{openings:?}"
+        );
+        assert!(openings[0].temperature.is_some_and(|t| (t - 353.15).abs() < 1e-9) && openings[1].temperature.is_none(), "{openings:?}");
+        let before = s.model.clone();
+        let e = s.execute("model.fluid_domain.edit", &domain(2.0)).unwrap_err().to_string();
+        assert!(e.contains("Out") && e.contains("overlaps another inlet or outlet"), "{e}");
+        assert_eq!(s.model, before);
+    }
+
     /// Water in a box freezes on a face held at −10 °C, through commands: the phase change is
     /// typed in the display system (mm-t-s: mJ/t and °C) and stored in SI, the solve reports the
     /// share that froze, and a material without a specific heat, a liquidus below the solidus or a

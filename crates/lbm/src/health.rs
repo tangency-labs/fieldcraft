@@ -214,7 +214,7 @@ impl Watch {
                 return Err(Error::Invalid("the growth rule's horizon must be at least one step".into()));
             }
         }
-        let open = fieldcraft_model::BoxFace::ALL.iter().any(|f| setup.domain.faces.get(*f).is_open());
+        let open = fieldcraft_model::BoxFace::ALL.iter().any(|f| setup.domain.is_open(*f));
         let closed = !open && setup.surface.is_none();
         if !closed && health.mass != Limit::default() {
             return Err(Error::Invalid(

@@ -3,7 +3,7 @@ mod common;
 
 use common::*;
 use fieldcraft_lbm::{Flow, backend::Backend};
-use fieldcraft_model::{Axis, BoxFace, FaceCondition, FluidThermal, ThermalCondition, ThinWall};
+use fieldcraft_model::{Axis, BoxFace, FaceCondition, FluidOpening, FluidThermal, ThermalCondition, ThinWall};
 
 fn wall(axis: Axis, conductance: f64) -> ThinWall {
     ThinWall { name: "Sheet".into(), axis, position: 0.5, conductance, min: None, max: None }
@@ -433,7 +433,7 @@ fn a_sheet_from_inlet_to_outlet_makes_two_separate_ducts() {
 }
 
 /// A conducting sheet from the inlet to the outlet of two passages with inlets at one temperature, the lower heated by a
-/// flux q over its floor: at rest in time all that heat is carried out, so the sheet passes less than the floor gives, and
+/// flux q over its floor: at steady state all that heat is carried out, so the sheet passes less than the floor gives, and
 /// what it reports as a flux over its faces between the open ends is the power it reports.
 #[test]
 fn a_conducting_sheet_from_inlet_to_outlet_reports_the_heat_the_fluid_keeps() {
@@ -460,4 +460,172 @@ fn a_conducting_sheet_from_inlet_to_outlet_reports_the_heat_the_fluid_keeps() {
     assert!((low + high).abs() < 1e-14 && (flux + back).abs() < 1e-14);
     assert!((flux * area - low).abs() < 1e-12, "{} of {low}", flux * area);
     assert!(low > 0.0 && low < q * area, "{low} of {}", q * area);
+}
+
+const INFLOW: fn(f64) -> FaceCondition = |speed| FaceCondition::Velocity { velocity: [speed, 0.0, 0.0], profile: Default::default() };
+const OUTFLOW: FaceCondition = FaceCondition::Pressure { pressure: 0.0, outflow: fieldcraft_model::Outflow::Uniform, sigma: None };
+
+/// Two streams either side of an insulating sheet, in counterflow, each with an inlet and an outlet of its own: openings
+/// that fill the ends of its passage. Each passage is the flow, and the temperature, of a duct in a box of its own whose
+/// whole faces are the inlet and the outlet, down to round-off.
+#[test]
+fn openings_give_each_passage_its_own_stream() {
+    let (nu, alpha, dx) = (0.1, 0.05, 1.0 / 16.0);
+    let (split, depth, length) = (6.0 * dx, 4.0 * dx, 1.5);
+    let heat = || FluidThermal { initial_temperature: 1.0, temperature_zero: 0.0, ..FluidThermal::default() };
+    let dt = dx * dx / (6.0 * nu);
+    let run = |d: fieldcraft_model::FluidDomain| {
+        let (setup, mut flow) = prepare(&hot_model(1.0, nu, alpha, d, step(300.0 * dt, dt, None)), &[]);
+        run_all(&setup, &mut flow);
+        flow
+    };
+    // The lower passage runs along +x with its inlet at 3, the upper one along -x with its inlet at 2.
+    let passages = [(0.0, split, 0.05, 3.0), (split, 1.0, -0.03, 2.0)];
+    let mut whole = domain([0.0; 3], [length, 1.0, depth], dx);
+    whole.thermal = Some(heat());
+    whole.baffles = vec![ThinWall { position: split, ..wall(Axis::Y, 0.0) }];
+    for (k, (lo, hi, speed, t)) in passages.into_iter().enumerate() {
+        for (face, x) in [(BoxFace::XMin, 0.0), (BoxFace::XMax, length)] {
+            let inlet = (speed > 0.0) == (face == BoxFace::XMin);
+            whole.openings.push(FluidOpening {
+                name: format!("{} {k}", face.name()),
+                face,
+                min: [x, lo, 0.0],
+                max: [x, hi, depth],
+                condition: if inlet { INFLOW(speed) } else { OUTFLOW },
+                temperature: inlet.then_some(t),
+            });
+        }
+    }
+    let whole = run(whole);
+    for (lo, hi, speed, t) in passages {
+        let mut d = domain([0.0, lo, 0.0], [length, hi, depth], dx);
+        let mut thermal = heat();
+        let held = ThermalCondition::Temperature { value: t };
+        if speed > 0.0 {
+            (d.faces.x_min, d.faces.x_max, thermal.faces.x_min) = (INFLOW(speed), OUTFLOW, held);
+        } else {
+            (d.faces.x_max, d.faces.x_min, thermal.faces.x_max) = (INFLOW(speed), OUTFLOW, held);
+        }
+        d.thermal = Some(thermal);
+        let part = run(d);
+        let from = (lo / dx).round() as usize;
+        let mut hottest = 0.0f64;
+        for cell in 0..part.grid().len() {
+            let [i, j, k] = part.grid().coords(cell);
+            let at = whole.grid().index([i, j + from, k]);
+            let ((rho, u), (rho2, u2)) = (part.moments(cell).unwrap(), whole.moments(at).unwrap());
+            let (t1, t2) = (part.temperature(cell).unwrap(), whole.temperature(at).unwrap());
+            let off = (0..3).map(|a| (u[a] - u2[a]).abs()).fold((rho - rho2).abs().max((t1 - t2).abs()), f64::max);
+            assert!(off < 1e-12, "the passage from {lo}, cell {i} {j} {k}: {off}");
+            hottest = hottest.max(t1);
+        }
+        assert!(hottest > 1.5, "the stream carries its temperature in: {hottest}");
+    }
+}
+
+/// A vent in one wall and an outlet in another: at steady state what enters through the vent, its area times its speed, is
+/// what crosses the box: the wall's cells round the vent take nothing from it sideways (the opening's rim).
+#[test]
+fn what_enters_through_an_opening_crosses_the_box() {
+    let (nu, dx, speed) = (0.1, 1.0 / 16.0, 0.05);
+    let mut d = domain([0.0; 3], [1.0, 0.5, 0.25], dx);
+    let opening = |name: &str, face, min, max, condition| FluidOpening { name: name.into(), face, min, max, condition, temperature: None };
+    d.openings = vec![
+        opening("Vent", BoxFace::XMin, [0.0, 0.125, 0.0625], [0.0, 0.375, 0.1875], INFLOW(speed)),
+        opening("Out", BoxFace::XMax, [1.0, 0.0, 0.0], [1.0, 0.25, 0.25], OUTFLOW),
+    ];
+    let dt = dx * dx / (6.0 * nu);
+    let (setup, mut flow) = prepare(&model(1.0, nu, d.clone(), step(6000.0 * dt, dt, None)), &[]);
+    run_all(&setup, &mut flow);
+    let grid = *flow.grid();
+    let flux = |i: usize, wanted: &dyn Fn(usize, usize) -> bool| -> f64 {
+        let cells = (0..grid.cells[1]).flat_map(|j| (0..grid.cells[2]).map(move |k| (j, k)));
+        cells.filter(|&(j, k)| wanted(j, k)).map(|(j, k)| flow.moments(grid.index([i, j, k])).unwrap()).map(|(rho, u)| rho * u[0]).sum()
+    };
+    let vent = |j: usize, k: usize| (2..6).contains(&j) && (1..3).contains(&k);
+    let entering = flux(0, &vent);
+    let middle = flux(8, &|_, _| true);
+    let lattice = speed * dt / dx;
+    // The inlet's density is above the outlet's by the pressure that drives the flow.
+    assert!((entering / (8.0 * lattice) - 1.0).abs() < 0.03, "8 cells at the vent's speed: {entering}");
+    assert!((middle / entering - 1.0).abs() < 1e-6, "{middle} of {entering}");
+
+    // What an opening does not take.
+    let bad = |edit: &dyn Fn(&mut fieldcraft_model::FluidDomain)| {
+        let mut d = d.clone();
+        edit(&mut d);
+        refused(d)
+    };
+    assert!(bad(&|d| d.openings[0].max[1] = 0.4).contains("lattice faces"));
+    assert!(bad(&|d| d.openings[0].min[0] = 0.5).contains("on the box face"));
+    assert!(bad(&|d| d.openings[0].condition = FaceCondition::Slip {}).contains("a velocity or a pressure"));
+    assert!(bad(&|d| d.openings[1].name = "Vent".into()).contains("used twice"));
+    assert!(bad(&|d| d.faces.x_min = FaceCondition::Slip {}).contains("wall at rest"));
+    assert!(bad(&|d| d.openings[0].temperature = Some(300.0)).contains("no heat"));
+    let over = |d: &mut fieldcraft_model::FluidDomain| d.openings.push(FluidOpening { name: "Second".into(), ..d.openings[0].clone() });
+    assert!(bad(&over).contains("overlaps"));
+    // The outlet reaches the floor, whose first cells a whole outlet there would hold too.
+    assert!(bad(&|d| d.faces.y_min = OUTFLOW).contains("on the box face y_min"));
+}
+
+/// A slip face is a plane of symmetry: half a box with vents that reach it flows as half of the whole box does, the vents'
+/// rims standing on the face too.
+#[test]
+fn the_rim_of_an_opening_stands_on_a_slip_face() {
+    let (nu, dx) = (0.1, 0.125);
+    let dt = dx * dx / (6.0 * nu);
+    let run = |low: f64| {
+        let mut d = domain([0.0, low, 0.0], [1.0, 1.0, 0.75], dx);
+        if low == 0.0 {
+            d.faces.y_min = FaceCondition::Slip {};
+        }
+        let opening = |name: &str, face, x: f64, condition| FluidOpening {
+            name: name.into(),
+            face,
+            min: [x, f64::max(low, -0.5), 0.25],
+            max: [x, 0.5, 0.5],
+            condition,
+            temperature: None,
+        };
+        d.openings = vec![opening("Vent", BoxFace::XMin, 0.0, INFLOW(0.05)), opening("Out", BoxFace::XMax, 1.0, OUTFLOW)];
+        let (setup, mut flow) = prepare(&model(1.0, nu, d, step(40.0 * dt, dt, None)), &[]);
+        run_all(&setup, &mut flow);
+        flow
+    };
+    let (half, whole) = (run(0.0), run(-1.0));
+    let mut fastest = 0.0f64;
+    for cell in 0..half.grid().len() {
+        let [i, j, k] = half.grid().coords(cell);
+        let ((rho, u), (rho2, u2)) = (half.moments(cell).unwrap(), whole.moments(whole.grid().index([i, j + 8, k])).unwrap());
+        let off = (0..3).map(|a| (u[a] - u2[a]).abs()).fold((rho - rho2).abs(), f64::max);
+        assert!(off < 1e-12, "cell {i} {j} {k}: {off}");
+        fastest = fastest.max(u[0].abs());
+    }
+    assert!(fastest > 1e-4, "{fastest}");
+}
+
+/// The rim of an opening is insulated: with heat put in through the wall round a vent, the wall gives the fluid that flux
+/// over its own cells and none through the rim, and the rim reports none.
+#[test]
+fn the_rim_of_an_opening_takes_no_heat() {
+    let (nu, dx, q) = (0.1, 0.125, 1.0);
+    let mut d = domain([0.0; 3], [1.0, 1.0, 0.5], dx);
+    let opening = |name: &str, face, min, max, condition| FluidOpening { name: name.into(), face, min, max, condition, temperature: None };
+    d.openings = vec![
+        opening("Vent", BoxFace::XMin, [0.0, 0.25, 0.125], [0.0, 0.75, 0.375], INFLOW(0.05)),
+        opening("Out", BoxFace::XMax, [1.0, 0.25, 0.125], [1.0, 0.75, 0.375], OUTFLOW),
+    ];
+    let mut t = FluidThermal::default();
+    t.faces.x_min = ThermalCondition::Flux { value: q };
+    d.thermal = Some(t);
+    let dt = dx * dx / (6.0 * nu);
+    let (setup, mut flow) = prepare(&hot_model(1.0, nu, nu, d, step(20.0 * dt, dt, None)), &[]);
+    run_all(&setup, &mut flow);
+    let heat = |name: &str| flow.groups().iter().position(|g| g.name == name).map(|i| flow.heat()[i]).unwrap();
+    let scale = setup.thermal.as_ref().unwrap().heat_scale;
+    // 8 × 4 cells, less the vent's 4 × 2.
+    let given = f64::from(8 * 4 - 4 * 2) * dx * dx * q;
+    assert!((-heat("x_min") * scale / given - 1.0).abs() < 1e-12, "{} of {given}", -heat("x_min") * scale);
+    assert_eq!(heat("openings/rims"), 0.0);
 }

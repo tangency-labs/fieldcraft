@@ -205,6 +205,9 @@ pub fn backend(choice: Choice, flow: Flow, setup: &Setup) -> Result<Box<dyn Back
         Choice::Cpu => Ok(Box::new(flow)),
         // No device backend has the sheets' exchange or actuator disks yet: refused before one is asked for.
         Choice::Device if flow.has_baffles() => Err(Error::Invalid("baffles are not supported on the GPU yet: solve on the CPU".into())),
+        Choice::Device if !setup.domain.openings.is_empty() => {
+            Err(Error::Invalid("openings are not supported on the GPU yet: solve on the CPU (`backend: \"cpu\"`)".into()))
+        }
         Choice::Device if flow.has_actuator_disks() => {
             Err(Error::Invalid("actuator disks are not supported on the GPU yet: solve on the CPU (`backend: \"cpu\"`)".into()))
         }
