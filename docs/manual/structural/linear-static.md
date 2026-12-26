@@ -10,7 +10,7 @@ of threads.
 
 | | |
 |---|---|
-| **Commands** | `solve.static` (and `solve.run`); `solve.probe`, `results.contour`, `results.reactions`, `results.export.vtu`, `results.export.csv` |
+| **Commands** | `solve.static` (and `solve.run`); `solve.probe`, `results.contour`, `results.reactions`, `results.envelope`, `results.export.vtu`, `results.export.csv` |
 | **Step procedure** | `{"type": "static"}`; `{"type": "coupled_temperature_displacement"}` is solved by the same command ([Heat transfer](heat-transfer.md)) |
 | **Solver** | `crates/solver` (CPU, f64) |
 | **Method** | isoparametric displacement elements (Zienkiewicz, Taylor & Zhu 2013; Hughes 2000); master–slave elimination of constraints (Cook et al. 2002, §9.2); nested dissection (George 1973); supernodal Cholesky (Ng & Peyton 1993) |
@@ -242,6 +242,16 @@ nodes to points `at`) with the principal stresses, and with `elements` per eleme
 `max/mid/min_principal` and `stress_xx` … `stress_yz`; `results.reactions` sums reaction forces
 and moments over sets about a point; `results.export.vtu` writes displacement, rotation, reaction,
 stress and von Mises for ParaView.
+
+`results.envelope` compares load cases, one static step each: the smallest and largest value of a
+nodal field over `steps` (every solved static step when left out), with the step that gives each,
+over all nodes and, with `nodes` or `set`, at each of them. The field is computed in each step
+and then compared: a von Mises extreme is that of one load case. Stresses are those of
+`results.contour`: a shell gives its top surface, and a node of beams only 0.
+
+```json
+{"command": "results.envelope", "params": {"steps": ["Lift", "Brake"], "field": "von_mises", "set": "fillet"}}
+```
 
 ## Worked example
 

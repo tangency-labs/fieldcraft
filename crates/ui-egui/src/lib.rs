@@ -1152,6 +1152,8 @@ impl ModelApp {
         // The reaction sums and the forces show in the results panel, not the context panel.
         let in_panel = matches!(id, "results.reactions" | "results.fluid.forces");
         let display = (id.starts_with("results.") && !in_panel) || id == "solve.run";
+        // A command of the Evaluate tab is asked for its values, which only its reply shows.
+        let evaluates = catalogue::stage_tab(id) == Some(Tab::Evaluate);
         // The reaction sums show in the results panel, however they were asked for.
         if id == "results.reactions"
             && let Ok(v) = &r
@@ -1204,7 +1206,9 @@ impl ModelApp {
             Ok(v) => {
                 // A rich reply of a query shows whole in the context panel (the reaction sums have
                 // their own place in the results panel); its line leads with the result.
-                let quiet = v.is_null() || (changed && !spec.is_some_and(|c| c.shows_change_report()) && !message::keeps_report(id, v)) || display;
+                let quiet = v.is_null()
+                    || (changed && !spec.is_some_and(|c| c.shows_change_report()) && !message::keeps_report(id, v))
+                    || (display && !evaluates);
                 let panel = !quiet && reply::sentence(id, v).is_none() && reply::is_rich(v) && !(in_panel && self.plot().is_some());
                 let line = self.in_words(&reply::line(id, label, &params, v, self.session.units(), panel));
                 if panel {
@@ -5168,6 +5172,28 @@ mod tests {
             }
         }
         assert!(ran >= 20, "only {ran} commands ran");
+    }
+
+    /// The Evaluate tab's results commands answer with values: their reply opens in the context panel, as Probe's
+    /// does, while a command that changes the results display leaves it alone.
+    #[test]
+    fn a_results_query_shows_its_values_in_the_panel() {
+        let mut app = ModelApp::new(crate::results::tests::solved_cantilever());
+        app.start("results.linearize").unwrap();
+        let line = json!({"step": "Load", "from": [52.5, 2.5, 0], "to": [52.5, 2.5, 20]});
+        app.dialog.as_mut().unwrap().text = line.to_string();
+        app.run_dialog().unwrap();
+        let reply = app.reply.clone().expect("the linearised stresses are shown");
+        assert_eq!(reply.command, "results.linearize");
+        assert!(reply.value["membrane"].is_array(), "{}", reply.value);
+        app.reply = None;
+        app.start("results.envelope").unwrap();
+        app.run_dialog().unwrap();
+        let reply = app.reply.clone().expect("the envelope is shown");
+        assert_eq!((reply.command.as_str(), reply.value["max"]["step"].as_str()), ("results.envelope", Some("Load")), "{}", reply.value);
+        app.reply = None;
+        app.run("results.contour", json!({"step": "Load", "field": "von_mises"})).unwrap();
+        assert!(app.reply.is_none(), "the viewport shows it");
     }
 
     /// Check Model and the Step Table open their readable view in the context panel, which
