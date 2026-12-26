@@ -703,6 +703,10 @@ pub struct ModelApp {
     pub reply: Option<reply::Reply>,
     /// The Feature Graph rows opened to their details: (body, feature id).
     pub features_open: std::collections::BTreeSet<(String, u64)>,
+    /// The radiation pattern the open Far Field card draws in the view, and how often it has changed.
+    far_field: (u64, Option<far_field::Surface>),
+    /// What that card has chosen.
+    far_field_view: far_field::View,
     /// Whether results were shown last frame (the Results tab comes up when they appear).
     results_shown: bool,
     /// Whether a fluid solve's monitor was live last frame (the Results tab, which draws it, comes up when it starts).
@@ -953,6 +957,8 @@ impl ModelApp {
             path_editor: None,
             reply: None,
             features_open: Default::default(),
+            far_field: (0, None),
+            far_field_view: far_field::View::default(),
             results_shown: false,
             monitor_shown: false,
             external_fit: None,
@@ -2325,6 +2331,36 @@ impl ModelApp {
         scene::sketch_curves(&mut Scene::default(), design, sketch.as_deref(), curves.as_deref(), black, black)
     }
 
+    /// Set the radiation pattern drawn in the view; whether it changed.
+    pub(crate) fn set_far_field(&mut self, surface: Option<far_field::Surface>) -> bool {
+        let changed = self.far_field.1 != surface;
+        if changed {
+            self.far_field = (self.far_field.0.wrapping_add(1), surface);
+        }
+        changed
+    }
+
+    /// The radiation pattern in the view, the centre it is drawn round and how far out its largest level is: the model's
+    /// middle, and past its corners. `None` once the Far Field card is closed.
+    fn far_field_shown(&self) -> Option<(&far_field::Surface, Vec3, f64)> {
+        self.reply.as_ref().filter(|r| r.command == far_field::COMMAND)?;
+        let bounds = self.display.1.bounds;
+        let radius = 0.75 * bounds.diagonal();
+        let surface = self.far_field.1.as_ref()?;
+        (!bounds.is_empty() && radius.is_finite() && radius > 0.0).then(|| (surface, bounds.center(), radius))
+    }
+
+    /// The bounds of the radiation pattern in the view; empty without one.
+    fn far_field_bounds(&self) -> Aabb3 {
+        let mut bounds = Aabb3::EMPTY;
+        if let Some((_, c, r)) = self.far_field_shown() {
+            let to = Vec3 { x: r, y: r, z: r };
+            bounds.add(c - to);
+            bounds.add(c + to);
+        }
+        bounds
+    }
+
     /// The bounds of the sketch curves the open Line Mesh form draws; empty without that form.
     fn line_form_bounds(&self) -> Aabb3 {
         let form = self.dialog.as_ref().filter(|d| d.command == "mesh.line.generate");
@@ -2828,6 +2864,7 @@ impl ModelApp {
             }
         }
         bounds.union(self.line_form_bounds());
+        bounds.union(self.far_field_bounds());
         bounds
     }
 
@@ -2843,6 +2880,7 @@ impl ModelApp {
             bounds.union(glyphs.anchor_bounds(drawn, show.glyphs(), bounds));
         }
         bounds.union(self.line_form_bounds());
+        bounds.union(self.far_field_bounds());
         if let Some(f) = self.plot.1.as_ref().and_then(|p| p.flow.as_ref()) {
             bounds.union(f.bounds());
         }
@@ -3245,10 +3283,13 @@ impl ModelApp {
         let mid_key = self.dialog.as_ref().filter(|d| d.command == midsurface_form::COMMAND).map(|d| d.text.clone());
         // Only what the Line Mesh form selects redraws its curves, not its size or element kind.
         let line_key = self.dialog.as_ref().filter(|d| d.command == "mesh.line.generate").map(|d| line_selection(&d.text));
+        // The pattern the open Far Field card draws.
+        let pattern_key = self.far_field_shown().map(|_| self.far_field.0);
         // Over result contours the selection is an outline, as the hover is (#207).
         let fill = self.plot.1.is_none();
-        let selected =
-            hash(&|h| (scene, self.pick.generation, &set, &cut, &*merge, &relax_key, &move_key, &hex_key, &mid_key, &line_key, fill).hash(h));
+        let selected = hash(&|h| {
+            (scene, self.pick.generation, &set, &cut, &*merge, &relax_key, &move_key, &hex_key, &mid_key, (&line_key, pattern_key), fill).hash(h)
+        });
         let key = hash(&|h| (selected, self.pick.hover_generation).hash(h));
         if self.pick.overlay.0 == Some(key) {
             return (key, self.pick.overlay.1.clone());
@@ -3303,6 +3344,9 @@ impl ModelApp {
             // The walls the open Midsurface form makes surfaces of, and what it cannot cover.
             if fill && mid_key.is_some() {
                 self.midsurface_overlay(&mut s, &t);
+            }
+            if let Some((surface, center, radius)) = self.far_field_shown() {
+                surface.draw(&mut s, center, radius, &t);
             }
             // The sketch curves the open Line Mesh form meshes, framed when nothing else is drawn
             // yet (a design of sketches alone).

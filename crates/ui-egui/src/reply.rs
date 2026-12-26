@@ -357,7 +357,12 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
             "mesh.quality" => quality(ui, t, &reply.value, app.session.units(), &mut acts),
             "mesh.check.duplicates" => duplicates(ui, t, &reply.value),
             "model.fluid_region.check" => fluid_check(ui, t, &reply.value),
-            "results.far_field" => crate::far_field::show(ui, t, &reply.value, app.session.units()),
+            crate::far_field::COMMAND => {
+                let surface = crate::far_field::show(ui, t, &reply.value, app.session.units(), &mut app.far_field_view);
+                if app.set_far_field(surface) {
+                    ui.ctx().request_repaint();
+                }
+            }
             "geometry.defeature.propose" => defeature_list(ui, t, &reply.value, app.session.units(), &mut acts),
             "geometry.features" => {
                 let hovered = feature_graph(ui, t, &reply.value, &app.features_open, &mut acts);

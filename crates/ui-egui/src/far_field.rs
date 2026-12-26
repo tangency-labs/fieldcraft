@@ -2,10 +2,15 @@
 //! A cut is the directions solved in one plane through the z axis (φ held, θ running) or on one cone round it (θ held, φ
 //! running), as antenna patterns are read (C. A. Balanis, *Antenna Theory*, 4th ed., 2016, §2.2). Only the directions the
 //! reply holds are drawn: nothing is interpolated between them but the line.
+//!
+//! A pattern solved over a grid of directions can also be drawn in the view as a [`Surface`]: the card makes it, and
+//! [`crate::ModelApp::overlay`] draws it round the model for as long as the card is open.
 
 use egui::{Align2, FontId, Pos2, Stroke, pos2, vec2};
 use fieldcraft_engine::results::{Quantity, unit_of};
 use fieldcraft_model::DisplaySystem;
+use fieldcraft_render::contour::{Bands, band_color, banded};
+use fieldcraft_render::{Scene, SceneFill, SceneLabel, SceneLine, Vec3};
 use serde_json::Value;
 use solidcraft_ui_kit as kit;
 use solidcraft_ui_kit::BackingTooltipExt as _;
@@ -13,6 +18,8 @@ use solidcraft_ui_kit::BackingTooltipExt as _;
 use crate::results::{frequency_text, number, with_unit};
 use crate::theme::Tokens;
 
+/// The command whose reply this draws.
+pub(crate) const COMMAND: &str = "results.far_field";
 /// The polar plot's widest side, points.
 const SIDE: f32 = 360.0;
 /// The levels a plot spans, dB, in rings [`RING`] dB apart: weaker directions sit at its centre.
@@ -20,6 +27,8 @@ const SPAN: f64 = 40.0;
 const RING: f64 = 10.0;
 /// Fewest directions a cut has.
 const MIN_DIRECTIONS: usize = 3;
+/// How many colours the pattern in the view has over [`SPAN`].
+const BANDS: u32 = 8;
 /// Two directions' angles closer than this (degrees) are one: they are the angles asked for, in radians and back.
 const SAME_ANGLE: f64 = 1e-6; // unit-factors: degrees, a tolerance
 
@@ -201,6 +210,121 @@ fn lines(cut: &Cut, pattern: &[Direction], part: usize) -> Vec<Vec<(f64, f64)>> 
     out
 }
 
+/// A pattern as a surface round the origin: each direction as far out as its level, 1 at the largest and 0 at [`SPAN`] dB
+/// under it or less (a direction with no level is a null).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Surface {
+    points: Vec<([f64; 3], f64)>,
+    /// The cells between neighbouring directions, their corners in order round each, as indices into `points`.
+    cells: Vec<[usize; 4]>,
+    /// The largest directivity, in words, and its point.
+    peak: Option<(usize, String)>,
+}
+
+/// `values` in order, those within [`SAME_ANGLE`] of the one before left out.
+fn distinct(mut values: Vec<f64>) -> Vec<f64> {
+    values.sort_by(f64::total_cmp);
+    values.dedup_by(|next, kept| *next - *kept <= SAME_ANGLE);
+    values
+}
+
+/// The surface of a pattern's `part` (`k`, its place in [`Direction::levels`]): a cell between each pair of neighbouring
+/// θ and of neighbouring φ solved at all four corners. `None` when the directions make no cell.
+fn surface(pattern: &[Direction], part: Part, k: usize) -> Option<Surface> {
+    let pole = |theta: f64| theta.abs() <= SAME_ANGLE || (180.0 - theta).abs() <= SAME_ANGLE;
+    let solved: Vec<(usize, f64, f64)> = pattern
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| (-SAME_ANGLE..=180.0 + SAME_ANGLE).contains(&d.theta))
+        .map(|(i, d)| (i, d.theta, turn(d.phi)))
+        .collect();
+    let thetas = distinct(solved.iter().map(|d| d.1).collect());
+    // A pole's φ says nothing of the grid's.
+    let phis = distinct(solved.iter().filter(|d| !pole(d.1)).map(|d| d.2).collect());
+    // Scattered directions have a θ and a φ each: a large grid with next to nothing in it.
+    if thetas.len() < 2 || phis.len() < 2 || thetas.len().saturating_mul(phis.len()) > solved.len().saturating_mul(4).max(64) {
+        return None;
+    }
+    let place = |all: &[f64], x: f64| all.partition_point(|a| *a <= x + SAME_ANGLE).checked_sub(1);
+    let mut at: std::collections::BTreeMap<(usize, usize), usize> = std::collections::BTreeMap::new();
+    for &(i, theta, phi) in &solved {
+        let Some(row) = place(&thetas, theta) else { continue };
+        if pole(theta) && matches!(part, Part::Directivity | Part::CrossSection) {
+            // One direction whatever its φ, and these do not depend on φ there, so it stands at every one. The parts of
+            // the field do: their θ and φ directions turn with φ.
+            for column in 0..phis.len() {
+                at.entry((row, column)).or_insert(i);
+            }
+        } else if let Some(column) = place(&phis, phi).filter(|&c| phis.get(c).is_some_and(|p| (p - phi).abs() <= SAME_ANGLE)) {
+            at.entry((row, column)).or_insert(i);
+        }
+    }
+    // Closed round z as a cone's line is: the gap back to the first φ is under twice the widest between neighbours.
+    let widest = phis.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max);
+    let closes = phis.len() > 2 && phis.first().zip(phis.last()).is_some_and(|(a, b)| 360.0 - (b - a) < 2.0 * widest - SAME_ANGLE);
+    let columns = if closes { phis.len() } else { phis.len() - 1 };
+    let mut cells = Vec::new();
+    for row in 0..thetas.len() - 1 {
+        for column in 0..columns {
+            let next = (column + 1) % phis.len();
+            let corner = |r: usize, c: usize| at.get(&(r, c)).copied();
+            if let (Some(a), Some(b), Some(c), Some(d)) = (corner(row, column), corner(row + 1, column), corner(row + 1, next), corner(row, next)) {
+                cells.push([a, b, c, d]);
+            }
+        }
+    }
+    let level = |d: &Direction| d.levels.get(k).copied().flatten();
+    let top = pattern.iter().filter_map(level).fold(f64::NEG_INFINITY, f64::max);
+    if cells.is_empty() || !top.is_finite() {
+        return None;
+    }
+    let points = pattern
+        .iter()
+        .map(|d| {
+            let share = level(d).map_or(0.0, |l| ((l - top + SPAN) / SPAN).clamp(0.0, 1.0));
+            let ((st, ct), (sp, cp)) = (d.theta.to_radians().sin_cos(), d.phi.to_radians().sin_cos());
+            ([st * cp * share, st * sp * share, ct * share], share)
+        })
+        .collect();
+    let peak = pattern.iter().position(|d| level(d) == Some(top)).filter(|_| part == Part::Directivity);
+    Some(Surface { points, cells, peak: peak.map(|i| (i, format!("{} dBi", number(top)))) })
+}
+
+impl Surface {
+    /// Draw it round `center`, the largest level `radius` away: translucent, so the model inside stays visible, coloured by
+    /// level on the contour scale, with its lines of θ and φ.
+    pub(crate) fn draw(&self, s: &mut Scene, center: Vec3, radius: f64, t: &Tokens) {
+        let stops = t.palette().contour;
+        let bands = Bands::new(0.0, 1.0, BANDS);
+        let color = |k: Option<u32>| band_color(&stops, k.unwrap_or(0), BANDS);
+        let line = crate::theme::rgb(t.text_dim);
+        let point = |i: usize| self.points.get(i).map(|&([x, y, z], share)| (center + Vec3 { x, y, z } * radius, share));
+        let mut tris = Vec::new();
+        // The edges drawn: neighbouring cells share theirs.
+        let mut drawn = std::collections::BTreeSet::new();
+        for cell in &self.cells {
+            let [Some(a), Some(b), Some(c), Some(d)] = cell.map(point) else { continue };
+            for tri in [[a, b, c], [a, c, d]] {
+                // A pole's corner or a null's is a point twice over, and the triangle none.
+                let p = tri.map(|c| c.0);
+                if let Some(normal) = (p[1] - p[0]).cross(p[2] - p[0]).normalized() {
+                    banded(p, tri.map(|c| c.1), normal, &bands, &color, &mut tris);
+                }
+            }
+            let [i, j, k, l] = *cell;
+            for ((i, from), (j, to)) in [((i, a), (j, b)), ((j, b), (k, c)), ((k, c), (l, d)), ((l, d), (i, a))] {
+                if from.0 != to.0 && drawn.insert((i.min(j), i.max(j))) {
+                    s.lines.push(SceneLine { a: from.0, b: to.0, color: line, width: 1.0 });
+                }
+            }
+        }
+        s.fills.extend(tris.into_iter().map(|tri| SceneFill { tri, alpha: 0.6 }));
+        if let Some((p, words)) = self.peak.as_ref().and_then(|(i, words)| Some((point(*i)?.0, words))) {
+            s.labels.push(SceneLabel { p, text: words.clone(), color: crate::theme::rgb(t.overlay_text) });
+        }
+    }
+}
+
 /// The polar plot of `cut`; the pointer reads the solved direction nearest it round the plot.
 fn polar(ui: &mut egui::Ui, t: &Tokens, cut: &Cut, pattern: &[Direction], part: Part, k: usize) {
     let largest = pattern.iter().filter_map(|d| d.levels.get(k).copied().flatten()).fold(f64::NEG_INFINITY, f64::max);
@@ -270,19 +394,27 @@ fn text(level: Option<f64>) -> String {
     number(level.unwrap_or(f64::NAN))
 }
 
-/// The cuts and the table of the reply `v`.
-pub(crate) fn show(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: &DisplaySystem) {
+/// What the card has chosen: the app's own, so that a capture drawn by another egui context shows the same.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct View {
+    at: usize,
+    chosen: usize,
+    kept: usize,
+    in_view: bool,
+}
+
+/// The cuts and the table of the reply `v`; returns the pattern to draw in the view, when that is on.
+pub(crate) fn show(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: &DisplaySystem, view: &mut View) -> Option<Surface> {
     let points = v["points"].as_array().map(Vec::as_slice).unwrap_or_default();
     if points.is_empty() {
         kit::status_line(ui, "The reply has no far field", kit::StatusTone::Dim);
-        return;
+        return None;
     }
     if v["stale"] == true {
         kit::status_line(ui, "The model has changed since this step was solved: solve it again", kit::StatusTone::Warning);
     }
-    let id = egui::Id::unique("fc_far_field");
     // The quantity is kept as which one it is: a frequency may lack one before it in the list.
-    let (mut at, mut chosen, mut kept): (usize, usize, usize) = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    let View { mut at, mut chosen, mut kept, mut in_view } = *view;
     let frequency = |p: &Value| {
         let hertz = p["frequency"].as_f64().and_then(|f| units.to_si(Quantity::Frequency, f).ok());
         frequency_text(hertz.unwrap_or(f64::NAN), units)
@@ -292,7 +424,7 @@ pub(crate) fn show(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: &DisplaySyst
         let names: Vec<String> = points.iter().map(frequency).collect();
         pick(ui, "Frequency", "fc_far_field_frequency", &names, &mut at);
     }
-    let Some(point) = points.get(at) else { return };
+    let point = points.get(at)?;
     let pattern = pattern(point);
     if points.len() == 1 {
         kit::row(ui, "Frequency", |ui| kit::text(ui, &frequency(point), kit::Text::Cell));
@@ -313,12 +445,21 @@ pub(crate) fn show(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: &DisplaySyst
     let cuts = cuts(&pattern);
     if parts.is_empty() || pattern.is_empty() {
         kit::status_line(ui, "Nothing radiates in these directions", kit::StatusTone::Dim);
-        return;
+        return None;
     }
     let mut part = parts.iter().position(|p| p.0 == kept).unwrap_or(0);
     pick(ui, "Quantity", "fc_far_field_quantity", &parts.iter().map(|p| p.1.label().to_string()).collect::<Vec<_>>(), &mut part);
-    let Some(&(k, quantity)) = parts.get(part) else { return };
+    let &(k, quantity) = parts.get(part)?;
     kept = k;
+    let surface = surface(&pattern, quantity, k);
+    if surface.is_some() {
+        kit::row(ui, "In the view", |ui| {
+            kit::checkbox(ui, "", &mut in_view).backing_on_hover_text(format!(
+                "Draw the pattern round the model: the largest level furthest out, {} dB under it at the centre",
+                number(SPAN)
+            ))
+        });
+    }
     // What the table lists: the cut's directions, or all of them when they make no cut.
     let listed: Vec<usize> = if cuts.is_empty() {
         kit::status_line(
@@ -330,11 +471,11 @@ pub(crate) fn show(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: &DisplaySyst
     } else {
         chosen = chosen.min(cuts.len() - 1);
         pick(ui, "Cut", "fc_far_field_cut", &cuts.iter().map(|c| c.name.clone()).collect::<Vec<_>>(), &mut chosen);
-        let Some(cut) = cuts.get(chosen) else { return };
+        let cut = cuts.get(chosen)?;
         polar(ui, t, cut, &pattern, quantity, k);
         cut.directions.iter().map(|d| d.1).collect()
     };
-    ui.data_mut(|d| d.insert_temp(id, (at, chosen, kept)));
+    *view = View { at, chosen, kept, in_view };
     let rows: Vec<Vec<String>> = listed
         .iter()
         .take(crate::reply::MAX_ROWS)
@@ -344,6 +485,7 @@ pub(crate) fn show(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: &DisplaySyst
     kit::text(ui, "Directions", kit::Text::Heading("fc_far_field_table"));
     crate::reply::text_table(ui, "fc_far_field_rows", &["θ (°)", "φ (°)", quantity.label()], &rows);
     crate::reply::more(ui, t, listed.len());
+    surface.filter(|_| in_view)
 }
 
 /// A row choosing one of `names`.
@@ -405,6 +547,58 @@ mod tests {
         assert_eq!(rim(-3.0), 0.0);
     }
 
+    /// The dipole over a whole grid, its poles given once.
+    fn dipole_grid(phis: std::ops::Range<i32>) -> Vec<Direction> {
+        let direction = |theta: f64, phi: f64| {
+            let s = theta.to_radians().sin();
+            json!({"theta": theta, "phi": phi, "e_theta": [s, 0.0], "e_phi": [0.0, 0.0], "directivity_db": (s > 1e-9).then(|| 10.0 * (1.5 * s * s).log10())})
+        };
+        let mut all = vec![direction(0.0, 0.0), direction(180.0, 0.0)];
+        all.extend((1..6).flat_map(|i| phis.clone().map(move |j| (30.0 * f64::from(i), 30.0 * f64::from(j)))).map(|(a, b)| direction(a, b)));
+        pattern(&json!({"pattern": all}))
+    }
+
+    /// The dipole's doughnut: a cell between every pair of neighbours, broadside furthest out, each direction at its level
+    /// on its own ray, the axis at the centre.
+    #[test]
+    fn a_grid_of_directions_makes_a_surface() {
+        let p = dipole_grid(0..12);
+        let whole = surface(&p, Part::Directivity, 0).unwrap();
+        assert_eq!((whole.points.len(), whole.cells.len()), (62, 72));
+        for (d, (at, share)) in p.iter().zip(&whole.points) {
+            let sin = d.theta.to_radians().sin();
+            let expected = if sin < 1e-9 { 0.0 } else { (1.0 + 20.0 * sin.log10() / SPAN).max(0.0) };
+            assert!((share - expected).abs() < 1e-12, "{d:?}: {share}");
+            let ray = [sin * d.phi.to_radians().cos(), sin * d.phi.to_radians().sin(), d.theta.to_radians().cos()];
+            assert!((0..3).all(|k| (at[k] - ray[k] * share).abs() < 1e-12), "{d:?}: {at:?}");
+        }
+        assert_eq!(whole.peak.as_ref().map(|p| p.1.as_str()), Some("1.761 dBi"));
+        // Half a turn stays open. Without the poles' own φ, the field's parts have no cell there.
+        assert_eq!(surface(&dipole_grid(0..7), Part::Directivity, 0).unwrap().cells.len(), 36);
+        let theta = surface(&p, Part::Theta, 1).unwrap();
+        assert_eq!((theta.cells.len(), theta.peak), (48, None));
+        // Two cuts, scattered directions, and a pattern with no level make none.
+        assert_eq!(surface(&pattern(&dipole()["points"][0]), Part::Directivity, 0), None);
+        let scattered: Vec<Direction> =
+            (1..40).map(|i| Direction { theta: 4.0 * f64::from(i), phi: 7.0 * f64::from(i), levels: [Some(1.0); 4] }).collect();
+        assert_eq!(surface(&scattered, Part::Directivity, 0), None);
+        assert_eq!(surface(&p, Part::CrossSection, 3), None);
+        assert_eq!(surface(&[], Part::Directivity, 0), None);
+    }
+
+    /// Drawn round a centre, the surface reaches the radius and no further, and keeps its colours translucent.
+    #[test]
+    fn the_surface_is_drawn_to_its_radius() {
+        let mut s = Scene::default();
+        let center = Vec3 { x: 1.0, y: 2.0, z: 3.0 };
+        surface(&dipole_grid(0..12), Part::Directivity, 0).unwrap().draw(&mut s, center, 2.0, &Tokens::get(false));
+        let furthest = s.fills.iter().flat_map(|f| f.tri.p).map(|p| p.dist(center)).fold(0.0, f64::max);
+        assert!((furthest - 2.0).abs() < 1e-9, "{furthest}");
+        assert!(s.tris.is_empty() && s.fills.iter().all(|f| f.alpha < 1.0 && f.tri.normal.is_finite()));
+        assert_eq!((s.lines.len(), s.labels.len()), (132, 1));
+        assert!((s.labels[0].p.dist(center) - 2.0).abs() < 1e-9);
+    }
+
     /// θ = 0 points up and θ = 90° right (left on the far half); φ = 0 points right and φ = 90° up.
     #[test]
     fn angles_point_where_patterns_are_read() {
@@ -420,7 +614,9 @@ mod tests {
         let texts = |v: &Value| {
             let mut texts = Vec::new();
             for _ in 0..2 {
-                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| show(ui, &Tokens::get(false), v, &DisplaySystem::default()));
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    show(ui, &Tokens::get(false), v, &DisplaySystem::default(), &mut View::default());
+                });
                 out.textures_delta.clear();
                 texts = crate::components::test_support::texts(&out.shapes.into_iter().map(|c| c.shape).collect::<Vec<_>>());
             }
