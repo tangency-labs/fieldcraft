@@ -2,7 +2,12 @@
 mod common;
 
 use common::*;
-use fieldcraft_lbm::{Error, Limits, Obstacle, checkpoint::Store, solve::solve_fluid_checkpointed, solve_fluid};
+use fieldcraft_lbm::{
+    Error, Limits, Obstacle,
+    checkpoint::Store,
+    solve::{Halt, solve_fluid_checkpointed, solve_fluid_checkpointed_until},
+    solve_fluid,
+};
 use fieldcraft_model::{
     Averaging, BoxFace, Collision, FaceCondition, Fan, FanDirection, FlowMonitor, FluidBoundary, FluidThermal, HrrSigma, Material, Model, Outflow,
     PhaseChange, Procedure, Steady, Step, ThermalCondition, Turbulence, WallModel,
@@ -65,6 +70,24 @@ fn parity_at(m: &fieldcraft_model::Model, obstacles: &[Obstacle], interval: u64)
     let writes = interrupted.writes;
     assert_eq!(solve_fluid_checkpointed(m, None, obstacles, &Limits::default(), &mut interrupted).unwrap(), normal);
     assert_eq!(interrupted.writes, writes);
+    // Asked to stop between two saves, a run saves where it is and resumes to the same bits.
+    let mut asked = 0;
+    let mut ask = || {
+        asked += 1;
+        (asked == 2).then_some("test")
+    };
+    let mut halt = Halt::new(&mut ask);
+    let mut stopped = MemoryStore { interval: 1_000_000, ..Default::default() };
+    let partial = solve_fluid_checkpointed_until(m, None, obstacles, &Limits::default(), &mut stopped, Some(&mut halt)).unwrap();
+    if let Some(at) = halt.halted {
+        assert_eq!((partial.stats.steps, stopped.writes), (at.step, 1));
+        assert!(at.step < at.planned && partial.frames.last().is_some_and(|f| f.step == at.step));
+        stopped.resume = true;
+        assert_eq!(solve_fluid_checkpointed(m, None, obstacles, &Limits::default(), &mut stopped).unwrap(), normal);
+        assert_eq!(stopped.bytes, uninterrupted.bytes, "a stop leaves no trace in the final state");
+    } else {
+        assert_eq!(partial, normal, "over before it was asked twice");
+    }
 }
 
 #[test]

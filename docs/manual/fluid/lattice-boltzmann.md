@@ -259,7 +259,7 @@ The reply of `solve.fluid`, in the display units (its `units` names them):
 | Field | Meaning |
 |---|---|
 | `step`, `backend` | The step, and what stepped it: `cpu` or `gpu: <adapter>`. |
-| `execution` | `completed`, or `diverged` when a steady rule stopped a blow-up. It says the run finished, not that its result is valid. |
+| `execution` | `completed`, `stopped` when a time limit ended it early ([restart files](../../cpu-fluid-checkpoints.md)), or `diverged` when a steady rule stopped a blow-up. It says the run finished, not that its result is valid. |
 | `cells`, `fluid_cells`, `steps`, `time_step`, `end_time` | The grid and the run. |
 | `tau`, `tau_minus`, `magic`, `collision` | τ⁺, τ⁻, Λ and the collision operator. |
 | `tau_characteristic`, `tau_range` | With a shear-dependent fluid each cell relaxes with its own τ⁺: `tau_characteristic` is τ⁺ at the flow's characteristic shear rate, `tau_range` the `[τ_min, τ_max]` each cell's own is held in, and `tau` the characteristic one held within that range (the reference that sets `tau_minus`). |

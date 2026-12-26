@@ -4256,6 +4256,11 @@ pub const SOLVE_FLUID: &[Field] = &[
         .hint("required with a restart file"),
     flag("resume", "Resume CPU restart")
         .help("Restore the explicit restart file using the same model, geometry and CPU settings. Thread count and checkpoint cadence may change. GPU and browser restart are not supported yet."),
+    above("max_seconds", "Stop after (seconds)", D::None, 0.0, f64::MAX)
+        .help("Wall-clock seconds this run may take: it then stops with the result so far, saved in the restart file when there is one.")
+        .hint("no limit"),
+    text("stop_at", "Stop at").help("A time to stop at, with its zone: 2027-01-31T18:30:00Z, or +02:00 in place of Z.").hint("no limit"),
+    path("stop_file", "Stop file", false).help("The run stops when a file is at this path (looked for once a second).").hint("none"),
     flag("estimate", "Estimate only").help("Return the run's memory estimate without solving."),
 ];
 /// A fluid wall a probe reads: a box face, an obstacle face's name, or body/face.
