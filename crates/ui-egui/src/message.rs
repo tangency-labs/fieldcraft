@@ -173,7 +173,8 @@ pub(crate) fn general(v: &Value, units: &DisplaySystem) -> Option<String> {
 }
 
 /// A mesher's reply: "320 hex8 elements, min scaled Jacobian 1.00", with the worst element's measure, named, and,
-/// for the octree mesher, how deep it refined. `None` without an element count and one kind.
+/// for the octree mesher, how deep it refined; a shell mesh of both kinds names each: "3,552 quad4
+/// and 22 tri3 elements". `None` without an element count and one kind.
 fn elements(v: &Value, units: &DisplaySystem) -> Option<String> {
     let n = v.get("elements")?.as_u64()?;
     let bodies: Vec<&Value> = v.get("bodies").and_then(Value::as_array).map(|b| b.iter().collect()).unwrap_or_default();
@@ -199,9 +200,18 @@ fn elements(v: &Value, units: &DisplaySystem) -> Option<String> {
             wall.map(|w| format!(" (thinnest wall {} {})", quantity(crate::describe::sig3(w)), units.symbol(Quantity::Length))).unwrap_or_default();
         format!(", {levels} octree levels{wall}")
     });
-    let n = fieldcraft_engine::thousands(usize::try_from(n).unwrap_or(usize::MAX));
+    let thousands = |n: u64| fieldcraft_engine::thousands(usize::try_from(n).unwrap_or(usize::MAX));
+    let of = |key: &str| v.get(key).and_then(Value::as_u64).filter(|n| *n > 0);
+    let what = match (of("quads"), of("triangles")) {
+        (Some(quads), Some(triangles)) => {
+            let (quad, tri) = if of("order") == Some(2) { ("quad8", "tri6") } else { ("quad4", "tri3") };
+            format!("{} {quad} and {} {tri}", thousands(quads), thousands(triangles))
+        }
+        _ => format!("{} {kind}", thousands(n)),
+    };
     let stopped = if stopped(v, 0) { "; a pass stopped at its cap (mesh again with more passes)" } else { "" };
-    Some(format!("{n} {kind} elements{quality}{}{stopped}", octree.unwrap_or_default()))
+    let stopped = if stopped.is_empty() && field_stopped(v) { "; a pass of the field method stopped at its cap" } else { stopped };
+    Some(format!("{what} elements{quality}{}{stopped}", octree.unwrap_or_default()))
 }
 
 /// Line Mesh's reply: the elements, then what was not joined, so a crossing or an end between a
@@ -313,6 +323,7 @@ pub(crate) fn tone(command: &str, v: &Value) -> Tone {
         || warnings(v).is_some()
         || crate::reply::import_notes(v).iter().any(|n| n.check)
         || stopped(v, 0)
+        || field_stopped(v)
         || (command == "model.check" && (positive(&v["errors"]) || positive(&v["warnings"])))
         || (command == "mesh.check.duplicates" && v["counts"].as_object().is_some_and(|c| c.values().any(positive)))
         || keeps_report(command, v);
@@ -337,6 +348,13 @@ fn stopped(v: &Value, depth: usize) -> bool {
         Value::Array(a) => a.iter().any(|x| stopped(x, depth + 1)),
         _ => false,
     }
+}
+
+/// Whether the field shell mesher's `field` says one of its passes stopped at its cap: the
+/// fields' `stopped` levels, `repair_stopped` or `move_stopped`.
+fn field_stopped(v: &Value) -> bool {
+    let early = |x: &Value| *x == Value::Bool(true) || x.as_u64().is_some_and(|n| n > 0);
+    v.get("field").and_then(Value::as_object).is_some_and(|o| o.iter().any(|(k, x)| k.ends_with("stopped") && early(x)))
 }
 
 /// The reply's warnings, joined: "cell `B/a` has a boundary no mesher takes (…); …". A CAD
@@ -456,6 +474,12 @@ mod tests {
         assert_eq!(line("mesh.tet.generate", tet), "3,125 tet4 elements, smallest dihedral angle 36.5°");
         let shell = json!({"kind": "tri3", "elements": 994, "min_angle": 31.67, "quality": {"scaled_jacobian": null}});
         assert_eq!(line("mesh.shell", shell), "994 tri3 elements, smallest angle 31.7°");
+        let quads = json!({"kind": "quad4", "elements": 3552, "quads": 3552, "triangles": 0, "min_angle": 45.0});
+        assert_eq!(line("mesh.shell", quads), "3,552 quad4 elements, smallest angle 45.0°");
+        let mixed = json!({"kind": "quad4", "elements": 3574, "quads": 3552, "triangles": 22, "min_angle": 45.0});
+        assert_eq!(line("mesh.shell", mixed), "3,552 quad4 and 22 tri3 elements, smallest angle 45.0°");
+        let second = json!({"kind": "quad4", "order": 2, "elements": 3574, "quads": 3552, "triangles": 22, "min_angle": 45.0});
+        assert_eq!(line("mesh.shell", second), "3,552 quad8 and 22 tri6 elements, smallest angle 45.0°");
         let octree = json!({"elements": 154710, "bodies": [{"kind": "hex8", "quality": {"min_scaled_jacobian": 0.3812}, "grid": {"levels": 4, "thinnest_wall": 2.0}}]});
         assert_eq!(line("mesh.hex.octree", octree), "154,710 hex8 elements, min scaled Jacobian 0.38, 4 octree levels (thinnest wall 2 mm)");
 
@@ -551,6 +575,15 @@ mod tests {
         assert_eq!(tone("mesh.shell", &shell), Tone::Warning);
         let mesh_units = DisplaySystem::default();
         assert!(general(&shell, &mesh_units).is_some_and(|l| l.ends_with("a pass stopped at its cap (mesh again with more passes)")));
+        // The field method's own caps, each in its key; none reached is clean.
+        for (key, at, clean) in
+            [("stopped", json!(2), json!(0)), ("repair_stopped", json!(true), json!(false)), ("move_stopped", json!(true), json!(false))]
+        {
+            let field = |value: Value| json!({"kind": "quad4", "elements": 994, "field": {key: value}});
+            assert_eq!(tone("mesh.shell", &field(at.clone())), Tone::Warning, "{key}");
+            assert!(general(&field(at), &mesh_units).is_some_and(|l| l.ends_with("a pass of the field method stopped at its cap")), "{key}");
+            assert_eq!(tone("mesh.shell", &field(clean)), Tone::Ok, "{key}");
+        }
         let tet = json!({"kind": "tet4", "elements": 9, "bodies": [{"quality": {"mesh": {"min_dihedral": 30.0}, "stopped": ["improve: pass cap"]}}]});
         assert_eq!(tone("mesh.tet.generate", &tet), Tone::Warning);
         let clean_tet = json!({"kind": "tet4", "elements": 9, "bodies": [{"quality": {"stopped": []}}]});

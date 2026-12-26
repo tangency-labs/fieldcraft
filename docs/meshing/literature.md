@@ -1483,7 +1483,14 @@ faces and bodies share an edge.
   1957, DOI [10.1073/pnas.43.9.842](https://doi.org/10.1073/pnas.43.9.842): a matching is
   maximum exactly when no augmenting path is left), with a Lawson flip (1977, above) of the
   diagonal between two left side by side where that opens one; no new quadrilateral is worse
-  than the pairing's worst. The later upgrade with fewer singularities,
+  than the pairing's worst. Two triangles still side by side then (#1498: round a singularity,
+  where their quadrilateral is below the floor or turns a corner over) are joined by moving one
+  corner of their quadrilateral inside the face, by compass search on the max–min objective of
+  optimization-based smoothing (Freitag and Ollivier-Gooch 1997, Freitag and Plassmann 2000, B7.4)
+  over the smallest corner scaled Jacobian of the elements round it (Knupp 2001; a triangle's over
+  sin 60°, as Verdict, Stimpson et al. 2007), kept only when the quadrilateral passes the pairing's
+  floor and exact check and no element round the node faces away or drops below that floor or
+  below where it was. The later upgrade with fewer singularities,
   J. Huang, Y. Zhou, M. Nießner, J. R. Shewchuk, L. J. Guibas, *QuadriFlow*, CGF 37(5):147–160,
   2018, DOI [10.1111/cgf.13498](https://doi.org/10.1111/cgf.13498), is not in it.
   **On a GPU** (#1463, `fieldcraft-mesh-gpu`, `mesh.shell` with `backend: "gpu"`): both fields'
