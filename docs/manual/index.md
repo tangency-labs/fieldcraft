@@ -39,6 +39,8 @@ transfer](fluid/heat-transfer.md), [fans and vents](fluid/fans-and-vents.md), [f
 surface](fluid/free-surface.md), [steady state and averaging](fluid/steady-state-and-averaging.md), [the GPU backend](fluid/gpu.md), [finite-volume flow](fluid/finite-volume.md) (the wall zone's solver) and its [fluid analysis in the app](fluid/finite-volume-analysis.md) and [fluid
 results](fluid/fluid-results.md).
 
+[Parameter studies](parameter-studies.md) run any of these once per value of an input and tabulate the results.
+
 ## Conventions
 
 - **Units.** The model, the solvers and their results are in SI. Command parameters, replies,

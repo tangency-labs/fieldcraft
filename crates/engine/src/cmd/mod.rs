@@ -26,6 +26,7 @@ mod line_mesh;
 mod linearize;
 pub(crate) mod mesh;
 mod step;
+mod study;
 
 pub use datum::edit_params as datum_edit_params;
 pub use datum::preview as datum_preview;
@@ -327,6 +328,7 @@ pub static ALL: &[CommandSpec] = &[
     solve::SETTINGS,
     solve::FLUID,
     solve::OUTLET_REFLECTION,
+    study::RUN,
     solve::PROBE,
     results::DEFORMED,
     results::CONTOUR,

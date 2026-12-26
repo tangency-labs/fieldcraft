@@ -6,7 +6,7 @@ Every entry is a toolbar button. **Ready** entries run their command; **coming s
 shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,
 the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
-135 ready, 47 coming soon.
+136 ready, 46 coming soon.
 
 ## Geometry
 
@@ -150,7 +150,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Steps | Harmonic — A steady-state harmonic step: the response to loads varying as F cos(ωt + φ) over a frequency sweep, with Rayleigh, structural and dashpot damping | ready | `model.step.create {"procedure":{"type":"harmonic"}}` |
 | Steps | Cavity — The resonant modes of an electromagnetic cavity inside its conductors, with each mode's quality factor when a conductor has finite conductivity | ready | `model.step.create {"procedure":{"type":"cavity"}}` |
 | Steps | Magnetostatic — Linear 2D magnetostatics: nodal A_z, coil current, magnetization, B and Maxwell-stress force | ready | `model.step.create {"procedure":{"type":"magnetostatic"}}` |
-| Studies | Parameter Study — Run a model over a range of parameters | coming soon (M22) |  |
+| Studies | Parameter Study — Solve the model over a range of an input's values and tabulate results | ready | `study.run` |
 | Studies | Optimise — Optimise parameters against a goal | coming soon (M22) |  |
 | Run | Solve — Solve every step in order and show the results; the drop-down lists every solver, each opening its form | ready | `solve.run`, `solve.static`, `solve.nonlinear`, `solve.buckle`, `solve.heat`, `solve.static.grid`, `solve.frequency`, `solve.harmonic`, `solve.explicit`, `solve.fluid`, `solve.settings`, `solve.outlet_reflection`, `solve.psd`, `solve.cavity`, `solve.driven`, `results.sparameters`, `results.port_modes`, `results.far_field`, `solve.implicit_dynamic`, `solve.magnetostatic` |
 | Run | Check Model — Name every missing or bad definition before writing or solving | ready | `model.check` |

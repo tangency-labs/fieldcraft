@@ -948,7 +948,7 @@ pub static CATALOGUE: &[Capability] = &[
         r#"{"procedure": {"type": "magnetostatic"}}"#,
     )
     .row_only(),
-    soon("model.study.parameter", "Parameter Study", Steps, "Studies", "M22", "Run a model over a range of parameters"),
+    ready("study.run", "Parameter Study", Steps, "Studies", "Solve the model over a range of an input's values and tabulate results"),
     soon("model.study.optimise", "Optimise", Steps, "Studies", "M22", "Optimise parameters against a goal"),
     ready_more(
         "solve.run",

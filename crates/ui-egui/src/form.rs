@@ -1589,6 +1589,29 @@ impl Form<'_> {
         out
     }
 
+    /// An object whose keys no field declares (the parameters of a command inside another's), as its JSON. Text that is
+    /// not an object yet is kept as typed and holds the form back.
+    fn free(&mut self, ui: &mut Ui, object: &mut Map<String, Value>, path: &str) {
+        let id = self.id(path);
+        let words = |o: &Map<String, Value>| if o.is_empty() { String::new() } else { serde_json::to_string(o).unwrap_or_default() };
+        let parse = |t: &str| if t.trim().is_empty() { Some(Map::new()) } else { serde_json::from_str::<Map<String, Value>>(t).ok() };
+        let shown = words(object);
+        let mut text = ui.data(|d| d.get_temp::<(String, String)>(id)).filter(|(_, over)| *over == shown).map_or_else(|| shown.clone(), |(t, _)| t);
+        let bad = parse(&text).is_none();
+        if fields::checked_text(ui, id, &mut text, "none", bad, fill(ui)).changed()
+            && let Some(o) = parse(&text)
+        {
+            *object = o;
+            self.touch(path);
+        }
+        // Of the text as it is now, typed in this frame or before.
+        if parse(&text).is_none() {
+            self.out.invalid += 1;
+        }
+        let over = words(object);
+        ui.data_mut(|d| d.insert_temp(id, (text, over)));
+    }
+
     /// A group, a keyed variant or a list of rows: a sub-heading (a checkbox when optional, a
     /// remove control when [`addable`]), then its fields, indented.
     fn section(&mut self, ui: &mut Ui, f: &Field, obj: &mut Map<String, Value>, path: &str, depth: usize) {
@@ -1638,6 +1661,11 @@ impl Form<'_> {
         ui.horizontal(|ui| {
             ui.add_space(INDENT);
             ui.vertical(|ui| match f.kind {
+                Kind::Group([]) => {
+                    if let Some(Value::Object(child)) = obj.get_mut(f.key) {
+                        self.free(ui, child, path);
+                    }
+                }
                 Kind::Group(fields) => {
                     if let Some(Value::Object(child)) = obj.get_mut(f.key) {
                         self.fields(ui, fields, fields, child, path, depth + 1);
@@ -1705,6 +1733,18 @@ impl Form<'_> {
             }
         }
         if let Some(i) = remove {
+            // The rows below move up, and the text typed in them ([`Self::free`]) with them.
+            for f in fields.iter().filter(|f| matches!(f.kind, Kind::Group([]))) {
+                for k in i..list.len() {
+                    let (from, to) = (self.id(&format!("{path}/{}/{}", k + 1, f.key)), self.id(&format!("{path}/{k}/{}", f.key)));
+                    ui.data_mut(|d| match d.remove_temp::<(String, String)>(from) {
+                        Some(draft) => {
+                            d.insert_temp(to, draft);
+                        }
+                        None => d.remove::<(String, String)>(to),
+                    });
+                }
+            }
             list.remove(i);
             self.touch(path);
         }
@@ -2329,6 +2369,19 @@ pub(crate) mod tests {
         assert!(texts.iter().any(|t| t == "Reset") && !texts.iter().any(|t| t.contains(['{', '[', '"'])), "{texts:?}");
         let (after, changed, _) = edit(POINT, json!({"at": "here"}), None, Some("Reset"));
         assert!(changed && after.get("at").is_none(), "{after}");
+    }
+
+    /// #841: the parameters of a study's commands show, and are typed, as their JSON.
+    #[test]
+    fn an_object_without_declared_fields_is_edited_as_json() {
+        const F: &[Field] = &[schema::group("params", "Parameters", &[]).req()];
+        let at = |params: &Value| {
+            let (_, changed, texts) = edit(F, params.clone(), None, None);
+            assert!(!changed);
+            texts
+        };
+        assert!(at(&json!({"params": {"vector": [0, 0, "$value"]}})).iter().any(|t| t == r#"{"vector":[0,0,"$value"]}"#));
+        assert!(!at(&json!({"params": {}})).iter().any(|t| t.contains('{')));
     }
 
     /// ux1 J2: an optional label list is a choice first: what leaving it empty means (mesh.quality's

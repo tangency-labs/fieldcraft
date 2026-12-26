@@ -24,7 +24,7 @@ use fieldcraft_geometry::formats::{self, Source};
 use fieldcraft_model::progress::Progress;
 
 pub use fieldcraft_engine::OpenFileKind as Kind;
-use fieldcraft_engine::{MODEL_EXTENSION, MODEL_EXTENSIONS, Session, is_model_path};
+use fieldcraft_engine::{CommandKind, MODEL_EXTENSION, MODEL_EXTENSIONS, Session, is_model_path};
 use serde_json::{Value, json};
 use solidcraft_ui_kit as kit;
 use solidcraft_ui_kit::prefs_appearance::{AppearanceSettings, UI_SCALE};
@@ -281,6 +281,7 @@ pub const BACKGROUND: &[&str] = &[
     "geometry.export.step",
     "geometry.partition",
     "results.path",
+    "study.run",
 ];
 
 /// Most entries the recent-files list keeps, and the longest path it keeps.
@@ -1032,6 +1033,15 @@ enum Product {
     /// `results.contour` of a fatigue field: the window's session shares the fields the job evaluated
     /// ([`Session::field_values`]) and runs the command itself.
     Contour,
+    /// A command that leaves the whole session as it was: its reply is all there is.
+    Reply,
+}
+
+/// Whether a background `command` leaves the window's session as it was, its reply being all there is: a session
+/// command ([`CommandKind::Session`]) of [`BACKGROUND`] that opens nothing. An edit of a History step is a session
+/// command too and replaces the session.
+fn reply_only(command: &str) -> bool {
+    BACKGROUND.contains(&command) && !opens(command) && fieldcraft_engine::find_command(command).is_some_and(|c| c.kind == CommandKind::Session)
 }
 
 /// The contour command, a job when its fatigue field takes long ([`ModelApp::takes_job`]).
@@ -1078,6 +1088,7 @@ fn spawn(
             let r = r.map(|v| match command {
                 "results.path" => (v, Product::PathPlot(s.path_plot.take(), std::mem::take(&mut s.path_index))),
                 CONTOUR => (v, Product::Contour),
+                _ if reply_only(command) => (v, Product::Reply),
                 _ => {
                     // What the window draws of the new session is built here too, not in a frame. A fatigue field that
                     // cannot be is said by the plot.
@@ -1774,6 +1785,21 @@ impl ModelApp {
                 }
                 if self.dialog.as_ref().is_some_and(|d| l.form == Some((d.command, d.opening))) {
                     self.form_done();
+                }
+            }
+            Some(Ok((value, Product::Reply))) => {
+                if self.dialog.as_ref().is_some_and(|d| l.form == Some((d.command, d.opening))) {
+                    self.form_done();
+                }
+                let label = crate::command_label(l.command);
+                let done = value.get("path").and_then(Value::as_str).map_or(l.done.clone(), |p| format!("{}: wrote {}", l.done, file_name(p)));
+                self.set_status(done.clone(), false);
+                self.record(l.command, label, done, crate::components::Tone::Ok, crate::study::Follow::Nothing);
+                // An export says where it wrote; a study has a table to show.
+                if crate::reply::is_rich(&value) {
+                    crate::context::opened(self, crate::context::Opened::Reply);
+                    self.reply =
+                        Some(crate::reply::Reply { command: l.command.into(), label: label.into(), params: l.params, value, can_rerun: true });
                 }
             }
             Some(Ok((reply, Product::Session(session, prebuilt)))) => {
@@ -3101,6 +3127,36 @@ pub(crate) mod tests {
         )
         .unwrap();
         path.to_string_lossy().into_owned()
+    }
+
+    /// Of the commands run in the background only those that change nothing give just their reply.
+    #[test]
+    fn only_a_command_that_changes_nothing_is_reply_only() {
+        let found: Vec<&str> = BACKGROUND.iter().copied().filter(|c| reply_only(c)).collect();
+        assert_eq!(found, ["geometry.export.step", "results.path", "study.run"]);
+        assert!(["file.open", "file.recover", "file.sample", "geometry.open", "solve.run", "edit.journal.step"].iter().all(|c| !reply_only(c)));
+    }
+
+    /// #841: a study leaves the window's session alone and opens its table.
+    #[test]
+    fn a_study_keeps_the_session_and_opens_its_table() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("mesh.node.add", json!({"label": 1, "xyz": [0, 0, 0]})).unwrap();
+        app.run("model.step.create", json!({"name": "Load", "procedure": {"type": "static"}})).unwrap();
+        let revision = app.session.revision();
+        // Nothing here can be solved: the point is a row that says so.
+        let study = json!({
+            "values": [1],
+            "edits": [{"command": "mesh.node.add", "params": {"label": 2, "xyz": ["$value", 0, 0]}}],
+            "outputs": [{"name": "deflection", "value": "/max_displacement/value"}],
+        });
+        app.start_job("study.run", study.clone()).unwrap();
+        app.wait_loaded();
+        assert_eq!(app.session.revision(), revision);
+        assert!(app.session.model.node(2).is_none());
+        let reply = app.reply.as_ref().unwrap();
+        assert_eq!((reply.command.as_str(), &reply.params), ("study.run", &study));
+        assert_eq!((&reply.value["failed"], &reply.value["points"][0]["value"]), (&json!(1), &json!(1)));
     }
 
     #[test]
