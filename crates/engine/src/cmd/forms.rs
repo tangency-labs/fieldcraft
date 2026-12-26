@@ -3967,13 +3967,11 @@ pub const DECK: &[Field] = &[
 ];
 
 pub const DECK_READ: &[Field] = &[
-    choice("format", "Format", &[("abaqus", "Abaqus input (.inp)")])
-        .help("The Abaqus model-data and writer-linear-history input format to read.")
+    choice("format", "Format", &[("abaqus", "Abaqus input (.inp)"), ("nastran", "Nastran bulk data (.bdf, .nas, .dat)")])
+        .help("The deck's format: Abaqus model data with the linear history this app writes, or Nastran bulk data for SOL 101 and 103.")
         .req()
         .def("\"abaqus\""),
-    path("path", "Input deck", false)
-        .help("Abaqus model data plus writer linear history; replaces the current model only after a successful read.")
-        .req(),
+    path("path", "Input deck", false).help("The deck to read; replaces the current model only after a successful read.").req(),
     choice(
         "units",
         "Input units",
@@ -3987,6 +3985,9 @@ pub const DECK_READ: &[Field] = &[
     )
     .help("A deck has no intrinsic units. Choose its consistent preset; default is the current display preset, ignoring overrides.")
     .hint("current display preset"),
+    flag("incomplete", "Skip unsupported")
+        .help("Nastran: read a deck although entries that change its stiffness, mass, supports or loads are not read. The reply lists them.")
+        .def("false"),
 ];
 
 pub const DECK_OPENFOAM: &[Field] = &[

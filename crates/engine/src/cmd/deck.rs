@@ -1,4 +1,4 @@
-//! Solver decks: write model data, or read a flat Abaqus deck into a new session.
+//! Solver decks: write model data, or read a flat Abaqus or Nastran deck into a new session.
 
 use std::path::Path;
 
@@ -21,8 +21,8 @@ pub const WRITE: CommandSpec = CommandSpec {
 
 pub const READ: CommandSpec = CommandSpec {
     id: "deck.read",
-    label: "Read Abaqus Deck",
-    params: r#"{"format":"abaqus","path":"part.inp","units"?:"mm-t-s-N-MPa|m-kg-s-N-Pa|mm-kg-ms-kN-GPa|mm-g-ms-N-MPa|in-lbf-s-psi"} — replaces the model with a flat Abaqus deck's mesh, sets, element surfaces, materials (elastic, density and rate-independent plasticity), sections and the linear history written by the current writer (static, frequency and buckling steps, boundary conditions and concentrated loads); input numbers use this consistent preset (default: the current display preset, ignoring overrides), then store SI; the reply states counts for nodes, elements by kind, sets, materials, sections, steps, boundary conditions and loads, plus units, unread keywords with original lines (first 100 and total count), and warnings. Unsupported history remains reported and is not stored; INCLUDE/parts/assemblies and unsupported physical variants are refused. Empty supported data is refused. Success clears old results/design/path/undo and is unsaved; errors leave the whole session intact."#,
+    label: "Read Solver Deck",
+    params: r#"{"format":"abaqus|nastran","path":"part.inp","units"?:"mm-t-s-N-MPa|m-kg-s-N-Pa|mm-kg-ms-kN-GPa|mm-g-ms-N-MPa|in-lbf-s-psi","incomplete"?:false} — replaces the model with a deck's. Abaqus: a flat deck's mesh, sets, element surfaces, materials (elastic, density and rate-independent plasticity), sections and the linear history written by the current writer (static, frequency and buckling steps, boundary conditions and concentrated loads); input numbers use this consistent preset (default: the current display preset, ignoring overrides), then store SI; the reply states counts for nodes, elements by kind, sets, materials, sections, steps, boundary conditions and loads, plus units, unread keywords with original lines (first 100 and total count), and warnings. Unsupported history remains reported and is not stored; INCLUDE/parts/assemblies and unsupported physical variants are refused. Empty supported data is refused. Nastran bulk data (SOL 101 and 103; small, large and free fields): grids and CORD2R/C/S, solid, shell, beam and rod elements with their properties, MAT1, SPC/SPC1/SPCADD, FORCE, MOMENT, PLOAD4, GRAV, RFORCE, LOAD, EIGRL, RBE2, RBE3 of equal weights, CONM1/2, CELAS2, CDAMP2 and a step per subcase; every other entry is in `unknown` with its line, `affects` true when it changes the stiffness, mass, supports or loads, and a deck with such an entry is refused, naming them, unless `incomplete` is true. Success clears old results/design/path/undo and is unsaved; errors leave the whole session intact."#,
     form: Some(super::forms::DECK_READ),
     kind: CommandKind::Session,
     requires: &[],
@@ -31,8 +31,8 @@ pub const READ: CommandSpec = CommandSpec {
 
 fn read(s: &mut Session, p: &Value) -> Result<Value> {
     let format: &str = req(p, "format")?;
-    if format != "abaqus" {
-        return Err(EngineError::invalid("format", "only abaqus is supported by deck.read"));
+    if !matches!(format, "abaqus" | "nastran") {
+        return Err(EngineError::invalid("format", "deck.read reads abaqus and nastran"));
     }
     let units = match opt::<String>(p, "units")? {
         Some(label) => fieldcraft_model::units::Preset::from_label(&label)
@@ -47,6 +47,9 @@ fn read(s: &mut Session, p: &Value) -> Result<Value> {
         elements: s.limits.max_import_elements,
         members: s.limits.max_import_members,
     };
+    if format == "nastran" {
+        return read_nastran(s, text, &path, units, limits, opt(p, "incomplete")?.unwrap_or(false));
+    }
     let imported = fieldcraft_decks::abaqus::read_analysis_limited(text, units, limits)?;
     let model = &imported.model;
     if model.nodes().is_empty()
@@ -60,18 +63,67 @@ fn read(s: &mut Session, p: &Value) -> Result<Value> {
             format!("the deck contains no supported model data ({} unread keywords); the current model is unchanged", imported.unknown_count),
         ));
     }
-    let mut kinds = std::collections::BTreeMap::<&str, usize>::new();
-    for element in model.elements().values() {
-        *kinds.entry(element.kind.name()).or_default() += 1;
-    }
+    let kinds = element_kinds(model);
     let unknown: Vec<Value> = imported.unknown.iter().map(|u| json!({"keyword":u.keyword,"line":u.line})).collect();
     let reply = json!({"format":"abaqus","path":path,"units":units.label(),"nodes":model.nodes().len(),"elements":kinds,
         "sets":model.sets().len(),"materials":model.materials().len(),"sections":model.sections().len(),
         "steps":model.steps().len(),"boundary_conditions":model.boundary_conditions().len(),"loads":model.loads().len(),"unknown":unknown,
         "unknown_count":imported.unknown_count,"warnings":imported.warnings,"history_imported":!model.steps().is_empty()});
-    // The new, unsaved document has no journal, but still needs its own dirty revision.
-    let opened = Session { model: imported.model, revision: crate::next_revision(), non_journalled_base: true, ..Session::default() };
+    replace_model(s, imported.model);
+    Ok(reply)
+}
+
+fn element_kinds(model: &fieldcraft_model::Model) -> std::collections::BTreeMap<&'static str, usize> {
+    let mut kinds = std::collections::BTreeMap::new();
+    for element in model.elements().values() {
+        *kinds.entry(element.kind.name()).or_default() += 1;
+    }
+    kinds
+}
+
+/// The new, unsaved document has no journal, but still needs its own dirty revision.
+fn replace_model(s: &mut Session, model: fieldcraft_model::Model) {
+    let opened = Session { model, revision: crate::next_revision(), non_journalled_base: true, ..Session::default() };
     s.replace_with(opened);
+}
+
+fn read_nastran(
+    s: &mut Session,
+    text: &str,
+    path: &str,
+    units: fieldcraft_model::units::Preset,
+    limits: fieldcraft_decks::abaqus::Limits,
+    incomplete: bool,
+) -> Result<Value> {
+    /// Entries a refusal names.
+    const NAMED: usize = 5;
+    let r = fieldcraft_decks::nastran::read::read_limited(text, units, limits)?;
+    let model = &r.model;
+    if model.nodes().is_empty() && model.reference_points().is_empty() {
+        return Err(EngineError::invalid("path", "the deck contains no grids; the current model is unchanged"));
+    }
+    if r.incomplete && !incomplete {
+        let named: Vec<String> = r.unread.iter().filter(|u| u.affects).take(NAMED).map(|u| format!("{} (line {})", u.entry, u.line)).collect();
+        return Err(EngineError::invalid(
+            "path",
+            format!(
+                "the deck has entries that are not read and change its stiffness, mass, supports or loads: {}{}. Its model would not give the deck's results; read it without them by setting `incomplete` to true. The current model is unchanged",
+                named.join(", "),
+                if r.unread_count > named.len() { " and maybe others" } else { "" }
+            ),
+        ));
+    }
+    let unknown: Vec<Value> = r.unread.iter().map(|u| json!({"keyword": u.entry, "line": u.line, "affects": u.affects})).collect();
+    let reply = json!({
+        "format": "nastran", "path": path, "units": units.label(), "nodes": model.nodes().len(), "elements": element_kinds(model),
+        "sets": model.sets().len(), "materials": model.materials().len(), "sections": model.sections().len(),
+        "steps": model.steps().len(), "boundary_conditions": model.boundary_conditions().len(), "loads": model.loads().len(),
+        "reference_points": model.reference_points().len(), "couplings": model.couplings().len(),
+        "masses": model.masses().len(), "springs": model.springs().len(),
+        "unknown": unknown, "unknown_count": r.unread_count, "incomplete": r.incomplete, "warnings": r.warnings,
+        "history_imported": !model.steps().is_empty(),
+    });
+    replace_model(s, r.model);
     Ok(reply)
 }
 

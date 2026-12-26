@@ -10,6 +10,7 @@
 - [Units](units.md)
 - [File paths](file-paths.md)
 - [Read an Abaqus input deck](abaqus-import.md)
+- [Read a Nastran deck](nastran-import.md)
 - [Contact loading and unloading](recipes/contact-load-unload.md)
 - [Path plots](path-plots.md)
 - [Stress linearisation](stress-linearisation.md)
