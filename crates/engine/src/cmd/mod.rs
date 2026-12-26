@@ -29,6 +29,7 @@ mod step;
 
 pub use datum::edit_params as datum_edit_params;
 pub use datum::preview as datum_preview;
+pub use define::side_preview as set_side_preview;
 pub use fieldcraft_mesh::relax::{ElementChange, Moved as NodeMoved};
 pub use hex::detect as hex_detect;
 pub use mesh::analytic_surfaces;

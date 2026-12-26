@@ -49,6 +49,7 @@ impl ModelApp {
             preview,
             merge_preview,
             relax_preview,
+            side_preview,
             fluid_note,
             node_move,
             node_drag,
@@ -66,6 +67,7 @@ impl ModelApp {
             revision: _,
             // Caches keyed by the model revision or design they were built for.
             display: _,
+            has_shells: _,
             glyphs: _,
             plot: _,
             probe,
@@ -194,6 +196,7 @@ impl ModelApp {
         *preview = Default::default();
         *merge_preview = Default::default();
         *relax_preview = Default::default();
+        *side_preview = Default::default();
         *fluid_note = Default::default();
         *node_move = Default::default();
         *node_drag = None;

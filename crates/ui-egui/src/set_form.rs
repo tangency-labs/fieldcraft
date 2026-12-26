@@ -577,6 +577,68 @@ pub(crate) fn small_label(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).size(k.font_small).color(k.text_dim));
 }
 
+/// The Shell side row (#1358), in a model with shells: which face of each picked shell element a
+/// pressure or traction on the set acts on, drawn by the command's own `side` field, and under it
+/// what the side loads (the view marks it with arrows) or why it cannot be decided. Returns the
+/// new side (`None`: removed) and the edited paths when it was changed, and how many of its fields
+/// hold text that is not a value yet (OK waits for them).
+#[allow(clippy::too_many_arguments)]
+fn side_row(
+    app: &ModelApp,
+    ui: &mut egui::Ui,
+    t: &Tokens,
+    form: Option<&'static [fieldcraft_engine::schema::Field]>,
+    params: &Value,
+    salt: egui::Id,
+    touched: &std::collections::BTreeSet<String>,
+    attempted: bool,
+    units: &fieldcraft_model::DisplaySystem,
+) -> (Option<(Option<Value>, Vec<String>)>, usize) {
+    let Some(fields) = form else { return (None, 0) };
+    // Only a model with shells (or a set that already names a side) has a side to choose.
+    let sided = params.get("side").is_some_and(|v| !v.is_null());
+    if !fields.iter().any(|f| f.key == "side") || !(sided || app.has_shells()) {
+        return (None, 0);
+    }
+    let hidden: Vec<&str> = fields.iter().map(|f| f.key).filter(|k| *k != "side").collect();
+    let mut obj = params.as_object().cloned().unwrap_or_default();
+    let problems: Vec<(String, String)> = crate::form::messages(fields, &obj).into_iter().filter(|(path, _)| path.starts_with("side")).collect();
+    let cx = crate::form::Context {
+        units,
+        names: &|_| Vec::new(),
+        salt: salt.with("side"),
+        touched,
+        attempted,
+        refused: None,
+        problems: &problems,
+        picked: crate::form::Picked::default(),
+        selection: None,
+        browse_path: None,
+        allow_create: false,
+        hidden: &hidden,
+        chosen: &[],
+    };
+    let out = crate::form::show(ui, t, &cx, fields, &mut obj);
+    let k = solidcraft_theme::Tokens::get();
+    match app.set_side_preview() {
+        Some(Ok(faces)) => {
+            let shells = faces.iter().filter(|f| app.session.model.element(f.element).is_some_and(|e| e.kind.dimension() == 2)).count();
+            let line = if shells == 0 {
+                "No shell elements picked: the side changes nothing".to_string()
+            } else {
+                let plural = if shells == 1 { "" } else { "s" };
+                format!("Loads {shells} shell face{plural} on this side: the arrows in the view point onto them")
+            };
+            ui.add(egui::Label::new(RichText::new(line).size(k.font_small).color(k.text_dim)).wrap());
+        }
+        Some(Err(why)) => {
+            kit::status_line(ui, &why, kit::StatusTone::Error);
+        }
+        None => {}
+    }
+    (out.changed.then(|| (obj.get("side").filter(|v| !v.is_null()).cloned(), out.touched)), out.invalid)
+}
+
 /// Draw the form in the left column `bounds`, filling it with its buttons at its foot; returns
 /// where it was drawn.
 pub(crate) fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor: egui::Pos2) -> Option<Rect> {
@@ -588,6 +650,8 @@ pub(crate) fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Re
     let form_id = egui::Id::unique(("fc_set_form", spec.id, d.opening));
     let mut params: Value = serde_json::from_str(&d.text).ok().filter(Value::is_object).unwrap_or_else(|| json!({}));
     let error = d.error.clone();
+    let (touched, attempted) = (d.touched.clone(), d.attempted);
+    let units = app.session.units().clone();
     let running = app.busy().map(str::to_string);
     let waits = waits(app);
     let escape_elsewhere = app.ui.menu.is_some() || app.ui.palette;
@@ -604,6 +668,9 @@ pub(crate) fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Re
     let style = crate::form::style(t, crate::fields::label_width(ui, "Ids", false, false));
     let mut out = (false, kit::Action::None);
     let mut renamed = None;
+    let mut sided: Option<(Option<Value>, Vec<String>)> = None;
+    // Side fields holding text that is not a value yet: OK waits for them.
+    let mut side_invalid = 0;
     let shown = crate::context::docked_card(&ctx, &card, egui::Id::unique(crate::context::FORM), bounds, |ui| {
         out = card.feature(ui, heading, false, waits.is_none(), |ui| {
             // The rows lay out within the card's width: a wide row wraps or elides, never widens it.
@@ -657,10 +724,15 @@ pub(crate) fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Re
                     renamed = Some(name.clone());
                 }
             });
+            (sided, side_invalid) = side_row(app, ui, t, spec.form, &params, form_id, &touched, attempted, &units);
             if let Some(e) = &error {
                 kit::status_line(ui, e, kit::StatusTone::Error);
             }
-            kit::ComputeStatus { text: running.as_ref().map(|job| format!("{job} is running")), busy: running.is_some(), applying: running.is_some() }
+            kit::ComputeStatus {
+                text: running.as_ref().map(|job| format!("{job} is running")),
+                busy: running.is_some(),
+                applying: running.is_some() || side_invalid > 0,
+            }
         });
         if let Some(why) = waits
             && let Some(ok) = solidcraft_ui_registry::rect_of("dialog:ok")
@@ -676,13 +748,26 @@ pub(crate) fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Re
         d.text = serde_json::to_string_pretty(&params).unwrap_or_else(|_| params.to_string());
         d.error = None;
     }
+    if let Some((new_side, paths)) = sided
+        && let Some(obj) = params.as_object_mut()
+        && let Some(d) = app.dialog.as_mut()
+    {
+        match new_side {
+            Some(v) => obj.insert("side".into(), v),
+            None => obj.remove("side"),
+        };
+        d.text = serde_json::to_string_pretty(&params).unwrap_or_else(|_| params.to_string());
+        d.touched.extend(paths);
+        d.error = None;
+        d.refused = None;
+    }
     // Ids typed this frame changed the picks after the top's `sync`: OK waits on them as they are.
     let waits = self::waits(app);
     let (closed, action) = out;
     let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
     if closed || (action == kit::Action::Cancel && !(escape && escape_elsewhere)) {
         app.close_dialog();
-    } else if action == kit::Action::Ok && waits.is_none() && running.is_none() {
+    } else if action == kit::Action::Ok && waits.is_none() && running.is_none() && side_invalid == 0 {
         app.submit_dialog();
     }
     shown.map(|r| r.response.rect)

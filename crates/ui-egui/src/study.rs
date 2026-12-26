@@ -219,7 +219,7 @@ pub(crate) fn clear_results(app: &mut ModelApp) {
 }
 
 /// The model check's findings for the model's current revision (one check per change).
-fn diagnostics(app: &mut ModelApp) -> Arc<Vec<Diagnostic>> {
+pub(crate) fn diagnostics(app: &mut ModelApp) -> Arc<Vec<Diagnostic>> {
     let revision = app.session.revision();
     if app.study_checks.0 != Some(revision) {
         app.study_checks = (Some(revision), Arc::new(app.session.model.check()));
