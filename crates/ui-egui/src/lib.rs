@@ -81,6 +81,7 @@ pub mod shell;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod spacemouse;
 pub mod spacemouse_settings;
+mod sparameters;
 pub mod start;
 pub mod status_bar;
 pub mod study;
@@ -1154,7 +1155,8 @@ impl ModelApp {
         // The results display commands reply with what is shown, which the viewport shows.
         // The reaction sums and the forces show in the results panel, not the context panel.
         let in_panel = matches!(id, "results.reactions" | "results.fluid.forces");
-        let display = (id.starts_with("results.") && !in_panel) || id == "solve.run";
+        // The S-parameters are a query drawn as a chart in their reply's card, not a change of view.
+        let display = (id.starts_with("results.") && !in_panel && id != "results.sparameters") || id == "solve.run";
         // A command of the Evaluate tab is asked for its values, which only its reply shows.
         let evaluates = catalogue::stage_tab(id) == Some(Tab::Evaluate);
         // The reaction sums show in the results panel, however they were asked for.
@@ -1216,7 +1218,14 @@ impl ModelApp {
                 let line = self.in_words(&reply::line(id, label, &params, v, self.session.units(), panel));
                 if panel {
                     // Kept with their units: a live reply runs again in whatever units are shown then.
-                    let params = self.session.params_with_units(id, &params);
+                    let mut params = self.session.params_with_units(id, &params);
+                    // With no step given (or a blank one) the command took the one shown: the card stays on it.
+                    if id == "results.sparameters"
+                        && let Some(p) = params.as_object_mut()
+                        && p.get("step").is_none_or(|x| x.is_null() || x == "")
+                    {
+                        p.insert("step".into(), v["step"].clone());
+                    }
                     crate::context::opened(self, crate::context::Opened::Reply);
                     self.reply = Some(reply::Reply {
                         command: id.to_string(),

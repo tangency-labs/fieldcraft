@@ -1140,7 +1140,7 @@ pub(crate) struct Line {
 
 /// Where a plot's values land: its drawing area and the x and value ranges it spans.
 pub(crate) struct Axes {
-    rect: Rect,
+    pub(crate) rect: Rect,
     x0: f64,
     x1: f64,
     lo: f64,
@@ -1157,7 +1157,7 @@ impl Axes {
     }
 
     /// The x value under the screen x `px` (clamped to the range).
-    fn x_of(&self, px: f32) -> f64 {
+    pub(crate) fn x_of(&self, px: f32) -> f64 {
         self.x0 + f64::from(((px - self.rect.left()) / self.rect.width()).clamp(0.0, 1.0)) * (self.x1 - self.x0)
     }
 }
@@ -1193,6 +1193,28 @@ pub fn grid_ticks(lo: f64, hi: f64, target: usize) -> Vec<f64> {
         }
     }
     out
+}
+
+/// At most [`MAX_PLOT_POINTS`] of the finite points of a curve: of each run of them the lowest, the highest and those
+/// furthest left and right (a force–travel curve may turn back), so a narrow peak, notch or excursion stays, and its
+/// two ends.
+fn thinned(points: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let finite: Vec<(f64, f64)> = points.iter().copied().filter(|(x, y)| x.is_finite() && y.is_finite()).collect();
+    if finite.len() <= MAX_PLOT_POINTS {
+        return finite;
+    }
+    let last = finite.len() - 1;
+    let run = finite.len().div_ceil((MAX_PLOT_POINTS - 2) / 4);
+    let mut kept = vec![0, last];
+    for (k, of) in finite.chunks(run).enumerate() {
+        for along in [|p: &(f64, f64)| p.0, |p: &(f64, f64)| p.1] {
+            let by = |a: &(usize, &(f64, f64)), b: &(usize, &(f64, f64))| along(a.1).total_cmp(&along(b.1));
+            kept.extend([of.iter().enumerate().min_by(by), of.iter().enumerate().max_by(by)].into_iter().flatten().map(|(i, _)| k * run + i));
+        }
+    }
+    kept.sort_unstable();
+    kept.dedup();
+    kept.into_iter().filter_map(|i| finite.get(i).copied()).collect()
 }
 
 /// A line plot the panel's width: the lines (at most [`MAX_PLOT_POINTS`] points each), the
@@ -1242,9 +1264,7 @@ pub(crate) fn line_plot(
     let end = format!("{x_name} {}", with_unit(number(x1), x_unit));
     painter.text(pos2(rect.right(), rect.bottom() + 2.0), Align2::RIGHT_TOP, end, small, t.text_dim);
     for line in lines {
-        let stride = (line.points.len() / MAX_PLOT_POINTS).max(1);
-        let points: Vec<Pos2> =
-            line.points.iter().step_by(stride).filter(|(x, y)| x.is_finite() && y.is_finite()).map(|(x, y)| axes.at(*x, *y)).collect();
+        let points: Vec<Pos2> = thinned(&line.points).into_iter().map(|(x, y)| axes.at(x, y)).collect();
         // A single point (a steady heat step) shows as a dot.
         if let [p] = points.as_slice() {
             painter.circle_filled(*p, 2.5, line.color);
@@ -1711,6 +1731,24 @@ fn reactions_table(ui: &mut egui::Ui, r: &Value, plot: &Plot) {
 mod tests {
     use super::*;
     use crate::results;
+
+    /// A sweep of more points than a plot draws keeps its narrowest notch and its ends.
+    #[test]
+    fn a_long_curve_keeps_its_notch() {
+        for (n, notch) in [(801, 399), (801, 398), (100_000, 77_777)] {
+            let points: Vec<(f64, f64)> = (0..n).map(|k| (f64::from(k), if k == notch { -80.0 } else { -1.0 })).collect();
+            let kept = thinned(&points);
+            assert!(kept.len() <= MAX_PLOT_POINTS && kept.contains(&(f64::from(notch), -80.0)), "{n}: {}", kept.len());
+            assert_eq!((kept.first(), kept.last()), (points.first(), points.last()));
+            assert!(kept.windows(2).all(|w| w[0].0 < w[1].0));
+        }
+        // A travel that goes out and back at one force.
+        let mut out = vec![(0.0, 0.0); 801];
+        out[398] = (10.0, 0.0);
+        let kept = thinned(&out);
+        assert!(kept.len() <= MAX_PLOT_POINTS && kept.contains(&(10.0, 0.0)));
+        assert_eq!(thinned(&[(0.0, 1.0), (1.0, f64::NAN), (2.0, 3.0)]), [(0.0, 1.0), (2.0, 3.0)]);
+    }
 
     /// "Save to step" names what it stores: the range as a multiple of U/D and in the display unit; an automatic range
     /// stores nothing.

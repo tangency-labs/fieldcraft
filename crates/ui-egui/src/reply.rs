@@ -1,7 +1,7 @@
 //! What a command run from the UI answered, made readable: a one-line summary for the status bar
 //! ([`summary`]) and, when the reply holds more than that line, the whole reply in the context
 //! panel ([`show`]): Check Model as a list of its diagnostics with a way to each fix, the Step
-//! Table as a grid of steps, any other reply as labelled rows and tables. Programmatic callers
+//! Table as a grid of steps, S-parameters as a chart over frequency, any other reply as labelled rows and tables. Programmatic callers
 //! (the control channel's `engine.execute`, MCP, scripts) still get the reply's JSON.
 
 use egui::{RichText, vec2};
@@ -39,12 +39,12 @@ pub(crate) const GRID_SOLVE: &str = "solve.static.grid";
 pub const NO_RERUN: [&str; 1] = ["mesh.clear"];
 
 /// Replies that only read the model, refreshed when it changes; any other reply closes then.
-pub const LIVE: [&str; 3] = ["model.check", "model.activity", "geometry.defeature.propose"];
+pub const LIVE: [&str; 4] = ["model.check", "model.activity", "geometry.defeature.propose", "results.sparameters"];
 
 /// The status line's text (after the command's label) is cut to this many characters.
 const MAX_LINE: usize = 120;
 /// Table rows shown before "… n more".
-const MAX_ROWS: usize = 200;
+pub(crate) const MAX_ROWS: usize = 200;
 /// Table columns shown at most.
 const MAX_COLUMNS: usize = 8;
 /// Nesting shown at most; deeper values are compact text.
@@ -356,6 +356,7 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
             "geometry.bodies" => bodies(ui, t, &reply.value, app.session.units(), &mut acts),
             "mesh.quality" => quality(ui, t, &reply.value, app.session.units(), &mut acts),
             "mesh.check.duplicates" => duplicates(ui, t, &reply.value),
+            "results.sparameters" => crate::sparameters::show(ui, t, &reply.value, app.session.units()),
             "model.fluid_region.check" => fluid_check(ui, t, &reply.value),
             "geometry.defeature.propose" => defeature_list(ui, t, &reply.value, app.session.units(), &mut acts),
             "geometry.features" => {
@@ -1507,7 +1508,7 @@ pub(crate) fn text_table(ui: &mut egui::Ui, id: &str, headings: &[&str], rows: &
     });
 }
 
-fn more(ui: &mut egui::Ui, t: &Tokens, n: usize) {
+pub(crate) fn more(ui: &mut egui::Ui, t: &Tokens, n: usize) {
     if n > MAX_ROWS {
         ui.label(RichText::new(format!("… {} more", n - MAX_ROWS)).small().color(t.text_dim));
     }
@@ -1728,6 +1729,60 @@ mod tests {
         assert_eq!(finding("free_edges", &json!([4, 9]), &mm, 5.39e-5), "4, 9");
         assert_eq!(finding("cracks", &json!({"element": 7, "face": 2}), &mm, 5.39e-5), "element 7, face 2");
         assert_eq!(key_label("shell_free_edges"), "Shell free edges");
+    }
+
+    /// S-parameters open as a chart: both of the port's curves with their keys, and the numbers under it.
+    #[test]
+    fn s_parameters_show_as_a_chart_with_their_numbers() {
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        let point = |f: f64, s11: f64| json!({"frequency": f, "db": [[s11, -0.1], [-0.1, s11]], "phase": [[10.0, 170.0], [170.0, 10.0]]});
+        let value =
+            json!({"step": "Sweep", "stale": true, "ports": [1, 2], "modes": ["TE10", "TE10"], "points": [point(8.0e9, -20.0), point(9.0e9, -31.5)]});
+        app.reply = Some(Reply { command: "results.sparameters".into(), label: "S-Parameters".into(), params: json!({}), value, can_rerun: true });
+        let texts = shown_texts(&mut app);
+        for row in ["Step", "S-parameter", "Quantity", "S11", "S21"] {
+            assert!(solidcraft_ui_registry::rect_of(&format!("dialog:control:{row}")).is_some(), "{row}");
+        }
+        assert!(texts.iter().any(|x| x.contains("-31.5")), "{texts:?}");
+        assert!(texts.iter().any(|x| x.contains("has changed since")), "a stale result says so: {texts:?}");
+    }
+
+    /// `results.sparameters` run in the app opens the chart's card, which names its step and stays on it.
+    #[test]
+    fn s_parameters_asked_for_open_their_card() {
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        let corners = json!([[0, 0, 0], [1, 0, 0], [1, 0.5, 0], [0, 0.5, 0], [0, 0, 1], [1, 0, 1], [1, 0.5, 1], [0, 0.5, 1]]);
+        let faces = json!({"1": "z0", "2": "z1", "3": "y0", "4": "x1", "5": "y1", "6": "x0"});
+        let sides: Vec<Value> = ["x0", "x1", "y0", "y1"].iter().map(|f| json!({"body": "Box", "face": f})).collect();
+        // A 1 m × 0.5 m guide at 1.5 times its TE10 cut-off, c / 2a.
+        let f = 2.25e8;
+        for (id, params) in [
+            ("model.units", json!({"system": "m-kg-s-N-Pa"})),
+            ("mesh.block", json!({"body": "Box", "kind": "tet4", "corners": corners, "divisions": [2, 1, 2], "faces": faces})),
+            ("model.set.create", json!({"name": "all", "geometry": [{"body": "Box"}]})),
+            ("model.set.create", json!({"name": "sides", "geometry": sides})),
+            ("model.set.create", json!({"name": "in", "geometry": [{"body": "Box", "face": "z0"}]})),
+            ("model.set.create", json!({"name": "out", "geometry": [{"body": "Box", "face": "z1"}]})),
+            ("model.material.create", json!({"name": "Air", "electromagnetic": {}})),
+            ("model.section.create", json!({"name": "air", "set": "all", "material": "Air", "kind": {"type": "solid"}})),
+            ("model.boundary_condition.create", json!({"name": "pec", "type": "perfect_conductor", "target": {"set": "sides"}})),
+            ("model.boundary_condition.create", json!({"name": "p1", "type": "waveguide_port", "target": {"set": "in"}, "port": 1})),
+            ("model.boundary_condition.create", json!({"name": "p2", "type": "waveguide_port", "target": {"set": "out"}, "port": 2})),
+            (
+                "model.step.create",
+                json!({"name": "Sweep", "procedure": {"type": "driven", "start_hz": f, "stop_hz": f}, "boundary_conditions": ["pec", "p1", "p2"]}),
+            ),
+            ("solve.driven", json!({"step": "Sweep"})),
+            ("results.sparameters", json!({})),
+        ] {
+            app.run(id, params).unwrap_or_else(|e| panic!("{id}: {e}"));
+        }
+        let reply = app.reply.as_ref().expect("the reply's card");
+        assert_eq!((reply.command.as_str(), &reply.params["step"]), ("results.sparameters", &json!("Sweep")));
+        app.run("results.sparameters", json!({"step": ""})).unwrap();
+        assert_eq!(app.reply.as_ref().unwrap().params["step"], "Sweep", "a picker left blank");
+        let texts = shown_texts(&mut app);
+        assert!(texts.iter().any(|x| x == "Sweep") && texts.iter().any(|x| x.contains("S21")), "{texts:?}");
     }
 
     /// A3-18: "Run again" is the kit's ordinary button, as tall and as rounded as the others,
