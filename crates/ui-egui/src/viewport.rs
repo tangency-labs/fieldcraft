@@ -100,6 +100,7 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui) {
         box_drag(app, ui, &response);
     }
     if !external
+        && !app.viewport.chorded
         && response.clicked()
         && let Some(at) = response.interact_pointer_pos()
     {
@@ -334,6 +335,8 @@ fn node_drag(app: &mut ModelApp, ui: &egui::Ui, response: &egui::Response, boxin
     if response.drag_started_by(egui::PointerButton::Primary)
         && app.moving_nodes()
         && !boxing
+        // With the middle button held it is a chord (CATIA's orbit), not a plain drag.
+        && !ui.input(|i| i.pointer.button_down(egui::PointerButton::Middle))
         && mode(ui.input(|i| i.modifiers)) == Mode::Replace
         && let Some(at) = ui.input(|i| i.pointer.press_origin()).or(response.interact_pointer_pos())
     {
@@ -484,6 +487,10 @@ fn context_menu(app: &mut ModelApp, response: &egui::Response) {
     // view as under the pointer too: a right-click on a card (a browser row's own menu) opens
     // only the card's. The view's menu opens where nothing covers the view.
     if !kit::Menu::response_is_open(response) && !response.hovered() {
+        return;
+    }
+    // The right button of a chord (CATIA's middle + right) clicks nothing.
+    if app.viewport.chorded {
         return;
     }
     if response.secondary_clicked() {
@@ -689,7 +696,7 @@ fn selection_bar(app: &mut ModelApp, ui: &mut egui::Ui, view: Rect, rect: Rect) 
 /// effect is chosen when it starts ([`navigation::drag_mode`]: the user's own drag for the button,
 /// the preset's bindings, the bar's mode for the left button), and with A drag keeps the
 /// navigation it started with off, again as the keys change; a second button held during a
-/// middle drag does the preset's chord. An orbit turns about what Orbit around says (the model
+/// middle drag does the preset's chord, and letting it go what the preset says. An orbit turns about what Orbit around says (the model
 /// point under the press, the origin, or the view's centre), keeping it still on screen, in the
 /// orbit style the settings and the free-orbit key choose, or rolls with the Roll key held. The
 /// wheel (raw, so a notch zooms in full on the frame it arrives) and a pinch zoom, at the wheel's
@@ -700,8 +707,26 @@ fn navigate(app: &mut ModelApp, ui: &egui::Ui, response: &egui::Response, rect: 
     let (mods, press) = ui.input(|i| (i.modifiers, i.pointer.press_origin()));
     let preset = navigation::preset(&app.ui.nav_preset);
     app.viewport.marker = None;
-    // A Move Nodes drag is no navigation.
-    let started: Vec<NavButton> = NavButton::ALL.into_iter().filter(|b| response.drag_started_by(b.pointer()) && app.node_drag.is_none()).collect();
+    track_chord(app, ui, response, preset);
+    // egui ends its drag with the first button let go; a middle drag goes on until its own is.
+    let middle = NavButton::Middle.pointer();
+    let held = app.viewport.drag.is_some_and(|d| d.button == NavButton::Middle)
+        && ui.input(|i| i.pointer.button_down(middle) && !i.pointer.button_pressed(middle));
+    // A side button tapped before the pointer moved ended egui's press too: the drag starts here.
+    let resumes = app.viewport.chorded
+        && app.viewport.middle_here
+        && app.viewport.drag.is_none()
+        && app.node_drag.is_none()
+        && !response.dragged()
+        && response.contains_pointer()
+        && ui.input(|i| i.pointer.button_down(middle) && i.pointer.delta() != Vec2::ZERO);
+    if resumes {
+        start_drag(app, preset, NavButton::Middle, mods, press.or(response.interact_pointer_pos()), boxing);
+    }
+    let held = held || resumes;
+    // A Move Nodes drag is no navigation, and a button joining a middle drag starts none.
+    let started: Vec<NavButton> =
+        NavButton::ALL.into_iter().filter(|b| !held && response.drag_started_by(b.pointer()) && app.node_drag.is_none()).collect();
     for &button in &started {
         // Buttons pressed together start their drags on one frame, the last one listed owning it,
         // except that a middle drag keeps a button its preset chords with (NX's middle + right):
@@ -713,21 +738,25 @@ fn navigate(app: &mut ModelApp, ui: &egui::Ui, response: &egui::Response, rect: 
             start_drag(app, preset, button, mods, press.or(response.interact_pointer_pos()), boxing);
         }
     }
-    let d = response.drag_delta();
+    let dragging = response.dragged() || held;
+    let d = if held { ui.input(|i| i.pointer.delta()) } else { response.drag_delta() };
     let (dx, dy) = (f64::from(d.x), f64::from(d.y));
-    if response.dragged() && app.viewport.drag.is_some() {
+    if dragging && app.viewport.drag.is_some() {
         if !app.ui.navigation.nav_drag_keeps_mode {
-            follow_keys(app, preset, mods);
+            let chorded = app.viewport.drag.and_then(|drag| chord(app, ui, preset, drag));
+            follow_keys(app, preset, mods, chorded);
         }
         if let Some(drag) = app.viewport.drag {
             let mode = chord(app, ui, preset, drag).or(drag.mode);
+            // A chord's orbit is not the drag's own, so its point is the one the drag keeps.
+            let pivot = drag.pivot.or(drag.about);
             if mode == Some(NavMode::Orbit) && !drag.roll {
-                app.viewport.marker = drag.pivot;
+                app.viewport.marker = pivot;
             }
             if dx != 0.0 || dy != 0.0 {
                 match mode {
                     Some(NavMode::Orbit) if drag.roll => roll_step(app, rect, drag.pivot, response.interact_pointer_pos(), d),
-                    Some(NavMode::Orbit) => orbit::orbit(&mut app.cam, orbit_style(&app.ui.navigation, drag.flip), drag.pivot, dx, dy),
+                    Some(NavMode::Orbit) => orbit::orbit(&mut app.cam, orbit_style(&app.ui.navigation, drag.flip), pivot, dx, dy),
                     Some(NavMode::Pan) => app.cam.pan(dx, dy, h),
                     Some(NavMode::Zoom) => {
                         let along = drag_zoom_travel(app, preset, dx, dy);
@@ -738,7 +767,7 @@ fn navigate(app: &mut ModelApp, ui: &egui::Ui, response: &egui::Response, rect: 
             }
         }
     }
-    if !response.dragged() {
+    if !dragging {
         app.viewport.drag = None;
     }
     if response.double_clicked() || (response.hovered() && ui.input(|i| i.key_pressed(egui::Key::F) && i.modifiers.is_none())) {
@@ -751,6 +780,7 @@ fn navigate(app: &mut ModelApp, ui: &egui::Ui, response: &egui::Response, rect: 
             navigation::MiddleDoubleClick::Off => {}
         }
     }
+    middle_click_centres(app, preset, response);
     // The Touchpad preset: moving the pointer with no button pressed pans (Shift) or orbits (Alt),
     // an orbit about what Orbit around names under the pointer as the motion began.
     let (moved, any_down, hover) = ui.input(|i| (i.pointer.delta(), i.pointer.any_down(), i.pointer.hover_pos()));
@@ -871,7 +901,9 @@ fn start_drag(app: &mut ModelApp, preset: &navigation::NavPreset, button: NavBut
         return;
     }
     let orbits = mode == Some(NavMode::Orbit);
-    let about = if orbits || follows { orbit_pivot(app, at) } else { None };
+    let chord_orbits = button == NavButton::Middle
+        && NavButton::ALL.into_iter().any(|b| navigation::chord_mode(&app.ui.navigation, preset, b) == Some(NavMode::Orbit));
+    let about = if orbits || follows || chord_orbits { orbit_pivot(app, at) } else { None };
     let mut drag = Drag { button, mode, on_model, pivot: None, about, flip: false, roll: false };
     if orbits {
         orbit_keys(app, preset, mods, &mut drag);
@@ -882,8 +914,12 @@ fn start_drag(app: &mut ModelApp, preset: &navigation::NavPreset, button: NavBut
 
 /// What an orbit about `at` turns about, by Orbit around: the model point under it (or the centre
 /// of what is drawn, from empty space or with no point), the origin, or the view's centre
-/// (`None`: the camera's target).
+/// (`None`: the camera's target). The point a middle click centred, when the preset does that,
+/// comes before them all.
 fn orbit_pivot(app: &mut ModelApp, at: Option<Pos2>) -> Option<Vec3> {
+    if let Some(p) = app.viewport.centred.filter(|_| navigation::preset(&app.ui.nav_preset).middle_click_centres) {
+        return Some(p);
+    }
     match app.ui.navigation.orbit_around {
         navigation::OrbitAround::Cursor => Some(at.and_then(|a| app.surface_point(a)).unwrap_or_else(|| app.drawn_centre())),
         navigation::OrbitAround::Origin => Some(Vec3::ZERO),
@@ -919,10 +955,11 @@ fn orbit_keys(app: &ModelApp, preset: &navigation::NavPreset, mods: egui::Modifi
 /// does (a left drag by the same rules as it started, from where it started; a box selection is
 /// no camera drag and keeps drawing its box), and whether an orbit is free or a roll. Each orbit
 /// of the drag turns about the point chosen where it started.
-fn follow_keys(app: &mut ModelApp, preset: &navigation::NavPreset, mods: egui::Modifiers) {
+fn follow_keys(app: &mut ModelApp, preset: &navigation::NavPreset, mods: egui::Modifiers, chorded: Option<NavMode>) {
     let Some(mut drag) = app.viewport.drag else { return };
     drag.mode = navigation::drag_mode(&app.ui.navigation, preset, drag.button, mods, app.nav.camera(), false, drag.on_model);
-    if drag.mode == Some(NavMode::Orbit) {
+    // A chord's orbit follows the keys too.
+    if chorded.or(drag.mode) == Some(NavMode::Orbit) {
         orbit_keys(app, preset, mods, &mut drag);
         drag.pivot = drag.about;
     } else {
@@ -931,7 +968,58 @@ fn follow_keys(app: &mut ModelApp, preset: &navigation::NavPreset, mods: egui::M
     app.viewport.drag = Some(drag);
 }
 
-/// A middle drag with another button held too: the preset's chord for that button (NX).
+/// Keep [`crate::Viewport::chorded`]: a tap pressed and let go between two frames counts, and the
+/// frame that lets the last button go still belongs to the chord. A new press ends the history,
+/// unless it joins a middle button already held.
+fn track_chord(app: &mut ModelApp, ui: &egui::Ui, response: &egui::Response, preset: &navigation::NavPreset) {
+    let middle = NavButton::Middle.pointer();
+    // Where the press was, not where the pointer has moved to since.
+    let pressed_at = ui.input(|i| {
+        i.events.iter().rev().find_map(|e| match e {
+            egui::Event::PointerButton { pos, button, pressed: true, .. } if *button == middle => Some(*pos),
+            _ => None,
+        })
+    });
+    if ui.input(|i| i.pointer.button_pressed(middle)) {
+        app.viewport.middle_here = response.contains_pointer() && pressed_at.is_some_and(|at| response.rect.contains(at));
+    } else if !ui.input(|i| i.pointer.button_down(middle)) {
+        app.viewport.middle_here = false;
+    }
+    let nav = &app.ui.navigation;
+    let sides = [NavButton::Left, NavButton::Right].map(|b| navigation::chord_mode(nav, preset, b).map(|_| b));
+    let (joined, over) = ui.input(|i| {
+        let p = &i.pointer;
+        let in_use = |b: NavButton| p.button_down(b.pointer()) || p.button_pressed(b.pointer()) || p.button_released(b.pointer());
+        let held_over = !p.button_pressed(middle) && (p.button_down(middle) || p.button_released(middle));
+        let idle = !p.any_down() && !p.any_released();
+        // A side button only let go says nothing of a middle press that starts now.
+        let joins = |b: NavButton| if p.button_pressed(middle) { p.button_down(b.pointer()) || p.button_pressed(b.pointer()) } else { in_use(b) };
+        (in_use(NavButton::Middle) && sides.into_iter().flatten().any(joins), idle || p.any_pressed() && !held_over)
+    });
+    if joined {
+        app.viewport.chorded = true;
+    } else if over {
+        app.viewport.chorded = false;
+    }
+}
+
+/// CATIA's middle click: the point under the pointer (the centre of what is drawn, over empty
+/// space) comes to the middle of the view with the distance unchanged, and orbits turn about it.
+/// A drag, a press another button joined and a double click (which fits the view) are none.
+fn middle_click_centres(app: &mut ModelApp, preset: &navigation::NavPreset, response: &egui::Response) {
+    let middle = egui::PointerButton::Middle;
+    if !preset.middle_click_centres || app.viewport.chorded || !response.clicked_by(middle) || response.double_clicked_by(middle) {
+        return;
+    }
+    let point = response.interact_pointer_pos().and_then(|at| app.surface_point(at)).unwrap_or_else(|| app.drawn_centre());
+    if point.is_finite() {
+        app.cam.place(point, Vec3::ZERO);
+        app.viewport.centred = Some(point);
+    }
+}
+
+/// A middle drag with another button held too: the preset's chord for that button (NX, CATIA); with
+/// it let go again, what the preset makes of the rest of the drag.
 fn chord(app: &ModelApp, ui: &egui::Ui, preset: &navigation::NavPreset, drag: Drag) -> Option<NavMode> {
     if drag.button != NavButton::Middle {
         return None;
@@ -940,6 +1028,7 @@ fn chord(app: &ModelApp, ui: &egui::Ui, preset: &navigation::NavPreset, drag: Dr
         .into_iter()
         .filter(|b| ui.input(|i| i.pointer.button_down(b.pointer())))
         .find_map(|b| navigation::chord_mode(&app.ui.navigation, preset, b))
+        .or(preset.chord_release.filter(|_| app.viewport.chorded))
 }
 
 /// The orbit style: Free orbit, or the turntable, swapped by the free-orbit key (`flip`).
@@ -1271,9 +1360,9 @@ mod tests {
         let p = Some(fieldcraft_render::Vec3::new(1.0, 2.0, 3.0));
         let drag = Drag { button: NavButton::Left, mode: Some(NavMode::Pan), on_model: false, pivot: None, about: p, flip: false, roll: false };
         app.viewport.drag = Some(drag);
-        super::follow_keys(&mut app, preset, egui::Modifiers::CTRL);
+        super::follow_keys(&mut app, preset, egui::Modifiers::CTRL, None);
         assert_eq!(app.viewport.drag.map(|d| (d.mode, d.pivot)), Some((Some(NavMode::Orbit), p)));
-        super::follow_keys(&mut app, preset, egui::Modifiers::NONE);
+        super::follow_keys(&mut app, preset, egui::Modifiers::NONE, None);
         assert_eq!(app.viewport.drag.map(|d| (d.mode, d.pivot)), Some((Some(NavMode::Pan), None)));
     }
 
@@ -1296,7 +1385,7 @@ mod tests {
         let preset = navigation::preset(navigation::DEFAULT_PRESET);
         super::start_drag(&mut app, preset, NavButton::Left, egui::Modifiers::NONE, Some(rect.center()), false);
         assert_eq!(app.viewport.drag.map(|d| (d.mode, d.on_model)), Some((Some(NavMode::Pan), true)));
-        super::follow_keys(&mut app, preset, egui::Modifiers::CTRL);
+        super::follow_keys(&mut app, preset, egui::Modifiers::CTRL, None);
         assert_eq!(app.viewport.drag.map(|d| d.mode), Some(Some(NavMode::Pan)), "still the bar's pan");
     }
 

@@ -507,6 +507,14 @@ pub struct Viewport {
     pub content: Option<egui::Rect>,
     /// The drag moving the camera, chosen when it starts.
     pub drag: Option<Drag>,
+    /// A button the preset chords with joined the middle one in this press: until every button is
+    /// up, letting one go is no click.
+    pub chorded: bool,
+    /// The middle button's present press began over the view.
+    pub middle_here: bool,
+    /// The point a middle click brought to the middle of the view, which orbits turn about until
+    /// the view is framed again ([`navigation::NavPreset::middle_click_centres`]).
+    pub centred: Option<Vec3>,
     /// The point a trackpad or buttonless orbit turns about, chosen as the gesture begins and kept
     /// while it goes on (`Some(None)`: the camera's target).
     pub gesture_pivot: Option<Option<Vec3>>,
@@ -3667,11 +3675,22 @@ impl ModelApp {
         Ok(())
     }
 
+    /// The view is framed again: orbits no longer turn about the point a middle click centred, a drag in progress
+    /// included.
+    fn forget_centred(&mut self) {
+        if self.viewport.centred.take().is_some()
+            && let Some(drag) = self.viewport.drag.as_mut()
+        {
+            (drag.pivot, drag.about) = (None, None);
+        }
+    }
+
     /// Frame what is drawn in the part of the viewport the overlays leave free (see
     /// [`framing`]), keeping the direction of view.
     pub fn fit_view(&mut self) {
         // A view asked for replaces one still waiting to be done.
         self.reframe = None;
+        self.forget_centred();
         self.scene();
         let b = self.framing_bounds();
         let (aspect, free) = self.free_part();
@@ -3708,6 +3727,7 @@ impl ModelApp {
             return;
         }
         self.reframe = None;
+        self.forget_centred();
         self.scene();
         // At least an eighth of the model across.
         let pad = (self.framing_bounds().diagonal() / 8.0 - b.diagonal()).max(0.0) / 2.0;
@@ -3802,6 +3822,7 @@ impl ModelApp {
             self.line_preview = (0, self.line_form_bounds());
         }
         self.reframe = None;
+        self.forget_centred();
         self.viewport.recheck = 0;
         Ok(())
     }
