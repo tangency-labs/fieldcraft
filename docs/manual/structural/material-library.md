@@ -50,6 +50,7 @@ not supplied by this small catalogue. No network request or external data file i
 | `Ti6Al4V-annealed` | Annealed Ti-6Al-4V; strength row for ASTM B265 sheet/plate, 0.025-1 inch |
 | `air` | Dry air, 200-400 K: viscosity, conductivity and sea-level density curves, perfect-gas specific heat |
 | `water` | Liquid water at 0.1 MPa, 273.15-373.15 K: viscosity, conductivity, specific heat and density curves |
+| `ethylene-glycol-50` | Ethylene glycol and water, 50 % glycol by mass, 243.15-348.15 K: viscosity, conductivity, specific heat and density curves |
 
 ## Temperature-dependent properties
 
@@ -63,6 +64,7 @@ constant. A curve is linear between its points and held at its end values outsid
 | `EN1561-GJL-250` | conductivity 100-500 C every 100 K (at default 20 C, the 100 C end value 48.5 W/(m K) is held with a range warning) | Ductile Castings, Grey Cast Irons Technical Data (BS EN 1561-2023, undated sheet), p. 1 |
 | `air` | viscosity, conductivity, density, 200-400 K every 10 K | U.S. Standard Atmosphere 1976, eq. (51) and (53) p. 19, eq. (42) at 101325 Pa p. 15 |
 | `water` | viscosity, conductivity, specific heat, density of the liquid at 0.1 MPa, 273.15-373.15 K every 2.5 K | IAPWS SR6-08(2011), eq. (1), (2), (7) and (8) with Tables 1, 2, 5 and 6; interpolation stays within 0.2 % of its equations. Metastable above about 372.8 K |
+| `ethylene-glycol-50` | viscosity, conductivity, specific heat, density of the liquid at a glycol mass fraction of 0.5, 243.15-348.15 K every 2.5 K, without inhibitors | M. Conde, *Thermophysical Properties of Brines: Models*, 2011, equations for Px and LN(Px) with Table I; the source states no uncertainty |
 
 Adding such an entry makes a material that keeps the whole curves (saved in the model, so a later
 library update never changes its results) and takes each curve's value at `temperature`

@@ -19,7 +19,7 @@ pub const LIST: CommandSpec = CommandSpec {
 pub const ADD: CommandSpec = CommandSpec {
     id: "model.material.library.add",
     label: "Add Library Material",
-    params: r#"{"entry": "EN10025-S235|EN10025-S275|EN10025-S355|EN10025-S460N|EN10083-C45-QT|EN10083-42CrMo4-QT|ASME-SA106-B|ASME-SA516-70|API5L-X52|API5L-X65|ASME-SA387-11-Cl2|ASME-SA387-22-Cl2|EN10088-14301|EN10088-14401|ASME-SA312-TP304|ASME-SA312-TP316L|EN1561-GJL-250|EN1563-GJS-400-15|AA5083-H111|AA6061-T6|AA6063-T6|AA6082-T6|AA7075-T6|AA2024-T3|Cu-ETP-R240|CuZn37-R350|Ti6Al4V-annealed|air|water", "name"?: "Steel" (default: entry id), "reference_temperature"?: 20 (default 20 °C; bare numbers in display units, or a value with its unit), "temperature"?: 20 (default 20 °C: where temperature-dependent properties give their constants)} — create an isotropic material (a Newtonian fluid for air) from cited properties, refusing duplicate names. Temperature curves are saved with the material: heat transfer follows its conductivity, specific heat and density curves, a fluid step with heat its viscosity curve; other solvers use the constants taken at `temperature`, with a warning when it lies outside a curve (the end value is taken). The stress-free temperature is your modelling choice. Missing data stays absent; strength data is reported but never applied as plasticity/damage/failure criteria."#,
+    params: r#"{"entry": "EN10025-S235|EN10025-S275|EN10025-S355|EN10025-S460N|EN10083-C45-QT|EN10083-42CrMo4-QT|ASME-SA106-B|ASME-SA516-70|API5L-X52|API5L-X65|ASME-SA387-11-Cl2|ASME-SA387-22-Cl2|EN10088-14301|EN10088-14401|ASME-SA312-TP304|ASME-SA312-TP316L|EN1561-GJL-250|EN1563-GJS-400-15|AA5083-H111|AA6061-T6|AA6063-T6|AA6082-T6|AA7075-T6|AA2024-T3|Cu-ETP-R240|CuZn37-R350|Ti6Al4V-annealed|air|water|ethylene-glycol-50", "name"?: "Steel" (default: entry id), "reference_temperature"?: 20 (default 20 °C; bare numbers in display units, or a value with its unit), "temperature"?: 20 (default 20 °C: where temperature-dependent properties give their constants)} — create an isotropic material (a Newtonian fluid for air) from cited properties, refusing duplicate names. Temperature curves are saved with the material: heat transfer follows its conductivity, specific heat and density curves, a fluid step with heat its viscosity curve; other solvers use the constants taken at `temperature`, with a warning when it lies outside a curve (the end value is taken). The stress-free temperature is your modelling choice. Missing data stays absent; strength data is reported but never applied as plasticity/damage/failure criteria."#,
     form: Some(super::forms::MATERIAL_LIBRARY),
     kind: CommandKind::Model,
     requires: &[],
@@ -124,7 +124,7 @@ mod tests {
         let mut s = Session::default();
         let before = s.revision();
         let all = s.execute(LIST.id, &json!({})).unwrap();
-        assert_eq!(all["count"], 29);
+        assert_eq!(all["count"], 30);
         let steel = s.execute(LIST.id, &json!({"family": "steel"})).unwrap();
         assert_eq!(steel["count"], 12);
         let stainless = s.execute(LIST.id, &json!({"family": "stainless"})).unwrap();
@@ -252,7 +252,7 @@ mod tests {
         assert_eq!(air.density, Some(library::entry("air").unwrap().curves[&Property::Density].points.0.last().unwrap()[1]));
         assert!(air.elastic.is_none());
         let fluids = s.execute(LIST.id, &json!({"family": "fluid"})).unwrap();
-        assert_eq!(fluids["count"], 2);
+        assert_eq!(fluids["count"], 3);
         let before = s.model.clone();
         for bad in [json!({"entry": "air", "name": "A2", "temperature": "-1 K"}), json!({"entry": "air", "name": "A3", "temperature": "hot"})] {
             assert!(s.execute(ADD.id, &bad).is_err());
