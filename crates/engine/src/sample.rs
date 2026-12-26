@@ -871,8 +871,8 @@ mod tests {
     /// R10 whose centres lie 33 mm from the spindle axis, R23 + R10). The elements at the cusp,
     /// whose two curved sides meet tangentially, stay valid.
     #[test]
-    #[ignore = "known failure: the quad shell mesher turns a quadrilateral over in the cross-section (#1509)"]
-    fn known_failure_hex20_extrudes_the_crank_with_tangent_root_arcs() {
+    #[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
+    fn hex20_extrudes_the_crank_with_tangent_root_arcs() {
         let mut script = CRANK_ARM.to_string();
         for (from, to) in [
             ("15.883151316213851, 28.354461805265395", "16.9566899202338, 28.310257274511628"),
@@ -975,8 +975,7 @@ mod tests {
 
     /// The whole crank extruded all-hex at 5 mm meshes, its elements as square as at 2 and 3 mm.
     #[test]
-    #[ignore = "known failure: a free node within rounding of a held edge folds the size-5 crank section (#1501)"]
-    fn known_failure_the_crank_extrudes_square_at_5_mm() {
+    fn the_crank_extrudes_square_at_5_mm() {
         crank_extrudes_square(&[5.0]);
     }
 
