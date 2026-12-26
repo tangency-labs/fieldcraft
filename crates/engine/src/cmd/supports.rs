@@ -279,4 +279,53 @@ mod tests {
         let diff = fixed.iter().flatten().zip(pinned.iter().flatten()).fold(0.0f64, |m, (a, b)| m.max((a - b).abs()));
         assert!(scale > 0.0 && diff < 1e-10 * scale, "{diff} of {scale}");
     }
+
+    /// A one-sided support through the commands, in mm and N: the bar of #1849, 100 × 20 × 20, one
+    /// end against the stop, the other on springs of 100 N/mm. Pulled with 1000 N it moves by 10 mm
+    /// and leaves no reaction; pushed across a gap of 0.5 mm it presses with (1000 − 50) N less the
+    /// springs' share, EA/L / (EA/L + 100). A static step refuses the support, and says what to use.
+    #[test]
+    fn a_one_sided_support_through_commands() {
+        let model = |pressure: f64, gap: f64, procedure: &str| {
+            let mut s = Session::default();
+            let script = json!([
+                {"command": "model.units", "params": {"system": "mm-t-s-N-MPa"}},
+                {"command": "mesh.block", "params": {"body": "Bar", "kind": "hex8", "corners": [[0,0,0],[100,0,0],[100,20,0],[0,20,0],[0,0,20],[100,0,20],[100,20,20],[0,20,20]],
+                    "divisions": [5, 2, 2], "faces": {"6": "root", "4": "tip", "3": "side", "1": "bottom"}}},
+                {"command": "model.set.create", "params": {"name": "root", "geometry": [{"body": "Bar", "face": "root"}]}},
+                {"command": "model.set.create", "params": {"name": "tip", "geometry": [{"body": "Bar", "face": "tip"}]}},
+                {"command": "model.set.create", "params": {"name": "side", "geometry": [{"body": "Bar", "face": "side"}]}},
+                {"command": "model.set.create", "params": {"name": "bottom", "geometry": [{"body": "Bar", "face": "bottom"}]}},
+                {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Bar"}]}},
+                {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.0}}},
+                {"command": "model.section.create", "params": {"name": "Solid", "set": "all", "material": "Steel", "kind": {"type": "solid"}}},
+                {"command": "model.boundary_condition.create", "params": {"name": "SideY", "type": "frictionless", "target": {"set": "side"}}},
+                {"command": "model.boundary_condition.create", "params": {"name": "BottomZ", "type": "frictionless", "target": {"set": "bottom"}}},
+                {"command": "model.boundary_condition.create", "params": {"name": "Wall", "type": "one_sided", "target": {"set": "root"}, "gap": gap}},
+                {"command": "model.spring.create", "params": {"name": "SpringX", "type": "spring", "stiffness": 100.0 / 9.0, "first": {"set": "tip"}, "direction": {"dof": 1}}},
+                {"command": "model.load.create", "params": {"name": "Press", "type": "pressure", "set": "tip", "magnitude": pressure}},
+                {"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": procedure}, "boundary_conditions": ["SideY", "BottomZ", "Wall"], "loads": ["Press"]}},
+            ]);
+            s.run_script(&script).unwrap();
+            s
+        };
+        let axial = 210_000.0 * 400.0 / 100.0;
+        for (pressure, gap, moved, force) in [(-2.5, 0.0, 10.0, 0.0), (2.5, 0.5, -0.5, 950.0 * axial / (axial + 100.0))] {
+            let mut s = model(pressure, gap, "nonlinear_static");
+            let r = s.execute("solve.nonlinear", &json!({"step": "Load"})).unwrap();
+            let wall = r["contacts"].as_array().unwrap().iter().find(|c| c["name"] == "Wall").unwrap();
+            let total = wall["force"][0].as_f64().unwrap();
+            assert!((total - force).abs() < 1e-2, "{total} vs {force}");
+            let p = s.execute("solve.probe", &json!({"step": "Load", "set": "root"})).unwrap();
+            let nodes = p["nodes"].as_array().unwrap();
+            let held: f64 = nodes.iter().map(|n| n["reaction"][0].as_f64().unwrap()).sum();
+            assert!((held - force).abs() < 1e-2, "{held} vs {force}");
+            for n in nodes {
+                assert!((n["displacement"][0].as_f64().unwrap() - moved).abs() < 1e-3, "{n}");
+                assert_eq!(n["contact"][0]["status"], if force == 0.0 { "open" } else { "closed" }, "{n}");
+            }
+        }
+        let e = model(2.5, 0.0, "static").execute("solve.static", &json!({"step": "Load"})).unwrap_err().to_string();
+        assert!(e.contains("`Wall`") && e.contains("one-sided") && e.contains("nonlinear_static"), "{e}");
+    }
 }
