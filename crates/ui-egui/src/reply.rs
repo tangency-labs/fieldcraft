@@ -44,7 +44,7 @@ pub const LIVE: [&str; 3] = ["model.check", "model.activity", "geometry.defeatur
 /// The status line's text (after the command's label) is cut to this many characters.
 const MAX_LINE: usize = 120;
 /// Table rows shown before "… n more".
-const MAX_ROWS: usize = 200;
+pub(crate) const MAX_ROWS: usize = 200;
 /// Table columns shown at most.
 const MAX_COLUMNS: usize = 8;
 /// Nesting shown at most; deeper values are compact text.
@@ -357,6 +357,12 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
             "mesh.quality" => quality(ui, t, &reply.value, app.session.units(), &mut acts),
             "mesh.check.duplicates" => duplicates(ui, t, &reply.value),
             "model.fluid_region.check" => fluid_check(ui, t, &reply.value),
+            crate::far_field::COMMAND => {
+                let surface = crate::far_field::show(ui, t, &reply.value, app.session.units(), &mut app.far_field_view);
+                if app.set_far_field(surface) {
+                    ui.ctx().request_repaint();
+                }
+            }
             "geometry.defeature.propose" => defeature_list(ui, t, &reply.value, app.session.units(), &mut acts),
             "geometry.features" => {
                 let hovered = feature_graph(ui, t, &reply.value, &app.features_open, &mut acts);
@@ -1504,7 +1510,7 @@ pub(crate) fn text_table(ui: &mut egui::Ui, id: &str, headings: &[&str], rows: &
     });
 }
 
-fn more(ui: &mut egui::Ui, t: &Tokens, n: usize) {
+pub(crate) fn more(ui: &mut egui::Ui, t: &Tokens, n: usize) {
     if n > MAX_ROWS {
         ui.label(RichText::new(format!("… {} more", n - MAX_ROWS)).small().color(t.text_dim));
     }
