@@ -282,6 +282,7 @@ pub const BACKGROUND: &[&str] = &[
     "geometry.export.step",
     "geometry.partition",
     "results.path",
+    "results.extremes",
 ];
 
 /// Most entries the recent-files list keeps, and the longest path it keeps.
