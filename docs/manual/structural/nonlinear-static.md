@@ -185,7 +185,7 @@ of its forces.
 | hybrid quad4, quad8, tri6 (plane strain, axisymmetric) | mean dilatation: θ = ∫ J dV₀ / V₀ with the hoop stretch, p = U′(θ), stiffness U″ g gᵀ / V₀ |
 | hybrid hex8, hex20, tet10 | Simo–Taylor–Pister three-field form on the linear hybrid elements' pressure fields (θ the projection of J, p the projection of U′(θ)); needs the neo-Hookean option (St Venant–Kirchhoff has no volumetric split) |
 | plane strain, axisymmetric (tri3, tri6, quad4, quad8) | total Lagrangian with F₃₃ = 1 or r/R (hoop column N/r, geometric term τ_θθ N_a N_b/r²) |
-| generalized plane strain (tri3, tri6, quad4, quad8; hybrid refused) | total Lagrangian with F₃₃ = λz = 1 + r(x)·q at the current position (ring-sector reading of Rivlin's flexure); the point's forces and tangent are symmetric for a hyperelastic material; pressure and contact refused with nonlinear geometry |
+| generalized plane strain (tri3, tri6, quad4, quad8; hybrid refused) | total Lagrangian with F₃₃ = λz = 1 + r(x)·q at the current position (ring-sector reading of Rivlin's flexure); the point's forces and tangent are symmetric for a hyperelastic material; contact refused with nonlinear geometry |
 | hex8 and quad4 incompatible modes (plane strain, axisymmetric) | enhanced assumed strain (Simo & Armero 1992): F = I + Σ u_a ⊗ ∇₀N_a + Σ α_k ⊗ G̃_k with the linear element's mapped mode gradients; the modes α solved element by element at every evaluation (bounded local Newton iteration from the last converged α) and condensed into the consistent tangent; an hourglass check stops the step in large compression (see Limitations) |
 | plane stress | refused |
 | trusses, shells, beams | refused |
@@ -243,6 +243,13 @@ instead of quadratically, and the result reports the skew part's size relative t
 stiffness when it exceeds 10⁻⁶. An LU factorization of the full tangent would double the
 factor's memory and give up the symmetric solver for a gain only in the rate of convergence on open
 loaded surfaces. Without nonlinear geometry a pressure is a dead load.
+
+On an edge of a generalized plane strain section the pressure acts on the fibres between the bounding
+planes at their current length t λz = t + w + θx (y − y_r) − θy (x − x_r)
+(`follower_edge_pressure_between_planes`), so its load stiffness has columns over the reference
+point's (w, θx, θy), −∂fₐ/∂q = p ∫ Nₐ n ∂(t λz)/∂q ds. The matching rows are zero: the loaded
+surface's generators stay normal to the section, so the pressure does no work on the planes' motion.
+That block has a skew part on a closed loop too, which the solver leaves out as above.
 
 ### Thermal strain
 
@@ -589,7 +596,8 @@ Tests:
 - `crates/fem/src/finite.rs`: total Lagrangian element loops, `Kinematics`, `Temperature`.
 - `crates/fem/src/hybrid.rs`, `crates/fem/src/plane.rs`: hybrid pressure fields and mean
   dilatation.
-- `crates/fem/src/face.rs`: `follower_pressure`, `follower_edge_pressure`.
+- `crates/fem/src/face.rs`: `follower_pressure`, `follower_edge_pressure`,
+  `follower_edge_pressure_between_planes`.
 - `crates/solver/src/ldlt.rs`: the indefinite factorization and inertia.
 - `crates/model/src/steps.rs`: `NonlinearStatic`, `Tolerances`, `ArcLength`, `Imperfection`,
   validation and `load_factor`.
