@@ -1669,12 +1669,37 @@ pub const FLUID_ACTUATOR_DISK: &[Field] = &[
     flag("remove", "Remove").help("Remove the named actuator disk from the domain; the other fields are then left out."),
 ];
 
+pub const FLUID_FLOW_RATE: &[Field] = &[
+    reference("domain", "Domain", C::FluidDomain).help("The fluid domain to change.").req(),
+    choice("face", "Face", BOX_FACES).help("The box face the flow enters through.").req().def("\"x_min\""),
+    num("volume_flow", "Volume flow", D::VolumeFlow)
+        .help("What enters through the whole face, normal to it; negative goes out. Obstacles that cover part of the face let less through.")
+        .req(),
+    choice("profile", "Profile", &[("uniform", "Uniform"), ("parabolic", "Parabolic")])
+        .help("Uniform across the inlet, or parabolic (fully developed flow).")
+        .def("\"uniform\""),
+];
+
+pub const FLUID_SOLID: &[Field] = &[
+    reference("domain", "Domain", C::FluidDomain).help("The fluid domain the body stands in.").req(),
+    reference("body", "Body", C::Body).help("The body: its volume is solid, the rest of the box is fluid.").req(),
+    reference("material", "Material", C::Material)
+        .help("What it conducts heat with: a density, a conductivity and a specific heat. Empty: it only blocks the flow.")
+        .hint("does not conduct"),
+];
+
 pub const FLUID_COMPONENT_LIMIT: &[Field] = &[
     reference("domain", "Domain", C::FluidDomain).help("The fluid domain whose conducting solid it is.").req(),
     reference("body", "Body", C::Body).help("A conducting solid of the domain.").req(),
     num("limit", "Temperature limit", D::Temperature)
         .help("The highest temperature it may reach (a junction or case limit); empty for none.")
         .hint("none"),
+];
+
+pub const FLUID_COMPONENT_POWER: &[Field] = &[
+    reference("domain", "Domain", C::FluidDomain).help("The fluid domain whose conducting solid it is.").req(),
+    reference("body", "Body", C::Body).help("A conducting solid of the domain.").req(),
+    num("power", "Power", D::Power).help("The heat it generates, spread over its volume; negative draws heat out, 0 for none.").req(),
 ];
 
 pub const FLUID_REFINE: &[Field] = &[

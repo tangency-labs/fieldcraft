@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::connector::axis_zero;
 use crate::loads::Distribution;
-use crate::{BoundaryCondition, Elastic, ElementKind, Error, Extent, FluidDomain, Load, Model, Procedure, Result, SectionKind, Target};
+use crate::{BoundaryCondition, Elastic, ElementKind, Error, Extent, Load, Model, Procedure, Result, SectionKind, Target};
 
 /// Phrase starting the warning and refusal for contact in a linear static step, matched by UI
 /// quick-fixes to offer switching the step to nonlinear static.
@@ -1030,7 +1030,21 @@ impl Model {
                     continue;
                 }
                 // The fluid region holds its own conditions: nothing structural applies to it.
-                Procedure::FluidFv(_) => continue,
+                // The fluid region holds its own conditions too; its cells are the mesh's.
+                Procedure::FluidFv(flow) => {
+                    if let Some(r) = self.fluid_regions.get(&flow.domain) {
+                        for w in r.setup_warnings() {
+                            d.warning(&subject, w);
+                        }
+                        if !self.elements.values().any(|e| matches!(e.kind, ElementKind::Hex8 | ElementKind::Wedge6)) {
+                            d.warning(
+                                &subject,
+                                "the model has no hex8 or wedge6 elements to be the fluid's cells: mesh the region's bodies with them",
+                            );
+                        }
+                    }
+                    continue;
+                }
                 Procedure::ExplicitDynamic(e) => {
                     let moves = e.initial_velocities.iter().any(|v| v.velocity.iter().any(|c| *c != 0.0));
                     if s.loads.is_empty() && !prescribes_motion && !moves {
@@ -1048,10 +1062,12 @@ impl Model {
                     }
                 }
                 // The fluid domain holds its own conditions; nothing structural applies but the
-                // symmetry of a half model.
+                // symmetry of a half model, and what a flow needs to be one.
                 Procedure::Fluid { domain, .. } => {
-                    for w in self.fluid_domains.get(domain).map(FluidDomain::symmetry_warnings).unwrap_or_default() {
-                        d.warning(&subject, w);
+                    if let Some(f) = self.fluid_domains.get(domain) {
+                        for w in f.setup_warnings().into_iter().chain(f.symmetry_warnings()) {
+                            d.warning(&subject, w);
+                        }
                     }
                     continue;
                 }

@@ -558,6 +558,7 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         "interaction.bond.find",
         &[("/tolerance", Dim::Length), ("/pairs/*/tolerance", Dim::Length), ("/pairs/*/area", Dim::Area), ("/pairs/*/faces/*/area", Dim::Area)],
     ),
+    ("model.fluid_domain.flow_rate", &[("/velocity", Dim::Velocity)]),
     (
         "model.fluid_region.check",
         &[

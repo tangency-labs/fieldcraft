@@ -10,7 +10,7 @@ wall is measured by momentum exchange.
 
 | | |
 |---|---|
-| **Commands** | `model.fluid_domain.create` (`faces`, `surfaces`), `model.fluid_domain.edit`, `model.fluid_domain.boundary` |
+| **Commands** | `model.fluid_domain.create` (`faces`, `surfaces`), `model.fluid_domain.edit`, `model.fluid_domain.boundary`, `model.fluid_domain.flow_rate` |
 | **Step procedure** | `"fluid"` |
 | **Solver** | `crates/lbm` (CPU, f64); `crates/lbm-gpu` (f32), every condition, interpolated walls included, except the characteristic outflow (CPU only) |
 | **Method** | Halfway bounce-back with Ladd's moving-wall term (Ladd 1994); interpolated bounce-back at obstacles (Bouzidi, Firdaouss & Lallemand 2001); Zou & He (1997) with Hecht & Harting's D3Q19 transverse correction; convective outflow (Orlanski 1976); characteristic outflow (Poinsot & Lele 1992; Rudy & Strikwerda 1980 for σ; Selle, Nicoud & Poinsot 2004 for its reflection; Guo, Zheng & Shi 2002); momentum exchange (Ladd 1994; Mei et al. 2002) |
@@ -55,6 +55,17 @@ wall is measured by momentum exchange.
 | `velocity` | `velocity: [u, v, w]`, `profile: "uniform" \| "parabolic"` (default uniform) | box | Velocity inlet, or outlet if the velocity points out of the box. `parabolic` multiplies the velocity by 4 s (1 − s) across each direction of the face that ends at walls (not periodic), s from 0 to 1 across the box: fully developed flow between plates (one such direction), or in a rectangular duct approximated by the product (two). The given velocity is the peak. A direction that ends at a symmetry plane is the half of the whole model's: the profile peaks at the plane. |
 | `pressure` | `pressure: p` (gauge), `outflow: "uniform" \| "convective" \| "characteristic"` (default uniform), `sigma` (characteristic only, above 0 and at most 1, default 0.25) | box | Pressure outlet (or inlet). `uniform`: the face at the pressure, the flow crossing it normally. `convective`: each cell at the pressure, the flow leaving as it arrives; for outlets a wake or vortices reach. `characteristic`: as uniform, but partially non-reflecting: an outgoing pressure wave leaves instead of coming back, while the face's pressure relaxes towards `p` at a rate set by `sigma` ([Characteristic outlets](#characteristic-outlets)). One face at most, CPU only, no checkpoints; `sigma` with another outflow is refused. |
 | `periodic` | — | box | What leaves through this face enters through the opposite one, which must be periodic too. |
+
+An inlet known by its volume flow is set with `model.fluid_domain.flow_rate`, which works out the
+velocity of the whole box face and replies with it (a parabolic profile's peak):
+
+```json
+{"domain": "Flow", "face": "x_min", "volume_flow": 33000, "profile": "parabolic"}
+```
+
+The number is in the display units (mm³/s by default); a negative flow goes out. The model stores the velocity, so set the rate again after changing the box or
+the cell size. Obstacles that cover part of the face let less through, and when a symmetry plane cuts the inlet
+the rate is that of the modelled part.
 
 Obstacle faces take only `wall` and `moving_wall`; setting `wall` removes the face's entry, walls
 being the default. A face is named as in sets: `F2:top` also selects its split pieces `F2:top#0`, …;

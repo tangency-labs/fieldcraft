@@ -95,6 +95,18 @@ step's preferred backend with the model, outside its definition. With a GPU pref
 machine without a suitable GPU the solve falls back to the CPU with a `notice` (`fallback: "none"`
 refuses instead). `FIELDCRAFT_SOLVE_BACKEND=cpu|gpu` overrides every preference on a machine.
 
+`model.check` looks at a fluid step before it is solved, and warns when nothing moves the fluid, when
+fluid enters and no face lets it out, when nothing heats or cools a domain with heat, when heat goes in
+with no way out, and when the box has more cells than `solve.fluid` takes by default. They are warnings:
+a flow left to come to rest, for one, is a model like any other.
+
+Once a model has a fluid domain and no steps but fluid ones, the app's Stages and Checks, and `progress`
+in `model.check`'s reply, lead through a fluid setup: geometry (if any), material, fluid domain with its
+cell count, inlets and outlets, heat sources (for a domain with heat), step, solve, results. A stage still
+to do says what it misses and starts the command that adds it. To start from an example instead, open one of
+the fluid samples (`file.sample`: `flow-past`, `heated-flow`, `cooling-heat-sink`, `cooling-enclosure`,
+`cooling-aio`): its stages are done up to Solve, and each can be opened again to change it.
+
 ## Theory
 
 ### The lattice

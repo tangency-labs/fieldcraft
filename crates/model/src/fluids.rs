@@ -24,6 +24,8 @@ use crate::{
 
 /// Most obstacle bodies in one domain.
 pub const MAX_OBSTACLES: usize = 1000;
+/// The most cells along one side of a face whose flow rate is spread over a profile.
+const MAX_PROFILE_CELLS: u64 = 1_000_000;
 
 /// Most thin walls in one domain.
 pub const MAX_BAFFLES: usize = 64;
@@ -298,6 +300,24 @@ impl BoxFaces {
     /// Whether the faces of `axis` (0, 1, 2) are a periodic pair.
     pub fn periodic(&self, axis: usize) -> bool {
         BoxFace::ALL.iter().any(|f| f.axis() == axis && matches!(self.get(*f), FaceCondition::Periodic {}))
+    }
+
+    /// The parabolic profile's share of the peak velocity along `axis`, in cell `cell` of `cells` ([`Profile::Parabolic`]).
+    pub fn parabolic(&self, axis: usize, cell: u64, cells: u64) -> f64 {
+        if self.periodic(axis) {
+            return 1.0;
+        }
+        let s = (cell as f64 + 0.5) / cells as f64;
+        let symmetry = |max| self.get(BoxFace::of(axis, max)).is_symmetry();
+        // A symmetry plane at one end is the middle of the whole model's profile (the half of a channel); at both, the
+        // direction is unbounded, as a periodic one.
+        let s = match (symmetry(false), symmetry(true)) {
+            (false, false) => s,
+            (false, true) => s / 2.0,
+            (true, false) => 0.5 + s / 2.0,
+            (true, true) => 0.5,
+        };
+        4.0 * s * (1.0 - s)
     }
 }
 
@@ -1047,6 +1067,120 @@ impl FluidDomain {
         lo < at - tolerance && at + tolerance < hi
     }
 
+    /// Whether anything sets a temperature other than the initial one: a solid's power or radiation, a held
+    /// temperature or a heat flux (a periodic face holds none of its own).
+    fn temperature_changes(&self) -> bool {
+        let Some(t) = self.thermal.as_ref() else { return false };
+        let faces = BoxFace::ALL.into_iter().filter(|f| !matches!(self.faces.get(*f), FaceCondition::Periodic {}));
+        let mut conditions = faces.map(|f| t.faces.get(f)).chain(t.surfaces.iter().map(|s| &s.condition));
+        t.solids.iter().any(|s| s.power != 0.0 || s.radiation.is_some_and(|r| r.ambient != t.initial_temperature))
+            || conditions.any(|c| match *c {
+                ThermalCondition::Adiabatic {} => false,
+                ThermalCondition::Temperature { value } => value != t.initial_temperature,
+                ThermalCondition::Flux { value } => value != 0.0,
+            })
+    }
+
+    /// What a flow set up this way is most likely missing: anything to drive it, a way out for
+    /// what enters, a source of heat, a way out for the heat. Each can be meant (a flow left to
+    /// come to rest), so they are warnings, not errors.
+    pub fn setup_warnings(&self) -> Vec<String> {
+        let mut out = self.flow_warnings();
+        out.extend(self.heat_warnings());
+        out
+    }
+
+    /// Whether a face lets fluid out: one with a pressure, or a velocity out of the box.
+    fn open(&self) -> bool {
+        BoxFace::ALL.into_iter().any(|face| match self.faces.get(face) {
+            FaceCondition::Velocity { velocity, .. } => {
+                velocity.get(face.axis()).copied().unwrap_or(0.0) * if face.is_max() { -1.0 } else { 1.0 } < 0.0
+            }
+            FaceCondition::Pressure { .. } => true,
+            _ => false,
+        })
+    }
+
+    /// [`Self::setup_warnings`] about the flow: anything to drive it, a way out for what enters.
+    pub fn flow_warnings(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let moves = |v: &[f64; 3]| v.iter().any(|c| *c != 0.0);
+        let (mut enters, mut driven) = (Vec::new(), false);
+        let mut pressures: Vec<f64> = Vec::new();
+        for face in BoxFace::ALL {
+            match self.faces.get(face) {
+                FaceCondition::Velocity { velocity, .. } => {
+                    let into = velocity.get(face.axis()).copied().unwrap_or(0.0) * if face.is_max() { -1.0 } else { 1.0 };
+                    driven |= moves(velocity);
+                    if into > 0.0 {
+                        enters.push(face.name());
+                    }
+                }
+                FaceCondition::MovingWall { velocity } => driven |= moves(velocity),
+                FaceCondition::Pressure { pressure, .. } => pressures.push(*pressure),
+                FaceCondition::Wall {} | FaceCondition::Slip {} | FaceCondition::Symmetry {} | FaceCondition::Periodic {} => {}
+            }
+        }
+        let heat = self.thermal.as_ref();
+        driven |= pressures.windows(2).any(|p| p[0] != p[1])
+            || moves(&self.initial_velocity)
+            || moves(&self.acceleration)
+            || self.surfaces.iter().any(|s| matches!(&s.condition, SurfaceCondition::MovingWall { velocity } if moves(velocity)))
+            || !self.fans.is_empty()
+            || self.actuator_disks.iter().any(|a| a.thrust != 0.0 || a.torque != 0.0)
+            || heat.is_some_and(|t| moves(&t.gravity) && t.expansion.is_some_and(|b| b > 0.0) && self.temperature_changes());
+        if !driven {
+            out.push(
+                "nothing moves the fluid: no inlet or wall velocity, pressure difference, fan, acceleration, buoyancy or initial velocity, so it stays at rest"
+                    .into(),
+            );
+        }
+        if !enters.is_empty() && !self.open() && self.free_surface.is_none() {
+            out.push(format!(
+                "fluid enters through {} and can't leave: give another face a pressure, or a velocity out of the box",
+                enters.join(", ")
+            ));
+        }
+        out
+    }
+
+    /// [`Self::setup_warnings`] about the heat of a domain with heat: a source of it, and a way out
+    /// for it.
+    pub fn heat_warnings(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let Some(t) = self.thermal.as_ref() else { return out };
+        // A periodic face holds no temperature of its own: the flow wraps round it.
+        let conditions = || {
+            let faces = BoxFace::ALL.into_iter().filter(|f| !matches!(self.faces.get(*f), FaceCondition::Periodic {}));
+            faces.map(|f| t.faces.get(f)).chain(t.surfaces.iter().map(|s| &s.condition))
+        };
+        let mut power: f64 = t.solids.iter().map(|s| s.power).filter(|p| *p > 0.0).sum();
+        // An inlet or other velocity face holds the initial temperature.
+        let mut held = BoxFace::ALL.into_iter().any(|f| matches!(self.faces.get(f), FaceCondition::Velocity { .. }));
+        for c in conditions() {
+            match *c {
+                ThermalCondition::Adiabatic {} => {}
+                ThermalCondition::Temperature { .. } => held = true,
+                ThermalCondition::Flux { value } => {
+                    held |= value < 0.0;
+                    power += value.max(0.0);
+                }
+            }
+        }
+        // Radiation reaches its surroundings; a solid that takes heat in is a way out too.
+        held |= t.solids.iter().any(|s| s.radiation.is_some() || s.power < 0.0);
+        if !self.temperature_changes() {
+            out.push(
+                "nothing heats or cools the model: no power, heat flux or temperature other than the initial one, so its temperature stays the same"
+                    .into(),
+            );
+        }
+        if power > 0.0 && !held && !self.open() {
+            out.push("heat goes in and can't get out (no open face, held temperature or radiation), so the temperature rises without end".into());
+        }
+        out
+    }
+
     /// The inputs that are not symmetric about the domain's symmetry planes, one message each:
     /// a body force, a buoyancy gravity or an initial velocity with a component normal to a
     /// plane, a velocity inlet or moving wall on another face whose velocity crosses it, a fan or
@@ -1358,6 +1492,72 @@ impl FluidDomain {
     }
 }
 
+impl FluidDomain {
+    /// The velocity condition that lets the volume flow `rate` in through the whole of box face `face` (out of it when
+    /// negative), normal to the face. The profile is averaged over the face's cells, so the solver's sum over them is
+    /// the rate.
+    pub fn flow_rate_condition(&self, face: BoxFace, rate: f64, profile: Profile) -> Result<FaceCondition> {
+        if !rate.is_finite() {
+            return Err(Error::Invalid(format!("the flow rate {rate} is not finite")));
+        }
+        let cells = self.cells()?;
+        let axis = face.axis();
+        let mut open = 1.0;
+        for t in [(axis + 1) % 3, (axis + 2) % 3] {
+            let Some(&n) = cells.get(t) else { continue };
+            if n > MAX_PROFILE_CELLS {
+                return Err(Error::Limit(format!("{} has {n} cells across it: at most {MAX_PROFILE_CELLS}", face.name())));
+            }
+            let mean = match profile {
+                Profile::Uniform => 1.0,
+                Profile::Parabolic => (0..n).map(|i| self.faces.parabolic(t, i, n)).sum::<f64>() / n as f64,
+            };
+            // The cells keep the spacing, which the extents may only come near a multiple of.
+            open *= n as f64 * self.spacing * mean;
+        }
+        if !(open > 0.0 && open.is_finite()) {
+            return Err(Error::Invalid(format!("the area of {} is not a finite number above 0", face.name())));
+        }
+        let speed = if face.is_max() { -rate / open } else { rate / open };
+        if !speed.is_finite() {
+            return Err(Error::Invalid(format!("the flow rate {rate} gives no finite speed through {}", face.name())));
+        }
+        let mut velocity = [0.0; 3];
+        if let Some(v) = velocity.get_mut(axis) {
+            *v = speed;
+        }
+        Ok(FaceCondition::Velocity { velocity, profile })
+    }
+
+    /// Make `body` an obstacle of the domain: a conducting solid of `material`, or without one a body that only blocks
+    /// the flow. A solid that is listed already keeps its power, limit and radiation; the first one turns heat on.
+    pub fn set_solid(&mut self, body: &str, material: Option<&str>) {
+        if !self.obstacles.iter().any(|b| b == body) {
+            self.obstacles.push(body.to_string());
+        }
+        match material {
+            Some(material) => {
+                let solids = &mut self.thermal.get_or_insert_with(FluidThermal::default).solids;
+                match solids.iter_mut().find(|c| c.body == body) {
+                    Some(solid) => solid.material = material.to_string(),
+                    None => solids.push(ConductingSolid {
+                        body: body.to_string(),
+                        material: material.to_string(),
+                        power: 0.0,
+                        limit: None,
+                        radiation: None,
+                    }),
+                }
+            }
+            None => {
+                if let Some(t) = &mut self.thermal {
+                    t.solids.retain(|c| c.body != body);
+                }
+            }
+        }
+    }
+}
+
 impl Model {
     pub fn fluid_domains(&self) -> &BTreeMap<String, FluidDomain> {
         &self.fluid_domains
@@ -1428,17 +1628,42 @@ impl Model {
 
     /// Set (or, with `None`, clear) the temperature limit of one of a domain's conducting solids.
     pub fn set_component_limit(&mut self, name: &str, body: &str, limit: Option<f64>) -> Result<()> {
+        self.change_solid(name, body, "temperature to limit", |solid| solid.limit = limit)
+    }
+
+    /// Set the heat one of a domain's conducting solids generates (W; negative draws heat out).
+    pub fn set_component_power(&mut self, name: &str, body: &str, power: f64) -> Result<()> {
+        self.change_solid(name, body, "power to set", |solid| solid.power = power)
+    }
+
+    /// Make a body one of a domain's obstacles ([`FluidDomain::set_solid`]).
+    pub fn set_fluid_solid(&mut self, name: &str, body: &str, material: Option<&str>) -> Result<()> {
+        let mut d = self.fluid_domains.get(name).cloned().ok_or_else(|| Error::NotFound(format!("fluid domain `{name}`")))?;
+        d.set_solid(body, material);
+        self.replace_fluid_domain(name, d)
+    }
+
+    /// Set a box face's inlet from a volume flow ([`FluidDomain::flow_rate_condition`]); the condition it got.
+    pub fn set_fluid_flow_rate(&mut self, name: &str, face: BoxFace, rate: f64, profile: Profile) -> Result<FaceCondition> {
+        let d = self.fluid_domains.get(name).ok_or_else(|| Error::NotFound(format!("fluid domain `{name}`")))?;
+        let condition = d.flow_rate_condition(face, rate, profile).map_err(|e| context("fluid domain", name, e))?;
+        self.set_fluid_boundary(name, FluidBoundary::Box(face), condition)?;
+        Ok(condition)
+    }
+
+    /// Change one of a domain's conducting solids; `what` is what a body that is not one lacks.
+    fn change_solid(&mut self, name: &str, body: &str, what: &str, change: impl FnOnce(&mut ConductingSolid)) -> Result<()> {
         let mut d = self.fluid_domains.get(name).cloned().ok_or_else(|| Error::NotFound(format!("fluid domain `{name}`")))?;
         let solid = d.thermal.as_mut().and_then(|t| t.solids.iter_mut().find(|c| c.body == body)).ok_or_else(|| {
             context(
                 "fluid domain",
                 name,
                 Error::Invalid(format!(
-                    "`{body}` is not a conducting solid of the domain, so it has no temperature to limit (list it in the thermal settings' `solids`)"
+                    "`{body}` is not a conducting solid of the domain, so it has no {what} (list it in the thermal settings' `solids`)"
                 )),
             )
         })?;
-        solid.limit = limit;
+        change(solid);
         self.replace_fluid_domain(name, d)
     }
 
@@ -1645,6 +1870,46 @@ mod tests {
     }
 
     #[test]
+    fn a_flow_rate_is_the_sum_of_the_profile_over_the_face() {
+        let mut d = channel();
+        for symmetry in [false, true] {
+            if symmetry {
+                d.faces.y_max = FaceCondition::Symmetry {};
+            }
+            for (face, inward) in [(BoxFace::XMin, 1.0), (BoxFace::XMax, -1.0)] {
+                for profile in [Profile::Uniform, Profile::Parabolic] {
+                    let FaceCondition::Velocity { velocity, profile } = d.flow_rate_condition(face, 3.0, profile).unwrap() else { panic!() };
+                    let [_, ny, nz] = d.cells().unwrap();
+                    let share = |t, i, n| if profile == Profile::Parabolic { d.faces.parabolic(t, i, n) } else { 1.0 };
+                    let sum: f64 = (0..ny).flat_map(|j| (0..nz).map(move |k| (j, k))).map(|(j, k)| share(1, j, ny) * share(2, k, nz)).sum();
+                    let rate = velocity[0] * sum * d.spacing * d.spacing * inward;
+                    assert!((rate - 3.0).abs() < 1e-9 && velocity[1..] == [0.0, 0.0], "{face:?} {profile:?}: {rate}");
+                }
+            }
+        }
+        for bad in [f64::NAN, f64::INFINITY] {
+            assert!(d.flow_rate_condition(BoxFace::XMin, bad, Profile::Uniform).is_err());
+        }
+        d.spacing = 0.0;
+        assert!(d.flow_rate_condition(BoxFace::XMin, 1.0, Profile::Uniform).is_err());
+    }
+
+    #[test]
+    fn a_solid_keeps_its_power_when_its_material_changes() {
+        let mut d = channel();
+        d.set_solid("Duct wall", None);
+        assert!(d.thermal.is_none() && d.obstacles.contains(&"Duct wall".to_string()));
+        d.set_solid("Die", Some("Silicon"));
+        let solid = |d: &mut FluidDomain| d.thermal.as_mut().and_then(|t| t.solids.first_mut()).cloned();
+        d.thermal.as_mut().unwrap().solids[0].power = 5.0;
+        d.set_solid("Die", Some("Alu"));
+        let die = solid(&mut d).unwrap();
+        assert_eq!((die.material.as_str(), die.power), ("Alu", 5.0));
+        d.set_solid("Die", None);
+        assert_eq!((solid(&mut d), d.obstacles.iter().filter(|b| *b == "Die").count()), (None, 1));
+    }
+
+    #[test]
     fn conducting_solids_need_an_obstacle_and_a_material_that_conducts() {
         let mut m = Model::default();
         let mut hot = water();
@@ -1726,6 +1991,13 @@ mod tests {
         assert!(e.contains("`Nope` is not a conducting solid"), "{e}");
         assert!(m.set_component_limit("Flow", "Sink", Some(-1.0)).is_err());
         assert!(m.set_component_limit("Nope", "Sink", Some(358.15)).is_err());
+        m.set_component_power("Flow", "Sink", 12.5).unwrap();
+        let power = |m: &Model| m.fluid_domain("Flow").and_then(|d| d.solids().find(|c| c.body == "Sink")).map(|c| c.power);
+        assert_eq!(power(&m), Some(12.5));
+        assert!(m.set_component_power("Flow", "Sink", f64::NAN).is_err());
+        let e = m.set_component_power("Flow", "Nope", 1.0).unwrap_err().to_string();
+        assert!(e.contains("`Nope` is not a conducting solid of the domain, so it has no power to set"), "{e}");
+        assert_eq!(power(&m), Some(12.5));
     }
 
     #[test]
@@ -2340,6 +2612,45 @@ mod tests {
         assert_eq!(w.len(), 2, "{w:?}");
         assert!(w[0].contains("`Swirl`") && w[0].contains("swirls the other way"), "{}", w[0]);
         assert!(w[1].contains("`Lopsided`") && w[1].contains("off its middle"), "{}", w[1]);
+    }
+
+    /// A usual channel is not warned about; one with a piece left out is told which.
+    #[test]
+    fn a_flow_with_a_piece_missing_is_warned_about() {
+        let still = FaceCondition::Wall {};
+        let velocity = |v: f64| FaceCondition::Velocity { velocity: [v, 0.0, 0.0], profile: Profile::Uniform };
+        let outlet = FaceCondition::Pressure { pressure: 0.0, outflow: Outflow::Uniform, sigma: None };
+        let mut d = channel();
+        d.acceleration = [0.0; 3];
+        d.initial_velocity = [0.0; 3];
+        d.faces = BoxFaces::default();
+        let faces = |x_min, x_max| FluidDomain { faces: BoxFaces { x_min, x_max, ..BoxFaces::default() }, ..d.clone() };
+        let says = |d: &FluidDomain, what: &[&str]| {
+            let w = d.setup_warnings();
+            assert!(w.len() == what.len() && w.iter().zip(what).all(|(w, what)| w.contains(what)), "{w:?} is not {what:?}");
+        };
+        says(&faces(velocity(1.0), outlet), &[]);
+        says(&faces(velocity(1.0), velocity(1.0)), &[]);
+        says(&faces(FaceCondition::Pressure { pressure: 5.0, outflow: Outflow::Uniform, sigma: None }, outlet), &[]);
+        says(&faces(outlet, outlet), &["nothing moves the fluid"]);
+        says(&faces(velocity(0.0), outlet), &["nothing moves the fluid"]);
+        says(&faces(velocity(1.0), still), &["fluid enters through x_min"]);
+        says(&faces(still, velocity(-1.0)), &["fluid enters through x_max"]);
+        says(&FluidDomain { acceleration: [1.0, 0.0, 0.0], ..faces(still, still) }, &[]);
+
+        let solid = |power| ConductingSolid { body: "Chip".into(), material: "Steel".into(), power, limit: None, radiation: None };
+        let hot = |d: FluidDomain, power: f64| FluidDomain {
+            thermal: Some(FluidThermal { solids: vec![solid(power)], gravity: [0.0, 0.0, -9.0], expansion: Some(0.003), ..FluidThermal::default() }),
+            ..d
+        };
+        says(&hot(faces(velocity(1.0), outlet), 5.0), &[]);
+        says(&hot(faces(velocity(1.0), outlet), 0.0), &["nothing heats or cools"]);
+        let mut closed = hot(faces(still, still), 5.0);
+        says(&closed, &["heat goes in and can't get out"]);
+        if let Some(t) = &mut closed.thermal {
+            t.faces.x_max = ThermalCondition::Temperature { value: t.initial_temperature };
+        }
+        says(&closed, &[]);
     }
 
     /// A characteristic outflow writes its σ only when given; σ is refused outside (0, 1] and with

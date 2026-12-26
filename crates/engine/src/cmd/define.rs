@@ -8,7 +8,7 @@
 
 use fieldcraft_model::{
     AbsorbingLayer, ActuatorDisk, Amplitude, BoundaryCondition, BoxFace, Connector, Coupling, FaceCondition, FluidBoundary, FluidDomain, FluidRegion,
-    Load, Material, Model, PointMass, ReferencePoint, Section, Set, Spring, Step, Strength, ThermalCondition,
+    Load, Material, Model, PointMass, Profile, ReferencePoint, Section, Set, Spring, Step, Strength, ThermalCondition,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -961,6 +961,47 @@ fn fluid_thermal_boundary(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"domain": domain}))
 }
 
+pub const FLUID_FLOW_RATE: CommandSpec = CommandSpec {
+    id: "model.fluid_domain.flow_rate",
+    label: "Inlet Flow Rate",
+    params: r#"{"domain": "Flow", "face": "x_min" (a box face), "volume_flow": 1000 (in through the whole face, normal to it; negative goes out), "profile": "uniform" (default) | "parabolic"} — makes the face a velocity inlet with that volume flow and replies with its `velocity` (a parabolic profile's peak); obstacles that cover part of the face let less through, and the rate is the modelled part's when a symmetry plane cuts the inlet"#,
+    form: Some(super::forms::FLUID_FLOW_RATE),
+    kind: CommandKind::Model,
+    requires: &[Requirement::FluidDomain],
+    run: fluid_flow_rate,
+};
+
+fn fluid_flow_rate(s: &mut Session, p: &Value) -> Result<Value> {
+    let domain: &str = req(p, "domain")?;
+    let face: BoxFace = req(p, "face")?;
+    let rate: f64 = req(p, "volume_flow")?;
+    let profile: Option<Profile> = opt(p, "profile")?;
+    let condition = s.model.set_fluid_flow_rate(domain, face, rate, profile.unwrap_or_default())?;
+    let mut reply = json!({"domain": domain, "face": face});
+    if let FaceCondition::Velocity { velocity, .. } = condition {
+        reply["velocity"] = json!(velocity);
+    }
+    Ok(reply)
+}
+
+pub const FLUID_SOLID: CommandSpec = CommandSpec {
+    id: "model.fluid_domain.solid",
+    label: "Solid Body",
+    params: r#"{"domain": "Flow", "body": "Die", "material": "Silicon" (a density, a conductivity and a specific heat; left out, the body only blocks the flow)} — makes a body one of the domain's obstacles, conducting heat with a material; one that conducts already keeps its power, limit and radiation, and the first one turns the domain's heat on with its default settings (model.fluid_domain.edit)"#,
+    form: Some(super::forms::FLUID_SOLID),
+    kind: CommandKind::Model,
+    requires: &[Requirement::FluidDomain],
+    run: fluid_solid,
+};
+
+fn fluid_solid(s: &mut Session, p: &Value) -> Result<Value> {
+    let domain: &str = req(p, "domain")?;
+    let body: &str = req(p, "body")?;
+    let material: Option<&str> = opt(p, "material")?;
+    s.model.set_fluid_solid(domain, body, material)?;
+    Ok(json!({"domain": domain, "body": body}))
+}
+
 pub const FLUID_COMPONENT_LIMIT: CommandSpec = CommandSpec {
     id: "model.fluid_domain.limit",
     label: "Temperature Limit",
@@ -976,6 +1017,24 @@ fn fluid_component_limit(s: &mut Session, p: &Value) -> Result<Value> {
     let body: &str = req(p, "body")?;
     let limit: Option<f64> = opt(p, "limit")?;
     s.model.set_component_limit(domain, body, limit)?;
+    Ok(json!({"domain": domain, "body": body}))
+}
+
+pub const FLUID_COMPONENT_POWER: CommandSpec = CommandSpec {
+    id: "model.fluid_domain.power",
+    label: "Component Power",
+    params: r#"{"domain": "Flow", "body": "Die" (a conducting solid of the domain), "power": 5 (the heat it generates, spread over its volume; negative draws heat out, 0 for none)} — sets one conducting solid's power"#,
+    form: Some(super::forms::FLUID_COMPONENT_POWER),
+    kind: CommandKind::Model,
+    requires: &[Requirement::FluidDomain],
+    run: fluid_component_power,
+};
+
+fn fluid_component_power(s: &mut Session, p: &Value) -> Result<Value> {
+    let domain: &str = req(p, "domain")?;
+    let body: &str = req(p, "body")?;
+    let power: f64 = req(p, "power")?;
+    s.model.set_component_power(domain, body, power)?;
     Ok(json!({"domain": domain, "body": body}))
 }
 
