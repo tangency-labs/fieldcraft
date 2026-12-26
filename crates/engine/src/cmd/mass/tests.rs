@@ -1,8 +1,8 @@
 use fieldcraft_model::units::{DisplaySystem, Preset, Quantity};
 use serde_json::{Value, json};
 
-use crate::Session;
 use crate::cmd::datum::tests::scripted;
+use crate::{EngineError, Session};
 
 /// A block mesh of `size` at `at`, tagged as `body`.
 fn block(s: &mut Session, body: &str, kind: &str, at: [f64; 3], size: [f64; 3], divisions: [u32; 3]) {
@@ -462,17 +462,42 @@ fn mass_hostile_params_never_panic() {
     let error = s.execute("model.mass", &json!({"expected": {"mass": 5e-324, "tolerance": 0.1}})).unwrap_err().to_string();
     assert!(error.contains("`expected.mass`"), "{error}");
     mass(&mut s, json!({"expected": {"mass": 1e-300, "tolerance": 1e-300}}));
-    for size in [1e-120, 1e120] {
+    // A tetrahedron whose volume is below the smallest number, one of 1 m³/6 as dense as numbers go,
+    // and one beyond the largest coordinate: a finite answer or a refusal with its reason. A panic,
+    // which the session turns into an internal error, is neither.
+    for (size, refusal) in [(1e-120, Some("inverted or degenerate")), (1.0, None), (1e120, Some("is not a finite number within"))] {
         let mut s = Session::default();
         s.execute("model.units", &json!({"system": "m-kg-s-N-Pa"})).unwrap();
+        let mut refusals = Vec::new();
+        let mut answer = |id: &str, params: Value| match s.execute(id, &params) {
+            Ok(reply) => Some(reply),
+            Err(e) => {
+                assert!(!matches!(e, EngineError::Internal { .. }), "{id} at {size:e}: {e}");
+                refusals.push(e.to_string());
+                None
+            }
+        };
         for (label, xyz) in [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]].iter().enumerate() {
             let xyz = xyz.map(|c| f64::from(c) * size);
-            let _ = s.execute("mesh.node.add", &json!({"label": label + 1, "xyz": xyz}));
+            answer("mesh.node.add", json!({"label": label + 1, "xyz": xyz}));
         }
-        let _ = s.execute("mesh.element.add", &json!({"label": 1, "kind": "tet4", "nodes": [1, 2, 3, 4]}));
-        let _ = s.execute("model.material.create", &json!({"name": "M", "density": 1e300}));
-        let _ = s.execute("model.set.create", &json!({"name": "all", "elements": [1]}));
-        let _ = s.execute("model.section.create", &json!({"name": "all", "set": "all", "material": "M", "kind": {"type": "solid"}}));
-        let _ = s.execute("model.mass", &json!({"by": "section", "about": [size, size, size]}));
+        answer("mesh.element.add", json!({"label": 1, "kind": "tet4", "nodes": [1, 2, 3, 4]}));
+        answer("model.material.create", json!({"name": "M", "density": 1e300}));
+        answer("model.set.create", json!({"name": "all", "elements": [1]}));
+        answer("model.section.create", json!({"name": "all", "set": "all", "material": "M", "kind": {"type": "solid"}}));
+        let reply = answer("model.mass", json!({"by": "section", "about": [size, size, size]}));
+        match (reply, refusal) {
+            (Some(r), None) => {
+                for body in [&r, &r["groups"][0]] {
+                    assert!(body["mass"].as_f64().is_some_and(|m| m.is_finite() && m > 0.0), "{body}");
+                    for (key, count) in [("center_of_mass", 3), ("inertia", 6), ("inertia_about", 6), ("principal_inertia", 3)] {
+                        let values = numbers(&body[key]);
+                        assert!(values.len() == count && values.iter().all(|v| v.is_finite()), "{key}: {body}");
+                    }
+                }
+            }
+            (None, Some(why)) => assert!(refusals.iter().any(|e| e.contains(why)), "at {size:e}: {refusals:?}"),
+            (reply, _) => panic!("at {size:e}: {reply:?}, {refusals:?}"),
+        }
     }
 }
