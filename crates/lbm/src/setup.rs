@@ -1284,7 +1284,7 @@ impl Setup {
         }
         limits.check_cells(counts)?;
         for face in BoxFace::ALL {
-            let open = crate::memory::is_open(domain.faces.get(face));
+            let open = domain.faces.get(face).is_open();
             if open && cells[face.axis()] < 2 {
                 return Err(Error::Invalid(format!("box face {} is an inlet or outlet, so the box needs at least 2 cells across it", face.name())));
             }
