@@ -568,7 +568,7 @@ mod tests {
             d.edges = (0..n)
                 .map(|k| {
                     let x = |k: u32| Vec3::new(10.0 * f64::from(k) / f64::from(n), 0.0, 0.0);
-                    fieldcraft_render::DisplayEdge { p: [x(k), x(k + 1)], nodes: [k, k + 1], corners: [k, k + 1], feature: true }
+                    fieldcraft_render::DisplayEdge { p: [x(k), x(k + 1)], nodes: [k, k + 1], corners: [k, k + 1], feature: true, outline: false }
                 })
                 .collect();
             // An element edge across the seeded edge is not along it.
@@ -577,6 +577,7 @@ mod tests {
                 nodes: [0, 99],
                 corners: [0, 99],
                 feature: true,
+                outline: false,
             });
             d
         };
@@ -616,6 +617,7 @@ mod tests {
                     nodes: [base + k, base + k + 1],
                     corners: [base + k, base + k + 1],
                     feature: true,
+                    outline: false,
                 });
             }
         }

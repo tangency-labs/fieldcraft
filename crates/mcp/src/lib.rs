@@ -22,9 +22,9 @@ mod prompts;
 mod server;
 pub mod tools;
 
-#[cfg(not(target_arch = "wasm32"))]
-pub use backend::register_drawer;
 pub use backend::{Backend, Headless, Picture, PictureRequest, Remote, picture_report};
+#[cfg(not(target_arch = "wasm32"))]
+pub use backend::{encode_picture, register_drawer};
 pub use server::{MAX_BATCH_MESSAGES, MAX_LINE, PROTOCOL_VERSION, SUPPORTED_VERSIONS, Server};
 
 use fieldcraft_io::roots::Roots;

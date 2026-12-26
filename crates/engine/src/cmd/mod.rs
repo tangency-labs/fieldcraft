@@ -62,7 +62,7 @@ pub(crate) mod plan;
 mod project;
 mod psd;
 pub(crate) mod relax;
-mod render;
+pub(crate) mod render;
 pub mod replace;
 pub(crate) mod results;
 pub(crate) mod seeds;

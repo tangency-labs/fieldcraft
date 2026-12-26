@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use super::{file_param, req};
 use crate::requirement::Requirement;
-use crate::results::{Kind, Quantity, unit_of};
+use crate::results::{Field, Kind, Quantity, unit_of};
 use crate::view::{Aim, Palette};
 use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 
@@ -105,21 +105,111 @@ fn number(v: f64) -> String {
     if text == "-0" { "0".into() } else { text }
 }
 
+fn legend_swatches(bands: &fieldcraft_render::contour::Bands) -> Vec<Rgb> {
+    let palette = Palette::LIGHT;
+    let mut colors = Vec::new();
+    if let Some(under) = bands.under_band() {
+        colors.push(fieldcraft_render::contour::bands_color(&palette.contour, palette.contour_over, bands, under));
+    }
+    for k in 0..bands.count {
+        colors.push(fieldcraft_render::contour::bands_color(&palette.contour, palette.contour_over, bands, k));
+    }
+    if bands.over {
+        colors.push(fieldcraft_render::contour::bands_color(&palette.contour, palette.contour_over, bands, bands.count));
+    }
+    colors
+}
+
+fn legend_of_bands(title: &str, unit: &str, bands: fieldcraft_render::contour::Bands, raw_min: f64, raw_max: f64, has_infinity: bool) -> Legend {
+    let colors = legend_swatches(&bands);
+    let low_text = if bands.under_band().is_some() { number(raw_min) } else { number(bands.min) };
+    let high_text = if has_infinity {
+        "inf".into()
+    } else if bands.over {
+        number(raw_max)
+    } else {
+        number(bands.max)
+    };
+    let title = if title.is_empty() { String::new() } else { format!("{title}  ") };
+    let unit = if unit.is_empty() { String::new() } else { format!(" {unit}") };
+    Legend { low: format!("{title}{low_text}{unit}"), high: format!("{high_text}{unit}"), bands: colors }
+}
+
+/// The contour legend of `report` (the results display's reply): its title, unit, range (clamped
+/// when set, else the field's min and max) and band colours (diverging for signed fields, with
+/// out-of-range swatches when clamped or infinite).
+pub(crate) fn contour_legend(s: &Session, report: &Value) -> Option<Legend> {
+    let c = report.get("contour")?;
+    let unit = c["unit"].as_str().unwrap_or("");
+    let field = c["field"].as_str().and_then(Field::parse);
+    let range = c.get("range")?;
+    let min_v = range.get("min").and_then(|v| v.get("value"));
+    let max_v = range.get("max").and_then(|v| v.get("value"));
+    let min_inf = min_v.and_then(Value::as_str) == Some("infinity");
+    let max_inf = max_v.and_then(Value::as_str) == Some("infinity");
+    let has_infinity = min_inf || max_inf;
+    let (raw_min, raw_max) = if has_infinity {
+        s.results_view
+            .as_ref()
+            .filter(|v| v.contour == Some(Field::SafetyFactor))
+            .and_then(|v| s.latest_result(&v.step).filter(|(_, current)| *current).map(|(r, _)| (v, r)))
+            .and_then(|(v, r)| {
+                let values = crate::results::field_values(&s.model, r, Field::SafetyFactor, v.pick()).ok()?;
+                crate::results::safety_factor_plot_range(r.nodes(), &values).map(|(lo, hi)| (lo.1, hi.1))
+            })?
+    } else {
+        (min_v?.as_f64()?, max_v?.as_f64()?)
+    };
+    let band_count = s.results_view.as_ref().map_or(crate::results::DEFAULT_BANDS, |v| v.bands);
+    let mut bands =
+        fieldcraft_render::contour::Bands::clamped(raw_min, raw_max, c["legend"]["min"].as_f64(), c["legend"]["max"].as_f64(), band_count);
+    if has_infinity {
+        bands.over = true;
+    }
+    if field.is_some_and(Field::is_signed) {
+        bands = bands.centred();
+    }
+    let title = c["label"].as_str().unwrap_or("");
+    Some(legend_of_bands(title, unit, bands, raw_min, raw_max, has_infinity))
+}
+
+/// The contour legend when an imported VTU/PVD view (`external_view`) is visible, using the
+/// bands actually drawn in the picture.
+fn external_legend(s: &Session, bands: fieldcraft_render::contour::Bands) -> Option<Legend> {
+    let (_, view) = crate::external_view::visible(s)?;
+    let field = view.field.as_ref()?;
+    let title = match view.component {
+        crate::external_view::Component::Value => field.clone(),
+        c => format!("{field} ({})", c.label()),
+    };
+    Some(legend_of_bands(&title, "", bands, bands.min, bands.max, false))
+}
+
+/// Draw the contour legend bar under `rgba` (`w` × `h` pixels) from the framed picture's
+/// `shown` state (using the exact contour bands drawn in the picture), or return `(rgba, h)`
+/// unchanged when no contour is drawn.
+pub(crate) fn under_legend(s: &Session, shown: &crate::view::Shown, rgba: Vec<u8>, w: usize, h: usize) -> (Vec<u8>, usize) {
+    let legend = shown.contour_bands.and_then(|bands| {
+        if crate::external_view::visible(s).is_some() {
+            external_legend(s, bands)
+        } else {
+            let (field_id, (_, raw_min), (_, raw_max)) = shown.contour.as_ref()?;
+            let report = s.results_report();
+            let c = report.get("contour");
+            let title = c.and_then(|v| v["label"].as_str()).unwrap_or(field_id.as_str());
+            let unit = c.and_then(|v| v["unit"].as_str()).unwrap_or("");
+            let has_infinity = raw_min.is_infinite() || raw_max.is_infinite();
+            Some(legend_of_bands(title, unit, bands, *raw_min, *raw_max, has_infinity))
+        }
+    });
+    let bar = Bar { caption: None, legend, detail: None };
+    fieldcraft_render::caption::under(rgba, w, h, &bar, &BAR)
+}
+
 /// The caption bar of a picture showing `report` (the results display's reply).
 fn bar(s: &Session, render: &Render, report: &Value) -> Bar {
     let display = s.units();
-    let legend = report.get("contour").filter(|_| render.legend).and_then(|c| {
-        let unit = c["unit"].as_str().map(|u| format!(" {u}")).unwrap_or_default();
-        // The legend's clamp where it has one, else the field's range.
-        let end = |k: &str| c["legend"][k].as_f64().or_else(|| c["range"][k]["value"].as_f64());
-        let (low, high) = (end("min")?, end("max")?);
-        let bands = s.results_view.as_ref().map_or(crate::results::DEFAULT_BANDS, |v| v.bands);
-        let palette = Palette::LIGHT;
-        let stops = palette.contour;
-        let colors = (0..bands).map(|k| fieldcraft_render::contour::band_color(&stops, k, bands)).collect();
-        let title = c["label"].as_str().map(|l| format!("{l}  ")).unwrap_or_default();
-        Some(Legend { low: format!("{title}{}{unit}", number(low)), high: format!("{}{unit}", number(high)), bands: colors })
-    });
+    let legend = if render.legend { contour_legend(s, report) } else { None };
     let detail = if render.time_label {
         match (
             report.get("time").and_then(Value::as_f64),
@@ -426,5 +516,78 @@ mod tests {
         assert_eq!(picture_path("/a/b/clip.mp4", 7), "/a/b/clip_00007.png");
         assert_eq!(ffmpeg("/a/it's.gif", 10), "ffmpeg -framerate 10 -i '/a/it'\\''s_%05d.png' '/a/it'\\''s.gif'");
         assert!(ffmpeg("/a/clip.png", 12).ends_with("'/a/clip.mp4'"));
+    }
+
+    #[test]
+    fn contour_legend_handles_diverging_clamped_safety_factor_and_external_results() {
+        let mut s = Session::default();
+        // Signed/diverging field: symmetric range uses centred Moreland cool-to-warm bands.
+        let vort =
+            json!({"contour": {"field": "vorticity", "label": "Vorticity", "unit": "1/s", "range": {"min": {"value": -5.0}, "max": {"value": 5.0}}}});
+        let l = contour_legend(&s, &vort).unwrap();
+        assert_eq!(l.bands.len(), 13);
+        assert_eq!(l.bands[6], Rgb(255, 255, 255));
+        assert_eq!((l.low.as_str(), l.high.as_str()), ("Vorticity  -5 1/s", "5 1/s"));
+
+        // Clamped diverging field includes both under and over swatches and true endpoints.
+        let clamped_vort = json!({"contour": {"field": "vorticity", "label": "Vorticity", "unit": "1/s", "range": {"min": {"value": -5.0}, "max": {"value": 5.0}}, "legend": {"min": -2.0, "max": 2.0}}});
+        let l = contour_legend(&s, &clamped_vort).unwrap();
+        assert_eq!(l.bands.len(), 15);
+        assert_eq!(l.bands[0], fieldcraft_render::contour::diverging_beyond(false));
+        assert_eq!(l.bands[14], fieldcraft_render::contour::diverging_beyond(true));
+        assert_eq!((l.low.as_str(), l.high.as_str()), ("Vorticity  -5 1/s", "5 1/s"));
+
+        // Clamped sequential field appends `contour_over` and true max.
+        let clamped_vm = json!({"contour": {"field": "von_mises", "label": "Von Mises stress", "unit": "MPa", "range": {"min": {"value": 0.0}, "max": {"value": 100.0}}, "legend": {"max": 50.0}}});
+        let l = contour_legend(&s, &clamped_vm).unwrap();
+        assert_eq!(l.bands.len(), 13);
+        assert_eq!(*l.bands.last().unwrap(), Palette::LIGHT.contour_over);
+        assert_eq!((l.low.as_str(), l.high.as_str()), ("Von Mises stress  0 MPa", "100 MPa"));
+
+        // Without a session safety-factor range, an infinite report returns None rather than inventing one.
+        let sf = json!({"contour": {"field": "safety_factor", "label": "Factor of safety (von Mises)", "unit": null, "range": {"min": {"node": 1, "value": 2.0}, "max": {"node": 2, "value": "infinity"}}}});
+        assert!(contour_legend(&s, &sf).is_none());
+
+        // Solved model where part has zero stress -> SafetyFactor includes "infinity" with real range.
+        let mut s_sf = Session::default();
+        s_sf.run_script(&json!([
+            {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 2, "xyz": [1, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 3, "xyz": [1, 1, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 4, "xyz": [0, 1, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 5, "xyz": [2, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 6, "xyz": [2, 1, 0]}},
+            {"command": "mesh.element.add", "params": {"label": 1, "kind": "quad4", "nodes": [1, 2, 3, 4]}},
+            {"command": "mesh.element.add", "params": {"label": 2, "kind": "quad4", "nodes": [2, 5, 6, 3]}},
+            {"command": "model.set.create", "params": {"name": "all", "elements": [1, 2], "nodes": [1, 2, 3, 4, 5, 6]}},
+            {"command": "model.set.create", "params": {"name": "fix", "nodes": [1, 2, 3, 4]}},
+            {"command": "model.set.create", "params": {"name": "tip", "nodes": [5, 6]}},
+            {"command": "model.material.create", "params": {"name": "Mat", "elastic": {"type": "isotropic", "young": 1e6, "poisson": 0.0}, "strength": {"yield": 100.0}}},
+            {"command": "model.section.create", "params": {"name": "s", "set": "all", "material": "Mat", "kind": {"type": "shell", "thickness": 1.0}}},
+            {"command": "model.boundary_condition.create", "params": {"name": "Fix", "type": "fixed", "target": {"set": "fix"}}},
+            {"command": "model.load.create", "params": {"name": "Pull", "type": "force", "target": {"set": "tip"}, "vector": [10.0, 0.0, 0.0]}},
+            {"command": "model.step.create", "params": {"name": "S", "procedure": {"type": "static"}, "boundary_conditions": ["Fix"], "loads": ["Pull"]}},
+            {"command": "solve.static", "params": {"step": "S"}}
+        ])).unwrap();
+        let rep_sf = s_sf.execute("results.contour", &json!({"field": "safety_factor"})).unwrap();
+        let l = contour_legend(&s_sf, &rep_sf).unwrap();
+        assert_eq!(*l.bands.last().unwrap(), Palette::LIGHT.contour_over);
+        assert_eq!(l.high, "inf");
+
+        // External VTU/PVD results omit contour in wireframe when no line/vertex cells exist.
+        let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/recipes/vtu-bending-strip");
+        s.execute("results.import.vtu", &json!({"path": example.join("bending.pvd")})).unwrap();
+        s.execute("results.external.view", &json!({"field": "displacement", "component": "z"})).unwrap();
+        let (frame, ext) = crate::external_view::visible(&s).unwrap();
+        let (_, _, shown_wire) = crate::external_view::scene(
+            frame,
+            ext,
+            crate::view::Style::Wireframe,
+            crate::view::Show::DEFAULT,
+            &Palette::LIGHT,
+            s.external_bands(),
+            None,
+        );
+        assert!(shown_wire.contour.is_none());
     }
 }

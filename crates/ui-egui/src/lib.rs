@@ -2089,7 +2089,7 @@ impl ModelApp {
                 (None, None) => {
                     let mut s = scene::build(&self.display.1, style, show, &t);
                     if let Some(plane) = &self.session.section {
-                        fieldcraft_engine::view::cut_scene(&mut s, &self.session, &self.display.1, show, plane, None, &t.palette());
+                        fieldcraft_engine::view::cut_scene(&mut s, &self.session, &self.display.1, show, plane, None, &t.palette(), style);
                     }
                     s
                 }

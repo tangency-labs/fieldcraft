@@ -460,9 +460,12 @@ pub fn scene(
             }
         }
     }
-    let bands = bands.or_else(|| range.map(|(min, max)| Bands::new(min.1, max.1, DEFAULT_BANDS)));
-    if let (Some((min, max)), Some(name)) = (range, view.field.as_ref()) {
+    let vertex_cells = cells.clone().filter(|(_, c)| c.vtk_type == 1).count();
+    let contoured = style != Style::Wireframe || !drawn.lines.is_empty() || vertex_cells > 0;
+    let bands = contoured.then(|| bands.or_else(|| range.map(|(min, max)| Bands::new(min.1, max.1, DEFAULT_BANDS)))).flatten();
+    if let (true, Some((min, max)), Some(name)) = (contoured, range, view.field.as_ref()) {
         shown.contour = Some((name.clone(), min, max));
+        shown.contour_bands = bands;
     }
     // Interpolate in unit-range coordinates: two adjacent f64 samples have no
     // representable physical value between them, but their spatial band cuts do.
@@ -486,7 +489,7 @@ pub fn scene(
             lines = lines.saturating_add(1);
         }
     }
-    let mut points = cells.clone().filter(|(_, c)| c.vtk_type == 1).count();
+    let mut points = vertex_cells;
     if show.nodes {
         points = points.saturating_add(drawn.nodes.len());
     }

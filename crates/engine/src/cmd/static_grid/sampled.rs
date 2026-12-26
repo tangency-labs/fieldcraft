@@ -49,7 +49,13 @@ pub(super) fn display<T>(sampled: &Sampled<T>) -> Result<DisplayMesh> {
         let (Some(((a, b), first)), Some((_, last))) = (run.first(), run.last()) else { continue };
         if run.len() == 1 || first != last {
             let nodes = [labelled(*a), labelled(*b)];
-            out.edges.push(DisplayEdge { p: [at(&sampled.points, *a), at(&sampled.points, *b)], nodes, corners: nodes, feature: true });
+            out.edges.push(DisplayEdge {
+                p: [at(&sampled.points, *a), at(&sampled.points, *b)],
+                nodes,
+                corners: nodes,
+                feature: true,
+                outline: true,
+            });
         }
     }
     Ok(out)

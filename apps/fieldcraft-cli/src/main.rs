@@ -1,6 +1,6 @@
 //! fieldcraft-cli commands
 //! fieldcraft-cli run <script.json> [--results]
-//! fieldcraft-cli snapshot <script.json> --out shot.png [--view V | --camera JSON] [--size WxH] [--section x|y|z[=V]] [--field F]
+//! fieldcraft-cli snapshot <script.json> --out shot.png [--view V | --camera JSON] [--size WxH] [--section x|y|z[=V]] [--field F] [--style S] [--legend]
 //! fieldcraft-cli features
 //! fieldcraft-cli mcp [--connect ADDR | --headless] [--automation-read-root DIR] [--automation-write-root DIR]
 //! fieldcraft-cli crashes [list [--json] | show <id> | replay <id> | dir | clear [<id>]]
@@ -31,6 +31,7 @@ usage:
                                        a step fails)
   fieldcraft-cli snapshot <script.json> --out FILE.png [--view V | --camera JSON]
                       [--size WxH] [--section x|y|z[=VALUE]] [--field FIELD]
+                      [--style shaded_edges|shaded|wireframe] [--legend]
                                        run a script and draw the model to a PNG with no
                                        window: the viewport's GPU pipeline on a hardware or
                                        software GPU, else the CPU rasterizer (FIELDCRAFT_GPU=
@@ -39,6 +40,8 @@ usage:
                                        --section cuts the model by a plane, closing the cut (at the
                                        mesh's middle, or VALUE); --field contours a nodal
                                        field of the solved step (results.contour);
+                                       --style picks the draw style (default: the script's view.style, initially shaded_edges), shaded (no mesh lines),
+                                       or wireframe; --legend draws the contour legend under it;
                                        --camera '{\"yaw\":30,\"pitch\":20,\"target\":...,
                                        \"fit\":true,\"fov\":35}' aims as MCP screenshot's camera
                                        (default target: the model's centre of mass)

@@ -318,7 +318,9 @@ pub fn tool_definitions() -> Vec<Value> {
              it), from `distance` (in the display units' length, as `target`), or with `fit` the targeted bodies filling the frame; without either, \
              from the distance that keeps the whole model in view from every side. A camera given moves the app's too. \
              `section` cuts the model by a plane normal to an axis, its near half taken away and the cut capped (headless; \
-             `execute view.section` sets a plane of any direction for the app and every picture).",
+             `execute view.section` sets a plane of any direction for the app and every picture). \
+             `style` chooses how the model is drawn (headless: `shaded_edges`, `shaded` without mesh lines, or `wireframe`); \
+             `legend: true` draws the contour legend bar under the picture when a contour field is shown (headless).",
             obj(
                 json!({
                     "view": {"type": "string", "enum": VIEWS, "description": "Standard view (default: keep the current one; headless starts at iso)"},
@@ -346,6 +348,8 @@ pub fn tool_definitions() -> Vec<Value> {
                         "required": ["yaw", "pitch"],
                     },
                     "section": string("Cut the model by a plane normal to an axis, as fieldcraft-cli snapshot --section: x, y, z (at the middle of the mesh) or AXIS=VALUE (y=2.5); the half nearer the camera is taken away and the cut closed (the mesh sliced, a contour's field on the plane, bodies capped); headless only"),
+                    "style": {"type": "string", "enum": ["shaded_edges", "shaded", "wireframe"], "description": "How the model is drawn (headless only; defaults to the session's `view.style`, initially shaded_edges): shaded_edges (with element edges), shaded (without element edges, keeping part outlines), or wireframe (element edges only)"},
+                    "legend": {"type": "boolean", "description": "Draw the contour legend bar under the picture when a contour field is shown (headless only; default false)"},
                     "source": {"type": "string", "enum": ["window", "model"], "description": "window = the app's window, model = a model render"},
                     "width": integer("Width in pixels (window: points), 16 to 4096"),
                     "height": integer("Height in pixels (window: points), 16 to 4096"),
@@ -659,6 +663,17 @@ fn capture(b: &mut dyn Backend, a: &Map<String, Value>) -> Result<(Vec<u8>, Valu
                 .ok_or("screenshot: `section` is x, y, z or AXIS=VALUE (x=12.5): the mesh cut normal to that axis")?,
         ),
     };
+    let style = match a.get("style").filter(|v| !v.is_null()) {
+        None => None,
+        Some(v) => Some(
+            serde_json::from_value::<fieldcraft_engine::view::Style>(v.clone())
+                .map_err(|_| "screenshot: `style` must be shaded_edges, shaded or wireframe".to_string())?,
+        ),
+    };
+    let legend = match a.get("legend").filter(|v| !v.is_null()) {
+        None => false,
+        Some(v) => v.as_bool().ok_or("screenshot: `legend` must be true or false")?,
+    };
     if camera.is_some() && a.get("view").is_some_and(|v| !v.is_null()) {
         return Err("screenshot: give `view` or `camera`, not both".into());
     }
@@ -666,6 +681,8 @@ fn capture(b: &mut dyn Backend, a: &Map<String, Value>) -> Result<(Vec<u8>, Valu
         view: str_arg(a, "view").map(str::to_string),
         camera,
         section,
+        style,
+        legend,
         window: str_arg(a, "source") != Some("model"),
         width: size("width"),
         height: size("height"),
