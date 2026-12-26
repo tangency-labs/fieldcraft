@@ -226,7 +226,12 @@ pub fn concentrated_loads<'a>(model: &Model, r: &Resolved, active: impl IntoIter
             Some(Load::Moment { .. }) => 4,
             // Hydrostatic, bearing and remote loads resolve to nodal forces, as tractions do.
             Some(
-                Load::Force { .. } | Load::Traction { .. } | Load::HydrostaticPressure { .. } | Load::BearingLoad { .. } | Load::RemoteLoad { .. },
+                Load::Force { .. }
+                | Load::Traction { .. }
+                | Load::HydrostaticPressure { .. }
+                | Load::BearingLoad { .. }
+                | Load::RemoteLoad { .. }
+                | Load::NodalForces { .. },
             ) => 1,
             _ => continue,
         };

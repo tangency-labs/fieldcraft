@@ -4630,6 +4630,26 @@ pub const INITIAL_FIELD_MAP: &[Field] = &[
         .help("How far outside the source mesh a node may lie and still take the value at the closest point.")
         .hint("a quarter of the source's element size"),
 ];
+pub const LOAD_FROM_FLUID: &[Field] = &[
+    NAME,
+    text("step", "Fluid step").help("The solved finite-volume fluid step whose walls load the structure.").req(),
+    path("file", "Source model", false).help("The .fc model holding the flow and its saved results; this model when empty.").hint("this model"),
+    list("walls", "Walls", &FV_WALL, 64).help("The wall groups the set lies on; all when empty."),
+    reference("set", "Region", C::Set).help("The structure's wetted element faces, or its shells.").req(),
+    multi("quantities", "Quantities", &[("pressure", "Pressure"), ("shear", "Wall shear")])
+        .help("What the flow puts on the structure.")
+        .def(r#"["pressure", "shear"]"#),
+    int("frame", "Frame", 0, 1_000_000_000).help("The kept frame to take; the last when empty.").hint("the last"),
+    num("from", "Mean from", D::Time).help("Take the mean of the frames from this time on, in place of one frame."),
+    num("dry_pressure", "Dry side pressure", D::Stress).help("The gauge pressure on the walls' other side, taken off the flow's.").def("0"),
+    positive("tolerance", "Tolerance", D::Length)
+        .help("How far a wall may lie from the structure's faces and still load them.")
+        .hint("a quarter of the faces' size"),
+    range("max_lost", "Force left out at most", D::None, 0.0, 1.0)
+        .help("Refuse when more than this fraction of the wall force reaches no face.")
+        .def("0.05"),
+    xyz("about", "Moment point", D::Length).help("The point the reply takes both sides' moments about.").def("[0, 0, 0]"),
+];
 pub const INITIAL_FIELD_DELETE: &[Field] = &[reference("name", "Initial field", C::InitialField).req().help("The initial field to remove, by name.")];
 
 const DRIVEN_STEP: Field =
@@ -4800,6 +4820,7 @@ mod tests {
         "is neither an explicit dynamic nor a nonlinear static step",
         "has no explicit dynamics step",
         "has a result",
+        "has no result; solve it first",
         "no crash report",
         "FIELDCRAFT_CRASH_TEST",
         "no relaxation field",

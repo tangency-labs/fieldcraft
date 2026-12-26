@@ -498,6 +498,17 @@ impl Model {
             }
         }
         self.relabel_step_nodes(&target);
+        // A merged node's carried force goes to its survivor.
+        for load in self.loads.values_mut() {
+            if let crate::Load::NodalForces { values, .. } = load {
+                for (&from, &to) in map {
+                    if let Some(f) = values.remove(&from) {
+                        let sum = values.entry(to).or_insert([0.0; 3]);
+                        *sum = [sum[0] + f[0], sum[1] + f[1], sum[2] + f[2]];
+                    }
+                }
+            }
+        }
         for (&from, &to) in map {
             if let Some(tag) = self.classification.nodes().get(&from).copied()
                 && !self.classification.nodes().contains_key(&to)
@@ -573,6 +584,11 @@ impl Model {
             set.edges.dedup();
         }
         self.relabel_step_nodes(&node);
+        for load in self.loads.values_mut() {
+            if let crate::Load::NodalForces { values, .. } = load {
+                *values = std::mem::take(values).into_iter().map(|(n, f)| (node(n), f)).collect();
+            }
+        }
         Ok(())
     }
 
