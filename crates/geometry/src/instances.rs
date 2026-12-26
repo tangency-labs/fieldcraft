@@ -71,6 +71,60 @@ impl Design {
         }
         self.instances.iter().filter(|i| ids.contains(i.id.as_str())).collect()
     }
+
+    /// Return a copy of this design with its instances' placements and owned bodies updated to
+    /// `target_instances` (translations in millimetres). Each moved body is transformed from the
+    /// unmoved base bodies so repeated moves accumulate no drift and returning to the base
+    /// placement restores the base bodies bit-for-bit.
+    pub fn with_instance_transforms(&self, target_instances: &[PartInstance]) -> crate::Result<Design> {
+        let targets: HashMap<&str, &PartInstance> = target_instances.iter().map(|i| (i.id.as_str(), i)).collect();
+        let ref_bodies: &[Shape] = self.base_bodies.as_deref().unwrap_or(&self.bodies);
+        let ref_instances: &[PartInstance] = self.base_instances.as_deref().unwrap_or(&self.instances);
+        let ref_by_id: HashMap<&str, &PartInstance> = ref_instances.iter().map(|i| (i.id.as_str(), i)).collect();
+
+        let owner_of = |body_name: &str| -> Option<&PartInstance> {
+            ref_instances.iter().find(|i| i.bodies.iter().any(|b| b == body_name)).or_else(|| {
+                let src = self.source_of(body_name)?;
+                ref_instances.iter().find(|i| i.bodies.iter().any(|b| b == src))
+            })
+        };
+
+        let mut bodies = Vec::with_capacity(ref_bodies.len());
+        for body in ref_bodies {
+            let moved = if let Some(ref_inst) = owner_of(&body.name)
+                && let Some(target_inst) = targets.get(ref_inst.id.as_str()).copied().or_else(|| self.instances.iter().find(|i| i.id == ref_inst.id))
+                && target_inst.transform != ref_inst.transform
+            {
+                let delta =
+                    fieldcraft_model::compose_transform(&target_inst.transform, &fieldcraft_model::invert_rigid_transform(&ref_inst.transform));
+                body.transformed(&delta)?
+            } else {
+                body.clone()
+            };
+            bodies.push(moved);
+        }
+
+        let mut out = self.clone();
+        out.bodies = bodies;
+        let mut all_at_ref = true;
+        for inst in &mut out.instances {
+            if let Some(target) = targets.get(inst.id.as_str()) {
+                inst.transform = target.transform;
+                inst.initial_transform = target.initial_transform;
+            }
+            if ref_by_id.get(inst.id.as_str()).is_some_and(|r| r.transform != inst.transform) {
+                all_at_ref = false;
+            }
+        }
+        if all_at_ref {
+            out.base_bodies = None;
+            out.base_instances = None;
+        } else if out.base_bodies.is_none() {
+            out.base_bodies = Some(std::sync::Arc::new(self.bodies.clone()));
+            out.base_instances = Some(std::sync::Arc::new(self.instances.clone()));
+        }
+        Ok(out)
+    }
 }
 
 /// Convert SolidCraft's column-major `m[col][row]` into row-major `[f64; 16]`.
@@ -204,6 +258,7 @@ pub(crate) fn from_solidcraft(doc: &Document, state: &ModelState, renamed: &[(St
                 component,
                 parent: parent_id.map(str::to_string),
                 transform: row_major(next_world),
+                initial_transform: None,
                 bodies,
                 visible,
                 suppressed,
@@ -318,6 +373,7 @@ pub(crate) fn from_step(imp: &solidcraft_kernel::StepImport, skip: &[u64], desig
                 component: node.name.clone(),
                 parent: parent_id.map(str::to_string),
                 transform: row_major(world),
+                initial_transform: None,
                 bodies,
                 visible: !own_hidden,
                 suppressed: false,
@@ -581,5 +637,63 @@ mod tests {
         bodies.sort();
         assert_eq!(bodies, vec!["Pin.1", "Pin.2"]);
         assert!(!holder.visible, "hidden split bodies must hide owning occurrence");
+    }
+
+    #[cfg(feature = "scripts")]
+    #[test]
+    fn instance_transforms_move_bodies_and_restore_bit_for_bit() {
+        let script = r#"{"commands": [
+            {"command": "component.create", "params": {"name": "Arm"}},
+            {"command": "solid.box", "params": {"length": 20, "width": 4, "height": 2, "body_name": "Bar"}},
+            {"command": "component.activate", "params": {"component": "root"}},
+            {"command": "occurrence.copy", "params": {"component": "Arm", "translate": [0, 30, 0]}}
+        ]}"#;
+        let design = open_design(&crate::script_design(script).unwrap()).unwrap();
+        let initial_mesh = design.body("Bar").unwrap().tessellate(0.05).unwrap();
+        let initial_faces: Vec<String> = design.body("Bar").unwrap().faces().iter().map(|f| f.name.clone()).collect();
+        let initial_instances = design.instances().to_vec();
+
+        // Sweep Arm:1 through several angles and return to initial.
+        let mut current = design.clone();
+        for step in 1..=9 {
+            let mut moved_insts = initial_instances.clone();
+            let rot =
+                fieldcraft_model::rigid_transform([5.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 1.0], (f64::from(step) * 10.0).to_radians()).unwrap();
+            moved_insts[0].initial_transform = Some(moved_insts[0].transform);
+            moved_insts[0].transform = fieldcraft_model::compose_transform(&rot, &moved_insts[0].transform);
+            current = current.with_instance_transforms(&moved_insts).unwrap();
+            let bar = current.body("Bar").unwrap();
+            let m = bar.measure().unwrap();
+            assert!((m.volume - 160.0).abs() < 1e-6);
+            assert_eq!(bar.faces().iter().map(|f| f.name.clone()).collect::<Vec<_>>(), initial_faces);
+            // Second arm stayed untouched.
+            assert!((current.body("Bar (Arm:2)").unwrap().measure().unwrap().centroid[1] - 32.0).abs() < 1e-6);
+        }
+
+        let restored = current.with_instance_transforms(&initial_instances).unwrap();
+        let restored_mesh = restored.body("Bar").unwrap().tessellate(0.05).unwrap();
+        assert_eq!(restored_mesh, initial_mesh);
+        assert!(restored.base_bodies.is_none());
+    }
+
+    #[cfg(feature = "scripts")]
+    #[test]
+    fn with_instance_transforms_preserves_omitted_moved_instances() {
+        let script = r#"{"commands": [
+            {"command": "component.create", "params": {"name": "Arm"}},
+            {"command": "solid.box", "params": {"length": 20, "width": 4, "height": 2, "body_name": "Bar"}},
+            {"command": "component.activate", "params": {"component": "root"}},
+            {"command": "occurrence.copy", "params": {"component": "Arm", "translate": [0, 30, 0]}}
+        ]}"#;
+        let design = open_design(&crate::script_design(script).unwrap()).unwrap();
+        let mut moved = design.instances().to_vec();
+        let rot = fieldcraft_model::rigid_transform([15.0, 0.0, 0.0], [0.0; 3], [0.0, 0.0, 1.0], 0.0).unwrap();
+        moved[0].initial_transform = Some(moved[0].transform);
+        moved[0].transform = fieldcraft_model::compose_transform(&rot, &moved[0].transform);
+        let d_moved = design.with_instance_transforms(&moved).unwrap();
+        let x_before = d_moved.body("Bar").unwrap().measure().unwrap().centroid[0];
+        let kept = d_moved.with_instance_transforms(&[]).unwrap();
+        assert_eq!(kept.instances(), d_moved.instances());
+        assert!((kept.body("Bar").unwrap().measure().unwrap().centroid[0] - x_before).abs() < 1e-12);
     }
 }

@@ -103,7 +103,10 @@ pub use fluids::{
 pub use geometry::{BodyMesh, Classification, Entity, GeometryRef};
 pub use geometry_names::NameUse;
 pub use initial::InitialField;
-pub use instances::{PartInstance, check_rigid_transform};
+pub use instances::{
+    InstanceMove, MovedInstance, MovedWorldItem, PartInstance, check_rigid_transform, compose_transform, invert_rigid_transform, rigid_delta,
+    rigid_transform, rotate_connector_axes, rotate_symmetric_tensor_with, transform_point_with, transform_vector_with,
+};
 pub use line_axis::{AxisProblem, ORIENTATION_PARALLEL, check_line_axis};
 pub use loads::{
     Distribution, Load, NodalTemperature, STEFAN_BOLTZMANN, SurfaceRadiation, TRANSVERSE_ROUNDING, TemperatureExpression, VACUUM_PERMEABILITY,

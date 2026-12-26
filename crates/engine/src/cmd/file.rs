@@ -395,8 +395,14 @@ impl Session {
             design = opened.and_then(|(d, notes)| {
                 import_notes = notes;
                 match super::datum::partitioned(&d, &framed).and_then(|cut| super::names::reconcile(&mut model, Some(&mut framed), &d, cut)) {
-                    Ok((cut, report)) => {
+                    Ok((mut cut, report)) => {
                         names = report;
+                        let stored = model.instances().to_vec();
+                        if let Err(e) = super::instances::reconcile_instances_and_design(&mut model, &mut cut, false) {
+                            let _ = model.set_instances(Vec::new());
+                            warnings.push(format!("the design's instances could not be synced ({e})"));
+                        }
+                        names.instances_changed = stored != model.instances();
                         Some(Arc::new(cut))
                     }
                     Err(e) => {
@@ -406,12 +412,6 @@ impl Session {
                 }
             });
             if let Some(d) = &design {
-                let stored = model.instances().to_vec();
-                if let Err(e) = super::instances::sync_model_instances(&mut model, d, false) {
-                    let _ = model.set_instances(Vec::new());
-                    warnings.push(format!("the design's instances could not be synced ({e})"));
-                }
-                names.instances_changed = stored != model.instances();
                 warnings.extend(
                     d.errors
                         .iter()

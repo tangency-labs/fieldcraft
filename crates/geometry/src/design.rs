@@ -35,6 +35,11 @@ pub struct Design {
     pub instance_warnings: Vec<String>,
     /// The instances as opened, before any partition: what [`Design::partitioned`] remaps from.
     pub(crate) source_instances: std::sync::Arc<Vec<crate::PartInstance>>,
+    /// Bodies before any `assembly.instance.move` (`None` when unmoved); returning to
+    /// `base_instances` restores these bodies bit-for-bit.
+    pub(crate) base_bodies: Option<std::sync::Arc<Vec<Shape>>>,
+    /// Instances matching [`Design::base_bodies`] (`None` when unmoved).
+    pub(crate) base_instances: Option<std::sync::Arc<Vec<crate::PartInstance>>>,
     /// The bodies as opened, before any partition: what [`Design::partitioned`] starts from.
     pub(crate) source: std::sync::Arc<Vec<Shape>>,
     /// The bodies as opened with the face merges on them ([`Design::merged`]): what
@@ -103,6 +108,11 @@ impl Design {
     /// The body `name` of the design as opened (before any partition), with its merged faces.
     pub fn source_body(&self, name: &str) -> Option<&Shape> {
         self.opened.iter().find(|b| b.name == name)
+    }
+
+    /// Names of the design's bodies as opened, before any partition.
+    pub fn source_names(&self) -> Vec<String> {
+        self.source.iter().map(|b| b.name.clone()).collect()
     }
 
     /// The body of the design as opened that `name` is, or that partitions cut it from
@@ -329,6 +339,8 @@ fn rebuild_with_body_names(doc: &Document, naming: BodyNames) -> Result<Design> 
         errors,
         cuts: Vec::new(),
         source_instances: std::sync::Arc::new(extracted.instances.clone()),
+        base_bodies: None,
+        base_instances: None,
         instances: extracted.instances,
         instance_warnings: extracted.warnings,
         history: Some(std::sync::Arc::new(history)),

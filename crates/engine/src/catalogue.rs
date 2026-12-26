@@ -412,7 +412,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Parts",
         "A named geometry set holding the bodies of one part instance, or of every instance of a component",
     ).short("Instance Set"),
-    soon("assembly.instance.move", "Position", Geometry, "Parts", "M7", "Move or rotate a part instance"),
+    ready("assembly.instance.move", "Position", Geometry, "Parts", "Move or rotate a part instance"),
     soon("assembly.instance.pattern", "Pattern", Geometry, "Parts", "M7", "Linear or circular copies of a part instance"),
     ready_more(
         "model.set.create",

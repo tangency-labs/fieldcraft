@@ -1571,6 +1571,7 @@ mod tests {
             component: component.into(),
             parent: parent.map(str::to_string),
             transform: [1.0, 0.0, 0.0, 0.04, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+            initial_transform: None,
             bodies: bodies.iter().map(|b| b.to_string()).collect(),
             visible: true,
             suppressed: false,
