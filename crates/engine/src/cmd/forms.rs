@@ -217,6 +217,35 @@ const HYPERELASTIC: Field = variants(
 .help("A large-strain rubber model (nonlinear steps), built on the isotropic constants.")
 .hint("large strain in nonlinear steps, from the isotropic constants");
 
+const STRESS_CURVE: &[&str] = &["strain or stretch", "nominal stress"];
+
+pub const MATERIAL_CALIBRATE: &[Field] = &[
+    text("name", "Material").hint("only report").help("The material to create, or to update with the fitted elastic and hyperelastic behaviour. Empty reports the fit and changes nothing."),
+    choice("model", "Model", &[("neo_hookean", "Neo-Hookean"), ("mooney_rivlin", "Mooney–Rivlin"), ("yeoh", "Yeoh")])
+        .req()
+        .help("The hyperelastic model to fit: one constant (neo-Hookean), two (Mooney–Rivlin) or three (Yeoh).")
+        .notes(&[
+            ("neo_hookean", "C10. Needs one stretch or more."),
+            ("mooney_rivlin", "C10 and C01. Needs uniaxial or equibiaxial data: planar data alone cannot tell them apart."),
+            ("yeoh", "C10, C20 and C30. Needs three stretches or more."),
+        ]),
+    range("poisson", "Poisson's ratio", D::None, -1.0, 0.5)
+        .help("Gives the bulk modulus, which these tests do not measure: between -1 and 0.5, for rubber close to 0.5 (0.4995 makes it 1000 times the shear modulus). The fit itself takes the material for incompressible.")
+        .req(),
+    choice("deformation", "First column", &[("strain", "Nominal strain"), ("stretch", "Stretch")])
+        .def("\"strain\"")
+        .help("What the first column of the tables is: nominal strain (change of length over the undeformed length) or stretch (1 + strain)."),
+    table("uniaxial", "Uniaxial", D::StressCurve, STRESS_CURVE, fieldcraft_model::calibrate::MAX_POINTS)
+        .help("Uniaxial tension (or compression, below zero strain): rows of strain or stretch and nominal stress, the force over the undeformed area.")
+        .hint("no uniaxial test"),
+    table("equibiaxial", "Equibiaxial", D::StressCurve, STRESS_CURVE, fieldcraft_model::calibrate::MAX_POINTS)
+        .help("Equal stretch along two axes (sheet stretching or bubble inflation): rows of strain or stretch and nominal stress.")
+        .hint("no equibiaxial test"),
+    table("planar", "Planar", D::StressCurve, STRESS_CURVE, fieldcraft_model::calibrate::MAX_POINTS)
+        .help("Planar tension (pure shear) of a wide strip: rows of strain or stretch along the pull and nominal stress.")
+        .hint("no planar test"),
+];
+
 /// The material axes 1, 2, 3 (the global X, Y, Z until material orientations land).
 const AXES_123: &[&str] = &["1", "2", "3"];
 

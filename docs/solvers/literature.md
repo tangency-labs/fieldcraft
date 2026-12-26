@@ -1655,6 +1655,10 @@ update are written from (cited again in the module docs):
   Elasticity*, 3rd ed., Oxford 1975, ch. 10; the inflation and extension of a tube: R. S. Rivlin,
   Phil. Trans. R. Soc. A 242:173–195, 1949, and R. W. Ogden, *Non-Linear Elastic Deformations*,
   Dover 1997, §5.3.
+- Fitting the constants to test data (`model.material.calibrate`): R. W. Ogden, G. Saccomandi,
+  I. Sgura, *Fitting hyperelastic models to experimental data*, Comput. Mech. 34:484–502, 2004; the
+  least squares by modified Gram–Schmidt: Å. Björck, BIT 7:1–21, 1967; the stability check:
+  D. C. Drucker, *A definition of stable inelastic material*, J. Appl. Mech. 26:101–106, 1959.
 - Thermal strain by the multiplicative split F = F_m F_θ: V. A. Lubarda, *Constitutive
   theories based on the multiplicative decomposition of deformation gradient: thermoelasticity,
   elastoplasticity, and biomechanics*, Appl. Mech. Rev. 57(2):95–108, 2004.

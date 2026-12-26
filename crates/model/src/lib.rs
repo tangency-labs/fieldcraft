@@ -7,7 +7,7 @@
 //!   was meshed on);
 //! - named sets ([`sets`]) defined by geometry names or explicit labels, resolved to nodes,
 //!   elements and element faces against the current mesh, so they survive remeshing;
-//! - materials ([`materials`]), sections with their element
+//! - materials ([`materials`]; fitted to test data by [`calibrate`]), sections with their element
 //!   formulation ([`sections`]), reference points and couplings ([`constraints`]), point masses,
 //!   springs and dashpots ([`discrete`]);
 //! - initial temperature and stress fields at the nodes, mapped from another analysis
@@ -38,6 +38,7 @@ pub mod amplitudes;
 mod assembly_loads;
 pub mod bcs;
 pub mod bond;
+pub mod calibrate;
 pub mod check;
 pub mod connector;
 pub mod constraints;

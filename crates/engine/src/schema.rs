@@ -503,6 +503,8 @@ pub enum Dim {
     FanCurve,
     /// A base-acceleration PSD table's `[frequency, spectral density]` rows.
     PsdCurve,
+    /// A material test's `[strain or stretch, nominal stress]` rows.
+    StressCurve,
     /// A mass-normalised mode's participation factors `[Γ_x, Γ_y, Γ_z, Γ_rx, Γ_ry, Γ_rz]`: √mass for
     /// the translations, √mass·length for the rotations (a half power of the mass unit, which no
     /// [`Quantity`] holds).
@@ -528,6 +530,7 @@ impl Dim {
             | Dim::DofDisplacement
             | Dim::FanCurve
             | Dim::PsdCurve
+            | Dim::StressCurve
             | Dim::Participation
             | Dim::Finding => {
                 return None;
@@ -595,6 +598,7 @@ impl Dim {
             }
             Dim::FanCurve => Some(if index == 0 { Q::VolumeFlow } else { Q::Pressure }),
             Dim::PsdCurve => Some(if index == 0 { Q::Frequency } else { Q::AccelerationPsd }),
+            Dim::StressCurve => (index == 1).then_some(Q::Pressure),
             Dim::Finding => Some(if parent.and_then(|p| p.get("kind")).and_then(Value::as_str) == Some("small_face") { Q::Area } else { Q::Length }),
             d => d.quantity(),
         }
@@ -613,6 +617,7 @@ impl Dim {
             Dim::DofDisplacement => "displacement",
             Dim::FanCurve => "volume flow and pressure",
             Dim::PsdCurve => "frequency and acceleration PSD",
+            Dim::StressCurve => "strain or stretch, and stress",
             Dim::Participation => "participation factor",
             Dim::Finding => "length",
             d => d.quantity().map(Quantity::name)?,
@@ -621,7 +626,7 @@ impl Dim {
 
     /// Its unit in `display` (a fixed unit stays), or `None` for a number without one. The
     /// dependent dimensions give the unit of their usual case (a translation, a spring along
-    /// a direction).
+    /// a direction, a stress curve's stress).
     pub fn unit(self, display: &DisplaySystem) -> Option<String> {
         self.unit_in(display, None)
     }
@@ -632,7 +637,8 @@ impl Dim {
         if let Some(fixed) = self.fixed() {
             return Some(fixed.to_string());
         }
-        let q = self.resolve(parent, 0)?;
+        // A stress curve's first column is a ratio: its unit is the second's.
+        let q = self.resolve(parent, 0).or_else(|| self.resolve(parent, 1))?;
         let symbol = display.symbol(q);
         (symbol != "1").then(|| symbol.to_string())
     }
@@ -1861,6 +1867,8 @@ mod tests {
         let rotational = format!("Unit: {}.", mm.symbol(Quantity::RotationalStiffness));
         assert!(k.help_text_in(&mm, Some(&torsional)).contains(&rotational), "{}", k.help_text_in(&mm, Some(&torsional)));
         assert!(k.help_text(&mm).contains(&format!("Unit: {}.", mm.symbol(Quantity::Stiffness))));
+        assert_eq!((Dim::StressCurve.resolve(None, 0), Dim::StressCurve.resolve(None, 1)), (None, Some(Quantity::Pressure)));
+        assert_eq!(Dim::StressCurve.unit(&mm).as_deref(), Some("MPa"));
     }
 
     const LOADISH: &[Field] = &[
