@@ -398,6 +398,19 @@ mod tests {
         assert_eq!(s.progress().len(), Stage::FLUID.len());
     }
 
+    /// A fluid sample is an example to start from: every stage is done and only the solve is left.
+    #[test]
+    fn a_fluid_sample_starts_the_guide_at_solve() {
+        for name in ["flow-past", "heated-flow", "cooling-heat-sink", "cooling-enclosure"] {
+            let mut s = Session::default();
+            s.execute("file.sample", &json!({"name": name})).unwrap();
+            let stages = s.progress();
+            assert_eq!(stages.iter().map(|st| st.stage).collect::<Vec<_>>(), Stage::FLUID, "{name}");
+            let next = stages.iter().find(|st| !matches!(st.status, Done | Optional)).unwrap();
+            assert_eq!((next.stage, next.status), (Stage::Solve, Next), "{name}: {stages:?}");
+        }
+    }
+
     /// The heat stage starts with the power of a domain's solids while none has any, then with its faces.
     #[test]
     fn unpowered_solids_are_given_their_power_first() {

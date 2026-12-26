@@ -103,7 +103,9 @@ a flow left to come to rest, for one, is a model like any other.
 Once a model has a fluid domain and no steps but fluid ones, the app's Stages and Checks, and `progress`
 in `model.check`'s reply, lead through a fluid setup: geometry (if any), material, fluid domain with its
 cell count, inlets and outlets, heat sources (for a domain with heat), step, solve, results. A stage still
-to do says what it misses and starts the command that adds it.
+to do says what it misses and starts the command that adds it. To start from an example instead, open one of
+the fluid samples (`file.sample`: `flow-past`, `heated-flow`, `cooling-heat-sink`, `cooling-enclosure`,
+`cooling-aio`): its stages are done up to Solve, and each can be opened again to change it.
 
 ## Theory
 
