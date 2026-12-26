@@ -434,7 +434,7 @@ impl Quantities for FluidDomain {
                 each(v, Q::Velocity, f);
             }
         }
-        for ThinWall { name: _, axis: _, position, conductance, min, max } in baffles {
+        for ThinWall { name: _, axis: _, position, conductance, slip: _, min, max } in baffles {
             f(Q::Length, position);
             for corner in [min, max].into_iter().flatten() {
                 each(corner, Q::Length, f);

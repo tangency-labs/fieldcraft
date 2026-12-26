@@ -1620,13 +1620,14 @@ pub const FLUID_DOMAIN: &[Field] = &[
             positive("conductance", "Conductance per area", D::FilmCoefficient)
                 .help("The wall's conductivity over its thickness (or one over its resistance per area); zero insulates. Used with heat.")
                 .req(),
+            flag("slip", "Slip").help("The fluid slides along both sides without friction instead of sticking to them."),
             xyz("min", "From", D::Length)
                 .help("For a sheet over part of its plane: one corner of a box round that part, its sides along the sheet on lattice faces.")
                 .hint("the whole plane"),
             xyz("max", "To", D::Length).help("The opposite corner of that box.").hint("the whole plane"),
         ],
     )
-    .help("Zero-thickness no-slip sheets across the box or part of it; with heat they conduct through their thickness and each side's temperature and heat flux are reported. For now: reaching an inlet or outlet or 4 cells or more from it, laminar, no phase change or free surface, CPU only."),
+    .help("Zero-thickness sheets across the box or part of it; with heat they conduct through their thickness and each side's temperature and heat flux are reported. For now: reaching an inlet or outlet or 4 cells or more from it, laminar, no phase change or free surface, CPU only."),
     rows(
         "openings",
         "Openings",

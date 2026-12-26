@@ -4,6 +4,10 @@
 //! edge itself, which belongs to the sheet: the link bounces back, and so does the one the other way, so no mass is
 //! gained or lost there.
 //!
+//! A slip sheet reflects a diagonal link specularly, as a slip face of the box does: the population comes from the cell
+//! beside, on the same side, with its component along the normal turned round. That needs the sheet in both columns; at
+//! its edges the link bounces back.
+//!
 //! A sheet may run up to an obstacle, along its surface or through it. A face of the sheet with a solid cell on either
 //! side passes no heat of its own: the fluid there meets the obstacle, with the obstacle's conditions (`Baffle::meet`).
 //!
@@ -52,6 +56,8 @@ pub(crate) struct Baffle {
     /// The box's cells on those axes where it is periodic.
     wrap: [Option<usize>; 2],
     pub group: u32,
+    /// Whether it reflects the flow specularly instead of bouncing it back.
+    slip: bool,
     /// Whether each face, in [`Baffle::each_face`]'s order, has fluid on both sides; empty where all have.
     live: Vec<bool>,
     exchange: Option<Exchange>,
@@ -110,6 +116,7 @@ impl Baffle {
                 span,
                 wrap: tangents.map(|a| setup.grid.cells.get(a).copied().filter(|_| setup.domain.faces.periodic(a))),
                 group,
+                slip: b.slip,
                 live: Vec::new(),
                 exchange,
                 result: BaffleResult {
@@ -138,15 +145,23 @@ impl Baffle {
         let dest = p[self.axis] as i64;
         let source = dest - i64::from(c[self.axis]);
         let plane = self.layer as i64;
-        let column = |back: i64| {
-            self.span.iter().zip(self.wrap).enumerate().all(|(k, (&[lo, hi], wrap))| {
-                let t = (self.axis + 1 + k) % 3;
-                let at = p[t] as i64 - back * i64::from(c[t]);
-                let at = wrap.map_or(at, |n| at.rem_euclid(n as i64));
-                lo as i64 <= at && at < hi as i64
-            })
-        };
-        ((dest < plane) != (source < plane) && (column(0) || column(1))).then_some(self.group + u32::from(dest >= plane))
+        let crosses = (dest < plane) != (source < plane) && (self.covers(p, c, 0) || self.covers(p, c, 1));
+        crosses.then_some(self.group + u32::from(dest >= plane))
+    }
+
+    /// Whether the sheet lies over the column of the cell `back` links before `p` along `c`.
+    fn covers(&self, p: [usize; 3], c: [i32; 3], back: i64) -> bool {
+        self.span.iter().zip(self.wrap).enumerate().all(|(k, (&[lo, hi], wrap))| {
+            let t = (self.axis + 1 + k) % 3;
+            let at = p[t] as i64 - back * i64::from(c[t]);
+            let at = wrap.map_or(at, |n| at.rem_euclid(n as i64));
+            lo as i64 <= at && at < hi as i64
+        })
+    }
+
+    /// The normal of a slip sheet that lies over both ends of the link into `p` along `c`, which crosses it.
+    pub fn slips(&self, p: [usize; 3], c: [i32; 3]) -> Option<usize> {
+        (self.slip && self.covers(p, c, 0) && self.covers(p, c, 1)).then_some(self.axis)
     }
 
     /// Takes the obstacles' solid cells into account: only the faces with fluid on both sides are the sheet's. Refuses a

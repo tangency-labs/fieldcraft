@@ -6,7 +6,7 @@ use fieldcraft_lbm::{Flow, backend::Backend};
 use fieldcraft_model::{Axis, BoxFace, FaceCondition, FluidOpening, FluidThermal, Procedure, ThermalCondition, ThinWall, WallTreatment};
 
 fn wall(axis: Axis, conductance: f64) -> ThinWall {
-    ThinWall { name: "Sheet".into(), axis, position: 0.5, conductance, min: None, max: None }
+    ThinWall { name: "Sheet".into(), axis, position: 0.5, conductance, slip: false, min: None, max: None }
 }
 
 fn plates(axis: Axis, conductance: f64) -> fieldcraft_model::Model {
@@ -157,7 +157,7 @@ fn sheet_divides_an_isothermal_flow_driven_by_a_moving_wall_across_its_edge() {
         d.baffles = baffles;
         model(1.0, 0.05, d, step(0.5, 0.01, None))
     };
-    let sheet = ThinWall { name: "Sheet".into(), axis: Axis::Z, position: 0.5, conductance: 0.0, min: None, max: None };
+    let sheet = ThinWall { name: "Sheet".into(), axis: Axis::Z, position: 0.5, conductance: 0.0, slip: false, min: None, max: None };
     let (setup, mut full) = prepare(&driven(1.0, speed, vec![sheet]), &[]);
     let (_, mut below) = prepare(&driven(0.5, speed, vec![]), &[]);
     let (_, mut above) = prepare(&driven(0.5, -speed, vec![]), &[]);
@@ -589,6 +589,7 @@ fn a_counterflow_exchanger_matches_the_two_stream_solution() {
 /// lie on it (`Lid`): below and above the sheet the flow and the temperature are those of a box of its own with a wall
 /// there, whatever way the bodies' walls bounce. The bodies' surfaces lie 0.3 of a cell off their fluid neighbours'
 /// centres, so an interpolated link reads the next cell behind its own, which must not be the one across the sheet.
+/// A slip sheet is a slip wall to each side in the same way, without the lid.
 #[test]
 fn a_sheet_meets_obstacles_as_a_wall_would() {
     let (n, nu, alpha, speed) = (16usize, 0.1, 0.05, 0.1);
@@ -603,7 +604,10 @@ fn a_sheet_meets_obstacles_as_a_wall_would() {
         };
         obstacle(name, cuboid([x0, y0, -1.0], [x1, y1, 1.0]), &CUBOID_FACES)
     };
-    for walls in [WallTreatment::Halfway, WallTreatment::Interpolated, WallTreatment::InterpolatedQuadratic] {
+    let treatments = [WallTreatment::Halfway, WallTreatment::Interpolated, WallTreatment::InterpolatedQuadratic];
+    // Under the lid a slip sheet's fluid meets the lid, which a slip wall of a box of its own would not have.
+    let sheets: [(bool, &[&str]); 2] = [(false, &["Block", "Shelf", "Lid"]), (true, &["Block", "Shelf"])];
+    for (walls, (slip, bodies)) in treatments.into_iter().flat_map(|w| sheets.map(|s| (w, s))) {
         let run = |lo: f64, hi: f64, names: &[&str], sheet: bool| {
             let mut d = domain([0.0, lo, 0.0], [1.0, hi, depth], dx);
             for f in [&mut d.faces.x_min, &mut d.faces.x_max, &mut d.faces.z_min, &mut d.faces.z_max] {
@@ -621,7 +625,9 @@ fn a_sheet_meets_obstacles_as_a_wall_would() {
             d.thermal = Some(thermal);
             d.obstacles = names.iter().map(|s| s.to_string()).collect();
             if sheet {
-                d.baffles = vec![wall(Axis::Y, 0.0)];
+                d.baffles = vec![ThinWall { slip, ..wall(Axis::Y, 0.0) }];
+            } else if slip {
+                *(if lo == 0.0 { &mut d.faces.y_max } else { &mut d.faces.y_min }) = FaceCondition::Slip {};
             }
             let mut p = step(200.0 * dt, dt, None);
             if let Procedure::Fluid { walls: w, .. } = &mut p {
@@ -632,10 +638,12 @@ fn a_sheet_meets_obstacles_as_a_wall_would() {
             run_all(&setup, &mut flow);
             flow
         };
-        let whole = run(0.0, 1.0, &["Block", "Shelf", "Lid"], true);
+        let whole = run(0.0, 1.0, bodies, true);
         // Of the plane's 16 x 2 faces, the four columns through the block and the two under the lid are not the sheet's.
-        assert!((whole.baffles()[0].area - 20.0 * dx * dx).abs() < 1e-15, "{}", whole.baffles()[0].area);
-        for (from, part) in [(0, run(0.0, 0.5, &["Block", "Shelf"], false)), (n / 2, run(0.5, 1.0, &["Block", "Lid"], false))] {
+        let faces = if slip { 24.0 } else { 20.0 };
+        assert!((whole.baffles()[0].area - faces * dx * dx).abs() < 1e-15, "{}", whole.baffles()[0].area);
+        for (from, part) in [(0, run(0.0, 0.5, &["Block", "Shelf"], false)), (n / 2, run(0.5, 1.0, &[&["Block"][..], &bodies[2..]].concat(), false))]
+        {
             let (mut compared, mut fastest) = (0, 0.0f64);
             for cell in 0..part.grid().len() {
                 let [i, j, k] = part.grid().coords(cell);
@@ -647,7 +655,7 @@ fn a_sheet_meets_obstacles_as_a_wall_would() {
                 let ((rho, u), (rho2, u2)) = (part.moments(cell).unwrap(), whole.moments(at).unwrap());
                 let (t1, t2) = (part.temperature(cell).unwrap(), whole.temperature(at).unwrap());
                 let off = (0..3).map(|a| (u[a] - u2[a]).abs()).fold((rho - rho2).abs().max((t1 - t2).abs()), f64::max);
-                assert!(off < 1e-12, "{walls:?}, from layer {from}, cell {i} {j} {k}: {off}");
+                assert!(off < 1e-12, "{walls:?}, slip {slip}, from layer {from}, cell {i} {j} {k}: {off}");
                 compared += 1;
                 fastest = fastest.max(u[0].abs());
             }
@@ -690,4 +698,40 @@ fn a_sheet_conducts_only_beside_an_obstacle() {
     let setup = fieldcraft_lbm::Setup::new(&m, None, &covering, &fieldcraft_lbm::Limits::default()).unwrap();
     let refused = Flow::new(&setup, &covering).err().unwrap().to_string();
     assert!(refused.contains("no fluid on both sides"), "{refused}");
+}
+
+/// Between walls at y = 0 and 1 and a slip sheet at y = ¼, a flow driven by a body force g is on each side half a plane
+/// Poiseuille flow of twice the side's height, u = g y (2h − y) / (2ν) with y from the wall: greatest at the sheet, which
+/// feels no drag. The force lies askew in the plane, so both tangential components are checked.
+#[test]
+fn a_slip_sheet_takes_no_shear() {
+    let (n, nu, below) = (16usize, 0.1, 0.25);
+    let dx = 1.0 / n as f64;
+    let dt = dx * dx / (6.0 * nu);
+    let g = [0.1, 0.0, -0.05];
+    let mut d = domain([0.0; 3], [2.0 * dx, 1.0, 2.0 * dx], dx);
+    for f in [&mut d.faces.x_min, &mut d.faces.x_max, &mut d.faces.z_min, &mut d.faces.z_max] {
+        *f = FaceCondition::Periodic {};
+    }
+    d.acceleration = g;
+    d.baffles = vec![ThinWall { position: below, slip: true, ..wall(Axis::Y, 0.0) }];
+    // The slowest transient of the taller side falls as exp(−π² ν t / 4h²).
+    let (setup, mut flow) = prepare(&model(1.0, nu, d, step(9000.0 * dt, dt, None)), &[]);
+    run_all(&setup, &mut flow);
+    for cell in 0..flow.grid().len() {
+        let y = flow.grid().centre(cell)[1];
+        let (from_wall, h) = if y < below { (y, below) } else { (1.0 - y, 1.0 - below) };
+        let u = flow.moments(cell).unwrap().1.map(|v| v * setup.velocity_scale());
+        for a in 0..3 {
+            let want = g[a] * from_wall * (2.0 * h - from_wall) / (2.0 * nu);
+            assert!((u[a] - want).abs() < 1e-8, "y {y}: {} vs {want}", u[a]);
+        }
+    }
+    let force = |name: &str| flow.forces()[flow.groups().iter().position(|g| g.name == name).unwrap()];
+    let drag = force("y_min")[0];
+    assert!(drag > 0.0, "{drag}");
+    for side in ["baffle/Sheet/low", "baffle/Sheet/high"] {
+        let [x, _, z] = force(side);
+        assert!(x.abs() < 1e-9 * drag && z.abs() < 1e-9 * drag, "{side}: {x} {z} of {drag}");
+    }
 }

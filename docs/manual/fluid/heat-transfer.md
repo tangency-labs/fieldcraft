@@ -83,8 +83,8 @@ either `resistance` (per area, K·m²/W in SI) or `thickness` with `conductivity
 both. Solids not listed touch perfectly. One contact per pair.
 
 **Thin wall** (`baffles` of the fluid domain, beside `thermal`, at most 64): a zero-thickness,
-no-slip sheet across the box or part of it, separating the fluid either side, with its conduction
-through the thickness as a conductance per area. Without `thermal` it is a no-slip wall only.
+sheet across the box or part of it, no-slip unless `slip` is set, separating the fluid either side, with its conduction
+through the thickness as a conductance per area. Without `thermal` it is a wall to the flow only.
 
 | Field | Value | Meaning |
 |---|---|---|
@@ -92,6 +92,7 @@ through the thickness as a conductance per area. Without `thermal` it is a no-sl
 | `axis` | `x`, `y` or `z` | The sheet's normal. |
 | `position` | length | Where it crosses the axis: on a lattice face strictly inside the box. |
 | `conductance` | ≥ 0, power per area and temperature | Conductivity over thickness, k / t (or 1 / R); 0 insulates. |
+| `slip` | true or false (the default) | The fluid slides along both sides without friction instead of sticking to them. Along the sheet's edges, and where it meets a box wall or an obstacle, the diagonal links still bounce back. |
 | `min`, `max` | [x, y, z] each, both or neither | The sheet is the part of its plane inside this box: a partition with an opening, a deflector. The sides along the sheet lie on lattice faces, and `position` is between the two. Left out, the whole plane. |
 
 Sheets in one domain are parallel and do not overlap; two on the same lattice face can leave a slit
@@ -229,7 +230,7 @@ the domain.
 
 **Thin walls.** A sheet sits on a lattice face, where the halfway rules put a wall. Every
 momentum link that crosses it bounces back on its own side (Ladd 1994), so no fluid crosses it
-and it takes no cells. On the scalar lattice the two populations a (leaving the low side) and b
+and it takes no cells. A slip sheet reflects it specularly instead, from the cell beside on the same side. On the scalar lattice the two populations a (leaving the low side) and b
 (leaving the high side) through each face return as a − H and b + H, and the anti-bounce-back
 relation (Krüger et al. 2017, ch. 8) gives the two surface temperatures, T_low = 4 (2a − H) and
 T_high = 4 (2b + H) with the weight 1/8. Fourier's law through the sheet, H = G (T_low − T_high),
@@ -463,6 +464,7 @@ heavy).
 | Moving fluid either side, G 0, 0.05, 10¹² | each passage's mass; total heat; G = 0 passes none | 1e-11 | `baffle_conserves_heat_and_each_passages_mass` |
 | A thin wall through commands | units in and out; side difference = flux / G; refusals | 1e-9 | `a_thin_wall_reports_both_sides` (engine) |
 | Sheet that meets three obstacles, every wall treatment | each side is the flow and temperature of a box of its own with a wall there | 1e-12 | `a_sheet_meets_obstacles_as_a_wall_would` |
+| Slip sheet between walls, flow driven by a body force | u = g y (2h − y) / (2ν) on each side, no drag on the sheet | 1e-8 m/s | `a_slip_sheet_takes_no_shear` |
 | Conducting sheet beside an insulating post | q = ΔT / (L/k_f + 1/G) over the sheet's own faces; side temperatures | 1e-9 | `a_sheet_conducts_only_beside_an_obstacle` |
 | Powered die and lid, contact | solids gain power less what leaves, every step | 1e-9 | `heat_crosses_a_contact_conserved_and_a_contact_must_touch` |
 | Heat-generating slab | half the power to each plate; parabola, error s Δx² / (8 k_s), second order | 1e-6; 2 %; order > 1.8 | `a_heat_generating_slab_balances_and_converges` |

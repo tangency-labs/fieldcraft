@@ -490,7 +490,15 @@ fn a_thin_wall_between_two_streams_resumes_bit_for_bit() {
     d.faces.z_min = FaceCondition::Periodic {};
     d.faces.z_max = FaceCondition::Periodic {};
     d.thermal = Some(FluidThermal { initial_temperature: 1.5, temperature_zero: 0.0, ..FluidThermal::default() });
-    d.baffles = vec![ThinWall { name: "Sheet".into(), axis: fieldcraft_model::Axis::Y, position: height, min: None, max: None, conductance: 0.05 }];
+    d.baffles = vec![ThinWall {
+        name: "Sheet".into(),
+        axis: fieldcraft_model::Axis::Y,
+        position: height,
+        slip: false,
+        min: None,
+        max: None,
+        conductance: 0.05,
+    }];
     let end = |name: &str, right: bool, upper: bool, inflow: Option<(f64, f64)>| {
         let (x, y) = (if right { length } else { 0.0 }, if upper { height } else { 0.0 });
         let condition = match inflow {

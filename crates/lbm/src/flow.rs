@@ -1430,7 +1430,7 @@ impl Flow {
             let p = [ijk[0] as i64, ijk[1] as i64, ijk[2] as i64];
             for q in 1..Q {
                 let cq = C[q];
-                let sheet = baffles.iter().find_map(|b| b.group_for(ijk, cq));
+                let sheet = baffles.iter().find_map(|b| b.group_for(ijk, cq).map(|group| (group, b.slips(ijk, cq))));
                 let mut s = [p[0] - i64::from(cq[0]), p[1] - i64::from(cq[1]), p[2] - i64::from(cq[2])];
                 let mut wrapped = false;
                 let mut crossed: [Option<BoxFace>; 3] = [None; 3];
@@ -1447,12 +1447,24 @@ impl Flow {
                 let crossed_faces = || crossed.iter().flatten().copied();
                 // A sheet lies between the cell and a solid one: the obstacle's surface, at rest where the sheet is.
                 let solid_across = sheet.is_some() && crossed_faces().next().is_none() && !fluid.get(index(s) as usize).copied().unwrap_or(false);
-                if let Some(group) = sheet.filter(|_| !solid_across) {
+                if let Some((group, slips)) = sheet.filter(|_| !solid_across) {
                     // Through a sheet: bounce-back at it, or at its edge on a box wall, the wall's
-                    // (with a moving wall's term, its force to the wall).
+                    // (with a moving wall's term, its force to the wall). A slip sheet reflects from the cell beside
+                    // on this side, where that one and the one across from this cell are fluid too.
+                    let mirror = slips.filter(|_| crossed_faces().next().is_none()).and_then(|a| {
+                        let (mut beside, mut across) = (s, p);
+                        (beside[a], across[a]) = (p[a], s[a]);
+                        let open = [beside, across].iter().all(|m| fluid.get(index(*m) as usize).copied().unwrap_or(false));
+                        let mut turned = cq;
+                        turned[a] = -turned[a];
+                        let q = C.iter().position(|v| *v == turned)?;
+                        let to = beside.map(|v| v as usize);
+                        let rim = has_openings && BoxFace::ALL.into_iter().any(|f| crate::opening_rim(&opened, f, grid.cells, ijk, to));
+                        (open && !rim).then(|| Rule::Reflect { from: index(beside), q: q as u8, group })
+                    });
                     let rule = match crossed_faces().filter(|f| !opened(*f, ijk)).find_map(|f| wall_velocity(f).map(|u| (f, u))) {
                         Some((face, u)) => Rule::Bounce { group: face.index() as u32, du: moving_wall(q, u) },
-                        None => Rule::Bounce { group, du: 0.0 },
+                        None => mirror.unwrap_or(Rule::Bounce { group, du: 0.0 }),
                     };
                     links.push(Link { cell: cell as u32, q: q as u8, rule });
                     continue;

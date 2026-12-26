@@ -501,7 +501,7 @@ impl ThermalContact {
     }
 }
 
-/// A planar, no-slip sheet between fluid cells, across the whole box or part of it. Its position must lie on a
+/// A planar sheet between fluid cells, no-slip or slip, across the whole box or part of it. Its position must lie on a
 /// lattice face. The sheet has no thermal storage or in-plane conduction.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -511,6 +511,9 @@ pub struct ThinWall {
     pub position: f64,
     /// Conductance per area (W/(m² K)); zero is an insulating baffle.
     pub conductance: f64,
+    /// Whether the fluid slides along it without friction on both sides, instead of sticking to it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub slip: bool,
     /// The sheet is the part of its plane inside the box from `min` to `max`, whose sides along the sheet lie on lattice
     /// faces; both left out, the whole plane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
