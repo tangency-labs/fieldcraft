@@ -228,7 +228,7 @@ fn mcp(args: &[String], out: &mut impl Write) -> Result<(), Error> {
     // `serve` returns a failed read of stdin and a failed write of a reply alike, and it stops
     // at the first one; only the writer knows which one it was.
     let mut out = Noting { out, failed: false };
-    match server.serve(io::stdin().lock(), &mut out) {
+    match server.serve(io::BufReader::new(io::stdin()), &mut out) {
         Ok(()) => Ok(()),
         Err(e) if out.failed => Err(Error::Output(e)),
         Err(e) => Err(Error::Message(format!("mcp: {e}"))),
