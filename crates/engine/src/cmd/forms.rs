@@ -4646,6 +4646,29 @@ pub const REACTIONS: &[Field] = &[
     int("frame", "Frame", 0, 1_000_000_000)
         .help("Nonlinear static steps: the frame (converged increment) whose reactions to sum; the final state when empty."),
 ];
+pub const RESULTS_FREE_BODY: &[Field] = &[
+    SOLVED,
+    choice("plane", "Plane", &[("x", "Normal to X"), ("y", "Normal to Y"), ("z", "Normal to Z")])
+        .help("The cut plane normal to an axis (elements are partitioned by centroid and summed at the shared boundary nodes; optional At and Flip)."),
+    num("at", "At", D::Length).help("Where the plane crosses the axis.").hint("the middle of the mesh"),
+    flag("flip", "Flip").help("Reverse the cut plane normal."),
+    xyz("origin", "Origin", D::Length)
+        .help("A point on the partitioning plane of any direction (with Normal, instead of Plane); the resultant is summed at the element boundaries between the two sides."),
+    vector("normal", "Normal", D::None, &["X", "Y", "Z"]).help("Direction of the cut plane normal."),
+    reference("datum", "Datum plane", C::DatumPlane).help("A named datum plane to cut by (instead of Plane or Origin/Normal)."),
+    reference("tie", "Tie", C::Tie).help("A mortar tie whose transmitted force and moment to sum (instead of a cut plane)."),
+    reference("body", "Body", C::Body).help("Limit a cut to the elements of this body; every element when empty.").hint("every element"),
+    reference("set", "Set", C::Set).help("Limit a cut to the elements of this set (instead of Body)."),
+    xyz("about", "Moment point", D::Length)
+        .help("The point moments are taken about; the centroid of the cut or tied nodes when empty.")
+        .hint("centroid of cut or tied nodes"),
+    choice(
+        "side",
+        "Side",
+        &[("negative", "Negative (−normal, cut)"), ("positive", "Positive (+normal, cut)"), ("secondary", "Secondary (tie)"), ("main", "Main (tie)")],
+    )
+    .help("Which side supplies the reported resultant (`negative`/`positive` for a cut plane, `secondary`/`main` for a `tie`)."),
+];
 
 #[cfg(test)]
 mod tests {

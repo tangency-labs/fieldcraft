@@ -76,6 +76,11 @@ pub struct Resolved {
     /// apply, so every one of them distributes a load the same way. A force or traction gives
     /// force components, a moment moment components.
     pub nodal_loads: BTreeMap<String, Vec<(u32, [f64; 3])>>,
+    /// Per-element breakdown of face- and edge-distributed entries in [`Self::nodal_loads`]:
+    /// `(element_label, node_label, [fx, fy, fz])` (or moments for `Load::Moment`), so the solver
+    /// can assemble both the global load vector and per-element free-body loads from one source.
+    /// Summing each load's entries by node label gives its entry in [`Self::nodal_loads`].
+    pub element_nodal_loads: BTreeMap<String, Vec<(u32, u32, [f64; 3])>>,
     /// Every point mass at every node of its target, by definition name, then node.
     pub masses: Vec<crate::ResolvedMass>,
     /// Every spring and dashpot at every node of its target (or between its two ends), by
@@ -776,10 +781,22 @@ impl Model {
 
         // Loads.
         let mut nodal_loads = BTreeMap::new();
+        let mut element_nodal_loads = BTreeMap::new();
         for (name, load) in &self.loads {
             let subject = format!("load `{name}`");
-            match self.nodal_values(load, &resolved) {
-                Ok(Some(values)) => {
+            match self.element_nodal_values(load, &resolved) {
+                Ok(Some(crate::nodal::ElementNodalLoad::ByElement(entries))) => {
+                    let mut sum: BTreeMap<u32, [f64; 3]> = BTreeMap::new();
+                    for &(_, label, v) in &entries {
+                        let slot = sum.entry(label).or_default();
+                        for (s, x) in slot.iter_mut().zip(v) {
+                            *s += x;
+                        }
+                    }
+                    nodal_loads.insert(name.clone(), sum.into_iter().collect());
+                    element_nodal_loads.insert(name.clone(), entries);
+                }
+                Ok(Some(crate::nodal::ElementNodalLoad::Nodal(values))) => {
                     nodal_loads.insert(name.clone(), values);
                 }
                 Ok(None) => {}
@@ -1132,6 +1149,7 @@ impl Model {
         }
 
         resolved.nodal_loads = nodal_loads;
+        resolved.element_nodal_loads = element_nodal_loads;
         let mut out = d.0;
         out.sort_by_key(|a| a.severity);
         (resolved, out)
@@ -1371,9 +1389,11 @@ impl Model {
         (masses, springs, connectors)
     }
 
-    /// A force, moment, traction, hydrostatic pressure, bearing load or remote load as nodal
-    /// values (`None` for other loads), or why it cannot be distributed.
-    fn nodal_values(&self, load: &Load, r: &Resolved) -> std::result::Result<Option<Vec<(u32, [f64; 3])>>, String> {
+    /// A force, moment, traction, hydrostatic pressure, bearing load or remote load as
+    /// element-attributed face/edge contributions or purely nodal values (`None` for other loads),
+    /// or why it cannot be distributed.
+    fn element_nodal_values(&self, load: &Load, r: &Resolved) -> std::result::Result<Option<crate::nodal::ElementNodalLoad>, String> {
+        use crate::nodal::ElementNodalLoad;
         let scale = |v: [f64; 3], k: f64| v.map(|c| c * k);
         let (target, vector, distribution) = match load {
             Load::Force { target, vector, distribution } | Load::Moment { target, vector, distribution } => (target, *vector, *distribution),
@@ -1383,18 +1403,38 @@ impl Model {
                 if faces.is_empty() && edges.is_empty() {
                     return Err(format!("set `{set}` has no element faces (or 2D element edges) to load"));
                 }
-                let w = if faces.is_empty() { self.edge_weights(&edges, &r.planar) } else { self.surface_weights(faces) };
-                return Ok(Some(w.map_err(|e| e.to_string())?.into_iter().map(|(n, a)| (n, scale(*vector, a))).collect()));
+                let per_elem = if faces.is_empty() { self.planar_edge_weights(&edges, &r.planar) } else { self.face_weights(faces) };
+                let entries = per_elem
+                    .map_err(|e| e.to_string())?
+                    .into_iter()
+                    .flat_map(|(elem, nodes)| nodes.into_iter().map(move |(n, a)| (elem, n, scale(*vector, a))))
+                    .collect();
+                return Ok(Some(ElementNodalLoad::ByElement(entries)));
             }
             Load::HydrostaticPressure { set, density, level, gravity, up } => {
-                return self.hydrostatic_values(set, *density, *level, *gravity, *up, r).map(Some);
+                return self.hydrostatic_element_values(set, *density, *level, *gravity, *up, r).map(|e| Some(ElementNodalLoad::ByElement(e)));
             }
-            Load::BearingLoad { set, origin, axis, force } => return self.bearing_values(set, *origin, *axis, *force, r).map(Some),
+            Load::BearingLoad { set, origin, axis, force } => {
+                return self.bearing_element_values(set, *origin, *axis, *force, r).map(|e| Some(ElementNodalLoad::ByElement(e)));
+            }
             Load::RemoteLoad { set, point, force, moment } => {
                 let empty = ResolvedSet::default();
-                return self.remote_values(set, r.sets.get(set).unwrap_or(&empty), *point, *force, *moment).map(Some);
+                return self.remote_element_values(set, r.sets.get(set).unwrap_or(&empty), *point, *force, *moment).map(Some);
             }
-            _ => return Ok(None),
+            Load::Pressure { .. }
+            | Load::Gravity { .. }
+            | Load::BodyForce { .. }
+            | Load::Centrifugal { .. }
+            | Load::SurfaceFlux { .. }
+            | Load::Convection { .. }
+            | Load::Radiation { .. }
+            | Load::HeatSource { .. }
+            | Load::CurrentDensity { .. }
+            | Load::Temperature { .. }
+            | Load::TemperatureField { .. }
+            | Load::PipePressure { .. }
+            | Load::Dipole { .. }
+            | Load::PlaneWave { .. } => return Ok(None),
         };
         let empty = ResolvedSet::default();
         let set = match target {
@@ -1402,7 +1442,7 @@ impl Model {
                 return r
                     .reference_point_nodes
                     .get(rp)
-                    .map(|n| Some(vec![(*n, vector)]))
+                    .map(|n| Some(ElementNodalLoad::Nodal(vec![(*n, vector)])))
                     .ok_or_else(|| format!("reference point `{rp}` has no node"));
             }
             Target::Set(s) => r.sets.get(s).unwrap_or(&empty),
@@ -1413,22 +1453,24 @@ impl Model {
         }
         let edges = if set.faces.is_empty() { r.planar_edges(name) } else { Vec::new() };
         if r.twist && matches!(load, Load::Moment { .. }) {
-            return self.torque_values(name, set, &edges, vector, distribution, r).map(Some);
+            return self.torque_values(name, set, &edges, vector, distribution, r).map(|v| Some(ElementNodalLoad::Nodal(v)));
         }
         Ok(Some(match distribution {
-            Distribution::PerNode => set.nodes.iter().map(|n| (*n, vector)).collect(),
+            Distribution::PerNode => ElementNodalLoad::Nodal(set.nodes.iter().map(|n| (*n, vector)).collect()),
             Distribution::Total if set.faces.is_empty() && edges.is_empty() => {
                 let share = 1.0 / set.nodes.len() as f64;
-                set.nodes.iter().map(|n| (*n, scale(vector, share))).collect()
+                ElementNodalLoad::Nodal(set.nodes.iter().map(|n| (*n, scale(vector, share))).collect())
             }
             Distribution::Total => {
-                let w = if edges.is_empty() { self.surface_weights(&set.faces) } else { self.edge_weights(&edges, &r.planar) };
-                let w = w.map_err(|e| e.to_string())?;
-                let area: f64 = w.values().sum();
+                let per_elem = if edges.is_empty() { self.face_weights(&set.faces) } else { self.planar_edge_weights(&edges, &r.planar) };
+                let per_elem = per_elem.map_err(|e| e.to_string())?;
+                let area: f64 = per_elem.iter().flat_map(|(_, nodes)| nodes.iter().map(|(_, a)| *a)).sum();
                 if !(area > 0.0 && area.is_finite()) {
                     return Err(format!("the faces of set `{name}` have no area to share the load by"));
                 }
-                w.into_iter().map(|(n, a)| (n, scale(vector, a / area))).collect()
+                let entries =
+                    per_elem.into_iter().flat_map(|(elem, nodes)| nodes.into_iter().map(move |(n, a)| (elem, n, scale(vector, a / area)))).collect();
+                ElementNodalLoad::ByElement(entries)
             }
         }))
     }

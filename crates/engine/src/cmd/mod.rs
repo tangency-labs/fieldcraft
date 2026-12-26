@@ -47,6 +47,7 @@ mod external;
 mod fluid_forces;
 mod fluid_measure;
 mod fluid_region;
+mod free_body;
 mod library;
 mod midsurface;
 mod mirror;
@@ -337,6 +338,7 @@ pub static ALL: &[CommandSpec] = &[
     results::SURFACE,
     results::STREAMLINES,
     results::REACTIONS,
+    free_body::FREE_BODY,
     fluid_measure::MEASURE,
     fluid_forces::FORCES,
     results::EXPORT_CSV,
