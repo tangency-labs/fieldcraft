@@ -1183,17 +1183,21 @@ impl FluidDomain {
         out
     }
 
+    /// The box faces with a heat flux that the fluid passes: the solver takes none there.
+    pub fn misplaced_fluxes(&self) -> impl Iterator<Item = BoxFace> + '_ {
+        let through =
+            |f: BoxFace| matches!(self.faces.get(f), FaceCondition::Velocity { .. } | FaceCondition::Pressure { .. } | FaceCondition::Periodic {});
+        let flux = move |f: BoxFace| self.thermal.as_ref().is_some_and(|t| matches!(t.faces.get(f), ThermalCondition::Flux { .. }));
+        BoxFace::ALL.into_iter().filter(move |&f| through(f) && flux(f))
+    }
+
     /// [`Self::setup_warnings`] about the heat of a domain with heat: a source of it, a way out for it, and
     /// a heat flux on a face the solver takes none on.
     pub fn heat_warnings(&self) -> Vec<String> {
         let mut out = Vec::new();
         let Some(t) = self.thermal.as_ref() else { return out };
-        for face in BoxFace::ALL {
-            let through =
-                matches!(self.faces.get(face), FaceCondition::Velocity { .. } | FaceCondition::Pressure { .. } | FaceCondition::Periodic {});
-            if through && matches!(t.faces.get(face), ThermalCondition::Flux { .. }) {
-                out.push(format!("box face {}: a heat flux goes on a wall, not on an inlet, outlet or periodic face", face.name()));
-            }
+        for face in self.misplaced_fluxes() {
+            out.push(format!("box face {}: a heat flux goes on a wall, not on an inlet, outlet or periodic face", face.name()));
         }
         // The least heat put in less the most taken out, and whether more may go in than that counts: some areas and shares
         // only the solver knows.
@@ -1629,17 +1633,27 @@ impl Model {
 
     /// Set (or, with `None`, clear) the temperature limit of one of a domain's conducting solids.
     pub fn set_component_limit(&mut self, name: &str, body: &str, limit: Option<f64>) -> Result<()> {
+        self.change_solid(name, body, "temperature to limit", |solid| solid.limit = limit)
+    }
+
+    /// Set the heat one of a domain's conducting solids generates (W; negative draws heat out).
+    pub fn set_component_power(&mut self, name: &str, body: &str, power: f64) -> Result<()> {
+        self.change_solid(name, body, "power to set", |solid| solid.power = power)
+    }
+
+    /// Change one of a domain's conducting solids; `what` is what a body that is not one lacks.
+    fn change_solid(&mut self, name: &str, body: &str, what: &str, change: impl FnOnce(&mut ConductingSolid)) -> Result<()> {
         let mut d = self.fluid_domains.get(name).cloned().ok_or_else(|| Error::NotFound(format!("fluid domain `{name}`")))?;
         let solid = d.thermal.as_mut().and_then(|t| t.solids.iter_mut().find(|c| c.body == body)).ok_or_else(|| {
             context(
                 "fluid domain",
                 name,
                 Error::Invalid(format!(
-                    "`{body}` is not a conducting solid of the domain, so it has no temperature to limit (list it in the thermal settings' `solids`)"
+                    "`{body}` is not a conducting solid of the domain, so it has no {what} (list it in the thermal settings' `solids`)"
                 )),
             )
         })?;
-        solid.limit = limit;
+        change(solid);
         self.replace_fluid_domain(name, d)
     }
 
@@ -1927,6 +1941,13 @@ mod tests {
         assert!(e.contains("`Nope` is not a conducting solid"), "{e}");
         assert!(m.set_component_limit("Flow", "Sink", Some(-1.0)).is_err());
         assert!(m.set_component_limit("Nope", "Sink", Some(358.15)).is_err());
+        m.set_component_power("Flow", "Sink", 12.5).unwrap();
+        let power = |m: &Model| m.fluid_domain("Flow").and_then(|d| d.solids().find(|c| c.body == "Sink")).map(|c| c.power);
+        assert_eq!(power(&m), Some(12.5));
+        assert!(m.set_component_power("Flow", "Sink", f64::NAN).is_err());
+        let e = m.set_component_power("Flow", "Nope", 1.0).unwrap_err().to_string();
+        assert!(e.contains("`Nope` is not a conducting solid of the domain, so it has no power to set"), "{e}");
+        assert_eq!(power(&m), Some(12.5));
     }
 
     #[test]

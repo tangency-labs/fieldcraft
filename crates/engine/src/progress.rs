@@ -96,9 +96,26 @@ impl Stage {
         }
     }
 
-    /// Where that command is on the toolbar ("Properties › Material").
-    fn place(self) -> String {
-        let command = self.command();
+    /// The command it starts for these domains (the one its warning names, else all): the heat comes from the
+    /// conducting solids' power when there are some and none has any yet.
+    fn command_for<'a>(self, domains: impl Iterator<Item = &'a FluidDomain>) -> &'static str {
+        if self != Stage::Heat {
+            return self.command();
+        }
+        let (mut solids, mut heated) = (0usize, false);
+        for d in domains {
+            // A flux on a face that takes none is what is warned of first, and is the face's to change.
+            if d.misplaced_fluxes().next().is_some() {
+                return self.command();
+            }
+            solids += d.solids().count();
+            heated |= d.solids().any(|s| s.power != 0.0);
+        }
+        if solids > 0 && !heated { "model.fluid_domain.power" } else { self.command() }
+    }
+
+    /// Where `command` is on the toolbar ("Properties › Material").
+    fn place(command: &str) -> String {
         crate::catalogue::entry_of(command).map_or_else(|| command.to_string(), |e| format!("{} › {}", e.tab.label(), e.label))
     }
 
@@ -190,14 +207,19 @@ impl Session {
             .map(|&stage| {
                 let r = stage.requirement();
                 // What a domain's flow or heat still misses: once solved, it was meant.
-                let missing = match stage {
+                let warned = match stage {
                     Stage::Flow | Stage::Heat => domains.iter().filter(|(name, _)| !solved(name)).find_map(|(name, d)| {
                         let said = if stage == Stage::Flow { d.flow_warnings() } else { d.heat_warnings() };
-                        said.into_iter().next().map(|w| format!("{name}: {w}"))
+                        said.into_iter().next().map(|w| (d, format!("{name}: {w}")))
                     }),
-                    // The form starts at a static step, which a fluid model has no use for.
-                    Stage::Step if fluid => Some("a fluid model takes a step of the `fluid` procedure, on its domain".into()),
                     _ => None,
+                };
+                let (warned, missing) = warned.unzip();
+                // The form starts at a static step, which a fluid model has no use for.
+                let missing = if fluid && stage == Stage::Step {
+                    Some("a fluid model takes a step of the `fluid` procedure, on its domain".to_string())
+                } else {
+                    missing
                 };
                 let done = match stage {
                     Stage::Geometry => r.met(self) || analysable,
@@ -214,7 +236,10 @@ impl Session {
                     Stage::Loads => modal_only || driven || dynamic_only,
                     _ => false,
                 };
-                let command = stage.command();
+                let command = match warned {
+                    Some(d) => stage.command_for(std::iter::once(d)),
+                    None => stage.command_for(domains.values()),
+                };
                 let blocked = match crate::find_command(command).map(|spec| self.availability(spec)) {
                     Some(Err(u)) => Some(u.lines()),
                     _ if stage == Stage::Solve => first_error.clone(),
@@ -236,7 +261,7 @@ impl Session {
                     next_given = true;
                     (Status::Next, missing)
                 };
-                StageState { stage, label: stage.label(), status, command, place: stage.place(), detail }
+                StageState { stage, label: stage.label(), status, command, place: Stage::place(command), detail }
             })
             .collect()
     }
@@ -386,6 +411,30 @@ mod tests {
         run(&mut s, "model.step.create", json!({"name": "Flow", "procedure": {"type": "fluid", "domain": "Duct", "steps": 10, "frames": 1}}));
         assert_eq!(at(&s, Stage::Solve).status, Next);
         assert_eq!(s.progress().len(), Stage::FLUID.len());
+    }
+
+    /// The heat stage starts with the power of a domain's solids while none has any, then with its faces.
+    #[test]
+    fn unpowered_solids_are_given_their_power_first() {
+        let mut d: FluidDomain = serde_json::from_value(json!({"material": "Air", "min": [0, 0, 0], "max": [1, 1, 1], "spacing": 0.1})).unwrap();
+        let command = |d: &FluidDomain| Stage::Heat.command_for(std::iter::once(d));
+        assert_eq!(command(&d), "model.fluid_domain.thermal_boundary");
+        let solid = |power: f64| json!({"body": "Die", "material": "Silicon", "power": power});
+        d.thermal = Some(serde_json::from_value(json!({"initial_temperature": 293.15, "solids": [solid(0.0), solid(0.0)]})).unwrap());
+        assert_eq!(command(&d), "model.fluid_domain.power");
+        assert_eq!(Stage::Flow.command_for(std::iter::once(&d)), "model.fluid_domain.boundary");
+        assert!(crate::find_command(command(&d)).is_some());
+        assert_eq!(Stage::place(command(&d)), Stage::place("model.fluid_domain.boundary"));
+        d.thermal = Some(serde_json::from_value(json!({"initial_temperature": 293.15, "solids": [solid(0.0), solid(5.0)]})).unwrap());
+        assert_eq!(command(&d), "model.fluid_domain.thermal_boundary");
+        // A flux on an inlet is warned of first, and no power removes it.
+        d.thermal = Some(
+            serde_json::from_value(json!({"initial_temperature": 293.15, "solids": [solid(0.0)], "faces": {"x_min": {"type": "flux", "value": 0}}}))
+                .unwrap(),
+        );
+        d.faces.x_min = serde_json::from_value(json!({"type": "velocity", "velocity": [1, 0, 0]})).unwrap();
+        assert!(d.heat_warnings()[0].contains("x_min"));
+        assert_eq!(command(&d), "model.fluid_domain.thermal_boundary");
     }
 
     #[test]
