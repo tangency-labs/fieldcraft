@@ -431,8 +431,17 @@ fn run_nonlinear(s: &mut Session, p: &Value) -> Result<Value> {
     let view_was_empty = s.results_view.is_none();
     let total = solved.len();
     let mut summary = Value::Null;
+    // What the steps solved on the way to the one asked for warn of, with their names.
+    let mut earlier: Vec<(String, String)> = Vec::new();
     for (idx, r) in solved.into_iter().enumerate() {
-        if idx + 1 == total {
+        let own = warnings_with(&r.warnings, &r.table_ranges, s.units(), "the step's heat conduction: ");
+        if idx + 1 < total {
+            earlier.extend(own.into_iter().map(|w| (r.step.clone(), w)));
+        } else {
+            // The step starts from where they ended, and no other reply says how that was. What it
+            // warns of itself is not said twice.
+            let mut warnings: Vec<String> = earlier.iter().filter(|(_, w)| !own.contains(w)).map(|(step, w)| format!("step `{step}`: {w}")).collect();
+            warnings.extend(own);
             let history = r.nonlinear.as_ref();
             summary = json!({
                 "step": r.step,
@@ -467,7 +476,7 @@ fn run_nonlinear(s: &mut Session, p: &Value) -> Result<Value> {
                     "displacement": p.displacement,
                     "reaction": p.reaction,
                 })).collect::<Vec<_>>(),
-                "warnings": warnings_with(&r.warnings, &r.table_ranges, s.units(), "the step's heat conduction: "),
+                "warnings": warnings,
             });
         }
         s.store_result(StepResult::Implicit(ImplicitResult::Static(r)));
@@ -5102,6 +5111,29 @@ pub(crate) mod tests {
         let hist = s.execute("solve.history", &json!({"step": "Service", "sets": ["x10"]})).unwrap();
         let rx_sum = hist["sets"][0]["reaction"].as_array().unwrap().last().unwrap()[0].as_f64().unwrap();
         assert!((rx_sum + 209.744).abs() < 1e-2, "{rx_sum}");
+    }
+
+    /// A step that solves the ones it continues from first passes their warnings on, by the step's
+    /// name: no other reply has them. Solved from a result that is there, whose own solve replied
+    /// with them, it gives its own only.
+    #[test]
+    fn a_continued_step_passes_on_the_warnings_of_the_steps_solved_for_it() {
+        let mut s = Session::default();
+        chained_bar(&mut s);
+        // Nonlinear steps leave an initial field out, and each says so of itself.
+        let field = fieldcraft_model::InitialField::Temperature { values: [(1, 300.0)].into(), source: String::new() };
+        s.model.set_initial_field("Warm", field).unwrap();
+        let warned = |s: &mut Session| -> Vec<String> {
+            let r = s.execute("solve.nonlinear", &json!({"step": "Service"})).unwrap();
+            r["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_string()).collect()
+        };
+        let both = warned(&mut s);
+        let of = |step: &str| format!("step `{step}` starts without them");
+        assert!(both.iter().any(|w| w.starts_with("step `Preload`: the initial fields") && w.contains(&of("Preload"))), "{both:?}");
+        assert!(both.iter().any(|w| w.starts_with("the initial fields") && w.contains(&of("Service"))), "{both:?}");
+        assert!(s.result("Preload").is_some());
+        let one = warned(&mut s);
+        assert!(one.iter().any(|w| w.contains(&of("Service"))) && !one.iter().any(|w| w.contains("Preload")), "{one:?}");
     }
 
     /// #1305: a plastic bar pulled out and pushed back in one step (the `#1304` bar on a load path)
