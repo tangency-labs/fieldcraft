@@ -157,6 +157,11 @@ pub const POOR_ANGLE: f64 = 20.0; // degrees
 /// Two angles facing an edge must add up to this much more than 180° (degrees) for a Delaunay
 /// flip, so round-off cannot flip an edge back and forth.
 const DELAUNAY_SLACK: f64 = 1e-6; // unit-factors: an angle in degrees
+/// Two sides differing in length by less than this share are as long as each other. Chords of angle
+/// θ are shorter than their arc by θ²/24 of it (sin x ≈ x − x³/6, x = θ/2), so two meshes of one arc
+/// agree to this while neither has a chord over √(24 · 0.01) = 28°, thirteen round a circle.
+const SAME_ARC: f64 = 0.01;
+
 /// A triangle's area below which it has none, over the target length h times h + m, m its largest
 /// coordinate. The cross product of two edges of at most h has components with rounding error below
 /// 4ε·h² (each a difference of two products), so a normal below √3 of that (under 8ε·h²) has no
