@@ -367,7 +367,7 @@ fn a_splitter_plate_in_a_duct_gives_two_poiseuille_flows() {
         assert!((fall / exact - 1.0).abs() < 0.015, "{fall} vs {exact}");
     }
     // Too near an open face, or right across the box, it is refused.
-    for (min, max) in [([0.0625, h, 0.0], [1.0, h, dx]), ([1.0, h, 0.0], [2.0, h, dx])] {
+    for (min, max) in [([0.0625, h, 0.0], [1.0, h, dx]), ([1.0, h, 0.0], [1.96875, h, dx])] {
         let mut near = d.clone();
         near.baffles = vec![ThinWall { min: Some(min), max: Some(max), ..plate.clone() }];
         assert!(refused(near).contains("from the inlet or outlet face"));
@@ -382,4 +382,41 @@ fn refused(d: fieldcraft_model::FluidDomain) -> String {
     let mut m = fieldcraft_model::Model::default();
     m.add_material("Fluid", hot_fluid(1.0, 0.1, 0.05)).unwrap();
     m.add_fluid_domain("Flow", d).unwrap_err().to_string()
+}
+
+/// A sheet from the inlet to the outlet parts the box into two ducts that know nothing of each other: at every step each is
+/// the flow in a box of its own with a wall where the sheet is, down to round-off. The passages are 6 and 10 cells high, so
+/// that they differ, and the walls across them make the inlet's filter turn at the sheet in both its passes.
+#[test]
+fn a_sheet_from_inlet_to_outlet_makes_two_separate_ducts() {
+    let (nu, dx) = (0.1, 1.0 / 16.0);
+    let duct = |lo: f64, hi: f64| {
+        let mut d = domain([0.0, lo, 0.0], [1.5, hi, 6.0 * dx], dx);
+        d.faces.x_min = FaceCondition::Velocity { velocity: [0.05, 0.0, 0.0], profile: Default::default() };
+        d.faces.x_max = FaceCondition::Pressure { pressure: 0.0, outflow: Default::default(), sigma: None };
+        d
+    };
+    let dt = dx * dx / (6.0 * nu);
+    let run = |d: fieldcraft_model::FluidDomain| {
+        let (setup, mut flow) = prepare(&model(1.0, nu, d, step(300.0 * dt, dt, None)), &[]);
+        run_all(&setup, &mut flow);
+        flow
+    };
+    let split = 6.0 * dx;
+    let mut whole = duct(0.0, 1.0);
+    whole.baffles = vec![ThinWall { position: split, ..wall(Axis::Y, 0.0) }];
+    let whole = run(whole);
+    for (part, from) in [(run(duct(0.0, split)), 0), (run(duct(split, 1.0)), 6)] {
+        let cells = part.grid().cells;
+        let mut fastest = 0.0f64;
+        for cell in 0..part.grid().len() {
+            let [i, j, k] = part.grid().coords(cell);
+            let (rho, u) = part.moments(cell).unwrap();
+            let (rho2, u2) = whole.moments(whole.grid().index([i, j + from, k])).unwrap();
+            let off = (0..3).map(|a| (u[a] - u2[a]).abs()).fold((rho - rho2).abs(), f64::max);
+            assert!(off < 1e-12, "{cells:?} at {i} {j} {k}: {off}");
+            fastest = fastest.max(u[0]);
+        }
+        assert!(fastest > 0.0);
+    }
 }

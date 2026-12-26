@@ -27,7 +27,7 @@ pub const MAX_OBSTACLES: usize = 1000;
 
 /// Most thin walls in one domain.
 pub const MAX_BAFFLES: usize = 64;
-/// The fewest cells between a baffle and an inlet or outlet face: past the inner cells those faces are worked out from.
+/// The fewest cells between a baffle and an inlet or outlet face it does not reach: past the inner cells those faces are worked out from.
 pub const BAFFLE_CLEARANCE: u64 = 4;
 
 /// Most surface conditions in one domain.
@@ -1063,7 +1063,7 @@ impl FluidDomain {
         Ok(())
     }
 
-    /// Refuses a sheet with these `cells` ([`Self::sheet_cells`]) close to an inlet or outlet face, or across the whole
+    /// Refuses a sheet with these `cells` ([`Self::sheet_cells`]) close to an inlet or outlet face it does not reach, or across the whole
     /// box between them.
     fn check_sheet_clearance(&self, normal: usize, cells: &[[u64; 2]; 3]) -> Result<()> {
         let box_cells = self.cells()?;
@@ -1075,9 +1075,9 @@ impl FluidDomain {
             let a = face.axis();
             let ([lo, hi], n) = (cells.get(a).copied().unwrap_or_default(), box_cells.get(a).copied().unwrap_or(0));
             let gap = if face.is_max() { n.saturating_sub(hi) } else { lo };
-            if gap < BAFFLE_CLEARANCE {
+            if (1..BAFFLE_CLEARANCE).contains(&gap) {
                 return Err(Error::Invalid(format!(
-                    "it is {gap} cells from the inlet or outlet face {}: a sheet needs at least {BAFFLE_CLEARANCE} (give it `min` and `max`)",
+                    "it is {gap} cells from the inlet or outlet face {}: a sheet reaches it or stays at least {BAFFLE_CLEARANCE} away (set its `min` and `max`)",
                     face.name()
                 )));
             }

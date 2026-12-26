@@ -100,6 +100,14 @@ impl Baffle {
         Ok(out)
     }
 
+    /// Whether the sheet lies between the cells `a` and `b`, side by side along one axis.
+    pub fn separates(&self, a: [usize; 3], b: [usize; 3]) -> bool {
+        let (lo, hi) = (a[self.axis].min(b[self.axis]), a[self.axis].max(b[self.axis]));
+        lo + 1 == self.layer
+            && hi == self.layer
+            && self.span.iter().enumerate().all(|(k, &[from, to])| (from..to).contains(&a[(self.axis + 1 + k) % 3]))
+    }
+
     /// The source coordinate is unwrapped: crossing a tangential periodic seam
     /// does not change which side of this sheet owns a diagonal population. Beyond
     /// the sheet's edges, `None`: a link passes when neither of its columns has the sheet.
