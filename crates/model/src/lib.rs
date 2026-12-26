@@ -97,8 +97,8 @@ pub use fluid_regions::{Depth, FluidRegion, PeriodicPair, RegionBoundary, Region
 pub use fluid_zones::{ActuatorDisk, Axis, Fan, FanDirection, PorousZone, Resistance};
 pub use fluids::{
     AbsorbingLayer, BoxFace, BoxFaces, BoxThermalFaces, ConductingSolid, FaceCondition, FluidBoundary, FluidDomain, FluidThermal, FreeSurface,
-    GHOST_LAYERS, LiquidRegion, MAX_REFINEMENT_LEVELS, Outflow, Profile, REFINEMENT_MARGIN, Refinement, RefinementBox, SurfaceBoundary,
-    SurfaceCondition, SurfaceThermalBoundary, ThermalCondition, ThermalContact, ThinWall,
+    GHOST_LAYERS, LiquidRegion, MAX_REFINEMENT_LEVELS, Outflow, Profile, REFINEMENT_MARGIN, Refinement, RefinementBox, SharedFluidWall,
+    SurfaceBoundary, SurfaceCondition, SurfaceThermalBoundary, ThermalCondition, ThermalContact, ThinWall,
 };
 pub use geometry::{BodyMesh, Classification, Entity, GeometryRef};
 pub use geometry_names::NameUse;
@@ -489,8 +489,19 @@ impl TryFrom<ModelData> for Model {
         for (n, v) in d.initial_fields {
             m.set_initial_field(&n, v)?;
         }
-        for (n, v) in d.fluid_domains {
+        // A wall shared with another domain names it, so the walls go in once every domain is there.
+        let mut sharing = Vec::new();
+        for (n, mut v) in d.fluid_domains {
+            if v.thermal.as_ref().is_some_and(|t| !t.shared.is_empty()) {
+                sharing.push((n.clone(), v.clone()));
+                if let Some(t) = &mut v.thermal {
+                    t.shared.clear();
+                }
+            }
             m.add_fluid_domain(&n, v)?;
+        }
+        for (n, v) in sharing {
+            m.replace_fluid_domain(&n, v)?;
         }
         for (n, v) in d.fluid_regions {
             m.add_fluid_region(&n, v)?;

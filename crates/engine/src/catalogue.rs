@@ -860,6 +860,7 @@ pub static CATALOGUE: &[Capability] = &[
         &[
             "model.fluid_domain.thermal_boundary",
             "model.fluid_domain.limit",
+            "model.fluid_domain.shared_wall",
             "model.fluid_domain.absorbing_layer",
             "model.fluid_domain.actuator_disk",
             "model.fluid_region.boundary",
@@ -966,6 +967,7 @@ pub static CATALOGUE: &[Capability] = &[
             "solve.harmonic",
             "solve.explicit",
             "solve.fluid",
+            "solve.fluid.coupled",
             "solve.settings",
             "solve.outlet_reflection",
             "solve.psd",

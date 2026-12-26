@@ -291,6 +291,9 @@ impl Model {
                         swap(domain, from, to);
                     }
                 }
+                for w in self.fluid_domains.values_mut().filter_map(|d| d.thermal.as_mut()).flat_map(|t| &mut t.shared) {
+                    swap(&mut w.with, from, to);
+                }
             }
             Kind::Amplitude => {
                 for a in self.load_amplitudes.values_mut().chain(self.boundary_condition_amplitudes.values_mut()) {

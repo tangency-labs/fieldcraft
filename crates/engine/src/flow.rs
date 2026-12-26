@@ -1160,6 +1160,87 @@ pub(crate) mod tests {
         assert!(r["warnings"].to_string().contains("symmetry plane y_max: it cuts obstacle `Body1` off its middle"), "{}", r["warnings"]);
     }
 
+    /// Two fluids with a shared wall through commands: the conductance is typed with its unit and stored in SI, both steps are
+    /// solved together and keep a result each, `solve.run` solves the pair once, a saved model opens again, editing one step
+    /// makes the other's result stale, and `solve.fluid` refuses one side alone.
+    #[test]
+    fn two_domains_with_a_shared_wall_are_solved_together() {
+        let mut s = crate::Session::default();
+        let domain = |name: &str, material: &str, y: [i32; 2], held: Value| {
+            json!({"command": "model.fluid_domain.create", "params": {"name": name, "material": material, "min": [0, y[0], 0], "max": [2, y[1], 2], "spacing": 1,
+                "faces": {"x_min": {"type": "periodic"}, "x_max": {"type": "periodic"}, "z_min": {"type": "periodic"}, "z_max": {"type": "periodic"}},
+                "thermal": {"initial_temperature": 50, "faces": held}}})
+        };
+        let material = |name: &str, density: f64, heat: Value| json!({"command": "model.material.create", "params": {"name": name, "density": density, "fluid": {"type": "newtonian", "viscosity": density}, "thermal": heat}});
+        let step = |name: &str, steps: u32| json!({"name": name, "procedure": {"type": "fluid", "domain": name, "steps": steps, "time_step": 0.2, "frames": 2}});
+        let script = json!([
+            material("Water", 1e-9, json!({"conductivity": 0.6, "specific_heat": 4.2e9})),
+            material("Oil", 0.8e-9, json!({"conductivity": 0.3, "specific_heat": 2e9})),
+            // (the listing domain comes first in the saved file, before the one it names)
+            domain("Hot", "Water", [8, 16], json!({"y_max": {"type": "temperature", "value": 80}})),
+            domain("Cold", "Oil", [0, 8], json!({"y_min": {"type": "temperature", "value": 20}})),
+            {"command": "model.step.create", "params": step("Hot", 200)},
+            {"command": "model.step.create", "params": step("Cold", 200)},
+        ]);
+        s.run_script(&script).unwrap();
+        assert!(s.execute("solve.fluid.coupled", &json!({})).unwrap_err().to_string().contains("shares a wall"));
+        let wall = json!({"domain": "Cold", "face": "y_max", "with": "Hot", "conductance": "500 W/(m²·K)"});
+        s.execute("model.fluid_domain.shared_wall", &wall).unwrap();
+        let stored = s.model.fluid_domain("Cold").and_then(|d| d.thermal.as_ref()).and_then(|t| t.shared.first()).cloned().unwrap();
+        assert!((stored.conductance - 500.0).abs() < 1e-9 && stored.with == "Hot", "{stored:?}");
+        for step in ["Hot", "Cold"] {
+            let e = s.execute("solve.fluid", &json!({"step": step})).unwrap_err().to_string();
+            assert!(e.contains("solve.fluid.coupled"), "{e}");
+        }
+        assert!(s.execute("model.fluid_domain.delete", &json!({"name": "Hot"})).unwrap_err().to_string().contains("Cold"));
+
+        let r = s.execute("solve.run", &json!({})).unwrap();
+        let steps = r["steps"].as_array().unwrap();
+        assert_eq!(steps.len(), 1, "the pair is solved once: {r}");
+        let one = &steps[0]["summary"];
+        assert_eq!(one["steps"], json!(["Cold", "Hot"]));
+        let power = one["wall"]["power"].as_f64().unwrap();
+        let [cold, hot] = [0, 1].map(|i| one["wall"]["temperature"][i].as_f64().unwrap());
+        assert!(20.0 < cold && cold < hot && hot < 80.0 && power < 0.0, "{one}");
+        // 500 W/(m²·K) is 0.5 mW/(mm²·K), over 2 mm × 2 mm
+        assert!((power / (0.5 * 4.0 * (cold - hot)) - 1.0).abs() < 1e-9, "{one}");
+        for (flow, face, sign) in [(0, "y_max", 1.0), (1, "y_min", -1.0)] {
+            let heat = one["flows"][flow]["heat"].as_array().unwrap().iter().find(|h| h["name"] == face).unwrap();
+            assert!((heat["final"].as_f64().unwrap() / (sign * power) - 1.0).abs() < 1e-9, "{heat}");
+        }
+        let direct = s.execute("solve.fluid.coupled", &json!({"step": "Hot"})).unwrap();
+        assert_eq!(direct["wall"], one["wall"]);
+
+        let dir = crate::tests::TempDir::new();
+        let path = dir.path().join("exchanger.fieldcraft");
+        s.execute("file.save", &json!({"path": path})).unwrap();
+        let mut again = crate::Session::default();
+        again.execute("file.open", &json!({"path": path})).unwrap();
+        assert_eq!(again.model.fluid_domain("Cold"), s.model.fluid_domain("Cold"));
+        let measure = json!({"step": "Hot"});
+        assert_eq!(again.execute("results.fluid.measure", &measure).unwrap(), s.execute("results.fluid.measure", &measure).unwrap());
+        s.execute("model.step.edit", &step("Cold", 100)).unwrap();
+        assert!(s.execute("results.fluid.measure", &measure).unwrap_err().to_string().contains("stale"));
+        assert!(s.execute("solve.fluid.coupled", &json!({})).unwrap_err().to_string().contains("same end time"));
+
+        s.execute("model.rename", &json!({"kind": "fluid_domain", "from": "Hot", "to": "Coolant"})).unwrap();
+        assert_eq!(s.model.fluid_domain("Cold").and_then(|d| d.thermal.as_ref()).and_then(|t| t.shared.first()).unwrap().with, "Coolant");
+        for bad in [
+            json!({"domain": "Cold", "face": "y_max", "with": "Cold", "conductance": 1}),
+            json!({"domain": "Cold", "face": "y_max", "with": "None", "conductance": 1}),
+            json!({"domain": "Cold", "face": "y_min", "with": "Coolant", "conductance": 1}),
+            json!({"domain": "Cold", "face": "y_max", "with": "Coolant", "conductance": 0}),
+            json!({"domain": "Cold", "face": "y_max", "with": "Coolant"}),
+            json!({"domain": "Cold", "face": "z_max"}),
+        ] {
+            let before = s.model.clone();
+            assert!(s.execute("model.fluid_domain.shared_wall", &bad).is_err(), "{bad}");
+            assert_eq!(s.model, before);
+        }
+        s.execute("model.fluid_domain.shared_wall", &json!({"domain": "Cold", "face": "y_max"})).unwrap();
+        assert!(s.model.shared_fluid_walls("Cold").is_empty());
+    }
+
     /// A thin wall through commands: its position and conductance are typed in the display system
     /// (mm-t-s) or with their unit and stored in SI, the solve reports each side's temperature and
     /// heat flux in the display units (the side-to-side difference is the flux over the

@@ -1995,6 +1995,9 @@ pub struct StepInputs<'a> {
     fluid_domains: &'a BTreeMap<String, crate::FluidDomain>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     fluid_regions: &'a BTreeMap<String, crate::FluidRegion>,
+    /// The fluid steps on the domains that share a wall with this step's: they are solved together.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    shared_wall_steps: Vec<std::borrow::Cow<'a, Step>>,
     /// The step as solved: without its display settings (a saved contour range), which change no result.
     step: std::borrow::Cow<'a, Step>,
     /// The buckling step whose mode perturbs the geometry, when `step` names one as its
@@ -2092,10 +2095,19 @@ impl Model {
             initial_fields: if crate::initial::acts_in(&step.procedure) { &self.initial_fields } else { &NO_FIELDS },
             fluid_domains: &self.fluid_domains,
             fluid_regions: &self.fluid_regions,
+            shared_wall_steps: self.shared_wall_steps(step).into_iter().map(Step::as_solved).collect(),
             step: step.as_solved(),
             imperfection: own.imperfection,
             continues_from,
         })
+    }
+
+    /// The fluid steps on the domains that share a wall with the domain of `step`.
+    pub fn shared_wall_steps(&self, step: &Step) -> Vec<&Step> {
+        let Some(own) = step.procedure.fluid_domain() else { return Vec::new() };
+        let walls = self.shared_fluid_walls(own);
+        let shares = |domain: &str| domain != own && walls.iter().any(|(owner, w)| *owner == domain || w.with == domain);
+        self.steps.iter().filter(|s| s.procedure.fluid_domain().is_some_and(shares)).collect()
     }
 
     fn step_own<'a>(&'a self, step: &'a Step) -> StepOwn<'a> {

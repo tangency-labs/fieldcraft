@@ -203,6 +203,16 @@ pub const FLUID: CommandSpec = CommandSpec {
     run: run_fluid,
 };
 
+pub const FLUID_COUPLED: CommandSpec = CommandSpec {
+    id: "solve.fluid.coupled",
+    label: "Solve Two Fluids Together",
+    params: r#"{"step": "Air" (a fluid step of either domain; the only pair with a shared wall when left out), "with": "Coolant" (the other domain's step; its only one when left out), "max_cells": 16000000 (each), "max_steps": 10000000, "max_cell_updates": 1e12, "max_frame_bytes": 2e9, "threads": 8, "estimate": false} — solves the fluid steps of two domains with a shared wall (model.fluid_domain.shared_wall) together, on the CPU: a heat exchanger's two passages, each with its own fluid, exchanging heat through the wall at every time step. Both steps need the same end time and take the shorter time step; with `steady` stop rules (on both) the run ends when both are steady. Each step keeps its own result. The reply has the power through the wall from the first step's domain into the other's, the wall's two mean surface temperatures, and each flow's solve.fluid reply"#,
+    form: Some(super::forms::SOLVE_FLUID_COUPLED),
+    kind: CommandKind::Model,
+    requires: &[Requirement::FluidAnalysis, Requirement::Step],
+    run: run_fluid_coupled,
+};
+
 pub const PROBE: CommandSpec = CommandSpec {
     id: "solve.probe",
     label: "Probe Results",
@@ -301,6 +311,7 @@ fn run_all(s: &mut Session, _: &Value) -> Result<Value> {
         .iter()
         .map(|st| {
             let (solve, id): (Solve, &str) = match st.procedure {
+                Procedure::Fluid { .. } if shares_wall(s, st) => (run_fluid_coupled, "solve.fluid.coupled"),
                 Procedure::Static {} | Procedure::CoupledTemperatureDisplacement {} => (run_static, "solve.static"),
                 Procedure::HeatTransfer { .. } => (run_heat, "solve.heat"),
                 Procedure::Frequency { .. } => (run_frequency, "solve.frequency"),
@@ -321,8 +332,13 @@ fn run_all(s: &mut Session, _: &Value) -> Result<Value> {
         return Err(EngineError::Params("the model has no steps to solve: add one (model.step.create)".into()));
     }
     let mut done = Vec::new();
+    // Steps already solved with one before them.
+    let mut covered: Vec<String> = Vec::new();
     let count = steps.len();
     for (index, (name, procedure, solve, id)) in steps.into_iter().enumerate() {
+        if covered.contains(&name) {
+            continue;
+        }
         fieldcraft_model::progress::step(&name, index + 1, count);
         fieldcraft_model::progress::check()?;
         let params = json!({"step": name});
@@ -339,6 +355,9 @@ fn run_all(s: &mut Session, _: &Value) -> Result<Value> {
             None => outcome,
         };
         let summary = outcome.map_err(|e| if e.is_cancelled() { e } else { EngineError::Params(format!("step `{name}`: {e}")) })?;
+        if id == "solve.fluid.coupled" {
+            covered.extend(summary["steps"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string));
+        }
         done.push(json!({"step": name, "procedure": procedure, "summary": summary}));
     }
     Ok(json!({"steps": done}))
@@ -1210,6 +1229,14 @@ fn run_fluid(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(step) = fv {
         return run_fluid_fv(s, p, &step);
     }
+    if let Ok((st, _)) = fieldcraft_lbm::fluid_step(&s.model, named.as_deref())
+        && shares_wall(s, st)
+    {
+        return Err(EngineError::Params(format!(
+            "step `{}`: its fluid domain shares a wall with another, so the two are solved together (solve.fluid.coupled)",
+            st.name
+        )));
+    }
     let checkpoint_path = opt::<String>(p, "checkpoint")?;
     if checkpoint_path.as_ref().is_some_and(|p| p.trim().is_empty()) {
         return Err(EngineError::Params("checkpoint must name a nonempty native restart file".into()));
@@ -1294,14 +1321,7 @@ fn run_fluid(s: &mut Session, p: &Value) -> Result<Value> {
         Some(c) => EngineError::context(format!("last atomic CPU checkpoint: {} at step {}", c.path().display(), c.last_step.unwrap_or(0)), e),
         None => EngineError::from(e),
     })?;
-    let mut summary = fluid_summary(&r, s.units());
-    if let Some(whole) = whole_model(&summary, &planes) {
-        summary["whole_model"] = whole;
-    }
-    let peak = r.stats.validity.as_ref().and_then(|v| v.peak_mach()).map(|p| p.mach_max);
-    summary["max_mach"] = json!(peak);
-    summary["mach_basis"] = json!("lattice");
-    summary["max_lattice_speed"] = json!(peak.map(|m| m * fieldcraft_lbm::lattice::CS2.sqrt()));
+    let mut summary = solved_summary(&r, &planes, s.units());
     summary["memory"] = estimate.to_json();
     summary["backend_choice"] = chosen.to_json();
     let observed = observed_backend();
@@ -1326,6 +1346,145 @@ fn run_fluid(s: &mut Session, p: &Value) -> Result<Value> {
     r.stats.validity = None;
     s.store_result(StepResult::Fluid(Box::new(r)));
     Ok(summary)
+}
+
+/// [`fluid_summary`] with the whole symmetric model's totals and the largest speed over the run.
+fn solved_summary(r: &FluidResult, planes: &[BoxFace], display: &DisplaySystem) -> Value {
+    let mut summary = fluid_summary(r, display);
+    if let Some(whole) = whole_model(&summary, planes) {
+        summary["whole_model"] = whole;
+    }
+    let peak = r.stats.validity.as_ref().and_then(|v| v.peak_mach()).map(|p| p.mach_max);
+    summary["max_mach"] = json!(peak);
+    summary["mach_basis"] = json!("lattice");
+    summary["max_lattice_speed"] = json!(peak.map(|m| m * fieldcraft_lbm::lattice::CS2.sqrt()));
+    summary
+}
+
+/// Whether the domain of `step` shares a wall with another.
+fn shares_wall(s: &Session, step: &fieldcraft_model::Step) -> bool {
+    step.procedure.fluid_domain().is_some_and(|d| !s.model.shared_fluid_walls(d).is_empty())
+}
+
+/// Two fluid steps whose domains share a wall: the first is the wall's own domain's.
+struct Coupled {
+    steps: [String; 2],
+    domains: [String; 2],
+    wall: fieldcraft_lbm::SharedWallSetup,
+}
+
+/// The pair `p` names (`step`, `with`), or the model's only one.
+fn coupled_steps(s: &Session, p: &Value) -> Result<Coupled> {
+    let listed = |names: &[&str]| names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
+    let (step, with) = (opt::<String>(p, "step")?, opt::<String>(p, "with")?);
+    let first = match &step {
+        Some(name) => {
+            let st = s.model.step(name).ok_or_else(|| EngineError::invalid("step", format!("step `{name}` does not exist")))?;
+            if !shares_wall(s, st) {
+                return Err(EngineError::invalid(
+                    "step",
+                    format!("the fluid domain of step `{name}` shares no wall with another (model.fluid_domain.shared_wall)"),
+                ));
+            }
+            st
+        }
+        None => s.model.steps().iter().find(|st| shares_wall(s, st)).ok_or_else(|| {
+            EngineError::Params("no fluid step's domain shares a wall with another: join two domains first (model.fluid_domain.shared_wall)".into())
+        })?,
+    };
+    let own = first.procedure.fluid_domain().unwrap_or_default();
+    let walls = s.model.shared_fluid_walls(own);
+    let &[(owner, wall)] = walls.as_slice() else {
+        return Err(EngineError::Params(format!("not supported yet: fluid domain `{own}` has {} shared walls; one can be solved", walls.len())));
+    };
+    let other = if owner == own { wall.with.as_str() } else { owner };
+    if s.model.shared_fluid_walls(other).len() > 1 {
+        return Err(EngineError::Params(format!("not supported yet: fluid domain `{other}` has more than one shared wall")));
+    }
+    let candidates: Vec<&str> = s.model.shared_wall_steps(first).into_iter().map(|st| st.name.as_str()).collect();
+    let second = match (&with, candidates.as_slice()) {
+        (Some(w), names) if names.contains(&w.as_str()) => w.as_str(),
+        (Some(w), names) => {
+            return Err(EngineError::invalid("with", format!("step `{w}` does not solve fluid domain `{other}` (its steps: {})", listed(names))));
+        }
+        (None, [only]) => only,
+        (None, []) => {
+            return Err(EngineError::Params(format!(
+                "fluid domain `{other}`, across the shared wall, has no fluid step: add one (model.step.create)"
+            )));
+        }
+        (None, names) => return Err(EngineError::Params(format!("fluid domain `{other}` has several steps; name one as `with`: {}", listed(names)))),
+    };
+    if step.is_none() && s.model.steps().iter().filter(|st| shares_wall(s, st)).count() > 2 {
+        return Err(EngineError::Params("several steps solve domains with a shared wall: name one (`step`)".into()));
+    }
+    let wall = fieldcraft_lbm::SharedWallSetup { face: wall.face, conductance: wall.conductance };
+    let (steps, domains) = if owner == own { ([&first.name, second], [own, other]) } else { ([second, &first.name], [other, own]) };
+    Ok(Coupled { steps: steps.map(str::to_string), domains: domains.map(str::to_string), wall })
+}
+
+fn run_fluid_coupled(s: &mut Session, p: &Value) -> Result<Value> {
+    let Coupled { steps, domains, wall } = coupled_steps(s, p)?;
+    let mut obstacle_lists = Vec::with_capacity(2);
+    let mut planes = Vec::with_capacity(2);
+    let mut estimates = Vec::with_capacity(2);
+    let mut limits = None;
+    for step in &steps {
+        let mut own = p.clone();
+        own["step"] = json!(step);
+        let estimate = fluid_estimate(s, &own)?;
+        if estimate.backend.choice != fieldcraft_lbm::Choice::Cpu {
+            return Err(EngineError::Params(format!(
+                "not supported yet: two fluids with a shared wall on the GPU; step `{step}` is set to it (solve.settings, or FIELDCRAFT_SOLVE_BACKEND)"
+            )));
+        }
+        limits = Some(estimate.limits);
+        estimates.push(estimate.to_json());
+    }
+    if opt::<bool>(p, "estimate")? == Some(true) {
+        return Ok(json!({"steps": steps, "memory": estimates}));
+    }
+    for step in &steps {
+        let (_, domain) = fieldcraft_lbm::fluid_step(&s.model, Some(step))?;
+        planes.push(domain.symmetry_planes().collect::<Vec<BoxFace>>());
+        obstacle_lists.push(obstacles(s, domain)?);
+    }
+    let (Some(limits), [first, second]) = (limits, obstacle_lists.as_slice()) else {
+        return Err(EngineError::Params("a shared wall joins two flows".into()));
+    };
+    let model = &s.model;
+    let (ran_on, solved) = with_threads(threads(s, p)?, || {
+        let solved = fieldcraft_lbm::solve_shared(model, [&steps[0], &steps[1]], [first, second], wall, &limits);
+        (parallel::current_threads(), solved)
+    });
+    let solved = solved?;
+    let mut flows = Vec::with_capacity(2);
+    for ((r, planes), memory) in solved.flows.iter().zip(&planes).zip(estimates) {
+        let mut summary = solved_summary(r, planes, s.units());
+        summary["memory"] = memory;
+        crate::units::convert_reply("solve.fluid", &mut summary, crate::units::si(), s.units())?;
+        flows.push(summary);
+    }
+    let stop = flows.iter().map(|f| f["stop"]["reason"].clone()).find(|r| r == "diverged").unwrap_or_else(|| flows[0]["stop"]["reason"].clone());
+    let reply = json!({
+        "steps": steps,
+        "wall": {
+            "domains": domains,
+            "face": wall.face.name(),
+            "power": solved.wall.power,
+            "temperature": solved.wall.temperature,
+            "open_share": solved.open_share,
+        },
+        "stop": {"reason": stop},
+        "flows": flows,
+        "provenance": crate::provenance::solve(Device::Cpu(ran_on), None),
+    });
+    for mut r in solved.flows {
+        // (as solve.fluid: the file format does not hold these)
+        r.stats.validity = None;
+        s.store_result(StepResult::Fluid(Box::new(r)));
+    }
+    Ok(reply)
 }
 
 /// The totals of the whole symmetric model a half (or quarter, or eighth) model with symmetry

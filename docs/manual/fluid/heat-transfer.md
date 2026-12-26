@@ -102,6 +102,33 @@ motion and give it their force, as at an edge of the box. The solve reports, per
 the sheet from each side (equal and opposite), in the solve's reply; a saved file keeps each
 side's heat history (`heat`), not yet the side temperatures.
 
+**Shared wall** (`shared` of `thermal`, or `model.fluid_domain.shared_wall`): a wall between two
+fluid domains whose boxes touch, as between a heat exchanger's hot and cold passages. Each
+domain keeps its own fluid, flow and step; only heat crosses. List the wall in one of the two.
+
+| Field | Value | Meaning |
+|---|---|---|
+| `face` | a box face | The face of this domain that touches the other's opposite face. |
+| `with` | a fluid domain | The domain on the other side. |
+| `conductance` | > 0, power per area and temperature | Conductivity over thickness, k / t. |
+
+```json
+{"command": "model.fluid_domain.shared_wall", "params": {"domain": "Air", "face": "y_max", "with": "Coolant", "conductance": "15000 W/(m²·K)"}},
+{"command": "solve.fluid.coupled", "params": {"step": "Air"}}
+```
+
+`solve.fluid.coupled` solves a step of each domain together (`solve.fluid` refuses either alone,
+and `solve.run` solves the pair once). The two boxes need the same spacing and cover the same
+range along the wall; the shared faces are walls, moving walls or slip faces without a thermal
+condition; the steps need the same end time, and both or neither a `steady` stop rule, which
+ends the run when both flows are steady. Both take the shorter of the two time steps, which each
+fluid must accept: air beside water needs a fine spacing for that. To resolve the plate, with
+conduction along it, make it a conducting solid of one of the domains, against the shared face,
+and give the joint's conductance. Each step keeps its own result; the reply's `wall` holds the
+power from the listing domain into the other, the two sides' mean temperatures and the
+`open_share` of the wall that heat can cross (the cells of an inlet's or outlet's layer are
+insulated from it).
+
 The fluid's material needs a positive isotropic conductivity and a positive specific heat.
 
 **Phase change** of the fluid's material (`model.material.phase_change`, or `phase_change` in
@@ -446,6 +473,11 @@ heavy).
 | Thin wall against the same wall resolved, one cell of k = G Δx | the slab's flux and face temperatures: the series conduction with the fluid path shortened by Δx, ΔT / ((L − Δx)/k_f + 1/G); the thin wall's, with the whole path | 1e-6; 1e-9 | `thin_wall_matches_a_resolved_conducting_slab` |
 | A sheet in an isothermal flow driven by a moving wall across its edge | each passage the half box with a resting wall in the sheet's place, every cell at every step; the moving wall's force twice the half box's | 1e-13; 1e-12 | `sheet_divides_an_isothermal_flow_driven_by_a_moving_wall_across_its_edge` |
 | Moving fluid either side, G 0, 0.05, 10¹² | each passage's mass; total heat; G = 0 passes none | 1e-11 | `baffle_conserves_heat_and_each_passages_mass` |
+| Two fluids and a shared wall between held plates, G 0.05, 3 and 10⁹, and with a plate resolved in either domain | q = ΔT / (Σ L/k + 1/G) and both side temperatures | 1e-8, 1e-6 K | `two_fluids_and_the_wall_conduct_in_series` |
+| Two insulated fluids exchanging heat through a shared wall | their heat together, and each step's exchange | 1e-10 | `heat_crosses_the_wall_without_loss` |
+| Counterflow exchanger of equal capacity rates, wall-limited | ε = N / (1 + N) with Nu = 140/26 | 3 % | `a_counterflow_exchanger_follows_effectiveness_ntu` |
+| The same with a perfect wall, entrances and axial conduction counting | our finite-volume solution, 0.69155 | 1.5 % | `a_counterflow_exchanger_with_a_perfect_wall` (heavy) |
+| A shared wall through commands | units, one result each, save and reopen, refusals | 1e-9 | `two_domains_with_a_shared_wall_are_solved_together` (engine) |
 | A thin wall through commands | units in and out; side difference = flux / G; refusals | 1e-9 | `a_thin_wall_reports_both_sides` (engine) |
 | Powered die and lid, contact | solids gain power less what leaves, every step | 1e-9 | `heat_crosses_a_contact_conserved_and_a_contact_must_touch` |
 | Heat-generating slab | half the power to each plate; parabola, error s Δx² / (8 k_s), second order | 1e-6; 2 %; order > 1.8 | `a_heat_generating_slab_balances_and_converges` |
@@ -503,6 +535,9 @@ conductor filling the box and a low-capacity solid, temperature and heat within 
 - Thin walls are planar, grid-aligned and span the whole box, without in-plane conduction or heat
   capacity; inlets and outlets, obstacles touching a sheet, turbulence, phase change, free
   surfaces, checkpoints and the GPU refuse them for now.
+- A shared wall joins two domains, once: no third stream, no solid at the wall on both sides, no
+  turbulence model or wall law, free surface, phase change, refinement boxes, checkpoints or GPU.
+  Its stop rule watches the two flows' own monitors, not the heat balance between them.
 - Radiation goes from conducting solids to the surroundings only: no exchange between surfaces
   (no view factors), no radiation from non-conducting obstacles or box walls, a transparent
   fluid, a gray surface with a constant emissivity; the solid radiates at its cell-centre
@@ -531,6 +566,7 @@ conductor filling the box and a low-capacity solid, temperature and heat within 
   `open_boundaries_thermal`, `refresh_buoyancy`, `update_temperature`, `conduct`; `Phase`,
   `MUSHY`, `freezing` (melting and freezing).
 - `crates/lbm/src/baffle.rs`: `Baffle` (thin walls: links, the through-wall mix, side results).
+- `crates/lbm/src/shared.rs`: `SharedWall` (the exchange between two flows), `solve_shared`.
 - `crates/lbm/src/conduction.rs`: `SolidHeat::build`, `series`, `with_resistance`,
   `smallest_capacity`, `MAX_SUBSTEPS`.
 - `crates/lbm/src/setup.rs`: `ThermalSetup`, `SolidSetup`, `ContactSetup`, `thermal_magic`,
