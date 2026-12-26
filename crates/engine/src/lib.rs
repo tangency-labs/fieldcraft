@@ -291,11 +291,27 @@ const RETIRED: &[(&str, &[&str])] = &[
     ("format", &["results.sparameters"]),
 ];
 
+/// Parameters a command reads itself, beside its form's fields: (key, commands). A load's or
+/// section's inline region in place of its `set` (#1583), a set's included sets, and the
+/// definition a set is made for (the set a form makes from the picks is that definition's
+/// region). The forms do not show them yet.
+const UNLISTED: &[(&str, &[&str])] = &[
+    ("region", &["model.load.create", "model.load.edit", "model.section.create", "model.section.edit"]),
+    ("sets", &["model.load.create", "model.load.edit", "model.section.create", "model.section.edit", "model.set.create", "model.set.edit"]),
+    ("owner", &["model.set.create", "model.set.edit"]),
+];
+
+/// Whether command `id` reads parameter `key` although its form has no field for it ([`UNLISTED`]).
+pub(crate) fn unlisted(id: &str, key: &str) -> bool {
+    UNLISTED.iter().any(|(k, ids)| *k == key && ids.contains(&id))
+}
+
 /// Refuse a parameter the command does not take, naming the ones it does: a script that sets
 /// `deformed` on `results.contour` learns it belongs elsewhere instead of being ignored. A
-/// [`RETIRED`] parameter is left to the command, which refuses it with the reason.
+/// [`RETIRED`] parameter is left to the command, which refuses it with the reason, and an
+/// [`UNLISTED`] one to the command, which reads it.
 fn check_keys(spec: &CommandSpec, params: &Value) -> Result<()> {
-    let retired = |key: &str| RETIRED.iter().any(|(k, ids)| *k == key && ids.contains(&spec.id));
+    let retired = |key: &str| RETIRED.iter().any(|(k, ids)| *k == key && ids.contains(&spec.id)) || unlisted(spec.id, key);
     let current;
     let params = match params.as_object() {
         Some(o) if o.keys().any(|k| retired(k)) => {
@@ -309,6 +325,16 @@ fn check_keys(spec: &CommandSpec, params: &Value) -> Result<()> {
         Some((key, accepted)) => Err(EngineError::Params(format!("{} has no parameter `{key}`; it takes {}", spec.id, accepted.join(", ")))),
         None => Ok(()),
     }
+}
+
+/// A load, boundary condition or section given its region inline needs no set or reference
+/// point of the model's (#1583): what else it lacks still refuses it.
+fn inline_region_met(spec: &CommandSpec, params: &Value, mut u: requirement::Unavailable) -> std::result::Result<(), requirement::Unavailable> {
+    if !cmd::define::INLINE_REGION_COMMANDS.contains(&spec.id) || !cmd::define::has_inline_region(params) {
+        return Err(u);
+    }
+    u.missing.retain(|m| !matches!(m.0, requirement::Requirement::Set | requirement::Requirement::Target));
+    if u.missing.is_empty() { Ok(()) } else { Err(u) }
 }
 
 /// A new revision number, unique in the process: every state of every session has its own.
@@ -530,8 +556,12 @@ impl Session {
             let before = p.observations();
             (p, before)
         });
-        let result =
-            self.availability(spec).map_err(EngineError::Unavailable).and_then(|()| check_keys(spec, params)).and_then(|()| match &progress {
+        let result = self
+            .availability(spec)
+            .or_else(|u| inline_region_met(spec, params, u))
+            .map_err(EngineError::Unavailable)
+            .and_then(|()| check_keys(spec, params))
+            .and_then(|()| match &progress {
                 Some((p, _)) => fieldcraft_model::progress::scoped(Some(p.clone()), || self.run_command(spec, params)),
                 None => self.run_command(spec, params),
             });

@@ -839,6 +839,10 @@ fn reactions(s: &mut Session, p: &Value) -> Result<Value> {
         let resolved = s.model.resolve_set(name)?;
         let mut row = reaction_sum(s, r, &reaction, &mut resolved.nodes.iter().copied(), about);
         row["set"] = json!(name);
+        // A definition's own region is named by its definition (`boundary condition \`clamp\``).
+        if let Some(owner) = s.model.set(name).and_then(|x| x.owner.as_ref()) {
+            row["region_of"] = json!(owner.to_string());
+        }
         per_set.push(row);
     }
     let total = reaction_sum(s, r, &reaction, &mut r.nodes.iter().copied(), about);
@@ -858,7 +862,9 @@ fn reactions(s: &mut Session, p: &Value) -> Result<Value> {
 fn grid_reactions(s: &Session, step: &str, grid: &crate::results::GridResult, sets: &[String], current: bool) -> Result<Value> {
     let mut per_set = Vec::with_capacity(sets.len());
     for name in sets {
-        let set = s.model.set(name).ok_or_else(|| EngineError::Params(format!("no set `{name}`")))?;
+        // A union's members are its included sets' own.
+        let set = s.model.flat_set(name).ok_or_else(|| EngineError::Params(format!("no set `{name}`")))?;
+        let set = &set;
         let mesh = !(set.nodes.is_empty() && set.elements.is_empty() && set.faces.is_empty() && set.edges.is_empty());
         let other = set.geometry.iter().any(|g| !grid.bodies.contains(&g.body) || g.entity.dimension() < 2);
         if mesh || other {
@@ -875,6 +881,9 @@ fn grid_reactions(s: &Session, step: &str, grid: &crate::results::GridResult, se
         };
         let mut row = face_sum(grid.reactions.iter().filter(named));
         row["set"] = json!(name);
+        if let Some(owner) = &set.owner {
+            row["region_of"] = json!(owner.to_string());
+        }
         per_set.push(row);
     }
     let total = face_sum(grid.reactions.iter());

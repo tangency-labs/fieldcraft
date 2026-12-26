@@ -16,7 +16,14 @@
 //!   filling it, and their nodes;
 //! - a vertex: the node on it;
 //! - node labels: those nodes; element labels: those elements and their nodes; element faces:
-//!   those faces and their nodes; element edges: those edges and their nodes.
+//!   those faces and their nodes; element edges: those edges and their nodes;
+//! - other sets (`sets`): every member of each, so a set can be the union of others. One level
+//!   only: a set that includes others cannot itself be included.
+//!
+//! A set may be **owned** by the load, boundary condition or section it was made for
+//! ([`Owner`]): the region picked for that one definition, given inline in its command instead of
+//! as a named set. It resolves like any other set, but lists of sets leave it out, it is deleted
+//! with its owner and it follows its owner's renames.
 
 use std::collections::BTreeMap;
 
@@ -31,6 +38,28 @@ use crate::{
 
 /// Most geometry references in one set.
 pub const MAX_SET_REFERENCES: usize = 100_000;
+
+/// Most other sets one set includes.
+pub const MAX_SET_INCLUDES: usize = 256;
+
+/// The definition a set was made for alone (its inline region).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Owner {
+    Load(String),
+    BoundaryCondition(String),
+    Section(String),
+}
+
+impl std::fmt::Display for Owner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Owner::Load(n) => write!(f, "load `{n}`"),
+            Owner::BoundaryCondition(n) => write!(f, "boundary condition `{n}`"),
+            Owner::Section(n) => write!(f, "section `{n}`"),
+        }
+    }
+}
 
 /// A set's definition. Members are kept sorted and without repeats.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -51,6 +80,12 @@ pub struct Set {
     /// `None` while they still name what they were made on. Defining the set again clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stale: Option<String>,
+    /// Other sets whose members this one includes (a union).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sets: Vec<String>,
+    /// The definition this set was made for alone; `None` for a named set of the model's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<Owner>,
 }
 
 impl Set {
@@ -59,14 +94,32 @@ impl Set {
         Set { geometry, ..Set::default() }
     }
 
+    /// The union of other sets.
+    pub fn of_sets(sets: Vec<String>) -> Set {
+        Set { sets, ..Set::default() }
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.geometry.is_empty() && self.nodes.is_empty() && self.elements.is_empty() && self.faces.is_empty() && self.edges.is_empty()
+        self.geometry.is_empty()
+            && self.nodes.is_empty()
+            && self.elements.is_empty()
+            && self.faces.is_empty()
+            && self.edges.is_empty()
+            && self.sets.is_empty()
+    }
+
+    /// Whether the set was made for one definition alone (and is hidden from lists of sets).
+    pub fn is_owned(&self) -> bool {
+        self.owner.is_some()
     }
 
     /// Check the definition's size and labels, and sort its members.
     pub fn normalized(mut self) -> Result<Set> {
         if self.is_empty() {
-            return Err(Error::Invalid("a set needs geometry, nodes, elements, element faces or element edges".into()));
+            return Err(Error::Invalid("a set needs geometry, nodes, elements, element faces, element edges or other sets".into()));
+        }
+        if self.sets.len() > MAX_SET_INCLUDES {
+            return Err(Error::Limit(format!("a set includes at most {MAX_SET_INCLUDES} other sets")));
         }
         if self.geometry.len() > MAX_SET_REFERENCES {
             return Err(Error::Limit(format!("a set names at most {MAX_SET_REFERENCES} geometry entities")));
@@ -96,6 +149,8 @@ impl Set {
         self.edges.dedup();
         self.geometry.sort();
         self.geometry.dedup();
+        self.sets.sort();
+        self.sets.dedup();
         Ok(self)
     }
 }
@@ -111,12 +166,157 @@ impl Model {
 
     pub fn add_set(&mut self, name: &str, set: Set) -> Result<()> {
         let set = set.normalized().map_err(|e| context("set", name, e))?;
+        self.check_includes(name, &set).map_err(|e| context("set", name, e))?;
         insert_new(&mut self.sets, "set", name, set)
     }
 
     pub fn replace_set(&mut self, name: &str, set: Set) -> Result<()> {
         let set = set.normalized().map_err(|e| context("set", name, e))?;
+        self.check_includes(name, &set).map_err(|e| context("set", name, e))?;
         replace_existing(&mut self.sets, "set", name, set)
+    }
+
+    /// The sets `set` (to be called `name`) includes exist, are not owned by a definition and
+    /// include no others; if `set` includes others, no set includes `name` (one level); and if
+    /// `set` is owned, no set includes `name` (a definition's region is never included).
+    fn check_includes(&self, name: &str, set: &Set) -> Result<()> {
+        if let Some(owner) = &set.owner
+            && let Some(by) = self.sets.iter().find(|(_, s)| s.sets.iter().any(|x| x == name)).map(|(n, _)| n)
+        {
+            return Err(Error::Invalid(format!("set `{by}` includes this set, so it cannot become the region of {owner}")));
+        }
+        for included in &set.sets {
+            if included == name {
+                return Err(Error::Invalid("a set cannot include itself".into()));
+            }
+            let other = self.sets.get(included).ok_or_else(|| Error::NotFound(format!("set `{included}`")))?;
+            if let Some(owner) = &other.owner {
+                return Err(Error::Invalid(format!("set `{included}` is the region of {owner}; save it as a set of its own to include it")));
+            }
+            if !other.sets.is_empty() {
+                return Err(Error::Invalid(format!("set `{included}` includes other sets; a set can include only sets that do not")));
+            }
+        }
+        if !set.sets.is_empty()
+            && let Some(by) = self.sets.iter().find(|(_, s)| s.sets.iter().any(|x| x == name)).map(|(n, _)| n)
+        {
+            return Err(Error::Invalid(format!("set `{by}` includes this set, so it cannot include others")));
+        }
+        Ok(())
+    }
+
+    /// How diagnostics name set `name`: as a set, or, for a set a definition owns, as the region
+    /// of that definition ("the region of load `push`").
+    pub fn set_subject(&self, name: &str) -> String {
+        match self.sets.get(name).and_then(|s| s.owner.as_ref()) {
+            Some(owner) => format!("the region of {owner}"),
+            None => format!("set `{name}`"),
+        }
+    }
+
+    /// The name of the set `owner` owns, if any.
+    pub fn owned_set(&self, owner: &Owner) -> Option<&str> {
+        self.sets.iter().find(|(_, s)| s.owner.as_ref() == Some(owner)).map(|(n, _)| n.as_str())
+    }
+
+    /// Remove every set `owner` owns (when the definition is deleted, or no longer uses it).
+    /// A set still used by another definition is kept and given up: it becomes a named set.
+    pub fn remove_owned_sets(&mut self, owner: &Owner) {
+        let owned: Vec<String> = self.sets.iter().filter(|(_, s)| s.owner.as_ref() == Some(owner)).map(|(n, _)| n.clone()).collect();
+        for name in owned {
+            if self.set_users(&name).is_empty() {
+                self.sets.remove(&name);
+            } else if let Some(s) = self.sets.get_mut(&name) {
+                s.owner = None;
+            }
+        }
+    }
+
+    /// After an edit gave `owner` another target: each set it owns but no longer targets goes,
+    /// or, while another definition uses it, becomes a named set of the model's own.
+    pub fn prune_owned_sets(&mut self, owner: &Owner) {
+        let dropped: Vec<String> =
+            self.sets.iter().filter(|(n, s)| s.owner.as_ref() == Some(owner) && !self.owner_targets(owner, n)).map(|(n, _)| n.clone()).collect();
+        for name in dropped {
+            if self.set_users(&name).is_empty() {
+                self.sets.remove(&name);
+            } else if let Some(s) = self.sets.get_mut(&name) {
+                s.owner = None;
+            }
+        }
+    }
+
+    /// Whether the definition `owner` names targets set `set`.
+    fn owner_targets(&self, owner: &Owner, set: &str) -> bool {
+        match owner {
+            Owner::Load(n) => self.loads.get(n).is_some_and(|l| l.set() == Some(set)),
+            Owner::BoundaryCondition(n) => self.boundary_conditions.get(n).is_some_and(|b| b.target().set() == Some(set)),
+            Owner::Section(n) => self.sections.get(n).is_some_and(|s| s.set == set),
+        }
+    }
+
+    /// Set `name` with the members of the sets it includes merged into its own (`sets` left
+    /// empty): for a reader of its members rather than of its resolution, such as a grid solve
+    /// that takes whole faces. `None` when there is no such set.
+    pub fn flat_set(&self, name: &str) -> Option<Set> {
+        let set = self.sets.get(name)?;
+        if set.sets.is_empty() {
+            return Some(set.clone());
+        }
+        let mut flat = Set { sets: Vec::new(), ..set.clone() };
+        for included in set.sets.iter().filter_map(|n| self.sets.get(n)) {
+            flat.geometry.extend(included.geometry.iter().cloned());
+            flat.nodes.extend_from_slice(&included.nodes);
+            flat.elements.extend_from_slice(&included.elements);
+            flat.faces.extend_from_slice(&included.faces);
+            flat.edges.extend_from_slice(&included.edges);
+        }
+        flat.geometry.sort();
+        flat.geometry.dedup();
+        for v in [&mut flat.nodes, &mut flat.elements] {
+            v.sort_unstable();
+            v.dedup();
+        }
+        flat.faces.sort_unstable();
+        flat.faces.dedup();
+        flat.edges.sort_unstable();
+        flat.edges.dedup();
+        Some(flat)
+    }
+
+    /// Turn the region `owner` owns into a named set of the model's own called `name`, listed
+    /// with the other sets and kept when `owner` goes. Only the set `owner` targets is its
+    /// region: another set merely tagged with `owner` is left alone.
+    pub fn save_region_as_set(&mut self, owner: &Owner, name: &str) -> Result<()> {
+        let old = self
+            .sets
+            .iter()
+            .find(|(n, s)| s.owner.as_ref() == Some(owner) && self.owner_targets(owner, n))
+            .map(|(n, _)| n.clone())
+            .ok_or_else(|| Error::NotFound(format!("a region of {owner} (it targets a named set already)")))?;
+        if old != name {
+            self.rename(crate::rename::Kind::Set, &old, name)?;
+        }
+        if let Some(s) = self.sets.get_mut(name) {
+            s.owner = None;
+        }
+        Ok(())
+    }
+
+    /// A set name that is free, made from `base` (a valid name): `base`, else `base-2`, `base-3`,
+    /// …; an error when every one up to `base-999999` is taken.
+    pub fn free_set_name(&self, base: &str) -> Result<String> {
+        let base: String = base.chars().take(crate::MAX_NAME_LEN.saturating_sub(8)).collect();
+        if !self.sets.contains_key(&base) {
+            return Ok(base);
+        }
+        for i in 2..1_000_000u32 {
+            let name = format!("{base}-{i}");
+            if !self.sets.contains_key(&name) {
+                return Ok(name);
+            }
+        }
+        Err(Error::Limit(format!("every set name from `{base}` to `{base}-999999` is taken")))
     }
 
     /// The sets that list, by label, a node or an element of `removed` (after a remesh they
@@ -153,6 +353,10 @@ impl Model {
     /// The definitions that refer to a set, as `kind \`name\`` strings.
     pub fn set_users(&self, set: &str) -> Vec<String> {
         let mut users = self.set_model_users(set);
+        users.extend(self.sets.iter().filter(|(_, s)| s.sets.iter().any(|x| x == set)).map(|(n, s)| match &s.owner {
+            Some(owner) => owner.to_string(),
+            None => format!("set `{n}`"),
+        }));
         users
             .extend(self.boundary_conditions.iter().filter(|(_, b)| b.target().set() == Some(set)).map(|(n, _)| format!("boundary condition `{n}`")));
         users.extend(self.loads.iter().filter(|(_, l)| l.set() == Some(set)).map(|(n, _)| format!("load `{n}`")));
@@ -175,9 +379,19 @@ impl Model {
         users
     }
 
-    /// Whether solving `step` reads set `set`: a definition acting in every step refers to it,
-    /// or one of the step's own boundary conditions and loads, or its procedure.
-    pub(crate) fn step_uses_set(&self, step: &crate::Step, set: &str) -> bool {
+    /// The sets solving `step` reads: those a definition acting in every step refers to, or one
+    /// of the step's own boundary conditions and loads, or its procedure; and every set a union
+    /// among them includes (read wherever the union is). One pass over the sets.
+    pub(crate) fn step_sets(&self, step: &crate::Step) -> std::collections::BTreeSet<&str> {
+        let mut used: std::collections::BTreeSet<&str> =
+            self.sets.keys().filter(|n| self.step_uses_set_directly(step, n)).map(String::as_str).collect();
+        let included: Vec<&str> = used.iter().filter_map(|n| self.sets.get(*n)).flat_map(|s| s.sets.iter().map(String::as_str)).collect();
+        used.extend(included);
+        used
+    }
+
+    /// Whether `step` reads set `set` by name, not through a union ([`Model::step_sets`]).
+    fn step_uses_set_directly(&self, step: &crate::Step, set: &str) -> bool {
         !self.set_model_users(set).is_empty()
             || step.boundary_conditions.iter().any(|n| self.boundary_conditions.get(n).is_some_and(|b| b.target().set() == Some(set)))
             || step.loads.iter().any(|n| self.loads.get(n).is_some_and(|l| l.set() == Some(set)))
@@ -207,12 +421,44 @@ impl Model {
 
     /// Resolve a definition, and list the members that are not on the mesh.
     pub fn resolve_definition(&self, set: &Set) -> (ResolvedSet, Vec<String>) {
+        let (mut resolved, mut missing) = self.resolve_own(set);
+        if set.sets.is_empty() {
+            return (resolved, missing.into_messages());
+        }
+        // A union: add each included set's own members (one level, checked when the set was made).
+        for name in &set.sets {
+            let Some(included) = self.sets.get(name) else {
+                missing.note(|| format!("set `{name}` does not exist"));
+                continue;
+            };
+            let (r, m) = self.resolve_own(included);
+            missing.include(name, m);
+            resolved.nodes.extend(r.nodes);
+            resolved.elements.extend(r.elements);
+            resolved.faces.extend(r.faces);
+            resolved.edges.extend(r.edges);
+        }
+        for v in [&mut resolved.nodes, &mut resolved.elements] {
+            v.sort_unstable();
+            v.dedup();
+        }
+        resolved.faces.sort_unstable();
+        resolved.faces.dedup();
+        resolved.edges.sort_unstable();
+        resolved.edges.dedup();
+        // Summarised once over the whole union, so the count matches resolving the members directly.
+        (resolved, missing.into_messages())
+    }
+
+    /// Resolve a definition's own members (not the sets it includes). The missing
+    /// members are counted in full and named up to [`Missing::NAMED`].
+    fn resolve_own(&self, set: &Set) -> (ResolvedSet, Missing) {
         let c = &self.classification;
         let mut nodes = Vec::new();
         let mut elements = Vec::new();
         let mut faces = Vec::new();
         let mut edges = Vec::new();
-        let mut missing = Vec::new();
+        let mut missing = Missing::default();
 
         // Geometry: mark the selected tags by role, then make one pass over the tagged elements.
         let n = c.entities().len();
@@ -228,7 +474,7 @@ impl Model {
         for r in &set.geometry {
             if r.entity == Entity::Body {
                 let Some(dim) = c.body_dimension(&r.body) else {
-                    missing.push(not_on_mesh(r));
+                    missing.note(|| not_on_mesh(r));
                     continue;
                 };
                 // A body resolves to elements of its own dimension (3D solids on the body,
@@ -250,7 +496,7 @@ impl Model {
             }
             let tags = c.tags_selected_by(r);
             if tags.is_empty() {
-                missing.push(not_on_mesh(r));
+                missing.note(|| not_on_mesh(r));
                 continue;
             }
             for t in tags {
@@ -295,7 +541,7 @@ impl Model {
             if self.nodes.contains_key(&n) {
                 nodes.push(n);
             } else {
-                missing.push(format!("node {n} is not in the mesh"));
+                missing.note(|| format!("node {n} is not in the mesh"));
             }
         }
         for &l in &set.elements {
@@ -304,21 +550,21 @@ impl Model {
                     elements.push(l);
                     nodes.extend_from_slice(&e.nodes);
                 }
-                None => missing.push(format!("element {l} is not in the mesh")),
+                None => missing.note(|| format!("element {l} is not in the mesh")),
             }
         }
         for &f in &set.faces {
             match self.elements.get(&f.element) {
                 Some(e) if usize::from(f.face) <= e.kind.faces().len() => faces.push(f),
-                Some(e) => missing.push(format!("element {} ({}) has no face {}", f.element, e.kind.name(), f.face)),
-                None => missing.push(format!("element {} is not in the mesh", f.element)),
+                Some(e) => missing.note(|| format!("element {} ({}) has no face {}", f.element, e.kind.name(), f.face)),
+                None => missing.note(|| format!("element {} is not in the mesh", f.element)),
             }
         }
         for &g in &set.edges {
             match self.elements.get(&g.element) {
                 Some(e) if usize::from(g.edge) <= e.kind.edges().len() => edges.push(g),
-                Some(e) => missing.push(format!("element {} ({}) has no edge {}", g.element, e.kind.name(), g.edge)),
-                None => missing.push(format!("element {} is not in the mesh", g.element)),
+                Some(e) => missing.note(|| format!("element {} ({}) has no edge {}", g.element, e.kind.name(), g.edge)),
+                None => missing.note(|| format!("element {} is not in the mesh", g.element)),
             }
         }
         elements.sort_unstable();
@@ -338,12 +584,6 @@ impl Model {
         }
         nodes.sort_unstable();
         nodes.dedup();
-        // Long lists of missing labels are summarised.
-        if missing.len() > 20 {
-            let more = missing.len() - 20;
-            missing.truncate(20);
-            missing.push(format!("and {more} more"));
-        }
         (ResolvedSet { nodes, elements, faces, edges }, missing)
     }
 
@@ -360,5 +600,43 @@ impl Model {
         let e = self.elements.get(&face.element)?;
         let local = e.kind.faces().get(usize::from(face.face).checked_sub(1)?)?;
         local.iter().map(|&i| e.nodes.get(i).copied()).collect()
+    }
+}
+
+/// The members of a set that are not on the mesh: the first few named, all of them counted. A set
+/// can miss a great many (a mesh replaced under its labels), so the rest are never written out.
+#[derive(Default)]
+struct Missing {
+    named: Vec<String>,
+    count: usize,
+}
+
+impl Missing {
+    /// How many are named; the others are counted.
+    const NAMED: usize = 20;
+
+    /// Count one more, named by `message` while there is room.
+    fn note(&mut self, message: impl FnOnce() -> String) {
+        if self.named.len() < Self::NAMED {
+            self.named.push(message());
+        }
+        self.count += 1;
+    }
+
+    /// Add what an included set called `name` misses.
+    fn include(&mut self, name: &str, other: Missing) {
+        let room = Self::NAMED.saturating_sub(self.named.len());
+        self.named.extend(other.named.into_iter().take(room).map(|m| format!("set `{name}`: {m}")));
+        self.count += other.count;
+    }
+
+    /// The named ones, then how many more.
+    fn into_messages(self) -> Vec<String> {
+        let mut messages = self.named;
+        let more = self.count.saturating_sub(messages.len());
+        if more > 0 {
+            messages.push(format!("and {more} more"));
+        }
+        messages
     }
 }
