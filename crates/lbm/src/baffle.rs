@@ -4,6 +4,11 @@
 //! edge itself, which belongs to the sheet: the link bounces back, and so does the one the other way, so no mass is
 //! gained or lost there.
 //!
+//! A sheet may run up to an obstacle, along its surface or through it. A face of the sheet with a solid cell on either
+//! side passes no heat of its own: the fluid there meets the obstacle, with the obstacle's thermal condition
+//! (`Baffle::meet`). The links that cross the sheet's plane into a solid cell bounce back at rest, as those into the
+//! corner of an obstacle and a box wall do: the sheet lies over the obstacle there, whatever way its own face moves.
+//!
 //! Halfway no-slip bounce-back uses Ladd (1994); the scalar boundary uses the
 //! anti-bounce-back relation of the double-distribution scheme (Krüger et al.,
 //! 2017, ch. 8) with Fourier's law through the sheet (Incropera et al. 2011,
@@ -90,6 +95,8 @@ pub(crate) struct Baffle {
     /// The box's cells on those axes where it is periodic.
     wrap: [Option<usize>; 2],
     pub group: u32,
+    /// Whether each face, in [`Baffle::each_face`]'s order, has fluid on both sides; empty where all have.
+    live: Vec<bool>,
     exchange: Option<Exchange>,
     pub result: BaffleResult,
 }
@@ -146,6 +153,7 @@ impl Baffle {
                 span,
                 wrap: tangents.map(|a| setup.grid.cells.get(a).copied().filter(|_| setup.domain.faces.periodic(a))),
                 group,
+                live: Vec::new(),
                 exchange,
                 result: BaffleResult {
                     name: b.name.clone(),
@@ -184,30 +192,20 @@ impl Baffle {
         ((dest < plane) != (source < plane) && (column(0) || column(1))).then_some(self.group + u32::from(dest >= plane))
     }
 
-    /// Refuses a sheet with a solid cell on either side of it, or next to its edge.
-    pub fn validate_cells(&self, grid: &Grid, fluid: &[bool]) -> Result<()> {
-        // The columns along the sheet and one past each edge, across the seam where periodic, as
-        // `group_for` reaches them.
-        let [across, along] = [0, 1].map(|k| {
-            let n = grid.cells[(self.axis + 1 + k) % 3];
-            let [lo, hi] = self.span[k];
-            match self.wrap[k] {
-                Some(n) => (lo + n - 1..hi + n + 1).map(|i| i % n).collect::<Vec<_>>(),
-                None => (lo.saturating_sub(1)..(hi + 1).min(n)).collect(),
-            }
-        });
-        let mut ok = true;
-        for &j in &along {
-            for &i in &across {
-                let (low, high) = self.face(grid, i, j);
-                ok &= [low, high].iter().all(|&c| fluid.get(c).copied().unwrap_or(false));
-            }
+    /// Takes the obstacles' solid cells into account: only the faces with fluid on both sides are the sheet's. Refuses a
+    /// sheet that has none.
+    pub fn meet(&mut self, grid: &Grid, fluid: &[bool]) -> Result<()> {
+        let mut live = Vec::new();
+        self.each_face(grid, self.span, |low, high| live.push([low, high].iter().all(|&c| fluid.get(c).copied().unwrap_or(false))));
+        let faces = live.iter().filter(|l| **l).count();
+        if faces == 0 {
+            return Err(Error::Invalid(format!("baffle `{}` lies wholly in or on obstacles: no fluid on both sides of it", self.result.name)));
         }
-        if ok {
-            Ok(())
-        } else {
-            Err(Error::Invalid(format!("baffle `{}` touches an obstacle: sheet/solid junctions are not supported yet", self.result.name)))
+        if faces < live.len() {
+            self.result.area = faces as f64 * grid.spacing * grid.spacing;
+            self.live = live;
         }
+        Ok(())
     }
 
     /// Calls `f` with the cells either side of each face of the sheet's plane over `span`, low side first.
@@ -233,13 +231,22 @@ impl Baffle {
         (low, grid.index(p))
     }
 
+    /// The bytes it holds beside itself.
+    pub fn heap_bytes(&self) -> u64 {
+        self.live.capacity() as u64
+    }
+
     /// The conductive exchange across the sheet, after the thermal streaming. The cells of `reset` (in order) are an
     /// inlet's or outlet's, set anew after this: what they get from the sheet reaches no fluid, so it is not reported.
     pub fn stream(&mut self, grid: &Grid, stride: usize, g: &[f64], next: &mut [f64], heat: &mut [f64], reset: &[u32]) {
         let Some(Exchange { mix, zero, scale }) = self.exchange else { return };
         let q = 1 + 2 * self.axis;
         let mut tally = Tally::default();
+        let mut live = self.live.iter();
         self.each_face(grid, self.span, |cell, other| {
+            if live.next() == Some(&false) {
+                return;
+            }
             let a = g.get(q * stride + cell).copied().unwrap_or(0.0);
             let b = g.get((q + 1) * stride + other).copied().unwrap_or(0.0);
             let h = (a - b) * mix;
@@ -271,6 +278,7 @@ mod tests {
             // The two axes after y are z and x.
             span: [[0, 1], [0, 4]],
             wrap: [None; 2],
+            live: Vec::new(),
             group: 0,
             exchange: Some(Exchange { mix, zero: 0.0, scale }),
             result: BaffleResult { name: "sheet".into(), area: 4.0, temperature: Some([0.0; 2]), heat_flux: Some([0.0; 2]) },

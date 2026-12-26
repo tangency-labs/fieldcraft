@@ -1,0 +1,18 @@
+{
+ "commands": [
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     -1000,
+     -1000,
+     -1000
+    ],
+    "length": 1125,
+    "width": 3000,
+    "height": 2000,
+    "body_name": "Post"
+   }
+  }
+ ]
+}
