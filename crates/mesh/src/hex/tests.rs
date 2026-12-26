@@ -168,6 +168,26 @@ fn an_extruded_l_takes_its_section_from_the_shell_mesher() {
     assert!(m.report.min_scaled_jacobian > 0.3, "{}", m.report.min_scaled_jacobian);
 }
 
+/// An L-section whose fillet and rounded toe leave it four corners (a quarter I-beam) meshes: no grid spans it, so its
+/// 2 mm web is not divided across as finely as its 30 mm flange is along (#1822).
+#[test]
+fn a_filleted_l_with_four_corners_extrudes() {
+    let mut l = vec![[0.0, 0.0], [2.0, 0.0]];
+    for (c, r, from, to) in [([8.0, 22.0], 6.0, 180.0, 90.0), ([27.0, 31.0], 3.0, -90.0, 0.0)] {
+        l.extend((0..=4).map(|k| {
+            let a: f64 = f64::to_radians(from + (to - from) * f64::from(k) / 4.0);
+            [c[0] + r * a.cos(), c[1] + r * a.sin()]
+        }));
+    }
+    l.extend([[30.0, 38.0], [0.0, 38.0]]);
+    let s = prism(&l, 0.0, 20.0);
+    let opts = HexOptions { method: HexMethod::Extrude, ..HexOptions::default() };
+    let m = hex_mesh(&s, &[], &UniformSize(4.0), &opts).unwrap();
+    assert!(m.report.min_scaled_jacobian > 0.2, "{}", m.report.min_scaled_jacobian);
+    let foot = m.nodes.iter().filter(|p| p[1].abs() < 1e-9 && p[2].abs() < 1e-9).count();
+    assert!((2..=5).contains(&foot), "{foot} nodes across the 2 mm web");
+}
+
 /// A curve shorter than an element grades its neighbours' divisions (a 0.9 mm root arc once sat beside 4 mm edges).
 #[test]
 fn a_short_curve_grades_its_neighbours_divisions() {
