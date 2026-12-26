@@ -101,6 +101,12 @@ thread_local! {
     static PARALLEL_COLUMN_COUNTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(test)]
+pub(crate) fn test_parallel_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Counts one run of a parallel branch (see [`PARALLEL_BATCHES`]).
 #[cfg(test)]
 fn count_run(counter: &'static std::thread::LocalKey<std::cell::Cell<usize>>) {
@@ -1923,6 +1929,7 @@ mod tests {
     /// threads.
     #[test]
     fn supernodes_panels_and_threads() {
+        let _guard = crate::cholesky::test_parallel_lock();
         let (nx, ny, nz) = (8, 8, 6);
         let point = |i: usize, j: usize, k: usize| i + nx * (j + ny * k);
         let per = 3 * nx * ny * nz;
@@ -2088,6 +2095,7 @@ mod tests {
     /// of threads; a small one takes the serial branch.
     #[test]
     fn a_large_update_is_subtracted_in_parallel_bit_for_bit() {
+        let _guard = crate::cholesky::test_parallel_lock();
         let (m, w) = (400, 300);
         let (mu, wu) = (400, 300);
         assert!(mu * wu >= PARALLEL_ENTRIES);
@@ -2511,6 +2519,7 @@ mod tests {
     /// multi-component graphs, while small systems keep the serial fast path.
     #[test]
     fn symbolic_column_counts_match_serial_across_thread_counts() {
+        let _guard = crate::cholesky::test_parallel_lock();
         // Small & edge-case graphs stay on the serial fast path, and calling the parallel helper
         // directly still produces exact counts.
         for small_n in [0, 1, 120] {
