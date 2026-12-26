@@ -281,11 +281,28 @@ pub struct Progress {
     cancelled: AtomicBool,
     backend: Mutex<Option<BackendDiagnostic>>,
     observations: AtomicU64,
+    cancel_when: Option<CancelWhen>,
+}
+
+/// The report a [`Progress::cancelling_when`] cancels at.
+struct CancelWhen(Box<dyn Fn(&State) -> bool + Send + Sync>);
+
+impl std::fmt::Debug for CancelWhen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CancelWhen")
+    }
 }
 
 impl Progress {
     pub fn new() -> Arc<Progress> {
         Arc::new(Progress::default())
+    }
+
+    /// One that cancels itself at the first report `when` accepts, on the thread that reports: a host that
+    /// polls [`Progress::snapshot`] misses a stage that passes between two looks. `when` runs under the
+    /// reporters' lock: keep it short and never report from it.
+    pub fn cancelling_when(when: impl Fn(&State) -> bool + Send + Sync + 'static) -> Arc<Progress> {
+        Arc::new(Progress { cancel_when: Some(CancelWhen(Box::new(when))), ..Progress::default() })
     }
 
     /// The state now (the default if a reporter panicked while holding it).
@@ -354,6 +371,9 @@ impl Progress {
         if let Ok(mut s) = self.state.lock() {
             f(&mut s);
             self.observations.fetch_add(1, Ordering::Relaxed);
+            if self.cancel_when.as_ref().is_some_and(|w| w.0(&s)) {
+                self.cancel();
+            }
         }
     }
 }
@@ -517,6 +537,22 @@ mod tests {
         let live = Live { wall_cells: Arc::new(vec![3, 4]), ..Live::default() };
         let back = Live::from_wire(&serde_json::to_string(&live).unwrap()).unwrap();
         assert_eq!(*back.wall_cells, vec![3, 4]);
+    }
+
+    /// A stage that is over before any other thread looks is still cancelled at, and at its first report that fits.
+    #[test]
+    fn a_reporter_cancels_itself_at_the_report_asked_for() {
+        let p = Progress::cancelling_when(|s| s.stage == "cuts" && s.done > 0.0);
+        scoped(Some(p.clone()), || {
+            stage("mesh", Some(2.0), "");
+            count(1.0);
+            stage("cuts", Some(2.0), "");
+            assert!(check().is_ok());
+            count(1.0);
+            assert!(matches!(check(), Err(crate::Error::Cancelled)));
+            stage("after", None, "");
+        });
+        assert!(p.is_cancelled());
     }
 
     #[test]
