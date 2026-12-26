@@ -557,6 +557,10 @@ mod tests {
         assert!(close(al5083.value(Property::SpecificHeat).unwrap(), 1030.0));
         assert!(close(al5083.value(Property::Yield).unwrap(), 125e6));
         assert!(close(al5083.value(Property::Tensile).unwrap(), 275e6));
+        // 0.40 cal/(cm·s·°C) and 0.23 cal/(g·°C); the handbook's other unit for the first, 1160 Btu·in/(ft²·h·°F), agrees.
+        let al6061 = entry("AA6061-T6").unwrap();
+        assert!(close(al6061.value(Property::Conductivity).unwrap(), 0.40 * 418.4));
+        assert!(close(al6061.value(Property::SpecificHeat).unwrap(), 0.23 * 4184.0));
         let al6063 = entry("AA6063-T6").unwrap();
         assert!(close(al6063.value(Property::Conductivity).unwrap(), 201.0));
         assert!(close(al6063.value(Property::SpecificHeat).unwrap(), 901.0));

@@ -261,6 +261,63 @@ mod tests {
         }
     }
 
+    /// Natural convection between a warm and a cool wall (Ra near 1000) with the library's air agrees with the Standard's
+    /// values for it at the mean temperature typed by hand (#838).
+    #[test]
+    fn natural_convection_agrees_in_library_air_and_typed_air() {
+        let run = |air: Value| {
+            let mut s = Session::default();
+            s.execute("model.units", &json!({"system": "m-kg-s-N-Pa", "temperature": "K"})).unwrap();
+            s.execute(air["command"].as_str().unwrap(), &air["params"]).unwrap();
+            let thermal = json!({
+                "initial_temperature": 300, "gravity": [0, -9.81, 0], "expansion": 1.0 / 300.0,
+                "faces": {"x_min": {"type": "temperature", "value": 305}, "x_max": {"type": "temperature", "value": 295}},
+            });
+            let periodic = json!({"type": "periodic"});
+            let cavity = json!({
+                "name": "Cavity", "material": "Air", "min": [0, 0, 0], "max": [0.0104, 0.0104, 0.00065], "spacing": 0.00065,
+                "faces": {"z_min": periodic, "z_max": periodic}, "thermal": thermal,
+            });
+            s.execute("model.fluid_domain.create", &cavity).unwrap();
+            let procedure = json!({"type": "fluid", "domain": "Cavity", "time_step": 5e-4, "steps": 2000, "frames": 1});
+            s.execute("model.step.create", &json!({"name": "Run", "procedure": procedure})).unwrap();
+            let reply = s.execute("solve.fluid", &json!({})).unwrap();
+            ["heat", "max_speed", "temperature"].map(|k| reply[k].clone())
+        };
+        let library = run(json!({"command": ADD.id, "params": {"entry": "air", "name": "Air", "temperature": 300}}));
+        // The Standard's equations (42), (51) and (53) and its perfect-gas specific heat, at 300 K.
+        let t: f64 = 300.0;
+        let viscosity = |t: f64| 1.458e-6 * t.powf(1.5) / (t + 110.4);
+        let conductivity = 2.64638e-3 * t.powf(1.5) / (t + 245.4 * 10f64.powf(-12.0 / t));
+        let typed = run(json!({"command": "model.material.create", "params": {
+            "name": "Air",
+            "density": 101_325.0 * 28.9644 / (8314.32 * t),
+            "fluid": {"type": "newtonian", "viscosity": viscosity(t)},
+            "thermal": {"conductivity": conductivity, "specific_heat": 1.4 / 0.4 * 8314.32 / 28.9644},
+        }}));
+        // The library's viscosity follows its curve cell by cell, typed air's is constant: they differ by at most this share.
+        let share = viscosity(305.0) / viscosity(t) - 1.0;
+        let numbers = |v: &Value| -> Vec<f64> {
+            fn walk(v: &Value, out: &mut Vec<f64>) {
+                match v {
+                    Value::Number(n) => out.extend(n.as_f64()),
+                    Value::Array(a) => a.iter().for_each(|v| walk(v, out)),
+                    Value::Object(o) => o.values().for_each(|v| walk(v, out)),
+                    _ => {}
+                }
+            }
+            let mut out = Vec::new();
+            walk(v, &mut out);
+            out
+        };
+        for (a, b) in library.iter().zip(&typed) {
+            let (a, b) = (numbers(a), numbers(b));
+            assert!(!a.is_empty() && a.len() == b.len(), "{a:?} {b:?}");
+            let size = a.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            assert!(size > 0.0 && a.iter().zip(&b).all(|(a, b)| (a - b).abs() <= share * size), "{a:?} {b:?}");
+        }
+    }
+
     /// The oracle's Kirchhoff slab, its hot end raised past the steel curves' 1200 °C: the heat
     /// solve warns, with the temperatures in the display units.
     #[test]

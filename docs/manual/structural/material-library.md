@@ -153,7 +153,8 @@ stainless pipe entries (`ASME-SA312-TP304`, `ASME-SA312-TP316L`) are kept separa
 physical properties differ.
 Stainless physical values
 are from Outokumpu's public Core/Supra Table 7. NASA's public 1972 alloy handbooks identify the
-6061/7075 elastic constants and physical-property temperature ranges. Ti-6Al-4V combines NASA's
+6061/7075 elastic constants and physical-property temperature ranges, and 6061-T6's conductivity (at 25 C) and
+specific heat (at 100 C). Ti-6Al-4V combines NASA's
 nominal design tensile modulus with TIMET's cited room-temperature physical values: it is an
 isotropic approximation, not a single measured lot or texture-dependent stiffness tensor.
 
@@ -163,8 +164,8 @@ catalogue](https://quicksearch.dla.mil/qsDocDetails.aspx?ident_number=53876), wh
 superseding 5J (2003); these values are deliberately not relabelled as that edition. Older
 handbook constants do not establish current procurement requirements or design allowables.
 
-Missing properties stay absent. For example, 2024 has elasticity and density here, 6061/7075
-have no conductivity or specific heat, C45+QT/42CrMo4+QT and the ASME/API steel entries also omit conductivity and specific
+Missing properties stay absent. For example, 2024 has elasticity and density here, 7075
+has no conductivity or specific heat, C45+QT/42CrMo4+QT and the ASME/API steel entries also omit conductivity and specific
 heat (Ovako lists them only as ranges, whereas ASME II-D Table TCD is not openly checkable; EN-GJL-250 stores the lower end of its 103-118 GPa
 modulus range as a `minimum` value because solid entries require Young's modulus), 6082 has conductivity but no
 specific heat, EN-GJL-250 omits `yield` (the sheet lists Rp0.1 rather than Rp0.2), and
