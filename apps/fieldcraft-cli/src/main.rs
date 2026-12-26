@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 mod crashes;
+mod interrupt;
 mod snapshot;
 mod update;
 
@@ -279,7 +280,9 @@ fn run_script_file(path: &str) -> Result<(Session, fieldcraft_engine::ScriptRun)
     // A failed or stopped solve leaves a record in the crash folder (docs/crash-reports.md).
     let mut session = Session::default();
     session.solver_diagnostics = fieldcraft_engine::crash::default_dir();
-    let run = session.run_script_kept(&script, |_| ());
+    let progress = fieldcraft_model::progress::Progress::new();
+    interrupt::watch(progress.clone()).map_err(|e| format!("watching for signals: {e}"))?;
+    let run = fieldcraft_model::progress::scoped(Some(progress), || session.run_script_kept(&script, |_| ()));
     if let Some(report) = session.take_solver_diagnostic() {
         eprintln!("fieldcraft-cli: solver diagnostic {}", report.display());
     }

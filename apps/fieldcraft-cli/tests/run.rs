@@ -177,3 +177,54 @@ fn run_rejects_bad_arguments() {
         assert!(!out.stderr.is_empty(), "{args:?}");
     }
 }
+
+/// SIGTERM during a fluid run saves it at the step it had reached and replies with the result so
+/// far; the script's next command does not run (#909).
+#[cfg(unix)]
+#[test]
+fn a_terminated_fluid_run_saves_where_it_is() {
+    let d = TempDir::new("sigterm");
+    let (script, restart) = (d.0.join("script.json"), d.0.join("gap.restart"));
+    let periodic = json!({"type": "periodic"});
+    let steps = json!([
+        {"command": "model.material.create", "params": {"name": "Oil", "density": 1.0, "fluid": {"type": "newtonian", "viscosity": 0.1}}},
+        {"command": "model.fluid_domain.create", "params": {"name": "Gap", "material": "Oil", "min": [0, 0, 0], "max": [0.125, 1, 0.125], "spacing": 0.125,
+            "faces": {"x_min": periodic, "x_max": periodic, "z_min": periodic, "z_max": periodic}}},
+        {"command": "model.fluid_domain.boundary", "params": {"domain": "Gap", "at": "y_max", "condition": {"type": "moving_wall", "velocity": [0.1, 0, 0]}}},
+        {"command": "model.step.create", "params": {"name": "Shear", "procedure": {"type": "fluid", "domain": "Gap", "steps": 10_000_000, "frames": 4}}},
+        {"command": "solve.fluid", "params": {"backend": "cpu", "threads": 1, "checkpoint": restart, "checkpoint_every": 1000}},
+        {"command": "model.info", "params": {}},
+    ]);
+    std::fs::write(&script, steps.to_string()).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fieldcraft-cli"))
+        .args(["run", script.to_str().unwrap(), "--results"])
+        .env("FIELDCRAFT_CRASH_DIR", d.0.join("crashes"))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The first save says the run is under way.
+    let started = std::time::Instant::now();
+    while !restart.exists() && started.elapsed().as_secs() < 60 && child.try_wait().unwrap().is_none() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let sent = Command::new("kill").args(["-TERM", &child.id().to_string()]).status().unwrap();
+    assert!(sent.success() && restart.exists());
+    // A signal that does nothing would leave all the steps to run.
+    let sent_at = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if sent_at.elapsed().as_secs() >= 60 {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("still running a minute after SIGTERM");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let out = child.wait_with_output().unwrap();
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
+    let results = report["results"].as_array().unwrap();
+    let solved = results.last().unwrap();
+    assert_eq!((results.len(), &solved["stop"]["by"]), (5, &json!("interrupt")), "{report}");
+    assert_eq!(solved["last_checkpoint"]["step"], solved["steps"], "{solved}");
+    assert!(!out.status.success(), "the script did not finish");
+}
