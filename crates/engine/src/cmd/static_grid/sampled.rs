@@ -41,7 +41,7 @@ pub(super) fn display<T>(sampled: &Sampled<T>) -> Result<DisplayMesh> {
     for ((t, face), element) in sampled.triangles.iter().zip(&sampled.tri_face).zip(0u32..) {
         let p = t.map(|i| at(&sampled.points, i));
         let normal = (p[1] - p[0]).cross(p[2] - p[0]).normalized().unwrap_or(Vec3::Z);
-        out.tris.push(DisplayTri { p, nodes: t.map(labelled), normal, kind: ElementKind::Tri3, element: labelled(element), face: 1 });
+        out.tris.push(DisplayTri { p, nodes: t.map(labelled), normal, kind: ElementKind::Tri3, element: labelled(element), face: 1, wire: false });
         faced.extend(sides(*t).map(|(a, b)| (side(a, b), *face)));
     }
     faced.sort_unstable();
@@ -49,7 +49,14 @@ pub(super) fn display<T>(sampled: &Sampled<T>) -> Result<DisplayMesh> {
         let (Some(((a, b), first)), Some((_, last))) = (run.first(), run.last()) else { continue };
         if run.len() == 1 || first != last {
             let nodes = [labelled(*a), labelled(*b)];
-            out.edges.push(DisplayEdge { p: [at(&sampled.points, *a), at(&sampled.points, *b)], nodes, corners: nodes, feature: true });
+            out.edges.push(DisplayEdge {
+                p: [at(&sampled.points, *a), at(&sampled.points, *b)],
+                nodes,
+                corners: nodes,
+                feature: true,
+                wire: false,
+                shared: false,
+            });
         }
     }
     Ok(out)

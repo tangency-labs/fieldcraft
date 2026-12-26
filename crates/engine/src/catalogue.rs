@@ -1152,8 +1152,8 @@ pub static CATALOGUE: &[Capability] = &[
             "Show All",
             Tools,
             "View",
-            "Show every item hidden in the viewport (hide, show and isolate items from the browser)",
-            &["view.hide", "view.show", "view.isolate"],
+            "Show every item hidden in the viewport (hide, show and isolate items, or draw a body's mesh as wireframe, from the browser)",
+            &["view.hide", "view.show", "view.isolate", "view.wireframe"],
         )
     },
     ready_more(

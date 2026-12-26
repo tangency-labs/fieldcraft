@@ -642,7 +642,7 @@ impl Picker<'_> {
     /// The drawn faces' triangles (for a depth map): with a section view, their kept pieces and
     /// its caps.
     fn drawn(&self) -> impl Iterator<Item = [Vec3; 3]> + '_ {
-        let e = self.display.tris.iter().filter(|_| self.elements).map(|t| t.p);
+        let e = self.display.tris.iter().filter(|t| self.elements && !t.wire).map(|t| t.p);
         let drawn = e.chain(self.display.surface_tris.iter().filter(|_| self.geometry).map(|t| t.p)).flat_map(|p| self.clip_tri(p));
         drawn.chain(self.caps.iter().filter(|_| self.elements).map(CapTri::positions))
     }
@@ -888,7 +888,8 @@ impl Picker<'_> {
             e.1 |= seen(centre);
         };
         let tri_centre = |p: &[Vec3; 3]| (p[0] + p[1] + p[2]) * (1.0 / 3.0);
-        let elements = self.display.tris.iter().enumerate().filter(|_| self.elements);
+        // A wireframe body's faces are not drawn, so a box does not take them.
+        let elements = self.display.tris.iter().enumerate().filter(|(_, t)| self.elements && !t.wire);
         match filter {
             Filter::Nodes => {
                 for n in self.display.nodes.iter().filter(|n| self.kept(n.p)) {

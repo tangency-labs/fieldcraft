@@ -756,7 +756,15 @@ mod tests {
     #[test]
     fn triangle_budget_accepts_the_actual_fan_count_at_the_limit() {
         let bands = Bands::new(0., 1., DEFAULT_BANDS);
-        let tri = DisplayTri { p: [Vec3::ZERO, Vec3::X, Vec3::Y], nodes: [0, 1, 2], normal: Vec3::Z, kind: ElementKind::Tri3, element: 0, face: 1 };
+        let tri = DisplayTri {
+            p: [Vec3::ZERO, Vec3::X, Vec3::Y],
+            nodes: [0, 1, 2],
+            normal: Vec3::Z,
+            kind: ElementKind::Tri3,
+            element: 0,
+            face: 1,
+            wire: false,
+        };
         let values = [0., 0., 1.];
         let mut drawn = Vec::new();
         banded(tri.p, values, tri.normal, &bands, &|_| Palette::LIGHT.no_result, &mut drawn);

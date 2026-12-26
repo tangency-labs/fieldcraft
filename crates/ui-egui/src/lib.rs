@@ -1117,6 +1117,7 @@ impl ModelApp {
     fn run_command(&mut self, id: &str, params: Value, invocation: Invocation) -> Result<Value, Failure> {
         self.ensure_idle().map_err(|message| Failure { message, refused: None })?;
         let (revision, view, result) = (self.session.revision(), self.session.view.clone(), self.result_on_show());
+        let wireframe = self.session.wireframe.clone();
         let spec = fieldcraft_engine::find_command(id);
         let label = spec.map_or(id, |c| c.label);
         let r = self.session.execute(id, &params).map_err(|e| match e {
@@ -1141,8 +1142,9 @@ impl ModelApp {
         {
             *name = to.to_string();
         }
-        // A view change (hide, show) draws the model again, as an edit does.
-        if changed || self.session.view != view {
+        // A view change (hide, show, a body drawn as wireframe) draws the model again, as an edit
+        // does.
+        if changed || self.session.view != view || self.session.wireframe != wireframe {
             self.model_changed();
         }
         if changed && id != "edit.journal.step" && self.dialog.as_ref().is_some_and(|d| d.edit_index.is_some()) {
@@ -2102,7 +2104,7 @@ impl ModelApp {
             // Faces merged for meshing, each one face in the warm colour where geometry faces are
             // drawn; then what Check Geometry found, in the error colour: its faces, short edges
             // and a dot at each finding over everything.
-            let faces = style != scene::Style::Wireframe && !(show.mesh && !self.display.1.tris.is_empty());
+            let faces = style != scene::Style::Wireframe && !(show.mesh && self.display.1.draws_mesh());
             let bodies: Vec<&str> = self.pick.names.iter().map(|n| n.name.as_str()).collect();
             if show.geometry && self.plot.1.is_none() && faces {
                 fieldcraft_engine::view::draw_merged_faces(&mut s, &self.display.1, &self.session, &bodies, theme::rgb(t.warm));
@@ -2923,11 +2925,16 @@ impl ModelApp {
         let plot = self.plot();
         let (show_mesh, show_geometry) = (self.ui.show_mesh, self.ui.show_geometry);
         let display = plot.as_ref().map_or(&self.display.1, |p| &p.display);
-        let mesh_faces = show_mesh && !display.tris.is_empty();
-        // A section view's caps, where the drawn mesh is cut (#1591).
+        let mesh_faces = show_mesh && display.draws_mesh();
+        // A section view's caps, where the drawn mesh is cut (#1591); a wireframe body's are not
+        // drawn outside a results plot, as its faces.
         let caps = match (&self.session.section, show_mesh) {
             (Some(plane), true) => {
-                fieldcraft_render::section::mesh_caps(&self.session.model, &|l| display.node_position(l), &self.session.hidden_elements(), plane)
+                let mut skipped = self.session.hidden_elements();
+                if plot.is_none() {
+                    skipped.extend(self.session.wire_elements());
+                }
+                fieldcraft_render::section::mesh_caps(&self.session.model, &|l| display.node_position(l), &skipped, plane)
             }
             _ => Vec::new(),
         };
@@ -4733,10 +4740,10 @@ impl Prebuilt {
     }
 }
 
-/// The model's elements as drawn, without the hidden bodies'.
+/// The model's elements as drawn, without the hidden bodies', the wireframe bodies' as edges.
 #[allow(clippy::disallowed_methods, reason = "on a job's worker (`Prebuilt`), or in the window after a change made there")]
 fn draw(session: &Session) -> DisplayMesh {
-    DisplayMesh::from_model_hiding(&session.model, &session.hidden_elements())
+    DisplayMesh::from_model_view(&session.model, &session.hidden_elements(), &session.wire_elements())
 }
 
 /// Seconds a screenshot waits for a presented frame.
