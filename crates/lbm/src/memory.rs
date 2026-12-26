@@ -178,7 +178,8 @@ impl Shape {
     ) -> Result<Shape> {
         let thermal = domain.thermal.as_ref();
         let cells = domain.cells()?;
-        // Each thin wall's momentum links (five per side of each of its faces) and name length.
+        // Each thin wall's momentum links (five per side of each face of its plane, the most it has when it takes only
+        // part of it) and name length.
         let baffles: Vec<(u64, u64)> = domain
             .baffles
             .iter()

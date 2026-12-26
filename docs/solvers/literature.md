@@ -1015,7 +1015,10 @@ D3Q19 f32 ≈ 80 B/cell (with flags): 10⁸ cells ≈ 8 GB. These numbers decide
   the flow (C3.1), and on the scalar lattice an anti-bounce-back on each side whose two surface
   temperatures obey Fourier's law through the sheet's conductance G (the same series circuit,
   Incropera et al. §3.1): the two crossing populations exchange `H = (a − b) G / (G + 1/8)`,
-  conserved face by face and unconditionally stable (`fieldcraft_lbm::baffle`; #836).
+  conserved face by face and unconditionally stable (`fieldcraft_lbm::baffle`; #836). A sheet over
+  part of its plane is checked against the constriction resistance of an isothermal strip on a flux
+  channel (M. M. Yovanovich, Y. S. Muzychka, J. R. Culham, *Spreading resistance of isoflux rectangles
+  and strips on compound flux channels*, J. Thermophys. Heat Transfer 13(4) (1999) 495–500, eq. 27).
 - **Limits.** Staircase interfaces (cell faces, not the true surface): curved interfaces lose
   accuracy, which cut cells with the flux on the true surface recover; a steady run scales the
   solids' heat capacity, so its transient is not physical.
