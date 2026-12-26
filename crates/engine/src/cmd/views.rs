@@ -123,6 +123,9 @@ fn capture_results(s: &Session, v: &ResultsView) -> Option<ResultsSetup> {
         let end = |x: Option<f64>| x.map_or(json!("auto"), |x| json!(f.shown(r, x, display)));
         contour["range"] = json!({"min": end(v.range_min), "max": end(v.range_max)});
     }
+    if let Some(n) = v.contour.and_then(Field::build_direction) {
+        contour["direction"] = json!(n.vector());
+    }
     out.contour = object(contour);
     if let Kind::Fluid(f) = r.kind() {
         let flow = crate::flow::FlowView::of(v, f);
