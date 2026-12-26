@@ -54,6 +54,23 @@ pub(crate) struct Baffle {
 }
 
 impl Baffle {
+    /// Saves or restores what the sheet carries between steps: the temperatures and heat flux of the last one, which a
+    /// result reports. The rest is fixed by the setup.
+    pub fn checkpoint(&mut self, a: &mut dyn crate::checkpoint::Archive) -> Result<()> {
+        for pair in [&mut self.result.temperature, &mut self.result.heat_flux] {
+            let mut known = pair.is_some();
+            crate::checkpoint::boolean(a, &mut known)?;
+            let mut values = pair.unwrap_or_default();
+            if known {
+                for v in &mut values {
+                    crate::checkpoint::f64(a, v)?;
+                }
+            }
+            *pair = known.then_some(values);
+        }
+        Ok(())
+    }
+
     pub fn prepare(setup: &Setup, groups: &mut Vec<Group>) -> Result<Vec<Self>> {
         let mut out = Vec::new();
         for b in &setup.domain.baffles {

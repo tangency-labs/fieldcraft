@@ -4237,8 +4237,7 @@ impl crate::backend::Backend for Flow {
             fluid_cells: _,
             steps_done,
             empty_obstacles: _,
-            // `run_checkpointed` refuses them until the sides have a restart layout.
-            baffles: _,
+            baffles,
             thermal,
             cell_force,
             cell_u,
@@ -4395,6 +4394,10 @@ impl crate::backend::Backend for Flow {
             f64(a, &mut action.beta)?;
         }
         outlets.checkpoint(a)?;
+        // Nothing where there is no sheet: the layout of a flow without one is unchanged.
+        for b in baffles.iter_mut() {
+            b.checkpoint(a)?;
+        }
         fixed(a, u64::from(surface.is_some()))?;
         if let Some(s) = surface {
             s.checkpoint(a, n)?;

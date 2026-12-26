@@ -507,9 +507,6 @@ fn run_checkpointed(
     limits: &Limits,
     mut store: Option<&mut dyn crate::checkpoint::Store>,
 ) -> Result<FluidResult> {
-    if store.is_some() && setup.domain.has_baffles() {
-        return Err(Error::Invalid("baffles do not support checkpoint/resume yet".into()));
-    }
     if let Some((face, _)) = setup.domain.characteristic_outlet().filter(|_| store.is_some()) {
         return Err(Error::Invalid(format!("not supported yet: a checkpoint of a characteristic outflow (box face {})", face.name())));
     }

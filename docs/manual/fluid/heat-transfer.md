@@ -515,7 +515,7 @@ conductor filling the box and a low-capacity solid, temperature and heat within 
 - There is no contact resistance between a solid and the fluid.
 - Thin walls are planar and grid-aligned, without in-plane conduction or heat
   capacity; obstacles touching a sheet, sheets that end 1 to 3 cells from an inlet or outlet, turbulence, phase change, free
-  surfaces, checkpoints and the GPU refuse them for now.
+  surfaces and the GPU refuse them for now.
 - Radiation goes from conducting solids to the surroundings only: no exchange between surfaces
   (no view factors), no radiation from non-conducting obstacles or box walls, a transparent
   fluid, a gray surface with a constant emissivity; the solid radiates at its cell-centre
