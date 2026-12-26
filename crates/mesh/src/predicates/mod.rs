@@ -84,11 +84,24 @@ pub fn tet_volume_sign_finite(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]
 
 /// The exact sign of `det(cur − prev, next − prev, n)`: whether the corner `prev → cur → next`
 /// turns left about the direction `n` (the differences and the determinant in exact arithmetic,
-/// `n` used as given, so no component of it is rounded away by adding it to a point).
+/// `n` used as given, so no component of it is rounded away by adding it to a point). Shewchuk's
+/// stage-A filter answers first where its error bound certifies the sign.
 pub fn corner_turn_sign(prev: [f64; 3], cur: [f64; 3], next: [f64; 3], n: [f64; 3]) -> Result<Sign> {
     if ![prev, cur, next, n].as_flattened().iter().all(|x| x.is_finite()) {
         return Err(Error::Invalid("orientation requires finite point coordinates".into()));
     }
+    let from_prev = |p: [f64; 3]| -> [f64; 3] { std::array::from_fn(|i| p[i] - prev[i]) };
+    let rounded = [from_prev(cur), from_prev(next), n];
+    if rounded.as_flattened().iter().all(|&x| x == 0.0 || (MIN_MAGNITUDE..=MAX_MAGNITUDE).contains(&x.abs()))
+        && let Ok(sign) = adaptive::det3_a(rounded[0], rounded[1], rounded[2])
+    {
+        return Ok(sign);
+    }
+    corner_turn_sign_exact(prev, cur, next, n)
+}
+
+/// [`corner_turn_sign`] of finite coordinates in exact arithmetic throughout.
+fn corner_turn_sign_exact(prev: [f64; 3], cur: [f64; 3], next: [f64; 3], n: [f64; 3]) -> Result<Sign> {
     let origin = prev.map(Dyadic::from_f64);
     let diff = |p: [f64; 3]| -> [Dyadic; 3] { std::array::from_fn(|i| Dyadic::from_f64(p[i]) - origin[i].clone()) };
     let rows = [diff(cur), diff(next), n.map(Dyadic::from_f64)];
