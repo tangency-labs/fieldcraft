@@ -6639,5 +6639,56 @@
         "applicability": "The middle of the sheet's 1.2-1.4 J/(g\u00b7K), whose temperature it does not state; matters in transient steps only."
       }
     }
+  },
+  {
+    "id": "gap-pad",
+    "name": "Thermal gap pad, silicone, 1.5 W/(m\u00b7K)",
+    "family": "polymer",
+    "designation": {
+      "standard": "Manufacturer's typical properties (Bergquist GAP PAD 1500)",
+      "grade": "Gap pad, 1.5 W/(m\u00b7K)",
+      "condition": "Filled silicone pad between a component and its heat sink, 0.5-5 mm thick, -60 to 200 \u00b0C. One product standing for a typical pad: others run from below 1 to 5 W/(m\u00b7K) in the same guide, so take your product's figure."
+    },
+    "properties": {
+      "density": {
+        "value": 2100.0,
+        "unit": "kg/m\u00b3",
+        "basis": "typical",
+        "source": {
+          "document": "Henkel, Thermal Interface Materials Selection Guide",
+          "edition": "4282_US/LT-8116 (3/17)",
+          "location": "Typical properties of GAP PAD 1500, Density (Bulk Rubber) (2.1 g/cc, ASTM D792)",
+          "page": "18",
+          "url": "https://media.digikey.com/pdf/Data%20Sheets/Bergquist%20PDFs/Thermal_Interface_Materials_Catalog.pdf"
+        },
+        "applicability": "Bulk of the uncompressed pad, converted from 2.1 g/cc."
+      },
+      "conductivity": {
+        "value": 1.5,
+        "unit": "W/(m\u00b7K)",
+        "basis": "typical",
+        "source": {
+          "document": "Henkel, Thermal Interface Materials Selection Guide",
+          "edition": "4282_US/LT-8116 (3/17)",
+          "location": "Typical properties of GAP PAD 1500, Thermal Conductivity (1.5 W/m-K, ASTM D5470)",
+          "page": "18",
+          "url": "https://media.digikey.com/pdf/Data%20Sheets/Bergquist%20PDFs/Thermal_Interface_Materials_Catalog.pdf"
+        },
+        "applicability": "The pad's bulk. The contact resistance at its two faces is not in it, and neither is the thinning under pressure: model the compressed thickness."
+      },
+      "specific_heat": {
+        "value": 1000.0,
+        "unit": "J/(kg\u00b7K)",
+        "basis": "typical",
+        "source": {
+          "document": "Henkel, Thermal Interface Materials Selection Guide",
+          "edition": "4282_US/LT-8116 (3/17)",
+          "location": "Typical properties of GAP PAD 1500, Heat Capacity (1.0 J/g-K, ASTM E1269)",
+          "page": "18",
+          "url": "https://media.digikey.com/pdf/Data%20Sheets/Bergquist%20PDFs/Thermal_Interface_Materials_Catalog.pdf"
+        },
+        "applicability": "Converted from 1.0 J/(g\u00b7K); matters in transient steps only."
+      }
+    }
   }
 ]

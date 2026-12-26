@@ -49,6 +49,7 @@ not supplied by this small catalogue. No network request or external data file i
 | `CuZn37-R350` | Rolled CuZn37 (CW508L / C27200) brass strip in R350 temper; Wieland room-temperature physical values |
 | `Ti6Al4V-annealed` | Annealed Ti-6Al-4V; strength row for ASTM B265 sheet/plate, 0.025-1 inch |
 | `FR-4` | FR-4 glass-epoxy laminate without copper: conductivity 0.81 W/(m K) in the plane, 0.35 through the thickness, density and specific heat; no elastic constants |
+| `gap-pad` | A typical thermal interface pad, filled silicone (Bergquist GAP PAD 1500): conductivity, density and specific heat; no elastic constants |
 | `air` | Dry air, 200-400 K: viscosity, conductivity and sea-level density curves, perfect-gas specific heat |
 | `water` | Liquid water at 0.1 MPa, 273.15-373.15 K: viscosity, conductivity, specific heat and density curves |
 | `ethylene-glycol-50` | Ethylene glycol and water, 50 % glycol by mass, 243.15-348.15 K: viscosity, conductivity, specific heat and density curves |
@@ -96,6 +97,13 @@ existing public `Quantity` conversion boundary. Stored properties remain SI; cha
 units never changes them. The legacy `unspecified` alias means the mm-tonne-second preset,
 and `default` follows the user's setting. Thermal properties support the selected temperature
 scale, including Fahrenheit.
+
+## Interface materials
+
+`gap-pad` is one product's typical figures (Bergquist GAP PAD 1500, 1.5 W/(m K)), standing for a
+common silicone pad. Give it to a meshed pad at its compressed thickness; the contact resistance at
+its faces is not in the conductivity. In a flow, a thin layer is better given as a `contacts`
+entry of the fluid domain, with this conductivity and its thickness.
 
 ## Laminates
 

@@ -59,6 +59,7 @@ pub const CHOICES: &[(&str, &str)] = &[
     ("CuZn37-R350", "CuZn37 (CW508L) R350 brass"),
     ("Ti6Al4V-annealed", "Ti-6Al-4V annealed"),
     ("FR-4", "FR-4 glass-epoxy laminate"),
+    ("gap-pad", "Thermal gap pad, 1.5 W/(m·K)"),
     ("air", "Air, dry"),
     ("water", "Water, liquid"),
     ("ethylene-glycol-50", "Ethylene glycol/water, 50 % by mass"),
@@ -461,7 +462,7 @@ mod tests {
     #[test]
     fn catalogue_is_cited_and_materials_remain_si_in_every_display_system() {
         let all = entries().unwrap();
-        assert_eq!(all.len(), 31);
+        assert_eq!(all.len(), 32);
         validate(all).unwrap();
         for e in all {
             let material = e.material(293.15, 293.15).unwrap();
@@ -789,6 +790,19 @@ mod tests {
         let curve = Curve { unit: plane.unit, points, basis: plane.basis, source: plane.source, applicability: plane.applicability };
         bad.curves.insert(Property::Conductivity, curve);
         assert!(bad.material(293.15, 293.15).is_err());
+    }
+
+    /// The gap pad holds its sheet's three thermal figures and no elastic constants.
+    #[test]
+    fn the_gap_pad_holds_its_sheets_figures() {
+        let e = entry("gap-pad").unwrap();
+        assert_eq!((e.family.as_str(), e.properties.len()), ("polymer", 3));
+        for (p, v) in [(Property::Density, 2100.0), (Property::Conductivity, 1.5), (Property::SpecificHeat, 1000.0)] {
+            assert!(close(e.value(p).unwrap(), v), "{p:?}");
+        }
+        let m = e.material(293.15, 293.15).unwrap();
+        assert!(m.elastic.is_none() && m.fluid.is_none());
+        assert_eq!(m.thermal.unwrap().conductivity, Some(Directional::Isotropic(1.5)));
     }
 
     #[test]
