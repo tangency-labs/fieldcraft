@@ -127,10 +127,16 @@ pub fn orient3d_filter(a: &Point3, b: &Point3, c: &Point3, d: &Point3) -> Option
 
 #[inline(always)]
 fn orient3d_a(a: &Point3, b: &Point3, c: &Point3, d: &Point3) -> Result<Sign, f64> {
-    let ([ax, ay, az], [bx, by, bz], [cx, cy, cz], [dx, dy, dz]) = (a.0, b.0, c.0, d.0);
-    let (adx, bdx, cdx) = (ax - dx, bx - dx, cx - dx);
-    let (ady, bdy, cdy) = (ay - dy, by - dy, cy - dy);
-    let (adz, bdz, cdz) = (az - dz, bz - dz, cz - dz);
+    let from_d = |p: &Point3| -> [f64; 3] { std::array::from_fn(|i| p.0[i] - d.0[i]) };
+    det3_a(from_d(a), from_d(b), from_d(c))
+}
+
+/// Stage A of the determinant with rows `ad`, `bd` and `cd`, each entry a difference of two
+/// doubles rounded once, or exact: its sign when the filter certifies it, else the permanent.
+/// Every entry must be zero or within the magnitudes of a [`Point3`]'s coordinates (no product
+/// then under- or overflows).
+#[inline(always)]
+pub(super) fn det3_a([adx, ady, adz]: [f64; 3], [bdx, bdy, bdz]: [f64; 3], [cdx, cdy, cdz]: [f64; 3]) -> Result<Sign, f64> {
     let (bdxcdy, cdxbdy) = (bdx * cdy, cdx * bdy);
     let (cdxady, adxcdy) = (cdx * ady, adx * cdy);
     let (adxbdy, bdxady) = (adx * bdy, bdx * ady);
