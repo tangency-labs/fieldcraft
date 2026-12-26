@@ -4171,6 +4171,56 @@ pub const SOLVE_PSD: &[Field] = &[
     int("max_newton_iterations", "Max Newton iterations", 1, 500).help("Cap on Newton iterations.").hint("50"),
     int("max_result_values", "Max result values", 1, 50_000_000).help("Cap on the modal stress values held: modes × surfaces × nodes × 6.").hint("50000000"),
 ];
+const ORDER_ITEM: Field = num("", "Order", D::None);
+pub const SOLVE_ROTOR: &[Field] = &[
+    STEP,
+    reference("rotating", "Rotating set", C::Set).req().help("The round beams and the point masses that spin; everything else stands still."),
+    group(
+        "axis",
+        "Axis",
+        &[
+            xyz("point", "Point on axis", D::Length).help("A point on the axis of rotation.").def("[0, 0, 0]"),
+            xyz("direction", "Direction", D::None).help("Direction of the axis; the shaft turns about it by the right-hand rule.").req(),
+        ],
+    )
+    .help("The line the shaft turns about.")
+    .req(),
+    group(
+        "speeds",
+        "Speeds",
+        &[
+            num("from", "From", D::AngularVelocity).help("The lowest speed.").def("0"),
+            num("to", "To", D::AngularVelocity).help("The highest speed; `3000 rpm` works.").req(),
+            int("count", "Count", 1, fieldcraft_solver::rotor::MAX_SPEEDS as i64)
+                .help("Speeds from the lowest to the highest, evenly spaced.")
+                .def("41"),
+        ],
+    )
+    .help("The rotation speeds to solve the modes at.")
+    .req(),
+    int("modes", "Modes", 1, fieldcraft_solver::rotor::MAX_BASIS as i64).help("Modes to follow, the lowest at each speed.").def("6"),
+    int("basis", "Modes at rest", 1, fieldcraft_solver::rotor::MAX_BASIS as i64)
+        .help("Modes at rest the rotating shaft is described with: more are more exact. The reply says how much the last third changes.")
+        .hint("three per mode, 24 or more"),
+    list("orders", "Orders", &ORDER_ITEM, fieldcraft_solver::rotor::MAX_ORDERS)
+        .help("Multiples of the speed whose critical speeds to find: 1 is unbalance.")
+        .hint("1"),
+    group(
+        "operating",
+        "Operating range",
+        &[
+            num("from", "From", D::AngularVelocity).help("The lowest speed the machine runs at.").req(),
+            num("to", "To", D::AngularVelocity).help("The highest speed the machine runs at.").req(),
+        ],
+    )
+    .help("Gives each critical speed its margin."),
+    labels("nodes", "Nodes", LabelOf::Node).help("Nodes whose orbits to give."),
+    MAX_DOFS,
+    MAX_FACTOR,
+    int("max_iterations", "Max Lanczos vectors", 1, 3000).help("Cap on the Lanczos vectors.").hint("3000"),
+    int("max_result_values", "Max result values", 1, 50_000_000).help("Cap on the orbit values held: modes × speeds × nodes.").hint("50000000"),
+    THREADS,
+];
 pub const SOLVE_CAVITY: &[Field] =
     &[STEP, MAX_DOFS, MAX_FACTOR, int("max_iterations", "Max Lanczos vectors", 1, 3000).help("Cap on the Lanczos vectors.").hint("3000"), THREADS];
 const FAR_FIELD: &[Field] = &[

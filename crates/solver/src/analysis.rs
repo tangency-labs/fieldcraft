@@ -897,6 +897,19 @@ pub const TOLERANCE: f64 = 1e-9; // unit-factors: a relative residual
 /// Solve a frequency step (the step named `step`, or the model's only frequency step): the
 /// lowest natural modes within the step's frequency range.
 pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOptions, limits: &Limits) -> Result<FrequencyResult> {
+    natural_modes(model, step, options, None, limits).map(|(result, _)| result)
+}
+
+/// [`solve_frequency`], or with `basis` the step's lowest `basis` modes whatever its own count and
+/// range, for a reduction that takes the dashpots itself (no warning that they are ignored, or that
+/// the model has fewer modes); with the shift, which is 0 for a supported structure.
+pub(crate) fn natural_modes(
+    model: &Model,
+    step: Option<&str>,
+    options: &FrequencyOptions,
+    basis: Option<u32>,
+    limits: &Limits,
+) -> Result<(FrequencyResult, f64)> {
     // A job cancelled before it starts stops here, before any setup work.
     fieldcraft_model::progress::check()?;
     let resolved: Resolved = model.resolve()?;
@@ -904,6 +917,7 @@ pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOpt
     let Procedure::Frequency { modes, min_hz, max_hz } = step.procedure else {
         return Err(Error::Internal("frequency step".into()));
     };
+    let (modes, min_hz, max_hz) = basis.map_or((modes, min_hz, max_hz), |n| (n, None, None));
     if let Some(s) = options.shift
         && !s.is_finite()
     {
@@ -915,7 +929,9 @@ pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOpt
     warnings.extend(inelastic_warnings(model));
     warnings.extend(fieldcraft_model::initial::left_out(model, step));
     let graph = pattern(&mesh);
-    ignored_dashpots(&mesh, &mut warnings);
+    if basis.is_none() {
+        ignored_dashpots(&mesh, &mut warnings);
+    }
     let setup = Setup { model, resolved: &resolved, mesh: &mesh, step, sector: None };
     let red = reduction(&setup, false, &graph, budget(limits, &mesh, &graph, 2), &mut warnings)?;
     let Assembled { k, m } = assemble(&mesh, &graph, Some(options.mass))?;
@@ -1088,10 +1104,10 @@ pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOpt
             rotation_effective_mass: rotation_participation.map(|g| g * g),
         });
     }
-    if out.len() < wanted.count && max_hz.is_none() {
+    if out.len() < wanted.count && max_hz.is_none() && basis.is_none() {
         warnings.push(format!("found {} of the {modes} modes asked for", out.len()));
     }
-    Ok(FrequencyResult {
+    let result = FrequencyResult {
         step: step.name.clone(),
         nodes: mesh.labels.clone(),
         reference_points: mesh.points.iter().map(|p| (p.name.clone(), p.label)).collect(),
@@ -1102,7 +1118,8 @@ pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOpt
         total_mass_axis,
         center_of_mass,
         total_inertia,
-    })
+    };
+    Ok((result, shift))
 }
 
 /// Where a label's result is in a [`StepResult`].

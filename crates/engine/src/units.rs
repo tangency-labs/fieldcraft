@@ -692,6 +692,19 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     (
+        "solve.rotor",
+        &[
+            ("/speeds", Dim::AngularVelocity),
+            ("/modes/*/frequency", Dim::Hertz),
+            ("/critical_speeds/*/speed", Dim::AngularVelocity),
+            ("/critical_speeds/*/frequency", Dim::Hertz),
+            ("/unstable/*/speed", Dim::AngularVelocity),
+            ("/unstable/*/frequency", Dim::Hertz),
+            ("/diverges_at", Dim::AngularVelocity),
+            ("/polar_inertia", Dim::Inertia),
+        ],
+    ),
+    (
         "solve.explicit",
         &[
             ("/time", Dim::Time),
