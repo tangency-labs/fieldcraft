@@ -1200,3 +1200,48 @@ fn a_set_of_labels_from_a_replaced_mesh_is_refused_while_used() {
 fn of_set_is_clean(m: &Model, name: &str) -> bool {
     m.check().iter().all(|d| d.subject != format!("set `{name}`"))
 }
+
+/// First-order solids of a plastic material in a nonlinear static step lock as it yields: the check says so once, for
+/// that section, and what to use instead (#1824). An elastic material, another step, and an element or a formulation
+/// that does not lock are left alone.
+#[test]
+fn first_order_solids_that_lock_in_plastic_flow_are_warned_about() {
+    let locks = |m: &Model| -> Vec<String> {
+        let found = m.check().into_iter().filter(|d| d.message.contains("can lock"));
+        found
+            .map(|d| {
+                assert_eq!((d.severity, d.subject.as_str()), (Severity::Warning, "section `bar`"));
+                d.message
+            })
+            .collect()
+    };
+    let mut m = defined();
+    let step = |name: &str| {
+        let mut s = Step::new(name, Procedure::NonlinearStatic(fieldcraft_model::NonlinearStatic::default()));
+        s.boundary_conditions.insert("clamp".into());
+        s.loads.insert("press".into());
+        s
+    };
+    m.add_step(step("Pull"), None).unwrap();
+    assert!(locks(&m).is_empty(), "an elastic material");
+    let plastic = fieldcraft_model::Plastic::Bilinear { yield_stress: 2.5e8, hardening_modulus: 0.0, hardening: Default::default() };
+    let steel = Material { plastic: Some(plastic), ..m.material("Steel").unwrap().clone() };
+    m.replace_material("Steel", steel.clone()).unwrap();
+    m.add_step(step("Again"), None).unwrap();
+    let found = locks(&m);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("its 2 hex8 elements") && found[0].contains("`Steel`") && found[0].contains("`Pull`"), "{found:?}");
+    assert!(found[0].contains("\"hybrid\": true") && found[0].contains("second-order"), "{found:?}");
+
+    // The formulation it names clears it, and so do incompatible modes, which the user chose for these elements.
+    let section = m.sections()["bar"].clone();
+    for formulation in [Formulation { hybrid: true, ..Formulation::default() }, Formulation { incompatible_modes: true, ..Formulation::default() }] {
+        m.replace_section("bar", Section { formulation, ..section.clone() }).unwrap();
+        assert!(locks(&m).is_empty(), "{formulation:?}");
+    }
+
+    // The same material in a linear static step only.
+    let mut linear = defined();
+    linear.replace_material("Steel", steel).unwrap();
+    assert!(locks(&linear).is_empty());
+}

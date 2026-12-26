@@ -261,6 +261,44 @@ impl Model {
         self.analyze().1
     }
 
+    /// What to say of section `sec` on `elements` when its elements lock as the material yields in a nonlinear static
+    /// step. J2 plastic flow keeps the volume constant, and each integration point of a first-order element asks that of
+    /// the displacements alone: more constraints than the element has freedoms to meet them with, so the collapse load
+    /// comes out too high, or none is found (J. C. Nagtegaal, D. M. Parks, J. R. Rice, "On numerically accurate finite
+    /// element solutions in the fully plastic range", CMAME 4:153–177, 1974). The hybrid formulation asks it once per
+    /// element, on average, and second-order elements have the freedoms. Plane stress elements change thickness freely.
+    fn locks_in_plastic_flow(&self, sec: &crate::Section, elements: &[u32]) -> Option<String> {
+        let fills_volume = sec.kind.dimension() == 3
+            || matches!(sec.kind, SectionKind::PlaneStrain { .. } | SectionKind::GeneralizedPlaneStrain { .. } | SectionKind::Axisymmetric { .. });
+        let f = &sec.formulation;
+        if !fills_volume || f.hybrid || f.incompatible_modes || f.integration != crate::Integration::Full {
+            return None;
+        }
+        let plastic = self.materials.get(&sec.material)?.plastic.is_some();
+        let step = self.steps.iter().find(|s| plastic && matches!(s.procedure, Procedure::NonlinearStatic(_)))?;
+        let dimension = if sec.kind.dimension() == 3 { 3 } else { 2 };
+        let mut kinds: BTreeMap<ElementKind, usize> = BTreeMap::new();
+        for kind in elements.iter().filter_map(|e| self.elements.get(e)).map(|e| e.kind) {
+            if !kind.is_quadratic() && kind.dimension() == dimension {
+                *kinds.entry(kind).or_default() += 1;
+            }
+        }
+        if kinds.is_empty() {
+            return None;
+        }
+        // The kinds the hybrid formulation takes (docs/manual/structural/elements.md), where the section takes it too.
+        let hybrid = kinds.keys().all(|k| matches!(k, ElementKind::Hex8 | ElementKind::Quad4))
+            && crate::Formulation { hybrid: true, ..*f }.validate_for(&sec.kind).is_ok();
+        let named: Vec<String> = kinds.iter().map(|(k, n)| format!("{n} {}", k.name())).collect();
+        Some(format!(
+            "its {} elements can lock when material `{}` yields in step `{}`: plastic flow keeps the volume constant, which first-order elements resist, so the load can come out too high; {}mesh it with second-order elements",
+            named.join(" and "),
+            sec.material,
+            step.name,
+            if hybrid { "use the section's hybrid formulation (`formulation`: {\"hybrid\": true}), or " } else { "" }
+        ))
+    }
+
     /// The static steps (static, nonlinear static, buckling) that activate none of the model's
     /// boundary conditions and loads although it has some: such a step holds and loads nothing,
     /// so it cannot be solved. A frequency step may be free-free; a dynamic one may fly free.
@@ -506,6 +544,7 @@ impl Model {
             if structural && self.materials.get(&sec.material).is_some_and(|m| m.elastic.is_none()) {
                 d.error(&subject, format!("material `{}` has no elastic constants", sec.material));
             }
+            d.warning_if(&subject, self.locks_in_plastic_flow(sec, &r.elements));
         }
         // A finite-volume region's cells are its grid: they need no section (no solid behaviour applies to them).
         let fluid_cells: std::collections::BTreeSet<u32> = self
