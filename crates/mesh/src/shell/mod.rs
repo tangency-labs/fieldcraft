@@ -812,6 +812,7 @@ pub fn shell_mesh_on(input: &ShellInput, options: &ShellOptions, exact: Option<&
     w.classify(options.corner_angle)?;
     for _ in 0..options.passes {
         fieldcraft_model::progress::stage("shell: remesh", None, "");
+        fieldcraft_model::progress::check()?;
         w.split()?;
         w.collapse()?;
         w.flip(false);

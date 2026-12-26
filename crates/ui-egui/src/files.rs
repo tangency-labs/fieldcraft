@@ -277,6 +277,7 @@ pub const BACKGROUND: &[&str] = &[
     "mesh.node.relax",
     "mesh.plan.apply",
     "mesh.cells",
+    "mesh.shell",
     "mesh.line.generate",
     "geometry.export.step",
     "geometry.partition",
@@ -4181,6 +4182,34 @@ pub(crate) mod tests {
             app.run("edit.redo", json!({})).unwrap();
             assert!(app.session.model == direct.model, "{command}: redo");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The shell mesher runs as a job too: the window stays free, the mesh is the one the command
+    /// makes run directly, and a cancelled one leaves the model as it was.
+    #[test]
+    fn a_shell_mesh_runs_as_a_job_like_the_command() {
+        let dir = temp("job-shell");
+        let design = dir.join("plate.solidcraft").to_string_lossy().to_string();
+        std::fs::write(&design, fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate::default()).unwrap()).unwrap();
+        let mut app = ModelApp::new(Session::default());
+        app.open_path(&design);
+        app.wait_loaded();
+        let params = json!({"body": "Body1", "kind": "quad4", "size": 5});
+        let before = app.session.model.clone();
+        let mut direct = app.session.clone();
+        direct.execute("mesh.shell", &params).unwrap();
+
+        app.start_job("mesh.shell", params.clone()).unwrap();
+        app.cancel_loading();
+        assert!(app.busy().is_none());
+        assert!(app.session.model == before, "cancelled");
+
+        app.start_job("mesh.shell", params).unwrap();
+        assert_eq!(app.busy(), Some(crate::command_label("mesh.shell")), "it runs off the window thread");
+        app.wait_loaded();
+        assert!(app.status.as_ref().is_some_and(|s| !s.error), "{:?}", app.status);
+        assert!(app.session.model == direct.model, "the job's model is the command's");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
