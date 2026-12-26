@@ -83,6 +83,7 @@
 //! and the element count ([`ShellOptions::max_elements`]); the report says which stopped early.
 
 pub mod blocks;
+mod conform;
 mod corners;
 mod exact;
 pub mod field;
@@ -95,8 +96,10 @@ pub mod overlap;
 mod quad;
 mod repair;
 mod segments;
+mod strips;
 #[cfg(test)]
 mod tests;
+mod twins;
 
 pub use imprint::Imprinted;
 pub use lattice::{LatticeReport, Leftover};
@@ -152,6 +155,11 @@ pub const POOR_ANGLE: f64 = 20.0; // degrees
 /// Two angles facing an edge must add up to this much more than 180° (degrees) for a Delaunay
 /// flip, so round-off cannot flip an edge back and forth.
 const DELAUNAY_SLACK: f64 = 1e-6; // unit-factors: an angle in degrees
+
+/// How near two bodies' edges or flat faces are to touch, relative to the element size: far above
+/// the rounding of their coordinates, far below any detail a mesh of that size shows.
+const TOUCH: f64 = 1e-6; // unit-factors: relative to the element size
+
 /// A triangle's area below which it has none, over the target length h times h + m, m its largest
 /// coordinate. The cross product of two edges of at most h has components with rounding error below
 /// 4ε·h² (each a difference of two products), so a normal below √3 of that (under 8ε·h²) has no
@@ -745,7 +753,20 @@ pub fn shell_mesh_on(input: &ShellInput, options: &ShellOptions, exact: Option<&
         )));
     }
     let mut points = welded.points;
+    // Bodies that touch, and the narrow strips seams leave, first: the faces and curves are then the part's own.
+    let touch = input.imprint_distance.min(TOUCH * size);
+    // A held curve's nodes are looked up on the faces as given, so they stay as they are.
+    let whole = options.held.is_empty();
+    if whole {
+        conform::conform(&points, &mut tris, &mut tface, touch, options.max_elements)?;
+    }
     let imprinted = imprint::imprint(&mut points, &mut tris, &mut tface, input.imprint_distance, options.max_elements)?;
+    let twins = if whole { twins::take(&points, &mut tris, &mut tface, touch) } else { Vec::new() };
+    let strips = if whole && options.kind != ShellKind::Tri3 {
+        strips::join(&points, &tris, &mut tface, input.analytic, remesh, touch)
+    } else {
+        strips::Strips::default()
+    };
     let pts = &points;
     let pt = |v: u32| pts.get(v as usize).copied().unwrap_or([0.0; 3]);
     // The estimated element count, from the area.
@@ -836,7 +857,14 @@ pub fn shell_mesh_on(input: &ShellInput, options: &ShellOptions, exact: Option<&
         let quads_only = options.kind != ShellKind::Tri3 && options.method == QuadMethod::Fast;
         corners::project_corners(&mut mesh, exact, size, quads_only)?;
     }
-    if options.order == 2 { order::second_order(mesh, &target, exact, options.project_midside) } else { Ok(mesh) }
+    if options.order == 2 {
+        mesh = order::second_order(mesh, &target, exact, options.project_midside)?;
+    }
+    strips.give_back(&mut mesh);
+    let mesh = twins::give(mesh, &twins, options.max_elements)?;
+    // Restoring the strips and the twins is after the last pass: a cancel during it counts.
+    fieldcraft_model::progress::check()?;
+    Ok(mesh)
 }
 
 /// The report's corner angles of `elements` (corners each, triangles or quadrilaterals) on `points`:

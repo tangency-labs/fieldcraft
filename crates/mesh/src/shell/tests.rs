@@ -2388,3 +2388,91 @@ fn a_plate_cut_in_quarters_round_its_hole_is_even_all_the_way_round() {
     }
     assert!(nodes > 0);
 }
+
+/// Two boxes side by side, their touching faces triangulated apart: both get one mesh there, and
+/// the edges round it are the same for the two.
+#[test]
+fn touching_faces_of_two_boxes_get_the_same_mesh() {
+    let mut s = Soup::default();
+    let h = 10.0;
+    for (b, x0) in [(0u32, 0.0), (1, h)] {
+        let (x, y, z) = ([h, 0.0, 0.0], [0.0, h, 0.0], [0.0, 0.0, h]);
+        let o = [x0, 0.0, 0.0];
+        // The second box's faces are cut finer, so its edges have nodes the first's do not.
+        let (n, m) = if b == 0 { (2, 3) } else { (3, 5) };
+        for (k, (o, u, v)) in [(o, z, y), (add(o, x), y, z), (o, x, z), (add(o, y), z, x), (o, y, x), (add(o, z), x, y)].into_iter().enumerate() {
+            s.patch(o, u, v, n, m, 6 * b + k as u32);
+        }
+    }
+    let m = s.mesh_with(&[None; 12], &ShellOptions { size: 2.5, kind: ShellKind::Quad4, ..ShellOptions::default() }).unwrap();
+    // Face 1 (the first box's far side) and face 6 (the second's near side) touch.
+    let places = |f: u32| -> std::collections::BTreeSet<Vec<[i64; 3]>> {
+        let of = m.quads.iter().zip(&m.quad_face).filter(|(_, g)| **g == f);
+        of.map(|(q, _)| {
+            let mut p: Vec<[i64; 3]> = q.iter().map(|v| m.points[*v as usize].map(|c| (c * 1e6).round() as i64)).collect();
+            p.sort_unstable();
+            p
+        })
+        .collect()
+    };
+    assert!(!places(1).is_empty());
+    assert_eq!(places(1), places(6));
+    // Each faces out of its own box.
+    for (f, out) in [(1u32, 1.0), (6, -1.0)] {
+        for (q, _) in m.quads.iter().zip(&m.quad_face).filter(|(_, g)| **g == f) {
+            assert!(normal(m.points[q[0] as usize], m.points[q[1] as usize], m.points[q[2] as usize])[0] * out > 0.0);
+        }
+    }
+    // Both boxes are closed, and round the touching faces share every edge.
+    let mut uses: std::collections::BTreeMap<(u32, u32), usize> = std::collections::BTreeMap::new();
+    for q in &m.quads {
+        for k in 0..4 {
+            let (a, b) = (q[k], q[(k + 1) % 4]);
+            *uses.entry((a.min(b), a.max(b))).or_default() += 1;
+        }
+    }
+    let rim = |v: u32| {
+        let [x, y, z] = m.points[v as usize];
+        let end = |c: f64| c.abs() < 1e-6 || (c - h).abs() < 1e-6;
+        (x - h).abs() < 1e-6 && (end(y) || end(z))
+    };
+    let mut shared = 0;
+    for ((a, b), n) in &uses {
+        let (p, q) = (m.points[*a as usize], m.points[*b as usize]);
+        let along = rim(*a) && rim(*b) && (0..3).filter(|&k| (p[k] - q[k]).abs() > 1e-6).count() == 1;
+        assert_eq!(*n, if along { 4 } else { 2 }, "{p:?} {q:?}");
+        shared += usize::from(along);
+    }
+    assert_eq!(m.report.junction_edges, shared);
+    assert_eq!(m.report.free_edges, 0);
+}
+
+/// A quarter of a bore's wall with a seam close to its end: the rows are even across the seam, and
+/// the strip beside it still has elements.
+#[test]
+fn a_narrow_strip_beside_a_seam_does_not_crowd_the_rows() {
+    let (r, h, seam) = (4.0, 8.0, 82.0f64);
+    let mut s = Soup::default();
+    for (f, from, to, n) in [(0u32, 0.0, seam, 41usize), (1, seam, 90.0, 4)] {
+        let base = s.positions.len() as u32;
+        for i in 0..=n {
+            let a = (from + (to - from) * i as f64 / n as f64).to_radians();
+            s.positions.push([r * a.cos(), r * a.sin(), 0.0]);
+            s.positions.push([r * a.cos(), r * a.sin(), h]);
+        }
+        for i in 0..n as u32 {
+            let (a, b) = (base + 2 * i, base + 2 * i + 2);
+            s.triangles.extend([[a, b, b + 1], [a, b + 1, a + 1]]);
+            s.tri_face.extend([f; 2]);
+        }
+    }
+    let wall = AnalyticSurface::Cylinder { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], radius: r };
+    let m = s.mesh_with(&[Some(wall); 2], &ShellOptions { size: 1.5, kind: ShellKind::Quad4, ..ShellOptions::default() }).unwrap();
+    let mut rim: Vec<f64> = m.points.iter().filter(|p| p[2].abs() < 1e-9).map(|p| p[1].atan2(p[0]).to_degrees()).collect();
+    rim.sort_by(f64::total_cmp);
+    let steps: Vec<f64> = rim.windows(2).map(|w| w[1] - w[0]).collect();
+    let (least, most) = steps.iter().fold((f64::INFINITY, 0.0f64), |(lo, hi), x| (lo.min(*x), hi.max(*x)));
+    // The nodes stand on the 2° facets, which the arc's even steps are a little off.
+    assert!(steps.len() > 2 && most < 1.1 * least, "{steps:?}");
+    assert!(m.quad_face.contains(&0) && m.quad_face.contains(&1));
+}
