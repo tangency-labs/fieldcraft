@@ -1173,7 +1173,7 @@ const MARK_LIMITS: [(quality::Metric, f64); 6] = [
     (quality::Metric::ScaledJacobian, 0.2),
     (quality::Metric::MinDihedral, 10.0),
     (quality::Metric::MaxDihedral, 165.0),
-    (quality::Metric::AspectRatio, 10.0),
+    (quality::Metric::AspectRatio, quality::MARK_ASPECT_RATIO),
     (quality::Metric::MinAngle, 15.0),
     (quality::Metric::MaxAngle, 165.0),
 ];

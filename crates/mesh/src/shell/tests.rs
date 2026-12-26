@@ -373,6 +373,9 @@ fn work<'a>(points: Vec<P>, tris: Vec<[u32; 3]>, target: &'a Tessellation, size:
         target,
         size,
         lengths: GradedSize::new(size, &[], &[], [0.0; 3], [1.0; 3], fieldcraft_model::sizes::DEFAULT_GROWTH),
+        per_radius: crate::tet::DEFAULT_CURVATURE_ANGLE,
+        min_length: crate::tet::DEFAULT_MIN_SIZE * size,
+        anisotropic: true,
         held: Default::default(),
         held_chains: Default::default(),
         held_chain: Default::default(),
@@ -664,14 +667,16 @@ fn a_fine_side_does_not_carry_its_count_across_a_grid() {
         s.triangles.push([5 * 21 + i, 5 * 21 + i + 1, apex]);
         s.tri_face.push(2);
     }
-    let round = AnalyticSurface::Cylinder { origin: [0.0, 0.0, -1.0], axis: [1.0, 0.0, 0.0], radius: 1.0 };
+    // The round without its exact surface: the curvature its triangles' normals turn by asks
+    // for its fine length in every direction, along the plate's edge too (an exact cylinder is
+    // fine only across, #1596, and would leave the edge at the size).
     let plane = AnalyticSurface::Plane { normal: [0.0, 0.0, 1.0], point: [0.0; 3] };
     let input = ShellInput {
         positions: &s.positions,
         triangles: &s.triangles,
         tri_face: &s.tri_face,
         weld_distance: 1e-9,
-        analytic: &[Some(plane), Some(round), Some(plane)],
+        analytic: &[Some(plane), None, Some(plane)],
         imprint_distance: 1e-6,
     };
     let size = 2.0;
@@ -2308,4 +2313,171 @@ fn a_loop_s_tip_stays_and_an_unmoved_node_is_not_counted() {
     corners::project_corners(&mut still, &Lift { by: 0.0 }, 1.0, false).unwrap();
     assert_eq!(still.points, loop_with_a_tip().points);
     assert_eq!((still.report.corners_projected, still.report.corner_fallbacks, still.report.corners_kept), (0, 0, 0));
+}
+
+/// A quarter of a torus about Z (major radius `big`, minor `small`) from its outer equator up to
+/// its top, a tank's knuckle: `n` facets round and `m` across, on face 0.
+fn knuckle(big: f64, small: f64, n: usize, m: usize) -> Soup {
+    let mut s = Soup::default();
+    for j in 0..=m {
+        let phi = std::f64::consts::FRAC_PI_2 * j as f64 / m as f64;
+        let (r, z) = (big + small * phi.cos(), small * phi.sin());
+        for i in 0..n {
+            let t = std::f64::consts::TAU * i as f64 / n as f64;
+            s.positions.push([r * t.cos(), r * t.sin(), z]);
+        }
+    }
+    let id = |i: usize, j: usize| (j * n + i % n) as u32;
+    for j in 0..m {
+        for i in 0..n {
+            s.triangles.push([id(i, j), id(i + 1, j), id(i + 1, j + 1)]);
+            s.triangles.push([id(i, j), id(i + 1, j + 1), id(i, j + 1)]);
+            s.tri_face.extend([0, 0]);
+        }
+    }
+    s
+}
+
+/// The curvature metric reads each principal direction's own radius (#1596): across a torus
+/// knuckle its minor radius's length, round the axis its hoop's (held to [`MAX_STRETCH`] times
+/// the shorter), between them in between; a cylinder's generator [`MAX_STRETCH`] times its hoop's
+/// length, a plane nothing.
+#[test]
+fn the_curvature_metric_reads_each_principal_direction() {
+    let theta = crate::tet::DEFAULT_CURVATURE_ANGLE;
+    let floor = 0.01;
+    let torus = AnalyticSurface::Torus { center: [0.0; 3], axis: [0.0, 0.0, 1.0], major: 100.0, minor: 10.0 };
+    // At the outer equator (110, 0, 0) the meridian runs along Z and the hoop along Y.
+    let across = directed_length(&torus, [110.0, 0.0, -0.1], [110.0, 0.0, 0.1], theta, floor);
+    assert!((across - theta * 10.0).abs() < 1e-9, "{across}");
+    let round = directed_length(&torus, [110.0, -0.1, 0.0], [110.0, 0.1, 0.0], theta, floor);
+    assert!((round - MAX_STRETCH * theta * 10.0).abs() < 1e-9, "{round}");
+    let slant = directed_length(&torus, [110.0, -0.1, -0.1], [110.0, 0.1, 0.1], theta, floor);
+    assert!(slant > across && slant < round, "{slant}");
+    let cyl = AnalyticSurface::Cylinder { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], radius: 1.0 };
+    let along = directed_length(&cyl, [1.0, 0.0, 0.0], [1.0, 0.0, 1.0], theta, floor);
+    assert!((along - MAX_STRETCH * theta).abs() < 1e-9, "{along}");
+    let hoop = directed_length(&cyl, [1.0, -0.01, 0.0], [1.0, 0.01, 0.0], theta, floor);
+    assert!((hoop - theta).abs() < 1e-9, "{hoop}");
+    let plane = AnalyticSurface::Plane { normal: [0.0, 0.0, 1.0], point: [0.0; 3] };
+    assert_eq!(directed_length(&plane, [0.0; 3], [1.0, 0.0, 0.0], theta, floor), f64::INFINITY);
+}
+
+/// A tank's knuckle (#1596): a quarter of a torus of major radius 100 and minor radius 10, meshed
+/// at 8. Across it, its minor radius asks for θ·10 ≈ 3.9 per element; round the axis, where its
+/// radius of curvature is 110 and more, the size. Its rims take the size's count, not the minor
+/// radius's (about 180 nodes, which the faces beside it would have had to step down from), and
+/// no edge is much longer than the metric asks along it. Sized by the smallest radius in every
+/// direction ([`ShellOptions::anisotropic`] off, as a tet mesher's surface is), the rim keeps
+/// the fine count.
+#[test]
+fn a_knuckle_is_fine_across_and_takes_the_size_round_its_axis() {
+    let (big, small, size) = (100.0, 10.0, 8.0);
+    let s = knuckle(big, small, 180, 12);
+    let torus = AnalyticSurface::Torus { center: [0.0; 3], axis: [0.0, 0.0, 1.0], major: big, minor: small };
+    let theta = crate::tet::DEFAULT_CURVATURE_ANGLE;
+    let round = std::f64::consts::TAU * (big + small);
+    // Sized θ·minor in every direction, the outer rim keeps at least this many nodes.
+    let isotropic = (round / (SPLIT_ABOVE * theta * small)).floor() as usize;
+    let on_rim = |p: &P| p[2].abs() < 1e-9 && ((p[0] * p[0] + p[1] * p[1]).sqrt() - (big + small)).abs() < 0.1;
+    let input = ShellInput {
+        positions: &s.positions,
+        triangles: &s.triangles,
+        tri_face: &s.tri_face,
+        weld_distance: 1e-9,
+        analytic: &[Some(torus)],
+        imprint_distance: 1e-6,
+    };
+    for kind in [ShellKind::Tri3, ShellKind::Quad4] {
+        let m = shell_mesh(&input, &ShellOptions { size, kind, ..ShellOptions::default() }).unwrap();
+        let rim = m.points.iter().filter(|&p| on_rim(p)).count();
+        let most = (round / (COLLAPSE_BELOW * size)).ceil() as usize;
+        // Round the rim the metric asks for no more than the size (the remesh's edges, which
+        // quadrilaterals halve, no more than twice it), and the remesh splits an edge past 4/3 of
+        // that: about round / (4/3 · size) nodes at least, half of that left for smoothing.
+        let least = (round / (2.0 * SPLIT_ABOVE * size)).floor() as usize;
+        assert!(
+            rim >= least && rim <= most && rim < isotropic,
+            "{kind:?}: {rim} nodes on the rim, from {least} to {most} (sized isotropically: {isotropic} or more)"
+        );
+        // The remesh splits an edge above 4/3 of the metric's length along it; smoothing then moves
+        // its ends, isotropically, so beside the rim (nodes about the size apart round it, θ·10
+        // across) it stretches some edges across. Nearly every edge stays within twice the
+        // metric's length, and none goes past three times it.
+        let mut edges: Vec<(u32, u32)> = edge_uses(&m).into_keys().collect();
+        edges.extend(quad_edge_uses(&m).into_keys());
+        let ratios: Vec<(f64, P, P)> = edges
+            .iter()
+            .map(|&(a, b)| {
+                let (pa, pb) = (m.points[a as usize], m.points[b as usize]);
+                let asked = directed_length(&torus, pa, pb, theta, crate::tet::DEFAULT_MIN_SIZE * size).min(size);
+                (dist(pa, pb) / asked, pa, pb)
+            })
+            .collect();
+        assert!(!ratios.is_empty(), "{kind:?}: no edges to check");
+        let worst = ratios.iter().copied().fold((0.0, [0.0; 3], [0.0; 3]), |w, r| if r.0 > w.0 { r } else { w });
+        assert!(worst.0 <= 3.0, "{kind:?}: an edge {}× the metric's length, from {:?} to {:?}", worst.0, worst.1, worst.2);
+        let long = ratios.iter().filter(|r| r.0 > 2.0).count();
+        assert!(long * 20 <= ratios.len(), "{kind:?}: {long} of {} edges past twice the metric's length", ratios.len());
+        if kind == ShellKind::Quad4 {
+            assert!(m.triangles.is_empty() && !m.quads.is_empty(), "{:?}", m.report);
+        }
+    }
+    let m = shell_mesh(&input, &ShellOptions { size, anisotropic: false, ..ShellOptions::default() }).unwrap();
+    let rim = m.points.iter().filter(|&p| on_rim(p)).count();
+    assert!(rim >= isotropic, "{rim} nodes on the rim sized isotropically, fewer than {isotropic}");
+}
+
+/// A chord across a planar cap between two nodes of its seam with a cylinder takes the cap's
+/// metric (none: the size), not the cylinder's, though both its ends lie on both faces; an edge
+/// with a triangle on each face takes the least of theirs, and an edge given no triangle the
+/// faces both ends lie on (#1596).
+#[test]
+fn a_chord_across_a_cap_takes_the_caps_metric() {
+    let (c, s) = (libm::cos(2.0 * std::f64::consts::FRAC_PI_3), libm::sin(2.0 * std::f64::consts::FRAC_PI_3));
+    let points = vec![[1.0, 0.0, 0.0], [c, s, 0.0], [0.0, 0.0, 0.0], [0.5 * (1.0 + c), 0.5 * s, 1.0]];
+    let tris = vec![[0, 1, 2], [1, 0, 3]];
+    let cap = AnalyticSurface::Plane { normal: [0.0, 0.0, -1.0], point: [0.0; 3] };
+    let cylinder = AnalyticSurface::Cylinder { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], radius: 1.0 };
+    let target = Tessellation::of_faces(points.clone(), tris.clone(), vec![0, 1], vec![Some(cap), Some(cylinder)]);
+    let size = 3.0;
+    let mut w = work(points, tris, &target, size);
+    w.face = vec![0, 1];
+    w.curves = vec![Curve { faces: vec![0, 1], points: vec![[1.0, 0.0, 0.0], [c, s, 0.0]], closed: false }];
+    w.place[0] = Place::Curve(0);
+    w.place[1] = Place::Curve(0);
+    w.place[2] = Place::Face(0);
+    w.place[3] = Place::Face(1);
+    let on_cap = w.edge_length_in(0, 1, [0u32]);
+    assert!((on_cap - size).abs() < 1e-9, "{on_cap}");
+    assert!(w.edge_length_in(0, 1, [0u32, 1]) <= on_cap);
+    assert_eq!(w.edge_length_in(0, 1, [0u32, 1]).to_bits(), w.edge_length(0, 1).to_bits());
+}
+
+/// An edge along the curve between two corners, given no triangle, takes the metric of that
+/// curve's faces: a cylinder that touches both corners by other curves does not size it. Two
+/// corners no curve joins still take the faces they share (#1596).
+#[test]
+fn a_curve_edge_between_corners_takes_its_own_curves_faces() {
+    let (c, s) = (libm::cos(2.0 * std::f64::consts::FRAC_PI_3), libm::sin(2.0 * std::f64::consts::FRAC_PI_3));
+    let ends = [[1.0, 0.0, 0.0], [c, s, 0.0]];
+    let points = vec![ends[0], ends[1], [0.0, 0.0, 0.0]];
+    let tris = vec![[0, 1, 2]];
+    let plane = AnalyticSurface::Plane { normal: [0.0, 0.0, -1.0], point: [0.0; 3] };
+    let cylinder = AnalyticSurface::Cylinder { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], radius: 1.0 };
+    let target = Tessellation::of_faces(points.clone(), tris.clone(), vec![0], vec![Some(plane), Some(plane), Some(cylinder)]);
+    let size = 3.0;
+    let mut w = work(points, tris, &target, size);
+    // Curve 0 joins the corners between faces 0 and 1; curves 1 and 2 leave them along face 2.
+    w.curves = vec![
+        Curve { faces: vec![0, 1], points: ends.to_vec(), closed: false },
+        Curve { faces: vec![1, 2], points: vec![ends[0], [1.0, 0.0, 1.0]], closed: false },
+        Curve { faces: vec![1, 2], points: vec![ends[1], [c, s, 1.0]], closed: false },
+    ];
+    w.corner_curves = [(0, vec![0, 1]), (1, vec![0, 2])].into_iter().collect();
+    w.curve_of.insert((0, 1), 0);
+    assert!((w.edge_length(0, 1) - size).abs() < 1e-9, "{}", w.edge_length(0, 1));
+    w.corner_curves = [(0, vec![1]), (1, vec![2])].into_iter().collect();
+    w.curve_of.clear();
+    assert!(w.edge_length(0, 1) < 0.9 * size, "{}", w.edge_length(0, 1));
 }

@@ -109,6 +109,7 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
         max_elements: optional_count(p, "max_elements", DEFAULT_MAX_ELEMENTS as u64, 1..=MAX_SHELL_ELEMENTS)?,
         growth: s.model.size_growth(),
         held: Vec::new(),
+        anisotropic: true,
         kind,
         method,
         backend,

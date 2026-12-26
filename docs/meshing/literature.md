@@ -1371,6 +1371,22 @@ faces and bodies share an edge.
   Processing*, A K Peters 2010, §6.5.3 (incremental remeshing) and §9.3 (the link condition of
   T. K. Dey, H. Edelsbrunner, S. Guha, D. V. Nekhayev, *Topology preserving edge contraction*,
   Publ. Inst. Math. (Beograd) 66(80):23–45, 1999).
+- **Curvature sizing, anisotropic on exact surfaces** (#1596): the target length along an edge is the
+  geometric metric of the face it lies on, `M = Σ eᵢ eᵢᵀ / hᵢ²` over the two principal directions `eᵢ`,
+  each with `hᵢ = θ ρᵢ` from its own radius of curvature, read along the edge as `1 / √(tᵀ M t)`:
+  P. J. Frey, P.-L. George, *Mesh Generation: Application to Finite Elements*, 2nd ed., Wiley–ISTE
+  2008, ch. 10 (surface meshing governed by a metric from the principal curvatures); the adaptive
+  remesher's per-edge target of M. Dunyach, D. Vanderhaeghe, L. Barthe, M. Botsch, *Adaptive remeshing
+  for real-time mesh deformation*, Eurographics 2013 short papers, read per direction. The principal
+  radii of a cylinder, cone and torus are those of a surface of revolution: the meridian's (a torus's
+  minor radius, none on a generator) and the parallel's `ρ / |n · r̂|` by Meusnier's theorem (M. P.
+  do Carmo, *Differential Geometry of Curves and Surfaces*, Prentice-Hall 1976, §3-2, §3-3). So a
+  torus knuckle or a fillet is fine across and keeps its neighbours' spacing along its length, and a
+  band's cuts across a knuckle take the count its minor radius asks for. The longer length is at most
+  6 times the shorter, so the remesh's 4/5 to 4/3 band keeps elements within the quality check's
+  aspect ratio of 10. What grades into neighbouring faces (Persson 2006, B8.6b) is isotropic: the
+  longer principal length at every vertex of an exact face, the length along every curve on the faces
+  it bounds. Faces without an exact surface keep the isotropic estimate from the normals' turn.
 - **Projection**: onto each face's exact surface where the kernel gives it, else onto its
   tessellation (A3's trimmed projection); curve vertices onto the curve's input polyline.
 - **Closing Delaunay flips**: an edge inside a face is flipped while the two angles facing it add
