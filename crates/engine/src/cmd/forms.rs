@@ -1273,6 +1273,30 @@ const OBSTACLE_FACE_FIELDS: &[Field] = &[
         .req(),
 ];
 const OBSTACLE_FACE: Field = group("face", "Face", OBSTACLE_FACE_FIELDS).help("The obstacle face.").req();
+/// The conditions an opening takes.
+const OPENING_CONDITION: &[Variant] = &[
+    variant(
+        "velocity",
+        "Velocity",
+        &[
+            xyz("velocity", "Velocity", D::Velocity).help("The flow's velocity through the opening.").req(),
+            choice("profile", "Profile", &[("uniform", "Uniform"), ("parabolic", "Parabolic")])
+                .help("Uniform across the opening, or parabolic (fully developed flow).")
+                .def("\"uniform\""),
+        ],
+    ),
+    variant(
+        "pressure",
+        "Pressure",
+        &[
+            num("pressure", "Pressure", D::Stress).help("Pressure at the opening, relative to the domain's reference.").req().def("0"),
+            choice("outflow", "Outflow", &[("uniform", "Uniform"), ("convective", "Convective")])
+                .help("Uniform: the flow crosses the opening normally. Convective: it leaves as it arrives.")
+                .def("\"uniform\""),
+        ],
+    ),
+];
+
 const SURFACE_CONDITION: &[Variant] = &[
     variant("wall", "Wall at rest", &[]),
     variant(
@@ -1596,9 +1620,35 @@ pub const FLUID_DOMAIN: &[Field] = &[
             positive("conductance", "Conductance per area", D::FilmCoefficient)
                 .help("The wall's conductivity over its thickness (or one over its resistance per area); zero insulates. Used with heat.")
                 .req(),
+            above_zero("thickness", "Thickness", D::Length)
+                .help("With the in-plane conductivity: the wall also conducts along itself. Takes no room in the flow.")
+                .hint("no conduction along the wall"),
+            above_zero("in_plane_conductivity", "In-plane conductivity", D::Conductivity)
+                .help("The wall's conductivity along itself, with its thickness.")
+                .hint("no conduction along the wall"),
+            flag("slip", "Slip").help("The fluid slides along both sides without friction instead of sticking to them."),
+            xyz("min", "From", D::Length)
+                .help("For a sheet over part of its plane: one corner of a box round that part, its sides along the sheet on lattice faces.")
+                .hint("the whole plane"),
+            xyz("max", "To", D::Length).help("The opposite corner of that box.").hint("the whole plane"),
         ],
     )
-    .help("Zero-thickness no-slip sheets across the whole box; with heat they conduct through their thickness and each side's temperature and heat flux are reported. For now: closed boxes, clear of obstacles, laminar, no phase change or free surface, CPU only."),
+    .help("Zero-thickness sheets across the box or part of it; with heat they conduct through their thickness and each side's temperature and heat flux are reported. For now: reaching an inlet or outlet or 4 cells or more from it, laminar, no phase change or free surface, CPU only."),
+    rows(
+        "openings",
+        "Openings",
+        &[
+            text("name", "Name").help("Unique in the domain.").req(),
+            choice("face", "Box face", BOX_FACES).help("The box face it is in; the face itself is a wall at rest.").req(),
+            xyz("min", "From", D::Length).help("One corner, on the box face; its sides lie on lattice faces.").req(),
+            xyz("max", "To", D::Length).help("The opposite corner, on the box face.").req(),
+            variants("condition", "Condition", OPENING_CONDITION).help("What the flow does there.").req(),
+            num("temperature", "Temperature", D::Temperature)
+                .help("With heat: the temperature the fluid is held at there, so enters at.")
+                .hint("the initial temperature for a velocity, free for a pressure"),
+        ],
+    )
+    .help("Inlets and outlets on part of a wall of the box: vents, or one passage's end where thin walls part the box (without a turbulence model, CPU only)."),
     rows(
         "layers",
         "Absorbing layers",
