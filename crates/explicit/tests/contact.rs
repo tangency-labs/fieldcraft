@@ -478,6 +478,11 @@ fn initial_penetration_caps_and_tetrahedra() {
     assert!(s.peak_force < 1e-6, "{s:?}");
     let e = solve_explicit(&build(InitialPenetration::Refuse, 0.01).model, None, &Limits::default()).unwrap_err().to_string();
     assert!(e.contains("contact `stack`") && e.contains("starts 1.0000e-2 inside face 2 of element"), "{e}");
+    // An interference fit is a load only nonlinear static steps grow.
+    for i in [Interference::Length(1e-3), Interference::Mesh] {
+        let e = solve_explicit(&build(InitialPenetration::Interference(i), 0.01).model, None, &Limits::default()).unwrap_err().to_string();
+        assert!(e.contains("interference fit of contact `stack` in explicit dynamic steps"), "{e}");
+    }
     // Touching exactly is not a penetration.
     assert!(build(InitialPenetration::Refuse, 0.0).solve().contacts[0].adjusted.is_empty());
     let capped = Limits { max_contact_faces: 10, ..Limits::default() };

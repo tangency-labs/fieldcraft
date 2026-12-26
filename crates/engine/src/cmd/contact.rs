@@ -170,7 +170,7 @@ pub const PAIR: CommandSpec = CommandSpec {
     label: "Contact Pair",
     params: concat!(
         r#"{"name": "impact", "main": "plate" (a set of element faces), "secondary": "ball" (another), "#,
-        r#""friction": {"static": 0.3, "kinetic": 0.2, "decay": 10} (Coulomb, μ = μk + (μs − μk) e^(−decay × slip rate); default frictionless), "penalty_scale": 1 (0 < scale ≤ 1: a factor on the penalty: explicit, the stiffest that leaves the time increment alone; nonlinear static, the augmented Lagrangian's), "initial_penetration": "adjust" (nodes that start inside: explicit moves them onto the surface, strain-free; nonlinear static takes the overlap out of their gap; both report them) | "refuse" (refuse the analysis, naming the first)"#,
+        r#""friction": {"static": 0.3, "kinetic": 0.2, "decay": 10} (Coulomb, μ = μk + (μs − μk) e^(−decay × slip rate); default frictionless), "penalty_scale": 1 (0 < scale ≤ 1: a factor on the penalty: explicit, the stiffest that leaves the time increment alone; nonlinear static, the augmented Lagrangian's), "initial_penetration": "adjust" (nodes that start inside: explicit moves them onto the surface, strain-free; nonlinear static takes the overlap out of their gap; both report them) | "refuse" (refuse the analysis, naming the first) | {"interference": 0.03} (an interference fit, nonlinear static steps only: one part this much larger than the other normal to the surface, on a cylinder the difference of the radii, whatever the mesh shows; it is pressed in as a load that grows with the step's load factor, and the steps that continue from it hold the whole of it, or bring on the rest where it was applied in part) | {"interference": "mesh"} (the overlap the mesh is drawn with, node by node)"#,
         r#"} — contact between two surfaces: in explicit dynamics each one's nodes are kept out of the other's faces; in nonlinear static steps `secondary` is the mortar (non-mortar) side whose pressure field is enforced against `main` by an augmented Lagrangian, with Coulomb friction by a return map (static coefficient while a node sticks, kinetic once it slips) (fails if the name is taken)"#
     ),
     form: Some(super::forms::CONTACT_PAIR),
@@ -209,7 +209,7 @@ pub const GENERAL: CommandSpec = CommandSpec {
 pub const EDIT: CommandSpec = CommandSpec {
     id: "interaction.contact.edit",
     label: "Edit Contact",
-    params: r#"{"name": "impact", "surfaces": {"type": "pair", "main": "plate", "secondary": "ball"} | {"type": "general", "surface": "skin" (optional)}, "friction": {…}, "penalty_scale": 1, "initial_penetration": "adjust|refuse"} — replaces the contact of that name (the model's form; see interaction.contact.pair)"#,
+    params: r#"{"name": "impact", "surfaces": {"type": "pair", "main": "plate", "secondary": "ball"} | {"type": "general", "surface": "skin" (optional)}, "friction": {…}, "penalty_scale": 1, "initial_penetration": "adjust" | "refuse" | {"interference": 0.03 or "mesh"} (a pair's)} — replaces the contact of that name (the model's form; see interaction.contact.pair)"#,
     form: Some(super::forms::CONTACT_EDIT),
     kind: CommandKind::Model,
     requires: &[Requirement::Contact],
@@ -434,7 +434,8 @@ fn find(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Params(format!("`tolerance` must be a finite distance ≥ 0, got {tolerance}")));
     }
     let create = opt::<bool>(p, "create")?.unwrap_or(false);
-    let options = contact(p, ContactSurfaces::General { surface: None })?;
+    // The options every created pair takes, checked before the search as those of the first one.
+    let options = contact(p, ContactSurfaces::Pair { main: "find-1-main".into(), secondary: "find-1-secondary".into() })?;
     options.validate()?;
 
     let boxes: Vec<_> = face_xyz.iter().map(|x| bounds(x, tolerance)).collect();
@@ -499,6 +500,7 @@ fn find(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fieldcraft_model::Interference;
 
     /// Rigid walls go into the explicit step (the model's only one, or the one named) and come
     /// out by index; a model without an explicit step, or a step of another kind, is refused.
@@ -643,6 +645,56 @@ mod tests {
             s.execute("interaction.contact.delete", &json!({"name": n})).unwrap();
         }
         assert!(s.model.contacts().is_empty());
+    }
+
+    /// An interference fit takes its length in the display units, or the overlap of the mesh, and
+    /// refuses what is neither by name.
+    #[test]
+    fn a_pair_takes_an_interference_fit() {
+        let mut s = Session::default();
+        stacked(&mut s);
+        s.execute("model.set.create", &json!({"name": "a", "faces": [{"element": 5, "face": 2}]})).unwrap();
+        s.execute("model.set.create", &json!({"name": "b", "faces": [{"element": 9, "face": 1}]})).unwrap();
+        let pair = |name: &str, interference: Value| json!({"name": name, "main": "a", "secondary": "b", "initial_penetration": {"interference": interference}});
+        let fit = |s: &Session, name: &str| s.model.contact(name).and_then(|c| c.initial_penetration.interference());
+        for (i, (given, want)) in [
+            (json!(0.03), Interference::Length(3e-5)),
+            (json!("0.03 mm"), Interference::Length(3e-5)),
+            (json!("30 um"), Interference::Length(3e-5)),
+            (json!({"value": 0.00003, "unit": "m"}), Interference::Length(3e-5)),
+            (json!(0), Interference::Length(0.0)),
+            (json!("mesh"), Interference::Mesh),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let name = format!("fit-{i}");
+            s.execute("interaction.contact.pair", &pair(&name, given.clone())).unwrap();
+            match (fit(&s, &name), want) {
+                (Some(Interference::Length(got)), Interference::Length(want)) => assert!((got - want).abs() <= 1e-15 * want, "{given}: {got}"),
+                (got, want) => assert_eq!(got, Some(want), "{given}"),
+            }
+        }
+        for bad in [json!(-0.01), json!(f64::MAX), json!("geometry"), json!("0.03 MPa"), json!(null), json!([0.03]), json!({"mesh": 1})] {
+            let e = s.execute("interaction.contact.pair", &pair("bad", bad.clone())).unwrap_err().to_string();
+            assert!(e.contains("interference") || e.contains("initial_penetration"), "{bad}: {e}");
+        }
+        assert!(s.model.contact("bad").is_none());
+        // Only a pair has two surfaces to press together.
+        let general = json!({"name": "all", "initial_penetration": {"interference": 0.03}});
+        assert!(s.execute("interaction.contact.general", &general).is_err());
+        let surfaces = json!({"type": "pair", "main": "b", "secondary": "a"});
+        s.execute("interaction.contact.edit", &json!({"name": "fit-0", "surfaces": surfaces, "initial_penetration": {"interference": 0.05}}))
+            .unwrap();
+        assert!(matches!(fit(&s, "fit-0"), Some(Interference::Length(l)) if (l - 5e-5).abs() < 1e-18));
+        s.execute(
+            "interaction.contact.edit",
+            &json!({"name": "fit-0", "surfaces": {"type": "general"}, "initial_penetration": {"interference": 0.05}}),
+        )
+        .unwrap_err();
+        // The pairs `find` creates take it too.
+        s.execute("interaction.contact.find", &json!({"create": true, "initial_penetration": {"interference": "mesh"}})).unwrap();
+        assert_eq!(fit(&s, "find-1"), Some(Interference::Mesh));
     }
 
     #[test]

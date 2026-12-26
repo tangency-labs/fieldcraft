@@ -121,6 +121,8 @@
 //! active set chatters is cut back. With contact the force scale of the convergence test is that
 //! of the converged states, the loads and the current state, not the largest force of every
 //! trial: a trial state can press a body deep into another before the active set settles.
+//! An interference fit grows with the load factor like the loads and is held by the steps that
+//! continue from the one that applied it ([`crate::contact::interference`]).
 //!
 //! Element forces and tangents are computed in parallel and added in label order, so results are
 //! the same bit for bit on any number of threads.
@@ -380,6 +382,14 @@ const LINE_SEARCH_ACCEPT: f64 = 0.8;
 /// Line search: most trial steps, and the range of the step.
 const LINE_SEARCH_TRIALS: usize = 5;
 const LINE_SEARCH_MIN: f64 = 0.1;
+
+/// The step of an interference fit with friction ([`Run::bracketed_step`]): the share of the first
+/// residual work it may leave, and its most trials. The work falls in proportion to the step up to
+/// the point where a node comes to rest, so a half is met on the way there by no step shorter than
+/// half of it, and the way that is left at least halves with every iteration. Twenty bisections
+/// would find the point to 1e-6 of the step.
+const BRACKET_ACCEPT: f64 = 0.5;
+const BRACKET_TRIALS: usize = 20;
 /// Cutback factor of a failed increment, growth after fast ones and shrinking after slow ones.
 const CUTBACK: f64 = 0.25;
 const GROWTH: f64 = 1.5;
@@ -840,6 +850,11 @@ impl Problem<'_> {
         external
     }
 
+    /// The share of contact `i`'s interference fit applied at load factor λ.
+    fn applied(&self, i: usize, lambda: f64) -> f64 {
+        contact::interference::applied(self.contact0.get(i).map_or(0.0, |c| c.applied), lambda)
+    }
+
     /// The forces at displacements `u` and load factor λ, and the tangent (symmetric part of the
     /// load stiffness included) when `tangent`.
     /// `contact` is each contact's state at the last converged increment (augmented Lagrange
@@ -863,7 +878,9 @@ impl Problem<'_> {
         let mut states = Vec::with_capacity(self.contacts.len());
         for (i, c) in self.contacts.iter().enumerate() {
             let empty = contact::Committed::default();
-            states.push(c.evaluate(self.mesh, u, reference, contact.get(i).unwrap_or(&empty), band, tangent, &mut internal, &mut blocks)?);
+            let from = contact.get(i).unwrap_or(&empty);
+            let applied = self.applied(i, lambda);
+            states.push(c.evaluate(self.mesh, u, reference, from, applied, band, tangent, &mut internal, &mut blocks)?);
         }
         let linear_k_seeded = blocks.is_empty() && self.mesh_tangent.linear().is_some();
         let mut k = tangent.then(|| {
@@ -1332,6 +1349,7 @@ impl Run<'_> {
         // before the last (chattering).
         let mut sets = (None, active_sets(&eval));
         let mut flips = 0usize;
+        let rubs = self.rubs();
         let max_iterations = usize::try_from(self.settings.max_iterations).unwrap_or(usize::MAX);
         for _ in 0..max_iterations {
             fieldcraft_model::progress::check().map_err(Error::from)?;
@@ -1392,20 +1410,27 @@ impl Run<'_> {
             if (it.force <= tol.force && it.displacement <= tol.displacement && energy_met) || it.force <= ROUND_OFF * tol.force {
                 return Ok(Converged { state: current, evaluation: eval, energy: first_energy });
             }
+            // The friction of a fit is not cut back for it: while the nodes that slide are found, each
+            // that is still wrong leaves all of its friction in the residual, whatever the increment.
             history.push(it.force);
             if let [.., a, b, c] = history[..]
                 && c > b
                 && b > a
+                && !rubs
             {
                 return Err(Failure::Cutback(format!("the residual grows ({a:.2e}, {b:.2e}, {c:.2e} of the force scale)")));
             }
+        }
+        if self.problem.contacts.iter().zip(&eval.contact).any(|(c, s)| c.slides(s)) {
+            return Err(Failure::Cutback("the parts of an interference fit slide on each other as a whole: its friction carries no more".into()));
         }
         Err(Failure::Cutback(format!("no convergence in {} iterations", self.settings.max_iterations)))
     }
 
     /// The augmented Lagrangian loop of a converged increment (Uzawa: the contacts' multipliers
     /// take the converged pressures, and the increment is solved again from its solution) until
-    /// the gaps are within [`contact::GAP_TOLERANCE`] ([`Interface::augmentation_error`]), at
+    /// the gaps are within [`contact::GAP_TOLERANCE`] ([`Interface::augmentation_error`]) and
+    /// interference fits are pressed to the force tolerance ([`Interface::interference_error`]), at
     /// most [`contact::MAX_AUGMENTATIONS`] times (then with a warning). Without contact it
     /// returns the increment as it is.
     #[allow(clippy::too_many_arguments)]
@@ -1423,21 +1448,28 @@ impl Run<'_> {
             return Ok(c);
         }
         loop {
-            let error = self
-                .problem
-                .contacts
-                .iter()
-                .zip(&self.contact)
-                .zip(&c.evaluation.contact)
-                .fold(0.0f64, |m, ((i, l), s)| m.max(i.augmentation_error(&l.multipliers, s)));
-            if error <= contact::GAP_TOLERANCE {
+            let (mut error, mut missing) = (0.0f64, 0.0f64);
+            for ((i, l), s) in self.problem.contacts.iter().zip(&self.contact).zip(&c.evaluation.contact) {
+                error = error.max(i.augmentation_error(&l.multipliers, s));
+                missing = missing.max(i.interference_error(&l.multipliers, s));
+            }
+            let pressed = missing <= self.settings.tolerances.force;
+            if error <= contact::GAP_TOLERANCE && pressed {
                 return Ok(c);
             }
             if *count >= contact::MAX_AUGMENTATIONS {
-                warnings.push(format!(
-                    "contact: at load factor {lambda:.6} a gap is still {error:.1e} of its element's thickness after {} augmentations (the penalty's regularisation)",
-                    contact::MAX_AUGMENTATIONS
-                ));
+                let after = contact::MAX_AUGMENTATIONS;
+                if error > contact::GAP_TOLERANCE {
+                    warnings.push(format!(
+                        "contact: at load factor {lambda:.6} a gap is still {error:.1e} of its element's thickness after {after} augmentations (the penalty's regularisation)"
+                    ));
+                }
+                if !pressed {
+                    warnings.push(format!(
+                        "contact: at load factor {lambda:.6} an interference fit is still {missing:.1e} of its pressure from settled after {after} augmentations (the step's force tolerance: {:.1e})",
+                        self.settings.tolerances.force
+                    ));
+                }
                 return Ok(c);
             }
             *count += 1;
@@ -1453,12 +1485,89 @@ impl Run<'_> {
         }
     }
 
+    /// Whether friction acts on an interference fit ([`Interface::rubs_a_fit`]).
+    fn rubs(&self) -> bool {
+        self.problem.contacts.iter().any(Interface::rubs_a_fit)
+    }
+
+    /// The work of the residual along `dq` at `s` of it from `state`; `None` where that inverts an
+    /// element.
+    fn work_at(&mut self, state: &NonlinearState, dq: &[f64], s: f64, lambda: f64) -> std::result::Result<Option<f64>, Failure> {
+        let trial = self.problem.advance_state(state, dq, s, lambda);
+        match self.state(&trial, lambda, false) {
+            Ok(e) => Ok(Some(dot(dq, &self.problem.free_residual_at(&e, lambda)))),
+            Err(Failure::Cutback(_)) => Ok(None),
+            Err(f) => Err(f),
+        }
+    }
+
+    /// The step along `dq` from `state` for the friction of an interference fit, of which `full` is
+    /// the state at the whole step: the whole step, unless the residual then works against it by
+    /// more than [`BRACKET_ACCEPT`] of its first work `g0`. Then the root of the work between the two
+    /// is closed in on (regula falsi with the Illinois modification, as H. Matthies, G. Strang,
+    /// *The solution of nonlinear finite element equations*, IJNME 14:1613–1626, 1979): the
+    /// work falls suddenly where a node that slides comes to rest, and steps short of that point
+    /// would only creep up to it.
+    fn bracketed_step(
+        &mut self,
+        state: &NonlinearState,
+        dq: &[f64],
+        lambda: f64,
+        g0: f64,
+        full: std::result::Result<Evaluation, Failure>,
+    ) -> std::result::Result<(f64, Evaluation), Failure> {
+        let accept = BRACKET_ACCEPT * g0.abs();
+        // The ends of the bracket; a step that inverts an element is as bad as one that far beyond.
+        let (mut low, mut high) = ((0.0, g0), (1.0, -g0));
+        match full {
+            Ok(e) => {
+                let g = dot(dq, &self.problem.free_residual_at(&e, lambda));
+                if g.abs() <= accept || g * g0 > 0.0 {
+                    return Ok((1.0, e));
+                }
+                high.1 = g;
+            }
+            Err(Failure::Cutback(_)) => {}
+            Err(f) => return Err(f),
+        }
+        let (mut best, mut last) = (None, 0.0f64);
+        for _ in 0..BRACKET_TRIALS {
+            let s: f64 = (low.0 * high.1 - high.0 * low.1) / (high.1 - low.1);
+            if !(s > low.0 && s < high.0) {
+                break;
+            }
+            let work = self.work_at(state, dq, s, lambda)?;
+            if let Some(g) = work.filter(|g| best.is_none_or(|(_, b): (f64, f64)| g.abs() < b)) {
+                best = Some((s, g.abs()));
+            }
+            let g = work.unwrap_or(-g0);
+            if g.abs() <= accept {
+                break;
+            }
+            // The end that stays twice in a row counts half.
+            if g * g0 > 0.0 {
+                low = (s, g);
+                high.1 *= if last * g > 0.0 { 0.5 } else { 1.0 };
+            } else {
+                high = (s, g);
+                low.1 *= if last * g > 0.0 { 0.5 } else { 1.0 };
+            }
+            last = g;
+        }
+        let Some((s, _)) = best else { return Err(every_step_inverts()) };
+        let chosen = self.problem.advance_state(state, dq, s, lambda);
+        self.state(&chosen, lambda, true).map(|e| (s, e))
+    }
+
     /// The line search along `dq` from `state`: the accepted step and the state there (with the
     /// tangent).
     fn line_search(&mut self, state: &NonlinearState, dq: &[f64], lambda: f64, g0: f64) -> std::result::Result<(f64, Evaluation), Failure> {
         let full_state = self.problem.advance_state(state, dq, 1.0, lambda);
         // The full step, with its tangent (taken in most iterations).
         let full = self.state(&full_state, lambda, true);
+        if self.rubs() {
+            return self.bracketed_step(state, dq, lambda, g0, full);
+        }
         if !self.settings.line_search {
             return full.map(|e| (1.0, e));
         }
@@ -1486,12 +1595,7 @@ impl Run<'_> {
                 break;
             }
             s = next;
-            let trial_state = self.problem.advance_state(state, dq, s, lambda);
-            g = match self.state(&trial_state, lambda, false) {
-                Ok(e) => Some(dot(dq, &self.problem.free_residual_at(&e, lambda))),
-                Err(Failure::Cutback(_)) => None,
-                Err(f) => return Err(f),
-            };
+            g = self.work_at(state, dq, s, lambda)?;
             if let Some(gs) = g {
                 if best.is_none_or(|(_, b)| gs.abs() < b) {
                     best = Some((s, gs.abs()));
@@ -1501,9 +1605,7 @@ impl Run<'_> {
                 }
             }
         }
-        let Some((s, _)) = best else {
-            return Err(Failure::Cutback("every step along the Newton correction inverts an element".into()));
-        };
+        let Some((s, _)) = best else { return Err(every_step_inverts()) };
         if s == 1.0 {
             self.problem.couplings.sync_reduction(&full_state.couplings, &mut self.problem.red);
             return full.map(|e| (1.0, e));
@@ -1511,6 +1613,11 @@ impl Run<'_> {
         let chosen_state = self.problem.advance_state(state, dq, s, lambda);
         self.state(&chosen_state, lambda, true).map(|e| (s, e))
     }
+}
+
+/// What a line search without a single valid trial gives up with.
+fn every_step_inverts() -> Failure {
+    Failure::Cutback("every step along the Newton correction inverts an element".into())
 }
 
 /// An element's unknowns split into its nodes' and its reference point's (w, θx, θy), which
@@ -1880,6 +1987,9 @@ fn check_end_state_history(es: &EndState, mesh: &Mesh, materials: &[MaterialMode
                 expected.slipping.len()
             )));
         }
+        if !cc.applied.is_finite() {
+            return Err(Error::Invalid(format!("predecessor step contact `{}`: the interference applied is not a finite number", c.name)));
+        }
     }
     Ok(())
 }
@@ -1948,7 +2058,13 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
     } else {
         None
     };
-    let contacts = Interface::all(model, &resolved, &mesh, settings.nonlinear_geometry, &mut warnings)?;
+    // The least and the largest share of a contact's interference over the step.
+    let shares = |i: usize| {
+        let start = prev_state.and_then(|es| es.contact.get(i)).map_or(0.0, |c| c.applied);
+        let factors = settings.load_path.iter().flatten().map(|p| p[1]).chain([0.0, 1.0]);
+        factors.map(|f| contact::interference::applied(start, f)).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), s| (lo.min(s), hi.max(s)))
+    };
+    let contacts = Interface::all(model, &resolved, &mesh, settings.nonlinear_geometry, shares, &mut warnings)?;
     let element_kinds = mesh.elements.iter().map(|e| Ok(e.kernel()?.dofs().node)).collect::<Result<Vec<_>>>()?;
     let element_dofs = mesh.elements.iter().zip(&element_kinds).map(|(e, kinds)| e.dofs(&mesh.layout, *kinds)).collect::<Result<Vec<_>>>()?;
     // Elements on their linear stiffness take the thermal strain as the equivalent nodal
@@ -3421,7 +3537,7 @@ mod tests {
         let couplings = FiniteCouplings::new(model, resolved, mesh, step, &red, settings.nonlinear_geometry).unwrap();
         let mut dead_end = loads(model, resolved, mesh, step, &red.active).unwrap();
         let field = temperature_loads(model, resolved, mesh, step).unwrap();
-        let contacts = Interface::all(model, resolved, mesh, settings.nonlinear_geometry, &mut warnings).unwrap();
+        let contacts = Interface::all(model, resolved, mesh, settings.nonlinear_geometry, |_| (0.0, 1.0), &mut warnings).unwrap();
         let element_kinds: Vec<DofSet> = mesh.elements.iter().map(|e| e.kernel().unwrap().dofs().node).collect();
         let element_dofs: Vec<Vec<usize>> = mesh.elements.iter().zip(&element_kinds).map(|(e, k)| e.dofs(&mesh.layout, *k).unwrap()).collect();
         let materials: Vec<MaterialModel> = mesh
@@ -3496,7 +3612,8 @@ mod tests {
         let mut states = Vec::with_capacity(problem.contacts.len());
         for (i, c) in problem.contacts.iter().enumerate() {
             let empty = contact::Committed::default();
-            states.push(c.evaluate(problem.mesh, u, reference, contact.get(i).unwrap_or(&empty), band, tangent, &mut internal, &mut blocks).unwrap());
+            let (from, applied) = (contact.get(i).unwrap_or(&empty), problem.applied(i, lambda));
+            states.push(c.evaluate(problem.mesh, u, reference, from, applied, band, tangent, &mut internal, &mut blocks).unwrap());
         }
         let mut k = tangent.then(|| {
             if blocks.is_empty() {
@@ -3563,7 +3680,17 @@ mod tests {
         for (i, c) in cached.contacts.iter().enumerate() {
             let empty = contact::Committed::default();
             let _ = c
-                .evaluate(cached.mesh, &end.u, &zero_ref, end.contact.get(i).unwrap_or(&empty), 0.0, true, &mut contact_f, &mut contact_blocks)
+                .evaluate(
+                    cached.mesh,
+                    &end.u,
+                    &zero_ref,
+                    end.contact.get(i).unwrap_or(&empty),
+                    cached.applied(i, lambda),
+                    0.0,
+                    true,
+                    &mut contact_f,
+                    &mut contact_blocks,
+                )
                 .unwrap();
         }
         for i in 0..n {

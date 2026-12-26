@@ -1040,6 +1040,11 @@ impl Interface {
         labels: &[u32],
         elements: &[u32],
     ) -> Result<Interface> {
+        if contact.initial_penetration.interference().is_some() {
+            return Err(Error::NotSupported(format!(
+                "the interference fit of contact `{name}` in explicit dynamic steps (nonlinear static steps grow it with their load); set the contact's initial_penetration to \"adjust\" or \"refuse\" to solve this step"
+            )));
+        }
         if resolved.is_planar() {
             return Err(Error::NotSupported(format!(
                 "contact `{name}` on 2D continuum elements (explicit contact acts on 3D solid hex8 and tet4 faces so far)"
