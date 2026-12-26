@@ -2330,3 +2330,61 @@ fn no_step_leaves_a_triangle_flat_to_the_rounding_of_its_nodes() {
     assert!(w.keeps_triangles(2, add(line[2], scale(out, 0.1)), &[0], &[]), "a thin triangle has an area");
     assert!(!w.keeps_triangles(2, line[2], &[0], &[]), "a flat one has none");
 }
+
+/// A plate cut from its hole's four quarters to its corners, with a hollow cone in the hole, meshed freely, that caps the
+/// arcs' counts: every quarter is still a grid, the same all the way round.
+#[test]
+fn a_plate_cut_in_quarters_round_its_hole_is_even_all_the_way_round() {
+    let (half, r, n, rows) = (10.0, 2.0, 12usize, 4usize);
+    let mut s = Soup::default();
+    // A quarter turn of (x, y), exact.
+    let turned = |p: P, k: usize| (0..k).fold(p, |[x, y, z], _| [-y, x, z]);
+    let arc = |i: usize| std::f64::consts::FRAC_PI_4 * (2.0 * i as f64 / n as f64 - 1.0);
+    for k in 0..4 {
+        let base = s.positions.len() as u32;
+        for j in 0..=rows {
+            for i in 0..=n {
+                let (a, t) = (arc(i), j as f64 / rows as f64);
+                let (inner, outer) = ([r * a.cos(), r * a.sin(), 0.0], [half, half * a.tan(), 0.0]);
+                s.positions.push(turned(add(scale(inner, 1.0 - t), scale(outer, t)), k));
+            }
+        }
+        let id = |i: usize, j: usize| base + (j * (n + 1) + i) as u32;
+        for j in 0..rows {
+            for i in 0..n {
+                s.triangles.push([id(i, j), id(i, j + 1), id(i + 1, j + 1)]);
+                s.triangles.push([id(i, j), id(i + 1, j + 1), id(i + 1, j)]);
+                s.tri_face.extend([k as u32; 2]);
+            }
+        }
+        // The cone's quarter, one face with the others'.
+        let tip = s.positions.len() as u32;
+        s.positions.push([0.0, 0.0, 2.0 * r]);
+        for i in 0..n {
+            s.triangles.push([id(i, 0), id(i + 1, 0), tip]);
+            s.tri_face.push(4);
+        }
+    }
+    let m = s.mesh_with(&[None; 5], &ShellOptions { size: 4.0, kind: ShellKind::Quad4, ..ShellOptions::default() }).unwrap();
+    let count = |f: u32| m.quad_face.iter().filter(|q| **q == f).count();
+    assert!(count(0) > 0 && (1..4).all(|k| count(k) == count(0)), "{:?}", [0, 1, 2, 3].map(count));
+    // A grid: inside a quarter, four quadrilaterals meet at every node.
+    let mut around: std::collections::BTreeMap<u32, Vec<u32>> = std::collections::BTreeMap::new();
+    for (q, f) in m.quads.iter().zip(&m.quad_face) {
+        for v in q {
+            around.entry(*v).or_default().push(*f);
+        }
+    }
+    let inside = |v: u32| {
+        let [x, y, _] = m.points[v as usize];
+        let on_cut = (x.abs() - y.abs()).abs() < 1e-6;
+        let on_rim = x.abs().max(y.abs()) > half - 1e-6;
+        !on_cut && !on_rim
+    };
+    let mut nodes = 0;
+    for (v, faces) in around.iter().filter(|(v, f)| inside(**v) && f.iter().all(|f| *f < 4)) {
+        assert_eq!(faces.len(), 4, "node {v} at {:?}", m.points[*v as usize]);
+        nodes += 1;
+    }
+    assert!(nodes > 0);
+}

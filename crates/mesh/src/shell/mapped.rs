@@ -914,6 +914,86 @@ impl Work<'_> {
         out
     }
 
+    /// The circles the runs of the sides of `sided` lie on, by run, and for each circle that they go
+    /// all the way round (a hole whose plate is cut from it outwards, and its wall) the faces on it.
+    /// The faces in `dropped` are not counted.
+    fn circles(&self, sided: &[Sided], dropped: &BTreeSet<u32>) -> (BTreeMap<(u32, u32, u32), usize>, Vec<BTreeSet<u32>>) {
+        struct Circle {
+            centre: P,
+            normal: P,
+            radius: f64,
+            angle: f64,
+            faces: BTreeSet<u32>,
+        }
+        let tol = LATTICE_MATCH * self.size;
+        let mut circles: Vec<Circle> = Vec::new();
+        let mut on: BTreeMap<(u32, u32, u32), usize> = BTreeMap::new();
+        for (face, side) in sided.iter().filter(|s| !dropped.contains(&s.face)).flat_map(|s| s.sides.iter().map(move |side| (s.face, side))) {
+            for (key, run) in self.chain_runs(side) {
+                let (Some(&a), Some(&b), Some((centre, normal))) = (run.first(), run.last(), self.circle_of(&run)) else { continue };
+                let (x, y) = (sub(self.pt(a), centre), sub(self.pt(b), centre));
+                let radius = norm(x);
+                let known = circles.iter().position(|c| {
+                    dist(c.centre, centre) <= tol && (c.radius - radius).abs() <= tol && norm(cross(c.normal, normal)) <= LATTICE_MATCH
+                });
+                let at = known.unwrap_or(circles.len());
+                if known.is_none() {
+                    circles.push(Circle { centre, normal, radius, angle: 0.0, faces: BTreeSet::new() });
+                }
+                let Some(c) = circles.get_mut(at) else { continue };
+                c.faces.insert(face);
+                // Runs end at corners, so two never overlap.
+                if on.insert(key, at).is_none() {
+                    c.angle += libm::atan2(norm(cross(x, y)), dot(x, y));
+                }
+            }
+        }
+        let round = circles.into_iter().filter(|c| c.angle >= std::f64::consts::TAU - LATTICE_MATCH).map(|c| c.faces).collect();
+        (on, round)
+    }
+
+    /// Pairs of sides of `sided` of one length that carry one arc on from one to the other (round a
+    /// hole from block to block, or over a fillet cut in two), as run keys: first their runs on
+    /// the arc, when those have one length too, then the whole sides.
+    fn arc_pairs(&self, sided: &[Sided], on: &BTreeMap<(u32, u32, u32), usize>) -> Vec<(u32, [Vec<(u32, u32, u32)>; 2])> {
+        type Runs = Vec<((u32, u32, u32), Vec<u32>)>;
+        let length = |nodes: &[u32]| nodes.windows(2).map(|w| dist(self.pt(w[0]), self.pt(w[1]))).sum::<f64>();
+        // At each end of a side that lies on a circle: the circle, the face, the side's other end,
+        // its runs and which of them ends here.
+        let mut ends: BTreeMap<(u32, usize), Vec<(u32, u32, Runs, usize)>> = BTreeMap::new();
+        for (face, side) in sided.iter().flat_map(|s| s.sides.iter().map(move |side| (s.face, side))) {
+            let runs = self.chain_runs(side);
+            let (Some(&a), Some(&b), Some(last)) = (side.first(), side.last(), runs.len().checked_sub(1)) else { continue };
+            for (here, there, at) in [(a, b, 0), (b, a, last)] {
+                if let Some(&circle) = runs.get(at).and_then(|(k, _)| on.get(k)) {
+                    ends.entry((here, circle)).or_default().push((face, there, runs.clone(), at));
+                }
+            }
+        }
+        // One length to a hundredth, far above what two bodies' chords of one arc differ by. Counts
+        // in proportion to the lengths then meet every pair, so the pairs never ask for a + b = a.
+        let alike = |x: f64, y: f64| (x - y).abs() <= 0.01 * x.max(y);
+        let keys = |r: &Runs| r.iter().map(|(k, _)| *k).collect::<Vec<_>>();
+        let whole = |r: &Runs| r.iter().map(|(_, n)| length(n)).sum::<f64>();
+        let mut out = Vec::new();
+        for list in ends.values() {
+            for (i, (face, there, x, p)) in list.iter().enumerate() {
+                for (_, other, y, q) in list.iter().skip(i + 1) {
+                    let (Some(a), Some(b)) = (x.get(*p), y.get(*q)) else { continue };
+                    // One side seen from two faces, or two over the same arc, carries nothing on.
+                    if there == other || a.0 == b.0 || !alike(whole(x), whole(y)) {
+                        continue;
+                    }
+                    if alike(length(&a.1), length(&b.1)) {
+                        out.push((*face, [vec![a.0], vec![b.0]]));
+                    }
+                    out.push((*face, [keys(x), keys(y)]));
+                }
+            }
+        }
+        out
+    }
+
     /// Interval assignment on the grids' runs (Mitchell, *High fidelity interval assignment*,
     /// 6th IMR, 1997, increments only): each constraint (a four-sided face's opposite sides, a
     /// submapped face's segments across one interval, an O-grid's side and the arc facing it, a
@@ -925,7 +1005,9 @@ impl Work<'_> {
     /// its length field allows before the remesher would collapse them
     /// ([`super::COLLAPSE_BELOW`]), or its count as it is when that is more: the face whose
     /// constraint asks for more is not a grid, and the assignment starts over without it, so a
-    /// fine count never runs on through grids into a coarse free mesh. A run between grids is
+    /// fine count never runs on through grids into a coarse free mesh. The four-sided faces round a
+    /// whole circle ([`Work::circles`]) are not left out for that: the grid round a hole is
+    /// even all the way round or not at all, and the free face takes its count. A run between grids is
     /// not bounded: the grid on its other side takes the count. Returns the faces left out and
     /// each run's count.
     fn assign_counts(
@@ -945,6 +1027,10 @@ impl Work<'_> {
                 constraints.push((s.face, false, vec![keys(s.sides[k].as_slice()), keys(s.sides[k + 2].as_slice())]));
             }
         }
+        // As many on both sides of a cut across an arc, so the rows stand evenly round a hole and
+        // over a fillet.
+        let (on, _) = self.circles(sided, &BTreeSet::new());
+        constraints.extend(self.arc_pairs(sided, &on).into_iter().map(|(face, pair)| (face, true, pair.to_vec())));
         for r in rects {
             for g in self.interval_groups(r).into_iter().flatten() {
                 constraints.push((r.face, false, g.iter().map(|seg| keys(seg.as_slice())).collect()));
@@ -992,6 +1078,8 @@ impl Work<'_> {
             let grids: BTreeSet<u32> = constraints.iter().map(|c| c.0).filter(|f| !dropped.contains(f)).collect();
             let bounded =
                 |k: &(u32, u32, u32)| held.contains(k) || self.curves.get(k.2 as usize).is_some_and(|c| c.faces.iter().any(|f| !grids.contains(f)));
+            // The faces round a circle that those still in go all the way round.
+            let webs: BTreeSet<u32> = self.circles(sided, &dropped).1.into_iter().flatten().collect();
             count = first.clone();
             for _ in 0..MAX_SUBPASSES {
                 let mut changed = false;
@@ -1018,7 +1106,7 @@ impl Work<'_> {
                             let n = count.entry(k).or_insert(0);
                             *n += 1;
                             changed = true;
-                            if bounded(&k) && *n > most.get(&k).copied().unwrap_or(0) {
+                            if bounded(&k) && *n > most.get(&k).copied().unwrap_or(0) && (held.contains(&k) || !webs.contains(face)) {
                                 if *soft {
                                     relaxed.insert(ci);
                                 } else {
