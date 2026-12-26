@@ -42,7 +42,7 @@ use fieldcraft_model::{Harmonic, Load, Model, Procedure, Resolved, Step};
 use num_complex::Complex64;
 use serde::{Deserialize, Serialize};
 
-use crate::analysis::{Assembled, MassKind, Setup, Stats, assemble, budget, factor_error, pattern, reduction, split};
+use crate::analysis::{Assembled, MassKind, Setup, Stats, assemble, budget, factor_error, material_damping, pattern, reduction, split};
 use crate::cholesky::{FactorError, Symbolic, UpperColumns};
 use crate::constraints::Reduction;
 use crate::ldlt::LdltFactor;
@@ -216,6 +216,9 @@ pub fn solve_harmonic(model: &Model, step: Option<&str>, options: &HarmonicOptio
     let m = m.ok_or_else(|| Error::Internal("mass matrix".into()))?;
     let mut c = graph.zero_matrix(&mesh.layout);
     mesh.discrete.add_damping(&mut c)?;
+    if let Some(damping) = material_damping(model, &resolved, &mesh, &graph, options.mass)? {
+        c = c.add_scaled(1.0, &damping)?;
+    }
     fieldcraft_model::progress::check()?;
     let (q_re, q_im) = (red.rhs(&f_re, &k), red.rhs(&f_im, &k));
     let [kff, mff, cff] = red.reduce([&k, &m, &c])?;
