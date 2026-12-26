@@ -61,6 +61,27 @@ being the default. A face is named as in sets: `F2:top` also selects its split p
 each obstacle face has at most one condition. A box face that is an inlet or outlet needs at least
 2 cells across it.
 
+**Openings** (`openings` of the fluid domain, at most 64) are inlets and outlets on part of a box face:
+the vents of an enclosure, or the ends of one passage where [thin walls](heat-transfer.md) part the
+box, each stream then with its own velocity and temperature.
+
+| Field | Value | Meaning |
+|---|---|---|
+| `name` | text | Unique in the domain. |
+| `face` | `x_min` … `z_max` | The box face it is in, which must be a wall at rest around it. |
+| `min`, `max` | [x, y, z] each | Opposite corners on that face, its sides on lattice faces. Openings do not overlap. |
+| `condition` | `velocity` or `pressure`, as above | A parabolic velocity takes its shape across the opening. No characteristic outflow. |
+| `temperature` | temperature | With heat: held in the opening, so the fluid enters at it. Left out: a velocity opening's fluid enters at the initial temperature, a pressure opening's leaves at its own. |
+
+An opening's rim is a wall one cell deep, so a velocity opening passes the integral of its normal velocity over the opening and nothing leaks
+sideways into the wall's cells. Openings that touch have no rim between them. A pressure opening's own flow is read in its cells and is less exact where the
+stream narrows into it: in a slow viscous flow (Reynolds number below 1 in the opening) it read 10 % low with 4 cells across
+the opening and 4 % low with 8. Where one velocity opening feeds that pressure opening alone and the flow is steady,
+take the flow from the velocity opening.
+
+Openings run on the CPU, without a turbulence model, a free surface or refinement boxes. The open-face
+flows and mixed temperatures of [the results](fluid-results.md) cover whole open faces only, not openings yet.
+
 Where the obstacle walls lie is set on the fluid step, beside the collision: `walls` in the
 `"fluid"` procedure of `model.step.create` is `"halfway"` (the default), `"interpolated"` or `"interpolated_quadratic"`.
 

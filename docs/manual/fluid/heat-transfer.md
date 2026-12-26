@@ -95,8 +95,8 @@ through the thickness as a conductance per area. Without `thermal` it is a no-sl
 | `min`, `max` | [x, y, z] each, both or neither | The sheet is the part of its plane inside this box: a partition with an opening, a deflector. The sides along the sheet lie on lattice faces, and `position` is between the two. Left out, the whole plane. |
 
 Sheets in one domain are parallel and do not overlap; two on the same lattice face can leave a slit
-between them. A sheet reaches an inlet or outlet face, which parts it into separate passages under
-the same condition, or stays at least 4 cells from it, past the cells the face is worked out from.
+between them. A sheet reaches an inlet or outlet face, which parts it into separate passages (under
+the same condition, or each with its own through [openings](boundary-conditions.md)), or stays at least 4 cells from it, past the cells the face is worked out from.
 It never closes the whole box in front of one: a splitter plate or a deflector in a duct takes
 `min` and `max`. For now periodic faces go only along the sheet, and
 sheets are clear of obstacles, with laminar flow without phase change or a free surface, on the CPU; anything else is
@@ -454,6 +454,7 @@ heavy).
 | A sheet in an isothermal flow driven by a moving wall across its edge | each passage the half box with a resting wall in the sheet's place, every cell at every step; the moving wall's force twice the half box's | 1e-13; 1e-12 | `sheet_divides_an_isothermal_flow_driven_by_a_moving_wall_across_its_edge` |
 | Heat through a slit: an insulating sheet over half of a channel between held plates, 8 and 16 cells across | the constriction resistance of an isothermal strip on a flux channel, k R = (1/π) ln(1 / sin(π a / 2b)) on each side of the whole channel, twice that in the half channel solved (Yovanovich, Muzychka & Culham 1999, eq. 27) | 2.1 % and 1.05 %, first order | `heat_through_a_slit_meets_its_constriction_resistance` |
 | A sheet over part of a periodic channel, moved across the seam | the same flow, moved; total mass | 1e-13, 1e-11 | `a_partial_sheet_lets_the_flow_round_it_wherever_the_seam_is` |
+| Two streams in counterflow either side of an insulating sheet, each with its own openings and temperature | the same two ducts, each in a box of its own, at every cell | 1e-12 (lattice units and kelvin) | `openings_give_each_passage_its_own_stream` |
 | A sheet from the inlet to the outlet, passages of 6 and 10 cells | the same two ducts, each in a box of its own, at every cell | 1e-12 (lattice units) | `a_sheet_from_inlet_to_outlet_makes_two_separate_ducts` |
 | A splitter plate in a duct with an inlet and an outlet, 8 cells per passage | plane Poiseuille flow in each passage: the parabola, a pressure gradient of 12 μ U / h², half the flow each; the same mass through every section | 1 %, 1.5 %, 1 %; 1e-3 | `a_splitter_plate_in_a_duct_gives_two_poiseuille_flows` |
 | Moving fluid either side, G 0, 0.05, 10¹² | each passage's mass; total heat; G = 0 passes none | 1e-11 | `baffle_conserves_heat_and_each_passages_mass` |

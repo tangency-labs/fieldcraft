@@ -27,6 +27,8 @@ pub const MAX_OBSTACLES: usize = 1000;
 
 /// Most thin walls in one domain.
 pub const MAX_BAFFLES: usize = 64;
+/// Most openings in one fluid domain.
+pub const MAX_OPENINGS: usize = 64;
 /// The fewest cells between a baffle and an inlet or outlet face it does not reach: past the inner cells those faces are worked out from.
 pub const BAFFLE_CLEARANCE: u64 = 4;
 
@@ -220,6 +222,11 @@ impl FaceCondition {
             FaceCondition::Pressure { .. } => "pressure",
             FaceCondition::Periodic {} => "periodic",
         }
+    }
+
+    /// Whether it is an inlet or an outlet.
+    pub fn is_open(&self) -> bool {
+        matches!(self, FaceCondition::Velocity { .. } | FaceCondition::Pressure { .. })
     }
 
     /// Whether the flow slips along the face without crossing it: a slip face or a symmetry
@@ -510,6 +517,43 @@ pub struct ThinWall {
     pub min: Option<[f64; 3]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max: Option<[f64; 3]>,
+}
+
+/// An inlet or outlet on part of a wall of the box: a vent of an enclosure, or one passage's end where sheets part the
+/// box.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FluidOpening {
+    pub name: String,
+    /// The box face it is in, a wall at rest around it.
+    pub face: BoxFace,
+    /// Two opposite corners, on the face; its sides lie on lattice faces.
+    pub min: [f64; 3],
+    pub max: [f64; 3],
+    /// A velocity or a pressure.
+    pub condition: FaceCondition,
+    /// The temperature (kelvin) the fluid is held at in it, so enters at; left out, a velocity opening's fluid enters at
+    /// the initial temperature and a pressure opening's leaves at its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f64>,
+}
+
+/// Where the box is open: a whole inlet or outlet face, or an [`FluidOpening`] in a wall.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenRegion {
+    pub face: BoxFace,
+    /// The cells of the face's layer it covers, half-open per axis; along the face's normal, the box's.
+    pub cells: [[u64; 2]; 3],
+    pub condition: FaceCondition,
+    /// For an [`FluidOpening`]: the temperature it is held at.
+    pub opening: Option<Option<f64>>,
+}
+
+impl OpenRegion {
+    /// Whether the region covers the cell `p` of its face's layer.
+    pub fn covers(&self, p: [usize; 3]) -> bool {
+        self.cells.iter().zip(p).all(|(&[lo, hi], c)| (lo..hi).contains(&(c as u64)))
+    }
 }
 
 /// Heat in the fluid: a temperature field advected with the flow and diffused with the
@@ -821,6 +865,9 @@ pub struct FluidDomain {
     /// conductance when the domain has heat (CPU only).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub baffles: Vec<ThinWall>,
+    /// Inlets and outlets on part of a wall of the box (CPU only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub openings: Vec<FluidOpening>,
     /// A free surface: liquid in part of the box, gas elsewhere ([`FreeSurface`]); `None` for a
     /// box full of one fluid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -968,6 +1015,135 @@ impl FluidDomain {
         Ok(())
     }
 
+    /// The conditions on the box: its faces' and its openings'.
+    pub fn conditions(&self) -> impl Iterator<Item = &FaceCondition> {
+        BoxFace::ALL.iter().map(|f| self.faces.get(*f)).chain(self.openings.iter().map(|o| &o.condition))
+    }
+
+    /// Whether `face` is an inlet or outlet, or has an opening.
+    pub fn is_open(&self, face: BoxFace) -> bool {
+        self.faces.get(face).is_open() || self.openings.iter().any(|o| o.face == face)
+    }
+
+    /// Every inlet and outlet of the box: the open faces, then the openings.
+    pub fn open_regions(&self) -> Result<Vec<OpenRegion>> {
+        let all = self.cells()?.map(|n| [0, n]);
+        let faces = BoxFace::ALL.into_iter().filter(|f| self.faces.get(*f).is_open());
+        let mut out: Vec<OpenRegion> = faces.map(|face| OpenRegion { face, cells: all, condition: *self.faces.get(face), opening: None }).collect();
+        for o in &self.openings {
+            let cells = self.opening_cells(o).map_err(|e| context("opening", &o.name, e))?;
+            out.push(OpenRegion { face: o.face, cells, condition: o.condition, opening: Some(o.temperature) });
+        }
+        Ok(out)
+    }
+
+    /// The cells opening `o` covers, half-open per axis; along its face's normal, the box's.
+    fn opening_cells(&self, o: &FluidOpening) -> Result<[[u64; 2]; 3]> {
+        let normal = o.face.axis();
+        let mut cells = self.cells()?.map(|n| [0, n]);
+        for (axis, range) in cells.iter_mut().enumerate() {
+            let at = |v: &[f64; 3]| v.get(axis).copied().unwrap_or(0.0);
+            let (lo, hi) = (finite("its `min`", at(&o.min))?, finite("its `max`", at(&o.max))?);
+            if axis == normal {
+                let plane = at(if o.face.is_max() { &self.max } else { &self.min });
+                if [lo, hi].iter().any(|v| ((v - plane) / self.spacing).abs() > WHOLE_CELLS_TOLERANCE) {
+                    return Err(Error::Invalid(format!("its `min` and `max` must lie on the box face {}", o.face.name())));
+                }
+                continue;
+            }
+            *range = self.lattice_range(axis, lo, hi)?;
+        }
+        Ok(cells)
+    }
+
+    /// The cells between two lattice faces of `axis`, half-open.
+    fn lattice_range(&self, axis: usize, lo: f64, hi: f64) -> Result<[u64; 2]> {
+        let n = self.cells()?.get(axis).copied().unwrap_or(0);
+        let origin = self.min.get(axis).copied().unwrap_or(0.0);
+        let end = self.max.get(axis).copied().unwrap_or(0.0);
+        let face = |v: f64| {
+            // The box's own ends are its end faces, whole to the tolerance `cells` allows.
+            if v == origin {
+                return Some(0);
+            }
+            if v == end {
+                return Some(n);
+            }
+            let layer = (v - origin) / self.spacing;
+            let whole = layer.round();
+            (whole >= 0.0 && whole <= n as f64 && (layer - whole).abs() <= WHOLE_CELLS_TOLERANCE).then_some(whole as u64)
+        };
+        match (face(lo), face(hi)) {
+            (Some(from), Some(to)) if from < to => Ok([from, to]),
+            _ => Err(Error::Invalid(format!(
+                "its {} range {lo}..{hi} must run between two lattice faces of the box",
+                ["x", "y", "z"].get(axis).copied().unwrap_or("?")
+            ))),
+        }
+    }
+
+    /// Checks the openings: each in a wall at rest, on lattice faces, clear of the others.
+    fn validate_openings(&self) -> Result<()> {
+        if self.openings.len() > MAX_OPENINGS {
+            return Err(Error::Limit(format!("a fluid domain holds at most {MAX_OPENINGS} openings")));
+        }
+        let mut before: Vec<(BoxFace, [[u64; 2]; 3])> = Vec::with_capacity(self.openings.len());
+        for o in &self.openings {
+            let check = || -> Result<[[u64; 2]; 3]> {
+                GeometryRef::body(o.name.as_str())?;
+                if self.openings.iter().filter(|other| other.name == o.name).count() > 1 {
+                    return Err(Error::Invalid("the name is used twice".into()));
+                }
+                // Ports are chosen by name, and a whole face's port is named after its face.
+                if BoxFace::ALL.iter().any(|f| f.name() == o.name) {
+                    return Err(Error::Invalid("the name is a box face's".into()));
+                }
+                o.condition.validate(o.face)?;
+                match o.condition {
+                    FaceCondition::Pressure { outflow: Outflow::Characteristic, .. } => {
+                        return Err(Error::Invalid("not supported yet: a characteristic outflow on an opening".into()));
+                    }
+                    FaceCondition::Velocity { .. } | FaceCondition::Pressure { .. } => {}
+                    _ => return Err(Error::Invalid(format!("an opening takes a velocity or a pressure, not {}", o.condition.name()))),
+                }
+                if !matches!(self.faces.get(o.face), FaceCondition::Wall {}) {
+                    return Err(Error::Invalid(format!(
+                        "the box face {} around it must be a wall at rest, not {}",
+                        o.face.name(),
+                        self.faces.get(o.face).name()
+                    )));
+                }
+                if let Some(t) = o.temperature {
+                    nonnegative("its temperature", t)?;
+                    if self.thermal.is_none() {
+                        return Err(Error::Invalid("it has a temperature, but the domain has no heat (`thermal`)".into()));
+                    }
+                }
+                // The cells of the face's own layer.
+                let mut cells = self.opening_cells(o)?;
+                if let Some(range) = cells.get_mut(o.face.axis()) {
+                    let n = range[1];
+                    *range = if o.face.is_max() { [n.saturating_sub(1), n] } else { [0, 1] };
+                }
+                let overlaps = |other: &[[u64; 2]; 3]| other.iter().zip(&cells).all(|(o, c)| o[0] < c[1] && c[0] < o[1]);
+                // Over every face: a cell at an edge of the box takes one opening's condition only.
+                if let Some((face, _)) = before.iter().find(|(_, other)| overlaps(other)) {
+                    return Err(Error::Invalid(format!("it overlaps another opening, of the box face {}", face.name())));
+                }
+                Ok(cells)
+            };
+            let cells = check().map_err(|e| context("opening", &o.name, e))?;
+            before.push((o.face, cells));
+        }
+        if !self.openings.is_empty() {
+            let refused = [(self.free_surface.is_some(), "a free surface"), (!self.refinement.is_empty(), "refinement boxes")];
+            if let Some((_, what)) = refused.iter().find(|(on, _)| *on) {
+                return Err(Error::Invalid(format!("not supported yet: openings with {what}")));
+            }
+        }
+        Ok(())
+    }
+
     /// Whether thin walls divide the domain.
     pub fn has_baffles(&self) -> bool {
         !self.baffles.is_empty()
@@ -1020,28 +1196,7 @@ impl FluidDomain {
                 *range = [self.face_layer(b.axis, b.position)?; 2];
                 continue;
             }
-            let n = range[1];
-            let face = |v: f64| {
-                // The box's own ends are its end faces, whole to the tolerance `cells` allows.
-                if v == at(&self.min) {
-                    return Some(0);
-                }
-                if v == at(&self.max) {
-                    return Some(n);
-                }
-                let layer = (v - at(&self.min)) / self.spacing;
-                let whole = layer.round();
-                (whole >= 0.0 && whole <= n as f64 && (layer - whole).abs() <= WHOLE_CELLS_TOLERANCE).then_some(whole as u64)
-            };
-            match (face(lo), face(hi)) {
-                (Some(from), Some(to)) if from < to => *range = [from, to],
-                _ => {
-                    return Err(Error::Invalid(format!(
-                        "its {} range {lo}..{hi} must run between two lattice faces of the box",
-                        ["x", "y", "z"].get(axis).copied().unwrap_or("?")
-                    )));
-                }
-            }
+            *range = self.lattice_range(axis, lo, hi)?;
         }
         Ok(cells)
     }
@@ -1049,7 +1204,7 @@ impl FluidDomain {
     /// Refuses a sheet with these `cells` that, with those `before` it on its plane, closes the whole box between inlet and
     /// outlet, as one sheet across it would. Sheets do not overlap, so their areas add.
     fn check_sheets_together(&self, normal: usize, cells: &[[u64; 2]; 3], before: &[(crate::Axis, [[u64; 2]; 3])]) -> Result<()> {
-        if !BoxFace::ALL.into_iter().any(|f| f.axis() == normal && self.faces.get(f).is_open()) {
+        if !BoxFace::ALL.into_iter().any(|f| f.axis() == normal && self.is_open(f)) {
             return Ok(());
         }
         let area =
@@ -1069,7 +1224,7 @@ impl FluidDomain {
         let box_cells = self.cells()?;
         let whole = |a: usize| cells.get(a).zip(box_cells.get(a)).is_some_and(|(c, n)| *c == [0, *n]);
         for face in BoxFace::ALL {
-            if !matches!(self.faces.get(face), FaceCondition::Velocity { .. } | FaceCondition::Pressure { .. }) {
+            if !self.is_open(face) {
                 continue;
             }
             let a = face.axis();
@@ -1275,6 +1430,7 @@ impl FluidDomain {
             }
         }
         self.validate_layers()?;
+        self.validate_openings()?;
         if self.baffles.len() > MAX_BAFFLES {
             return Err(Error::Limit(format!("a fluid domain holds at most {MAX_BAFFLES} baffles")));
         }
@@ -1651,6 +1807,7 @@ mod tests {
             fans: vec![],
             actuator_disks: vec![],
             baffles: vec![],
+            openings: vec![],
             free_surface: None,
             layers: Vec::new(),
             refinement: vec![],
