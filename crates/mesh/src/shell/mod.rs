@@ -83,6 +83,7 @@
 //! and the element count ([`ShellOptions::max_elements`]); the report says which stopped early.
 
 pub mod blocks;
+mod conform;
 mod corners;
 mod exact;
 pub mod field;
@@ -95,8 +96,10 @@ pub mod overlap;
 mod quad;
 mod repair;
 mod segments;
+mod strips;
 #[cfg(test)]
 mod tests;
+mod twins;
 
 pub use imprint::Imprinted;
 pub use lattice::{LatticeReport, Leftover};
@@ -152,11 +155,25 @@ pub const POOR_ANGLE: f64 = 20.0; // degrees
 /// Two angles facing an edge must add up to this much more than 180° (degrees) for a Delaunay
 /// flip, so round-off cannot flip an edge back and forth.
 const DELAUNAY_SLACK: f64 = 1e-6; // unit-factors: an angle in degrees
-/// A triangle's area, relative to the target length squared, below which it has none: the
-/// cross product of two edges of at most the target length has components with rounding error
-/// below 4ε·size² (each a difference of two products), a normal below √3 of that (under 8ε·size²)
-/// has no direction, and the area is half the normal.
+
+/// How near two bodies' edges or flat faces are to touch, relative to the element size: far above
+/// the rounding of their coordinates, far below any detail a mesh of that size shows.
+const TOUCH: f64 = 1e-6; // unit-factors: relative to the element size
+
+/// A triangle's area below which it has none, over the target length h times h + m, m its largest
+/// coordinate. The cross product of two edges of at most h has components with rounding error below
+/// 4ε·h² (each a difference of two products), so a normal below √3 of that (under 8ε·h²) has no
+/// direction, and the area is half the normal. A corner's coordinates are themselves rounded: one
+/// put on a line is off it by up to ε·m along each axis (a rounding of half that in each of the
+/// product and the sum that place it), √3·ε·m in all, which is an area of up to half that times an
+/// edge, so three nodes of a straight edge away from the origin have an area by rounding alone.
 const MIN_AREA: f64 = 4.0 * f64::EPSILON;
+
+/// The least area triangle `x` of a mesh of target length `size` may keep ([`MIN_AREA`]).
+fn min_area(x: &[P; 3], size: f64) -> f64 {
+    let reach = x.iter().flatten().fold(0.0, |m: f64, c| m.max(c.abs()));
+    MIN_AREA * size * (size + reach)
+}
 
 /// How [`shell_mesh`] meshes.
 #[derive(Debug, Clone, PartialEq)]
@@ -316,6 +333,23 @@ pub struct Curve {
 
 /// A curve edge of the triangles: its length, its ends and its range of the edge list.
 type CurveEdge = (f64, u32, u32, std::ops::Range<usize>);
+
+/// How many edges [`Work::collapse_once`] may collapse in each group of curve edges.
+#[derive(Default)]
+struct Quota {
+    /// Each edge's group, by its ends (the smaller first).
+    group: std::collections::BTreeMap<(u32, u32), usize>,
+    /// The collapses left to each group.
+    left: Vec<usize>,
+}
+
+impl Quota {
+    /// A group of `edges` that may lose `extra` of them.
+    fn add(&mut self, edges: impl Iterator<Item = (u32, u32)>, extra: usize) {
+        self.group.extend(edges.map(|(a, b)| ((a.min(b), a.max(b)), self.left.len())));
+        self.left.push(extra);
+    }
+}
 
 /// What [`shell_mesh`] did.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -736,7 +770,20 @@ pub fn shell_mesh_on(input: &ShellInput, options: &ShellOptions, exact: Option<&
         )));
     }
     let mut points = welded.points;
+    // Bodies that touch, and the narrow strips seams leave, first: the faces and curves are then the part's own.
+    let touch = input.imprint_distance.min(TOUCH * size);
+    // A held curve's nodes are looked up on the faces as given, so they stay as they are.
+    let whole = options.held.is_empty();
+    if whole {
+        conform::conform(&points, &mut tris, &mut tface, touch, options.max_elements)?;
+    }
     let imprinted = imprint::imprint(&mut points, &mut tris, &mut tface, input.imprint_distance, options.max_elements)?;
+    let twins = if whole { twins::take(&points, &mut tris, &mut tface, touch) } else { Vec::new() };
+    let strips = if whole && options.kind != ShellKind::Tri3 {
+        strips::join(&points, &tris, &mut tface, input.analytic, remesh, touch)
+    } else {
+        strips::Strips::default()
+    };
     let pts = &points;
     let pt = |v: u32| pts.get(v as usize).copied().unwrap_or([0.0; 3]);
     // The estimated element count, from the area.
@@ -827,7 +874,14 @@ pub fn shell_mesh_on(input: &ShellInput, options: &ShellOptions, exact: Option<&
         let quads_only = options.kind != ShellKind::Tri3 && options.method == QuadMethod::Fast;
         corners::project_corners(&mut mesh, exact, size, quads_only)?;
     }
-    if options.order == 2 { order::second_order(mesh, &target, exact, options.project_midside) } else { Ok(mesh) }
+    if options.order == 2 {
+        mesh = order::second_order(mesh, &target, exact, options.project_midside)?;
+    }
+    strips.give_back(&mut mesh);
+    let mesh = twins::give(mesh, &twins, options.max_elements)?;
+    // Restoring the strips and the twins is after the last pass: a cancel during it counts.
+    fieldcraft_model::progress::check()?;
+    Ok(mesh)
 }
 
 /// The report's corner angles of `elements` (corners each, triangles or quadrilaterals) on `points`:
@@ -931,6 +985,15 @@ impl Work<'_> {
         self.lengths.size(mid(self.pt(a), self.pt(b))).min(self.size)
     }
 
+    /// The whole number of edges nearest the length field's own count along chain `nodes`, none
+    /// longer than the remesher keeps.
+    fn goal_edges(&self, nodes: &[u32]) -> usize {
+        let field: f64 = nodes.windows(2).map(|w| dist(self.pt(w[0]), self.pt(w[1])) / self.edge_length(w[0], w[1])).sum();
+        // A closed run keeps three edges.
+        let least = if nodes.first() == nodes.last() { 3 } else { self.least_edges(nodes) };
+        (field.round() as usize).max(least)
+    }
+
     /// The most edges chain `nodes` may be split into beside a freely meshed face: as many as
     /// keep every edge at least [`COLLAPSE_BELOW`] of its target length, or one more than its
     /// length field's own count (at least one), the change a free mesh makes itself to a curve's
@@ -949,11 +1012,6 @@ impl Work<'_> {
     fn least_edges(&self, nodes: &[u32]) -> usize {
         let field: f64 = nodes.windows(2).map(|w| dist(self.pt(w[0]), self.pt(w[1])) / self.edge_length(w[0], w[1])).sum();
         ((field / SPLIT_ABOVE).ceil() as usize).max(1)
-    }
-
-    /// Twice this is the least area a triangle may keep.
-    fn min_area(&self) -> f64 {
-        MIN_AREA * self.size * self.size
     }
 
     fn tri_normal(&self, t: &[u32; 3]) -> P {
@@ -1316,7 +1374,7 @@ impl Work<'_> {
     fn keeps(&self, before: [P; 3], after: [P; 3]) -> bool {
         let (nb, na) = (normal(before[0], before[1], before[2]), normal(after[0], after[1], after[2]));
         let (lb, la) = (norm(nb), norm(na));
-        0.5 * la > self.min_area() && dot(nb, na) > FOLD_COSINE * lb * la && exact::same_facing(before, after)
+        0.5 * la > min_area(&after, self.size) && dot(nb, na) > FOLD_COSINE * lb * la && exact::same_facing(before, after)
     }
 
     /// Per vertex, the triangles around it.
@@ -1361,14 +1419,14 @@ impl Work<'_> {
 
     /// One sub-pass of collapses: each of `candidates` (length, ends and its range of `edges`),
     /// shortest first, where that is safe, makes no edge longer than `long` (by default 4/3 of
-    /// its target length) and touches no vertex near one already made. With `quota`, only edges on its curves, at most its number
-    /// on each. How many were made.
+    /// its target length) and touches no vertex near one already made. With `quota`, only edges of
+    /// its groups, at most its number in each. How many were made.
     fn collapse_once(
         &mut self,
         edges: &[(u32, u32, u32)],
         mut candidates: Vec<(f64, u32, u32, std::ops::Range<usize>)>,
         long: Option<f64>,
-        mut quota: Option<std::collections::BTreeMap<u32, usize>>,
+        mut quota: Option<Quota>,
     ) -> usize {
         candidates.sort_by(|x, y| x.0.total_cmp(&y.0).then((x.1, x.2).cmp(&(y.1, y.2))));
         let around = self.vertex_tris();
@@ -1387,9 +1445,9 @@ impl Work<'_> {
             }
             let curve_edge = self.is_curve_edge(group);
             let edge_tris: Vec<u32> = group.iter().map(|e| e.2).collect();
-            let curve = if quota.is_some() && curve_edge { self.edge_curve(a, b) } else { None };
+            let place = quota.as_ref().and_then(|q| q.group.get(&(a.min(b), a.max(b))).copied());
             if let Some(q) = &quota
-                && curve.and_then(|c| q.get(&c)).is_none_or(|left| *left == 0)
+                && place.and_then(|g| q.left.get(g)).is_none_or(|left| *left == 0)
             {
                 continue;
             }
@@ -1462,7 +1520,7 @@ impl Work<'_> {
                     *l = true;
                 }
             }
-            if let Some(left) = quota.as_mut().zip(curve).and_then(|(q, c)| q.get_mut(&c)) {
+            if let Some(left) = quota.as_mut().zip(place).and_then(|(q, g)| q.left.get_mut(g)) {
                 *left = left.saturating_sub(1);
             }
             remap.push(pair);
@@ -1575,11 +1633,11 @@ impl Work<'_> {
             }
 
             let edges = edge_list(&self.tris);
-            let (mut quota, mut candidates) = (std::collections::BTreeMap::new(), Vec::new());
+            let (mut quota, mut candidates) = (Quota::default(), Vec::new());
             for (c, list) in self.curve_segments(&edges) {
                 let extra = list.len().saturating_sub(wanted(c, list.len()));
                 if extra > 0 {
-                    quota.insert(c, extra);
+                    quota.add(list.iter().map(|e| (e.1, e.2)), extra);
                     candidates.extend(list);
                 }
             }
@@ -1845,10 +1903,11 @@ impl Work<'_> {
         let (n1, n2) = (self.tri_normal(&tri1), self.tri_normal(&tri2));
         let old = add(scale(n1, 1.0 / norm(n1).max(f64::MIN_POSITIVE)), scale(n2, 1.0 / norm(n2).max(f64::MIN_POSITIVE)));
         let (m1, m2) = (self.tri_normal(&new1), self.tri_normal(&new2));
-        let kept = |n: P| 0.5 * norm(n) > self.min_area() && dot(n, old) > FOLD_COSINE * norm(n) * norm(old);
+        let kept =
+            |n: P, x: &[u32; 3]| 0.5 * norm(n) > min_area(&x.map(|v| self.pt(v)), self.size) && dot(n, old) > FOLD_COSINE * norm(n) * norm(old);
         let at = |t: &[u32; 3]| t.map(|x| self.pt(x));
         let turned = [new1, new2].iter().any(|m| [tri1, tri2].iter().any(|o| !exact::same_facing(at(o), at(m))));
-        kept(m1) && kept(m2) && !turned && dot(m1, m2) > FOLD_COSINE * norm(m1) * norm(m2)
+        kept(m1, &new1) && kept(m2, &new2) && !turned && dot(m1, m2) > FOLD_COSINE * norm(m1) * norm(m2)
     }
 
     /// The least corner (degrees) of the triangle on positions `p`.
