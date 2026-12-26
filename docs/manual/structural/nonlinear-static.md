@@ -138,6 +138,12 @@ converges, so a cut-back increment leaves no trace.
 "Isotropic elastic" means the same thing everywhere: the neo-Hookean model is chosen only by the
 explicit option.
 
+**Locking.** Plastic flow keeps the volume constant, and first-order elements with full integration have too few
+freedoms to follow it, so the load they carry can come out too high while the von Mises stress looks right
+(Nagtegaal, Parks & Rice 1974). `model.check` warns about such a section of a plastic material in a nonlinear static
+step. The hybrid formulation (hex8, and quad4 in plane strain and axisymmetric sections) or a second-order mesh avoids
+it.
+
 **Plasticity's tangent.** With Cₚ⁻¹ frozen over an iteration,
 
 ```text
