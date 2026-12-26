@@ -540,6 +540,10 @@ pub(crate) struct Setup<'a> {
 }
 
 pub(crate) fn reduction(s: &Setup, values: bool, graph: &NodeGraph, budget: Budget, warnings: &mut Vec<String>) -> Result<Reduction> {
+    // Every step but a nonlinear static one comes through here: none of them can open a support.
+    if let Some(name) = s.model.one_sided_support(s.step) {
+        return Err(Error::NotSupported(fieldcraft_model::one_sided_refusal(name, s.step.procedure.name())));
+    }
     reduction_from(s, values, graph, budget, None, warnings)
 }
 

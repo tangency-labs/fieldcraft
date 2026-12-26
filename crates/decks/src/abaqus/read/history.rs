@@ -837,6 +837,10 @@ fn boundary_identity(boundary: &BoundaryCondition) -> String {
             let components = [radial, axial, tangential].into_iter().map(|v| format!("{:016x}", optional_bits(*v)));
             format!("cylindrical:{}:{}", bits.chain(components).collect::<Vec<_>>().join(":"), target_key(target))
         }
+        BoundaryCondition::OneSided { target, blocked, gap } => {
+            let blocked = blocked.map(|d| d.map(f64::to_bits));
+            format!("one_sided:{blocked:?}:{:016x}:{}", gap.to_bits(), target_key(target))
+        }
         BoundaryCondition::Absorbing { target } => format!("absorbing:{}", target_key(target)),
         BoundaryCondition::MatchedLayer { target, reflection } => format!("matched_layer:{}:{reflection:?}", target_key(target)),
         BoundaryCondition::Symmetry { target, plane } => {
@@ -1795,6 +1799,9 @@ mod tests {
                 BoundaryCondition::Cylindrical { target, origin, axis, radial, axial, tangential } => {
                     format!("cylindrical:{origin:?}:{axis:?}:{radial:?}:{axial:?}:{tangential:?}:{:?}", roundtrip_target_nodes(model, target))
                 }
+                BoundaryCondition::OneSided { target, blocked, gap } => {
+                    format!("one_sided:{blocked:?}:{gap:?}:{:?}", roundtrip_target_nodes(model, target))
+                }
                 BoundaryCondition::Absorbing { target } => format!("absorbing:{:?}", roundtrip_target_nodes(model, target)),
                 BoundaryCondition::MatchedLayer { target, reflection } => {
                     format!("matched_layer:{:?}:{reflection:?}", roundtrip_target_nodes(model, target))
@@ -2748,6 +2755,7 @@ mod tests {
                     | BoundaryCondition::WaveguidePort { .. }
                     | BoundaryCondition::Frictionless { .. }
                     | BoundaryCondition::Cylindrical { .. }
+                    | BoundaryCondition::OneSided { .. }
                     | BoundaryCondition::Absorbing { .. }
                     | BoundaryCondition::MatchedLayer { .. } => {
                         continue;

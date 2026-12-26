@@ -1827,6 +1827,7 @@ impl Deck {
                 | BoundaryCondition::WaveguidePort { .. }
                 | BoundaryCondition::Frictionless { .. }
                 | BoundaryCondition::Cylindrical { .. }
+                | BoundaryCondition::OneSided { .. }
                 | BoundaryCondition::Absorbing { .. }
                 | BoundaryCondition::MatchedLayer { .. } => {}
                 BoundaryCondition::Displacement { values, .. } => {
