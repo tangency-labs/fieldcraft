@@ -35,6 +35,7 @@
   - [Element library](manual/structural/elements.md)
   - [Materials](manual/structural/materials.md)
     - [Cited material library](manual/structural/material-library.md)
+  - [Part instances and patterns](manual/structural/part-instances.md)
   - [Contact](manual/structural/contact.md)
   - [Constraints and connectors](manual/structural/constraints-and-connectors.md)
   - [Supports: frictionless, cylindrical, remote](manual/structural/supports.md)

@@ -49,6 +49,8 @@ pub struct Design {
     /// The midsurfaces last built from [`Design::source`], which partitions and merges do not
     /// change: built once, not at every cut.
     pub(crate) built: std::sync::Arc<Vec<crate::midsurface::Built>>,
+    /// What the instance patterns copied ([`Design::patterned`]), in order.
+    pub(crate) patterns: Vec<crate::patterns::PatternReport>,
 }
 
 /// A feature of the design that failed to rebuild.
@@ -106,11 +108,14 @@ impl Design {
     }
 
     /// The body of the design as opened that `name` is, or that partitions cut it from
-    /// (`Base` for `Base/a/b1`), or a midsurface stands for (`Base` for `Base/Mid`).
+    /// (`Base` for `Base/a/b1`), or a midsurface stands for (`Base` for `Base/Mid`). Of a pattern's
+    /// copy it is the copied body (`Base (Row:2)` for `Base (Row:2)/a`), which the design as opened
+    /// does not have.
     pub fn source_of(&self, name: &str) -> Option<&str> {
         self.source
             .iter()
             .map(|b| b.name.as_str())
+            .chain(self.patterns.iter().flat_map(|p| &p.copies).flat_map(|c| &c.roots).map(String::as_str))
             .filter(|s| name == *s || name.strip_prefix(s).is_some_and(|rest| rest.starts_with('/')))
             .max_by_key(|s| s.len())
     }
@@ -335,6 +340,7 @@ fn rebuild_with_body_names(doc: &Document, naming: BodyNames) -> Result<Design> 
         defeat: None,
         mids: Vec::new(),
         built: Default::default(),
+        patterns: Vec::new(),
     })
 }
 

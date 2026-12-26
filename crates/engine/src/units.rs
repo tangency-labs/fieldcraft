@@ -189,7 +189,8 @@ pub fn frame(id: &str) -> Frame {
         Frame::Input
     } else if SI_MESH.contains(&id) {
         Frame::Si
-    } else if id.starts_with("geometry.") || id.starts_with("mesh.") || id == "model.boundary_condition.symmetry" {
+    } else if id.starts_with("geometry.") || id.starts_with("mesh.") || id == "model.boundary_condition.symmetry" || id == "assembly.instance.pattern"
+    {
         Frame::Geometry
     } else {
         Frame::Si

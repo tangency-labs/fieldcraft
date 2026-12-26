@@ -859,7 +859,10 @@ pub(crate) fn build(design: &Design, body: &str, size: Option<f64>, layers: u32,
     let void = void_note(shape, body)?;
     let source = design.source_of(body).unwrap_or(body);
     let is_cell = source != body;
-    let graph = design.features(Some(source))?;
+    // A pattern's copy has no features of its own (and the design as opened lacks it): it is
+    // planned from its geometry.
+    let copy = design.source_of(body).is_some() && design.source_body(source).is_none();
+    let graph = if copy { Vec::new() } else { design.features(Some(source))? };
     let features: Vec<FeatureNode> = graph.into_iter().next().map(|b| b.features).unwrap_or_default();
     let surfaces = shape.face_surfaces()?;
     let m = shape.measure()?;

@@ -60,13 +60,30 @@ pub(crate) fn sync_model_instances(model: &mut Model, design: &Design, in_geomet
         })
         .collect();
     let stored: std::collections::HashMap<&str, &PartInstance> = model.instances().iter().map(|i| (i.id.as_str(), i)).collect();
-    let merged: Vec<PartInstance> = converted
-        .into_iter()
-        .map(|inst| match stored.get(inst.id.as_str()) {
+    // An instance new to the model (a pattern's copy) takes the name its component was given.
+    let components: std::collections::HashMap<String, String> =
+        converted.iter().filter_map(|i| Some((i.component.clone(), stored.get(i.id.as_str())?.component.clone()))).collect();
+    let mut merged: Vec<PartInstance> = Vec::with_capacity(converted.len());
+    // By id, the path the design gives an instance and the one the model has.
+    let mut paths: std::collections::HashMap<String, (String, String)> = std::collections::HashMap::new();
+    for inst in converted {
+        let given = inst.path.clone();
+        let inst = match stored.get(inst.id.as_str()) {
             Some(kept) => PartInstance { name: kept.name.clone(), path: kept.path.clone(), component: kept.component.clone(), ..inst },
-            None => inst,
-        })
-        .collect();
+            None => {
+                // Below its parent, which comes before it, under the name the model gives that.
+                let parent = inst.parent.as_deref().and_then(|p| paths.get(p));
+                let below = parent.and_then(|(design, model)| Some(format!("{model}{}", inst.path.strip_prefix(design.as_str())?)));
+                PartInstance {
+                    component: components.get(&inst.component).cloned().unwrap_or(inst.component),
+                    path: below.unwrap_or(inst.path),
+                    ..inst
+                }
+            }
+        };
+        paths.insert(inst.id.clone(), (given, inst.path.clone()));
+        merged.push(inst);
+    }
     model.set_instances(merged)?;
     Ok(())
 }
@@ -433,6 +450,34 @@ mod tests {
 
         let deep = s.execute("assembly.instance.set", &json!({"name": "WithPins", "component": "SubAsm", "include_children": true})).unwrap();
         assert_eq!(deep["bodies"].as_array().unwrap().len(), 4);
+    }
+
+    /// An instance new to the model (a pattern's copy, and what is in it) is below its parent's renamed path.
+    #[test]
+    fn a_new_instance_is_below_its_renamed_parent() {
+        use super::sync_model_instances;
+        let make = |id: &str, name: &str, path: &str, parent: Option<&str>| fieldcraft_model::PartInstance {
+            id: id.into(),
+            occurrence_path: Vec::new(),
+            name: name.into(),
+            path: path.into(),
+            component: "Part".into(),
+            parent: parent.map(String::from),
+            transform: fieldcraft_model::PartInstance::IDENTITY_TRANSFORM,
+            bodies: Vec::new(),
+            visible: true,
+            suppressed: false,
+        };
+        let mut design = fieldcraft_geometry::open_geometry("pair.step", &fieldcraft_geometry::sample::step_assembly(10.0).unwrap()).unwrap().0;
+        let mut s = Session::default();
+        design.instances = vec![make("1", "Sub:1", "Sub:1", None), make("1/2", "Bolt:1", "Sub:1/Bolt:1", Some("1"))];
+        sync_model_instances(&mut s.model, &design, true).unwrap();
+        s.model.rename_instance("1", "Group").unwrap();
+        design.instances.push(make("1/2@Row:2", "Bolt:1 (Row:2)", "Sub:1/Bolt:1 (Row:2)", Some("1")));
+        design.instances.push(make("1/2/3@Row:2", "Nut:1", "Sub:1/Bolt:1 (Row:2)/Nut:1", Some("1/2@Row:2")));
+        sync_model_instances(&mut s.model, &design, true).unwrap();
+        let paths: Vec<&str> = s.model.instances().iter().map(|i| i.path.as_str()).collect();
+        assert_eq!(paths, ["Group", "Group/Bolt:1", "Group/Bolt:1 (Row:2)", "Group/Bolt:1 (Row:2)/Nut:1"]);
     }
 
     #[test]
