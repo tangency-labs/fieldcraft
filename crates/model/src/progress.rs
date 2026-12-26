@@ -18,7 +18,7 @@
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -281,6 +281,16 @@ pub struct Progress {
     cancelled: AtomicBool,
     backend: Mutex<Option<BackendDiagnostic>>,
     observations: AtomicU64,
+    cancel_when: OnceLock<CancelWhen>,
+}
+
+/// The condition of [`Progress::cancel_when`].
+struct CancelWhen(Box<dyn Fn(&State) -> bool + Send + Sync>);
+
+impl std::fmt::Debug for CancelWhen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CancelWhen")
+    }
 }
 
 impl Progress {
@@ -339,7 +349,15 @@ impl Progress {
         self.cancelled.store(true, Ordering::Relaxed);
     }
 
-    /// Whether [`Progress::cancel`] was called.
+    /// Cancel at the first report whose state passes `when`, from inside that report: unlike a
+    /// host that polls [`Progress::snapshot`], it cannot miss a stage that comes and goes
+    /// quickly. Set it before the command starts; only the first condition set counts. `when`
+    /// is given a copy of the state, outside the reporters' lock: keep it short.
+    pub fn cancel_when(&self, when: impl Fn(&State) -> bool + Send + Sync + 'static) {
+        let _ = self.cancel_when.set(CancelWhen(Box::new(when)));
+    }
+
+    /// Whether [`Progress::cancel`] was called, or a report met [`Progress::cancel_when`].
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Relaxed)
     }
@@ -351,9 +369,15 @@ impl Progress {
     }
 
     fn update(&self, f: impl FnOnce(&mut State)) {
-        if let Ok(mut s) = self.state.lock() {
+        let asked = self.cancel_when.get().filter(|_| !self.is_cancelled());
+        // Copied out, so that a condition that reads this reporter, or panics, holds no lock.
+        let report = self.state.lock().ok().and_then(|mut s| {
             f(&mut s);
             self.observations.fetch_add(1, Ordering::Relaxed);
+            asked.map(|when| (when, s.clone()))
+        });
+        if report.is_some_and(|(when, s)| (when.0)(&s)) {
+            self.cancel();
         }
     }
 }
@@ -540,6 +564,25 @@ mod tests {
         assert!(reporters[0].is_cancelled());
         assert!(reporters[0].backend_diagnostic().is_none());
         assert_eq!(reporters[1].backend_diagnostic().unwrap().adapter.as_deref(), Some("adapter 1"));
+    }
+
+    /// The condition is met inside the report, so the very next check stops the command, however
+    /// short the stage is.
+    #[test]
+    fn cancel_when_stops_at_the_report_that_meets_it() {
+        let p = Progress::new();
+        p.cancel_when(|s| s.stage == "Cuts" && s.done > 0.0);
+        scoped(Some(p.clone()), || {
+            stage("Mesh", None, "");
+            count(5.0);
+            assert!(check().is_ok());
+            stage("Cuts", Some(2.0), "cuts");
+            assert!(check().is_ok());
+            count(1.0);
+            assert!(check().is_err());
+            stage("After", None, "");
+            assert!(check().is_err());
+        });
     }
 
     #[test]
