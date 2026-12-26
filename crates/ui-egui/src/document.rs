@@ -77,6 +77,9 @@ impl ModelApp {
             path_editor,
             reply,
             features_open,
+            far_field,
+            // How the card is chosen, not the document's.
+            far_field_view: _,
             results_shown: shown,
             monitor_shown,
             external_fit,
@@ -209,6 +212,7 @@ impl ModelApp {
         *path_editor = None;
         *reply = None;
         features_open.clear();
+        far_field.1 = None;
         // The new document's stage chose the workspace: results it opens with bring no tab.
         *shown = results_shown;
         *monitor_shown = monitoring;
