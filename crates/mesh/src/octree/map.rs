@@ -7,7 +7,9 @@
 //!
 //! 1. **Label.** Each quad takes the patch that keeps the cell outside it out of the core: its
 //!    corners stepped outward a cell at a time, the first patch crossed or nearer than the core
-//!    offset, the one facing the quad most squarely ([`quad_patch`]). The rule is FieldCraft's
+//!    offset, the one facing the quad most squarely ([`quad_patch`]). "Nearer than the core
+//!    offset" is measured as the core test measured it: at the offset of the grid cell just
+//!    outside the quad, which is coarser than the quad's own where the core changes level. The rule is FieldCraft's
 //!    own, derived from the core test; it restores the property of Gao et al.'s map (§3.3) that a
 //!    curve's image is the edge path closest to the curve, which a ray from the quad's centre broke
 //!    beside a face standing on another.
@@ -49,8 +51,16 @@ pub(crate) struct FeatureMap {
 }
 
 /// Map the feature graph onto `quads` (the core's boundary, outward) over `xyz`; `cell` holds each
-/// quad's cell size and `offset` the core offset ([`super::OctreeOptions::core_offset`]).
-pub(crate) fn map_features(g: &Geometry, quads: &[[u32; 4]], xyz: &dyn Fn(u32) -> P, cell: &[f64], offset: f64) -> Result<FeatureMap, MapFailure> {
+/// quad's cell size, `cell_at` the size of the grid cell at a point (`None` off the grid) and
+/// `offset` the core offset ([`super::OctreeOptions::core_offset`]).
+pub(crate) fn map_features(
+    g: &Geometry,
+    quads: &[[u32; 4]],
+    xyz: &dyn Fn(u32) -> P,
+    cell: &[f64],
+    cell_at: &dyn Fn(P) -> Option<f64>,
+    offset: f64,
+) -> Result<FeatureMap, MapFailure> {
     let n = quads.len();
     let centre = |q: usize| {
         let mut c = [0.0; 3];
@@ -71,8 +81,14 @@ pub(crate) fn map_features(g: &Geometry, quads: &[[u32; 4]], xyz: &dyn Fn(u32) -
         }
     }
 
-    // 1. Label: the patch that blocks the quad's column ([`quad_patch`]).
-    let mut label: Vec<u32> = (0..n).map(|q| quad_patch(g, quads[q].map(xyz), cell.get(q).copied().unwrap_or(0.0), offset)).collect();
+    // 1. Label: the patch that blocks the quad's column ([`quad_patch`]); the cell just outside
+    // the quad is measured at its own size in the grid (`cell_at`), as the core test took it.
+    let mut label: Vec<u32> = (0..n)
+        .map(|q| {
+            let own = cell.get(q).copied().unwrap_or(0.0);
+            quad_patch(g, quads[q].map(xyz), own, offset, &|p| cell_at(p).unwrap_or(own))
+        })
+        .collect();
     let blocking = label.clone();
 
     // A patch no quad faces (a narrow face the core's boundary passes by) takes the quad
@@ -302,9 +318,16 @@ pub(crate) fn map_features(g: &Geometry, quads: &[[u32; 4]], xyz: &dyn Fn(u32) -
 /// the cell outside it out of the core. The quad's corners are stepped outward a cell at a time;
 /// at the first step where one fails the core test (the boundary crossed on the way, or nearer
 /// than `offset` cells), the patches failing it are the candidates and the one facing the quad
-/// most squarely is taken. A quad without a normal, or whose column meets nothing, takes the
-/// patch nearest its centre.
-pub(crate) fn quad_patch(g: &Geometry, p: [P; 4], cell: f64, offset: f64) -> u32 {
+/// most squarely is taken. Steps are `cell` long. The first lands in the cell just outside the
+/// quad, the one cell whose refusal by the core test made the quad a boundary quad: "nearer than
+/// `offset` cells" there is at that cell's size (`cell_at` there, when coarser than `cell`), the
+/// offset the core test refused it at, so the step finds the patch that refused it. Later steps
+/// decide nothing the core test decided: they search along the normal for the patch the quad
+/// faces, where that refusal came from a corner of the outside cell off the quad's corners, and
+/// stay at the quad's own `cell` so the search takes the face ahead of the column and not one
+/// beside it a coarser offset would reach. A quad without a
+/// normal, or whose column meets nothing, takes the patch nearest its centre.
+pub(crate) fn quad_patch(g: &Geometry, p: [P; 4], cell: f64, offset: f64, cell_at: &dyn Fn(P) -> f64) -> u32 {
     let centre = [0, 1, 2].map(|k| 0.25 * (p[0][k] + p[1][k] + p[2][k] + p[3][k]));
     let nearest = || g.nearest(centre, |_| true).and_then(|(t, _, _)| g.tri_patch.get(t as usize).copied()).unwrap_or(0);
     let nrm = cross(sub(p[2], p[0]), sub(p[3], p[1]));
@@ -313,7 +336,9 @@ pub(crate) fn quad_patch(g: &Geometry, p: [P; 4], cell: f64, offset: f64) -> u32
         return nearest();
     }
     let n = nrm.map(|x| x / l);
-    let floor = offset * cell;
+    // The cell just outside the quad, read half the quad's cell out from its centre: strictly
+    // inside that cell, as the outside cell is at least the quad's size.
+    let outside = cell_at([0, 1, 2].map(|k| centre[k] + 0.5 * cell * n[k])).max(cell);
     // A vertex inside the part crosses the boundary within the part's diagonal.
     let steps = (norm(sub(g.bounds.hi, g.bounds.lo)) / cell).ceil() + 1.0;
     let mut k = 1.0;
@@ -326,6 +351,7 @@ pub(crate) fn quad_patch(g: &Geometry, p: [P; 4], cell: f64, offset: f64) -> u32
                 Some((t, _)) => candidate(g, n, t, &mut best),
                 None => {
                     let far = [0, 1, 2].map(|i| v[i] + reach * n[i]);
+                    let floor = offset * if k == 1.0 { outside } else { cell };
                     for t in g.overlapping(&Aabb { lo: far.map(|x| x - floor), hi: far.map(|x| x + floor) }) {
                         let [a, b, c] = g.triangle(t);
                         if dist2(far, closest_on_triangle(far, a, b, c)) < floor * floor {

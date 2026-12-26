@@ -28,6 +28,10 @@ pub(crate) type Key = (u8, [i64; 3]);
 /// The deepest level a tree may have (`3^12` lattice steps per root cell edge, × 6).
 pub(crate) const MAX_LEVEL: u8 = 12;
 
+/// A cell index read from a point is refused at or beyond 2^53, before its cast to `i64`: below
+/// it an `f64` holds every integer exactly.
+const MAX_INDEX: f64 = 9_007_199_254_740_992.0; // unit-factors: 2^53, a count
+
 fn pow3(n: u8) -> i64 {
     3i64.pow(u32::from(n))
 }
@@ -115,6 +119,16 @@ impl Tree {
             }
         }
         out
+    }
+
+    /// The level of the leaf holding the point `u` (in root-cell edges from the grid's origin),
+    /// `None` off the grid.
+    pub fn leaf_level_at(&self, u: [f64; 3]) -> Option<u8> {
+        (0..=self.depth).find(|&level| {
+            let n = pow3(level) as f64;
+            let i = u.map(|x| (x * n).floor());
+            i.iter().all(|x| x.is_finite() && x.abs() < MAX_INDEX) && self.is_leaf(&(level, i.map(|x| x as i64)))
+        })
     }
 
     /// Whether `key` is a leaf.

@@ -593,13 +593,15 @@ impl Optimizer<'_> {
     }
 
     /// The smallest certified Jacobian ratio of the elements around `v` (negative where the
-    /// trilinear map folds somewhere, even with positive corners).
-    fn certified_quality(&self, v: u32) -> f64 {
+    /// trilinear map folds somewhere, even with positive corners); [`WORST`] where an element's
+    /// corner scaled Jacobian falls below `floor`.
+    fn certified_quality(&self, v: u32, floor: f64) -> f64 {
         self.around.get(v as usize).map_or(f64::INFINITY, |a| {
             a.iter()
                 .map(|&(e, _)| {
                     let x = self.element(e).0;
-                    if min_scaled_jacobian(&x) <= 0.0 {
+                    let sj = min_scaled_jacobian(&x);
+                    if sj <= 0.0 || sj < floor {
                         return WORST;
                     }
                     element_validity(ElementKind::Hex8, &x).map_or(-1.0, |c| match c.validity {
@@ -615,7 +617,21 @@ impl Optimizer<'_> {
     /// the vertices of each such element (free ones, and boundary ones along their features)
     /// move by compass search to raise the smallest certified bound around them; `rounds` rounds
     /// at most. Returns the elements still not proven valid.
-    pub fn repair_certified(&mut self, rounds: usize) -> Vec<u32> {
+    ///
+    /// A move of a vertex may not take the smallest corner scaled Jacobian of its elements below
+    /// `floor`, or below what it was before the move where that is less. Why: Freitag and
+    /// Plassmann's max–min search (IJNME 49, 2000) maximises the least of one quality over the
+    /// elements round a vertex. Here the quality is the certified bound, negative for an element
+    /// not yet proven valid and positive for the others, so while one element is unproven it is
+    /// always the least: the search raises it alone and leaves the valid elements unconstrained.
+    /// It may press a valid neighbour to a scaled Jacobian of 1e-4 to prove the folded one. The constraint closes that gap with the guarantee the stages before
+    /// the repair already give: the snap moves a boundary vertex only where its elements keep the
+    /// snap's floor (the build passes that floor here), and the compass search before the repair
+    /// only raises the worst element round a vertex. So every vertex's elements reach the repair
+    /// at `floor`, or at what they are where that is less, and the repair keeps that: it never
+    /// lowers the quality the mesh is already sure of to prove an element. An element it cannot
+    /// prove within that is left for the build to refine at.
+    pub fn repair_certified(&mut self, rounds: usize, floor: f64) -> Vec<u32> {
         let check = |o: &Self, e: u32| element_validity(ElementKind::Hex8, &o.element(e).0).is_ok_and(|c| c.validity == Validity::Valid);
         let mut bad: Vec<u32> = (0..self.hexes.len() as u32).filter(|&e| !check(self, e)).collect();
         for _ in 0..rounds {
@@ -627,7 +643,8 @@ impl Optimizer<'_> {
             verts.dedup();
             for v in verts {
                 if !matches!(self.constraint.get(v as usize), Some(Constraint::Corner(_)) | None) {
-                    self.compass(v, &|o: &Self, v| o.certified_quality(v));
+                    let below = self.local_quality(v).min(floor);
+                    self.compass(v, &|o: &Self, v| o.certified_quality(v, below));
                 }
             }
             let mut around: Vec<u32> = bad
@@ -811,5 +828,50 @@ mod tests {
             }
         }
         energies_agree(&mut o);
+    }
+
+    /// pinhole-block (#1175): repairing an element whose trilinear map folds although its corners
+    /// are positive moved a vertex it shares with a good element until that element was nearly
+    /// flat (scaled Jacobian 1.6e-4), because the folded element's negative bound outweighed
+    /// any positive one. A repair keeps the elements round a vertex it moves at the floor.
+    #[test]
+    fn a_certified_repair_does_not_flatten_a_good_neighbour() {
+        let s = box_surface([0.0; 3], [3.0; 3]);
+        let g = Geometry::new(&s, 30.0, 160.0).unwrap();
+        // A hexahedron with positive corners whose map folds inside (corners 2 and 5 moved), and
+        // a slab 0.05 thick on its corner 2. Only that shared vertex may move.
+        let shared = [1.078048974024446, 0.43773607294375183, 0.47695874421380663];
+        let mut p: Vec<P> = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            shared,
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.9102024131406936, 0.4076762059493078, 0.7836169743344227],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ];
+        let unit: [P; 8] = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.], [0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.]];
+        // The slab lies just below the shared vertex (its corner 4), where the repair moves it.
+        p.extend(
+            unit.iter().enumerate().filter(|(k, _)| *k != 4).map(|(_, u)| [shared[0] + u[0], shared[1] + u[1], shared[2] + 0.05 * (u[2] - 1.0)]),
+        );
+        let h: Vec<[u32; 8]> = vec![[0, 1, 2, 3, 4, 5, 6, 7], [8, 9, 10, 11, 2, 12, 13, 14]];
+        let cons: Vec<Constraint> = (0..p.len()).map(|v| if v == 2 { Constraint::Free } else { Constraint::Corner(0) }).collect();
+        let size = vec![1.0; h.len()];
+        let folded = |o: &Optimizer| element_validity(ElementKind::Hex8, &o.element(0).0).is_ok_and(|c| c.validity != Validity::Valid);
+        let quality = |o: &Optimizer, e: u32| min_scaled_jacobian(&o.element(e).0);
+        let before = Optimizer::new(&g, p.clone(), &h, &size, cons.clone());
+        assert!(folded(&before) && quality(&before, 0) > 0.05 && quality(&before, 1) > 0.99);
+        // With no floor (as before #1175) the slab is pressed below the floor…
+        let mut unfloored = Optimizer::new(&g, p.clone(), &h, &size, cons.clone());
+        unfloored.repair_certified(6, 0.0);
+        assert!(quality(&unfloored, 1) < 0.05, "{}", quality(&unfloored, 1));
+        // … with it, neither element goes under it.
+        let mut floored = Optimizer::new(&g, p, &h, &size, cons);
+        floored.repair_certified(6, 0.05);
+        for e in 0..2 {
+            assert!(quality(&floored, e) >= 0.05, "element {e}: {}", quality(&floored, e));
+        }
     }
 }
