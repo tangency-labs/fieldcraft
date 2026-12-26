@@ -492,7 +492,7 @@ impl ThermalContact {
     }
 }
 
-/// A full-span planar, no-slip sheet between fluid cells. Its position must lie on a
+/// A planar, no-slip sheet between fluid cells, across the whole box or part of it. Its position must lie on a
 /// lattice face. The sheet has no thermal storage or in-plane conduction.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -502,6 +502,12 @@ pub struct ThinWall {
     pub position: f64,
     /// Conductance per area (W/(m² K)); zero is an insulating baffle.
     pub conductance: f64,
+    /// The sheet is the part of its plane inside the box from `min` to `max`, whose sides along the sheet lie on lattice
+    /// faces; both left out, the whole plane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<[f64; 3]>,
 }
 
 /// Heat in the fluid: a temperature field advected with the flow and diffused with the
@@ -992,6 +998,52 @@ impl FluidDomain {
         Ok(whole as u64)
     }
 
+    /// The cells sheet `b` lies along, as a half-open range per axis; along its normal the range is empty, at the
+    /// lattice face it lies on ([`Self::face_layer`]).
+    pub fn sheet_cells(&self, b: &ThinWall) -> Result<[[u64; 2]; 3]> {
+        let normal = b.axis.index();
+        let mut cells = self.cells()?.map(|n| [0, n]);
+        let (min, max) = match (b.min, b.max) {
+            (None, None) => (self.min, self.max),
+            (Some(min), Some(max)) => (min, max),
+            _ => return Err(Error::Invalid("a sheet over part of its plane needs both `min` and `max`".into())),
+        };
+        for (axis, range) in cells.iter_mut().enumerate() {
+            let at = |v: &[f64; 3]| v.get(axis).copied().unwrap_or(0.0);
+            let (lo, hi) = (finite("its `min`", at(&min))?, finite("its `max`", at(&max))?);
+            if axis == normal {
+                if !(lo <= b.position && b.position <= hi) {
+                    return Err(Error::Invalid("the position must lie between its `min` and `max`".into()));
+                }
+                *range = [self.face_layer(b.axis, b.position)?; 2];
+                continue;
+            }
+            let n = range[1];
+            let face = |v: f64| {
+                // The box's own ends are its end faces, whole to the tolerance `cells` allows.
+                if v == at(&self.min) {
+                    return Some(0);
+                }
+                if v == at(&self.max) {
+                    return Some(n);
+                }
+                let layer = (v - at(&self.min)) / self.spacing;
+                let whole = layer.round();
+                (whole >= 0.0 && whole <= n as f64 && (layer - whole).abs() <= WHOLE_CELLS_TOLERANCE).then_some(whole as u64)
+            };
+            match (face(lo), face(hi)) {
+                (Some(from), Some(to)) if from < to => *range = [from, to],
+                _ => {
+                    return Err(Error::Invalid(format!(
+                        "its {} range {lo}..{hi} must run between two lattice faces of the box",
+                        ["x", "y", "z"].get(axis).copied().unwrap_or("?")
+                    )));
+                }
+            }
+        }
+        Ok(cells)
+    }
+
     /// The number of cells along each axis, checked to be whole and within
     /// [`MAX_CELLS_PER_SIDE`].
     pub fn cells(&self) -> Result<[u64; 3]> {
@@ -1182,25 +1234,28 @@ impl FluidDomain {
         if self.baffles.len() > MAX_BAFFLES {
             return Err(Error::Limit(format!("a fluid domain holds at most {MAX_BAFFLES} baffles")));
         }
-        let mut layers: Vec<(crate::Axis, u64)> = Vec::with_capacity(self.baffles.len());
+        let mut sheets: Vec<(crate::Axis, [[u64; 2]; 3])> = Vec::with_capacity(self.baffles.len());
         for b in &self.baffles {
-            let check = || -> Result<(crate::Axis, u64)> {
+            let check = || -> Result<(crate::Axis, [[u64; 2]; 3])> {
                 GeometryRef::body(b.name.as_str())?;
                 nonnegative("its conductance", b.conductance)?;
-                let layer = self.face_layer(b.axis, b.position)?;
+                let cells = self.sheet_cells(b)?;
                 if self.faces.periodic(b.axis.index()) {
                     return Err(Error::Invalid("periodic faces normal to a sheet are not supported yet".into()));
                 }
                 if self.baffles.iter().filter(|o| o.name == b.name).count() > 1 {
                     return Err(Error::Invalid("the name is used twice".into()));
                 }
-                if layers.iter().any(|&(axis, l)| axis != b.axis || l == layer) {
-                    return Err(Error::Invalid("sheets in one domain must be parallel and on distinct faces".into()));
+                let overlaps = |other: &[[u64; 2]; 3]| {
+                    other.iter().zip(&cells).enumerate().all(|(a, (o, c))| if a == b.axis.index() { o == c } else { o[0] < c[1] && c[0] < o[1] })
+                };
+                if sheets.iter().any(|(axis, other)| *axis != b.axis || overlaps(other)) {
+                    return Err(Error::Invalid("sheets in one domain must be parallel and may not overlap".into()));
                 }
-                Ok((b.axis, layer))
+                Ok((b.axis, cells))
             };
-            let layer = check().map_err(|e| context("baffle", &b.name, e))?;
-            layers.push(layer);
+            let sheet = check().map_err(|e| context("baffle", &b.name, e))?;
+            sheets.push(sheet);
         }
         if self.has_baffles()
             && BoxFace::ALL.iter().any(|f| matches!(self.faces.get(*f), FaceCondition::Velocity { .. } | FaceCondition::Pressure { .. }))
