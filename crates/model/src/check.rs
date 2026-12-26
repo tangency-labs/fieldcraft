@@ -1089,25 +1089,7 @@ impl Model {
         // Amplitudes are functions of the step time ([`crate::amplitudes`]): a step that applies
         // its loads and prescribed values without a time refuses them rather than guess one.
         for s in &self.steps {
-            let timeless = match &s.procedure {
-                Procedure::Static {}
-                | Procedure::NonlinearStatic(_)
-                | Procedure::Harmonic(_)
-                | Procedure::ImplicitDynamic(_)
-                | Procedure::Buckle { .. }
-                | Procedure::HeatTransfer { transient: None }
-                | Procedure::CoupledTemperatureDisplacement {}
-                | Procedure::Magnetostatic {} => true,
-                // Timed, or loads and prescribed values do not act.
-                Procedure::ExplicitDynamic(_)
-                | Procedure::HeatTransfer { transient: Some(_) }
-                | Procedure::Frequency { .. }
-                | Procedure::Cavity { .. }
-                | Procedure::Driven { .. }
-                | Procedure::Fluid { .. }
-                | Procedure::FluidFv(_) => false,
-            };
-            if !timeless {
+            if s.procedure.takes_amplitudes() || !s.procedure.applies_loads() {
                 continue;
             }
             let kind = if matches!(s.procedure, Procedure::HeatTransfer { .. }) { "steady heat_transfer" } else { s.procedure.name() };

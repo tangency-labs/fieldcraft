@@ -530,6 +530,9 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     }
     let tuned = tuning(spec.id);
     hidden.extend(tuned);
+    if no_amplitude(&app.session.model, spec.id, given) {
+        hidden.push("amplitude");
+    }
     let chosen = crate::pick_form::chosen(spec.id, given);
     let hex_card = hex.then(|| {
         crate::mesher_form::hex_card(detected.as_deref(), given, &units, &words, &seeded, size_line.as_ref().and_then(|l| l.each.as_deref()))
@@ -1139,12 +1142,44 @@ fn form_icon(command: &'static str, given: &serde_json::Map<String, Value>) -> &
     }
 }
 
+/// Whether the form `command` leaves out its Amplitude field: no step of its load or boundary condition takes one,
+/// and none is chosen (one that is shows, to be taken away).
+fn no_amplitude(model: &fieldcraft_model::Model, command: &str, given: &serde_json::Map<String, Value>) -> bool {
+    let text = |key: &str| given.get(key).and_then(Value::as_str).unwrap_or_default();
+    let name = text("name");
+    let taken = match command {
+        "model.load.create" | "model.load.edit" => model.steps_take_amplitudes(|s| s.loads.iter().any(|l| l == name)),
+        "model.boundary_condition.create" | "model.boundary_condition.edit" => {
+            model.steps_take_amplitudes(|s| s.boundary_conditions.iter().any(|b| b == name))
+        }
+        _ => true,
+    };
+    !taken && text("amplitude").is_empty()
+}
+
 #[cfg(test)]
 mod tests {
     use egui::vec2;
     use serde_json::json;
 
     use super::*;
+
+    /// The load and boundary condition forms offer an amplitude only when a step they act in takes one (#1587).
+    #[test]
+    fn a_load_offers_an_amplitude_only_where_a_step_takes_one() {
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        let hides = |app: &ModelApp, command: &str, given: Value| no_amplitude(&app.session.model, command, given.as_object().unwrap());
+        assert!(!hides(&app, "model.load.create", json!({"name": "Push"})), "no step yet");
+        app.run("file.sample", json!({"name": "cantilever"})).unwrap();
+        assert!(hides(&app, "model.load.create", json!({"name": "New"})));
+        assert!(hides(&app, "model.load.edit", json!({"name": "Push"})));
+        assert!(hides(&app, "model.boundary_condition.edit", json!({"name": "Clamp"})));
+        assert!(!hides(&app, "model.load.edit", json!({"name": "Push", "amplitude": "Ramp"})), "a chosen one shows");
+        assert!(!hides(&app, "model.step.create", json!({"name": "Push"})));
+        app.run("model.step.create", json!({"name": "Hit", "procedure": {"type": "explicit_dynamic", "end_time": 0.001}})).unwrap();
+        assert!(!hides(&app, "model.load.create", json!({"name": "New"})), "a step with a time takes one");
+        assert!(hides(&app, "model.load.edit", json!({"name": "Push"})), "but Push acts in the static step alone");
+    }
 
     /// Every field a form folds under Advanced is one of its command's.
     #[test]
