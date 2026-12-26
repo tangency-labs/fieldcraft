@@ -308,7 +308,10 @@ impl Work<'_> {
 
     /// Flip the diagonal between triangle `x` and its neighbour across edge `k`: `a b c` and
     /// `b a d` become `a d c` and `d b c`, kept in the same slots. `None`, with nothing changed,
-    /// when the edge `c d` is there already or a new triangle would not face its face (exactly).
+    /// when the edge `c d` is there already, a new triangle would not face its face (exactly), or
+    /// one would have a corner below [`super::POOR_ANGLE`] and below every corner of the two it
+    /// replaces: three nodes of a straight edge make a triangle that faces its face by rounding
+    /// alone.
     fn flip_diagonal(&mut self, x: u32, k: usize, nbr: &mut [[u32; 3]], edges: &Edges) -> Result<Option<Undo>> {
         let (Some(&tx), Some(&nx)) = (self.tris.get(x as usize), nbr.get(x as usize)) else { return Ok(None) };
         let y = nx[k];
@@ -329,6 +332,10 @@ impl Work<'_> {
             self.facing_face(p, face) == Some(Sign::Positive)
         };
         if !faces(new_x) || !faces(new_y) {
+            return Ok(None);
+        }
+        let least = |s: [u32; 3], t: [u32; 3]| Self::least_corner(s.map(|v| self.pt(v))).min(Self::least_corner(t.map(|v| self.pt(v))));
+        if least(new_x, new_y) < least(tx, ty).min(super::POOR_ANGLE) {
             return Ok(None);
         }
         let undo = Undo::of(self, nbr, [x, y, y_ad, x_bc], (a, b), (c, d));
@@ -395,5 +402,32 @@ impl Undo {
                 *s = v;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Tessellation, tests::work};
+    use super::*;
+
+    /// Two triangles on three nodes of a straight slanted edge and one inside: turning their
+    /// diagonal would leave a triangle on the edge's three nodes, which faces its face by the
+    /// rounding of their coordinates alone.
+    #[test]
+    fn a_flip_leaves_no_triangle_along_a_straight_edge() {
+        let points = vec![
+            [0.0, 29.171572875253815, 22.828427124746202],
+            [0.0, 28.573941802315996, 23.426058197684014],
+            [0.0, 27.976310729378177, 24.023689270621833],
+            [0.0, 29.2, 24.1],
+        ];
+        let tris = vec![[1, 3, 0], [3, 1, 2]];
+        let target = Tessellation::of_faces(points.clone(), tris.clone(), vec![0, 0], vec![None]);
+        let mut w = work(points, tris.clone(), &target, 4.0);
+        let none = u32::MAX;
+        let mut nbr = vec![[1, none, none], [0, none, none]];
+        let edges = Edges { start: &[], removed: BTreeSet::new(), added: BTreeSet::new() };
+        assert!(w.flip_diagonal(0, 0, &mut nbr, &edges).unwrap().is_none());
+        assert_eq!((w.tris, nbr), (tris, vec![[1, none, none], [0, none, none]]));
     }
 }
