@@ -55,6 +55,8 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     ("mesh.member.subdivide", "frame_member", ""),
     ("mesh.member.extrude", "frame_member", ""),
     ("mesh.line.generate", "spline", ""),
+    ("model.beam.rotate", "orbit", ""),
+    ("model.beam.orient", "axis", ""),
     ("mesh.node.move", "move", ""),
     ("ui.search", "zoom", ""),
     ("view.show_all", "eye", ""),
