@@ -359,7 +359,7 @@ fn an_unknown_edge_between_corners_has_no_curve() {
 }
 
 /// A working mesh of `tris` on `points`, every triangle on face 0, projected onto `target`.
-fn work<'a>(points: Vec<P>, tris: Vec<[u32; 3]>, target: &'a Tessellation, size: f64) -> Work<'a> {
+pub(super) fn work<'a>(points: Vec<P>, tris: Vec<[u32; 3]>, target: &'a Tessellation, size: f64) -> Work<'a> {
     let n = points.len();
     Work {
         points,
@@ -2308,4 +2308,171 @@ fn a_loop_s_tip_stays_and_an_unmoved_node_is_not_counted() {
     corners::project_corners(&mut still, &Lift { by: 0.0 }, 1.0, false).unwrap();
     assert_eq!(still.points, loop_with_a_tip().points);
     assert_eq!((still.report.corners_projected, still.report.corner_fallbacks, still.report.corners_kept), (0, 0, 0));
+}
+
+/// Three nodes along a straight slanted edge away from the origin have an area by the rounding of their coordinates
+/// alone (nodes a field mesh of size 1 put on one line): no step leaves a triangle on them.
+#[test]
+fn no_step_leaves_a_triangle_flat_to_the_rounding_of_its_nodes() {
+    let line = [
+        [7.009249915800807, 23.480257589582987, 11.480257589582987],
+        [7.31416177485184, 23.02469558589265, 11.024695585892655],
+        [7.517061204076129, 22.721548076928197, 10.7215480769282],
+    ];
+    let n = normal(line[0], line[1], line[2]);
+    assert!(norm(n) > 0.0, "rounding gives it a normal");
+    let u = sub(line[1], line[0]);
+    // The third node off the line, on the side its rounded normal says.
+    let out = cross(scale(n, 1.0 / norm(n)), scale(u, 0.5 / norm(u)));
+    let off = add(line[2], out);
+    let target = Tessellation::of_faces(vec![line[0], line[1], off], vec![[0, 1, 2]], vec![0], vec![None]);
+    let w = work(vec![line[0], line[1], off], vec![[0, 1, 2]], &target, 1.0);
+    assert!(w.keeps_triangles(2, add(line[2], scale(out, 0.1)), &[0], &[]), "a thin triangle has an area");
+    assert!(!w.keeps_triangles(2, line[2], &[0], &[]), "a flat one has none");
+}
+
+/// A plate cut from its hole's four quarters to its corners, with a hollow cone in the hole, meshed freely, that caps the
+/// arcs' counts: every quarter is still a grid, the same all the way round.
+#[test]
+fn a_plate_cut_in_quarters_round_its_hole_is_even_all_the_way_round() {
+    let (half, r, n, rows) = (10.0, 2.0, 12usize, 4usize);
+    let mut s = Soup::default();
+    // A quarter turn of (x, y), exact.
+    let turned = |p: P, k: usize| (0..k).fold(p, |[x, y, z], _| [-y, x, z]);
+    let arc = |i: usize| std::f64::consts::FRAC_PI_4 * (2.0 * i as f64 / n as f64 - 1.0);
+    for k in 0..4 {
+        let base = s.positions.len() as u32;
+        for j in 0..=rows {
+            for i in 0..=n {
+                let (a, t) = (arc(i), j as f64 / rows as f64);
+                let (inner, outer) = ([r * a.cos(), r * a.sin(), 0.0], [half, half * a.tan(), 0.0]);
+                s.positions.push(turned(add(scale(inner, 1.0 - t), scale(outer, t)), k));
+            }
+        }
+        let id = |i: usize, j: usize| base + (j * (n + 1) + i) as u32;
+        for j in 0..rows {
+            for i in 0..n {
+                s.triangles.push([id(i, j), id(i, j + 1), id(i + 1, j + 1)]);
+                s.triangles.push([id(i, j), id(i + 1, j + 1), id(i + 1, j)]);
+                s.tri_face.extend([k as u32; 2]);
+            }
+        }
+        // The cone's quarter, one face with the others'.
+        let tip = s.positions.len() as u32;
+        s.positions.push([0.0, 0.0, 2.0 * r]);
+        for i in 0..n {
+            s.triangles.push([id(i, 0), id(i + 1, 0), tip]);
+            s.tri_face.push(4);
+        }
+    }
+    let m = s.mesh_with(&[None; 5], &ShellOptions { size: 4.0, kind: ShellKind::Quad4, ..ShellOptions::default() }).unwrap();
+    let count = |f: u32| m.quad_face.iter().filter(|q| **q == f).count();
+    assert!(count(0) > 0 && (1..4).all(|k| count(k) == count(0)), "{:?}", [0, 1, 2, 3].map(count));
+    // A grid: inside a quarter, four quadrilaterals meet at every node.
+    let mut around: std::collections::BTreeMap<u32, Vec<u32>> = std::collections::BTreeMap::new();
+    for (q, f) in m.quads.iter().zip(&m.quad_face) {
+        for v in q {
+            around.entry(*v).or_default().push(*f);
+        }
+    }
+    let inside = |v: u32| {
+        let [x, y, _] = m.points[v as usize];
+        let on_cut = (x.abs() - y.abs()).abs() < 1e-6;
+        let on_rim = x.abs().max(y.abs()) > half - 1e-6;
+        !on_cut && !on_rim
+    };
+    let mut nodes = 0;
+    for (v, faces) in around.iter().filter(|(v, f)| inside(**v) && f.iter().all(|f| *f < 4)) {
+        assert_eq!(faces.len(), 4, "node {v} at {:?}", m.points[*v as usize]);
+        nodes += 1;
+    }
+    assert!(nodes > 0);
+}
+
+/// Two boxes side by side, their touching faces triangulated apart: both get one mesh there, and
+/// the edges round it are the same for the two.
+#[test]
+fn touching_faces_of_two_boxes_get_the_same_mesh() {
+    let mut s = Soup::default();
+    let h = 10.0;
+    for (b, x0) in [(0u32, 0.0), (1, h)] {
+        let (x, y, z) = ([h, 0.0, 0.0], [0.0, h, 0.0], [0.0, 0.0, h]);
+        let o = [x0, 0.0, 0.0];
+        // The second box's faces are cut finer, so its edges have nodes the first's do not.
+        let (n, m) = if b == 0 { (2, 3) } else { (3, 5) };
+        for (k, (o, u, v)) in [(o, z, y), (add(o, x), y, z), (o, x, z), (add(o, y), z, x), (o, y, x), (add(o, z), x, y)].into_iter().enumerate() {
+            s.patch(o, u, v, n, m, 6 * b + k as u32);
+        }
+    }
+    let m = s.mesh_with(&[None; 12], &ShellOptions { size: 2.5, kind: ShellKind::Quad4, ..ShellOptions::default() }).unwrap();
+    // Face 1 (the first box's far side) and face 6 (the second's near side) touch.
+    let places = |f: u32| -> std::collections::BTreeSet<Vec<[i64; 3]>> {
+        let of = m.quads.iter().zip(&m.quad_face).filter(|(_, g)| **g == f);
+        of.map(|(q, _)| {
+            let mut p: Vec<[i64; 3]> = q.iter().map(|v| m.points[*v as usize].map(|c| (c * 1e6).round() as i64)).collect();
+            p.sort_unstable();
+            p
+        })
+        .collect()
+    };
+    assert!(!places(1).is_empty());
+    assert_eq!(places(1), places(6));
+    // Each faces out of its own box.
+    for (f, out) in [(1u32, 1.0), (6, -1.0)] {
+        for (q, _) in m.quads.iter().zip(&m.quad_face).filter(|(_, g)| **g == f) {
+            assert!(normal(m.points[q[0] as usize], m.points[q[1] as usize], m.points[q[2] as usize])[0] * out > 0.0);
+        }
+    }
+    // Both boxes are closed, and round the touching faces share every edge.
+    let mut uses: std::collections::BTreeMap<(u32, u32), usize> = std::collections::BTreeMap::new();
+    for q in &m.quads {
+        for k in 0..4 {
+            let (a, b) = (q[k], q[(k + 1) % 4]);
+            *uses.entry((a.min(b), a.max(b))).or_default() += 1;
+        }
+    }
+    let rim = |v: u32| {
+        let [x, y, z] = m.points[v as usize];
+        let end = |c: f64| c.abs() < 1e-6 || (c - h).abs() < 1e-6;
+        (x - h).abs() < 1e-6 && (end(y) || end(z))
+    };
+    let mut shared = 0;
+    for ((a, b), n) in &uses {
+        let (p, q) = (m.points[*a as usize], m.points[*b as usize]);
+        let along = rim(*a) && rim(*b) && (0..3).filter(|&k| (p[k] - q[k]).abs() > 1e-6).count() == 1;
+        assert_eq!(*n, if along { 4 } else { 2 }, "{p:?} {q:?}");
+        shared += usize::from(along);
+    }
+    assert_eq!(m.report.junction_edges, shared);
+    assert_eq!(m.report.free_edges, 0);
+}
+
+/// A quarter of a bore's wall with a seam close to its end: the rows are even across the seam, and
+/// the strip beside it still has elements.
+#[test]
+fn a_narrow_strip_beside_a_seam_does_not_crowd_the_rows() {
+    let (r, h, seam) = (4.0, 8.0, 82.0f64);
+    let mut s = Soup::default();
+    for (f, from, to, n) in [(0u32, 0.0, seam, 41usize), (1, seam, 90.0, 4)] {
+        let base = s.positions.len() as u32;
+        for i in 0..=n {
+            let a = (from + (to - from) * i as f64 / n as f64).to_radians();
+            s.positions.push([r * a.cos(), r * a.sin(), 0.0]);
+            s.positions.push([r * a.cos(), r * a.sin(), h]);
+        }
+        for i in 0..n as u32 {
+            let (a, b) = (base + 2 * i, base + 2 * i + 2);
+            s.triangles.extend([[a, b, b + 1], [a, b + 1, a + 1]]);
+            s.tri_face.extend([f; 2]);
+        }
+    }
+    let wall = AnalyticSurface::Cylinder { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], radius: r };
+    let m = s.mesh_with(&[Some(wall); 2], &ShellOptions { size: 1.5, kind: ShellKind::Quad4, ..ShellOptions::default() }).unwrap();
+    let mut rim: Vec<f64> = m.points.iter().filter(|p| p[2].abs() < 1e-9).map(|p| p[1].atan2(p[0]).to_degrees()).collect();
+    rim.sort_by(f64::total_cmp);
+    let steps: Vec<f64> = rim.windows(2).map(|w| w[1] - w[0]).collect();
+    let (least, most) = steps.iter().fold((f64::INFINITY, 0.0f64), |(lo, hi), x| (lo.min(*x), hi.max(*x)));
+    // The nodes stand on the 2° facets, which the arc's even steps are a little off.
+    assert!(steps.len() > 2 && most < 1.1 * least, "{steps:?}");
+    assert!(m.quad_face.contains(&0) && m.quad_face.contains(&1));
 }
