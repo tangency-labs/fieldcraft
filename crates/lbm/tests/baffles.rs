@@ -6,7 +6,7 @@ use fieldcraft_lbm::{Flow, backend::Backend};
 use fieldcraft_model::{Axis, BoxFace, FaceCondition, FluidThermal, ThermalCondition, ThinWall};
 
 fn wall(axis: Axis, conductance: f64) -> ThinWall {
-    ThinWall { name: "Sheet".into(), axis, position: 0.5, conductance }
+    ThinWall { name: "Sheet".into(), axis, position: 0.5, conductance, min: None, max: None }
 }
 
 fn plates(axis: Axis, conductance: f64) -> fieldcraft_model::Model {
@@ -157,7 +157,7 @@ fn sheet_divides_an_isothermal_flow_driven_by_a_moving_wall_across_its_edge() {
         d.baffles = baffles;
         model(1.0, 0.05, d, step(0.5, 0.01, None))
     };
-    let sheet = ThinWall { name: "Sheet".into(), axis: Axis::Z, position: 0.5, conductance: 0.0 };
+    let sheet = ThinWall { name: "Sheet".into(), axis: Axis::Z, position: 0.5, conductance: 0.0, min: None, max: None };
     let (setup, mut full) = prepare(&driven(1.0, speed, vec![sheet]), &[]);
     let (_, mut below) = prepare(&driven(0.5, speed, vec![]), &[]);
     let (_, mut above) = prepare(&driven(0.5, -speed, vec![]), &[]);
@@ -235,4 +235,103 @@ fn thin_wall_matches_a_resolved_conducting_slab() {
         assert!((got - exact).abs() < 1e-9, "{got} vs {exact}");
     }
     assert!((flux / series - 1.0).abs() < 1e-9, "{flux} vs {series}");
+}
+
+/// `min` and `max` round the whole box are the whole plane: the same numbers, bit for bit.
+#[test]
+fn a_sheet_with_the_boxs_corners_is_the_whole_plane() {
+    let run = |corners: bool| {
+        let m = plates_with(Axis::Y, 0.05, |d| {
+            d.faces.y_min = FaceCondition::MovingWall { velocity: [0.1, 0.0, 0.0] };
+            if corners {
+                (d.baffles[0].min, d.baffles[0].max) = (Some(d.min), Some(d.max));
+            }
+        });
+        let (_, mut flow) = prepare(&m, &[]);
+        for _ in 0..50 {
+            flow.step().unwrap();
+        }
+        let cells: Vec<_> = (0..flow.grid().len()).map(|c| (flow.moments(c), flow.temperature(c))).collect();
+        (cells, flow.baffles(), flow.forces().to_vec())
+    };
+    assert_eq!(run(true), run(false));
+}
+
+/// Heat through a slit: a channel of half width b = ½ between plates at 1 (y = 0) and 0 (y = 1), an insulating sheet at
+/// y = ½ leaving the half opening a = ¼. By symmetry the opening is isothermal, so each side adds the constriction
+/// resistance of an isothermal strip on a flux channel, k R = (1/π) ln(1 / sin(π a / 2b)) per unit depth of the whole
+/// channel (Yovanovich, Muzychka & Culham 1999, eq. 27), twice that for the half channel here. The sheet ends between two
+/// cell centres, so the lattice sees its edge up to half a cell away from where it is: its conductance is the closed form
+/// K(a + s), s a share of the spacing. K′ s is an error of first order, which Richardson's extrapolation takes out, and
+/// K″ s² / 2 at most is left of it.
+#[test]
+fn heat_through_a_slit_meets_its_constriction_resistance() {
+    use std::f64::consts::PI;
+    let (alpha, b, a) = (0.05, 0.5, 0.25);
+    let through = |across: usize| {
+        let dx = b / across as f64;
+        let mut d = domain([0.0; 3], [b, 1.0, dx], dx);
+        d.faces.z_min = FaceCondition::Periodic {};
+        d.faces.z_max = FaceCondition::Periodic {};
+        d.baffles = vec![ThinWall { min: Some([a, 0.5, 0.0]), max: Some([b, 0.5, dx]), ..wall(Axis::Y, 0.0) }];
+        let mut t = FluidThermal::default();
+        t.faces.y_min = ThermalCondition::Temperature { value: kelvin(1.0) };
+        t.faces.y_max = ThermalCondition::Temperature { value: kelvin(0.0) };
+        d.thermal = Some(t);
+        let m = hot_model(1.0, 0.1, alpha, d, step(30.0, dx * dx / (8.0 * alpha), None));
+        let (setup, mut flow) = prepare(&m, &[]);
+        run_all(&setup, &mut flow);
+        let report = flow.baffles().remove(0);
+        assert!((report.area - (b - a) * dx).abs() < 1e-12 && report.heat_flux == Some([0.0, -0.0]), "{report:?}");
+        // what the hot plate gives, over k ΔT and the depth (k = α with ρ = c = 1)
+        -flow.heat()[BoxFace::YMin.index()] * setup.thermal.as_ref().unwrap().heat_scale / (alpha * dx)
+    };
+    let angle = PI * a / (2.0 * b);
+    let exact = 1.0 / (1.0 / b + 2.0 * 2.0 / PI * (1.0 / angle.sin()).ln());
+    // The first two derivatives of the resistance 1 / K by the opening a, and K's from them.
+    let (r1, r2) = (-2.0 / (b * angle.tan()), PI / (b * angle.sin()).powi(2));
+    let (k1, k2) = (-r1 * exact.powi(2), 2.0 * r1.powi(2) * exact.powi(3) - r2 * exact.powi(2));
+    const COARSE: usize = 8;
+    let half_a_cell = 0.5 * b / COARSE as f64;
+    let (first, second) = (k1.abs() * half_a_cell, 0.5 * k2.abs() * half_a_cell.powi(2));
+    let [coarse, fine] = [COARSE, 2 * COARSE].map(|n| through(n) - exact);
+    println!("slit: {coarse:.6}, {fine:.6} off {exact:.6} (the whole channel: {b}); bounds {first:.6}, then {second:.6}");
+    assert!(coarse.abs() < first && fine.abs() < 0.5 * first, "{coarse} {fine} {first}");
+    // Halving the spacing halves the error: what is left of it is of second order, and a small part of what it was.
+    assert!((2.0 * fine - coarse).abs() < second, "first order: {coarse} {fine} {second}");
+    assert!(coarse.abs() > 4.0 * second, "too small an error to show its order: {coarse} {second}");
+}
+
+/// A sheet over part of a periodic channel lets the flow round both its edges, loses no mass at them, and does not care
+/// where the periodic seam is: moved so that one edge lies on the seam, the flow is the same, moved.
+#[test]
+fn a_partial_sheet_lets_the_flow_round_it_wherever_the_seam_is() {
+    let run = |from: f64, steps: usize| {
+        let mut d = domain([0.0; 3], [1.0, 1.0, 0.125], 0.125);
+        for f in [BoxFace::XMin, BoxFace::XMax, BoxFace::ZMin, BoxFace::ZMax] {
+            *d.faces.get_mut(f) = FaceCondition::Periodic {};
+        }
+        d.faces.y_min = FaceCondition::MovingWall { velocity: [0.1, 0.0, 0.0] };
+        d.baffles = vec![ThinWall { min: Some([from, 0.5, 0.0]), max: Some([from + 0.5, 0.5, 0.125]), ..wall(Axis::Y, 0.0) }];
+        let (_, mut flow) = prepare(&model(1.0, 0.05, d, step(5.0, 0.01, None)), &[]);
+        for _ in 0..steps {
+            flow.step().unwrap();
+        }
+        flow
+    };
+    let mass = |f: &Flow| (0..f.grid().len()).map(|c| f.moments(c).unwrap().0).sum::<f64>();
+    let start = mass(&run(0.25, 0));
+    let (middle, seam) = (run(0.25, 200), run(0.5, 200));
+    assert!((mass(&middle) - start).abs() < 1e-11 && (mass(&seam) - start).abs() < 1e-11);
+    let grid = *middle.grid();
+    let mut through = 0.0_f64;
+    for cell in 0..grid.len() {
+        let [i, j, k] = grid.coords(cell);
+        let (got, want) = (seam.moments(grid.index([(i + 2) % 8, j, k])).unwrap(), middle.moments(cell).unwrap());
+        assert!((got.0 - want.0).abs() < 1e-13 && (0..3).all(|a| (got.1[a] - want.1[a]).abs() < 1e-13), "{:?}: {got:?} vs {want:?}", [i, j, k]);
+        if j == 4 && !(2..6).contains(&i) {
+            through = through.max(want.1[1].abs());
+        }
+    }
+    assert!(through > 1e-6, "nothing goes through the opening: {through}");
 }
