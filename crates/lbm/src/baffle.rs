@@ -1,4 +1,8 @@
-//! Zero-thickness, full-span planar sheets on lattice faces.
+//! Zero-thickness planar sheets on lattice faces, across the whole box or part of it.
+//!
+//! A diagonal link crosses the sheet's plane on the line between two columns of cells. At a free edge that line is the
+//! edge itself, which belongs to the sheet: the link bounces back, and so does the one the other way, so no mass is
+//! gained or lost there.
 //!
 //! Halfway no-slip bounce-back uses Ladd (1994); the scalar boundary uses the
 //! anti-bounce-back relation of the double-distribution scheme (Krüger et al.,
@@ -40,6 +44,10 @@ struct Exchange {
 pub(crate) struct Baffle {
     pub axis: usize,
     pub layer: usize,
+    /// The cells it lies along, half-open, on the two axes after its normal.
+    span: [[usize; 2]; 2],
+    /// The box's cells on those axes where it is periodic.
+    wrap: [Option<usize>; 2],
     pub group: u32,
     exchange: Option<Exchange>,
     pub result: BaffleResult,
@@ -50,7 +58,11 @@ impl Baffle {
         let mut out = Vec::new();
         for b in &setup.domain.baffles {
             let axis = b.axis.index();
-            let layer = setup.domain.face_layer(b.axis, b.position).ok().and_then(|l| usize::try_from(l).ok()).unwrap_or(0);
+            let sheet = setup.domain.sheet_cells(b).map_err(|e| Error::Invalid(format!("baffle `{}`: {e}", b.name)))?;
+            let cells = |a: usize| sheet.get(a).copied().unwrap_or_default().map(|l| usize::try_from(l).unwrap_or(0));
+            let [layer, _] = cells(axis);
+            let tangents = [(axis + 1) % 3, (axis + 2) % 3];
+            let span = tangents.map(cells);
             if layer == 0 || layer >= setup.grid.cells.get(axis).copied().unwrap_or(0) {
                 return Err(Error::Invalid(format!("baffle `{}` must lie on an interior lattice face", b.name)));
             }
@@ -69,10 +81,12 @@ impl Baffle {
             for side in ["low", "high"] {
                 groups.push(Group { name: format!("baffle/{}/{side}", b.name), body: None });
             }
-            let faces = setup.grid.cells[(axis + 1) % 3] * setup.grid.cells[(axis + 2) % 3];
+            let faces: usize = span.iter().map(|[lo, hi]| hi.saturating_sub(*lo)).product();
             out.push(Self {
                 axis,
                 layer,
+                span,
+                wrap: tangents.map(|a| setup.grid.cells.get(a).copied().filter(|_| setup.domain.faces.periodic(a))),
                 group,
                 exchange,
                 result: BaffleResult {
@@ -86,19 +100,51 @@ impl Baffle {
         Ok(out)
     }
 
+    /// Whether the sheet lies between the cells `a` and `b`, side by side along one axis.
+    pub fn separates(&self, a: [usize; 3], b: [usize; 3]) -> bool {
+        let (lo, hi) = (a[self.axis].min(b[self.axis]), a[self.axis].max(b[self.axis]));
+        lo + 1 == self.layer
+            && hi == self.layer
+            && self.span.iter().enumerate().all(|(k, &[from, to])| (from..to).contains(&a[(self.axis + 1 + k) % 3]))
+    }
+
     /// The source coordinate is unwrapped: crossing a tangential periodic seam
-    /// does not change which side of this sheet owns a diagonal population.
+    /// does not change which side of this sheet owns a diagonal population. Beyond
+    /// the sheet's edges, `None`: a link passes when neither of its columns has the sheet.
     pub fn group_for(&self, p: [usize; 3], c: [i32; 3]) -> Option<u32> {
         let dest = p[self.axis] as i64;
         let source = dest - i64::from(c[self.axis]);
         let plane = self.layer as i64;
-        ((dest < plane) != (source < plane)).then_some(self.group + u32::from(dest >= plane))
+        let column = |back: i64| {
+            self.span.iter().zip(self.wrap).enumerate().all(|(k, (&[lo, hi], wrap))| {
+                let t = (self.axis + 1 + k) % 3;
+                let at = p[t] as i64 - back * i64::from(c[t]);
+                let at = wrap.map_or(at, |n| at.rem_euclid(n as i64));
+                lo as i64 <= at && at < hi as i64
+            })
+        };
+        ((dest < plane) != (source < plane) && (column(0) || column(1))).then_some(self.group + u32::from(dest >= plane))
     }
 
-    /// Refuses a sheet with a solid cell on either side of it.
+    /// Refuses a sheet with a solid cell on either side of it, or next to its edge.
     pub fn validate_cells(&self, grid: &Grid, fluid: &[bool]) -> Result<()> {
+        // The columns along the sheet and one past each edge, across the seam where periodic, as
+        // `group_for` reaches them.
+        let [across, along] = [0, 1].map(|k| {
+            let n = grid.cells[(self.axis + 1 + k) % 3];
+            let [lo, hi] = self.span[k];
+            match self.wrap[k] {
+                Some(n) => (lo + n - 1..hi + n + 1).map(|i| i % n).collect::<Vec<_>>(),
+                None => (lo.saturating_sub(1)..(hi + 1).min(n)).collect(),
+            }
+        });
         let mut ok = true;
-        self.each_face(grid, |low, high| ok &= [low, high].iter().all(|&c| fluid.get(c).copied().unwrap_or(false)));
+        for &j in &along {
+            for &i in &across {
+                let (low, high) = self.face(grid, i, j);
+                ok &= [low, high].iter().all(|&c| fluid.get(c).copied().unwrap_or(false));
+            }
+        }
         if ok {
             Ok(())
         } else {
@@ -106,20 +152,27 @@ impl Baffle {
         }
     }
 
-    /// Calls `f` with the cells either side of each face of the sheet, low side first.
-    fn each_face(&self, grid: &Grid, mut f: impl FnMut(usize, usize)) {
-        let (u, v) = ((self.axis + 1) % 3, (self.axis + 2) % 3);
-        for j in 0..grid.cells[v] {
-            for i in 0..grid.cells[u] {
-                let mut p = [0; 3];
-                p[self.axis] = self.layer - 1;
-                p[u] = i;
-                p[v] = j;
-                let low = grid.index(p);
-                p[self.axis] = self.layer;
-                f(low, grid.index(p));
+    /// Calls `f` with the cells either side of each face of the sheet's plane over `span`, low side first.
+    fn each_face(&self, grid: &Grid, span: [[usize; 2]; 2], mut f: impl FnMut(usize, usize)) {
+        let [across, along] = span;
+        for j in along[0]..along[1] {
+            for i in across[0]..across[1] {
+                let (low, high) = self.face(grid, i, j);
+                f(low, high);
             }
         }
+    }
+
+    /// The cells either side of the sheet's plane in column (`i`, `j`) of its two tangential
+    /// axes, low side first.
+    fn face(&self, grid: &Grid, i: usize, j: usize) -> (usize, usize) {
+        let mut p = [0; 3];
+        p[self.axis] = self.layer - 1;
+        p[(self.axis + 1) % 3] = i;
+        p[(self.axis + 2) % 3] = j;
+        let low = grid.index(p);
+        p[self.axis] = self.layer;
+        (low, grid.index(p))
     }
 
     /// The conductive exchange across the sheet, after the thermal streaming.
@@ -128,7 +181,7 @@ impl Baffle {
         let q = 1 + 2 * self.axis;
         let mut sum = [0.0; 2];
         let mut total = 0.0;
-        self.each_face(grid, |cell, other| {
+        self.each_face(grid, self.span, |cell, other| {
             let a = g.get(q * stride + cell).copied().unwrap_or(0.0);
             let b = g.get((q + 1) * stride + other).copied().unwrap_or(0.0);
             let h = (a - b) * mix;
@@ -142,7 +195,7 @@ impl Baffle {
             sum[1] += 8.0 * b + 4.0 * h;
             total += h;
         });
-        let faces = (grid.cells[(self.axis + 1) % 3] * grid.cells[(self.axis + 2) % 3]) as f64;
+        let faces = self.span.iter().map(|[lo, hi]| hi.saturating_sub(*lo)).product::<usize>() as f64;
         self.result.temperature = Some(sum.map(|s| s / faces + zero));
         let flux = total * scale / self.result.area;
         self.result.heat_flux = Some([flux, -flux]);

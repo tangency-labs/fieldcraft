@@ -227,3 +227,19 @@ impl Default for Limits {
         }
     }
 }
+
+/// Whether cells `a` and `b`, both in the layer at box face `face`, lie either side of the rim of an opening in it
+/// (`opened`: whether a cell of that layer is in one). The rim is a wall one cell deep: an opening's cells hold their
+/// velocity or pressure, and would otherwise feed, or drain, the wall's cells beside them sideways, so that more
+/// passed than the opening's area times its speed.
+pub(crate) fn opening_rim(
+    opened: &dyn Fn(fieldcraft_model::BoxFace, [usize; 3]) -> bool,
+    face: fieldcraft_model::BoxFace,
+    cells: [usize; 3],
+    a: [usize; 3],
+    b: [usize; 3],
+) -> bool {
+    let axis = face.axis();
+    let layer = if face.is_max() { cells[axis].saturating_sub(1) } else { 0 };
+    a[axis] == layer && b[axis] == layer && opened(face, a) != opened(face, b)
+}
