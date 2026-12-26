@@ -269,6 +269,11 @@ impl Baffle {
         Ok(out)
     }
 
+    /// Whether the fluid slides along it.
+    pub fn slip(&self) -> bool {
+        self.slip
+    }
+
     /// Whether the sheet lies between the cells `a` and `b`, side by side along one axis.
     pub fn separates(&self, a: [usize; 3], b: [usize; 3]) -> bool {
         let (lo, hi) = (a[self.axis].min(b[self.axis]), a[self.axis].max(b[self.axis]));

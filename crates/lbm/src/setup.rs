@@ -1207,8 +1207,19 @@ impl Setup {
             }
         };
         let material = model.material(&domain.material);
-        if domain.has_baffles() && (turbulence.is_some() || material.is_some_and(|m| m.phase_change.is_some()) || domain.free_surface.is_some()) {
-            return Err(Error::Invalid("baffles do not yet support turbulence, phase change or free surfaces".into()));
+        if domain.has_baffles() && (material.is_some_and(|m| m.phase_change.is_some()) || domain.free_surface.is_some()) {
+            return Err(Error::Invalid("baffles do not yet support phase change or free surfaces".into()));
+        }
+        if domain.has_baffles() && wall_model.is_some() {
+            return Err(Error::Invalid(
+                "not supported yet: baffles with a wall model (`wall_model`): resolve the walls (the first cell at y⁺ 1 or below) and leave `wall_model` out".into(),
+            ));
+        }
+        // Both measure to the nearest no-slip wall in a straight line, which would go through a slip sheet.
+        if (van_driest.is_some() || spalart_allmaras.is_some()) && domain.baffles.iter().any(|b| b.slip) {
+            return Err(Error::Invalid(
+                "not supported yet: slip baffles with Van Driest's damping (`van_driest`) or the Spalart–Allmaras model, which need the distance to the wall".into(),
+            ));
         }
         if !domain.openings.is_empty() && turbulence.is_some() {
             return Err(Error::Invalid("not supported yet: openings with a turbulence model (`turbulence`)".into()));

@@ -1925,12 +1925,15 @@ impl Flow {
         links.shrink_to_fit();
         interpolations.shrink_to_fit();
 
-        // Each no-slip group's wall velocity, in group order (the box faces, then the obstacle
-        // faces), for Van Driest's damping, the wall model and interpolated walls.
-        let group_walls: Vec<Option<[f64; 3]>> = BoxFace::ALL.iter().map(|f| wall_velocity(*f)).chain(obstacle_walls).collect();
+        // Each no-slip group's wall velocity, in group order (the box faces, the obstacle
+        // faces, then the thin walls' sides, at rest), for Van Driest's damping, the wall model and interpolated walls.
+        let mut group_walls: Vec<Option<[f64; 3]>> = BoxFace::ALL.iter().map(|f| wall_velocity(*f)).chain(obstacle_walls).collect();
+        for b in &baffles {
+            group_walls.resize(b.group as usize, None);
+            group_walls.extend([(!b.slip()).then_some([0.0; 3]); 2]);
+        }
         let wall_velocities = if interpolate {
             let mut v: Vec<[f64; 3]> = group_walls.iter().map(|w| w.unwrap_or([0.0; 3])).collect();
-            // The thin walls' groups, after them, are at rest.
             v.resize(groups.len(), [0.0; 3]);
             v
         } else {
@@ -1968,9 +1971,9 @@ impl Flow {
                     let p = grid.coords(cell);
                     for (k, side) in out.iter_mut().enumerate() {
                         let (axis, up) = (k / 2, k % 2 == 1);
-                        *side = match neighbour(&grid, periodic, mask, p, axis, up) {
+                        *side = match beside(&grid, periodic, mask, &baffles, p, axis, up) {
                             Some(nb) => Side::Cell(nb as u32),
-                            // A boundary node or a solid cell across, or the box face.
+                            // A boundary node, a solid cell or a thin wall across, or the box face.
                             None => match across(&grid, periodic, p, axis, up) {
                                 Some(nb) if is_node(nb) => Side::Node,
                                 Some(_) => Side::Wall,
@@ -3482,7 +3485,7 @@ impl Flow {
         let Some(sa) = &mut self.sa else { return Ok(()) };
         let (grid, periodic, block, steps) = (self.grid, self.periodic, self.block, self.steps_done);
         let fluid = populated_mask(&self.fluid, &self.bulk, self.surface.as_ref());
-        let u = &self.gradient_u;
+        let (u, sheets) = (&self.gradient_u, &self.baffles);
         parallel::chunks_mut(&mut sa.vorticity, block, |b, out| {
             for (i, w) in out.iter_mut().enumerate() {
                 let cell = b * block + i;
@@ -3491,7 +3494,7 @@ impl Flow {
                 let (true, Some(&uc)) = (fluid.get(cell).copied().unwrap_or(false), u.get(cell)) else { continue };
                 let p = grid.coords(cell);
                 let nb: crate::hrr::Neighbours =
-                    [0, 1, 2].map(|axis| [false, true].map(|up| neighbour(&grid, periodic, fluid, p, axis, up).and_then(|c| u.get(c).copied())));
+                    [0, 1, 2].map(|axis| [false, true].map(|up| beside(&grid, periodic, fluid, sheets, p, axis, up).and_then(|c| u.get(c).copied())));
                 *w = crate::sa::vorticity(&crate::hrr::gradient(uc, &nb));
             }
         });

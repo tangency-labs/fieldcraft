@@ -103,7 +103,7 @@ It never closes the whole box in front of one: a splitter plate or a deflector i
 `min` and `max`. A sheet may end at an obstacle, pass through it or lie on it. Where an obstacle is on either side
 the sheet has no part of its own: the fluid there meets the obstacle with the obstacle's conditions, the
 conductance is left out, and `area` and the mean temperatures leave that part out too. For now periodic faces go only
-along the sheet, with laminar flow without phase change or a free surface, on the CPU; anything else is
+along the sheet, without phase change, a free surface or a wall function (`wall_model`), on the CPU; anything else is
 refused. Where a sheet meets a moving box wall, the links through its edge take the wall's
 motion and give it their force, as at an edge of the box. The solve reports, per sheet, its
 `area` and, with heat, the mean `temperature` of its low and high sides and the `heat_flux` into
@@ -252,6 +252,10 @@ H_low + H_high = Σ K (T_s − T_neighbour),   H = 2 G (T_side − T_s),   K = c
 This is solved over the whole sheet every step, by conjugate gradients (Hestenes and Stiefel 1952) from the last
 step's temperatures, so there is no stability limit; whatever imbalance the solve leaves goes back to the two sides, so
 heat is conserved to round-off. A thick, highly conductive sheet in a gas takes the most iterations.
+
+The turbulence models take a sheet for a wall at rest: the velocity gradient, the transport of ν̃ and the distance to
+the wall end at it. Van Driest's damping and the Spalart–Allmaras model measure that distance in a straight line, which
+would go through a slip sheet to the wall behind it, so they refuse one.
 
 At a free edge of a sheet over part of its plane, the diagonal links that pass exactly through the edge
 bounce back too, both ways, so no mass is gained or lost there.
@@ -478,6 +482,7 @@ heavy).
 | A thin wall through commands | units in and out; side difference = flux / G; refusals | 1e-9 | `a_thin_wall_reports_both_sides` (engine) |
 | Sheet that meets three obstacles, every wall treatment | each side is the flow and temperature of a box of its own with a wall there | 1e-12 | `a_sheet_meets_obstacles_as_a_wall_would` |
 | Hybrid collision either side of a sheet, no-slip and slip | each side is a box of its own with a wall there | 1e-12 | `the_hybrid_collision_does_not_read_across_a_sheet` |
+| Smagorinsky's model, with and without Van Driest's damping, Vreman's and Spalart–Allmaras either side of a sheet, with a body through it | each side is a box of its own with a wall there | 1e-12 | `turbulence_either_side_of_a_sheet_is_that_of_two_boxes` |
 | Slip sheet between walls, flow driven by a body force | u = g y (2h − y) / (2ν) on each side, no drag on the sheet | 1e-8 m/s | `a_slip_sheet_takes_no_shear` |
 | Plate that conducts perfectly along the heat flow in a channel of half height h, 8 and 16 cells across | the channel shortened by (4 h / π) ln cosh(π L / 4 h) (conformal map); heat in against heat out; no effect without in-plane conduction | 2 % and 1 %, first order; 1e-9; 1e-9 | `a_plate_along_the_heat_flow_shortens_its_channel` |
 | Plate 20 times as conductive as the fluid along the heat flow, against the same plate resolved, 1/8 and 1/16 of the channel's height thick | the resolved plate's heat; the difference shrinks with the thickness | 6.5 % and 2.7 % | `a_plate_along_the_heat_flow_matches_the_resolved_plate` |
@@ -536,7 +541,7 @@ conductor filling the box and a low-capacity solid, temperature and heat within 
 - Solid–fluid interfaces are staircases of cell faces: curved interfaces lose accuracy, an
   error of first order for insulating inclusions.
 - There is no contact resistance between a solid and the fluid.
-- Thin walls are planar and grid-aligned, without heat capacity; sheets that end 1 to 3 cells from an inlet or outlet, turbulence, phase change, free
+- Thin walls are planar and grid-aligned, without heat capacity; sheets that end 1 to 3 cells from an inlet or outlet, wall functions, phase change, free
   surfaces and the GPU refuse them for now.
 - Radiation goes from conducting solids to the surroundings only: no exchange between surfaces
   (no view factors), no radiation from non-conducting obstacles or box walls, a transparent

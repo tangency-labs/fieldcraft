@@ -4,7 +4,8 @@ mod common;
 use common::*;
 use fieldcraft_lbm::{Flow, backend::Backend};
 use fieldcraft_model::{
-    Axis, BoxFace, Collision, FaceCondition, FluidOpening, FluidThermal, HrrSigma, Procedure, ThermalCondition, ThinWall, Turbulence, WallTreatment,
+    Axis, BoxFace, Collision, FaceCondition, FluidOpening, FluidThermal, HrrSigma, Procedure, ThermalCondition, ThinWall, Turbulence, WallModel,
+    WallTreatment,
 };
 
 fn wall(axis: Axis, conductance: f64) -> ThinWall {
@@ -843,6 +844,38 @@ fn sides_are_boxes_of_their_own(modes: &[Mode], slip: bool) {
 fn the_hybrid_collision_does_not_read_across_a_sheet() {
     for slip in [false, true] {
         sides_are_boxes_of_their_own(&[(Collision::Hrr, None)], slip);
+    }
+}
+
+/// Each turbulence model either side of a sheet: the velocity gradient of Vreman's and the Spalart–Allmaras model, the
+/// latter's transport of ν̃, and its distance to the wall and Van Driest's all end at it. The wall functions, and a slip
+/// sheet with a distance to the wall, are refused.
+#[test]
+fn turbulence_either_side_of_a_sheet_is_that_of_two_boxes() {
+    let subgrid = |van_driest, wall_model| Turbulence::Smagorinsky { constant: 0.17, prandtl: 0.9, van_driest, wall_model };
+    let vreman = Turbulence::Vreman { constant: 0.17, prandtl: 0.9, wall_model: None };
+    let spalart = Turbulence::SpalartAllmaras { prandtl: 0.9, wall_model: None, inflow_ratio: 30.0 };
+    let modes: Vec<Mode> = [Collision::Trt, Collision::Hrr]
+        .into_iter()
+        .flat_map(|c| [subgrid(None, None), subgrid(Some(26.0), None), vreman, spalart].map(|t| (c, Some(t))))
+        .collect();
+    sides_are_boxes_of_their_own(&modes, false);
+    sides_are_boxes_of_their_own(&[(Collision::Hrr, Some(subgrid(None, None))), (Collision::Trt, Some(vreman))], true);
+
+    let refused = |slip: bool, model: Turbulence| {
+        let mut m = plates_with(Axis::Y, 0.0, |d| d.baffles[0].slip = slip);
+        let mut s = m.steps().first().unwrap().clone();
+        if let Procedure::Fluid { turbulence, .. } = &mut s.procedure {
+            *turbulence = Some(model);
+        }
+        m.replace_step(s).unwrap();
+        fieldcraft_lbm::Setup::new(&m, None, &[], &fieldcraft_lbm::Limits::default()).err().unwrap().to_string()
+    };
+    let wall_function = refused(false, subgrid(None, Some(WallModel::Musker)));
+    assert!(wall_function.contains("wall model"), "{wall_function}");
+    for model in [subgrid(Some(26.0), None), spalart] {
+        let e = refused(true, model);
+        assert!(e.contains("slip baffles"), "{e}");
     }
 }
 
