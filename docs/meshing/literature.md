@@ -1319,6 +1319,19 @@ onto points, then smoothed). No code, manual or text of any commercial mesher wa
   1995, here between a carved grid and the geometry, as the grid-based method projects its
   boundary layer onto the surface (B1.1, Schneiders 1996).
 
+### B9b. Flow sections (implemented in `fieldcraft-mesh::flow`, `mesh.flow`)
+
+A layer of quadrilaterals marched off the walls of a planar section, free quadrilaterals inside its front.
+
+- **Marching layers**: algebraic grids normal to a curve, J. F. Thompson, Z. U. A. Warsi, C. W. Mastin,
+  *Numerical Grid Generation: Foundations and Applications*, North-Holland 1985, ch. VIII; layers off the body
+  with an unstructured mesh beyond them, Y. Kallinderis, A. Khawaja, H. McMorris, *Hybrid
+  prismatic/tetrahedral grid generation for viscous flows around complex geometries*, AIAA J.
+  34(2):291–298, 1996.
+- **Default growth** 1.2, under the 1.25 of the gridding guidelines of the 4th AIAA CFD Drag Prediction
+  Workshop (https://aiaa-dpw.larc.nasa.gov/Workshop4/gridding_guidelines_4.html).
+- **Free part**: `quad::free_quad_mesh` (Lee and Lo 1994, above).
+
 ### B10. Extrusion up to a surface (implemented in `fieldcraft-mesh::hex::extrude_to`, `mesh.hex.extrude`)
 
 A quad section is carried along straight per-node paths and its last layer ends on target B-rep

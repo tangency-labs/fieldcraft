@@ -338,17 +338,17 @@ fn mesh_curved_face(shape: &Shape, face: u32, surface: Option<FaceSurface>, size
     Ok(Section { labels: vec![None; mesh.nodes.len()], nodes: mesh.nodes, quads: mesh.quads, from: "meshed", mapped_fallback: m.mapped_fallback })
 }
 
-fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
+pub(super) fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
     let l = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
     (l > 0.0 && l.is_finite()).then(|| a.map(|x| x / l))
 }
 
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(super) fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
 /// A list of face references.
-fn face_refs(p: &Value, key: &str, required: bool) -> Result<Vec<GeometryRef>> {
+pub(super) fn face_refs(p: &Value, key: &str, required: bool) -> Result<Vec<GeometryRef>> {
     let refs: Vec<GeometryRef> = match p.get(key) {
         None if !required => return Ok(Vec::new()),
         None => return Err(EngineError::param(key, ProblemKind::Required)),

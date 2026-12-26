@@ -35,8 +35,11 @@ Numbers are in the display units (`model.units`); the model stores SI.
 
 ## The workflow
 
-1. **Mesh the flow region** with hexahedra (or wedges): the body that is the fluid, partitioned into
-   blocks round each obstacle (an O-grid round a cylinder) and meshed with `mesh.hex.blocks`, edge seeds
+1. **Mesh the flow region** with hexahedra (or wedges). For a two-dimensional case, `mesh.flow` (Mesh ›
+   Volume › Flow Section Mesh) meshes a body that is a straight extrusion from its wall faces alone: a layer
+   of cells off the walls from a first cell height, with a growth of 1.2 until the cells are square, free
+   quadrilaterals elsewhere, one hexahedron deep. For full control, or in three dimensions, the body is
+   partitioned into blocks round each obstacle (an O-grid round a cylinder) and meshed with `mesh.hex.blocks`, edge seeds
    setting the wall spacing (`mesh.seed.edge` with a bias toward the wall). A mesh one cell deep between
    two parallel planes is a two-dimensional case.
 2. **Fluid region** (Loads & BCs › Flow): the fluid material (a density and a Newtonian viscosity) and the
@@ -145,7 +148,6 @@ sample's lateral boundaries are 20 D away, past the 8 D beyond which they move S
 - Isothermal Newtonian fluid, laminar and wall-resolved: no heat, no turbulence model.
 - No slip (symmetry) wall yet (#1378); a far field is an inflow.
 - No slices through 3D results yet (#1379); a 2D case shows its fields on the mesh.
-- Meshing a 2D case needs the block partition and seeds; a one-command 2D flow mesh is #1377.
 - Receiver ports (the coupling with the lattice) are not on the GPU and not in the app.
 - The GPU backend is single precision; the CPU is the f64 reference, deterministic bit for bit.
 

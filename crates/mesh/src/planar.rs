@@ -48,7 +48,7 @@ pub struct PlanarMesh {
 
 /// Turns sharper than this (radians) start a new curve in [`face_boundary`], so corners stay
 /// nodes of the mesh.
-const CORNER_ANGLE: f64 = std::f64::consts::PI / 6.0;
+pub(crate) const CORNER_ANGLE: f64 = std::f64::consts::PI / 6.0;
 
 /// Mesh the region bounded by `loops` with elements of `kind` (tri3, tri6, quad4 or quad8) of
 /// about `size`.
