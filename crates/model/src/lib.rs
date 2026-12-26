@@ -96,9 +96,9 @@ pub use fatigue::{Counting, FatigueAssessment, Loading, MeanStress, StressMeasur
 pub use fluid_regions::{Depth, FluidRegion, PeriodicPair, RegionBoundary, RegionCondition};
 pub use fluid_zones::{ActuatorDisk, Axis, Fan, FanDirection, PorousZone, Resistance};
 pub use fluids::{
-    AbsorbingLayer, BoxFace, BoxFaces, BoxThermalFaces, ConductingSolid, FaceCondition, FluidBoundary, FluidDomain, FluidThermal, FreeSurface,
-    GHOST_LAYERS, LiquidRegion, MAX_REFINEMENT_LEVELS, Outflow, Profile, REFINEMENT_MARGIN, Refinement, RefinementBox, SurfaceBoundary,
-    SurfaceCondition, SurfaceThermalBoundary, ThermalCondition, ThermalContact, ThinWall,
+    AbsorbingLayer, BoxFace, BoxFaces, BoxThermalFaces, ConductingSolid, FaceCondition, FluidBoundary, FluidDomain, FluidOpening, FluidThermal,
+    FreeSurface, GHOST_LAYERS, LiquidRegion, MAX_REFINEMENT_LEVELS, OpenRegion, Outflow, Profile, REFINEMENT_MARGIN, Refinement, RefinementBox,
+    SurfaceBoundary, SurfaceCondition, SurfaceThermalBoundary, ThermalCondition, ThermalContact, ThinWall,
 };
 pub use geometry::{BodyMesh, Classification, Entity, GeometryRef};
 pub use geometry_names::NameUse;
