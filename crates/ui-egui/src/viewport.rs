@@ -285,7 +285,7 @@ fn click(app: &mut ModelApp, at: Pos2, rect: Rect, mode: Mode) {
 }
 
 /// A click on a results plot probes the node nearest to the face under the pointer; a click on
-/// empty space closes the probe.
+/// empty space closes the probe and deselects what is selected in the browser.
 fn probe_at(app: &mut ModelApp, at: Pos2, rect: Rect) {
     let Some(plot) = app.plot() else { return };
     let (origin, dir) = app.cam.ray(f64::from(at.x - rect.left()), f64::from(at.y - rect.top()), f64::from(rect.width()), f64::from(rect.height()));
@@ -294,6 +294,7 @@ fn probe_at(app: &mut ModelApp, at: Pos2, rect: Rect) {
         let _ = app.probe_node(node);
     } else {
         app.close_probe();
+        app.clear_browser_selection();
     }
 }
 
@@ -503,7 +504,9 @@ fn context_menu(app: &mut ModelApp, response: &egui::Response) {
     }
     let has = !app.pick.selection.is_empty();
     items.push(kit::Item { tip: Some(CREATE_SET_TIP.into()), ..kit::Item::action(CREATE_SET, "Create set from selection…", "").on(has) });
-    items.push(kit::Item::action(CLEAR_SELECTION, "Clear selection", "").key("Esc").on(has || app.shown_probe().is_some()));
+    items.push(
+        kit::Item::action(CLEAR_SELECTION, "Clear selection", "").key("Esc").on(has || app.shown_probe().is_some() || app.browser_selection_clears()),
+    );
     items.push(kit::Item::sep());
     let (geometry, mesh) = crate::set_form::kinds_on_offer(app);
     items.extend(
