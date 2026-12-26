@@ -1413,14 +1413,18 @@ fn no_hht(alpha: &f64) -> bool {
 }
 
 /// The settings of an implicit dynamic step: M ü + C u̇ + K u = F integrated from the undeformed
-/// model (at rest, apart from `initial_velocities`) to `end_time` in constant increments by the
+/// model (at rest, apart from `initial_displacements` and `initial_velocities`), or from the end
+/// of the implicit dynamic step it `continues_from`, to `end_time` in constant increments by the
 /// HHT-α method (Hilber, Hughes & Taylor 1977) with `hht_alpha` α ∈ [−1/3, 0], β = (1 − α)²/4 and
 /// γ = ½ − α; α = 0 is Newmark's average acceleration (β = ¼, γ = ½), which neither damps nor
-/// amplifies any mode. The step is linear: small displacements, elastic materials, C the step's
-/// Rayleigh `damping` plus the model's dashpots.
+/// amplifies any mode. With `rho_infinity` ρ∞ the step is integrated by the generalised-α method
+/// (Chung & Hulbert 1993) instead ([`Self::integrator`]). The step is linear: small displacements,
+/// elastic materials, C the step's Rayleigh `damping` plus the model's dashpots.
 ///
-/// The step's loads act in full from the start (a step load, constant from t = 0⁺); the boundary
-/// conditions hold their degrees of freedom at zero (a prescribed motion is not supported yet).
+/// The step's loads act in full from the start (a step load, constant from t = 0⁺), or as a(t)
+/// times their value when they follow an amplitude ([`crate::amplitudes`]); the boundary
+/// conditions hold their degrees of freedom at zero, or move them by their displacement times a(t)
+/// (base excitation; a nonzero displacement must follow an amplitude).
 /// The increment taken is `end_time` / n with n = ⌈`end_time` / `increment`⌉, so the step ends
 /// exactly at `end_time`. Field frames are written every `output_interval` (a twentieth of the step
 /// by default) and history samples every `history_interval` (a thousandth by default), each
@@ -1436,14 +1440,26 @@ pub struct ImplicitDynamic {
     /// below 0 the method damps the modes the increment does not resolve.
     #[serde(default, skip_serializing_if = "no_hht")]
     pub hht_alpha: f64,
+    /// The generalised-α method (Chung & Hulbert 1993) with this spectral radius at ωh → ∞, from
+    /// 0 (the strongest damping of the modes the increment does not resolve: their spectral
+    /// radius tends to 0, which does not stop them in one increment) to 1 (no numerical damping:
+    /// the average acceleration method's response, under loads that follow an amplitude while
+    /// each amplitude is linear over every increment); none: the HHT-α method of
+    /// `hht_alpha`. Not with a nonzero `hht_alpha`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rho_infinity: Option<f64>,
     /// Rayleigh damping besides the model's dashpots; undamped by default (a structural loss
     /// factor is refused in the time domain).
     #[serde(default, skip_serializing_if = "Damping::is_undamped")]
     pub damping: Damping,
     /// Time between field frames (displacement, velocity, stress); by default a twentieth of the
-    /// step.
+    /// step, or none between the start and the end when `output_times` lists some.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_interval: Option<f64>,
+    /// Times that also get a field frame and a history sample: each at the end of the increment
+    /// nearest to it, whose own time the frame gives.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_times: Vec<f64>,
     /// Time between history samples (energies, momentum, constraint forces and the histories of
     /// `history_nodes`); by default a thousandth of the step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1455,6 +1471,16 @@ pub struct ImplicitDynamic {
     /// the last one listed).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub initial_velocities: Vec<InitialVelocity>,
+    /// Displacements of the nodes of sets at the start of the step (a node in several sets takes
+    /// the last one listed); the model is released from them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub initial_displacements: Vec<InitialDisplacement>,
+    /// An earlier implicit dynamic step to continue from: this step starts from its final
+    /// displacements and velocities instead of the undeformed model at rest. Its time starts again
+    /// at 0 (amplitudes are read in this step's time). Not with initial velocities or
+    /// displacements.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continues_from: Option<String>,
 }
 
 impl ImplicitDynamic {
@@ -1465,11 +1491,15 @@ impl ImplicitDynamic {
             end_time,
             increment,
             hht_alpha: 0.0,
+            rho_infinity: None,
             damping: Damping::default(),
             output_interval: None,
+            output_times: Vec::new(),
             history_interval: None,
             history_nodes: None,
             initial_velocities: Vec::new(),
+            initial_displacements: Vec::new(),
+            continues_from: None,
         }
     }
 
@@ -1484,15 +1514,48 @@ impl ImplicitDynamic {
         self.end_time / self.increments() as f64
     }
 
-    /// Newmark's β and γ of the HHT-α method: β = (1 − α)²/4, γ = ½ − α.
+    /// Newmark's β and γ of the step's method ([`Self::integrator`]): under HHT-α
+    /// β = (1 − α)²/4, γ = ½ − α.
     pub fn newmark(&self) -> (f64, f64) {
-        let a = self.hht_alpha;
-        ((1.0 - a) * (1.0 - a) / 4.0, 0.5 - a)
+        let i = self.integrator();
+        (i.beta, i.gamma)
+    }
+
+    /// The parameters of the step's method in Chung & Hulbert's form (see [`Integrator`]).
+    ///
+    /// Generalised-α with spectral radius ρ∞ at ωh → ∞ (J. Chung, G. M. Hulbert, *A time
+    /// integration algorithm for structural dynamics with improved numerical dissipation: the
+    /// generalized-α method*, J. Appl. Mech. 60:371–375, 1993):
+    /// α_m = (2ρ∞ − 1)/(ρ∞ + 1), α_f = ρ∞/(ρ∞ + 1), γ = ½ − α_m + α_f and
+    /// β = ¼ (1 − α_m + α_f)², second-order accurate, unconditionally stable and with the least
+    /// low-frequency dissipation for the high-frequency dissipation ρ∞ asks for. HHT-α with
+    /// Hilber, Hughes & Taylor's α is α_m = 0, α_f = −α (as Chung & Hulbert relate the two),
+    /// β = (1 − α)²/4 and γ = ½ − α; α = 0 is Newmark's average acceleration (β = ¼, γ = ½).
+    pub fn integrator(&self) -> Integrator {
+        match self.rho_infinity {
+            Some(rho) => {
+                let alpha_m = (2.0 * rho - 1.0) / (rho + 1.0);
+                let alpha_f = rho / (rho + 1.0);
+                let g = 1.0 - alpha_m + alpha_f;
+                Integrator { alpha_m, alpha_f, beta: g * g / 4.0, gamma: 0.5 - alpha_m + alpha_f }
+            }
+            None => {
+                let a = self.hht_alpha;
+                Integrator { alpha_m: 0.0, alpha_f: -a, beta: (1.0 - a) * (1.0 - a) / 4.0, gamma: 0.5 - a }
+            }
+        }
     }
 
     /// The increments between field frames: the output interval in whole increments, at least 1.
     pub fn output_stride(&self) -> u64 {
-        self.stride(self.output_interval.unwrap_or(self.end_time / 20.0))
+        let default = if self.output_times.is_empty() { self.end_time / 20.0 } else { self.end_time };
+        self.stride(self.output_interval.unwrap_or(default))
+    }
+
+    /// The increments (0 the start of the step) nearest to the `output_times`.
+    pub fn output_increments(&self) -> BTreeSet<u64> {
+        let h = self.time_increment();
+        self.output_times.iter().map(|t| (t / h).round()).filter(|k| *k >= 0.0).map(|k| (k as u64).min(self.increments())).collect()
     }
 
     /// The increments between history samples, at least 1.
@@ -1507,7 +1570,11 @@ impl ImplicitDynamic {
 
     /// The sets the step refers to.
     pub fn sets(&self) -> impl Iterator<Item = &str> {
-        self.history_nodes.iter().map(String::as_str).chain(self.initial_velocities.iter().map(|v| v.set.as_str()))
+        self.history_nodes
+            .iter()
+            .map(String::as_str)
+            .chain(self.initial_velocities.iter().map(|v| v.set.as_str()))
+            .chain(self.initial_displacements.iter().map(|d| d.set.as_str()))
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -1518,6 +1585,19 @@ impl ImplicitDynamic {
         }
         if !(MIN_HHT_ALPHA..=0.0).contains(&self.hht_alpha) {
             return Err(Error::Invalid(format!("the HHT-α parameter is in [−1/3, 0] (unconditionally stable), got {}", self.hht_alpha)));
+        }
+        if let Some(rho) = self.rho_infinity {
+            if !(0.0..=1.0).contains(&rho) {
+                return Err(Error::Invalid(format!(
+                    "the generalised-α spectral radius rho_infinity is in [0, 1] (unconditionally stable), got {rho}"
+                )));
+            }
+            if self.hht_alpha != 0.0 {
+                return Err(Error::Invalid(format!(
+                    "rho_infinity (generalised-α) and hht_alpha {} (HHT-α) pick two different methods; give one of them",
+                    self.hht_alpha
+                )));
+            }
         }
         self.damping.validate_viscous()?;
         for (what, interval, most) in
@@ -1530,6 +1610,12 @@ impl ImplicitDynamic {
                 }
             }
         }
+        if self.output_times.len() > MAX_FRAMES as usize {
+            return Err(Error::Limit(format!("a step lists at most {MAX_FRAMES} output times")));
+        }
+        if let Some(t) = self.output_times.iter().find(|t| !(0.0..=end).contains(*t)) {
+            return Err(Error::Invalid(format!("output time {t} is not within the step, from 0 to {end}")));
+        }
         if self.initial_velocities.len() > MAX_STEP_ITEMS {
             return Err(Error::Limit(format!("a step lists at most {MAX_STEP_ITEMS} initial velocities")));
         }
@@ -1538,8 +1624,39 @@ impl ImplicitDynamic {
                 finite("initial velocity", c)?;
             }
         }
+        if self.initial_displacements.len() > MAX_STEP_ITEMS {
+            return Err(Error::Limit(format!("a step lists at most {MAX_STEP_ITEMS} initial displacements")));
+        }
+        for d in &self.initial_displacements {
+            for c in d.displacement {
+                finite("initial displacement", c)?;
+            }
+        }
+        if let Some(from) = &self.continues_from
+            && !(self.initial_velocities.is_empty() && self.initial_displacements.is_empty())
+        {
+            return Err(Error::Invalid(format!(
+                "a step that continues from `{from}` starts from that step's final displacements and velocities; it takes no initial velocities or displacements"
+            )));
+        }
         Ok(())
     }
+}
+
+/// The parameters of an implicit dynamic step's method in the form of Chung & Hulbert 1993:
+///
+/// ```text
+/// M aₙ₊₁₋α_m + C vₙ₊₁₋α_f + K uₙ₊₁₋α_f = F,   xₙ₊₁₋α = (1 − α) xₙ₊₁ + α xₙ
+/// uₙ₊₁ = uₙ + h vₙ + h² ((½ − β) aₙ + β aₙ₊₁),   vₙ₊₁ = vₙ + h ((1 − γ) aₙ + γ aₙ₊₁)
+/// ```
+///
+/// α_m = α_f = 0 is Newmark's method; α_m = 0 the HHT-α method ([`ImplicitDynamic::integrator`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Integrator {
+    pub alpha_m: f64,
+    pub alpha_f: f64,
+    pub beta: f64,
+    pub gamma: f64,
 }
 
 /// A velocity given to the nodes of a set at the start of an explicit step.
@@ -1548,6 +1665,14 @@ impl ImplicitDynamic {
 pub struct InitialVelocity {
     pub set: String,
     pub velocity: [f64; 3],
+}
+
+/// A displacement given to the nodes of a set at the start of an implicit dynamic step.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InitialDisplacement {
+    pub set: String,
+    pub displacement: [f64; 3],
 }
 
 /// A fixed rigid plane through `point`. Its `normal` points to the side the nodes of `set` stay
@@ -1717,6 +1842,16 @@ impl Procedure {
     /// Whether the procedure solves for temperatures.
     pub fn is_thermal(&self) -> bool {
         matches!(self, Procedure::HeatTransfer { .. } | Procedure::CoupledTemperatureDisplacement {})
+    }
+
+    /// The earlier step this one continues from: a nonlinear static or an implicit dynamic
+    /// step's `continues_from`.
+    pub fn continues_from(&self) -> Option<&str> {
+        match self {
+            Procedure::NonlinearStatic(n) => n.continues_from.as_deref(),
+            Procedure::ImplicitDynamic(d) => d.continues_from.as_deref(),
+            _ => None,
+        }
     }
 
     /// Whether the procedure is transient dynamics (it needs mass; a free body is legitimate).
@@ -2057,8 +2192,7 @@ impl Model {
         let own = self.step_own(step);
         let mut continues_from = Vec::new();
         let mut cursor = step;
-        while let Procedure::NonlinearStatic(n) = &cursor.procedure
-            && let Some(pred) = &n.continues_from
+        while let Some(pred) = cursor.procedure.continues_from()
             && continues_from.len() < self.steps.len()
         {
             cursor = self.step(pred)?;
@@ -2259,6 +2393,25 @@ impl Model {
                 }
             }
         }
+        if let Procedure::ImplicitDynamic(d) = &step.procedure
+            && let Some(pred_name) = &d.continues_from
+        {
+            if pred_name == &step.name {
+                return Err(context("step", &step.name, Error::Invalid("cannot continue from itself".into())));
+            }
+            let pred_idx = self.step_index(pred_name).map_err(|e| context("step", &step.name, e))?;
+            if pred_idx >= at {
+                return Err(context("step", &step.name, Error::Invalid(format!("continues from `{pred_name}`, which does not come before it"))));
+            }
+            let pred = self.steps.get(pred_idx).ok_or_else(|| Error::NotFound(format!("step `{pred_name}`")))?;
+            if !matches!(pred.procedure, Procedure::ImplicitDynamic(_)) {
+                return Err(context(
+                    "step",
+                    &step.name,
+                    Error::Invalid(format!("continues from `{pred_name}`, which is a {} step, not an implicit_dynamic one", pred.procedure.name())),
+                ));
+            }
+        }
         if let Procedure::Harmonic(h) = &step.procedure
             && let Some(p) = h.phases.iter().find(|p| !step.loads.contains(&p.load))
         {
@@ -2290,6 +2443,16 @@ impl Model {
         let at = self.step_index(&step.name)?;
         self.check_step(&step, at)?;
         for later in self.steps.iter().skip(at + 1) {
+            if let Procedure::ImplicitDynamic(ld) = &later.procedure
+                && ld.continues_from.as_deref() == Some(step.name.as_str())
+                && !matches!(step.procedure, Procedure::ImplicitDynamic(_))
+            {
+                return Err(context(
+                    "step",
+                    &later.name,
+                    Error::Invalid(format!("continues from `{}`, so `{}` must remain an implicit_dynamic step", step.name, step.name)),
+                ));
+            }
             if let Procedure::NonlinearStatic(ln) = &later.procedure
                 && ln.continues_from.as_deref() == Some(step.name.as_str())
             {
@@ -2342,13 +2505,9 @@ impl Model {
             .steps
             .iter()
             .filter_map(|s| {
-                if let Procedure::NonlinearStatic(n) = &s.procedure
-                    && (n.continues_from.as_deref() == Some(name) || n.imperfection.as_ref().is_some_and(|imp| imp.step == name))
-                {
-                    Some(format!("step `{}`", s.name))
-                } else {
-                    None
-                }
+                let imperfection =
+                    matches!(&s.procedure, Procedure::NonlinearStatic(n) if n.imperfection.as_ref().is_some_and(|imp| imp.step == name));
+                (s.procedure.continues_from() == Some(name) || imperfection).then(|| format!("step `{}`", s.name))
             })
             .collect();
         crate::not_in_use("step", name, referrers)?;
@@ -2909,6 +3068,19 @@ mod tests {
         let (beta, gamma) = d.newmark();
         assert!((beta - 0.3025).abs() < 1e-15 && (gamma - 0.6).abs() < 1e-15, "{beta} {gamma}");
         assert_eq!(ImplicitDynamic::new(1.0, 0.1).newmark(), (0.25, 0.5));
+        assert_eq!(d.integrator(), Integrator { alpha_m: 0.0, alpha_f: 0.1, beta, gamma });
+        // Generalised-α (Chung & Hulbert 1993): ρ∞ = 1 is α_m = α_f = ½ with β = ¼, γ = ½;
+        // ρ∞ = 0 is α_m = −1, α_f = 0, β = 1, γ = 3/2; ρ∞ = 0.5 is α_m = 0, α_f = 1/3 (HHT-α's
+        // α = −1/3, its own ρ∞ = (1 + α)/(1 − α) = ½), β = 4/9, γ = 5/6.
+        let ga = |rho: f64| ImplicitDynamic { rho_infinity: Some(rho), ..ImplicitDynamic::new(1.0, 0.1) }.integrator();
+        assert_eq!(ga(1.0), Integrator { alpha_m: 0.5, alpha_f: 0.5, beta: 0.25, gamma: 0.5 });
+        assert_eq!(ga(0.0), Integrator { alpha_m: -1.0, alpha_f: 0.0, beta: 1.0, gamma: 1.5 });
+        let half = ga(0.5);
+        for (x, y) in [(half.alpha_m, 0.0), (half.alpha_f, 1.0 / 3.0), (half.beta, 4.0 / 9.0), (half.gamma, 5.0 / 6.0)] {
+            assert!((x - y).abs() < 1e-15, "{half:?}");
+        }
+        let p: Procedure = serde_json::from_value(json_step(serde_json::json!({"rho_infinity": 0.8}))).unwrap();
+        assert_eq!(serde_json::to_value(&p).unwrap()["rho_infinity"], 0.8);
         // 20 increments of 0.1; frames every 4, history every 2.
         assert_eq!((d.increments(), d.output_stride(), d.history_stride()), (20, 4, 2));
         for bad in [json_step(serde_json::json!({"dt": 1})), json_step(serde_json::json!({"damping": {"zeta": 0.1}}))] {
@@ -2924,6 +3096,11 @@ mod tests {
         assert_eq!((d.output_stride(), d.history_stride()), (5, 1));
         let d = ImplicitDynamic { output_interval: Some(0.024), history_interval: Some(5.0), ..ImplicitDynamic::new(1.0, 0.01) };
         assert_eq!((d.output_stride(), d.history_stride()), (2, 100));
+        // Listed times take the nearest increments, once each, and the default interval goes.
+        let d = ImplicitDynamic { output_times: vec![0.5, 0.123, 0.0, 1.0, 0.1249], ..ImplicitDynamic::new(1.0, 0.01) };
+        assert_eq!((d.output_increments().into_iter().collect::<Vec<_>>(), d.output_stride()), (vec![0, 12, 50, 100], 100));
+        let d = ImplicitDynamic { output_interval: Some(0.1), ..d };
+        assert_eq!(d.output_stride(), 10);
 
         let base = ImplicitDynamic::new(1.0, 0.01);
         for bad in [
@@ -2935,12 +3112,20 @@ mod tests {
             ImplicitDynamic { hht_alpha: 0.1, ..base.clone() },
             ImplicitDynamic { hht_alpha: -0.34, ..base.clone() },
             ImplicitDynamic { hht_alpha: f64::NAN, ..base.clone() },
+            ImplicitDynamic { rho_infinity: Some(-0.1), ..base.clone() },
+            ImplicitDynamic { rho_infinity: Some(1.01), ..base.clone() },
+            ImplicitDynamic { rho_infinity: Some(f64::NAN), ..base.clone() },
+            ImplicitDynamic { rho_infinity: Some(0.8), hht_alpha: -0.1, ..base.clone() },
             ImplicitDynamic { damping: Damping::rayleigh(-1.0, 0.0), ..base.clone() },
             ImplicitDynamic { damping: Damping::rayleigh(0.0, f64::NAN), ..base.clone() },
             ImplicitDynamic { damping: Damping::rayleigh(f64::INFINITY, 0.0), ..base.clone() },
             ImplicitDynamic { damping: Damping { structural: 0.02, ..Damping::rayleigh(1.0, 0.0) }, ..base.clone() },
             ImplicitDynamic { output_interval: Some(1e-300), ..base.clone() },
             ImplicitDynamic { history_interval: Some(-1.0), ..base.clone() },
+            ImplicitDynamic { output_times: vec![0.5, -0.1], ..base.clone() },
+            ImplicitDynamic { output_times: vec![1.1], ..base.clone() },
+            ImplicitDynamic { output_times: vec![f64::NAN], ..base.clone() },
+            ImplicitDynamic { output_times: vec![0.5; MAX_FRAMES as usize + 1], ..base.clone() },
             ImplicitDynamic { initial_velocities: vec![InitialVelocity { set: "s".into(), velocity: [f64::NAN, 0.0, 0.0] }], ..base.clone() },
         ] {
             assert!(Procedure::ImplicitDynamic(bad.clone()).validate().is_err(), "{bad:?}");
@@ -2948,6 +3133,8 @@ mod tests {
         // The bounds themselves are taken.
         for good in [
             ImplicitDynamic { hht_alpha: MIN_HHT_ALPHA, ..base.clone() },
+            ImplicitDynamic { rho_infinity: Some(0.0), ..base.clone() },
+            ImplicitDynamic { rho_infinity: Some(1.0), ..base.clone() },
             ImplicitDynamic { damping: Damping::rayleigh(MAX_DAMPING, 0.0), ..base.clone() },
             ImplicitDynamic::new(1.0, 1.0 / MAX_IMPLICIT_INCREMENTS as f64),
         ] {
@@ -2962,6 +3149,53 @@ mod tests {
             o.extend(e.clone());
         }
         v
+    }
+
+    #[test]
+    fn continued_implicit_dynamic_steps_validate_order_kind_rename_and_inputs() {
+        let mut m = Model::default();
+        m.add_set("s", Set { nodes: vec![1], ..Set::default() }).unwrap();
+        m.add_step(Step::new("Lin", Procedure::Static {}), None).unwrap();
+        m.add_step(Step::new("Shake", Procedure::ImplicitDynamic(ImplicitDynamic::new(1.0, 0.01))), None).unwrap();
+        let cont = |from: &str| ImplicitDynamic { continues_from: Some(from.into()), ..ImplicitDynamic::new(1.0, 0.01) };
+        // Self, missing, another kind of step, a later step.
+        for (name, from, before) in [("Me", "Me", None), ("Missing", "Nope", None), ("FromLin", "Lin", None), ("Early", "Shake", Some("Shake"))] {
+            assert!(m.add_step(Step::new(name, Procedure::ImplicitDynamic(cont(from))), before).is_err(), "{name}");
+        }
+        // Not with initial velocities or displacements: the step starts from its predecessor's end.
+        let with_v = ImplicitDynamic { initial_velocities: vec![InitialVelocity { set: "s".into(), velocity: [1.0, 0.0, 0.0] }], ..cont("Shake") };
+        assert!(Procedure::ImplicitDynamic(with_v).validate().is_err());
+        let with_u =
+            ImplicitDynamic { initial_displacements: vec![InitialDisplacement { set: "s".into(), displacement: [0.0, 0.0, 0.1] }], ..cont("Shake") };
+        assert!(Procedure::ImplicitDynamic(with_u).validate().is_err());
+        let bad_u = ImplicitDynamic {
+            initial_displacements: vec![InitialDisplacement { set: "s".into(), displacement: [f64::INFINITY, 0.0, 0.0] }],
+            ..ImplicitDynamic::new(1.0, 0.01)
+        };
+        assert!(Procedure::ImplicitDynamic(bad_u).validate().is_err());
+        // Initial displacements are read and written, and name their sets.
+        let p: Procedure = serde_json::from_value(serde_json::json!({
+            "type": "implicit_dynamic", "end_time": 1, "increment": 0.01, "initial_displacements": [{"set": "s", "displacement": [0.001, 0, 0]}]
+        }))
+        .unwrap();
+        assert_eq!(serde_json::from_value::<Procedure>(serde_json::to_value(&p).unwrap()).unwrap(), p);
+        assert_eq!(p.sets().collect::<Vec<_>>(), ["s"]);
+
+        m.add_step(Step::new("Ring", Procedure::ImplicitDynamic(cont("Shake"))), None).unwrap();
+        assert_eq!(m.step("Ring").and_then(|s| s.procedure.continues_from()), Some("Shake"));
+        // Shake cannot be removed, nor become another kind of step, while Ring continues from it.
+        assert!(matches!(m.remove_step("Shake"), Err(Error::InUse(_))));
+        assert!(m.replace_step(Step::new("Shake", Procedure::Static {})).is_err());
+        m.replace_step(Step::new("Shake", Procedure::ImplicitDynamic(ImplicitDynamic::new(2.0, 0.01)))).unwrap();
+        // Ring's result follows what Shake reads too.
+        let before = serde_json::to_string(&m.step_inputs("Ring").unwrap()).unwrap();
+        m.replace_step(Step::new("Shake", Procedure::ImplicitDynamic(ImplicitDynamic::new(3.0, 0.01)))).unwrap();
+        assert_ne!(serde_json::to_string(&m.step_inputs("Ring").unwrap()).unwrap(), before);
+        // A rename follows into continues_from.
+        m.rename(crate::rename::Kind::Step, "Shake", "Quake").unwrap();
+        assert_eq!(m.step("Ring").and_then(|s| s.procedure.continues_from()), Some("Quake"));
+        m.remove_step("Ring").unwrap();
+        m.remove_step("Quake").unwrap();
     }
 
     #[test]

@@ -1108,19 +1108,22 @@ fn an_implicit_dynamic_step_is_checked() {
     assert!(text(&m).iter().any(|t| t == "error: material `Steel`: has no density, and step `Shake` is implicit dynamic"), "{:#?}", text(&m));
     m.replace_material("Steel", defined().material("Steel").cloned().unwrap()).unwrap();
 
-    // A prescribed motion is refused; a held degree of freedom is not.
+    // A prescribed motion at once is refused; one that follows an amplitude, or a held degree of
+    // freedom, is not.
     m.add_boundary_condition(
         "lift",
         BoundaryCondition::Displacement { target: Target::Set("root".into()), values: [None, None, Some(1e-3), None, None, None] },
     )
     .unwrap();
     m.set_boundary_condition_active("Shake", "lift", true).unwrap();
-    assert!(
-        text(&m).iter().any(|t| t.starts_with("error: step `Shake`: an implicit dynamic step holds its boundary conditions at zero")),
-        "{:#?}",
-        text(&m)
-    );
+    let at_once = |m: &Model| {
+        text(m).iter().any(|t| t.starts_with("error: step `Shake`: boundary condition `lift` prescribes a motion that follows no amplitude"))
+    };
+    assert!(at_once(&m), "{:#?}", text(&m));
     assert!(m.resolve().is_err());
+    m.add_amplitude("ramp", Amplitude::SmoothStep { start_time: 0.0, start_value: 0.0, end_time: 1e-3, end_value: 1.0 }).unwrap();
+    m.set_boundary_condition_amplitude("lift", Some("ramp")).unwrap();
+    assert!(!at_once(&m), "{:#?}", text(&m));
     m.set_boundary_condition_active("Shake", "lift", false).unwrap();
     assert!(m.resolve().is_ok());
 

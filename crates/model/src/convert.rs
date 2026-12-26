@@ -38,7 +38,12 @@ impl Quantities for Material {
             phase_change,
             temperature_dependent,
             fatigue,
+            damping,
         } = self;
+        if let Some(crate::steps::Damping { alpha, beta, structural: _ }) = damping {
+            f(Q::StrainRate, alpha);
+            f(Q::Time, beta);
+        }
         match elastic {
             Some(Elastic::Isotropic { young, poisson: _ }) => f(Q::Pressure, young),
             Some(Elastic::EngineeringConstants { young, poisson: _, shear }) => {
@@ -606,28 +611,36 @@ impl Quantities for Step {
                 }
             }
             Procedure::ImplicitDynamic(d) => {
-                // The HHT-α parameter has no unit; Rayleigh's α is a rate (per time unit), β a time;
-                // the structural loss factor is disallowed in the time domain.
+                // The HHT-α parameter and the generalised-α ρ∞ have no unit; Rayleigh's α is a
+                // rate (per time unit), β a time; the structural loss factor is disallowed in the
+                // time domain.
                 let crate::steps::ImplicitDynamic {
                     end_time,
                     increment,
                     hht_alpha: _,
+                    rho_infinity: _,
                     damping,
                     output_interval,
+                    output_times,
                     history_interval,
                     history_nodes: _,
                     initial_velocities,
+                    initial_displacements,
+                    continues_from: _,
                 } = d;
                 f(Q::Time, end_time);
                 f(Q::Time, increment);
                 let crate::steps::Damping { alpha, beta, structural: _ } = damping;
                 f(Q::StrainRate, alpha);
                 f(Q::Time, beta);
-                for v in [output_interval, history_interval].into_iter().flatten() {
+                for v in [output_interval, history_interval].into_iter().flatten().chain(output_times) {
                     f(Q::Time, v);
                 }
                 for InitialVelocity { set: _, velocity } in initial_velocities {
                     each(velocity, Q::Velocity, f);
+                }
+                for crate::steps::InitialDisplacement { set: _, displacement } in initial_displacements {
+                    each(displacement, Q::Length, f);
                 }
             }
             Procedure::FluidFv(x) => x.quantities(f),
@@ -782,8 +795,25 @@ impl Quantities for MeshPlan {
 
 impl Quantities for Amplitude {
     fn quantities(&mut self, f: &mut dyn FnMut(Q, &mut f64)) {
-        // The values are factors: dimensionless.
+        // The values are factors: dimensionless, or per time and per time squared for a rate.
         match self {
+            Amplitude::Velocity { points } => {
+                points.map_mut(|slice| {
+                    for p in slice {
+                        f(Q::Time, &mut p.time);
+                        f(Q::StrainRate, &mut p.value);
+                    }
+                });
+            }
+            Amplitude::Acceleration { points } => {
+                points.map_mut(|slice| {
+                    for p in slice {
+                        f(Q::Time, &mut p.time);
+                        // 1/s², the one quantity of that dimension.
+                        f(Q::Eigenvalue, &mut p.value);
+                    }
+                });
+            }
             Amplitude::Tabular { points } => {
                 points.map_mut(|slice| {
                     for p in slice {

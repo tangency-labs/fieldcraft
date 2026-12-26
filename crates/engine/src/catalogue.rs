@@ -846,7 +846,7 @@ pub static CATALOGUE: &[Capability] = &[
             "Amplitude",
             Loads,
             "Time histories",
-            "A named time history (tabular, smooth step or periodic) that scales loads and prescribed displacements or temperatures in explicit and transient heat steps",
+            "A named time history (tabular, a velocity or acceleration table, smooth step or periodic) that scales loads in explicit, implicit dynamic and transient heat steps, and prescribed displacements in explicit, implicit dynamic and transient heat steps, and temperatures in explicit dynamic and transient heat steps",
             "model.amplitude.create",
             r#"{"type": "tabular"}"#,
         )
@@ -913,7 +913,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Implicit Dynamic",
         Steps,
         "Steps",
-        "A linear implicit dynamic step: the transient response to step loads by Newmark's average acceleration or HHT-α, with Rayleigh and dashpot damping",
+        "A linear implicit dynamic step: the transient response to step loads by Newmark's average acceleration, HHT-α or generalised-α, with Rayleigh and dashpot damping",
         "model.step.create",
         r#"{"procedure": {"type": "implicit_dynamic"}}"#,
     )
