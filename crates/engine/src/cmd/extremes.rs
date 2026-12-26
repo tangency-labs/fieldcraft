@@ -463,11 +463,61 @@ fn resolve_scope(model: &Model, result_nodes: &[u32], step: &str, set_name: Opti
     }
 }
 
+fn static_final_has_field(st: &fieldcraft_solver::StaticResult, field: Field) -> bool {
+    match field {
+        Field::Displacement | Field::DisplacementX | Field::DisplacementY | Field::DisplacementZ => !st.displacement.is_empty(),
+        Field::VonMises
+        | Field::SafetyFactor
+        | Field::MaxPrincipal
+        | Field::MidPrincipal
+        | Field::MinPrincipal
+        | Field::StressXx
+        | Field::StressYy
+        | Field::StressZz
+        | Field::StressXy
+        | Field::StressXz
+        | Field::StressYz => !st.stress.is_empty(),
+        Field::PlasticStrain => !st.plastic_strain.is_empty(),
+        Field::ContactPressure | Field::ContactGap | Field::ContactStatus | Field::ContactShear | Field::ContactSlip => !st.contacts.is_empty(),
+        Field::Temperature => st.temperature.is_some(),
+        Field::Velocity
+        | Field::VelocityX
+        | Field::VelocityY
+        | Field::VelocityZ
+        | Field::Vorticity
+        | Field::Pressure
+        | Field::HeatFlux
+        | Field::WallHeatFlux
+        | Field::Electric(_)
+        | Field::Harmonic(_)
+        | Field::Magnetic(_)
+        | Field::FatigueLogLife
+        | Field::FatigueDamage
+        | Field::FatigueSafetyFactor => false,
+    }
+}
+
+fn missing_from_final_error(step: &str, field: Field, available: &[usize]) -> EngineError {
+    let first = available.first().copied().unwrap_or(0);
+    let shown: Vec<String> = available.iter().take(6).map(ToString::to_string).collect();
+    let suffix = if available.len() > 6 { format!("{}, …", shown.join(", ")) } else { shown.join(", ") };
+    EngineError::invalid(
+        "frame",
+        format!(
+            "{} is not stored in the final frame of step `{step}` (available in frames {suffix}); pass frame: \"all\" or frame: {first}",
+            field.label().to_lowercase()
+        ),
+    )
+}
+
 fn nonlinear_frame_has_field(h: &fieldcraft_solver::nonlinear::History, st: &fieldcraft_solver::StaticResult, k: usize, field: Field) -> bool {
     let Some(frame) = h.frames.get(k) else {
         return false;
     };
     let is_final = h.is_final_frame(k, &st.displacement);
+    if is_final && static_final_has_field(st, field) {
+        return true;
+    }
     match field {
         Field::Displacement | Field::DisplacementX | Field::DisplacementY | Field::DisplacementZ => !frame.displacement.is_empty(),
         Field::VonMises
@@ -480,13 +530,11 @@ fn nonlinear_frame_has_field(h: &fieldcraft_solver::nonlinear::History, st: &fie
         | Field::StressZz
         | Field::StressXy
         | Field::StressXz
-        | Field::StressYz => frame.has_stress() || (is_final && !st.stress.is_empty()),
-        Field::PlasticStrain => frame.has_plastic_strain() || (is_final && !st.plastic_strain.is_empty()),
-        Field::ContactPressure | Field::ContactGap | Field::ContactStatus | Field::ContactShear | Field::ContactSlip => {
-            frame.has_contacts() || (is_final && !st.contacts.is_empty())
-        }
-        Field::Temperature => is_final && st.temperature.is_some(),
-        Field::Velocity
+        | Field::StressYz => frame.has_stress(),
+        Field::PlasticStrain => frame.has_plastic_strain(),
+        Field::ContactPressure | Field::ContactGap | Field::ContactStatus | Field::ContactShear | Field::ContactSlip => frame.has_contacts(),
+        Field::Temperature
+        | Field::Velocity
         | Field::VelocityX
         | Field::VelocityY
         | Field::VelocityZ
@@ -607,6 +655,13 @@ fn build_scan_plan(result: &StepResult, step: &str, field: Field, frame_spec: Fr
             match frame_spec {
                 FrameSpec::Default => {
                     let final_idx = h.frames.len().checked_sub(1).filter(|&last| h.is_final_frame(last, &st.displacement));
+                    let has_final = final_idx.map_or_else(|| static_final_has_field(st, field), |last| nonlinear_frame_has_field(h, st, last, field));
+                    if !has_final {
+                        let available: Vec<usize> = (0..h.frames.len()).filter(|&k| nonlinear_frame_has_field(h, st, k, field)).collect();
+                        if !available.is_empty() {
+                            return Err(missing_from_final_error(step, field, &available));
+                        }
+                    }
                     Ok(ScanPlan { frames: vec![final_idx], frames_total: None, frames_skipped: 0, mode: 1, scanned_all: false })
                 }
                 FrameSpec::Index(k) => {
@@ -658,7 +713,15 @@ fn build_scan_plan(result: &StepResult, step: &str, field: Field, frame_spec: Fr
             let last =
                 e.frames.len().checked_sub(1).ok_or_else(|| EngineError::invalid("frame", format!("step `{step}` has no stored field frames")))?;
             match frame_spec {
-                FrameSpec::Default => Ok(ScanPlan { frames: vec![Some(last)], frames_total: None, frames_skipped: 0, mode: 1, scanned_all: false }),
+                FrameSpec::Default => {
+                    if !explicit_frame_has_field(&e.frames[last], field) {
+                        let available: Vec<usize> = (0..e.frames.len()).filter(|&k| explicit_frame_has_field(&e.frames[k], field)).collect();
+                        if !available.is_empty() {
+                            return Err(missing_from_final_error(step, field, &available));
+                        }
+                    }
+                    Ok(ScanPlan { frames: vec![Some(last)], frames_total: None, frames_skipped: 0, mode: 1, scanned_all: false })
+                }
                 FrameSpec::Index(k) => {
                     if k > last {
                         return Err(EngineError::invalid("frame", format!("step `{step}` has frames 0 to {last}; there is no frame {k}")));
@@ -1822,5 +1885,35 @@ mod tests {
         let plan = build_scan_plan(&explicit, "Expl", Field::VonMises, FrameSpec::All, None).unwrap();
         assert_eq!(plan.frames, vec![Some(0)]);
         assert_eq!(plan.frames_skipped, 1);
+
+        // Omitting `frame` when only an earlier frame carries the field refuses cleanly with guidance
+        // to pass `frame: "all"` or the available frame number (never an empty result).
+        let err = build_scan_plan(&explicit, "Expl", Field::VonMises, FrameSpec::Default, None).unwrap_err().to_string();
+        assert!(err.contains("frame: \"all\"") && err.contains("frame: 0"), "explicit default refusal: {err}");
+
+        let nl = StepResult::Static(fieldcraft_solver::StaticResult {
+            step: "NL".into(),
+            nodes: vec![1],
+            displacement: vec![[0.1, 0.0, 0.0]],
+            nonlinear: Some(fieldcraft_solver::nonlinear::History {
+                frames: vec![
+                    fieldcraft_solver::nonlinear::Frame {
+                        load_factor: 0.5,
+                        displacement: vec![[0.05, 0.0, 0.0]],
+                        stress: vec![[50.0, 0.0, 0.0, 0.0, 0.0, 0.0]],
+                        ..fieldcraft_solver::nonlinear::Frame::default()
+                    },
+                    fieldcraft_solver::nonlinear::Frame {
+                        load_factor: 1.0,
+                        displacement: vec![[0.1, 0.0, 0.0]],
+                        ..fieldcraft_solver::nonlinear::Frame::default()
+                    },
+                ],
+                ..fieldcraft_solver::nonlinear::History::default()
+            }),
+            ..fieldcraft_solver::StaticResult::default()
+        });
+        let err_nl = build_scan_plan(&nl, "NL", Field::VonMises, FrameSpec::Default, None).unwrap_err().to_string();
+        assert!(err_nl.contains("frame: \"all\"") && err_nl.contains("frame: 0"), "nonlinear default refusal: {err_nl}");
     }
 }
