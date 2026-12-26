@@ -19,7 +19,9 @@
 //!   from its mean (a periodic amplitude whose series is not A0 at t0 still jumps there).
 //!
 //! Only steps with a time use them: explicit dynamics and transient heat transfer evaluate a(t)
-//! at the time of each increment. A static, nonlinear static, buckling or steady heat step has no
+//! at the time of each increment, implicit dynamics at the time its integrator balances the
+//! increment's forces, with a prescribed motion's velocity and acceleration from its differences
+//! over the increment. A static, nonlinear static, buckling or steady heat step has no
 //! time (a nonlinear step's load path is a fraction of the step, not a time), so the model check
 //! refuses an amplitude on a load or boundary condition active in one ([`crate::check`]).
 
@@ -222,7 +224,7 @@ impl Amplitude {
     }
 
     /// Check it: a tabular amplitude has 1 to [`MAX_AMPLITUDE_POINTS`] points with finite values
-    /// and finite, strictly increasing times; a smooth step finite numbers with the end after the
+    /// and finite, strictly increasing times, the differences between neighbours finite too; a smooth step finite numbers with the end after the
     /// start; a periodic one a positive finite ω, a finite start and A0, and 1 to
     /// [`MAX_PERIODIC_TERMS`] terms of finite coefficients. Every value it can take is finite.
     pub fn validate(&self) -> Result<()> {
@@ -242,6 +244,15 @@ impl Amplitude {
                     }
                     finite("amplitude value", p.value)?;
                     previous = p.time;
+                }
+                // Between two points the factor goes by these differences.
+                for (a, b) in points.iter().zip(points.iter().skip(1)) {
+                    if !((b.time - a.time).is_finite() && (b.value - a.value).is_finite()) {
+                        return Err(Error::Invalid(format!(
+                            "a tabular amplitude's points at times {} and {} are too far apart to interpolate between",
+                            a.time, b.time
+                        )));
+                    }
                 }
             }
             Amplitude::SmoothStep { start_time, start_value, end_time, end_value } => {
@@ -470,6 +481,8 @@ mod tests {
             table(&[(1.0, 0.0), (0.5, 1.0)]),
             table(&[(f64::NAN, 0.0)]),
             table(&[(0.0, f64::INFINITY)]),
+            table(&[(-1e308, 0.0), (1e308, 1.0)]),
+            table(&[(0.0, -1e308), (1.0, 1e308)]),
             table(&std::iter::repeat_n((0.0, 0.0), MAX_AMPLITUDE_POINTS + 1).collect::<Vec<_>>()),
         ];
         for bad in errors {

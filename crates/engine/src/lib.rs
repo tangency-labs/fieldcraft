@@ -965,6 +965,11 @@ impl Session {
         cmd::views::show_pending(self, &step);
     }
 
+    /// Mark stale the nonlinear static steps that continue, directly or not, from `root`, whose
+    /// result just changed: they start from the end state its stored result holds. An implicit
+    /// dynamic step that continues from another is left alone: its solve integrates the steps it
+    /// continues from again from the model, never reading their stored results, and its definition
+    /// hash already covers them ([`fieldcraft_model::Model::step_inputs`]).
     fn invalidate_continued_after(&mut self, root: &str) {
         let mut stale = vec![root.to_string()];
         for s in self.model.steps() {
