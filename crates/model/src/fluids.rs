@@ -530,6 +530,9 @@ pub struct FluidThermal {
     /// are in perfect contact.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub contacts: Vec<ThermalContact>,
+    /// Box faces that are one side of a wall to another fluid domain ([`SharedFluidWall`]); listed in one of the two domains.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shared: Vec<SharedFluidWall>,
     /// The temperature (kelvin) the lattice-Boltzmann scheme's temperature lattice counts from:
     /// its walls are not invariant under a shift of the temperature scale, so this is part of
     /// the model, never of how it is shown. 0 °C, the scale the scheme was verified on; a model
@@ -553,9 +556,23 @@ impl Default for FluidThermal {
             surfaces: Vec::new(),
             solids: Vec::new(),
             contacts: Vec::new(),
+            shared: Vec::new(),
             temperature_zero: crate::units::CELSIUS_ZERO,
         }
     }
+}
+
+/// A wall between two fluid domains whose boxes touch: heat crosses it, nothing else does. A heat exchanger's hot and cold
+/// passages are two domains, each with its own fluid, joined by one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedFluidWall {
+    /// The box face of this domain that touches the other's opposite face.
+    pub face: BoxFace,
+    /// The other fluid domain.
+    pub with: String,
+    /// The wall's conductance per area (W/(m² K)): its conductivity over its thickness.
+    pub conductance: f64,
 }
 
 impl FluidThermal {
@@ -619,6 +636,16 @@ impl FluidThermal {
             }
             if self.solids.get(..i).is_some_and(|before| before.iter().any(|b| b.body == c.body)) {
                 return Err(Error::Invalid(format!("conducting solid `{}` is listed twice", c.body)));
+            }
+        }
+        for (i, w) in self.shared.iter().enumerate() {
+            let named = |e| context("shared wall", w.face.name(), e);
+            positive("conductance", w.conductance).map_err(named)?;
+            if self.faces.get(w.face) != &(ThermalCondition::Adiabatic {}) {
+                return Err(named(Error::Invalid("the face exchanges heat with the other domain, so it takes no thermal condition".into())));
+            }
+            if self.shared.get(..i).is_some_and(|before| before.iter().any(|b| b.face == w.face)) {
+                return Err(named(Error::Invalid("the face is shared twice".into())));
             }
         }
         if self.contacts.len() > MAX_SURFACE_CONDITIONS {
@@ -1379,7 +1406,47 @@ impl Model {
                 material_fits_solid(m, &c.material).map_err(|e| context("conducting solid", &c.body, e))?;
             }
         }
+        for w in d.thermal.iter().flat_map(|t| &t.shared) {
+            require(&self.fluid_domains, "fluid domain", &w.with).map_err(|e| context("shared wall", w.face.name(), e))?;
+        }
         Ok(())
+    }
+
+    /// The walls between domain `name` and others, whichever of the two lists them: the listing domain and the wall.
+    pub fn shared_fluid_walls(&self, name: &str) -> Vec<(&str, &SharedFluidWall)> {
+        self.fluid_domains
+            .iter()
+            .flat_map(|(owner, d)| d.thermal.iter().flat_map(|t| &t.shared).map(move |w| (owner.as_str(), w)))
+            .filter(|(owner, w)| *owner == name || w.with == name)
+            .collect()
+    }
+
+    /// Set (with `Some`) or remove (with `None`) the wall domain `name` shares through box face `face`.
+    pub fn set_shared_fluid_wall(&mut self, name: &str, face: BoxFace, wall: Option<(&str, f64)>) -> Result<()> {
+        let mut d = self.fluid_domains.get(name).cloned().ok_or_else(|| Error::NotFound(format!("fluid domain `{name}`")))?;
+        // A wall is listed in one of its two domains only.
+        if let Some((with, _)) = wall
+            && with != name
+            && self
+                .fluid_domains
+                .get(with)
+                .is_some_and(|o| o.thermal.iter().flat_map(|t| &t.shared).any(|w| w.with == name && w.face == face.opposite()))
+        {
+            let said = Error::Invalid(format!("fluid domain `{with}` already lists this wall, on its box face {}", face.opposite().name()));
+            return Err(context("fluid domain", name, said));
+        }
+        let no_heat = || context("fluid domain", name, Error::Invalid("a shared wall needs the domain's heat (`thermal` settings)".into()));
+        let shared = &mut d.thermal.as_mut().ok_or_else(no_heat)?.shared;
+        let before = shared.len();
+        shared.retain(|w| w.face != face);
+        match wall {
+            Some((with, conductance)) => shared.push(SharedFluidWall { face, with: with.into(), conductance }),
+            None if shared.len() == before => {
+                return Err(Error::NotFound(format!("fluid domain `{name}`: a shared wall on box face {}", face.name())));
+            }
+            None => {}
+        }
+        self.replace_fluid_domain(name, d)
     }
 
     /// The fluid domains `material` must keep fitting when it is replaced.
@@ -1450,12 +1517,17 @@ impl Model {
 
     pub fn replace_fluid_domain(&mut self, name: &str, domain: FluidDomain) -> Result<()> {
         self.check_fluid_domain(&domain).map_err(|e| context("fluid domain", name, e))?;
+        if domain.thermal.iter().flat_map(|t| &t.shared).any(|w| w.with == name) {
+            return Err(context("fluid domain", name, Error::Invalid("a domain cannot share a wall with itself".into())));
+        }
         replace_existing(&mut self.fluid_domains, "fluid domain", name, domain)
     }
 
-    /// The steps that solve a fluid domain, as `step \`name\`` strings.
+    /// The steps that solve a fluid domain and the other domains that share a wall with it, as `step \`name\`` strings.
     pub fn fluid_domain_users(&self, name: &str) -> Vec<String> {
-        self.steps.iter().filter(|s| s.procedure.fluid_domain() == Some(name)).map(|s| format!("step `{}`", s.name)).collect()
+        let steps = self.steps.iter().filter(|s| s.procedure.fluid_domain() == Some(name)).map(|s| format!("step `{}`", s.name));
+        let walls = self.shared_fluid_walls(name).into_iter().filter(|(owner, _)| *owner != name).map(|(owner, _)| format!("fluid domain `{owner}`"));
+        steps.chain(walls).collect()
     }
 
     pub fn remove_fluid_domain(&mut self, name: &str) -> Result<()> {

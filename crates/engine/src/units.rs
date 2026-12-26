@@ -723,6 +723,8 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
             ("/max_displacement/value", Dim::Length),
         ],
     ),
+    // (each flow's own reply is converted by the command)
+    ("solve.fluid.coupled", &[("/wall/power", Dim::Power), ("/wall/temperature/*", Dim::Temperature)]),
     (
         "solve.fluid",
         &[

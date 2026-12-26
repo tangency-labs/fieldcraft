@@ -247,6 +247,7 @@ pub fn is_long(command: &str) -> bool {
                 | "solve.implicit_dynamic"
                 | "solve.magnetostatic"
                 | "solve.fluid"
+                | "solve.fluid.coupled"
         )
 }
 
@@ -1420,7 +1421,8 @@ impl ModelApp {
     fn submit_now(&mut self) {
         let Some(command) = self.dialog.as_ref().map(|d| d.command) else { return };
         if !BACKGROUND.contains(&command) {
-            if command == CONTOUR
+            // The coupled solve runs long: as a job, so the window keeps drawing with Cancel.
+            if (command == CONTOUR || command == "solve.fluid.coupled")
                 && let Ok((command, params)) = self.form_command()
                 && self.takes_job(command, &params)
             {

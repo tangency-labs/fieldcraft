@@ -437,7 +437,7 @@ impl Quantities for FluidDomain {
             f(Q::Length, position);
             f(Q::HeatTransferCoefficient, conductance);
         }
-        if let Some(FluidThermal { initial_temperature, gravity, expansion, faces, surfaces, solids, contacts, temperature_zero }) = thermal {
+        if let Some(FluidThermal { initial_temperature, gravity, expansion, faces, surfaces, solids, contacts, shared, temperature_zero }) = thermal {
             f(Q::Temperature, initial_temperature);
             f(Q::Temperature, temperature_zero);
             each(gravity, Q::Acceleration, f);
@@ -470,6 +470,9 @@ impl Quantities for FluidDomain {
                 if let Some(k) = conductivity {
                     f(Q::ThermalConductivity, k);
                 }
+            }
+            for crate::SharedFluidWall { face: _, with: _, conductance } in shared {
+                f(Q::HeatTransferCoefficient, conductance);
             }
         }
         for PorousZone { name: _, min, max, axis: _, resistance } in porous {

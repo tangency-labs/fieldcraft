@@ -961,6 +961,30 @@ fn fluid_thermal_boundary(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"domain": domain}))
 }
 
+pub const FLUID_SHARED_WALL: CommandSpec = CommandSpec {
+    id: "model.fluid_domain.shared_wall",
+    label: "Shared Wall",
+    params: r#"{"domain": "Air", "face": "y_max" (a box face of `domain`), "with": "Coolant" (the fluid domain whose opposite face touches it), "conductance": 7500 (per area: the wall's conductivity over its thickness)} — a wall between two fluid domains that heat crosses, as between a heat exchanger's hot and cold passages: each keeps its own fluid and flow. Both need `thermal` settings, the same spacing and matching boxes, and a wall on the shared faces; solve.fluid.coupled solves both together. A resolved plate is a conducting solid of one of the domains, against the shared face. {"domain", "face"} alone removes it"#,
+    form: Some(super::forms::FLUID_SHARED_WALL),
+    kind: CommandKind::Model,
+    requires: &[Requirement::FluidDomain],
+    run: fluid_shared_wall,
+};
+
+fn fluid_shared_wall(s: &mut Session, p: &Value) -> Result<Value> {
+    let domain: &str = req(p, "domain")?;
+    let face: fieldcraft_model::BoxFace = req(p, "face")?;
+    let with = opt::<String>(p, "with")?;
+    let conductance = opt::<f64>(p, "conductance")?;
+    let wall = match (&with, conductance) {
+        (Some(w), Some(g)) => Some((w.as_str(), g)),
+        (None, None) => None,
+        _ => return Err(EngineError::Params("a shared wall needs both `with` and `conductance`; leave out both to remove it".into())),
+    };
+    s.model.set_shared_fluid_wall(domain, face, wall)?;
+    Ok(json!({"domain": domain, "face": face.name(), "with": with}))
+}
+
 pub const FLUID_COMPONENT_LIMIT: CommandSpec = CommandSpec {
     id: "model.fluid_domain.limit",
     label: "Temperature Limit",

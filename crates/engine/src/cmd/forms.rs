@@ -1315,6 +1315,9 @@ const fn thermal_face(key: &'static str, label: &'static str) -> Field {
     variants(key, label, THERMAL_CONDITION).hint("adiabatic")
 }
 
+const SHARED_CONDUCTANCE: Field = positive("conductance", "Conductance per area", D::FilmCoefficient)
+    .help("The wall's conductivity over its thickness. For a plate resolved as a conducting solid of one domain, that of the joint against it.")
+    .req();
 const FLUID_THERMAL: Field = group(
     "thermal",
     "Heat",
@@ -1388,6 +1391,16 @@ const FLUID_THERMAL: Field = group(
             ],
         )
         .help("Thermal pastes, pads and gap fillers between touching conducting solids, not resolved in the lattice: each adds its resistance to the faces between the two bodies. Solids not listed touch perfectly."),
+        rows(
+            "shared",
+            "Shared walls",
+            &[
+                choice("face", "Box face", BOX_FACES).help("The box face of this domain that touches the other's opposite face.").req(),
+                reference("with", "Other domain", C::FluidDomain).help("The fluid domain on the other side.").req(),
+                SHARED_CONDUCTANCE,
+            ],
+        )
+        .help("Walls to other fluid domains that heat crosses (a heat exchanger's two passages): list each in one of the two domains; solve.fluid.coupled solves both together."),
     ],
 )
 .help("Heat carried by the flow: needs the material's conductivity and specific heat. Off for an isothermal flow.")
@@ -1674,6 +1687,17 @@ pub const FLUID_COMPONENT_LIMIT: &[Field] = &[
     reference("body", "Body", C::Body).help("A conducting solid of the domain.").req(),
     num("limit", "Temperature limit", D::Temperature)
         .help("The highest temperature it may reach (a junction or case limit); empty for none.")
+        .hint("none"),
+];
+
+pub const FLUID_SHARED_WALL: &[Field] = &[
+    reference("domain", "Domain", C::FluidDomain).help("The fluid domain on one side of the wall.").req(),
+    choice("face", "Box face", BOX_FACES).help("The box face of that domain that touches the other's opposite face.").req(),
+    reference("with", "Other domain", C::FluidDomain)
+        .help("The fluid domain on the other side; empty, with no conductance, to remove the wall.")
+        .hint("none"),
+    positive("conductance", "Conductance per area", D::FilmCoefficient)
+        .help("The wall's conductivity over its thickness. For a plate resolved as a conducting solid of one domain, that of the joint against it.")
         .hint("none"),
 ];
 
@@ -4232,21 +4256,25 @@ pub const OUTLET_REFLECTION: &[Field] = &[
         .help("At most 16 angular frequencies, above 0 and at most π radians per lattice step; defaults to [0.01, 0.02, 0.04].")
         .hint("[0.01, 0.02, 0.04]"),
 ];
+const SOLVE_FLUID_CELLS: Field = int("max_cells", "Max cells", 1, fieldcraft_lbm::Limits::MAX_ADDRESSABLE_CELLS as i64)
+    .help("Cap on the lattice cells: 16M by default; may be raised up to what this machine's memory holds (the estimate below).")
+    .hint("16000000");
+const SOLVE_FLUID_STEPS: Field = int("max_steps", "Max steps", 1, 10_000_000).help("Cap on the lattice time steps.").hint("10000000");
+const SOLVE_FLUID_UPDATES: Field = int("max_cell_updates", "Max cell updates", 1, i64::MAX)
+    .help("Cap on cells × steps: 1e12 by default; may be raised up to what this machine's memory holds.")
+    .hint("1000000000000");
+const SOLVE_FLUID_FRAMES: Field = int("max_frame_bytes", "Max frame bytes", 1, i64::MAX)
+        .help("Cap on the memory for result frames (about 16 bytes per cell per frame, 20 with heat): 2 GB by default; may be raised up to this machine's bound (the estimate below).")
+        .hint("2000000000");
 pub const SOLVE_FLUID: &[Field] = &[
     STEP,
     choice("backend", "Backend", &[("cpu", "CPU"), ("gpu", "GPU")])
         .help("The CPU (double precision, the same result on every machine) or the GPU the build and FIELDCRAFT_GPU pick (single precision).")
         .hint("the step's preference, else CPU"),
-    int("max_cells", "Max cells", 1, fieldcraft_lbm::Limits::MAX_ADDRESSABLE_CELLS as i64)
-        .help("Cap on the lattice cells: 16M by default; may be raised up to what this machine's memory holds (the estimate below).")
-        .hint("16000000"),
-    int("max_steps", "Max steps", 1, 10_000_000).help("Cap on the lattice time steps.").hint("10000000"),
-    int("max_cell_updates", "Max cell updates", 1, i64::MAX)
-        .help("Cap on cells × steps: 1e12 by default; may be raised up to what this machine's memory holds.")
-        .hint("1000000000000"),
-    int("max_frame_bytes", "Max frame bytes", 1, i64::MAX)
-        .help("Cap on the memory for result frames (about 16 bytes per cell per frame, 20 with heat): 2 GB by default; may be raised up to this machine's bound (the estimate below).")
-        .hint("2000000000"),
+    SOLVE_FLUID_CELLS,
+    SOLVE_FLUID_STEPS,
+    SOLVE_FLUID_UPDATES,
+    SOLVE_FLUID_FRAMES,
     THREADS,
     path("checkpoint", "CPU restart file", true)
         .help("Optional native CPU checkpoint destination. Saves complete restart state, distinct from the display results in a model file; kept after success or cancellation.")
@@ -4257,6 +4285,20 @@ pub const SOLVE_FLUID: &[Field] = &[
     flag("resume", "Resume CPU restart")
         .help("Restore the explicit restart file using the same model, geometry and CPU settings. Thread count and checkpoint cadence may change. GPU and browser restart are not supported yet."),
     flag("estimate", "Estimate only").help("Return the run's memory estimate without solving."),
+];
+pub const SOLVE_FLUID_COUPLED: &[Field] = &[
+    reference("step", "Step", C::Step)
+        .help("The fluid step of either domain; the only pair of domains with a shared wall when empty.")
+        .hint("the only pair"),
+    reference("with", "Other step", C::Step)
+        .help("The step of the domain across the wall; its only one when empty.")
+        .hint("the other domain's only step"),
+    SOLVE_FLUID_CELLS,
+    SOLVE_FLUID_STEPS,
+    SOLVE_FLUID_UPDATES,
+    SOLVE_FLUID_FRAMES,
+    THREADS,
+    flag("estimate", "Estimate only").help("Return the two flows' memory estimates without solving."),
 ];
 /// A fluid wall a probe reads: a box face, an obstacle face's name, or body/face.
 const PROBE_WALL: Field = text("", "Wall").help("A box face (x_min … z_max), an obstacle face by name (F2:top), or body/face.").req();
