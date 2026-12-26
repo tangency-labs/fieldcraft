@@ -23,6 +23,7 @@ pub mod defeature;
 mod design;
 mod edge_length;
 mod edges;
+pub mod em_region;
 pub mod exact;
 pub mod face_split;
 pub mod features;
@@ -44,8 +45,9 @@ pub mod virtual_faces;
 pub use curves::{Piece, SketchCurve, SketchCurves};
 pub use design::{DESIGN_FORMAT, Design, FeatureError, MAX_DESIGN_BYTES, design_file_limit, is_exchange_file, open_design, open_geometry};
 pub use edges::{EDGE_TOLERANCE, Edge, Vertex};
+pub use em_region::{EmPortReport, EmRegionReport, Opening};
 pub use features::{BodyFeatures, Curve, FeatureNode, ProfileGeometry, SketchGeometry};
-pub use fieldcraft_model::{Midsurface, PartInstance};
+pub use fieldcraft_model::{EmPort, EmRegion, Midsurface, PartInstance};
 pub use frames::{FrameMember, FrameMembers, MemberSection};
 pub use import_notes::{ImportNotes, Level as ImportLevel, Note as ImportNote};
 pub use partition::{Cut, CutReport};
@@ -191,6 +193,26 @@ pub struct Measure {
     pub faces: usize,
 }
 
+/// Per face of `mesh` (`count` of them), the centre of its triangles by area times the `weight` of
+/// each, by its place among the face's own, and the sum of those (`None` for a face without area).
+pub(crate) fn weighted_centres(mesh: &SurfaceMesh, count: usize, weight: &dyn Fn(usize) -> f64) -> Vec<Option<([f64; 3], f64)>> {
+    let mut sums = vec![([0.0; 3], 0.0, 0); count];
+    for (t, &face) in mesh.triangles.iter().zip(&mesh.tri_face) {
+        let corner = |i: u32| mesh.positions.get(i as usize).copied();
+        let (Some(a), Some(b), Some(c)) = (corner(t[0]), corner(t[1]), corner(t[2])) else { continue };
+        let Some((sum, area, seen)) = sums.get_mut(face as usize) else { continue };
+        let (u, v) = ([0, 1, 2].map(|k| b[k] - a[k]), [0, 1, 2].map(|k| c[k] - a[k]));
+        let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+        let w = weight(*seen) * 0.5 * (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        *seen += 1;
+        for (k, s) in sum.iter_mut().enumerate() {
+            *s += w * (a[k] + b[k] + c[k]) / 3.0;
+        }
+        *area += w;
+    }
+    sums.into_iter().map(|(sum, area, _): ([f64; 3], f64, usize)| (area > 0.0 && area.is_finite()).then(|| (sum.map(|s| s / area), area))).collect()
+}
+
 /// A triangulated boundary surface: the input to volume meshing.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SurfaceMesh {
@@ -223,7 +245,25 @@ pub fn block(a: [f64; 3], b: [f64; 3]) -> Result<Shape> {
     Ok(Shape { name: "Block".into(), body, faces: Vec::new(), face_map: Vec::new(), cuts: Vec::new(), color: None })
 }
 
+/// Whether two bodies are the same boundary, item for item. A mesh body has no B-rep to compare, so
+/// two of them are the same only when they share their triangles.
+pub(crate) fn same_body(a: &Body, b: &Body) -> bool {
+    guard("same body", || Ok(if a.is_mesh() || b.is_mesh() { a.same_shape(b) } else { a.same_content(b) })).unwrap_or(false)
+}
+
 impl Shape {
+    /// Whether `other` is this shape: the same name, colour, faces, merges, splits and body. It
+    /// compares what is stored and measures nothing, so equal solids built in different ways, or
+    /// equal meshes read twice, may be told apart; shapes that differ are never taken for one.
+    pub fn same_as(&self, other: &Shape) -> bool {
+        self.name == other.name
+            && self.color == other.color
+            && self.faces == other.faces
+            && self.face_map == other.face_map
+            && self.cuts == other.cuts
+            && same_body(&self.body, &other.body)
+    }
+
     /// The persistent identities of the faces, by B-rep face index (empty for shapes built in code).
     pub fn faces(&self) -> &[Face] {
         &self.faces
@@ -247,20 +287,7 @@ impl Shape {
     /// face without area).
     pub(crate) fn face_centres(&self, count: usize) -> Result<Vec<Option<[f64; 3]>>> {
         let mesh = self.tessellate((self.size()? * edges::EDGE_TOLERANCE).max(1e-4))?;
-        let mut sums = vec![([0.0; 3], 0.0); count];
-        for (t, &face) in mesh.triangles.iter().zip(&mesh.tri_face) {
-            let corner = |i: u32| mesh.positions.get(i as usize).copied();
-            let (Some(a), Some(b), Some(c)) = (corner(t[0]), corner(t[1]), corner(t[2])) else { continue };
-            let Some((sum, area)) = sums.get_mut(face as usize) else { continue };
-            let (u, v) = ([0, 1, 2].map(|k| b[k] - a[k]), [0, 1, 2].map(|k| c[k] - a[k]));
-            let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
-            let w = 0.5 * (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-            for (k, s) in sum.iter_mut().enumerate() {
-                *s += w * (a[k] + b[k] + c[k]) / 3.0;
-            }
-            *area += w;
-        }
-        Ok(sums.into_iter().map(|(sum, area): ([f64; 3], f64)| (area > 0.0 && area.is_finite()).then(|| sum.map(|s| s / area))).collect())
+        Ok(weighted_centres(&mesh, count, &|_| 1.0).into_iter().map(|f| f.map(|(centre, _)| centre)).collect())
     }
 
     /// The analytic surface each face belongs to, by face index (the [`SurfaceMesh::tri_face`]

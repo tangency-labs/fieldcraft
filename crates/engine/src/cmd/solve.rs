@@ -576,11 +576,17 @@ fn run_harmonic(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(summary)
 }
 
+/// The walls of an electromagnetic region that electromagnetic step `step` forgot.
+fn magnetic_walls(s: &Session, step: &str) -> impl Iterator<Item = String> {
+    super::em_region::bare_in_step(&s.model, s.design.as_deref(), step).into_iter().map(|(of, why)| format!("{of}: {why}"))
+}
+
 fn run_cavity(s: &mut Session, p: &Value) -> Result<Value> {
     let limits = limits(p)?;
     let step = opt::<String>(p, "step")?;
     let model = &s.model;
-    let r = with_threads(threads(s, p)?, || solve_cavity(model, step.as_deref(), &limits))?;
+    let mut r = with_threads(threads(s, p)?, || solve_cavity(model, step.as_deref(), &limits))?;
+    r.warnings.extend(magnetic_walls(s, &r.step));
     let summary = json!({
         "step": r.step,
         "order": r.order,
@@ -641,7 +647,8 @@ fn run_driven(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let model = &s.model;
-    let r = with_threads(threads(s, p)?, || fieldcraft_solver::solve_driven_with(model, step.as_deref(), &limits, far.as_ref()))?;
+    let mut r = with_threads(threads(s, p)?, || fieldcraft_solver::solve_driven_with(model, step.as_deref(), &limits, far.as_ref()))?;
+    r.warnings.extend(magnetic_walls(s, &r.step));
     // The stored result keeps its directions in radians (SI); the reply gives them as they came.
     let points = if degrees.is_empty() {
         json!(r.points)

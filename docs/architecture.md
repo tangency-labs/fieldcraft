@@ -230,6 +230,15 @@ Three checks keep the pin current:
    The model keeps the walls by persistent face names, and the surfaces are built again whenever
    the design is opened, after the defeatures and partitions and before the face merges and
    splits.
+   The vacuum that metal parts enclose becomes a body with `geometry.em_region.create`
+   (`fieldcraft-geometry::em_region`), closed across the opening of each waveguide port's flange
+   face and with faces named after the region (`region:<name>:port<N>`, `region:<name>:wall`),
+   so its sets outlive a change of the metal. The model keeps the metal and the picked faces, and
+   the body is built again after the midsurfaces, beside the metal, which stays; the command also
+   makes the sets, port and wall conditions, vacuum material and section on it. When the metal
+   changes the vacuum, or no longer encloses one, its mesh is cleared. `model.check` warns of a face
+   no electromagnetic condition is on (a magnetic wall to the solver) and of one whose condition the
+   step does not list; the solve warns of the second.
    `shell::field` computes a cross (4-RoSy) orientation field over the whole finished mesh, across
    faces and bodies, for the aligned quad meshers to come (#1353): extrinsic smoothing (Jakob et
    al. 2015) on a multiresolution hierarchy, curve tangents as hard constraints, colour phases

@@ -2,6 +2,7 @@ use crate::schema::ProblemKind;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use fieldcraft_geometry::partition::base_name;
 use fieldcraft_geometry::tagged_mesh;
 use fieldcraft_geometry::triangles;
 use fieldcraft_geometry::{Design, Shape, SurfaceMesh, design_file_limit, open_geometry};
@@ -145,6 +146,7 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
         fit.sets.clear();
         fit.seeds.clear();
     }
+    let errors: Vec<_> = design.errors.iter().map(|e| super::em_region::shown_error(s.units(), e)).collect();
     // What the reader noted, in plain words and the display units: each also a warning.
     let notes = import_notes.explain(s.units());
     let mut warnings: Vec<String> = notes
@@ -152,7 +154,7 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
         .map(|n| n.text.clone())
         .chain(import_notes.warnings)
         .chain(fallback_warning)
-        .chain(design.errors.iter().map(|e| e.warning()))
+        .chain(errors.iter().map(|e| e.warning()))
         .chain(names.warnings())
         // One a midsurface made is the person's own asking.
         .chain(surface_bodies.iter().filter(|b| !design.midsurfaces().iter().any(|m| m.body == **b)).map(|b| surface_body_note(b)))
@@ -161,10 +163,20 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
         let _ = s.model.set_instances(Vec::new());
         warnings.push(format!("the design's instances could not be synced ({e})"));
     }
+    warnings.extend(super::em_region::bare_warnings(&s.model, &design));
+    // The mesh of an electromagnetic region's body fills the vacuum of the metal as it was.
+    let refilled = match s.design.as_deref() {
+        Some(before) if !new_model => super::em_region::changed(&s.model, before, &design)?,
+        Some(_) => Vec::new(),
+        // Nothing to compare the new body with but what the file kept.
+        None => super::em_region::outdated(&s.model, &design, &s.em_shapes),
+    };
+    let cleared = super::replace::clear(&mut s.model, refilled.iter().map(String::as_str));
+    fit.mesh_bodies.retain(|b| !s.model.body_elements(b).is_empty());
     let out = json!({
         "name": design.name,
         "bodies": design.bodies.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(),
-        "errors": design.errors.iter().map(|e| json!({"feature": e.feature, "message": e.message, "bodies": e.bodies})).collect::<Vec<_>>(),
+        "errors": errors.iter().map(|e| json!({"feature": e.feature, "message": e.message, "bodies": e.bodies})).collect::<Vec<_>>(),
         // Shown with the open: a body that differs from the design is never silent.
         // So is a definition whose name the design no longer has, or one it now names otherwise.
         "warnings": warnings,
@@ -183,7 +195,7 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
     }
     s.design = Some(Arc::new(design));
     s.sources.design = Some(source);
-    Ok(out)
+    Ok(cleared.report_if_any(s, out))
 }
 
 /// What opening a surface body means for meshing: it is open by design, not broken.
@@ -225,7 +237,7 @@ fn fit(s: &Session, design: &Design) -> Fit {
     let sketches = super::names::SketchNames::new(design);
     let has = |body: &str| design.body(body).is_some() || s.surfaces.iter().any(|t| t.name == body) || sketches.has(body);
     let resolves = |r: &GeometryRef| match (&r.entity, design.body(&r.body)) {
-        (Entity::Face(face), Some(b)) => b.faces().iter().any(|f| &f.name == face),
+        (Entity::Face(face), Some(b)) => b.faces().iter().any(|f| f.name == *face || base_name(&f.name) == face),
         _ => sketches.resolves(r).unwrap_or_else(|| has(&r.body)),
     };
     let tagged: BTreeSet<&str> = s.model.classification().entities().iter().map(|r| r.body.as_str()).collect();
@@ -242,7 +254,7 @@ fn fit(s: &Session, design: &Design) -> Fit {
     };
     Fit {
         related,
-        mesh_bodies: tagged.into_iter().filter(|b| !has(b)).map(str::to_string).collect(),
+        mesh_bodies: tagged.into_iter().filter(|b| !has(b) && !s.model.body_elements(b).is_empty()).map(str::to_string).collect(),
         sets: s.model.sets().iter().filter(|(_, set)| !set.geometry.iter().all(resolves)).map(|(n, _)| n.clone()).collect(),
         seeds: s
             .model

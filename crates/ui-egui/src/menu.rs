@@ -1711,7 +1711,7 @@ mod tests {
 
     /// Delete… on every item the browser lists runs its kind's delete command once confirmed,
     /// and the item is gone: point masses, springs, size controls (mesh.size.clear), face
-    /// merges and absorbs, splits, stitches, defeatures, midsurfaces; a saved view and a render (view state,
+    /// merges and absorbs, splits, stitches, defeatures, midsurfaces, electromagnetic regions; a saved view and a render (view state,
     /// asked first too); a rigid wall at once, by its index (#A1-01–03, #A1-05, #A1-08).
     #[test]
     fn delete_on_each_kind_runs_its_delete_command() {
@@ -1732,6 +1732,7 @@ mod tests {
             Def::Stitch,
             Def::Defeature,
             Def::Midsurface,
+            Def::EmRegion,
             Def::InitialField,
             Def::MeshPlan,
             Def::Relaxation,
@@ -1740,7 +1741,7 @@ mod tests {
             crate::browser::tests::listed(&app).into_iter().filter(|t| !matches!(t, Target::Def(k, _) if !new.contains(k))).collect();
         // The render before the view it starts from.
         targets.sort_by_key(|t| matches!(t, Target::View(_)));
-        assert_eq!(targets.len(), 16, "{targets:?}");
+        assert_eq!(targets.len(), 17, "{targets:?}");
         for target in targets {
             let before = app.session.journal.len();
             let deleted = match &target {
@@ -1804,6 +1805,11 @@ mod tests {
         let params: Value = serde_json::from_str(&d.text).unwrap();
         assert_eq!((d.command, params["max_thickness"].as_f64()), ("geometry.midsurface", Some(4.0)), "{params}");
         assert_eq!(params["walls"], json!([{"a": "F1:+z", "b": "F1:-z"}]), "{params}");
+        app.close_dialog();
+        apply(&mut app, Target::Def(Def::EmRegion, "Air".into()), Action::Edit);
+        let d = app.dialog.as_ref().unwrap();
+        let params: Value = serde_json::from_str(&d.text).unwrap();
+        assert_eq!((d.command, params["ports"][0]["opening"][1].as_f64()), ("geometry.em_region.create", Some(10.0)), "{params}");
         app.close_dialog();
         // A mesh plan and a relaxation field are applied, not edited; an initial field is mapped
         // again under its name.

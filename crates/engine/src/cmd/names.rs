@@ -251,7 +251,7 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
-fn triangle_area(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> f64 {
+pub(super) fn triangle_area(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> f64 {
     let n = cross(sub(b, a), sub(c, a));
     0.5 * dot(n, n).sqrt()
 }
@@ -692,6 +692,8 @@ pub(crate) struct Report {
     pub(crate) mismatched: Vec<Mismatch>,
     /// Opening the design replaced the instances the file stored.
     pub(crate) instances_changed: bool,
+    /// Opening the design took the mesh of a vacuum it no longer has.
+    pub(crate) mesh_cleared: bool,
 }
 
 impl Report {
@@ -724,7 +726,7 @@ impl Report {
     }
 
     pub(crate) fn changed_model(&self) -> bool {
-        !self.renamed.is_empty() || self.instances_changed
+        !self.renamed.is_empty() || self.instances_changed || self.mesh_cleared
     }
 }
 
@@ -747,7 +749,7 @@ pub(crate) fn reconcile(model: &mut Model, framed: Option<&mut Model>, raw: &Des
         super::datum::partitioned(raw, model)?
     };
     let stale = stale_uses(model, &design);
-    Ok((design, Report { renamed, refused, stale, mismatched, instances_changed: false }))
+    Ok((design, Report { renamed, refused, stale, mismatched, instances_changed: false, mesh_cleared: false }))
 }
 
 #[cfg(test)]

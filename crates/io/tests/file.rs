@@ -1111,6 +1111,37 @@ fn run_settings_round_trip_and_are_checked() {
     assert!(fieldcraft_io::write_with(&f.model, &f.geometry, &f.journal, &f.journal_header, &f.view, &bad).is_err());
 }
 
+/// The shapes of the regions' bodies round trip in the manifest, outside the model part, and are
+/// checked.
+#[test]
+fn em_shapes_round_trip_and_are_checked() {
+    let f = sample();
+    let shape = fieldcraft_model::EmShape {
+        bounds: [[-0.1 - 0.2, 0.0, 0.0], [1.0, 2.0, 3.0]],
+        volume: 6.6,
+        area: 26.0,
+        centroid: [0.35, 1.0, 1.5],
+        faces: vec![fieldcraft_model::EmFace { centre: [1.0 / 3.0, 0.1 + 0.2, 0.0], area: 2.6, mark: [0.1; 3] }; 6],
+        ports: vec![[0.35, 1.0, 0.0]],
+    };
+    let em_shapes: fieldcraft_io::EmShapes = [("WG".to_string(), Some(shape)), ("Mine".to_string(), None)].into_iter().collect();
+    let extras = fieldcraft_io::Extras { em_shapes: em_shapes.clone(), ..Default::default() };
+    let bytes = fieldcraft_io::write_with(&f.model, &f.geometry, &f.journal, &f.journal_header, &f.view, &extras).unwrap();
+    assert_eq!(read(&bytes).unwrap().em_shapes, em_shapes);
+    assert_eq!(parts(&bytes)[1].1, parts(&bytes_of(&f))[1].1, "outside the definition");
+    assert!(!String::from_utf8(parts(&bytes_of(&f))[0].1.clone()).unwrap().contains("em_shapes"), "left out when empty");
+    type Edit = fn(&mut Value);
+    let edits: [(&str, Edit); 4] = [
+        ("a bad region name", |m| m["em_shapes"]["1 x"] = Value::Null),
+        ("an unknown key", |m| m["em_shapes"]["WG"]["mass"] = json!(1)),
+        ("too many ports", |m| m["em_shapes"]["WG"]["ports"] = json!(vec![[0, 0, 0]; fieldcraft_model::MAX_PORTS as usize + 1])),
+        ("too many regions", |m| (0..100).for_each(|i| m["em_shapes"][format!("R{i}")] = Value::Null)),
+    ];
+    for (what, edit) in edits {
+        assert!(read(&with_manifest(&bytes, edit)).is_err(), "{what}");
+    }
+}
+
 /// Frictionless and cylindrical supports and a remote displacement (a reference point, its
 /// coupling and a displacement on it) round trip; a cylindrical component left free is not
 /// written, and the boundary conditions a file held before them are written as they were, so

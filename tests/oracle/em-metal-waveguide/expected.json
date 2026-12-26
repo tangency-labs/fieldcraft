@@ -1,0 +1,98 @@
+{
+ "title": "S-parameters and copper loss of a flanged WR-90 waveguide given as a metal part",
+ "kind": "theory",
+ "source": "the matched line: S₂₁ = e^{−jβL} (time factor e^{jωt}), S₁₁ = 0, β = √(k² − (π/a)²) of TE10; conductor loss α_c = Rₛ / (a³ b β k η) · (2bπ² + a³k²), Rₛ = √(ω μ₀ / (2σ)); D. M. Pozar, Microwave Engineering, 4th ed., Wiley 2012, §3.3, eq. 3.96, §1.7, eq. 1.131, and §4.3",
+ "quantities": [
+  {
+   "id": "volume",
+   "quantity": "volume of the vacuum found in the metal, a·b·L (mm³)",
+   "measure": {
+    "from": "region",
+    "pointer": "/volume"
+   },
+   "value": 6967.728,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "planar faces: only rounding"
+  },
+  {
+   "id": "beta",
+   "quantity": "β of TE10 at 10 GHz from the size of the opening found (rad/mm)",
+   "measure": {
+    "from": "sweep",
+    "pointer": "/points/0/beta/0/0"
+   },
+   "value": 0.15823825631301972,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "closed form in the opening's width: only rounding"
+  },
+  {
+   "id": "s21_re",
+   "quantity": "real part of S₂₁ at 10 GHz, perfectly conducting walls",
+   "measure": {
+    "from": "sweep",
+    "pointer": "/points/0/s/1/0/0"
+   },
+   "value": 0.03475171036956004,
+   "tolerance": {
+    "absolute": 0.001
+   },
+   "reason": "mesh: at order 2 |S₂₁ − e^{−jβL}| is 4.4e-3, 3.2e-3, 5.7e-4 and 1.8e-4 at sizes 10, 6, 4 and 3 mm (README); 1e-3 is about five times the error at 3 mm"
+  },
+  {
+   "id": "s21_im",
+   "quantity": "imaginary part of S₂₁ at 10 GHz, perfectly conducting walls",
+   "measure": {
+    "from": "sweep",
+    "pointer": "/points/0/s/1/0/1"
+   },
+   "value": 0.9993959768912372,
+   "tolerance": {
+    "absolute": 0.001
+   },
+   "reason": "as s21_re"
+  },
+  {
+   "id": "s11_re",
+   "quantity": "real part of S₁₁ at 10 GHz, perfectly conducting walls",
+   "measure": {
+    "from": "sweep",
+    "pointer": "/points/0/s/0/0/0"
+   },
+   "value": 0.0,
+   "tolerance": {
+    "absolute": 0.001
+   },
+   "reason": "mesh: |S₁₁| is 4.6e-3, 1.3e-3, 2.6e-4 and 5.3e-5 at sizes 10, 6, 4 and 3 mm (README)"
+  },
+  {
+   "id": "s11_im",
+   "quantity": "imaginary part of S₁₁ at 10 GHz, perfectly conducting walls",
+   "measure": {
+    "from": "sweep",
+    "pointer": "/points/0/s/0/0/1"
+   },
+   "value": 0.0,
+   "tolerance": {
+    "absolute": 0.001
+   },
+   "reason": "as s11_re"
+  },
+  {
+   "id": "absorbed",
+   "quantity": "share of TE10's power copper walls absorb over 30 mm at 10 GHz, 1 − e^{−2 α_c L}",
+   "measure": {
+    "from": "copper",
+    "pointer": "/points/0/absorbed/0"
+   },
+   "value": 0.0007475821505543712,
+   "tolerance": {
+    "relative": 0.001
+   },
+   "reason": "mesh: the error is 0.53 %, 0.19 %, 0.069 % and 0.009 % at sizes 10, 6, 4 and 3 mm (README)"
+  }
+ ]
+}

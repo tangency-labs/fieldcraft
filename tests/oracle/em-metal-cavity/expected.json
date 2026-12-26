@@ -1,0 +1,98 @@
+{
+ "title": "Resonances of the cavity inside a closed metal block",
+ "kind": "theory",
+ "source": "f_mnp = c/2 · √((m/a)² + (n/b)² + (p/d)²); D. M. Pozar, Microwave Engineering, 4th ed., Wiley 2012, §6.3",
+ "quantities": [
+  {
+   "id": "volume",
+   "quantity": "volume of the vacuum found in the metal, a·b·d (mm³)",
+   "measure": {
+    "from": "region",
+    "pointer": "/volume"
+   },
+   "value": 3000.0,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "planar faces: only rounding"
+  },
+  {
+   "id": "f1",
+   "quantity": "resonance TE101 of the 20 × 10 × 15 mm cavity (Hz)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/0/frequency"
+   },
+   "value": 12491352416.67,
+   "tolerance": {
+    "relative": 0.002
+   },
+   "reason": "mesh: the largest error of the six modes at order 2 is 0.38 %, 0.15 %, 0.046 % and 0.010 % at sizes 6, 4, 3 and 2 mm (README); 0.2 % is about four times that at 3 mm"
+  },
+  {
+   "id": "f2",
+   "quantity": "resonance TM110 of the 20 × 10 × 15 mm cavity (Hz)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/1/frequency"
+   },
+   "value": 16758907880.74,
+   "tolerance": {
+    "relative": 0.002
+   },
+   "reason": "as f1"
+  },
+  {
+   "id": "f3",
+   "quantity": "resonance TE011 / TE201 of the 20 × 10 × 15 mm cavity (Hz)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/2/frequency"
+   },
+   "value": 18015284655.27,
+   "tolerance": {
+    "relative": 0.002
+   },
+   "reason": "as f1"
+  },
+  {
+   "id": "f4",
+   "quantity": "resonance TE011 / TE201 of the 20 × 10 × 15 mm cavity (Hz)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/3/frequency"
+   },
+   "value": 18015284655.27,
+   "tolerance": {
+    "relative": 0.002
+   },
+   "reason": "as f1; the mesh splits the pair by less than its error"
+  },
+  {
+   "id": "f5",
+   "quantity": "resonance TE111 / TM111 of the 20 × 10 × 15 mm cavity (Hz)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/4/frequency"
+   },
+   "value": 19512116232.78,
+   "tolerance": {
+    "relative": 0.002
+   },
+   "reason": "as f1"
+  },
+  {
+   "id": "f6",
+   "quantity": "resonance TE111 / TM111 of the 20 × 10 × 15 mm cavity (Hz)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/5/frequency"
+   },
+   "value": 19512116232.78,
+   "tolerance": {
+    "relative": 0.002
+   },
+   "reason": "as f1; the mesh splits the pair by less than its error"
+  }
+ ]
+}

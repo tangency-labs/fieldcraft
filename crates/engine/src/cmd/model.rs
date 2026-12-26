@@ -121,6 +121,10 @@ fn check(s: &mut Session, _: &Value) -> Result<Value> {
                 }
             }
         }
+        let forgotten = s.model.steps().iter().flat_map(|step| super::em_region::bare_in_step(&s.model, Some(design), &step.name));
+        for (subject, message) in super::em_region::bare(&s.model, design).into_iter().chain(forgotten) {
+            diagnostics.push(Diagnostic { severity: Severity::Warning, subject, message });
+        }
         for (body, n) in super::replace::stale(&s.model, design) {
             diagnostics.push(Diagnostic {
                 severity: Severity::Warning,

@@ -6,7 +6,7 @@ Every entry is a toolbar button. **Ready** entries run their command; **coming s
 shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,
 the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
-135 ready, 47 coming soon.
+136 ready, 47 coming soon.
 
 ## Geometry
 
@@ -28,6 +28,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Clean up | Defeature — Take small holes, fillets, chamfers and bosses out for meshing, from a proposal list with each one on or off | ready | `geometry.defeature`, `geometry.defeature.propose`, (`geometry.defeature.delete`) |
 | Clean up | Stitch — Close an imported surface's gaps under a tolerance: open points welded, T-junctions split | ready | `geometry.stitch`, (`geometry.stitch.delete`) |
 | Clean up | Midsurface — Turn a thin-walled solid into surfaces halfway through its walls for shell meshes, each with its thickness | ready | `geometry.midsurface`, `geometry.midsurface.propose`, (`geometry.midsurface.delete`) |
+| Electromagnetic | EM Region — Make the vacuum metal parts enclose a body, closed at its waveguide ports, with its sets, conditions and material | ready | `geometry.em_region.create`, (`geometry.em_region.delete`) |
 | Parts | Instances — Part instances placed from SolidCraft occurrences | ready | `assembly.instance`, (`assembly.instance.rename`) |
 | Parts | Set from Instance — A named geometry set holding the bodies of one part instance, or of every instance of a component | ready | `assembly.instance.set` |
 | Parts | Position — Move or rotate a part instance | coming soon (M7) |  |

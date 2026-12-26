@@ -102,6 +102,8 @@ pub enum Def {
     Defeature,
     /// A thin solid's walls as surfaces, in its place (`geometry.midsurface`).
     Midsurface,
+    /// The vacuum metal bodies enclose, as a body (`geometry.em_region.create`).
+    EmRegion,
     /// The temperature or stress the nodes start from (`model.initial_field.map`).
     InitialField,
     /// A body's saved hex-meshing plan (`mesh.plan`), applied by `mesh.plan.apply`.
@@ -113,7 +115,7 @@ pub enum Def {
 }
 
 impl Def {
-    pub const ALL: [Def; 28] = [
+    pub const ALL: [Def; 29] = [
         Def::Set,
         Def::Material,
         Def::Section,
@@ -138,6 +140,7 @@ impl Def {
         Def::Stitch,
         Def::Defeature,
         Def::Midsurface,
+        Def::EmRegion,
         Def::InitialField,
         Def::MeshPlan,
         Def::Relaxation,
@@ -173,6 +176,7 @@ impl Def {
             | Def::Stitch
             | Def::Defeature
             | Def::Midsurface
+            | Def::EmRegion
             | Def::InitialField
             | Def::MeshPlan
             | Def::Relaxation => return None,
@@ -207,6 +211,7 @@ impl Def {
             | Def::Stitch
             | Def::Defeature
             | Def::Midsurface
+            | Def::EmRegion
             | Def::InitialField
             | Def::MeshPlan
             | Def::Relaxation
@@ -241,6 +246,7 @@ impl Def {
             Def::Stitch => Collection::Stitch,
             Def::Defeature => Collection::Defeature,
             Def::Midsurface => Collection::Midsurface,
+            Def::EmRegion => Collection::EmRegion,
             Def::InitialField => Collection::InitialField,
             Def::MeshPlan => Collection::MeshPlan,
             Def::Relaxation => Collection::Relaxation,
@@ -276,6 +282,7 @@ impl Def {
             Def::Stitch => "stitch",
             Def::Defeature => "defeature",
             Def::Midsurface => "midsurface",
+            Def::EmRegion => "em_region",
             Def::InitialField => "initial_field",
             Def::MeshPlan => "mesh_plan",
             Def::Relaxation => "relaxation",
@@ -309,6 +316,7 @@ impl Def {
             Def::Stitch => "Stitch",
             Def::Defeature => "Defeature",
             Def::Midsurface => "Midsurface",
+            Def::EmRegion => "EM Region",
             Def::InitialField => "Initial Field",
             Def::MeshPlan => "Mesh Plan",
             Def::Relaxation => "Relaxation Field",
@@ -344,6 +352,7 @@ impl Def {
             Def::Stitch => "geometry.stitch",
             Def::Defeature => "geometry.defeature",
             Def::Midsurface => "geometry.midsurface",
+            Def::EmRegion => "geometry.em_region.create",
             // Mapped from the Loads entry (the catalogue has no entry of its own for it).
             Def::InitialField => "model.load.create",
             Def::MeshPlan => "mesh.plan",
@@ -355,8 +364,8 @@ impl Def {
 
     /// The command of this kind with `verb` (`create`, `edit`, `delete`); contacts are
     /// interactions, created as pairs or general contact; datums and partitions are geometry
-    /// (a datum's edit command depends on its kind: [`Def::edit`]). A size control, a
-    /// defeature and a midsurface are edited by making them again under their name, and size controls are
+    /// (a datum's edit command depends on its kind: [`Def::edit`]). A size control, a defeature,
+    /// a midsurface and an electromagnetic region are edited by making them again under their name, and size controls are
     /// deleted by `mesh.size.clear` ([`Def::delete_params`]). Face merges, splits, stitches,
     /// initial fields, mesh plans and relaxation fields cannot be edited ([`Def::edit_command`]);
     /// plans and fields are applied instead ([`Def::apply`]).
@@ -366,6 +375,8 @@ impl Def {
             (Def::SizeControl, "delete") => "mesh.size.clear".into(),
             (Def::Defeature, "create" | "edit") => "geometry.defeature".into(),
             (Def::Midsurface, "create" | "edit") => "geometry.midsurface".into(),
+            (Def::EmRegion, "create" | "edit") => self.icon().into(),
+            (Def::EmRegion, _) => format!("geometry.em_region.{verb}"),
             (Def::FaceMerge | Def::FaceSplit | Def::Stitch | Def::MeshPlan | Def::Relaxation, "create") => self.icon().into(),
             (
                 Def::FaceMerge | Def::FaceSplit | Def::Stitch | Def::Defeature | Def::Midsurface | Def::SizeControl | Def::MeshPlan | Def::Relaxation,
@@ -487,6 +498,7 @@ impl Def {
             | Def::Stitch
             | Def::Defeature
             | Def::Midsurface
+            | Def::EmRegion
             | Def::InitialField
             | Def::MeshPlan
             | Def::Relaxation => Vec::new(),
@@ -520,6 +532,7 @@ impl Def {
             Def::Stitch => m.stitches().len(),
             Def::Defeature => m.defeatures().len(),
             Def::Midsurface => m.midsurfaces().len(),
+            Def::EmRegion => m.em_regions().len(),
             Def::InitialField => m.initial_fields().len(),
             Def::MeshPlan => m.mesh_plans().len(),
             Def::Relaxation => m.relaxations().len(),
@@ -554,6 +567,7 @@ impl Def {
             Def::Stitch => m.stitches().iter().any(|f| f.name == name),
             Def::Defeature => m.defeatures().iter().any(|f| f.name == name),
             Def::Midsurface => m.midsurfaces().iter().any(|f| f.name == name),
+            Def::EmRegion => m.em_region(name).is_some(),
             Def::InitialField => m.initial_field(name).is_some(),
             Def::MeshPlan => m.mesh_plan(name).is_some(),
             Def::Relaxation => m.relaxation(name).is_some(),
@@ -588,6 +602,7 @@ impl Def {
             Def::Stitch => m.stitches().iter().map(|f| f.name.clone()).collect(),
             Def::Defeature => m.defeatures().iter().map(|f| f.name.clone()).collect(),
             Def::Midsurface => m.midsurfaces().iter().map(|f| f.name.clone()).collect(),
+            Def::EmRegion => m.em_regions().iter().map(|r| r.name.clone()).collect(),
             Def::InitialField => m.initial_fields().keys().cloned().collect(),
             Def::MeshPlan => m.mesh_plans().keys().cloned().collect(),
             Def::Relaxation => m.relaxations().keys().cloned().collect(),
@@ -605,6 +620,7 @@ pub fn definition_exists(m: &Model, kind: Def, name: &str) -> bool {
         Def::Stitch => m.stitches().iter().any(|f| f.name == name),
         Def::Defeature => m.defeatures().iter().any(|f| f.name == name),
         Def::Midsurface => m.midsurfaces().iter().any(|f| f.name == name),
+        Def::EmRegion => m.em_region(name).is_some(),
         Def::InitialField => m.initial_field(name).is_some(),
         Def::MeshPlan => m.mesh_plan(name).is_some(),
         Def::Relaxation => m.relaxation(name).is_some(),
@@ -647,6 +663,7 @@ pub fn definition(m: &Model, kind: Def, name: &str) -> Option<Value> {
             let walls: Vec<Value> = f.walls.iter().map(|[a, b]| json!({"a": a, "b": b})).collect();
             Ok(json!({"name": f.name, "body": f.body, "max_thickness": f.max_thickness, "walls": walls}))
         }
+        Def::EmRegion => Ok(fieldcraft_engine::cmd::em_region_params(m, name)?),
         // What they are, not their values (a value per node, a cell per relaxed element): their
         // making commands' parameters that they keep.
         Def::InitialField => {
@@ -1194,7 +1211,7 @@ fn mesh_rows(model: &Model) -> Vec<MeshRow> {
 
 /// What Geometry lists under the design: datum planes, axes and points, the partitions in the
 /// order they cut, then what is kept for meshing only: face merges and absorbs, face splits,
-/// stitches, defeatures and midsurfaces.
+/// stitches, defeatures and midsurfaces, and last the electromagnetic regions.
 fn geometry_items(m: &Model) -> Vec<Item> {
     let mut out = Vec::new();
     for (n, d) in m.datums() {
@@ -1233,6 +1250,10 @@ fn geometry_items(m: &Model) -> Vec<Item> {
     for f in m.midsurfaces() {
         let walls = crate::feature_graph::plural(f.walls.len(), "wall", "walls");
         out.push(Item::def(m, Def::Midsurface, &f.name, Some(format!("{} · {walls}", f.body))));
+    }
+    for r in m.em_regions() {
+        let ports = crate::feature_graph::plural(r.ports.len(), "port", "ports");
+        out.push(Item::def(m, Def::EmRegion, &r.name, Some(format!("vacuum · {ports}"))));
     }
     out
 }
@@ -1804,7 +1825,8 @@ pub(crate) mod tests {
 
     /// The impact sample (an explicit step with a rigid wall) holding one of every other kind
     /// the browser lists: a point mass, a spring, a size control, a face merge and an absorb, a
-    /// face split, a stitch, a defeature, a midsurface, a saved view and a render of it.
+    /// face split, a stitch, a defeature, a midsurface, an electromagnetic region, a saved view and a
+    /// render of it.
     pub(crate) fn every_kind() -> ModelApp {
         let mut app = ModelApp::new(Session::default());
         app.run_script(&fieldcraft_engine::sample::impact_mesh()).unwrap();
@@ -1835,6 +1857,8 @@ pub(crate) mod tests {
         m.set_defeature(fieldcraft_model::Defeature { name: "Small".into(), features: vec![3, 7] }).unwrap();
         let walls = vec![["F1:+z".to_string(), "F1:-z".to_string()]];
         m.set_midsurface(fieldcraft_model::Midsurface { name: "Thin".into(), body: "Base".into(), walls, max_thickness: 0.004 }).unwrap();
+        let port = fieldcraft_model::EmPort { port: 1, body: "Base".into(), face: "F1:-x".into(), opening: Some([0.0, 0.01, 0.0]) };
+        m.set_em_region(fieldcraft_model::EmRegion { name: "Air".into(), metal: vec!["Base".into()], ports: vec![port] }).unwrap();
         let warm = fieldcraft_model::InitialField::Temperature { values: [(1, 300.0)].into(), source: "moulding.fieldcraft".into() };
         m.set_initial_field("Warm", warm).unwrap();
         m.set_relaxation("Relax1", fieldcraft_model::Relaxation { bodies: vec!["Base".into()], cells: Vec::new(), reapply: false }).unwrap();
@@ -1887,6 +1911,7 @@ pub(crate) mod tests {
             Def::Stitch,
             Def::Defeature,
             Def::Midsurface,
+            Def::EmRegion,
             Def::Datum,
             Def::InitialField,
             Def::MeshPlan,
@@ -1902,7 +1927,7 @@ pub(crate) mod tests {
         assert!(listed.contains(&Target::View("Front".into())) && listed.contains(&Target::Render("Clip".into())));
         // Each kind sits in one place.
         let mut placed: Vec<Def> = GROUPS.iter().flat_map(|(_, _, k)| k.iter().copied()).collect();
-        placed.extend([Def::Datum, Def::Partition, Def::FaceMerge, Def::FaceSplit, Def::Stitch, Def::Defeature, Def::Midsurface]);
+        placed.extend([Def::Datum, Def::Partition, Def::FaceMerge, Def::FaceSplit, Def::Stitch, Def::Defeature, Def::Midsurface, Def::EmRegion]);
         placed.extend([Def::SizeControl, Def::MeshPlan, Def::Relaxation]);
         placed.sort_by_key(|k| format!("{k:?}"));
         let mut all = Def::ALL.to_vec();
@@ -1952,6 +1977,9 @@ pub(crate) mod tests {
         assert_eq!(definition(m, Def::Defeature, "Small").unwrap(), json!({"name": "Small", "features": [3, 7]}));
         let thin = definition(m, Def::Midsurface, "Thin").unwrap();
         assert_eq!(thin, json!({"name": "Thin", "body": "Base", "max_thickness": 0.004, "walls": [{"a": "F1:+z", "b": "F1:-z"}]}));
+        let air = definition(m, Def::EmRegion, "Air").unwrap();
+        let ports = json!([{"port": 1, "body": "Base", "face": "F1:-x", "opening": [0.0, 0.01, 0.0]}]);
+        assert_eq!(air, json!({"name": "Air", "metal": ["Base"], "ports": ports}));
     }
 
     /// The shapes a frame of the whole window at `size` paints, nested ones flattened.

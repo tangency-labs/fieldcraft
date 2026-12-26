@@ -121,6 +121,7 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     ("geometry.import.mesh", "mesh_body", ACCENT),
     ("geometry.export.step", "export", ACCENT),
     ("geometry.bodies", "body", ACCENT),
+    ("geometry.em_region.create", "boundary_fill", ACCENT),
     ("geometry.face.split", "split_face", ACCENT),
     ("assembly.instance", "component", ACCENT),
     ("assembly.instance.set", "select_components", ACCENT),

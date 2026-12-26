@@ -47,6 +47,7 @@ pub mod curves;
 pub mod cyclic;
 pub mod datums;
 pub mod discrete;
+pub mod em_regions;
 pub mod expression;
 pub mod fatigue;
 pub mod fluid_regions;
@@ -92,6 +93,7 @@ pub use curves::{TableRange, TemperatureDependent, TemperatureTable};
 pub use cyclic::CyclicSymmetry;
 pub use datums::{Datum, Partition};
 pub use discrete::{Direction, Mass, PointMass, ResolvedDirection, ResolvedMass, ResolvedSpring, Spring};
+pub use em_regions::{EmFace, EmPort, EmRegion, EmShape};
 pub use fatigue::{Counting, FatigueAssessment, Loading, MeanStress, StressMeasure};
 pub use fluid_regions::{Depth, FluidRegion, PeriodicPair, RegionBoundary, RegionCondition};
 pub use fluid_zones::{ActuatorDisk, Axis, Fan, FanDirection, PorousZone, Resistance};
@@ -305,6 +307,9 @@ pub struct Model {
     /// Midsurfaces that stand in for thin-walled solids, in the order they were made.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     midsurfaces: Vec<Midsurface>,
+    /// The vacuum bodies made from metal ones, in the order they were made.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    em_regions: Vec<EmRegion>,
     /// Placed part instances from the design's occurrences.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     instances: Vec<PartInstance>,
@@ -395,6 +400,8 @@ struct ModelData {
     defeatures: Vec<Defeature>,
     #[serde(default)]
     midsurfaces: Vec<Midsurface>,
+    #[serde(default)]
+    em_regions: Vec<EmRegion>,
     #[serde(default)]
     instances: Vec<PartInstance>,
     #[serde(default)]
@@ -535,6 +542,9 @@ impl TryFrom<ModelData> for Model {
         }
         for v in d.midsurfaces {
             m.set_midsurface(v)?;
+        }
+        for v in d.em_regions {
+            m.set_em_region(v)?;
         }
         if !d.instances.is_empty() {
             m.set_instances(d.instances)?;
@@ -696,6 +706,7 @@ impl Model {
             face_splits: self.face_splits.clone(),
             defeatures: self.defeatures.clone(),
             midsurfaces: self.midsurfaces.clone(),
+            em_regions: self.em_regions.clone(),
             instances: self.instances.clone(),
             fatigue: self.fatigue.clone(),
         }
@@ -748,7 +759,7 @@ impl Model {
     }
 
     /// Counts of each kind of definition, for summaries.
-    pub fn definition_counts(&self) -> [(&'static str, usize); 27] {
+    pub fn definition_counts(&self) -> [(&'static str, usize); 28] {
         [
             ("sets", self.sets.len()),
             ("materials", self.materials.len()),
@@ -777,6 +788,7 @@ impl Model {
             ("face_splits", self.face_splits.len()),
             ("defeatures", self.defeatures.len()),
             ("midsurfaces", self.midsurfaces.len()),
+            ("em_regions", self.em_regions.len()),
         ]
     }
 

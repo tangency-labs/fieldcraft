@@ -1,0 +1,6 @@
+[
+ {"command": "geometry.em_region.create", "params": {"name": "Cavity", "metal": ["Block"], "ports": []}, "id": "region"},
+ {"command": "mesh.tet.generate", "params": {"body": "Cavity", "size": 3}, "id": "mesh"},
+ {"command": "model.step.create", "params": {"name": "Modes", "procedure": {"type": "cavity", "modes": 6, "order": 2}, "boundary_conditions": ["Cavity_walls"]}},
+ {"command": "solve.cavity", "params": {"step": "Modes"}, "id": "modes"}
+]
