@@ -144,6 +144,24 @@ fn orthotropic_expansion_and_heat_loads_are_refused() {
 }
 
 #[test]
+fn a_submodel_boundary_condition_is_refused_by_name() {
+    let mut m = bar(ElementKind::Hex8, false, None);
+    let nodes = m.set("x1").unwrap().nodes.clone();
+    let cut = BoundaryCondition::Submodel {
+        target: Target::Set("x1".into()),
+        values: nodes.iter().map(|n| (*n, [1e-3, 0.0, 0.0])).collect(),
+        dofs: Dofs::try_from(vec![1, 2, 3]).unwrap(),
+        source: String::new(),
+    };
+    m.add_boundary_condition("Cut", cut).unwrap();
+    let mut step = m.steps()[0].clone();
+    step.boundary_conditions.insert("Cut".into());
+    m.replace_step(step).unwrap();
+    let e = solve_explicit(&m, None, &Limits::default()).unwrap_err().to_string();
+    assert!(e.contains("submodel boundary conditions (`Cut`) in explicit dynamics"), "{e}");
+}
+
+#[test]
 fn explicit_steps_start_without_initial_fields_and_say_so() {
     // An initial temperature at the load's temperature would leave no thermal strain if it
     // acted; explicit steps leave it out, so the bar still expands by α ΔT L, with a warning.

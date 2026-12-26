@@ -554,6 +554,7 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
     ("results.openfoam", &[("/spacing", Dim::Length), ("/end_time", Dim::Time), ("/max_speed", Dim::Velocity)]),
     ("model.initial_field.map", &[("/max_distance", Dim::Length), ("/tolerance", Dim::Length)]),
     ("model.amplitude.import_csv", &[("/time_range", Dim::Time)]),
+    ("model.boundary_condition.submodel", &[("/max_distance", Dim::Length), ("/tolerance", Dim::Length), ("/max_displacement", Dim::Length)]),
     (
         "interaction.bond.find",
         &[("/tolerance", Dim::Length), ("/pairs/*/tolerance", Dim::Length), ("/pairs/*/area", Dim::Area), ("/pairs/*/faces/*/area", Dim::Area)],

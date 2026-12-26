@@ -30,7 +30,28 @@ use crate::{Error, Result};
 const MAX_NEWTON: usize = 30;
 
 /// Newton stops when no natural coordinate moves by more than this.
-const NEWTON_TOLERANCE: f64 = 1e-13;
+pub const NEWTON_TOLERANCE: f64 = 1e-13;
+
+/// Largest `Σ_a Σ_i |∂N_i/∂ξ_a|` over the reference domain of every solid element [`Locator`]
+/// accepts:
+/// - `hex8`: `1` per axis (`∑ (1 + η c_b)(1 + ζ c_c)/4 = 1`), `3` total.
+/// - `wedge6`: `2 + 2 + 1 = 5` everywhere (`L_i ≥ 0, ∑ L_i = 1`).
+/// - `tet4`: constant `2` per axis, `6` total.
+/// - `tet10`: affine derivatives → convex on the reference simplex, attained at `(1,0,0), (0,1,0), (0,0,1)` (`28`).
+/// - `hex20`: per axis, the 8 corners sum `|2 ξ c₀ + η c₁ + ζ c₂ − 1| (1 + η c₁)(1 + ζ c₂)/8 ≤ 5`,
+///   the 4 along-axis midside nodes sum `2|ξ| ≤ 2`, and the remaining 8 midside nodes sum
+///   `(1 − η²) + (1 − ζ²) ≤ 2`; at most `9` per axis and at most `27` total (`< 28`).
+/// - `pyramid5`: in `u = ξ/(1−ζ), v = η/(1−ζ) ∈ [−1, 1]`, `∑ |∂corner_i/∂ξ| = 1`, `∂/∂η = 1`,
+///   `∑ |∂corner_i/∂ζ| = ∑ (1 − c₀c₁ u v)/4 = 1`, plus `∂N₄/∂ζ = 1`: `4` identically everywhere.
+/// - `pyramid13`: with `u = ξ/d, v = η/d ∈ [−1, 1]` and `d = 1 − ζ ∈ (0, 1]`, `N[4] = ζ(2ζ − 1)`
+///   (`|∂N₄/∂ζ| = |4ζ − 1| ≤ 3`) and `N[0..4] = −corner_i (1 + c₀ ξ + c₁ η)`
+///   (`∑ |∂N[0..4]/∂ζ| ≤ 3 − 2ζ`), giving `∑ |∂/∂ξ| ≤ 6 + |1 − 2ζ| ≤ 7`,
+///   `∑ |∂/∂η| ≤ 7`, and `∑ |∂/∂ζ| ≤ (3 − 2ζ) + |4ζ − 1| + 4(1 − ζ) + 4 = 11 − 6ζ + |4ζ − 1| ≤ 12`,
+///   or at most `26` total (`< 28`) all the way to the apex `ζ → 1`.
+///
+/// Together with [`NEWTON_TOLERANCE`], the mean-value theorem bounds the interpolation error from
+/// Newton's inverse map by `MAX_SHAPE_GRADIENT * NEWTON_TOLERANCE` of the nodal field's magnitude.
+pub const MAX_SHAPE_GRADIENT: f64 = 28.0;
 
 /// How far outside the reference element (in natural coordinates) a point still counts as
 /// inside: round-off on a face shared by two elements.
@@ -171,13 +192,99 @@ pub fn natural(ty: &ElementType, xyz: &[[f64; 3]], p: [f64; 3]) -> Option<([f64;
             break;
         }
     }
-    let clamped = project(ty.family, xi);
+    let mut clamped = project(ty.family, xi);
     let outside = (0..3).map(|k| (clamped[k] - xi[k]).abs()).fold(0.0, f64::max);
+    if outside > INSIDE {
+        // An outside query projected purely in natural coordinates can miss the true closest
+        // physical boundary point on a skewed or curved element; refine ‖x(ξ) − p‖² over the
+        // reference polyhedron via active-set projected Gauss–Newton with strict decrease.
+        let dist2 = |pt: [f64; 3]| (0..3).map(|k| (pt[k] - p[k]).powi(2)).sum::<f64>();
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let (mut x_cur, _) = position(clamped);
+        let mut best_d2 = dist2(x_cur);
+        let poly_faces = faces(ty.family);
+        for _ in 0..MAX_NEWTON {
+            let s = (ty.shape)(clamped);
+            let mut j = [[0.0; 3]; 3];
+            for (d, c) in s.derivatives().iter().zip(xyz) {
+                for a in 0..3 {
+                    for b in 0..3 {
+                        j[a][b] += d[a] * c[b];
+                    }
+                }
+            }
+            let r = [0, 1, 2].map(|k| x_cur[k] - p[k]);
+            let g = [0, 1, 2].map(|a| dot(j[a], r));
+            let mut active: Vec<[f64; 3]> =
+                poly_faces.iter().filter(|&&(n, b)| dot(n, clamped) >= b - INSIDE && dot(n, g) < 0.0).map(|&(n, _)| n).collect();
+            let mut gn_dir = None;
+            let mut sd_dir = [0.0; 3];
+            for _ in 0..3 {
+                let tangent = orthonormal_tangent(&active);
+                sd_dir = [0.0; 3];
+                for &t in &tangent {
+                    let s = -dot(t, g);
+                    for a in 0..3 {
+                        sd_dir[a] += s * t[a];
+                    }
+                }
+                if tangent.is_empty() || sd_dir == [0.0; 3] {
+                    break;
+                }
+                gn_dir = gauss_newton_tangent(&tangent, &j, &r).filter(|&d| dot(d, g) < 0.0);
+                if let Some(d) = gn_dir
+                    && let Some(&(n, _)) = poly_faces.iter().find(|&&(n, b)| dot(n, clamped) >= b - INSIDE && dot(n, d) > 0.0 && !active.contains(&n))
+                {
+                    active.push(n);
+                    continue;
+                }
+                break;
+            }
+            if sd_dir == [0.0; 3] {
+                break;
+            }
+            let jd = [0, 1, 2].map(|b| (0..3).map(|a| sd_dir[a] * j[a][b]).sum::<f64>());
+            let denom = dot(jd, jd);
+            let cauchy = (denom > 0.0).then(|| {
+                let scale = dot(sd_dir, sd_dir) / denom;
+                sd_dir.map(|v| v * scale)
+            });
+            let mut improved = false;
+            'search: for dir in [gn_dir, cauchy].into_iter().flatten() {
+                if !dir.iter().all(|v| v.is_finite()) {
+                    continue;
+                }
+                let max_dir = dir.iter().map(|v| v.abs()).fold(0.0, f64::max);
+                if max_dir <= NEWTON_TOLERANCE {
+                    continue;
+                }
+                let mut alpha = 1.0;
+                for _ in 0..MAX_NEWTON {
+                    if alpha * max_dir <= NEWTON_TOLERANCE {
+                        break;
+                    }
+                    let cand = project(ty.family, [0, 1, 2].map(|a| clamped[a] + alpha * dir[a]));
+                    let (x_cand, _) = position(cand);
+                    let d2 = dist2(x_cand);
+                    if d2 < best_d2 {
+                        let moved = (0..3).map(|a| (cand[a] - clamped[a]).abs()).fold(0.0, f64::max);
+                        clamped = cand;
+                        x_cur = x_cand;
+                        best_d2 = d2;
+                        improved = moved > NEWTON_TOLERANCE;
+                        break 'search;
+                    }
+                    alpha *= 0.5;
+                }
+            }
+            if !improved {
+                break;
+            }
+        }
+        return Some((clamped, best_d2.sqrt()));
+    }
     let (x, _) = position(clamped);
     let gap = (0..3).map(|k| (x[k] - p[k]).powi(2)).sum::<f64>().sqrt();
-    if outside > INSIDE {
-        return Some((clamped, gap));
-    }
     // Inside, unless Newton did not converge (then the clamped point says how far).
     let scale = bounds(xyz, 0.0);
     let size = (0..3).map(|k| scale[1][k] - scale[0][k]).fold(0.0, f64::max);
@@ -217,6 +324,112 @@ fn project(family: Family, xi: [f64; 3]) -> [f64; 3] {
             [a.clamp(-h, h), b.clamp(-h, h), z]
         }
     }
+}
+
+/// Half-space inequalities `n · ξ ≤ b` of a family's reference polyhedron.
+fn faces(family: Family) -> &'static [([f64; 3], f64)] {
+    match family {
+        Family::Hexahedron | Family::Quadrilateral => &[
+            ([-1.0, 0.0, 0.0], 1.0),
+            ([1.0, 0.0, 0.0], 1.0),
+            ([0.0, -1.0, 0.0], 1.0),
+            ([0.0, 1.0, 0.0], 1.0),
+            ([0.0, 0.0, -1.0], 1.0),
+            ([0.0, 0.0, 1.0], 1.0),
+        ],
+        Family::Tetrahedron => &[([-1.0, 0.0, 0.0], 0.0), ([0.0, -1.0, 0.0], 0.0), ([0.0, 0.0, -1.0], 0.0), ([1.0, 1.0, 1.0], 1.0)],
+        Family::Wedge => &[([-1.0, 0.0, 0.0], 0.0), ([0.0, -1.0, 0.0], 0.0), ([1.0, 1.0, 0.0], 1.0), ([0.0, 0.0, -1.0], 1.0), ([0.0, 0.0, 1.0], 1.0)],
+        Family::Triangle => &[([-1.0, 0.0, 0.0], 0.0), ([0.0, -1.0, 0.0], 0.0), ([1.0, 1.0, 0.0], 1.0)],
+        Family::Pyramid => {
+            &[([0.0, 0.0, -1.0], 0.0), ([1.0, 0.0, 1.0], 1.0), ([-1.0, 0.0, 1.0], 1.0), ([0.0, 1.0, 1.0], 1.0), ([0.0, -1.0, 1.0], 1.0)]
+        }
+    }
+}
+
+/// Orthonormal basis of the tangent subspace orthogonal to all `active` constraint normals.
+fn orthonormal_tangent(active: &[[f64; 3]]) -> Vec<[f64; 3]> {
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let mut normals: Vec<[f64; 3]> = Vec::new();
+    for &n in active {
+        let mut v = n;
+        for &q in &normals {
+            let c = dot(v, q);
+            for k in 0..3 {
+                v[k] -= c * q[k];
+            }
+        }
+        let len = dot(v, v).sqrt();
+        if len > INSIDE {
+            normals.push(v.map(|x| x / len));
+        }
+    }
+    let mut tangent = Vec::new();
+    for e in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] {
+        let mut v = e;
+        for &q in normals.iter().chain(&tangent) {
+            let c = dot(v, q);
+            for k in 0..3 {
+                v[k] -= c * q[k];
+            }
+        }
+        let len = dot(v, v).sqrt();
+        if len > INSIDE {
+            tangent.push(v.map(|x| x / len));
+        }
+    }
+    tangent
+}
+
+/// Exact reduced Gauss–Newton direction in the tangent subspace `tangent` without regularization;
+/// returns `None` when the reduced normal matrix is singular.
+fn gauss_newton_tangent(tangent: &[[f64; 3]], jac: &[[f64; 3]; 3], res: &[f64; 3]) -> Option<[f64; 3]> {
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let k = tangent.len();
+    if k == 0 {
+        return None;
+    }
+    let jt: Vec<[f64; 3]> = tangent.iter().map(|t| [0, 1, 2].map(|b| (0..3).map(|a| t[a] * jac[a][b]).sum::<f64>())).collect();
+    let alpha = match k {
+        1 => {
+            let g00 = dot(jt[0], jt[0]);
+            if g00 <= 0.0 {
+                return None;
+            }
+            vec![-dot(jt[0], *res) / g00]
+        }
+        2 => {
+            let (g00, g01, g11) = (dot(jt[0], jt[0]), dot(jt[0], jt[1]), dot(jt[1], jt[1]));
+            let (b0, b1) = (-dot(jt[0], *res), -dot(jt[1], *res));
+            let det = g00 * g11 - g01 * g01;
+            if det == 0.0 {
+                return None;
+            }
+            vec![(g11 * b0 - g01 * b1) / det, (g00 * b1 - g01 * b0) / det]
+        }
+        3 => {
+            let mut g = [[0.0; 3]; 3];
+            let mut b = [0.0; 3];
+            for r in 0..3 {
+                b[r] = -dot(jt[r], *res);
+                for c in 0..3 {
+                    g[r][c] = dot(jt[r], jt[c]);
+                }
+            }
+            let (inv, _) = inverse3(&g)?;
+            vec![0, 1, 2].into_iter().map(|r| (0..3).map(|c| inv[r][c] * b[c]).sum::<f64>()).collect()
+        }
+        _ => return None,
+    };
+    let mut dir = [0.0; 3];
+    for (a, t) in alpha.iter().zip(tangent) {
+        if !a.is_finite() {
+            return None;
+        }
+        for c in 0..3 {
+            dir[c] += a * t[c];
+        }
+    }
+    Some(dir)
 }
 
 /// The closest point of the corner simplex {x ≥ 0, Σ x ≤ 1} (two or three coordinates) to `x`:
@@ -389,5 +602,172 @@ mod tests {
         let p = simplex(&[1.0, 1.0, 1.0]);
         assert!(p.iter().all(|v| (v - 1.0 / 3.0).abs() < 1e-15));
         assert_eq!(simplex(&[2.0, -1.0]), [1.0, 0.0]);
+    }
+
+    /// `MAX_SHAPE_GRADIENT` bounds `Σ_a Σ_i |∂N_i/∂ξ_a|` across a fine grid covering every solid
+    /// element's reference domain (corners, edges, faces, interior, and near the pyramid apex).
+    #[test]
+    fn max_shape_gradient_bounds_every_solid_element() {
+        let mut worst = 0.0_f64;
+        for (kind, bound) in [
+            (ElementKind::Hex8, 3.0),
+            (ElementKind::Wedge6, 5.0),
+            (ElementKind::Tet4, 6.0),
+            (ElementKind::Tet10, 28.0),
+            (ElementKind::Hex20, 27.0),
+            (ElementKind::Pyramid5, 4.0),
+            (ElementKind::Pyramid13, 26.0),
+        ] {
+            let ty = element_type(kind).unwrap();
+            let mut samples = crate::Basis::of(kind).nodes().to_vec();
+            samples.push(centroid(ty.family));
+            let steps = 8usize;
+            for i in 0..=steps {
+                for j in 0..=steps {
+                    for k in 0..=steps {
+                        let (a, b, c) = (i as f64 / steps as f64, j as f64 / steps as f64, k as f64 / steps as f64);
+                        let xi = match ty.family {
+                            Family::Hexahedron => [2.0 * a - 1.0, 2.0 * b - 1.0, 2.0 * c - 1.0],
+                            Family::Tetrahedron => [a, (1.0 - a) * b, (1.0 - a) * (1.0 - b) * c],
+                            Family::Wedge => [a, (1.0 - a) * b, 2.0 * c - 1.0],
+                            Family::Pyramid => {
+                                let z = if k == steps { 0.9999 } else { c * 0.999 };
+                                let h = 1.0 - z;
+                                [(2.0 * a - 1.0) * h, (2.0 * b - 1.0) * h, z]
+                            }
+                            Family::Triangle | Family::Quadrilateral => continue,
+                        };
+                        samples.push(xi);
+                    }
+                }
+            }
+            for xi in samples {
+                let xi = if matches!(ty.family, Family::Pyramid) && xi[2] >= 1.0 { [0.0, 0.0, 0.9999] } else { xi };
+                let s = (ty.shape)(xi);
+                let l1: f64 = s.derivatives().iter().flatten().map(|d| d.abs()).sum();
+                assert!(l1 <= bound + 1e-12 && l1 <= MAX_SHAPE_GRADIENT + 1e-12, "{kind:?} at {xi:?}: {l1} > {bound}");
+                worst = worst.max(l1);
+            }
+        }
+        assert!((worst - MAX_SHAPE_GRADIENT).abs() < 1e-12, "worst {worst} vs {MAX_SHAPE_GRADIENT}");
+    }
+
+    #[test]
+    fn outside_query_on_skewed_hex_tet_wedge_and_curved_hex20_finds_closest_physical_point() {
+        let fine_boundary_distance = |ty: &ElementType, xyz: &[[f64; 3]], p: [f64; 3]| -> f64 {
+            let n = 40usize;
+            let mut best = f64::INFINITY;
+            let mut eval = |xi: [f64; 3]| {
+                let s = (ty.shape)(xi);
+                let mut x = [0.0; 3];
+                for (w, c) in s.values().iter().zip(xyz) {
+                    for q in 0..3 {
+                        x[q] += w * c[q];
+                    }
+                }
+                best = best.min((0..3).map(|q| (x[q] - p[q]).powi(2)).sum::<f64>().sqrt());
+            };
+            match ty.family {
+                Family::Hexahedron => {
+                    for u in 0..=n {
+                        for v in 0..=n {
+                            let (a, b) = (2.0 * u as f64 / n as f64 - 1.0, 2.0 * v as f64 / n as f64 - 1.0);
+                            for s in [-1.0, 1.0] {
+                                eval([s, a, b]);
+                                eval([a, s, b]);
+                                eval([a, b, s]);
+                            }
+                        }
+                    }
+                }
+                Family::Tetrahedron => {
+                    for u in 0..=n {
+                        for v in 0..=(n - u) {
+                            let (a, b) = (u as f64 / n as f64, v as f64 / n as f64);
+                            eval([0.0, a, b]);
+                            eval([a, 0.0, b]);
+                            eval([a, b, 0.0]);
+                            eval([a, b, 1.0 - a - b]);
+                        }
+                    }
+                }
+                Family::Wedge => {
+                    for u in 0..=n {
+                        let c = 2.0 * u as f64 / n as f64 - 1.0;
+                        for v in 0..=n {
+                            let t = v as f64 / n as f64;
+                            eval([t, 0.0, c]);
+                            eval([0.0, t, c]);
+                            eval([t, 1.0 - t, c]);
+                        }
+                    }
+                    for u in 0..=n {
+                        for v in 0..=(n - u) {
+                            let (a, b) = (u as f64 / n as f64, v as f64 / n as f64);
+                            eval([a, b, -1.0]);
+                            eval([a, b, 1.0]);
+                        }
+                    }
+                }
+                Family::Pyramid | Family::Triangle | Family::Quadrilateral => {}
+            }
+            best
+        };
+
+        // 1. Exact review example: affine hex x = a + b, y = b, z = c for a,b,c in [0, 1];
+        // p = (1.1, 1.2, 0.5) has closest boundary point (1.1, 1.0, 0.5) at distance 0.2.
+        let affine_hex = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [2.0, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [2.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0],
+        ];
+        let hit_affine = Locator::new(vec![(ElementKind::Hex8, affine_hex.clone())]).unwrap().locate([1.1, 1.2, 0.5], 0.21).unwrap();
+        assert!((hit_affine.distance - 0.2).abs() < 1e-12, "affine distance {}", hit_affine.distance);
+        let interp_x: f64 = hit_affine.weights.iter().zip(&affine_hex).map(|(w, c)| w * c[0]).sum();
+        assert!((interp_x - 1.1).abs() < 1e-12, "interp x {interp_x}");
+
+        // 2. Sheared hex8, skewed tet4, skewed wedge6, and curved-face hex20 vs fine boundary search.
+        let skewed_hex = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 1.0],
+            [2.0, 0.0, 1.0],
+            [2.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0],
+        ];
+        let skewed_tet = vec![[0.0, 0.0, 0.0], [1.0, 0.3, 0.0], [0.2, 1.0, 0.0], [0.5, 0.4, 1.0]];
+        let skewed_wedge = vec![[0.0, 0.0, 0.0], [1.0, 0.2, 0.0], [0.3, 1.0, 0.0], [0.6, 0.0, 1.0], [1.6, 0.2, 1.0], [0.9, 1.0, 1.0]];
+        let c8 =
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0]];
+        let mut curved_hex20 = c8.to_vec();
+        for (a, b) in [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)] {
+            let mut m = [0, 1, 2].map(|q| 0.5 * (c8[a][q] + c8[b][q]));
+            if a >= 4 && b >= 4 {
+                m[2] += 0.15;
+            }
+            curved_hex20.push(m);
+        }
+
+        for (kind, xyz, p, exact_tol) in [
+            (ElementKind::Hex8, skewed_hex, [0.5, 0.5, 0.7], Some((0.02_f64).sqrt())),
+            (ElementKind::Tet4, skewed_tet, [0.7, 0.7, 0.6], None),
+            (ElementKind::Wedge6, skewed_wedge, [0.9, 0.8, 0.5], None),
+            (ElementKind::Hex20, curved_hex20, [0.45, 0.35, 1.35], None),
+        ] {
+            let ty = element_type(kind).unwrap();
+            let hit = Locator::new(vec![(kind, xyz.clone())]).unwrap().locate(p, 1.0).unwrap();
+            let grid_min = fine_boundary_distance(ty, &xyz, p);
+            assert!(hit.distance <= grid_min + 1e-9, "{kind:?}: solver {} > grid {grid_min}", hit.distance);
+            if let Some(exact) = exact_tol {
+                assert!((hit.distance - exact).abs() < 1e-12, "{kind:?}: {} vs {exact}", hit.distance);
+            }
+        }
     }
 }

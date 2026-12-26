@@ -362,7 +362,7 @@ pub fn items(app: &ModelApp, target: &Target) -> Vec<kit::Item> {
             if def.rename_kind().is_some() {
                 push_entry(&mut items, target, true, "rename", "Rename…", Action::Rename);
             }
-            if duplicable(*def) {
+            if duplicable(*def) && def.edit_command(&app.session.model, name).is_some() {
                 push_entry(&mut items, target, true, "duplicate", "Duplicate…", Action::Duplicate);
             }
             if let Some((_, suppressed)) = suppression(app, *def, name) {

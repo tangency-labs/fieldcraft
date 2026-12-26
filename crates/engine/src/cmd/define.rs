@@ -84,6 +84,13 @@ macro_rules! definition_commands {
 fn fields_and_amplitude<T: DeserializeOwned>(p: &Value, what: &str) -> Result<(T, Option<String>)> {
     let mut obj = p.as_object().cloned().ok_or_else(|| EngineError::Params(format!("the parameters of a {what} are a JSON object")))?;
     obj.remove("name");
+    // Its values, one per node, are no form's fields: typed here they would skip the unit system.
+    if obj.get("type").and_then(Value::as_str) == Some("submodel") {
+        return Err(EngineError::invalid(
+            "type",
+            "a submodel boundary condition takes its displacements from a solved global step: use model.boundary_condition.submodel (`replace` changes one)",
+        ));
+    }
     let amplitude = match obj.remove("amplitude") {
         None | Some(Value::Null) => None,
         Some(Value::String(a)) if a.is_empty() => None,

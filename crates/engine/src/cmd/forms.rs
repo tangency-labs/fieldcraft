@@ -4632,6 +4632,25 @@ pub const INITIAL_FIELD_MAP: &[Field] = &[
 ];
 pub const INITIAL_FIELD_DELETE: &[Field] = &[reference("name", "Initial field", C::InitialField).req().help("The initial field to remove, by name.")];
 
+pub const SUBMODEL: &[Field] = &[
+    NAME,
+    reference("set", "Cut boundary set", C::Set).help("The local cut boundary set whose nodes take displacements from the global model.").req(),
+    text("step", "Global step").help("The solved static, coupled, or nonlinear static step in the global model.").req(),
+    path("file", "Global model", false)
+        .help("The .fc global model holding the step and its saved results; this model when empty.")
+        .hint("this model"),
+    int("frame", "Frame", 0, 1_000_000_000)
+        .help("Nonlinear static steps: the frame to map from; the final state when empty.")
+        .hint("the final state"),
+    multi("dofs", "Degrees of freedom", &[("1", "UX"), ("2", "UY"), ("3", "UZ")])
+        .help("Which translation degrees of freedom (1–3) to prescribe; all three when empty.")
+        .hint("all"),
+    positive("tolerance", "Tolerance", D::Length)
+        .help("How far outside the global mesh a boundary node may lie and still project onto the closest element.")
+        .hint("22.5° chord sagitta of global element size"),
+    flag("replace", "Replace").help("Replace an existing boundary condition of that name."),
+];
+
 const DRIVEN_STEP: Field =
     reference("step", "Step", C::SolvedStep).help("The solved driven step; the driven step shown when empty.").hint("the step shown");
 pub const RESULTS_SPARAMETERS: &[Field] = &[DRIVEN_STEP];
@@ -4805,6 +4824,8 @@ mod tests {
         "no relaxation field",
         "no saved view",
         "no render",
+        // A cut boundary needs a global mesh other than its own.
+        "give the global model's `file`",
     ];
 
     /// Fill top-level required names (a fresh one) and references (the first existing item).
@@ -4815,6 +4836,11 @@ mod tests {
                 continue;
             }
             match f.kind {
+                Kind::Text if f.key == "step" => {
+                    if let Some(n) = s.names(C::SolvedStep).first() {
+                        obj.insert(f.key.into(), json!(n));
+                    }
+                }
                 Kind::Text => {
                     obj.insert(f.key.into(), json!("Fresh"));
                 }

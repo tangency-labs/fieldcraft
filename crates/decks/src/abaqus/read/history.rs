@@ -839,6 +839,11 @@ fn boundary_identity(boundary: &BoundaryCondition) -> String {
         }
         BoundaryCondition::Absorbing { target } => format!("absorbing:{}", target_key(target)),
         BoundaryCondition::MatchedLayer { target, reflection } => format!("matched_layer:{}:{reflection:?}", target_key(target)),
+        BoundaryCondition::Submodel { target, values, dofs, .. } => {
+            let entries: Vec<String> =
+                values.iter().map(|(n, u)| format!("{n}:{:016x}:{:016x}:{:016x}", u[0].to_bits(), u[1].to_bits(), u[2].to_bits())).collect();
+            format!("submodel:{}:{:?}:{}", target_key(target), dofs.list(), entries.join(","))
+        }
         BoundaryCondition::Symmetry { target, plane } => {
             let plane = match plane {
                 Symmetry::X => "x".to_string(),
@@ -1802,6 +1807,9 @@ mod tests {
                 BoundaryCondition::MagneticPotential { target, value } => {
                     format!("magnetic_potential:{:?}:{value:?}", roundtrip_target_nodes(model, target))
                 }
+                BoundaryCondition::Submodel { target, values, dofs, .. } => {
+                    format!("submodel:{:?}:{dofs:?}:{values:?}", roundtrip_target_nodes(model, target))
+                }
             })
             .collect()
     }
@@ -2749,7 +2757,8 @@ mod tests {
                     | BoundaryCondition::Frictionless { .. }
                     | BoundaryCondition::Cylindrical { .. }
                     | BoundaryCondition::Absorbing { .. }
-                    | BoundaryCondition::MatchedLayer { .. } => {
+                    | BoundaryCondition::MatchedLayer { .. }
+                    | BoundaryCondition::Submodel { .. } => {
                         continue;
                     }
                 };

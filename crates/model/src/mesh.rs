@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, MAX_COORD, MAX_ELEMENTS, MAX_LABEL, MAX_NODES, Model, Result};
+use crate::{BoundaryCondition, Error, MAX_COORD, MAX_ELEMENTS, MAX_LABEL, MAX_NODES, Model, Result};
 
 /// A node: a point in model space.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -498,6 +498,7 @@ impl Model {
             }
         }
         self.relabel_step_nodes(&target);
+        self.relabel_submodels(&target);
         for (&from, &to) in map {
             if let Some(tag) = self.classification.nodes().get(&from).copied()
                 && !self.classification.nodes().contains_key(&to)
@@ -512,7 +513,8 @@ impl Model {
 
     /// Give nodes and elements new labels: `nodes[old]` and `elements[old]` (labels not listed
     /// keep theirs). Everything that names them follows: element connectivity, set members,
-    /// geometry tags and an arc-length step's displacement limit. The new labels must be valid,
+    /// geometry tags, a submodel boundary condition's values and an arc-length step's displacement
+    /// limit. The new labels must be valid,
     /// distinct, and no node may take a reference point's label (decks write reference points as
     /// nodes). Refused, with nothing changed, otherwise.
     pub fn renumber(&mut self, nodes: &BTreeMap<u32, u32>, elements: &BTreeMap<u32, u32>) -> Result<()> {
@@ -543,6 +545,7 @@ impl Model {
         if nodes.is_empty() && elements.is_empty() {
             return Ok(());
         }
+        self.relabel_submodels(&node);
         self.nodes = std::mem::take(&mut self.nodes).into_iter().map(|(l, n)| (node(l), n)).collect();
         self.elements = std::mem::take(&mut self.elements)
             .into_iter()
@@ -574,6 +577,38 @@ impl Model {
         }
         self.relabel_step_nodes(&node);
         Ok(())
+    }
+
+    /// The displacements submodel boundary conditions give by node, relabelled; live nodes stay
+    /// intact (survivor-first on merges) and stale entries never overwrite a relabelled live node.
+    fn relabel_submodels(&mut self, node: &dyn Fn(u32) -> u32) {
+        let live = &self.nodes;
+        for bc in self.boundary_conditions.values_mut() {
+            if let BoundaryCondition::Submodel { values, .. } = bc {
+                let mut kept_live = BTreeMap::new();
+                let mut moved_live = Vec::new();
+                let mut stale = Vec::new();
+                for (n, u) in std::mem::take(values) {
+                    let mapped = node(n);
+                    if live.contains_key(&n) {
+                        if mapped == n {
+                            kept_live.insert(n, u);
+                        } else {
+                            moved_live.push((mapped, u));
+                        }
+                    } else if !live.contains_key(&mapped) {
+                        stale.push((mapped, u));
+                    }
+                }
+                *values = kept_live;
+                for (n, u) in moved_live {
+                    values.entry(n).or_insert(u);
+                }
+                for (n, u) in stale {
+                    values.entry(n).or_insert(u);
+                }
+            }
+        }
     }
 
     /// The nodes steps name by label (an arc-length step's displacement limit), relabelled.
@@ -871,5 +906,46 @@ mod tests {
         let mut v = serde_json::to_value(&m).unwrap();
         v["elements"]["201"]["beam_orientation"] = serde_json::json!([0.0, 0.0, 1.0]);
         assert!(serde_json::from_value::<Model>(v).is_err());
+    }
+
+    /// A submodel boundary condition's displacements stay with their nodes, not their labels.
+    #[test]
+    fn submodel_values_follow_renumbered_and_merged_nodes() {
+        use crate::{Dofs, Set, Target};
+        let mut m = cube();
+        m.add_set("cut", Set { nodes: vec![1, 2, 3], ..Set::default() }).unwrap();
+        let cut = BoundaryCondition::Submodel {
+            target: Target::Set("cut".into()),
+            values: [(1, [1.0; 3]), (2, [2.0; 3]), (3, [3.0; 3])].into(),
+            dofs: Dofs::try_from(vec![1, 2, 3]).unwrap(),
+            source: String::new(),
+        };
+        m.add_boundary_condition("Cut", cut).unwrap();
+        let values = |m: &Model| match m.boundary_condition("Cut") {
+            Some(BoundaryCondition::Submodel { values, .. }) => values.iter().map(|(n, u)| (*n, u[0])).collect::<Vec<_>>(),
+            _ => panic!("the submodel boundary condition"),
+        };
+        // Nodes 1 and 2 swap labels and node 3 takes a new one.
+        m.renumber(&[(1, 2), (2, 1), (3, 30)].into(), &BTreeMap::new()).unwrap();
+        assert_eq!(values(&m), [(1, 2.0), (2, 1.0), (30, 3.0)]);
+        assert_eq!(m.set("cut").unwrap().nodes, [1, 2, 30]);
+        // Node 30 merges into a node without a value, then node 1 into one that keeps its own.
+        m.set_node(31, [1.0, 1.0, 0.0]).unwrap();
+        m.merge_nodes(&[(30, 31)].into()).unwrap();
+        assert_eq!(values(&m), [(1, 2.0), (2, 1.0), (31, 3.0)]);
+        m.remove_element(1).unwrap();
+        m.merge_nodes(&[(1, 2)].into()).unwrap();
+        assert_eq!(values(&m), [(2, 1.0), (31, 3.0)]);
+
+        // A stale destination key in `values` (node 99, not live) must not override live node 2 relabelled to 99.
+        let stale_bc = BoundaryCondition::Submodel {
+            target: Target::Set("cut".into()),
+            values: [(2, [7.0; 3]), (99, [-5.0; 3])].into(),
+            dofs: Dofs::try_from(vec![1, 2, 3]).unwrap(),
+            source: String::new(),
+        };
+        m.replace_boundary_condition("Cut", stale_bc).unwrap();
+        m.renumber(&[(2, 99)].into(), &BTreeMap::new()).unwrap();
+        assert_eq!(values(&m), [(99, 7.0)]);
     }
 }

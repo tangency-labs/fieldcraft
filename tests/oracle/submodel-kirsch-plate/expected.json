@@ -1,0 +1,41 @@
+{
+ "title": "Plate with a circular hole in tension, submodel around the hole (Kirsch)",
+ "kind": "theory",
+ "source": "Kirsch, Zeitschrift des VDI 42 (1898) 797–807; Timoshenko and Goodier, Theory of Elasticity, 3rd ed., 1970, §35",
+ "quantities": [
+  {
+   "id": "kt",
+   "quantity": "σ_xx at the top of the hole (0, 1, 0) in the local submodel over the remote stress",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "LocalTension",
+     "set": "local_top"
+    },
+    "pointer": "/nodes/0/stress/0"
+   },
+   "value": 3.0,
+   "tolerance": {
+    "relative": 0.02
+   },
+   "reason": "the reference is the infinite plate; the finite global plate (W = 60a, loaded ends 30a away) raises the peak by a few tenths of a percent, and the coarse global displacement transfer at r = 5a plus stress extrapolation to the hole surface add under 1%"
+  },
+  {
+   "id": "side",
+   "quantity": "σ_yy at the side of the hole (1, 0, 0) in the local submodel over the remote stress",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "LocalTension",
+     "set": "local_side"
+    },
+    "pointer": "/nodes/0/stress/1"
+   },
+   "value": -1.0,
+   "tolerance": {
+    "relative": 0.03
+   },
+   "reason": "infinite-plate value −S; finite width, coarse global transfer at r = 5a and surface extrapolation as for Kt, on a smaller value"
+  }
+ ]
+}

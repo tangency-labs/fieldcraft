@@ -156,7 +156,8 @@ fn the_threads_do_not_change_the_bits() {
 }
 
 /// What the step cannot solve is refused with an error, never solved past: a support on another
-/// body, a step that holds the body nowhere, a body with no size, too many points to read.
+/// body, displacements by mesh node, a step that holds the body nowhere, a body with no size, too many
+/// points to read.
 #[test]
 fn what_the_grid_cannot_solve_is_refused() {
     let mut elsewhere = model();
@@ -172,6 +173,20 @@ fn what_the_grid_cannot_solve_is_refused() {
     step.boundary_conditions.clear();
     unheld.replace_step(step).unwrap();
     assert!(matches!(solve_at(&unheld, &[]), Err(Error::Params(m)) if m.contains("holds body `Cube` nowhere")));
+
+    // Displacements given at a mesh's nodes: the grid has none.
+    let mut mapped = model();
+    let cut = BoundaryCondition::Submodel {
+        target: Target::Set("bottom".into()),
+        values: [(1, [0.0; 3])].into(),
+        dofs: fieldcraft_model::Dofs::try_from(vec![1, 2, 3]).unwrap(),
+        source: String::new(),
+    };
+    mapped.add_boundary_condition("Cut", cut).unwrap();
+    let mut step = mapped.steps().first().unwrap().clone();
+    step.boundary_conditions.insert("Cut".into());
+    mapped.replace_step(step).unwrap();
+    assert!(matches!(solve_at(&mapped, &[]), Err(Error::Refused(m)) if m.contains("`Cut` is not one the grid takes")));
 
     let options = Options::new(1.0);
     for diagonal in [0.0, -1.0, f64::NAN, f64::INFINITY] {
