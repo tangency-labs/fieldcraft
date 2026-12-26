@@ -219,6 +219,8 @@ pub struct Interface {
     /// The mid-side nodes of the quadratic secondary faces, the corners at their ends (indices in
     /// [`Interface::nodes`]) and their faces' α, for the nodal forces in the multiplier basis.
     mid_sides: Vec<((usize, usize, usize), f64)>,
+    /// A one-sided support instead of a pair: no main surface ([`one_sided`]).
+    stop: Option<one_sided::Stop>,
 }
 
 /// A contact's state carried from one converged increment to the next: per secondary node the
@@ -865,6 +867,33 @@ fn variables<T: Real>(xs: &[Vec3], xm: &[Vec3], var: impl Fn(f64, usize) -> T) -
     (s, m)
 }
 
+/// The mid-side nodes of quadratic secondary faces, the corners at their ends (indices in `nodes`)
+/// and their faces' α ([`Interface::in_multiplier_basis`]).
+#[allow(clippy::type_complexity)]
+fn mid_sides(owner: &str, secondary: &[Face], nodes: &[usize], label_of: impl Fn(usize) -> u32) -> Result<Vec<((usize, usize, usize), f64)>> {
+    // Each mid-side node with the node count of the faces it is on.
+    let mut mid_sides: BTreeMap<(usize, usize, usize), usize> = BTreeMap::new();
+    for f in secondary.iter().filter(|f| f.nodes.len() > 4) {
+        let index = |k: usize| f.nodes.get(k).and_then(|n| nodes.binary_search(n).ok());
+        let c = f.nodes.len() / 2;
+        for k in 0..c {
+            // Each edge once: two faces see it in opposite directions.
+            if let (Some(m), Some(a), Some(b)) = (index(c + k), index(k), index((k + 1) % c)) {
+                let count = *mid_sides.entry((m, a.min(b), a.max(b))).or_insert(f.nodes.len());
+                // A tri6 and a quad8 transform the basis by different α at the node: no
+                // single basis holds there, so its pressure would be wrong.
+                if count != f.nodes.len() {
+                    return Err(Error::NotSupported(format!(
+                        "{owner}: mid-side node {} is shared by a tri6 face and a quad8 face of the secondary surface (their multiplier bases differ there); mesh that surface with one kind of quadratic face, or make the other surface secondary",
+                        label_of(m)
+                    )));
+                }
+            }
+        }
+    }
+    Ok(mid_sides.into_iter().map(|(edge, count)| (edge, alpha(count))).collect())
+}
+
 impl Interface {
     /// The contact pairs of a model, ready for the nonlinear solver (initial overclosures
     /// adjusted or refused, and reported in `warnings`).
@@ -927,26 +956,7 @@ impl Interface {
             return Err(Error::Invalid(format!("contact `{name}`: the secondary faces at node {} have no area", label_of(i))));
         }
         let offset = vec![0.0; nodes.len()];
-        // Each mid-side node with the node count of the faces it is on.
-        let mut mid_sides: BTreeMap<(usize, usize, usize), usize> = BTreeMap::new();
-        for f in secondary.iter().filter(|f| f.nodes.len() > 4) {
-            let index = |k: usize| f.nodes.get(k).and_then(|n| nodes.binary_search(n).ok());
-            let c = f.nodes.len() / 2;
-            for k in 0..c {
-                // Each edge once: two faces see it in opposite directions.
-                if let (Some(m), Some(a), Some(b)) = (index(c + k), index(k), index((k + 1) % c)) {
-                    let count = *mid_sides.entry((m, a.min(b), a.max(b))).or_insert(f.nodes.len());
-                    // A tri6 and a quad8 transform the basis by different α at the node: no
-                    // single basis holds there, so its pressure would be wrong.
-                    if count != f.nodes.len() {
-                        return Err(Error::NotSupported(format!(
-                            "contact `{name}`: mid-side node {} is shared by a tri6 face and a quad8 face of the secondary surface (their multiplier bases differ there); mesh that surface with one kind of quadratic face, or make the other surface secondary",
-                            label_of(m)
-                        )));
-                    }
-                }
-            }
-        }
+        let mid_sides = mid_sides(&owner, &secondary, &nodes, label_of)?;
         Ok(Interface {
             name: name.to_string(),
             secondary,
@@ -958,7 +968,8 @@ impl Interface {
             offset,
             fixed: None,
             friction: (!contact.friction.is_frictionless()).then_some(contact.friction),
-            mid_sides: mid_sides.into_iter().map(|(edge, count)| (edge, alpha(count))).collect(),
+            mid_sides,
+            stop: None,
         })
     }
 
@@ -1176,6 +1187,9 @@ impl Interface {
         blocks: &mut Blocks,
     ) -> Result<State> {
         let multipliers = committed.multipliers.as_slice();
+        if let Some(stop) = &self.stop {
+            return Ok(stop.evaluate(&self.nodes, u, multipliers, band, tangent, internal, blocks));
+        }
         let pairs = self.pairs(mesh, u)?;
         let (weighted, support, corner_index) = self.sums(&pairs);
         let normal = normals(&pairs, &corner_index, &support);
@@ -1552,6 +1566,8 @@ impl Interface {
         worst
     }
 }
+
+mod one_sided;
 
 #[cfg(test)]
 mod normal_tests;

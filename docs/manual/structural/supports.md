@@ -1,21 +1,22 @@
-# Supports: frictionless, cylindrical and remote displacement
+# Supports: frictionless, cylindrical, one-sided and remote displacement
 
-Three supports for assembly studies hold a part where it rests on, turns in or is driven by
+Four supports for assembly studies hold a part where it rests on, turns in or is driven by
 something left out of the model. A **frictionless support** holds the motion normal to a set's
 faces, flat or curved, and leaves the motion along them free. A **cylindrical support** holds any of
 the radial, axial and tangential motions of a set's nodes about an axis, each at zero or at a value
-of its own. A **remote displacement** prescribes the translations and rotations of a point off the
-part that a face follows, rigidly or deformably. The first two are boundary condition types; the
-third is one command over a reference point, a coupling and a displacement boundary condition, the
+of its own. A **one-sided support** stops a set in one direction and lets it move away in the other,
+as a floor or a wall does. A **remote displacement** prescribes the translations and rotations of a point off the
+part that a face follows, rigidly or deformably. The first three are boundary condition types; the
+fourth is one command over a reference point, a coupling and a displacement boundary condition, the
 definitions [constraints and connectors](constraints-and-connectors.md) describe.
 
 | | |
 |---|---|
-| **Commands** | `model.boundary_condition.create` (`"type": "frictionless"`, `"type": "cylindrical"`), `model.boundary_condition.remote`, `model.step.activate` |
-| **Step procedure** | `"static"`, `"frequency"`, `"buckle"`, `"nonlinear_static"`, `"coupled_temperature_displacement"`; frictionless and cylindrical supports held at zero also `"explicit_dynamic"` |
-| **Solver** | `crates/solver` (`constraints::support_rows`), `crates/explicit` (`system`); the held directions in `crates/model` (`bcs`); CPU, f64 |
-| **Method** | Skew supports as linear multipoint constraints, eliminated by transformation (Cook, Malkus, Plesha & Witt 2002, §9.2; Abel & Shephard 1979); remote points by kinematic and distributing couplings (Heirman & Desmet 2010) |
-| **Verified by** | `crates/solver/tests/supports.rs`, `crates/model/src/bcs.rs` (unit tests), `crates/engine/src/cmd/supports.rs` (commands), `crates/io/tests/file.rs` (files) |
+| **Commands** | `model.boundary_condition.create` (`"type": "frictionless"`, `"type": "cylindrical"`, `"type": "one_sided"`), `model.boundary_condition.remote`, `model.step.activate` |
+| **Step procedure** | `"static"`, `"frequency"`, `"buckle"`, `"nonlinear_static"`, `"coupled_temperature_displacement"`; frictionless and cylindrical supports held at zero also `"explicit_dynamic"`; one-sided supports `"nonlinear_static"` only |
+| **Solver** | `crates/solver` (`constraints::support_rows`; one-sided: `contact::one_sided`), `crates/explicit` (`system`); the held directions in `crates/model` (`bcs`); CPU, f64 |
+| **Method** | Skew supports as linear multipoint constraints, eliminated by transformation (Cook, Malkus, Plesha & Witt 2002, §9.2; Abel & Shephard 1979); one-sided supports as mortar contact with a rigid plane by an augmented Lagrangian (Alart & Curnier 1991; Puso, Laursen & Solberg 2008); remote points by kinematic and distributing couplings (Heirman & Desmet 2010) |
+| **Verified by** | `crates/solver/tests/supports.rs`, `crates/solver/tests/one_sided.rs`, `crates/model/src/bcs.rs` (unit tests), `crates/engine/src/cmd/supports.rs` (commands), `crates/io/tests/file.rs` (files) |
 
 ## Synopsis
 
@@ -49,6 +50,19 @@ definitions [constraints and connectors](constraints-and-connectors.md) describe
 | `origin` | [x, y, z] | required | A point on the axis (a length). |
 | `axis` | [ax, ay, az] | required | The axis's direction, any finite non-zero vector. |
 | `radial`, `axial`, `tangential` | length \| `null` | free | The displacement held along each direction: away from the axis, along it, and along axis × radial. Left out or `null`, it is free; at least one is given. |
+
+**One-sided support** (`model.boundary_condition.create`, `"type": "one_sided"`):
+
+| Field | Value | Default | Meaning |
+|---|---|---|---|
+| `target` | `{"set"}` | required | What rests on the support: element faces, flat or curved; in a 2D model, element edges. With `blocked`, also nodes on no face (an edge, single points). A reference point is refused. |
+| `blocked` | [bx, by, bz] | the faces' normal | The direction the set cannot move in, any finite non-zero vector. Left out, each face is blocked along its own outward normal. |
+| `gap` | length | 0 | How far the set travels in the blocked direction before it touches. |
+
+For example, a foot on a floor: `{"name": "Floor", "type": "one_sided", "target": {"set": "feet"},
+"blocked": [0, 0, -1]}`. The nonlinear step's reply and results list the support with the contacts:
+which nodes are closed and open, their gap and pressure, and the total force. The reactions of the
+step include its force.
 
 **Remote displacement** (`model.boundary_condition.remote`):
 
@@ -164,7 +178,42 @@ The supports add no output of their own: the displacements, the reactions at the
 (`reaction`, and `reaction_total`) and, for a remote displacement, the reference point's motion
 and reaction (forces and moments about it) in `reference_points`.
 
+### One-sided support
+
+The set may move away from the stop but not past it: with b the blocked unit direction, g₀ the gap
+and p the pressure the stop puts on the set,
+
+```text
+g = g₀ − b · u ≥ 0,   p ≥ 0,   p g = 0
+```
+
+This is frictionless contact with a rigid plane, and it is solved as [contact](contact.md) is: the
+gap and the pressure are weighted over the faces with contact's multiplier basis, the pressure is
+p = ⟨λ − ε g⟩ with ⟨x⟩ = max(x, 0), and the multipliers λ take the pressures until every closed node
+is within 10⁻⁷ of its element's thickness of the stop. The plane is flat and fixed, so the gap is
+linear in the displacements in small and in large displacements, and its integrals are found once.
+
+The weighting is what makes quadratic elements work. Under an even pressure the corner nodes of a
+tri6 face carry no force and those of a quad8 face are pulled (∫ N_i dA = −A/12), so a rule that
+opens each node whose own reaction pulls would lift them off a support that presses evenly.
+
+A node on no face of the set carries a force instead of a pressure, by the same law at the node.
+Its reported pressure is zero, since it has no area; its force is in the reaction.
+
+A stop has one direction at each node. Faces that meet at an edge (normals more than 30° apart)
+need one support per side, or a direction.
+
 ## Verification
+
+`crates/solver/tests/one_sided.rs`, against closed forms:
+
+| Case | Reference | Tolerance |
+|---|---|---|
+| A block pressed evenly on its base, with a direction and with the normal, small and large displacements (hex8, hex20, tet4, tet10, wedge6) | Uniform stress, every node closed, reaction p A | 10⁻⁶, large displacements 10⁻⁵ |
+| A sprung bar pushed on, pulled off and moved across a gap (the same elements) | Two springs side by side; lift-off by F / k with no reaction | 10⁻⁴ |
+| A column pressed at an eccentricity e inside and outside the kern of its base (hex20, tet10, hex8) | All closed for e < b/6, part open beyond; force and moment balance | 10⁻⁶ |
+| A beam on three rests, loaded near one end (hex20) | Statics: the far rest lifts, the others share the load equally | 10⁻⁶ |
+| A tube under internal pressure in a rigid bore (hex8, hex20, tet10) | Lamé with u_r(b) = 0; a frictionless support | 3 % of the pressure, 2 % of the displacement |
 
 `crates/solver/tests/supports.rs`, against closed forms:
 
@@ -195,7 +244,12 @@ against `fixed`.
 
 ## Limitations
 
-- The decks (Abaqus, Nastran, LS-DYNA) do not write frictionless or cylindrical supports yet: each
+- One-sided supports act in nonlinear static steps only. Every other structural step refuses them,
+  as do arc-length control and the grid solve. They have no friction. A step that continues another
+  must have the same ones active.
+- A part that only rests on a one-sided support still needs its sideways motion held. If the load
+  tips it over or lifts it off altogether, nothing holds it and the step fails.
+- The decks (Abaqus, Nastran, LS-DYNA) do not write frictionless, cylindrical or one-sided supports yet: each
   writer refuses them by name. A remote displacement is written, as the reference point, coupling
   and boundary condition it is made of.
 - Explicit dynamics takes frictionless and cylindrical supports held at zero only; a non-zero
@@ -210,17 +264,22 @@ against `fixed`.
 
 ## Implementation
 
-- `crates/model/src/bcs.rs`: `BoundaryCondition::Frictionless` and `BoundaryCondition::Cylindrical`,
-  their checks, and `BoundaryCondition::held_directions` (the nodal normals and the cylindrical
+- `crates/model/src/bcs.rs`: `BoundaryCondition::Frictionless`, `BoundaryCondition::Cylindrical` and
+  `BoundaryCondition::OneSided`, their checks, and `BoundaryCondition::held_directions` (the nodal normals and the cylindrical
   directions, shared by every solver).
 - `crates/solver/src/constraints.rs`: `support_rows`, and the constants of rows with a value in
   `Reduction`.
+- `crates/solver/src/contact/one_sided.rs`: one-sided supports as contact with a rigid stop.
 - `crates/explicit/src/system.rs`: the held directions as velocity constraints, like inclined
   symmetry planes.
 - `crates/engine/src/cmd/supports.rs`: `model.boundary_condition.remote`.
 
 ## References
 
+- P. Alart, A. Curnier, *A mixed formulation for frictional contact problems prone to Newton like
+  solution methods*, CMAME 92:353–375, 1991.
+- M. A. Puso, T. A. Laursen, J. Solberg, *A segment-to-segment mortar contact method for quadratic
+  elements and large deformations*, CMAME 197:555–566, 2008.
 - R. D. Cook, D. S. Malkus, M. E. Plesha, R. J. Witt, *Concepts and Applications of Finite Element
   Analysis*, 4th ed., Wiley 2002, §9.2.
 - J. F. Abel, M. S. Shephard, *An algorithm for multipoint constraints in finite element analysis*,

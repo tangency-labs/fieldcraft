@@ -84,7 +84,7 @@ use serde::{Deserialize, Serialize};
 pub use amplitudes::{Amplitude, AmplitudePoint, AmplitudePoints, MAX_AMPLITUDE_POINTS, MAX_PERIODIC_TERMS, PeriodicTerm};
 pub use bcs::{BoundaryCondition, Dofs, MAGNETIC_POTENTIAL_DOF, MAX_PORTS, Symmetry, TEMPERATURE_DOF, Target};
 pub use bond::{Bond, Grip};
-pub use check::{Diagnostic, Resolved, ResolvedSet, Severity};
+pub use check::{Diagnostic, Resolved, ResolvedSet, Severity, one_sided_refusal};
 pub use connector::{Connector, ConnectorKind, ResolvedConnector};
 pub use constraints::{Coupling, CouplingKind, ReferencePoint};
 pub use contact::{Contact, ContactSurfaces, Friction, InitialPenetration};

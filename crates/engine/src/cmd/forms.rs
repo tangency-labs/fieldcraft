@@ -890,6 +890,19 @@ pub const BOUNDARY_CONDITION: &[Field] = &[
             ],
             ),
             variant(
+                "one_sided",
+                "One-sided support",
+                &[
+                    target("target", "Region")
+                        .help("What rests on the support: a set of element faces (in a 2D model, element edges), or with a direction also edges and single nodes. It may lift off; the support only pushes. Nonlinear static steps only.")
+                        .req(),
+                    xyz("blocked", "Blocked direction", D::None)
+                        .help("The direction the region cannot move in, such as 0, 0, -1 for a floor under it; its length does not matter. Empty: each face is blocked along its own outward normal.")
+                        .hint("empty: the faces' normal"),
+                    num("gap", "Gap", D::Length).help("How far the region travels in the blocked direction before it touches.").hint("0"),
+                ],
+            ),
+            variant(
                 "absorbing",
                 "Absorbing boundary",
                 &[target("target", "Faces")
@@ -911,7 +924,7 @@ pub const BOUNDARY_CONDITION: &[Field] = &[
             ),
         ],
     )
-    .help("What is held: everything fixed, given displacements, a symmetry plane, a temperature, a magnetic potential, a perfect conductor, a conductor, a waveguide port, an absorbing boundary, a matched layer, a frictionless support or a cylindrical support.")
+    .help("What is held: everything fixed, given displacements, a symmetry plane, a temperature, a magnetic potential, a perfect conductor, a conductor, a waveguide port, an absorbing boundary, a matched layer, a frictionless support, a cylindrical support or a one-sided support.")
     .req()
     .def("\"fixed\""),
     reference("amplitude", "Amplitude", C::Amplitude)

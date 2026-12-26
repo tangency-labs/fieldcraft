@@ -289,6 +289,21 @@ pub enum BoundaryCondition {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tangential: Option<f64>,
     },
+    /// A one-sided support, in nonlinear static steps: the target set rests against a rigid,
+    /// frictionless stop that it cannot pass, and may move away from. `blocked` is the direction
+    /// it cannot move in (not necessarily of unit length); left out, each face is blocked along
+    /// its own outward normal, as it is in the undeformed mesh. `gap` is the distance (a length)
+    /// it travels in the blocked direction before it touches. The stop only pushes: where the set
+    /// touches it the reaction is zero or against `blocked`, elsewhere there is none. A set's
+    /// element faces (in a 2D model, its element edges) carry a pressure field, the set's other
+    /// nodes a force each.
+    OneSided {
+        target: Target,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        blocked: Option<[f64; 3]>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        gap: f64,
+    },
     /// An open boundary on the faces of the target set, in driven electromagnetic steps: a wave
     /// leaving the model there is absorbed by the first-order condition
     /// n × curl E + j k n × (n × E) = 0 of an outgoing spherical wave, k the wavenumber of the
@@ -307,6 +322,10 @@ pub enum BoundaryCondition {
     /// the layer twice (its far side is a perfect conductor or an [`BoundaryCondition::Absorbing`]
     /// face): 1e-6 is −120 dB. Other steps ignore it.
     MatchedLayer { target: Target, reflection: f64 },
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
 }
 
 fn one() -> f64 {
@@ -604,6 +623,7 @@ impl BoundaryCondition {
             | BoundaryCondition::WaveguidePort { target, .. }
             | BoundaryCondition::Frictionless { target }
             | BoundaryCondition::Cylindrical { target, .. }
+            | BoundaryCondition::OneSided { target, .. }
             | BoundaryCondition::Absorbing { target }
             | BoundaryCondition::MatchedLayer { target, .. } => target,
         }
@@ -621,6 +641,7 @@ impl BoundaryCondition {
             | BoundaryCondition::WaveguidePort { .. }
             | BoundaryCondition::Frictionless { .. }
             | BoundaryCondition::Cylindrical { .. }
+            | BoundaryCondition::OneSided { .. }
             | BoundaryCondition::Absorbing { .. }
             | BoundaryCondition::MatchedLayer { .. } => Dofs::none(),
             BoundaryCondition::Fixed { .. } => Dofs::all(),
@@ -641,6 +662,7 @@ impl BoundaryCondition {
             BoundaryCondition::Temperature { value, .. } | BoundaryCondition::MagneticPotential { value, .. } => *value != 0.0,
             BoundaryCondition::Fixed { .. }
             | BoundaryCondition::Frictionless { .. }
+            | BoundaryCondition::OneSided { .. }
             | BoundaryCondition::Symmetry { .. }
             | BoundaryCondition::PerfectConductor { .. }
             | BoundaryCondition::Conductor { .. }
@@ -659,6 +681,21 @@ impl BoundaryCondition {
     /// cylindrical support) rather than global degrees of freedom.
     pub fn holds_directions(&self) -> bool {
         matches!(self, BoundaryCondition::Frictionless { .. } | BoundaryCondition::Cylindrical { .. })
+    }
+
+    /// Whether it blocks motion in one direction only (a one-sided support), which only a
+    /// nonlinear static step can open and close.
+    pub fn is_one_sided(&self) -> bool {
+        matches!(self, BoundaryCondition::OneSided { .. })
+    }
+
+    /// The unit direction a one-sided support blocks; `None` for one along its faces' normals and
+    /// for every other boundary condition.
+    pub fn blocked_direction(&self) -> Option<[f64; 3]> {
+        match self {
+            BoundaryCondition::OneSided { blocked, .. } => blocked.and_then(unit).map(snapped),
+            _ => None,
+        }
     }
 
     /// The translations a frictionless or cylindrical support holds, node by node (empty for every
@@ -717,7 +754,7 @@ impl BoundaryCondition {
             | BoundaryCondition::Absorbing { .. }
             | BoundaryCondition::MatchedLayer { .. } => None,
             // Their directions are not global degrees of freedom.
-            BoundaryCondition::Frictionless { .. } | BoundaryCondition::Cylindrical { .. } => None,
+            BoundaryCondition::Frictionless { .. } | BoundaryCondition::Cylindrical { .. } | BoundaryCondition::OneSided { .. } => None,
             BoundaryCondition::Displacement { values, .. } => values.get(usize::from(dof).checked_sub(1)?).copied().flatten(),
             _ => self.dofs().contains(dof).then_some(0.0),
         }
@@ -747,6 +784,17 @@ impl BoundaryCondition {
         }
         if let BoundaryCondition::Frictionless { target } = self {
             support_set(target, "frictionless support")?;
+        }
+        if let BoundaryCondition::OneSided { target, blocked, gap } = self {
+            support_set(target, "one-sided support")?;
+            if let Some(d) = blocked
+                && unit(*d).is_none()
+            {
+                return Err(Error::Invalid(format!("the direction a one-sided support blocks must be a finite, non-zero vector, got {d:?}")));
+            }
+            if !(gap.is_finite() && *gap >= 0.0) {
+                return Err(Error::Invalid(format!("a one-sided support's gap must be zero or a positive length, got {gap}")));
+            }
         }
         if let BoundaryCondition::Cylindrical { target, origin, axis, radial, axial, tangential } = self {
             support_set(target, "cylindrical support")?;
@@ -818,6 +866,11 @@ impl Model {
             )));
         }
         replace_existing(&mut self.boundary_conditions, "boundary condition", name, bc)
+    }
+
+    /// The first one-sided support that `step` lists.
+    pub fn one_sided_support<'s>(&self, step: &'s crate::Step) -> Option<&'s str> {
+        step.boundary_conditions.iter().find(|b| self.boundary_condition(b).is_some_and(BoundaryCondition::is_one_sided)).map(String::as_str)
     }
 
     /// The steps that list a boundary condition, as `step \`name\`` strings.
