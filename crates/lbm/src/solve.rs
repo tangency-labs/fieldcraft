@@ -395,9 +395,9 @@ pub fn solve_fluid_checkpointed(
         (setup.grid.len() as u64)
             .saturating_mul(if setup.thermal.is_some() { 96 } else { 80 })
             .saturating_add((setup.steps / s.window + 1).saturating_mul(q.saturating_mul(80).saturating_add(64)).saturating_mul(2))
-            // Up to three components per quantity, four running-statistic arrays, and their
-            // final mean/RMS report. Allow doubled Vec capacity as for the history above.
-            .saturating_add(if s.average_from.is_some() { q.saturating_mul(6 * 3 * 8 * 2) } else { 0 })
+            // Up to three components per quantity, four running-statistic arrays, their
+            // final mean/RMS report, and the block means with their precision. Allow doubled Vec capacity as for the history above.
+            .saturating_add(if s.average_from.is_some() { q.saturating_mul((6 + 4 * crate::statistics::MIN_BLOCKS as u64) * 3 * 8 * 2) } else { 0 })
     });
     let needed = flow
         .checkpoint_heap_bytes()?
@@ -736,6 +736,9 @@ fn run_checkpointed(
                 k as f64 * setup.time_step,
                 r.message.as_deref().unwrap_or("a monitored quantity blew up")
             )),
+            StopReason::MaxTime if setup.steady.as_ref().is_some_and(|s| s.rule.averaging.is_some_and(|a| a.target_error.is_some())) => {
+                warnings.push("the run did not stop on its target error within the step's length: every average must meet it in two windows in a row after the minimum time (see each one's `standard_error` and `stationary`); run longer or loosen the target".into());
+            }
             StopReason::MaxTime => warnings.push(format!(
                 "the flow did not reach steady state (relative changes below {:e}) within the step's length; run longer or loosen the tolerance",
                 r.tolerance

@@ -138,7 +138,7 @@ fn heated_smagorinsky_flow_retains_averages_before_and_after_the_start() {
                     tolerance: 1e-6,
                     min_time: None,
                     divergence: None,
-                    averaging: Some(Averaging { start }),
+                    averaging: Some(Averaging { start, target_error: None }),
                     monitors: vec![
                         FlowMonitor::Force { faces: vec![FluidBoundary::Box(BoxFace::YMax)] },
                         FlowMonitor::Heat { faces: vec![FluidBoundary::Box(BoxFace::YMax)] },
@@ -174,7 +174,7 @@ fn averaged_steady_stop_and_parallel_flow_resume_across_thread_counts() {
             min_time: None,
             divergence: None,
             monitors: vec![],
-            averaging: Some(Averaging { start: 17.0 }),
+            averaging: Some(Averaging { start: 17.0, target_error: None }),
         });
     }
     let m = model(1.0, 0.1, d, p);
@@ -183,6 +183,37 @@ fn averaged_steady_stop_and_parallel_flow_resume_across_thread_counts() {
     assert_eq!(normal.stats.steps, 64);
     assert_eq!(normal.steady.as_ref().unwrap().averages[0].samples, 24);
     parity(&m, &[]);
+}
+
+/// #915: the block means behind an average's error are saved with it, so a resumed run meets its target error at the
+/// same step, also once the blocks have joined and grown.
+#[test]
+fn a_target_error_stops_a_resumed_run_at_the_same_step() {
+    for (min_time, steps) in [(None, 56), (Some(200.0), 200)] {
+        let mut d = domain([0.0; 3], [2.0; 3], 1.0);
+        for f in BoxFace::ALL {
+            *d.faces.get_mut(f) = FaceCondition::Periodic {};
+        }
+        let mut p = step(300.0, 1.0, None);
+        if let Procedure::Fluid { steady, .. } = &mut p {
+            // A sample every step, 40 of them from step 5 on; the flow is at rest.
+            *steady = Some(Steady {
+                window: Some(8.0),
+                tolerance: 1e-6,
+                min_time,
+                divergence: None,
+                monitors: vec![],
+                averaging: Some(Averaging { start: 5.0, target_error: Some(0.1) }),
+            });
+        }
+        let m = model(1.0, 0.1, d, p);
+        let normal = solve_fluid(&m, None, &[], &Limits::default()).unwrap();
+        let report = normal.steady.as_ref().unwrap();
+        assert_eq!((report.reason, normal.stats.steps), (fieldcraft_lbm::StopReason::Steady, steps));
+        assert_eq!(report.averages[0].samples, steps - 4);
+        assert!(report.averages[0].precision.blocks >= 40, "{:?}", report.averages);
+        parity(&m, &[]);
+    }
 }
 
 #[test]

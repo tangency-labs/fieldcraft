@@ -2011,6 +2011,18 @@ const PROCEDURE: Field = variants(
                         rows("monitors", "Also monitor", FLOW_MONITOR)
                             .help("Quantities watched besides the velocity (and temperature) residual: mass flow through a box face, force or heat on walls, the mean temperature.")
                             .hint("the residuals only"),
+                        group(
+                            "averaging",
+                            "Average a fluctuating flow",
+                            &[
+                                positive("start", "Average from", D::Time).help("Flow time the running means begin at, after the start-up.").req(),
+                                between("target_error", "Target error", D::None, 0.0, 1.0)
+                                    .help("Stop when the 95 % interval of every mean is within this fraction of the mean and no mean drifts, in place of the tolerance.")
+                                    .hint("off: the tolerance decides"),
+                            ],
+                        )
+                        .help("For a turbulent or periodic flow: what must settle is each quantity's running mean.")
+                        .hint("off"),
                     ],
                 )
                 .help("Stop on its own once the flow stops changing; End time or Steps is then the longest it runs.")
