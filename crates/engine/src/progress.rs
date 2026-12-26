@@ -39,6 +39,8 @@ pub enum Stage {
     Loads,
     /// A fluid model's box of cells ([`Stage::FLUID`]).
     FluidDomain,
+    /// The bodies in that box that are solid, and what they conduct heat with.
+    Solids,
     /// What moves its fluid, and where that enters and leaves.
     Flow,
     /// What heats or cools it, when its domain has heat.
@@ -65,8 +67,8 @@ impl Stage {
     ];
 
     /// The stages of a fluid model.
-    pub const FLUID: [Stage; 8] =
-        [Stage::Geometry, Stage::Material, Stage::FluidDomain, Stage::Flow, Stage::Heat, Stage::Step, Stage::Solve, Stage::Results];
+    pub const FLUID: [Stage; 9] =
+        [Stage::Geometry, Stage::Material, Stage::FluidDomain, Stage::Solids, Stage::Flow, Stage::Heat, Stage::Step, Stage::Solve, Stage::Results];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -79,6 +81,7 @@ impl Stage {
             Stage::BoundaryConditions => "Boundary conditions",
             Stage::Loads => "Loads",
             Stage::FluidDomain => "Fluid domain",
+            Stage::Solids => "Solid bodies",
             Stage::Flow => "Inlets & outlets",
             Stage::Heat => "Heat sources",
             Stage::Step => "Step",
@@ -90,6 +93,7 @@ impl Stage {
     /// The command it starts.
     fn command(self) -> &'static str {
         match self {
+            Stage::Solids => "model.fluid_domain.solid",
             Stage::Flow => "model.fluid_domain.boundary",
             Stage::Heat => "model.fluid_domain.thermal_boundary",
             _ => self.requirement().provider(),
@@ -122,7 +126,7 @@ impl Stage {
             Stage::Sets => Requirement::Set,
             Stage::BoundaryConditions => Requirement::BoundaryCondition,
             Stage::Loads => Requirement::Load,
-            Stage::FluidDomain | Stage::Flow | Stage::Heat => Requirement::FluidDomain,
+            Stage::FluidDomain | Stage::Solids | Stage::Flow | Stage::Heat => Requirement::FluidDomain,
             Stage::Step => Requirement::Step,
             Stage::Solve => Requirement::Result,
             Stage::Results => Requirement::ResultsShown,
@@ -209,6 +213,7 @@ impl Session {
                 let (warned, missing) = warned.unzip();
                 let done = match stage {
                     Stage::Geometry => r.met(self) || analysable,
+                    Stage::Solids => domains.values().any(|d| !d.obstacles.is_empty()),
                     Stage::Flow => missing.is_none(),
                     Stage::Heat => has_heat && missing.is_none(),
                     _ => r.met(self),
@@ -216,7 +221,7 @@ impl Session {
                 let optional = match stage {
                     Stage::Geometry => fluid,
                     Stage::Heat => !has_heat,
-                    Stage::Prepare => true,
+                    Stage::Prepare | Stage::Solids => true,
                     Stage::Material | Stage::Section => elementless,
                     Stage::BoundaryConditions => dynamic_only,
                     Stage::Loads => modal_only || driven || dynamic_only,
@@ -376,6 +381,7 @@ mod tests {
                 (Stage::Geometry, Optional),
                 (Stage::Material, Done),
                 (Stage::FluidDomain, Done),
+                (Stage::Solids, Optional),
                 (Stage::Flow, Next),
                 (Stage::Heat, Optional),
                 (Stage::Step, Todo),
@@ -396,6 +402,49 @@ mod tests {
         run(&mut s, "model.step.create", json!({"name": "Flow", "procedure": {"type": "fluid", "domain": "Duct", "steps": 10, "frames": 1}}));
         assert_eq!(at(&s, Stage::Solve).status, Next);
         assert_eq!(s.progress().len(), Stage::FLUID.len());
+    }
+
+    /// The setup's own commands, one stage after the other, make the model that one `create` with everything makes; the
+    /// check names what is missing on the way (#840).
+    #[test]
+    fn the_guided_setup_makes_the_model_of_one_command() {
+        let materials = |s: &mut Session| {
+            s.execute("model.units", &json!({"system": "m-kg-s-N-Pa"})).unwrap();
+            let heat = json!({"conductivity": 10, "specific_heat": 1000});
+            let oil = json!({"name": "Oil", "density": 1000, "fluid": {"type": "newtonian", "viscosity": 1}, "thermal": heat});
+            s.execute("model.material.create", &oil).unwrap();
+            s.execute("model.material.create", &json!({"name": "Silicon", "density": 2330, "thermal": heat})).unwrap();
+        };
+        let step = json!({"name": "Run", "procedure": {"type": "fluid", "domain": "Duct", "steps": 10, "frames": 1}});
+        let (mut guided, mut whole) = (Session::default(), Session::default());
+        materials(&mut guided);
+        materials(&mut whole);
+        let next = |s: &Session| s.progress().into_iter().find(|st| st.status == Next).map(|st| (st.stage, st.command));
+        let run = |s: &mut Session, command: &str, mut params: Value| {
+            params["domain"] = json!("Duct");
+            s.execute(command, &params).unwrap()
+        };
+        let duct = json!({"name": "Duct", "material": "Oil", "min": [0, 0, 0], "max": [2, 1, 0.5], "spacing": 0.125});
+        guided.execute("model.fluid_domain.create", &duct).unwrap();
+        run(&mut guided, "model.fluid_domain.solid", json!({"body": "Die", "material": "Silicon"}));
+        assert_eq!(next(&guided), Some((Stage::Flow, "model.fluid_domain.boundary")));
+        let r = run(&mut guided, "model.fluid_domain.flow_rate", json!({"face": "x_min", "volume_flow": 0.05}));
+        assert!((r["velocity"][0].as_f64().unwrap() - 0.1).abs() < 1e-12, "{r}");
+        run(&mut guided, "model.fluid_domain.boundary", json!({"at": "x_max", "condition": {"type": "pressure", "pressure": 0}}));
+        assert_eq!(next(&guided), Some((Stage::Heat, "model.fluid_domain.power")), "an unpowered solid is still to do");
+        run(&mut guided, "model.fluid_domain.power", json!({"body": "Die", "power": 5}));
+        assert_eq!(next(&guided).map(|n| n.0), Some(Stage::Step), "{:?}", guided.progress());
+        guided.execute("model.step.create", &step).unwrap();
+
+        let mut all = duct;
+        all["obstacles"] = json!(["Die"]);
+        all["faces"] = json!({"x_min": {"type": "velocity", "velocity": [0.1, 0, 0]}, "x_max": {"type": "pressure", "pressure": 0}});
+        all["thermal"] = json!({"solids": [{"body": "Die", "material": "Silicon", "power": 5}]});
+        whole.execute("model.fluid_domain.create", &all).unwrap();
+        whole.execute("model.step.create", &step).unwrap();
+        let domain = |s: &Session| s.model.fluid_domain("Duct").cloned().unwrap();
+        assert_eq!(domain(&guided), domain(&whole));
+        assert_eq!(guided.model.steps(), whole.model.steps());
     }
 
     /// A fluid sample is an example to start from: every stage is done and only the solve is left.

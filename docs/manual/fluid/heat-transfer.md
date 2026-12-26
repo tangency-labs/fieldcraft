@@ -11,7 +11,7 @@ against its limit.
 
 | | |
 |---|---|
-| **Commands** | `model.fluid_domain.create` / `.edit` (`thermal`), `model.fluid_domain.thermal_boundary`, `model.fluid_domain.limit`, `model.fluid_domain.power`, `model.material.phase_change`, `solve.fluid`, `solve.probe` |
+| **Commands** | `model.fluid_domain.create` / `.edit` (`thermal`), `model.fluid_domain.solid`, `model.fluid_domain.thermal_boundary`, `model.fluid_domain.limit`, `model.fluid_domain.power`, `model.material.phase_change`, `solve.fluid`, `solve.probe` |
 | **Step procedure** | `"fluid"` on a domain with `thermal` settings |
 | **Solver** | `crates/lbm` (CPU, f64); `crates/lbm-gpu` (GPU, f32), conducting solids and contacts included |
 | **Method** | D3Q7 passive scalar with two relaxation times (Krüger et al. 2017; Ginzburg 2005); cell-centred finite-volume conduction in solids (Patankar 1980) coupled through anti-bounce-back links (Li, Mei & Klausner 2013) |
@@ -35,15 +35,18 @@ against its limit.
 ```
 
 `model.fluid_domain.create` (or `.edit`) takes the domain; the numbers are in the display units
-(the default mm-t-s-N-MPa, with temperatures in °C). Single boundaries, limits and powers change with:
+(the default mm-t-s-N-MPa, with temperatures in °C). Single boundaries, solids, limits and powers change with:
 
 ```json
 {"domain": "Box", "at": "x_min", "condition": {"type": "adiabatic"}}
+{"domain": "Box", "body": "Die", "material": "Silicon"}
 {"domain": "Box", "body": "Die", "limit": 95}
 {"domain": "Box", "body": "Die", "power": 5000}
 ```
 
-(`model.fluid_domain.thermal_boundary`, `model.fluid_domain.limit` and `model.fluid_domain.power`). A fluid step on the domain
+(`model.fluid_domain.thermal_boundary`, `model.fluid_domain.solid`, `model.fluid_domain.limit` and
+`model.fluid_domain.power`). `model.fluid_domain.solid` also makes the body an obstacle and, for the first one, turns the
+domain's heat on with the defaults below. A fluid step on the domain
 (`model.step.create`, `"type": "fluid"`) solves the flow and the heat together.
 
 ## Parameters

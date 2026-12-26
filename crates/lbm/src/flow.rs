@@ -1536,18 +1536,8 @@ impl Flow {
                         FaceCondition::Velocity { velocity, profile } => {
                             let mut scale = 1.0;
                             if profile == Profile::Parabolic {
-                                for t in [t1, t2].into_iter().filter(|t| !periodic[*t]) {
-                                    let s = (ijk[t] as f64 + 0.5) / grid.cells[t] as f64;
-                                    // A symmetry plane at one end is the middle of the whole
-                                    // model's profile (the half of a channel); at both, the
-                                    // direction is unbounded, as a periodic one.
-                                    let s = match (is_symmetry(BoxFace::of(t, false)), is_symmetry(BoxFace::of(t, true))) {
-                                        (false, false) => s,
-                                        (false, true) => s / 2.0,
-                                        (true, false) => 0.5 + s / 2.0,
-                                        (true, true) => 0.5,
-                                    };
-                                    scale *= 4.0 * s * (1.0 - s);
+                                for t in [t1, t2] {
+                                    scale *= domain.faces.parabolic(t, ijk[t] as u64, grid.cells[t] as u64);
                                 }
                             }
                             Target::Velocity(setup.to_lattice(velocity).map(|v| v * scale))

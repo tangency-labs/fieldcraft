@@ -34,7 +34,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Parts | Pattern — Linear or circular copies of a part instance | coming soon (M7) |  |
 | Regions | Set — A set of nodes, elements and faces, or of named geometry that survives remeshing | ready | `model.set.create`, `model.set.edit`, `model.set.delete`, `model.set.resolve`, `mesh.on_geometry` |
 | Regions | Reference Point — A reference point for couplings, loads and boundary conditions | ready | `model.reference_point.create`, `model.reference_point.edit`, `model.reference_point.delete` |
-| Regions | Fluid Domain — The box of fluid cells, its fluid, and the obstacle bodies voxelised from their face-tagged surfaces | ready | `model.fluid_domain.create`, `model.fluid_domain.edit`, `model.fluid_domain.delete`, `model.fluid_domain.refine`, `model.fluid_region.create`, `model.fluid_region.edit`, `model.fluid_region.delete` |
+| Regions | Fluid Domain — The box of fluid cells, its fluid, and the obstacle bodies voxelised from their face-tagged surfaces | ready | `model.fluid_domain.create`, `model.fluid_domain.edit`, `model.fluid_domain.delete`, `model.fluid_domain.solid`, `model.fluid_domain.refine`, `model.fluid_region.create`, `model.fluid_region.edit`, `model.fluid_region.delete` |
 | Export | Export Named STEP — Write placed CAD bodies and named geometry sets to a flat STEP file | ready | `geometry.export.step` |
 
 ## Mesh
@@ -134,7 +134,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Supports | Remote Displacement — A point's translations and rotations imposed on a region | ready | `model.boundary_condition.remote` |
 | Loads | Load — Force, moment, pressure, traction, gravity or body force; hydrostatic pressure, bearing and remote loads; initial temperature and residual stress mapped from another analysis | ready | `model.load.create`, `model.load.edit`, `model.load.delete`, `model.initial_field.map`, `model.initial_field.delete` |
 | Time histories | Amplitude — A named time history (tabular, smooth step or periodic) that scales loads and prescribed displacements or temperatures in explicit and transient heat steps | ready | `model.amplitude.create {"type":"tabular"}`, `model.amplitude.edit`, `model.amplitude.delete`, `model.amplitude.import_csv` |
-| Flow | Inlet & Outlet — Velocity inlets, pressure outlets, walls, moving and slip walls, symmetry planes, periodic faces; held temperatures, heat fluxes and adiabatic faces; conducting solids' powers and temperature limits | ready | `model.fluid_domain.boundary`, `model.fluid_domain.thermal_boundary`, `model.fluid_domain.limit`, `model.fluid_domain.power`, `model.fluid_domain.absorbing_layer`, `model.fluid_domain.actuator_disk`, `model.fluid_region.boundary`, `model.fluid_region.check` |
+| Flow | Inlet & Outlet — Velocity inlets, pressure outlets, walls, moving and slip walls, symmetry planes, periodic faces; held temperatures, heat fluxes and adiabatic faces; conducting solids' powers and temperature limits | ready | `model.fluid_domain.boundary`, `model.fluid_domain.flow_rate`, `model.fluid_domain.thermal_boundary`, `model.fluid_domain.limit`, `model.fluid_domain.power`, `model.fluid_domain.absorbing_layer`, `model.fluid_domain.actuator_disk`, `model.fluid_region.boundary`, `model.fluid_region.check` |
 
 ## Steps
 

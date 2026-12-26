@@ -281,6 +281,8 @@ pub static ALL: &[CommandSpec] = &[
     fluid_region::FLUID_REGION_CHECK,
     define::FLUID_BOUNDARY,
     define::FLUID_THERMAL_BOUNDARY,
+    define::FLUID_FLOW_RATE,
+    define::FLUID_SOLID,
     define::FLUID_COMPONENT_LIMIT,
     define::FLUID_COMPONENT_POWER,
     define::FLUID_ABSORBING_LAYER,
