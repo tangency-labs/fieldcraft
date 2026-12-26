@@ -1418,12 +1418,23 @@ fn mass_summary(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: &DisplaySystem)
     });
 }
 
-/// A body of the design beside its mesh, or all of them.
-fn design_rows(ui: &mut egui::Ui, v: &Value, units: &DisplaySystem) {
-    // Round-off of the centres is not a distance between them.
+/// Two centres closer than this fraction of their distance from the origin are at one point: each is
+/// a sum over the elements or faces of its body, whose rounding is 1e-15 to 1e-13 of it, as that of
+/// the products of inertia (`fieldcraft_solver::RigidMass::principal`). [`number_in`]'s limit is for
+/// values read beside each other and would drop a real distance far from the origin: 0.05 mm at 1e8 mm.
+const CENTER_ROUND_OFF: f64 = 1e-12; // unit-factors: relative to the centres' distance from the origin
+
+/// The distance between the centres of a body of the design and of its mesh, 0 when it is round-off.
+fn center_distance(v: &Value) -> Option<f64> {
+    let distance = v["center_distance"].as_f64()?;
     let centers = ["center_of_mass", "mesh_center_of_mass"].iter().filter_map(|key| v[key].as_array()).flatten().filter_map(Value::as_f64);
     let farthest = centers.fold(0.0, |m: f64, c| m.max(c.abs()));
-    let distance = v["center_distance"].as_f64().map(|d| with_unit(number_in(d, farthest), unit(Quantity::Length, Some(units)).as_deref()));
+    Some(if distance <= CENTER_ROUND_OFF * farthest { 0.0 } else { distance })
+}
+
+/// A body of the design beside its mesh, or all of them.
+fn design_rows(ui: &mut egui::Ui, v: &Value, units: &DisplaySystem) {
+    let distance = center_distance(v).map(|d| with_unit(number(d), unit(Quantity::Length, Some(units)).as_deref()));
     let rows = [
         ("Design volume", amount(&v["volume"], Quantity::Volume, units)),
         ("Mesh volume", amount(&v["mesh_volume"], Quantity::Volume, units)),
@@ -2066,6 +2077,22 @@ mod tests {
         }
         let points = shown_with(&mut app, &["Details", "Point masses in detail"]);
         assert!(shown(&points, "Motor") && shown(&points, "1.000, 2.000, 3.000 t·mm²"), "{points:?}");
+    }
+
+    /// Only round-off between the centres of a body and its mesh reads as 0, however far from the
+    /// origin the body is.
+    #[test]
+    fn centers_far_from_the_origin_keep_their_distance() {
+        let at = |x: f64, d: f64| {
+            center_distance(&json!({"center_of_mass": [x, 0.0, 0.0], "mesh_center_of_mass": [x + d, 0.0, 0.0], "center_distance": d}))
+        };
+        for x in [0.0, 100.0, 1e8, -1e8] {
+            assert_eq!(at(x, 0.05), Some(0.05), "at {x}");
+        }
+        // One unit in the last place of the coordinate.
+        assert_eq!((at(1e8, 1.5e-8), at(100.0, 1.4e-14)), (Some(0.0), Some(0.0)));
+        // Without a density there is no centre and no distance.
+        assert_eq!(center_distance(&json!({"center_of_mass": null, "mesh_center_of_mass": null, "center_distance": null})), None);
     }
 
     /// A grid solve run from its form opens its summary beside the result, read from its reply.
