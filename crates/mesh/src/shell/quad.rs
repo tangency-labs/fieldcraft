@@ -364,6 +364,11 @@ impl Work<'_> {
         }
         self.open_ears()?;
         let plans = self.plan_faces(corner_angle)?;
+        if self.round_faces.lays_fields() && !self.round.is_empty() {
+            // The rims keep the nodes the grids beside them were given; the rows inside are laid anew.
+            self.report.field_faces = self.lay_field(&self.round.clone())?;
+            self.open_ears()?;
+        }
         let edges = edge_list(&self.tris);
         let groups = edge_groups(&edges);
 
@@ -417,6 +422,8 @@ impl Work<'_> {
         let mut curve_edges: Vec<(u32, u8, u32)> = Vec::new();
         let mut tri_curve_edges: Vec<(u32, u8, u32)> = Vec::new();
         let (mut triangles, mut tri_face): (Vec<[u32; 3]>, Vec<u32>) = (Vec::new(), Vec::new());
+        // Each split element: its first quadrilateral, corners, midpoints and centre.
+        let mut splits: Vec<(usize, Vec<u32>, Vec<u32>, u32)> = Vec::new();
         for e in &elements {
             let n = e.corners.len();
             // Not split: the recombined quadrilaterals and the triangles left as they are.
@@ -466,6 +473,7 @@ impl Work<'_> {
             let z = index(self.points.len())?;
             self.points.push(centre);
             self.place.push(Place::Face(e.face));
+            splits.push((quads.len(), e.corners.clone(), m.clone(), z));
             for k in 0..n {
                 let q = index(quads.len())?;
                 quads.push([e.corners[k], m[k], z, m[(k + n - 1) % n]]);
@@ -510,6 +518,7 @@ impl Work<'_> {
                 *x = true;
             }
         }
+        self.straighten_splits(&splits, &quads, &quad_face)?;
         self.smooth_quads(&quads, &quad_face, &still, sweeps)?;
 
         // Every corner turns left about its face's normal, or the mesh is refused.
@@ -583,6 +592,51 @@ impl Work<'_> {
             quad_mids: Vec::new(),
             report: self.report,
         })
+    }
+
+    /// An element whose split turned a corner over gets straight halves: its midpoints on the
+    /// chords and its centre at their mean, which keep any valid element's quadrilaterals valid.
+    /// Beside a curve shorter than the bodies were stitched within, its corners lie as far off the
+    /// face as from each other, and the points put on the face fold. Midpoints are shared, so the
+    /// elements are taken again until none changes.
+    fn straighten_splits(&mut self, splits: &[(usize, Vec<u32>, Vec<u32>, u32)], quads: &[[u32; 4]], quad_face: &[u32]) -> Result<()> {
+        let mut straight = vec![false; splits.len()];
+        for _ in 0..super::MAX_SUBPASSES {
+            let mut changed = false;
+            for ((first, corners, mids, centre), done) in splits.iter().zip(&mut straight) {
+                if *done {
+                    continue;
+                }
+                let mut valid = true;
+                for (q, &f) in quads.iter().zip(quad_face).skip(*first).take(corners.len()) {
+                    valid &= match self.quad_normal(*q, f) {
+                        Some(n) => self.quad_valid(*q, n)?,
+                        None => false,
+                    };
+                }
+                if valid {
+                    continue;
+                }
+                let mut sum = [0.0; 3];
+                for (k, &m) in mids.iter().enumerate() {
+                    let (a, b) = (self.pt(corners[k]), self.pt(corners[(k + 1) % corners.len()]));
+                    sum = add(sum, a);
+                    if self.place_of(m) != Place::Corner
+                        && let Some(p) = self.points.get_mut(m as usize)
+                    {
+                        *p = scale(add(a, b), 0.5);
+                    }
+                }
+                if let Some(p) = self.points.get_mut(*centre as usize) {
+                    *p = scale(sum, 1.0 / corners.len() as f64);
+                }
+                (*done, changed) = (true, true);
+            }
+            if !changed {
+                break;
+            }
+        }
+        Ok(())
     }
 
     /// Constrained Laplacian smoothing of the split mesh, `sweeps` times, in node order.

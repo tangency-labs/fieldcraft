@@ -373,10 +373,17 @@ fn work<'a>(points: Vec<P>, tris: Vec<[u32; 3]>, target: &'a Tessellation, size:
         target,
         size,
         lengths: GradedSize::new(size, &[], &[], [0.0; 3], [1.0; 3], fieldcraft_model::sizes::DEFAULT_GROWTH),
+        per_radius: crate::tet::DEFAULT_CURVATURE_ANGLE,
+        min_length: crate::tet::DEFAULT_MIN_SIZE * size,
+        anisotropic: true,
         held: Default::default(),
         held_chains: Default::default(),
         held_chain: Default::default(),
         fixed: Default::default(),
+        round_faces: RoundFaces::default(),
+        inner_faces: &[],
+        round: Default::default(),
+        tapering: Default::default(),
         halve: true,
         max_elements: 1000,
         report: ShellReport::default(),
@@ -664,34 +671,45 @@ fn a_fine_side_does_not_carry_its_count_across_a_grid() {
         s.triangles.push([5 * 21 + i, 5 * 21 + i + 1, apex]);
         s.tri_face.push(2);
     }
-    let round = AnalyticSurface::Cylinder { origin: [0.0, 0.0, -1.0], axis: [1.0, 0.0, 0.0], radius: 1.0 };
+    // The round without its exact surface: the curvature its triangles' normals turn by asks
+    // for its fine length in every direction, along the plate's edge too (an exact cylinder is
+    // fine only across, #1596, and would leave the edge at the size).
     let plane = AnalyticSurface::Plane { normal: [0.0, 0.0, 1.0], point: [0.0; 3] };
     let input = ShellInput {
         positions: &s.positions,
         triangles: &s.triangles,
         tri_face: &s.tri_face,
         weld_distance: 1e-9,
-        analytic: &[Some(plane), Some(round), Some(plane)],
+        analytic: &[Some(plane), None, Some(plane)],
         imprint_distance: 1e-6,
     };
     let size = 2.0;
     let m = shell_mesh(&input, &ShellOptions { size, kind: ShellKind::Quad4, ..ShellOptions::default() }).unwrap();
-    // The far edge's remesh edges are at least 4/5 of the remesh length (twice the size); the
-    // quadrilaterals halve them.
-    let most = 2 * (40.0 / (COLLAPSE_BELOW * 2.0 * size)).floor() as usize + 1;
+    // The far edge has no more remesh edges than bring them to `FINEST_BESIDE` of the remesh length (twice the
+    // size); the quadrilaterals halve them.
+    let most = 2 * (40.0 / (FINEST_BESIDE * 2.0 * size)).ceil() as usize + 1;
     let far = m.points.iter().filter(|p| (p[1] - 10.0).abs() < 1e-9 && p[2].abs() < 1e-9 && (0.0..=40.0).contains(&p[0])).count();
     assert!(far <= most, "{far} nodes on the far edge, at most {most}");
 }
 
+/// Rims about one axis take the same quarters, whatever the rounding of their normals.
+#[test]
+fn coaxial_rims_share_their_quarters() {
+    for n in [[1e-14, 1.0, -3e-14], [-4e-14, -1.0, 2e-15], [0.0, 1.0, 0.0]] {
+        assert_eq!(mapped::least_and_most(n), (0, 1), "{n:?}");
+    }
+    assert_eq!(mapped::least_and_most([0.6, 0.0, 0.8]), (1, 2));
+}
+
 /// A chain shorter than an element may take the one node a grid beside it needs; a long one
-/// no more edges than keep each above the collapse length.
+/// no more edges than bring them to [`FINEST_BESIDE`] of their length.
 #[test]
 fn a_short_chain_may_take_one_more_edge() {
     let points = vec![[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [0.5, 1.0, 0.0], [10.0, 0.0, 0.0]];
     let target = Tessellation::of_faces(points.clone(), vec![[0, 1, 2]], vec![0], vec![None]);
     let w = work(points, vec![[0, 1, 2]], &target, 1.0);
     assert_eq!(w.most_edges(&[0, 1]), 2);
-    assert_eq!(w.most_edges(&[0, 3]), (10.0 / COLLAPSE_BELOW).floor() as usize);
+    assert_eq!(w.most_edges(&[0, 3]), (10.0 / FINEST_BESIDE).ceil() as usize);
 }
 
 /// The all-quad mesh of `s` at `size`.
@@ -940,6 +958,11 @@ fn a_plate_with_a_round_hole_is_an_o_grid() {
         })
         .fold((f64::INFINITY, None), |(least, worst), (angle, it)| if angle < least { (angle, Some(it)) } else { (least, worst) });
     assert!(least > 45.0 - 1e-6, "{least}° at corner (quad, nodes, position) {worst:?}; {:?}", m.report);
+    // The hole's nodes are on its polygon (32 sides about the circle of radius 2), those the
+    // blocks' cuts hold on it too: none on the chord of a longer edge.
+    let sagitta = 2.0 * (1.0 - (std::f64::consts::PI / 32.0).cos());
+    let hole: Vec<f64> = m.points.iter().map(|p| (p[0] - 5.0).hypot(p[1] - 5.0)).filter(|r| *r < 2.1).collect();
+    assert!(hole.len() >= 8 && hole.iter().all(|&r| r > 2.0 - sagitta - 1e-9), "{hole:?}");
 }
 
 /// Coarse, the hole's polygon turns by more than the corner angle at every node, and the cuts'
@@ -2308,4 +2331,230 @@ fn a_loop_s_tip_stays_and_an_unmoved_node_is_not_counted() {
     corners::project_corners(&mut still, &Lift { by: 0.0 }, 1.0, false).unwrap();
     assert_eq!(still.points, loop_with_a_tip().points);
     assert_eq!((still.report.corners_projected, still.report.corner_fallbacks, still.report.corners_kept), (0, 0, 0));
+}
+
+/// A quarter of a torus about Z (major radius `big`, minor `small`) from its outer equator up to
+/// its top, a tank's knuckle: `n` facets round and `m` across, on face 0.
+fn knuckle(big: f64, small: f64, n: usize, m: usize) -> Soup {
+    let mut s = Soup::default();
+    for j in 0..=m {
+        let phi = std::f64::consts::FRAC_PI_2 * j as f64 / m as f64;
+        let (r, z) = (big + small * phi.cos(), small * phi.sin());
+        for i in 0..n {
+            let t = std::f64::consts::TAU * i as f64 / n as f64;
+            s.positions.push([r * t.cos(), r * t.sin(), z]);
+        }
+    }
+    let id = |i: usize, j: usize| (j * n + i % n) as u32;
+    for j in 0..m {
+        for i in 0..n {
+            s.triangles.push([id(i, j), id(i + 1, j), id(i + 1, j + 1)]);
+            s.triangles.push([id(i, j), id(i + 1, j + 1), id(i, j + 1)]);
+            s.tri_face.extend([0, 0]);
+        }
+    }
+    s
+}
+
+/// The curvature metric reads each principal direction's own radius (#1596): across a torus
+/// knuckle its minor radius's length, round the axis its hoop's (held to [`MAX_STRETCH`] times
+/// the shorter), between them in between; a cylinder's generator [`MAX_STRETCH`] times its hoop's
+/// length, a plane nothing.
+#[test]
+fn the_curvature_metric_reads_each_principal_direction() {
+    let theta = crate::tet::DEFAULT_CURVATURE_ANGLE;
+    let floor = 0.01;
+    let torus = AnalyticSurface::Torus { center: [0.0; 3], axis: [0.0, 0.0, 1.0], major: 100.0, minor: 10.0 };
+    // At the outer equator (110, 0, 0) the meridian runs along Z and the hoop along Y.
+    let across = directed_length(&torus, [110.0, 0.0, -0.1], [110.0, 0.0, 0.1], theta, floor);
+    assert!((across - theta * 10.0).abs() < 1e-9, "{across}");
+    let round = directed_length(&torus, [110.0, -0.1, 0.0], [110.0, 0.1, 0.0], theta, floor);
+    assert!((round - MAX_STRETCH * theta * 10.0).abs() < 1e-9, "{round}");
+    let slant = directed_length(&torus, [110.0, -0.1, -0.1], [110.0, 0.1, 0.1], theta, floor);
+    assert!(slant > across && slant < round, "{slant}");
+    let cyl = AnalyticSurface::Cylinder { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], radius: 1.0 };
+    let along = directed_length(&cyl, [1.0, 0.0, 0.0], [1.0, 0.0, 1.0], theta, floor);
+    assert!((along - MAX_STRETCH * theta).abs() < 1e-9, "{along}");
+    let hoop = directed_length(&cyl, [1.0, -0.01, 0.0], [1.0, 0.01, 0.0], theta, floor);
+    assert!((hoop - theta).abs() < 1e-9, "{hoop}");
+    let plane = AnalyticSurface::Plane { normal: [0.0, 0.0, 1.0], point: [0.0; 3] };
+    assert_eq!(directed_length(&plane, [0.0; 3], [1.0, 0.0, 0.0], theta, floor), f64::INFINITY);
+}
+
+/// A tank's knuckle (#1596): a quarter of a torus of major radius 100 and minor radius 10, meshed
+/// at 8. Across it, its minor radius asks for θ·10 ≈ 3.9 per element; round the axis, where its
+/// radius of curvature is 110 and more, the size. Its rims take the size's count, not the minor
+/// radius's (about 180 nodes, which the faces beside it would have had to step down from), and
+/// no edge is much longer than the metric asks along it. Sized by the smallest radius in every
+/// direction ([`ShellOptions::anisotropic`] off, as a tet mesher's surface is), the rim keeps
+/// the fine count.
+#[test]
+fn a_knuckle_is_fine_across_and_takes_the_size_round_its_axis() {
+    let (big, small, size) = (100.0, 10.0, 8.0);
+    let s = knuckle(big, small, 180, 12);
+    let torus = AnalyticSurface::Torus { center: [0.0; 3], axis: [0.0, 0.0, 1.0], major: big, minor: small };
+    let theta = crate::tet::DEFAULT_CURVATURE_ANGLE;
+    let round = std::f64::consts::TAU * (big + small);
+    // Sized θ·minor in every direction, the outer rim keeps at least this many nodes.
+    let isotropic = (round / (SPLIT_ABOVE * theta * small)).floor() as usize;
+    let on_rim = |p: &P| p[2].abs() < 1e-9 && ((p[0] * p[0] + p[1] * p[1]).sqrt() - (big + small)).abs() < 0.1;
+    let input = ShellInput {
+        positions: &s.positions,
+        triangles: &s.triangles,
+        tri_face: &s.tri_face,
+        weld_distance: 1e-9,
+        analytic: &[Some(torus)],
+        imprint_distance: 1e-6,
+    };
+    for kind in [ShellKind::Tri3, ShellKind::Quad4] {
+        let m = shell_mesh(&input, &ShellOptions { size, kind, ..ShellOptions::default() }).unwrap();
+        let rim = m.points.iter().filter(|&p| on_rim(p)).count();
+        let most = (round / (COLLAPSE_BELOW * size)).ceil() as usize;
+        // Round the rim the metric asks for no more than the size (the remesh's edges, which
+        // quadrilaterals halve, no more than twice it), and the remesh splits an edge past 4/3 of
+        // that: about round / (4/3 · size) nodes at least, half of that left for smoothing.
+        let least = (round / (2.0 * SPLIT_ABOVE * size)).floor() as usize;
+        assert!(
+            rim >= least && rim <= most && rim < isotropic,
+            "{kind:?}: {rim} nodes on the rim, from {least} to {most} (sized isotropically: {isotropic} or more)"
+        );
+        // The remesh splits an edge above 4/3 of the metric's length along it; smoothing then moves
+        // its ends, isotropically, so beside the rim (nodes about the size apart round it, θ·10
+        // across) it stretches some edges across. Nearly every edge stays within twice the
+        // metric's length, and none goes past three times it.
+        let mut edges: Vec<(u32, u32)> = edge_uses(&m).into_keys().collect();
+        edges.extend(quad_edge_uses(&m).into_keys());
+        let ratios: Vec<(f64, P, P)> = edges
+            .iter()
+            .map(|&(a, b)| {
+                let (pa, pb) = (m.points[a as usize], m.points[b as usize]);
+                let asked = directed_length(&torus, pa, pb, theta, crate::tet::DEFAULT_MIN_SIZE * size).min(size);
+                (dist(pa, pb) / asked, pa, pb)
+            })
+            .collect();
+        assert!(!ratios.is_empty(), "{kind:?}: no edges to check");
+        let worst = ratios.iter().copied().fold((0.0, [0.0; 3], [0.0; 3]), |w, r| if r.0 > w.0 { r } else { w });
+        assert!(worst.0 <= 3.0, "{kind:?}: an edge {}× the metric's length, from {:?} to {:?}", worst.0, worst.1, worst.2);
+        let long = ratios.iter().filter(|r| r.0 > 2.0).count();
+        assert!(long * 20 <= ratios.len(), "{kind:?}: {long} of {} edges past twice the metric's length", ratios.len());
+        if kind == ShellKind::Quad4 {
+            assert!(m.triangles.is_empty() && !m.quads.is_empty(), "{:?}", m.report);
+        }
+    }
+    let m = shell_mesh(&input, &ShellOptions { size, anisotropic: false, ..ShellOptions::default() }).unwrap();
+    let rim = m.points.iter().filter(|&p| on_rim(p)).count();
+    assert!(rim >= isotropic, "{rim} nodes on the rim sized isotropically, fewer than {isotropic}");
+}
+
+/// A chord across a planar cap between two nodes of its seam with a cylinder takes the cap's
+/// metric (none: the size), not the cylinder's, though both its ends lie on both faces; an edge
+/// with a triangle on each face takes the least of theirs, and an edge given no triangle the
+/// faces both ends lie on (#1596).
+#[test]
+fn a_chord_across_a_cap_takes_the_caps_metric() {
+    let (c, s) = (libm::cos(2.0 * std::f64::consts::FRAC_PI_3), libm::sin(2.0 * std::f64::consts::FRAC_PI_3));
+    let points = vec![[1.0, 0.0, 0.0], [c, s, 0.0], [0.0, 0.0, 0.0], [0.5 * (1.0 + c), 0.5 * s, 1.0]];
+    let tris = vec![[0, 1, 2], [1, 0, 3]];
+    let cap = AnalyticSurface::Plane { normal: [0.0, 0.0, -1.0], point: [0.0; 3] };
+    let cylinder = AnalyticSurface::Cylinder { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], radius: 1.0 };
+    let target = Tessellation::of_faces(points.clone(), tris.clone(), vec![0, 1], vec![Some(cap), Some(cylinder)]);
+    let size = 3.0;
+    let mut w = work(points, tris, &target, size);
+    w.face = vec![0, 1];
+    w.curves = vec![Curve { faces: vec![0, 1], points: vec![[1.0, 0.0, 0.0], [c, s, 0.0]], closed: false }];
+    w.place[0] = Place::Curve(0);
+    w.place[1] = Place::Curve(0);
+    w.place[2] = Place::Face(0);
+    w.place[3] = Place::Face(1);
+    let on_cap = w.edge_length_in(0, 1, [0u32]);
+    assert!((on_cap - size).abs() < 1e-9, "{on_cap}");
+    assert!(w.edge_length_in(0, 1, [0u32, 1]) <= on_cap);
+    assert_eq!(w.edge_length_in(0, 1, [0u32, 1]).to_bits(), w.edge_length(0, 1).to_bits());
+}
+
+/// An edge along the curve between two corners, given no triangle, takes the metric of that
+/// curve's faces: a cylinder that touches both corners by other curves does not size it. Two
+/// corners no curve joins still take the faces they share (#1596).
+#[test]
+fn a_curve_edge_between_corners_takes_its_own_curves_faces() {
+    let (c, s) = (libm::cos(2.0 * std::f64::consts::FRAC_PI_3), libm::sin(2.0 * std::f64::consts::FRAC_PI_3));
+    let ends = [[1.0, 0.0, 0.0], [c, s, 0.0]];
+    let points = vec![ends[0], ends[1], [0.0, 0.0, 0.0]];
+    let tris = vec![[0, 1, 2]];
+    let plane = AnalyticSurface::Plane { normal: [0.0, 0.0, -1.0], point: [0.0; 3] };
+    let cylinder = AnalyticSurface::Cylinder { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], radius: 1.0 };
+    let target = Tessellation::of_faces(points.clone(), tris.clone(), vec![0], vec![Some(plane), Some(plane), Some(cylinder)]);
+    let size = 3.0;
+    let mut w = work(points, tris, &target, size);
+    // Curve 0 joins the corners between faces 0 and 1; curves 1 and 2 leave them along face 2.
+    w.curves = vec![
+        Curve { faces: vec![0, 1], points: ends.to_vec(), closed: false },
+        Curve { faces: vec![1, 2], points: vec![ends[0], [1.0, 0.0, 1.0]], closed: false },
+        Curve { faces: vec![1, 2], points: vec![ends[1], [c, s, 1.0]], closed: false },
+    ];
+    w.corner_curves = [(0, vec![0, 1]), (1, vec![0, 2])].into_iter().collect();
+    w.curve_of.insert((0, 1), 0);
+    assert!((w.edge_length(0, 1) - size).abs() < 1e-9, "{}", w.edge_length(0, 1));
+    w.corner_curves = [(0, vec![1]), (1, vec![2])].into_iter().collect();
+    w.curve_of.clear();
+    assert!(w.edge_length(0, 1) < 0.9 * size, "{}", w.edge_length(0, 1));
+}
+
+/// A wall with a notch in its lower rim and two holes is cut by lines from rim to rim beside each hole, and is
+/// left whole where one hole's lines would run through the other, or where the line between those of a wide
+/// hole would run through it.
+#[test]
+fn a_hole_s_lines_do_not_run_through_another_hole() {
+    use std::f64::consts::TAU;
+    let (radius, height) = (100.0, 200.0);
+    let at = |t: f64, z: f64| [radius * libm::cos(t), radius * libm::sin(t), z];
+    // The notch: 10 high, between 3 and 3.4 rad, its two sides steps along the axis.
+    let low = (0..=300).map(|k| 3.0 * f64::from(k) / 300.0).map(|t| at(t, 0.0));
+    let notch = (0..=40).map(|k| 3.0 + 0.01 * f64::from(k)).map(|t| at(t, 10.0));
+    let rest = (0..280).map(|k| 3.4 + (TAU - 3.4) * f64::from(k) / 280.0).map(|t| at(t, 0.0));
+    let low: Vec<P> = low.chain(notch).chain(rest).collect();
+    let high: Vec<P> = (0..600).map(|k| at(TAU * f64::from(k) / 600.0, height)).collect();
+    let hole = |t: f64, z: f64, r: f64| -> Vec<P> {
+        (0..40).map(|k| TAU * f64::from(k) / 40.0).map(|a| at(t + r / radius * libm::cos(a), z + r * libm::sin(a))).collect()
+    };
+    let surface = AnalyticSurface::Cylinder { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], radius };
+    let cut = |holes: &[(f64, f64, f64)]| {
+        let loops = [low.clone(), high.clone()].into_iter().chain(holes.iter().map(|h| hole(h.0, h.1, h.2))).collect();
+        let face = blocks::FaceLoops::of(loops, libm::cos(30f64.to_radians()));
+        revolved::revolved_blocks(&[Some(face)], &[Some(surface)], 1.0, 1e-6, None).0.len()
+    };
+    let first = (0.0, 80.0, 5.0);
+    assert_eq!(cut(&[first, (1.0, 92.0, 5.0)]), 1);
+    assert_eq!(cut(&[first, (0.12, 92.0, 5.0)]), 0);
+    assert_eq!(cut(&[(0.0, 100.0, 45.0)]), 0);
+}
+
+/// The lines of a notched wall run on over the walls stacked on it, one a round, and a stack of more walls than
+/// there are rounds says that they stopped early.
+#[test]
+fn lines_that_stop_short_of_a_stack_s_end_are_reported() {
+    use std::f64::consts::TAU;
+    let radius = 100.0;
+    let at = |t: f64, z: f64| [radius * libm::cos(t), radius * libm::sin(t), z];
+    let ring = |z: f64| -> Vec<P> { (0..600).map(|k| at(TAU * f64::from(k) / 600.0, z)).collect() };
+    let low = (0..=300).map(|k| at(3.0 * f64::from(k) / 300.0, 0.0));
+    let notch = (0..=40).map(|k| at(3.0 + 0.01 * f64::from(k), 10.0));
+    let rest = (0..280).map(|k| at(3.4 + (TAU - 3.4) * f64::from(k) / 280.0, 0.0));
+    let notched: Vec<P> = low.chain(notch).chain(rest).collect();
+    let stacked = |walls: u32| {
+        let faces: Vec<_> = (0..walls)
+            .map(|k| {
+                let below = if k == 0 { notched.clone() } else { ring(50.0 * f64::from(k)) };
+                Some(blocks::FaceLoops::of(vec![below, ring(50.0 * f64::from(k + 1))], libm::cos(30f64.to_radians())))
+            })
+            .collect();
+        let wall = AnalyticSurface::Cylinder { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], radius };
+        let (cut, stopped) = revolved::revolved_blocks(&faces, &vec![Some(wall); faces.len()], 1.0, 1e-6, None);
+        (cut.len(), stopped)
+    };
+    assert_eq!(stacked(4), (4, false));
+    // The lines reach the last of 17 walls in the last round, with nowhere left to run.
+    assert_eq!(stacked(17), (17, false));
+    let (cut, stopped) = stacked(30);
+    assert!(stopped && cut < 30, "{cut}");
 }

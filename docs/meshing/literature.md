@@ -1244,6 +1244,23 @@ ON (the blocks of 2.5D bodies, `shell::blocks`).**
   cut's ends are curve ends with a count on each side, and meshes each region on its held curves with the
   shell mesher (`hex::section::shell_region`), which maps, submaps, rings or butterflies it. A cut ending
   inside a curve with a biased seed is not made.
+- **The whole layout.** On a face, `mesh.shell` takes each frame cut from edge to edge where every piece stays
+  four-sided: three by three blocks meeting corner to corner. A row or column of blocks is then one
+  chain of opposite sides with one count (B8.5, Tam and Armstrong 1993; Mitchell 1997, as
+  `shell::mapped` assigns them), evenly spaced on every cut, so the grid lines are straight across the face
+  and meet the frame's nodes. A swept section still cuts only the region with the hole.
+- **Several holes, and tubes.** `shell::hole_blocks` lays such lines past every hole of a planar face, and on
+  the wall of a tube as rings and lines along its axis (the unrolled wall's two directions): each hole is in
+  a box of its own, holes in line share their lines, and two too close for a frame each share the line
+  half-way between them. Holes that no straight line parts share a box, each with a ring of its own where
+  there is room, and only the rest of that box is meshed freely: skewed blocks between them would put the
+  skew where the stress is highest, and a four-node membrane bears it worst (MacNeal and Harder 1985). A
+  round flange is cut by circles and radii in the same way. A bore's box is two radii from its middle
+  (Kirsch 1898: the stress beside a hole in tension is 3 times that far off at its edge and 1.22 times
+  there); where another bore opens on its wall both boxes are 1.5 of the larger one's radii, one width for
+  both, or the interval assignment would need a side as many edges as a part of it. A four-sided face
+  whose opposite sides other faces' cuts divide at the same places has its count assigned stretch by
+  stretch where the assignment allows, so its lines run from cut to cut.
 - **Graded section sizes.** P.-O. Persson. *Mesh size functions for implicit geometries and PDE-based
   gradient limiting.* Engineering with Computers 22:95–109, 2006: `h(x) = min_y (h0(y) + g |x − y|)`.
   H. Borouchaki, F. Hecht, P. J. Frey. *Mesh gradation control.* IJNME 43:1143–1165, 1998. Where a curve's
@@ -1371,6 +1388,22 @@ faces and bodies share an edge.
   Processing*, A K Peters 2010, §6.5.3 (incremental remeshing) and §9.3 (the link condition of
   T. K. Dey, H. Edelsbrunner, S. Guha, D. V. Nekhayev, *Topology preserving edge contraction*,
   Publ. Inst. Math. (Beograd) 66(80):23–45, 1999).
+- **Curvature sizing, anisotropic on exact surfaces** (#1596): the target length along an edge is the
+  geometric metric of the face it lies on, `M = Σ eᵢ eᵢᵀ / hᵢ²` over the two principal directions `eᵢ`,
+  each with `hᵢ = θ ρᵢ` from its own radius of curvature, read along the edge as `1 / √(tᵀ M t)`:
+  P. J. Frey, P.-L. George, *Mesh Generation: Application to Finite Elements*, 2nd ed., Wiley–ISTE
+  2008, ch. 10 (surface meshing governed by a metric from the principal curvatures); the adaptive
+  remesher's per-edge target of M. Dunyach, D. Vanderhaeghe, L. Barthe, M. Botsch, *Adaptive remeshing
+  for real-time mesh deformation*, Eurographics 2013 short papers, read per direction. The principal
+  radii of a cylinder, cone and torus are those of a surface of revolution: the meridian's (a torus's
+  minor radius, none on a generator) and the parallel's `ρ / |n · r̂|` by Meusnier's theorem (M. P.
+  do Carmo, *Differential Geometry of Curves and Surfaces*, Prentice-Hall 1976, §3-2, §3-3). So a
+  torus knuckle or a fillet is fine across and keeps its neighbours' spacing along its length, and a
+  band's cuts across a knuckle take the count its minor radius asks for. The longer length is at most
+  6 times the shorter, so the remesh's 4/5 to 4/3 band keeps elements within the quality check's
+  aspect ratio of 10. What grades into neighbouring faces (Persson 2006, B8.6b) is isotropic: the
+  longer principal length at every vertex of an exact face, the length along every curve on the faces
+  it bounds. Faces without an exact surface keep the isotropic estimate from the normals' turn.
 - **Projection**: onto each face's exact surface where the kernel gives it, else onto its
   tessellation (A3's trimmed projection); curve vertices onto the curve's input polyline.
 - **Closing Delaunay flips**: an edge inside a face is flipped while the two angles facing it add
@@ -1434,6 +1467,20 @@ faces and bodies share an edge.
   on four directions a quarter turn apart from the world axis least along its normal, so coaxial circles
   share them and the rings, bands and butterflies on them meet node to node. Faces whose corners are not
   right angles, and other holes, still use the split.
+- **Faces between two round rims** (`shell::mapped`, `round_faces` of `mesh.shell`): where one rim is
+  more than four times the other (a funnel, a disc round a small bore), one count between them
+  leaves slivers at the short rim. By default the fast method lays such a face's rows along the field
+  method's orientation and position fields (Jakob et al. 2015, below) and leaves every other face its
+  grid; the triangles where rows end stay, or are split into three quadrilaterals in an
+  all-quadrilateral mesh. `"radial"` keeps rings and radii and thins the count three to one in whole
+  rings by the 1:3 template above; `"free"` recombines the triangles. `"mixed"` cuts the face at a ring
+  and does both: rings and radii of one count from the wide rim in to it, the field's rows inside. Cutting a face
+  into a part for each method is the virtual topology of Sheffer, Blacker and Bercovier 2000 (above). Which faces
+  count as round and the thinning's rounding are ours, and two ratios are derived from the element size h. The factor of
+  four: one count at its best, the geometric mean of the two rims' own, makes elements √4 = 2 times h wide at one rim and
+  h/2 at the other, where splitting or joining them in pairs gives h. The ring at ρ = 1/√2 of the wide rim's
+  radius: elements h wide at the rim are ρh wide there and 2ρh with half the count, which are equally far from h, as
+  ratios, at that ρ. Two rows of elements at least lie outside the ring, and four inside it.
 - **Butterfly faces** (`shell::mapped`): a planar face bounded by one round loop (a disk) is the
   five-block butterfly of the projection mesher's round sections (B9, `project::topology::Topology::butterfly`,
   the same inset 0.55): its circle's four quarter nodes, a square with its corners at 0.55
