@@ -509,6 +509,8 @@ pub enum Dim {
     Participation,
     /// A geometry check finding's `value` or `limit`: an area for a `small_face`, else a length.
     Finding,
+    /// A mesh convergence study's reference value: length for `displacement`, else stress.
+    ConvergenceValue,
     /// Any other quantity.
     Of(Quantity),
 }
@@ -529,7 +531,8 @@ impl Dim {
             | Dim::FanCurve
             | Dim::PsdCurve
             | Dim::Participation
-            | Dim::Finding => {
+            | Dim::Finding
+            | Dim::ConvergenceValue => {
                 return None;
             }
             Dim::Length => Q::Length,
@@ -596,6 +599,9 @@ impl Dim {
             Dim::FanCurve => Some(if index == 0 { Q::VolumeFlow } else { Q::Pressure }),
             Dim::PsdCurve => Some(if index == 0 { Q::Frequency } else { Q::AccelerationPsd }),
             Dim::Finding => Some(if parent.and_then(|p| p.get("kind")).and_then(Value::as_str) == Some("small_face") { Q::Area } else { Q::Length }),
+            Dim::ConvergenceValue => {
+                Some(if parent.and_then(|p| p.get("quantity")).and_then(Value::as_str) == Some("displacement") { Q::Length } else { Q::Pressure })
+            }
             d => d.quantity(),
         }
     }
@@ -615,6 +621,7 @@ impl Dim {
             Dim::PsdCurve => "frequency and acceleration PSD",
             Dim::Participation => "participation factor",
             Dim::Finding => "length",
+            Dim::ConvergenceValue => "stress or displacement",
             d => d.quantity().map(Quantity::name)?,
         })
     }

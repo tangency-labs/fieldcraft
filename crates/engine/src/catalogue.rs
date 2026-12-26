@@ -1015,7 +1015,7 @@ pub static CATALOGUE: &[Capability] = &[
     soon("results.spectrum", "Spectrum", Graphs, "Frequency", "M16", "The frequency content of a response"),
     soon("results.psd_response", "PSD Response", Graphs, "Frequency", "M16", "Random vibration response over frequency"),
     soon("results.s_parameters", "S-Parameters", Graphs, "Frequency", "M19", "Scattering parameters over frequency"),
-    soon("results.convergence", "Convergence", Graphs, "Studies", "M9", "Mesh convergence studies"),
+    ready("results.convergence", "Convergence", Graphs, "Studies", "Mesh convergence studies"),
     soon("results.mode_participation", "Mode Participation", Graphs, "Studies", "M16", "How much each mode contributes to a response"),
     ready_more(
         "solve.probe",

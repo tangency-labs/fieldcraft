@@ -281,6 +281,7 @@ pub const BACKGROUND: &[&str] = &[
     "geometry.export.step",
     "geometry.partition",
     "results.path",
+    "results.convergence",
 ];
 
 /// Most entries the recent-files list keeps, and the longest path it keeps.
@@ -1886,14 +1887,14 @@ impl ModelApp {
         }
         // A reply that needs the user's attention (Line Mesh's crossings, unjoined ends, skipped
         // curves) shows whole in the context panel, as when it runs on the window's thread.
-        if crate::message::keeps_report(o.command, &o.reply) {
+        if crate::message::keeps_report(o.command, &o.reply) || o.command == "results.convergence" {
             crate::context::opened(self, crate::context::Opened::Reply);
             self.reply = Some(crate::reply::Reply {
                 command: o.command.into(),
                 label: crate::command_label(o.command).into(),
-                params: json!({}),
+                params: if o.command == "results.convergence" { o.params.clone() } else { json!({}) },
                 value: o.reply.clone(),
-                can_rerun: false,
+                can_rerun: o.command == "results.convergence",
             });
         }
         if o.command == "file.sample" && !self.session.model.steps().is_empty() {

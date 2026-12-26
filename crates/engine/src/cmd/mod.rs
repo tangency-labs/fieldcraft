@@ -4,6 +4,7 @@ mod block;
 pub(crate) mod bond_find;
 mod cells;
 mod contact;
+mod convergence;
 mod cyclic;
 pub(crate) mod datum;
 pub(crate) mod deck;
@@ -353,6 +354,7 @@ pub static ALL: &[CommandSpec] = &[
     results::VIEW_SAVE,
     xy::XY,
     path::PATH,
+    convergence::CONVERGENCE,
     linearize::LINEARIZE,
     fatigue::REPORT,
     diagnostics::CRASH_REPORTS,
