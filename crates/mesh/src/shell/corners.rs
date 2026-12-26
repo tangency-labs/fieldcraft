@@ -28,7 +28,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Curve, ExactGeometry, FOLD_COSINE, GRAIN, MIN_AREA, Segments, ShellMesh, corner_angles, exact, normal, only_curve_near};
+use super::{Curve, ExactGeometry, FOLD_COSINE, GRAIN, Segments, ShellMesh, corner_angles, exact, min_area, normal, only_curve_near};
 use crate::Result;
 use crate::vec3::{dist, dot, norm};
 
@@ -87,7 +87,6 @@ pub(super) fn project_corners(mesh: &mut ShellMesh, geometry: &dyn ExactGeometry
     }
     let reach = geometry.reach();
     let segments: Vec<Segments> = curves.iter().map(Segments::new).collect();
-    let min_area = MIN_AREA * size * size;
     let (mut projected, mut fallbacks, mut kept) = (0usize, 0usize, 0usize);
     for (n, (&v, &c)) in inside.iter().enumerate() {
         if n.is_multiple_of(GRAIN) {
@@ -108,7 +107,7 @@ pub(super) fn project_corners(mesh: &mut ShellMesh, geometry: &dyn ExactGeometry
             .into_iter()
             .flatten()
             .filter_map(|&e| elements.get(e))
-            .all(|el| corner_triangles(el).all(|t| keeps(t.map(before), t.map(at), min_area)));
+            .all(|el| corner_triangles(el).all(|t| keeps(t.map(before), t.map(at), size)));
         if !unfolded {
             kept += 1;
             continue;
@@ -150,10 +149,10 @@ fn corner_triangles(el: &[u32]) -> impl Iterator<Item = [u32; 3]> + '_ {
     (0..corners).filter_map(move |k| Some([*el.get((k + n - 1) % n)?, *el.get(k)?, *el.get((k + 1) % n)?]))
 }
 
-/// Whether triangle `after`, replacing `before`, keeps area (above `min_area`), turns by at most
+/// Whether triangle `after`, replacing `before`, keeps area ([`min_area`] at element size `size`), turns by at most
 /// [`FOLD_ANGLE`](super::FOLD_ANGLE) and faces the same way, exactly: the remesher's test.
-fn keeps(before: [P; 3], after: [P; 3], min_area: f64) -> bool {
+fn keeps(before: [P; 3], after: [P; 3], size: f64) -> bool {
     let (nb, na) = (normal(before[0], before[1], before[2]), normal(after[0], after[1], after[2]));
     let (lb, la) = (norm(nb), norm(na));
-    0.5 * la > min_area && dot(nb, na) > FOLD_COSINE * lb * la && exact::same_facing(before, after)
+    0.5 * la > min_area(&after, size) && dot(nb, na) > FOLD_COSINE * lb * la && exact::same_facing(before, after)
 }
