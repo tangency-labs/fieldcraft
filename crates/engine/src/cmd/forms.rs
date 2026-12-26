@@ -4418,15 +4418,27 @@ pub const FRAME: &[Field] = &[
 const FLUID_FRAME: Field = int("frame", "Frame", 0, 1_000_000_000).help("The frame shown, from 0.").hint("the frame shown");
 pub const SLICE: &[Field] = &[
     SOLVED,
-    choice("field", "Field", &[("velocity", "Velocity magnitude"), ("pressure", "Pressure"), ("temperature", "Temperature (heated flow)")])
-        .help("The field coloured on the slice and the obstacles.")
-        .hint("the field shown"),
+    choice(
+        "field",
+        "Field",
+        &[
+            ("velocity", "Velocity magnitude"),
+            ("pressure", "Pressure"),
+            ("temperature", "Temperature (heated flow)"),
+            ("vorticity", "Vorticity (finite-volume steps)"),
+        ],
+    )
+    .help("The field coloured on the slice and the obstacles.")
+    .hint("the field shown"),
     choice("axis", "Normal", &[("x", "X"), ("y", "Y"), ("z", "Z"), ("none", "None (hide)")])
         .help("The axis the slice is normal to.")
         .hint("the slice shown"),
     number_or_auto("position", "Position", D::Length, None)
         .help("Where the slice crosses its axis; auto: the domain's middle.")
         .hint("the position shown"),
+    vector("normal", "Any normal", D::None, &["X", "Y", "Z"])
+        .help("Finite-volume steps: the direction a tilted slice is normal to, in place of Normal and Position."),
+    xyz("origin", "Through", D::Length).help("Finite-volume steps: a point a tilted slice passes through.").hint("the middle of the cells"),
     FLUID_FRAME,
 ];
 pub const FLOW_SURFACE: &[Field] = &[
@@ -4612,6 +4624,7 @@ pub const EXPORT_VTU: &[Field] = &[
     choice("encoding", "Encoding", &[("ascii", "Text"), ("binary", "Binary (base64)")])
         .help("Text is readable; binary is smaller and exact.")
         .def("\"ascii\""),
+    flag("slice", "Only the slice").help("Finite-volume steps: write the slice shown (results.slice) instead of the cells."),
 ];
 pub const INITIAL_FIELD_MAP: &[Field] = &[
     NAME,

@@ -201,7 +201,7 @@ pub(crate) fn mesh_outlines<'a>(display: &'a DisplayMesh, style: Style, p: &Pale
 pub fn build(display: &DisplayMesh, style: Style, show: Show, p: &Palette) -> Scene {
     let mut s = Scene { background: Some(p.background), ..Default::default() };
     // Geometry faces draw where no element faces cover them.
-    let mesh_faces = show.mesh && !display.tris.is_empty();
+    let mesh_faces = show.mesh && display.covers_geometry();
     if style != Style::Wireframe {
         if show.mesh {
             s.tris = display.tris.iter().map(|d| SceneTri::flat(d.p, d.normal, p.element(d.kind))).collect();
@@ -303,7 +303,7 @@ pub struct CapField<'a> {
 /// of a missing value, as its inside has none.
 pub fn cut_scene(scene: &mut Scene, s: &Session, drawn: &DisplayMesh, show: Show, plane: &Plane, field: Option<CapField<'_>>, p: &Palette) {
     clip_scene(scene, plane);
-    let mesh_faces = show.mesh && !drawn.tris.is_empty();
+    let mesh_faces = show.mesh && drawn.covers_geometry();
     if show.mesh {
         let pos = |label: u32| drawn.node_position(label);
         let caps = mesh_caps(&s.model, &pos, &s.hidden_elements(), plane);
@@ -684,7 +684,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
     };
     shown.step = Some(view.step.clone());
     let colors = p.glyphs.over_results(p.background.1);
-    if matches!(result.kind(), Kind::Fluid(_) | Kind::FluidFv(_)) {
+    if matches!(result.kind(), Kind::Fluid(_)) {
         // The part as it is, with the flow drawn through and around it.
         let mut scene = model_scene(s, &base, p);
         let mut bounds = base.bounds;
@@ -727,7 +727,19 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         let sampled = drawn.tris.iter().filter_map(|t| Some(SurfaceTri { p: t.p, normal: t.normal, normals: None, body: body(t)?, face: u32::MAX }));
         drawn.surface_tris.extend(sampled.collect::<Vec<_>>());
     }
+    // A finite-volume step's field is nodal, drawn on the mesh as any other; its slice and streamlines go over it. A
+    // slice takes the faces of the cells it cuts away, which would hide it.
+    let fv = match result.kind() {
+        Kind::FluidFv(f) => Some(f),
+        _ => None,
+    };
+    let flow = fv.and_then(|_| crate::flow::plot_fv(s, view, result, &s.traced).ok());
+    let cut = flow.as_ref().and_then(|f| f.cut.as_ref());
+    if let (Some(f), Some(_)) = (fv, cut) {
+        drawn = drawn.without_elements(&f.cells);
+    }
     let mut scene = model_scene(s, &drawn, p);
+    scene.unlit = fv.is_some_and(|f| f.normal.is_some());
     let contour = view.contour.and_then(|field| {
         if field.needs_current_solve() && !s.latest_result(&view.step).is_some_and(|(_, current)| current) {
             return None;
@@ -743,6 +755,10 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         let (min, max) = crate::results::plot_range(field, nodes, &values)?;
         Some((field, min, max, values))
     });
+    // Before the section, which cuts the streamlines too.
+    if let Some(f) = &flow {
+        crate::flow::draw(f, &mut scene, &crate::flow::FlowColors { stops: &p.contour, over: p.contour_over, plain: p.streamline });
+    }
     if let Some((field, min, max, mut values)) = contour {
         let extrema = if field == crate::results::Field::SafetyFactor {
             crate::results::safety_factor_extrema(nodes, &values).unwrap_or((min, max))
@@ -752,7 +768,14 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
             (min, max)
         };
         shown.contour = Some((field.id().to_string(), extrema.0, extrema.1));
-        let mut bands = view.bands(min.1, max.1);
+        // The automatic range of a finite-volume step leaves out its wall layer, whose shear dwarfs the flow off it.
+        let mut bands = match fv.map(|f| crate::fv::fields::wall_nodes(&s.model, f)).filter(|w| !w.is_empty()) {
+            Some(wall) => {
+                let (lo, hi) = fieldcraft_render::contour::layer_range(nodes, &values, &wall, field.is_signed()).range;
+                view.bands(lo, hi)
+            }
+            None => view.bands(min.1, max.1),
+        };
         if field == crate::results::Field::SafetyFactor {
             crate::results::safety_factor_plot_values(&mut values, &mut bands);
         } else if field.is_fatigue() {
@@ -766,6 +789,9 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
             banded(tri.p, tri.nodes.map(at), tri.normal, &bands, &color, &mut scene.tris);
         }
         scene.tris.extend(context_tris(&drawn, p));
+        if let Some(cut) = cut {
+            crate::flow::draw_cut(cut, &at, &bands, &color, &mut scene);
+        }
         if let Some(plane) = &plane {
             cut_scene(&mut scene, s, &drawn, Show::DEFAULT, plane, Some(CapField { at: &at, bands: &bands, color: &color }), p);
         }
@@ -777,6 +803,10 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
     let extent = Show::DEFAULT.extent(&drawn);
     let mut framing_bounds = extent;
     framing_bounds.union(anchors(&drawn, extent));
+    if let Some(f) = &flow {
+        bounds.union(f.bounds());
+        framing_bounds.union(f.bounds());
+    }
     Picture { scene, drawn, bounds, extent, framing_bounds, shown, glyphs, colors, datums: Aabb3::EMPTY, bodies }
 }
 

@@ -166,7 +166,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Shape | Animate — Animate the deformed shape, a mode or an explicit step's frames | ready | `results.animate`, `results.frame` |
 | Fringes | Contours — Contours of displacement and stress, with a legend | ready | `results.contour`, `results.view.save` |
 | Fringes | Cut — Section cuts through the model | coming soon (M9) |  |
-| Fringes | Flow Slice — A fluid step's velocity, pressure or temperature on a slice | ready | `results.slice` |
+| Fringes | Flow Slice — A fluid step's velocity, pressure, temperature or vorticity on a slice | ready | `results.slice` |
 | Fringes | Flow on Surfaces — Colour a fluid step's obstacles by a field | ready | `results.surface` |
 | Fringes | Vectors — Vector fields as arrows | coming soon (M9) |  |
 | Fringes | Iso-surface — Surfaces of constant value | coming soon (M9) |  |

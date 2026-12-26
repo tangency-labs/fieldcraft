@@ -497,7 +497,11 @@ pub fn plot(session: &Session, base: &DisplayMesh, bodies: &[&str], frame: Optio
         _ => (&[], 0.0),
     };
     // A fluid step does not move the part: it stays drawn as it is, geometry included.
-    let display = if result.kind().is_flow() {
+    // A finite-volume step's slice takes the faces of its cells away, which would hide it.
+    let cut = prepared.flow.as_ref().is_some_and(|f| f.cut.is_some());
+    let display = if let (true, Kind::FluidFv(f)) = (cut, result.kind()) {
+        base.without_elements(&f.cells)
+    } else if result.kind().is_flow() {
         base.clone()
     } else {
         base.displaced(|label| {
@@ -536,13 +540,14 @@ pub fn scene(plot: &Plot, style: Style, show: crate::scene::Show, t: &Tokens, se
     let (style, show) = if show.mesh { (style, show) } else { (Style::Shaded, crate::scene::Show { mesh: true, ..show }) };
     let mut s = crate::scene::build(&plot.display, style, show, t);
     s.unlit = matches!(plot.result.kind(), Kind::FluidFv(f) if f.normal.is_some());
-    if !matches!(plot.result.kind(), Kind::Fluid(_)) {
-        contour_scene(&mut s, plot, style, show, t, session);
-    }
+    // Before the section, which cuts a finite-volume step's streamlines too.
     if let Some(flow) = &plot.flow {
         let stops = t.contour_stops();
         let colors = fieldcraft_engine::flow::FlowColors { stops: &stops, over: rgb(t.contour_over), plain: rgb(t.streamline) };
         fieldcraft_engine::flow::draw(flow, &mut s, &colors);
+    }
+    if !matches!(plot.result.kind(), Kind::Fluid(_)) {
+        contour_scene(&mut s, plot, style, show, t, session);
     }
     s
 }
@@ -552,7 +557,16 @@ pub fn scene(plot: &Plot, style: Style, show: crate::scene::Show, t: &Tokens, se
 fn contour_scene(s: &mut Scene, plot: &Plot, style: Style, show: crate::scene::Show, t: &Tokens, session: Option<&fieldcraft_engine::Session>) {
     let section = session.and_then(|x| x.section.map(|p| (x, p)));
     let palette = t.palette();
+    // A finite-volume step's slice, drawn before the section so that the section cuts it too.
+    let slice = |s: &mut Scene| {
+        if let (Some(cut), Some(c)) = (plot.flow.as_ref().and_then(|f| f.cut.as_ref()), &plot.contour) {
+            let (nodes, stops) = (plot.result.nodes(), t.contour_stops());
+            let color = |band: Option<u32>| band.map_or(rgb(t.no_result), |k| bands_color(&stops, rgb(t.contour_over), &c.bands, k));
+            fieldcraft_engine::flow::draw_cut(cut, &|l| c.at(nodes, l), &c.bands, &color, s);
+        }
+    };
     let Some(c) = plot.contour.as_ref().filter(|_| style != Style::Wireframe && show.mesh) else {
+        slice(s);
         if let Some((x, plane)) = &section {
             fieldcraft_engine::view::cut_scene(s, x, &plot.display, show, plane, None, &palette);
         }
@@ -566,6 +580,7 @@ fn contour_scene(s: &mut Scene, plot: &Plot, style: Style, show: crate::scene::S
         banded(tri.p, tri.nodes.map(|l| c.drawn_at(nodes, l)), tri.normal, &c.bands, &color, &mut s.tris);
     }
     s.tris.extend(fieldcraft_engine::view::context_tris(&plot.display, &palette));
+    slice(s);
     if let Some((x, plane)) = &section {
         let at = |l: u32| c.drawn_at(nodes, l);
         let field = fieldcraft_engine::view::CapField { at: &at, bands: &c.bands, color: &color };
@@ -713,6 +728,49 @@ pub(crate) mod tests {
         let scene = scene(&p, Style::Shaded, crate::scene::Show::DEFAULT, &Tokens::get(false), Some(&s));
         let colours: std::collections::BTreeSet<_> = scene.tris.iter().map(|t| (t.color.0, t.color.1, t.color.2)).collect();
         assert!(colours.len() > 1, "one colour drawn: the plain mesh");
+    }
+
+    /// A finite-volume step's slice replaces the faces of its cells: every face drawn lies on the plane, in the legend's
+    /// bands; hidden, the mesh is back.
+    #[test]
+    fn a_finite_volume_slice_replaces_the_faces_of_its_cells() {
+        let mut s = solved_fv_channel([8, 4, 2]);
+        let base = DisplayMesh::from_model(&s.model);
+        let drawn = |s: &Session| {
+            let p = plot(s, &base, &[], None, &prepare(s, &base, Pick::default(), &[]).unwrap()).unwrap();
+            scene(&p, Style::ShadedEdges, crate::scene::Show::DEFAULT, &Tokens::get(false), Some(s))
+        };
+        s.execute("results.slice", &json!({"axis": "x", "position": 1.3})).unwrap();
+        let cut = drawn(&s);
+        assert!(!cut.tris.is_empty() && cut.tris.iter().flat_map(|t| t.p).all(|p| (p.x - 1.3).abs() < 1e-12));
+        // A section cuts the slice too: what it keeps lies on one side of it.
+        let middle = base.bounds.center().y;
+        let spans = |c: &Scene| {
+            c.tris
+                .iter()
+                .flat_map(|t| t.p)
+                .filter(|p| (p.x - 1.3).abs() < 1e-12)
+                .fold((false, false), |(a, b), p| (a || p.y < middle - 1e-9, b || p.y > middle + 1e-9))
+        };
+        assert_eq!(spans(&cut), (true, true));
+        s.execute("results.streamlines", &json!({"count": 8})).unwrap();
+        // And the streamlines, seeded on both sides of it.
+        let width = fieldcraft_engine::flow::STREAMLINE_WIDTH;
+        let sides = |c: &Scene| {
+            let ends = c.lines.iter().filter(|l| l.width == width).flat_map(|l| [l.a.y, l.b.y]);
+            ends.fold((false, false), |(a, b), y| (a || y < middle - 1e-9, b || y > middle + 1e-9))
+        };
+        assert_eq!(sides(&drawn(&s)), (true, true));
+        s.execute("view.section", &json!({"plane": "y", "at": middle})).unwrap();
+        let cut_through = drawn(&s);
+        let (below, above) = spans(&cut_through);
+        assert!(below != above, "both sides of the section are drawn");
+        assert_eq!(sides(&cut_through), (below, above), "the streamlines are cut as the slice is");
+        s.execute("results.streamlines", &json!({"show": false})).unwrap();
+        s.execute("view.section", &json!({"off": true})).unwrap();
+        s.execute("results.slice", &json!({"axis": "none"})).unwrap();
+        let whole = drawn(&s);
+        assert!(whole.tris.iter().flat_map(|t| t.p).any(|p| p.x == 0.0) && whole.lines.len() > cut.lines.len());
     }
 
     /// A finite-volume contour's automatic range leaves out the wall layer and the legend names its extremes; a range that
