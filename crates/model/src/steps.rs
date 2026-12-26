@@ -2019,7 +2019,7 @@ pub struct FlowInputs<'a> {
 
 impl StepInputs<'_> {
     pub fn flow(&self) -> FlowInputs<'_> {
-        FlowInputs { materials: self.materials, fluid_domains: self.fluid_domains, fluid_regions: self.fluid_regions, step: &self.step }
+        FlowInputs { materials: &self.materials, fluid_domains: self.fluid_domains, fluid_regions: self.fluid_regions, step: &self.step }
     }
 }
 
