@@ -37,6 +37,7 @@ pub mod dock;
 mod document;
 pub mod elide;
 mod external_results;
+mod far_field;
 pub mod feature_graph;
 pub mod fields;
 pub mod files;
@@ -1163,8 +1164,9 @@ impl ModelApp {
         // The results display commands reply with what is shown, which the viewport shows.
         // The reaction sums and the forces show in the results panel, not the context panel.
         let in_panel = matches!(id, "results.reactions" | "results.fluid.forces");
-        // The S-parameters are a query drawn as a chart in their reply's card, not a change of view.
-        let display = (id.starts_with("results.") && !in_panel && id != "results.sparameters") || id == "solve.run";
+        // The S-parameters and the far field are queries drawn as charts in their reply's card, not a change of view.
+        let charted = matches!(id, "results.sparameters" | "results.far_field");
+        let display = (id.starts_with("results.") && !in_panel && !charted) || id == "solve.run";
         // A command of the Evaluate tab is asked for its values, which only its reply shows.
         let evaluates = catalogue::stage_tab(id) == Some(Tab::Evaluate);
         // The reaction sums show in the results panel, however they were asked for.
@@ -1228,7 +1230,7 @@ impl ModelApp {
                     // Kept with their units: a live reply runs again in whatever units are shown then.
                     let mut params = self.session.params_with_units(id, &params);
                     // With no step given (or a blank one) the command took the one shown: the card stays on it.
-                    if id == "results.sparameters"
+                    if charted
                         && let Some(p) = params.as_object_mut()
                         && p.get("step").is_none_or(|x| x.is_null() || x == "")
                     {
