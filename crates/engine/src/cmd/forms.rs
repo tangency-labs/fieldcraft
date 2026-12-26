@@ -4262,7 +4262,7 @@ pub const SOLVE_FLUID: &[Field] = &[
         .hint("required with a restart file"),
     flag("resume", "Resume CPU restart")
         .help("Restore the explicit restart file using the same model, geometry and CPU settings. Thread count and checkpoint cadence may change. GPU and browser restart are not supported yet."),
-    flag("estimate", "Estimate only").help("Return the run's memory estimate without solving."),
+    flag("estimate", "Estimate only").help("Return the run's memory, time steps and time without solving."),
 ];
 /// A fluid wall a probe reads: a box face, an obstacle face's name, or body/face.
 const PROBE_WALL: Field = text("", "Wall").help("A box face (x_min … z_max), an obstacle face by name (F2:top), or body/face.").req();

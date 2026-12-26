@@ -84,7 +84,7 @@ Numbers are in the model's display units, here SI (set by `model.units`), or car
 | `max_cell_updates` | whole number | 10¹² | Cap on cells × time steps. May be raised up to the machine's ceiling. |
 | `max_frame_bytes` | whole number | 2 × 10⁹ | Cap on the memory the output frames take. May be raised up to the machine's bound. |
 | `threads` | whole number | as for `solve.static` | CPU threads. The result does not depend on it. |
-| `estimate` | bool | `false` | Return only the memory estimate, without solving. |
+| `estimate` | bool | `false` | Return only the memory estimate (`memory`) and the run's `time`, without solving: its time steps, its cell updates and, once this session has run a flow on that backend, the seconds at that run's speed. A run to a steady state may stop before. |
 
 The machine's memory bound is half its physical memory. A run with a raised `max_cells` or
 `max_frame_bytes` must fit in it. A run over any cap is refused before it starts, with the value to

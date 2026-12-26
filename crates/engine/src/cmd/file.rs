@@ -495,6 +495,7 @@ impl Session {
     pub(super) fn replace_with(&mut self, mut opened: Session) {
         opened.history = std::mem::take(&mut self.history);
         opened.limits = self.limits;
+        opened.fluid_speed = self.fluid_speed;
         opened.file_access = std::mem::take(&mut self.file_access);
         opened.crash_journal = self.crash_journal;
         opened.solver_diagnostics = self.solver_diagnostics.take();

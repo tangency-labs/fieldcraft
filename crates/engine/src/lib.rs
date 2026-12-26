@@ -442,6 +442,8 @@ pub struct Session {
     pub style: view::Style,
     /// The default work caps of commands; a file replacing the session keeps them.
     pub limits: Limits,
+    /// How fast this session's last fluid runs went, for the time a run would take. Session state, never saved.
+    pub(crate) fluid_speed: cmd::FluidSpeed,
     /// The folders commands may read and write files in (an automation client's roots,
     /// docs/mcp.md); unconfined by default. A file replacing the session keeps them.
     pub file_access: fieldcraft_io::roots::Roots,
@@ -1057,6 +1059,7 @@ impl Session {
     pub fn empty_like(&self) -> Session {
         Session {
             limits: self.limits,
+            fluid_speed: self.fluid_speed,
             file_access: self.file_access.clone(),
             crash_journal: self.crash_journal,
             solver_diagnostics: self.solver_diagnostics.clone(),

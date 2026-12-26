@@ -1004,6 +1004,169 @@ pub fn fluid_step<'m>(model: &'m Model, step: Option<&str>) -> Result<(&'m field
     Ok((s, domain))
 }
 
+/// The time steps of a fluid step, and the scales that set them.
+struct TimeSteps {
+    dt: f64,
+    /// How many, a whole number.
+    count: f64,
+    /// The characteristic velocity.
+    velocity: f64,
+    /// The kinematic viscosity: a Newtonian fluid's, or a shear-dependent one's at the flow's characteristic shear rate.
+    viscosity: f64,
+}
+
+impl TimeSteps {
+    /// The time steps of fluid step `s` on `domain`, whose fluid has this `density`; `thinnest` is the lowest kinematic
+    /// viscosity a cell takes (a shear-dependent fluid has none).
+    fn of(
+        s: &fieldcraft_model::Step,
+        domain: &FluidDomain,
+        fluid: &fieldcraft_model::Fluid,
+        density: f64,
+        thinnest: Option<f64>,
+    ) -> Result<TimeSteps> {
+        let Procedure::Fluid { end_time, steps, time_step, .. } = &s.procedure else {
+            return Err(Error::Invalid(format!("step `{}` is not a fluid step", s.name)));
+        };
+        let h = domain.spacing;
+        let newtonian = fluid.newtonian().map(|mu| mu / density);
+        // The temperature a shear-dependent viscosity is first taken at: the initial one.
+        let initial_kelvin = domain.thermal.as_ref().map_or(0.0, |t| t.initial_temperature);
+        // The characteristic velocity.
+        let mut u_char: f64 = norm(domain.initial_velocity);
+        let mut pressures = Vec::new();
+        for face in BoxFace::ALL {
+            match *domain.faces.get(face) {
+                FaceCondition::MovingWall { velocity } | FaceCondition::Velocity { velocity, .. } => u_char = u_char.max(norm(velocity)),
+                FaceCondition::Pressure { pressure, .. } => pressures.push(pressure),
+                FaceCondition::Wall {} | FaceCondition::Slip {} | FaceCondition::Symmetry {} | FaceCondition::Periodic {} => {}
+            }
+        }
+        for sb in &domain.surfaces {
+            if let SurfaceCondition::MovingWall { velocity } = sb.condition {
+                u_char = u_char.max(norm(velocity));
+            }
+        }
+        for fan in &domain.fans {
+            u_char = u_char.max((2.0 * fan.max_pressure_rise() / density).sqrt());
+        }
+        for disk in &domain.actuator_disks {
+            let area = disk.area();
+            if area > 0.0 && area.is_finite() {
+                let dp_axial = (disk.thrust / area).abs();
+                if dp_axial > 0.0 {
+                    u_char = u_char.max((2.0 * dp_axial / density).sqrt());
+                }
+                if disk.torque != 0.0 && disk.radius > 0.0 {
+                    let dp_swirl = (disk.torque / (disk.radius * area)).abs();
+                    u_char = u_char.max((2.0 * dp_swirl / density).sqrt());
+                }
+            }
+        }
+        let lo = pressures.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = pressures.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        if hi > lo {
+            u_char = u_char.max((2.0 * (hi - lo) / density).sqrt());
+        }
+        let a = norm(domain.acceleration);
+        let extents: Vec<f64> = (0..3).map(|k| domain.max[k] - domain.min[k]).collect();
+        let small = extents.iter().copied().fold(f64::INFINITY, f64::min);
+        // A shear-dependent fluid's shear rates scale with the narrowest gap between faces that
+        // are not periodic (a periodic axis has no walls across it; one cell thick in a 2D run).
+        let gap = (0..3).filter(|&k| !domain.faces.periodic(k)).filter_map(|k| extents.get(k).copied()).fold(f64::INFINITY, f64::min);
+        let gap = if gap.is_finite() { gap } else { small };
+        if a > 0.0 && domain.free_surface.is_some() {
+            // Liquid falls freely through the gas: the speed it gains over the box.
+            let large = extents.iter().copied().fold(0.0, f64::max);
+            u_char = u_char.max((2.0 * a * large).sqrt());
+        } else if a > 0.0 {
+            let large = extents.iter().copied().fold(0.0, f64::max);
+            // The thinnest viscosity flows fastest, so the Mach check holds in every cell.
+            let viscous = match thinnest {
+                Some(viscosity) => a * small * small / (8.0 * viscosity),
+                // A plane channel's wall stress ρ a H / 2 holds for any fluid; at its wall shear
+                // rate γ̇_w the Newtonian peak speed is γ̇_w H / 4.
+                None => shear_rate_at_stress(fluid, density * a * gap / 2.0, initial_kelvin).map_or(f64::INFINITY, |g| g * gap / 4.0),
+            };
+            u_char = u_char.max(viscous.min((2.0 * a * large).sqrt()));
+        }
+        if !u_char.is_finite() {
+            return Err(Error::Invalid("the flow's velocity scale is not a finite number".into()));
+        }
+        let viscosity = match newtonian {
+            Some(viscosity) => viscosity,
+            None => {
+                // The wall shear rate of a plane channel's parabola at that speed, 4 u / H.
+                let rate = 4.0 * u_char / gap;
+                let nu = fluid.viscosity(rate, initial_kelvin) / density;
+                if !(nu > 0.0 && nu.is_finite()) {
+                    return Err(Error::Invalid(format!(
+                        "the {} viscosity of material `{}` at the flow's characteristic shear rate {rate:.3e} is {:e}: give the flow a velocity scale (an inlet, a moving wall, a pressure difference or an acceleration)",
+                        fluid.name(),
+                        domain.material,
+                        nu * density
+                    )));
+                }
+                nu
+            }
+        };
+
+        // The time step and the number of steps.
+        // Sized at the thinnest viscosity, whose τ⁺ is the smallest, so a step the solver chose
+        // never puts a cell below the floor.
+        // On the finest level the lattice viscosity is 2^K times level 0's (Qi, Klimach & Roller 2019, eq. 8).
+        let finest_scale = (0..domain.refinement.len()).fold(1.0, |scale, _| 2.0 * scale);
+        let diffusive = (AUTO_TAU_MAX - 0.5) * h * h / (3.0 * thinnest.unwrap_or(viscosity)) / finest_scale;
+        let auto = if u_char > 0.0 { (TARGET_LATTICE_VELOCITY * h / u_char).min(diffusive) } else { diffusive };
+        let (dt, n) = match (*time_step, *end_time, *steps) {
+            (Some(dt), Some(t), _) => {
+                let n = (t / dt).round();
+                if !(n >= 1.0) {
+                    return Err(Error::Invalid(format!("the end time {t} is shorter than the time step {dt}")));
+                }
+                (dt, n)
+            }
+            (Some(dt), None, Some(n)) => (dt, n as f64),
+            (None, Some(t), _) => {
+                let n = (t / auto).ceil().max(1.0);
+                (t / n, n)
+            }
+            (None, None, Some(n)) => (auto, n as f64),
+            (_, None, None) => return Err(Error::Invalid(format!("step `{}` needs `end_time` or `steps`", s.name))),
+        };
+        if !(dt > 0.0 && dt.is_finite()) {
+            return Err(Error::Invalid(format!("the time step {dt} is not a positive number")));
+        }
+        Ok(TimeSteps { dt, count: n, velocity: u_char, viscosity })
+    }
+}
+
+/// How many time steps fluid step `step` of `model` takes, from the model alone, as [`Setup::new`] works them out. A run
+/// to a steady state may stop before.
+pub fn planned_steps(model: &Model, step: Option<&str>) -> Result<u64> {
+    let (s, domain) = fluid_step(model, step)?;
+    let material = model.material(&domain.material);
+    let (Some(density), Some(fluid)) = (material.and_then(|m| m.density), material.and_then(|m| m.fluid)) else {
+        return Err(Error::Invalid(format!("material `{}` needs a density and fluid behaviour", domain.material)));
+    };
+    let table = material.and_then(|m| m.temperature_dependent.as_ref()).and_then(|d| d.viscosity.as_ref());
+    let thinnest = match fluid.newtonian() {
+        Some(mu) => {
+            let table = table.filter(|_| follows_viscosity_table(s, domain)).and_then(ViscosityTable::new);
+            Some(table.map_or(mu, |t| t.range()[0]) / density)
+        }
+        None => None,
+    };
+    Ok(TimeSteps::of(s, domain, &fluid, density, thinnest)?.count as u64)
+}
+
+/// Whether a Newtonian fluid's viscosity table is followed cell by cell: with heat in the fluid, and nothing that needs
+/// one viscosity (a turbulence model, porous zones).
+fn follows_viscosity_table(s: &fieldcraft_model::Step, domain: &FluidDomain) -> bool {
+    let turbulent = matches!(&s.procedure, Procedure::Fluid { turbulence: Some(_), .. });
+    domain.thermal.is_some() && !turbulent && domain.porous.is_empty()
+}
+
 /// A thermal condition in lattice units: a flux (power per area) becomes the temperature it adds
 /// to the cell behind the face per step.
 fn lattice_thermal(c: &ThermalCondition, flux_scale: f64, zero: f64) -> Result<ThermalCondition> {
@@ -1095,22 +1258,7 @@ impl Setup {
     fn build(model: &Model, step: Option<&str>, obstacles: &[Obstacle], limits: &Limits) -> Result<Setup> {
         // The model checked the domain and its material when they were defined.
         let (s, domain) = fluid_step(model, step)?;
-        let Procedure::Fluid {
-            end_time,
-            steps,
-            time_step,
-            frames,
-            magic,
-            sigma,
-            collision,
-            turbulence,
-            steady,
-            walls,
-            inlet_ramp,
-            trace_bulk_one,
-            ..
-        } = &s.procedure
-        else {
+        let Procedure::Fluid { frames, magic, sigma, collision, turbulence, steady, walls, inlet_ramp, trace_bulk_one, .. } = &s.procedure else {
             return Err(Error::Invalid(format!("step `{}` is not a fluid step", s.name)));
         };
         if turbulence.as_ref().is_some_and(|t| t.wall_model() == Some(WallModel::SpaldingBounceHalfway)) {
@@ -1300,7 +1448,7 @@ impl Setup {
         // zones); otherwise the constant holds. The fluid's other tables hold their constants.
         let tables = material.and_then(|m| m.temperature_dependent.as_ref());
         let table = match tables.and_then(|d| d.viscosity.as_ref()).filter(|_| newtonian.is_some()) {
-            Some(t) if domain.thermal.is_some() && turbulence.is_none() && domain.porous.is_empty() => {
+            Some(t) if follows_viscosity_table(s, &domain) => {
                 Some(ViscosityTable::new(t).ok_or_else(|| {
                     Error::Invalid(format!(
                         "material `{}`: the viscosity table must have 2 to {} points, at increasing finite temperatures, each with a finite positive viscosity",
@@ -1328,111 +1476,7 @@ impl Setup {
         // constant (a shear-dependent fluid has none).
         let thinnest = table.as_ref().map(|t| t.range()[0] / density).or(newtonian);
 
-        // The characteristic velocity.
-        let mut u_char: f64 = norm(domain.initial_velocity);
-        let mut pressures = Vec::new();
-        for face in BoxFace::ALL {
-            match *domain.faces.get(face) {
-                FaceCondition::MovingWall { velocity } | FaceCondition::Velocity { velocity, .. } => u_char = u_char.max(norm(velocity)),
-                FaceCondition::Pressure { pressure, .. } => pressures.push(pressure),
-                FaceCondition::Wall {} | FaceCondition::Slip {} | FaceCondition::Symmetry {} | FaceCondition::Periodic {} => {}
-            }
-        }
-        for sb in &domain.surfaces {
-            if let SurfaceCondition::MovingWall { velocity } = sb.condition {
-                u_char = u_char.max(norm(velocity));
-            }
-        }
-        for fan in &domain.fans {
-            u_char = u_char.max((2.0 * fan.max_pressure_rise() / density).sqrt());
-        }
-        for disk in &domain.actuator_disks {
-            let area = disk.area();
-            if area > 0.0 && area.is_finite() {
-                let dp_axial = (disk.thrust / area).abs();
-                if dp_axial > 0.0 {
-                    u_char = u_char.max((2.0 * dp_axial / density).sqrt());
-                }
-                if disk.torque != 0.0 && disk.radius > 0.0 {
-                    let dp_swirl = (disk.torque / (disk.radius * area)).abs();
-                    u_char = u_char.max((2.0 * dp_swirl / density).sqrt());
-                }
-            }
-        }
-        let lo = pressures.iter().copied().fold(f64::INFINITY, f64::min);
-        let hi = pressures.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        if hi > lo {
-            u_char = u_char.max((2.0 * (hi - lo) / density).sqrt());
-        }
-        let a = norm(domain.acceleration);
-        let extents: Vec<f64> = (0..3).map(|k| domain.max[k] - domain.min[k]).collect();
-        let small = extents.iter().copied().fold(f64::INFINITY, f64::min);
-        // A shear-dependent fluid's shear rates scale with the narrowest gap between faces that
-        // are not periodic (a periodic axis has no walls across it; one cell thick in a 2D run).
-        let gap = (0..3).filter(|&k| !domain.faces.periodic(k)).filter_map(|k| extents.get(k).copied()).fold(f64::INFINITY, f64::min);
-        let gap = if gap.is_finite() { gap } else { small };
-        if a > 0.0 && domain.free_surface.is_some() {
-            // Liquid falls freely through the gas: the speed it gains over the box.
-            let large = extents.iter().copied().fold(0.0, f64::max);
-            u_char = u_char.max((2.0 * a * large).sqrt());
-        } else if a > 0.0 {
-            let large = extents.iter().copied().fold(0.0, f64::max);
-            // The thinnest viscosity flows fastest, so the Mach check holds in every cell.
-            let viscous = match thinnest {
-                Some(viscosity) => a * small * small / (8.0 * viscosity),
-                // A plane channel's wall stress ρ a H / 2 holds for any fluid; at its wall shear
-                // rate γ̇_w the Newtonian peak speed is γ̇_w H / 4.
-                None => shear_rate_at_stress(&fluid, density * a * gap / 2.0, initial_kelvin).map_or(f64::INFINITY, |g| g * gap / 4.0),
-            };
-            u_char = u_char.max(viscous.min((2.0 * a * large).sqrt()));
-        }
-        if !u_char.is_finite() {
-            return Err(Error::Invalid("the flow's velocity scale is not a finite number".into()));
-        }
-        let viscosity = match newtonian {
-            Some(viscosity) => viscosity,
-            None => {
-                // The wall shear rate of a plane channel's parabola at that speed, 4 u / H.
-                let rate = 4.0 * u_char / gap;
-                let nu = fluid.viscosity(rate, initial_kelvin) / density;
-                if !(nu > 0.0 && nu.is_finite()) {
-                    return Err(Error::Invalid(format!(
-                        "the {} viscosity of material `{}` at the flow's characteristic shear rate {rate:.3e} is {:e}: give the flow a velocity scale (an inlet, a moving wall, a pressure difference or an acceleration)",
-                        fluid.name(),
-                        domain.material,
-                        nu * density
-                    )));
-                }
-                nu
-            }
-        };
-
-        // The time step and the number of steps.
-        // Sized at the thinnest viscosity, whose τ⁺ is the smallest, so a step the solver chose
-        // never puts a cell below the floor.
-        // On the finest level the lattice viscosity is 2^K times level 0's (Qi, Klimach & Roller 2019, eq. 8).
-        let finest_scale = (0..domain.refinement.len()).fold(1.0, |scale, _| 2.0 * scale);
-        let diffusive = (AUTO_TAU_MAX - 0.5) * h * h / (3.0 * thinnest.unwrap_or(viscosity)) / finest_scale;
-        let auto = if u_char > 0.0 { (TARGET_LATTICE_VELOCITY * h / u_char).min(diffusive) } else { diffusive };
-        let (dt, n) = match (*time_step, *end_time, *steps) {
-            (Some(dt), Some(t), _) => {
-                let n = (t / dt).round();
-                if !(n >= 1.0) {
-                    return Err(Error::Invalid(format!("the end time {t} is shorter than the time step {dt}")));
-                }
-                (dt, n)
-            }
-            (Some(dt), None, Some(n)) => (dt, n as f64),
-            (None, Some(t), _) => {
-                let n = (t / auto).ceil().max(1.0);
-                (t / n, n)
-            }
-            (None, None, Some(n)) => (auto, n as f64),
-            (_, None, None) => return Err(Error::Invalid(format!("step `{}` needs `end_time` or `steps`", s.name))),
-        };
-        if !(dt > 0.0 && dt.is_finite()) {
-            return Err(Error::Invalid(format!("the time step {dt} is not a positive number")));
-        }
+        let TimeSteps { dt, count: n, velocity: u_char, viscosity } = TimeSteps::of(s, &domain, &fluid, density, thinnest)?;
         let inlet_ramp_steps = match *inlet_ramp {
             None => 0,
             // The model checked the time is positive and finite (`Procedure::validate`).

@@ -42,6 +42,7 @@ pub use octree::estimate as octree_estimate;
 pub use plan::untagged_faces;
 pub use relax::{Preview as RelaxPreview, preview as relax_preview, sphere as relax_sphere};
 pub use sizes::automatic_size;
+pub(crate) use solve::FluidSpeed;
 pub use solve::{FluidEstimate, fluid_estimate};
 mod external;
 mod fluid_forces;
