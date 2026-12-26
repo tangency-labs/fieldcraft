@@ -2,8 +2,8 @@
 
 The Material menu offers **Browse Material Library** and **Add Library Material**. The same
 actions are `model.material.library.list` and `model.material.library.add` in scripts, the CLI and
-MCP. Browse all twenty-eight entries, or filter `family` to `steel`, `stainless`, `cast_iron`,
-`aluminium`, `copper`, `titanium` or `fluid`. Adding an entry creates an ordinary editable
+MCP. Browse all thirty-one entries, or filter `family` to `steel`, `stainless`, `cast_iron`,
+`aluminium`, `copper`, `titanium`, `glass` or `fluid`. Adding an entry creates an ordinary editable
 material; it refuses a taken name.
 
 ```json
@@ -49,6 +49,9 @@ not supplied by this small catalogue. No network request or external data file i
 | `CuZn37-R350` | Rolled CuZn37 (CW508L / C27200) brass strip in R350 temper; Wieland room-temperature physical values |
 | `Ti6Al4V-annealed` | Annealed Ti-6Al-4V; strength row for ASTM B265 sheet/plate, 0.025-1 inch |
 | `air` | Dry air, 200-400 K: viscosity, conductivity and sea-level density curves, perfect-gas specific heat |
+| `water` | Liquid water at 0.1 MPa, 273.15-373.15 K: viscosity, conductivity, specific heat and density curves |
+| `SiO2-HPFS-7980` | Fused silica (Corning HPFS 7980), values at 25 °C, expansion 0-200 °C; no strength |
+| `Borosilicate-33` | Borosilicate glass 3.3 (SCHOTT BOROFLOAT 33), manufacturer's guide figures; no strength |
 
 ## Temperature-dependent properties
 
@@ -61,6 +64,7 @@ constant. A curve is linear between its points and held at its end values outsid
 | `EN10025-S235`, `EN10025-S275`, `EN10025-S355`, `EN10025-S460N` | conductivity and specific heat 20-1200 C, through the 5000 J/(kg K) specific heat peak at 735 C | The EN 1993-1-2:2005 (3.4.1) carbon-steel design equations as an open paper reproduces them (Abeysiriwardena and Mahendran, Thin-Walled Structures 180 (2022) 109792, accepted manuscript on QUT ePrints, p. 19, Eqs. (27)-(32)), evaluated densely enough that specific-heat interpolation stays within 0.1 % of its equations |
 | `EN1561-GJL-250` | conductivity 100-500 C every 100 K (at default 20 C, the 100 C end value 48.5 W/(m K) is held with a range warning) | Ductile Castings, Grey Cast Irons Technical Data (BS EN 1561-2023, undated sheet), p. 1 |
 | `air` | viscosity, conductivity, density, 200-400 K every 10 K | U.S. Standard Atmosphere 1976, eq. (51) and (53) p. 19, eq. (42) at 101325 Pa p. 15 |
+| `water` | viscosity, conductivity, specific heat, density of the liquid at 0.1 MPa, 273.15-373.15 K every 2.5 K | IAPWS SR6-08(2011), eq. (1), (2), (7) and (8) with Tables 1, 2, 5 and 6; interpolation stays within 0.2 % of its equations. Metastable above about 372.8 K |
 
 Adding such an entry makes a material that keeps the whole curves (saved in the model, so a later
 library update never changes its results) and takes each curve's value at `temperature`
@@ -75,9 +79,7 @@ deck writers use the constants. A `temperature` outside a curve takes its end va
 reply warns.
 
 Every curve cites a document a reader can open and check. Aluminium has no curves yet: the
-EN 1999-1-2 design equations are not reproduced in any open source we could check. Liquid water is
-not in the library yet: the published tables we found are NIST Standard Reference Data, which may not be
-redistributed without NIST's permission.
+EN 1999-1-2 design equations are not reproduced in any open source we could check.
 
 The air density is that of the perfect gas at the sea-level pressure; at another pressure, edit
 the density. The Standard notes its viscosity equation fails at very high and very low

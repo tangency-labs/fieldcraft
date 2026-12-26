@@ -59,6 +59,9 @@ pub const CHOICES: &[(&str, &str)] = &[
     ("CuZn37-R350", "CuZn37 (CW508L) R350 brass"),
     ("Ti6Al4V-annealed", "Ti-6Al-4V annealed"),
     ("air", "Air, dry"),
+    ("water", "Water, liquid"),
+    ("SiO2-HPFS-7980", "Fused silica"),
+    ("Borosilicate-33", "Borosilicate glass 3.3"),
 ];
 
 pub const FAMILIES: &[(&str, &str)] = &[
@@ -68,6 +71,7 @@ pub const FAMILIES: &[(&str, &str)] = &[
     ("aluminium", "Aluminium"),
     ("copper", "Copper alloy"),
     ("titanium", "Titanium"),
+    ("glass", "Glass"),
     ("fluid", "Fluid"),
 ];
 
@@ -437,10 +441,30 @@ mod tests {
         (a - b).abs() <= 1e-12 * a.abs().max(b.abs()).max(1e-20)
     }
 
+    /// The figures of the two manufacturers' sheets, in SI: Young's modulus, Poisson's ratio,
+    /// density, conductivity, specific heat and expansion.
+    #[test]
+    fn glasses_hold_their_sheets_figures() {
+        for (id, sheet) in
+            [("SiO2-HPFS-7980", [73e9, 0.16, 2200.0, 1.38, 770.0, 0.57e-6]), ("Borosilicate-33", [64e9, 0.2, 2200.0, 1.2, 830.0, 3.25e-6])]
+        {
+            let e = entry(id).unwrap();
+            assert_eq!(e.family, "glass");
+            let properties =
+                [Property::Young, Property::Poisson, Property::Density, Property::Conductivity, Property::SpecificHeat, Property::Expansion];
+            assert_eq!(e.properties.len(), properties.len(), "{id}: no strength");
+            for (p, v) in properties.into_iter().zip(sheet) {
+                assert!(close(e.value(p).unwrap(), v), "{id} {p:?}");
+            }
+            let m = e.material(293.15, 293.15).unwrap();
+            assert!(m.elastic.is_some() && m.thermal.is_some() && m.fluid.is_none());
+        }
+    }
+
     #[test]
     fn catalogue_is_cited_and_materials_remain_si_in_every_display_system() {
         let all = entries().unwrap();
-        assert_eq!(all.len(), 28);
+        assert_eq!(all.len(), 31);
         validate(all).unwrap();
         for e in all {
             let material = e.material(293.15, 293.15).unwrap();
@@ -662,6 +686,47 @@ mod tests {
             let range = curve(id, p).points.range();
             assert!(close(range[0], lo + CELSIUS_ZERO) && close(range[1], hi + CELSIUS_ZERO), "{id} {p:?} {range:?}");
         }
+    }
+
+    /// Liquid water's curves are the equations of IAPWS SR6-08(2011) at 0.1 MPa, which give the
+    /// release's own sample values (its Table 8) at 298.15 K, and stay near them between points.
+    #[test]
+    fn water_follows_the_iapws_equations() {
+        let sum = |terms: &[(i32, f64)], x: f64| terms.iter().map(|(n, c)| c * x.powi(*n)).sum::<f64>();
+        // Eq. (4) and Table 1.
+        let (r, tr, ta, tb) = (461.51805, 10.0, 593.0, 232.0);
+        let volume = |t: f64| {
+            let a = [(4, 6.74458446e3), (5, -2.22521604e5), (7, 1.00231247e8), (8, -1.63552118e9), (9, 8.32299658e9)];
+            let b = [(1, 5.78545292e-3), (2, -1.53195665e-2), (3, 3.11337859e-2), (4, -4.23546241e-2), (5, 3.38713507e-2), (6, -1.19946761e-2)];
+            r * tr / 1e5 * (1.93763157e-2 + sum(&a, tr / (ta - t)) + sum(&b, tr / (t - tb)))
+        };
+        // Table 2, the second derivative of eq. (1): each coefficient times n (n + 1).
+        let heat = |t: f64| {
+            let a = [(6, 20.0 * -1.661470539e5), (7, 30.0 * 2.708781640e6), (9, 56.0 * -1.557191544e8)];
+            let b = [(4, 6.0 * -8.237426256e-1), (5, 12.0 * 1.908956353), (6, 20.0 * -2.017597384), (7, 30.0 * 8.546361348e-1)];
+            -r * (-8.983025854 + t / tr * (sum(&a, tr / (ta - t)) + sum(&b, tr / (t - tb))))
+        };
+        let powers = |terms: [(f64, f64); 4]| move |t: f64| terms.iter().map(|(c, n)| c * (t / 300.0).powf(*n)).sum::<f64>();
+        let viscosity = powers([(280.68e-6, -1.9), (511.45e-6, -7.7), (61.131e-6, -19.6), (0.45903e-6, -40.0)]);
+        let conductivity = powers([(1.6630, -1.15), (-1.7781, -3.4), (1.1567, -6.0), (-0.432115, -7.6)]);
+        let sources: [(Property, &dyn Fn(f64) -> f64, f64); 4] = [
+            (Property::Density, &|t| 1.0 / volume(t), 997.047013),
+            (Property::SpecificHeat, &heat, 4181.44618),
+            (Property::Viscosity, &viscosity, 889.996774e-6),
+            (Property::Conductivity, &conductivity, 0.606502308),
+        ];
+        for (p, source, sample) in sources {
+            assert!((source(298.15) / sample - 1.0).abs() < 2e-9, "{p:?}: {}", source(298.15));
+            each_point("water", p, source);
+            let points = &curve("water", p).points;
+            assert_eq!(points.range(), [273.15, 373.15]);
+            for k in 0..=1000 {
+                let t = 273.15 + 0.1 * f64::from(k);
+                assert!((points.value(t) / source(t) - 1.0).abs() < 2e-3, "{p:?} at {t} K");
+            }
+        }
+        let m = entry("water").unwrap().material(DEFAULT_TEMPERATURE, 298.15).unwrap();
+        assert!(m.elastic.is_none() && (m.density.unwrap() / 997.047013 - 1.0).abs() < 1e-4);
     }
 
     #[test]
