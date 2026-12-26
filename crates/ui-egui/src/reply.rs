@@ -399,9 +399,9 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
                     app.open_model(path);
                 }
             }
-            Act::Rerun if reply.command == "model.mass" => app.run_or_start("model.mass", reply.params.clone()),
-            Act::Rerun if reply.command == "geometry.open" => {
-                if let Err(e) = app.start_job("geometry.open", reply.params.clone()) {
+            // What takes long runs in the background again: a study solves every point.
+            Act::Rerun if app.takes_job(&reply.command, &reply.params) => {
+                if let Err(e) = app.start_job(&reply.command, reply.params.clone()) {
                     app.set_status(e, true);
                 }
             }
