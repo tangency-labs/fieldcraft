@@ -1797,7 +1797,7 @@ mod tests {
             ..fieldcraft_explicit::Frame::default()
         };
         let f1 = fieldcraft_explicit::Frame { time: 1.0, displacement: vec![[0.1, 0.0, 0.0]], ..fieldcraft_explicit::Frame::default() };
-        let explicit = StepResult::Explicit(Box::new(fieldcraft_explicit::ExplicitResult {
+        let explicit = StepResult::Explicit(fieldcraft_explicit::ExplicitResult {
             step: "Expl".into(),
             nodes: vec![1],
             elements: vec![1],
@@ -1815,7 +1815,7 @@ mod tests {
             contacts: Vec::new(),
             mass_scaling: None,
             warnings: Vec::new(),
-        }));
+        });
         let model = Model::default();
         let resolved = resolve_field(&model, &explicit, "Expl", &json!({"field": "von_mises"})).unwrap();
         assert_eq!(resolved, Field::VonMises);
