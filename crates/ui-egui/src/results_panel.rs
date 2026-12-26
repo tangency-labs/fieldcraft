@@ -1140,7 +1140,7 @@ pub(crate) struct Line {
 
 /// Where a plot's values land: its drawing area and the x and value ranges it spans.
 pub(crate) struct Axes {
-    rect: Rect,
+    pub(crate) rect: Rect,
     x0: f64,
     x1: f64,
     lo: f64,
@@ -1157,7 +1157,7 @@ impl Axes {
     }
 
     /// The x value under the screen x `px` (clamped to the range).
-    fn x_of(&self, px: f32) -> f64 {
+    pub(crate) fn x_of(&self, px: f32) -> f64 {
         self.x0 + f64::from(((px - self.rect.left()) / self.rect.width()).clamp(0.0, 1.0)) * (self.x1 - self.x0)
     }
 }
