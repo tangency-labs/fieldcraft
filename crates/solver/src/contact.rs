@@ -1774,6 +1774,27 @@ mod tests {
         }
     }
 
+    /// Where a joint is makes no difference to its fit: the overlap of the mesh is the same far from
+    /// the origin, also when it is less than a billionth of the distance, and surfaces drawn
+    /// touching still touch.
+    #[test]
+    fn a_fit_is_the_same_far_from_the_origin() {
+        let overlap = 3e-5;
+        for kind in [ElementKind::Hex8, ElementKind::Hex20] {
+            for far in [0.0, 1e3, 3.1e4, 1e5] {
+                let at = [far + 0.1, 0.7 - far, far + 0.3];
+                let (_, pressed) = pressed_cubes(kind, at, overlap, Interference::Mesh);
+                let fit = pressed.fit.unwrap();
+                // The coordinates' own rounding is 1.5e-11 m at 1e5 m.
+                assert!((fit.size - overlap).abs() < 1e-4 * overlap, "{kind:?} at {far:e}: {}", fit.size);
+                assert!(fit.separation(0.0).iter().all(|d| (d + overlap).abs() < 1e-4 * overlap), "{kind:?} at {far:e}: {fit:?}");
+                let (_, touching) = pressed_cubes(kind, at, 0.0, Interference::Mesh);
+                assert!(touching.fit.as_ref().is_some_and(|f| !f.separates && f.size == 0.0), "{kind:?} at {far:e}: {:?}", touching.fit);
+                assert!(touching.carried.is_empty(), "{kind:?} at {far:e}");
+            }
+        }
+    }
+
     /// The weighted gaps of a pair of any order, by value, less the nodes' separation.
     fn gaps(xs: &[Vec3], xm: &[Vec3], apart: &[f64]) -> [f64; FACE_NODES] {
         let mut g = [0.0; FACE_NODES];

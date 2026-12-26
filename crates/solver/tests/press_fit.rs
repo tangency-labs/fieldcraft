@@ -303,6 +303,29 @@ fn converges(what: &str, [coarse, fine]: [[f64; 4]; 2]) {
     assert!(fine[0] < 0.4 * coarse[0] + DELTA / B && largest(fine) < 0.75 * largest(coarse), "{what}: {coarse:?} to {fine:?}");
 }
 
+/// The same fit 100 km along its axis, where its interference is less than a billionth of the
+/// coordinates: the overlap of the mesh presses as it does at the origin, in small and finite
+/// sliding.
+#[test]
+fn a_fit_far_from_the_origin_presses_as_at_it() {
+    let shape = Shape { shaft: [4, 2], hub: [6, 3], drawn: DELTA, ..Shape::default() };
+    for nonlinear_geometry in [false, true] {
+        let [near, far] = [0.0, 1e5].map(|along| {
+            let settings = NonlinearStatic { nonlinear_geometry, ..linear() };
+            let mut b = Built::new(&shape, fit(Interference::Mesh), settings);
+            for n in [SHAFT, HUB].map(|part| b.nodes(part, |_| true)).concat() {
+                let [x, y, z] = b.place(n);
+                b.model.set_node(n, [x, y + along, z]).unwrap();
+            }
+            b.solve().contacts.remove(0)
+        });
+        assert!((far.interference.unwrap() - DELTA).abs() < 1e-9 * DELTA, "{:?}", far.interference);
+        assert_eq!(far.closed(), far.nodes.len());
+        assert!(off(pressure(&near), lame_pressure()) < 0.1, "{} against {}", pressure(&near), lame_pressure());
+        assert!(off(pressure(&far), pressure(&near)) < 1e-5, "{} against {}", pressure(&far), pressure(&near));
+    }
+}
+
 /// The numbers of the case as it is known, so that the closed form is the one meant.
 #[test]
 fn the_closed_form_gives_the_published_case() {

@@ -97,6 +97,14 @@ use crate::{Error, Result};
 /// named and not taken for surfaces that do not meet.
 const PROBE_REACH: f64 = 4.0;
 
+/// The round-off of a gap over how far from the origin its surfaces are. A gap is the difference
+/// of two points Σ N_i x_i of up to eight nodes. Their coordinates were rounded when they were
+/// drawn and when they became metres (2 u, u = ε/2), and the sum adds up to γ_8 ≈ 8 u of
+/// Σ |N_i| |x_i| (N. J. Higham, *Accuracy and Stability of Numerical Algorithms*, 2nd ed., SIAM
+/// 2002, §3.1), where Σ |N_i| is up to 3 on a quad8: for both points and the three components
+/// 2 · 10 u · 3 · √3 = 52 ε, and with the rounding of the shape functions themselves 64 ε.
+const COORDINATE_ROUND_OFF: f64 = 64.0 * f64::EPSILON;
+
 /// The share of the secant stiffness of the return map, ε_A μ p_A / |t*|, that the sliding nodes of
 /// a fit keep along their slip in the tangent. Where all of them slide nothing else holds the parts
 /// along the joint. Next to nothing, so that it does not slow Newton's method (whose residual is
@@ -320,11 +328,22 @@ impl Interface {
         Ok(())
     }
 
+    /// How large a gap or an overlap the mesh may show where the surfaces touch: a billionth of the
+    /// size of the secondary surface ([`ROUND_OFF`]), for parts whose nodes were put on it by
+    /// different computations, and the round-off of its coordinates. The first does not depend on
+    /// where the parts are and the second is what cannot be told apart there, so a joint far from
+    /// the origin has the fit it has at it.
+    fn touching(&self, mesh: &Mesh) -> f64 {
+        let places: Vec<Vec3> = self.nodes.iter().filter_map(|n| mesh.xyz.get(*n)).copied().collect();
+        let farthest = places.iter().flatten().fold(0.0f64, |m, c| m.max(c.abs()));
+        ROUND_OFF * super::size(&places) + COORDINATE_ROUND_OFF * farthest
+    }
+
     /// Set the separation the fit presses the surfaces to, from the gap the mesh shows at each
     /// node ([`Interface::reach_for`] first, and in small sliding the fixed pairs).
     pub(super) fn press(mut self, mesh: &Mesh, interference: Interference, warnings: &mut Vec<String>) -> Result<Interface> {
         let zero = vec![0.0; mesh.dofs()];
-        let touching = ROUND_OFF * super::extent(mesh);
+        let touching = self.touching(mesh);
         let mut pairs = self.pairs(mesh, &zero)?;
         let reach = self.allowance.around;
         if self.fixed.is_none() && reach > touching {
@@ -339,7 +358,6 @@ impl Interface {
             .zip(&support)
             .map(|(gap, area)| {
                 let drawn = gap.filter(|_| *area > 0.0).map(|g| g / area)?;
-                // Coordinates are exact to a few units in the last place.
                 Some(law(interference, if drawn.abs() <= touching { 0.0 } else { drawn }))
             })
             .collect();
