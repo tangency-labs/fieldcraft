@@ -18,6 +18,7 @@
 //!   characteristic ones, which let an outgoing pressure wave leave.
 //! - [`reflection`]: the plane-pulse check of the characteristic outlet's reflection.
 //! - [`solve`]: the time loop, output frames and force histories in model units.
+//! - [`health`]: samples of how near a run is to the scheme's limits, which warn or stop it.
 //! - [`steady`]: the steady-state monitor and stop rule of a run.
 //! - [`rheology`]: shear-dependent viscosity (power law, Carreau–Yasuda, Cross, Cross-WLF), each
 //!   cell relaxing with the viscosity at its own shear rate.
@@ -71,6 +72,7 @@ pub mod checkpoint;
 pub mod conduction;
 pub mod distance;
 pub mod flow;
+pub mod health;
 pub mod hrr;
 pub mod inlet;
 pub mod lattice;

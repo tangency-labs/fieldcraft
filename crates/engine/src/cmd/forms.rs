@@ -4232,6 +4232,12 @@ pub const OUTLET_REFLECTION: &[Field] = &[
         .help("At most 16 angular frequencies, above 0 and at most π radians per lattice step; defaults to [0.01, 0.02, 0.04].")
         .hint("[0.01, 0.02, 0.04]"),
 ];
+/// A health limit's two values, both plain ratios.
+const HEALTH_LIMIT: &[Field] = &[
+    above_zero("warn", "Warn above", D::None).help("Adds one warning to the reply when a sample passes this value.").hint("no warning"),
+    above_zero("stop", "Stop above", D::None).help("Stops the run at the first sample past this value.").hint("no limit"),
+];
+
 pub const SOLVE_FLUID: &[Field] = &[
     STEP,
     choice("backend", "Backend", &[("cpu", "CPU"), ("gpu", "GPU")])
@@ -4257,6 +4263,31 @@ pub const SOLVE_FLUID: &[Field] = &[
     flag("resume", "Resume CPU restart")
         .help("Restore the explicit restart file using the same model, geometry and CPU settings. Thread count and checkpoint cadence may change. GPU and browser restart are not supported yet."),
     flag("estimate", "Estimate only").help("Return the run's memory estimate without solving."),
+    group(
+        "health",
+        "Health",
+        &[
+            int("every", "Sample every steps", 1, 10_000_000).help("Steps between samples; at most 10000 samples in a run. Left out: 100 samples in the run.").hint("a hundredth of the run"),
+            group("mach", "Mach number", HEALTH_LIMIT).help("The largest local Mach number over the fluid cells."),
+            group("density", "Density departure", HEALTH_LIMIT).help("The largest |ρ/ρ₀ − 1| over the fluid cells."),
+            group("mass", "Mass drift", HEALTH_LIMIT)
+                .help("The relative change of the total mass, in a box without inlets, outlets or a free surface."),
+            group(
+                "growth",
+                "Growth",
+                &[
+                    int("window", "Samples", fieldcraft_lbm::health::MIN_WINDOW as i64, fieldcraft_lbm::health::MAX_WINDOW as i64)
+                        .help("The last samples the growth is measured over.")
+                        .hint("8"),
+                    int("horizon", "Steps ahead", 1, 10_000_000)
+                        .help("Stop when the Mach number would reach its limit within this many steps.")
+                        .hint("the span of the samples"),
+                ],
+            )
+            .help("Stop when the largest Mach number grows exponentially towards its limit."),
+        ],
+    )
+    .help("Sample the run on the CPU and warn or stop when it leaves the range the method holds in."),
 ];
 /// A fluid wall a probe reads: a box face, an obstacle face's name, or body/face.
 const PROBE_WALL: Field = text("", "Wall").help("A box face (x_min … z_max), an obstacle face by name (F2:top), or body/face.").req();
