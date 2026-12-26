@@ -27,7 +27,7 @@ pub const MAX_OBSTACLES: usize = 1000;
 
 /// Most thin walls in one domain.
 pub const MAX_BAFFLES: usize = 64;
-/// The fewest cells between a baffle and an inlet or outlet face. The face's own layer takes its density and stress from
+/// The fewest cells between a baffle and an inlet or outlet face it does not reach. The face's own layer takes its density and stress from
 /// the two layers inside it (`lbm::inlet`, 2 x₁ − x₂), so these three stay whole, and one more keeps the first sheet's
 /// links, which change the populations of the cell on either side, off the last of them.
 pub const BAFFLE_CLEARANCE: u64 = 4;
@@ -1070,7 +1070,7 @@ impl FluidDomain {
         Ok(())
     }
 
-    /// Refuses a sheet with these `cells` ([`Self::sheet_cells`]) close to an inlet or outlet face.
+    /// Refuses a sheet with these `cells` ([`Self::sheet_cells`]) close to an inlet or outlet face it does not reach.
     fn check_sheet_clearance(&self, cells: &[[u64; 2]; 3]) -> Result<()> {
         let box_cells = self.cells()?;
         for face in BoxFace::ALL {
@@ -1080,9 +1080,9 @@ impl FluidDomain {
             let a = face.axis();
             let ([lo, hi], n) = (cells.get(a).copied().unwrap_or_default(), box_cells.get(a).copied().unwrap_or(0));
             let gap = if face.is_max() { n.saturating_sub(hi) } else { lo };
-            if gap < BAFFLE_CLEARANCE {
+            if (1..BAFFLE_CLEARANCE).contains(&gap) {
                 return Err(Error::Invalid(format!(
-                    "it is {gap} cells from the inlet or outlet face {}: a sheet needs at least {BAFFLE_CLEARANCE} (give it `min` and `max`)",
+                    "it is {gap} cells from the inlet or outlet face {}: a sheet reaches it or stays at least {BAFFLE_CLEARANCE} away (set its `min` and `max`)",
                     face.name()
                 )));
             }

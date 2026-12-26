@@ -2016,7 +2016,8 @@ impl Flow {
         flow.outlets = Outlets::new(&flow.open, &View { flow: &flow, f: &flow.f });
         // A moving liquid/gas interface does not provide two fixed inner fluid samples.
         if setup.collision == Collision::Trt && flow.surface.is_none() && flow.open.iter().any(|oc| matches!(oc.target, Target::Velocity(_))) {
-            flow.inlets = crate::inlet::Inlets::new(&grid, &flow.open, periodic, &flow.fluid)?;
+            let sheets = &flow.baffles;
+            flow.inlets = crate::inlet::Inlets::new(&grid, &flow.open, periodic, &flow.fluid, &|a, b| sheets.iter().any(|s| s.separates(a, b)))?;
         }
         if let Some((face, sigma)) = setup.domain.characteristic_outlet() {
             flow.characteristic_outlet(face, sigma)?;
@@ -2984,7 +2985,7 @@ impl Flow {
             }
         }
         for b in &mut self.baffles {
-            b.stream(&self.grid, s, g, &mut t.g2, &mut t.heat);
+            b.stream(&self.grid, s, g, &mut t.g2, &mut t.heat, &t.reset);
         }
         // Links into conducting cells: anti-bounce-back at the interface temperature, the heat
         // to the solid cell.
