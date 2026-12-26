@@ -24,6 +24,7 @@ mod initial;
 mod instances;
 mod line_mesh;
 mod linearize;
+mod load_case;
 pub(crate) mod mesh;
 mod step;
 
@@ -265,6 +266,7 @@ pub static ALL: &[CommandSpec] = &[
     define::LOAD_CREATE,
     define::LOAD_EDIT,
     define::LOAD_DELETE,
+    load_case::IMPORT,
     define::AMPLITUDE_CREATE,
     define::AMPLITUDE_EDIT,
     define::AMPLITUDE_DELETE,

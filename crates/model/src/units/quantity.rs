@@ -63,6 +63,7 @@ quantities! {
     Time = "time", d(0, 0, 1, 0), "s";
     Frequency = "frequency", d(0, 0, -1, 0), "Hz";
     AngularVelocity = "angular_velocity", d(0, 0, -1, 0), "rad/s";
+    AngularAcceleration = "angular_acceleration", d(0, 0, -2, 0), "rad/s²";
     StrainRate = "strain_rate", d(0, 0, -1, 0), "1/s";
     Eigenvalue = "eigenvalue", d(0, 0, -2, 0), "1/s²";
     Velocity = "velocity", d(1, 0, -1, 0), "m/s";
@@ -142,7 +143,10 @@ impl Quantity {
     /// torsional spring): its units name the angle (`rad`, `deg`, `°`, `rpm`), and other
     /// quantities' units never do.
     pub fn is_angular(self) -> bool {
-        matches!(self, Quantity::Angle | Quantity::AngularVelocity | Quantity::RotationalStiffness | Quantity::RotationalDamping)
+        matches!(
+            self,
+            Quantity::Angle | Quantity::AngularVelocity | Quantity::AngularAcceleration | Quantity::RotationalStiffness | Quantity::RotationalDamping
+        )
     }
 
     fn check(self, unit: &Unit) -> Result<(), UnitError> {

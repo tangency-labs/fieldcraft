@@ -1044,8 +1044,10 @@ pub const LOAD: &[Field] = &[
                 "Centrifugal",
                 &[
                     num("angular_velocity", "Angular velocity", D::AngularVelocity)
-                        .help("Spin speed in radians per time unit. 3000 rpm ≈ 314 rad/s.")
-                        .req(),
+                        .help("Spin speed in radians per time unit (0 when angular acceleration is given). 3000 rpm ≈ 314 rad/s.")
+                        .def("0"),
+                    num("angular_acceleration", "Angular acceleration", D::AngularAcceleration)
+                        .help("Angular acceleration about the same axis (right-hand rule)."),
                     xyz("point", "Point on axis", D::Length).help("A point on the axis of rotation.").req().def("[0, 0, 0]"),
                     xyz("axis", "Axis", D::None).help("Direction of the axis of rotation.").req().def("[0, 0, 1]"),
                     reference("set", "Region", C::Set).help("Where the centrifugal load acts; the whole model when empty.").hint("the whole model"),
@@ -2151,6 +2153,7 @@ const UNIT_OVERRIDES: &[Field] = &[
         .help("Shows and takes frequency values in this unit. auto shows each value with the prefix that suits it (Hz to THz) and takes Hz.")
         .hint("Hz in SI, or auto"),
     text("angular_velocity", "Angular velocity").help("Shows and takes angular velocity values in this unit.").hint("rad/s in SI"),
+    text("angular_acceleration", "Angular acceleration").help("Shows and takes angular acceleration values in this unit.").hint("rad/s² in SI"),
     text("strain_rate", "Strain rate").help("Shows and takes strain rate values in this unit.").hint("1/s in SI"),
     text("eigenvalue", "Eigenvalue").help("Shows and takes eigenvalue values in this unit.").hint("1/s² in SI"),
     text("velocity", "Velocity").help("Shows and takes velocity values in this unit.").hint("m/s in SI"),
@@ -4632,6 +4635,36 @@ pub const INITIAL_FIELD_MAP: &[Field] = &[
 ];
 pub const INITIAL_FIELD_DELETE: &[Field] = &[reference("name", "Initial field", C::InitialField).req().help("The initial field to remove, by name.")];
 
+const LOAD_CASE_TIME_ITEM: Field = num("", "Time", D::Time).help("Instant in seconds.");
+const LOAD_CASE_INDEX_ITEM: Field = int("", "Index", 0, super::load_case::MAX_INSTANTS as i64).help("Zero-based sample index.");
+const LOAD_CASE_FACE_ITEM: Field = text("", "Face").help("Persistent face name on the part.");
+const LOAD_CASE_INTERFACE_ROW: &[Field] = &[
+    text("interface", "Interface").req().help("Interface name from the SolidCraft load case file."),
+    reference("set", "Set", C::Set).help("Existing set carrying this interface's load."),
+    list("faces", "Faces", &LOAD_CASE_FACE_ITEM, 1_000).help("Persistent face names on the part body."),
+    reference("body", "Body", C::Body).help("Part body owning the named faces; defaults to the target part."),
+    xyz("point", "Point", D::Length).help("Application point for the interface wrench; defaults to the JSON origin or set centroid."),
+];
+pub const LOAD_CASE_IMPORT: &[Field] = &[
+    path("path", "Load case file", false).req().help("JSON or CSV file written by SolidCraft's motion.load_case command."),
+    choice("format", "Format", &[("json", "JSON"), ("csv", "CSV")]).help("File format; inferred from the .json or .csv extension when empty."),
+    text("prefix", "Prefix").help("Prefix for created sets, loads, and static steps; defaults to the part name."),
+    reference("instance", "Instance", C::Instance).help("Assembly instance whose bodies and placement transform match the load case."),
+    reference("body", "Body", C::Body).help("Target part body when not selecting an assembly instance."),
+    flag("local_frame", "Local frame")
+        .def("false")
+        .help("Keep points and vectors in part-local coordinates instead of applying the instance transform."),
+    choice("select", "Selection", &[("peaks", "Peak instants"), ("all", "All instants")])
+        .help("Choose peak instants across interfaces and inertial loads (default) or every instant."),
+    list("times", "Times", &LOAD_CASE_TIME_ITEM, super::load_case::MAX_SELECTED_STEPS).help("Explicit simulation times to import as static steps."),
+    list("indices", "Sample indices", &LOAD_CASE_INDEX_ITEM, super::load_case::MAX_SELECTED_STEPS)
+        .help("Explicit zero-based sample indices to import as static steps."),
+    references("boundary_conditions", "Boundary conditions", C::BoundaryCondition)
+        .help("Existing boundary conditions activated in every created step."),
+    rows_up_to("interfaces", "Interfaces", LOAD_CASE_INTERFACE_ROW, super::load_case::MAX_INTERFACES)
+        .help("Map interface names to existing sets, persistent faces, or explicit application points (required for CSV)."),
+];
+
 const DRIVEN_STEP: Field =
     reference("step", "Step", C::SolvedStep).help("The solved driven step; the driven step shown when empty.").hint("the step shown");
 pub const RESULTS_SPARAMETERS: &[Field] = &[DRIVEN_STEP];
@@ -4686,6 +4719,7 @@ mod tests {
                     max_import_nodes: 10,
                     max_import_elements: 100,
                     max_import_members: 100,
+                    max_dofs: fieldcraft_solver::Limits::MAX_DOFS,
                     threads: 1,
                     memory: 0,
                 };
@@ -4748,6 +4782,7 @@ mod tests {
                     max_import_nodes: 10,
                     max_import_elements: 100,
                     max_import_members: 100,
+                    max_dofs: fieldcraft_solver::Limits::MAX_DOFS,
                     threads: 1,
                     memory: 0,
                 };

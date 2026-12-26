@@ -49,9 +49,7 @@ use fieldcraft_model::{BeamProfile, BeamProperties, BeamTheory, Elastic};
 
 use crate::dense::Matrix;
 use crate::dof::{DofSet, ElementDofs};
-use crate::frame::{
-    Axes, Vec3, cross, dot, norm, rotate_matrix, rotate_to_global, rotate_to_local, scale, sub, to_global, to_local, translation, unit,
-};
+use crate::frame::{Axes, Vec3, cross, dot, norm, rotate_matrix, rotate_to_global, rotate_to_local, scale, sub, to_global, to_local, unit};
 use crate::pipe::{PipePressure, PipeStress, PipeWall};
 use crate::quadrature::gauss_legendre;
 use crate::rotation::{self, Mat3};
@@ -107,6 +105,57 @@ pub(crate) fn section_stiffness(section: &BeamSection) -> ([f64; 3], [f64; 3]) {
     ([e * p.area, g * p.shear_y, g * p.shear_z], [g * p.torsion, e * p.iy, e * p.iz])
 }
 
+/// Timoshenko/Hermite deflection shape functions on ξ = x/L ∈ [0, 1], in a plane with θ = dw/dx.
+fn hermite_deflection(l: f64, phi: f64, xi: f64) -> [f64; 4] {
+    let mu = 1.0 / (1.0 + phi);
+    let x2 = xi * xi;
+    let x3 = x2 * xi;
+    [
+        mu * (2.0 * x3 - 3.0 * x2 - phi * xi + 1.0 + phi),
+        mu * l * (x3 - (2.0 + phi / 2.0) * x2 + (1.0 + phi / 2.0) * xi),
+        -mu * (2.0 * x3 - 3.0 * x2 - phi * xi),
+        mu * l * (x3 - (1.0 - phi / 2.0) * x2 - phi / 2.0 * xi),
+    ]
+}
+
+/// Timoshenko/Hermite cross-section rotation shape functions on ξ = x/L ∈ [0, 1].
+fn hermite_rotation(l: f64, phi: f64, xi: f64) -> [f64; 4] {
+    let mu = 1.0 / (1.0 + phi);
+    let x2 = xi * xi;
+    [mu * 6.0 / l * (x2 - xi), mu * (3.0 * x2 - (4.0 + phi) * xi + 1.0 + phi), -mu * 6.0 / l * (x2 - xi), mu * (3.0 * x2 - (2.0 - phi) * xi)]
+}
+
+/// Resultant force per unit length and cross-sectional rotary moment per unit length (both in
+/// global axes) of a spatially varying force per volume `b(x)` at a beam station with centroid
+/// `origin` and local axes `axes` (`e₁` tangent, `e₂` width, `e₃` height). Exact for any affine
+/// field `b(x)`.
+pub(crate) fn cross_section_load(origin: Vec3, axes: Axes, prop: BeamProperties, b: &impl Fn([f64; 3]) -> [f64; 3]) -> ([f64; 3], [f64; 3]) {
+    let radius = |i: f64| {
+        let ratio = i / prop.area;
+        if ratio.is_finite() { std::f64::consts::SQRT_2 * ratio.sqrt() } else { std::f64::consts::SQRT_2 * (i.sqrt() / prop.area.sqrt()) }
+    };
+    let (ry, rz) = (radius(prop.iz), radius(prop.iy));
+    let w = prop.area / 4.0;
+    if !ry.is_finite() || !rz.is_finite() {
+        return (b(origin).map(|c| prop.area * c), [0.0; 3]);
+    }
+    let offsets = [axes[1].map(|c| ry * c), axes[1].map(|c| -ry * c), axes[2].map(|c| rz * c), axes[2].map(|c| -rz * c)];
+    let mut force = [0.0; 3];
+    let mut moment = [0.0; 3];
+    for r in offsets {
+        let pt = [origin[0] + r[0], origin[1] + r[1], origin[2] + r[2]];
+        let bv = b(pt);
+        let m = cross(r, bv);
+        for k in 0..3 {
+            force[k] += w * bv[k];
+            if m[k].is_finite() {
+                moment[k] += w * m[k];
+            }
+        }
+    }
+    (force, moment)
+}
+
 /// One bending plane's stiffness and mass (deflection, rotation at node 1, then node 2), with
 /// θ = dw/dx in the plane's own convention.
 fn bending_plane(ei: f64, shear: Option<f64>, rho_a: f64, rho_i: f64, l: f64) -> ([[f64; 4]; 4], [[f64; 4]; 4]) {
@@ -118,17 +167,10 @@ fn bending_plane(ei: f64, shear: Option<f64>, rho_a: f64, rho_i: f64, l: f64) ->
     let (mut k, mut m) = ([[0.0; 4]; 4], [[0.0; 4]; 4]);
     for &(x, w) in gauss_legendre(4) {
         let xi = 0.5 * (x + 1.0);
-        let w = 0.5 * w * l;
         let x2 = xi * xi;
-        let x3 = x2 * xi;
-        let nw = [
-            mu * (2.0 * x3 - 3.0 * x2 - phi * xi + 1.0 + phi),
-            mu * l * (x3 - (2.0 + phi / 2.0) * x2 + (1.0 + phi / 2.0) * xi),
-            -mu * (2.0 * x3 - 3.0 * x2 - phi * xi),
-            mu * l * (x3 - (1.0 - phi / 2.0) * x2 - phi / 2.0 * xi),
-        ];
-        let nt =
-            [mu * 6.0 / l * (x2 - xi), mu * (3.0 * x2 - (4.0 + phi) * xi + 1.0 + phi), -mu * 6.0 / l * (x2 - xi), mu * (3.0 * x2 - (2.0 - phi) * xi)];
+        let w = 0.5 * w * l;
+        let nw = hermite_deflection(l, phi, xi);
+        let nt = hermite_rotation(l, phi, xi);
         // θ' and γ = w' − θ.
         let dt = [
             mu * 6.0 / (l * l) * (2.0 * xi - 1.0),
@@ -156,6 +198,7 @@ fn bending_plane(ei: f64, shear: Option<f64>, rho_a: f64, rho_i: f64, l: f64) ->
 /// A two-node beam element.
 #[derive(Debug, Clone, Copy)]
 pub struct Beam {
+    start: [f64; 3],
     axes: Axes,
     length: f64,
     section: BeamSection,
@@ -236,7 +279,8 @@ fn bending_rotational_stiffness(ei: f64, shear: Option<f64>, length: f64) -> (f6
 impl Beam {
     pub fn new(xyz: &[[f64; 3]], orientation: Vec3, section: BeamSection) -> Result<Beam> {
         let (axes, length) = beam_axes(xyz, orientation)?;
-        Ok(Beam { axes, length, section })
+        let start = xyz.first().copied().unwrap_or_default();
+        Ok(Beam { start, axes, length, section })
     }
 
     pub fn axes(&self) -> Axes {
@@ -317,10 +361,50 @@ impl Beam {
         rotate_matrix(&d, &self.axes)
     }
 
-    /// Consistent nodal loads of a uniform force per volume b, in local axes: the consistent
-    /// mass of unit density times the uniform nodal translation.
+    /// Consistent nodal loads of a spatially varying force per volume `b(x)`, in local axes.
+    fn local_body_force_field(&self, b: impl Fn([f64; 3]) -> [f64; 3]) -> Vec<f64> {
+        let (p, e, g, l) = (self.section.properties, self.section.young, self.section.shear_modulus, self.length);
+        let timoshenko = self.section.theory == BeamTheory::Timoshenko;
+        let (phi_y, phi_z) =
+            if timoshenko { (12.0 * e * p.iz / (g * p.shear_y * l * l), 12.0 * e * p.iy / (g * p.shear_z * l * l)) } else { (0.0, 0.0) };
+        let mut f = vec![0.0; 12];
+        for &(x, weight) in gauss_legendre(4) {
+            let xi = 0.5 * (x + 1.0);
+            let w = 0.5 * weight * l;
+            let pos = [0, 1, 2].map(|k| self.start[k] + xi * l * self.axes[0][k]);
+            let (force_g, moment_g) = cross_section_load(pos, self.axes, p, &b);
+            let fl = to_local(&self.axes, force_g);
+            let ml = to_local(&self.axes, moment_g);
+            f[0] += w * (1.0 - xi) * fl[0];
+            f[6] += w * xi * fl[0];
+            f[3] += w * (1.0 - xi) * ml[0];
+            f[9] += w * xi * ml[0];
+            let nw_y = hermite_deflection(l, phi_y, xi);
+            let nt_y = if timoshenko { hermite_rotation(l, phi_y, xi) } else { [0.0; 4] };
+            for (a, &dof) in [1usize, 5, 7, 11].iter().enumerate() {
+                if let Some(v) = f.get_mut(dof) {
+                    *v += w * (nw_y[a] * fl[1] + nt_y[a] * ml[2]);
+                }
+            }
+            let nw_z = hermite_deflection(l, phi_z, xi);
+            let nt_z = if timoshenko { hermite_rotation(l, phi_z, xi) } else { [0.0; 4] };
+            for (a, (&dof, sign)) in [2usize, 4, 8, 10].iter().zip([1.0, -1.0, 1.0, -1.0]).enumerate() {
+                if let Some(v) = f.get_mut(dof) {
+                    *v += w * sign * (nw_z[a] * fl[2] - nt_z[a] * ml[1]);
+                }
+            }
+        }
+        f
+    }
+
+    /// Consistent nodal loads of a uniform force per volume b, in local axes.
     fn local_body_force(&self, b: [f64; 3]) -> Vec<f64> {
-        self.local(1.0).1.mul_vec(&translation(to_local(&self.axes, b), 2))
+        self.local_body_force_field(|_| b)
+    }
+
+    /// Consistent nodal forces and moments (global) of a spatially varying force per volume `b(x)`.
+    pub fn body_force_field(&self, b: impl Fn([f64; 3]) -> [f64; 3]) -> Vec<f64> {
+        rotate_to_global(&self.local_body_force_field(b), &self.axes)
     }
 
     /// Consistent nodal forces and moments (global) of a uniform force per volume b.
@@ -357,9 +441,9 @@ impl Beam {
     }
 
     /// Section forces at the ends for the nodal displacements and rotations `u` (global, 12)
-    /// under a uniform force per volume `body` acting on the element and, in a pipe, the
-    /// pressure inside and around it: N is then the force in the wall.
-    pub fn forces(&self, u: &[f64], body: [f64; 3], pressure: Option<PipePressure>) -> Result<BeamForces> {
+    /// under a spatially varying force per volume `body(x)` acting on the element and, in a pipe,
+    /// the pressure inside and around it: N is then the force in the wall.
+    pub fn forces_field(&self, u: &[f64], body: impl Fn([f64; 3]) -> [f64; 3], pressure: Option<PipePressure>) -> Result<BeamForces> {
         if u.len() != 12 {
             return Err(Error::Invalid(format!("{} values for a beam element with 12 degrees of freedom", u.len())));
         }
@@ -370,9 +454,13 @@ impl Beam {
             None => [0.0; 12],
         };
         let ku = self.local(0.0).0.mul_vec(&rotate_to_local(u, &self.axes));
-        let end: Vec<f64> = ku.iter().zip(self.local_body_force(body)).zip(initial).map(|((a, b), c)| a - b - c).collect();
+        let end: Vec<f64> = ku.iter().zip(self.local_body_force_field(body)).zip(initial).map(|((a, b), c)| a - b - c).collect();
         let at = |i: usize| end.get(i).copied().unwrap_or(0.0);
         Ok(BeamForces { axes: [self.axes; 2], ends: [std::array::from_fn(|c| -at(c)), std::array::from_fn(|c| at(6 + c))] })
+    }
+
+    pub fn forces(&self, u: &[f64], body: [f64; 3], pressure: Option<PipePressure>) -> Result<BeamForces> {
+        self.forces_field(u, |_| body, pressure)
     }
 
     /// Lumped translational mass `m_t = ½ ρ A L` and local-axis rotary inertias `[i_x, i_y, i_z]`
@@ -958,6 +1046,52 @@ mod tests {
             );
             let want = axial.max(2.0 * k_anti / m_r[1]).max(k_sym * (4.0 / (length * length * m_t) + 1.0 / m_r[1]));
             assert!((planar - want).abs() < 1e-12 * want, "{theory:?}: {planar} vs {want}");
+        }
+    }
+
+    #[test]
+    fn body_force_field_integrates_linear_axial_and_transverse_loads() {
+        let profile = BeamProfile::Rectangle { width: 2.0, height: 3.0 };
+        let area = profile.properties(0.3).area;
+        for theory in [BeamTheory::Timoshenko, BeamTheory::EulerBernoulli] {
+            let section = BeamSection::new(&profile, &STEEL, theory).unwrap();
+            let l = 10.0;
+            let beam = Beam::new(&[[0.0; 3], [l, 0.0, 0.0]], [0.0, 1.0, 0.0], section).unwrap();
+            let f_lin = beam.body_force_field(|x| [x[0], 0.0, x[0]]);
+            // Axial linear: ∫ (1 − ξ) x A dx = A L² / 6, ∫ ξ x A dx = A L² / 3.
+            assert!((f_lin[0] - area * l * l / 6.0).abs() < 1e-12);
+            assert!((f_lin[6] - area * l * l / 3.0).abs() < 1e-12);
+            // Total transverse shear: A L² / 2; moment at x=0 for q(x) = q0 x/L is − ∫ x q(x) dx = −A L³ / 3.
+            assert!((f_lin[2] + f_lin[8] - area * l * l / 2.0).abs() < 1e-12);
+            let total_my = f_lin[4] + f_lin[10] - l * f_lin[8];
+            assert!((total_my + area * l * l * l / 3.0).abs() < 1e-11, "{total_my} vs {}", -area * l * l * l / 3.0);
+            // Torsional rotary inertia from b(x) = [0, -z, y] (pure angular acceleration α_x = -1): (I_y + I_z) L.
+            let prop = profile.properties(0.3);
+            let ft = beam.body_force_field(|x| [0.0, -x[2], x[1]]);
+            let want_mx = (prop.iy + prop.iz) * l;
+            assert!((ft[3] - 0.5 * want_mx).abs() < 1e-12 * want_mx && (ft[9] - 0.5 * want_mx).abs() < 1e-12 * want_mx);
+            // Bending rotary inertia from b(x) = [z, 0, 0]: I_y L in Timoshenko, 0 in Euler-Bernoulli.
+            let fb = beam.body_force_field(|x| [x[2], 0.0, 0.0]);
+            let my_tot = fb[4] + fb[10] - l * fb[8];
+            let want_my = if theory == BeamTheory::Timoshenko { prop.iy * l } else { 0.0 };
+            assert!((my_tot - want_my).abs() < 1e-12 * prop.iy * l, "{theory:?}: {my_tot} vs {want_my}");
+        }
+    }
+
+    #[test]
+    fn uniform_forces_stay_finite_with_extreme_second_moment() {
+        let extreme = BeamSection {
+            young: 1e-300,
+            shear_modulus: 1e-300,
+            properties: BeamProperties { area: 1.0, iy: 1e308, iz: 1.0, torsion: 1.0, shear_y: 1.0, shear_z: 1.0 },
+            theory: BeamTheory::EulerBernoulli,
+            poisson: 0.3,
+            wall: None,
+        };
+        let beam = Beam::new(&[[0.0; 3], [1.0, 0.0, 0.0]], [0.0, 1.0, 0.0], extreme).unwrap();
+        let forces = beam.forces(&[0.0; 12], [1.0, 0.0, 0.0], None).unwrap();
+        for end in forces.ends {
+            assert!(end.iter().all(|v| v.is_finite()), "non-finite end force: {end:?}");
         }
     }
 }

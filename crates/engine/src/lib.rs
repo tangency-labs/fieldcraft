@@ -333,6 +333,9 @@ pub struct Limits {
     pub max_tets: usize,
     /// `mesh.hex.octree`'s `max_elements`.
     pub max_hex_elements: usize,
+    /// Solver DOF cap for commands that assemble a mesh without their own `max_dofs` parameter
+    /// (such as `model.load_case.import`); defaults to [`fieldcraft_solver::Limits::MAX_DOFS`].
+    pub max_dofs: usize,
     /// Threads the solvers use (the `solve.*` commands' `threads`): by default
     /// `FIELDCRAFT_THREADS` or the available cores, 1 to [`fieldcraft_parallel::MAX_THREADS`].
     /// Results do not depend on it.
@@ -354,6 +357,7 @@ impl Default for Limits {
             max_steiner: cdt.max_steiner,
             max_tets: cdt.max_tets,
             max_hex_elements: cmd::octree::DEFAULT_MAX_ELEMENTS,
+            max_dofs: fieldcraft_solver::Limits::MAX_DOFS,
             threads: fieldcraft_parallel::default_threads(),
             memory: machine::memory_bound(),
         }
@@ -1378,6 +1382,8 @@ mod tests {
             json!({"name": "A", "set": "all", "material": "Steel", "kind": {"type": "axisymmetric", "axis": "x"}}),
             json!({"name": "A", "set": "all", "material": "Steel", "kind": {"type": "axisymmetric", "twist": "yes"}}),
             json!({"name": "A", "type": "centrifugal", "angular_velocity": 1e300, "point": [0, 0, 0], "axis": [0, 1, 0]}),
+            json!({"name": "A", "type": "centrifugal", "angular_velocity": 0, "point": [0, 0, 0], "axis": [0, 0, 1]}),
+            json!({"name": "A", "type": "centrifugal", "angular_velocity": 0, "angular_acceleration": 0, "point": [0, 0, 0], "axis": [0, 0, 1]}),
             json!({"name": "A", "type": "centrifugal", "angular_velocity": 1, "point": [0, 0, 0], "axis": [0, 0, 0]}),
             json!({"name": "A", "edges": [{"element": u32::MAX, "edge": 0}]}),
             json!({"name": "A", "reference_point": "RP", "set": "end", "kind": "rigid", "dofs": [0, 7]}),

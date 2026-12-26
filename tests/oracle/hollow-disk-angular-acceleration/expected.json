@@ -1,0 +1,99 @@
+{
+ "title": "Hollow disc under uniform angular acceleration, one sector of twelve by cyclic symmetry",
+ "kind": "theory",
+ "source": "J. L. Meriam and L. G. Kraige, Engineering Mechanics: Dynamics (rotating-frame D'Alembert Euler body force −ρ α × r); S. P. Timoshenko and J. N. Goodier, Theory of Elasticity, 3rd ed., McGraw-Hill 1970, ch. 4 (polar equilibrium d(r² τ_rθ)/dr = ρ α r³ with stress-free rim r = b and fixed bore r = a: τ_rθ(r) = −ρ α (b⁴ − r⁴)/(4 r²), u_θ(r) = −(ρ α r / (8 G)) (b⁴(1/a² − 1/r²) + a² − r²))",
+ "quantities": [
+  {
+   "id": "shear_bore",
+   "quantity": "shear stress τ_rθ = σ_xy at the bore on the low cut (20, 0)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Euler",
+     "at": [
+      [
+       20.0,
+       0,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/stress/3"
+   },
+   "value": -0.48984,
+   "tolerance": {
+    "relative": 0.01
+   },
+   "reason": "stress extrapolated to the bore where b⁴/r² is steepest on 32 radial quadratic elements"
+  },
+  {
+   "id": "ut_mid",
+   "quantity": "tangential displacement u_y at r = 60 on the low cut (60, 0)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Euler",
+     "at": [
+      [
+       60.0,
+       0,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/1"
+   },
+   "value": -0.00015965155555555557,
+   "tolerance": {
+    "relative": 0.001
+   },
+   "reason": "32 quadratic elements resolve u_θ(r) to well under 0.1%"
+  },
+  {
+   "id": "ut_rim",
+   "quantity": "tangential displacement u_y at the rim on the low cut (100, 0)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Euler",
+     "at": [
+      [
+       100.0,
+       0,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/1"
+   },
+   "value": -0.00027990857142857155,
+   "tolerance": {
+    "relative": 0.001
+   },
+   "reason": "quadratic elements resolve the free-rim deflection to well under 0.1%"
+  },
+  {
+   "id": "ux_high",
+   "quantity": "u_x = −u_θ sin 30° at the rim on the high cut, 30° on",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Euler",
+     "at": [
+      [
+       86.60254037844388,
+       49.99999999999999,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": 0.00013995428571428578,
+   "tolerance": {
+    "relative": 0.001
+   },
+   "reason": "cyclic symmetry rotates u_θ at the rim by 30°"
+  }
+ ]
+}

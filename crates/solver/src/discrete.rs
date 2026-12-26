@@ -28,6 +28,7 @@ use crate::{Error, Result};
 #[derive(Debug, Clone, PartialEq)]
 pub struct MassAt {
     pub name: String,
+    pub xyz: [f64; 3],
     /// Translations along X, Y, Z: (degree of freedom, mass).
     pub translations: Vec<(usize, f64)>,
     /// The rotations (axis 0–2, degree of freedom) and the inertia tensor on their axes (empty
@@ -146,7 +147,9 @@ impl Discrete {
             } else {
                 Vec::new()
             };
-            out.masses.push(MassAt { name: m.name.clone(), translations, rotations, inertia });
+            let xyz =
+                label_xyz(mesh, m.node).ok_or_else(|| Error::Invalid(format!("point mass `{}`: node {} has no coordinates", m.name, m.node)))?;
+            out.masses.push(MassAt { name: m.name.clone(), xyz, translations, rotations, inertia });
         }
         for s in &resolved.springs {
             let mut terms = ends(mesh, s, s.first, -1.0)?;
@@ -327,5 +330,64 @@ impl Discrete {
                 }
             }
         }
+    }
+
+    /// Rotational loads on the point masses and rotary inertias: m_d (ω² r⊥ − α × (x − p))_d on
+    /// each translation and (−I α − ω × (I ω))_d on each rotation.
+    pub fn add_rotational(&self, f: &mut [f64], angular_velocity: f64, angular_acceleration: f64, point: [f64; 3], axis: [f64; 3], mesh: &Mesh) {
+        let (omega, alpha) = fieldcraft_model::rotational_vectors(angular_velocity, angular_acceleration, axis);
+        for p in &self.masses {
+            let accel = fieldcraft_model::rotational_acceleration(angular_velocity, angular_acceleration, point, axis, p.xyz);
+            for (dof, m) in &p.translations {
+                if let (Some(x), Some(a)) = (f.get_mut(*dof), mesh.kind(*dof).and_then(DofKind::direction).and_then(|d| accel.get(d))) {
+                    *x += m * a;
+                }
+            }
+            if !p.rotations.is_empty() {
+                let i_alpha: [f64; 3] = std::array::from_fn(|r| (0..3).map(|c| p.inertia[r][c] * alpha[c]).sum());
+                let i_omega: [f64; 3] = std::array::from_fn(|r| (0..3).map(|c| p.inertia[r][c] * omega[c]).sum());
+                let gyro = [
+                    omega[1] * i_omega[2] - omega[2] * i_omega[1],
+                    omega[2] * i_omega[0] - omega[0] * i_omega[2],
+                    omega[0] * i_omega[1] - omega[1] * i_omega[0],
+                ];
+                for &(axis_idx, dof) in &p.rotations {
+                    if let (Some(x), Some(ia), Some(c)) = (f.get_mut(dof), i_alpha.get(axis_idx), gyro.get(axis_idx)) {
+                        *x += -ia - c;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use fieldcraft_fem::DofLayout;
+    use fieldcraft_model::{Resolved, ResolvedMass};
+
+    use super::*;
+
+    #[test]
+    fn point_mass_without_node_coordinates_is_refused() {
+        let mesh = Mesh {
+            labels: vec![1],
+            xyz: vec![],
+            elements: vec![],
+            points: vec![],
+            layout: DofLayout::uniform([1], crate::system::translation_kinds(false, false)),
+            theory: None,
+            twist: false,
+            trusses: vec![],
+            structural: vec![],
+            warnings: vec![],
+            discrete: Discrete::default(),
+            generalized: vec![],
+            coordinate_scale: 1.0,
+        };
+        let resolved =
+            Resolved { masses: vec![ResolvedMass { name: "tip".into(), node: 1, mass: [1.0; 3], inertia: [0.0; 6] }], ..Resolved::default() };
+        let err = Discrete::new(&mesh, &resolved).unwrap_err().to_string();
+        assert!(err.contains("point mass `tip`") && err.contains("node 1") && err.contains("coordinates"), "{err}");
     }
 }

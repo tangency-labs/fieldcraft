@@ -470,7 +470,7 @@ fn rotating_solid_disc_and_cylinder() {
         g.define(SectionKind::PlaneStress { thickness: 0.05 }, young, nu, Some(rho), formulation, Procedure::Static {});
         g.symmetry("y0", Symmetry::Y, |q| near(q[1], 0.0));
         g.symmetry("x0", Symmetry::X, |q| near(q[1], 1.0));
-        g.load("spin", Load::Centrifugal { angular_velocity: w, point: [0.0; 3], axis: [0.0, 0.0, 1.0], set: None });
+        g.load("spin", Load::Centrifugal { angular_velocity: w, angular_acceleration: None, point: [0.0; 3], axis: [0.0, 0.0, 1.0], set: None });
         let r = g.solve();
         let mut e: f64 = 0.0;
         for (label, s) in r.nodes.iter().zip(&r.stress) {
@@ -493,7 +493,7 @@ fn rotating_solid_disc_and_cylinder() {
         let mut g = grid([n, 2], kind, |q| [b * q[0], 0.2 * q[1]]);
         g.define(AXI, young, nu, Some(rho), formulation, Procedure::Static {});
         g.symmetry("ends", Symmetry::Y, |q| near(q[1], 0.0) || near(q[1], 1.0));
-        g.load("spin", Load::Centrifugal { angular_velocity: w, point: [0.0; 3], axis: [0.0, 1.0, 0.0], set: None });
+        g.load("spin", Load::Centrifugal { angular_velocity: w, angular_acceleration: None, point: [0.0; 3], axis: [0.0, 1.0, 0.0], set: None });
         let r = g.solve();
         let cyl_peak = cylinder(0.0)[0];
         let mut e: f64 = 0.0;
@@ -1778,4 +1778,133 @@ fn the_reference_point_is_in_every_frame() {
         let w = frame.reference_points[0].displacement[2];
         assert!((w - frame.load_factor * (lambda - 1.0) * t).abs() < 1e-12, "{w} at {}", frame.load_factor);
     }
+}
+
+/// Hollow disk clamped at inner hub R₀, free at outer radius R, thickness h, under pure angular
+/// acceleration α: hub reaction torque ½ π ρ h (R⁴ − R₀⁴) α, shear stress
+/// τ_rθ(r) = ρ α (R⁴ − r⁴) / (4 r²), and untwisted axisymmetric refusal.
+#[test]
+fn hollow_disk_under_angular_acceleration_matches_closed_form() {
+    let (r0, r_out, h, rho, young, nu, alpha) = (1.0f64, 3.0f64, 0.4, 7.8e-9, 210e3, 0.3, 150.0);
+    let shear = young / (2.0 * (1.0 + nu));
+    let want_torque = 0.5 * PI * rho * h * (r_out.powi(4) - r0.powi(4)) * alpha;
+    let peak_tau = rho * alpha * (r_out.powi(4) - r0.powi(4)) / (4.0 * r0 * r0);
+
+    // 1. Axisymmetric with twist (about Y): exact in the hoop direction.
+    let mut g = grid([24, 1], ElementKind::Quad8, |p| [r0 + (r_out - r0) * p[0], h * p[1]]);
+    g.define(TWIST, young, nu, Some(rho), full(), Procedure::Static {});
+    g.fixed("hub", |p| near(p[0], 0.0));
+    g.load(
+        "euler",
+        Load::Centrifugal { angular_velocity: 0.0, angular_acceleration: Some(alpha), point: [0.0; 3], axis: [0.0, 1.0, 0.0], set: None },
+    );
+    let r = g.solve();
+    let hub = g.nodes_where(|p| near(p[0], 0.0));
+    let torque_y: f64 = hub.iter().map(|l| -g.model.node(*l).unwrap().xyz[0] * r.reaction[r.nodes.binary_search(l).unwrap()][2]).sum();
+    assert!((torque_y - want_torque).abs() < 1e-10 * want_torque, "{torque_y} vs {want_torque}");
+    let exact_u = |rad: f64| (rho * alpha * rad / (8.0 * shear)) * (r_out.powi(4) * (1.0 / (r0 * r0) - 1.0 / (rad * rad)) + r0 * r0 - rad * rad);
+    let u_max = exact_u(r_out);
+    let mut max_eu = 0.0f64;
+    for (l, u) in r.nodes.iter().zip(&r.displacement) {
+        let x = g.model.node(*l).unwrap().xyz[0];
+        max_eu = max_eu.max((u[2] - exact_u(x)).abs() / u_max);
+    }
+    assert!(max_eu < 1e-4, "twist hoop displacement error {max_eu}");
+    let mut max_es = 0.0f64;
+    for el in &r.elements {
+        for p in &el.points {
+            let rad = p.xyz[0];
+            let want_tau = rho * alpha * (r_out.powi(4) - rad.powi(4)) / (4.0 * rad * rad);
+            max_es = max_es.max((p.stress[4] - want_tau).abs() / peak_tau);
+        }
+    }
+    assert!(max_es < 1e-3, "twist shear stress error {max_es}");
+
+    // 2. Axisymmetric without twist refuses non-zero angular acceleration.
+    let mut plain = grid([2, 1], ElementKind::Quad4, |p| [r0 + (r_out - r0) * p[0], h * p[1]]);
+    plain.define(AXI, young, nu, Some(rho), full(), Procedure::Static {});
+    plain.fixed("hub", |p| near(p[0], 0.0));
+    plain.load(
+        "euler",
+        Load::Centrifugal { angular_velocity: 0.0, angular_acceleration: Some(alpha), point: [0.0; 3], axis: [0.0, 1.0, 0.0], set: None },
+    );
+    let err = solve_static(&plain.model, None, &Limits::default()).unwrap_err().to_string();
+    assert!(err.contains("twisted section"), "{err}");
+
+    // 3. Full 2D plane stress annulus (XY plane, axis Z) with 24 × 24 Quad8 elements.
+    let (nt, nr) = (24usize, 24usize);
+    let mut m = Model::default();
+    let ring = |i: usize, j: usize| -> [f64; 3] {
+        let rad = r0 + (r_out - r0) * (i as f64) / (2 * nr) as f64;
+        let th = std::f64::consts::TAU * (j % (2 * nt)) as f64 / (2 * nt) as f64;
+        [rad * th.cos(), rad * th.sin(), 0.0]
+    };
+    let ensure_node = |m: &mut Model, i: usize, j: usize| -> u32 {
+        let jw = j % (2 * nt);
+        let id = (1 + i + (2 * nr + 1) * jw) as u32;
+        if m.node(id).is_none() {
+            m.set_node(id, ring(i, jw)).unwrap();
+        }
+        id
+    };
+    let mut elems = Vec::new();
+    let mut hub_nodes = Vec::new();
+    for it in 0..nt {
+        hub_nodes.push(ensure_node(&mut m, 0, 2 * it));
+        hub_nodes.push(ensure_node(&mut m, 0, 2 * it + 1));
+        for ir in 0..nr {
+            let (i0, j0) = (2 * ir, 2 * it);
+            let nodes = [(i0, j0), (i0 + 2, j0), (i0 + 2, j0 + 2), (i0, j0 + 2), (i0 + 1, j0), (i0 + 2, j0 + 1), (i0 + 1, j0 + 2), (i0, j0 + 1)]
+                .map(|(i, j)| ensure_node(&mut m, i, j))
+                .to_vec();
+            let el = elems.len() as u32 + 1;
+            m.set_element(el, ElementKind::Quad8, nodes).unwrap();
+            elems.push(el);
+        }
+    }
+    m.add_set("all", Set { elements: elems, ..Set::default() }).unwrap();
+    m.add_set("hub", Set { nodes: hub_nodes.clone(), ..Set::default() }).unwrap();
+    m.add_material("Mat", Material { elastic: Some(Elastic::Isotropic { young, poisson: nu }), density: Some(rho), ..Material::default() }).unwrap();
+    m.add_section(
+        "disc",
+        Section {
+            set: "all".into(),
+            material: "Mat".into(),
+            kind: SectionKind::PlaneStress { thickness: h },
+            formulation: full(),
+            reference_point: None,
+        },
+    )
+    .unwrap();
+    m.add_boundary_condition("hub", BoundaryCondition::Fixed { target: Target::Set("hub".into()) }).unwrap();
+    m.add_load(
+        "euler",
+        Load::Centrifugal { angular_velocity: 0.0, angular_acceleration: Some(alpha), point: [0.0; 3], axis: [0.0, 0.0, 1.0], set: None },
+    )
+    .unwrap();
+    let mut step = Step::new("Step", Procedure::Static {});
+    step.boundary_conditions.insert("hub".into());
+    step.loads.insert("euler".into());
+    m.add_step(step, None).unwrap();
+    let rp = solve_static(&m, None, &Limits::default()).unwrap();
+    let torque_z: f64 = hub_nodes
+        .iter()
+        .map(|l| {
+            let x = m.node(*l).unwrap().xyz;
+            let f = rp.reaction[rp.nodes.binary_search(l).unwrap()];
+            x[0] * f[1] - x[1] * f[0]
+        })
+        .sum();
+    assert!((torque_z - want_torque).abs() < 1e-4 * want_torque, "plane stress torque {torque_z} vs {want_torque}");
+    let mut max_ep = 0.0f64;
+    for el in &rp.elements {
+        for p in &el.points {
+            let rad = p.xyz[0].hypot(p.xyz[1]);
+            let (c, s) = (p.xyz[0] / rad, p.xyz[1] / rad);
+            let tau_rt = (p.stress[1] - p.stress[0]) * s * c + p.stress[3] * (c * c - s * s);
+            let want_tau = rho * alpha * (r_out.powi(4) - rad.powi(4)) / (4.0 * rad * rad);
+            max_ep = max_ep.max((tau_rt.abs() - want_tau).abs() / peak_tau);
+        }
+    }
+    assert!(max_ep < 2e-3, "plane stress shear error {max_ep}");
 }

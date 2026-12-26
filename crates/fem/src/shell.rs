@@ -95,9 +95,7 @@ use fieldcraft_model::{Elastic, ElementKind, Hourglass, HourglassKind};
 
 use crate::dense::Matrix;
 use crate::dof::{DofSet, ElementDofs};
-use crate::frame::{
-    Axes, cross, dot, norm, rotate_matrix, rotate_to_global, rotate_to_local, sub, tensor_to_global, to_global, to_local, translation, unit,
-};
+use crate::frame::{Axes, cross, dot, norm, rotate_matrix, rotate_to_global, rotate_to_local, sub, tensor_to_global, to_global, to_local, unit};
 use crate::quadrature::{Rule, legendre};
 use crate::rotation::{self, Mat3};
 use crate::{Error, Result};
@@ -233,6 +231,7 @@ pub struct Shell {
     axes: Axes,
     /// The nodes in the element plane (local x, y).
     local: [[f64; 2]; 4],
+    centre: [f64; 3],
     section: ShellSection,
     area: f64,
     /// The nodes' offsets from the mean plane along e₃ (a quadrilateral's are h, −h, h, −h; a triangle's are zero).
@@ -305,7 +304,13 @@ impl Shell {
                 "a quad4 shell element is warped by {warp:.3e} out of its plane (more than a tenth of its size); split it into triangles"
             )));
         }
-        let mut shell = Shell { kind, nodes, axes, local, section, area: 0.0, offsets };
+        let mut centre = [0.0; 3];
+        for x in xyz {
+            for k in 0..3 {
+                centre[k] += x[k] / nodes as f64;
+            }
+        }
+        let mut shell = Shell { kind, nodes, axes, local, centre, section, area: 0.0, offsets };
         shell.area = shell.rule().points().iter().map(|q| shell.map(q.xi[0], q.xi[1]).map_or(0.0, |m| m.det * q.weight)).sum();
         if !(shell.area > 0.0) {
             return Err(Error::Degenerate(format!("a {} shell element is degenerate (zero area, inverted or not convex)", kind.name())));
@@ -628,11 +633,55 @@ impl Shell {
         Ok(diag)
     }
 
-    /// Consistent nodal forces and moments (global) of a uniform force per volume b: the
-    /// consistent mass of unit density times the uniform nodal translation b.
+    /// Physical point on the shell's reference surface at shape values `n`.
+    fn global_mean_point(&self, n: &[f64; 4]) -> [f64; 3] {
+        let mut x = self.centre;
+        for ((l, o), ni) in self.local.iter().zip(self.offsets).zip(*n).take(self.nodes) {
+            for k in 0..3 {
+                x[k] += ni * (l[0] * self.axes[0][k] + l[1] * self.axes[1][k] + o * self.axes[2][k]);
+            }
+        }
+        x
+    }
+
+    /// Consistent nodal forces and moments (global) of a spatially varying force per volume
+    /// `b(x)`: ∫ Nᵀ b(x) dV integrated over the shell area and across its thickness `[e − t/2, e + t/2]`,
+    /// capturing both eccentricity couples and through-thickness rotary inertia.
+    pub fn body_force_field(&self, b: impl Fn([f64; 3]) -> [f64; 3]) -> Result<Vec<f64>> {
+        let (t, e) = (self.section.thickness, self.section.eccentricity);
+        let g = 1.0 / 3.0f64.sqrt();
+        let zs = [e - 0.5 * t * g, e + 0.5 * t * g];
+        let wz = 0.5 * t;
+        let mut f = vec![0.0; self.size()];
+        for p in self.rule().points() {
+            let m = self.map(p.xi[0], p.xi[1])?;
+            let x0 = self.global_mean_point(&m.n);
+            for z in zs {
+                let pt = [0, 1, 2].map(|k| x0[k] + z * self.axes[2][k]);
+                let bl = to_local(&self.axes, b(pt));
+                let w = m.det * p.weight * wz;
+                for i in 0..self.nodes {
+                    let wi = w * m.n[i];
+                    for c in 0..3 {
+                        if let Some(v) = f.get_mut(6 * i + c) {
+                            *v += wi * bl[c];
+                        }
+                    }
+                    if let Some(v) = f.get_mut(6 * i + 3) {
+                        *v -= wi * z * bl[1];
+                    }
+                    if let Some(v) = f.get_mut(6 * i + 4) {
+                        *v += wi * z * bl[0];
+                    }
+                }
+            }
+        }
+        Ok(rotate_to_global(&f, &self.axes))
+    }
+
+    /// Consistent nodal forces and moments (global) of a uniform force per volume b.
     pub fn body_force(&self, b: [f64; 3]) -> Result<Vec<f64>> {
-        let r = translation(to_local(&self.axes, b), self.nodes);
-        Ok(rotate_to_global(&self.local_mass(1.0)?.mul_vec(&r), &self.axes))
+        self.body_force_field(|_| b)
     }
 
     /// Section forces and surface stresses for the element's nodal displacements and rotations
@@ -804,7 +853,7 @@ fn build_explicit_frame(
     } else {
         [0.0; 4]
     };
-    let helper = Shell { kind, nodes, axes, local, section, area, offsets };
+    let helper = Shell { kind, nodes, axes, local, centre: [0.0; 3], section, area, offsets };
     let rule = if kind == ElementKind::Tri3 { Rule::Tri3 } else { Rule::Quad(2) };
     let tying = if kind == ElementKind::Tri3 { Some(helper.tying()?) } else { None };
     let mut drill = Vec::new();
@@ -1583,6 +1632,40 @@ mod tests {
             let w2_base = sh_thin.critical_frequency_bound(&mt, &mr, rho, hg).unwrap();
             let w2_scaled = sh_thin.critical_frequency_bound(&mt_s, &mr_s, rho * f, hg).unwrap();
             assert!((w2_scaled * f - w2_base).abs() < 1e-12 * w2_base, "{hg:?}: {w2_scaled} * {f} vs {w2_base}");
+        }
+    }
+
+    #[test]
+    fn body_force_field_integrates_linear_tangential_load_exactly() {
+        let elastic = Elastic::Isotropic { young: 210e3, poisson: 0.3 };
+        let xyz = [[1.0, 0.0, 0.0], [3.0, 0.0, 0.0], [3.0, 2.0, 0.0], [1.0, 2.0, 0.0]];
+        let t = 0.2;
+        for offset in [0.0, 0.25] {
+            let shell = Shell::new(ElementKind::Quad4, &xyz, ShellSection::new(t, offset, &elastic).unwrap()).unwrap();
+            let uniform = shell.body_force_field(|_| [1.5, -2.0, 3.0]).unwrap();
+            // Analytical integral over [1, 3] × [0, 2] (A = 4, ∫ N_i dA = A/4 = 1) × [e − t/2, e + t/2]:
+            // nodal force is t · b, and nodal moment from ∫ z dz = t · e is (−t e b_y, t e b_x, 0).
+            let e = -offset * t;
+            let want_uniform = [t * 1.5, t * -2.0, t * 3.0, -t * e * -2.0, t * e * 1.5, 0.0];
+            for i in 0..4 {
+                for c in 0..6 {
+                    let a = uniform[6 * i + c];
+                    let b = want_uniform[c];
+                    assert!((a - b).abs() < 1e-12, "node {i} comp {c}: {a} vs {b}");
+                }
+            }
+            // Pure tangential load b(x) = (-y, x, 0) about origin: total torque z is t ∫ (x² + y²) dA.
+            // Over [1, 3] × [0, 2]: A = 4, ∫ x² = (27−1)/3 · 2 = 52/3, ∫ y² = 2 · 8/3 = 16/3 -> 68/3.
+            let f = shell.body_force_field(|x| [-x[1], x[0], 0.0]).unwrap();
+            let torque_z: f64 = xyz.iter().enumerate().map(|(i, p)| p[0] * f[6 * i + 1] - p[1] * f[6 * i]).sum();
+            let want = t * 68.0 / 3.0;
+            assert!((torque_z - want).abs() < 1e-11 * want, "{torque_z} vs {want}");
+            // Through-thickness gradient b_y = z gives rotary couple −(t³/12 + t e²) A on θ_x.
+            let e = -offset * t;
+            let fz = shell.body_force_field(|x| [0.0, x[2], 0.0]).unwrap();
+            let mx: f64 = (0..4).map(|i| fz[6 * i + 3]).sum();
+            let want_mx = -shell.area() * (t.powi(3) / 12.0 + t * e * e);
+            assert!((mx - want_mx).abs() < 1e-12 * want_mx.abs(), "{mx} vs {want_mx}");
         }
     }
 }
