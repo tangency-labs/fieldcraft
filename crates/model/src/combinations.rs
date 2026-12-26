@@ -21,8 +21,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::bcs::{canonical_sign, snapped};
 use crate::{
-    BoundaryCondition, CouplingKind, Error, InitialField, Load, Model, Procedure, Resolved, Result, Step, context, finite, insert_new,
-    remove_existing, short,
+    BoundaryCondition, CouplingKind, Error, Extent, InitialField, Load, Model, Procedure, Resolved, Result, Step, context, finite, held_on_axis,
+    insert_new, remove_existing, short,
 };
 
 /// The most steps one combination adds.
@@ -291,18 +291,28 @@ impl Model {
 
     /// What step `step` holds on the mesh as it is. The degrees of freedom a node does not have
     /// are left out: rotations where no shell or beam ends (`rotating`), motion out of the plane
-    /// of a 2D model, and those of a reference point that nothing acts on.
+    /// of a 2D model, and those of a reference point that nothing acts on. So are those the solver
+    /// holds in every step, with a support or without: on the axis of an axisymmetric model
+    /// ([`held_on_axis`]).
     fn held(&self, step: &Step, resolved: &Resolved, rotating: &BTreeSet<u32>) -> Result<Held> {
         let in_plane: u8 = match (resolved.is_planar(), resolved.twist) {
             (false, _) => ALL_DOFS,
             (true, false) => IN_PLANE,
             (true, true) => IN_PLANE_WITH_TWIST,
         };
+        let axisymmetric = resolved.extent() == Some(Extent::Revolved);
+        let always_held = |node: u32| match self.node(node) {
+            Some(n) if axisymmetric => held_on_axis(n.xyz, resolved.twist).iter().fold(0u8, |all, (axis, _)| all | (1u8 << axis)),
+            _ => 0,
+        };
         let mut held = Held::default();
         for name in &step.boundary_conditions {
             let Some(bc) = self.boundary_conditions.get(name) else { continue };
             let point = bc.target().reference_point().map(|name| self.point_dofs(name, in_plane));
-            let exists = |node: u32| point.unwrap_or(if rotating.contains(&node) { in_plane } else { in_plane & TRANSLATIONS });
+            let exists = |node: u32| {
+                let node_dofs = if rotating.contains(&node) { in_plane } else { in_plane & TRANSLATIONS };
+                point.unwrap_or(node_dofs & !always_held(node))
+            };
             for &node in resolved.target_nodes(bc.target()) {
                 held.dofs(node, bc.dofs().bits(), exists(node));
             }
@@ -585,6 +595,49 @@ mod tests {
         ] {
             let e = model(a, x.clone()).superposable(&both).unwrap_err().to_string();
             assert!(e.contains(why), "{e}");
+        }
+    }
+
+    /// The solver holds a node on the axis of an axisymmetric model radially, and around the axis
+    /// with twist, in every step: a support that holds the same there makes no difference. Every
+    /// other one does.
+    #[test]
+    fn a_support_on_the_axis_holds_what_symmetry_holds() {
+        let both = combination(&[("A", 1.0), ("B", 1.0)]);
+        let zero = Some(0.0);
+        // Node 1 is on the axis at x = 0, or off it by `inner`; `base` adds node 2 at x = 1.
+        let disc = |kind: &serde_json::Value, inner: f64, set: &str, a: [Option<f64>; 3], b: [Option<f64>; 3]| {
+            let held = |v: [Option<f64>; 3]| BoundaryCondition::Displacement {
+                target: Target::Set(set.into()),
+                values: [v[0], v[1], v[2], None, None, None],
+            };
+            let mut m = model(held(a), held(b));
+            m.set_node(1, [inner, 0.0, 0.0]).unwrap();
+            m.remove_element(1).unwrap();
+            m.set_element(1, ElementKind::Quad4, vec![1, 2, 3, 4]).unwrap();
+            m.add_set("all", Set { elements: vec![1], ..Set::default() }).unwrap();
+            m.add_material("Steel", crate::Material { density: Some(7850.0), ..Default::default() }).unwrap();
+            m.add_section("S", serde_json::from_value::<Section>(json!({"set": "all", "material": "Steel", "kind": kind})).unwrap()).unwrap();
+            m.superposable(&both).map_err(|e| e.to_string())
+        };
+        let plain = json!({"type": "axisymmetric"});
+        let twisted = json!({"type": "axisymmetric", "twist": true});
+        let strain = json!({"type": "plane_strain", "thickness": 1.0});
+        let (y, xy, yz) = ([None, zero, None], [zero, zero, None], [None, zero, zero]);
+        for (kind, a, b) in [(&plain, y, xy), (&plain, xy, y), (&twisted, y, xy), (&twisted, y, yz), (&twisted, xy, yz)] {
+            disc(kind, 0.0, "corner", a, b).unwrap_or_else(|e| panic!("{kind} {a:?} and {b:?}: {e}"));
+        }
+        for (kind, inner, set, a, b, why) in [
+            // At a node off the axis, however close.
+            (&plain, 0.0, "base", y, xy, "node 2 is held along X in `B`, not in `A`"),
+            (&twisted, 0.0, "base", yz, y, "node 2 is held along Z in `A`, not in `B`"),
+            (&plain, 1e-9, "corner", y, xy, "node 1 is held along X in `B`, not in `A`"),
+            // Along the axis, and in a model that is not axisymmetric.
+            (&plain, 0.0, "corner", [zero, None, None], xy, "node 1 is held along Y in `B`, not in `A`"),
+            (&strain, 0.0, "corner", y, xy, "node 1 is held along X in `B`, not in `A`"),
+        ] {
+            let e = disc(kind, inner, set, a, b).unwrap_err();
+            assert!(e.contains(why), "{kind} {set}: {e}");
         }
     }
 
