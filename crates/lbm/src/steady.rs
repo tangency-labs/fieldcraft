@@ -631,6 +631,7 @@ mod tests {
             fans: vec![],
             actuator_disks: vec![],
             baffles: vec![],
+            openings: vec![],
             free_surface: None,
             layers: Vec::new(),
             refinement: Vec::new(),

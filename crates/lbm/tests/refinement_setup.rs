@@ -217,7 +217,7 @@ fn each_feature_a_refined_domain_lacks_is_refused_by_name() {
     refused_by_name(&model(1.0, 0.02, d, run(1.0, 1.0)), "a free surface");
 
     let mut d = two_levels();
-    d.baffles = vec![ThinWall { name: "Sheet".into(), axis: Axis::X, position: 2.0, conductance: 1.0 }];
+    d.baffles = vec![ThinWall { name: "Sheet".into(), axis: Axis::X, position: 2.0, conductance: 1.0, slip: false, min: None, max: None }];
     refused_by_name(&model(1.0, 0.02, d, run(1.0, 1.0)), "thin walls");
 
     let mut d = two_levels();

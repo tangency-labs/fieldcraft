@@ -83,8 +83,8 @@ either `resistance` (per area, K·m²/W in SI) or `thickness` with `conductivity
 both. Solids not listed touch perfectly. One contact per pair.
 
 **Thin wall** (`baffles` of the fluid domain, beside `thermal`, at most 64): a zero-thickness,
-no-slip sheet across the whole box, separating the passages either side, with its conduction
-through the thickness as a conductance per area. Without `thermal` it is a no-slip wall only.
+sheet across the box or part of it, no-slip unless `slip` is set, separating the fluid either side, with its conduction
+through the thickness as a conductance per area. Without `thermal` it is a wall to the flow only.
 
 | Field | Value | Meaning |
 |---|---|---|
@@ -92,10 +92,17 @@ through the thickness as a conductance per area. Without `thermal` it is a no-sl
 | `axis` | `x`, `y` or `z` | The sheet's normal. |
 | `position` | length | Where it crosses the axis: on a lattice face strictly inside the box. |
 | `conductance` | ≥ 0, power per area and temperature | Conductivity over thickness, k / t (or 1 / R); 0 insulates. |
+| `slip` | true or false (the default) | The fluid slides along both sides without friction instead of sticking to them. Along the sheet's edges, and where it meets a box wall or an obstacle, the diagonal links still bounce back. |
+| `min`, `max` | [x, y, z] each, both or neither | The sheet is the part of its plane inside this box: a partition with an opening, a deflector. The sides along the sheet lie on lattice faces, and `position` is between the two. Left out, the whole plane. |
 
-Sheets in one domain are parallel and on distinct faces. The first version takes closed boxes
-(walls, moving walls and slip faces; periodic faces only along the sheet), sheets clear of
-obstacles, laminar flow without phase change or a free surface, on the CPU; anything else is
+Sheets in one domain are parallel and do not overlap; two on the same lattice face can leave a slit
+between them. A sheet reaches an inlet or outlet face, which parts it into separate passages (under
+the same condition, or each with its own through [openings](boundary-conditions.md)), or stays at least 4 cells from it, past the cells the face is worked out from.
+It never closes the whole box in front of one: a splitter plate or a deflector in a duct takes
+`min` and `max`. A sheet may end at an obstacle, pass through it or lie on it. Where an obstacle is on either side
+the sheet has no part of its own: the fluid there meets the obstacle with the obstacle's conditions, the
+conductance is left out, and `area` and the mean temperatures leave that part out too. For now periodic faces go only
+along the sheet, with laminar flow without phase change or a free surface, on the CPU; anything else is
 refused. Where a sheet meets a moving box wall, the links through its edge take the wall's
 motion and give it their force, as at an edge of the box. The solve reports, per sheet, its
 `area` and, with heat, the mean `temperature` of its low and high sides and the `heat_flux` into
@@ -223,7 +230,7 @@ the domain.
 
 **Thin walls.** A sheet sits on a lattice face, where the halfway rules put a wall. Every
 momentum link that crosses it bounces back on its own side (Ladd 1994), so no fluid crosses it
-and it takes no cells. On the scalar lattice the two populations a (leaving the low side) and b
+and it takes no cells. A slip sheet reflects it specularly instead, from the cell beside on the same side. On the scalar lattice the two populations a (leaving the low side) and b
 (leaving the high side) through each face return as a − H and b + H, and the anti-bounce-back
 relation (Krüger et al. 2017, ch. 8) gives the two surface temperatures, T_low = 4 (2a − H) and
 T_high = 4 (2b + H) with the weight 1/8. Fourier's law through the sheet, H = G (T_low − T_high),
@@ -232,6 +239,9 @@ then closes it:
 ```text
 H = (a − b) G / (G + 1/8),   G = conductance Δt / ((ρ c)_f Δx)
 ```
+
+At a free edge of a sheet over part of its plane, the diagonal links that pass exactly through the edge
+bounce back too, both ways, so no mass is gained or lost there.
 
 What one side loses the other gains, face by face, so heat is conserved exactly, zero
 conductance passes none, and the mix factor stays below 1 for any conductance (no stability
@@ -445,8 +455,17 @@ heavy).
 | Thin wall between held plates (oracle) | q = ΔT / (L/k_f + 1/G) and both side temperatures | 1e-9 | `thin-wall-series-conduction` |
 | Thin wall against the same wall resolved, one cell of k = G Δx | the slab's flux and face temperatures: the series conduction with the fluid path shortened by Δx, ΔT / ((L − Δx)/k_f + 1/G); the thin wall's, with the whole path | 1e-6; 1e-9 | `thin_wall_matches_a_resolved_conducting_slab` |
 | A sheet in an isothermal flow driven by a moving wall across its edge | each passage the half box with a resting wall in the sheet's place, every cell at every step; the moving wall's force twice the half box's | 1e-13; 1e-12 | `sheet_divides_an_isothermal_flow_driven_by_a_moving_wall_across_its_edge` |
+| Heat through a slit: an insulating sheet over half of a channel between held plates, 8 and 16 cells across | the constriction resistance of an isothermal strip on a flux channel, k R = (1/π) ln(1 / sin(π a / 2b)) on each side of the whole channel, twice that in the half channel solved (Yovanovich, Muzychka & Culham 1999, eq. 27) | 2.1 % and 1.05 %, first order | `heat_through_a_slit_meets_its_constriction_resistance` |
+| A sheet over part of a periodic channel, moved across the seam | the same flow, moved; total mass | 1e-13, 1e-11 | `a_partial_sheet_lets_the_flow_round_it_wherever_the_seam_is` |
+| Balanced counterflow exchanger: two equal laminar streams either side of a sheet, 8 cells each | the two-stream solution, each stream changing by ΔT N/(1 + N) with 1/U = 1/G + 4 H/(Nu k), Nu = 140/26 | 3 %; one stream's loss against the other's gain 1 % | `a_counterflow_exchanger_matches_the_two_stream_solution` |
+| Two streams in counterflow either side of an insulating sheet, each with its own openings and temperature | the same two ducts, each in a box of its own, at every cell | 1e-12 (lattice units and kelvin) | `openings_give_each_passage_its_own_stream` |
+| A sheet from the inlet to the outlet, passages of 6 and 10 cells | the same two ducts, each in a box of its own, at every cell | 1e-12 (lattice units) | `a_sheet_from_inlet_to_outlet_makes_two_separate_ducts` |
+| A splitter plate in a duct with an inlet and an outlet, 8 cells per passage | plane Poiseuille flow in each passage: the parabola, a pressure gradient of 12 μ U / h², half the flow each; the same mass through every section | 1 %, 1.5 %, 1 %; 1e-3 | `a_splitter_plate_in_a_duct_gives_two_poiseuille_flows` |
 | Moving fluid either side, G 0, 0.05, 10¹² | each passage's mass; total heat; G = 0 passes none | 1e-11 | `baffle_conserves_heat_and_each_passages_mass` |
 | A thin wall through commands | units in and out; side difference = flux / G; refusals | 1e-9 | `a_thin_wall_reports_both_sides` (engine) |
+| Sheet that meets three obstacles, every wall treatment | each side is the flow and temperature of a box of its own with a wall there | 1e-12 | `a_sheet_meets_obstacles_as_a_wall_would` |
+| Slip sheet between walls, flow driven by a body force | u = g y (2h − y) / (2ν) on each side, no drag on the sheet | 1e-8 m/s | `a_slip_sheet_takes_no_shear` |
+| Conducting sheet beside an insulating post | q = ΔT / (L/k_f + 1/G) over the sheet's own faces; side temperatures | 1e-9 | `a_sheet_conducts_only_beside_an_obstacle` |
 | Powered die and lid, contact | solids gain power less what leaves, every step | 1e-9 | `heat_crosses_a_contact_conserved_and_a_contact_must_touch` |
 | Heat-generating slab | half the power to each plate; parabola, error s Δx² / (8 k_s), second order | 1e-6; 2 %; order > 1.8 | `a_heat_generating_slab_balances_and_converges` |
 | Heated wall under a channel flow | the conduction solution | 2e-3 | `a_heated_wall_under_a_channel_flow_conducts_across_it` |
@@ -500,9 +519,9 @@ conductor filling the box and a low-capacity solid, temperature and heat within 
 - Solid–fluid interfaces are staircases of cell faces: curved interfaces lose accuracy, an
   error of first order for insulating inclusions.
 - There is no contact resistance between a solid and the fluid.
-- Thin walls are planar, grid-aligned and span the whole box, without in-plane conduction or heat
-  capacity; inlets and outlets, obstacles touching a sheet, turbulence, phase change, free
-  surfaces, checkpoints and the GPU refuse them for now.
+- Thin walls are planar and grid-aligned, without in-plane conduction or heat
+  capacity; sheets that end 1 to 3 cells from an inlet or outlet, turbulence, phase change, free
+  surfaces and the GPU refuse them for now.
 - Radiation goes from conducting solids to the surroundings only: no exchange between surfaces
   (no view factors), no radiation from non-conducting obstacles or box walls, a transparent
   fluid, a gray surface with a constant emissivity; the solid radiates at its cell-centre

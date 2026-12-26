@@ -4,8 +4,8 @@ mod common;
 use common::*;
 use fieldcraft_lbm::{Error, Limits, Obstacle, checkpoint::Store, solve::solve_fluid_checkpointed, solve_fluid};
 use fieldcraft_model::{
-    Averaging, BoxFace, Collision, FaceCondition, Fan, FanDirection, FlowMonitor, FluidBoundary, FluidThermal, HrrSigma, Material, Model, Outflow,
-    PhaseChange, Procedure, Steady, Step, ThermalCondition, Turbulence, WallModel,
+    Averaging, BoxFace, Collision, FaceCondition, Fan, FanDirection, FlowMonitor, FluidBoundary, FluidOpening, FluidThermal, HrrSigma, Material,
+    Model, Outflow, PhaseChange, Procedure, Steady, Step, ThermalCondition, ThinWall, Turbulence, WallModel,
 };
 
 #[derive(Default)]
@@ -478,4 +478,51 @@ fn a_checkpoint_with_the_trace_relaxation_is_refused_by_a_model_without_it() {
     store.stop_after = 0;
     let refused = solve_fluid_checkpointed(&trace_duct(false), None, &[], &Limits::default(), &mut store);
     assert!(refused.is_err(), "a run without the relaxation resumed from one with it");
+}
+
+/// Two streams in counterflow either side of a conducting sheet, through openings of their own: the sheet's reported
+/// temperatures and heat flux, and what each opening passes, are those of the uninterrupted run.
+#[test]
+fn a_thin_wall_between_two_streams_resumes_bit_for_bit() {
+    let dx = 0.25;
+    let (length, height, speed, dt) = (4.0, 1.0, 1.0, 0.0125);
+    let mut d = domain([0.0; 3], [length, 2.0 * height, dx], dx);
+    d.faces.z_min = FaceCondition::Periodic {};
+    d.faces.z_max = FaceCondition::Periodic {};
+    d.thermal = Some(FluidThermal { initial_temperature: 1.5, temperature_zero: 0.0, ..FluidThermal::default() });
+    d.baffles = vec![ThinWall {
+        name: "Sheet".into(),
+        axis: fieldcraft_model::Axis::Y,
+        position: height,
+        slip: false,
+        min: None,
+        max: None,
+        conductance: 0.05,
+    }];
+    let end = |name: &str, right: bool, upper: bool, inflow: Option<(f64, f64)>| {
+        let (x, y) = (if right { length } else { 0.0 }, if upper { height } else { 0.0 });
+        let condition = match inflow {
+            Some((speed, _)) => FaceCondition::Velocity { velocity: [speed, 0.0, 0.0], profile: Default::default() },
+            None => FaceCondition::Pressure { pressure: 0.0, outflow: Outflow::Uniform, sigma: None },
+        };
+        let face = if right { BoxFace::XMax } else { BoxFace::XMin };
+        FluidOpening {
+            name: name.into(),
+            face,
+            min: [x, y, 0.0],
+            max: [x, y + height, dx],
+            condition,
+            temperature: inflow.map(|(_, temperature)| temperature),
+        }
+    };
+    d.openings = vec![
+        end("Hot in", false, false, Some((speed, 2.0))),
+        end("Hot out", true, false, None),
+        end("Cold in", true, true, Some((-speed, 1.0))),
+        end("Cold out", false, true, None),
+    ];
+    let m = hot_model(1.0, 0.1 * dx * dx / dt, 0.02 * dx * dx / dt, d, step(50.0 * dt, dt, None));
+    parity(&m, &[]);
+    let result = solve_fluid(&m, None, &[], &Limits::default()).unwrap();
+    assert!(result.baffles[0].heat_flux.is_some_and(|q| q[0] > 0.0), "the hot side is the low one");
 }

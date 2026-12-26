@@ -722,6 +722,7 @@ pub(crate) mod tests {
             grid,
             solid,
             open_faces: [false; 6],
+            openings: Vec::new(),
             frames: vec![at_rest, last],
             history_times: Vec::new(),
             forces: Vec::new(),
@@ -1195,8 +1196,34 @@ pub(crate) mod tests {
         let e = s.execute("solve.fluid", &json!({"backend": "gpu"})).unwrap_err().to_string();
         // refused for the sheets before a device backend is asked for (this build registers none)
         assert!(e.contains("baffles") && e.contains("GPU") && !e.contains("no GPU backend"), "{e}");
-        let before = s.model.clone();
         let sheet = |position: Value, conductance: Value| json!({"name": "Sheet", "axis": "y", "position": position, "conductance": conductance});
+        // part of the plane, in the display units, kept in SI; two sheets on one face leave a gap between them
+        let part = |min: Value, max: Value| json!({"name": "Part", "axis": "y", "position": 5, "conductance": 1, "min": min, "max": max});
+        let wide = |sheets: Value| {
+            let mut d = domain(sheets);
+            d["max"] = json!([4, 10, 1]);
+            d
+        };
+        let mut right = part(json!([3, 5, 0]), json!([4, 5, 1]));
+        right["name"] = json!("Right");
+        s.execute("model.fluid_domain.edit", &wide(json!([part(json!([0, 5, 0]), json!([1, 5, 1])), right]))).unwrap();
+        let stored = s.model.fluid_domain("Box").unwrap().clone();
+        assert!((stored.baffles[1].min.unwrap()[0] - 0.003).abs() < 1e-15, "{stored:?}");
+        assert_eq!(stored.sheet_cells(&stored.baffles[1]).unwrap(), [[3, 4], [5, 5], [0, 1]]);
+        let overlapping = json!([part(json!([0, 5, 0]), json!([2, 5, 1])), {"name": "Other", "axis": "y", "position": 5, "conductance": 1, "min": [1, 5, 0], "max": [3, 5, 1]}]);
+        for bad in [
+            overlapping,
+            json!([part(json!([0, 6, 0]), json!([1, 7, 1]))]),
+            json!([part(json!([0.5, 5, 0]), json!([1, 5, 1]))]),
+            json!([part(json!([1, 5, 0]), json!([1, 5, 1]))]),
+            json!([part(json!([0, 5, 0]), json!([5, 5, 1]))]),
+            json!([part(json!([0, 5, 0]), json!([1e300, 5, 1]))]),
+            json!([part(json!([0, 5, 0]), Value::Null)]),
+        ] {
+            assert!(s.execute("model.fluid_domain.edit", &wide(bad.clone())).is_err(), "{bad}");
+        }
+        s.execute("model.fluid_domain.edit", &domain(json!([{"name": "Sheet", "axis": "y", "position": 5, "conductance": "500 W/(m²·K)"}]))).unwrap();
+        let before = s.model.clone();
         let many: Vec<Value> = (0..65).map(|i| json!({"name": format!("S{i}"), "axis": "y", "position": 5, "conductance": 1})).collect();
         for bad in [
             json!([sheet(json!(5.5), json!(1))]),
