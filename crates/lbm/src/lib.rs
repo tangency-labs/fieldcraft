@@ -99,7 +99,7 @@ pub mod wall;
 pub use backend::{Backend, Choice, Fields, device_available, register_backend};
 pub use flow::{Flow, Group, Interpolation, Link, OpenCell, Rule, SaFirstLinkReport, Target, ThermalState, WallLinks, ZoneSample};
 pub use memory::{DeviceBuffer, Memory};
-pub use ports::{FaceMean, Port, PortProperties, Stream};
+pub use ports::{FaceMean, OpeningCells, Port, PortProperties, Stream};
 pub use setup::{ContactSetup, PhaseSetup, SolidSetup, SurfaceSetup, ThermalSetup};
 pub use setup::{GHOST_LAYERS, LevelSetup, Obstacle, SaSetup, Setup, ZoneKind, ZoneSetup, fluid_step};
 pub use solve::{

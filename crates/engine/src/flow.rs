@@ -722,6 +722,7 @@ pub(crate) mod tests {
             grid,
             solid,
             open_faces: [false; 6],
+            openings: Vec::new(),
             frames: vec![at_rest, last],
             history_times: Vec::new(),
             forces: Vec::new(),

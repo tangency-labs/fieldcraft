@@ -525,3 +525,62 @@ fn what_enters_through_an_opening_crosses_the_box() {
     let over = |d: &mut fieldcraft_model::FluidDomain| d.openings.push(FluidOpening { name: "Second".into(), ..d.openings[0].clone() });
     assert!(bad(&over).contains("overlaps"));
 }
+
+/// The balanced counterflow exchanger: two equal streams either side of a sheet. With equal capacity flows C the temperature
+/// difference across the sheet is the same all along it, so each stream changes by (T_hot − T_cold) N / (1 + N) with
+/// N = U A / C (Incropera et al., *Fundamentals of Heat and Mass Transfer*, 7th ed., §11.4, C_r = 1). The flux is then uniform,
+/// for which laminar flow between plates heated on one side has Nu = 140/26 on the hydraulic diameter 2 H (Shah & London,
+/// *Laminar Flow Forced Convection in Ducts*, 1978, ch. 6), so 1/U = 1/G + 2 · 2 H / (Nu k). The sheet carries most of the
+/// resistance, which keeps the entrance's higher Nu within the tolerance.
+#[test]
+fn a_counterflow_exchanger_matches_the_two_stream_solution() {
+    let (cells, long) = (8usize, 128usize);
+    let dx = 1.0 / cells as f64;
+    let (height, length) = (1.0, long as f64 * dx);
+    // Lattice values: u = 0.02, α = 0.02, ν = 0.0025 with Δt = 0.02 Δx, so u = 1. The pressure drop thins the fluid by
+    // 36 ν u L / H² along a passage, here 0.4 %, and the stream speeds up by as much: a more viscous or faster flow
+    // would change the temperatures by more than the sheet does.
+    let (dt, speed) = (0.02 * dx, 1.0);
+    let (alpha, nu) = (0.02 * dx * dx / dt, 0.0025 * dx * dx / dt);
+    let conductance = 0.1 * alpha / height; // ρ c = 1, so k = α
+    let (hot, cold) = (2.0, 1.0);
+    let mut d = domain([0.0; 3], [length, 2.0 * height, dx], dx);
+    d.faces.z_min = FaceCondition::Periodic {};
+    d.faces.z_max = FaceCondition::Periodic {};
+    d.thermal = Some(FluidThermal { initial_temperature: 1.5, temperature_zero: 1.5, ..FluidThermal::default() });
+    d.baffles = vec![ThinWall { position: height, ..wall(Axis::Y, conductance) }];
+    let end = |name: &str, right: bool, upper: bool, condition, temperature| {
+        let (x, y) = (if right { length } else { 0.0 }, if upper { height } else { 0.0 });
+        let face = if right { BoxFace::XMax } else { BoxFace::XMin };
+        FluidOpening { name: name.into(), face, min: [x, y, 0.0], max: [x, y + height, dx], condition, temperature }
+    };
+    d.openings = vec![
+        end("Hot in", false, false, INFLOW(speed), Some(hot)),
+        end("Hot out", true, false, OUTFLOW, None),
+        end("Cold in", true, true, INFLOW(-speed), Some(cold)),
+        end("Cold out", false, true, OUTFLOW, None),
+    ];
+    let (setup, mut flow) = prepare(&hot_model(1.0, nu, alpha, d, step(14_000.0 * dt, dt, None)), &[]);
+    let r = fieldcraft_lbm::run(&setup, &mut flow, &fieldcraft_lbm::Limits::default()).unwrap();
+    let ports = r.ports(r.frames.len() - 1).unwrap();
+    let port = |name: &str| ports.iter().find(|p| p.name() == name).unwrap();
+    assert_eq!(ports.len(), 4, "an opening each, no whole faces");
+    let (hot_out, cold_out) = (port("Hot out").outflow, port("Cold out").outflow);
+    let (cooled, warmed) = (hot - hot_out.temperature.unwrap(), cold_out.temperature.unwrap() - cold);
+    let u = 1.0 / (1.0 / conductance + 2.0 * 2.0 * height / (140.0 / 26.0 * alpha));
+    let transfer_units = u * length / (speed * height);
+    let exact = (hot - cold) * transfer_units / (1.0 + transfer_units);
+    println!("cooled {cooled:.5}, warmed {warmed:.5}, two-stream solution {exact:.5} (N = {transfer_units:.4})");
+    assert!((cooled / warmed - 1.0).abs() < 0.01, "what one stream loses the other gains: {cooled} {warmed}");
+    assert!((cooled / exact - 1.0).abs() < 0.03 && (warmed / exact - 1.0).abs() < 0.03, "{cooled} {warmed} vs {exact}");
+    // What the sheet passes is what the stream loses.
+    let sheet = r.baffles[0].heat_flux.unwrap()[0] * length * dx;
+    // Every opening passes its stream: the speed over the passage's section.
+    let stream = speed * height * dx;
+    for name in ["Hot in", "Hot out", "Cold in", "Cold out"] {
+        let flow = port(name).outflow.volume_flow.abs();
+        assert!((flow / stream - 1.0).abs() < 0.02, "{name}: {flow} vs {stream}");
+    }
+    let lost = hot_out.volume_flow * cooled;
+    assert!((sheet / lost - 1.0).abs() < 0.02, "{sheet} vs {lost}");
+}

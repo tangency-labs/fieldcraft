@@ -40,6 +40,8 @@ struct Head {
     step: String,
     grid: Grid,
     open_faces: [bool; 6],
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    openings: Vec<fieldcraft_lbm::OpeningCells>,
     port_properties: Option<PortProperties>,
     stats: StatsHead,
     #[serde(default)]
@@ -139,6 +141,7 @@ pub(super) fn write_unchecked<S: WriteStore + ?Sized>(
         step: r.step.clone(),
         grid: r.grid,
         open_faces: r.open_faces,
+        openings: r.openings.clone(),
         port_properties: r.port_properties,
         stats,
         surface: r.surface.is_some(),
@@ -158,6 +161,7 @@ pub fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<FluidResult>
         grid: head.grid,
         solid: read_solid(r, n)?,
         open_faces: head.open_faces,
+        openings: head.openings,
         frames: read_frames(r, n)?,
         history_times: r.column_f64("history", "time", 1)?,
         forces: read_forces(r)?,
@@ -344,6 +348,17 @@ pub fn check(f: &FluidResult) -> Result<()> {
         return Err(Error::Invalid("the port properties need a finite positive density and specific heat".into()));
     }
     let n = cell_count(&f.grid)?;
+    let most = fieldcraft_model::fluids::MAX_OPENINGS;
+    if f.openings.len() > most {
+        return Err(Error::Invalid(format!("{} openings, more than {most}", f.openings.len())));
+    }
+    if f.openings.iter().any(|o| o.cells.iter().zip(f.grid.cells).any(|([lo, hi], n)| lo >= hi || *hi > n)) {
+        return Err(Error::Invalid("an opening outside the grid".into()));
+    }
+    // Along its face's normal an opening holds the box's range.
+    if f.openings.iter().any(|o| o.cells.iter().zip(f.grid.cells).enumerate().any(|(a, (r, n))| a == o.face.axis() && *r != [0, n])) {
+        return Err(Error::Invalid("an opening that does not span the grid along its face's normal".into()));
+    }
     check_count("the solid cells", f.solid.len(), n, false)?;
     for frame in &f.frames {
         if frame.step > EXACT_STEP_LIMIT {
