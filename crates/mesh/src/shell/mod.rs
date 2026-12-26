@@ -334,6 +334,23 @@ pub struct Curve {
 /// A curve edge of the triangles: its length, its ends and its range of the edge list.
 type CurveEdge = (f64, u32, u32, std::ops::Range<usize>);
 
+/// How many edges [`Work::collapse_once`] may collapse in each group of curve edges.
+#[derive(Default)]
+struct Quota {
+    /// Each edge's group, by its ends (the smaller first).
+    group: std::collections::BTreeMap<(u32, u32), usize>,
+    /// The collapses left to each group.
+    left: Vec<usize>,
+}
+
+impl Quota {
+    /// A group of `edges` that may lose `extra` of them.
+    fn add(&mut self, edges: impl Iterator<Item = (u32, u32)>, extra: usize) {
+        self.group.extend(edges.map(|(a, b)| ((a.min(b), a.max(b)), self.left.len())));
+        self.left.push(extra);
+    }
+}
+
 /// What [`shell_mesh`] did.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ShellReport {
@@ -968,6 +985,15 @@ impl Work<'_> {
         self.lengths.size(mid(self.pt(a), self.pt(b))).min(self.size)
     }
 
+    /// The whole number of edges nearest the length field's own count along chain `nodes`, none
+    /// longer than the remesher keeps.
+    fn goal_edges(&self, nodes: &[u32]) -> usize {
+        let field: f64 = nodes.windows(2).map(|w| dist(self.pt(w[0]), self.pt(w[1])) / self.edge_length(w[0], w[1])).sum();
+        // A closed run keeps three edges.
+        let least = if nodes.first() == nodes.last() { 3 } else { self.least_edges(nodes) };
+        (field.round() as usize).max(least)
+    }
+
     /// The most edges chain `nodes` may be split into beside a freely meshed face: as many as
     /// keep every edge at least [`COLLAPSE_BELOW`] of its target length, or one more than its
     /// length field's own count (at least one), the change a free mesh makes itself to a curve's
@@ -1393,14 +1419,14 @@ impl Work<'_> {
 
     /// One sub-pass of collapses: each of `candidates` (length, ends and its range of `edges`),
     /// shortest first, where that is safe, makes no edge longer than `long` (by default 4/3 of
-    /// its target length) and touches no vertex near one already made. With `quota`, only edges on its curves, at most its number
-    /// on each. How many were made.
+    /// its target length) and touches no vertex near one already made. With `quota`, only edges of
+    /// its groups, at most its number in each. How many were made.
     fn collapse_once(
         &mut self,
         edges: &[(u32, u32, u32)],
         mut candidates: Vec<(f64, u32, u32, std::ops::Range<usize>)>,
         long: Option<f64>,
-        mut quota: Option<std::collections::BTreeMap<u32, usize>>,
+        mut quota: Option<Quota>,
     ) -> usize {
         candidates.sort_by(|x, y| x.0.total_cmp(&y.0).then((x.1, x.2).cmp(&(y.1, y.2))));
         let around = self.vertex_tris();
@@ -1419,9 +1445,9 @@ impl Work<'_> {
             }
             let curve_edge = self.is_curve_edge(group);
             let edge_tris: Vec<u32> = group.iter().map(|e| e.2).collect();
-            let curve = if quota.is_some() && curve_edge { self.edge_curve(a, b) } else { None };
+            let place = quota.as_ref().and_then(|q| q.group.get(&(a.min(b), a.max(b))).copied());
             if let Some(q) = &quota
-                && curve.and_then(|c| q.get(&c)).is_none_or(|left| *left == 0)
+                && place.and_then(|g| q.left.get(g)).is_none_or(|left| *left == 0)
             {
                 continue;
             }
@@ -1494,7 +1520,7 @@ impl Work<'_> {
                     *l = true;
                 }
             }
-            if let Some(left) = quota.as_mut().zip(curve).and_then(|(q, c)| q.get_mut(&c)) {
+            if let Some(left) = quota.as_mut().zip(place).and_then(|(q, g)| q.left.get_mut(g)) {
                 *left = left.saturating_sub(1);
             }
             remap.push(pair);
@@ -1607,11 +1633,11 @@ impl Work<'_> {
             }
 
             let edges = edge_list(&self.tris);
-            let (mut quota, mut candidates) = (std::collections::BTreeMap::new(), Vec::new());
+            let (mut quota, mut candidates) = (Quota::default(), Vec::new());
             for (c, list) in self.curve_segments(&edges) {
                 let extra = list.len().saturating_sub(wanted(c, list.len()));
                 if extra > 0 {
-                    quota.insert(c, extra);
+                    quota.add(list.iter().map(|e| (e.1, e.2)), extra);
                     candidates.extend(list);
                 }
             }

@@ -2389,6 +2389,22 @@ fn a_plate_cut_in_quarters_round_its_hole_is_even_all_the_way_round() {
     assert!(nodes > 0);
 }
 
+/// Between grids the size sets the counts, not the edges the remesh left: a box of 40 × 30 × 20 at
+/// 1.5 has 13, 10 and 7 pairs of quadrilaterals along its edges (13.3, 10 and 6.7 exactly).
+#[test]
+fn a_box_of_grids_has_as_many_elements_as_the_size_asks() {
+    let mut s = Soup::default();
+    let (o, x, y, z) = ([0.0; 3], [40.0, 0.0, 0.0], [0.0, 30.0, 0.0], [0.0, 0.0, 20.0]);
+    for (k, (o, u, v)) in [(o, z, y), (x, y, z), (o, x, z), (y, z, x), (o, y, x), (z, x, y)].into_iter().enumerate() {
+        s.patch(o, u, v, 1, 1, k as u32);
+    }
+    let m = s.mesh_with(&[None; 6], &ShellOptions { size: 1.5, kind: ShellKind::Quad4, ..ShellOptions::default() }).unwrap();
+    assert_eq!(m.report.mapped, 6, "{:?}", m.report);
+    assert!(m.triangles.is_empty());
+    // Two of each face, four quadrilaterals to a pair by a pair.
+    assert_eq!(m.quads.len(), 2 * 4 * (13 * 10 + 13 * 7 + 10 * 7));
+}
+
 /// Two boxes side by side, their touching faces triangulated apart: both get one mesh there, and
 /// the edges round it are the same for the two.
 #[test]

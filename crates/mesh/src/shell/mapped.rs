@@ -708,7 +708,24 @@ impl Work<'_> {
         rects.retain(|r| !left_out.contains_key(&r.face));
         let mut rings = self.ringed_faces(cos_corner, &ringed);
         let mut disks = self.disked_faces(cos_corner, &disked);
-        let (dropped, targets) = self.assign_counts(&sided, &rects, &rings, &disks);
+        // The remesh leaves a run up to a quarter more edges than its length asks for, and the
+        // assignment only raises counts, so the runs between grids first lose what they have over
+        // the counts assigned from their lengths. One that cannot is raised to again below.
+        let mut goals = BTreeMap::new();
+        if self.halve {
+            goals = self.assign_counts(&sided, &rects, &rings, &disks, |_, nodes| self.goal_edges(nodes)).1;
+            if self.coarsen_runs(&self.grid_chains(&sided, &rects, &rings, &disks), &goals)? {
+                sided = self.four_sided(cos_corner, Some(mapped));
+                rects = self.rectilinear_faces(cos_corner, Some(submapped), mapped);
+                rings = self.ringed_faces(cos_corner, &ringed);
+                disks = self.disked_faces(cos_corner, &disked);
+                sided.retain(|s| !left_out.contains_key(&s.face));
+                rects.retain(|r| !left_out.contains_key(&r.face));
+            }
+        }
+        let (dropped, targets) = self.assign_counts(&sided, &rects, &rings, &disks, |key, nodes| {
+            nodes.len().saturating_sub(1).max(self.least_edges(nodes)).max(goals.get(key).copied().unwrap_or(0))
+        });
         for f in ringed.iter().chain(&disked) {
             if !rings.iter().any(|r| r.face == *f) && !disks.iter().any(|d| d.face == *f) {
                 failed.insert(*f, "its held nodes did not make the grid's sides");
@@ -994,6 +1011,44 @@ impl Work<'_> {
         out
     }
 
+    /// Collapse the edges each run of `chains` has over its count in `goals`, shortest first,
+    /// where no triangle folds. Whether any was.
+    fn coarsen_runs(&mut self, chains: &[Vec<u32>], goals: &BTreeMap<(u32, u32, u32), usize>) -> Result<bool> {
+        // A run's nodes in order: a collapse takes one out, its ends stay.
+        let mut runs: Vec<(Vec<u32>, usize)> =
+            self.runs_of(chains).into_iter().filter_map(|(key, nodes)| goals.get(&key).map(|&goal| (nodes, goal.max(1)))).collect();
+        let mut any = false;
+        for _ in 0..MAX_SUBPASSES {
+            fieldcraft_model::progress::check()?;
+            let mut quota = super::Quota::default();
+            for (nodes, goal) in &runs {
+                let extra = nodes.len().saturating_sub(1).saturating_sub(*goal);
+                if extra > 0 {
+                    quota.add(nodes.windows(2).map(|w| (w[0], w[1])), extra);
+                }
+            }
+            if quota.left.is_empty() {
+                break;
+            }
+            let edges = edge_list(&self.tris);
+            let candidates: Vec<(f64, u32, u32, std::ops::Range<usize>)> = edge_groups(&edges)
+                .into_iter()
+                .filter(|(a, b, _)| quota.group.contains_key(&(*a.min(b), *a.max(b))))
+                .map(|(a, b, r)| (dist(self.pt(a), self.pt(b)), a, b, r))
+                .collect();
+            // Two edges of the size may become one until the nodes are spaced.
+            if self.collapse_once(&edges, candidates, Some(2.0 * self.size), Some(quota)) == 0 {
+                break;
+            }
+            any = true;
+            let used: BTreeSet<u32> = self.tris.iter().flatten().copied().collect();
+            for (nodes, _) in &mut runs {
+                nodes.retain(|v| used.contains(v));
+            }
+        }
+        Ok(any)
+    }
+
     /// Interval assignment on the grids' runs (Mitchell, *High fidelity interval assignment*,
     /// 6th IMR, 1997, increments only): each constraint (a four-sided face's opposite sides, a
     /// submapped face's segments across one interval, an O-grid's side and the arc facing it, a
@@ -1008,14 +1063,15 @@ impl Work<'_> {
     /// fine count never runs on through grids into a coarse free mesh. The four-sided faces round a
     /// whole circle ([`Work::circles`]) are not left out for that: the grid round a hole is
     /// even all the way round or not at all, and the free face takes its count. A run between grids is
-    /// not bounded: the grid on its other side takes the count. Returns the faces left out and
-    /// each run's count.
+    /// not bounded: the grid on its other side takes the count. It starts at `start` of its key
+    /// and nodes; the others start at their edges. Returns the faces left out and each run's count.
     fn assign_counts(
         &self,
         sided: &[Sided],
         rects: &[Rectilinear],
         rings: &[Ringed],
         disks: &[Disked],
+        start: impl Fn(&(u32, u32, u32), &[u32]) -> usize,
     ) -> (BTreeSet<u32>, BTreeMap<(u32, u32, u32), usize>) {
         // Each constraint: its face, whether it is a preference (an O-grid's side and arc, whose
         // block steps its count by transition templates when they differ), and the chains (as run
@@ -1069,6 +1125,7 @@ impl Work<'_> {
                 (*k, if held.contains(k) { now } else { self.most_edges(n).max(now) })
             })
             .collect();
+        let free: BTreeMap<(u32, u32, u32), usize> = runs.iter().map(|(k, n)| (*k, start(k, n))).collect();
         let mut dropped: BTreeSet<u32> = BTreeSet::new();
         // Preferences given up: the O-grid keeps its face and steps its count instead.
         let mut relaxed: BTreeSet<usize> = BTreeSet::new();
@@ -1080,7 +1137,7 @@ impl Work<'_> {
                 |k: &(u32, u32, u32)| held.contains(k) || self.curves.get(k.2 as usize).is_some_and(|c| c.faces.iter().any(|f| !grids.contains(f)));
             // The faces round a circle that those still in go all the way round.
             let webs: BTreeSet<u32> = self.circles(sided, &dropped).1.into_iter().flatten().collect();
-            count = first.clone();
+            count = first.iter().map(|(k, n)| (*k, if bounded(k) { *n } else { free.get(k).copied().unwrap_or(*n) })).collect();
             for _ in 0..MAX_SUBPASSES {
                 let mut changed = false;
                 for (ci, (face, soft, chains)) in constraints.iter().enumerate().filter(|(i, c)| !dropped.contains(&c.0) && !relaxed.contains(i)) {
