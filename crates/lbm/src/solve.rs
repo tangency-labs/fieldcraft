@@ -509,157 +509,214 @@ fn run_checkpointed(
     if store.is_some() && (checkpoint_every == 0 || flow.name() != "cpu") {
         return Err(Error::Invalid("checkpointing needs a positive step interval and the CPU backend".into()));
     }
-    let n = setup.grid.len();
-    let total = setup.steps;
-    let frames = u64::from(setup.frames).min(total).max(1);
-    crate::memory::Memory::of(setup, Choice::Cpu)?.check_frames(limits)?;
-    let every = total.div_ceil(MAX_HISTORY).max(1);
-    let mut validity = crate::validity::Sampler::new(total);
-    let fs = setup.force_scale();
-    let hs = setup.thermal.as_ref().map_or(0.0, |t| t.heat_scale);
-
-    let mut out_frames = vec![frame(setup, flow, 0, &mut validity)?];
-    let mut history_times = Vec::new();
-    let mut forces: Vec<Vec<[f64; 3]>> = vec![Vec::new(); flow.groups().len()];
-    let mut heats: Vec<Vec<f64>> = vec![Vec::new(); if setup.thermal.is_some() { flow.groups().len() } else { 0 }];
-    // Every solid's radiation, when one radiates.
-    let radiates = setup.thermal.as_ref().is_some_and(|t| t.solids.iter().any(|s| s.radiation.is_some()));
-    let mut radiated: Vec<Vec<f64>> = vec![Vec::new(); if radiates { setup.thermal.as_ref().map_or(0, |t| t.solids.len()) } else { 0 }];
-    let mut zones: Vec<ZoneHistory> = setup
-        .zones
-        .iter()
-        .map(|z| ZoneHistory {
-            name: z.name.clone(),
-            fan: z.is_fan(),
-            actuator_disk: z.is_actuator_disk(),
-            flow: Vec::new(),
-            pressure: Vec::new(),
-            fan_rise: Vec::new(),
-            share: z.share,
-        })
-        .collect();
-    let (qs, ps) = (setup.volume_flow_scale(), setup.pressure_scale());
-    let mut surface: Option<SurfaceHistory> = setup.surface.as_ref().map(|_| SurfaceHistory::default());
-    let h = setup.grid.spacing;
-    let sample_surface = |history: &mut Option<SurfaceHistory>, flow: &dyn Backend| {
-        let (Some(history), Some((extent, cells))) = (history.as_mut(), flow.liquid_extent()) else { return };
-        let (lo, hi) = match extent {
-            Some((lo, hi)) => {
-                ([0, 1, 2].map(|a| setup.grid.origin[a] + lo[a] as f64 * h), [0, 1, 2].map(|a| setup.grid.origin[a] + (hi[a] + 1) as f64 * h))
+    let mut run = Run::start(setup, flow, limits)?;
+    if let Some(s) = store.as_mut() {
+        run.load(flow, &mut **s)?;
+    }
+    while !run.done() {
+        fieldcraft_model::progress::check()?;
+        let k = run.step();
+        // Up to the next event, or a checkpoint before it.
+        let reporting_event = run.next_event();
+        let mut next = reporting_event;
+        if let Some(period) = k.checked_div(checkpoint_every) {
+            next = next.min((period + 1).saturating_mul(checkpoint_every));
+        }
+        let mut before = None;
+        let advanced = if run.samples_forces(next) { advance_to_force_sample(flow, next - k).map(|b| before = b) } else { flow.advance(next - k) };
+        if let Err(e) = advanced {
+            if store.is_some() {
+                // An added save boundary may lie inside the chunk the ordinary loop
+                // would have attempted. Preserve its last completed reporting event.
+                run.k = run.last_event;
             }
-            None => (setup.grid.origin, setup.grid.origin),
+            run.fail(e, flow)?;
+            break;
+        }
+        if let Some(reason) = run.record(flow, next, before, next == reporting_event)? {
+            run.stop(flow, &reason)?;
+        }
+        if run.sound
+            && let Some(s) = store.as_mut()
+            && (next.is_multiple_of(checkpoint_every) || run.done())
+        {
+            run.save(flow, &mut **s)?;
+        }
+    }
+    run.finish(flow)
+}
+
+/// A fluid run in progress: what it records of a flow that something else steps, so that one loop can step a flow
+/// alone ([`run`]) or two together ([`crate::shared`]).
+pub(crate) struct Run<'a> {
+    setup: &'a Setup,
+    total: u64,
+    frames: u64,
+    /// Steps between the samples of the histories.
+    every: u64,
+    validity: crate::validity::Sampler,
+    out_frames: Vec<Frame>,
+    history_times: Vec<f64>,
+    forces: Vec<Vec<[f64; 3]>>,
+    heats: Vec<Vec<f64>>,
+    radiated: Vec<Vec<f64>>,
+    zones: Vec<ZoneHistory>,
+    surface: Option<SurfaceHistory>,
+    next_frame: u64,
+    monitor: Option<Monitor>,
+    /// Validity samples already reported as `max_mach`.
+    mach_reported: usize,
+    sound: bool,
+    k: u64,
+    last_event: u64,
+    finished: bool,
+}
+
+impl<'a> Run<'a> {
+    /// The run of `flow` through `setup`'s steps, its first frame taken.
+    pub(crate) fn start(setup: &'a Setup, flow: &mut dyn Backend, limits: &Limits) -> Result<Run<'a>> {
+        let total = setup.steps;
+        let frames = u64::from(setup.frames).min(total).max(1);
+        crate::memory::Memory::of(setup, Choice::Cpu)?.check_frames(limits)?;
+        let every = total.div_ceil(MAX_HISTORY).max(1);
+        let mut validity = crate::validity::Sampler::new(total);
+
+        let out_frames = vec![frame(setup, flow, 0, &mut validity)?];
+        let forces: Vec<Vec<[f64; 3]>> = vec![Vec::new(); flow.groups().len()];
+        let heats: Vec<Vec<f64>> = vec![Vec::new(); if setup.thermal.is_some() { flow.groups().len() } else { 0 }];
+        // Every solid's radiation, when one radiates.
+        let radiates = setup.thermal.as_ref().is_some_and(|t| t.solids.iter().any(|s| s.radiation.is_some()));
+        let radiated: Vec<Vec<f64>> = vec![Vec::new(); if radiates { setup.thermal.as_ref().map_or(0, |t| t.solids.len()) } else { 0 }];
+        let zones: Vec<ZoneHistory> = setup
+            .zones
+            .iter()
+            .map(|z| ZoneHistory {
+                name: z.name.clone(),
+                fan: z.is_fan(),
+                actuator_disk: z.is_actuator_disk(),
+                flow: Vec::new(),
+                pressure: Vec::new(),
+                fan_rise: Vec::new(),
+                share: z.share,
+            })
+            .collect();
+        let surface: Option<SurfaceHistory> = setup.surface.as_ref().map(|_| SurfaceHistory::default());
+        fieldcraft_model::progress::stage("Fluid steps", Some(total as f64), "");
+        let mut monitor = Monitor::new(setup, flow)?;
+        if let Some(m) = monitor.as_mut() {
+            // Before the first step: the backend's initial wall forces (no step has been taken).
+            let initial = flow.forces()?;
+            m.sample_observed(setup, flow, 0, Some(&mut validity), &initial)?;
+        }
+        fieldcraft_model::progress::live_set(|l| {
+            (l.time, l.end_time, l.steps, l.total_steps, l.cells) = (0.0, total as f64 * setup.time_step, 0, total, flow.fluid_cells() as u64);
+            l.device = flow.name();
+        });
+        Ok(Run {
+            setup,
+            total,
+            frames,
+            every,
+            validity,
+            out_frames,
+            history_times: Vec::new(),
+            forces,
+            heats,
+            radiated,
+            zones,
+            surface,
+            next_frame: 1,
+            monitor,
+            mach_reported: 0,
+            sound: true,
+            k: 0,
+            last_event: 0,
+            finished: false,
+        })
+    }
+
+    /// The run's step so far, and whether it has reached its last one or stopped before.
+    pub(crate) fn step(&self) -> u64 {
+        self.k
+    }
+
+    pub(crate) fn done(&self) -> bool {
+        self.finished || self.k >= self.total
+    }
+
+    /// Frame `j` (1 to `frames`) is at step round(j · total / frames).
+    fn frame_step(&self, j: u64) -> u64 {
+        (j * self.total + self.frames / 2) / self.frames
+    }
+
+    fn live_time(&self) -> f64 {
+        self.k as f64 * self.setup.time_step
+    }
+
+    /// The step of the next event: a history sample, a frame, a monitor sample, a progress count.
+    pub(crate) fn next_event(&self) -> u64 {
+        let k = self.k;
+        let mut next = self.total.min(k + 64 - k % 64);
+        next = next.min((k / self.every + 1) * self.every);
+        if self.next_frame <= self.frames {
+            next = next.min(self.frame_step(self.next_frame).max(k + 1));
+        }
+        if let Some(m) = &self.monitor {
+            next = next.min((k / m.setup.sample + 1) * m.setup.sample);
+        }
+        next
+    }
+
+    /// Whether the wall forces of step `k` are recorded.
+    pub(crate) fn samples_forces(&self, k: u64) -> bool {
+        k.is_multiple_of(self.every) || k == self.total || self.monitor.as_ref().is_some_and(|m| m.samples_at(k))
+    }
+
+    /// The liquid's extent now, with a free surface.
+    fn sample_surface(&mut self, flow: &dyn Backend) {
+        let h = self.setup.grid.spacing;
+        let origin = self.setup.grid.origin;
+        let (Some(history), Some((extent, cells))) = (self.surface.as_mut(), flow.liquid_extent()) else { return };
+        let (lo, hi) = match extent {
+            Some((lo, hi)) => ([0, 1, 2].map(|a| origin[a] + lo[a] as f64 * h), [0, 1, 2].map(|a| origin[a] + (hi[a] + 1) as f64 * h)),
+            None => (origin, origin),
         };
         history.min.push(lo);
         history.max.push(hi);
         history.volume.push(cells * h * h * h);
-    };
-    let mut next_frame = 1u64;
-    // Frame j (1..=frames) at step round(j · total / frames).
-    let frame_step = |j: u64| (j * total + frames / 2) / frames;
-    fieldcraft_model::progress::stage("Fluid steps", Some(total as f64), "");
-    let mut monitor = Monitor::new(setup, flow)?;
-    if let Some(m) = monitor.as_mut() {
-        // Before the first step: the backend's initial wall forces (no step has been taken).
-        let initial = flow.forces()?;
-        m.sample_observed(setup, flow, 0, Some(&mut validity), &initial)?;
     }
-    let live_time = |k: u64| k as f64 * setup.time_step;
-    fieldcraft_model::progress::live_set(|l| {
-        (l.time, l.end_time, l.steps, l.total_steps, l.cells) = (0.0, live_time(total), 0, total, flow.fluid_cells() as u64);
-        l.device = flow.name();
-    });
-    // Validity samples already reported as `max_mach`.
-    let mut mach_reported = 0usize;
-    let mut sound = true;
-    let mut k = 0u64;
-    let mut last_event = 0;
-    let mut finished = false;
-    if let Some(s) = store.as_mut() {
-        s.load(&mut |reader| {
-            let a = &mut crate::checkpoint::Reader(reader);
-            crate::checkpoint::RunState {
-                k: &mut k,
-                last_event: &mut last_event,
-                next_frame: &mut next_frame,
-                finished: &mut finished,
-                frames: &mut out_frames,
-                times: &mut history_times,
-                forces: &mut forces,
-                heats: &mut heats,
-                radiated: &mut radiated,
-                zones: &mut zones,
-                monitor: &mut monitor,
-                surface: &mut surface,
-                validity: &mut validity.samples,
-            }
-            .archive(a, setup)?;
-            flow.checkpoint(a)?;
-            if flow.steps_done() != k {
-                return Err(Error::Invalid("checkpoint population and history steps differ".into()));
-            }
-            Ok(k)
-        })?;
-    }
-    while k < total && !finished {
-        fieldcraft_model::progress::check()?;
-        // Up to the next event: a history sample, a frame, a progress count.
-        let mut next = total.min(k + 64 - k % 64);
-        next = next.min((k / every + 1) * every);
-        if next_frame <= frames {
-            next = next.min(frame_step(next_frame).max(k + 1));
+
+    /// Record step `next`, which the flow has just reached: histories, frames and the monitor, whose answer it
+    /// gives. `before` are the wall forces one step before, when this step's are sampled; `reporting` whether the step
+    /// is an event of the run's own (not one a checkpoint added).
+    pub(crate) fn record(&mut self, flow: &mut dyn Backend, next: u64, before: Option<Vec<[f64; 3]>>, reporting: bool) -> Result<Option<StopReason>> {
+        let force_sample = self.samples_forces(next);
+        let setup = self.setup;
+        self.k = next;
+        let k = next;
+        let live_time = self.live_time();
+        let (fs, hs) = (setup.force_scale(), setup.thermal.as_ref().map_or(0.0, |t| t.heat_scale));
+        let (qs, ps) = (setup.volume_flow_scale(), setup.pressure_scale());
+        if reporting {
+            self.last_event = k;
         }
-        if let Some(m) = &monitor {
-            next = next.min((k / m.setup.sample + 1) * m.setup.sample);
-        }
-        let reporting_event = next;
-        if let Some(period) = k.checked_div(checkpoint_every) {
-            next = next.min((period + 1).saturating_mul(checkpoint_every));
-        }
-        let force_sample = next.is_multiple_of(every) || next == total || monitor.as_ref().is_some_and(|m| m.samples_at(next));
-        let mut before = None;
-        let advanced = if force_sample { advance_to_force_sample(flow, next - k).map(|b| before = b) } else { flow.advance(next - k) };
-        match (advanced, monitor.as_mut()) {
-            (Ok(()), _) => {}
-            (Err(Error::Unstable(e)), Some(m)) => {
-                if store.is_some() {
-                    // An added save boundary may lie inside the chunk the ordinary loop
-                    // would have attempted. Preserve its last completed reporting event.
-                    k = last_event;
-                }
-                m.unstable(e);
-                sound = false;
-                break;
-            }
-            // Damping takes the eddy viscosity away at a wall the grid may not resolve.
-            (Err(Error::Unstable(e)), None) => {
-                return Err(Error::Unstable(match flow.wall_y_plus().and_then(crate::wall::unresolved_wall) {
-                    Some(wall) => format!("{e}; {wall}"),
-                    None => e,
-                }));
-            }
-            (Err(e), _) => return Err(e),
-        }
-        k = next;
-        if k == reporting_event {
-            last_event = k;
-        }
-        if k.is_multiple_of(64) || k == total {
+        if k.is_multiple_of(64) || k == self.total {
             fieldcraft_model::progress::count(k as f64);
-            fieldcraft_model::progress::live_set(|l| (l.steps, l.time) = (k, live_time(k)));
+            fieldcraft_model::progress::live_set(|l| (l.steps, l.time) = (k, live_time));
         }
         let sampled = if force_sample { Some(two_step_forces(before, flow.forces()?)?) } else { None };
-        if k.is_multiple_of(every) || k == total {
-            history_times.push(k as f64 * setup.time_step);
+        if k.is_multiple_of(self.every) || k == self.total {
+            self.history_times.push(k as f64 * setup.time_step);
             // The force sample of this step (read with the chunk: `force_sample` holds at every history sample).
             let wall_forces = sampled.as_deref().ok_or_else(|| Error::Invalid("a history sample without its wall forces".into()))?;
-            for ((h, f), g) in forces.iter_mut().zip(wall_forces).zip(flow.groups()) {
+            for ((h, f), g) in self.forces.iter_mut().zip(wall_forces).zip(flow.groups()) {
                 h.push(f.map(|c| c * fs));
                 let id = g.body.as_ref().map_or_else(|| format!("force:{}", g.name), |b| format!("force:{b}/{}", g.name));
                 let magnitude = f.iter().map(|c| c * c).sum::<f64>().sqrt() * fs;
-                fieldcraft_model::progress::live_point(&id, &format!("Force on {}", g.name), Some("force"), live_time(k), magnitude);
+                fieldcraft_model::progress::live_point(&id, &format!("Force on {}", g.name), Some("force"), live_time, magnitude);
             }
-            if !zones.is_empty() {
-                for (h, z) in zones.iter_mut().zip(flow.zones()?) {
+            if !self.zones.is_empty() {
+                for (h, z) in self.zones.iter_mut().zip(flow.zones()?) {
                     h.flow.push(z.flow * qs);
                     h.pressure.push(z.pressure * ps);
                     if h.fan || h.actuator_disk {
@@ -667,244 +724,312 @@ fn run_checkpointed(
                     }
                 }
             }
-            if !heats.is_empty() {
-                for (h, q) in heats.iter_mut().zip(flow.heat()?) {
+            if !self.heats.is_empty() {
+                for (h, q) in self.heats.iter_mut().zip(flow.heat()?) {
                     h.push(q * hs);
                 }
             }
-            if !radiated.is_empty() {
-                for (h, q) in radiated.iter_mut().zip(flow.radiated()?) {
+            if !self.radiated.is_empty() {
+                for (h, q) in self.radiated.iter_mut().zip(flow.radiated()?) {
                     h.push(q * hs);
                 }
             }
-            sample_surface(&mut surface, &*flow);
+            self.sample_surface(&*flow);
         }
-        while next_frame <= frames && k == frame_step(next_frame) {
-            out_frames.push(frame(setup, flow, k, &mut validity)?);
-            next_frame += 1;
+        while self.next_frame <= self.frames && k == self.frame_step(self.next_frame) {
+            let f = frame(setup, flow, k, &mut self.validity)?;
+            self.out_frames.push(f);
+            self.next_frame += 1;
         }
-        for sample in validity.samples.iter().skip(mach_reported).filter(|s| !s.invalid) {
-            fieldcraft_model::progress::live_point("max_mach", "Largest local Mach number", None, live_time(sample.step), sample.mach_max);
+        for sample in self.validity.samples.iter().skip(self.mach_reported).filter(|s| !s.invalid) {
+            fieldcraft_model::progress::live_point(
+                "max_mach",
+                "Largest local Mach number",
+                None,
+                sample.step as f64 * setup.time_step,
+                sample.mach_max,
+            );
         }
-        mach_reported = validity.samples.len();
-        if let Some(m) = monitor.as_mut()
+        self.mach_reported = self.validity.samples.len();
+        if let Some(m) = self.monitor.as_mut()
             && m.samples_at(k)
         {
-            // A monitor sample is a force sample (see `force_sample`): its wall forces were read with the chunk.
+            // A monitor sample is a force sample (see `samples_forces`): its wall forces were read with the chunk.
             let forces = sampled.as_deref().ok_or_else(|| Error::Invalid("a monitor sample without its wall forces".into()))?;
-            if let Some(reason) = m.sample_observed(setup, flow, k, Some(&mut validity), forces)? {
-                sound = reason != StopReason::Diverged;
-                if sound && out_frames.last().is_some_and(|f| f.step != k) {
-                    out_frames.push(frame(setup, flow, k, &mut validity)?);
-                }
-                finished = true;
-            }
+            return m.sample_observed(setup, flow, k, Some(&mut self.validity), forces);
         }
-        if sound
-            && let Some(s) = store.as_mut()
-            && (k.is_multiple_of(checkpoint_every) || k == total || finished)
-        {
-            s.save(k, &mut |writer| {
-                let a = &mut crate::checkpoint::Writer(writer);
-                crate::checkpoint::RunState {
-                    k: &mut k,
-                    last_event: &mut last_event,
-                    next_frame: &mut next_frame,
-                    finished: &mut finished,
-                    frames: &mut out_frames,
-                    times: &mut history_times,
-                    forces: &mut forces,
-                    heats: &mut heats,
-                    radiated: &mut radiated,
-                    zones: &mut zones,
-                    monitor: &mut monitor,
-                    surface: &mut surface,
-                    validity: &mut validity.samples,
-                }
-                .archive(a, setup)?;
-                flow.checkpoint(a)
-            })?;
+        Ok(None)
+    }
+
+    /// End the run at its present step, for `reason`: a sound flow's last frame is kept.
+    pub(crate) fn stop(&mut self, flow: &mut dyn Backend, reason: &StopReason) -> Result<()> {
+        self.sound = *reason != StopReason::Diverged;
+        if self.sound && self.out_frames.last().is_some_and(|f| f.step != self.k) {
+            let f = frame(self.setup, flow, self.k, &mut self.validity)?;
+            self.out_frames.push(f);
+        }
+        self.finished = true;
+        Ok(())
+    }
+
+    /// The flow failed: with a stop rule an unstable flow ends the run as diverged, with what it has recorded.
+    pub(crate) fn fail(&mut self, e: Error, flow: &dyn Backend) -> Result<()> {
+        match (e, self.monitor.as_mut()) {
+            (Error::Unstable(e), Some(m)) => {
+                m.unstable(e);
+                self.sound = false;
+                self.finished = true;
+                Ok(())
+            }
+            // Damping takes the eddy viscosity away at a wall the grid may not resolve.
+            (Error::Unstable(e), None) => Err(Error::Unstable(match flow.wall_y_plus().and_then(crate::wall::unresolved_wall) {
+                Some(wall) => format!("{e}; {wall}"),
+                None => e,
+            })),
+            (e, _) => Err(e),
         }
     }
 
-    let mut warnings = setup.warnings.clone();
-    let steady = monitor.map(Monitor::report);
-    if let Some(r) = &steady {
-        match r.reason {
-            StopReason::Diverged => warnings.push(format!(
-                "the run diverged at time {}: {}; the frames end there",
-                k as f64 * setup.time_step,
-                r.message.as_deref().unwrap_or("a monitored quantity blew up")
-            )),
-            StopReason::MaxTime => warnings.push(format!(
-                "the flow did not reach steady state (relative changes below {:e}) within the step's length; run longer or loosen the tolerance",
-                r.tolerance
-            )),
-            StopReason::Steady => {}
-        }
+    fn load(&mut self, flow: &mut dyn Backend, store: &mut dyn crate::checkpoint::Store) -> Result<()> {
+        let setup = self.setup;
+        store.load(&mut |reader| {
+            let a = &mut crate::checkpoint::Reader(reader);
+            crate::checkpoint::RunState {
+                k: &mut self.k,
+                last_event: &mut self.last_event,
+                next_frame: &mut self.next_frame,
+                finished: &mut self.finished,
+                frames: &mut self.out_frames,
+                times: &mut self.history_times,
+                forces: &mut self.forces,
+                heats: &mut self.heats,
+                radiated: &mut self.radiated,
+                zones: &mut self.zones,
+                monitor: &mut self.monitor,
+                surface: &mut self.surface,
+                validity: &mut self.validity.samples,
+            }
+            .archive(a, setup)?;
+            flow.checkpoint(a)?;
+            if flow.steps_done() != self.k {
+                return Err(Error::Invalid("checkpoint population and history steps differ".into()));
+            }
+            Ok(self.k)
+        })?;
+        Ok(())
     }
-    // The weakly compressible scheme turns pressure differences into density differences of
-    // Δp / (ρ c_s²) in lattice units; large ones show the time step is too long for the flow.
-    let spread = if sound {
-        let end = flow.fields()?;
-        validity.observe(k, &end, &|c| flow.is_fluid(c), true)?;
-        (0..n).filter(|c| flow.is_fluid(*c)).filter_map(|c| end.density.get(c)).map(|rho| (rho - 1.0).abs()).fold(0.0, f64::max)
-    } else {
-        0.0
-    };
-    if spread > COMPRESSIBILITY_WARNING {
-        warnings.push(format!(
-            "the density varies by {:.1}% at the end: the weakly compressible error is visible; a shorter time step reduces it (quadratically)",
-            100.0 * spread
-        ));
-    }
-    warnings.extend(flow.wall_y_plus().and_then(crate::wall::unresolved_wall));
-    if let (Some(clamps), Some(r)) = (flow.viscosity_clamps(), &setup.rheology) {
-        warnings.extend(clamps.warning(flow.fluid_cells(), r.tau));
-    }
-    let held = flow.characteristic_held();
-    if held > 0 {
-        warnings.push(format!(
-            "the characteristic outlet did not absorb in {held} cell updates: there its balance was not finite and positive (check the run for divergence) or the cell has no fluid cell inside it (an obstacle in the outlet's inner layer)"
-        ));
-    }
-    for body in flow.empty_obstacles() {
-        warnings.push(format!("obstacle `{body}` covers no cell centre: it is smaller than the spacing or outside the box"));
-    }
-    if let Some(w) = flow.wall_links().filter(|w| w.halfway() > 0) {
-        warnings.push(format!(
-            "interpolated walls: {} of {} wall links kept halfway bounce-back ({} with the surface nearer than half a link and no fluid cell behind them to interpolate from, {} with no crossing of the surface found); refine the spacing where obstacles nearly touch",
-            w.halfway(),
-            w.halfway() + w.interpolated,
-            w.no_second_node,
-            w.no_crossing
-        ));
-    }
-    if let Some(w) = flow.wall_links().filter(|w| w.linear() > 0) {
-        warnings.push(format!(
-            "quadratic interpolated walls: {} of {} interpolated wall links kept the linear form ({} on a moving wall, which the quadratic form has no term for, {} without the fluid cells in line it reads)",
-            w.linear(),
-            w.interpolated,
-            w.linear_moving_wall,
-            w.linear_too_few_nodes
-        ));
-    }
-    if flow.name() != "cpu" {
-        warnings
-            .push(format!("solved on {}: single precision, deterministic on this device, within the backend's tolerance of the CPU", flow.name()));
-    }
-    // A free surface's mass balance: the scheme conserves mass to round-off, so a loss shows a
-    // fault.
-    let mass_scale = setup.density * setup.grid.spacing.powi(3);
-    let free_surface = flow.surface_report().map(|r| FreeSurfaceStats {
-        initial_mass: r.initial_mass * mass_scale,
-        mass: r.mass * mass_scale,
-        injected: r.injected * mass_scale,
-        mass_error: r.mass_error,
-        fill: r.fill,
-        liquid_cells: r.liquid_cells,
-        interface_cells: r.interface_cells,
-        gas_cells: r.gas_cells,
-        filled: r.filled,
-        emptied: r.emptied,
-    });
-    if let Some(fs) = &free_surface
-        && fs.mass_error.abs() > MASS_ERROR_WARNING
-    {
-        warnings.push(format!(
-            "the free surface lost or made {:.2e} of the liquid's mass (the balance of what it started with and what the inlets injected): the surface scheme broke down; refine the spacing or shorten the time step",
-            fs.mass_error
-        ));
-    }
-    let solid: Vec<bool> = (0..n).map(|c| !flow.is_fluid(c)).collect();
-    let open_faces = fieldcraft_model::BoxFace::ALL.map(|f| {
-        matches!(setup.domain.faces.get(f), fieldcraft_model::FaceCondition::Velocity { .. } | fieldcraft_model::FaceCondition::Pressure { .. })
-    });
-    let solids = setup
-        .thermal
-        .iter()
-        .flat_map(|t| t.solids.iter().enumerate())
-        .map(|(k, s)| SolidResult {
-            radiated: if s.radiation.is_some() { radiated.get(k).cloned().unwrap_or_default() } else { Vec::new() },
-            body: s.body.clone(),
-            cells: flow.conducting().get(k).cloned().unwrap_or_default(),
-            power: s.power * hs * flow.power_share().get(k).copied().unwrap_or(1.0),
-            power_share: flow.power_share().get(k).copied().unwrap_or(1.0),
-            capacity_scale: s.capacity_scale,
-            limit: s.limit,
+
+    fn save(&mut self, flow: &mut dyn Backend, store: &mut dyn crate::checkpoint::Store) -> Result<()> {
+        let setup = self.setup;
+        store.save(self.k, &mut |writer| {
+            let a = &mut crate::checkpoint::Writer(writer);
+            crate::checkpoint::RunState {
+                k: &mut self.k,
+                last_event: &mut self.last_event,
+                next_frame: &mut self.next_frame,
+                finished: &mut self.finished,
+                frames: &mut self.out_frames,
+                times: &mut self.history_times,
+                forces: &mut self.forces,
+                heats: &mut self.heats,
+                radiated: &mut self.radiated,
+                zones: &mut self.zones,
+                monitor: &mut self.monitor,
+                surface: &mut self.surface,
+                validity: &mut self.validity.samples,
+            }
+            .archive(a, setup)?;
+            flow.checkpoint(a)
         })
-        .collect();
-    let forces: Vec<_> =
-        flow.groups().iter().zip(forces).map(|(g, force)| ForceHistory { name: g.name.clone(), body: g.body.clone(), force }).collect();
-    let validity = crate::validity::Report::new(validity.samples, validity.every, every, &forces)?;
-    // The setup's Mach number is an estimate from the characteristic velocity; the sampled fields
-    // give the true largest speed over every fluid cell, open layers included.
-    if let Some(peak) = validity.peak_mach()
-        && peak.mach_max > crate::setup::MACH_WARNING
-    {
-        warnings.push(format!(
-            "the largest local Mach number over the fluid cells is {:.3} (lattice speed {:.3}), above {:.1}: the compressibility error, of order Ma² ≈ {:.0}%, is visible; the setup estimated {:.3} from the characteristic velocity; lower the time step",
-            peak.mach_max,
-            peak.mach_max * crate::lattice::CS2.sqrt(),
-            crate::setup::MACH_WARNING,
-            100.0 * peak.mach_max * peak.mach_max,
-            setup.mach
-        ));
     }
-    if validity.within_study_envelope == Some(false) {
-        warnings.push("sampled fields exceed the proposed low-Mach study envelope (density departure 0.02, local Mach 0.2); execution completion does not establish validity".into());
+
+    /// The result of the run, with the warnings its end shows.
+    pub(crate) fn finish(self, flow: &mut dyn Backend) -> Result<FluidResult> {
+        let Run { setup, every, mut validity, out_frames, history_times, forces, heats, radiated, zones, surface, monitor, sound, k, .. } = self;
+        let n = setup.grid.len();
+        let hs = setup.thermal.as_ref().map_or(0.0, |t| t.heat_scale);
+        let live_time = |k: u64| k as f64 * setup.time_step;
+        let mut warnings = setup.warnings.clone();
+        let steady = monitor.map(Monitor::report);
+        if let Some(r) = &steady {
+            match r.reason {
+                StopReason::Diverged => warnings.push(format!(
+                    "the run diverged at time {}: {}; the frames end there",
+                    k as f64 * setup.time_step,
+                    r.message.as_deref().unwrap_or("a monitored quantity blew up")
+                )),
+                StopReason::MaxTime => warnings.push(format!(
+                    "the flow did not reach steady state (relative changes below {:e}) within the step's length; run longer or loosen the tolerance",
+                    r.tolerance
+                )),
+                StopReason::Steady => {}
+            }
+        }
+        // The weakly compressible scheme turns pressure differences into density differences of
+        // Δp / (ρ c_s²) in lattice units; large ones show the time step is too long for the flow.
+        let spread = if sound {
+            let end = flow.fields()?;
+            validity.observe(k, &end, &|c| flow.is_fluid(c), true)?;
+            (0..n).filter(|c| flow.is_fluid(*c)).filter_map(|c| end.density.get(c)).map(|rho| (rho - 1.0).abs()).fold(0.0, f64::max)
+        } else {
+            0.0
+        };
+        if spread > COMPRESSIBILITY_WARNING {
+            warnings.push(format!(
+                "the density varies by {:.1}% at the end: the weakly compressible error is visible; a shorter time step reduces it (quadratically)",
+                100.0 * spread
+            ));
+        }
+        warnings.extend(flow.wall_y_plus().and_then(crate::wall::unresolved_wall));
+        if let (Some(clamps), Some(r)) = (flow.viscosity_clamps(), &setup.rheology) {
+            warnings.extend(clamps.warning(flow.fluid_cells(), r.tau));
+        }
+        let held = flow.characteristic_held();
+        if held > 0 {
+            warnings.push(format!(
+                "the characteristic outlet did not absorb in {held} cell updates: there its balance was not finite and positive (check the run for divergence) or the cell has no fluid cell inside it (an obstacle in the outlet's inner layer)"
+            ));
+        }
+        for body in flow.empty_obstacles() {
+            warnings.push(format!("obstacle `{body}` covers no cell centre: it is smaller than the spacing or outside the box"));
+        }
+        if let Some(w) = flow.wall_links().filter(|w| w.halfway() > 0) {
+            warnings.push(format!(
+                "interpolated walls: {} of {} wall links kept halfway bounce-back ({} with the surface nearer than half a link and no fluid cell behind them to interpolate from, {} with no crossing of the surface found); refine the spacing where obstacles nearly touch",
+                w.halfway(),
+                w.halfway() + w.interpolated,
+                w.no_second_node,
+                w.no_crossing
+            ));
+        }
+        if let Some(w) = flow.wall_links().filter(|w| w.linear() > 0) {
+            warnings.push(format!(
+                "quadratic interpolated walls: {} of {} interpolated wall links kept the linear form ({} on a moving wall, which the quadratic form has no term for, {} without the fluid cells in line it reads)",
+                w.linear(),
+                w.interpolated,
+                w.linear_moving_wall,
+                w.linear_too_few_nodes
+            ));
+        }
+        if flow.name() != "cpu" {
+            warnings.push(format!(
+                "solved on {}: single precision, deterministic on this device, within the backend's tolerance of the CPU",
+                flow.name()
+            ));
+        }
+        // A free surface's mass balance: the scheme conserves mass to round-off, so a loss shows a
+        // fault.
+        let mass_scale = setup.density * setup.grid.spacing.powi(3);
+        let free_surface = flow.surface_report().map(|r| FreeSurfaceStats {
+            initial_mass: r.initial_mass * mass_scale,
+            mass: r.mass * mass_scale,
+            injected: r.injected * mass_scale,
+            mass_error: r.mass_error,
+            fill: r.fill,
+            liquid_cells: r.liquid_cells,
+            interface_cells: r.interface_cells,
+            gas_cells: r.gas_cells,
+            filled: r.filled,
+            emptied: r.emptied,
+        });
+        if let Some(fs) = &free_surface
+            && fs.mass_error.abs() > MASS_ERROR_WARNING
+        {
+            warnings.push(format!(
+                "the free surface lost or made {:.2e} of the liquid's mass (the balance of what it started with and what the inlets injected): the surface scheme broke down; refine the spacing or shorten the time step",
+                fs.mass_error
+            ));
+        }
+        let solid: Vec<bool> = (0..n).map(|c| !flow.is_fluid(c)).collect();
+        let open_faces = fieldcraft_model::BoxFace::ALL.map(|f| {
+            matches!(setup.domain.faces.get(f), fieldcraft_model::FaceCondition::Velocity { .. } | fieldcraft_model::FaceCondition::Pressure { .. })
+        });
+        let solids = setup
+            .thermal
+            .iter()
+            .flat_map(|t| t.solids.iter().enumerate())
+            .map(|(k, s)| SolidResult {
+                radiated: if s.radiation.is_some() { radiated.get(k).cloned().unwrap_or_default() } else { Vec::new() },
+                body: s.body.clone(),
+                cells: flow.conducting().get(k).cloned().unwrap_or_default(),
+                power: s.power * hs * flow.power_share().get(k).copied().unwrap_or(1.0),
+                power_share: flow.power_share().get(k).copied().unwrap_or(1.0),
+                capacity_scale: s.capacity_scale,
+                limit: s.limit,
+            })
+            .collect();
+        let forces: Vec<_> =
+            flow.groups().iter().zip(forces).map(|(g, force)| ForceHistory { name: g.name.clone(), body: g.body.clone(), force }).collect();
+        let validity = crate::validity::Report::new(validity.samples, validity.every, every, &forces)?;
+        // The setup's Mach number is an estimate from the characteristic velocity; the sampled fields
+        // give the true largest speed over every fluid cell, open layers included.
+        if let Some(peak) = validity.peak_mach()
+            && peak.mach_max > crate::setup::MACH_WARNING
+        {
+            warnings.push(format!(
+                "the largest local Mach number over the fluid cells is {:.3} (lattice speed {:.3}), above {:.1}: the compressibility error, of order Ma² ≈ {:.0}%, is visible; the setup estimated {:.3} from the characteristic velocity; lower the time step",
+                peak.mach_max,
+                peak.mach_max * crate::lattice::CS2.sqrt(),
+                crate::setup::MACH_WARNING,
+                100.0 * peak.mach_max * peak.mach_max,
+                setup.mach
+            ));
+        }
+        if validity.within_study_envelope == Some(false) {
+            warnings.push("sampled fields exceed the proposed low-Mach study envelope (density departure 0.02, local Mach 0.2); execution completion does not establish validity".into());
+        }
+        if validity.invalid_field_samples > 0 {
+            warnings.push("some sampled fields were unusable; the numerical validity envelope is unassessed (see the backend guard or steady monitor for divergence)".into());
+        }
+        for w in &warnings {
+            fieldcraft_model::progress::live_warn(live_time(k), w);
+        }
+        let reason = match steady.as_ref().map(|r| &r.reason) {
+            Some(StopReason::Steady) => "steady",
+            Some(StopReason::Diverged) => "diverged",
+            Some(StopReason::MaxTime) | None => "completed",
+        };
+        fieldcraft_model::progress::live_stop(reason, live_time(k), None);
+        Ok(FluidResult {
+            baffles: Box::new(flow.baffles()),
+            port_properties: Some(crate::PortProperties { density: setup.density, specific_heat: setup.thermal.as_ref().map(|t| t.specific_heat) }),
+            step: setup.step.clone(),
+            grid: setup.grid,
+            solid,
+            open_faces,
+            frames: out_frames,
+            history_times,
+            forces,
+            zones,
+            heat: flow.groups().iter().zip(heats).map(|(g, power)| HeatHistory { name: g.name.clone(), body: g.body.clone(), power }).collect(),
+            stats: FluidStats {
+                validity: Some(Box::new(validity)),
+                cells: n,
+                fluid_cells: flow.fluid_cells(),
+                steps: k,
+                time_step: setup.time_step,
+                end_time: k as f64 * setup.time_step,
+                tau_plus: setup.tau_plus,
+                tau_minus: setup.tau_minus,
+                magic: setup.magic,
+                collision: setup.collision,
+                shear_dependent_tau: setup.shear_dependent_tau,
+                velocity: setup.velocity,
+                lattice_velocity: setup.lattice_velocity,
+                mach: setup.mach,
+                cell_updates: (flow.fluid_cells() as u64).saturating_mul(k),
+                backend: flow.name(),
+                tau_thermal: setup.thermal.as_ref().map(|t| t.tau),
+                eddy_viscosity_ratio: setup.turbulent().then(|| flow.eddy_viscosity_ratio()),
+                frozen: flow.frozen(),
+                free_surface,
+                wall_links: flow.wall_links(),
+            },
+            warnings,
+            steady,
+            temperature_reference: setup.thermal.as_ref().map_or(0.0, |t| t.zero),
+            solids,
+            surface,
+        })
     }
-    if validity.invalid_field_samples > 0 {
-        warnings.push("some sampled fields were unusable; the numerical validity envelope is unassessed (see the backend guard or steady monitor for divergence)".into());
-    }
-    for w in &warnings {
-        fieldcraft_model::progress::live_warn(live_time(k), w);
-    }
-    let reason = match steady.as_ref().map(|r| &r.reason) {
-        Some(StopReason::Steady) => "steady",
-        Some(StopReason::Diverged) => "diverged",
-        Some(StopReason::MaxTime) | None => "completed",
-    };
-    fieldcraft_model::progress::live_stop(reason, live_time(k), None);
-    Ok(FluidResult {
-        baffles: Box::new(flow.baffles()),
-        port_properties: Some(crate::PortProperties { density: setup.density, specific_heat: setup.thermal.as_ref().map(|t| t.specific_heat) }),
-        step: setup.step.clone(),
-        grid: setup.grid,
-        solid,
-        open_faces,
-        frames: out_frames,
-        history_times,
-        forces,
-        zones,
-        heat: flow.groups().iter().zip(heats).map(|(g, power)| HeatHistory { name: g.name.clone(), body: g.body.clone(), power }).collect(),
-        stats: FluidStats {
-            validity: Some(Box::new(validity)),
-            cells: n,
-            fluid_cells: flow.fluid_cells(),
-            steps: k,
-            time_step: setup.time_step,
-            end_time: k as f64 * setup.time_step,
-            tau_plus: setup.tau_plus,
-            tau_minus: setup.tau_minus,
-            magic: setup.magic,
-            collision: setup.collision,
-            shear_dependent_tau: setup.shear_dependent_tau,
-            velocity: setup.velocity,
-            lattice_velocity: setup.lattice_velocity,
-            mach: setup.mach,
-            cell_updates: (flow.fluid_cells() as u64).saturating_mul(k),
-            backend: flow.name(),
-            tau_thermal: setup.thermal.as_ref().map(|t| t.tau),
-            eddy_viscosity_ratio: setup.turbulent().then(|| flow.eddy_viscosity_ratio()),
-            frozen: flow.frozen(),
-            free_surface,
-            wall_links: flow.wall_links(),
-        },
-        warnings,
-        steady,
-        temperature_reference: setup.thermal.as_ref().map_or(0.0, |t| t.zero),
-        solids,
-        surface,
-    })
 }
