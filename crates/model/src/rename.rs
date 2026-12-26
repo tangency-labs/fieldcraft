@@ -283,6 +283,9 @@ impl Model {
                         }
                         swap_opt(&mut n.continues_from, from, to);
                     }
+                    if let Procedure::ImplicitDynamic(d) = &mut step.procedure {
+                        swap_opt(&mut d.continues_from, from, to);
+                    }
                 }
             }
             Kind::FluidDomain => {
@@ -352,6 +355,9 @@ impl Model {
                 swap_opt(&mut d.history_nodes, from, to);
                 for v in &mut d.initial_velocities {
                     swap(&mut v.set, from, to);
+                }
+                for x in &mut d.initial_displacements {
+                    swap(&mut x.set, from, to);
                 }
             }
         }

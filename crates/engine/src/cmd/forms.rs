@@ -915,7 +915,7 @@ pub const BOUNDARY_CONDITION: &[Field] = &[
     .req()
     .def("\"fixed\""),
     reference("amplitude", "Amplitude", C::Amplitude)
-        .help("A time history that scales a prescribed displacement or temperature in explicit dynamic and transient heat steps: the value times its factor at each time. Steps without a time refuse it.")
+        .help("A time history that scales a prescribed displacement or temperature in explicit dynamic, implicit dynamic (displacements) and transient heat steps: the value times its factor at each time. Steps without a time refuse it.")
         .hint("none: the value as given"),
 ];
 
@@ -1139,7 +1139,7 @@ pub const LOAD: &[Field] = &[
     .req()
     .def("\"force\""),
     reference("amplitude", "Amplitude", C::Amplitude)
-        .help("A time history that scales a force, moment, traction, pressure, gravity, body force, surface flux or heat source in explicit dynamic and transient heat steps: the load times its factor at each time. Steps without a time refuse it.")
+        .help("A time history that scales a force, moment, traction, pressure, gravity, body force, surface flux or heat source in explicit and implicit dynamic and transient heat steps: the load times its factor at each time. Steps without a time refuse it.")
         .hint("none: the load in full"),
 ];
 
@@ -1864,6 +1864,9 @@ const PROCEDURE: Field = variants(
                 range("hht_alpha", "HHT α", D::None, fieldcraft_model::steps::MIN_HHT_ALPHA, 0.0)
                     .help("Numerical damping of the modes the increment does not resolve, −1/3 to 0: 0 (Newmark's average acceleration) damps nothing; −0.05 to −0.1 removes high-frequency noise.")
                     .hint("0"),
+                range("rho_infinity", "Generalised-α ρ∞", D::None, 0.0, 1.0)
+                    .help("Use the generalised-α method instead of HHT-α: the spectral radius of the modes the increment does not resolve, as ωh → ∞, 0 to 1. 1 damps nothing, 0 damps them the most (it does not stop them in one increment); 0.8 to 0.9 removes high-frequency noise while damping the resolved modes less than HHT-α. Leave HHT α at 0 when set.")
+                    .hint("HHT-α"),
                 group(
                     "damping",
                     "Rayleigh damping",
@@ -1886,6 +1889,18 @@ const PROCEDURE: Field = variants(
                     ],
                 )
                 .help("Starting velocities of sets; the step starts at rest otherwise."),
+                rows(
+                    "initial_displacements",
+                    "Initial displacements",
+                    &[
+                        reference("set", "Set", C::Set).help("The set displaced.").req(),
+                        xyz("displacement", "Displacement", D::Length).help("Its starting displacement.").req(),
+                    ],
+                )
+                .help("Starting displacements of sets, which the model is released from; the step starts undeformed otherwise."),
+                reference("continues_from", "Continues from", C::Step)
+                    .help("An earlier implicit dynamic step whose final displacements and velocities this step starts from (then without initial velocities or displacements).")
+                    .hint("its own initial conditions when empty"),
             ],
         ),
         variant(
