@@ -111,6 +111,31 @@ fn finite_vector(what: &str, v: &[f64; 3]) -> Result<()> {
 }
 
 impl FluidRegion {
+    /// What stops a flow set up this way, or makes it one that was hardly meant: no speed on any
+    /// boundary, which the solver takes its time step and sound speed from, and an inflow with no
+    /// way out.
+    pub fn setup_warnings(&self) -> Vec<String> {
+        let moves = |v: &[f64; 3]| v.iter().any(|c| *c != 0.0);
+        let (mut enters, mut leaves, mut wall) = (false, false, false);
+        for row in &self.boundaries {
+            match &row.condition {
+                RegionCondition::Wall {} => {}
+                RegionCondition::MovingWall { velocity } => wall |= moves(velocity),
+                RegionCondition::RotatingWall { spin, .. } => wall |= moves(spin),
+                RegionCondition::Inflow { velocity, .. } => enters |= moves(velocity),
+                RegionCondition::Outflow { .. } => leaves = true,
+            }
+        }
+        let mut out = Vec::new();
+        if !enters && !wall {
+            out.push("no inflow or moving wall: the solver has no flow speed to set its time step and sound speed, and refuses the step".into());
+        }
+        if enters && !leaves {
+            out.push("fluid enters through an inflow and can't leave: make another boundary an outflow".into());
+        }
+        out
+    }
+
     /// Check the region's own numbers and counts; its material and names are checked by the model.
     pub fn validate(&self) -> Result<()> {
         if self.boundaries.len() > MAX_REGION_BOUNDARIES {
@@ -281,6 +306,35 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_setup_names_a_missing_inflow_and_a_missing_outflow() {
+        let said = |conditions: Vec<RegionCondition>| {
+            let boundaries = conditions.into_iter().map(|condition| RegionBoundary { faces: Vec::new(), condition }).collect();
+            let region = FluidRegion {
+                material: "Air".into(),
+                bodies: Vec::new(),
+                boundaries,
+                periodic: Vec::new(),
+                depth: Depth::Auto,
+                initial_velocity: [0.0; 3],
+                acceleration: [0.0; 3],
+                mach: None,
+            };
+            region.setup_warnings()
+        };
+        let inflow = |x: f64| RegionCondition::Inflow { velocity: [x, 0.0, 0.0], gust: None };
+        let outflow = || RegionCondition::Outflow { pressure: 0.0 };
+        for idle in [vec![], vec![RegionCondition::Wall {}, outflow()], vec![inflow(0.0), outflow()]] {
+            let w = said(idle);
+            assert!(w.len() == 1 && w[0].contains("no inflow or moving wall"), "{w:?}");
+        }
+        let w = said(vec![inflow(1.0)]);
+        assert!(w.len() == 1 && w[0].contains("can't leave"), "{w:?}");
+        assert!(said(vec![inflow(1.0), outflow()]).is_empty());
+        assert!(said(vec![RegionCondition::RotatingWall { spin: [0.0, 0.0, 2.0], about: [0.0; 3] }]).is_empty());
+        assert!(said(vec![RegionCondition::MovingWall { velocity: [1.0, 0.0, 0.0] }]).is_empty());
+    }
     use crate::steps::{FluidFv, ForceReference};
     use crate::{ElementKind, Fluid, FluidDomain, GeometryRef, Material, Model, Procedure, Step};
 
