@@ -4096,7 +4096,33 @@
           "page": "75",
           "url": "https://ntrs.nasa.gov/api/citations/19720022808/downloads/19720022808.pdf"
         },
-        "applicability": "Mean linear expansion over 20-100 deg C, applied as a constant. Conductivity/heat capacity remain unavailable here; their cited handbook values use different test temperatures."
+        "applicability": "Mean linear expansion over 20-100 deg C, applied as a constant."
+      },
+      "conductivity": {
+        "value": 167.36,
+        "unit": "W/(m\u00b7K)",
+        "basis": "typical",
+        "source": {
+          "document": "NASA-CR-123772, Materials Data Handbook: Aluminum Alloy 6061",
+          "edition": "Second edition, May 1972",
+          "location": "9.21 (T6 temper, 0.40 cal/(cm s \u00b0C))",
+          "page": "75",
+          "url": "https://ntrs.nasa.gov/api/citations/19720022808/downloads/19720022808.pdf"
+        },
+        "applicability": "Converted at 4.184 J/cal; the handbook's summary of typical properties gives it at 25 deg C. Applied as a constant, not a temperature curve."
+      },
+      "specific_heat": {
+        "value": 962.32,
+        "unit": "J/(kg\u00b7K)",
+        "basis": "typical",
+        "source": {
+          "document": "NASA-CR-123772, Materials Data Handbook: Aluminum Alloy 6061",
+          "edition": "Second edition, May 1972",
+          "location": "9.23 (0.23 cal/(g \u00b0C))",
+          "page": "75",
+          "url": "https://ntrs.nasa.gov/api/citations/19720022808/downloads/19720022808.pdf"
+        },
+        "applicability": "Converted at 4.184 J/cal. The handbook gives it at 100 deg C, above the other values' temperatures; applied as a constant, it matters in transient steps only."
       }
     }
   },
