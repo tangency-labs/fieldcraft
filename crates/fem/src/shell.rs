@@ -174,10 +174,10 @@ impl ShellSection {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ShellStress {
     /// The element's local axes: e₁, e₂ in its plane, e₃ its normal (the right-hand normal of
-    /// the node order).
+    /// the node order). Of an axisymmetric shell, those at the middle of its meridian.
     pub axes: Axes,
     /// N_x, N_y, N_xy, M_x, M_y, M_xy, Q_x, Q_y in the local axes, per unit length, about the
-    /// reference surface.
+    /// reference surface. A curved three-node meridian has them along its tangent at each node, not `axes`'.
     pub forces: Vec<[f64; 8]>,
     /// Stress (global xx, yy, zz, xy, xz, yz) at the bottom (−e₃ side), the middle and the top
     /// (+e₃ side) of the section.

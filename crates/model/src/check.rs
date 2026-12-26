@@ -300,7 +300,7 @@ impl Model {
     }
 
     /// The mesh nodes with rotational degrees of freedom: those of shells (2D elements that are
-    /// not `planar`: plane stress, plane strain or axisymmetric) and of beams (`beam2`), which
+    /// not `planar`: plane stress, plane strain or axisymmetric) and of beams (`beam2`, `beam3`), which
     /// includes the meridians of axisymmetric shells. Reference points rotate too.
     pub fn rotational_nodes(&self, planar: impl Fn(u32) -> bool) -> BTreeSet<u32> {
         self.elements
@@ -311,7 +311,7 @@ impl Model {
     }
 
     /// The mesh nodes with rotational degrees of freedom under the model's own sections: those of
-    /// shells and beams (`beam2`, and so axisymmetric shells), not of plane stress, plane strain or
+    /// shells and beams (and so axisymmetric shells), not of plane stress, plane strain or
     /// axisymmetric elements.
     pub fn rotating_nodes(&self) -> BTreeSet<u32> {
         let planar: BTreeSet<u32> = self
@@ -435,8 +435,7 @@ impl Model {
                 | SectionKind::PlaneStrain { .. }
                 | SectionKind::GeneralizedPlaneStrain { .. }
                 | SectionKind::Axisymmetric { .. } => k.dimension() == 2,
-                SectionKind::Beam { .. } => matches!(k, ElementKind::Beam2 | ElementKind::Beam3),
-                SectionKind::AxisymmetricShell { .. } => k == ElementKind::Beam2,
+                SectionKind::Beam { .. } | SectionKind::AxisymmetricShell { .. } => matches!(k, ElementKind::Beam2 | ElementKind::Beam3),
                 SectionKind::Rod { .. } => matches!(k, ElementKind::Rod2 | ElementKind::Rod3),
             };
             // The linear element with an incompatible-modes formulation for this kind of section.
@@ -1470,7 +1469,7 @@ impl Model {
     /// The rules of a 2D model: one kind of 2D model (plane or axisymmetric), nothing else but
     /// trusses (plane models only) and the meridians of axisymmetric shells, in the XY plane (x ≥ 0
     /// when axisymmetric), elements numbered counter-clockwise; a shell meridian has no area, so it
-    /// needs two distinct nodes, not both on the axis.
+    /// needs a length, off the axis but for its ends.
     fn check_planar(&self, r: &Resolved, d: &mut Diagnostics) {
         if !r.is_planar() {
             return;
@@ -1521,7 +1520,10 @@ impl Model {
                 if !(area2 > 0.0) {
                     clockwise.push(label);
                 }
-            } else if xyz.iter().all(|p| p[0] == 0.0) || xyz.first() == xyz.last() {
+            } else if xyz.iter().all(|p| p[0] == 0.0)
+                || crate::check_line_axis(&xyz, [0.0, 0.0, 1.0]) == Err(crate::AxisProblem::Folded)
+                || crate::meridian_reaches_axis(&xyz)
+            {
                 on_axis.push(label);
             }
         }
@@ -1574,7 +1576,7 @@ impl Model {
             d.error(
                 "model",
                 format!(
-                    "axisymmetric shell elements {} lie on the axis or have no length (a meridian element needs two different nodes, at most one of them at x = 0)",
+                    "axisymmetric shell elements {} lie on the axis, reach it between their nodes, fold back or have no length (a meridian element needs different nodes, not all at x = 0, its middle one near the middle)",
                     first_labels(&on_axis)
                 ),
             );

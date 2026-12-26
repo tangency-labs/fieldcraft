@@ -654,7 +654,7 @@ pub const SECTION: &[Field] = &[
                 "axisymmetric_shell",
                 "Axisymmetric shell",
                 &[positive("thickness", "Thickness", D::Length)
-                    .help("Wall thickness of the shell of revolution; its beam2 meridians lie on the mid-surface.")
+                    .help("Wall thickness of the shell of revolution; its beam2 or beam3 meridians lie on the mid-surface.")
                     .req()],
             ),
         ],
