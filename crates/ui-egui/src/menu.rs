@@ -170,6 +170,8 @@ pub enum Action {
     SolveRegion,
     /// Verify the elements of a set (`mesh.verify`).
     VerifySet,
+    /// Open a stale set's form without its labels, for geometry to be picked (`model.set.edit`).
+    RebuildSet,
     /// The quality of the mesh, or of the picked elements (`mesh.quality`).
     InspectQuality,
     /// A set of the picked entities (`model.set.create`).
@@ -268,6 +270,9 @@ pub fn tip(target: &Target, action: &Action) -> Option<String> {
             format!("Delete this {noun} (undo brings it back)")
         }
         (Action::CheckGeometry, Target::Body(_) | Target::SubGeometry(_)) => "Find short edges, small faces and slivers before meshing".to_string(),
+        (Action::RebuildSet, Target::Def(Def::Set, _)) => {
+            "Drop the labels a remesh left behind and pick geometry instead, which survives remeshing".to_string()
+        }
         (Action::VerifySet, Target::Def(Def::Set, _)) => "Check the quality of the elements of this set".to_string(),
         (Action::InspectQuality, Target::Mesh(_)) => "Element quality of the whole mesh: validity, skewness and aspect ratios".to_string(),
         (Action::InspectQuality, Target::MeshEntity(..) | Target::MultiSelection { .. }) => {
@@ -362,7 +367,7 @@ pub fn items(app: &ModelApp, target: &Target) -> Vec<kit::Item> {
             if def.rename_kind().is_some() {
                 push_entry(&mut items, target, true, "rename", "Rename…", Action::Rename);
             }
-            if duplicable(*def) {
+            if duplicable(*def) && !(*def == Def::Set && stale_set(app, name)) {
                 push_entry(&mut items, target, true, "duplicate", "Duplicate…", Action::Duplicate);
             }
             if let Some((_, suppressed)) = suppression(app, *def, name) {
@@ -374,6 +379,9 @@ pub fn items(app: &ModelApp, target: &Target) -> Vec<kit::Item> {
             }
             if *def == Def::FluidRegion && region_step(app, name).is_some() && runnable(app, "solve.fluid") {
                 push_entry(&mut items, target, true, "solve_region", "Solve…", Action::SolveRegion);
+            }
+            if *def == Def::Set && stale_set(app, name) {
+                push_entry(&mut items, target, true, "rebuild_set", "Rebuild from Geometry…", Action::RebuildSet);
             }
             if *def == Def::Set && runnable(app, "mesh.verify") {
                 push_entry(&mut items, target, true, "verify_set", "Verify Set…", Action::VerifySet);
@@ -576,6 +584,7 @@ pub fn picked(item: &kit::Item) -> Option<Action> {
         "check_region" => Action::CheckRegion,
         "solve_region" => Action::SolveRegion,
         "verify_set" => Action::VerifySet,
+        "rebuild_set" => Action::RebuildSet,
         "inspect_quality" => Action::InspectQuality,
         "create_set" => Action::CreateSet,
         "assign_material" => Action::AssignMaterial,
@@ -591,11 +600,17 @@ pub fn picked(item: &kit::Item) -> Option<Action> {
     })
 }
 
+/// Whether a remesh left set `name` with labels of the mesh it replaced.
+fn stale_set(app: &ModelApp, name: &str) -> bool {
+    app.session.model.set(name).is_some_and(|s| s.stale.is_some())
+}
+
 /// The create form of definition `name` of `def`, filled in from it under a name not taken: its
 /// edit form's parameters (already in the display units) with the new name. `None` for a kind
-/// that is not [`duplicable`], or when it is gone.
+/// that is not [`duplicable`], a set a remesh marked stale (the copy would hold its dead labels
+/// without the mark), or when it is gone.
 pub fn duplicate_form(app: &ModelApp, def: Def, name: &str) -> Option<(String, Value)> {
-    if !duplicable(def) {
+    if !duplicable(def) || (def == Def::Set && stale_set(app, name)) {
         return None;
     }
     let (edit, mut params) = app.def_edit(def, name)?;
@@ -782,6 +797,20 @@ pub fn apply(app: &mut ModelApp, target: Target, action: Action) {
             (Target::Def(Def::FluidRegion, _), Some(step)) => app.run("solve.fluid", json!({"step": step})),
             _ => Ok(Value::Null),
         },
+        Action::RebuildSet => {
+            if let Target::Def(Def::Set, name) = &target
+                && let Some((command, mut params)) = app.def_edit(Def::Set, name)
+            {
+                if let Some(o) = params.as_object_mut() {
+                    o.retain(|key, _| key == "name" || key == "geometry");
+                }
+                // The view keeps no highlight of what the labels name now: a pick starts afresh.
+                app.select_definition(None);
+                app.clear_selection();
+                app.open_form(&command, params);
+            }
+            Ok(Value::Null)
+        }
         Action::VerifySet => {
             if let Target::Def(Def::Set, name) = &target {
                 app.open_form("mesh.verify", json!({"set": name}));
@@ -1181,6 +1210,7 @@ mod tests {
             Action::FitView,
             Action::CheckGeometry,
             Action::VerifySet,
+            Action::RebuildSet,
             Action::InspectQuality,
             Action::CreateSet,
             Action::AssignMaterial,
@@ -2056,6 +2086,49 @@ mod tests {
         assert!(on_body.contains(&"hide".to_string()), "{on_body:?}");
         apply(&mut app, Target::Body(body.clone()), Action::Hide);
         assert!(!app.session.shows(ItemKind::Body, &body));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A stale set is offered a rebuild: its form opens without the dead labels and with the
+    /// geometry it had, and OK clears the mark. A set that is not stale is not offered it (#1599).
+    #[test]
+    fn a_stale_set_is_rebuilt_from_geometry() {
+        let mut app = ModelApp::new(Session::default());
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
+        app.run("model.set.create", json!({"name": "Picked", "nodes": [1, 2]})).unwrap();
+        let target = Target::Def(Def::Set, "Picked".into());
+        let offered = |app: &ModelApp| items(app, &target).iter().any(|i| i.id == "rebuild_set");
+        assert!(!offered(&app));
+        app.session.model.mark_sets_stale(&["Picked".to_string()], "a remesh replaced the mesh they were on");
+        assert!(offered(&app));
+        assert!(duplicate_form(&app, Def::Set, "Picked").is_none(), "a copy would lose the mark");
+        assert!(!items(&app, &target).iter().any(|i| i.id == "duplicate"));
+        app.select([crate::selection::Item::Node(1)], Mode::Replace);
+        apply(&mut app, target.clone(), Action::RebuildSet);
+        crate::set_form::sync(&mut app);
+        let (command, params) = open_form_of(&app);
+        assert_eq!((command.as_str(), &params["name"]), ("model.set.edit", &json!("Picked")));
+        assert!(params.get("nodes").is_none_or(|n| n.is_null() || n == &json!([])), "{params}");
+        app.close_dialog();
+        assert!(app.session.model.set("Picked").is_some_and(|s| s.stale.is_some()), "Cancel changes nothing");
+    }
+
+    /// Rebuild keeps the set's geometry and drops its labels, and OK clears the mark.
+    #[test]
+    fn rebuilding_a_stale_set_keeps_its_geometry_and_clears_the_mark() {
+        let (mut app, dir) = plate();
+        let (_, face) = face_of(&mut app);
+        app.run("model.set.create", json!({"name": "Picked", "geometry": [face]})).unwrap();
+        let mut set = app.session.model.set("Picked").unwrap().clone();
+        set.nodes = [1].into_iter().collect();
+        app.session.model.replace_set("Picked", set).unwrap();
+        app.session.model.mark_sets_stale(&["Picked".to_string()], "a remesh replaced the mesh they were on");
+        apply(&mut app, Target::Def(Def::Set, "Picked".into()), Action::RebuildSet);
+        crate::set_form::sync(&mut app);
+        assert_eq!(open_form_of(&app).1["geometry"], json!([face]));
+        submit(&mut app);
+        let set = app.session.model.set("Picked").unwrap();
+        assert!(set.stale.is_none() && set.nodes.is_empty() && set.geometry.len() == 1, "{set:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
