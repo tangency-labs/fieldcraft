@@ -502,8 +502,9 @@ impl Session {
         opened.usage = self.usage.clone();
         opened.default_units = self.default_units.clone();
         opened.spacemouse = self.spacemouse;
-        // The hosts count camera requests across documents.
+        // The hosts count camera and visibility requests across documents.
         opened.camera_requests = self.camera_requests;
+        opened.show_requests = self.show_requests;
         opened.clear_history();
         opened.mark_opened();
         *self = opened;

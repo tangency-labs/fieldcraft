@@ -1839,6 +1839,7 @@ impl ModelApp {
         let old = std::mem::replace(&mut self.session, session);
         off_thread("fieldcraft drop".into(), move || drop(old));
         self.model_changed();
+        self.follow_show();
         self.prebuilt = Some(*o.prebuilt);
         if let Some(p) = &o.recent {
             self.recent.add(p);

@@ -3563,6 +3563,13 @@ pub const VIEW_STYLE: &[Field] =
     &[choice("style", "Style", &[("shaded_edges", "Shaded with edges"), ("shaded", "Shaded"), ("wireframe", "Wireframe")])
         .help("How pictures draw the model.")
         .req()];
+pub const VIEW_CATEGORIES: &[Field] = &[
+    flag("geometry", "Geometry").help("Show design bodies and imported surfaces."),
+    flag("mesh", "Mesh").help("Show element faces and edges."),
+    flag("nodes", "Nodes").help("Show mesh nodes."),
+    flag("loads", "Loads & BCs").help("Show boundary conditions and loads."),
+    flag("interactions", "Interactions").help("Show reference points, couplings and rigid walls."),
+];
 pub const VIEW_SAVE: &[Field] = &[
     text("name", "Name").help("The view's name; a view of that name is replaced.").req(),
     group("camera", "Camera", CAMERA).help("The camera kept: where it looks from and at.").hint("the camera last aimed"),

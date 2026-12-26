@@ -478,12 +478,15 @@ pub fn scene(
     };
     let color =
         |v: Option<f64>, plain| bands.and_then(|b| Some(bands_color(&palette.contour, palette.contour_over, &b, b.band(v?)?))).unwrap_or(plain);
-    let mut lines = if style == Style::Shaded { 0 } else { drawn.edges.len() };
-    for line in &drawn.lines {
-        if let Some(b) = &bands {
-            split_line(line, line.nodes.map(|n| value(n, line.element as usize)), b, |_, _, _| lines = lines.saturating_add(1));
-        } else {
-            lines = lines.saturating_add(1);
+    let show_edges = show.mesh && style != Style::Shaded;
+    let mut lines = if show_edges { drawn.edges.len() } else { 0 };
+    if show.mesh {
+        for line in &drawn.lines {
+            if let Some(b) = &bands {
+                split_line(line, line.nodes.map(|n| value(n, line.element as usize)), b, |_, _, _| lines = lines.saturating_add(1));
+            } else {
+                lines = lines.saturating_add(1);
+            }
         }
     }
     let mut points = cells.clone().filter(|(_, c)| c.vtk_type == 1).count();
@@ -494,7 +497,7 @@ pub fn scene(
     let Some(remaining) = DISPLAY_BYTES.checked_sub(fixed) else {
         return limited(xyz, palette, "contour or edge primitives");
     };
-    let filled = if style == Style::Wireframe { &[][..] } else { drawn.tris.as_slice() };
+    let filled = if style == Style::Wireframe && show.mesh { &[][..] } else { drawn.tris.as_slice() };
     let tri_values = |tri: &DisplayTri| tri.nodes.map(|id| value(id, tri.element as usize).unwrap_or(f64::NAN));
     let Some(triangles) = triangle_capacity(filled, bands.as_ref(), tri_values, remaining / size_of::<SceneTri>()) else {
         return limited(xyz, palette, "contour or edge primitives");
@@ -507,7 +510,7 @@ pub fn scene(
     {
         return limited(xyz, palette, "scene allocation");
     }
-    if style != Style::Shaded {
+    if show_edges {
         scene.lines.extend(crate::view::mesh_outlines(&drawn, style, palette));
     }
     for tri in filled {
@@ -518,14 +521,16 @@ pub fn scene(
             scene.tris.push(SceneTri::flat(tri.p, tri.normal, palette.element(tri.kind)));
         }
     }
-    for line in &drawn.lines {
-        if let Some(bands) = &bands {
-            split_line(line, line.nodes.map(|n| value(n, line.element as usize)), bands, |a, b, band| {
-                let color = band.map_or(palette.no_result, |k| bands_color(&palette.contour, palette.contour_over, bands, k));
-                scene.lines.push(SceneLine { a, b, color, width: crate::view::LINE_ELEMENT_WIDTH });
-            });
-        } else {
-            scene.lines.push(SceneLine { a: line.a, b: line.b, color: palette.element(line.kind), width: crate::view::LINE_ELEMENT_WIDTH });
+    if show.mesh {
+        for line in &drawn.lines {
+            if let Some(bands) = &bands {
+                split_line(line, line.nodes.map(|n| value(n, line.element as usize)), bands, |a, b, band| {
+                    let color = band.map_or(palette.no_result, |k| bands_color(&palette.contour, palette.contour_over, bands, k));
+                    scene.lines.push(SceneLine { a, b, color, width: crate::view::LINE_ELEMENT_WIDTH });
+                });
+            } else {
+                scene.lines.push(SceneLine { a: line.a, b: line.b, color: palette.element(line.kind), width: crate::view::LINE_ELEMENT_WIDTH });
+            }
         }
     }
     for (id, cell) in cells.filter(|(_, c)| c.vtk_type == 1) {

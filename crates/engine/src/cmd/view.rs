@@ -96,6 +96,42 @@ pub const STYLE: CommandSpec = CommandSpec {
     },
 };
 
+pub const CATEGORIES: CommandSpec = CommandSpec {
+    id: "view.categories",
+    label: "Visibility",
+    params: r#"{"geometry"?: bool, "mesh"?: bool, "nodes"?: bool, "loads"?: bool, "interactions"?: bool} — show or hide whole viewport categories (`Session::show`), and sync the app's Browser toggles"#,
+    form: Some(super::forms::VIEW_CATEGORIES),
+    kind: CommandKind::Session,
+    requires: &[],
+    run: categories,
+};
+
+fn categories(s: &mut Session, p: &Value) -> Result<Value> {
+    let o = p.as_object().ok_or_else(|| EngineError::Params("an object with optional booleans geometry, mesh, nodes, loads, interactions".into()))?;
+    if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "geometry" | "mesh" | "nodes" | "loads" | "interactions")) {
+        return Err(EngineError::Params(format!(
+            "unknown field `{}` (geometry, mesh, nodes, loads, interactions)",
+            k.chars().take(40).collect::<String>()
+        )));
+    }
+    let mut show = s.show;
+    for (key, target) in [
+        ("geometry", &mut show.geometry),
+        ("mesh", &mut show.mesh),
+        ("nodes", &mut show.nodes),
+        ("loads", &mut show.loads),
+        ("interactions", &mut show.interactions),
+    ] {
+        if let Some(v) = o.get(key)
+            && !v.is_null()
+        {
+            *target = v.as_bool().ok_or_else(|| EngineError::Params(format!("`{key}` must be a boolean")))?;
+        }
+    }
+    s.request_show(show);
+    Ok(serde_json::json!(show))
+}
+
 fn section(s: &mut Session, p: &Value) -> Result<Value> {
     use fieldcraft_render::Vec3;
     use fieldcraft_render::section::Plane;
@@ -307,6 +343,15 @@ mod tests {
             assert!(t.execute("view.hide", &p).is_err(), "{p}");
         }
         assert!(t.view.is_empty());
+
+        let before = t.show_requests();
+        let vis = t.execute("view.categories", &json!({"geometry": false, "nodes": true})).unwrap();
+        assert_eq!(vis["geometry"], false);
+        assert_eq!(vis["nodes"], true);
+        assert_eq!(t.show_requests(), before + 1);
+        assert!(t.execute("view.categories", &json!({"nope": true})).is_err());
+        assert!(t.execute("view.categories", &json!({"mesh": "yes"})).is_err());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

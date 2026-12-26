@@ -269,6 +269,8 @@ fn prepare_replay_session(s: &Session, undo_budget: Option<usize>) -> Session {
         results_view: s.results_view.clone(),
         section: s.section,
         style: s.style,
+        show: s.show,
+        show_requests: s.show_requests,
         limits: s.limits,
         file_access: s.file_access.clone(),
         opened: s.opened,

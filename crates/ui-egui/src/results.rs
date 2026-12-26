@@ -19,6 +19,7 @@ use fieldcraft_render::contour::{Bands, banded, bands_color, layer_range};
 use fieldcraft_render::{DisplayMesh, Scene, Vec3};
 
 use crate::Style;
+use crate::scene::ShowExt as _;
 use crate::theme::{Tokens, rgb};
 
 /// Animation frames per cycle, and the cycle's length in seconds.
@@ -565,7 +566,9 @@ fn contour_scene(s: &mut Scene, plot: &Plot, style: Style, show: crate::scene::S
     for tri in &plot.display.tris {
         banded(tri.p, tri.nodes.map(|l| c.drawn_at(nodes, l)), tri.normal, &c.bands, &color, &mut s.tris);
     }
-    s.tris.extend(fieldcraft_engine::view::context_tris(&plot.display, &palette));
+    if show.geometry {
+        s.tris.extend(fieldcraft_engine::view::context_tris(&plot.display, &palette));
+    }
     if let Some((x, plane)) = &section {
         let at = |l: u32| c.drawn_at(nodes, l);
         let field = fieldcraft_engine::view::CapField { at: &at, bands: &c.bands, color: &color };
@@ -881,7 +884,7 @@ pub(crate) mod tests {
     }
 
     /// A 40 × 30 × 10 mm plate in a tank of 5 mm cells, a liquid flowing past it along x, solved.
-    fn plate_in_a_tank(thermal: bool) -> Session {
+    pub(crate) fn plate_in_a_tank(thermal: bool) -> Session {
         use fieldcraft_geometry::sample::{Plate, plate_design};
         // A folder of its own per call: tests run in parallel, and one removing a shared folder
         // took the design from under another's `geometry.open`.
@@ -1261,6 +1264,23 @@ pub(crate) mod tests {
         assert_eq!(number_in(0.5, 1000.0), "0.5000");
         assert_eq!(components(&[9.497e-17, -3.463e-14, -0.2415], 0.0), "0, 0, -0.2415");
         assert_eq!(with_unit(number(0.1048), Some("mm")), "0.1048 mm");
+    }
+
+    #[test]
+    fn hiding_geometry_hides_context_bodies_in_structural_contours() {
+        let mut s = solved_cantilever();
+        s.execute("results.contour", &json!({"field": "von_mises"})).unwrap();
+        let mut base = DisplayMesh::from_model(&s.model);
+        base.add_surface(&[[0.0, 0.0, 1.0], [0.1, 0.0, 1.0], [0.0, 0.1, 1.0]], &[[0, 1, 2]], &[0]);
+        base.meshed = vec![false];
+        base.colors = vec![Some([200, 100, 50])];
+        let p = plot_at(&s, &base, None).unwrap();
+        let shown = scene(&p, Style::Shaded, crate::scene::Show::DEFAULT, &Tokens::light(), None);
+        let hidden = scene(&p, Style::Shaded, crate::scene::Show { geometry: false, ..crate::scene::Show::DEFAULT }, &Tokens::light(), None);
+        let context = fieldcraft_render::Rgb(200, 100, 50);
+        assert!(shown.tris.iter().any(|t| t.color == context));
+        assert!(!hidden.tris.iter().any(|t| t.color == context));
+        assert_eq!(hidden.tris.len(), shown.tris.len() - 1);
     }
 }
 
