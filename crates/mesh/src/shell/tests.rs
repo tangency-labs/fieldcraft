@@ -676,22 +676,22 @@ fn a_fine_side_does_not_carry_its_count_across_a_grid() {
     };
     let size = 2.0;
     let m = shell_mesh(&input, &ShellOptions { size, kind: ShellKind::Quad4, ..ShellOptions::default() }).unwrap();
-    // The far edge's remesh edges are at least 4/5 of the remesh length (twice the size); the
-    // quadrilaterals halve them.
-    let most = 2 * (40.0 / (COLLAPSE_BELOW * 2.0 * size)).floor() as usize + 1;
+    // The far edge has no more remesh edges than bring them to 4/5 of the remesh length (twice the
+    // size); the quadrilaterals halve them.
+    let most = 2 * (40.0 / (COLLAPSE_BELOW * 2.0 * size)).ceil() as usize + 1;
     let far = m.points.iter().filter(|p| (p[1] - 10.0).abs() < 1e-9 && p[2].abs() < 1e-9 && (0.0..=40.0).contains(&p[0])).count();
     assert!(far <= most, "{far} nodes on the far edge, at most {most}");
 }
 
 /// A chain shorter than an element may take the one node a grid beside it needs; a long one
-/// no more edges than keep each above the collapse length.
+/// no more edges than bring them to the collapse length.
 #[test]
 fn a_short_chain_may_take_one_more_edge() {
     let points = vec![[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [0.5, 1.0, 0.0], [10.0, 0.0, 0.0]];
     let target = Tessellation::of_faces(points.clone(), vec![[0, 1, 2]], vec![0], vec![None]);
     let w = work(points, vec![[0, 1, 2]], &target, 1.0);
     assert_eq!(w.most_edges(&[0, 1]), 2);
-    assert_eq!(w.most_edges(&[0, 3]), (10.0 / COLLAPSE_BELOW).floor() as usize);
+    assert_eq!(w.most_edges(&[0, 3]), (10.0 / COLLAPSE_BELOW).ceil() as usize);
 }
 
 /// The all-quad mesh of `s` at `size`.
@@ -940,6 +940,11 @@ fn a_plate_with_a_round_hole_is_an_o_grid() {
         })
         .fold((f64::INFINITY, None), |(least, worst), (angle, it)| if angle < least { (angle, Some(it)) } else { (least, worst) });
     assert!(least > 45.0 - 1e-6, "{least}° at corner (quad, nodes, position) {worst:?}; {:?}", m.report);
+    // The hole's nodes are on its polygon (32 sides about the circle of radius 2), those the
+    // blocks' cuts hold on it too: none on the chord of a longer edge.
+    let sagitta = 2.0 * (1.0 - (std::f64::consts::PI / 32.0).cos());
+    let hole: Vec<f64> = m.points.iter().map(|p| (p[0] - 5.0).hypot(p[1] - 5.0)).filter(|r| *r < 2.1).collect();
+    assert!(hole.len() >= 8 && hole.iter().all(|&r| r > 2.0 - sagitta - 1e-9), "{hole:?}");
 }
 
 /// Coarse, the hole's polygon turns by more than the corner angle at every node, and the cuts'
