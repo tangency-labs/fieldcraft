@@ -72,14 +72,17 @@ step is solved again or the edit is undone. `solve.probe`, `results.path`, `resu
 
 ## What is refused
 
-Each refusal names the step and the reason and leaves the model as it was.
+Each refusal names the step and the reason and leaves the model as it was. Whether the steps may be
+added is checked on the model when the combination is defined and when its sum is formed from current
+results. Looking at a stale one checks nothing of the model: a contour shows the sum of the latest
+results, marked as stale, and the checks run once its steps are solved again.
 
 | Refused | When |
 |---|---|
 | a step that is not linear static, or does not exist | when the combination is defined |
-| steps that hold different degrees of freedom (the message names the node, the direction and the step that holds it) | when it is defined, and when it is read after an edit |
-| a step with a temperature load, or an initial stress in the model: a thermal strain or an initial stress does not follow the load, and a factor would scale it unseen | when it is defined, and when it is read after an edit |
-| a model with contact, whose response is not proportional to the load | when it is defined, and when it is read after an edit |
+| steps that hold different degrees of freedom (the message names the node, the direction and the step that holds it) | when it is defined, and when it is formed from current results |
+| a step with a temperature load, or an initial stress in the model: a thermal strain or an initial stress does not follow the load, and a factor would scale it unseen | when it is defined, and when it is formed from current results |
+| a model with contact, whose response is not proportional to the load | when it is defined, and when it is formed from current results |
 | a step without a result, solved on a grid (`solve.static.grid`), or solved on other nodes or elements than the first | when it is read |
 
 `model.check` warns about a combination whose steps can no longer be added, and `view.restore` gives
@@ -87,15 +90,16 @@ the reason in its warnings when a saved view shows one. A view that waited for i
 the warnings of the solve that completes them.
 
 Supports are compared by the motion they hold, not by the values they give or by their type: a
-cylindrical support whose axis is X holds the same as a prescribed displacement in X. Directions
+cylindrical support about an axis along X that holds the axial direction only (radial and tangential
+free) holds the same as a prescribed displacement in X at the same nodes. Directions
 inclined to the axes must be the same in every step. The reference point of a generalized plane
 strain section counts with its motion along Z and its rotations about X and Y. On the axis of an
 axisymmetric model the solver holds the radial displacement (with twist the hoop displacement too)
 in every step, so a support that holds it there as well makes no difference between two steps.
 
 A pipe's wall stresses are in a step's result only when a pipe pressure acts in it. When only some
-of the combined steps have one, the combination leaves the wall stresses out and says so in its
-warnings. The [fatigue](fatigue.md) assessment is a step's, not a combination's.
+of the combined steps have one, the combination leaves the wall stresses out and `solve.probe` says so
+in its `warnings`. The [fatigue](fatigue.md) assessment is a step's, not a combination's.
 
 ## Verification
 
