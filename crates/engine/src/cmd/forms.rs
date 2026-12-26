@@ -1677,6 +1677,12 @@ pub const FLUID_COMPONENT_LIMIT: &[Field] = &[
         .hint("none"),
 ];
 
+pub const FLUID_COMPONENT_POWER: &[Field] = &[
+    reference("domain", "Domain", C::FluidDomain).help("The fluid domain whose conducting solid it is.").req(),
+    reference("body", "Body", C::Body).help("A conducting solid of the domain.").req(),
+    num("power", "Power", D::Power).help("The heat it generates, spread over its volume; negative draws heat out, 0 for none.").req(),
+];
+
 pub const FLUID_REFINE: &[Field] = &[
     reference("domain", "Domain", C::FluidDomain).help("The fluid domain to refine.").req(),
     int("level", "Level", 1, fieldcraft_model::MAX_REFINEMENT_LEVELS as i64)
