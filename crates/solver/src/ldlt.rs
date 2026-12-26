@@ -775,6 +775,7 @@ mod tests {
 
     #[test]
     fn same_factor_on_any_number_of_threads() {
+        let _guard = crate::cholesky::test_parallel_lock();
         // Large enough for parallel subtrees and tiles, with wide supernodes spanning panels.
         let (a, below) = shifted_grid([14, 12, 10], 2.7);
         let upper = UpperColumns::from_symmetric(&a);
@@ -1247,6 +1248,7 @@ mod tests {
 
     #[test]
     fn complex_factor_is_the_same_on_any_number_of_threads() {
+        let _guard = crate::cholesky::test_parallel_lock();
         let a = complex_grid([10, 9, 8], 2.7);
         let upper = UpperColumns::from_symmetric(&a);
         let one = parallel::with_threads(1, || LdltFactor::<Complex64>::new(&upper, usize::MAX)).unwrap();
