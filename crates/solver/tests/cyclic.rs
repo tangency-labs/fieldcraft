@@ -183,7 +183,7 @@ fn matches_whole(what: &str, sector: &Model) -> StaticResult {
 }
 
 fn loaded(g: &mut Grid) {
-    g.load("spin", Load::Centrifugal { angular_velocity: 3.0, point: ORIGIN, axis: AXIS, set: None });
+    g.load("spin", Load::Centrifugal { angular_velocity: 3.0, angular_acceleration: None, point: ORIGIN, axis: AXIS, set: None });
     g.face_set("side", |q| near(q[2], 1.0));
     g.load("press", Load::Pressure { set: "side".into(), magnitude: 2.0 });
     g.node_set("tip", |q| near(q[0], 1.0) && q[1] > 0.3 && q[1] < 0.7);
@@ -593,7 +593,7 @@ fn refused(what: &str, change: impl FnOnce(&mut Grid), words: &[&str]) {
 fn what_does_not_repeat_is_refused_by_name() {
     let off = "same in every sector";
     refused("gravity", |g| g.load("g", Load::Gravity { acceleration: [0.0, 0.0, -9.81], set: None }), &["load `g`", off]);
-    let spin = |point, axis| Load::Centrifugal { angular_velocity: 1.0, point, axis, set: None };
+    let spin = |point, axis| Load::Centrifugal { angular_velocity: 1.0, angular_acceleration: None, point, axis, set: None };
     refused("another axis", |g| g.load("w", spin(ORIGIN, [0.0, 0.0, 1.0])), &["load `w`", off]);
     refused("an axis beside it", |g| g.load("w", spin([0.0; 3], AXIS)), &["load `w`", off]);
     let traction = |vector| Load::Traction { set: "top".into(), vector };

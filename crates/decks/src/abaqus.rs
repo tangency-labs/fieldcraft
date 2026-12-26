@@ -596,6 +596,14 @@ fn check_expressible(model: &Model) -> Result<()> {
             ));
         }
     }
+    for (name, load) in model.loads() {
+        if let Load::Centrifugal { angular_acceleration: Some(a), .. } = load
+            && *a != 0.0
+            && !model.load_users(name).is_empty()
+        {
+            bad.insert(format!("load `{name}`: angular acceleration on a centrifugal load (not written to Abaqus decks yet)"));
+        }
+    }
     unsupported(FORMAT, bad)
 }
 
@@ -1200,7 +1208,7 @@ impl<'a> StepLoads<'a> {
                     gravity.push(ElementLoad { elsets: everything.0.clone(), elements: &everything.1, vector: *acceleration })
                 }
                 Some(Load::BodyForce { set, vector }) => body.push(ElementLoad::on_set(r, set, *vector)),
-                Some(Load::Centrifugal { angular_velocity, point, axis, set }) => {
+                Some(Load::Centrifugal { angular_velocity, point, axis, set, .. }) => {
                     let w2 = angular_velocity * angular_velocity;
                     match set {
                         Some(set) => s.centrifugal.push((set, w2, *point, *axis)),

@@ -21,7 +21,7 @@ use crate::ldlt::{Kind, Symmetric};
 use crate::sparse::{Csr, ElementMatrix, NodeGraph, Scatter};
 use crate::system::{
     InitialState, Mesh, StructuralKernel, add_thermal_loads, inelastic_warnings, kind_block, kind_spread, loads, pipe_pressures, prescribed,
-    structural_body_forces, temperature_loads, translation_block,
+    structural_body_forces, structural_spin_loads, temperature_loads, translation_block,
 };
 use crate::{Error, Limits, Result};
 
@@ -759,19 +759,30 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
     elements.sort_by_key(|e| e.label);
     let (mut shells, mut beams) = (Vec::new(), Vec::new());
     let per_volume = structural_body_forces(model, resolved, mesh, step)?;
+    let spins = structural_spin_loads(model, resolved, mesh, step)?;
     let pressures = pipe_pressures(model, resolved, mesh, step)?;
     let structural = mesh.structural_kinds();
-    for ((s, body), pressure) in mesh.structural.iter().zip(&per_volume).zip(&pressures) {
+    for (((s, body), elem_spins), pressure) in mesh.structural.iter().zip(&per_volume).zip(&spins).zip(&pressures) {
         let at = |err| Error::element(s.label, err);
         let dofs =
             mesh.layout.element_dofs(&s.nodes, structural).ok_or_else(|| Error::Internal(format!("element {} degrees of freedom", s.label)))?;
         let own: Vec<f64> = dofs.iter().map(|d| u.get(*d).copied().unwrap_or(0.0)).collect();
         let ue = kind_spread(&own, s.nodes.len(), DofSet::STRUCTURAL, structural);
+        let body_at = |x: [f64; 3]| {
+            let mut b = *body;
+            for &(rho, w, alpha, point, axis) in elem_spins {
+                let a = fieldcraft_model::rotational_acceleration(w, alpha, point, axis, x);
+                for k in 0..3 {
+                    b[k] += rho * a[k];
+                }
+            }
+            b
+        };
         let stress = match s.kernel()? {
             StructuralKernel::Shell(shell) => shell.stresses(&ue).map_err(at)?,
             StructuralKernel::AxiShell(shell) => shell.stresses(&ue).map_err(at)?,
             StructuralKernel::Beam(beam) => {
-                let forces = beam.forces(&ue, *body, *pressure).map_err(at)?;
+                let forces = beam.forces_field(&ue, body_at, *pressure).map_err(at)?;
                 let pipe = pressure.map(|p| beam.pipe_stress(&forces, p)).transpose().map_err(at)?;
                 beams.push(BeamResult { label: s.label, kind: s.kind, forces, pipe });
                 continue;
@@ -780,7 +791,7 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
                 if pressure.is_some() {
                     return Err(Error::NotSupported(format!("a pipe pressure on the three-node beam {}", s.label)));
                 }
-                let forces = beam.forces(&ue, *body).map_err(at)?;
+                let forces = beam.forces_field(&ue, body_at).map_err(at)?;
                 beams.push(BeamResult { label: s.label, kind: s.kind, forces, pipe: None });
                 continue;
             }

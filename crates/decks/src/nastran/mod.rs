@@ -901,11 +901,17 @@ impl<'m> Deck<'m> {
                         self.problems.insert(format!("load `{name}`: gravity on part of the model (set `{s}`); Nastran's gravity acts on all of it"));
                     }
                     Load::Gravity { .. } => gravity += 1,
-                    Load::Centrifugal { set: Some(s), .. } if r.sets.get(s).map(|s| s.elements.len()) != Some(model.elements().len()) => {
-                        self.problems
-                            .insert(format!("load `{name}`: a rotation of part of the model (set `{s}`); Nastran's RFORCE acts on all of it"));
-                    }
-                    Load::Centrifugal { point, axis, .. } => {
+                    Load::Centrifugal { angular_acceleration, point, axis, set, .. } => {
+                        if angular_acceleration.is_some_and(|a| a != 0.0) {
+                            self.problems
+                                .insert(format!("load `{name}`: angular acceleration on a centrifugal load (not written to Nastran decks yet)"));
+                        }
+                        if let Some(s) = set
+                            && r.sets.get(s).map(|s| s.elements.len()) != Some(model.elements().len())
+                        {
+                            self.problems
+                                .insert(format!("load `{name}`: a rotation of part of the model (set `{s}`); Nastran's RFORCE acts on all of it"));
+                        }
                         let c = [
                             point[1] * axis[2] - point[2] * axis[1],
                             point[2] * axis[0] - point[0] * axis[2],

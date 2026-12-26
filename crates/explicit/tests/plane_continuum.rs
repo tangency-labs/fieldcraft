@@ -794,7 +794,7 @@ fn loads_bcs_thickness_mass_scaling_and_mixed() {
     for (lname, load) in [
         ("grav", Load::Gravity { acceleration: [0.0, -9.81, 0.0], set: None }),
         ("body", Load::BodyForce { set: "all".into(), vector: [1.0, 0.0, 0.0] }),
-        ("spin", Load::Centrifugal { angular_velocity: 2.0, point: [0.0, 0.0, 0.0], axis: [0.0, 0.0, 1.0], set: None }),
+        ("spin", Load::Centrifugal { angular_velocity: 2.0, angular_acceleration: None, point: [0.0, 0.0, 0.0], axis: [0.0, 0.0, 1.0], set: None }),
     ] {
         m.add_load(lname, load).unwrap();
         m.set_load_active("Dynamic", lname, true).unwrap();
@@ -1090,6 +1090,25 @@ fn explicit_refusals_for_unsupported_2d_features() {
     .unwrap();
     m_q8.add_step(Step::new("Dynamic", Procedure::ExplicitDynamic(ExplicitDynamic::new(0.01))), None).unwrap();
     expect_not_supported("quad8_2d", &m_q8, "quad8 elements");
+
+    let mut m_spin = build_rect(1, 1, 1.0, 1.0, ElementKind::Quad4);
+    m_spin
+        .add_material(
+            "Mat",
+            Material { elastic: Some(Elastic::Isotropic { young: YOUNG, poisson: POISSON }), density: Some(DENSITY), ..Material::default() },
+        )
+        .unwrap();
+    m_spin.add_section("sec", make_section(true, 0.1, ElementKind::Quad4, "all", "Mat")).unwrap();
+    m_spin
+        .add_load(
+            "spin",
+            Load::Centrifugal { angular_velocity: 0.0, angular_acceleration: Some(5.0), point: [0.0; 3], axis: [0.0, 0.0, 1.0], set: None },
+        )
+        .unwrap();
+    let mut s = Step::new("Dynamic", Procedure::ExplicitDynamic(ExplicitDynamic::new(0.01)));
+    s.loads.insert("spin".into());
+    m_spin.add_step(s, None).unwrap();
+    expect_not_supported("angular_acceleration", &m_spin, "angular acceleration");
 }
 
 #[test]
