@@ -894,33 +894,66 @@ const RIGID_SHIFT: f64 = 1e-6; // unit-factors: relative to the diagonal's ratio
 /// accepted at a residual below `TOLERANCE` · θ, which for a symmetric problem bounds θ's error.
 pub const TOLERANCE: f64 = 1e-9; // unit-factors: a relative residual
 
-/// Solve a frequency step (the step named `step`, or the model's only frequency step): the
-/// lowest natural modes within the step's frequency range.
-pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOptions, limits: &Limits) -> Result<FrequencyResult> {
-    // A job cancelled before it starts stops here, before any setup work.
-    fieldcraft_model::progress::check()?;
-    let resolved: Resolved = model.resolve()?;
-    let step = model.select_step(step, |p| matches!(p, Procedure::Frequency { .. }), "frequency")?;
-    let Procedure::Frequency { modes, min_hz, max_hz } = step.procedure else {
-        return Err(Error::Internal("frequency step".into()));
+/// One extracted mass-normalized mode with its 6-DOF participation factors.
+pub(crate) struct ExtractedMode {
+    pub eigenvalue: f64,
+    pub frequency: f64,
+    /// Mass-normalized eigenvector on the reduced free equations (`red.neq()`).
+    pub reduced: Vec<f64>,
+    /// Expanded eigenvector on the full DOF space (`mesh.dofs()`), zero on held DOFs.
+    pub full: Vec<f64>,
+    pub participation: [f64; 3],
+    pub rotation_participation: [f64; 3],
+}
+
+/// Extracted modal basis and rigid-body mass properties from assembled `k` and `m`.
+pub(crate) struct ModalBasis {
+    pub modes: Vec<ExtractedMode>,
+    pub total_mass: f64,
+    pub total_mass_axis: [f64; 3],
+    pub center_of_mass: [f64; 3],
+    pub total_inertia: [f64; 3],
+    pub rigid_translation: [bool; 3],
+    /// Spectral shift `σ` used to factor `K − σ M` (`0.0` when `K_ff` is positive definite,
+    /// negative for a free or partly constrained structure).
+    pub shift: f64,
+    /// Mean squared angular frequency `tr(K_ff) / tr(M_ff)` when a negative shift was used,
+    /// `0.0` otherwise.
+    pub diagonal_scale: f64,
+    pub factor_entries: usize,
+    pub lanczos_vectors: usize,
+}
+
+/// Active rigid-body translations `[X, Y, Z]` and rotations `[RX, RY, RZ]` for `theory`.
+pub(crate) fn rigid_directions(theory: Option<Theory>, twist: bool) -> ([bool; 3], [bool; 3]) {
+    let rigid_translation = match theory {
+        None => [true; 3],
+        Some(Theory::Axisymmetric) => [false, true, false],
+        Some(_) => [true, true, false],
     };
-    if let Some(s) = options.shift
-        && !s.is_finite()
-    {
-        return Err(Error::Invalid(format!("the shift must be a finite number, got {s}")));
-    }
-    crate::system::refuse_contact(model, "frequency")?;
-    let mesh = Mesh::new(model, &resolved, limits.max_dofs)?;
-    let mut warnings: Vec<String> = resolved.warnings.iter().map(ToString::to_string).chain(mesh.warnings.iter().cloned()).collect();
-    warnings.extend(inelastic_warnings(model));
-    warnings.extend(fieldcraft_model::initial::left_out(model, step));
-    let graph = pattern(&mesh);
-    ignored_dashpots(&mesh, &mut warnings);
-    let setup = Setup { model, resolved: &resolved, mesh: &mesh, step, sector: None };
-    let red = reduction(&setup, false, &graph, budget(limits, &mesh, &graph, 2), &mut warnings)?;
-    let Assembled { k, m } = assemble(&mesh, &graph, Some(options.mass))?;
-    fieldcraft_model::progress::check()?;
-    let m = m.ok_or_else(|| Error::Internal("mass matrix".into()))?;
+    let rigid_rotation = match theory {
+        None => [true; 3],
+        Some(Theory::Axisymmetric) => [false, twist, false],
+        Some(_) => [false, false, true],
+    };
+    (rigid_translation, rigid_rotation)
+}
+
+/// Extract up to `modes` mass-normalized natural modes (optionally in `[min_hz, max_hz]`) and
+/// their 6-DOF modal participation factors from assembled `k` and `m`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn extract_modal_basis(
+    mesh: &Mesh,
+    red: &Reduction,
+    k: Csr,
+    m: Csr,
+    modes: u32,
+    min_hz: Option<f64>,
+    max_hz: Option<f64>,
+    shift: Option<f64>,
+    limits: &Limits,
+    warnings: &mut Vec<String>,
+) -> Result<ModalBasis> {
     // Rigid-body influence vectors r_0..r_5 (unit translations along X, Y, Z, then unit rotations
     // about X, Y, Z through the centre of mass) on the full DOF space. r_dᵀ M r_d is the mass along
     // axis d, and the first moments give the exact centre of mass (consistent mass, lumped mass,
@@ -929,16 +962,7 @@ pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOpt
     // body of revolution) has axial translation and, with twist, rotation about its axis; a
     // radial translation or a rotation about a radial axis is not axisymmetric.
     let theory = mesh.theory;
-    let rigid_translation = match theory {
-        None => [true; 3],
-        Some(Theory::Axisymmetric) => [false, true, false],
-        Some(_) => [true, true, false],
-    };
-    let rigid_rotation = match theory {
-        None => [true; 3],
-        Some(Theory::Axisymmetric) => [false, mesh.twist, false],
-        Some(_) => [false, false, true],
-    };
+    let (rigid_translation, rigid_rotation) = rigid_directions(theory, mesh.twist);
     let slot_xyz = |slot: usize| -> Result<[f64; 3]> {
         mesh.xyz
             .get(slot)
@@ -1038,22 +1062,31 @@ pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOpt
     }
     let [kff, mff] = red.reduce([&k, &m])?;
     drop((k, m));
-    let shifted = |s: f64| -> Result<Factor> { factor_raw(&kff.add_scaled(-s, &mff)?, limits).map_err(|e| factor_error(e, &mesh, &red)) };
-    let (shift, chol) = match options.shift {
-        Some(s) => (s, shifted(s)?),
+    let shifted = |s: f64| -> Result<Factor> { factor_raw(&kff.add_scaled(-s, &mff)?, limits).map_err(|e| factor_error(e, mesh, red)) };
+    let (shift, diagonal_scale, chol) = match shift {
+        Some(s) => {
+            let scale = if s < 0.0 {
+                let (tk, tm): (f64, f64) = (kff.diagonal().iter().sum(), mff.diagonal().iter().sum());
+                if tk > 0.0 && tm > 0.0 { tk / tm } else { 0.0 }
+            } else {
+                0.0
+            };
+            (s, scale, shifted(s)?)
+        }
         None => match factor_raw(&kff, limits) {
-            Ok(f) => (0.0, f),
+            Ok(f) => (0.0, 0.0, f),
             Err(FactorError::NotPositiveDefinite { .. }) => {
                 // A free (or partly free) body: shift below zero so the rigid-body modes come out.
                 let (tk, tm): (f64, f64) = (kff.diagonal().iter().sum(), mff.diagonal().iter().sum());
                 if !(tk > 0.0 && tm > 0.0) {
                     return Err(Error::Singular("the stiffness or mass has no positive diagonal".into()));
                 }
-                let s = -RIGID_SHIFT * tk / tm;
+                let scale = tk / tm;
+                let s = -RIGID_SHIFT * scale;
                 warnings.push("the structure is not fully supported; rigid-body modes appear at (near) zero frequency".into());
-                (s, shifted(s)?)
+                (s, scale, shifted(s)?)
             }
-            Err(e) => return Err(factor_error(e, &mesh, &red)),
+            Err(e) => return Err(factor_error(e, mesh, red)),
         },
     };
     drop(kff);
@@ -1069,39 +1102,95 @@ pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOpt
     // Participation: Γ_d = φᵀ M r_d on the full DOF space (φ = T_f φ_f, zero on held DOFs,
     // coupled/tied motion on slave DOFs). This gives exact continuum inner products for both
     // consistent and lumped mass matrices and satisfies Σ Γ_d² ≤ r_dᵀ M r_d.
-    let mut out = Vec::with_capacity(pairs.values.len());
-    for (lambda, phi) in pairs.values.iter().zip(&pairs.vectors) {
-        let full = red.expand(phi, false);
+    let mut extracted = Vec::with_capacity(pairs.values.len());
+    for (lambda, phi) in pairs.values.into_iter().zip(pairs.vectors) {
+        let full = red.expand(&phi, false);
         let gamma = |d: usize| mr_full.get(d).map_or(0.0, |y| y.iter().zip(&full).map(|(a, b)| a * b).sum());
         let participation = [gamma(0), gamma(1), gamma(2)];
         let rotation_participation = [gamma(3), gamma(4), gamma(5)];
-        let (shape, rotation, point_shape) = split(&full, &mesh);
-        out.push(Mode {
-            eigenvalue: *lambda,
+        extracted.push(ExtractedMode {
+            eigenvalue: lambda,
             frequency: lambda.max(0.0).sqrt() / two_pi,
-            shape,
-            rotation,
+            reduced: phi,
+            full,
             participation,
-            effective_mass: participation.map(|g| g * g),
-            point_shape,
             rotation_participation,
-            rotation_effective_mass: rotation_participation.map(|g| g * g),
         });
     }
-    if out.len() < wanted.count && max_hz.is_none() {
-        warnings.push(format!("found {} of the {modes} modes asked for", out.len()));
+    if extracted.len() < wanted.count && max_hz.is_none() {
+        warnings.push(format!("found {} of the {modes} modes asked for", extracted.len()));
     }
+    Ok(ModalBasis {
+        modes: extracted,
+        total_mass,
+        total_mass_axis,
+        center_of_mass,
+        total_inertia,
+        rigid_translation,
+        shift,
+        diagonal_scale,
+        factor_entries: chol.entries(),
+        lanczos_vectors: pairs.basis,
+    })
+}
+
+/// Solve a frequency step (the step named `step`, or the model's only frequency step): the
+/// lowest natural modes within the step's frequency range.
+pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOptions, limits: &Limits) -> Result<FrequencyResult> {
+    // A job cancelled before it starts stops here, before any setup work.
+    fieldcraft_model::progress::check()?;
+    let resolved: Resolved = model.resolve()?;
+    let step = model.select_step(step, |p| matches!(p, Procedure::Frequency { .. }), "frequency")?;
+    let Procedure::Frequency { modes, min_hz, max_hz } = step.procedure else {
+        return Err(Error::Internal("frequency step".into()));
+    };
+    if let Some(s) = options.shift
+        && !s.is_finite()
+    {
+        return Err(Error::Invalid(format!("the shift must be a finite number, got {s}")));
+    }
+    crate::system::refuse_contact(model, "frequency")?;
+    let mesh = Mesh::new(model, &resolved, limits.max_dofs)?;
+    let mut warnings: Vec<String> = resolved.warnings.iter().map(ToString::to_string).chain(mesh.warnings.iter().cloned()).collect();
+    warnings.extend(inelastic_warnings(model));
+    warnings.extend(fieldcraft_model::initial::left_out(model, step));
+    let graph = pattern(&mesh);
+    ignored_dashpots(&mesh, &mut warnings);
+    let setup = Setup { model, resolved: &resolved, mesh: &mesh, step, sector: None };
+    let red = reduction(&setup, false, &graph, budget(limits, &mesh, &graph, 2), &mut warnings)?;
+    let Assembled { k, m } = assemble(&mesh, &graph, Some(options.mass))?;
+    fieldcraft_model::progress::check()?;
+    let m = m.ok_or_else(|| Error::Internal("mass matrix".into()))?;
+    let basis = extract_modal_basis(&mesh, &red, k, m, modes, min_hz, max_hz, options.shift, limits, &mut warnings)?;
+    let out = basis
+        .modes
+        .into_iter()
+        .map(|mode| {
+            let (shape, rotation, point_shape) = split(&mode.full, &mesh);
+            Mode {
+                eigenvalue: mode.eigenvalue,
+                frequency: mode.frequency,
+                shape,
+                rotation,
+                participation: mode.participation,
+                effective_mass: mode.participation.map(|g| g * g),
+                point_shape,
+                rotation_participation: mode.rotation_participation,
+                rotation_effective_mass: mode.rotation_participation.map(|g| g * g),
+            }
+        })
+        .collect();
     Ok(FrequencyResult {
         step: step.name.clone(),
         nodes: mesh.labels.clone(),
         reference_points: mesh.points.iter().map(|p| (p.name.clone(), p.label)).collect(),
         modes: out,
-        total_mass,
-        stats: Stats { dofs: mesh.dofs(), equations: neq, factor_entries: chol.entries(), lanczos_vectors: pairs.basis },
+        total_mass: basis.total_mass,
+        stats: Stats { dofs: mesh.dofs(), equations: red.neq(), factor_entries: basis.factor_entries, lanczos_vectors: basis.lanczos_vectors },
         warnings,
-        total_mass_axis,
-        center_of_mass,
-        total_inertia,
+        total_mass_axis: basis.total_mass_axis,
+        center_of_mass: basis.center_of_mass,
+        total_inertia: basis.total_inertia,
     })
 }
 

@@ -74,7 +74,7 @@ pub const FREQUENCY: CommandSpec = CommandSpec {
 pub const HARMONIC: CommandSpec = CommandSpec {
     id: "solve.harmonic",
     label: "Solve Harmonic Step",
-    params: r#"{"step": "Shake", "mass": "consistent|lumped", "max_dofs": 6000000, "max_factor_entries": 400000000, "max_result_values": 50000000, "threads": 8} — the steady-state response of a harmonic step (the only one when `step` is left out) at every frequency of its sweep: each load of the step acts as F cos(ωt + φ) (φ its phase in the step's `phases`, else 0), and (K(1 + iη) + iω(αM + βK + C) − ω²M) U = Σ F e^{iφ} is solved directly at each frequency with the step's Rayleigh (α, β) and structural (η) damping and the model's dashpots (C), on one symbolic factorization of the complex-symmetric LDLᵀ; the boundary conditions hold at zero (a prescribed motion is refused: base excitation is not supported yet). Keeps a frame per frequency in the session (the real part X of U, the response at phase 0, as the displacements; the imaginary part, amplitude and phase as the harmonic contour fields; results.frame picks the frequency, results.xy plots a node's response against frequency) and replies with the frequencies and the largest displacement amplitude (`peak`: its node, frequency and amplitude). An undamped model (no α, β or η in the step and no dashpots) warns that its response near a natural frequency is unbounded; a frequency within round-off of one is refused, naming it. `max_result_values` may only be lowered (the real and imaginary parts at every node and frequency); `max_factor_entries` counts each complex factor entry twice (16 bytes); `max_dofs` and `threads` as for solve.static"#,
+    params: r#"{"step": "Shake", "mass": "consistent|lumped", "max_dofs": 6000000, "max_factor_entries": 400000000, "max_iterations": 3000, "max_result_values": 50000000, "threads": 8} — the steady-state response of a harmonic step (the only one when `step` is left out) at every frequency of its sweep: in direct mode (default), each load of the step acts as F cos(ωt + φ) (φ its phase in the step's `phases`, else 0), and (K(1 + iη) + iω(αM + βK + C) − ω²M) U = Σ F e^{iφ} is solved at each frequency with the step's Rayleigh (α, β) and structural (η) damping and the model's dashpots (C), on one symbolic factorization of the complex-symmetric LDLᵀ; in modal mode (`method: {"type": "modal", ...}`), the lowest mass-normalized modes are extracted once (up to `max_iterations` Lanczos vectors) and superposed with optional uniform or per-mode critical damping ζ_r and optional uniform rigid-base excitation (`base_excitation`: acceleration, velocity or displacement, reporting relative or total motion) alongside any active loads (dashpots are refused in modal mode; nonzero prescribed displacement BCs remain refused). Keeps a frame per frequency in the session (the real part X of U, the response at phase 0, as the displacements; the imaginary part, amplitude and phase as the harmonic contour fields; results.frame picks the frequency, results.xy plots a node's response against frequency) and replies with the frequencies and the largest displacement amplitude (`peak`: its node, frequency and amplitude). An undamped model warns that its response near a natural frequency is unbounded; a frequency within round-off of one is refused, naming it. `max_result_values` may only be lowered (the real and imaginary parts at every node and frequency); `max_factor_entries` counts each complex factor entry twice (16 bytes) in direct mode; `max_dofs` and `threads` as for solve.static"#,
     form: Some(super::forms::SOLVE_HARMONIC),
     kind: CommandKind::Model,
     requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
@@ -6087,6 +6087,72 @@ pub(crate) mod tests {
                 }
                 Ok(reply) => panic!("{id} {p} was accepted: {reply}"),
             }
+        }
+    }
+
+    #[test]
+    fn modal_harmonic_base_excitation_solves_through_commands_and_units() {
+        let mut s = Session::default();
+        s.execute("model.units", &json!({"system": "mm-t-s-N-MPa"})).unwrap();
+        // SDOF along X in mm-t-s-N-MPa: m = 2.5e-3 t (2.5 kg), k = 0.4 N/mm (400 N/m), ωₙ = √160 rad/s.
+        let k = 0.4_f64;
+        let m_t = 2.5e-3_f64;
+        let wn = (400.0_f64 / 2.5_f64).sqrt();
+        let fn_hz = wn / (2.0 * std::f64::consts::PI);
+        let zeta = 0.05_f64;
+        for (cmd, params) in [
+            ("mesh.node.add", json!({"label": 1, "xyz": [0, 0, 0]})),
+            ("mesh.node.add", json!({"label": 2, "xyz": [100, 0, 0]})),
+            ("model.set.create", json!({"name": "base", "nodes": [1]})),
+            ("model.set.create", json!({"name": "mass", "nodes": [2]})),
+            ("model.mass.create", json!({"name": "m", "target": {"set": "mass"}, "mass": m_t})),
+            (
+                "model.spring.create",
+                json!({"name": "kx", "type": "spring", "first": {"set": "base"}, "second": {"set": "mass"}, "direction": {"dof": 1}, "stiffness": k}),
+            ),
+            ("model.boundary_condition.create", json!({"name": "fix", "type": "fixed", "target": {"set": "base"}})),
+            (
+                "model.boundary_condition.create",
+                json!({"name": "guide", "type": "displacement", "target": {"set": "mass"}, "values": [null, 0, 0, null, null, null]}),
+            ),
+            (
+                "model.step.create",
+                json!({
+                    "name": "Shake",
+                    "procedure": {
+                        "type": "harmonic",
+                        "start_hz": fn_hz,
+                        "stop_hz": fn_hz,
+                        "points": 1,
+                        "method": {"type": "modal", "modes": 1, "modal_damping": [zeta]},
+                        "base_excitation": {"kind": "acceleration", "vector": ["1 G", 0, 0], "output": "relative"}
+                    },
+                    "boundary_conditions": ["fix", "guide"]
+                }),
+            ),
+        ] {
+            s.execute(cmd, &params).unwrap_or_else(|e| panic!("{cmd}: {e}"));
+        }
+        let solved = s.execute("solve.harmonic", &json!({"step": "Shake"})).unwrap();
+        let g_mm = fieldcraft_model::units::STANDARD_GRAVITY * 1000.0;
+        let expected_mm = g_mm / (2.0 * zeta * wn * wn);
+        let peak_mm = solved["peak"]["amplitude"].as_f64().unwrap();
+        assert!((peak_mm - expected_mm).abs() <= 1e-10 * expected_mm, "peak {peak_mm} mm vs {expected_mm} mm");
+        let probe = s.execute("solve.probe", &json!({"step": "Shake", "nodes": [2], "frame": 0})).unwrap();
+        assert!((probe["nodes"][0]["amplitude"][0].as_f64().unwrap() - expected_mm).abs() <= 1e-10 * expected_mm);
+        assert!((probe["nodes"][0]["phase"][0].as_f64().unwrap() - std::f64::consts::FRAC_PI_2).abs() <= 1e-10);
+        let xy = s.execute("results.xy", &json!({"step": "Shake", "y": {"field": "amplitude", "node": 2}})).unwrap();
+        assert!((xy["y"]["values"][0].as_f64().unwrap() - expected_mm).abs() <= 1e-10 * expected_mm);
+
+        // Hostile step / solver inputs never panic and preserve the model.
+        for bad in [
+            json!({"name": "Bad1", "procedure": {"type": "harmonic", "start_hz": 1, "stop_hz": 2, "points": 2, "method": {"type": "modal", "modes": 1, "damping_ratio": 0.02, "modal_damping": [0.02]}}}),
+            json!({"name": "Bad2", "procedure": {"type": "harmonic", "start_hz": 1, "stop_hz": 2, "points": 2, "method": {"type": "modal", "modes": 1}, "base_excitation": {"vector": [0, 0, 0]}}}),
+            json!({"name": "Bad3", "procedure": {"type": "harmonic", "start_hz": 1, "stop_hz": 2, "points": 2, "method": {"type": "modal", "modes": 0}}}),
+        ] {
+            let before = s.model.clone();
+            assert!(s.execute("model.step.create", &bad).is_err(), "{bad}");
+            assert_eq!(s.model, before);
         }
     }
 }

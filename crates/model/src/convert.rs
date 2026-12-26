@@ -561,7 +561,7 @@ impl Quantities for Step {
                 f(Q::Frequency, stop_hz);
             }
             Procedure::Harmonic(h) => {
-                let Harmonic { start_hz, stop_hz, points: _, spacing: _, damping, phases } = h;
+                let Harmonic { start_hz, stop_hz, points: _, spacing: _, damping, phases, method, base_excitation } = h;
                 f(Q::Frequency, start_hz);
                 f(Q::Frequency, stop_hz);
                 // α is a rate (per time unit), β a time; the loss factor has no unit.
@@ -569,6 +569,23 @@ impl Quantities for Step {
                 f(Q::StrainRate, alpha);
                 f(Q::Time, beta);
                 for LoadPhase { load: _, phase } in phases {
+                    f(Q::Angle, phase);
+                }
+                match method {
+                    HarmonicMethod::Direct {} => {}
+                    HarmonicMethod::Modal(ModalHarmonic { modes: _, min_hz, max_hz, damping_ratio: _, modal_damping: _ }) => {
+                        for v in [min_hz, max_hz].into_iter().flatten() {
+                            f(Q::Frequency, v);
+                        }
+                    }
+                }
+                if let Some(BaseExcitation { kind, vector, phase, output: _ }) = base_excitation {
+                    let q = match kind {
+                        BaseExcitationKind::Acceleration => Q::Acceleration,
+                        BaseExcitationKind::Velocity => Q::Velocity,
+                        BaseExcitationKind::Displacement => Q::Length,
+                    };
+                    each(vector, q, f);
                     f(Q::Angle, phase);
                 }
             }
@@ -1142,5 +1159,40 @@ mod tests {
         let close = |a: f64, b: f64| (a / b - 1.0).abs() < 1e-12;
         assert!(close(area, 1e3) && close(shear_y, 5e2) && close(shear_z, 6e2), "{profile:?}");
         assert!(close(iy, 2e6) && close(iz, 3e6) && close(torsion, 4e6), "{profile:?}");
+    }
+
+    #[test]
+    fn modal_harmonic_and_base_excitation_convert_by_quantity() {
+        let mut m = Model::default();
+        let make_step = |name: &str, kind: BaseExcitationKind, val: f64| {
+            Step::new(
+                name,
+                Procedure::Harmonic(Harmonic {
+                    method: HarmonicMethod::Modal(ModalHarmonic {
+                        modes: 4,
+                        min_hz: Some(2.0),
+                        max_hz: Some(200.0),
+                        damping_ratio: Some(0.02),
+                        modal_damping: Vec::new(),
+                    }),
+                    base_excitation: Some(BaseExcitation { kind, vector: [val, 0.0, 0.0], phase: 1.0, output: BaseOutput::Relative }),
+                    ..Harmonic::new(5.0, 50.0, 10)
+                }),
+            )
+        };
+        m.add_step(make_step("Acc", BaseExcitationKind::Acceleration, 9.81), None).unwrap();
+        m.add_step(make_step("Vel", BaseExcitationKind::Velocity, 0.5), None).unwrap();
+        m.add_step(make_step("Disp", BaseExcitationKind::Displacement, 0.002), None).unwrap();
+
+        let mm = crate::units::DisplaySystem::new(crate::units::Preset::MmTonneS);
+        let shown = m.converted(&|q, v| mm.express(q, v).ok()).unwrap();
+        for (name, expected_vec) in [("Acc", 9810.0), ("Vel", 500.0), ("Disp", 2.0)] {
+            let Procedure::Harmonic(h) = &shown.step(name).unwrap().procedure else { panic!("harmonic") };
+            let b = h.base_excitation.as_ref().unwrap();
+            assert!((b.vector[0] - expected_vec).abs() < 1e-9, "{name}: {:?}", b.vector);
+            assert!((b.phase - 1.0).abs() < 1e-12);
+        }
+        let back = shown.from_converted(&shown, &m, &|q, v| mm.to_si(q, v).ok()).unwrap();
+        assert_eq!(back, m);
     }
 }

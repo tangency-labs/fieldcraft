@@ -923,7 +923,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Harmonic",
         Steps,
         "Steps",
-        "A steady-state harmonic step: the response to loads varying as F cos(ωt + φ) over a frequency sweep, with Rayleigh, structural and dashpot damping",
+        "A steady-state harmonic step: the response to loads or uniform base excitation over a frequency sweep (direct or modal superposition), with Rayleigh, structural, modal and dashpot damping",
         "model.step.create",
         r#"{"procedure": {"type": "harmonic"}}"#,
     )

@@ -585,7 +585,7 @@ impl Form<'_> {
                 let (selected, labels) = choice_rows(f, options, current);
                 fields::combo(ui, id, selected, &labels, fill(ui)).map(|i| options.get(i).map_or(Value::Null, |(v, _)| json!(v)))
             }
-            Kind::Vector { labels, nullable, .. } => self.vector(ui, id, value, f, labels, nullable, None),
+            Kind::Vector { labels, nullable, .. } => self.vector(ui, id, value, f, parent, labels, nullable, None),
             Kind::Tuple { labels, whole, .. } => self.tuple(ui, id, value, labels, whole),
             Kind::Ref(c) => self.reference(ui, id, path, value, c, f),
             Kind::RefList(c) => self.reference_list(ui, path, value, c),
@@ -720,6 +720,7 @@ impl Form<'_> {
         id: Id,
         value: Option<&Value>,
         f: &Field,
+        parent: Option<&Value>,
         labels: &[&str],
         nullable: bool,
         cells: Option<f32>,
@@ -732,7 +733,7 @@ impl Form<'_> {
         };
         let mut next = current.clone();
         let mut changed = false;
-        let unit = f.unit_label(self.cx.units);
+        let unit = f.dim().and_then(|d| d.unit_in(self.cx.units, parent));
         // Up to three components share a line when each still shows a value such as -12000
         // whole; otherwise each takes a line of its own.
         let gap = 3.0;
@@ -1494,7 +1495,7 @@ impl Form<'_> {
                     if kit::button(ui, "×", kit::Button::Small).backing_on_hover_text("Remove this row").clicked() {
                         remove = Some(i);
                     }
-                    if let Some(v) = self.vector(ui, id.with(i), Some(p), f, columns, false, Some(cell))
+                    if let Some(v) = self.vector(ui, id.with(i), Some(p), f, None, columns, false, Some(cell))
                         && let Some(slot) = next.get_mut(i)
                     {
                         *slot = v;
@@ -1573,7 +1574,7 @@ impl Form<'_> {
                 });
             }
             if split {
-                if let Some(v) = self.vector(ui, id.with("axes"), value, f, labels, false, None) {
+                if let Some(v) = self.vector(ui, id.with("axes"), value, f, None, labels, false, None) {
                     out = Some(v);
                 }
             } else {

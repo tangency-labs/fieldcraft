@@ -331,7 +331,8 @@ fn errors_name_the_problem() {
     let (_, x, y) = response(&r, 0, 0)[0];
     assert!(((x * x + y * y).sqrt() - 1.0 / (0.1 * w)).abs() < 1e-9 / (0.1 * w));
 
-    // A prescribed motion (base excitation) is refused by the model check and the solver.
+    // A nonzero prescribed displacement BC is refused by the model check and the solver, pointing
+    // to `base_excitation` with `method: "modal"`.
     let mut moved = bar(Harmonic::new(10.0, 10.0, 1));
     moved
         .add_boundary_condition(
@@ -341,7 +342,7 @@ fn errors_name_the_problem() {
         .unwrap();
     moved.set_boundary_condition_active("Shake", "shake", true).unwrap();
     let e = solve_harmonic(&moved, Some("Shake"), &HarmonicOptions::default(), &Limits::default()).unwrap_err().to_string();
-    assert!(e.contains("base excitation") && e.contains("not supported yet"), "{e}");
+    assert!(e.contains("not supported yet") && e.contains("base_excitation") && e.contains("modal"), "{e}");
 
     let m = bar(Harmonic::new(10.0, 100.0, 10));
     let options = HarmonicOptions::default();
@@ -366,4 +367,558 @@ fn errors_name_the_problem() {
     fieldcraft_model::progress::scoped(Some(progress), || {
         assert!(matches!(solve_harmonic(&m, Some("Shake"), &options, &Limits::default()), Err(Error::Model(fieldcraft_model::Error::Cancelled))));
     });
+}
+
+/// Build an SDOF spring–mass oscillator shaken through its fixed base (node 1 fixed, node 2 with
+/// mass `m` along X connected to node 1 by spring `k`, Y/Z held on node 2).
+fn base_sdof(k: f64, m: f64, harmonic: Harmonic) -> Model {
+    let mut model = Model::default();
+    model.set_node(1, [0.0, 0.0, 0.0]).unwrap();
+    model.set_node(2, [1.0, 0.0, 0.0]).unwrap();
+    model.add_set("base", Set { nodes: vec![1], ..Set::default() }).unwrap();
+    model.add_set("mass", Set { nodes: vec![2], ..Set::default() }).unwrap();
+    model
+        .add_spring(
+            "kx",
+            Spring::Spring {
+                first: Target::Set("base".into()),
+                second: Some(Target::Set("mass".into())),
+                direction: Direction::Dof(1),
+                stiffness: k,
+            },
+        )
+        .unwrap();
+    model.add_mass("m", PointMass { target: Target::Set("mass".into()), mass: Some(Mass::Isotropic(m)), inertia: None }).unwrap();
+    model.add_boundary_condition("fix", BoundaryCondition::Fixed { target: Target::Set("base".into()) }).unwrap();
+    model
+        .add_boundary_condition(
+            "guide",
+            BoundaryCondition::Displacement { target: Target::Set("mass".into()), values: [None, Some(0.0), Some(0.0), None, None, None] },
+        )
+        .unwrap();
+    let mut step = Step::new("Shake", Procedure::Harmonic(harmonic));
+    step.boundary_conditions = ["fix".into(), "guide".into()].into();
+    model.add_step(step, None).unwrap();
+    model
+}
+
+/// Complex division `(a + ib) / (c + id)`.
+fn cdiv((ar, ai): (f64, f64), (cr, ci): (f64, f64)) -> (f64, f64) {
+    let d = cr * cr + ci * ci;
+    ((ar * cr + ai * ci) / d, (ai * cr - ar * ci) / d)
+}
+
+/// SDOF oscillator shaken by the base (acceleration, displacement relative & total, velocity):
+/// every frequency matches the exact closed-form amplitude and phase to 1e-12.
+#[test]
+fn sdof_base_excitation_amplitude_and_phase_exact() {
+    let (k, m, zeta) = (400.0_f64, 2.5_f64, 0.05_f64);
+    let wn = (k / m).sqrt();
+    let fn_hz = wn / (2.0 * PI);
+
+    // 1. Base acceleration a_b cos(ωt + φ) with relative displacement output.
+    let (ab, phase) = (4.0_f64, 0.35_f64);
+    let modal = ModalHarmonic { damping_ratio: Some(zeta), ..ModalHarmonic::new(1) };
+    let h_acc = Harmonic {
+        spacing: Spacing::Log,
+        method: HarmonicMethod::Modal(modal.clone()),
+        base_excitation: Some(BaseExcitation { kind: BaseExcitationKind::Acceleration, vector: [ab, 0.0, 0.0], phase, output: BaseOutput::Relative }),
+        ..Harmonic::new(0.5, 8.0, 9)
+    };
+    let r_acc = solve(&base_sdof(k, m, h_acc), "Shake");
+    let mass_idx = r_acc.nodes.binary_search(&2).unwrap();
+    let base_idx = r_acc.nodes.binary_search(&1).unwrap();
+    for (f, x, y) in response(&r_acc, mass_idx, 0) {
+        let w = 2.0 * PI * f;
+        let num = (-ab * phase.cos(), -ab * phase.sin());
+        let den = (wn * wn - w * w, 2.0 * zeta * wn * w);
+        let (want_x, want_y) = cdiv(num, den);
+        let (want_amp, want_phase) = fieldcraft_solver::harmonic::amplitude_and_phase(want_x, want_y);
+        let (got_amp, got_phase) = fieldcraft_solver::harmonic::amplitude_and_phase(x, y);
+        assert!((got_amp - want_amp).abs() <= 1e-12 * want_amp, "acc {f} Hz: {got_amp} vs {want_amp}");
+        assert!((got_phase - want_phase).abs() <= 1e-12, "acc {f} Hz phase: {got_phase} vs {want_phase}");
+    }
+    assert!(r_acc.frames.iter().all(|f| f.displacement[base_idx] == [0.0; 3] && f.displacement_imag[base_idx] == [0.0; 3]));
+
+    // At resonance, |U_rel| = a_b / (2 ζ ω_n²).
+    let h_res = Harmonic {
+        method: HarmonicMethod::Modal(modal.clone()),
+        base_excitation: Some(BaseExcitation {
+            kind: BaseExcitationKind::Acceleration,
+            vector: [ab, 0.0, 0.0],
+            phase: 0.0,
+            output: BaseOutput::Relative,
+        }),
+        ..Harmonic::new(fn_hz, fn_hz, 1)
+    };
+    let r_res = solve(&base_sdof(k, m, h_res), "Shake");
+    let (_, x, y) = response(&r_res, mass_idx, 0)[0];
+    let (amp, ph) = fieldcraft_solver::harmonic::amplitude_and_phase(x, y);
+    let want_res = ab / (2.0 * zeta * wn * wn);
+    assert!((amp - want_res).abs() <= 1e-12 * want_res, "resonance {amp} vs {want_res}");
+    assert!((ph - PI / 2.0).abs() <= 1e-12, "resonance phase {ph} vs π/2");
+
+    // 2. Base displacement u_b cos(ωt): relative and total (transmissibility) outputs.
+    let ub = 0.01_f64;
+    for output in [BaseOutput::Relative, BaseOutput::Total] {
+        let h_disp = Harmonic {
+            spacing: Spacing::Log,
+            method: HarmonicMethod::Modal(modal.clone()),
+            base_excitation: Some(BaseExcitation { kind: BaseExcitationKind::Displacement, vector: [ub, 0.0, 0.0], phase: 0.0, output }),
+            ..Harmonic::new(0.5, 8.0, 9)
+        };
+        let r = solve(&base_sdof(k, m, h_disp), "Shake");
+        for (f, x, y) in response(&r, mass_idx, 0) {
+            let w = 2.0 * PI * f;
+            let (want_x, want_y) = match output {
+                BaseOutput::Relative => cdiv((w * w * ub, 0.0), (wn * wn - w * w, 2.0 * zeta * wn * w)),
+                BaseOutput::Total => cdiv((wn * wn * ub, 2.0 * zeta * wn * w * ub), (wn * wn - w * w, 2.0 * zeta * wn * w)),
+            };
+            let (want_amp, want_phase) = fieldcraft_solver::harmonic::amplitude_and_phase(want_x, want_y);
+            let (got_amp, got_phase) = fieldcraft_solver::harmonic::amplitude_and_phase(x, y);
+            assert!((got_amp - want_amp).abs() <= 1e-12 * want_amp, "{output:?} {f} Hz: {got_amp} vs {want_amp}");
+            assert!((got_phase - want_phase).abs() <= 1e-12, "{output:?} {f} Hz phase: {got_phase} vs {want_phase}");
+        }
+        // In Total output, the fixed base node moves rigidly by [ub, 0, 0].
+        if output == BaseOutput::Total {
+            assert!(r.frames.iter().all(|fr| (fr.displacement[base_idx][0] - ub).abs() <= 1e-15 && fr.displacement_imag[base_idx][0] == 0.0));
+        }
+    }
+
+    // 3. Base velocity v_b cos(ωt): relative displacement U_rel = -i ω v_b / (ω_n² - ω² + 2i ζ ω_n ω).
+    let vb = 0.5_f64;
+    let h_vel = Harmonic {
+        method: HarmonicMethod::Modal(modal),
+        base_excitation: Some(BaseExcitation {
+            kind: BaseExcitationKind::Velocity,
+            vector: [vb, 0.0, 0.0],
+            phase: 0.0,
+            output: BaseOutput::Relative,
+        }),
+        ..Harmonic::new(0.5, 8.0, 5)
+    };
+    let r_vel = solve(&base_sdof(k, m, h_vel), "Shake");
+    for (f, x, y) in response(&r_vel, mass_idx, 0) {
+        let w = 2.0 * PI * f;
+        let (want_x, want_y) = cdiv((0.0, -w * vb), (wn * wn - w * w, 2.0 * zeta * wn * w));
+        let (want_amp, want_phase) = fieldcraft_solver::harmonic::amplitude_and_phase(want_x, want_y);
+        let (got_amp, got_phase) = fieldcraft_solver::harmonic::amplitude_and_phase(x, y);
+        assert!((got_amp - want_amp).abs() <= 1e-12 * want_amp, "vel {f} Hz");
+        assert!((got_phase - want_phase).abs() <= 1e-12, "vel {f} Hz phase");
+    }
+}
+
+/// Cantilever beam (20 Beam2 elements) shaken at the base along Z with distinct per-mode damping
+/// ratios ζ_r: matches the exact modal superposition sum at every mode and shows each mode's own
+/// resonance peak and quality factor.
+#[test]
+fn cantilever_base_excitation_with_per_mode_damping() {
+    let length = 2.0;
+    let n_elem = 20u32;
+    let dx = length / f64::from(n_elem);
+    let build = |procedure: Procedure| -> Model {
+        let mut model = Model::default();
+        for i in 0..=n_elem {
+            model.set_node(i + 1, [f64::from(i) * dx, 0.0, 0.0]).unwrap();
+        }
+        for i in 1..=n_elem {
+            model.set_element(i, ElementKind::Beam2, vec![i, i + 1]).unwrap();
+        }
+        model.add_set("all", Set { elements: (1..=n_elem).collect(), ..Set::default() }).unwrap();
+        model.add_set("root", Set { nodes: vec![1], ..Set::default() }).unwrap();
+        model
+            .add_material(
+                "Steel",
+                Material { elastic: Some(Elastic::Isotropic { young: 2.0e11, poisson: 0.3 }), density: Some(7850.0), ..Material::default() },
+            )
+            .unwrap();
+        // Slender rectangular section (width 0.1 along Y, height 0.04 along Z): lowest two modes
+        // are both Z-bending (f1 and f2 separated from Y-bending).
+        model
+            .add_section(
+                "beam",
+                Section {
+                    set: "all".into(),
+                    material: "Steel".into(),
+                    kind: SectionKind::Beam { profile: BeamProfile::Rectangle { width: 0.1, height: 0.04 }, orientation: [0.0, 1.0, 0.0] },
+                    formulation: Formulation::default(),
+                    reference_point: None,
+                },
+            )
+            .unwrap();
+        model.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
+        let mut step = Step::new("Shake", procedure);
+        step.boundary_conditions.insert("clamp".into());
+        model.add_step(step, None).unwrap();
+        model
+    };
+
+    let freq_model = build(Procedure::Frequency { modes: 6, min_hz: None, max_hz: None });
+    let modes = solve_frequency(&freq_model, Some("Shake"), &FrequencyOptions::default(), &Limits::default()).unwrap();
+    // Mode 0 is 1st Z-bending, mode 2 is 2nd Z-bending (mode 1 is 1st Y-bending).
+    let z_modes: Vec<usize> = modes.modes.iter().enumerate().filter(|(_, m)| m.participation[2].abs() > 1e-6).map(|(i, _)| i).collect();
+    assert!(z_modes.len() >= 2, "expected at least 2 Z-bending modes");
+    let (m1, m2) = (z_modes[0], z_modes[1]);
+    let (f1, f2) = (modes.modes[m1].frequency, modes.modes[m2].frequency);
+
+    let mut per_mode = vec![0.04; 6];
+    per_mode[m1] = 0.01;
+    per_mode[m2] = 0.02;
+    let az = 9.81;
+
+    // Evaluate at f1, midpoint, f2, and above f2.
+    let mid_hz = 0.5 * (f1 + f2);
+    let mut harm = build(Procedure::Harmonic(Harmonic {
+        method: HarmonicMethod::Modal(ModalHarmonic { modal_damping: per_mode.clone(), ..ModalHarmonic::new(6) }),
+        base_excitation: Some(BaseExcitation {
+            kind: BaseExcitationKind::Acceleration,
+            vector: [0.0, 0.0, az],
+            phase: 0.0,
+            output: BaseOutput::Relative,
+        }),
+        ..Harmonic::new(f1, 1.2 * f2, 2)
+    }));
+    // Solve once at f1 and once at f2 for exact frequency checks, plus a sweep over f1 ± 10%.
+    let solve_at = |f: f64| {
+        let mut hm = harm.clone();
+        let mut step = hm.step("Shake").unwrap().clone();
+        let Procedure::Harmonic(h) = &mut step.procedure else { unreachable!() };
+        h.start_hz = f;
+        h.stop_hz = f;
+        h.points = 1;
+        hm.replace_step(step).unwrap();
+        solve(&hm, "Shake")
+    };
+
+    let tip_idx = modes.nodes.binary_search(&(n_elem + 1)).unwrap();
+    for (label, f) in [("f1", f1), ("mid", mid_hz), ("f2", f2)] {
+        let r = solve_at(f);
+        let (_, gx, gy) = response(&r, tip_idx, 2)[0];
+        let w = 2.0 * PI * f;
+        let (mut wx, mut wy) = (0.0, 0.0);
+        for (idx, mode) in modes.modes.iter().enumerate() {
+            let wr = 2.0 * PI * mode.frequency;
+            let p = -az * mode.participation[2] * mode.shape[tip_idx][2];
+            let (rx, ry) = cdiv((p, 0.0), (wr * wr - w * w, 2.0 * per_mode[idx] * wr * w));
+            wx += rx;
+            wy += ry;
+        }
+        let want_amp = (wx * wx + wy * wy).sqrt();
+        let got_amp = (gx * gx + gy * gy).sqrt();
+        assert!((gx - wx).abs() <= 1e-10 * want_amp && (gy - wy).abs() <= 1e-10 * want_amp, "{label}: ({gx}, {gy}) vs ({wx}, {wy})");
+        eprintln!("cantilever base at {label} ({f:.2} Hz): |U_tip| = {got_amp:.6e} m");
+    }
+
+    // Verify per-mode damping actually governs mode 2 independently of mode 1: changing ζ_m2 from
+    // 0.02 to 0.005 multiplies the resonant peak at f2 by ~4×.
+    let r_heavy = solve_at(f2);
+    let mut per_mode_light = per_mode.clone();
+    per_mode_light[m2] = 0.005;
+    let mut step = harm.step("Shake").unwrap().clone();
+    if let Procedure::Harmonic(h) = &mut step.procedure {
+        h.start_hz = f2;
+        h.stop_hz = f2;
+        h.points = 1;
+        if let HarmonicMethod::Modal(m) = &mut h.method {
+            m.modal_damping = per_mode_light;
+        }
+    }
+    harm.replace_step(step).unwrap();
+    let r_light = solve(&harm, "Shake");
+    let (_, hx, hy) = response(&r_heavy, tip_idx, 2)[0];
+    let (_, lx, ly) = response(&r_light, tip_idx, 2)[0];
+    let amp_heavy = (hx * hx + hy * hy).sqrt();
+    let amp_light = (lx * lx + ly * ly).sqrt();
+    assert!((amp_light / amp_heavy - 4.0).abs() < 0.05, "per-mode Q ratio: {amp_light} vs 4 × {amp_heavy}");
+    assert!((ly.abs() / hy.abs() - 4.0).abs() < 0.02, "per-mode quadrature Q ratio: {ly} vs 4 × {hy}");
+}
+
+/// Modal harmonic with external loads matches direct harmonic when all modes and identical Rayleigh
+/// damping are used, is bit-for-bit identical across thread counts, and refuses unsupported cases.
+#[test]
+fn modal_harmonic_matches_direct_is_deterministic_and_refuses_bad_inputs() {
+    let damping = Damping { alpha: 0.4, beta: 1e-5, structural: 0.02 };
+    let mut m_direct = bar(Harmonic { damping, ..Harmonic::new(100.0, 500.0, 5) });
+    let mut m_modal = m_direct.clone();
+    let mut step = m_modal.step("Shake").unwrap().clone();
+    step.procedure =
+        Procedure::Harmonic(Harmonic { damping, method: HarmonicMethod::Modal(ModalHarmonic::new(40)), ..Harmonic::new(100.0, 500.0, 5) });
+    m_modal.replace_step(step).unwrap();
+
+    let direct = solve(&m_direct, "Shake");
+    let modal_1 = fieldcraft_parallel::with_threads(1, || solve(&m_modal, "Shake"));
+    let modal_4 = fieldcraft_parallel::with_threads(4, || solve(&m_modal, "Shake"));
+    assert_eq!(modal_1, modal_4);
+    let tip_idx = tip(&direct);
+    for (fd, fm) in direct.frames.iter().zip(&modal_1.frames) {
+        let (dx, dy) = (fd.displacement[tip_idx][0], fd.displacement_imag[tip_idx][0]);
+        let (mx, my) = (fm.displacement[tip_idx][0], fm.displacement_imag[tip_idx][0]);
+        let mag = (dx * dx + dy * dy).sqrt();
+        assert!((dx - mx).abs() <= 1e-4 * mag && (dy - my).abs() <= 1e-4 * mag, "{} Hz: direct ({dx}, {dy}) vs modal ({mx}, {my})", fd.frequency);
+    }
+
+    // Undamped modal harmonic at resonance refuses cleanly.
+    let (k, m) = (400.0_f64, 2.5_f64);
+    let fn_hz = (k / m).sqrt() / (2.0 * PI);
+    let undamped = base_sdof(
+        k,
+        m,
+        Harmonic {
+            method: HarmonicMethod::Modal(ModalHarmonic::new(1)),
+            base_excitation: Some(BaseExcitation {
+                kind: BaseExcitationKind::Acceleration,
+                vector: [1.0, 0.0, 0.0],
+                phase: 0.0,
+                output: BaseOutput::Relative,
+            }),
+            ..Harmonic::new(fn_hz, fn_hz, 1)
+        },
+    );
+    let err = solve_harmonic(&undamped, Some("Shake"), &HarmonicOptions::default(), &Limits::default()).unwrap_err();
+    assert!(matches!(&err, Error::Singular(msg) if msg.contains("unbounded")), "{err}");
+
+    // Dashpots refused in modal harmonic.
+    m_modal
+        .add_spring("c", Spring::Dashpot { first: Target::Set("tip".into()), second: None, direction: Direction::Dof(1), coefficient: 1.0 })
+        .unwrap();
+    let err = solve_harmonic(&m_modal, Some("Shake"), &HarmonicOptions::default(), &Limits::default()).unwrap_err();
+    assert!(matches!(&err, Error::NotSupported(msg) if msg.contains("dashpots")), "{err}");
+
+    // Too few modal_damping entries refused.
+    let mut s_few = m_direct.step("Shake").unwrap().clone();
+    s_few.procedure = Procedure::Harmonic(Harmonic {
+        method: HarmonicMethod::Modal(ModalHarmonic { modal_damping: vec![0.02], ..ModalHarmonic::new(40) }),
+        ..Harmonic::new(100.0, 100.0, 1)
+    });
+    m_direct.replace_step(s_few).unwrap();
+    let err = solve_harmonic(&m_direct, Some("Shake"), &HarmonicOptions::default(), &Limits::default()).unwrap_err();
+    assert!(matches!(&err, Error::Invalid(msg) if msg.contains("modal_damping has 1 entries")), "{err}");
+
+    // Direct method with base_excitation refused.
+    let mut bad_direct = base_sdof(
+        k,
+        m,
+        Harmonic {
+            base_excitation: Some(BaseExcitation {
+                kind: BaseExcitationKind::Acceleration,
+                vector: [1.0, 0.0, 0.0],
+                phase: 0.0,
+                output: BaseOutput::Relative,
+            }),
+            ..Harmonic::new(1.0, 1.0, 1)
+        },
+    );
+    let err = solve_harmonic(&bad_direct, Some("Shake"), &HarmonicOptions::default(), &Limits::default()).unwrap_err();
+    assert!(err.to_string().contains("modal superposition"), "{err}");
+    // Model check catches direct + base_excitation as an error too.
+    assert!(bad_direct.resolve().is_err());
+    // Replacing with modal works.
+    let mut s_ok = bad_direct.step("Shake").unwrap().clone();
+    if let Procedure::Harmonic(h) = &mut s_ok.procedure {
+        h.method = HarmonicMethod::Modal(ModalHarmonic { damping_ratio: Some(0.02), ..ModalHarmonic::new(1) });
+    }
+    bad_direct.replace_step(s_ok).unwrap();
+    assert!(solve_harmonic(&bad_direct, Some("Shake"), &HarmonicOptions::default(), &Limits::default()).is_ok());
+}
+
+/// Truncated or `min_hz`-windowed modal base excitation reports the captured effective modal
+/// mass share when below `EFFECTIVE_MASS_WARNING_THRESHOLD`, while a basis capturing ≥ 90% stays
+/// silent; supported wide-spectrum elastic modes (`shift == 0`) are never misclassified as rigid,
+/// and a free body with only rigid-body modes extracted is cleanly classified as rigid.
+#[test]
+fn truncated_modal_base_excitation_warns_of_effective_mass_and_classifies_rigid_modes() {
+    // Planar Euler-Bernoulli cantilever (20 beam2 elements, Uz & Ry free only): mode 1 carries
+    // 61.3% of Z mass, modes 1..=6 carry 93.3% (≥ 90%).
+    let n_elem = 20u32;
+    let length = 1.0;
+    let dx = length / f64::from(n_elem);
+    let build_cantilever = |modal: ModalHarmonic| -> Model {
+        let mut model = Model::default();
+        for i in 0..=n_elem {
+            model.set_node(i + 1, [f64::from(i) * dx, 0.0, 0.0]).unwrap();
+        }
+        for i in 1..=n_elem {
+            model.set_element(i, ElementKind::Beam2, vec![i, i + 1]).unwrap();
+        }
+        model.add_set("all", Set { elements: (1..=n_elem).collect(), ..Set::default() }).unwrap();
+        model.add_set("nodes", Set { nodes: (1..=n_elem + 1).collect(), ..Set::default() }).unwrap();
+        model.add_set("root", Set { nodes: vec![1], ..Set::default() }).unwrap();
+        model
+            .add_material(
+                "Steel",
+                Material { elastic: Some(Elastic::Isotropic { young: 2.0e11, poisson: 0.3 }), density: Some(7850.0), ..Material::default() },
+            )
+            .unwrap();
+        model
+            .add_section(
+                "beam",
+                Section {
+                    set: "all".into(),
+                    material: "Steel".into(),
+                    kind: SectionKind::Beam { profile: BeamProfile::Rectangle { width: 0.04, height: 0.02 }, orientation: [0.0, 1.0, 0.0] },
+                    formulation: Formulation { beam_theory: BeamTheory::EulerBernoulli, ..Formulation::default() },
+                    reference_point: None,
+                },
+            )
+            .unwrap();
+        model
+            .add_boundary_condition(
+                "plane",
+                BoundaryCondition::Displacement {
+                    target: Target::Set("nodes".into()),
+                    values: [Some(0.0), Some(0.0), None, Some(0.0), None, Some(0.0)],
+                },
+            )
+            .unwrap();
+        model.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
+        let mut step = Step::new(
+            "Shake",
+            Procedure::Harmonic(Harmonic {
+                method: HarmonicMethod::Modal(modal),
+                base_excitation: Some(BaseExcitation {
+                    kind: BaseExcitationKind::Acceleration,
+                    vector: [0.0, 0.0, 1.0],
+                    phase: 0.0,
+                    output: BaseOutput::Relative,
+                }),
+                ..Harmonic::new(10.0, 10.0, 1)
+            }),
+        );
+        step.boundary_conditions = ["plane".into(), "clamp".into()].into();
+        model.add_step(step, None).unwrap();
+        model
+    };
+
+    // 1. Truncated to 1 mode (~61.3% along Z < 90%): warns with exact axis share.
+    let one_mode = solve(&build_cantilever(ModalHarmonic { damping_ratio: Some(0.02), ..ModalHarmonic::new(1) }), "Shake");
+    assert!(
+        one_mode.warnings.iter().any(|w| w.contains("Z: 61.3%") && w.contains("below 90% along Z")),
+        "expected effective mass warning for 1-mode cantilever: {:?}",
+        one_mode.warnings
+    );
+
+    // 2. min_hz = 25 Hz drops the 16.3 Hz fundamental mode (~32.9% captured over modes 2..=7 < 90%).
+    let windowed = solve(&build_cantilever(ModalHarmonic { min_hz: Some(25.0), damping_ratio: Some(0.02), ..ModalHarmonic::new(6) }), "Shake");
+    assert!(
+        windowed.warnings.iter().any(|w| w.contains("Z: 32.9%") && w.contains("below 90% along Z")),
+        "expected effective mass warning when min_hz drops low modes: {:?}",
+        windowed.warnings
+    );
+
+    // 3. 6 planar Z-bending modes (~93.3% ≥ 90%): no effective mass truncation warning.
+    let sufficient = solve(&build_cantilever(ModalHarmonic { damping_ratio: Some(0.02), ..ModalHarmonic::new(6) }), "Shake");
+    assert!(
+        !sufficient.warnings.iter().any(|w| w.contains("total translational mass")),
+        "unexpected effective mass warning at 93.3%: {:?}",
+        sufficient.warnings
+    );
+
+    // 4. Supported wide-spectrum model (λ_1 = 1, λ_2 = 1e10, so λ_1 / λ_2 = 1e-10 < TOLERANCE):
+    // K_ff is positive definite (shift == 0), so mode 1 is elastic and responds accurately.
+    let mut wide = Model::default();
+    wide.set_node(1, [0.0, 0.0, 0.0]).unwrap();
+    wide.set_node(2, [1.0, 0.0, 0.0]).unwrap();
+    wide.set_node(3, [2.0, 0.0, 0.0]).unwrap();
+    wide.add_set("base", Set { nodes: vec![1], ..Set::default() }).unwrap();
+    wide.add_set("soft", Set { nodes: vec![2], ..Set::default() }).unwrap();
+    wide.add_set("stiff", Set { nodes: vec![3], ..Set::default() }).unwrap();
+    wide.add_set("free", Set { nodes: vec![2, 3], ..Set::default() }).unwrap();
+    wide.add_spring(
+        "k_soft",
+        Spring::Spring { first: Target::Set("base".into()), second: Some(Target::Set("soft".into())), direction: Direction::Dof(1), stiffness: 1.0 },
+    )
+    .unwrap();
+    wide.add_spring(
+        "k_stiff",
+        Spring::Spring {
+            first: Target::Set("base".into()),
+            second: Some(Target::Set("stiff".into())),
+            direction: Direction::Dof(1),
+            stiffness: 1.0e10,
+        },
+    )
+    .unwrap();
+    wide.add_mass("m_soft", PointMass { target: Target::Set("soft".into()), mass: Some(Mass::Isotropic(1.0)), inertia: None }).unwrap();
+    wide.add_mass("m_stiff", PointMass { target: Target::Set("stiff".into()), mass: Some(Mass::Isotropic(1.0)), inertia: None }).unwrap();
+    wide.add_boundary_condition("fix", BoundaryCondition::Fixed { target: Target::Set("base".into()) }).unwrap();
+    wide.add_boundary_condition(
+        "guide",
+        BoundaryCondition::Displacement { target: Target::Set("free".into()), values: [None, Some(0.0), Some(0.0), None, None, None] },
+    )
+    .unwrap();
+    let f_test = 1.0 / (2.0 * PI); // ω = 1 rad/s = ω_1 of soft mode
+    let zeta = 0.05;
+    let mut wide_step = Step::new(
+        "Shake",
+        Procedure::Harmonic(Harmonic {
+            method: HarmonicMethod::Modal(ModalHarmonic { damping_ratio: Some(zeta), ..ModalHarmonic::new(2) }),
+            base_excitation: Some(BaseExcitation {
+                kind: BaseExcitationKind::Acceleration,
+                vector: [1.0, 0.0, 0.0],
+                phase: 0.0,
+                output: BaseOutput::Relative,
+            }),
+            ..Harmonic::new(f_test, f_test, 1)
+        }),
+    );
+    wide_step.boundary_conditions = ["fix".into(), "guide".into()].into();
+    wide.add_step(wide_step, None).unwrap();
+    let r_wide = solve(&wide, "Shake");
+    assert!(!r_wide.warnings.iter().any(|w| w.contains("rigid-body")), "supported soft mode must not be skipped: {:?}", r_wide.warnings);
+    let soft_idx = r_wide.nodes.binary_search(&2).unwrap();
+    let (_, rx, ry) = response(&r_wide, soft_idx, 0)[0];
+    let (amp, _) = fieldcraft_solver::harmonic::amplitude_and_phase(rx, ry);
+    let want = 1.0 / (2.0 * zeta); // |U_rel| = a_b / (2 ζ ω_1²) = 10.0 m
+    assert!((amp - want).abs() <= 1e-10 * want, "soft supported mode amplitude {amp} vs {want}");
+
+    // 5. Free-free 1D-guided bar with `modes: 1` (only the rigid translation is extracted):
+    // rigid_eigenvalue_floor classifies it as rigid even with no elastic mode in the basis.
+    let mut free_bar = Model::default();
+    let n_rod = 10u32;
+    for i in 0..=n_rod {
+        free_bar.set_node(i + 1, [L * f64::from(i) / f64::from(n_rod), 0.0, 0.0]).unwrap();
+    }
+    for i in 1..=n_rod {
+        free_bar.set_element(i, ElementKind::Rod2, vec![i, i + 1]).unwrap();
+    }
+    free_bar.add_set("bar", Set { elements: (1..=n_rod).collect(), ..Set::default() }).unwrap();
+    free_bar.add_set("line", Set { nodes: (1..=n_rod + 1).collect(), ..Set::default() }).unwrap();
+    free_bar
+        .add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: E, poisson: 0.3 }), density: Some(RHO), ..Material::default() })
+        .unwrap();
+    free_bar
+        .add_section(
+            "bar",
+            Section {
+                set: "bar".into(),
+                material: "Steel".into(),
+                kind: SectionKind::Rod { area: AREA },
+                formulation: Formulation::default(),
+                reference_point: None,
+            },
+        )
+        .unwrap();
+    free_bar
+        .add_boundary_condition(
+            "line",
+            BoundaryCondition::Displacement { target: Target::Set("line".into()), values: [None, Some(0.0), Some(0.0), None, None, None] },
+        )
+        .unwrap();
+    let mut free_step = Step::new(
+        "Shake",
+        Procedure::Harmonic(Harmonic {
+            method: HarmonicMethod::Modal(ModalHarmonic { damping_ratio: Some(0.02), ..ModalHarmonic::new(1) }),
+            base_excitation: Some(BaseExcitation {
+                kind: BaseExcitationKind::Acceleration,
+                vector: [1.0, 0.0, 0.0],
+                phase: 0.0,
+                output: BaseOutput::Relative,
+            }),
+            ..Harmonic::new(10.0, 10.0, 1)
+        }),
+    );
+    free_step.boundary_conditions.insert("line".into());
+    free_bar.add_step(free_step, None).unwrap();
+    let err = solve_harmonic(&free_bar, Some("Shake"), &HarmonicOptions::default(), &Limits::default()).unwrap_err();
+    assert!(matches!(&err, Error::Invalid(msg) if msg.contains("no elastic modes")), "{err}");
 }

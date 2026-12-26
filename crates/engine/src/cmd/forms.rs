@@ -11,8 +11,9 @@ use crate::schema::*;
 
 /// The smallest fan relaxation a form takes (the model takes any in (0, 1]).
 const MIN_FAN_RELAXATION: f64 = 1e-6; // unit-factors: a fraction per time step
-/// The smallest modal critical damping ratio a form takes.
+/// The smallest modal critical damping ratio a PSD form takes.
 const MIN_MODAL_DAMPING: f64 = 1e-6; // unit-factors: a dimensionless damping ratio
+const HARMONIC_MODAL_DAMPING_ITEM: Field = positive("", "ζ", D::None);
 /// The largest merge distance a form takes: a cap on hostile input, in the display unit it is typed in.
 const MAX_MERGE: f64 = 1.0e9; // unit-factors: a cap on a typed number, not a conversion
 
@@ -1965,6 +1966,45 @@ const PROCEDURE: Field = variants(
                 )
                 .help("Loads that lead or lag the others; a load not listed acts at phase 0.")
                 .hint("every load at phase 0"),
+                variants(
+                    "method",
+                    "Method",
+                    &[
+                        variant("direct", "Direct", &[]),
+                        variant(
+                            "modal",
+                            "Modal superposition",
+                            &[
+                                int("modes", "Modes", 1, 100_000).help("Number of natural modes to extract and superpose.").req(),
+                                positive("min_hz", "Minimum frequency", D::Hertz).help("Lowest natural frequency to include."),
+                                positive("max_hz", "Maximum frequency", D::Hertz).help("Highest natural frequency to include."),
+                                positive("damping_ratio", "Uniform damping ζ", D::None)
+                                    .help("Uniform critical damping ratio ζ ≥ 0 applied to every elastic mode (adds to Rayleigh and structural damping); omit when passing `modal_damping`.")
+                                    .hint("0.02"),
+                                list("modal_damping", "Per-mode damping", &HARMONIC_MODAL_DAMPING_ITEM, 10_000)
+                                    .help("Optional array of critical damping ratios ζ_r ≥ 0, one per mode."),
+                            ],
+                        ),
+                    ],
+                )
+                .help("Direct complex LDLᵀ at every frequency (default), or modal superposition over the lowest modes.")
+                .def(r#"{"type": "direct"}"#),
+                group(
+                    "base_excitation",
+                    "Base excitation",
+                    &[
+                        choice("kind", "Quantity", &[("acceleration", "Acceleration"), ("velocity", "Velocity"), ("displacement", "Displacement")])
+                            .help("Base motion quantity prescribed uniformly across all rigid translations.")
+                            .def("\"acceleration\""),
+                        xyz("vector", "Vector", D::BaseMotion).help("Uniform base-excitation amplitude vector [x, y, z].").req(),
+                        num("phase", "Phase", D::Of(Quantity::Angle)).help("Excitation phase φ: acts as vector cos(ωt + phase).").hint("0"),
+                        choice("output", "Output", &[("relative", "Relative to base"), ("total", "Total in space")])
+                            .help("Relative keeps held base nodes at zero; Total adds the rigid base motion u_base.")
+                            .def("\"relative\""),
+                    ],
+                )
+                .help("Uniform rigid-base harmonic shaking (modal superposition only; optional).")
+                .hint("none"),
             ],
         ),
         variant(
@@ -4144,6 +4184,7 @@ pub const SOLVE_HARMONIC: &[Field] = &[
         .def("\"consistent\""),
     MAX_DOFS,
     MAX_FACTOR,
+    int("max_iterations", "Max Lanczos vectors", 1, 3000).help("Cap on the Lanczos vectors for modal harmonic steps.").hint("3000"),
     int("max_result_values", "Max result values", 1, 50_000_000)
         .help("Cap on the result values kept: real and imaginary parts per node and frequency.")
         .hint("50000000"),

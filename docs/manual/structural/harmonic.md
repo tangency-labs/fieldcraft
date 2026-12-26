@@ -1,18 +1,20 @@
 # Harmonic response
 
 `solve.harmonic` computes the steady-state response of a structure to loads that vary as
-cos(ωt + φ), at every frequency of a sweep, by solving the damped equations of motion directly at
-each frequency. Each frequency's complex-symmetric matrix is factored by the sparse LDLᵀ on one
-symbolic factorization for the whole sweep. The damping comes from the step (Rayleigh's α and β,
-and structural damping η) and from the model's dashpots.
+cos(ωt + φ) and/or uniform rigid-base harmonic excitation, at every frequency of a sweep. It
+supports two methods: **direct** frequency response (factoring each frequency's complex-symmetric
+matrix by sparse LDLᵀ on one symbolic factorization, with Rayleigh α/β, structural η, and
+dashpots) and **modal superposition** (extracting the lowest mass-normalized modes once and
+superposing them with Rayleigh, structural, uniform or per-mode critical damping ζ_r, and
+optional uniform rigid-base excitation).
 
 | | |
 |---|---|
 | **Commands** | `solve.harmonic` (and `solve.run`); `results.xy` (x `frequency`), `results.frame`, `results.contour`, `solve.probe` (`frame`) |
-| **Step procedure** | `{"type": "harmonic", "start_hz", "stop_hz", "points", "spacing", "damping", "phases"}` |
+| **Step procedure** | `{"type": "harmonic", "start_hz", "stop_hz", "points", "spacing", "damping", "phases", "method"?, "base_excitation"?}` |
 | **Solver** | `crates/solver` (CPU, complex f64) |
-| **Method** | direct frequency response (Bathe 2014, §9.3.3), Rayleigh and structural damping (Craig & Kurdila 2006, §3.4 and §11.2), complex-symmetric LDLᵀ |
-| **Verified by** | `crates/solver/tests/harmonic.rs`, `harmonic_results_plot_against_frequency_and_reopen` |
+| **Method** | direct frequency response (Bathe 2014, §9.3.3), complex-symmetric LDLᵀ; or modal superposition with Rayleigh, structural, and per-mode damping and uniform base excitation (Craig & Kurdila 2006, §3.4, §11.2; Chopra 2017) |
+| **Verified by** | `crates/solver/tests/harmonic.rs`, `harmonic_results_plot_against_frequency_and_reopen`, `modal_harmonic_base_excitation_solves_through_commands_and_units`, `cargo xtask oracle --case harmonic-damped-oscillator`, `cargo xtask oracle --case harmonic-base-excitation-cantilever` |
 
 ## Synopsis
 
@@ -41,8 +43,10 @@ and structural damping η) and from the model's dashpots.
 | `damping.beta` | ≥ 0 | 0 | stiffness-proportional Rayleigh damping β (time units) |
 | `damping.structural` | ≥ 0 | 0 | structural (hysteretic) loss factor η |
 | `phases` | `[{"load", "phase"}]` | none | a load's phase φ in radians; each listed load must be one of the step's, listed once; the others have phase 0 |
-| `boundary_conditions` | names | none | held at zero; a nonzero prescribed motion is refused |
-| `loads` | names | none | the excitation, each as F cos(ωt + φ) |
+| `method` | `{"type": "direct"}` or `{"type": "modal", "modes", "min_hz"?, "max_hz"?, "damping_ratio"?, "modal_damping"?}` | `direct` | direct complex LDLᵀ at each frequency, or modal superposition over extracted mass-normalized modes with uniform `damping_ratio` or per-mode critical damping `modal_damping` |
+| `base_excitation` | `{"kind"?: "acceleration\|velocity\|displacement", "vector": [x, y, z], "phase"?, "output"?: "relative\|total"}` | none | uniform rigid-base harmonic shaking acting through modal participation factors `Γ_r = φ_rᵀ M r` (modal method only) |
+| `boundary_conditions` | names | none | held at zero; a nonzero prescribed displacement BC is refused |
+| `loads` | names | none | external excitation, each as F cos(ωt + φ) |
 
 A load's phase is renamed with the load and dropped when the load leaves the step. Temperature
 loads are refused by the solve, and so is contact.
@@ -83,30 +87,55 @@ with −sin ωt. Component j moves as |U_j| cos(ωt + θ_j), with amplitude |U_j
 and phase θ_j = atan2(Y_j, X_j); the displacement's amplitude is √(Σ_j |U_j|²).
 
 The matrix is complex symmetric (equal to its transpose, not Hermitian) and indefinite above the
-first natural frequency. It is factored by the supernodal LDLᵀ in complex arithmetic, with the
-same bounded Bunch–Kaufman pivoting as the real factor; the symbolic analysis (ordering,
-supernodes) is done once, as every frequency's matrix has the same pattern.
+first natural frequency. In direct mode it is factored by the supernodal LDLᵀ in complex
+arithmetic, with the same bounded Bunch–Kaufman pivoting as the real factor; the symbolic
+analysis (ordering, supernodes) is done once, as every frequency's matrix has the same pattern.
+
+In **modal superposition** (`method: {"type": "modal", ...}`), the lowest mass-normalized modes
+`φ_r` (`φ_rᵀ M φ_r = 1`, natural circular frequencies `ω_r = 2π f_r`) decouple the proportionally
+damped system into independent scalar complex equations (Craig & Kurdila 2006; Chopra
+2017):
+
+```text
+q_r(ω) = (φ_rᵀ F + p_{base,r}(ω)) / (ω_r² − ω² + i (η ω_r² + ω (2 ζ_{m,r} ω_r + α + β ω_r²)))
+U_rel(ω) = Σ_r q_r(ω) φ_r
+```
+where `ζ_{m,r}` is the uniform `damping_ratio` or per-mode `modal_damping[r]` critical damping ratio added on top of Rayleigh `α, β` and structural `η`.
+
+With uniform rigid-base excitation `v e^{iφ}` acting through the modal participation factors
+`Γ_r = φ_rᵀ M r` (where `r` is the rigid-body translation vector per active axis), the modal base
+load is `p_{base,r} = −Γ_r · a_b` for base acceleration `a_b`, `Γ_r · u_b ω²` for base
+displacement `u_b`, or `−iω Γ_r · v_b` for base velocity `v_b`. With `output: "relative"` the
+clamped base stays at zero; with `output: "total"` the rigid base displacement `u_b` (`u_b`,
+`v_b / (iω)`, or `−a_b / ω²`) is added on every active translational degree of freedom.
 
 ## Algorithm
 
-1. **Select and check.** The step named, or the only harmonic step; contact, temperature loads
-   and nonzero prescribed motions are refused (base excitation is not supported yet).
+1. **Select and check.** The step named, or the only harmonic step; contact, temperature loads,
+   `base_excitation` with `method: {"type": "direct"}`, and nonzero prescribed displacement boundary
+   conditions are refused (for uniform base shaking, use `base_excitation` with
+   `method: {"type": "modal", "modes": 8}`).
 2. **Mesh and reduction.** As for [linear static](linear-static.md#algorithm), every boundary
-   condition held at zero. K, M and C are reduced on one pattern, which keeps its structural
-   zeros. Every unknown held: "every degree of freedom is held; nothing responds".
+   condition held at zero. Every unknown held: "every degree of freedom is held; nothing
+   responds".
 3. **Loads.** Each load of the step is assembled alone and multiplied by e^{iφ} (its phase, 0
    when not listed); their sum is the right-hand side.
-4. **Symbolic factorization**, once, within half of `max_factor_entries` (complex entries are
-   16 bytes).
-5. **Each frequency**, in sweep order: ω = 2πf; the real part K − ω²M and the imaginary part
-   ηK + ω(αM + βK + C) on the reduced pattern; numeric LDLᵀ; solve, then up to three steps of
-   iterative refinement against the assembled matrix; expand to every node.
-   A singular matrix (an undamped model within round-off of a natural frequency) stops the
-   solve: "the harmonic response is unbounded at f Hz" with the advice to add damping or move the
-   sweep. The refined solution's normwise relative backward error
-   ‖b − A x‖∞ / (‖A‖∞ ‖x‖∞ + ‖b‖∞) (round-off, about 10⁻¹⁶, for a sound solve) must be at most
-   10⁻⁸, else the solve stops with "did not converge: the harmonic response at f Hz does not
-   solve the system …"; above 10⁻¹² (accepted) the result warns of the sweep's worst one.
+4. **Direct path (`method: "direct"`).** Reduce K, M and C on one pattern, run one symbolic
+   factorization within half of `max_factor_entries` (complex entries are 16 bytes), and at each
+   frequency form `(K − ω²M) + i(ηK + ω(αM + βK + C))`, factor by complex-symmetric LDLᵀ, solve,
+   and run up to three steps of iterative refinement against the assembled matrix. A singular
+   matrix stops the solve ("the harmonic response is unbounded at f Hz"). The normwise relative
+   backward error `‖b − A x‖∞ / (‖A‖∞ ‖x‖∞ + ‖b‖∞)` must be at most 10⁻⁸ (warns above 10⁻¹²).
+5. **Modal path (`method: {"type": "modal", "modes": ...}`).** Extract the requested natural modes once via shift-invert
+   block Lanczos (`extract_modal_basis`), refusing dashpots and connector damping. Rigid-body
+   modes from a shifted (`σ < 0`) solve are separated using the derived Lanczos residual and
+   Cholesky rounding floor (`rigid_eigenvalue_floor`, vanishing identically when `σ = 0`). When
+   `base_excitation` is active on a truncated or frequency-windowed basis, any excited direction
+   capturing less than 90 % of the total translational mass emits a warning reporting the
+   captured share per excited direction (Chopra 2017; ASCE 7; EN 1998-1
+  ). At each frequency, modes are superposed in parallel; an undamped denominator
+   within `MODAL_RESONANCE_TOLERANCE = 32 · f64::EPSILON` times `max(ω_r², ω²)` (plus shift-back
+   rounding `f64::EPSILON · |σ|` for shifted solves) is refused as singular.
 6. **Frames.** One per frequency: X and Y per node (translations; rotations at shell, beam and
    reference point nodes) and per reference point.
 
@@ -115,10 +144,10 @@ supernodes) is done once, as every frequency's matrix has the same pattern.
 | Key | Meaning |
 |---|---|
 | `step`, `dofs`, `equations` | the step, its unknowns, the free ones |
-| `factor_entries` | the complex factor's entries |
+| `factor_entries` | the complex LDLᵀ (direct) or real Cholesky (modal) factor's entries |
 | `frequencies` | the sweep, in display frequency units |
 | `peak` | the largest displacement amplitude: `node`, `frequency`, `amplitude` |
-| `warnings` | mesh, material and initial-condition warnings, "undamped: …" when the step has no α, β or η and the model no dashpots, and the worst relative backward error of the solves when it is above 10⁻¹² |
+| `warnings` | mesh, material and initial-condition warnings, "undamped: …" when no damping is active, worst direct backward error above 10⁻¹², skipped rigid-body modes, and truncated modal base-excitation effective mass capture below 90 % |
 
 The stored result keeps a frame per frequency. Its displacement fields show the real part X (the
 deformed shape at phase 0); the contour fields `amplitude`, `amplitude_x`/`y`/`z`, `phase_x`/`y`/`z`
@@ -143,6 +172,12 @@ harmonic results for now.
 | Hex8 cantilever with every damping, a phased load and a dashpot | determinism | identical on 1 and 4 threads | exact | `threads_change_nothing` |
 | Resonance of an undamped model, limits, refusals, cancellation | — | the error names the problem | — | `errors_name_the_problem` |
 | Hex8 cantilever, η = 0.02, sweep over f₁ ± 20 % | the frequency step's f₁ | the peak at f₁, phase π/2 within 0.05 rad; saved and reopened bit for bit | as stated | `harmonic_results_plot_against_frequency_and_reopen` |
+| SDOF oscillator under harmonic base acceleration, velocity, and displacement (relative & total) | theory (Chopra; Craig & Kurdila §3.4): exact complex amplitude and transmissibility | round-off | 10⁻¹² | `sdof_base_excitation_amplitude_and_phase_exact` |
+| Oracle case `harmonic-base-excitation-cantilever`: 32 Euler–Bernoulli `beam2` cantilever, 12 modes (96.6 % Z mass), base displacement total transmissibility (η = 0.04) and per-mode damped base acceleration (ζ₁ = 0.02, ζ₂ = 0.05) | theory (Snowdon 1968; Craig & Kurdila; Chopra): `T(ω) = (cos kL + cosh kL)/(1 + cos kL cosh kL)` and continuum modal series | ≤ 1.7·10⁻⁶ amplitude, ≤ 7.6·10⁻⁶ rad phase | 10⁻⁵–5·10⁻⁵ (amplitude), 10⁻⁴–5·10⁻⁴ rad (phase) | `cargo xtask oracle --case harmonic-base-excitation-cantilever` |
+| Cantilever beam (20 `beam2`) base excitation with distinct per-mode ζ_r | modal superposition sum and 4× resonant peak scaling | round-off (10⁻¹⁰) | as stated | `cantilever_base_excitation_with_per_mode_damping` |
+| Modal harmonic with external loads vs direct harmonic, determinism, and refusals | direct harmonic solve and 1 vs 4 threads | ≤ 10⁻⁴ (40-mode bar); exact across threads | as stated | `modal_harmonic_matches_direct_is_deterministic_and_refuses_bad_inputs` |
+| Truncated / `min_hz`-windowed modal base excitation warnings, wide-spectrum supported modes, and free-body rigid modes | effective mass capture (< 90 % vs ≥ 90 %) and derived `rigid_eigenvalue_floor` | exact classification | as stated | `truncated_modal_base_excitation_warns_of_effective_mass_and_classifies_rigid_modes` |
+| End-to-end command & unit conversion (`mm-t-s-N-MPa`, `1 G` base acceleration) | theory: `g / (2 ζ ωₙ²)` | round-off | 10⁻¹⁰ | `modal_harmonic_base_excitation_solves_through_commands_and_units` |
 
 ## Limitations
 
@@ -150,11 +185,13 @@ harmonic results for now.
   within round-off of one is refused: a sweep point close to one gives a very large, finite
   response, with the "undamped" warning. Add damping for a finite peak.
 
-- Direct solution only: every frequency is a factorization; modal superposition is not available
-  yet.
-- Boundary conditions hold at zero: base excitation (a prescribed motion) is not supported yet.
+- Nonzero prescribed displacement boundary conditions (non-uniform / multi-support excitation) are
+  not supported yet; use `base_excitation` with `method: {"type": "modal", "modes": 8}` for uniform rigid-base shaking.
+- Modal superposition assumes proportional/modal damping (`damping_ratio`, `modal_damping`,
+  Rayleigh `alpha`/`beta`, `structural`) and refuses physical dashpots and connector damping
+  by name; direct harmonic steps include dashpots.
 - No contact, no temperature loads, no preload (stress stiffening); materials are linear elastic.
-- No frequency-dependent material damping or modal damping; η applies to the whole stiffness.
+- No frequency-dependent material damping; η applies to the whole stiffness.
 - Static frames and snapshots show the real part X (at phase 0); live animation sweeps the full
   harmonic cycle `X cos ωt − Y sin ωt` (incorporating phase), whereas `results.frame` captures phase 0.
 - Results are not written to VTU files yet; the Abaqus, LS-DYNA and Nastran writers refuse
@@ -164,8 +201,9 @@ harmonic results for now.
 
 | File | Contents |
 |---|---|
-| `crates/model/src/steps.rs` | `Harmonic`, `Damping`, `Spacing`, `LoadPhase`, `MAX_HARMONIC_POINTS`, the sweep's frequencies |
-| `crates/solver/src/harmonic.rs` | `solve_harmonic`, `HarmonicOptions`, `HarmonicResult`, `HarmonicFrame`, `amplitude_and_phase` |
+| `crates/model/src/steps.rs` | `Harmonic`, `HarmonicMethod`, `ModalHarmonic`, `BaseExcitation`, `BaseExcitationKind`, `BaseOutput`, `Damping`, `Spacing`, `LoadPhase`, `MAX_HARMONIC_POINTS`, the sweep's frequencies |
+| `crates/solver/src/analysis.rs` | `extract_modal_basis`, `ModalBasis`, 6-DOF participation factors |
+| `crates/solver/src/harmonic.rs` | `solve_harmonic`, `HarmonicOptions`, `HarmonicResult`, `HarmonicFrame`, `amplitude_and_phase`, `MODAL_RESONANCE_TOLERANCE`, `RIGID_MODE_ROUNDING_FACTOR`, `EFFECTIVE_MASS_WARNING_THRESHOLD` |
 | `crates/solver/src/ldlt.rs` | the complex-symmetric LDLᵀ |
 | `crates/solver/src/discrete.rs` | `add_damping` (dashpots) |
 | `crates/engine/src/cmd/solve.rs` | `HARMONIC` spec, `run_harmonic` |
@@ -175,5 +213,9 @@ harmonic results for now.
 ## References
 
 - R. R. Craig, A. J. Kurdila. *Fundamentals of Structural Dynamics*, 2nd ed. Wiley, 2006.
+- A. K. Chopra. *Dynamics of Structures*, 5th ed. Pearson, 2017.
+- J. C. Snowdon. *Vibration and Shock in Damped Mechanical Systems*. Wiley, 1968.
 - K.-J. Bathe. *Finite Element Procedures*, 2nd ed. K.-J. Bathe, Watertown MA, 2014.
+- B. N. Parlett. *The Symmetric Eigenvalue Problem*. SIAM, 1998.
+- N. J. Higham. *Accuracy and Stability of Numerical Algorithms*, 2nd ed. SIAM, 2002.
 - J. R. Bunch, L. Kaufman. *Some stable methods for calculating inertia and solving symmetric linear systems.* Math. Comp. 31(137):163–179, 1977.

@@ -950,15 +950,18 @@ impl Model {
                         );
                     }
                 }
-                // The loads drive the response; the boundary conditions hold at zero.
-                Procedure::Harmonic(_) => {
-                    if s.loads.is_empty() {
+                // Loads and/or uniform base excitation drive the response; boundary conditions hold at zero.
+                Procedure::Harmonic(h) => {
+                    if s.loads.is_empty() && h.base_excitation.is_none() {
                         d.warning(&subject, "nothing loads the model in this step, so its response is zero");
+                    }
+                    if h.base_excitation.is_some() && h.method.is_direct() {
+                        d.error(&subject, "base excitation in a harmonic step requires modal superposition (`method: {\"type\": \"modal\", ...}`)");
                     }
                     if prescribes_motion {
                         d.error(
                             &subject,
-                            "a harmonic step holds its boundary conditions at zero: a prescribed motion (base excitation) is not supported yet",
+                            "a harmonic step holds its boundary conditions at zero: nonzero prescribed displacement boundary conditions are not supported yet (use `base_excitation` with `method: \"modal\"` for uniform base shaking)",
                         );
                     }
                 }
