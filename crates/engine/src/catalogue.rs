@@ -1035,6 +1035,13 @@ pub static CATALOGUE: &[Capability] = &[
         "Assess",
         "Membrane, bending and peak stresses along a path through a wall (ASME VIII-2 Annex 5-A)",
     ),
+    ready(
+        "results.bolt_check",
+        "Bolt Check",
+        Evaluate,
+        "Assess",
+        "Strength, separation and slip of preloaded bolts under given loads, by the formulas of NASA-STD-5020B",
+    ),
     soon("results.safety_factor", "Safety Factor", Evaluate, "Assess", "M9", "Safety factor against an allowable"),
     ready_more(
         "results.fatigue",
