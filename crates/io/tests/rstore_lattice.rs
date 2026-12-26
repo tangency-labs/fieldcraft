@@ -82,6 +82,7 @@ fn full() -> FluidResult {
         grid: grid([4, 3, 2]),
         solid: (0..CELLS).map(|i| i == 5 || i == 17).collect(),
         open_faces: [true, false, true, true, false, false],
+        openings: vec![fieldcraft_lbm::OpeningCells { name: "Vent".into(), face: fieldcraft_model::BoxFace::XMax, cells: [[0, 4], [0, 1], [0, 1]] }],
         frames: vec![frame(0.0, 0, CELLS, true), frame(0.1, 10, CELLS, true), frame(0.2, 20, CELLS, false)],
         history_times: history,
         forces: vec![
@@ -158,6 +159,7 @@ fn minimal() -> FluidResult {
         grid: grid([4, 3, 2]),
         solid: vec![false; CELLS],
         open_faces: [false; 6],
+        openings: Vec::new(),
         frames: Vec::new(),
         history_times: Vec::new(),
         forces: Vec::new(),

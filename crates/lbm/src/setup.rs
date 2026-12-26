@@ -1038,11 +1038,12 @@ fn shear_dependent_floor(rheology: &Rheology, domain: &FluidDomain, initial_kelv
     // Colder is more viscous; only a temperature-dependent fluid reads it.
     let coldest = domain.thermal.as_ref().filter(|_| rheology.fluid.needs_temperature()).map_or(initial_kelvin, |t| {
         let held = BoxFace::ALL.iter().map(|f| t.faces.get(*f)).chain(t.surfaces.iter().map(|sb| &sb.condition));
-        held.fold(t.initial_temperature, |m, c| match *c {
+        let walls = held.fold(t.initial_temperature, |m, c| match *c {
             ThermalCondition::Temperature { value } => m.min(value),
             ThermalCondition::Flux { value } if value < 0.0 => f64::NEG_INFINITY,
             _ => m,
-        })
+        });
+        domain.openings.iter().filter_map(|o| o.temperature).fold(walls, f64::min)
     });
     let largest = rheology.largest_tau(coldest);
     if !(largest >= min_tau) {
@@ -1206,8 +1207,22 @@ impl Setup {
             }
         };
         let material = model.material(&domain.material);
-        if domain.has_baffles() && (turbulence.is_some() || material.is_some_and(|m| m.phase_change.is_some()) || domain.free_surface.is_some()) {
-            return Err(Error::Invalid("baffles do not yet support turbulence, phase change or free surfaces".into()));
+        if domain.has_baffles() && (material.is_some_and(|m| m.phase_change.is_some()) || domain.free_surface.is_some()) {
+            return Err(Error::Invalid("baffles do not yet support phase change or free surfaces".into()));
+        }
+        if domain.has_baffles() && wall_model.is_some() {
+            return Err(Error::Invalid(
+                "not supported yet: baffles with a wall model (`wall_model`): resolve the walls (the first cell at y⁺ 1 or below) and leave `wall_model` out".into(),
+            ));
+        }
+        // Both measure to the nearest no-slip wall in a straight line, which would go through a slip sheet.
+        if (van_driest.is_some() || spalart_allmaras.is_some()) && domain.baffles.iter().any(|b| b.slip) {
+            return Err(Error::Invalid(
+                "not supported yet: slip baffles with Van Driest's damping (`van_driest`) or the Spalart–Allmaras model, which need the distance to the wall".into(),
+            ));
+        }
+        if !domain.openings.is_empty() && turbulence.is_some() {
+            return Err(Error::Invalid("not supported yet: openings with a turbulence model (`turbulence`)".into()));
         }
         let (Some(density), Some(fluid)) = (material.and_then(|m| m.density), material.and_then(|m| m.fluid)) else {
             return Err(Error::Invalid(format!("material `{}` needs a density and fluid behaviour", domain.material)));
@@ -1267,7 +1282,7 @@ impl Setup {
             if newtonian.is_none() {
                 return refuse(&format!("a {} viscosity", fluid.name()));
             }
-            if fs.liquid.is_empty() && !BoxFace::ALL.iter().any(|f| matches!(domain.faces.get(*f), FaceCondition::Velocity { .. })) {
+            if fs.liquid.is_empty() && !domain.conditions().any(|c| matches!(c, FaceCondition::Velocity { .. })) {
                 return Err(Error::Invalid("the free surface has no liquid: give it a `liquid` region or a velocity inlet".into()));
             }
         }
@@ -1284,7 +1299,7 @@ impl Setup {
         }
         limits.check_cells(counts)?;
         for face in BoxFace::ALL {
-            let open = crate::memory::is_open(domain.faces.get(face));
+            let open = domain.is_open(face);
             if open && cells[face.axis()] < 2 {
                 return Err(Error::Invalid(format!("box face {} is an inlet or outlet, so the box needs at least 2 cells across it", face.name())));
             }
@@ -1331,8 +1346,8 @@ impl Setup {
         // The characteristic velocity.
         let mut u_char: f64 = norm(domain.initial_velocity);
         let mut pressures = Vec::new();
-        for face in BoxFace::ALL {
-            match *domain.faces.get(face) {
+        for condition in domain.conditions() {
+            match *condition {
                 FaceCondition::MovingWall { velocity } | FaceCondition::Velocity { velocity, .. } => u_char = u_char.max(norm(velocity)),
                 FaceCondition::Pressure { pressure, .. } => pressures.push(pressure),
                 FaceCondition::Wall {} | FaceCondition::Slip {} | FaceCondition::Symmetry {} | FaceCondition::Periodic {} => {}
@@ -1437,7 +1452,7 @@ impl Setup {
             None => 0,
             // The model checked the time is positive and finite (`Procedure::validate`).
             Some(t) => {
-                if !BoxFace::ALL.iter().any(|f| matches!(domain.faces.get(*f), FaceCondition::Velocity { .. })) {
+                if !domain.conditions().any(|c| matches!(c, FaceCondition::Velocity { .. })) {
                     return Err(Error::Invalid("`inlet_ramp` needs a velocity face: this domain has none".into()));
                 }
                 if domain.free_surface.is_some() {
@@ -1784,7 +1799,7 @@ impl Setup {
         if smallest_tau < MIN_TAU
             && collision == Collision::Trt
             && domain.free_surface.is_none()
-            && BoxFace::ALL.iter().any(|f| matches!(domain.faces.get(*f), FaceCondition::Velocity { .. }))
+            && domain.conditions().any(|c| matches!(c, FaceCondition::Velocity { .. }))
         {
             warnings.push(format!(
                 "τ = {smallest_tau:.4} is below {MIN_TAU}, where the two-relaxation-time velocity inlet is not stable: a uniform inflow has no eddy viscosity to raise it; a finer spacing or a longer time step is safer"
@@ -1799,8 +1814,8 @@ impl Setup {
         if smallest_tau < MIN_TAU
             && collision == Collision::Mrt
             && domain.free_surface.is_none()
-            && BoxFace::ALL.iter().any(|f| matches!(domain.faces.get(*f), FaceCondition::Velocity { .. }))
-            && BoxFace::ALL.iter().any(|f| matches!(domain.faces.get(*f), FaceCondition::Pressure { outflow: Outflow::Uniform, .. }))
+            && domain.conditions().any(|c| matches!(c, FaceCondition::Velocity { .. }))
+            && domain.conditions().any(|c| matches!(c, FaceCondition::Pressure { outflow: Outflow::Uniform, .. }))
         {
             warnings.push(format!(
                 "τ = {smallest_tau:.4} is below {MIN_TAU}: with a velocity inlet and a uniform pressure outlet, a bounded plane stress wave can appear and persist under the MRT collision; the convective outflow (`outflow: \"convective\"`) on the pressure face avoids it, or a finer spacing or a longer time step"
