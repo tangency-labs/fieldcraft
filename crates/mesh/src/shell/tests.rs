@@ -2309,3 +2309,119 @@ fn a_loop_s_tip_stays_and_an_unmoved_node_is_not_counted() {
     assert_eq!(still.points, loop_with_a_tip().points);
     assert_eq!((still.report.corners_projected, still.report.corner_fallbacks, still.report.corners_kept), (0, 0, 0));
 }
+
+/// A pentagon with a rectangle on one side, matched at the size. Each curve has an even number of
+/// segments, so each face an even number of triangles, of which at most a few stay where every
+/// pair would have a poor corner. All-quadrilateral meshes have none: where some stayed the fast
+/// method's split is used, and the report names just their faces. Conforming, the same twice.
+#[test]
+fn the_matched_method_makes_all_quadrilaterals_without_the_split() {
+    let positions = vec![[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 3.0, 0.0], [2.0, 5.0, 0.0], [0.0, 3.0, 0.0], [4.0, 0.0, -2.0], [0.0, 0.0, -2.0]];
+    let s = Soup { positions, triangles: vec![[0, 1, 2], [0, 2, 3], [0, 3, 4], [1, 0, 6], [1, 6, 5]], tri_face: vec![0, 0, 0, 1, 1] };
+    let input = ShellInput {
+        positions: &s.positions,
+        triangles: &s.triangles,
+        tri_face: &s.tri_face,
+        weld_distance: 1e-9,
+        analytic: &[],
+        imprint_distance: 1e-6,
+    };
+    for size in [0.3, 0.41, 0.57] {
+        let options = ShellOptions { size, kind: ShellKind::QuadDominant, method: QuadMethod::Matched, ..ShellOptions::default() };
+        let some = shell_mesh(&input, &options).unwrap();
+        let r = some.report.matched.clone().unwrap();
+        let left = some.triangles.len();
+        assert!(left.is_multiple_of(2) && left * 20 < some.quads.len() && r.odd_curves == 0, "{size}: {left} triangles left, {r:?}");
+        assert!(!r.fallback, "{size}: {r:?}");
+        let faces: std::collections::BTreeSet<u32> = some.tri_face.iter().copied().collect();
+        let all = shell_mesh(&input, &ShellOptions { kind: ShellKind::Quad4, ..options.clone() }).unwrap();
+        let r = all.report.matched.clone().unwrap();
+        assert!(all.triangles.is_empty() && r.failure.is_none(), "{size}: {r:?}");
+        assert_eq!((r.fallback, r.fallback_faces), (left > 0, faces.into_iter().collect()), "{size}");
+        let uses = quad_edge_uses(&all);
+        assert!(uses.values().all(|&n| n <= 2));
+        // A disk: V + F = E + 1.
+        assert_eq!(all.points.len() + all.quads.len(), uses.len() + 1);
+        assert_eq!(shell_mesh(&input, &ShellOptions { kind: ShellKind::Quad4, ..options.clone() }).unwrap(), all);
+        // The cap is on the elements there are while remeshing. Without a split to make room for,
+        // all quadrilaterals fit wherever mostly quadrilaterals do.
+        if left > 0 {
+            continue;
+        }
+        // Some cap must fit, or the comparisons below hold with nothing meshed.
+        let mut fitted = false;
+        for times in 1..=8 {
+            let room = ShellOptions { max_elements: all.quads.len() * times, ..options.clone() };
+            let mostly = shell_mesh(&input, &room).is_ok();
+            let made = shell_mesh(&input, &ShellOptions { kind: ShellKind::Quad4, ..room });
+            assert_eq!(made.is_ok(), mostly, "{size}: room for {times} elements a quadrilateral");
+            fitted |= mostly;
+            assert!(made.is_err() || made.is_ok_and(|m| m.quads == all.quads));
+        }
+        assert!(fitted, "{size}: no cap up to 8 elements a quadrilateral fits");
+    }
+}
+
+/// The matched method makes quadrilaterals, and holds no curves yet.
+#[test]
+fn the_matched_method_refuses_triangles_and_held_curves() {
+    let options = ShellOptions { method: QuadMethod::Matched, ..ShellOptions::default() };
+    assert!(matches!(options.check_method(), Err(Error::Invalid(_))));
+    let held = vec![HeldCurve { nodes: Vec::new(), mids: Vec::new(), geometry: Vec::new() }];
+    let options = ShellOptions { kind: ShellKind::Quad4, held, ..options };
+    assert!(matches!(options.check_method(), Err(Error::Unsupported(_))));
+}
+
+/// Quad-dominant, aligned options (option C of #1353).
+fn aligned_method(size: f64) -> ShellOptions {
+    ShellOptions { method: QuadMethod::Aligned, ..field_method(size) }
+}
+
+/// #1402: a square the size divides is a grid, the front's rows meeting the far sides' nodes.
+#[test]
+fn the_aligned_method_meshes_a_square_plate_as_a_grid() {
+    let mut s = Soup::default();
+    s.patch([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 1, 1, 0);
+    let m = s.mesh_with(&[None], &aligned_method(0.125)).unwrap();
+    let l = m.report.lattice.clone().unwrap();
+    assert_eq!((l.faces, l.fallback_faces, l.lattice_points, l.steiner_points), (1, 0, 49, 0), "{l:?}");
+    assert_eq!((m.quads.len(), m.triangles.len()), (64, 0), "{l:?}");
+    assert!(quad_angles(&m).iter().all(|a| (a - 90.0).abs() < 1e-3), "{:?}", m.report);
+    // Right angles alone allow uneven rows: every node is on the grid of the size.
+    assert!(m.points.iter().all(|p| p.iter().all(|c| (c / 0.125 - (c / 0.125).round()).abs() < 1e-4)), "{:?}", m.points);
+}
+
+/// Round a hole the first row stands a size from it, one node for each of the hole's; most of the
+/// plate is quadrilaterals, it conforms, and every run gives the same.
+#[test]
+fn the_aligned_method_runs_rows_round_a_hole() {
+    let r = 16.0 / std::f64::consts::PI;
+    let mut s = Soup::default();
+    s.plate_with_hole(20.0, r, 64, 8, 0);
+    let m = s.mesh_with(&[None], &aligned_method(1.0)).unwrap();
+    let l = m.report.lattice.clone().unwrap();
+    assert_eq!((l.faces, l.fallback_faces), (1, 0), "{l:?}");
+    assert!(m.quads.len() > 4 * m.triangles.len(), "{} and {}, {l:?}", m.quads.len(), m.triangles.len());
+    let from_hole = |p: &P| (p[0] * p[0] + p[1] * p[1]).sqrt() - r;
+    let row = m.points.iter().filter(|p| (from_hole(p) - 1.0).abs() < 0.1).count();
+    assert_eq!(row, 32, "nodes in the first row round the hole");
+    let uses = element_edge_uses(&m);
+    assert!(uses.values().all(|u| *u <= 2));
+    assert_eq!(uses.values().filter(|u| **u == 1).count(), m.report.free_edges);
+    // No gap inside: an edge of one element alone is on the outline or the hole.
+    let on_boundary = |v: u32| {
+        let p = m.points[v as usize];
+        (p[0].abs().max(p[1].abs()) - 20.0).abs() < 0.05 || from_hole(&p).abs() < 0.05
+    };
+    assert!(uses.iter().filter(|(_, u)| **u == 1).all(|(&(a, b), _)| on_boundary(a) && on_boundary(b)));
+    assert_eq!(s.mesh_with(&[None], &aligned_method(1.0)).unwrap(), m);
+}
+
+/// The aligned method is quad-dominant only, and has no device.
+#[test]
+fn the_aligned_method_refuses_other_kinds() {
+    for kind in [ShellKind::Tri3, ShellKind::Quad4] {
+        assert!(ShellOptions { kind, ..aligned_method(1.0) }.check_method().is_err());
+    }
+    assert!(ShellOptions { backend: field::FieldBackend::Device, ..aligned_method(1.0) }.check_method().is_err());
+}
