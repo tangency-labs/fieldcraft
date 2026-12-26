@@ -87,9 +87,10 @@ env:
   NIGHTLY_KEEP: 7
 
 jobs:
-  # The version and verify jobs run on Blacksmith (it sponsors the CI minutes); the jobs that sign
-  # or publish keep their GitHub runners. Fallback: change the `blacksmith-*` labels back to
-  # `ubuntu-24.04` (the verify-oracle matrix too).
+  # The version and verify jobs and the Linux and Flatpak packages run on Blacksmith (it sponsors the
+  # CI minutes); the jobs that sign or publish, macOS and Windows keep their GitHub runners. Fallback:
+  # change the `blacksmith-*` labels back to `ubuntu-24.04` (the verify-oracle matrix too), and the
+  # `linux` job's to `ubuntu-22.04`.
   version:
     # A `workflow_run` run is a nightly only when CI's run was the scheduled one.
     if: github.event_name != 'workflow_run' || github.event.workflow_run.event == 'schedule'
@@ -298,10 +299,10 @@ jobs:
     name: Linux x86_64
     needs: version
     if: needs.version.outputs.build == 'true'
-    # The oldest GitHub-hosted image, so the binaries need only glibc >= 2.35.
+    # Blacksmith's oldest image, Ubuntu 22.04, so the binaries need only glibc >= 2.35.
     # The secrets' environment: `release` on main and for a nightly only (the version job).
     environment: ${{ needs.version.outputs.environment }}
-    runs-on: ubuntu-22.04
+    runs-on: blacksmith-4vcpu-ubuntu-2204
     timeout-minutes: 120
     env:
       FIELDCRAFT_VERSION: ${{ needs.version.outputs.version }}
@@ -397,7 +398,7 @@ jobs:
     environment: ${{ needs.version.outputs.environment }}
     # 24.04 for a newer flatpak-builder than 22.04 ships. The Rust build runs inside
     # flatpak-builder on the freedesktop SDK, so it has its own glibc and needs no old image.
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 120
     env:
       FIELDCRAFT_VERSION: ${{ needs.version.outputs.version }}
@@ -418,7 +419,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends flatpak flatpak-builder
           # Ubuntu 24.04's AppArmor blocks the unprivileged user namespaces bubblewrap needs.
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then # not on every Blacksmith kernel
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
       - name: Generate THIRD-PARTY-LICENSES.txt (fails when a crate's licence can't be resolved)
         run: cargo xtask licences
       - name: Build the bundle, install it and run it

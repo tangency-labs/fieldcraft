@@ -2,5 +2,8 @@ self-hosted-runner:
   labels:
     # Blacksmith's runners (see the top of workflows/ci.yml).
     - blacksmith-2vcpu-ubuntu-2404
+    - blacksmith-4vcpu-ubuntu-2404
+    - blacksmith-4vcpu-ubuntu-2404-arm
+    - blacksmith-4vcpu-ubuntu-2204
     - blacksmith-8vcpu-ubuntu-2404
     - blacksmith-16vcpu-ubuntu-2404
