@@ -1,0 +1,76 @@
+{
+ "title": "Conduction along a thin wall: a sheet that carries twice the heat of the still fluid around it, between two ends that give and take a uniform flux",
+ "kind": "theory",
+ "source": "Separation of variables for the Laplace equation in a slab with a conducting layer on one side (H. S. Carslaw, J. C. Jaeger, Conduction of Heat in Solids, 2nd ed., ch. V, steady flow in a rectangle), the layer's own balance K S″ + Σ q_side = 0 with insulated ends; the series is in the README",
+ "quantities": [
+  {
+   "id": "t_end",
+   "quantity": "temperature beside the sheet's hot end, x = 0.015625 m, 0.015625 m from it",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Run",
+     "points": [
+      [
+       0.015625,
+       0.265625,
+       0.015625
+      ]
+     ]
+    },
+    "pointer": "/points/0/temperature"
+   },
+   "value": 10.175445,
+   "tolerance": {
+    "absolute": 0.00175
+   },
+   "reason": "the fields of second order in the spacing: a finite-volume solution of the same equations on the same 32 × 16 cells and sheet, written apart from FieldCraft (README), is 0.6 % off beside the sheet's end and 0.03 % and 0.01 % at the other points; 1 % of the difference from the mean at the sheet's end bounds all three"
+  },
+  {
+   "id": "t_wall",
+   "quantity": "temperature at the hot end by the outer wall, 0.234375 m from the sheet",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Run",
+     "points": [
+      [
+       0.015625,
+       0.484375,
+       0.015625
+      ]
+     ]
+    },
+    "pointer": "/points/0/temperature"
+   },
+   "value": 10.269751,
+   "tolerance": {
+    "absolute": 0.00175
+   },
+   "reason": "the fields of second order in the spacing: a finite-volume solution of the same equations on the same 32 × 16 cells and sheet, written apart from FieldCraft (README), is 0.6 % off beside the sheet's end and 0.03 % and 0.01 % at the other points; 1 % of the difference from the mean at the sheet's end bounds all three"
+  },
+  {
+   "id": "t_quarter",
+   "quantity": "temperature beside the sheet at x = 0.265625 m",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Run",
+     "points": [
+      [
+       0.265625,
+       0.265625,
+       0.015625
+      ]
+     ]
+    },
+    "pointer": "/points/0/temperature"
+   },
+   "value": 10.07784,
+   "tolerance": {
+    "absolute": 0.00175
+   },
+   "reason": "the fields of second order in the spacing: a finite-volume solution of the same equations on the same 32 × 16 cells and sheet, written apart from FieldCraft (README), is 0.6 % off beside the sheet's end and 0.03 % and 0.01 % at the other points; 1 % of the difference from the mean at the sheet's end bounds all three"
+  }
+ ]
+}

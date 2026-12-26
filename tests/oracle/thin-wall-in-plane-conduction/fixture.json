@@ -1,0 +1,17 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "t_end": {
+      "band": 1.7601759471893311e-6,
+      "value": 10.175947189331055
+    },
+    "t_quarter": {
+      "band": 1.7600778760910034e-6,
+      "value": 10.077876091003418
+    },
+    "t_wall": {
+      "band": 1.7602700691223144e-6,
+      "value": 10.270069122314453
+    }
+  }
+}

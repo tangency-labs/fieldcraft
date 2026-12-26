@@ -180,13 +180,14 @@ impl Shape {
         let cells = domain.cells()?;
         // Each thin wall's momentum links (five per side of each face of its plane, the most it has when it takes only
         // part of it) and name length.
-        let baffles: Vec<(u64, u64)> = domain
+        let baffles: Vec<(u64, u64, u64)> = domain
             .baffles
             .iter()
             .map(|b| {
                 let a = b.axis.index();
                 let faces = cells[(a + 1) % 3].saturating_mul(cells[(a + 2) % 3]);
-                (faces.saturating_mul(2 * FACE_LINKS), b.name.len() as u64)
+                let along = if b.sheet_conductance().is_some() { faces.saturating_mul(crate::baffle::LATERAL_BYTES) } else { 0 };
+                (faces.saturating_mul(2 * FACE_LINKS), b.name.len() as u64, along)
             })
             .collect();
         Ok(Shape {
@@ -221,15 +222,16 @@ impl Shape {
             surface: domain.free_surface.is_some(),
             baffle_bytes: baffles
                 .iter()
-                .map(|(links, name)| {
+                .map(|(links, name, along)| {
                     // The links, plus group metadata and histories.
                     links
                         .saturating_mul(size_of::<Link>() as u64)
                         .saturating_add(1024 + 4 * name)
+                        .saturating_add(*along)
                         .saturating_add((frames + 1).saturating_mul(8 * F64))
                 })
                 .fold(0, u64::saturating_add),
-            baffle_links: baffles.iter().map(|(links, _)| *links).fold(0, u64::saturating_add),
+            baffle_links: baffles.iter().map(|(links, ..)| *links).fold(0, u64::saturating_add),
         })
     }
 }

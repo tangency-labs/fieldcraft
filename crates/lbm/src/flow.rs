@@ -2877,7 +2877,7 @@ impl Flow {
         self.surface_convert();
         if self.thermal.is_some() {
             self.collide_thermal();
-            self.stream_thermal();
+            self.stream_thermal()?;
             self.open_boundaries_thermal();
             if let Some(t) = &mut self.thermal {
                 std::mem::swap(&mut t.g, &mut t.g2);
@@ -3012,12 +3012,12 @@ impl Flow {
 
     /// Pull streaming of the scalar lattice into `g2` with the wall rules of the links (the
     /// first seven directions), then the heat received per group.
-    fn stream_thermal(&mut self) {
+    fn stream_thermal(&mut self) -> Result<()> {
         let block = self.block;
         let n = self.n;
         let s = self.stride;
         let (links, offset) = (&self.links, &self.offset);
-        let Some(t) = &mut self.thermal else { return };
+        let Some(t) = &mut self.thermal else { return Ok(()) };
         let (g, groups) = (&t.g, &t.groups);
         let mut blocks = cell_blocks(&mut t.g2, s, n, block);
         parallel::for_each_mut(&mut blocks, |b, out| {
@@ -3056,7 +3056,7 @@ impl Flow {
             }
         }
         for b in &mut self.baffles {
-            b.stream(&self.grid, s, g, &mut t.g2, &mut t.heat, &t.reset);
+            b.stream(&self.grid, s, g, &mut t.g2, &mut t.heat, &t.reset)?;
         }
         // Links into conducting cells: anti-bounce-back at the interface temperature, the heat
         // to the solid cell.
@@ -3092,6 +3092,7 @@ impl Flow {
                 *h += w;
             }
         }
+        Ok(())
     }
 
     /// Inlets hold their temperature; outlets take their neighbour's populations.

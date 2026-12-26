@@ -22,6 +22,14 @@
 //! H = G (T_low-T_high) therefore gives H = (a-b) G/(G+1/8).
 //! This bounded mixing conserves heat pairwise, including at zero conductance,
 //! without an explicit thermal time-step restriction or a fictitious solid cell.
+//!
+//! A sheet that also conducts along itself has a temperature of its own on each face, halfway through its thickness
+//! ([`Lateral`]). Half the through resistance is on either side of it, so with S the sheet's temperature over 8 the
+//! low side gives it B (a-S) and the high side B (b-S), where B = 16G/(1+8G). The sheet stores no heat: at each
+//! face what the two sides give it leaves along it, by the five-point finite-volume conduction (Patankar 1980, ch. 4)
+//! with K = conductivity * thickness between the centres of neighbouring faces. No heat leaves by its edges.
+//! That balance, (2B + 8K n) S - 8K sum(S of the n neighbours) = B (a+b), is solved every step by conjugate gradients
+//! (Hestenes and Stiefel 1952), from the last step's temperatures. With K = 0 it is the exchange above.
 
 use crate::flow::Group;
 use crate::setup::Setup;
@@ -37,9 +45,138 @@ pub struct BaffleResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature: Option<[f64; 2]>,
     /// Heat flux into the sheet from each fluid side, W/m²; (with heat only). Like the temperatures, a mean over the
-    /// faces whose cell on that side is not an inlet's or outlet's: equal and opposite where the sides have the same ones.
+    /// faces whose cell on that side is not an inlet's or outlet's: equal and opposite where the sides have the same ones
+    /// and the sheet does not conduct along itself, which moves heat between the faces counted and those left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heat_flux: Option<[f64; 2]>,
+}
+
+/// Most iterations of [`Lateral::solve`] in one step; past it the run stops with an error.
+const MAX_ITERATIONS: usize = 20_000;
+
+/// The residual at which [`Lateral::solve`] stops, over the largest terms of a face's balance: a few times their rounding.
+const ROUNDING: f64 = 16.0 * f64::EPSILON;
+
+/// The most a sheet may conduct between two faces over what a side gives a face ([`Lateral::along`] over
+/// [`Lateral::side`]). The heat along the sheet is a difference of temperatures that are rounded, so over a face's four
+/// neighbours it is uncertain by 4 ε times this ratio of what the sides give: here below 1e-6 of it. Above, the sheet is
+/// one temperature to well within what the flow resolves.
+const MOST_ALONG: f64 = 1e9; // unit-factors: a ratio, along the sheet to across a cell
+
+/// No neighbour that way: an edge of the sheet or an obstacle.
+const NO_FACE: u32 = u32::MAX;
+
+/// The conduction along a sheet, over the faces that have fluid on both sides.
+#[derive(Debug, Clone, Default)]
+struct Lateral {
+    /// Heat a side gives a face per unit of its population above the sheet's (B of the module docs).
+    side: f64,
+    /// Heat between two neighbouring faces per unit of [`Lateral::sheet`] (8K of the module docs).
+    along: f64,
+    /// The cells either side of each face, low side first.
+    cells: Vec<[u32; 2]>,
+    /// The faces beside each face, or [`NO_FACE`].
+    beside: Vec<[u32; 4]>,
+    /// Each face's temperature over 8.
+    sheet: Vec<f64>,
+    /// The two sides' populations, added.
+    sum: Vec<f64>,
+    residual: Vec<f64>,
+    direction: Vec<f64>,
+    image: Vec<f64>,
+}
+
+impl Lateral {
+    /// The heat that leaves face `i` along the sheet, and how many faces it goes to.
+    fn leaving(&self, x: &[f64], i: usize) -> (f64, f64) {
+        let here = x.get(i).copied().unwrap_or(0.0);
+        let (mut out, mut n) = (0.0, 0.0);
+        for other in self.beside.get(i).into_iter().flatten().filter(|o| **o != NO_FACE) {
+            // Equal and opposite to what the other face finds, to the last bit.
+            out += self.along * (here - x.get(*other as usize).copied().unwrap_or(0.0));
+            n += 1.0;
+        }
+        (out, n)
+    }
+
+    /// The largest difference between face `i` and one beside it.
+    fn steepest(&self, x: &[f64], i: usize) -> f64 {
+        let at = |i: usize| x.get(i).copied().unwrap_or(0.0);
+        self.beside.get(i).into_iter().flatten().filter(|o| **o != NO_FACE).map(|o| (at(i) - at(*o as usize)).abs()).fold(0.0, f64::max)
+    }
+
+    /// The balance's left side at `x`, for face `i`.
+    fn balance(&self, x: &[f64], i: usize) -> f64 {
+        2.0 * self.side * x.get(i).copied().unwrap_or(0.0) + self.leaving(x, i).0
+    }
+
+    /// Solves the balance for [`Lateral::sheet`] from what it holds, by conjugate gradients with the diagonal as the
+    /// preconditioner.
+    fn solve(&mut self) -> Result<()> {
+        let mut x = std::mem::take(&mut self.sheet);
+        let mut r = std::mem::take(&mut self.residual);
+        let mut p = std::mem::take(&mut self.direction);
+        let mut image = std::mem::take(&mut self.image);
+        let converged = self.iterate(&mut x, &mut r, &mut p, &mut image);
+        (self.sheet, self.residual, self.direction, self.image) = (x, r, p, image);
+        if converged { Ok(()) } else { Err(Error::Unstable("the conduction along a baffle did not converge".into())) }
+    }
+
+    fn iterate(&self, x: &mut [f64], r: &mut [f64], p: &mut [f64], image: &mut [f64]) -> bool {
+        let diagonal =
+            |i: usize| 2.0 * self.side + self.along * self.beside.get(i).map_or(0.0, |b| b.iter().filter(|o| **o != NO_FACE).count() as f64);
+        let mut largest: f64 = 0.0;
+        for (i, r) in r.iter_mut().enumerate() {
+            let sum = self.sum.get(i).copied().unwrap_or(0.0);
+            *r = self.side * sum - self.balance(x, i);
+            largest = largest.max(sum.abs()).max(x.get(i).map_or(0.0, |x| x.abs()));
+        }
+        let sides = ROUNDING * 2.0 * self.side * largest;
+        // A face's terms along the sheet are of its differences from its neighbours, not of its temperature: a bound by that
+        // would pass a sheet that has not begun to warm where it conducts far better along itself than through itself.
+        // An overflowed bound would pass any residual.
+        if !sides.is_finite() {
+            return false;
+        }
+        // Not `<=` alone: a value that is not finite never converges.
+        let small = |r: f64, bound: f64| bound.is_finite() && r.abs() <= bound;
+        let done = |x: &[f64], r: &[f64]| {
+            r.iter().enumerate().all(|(i, r)| small(*r, sides) || small(*r, sides + ROUNDING * self.along * self.steepest(x, i)))
+        };
+        if done(x, r) {
+            return true;
+        }
+        let mut rz = 0.0;
+        for (i, (p, r)) in p.iter_mut().zip(r.iter()).enumerate() {
+            *p = r / diagonal(i);
+            rz += *p * r;
+        }
+        for _ in 0..MAX_ITERATIONS {
+            let mut curvature = 0.0;
+            for (i, v) in image.iter_mut().enumerate() {
+                *v = self.balance(p, i);
+                curvature += *v * p.get(i).copied().unwrap_or(0.0);
+            }
+            let step = rz / curvature;
+            if !step.is_finite() {
+                return false;
+            }
+            for ((x, r), (p, v)) in x.iter_mut().zip(r.iter_mut()).zip(p.iter().zip(image.iter())) {
+                *x += step * p;
+                *r -= step * v;
+            }
+            if done(x, r) {
+                return true;
+            }
+            let last = rz;
+            rz = r.iter().enumerate().map(|(i, r)| r * r / diagonal(i)).sum();
+            let keep = rz / last;
+            for (i, (p, r)) in p.iter_mut().zip(r.iter()).enumerate() {
+                *p = r / diagonal(i) + keep * *p;
+            }
+        }
+        false
+    }
 }
 
 /// The conductive exchange of a sheet in a flow with heat.
@@ -104,6 +241,8 @@ pub(crate) struct Baffle {
     /// Whether each face, in [`Baffle::each_face`]'s order, has fluid on both sides; empty where all have.
     live: Vec<bool>,
     exchange: Option<Exchange>,
+    /// The conduction along it, where it has one.
+    lateral: Option<Lateral>,
     pub result: BaffleResult,
 }
 
@@ -121,6 +260,11 @@ impl Baffle {
                 }
             }
             *pair = known.then_some(values);
+        }
+        if let Some(l) = &mut self.lateral {
+            // The next step's solve starts from them.
+            let faces = l.cells.len();
+            crate::checkpoint::doubles(a, &mut l.sheet, faces)?;
         }
         Ok(())
     }
@@ -148,6 +292,25 @@ impl Baffle {
                 }
                 None => None,
             };
+            let lateral = match (&setup.thermal, b.sheet_conductance()) {
+                (Some(t), Some(along)) => {
+                    let g = b.conductance * setup.grid.spacing * setup.grid.spacing / t.heat_scale;
+                    let (side, along) = (16.0 * g / (1.0 + 8.0 * g), 8.0 * along / t.heat_scale);
+                    // A conductance so large that 8G overflows is refused above with G itself.
+                    if !(side.is_finite() && side > 0.0 && along.is_finite() && along > 0.0) {
+                        return Err(Error::Invalid(format!("baffle `{}` conduction along the sheet does not fit this lattice", b.name)));
+                    }
+                    if along > MOST_ALONG * side {
+                        return Err(Error::Invalid(format!(
+                            "baffle `{}` conducts {:.1e} times better along itself than its sides give it heat, above {MOST_ALONG:e}: the heat along it cannot be resolved; lower `in_plane_conductivity` or raise `conductance`",
+                            b.name,
+                            along / side
+                        )));
+                    }
+                    Some(Lateral { side, along, ..Lateral::default() })
+                }
+                _ => None,
+            };
             let group = groups.len() as u32;
             for side in ["low", "high"] {
                 groups.push(Group { name: format!("baffle/{}/{side}", b.name), body: None });
@@ -162,6 +325,7 @@ impl Baffle {
                 slip: b.slip,
                 live: Vec::new(),
                 exchange,
+                lateral,
                 result: BaffleResult {
                     name: b.name.clone(),
                     area: faces as f64 * setup.grid.spacing * setup.grid.spacing,
@@ -220,6 +384,54 @@ impl Baffle {
             self.result.area = faces as f64 * grid.spacing * grid.spacing;
             self.live = live;
         }
+        let start = self.exchange.zip(self.result.temperature).map_or(0.0, |(e, [t, _])| (t - e.zero) / 8.0);
+        if let Some(l) = &mut self.lateral {
+            let [across, along] = self.span.map(|[lo, hi]| hi.saturating_sub(lo));
+            let mut numbers = Vec::with_capacity(across.saturating_mul(along));
+            let mut next = 0u32;
+            for face in 0..across.saturating_mul(along) {
+                let live = self.live.get(face).copied().unwrap_or(true);
+                numbers.push(if live { next } else { NO_FACE });
+                next += u32::from(live);
+            }
+            // A sheet as wide as a periodic box goes on across the seam.
+            let round = |k: usize, n: usize| self.wrap.get(k).copied().flatten() == Some(n);
+            let (round_across, round_along) = (round(0, across), round(1, along));
+            let number = |i: Option<usize>, j: Option<usize>| i.zip(j).and_then(|(i, j)| numbers.get(j * across + i)).copied().unwrap_or(NO_FACE);
+            let before = |i: usize, n: usize, round: bool| i.checked_sub(1).or((round && n > 1).then(|| n - 1));
+            let after = |i: usize, n: usize, round: bool| if i + 1 < n { Some(i + 1) } else { (round && n > 1).then_some(0) };
+            for j in 0..along {
+                for i in 0..across {
+                    if number(Some(i), Some(j)) != NO_FACE {
+                        l.beside.push([
+                            number(before(i, across, round_across), Some(j)),
+                            number(after(i, across, round_across), Some(j)),
+                            number(Some(i), before(j, along, round_along)),
+                            number(Some(i), after(j, along, round_along)),
+                        ]);
+                    }
+                }
+            }
+            // Kept as counted: no spare from the pushes above.
+            l.beside.shrink_to_fit();
+            let faces = l.beside.len();
+            l.sheet = vec![start; faces];
+            for v in [&mut l.sum, &mut l.residual, &mut l.direction, &mut l.image] {
+                *v = vec![0.0; faces];
+            }
+        }
+        if self.lateral.is_some() {
+            let mut cells = Vec::with_capacity(faces);
+            let mut live = self.live.iter();
+            self.each_face(grid, self.span, |low, high| {
+                if live.next() != Some(&false) {
+                    cells.push([low as u32, high as u32]);
+                }
+            });
+            if let Some(l) = &mut self.lateral {
+                l.cells = cells;
+            }
+        }
         Ok(())
     }
 
@@ -246,15 +458,13 @@ impl Baffle {
         (low, grid.index(p))
     }
 
-    /// The bytes it holds beside itself.
-    pub fn heap_bytes(&self) -> u64 {
-        self.live.capacity() as u64
-    }
-
     /// The conductive exchange across the sheet, after the thermal streaming. The cells of `reset` (in order) are an
     /// inlet's or outlet's, set anew after this: what they get from the sheet reaches no fluid, so it is not reported.
-    pub fn stream(&mut self, grid: &Grid, stride: usize, g: &[f64], next: &mut [f64], heat: &mut [f64], reset: &[u32]) {
-        let Some(Exchange { mix, zero, scale }) = self.exchange else { return };
+    pub fn stream(&mut self, grid: &Grid, stride: usize, g: &[f64], next: &mut [f64], heat: &mut [f64], reset: &[u32]) -> Result<()> {
+        if self.lateral.is_some() {
+            return self.stream_along(stride, g, next, heat, reset);
+        }
+        let Some(Exchange { mix, zero, scale }) = self.exchange else { return Ok(()) };
         let q = 1 + 2 * self.axis;
         let mut tally = Tally::default();
         let mut live = self.live.iter();
@@ -274,8 +484,52 @@ impl Baffle {
             tally.add([cell, other], [a, b], [h, -h], reset);
         });
         tally.report(&mut self.result, zero, scale, heat.get_mut(self.group as usize..).unwrap_or_default());
+        Ok(())
+    }
+
+    /// The exchange with a sheet that conducts along itself too.
+    fn stream_along(&mut self, stride: usize, g: &[f64], next: &mut [f64], heat: &mut [f64], reset: &[u32]) -> Result<()> {
+        let (Some(Exchange { zero, scale, .. }), Some(l)) = (self.exchange, &mut self.lateral) else { return Ok(()) };
+        let q = 1 + 2 * self.axis;
+        let sides = |[low, high]: [u32; 2]| [q * stride + low as usize, (q + 1) * stride + high as usize].map(|at| g.get(at).copied().unwrap_or(0.0));
+        for (sum, cells) in l.sum.iter_mut().zip(&l.cells) {
+            let [a, b] = sides(*cells);
+            *sum = a + b;
+        }
+        l.solve()?;
+        let mut tally = Tally::default();
+        for (i, (cells, sheet)) in l.cells.iter().zip(&l.sheet).enumerate() {
+            let [a, b] = sides(*cells);
+            // What the two sides give is what leaves along the sheet, however far the solve got: half of what is over
+            // goes back to each side, so no heat is lost.
+            let given = [l.side * (a - sheet), l.side * (b - sheet)];
+            let over = 0.5 * (given[0] + given[1] - l.leaving(&l.sheet, i).0);
+            let [low, high] = given.map(|h| h - over);
+            if let Some(v) = next.get_mut((q + 1) * stride + cells[0] as usize) {
+                *v = a - low;
+            }
+            if let Some(v) = next.get_mut(q * stride + cells[1] as usize) {
+                *v = b - high;
+            }
+            tally.add(cells.map(|c| c as usize), [a, b], [low, high], reset);
+        }
+        tally.report(&mut self.result, zero, scale, heat.get_mut(self.group as usize..).unwrap_or_default());
+        Ok(())
+    }
+
+    /// The bytes it holds beside itself.
+    pub fn heap_bytes(&self) -> u64 {
+        let lateral = self.lateral.as_ref().map_or(0, |l| {
+            size_of_val(l.cells.as_slice())
+                + size_of_val(l.beside.as_slice())
+                + [&l.sheet, &l.sum, &l.residual, &l.direction, &l.image].map(|v| size_of_val(v.as_slice())).iter().sum::<usize>()
+        });
+        (self.live.capacity() + lateral) as u64
     }
 }
+
+/// The most bytes per face a sheet that conducts along itself holds.
+pub(crate) const LATERAL_BYTES: u64 = (size_of::<[u32; 2]>() + size_of::<[u32; 4]>() + 5 * size_of::<f64>()) as u64;
 
 #[cfg(test)]
 mod tests {
@@ -297,6 +551,7 @@ mod tests {
             slip: false,
             group: 0,
             exchange: Some(Exchange { mix, zero: 0.0, scale }),
+            lateral: None,
             result: BaffleResult { name: "sheet".into(), area: 4.0, temperature: Some([0.0; 2]), heat_flux: Some([0.0; 2]) },
         };
         let near = |got: Option<[f64; 2]>, want: [f64; 2]| {
@@ -310,7 +565,7 @@ mod tests {
         }
         let run = |sheet: &mut Baffle, reset: &[u32]| {
             let (mut next, mut heat) = (vec![0.0; 7 * n], vec![0.0; 2]);
-            sheet.stream(&grid, n, &g, &mut next, &mut heat, reset);
+            sheet.stream(&grid, n, &g, &mut next, &mut heat, reset).unwrap();
             (next, heat)
         };
         let (all, heat) = run(&mut sheet, &[]);
@@ -325,5 +580,85 @@ mod tests {
         let (_, heat) = run(&mut sheet, &[0, 1, 2, 3]);
         assert_eq!(heat, [0.0, -203.0 * mix]);
         near(sheet.result.heat_flux, [3.0 * mix * scale / 2.0, -203.0 * mix * scale / 4.0]);
+    }
+
+    /// Rounding allowed in a temperature, per unit of it and of the conduction along the sheet over that through it.
+    const TOL: f64 = 1e-12;
+
+    /// A strip of `n` faces, joined end to end or not.
+    fn strip(n: usize, side: f64, along: f64, round: bool) -> Lateral {
+        let n32 = n as u32;
+        let beside = (0..n32)
+            .map(|i| {
+                let before = if i > 0 {
+                    i - 1
+                } else if round {
+                    n32 - 1
+                } else {
+                    NO_FACE
+                };
+                let after = if i + 1 < n32 {
+                    i + 1
+                } else if round {
+                    0
+                } else {
+                    NO_FACE
+                };
+                [before, after, NO_FACE, NO_FACE]
+            })
+            .collect();
+        let zeros = vec![0.0; n];
+        Lateral {
+            side,
+            along,
+            cells: vec![[0; 2]; n],
+            beside,
+            sheet: zeros.clone(),
+            sum: zeros.clone(),
+            residual: zeros.clone(),
+            direction: zeros.clone(),
+            image: zeros,
+        }
+    }
+
+    /// A wave is an eigenvector of the five-point conduction: with sides that vary as cos(φ i) the sheet does too, by
+    /// B / (2B + 2 · 8K (1 − cos φ)) of their sum; an even part goes through as if there were no conduction along it.
+    /// With free ends the wave cos(φ (i + ½)), φ = π m / n, is one.
+    #[test]
+    fn the_sheet_smooths_a_wave_as_the_five_point_conduction_does() {
+        let n = 48;
+        for along in [0.001, 1.0, 10_000.0] {
+            for round in [true, false] {
+                let phase = if round { std::f64::consts::TAU * 3.0 } else { std::f64::consts::PI * 3.0 } / n as f64;
+                let wave = |i: usize| (phase * (i as f64 + 0.5)).cos();
+                let mut l = strip(n, 0.7, along, round);
+                l.sum = (0..n).map(|i| 0.5 + wave(i)).collect();
+                l.solve().unwrap();
+                let share = 0.7 / (1.4 + 2.0 * along * (1.0 - phase.cos()));
+                for (i, got) in l.sheet.iter().enumerate() {
+                    let exact = 0.25 + share * wave(i);
+                    assert!((got - exact).abs() < TOL * (1.0 + along), "{along}, {round}, face {i}: {got} vs {exact}");
+                }
+            }
+        }
+    }
+
+    /// A sheet that conducts along itself far better than through itself still takes the mean of its sides: heat on one of two
+    /// faces, S = ¼ of it on both.
+    #[test]
+    fn a_very_conductive_sheet_takes_the_mean_of_its_sides() {
+        for along in [1e8, 1e12, 1e15] {
+            let mut l = strip(2, 1.0, along, false);
+            l.sum = vec![1.0, 0.0];
+            l.solve().unwrap();
+            assert!(l.sheet.iter().all(|s| (s - 0.25).abs() < 0.25 / along + TOL), "{along}: {:?}", l.sheet);
+        }
+    }
+
+    #[test]
+    fn a_balance_that_is_not_finite_is_an_error() {
+        let mut l = strip(8, 0.7, 1.0, false);
+        l.sum = vec![f64::NAN; 8];
+        assert!(l.solve().is_err());
     }
 }
