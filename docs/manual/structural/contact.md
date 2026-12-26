@@ -96,14 +96,16 @@ A shaft that is pressed or shrunk into a smaller hub, a bush in its housing or a
   peaks of the pressure where they do. Give a length there, or match the meshes around the joint.
 
 The interference is a load. In the first nonlinear static step it grows with the load factor from
-nothing to the whole of it (a `load_path` scales it like the loads), and the steps that continue
-from that step (`continues_from`) hold it, so the usual order is a step that presses the parts
-together and then the steps with the service loads. The two surfaces should hold only the faces
-that are fitted, and in the elements at them the interference has to be smaller than an element is
-thick. Refused by name: a negative, infinite or huge length; an interference or an overlap larger
-than the thickness of the elements at the joint; surfaces that do not face each other; general
-contact, which has no two surfaces to press together; and every analysis and deck that does not
-have it (linear and explicit steps, the Abaqus, Nastran and LS-DYNA writers).
+nothing to the whole of it (a `load_path` scales it like the loads). A step that continues from one
+that ended with the whole of it (`continues_from`) holds it; after one that ended with a part of
+it, because its `load_path` did, the step brings on the rest with its own load factor. So the usual
+order is a step that presses the parts together and then the steps with the service loads. The two
+surfaces should hold only the faces that are fitted, and in the elements at them the interference
+has to be smaller than an element is thick. Refused by name: a negative, infinite or huge length;
+an interference or an overlap larger than the thickness of the elements at the joint; surfaces that
+do not face each other; general contact, which has no two surfaces to press together; and every
+analysis and deck that does not have it (linear and explicit steps, the Abaqus, Nastran and LS-DYNA
+writers).
 
 `solve.nonlinear` gives for each contact the `interference` reached, the `normal_force`, the
 `max_pressure` and the `closed_area`. With friction, the axial force the fit carries is

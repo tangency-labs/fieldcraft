@@ -34,9 +34,10 @@
 //! shaft pressed or shrunk into a hub that is smaller than it by the interference δ, measured
 //! normal to the surface (on a cylinder the difference of the two radii). A nonlinear static step
 //! grows it with its load factor from nothing to the whole of it, and the steps that continue
-//! from it hold it. δ is a length, whatever overlap or clearance the mesh shows, or `"mesh"`: the
-//! overlap the mesh is drawn with, node by node. It needs a pair (general contact has no two
-//! surfaces to press together), and only nonlinear static steps take it.
+//! from it hold the whole of it, or bring on the rest where the step applied a part. δ is a
+//! length, whatever overlap or clearance the mesh shows, or `"mesh"`: the overlap the mesh is
+//! drawn with, node by node. It needs a pair (general contact has no two surfaces to press
+//! together), and only nonlinear static steps take it.
 
 use std::collections::BTreeMap;
 
