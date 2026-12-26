@@ -813,7 +813,7 @@ pub static CATALOGUE: &[Capability] = &[
         Interactions,
         "Connectors",
         "Mechanical joint, rigid link or 6-DOF bushing between points or to the ground",
-        &["model.connector.edit", "model.connector.delete"],
+        &["model.connector.edit", "model.connector.delete", "model.connector.import"],
     ),
     soon("interaction.bolt", "Bolt Load", Interactions, "Connectors", "M7", "Bolt pretension").short("Bolt"),
     soon("interaction.bolt.pretension", "Bolt Pretension", Interactions, "Connectors", "M7", "Pretension a bolt"),
