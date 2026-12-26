@@ -484,7 +484,7 @@ fn section_compute(s: &mut Session, p: &Value) -> Result<Value> {
     let max_elements = super::mesh::optional_count(p, "max_elements", 400_000, 4..=4_000_000)?;
     let opts = section::Options { size, max_elements, max_factor_entries: fieldcraft_solver::Limits::default().max_factor_entries };
     let threads = s.limits.threads.clamp(1, fieldcraft_parallel::MAX_THREADS);
-    let r = fieldcraft_parallel::with_threads(threads, || section::compute(&loops, &opts)).map_err(|e| match e {
+    let r = super::solve::with_threads(threads, || section::compute(&loops, &opts)).map_err(|e| match e {
         section::Error::Mesh(e) => EngineError::Mesh(e),
         section::Error::Solve(e) => EngineError::Solver(e),
     })?;
