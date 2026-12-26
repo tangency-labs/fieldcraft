@@ -1051,16 +1051,33 @@ impl FluidDomain {
     /// what enters, a source of heat, a way out for the heat. Each can be meant (a flow left to
     /// come to rest), so they are warnings, not errors.
     pub fn setup_warnings(&self) -> Vec<String> {
+        let mut out = self.flow_warnings();
+        out.extend(self.heat_warnings());
+        out
+    }
+
+    /// Whether a face lets fluid out: one with a pressure, or a velocity out of the box.
+    fn open(&self) -> bool {
+        BoxFace::ALL.into_iter().any(|face| match self.faces.get(face) {
+            FaceCondition::Velocity { velocity, .. } => {
+                velocity.get(face.axis()).copied().unwrap_or(0.0) * if face.is_max() { -1.0 } else { 1.0 } < 0.0
+            }
+            FaceCondition::Pressure { .. } => true,
+            _ => false,
+        })
+    }
+
+    /// [`Self::setup_warnings`] about the flow: anything to drive it, a way out for what enters.
+    pub fn flow_warnings(&self) -> Vec<String> {
         let mut out = Vec::new();
         let moves = |v: &[f64; 3]| v.iter().any(|c| *c != 0.0);
-        let (mut enters, mut leaves, mut driven) = (Vec::new(), false, false);
+        let (mut enters, mut driven) = (Vec::new(), false);
         let mut pressures: Vec<f64> = Vec::new();
         for face in BoxFace::ALL {
             match self.faces.get(face) {
                 FaceCondition::Velocity { velocity, .. } => {
                     let into = velocity.get(face.axis()).copied().unwrap_or(0.0) * if face.is_max() { -1.0 } else { 1.0 };
                     driven |= moves(velocity);
-                    leaves |= into < 0.0;
                     if into > 0.0 {
                         enters.push(face.name());
                     }
@@ -1085,14 +1102,20 @@ impl FluidDomain {
                     .into(),
             );
         }
-        let open = leaves || !pressures.is_empty();
-        if !enters.is_empty() && !open && self.free_surface.is_none() {
+        if !enters.is_empty() && !self.open() && self.free_surface.is_none() {
             out.push(format!(
                 "fluid enters through {} and can't leave: give another face a pressure, or a velocity out of the box",
                 enters.join(", ")
             ));
         }
-        let Some(t) = heat else { return out };
+        out
+    }
+
+    /// [`Self::setup_warnings`] about the heat of a domain with heat: a source of it, and a way out
+    /// for it.
+    pub fn heat_warnings(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let Some(t) = self.thermal.as_ref() else { return out };
         let conditions = || BoxFace::ALL.into_iter().map(|f| t.faces.get(f)).chain(t.surfaces.iter().map(|s| &s.condition));
         let mut power: f64 = t.solids.iter().map(|s| s.power).filter(|p| *p > 0.0).sum();
         let (mut changed, mut held) = (t.solids.iter().any(|s| s.power != 0.0), false);
@@ -1119,7 +1142,7 @@ impl FluidDomain {
                     .into(),
             );
         }
-        if power > 0.0 && !held && !open {
+        if power > 0.0 && !held && !self.open() {
             out.push("heat goes in and can't get out (no open face, held temperature or radiation), so the temperature rises without end".into());
         }
         out

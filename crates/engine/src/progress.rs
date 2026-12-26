@@ -7,11 +7,17 @@
 //! that provides it. It is a guide, never a gate: a script can define things in any order, and
 //! [`crate::requirement`] still decides what each command needs.
 //!
+//! A fluid model (a lattice Boltzmann domain, and no step but fluid ones) has its own stages:
+//! geometry, material, fluid domain, inlets and outlets, heat sources, step, solve, results. Its
+//! flow and heat are done when the model check's fluid setup warnings have nothing to say.
+//!
 //! Each stage is a [`Requirement`] check (a count), and Solve also reads the model check's first
 //! error, so the whole list costs one [`fieldcraft_model::Model::check`]: the desktop reads it
 //! once per model change, and `model.check` returns it as `progress`.
 
-use fieldcraft_model::{Procedure, Severity};
+use std::collections::BTreeMap;
+
+use fieldcraft_model::{FluidDomain, Procedure, Severity};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -31,12 +37,19 @@ pub enum Stage {
     Section,
     BoundaryConditions,
     Loads,
+    /// A fluid model's box of cells ([`Stage::FLUID`]).
+    FluidDomain,
+    /// What moves its fluid, and where that enters and leaves.
+    Flow,
+    /// What heats or cools it, when its domain has heat.
+    Heat,
     Step,
     Solve,
     Results,
 }
 
 impl Stage {
+    /// The stages of a model of solids, or one not started.
     pub const ALL: [Stage; 11] = [
         Stage::Geometry,
         Stage::Prepare,
@@ -51,6 +64,10 @@ impl Stage {
         Stage::Results,
     ];
 
+    /// The stages of a fluid model.
+    pub const FLUID: [Stage; 8] =
+        [Stage::Geometry, Stage::Material, Stage::FluidDomain, Stage::Flow, Stage::Heat, Stage::Step, Stage::Solve, Stage::Results];
+
     pub fn label(self) -> &'static str {
         match self {
             Stage::Geometry => "Geometry",
@@ -61,13 +78,31 @@ impl Stage {
             Stage::Sets => "Sets",
             Stage::BoundaryConditions => "Boundary conditions",
             Stage::Loads => "Loads",
+            Stage::FluidDomain => "Fluid domain",
+            Stage::Flow => "Inlets & outlets",
+            Stage::Heat => "Heat sources",
             Stage::Step => "Step",
             Stage::Solve => "Solve",
             Stage::Results => "Results",
         }
     }
 
-    /// What it checks; its provider is the command the stage starts.
+    /// The command it starts.
+    fn command(self) -> &'static str {
+        match self {
+            Stage::Flow => "model.fluid_domain.boundary",
+            Stage::Heat => "model.fluid_domain.thermal_boundary",
+            _ => self.requirement().provider(),
+        }
+    }
+
+    /// Where that command is on the toolbar ("Properties › Material").
+    fn place(self) -> String {
+        let command = self.command();
+        crate::catalogue::entry_of(command).map_or_else(|| command.to_string(), |e| format!("{} › {}", e.tab.label(), e.label))
+    }
+
+    /// What it checks (a fluid model's flow and heat also ask the domain what they miss).
     fn requirement(self) -> Requirement {
         match self {
             Stage::Geometry => Requirement::Geometry,
@@ -78,6 +113,7 @@ impl Stage {
             Stage::Sets => Requirement::Set,
             Stage::BoundaryConditions => Requirement::BoundaryCondition,
             Stage::Loads => Requirement::Load,
+            Stage::FluidDomain | Stage::Flow | Stage::Heat => Requirement::FluidDomain,
             Stage::Step => Requirement::Step,
             Stage::Solve => Requirement::Result,
             Stage::Results => Requirement::ResultsShown,
@@ -113,7 +149,8 @@ pub struct StageState {
     pub command: &'static str,
     /// Where that command is on the toolbar ("Properties › Material").
     pub place: String,
-    /// Why it is blocked: what its command misses, or the model check's first error.
+    /// Why it is blocked (what its command misses, or the model check's first error), what a fluid
+    /// model's flow or heat still misses, or how many cells its domain has.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
@@ -137,20 +174,42 @@ impl Session {
         let dynamic_only = !m.steps().is_empty() && m.steps().iter().all(|st| st.procedure.is_dynamic());
         // A model driven by a prescribed displacement or temperature needs no load either.
         let driven = m.boundary_conditions().values().any(|bc| bc.drives());
+        let domains = m.fluid_domains();
+        let fluid = !domains.is_empty()
+            && m.steps().iter().all(|st| st.procedure.fluid_domain().is_some())
+            && (m.elements().is_empty() || !m.steps().is_empty());
+        let stages: &[Stage] = if fluid { &Stage::FLUID } else { &Stage::ALL };
+        let has_heat = domains.values().any(|d| d.thermal.is_some());
+        let solved = Requirement::Result.met(self);
         let mut next_given = false;
-        Stage::ALL
-            .into_iter()
-            .map(|stage| {
+        stages
+            .iter()
+            .map(|&stage| {
                 let r = stage.requirement();
-                let done = r.met(self) || (stage == Stage::Geometry && analysable);
+                // What a domain's flow or heat still misses: once solved, it was meant.
+                let missing = match stage {
+                    Stage::Flow | Stage::Heat if !solved => domains.iter().find_map(|(name, d)| {
+                        let said = if stage == Stage::Flow { d.flow_warnings() } else { d.heat_warnings() };
+                        said.into_iter().next().map(|w| format!("{name}: {w}"))
+                    }),
+                    _ => None,
+                };
+                let done = match stage {
+                    Stage::Geometry => r.met(self) || analysable,
+                    Stage::Flow => missing.is_none(),
+                    Stage::Heat => has_heat && missing.is_none(),
+                    _ => r.met(self),
+                };
                 let optional = match stage {
+                    Stage::Geometry => fluid,
+                    Stage::Heat => !has_heat,
                     Stage::Prepare => true,
                     Stage::Material | Stage::Section => elementless,
                     Stage::BoundaryConditions => dynamic_only,
                     Stage::Loads => modal_only || driven || dynamic_only,
                     _ => false,
                 };
-                let command = r.provider();
+                let command = stage.command();
                 let blocked = match crate::find_command(command).map(|spec| self.availability(spec)) {
                     Some(Err(u)) => Some(u.lines()),
                     _ if stage == Stage::Solve => first_error.clone(),
@@ -160,22 +219,29 @@ impl Session {
                 let (status, detail) = if let Some(why) = outdated {
                     (Status::Outdated, Some(why))
                 } else if done {
-                    (Status::Done, None)
+                    (Status::Done, (stage == Stage::FluidDomain).then(|| cells_of(domains)).flatten())
                 } else if optional {
                     (Status::Optional, None)
                 } else if blocked.is_some() {
                     next_given = true;
                     (Status::Blocked, blocked)
                 } else if next_given {
-                    (Status::Todo, None)
+                    (Status::Todo, missing)
                 } else {
                     next_given = true;
-                    (Status::Next, None)
+                    (Status::Next, missing)
                 };
-                StageState { stage, label: stage.label(), status, command, place: r.place(), detail }
+                StageState { stage, label: stage.label(), status, command, place: stage.place(), detail }
             })
             .collect()
     }
+}
+
+/// How many cells the domains' boxes have, without refinement: what a solve's cost grows with.
+fn cells_of(domains: &BTreeMap<String, FluidDomain>) -> Option<String> {
+    let counts = domains.values().map(|d| d.cells().ok().map(|n| n.iter().copied().fold(1, u64::saturating_mul)));
+    let total = counts.sum::<Option<u64>>()?;
+    Some(format!("{total} cells"))
 }
 
 impl Session {
@@ -267,6 +333,53 @@ mod tests {
                 assert!(before < at, "{stage:?} ({command}) needs {r:?} from {needed:?}, which comes after it in Stage::ALL");
             }
         }
+    }
+
+    /// A fluid model has its own stages, each naming what it misses, and never asks for supports,
+    /// loads or sections.
+    #[test]
+    fn a_fluid_model_is_led_through_its_own_stages() {
+        for (at, stage) in Stage::FLUID.into_iter().enumerate() {
+            let spec = crate::find_command(stage.command()).unwrap();
+            for &r in spec.requires {
+                let needed = Stage::FLUID.iter().position(|st| st.command() == r.provider());
+                assert!(needed.is_none_or(|before| before < at), "{stage:?} needs {r:?}");
+            }
+        }
+        let mut s = Session::default();
+        let run = |s: &mut Session, command: &str, params: Value| s.execute(command, &params).unwrap();
+        run(&mut s, "model.units", json!({"system": "m-kg-s-N-Pa"}));
+        run(&mut s, "model.material.create", json!({"name": "Oil", "density": 1000, "fluid": {"type": "newtonian", "viscosity": 1}}));
+        assert_eq!(s.progress().len(), Stage::ALL.len(), "no domain yet: the usual stages");
+        let duct = json!({"name": "Duct", "material": "Oil", "min": [0, 0, 0], "max": [2, 1, 0.5], "spacing": 0.125});
+        run(&mut s, "model.fluid_domain.create", duct);
+        let at = |s: &Session, stage: Stage| s.progress().into_iter().find(|st| st.stage == stage).unwrap();
+        assert_eq!(
+            statuses(&s),
+            [
+                (Stage::Geometry, Optional),
+                (Stage::Material, Done),
+                (Stage::FluidDomain, Done),
+                (Stage::Flow, Next),
+                (Stage::Heat, Optional),
+                (Stage::Step, Todo),
+                (Stage::Solve, Blocked),
+                (Stage::Results, Blocked),
+            ]
+        );
+        assert_eq!(at(&s, Stage::FluidDomain).detail.as_deref(), Some("512 cells"));
+        assert!(at(&s, Stage::Flow).detail.is_some_and(|d| d.starts_with("Duct: nothing moves the fluid")));
+
+        let boundary = |at: &str, condition: Value| json!({"domain": "Duct", "at": at, "condition": condition});
+        run(&mut s, "model.fluid_domain.boundary", boundary("x_min", json!({"type": "velocity", "velocity": [0.1, 0, 0]})));
+        let flow = at(&s, Stage::Flow);
+        assert!(flow.status == Next && flow.detail.is_some_and(|d| d.contains("can't leave")));
+        run(&mut s, "model.fluid_domain.boundary", boundary("x_max", json!({"type": "pressure", "pressure": 0})));
+        assert_eq!((at(&s, Stage::Flow).status, at(&s, Stage::Step).status), (Done, Next));
+
+        run(&mut s, "model.step.create", json!({"name": "Flow", "procedure": {"type": "fluid", "domain": "Duct", "steps": 10, "frames": 1}}));
+        assert_eq!(at(&s, Stage::Solve).status, Next);
+        assert_eq!(s.progress().len(), Stage::FLUID.len());
     }
 
     #[test]

@@ -100,6 +100,11 @@ fluid enters and no face lets it out, when nothing heats or cools a domain with 
 with no way out, and when the box has more cells than `solve.fluid` takes by default. They are warnings:
 a flow left to come to rest, for one, is a model like any other.
 
+Once a model has a fluid domain and no steps but fluid ones, the app's Stages and Checks, and `progress`
+in `model.check`'s reply, lead through a fluid setup: geometry (if any), material, fluid domain with its
+cell count, inlets and outlets, heat sources (for a domain with heat), step, solve, results. A stage still
+to do says what it misses and starts the command that adds it.
+
 ## Theory
 
 ### The lattice
