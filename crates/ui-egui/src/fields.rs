@@ -395,7 +395,7 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 300.0))), ..Default::default() };
-        let out = ctx.run_ui(raw, |ui| {
+        let mut out = ctx.run_ui(raw, |ui| {
             let s = crate::form::style(&crate::theme::Tokens::get(true), 120.0);
             row(ui, &s, "Plain", false, "Its help", |_| ());
             pictured_row(ui, &s, "Pictured", false, "Its help", "grid.cell_size", |_| ());
@@ -409,6 +409,7 @@ mod tests {
         };
         assert_eq!(described("Plain").as_deref(), Some("Plain\nIts help"));
         assert_eq!(described("Pictured").as_deref(), Some("Pictured\nIts help"));
+        out.textures_delta.clear();
     }
 
     /// A number field draws its unit inside its own rect, right of the typed value.
