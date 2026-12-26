@@ -515,7 +515,7 @@ impl Quantities for FluidRegion {
         each(acceleration, Q::Acceleration, f);
         for RegionBoundary { faces: _, condition } in boundaries {
             match condition {
-                RegionCondition::Wall {} => {}
+                RegionCondition::Wall {} | RegionCondition::Slip {} => {}
                 RegionCondition::MovingWall { velocity } => each(velocity, Q::Velocity, f),
                 RegionCondition::RotatingWall { spin, about } => {
                     each(spin, Q::AngularVelocity, f);

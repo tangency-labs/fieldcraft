@@ -14,7 +14,7 @@ use fieldcraft_model::Model;
 use fieldcraft_model::progress::{self, MAX_LIVE_ITEMS, Series};
 use fieldcraft_model::units::{Quantity, Unit};
 
-use super::case::{CONVECTIVE_NUMBER, FvCase, PatchKind, SPEED_FACTOR, TwoD, case};
+use super::case::{CONVECTIVE_NUMBER, FvCase, PatchKind, SPEED_FACTOR, Stream, TwoD, case};
 use crate::{EngineError, Result};
 
 /// History samples per convective time L/U of the reference (the cylinder example's SAMPLES_PER_TIME): a shedding
@@ -178,7 +178,7 @@ pub fn solve(model: &Model, step: &str, options: &Options) -> Result<Run> {
         steps: taken,
         dt,
         sound_speed: c.fluid.sound_speed,
-        mach: c.reference.map_or(f64::NAN, |r| r.speed / c.fluid.sound_speed),
+        mach: mach(&c),
         line_bound: pressure_solve.0,
         sweeps: pressure_solve.1 as u64,
         backend: stepper.name(),
@@ -269,7 +269,7 @@ impl<'a> Watch<'a> {
         progress::live_fact("line_bound", "Line bound ρ", rho, None);
         progress::live_fact("sweeps", "Sweeps per solve", k as f64, None);
         progress::live_fact("viscous_number", "Viscous number", viscous_number, None);
-        progress::live_fact("mach", "Mach number", c.reference.map_or(f64::NAN, |r| r.speed / c.fluid.sound_speed), None);
+        progress::live_fact("mach", "Mach number", mach(c), None);
         progress::live_fact("time_step", "Time step", c.dt.value, Some("time"));
         if let Some(two) = &c.two_dimensional {
             progress::live_normal(two.normal);
@@ -358,9 +358,9 @@ impl<'a> Watch<'a> {
         if cfl > CONVECTIVE_NUMBER {
             self.warn(0, t, format!("the convective number {cfl:.3} is above {CONVECTIVE_NUMBER}, outside the stability region of the step pair"));
         }
-        if let Some(r) = &c.reference {
-            let mach2 = (r.speed / c.fluid.sound_speed).powi(2);
-            let allowance = drift_allowance(mach2, self.flow_length, c.ramp.value, r.speed, t);
+        if let Some(stream) = &c.stream {
+            let mach2 = (stream.speed / c.fluid.sound_speed).powi(2);
+            let allowance = drift_allowance(mach2, self.flow_length, c.ramp.value, stream.speed, t);
             progress::live_limit("mass_drift", allowance);
             if drift.abs() > allowance {
                 self.warn(
@@ -371,7 +371,7 @@ impl<'a> Watch<'a> {
                     ),
                 );
             }
-            let peak = 0.5 * c.fluid.density * (SPEED_FACTOR * r.speed).powi(2) * self.volume;
+            let peak = 0.5 * c.fluid.density * (SPEED_FACTOR * stream.speed).powi(2) * self.volume;
             if first {
                 progress::live_limit("kinetic_energy", peak);
             }
@@ -379,18 +379,17 @@ impl<'a> Watch<'a> {
                 self.warn(
                     2,
                     t,
-                    format!(
-                        "the kinetic energy {energy:.3e} J is above {peak:.3e} J: every cell is faster than {SPEED_FACTOR} times the reference speed"
-                    ),
+                    format!("the kinetic energy {energy:.3e} J is above {peak:.3e} J: every cell is faster than {SPEED_FACTOR} times the flow speed"),
                 );
             }
-            if self.lift.len() == history.times.len()
-                && self.magnitude.len() == history.times.len()
-                && (self.samples.is_multiple_of(self.strouhal_every) || last)
-                && let Ok(s) = shedding(&history.times, &self.lift, &self.magnitude, c.ramp.value, self.limit)
-            {
-                self.point("strouhal", "Strouhal number", None, t, s.frequency * r.length / r.speed);
-            }
+        }
+        if let Some(r) = &c.reference
+            && self.lift.len() == history.times.len()
+            && self.magnitude.len() == history.times.len()
+            && (self.samples.is_multiple_of(self.strouhal_every) || last)
+            && let Ok(s) = shedding(&history.times, &self.lift, &self.magnitude, c.ramp.value, self.limit)
+        {
+            self.point("strouhal", "Strouhal number", None, t, s.frequency * r.length / r.speed);
         }
         self.samples += 1;
     }
@@ -423,15 +422,20 @@ fn steps_to(end: f64, dt: f64) -> Result<u64> {
     Ok(n as u64)
 }
 
-/// The domain's length along the reference drag direction (the flow), in metres: the extent of the mesh points.
+/// The Mach number of the case's stream; not a number without one.
+fn mach(c: &FvCase) -> f64 {
+    c.stream.map_or(f64::NAN, |s| s.speed / c.fluid.sound_speed)
+}
+
+/// The domain's length along the flow, in metres: the extent of the mesh points.
 fn flow_length(c: &FvCase) -> f64 {
-    let Some(r) = &c.reference else { return 0.0 };
-    let norm = r.drag.iter().map(|a| a * a).sum::<f64>().sqrt();
+    let Some(Stream { direction, .. }) = &c.stream else { return 0.0 };
+    let norm = direction.iter().map(|a| a * a).sum::<f64>().sqrt();
     let (lo, hi) = c
         .mesh
         .points()
         .iter()
-        .map(|p| p.iter().zip(&r.drag).map(|(x, d)| x * d).sum::<f64>() / norm)
+        .map(|p| p.iter().zip(direction).map(|(x, d)| x * d).sum::<f64>() / norm)
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
     hi - lo
 }

@@ -1485,6 +1485,7 @@ const REGION_CONDITION: &[Variant] = &[
             xyz("about", "About", D::Length).help("A point on the rotation axis.").req(),
         ],
     ),
+    variant("slip", "Slip or symmetry", &[]),
     variant(
         "inflow",
         "Inflow",

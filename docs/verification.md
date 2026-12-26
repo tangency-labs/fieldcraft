@@ -238,6 +238,10 @@ method and the GPU step are on the [finite-volume page](manual/fluid/finite-volu
 | Uniform stream on distorted hex and wedge cells | Free stream | Preserved to rounding | `flows::uniform_stream_is_preserved_on_distorted_cells` |
 | Plane Couette flow | Closed form | Linear profile exact | `flows::couette_profile_is_exact` |
 | Plane Poiseuille flow | Closed form | Second order in the spacing | `flows::poiseuille_profile_is_second_order` |
+| Half a plane Poiseuille channel, its centreline a slip wall | The whole channel | Every cell to 1e-11 of the peak speed, at every compared time of the start-up | `slip::half_a_channel_is_the_whole_channel` |
+| A quarter of a periodic Taylor–Green vortex, cut at its planes of symmetry | The whole vortex | Velocity and pressure in every cell to 1e-11 after 40 steps | `slip::a_quarter_of_a_vortex_is_the_whole_vortex` |
+| Taylor–Green vortex between slip walls | Closed form, e^(−2νt) | Root-mean-square error order at least 1.8, 16 to 32 cells | `slip::taylor_green_between_slip_walls` |
+| Uniform stream along slip walls, distorted cells | Closed form | To rounding | `slip::a_stream_along_slip_walls_stays_uniform` |
 | Taylor–Green vortex, viscous decay | Closed form, e^(−2νt) | Second order, 16 to 32 cells (heavy: to 64) | `flows::taylor_green_decays_at_second_order_coarse` |
 | Taylor–Green vortex, inviscid | Energy drift | Order above 0.9 in Δt and above 3.6 in h | `flows::inviscid_taylor_green_energy_drift_and_its_order` |
 | Plane sound wave, speed | Scheme's own symbol | Within 0.2 % at 25, 50, 100 points per wavelength; order at least 1.8 | `acoustics::plane_wave_speed_matches_the_symbol` |

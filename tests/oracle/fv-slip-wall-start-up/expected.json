@@ -1,0 +1,76 @@
+{
+ "title": "Flow set moving by a wall below a slip wall",
+ "kind": "theory",
+ "source": "Exact solution of the start-up of plane Couette flow between walls moved together, whose midplane is a plane of symmetry: H. Schlichting, K. Gersten, Boundary-Layer Theory, 8th ed., Springer 2000; as a Fourier series u/U = 1 − Σ 4/((2k+1)π) sin((2k+1)πy/2h) exp(−(2k+1)²π²νt/4h²) (H. S. Carslaw, J. C. Jaeger, Conduction of Heat in Solids, 2nd ed., Oxford 1959, the slab with one insulated face)",
+ "quantities": [
+  {
+   "id": "u_slip",
+   "quantity": "velocity u/U at y/h = 0.984375, the cells on the slip wall",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Start",
+     "points": [
+      [
+       0.125,
+       0.984375,
+       0.05
+      ]
+     ]
+    },
+    "pointer": "/points/0/velocity/0"
+   },
+   "value": 0.2279089658430531,
+   "tolerance": {
+    "relative": 0.005
+   },
+   "reason": "32 cells over the depth: second order in the cell size, (π/2)²/(12·32²) = 2·10⁻⁴ of the slowest mode's rate; 0.5 % leaves room for the cells beside the walls"
+  },
+  {
+   "id": "u_mid",
+   "quantity": "velocity u/U at y/h = 0.484375",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Start",
+     "points": [
+      [
+       0.125,
+       0.484375,
+       0.05
+      ]
+     ]
+    },
+    "pointer": "/points/0/velocity/0"
+   },
+   "value": 0.46022792358941134,
+   "tolerance": {
+    "relative": 0.005
+   },
+   "reason": "32 cells over the depth: second order in the cell size, (π/2)²/(12·32²) = 2·10⁻⁴ of the slowest mode's rate; 0.5 % leaves room for the cells beside the walls"
+  },
+  {
+   "id": "u_wall",
+   "quantity": "velocity u/U at y/h = 0.109375",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Start",
+     "points": [
+      [
+       0.125,
+       0.109375,
+       0.05
+      ]
+     ]
+    },
+    "pointer": "/points/0/velocity/0"
+   },
+   "value": 0.8646443677581075,
+   "tolerance": {
+    "relative": 0.005
+   },
+   "reason": "32 cells over the depth: second order in the cell size, (π/2)²/(12·32²) = 2·10⁻⁴ of the slowest mode's rate; 0.5 % leaves room for the cells beside the walls"
+  }
+ ]
+}

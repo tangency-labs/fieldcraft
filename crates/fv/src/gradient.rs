@@ -7,10 +7,14 @@
 //! (a wedge corner at two walls) also takes the cells sharing a node with it (Mavriplis 2003, the full
 //! stencil); across a periodic pair the face stencil already reaches the partner, so no node image is added.
 //! Cells with a spanning face stencil keep it, bit for bit.
+//!
+//! On a slip wall the point is the foot of the perpendicular from the cell centre instead of the face centre: a field
+//! that is even or odd about the plane has the cell's own value, or zero, there, so its fit is the one the cell would
+//! have in the whole model, with the cell's mirror image as a neighbour.
 
 use crate::geometry::{CELLS_PER_TASK, FACES_PER_TASK, Geometry, NO_CELL, fill};
 use crate::mesh::{Mesh, Side};
-use crate::vec3::{V3, add, dot};
+use crate::vec3::{V3, add, dot, scale};
 use crate::{Error, Result};
 use fieldcraft_parallel::map_grained;
 
@@ -27,6 +31,8 @@ fn included(include: &[bool], patch: u16) -> bool {
 pub struct LeastSquares {
     inverse: Vec<M3>,
     include: Vec<bool>,
+    /// The patches whose points are the feet of the perpendiculars from the cell centres.
+    mirrors: Vec<bool>,
     /// Cell `c`'s vertex points are `extra_cell[extra_ptr[c]..extra_ptr[c + 1]]` with vectors `extra_d`.
     extra_ptr: Vec<u32>,
     extra_cell: Vec<u32>,
@@ -59,8 +65,15 @@ impl LeastSquares {
     /// The factorised stencils of `mesh`. `include[p]` says whether boundary faces of patch `p`
     /// carry a value (a point at the face centre).
     pub fn new(mesh: &Mesh, include: &[bool]) -> Result<LeastSquares> {
+        LeastSquares::mirrored(mesh, include, &vec![false; mesh.patches()])
+    }
+
+    /// [`LeastSquares::new`] where an included face of a patch in `mirrors` carries its value at the foot of the
+    /// perpendicular from its cell's centre to the face's plane (a slip wall).
+    pub fn mirrored(mesh: &Mesh, include: &[bool], mirrors: &[bool]) -> Result<LeastSquares> {
         check_include(mesh, include)?;
-        let stencils = stencils(mesh, include)?;
+        check_include(mesh, mirrors)?;
+        let stencils = stencils(mesh, include, mirrors)?;
         let mut inverse = Vec::with_capacity(stencils.len());
         let mut extra_ptr = vec![0u32];
         let (mut extra_cell, mut extra_d, mut extra_w) = (Vec::new(), Vec::new(), Vec::new());
@@ -86,7 +99,27 @@ impl LeastSquares {
             path_steps.extend(steps);
             face_ptr.push(u32::try_from(path_steps.len()).map_err(|_| Error::Limit("the vertex paths hold more than 2^32 steps".into()))?);
         }
-        Ok(LeastSquares { inverse, include: include.to_vec(), extra_ptr, extra_cell, extra_d, extra_w, face_ptr, path_steps })
+        Ok(LeastSquares {
+            inverse,
+            include: include.to_vec(),
+            mirrors: mirrors.to_vec(),
+            extra_ptr,
+            extra_cell,
+            extra_d,
+            extra_w,
+            face_ptr,
+            path_steps,
+        })
+    }
+
+    /// The stencil point of included boundary face `f` as seen from its cell, and its weight 1/|d|².
+    fn boundary_point(&self, g: &Geometry, f: usize) -> (V3, f64) {
+        if included(&self.mirrors, g.patch[f]) {
+            let d = normal_part(g.delta[f], g.area[f]);
+            (d, 1.0 / dot(d, d))
+        } else {
+            (g.delta[f], g.inv_dd[f])
+        }
     }
 
     /// The path steps of face `f` in the order `transpose_into` sums them: the cell whose vertex point's path crosses it,
@@ -201,7 +234,10 @@ impl LeastSquares {
             let w = g.inv_dd[f];
             let o = g.owner[f] as usize;
             let face = match g.neighbour[f] {
-                NO_CELL if included(&self.include, g.patch[f]) => w * dot(d, beta[o]),
+                NO_CELL if included(&self.include, g.patch[f]) => {
+                    let (d, w) = self.boundary_point(g, f);
+                    w * dot(d, beta[o])
+                }
                 NO_CELL => 0.0,
                 n if n as usize == o => 0.0,
                 n => w * dot(d, add(beta[o], beta[n as usize])),
@@ -244,9 +280,19 @@ impl DifferenceFit {
     /// The factorised fits of `mesh`. `include[p]` says whether the faces of patch `p` carry a difference; `walls[p]`
     /// whether patch `p` is a wall, whose faces a cell short of three directions also fits with a zero normal difference.
     pub fn new(mesh: &Mesh, include: &[bool], walls: &[bool]) -> Result<DifferenceFit> {
+        DifferenceFit::mirrored(mesh, include, walls, &vec![false; mesh.patches()])
+    }
+
+    /// [`DifferenceFit::new`] where a face of a patch in `mirrors` (a slip wall) always counts as the face to the cell's
+    /// mirror image, whose value is the cell's own: half the coefficient a/2 along the vector 2 dₙ to the image, dₙ the
+    /// perpendicular to the plane, which is w d dᵀ = a dₙ dₙᵀ with a zero difference.
+    pub fn mirrored(mesh: &Mesh, include: &[bool], walls: &[bool], mirrors: &[bool]) -> Result<DifferenceFit> {
         check_include(mesh, include)?;
         check_include(mesh, walls)?;
-        let inverse = map_grained(mesh.cells(), CELLS_PER_TASK, |c| fit_inverse(mesh, include, walls, c)).into_iter().collect::<Result<Vec<M3>>>()?;
+        check_include(mesh, mirrors)?;
+        let inverse = map_grained(mesh.cells(), CELLS_PER_TASK, |c| fit_inverse(mesh, include, (walls, mirrors), c))
+            .into_iter()
+            .collect::<Result<Vec<M3>>>()?;
         Ok(DifferenceFit { inverse, include: include.to_vec() })
     }
 
@@ -284,8 +330,15 @@ impl DifferenceFit {
 
 /// Calls `visit(w, d)` for each face of cell `c` that is in the fit.
 /// With `walls_too`, a face of an excluded wall patch also counts: a zero normal difference (r = 0, so it adds to
-/// the matrix only).
-fn fit_faces(mesh: &Mesh, include: &[bool], walls: &[bool], c: usize, walls_too: bool, mut visit: impl FnMut(f64, V3)) -> Result<()> {
+/// the matrix only). A face of a mirror patch counts so always, along the perpendicular to it.
+fn fit_faces(
+    mesh: &Mesh,
+    include: &[bool],
+    (walls, mirrors): (&[bool], &[bool]),
+    c: usize,
+    walls_too: bool,
+    mut visit: impl FnMut(f64, V3),
+) -> Result<()> {
     for &f in mesh.faces_of(c) {
         let fi = f as usize;
         let face = mesh.faces().get(fi).ok_or_else(|| Error::Internal(format!("face {fi} of cell {c} is out of range")))?;
@@ -294,6 +347,7 @@ fn fit_faces(mesh: &Mesh, include: &[bool], walls: &[bool], c: usize, walls_too:
             Side::Cell { .. } => visit(0.5 * face.coeff, face.delta),
             Side::Patch(p) => match include.get(usize::from(p)) {
                 Some(true) => visit(face.coeff, face.delta),
+                Some(false) if included(mirrors, p) => visit(face.coeff, normal_part(face.delta, face.area)),
                 Some(false) if walls_too && included(walls, p) => visit(face.coeff, face.delta),
                 Some(false) => {}
                 None => return Err(Error::Invalid(format!("boundary patch {p} has no include flag"))),
@@ -305,7 +359,7 @@ fn fit_faces(mesh: &Mesh, include: &[bool], walls: &[bool], c: usize, walls_too:
 
 /// A cell whose carried faces do not span three directions also fits its wall faces with a zero normal difference;
 /// every other cell keeps its fit.
-fn fit_inverse(mesh: &Mesh, include: &[bool], walls: &[bool], c: usize) -> Result<M3> {
+fn fit_inverse(mesh: &Mesh, include: &[bool], walls: (&[bool], &[bool]), c: usize) -> Result<M3> {
     let normal_matrix = |walls_too: bool| -> Result<M3> {
         let mut g = [[0.0f64; 3]; 3];
         fit_faces(mesh, include, walls, c, walls_too, |w, d| add_outer(&mut g, w, d))?;
@@ -354,7 +408,7 @@ fn check_include(mesh: &Mesh, include: &[bool]) -> Result<()> {
 
 /// Calls `visit(d)` for each stencil vector of cell `c`, in face order: the face delta seen from the cell,
 /// negated on the neighbour side. A self-periodic face gives two vectors, d and −d.
-fn for_each_point(mesh: &Mesh, include: &[bool], c: usize, mut visit: impl FnMut(V3) -> Result<()>) -> Result<()> {
+fn for_each_point(mesh: &Mesh, include: &[bool], mirrors: &[bool], c: usize, mut visit: impl FnMut(V3) -> Result<()>) -> Result<()> {
     for &f in mesh.faces_of(c) {
         let fi = f as usize;
         let face = mesh.faces().get(fi).ok_or_else(|| Error::Internal(format!("face {fi} of cell {c} is out of range")))?;
@@ -375,6 +429,7 @@ fn for_each_point(mesh: &Mesh, include: &[bool], c: usize, mut visit: impl FnMut
                 }
             }
             Side::Patch(p) => match include.get(usize::from(p)) {
+                Some(true) if included(mirrors, p) => visit(normal_part(delta, face.area))?,
                 Some(true) => visit(delta)?,
                 Some(false) => {}
                 None => return Err(Error::Invalid(format!("boundary patch {p} has no include flag"))),
@@ -382,6 +437,11 @@ fn for_each_point(mesh: &Mesh, include: &[bool], c: usize, mut visit: impl FnMut
         }
     }
     Ok(())
+}
+
+/// The part of `d` along the normal of the area vector `s`.
+pub(crate) fn normal_part(d: V3, s: V3) -> V3 {
+    scale(s, dot(d, s) / dot(s, s))
 }
 
 /// The weight 1/|d|² of a stencil vector; a zero vector (a point on its own cell centre) is refused.
@@ -456,10 +516,10 @@ type Stencil = (M3, Vec<VertexPoint>);
 
 /// Every cell's stencil. The vertex neighbours are looked up (and the node-to-cell map built) only for the cells
 /// whose face stencil does not span three directions.
-fn stencils(mesh: &Mesh, include: &[bool]) -> Result<Vec<Stencil>> {
+fn stencils(mesh: &Mesh, include: &[bool], mirrors: &[bool]) -> Result<Vec<Stencil>> {
     // The factor and inverse run per cell on fixed blocks; a deficient cell keeps its face matrix for the widening.
     let faces = map_grained(mesh.cells(), CELLS_PER_TASK, |c| {
-        let g = face_normal_matrix(mesh, include, c)?;
+        let g = face_normal_matrix(mesh, include, mirrors, c)?;
         let (l, spanning) = decompose(&g);
         Ok(if spanning { (inverse_of(&l), None) } else { ([[0.0; 3]; 3], Some(g)) })
     })
@@ -487,9 +547,9 @@ fn stencils(mesh: &Mesh, include: &[bool]) -> Result<Vec<Stencil>> {
 }
 
 /// The normal matrix Σ w d dᵀ of cell `c` over its face points.
-fn face_normal_matrix(mesh: &Mesh, include: &[bool], c: usize) -> Result<M3> {
+fn face_normal_matrix(mesh: &Mesh, include: &[bool], mirrors: &[bool], c: usize) -> Result<M3> {
     let mut g = [[0.0f64; 3]; 3];
-    for_each_point(mesh, include, c, |d| {
+    for_each_point(mesh, include, mirrors, c, |d| {
         add_outer(&mut g, weight(d)?, d);
         Ok(())
     })?;
@@ -681,6 +741,7 @@ fn cell_gradient<const N: usize>(
             match g.neighbour[f] {
                 NO_CELL => {
                     if included(&ls.include, g.patch[f]) {
+                        let (d, w) = ls.boundary_point(g, f);
                         accumulate(&mut b, w, d, boundary(f), vp);
                     }
                 }
@@ -1012,7 +1073,7 @@ mod tests {
         // The other cells: the face-only normal matrix and sums, in the face order.
         for c in (0..m.cells()).filter(|c| !extended.contains(c)) {
             let mut g = [[0.0f64; 3]; 3];
-            for_each_point(&m, &none, c, |d| {
+            for_each_point(&m, &none, &none, c, |d| {
                 add_outer(&mut g, weight(d)?, d);
                 Ok(())
             })
@@ -1037,7 +1098,7 @@ mod tests {
 
     fn fit_inverse_faces(m: &Mesh, c: usize) -> Result<M3> {
         let mut g = [[0.0f64; 3]; 3];
-        fit_faces(m, &[false; 6], &[false; 6], c, false, |w, d| add_outer(&mut g, w, d))?;
+        fit_faces(m, &[false; 6], (&[false; 6], &[false; 6]), c, false, |w, d| add_outer(&mut g, w, d))?;
         factor(&g, c)
     }
 
