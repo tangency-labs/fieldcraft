@@ -434,15 +434,21 @@ fn run_nonlinear(s: &mut Session, p: &Value) -> Result<Value> {
     let mut visited = 0usize;
     let mut cursor = Some(chosen.as_str());
     let mut predecessor: Option<std::sync::Arc<StepResult>> = None;
+    let mut cached_fits = Vec::new();
     while let Some(name) = cursor {
         let Some(st) = s.model.step(name) else { break };
         let Procedure::NonlinearStatic(ns) = &st.procedure else { break };
         if visited > 0
             && let Some(cached) = s.result(name)
-            && matches!(cached.as_ref(), StepResult::Implicit(ImplicitResult::Static(_)))
+            && let StepResult::Implicit(ImplicitResult::Static(r)) = cached.as_ref()
         {
-            predecessor = Some(cached.clone());
-            break;
+            predecessor.get_or_insert_with(|| cached.clone());
+            // The nearest result starts the solve, but a fit may have reached the augmentation
+            // limit further back. A cached result keeps its own warnings only.
+            if !r.contacts.iter().any(|c| c.interference.is_some()) {
+                break;
+            }
+            cached_fits.push(r);
         }
         visited += 1;
         if visited > s.model.steps().len() {
@@ -457,13 +463,26 @@ fn run_nonlinear(s: &mut Session, p: &Value) -> Result<Value> {
     let model = &s.model;
     let solved = with_threads(threads(s, p)?, || solve_nonlinear_chain(model, Some(chosen.as_str()), &limits, first_pred))?;
     drop(predecessor);
+    let mut earlier = Vec::new();
+    for r in cached_fits.into_iter().rev() {
+        let warnings = warnings_with(&r.warnings, &r.table_ranges, s.units(), "the step's heat conduction: ");
+        earlier.extend(warnings.into_iter().map(|w| (r.step.clone(), w)));
+    }
     // The results view, when none is shown yet, follows the step asked for, not the first
     // ancestor stored.
     let view_was_empty = s.results_view.is_none();
     let total = solved.len();
     let mut summary = Value::Null;
     for (idx, r) in solved.into_iter().enumerate() {
-        if idx + 1 == total {
+        let own = warnings_with(&r.warnings, &r.table_ranges, s.units(), "the step's heat conduction: ");
+        if idx + 1 < total {
+            earlier.extend(own.into_iter().map(|w| (r.step.clone(), w)));
+        } else {
+            // The same warning in two steps of a fit still matters for each step separately.
+            let fit = r.contacts.iter().any(|c| c.interference.is_some());
+            let mut warnings: Vec<String> =
+                earlier.iter().filter(|(_, w)| fit || !own.contains(w)).map(|(step, w)| format!("step `{step}`: {w}")).collect();
+            warnings.extend(own);
             let history = r.nonlinear.as_ref();
             summary = json!({
                 "step": r.step,
@@ -498,7 +517,7 @@ fn run_nonlinear(s: &mut Session, p: &Value) -> Result<Value> {
                     "displacement": p.displacement,
                     "reaction": p.reaction,
                 })).collect::<Vec<_>>(),
-                "warnings": warnings_with(&r.warnings, &r.table_ranges, s.units(), "the step's heat conduction: "),
+                "warnings": warnings,
             });
         }
         s.store_result(StepResult::Implicit(ImplicitResult::Static(r)));
@@ -5467,6 +5486,29 @@ pub(crate) mod tests {
         assert!((rx_sum + 209.744).abs() < 1e-2, "{rx_sum}");
     }
 
+    /// A step that solves the ones it continues from first passes their warnings on, by the step's
+    /// name: no other reply has them. Solved from a result that is there, whose own solve replied
+    /// with them, it gives its own only.
+    #[test]
+    fn a_continued_step_passes_on_the_warnings_of_the_steps_solved_for_it() {
+        let mut s = Session::default();
+        chained_bar(&mut s);
+        // Nonlinear steps leave an initial field out, and each says so of itself.
+        let field = fieldcraft_model::InitialField::Temperature { values: [(1, 300.0)].into(), source: String::new() };
+        s.model.set_initial_field("Warm", field).unwrap();
+        let warned = |s: &mut Session| -> Vec<String> {
+            let r = s.execute("solve.nonlinear", &json!({"step": "Service"})).unwrap();
+            r["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_string()).collect()
+        };
+        let both = warned(&mut s);
+        let of = |step: &str| format!("step `{step}` starts without them");
+        assert!(both.iter().any(|w| w.starts_with("step `Preload`: the initial fields") && w.contains(&of("Preload"))), "{both:?}");
+        assert!(both.iter().any(|w| w.starts_with("the initial fields") && w.contains(&of("Service"))), "{both:?}");
+        assert!(s.result("Preload").is_some());
+        let one = warned(&mut s);
+        assert!(one.iter().any(|w| w.contains(&of("Service"))) && !one.iter().any(|w| w.contains("Preload")), "{one:?}");
+    }
+
     /// #1305: a plastic bar pulled out and pushed back in one step (the `#1304` bar on a load path)
     /// keeps the equivalent plastic strain of every frame. Uniaxial stress, E = 200 000,
     /// σ_y = 200, isotropic hardening H = 2000, the end pulled to a strain of 0.005 at fraction 0.5,
@@ -5617,6 +5659,32 @@ pub(crate) mod tests {
             {"command": "model.step.create", "params": {"name": "Squeeze", "procedure": {"type": "nonlinear_static", "nonlinear_geometry": false}, "boundary_conditions": ["base", "push"], "loads": []}}
         ]);
         s.run_script(&script).unwrap();
+    }
+
+    #[test]
+    fn a_continued_fit_reports_the_same_warnings_from_cached_steps() {
+        let mut s = Session::default();
+        pressed_blocks(&mut s);
+        let surfaces = json!({"type": "pair", "main": "lower_top", "secondary": "upper_bottom"});
+        let pair = json!({"name": "interface", "surfaces": surfaces, "initial_penetration": {"interference": "mesh"}});
+        s.execute("interaction.contact.edit", &pair).unwrap();
+        for (name, previous) in [("Hold", "Squeeze"), ("Service", "Hold")] {
+            let procedure = json!({"type": "nonlinear_static", "nonlinear_geometry": false, "continues_from": previous});
+            let step = json!({"name": name, "procedure": procedure, "boundary_conditions": ["base", "push"], "loads": []});
+            s.execute("model.step.create", &step).unwrap();
+        }
+        let solve = |s: &mut Session| s.execute("solve.nonlinear", &json!({"step": "Service"})).unwrap()["warnings"].clone();
+        let fresh = solve(&mut s);
+        assert!(
+            fresh
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w.as_str().unwrap().starts_with("step `Squeeze`: contact `interface`: the meshes do not overlap")),
+            "{fresh}"
+        );
+        assert!(s.result("Hold").is_some());
+        assert_eq!(solve(&mut s), fresh);
     }
 
     /// Two blocks of height 1 between fixed plates, pressed apart by an interference of 0.02: each
