@@ -630,6 +630,10 @@ type FaceWordsCache = (Option<u64>, Arc<mesher_form::FaceWords>);
 /// why there is no estimate), by model revision and form text.
 type FluidNote = (Option<(u64, String)>, Option<(String, Option<String>)>);
 
+/// What the setup progress follows: the app's and the session's revisions, how many steps have a current
+/// result, whether any has one, and whether results are shown.
+type SetupKey = (u64, u64, usize, bool, bool);
+
 /// A screenshot asked for over the control channel.
 struct Shot {
     path: Option<String>,
@@ -812,7 +816,7 @@ pub struct ModelApp {
     /// The web app: a new deployment is out, and this reloads the page into it.
     reload: Option<Box<dyn Fn()>>,
     /// The setup progress the browser marks, and what it was worked out for.
-    setup: (Option<(u64, u64, bool, bool)>, std::sync::Arc<Vec<fieldcraft_engine::progress::StageState>>),
+    setup: (Option<SetupKey>, std::sync::Arc<Vec<fieldcraft_engine::progress::StageState>>),
     /// The file opening in the background, and files waiting to open after it.
     pub loading: Option<files::Loading>,
     /// The last command refused for what the model misses, listed in the context panel until
@@ -4528,7 +4532,8 @@ impl ModelApp {
     /// only when the model or its results change.
     pub fn setup_stages(&mut self) -> std::sync::Arc<Vec<fieldcraft_engine::progress::StageState>> {
         use fieldcraft_engine::requirement::Requirement;
-        let key = (self.revision, self.session.revision(), Requirement::Result.met(&self.session), Requirement::ResultsShown.met(&self.session));
+        let s = &self.session;
+        let key = (self.revision, s.revision(), s.current_results(), Requirement::Result.met(s), Requirement::ResultsShown.met(s));
         if self.setup.0 != Some(key) {
             self.setup = (Some(key), std::sync::Arc::new(self.session.progress()));
         }
