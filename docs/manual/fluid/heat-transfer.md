@@ -477,6 +477,7 @@ heavy).
 | Moving fluid either side, G 0, 0.05, 10¹² | each passage's mass; total heat; G = 0 passes none | 1e-11 | `baffle_conserves_heat_and_each_passages_mass` |
 | A thin wall through commands | units in and out; side difference = flux / G; refusals | 1e-9 | `a_thin_wall_reports_both_sides` (engine) |
 | Sheet that meets three obstacles, every wall treatment | each side is the flow and temperature of a box of its own with a wall there | 1e-12 | `a_sheet_meets_obstacles_as_a_wall_would` |
+| Hybrid collision either side of a sheet, no-slip and slip | each side is a box of its own with a wall there | 1e-12 | `the_hybrid_collision_does_not_read_across_a_sheet` |
 | Slip sheet between walls, flow driven by a body force | u = g y (2h − y) / (2ν) on each side, no drag on the sheet | 1e-8 m/s | `a_slip_sheet_takes_no_shear` |
 | Plate that conducts perfectly along the heat flow in a channel of half height h, 8 and 16 cells across | the channel shortened by (4 h / π) ln cosh(π L / 4 h) (conformal map); heat in against heat out; no effect without in-plane conduction | 2 % and 1 %, first order; 1e-9; 1e-9 | `a_plate_along_the_heat_flow_shortens_its_channel` |
 | Plate 20 times as conductive as the fluid along the heat flow, against the same plate resolved, 1/8 and 1/16 of the channel's height thick | the resolved plate's heat; the difference shrinks with the thickness | 6.5 % and 2.7 % | `a_plate_along_the_heat_flow_matches_the_resolved_plate` |

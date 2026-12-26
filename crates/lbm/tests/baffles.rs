@@ -3,7 +3,9 @@ mod common;
 
 use common::*;
 use fieldcraft_lbm::{Flow, backend::Backend};
-use fieldcraft_model::{Axis, BoxFace, FaceCondition, FluidOpening, FluidThermal, Procedure, ThermalCondition, ThinWall, WallTreatment};
+use fieldcraft_model::{
+    Axis, BoxFace, Collision, FaceCondition, FluidOpening, FluidThermal, HrrSigma, Procedure, ThermalCondition, ThinWall, Turbulence, WallTreatment,
+};
 
 fn wall(axis: Axis, conductance: f64) -> ThinWall {
     ThinWall {
@@ -772,6 +774,75 @@ fn a_sheet_meets_obstacles_as_a_wall_would() {
             }
             assert!(compared > 150 && fastest > 1e-4, "{compared} cells, {fastest}");
         }
+    }
+}
+
+/// How a run collides, and with which turbulence model.
+type Mode = (Collision, Option<Turbulence>);
+
+/// A box parted by an insulating sheet, with a body through it and a moving wall on either side, against each side as a
+/// box of its own with a wall there (a slip wall for a slip sheet): with a `mode` that reads the velocities of the cells
+/// beside a cell or its distance to the wall, neither side may see the other. Any difference is an error.
+fn sides_are_boxes_of_their_own(modes: &[Mode], slip: bool) {
+    let (n, nu, speed) = (16usize, 0.002, 1.0);
+    let dx = 1.0 / n as f64;
+    let dt = 0.1 * dx / speed;
+    let block = [obstacle("Block", cuboid([0.25, 0.2375, -1.0], [0.5, 0.7, 1.0]), &CUBOID_FACES)];
+    for (collision, model) in modes {
+        let run = |lo: f64, hi: f64, sheet: bool| {
+            let mut d = domain([0.0, lo, 0.0], [1.0, hi, 2.0 * dx], dx);
+            for f in [&mut d.faces.x_min, &mut d.faces.x_max, &mut d.faces.z_min, &mut d.faces.z_max] {
+                *f = FaceCondition::Periodic {};
+            }
+            let mut thermal = FluidThermal { initial_temperature: 0.5, temperature_zero: 0.0, ..FluidThermal::default() };
+            if lo == 0.0 {
+                d.faces.y_min = FaceCondition::MovingWall { velocity: [speed, 0.0, 0.0] };
+                thermal.faces.y_min = ThermalCondition::Temperature { value: 1.0 };
+            }
+            if hi == 1.0 {
+                d.faces.y_max = FaceCondition::MovingWall { velocity: [-0.6 * speed, 0.0, 0.0] };
+                thermal.faces.y_max = ThermalCondition::Temperature { value: 0.2 };
+            }
+            d.thermal = Some(thermal);
+            d.obstacles = vec!["Block".into()];
+            if sheet {
+                d.baffles = vec![ThinWall { slip, ..wall(Axis::Y, 0.0) }];
+            } else if slip {
+                *(if lo == 0.0 { &mut d.faces.y_max } else { &mut d.faces.y_min }) = FaceCondition::Slip {};
+            }
+            let mut p = collide(400.0 * dt, dt, None, *collision);
+            if let Procedure::Fluid { turbulence, sigma, .. } = &mut p {
+                *turbulence = *model;
+                // A fixed σ: the dynamic one is capped by the box's own size.
+                *sigma = (*collision == Collision::Hrr).then_some(HrrSigma::Value(0.98));
+            }
+            let (setup, mut flow) = prepare(&hot_model(1.0, nu, nu, d, p), &block);
+            run_all(&setup, &mut flow);
+            flow
+        };
+        let whole = run(0.0, 1.0, true);
+        assert!(model.is_none() || whole.eddy_viscosity_ratio() > 1e-3, "{collision:?}, {model:?}: no eddy viscosity");
+        for (from, part) in [(0, run(0.0, 0.5, false)), (n / 2, run(0.5, 1.0, false))] {
+            let mut compared = 0;
+            for cell in (0..part.grid().len()).filter(|c| part.is_fluid(*c)) {
+                let [i, j, k] = part.grid().coords(cell);
+                let at = whole.grid().index([i, j + from, k]);
+                let ((rho, u), (rho2, u2)) = (part.moments(cell).unwrap(), whole.moments(at).unwrap());
+                let (t1, t2) = (part.temperature(cell).unwrap(), whole.temperature(at).unwrap());
+                let off = (0..3).map(|a| (u[a] - u2[a]).abs()).fold((rho - rho2).abs().max((t1 - t2).abs()), f64::max);
+                assert!(off < 1e-12, "{collision:?}, {model:?}, slip {slip}, from layer {from}, cell {i} {j} {k}: {off}");
+                compared += 1;
+            }
+            assert!(compared > 150, "{compared} cells");
+        }
+    }
+}
+
+/// The hybrid collision's velocity gradient stops at a sheet.
+#[test]
+fn the_hybrid_collision_does_not_read_across_a_sheet() {
+    for slip in [false, true] {
+        sides_are_boxes_of_their_own(&[(Collision::Hrr, None)], slip);
     }
 }
 

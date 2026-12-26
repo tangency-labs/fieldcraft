@@ -603,6 +603,14 @@ fn neighbour(grid: &Grid, periodic: [bool; 3], fluid: &[bool], p: [usize; 3], ax
     fluid.get(cell).copied().unwrap_or(false).then_some(cell)
 }
 
+/// [`neighbour`], but none across a thin wall: what is on its other side is not beside the cell.
+#[inline(always)]
+fn beside(grid: &Grid, periodic: [bool; 3], fluid: &[bool], sheets: &[crate::baffle::Baffle], p: [usize; 3], axis: usize, up: bool) -> Option<usize> {
+    let cell = neighbour(grid, periodic, fluid, p, axis, up)?;
+    let parted = sheets.iter().any(|s| s.axis == axis && s.separates(p, grid.coords(cell)));
+    (!parted).then_some(cell)
+}
+
 /// The cell next to the cell at `p` along `axis` (towards `+axis` with `up`), fluid or not, across
 /// a periodic face its periodic image; `None` outside a face that is not periodic.
 fn across(grid: &Grid, periodic: [bool; 3], p: [usize; 3], axis: usize, up: bool) -> Option<usize> {
@@ -3554,6 +3562,7 @@ impl Flow {
         let (wp, wm) = (self.omega_plus, self.omega_minus);
         let (sp, sm) = (1.0 - 0.5 * wp, 1.0 - 0.5 * wm);
         let (smagorinsky, vreman) = (self.smagorinsky, self.vreman);
+        let sheets = &self.baffles;
         let sa = self.sa.as_ref().map(|s| &s.field);
         let turbulent = self.turbulent();
         // Dynamic σ (set only with the hybrid collision), and the fluid's own viscosity (lattice
@@ -3678,8 +3687,9 @@ impl Flow {
                 // pass before the collision.
                 let local = gradients.then(|| {
                     let p = grid.coords(b * block + i);
-                    let nb: crate::hrr::Neighbours = [0, 1, 2]
-                        .map(|axis| [false, true].map(|up| neighbour(&grid, periodic, fluid, p, axis, up).and_then(|c| gradient_u.get(c).copied())));
+                    let nb: crate::hrr::Neighbours = [0, 1, 2].map(|axis| {
+                        [false, true].map(|up| beside(&grid, periodic, fluid, sheets, p, axis, up).and_then(|c| gradient_u.get(c).copied()))
+                    });
                     (crate::hrr::gradient(u, &nb), nb)
                 });
                 let grad = local.as_ref().map(|(g, _)| g);
