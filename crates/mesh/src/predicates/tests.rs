@@ -778,3 +778,35 @@ fn a_corner_turn_keeps_every_component_of_the_normal() {
     assert_eq!(tet_volume_sign_finite(prev, cur, next, shifted).unwrap(), Sign::Zero, "the rounding the corner test avoids");
     assert!(corner_turn_sign(prev, cur, next, [f64::NAN, 0.0, 1.0]).is_err());
 }
+
+#[test]
+fn a_filtered_corner_turn_is_the_exact_one() {
+    let mut rng = Rng(1822);
+    let mut unit = || (rng.next_u64() >> 11) as f64 / (1u64 << 53) as f64 - 0.5;
+    let (mut left, mut right, mut flat) = (0, 0, 0);
+    for k in 0..4000 {
+        // Far from the origin too, at sizes down to a millionth, and corners a rounding error
+        // either side of straight.
+        let far = [0.0, 1.0, 1e6][k % 3];
+        let size = [1.0, 1e-3, 1e-6][(k / 3) % 3];
+        let prev: [f64; 3] = std::array::from_fn(|_| far + unit());
+        let step: [f64; 3] = std::array::from_fn(|_| size * unit());
+        let n: [f64; 3] = std::array::from_fn(|_| unit());
+        let cur = std::array::from_fn(|i| prev[i] + step[i]);
+        let bend = [1.0, 1e-9, 1e-15, 0.0][(k / 9) % 4];
+        let next = std::array::from_fn(|i| prev[i] + 2.0 * step[i] + bend * size * unit());
+        let sign = corner_turn_sign(prev, cur, next, n).unwrap();
+        assert_eq!(sign, corner_turn_sign_exact(prev, cur, next, n).unwrap(), "{prev:?} {cur:?} {next:?} {n:?}");
+        match sign {
+            Sign::Positive => left += 1,
+            Sign::Negative => right += 1,
+            Sign::Zero => flat += 1,
+        }
+    }
+    assert!(left > 500 && right > 500 && flat > 50, "{left} {right} {flat}");
+    // Magnitudes whose products underflow or overflow go to the exact form.
+    for s in [1e-200, 1e200] {
+        assert_eq!(corner_turn_sign([0.0; 3], [s, 0.0, 0.0], [0.0, s, 0.0], [0.0, 0.0, s]).unwrap(), Sign::Positive);
+        assert_eq!(corner_turn_sign([0.0; 3], [0.0, s, 0.0], [s, 0.0, 0.0], [0.0, 0.0, s]).unwrap(), Sign::Negative);
+    }
+}

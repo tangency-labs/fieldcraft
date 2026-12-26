@@ -547,6 +547,9 @@ pub struct Tessellation {
     /// A tree over each face pair's segments.
     pair_trees: std::collections::BTreeMap<[u32; 2], Tree>,
     analytic: Vec<Option<AnalyticSurface>>,
+    /// The outward normal of each planar face whose triangles all agree on it: the same
+    /// everywhere, so [`Tessellation::face_normal`] need not look for the nearest triangle.
+    plane_normals: Vec<Option<P>>,
     /// Faces made of several B-rep faces (virtual topology): each triangle's B-rep face (its
     /// piece) and each piece's exact surface, for a face with no one surface of its own. Empty
     /// when no face is merged.
@@ -614,6 +617,19 @@ impl Tessellation {
                 list.push(t as u32);
             }
         }
+        let plane_normals = by_face
+            .iter()
+            .zip(&analytic)
+            .map(|(items, surface)| {
+                let s = surface.as_ref().filter(|s| matches!(s, AnalyticSurface::Plane { .. }))?;
+                let mut normals = items.iter().map(|&t| {
+                    let tri = triangles.get(t as usize).copied()?;
+                    outward(Some(s), tri.map(pt), [0.0; 3])
+                });
+                let first = normals.next()??;
+                normals.all(|n| n == Some(first)).then_some(first)
+            })
+            .collect();
         let face_trees = by_face.into_iter().map(|items| Tree::build_over(&boxes, items)).collect();
         let seg_boxes: Vec<(P, P)> = segments
             .iter()
@@ -638,6 +654,7 @@ impl Tessellation {
             seg_tree,
             pair_trees,
             analytic,
+            plane_normals,
             tri_piece: Vec::new(),
             piece_analytic: Vec::new(),
             freeform: Freeform::default(),
@@ -824,15 +841,25 @@ impl Tessellation {
     /// the nearest triangle; on a merged face, its piece's) when known, else the nearest
     /// triangle's.
     pub fn face_normal(&self, face: u32, p: P) -> Option<P> {
+        if let Some(&Some(n)) = self.plane_normals.get(face as usize)
+            && p.iter().all(|x| x.is_finite())
+        {
+            return Some(n);
+        }
         let (_, t) = self.nearest_triangle(face, p)?;
         let tri = self.triangles.get(t as usize).copied().unwrap_or([0; 3]);
-        let (a, b, c) = (self.pt(tri[0]), self.pt(tri[1]), self.pt(tri[2]));
-        let flat = unit(cross(sub(b, a), sub(c, a)))?;
-        match self.exact(face, t).and_then(|s| s.normal_at(p)) {
-            Some(n) if dot(n, flat) < 0.0 => Some(scale(n, -1.0)),
-            Some(n) => Some(n),
-            None => Some(flat),
-        }
+        outward(self.exact(face, t), tri.map(|v| self.pt(v)), p)
+    }
+}
+
+/// The unit normal at `p` of `surface`, turned to the side the triangle `abc` faces; the
+/// triangle's own without a surface or where that has none.
+fn outward(surface: Option<&AnalyticSurface>, [a, b, c]: [P; 3], p: P) -> Option<P> {
+    let flat = unit(cross(sub(b, a), sub(c, a)))?;
+    match surface.and_then(|s| s.normal_at(p)) {
+        Some(n) if dot(n, flat) < 0.0 => Some(scale(n, -1.0)),
+        Some(n) => Some(n),
+        None => Some(flat),
     }
 }
 
@@ -1401,6 +1428,27 @@ mod tests {
             let (s, c) = sin_cos(x);
             assert!((s - f64::sin(x)).abs() < 1e-15 && (c - f64::cos(x)).abs() < 1e-15, "{x}");
         }
+    }
+
+    /// A planar face's normal is its plane's, on the side its triangles face, wherever it is
+    /// asked for; triangles that disagree leave it to the nearest one.
+    #[test]
+    fn a_planar_face_has_one_normal() {
+        let points = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+        let plane = AnalyticSurface::Plane { normal: [0.0, 0.0, 2.0], point: [0.0; 3] };
+        let of = |triangles: Vec<[u32; 3]>| Tessellation::of_faces(points.clone(), triangles, vec![0, 0], vec![Some(plane)]);
+        let (low, high) = ([0.9, 0.1, 0.0], [0.1, 0.9, 5.0]);
+        let up = of(vec![[0, 1, 2], [0, 2, 3]]);
+        let down = of(vec![[0, 2, 1], [0, 3, 2]]);
+        let mixed = of(vec![[0, 1, 2], [0, 3, 2]]);
+        assert!(up.plane_normals[0].is_some() && down.plane_normals[0].is_some() && mixed.plane_normals[0].is_none());
+        for p in [low, high] {
+            assert_eq!(up.face_normal(0, p), Some([0.0, 0.0, 1.0]));
+            assert_eq!(down.face_normal(0, p), Some([0.0, 0.0, -1.0]));
+            assert_eq!(up.face_normal(1, p), None);
+        }
+        assert_eq!(mixed.face_normal(0, low), Some([0.0, 0.0, 1.0]));
+        assert_eq!(mixed.face_normal(0, high), Some([0.0, 0.0, -1.0]));
     }
 
     /// A free-form face's exact surface: a sphere of radius 2 about the origin, standing in for
