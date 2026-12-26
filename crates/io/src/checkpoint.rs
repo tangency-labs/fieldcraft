@@ -13,6 +13,10 @@ use crate::{Error, Result, fs};
 
 const MAGIC: &[u8; 8] = b"FCLBM001";
 const HEADER: usize = 40;
+/// The length of the SHA-256 digest a checkpoint ends with.
+const DIGEST: u64 = 32;
+/// What a checkpoint file holds beside the solver's state: the header and the checksum.
+pub const FILE_OVERHEAD: u64 = HEADER as u64 + DIGEST;
 
 fn invalid(message: impl Into<String>) -> Error {
     Error::Invalid(message.into())
@@ -185,7 +189,7 @@ impl CpuCheckpoint {
         if every == 0 {
             return Err(invalid("checkpoint_every must be a positive step count"));
         }
-        if max_bytes < HEADER as u64 + 32 {
+        if max_bytes < FILE_OVERHEAD {
             return Err(Error::Limit("checkpoint byte bound is too small".into()));
         }
         if fs::is_file(&path) {
@@ -286,7 +290,7 @@ impl Store for CpuCheckpoint {
             w.write_all(MAGIC).map_err(io)?;
             w.write_all(&self.identity).map_err(io)?;
             let hash = {
-                let mut writer = HashWriter { inner: w, hash: Sha256::new(), bytes: HEADER as u64, max: self.max_bytes - 32 };
+                let mut writer = HashWriter { inner: w, hash: Sha256::new(), bytes: HEADER as u64, max: self.max_bytes - DIGEST };
                 save(&mut writer).map_err(|e| invalid(e.to_string()))?;
                 <[u8; 32]>::from(writer.hash.finalize())
             };

@@ -18,6 +18,7 @@
 //!   characteristic ones, which let an outgoing pressure wave leave.
 //! - [`reflection`]: the plane-pulse check of the characteristic outlet's reflection.
 //! - [`solve`]: the time loop, output frames and force histories in model units.
+//! - [`calibrate`]: a few timed steps that project what a whole run takes.
 //! - [`steady`]: the steady-state monitor and stop rule of a run.
 //! - [`rheology`]: shear-dependent viscosity (power law, Carreau–Yasuda, Cross, Cross-WLF), each
 //!   cell relaxing with the viscosity at its own shear rate.
@@ -67,6 +68,7 @@
 pub mod backend;
 pub mod baffle;
 pub mod bounce;
+pub mod calibrate;
 pub mod checkpoint;
 pub mod conduction;
 pub mod distance;
@@ -97,6 +99,7 @@ pub mod vreman;
 pub mod wall;
 
 pub use backend::{Backend, Choice, Fields, device_available, register_backend};
+pub use calibrate::{Calibration, calibrate};
 pub use flow::{Flow, Group, Interpolation, Link, OpenCell, Rule, SaFirstLinkReport, Target, ThermalState, WallLinks, ZoneSample};
 pub use memory::{DeviceBuffer, Memory};
 pub use ports::{FaceMean, Port, PortProperties, Stream};
