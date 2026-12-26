@@ -95,7 +95,10 @@ interpolates by that element's shape functions (consistent interpolation; de Boe
 Bijl 2007), which reproduces uniform and linear fields exactly on any two meshes. A node outside
 the source by at most the tolerance (a quarter of the source's mean element size by default)
 takes the value at the closest point; nodes farther out get none and are counted in the reply.
-`model.initial_field.delete` removes a field.
+Remeshing or clearing a body prunes removed node entries from mapped initial fields (dropping
+any field that loses every node and listing it in `stale_initial_fields`) so old node numbers do
+not collide with newly generated nodes, while `mesh.renumber` and `mesh.node.merge` carry values
+to the new or surviving node labels. `model.initial_field.delete` removes a field.
 
 ## Theory
 

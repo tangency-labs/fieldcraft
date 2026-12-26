@@ -378,6 +378,7 @@ impl Model {
         }
         self.nodes.remove(&label).ok_or_else(|| Error::NotFound(format!("node {label}")))?;
         self.classification.forget_node(label);
+        self.prune_initial_field_nodes([label]);
         Ok(())
     }
 
@@ -498,6 +499,7 @@ impl Model {
             }
         }
         self.relabel_step_nodes(&target);
+        self.merge_initial_field_nodes(map);
         for (&from, &to) in map {
             if let Some(tag) = self.classification.nodes().get(&from).copied()
                 && !self.classification.nodes().contains_key(&to)
@@ -573,6 +575,7 @@ impl Model {
             set.edges.dedup();
         }
         self.relabel_step_nodes(&node);
+        self.relabel_initial_fields(&node);
         Ok(())
     }
 
@@ -807,6 +810,7 @@ mod tests {
         m.add_step(Step::new("Riks", Procedure::NonlinearStatic(NonlinearStatic { arc_length: Some(arc), ..NonlinearStatic::default() })), None)
             .unwrap();
         m.add_reference_point("RP", crate::ReferencePoint { xyz: [0.0; 3], label: 50 }).unwrap();
+        m.set_initial_field("T0", crate::InitialField::Temperature { values: [(1, 310.0), (8, 380.0)].into(), source: String::new() }).unwrap();
 
         let before = m.clone();
         assert!(m.renumber(&[(1, 2)].into(), &BTreeMap::new()).is_err(), "node 2 is taken");
@@ -827,11 +831,21 @@ mod tests {
         assert_eq!(m.classification().elements().get(&11).and_then(|t| t.faces.get(&1)), Some(&face));
         let Procedure::NonlinearStatic(ns) = &m.steps()[0].procedure else { panic!() };
         assert_eq!(ns.arc_length.as_ref().and_then(|a| a.displacement_limit.as_ref()).map(|l| l.node), Some(1));
-        // Merging moves the limit to the survivor.
+        assert_eq!(m.initial_field("T0").map(|f| f.nodes()), Some(vec![1, 8]));
+        let crate::InitialField::Temperature { values: swapped_vals, .. } = m.initial_field("T0").unwrap() else { panic!() };
+        assert_eq!((swapped_vals.get(&1), swapped_vals.get(&8)), (Some(&380.0), Some(&310.0)));
+        // Merging moves the limit and initial field value to the survivor.
         m.set_node(21, [0.0, 0.0, 1.0]).unwrap();
         m.merge_nodes(&[(1, 21)].into()).unwrap();
         let Procedure::NonlinearStatic(ns) = &m.steps()[0].procedure else { panic!() };
         assert_eq!(ns.arc_length.as_ref().and_then(|a| a.displacement_limit.as_ref()).map(|l| l.node), Some(21));
+        let crate::InitialField::Temperature { values: merged_vals, .. } = m.initial_field("T0").unwrap() else { panic!() };
+        assert_eq!((merged_vals.get(&1), merged_vals.get(&8), merged_vals.get(&21)), (None, Some(&310.0), Some(&380.0)));
+        // Removing an orphan node prunes it from initial fields too.
+        m.set_node(22, [1.0, 0.0, 0.0]).unwrap();
+        m.set_initial_field("Orphan", crate::InitialField::Temperature { values: [(22, 400.0)].into(), source: String::new() }).unwrap();
+        m.remove_node(22).unwrap();
+        assert!(m.initial_field("Orphan").is_none());
     }
 
     /// A beam's own orientation moves with it when labels are offset, stays when a beam replaces it

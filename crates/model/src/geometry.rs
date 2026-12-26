@@ -450,6 +450,7 @@ impl Model {
             self.nodes.remove(n);
             self.classification.forget_node(*n);
         }
+        self.prune_initial_field_nodes(mesh.nodes.iter().copied());
         mesh
     }
 
@@ -513,12 +514,16 @@ mod tests {
         m.add_set("labels", Set { nodes: vec![1], ..Set::default() }).unwrap();
         m.add_set("other", Set { nodes: vec![5], ..Set::default() }).unwrap();
         m.add_set("geometry", Set::of_geometry(vec![GeometryRef::body("A").unwrap()])).unwrap();
+        m.set_initial_field("a_only", crate::InitialField::Temperature { values: [(1, 350.0)].into(), source: String::new() }).unwrap();
+        m.set_initial_field("both", crate::InitialField::Temperature { values: [(1, 350.0), (5, 310.0)].into(), source: String::new() }).unwrap();
 
         assert_eq!(m.body_elements("A"), vec![1]);
         let removed = m.remove_body_mesh("A");
         assert_eq!(removed.elements.iter().copied().collect::<Vec<_>>(), vec![1]);
         // Node 1 was only A's; 2, 3 and 4 are B's too.
         assert_eq!(removed.nodes.iter().copied().collect::<Vec<_>>(), vec![1]);
+        assert!(m.initial_field("a_only").is_none(), "emptied initial field must be dropped");
+        assert_eq!(m.initial_field("both").map(|f| f.nodes()), Some(vec![5]));
         assert_eq!(m.elements().keys().copied().collect::<Vec<_>>(), vec![2, 3]);
         assert!(m.classification().elements().get(&1).is_none());
         assert_eq!(m.sets_using(&removed), vec!["labels".to_string()]);
