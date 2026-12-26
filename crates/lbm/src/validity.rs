@@ -149,11 +149,7 @@ impl Report {
         let extrema = usable.next().cloned().map(|mut s| {
             for next in usable {
                 s.step = next.step;
-                s.density_min = s.density_min.min(next.density_min);
-                s.density_max = s.density_max.max(next.density_max);
-                s.density_departure = s.density_departure.max(next.density_departure);
-                s.mach_min = s.mach_min.min(next.mach_min);
-                s.mach_max = s.mach_max.max(next.mach_max);
+                s.widen(next);
             }
             s
         });
@@ -177,6 +173,15 @@ impl Report {
 }
 
 impl Sample {
+    /// Take in the extremes of `other`, another usable sample.
+    fn widen(&mut self, other: &Sample) {
+        self.density_min = self.density_min.min(other.density_min);
+        self.density_max = self.density_max.max(other.density_max);
+        self.density_departure = self.density_departure.max(other.density_departure);
+        self.mach_min = self.mach_min.min(other.mach_min);
+        self.mach_max = self.mach_max.max(other.mach_max);
+    }
+
     pub(crate) fn valid(&self) -> bool {
         if self.invalid {
             return [self.density_min, self.density_max, self.density_departure, self.mach_min, self.mach_max].iter().all(|x| *x == 0.0);
@@ -202,6 +207,23 @@ pub(crate) struct Sampler {
 impl Sampler {
     pub fn new(total: u64) -> Self {
         Self { every: total.div_ceil(MAX_INTERVALS).max(1), samples: Vec::new() }
+    }
+
+    /// Update the sampling interval for a lengthened run (`total`). The samples of one new interval
+    /// become one at the first's step, which keeps [`MAX_SAMPLES`]; it holds the extremes of them
+    /// all, so a peak already seen stays in the report, and it is invalid when one of them is.
+    pub fn retarget(&mut self, total: u64) {
+        let every = total.div_ceil(MAX_INTERVALS).max(1);
+        self.every = every;
+        let mut kept: Vec<Sample> = Vec::with_capacity(self.samples.len());
+        for s in self.samples.drain(..) {
+            match kept.last_mut().filter(|first| first.step / every == s.step / every) {
+                Some(first) if first.invalid || s.invalid => *first = Sample { step: first.step, invalid: true, ..Sample::default() },
+                Some(first) => first.widen(&s),
+                None => kept.push(s),
+            }
+        }
+        self.samples = kept;
     }
 
     /// Measure `fields`, already read at `step`, unless this interval has a record (`last`
@@ -260,5 +282,36 @@ mod tests {
         let mut solid = Sampler::new(1);
         solid.observe(0, &fields, &|_| false, false).unwrap();
         assert!(solid.samples.is_empty());
+    }
+
+    #[test]
+    fn sampler_retarget_compacts_samples_and_stays_within_cap() {
+        let fields = Fields { density: vec![1.0, 1.01], velocity: vec![[0.01, 0.0, 0.0]; 2], temperature: vec![], fill: vec![] };
+        let mut sampler = Sampler::new(MAX_INTERVALS);
+        assert_eq!(sampler.every, 1);
+        for step in 0..=MAX_INTERVALS {
+            sampler.observe(step, &fields, &|_| true, false).unwrap();
+        }
+        assert_eq!(sampler.samples.len(), MAX_INTERVALS as usize + 1);
+        sampler.retarget(2 * MAX_INTERVALS);
+        assert_eq!(sampler.every, 2);
+        assert_eq!(sampler.samples.len(), 129);
+        for step in (MAX_INTERVALS + 1)..=2 * MAX_INTERVALS {
+            sampler.observe(step, &fields, &|_| true, false).unwrap();
+        }
+        sampler.observe(2 * MAX_INTERVALS, &fields, &|_| true, true).unwrap();
+        assert!(sampler.samples.len() <= MAX_SAMPLES);
+
+        // A peak and an unusable read off the new interval's first step are not lost.
+        let at = |step, u| {
+            let fields = Fields { density: vec![1.0], velocity: vec![[u, 0.0, 0.0]], temperature: vec![], fill: vec![] };
+            measure(step, &fields, |_| true, |_| 1.0).unwrap()
+        };
+        let mut sampler = Sampler::new(MAX_INTERVALS);
+        sampler.samples = vec![at(0, 0.01), at(1, 0.09), at(2, 0.02), Sample { step: 3, invalid: true, ..Sample::default() }, at(4, 0.03)];
+        sampler.retarget(2 * MAX_INTERVALS);
+        assert_eq!(sampler.samples.iter().map(|s| (s.step, s.invalid)).collect::<Vec<_>>(), [(0, false), (2, true), (4, false)]);
+        assert_eq!((sampler.samples[0].mach_min, sampler.samples[0].mach_max), (at(0, 0.01).mach_min, at(1, 0.09).mach_max));
+        assert!(sampler.samples.iter().all(Sample::valid));
     }
 }

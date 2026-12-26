@@ -4232,6 +4232,9 @@ pub const OUTLET_REFLECTION: &[Field] = &[
         .help("At most 16 angular frequencies, above 0 and at most π radians per lattice step; defaults to [0.01, 0.02, 0.04].")
         .hint("[0.01, 0.02, 0.04]"),
 ];
+const RESUME_PREVIOUS: Field = choice("", "Previous generation", &[("previous", "Previous (.prev)")]);
+const RESUME_FLAG: Field = flag("", "Resume newest");
+
 pub const SOLVE_FLUID: &[Field] = &[
     STEP,
     choice("backend", "Backend", &[("cpu", "CPU"), ("gpu", "GPU")])
@@ -4254,8 +4257,15 @@ pub const SOLVE_FLUID: &[Field] = &[
     int("checkpoint_every", "Save every steps", 1, 10_000_000)
         .help("Required with a CPU restart file, including on resume: save every N lattice steps and at a sound final stop. Choose for the run size and storage cost; cadence may change on resume.")
         .hint("required with a restart file"),
-    flag("resume", "Resume CPU restart")
-        .help("Restore the explicit restart file using the same model, geometry and CPU settings. Thread count and checkpoint cadence may change. GPU and browser restart are not supported yet."),
+    int("checkpoint_keep", "Checkpoint generations", 1, 2)
+        .help("Generations to keep: 1 replaces the checkpoint atomically; 2 also keeps the previous generation as <checkpoint>.prev (both count together against the memory bound).")
+        .hint("1"),
+    name_or_value("resume", "Resume CPU restart", &RESUME_PREVIOUS, &RESUME_FLAG)
+        .help("Restore the explicit restart file using the same model, geometry and CPU settings (or \"previous\" to resume <checkpoint>.prev). Thread count and checkpoint cadence may change. GPU and browser restart are not supported yet."),
+    flag("overwrite", "Overwrite existing checkpoint")
+        .help("Allow a fresh run (without resume) to replace an existing checkpoint of the same identity instead of refusing."),
+    flag("extend", "Extend resumed run")
+        .help("On resume, allow a longer end_time or steps and a raised max_steps. Everything else must be unchanged, the time step included: a refusal gives the restart file's, to set on the step."),
     flag("estimate", "Estimate only").help("Return the run's memory estimate without solving."),
 ];
 /// A fluid wall a probe reads: a box face, an obstacle face's name, or body/face.

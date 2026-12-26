@@ -728,6 +728,8 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         &[
             ("/time_step", Dim::Time),
             ("/end_time", Dim::Time),
+            ("/extended/original_end_time", Dim::Time),
+            ("/extended/new_end_time", Dim::Time),
             ("/velocity_scale", Dim::Velocity),
             ("/frames", Dim::Time),
             ("/max_speed", Dim::Velocity),
@@ -1310,7 +1312,8 @@ mod tests {
     fn fluid_peak_and_final_speeds_and_peak_time_follow_display_units() {
         let original = json!({
             "step": "Flow", "steps": 24, "max_speed": 0.05, "final_max_speed": 0.01,
-            "max_speed_time": 0.125, "frames": [0.0, 0.125, 0.25]
+            "max_speed_time": 0.125, "frames": [0.0, 0.125, 0.25],
+            "extended": {"original_end_time": 0.125, "new_end_time": 0.25}
         });
         for preset in Preset::ALL {
             let display = DisplaySystem::new(preset);
@@ -1319,6 +1322,9 @@ mod tests {
             for (key, quantity) in [("max_speed", Quantity::Velocity), ("final_max_speed", Quantity::Velocity), ("max_speed_time", Quantity::Time)] {
                 let expected = display.express(quantity, original[key].as_f64().unwrap()).unwrap();
                 assert_eq!(reply[key].as_f64(), Some(expected), "{preset:?}: {key}: {reply}");
+            }
+            for (sub, orig) in [("original_end_time", 0.125), ("new_end_time", 0.25)] {
+                assert_eq!(reply["extended"][sub].as_f64(), Some(display.express(Quantity::Time, orig).unwrap()), "{preset:?}: {sub}");
             }
             assert_eq!(reply["units"]["velocity"], display.symbol(Quantity::Velocity));
             assert_eq!(reply["units"]["time"], display.symbol(Quantity::Time));

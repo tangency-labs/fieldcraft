@@ -103,6 +103,18 @@ mod browser {
         Err(crate::Error::Refused("streaming CPU checkpoints currently require the native filesystem".into()))
     }
 
+    pub fn write_output_stream_rotated<T>(
+        _path: &Path,
+        _rotate_to: Option<&Path>,
+        _write: impl FnOnce(&mut dyn std::io::Write) -> Result<T>,
+    ) -> Result<T> {
+        Err(crate::Error::Refused("streaming CPU checkpoints currently require the native filesystem".into()))
+    }
+
+    pub fn regular_file_len(_path: &Path) -> Result<Option<u64>> {
+        Err(crate::Error::Refused("streaming CPU checkpoints currently require the native filesystem".into()))
+    }
+
     thread_local! {
         // The browser runs the app on one thread.
         static FILES: RefCell<MemoryFs> = RefCell::new(MemoryFs::default());
@@ -212,14 +224,40 @@ mod disk {
         read(&mut std::io::BufReader::with_capacity(64 * 1024, file.take(max)))
     }
 
+    /// Check `path` when present: `Ok(None)` if missing, `Ok(Some(len))` for a regular file,
+    /// and `Refused` for a directory or other non-regular entry.
+    pub fn regular_file_len(path: &Path) -> Result<Option<u64>> {
+        match fs::metadata(path) {
+            Ok(meta) if meta.is_file() => Ok(Some(meta.len())),
+            Ok(meta) if meta.is_dir() => Err(Error::Refused(format!("{} is a directory; expected a checkpoint file", path.display()))),
+            Ok(_) => Err(Error::Refused(format!("{} is not a regular file", path.display()))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(io_error(path, e)),
+        }
+    }
+
     /// Write a non-model output using a bounded streaming writer. A failed callback, flush or
     /// rename leaves the previous target intact and removes only this write's temporary file.
     pub fn write_output_stream<T>(path: &Path, write: impl FnOnce(&mut dyn Write) -> Result<T>) -> Result<T> {
+        write_output_stream_rotated(path, None, write)
+    }
+
+    /// Write a non-model output using a bounded streaming writer, atomically rotating an existing
+    /// `path` to `rotate_to` after syncing the new temp file and before replacing `path`.
+    pub fn write_output_stream_rotated<T>(path: &Path, rotate_to: Option<&Path>, write: impl FnOnce(&mut dyn Write) -> Result<T>) -> Result<T> {
         if fs::metadata(path).is_ok_and(|m| !m.is_file()) {
             return Err(Error::Refused(format!("{} is not a regular output file", path.display())));
         }
         if let Some(kind) = super::protected_kind(path) {
             return Err(Error::Refused(format!("{} is a {kind}; checkpoint output never replaces one", path.display())));
+        }
+        if let Some(prev) = rotate_to {
+            if fs::metadata(prev).is_ok_and(|m| !m.is_file()) {
+                return Err(Error::Refused(format!("{} is not a regular output file", prev.display())));
+            }
+            if let Some(kind) = super::protected_kind(prev) {
+                return Err(Error::Refused(format!("{} is a {kind}; checkpoint output never replaces one", prev.display())));
+            }
         }
         let tmp = temp_beside(path, "new");
         let result = (|| {
@@ -232,6 +270,24 @@ mod disk {
             };
             file.sync_all().map_err(|e| io_error(&tmp, e))?;
             drop(file);
+            if let Some(prev) = rotate_to
+                && path.is_file()
+            {
+                let prev_tmp = temp_beside(prev, "prev");
+                let mut dst = OpenOptions::new().write(true).create_new(true).open(&prev_tmp).map_err(|e| io_error(prev, e))?;
+                let rotated = (|| -> std::io::Result<()> {
+                    let mut src = fs::File::open(path)?;
+                    std::io::copy(&mut src, &mut dst)?;
+                    dst.sync_all()?;
+                    drop(dst);
+                    fs::rename(&prev_tmp, prev)
+                })();
+                if let Err(e) = rotated {
+                    let _ = fs::remove_file(&prev_tmp);
+                    return Err(io_error(prev, e));
+                }
+                sync_dir(prev);
+            }
             fs::rename(&tmp, path).map_err(|e| io_error(path, e))?;
             sync_dir(path);
             Ok(value)
@@ -258,10 +314,11 @@ mod disk {
     /// Flush the directory entry (the rename) to disk where the platform allows it.
     pub(crate) fn sync_dir(path: &Path) {
         #[cfg(unix)]
-        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty())
-            && let Ok(d) = fs::File::open(dir)
         {
-            let _ = d.sync_all();
+            let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+            if let Ok(d) = fs::File::open(dir) {
+                let _ = d.sync_all();
+            }
         }
         #[cfg(not(unix))]
         let _ = path;
@@ -540,6 +597,29 @@ mod disk {
             assert!(matches!(read_capped(&p, 99), Err(Error::Limit(_))));
             assert!(read_capped(&d, 1 << 20).is_err());
             assert!(read_capped(&d.join("missing"), 1 << 20).is_err());
+            let _ = fs::remove_dir_all(&d);
+        }
+
+        #[test]
+        fn rotated_output_stream_rotates_and_sync_dir_handles_bare_filenames() {
+            sync_dir(Path::new("bare-filename.restart"));
+            let d = dir("rotate");
+            let p = d.join("flow.restart");
+            let prev = d.join("flow.restart.prev");
+            write_output_stream_rotated(&p, Some(&prev), |w| {
+                w.write_all(b"gen1").map_err(|e| io_error(&p, e))?;
+                Ok(())
+            })
+            .unwrap();
+            assert!(!prev.exists());
+            write_output_stream_rotated(&p, Some(&prev), |w| {
+                w.write_all(b"gen2").map_err(|e| io_error(&p, e))?;
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(fs::read(&prev).unwrap(), b"gen1");
+            assert_eq!(fs::read(&p).unwrap(), b"gen2");
+            assert!(stale_temps(&p).is_empty() && stale_temps(&prev).is_empty());
             let _ = fs::remove_dir_all(&d);
         }
     }

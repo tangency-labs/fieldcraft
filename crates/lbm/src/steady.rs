@@ -152,6 +152,8 @@ enum Kind {
 #[derive(Debug, Clone)]
 struct Quantity {
     kind: Kind,
+    /// Components of the monitored state at the first sample.
+    state_len: usize,
     /// The componentwise extremes over the current window's samples so far.
     low: Vec<f64>,
     high: Vec<f64>,
@@ -206,8 +208,24 @@ fn norm(v: &[f64]) -> f64 {
 }
 
 impl Monitor {
-    pub(crate) fn checkpoint(&mut self, a: &mut dyn crate::checkpoint::Archive, setup: &Setup, step: u64, finished: bool) -> Result<()> {
+    pub(crate) fn checkpoint(
+        &mut self,
+        a: &mut dyn crate::checkpoint::Archive,
+        setup: &Setup,
+        step: u64,
+        finished: bool,
+        segments: &[crate::checkpoint::Segment],
+    ) -> Result<()> {
         use crate::checkpoint::{boolean, count, doubles, f64, fixed, resize, u64};
+        let last_total = segments.last().map_or(setup.steps, |s| s.total_steps);
+        if a.loading() {
+            // An extended run keeps the windows of its first length; the minimum time and the
+            // averaging start, clamped to the step's end, are those of its latest one.
+            let first = SteadySetup::new(&self.setup.rule, segments.first().map_or(last_total, |s| s.total_steps), setup.time_step)?;
+            let last = SteadySetup::new(&self.setup.rule, last_total, setup.time_step)?;
+            self.setup = SteadySetup { window: first.window, sample: first.sample, ..last };
+            self.report.window = self.setup.window as f64 * setup.time_step;
+        }
         fixed(a, self.setup.window)?;
         fixed(a, self.setup.sample)?;
         fixed(a, self.setup.min_steps)?;
@@ -229,7 +247,8 @@ impl Monitor {
         let averaged = self.setup.average_from.map_or(0, |from| (last_sample + 1).saturating_sub(from.div_ceil(self.setup.sample)));
         for q in &mut self.quantities {
             // Every field named: a new one does not compile until it is saved here.
-            let Quantity { kind, low, high, peak, sum, squares, least, most, count: samples } = q;
+            // (`state_len` is not state: the first sample, taken again on resume, sets it.)
+            let Quantity { kind, state_len: _, low, high, peak, sum, squares, least, most, count: samples } = q;
             let components = if matches!(kind, Kind::Force(_)) { 3 } else { 1 };
             // An averaged field's decision uses its reported scalar, rather than the whole
             // instantaneous field. Its saved window changes shape at the first averaged sample.
@@ -247,7 +266,7 @@ impl Monitor {
             doubles(a, least, n)?;
             doubles(a, most, n)?;
         }
-        let samples = count(a, self.report.samples.len(), (setup.steps / self.setup.window + 1) as usize)?;
+        let samples = count(a, self.report.samples.len(), (last_total / self.setup.window + 1) as usize)?;
         if samples != (step / self.setup.window + 1) as usize {
             return Err(Error::Invalid("checkpoint monitor history differs from its step".into()));
         }
@@ -282,6 +301,38 @@ impl Monitor {
         Ok(())
     }
 
+    /// The steps of a window of this rule in a step of `steps` time steps of `dt`.
+    pub(crate) fn window_of(&self, steps: u64, dt: f64) -> Result<u64> {
+        Ok(SteadySetup::new(&self.setup.rule, steps, dt)?.window)
+    }
+
+    /// Carry the rule on to the longer step of `setup`, from step `k` where the saved run ended or
+    /// was interrupted (`finished`: it had stopped as steady). The windows stay. A minimum time or
+    /// an averaging start beyond the shorter step's end was clamped to that end: it moves to where
+    /// the rule asks for it, so what the shorter run decided or averaged at its last step only
+    /// because of the clamp is dropped. Returns whether the run is still finished.
+    pub(crate) fn extend(&mut self, setup: &Setup, k: u64, finished: bool) -> Result<bool> {
+        let next = SteadySetup::new(&self.setup.rule, setup.steps, setup.time_step)?;
+        self.setup.min_steps = next.min_steps;
+        if next.average_from > self.setup.average_from {
+            self.setup.average_from = next.average_from;
+            for q in self.quantities.iter_mut().filter(|q| q.count > 0) {
+                // Before the start the window's extremes are the whole field's: their size is
+                // restored, and their values restart with the next window, before any that counts.
+                q.low = vec![0.0; q.state_len];
+                q.high = vec![0.0; q.state_len];
+                q.sum.clear();
+                q.squares.clear();
+                q.least.clear();
+                q.most.clear();
+                q.count = 0;
+            }
+        }
+        let finished = finished && k >= next.min_steps;
+        self.report.reason = if finished { StopReason::Steady } else { StopReason::MaxTime };
+        Ok(finished)
+    }
+
     /// The monitor of `setup`'s rule on `flow`, its faces resolved; `None` without a rule.
     pub fn new(setup: &Setup, flow: &dyn Backend) -> Result<Option<Monitor>> {
         let Some(steady) = &setup.steady else { return Ok(None) };
@@ -310,6 +361,7 @@ impl Monitor {
                 .into_iter()
                 .map(|kind| Quantity {
                     kind,
+                    state_len: 0,
                     low: Vec::new(),
                     high: Vec::new(),
                     peak: 0.0,
@@ -459,6 +511,9 @@ impl Monitor {
             };
             if counts || self.setup.average_from.is_none() {
                 q.peak = q.peak.max(norm(&state));
+            }
+            if q.low.is_empty() {
+                q.state_len = state.len();
             }
             if q.low.len() != state.len() {
                 q.low.clone_from(&state);

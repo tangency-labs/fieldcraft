@@ -2127,4 +2127,13 @@ mod tests {
         }
         assert!(wrong.is_empty(), "documented but not in the form:\n{}", wrong.join("\n"));
     }
+
+    #[test]
+    fn solve_fluid_resume_accepts_previous_and_booleans() {
+        let form = crate::commands().iter().find(|s| s.id == "solve.fluid").and_then(|s| s.form).expect("solve.fluid form");
+        assert!(problems(form, &json!({"resume": true})).is_empty());
+        assert!(problems(form, &json!({"resume": false})).is_empty());
+        assert!(problems(form, &json!({"resume": "previous"})).is_empty());
+        assert!(!problems(form, &json!({"resume": "bogus"})).is_empty());
+    }
 }
