@@ -640,7 +640,7 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
             }
             // The fields results.contour takes: the fatigue fields of an assessed step too.
             for f in fieldcraft_engine::results::available_in(&app.session.model, &plot.result) {
-                if ui.selectable_label(plot.view.contour == Some(f), f.label()).clicked() {
+                if ui.selectable_label(plot.view.contour.is_some_and(|c| c.same_quantity(f)), f.label()).clicked() {
                     run.push(("results.contour", json!({"field": f.id()})));
                 }
             }
@@ -667,6 +667,9 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
                 }
             });
         }
+    }
+    if let Some(tension) = plot.layers.as_deref() {
+        layer_rows(plot, tension, ui, &mut run);
     }
     // A finite-volume vorticity range is saved into the step (results.view.save), as the multiple of U/D its bound is.
     if plot.view.contour == Some(Field::Vorticity) && matches!(plot.result.kind(), Kind::FluidFv(_)) {
@@ -1583,6 +1586,55 @@ fn by_margin(checks: &[ComponentCheck]) -> Vec<&ComponentCheck> {
     rows
 }
 
+/// The check of the stress across a printed part's layers: the largest tension and where it is, the allowable, and whether
+/// the layers carry it. An allowable of 0 is none.
+fn layer_rows(plot: &Plot, tension: &Value, ui: &mut egui::Ui, run: &mut Vec<(&'static str, Value)>) {
+    let Some(field) = plot.view.contour else { return };
+    let unit = field.unit(&plot.result, &plot.units);
+    if let Some(text) = tension_text(tension, unit.as_deref()) {
+        kit::row(ui, "Tension", |ui| kit::text(ui, &text, kit::Text::Cell));
+    }
+    if let Some(note) = tension["note"].as_str() {
+        kit::status_line(ui, note, kit::StatusTone::Dim);
+        return;
+    }
+    kit::row(ui, "Allowable", |ui| {
+        let mut v = tension["allowable"].as_f64().unwrap_or(0.0);
+        let speed = v.max(tension["value"].as_f64().unwrap_or(0.0)).max(MIN_DRAG_SPAN) * 0.005;
+        let suffix = unit.as_ref().map(|u| format!(" {u}")).unwrap_or_default();
+        let edited = column_number_field(ui, &mut v, 0.0..=f64::MAX, speed, &suffix)
+            .backing_on_hover_text("The largest tension the layers may carry; 0 for no check")
+            .changed();
+        if edited {
+            let allowable = if v > 0.0 { json!(v) } else { Value::Null };
+            run.push(("results.contour", json!({"step": plot.view.step, "field": field.id(), "allowable": allowable})));
+        }
+    });
+    if let Some((text, status)) = layer_verdict(tension, unit.as_deref()) {
+        kit::check_status_line(ui, "fc_results_layers:verdict", &text, status);
+    }
+}
+
+/// The largest tension across the layers with its node and, on a shell, the surface it is on when that is not the top.
+fn tension_text(tension: &Value, unit: Option<&str>) -> Option<String> {
+    let value = with_unit(number(tension["value"].as_f64()?), unit);
+    Some(match (tension["node"].as_u64(), tension["surface"].as_str()) {
+        (Some(node), Some(surface)) => format!("{value} at node {node}, {surface}"),
+        (Some(node), None) => format!("{value} at node {node}"),
+        (None, _) => value,
+    })
+}
+
+/// Whether the layers carry the largest tension, with the margin; None without an allowable.
+fn layer_verdict(tension: &Value, unit: Option<&str>) -> Option<(String, kit::CheckStatus)> {
+    let margin = with_unit(number(tension["margin"].as_f64()?.abs()), unit);
+    Some(if tension["pass"].as_bool()? {
+        (format!("The layers carry it, with a margin of {margin}"), kit::CheckStatus::Ok)
+    } else {
+        (format!("Over the allowable by {margin}"), kit::CheckStatus::Error)
+    })
+}
+
 /// A fluid step's conducting solids against their temperature limits: the verdict, then per
 /// solid its peak, limit and margin, those over their limit first and marked.
 fn component_limits(ui: &mut egui::Ui, f: &FluidResult, units: &fieldcraft_model::DisplaySystem) {
@@ -1729,6 +1781,29 @@ mod tests {
             .unwrap();
         let text = saved_range_text(&plot(&s)).unwrap();
         assert!(text.starts_with(&format!("±{} U/D = ±", number(2.0))) && text.ends_with(" 1/s"), "{text}");
+    }
+
+    /// The Results card shows the check of the stress across a printed part's layers: the largest tension, and with an
+    /// allowable whether the layers carry it. Another field has none.
+    #[test]
+    fn the_card_shows_the_check_across_the_layers() {
+        let mut s = results::tests::solved_cantilever();
+        let base = fieldcraft_render::DisplayMesh::from_model(&s.model);
+        let pick = fieldcraft_engine::results::Pick::default();
+        let plot = |s: &fieldcraft_engine::Session| results::plot(s, &base, &[], None, &results::prepare(s, &base, pick, &[]).unwrap()).unwrap();
+        s.execute("results.contour", &json!({"field": "von_mises"})).unwrap();
+        assert!(plot(&s).layers.is_none());
+        s.execute("results.contour", &json!({"field": "stress_across_layers", "direction": [1, 0, 0]})).unwrap();
+        let p = plot(&s);
+        let t = p.layers.as_deref().unwrap();
+        let largest = t["value"].as_f64().unwrap();
+        assert!(largest > 0.0 && tension_text(t, Some("MPa")).unwrap().contains(" MPa at node "), "{t}");
+        assert!(layer_verdict(t, Some("MPa")).is_none(), "no allowable, no verdict");
+        for (allowable, says, ok) in [(0.5 * largest, "Over the allowable by ", false), (2.0 * largest, "with a margin of ", true)] {
+            s.execute("results.contour", &json!({"field": "stress_across_layers", "allowable": allowable})).unwrap();
+            let (text, status) = layer_verdict(plot(&s).layers.as_deref().unwrap(), Some("MPa")).unwrap();
+            assert!(text.contains(says) && matches!(status, kit::CheckStatus::Ok) == ok, "{text}");
+        }
     }
 
     /// A finite-volume step's Results card has no deformation rows: its result has no displacements.

@@ -435,6 +435,8 @@ pub struct Session {
     saved_external_view: Option<external_view::ExternalView>,
     /// What the results display shows (`results.*`); `None` shows the model.
     pub results_view: Option<results::ResultsView>,
+    /// Whether the build direction shown was given (`results.contour`'s `direction`), not the design's own.
+    direction_given: bool,
     /// The section plane the viewport and pictures cut the model by (`view.section`, in metres);
     /// `None` draws it whole.
     pub section: Option<fieldcraft_render::section::Plane>,
@@ -962,6 +964,7 @@ impl Session {
         if saved {
             self.results_stored = self.results_stored.wrapping_add(1);
         }
+        self.follow_print_face();
         cmd::views::show_pending(self, &step);
     }
 
