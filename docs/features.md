@@ -129,7 +129,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
 | Panel | Capability | Status | Command |
 |---|---|---|---|
-| Supports | Boundary Condition — Fixed, displacement, symmetry, frictionless or cylindrical support on a set or reference point, or a remote displacement | ready | `model.boundary_condition.create`, `model.boundary_condition.edit`, `model.boundary_condition.delete` |
+| Supports | Boundary Condition — Fixed, displacement, symmetry, frictionless, cylindrical or one-sided support on a set or reference point, or a remote displacement | ready | `model.boundary_condition.create`, `model.boundary_condition.edit`, `model.boundary_condition.delete` |
 | Supports | Symmetry Plane — A symmetry condition on the faces of a datum plane | ready | `model.boundary_condition.symmetry` |
 | Supports | Remote Displacement — A point's translations and rotations imposed on a region | ready | `model.boundary_condition.remote` |
 | Loads | Load — Force, moment, pressure, traction, gravity or body force; hydrostatic pressure, bearing and remote loads; initial temperature and residual stress mapped from another analysis | ready | `model.load.create`, `model.load.edit`, `model.load.delete`, `model.initial_field.map`, `model.initial_field.delete` |
