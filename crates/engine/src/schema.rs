@@ -1210,9 +1210,12 @@ pub enum Naming {
 /// A command's problem with `params`, made as precise as its form `fields` can: when the
 /// command names a group (`plastic`) and the form finds a problem with a field inside it
 /// (`plastic/yield_stress` left out), that problem; otherwise the command's own, with its field
-/// looked up.
+/// looked up. A value typed with its unit ("8 kN") is no problem here: the units are read before
+/// the command runs, and text that is no quantity is refused there.
 pub fn refine(fields: &'static [Field], params: &Value, problem: Problem) -> Problem {
-    let inside = |p: &Problem| p.path.strip_prefix(problem.path.as_str()).is_some_and(|r| r.starts_with('/'));
+    let with_unit =
+        |p: &Problem| p.kind == ProblemKind::NotANumber && params.pointer(&format!("/{}", p.path)).is_some_and(|v| v.is_string() || v.is_object());
+    let inside = |p: &Problem| p.path.strip_prefix(problem.path.as_str()).is_some_and(|r| r.starts_with('/')) && !with_unit(p);
     if !problem.path.is_empty()
         && let Some(precise) = problems(fields, params).into_iter().find(inside)
     {
@@ -2014,6 +2017,21 @@ mod tests {
         assert_eq!(Value::Object(switched), json!({"name": "a", "type": "pressure"}));
         assert!(super::problems(LOADISH, &json!({"name": "a", "type": "force", "vector": [1, "x", 3]})).iter().any(|p| p.path == "vector"));
         assert!(super::problems(LOADISH, &json!([1])).len() == 1);
+    }
+
+    /// A command's problem with a group stays its own when a number inside is typed with its unit,
+    /// and becomes precise when one inside is wrong.
+    #[test]
+    fn a_value_with_its_unit_takes_no_blame() {
+        const GROUPED: &[Field] =
+            &[group("preload", "Preload", &[num("nominal", "Nominal", Dim::Force).req(), range("scatter", "Scatter", Dim::None, 0.0, 1.0).req()])];
+        let own = || Problem { path: "preload".into(), field: None, kind: ProblemKind::Invalid("leaves nothing to clamp the joint".into()) };
+        for nominal in [json!("20 kN"), json!({"value": 20, "unit": "kN"}), json!(20000)] {
+            let p = refine(GROUPED, &json!({"preload": {"nominal": nominal, "scatter": 0.25}}), own());
+            assert_eq!((p.path.as_str(), &p.kind), ("preload", &own().kind));
+        }
+        let p = refine(GROUPED, &json!({"preload": {"nominal": "20 kN", "scatter": 2}}), own());
+        assert_eq!(p.path, "preload/scatter");
     }
 
     /// One problem, two phrasings: by label for the form, by path for agents.

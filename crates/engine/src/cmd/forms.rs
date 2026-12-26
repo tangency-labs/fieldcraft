@@ -4581,6 +4581,91 @@ pub const RESULTS_LINEARIZE: &[Field] = &[
         .help("Odd number of equally spaced stations integrated with Simpson's rule.")
         .def("41"),
 ];
+/// `results.bolt_check`: preloaded bolts under given loads, by NASA-STD-5020B.
+pub const BOLT_CHECK: &[Field] = &[
+    rows_up_to(
+        "loads",
+        "Bolts",
+        &[
+            text("name", "Name").help("The bolt's name in the reply.").req(),
+            num("tension", "Tension", D::Force)
+                .help("The limit load that pulls the joint apart at this bolt; negative for compression, which counts as none.")
+                .def("0"),
+            num("shear", "Shear", D::Force).help("The size of the limit shear force on this bolt.").def("0"),
+        ],
+        super::bolt_check::MAX_BOLTS,
+    )
+    .help("The load on the joint at each bolt, not the force in a bolt that already shares it with clamped faces.")
+    .req(),
+    group(
+        "preload",
+        "Preload",
+        &[
+            above_zero("nominal", "Nominal", D::Force).help("The preload the bolts are tightened to.").req(),
+            num("scatter", "Scatter", D::None)
+                .help("The preload's scatter as a fraction: 0.25 is ±25 %, often used for torque control.")
+                .req()
+                .def("0.25"),
+            vector("tool", "Tool tolerance", D::None, &["lowest", "highest"])
+                .help("The tolerance of the tightening parameter as factors: a torque of 40 ± 2 is 0.95 and 1.05.")
+                .hint("1, 1"),
+            num("settling", "Settling", D::None).help("The fraction lost as the clamped surfaces settle: 0.05 for all-metal parts.").hint("0.05"),
+            num("loss", "Lost in service", D::Force).help("The force the smallest preload loses to creep and temperature.").hint("0"),
+            num("gain", "Gained in service", D::Force).help("The force temperature adds to the largest preload.").hint("0"),
+        ],
+    )
+    .help("How tight the bolts are, and what their preload does afterwards.")
+    .req(),
+    group(
+        "joint",
+        "Joint",
+        &[
+            range("load_introduction", "Load introduction", D::None, 0.0, 1.0)
+                .help("n, where the load enters the clamped parts: 1 under the head and nut, 0 at the parting plane.")
+                .req()
+                .def("0.5"),
+            num("stiffness_ratio", "Stiffness ratio", D::None)
+                .help("φ = kb / (kb + kc), the bolt's stiffness over that of the bolt and the clamped parts together; below 1.")
+                .req()
+                .def("0.2"),
+            flag("threads_in_shear", "Threads in shear plane")
+                .help("Whether the threads, not the full shank, lie in the shear plane.")
+                .req()
+                .def("true"),
+            above_zero("friction", "Friction", D::None)
+                .help("The friction coefficient between the clamped parts, for the check against slip; needs the slip factor.")
+                .hint("empty: slip is not checked"),
+        ],
+    )
+    .help("How the joint shares the load with its bolts.")
+    .req(),
+    group(
+        "allowable",
+        "Allowable loads",
+        &[
+            above_zero("tension", "Tension", D::Force).help("The bolt's allowable ultimate tensile load, the weakest of bolt, nut and insert.").req(),
+            above_zero("shear", "Shear", D::Force).help("Its allowable ultimate shear load; needed when a bolt carries shear."),
+            text("source", "Source").help("Where the allowable loads come from.").hint("data sheet, standard"),
+        ],
+    )
+    .help("The bolt's own ultimate loads, from its data sheet or standard.")
+    .req(),
+    group(
+        "factors",
+        "Factors of safety",
+        &[
+            range("fitting", "Fitting", D::None, 1.0, 100.0).help("The fitting factor on every load.").req().def("1.15"),
+            range("ultimate", "Ultimate", D::None, 1.0, 100.0).help("On the loads for strength.").req().def("1.4"),
+            range("separation", "Separation", D::None, 1.0, 100.0).help("On the tension for opening of the joint.").req().def("1.2"),
+            range("slip", "Slip", D::None, 1.0, 100.0)
+                .help("On the loads for slip; needs the friction coefficient.")
+                .hint("empty: slip is not checked"),
+        ],
+    )
+    .help("The factors of safety on the loads, each 1 or more.")
+    .req(),
+];
+
 pub const IMPORT_VTU: &[Field] = &[
     path("path", "Results file", false)
         .req()

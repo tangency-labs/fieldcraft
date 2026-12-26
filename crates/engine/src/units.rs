@@ -817,6 +817,17 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
             ("/samples/*/stress", Dim::Stress),
         ],
     ),
+    (
+        "results.bolt_check",
+        &[
+            ("/preload/*", Dim::Force),
+            ("/bolts/*/tension", Dim::Force),
+            ("/bolts/*/shear", Dim::Force),
+            ("/bolts/*/bolt_force", Dim::Force),
+            ("/bolts/*/opening_load", Dim::Force),
+            ("/bolts/*/breaking_load", Dim::Force),
+        ],
+    ),
 ];
 
 /// The lengths of a mesh plan ([`fieldcraft_model::MeshPlan`]) as JSON: `mesh.plan`'s reply and
