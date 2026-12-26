@@ -1193,8 +1193,10 @@ pub(crate) mod tests {
         // 500 W/(m²·K) is 0.5 mW/(mm²·K)
         assert!(into_low > 0.0 && into_low == -into_high && (into_low / (0.5 * (low - high)) - 1.0).abs() < 1e-9, "{b}");
         assert!(r["heat"].as_array().unwrap().iter().any(|h| h["name"] == "baffle/Sheet/low"), "{r}");
+        // Conduction along the sheet is refused on the GPU before a device backend is asked for (this build registers none).
+        let along = json!([{"name": "Sheet", "axis": "y", "position": 5, "conductance": 1, "thickness": 0.5, "in_plane_conductivity": 200}]);
+        s.execute("model.fluid_domain.edit", &domain(along)).unwrap();
         let e = s.execute("solve.fluid", &json!({"backend": "gpu"})).unwrap_err().to_string();
-        // refused for the sheets before a device backend is asked for (this build registers none)
         assert!(e.contains("baffles") && e.contains("GPU") && !e.contains("no GPU backend"), "{e}");
         let sheet = |position: Value, conductance: Value| json!({"name": "Sheet", "axis": "y", "position": position, "conductance": conductance});
         // part of the plane, in the display units, kept in SI; two sheets on one face leave a gap between them

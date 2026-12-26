@@ -2561,6 +2561,11 @@ impl Flow {
         !self.baffles.is_empty()
     }
 
+    /// The thin walls, for a device that steps the flow.
+    pub fn sheets(&self) -> crate::baffle::Sheets {
+        crate::baffle::Sheets::new(&self.baffles, self.grid, self.thermal.as_ref().map_or(0.0, |t| t.initial()))
+    }
+
     /// The inlet and outlet cells.
     pub fn open_cells(&self) -> &[OpenCell] {
         &self.open

@@ -103,8 +103,8 @@ It never closes the whole box in front of one: a splitter plate or a deflector i
 `min` and `max`. A sheet may end at an obstacle, pass through it or lie on it. Where an obstacle is on either side
 the sheet has no part of its own: the fluid there meets the obstacle with the obstacle's conditions, the
 conductance is left out, and `area` and the mean temperatures leave that part out too. For now periodic faces go only
-along the sheet, without phase change, a free surface or a wall function (`wall_model`), on the CPU; anything else is
-refused. Where a sheet meets a moving box wall, the links through its edge take the wall's
+along the sheet, without phase change, a free surface or a wall function (`wall_model`); anything else is
+refused. The GPU refuses `in_plane_conductivity` and openings. Where a sheet meets a moving box wall, the links through its edge take the wall's
 motion and give it their force, as at an edge of the box. The solve reports, per sheet, its
 `area` and, with heat, the mean `temperature` of its low and high sides and the `heat_flux` into
 the sheet from each side (equal and opposite), in the solve's reply; a saved file keeps each
@@ -541,8 +541,8 @@ conductor filling the box and a low-capacity solid, temperature and heat within 
 - Solid–fluid interfaces are staircases of cell faces: curved interfaces lose accuracy, an
   error of first order for insulating inclusions.
 - There is no contact resistance between a solid and the fluid.
-- Thin walls are planar and grid-aligned, without heat capacity; sheets that end 1 to 3 cells from an inlet or outlet, wall functions, phase change, free
-  surfaces and the GPU refuse them for now.
+- Thin walls are planar and grid-aligned, without heat capacity; sheets that end 1 to 3 cells from an inlet or outlet, wall functions, phase change and free
+  surfaces refuse them for now, and the GPU refuses conduction along them.
 - Radiation goes from conducting solids to the surroundings only: no exchange between surfaces
   (no view factors), no radiation from non-conducting obstacles or box walls, a transparent
   fluid, a gray surface with a constant emissivity; the solid radiates at its cell-centre

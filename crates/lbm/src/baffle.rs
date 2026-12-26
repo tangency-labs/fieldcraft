@@ -47,6 +47,10 @@ pub struct BaffleResult {
     pub heat_flux: Option<[f64; 2]>,
 }
 
+/// Why a device refuses a sheet that conducts along itself.
+pub const ALONG_ON_DEVICE: &str =
+    "conduction along a thin wall (`in_plane_conductivity` of `baffles`) is not supported on the GPU yet: solve on the CPU (`backend: \"cpu\"`)";
+
 /// Most iterations of [`Lateral::solve`] in one step; past it the run stops with an error.
 const MAX_ITERATIONS: usize = 20_000;
 
@@ -483,6 +487,58 @@ impl Baffle {
                 + [&l.sheet, &l.sum, &l.residual, &l.direction, &l.image].map(|v| size_of_val(v.as_slice())).iter().sum::<usize>()
         });
         (self.live.capacity() + lateral) as u64
+    }
+}
+
+/// A flow's sheets for a device that steps it: where they lie, how they exchange heat, and their results from the
+/// populations the device reads back.
+#[derive(Debug, Clone)]
+pub struct Sheets {
+    baffles: Vec<Baffle>,
+    grid: Grid,
+    /// The temperature the device's populations are shifted by.
+    shift: f64,
+}
+
+impl Sheets {
+    pub(crate) fn new(baffles: &[Baffle], grid: Grid, shift: f64) -> Sheets {
+        Sheets { baffles: baffles.to_vec(), grid, shift }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.baffles.is_empty()
+    }
+
+    /// Whether one conducts along itself.
+    pub fn conduct_along(&self) -> bool {
+        self.baffles.iter().any(|b| b.lateral.is_some())
+    }
+
+    /// Calls `f` with each face's normal axis and the cell on its low side.
+    pub fn each_face(&self, mut f: impl FnMut(usize, usize)) {
+        for b in &self.baffles {
+            b.each_face(&self.grid, b.span, |low, _| f(b.axis, low));
+        }
+    }
+
+    /// The share `m` of the other side's population in what a sheet of force group `group` sends back,
+    /// `(1 − m) own + m other`; `None` where the group is no sheet's or there is no heat.
+    pub fn mix(&self, group: usize) -> Option<f64> {
+        self.baffles.iter().find(|b| (b.group as usize..b.group as usize + 2).contains(&group))?.exchange.map(|e| e.mix)
+    }
+
+    /// Each sheet's result, from the scalar populations after the last step's collision, less their share of the
+    /// device's shift (`post[q cells + cell]`, empty without heat or before the first step).
+    pub fn results(&self, post: &[f32]) -> Result<Vec<BaffleResult>> {
+        let mut baffles = self.baffles.clone();
+        if !post.is_empty() {
+            let post: Vec<f64> = post.iter().map(|v| f64::from(*v) + 0.125 * self.shift).collect();
+            for b in &mut baffles {
+                // Nothing to stream into: the result alone.
+                b.stream(&self.grid, self.grid.len(), &post, &mut [], &mut [])?;
+            }
+        }
+        Ok(baffles.into_iter().map(|b| b.result).collect())
     }
 }
 

@@ -129,6 +129,11 @@ override VREMAN: bool = false;
 override DYNAMIC: bool = false;
 // The hybrid collision's trace relaxation (Flow::set_trace_bulk_one): the non-equilibrium density mode is removed in every cell.
 override TRACE_BULK: bool = false;
+// Thin walls between neighbouring cells (fieldcraft_lbm::baffle); likewise.
+override SHEETS: bool = false;
+// Set, shifted by an axis, in the flag word of a cell with a thin wall on its upper face along that axis
+// (native.rs, SHEET, which sets it for every pipeline).
+override SHEET: u32;
 // Fans and porous zones (fieldcraft_lbm::flow's zone actions, data in `fluid`: zones.rs); likewise.
 override ZONES: bool = false;
 // The Spalart–Allmaras model (fieldcraft_lbm::sa): ν̃'s passes and its ν_t in the collision; likewise.
@@ -291,8 +296,9 @@ struct Params {
 // The scalar populations remain A–B (t[q n + cell]; see the notes above).
 @group(0) @binding(16) var<storage, read_write> t: array<f32>;
 @group(0) @binding(17) var<storage, read_write> t2: array<f32>;
-// Per force group: its thermal condition (x: 0 adiabatic, 1 temperature, 2 flux) and the value
-// (y: the held temperature − T₀, or the flux as a temperature per step).
+// Per force group: its thermal condition (x: 0 adiabatic, 1 temperature, 2 flux, 3 a thin
+// wall's side) and the value (y: the held temperature − T₀, the flux as a temperature per step, or
+// the thin wall's share of the other side's population).
 @group(0) @binding(18) var<storage, read> group_t: array<vec4<f32>>;
 // Per open cell: whether it holds a temperature (x) and that temperature − T₀ (y).
 @group(0) @binding(19) var<storage, read> open_t: array<vec4<f32>>;
@@ -1248,7 +1254,16 @@ fn velocity_of(cell: u32) -> vec3<f32> {
     return vec3<f32>(velocity[cell], velocity[n + cell], velocity[2u * n + cell]);
 }
 
-// The fluid cell one unit step `d` along an axis from the cell at `p`, or NONE. Each caller
+// Whether a thin wall lies between the cell at `p` and `cell`, one unit step `d` along an axis from it.
+fn parted(p: vec3<i32>, d: vec3<i32>, cell: u32) -> bool {
+    if !SHEETS { return false; }
+    let down = d.x + d.y + d.z < 0;
+    let low = select(wrapped(p), cell, down);
+    let axis = select(select(2u, 1u, d.y != 0), 0u, d.x != 0);
+    return (fluid[low] & (SHEET << axis)) != 0u;
+}
+
+// The fluid cell one unit step `d` along an axis from the cell at `p`, or NONE (also across a thin wall). Each caller
 // passes a constant axis vector: the NVIDIA GB10 driver (580.159) miscompiles some loops over the
 // lattice directions that test a condition on c_q, so the stencil has no such loop.
 fn fd_neighbour(p: vec3<i32>, d: vec3<i32>) -> u32 {
@@ -1257,7 +1272,7 @@ fn fd_neighbour(p: vec3<i32>, d: vec3<i32>) -> u32 {
     let w = p + d;
     if any(((w < vec3<i32>(0)) | (w >= size)) & !periodic) { return NONE; }
     let cell = wrapped(w);
-    if !is_fluid(cell) { return NONE; }
+    if !is_fluid(cell) || parted(p, d, cell) { return NONE; }
     return cell;
 }
 
@@ -1537,7 +1552,7 @@ fn sa_plan() {
 }
 
 // What lies across the face of the cell at `p` one step `d` along an axis (`face` its index,
-// 2 axis + up): (SA_CELL, the cell), (SA_WALL, 0) for a solid cell, (SA_NODE, 0) for a boundary node
+// 2 axis + up): (SA_CELL, the cell), (SA_WALL, 0) for a solid cell or a thin wall, (SA_NODE, 0) for a boundary node
 // of the on-node wall, or the box face's kind.
 fn sa_side(p: vec3<i32>, d: vec3<i32>, face: u32) -> vec2<u32> {
     let size = vec3<i32>(i32(params.nx), i32(params.ny), i32(params.nz));
@@ -1549,6 +1564,7 @@ fn sa_side(p: vec3<i32>, d: vec3<i32>, face: u32) -> vec2<u32> {
         if ON_NODE && fluid[cell] == NODE { return vec2<u32>(SA_NODE, 0u); }
         return vec2<u32>(SA_WALL, 0u);
     }
+    if parted(p, d, cell) { return vec2<u32>(SA_WALL, 0u); }
     return vec2<u32>(SA_CELL, cell);
 }
 
@@ -2643,7 +2659,8 @@ fn link_forces(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id)
     if !AA_MODE { v = momentum_exchange(l, lu, q, kind, q2); }
     var heat = 0.0;
     // The heat the link gave its wall: what left the fluid minus what came back.
-    if has_heat() && q < QT && (kind == KIND_BOUNCE || kind == KIND_REFLECT) && (lu.x & RESET) == 0u {
+    if has_heat() && q < QT && (kind == KIND_BOUNCE || kind == KIND_REFLECT)
+        && ((lu.x & RESET) == 0u || group_t[lu.z].x == 3.0) {
         heat = t[opp(q) * n + cell] - thermal_rule(lu, q, kind, cell);
     }
     contrib[l] = vec4<f32>(v, heat);
@@ -2731,6 +2748,13 @@ fn thermal_rule(lu: vec4<u32>, q: u32, kind: u32, cell: u32) -> f32 {
     let k = u32(cond.x);
     if k == 1u { return -back + 2.0 * wt_of(q) * cond.y; }
     if k == 2u { return back + cond.y; }
+    // Through a thin wall: the heat (a − b) y, a this side's population and b the one from the cell
+    // across, which streaming alone would bring (fieldcraft_lbm::baffle).
+    if k == 3u {
+        let c = c_of(q);
+        let across = i32(cell) - (c.x + i32(params.nx) * (c.y + i32(params.ny) * c.z));
+        return back - (back - t[q * n + u32(across)]) * cond.y;
+    }
     return back;
 }
 
