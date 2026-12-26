@@ -167,6 +167,43 @@ fn results_commands_take_a_combinations_name() {
     assert!(s.combined.is_empty(), "nothing shows it any more");
 }
 
+/// A pipe pressure in one of the steps only: the probe of the combination has no wall stresses and
+/// says why. One that has them, and a step, have nothing to say.
+#[test]
+fn a_probe_says_that_pipe_walls_are_left_out() {
+    let mut s = Session::default();
+    let beam = json!({"type": "beam", "profile": {"type": "pipe", "radius": 20, "thickness": 10}, "orientation": [0, 0, 1]});
+    for (id, p) in [
+        ("mesh.node.add", json!({"label": 1, "xyz": [0, 0, 0]})),
+        ("mesh.node.add", json!({"label": 2, "xyz": [1000, 0, 0]})),
+        ("mesh.element.add", json!({"label": 1, "kind": "beam2", "nodes": [1, 2]})),
+        ("model.set.create", json!({"name": "run", "elements": [1]})),
+        ("model.set.create", json!({"name": "root", "nodes": [1]})),
+        ("model.set.create", json!({"name": "tip", "nodes": [2]})),
+        ("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}})),
+        ("model.section.create", json!({"name": "pipe", "set": "run", "material": "Steel", "kind": beam})),
+        ("model.boundary_condition.create", json!({"name": "clamp", "type": "fixed", "target": {"set": "root"}})),
+        ("model.load.create", json!({"name": "steam", "type": "pipe_pressure", "set": "run", "internal": 100})),
+        ("model.load.create", json!({"name": "water", "type": "pipe_pressure", "set": "run", "internal": 40})),
+        ("model.load.create", json!({"name": "pull", "type": "force", "target": {"set": "tip"}, "vector": [1000, 0, 0]})),
+        ("model.step.create", step("Steam", &["steam"])),
+        ("model.step.create", step("Water", &["water"])),
+        ("model.step.create", step("Dry", &["pull"])),
+        ("model.combination.create", combination("Some", &[("Steam", 1.0), ("Dry", 1.0)])),
+        ("model.combination.create", combination("All", &[("Steam", 1.0), ("Water", 1.0)])),
+        ("solve.run", json!({})),
+    ] {
+        run(&mut s, id, p);
+    }
+    let mut probe = |name: &str| run(&mut s, "solve.probe", json!({"step": name, "elements": [1]}));
+    for (name, left_out) in [("Some", true), ("All", false), ("Steam", false)] {
+        let reply = probe(name);
+        let mut warnings = reply["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        assert_eq!(warnings.any(|w| w.contains("wall stresses of pipes are left out")), left_out, "{name}: {reply}");
+        assert_eq!(reply["elements"][0].get("pipe").is_none(), left_out, "{name}: {reply}");
+    }
+}
+
 /// It is stale as soon as one of its steps is, current again when the edit is undone, and formed
 /// anew when the step is solved again.
 #[test]

@@ -1911,6 +1911,14 @@ pub(crate) fn probe(s: &mut Session, p: &Value) -> Result<Value> {
     {
         super::fatigue::add_to_probe(&s.model, result, &mut out);
     }
+    // A combination has no solve whose reply says what its sum leaves out (the wall stresses of
+    // pipes when a pipe pressure acts in some of its steps only).
+    if let StepResult::Implicit(ImplicitResult::Static(r)) = result.as_ref()
+        && s.model.combination(&step).is_some()
+        && !r.warnings.is_empty()
+    {
+        out["warnings"] = json!(r.warnings);
+    }
     if let (Some(found), Some(entries)) = (located, out.get_mut("nodes").and_then(Value::as_array_mut)) {
         for (entry, (_, xyz, distance)) in entries.iter_mut().zip(found) {
             if let Some(obj) = entry.as_object_mut() {
