@@ -59,6 +59,8 @@ pub const CHOICES: &[(&str, &str)] = &[
     ("CuZn37-R350", "CuZn37 (CW508L) R350 brass"),
     ("Ti6Al4V-annealed", "Ti-6Al-4V annealed"),
     ("air", "Air, dry"),
+    ("water", "Water, liquid"),
+    ("ethylene-glycol-50", "Ethylene glycol/water, 50 % by mass"),
 ];
 
 pub const FAMILIES: &[(&str, &str)] = &[
@@ -440,7 +442,7 @@ mod tests {
     #[test]
     fn catalogue_is_cited_and_materials_remain_si_in_every_display_system() {
         let all = entries().unwrap();
-        assert_eq!(all.len(), 28);
+        assert_eq!(all.len(), 30);
         validate(all).unwrap();
         for e in all {
             let material = e.material(293.15, 293.15).unwrap();
@@ -662,6 +664,84 @@ mod tests {
             let range = curve(id, p).points.range();
             assert!(close(range[0], lo + CELSIUS_ZERO) && close(range[1], hi + CELSIUS_ZERO), "{id} {p:?} {range:?}");
         }
+    }
+
+    /// The glycol mix's curves are Conde's equations at mass fraction 0.5, near them between points; they agree with
+    /// the Prandtl number the same table fits separately, and at no glycol with the library's water (6 % for its viscosity at 75 °C,
+    /// 2 % otherwise).
+    #[test]
+    fn glycol_follows_condes_equations() {
+        let fit = |a: [f64; 5], x: f64, t: f64| {
+            let r = 273.15 / t;
+            a[0] + a[1] * x + a[2] * r + a[3] * x * r + a[4] * r * r
+        };
+        let density = |x, t| fit([658.49825, -54.81501, 664.71643, 232.72605, -322.61661], x, t);
+        let heat = |x, t| 1000.0 * fit([5.36449, 0.78863, -2.59001, -2.73187, 1.43759], x, t);
+        let conductivity = |x, t| fit([0.83818, -1.37620, -0.07629, 1.07720, -0.20174], x, t);
+        let viscosity = |x, t| fit([-4.63024, -2.14817, -12.70106, 5.40536, 10.98990], x, t).exp();
+        let sources: [(Property, &dyn Fn(f64, f64) -> f64, f64, f64); 4] = [
+            (Property::Density, &density, 1e-4, 0.01),
+            (Property::SpecificHeat, &heat, 1e-4, 0.01),
+            (Property::Conductivity, &conductivity, 1e-4, 0.02),
+            (Property::Viscosity, &viscosity, 5e-3, 0.06),
+        ];
+        for (p, source, between, water) in sources {
+            each_point("ethylene-glycol-50", p, |t| source(0.5, t));
+            let points = &curve("ethylene-glycol-50", p).points;
+            assert_eq!(points.range(), [243.15, 348.15]);
+            for k in 0..=1050 {
+                let t = 243.15 + 0.1 * f64::from(k);
+                assert!((points.value(t) / source(0.5, t) - 1.0).abs() < between, "{p:?} at {t} K");
+            }
+            for t in [273.15, 298.15, 348.15] {
+                assert!((source(0.0, t) / curve("water", p).points.value(t) - 1.0).abs() < water, "{p:?} of water at {t} K");
+            }
+        }
+        for t in [243.15, 298.15, 348.15] {
+            let prandtl = fit([3.96951, 0.70076, -12.98045, 2.64789, 11.58900], 0.5, t).exp();
+            assert!((viscosity(0.5, t) * heat(0.5, t) / conductivity(0.5, t) / prandtl - 1.0).abs() < 0.03, "at {t} K");
+        }
+    }
+
+    /// Liquid water's curves are the equations of IAPWS SR6-08(2011) at 0.1 MPa, which give the
+    /// release's own sample values (its Table 8) at 298.15 K, and stay near them between points.
+    #[test]
+    fn water_follows_the_iapws_equations() {
+        let sum = |terms: &[(i32, f64)], x: f64| terms.iter().map(|(n, c)| c * x.powi(*n)).sum::<f64>();
+        // Eq. (4) and Table 1.
+        let (r, tr, ta, tb) = (461.51805, 10.0, 593.0, 232.0);
+        let volume = |t: f64| {
+            let a = [(4, 6.74458446e3), (5, -2.22521604e5), (7, 1.00231247e8), (8, -1.63552118e9), (9, 8.32299658e9)];
+            let b = [(1, 5.78545292e-3), (2, -1.53195665e-2), (3, 3.11337859e-2), (4, -4.23546241e-2), (5, 3.38713507e-2), (6, -1.19946761e-2)];
+            r * tr / 1e5 * (1.93763157e-2 + sum(&a, tr / (ta - t)) + sum(&b, tr / (t - tb)))
+        };
+        // Table 2, the second derivative of eq. (1): each coefficient times n (n + 1).
+        let heat = |t: f64| {
+            let a = [(6, 20.0 * -1.661470539e5), (7, 30.0 * 2.708781640e6), (9, 56.0 * -1.557191544e8)];
+            let b = [(4, 6.0 * -8.237426256e-1), (5, 12.0 * 1.908956353), (6, 20.0 * -2.017597384), (7, 30.0 * 8.546361348e-1)];
+            -r * (-8.983025854 + t / tr * (sum(&a, tr / (ta - t)) + sum(&b, tr / (t - tb))))
+        };
+        let powers = |terms: [(f64, f64); 4]| move |t: f64| terms.iter().map(|(c, n)| c * (t / 300.0).powf(*n)).sum::<f64>();
+        let viscosity = powers([(280.68e-6, -1.9), (511.45e-6, -7.7), (61.131e-6, -19.6), (0.45903e-6, -40.0)]);
+        let conductivity = powers([(1.6630, -1.15), (-1.7781, -3.4), (1.1567, -6.0), (-0.432115, -7.6)]);
+        let sources: [(Property, &dyn Fn(f64) -> f64, f64); 4] = [
+            (Property::Density, &|t| 1.0 / volume(t), 997.047013),
+            (Property::SpecificHeat, &heat, 4181.44618),
+            (Property::Viscosity, &viscosity, 889.996774e-6),
+            (Property::Conductivity, &conductivity, 0.606502308),
+        ];
+        for (p, source, sample) in sources {
+            assert!((source(298.15) / sample - 1.0).abs() < 2e-9, "{p:?}: {}", source(298.15));
+            each_point("water", p, source);
+            let points = &curve("water", p).points;
+            assert_eq!(points.range(), [273.15, 373.15]);
+            for k in 0..=1000 {
+                let t = 273.15 + 0.1 * f64::from(k);
+                assert!((points.value(t) / source(t) - 1.0).abs() < 2e-3, "{p:?} at {t} K");
+            }
+        }
+        let m = entry("water").unwrap().material(DEFAULT_TEMPERATURE, 298.15).unwrap();
+        assert!(m.elastic.is_none() && (m.density.unwrap() / 997.047013 - 1.0).abs() < 1e-4);
     }
 
     #[test]
