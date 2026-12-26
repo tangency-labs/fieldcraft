@@ -305,7 +305,10 @@ impl Model {
                     self.suppressed_datums.insert(to.to_string());
                 }
             }
-            Kind::Section | Kind::Coupling | Kind::Contact | Kind::Tie | Kind::Bond | Kind::PointMass | Kind::Spring | Kind::Connector => {}
+            Kind::Section => {
+                self.design_sections.remove(from);
+            }
+            Kind::Coupling | Kind::Contact | Kind::Tie | Kind::Bond | Kind::PointMass | Kind::Spring | Kind::Connector => {}
         }
     }
 

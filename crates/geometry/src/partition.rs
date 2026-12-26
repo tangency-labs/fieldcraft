@@ -206,6 +206,8 @@ impl Design {
             defeat: self.defeat.clone(),
             mids: Vec::new(),
             built: std::sync::Arc::clone(&self.built),
+            materials: std::sync::Arc::clone(&self.materials),
+            body_materials: std::sync::Arc::clone(&self.body_materials),
         })
     }
 }
@@ -581,6 +583,8 @@ mod tests {
             defeat: None,
             mids: Vec::new(),
             built: Default::default(),
+            materials: Default::default(),
+            body_materials: Default::default(),
         }
     }
 

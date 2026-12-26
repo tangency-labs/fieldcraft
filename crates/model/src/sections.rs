@@ -612,18 +612,32 @@ impl Model {
         Ok(())
     }
 
+    pub fn is_design_section(&self, name: &str) -> bool {
+        self.design_sections.contains(name)
+    }
+
     pub fn add_section(&mut self, name: &str, section: Section) -> Result<()> {
         self.check_section(name, &section)?;
         insert_new(&mut self.sections, "section", name, section)
     }
 
+    pub fn add_design_section(&mut self, name: &str, section: Section) -> Result<()> {
+        self.add_section(name, section)?;
+        self.design_sections.insert(name.to_owned());
+        Ok(())
+    }
+
     pub fn replace_section(&mut self, name: &str, section: Section) -> Result<()> {
         self.check_section(name, &section)?;
-        replace_existing(&mut self.sections, "section", name, section)
+        replace_existing(&mut self.sections, "section", name, section)?;
+        self.design_sections.remove(name);
+        Ok(())
     }
 
     pub fn remove_section(&mut self, name: &str) -> Result<()> {
-        remove_existing(&mut self.sections, "section", name).map(|_| ())
+        remove_existing(&mut self.sections, "section", name)?;
+        self.design_sections.remove(name);
+        Ok(())
     }
 }
 
