@@ -156,7 +156,7 @@
 //! only its own populations; the wall forces are summed in link order. There are no parallel
 //! reductions, so the result is the same bit for bit on any number of threads and platform.
 
-use fieldcraft_model::{BoxFace, Collision, FaceCondition, Outflow, Profile, ThermalCondition, WallModel, WallTreatment};
+use fieldcraft_model::{BoxFace, Collision, FaceCondition, OpenRegion, Outflow, Profile, ThermalCondition, WallModel, WallTreatment};
 
 use fieldcraft_parallel as parallel;
 
@@ -603,6 +603,31 @@ fn neighbour(grid: &Grid, periodic: [bool; 3], fluid: &[bool], p: [usize; 3], ax
     fluid.get(cell).copied().unwrap_or(false).then_some(cell)
 }
 
+/// What parts fluid cells side by side: the thin walls, and the rims of the openings, one cell deep.
+#[derive(Clone, Copy)]
+struct Parted<'a> {
+    sheets: &'a [crate::baffle::Baffle],
+    /// The openings alone, without the whole open faces.
+    openings: &'a [OpenRegion],
+}
+
+impl Parted<'_> {
+    /// Whether one of them lies between the cells `a` and `b`, side by side along one axis.
+    #[inline(always)]
+    fn between(&self, grid: &Grid, a: [usize; 3], b: [usize; 3]) -> bool {
+        let opened = |face: BoxFace, p: [usize; 3]| self.openings.iter().any(|r| r.face == face && r.covers(p));
+        self.sheets.iter().any(|s| s.separates(a, b))
+            || (!self.openings.is_empty() && BoxFace::ALL.into_iter().any(|f| crate::opening_rim(&opened, f, grid.cells, a, b)))
+    }
+}
+
+/// [`neighbour`], but none across a thin wall or an opening's rim: what is on its other side is not beside the cell.
+#[inline(always)]
+fn beside(grid: &Grid, periodic: [bool; 3], fluid: &[bool], parted: Parted, p: [usize; 3], axis: usize, up: bool) -> Option<usize> {
+    let cell = neighbour(grid, periodic, fluid, p, axis, up)?;
+    (!parted.between(grid, p, grid.coords(cell))).then_some(cell)
+}
+
 /// The cell next to the cell at `p` along `axis` (towards `+axis` with `up`), fluid or not, across
 /// a periodic face its periodic image; `None` outside a face that is not periodic.
 fn across(grid: &Grid, periodic: [bool; 3], p: [usize; 3], axis: usize, up: bool) -> Option<usize> {
@@ -963,6 +988,8 @@ pub struct Flow {
     /// Thin walls: their links are no-slip bounce-back; with heat each passes its conductive
     /// exchange after the thermal streaming.
     baffles: Vec<crate::baffle::Baffle>,
+    /// The inlets and outlets on part of a box face.
+    opened: Vec<OpenRegion>,
     /// The temperature lattice, with thermal settings.
     thermal: Option<ThermalState>,
     /// With buoyancy: every cell's body acceleration (the constant one plus the buoyant one),
@@ -1925,6 +1952,7 @@ impl Flow {
         // goes back before the steps.
         links.shrink_to_fit();
         interpolations.shrink_to_fit();
+        let openings: Vec<OpenRegion> = open_regions.into_iter().filter(|r| r.opening.is_some()).collect();
 
         // Each no-slip group's wall velocity, in group order (the box faces, then the obstacle
         // faces), for Van Driest's damping, the wall model and interpolated walls.
@@ -1961,6 +1989,7 @@ impl Flow {
                     FaceCondition::Velocity { .. } => Side::Inflow,
                     FaceCondition::Slip {} | FaceCondition::Symmetry {} | FaceCondition::Pressure { .. } | FaceCondition::Periodic {} => Side::Open,
                 };
+                let parted = Parted { sheets: &baffles, openings: &openings };
                 let mut sides = filled(n, [Side::Open; 6], "Spalart–Allmaras faces")?;
                 for (cell, out) in sides.iter_mut().enumerate() {
                     if !mask.get(cell).copied().unwrap_or(false) {
@@ -1969,7 +1998,7 @@ impl Flow {
                     let p = grid.coords(cell);
                     for (k, side) in out.iter_mut().enumerate() {
                         let (axis, up) = (k / 2, k % 2 == 1);
-                        *side = match neighbour(&grid, periodic, mask, p, axis, up) {
+                        *side = match beside(&grid, periodic, mask, parted, p, axis, up) {
                             Some(nb) => Side::Cell(nb as u32),
                             // A boundary node or a solid cell across, or the box face.
                             None => match across(&grid, periodic, p, axis, up) {
@@ -2050,6 +2079,7 @@ impl Flow {
             steps_done: 0,
             empty_obstacles,
             baffles,
+            opened: openings,
             thermal,
             cell_force,
             cell_u,
@@ -2081,12 +2111,8 @@ impl Flow {
         flow.outlets = Outlets::new(&flow.open, &View { flow: &flow, f: &flow.f });
         // A moving liquid/gas interface does not provide two fixed inner fluid samples.
         if setup.collision == Collision::Trt && flow.surface.is_none() && flow.open.iter().any(|oc| matches!(oc.target, Target::Velocity(_))) {
-            let sheets = &flow.baffles;
-            let regions = setup.domain.open_regions()?;
-            let opened = |face: BoxFace, p: [usize; 3]| regions.iter().any(|r| r.opening.is_some() && r.face == face && r.covers(p));
-            let blocked = |a: [usize; 3], b: [usize; 3]| {
-                sheets.iter().any(|s| s.separates(a, b)) || BoxFace::ALL.into_iter().any(|f| crate::opening_rim(&opened, f, grid.cells, a, b))
-            };
+            let parted = Parted { sheets: &flow.baffles, openings: &flow.opened };
+            let blocked = |a: [usize; 3], b: [usize; 3]| parted.between(&grid, a, b);
             flow.inlets = crate::inlet::Inlets::new(&grid, &flow.open, periodic, &flow.fluid, &blocked)?;
         }
         if let Some((face, sigma)) = setup.domain.characteristic_outlet() {
@@ -2425,6 +2451,7 @@ impl Flow {
             + bytes(&self.open_scratch)
             + bytes(&self.characteristic)
             + bytes(&self.baffles)
+            + bytes(&self.opened)
             + self.baffles.iter().map(crate::baffle::Baffle::heap_bytes).sum::<u64>()
             + bytes(&self.interpolations)
             + bytes(&self.wall_velocity)
@@ -3484,6 +3511,7 @@ impl Flow {
         let (grid, periodic, block, steps) = (self.grid, self.periodic, self.block, self.steps_done);
         let fluid = populated_mask(&self.fluid, &self.bulk, self.surface.as_ref());
         let u = &self.gradient_u;
+        let parted = Parted { sheets: &self.baffles, openings: &self.opened };
         parallel::chunks_mut(&mut sa.vorticity, block, |b, out| {
             for (i, w) in out.iter_mut().enumerate() {
                 let cell = b * block + i;
@@ -3492,7 +3520,7 @@ impl Flow {
                 let (true, Some(&uc)) = (fluid.get(cell).copied().unwrap_or(false), u.get(cell)) else { continue };
                 let p = grid.coords(cell);
                 let nb: crate::hrr::Neighbours =
-                    [0, 1, 2].map(|axis| [false, true].map(|up| neighbour(&grid, periodic, fluid, p, axis, up).and_then(|c| u.get(c).copied())));
+                    [0, 1, 2].map(|axis| [false, true].map(|up| beside(&grid, periodic, fluid, parted, p, axis, up).and_then(|c| u.get(c).copied())));
                 *w = crate::sa::vorticity(&crate::hrr::gradient(uc, &nb));
             }
         });
@@ -3563,6 +3591,7 @@ impl Flow {
         let (wp, wm) = (self.omega_plus, self.omega_minus);
         let (sp, sm) = (1.0 - 0.5 * wp, 1.0 - 0.5 * wm);
         let (smagorinsky, vreman) = (self.smagorinsky, self.vreman);
+        let parted = Parted { sheets: &self.baffles, openings: &self.opened };
         let sa = self.sa.as_ref().map(|s| &s.field);
         let turbulent = self.turbulent();
         // Dynamic σ (set only with the hybrid collision), and the fluid's own viscosity (lattice
@@ -3687,8 +3716,9 @@ impl Flow {
                 // pass before the collision.
                 let local = gradients.then(|| {
                     let p = grid.coords(b * block + i);
-                    let nb: crate::hrr::Neighbours = [0, 1, 2]
-                        .map(|axis| [false, true].map(|up| neighbour(&grid, periodic, fluid, p, axis, up).and_then(|c| gradient_u.get(c).copied())));
+                    let nb: crate::hrr::Neighbours = [0, 1, 2].map(|axis| {
+                        [false, true].map(|up| beside(&grid, periodic, fluid, parted, p, axis, up).and_then(|c| gradient_u.get(c).copied()))
+                    });
                     (crate::hrr::gradient(u, &nb), nb)
                 });
                 let grad = local.as_ref().map(|(g, _)| g);
@@ -4274,6 +4304,7 @@ impl crate::backend::Backend for Flow {
             steps_done,
             empty_obstacles: _,
             baffles,
+            opened: _,
             thermal,
             cell_force,
             cell_u,
@@ -4961,5 +4992,22 @@ mod trace_tests {
         let (r1, j1, h1) = moments(&post);
         assert!((r1 - r0).abs() < 1e-15 && (0..3).all(|k| (j1[k] - j0[k]).abs() < 1e-15), "density and momentum are untouched");
         assert!((h1 - rho * uu - uf).abs() < 1e-14, "the trace is ρu² + u·F: {} against {}", h1, rho * uu + uf);
+    }
+
+    /// The velocity gradient reads the cells beside a cell: not across an opening's rim, in its layer alone.
+    #[test]
+    fn a_cell_beside_an_opening_is_not_beside_its_rim() {
+        let grid = Grid { origin: [0.0; 3], spacing: 1.0, cells: [4, 4, 1] };
+        let fluid = [true; 16];
+        let condition = FaceCondition::Velocity { velocity: [1.0, 0.0, 0.0], profile: Profile::Uniform };
+        let openings = [OpenRegion { face: BoxFace::XMin, cells: [[0, 4], [0, 2], [0, 1]], condition, opening: Some(None) }];
+        let parted = Parted { sheets: &[], openings: &openings };
+        let next = |p: [usize; 3], axis: usize, up: bool| beside(&grid, [false; 3], &fluid, parted, p, axis, up);
+        assert_eq!(next([0, 1, 0], 1, true), None);
+        assert_eq!(next([0, 2, 0], 1, false), None);
+        assert_eq!(next([0, 0, 0], 1, true), Some(grid.index([0, 1, 0])));
+        assert_eq!(next([0, 2, 0], 1, true), Some(grid.index([0, 3, 0])));
+        assert_eq!(next([0, 1, 0], 0, true), Some(grid.index([1, 1, 0])));
+        assert_eq!(next([1, 1, 0], 1, true), Some(grid.index([1, 2, 0])));
     }
 }
