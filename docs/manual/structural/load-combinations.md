@@ -83,7 +83,8 @@ Each refusal names the step and the reason and leaves the model as it was.
 | a step without a result, solved on a grid (`solve.static.grid`), or solved on other nodes or elements than the first | when it is read |
 
 `model.check` warns about a combination whose steps can no longer be added, and `view.restore` gives
-the reason in its warnings when a saved view shows one.
+the reason in its warnings when a saved view shows one. A view that waited for its steps gives it in
+the warnings of the solve that completes them.
 
 Supports are compared by the motion they hold, not by the values they give or by their type: a
 cylindrical support whose axis is X holds the same as a prescribed displacement in X. Directions

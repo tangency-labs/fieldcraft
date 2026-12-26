@@ -30,7 +30,7 @@ pub const SAVE: CommandSpec = CommandSpec {
 pub const RESTORE: CommandSpec = CommandSpec {
     id: "view.restore",
     label: "Show Saved View",
-    params: r#"{"name": "Cutaway"} — shows a saved view: runs its results commands in turn and aims the camera (the reply's `camera`, in the display units; the app's viewport and MCP pictures follow it); it becomes the current view. A view of a step not solved yet is shown once it is (`pending`); what no longer applies (a field the step has not, a load combination whose steps cannot be added any more) comes back in `warnings`"#,
+    params: r#"{"name": "Cutaway"} — shows a saved view: runs its results commands in turn and aims the camera (the reply's `camera`, in the display units; the app's viewport and MCP pictures follow it); it becomes the current view. A view of a step not solved yet is shown once it is (`pending`); what no longer applies (a field the step has not, a load combination whose steps cannot be added any more) comes back in `warnings`, for a view that waited in those of the solve that completes it"#,
     form: Some(super::forms::VIEW_NAME),
     kind: CommandKind::Session,
     requires: &[],
@@ -271,13 +271,20 @@ fn apply_saved(s: &mut Session, name: &str, restore_camera: bool) -> Result<Valu
     Ok(json!({"view": name, "camera": camera, "pending": pending, "warnings": warnings, "results": s.results_report()}))
 }
 
-/// After a step's result is stored: the view waiting for that step, or for a combination it
-/// completes, is shown.
+/// After a step's result is stored: the view waiting for that step, or for a combination whose
+/// last missing result it is, is shown. Its warnings (a combination that cannot be formed) go into
+/// the running command's reply ([`Session::late_warnings`]).
 pub(crate) fn show_pending(s: &mut Session, step: &str) {
     let Some(name) = s.pending_view.clone() else { return };
     let Some(wanted) = s.view.saved(&name).and_then(|v| v.results.as_ref()).map(|r| r.step.clone()) else { return };
-    if wanted == step || (s.steps_of(&wanted).contains(&step) && s.combine(&wanted).is_ok()) {
-        let _ = show(s, &name);
+    let steps = s.steps_of(&wanted);
+    if !steps.contains(&step) || steps.iter().any(|step| s.latest_result(step).is_none()) {
+        return;
+    }
+    if let Ok(mut shown) = show(s, &name)
+        && let Some(Value::Array(warnings)) = shown.get_mut("warnings").map(Value::take)
+    {
+        s.late_warnings.extend(warnings);
     }
 }
 

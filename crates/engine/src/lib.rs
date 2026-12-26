@@ -482,6 +482,9 @@ pub struct Session {
     /// A saved view waiting for its step's result to be shown (`view.restore` or opening a
     /// file before the step is solved).
     pending_view: Option<String>,
+    /// What a view that waited for a result had to say when the running command's solve showed
+    /// it: added to the `warnings` of the command's reply.
+    late_warnings: Vec<Value>,
     /// The camera pictures are aimed with, in the display units: the one last aimed by a host
     /// (the app's viewport, an MCP picture; what `view.save` keeps), or asked for by a saved
     /// view ([`Session::request_camera`]). Session state, like the results view.
@@ -589,7 +592,7 @@ impl Session {
             units::convert_reply(id, &mut reply, &target, &shown)?;
             Ok(reply)
         }));
-        let result = match outcome {
+        let mut result = match outcome {
             Ok(Err(EngineError::Param(p))) => Err(EngineError::Param(match spec.form {
                 Some(form) => schema::refine(form, params, p),
                 None => p,
@@ -629,6 +632,13 @@ impl Session {
             self.refresh_results();
         }
         self.settle_combinations();
+        let late = std::mem::take(&mut self.late_warnings);
+        if !late.is_empty()
+            && let Ok(Value::Object(reply)) = &mut result
+            && let Some(warnings) = reply.entry("warnings").or_insert_with(|| Value::Array(Vec::new())).as_array_mut()
+        {
+            warnings.extend(late);
+        }
         drop(scope);
         let changed = self.revision != revision
             || self.opened != opened

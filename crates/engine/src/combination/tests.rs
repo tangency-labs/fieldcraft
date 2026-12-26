@@ -291,6 +291,40 @@ fn a_view_says_why_its_combination_cannot_be_formed() {
     assert!(e.contains("combination `Sum`") && e.contains("hold different degrees of freedom"), "{e}");
 }
 
+/// A view that waited for its combination's last step comes back with the reason in the reply of the
+/// solve that completes it, and waits for nothing any more.
+#[test]
+fn a_waiting_view_says_why_its_combination_cannot_be_formed() {
+    let mut s = solved();
+    run(&mut s, "results.contour", json!({"step": "Sum", "field": "von_mises"}));
+    run(&mut s, "view.save", json!({"name": "Both"}));
+    let hold = json!({"name": "hold", "type": "displacement", "target": {"set": "tip"}, "values": [null, 0, null, null, null, null]});
+    let told = |reply: &Value| {
+        let warnings = reply["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        warnings.filter(|w| w.starts_with("view `Both`: ")).map(str::to_string).collect::<Vec<_>>()
+    };
+    for together in [false, true] {
+        let mut t = bar([4, 1, 1]);
+        run(&mut t, "model.combination.create", combination("Sum", &[("S0", 1.0), ("S1", 1.0)]));
+        run(&mut t, "model.boundary_condition.create", hold.clone());
+        run(&mut t, "model.step.activate", json!({"step": "S1", "boundary_conditions": ["hold"]}));
+        t.view = s.view.clone();
+        assert_eq!(run(&mut t, "view.restore", json!({"name": "Both"}))["pending"], true);
+        let reply = if together {
+            run(&mut t, "solve.run", json!({}))
+        } else {
+            let first = run(&mut t, "solve.static", json!({"step": "S0"}));
+            assert!(told(&first).is_empty() && t.pending_view.as_deref() == Some("Both"), "it waits for `S1`: {first}");
+            run(&mut t, "solve.static", json!({"step": "S1"}))
+        };
+        let why = told(&reply);
+        assert!(matches!(why.as_slice(), [w] if w.contains("combination `Sum`: ") && w.contains("is held along Y in `S1`, not in `S0`")), "{reply}");
+        assert!(t.pending_view.is_none() && t.latest_result("Sum").is_none());
+        // It is told once.
+        assert!(told(&run(&mut t, "solve.static", json!({"step": "S1"}))).is_empty());
+    }
+}
+
 /// The form offers the steps the command takes, by the command's own rule.
 #[test]
 fn the_form_offers_the_linear_static_steps_only() {
