@@ -110,7 +110,8 @@ whose forces are read back (a submission's last). The temperature lattice is two
 | Conducting solids, thermal contacts, solid power | yes |
 | Interpolated obstacle walls (`walls: "interpolated"`), moving walls included | yes (within 1.3e-5 of the CPU in the skin force, 6.5e-6 of the peak velocity) |
 | Quadratic interpolated walls (`walls: "interpolated_quadratic"`), at rest (a moving wall keeps the linear form) | yes (within 4.8e-6 of the CPU in the skin force, 6.4e-6 of the peak velocity, on an Apple M4 Max) |
-| Thin walls (`baffles`) | no: refused before a device is opened |
+| Thin walls (`baffles`), no-slip and slip, whole and partial, conducting through their thickness | yes |
+| Conduction along a thin wall (`in_plane_conductivity`) | no: refused before a device is opened |
 | The characteristic outflow (`outflow: "characteristic"`) | no: refused before a device is opened |
 | Smagorinsky's model, the wall model (`wall_model: "musker"`), Van Driest damping (`van_driest`) | yes |
 | Steady-state rule and averaging | yes (decided on the host from read-back fields) |
@@ -266,6 +267,11 @@ with power, a thermal contact, a heated block, a conductor through the inlet and
 filling the box, a low-capacity solid). The thin Smagorinsky Couette case (τ = 0.55, 80 000 steps)
 keeps fewer digits (measured on an RTX 4070 Laptop GPU: velocity up to 4.2e-5, wall shear up to
 9.6e-5) and is held to 10⁻⁴ and 2 × 10⁻⁴.
+
+Thin walls (`thin_walls_match_the_cpu`: a box parted by a sheet with a body through it; whole and
+partial, no-slip and slip, with a subgrid model or without) are held to the same tolerances. On an AMD Radeon 880M
+(Vulkan), 3 000 steps: forces within 3e-8 of the largest, heats within 1.6e-5, the sheet's side temperatures
+within 1.2e-6 K of a 0.8 K range and its heat flux within 3e-6 of itself.
 
 On an Apple M4 Max (Metal), the regularised velocity fields are within 5e-7–7.4e-6 of the largest
 speed, densities within 2.6e-7, wall shear within 1.9e-5 of itself, heats within 2.1e-6, mass drift

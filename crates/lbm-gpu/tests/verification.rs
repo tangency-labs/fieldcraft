@@ -1112,16 +1112,101 @@ fn melting_and_freezing_are_refused_clearly() {
     assert!(e.as_deref().is_some_and(|e| e.contains("freezing") && e.contains("cpu")), "{e:?}");
 }
 
-/// Thin walls are CPU only for now: refused before a device is opened.
+/// The box of the thin wall tests: a body through the sheet's plane, a moving wall and a held temperature on either side,
+/// periodic along the sheet.
+fn parted_box(sheet: fieldcraft_model::ThinWall, heat: bool, collision: Collision, turbulence: Option<Turbulence>) -> (Setup, Flow) {
+    let (nu, dx) = (0.05, 1.0 / 16.0);
+    let mut d = domain([0.0; 3], [1.0, 1.0, 2.0 * dx], dx);
+    for f in [&mut d.faces.x_min, &mut d.faces.x_max, &mut d.faces.z_min, &mut d.faces.z_max] {
+        *f = PERIODIC;
+    }
+    d.faces.y_min = FaceCondition::MovingWall { velocity: [1.0, 0.0, 0.0] };
+    d.faces.y_max = FaceCondition::MovingWall { velocity: [-0.6, 0.0, 0.0] };
+    if heat {
+        let mut t = FluidThermal { initial_temperature: kelvin(0.5), ..FluidThermal::default() };
+        t.faces.y_min = ThermalCondition::Temperature { value: kelvin(1.0) };
+        t.faces.y_max = ThermalCondition::Temperature { value: kelvin(0.2) };
+        d.thermal = Some(t);
+    }
+    d.obstacles = vec!["Block".into()];
+    d.baffles = vec![sheet];
+    let mut p = collide(1000.0 * 0.1 * dx, 0.1 * dx, None, collision);
+    if let Procedure::Fluid { turbulence: t, .. } = &mut p {
+        *t = turbulence;
+    }
+    let block = [obstacle("Block", cuboid([0.25, 0.2375, -1.0], [0.5, 0.7, 1.0]), &CUBOID_FACES)];
+    prepare(&hot_model(1.0, nu, nu, d, p), &block)
+}
+
+fn thin_wall(conductance: f64) -> fieldcraft_model::ThinWall {
+    fieldcraft_model::ThinWall {
+        name: "Sheet".into(),
+        axis: fieldcraft_model::Axis::Y,
+        position: 0.5,
+        conductance,
+        slip: false,
+        thickness: None,
+        in_plane_conductivity: None,
+        min: None,
+        max: None,
+    }
+}
+
+/// Thin walls as on the CPU: the flow, the temperature, each side's force and heat, and the sheet's own temperatures and
+/// heat flux, with every collision that reads its neighbours' velocities, whole and partial sheets, no-slip and slip.
 #[test]
-fn thin_walls_are_refused_clearly() {
-    let mut d = domain([0.0; 3], [2.0, 4.0, 2.0], 1.0);
-    let baffle = fieldcraft_model::ThinWall { name: "Sheet".into(), axis: fieldcraft_model::Axis::Y, position: 2.0, conductance: 1.0 };
-    d.baffles = vec![baffle];
-    d.thermal = Some(FluidThermal::default());
-    let (_, flow) = prepare(&hot_model(1.0, 0.1, 0.05, d, step(10.0, 1.0, None)), &[]);
+fn thin_walls_match_the_cpu() {
+    let dx = 1.0 / 16.0;
+    let whole = thin_wall(0.5);
+    let part = fieldcraft_model::ThinWall { min: Some([0.5625, 0.5, 0.0]), max: Some([0.875, 0.5, 2.0 * dx]), ..whole.clone() };
+    let slip = fieldcraft_model::ThinWall { slip: true, ..part.clone() };
+    let vreman = Some(Turbulence::Vreman { constant: 0.17, prandtl: 0.9, wall_model: None });
+    let subgrid = Some(Turbulence::Smagorinsky { constant: 0.17, prandtl: 0.9, van_driest: Some(26.0), wall_model: None });
+    let spalart = Some(Turbulence::SpalartAllmaras { prandtl: 0.9, wall_model: None, inflow_ratio: 30.0 });
+    let cases = [
+        (&whole, true, Collision::Trt, None),
+        (&whole, true, Collision::Regularized, subgrid),
+        (&whole, true, Collision::Hrr, vreman),
+        (&part, true, Collision::Hrr, vreman),
+        (&slip, true, Collision::Hrr, None),
+        // The device refuses heat with this model.
+        (&whole, false, Collision::Trt, spalart),
+    ];
+    for (sheet, heat, collision, turbulence) in cases {
+        for streaming in [Streaming::InPlace, Streaming::TwoBuffers] {
+            let what = format!("{collision:?}, {turbulence:?}, slip {}, partial {}, {streaming:?}", sheet.slip, sheet.min.is_some());
+            let (setup, flow) = parted_box(sheet.clone(), heat, collision, turbulence);
+            let Some((mut cpu, mut gpu)) = both(&setup, flow, streaming) else { return };
+            let (du, drho) = field_difference(&mut cpu, &mut gpu);
+            let (a, b) = (Backend::forces(&mut cpu).unwrap(), gpu.forces().unwrap());
+            let scale = a.iter().flatten().map(|v| v.abs()).fold(0.0, f64::max);
+            let force = a.iter().flatten().zip(b.iter().flatten()).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max) / scale;
+            println!("{what}: velocity {du:.1e}, density {drho:.1e}, force {force:.1e}");
+            assert!(du < 2e-5 && drho < 1e-6 && force < 5e-5, "{what}: {du} {drho} {force}");
+            let (on_cpu, on_gpu) = (Backend::baffles(&cpu).remove(0), gpu.read_baffles().unwrap().remove(0));
+            assert_eq!((&on_cpu.name, on_cpu.area), (&on_gpu.name, on_gpu.area));
+            if !heat {
+                assert!(on_gpu.temperature.is_none() && on_gpu.heat_flux.is_none());
+                continue;
+            }
+            let (dt, dh) = heat_difference(&mut cpu, &mut gpu);
+            let [q, q2] = [&on_cpu, &on_gpu].map(|b| b.heat_flux.unwrap());
+            let [t, t2] = [&on_cpu, &on_gpu].map(|b| b.temperature.unwrap());
+            let side = t.iter().zip(t2).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+            println!("  temperature {dt:.1e}, heat {dh:.1e}, sides {side:.1e} K, flux {:?} and {:?}", q, q2);
+            assert!(dt < 2e-5 && dh < 1e-4 && side < 2e-5, "{what}: {dt} {dh} {side}");
+            assert!(q[0] > 0.0 && (q2[0] / q[0] - 1.0).abs() < 1e-3 && q2[0] == -q2[1], "{what}: {q:?} {q2:?}");
+        }
+    }
+}
+
+/// Conduction along a thin wall is CPU only for now: refused before a device is opened.
+#[test]
+fn conduction_along_a_thin_wall_is_refused_clearly() {
+    let sheet = fieldcraft_model::ThinWall { thickness: Some(0.01), in_plane_conductivity: Some(1.0), ..thin_wall(1.0) };
+    let (_, flow) = parted_box(sheet, true, Collision::Trt, None);
     let e = GpuFlow::with_options(&flow, Policy::from_env().expect("FIELDCRAFT_GPU names a policy"), Options::default()).err().map(|e| e.to_string());
-    assert!(e.as_deref().is_some_and(|e| e.contains("baffles") && e.contains("CPU")), "{e:?}");
+    assert!(e.as_deref().is_some_and(|e| e.contains("along a thin wall") && e.contains("CPU")), "{e:?}");
 }
 
 /// The subgrid model the matched on-node wall is checked with: Smagorinsky's or Vreman's, never with Van

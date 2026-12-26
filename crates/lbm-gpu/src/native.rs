@@ -32,6 +32,8 @@ const OUTLET: usize = fieldcraft_lbm::memory::DEVICE_OUTLET_WORDS;
 /// The flag word of a boundary node of the on-node wall-function bounce: it streams, but it is not
 /// fluid (lbm.wgsl, `is_fluid`).
 const NODE: u32 = 2;
+/// Marks, shifted by an axis, a fluid cell with a thin wall on its upper face along that axis (lbm.wgsl, `parted`).
+const SHEET: u32 = 1 << 28;
 /// The floats of one wall model wall cell in `walls`: four rows (lbm.wgsl).
 const WALL_ROW: usize = 16;
 /// The scalar lattice's directions (the first seven of D3Q19) and weights.
@@ -229,6 +231,8 @@ pub struct GpuFlow {
     fluid: Vec<bool>,
     fluid_cells: usize,
     groups: Vec<Group>,
+    /// The thin walls.
+    sheets: fieldcraft_lbm::baffle::Sheets,
     empty_obstacles: Vec<String>,
     /// With interpolated walls, how the obstacles' links bounce back (the flow's).
     wall_links: Option<fieldcraft_lbm::WallLinks>,
@@ -313,8 +317,8 @@ const SA_GATE_UPDATE: u64 = 12;
 
 /// The Spalart–Allmaras model's box-face kinds for `lbm.wgsl` (2 bits per face: 1 wall,
 /// 2 inflow, 3 open), checked against every fluid cell's faces on the CPU: the device's rule is a
-/// fluid neighbour, a boundary node of the on-node wall (a wall one cell away), a solid cell (a
-/// halfway wall) or, beyond a face that is not periodic, that face's one kind. A face it cannot
+/// fluid neighbour, a boundary node of the on-node wall (a wall one cell away), a solid cell or a
+/// thin wall (a halfway wall) or, beyond a face that is not periodic, that face's one kind. A face it cannot
 /// reproduce (an inlet patch) is refused.
 fn sa_faces(flow: &Flow, field: &fieldcraft_lbm::sa::SaField) -> Result<u32> {
     use fieldcraft_lbm::sa::Side;
@@ -351,6 +355,12 @@ fn sa_faces(flow: &Flow, field: &fieldcraft_lbm::sa::SaField) -> Result<u32> {
             }
         }
     }
+    let mut sheets = filled(if flow.has_baffles() { grid.len() } else { 0 }, 0u8, "thin wall faces")?;
+    flow.sheets().each_face(|axis, low| {
+        if let Some(s) = sheets.get_mut(low) {
+            *s |= 1 << axis;
+        }
+    });
     // The boundary nodes of the on-node wall, in cell order (lbm.wgsl, `sa_side`: flag NODE).
     let nodes = flow.wall_nodes().map_or(&[][..], |n| n.nodes());
     for (cell, sides) in field.sides().iter().enumerate() {
@@ -371,7 +381,10 @@ fn sa_faces(flow: &Flow, field: &fieldcraft_lbm::sa::SaField) -> Result<u32> {
                 let mut q = p;
                 q[axis] = if up { (p[axis] + 1) % n } else { (p[axis] + n - 1) % n };
                 let nb = grid.index(q);
-                if flow.is_fluid(nb) {
+                // The axis bit of the cell below the face, as `parted` reads it.
+                if sheets.get(if up { cell } else { nb }).is_some_and(|s| s >> axis & 1 != 0) {
+                    Side::Wall
+                } else if flow.is_fluid(nb) {
                     Side::Cell(u32::try_from(nb).map_err(|_| Error::Limit("too many cells for the GPU solver".into()))?)
                 } else if nodes.binary_search_by_key(&nb, |w| w.cell as usize).is_ok() {
                     Side::Node
@@ -612,6 +625,8 @@ struct Variant {
     layer_rows: u32,
     /// Some of them take the quadratic form.
     quadratic: bool,
+    /// Thin walls part neighbouring cells.
+    sheets: bool,
 }
 
 /// A compiled kernel: its pipeline, its bind group's layout and the bindings in it.
@@ -678,6 +693,8 @@ fn pipeline_constants(variant: Variant) -> Vec<(&'static str, f64)> {
         ("SA_LAW_B2", b2),
         ("SA_LAW_STEPS", f64::from(SA_LAW_STEPS)),
         ("SA_LAW_RE_MAX", sa_law_re_max()),
+        ("SHEETS", if variant.sheets { 1.0 } else { 0.0 }),
+        ("SHEET", f64::from(SHEET)),
         ("QUADRATIC", if variant.quadratic { 1.0 } else { 0.0 }),
         ("MAX_SPEED", MAX_LATTICE_SPEED),
     ]
@@ -763,8 +780,12 @@ impl GpuFlow {
 
     /// [`GpuFlow::new`] with `options`.
     pub fn with_options(flow: &Flow, policy: Policy, options: Options) -> Result<GpuFlow> {
-        if flow.has_baffles() {
-            return Err(Error::Invalid("baffles are not supported on the GPU yet: solve on the CPU".into()));
+        let sheets = flow.sheets();
+        if sheets.conduct_along() {
+            return Err(Error::Invalid(fieldcraft_lbm::baffle::ALONG_ON_DEVICE.into()));
+        }
+        if flow.has_openings() {
+            return Err(Error::Invalid("openings are not supported on the GPU yet: solve on the CPU (`backend: \"cpu\"`)".into()));
         }
         if flow.characteristic_outlet_cells() > 0 {
             return Err(Error::Invalid("the characteristic outlet is not supported on the GPU yet: solve on the CPU".into()));
@@ -834,6 +855,12 @@ impl GpuFlow {
         for (cell, flag) in fluid_u32.iter_mut().enumerate() {
             *flag = u32::from(flow.is_fluid(cell));
         }
+        // The wall models, whose rows share the flag word, refuse thin walls.
+        sheets.each_face(|axis, low| {
+            if let Some(flag) = fluid_u32.get_mut(low).filter(|f| **f != 0) {
+                *flag |= SHEET << axis;
+            }
+        });
         let zones = crate::zones::append(flow, &mut fluid_u32)?;
         if sa_faces.is_some() && zones.zones > 0 {
             return Err(Error::Invalid(
@@ -1108,10 +1135,13 @@ impl GpuFlow {
         // Each group's thermal condition (held temperatures shifted by T₀).
         let mut group_t = reserved(4 * group_count, "thermal conditions")?;
         for g in 0..group_count {
-            let (kind, value) = match thermal.and_then(|t| t.groups().get(g)).copied().unwrap_or_default() {
-                ThermalCondition::Adiabatic {} => (0.0, 0.0),
-                ThermalCondition::Temperature { value } => (1.0, (value - t0) as f32),
-                ThermalCondition::Flux { value } => (2.0, value as f32),
+            let condition = thermal.and_then(|t| t.groups().get(g)).copied().unwrap_or_default();
+            let (kind, value) = match (sheets.mix(g), condition) {
+                // A thin wall's side: the share of the other side's population.
+                (Some(mix), _) => (3.0, mix as f32),
+                (None, ThermalCondition::Adiabatic {}) => (0.0, 0.0),
+                (None, ThermalCondition::Temperature { value }) => (1.0, (value - t0) as f32),
+                (None, ThermalCondition::Flux { value }) => (2.0, value as f32),
             };
             group_t.extend_from_slice(&[kind, value, 0.0, 0.0]);
         }
@@ -1405,6 +1435,7 @@ impl GpuFlow {
                 sa_law,
                 layer_rows: u32::try_from(layer_rows).map_err(|_| Error::Limit("too many layer rows for the GPU solver".into()))?,
                 quadratic,
+                sheets: !sheets.is_empty(),
             },
         )?;
         // Every binding's buffer in bind group k (the two differ in the phase and the A–B swap).
@@ -1515,6 +1546,7 @@ impl GpuFlow {
             fluid_cells: flow.fluid_cells(),
             fluid,
             groups: flow.groups().to_vec(),
+            sheets,
             empty_obstacles: flow.empty_obstacles().to_vec(),
             wall_links: flow.wall_links(),
             steps_done: 0,
@@ -2019,6 +2051,17 @@ impl Backend for GpuFlow {
         Ok(Fields { density, velocity, temperature, fill: Vec::new() })
     }
 
+    fn read_baffles(&mut self) -> Result<Vec<fieldcraft_lbm::baffle::BaffleResult>> {
+        // The scalar lattice keeps two buffers: the other one still holds the last step's collided populations.
+        let post = match &self.thermal {
+            Some(therm) if self.steps_done > 0 && !self.sheets.is_empty() => {
+                self.read_f32(therm.get(self.current ^ 1).ok_or_else(|| gpu_error("no thermal buffer"))?, QT * self.n)?
+            }
+            _ => Vec::new(),
+        };
+        self.sheets.results(&post)
+    }
+
     fn heat(&mut self) -> Result<Vec<f64>> {
         if self.thermal.is_none() {
             return Ok(Vec::new());
@@ -2166,6 +2209,7 @@ mod tests {
             sa_law: false,
             layer_rows: 0,
             quadratic: false,
+            sheets: false,
         };
         let hybrid = Variant { regularized: true, hrr: true, ..plain };
         let cases = [
@@ -2174,6 +2218,8 @@ mod tests {
             ("hybrid with the trace relaxation", Variant { trace_bulk: true, ..hybrid }),
             ("hybrid at σ 1 (regularised kernel, HRR off) with the trace relaxation", Variant { regularized: true, trace_bulk: true, ..plain }),
             ("hybrid, trace relaxation, dynamic σ", Variant { dynamic: true, vreman: true, trace_bulk: true, ..hybrid }),
+            ("hybrid with thin walls", Variant { sheets: true, ..hybrid }),
+            ("Spalart–Allmaras with thin walls", Variant { sheets: true, sa: true, ..plain }),
             ("hybrid, on-node wall and trace relaxation", Variant { on_node: true, trace_bulk: true, ..hybrid }),
         ];
         let failures: Vec<String> = cases.iter().filter_map(|(name, v)| validate(*v).err().map(|e| format!("{name}: {e}"))).collect();

@@ -253,6 +253,10 @@ pub struct FluidResult {
     pub solid: Vec<bool>,
     /// Per box face (in [`fieldcraft_model::BoxFace::ALL`] order): an inlet or outlet.
     pub open_faces: [bool; 6],
+    /// The inlets and outlets on part of a box face, saved with the results by format 7 (the
+    /// encodings before it read this struct field by field, so it is no part of them).
+    #[serde(skip)]
+    pub openings: Vec<crate::OpeningCells>,
     /// The initial field and `frames` more, evenly spaced to the end.
     pub frames: Vec<Frame>,
     pub history_times: Vec<f64>,
@@ -291,6 +295,10 @@ impl FluidResult {
         fieldcraft_model::BoxFace::ALL.iter().zip(self.open_faces).any(|(f, open)| {
             let a = f.axis();
             open && ijk[a] == if f.is_max() { self.grid.cells[a].saturating_sub(1) } else { 0 }
+        }) || self.openings.iter().any(|o| {
+            let a = o.face.axis();
+            ijk[a] == if o.face.is_max() { self.grid.cells[a].saturating_sub(1) } else { 0 }
+                && o.cells.iter().zip(ijk).all(|([lo, hi], c)| (*lo..*hi).contains(&c))
         })
     }
 
@@ -499,9 +507,6 @@ fn run_checkpointed(
     limits: &Limits,
     mut store: Option<&mut dyn crate::checkpoint::Store>,
 ) -> Result<FluidResult> {
-    if store.is_some() && setup.domain.has_baffles() {
-        return Err(Error::Invalid("baffles do not support checkpoint/resume yet".into()));
-    }
     if let Some((face, _)) = setup.domain.characteristic_outlet().filter(|_| store.is_some()) {
         return Err(Error::Invalid(format!("not supported yet: a checkpoint of a characteristic outflow (box face {})", face.name())));
     }
@@ -820,6 +825,18 @@ fn run_checkpointed(
     let open_faces = fieldcraft_model::BoxFace::ALL.map(|f| {
         matches!(setup.domain.faces.get(f), fieldcraft_model::FaceCondition::Velocity { .. } | fieldcraft_model::FaceCondition::Pressure { .. })
     });
+    let regions = setup.domain.open_regions()?;
+    let openings = setup
+        .domain
+        .openings
+        .iter()
+        .zip(regions.iter().filter(|r| r.opening.is_some()))
+        .map(|(o, r)| crate::OpeningCells {
+            name: o.name.clone(),
+            face: r.face,
+            cells: r.cells.map(|c| c.map(|v| usize::try_from(v).unwrap_or(usize::MAX))),
+        })
+        .collect();
     let solids = setup
         .thermal
         .iter()
@@ -865,14 +882,17 @@ fn run_checkpointed(
         Some(StopReason::Diverged) => "diverged",
         Some(StopReason::MaxTime) | None => "completed",
     };
+    // Read before the run is published as finished: a failed readback fails it.
+    let baffles = Box::new(flow.read_baffles()?);
     fieldcraft_model::progress::live_stop(reason, live_time(k), None);
     Ok(FluidResult {
-        baffles: Box::new(flow.baffles()),
+        baffles,
         port_properties: Some(crate::PortProperties { density: setup.density, specific_heat: setup.thermal.as_ref().map(|t| t.specific_heat) }),
         step: setup.step.clone(),
         grid: setup.grid,
         solid,
         open_faces,
+        openings,
         frames: out_frames,
         history_times,
         forces,
