@@ -358,6 +358,30 @@ mod tests {
         assert!(opened || ran, "a click starts {}: {:?}", first.command, app.status.as_ref().map(|s| s.text.clone()));
     }
 
+    /// Solving a second domain, with a result shown already, takes its question off the Stages lane.
+    #[test]
+    fn solving_another_domain_updates_the_stages() {
+        let mut app = ModelApp::new(Session::default());
+        let mut run = |id: &str, params: serde_json::Value| app.run(id, params).unwrap_or_else(|e| panic!("{id}: {e}"));
+        run("model.units", json!({"system": "m-kg-s-N-Pa"}));
+        run("model.material.create", json!({"name": "Oil", "density": 1000, "fluid": {"type": "newtonian", "viscosity": 10}}));
+        for name in ["A", "B"] {
+            run("model.fluid_domain.create", json!({"name": name, "material": "Oil", "min": [0, 0, 0], "max": [1, 1, 0.5], "spacing": 0.125}));
+            let inlet = json!({"type": "velocity", "velocity": [0.1, 0, 0]});
+            run("model.fluid_domain.boundary", json!({"domain": name, "at": "x_min", "condition": inlet}));
+            run("model.step.create", json!({"name": name, "procedure": {"type": "fluid", "domain": name, "steps": 5, "frames": 1}}));
+        }
+        let flow = |app: &mut ModelApp| {
+            let stages = app.setup_stages();
+            stages.iter().find(|s| s.stage == Stage::Flow).map(|s| (s.status, s.detail.clone().unwrap_or_default())).unwrap()
+        };
+        app.run("solve.fluid", json!({"step": "A"})).unwrap();
+        let (status, detail) = flow(&mut app);
+        assert!(status != Status::Done && detail.starts_with("B: "), "{status:?} {detail}");
+        app.run("solve.fluid", json!({"step": "B"})).unwrap();
+        assert_eq!(flow(&mut app).0, Status::Done);
+    }
+
     /// The History lane's chips are icons only: no chip draws its command's name, and a run still
     /// draws its count.
     #[test]
