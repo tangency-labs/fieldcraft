@@ -4571,6 +4571,16 @@ pub const RESULTS_FATIGUE: &[Field] = &[
     SOLVED,
     reference("set", "Set", C::Set).help("Summarise over this set's nodes only (to leave out a support's singular stress, say).").hint("every node"),
 ];
+pub const RESULTS_MODE_PARTICIPATION: &[Field] = &[
+    SOLVED,
+    choice("direction", "Direction", &[("x", "X"), ("y", "Y"), ("z", "Z"), ("rx", "About X"), ("ry", "About Y"), ("rz", "About Z")])
+        .help("One direction only; rotations are about the centre of mass.")
+        .hint("all six"),
+    above("target", "Target percent", D::None, 0.0, 100.0)
+        .help("Count the lowest modes that together move this percentage of the mass.")
+        .hint("none"),
+    int("top", "Modes listed", 1, 1000).help("The modes listed per direction, the largest share first.").def("5"),
+];
 pub const RESULTS_LINEARIZE: &[Field] = &[
     SOLVED,
     xyz("from", "From", D::Length)
@@ -4804,6 +4814,7 @@ mod tests {
         "FIELDCRAFT_CRASH_TEST",
         "no relaxation field",
         "no saved view",
+        "is not a frequency step",
         "no render",
     ];
 

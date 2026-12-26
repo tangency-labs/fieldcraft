@@ -57,6 +57,7 @@ pub(crate) mod nodes;
 pub(crate) mod octree;
 pub(crate) mod openfoam;
 mod orphan;
+mod participation;
 mod path;
 pub(crate) mod plan;
 mod project;
@@ -354,6 +355,7 @@ pub static ALL: &[CommandSpec] = &[
     xy::XY,
     path::PATH,
     linearize::LINEARIZE,
+    participation::MODE_PARTICIPATION,
     fatigue::REPORT,
     diagnostics::CRASH_REPORTS,
     diagnostics::CRASH_REPORT,
