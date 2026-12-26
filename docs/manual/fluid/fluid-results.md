@@ -50,6 +50,7 @@ streamlines traced through the velocity field.
 | | `line` | `{"from", "to"}` | | `count` seeds evenly along this line. |
 | | `count` | 1 to 2000 | 64 | Seeds along `line`, or on the inlet face when neither `seeds` nor `line` is given. |
 | | `max_steps` | 1 to 100 000 | 4000 | Steps (half a cell each) per streamline. |
+| | `return_points` | bool | `false` | List each line's points and speeds in the reply. |
 | | `frame` | 0 … last | as shown | |
 | `results.contour` | `field` | `velocity`, `pressure`, `temperature`, `wall_heat_flux` | | The banded field and its legend (`bands` 2 to 24, `range`) for a fluid step. |
 | `results.frame` | `frame` or `time` | index or flow time | the last | The frame shown (by index, or the frame nearest a time). |
@@ -206,11 +207,20 @@ the sample itself.
 |---|---|
 | `results.slice` | The view, with `contour.range` over interior fluid cells. |
 | `results.surface` | The view. |
-| `results.streamlines` | The view and `traced`: `streamlines`, `points`, `seeds`, `no_start`. |
+| `results.streamlines` | The view and `traced`: `streamlines`, `points`, `seeds`, `no_start`; with `return_points`, `lines`: each line's `points`, the `speed` at them and why it stopped (`stop`), whole lines up to 100 000 points in all (`lines_omitted` counts the rest). |
+| `results.export.vtu` | `files`, `bytes`, `points`, `cells` (below). |
 | `solve.probe` | As in Parameters, in the display units. |
 
 The reply of `solve.fluid` lists every wall's final and mean force and, with heat, its heat; the
 probe returns their complete histories.
+
+**Files for ParaView.** `results.export.vtu` writes a lattice step's grid as VTK image data: a `.vti`
+path takes the last frame, a `.pvd` path every frame (`frames: "last"`: only the last) as
+`out_0000.vti`, … with their times. The cells carry `velocity`, `pressure` (gauge), `solid` (1 in the
+cells that are not fluid, where velocity and pressure are written as 0) and, when the frames have
+them, `temperature`, `fill` (a free surface's fill level) and `density`, in single precision and the
+display units, which each file names. `encoding: "binary"` is the smaller form for a large grid; an
+export over 8 GiB is refused.
 
 ## Worked example
 
@@ -297,8 +307,8 @@ The local Nusselt numbers of the de Vahl Davis oracle cases are read with `solve
 
 ## Limitations
 
-- `results.export.vtu` does not export fluid steps yet: fluid results are per cell ("not
-  supported yet").
+- `results.export.vtu` writes the cells' fields, not the walls' forces and heat (`solve.probe` gives
+  their histories), and `results.import.vtu` does not read `.vti` files.
 - `results.export.csv` writes node probes only: a fluid probe's reply has no node rows and is
   refused.
 - Frames are single precision.
@@ -315,5 +325,5 @@ The local Nusselt numbers of the de Vahl Davis oracle cases are read with `solve
 | `crates/engine/src/flow/line.rs` | Line probes, `wall_heat_flux` on box walls, line extremes. |
 | `crates/engine/src/flow/wall.rs` | Face-averaged wall heat of obstacle faces. |
 | `crates/render/src/flow.rs` | Slices, surface sampling, `streamlines`, `face_seeds`, the caps. |
-| `crates/engine/src/cmd/results.rs` | `results.slice`, `results.surface`, `results.streamlines`. |
+| `crates/engine/src/cmd/results.rs` | `results.slice`, `results.surface`, `results.streamlines`, `results.export.vtu`. |
 | `crates/engine/src/cmd/solve.rs` | `probe_fluid`. |
