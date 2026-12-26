@@ -83,7 +83,7 @@ either `resistance` (per area, K·m²/W in SI) or `thickness` with `conductivity
 both. Solids not listed touch perfectly. One contact per pair.
 
 **Thin wall** (`baffles` of the fluid domain, beside `thermal`, at most 64): a zero-thickness,
-no-slip sheet across the whole box, separating the passages either side, with its conduction
+no-slip sheet across the box or part of it, separating the fluid either side, with its conduction
 through the thickness as a conductance per area. Without `thermal` it is a no-slip wall only.
 
 | Field | Value | Meaning |
@@ -92,8 +92,10 @@ through the thickness as a conductance per area. Without `thermal` it is a no-sl
 | `axis` | `x`, `y` or `z` | The sheet's normal. |
 | `position` | length | Where it crosses the axis: on a lattice face strictly inside the box. |
 | `conductance` | ≥ 0, power per area and temperature | Conductivity over thickness, k / t (or 1 / R); 0 insulates. |
+| `min`, `max` | [x, y, z] each, both or neither | The sheet is the part of its plane inside this box: a partition with an opening, a deflector. The sides along the sheet lie on lattice faces, and `position` is between the two. Left out, the whole plane. |
 
-Sheets in one domain are parallel and on distinct faces. The first version takes closed boxes
+Sheets in one domain are parallel and do not overlap; two on the same lattice face can leave a slit
+between them. For now the domain takes closed boxes
 (walls, moving walls and slip faces; periodic faces only along the sheet), sheets clear of
 obstacles, laminar flow without phase change or a free surface, on the CPU; anything else is
 refused. Where a sheet meets a moving box wall, the links through its edge take the wall's
@@ -232,6 +234,9 @@ then closes it:
 ```text
 H = (a − b) G / (G + 1/8),   G = conductance Δt / ((ρ c)_f Δx)
 ```
+
+At a free edge of a sheet over part of its plane, the diagonal links that pass exactly through the edge
+bounce back too, both ways, so no mass is gained or lost there.
 
 What one side loses the other gains, face by face, so heat is conserved exactly, zero
 conductance passes none, and the mix factor stays below 1 for any conductance (no stability
@@ -445,6 +450,8 @@ heavy).
 | Thin wall between held plates (oracle) | q = ΔT / (L/k_f + 1/G) and both side temperatures | 1e-9 | `thin-wall-series-conduction` |
 | Thin wall against the same wall resolved, one cell of k = G Δx | the slab's flux and face temperatures: the series conduction with the fluid path shortened by Δx, ΔT / ((L − Δx)/k_f + 1/G); the thin wall's, with the whole path | 1e-6; 1e-9 | `thin_wall_matches_a_resolved_conducting_slab` |
 | A sheet in an isothermal flow driven by a moving wall across its edge | each passage the half box with a resting wall in the sheet's place, every cell at every step; the moving wall's force twice the half box's | 1e-13; 1e-12 | `sheet_divides_an_isothermal_flow_driven_by_a_moving_wall_across_its_edge` |
+| Heat through a slit: an insulating sheet over half of a channel between held plates, 8 and 16 cells across | the constriction resistance of an isothermal strip on a flux channel, k R = (1/π) ln(1 / sin(π a / 2b)) on each side (Yovanovich, Muzychka & Culham 1999, eq. 27) | 2.1 % and 1.05 %, first order | `heat_through_a_slit_meets_its_constriction_resistance` |
+| A sheet over part of a periodic channel, moved across the seam | the same flow, moved; total mass | 1e-13, 1e-11 | `a_partial_sheet_lets_the_flow_round_it_wherever_the_seam_is` |
 | Moving fluid either side, G 0, 0.05, 10¹² | each passage's mass; total heat; G = 0 passes none | 1e-11 | `baffle_conserves_heat_and_each_passages_mass` |
 | A thin wall through commands | units in and out; side difference = flux / G; refusals | 1e-9 | `a_thin_wall_reports_both_sides` (engine) |
 | Powered die and lid, contact | solids gain power less what leaves, every step | 1e-9 | `heat_crosses_a_contact_conserved_and_a_contact_must_touch` |
@@ -500,7 +507,7 @@ conductor filling the box and a low-capacity solid, temperature and heat within 
 - Solid–fluid interfaces are staircases of cell faces: curved interfaces lose accuracy, an
   error of first order for insulating inclusions.
 - There is no contact resistance between a solid and the fluid.
-- Thin walls are planar, grid-aligned and span the whole box, without in-plane conduction or heat
+- Thin walls are planar and grid-aligned, without in-plane conduction or heat
   capacity; inlets and outlets, obstacles touching a sheet, turbulence, phase change, free
   surfaces, checkpoints and the GPU refuse them for now.
 - Radiation goes from conducting solids to the surroundings only: no exchange between surfaces

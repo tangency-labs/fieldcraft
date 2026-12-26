@@ -433,8 +433,11 @@ impl Quantities for FluidDomain {
                 each(v, Q::Velocity, f);
             }
         }
-        for ThinWall { name: _, axis: _, position, conductance } in baffles {
+        for ThinWall { name: _, axis: _, position, conductance, min, max } in baffles {
             f(Q::Length, position);
+            for corner in [min, max].into_iter().flatten() {
+                each(corner, Q::Length, f);
+            }
             f(Q::HeatTransferCoefficient, conductance);
         }
         if let Some(FluidThermal { initial_temperature, gravity, expansion, faces, surfaces, solids, contacts, temperature_zero }) = thermal {
