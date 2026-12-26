@@ -82,6 +82,7 @@ fn full() -> FluidResult {
         grid: grid([4, 3, 2]),
         solid: (0..CELLS).map(|i| i == 5 || i == 17).collect(),
         open_faces: [true, false, true, true, false, false],
+        openings: vec![fieldcraft_lbm::OpeningCells { name: "Vent".into(), face: fieldcraft_model::BoxFace::XMax, cells: [[0, 4], [0, 1], [0, 1]] }],
         frames: vec![frame(0.0, 0, CELLS, true), frame(0.1, 10, CELLS, true), frame(0.2, 20, CELLS, false)],
         history_times: history,
         forces: vec![
@@ -158,6 +159,7 @@ fn minimal() -> FluidResult {
         grid: grid([4, 3, 2]),
         solid: vec![false; CELLS],
         open_faces: [false; 6],
+        openings: Vec::new(),
         frames: Vec::new(),
         history_times: Vec::new(),
         forces: Vec::new(),
@@ -228,6 +230,26 @@ fn full_result_round_trip() -> Result<(), Error> {
 }
 
 /// A result with no frame, no history and no optional part reads back equal.
+/// As many openings as a domain holds, with names as long as the model takes, are kept: they are more than a step's
+/// metadata may be.
+#[test]
+fn long_opening_names_round_trip() -> Result<(), Error> {
+    let mut r = full();
+    let Some(vent) = r.openings.first().cloned() else { return Err(Error::Invalid("no opening".into())) };
+    r.openings = (0..fieldcraft_model::fluids::MAX_OPENINGS)
+        .map(|i| fieldcraft_lbm::OpeningCells { name: format!("{i:02}{}", "x".repeat(65_534)), ..vent.clone() })
+        .collect();
+    assert_eq!(round_trip(&r)?.openings, r.openings);
+    // A name short of the openings is refused.
+    let store = stored_with(&r, Encoding::LOSSLESS, |head| {
+        if let Some(o) = head["openings"].as_array_mut() {
+            o.pop();
+        }
+    })?;
+    assert!(is_invalid(lattice::read(&StepReader::open(&store, key(STEP)?, &ReadBudget::new(BUDGET))?)));
+    Ok(())
+}
+
 #[test]
 fn minimal_result_round_trip() -> Result<(), Error> {
     let r = minimal();

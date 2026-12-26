@@ -6,8 +6,10 @@
 use fieldcraft_lbm::baffle::BaffleResult;
 use fieldcraft_lbm::steady::{Average, MonitorSample, SteadyReport, StopReason};
 use fieldcraft_lbm::voxel::Grid;
-use fieldcraft_lbm::{FluidResult, FluidStats, ForceHistory, Frame, HeatHistory, PortProperties, SolidResult, SurfaceHistory, ZoneHistory};
-use fieldcraft_model::Collision;
+use fieldcraft_lbm::{
+    FluidResult, FluidStats, ForceHistory, Frame, HeatHistory, OpeningCells, PortProperties, SolidResult, SurfaceHistory, ZoneHistory,
+};
+use fieldcraft_model::{BoxFace, Collision};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -40,6 +42,8 @@ struct Head {
     step: String,
     grid: Grid,
     open_faces: [bool; 6],
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    openings: Vec<OpeningHead>,
     port_properties: Option<PortProperties>,
     stats: StatsHead,
     #[serde(default)]
@@ -47,6 +51,17 @@ struct Head {
     #[serde(default)]
     steady: Option<SteadyHead>,
 }
+
+/// An [`OpeningCells`] but for its name: 64 of the longest names are more than a step's metadata may hold, so they are a
+/// table ([`OPENING_NAMES`]).
+#[derive(Serialize, Deserialize)]
+struct OpeningHead {
+    face: BoxFace,
+    cells: [[usize; 2]; 3],
+}
+
+/// The names of the head's openings, in its order.
+const OPENING_NAMES: &str = "tables/openings/name";
 
 /// The members of [`FluidStats`] that are not floats.
 #[derive(Serialize, Deserialize)]
@@ -128,6 +143,10 @@ pub(super) fn write_unchecked<S: WriteStore + ?Sized>(
     }
     write_solids(store, w, &r.solids)?;
     write_baffles(store, w, &r.baffles)?;
+    if !r.openings.is_empty() {
+        let names: Vec<String> = r.openings.iter().map(|o| o.name.clone()).collect();
+        w.strings(store, OPENING_NAMES, &names)?;
+    }
     let steady = match &r.steady {
         Some(report) => Some(write_steady(store, w, report)?),
         None => None,
@@ -139,6 +158,7 @@ pub(super) fn write_unchecked<S: WriteStore + ?Sized>(
         step: r.step.clone(),
         grid: r.grid,
         open_faces: r.open_faces,
+        openings: r.openings.iter().map(|o| OpeningHead { face: o.face, cells: o.cells }).collect(),
         port_properties: r.port_properties,
         stats,
         surface: r.surface.is_some(),
@@ -152,12 +172,15 @@ pub(super) fn write_unchecked<S: WriteStore + ?Sized>(
 pub fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<FluidResult> {
     let head: Head = serde_json::from_value(r.head().clone()).map_err(|e| Error::Invalid(format!("the lattice head: {e}")))?;
     let n = cell_count(&head.grid)?;
+    let names = column(r.strings(OPENING_NAMES)?, head.openings.len(), "the openings' names")?;
+    let openings = names.into_iter().zip(head.openings).map(|(name, o)| OpeningCells { name, face: o.face, cells: o.cells }).collect();
     let result = FluidResult {
         port_properties: head.port_properties,
         step: head.step,
         grid: head.grid,
         solid: read_solid(r, n)?,
         open_faces: head.open_faces,
+        openings,
         frames: read_frames(r, n)?,
         history_times: r.column_f64("history", "time", 1)?,
         forces: read_forces(r)?,
@@ -344,6 +367,17 @@ pub fn check(f: &FluidResult) -> Result<()> {
         return Err(Error::Invalid("the port properties need a finite positive density and specific heat".into()));
     }
     let n = cell_count(&f.grid)?;
+    let most = fieldcraft_model::fluids::MAX_OPENINGS;
+    if f.openings.len() > most {
+        return Err(Error::Invalid(format!("{} openings, more than {most}", f.openings.len())));
+    }
+    if f.openings.iter().any(|o| o.cells.iter().zip(f.grid.cells).any(|([lo, hi], n)| lo >= hi || *hi > n)) {
+        return Err(Error::Invalid("an opening outside the grid".into()));
+    }
+    // Along its face's normal an opening holds the box's range.
+    if f.openings.iter().any(|o| o.cells.iter().zip(f.grid.cells).enumerate().any(|(a, (r, n))| a == o.face.axis() && *r != [0, n])) {
+        return Err(Error::Invalid("an opening that does not span the grid along its face's normal".into()));
+    }
     check_count("the solid cells", f.solid.len(), n, false)?;
     for frame in &f.frames {
         if frame.step > EXACT_STEP_LIMIT {

@@ -79,8 +79,9 @@ stream narrows into it: in a slow viscous flow (Reynolds number below 1 in the o
 the opening and 4 % low with 8. Where one velocity opening feeds that pressure opening alone and the flow is steady,
 take the flow from the velocity opening.
 
-Openings run on the CPU, without a turbulence model, a free surface or refinement boxes. The open-face
-flows and mixed temperatures of [the results](fluid-results.md) cover whole open faces only, not openings yet.
+Openings run on the CPU, without a turbulence model, a free surface or refinement boxes. Each
+reports its flow, mixed temperature and pressure by its name, as a whole open face does
+([fluid results](fluid-results.md)).
 
 Where the obstacle walls lie is set on the fluid step, beside the collision: `walls` in the
 `"fluid"` procedure of `model.step.create` is `"halfway"` (the default), `"interpolated"` or `"interpolated_quadratic"`.

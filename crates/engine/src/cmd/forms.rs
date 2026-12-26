@@ -4724,8 +4724,9 @@ pub const FLUID_FORCES: &[Field] = &[
 pub const FLUID_MEASURE: &[Field] = &[
     SOLVED,
     int("frame", "Frame", 0, 1_000_000_000).help("Saved frame to measure; defaults to the last frame."),
-    text("from", "Pressure from").help("Open box face (x_min, x_max, y_min, y_max, z_min, z_max); supply both faces for a pressure drop."),
-    text("to", "Pressure to").help("Open box face to subtract from the first face's area-mean static pressure."),
+    text("from", "Pressure from")
+        .help("An open box face (x_min, x_max, y_min, y_max, z_min, z_max) or an opening, by its name; give both ends for a pressure drop."),
+    text("to", "Pressure to").help("The open box face or opening whose area-mean static pressure is subtracted from the first's."),
 ];
 pub const FLUID_ENERGY: &[Field] = &[SOLVED, WINDOW_START, WINDOW_END];
 const WINDOW_START: Field = num("start", "Window start", D::Time).help("Average over the saved frames from this time.").hint("the last two frames");
