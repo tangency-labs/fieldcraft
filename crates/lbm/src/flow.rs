@@ -881,6 +881,8 @@ struct DiskMetrics {
 #[derive(Debug, Clone)]
 pub struct Flow {
     pub(crate) grid: Grid,
+    /// Whether a box face has openings on part of it.
+    openings: bool,
     pub(crate) n: usize,
     /// The distance between two directions' arrays in `f` and `g` (at least `n`).
     pub(crate) stride: usize,
@@ -1194,6 +1196,10 @@ impl Flow {
             FaceCondition::Wall {} => Some([0.0; 3]),
             _ => None,
         };
+        let mut open_regions = domain.open_regions()?;
+        // An opening's cells of a wall face: open, not wall.
+        let opened = |face: BoxFace, p: [usize; 3]| open_regions.iter().any(|r| r.opening.is_some() && r.face == face && r.covers(p));
+        let has_openings = open_regions.iter().any(|r| r.opening.is_some());
         // A symmetry plane is a slip face to the flow (and adiabatic: the model holds it so).
         let is_slip = |face: BoxFace| domain.faces.get(face).is_slip();
         let is_symmetry = |face: BoxFace| domain.faces.get(face).is_symmetry();
@@ -1434,11 +1440,21 @@ impl Flow {
                 if let Some(group) = sheet {
                     // Through a sheet: bounce-back at it, or at its edge on a box wall, the wall's
                     // (with a moving wall's term, its force to the wall).
-                    let rule = match crossed_faces().find_map(|f| wall_velocity(f).map(|u| (f, u))) {
+                    let rule = match crossed_faces().filter(|f| !opened(*f, ijk)).find_map(|f| wall_velocity(f).map(|u| (f, u))) {
                         Some((face, u)) => Rule::Bounce { group: face.index() as u32, du: moving_wall(q, u) },
                         None => Rule::Bounce { group, du: 0.0 },
                     };
                     links.push(Link { cell: cell as u32, q: q as u8, rule });
+                    continue;
+                }
+                // Along a wall layer, between a cell of an opening and one beside it: the opening's rim, one cell deep.
+                let rim = || BoxFace::ALL.into_iter().find(|f| crate::opening_rim(&opened, *f, grid.cells, ijk, s.map(|v| v as usize)));
+                if has_openings
+                    && crossed_faces().next().is_none()
+                    && fluid.get(index(s) as usize).copied().unwrap_or(false)
+                    && let Some(face) = rim()
+                {
+                    links.push(Link { cell: cell as u32, q: q as u8, rule: Rule::Bounce { group: face.index() as u32, du: 0.0 } });
                     continue;
                 }
                 let rule = match crossed_faces().next() {
@@ -1487,7 +1503,7 @@ impl Flow {
                         if crossed_faces().any(|f| refined_interface.get(f.index()).copied().unwrap_or(false)) {
                             // Beyond a refinement interface: the placeholder of `Rule::Open`, which the fill of the level above replaces.
                             Rule::Open
-                        } else if let Some(face) = crossed_faces().find(|f| wall_velocity(*f).is_some()) {
+                        } else if let Some(face) = crossed_faces().find(|f| wall_velocity(*f).is_some() && !opened(*f, ijk)) {
                             if is_node(cell) {
                                 // From outside the box into a boundary node: not needed, eq. 14
                                 // overwrites it (a placeholder, no force).
@@ -1508,22 +1524,24 @@ impl Flow {
             }
         }
 
-        // Inlets and outlets: the fluid cells of each open face's layer. A cell on the edge of two
+        // Inlets and outlets: the fluid cells of each open face's layer, or an opening's. A cell on the edge of two
         // open faces (or the corner of three) belongs to one of them only, so one rule sets it and
         // the GPU's one thread per open cell never races: a velocity face before a pressure face,
         // otherwise the first in `BoxFace::ALL` order (x_min, x_max, y_min, …). Its populations
         // from outside the other faces keep the placeholder, the bounce-back of its own.
         let mut open = Vec::new();
         let mut taken = filled(n, false, "open cells")?;
-        let velocity_first = |f: &BoxFace| !matches!(domain.faces.get(*f), FaceCondition::Velocity { .. });
-        let mut faces = BoxFace::ALL;
-        faces.sort_by_key(velocity_first);
-        for face in faces {
+        // The temperature each cell of an opening is held at.
+        let mut open_held: Vec<Option<Option<f64>>> = Vec::new();
+        open_regions.sort_by_key(|r| !matches!(r.condition, FaceCondition::Velocity { .. }));
+        for region in &open_regions {
+            let face = region.face;
             let a = face.axis();
             let layer = if face.is_max() { grid.cells[a] - 1 } else { 0 };
             let (t1, t2) = ((a + 1) % 3, (a + 2) % 3);
-            for j in 0..grid.cells[t2] {
-                for i in 0..grid.cells[t1] {
+            let range = |t: usize| region.cells[t][0] as usize..region.cells[t][1] as usize;
+            for j in range(t2) {
+                for i in range(t1) {
                     let mut ijk = [0usize; 3];
                     ijk[a] = layer;
                     ijk[t1] = i;
@@ -1532,16 +1550,20 @@ impl Flow {
                     if !fluid[cell] || taken.get(cell).copied().unwrap_or(true) {
                         continue;
                     }
-                    let target = match *domain.faces.get(face) {
+                    let target = match region.condition {
                         FaceCondition::Velocity { velocity, profile } => {
                             let mut scale = 1.0;
                             if profile == Profile::Parabolic {
-                                for t in [t1, t2].into_iter().filter(|t| !periodic[*t]) {
-                                    let s = (ijk[t] as f64 + 0.5) / grid.cells[t] as f64;
+                                for t in [t1, t2].into_iter().filter(|t| !periodic[*t] || range(*t).len() < grid.cells[*t]) {
+                                    let span = range(t);
+                                    let s = ((ijk[t] - span.start) as f64 + 0.5) / span.len() as f64;
                                     // A symmetry plane at one end is the middle of the whole
                                     // model's profile (the half of a channel); at both, the
                                     // direction is unbounded, as a periodic one.
-                                    let s = match (is_symmetry(BoxFace::of(t, false)), is_symmetry(BoxFace::of(t, true))) {
+                                    let s = match (
+                                        span.start == 0 && is_symmetry(BoxFace::of(t, false)),
+                                        span.end == grid.cells[t] && is_symmetry(BoxFace::of(t, true)),
+                                    ) {
                                         (false, false) => s,
                                         (false, true) => s / 2.0,
                                         (true, false) => 0.5 + s / 2.0,
@@ -1563,6 +1585,7 @@ impl Flow {
                         *t = true;
                     }
                     open.push(OpenCell { cell: cell as u32, axis: a, inward: if face.is_max() { -1.0 } else { 1.0 }, target });
+                    open_held.push(region.opening);
                 }
             }
         }
@@ -1760,9 +1783,16 @@ impl Flow {
                 group_conditions.resize(groups.len(), ThermalCondition::Adiabatic {});
                 let open_t: Vec<Option<f64>> = open
                     .iter()
-                    .map(|oc| {
+                    .zip(&open_held)
+                    .map(|(oc, held)| {
                         let face = BoxFace::of(oc.axis, oc.inward < 0.0);
-                        match (oc.target, ts.faces.get(face.index()).copied().unwrap_or_default()) {
+                        // An opening's own temperature; the face's condition is the wall's around it.
+                        let condition = match held {
+                            Some(Some(t)) => ThermalCondition::Temperature { value: fieldcraft_model::units::kelvin_above(*t, ts.zero) },
+                            Some(None) => ThermalCondition::Adiabatic {},
+                            None => ts.faces.get(face.index()).copied().unwrap_or_default(),
+                        };
+                        match (oc.target, condition) {
                             (_, ThermalCondition::Temperature { value }) => Some(value),
                             (Target::Velocity(_), _) => Some(ts.initial_temperature),
                             (Target::Density(_) | Target::Convective(_), _) => None,
@@ -1942,6 +1972,7 @@ impl Flow {
         open.shrink_to_fit();
         let inlet_full = if setup.inlet_ramp_steps > 0 { open.iter().map(|c| c.target).collect() } else { Vec::new() };
         let mut flow = Flow {
+            openings: has_openings,
             inlet_ramp_steps: setup.inlet_ramp_steps,
             inlet_from: setup.initial_velocity,
             inlet_full,
@@ -2016,7 +2047,13 @@ impl Flow {
         flow.outlets = Outlets::new(&flow.open, &View { flow: &flow, f: &flow.f });
         // A moving liquid/gas interface does not provide two fixed inner fluid samples.
         if setup.collision == Collision::Trt && flow.surface.is_none() && flow.open.iter().any(|oc| matches!(oc.target, Target::Velocity(_))) {
-            flow.inlets = crate::inlet::Inlets::new(&grid, &flow.open, periodic, &flow.fluid)?;
+            let sheets = &flow.baffles;
+            let regions = setup.domain.open_regions()?;
+            let opened = |face: BoxFace, p: [usize; 3]| regions.iter().any(|r| r.opening.is_some() && r.face == face && r.covers(p));
+            let blocked = |a: [usize; 3], b: [usize; 3]| {
+                sheets.iter().any(|s| s.separates(a, b)) || BoxFace::ALL.into_iter().any(|f| crate::opening_rim(&opened, f, grid.cells, a, b))
+            };
+            flow.inlets = crate::inlet::Inlets::new(&grid, &flow.open, periodic, &flow.fluid, &blocked)?;
         }
         if let Some((face, sigma)) = setup.domain.characteristic_outlet() {
             flow.characteristic_outlet(face, sigma)?;
@@ -3241,6 +3278,11 @@ impl Flow {
         self.characteristic.get(i).copied().filter(|c| c.density.is_finite() && c.velocity.is_finite())
     }
 
+    /// Whether a box face has openings on part of it.
+    pub fn has_openings(&self) -> bool {
+        self.openings
+    }
+
     /// The characteristic outlet's cell count (0 without one).
     pub fn characteristic_outlet_cells(&self) -> usize {
         self.characteristic.len()
@@ -4195,8 +4237,7 @@ impl crate::backend::Backend for Flow {
             fluid_cells: _,
             steps_done,
             empty_obstacles: _,
-            // `run_checkpointed` refuses them until the sides have a restart layout.
-            baffles: _,
+            baffles,
             thermal,
             cell_force,
             cell_u,
@@ -4207,6 +4248,7 @@ impl crate::backend::Backend for Flow {
             sigma_stats,
             periodic,
             zones,
+            openings: _,
             zone_cells: _,
             disk_metrics: _,
             zone_of: _,
@@ -4352,6 +4394,10 @@ impl crate::backend::Backend for Flow {
             f64(a, &mut action.beta)?;
         }
         outlets.checkpoint(a)?;
+        // Nothing where there is no sheet: the layout of a flow without one is unchanged.
+        for b in baffles.iter_mut() {
+            b.checkpoint(a)?;
+        }
         fixed(a, u64::from(surface.is_some()))?;
         if let Some(s) = surface {
             s.checkpoint(a, n)?;
@@ -4635,6 +4681,7 @@ mod tests {
             fans: vec![],
             actuator_disks: vec![],
             baffles: vec![],
+            openings: vec![],
             free_surface: None,
             layers: Vec::new(),
             refinement: Vec::new(),
@@ -4733,6 +4780,7 @@ mod tests {
             fans: vec![],
             actuator_disks: vec![],
             baffles: vec![],
+            openings: vec![],
             free_surface: None,
             layers: Vec::new(),
             refinement: Vec::new(),

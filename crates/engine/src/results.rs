@@ -1739,7 +1739,7 @@ pub fn fluid_ports(r: &FluidResult, frame: usize, display: &DisplaySystem) -> Va
                 })
             });
             json!({
-                "face": p.face.name(), "area": value(Quantity::Area, p.area), "area_mean": mean,
+                "face": p.face.name(), "opening": p.opening, "area": value(Quantity::Area, p.area), "area_mean": mean,
                 "inflow": stream(&p.inflow), "outflow": stream(&p.outflow),
             })
         })
