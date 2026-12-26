@@ -607,13 +607,13 @@ mod disk {
             let p = d.join("flow.restart");
             let prev = d.join("flow.restart.prev");
             write_output_stream_rotated(&p, Some(&prev), |w| {
-                w.write_all(b"gen1")?;
+                w.write_all(b"gen1").map_err(|e| io_error(&p, e))?;
                 Ok(())
             })
             .unwrap();
             assert!(!prev.exists());
             write_output_stream_rotated(&p, Some(&prev), |w| {
-                w.write_all(b"gen2")?;
+                w.write_all(b"gen2").map_err(|e| io_error(&p, e))?;
                 Ok(())
             })
             .unwrap();

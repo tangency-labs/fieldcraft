@@ -682,7 +682,7 @@ fn kept_beside(path: &Path, identity: &RunIdentity, max_bytes: u64) -> Result<Op
         let mut tail = Vec::with_capacity(64 * 1024 + 32);
         let mut buf = [0u8; 64 * 1024];
         loop {
-            let n = r.read(&mut buf).map_err(|e| format!("read previous checkpoint: {e}"))?;
+            let n = r.read(&mut buf).map_err(io)?;
             if n == 0 {
                 break;
             }
@@ -694,10 +694,10 @@ fn kept_beside(path: &Path, identity: &RunIdentity, max_bytes: u64) -> Result<Op
             }
         }
         if tail.len() != 32 {
-            return Err("checkpoint state checksum is missing; the file is damaged".to_string());
+            return Err(invalid("checkpoint state checksum is missing; the file is damaged"));
         }
         if <[u8; 32]>::from(hash.finalize()) != tail.as_slice() {
-            return Err("checkpoint state checksum differs; the file is damaged".to_string());
+            return Err(invalid("checkpoint state checksum differs; the file is damaged"));
         }
         Ok(header)
     });
