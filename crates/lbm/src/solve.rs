@@ -546,6 +546,11 @@ fn run_checkpointed(
     run.finish(flow)
 }
 
+/// The id and label of a live series, those of the flow of `step` when it is one of two.
+fn own_series(step: Option<&str>, id: &str, label: &str) -> (String, String) {
+    step.map_or_else(|| (id.to_string(), label.to_string()), |s| (format!("{id} [{s}]"), format!("{label} ({s})")))
+}
+
 /// A fluid run in progress: what it records of a flow that something else steps, so that one loop can step a flow
 /// alone ([`run`]) or two together ([`crate::shared`]).
 pub(crate) struct Run<'a> {
@@ -566,6 +571,8 @@ pub(crate) struct Run<'a> {
     monitor: Option<Monitor>,
     /// Validity samples already reported as `max_mach`.
     mach_reported: usize,
+    /// This flow's step, when it runs with another: its live series are its own.
+    series: Option<String>,
     sound: bool,
     k: u64,
     last_event: u64,
@@ -628,6 +635,7 @@ impl<'a> Run<'a> {
             next_frame: 1,
             monitor,
             mach_reported: 0,
+            series: None,
             sound: true,
             k: 0,
             last_event: 0,
@@ -713,7 +721,8 @@ impl<'a> Run<'a> {
                 h.push(f.map(|c| c * fs));
                 let id = g.body.as_ref().map_or_else(|| format!("force:{}", g.name), |b| format!("force:{b}/{}", g.name));
                 let magnitude = f.iter().map(|c| c * c).sum::<f64>().sqrt() * fs;
-                fieldcraft_model::progress::live_point(&id, &format!("Force on {}", g.name), Some("force"), live_time, magnitude);
+                let (id, label) = own_series(self.series.as_deref(), &id, &format!("Force on {}", g.name));
+                fieldcraft_model::progress::live_point(&id, &label, Some("force"), live_time, magnitude);
             }
             if !self.zones.is_empty() {
                 for (h, z) in self.zones.iter_mut().zip(flow.zones()?) {
@@ -742,13 +751,8 @@ impl<'a> Run<'a> {
             self.next_frame += 1;
         }
         for sample in self.validity.samples.iter().skip(self.mach_reported).filter(|s| !s.invalid) {
-            fieldcraft_model::progress::live_point(
-                "max_mach",
-                "Largest local Mach number",
-                None,
-                sample.step as f64 * setup.time_step,
-                sample.mach_max,
-            );
+            let (id, label) = own_series(self.series.as_deref(), "max_mach", "Largest local Mach number");
+            fieldcraft_model::progress::live_point(&id, &label, None, sample.step as f64 * setup.time_step, sample.mach_max);
         }
         self.mach_reported = self.validity.samples.len();
         if let Some(m) = self.monitor.as_mut()
@@ -759,6 +763,11 @@ impl<'a> Run<'a> {
             return m.sample_observed(setup, flow, k, Some(&mut self.validity), forces);
         }
         Ok(None)
+    }
+
+    /// Whether step `k` ends one of the monitor's windows: what [`Run::record`] answers there is a decision.
+    pub(crate) fn decides_at(&self, k: u64) -> bool {
+        self.monitor.as_ref().is_some_and(|m| k.is_multiple_of(m.setup.window))
     }
 
     /// End the run at its present step, for `reason`: a sound flow's last frame is kept.
@@ -841,6 +850,25 @@ impl<'a> Run<'a> {
             .archive(a, setup)?;
             flow.checkpoint(a)
         })
+    }
+
+    /// Name this flow's live series by its step: it runs with another.
+    pub(crate) fn own_series(&mut self) {
+        self.series = Some(self.setup.step.clone());
+    }
+
+    /// End as diverged: the flow this one exchanges heat with did.
+    pub(crate) fn partner_diverged(&mut self) {
+        if let Some(m) = self.monitor.as_mut() {
+            m.partner_diverged();
+        }
+    }
+
+    /// Take back a steady verdict: what this flow is run with has not reached it.
+    pub(crate) fn not_steady(&mut self) {
+        if let Some(m) = self.monitor.as_mut() {
+            m.not_steady();
+        }
     }
 
     /// The result of the run, with the warnings its end shows.

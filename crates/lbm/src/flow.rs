@@ -772,6 +772,19 @@ fn equilibrium_e(q: usize, e: f64, t: f64, u: [f64; 3]) -> f64 {
     equilibrium_t(q, t, u) + if q == 0 { e - t } else { 0.0 }
 }
 
+/// What a cell offers a wall between two flows ([`crate::shared`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum FaceSide {
+    /// Nothing that takes heat: an obstacle that does not conduct, an inlet's or outlet's cell.
+    Insulated,
+    Fluid,
+    /// A conducting solid's cell: its index among the conducting cells, and its solid's.
+    Solid {
+        index: usize,
+        solid: u32,
+    },
+}
+
 /// The temperature lattice and what it needs (see the module notes).
 #[derive(Debug, Clone)]
 pub struct ThermalState {
@@ -2778,6 +2791,13 @@ impl Flow {
     /// One time step. Fails with [`Error::Unstable`] when a density stops being a positive
     /// number or a lattice speed exceeds [`MAX_LATTICE_SPEED`].
     pub fn step(&mut self) -> Result<()> {
+        self.begin_step()?;
+        self.stream_thermal();
+        self.end_step()
+    }
+
+    /// The flow's part of a step, and the collision of the temperature lattice.
+    pub(crate) fn begin_step(&mut self) -> Result<()> {
         self.ramp_inlets();
         self.targets()?;
         self.refresh_buoyancy();
@@ -2803,9 +2823,13 @@ impl Flow {
         self.open_boundaries();
         std::mem::swap(&mut self.f, &mut self.g);
         self.surface_convert();
+        self.collide_thermal();
+        Ok(())
+    }
+
+    /// The rest of a step, once the temperature lattice has streamed: the open faces and the new temperatures.
+    pub(crate) fn end_step(&mut self) -> Result<()> {
         if self.thermal.is_some() {
-            self.collide_thermal();
-            self.stream_thermal();
             self.open_boundaries_thermal();
             if let Some(t) = &mut self.thermal {
                 std::mem::swap(&mut t.g, &mut t.g2);
@@ -2819,6 +2843,52 @@ impl Flow {
         }
         self.steps_done += 1;
         Ok(())
+    }
+
+    /// What cell `cell` has to exchange heat with a wall between two flows ([`crate::shared`]).
+    pub(crate) fn face_side(&self, cell: usize) -> FaceSide {
+        let Some(t) = &self.thermal else { return FaceSide::Insulated };
+        if self.fluid.get(cell).copied().unwrap_or(false) {
+            // An inlet's or outlet's cell is reset after streaming: heat given to it would be lost.
+            return if t.resets(cell as u32) { FaceSide::Insulated } else { FaceSide::Fluid };
+        }
+        let Some(s) = &t.solid else { return FaceSide::Insulated };
+        match s.cells.binary_search(&(cell as u32)).ok().and_then(|i| Some((i, s.cell.get(i)?.solid))) {
+            Some((index, solid)) => FaceSide::Solid { index, solid },
+            None => FaceSide::Insulated,
+        }
+    }
+
+    /// The collided scalar population of `cell` that leaves through box face `face`.
+    pub(crate) fn toward(&self, face: BoxFace, cell: usize) -> f64 {
+        self.thermal_population(1 + 2 * face.axis() + usize::from(!face.is_max()), cell)
+    }
+
+    /// Conducting cell `index`'s mean temperature over the last step.
+    pub(crate) fn solid_mean(&self, index: usize) -> f64 {
+        self.thermal.as_ref().and_then(|t| t.solid.as_ref()).and_then(|s| s.effective.get(index).copied()).unwrap_or(f64::NAN)
+    }
+
+    /// Conducting cell `index` takes heat `a − b T` this step.
+    pub(crate) fn solid_link(&mut self, index: usize, a: f64, b: f64) {
+        if let Some(s) = self.thermal.as_mut().and_then(|t| t.solid.as_mut()) {
+            s.link(index as u32, a, b);
+        }
+    }
+
+    /// Heat `heat` leaves `cell` through box face `face` this step, after the streaming: out of what came back from the
+    /// wall for a fluid cell; a solid's cell has given it already ([`Flow::solid_link`]).
+    pub(crate) fn leave_through(&mut self, face: BoxFace, cell: usize, heat: f64, fluid: bool) {
+        let s = self.stride;
+        let Some(t) = &mut self.thermal else { return };
+        let back = (1 + 2 * face.axis() + usize::from(face.is_max())) * s + cell;
+        if fluid && let Some(x) = t.g2.get_mut(back) {
+            *x -= heat;
+        }
+        // (the box faces are the first six groups)
+        if let Some(h) = t.heat.get_mut(face.index()) {
+            *h += heat;
+        }
     }
 
     /// Under an inlet ramp: every velocity face's target for this step, u(t) = u0 + r(t) (u − u0) with u0 the initial
@@ -2940,7 +3010,7 @@ impl Flow {
 
     /// Pull streaming of the scalar lattice into `g2` with the wall rules of the links (the
     /// first seven directions), then the heat received per group.
-    fn stream_thermal(&mut self) {
+    pub(crate) fn stream_thermal(&mut self) {
         let block = self.block;
         let n = self.n;
         let s = self.stride;
