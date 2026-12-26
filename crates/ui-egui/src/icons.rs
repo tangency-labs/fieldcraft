@@ -144,6 +144,8 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     ("results.import.vtu", "insert_mesh", ACCENT),
     ("results.export.vtu", "export_tray", ACCENT),
     ("results.animate", "play", ACCENT),
+    ("results.fluid.energy", "compare", ACCENT),
+    ("results.fluid.exchanger", "swap", ACCENT),
     ("results.fluid.forces", "airfoil", ACCENT),
     ("solve.probe", "inspect", ACCENT),
     ("model.section.compute", "compute", ACCENT),

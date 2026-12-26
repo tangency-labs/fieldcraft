@@ -1054,6 +1054,14 @@ pub static CATALOGUE: &[Capability] = &[
         "Saved-frame face averages, flow, heat rates and pressure drop, with CSV",
         &[],
     ).short("Measure"),
+    ready("results.fluid.energy", "Heat Balance", Evaluate, "Flow", "Heat in, out, into the walls and stored over a time window, with what is left over"),
+    ready(
+        "results.fluid.exchanger",
+        "Heat Exchanger",
+        Evaluate,
+        "Flow",
+        "A hot and a cold stream's duty, effectiveness, log-mean temperature difference and transfer units",
+    ),
     ready(
         "results.fluid.forces",
         "Forces",

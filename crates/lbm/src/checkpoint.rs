@@ -163,7 +163,7 @@ pub(crate) struct RunState<'a> {
 
 impl RunState<'_> {
     pub fn archive(&mut self, a: &mut dyn Archive, setup: &crate::Setup) -> Result<()> {
-        fixed(a, u64::from_le_bytes(*b"FCRST7\0\0"))?; // The layout tag: a change to the saved state changes it.
+        fixed(a, u64::from_le_bytes(*b"FCRST8\0\0"))?; // The layout tag: a change to the saved state changes it.
         u64(a, self.k)?;
         if *self.k == 0 || *self.k > setup.steps {
             return Err(Error::Invalid("checkpoint step is outside this run".into()));
@@ -217,10 +217,12 @@ impl RunState<'_> {
             f64(a, &mut f.mass)?;
         }
         let every = total.div_ceil(crate::solve::MAX_HISTORY).max(1);
-        let samples = (*self.k / every + u64::from(*self.k == total && !self.k.is_multiple_of(every))) as usize;
+        // One more where the run ends between two that were due: at its last step or a steady rule's stop.
+        let ended = *self.k == total || *self.finished;
+        let samples = (*self.k / every + u64::from(ended && !self.k.is_multiple_of(every))) as usize;
         doubles(a, self.times, samples)?;
         for (i, time) in self.times.iter().enumerate() {
-            let step = (((i as u64) + 1) * every).min(total);
+            let step = (((i as u64) + 1) * every).min(*self.k);
             if time.to_bits() != (step as f64 * setup.time_step).to_bits() {
                 return Err(Error::Invalid("checkpoint history time differs from its step".into()));
             }

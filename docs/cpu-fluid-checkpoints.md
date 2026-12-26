@@ -59,8 +59,8 @@ checkpoint path with one is refused before the solve starts.
 Numbers are stored as little-endian IEEE bits. The versioned `FCLBM001` container includes the
 input/settings identity and a SHA-256 of the streamed state; lengths, finite values and
 expected shapes are validated, and truncation, a bad checksum or trailing bytes are refused.
-Its solver-state version is `FCRST7` (since the matched wall, whose boundary nodes archive their sample cell); older
-solver-state layouts are refused, so a checkpoint written before it (`FCRST6` and earlier, among them
+Its solver-state version is `FCRST8` (since a steady rule's stop adds its own history sample); older
+solver-state layouts are refused, so a checkpoint written before it (`FCRST7` and earlier, among them
 FieldCraft 0.8.1's `FCRST5`) cannot be resumed: start the run again. The solver's
 checkpoint code names every field of the flow, its temperature lattice, its wall cells and the
 monitor's quantities, so a new field does not compile until it is saved or said not to be

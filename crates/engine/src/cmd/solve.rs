@@ -1396,34 +1396,31 @@ fn fluid_summary(r: &FluidResult, display: &DisplaySystem) -> Value {
         .collect();
     let (peak_frame, max_speed) = frame_max.iter().copied().enumerate().fold((0, 0.0), |best, (k, v)| if v > best.1 { (k, v) } else { best });
     // The mean over the last quarter of the history smooths the acoustic noise of the
-    // weakly compressible scheme.
-    let tail = r.history_times.len().div_ceil(4).max(1);
+    // weakly compressible scheme. Its samples weigh the same, so they are the evenly spaced ones.
+    let even = r.even_samples();
+    let tail = even.saturating_sub(even.div_ceil(4).max(1))..even;
     let forces: Vec<Value> = r
         .forces
         .iter()
         .filter(|f| f.force.iter().any(|v| *v != [0.0; 3]))
         .map(|f| {
-            let recent = f.force.get(f.force.len().saturating_sub(tail)..).unwrap_or_default();
+            let recent = f.force.get(tail.clone()).unwrap_or_default();
             let n = recent.len().max(1) as f64;
             let mean = [0, 1, 2].map(|a| recent.iter().map(|v| v[a]).sum::<f64>() / n);
             json!({"name": f.name, "body": f.body, "final": f.force.last(), "mean": mean})
         })
         .collect();
+    let tail_mean = |v: &[f64]| {
+        let recent = v.get(tail.clone()).unwrap_or_default();
+        recent.iter().sum::<f64>() / recent.len().max(1) as f64
+    };
     let (m0, m1) = (r.frames.first().map_or(0.0, |f| f.mass), last.map_or(0.0, |f| f.mass));
     let heat: Vec<Value> = r
         .heat
         .iter()
         .filter(|h| h.power.iter().any(|v| *v != 0.0))
-        .map(|h| {
-            let recent = h.power.get(h.power.len().saturating_sub(tail)..).unwrap_or_default();
-            let mean = recent.iter().sum::<f64>() / recent.len().max(1) as f64;
-            json!({"name": h.name, "body": h.body, "final": h.power.last(), "mean": mean})
-        })
+        .map(|h| json!({"name": h.name, "body": h.body, "final": h.power.last(), "mean": tail_mean(&h.power)}))
         .collect();
-    let tail_mean = |v: &[f64]| {
-        let recent = v.get(v.len().saturating_sub(tail)..).unwrap_or_default();
-        recent.iter().sum::<f64>() / recent.len().max(1) as f64
-    };
     let zones: Vec<Value> = r
         .zones
         .iter()

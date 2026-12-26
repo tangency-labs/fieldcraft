@@ -9,7 +9,7 @@ streamlines traced through the velocity field.
 
 | | |
 |---|---|
-| **Commands** | `solve.fluid` (the reply), `solve.probe`, `results.fluid.measure`, `results.slice`, `results.surface`, `results.streamlines`, `results.contour`, `results.frame`, `results.animate` |
+| **Commands** | `solve.fluid` (the reply), `solve.probe`, `results.fluid.measure`, `results.fluid.energy`, `results.fluid.exchanger`, `results.slice`, `results.surface`, `results.streamlines`, `results.contour`, `results.frame`, `results.animate` |
 | **Step procedure** | `"fluid"` |
 | **Solver** | `crates/lbm` (`solve.rs`: frames and histories); display in `crates/engine/src/flow.rs`, `crates/render/src/flow.rs` |
 | **Method** | Cell-centred fields; trilinear interpolation between cell centres; streamlines by the midpoint rule in half-cell steps |
@@ -109,12 +109,54 @@ For each open box face (`x_min`, `x_max`, `y_min`, `y_max`, `z_min`, `z_max`):
 With both `from` and `to`, `pressure_drop` is the first face's area-mean static gauge pressure
 minus the second's, also included in the table. Both must be open faces with fluid area.
 It measures boundary-layer cell fields, not an extrapolated wall value or total pressure.
+
+### Heat balance (`results.fluid.energy`)
+
+`results.fluid.energy {"step": "Run", "start": 2, "end": 5}` adds up a flow's heat over the saved
+frames between two times (left out: the last two frames, which show how the end of the run still
+changes, or the last one alone when the wall heat was not yet recorded at the one before it). It needs a current result of a flow with heat; free surfaces and melting or freezing
+fluids are refused.
+
+`residual = Σ in − Σ out − Σ walls − storage`
+
+- In and out are `m cp (T − Tref)` of each open face's inflow and outflow, averaged over the frames by
+  the trapezoidal rule. `Tref`, `reference_temperature`, is the mixed temperature of all that enters
+  over the window.
+- Walls are each wall's recorded heat, positive into the wall, averaged over its own history.
+  Conducting solids and held faces are walls: a chip that heats the flow has a negative rate.
+- `storage` is the growth of the fluid's heat between the first and the last frame, over the time
+  between them. One frame cannot tell it: `storage` is then null and the balance takes the flow as
+  steady (`steady_assumed`).
+
+`residual_fraction` is the residual over the larger of all the heat given to the fluid and all it gave up. It
+is what the terms leave out: conduction through the open faces, transport between saved frames (save
+more of them for an unsteady flow), the fluid cut off at curved walls and the lattice's weak
+compressibility. It measures how closed a run is; it is not a validation.
+
+### Heat exchanger (`results.fluid.exchanger`)
+
+`results.fluid.exchanger {"hot": {"inlet": "x_min", "outlet": "x_max"}, "cold": {"inlet": "x_max",
+"outlet": "x_min"}}` compares two streams. Each enters by one open face and leaves by another: its
+inlet is what flows in through the one, its outlet what flows out through the other, so two passages
+can share the same pair of faces in opposite directions. The streams may be in one step or in two
+(`step` in each). A side may be held at a `temperature` instead (a surface, a condensing fluid).
+
+| Reply | Meaning |
+|---|---|
+| `hot`, `cold` | Inlet and outlet mixed temperatures, inlet and outlet mass flows and their `flow_mismatch`, and the `duty`, `m cp ΔT` at the inlet mass flow |
+| `capacity_ratio` | `Cmin / Cmax` with `C = m cp`; 0 against a held side |
+| `effectiveness` | The temperature change of the stream with `Cmin` over the difference of the inlets |
+| `log_mean_difference` | `(ΔT1 − ΔT2) / ln(ΔT1 / ΔT2)` of the two ends, for `arrangement` counterflow (default) or parallel; null where the temperatures cross |
+| `transfer_units` | `NTU = U A / Cmin`, from the log-mean difference |
+
+The two duties are given apart: they differ by what the exchanger loses or stores and by the run's own error.
+Two steps solved apart do not exchange heat; comparing them is only as good as the wall temperatures
+they were given.
 Every recorded thermal wall contributes a `wall_heat_rate`, positive into that wall, including
 named obstacle interfaces. This is the saved thermal exchange, separate from port advection.
 
-This first slice of #837 leaves arbitrary face sets/surfaces, port conduction, time-window
-averages, exchanger effectiveness and LMTD, and a complete energy balance with sources and
-storage for follow-up. The existing heated-block check verifies advective heat against the
+Not measured yet: streams through arbitrary face sets or surfaces, and conduction through the open
+faces (#837). `results.fluid.measure` reads one frame; the two commands above average over a window. The existing heated-block check verifies advective heat against the
 generated power within 2%; the pressure-driven Poiseuille check verifies the area-mean pressure
 drop within 0.1%. Synthetic fields check nonuniform weighting, backflow, blocked and stagnant
 faces; command tests check units, history interpolation, frame selection and CSV.
