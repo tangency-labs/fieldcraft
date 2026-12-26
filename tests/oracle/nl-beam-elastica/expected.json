@@ -1,0 +1,87 @@
+{
+ "title": "Large-deflection cantilever under a dead tip load against the elastica (geometrically exact beams)",
+ "kind": "theory",
+ "source": "The elastica of a cantilever under a transverse end load at P L²/(E I) = 4: K. E. Bisshopp, D. C. Drucker, Large deflection of cantilever beams, Quarterly of Applied Mathematics 3(3):272–275, 1945; K. Mattiasson, Numerical results from large deflection beam and frame problems analysed by means of elliptic integrals, IJNME 17(1):145–153, 1981; values computed by integrating θ″ = −(P/EI) cos θ by shooting (our own RK4, 4000 steps)",
+ "quantities": [
+  {
+   "id": "w_beam2",
+   "quantity": "tip deflection w/L, beam2",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Bend",
+     "nodes": [
+      33
+     ]
+    },
+    "pointer": "/nodes/0/displacement/2",
+    "scale": 0.1
+   },
+   "value": 0.669964,
+   "tolerance": {
+    "relative": 0.001
+   },
+   "reason": "the beam stretches and shears, the elastica does not: of order (h/L)² = 10⁻⁴; the mesh adds an error of second order (32 beam2) or higher (8 beam3)"
+  },
+  {
+   "id": "u_beam2",
+   "quantity": "tip shortening u/L, beam2",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Bend",
+     "nodes": [
+      33
+     ]
+    },
+    "pointer": "/nodes/0/displacement/0",
+    "scale": 0.1
+   },
+   "value": -0.328941,
+   "tolerance": {
+    "relative": 0.001
+   },
+   "reason": "the beam stretches and shears, the elastica does not: of order (h/L)² = 10⁻⁴; the mesh adds an error of second order (32 beam2) or higher (8 beam3)"
+  },
+  {
+   "id": "w_beam3",
+   "quantity": "tip deflection w/L, beam3",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Bend",
+     "nodes": [
+      50
+     ]
+    },
+    "pointer": "/nodes/0/displacement/2",
+    "scale": 0.1
+   },
+   "value": 0.669964,
+   "tolerance": {
+    "relative": 0.001
+   },
+   "reason": "the beam stretches and shears, the elastica does not: of order (h/L)² = 10⁻⁴; the mesh adds an error of second order (32 beam2) or higher (8 beam3)"
+  },
+  {
+   "id": "u_beam3",
+   "quantity": "tip shortening u/L, beam3",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Bend",
+     "nodes": [
+      50
+     ]
+    },
+    "pointer": "/nodes/0/displacement/0",
+    "scale": 0.1
+   },
+   "value": -0.328941,
+   "tolerance": {
+    "relative": 0.001
+   },
+   "reason": "the beam stretches and shears, the elastica does not: of order (h/L)² = 10⁻⁴; the mesh adds an error of second order (32 beam2) or higher (8 beam3)"
+  }
+ ]
+}

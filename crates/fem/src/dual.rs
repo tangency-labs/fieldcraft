@@ -1,6 +1,7 @@
 //! Forward-mode automatic differentiation in [`VARS`] variables, for kernels whose exact first
 //! and second derivatives are too long to write by hand (the mortar contact integrals of
-//! [`crate::mortar`], whose segmentation moves with the nodes).
+//! [`crate::mortar`], whose segmentation moves with the nodes; the interpolated rotations of
+//! [`crate::finite_beam`]).
 //!
 //! A kernel is written once over a [`Real`] scalar and run on `f64` for its value, on [`Dual`]
 //! for its gradient, or on [`Hyper`] for its gradient and Hessian. Arithmetic propagates the
@@ -48,6 +49,8 @@ pub trait Real:
     /// The value.
     fn val(&self) -> f64;
     fn sqrt(self) -> Self;
+    /// f(self), from f's value `f0`, first derivative `f1` and second derivative `f2` at the value.
+    fn function(self, f0: f64, f1: f64, f2: f64) -> Self;
 }
 
 impl Real for f64 {
@@ -59,6 +62,9 @@ impl Real for f64 {
     }
     fn sqrt(self) -> f64 {
         f64::sqrt(self)
+    }
+    fn function(self, f0: f64, _: f64, _: f64) -> f64 {
+        f0
     }
 }
 
@@ -94,6 +100,9 @@ impl Real for Dual {
     fn sqrt(self) -> Dual {
         let s = self.v.sqrt();
         self.chain(s, 0.5 / s)
+    }
+    fn function(self, f0: f64, f1: f64, _: f64) -> Dual {
+        self.chain(f0, f1)
     }
 }
 
@@ -218,6 +227,9 @@ impl Real for Hyper {
     fn sqrt(self) -> Hyper {
         let s = self.v.sqrt();
         self.chain(s, 0.5 / s, -0.25 / (s * s * s))
+    }
+    fn function(self, f0: f64, f1: f64, f2: f64) -> Hyper {
+        self.chain(f0, f1, f2)
     }
 }
 

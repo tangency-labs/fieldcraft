@@ -1,0 +1,20 @@
+{
+ "title": "Axisymmetric buckling of a cylinder in axial compression",
+ "kind": "theory",
+ "source": "Classical load N = E t²/(R √(3 (1 − ν²))) with the half-wave π √(R t)/(12 (1 − ν²))^¼ (S. P. Timoshenko, J. M. Gere, Theory of Elastic Stability, 2nd ed., McGraw-Hill 1961, §11.1)",
+ "quantities": [
+  {
+   "id": "n_cr",
+   "quantity": "buckling load per unit of circumference (load factor of 1 N/m), N/m",
+   "measure": {
+    "from": "solve",
+    "pointer": "/modes/0/load_factor"
+   },
+   "value": 484182.02613504196,
+   "tolerance": {
+    "relative": 0.006
+   },
+   "reason": "the classical load leaves out the transverse shear, which lowers it by up to N/(k G t) = 0.4 % here; 32 elements to the half-wave add an error of second order"
+  }
+ ]
+}

@@ -35,8 +35,8 @@
 //! solved it) waives the energy criterion, whose reference would be round-off.
 //!
 //! **Norms by kind of freedom.** Rotations (those of reference points: coupled ones, and a
-//! generalized plane strain section's Rx and Ry, whose Uz is a translation; shells and beams are
-//! refused) are radians and their residuals moments, so neither shares a norm with the
+//! generalized plane strain section's Rx and Ry, whose Uz is a translation; and those of shell and
+//! beam nodes) are radians and their residuals moments, so neither shares a norm with the
 //! translations (metres, newtons): a mixed norm would change with the unit system and with the
 //! part's size, since a moment scales as a force times a length and a rotation not at all. Each
 //! kind is measured against its own scale, as the field-by-field checks of nonlinear finite
@@ -82,8 +82,12 @@
 //! geometry an element of a plastic material takes the same loops with small strain, and an
 //! elastic one its linear stiffness (K u). Incompatible-mode elements keep their enhanced modes
 //! after the material history and solve them element by element at every evaluation, so the
-//! solver's history contract is unchanged. Springs act along their fixed directions. Trusses,
-//! shells and beams (large rotations), plane stress and centrifugal loads are refused by name.
+//! solver's history contract is unchanged. Springs act along their fixed directions. Elastic quad4 and
+//! tri3 shells ([`fieldcraft_fem::finite_shell`]) and beams ([`fieldcraft_fem::finite_beam`]) take
+//! finite rotations with nonlinear geometry, and so do elastic two-node axisymmetric shells
+//! ([`fieldcraft_fem::finite_axishell`]), whose one rotation per node adds up as any unknown does; all of
+//! them without it or with contact, beams in 2D models, pipe pressures, trusses, plane stress and
+//! centrifugal loads are refused by name.
 //!
 //! **Thermal strain.** The step's temperatures are its temperature loads, or, when it has
 //! temperature boundary conditions or heat loads, their steady conduction solved first (one-way
@@ -127,12 +131,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use fieldcraft_fem::beam::BeamForces;
 use fieldcraft_fem::constitutive::MaterialModel;
 use fieldcraft_fem::dense::Matrix;
 use fieldcraft_fem::element::{Extrapolation, ThermalStrain, extrapolation};
 use fieldcraft_fem::finite::{Kinematics, Temperature};
+use fieldcraft_fem::finite_axishell::FiniteAxiShell;
+use fieldcraft_fem::finite_beam::FiniteBeam;
+use fieldcraft_fem::finite_shell::{FiniteResponse, FiniteShell};
 use fieldcraft_fem::plane::GENERALIZED_DOFS;
 use fieldcraft_fem::quadrature::Rule;
+use fieldcraft_fem::rotation::{Mat3, exp_so3};
+use fieldcraft_fem::shell::ShellStress;
 use fieldcraft_fem::{DofKind, DofLayout, DofSet, ElementType, PointStress, face, von_mises};
 use fieldcraft_model::fluid_zones::curve_value;
 use fieldcraft_model::{
@@ -144,15 +154,17 @@ use serde::Serialize;
 
 use crate::analysis::factor_symmetric;
 use crate::analysis::{
-    ElementStress, GRAIN, PointResult, ROUND, Setup, StaticResult, Stats, budget, factor_error, factor_raw, ignored_dashpots, pattern,
-    reduction_from, split,
+    BeamResult, ElementStress, GRAIN, PointResult, ROUND, Setup, ShellResult, StaticResult, Stats, budget, factor_error, factor_raw,
+    ignored_dashpots, pattern, reduction_from, split,
 };
 use crate::cholesky::FactorError;
 use crate::constraints::Reduction;
 use crate::contact::{self, ContactResult, Interface};
 use crate::ldlt::{Kind, Symmetric};
 use crate::sparse::{Csr, ElementMatrix, NodeGraph, Scatter, add_block, add_dofs};
-use crate::system::{Elem, Mesh, add_element_thermal_loads, loads, temperature_loads, translation_block, translations};
+use crate::system::{
+    Elem, Mesh, Section, Structural, add_element_thermal_loads, loads, structural_body_forces, temperature_loads, translation_block, translations,
+};
 use crate::{Error, Limits, Result};
 
 #[cfg(test)]
@@ -434,6 +446,13 @@ struct Problem<'a> {
     followers: Vec<Follower>,
     /// Springs (linear along their fixed directions), on the pattern.
     springs: Option<Csr>,
+    /// The finite-rotation shells and beams, in the order of the mesh's structural elements, and each one's
+    /// global degrees of freedom (six per node; three in a 2D model).
+    structural: Vec<FiniteKernel>,
+    structural_dofs: Vec<Vec<usize>>,
+    /// The forces per volume on the structural elements, which the beams' section forces at their
+    /// ends leave out; empty without beams.
+    body_loads: Vec<BodyLoad>,
     /// Cached mesh-pattern tangent matrix: either the assembled stiffness of all constant linear
     /// elastic elements (`element_kinematics(finite, m).is_none()`), or a zero template on the
     /// mesh pattern when every element requires nonlinear evaluation.
@@ -497,6 +516,20 @@ impl MeshTangent {
 struct Scheduled {
     path: Vec<[f64; 2]>,
     force: Vec<(usize, f64)>,
+}
+
+/// A finite-rotation shell or beam.
+enum FiniteKernel {
+    Shell(Box<FiniteShell>),
+    Beam(Box<FiniteBeam>),
+    AxiShell(Box<FiniteAxiShell>),
+}
+
+/// Forces per volume on the structural elements (in their order) at factor 1, and the load path
+/// their load follows (`None`: the step's load factor).
+struct BodyLoad {
+    path: Option<Vec<[f64; 2]>>,
+    forces: Vec<[f64; 3]>,
 }
 
 /// The internal and external forces at a state, and the tangent when asked for.
@@ -800,6 +833,86 @@ impl Problem<'_> {
         Ok((r.force, r.tangent, updated))
     }
 
+    /// The displacements and rotations of structural element `i`'s nodes in `u`, whose rotation entries are the
+    /// nodes' total rotation vectors.
+    fn structural_motion(&self, i: usize, u: &[f64]) -> (Vec<[f64; 3]>, Vec<Mat3>) {
+        let dofs = self.structural_dofs.get(i).map(Vec::as_slice).unwrap_or_default();
+        let at = |d: &[usize; 3]| d.map(|k| u.get(k).copied().unwrap_or(0.0));
+        dofs.as_chunks::<6>().0.iter().map(|&[x, y, z, rx, ry, rz]| (at(&[x, y, z]), exp_so3(at(&[rx, ry, rz])))).unzip()
+    }
+
+    /// The in-plane displacements and the rotation about Z, node by node, of structural element `i` of a 2D model.
+    fn planar_motion(&self, i: usize, u: &[f64]) -> Vec<[f64; 3]> {
+        let dofs = self.structural_dofs.get(i).map(Vec::as_slice).unwrap_or_default();
+        dofs.as_chunks::<3>().0.iter().map(|d| d.map(|k| u.get(k).copied().unwrap_or(0.0))).collect()
+    }
+
+    /// The forces of structural element `i` at `u`, and its tangent when `tangent`.
+    fn structural_response(&self, i: usize, u: &[f64], tangent: bool) -> Result<FiniteResponse> {
+        let (kernel, element) = self.structural_element(i)?;
+        match kernel {
+            FiniteKernel::AxiShell(s) => s.response(&self.planar_motion(i, u), tangent),
+            FiniteKernel::Shell(s) => {
+                let (x, q) = self.structural_motion(i, u);
+                s.response(&x, &q, tangent)
+            }
+            FiniteKernel::Beam(b) => {
+                let (x, q) = self.structural_motion(i, u);
+                b.response(&x, &q, tangent)
+            }
+        }
+        .map_err(|err| Error::element(element.label, err))
+    }
+
+    /// Shell or beam `i` with the mesh element it is.
+    fn structural_element(&self, i: usize) -> Result<(&FiniteKernel, &Structural)> {
+        self.structural.get(i).zip(self.mesh.structural.get(i)).ok_or_else(|| Error::Internal("structural element index".into()))
+    }
+
+    /// The force per volume on structural element `i` at load factor λ.
+    fn body_force(&self, i: usize, lambda: f64) -> [f64; 3] {
+        self.body_loads.iter().fold([0.0; 3], |sum, load| {
+            let factor = load.path.as_ref().map_or(lambda, |p| curve_value(p, lambda));
+            let b = load.forces.get(i).copied().unwrap_or_default();
+            [0, 1, 2].map(|k| sum[k] + factor * b[k])
+        })
+    }
+
+    /// Adds the shells' and beams' internal forces to `internal` and their tangents to `k`.
+    fn evaluate_structural(&self, u: &[f64], internal: &mut [f64], mut k: Option<&mut Csr>) -> Result<()> {
+        if self.structural.is_empty() {
+            return Ok(());
+        }
+        let layout = &self.mesh.layout;
+        let kinds = self.mesh.structural_kinds();
+        let mut scatter = k.as_ref().map(|_| Scatter::new(layout.slots()));
+        for round in parallel::blocks(self.structural.len(), ROUND) {
+            let first = round.start;
+            let tangent = k.is_some();
+            let computed: Vec<FiniteResponse> =
+                parallel::map_grained(round.len(), GRAIN, |i| self.structural_response(first + i, u, tangent)).into_iter().collect::<Result<_>>()?;
+            for (dofs, r) in self.structural_dofs.iter().skip(first).zip(&computed) {
+                for (d, v) in dofs.iter().zip(&r.force) {
+                    if let Some(x) = internal.get_mut(*d) {
+                        *x += v;
+                    }
+                }
+            }
+            if let (Some(k), Some(scatter)) = (k.as_deref_mut(), scatter.as_mut()) {
+                let entries: Vec<ElementMatrix<'_>> = self
+                    .mesh
+                    .structural
+                    .iter()
+                    .skip(first)
+                    .zip(&computed)
+                    .filter_map(|(s, r)| r.tangent.as_ref().map(|t| ElementMatrix::Block { nodes: &s.nodes, kinds, data: &t.data }))
+                    .collect();
+                scatter.add(k, layout, &entries)?;
+            }
+        }
+        Ok(())
+    }
+
     /// The forces of a follower pressure at pressure `p` (on [`Follower::dofs`]) and its load
     /// stiffness (full, not symmetric).
     fn follower_at(&self, f: &Follower, u: &[f64], p: f64) -> Result<(Vec<f64>, Vec<f64>)> {
@@ -935,6 +1048,7 @@ impl Problem<'_> {
                 }
             }
         }
+        self.evaluate_structural(u, &mut internal, k.as_mut())?;
         // Evaluating `(Σ_e K_e)·u` via CSR `mul_add` changes the floating-point summation order
         // relative to element-by-element `Σ_e (K_e u_e)` (differing only within summation
         // rounding), while remaining bit-identical across thread counts because each CSR row sums
@@ -1045,6 +1159,8 @@ struct Run<'a> {
     prescribed: (f64, f64),
     iterations: usize,
     factor_entries: usize,
+    /// The most shell and beam nodes under a moment whose skew stiffness a tangent left out ([`TangentPrep::left_out`]).
+    moments_left_out: usize,
     /// Every element's material history at the end of the last converged increment
     /// (integration points × the material's history length).
     committed: Vec<Vec<f64>>,
@@ -1249,7 +1365,8 @@ impl Run<'_> {
     ) -> std::result::Result<(Symmetric, TangentPrep), Failure> {
         let k = eval.tangent.take().ok_or_else(|| Failure::Fatal(Error::Internal("tangent".into())))?;
         let out_of_balance: Vec<f64> = eval.internal.iter().zip(&eval.external).map(|(a, b)| a - b).collect();
-        let (sym_entries, skew_blocks) = self.problem.couplings.geometric_stiffness(&state.couplings, &self.problem.red, &out_of_balance);
+        let (sym_entries, skew_blocks) =
+            self.problem.couplings.geometric_stiffness(&state.couplings, &self.problem.red, &out_of_balance, &eval.external);
         let [mut kff] = self.problem.red.reduce([&k])?;
         drop(k);
         crate::sparse::add_entries_expanding(&mut kff, &sym_entries)?;
@@ -1261,6 +1378,7 @@ impl Run<'_> {
         let Some(prep) = TangentPrep::new(&factor, self.problem.red.neq(), &skew_blocks, self.problem.red.max_bytes())? else {
             return Err(Failure::Cutback("the tangent stiffness is singular (coupling geometric stiffness)".into()));
         };
+        self.moments_left_out = self.moments_left_out.max(prep.left_out);
         Ok((factor, prep))
     }
 
@@ -1280,7 +1398,8 @@ impl Run<'_> {
         let rf: Vec<f64> =
             self.problem.free_residual_at(&e, to).iter().zip(prescribed_force(&self.problem.red, &k, to - from)).map(|(a, b)| a - b).collect();
         let out_of_balance: Vec<f64> = e.internal.iter().zip(&e.external).map(|(a, b)| a - b).collect();
-        let (sym_entries, skew_blocks) = self.problem.couplings.geometric_stiffness(&state0.couplings, &self.problem.red, &out_of_balance);
+        let (sym_entries, skew_blocks) =
+            self.problem.couplings.geometric_stiffness(&state0.couplings, &self.problem.red, &out_of_balance, &e.external);
         let [mut kff] = self.problem.red.reduce([&k])?;
         drop(k);
         crate::sparse::add_entries_expanding(&mut kff, &sym_entries)?;
@@ -1293,6 +1412,7 @@ impl Run<'_> {
         let Some(prep) = TangentPrep::new(&factor, self.problem.red.neq(), &skew_blocks, self.problem.red.max_bytes())? else {
             return Ok(None);
         };
+        self.moments_left_out = self.moments_left_out.max(prep.left_out);
         let mut dq = rf.clone();
         prep.solve(&factor, &mut dq)?;
         let energy = dot(&dq, &rf).abs();
@@ -1536,8 +1656,11 @@ fn check_supported(
     if let Some(t) = mesh.trusses.first() {
         return Err(at(format!("trusses (element {})", t.label)));
     }
-    if let Some(s) = mesh.structural.first() {
-        return Err(at(format!("shells and beams, whose large rotations are not implemented yet (element {})", s.label)));
+    check_structural(model, resolved, mesh, step, settings)?;
+    let heated = conducts(model, step) || step.loads.iter().any(|n| model.load(n).is_some_and(Load::is_temperature));
+    if !mesh.structural.is_empty() && heated {
+        warnings
+            .push("the temperature field strains the solid elements only (shells and beams take no thermal strain in nonlinear steps yet)".into());
     }
     for e in &mesh.elements {
         if !settings.nonlinear_geometry && e.hyperelastic.is_some() {
@@ -1583,6 +1706,82 @@ fn check_supported(
     Ok(())
 }
 
+/// Refuse the structural elements a nonlinear step cannot take yet: all but elastic quad4 and tri3
+/// shells and beams of 3D models and axisymmetric shells, with nonlinear geometry and without contact.
+fn check_structural(model: &Model, resolved: &Resolved, mesh: &Mesh, step: &Step, settings: &NonlinearStatic) -> Result<()> {
+    let at = |what: String| Error::NotSupported(format!("{what} in nonlinear steps (step `{}`)", step.name));
+    let Some(first) = mesh.structural.first() else { return Ok(()) };
+    // A connector ties rotation components, which add up only while they are small; these nodes turn on SO(3).
+    let turning: BTreeSet<u32> = mesh.structural.iter().flat_map(|s| &s.nodes).filter_map(|n| mesh.labels.get(*n).copied()).collect();
+    if let Some((c, label)) =
+        resolved.connectors.iter().find_map(|c| Some((c, [Some(c.first), c.second].into_iter().flatten().find(|l| turning.contains(l))?)))
+    {
+        return Err(at(format!("connectors on the nodes of shells and beams, whose rotations can be large (connector `{}`, node {label})", c.name)));
+    }
+    for s in &mesh.structural {
+        let refused = match s.section {
+            Section::Beam { .. } if mesh.theory.is_some() => "beams of a 2D model (model the frame in 3D, held in its plane)",
+            Section::Shell(_) | Section::AxiShell(_) | Section::Beam { .. } => continue,
+        };
+        return Err(at(format!("{refused} (element {})", s.label)));
+    }
+    if let Some(name) = step.loads.iter().find(|n| matches!(model.load(n), Some(Load::PipePressure { .. }))) {
+        return Err(at(format!("pipe pressures (load `{name}`)")));
+    }
+    if !settings.nonlinear_geometry {
+        return Err(at(format!(
+            "shells and beams without nonlinear geometry (element {}; they are elastic, so set nonlinear_geometry to true or use a static step)",
+            first.label
+        )));
+    }
+    if let Some(name) = model.contacts().keys().next() {
+        return Err(at(format!("shells and beams in a model with contact (element {}, contact `{name}`)", first.label)));
+    }
+    for (name, section) in model.sections() {
+        if matches!(section.kind, SectionKind::Shell { .. } | SectionKind::AxisymmetricShell { .. } | SectionKind::Beam { .. })
+            && model.material(&section.material).is_some_and(|m| m.plastic.is_some() || m.hyperelastic.is_some())
+        {
+            return Err(at(format!(
+                "plastic or hyperelastic shells and beams (section `{name}`, material `{}`): they are linear elastic at large rotations",
+                section.material
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The finite-rotation kernels of the mesh's shells and beams and each one's global degrees of freedom.
+fn finite_structural(mesh: &Mesh) -> Result<(Vec<FiniteKernel>, Vec<Vec<usize>>)> {
+    let kinds = mesh.structural_kinds();
+    let mut kernels = Vec::with_capacity(mesh.structural.len());
+    let mut dofs = Vec::with_capacity(mesh.structural.len());
+    for s in &mesh.structural {
+        let kernel = match s.section {
+            Section::Shell(section) => FiniteShell::new(s.kind, &s.xyz, section).map(|e| FiniteKernel::Shell(Box::new(e))),
+            Section::Beam { section, orientation } => FiniteBeam::new(s.kind, &s.xyz, orientation, section).map(|b| FiniteKernel::Beam(Box::new(b))),
+            Section::AxiShell(section) => FiniteAxiShell::new(&s.xyz, section).map(|e| FiniteKernel::AxiShell(Box::new(e))),
+        };
+        kernels.push(kernel.map_err(|e| Error::element(s.label, e))?);
+        dofs.push(mesh.layout.element_dofs(&s.nodes, kinds).ok_or_else(|| Error::Internal(format!("element {} degrees of freedom", s.label)))?);
+    }
+    Ok((kernels, dofs))
+}
+
+/// The forces per volume a step's loads put on the structural elements: the loads on the step's
+/// own path (`dead`), then each load with a path of its own. Empty in a model without beams.
+fn body_loads(model: &Model, resolved: &fieldcraft_model::Resolved, mesh: &Mesh, settings: &NonlinearStatic, dead: &Step) -> Result<Vec<BodyLoad>> {
+    if !mesh.structural.iter().any(|s| matches!(s.section, Section::Beam { .. })) {
+        return Ok(Vec::new());
+    }
+    let mut out = vec![BodyLoad { path: None, forces: structural_body_forces(model, resolved, mesh, dead)? }];
+    let mut alone = dead.clone();
+    for (name, path) in &settings.load_paths {
+        alone.loads = std::iter::once(name.clone()).collect();
+        out.push(BodyLoad { path: Some(path.clone()), forces: structural_body_forces(model, resolved, mesh, &alone)? });
+    }
+    Ok(out)
+}
+
 /// Refuse the plasticity a static step cannot take, and warn about what it leaves out, for the
 /// materials of the solid and 2D sections.
 fn plasticity(model: &Model, step: &Step, warnings: &mut Vec<String>) -> Result<()> {
@@ -1614,6 +1813,12 @@ fn plasticity(model: &Model, step: &Step, warnings: &mut Vec<String>) -> Result<
     Ok(())
 }
 
+/// Whether the step solves heat conduction for its temperatures.
+fn conducts(model: &Model, step: &Step) -> bool {
+    step.boundary_conditions.iter().any(|b| model.boundary_conditions().get(b).is_some_and(BoundaryCondition::is_thermal))
+        || step.loads.iter().any(|l| model.load(l).is_some_and(Load::is_thermal))
+}
+
 /// The step's temperature field per mesh node: the steady heat solution of its temperature
 /// boundary conditions and heat loads when it has some (one-way coupling, as the coupled
 /// temperature–displacement step of the linear solver), or its temperature loads.
@@ -1626,10 +1831,8 @@ fn temperatures(
     warnings: &mut Vec<String>,
     ranges: &mut Vec<fieldcraft_model::TableRange>,
 ) -> Result<Option<Vec<Option<f64>>>> {
-    let conducts = step.boundary_conditions.iter().any(|b| model.boundary_conditions().get(b).is_some_and(BoundaryCondition::is_thermal))
-        || step.loads.iter().any(|l| model.load(l).is_some_and(Load::is_thermal));
     let loads = temperature_loads(model, resolved, mesh, step)?;
-    match (conducts, loads) {
+    match (conducts(model, step), loads) {
         (true, Some(_)) => Err(Error::Invalid(format!(
             "step `{}` gives temperatures both by temperature loads and by heat conditions (temperature boundary conditions, heat loads); use one",
             step.name
@@ -1923,12 +2126,25 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
         .collect();
     let setup = Setup { model, resolved: &resolved, mesh: &mesh, step, sector: None };
     let red = reduction_from(&setup, true, &graph, budget(limits, &mesh, &graph, 1), prev_state.map(|_| u0.as_slice()), &mut warnings)?;
-    let couplings = FiniteCouplings::new(model, &resolved, &mesh, step, &red, settings.nonlinear_geometry)?;
+    let mut couplings = FiniteCouplings::new(model, &resolved, &mesh, step, &red, settings.nonlinear_geometry)?;
     if prev_state.is_some() && !couplings.is_empty() {
         return Err(Error::NotSupported(format!(
             "continuing step `{}` with finite-rotation kinematic couplings (their rotations are not part of the end state)",
             step.name
         )));
+    }
+    let (structural, structural_dofs) = finite_structural(&mesh)?;
+    if let Some(s) = mesh.structural.first() {
+        if prev_state.is_some() {
+            return Err(Error::NotSupported(format!(
+                "continuing step `{}` with shells or beams (element {}; their rotations are not part of the end state)",
+                step.name, s.label
+            )));
+        }
+        // A 2D model's rotations are all about Z and add up: they stay ordinary unknowns.
+        let turning: &[Structural] = if mesh.theory.is_some() { &[] } else { mesh.structural.as_slice() };
+        let slots: BTreeSet<usize> = turning.iter().flat_map(|s| s.nodes.iter().copied()).collect();
+        couplings.add_structural_nodes(&slots.into_iter().collect::<Vec<_>>(), &mesh, step, &red)?;
     }
     if red.neq() == 0 {
         return Err(Error::Invalid("every degree of freedom is prescribed; there is nothing to solve".into()));
@@ -1939,6 +2155,7 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
         if settings.nonlinear_geometry { followers(model, &resolved, &mesh, step, prev_mags)? } else { (Vec::new(), step.clone()) };
     let (scheduled, dead_step) = scheduled(model, &resolved, &mesh, step, settings, dead_step, &red.active)?;
     let mut dead_end = loads(model, &resolved, &mesh, &dead_step, &red.active)?;
+    let body_loads = body_loads(model, &resolved, &mesh, settings, &dead_step)?;
     let mut table_ranges = Vec::new();
     let field = temperatures(model, &resolved, &mesh, step, limits, &mut warnings, &mut table_ranges)?;
     let springs = if mesh.discrete.has_stiffness() {
@@ -1996,6 +2213,9 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
         scheduled,
         followers: follower_loads,
         springs,
+        structural,
+        structural_dofs,
+        body_loads,
         mesh_tangent,
         nonlinear_elements,
         finite: settings.nonlinear_geometry,
@@ -2068,6 +2288,7 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
         rotation,
         iterations: 0,
         factor_entries: 0,
+        moments_left_out: 0,
         committed: committed0,
         couplings_committed,
         undeformed: None,
@@ -2215,6 +2436,12 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
     {
         warnings.push(format!(
             "the converged tangent had {negative} negative eigenvalue(s) from load factor {at:.6} on: an unstable equilibrium under load control (past a limit or bifurcation point, or an unstable material)"
+        ));
+    }
+    if run.moments_left_out > 0 {
+        warnings.push(format!(
+            "the tangent leaves out the skew stiffness of the moments applied at {} shell or beam nodes: the correction for all of them would take more memory or time than the step's limits allow (those with the largest moments keep it). A converged state is unaffected, but Newton may need smaller increments or stall short of the full load; apply the moments to fewer nodes, or through a reference point coupled to them",
+            run.moments_left_out
         ));
     }
     if let Some(a) = run.problem.follower_asymmetry(&u, lambda)?
@@ -2414,7 +2641,7 @@ fn finish(
         .zip(point_motion.iter().zip(&point_reaction))
         .map(|(p, (d, r))| PointResult { name: p.name.clone(), label: p.label, displacement: *d, reaction: *r })
         .collect();
-    let State { elements, stress, plastic_strain } = stresses(mesh, problem, &u, &displacement, lambda, committed)?;
+    let State { elements, shells, beams, stress, plastic_strain } = stresses(mesh, problem, &u, &displacement, lambda, committed)?;
     let von_mises = stress.iter().map(von_mises).collect();
     let scale = crate::system::balance_scale(&applied_total, &reaction_total, &reaction);
     let ground = mesh.discrete.ground_force(&u, mesh);
@@ -2432,8 +2659,8 @@ fn finish(
         stress,
         von_mises,
         elements,
-        shells: Vec::new(),
-        beams: Vec::new(),
+        shells,
+        beams,
         reference_points,
         applied_total,
         reaction_total,
@@ -2450,6 +2677,8 @@ fn finish(
 /// The element and nodal fields of one state ([`stresses`]).
 struct State {
     elements: Vec<ElementStress>,
+    shells: Vec<ShellResult>,
+    beams: Vec<BeamResult>,
     /// Averaged at the nodes over the elements that share them.
     stress: Vec<[f64; 6]>,
     /// The equivalent plastic strain averaged at the nodes over the plastic elements that share
@@ -2459,7 +2688,8 @@ struct State {
 
 /// The stresses at the state `u`, λ with the material history `committed`: every element's at its
 /// integration points and extrapolated to its nodes (with the equivalent plastic strain of a
-/// plastic material), and their average at the mesh's nodes (`displacement` is `u` per node).
+/// plastic material), the shells' section forces and surface stresses, the beams' section forces, and the average at the
+/// mesh's nodes, a shell's being that of its top surface (`displacement` is `u` per node).
 ///
 /// The equivalent plastic strain goes to the nodes as the stresses do, by the element's
 /// extrapolation from its integration points (Hinton and Campbell 1974), and is then averaged
@@ -2502,7 +2732,41 @@ fn stresses(mesh: &Mesh, problem: &Problem, u: &[f64], displacement: &[[f64; 3]]
         nodal_stress.add(&el.nodes, &nodal);
         elements.push(ElementStress { label: el.label, kind: el.kind, points, nodal, plastic_strain });
     }
-    Ok(State { elements, stress: nodal_stress.mean(), plastic_strain })
+    let computed = parallel::map_grained(problem.structural.len(), GRAIN, |i| -> Result<StructuralStress> {
+        let (kernel, element) = problem.structural_element(i)?;
+        let at = |err| Error::element(element.label, err);
+        match kernel {
+            FiniteKernel::AxiShell(shell) => shell.stresses(&problem.planar_motion(i, u)).map(StructuralStress::Shell).map_err(at),
+            FiniteKernel::Shell(shell) => {
+                let (x, q) = problem.structural_motion(i, u);
+                shell.stresses(&x, &q).map(StructuralStress::Shell).map_err(at)
+            }
+            FiniteKernel::Beam(beam) => {
+                let (x, q) = problem.structural_motion(i, u);
+                let loads = element.kernel()?.body_force(problem.body_force(i, lambda)).map_err(at)?;
+                beam.forces(&x, &q, &loads).map(|f| StructuralStress::Beam(Box::new(f))).map_err(at)
+            }
+        }
+    });
+    let (mut shells, mut beams) = (Vec::new(), Vec::new());
+    for (s, stress) in mesh.structural.iter().zip(computed) {
+        let stress = match stress? {
+            StructuralStress::Shell(stress) => stress,
+            StructuralStress::Beam(forces) => {
+                beams.push(BeamResult { label: s.label, kind: s.kind, forces: *forces, pipe: None });
+                continue;
+            }
+        };
+        nodal_stress.add(&s.nodes, &stress.top);
+        shells.push(ShellResult { label: s.label, kind: s.kind, stress });
+    }
+    Ok(State { elements, shells, beams, stress: nodal_stress.mean(), plastic_strain })
+}
+
+/// What one shell or beam reports.
+enum StructuralStress {
+    Shell(ShellStress),
+    Beam(Box<BeamForces>),
 }
 
 /// The equivalent plastic strain of the material history `committed`: per element at its
@@ -2998,6 +3262,9 @@ mod tests {
             scheduled: Vec::new(),
             followers: Vec::new(),
             springs: None,
+            structural: Vec::new(),
+            body_loads: Vec::new(),
+            structural_dofs: Vec::new(),
             mesh_tangent,
             nonlinear_elements,
             finite: settings.nonlinear_geometry,
@@ -3029,6 +3296,7 @@ mod tests {
             rotation,
             iterations: 0,
             factor_entries: 0,
+            moments_left_out: 0,
             committed,
             couplings_committed,
             undeformed: None,
@@ -3071,7 +3339,7 @@ mod tests {
                 Err(Failure::Fatal(e)) => panic!("fatal: {e}"),
             };
             let out_of_balance: Vec<f64> = eval.internal.iter().zip(&eval.external).map(|(a, b)| a - b).collect();
-            let (_, skew_blocks) = run.problem.couplings.geometric_stiffness(&trial.couplings, &run.problem.red, &out_of_balance);
+            let (_, skew_blocks) = run.problem.couplings.geometric_stiffness(&trial.couplings, &run.problem.red, &out_of_balance, &eval.external);
             assert!(!skew_blocks.is_empty(), "expected non-zero Free3 skew coupling block at unconverged state");
 
             let (factor, prep) = match run.assemble_and_factor(&trial, &mut eval, false) {
@@ -3456,6 +3724,9 @@ mod tests {
             scheduled: Vec::new(),
             followers: Vec::new(),
             springs: None,
+            structural: Vec::new(),
+            body_loads: Vec::new(),
+            structural_dofs: Vec::new(),
             mesh_tangent,
             nonlinear_elements,
             finite: settings.nonlinear_geometry,

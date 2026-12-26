@@ -67,12 +67,12 @@ const TYING: [(f64, f64); 2] = GAUSS2;
 
 /// The geometry at one point of the axis.
 #[derive(Debug, Clone, Copy)]
-struct Station {
-    n: [f64; NODES],
+pub(crate) struct Station {
+    pub(crate) n: [f64; NODES],
     /// ∂Nᵢ/∂s.
-    ds: [f64; NODES],
-    axes: Axes,
-    jacobian: f64,
+    pub(crate) ds: [f64; NODES],
+    pub(crate) axes: Axes,
+    pub(crate) jacobian: f64,
 }
 
 fn station(xyz: &[[f64; 3]; NODES], orientation: Vec3, xi: f64) -> Result<Station> {
@@ -131,11 +131,11 @@ fn add_products(k: &mut Matrix, rows: &[[f64; DOFS]; 3], c: [f64; 3], w: f64) {
 pub struct Beam3 {
     section: BeamSection,
     /// The geometry at the three Gauss points, with ξ and the weight.
-    gauss: Vec<(Station, f64, f64)>,
+    pub(crate) gauss: Vec<(Station, f64, f64)>,
     /// The geometry at the tying points of the assumed strains ([`TYING`]).
-    tying: [Station; 2],
+    pub(crate) tying: [Station; 2],
     /// The section's axes at the two ends.
-    ends: [Axes; 2],
+    pub(crate) ends: [Axes; 2],
 }
 
 impl Beam3 {
@@ -171,12 +171,16 @@ impl Beam3 {
         self.gauss.iter().map(|(p, _, w)| w * p.jacobian).sum()
     }
 
+    /// The assumed strains' weights on the two tying points at ξ.
+    pub(crate) fn tying_weights(xi: f64) -> [f64; 2] {
+        let [(a, _), (b, _)] = TYING;
+        [(b - xi) / (b - a), (xi - a) / (b - a)]
+    }
+
     /// The assumed strain rows at ξ: the tying points' rows interpolated linearly.
     fn assumed_strain_rows(&self, xi: f64) -> [[f64; DOFS]; 3] {
         let mut rows = [[0.0; DOFS]; 3];
-        let [(a, _), (b, _)] = TYING;
-        let weights = [(b - xi) / (b - a), (xi - a) / (b - a)];
-        for (p, h) in self.tying.iter().zip(weights) {
+        for (p, h) in self.tying.iter().zip(Beam3::tying_weights(xi)) {
             for (row, tied) in rows.iter_mut().zip(strain_rows(p)) {
                 for (r, t) in row.iter_mut().zip(tied) {
                     *r += h * t;
