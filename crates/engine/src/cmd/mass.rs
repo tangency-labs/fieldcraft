@@ -157,11 +157,13 @@ fn beside(volume: [f64; 2], mass: Option<[RigidMass; 2]>) -> Value {
 }
 
 /// The solid bodies of the open design beside their `meshes`, one by one and together. A body's
-/// mass is its volume times the density of its elements (their mean, where they have several).
+/// mass is its volume times the density of its elements (their mean, where they have several). Of a
+/// body with elements of no section only a part is weighed: `without_section` counts them.
 fn beside_design(design: &Design, meshes: &[ElementGroup], warnings: &mut Vec<String>) -> Result<Value> {
     let meshes: BTreeMap<&str, &ElementGroup> = meshes.iter().filter_map(|g| Some((g.name.as_deref()?, g))).collect();
     let (mut bodies, mut without_mesh) = (Vec::new(), Vec::new());
     let (mut volumes, mut masses) = ([0.0; 2], Some([RigidMass::default(); 2]));
+    let mut without_section = 0;
     for body in &design.bodies {
         fieldcraft_model::progress::check()?;
         let measure = match body.measure() {
@@ -185,6 +187,14 @@ fn beside_design(design: &Design, meshes: &[ElementGroup], warnings: &mut Vec<St
         let mass = weighed.then(|| [RigidMass::at_point(density * volume, units::geometry_point(measure.centroid)), mesh.mass]);
         let mut row = beside([volume, mesh.volume], mass);
         row["name"] = json!(body.name);
+        row["without_section"] = json!(mesh.without_section);
+        if mesh.without_section > 0 {
+            warnings.push(format!(
+                "body `{}`: {} elements of its mesh have no section, so a part of the mesh is compared with the whole body",
+                body.name, mesh.without_section
+            ));
+        }
+        without_section += mesh.without_section;
         bodies.push(row);
         volumes = [volumes[0] + volume, volumes[1] + mesh.volume];
         masses = masses.zip(mass).map(|([a, b], [c, d])| [[a, c].into_iter().sum(), [b, d].into_iter().sum()]);
@@ -192,6 +202,7 @@ fn beside_design(design: &Design, meshes: &[ElementGroup], warnings: &mut Vec<St
     let mut out = beside(volumes, masses.filter(|_| !bodies.is_empty()));
     out["bodies"] = json!(bodies);
     out["without_mesh"] = json!(without_mesh);
+    out["without_section"] = json!(without_section);
     Ok(out)
 }
 

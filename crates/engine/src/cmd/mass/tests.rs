@@ -285,6 +285,40 @@ fn stiffeners_on_a_body_are_not_its_volume() {
     assert!(bar["volume_difference"].as_f64().unwrap().abs() < 1e-9 && bar["center_distance"].as_f64().unwrap() < 1e-6, "{bar}");
 }
 
+/// A body with a section on half of its elements has half its mesh beside the whole design body: the
+/// row says so. Elements that do not stand for the volume, rods along an edge, make no difference.
+#[test]
+fn a_body_with_elements_of_no_section_is_marked_beside_its_design() {
+    let (_dir, mut s) = scripted(json!([
+        {"command": "solid.box", "params": {"corner": [0, 0, 0], "length": 200, "width": 20, "height": 20, "body_name": "Bar"}},
+    ]));
+    s.execute("mesh.hex.generate", &json!({"body": "Bar", "size": 10})).unwrap();
+    s.execute("model.material.create", &json!({"name": "Steel", "density": 7.85e-9})).unwrap();
+    let solid: Vec<u32> = s.model.elements().keys().copied().collect();
+    let (half, rest) = solid.split_at(solid.len() / 2);
+    s.execute("model.set.create", &json!({"name": "half", "elements": half})).unwrap();
+    s.execute("model.section.create", &json!({"name": "Half", "set": "half", "material": "Steel", "kind": {"type": "solid"}})).unwrap();
+
+    let r = mass(&mut s, json!({}));
+    let bar = &r["design"]["bodies"][0];
+    assert_eq!((&r["complete"], &bar["without_section"], &r["design"]["without_section"]), (&json!(false), &json!(rest.len()), &json!(rest.len())));
+    close(&bar["volume_difference"], &[half.len() as f64 / solid.len() as f64 - 1.0], 1e-9);
+    let warnings = r["warnings"].to_string();
+    assert!(warnings.contains(&format!("body `Bar`: {} elements of its mesh have no section", rest.len())), "{warnings}");
+
+    s.execute("model.set.create", &json!({"name": "rest", "elements": rest})).unwrap();
+    s.execute("model.section.create", &json!({"name": "Rest", "set": "rest", "material": "Steel", "kind": {"type": "solid"}})).unwrap();
+    let edges = s.design.as_deref().unwrap().bodies[0].edges().unwrap();
+    let edge = edges.iter().find(|e| (e.length - 200.0).abs() < 1e-6).unwrap().name.clone();
+    s.execute("mesh.line.generate", &json!({"body": "Bar", "edges": [edge], "kind": "rod2"})).unwrap();
+    let r = mass(&mut s, json!({}));
+    assert!(r["without_section"]["count"].as_u64().unwrap() > 0, "{r}");
+    let bar = &r["design"]["bodies"][0];
+    assert_eq!((&bar["without_section"], &r["design"]["without_section"]), (&json!(0), &json!(0)));
+    close(&bar["mesh_volume"], &[80_000.0], 1e-9);
+    assert!(!r["warnings"].to_string().contains("body `Bar`"), "{r}");
+}
+
 #[test]
 fn the_expected_mass_agrees_within_its_tolerance_only() {
     let mut s = steel_block();

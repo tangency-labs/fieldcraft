@@ -469,6 +469,9 @@ pub struct ElementGroup {
     pub mass: RigidMass,
     /// Elements whose material has no density.
     pub without_density: usize,
+    /// Elements that would be of this body or instance and have no section: they are in none of the
+    /// values above, which are then of a part of it.
+    pub without_section: usize,
 }
 
 /// A point mass definition's copies.
@@ -647,6 +650,19 @@ pub fn model_mass(model: &Model, by: &[MassBy], mass: MassKind) -> Result<ModelM
         };
         element(e.kind, &xyz, &body, mass).map_err(|err| Error::element(*label, err))
     };
+    // The body or instance `by` puts an element in.
+    let place = |by: MassBy, label: u32| {
+        let body = bodies.get(&label).copied();
+        match by {
+            MassBy::Section => None,
+            MassBy::Body => body,
+            MassBy::BodyVolume => {
+                let dimension = model.element(label).map(|e| e.kind.dimension());
+                body.filter(|b| dimensions.get(b).copied() == dimension)
+            }
+            MassBy::Instance => body.and_then(|b| instances.get(b).copied()),
+        }
+    };
     let mut without_density: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
     in_order(items.len(), compute, |i, part| {
         let Some((label, carrier)) = items.get(i) else { return };
@@ -657,16 +673,7 @@ pub fn model_mass(model: &Model, by: &[MassBy], mass: MassKind) -> Result<ModelM
             None => without_density.entry(carrier.material).or_default().push(*label),
         }
         for (by, groups) in &mut groups {
-            let body = || bodies.get(label).copied();
-            let name = match by {
-                MassBy::Section => Some(carrier.name),
-                MassBy::Body => body(),
-                MassBy::BodyVolume => {
-                    let dimension = model.element(*label).map(|e| e.kind.dimension());
-                    body().filter(|b| dimensions.get(b).copied() == dimension)
-                }
-                MassBy::Instance => body().and_then(|b| instances.get(b).copied()),
-            };
+            let name = if *by == MassBy::Section { Some(carrier.name) } else { place(*by, *label) };
             let group = groups.entry(name).or_default();
             group.elements += 1;
             group.volume += part.mass;
@@ -677,6 +684,13 @@ pub fn model_mass(model: &Model, by: &[MassBy], mass: MassKind) -> Result<ModelM
         }
     })?;
 
+    for label in &out.without_section {
+        for (by, groups) in &mut groups {
+            if let Some(group) = place(*by, *label).and_then(|name| groups.get_mut(&Some(name))) {
+                group.without_section += 1;
+            }
+        }
+    }
     out.without_density = without_density.into_iter().map(|(name, labels)| (name.to_string(), labels)).collect();
 
     let translations = translation_kinds(planar, false);

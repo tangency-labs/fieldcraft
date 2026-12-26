@@ -1445,6 +1445,8 @@ fn design_rows(ui: &mut egui::Ui, v: &Value, units: &DisplaySystem) {
         ("Design centre", amounts(&v["center_of_mass"], Quantity::Length, units)),
         ("Mesh centre", amounts(&v["mesh_center_of_mass"], Quantity::Length, units)),
         ("Centre distance", distance),
+        // The mesh's values are then of a part of the body.
+        ("Elements without a section", v["without_section"].as_u64().filter(|n| *n > 0).map(count)),
     ];
     rows_of(ui, rows);
 }

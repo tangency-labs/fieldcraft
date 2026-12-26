@@ -43,7 +43,9 @@ the model (their mean, when the body has several materials), so it checks the me
 density. Without a density there is a volume to compare and no mass or centre. Of a body meshed with
 solids and with shells on its faces or beams along its edges, only the solids are compared: the
 elements of the highest dimension. The bodies that are meshed are also summed, and `without_mesh` names the
-others (no mesh, or none with a section).
+others (no mesh, or none with a section). `without_section` counts the elements of a body that have no
+section: they are not in its `mesh_` values, so a part of the mesh stands beside the whole body, and a
+warning names it.
 
 ## What is counted
 
