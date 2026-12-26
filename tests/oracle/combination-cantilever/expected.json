@@ -1,0 +1,262 @@
+{
+ "title": "Load combinations of a cantilever: axial force, bending about both axes and a distributed load (hex20)",
+ "kind": "theory",
+ "source": "Timoshenko and Gere, Mechanics of Materials (superposition; axial force with bending about both axes, σ = N/A + M_y z/I_y − M_z y/I_z; beam with shear deformation: δ = PL³/3EI + PL/κGA under an end force, δ = wL⁴/8EI + wL²/2κGA under a distributed load, κ = 5/6 for a rectangle); Cowper, J. Appl. Mech. 33 (1966) 335–340 for the shear coefficient",
+ "quantities": [
+  {
+   "id": "sum_sxx_high",
+   "quantity": "1.5 End − 0.8 Spread: σ_xx at mid-span at the corner (10, 1, 2)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Sum",
+     "at": [
+      [
+       10.0,
+       1.0,
+       2.0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/stress/0"
+   },
+   "value": 61.5,
+   "tolerance": {
+    "relative": 0.002
+   },
+   "reason": "beam theory leaves out how the pressure's stress through the depth changes σ_xx at the faces, by 0.02 per unit factor of Spread"
+  },
+  {
+   "id": "sum_sxx_low",
+   "quantity": "1.5 End − 0.8 Spread: σ_xx at mid-span at the corner (10, 0, 0)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Sum",
+     "at": [
+      [
+       10.0,
+       0.0,
+       0.0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/stress/0"
+   },
+   "value": 28.5,
+   "tolerance": {
+    "relative": 0.002
+   },
+   "reason": "beam theory leaves out how the pressure's stress through the depth changes σ_xx at the faces, by 0.02 per unit factor of Spread"
+  },
+  {
+   "id": "turned_sxx_high",
+   "quantity": "−0.5 End + 2 Spread: σ_xx at mid-span at the corner (10, 1, 2)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Turned",
+     "at": [
+      [
+       10.0,
+       1.0,
+       2.0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/stress/0"
+   },
+   "value": -7.5,
+   "tolerance": {
+    "relative": 0.01
+   },
+   "reason": "beam theory leaves out how the pressure's stress through the depth changes σ_xx at the faces, by 0.02 per unit factor of Spread: 0.5 % of this small sum"
+  },
+  {
+   "id": "turned_sxx_low",
+   "quantity": "−0.5 End + 2 Spread: σ_xx at mid-span at the corner (10, 0, 0)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Turned",
+     "at": [
+      [
+       10.0,
+       0.0,
+       0.0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/stress/0"
+   },
+   "value": -22.5,
+   "tolerance": {
+    "relative": 0.004
+   },
+   "reason": "beam theory leaves out how the pressure's stress through the depth changes σ_xx at the faces, by 0.02 per unit factor of Spread"
+  },
+  {
+   "id": "sum_mises",
+   "quantity": "1.5 End − 0.8 Spread: von Mises stress at the corner (10, 0, 0), from the summed tensor",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Sum",
+     "at": [
+      [
+       10.0,
+       0.0,
+       0.0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/von_mises"
+   },
+   "value": 28.5,
+   "tolerance": {
+    "relative": 0.002
+   },
+   "reason": "the magnitude of σ_xx, the only stress at this free corner; the steps' von Mises stresses, 15 and 7.5, would add to 16.5"
+  },
+  {
+   "id": "sum_tip_uz",
+   "quantity": "1.5 End − 0.8 Spread: tip deflection u_z at (20, 0.5, 1)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Sum",
+     "at": [
+      [
+       20.0,
+       0.5,
+       1.0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/2"
+   },
+   "value": -0.96528,
+   "tolerance": {
+    "relative": 0.005
+   },
+   "reason": "beam theory vs 3D elasticity: the shear coefficient and the fully clamped end change the tip deflection by about a tenth of a percent at L/h = 10"
+  },
+  {
+   "id": "sum_tip_uy",
+   "quantity": "1.5 End − 0.8 Spread: tip deflection u_y at (20, 0.5, 1)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Sum",
+     "at": [
+      [
+       20.0,
+       0.5,
+       1.0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/1"
+   },
+   "value": 1.2018,
+   "tolerance": {
+    "relative": 0.005
+   },
+   "reason": "beam theory vs 3D elasticity: the shear coefficient and the fully clamped end change the tip deflection by about a tenth of a percent at L/h = 10"
+  },
+  {
+   "id": "sum_tip_ux",
+   "quantity": "1.5 End − 0.8 Spread: axial displacement of the tip at (20, 0.5, 1)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Sum",
+     "at": [
+      [
+       20.0,
+       0.5,
+       1.0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": 0.09,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "with ν = 0 the bar stretches uniformly, which the elements hold exactly"
+  },
+  {
+   "id": "turned_tip_uz",
+   "quantity": "−0.5 End + 2 Spread: tip deflection u_z at (20, 0.5, 1)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Turned",
+     "at": [
+      [
+       20.0,
+       0.5,
+       1.0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/2"
+   },
+   "value": -0.2024,
+   "tolerance": {
+    "relative": 0.005
+   },
+   "reason": "beam theory vs 3D elasticity: the shear coefficient and the fully clamped end change the tip deflection by about a tenth of a percent at L/h = 10"
+  },
+  {
+   "id": "sum_reaction_z",
+   "quantity": "1.5 End − 0.8 Spread: total reaction z",
+   "measure": {
+    "command": "results.reactions",
+    "params": {
+     "step": "Sum"
+    },
+    "pointer": "/total/force/2"
+   },
+   "value": 1.4,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "equilibrium holds to rounding"
+  },
+  {
+   "id": "sum_moment_y",
+   "quantity": "1.5 End − 0.8 Spread: moment of the reactions about the y axis through the origin",
+   "measure": {
+    "command": "results.reactions",
+    "params": {
+     "step": "Sum"
+    },
+    "pointer": "/total/moment/1"
+   },
+   "value": -134.0,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "equilibrium holds to rounding"
+  },
+  {
+   "id": "sum_moment_z",
+   "quantity": "1.5 End − 0.8 Spread: moment of the reactions about the z axis through the origin",
+   "measure": {
+    "command": "results.reactions",
+    "params": {
+     "step": "Sum"
+    },
+    "pointer": "/total/moment/2"
+   },
+   "value": 30.0,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "equilibrium holds to rounding"
+  }
+ ]
+}

@@ -39,6 +39,7 @@ mod assembly_loads;
 pub mod bcs;
 pub mod bond;
 pub mod check;
+pub mod combinations;
 pub mod connector;
 pub mod constraints;
 pub mod contact;
@@ -85,6 +86,7 @@ pub use amplitudes::{Amplitude, AmplitudePoint, AmplitudePoints, MAX_AMPLITUDE_P
 pub use bcs::{BoundaryCondition, Dofs, MAGNETIC_POTENTIAL_DOF, MAX_PORTS, Symmetry, TEMPERATURE_DOF, Target};
 pub use bond::{Bond, Grip};
 pub use check::{Diagnostic, Resolved, ResolvedSet, Severity};
+pub use combinations::{Combination, Term};
 pub use connector::{Connector, ConnectorKind, ResolvedConnector};
 pub use constraints::{Coupling, CouplingKind, ReferencePoint};
 pub use contact::{Contact, ContactSurfaces, Friction, InitialPenetration};
@@ -120,7 +122,7 @@ pub use mesh::{
 pub use mesh_plans::{CutRole, MeshPlan, PlanCut, PlanFeature, PlanMesher, PlanRing, PlanUnmapped, RingKind};
 pub use pvt::{Pvt, PvtDomain, PvtState, TaitDomain};
 pub use relaxations::{Relaxation, RelaxationCell};
-pub use sections::{BeamProfile, BeamProperties, BeamTheory, Extent, Formulation, Integration, Section, SectionKind};
+pub use sections::{BeamProfile, BeamProperties, BeamTheory, Extent, Formulation, Integration, Section, SectionKind, held_on_axis};
 pub use seeds::{Bias, BiasToward, Divisions, Seed, SeedConstraint};
 pub use sets::Set;
 pub use sizes::{SizeControl, SizeRegion};
@@ -311,6 +313,9 @@ pub struct Model {
     /// Fatigue assessments of linear static steps, by step name ([`fatigue`]).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     fatigue: BTreeMap<String, FatigueAssessment>,
+    /// Sums of linear static steps with factors, by name ([`combinations`]).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    combinations: BTreeMap<String, Combination>,
 }
 
 /// A [`Model`] as stored, before it is checked.
@@ -399,6 +404,8 @@ struct ModelData {
     instances: Vec<PartInstance>,
     #[serde(default)]
     fatigue: BTreeMap<String, FatigueAssessment>,
+    #[serde(default)]
+    combinations: BTreeMap<String, Combination>,
 }
 
 impl TryFrom<ModelData> for Model {
@@ -541,6 +548,9 @@ impl TryFrom<ModelData> for Model {
         }
         for (step, a) in d.fatigue {
             m.set_fatigue(&step, a)?;
+        }
+        for (n, v) in d.combinations {
+            m.add_combination(&n, v)?;
         }
         Ok(m)
     }
@@ -698,6 +708,7 @@ impl Model {
             midsurfaces: self.midsurfaces.clone(),
             instances: self.instances.clone(),
             fatigue: self.fatigue.clone(),
+            combinations: self.combinations.clone(),
         }
     }
 
@@ -748,7 +759,7 @@ impl Model {
     }
 
     /// Counts of each kind of definition, for summaries.
-    pub fn definition_counts(&self) -> [(&'static str, usize); 27] {
+    pub fn definition_counts(&self) -> [(&'static str, usize); 28] {
         [
             ("sets", self.sets.len()),
             ("materials", self.materials.len()),
@@ -768,6 +779,7 @@ impl Model {
             ("fluid_domains", self.fluid_domains.len()),
             ("fluid_regions", self.fluid_regions.len()),
             ("steps", self.steps.len()),
+            ("combinations", self.combinations.len()),
             ("datums", self.datums.len()),
             ("partitions", self.partitions.len()),
             ("seeds", self.seeds.len()),

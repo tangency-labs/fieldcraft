@@ -172,7 +172,7 @@ pub fn error_class(e: &EngineError) -> &'static str {
         EngineError::FiniteVolume(_) => "finite_volume",
         EngineError::Unavailable(_) => "unavailable",
         EngineError::Internal { .. } => "internal",
-        EngineError::Context { source, .. } => error_class(source),
+        EngineError::Context { source, .. } | EngineError::Warned { source, .. } => error_class(source),
     }
 }
 

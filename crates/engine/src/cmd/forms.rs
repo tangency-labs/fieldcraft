@@ -441,6 +441,23 @@ pub const MATERIAL_SPECIFIC_VOLUME: &[Field] = &[
 pub const MATERIAL_PHASE_CHANGE: &[Field] = &[reference("name", "Material", C::Material).help("The material to change.").req(), PHASE_CHANGE.req()];
 pub const MATERIAL_FATIGUE: &[Field] = &[reference("name", "Material", C::Material).help("The material to change.").req(), FATIGUE.req()];
 
+pub const COMBINATION: &[Field] = &[
+    text("name", "Name").help("The combination's name, given where a results command takes a step.").req(),
+    rows_up_to(
+        "terms",
+        "Steps",
+        &[
+            reference("step", "Step", C::LinearStaticStep).help("A linear static step.").req(),
+            num("factor", "Factor", D::None).help("The factor its loads are taken with, of either sign.").req(),
+        ],
+        fieldcraft_model::combinations::MAX_TERMS,
+    )
+    .help("The steps added, each once, and their factors.")
+    .req(),
+    text("note", "Note").help("Where the factors come from."),
+];
+pub const COMBINATION_DELETE: &[Field] = existing!("Combination", C::Combination);
+
 const LOAD_FACTOR: Field = num("", "Load factor", D::None).help("A multiple of the step's load.");
 const COUNTING: &[(&str, &str)] = &[("repeated", "Repeated block"), ("once", "Once")];
 const STRESS_MEASURES: &[(&str, &str)] = &[("signed_von_mises", "Signed von Mises"), ("max_abs_principal", "Largest principal (signed)")];
@@ -4065,7 +4082,8 @@ pub const EXPORT_VOL: &[Field] = &[
 // ---- Solving ----
 
 const STEP: Field = reference("step", "Step", C::Step).help("The step to solve; the only one when empty.").hint("the only one");
-const SOLVED: Field = reference("step", "Step", C::SolvedStep).help("The solved step; the step shown when empty.").hint("the step shown");
+const SOLVED: Field =
+    reference("step", "Step", C::SolvedStep).help("The solved step or load combination; the step shown when empty.").hint("the step shown");
 const MAX_DOFS: Field = int("max_dofs", "Max DOFs", 1, 6_000_000).help("Cap on the degrees of freedom solved.").hint("6000000");
 const MAX_FACTOR: Field = int("max_factor_entries", "Max factor entries", 1, super::solve::FACTOR_ENTRY_CEILING as i64)
     .help("Cap on factor entries (8 bytes each): 400M by default; raise deliberately up to 2B (16 GB of values alone). Indices, workspace and other solver storage need additional memory.")

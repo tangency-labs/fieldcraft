@@ -1,0 +1,53 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "sum_mises": {
+      "band": 2.85e-8,
+      "value": 28.492257962009326
+    },
+    "sum_moment_y": {
+      "band": 1.34e-7,
+      "value": -133.99999999774
+    },
+    "sum_moment_z": {
+      "band": 3.000000000018973e-8,
+      "value": 30.00000000018973
+    },
+    "sum_reaction_z": {
+      "band": 1.4e-9,
+      "value": 1.3999999998452037
+    },
+    "sum_sxx_high": {
+      "band": 6.151526832901328e-8,
+      "value": 61.515268329013274
+    },
+    "sum_sxx_low": {
+      "band": 2.85e-8,
+      "value": 28.484731672290764
+    },
+    "sum_tip_ux": {
+      "band": 9e-11,
+      "value": 0.08999999999998609
+    },
+    "sum_tip_uy": {
+      "band": 1.2018000000000001e-9,
+      "value": 1.2017053156099755
+    },
+    "sum_tip_uz": {
+      "band": 9.6528e-10,
+      "value": -0.9651588729474552
+    },
+    "turned_sxx_high": {
+      "band": 7.538170747017539e-9,
+      "value": -7.5381707470175385
+    },
+    "turned_sxx_low": {
+      "band": 2.2500000000000003e-8,
+      "value": -22.461829256172322
+    },
+    "turned_tip_uz": {
+      "band": 2.0240000000000002e-10,
+      "value": -0.2023609667611939
+    }
+  }
+}

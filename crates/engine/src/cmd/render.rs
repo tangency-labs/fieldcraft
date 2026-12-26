@@ -206,6 +206,10 @@ fn draw_clip(s: &mut Session, render: &Render, path: &str) -> Result<Value> {
             .map(|v| v.step.clone())
             .ok_or_else(|| EngineError::Params(format!("view `{}` shows no results: give the render a `step`", render.view)))?,
     };
+    // A load combination the view could not form: say why, not that a result is missing.
+    if s.model.combination(&step).is_some() {
+        s.combine(&step)?;
+    }
     // The step's frames (one still when it has none).
     let count = match s.latest_result(&step).map(|(r, _)| r.kind()) {
         None => return Err(EngineError::Params(format!("step `{step}` has no result: solve it first"))),

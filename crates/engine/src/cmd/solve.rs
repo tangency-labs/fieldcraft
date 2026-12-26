@@ -1858,7 +1858,7 @@ pub(crate) fn probe(s: &mut Session, p: &Value) -> Result<Value> {
     let step = opt::<String>(p, "step")?.ok_or_else(|| EngineError::param("step", ProblemKind::Required))?;
     let result = s.result(&step).ok_or_else(|| {
         EngineError::Params(if s.latest_result(&step).is_some() {
-            format!("the result of step `{step}` is stale (the model changed since it was solved); solve it again")
+            s.stale_message(&step)
         } else {
             format!("step `{step}` has no result; solve it first")
         })
@@ -1910,6 +1910,14 @@ pub(crate) fn probe(s: &mut Session, p: &Value) -> Result<Value> {
         && s.model.fatigue(&step).is_some()
     {
         super::fatigue::add_to_probe(&s.model, result, &mut out);
+    }
+    // A combination has no solve whose reply says what its sum leaves out (the wall stresses of
+    // pipes when a pipe pressure acts in some of its steps only).
+    if let StepResult::Implicit(ImplicitResult::Static(r)) = result.as_ref()
+        && s.model.combination(&step).is_some()
+        && !r.warnings.is_empty()
+    {
+        out["warnings"] = json!(r.warnings);
     }
     if let (Some(found), Some(entries)) = (located, out.get_mut("nodes").and_then(Value::as_array_mut)) {
         for (entry, (_, xyz, distance)) in entries.iter_mut().zip(found) {

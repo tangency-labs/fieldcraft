@@ -348,7 +348,7 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 
 /// A unit vector with the components that are round-off of it (below [`ALONG_AXIS`]) set to zero,
 /// so a direction in a coordinate plane involves no third translation.
-fn snapped(v: [f64; 3]) -> [f64; 3] {
+pub(crate) fn snapped(v: [f64; 3]) -> [f64; 3] {
     v.map(|c| if c.abs() < ALONG_AXIS { 0.0 } else { c })
 }
 
@@ -384,7 +384,7 @@ fn order(a: &[f64; 3], b: &[f64; 3]) -> std::cmp::Ordering {
 /// The sign that makes a unit vector's first component of size at least 1/2 positive (a unit
 /// vector has one, of size 1/√3 or more): `d` and `−d` give the same canonical vector, and the
 /// sign is not decided by a component that is round-off of zero.
-fn canonical_sign(d: [f64; 3]) -> f64 {
+pub(crate) fn canonical_sign(d: [f64; 3]) -> f64 {
     match d.iter().find(|c| c.abs() >= 0.5) {
         Some(c) if *c < 0.0 => -1.0,
         _ => 1.0,

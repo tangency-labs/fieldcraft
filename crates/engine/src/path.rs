@@ -124,8 +124,8 @@ impl Plot {
         if factor == 0.0 {
             return Some(point);
         }
-        let result = session.result(&self.step)?;
-        let displacement = crate::results::displacements(result, pick).ok()?;
+        let result = self.result.upgrade()?;
+        let displacement = crate::results::displacements(&result, pick).ok()?;
         let label = self.elements.get(index).copied().flatten()?;
         let natural = self.natural.get(index).copied().flatten()?;
         let element = session.model.element(label)?;

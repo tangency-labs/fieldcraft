@@ -621,7 +621,7 @@ pub fn controls(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) 
 fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
     let mut run: Vec<(&'static str, Value)> = Vec::new();
     let mut export: Option<Value> = None;
-    let steps: Vec<(String, bool)> = app.session.result_steps().map(|(n, c)| (n.to_string(), c)).collect();
+    let steps: Vec<(String, bool)> = app.session.result_names().map(|(n, c)| (n.to_string(), c)).collect();
     kit::row(ui, "Step", |ui| {
         kit::bounded_dropdown_menu(ui, "fc_results_step", &plot.view.step, ui.available_width(), |ui| {
             for (name, current) in &steps {

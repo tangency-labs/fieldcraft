@@ -381,6 +381,17 @@ impl Extent {
     }
 }
 
+/// The translations (0 to 2 for X, Y and Z, with their names) that symmetry holds at zero at a
+/// node at `xyz` of an axisymmetric model, in every step and without a support: a node on the axis
+/// (x = 0) cannot move radially, nor around the axis with `twist` (u_θ is continuous through r = 0).
+pub fn held_on_axis(xyz: [f64; 3], twist: bool) -> &'static [(usize, &'static str)] {
+    match (xyz[0] == 0.0, twist) {
+        (false, _) => &[],
+        (true, false) => &[(0, "radial")],
+        (true, true) => &[(0, "radial"), (2, "hoop")],
+    }
+}
+
 impl SectionKind {
     /// The element dimension this section applies to.
     pub fn dimension(&self) -> u8 {
