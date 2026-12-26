@@ -19,7 +19,7 @@ use fieldcraft_lbm::solve::{FluidResult, FluidStats, Frame};
 use fieldcraft_lbm::voxel::Grid;
 use fieldcraft_lbm::{Limits, PortProperties};
 use fieldcraft_model::units::Quantity;
-use fieldcraft_model::{BoxFace, FaceCondition};
+use fieldcraft_model::{BoxFace, FaceCondition, progress};
 use serde_json::{Value, json};
 
 use super::{MARKER, Marker, MarkerGas, nearest};
@@ -214,6 +214,7 @@ fn joined(parts: &[PathBuf], sizes: &[usize], rel: &Path, vector: bool, budget: 
     let all = usize::try_from(cells).map_err(|_| EngineError::invalid("path", "more OpenFOAM cells than this machine addresses"))?;
     let (mut scalars, mut vectors) = if vector { (Vec::new(), Vec::with_capacity(all)) } else { (Vec::with_capacity(all), Vec::new()) };
     for (part, &n) in parts.iter().zip(sizes) {
+        progress::check()?;
         let path = part.join(rel);
         let f = field(&path, Count::Exactly(n), budget.file_cap(held))?;
         let missing = || EngineError::invalid("path", format!("{}: not a {} field", path.display(), if vector { "vector" } else { "scalar" }));
@@ -331,6 +332,7 @@ fn read(s: &mut Session, p: &Value) -> Result<Value> {
     let mut centres = Vec::new();
     let mut sizes = Vec::with_capacity(parts.len());
     for part in &parts {
+        progress::check()?;
         let held = (centres.len() as u64).saturating_mul(BUCKETED_CELL_BYTES);
         let fits = budget.room(held).map_or(MAX_OPENFOAM_CELLS, |r| usize::try_from(r / BUCKETED_CELL_BYTES).unwrap_or(usize::MAX));
         let left = MAX_OPENFOAM_CELLS.min(fits).saturating_sub(centres.len());
@@ -458,7 +460,7 @@ fn read(s: &mut Session, p: &Value) -> Result<Value> {
         lattice_velocity: 0.0,
         mach: max_mach,
         cell_updates: 0,
-        backend: format!("openfoam ({})", marker.solver),
+        backend: format!("{}({})", fieldcraft_lbm::solve::OPENFOAM, marker.solver),
         tau_thermal: None,
         eddy_viscosity_ratio: None,
         frozen: None,

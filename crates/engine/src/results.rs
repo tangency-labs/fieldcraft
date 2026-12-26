@@ -23,6 +23,7 @@ use crate::{EngineError, Result, Session, StepResult};
 
 /// Loads and reactions balance when they differ by less than this fraction of the largest.
 pub use fieldcraft_fv::result::StopReason;
+pub use fieldcraft_lbm::solve::Origin;
 pub use fieldcraft_lbm::{ComponentCheck, FluidResult, Peak};
 pub use fieldcraft_solver::system::BALANCE_TOLERANCE;
 

@@ -827,6 +827,9 @@ pub(crate) mod tests {
             &json!({"domain": "Tank", "face": "x_max", "width": 2, "reflection": 0.01, "reference_velocity": [0.01, 0, 0]}),
         )
         .unwrap();
+        // The check says so before the solve does (#1166).
+        let check = s.execute("model.check", &json!({})).unwrap();
+        assert!(check["diagnostics"].to_string().contains("absorbing layers (preview)"), "{check}");
         let e = s.execute("solve.fluid", &json!({})).unwrap_err().to_string();
         assert!(e.contains("not supported yet") && e.contains("absorbing layers"), "{e}");
     }

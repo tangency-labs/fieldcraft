@@ -261,6 +261,16 @@ fn fresh(command: &str) -> bool {
     matches!(command, "file.open" | "file.recover" | "file.sample" | "deck.read")
 }
 
+/// Reads a solved OpenFOAM case back as a step's result.
+pub(crate) const READ_CASE: &str = "results.openfoam";
+/// Writes a step as an OpenFOAM case.
+const WRITE_CASE: &str = "deck.openfoam";
+
+/// Whether `command` writes a case for OpenFOAM or reads one back: a background job whose reply shows whole.
+fn on_case(command: &str) -> bool {
+    [READ_CASE, WRITE_CASE].contains(&command)
+}
+
 /// Commands a form runs in the background: they can take a while on a large part.
 pub const BACKGROUND: &[&str] = &[
     "results.import.vtu",
@@ -281,6 +291,8 @@ pub const BACKGROUND: &[&str] = &[
     "geometry.export.step",
     "geometry.partition",
     "results.path",
+    READ_CASE,
+    WRITE_CASE,
 ];
 
 /// Most entries the recent-files list keeps, and the longest path it keeps.
@@ -1020,7 +1032,7 @@ pub(crate) fn off_thread(name: String, work: impl FnOnce() + Send + 'static) {
 type Work = Box<dyn FnOnce() + Send>;
 
 /// What a background job sends back: the command's reply and what it made, or why it failed.
-type Finished = Result<(Value, Product), String>;
+type Finished = Result<(Value, Product), crate::Failure>;
 
 /// What a successful background job hands the window.
 enum Product {
@@ -1072,7 +1084,7 @@ fn spawn(
             let mut s = session;
             let watched = progress.clone();
             #[allow(clippy::disallowed_methods, reason = "the job's worker thread")]
-            let r = fieldcraft_model::progress::scoped(Some(progress), || s.execute(command, &params)).map_err(|e| e.to_string());
+            let r = fieldcraft_model::progress::scoped(Some(progress), || s.execute(command, &params)).map_err(|e| crate::Failure::of(e, false));
             // A command that only reads the model does not return a whole session: the copy is dropped here, on the worker,
             // not in a frame.
             let r = r.map(|v| match command {
@@ -1736,7 +1748,7 @@ impl ModelApp {
         let Some(l) = self.loading.take() else { return false };
         let reply = match &outcome {
             Some(Ok((v, _))) => json!({"ok": true, "result": v}),
-            Some(Err(e)) => json!({"ok": false, "error": e}),
+            Some(Err(e)) => json!({"ok": false, "error": e.message}),
             None => json!({"ok": false, "error": format!("{}: stopped unexpectedly", l.title)}),
         };
         // Another result's fields took the place of a chosen contour's before it could be drawn: they are calculated
@@ -1792,8 +1804,11 @@ impl ModelApp {
                     _ => self.take_opened(opened),
                 }
             }
-            Some(Err(e)) => {
-                let e = self.in_words(&e);
+            Some(Err(crate::Failure { message, refused })) => {
+                // A form's own job words the field it refused as the form does, and marks it there.
+                let from_form = self.dialog.as_ref().is_some_and(|d| l.form == Some((d.command, d.opening)));
+                let refused = refused.filter(|_| from_form);
+                let e = self.in_words(refused.as_ref().map_or(message.as_str(), |(_, problem)| problem.as_str()));
                 if l.command == CONTOUR {
                     self.drop_contour(l.automatic, &l.params);
                 }
@@ -1802,6 +1817,9 @@ impl ModelApp {
                 self.record(l.command, crate::command_label(l.command), e.clone(), crate::components::Tone::Error, crate::study::Follow::Nothing);
                 if let Some(d) = self.dialog.as_mut().filter(|d| l.form == Some((d.command, d.opening))) {
                     d.error = Some(e);
+                    // A field changed while the job ran is not marked: the refusal was of the old value.
+                    let now = serde_json::from_str::<Value>(&d.text).ok();
+                    d.refused = refused.filter(|(name, _)| now.as_ref().is_some_and(|now| now.get(name) == l.params.get(name)));
                 }
             }
             None => {
@@ -1836,6 +1854,8 @@ impl ModelApp {
         session.default_units = self.session.default_units.clone();
         session.spacemouse = self.session.spacemouse;
         let result = self.result_on_show();
+        // A case read while the default units changed replies in the old ones, which the panel would label anew.
+        let stale_numbers = o.command == READ_CASE && session.units().label() != self.session.units().label();
         let old = std::mem::replace(&mut self.session, session);
         off_thread("fieldcraft drop".into(), move || drop(old));
         self.model_changed();
@@ -1885,14 +1905,16 @@ impl ModelApp {
             });
         }
         // A reply that needs the user's attention (Line Mesh's crossings, unjoined ends, skipped
-        // curves) shows whole in the context panel, as when it runs on the window's thread.
-        if crate::message::keeps_report(o.command, &o.reply) {
+        // curves) shows whole in the context panel, as when it runs on the window's thread; so does how to run a written
+        // case, with its patches and notes, and the source and frames of one read back.
+        if !stale_numbers && (crate::message::keeps_report(o.command, &o.reply) || on_case(o.command)) {
             crate::context::opened(self, crate::context::Opened::Reply);
             self.reply = Some(crate::reply::Reply {
                 command: o.command.into(),
                 label: crate::command_label(o.command).into(),
-                params: json!({}),
+                params: o.params.clone(),
                 value: o.reply.clone(),
+                // A case is written only to a new or empty directory; one is read again from its form, in the background.
                 can_rerun: false,
             });
         }
@@ -3624,6 +3646,13 @@ pub(crate) mod tests {
             finished("mesh.hex.extrude", "Extrude to Surface done", "0.4 s", &extruded, &units),
             "480 hex8 elements, min scaled Jacobian 0.91 in 0.4 s"
         );
+        // An OpenFOAM case, written or read back, runs as a job too (#1166).
+        for command in [READ_CASE, WRITE_CASE] {
+            assert!(is_long(command) && on_case(command) && fieldcraft_engine::find_command(command).is_some(), "{command}");
+        }
+        assert!(!on_case("deck.write") && !on_case("results.path"));
+        let case = serde_json::json!({"ok": true, "result": {"path": "/tmp/channel", "solver": "pimpleFoam"}});
+        assert_eq!(finished("deck.openfoam", "OpenFOAM Case done", "0.3 s", &case, &units), "Wrote channel (OpenFOAM, pimpleFoam) in 0.3 s");
     }
 
     /// A file opened from its form reads as a dropped one does, with what it holds: "Opened

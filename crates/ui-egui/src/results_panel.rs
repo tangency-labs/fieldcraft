@@ -6,7 +6,9 @@
 //! units ([`Plot::units`]): the result is stored in SI and converted here as it is shown.
 
 use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke, pos2, vec2};
-use fieldcraft_engine::results::{ComponentCheck, Field, FluidResult, Kind, Quantity, shown as shown_in, true_scale, unit_of, with_unit as titled};
+use fieldcraft_engine::results::{
+    ComponentCheck, Field, FluidResult, Kind, Origin, Quantity, shown as shown_in, true_scale, unit_of, with_unit as titled,
+};
 use fieldcraft_explicit::{Energies, ExplicitResult};
 use serde_json::{Value, json};
 
@@ -727,6 +729,7 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
         });
         kit::status_line(ui, &format!("t = {}", with_unit(number(at), unit_of(Quantity::Time, &plot.units).as_deref())), kit::StatusTone::Dim);
         if let Kind::Fluid(f) = plot.result.kind() {
+            run_section(ui, f, &plot.units);
             component_limits(ui, f, &plot.units);
             port_transport(ui, f, plot.pick, &plot.units);
         }
@@ -1522,6 +1525,63 @@ fn heat_flows(ui: &mut egui::Ui, flows: &Value, units: &fieldcraft_model::Displa
     }
     row(ui, "Prescribed temperatures", flows["reactions"].as_f64());
     row(ui, "Imbalance", flows["imbalance"].as_f64());
+}
+
+/// How a fluid step was solved, or read from an OpenFOAM case, as labelled values: what the
+/// results keep of the run, so a reopened model says it too.
+pub(crate) fn run_rows(f: &FluidResult, units: &fieldcraft_model::DisplaySystem) -> Vec<(&'static str, String)> {
+    let s = &f.stats;
+    let time = |t: f64| with_unit(number(shown_in(Quantity::Time, t, units)), unit_of(Quantity::Time, units).as_deref());
+    let cells = format!("{} of {} are fluid", count(s.fluid_cells as u64), count(s.cells as u64));
+    if let Origin::OpenFoam(solver) = s.origin() {
+        let mut rows = vec![("Read from", format!("OpenFOAM {solver}")), ("Cells", cells), ("End time", time(s.end_time))];
+        // An incompressible case has no Mach number.
+        if s.mach > 0.0 {
+            rows.push(("Max Mach (U/c)", number(s.mach)));
+        }
+        return rows;
+    }
+    let solved_on = match s.origin() {
+        Origin::Cpu => "CPU".to_string(),
+        Origin::Gpu(adapter) => format!("GPU: {adapter}"),
+        Origin::OpenFoam(name) | Origin::Other(name) => name.to_string(),
+    };
+    let mut rows = vec![("Solved on", solved_on)];
+    if let Some(r) = &f.steady {
+        let ended = match r.reason.name() {
+            "max_time" => "at the step's full length",
+            other => other,
+        };
+        rows.push(("Ended", ended.into()));
+    }
+    rows.extend([
+        ("Cells", cells),
+        ("Time steps", count(s.steps)),
+        ("Time step", time(s.time_step)),
+        ("End time", time(s.end_time)),
+        ("Mach (estimate)", number(s.mach)),
+        ("Relaxation time \u{3c4}", number(s.tau_plus)),
+    ]);
+    if let Some(tau) = s.tau_thermal {
+        rows.push(("Thermal relaxation time", number(tau)));
+    }
+    if let Some(ratio) = s.eddy_viscosity_ratio {
+        rows.push(("Max eddy viscosity ratio", number(ratio)));
+    }
+    rows
+}
+
+/// The run behind the fluid results ([`run_rows`]) with its warnings; open when there are any.
+fn run_section(ui: &mut egui::Ui, f: &FluidResult, units: &fieldcraft_model::DisplaySystem) {
+    // Folded or not is remembered for this result alone: another's warnings show.
+    kit::section(ui, ("fc_results_run", std::ptr::from_ref(f) as usize), "Run", !f.warnings.is_empty(), |ui| {
+        for (label, text) in run_rows(f, units) {
+            kit::value_row(ui, label, &text);
+        }
+        for (i, w) in f.warnings.iter().enumerate() {
+            kit::check_status_line(ui, &format!("fc_results_run_warning:{i}"), w, kit::CheckStatus::Warning);
+        }
+    });
 }
 
 /// Directional open-face transport from the displayed fluid frame.
