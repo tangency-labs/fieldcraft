@@ -175,3 +175,11 @@ fn partition_cells_and_plan_apply_stop_and_change_nothing() {
     cancel(&mut s, "mesh.cells", cells, Some("Refinement round"));
     assert!(s.model.nodes().is_empty());
 }
+
+/// The section solver runs on the thread pool with its own job's reporter, so its own cancel
+/// reaches it (and no other job's does).
+#[test]
+fn a_section_computation_is_cancelled_by_its_own_job() {
+    let square = json!({"outline": [[0, 0], [10, 0], [10, 10], [0, 10]], "size": 1});
+    cancel(&mut Session::default(), "model.section.compute", square, None);
+}
