@@ -20,7 +20,11 @@
 //! enough elements round it that none spans across it, growing away from it by at most
 //! [`ShellOptions::growth`] per unit length; split and collapse read it per edge, as in the
 //! adaptive remeshing of Dunyach, Vanderhaeghe, Barthe and Botsch (*Adaptive remeshing for
-//! real-time mesh deformation*, Eurographics 2013 short papers).
+//! real-time mesh deformation*, Eurographics 2013 short papers). A size control wholly inside a
+//! triangle, that growth hides from the triangle's edges, is found by a Lipschitz bound on the
+//! length field ([`Work::hides_control`]) and the triangle's longest edge split (M.-C. Rivara,
+//! *Algorithms for refining triangular grids suitable for adaptive and multigrid techniques*,
+//! IJNME 20(4):745–756, 1984); a collapse never hides one again.
 //! Last, edges inside faces are flipped
 //! to the Delaunay criterion (the two angles facing an edge add up to at most 180°; Lawson,
 //! *Software for C¹ surface interpolation*, Mathematical Software III, Academic Press 1977), which
@@ -106,9 +110,9 @@ pub use order::ExactGeometry;
 use segments::Segments;
 
 use crate::predicates::Sign;
-use crate::size::SizeField;
+use crate::size::{LocalSize, Region, RegionSize, SizeField};
 use crate::surface::weld::weld;
-use crate::tet::geometry::{AnalyticSurface, GradedSize, Tessellation};
+use crate::tet::geometry::{AnalyticSurface, GradedSize, Tessellation, Tree, closest_on_segment, closest_on_triangle};
 use crate::vec3::{add, cross, dist, dot, mid, norm, scale, sub};
 use crate::{Error, Result};
 
@@ -120,6 +124,9 @@ pub const MAX_PASSES: usize = 50;
 pub const DEFAULT_CORNER_ANGLE: f64 = 30.0; // degrees
 pub const DEFAULT_PASSES: usize = 8;
 pub const DEFAULT_MAX_ELEMENTS: usize = 1_000_000;
+/// The most pieces of a triangle [`Work::hides_control`] looks at: a control it has not found by
+/// then dips below what the edges read by less than the growth over a small part of the triangle.
+const HIDDEN_TRIES: usize = 256;
 /// Sub-passes of one operation (split or collapse) in a pass; each makes a set of operations that
 /// do not touch each other.
 const MAX_SUBPASSES: usize = 64;
@@ -199,6 +206,12 @@ pub struct ShellOptions {
     /// would fold ([`corners`]); nothing without one. Either order. Not with held curves. Off by
     /// default: it moves the nodes of every first-order mesh with curved edges.
     pub project_corners: bool,
+    /// Local sizes (`mesh.size.set`'s face, box and sphere controls, in the surface's units):
+    /// the length at a point is at most each one's size plus its own growth rate, or else `growth`, times the distance to it,
+    /// as in the tet and hex meshers. With quadrilaterals, a face one refines is meshed by the
+    /// free method, not as a grid ([`ShellReport::left_out`]). The field method's lattice has one
+    /// spacing, so a control that refines the surface is refused there.
+    pub locals: Vec<LocalSize>,
 }
 
 /// A curve [`shell_mesh`] keeps as given ([`ShellOptions::held`]).
@@ -267,6 +280,7 @@ impl Default for ShellOptions {
             order: 1,
             project_midside: false,
             project_corners: false,
+            locals: Vec::new(),
         }
     }
 }
@@ -564,6 +578,9 @@ struct Work<'a> {
     size: f64,
     /// The target length ([`length_field`]).
     lengths: GradedSize,
+    /// The local sizes evaluated exactly ([`exact_field`]), so a control finer than the
+    /// background grid's cell keeps its size: the target length is the smaller of the two.
+    exact: Option<LocalLengths>,
     /// The held edges ([`ShellOptions::held`]) by vertices (low, high), with their midpoints.
     held: std::collections::BTreeMap<(u32, u32), Option<P>>,
     /// The held curves, each edge's curve, and every node of them (never moved or removed).
@@ -574,7 +591,337 @@ struct Work<'a> {
     /// recombined ones and the triangles left.
     halve: bool,
     max_elements: usize,
+    /// The faces a local size refines below the remesh length somewhere: meshed by the free
+    /// method, which follows the length field, not as grids of even counts.
+    refined: std::collections::BTreeSet<u32>,
     report: ShellReport,
+}
+
+/// The faces of `surface` (points, triangles, each triangle's face) where one of `locals`, with
+/// its own growth rate or else `growth`, asks for less than `remesh` somewhere: `scale_up` takes the controls'
+/// element sizes to the remesh's lengths (twice for quadrilaterals), as [`length_field`] does.
+/// A control asks for less within `reach = (remesh − size) / rate` of its region, so a face
+/// is refined when one of its triangles comes that close to the region ([`region_to_triangle`]),
+/// at its vertices or inside (a small sphere in the middle of a large face). Controls not finer
+/// than `remesh` are skipped before any distance.
+fn refined_faces(
+    remesh: f64,
+    scale_up: f64,
+    growth: f64,
+    surface: (&[P], &[[u32; 3]], &[u32]),
+    locals: &[LocalSize],
+) -> std::collections::BTreeSet<u32> {
+    let (points, tris, face) = surface;
+    let mut out = std::collections::BTreeSet::new();
+    // Each refining control with its reach and its region's bounds grown by it.
+    let reaching: Vec<(&Region, f64, P, P)> = locals
+        .iter()
+        .filter_map(|l| {
+            // As `LocalSize::scaled`, without a copy of the region.
+            let (region, h, g) = (&l.region, l.size * scale_up, l.growth.unwrap_or(growth) * scale_up);
+            if !(h > 0.0 && h < remesh && g > 0.0 && g.is_finite()) {
+                return None;
+            }
+            let reach = (remesh - h) / g;
+            let (lo, hi) = region.bounds();
+            (reach.is_finite() && (0..3).all(|k| lo[k] <= hi[k])).then(|| (region, reach, lo.map(|c| c - reach), hi.map(|c| c + reach)))
+        })
+        .collect();
+    if reaching.is_empty() {
+        return out;
+    }
+    for (t, &f) in tris.iter().zip(face) {
+        if out.contains(&f) {
+            continue;
+        }
+        let (Some(&p0), Some(&p1), Some(&p2)) = (points.get(t[0] as usize), points.get(t[1] as usize), points.get(t[2] as usize)) else { continue };
+        let tri = [p0, p1, p2];
+        let (tlo, thi) = triangle_bounds(&tri);
+        if reaching.iter().any(|&(region, reach, lo, hi)| overlaps((tlo, thi), (lo, hi)) && region_to_triangle(region, &tri, reach) < reach) {
+            out.insert(f);
+        }
+    }
+    out
+}
+
+/// A triangle's bounding box.
+fn triangle_bounds(t: &[P; 3]) -> (P, P) {
+    ([0, 1, 2].map(|k| t[0][k].min(t[1][k]).min(t[2][k])), [0, 1, 2].map(|k| t[0][k].max(t[1][k]).max(t[2][k])))
+}
+
+/// Whether two boxes overlap.
+fn overlaps(a: (P, P), b: (P, P)) -> bool {
+    (0..3).all(|k| a.0[k] <= b.1[k] && b.0[k] <= a.1[k])
+}
+
+/// The distance from `region` to triangle `t`, for distances below `reach`. Exact for a sphere.
+/// Two convex polytopes are closest at a vertex of one and the other, or at an edge of each,
+/// unless they meet: a box is zero away when a triangle edge passes through it or a box edge
+/// through the triangle, else the least of the vertices' distances to the other and the edges'
+/// to each other; a surface likewise per triangle ([`triangle_distance`]), over its triangles
+/// within `reach` of `t`'s bounds.
+fn region_to_triangle(region: &Region, t: &[P; 3], reach: f64) -> f64 {
+    match region {
+        Region::Sphere { center, radius } => (dist(*center, closest_on_any_triangle(*center, t)) - radius).max(0.0),
+        Region::Box { lo, hi } => box_to_triangle(*lo, *hi, t),
+        Region::Triangles(tris) => {
+            let (tlo, thi) = triangle_bounds(t);
+            let near = (tlo.map(|x| x - reach), thi.map(|x| x + reach));
+            let mut best = f64::INFINITY;
+            for u in tris {
+                if best < reach {
+                    break;
+                }
+                if overlaps(triangle_bounds(u), near) {
+                    best = best.min(triangle_distance(t, u));
+                }
+            }
+            best
+        }
+    }
+}
+
+/// The closest point on triangle `t`, which may have no area: there [`closest_on_triangle`] can
+/// divide nothing by nothing, and the nearest point of the edges, which cover the triangle, is
+/// taken. Finite for finite corners, so no triangle upsets a search for the nearest.
+fn closest_on_any_triangle(p: P, t: &[P; 3]) -> P {
+    let q = closest_on_triangle(p, t[0], t[1], t[2]);
+    if q.iter().all(|x| x.is_finite()) {
+        return q;
+    }
+    let on = triangle_edges(t).map(|(a, b)| closest_on_segment(p, a, b));
+    on.into_iter().min_by(|x, y| dist(p, *x).total_cmp(&dist(p, *y))).unwrap_or(t[0])
+}
+
+/// A triangle's edges.
+fn triangle_edges(t: &[P; 3]) -> [(P, P); 3] {
+    [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])]
+}
+
+/// The distance from box `lo`–`hi` to triangle `t` ([`region_to_triangle`]).
+fn box_to_triangle(lo: P, hi: P, t: &[P; 3]) -> f64 {
+    let corner = |i: usize| [0, 1, 2].map(|k| if i & (1 << k) == 0 { lo[k] } else { hi[k] });
+    // The box's twelve edges: from each corner along each axis it is at the low end of.
+    let edges: Vec<(P, P)> =
+        (0..8).flat_map(|i| (0..3).filter(move |k| i & (1 << k) == 0).map(move |k| (i, i | (1 << k)))).map(|(i, j)| (corner(i), corner(j))).collect();
+    let meets =
+        triangle_edges(t).iter().any(|&(p, q)| segment_meets_box(p, q, lo, hi)) || edges.iter().any(|&(p, q)| segment_meets_triangle(p, q, t));
+    if meets {
+        return 0.0;
+    }
+    let boxed = Region::Box { lo, hi };
+    let mut best = t.iter().map(|&v| boxed.distance(v)).fold(f64::INFINITY, f64::min);
+    for c in (0..8).map(corner) {
+        best = best.min(dist(c, closest_on_any_triangle(c, t)));
+    }
+    for (p, q) in triangle_edges(t) {
+        for &(r, s) in &edges {
+            best = best.min(segment_distance(p, q, r, s));
+        }
+    }
+    best
+}
+
+/// The distance between triangles `t` and `u`: zero when they meet (an edge of one through the
+/// other, or edges that cross in one plane, both decided exactly; coplanar ones otherwise meet
+/// with a vertex of one inside the other, which the distances find), else the least of the
+/// vertex-to-triangle and edge-to-edge distances.
+fn triangle_distance(t: &[P; 3], u: &[P; 3]) -> f64 {
+    let through = |x: &[P; 3], y: &[P; 3]| triangle_edges(x).iter().any(|&(p, q)| segment_meets_triangle(p, q, y));
+    let crossing = || triangle_edges(t).iter().any(|&(p, q)| triangle_edges(u).iter().any(|&(r, s)| exact::coplanar_crossing([p, q], [r, s])));
+    if through(t, u) || through(u, t) || crossing() {
+        return 0.0;
+    }
+    let mut best = f64::INFINITY;
+    for &v in t {
+        best = best.min(dist(v, closest_on_any_triangle(v, u)));
+    }
+    for &w in u {
+        best = best.min(dist(w, closest_on_any_triangle(w, t)));
+    }
+    for (p, q) in triangle_edges(t) {
+        for (r, s) in triangle_edges(u) {
+            best = best.min(segment_distance(p, q, r, s));
+        }
+    }
+    best
+}
+
+/// Whether segment `p`–`q` meets triangle `t` off its plane: its ends not strictly on one side
+/// and its line through the triangle (touching counts), by the exact orientations
+/// ([`exact::facing`]). A segment in the triangle's plane does not count.
+fn segment_meets_triangle(p: P, q: P, t: &[P; 3]) -> bool {
+    let (sp, sq) = (exact::facing(*t, p), exact::facing(*t, q));
+    if sp == sq {
+        return false;
+    }
+    let [a, b, c] = *t;
+    let around = [exact::facing([p, q, a], b), exact::facing([p, q, b], c), exact::facing([p, q, c], a)];
+    !(around.contains(&Sign::Positive) && around.contains(&Sign::Negative))
+}
+
+/// Whether segment `p`–`q` meets box `lo`–`hi` (Liang & Barsky 1984: the segment's parameter
+/// range clipped to each axis's slab).
+fn segment_meets_box(p: P, q: P, lo: P, hi: P) -> bool {
+    let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
+    for k in 0..3 {
+        let d = q[k] - p[k];
+        if d == 0.0 {
+            if !(lo[k]..=hi[k]).contains(&p[k]) {
+                return false;
+            }
+            continue;
+        }
+        let (a, b) = ((lo[k] - p[k]) / d, (hi[k] - p[k]) / d);
+        t0 = t0.max(a.min(b));
+        t1 = t1.min(a.max(b));
+        if t0 > t1 {
+            return false;
+        }
+    }
+    true
+}
+
+/// The distance between segments `p1`–`q1` and `p2`–`q2`: the closest points of their lines,
+/// each clamped to its segment and the other recomputed (Ericson, *Real-Time Collision
+/// Detection*, 2005, §5.1.9). The lines' closest points come from the cross product of the
+/// directions, `s = ((p2 − p1) × d2) · n / |n|²` with `n = d1 × d2`, whose square is Ericson's
+/// `a e − b²` without the cancellation that loses it between long, nearly parallel segments.
+fn segment_distance(p1: P, q1: P, p2: P, q2: P) -> f64 {
+    let (d1, d2, r) = (sub(q1, p1), sub(q2, p2), sub(p1, p2));
+    let (a, e, f) = (dot(d1, d1), dot(d2, d2), dot(d2, r));
+    let (s, t) = if !(a > 0.0 || e > 0.0) {
+        (0.0, 0.0)
+    } else if !(a > 0.0) {
+        (0.0, (f / e).clamp(0.0, 1.0))
+    } else {
+        let c = dot(d1, r);
+        if !(e > 0.0) {
+            ((-c / a).clamp(0.0, 1.0), 0.0)
+        } else {
+            let b = dot(d1, d2);
+            let n = cross(d1, d2);
+            let nn = dot(n, n);
+            let s = if nn > 0.0 { (dot(cross(d2, r), n) / nn).clamp(0.0, 1.0) } else { 0.0 };
+            let t = (b * s + f) / e;
+            if t < 0.0 {
+                ((-c / a).clamp(0.0, 1.0), 0.0)
+            } else if t > 1.0 {
+                (((b - c) / a).clamp(0.0, 1.0), 1.0)
+            } else {
+                (s, t)
+            }
+        }
+    };
+    dist(add(p1, scale(d1, s)), add(p2, scale(d2, t)))
+}
+
+/// The most triangles a surface control may have for [`exact_field`] to go through them all at
+/// every length query; larger ones (a body control's whole surface) are searched with a tree
+/// ([`TreeSurface`]).
+const EXACT_TRIANGLES: usize = 512;
+
+/// A large surface control evaluated exactly: its triangles in a bounding-box tree
+/// ([`crate::tet::geometry::Tree`]), so a query looks at the few near its closest point.
+struct TreeSurface {
+    size: f64,
+    growth: f64,
+    /// How far from the surface the control asks for less than the remesh length, and the
+    /// surface's bounds grown by it.
+    reach: f64,
+    lo: P,
+    hi: P,
+    tris: Vec<[P; 3]>,
+    tree: Tree,
+}
+
+impl TreeSurface {
+    fn new(tris: &[[P; 3]], size: f64, growth: f64, reach: f64) -> Result<TreeSurface> {
+        if u32::try_from(tris.len()).is_err() {
+            return Err(Error::Limit(format!("a size control's surface has {} triangles; the limit is {}", tris.len(), u32::MAX)));
+        }
+        let boxes: Vec<(P, P)> = tris.iter().map(triangle_bounds).collect();
+        let (lo, hi) = boxes.iter().fold(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]), |(lo, hi), (a, b)| {
+            ([0, 1, 2].map(|k| lo[k].min(a[k])), [0, 1, 2].map(|k| hi[k].max(b[k])))
+        });
+        let tree = Tree::build(&boxes);
+        Ok(TreeSurface { size, growth, reach, lo: lo.map(|x| x - reach), hi: hi.map(|x| x + reach), tris: tris.to_vec(), tree })
+    }
+
+    /// The control's length at `p`, its size plus the growth times the distance to its surface;
+    /// infinity beyond its reach, where it asks for no less than the remesh length.
+    fn length(&self, p: P) -> f64 {
+        if (0..3).any(|k| !(self.lo[k]..=self.hi[k]).contains(&p[k])) {
+            return f64::INFINITY;
+        }
+        let to = |t: u32| match self.tris.get(t as usize) {
+            Some(x) => {
+                let q = closest_on_any_triangle(p, x);
+                let d = sub(p, q);
+                (dot(d, d), [q[0], q[1], q[2], 0.0])
+            }
+            None => (f64::INFINITY, [f64::INFINITY; 4]),
+        };
+        let d = self.tree.nearest4(p, &|_| true, &to).map_or(f64::INFINITY, |[x, y, z, _]| dist(p, [x, y, z]));
+        if d <= self.reach { self.size + self.growth * d } else { f64::INFINITY }
+    }
+}
+
+/// The local sizes evaluated exactly at each length query ([`exact_field`]).
+struct LocalLengths {
+    /// Boxes, spheres and surfaces of at most [`EXACT_TRIANGLES`] triangles.
+    small: Option<RegionSize>,
+    /// Larger surfaces.
+    large: Vec<TreeSurface>,
+    /// How fast the lengths grow with the distance, at most: the largest of the controls' rates.
+    growth: f64,
+}
+
+impl LocalLengths {
+    fn size(&self, p: P) -> f64 {
+        let small = self.small.as_ref().map_or(f64::INFINITY, |f| f.size(p));
+        self.large.iter().map(|s| s.length(p)).fold(small, f64::min)
+    }
+}
+
+/// The local sizes (in the remesh's lengths, as [`length_field`] takes them) that refine
+/// `remesh`, evaluated exactly (no grid) wherever they refine it: boxes, spheres and surfaces of
+/// at most [`EXACT_TRIANGLES`] triangles by [`RegionSize`], larger surfaces by [`TreeSurface`].
+/// The background grid's cell can be much larger than a small control (it is at least
+/// `diag / 128` and grows to keep [`crate::tet::geometry::MAX_GRID_NODES`]): interpolating
+/// between its nodes loses the control's size at the control and exceeds its growth away from
+/// it. `None` when no control refines; a size that is not finite and positive is an error.
+fn exact_field(remesh: f64, scale_up: f64, growth: f64, locals: &[LocalSize]) -> Result<Option<LocalLengths>> {
+    let shared = growth * scale_up;
+    // The fastest of the rates the lengths grow at: the bound of all of them.
+    let mut fastest = shared;
+    let mut small = Vec::new();
+    let mut large = Vec::new();
+    for l in locals {
+        let (h, g) = (l.size * scale_up, l.growth.map_or(shared, |own| own * scale_up));
+        if h < remesh {
+            fastest = fastest.max(g);
+        }
+        match &l.region {
+            Region::Triangles(t) if t.len() > EXACT_TRIANGLES => {
+                fieldcraft_model::check_coordinates(t.as_flattened().as_flattened())?;
+                if !(l.size > 0.0 && h.is_finite()) {
+                    return Err(Error::invalid(crate::message!["a local size must be finite and positive, got ", crate::message::length(l.size)]));
+                }
+                if !(g > 0.0 && g.is_finite()) {
+                    return Err(Error::Invalid(format!("a local size's growth rate must be finite and positive, got {}", g / scale_up)));
+                }
+                let reach = (remesh - h) / g;
+                if h < remesh && reach.is_finite() {
+                    large.push(TreeSurface::new(t, h, g, reach)?);
+                }
+            }
+            _ => small.push(l.scaled(scale_up)),
+        }
+    }
+    let field = RegionSize::new(remesh, shared, small)?;
+    let small = (!field.is_uniform()).then_some(field);
+    Ok((small.is_some() || !large.is_empty()).then_some(LocalLengths { small, large, growth: fastest }))
 }
 
 /// The remesh's target length: `remesh` (the size, twice it for quadrilaterals), less near
@@ -596,6 +943,7 @@ fn length_field(
     surface: (&[P], &[[u32; 3]], &[u32]),
     analytic: &[Option<AnalyticSurface>],
     held: &[(P, f64)],
+    locals: &[LocalSize],
 ) -> GradedSize {
     let (points, tris, face) = surface;
     let scale_up = remesh / size;
@@ -643,7 +991,9 @@ fn length_field(
         .iter()
         .fold(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]), |(lo, hi), p| ([0, 1, 2].map(|k| lo[k].min(p[k])), [0, 1, 2].map(|k| hi[k].max(p[k]))));
     samples.extend_from_slice(held);
-    GradedSize::new(remesh, &samples, &[], lo, hi, growth * scale_up)
+    // The local sizes are elements' too: in the remesh's lengths, as the curvature's.
+    let locals: Vec<LocalSize> = locals.iter().map(|l| l.scaled(scale_up)).collect();
+    GradedSize::new(remesh, &samples, &locals, lo, hi, growth * scale_up)
 }
 
 /// Mesh the faces of `input` with triangles of about `options.size`.
@@ -774,7 +1124,18 @@ pub fn shell_mesh_on(input: &ShellInput, options: &ShellOptions, exact: Option<&
         })
         .flatten()
         .collect();
-    let lengths = length_field(remesh, size, options.growth, (&points, &tris, &tface), input.analytic, &held_lengths);
+    let lengths = length_field(remesh, size, options.growth, (&points, &tris, &tface), input.analytic, &held_lengths, &options.locals);
+    let exact_lengths = exact_field(remesh, remesh / size, options.growth, &options.locals)?;
+    // Triangles follow the field anyway: only the quadrilateral grids ask which faces it refines.
+    let refined = match options.kind {
+        ShellKind::Tri3 => Default::default(),
+        ShellKind::Quad4 | ShellKind::QuadDominant => refined_faces(remesh, remesh / size, options.growth, (&points, &tris, &tface), &options.locals),
+    };
+    if options.method == QuadMethod::Field && !refined.is_empty() {
+        return Err(Error::Unsupported(
+            "not supported yet: size controls that refine the surface with the field method, whose lattice has one spacing; use the fast method, or clear the controls (mesh.size.clear)".into(),
+        ));
+    }
     let mut w = Work {
         points,
         place: Vec::new(),
@@ -787,12 +1148,14 @@ pub fn shell_mesh_on(input: &ShellInput, options: &ShellOptions, exact: Option<&
         target: &target,
         size: remesh,
         lengths,
+        exact: exact_lengths,
         held,
         held_chains,
         held_chain,
         fixed,
         halve: options.kind == ShellKind::Quad4,
         max_elements: options.max_elements,
+        refined,
         report: ShellReport { imprinted, ..ShellReport::default() },
     };
     w.classify(options.corner_angle)?;
@@ -926,9 +1289,18 @@ impl Work<'_> {
         self.points.get(v as usize).copied().unwrap_or([0.0; 3])
     }
 
-    /// The target length of edge `a`–`b`: the field's at its midpoint.
+    /// The target length of edge `a`–`b`: the graded grid's at its midpoint, and the exact
+    /// controls' at its midpoint and its ends, the least of them (a small control at a vertex
+    /// asks for its size there, which the midpoint alone would miss).
     fn edge_length(&self, a: u32, b: u32) -> f64 {
-        self.lengths.size(mid(self.pt(a), self.pt(b))).min(self.size)
+        self.length_between(self.pt(a), self.pt(b))
+    }
+
+    /// [`Work::edge_length`] of an edge from `pa` to `pb`.
+    fn length_between(&self, pa: P, pb: P) -> f64 {
+        let m = mid(pa, pb);
+        let grid = self.lengths.size(m);
+        self.exact.as_ref().map_or(grid, |e| grid.min(e.size(m)).min(e.size(pa)).min(e.size(pb))).min(self.size)
     }
 
     /// The most edges chain `nodes` may be split into beside a freely meshed face: as many as
@@ -1193,20 +1565,107 @@ impl Work<'_> {
         f(0) != f(1)
     }
 
-    /// Split every edge longer than 4/3 of its target length.
+    /// Whether triangle `t` hides a size control from its edges: none that may be split (not
+    /// `held`, per edge from corner 0) is long at the
+    /// lengths read on them ([`Work::edge_length`]), but somewhere inside the exact controls ask
+    /// for so much less, under 4/5 of the least read, that the longest of those edges is long there.
+    /// Without controls, or with every edge held, never. `None` when it is not known.
+    ///
+    /// The length grows at most `growth` per unit distance and every point of a triangle of
+    /// longest edge `l` is within `l / (2√3)` of a corner or an edge's midpoint (the midpoints cut
+    /// it into four of longest edge `l / 2`, and a triangle's corners cover it at the longest edge
+    /// over √3, Jung 1901), so a triangle whose least length there less that growth is
+    /// no less than asked for is done with; the others are cut in four and looked at again, at
+    /// most [`HIDDEN_TRIES`] in all; with some still open then, it is not known.
+    fn hides_control(&self, t: [P; 3], held: [bool; 3]) -> Option<bool> {
+        let Some(exact) = &self.exact else { return Some(false) };
+        let (mut least, mut longest, mut across) = (f64::INFINITY, 0.0_f64, 0.0_f64);
+        for ((a, b), held) in triangle_edges(&t).into_iter().zip(held) {
+            let (l, target) = (dist(a, b), self.length_between(a, b));
+            (least, across) = (least.min(target), across.max(l));
+            if held {
+                continue;
+            }
+            if l > SPLIT_ABOVE * target {
+                return Some(false);
+            }
+            longest = longest.max(l);
+        }
+        if !(longest > 0.0) {
+            return Some(false);
+        }
+        let asked = (COLLAPSE_BELOW * least).min(longest / SPLIT_ABOVE);
+        let mut open = std::collections::VecDeque::from([(t, across)]);
+        for _ in 0..HIDDEN_TRIES {
+            let Some((t, l)) = open.pop_front() else { return Some(false) };
+            let [a, b, c] = t;
+            let (ab, bc, ca) = (mid(a, b), mid(b, c), mid(c, a));
+            let here = [a, b, c, ab, bc, ca].into_iter().map(|p| exact.size(p)).fold(self.size, f64::min);
+            if here < asked {
+                return Some(true);
+            }
+            if here - exact.growth * l / (2.0 * 3f64.sqrt()) < asked {
+                open.extend([[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]].map(|t| (t, 0.5 * l)));
+            }
+        }
+        open.is_empty().then_some(false)
+    }
+
+    /// Which edges of triangle `t` are held as given, per edge from corner 0.
+    fn held_edges(&self, t: &[u32; 3]) -> [bool; 3] {
+        [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])].map(|(a, b)| self.held.contains_key(&(a.min(b), a.max(b))))
+    }
+
+    /// The longest edge not held of each triangle that hides a size control ([`Work::hides_control`]), as
+    /// [`Work::split`]'s candidates: its length, its ends, and its range in `groups`. And
+    /// whether some triangle's answer is not known.
+    fn hiding(&self, groups: &[(u32, u32, std::ops::Range<usize>)]) -> (Vec<(f64, u32, u32, std::ops::Range<usize>)>, bool) {
+        if self.exact.is_none() {
+            return (Vec::new(), false);
+        }
+        let longest = |tri: &[u32; 3]| {
+            let edges = [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])].map(|(a, b)| (dist(self.pt(a), self.pt(b)), a.min(b), a.max(b)));
+            let free = edges.into_iter().filter(|&(_, a, b)| !self.held.contains_key(&(a, b)));
+            free.max_by(|x, y| x.0.total_cmp(&y.0).then((y.1, y.2).cmp(&(x.1, x.2))))
+        };
+        let mut unknown = false;
+        let found = self
+            .tris
+            .iter()
+            .filter(|tri| {
+                let hides = self.hides_control(tri.map(|v| self.pt(v)), self.held_edges(tri));
+                unknown |= hides.is_none();
+                hides == Some(true)
+            })
+            .filter_map(longest)
+            .filter_map(|(l, a, b)| {
+                let at = groups.binary_search_by_key(&(a, b), |g| (g.0, g.1)).ok()?;
+                Some((l, a, b, groups.get(at)?.2.clone()))
+            })
+            .collect();
+        (found, unknown)
+    }
+
+    /// Split every edge longer than 4/3 of its target length, then the longest edge of each
+    /// triangle a size control is hidden in ([`Work::hides_control`]).
     fn split(&mut self) -> Result<()> {
         self.report.stopped.split = false;
         for _ in 0..MAX_SUBPASSES {
             let edges = edge_list(&self.tris);
-            let mut candidates: Vec<(f64, u32, u32, std::ops::Range<usize>)> = edge_groups(&edges)
-                .into_iter()
+            let groups = edge_groups(&edges);
+            let mut candidates: Vec<(f64, u32, u32, std::ops::Range<usize>)> = groups
+                .iter()
                 .filter(|(a, b, _)| !self.held.contains_key(&(*a, *b)))
                 .filter_map(|(a, b, r)| {
-                    let l = dist(self.pt(a), self.pt(b));
-                    let long = SPLIT_ABOVE * self.edge_length(a, b);
-                    (l > long).then_some((l, a, b, r))
+                    let l = dist(self.pt(*a), self.pt(*b));
+                    let long = SPLIT_ABOVE * self.edge_length(*a, *b);
+                    (l > long).then(|| (l, *a, *b, r.clone()))
                 })
                 .collect();
+            if candidates.is_empty() {
+                // A control it could not rule out inside a triangle is work left, as a cap is.
+                (candidates, self.report.stopped.split) = self.hiding(&groups);
+            }
             if candidates.is_empty() {
                 return Ok(());
             }
@@ -1333,6 +1792,17 @@ impl Work<'_> {
         })
     }
 
+    /// Whether moving vertex `v` to `p` leaves a triangle of `around` (those not removed) that
+    /// hides a size control ([`Work::hides_control`]).
+    fn moving_hides(&self, v: u32, p: P, around: &[u32], skip: &[u32]) -> bool {
+        self.exact.is_some()
+            && around
+                .iter()
+                .filter(|t| !skip.contains(t))
+                .filter_map(|&t| self.tris.get(t as usize))
+                .any(|tri| self.hides_control(tri.map(|u| if u == v { p } else { self.pt(u) }), self.held_edges(tri)) == Some(true))
+    }
+
     /// Collapse every edge shorter than 4/5 of its target length where that is safe.
     fn collapse(&mut self) -> Result<()> {
         self.report.stopped.collapse = false;
@@ -1449,6 +1919,7 @@ impl Work<'_> {
                 may_go(from, to)
                     && n_from.iter().all(|&u| u == to || dist(self.pt(u), p) <= long.unwrap_or_else(|| SPLIT_ABOVE * self.edge_length(u, to)))
                     && self.keeps_triangles(from, p, t_from, &edge_tris)
+                    && !self.moving_hides(from, p, t_from, &edge_tris)
             };
             let pair = if fits(a, b, &na, ta) {
                 (a, b)

@@ -373,12 +373,14 @@ fn work<'a>(points: Vec<P>, tris: Vec<[u32; 3]>, target: &'a Tessellation, size:
         target,
         size,
         lengths: GradedSize::new(size, &[], &[], [0.0; 3], [1.0; 3], fieldcraft_model::sizes::DEFAULT_GROWTH),
+        exact: None,
         held: Default::default(),
         held_chains: Default::default(),
         held_chain: Default::default(),
         fixed: Default::default(),
         halve: true,
         max_elements: 1000,
+        refined: Default::default(),
         report: ShellReport::default(),
     }
 }
@@ -2308,4 +2310,299 @@ fn a_loop_s_tip_stays_and_an_unmoved_node_is_not_counted() {
     corners::project_corners(&mut still, &Lift { by: 0.0 }, 1.0, false).unwrap();
     assert_eq!(still.points, loop_with_a_tip().points);
     assert_eq!((still.report.corners_projected, still.report.corner_fallbacks, still.report.corners_kept), (0, 0, 0));
+}
+
+/// The field method's lattice has one spacing: a control that refines the surface is refused, and
+/// one that does not reach it changes nothing.
+#[test]
+fn the_field_method_refuses_a_refining_control() {
+    let positions = [[0.0, 0.0, 0.0], [40.0, 0.0, 0.0], [40.0, 40.0, 0.0], [0.0, 40.0, 0.0]];
+    let input = ShellInput {
+        positions: &positions,
+        triangles: &[[0, 1, 2], [0, 2, 3]],
+        tri_face: &[0, 0],
+        weld_distance: 1e-9,
+        analytic: &[None],
+        imprint_distance: 1e-6,
+    };
+    let options = |center: P| ShellOptions {
+        size: 10.0,
+        kind: ShellKind::QuadDominant,
+        method: QuadMethod::Field,
+        locals: vec![LocalSize { region: Region::Sphere { center, radius: 1.0 }, size: 2.0, growth: None }],
+        ..ShellOptions::default()
+    };
+    let e = shell_mesh(&input, &options([20.0, 20.0, 0.0])).unwrap_err().to_string();
+    assert!(e.contains("size controls") && e.contains("field method"), "{e}");
+    assert!(shell_mesh(&input, &options([500.0, 20.0, 0.0])).is_ok());
+}
+
+/// A control refines a face where it reaches inside it, not only at its vertices: a small sphere
+/// in the middle of a large two-triangle face, a box beside a triangle's middle (#1593). Coarse
+/// and far controls refine nothing.
+#[test]
+fn a_control_inside_a_face_refines_it() {
+    let points = vec![[0.0, 0.0, 0.0], [40.0, 0.0, 0.0], [40.0, 40.0, 0.0], [0.0, 40.0, 0.0]];
+    let tris = vec![[0, 1, 2], [0, 2, 3]];
+    let face = vec![0, 0];
+    let surface = (points.as_slice(), tris.as_slice(), face.as_slice());
+    let local = |region: Region, size: f64| LocalSize { region, size, growth: None };
+    let sphere = |size: f64| local(Region::Sphere { center: [20.0, 20.0, 0.0], radius: 1.0 }, size);
+    // Quad4 at size 4: remesh 8, lengths twice the elements'.
+    let refined = |locals: &[LocalSize]| refined_faces(8.0, 2.0, 0.3, surface, locals);
+    assert!(refined(&[sphere(0.5)]).contains(&0));
+    let boxed = local(Region::Box { lo: [19.0, 19.0, 1.0], hi: [21.0, 21.0, 2.0] }, 0.5);
+    assert!(refined(&[boxed]).contains(&0));
+    let patch = local(Region::Triangles(vec![[[19.0, 19.0, 0.5], [21.0, 19.0, 0.5], [20.0, 21.0, 0.5]]]), 0.5);
+    assert!(refined(&[patch]).contains(&0));
+    // A control triangle through the face, every vertex of each far from the other.
+    let crossing = local(Region::Triangles(vec![[[20.0, -100.0, -100.0], [20.0, -100.0, 100.0], [20.0, 140.0, 0.0]]]), 0.5);
+    assert!(refined(&[crossing]).contains(&0));
+    // As coarse as the remesh: nothing, whatever the distance.
+    assert!(refined(&[sphere(4.0)]).is_empty());
+    // Too far to ask for less: 1 + 0.6 d ≥ 8 beyond d = 11.7.
+    let far = local(Region::Sphere { center: [20.0, 20.0, 13.0], radius: 1.0 }, 0.5);
+    assert!(refined(std::slice::from_ref(&far)).is_empty());
+    // A slower rate of its own carries it there: 1 + 0.2 d < 8 up to d = 35; a faster one carries it less far.
+    assert!(refined(&[LocalSize { growth: Some(0.1), ..far }]).contains(&0));
+    let near = local(Region::Sphere { center: [20.0, 20.0, 5.0], radius: 1.0 }, 0.5);
+    assert!(refined(std::slice::from_ref(&near)).contains(&0));
+    assert!(refined(&[LocalSize { growth: Some(2.0), ..near }]).is_empty());
+}
+
+/// A control much smaller than the background grid's cell keeps its size in the target length:
+/// on a model about 1732 long the grid's cell is about 13.5, and between its nodes the grid
+/// alone asks for several times the control's size (#1593).
+#[test]
+fn a_small_control_keeps_its_size_on_a_large_model() {
+    let square = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+    let target = Tessellation::of_faces(square, vec![[0, 1, 2], [0, 2, 3]], vec![0, 0], vec![None]);
+    let c = [507.4; 3];
+    let locals = vec![LocalSize { region: Region::Sphere { center: c, radius: 0.1 }, size: 0.5, growth: None }];
+    let mut w = work(vec![sub(c, [0.01, 0.0, 0.0]), add(c, [0.01, 0.0, 0.0])], Vec::new(), &target, 40.0);
+    w.lengths = GradedSize::new(40.0, &[], &locals, [0.0; 3], [1000.0; 3], 0.3);
+    assert!(w.lengths.size(c) > 2.0, "the grid alone: {}", w.lengths.size(c));
+    w.exact = exact_field(40.0, 1.0, 0.3, &locals).unwrap();
+    assert!((w.edge_length(0, 1) - 0.5).abs() < 1e-9, "{}", w.edge_length(0, 1));
+    // No control finer than the remesh: no exact field.
+    assert!(exact_field(40.0, 1.0, 0.3, &[LocalSize { size: 50.0, ..locals[0].clone() }]).unwrap().is_none());
+}
+
+/// A surface control of more triangles than are evaluated everywhere (a body control's
+/// surface) keeps its size on it and grows at the rate near it, though the grid's nodes lie
+/// half a cell off it (#1593).
+#[test]
+fn a_large_surface_control_keeps_its_size_on_a_large_model() {
+    let square = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+    let target = Tessellation::of_faces(square, vec![[0, 1, 2], [0, 2, 3]], vec![0, 0], vec![None]);
+    // 640 triangles on z = 507.4, half way between two layers of the grid's nodes.
+    let z = 507.4;
+    let mut tris = Vec::new();
+    for i in 0..20 {
+        for j in 0..16 {
+            let (x, y) = (500.0 + f64::from(i), 500.0 + f64::from(j));
+            tris.push([[x, y, z], [x + 1.0, y, z], [x + 1.0, y + 1.0, z]]);
+            tris.push([[x, y, z], [x + 1.0, y + 1.0, z], [x, y + 1.0, z]]);
+        }
+    }
+    assert!(tris.len() > EXACT_TRIANGLES);
+    let locals = vec![LocalSize { region: Region::Triangles(tris), size: 0.5, growth: None }];
+    let on = [510.3, 508.6, z];
+    let off = [510.3, 508.6, z + 3.0];
+    let mut w = work(
+        vec![sub(on, [0.01, 0.0, 0.0]), add(on, [0.01, 0.0, 0.0]), sub(off, [0.01, 0.0, 0.0]), add(off, [0.01, 0.0, 0.0])],
+        Vec::new(),
+        &target,
+        40.0,
+    );
+    w.lengths = GradedSize::new(40.0, &[], &locals, [0.0; 3], [1000.0; 3], 0.3);
+    assert!(w.lengths.size(on) > 2.0, "the grid alone: {}", w.lengths.size(on));
+    w.exact = exact_field(40.0, 1.0, 0.3, &locals).unwrap();
+    assert!((w.edge_length(0, 1) - 0.5).abs() < 1e-9, "{}", w.edge_length(0, 1));
+    // Three off it: 0.5 + 0.3 × 3.
+    assert!((w.edge_length(2, 3) - 1.4).abs() < 1e-9, "{}", w.edge_length(2, 3));
+}
+
+/// A control on the plane x = y through a large model, as few long triangles (each across much of
+/// the model) or many small ones: its size on the plane, and its growth from it as far as it
+/// refines, well past the background grid's cell (#1593).
+#[test]
+fn a_large_surface_control_grows_at_its_rate_as_far_as_it_reaches() {
+    // `n` × `m` rectangles over 0 ≤ x, z ≤ 1000.
+    let plane = |n: u32, m: u32| {
+        let at = |i: u32, j: u32| [1000.0 * f64::from(i) / f64::from(n), 1000.0 * f64::from(i) / f64::from(n), 1000.0 * f64::from(j) / f64::from(m)];
+        let quads = (0..n).flat_map(move |i| (0..m).map(move |j| (i, j)));
+        quads.flat_map(|(i, j)| [[at(i, j), at(i + 1, j), at(i + 1, j + 1)], [at(i, j), at(i + 1, j + 1), at(i, j + 1)]]).collect::<Vec<_>>()
+    };
+    for tris in [plane(20, 16), plane(1, 2500)] {
+        assert!(tris.len() > EXACT_TRIANGLES);
+        let locals = [LocalSize { region: Region::Triangles(tris), size: 0.5, growth: None }];
+        let field = exact_field(40.0, 1.0, 0.3, &locals).unwrap().unwrap();
+        for off in [0.0, 3.0, 30.0, 130.0] {
+            let d = off / std::f64::consts::SQRT_2;
+            let h = field.size([507.4 + d, 507.4 - d, 500.3]);
+            assert!((h - (0.5 + 0.3 * off)).abs() < 1e-9, "{off} off: {h}");
+        }
+        // It asks for 40 at 131.67: nothing beyond.
+        assert_eq!(field.size([507.4 + 100.0, 507.4 - 100.0, 500.3]), f64::INFINITY);
+    }
+}
+
+/// A size that is no length is refused on a surface of any number of triangles.
+#[test]
+fn a_surface_control_with_a_bad_size_is_refused() {
+    let tri = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    for count in [1, EXACT_TRIANGLES + 1] {
+        for size in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let locals = [LocalSize { region: Region::Triangles(vec![tri; count]), size, growth: None }];
+            assert!(exact_field(40.0, 1.0, 0.3, &locals).is_err(), "{size} on {count} triangles");
+        }
+    }
+}
+
+/// Long thin triangles in one plane whose edges cross at the smallest angles are zero apart
+/// however long they are, and lifted off each other as far apart as the lift (#1593).
+#[test]
+fn nearly_parallel_edges_that_cross_are_found() {
+    for l in [1e4, 1e8] {
+        let t = [[-l, -1.0, 0.0], [l, 1.0, 0.0], [l, 0.9, 0.0]];
+        let u = [[-l, 1.0, 0.0], [l, -1.0, 0.0], [l, -0.9, 0.0]];
+        assert_eq!(triangle_distance(&t, &u), 0.0, "{l}");
+        assert_eq!(triangle_distance(&u, &t), 0.0, "{l}");
+    }
+    // The lifted pair at a length whose cross products are exact.
+    let l = f64::from(1 << 26);
+    let d = segment_distance([-l, -1.0, 0.0], [l, 1.0, 0.0], [-l, 1.0, 0.25], [l, -1.0, 0.25]);
+    assert!((d - 0.25).abs() < 1e-12, "{d}");
+    // Coplanar but apart, and on one line, are no crossing.
+    assert!(!exact::coplanar_crossing([[0.0; 3], [1.0, 0.0, 0.0]], [[0.0, 1.0, 0.0], [1.0, 1.0, 0.0]]));
+    assert!(!exact::coplanar_crossing([[0.0; 3], [1.0, 0.0, 0.0]], [[2.0, 0.0, 0.0], [3.0, 0.0, 0.0]]));
+}
+
+/// The distances that decide which faces a control refines are exact: a box's edge beside a
+/// triangle's edge, a triangle through a box with every vertex outside, two triangles whose
+/// edges pass over each other (#1593).
+#[test]
+fn control_distances_see_edges_and_crossings() {
+    let boxed = Region::Box { lo: [0.0; 3], hi: [1.0; 3] };
+    // An edge across the box's vertical edge at (1, 1), 0.01 off it, the triangle beyond.
+    let off = 0.01 / std::f64::consts::SQRT_2;
+    let beside = [[6.0 + off, -4.0 + off, 0.5], [-4.0 + off, 6.0 + off, 0.5], [10.0, 10.0, 0.5]];
+    let d = region_to_triangle(&boxed, &beside, 1.0);
+    assert!((d - 0.01).abs() < 1e-9, "{d}");
+    let through = [[-5.0, -5.0, 0.5], [10.0, -5.0, 0.5], [-5.0, 10.0, 0.5]];
+    assert_eq!(region_to_triangle(&boxed, &through, 1.0), 0.0);
+    // Parallel planes 0.1 apart; the vertices are 16 or more from the other triangle.
+    let face = [[-100.0, 0.0, 0.0], [100.0, 0.0, 0.0], [50.0, 1.0, 0.0]];
+    let control = Region::Triangles(vec![[[0.0, -100.0, 0.1], [0.0, 100.0, 0.1], [50.0, -50.0, 0.1]]]);
+    let d = region_to_triangle(&control, &face, 1.0);
+    assert!((d - 0.1).abs() < 1e-9, "{d}");
+    assert!((segment_distance([0.0; 3], [2.0, 0.0, 0.0], [1.0, -1.0, 1.0], [1.0, 1.0, 1.0]) - 1.0).abs() < 1e-12);
+}
+
+/// A small control at a corner of a large triangle refines it, though every edge's midpoint is
+/// far from it: the exact controls are read at the edges' ends too (#1593).
+#[test]
+fn a_control_at_a_corner_refines_the_edges_from_it() {
+    let h = 40.0 * 3f64.sqrt() / 2.0;
+    let positions = vec![[0.0, 0.0, 0.0], [40.0, 0.0, 0.0], [20.0, h, 0.0]];
+    let input =
+        ShellInput { positions: &positions, triangles: &[[0, 1, 2]], tri_face: &[0], weld_distance: 1e-9, analytic: &[None], imprint_distance: 0.0 };
+    let locals = vec![LocalSize { region: Region::Sphere { center: [0.0; 3], radius: 0.1 }, size: 0.5, growth: None }];
+    let m = shell_mesh(&input, &ShellOptions { size: 40.0, growth: 2.0, locals, ..ShellOptions::default() }).unwrap();
+    let nearest = m.points.iter().map(|&p| dist(p, [0.0; 3])).filter(|&d| d > 1e-9).fold(f64::INFINITY, f64::min);
+    assert!(m.triangles.len() > 1 && nearest < 2.0, "{} triangles, the nearest node {nearest} from the corner", m.triangles.len());
+}
+
+/// Triangles with no area in a large surface control do not hide the others from a query
+/// (#1593): a repeated corner's closest point is that of the edge it is.
+#[test]
+fn triangles_without_area_do_not_disable_a_surface_control() {
+    let flat = [[0.0; 3], [0.0; 3], [1.0, 1.0, 0.0]];
+    let whole = [[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]];
+    let tris: Vec<[P; 3]> = std::iter::repeat_n(flat, 16).chain(std::iter::repeat_n(whole, 497)).collect();
+    assert!(tris.len() > EXACT_TRIANGLES);
+    let field = exact_field(40.0, 1.0, 0.3, &[LocalSize { region: Region::Triangles(tris), size: 0.5, growth: None }]).unwrap().unwrap();
+    let h = field.size([0.5, 0.25, 0.01]);
+    assert!((h - 0.503).abs() < 1e-9, "{h}");
+    assert!(dist(closest_on_any_triangle([1.0, 0.0, 0.0], &flat), [0.5, 0.5, 0.0]) < 1e-12);
+}
+
+/// A control with a growth rate of its own (#1595) grows at it, in the remesh's lengths, small region or large
+/// surface, and the bound the search for hidden controls takes is the fastest rate there is.
+#[test]
+fn a_control_grows_at_its_own_rate() {
+    let ball = |growth| LocalSize { region: Region::Sphere { center: [0.0; 3], radius: 1.0 }, size: 0.5, growth };
+    let sheet = |growth| {
+        let tri = [[-50.0, -50.0, 0.0], [50.0, -50.0, 0.0], [0.0, 80.0, 0.0]];
+        LocalSize { region: Region::Triangles(vec![tri; EXACT_TRIANGLES + 1]), size: 0.5, growth }
+    };
+    // Ten from each region, at twice the elements' lengths: 1 + 2 g · 10.
+    for (local, at) in [(ball(Some(0.1)), [0.0, 0.0, 11.0]), (sheet(Some(0.1)), [0.0, 0.0, 10.0])] {
+        let field = exact_field(40.0, 2.0, 0.3, std::slice::from_ref(&local)).unwrap().unwrap();
+        assert!((field.size(at) - 3.0).abs() < 1e-9, "{}", field.size(at));
+        let shared = exact_field(40.0, 2.0, 0.3, &[LocalSize { growth: None, ..local }]).unwrap().unwrap();
+        assert!((shared.size(at) - 7.0).abs() < 1e-9, "{}", shared.size(at));
+        assert_eq!(shared.growth, 0.6);
+    }
+    for local in [ball(Some(1.0)), sheet(Some(1.0))] {
+        assert_eq!(exact_field(40.0, 2.0, 0.3, &[ball(Some(0.1)), local]).unwrap().unwrap().growth, 2.0);
+    }
+    assert!(exact_field(40.0, 2.0, 0.3, &[sheet(Some(0.0))]).is_err());
+}
+
+/// A small control in the middle of a triangle refines it though no edge reads it (#1593): with
+/// growth 2 every edge of a triangle of side 40 asks for about 31, and the middle for 8.
+#[test]
+fn a_control_inside_a_triangle_refines_it() {
+    let h = 40.0 * 3f64.sqrt() / 2.0;
+    let positions = vec![[0.0, 0.0, 0.0], [40.0, 0.0, 0.0], [20.0, h, 0.0]];
+    let centre = [20.0, h / 3.0, 0.0];
+    let locals = vec![LocalSize { region: Region::Sphere { center: centre, radius: 0.1 }, size: 8.0, growth: None }];
+    let square = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+    let target = Tessellation::of_faces(square, vec![[0, 1, 2], [0, 2, 3]], vec![0, 0], vec![None]);
+    let mut w = work(positions.clone(), vec![[0, 1, 2]], &target, 40.0);
+    let whole = [positions[0], positions[1], positions[2]];
+    let free = [false; 3];
+    assert_eq!(w.hides_control(whole, free), Some(false), "no controls");
+    w.exact = exact_field(40.0, 1.0, 2.0, &locals).unwrap();
+    assert_eq!(w.hides_control(whole, free), Some(true));
+    assert_eq!(w.hides_control(whole, [true; 3]), Some(false), "nothing to split");
+    // Far off its plane it asks for no less than the edges read.
+    assert_eq!(w.hides_control(whole.map(|p| add(p, [0.0, 0.0, 30.0])), free), Some(false));
+    // Growth so steep that the search ends first: not known, and not said to be clear.
+    w.exact = exact_field(40.0, 1.0, 30.0, &[LocalSize { size: 0.5, ..locals[0].clone() }]).unwrap();
+    assert_eq!(w.hides_control(whole, free), None);
+    let input =
+        ShellInput { positions: &positions, triangles: &[[0, 1, 2]], tri_face: &[0], weld_distance: 1e-9, analytic: &[None], imprint_distance: 0.0 };
+    let mesh = |locals| shell_mesh(&input, &ShellOptions { size: 40.0, growth: 2.0, locals, ..ShellOptions::default() }).unwrap();
+    assert_eq!(mesh(Vec::new()).triangles.len(), 1);
+    let m = mesh(locals);
+    let nearest = m.points.iter().map(|&p| dist(p, centre)).fold(f64::INFINITY, f64::min);
+    assert!(m.triangles.len() > 4 && nearest < 10.0, "{} triangles, the nearest node {nearest} from the control", m.triangles.len());
+}
+
+/// A held edge, though the triangle's longest or itself too long for the control, does not keep
+/// a control inside the triangle from refining it: the longest edge that may be split is split,
+/// and the held one keeps its ends (#1593).
+#[test]
+fn a_control_beside_a_held_edge_refines_the_triangle() {
+    // The size, the triangle's apex over the held edge from (0, 0) to (`end`, 0), the control.
+    for (size, end, apex, centre) in [(40.0, 40.0, [20.0, 30.0, 0.0], [20.0, 12.0, 0.0]), (45.0, 30.0, [15.0, 40.0, 0.0], [15.0, 5.0, 0.0])] {
+        let positions = vec![[0.0, 0.0, 0.0], [end, 0.0, 0.0], apex];
+        let input = ShellInput {
+            positions: &positions,
+            triangles: &[[0, 1, 2]],
+            tri_face: &[0],
+            weld_distance: 1e-9,
+            analytic: &[None],
+            imprint_distance: 0.0,
+        };
+        let held = HeldCurve { nodes: vec![positions[0], positions[1]], geometry: vec![positions[0], positions[1]], mids: Vec::new() };
+        let locals = vec![LocalSize { region: Region::Sphere { center: centre, radius: 0.1 }, size: 8.0, growth: None }];
+        let m = shell_mesh(&input, &ShellOptions { size, growth: 2.0, locals, held: vec![held], ..ShellOptions::default() }).unwrap();
+        assert!(m.triangles.len() > 1, "size {size}");
+        let on_held = m.points.iter().filter(|p| p[1].abs() < 1e-9).count();
+        assert_eq!(on_held, 2, "size {size}: the held edge keeps its two nodes");
+    }
 }
