@@ -832,8 +832,9 @@ pub fn shell_mesh_on(input: &ShellInput, options: &ShellOptions, exact: Option<&
 
 /// The report's corner angles of `elements` (corners each, triangles or quadrilaterals) on `points`:
 /// the smallest and largest, and how many elements have one under [`POOR_ANGLE`]. A quadrilateral's
-/// are quality's (a reflex corner reads over 180°), so the report agrees with mesh.quality.
-fn corner_angles<'a>(points: &[P], elements: impl Iterator<Item = &'a [u32]>) -> (f64, f64, usize) {
+/// are quality's (a reflex corner reads over 180°), so the report agrees with mesh.quality, and what a mesh changed
+/// after the mesher is reported with.
+pub fn corner_angles<'a>(points: &[P], elements: impl Iterator<Item = &'a [u32]>) -> (f64, f64, usize) {
     let pt = |v: u32| points.get(v as usize).copied().unwrap_or([0.0; 3]);
     let (mut lo, mut hi, mut poor) = (360.0f64, 0.0f64, 0usize);
     let mut take = |angles: &[f64]| {

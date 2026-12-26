@@ -446,6 +446,7 @@ impl Model {
             let mut along = Vec::new();
             let mut shear_rigid_beam3 = Vec::new();
             let mut folded = Vec::new();
+            let mut warped = Vec::new();
             let mut taken: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
             for &e in &r.elements {
                 let Some(el) = self.elements.get(&e) else { continue };
@@ -465,6 +466,18 @@ impl Model {
                 }
                 if el.kind == ElementKind::Beam3 && !sec.formulation.beam_theory.is_timoshenko() {
                     shear_rigid_beam3.push(e);
+                }
+                // The shell element's own test (crate::MAX_QUAD_WARP): it refuses these at the solve.
+                if matches!(sec.kind, SectionKind::Shell { .. })
+                    && let [a, b, c, dd] = el.nodes.as_slice()
+                    && el.kind == ElementKind::Quad4
+                {
+                    let at = |n: &u32| self.nodes.get(n).map(|n| n.xyz);
+                    if let (Some(a), Some(b), Some(c), Some(dd)) = (at(a), at(b), at(c), at(dd))
+                        && crate::quad_too_warped(&[a, b, c, dd])
+                    {
+                        warped.push(e);
+                    }
                 }
                 match owner.get(&e) {
                     Some(other) => taken.entry(other).or_default().push(e),
@@ -498,6 +511,15 @@ impl Model {
                 d.error(
                     &subject,
                     format!("beam3 elements {} are Timoshenko beams: the Euler-Bernoulli theory is for beam2 only", first_labels(&shear_rigid_beam3)),
+                );
+            }
+            if !warped.is_empty() {
+                d.error(
+                    &subject,
+                    format!(
+                        "quad4 elements {} are warped too far to be flat shell elements (corners more than a tenth of their size off their plane); remesh them, or split each into two triangles",
+                        first_labels(&warped)
+                    ),
                 );
             }
             for (other, labels) in taken {

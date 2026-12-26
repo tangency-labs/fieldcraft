@@ -271,6 +271,47 @@ pub fn check_coordinates(xyz: &[f64]) -> Result<()> {
     }
 }
 
+/// The largest warp ([`quad_warp`]) of an admissible quad4 shell element: its corners at most a
+/// tenth of its size off its mean plane.
+///
+/// This is FieldCraft's one rule for a quadrilateral too warped to be a flat facet. The shell
+/// element refuses a quadrilateral past it (`fieldcraft_fem::shell`), `mesh.shell` splits such a
+/// quadrilateral into two triangles, and `model.check` flags one, so the three agree.
+///
+/// The tenth is FieldCraft's own choice, not a published limit: it is where the facet stops being
+/// a small correction to the surface. The corners of a square of size r (its half diagonal) lifted
+/// h, −h, h, −h make a surface whose normal at a corner leans atan(2 h / r) from the facet's, 11° at
+/// a tenth, and the facet carries the corners' forces over rigid arms of that tenth.
+pub const MAX_QUAD_WARP: f64 = 0.1;
+
+/// The warp of a quadrilateral with corners `xyz`: how far its corners lie off its mean plane
+/// (they lie h, −h, h, −h, the plane normal to both diagonals) over its size (the largest
+/// distance of a corner from the corners' centroid). A flat facet's is 0. `None` when the
+/// diagonals are parallel or the corners coincide, so there is no mean plane (a degenerate
+/// element, refused as such). The facet construction of a warped quadrilateral is MacNeal's
+/// (R. H. MacNeal, *A simple quadrilateral shell element*, Computers & Structures 8, 1978).
+pub fn quad_warp(xyz: &[[f64; 3]; 4]) -> Option<f64> {
+    let [a, b, c, d] = *xyz;
+    let sub = |p: [f64; 3], q: [f64; 3]| [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+    let dot = |p: [f64; 3], q: [f64; 3]| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+    let (u, v) = (sub(c, a), sub(d, b));
+    let normal = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    let length = dot(normal, normal).sqrt();
+    if !(length > 0.0) || !length.is_finite() {
+        return None;
+    }
+    let e3 = normal.map(|x| x / length);
+    let h = 0.25 * dot(sub([0, 1, 2].map(|k| a[k] + c[k]), [0, 1, 2].map(|k| b[k] + d[k])), e3);
+    let centre = [0, 1, 2].map(|k| 0.25 * (a[k] + b[k] + c[k] + d[k]));
+    let size = xyz.iter().map(|p| dot(sub(*p, centre), sub(*p, centre)).sqrt()).fold(0.0f64, f64::max);
+    (size > 0.0 && size.is_finite()).then(|| h.abs() / size)
+}
+
+/// Whether the quadrilateral with corners `xyz` is warped past [`MAX_QUAD_WARP`].
+pub fn quad_too_warped(xyz: &[[f64; 3]; 4]) -> bool {
+    quad_warp(xyz).is_some_and(|w| w > MAX_QUAD_WARP)
+}
+
 /// The smallest normalized Jacobian ([`normalized_jacobian`]) of an admissible solid element.
 ///
 /// This is FieldCraft's one definition of an inverted or degenerate element. The solvers
