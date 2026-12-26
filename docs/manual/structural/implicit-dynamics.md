@@ -169,7 +169,7 @@ first sample is the starting equilibrium M a₀ + C v₀ + K u₀ = F.
 |---|---|
 | `step`, `dofs`, `equations`, `factor_entries` | the step, its unknowns, the free ones, the factor's size |
 | `increments`, `increment`, `time`, `hht_alpha` | the increments taken, their size, the end time, the α used |
-| `total_mass` | the model's mass |
+| `total_mass` | the model's mass, as [`model.mass`](mass.md) gives it |
 | `energy` | at the end: `kinetic`, `internal`, `viscous` (dissipated by the damping), `external`, `balance` |
 | `energy_balance` | \|balance\| relative to the largest energy |
 | `frames`, `history_samples` | the counts stored |

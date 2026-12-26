@@ -345,7 +345,13 @@ fn run_all(s: &mut Session, _: &Value) -> Result<Value> {
 }
 
 /// A sum's component below this fraction of its terms' magnitudes is round-off.
-pub(super) const CANCELLED: f64 = 1e-9; // unit-factors: relative to the terms' magnitudes
+const CANCELLED: f64 = 1e-9; // unit-factors: relative to the terms' magnitudes
+
+/// `sum` with its round-off set to 0: a component below [`CANCELLED`] of `all`, the magnitude of
+/// everything that went into it.
+pub(super) fn without_round_off(sum: [f64; 3], all: f64) -> [f64; 3] {
+    sum.map(|c| if c.abs() <= CANCELLED * all { 0.0 } else { c })
+}
 
 /// A sum of nodal values with its round-off set to 0: a component below a billionth of the sum
 /// of the terms' magnitudes is what cancelling left (a balanced load sums to ~1e-11, not 0).

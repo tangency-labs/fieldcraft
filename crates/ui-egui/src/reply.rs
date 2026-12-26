@@ -5,11 +5,12 @@
 //! (the control channel's `engine.execute`, MCP, scripts) still get the reply's JSON.
 
 use egui::{RichText, vec2};
+use serde::Deserialize as _;
 use serde_json::{Map, Value};
 
 use crate::browser::{self, Def};
 use crate::describe::sig3;
-use crate::results::{components, count, number, with_unit};
+use crate::results::{components, count, number, number_in, with_unit};
 use crate::theme::Tokens;
 use crate::{ModelApp, Tab};
 use fieldcraft_engine::results::{Quantity, with_unit as titled};
@@ -113,6 +114,14 @@ pub fn known(command: &str, v: &Value, units: &DisplaySystem) -> Option<String> 
                 plural(elements, "element"),
                 v["display_units"].as_str().unwrap_or("—")
             ))
+        }
+        "model.mass" => {
+            let expected = v["expected"]["relative_difference"].as_f64().map(|d| match v["expected"]["agrees"].as_bool() {
+                Some(true) => ", as expected".to_string(),
+                _ => format!(", {} from the expected mass", percent(d)),
+            });
+            let missing = if v["complete"] == false { ", not complete" } else { "" };
+            amount(&v["mass"], Quantity::Mass, units).map(|m| format!("mass {m}{missing}{}", expected.unwrap_or_default()))
         }
         "interaction.contact.find" => {
             Some(format!("{} among {}", plural(count("touching") as u64, "touching pair"), plural(v["parts"].as_u64().unwrap_or(0), "part")))
@@ -353,6 +362,7 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
                 solve_summary(ui, t, &reply.value, units, &face);
             }
             "model.activity" => activity(ui, t, &reply.value),
+            "model.mass" => mass_summary(ui, t, &reply.value, app.session.units()),
             "geometry.bodies" => bodies(ui, t, &reply.value, app.session.units(), &mut acts),
             "mesh.quality" => quality(ui, t, &reply.value, app.session.units(), &mut acts),
             "mesh.check.duplicates" => duplicates(ui, t, &reply.value),
@@ -1253,13 +1263,8 @@ fn solve_summary(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: Option<&Displa
         });
     }
     grid_tables(ui, t, m, units, &place, &mut shown);
-    if let Some(w) = m.get("warnings").and_then(Value::as_array) {
-        shown.push("warnings");
-        for (i, x) in w.iter().enumerate() {
-            let text = inline(x).unwrap_or_else(|| crate::context::value_text(x));
-            kit::check_status_line(ui, &format!("fc_reply_solve_warning:{i}"), &text, kit::CheckStatus::Warning);
-        }
-    }
+    shown.push("warnings");
+    warning_lines(ui, "fc_reply_solve_warning", m);
     // The rest: the solver's internals (equations, factor entries, Lanczos vectors…) and lists.
     let rest: serde_json::Map<String, Value> = m
         .iter()
@@ -1272,6 +1277,178 @@ fn solve_summary(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: Option<&Displa
             value(ui, t, egui::Id::unique("fc_reply_solve_details"), &rest, 1);
         });
     }
+}
+
+/// A line for each of a reply's `warnings`.
+fn warning_lines(ui: &mut egui::Ui, id: &str, m: &Map<String, Value>) {
+    for (i, x) in m.get("warnings").and_then(Value::as_array).into_iter().flatten().enumerate() {
+        let text = inline(x).unwrap_or_else(|| crate::context::value_text(x));
+        kit::check_status_line(ui, &format!("{id}:{i}"), &text, kit::CheckStatus::Warning);
+    }
+}
+
+/// The number `v` as a quantity `q` in `units`.
+fn amount(v: &Value, q: Quantity, units: &DisplaySystem) -> Option<String> {
+    v.as_f64().map(|x| with_unit(number(x), unit(q, Some(units)).as_deref()))
+}
+
+/// A fraction as a signed percentage: `+1.29 %`, and round-off as `0 %`.
+fn percent(fraction: f64) -> String {
+    let text = number_in(100.0 * fraction, 100.0);
+    format!("{}{text} %", if fraction > 0.0 && text != "0" { "+" } else { "" })
+}
+
+/// The numbers of the list `v` as components of a quantity `q` in `units`.
+fn amounts(v: &Value, q: Quantity, units: &DisplaySystem) -> Option<String> {
+    Vec::<f64>::deserialize(v).ok().map(|c| with_unit(components(&c, 0.0), unit(q, Some(units)).as_deref()))
+}
+
+/// A row of each value there is.
+fn rows_of<const N: usize>(ui: &mut egui::Ui, rows: [(&str, Option<String>); N]) {
+    for (label, text) in rows {
+        if let Some(text) = text {
+            kit::value_row(ui, label, &text);
+        }
+    }
+}
+
+/// The mass, volume, centre and inertia of the model, one of its groups or a point mass: what `v`
+/// has of them.
+fn mass_rows(ui: &mut egui::Ui, v: &Value, units: &DisplaySystem) {
+    let tensor = |key: &str, from: usize| {
+        let j = Vec::<f64>::deserialize(&v[key]).ok().filter(|j| j.len() == 6)?;
+        Some(with_unit(components(j.get(from..from + 3)?, 0.0), unit(Quantity::RotaryInertia, Some(units)).as_deref()))
+    };
+    let rows = [
+        ("Mass", amount(&v["mass"], Quantity::Mass, units)),
+        ("Volume", amount(&v["volume"], Quantity::Volume, units)),
+        ("Centre of mass", amounts(&v["center_of_mass"], Quantity::Length, units)),
+        ("Ixx, Iyy, Izz", tensor("inertia", 0)),
+        ("Ixy, Ixz, Iyz", tensor("inertia", 3)),
+        ("Principal moments", amounts(&v["principal_inertia"], Quantity::RotaryInertia, units)),
+        ("Point P", amounts(&v["about"], Quantity::Length, units)),
+        ("Ixx, Iyy, Izz at P", tensor("inertia_about", 0)),
+        ("Ixy, Ixz, Iyz at P", tensor("inertia_about", 3)),
+    ];
+    rows_of(ui, rows);
+}
+
+/// The unit vectors of the principal moments, in their order.
+fn axis_rows(ui: &mut egui::Ui, v: &Value) {
+    let axis = |k: usize| Vec::<f64>::deserialize(&v["principal_axes"][k]).ok().map(|a| components(&a, 0.0));
+    rows_of(ui, [("Principal axis 1", axis(0)), ("Principal axis 2", axis(1)), ("Principal axis 3", axis(2))]);
+}
+
+/// The model's mass, centre and inertia, whether it is the expected mass, what is not counted or
+/// not meshed, then the design's bodies, the groups asked for and the point masses, a table each.
+/// The rest of the reply is under Details.
+fn mass_summary(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: &DisplaySystem) {
+    let Some(m) = v.as_object() else { return };
+    mass_rows(ui, v, units);
+    let expected = &v["expected"];
+    if let (Some(mass), Some(d)) = (amount(&expected["mass"], Quantity::Mass, units), expected["relative_difference"].as_f64()) {
+        let agrees = expected["agrees"] == true;
+        let status = if agrees { kit::CheckStatus::Ok } else { kit::CheckStatus::Error };
+        let word = if agrees { "Agrees with" } else { "Differs from" };
+        kit::check_status_line(ui, "fc_reply_mass_expected", &format!("{word} the expected {mass}: {}", percent(d)), status);
+    }
+    warning_lines(ui, "fc_reply_mass_warning", m);
+    let without_mesh: Vec<&str> = v["design"]["without_mesh"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    if !without_mesh.is_empty() {
+        let names = fieldcraft_model::first_few(without_mesh.iter().map(|n| n.to_string()));
+        let text = format!("Bodies of the design without a mesh or a section: {names}");
+        kit::check_status_line(ui, "fc_reply_mass_without_mesh", &text, kit::CheckStatus::Warning);
+    }
+    let cell = |x: Option<String>| x.unwrap_or_else(|| "—".into());
+    let name = |x: &Value| x["name"].as_str().unwrap_or("(none)").to_string();
+    let center = |x: &Value| cell(Vec::<f64>::deserialize(&x["center_of_mass"]).ok().map(|c| components(&c, 0.0)));
+    let heading = |label: &str, q| titled(label, unit(q, Some(units)).as_deref());
+    let (mass, at) = (heading("Mass", Quantity::Mass), heading("Centre", Quantity::Length));
+    fn list(x: &Value) -> Option<&Vec<Value>> {
+        x.as_array().filter(|a| !a.is_empty())
+    }
+    if let Some(bodies) = list(&v["design"]["bodies"]) {
+        let headings = ["Body", "Design", "Mesh", "Difference"];
+        list_table(ui, t, "fc_reply_mass_design", &heading("Volume of the design", Quantity::Volume), &headings, bodies, |x| {
+            let volume = |key: &str| cell(x[key].as_f64().map(number));
+            vec![name(x), volume("volume"), volume("mesh_volume"), cell(x["volume_difference"].as_f64().map(percent))]
+        });
+    }
+    let (by, by_detail) = match v["by"].as_str() {
+        Some("body") => ("Bodies", "Bodies in detail"),
+        Some("instance") => ("Part instances", "Part instances in detail"),
+        _ => ("Sections", "Sections in detail"),
+    };
+    if let Some(groups) = list(&v["groups"]) {
+        list_table(ui, t, "fc_reply_mass_groups", by, &["Name", &mass, &at], groups, |x| {
+            vec![name(x), cell(x["mass"].as_f64().map(number)), center(x)]
+        });
+    }
+    if let Some(points) = list(&v["point_masses"]) {
+        list_table(ui, t, "fc_reply_mass_points", "Point masses", &["Name", "Nodes", &mass, &at], points, |x| {
+            vec![name(x), cell(x["nodes"].as_u64().map(count)), cell(x["mass"].as_f64().map(number)), center(x)]
+        });
+    }
+    kit::section(ui, "fc_reply_mass_details", "Details", false, |ui| {
+        rows_of(ui, [("Elements", v["elements"].as_u64().map(count))]);
+        axis_rows(ui, v);
+        // Each item of a list under its name, with all the reply has of it.
+        let each = |ui: &mut egui::Ui, id: &str, title: &str, items: &Value, rows: &dyn Fn(&mut egui::Ui, &Value)| {
+            let Some(items) = list(items) else { return };
+            kit::section_count(ui, id, title, false, Some(items.len()), |ui| {
+                for (i, x) in items.iter().take(MAX_ROWS).enumerate() {
+                    kit::text(ui, &name(x), kit::Text::NameCell(true));
+                    rows(ui, x);
+                    kit::divider(ui, &format!("{id}_{i}"));
+                }
+                more(ui, t, items.len());
+            });
+        };
+        if list(&v["design"]["bodies"]).is_some_and(|b| b.len() > 1) {
+            kit::section(ui, "fc_reply_mass_design_total", "Design and mesh, all bodies", false, |ui| design_rows(ui, &v["design"], units));
+        }
+        each(ui, "fc_reply_mass_design_detail", "Design and mesh in detail", &v["design"]["bodies"], &|ui, x| design_rows(ui, x, units));
+        let item = |ui: &mut egui::Ui, x: &Value| {
+            mass_rows(ui, x, units);
+            axis_rows(ui, x);
+            rows_of(ui, [("Elements", x["elements"].as_u64().map(count)), ("Nodes", x["nodes"].as_u64().map(count))]);
+        };
+        each(ui, "fc_reply_mass_group_detail", by_detail, &v["groups"], &item);
+        each(ui, "fc_reply_mass_point_detail", "Point masses in detail", &v["point_masses"], &item);
+    });
+}
+
+/// Two centres closer than this fraction of their distance from the origin are at one point: each is
+/// a sum over the elements or faces of its body, whose rounding is 1e-15 to 1e-13 of it, as that of
+/// the products of inertia (`fieldcraft_solver::RigidMass::principal`). [`number_in`]'s limit is for
+/// values read beside each other and would drop a real distance far from the origin: 0.05 mm at 1e8 mm.
+const CENTER_ROUND_OFF: f64 = 1e-12; // unit-factors: relative to the centres' distance from the origin
+
+/// The distance between the centres of a body of the design and of its mesh, 0 when it is round-off.
+fn center_distance(v: &Value) -> Option<f64> {
+    let distance = v["center_distance"].as_f64()?;
+    let centers = ["center_of_mass", "mesh_center_of_mass"].iter().filter_map(|key| v[key].as_array()).flatten().filter_map(Value::as_f64);
+    let farthest = centers.fold(0.0, |m: f64, c| m.max(c.abs()));
+    Some(if distance <= CENTER_ROUND_OFF * farthest { 0.0 } else { distance })
+}
+
+/// A body of the design beside its mesh, or all of them.
+fn design_rows(ui: &mut egui::Ui, v: &Value, units: &DisplaySystem) {
+    let distance = center_distance(v).map(|d| with_unit(number(d), unit(Quantity::Length, Some(units)).as_deref()));
+    let rows = [
+        ("Design volume", amount(&v["volume"], Quantity::Volume, units)),
+        ("Mesh volume", amount(&v["mesh_volume"], Quantity::Volume, units)),
+        ("Volume difference", v["volume_difference"].as_f64().map(percent)),
+        ("Design mass", amount(&v["mass"], Quantity::Mass, units)),
+        ("Mesh mass", amount(&v["mesh_mass"], Quantity::Mass, units)),
+        ("Mass difference", v["mass_difference"].as_f64().map(percent)),
+        ("Design centre", amounts(&v["center_of_mass"], Quantity::Length, units)),
+        ("Mesh centre", amounts(&v["mesh_center_of_mass"], Quantity::Length, units)),
+        ("Centre distance", distance),
+        // The mesh's values are then of a part of the body.
+        ("Elements without a section", v["without_section"].as_u64().filter(|n| *n > 0).map(count)),
+    ];
+    rows_of(ui, rows);
 }
 
 /// Where the peak `x` of a solve on a grid is, in rows under its own: the point, the face it is
@@ -1780,17 +1957,144 @@ mod tests {
 
     /// The reply shown in a panel high enough for all of it: every text it draws.
     fn shown_texts(app: &mut ModelApp) -> Vec<String> {
+        shown_with(app, &[])
+    }
+
+    /// [`shown_texts`] once each of `sections` was clicked, in this order.
+    fn shown_with(app: &mut ModelApp, sections: &[&str]) -> Vec<String> {
         let t = Tokens::get(false);
         let ctx = egui::Context::default();
-        let mut texts = Vec::new();
-        for _ in 0..2 {
-            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut frame = |events: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
                 ui.allocate_ui(vec2(320.0, 2000.0), |ui| show(app, ui, &t));
             });
             out.textures_delta.clear();
-            texts = crate::components::test_support::texts(&out.shapes.into_iter().map(|c| c.shape).collect::<Vec<_>>());
+            crate::components::test_support::texts(&out.shapes.into_iter().map(|c| c.shape).collect::<Vec<_>>())
+        };
+        frame(Vec::new());
+        for section in sections {
+            let pos =
+                solidcraft_ui_registry::rect_of(&format!("dialog:section:{section}")).unwrap_or_else(|| panic!("no section {section}")).center();
+            frame(vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]);
+            }
+            frame(Vec::new());
         }
-        texts
+        frame(Vec::new())
+    }
+
+    /// Mass Properties shows the numbers with their units, whether the expected mass is met, what is
+    /// not counted, and a table each for the sections and the point masses.
+    #[test]
+    fn mass_properties_show_units_the_expected_mass_and_tables() {
+        let mut s = fieldcraft_engine::Session::default();
+        for (command, params) in [
+            (
+                "mesh.block",
+                json!({"body": "Bar", "kind": "hex8", "divisions": [4, 1, 1],
+                    "corners": [[0,0,0],[200,0,0],[200,20,0],[0,20,0],[0,0,20],[200,0,20],[200,20,20],[0,20,20]]}),
+            ),
+            ("model.set.create", json!({"name": "bar", "geometry": [{"body": "Bar"}]})),
+            ("model.material.create", json!({"name": "Steel", "density": 7.85e-9})),
+            ("model.section.create", json!({"name": "Bar", "set": "bar", "material": "Steel", "kind": {"type": "solid"}})),
+            ("model.reference_point.create", json!({"name": "RP", "xyz": [100, 10, 10]})),
+            ("model.mass.create", json!({"name": "Motor", "target": {"reference_point": "RP"}, "mass": 1e-4})),
+        ] {
+            s.execute(command, &params).unwrap();
+        }
+        let mut app = ModelApp::new(s);
+        app.open_form("model.mass", json!({"by": "section", "about": [5, 0, 0], "expected": {"mass": 7e-4, "tolerance": 0.05}}));
+        app.submit_dialog();
+        let reply = app.reply.clone().expect("the reply is open");
+        let line = summary(&reply.command, &reply.value);
+        assert_eq!(line, "mass 7.280e-4 t, as expected");
+        let texts = shown_texts(&mut app);
+        for text in ["7.280e-4 t", "80,000 mm³", "5.000, 0, 0 mm", "Motor", "Bar", "Mass [t]"] {
+            assert!(texts.iter().any(|t| t == text), "{text} is not among {texts:?}");
+        }
+        assert!(texts.iter().any(|t| t.starts_with("Agrees with the expected 7.000e-4 t: +4.000 %")), "{texts:?}");
+        for row in ["Mass", "Volume", "Centre of mass", "Ixx, Iyy, Izz", "Ixy, Ixz, Iyz", "Principal moments", "Point P", "Ixx, Iyy, Izz at P"] {
+            assert!(solidcraft_ui_registry::rect_of(&format!("dialog:control:{row}")).is_some(), "{row}");
+        }
+
+        s = app.session;
+        s.execute("model.material.edit", &json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}})).unwrap();
+        let missing = s.execute("model.mass", &json!({"expected": {"mass": 7e-4, "tolerance": 0.05}})).unwrap();
+        assert_eq!(summary("model.mass", &missing), "mass 1.000e-4 t, not complete, -85.71 % from the expected mass");
+    }
+
+    /// Beside a design, Mass Properties names the bodies without a mesh in the summary. Its Details,
+    /// closed at first, hold the rest of the reply: the principal axes, the volume and inertia of each
+    /// section and point mass, and the design's bodies beside their meshes.
+    #[test]
+    fn mass_properties_name_unmeshed_bodies_and_hold_the_rest_in_details() {
+        let dir = std::env::temp_dir().join(format!("fc-reply-mass-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let design = dir.join("bars.solidcraft");
+        let boxes = json!([
+            {"command": "solid.box", "params": {"corner": [0, 0, 0], "length": 200, "width": 20, "height": 20, "body_name": "Bar"}},
+            {"command": "solid.box", "params": {"corner": [0, 0, 50], "length": 30, "width": 20, "height": 10, "body_name": "Foot", "operation": "new"}},
+            {"command": "solid.box", "params": {"corner": [0, 0, 90], "length": 5, "width": 5, "height": 5, "body_name": "Spare", "operation": "new"}},
+        ]);
+        std::fs::write(&design, fieldcraft_geometry::script_design(&json!({"commands": boxes}).to_string()).unwrap()).unwrap();
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        app.run("geometry.open", json!({"path": design.to_string_lossy()})).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        for (command, params) in [
+            ("mesh.hex.generate", json!({"body": "Bar", "size": 10})),
+            ("mesh.hex.generate", json!({"body": "Foot", "size": 10})),
+            ("model.material.create", json!({"name": "Steel", "density": 7.85e-9})),
+            ("model.set.create", json!({"name": "bars", "geometry": [{"body": "Bar"}, {"body": "Foot"}]})),
+            ("model.section.create", json!({"name": "Bars", "set": "bars", "material": "Steel", "kind": {"type": "solid"}})),
+            ("model.reference_point.create", json!({"name": "RP", "xyz": [100, 10, 10]})),
+            ("model.mass.create", json!({"name": "Motor", "target": {"reference_point": "RP"}, "mass": 1e-4, "inertia": [1, 2, 3, 0, 0, 0]})),
+        ] {
+            app.run(command, params).unwrap();
+        }
+        app.open_form("model.mass", json!({"by": "body"}));
+        app.submit_dialog();
+
+        let shown = |texts: &[String], text: &str| texts.iter().any(|t| t == text);
+        let closed = shown_texts(&mut app);
+        assert!(shown(&closed, "Bodies of the design without a mesh or a section: Spare"), "{closed:?}");
+        assert!(shown(&closed, "DETAILS") && !shown(&closed, "Principal axis 1") && !shown(&closed, "Design mass"), "{closed:?}");
+
+        let open = shown_with(&mut app, &["Details"]);
+        for text in ["Principal axis 1", "Principal axis 2", "Principal axis 3", "Elements", "DESIGN AND MESH, ALL BODIES"] {
+            assert!(shown(&open, text), "{text} is not among {open:?}");
+        }
+        let all = shown_with(&mut app, &["Details", "Design and mesh, all bodies"]);
+        for text in ["Design volume", "86,000 mm³", "Mesh mass", "6.751e-4 t", "Mass difference", "Centre distance"] {
+            assert!(shown(&all, text), "{text} is not among {all:?}");
+        }
+        let design = shown_with(&mut app, &["Details", "Design and mesh in detail"]);
+        for text in ["Foot", "6,000 mm³", "4.710e-5 t", "15.00, 10.00, 55.00 mm", "0 %", "0 mm"] {
+            assert!(shown(&design, text), "{text} is not among {design:?}");
+        }
+        // Foot: m (b² + c²)/12 = 4.71e-5 · 500/12 t·mm².
+        let bodies = shown_with(&mut app, &["Details", "Bodies in detail"]);
+        for text in ["Foot", "6,000 mm³", "0.001962, 0.003925, 0.005102 t·mm²"] {
+            assert!(shown(&bodies, text), "{text} is not among {bodies:?}");
+        }
+        let points = shown_with(&mut app, &["Details", "Point masses in detail"]);
+        assert!(shown(&points, "Motor") && shown(&points, "1.000, 2.000, 3.000 t·mm²"), "{points:?}");
+    }
+
+    /// Only round-off between the centres of a body and its mesh reads as 0, however far from the
+    /// origin the body is.
+    #[test]
+    fn centers_far_from_the_origin_keep_their_distance() {
+        let at = |x: f64, d: f64| {
+            center_distance(&json!({"center_of_mass": [x, 0.0, 0.0], "mesh_center_of_mass": [x + d, 0.0, 0.0], "center_distance": d}))
+        };
+        for x in [0.0, 100.0, 1e8, -1e8] {
+            assert_eq!(at(x, 0.05), Some(0.05), "at {x}");
+        }
+        // One unit in the last place of the coordinate.
+        assert_eq!((at(1e8, 1.5e-8), at(100.0, 1.4e-14)), (Some(0.0), Some(0.0)));
+        // Without a density there is no centre and no distance.
+        assert_eq!(center_distance(&json!({"center_of_mass": null, "mesh_center_of_mass": null, "center_distance": null})), None);
     }
 
     /// A grid solve run from its form opens its summary beside the result, read from its reply.

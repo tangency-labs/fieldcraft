@@ -153,7 +153,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Studies | Parameter Study — Run a model over a range of parameters | coming soon (M22) |  |
 | Studies | Optimise — Optimise parameters against a goal | coming soon (M22) |  |
 | Run | Solve — Solve every step in order and show the results; the drop-down lists every solver, each opening its form | ready | `solve.run`, `solve.static`, `solve.nonlinear`, `solve.buckle`, `solve.heat`, `solve.static.grid`, `solve.frequency`, `solve.harmonic`, `solve.explicit`, `solve.fluid`, `solve.settings`, `solve.outlet_reflection`, `solve.psd`, `solve.cavity`, `solve.driven`, `results.sparameters`, `results.port_modes`, `results.far_field`, `solve.implicit_dynamic`, `solve.magnetostatic` |
-| Run | Check Model — Name every missing or bad definition before writing or solving | ready | `model.check` |
+| Run | Check Model — Name every missing or bad definition before writing or solving | ready | `model.check`, `model.mass` |
 | Run | Blast & Impact — EOS-driven fluids with fluid–structure contact (ALE or SPH) | coming soon (M14) |  |
 | Run | Fluid–Structure — Coupled fluid and structure solve | coming soon (M13) |  |
 
