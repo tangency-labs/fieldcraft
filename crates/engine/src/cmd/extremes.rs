@@ -1891,28 +1891,53 @@ mod tests {
         let err = build_scan_plan(&explicit, "Expl", Field::VonMises, FrameSpec::Default, None).unwrap_err().to_string();
         assert!(err.contains("frame: \"all\"") && err.contains("frame: 0"), "explicit default refusal: {err}");
 
-        let nl = StepResult::Static(fieldcraft_solver::StaticResult {
+        let nl = StepResult::Implicit(fieldcraft_solver::StepResult::Static(fieldcraft_solver::StaticResult {
             step: "NL".into(),
             nodes: vec![1],
             displacement: vec![[0.1, 0.0, 0.0]],
+            rotation: Vec::new(),
+            reaction: Vec::new(),
+            reaction_moment: Vec::new(),
+            stress: Vec::new(),
+            von_mises: Vec::new(),
+            elements: Vec::new(),
+            shells: Vec::new(),
+            beams: Vec::new(),
+            reference_points: Vec::new(),
+            applied_total: [0.0; 3],
+            reaction_total: [0.0; 3],
+            stats: fieldcraft_solver::Stats::default(),
+            warnings: Vec::new(),
+            table_ranges: Vec::new(),
+            temperature: None,
             nonlinear: Some(fieldcraft_solver::nonlinear::History {
                 frames: vec![
                     fieldcraft_solver::nonlinear::Frame {
                         load_factor: 0.5,
                         displacement: vec![[0.05, 0.0, 0.0]],
+                        reaction: Vec::new(),
+                        reference_points: Vec::new(),
                         stress: vec![[50.0, 0.0, 0.0, 0.0, 0.0, 0.0]],
-                        ..fieldcraft_solver::nonlinear::Frame::default()
+                        contacts: Vec::new(),
+                        plastic_strain: Vec::new(),
+                        element_plastic_strain: Vec::new(),
                     },
                     fieldcraft_solver::nonlinear::Frame {
                         load_factor: 1.0,
                         displacement: vec![[0.1, 0.0, 0.0]],
-                        ..fieldcraft_solver::nonlinear::Frame::default()
+                        reaction: Vec::new(),
+                        reference_points: Vec::new(),
+                        stress: Vec::new(),
+                        contacts: Vec::new(),
+                        plastic_strain: Vec::new(),
+                        element_plastic_strain: Vec::new(),
                     },
                 ],
                 ..fieldcraft_solver::nonlinear::History::default()
             }),
-            ..fieldcraft_solver::StaticResult::default()
-        });
+            contacts: Vec::new(),
+            plastic_strain: Vec::new(),
+        }));
         let err_nl = build_scan_plan(&nl, "NL", Field::VonMises, FrameSpec::Default, None).unwrap_err().to_string();
         assert!(err_nl.contains("frame: \"all\"") && err_nl.contains("frame: 0"), "nonlinear default refusal: {err_nl}");
     }
