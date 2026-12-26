@@ -1533,6 +1533,12 @@ impl Session {
         self.results.get(step).map(|(revision, r)| (r, *revision == self.revision))
     }
 
+    /// How many steps have a result that describes the model as it is: with [`Session::revision`], what tells
+    /// that a solve finished another step.
+    pub fn current_results(&self) -> usize {
+        self.results.values().filter(|(revision, _)| *revision == self.revision).count()
+    }
+
     /// What the results display shows: the view, whether its result is stale, the contour
     /// field's range, a frequency step's modes and an explicit step's frame times (the
     /// `results.*` commands' reply), every number in the display system ([`Session::units`]).
