@@ -95,16 +95,39 @@ const DATUM_INPUTS: [&str; 2] = ["geometry.datum.axis", "geometry.datum.point"];
 enum Next {
     /// Start a command (its form, when it has parameters), named by `label`.
     Start { command: &'static str, label: &'static str },
-    /// Run the last mesher again as it ran.
+    /// Repeat the operation selected by the engine.
     Remesh,
 }
 
 impl Next {
-    fn label(self) -> String {
+    fn action(self, app: &ModelApp) -> (String, Option<String>) {
         match self {
-            Next::Start { label, .. } => format!("Next: {label} →"),
-            Next::Remesh => "Next: Remesh →".to_string(),
+            Next::Start { label, .. } => (format!("Next: {label} →"), None),
+            Next::Remesh => app
+                .session
+                .outdated_meshes()
+                .iter()
+                .find_map(remesh_action)
+                .map(|(label, tip)| (label, Some(tip)))
+                .unwrap_or_else(|| ("Next: Remesh →".into(), None)),
         }
+    }
+}
+
+fn remesh_action(d: &fieldcraft_engine::OutdatedMesh) -> Option<(String, String)> {
+    let group = d.remesh.as_deref()?;
+    let bodies = match group {
+        [one] => one.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [first, others @ ..] => format!("{first} + {} others", others.len()),
+        [] => return None,
+    };
+    if let Some(plan) = &d.updated_plan {
+        let tip =
+            format!("Remesh {} using the current saved plan “{plan}”. This may change existing partitions and mesh settings.", group.join(", "));
+        Some((format!("Apply updated plan to {bodies}"), tip))
+    } else {
+        Some((format!("Remesh {bodies}"), format!("{}\n{}", group.join(", "), d.message)))
     }
 }
 
@@ -114,13 +137,13 @@ fn next(app: &mut ModelApp) -> Option<Next> {
     match follow {
         Follow::Nothing => None,
         Follow::MergeNodes => Some(Next::Start { command: MERGE, label: crate::command_label(MERGE) }),
-        Follow::Remesh => app.session.last_mesher().is_some().then_some(Next::Remesh),
+        Follow::Remesh => app.session.remesh_for(None).is_ok().then_some(Next::Remesh),
         Follow::Tool(tool) => fieldcraft_engine::catalogue::find(tool).map(|c| Next::Start { command: c.id, label: c.label }),
         Follow::Stage => {
             let stages = app.setup_stages();
             let outdated = stages.iter().any(|s| s.stage == Stage::Mesh && s.status == Status::Outdated);
-            if outdated && app.session.last_mesher().is_some() {
-                return Some(Next::Remesh);
+            if outdated {
+                return app.session.outdated_meshes().iter().any(|d| d.remesh.is_some()).then_some(Next::Remesh);
             }
             stages.iter().find(|s| s.status == Status::Next).map(|s| Next::Start { command: s.command, label: s.label })
         }
@@ -356,8 +379,8 @@ fn activity(app: &mut ModelApp, ui: &mut egui::Ui) {
         ui.label(egui::RichText::new("Nothing run yet: what each command does shows here.").color(t.text_dim));
         return;
     };
-    let next_label = next.map(Next::label);
-    let actions: Vec<FeedAction> = next_label.iter().map(|label| FeedAction { label, primary: true }).collect();
+    let action = next.map(|n| n.action(app));
+    let actions: Vec<FeedAction> = action.iter().map(|(label, tip)| FeedAction { label, tooltip: tip.as_deref(), primary: true }).collect();
     let event = FeedEvent {
         tone: latest.tone,
         title: &latest.label,
@@ -373,7 +396,7 @@ fn activity(app: &mut ModelApp, ui: &mut egui::Ui) {
     app.place("study:event", event_rect);
     let started = match (clicked, next) {
         (Some(0), Some(Next::Start { command, .. })) => app.start_button(command),
-        (Some(0), Some(Next::Remesh)) => app.remesh(),
+        (Some(0), Some(Next::Remesh)) => app.remesh(None),
         _ => Ok(()),
     };
     if let Err(e) = started {
@@ -384,6 +407,7 @@ fn activity(app: &mut ModelApp, ui: &mut egui::Ui) {
 /// The setup's stages, then the model check's findings, as check rows.
 fn checks(app: &mut ModelApp, ui: &mut egui::Ui) {
     let stages = app.setup_stages();
+    let mut remesh = None;
     for s in stages.iter().filter(|s| s.status != Status::Optional) {
         let (tone, word) = match s.status {
             Status::Done => (Tone::Ok, "done"),
@@ -396,6 +420,24 @@ fn checks(app: &mut ModelApp, ui: &mut egui::Ui) {
         if let Some(detail) = &s.detail {
             row.on_hover_text(detail);
         }
+        if s.stage == Stage::Mesh && s.status == Status::Outdated {
+            // A shared operation appears on every member's warning. Offer it once.
+            let actions = app.session.outdated_meshes().iter().filter(|d| d.remesh.as_ref().is_none_or(|g| g.first() == Some(&d.body)));
+            for d in actions.take(SHOWN_CHECKS) {
+                if let Some((label, tip)) = remesh_action(d) {
+                    if kit::button(ui, label, kit::Button::Normal).on_hover_text(tip).clicked() {
+                        remesh = Some(d.body.clone());
+                    }
+                } else {
+                    ui.label(&d.message);
+                }
+            }
+        }
+    }
+    if let Some(body) = remesh
+        && let Err(e) = app.remesh(Some(&body))
+    {
+        app.set_status(e, true);
     }
     let found = diagnostics(app);
     for d in found.iter().take(SHOWN_CHECKS) {
@@ -497,6 +539,65 @@ mod tests {
         }
     }
 
+    fn two_boxes(name: &str) -> (std::path::PathBuf, fieldcraft_engine::Session) {
+        let dir = crate::files::tests::temp(name);
+        let path = dir.join("boxes.solidcraft");
+        let recipe = json!({"commands":[
+            {"command":"solid.box","params":{"body_name":"Box","length":20,"width":10,"height":10}},
+            {"command":"solid.split_body","params":{"body":"Box","plane":{"origin":[10,0,0],"normal":[1,0,0]}}}
+        ]});
+        std::fs::write(&path, fieldcraft_geometry::script_design(&recipe.to_string()).unwrap()).unwrap();
+        let mut s = fieldcraft_engine::Session::default();
+        s.execute("geometry.open", &json!({"path":path})).unwrap();
+        (dir, s)
+    }
+
+    #[test]
+    fn both_study_tabs_identify_the_updated_plan_before_applying_it() {
+        let (dir, mut s) = two_boxes("updated-plan");
+        let plan = |size| json!({"body":"Box.1","name":"Fine","size":size});
+        s.execute("mesh.plan", &plan(5)).unwrap();
+        s.execute("mesh.plan.apply", &json!({"plan":"Fine"})).unwrap();
+        let mut app = ModelApp::new(s);
+        app.run("mesh.plan", plan(2)).unwrap();
+        let (label, tip) = next(&mut app).unwrap().action(&app);
+        assert_eq!(label, "Apply updated plan to Box.1");
+        assert!(tip.unwrap().contains("“Fine”"));
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, true);
+        for tab in [Tab::Activity, Tab::Checks] {
+            app.ui.study_tab = tab;
+            let shapes = frame(&ctx, WIDTH, vec![], |ui| {
+                body(&mut app, ui);
+            });
+            assert!(texts(&shapes).contains(&label), "{:?}", texts(&shapes));
+        }
+        app.remesh(Some("Box.1")).unwrap();
+        app.wait_loaded();
+        assert!(app.session.outdated_meshes().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn activity_remeshes_the_affected_body_and_offers_the_next_one() {
+        let (dir, mut s) = two_boxes("remesh");
+        s.execute("mesh.hex.generate", &json!({"body":"Box.1","size":5})).unwrap();
+        s.execute("mesh.tet.generate", &json!({"body":"Box.2","size":5})).unwrap();
+        let other = s.model.body_mesh("Box.2");
+        let mut app = ModelApp::new(s);
+        app.run("mesh.size.set", json!({"name":"Fine","size":2.5,"bodies":["Box.1","Box.2"]})).unwrap();
+        assert_eq!(next(&mut app).unwrap().action(&app).0, "Remesh Box.1");
+        app.remesh(None).unwrap();
+        app.wait_loaded();
+        assert_eq!(app.session.journal.last().unwrap().0, "mesh.hex.generate");
+        assert_eq!(app.session.model.body_mesh("Box.2"), other);
+        assert_eq!(next(&mut app).unwrap().action(&app).0, "Remesh Box.2");
+        app.remesh(Some("Box.2")).unwrap();
+        app.wait_loaded();
+        assert!(app.session.outdated_meshes().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Next follows what happened: Remesh after a size change with a mesh present, which runs the
     /// last mesher again; nothing after a query or a failure; Merge Nodes after duplicates are found.
     #[test]
@@ -507,7 +608,7 @@ mod tests {
         app.run("mesh.size.set", json!({"name": "Fine", "size": 2.5, "bodies": ["Beam"]})).unwrap();
         assert_eq!(next(&mut app), Some(Next::Remesh));
         let before = app.session.model.elements().len();
-        app.remesh().unwrap();
+        app.remesh(None).unwrap();
         app.wait_loaded();
         assert!(app.session.mesh_outdated().is_none() && app.session.model.elements().len() > before, "the remesh honours the finer size");
         assert_ne!(next(&mut app), Some(Next::Remesh));

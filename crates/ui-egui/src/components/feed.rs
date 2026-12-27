@@ -13,6 +13,7 @@ use crate::theme::Tokens;
 #[derive(Clone, Copy, Debug)]
 pub struct FeedAction<'a> {
     pub label: &'a str,
+    pub tooltip: Option<&'a str>,
     /// The event's main action (filled), else a secondary one.
     pub primary: bool,
 }
@@ -121,8 +122,12 @@ pub fn feed_event(ui: &mut Ui, event: &FeedEvent<'_>) -> Option<usize> {
                             (true, Tone::Ok) => ButtonKind::Primary,
                             (true, tone) => ButtonKind::Toned(tone),
                         };
-                        if button(ui, a.label, kind).clicked() {
+                        let response = button(ui, a.label, kind);
+                        if response.clicked() {
                             clicked = Some(i);
+                        }
+                        if let Some(tip) = a.tooltip {
+                            response.on_hover_text(tip);
                         }
                     }
                 });
@@ -213,7 +218,7 @@ mod tests {
     }
 
     const ACTIONS: [FeedAction<'static>; 2] =
-        [FeedAction { label: "Keep as is", primary: false }, FeedAction { label: "Review 2 items", primary: true }];
+        [FeedAction { tooltip: None, label: "Keep as is", primary: false }, FeedAction { tooltip: None, label: "Review 2 items", primary: true }];
 
     fn event(tone: Tone) -> FeedEvent<'static> {
         FeedEvent { tone, title: "Mesh outdated", time: "2 min", detail: "The geometry changed.", actions: &ACTIONS }
