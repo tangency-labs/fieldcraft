@@ -165,8 +165,77 @@ fn a_linear_az_on_the_boundary_gives_uniform_b() {
         }
         g.model.add_step(step, None).unwrap();
         let r = g.solve();
+        let expected = 0.5 / VACUUM_PERMEABILITY;
+        assert!(near(r.magnetic_energy().unwrap(), expected, 1e-10));
+        assert!(r.energies.iter().all(|e| near(e.density, expected, 1e-10)));
         for b in &r.b {
             assert!((b[0] - 1.0).abs() < 1e-10 && b[1].abs() < 1e-10 && b[2].abs() < 1e-10, "{kind:?} {b:?}");
+        }
+    }
+}
+
+#[test]
+fn energy_matches_the_unreduced_system_with_prescribed_potential_and_sources() {
+    use fieldcraft_fem::magnetostatic::Magnetostatic;
+    for kind in KINDS {
+        for axial in [false, true] {
+            let solve = |scale: f64, boundary: f64, offset: f64, thickness: f64| {
+                let mut g = grid([2, 2], [0.0; 2], [1.0; 2], kind);
+                let regions = [Region {
+                    name: "Coil",
+                    elements: g.elements_where(|_| true),
+                    permeability: 2.0,
+                    magnetization: [0.0, scale],
+                    current: Some(3.0 * scale),
+                }];
+                let held: Vec<_> = g
+                    .nodes_where(|p| p[0] == 1.0)
+                    .into_iter()
+                    .map(|l| (l, VACUUM_PERMEABILITY * (boundary * (1.0 + g.xyz[&l][1]) + offset)))
+                    .collect();
+                if axial {
+                    g.revolve(&regions, &held);
+                } else {
+                    g.define(&regions, &held);
+                    let mut sec = section("Coil", "Coil");
+                    sec.kind = SectionKind::PlaneStrain { thickness };
+                    g.model.replace_section("Coil", sec).unwrap();
+                }
+                let r = g.solve();
+                // Assemble an independent dense K before eliminating *any* row or column.
+                let mut k = vec![vec![0.0; r.nodes.len()]; r.nodes.len()];
+                let mut f = vec![0.0; r.nodes.len()];
+                for e in g.model.elements().values() {
+                    let xyz: Vec<_> = e.nodes.iter().map(|l| [g.xyz[l][0], g.xyz[l][1], 0.0]).collect();
+                    let kernel = Magnetostatic::with_formulation(kind, &xyz, r.formulation).unwrap();
+                    let ke = kernel.reluctivity(0.5 / VACUUM_PERMEABILITY).unwrap();
+                    let j = kernel.current(3.0 * scale).unwrap();
+                    let m = kernel.magnetization([0.0, 0.5 * scale]).unwrap();
+                    let indices: Vec<_> = e.nodes.iter().map(|l| r.nodes.binary_search(l).unwrap()).collect();
+                    for (i, &row) in indices.iter().enumerate() {
+                        f[row] += j[i] + m[i];
+                        for (j, &col) in indices.iter().enumerate() {
+                            k[row][col] += ke.get(i, j);
+                        }
+                    }
+                }
+                let a = &r.potential;
+                let expected = 0.5 * k.iter().zip(a).map(|(row, x)| x * row.iter().zip(a).map(|(v, y)| v * y).sum::<f64>()).sum::<f64>();
+                let w = r.magnetic_energy().unwrap();
+                assert!(w > 0.0 && near(w, expected, 1e-10), "{kind:?} axial={axial} {w} vs {expected}");
+                if boundary == 0.0 && offset == 0.0 {
+                    let work = a.iter().zip(f).map(|(v, load)| v * load).sum::<f64>();
+                    assert!(near(2.0 * w, work, 1e-10));
+                }
+                w
+            };
+            solve(1.0, 0.0, 0.0, 1.0);
+            let w = solve(1.0, 1.0, 0.0, 1.0);
+            assert!(near(solve(-2.0, -2.0, 0.0, 1.0), 4.0 * w, 1e-10));
+            if !axial {
+                assert!(near(solve(1.0, 1.0, 3.0, 1.0), w, 1e-10));
+                assert!(near(solve(1.0, 1.0, 0.0, 2.0), w, 1e-10));
+            }
         }
     }
 }
@@ -398,6 +467,11 @@ fn azimuthal_potential_has_the_regular_axis_limit() {
                 &held,
             );
             let result = g.solve();
+            // Integrate |B|² over the whole annulus with the 2πr Jacobian.
+            let outer = inner + 1.0;
+            let expected = std::f64::consts::PI / VACUUM_PERMEABILITY
+                * ((outer.powi(2) - inner.powi(2)) * (1.0 + grad * grad / 3.0) + grad * grad * (outer.powi(4) - inner.powi(4)) / 8.0);
+            assert!(near(result.magnetic_energy().unwrap(), expected, 1e-10));
             for ((label, b), v) in result.nodes.iter().zip(&result.b).zip(&result.potential) {
                 let [r, z] = g.xyz[label];
                 assert!((v - a([r, z])).abs() < 1e-11, "{kind:?} {r} {z} {v}");

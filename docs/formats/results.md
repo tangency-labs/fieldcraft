@@ -219,6 +219,17 @@ section forces and constraint moments); a change that older readers would misrea
 | `fluid.lattice` | 1 | a lattice Boltzmann flow solve: the grid (origin, spacing, cells), open faces, port properties, the stats' counts and backend, and the steady report's reason, quantities and message in the head; `summary` (`temperature_reference`, `stats`: time step, end time, τ⁺, τ⁻, magic, velocity, lattice velocity, Mach; optional `tau_thermal`, `eddy_viscosity_ratio`; `steady`: tolerance, window); table `solid` (indices of the solid cells); frame set `frames` (axis `time`) with lattice fields `velocity` and `pressure` and, when the run has them, `temperature`, `fill` and `density` (float32, `[frame, nz, ny, nx(, 3)]`, x fastest as the solver's cell index; NaN for a frame without a declared field); table `frames` (step, mass, presence flags); tables `history` (sample times), `forces`, `heat`, `zones` (ragged series per monitor), `surface`, `solids`, `baffles` (name, area, each side's temperature and heat flux with presence flags); tables `steady_samples` (step, time; ragged values with a count per quantity, changes with presence flags) and `steady_averages` (from, samples; ragged mean, rms, min, max); `warnings` |
 | `fluid.fv` | 1 | a finite-volume flow solve: `cells` and `nodes`; frame set `frames` (axis `time`) with float32 `velocity`, `pressure` (gauge pressure in Pa) and `vorticity` on the cells (quantity `angular_velocity`, in 1/s; stored, as the io layer has no mesh geometry to derive it); table `history` (time); tables `force_groups` (name, moment point; ragged forces and moments per time), `probes` (point, cell; ragged velocity and pressure) and `monitors` (id; ragged times and values); support `wall` of the cells next to a wall; `summary` (`stats`: dt, sound speed, Mach, line bound; optional `reference` and `normal`); the statistics' counts and backend and the stop reason in the head; `warnings` |
 
+### Magnetic energy
+
+Both magnetic schemas support an optional `energy` table. Its `label` column follows
+the solved elements in strictly increasing order. Each row stores `value` (J/m for
+planar steps or J for a full revolution) and mean `density` (J/m³) as finite,
+nonnegative float64 values. The step total and named-set sums are computed in label
+order on demand. The field-point records are unchanged.
+
+Readers that predate the table can ignore it. When the table is absent, probes omit
+energy and density. An explicit `energy_sets` request requires a new solve.
+
 ### Opening magnetic results in older versions
 
 The project stays at format 7. A reader that supports only magnetostatic schema 1

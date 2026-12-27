@@ -15,7 +15,7 @@ use fieldcraft_model::ElementKind;
 use fieldcraft_solver::analysis::Stats;
 use fieldcraft_solver::harmonic::{HarmonicFrame, HarmonicResult};
 use fieldcraft_solver::heat::{ElementFlux, HeatResult, LoadFlow};
-use fieldcraft_solver::magnetostatic::{BodyForce, ElementB, MagneticBodyForce, MagnetostaticResult};
+use fieldcraft_solver::magnetostatic::{BodyForce, ElementB, ElementEnergy, MagneticBodyForce, MagnetostaticResult};
 use serde_json::{Value, json};
 
 const BUDGET: u64 = 1 << 30;
@@ -141,6 +141,7 @@ fn magnetostatic() -> MagnetostaticResult {
             },
             ElementB { label: 4, kind: ElementKind::Quad4, points: vec![PointB { xyz: [0.0, 1.0, 0.0], b: [0.5, 0.5, 0.0] }] },
         ],
+        energies: vec![ElementEnergy { label: 3, energy: 1.25, density: 2.5 }, ElementEnergy { label: 4, energy: 0.5, density: 0.25 }],
         bodies: vec![
             BodyForce { name: "rotor".into(), load: MagneticBodyForce::Planar { force: [1.0, -2.0], torque: 0.5 } },
             BodyForce { name: "stator".into(), load: MagneticBodyForce::Planar { force: [0.0, 0.0], torque: 0.0 } },
@@ -296,6 +297,25 @@ fn magnetostatic_schema_follows_the_saved_formulation() -> Result<(), Error> {
         assert_eq!(StepReader::open(&store, key(STEP)?, &ReadBudget::new(BUDGET))?.head(), &expected_head);
         assert_eq!(read_solved(&store, key(STEP)?, written.kind, written.schema, &ReadBudget::new(BUDGET))?, solved);
     }
+    Ok(())
+}
+
+#[test]
+fn magnetic_energy_is_optional_but_must_match_the_elements() -> Result<(), Error> {
+    let mut r = magnetostatic();
+    assert_eq!(round_trip_magnetostatic(&r)?.magnetic_energy(), Some(1.75));
+    for column in ["label", "value", "density"] {
+        let mut store = stored_magnetostatic(&r, Encoding::LOSSLESS)?;
+        rewrite(&mut store, &format!("tables/energy/{column}"), drop_last_row)?;
+        assert!(invalid(&read_magnetostatic(&store)));
+    }
+    r.energies[0].label = 1;
+    assert!(round_trip_magnetostatic(&r).is_err());
+    r.energies[0].label = 3;
+    r.energies[0].density = f64::NAN;
+    assert!(round_trip_magnetostatic(&r).is_err());
+    r.energies.clear();
+    assert_eq!(round_trip_magnetostatic(&r)?.magnetic_energy(), None);
     Ok(())
 }
 

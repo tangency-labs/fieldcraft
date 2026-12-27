@@ -128,6 +128,16 @@ pub struct ElementB {
     pub points: Vec<PointB>,
 }
 
+/// Quadratic reluctivity energy of one element, in label order.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ElementEnergy {
+    pub label: u32,
+    /// J/m for a planar section, J for a surface of revolution.
+    pub energy: f64,
+    /// Mean over the element area or revolved volume, in J/m³.
+    pub density: f64,
+}
+
 /// Vacuum stress integrated around a named body.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum MagneticBodyForce {
@@ -156,10 +166,24 @@ pub struct MagnetostaticResult {
     pub b: Vec<[f64; 3]>,
     /// \(\mathbf{B}\) at the integration points.
     pub elements: Vec<ElementB>,
+    /// One row per element. Empty for results saved before energy was recorded.
+    #[serde(default)]
+    pub energies: Vec<ElementEnergy>,
     /// Maxwell-stress force on each named element set that is a proper subset of the mesh.
     pub bodies: Vec<BodyForce>,
     pub stats: Stats,
     pub warnings: Vec<String>,
+}
+
+impl MagnetostaticResult {
+    /// Energy on the modeled domain, including prescribed potentials and magnetized regions.
+    pub fn magnetic_energy(&self) -> Option<f64> {
+        (!self.energies.is_empty()).then(|| self.energies.iter().map(|e| e.energy).sum())
+    }
+
+    pub fn element_energy(&self, label: u32) -> Option<&ElementEnergy> {
+        self.energies.binary_search_by_key(&label, |e| e.label).ok().and_then(|i| self.energies.get(i))
+    }
 }
 
 /// Solve a magnetostatic step: the step named `step`, or the model's only one.
@@ -247,7 +271,11 @@ pub fn solve_magnetostatic(model: &Model, step: Option<&str>, limits: &Limits) -
     let mut q = eqs.rhs(&f, &k);
     factor.solve(&mut q)?;
     let a = eqs.expand(&q, true);
-    let (b, elements) = fields(&mesh, &a)?;
+    let mut energies = Vec::with_capacity(mesh.elements.len());
+    let (b, elements) = fields(&mesh, &a, &mut energies)?;
+    if !energies.iter().map(|e| e.energy).sum::<f64>().is_finite() {
+        return Err(Error::Invalid("the total magnetic energy is not finite".into()));
+    }
     let mut warnings = warnings;
     let bodies = body_forces(model, &resolved, &mesh, &a, &driven, &mut warnings)?;
     let stats = Stats { dofs: mesh.layout.dofs(), equations: eqs.neq(), factor_entries: factor.entries(), lanczos_vectors: 0 };
@@ -261,6 +289,7 @@ pub fn solve_magnetostatic(model: &Model, step: Option<&str>, limits: &Limits) -
         potential: a,
         b,
         elements,
+        energies,
         bodies,
         stats,
         warnings,
@@ -287,7 +316,7 @@ fn prescribed(model: &Model, resolved: &Resolved, mesh: &MagMesh, step: &Step) -
     Ok(out)
 }
 
-fn fields(mesh: &MagMesh, a: &[f64]) -> Result<(Vec<[f64; 3]>, Vec<ElementB>)> {
+fn fields(mesh: &MagMesh, a: &[f64], energies: &mut Vec<ElementEnergy>) -> Result<(Vec<[f64; 3]>, Vec<ElementB>)> {
     let mut sum = vec![[0.0; 3]; mesh.labels.len()];
     let mut count = vec![0u32; mesh.labels.len()];
     let mut out = Vec::with_capacity(mesh.elements.len());
@@ -296,6 +325,8 @@ fn fields(mesh: &MagMesh, a: &[f64]) -> Result<(Vec<[f64; 3]>, Vec<ElementB>)> {
         let kernel = e.kernel(mesh.formulation)?;
         let at = |err| Error::element(e.label, err);
         let ae: Vec<f64> = e.nodes.iter().map(|n| a.get(*n).copied().unwrap_or(0.0)).collect();
+        let (energy, density) = kernel.energy(e.nu, &ae).map_err(at)?;
+        energies.push(ElementEnergy { label: e.label, energy, density });
         let points = kernel.b(&ae).map_err(at)?;
         let padded: Vec<[f64; 6]> = points.iter().map(|p| [p.b[0], p.b[1], p.b[2], 0.0, 0.0, 0.0]).collect();
         let index = match extrapolations.iter().position(|(k, _)| *k == e.kind) {

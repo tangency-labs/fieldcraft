@@ -822,6 +822,7 @@ impl PlanarMagnetics {
             potential: self.potential,
             b: self.b,
             elements: self.elements,
+            energies: Vec::new(),
             bodies: self
                 .bodies
                 .into_iter()
