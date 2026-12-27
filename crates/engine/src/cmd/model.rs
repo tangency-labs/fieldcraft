@@ -146,8 +146,8 @@ fn check(s: &mut Session, _: &Value) -> Result<Value> {
             });
         }
     }
-    if let Some(why) = s.mesh_outdated() {
-        diagnostics.push(Diagnostic { severity: Severity::Warning, subject: "mesh".into(), message: why });
+    for d in s.outdated_meshes() {
+        diagnostics.push(Diagnostic { severity: Severity::Warning, subject: format!("body `{}`", d.body), message: d.message.clone() });
     }
     diagnostics.sort_by_key(|d| d.severity);
     let errors = diagnostics.iter().filter(|d| d.severity == Severity::Error).count();

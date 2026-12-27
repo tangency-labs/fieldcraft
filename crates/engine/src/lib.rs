@@ -28,6 +28,7 @@ pub use cmd::analytic_surfaces;
 pub use cmd::define::fitting_section_kind;
 pub use cmd::edit::is_journal_step_editable;
 pub use cmd::file::OpenFileKind;
+pub use cmd::freshness::OutdatedMesh;
 pub use cmd::mesh_on_geometry;
 pub use cmd::replace::{MESHERS, Replacement, grouped, replacement, thousands};
 pub use cmd::spacemouse_driver::use_installed_driver_folder;
@@ -380,6 +381,7 @@ pub struct Session {
     /// command), and, for a journal of a model that predates SI storage, the system the model was
     /// shown in before its first command.
     pub journal_header: fieldcraft_io::JournalHeader,
+    freshness: std::sync::OnceLock<cmd::freshness::Freshness>,
     /// The display system of a model that sets none of its own ([`Session::units`]): the user's
     /// setting in the app, mm-t-s-N-MPa elsewhere. A file replacing the session keeps it.
     pub default_units: fieldcraft_model::DisplaySystem,
@@ -570,6 +572,8 @@ impl Session {
             return Err(EngineError::Params(format!("this {id} from FieldCraft 0.7 acted on {why}; its numbers cannot be replayed exactly")));
         }
         let input = if legacy_geometry { units::geometry().clone() } else { self.input_units().clone() };
+        let mut selection = None;
+        let mut journal_change = false;
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let target = match units::frame(id) {
                 units::Frame::Si => units::si().clone(),
@@ -582,9 +586,17 @@ impl Session {
             };
             let shown = self.units().clone();
             let mut reply = self
-                .in_frame(&target, |s| (spec.run)(s, &converted).and_then(|v| cmd::relax::after_remesh(s, id, v)))
+                .in_frame(&target, |s| {
+                    let reply = (spec.run)(s, &converted).and_then(|v| cmd::relax::after_remesh(s, id, v))?;
+                    selection = s.mesh_selection(id, &converted, &reply)?;
+                    Ok(reply)
+                })
                 .map_err(|e| e.shown(&target, &shown))?;
             units::convert_reply(id, &mut reply, &target, &shown)?;
+            if let Some((state, document)) = &before {
+                // A successful generation can consume new controls without moving a node.
+                journal_change = !document.matches(self) || self.differs_from(state) || self.establishes_mesh(id, &converted, selection.as_deref());
+            }
             Ok(reply)
         }));
         let result = match outcome {
@@ -607,7 +619,7 @@ impl Session {
             }
             if result.is_err() {
                 self.restore(before);
-            } else if before.document.is_some() || self.differs_from(&before) {
+            } else if journal_change {
                 if self.journal.is_empty() {
                     self.journal_header.units = input.clone();
                 }
@@ -616,7 +628,9 @@ impl Session {
                     Some(form) if input != *self.journal_reads(id) => units::with_units(form, params, &input),
                     _ => params.clone(),
                 };
+                self.remember_selection(id, params, selection);
                 self.journal.push((id.to_string(), entry));
+                self.freshness.take();
                 self.revision = next_revision();
                 self.record_undo(before);
                 // An item deleted (or a body cut into cells) is no longer hidden.

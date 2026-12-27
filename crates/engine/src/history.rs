@@ -112,6 +112,7 @@ struct RedoStep {
     /// The state the entry led to.
     state: State,
     entry: (String, Value),
+    mesh_targets: Option<Vec<String>>,
     bytes: usize,
 }
 
@@ -389,6 +390,7 @@ impl Session {
 
     /// Make `state` current; returns the state it replaces.
     pub(crate) fn restore(&mut self, state: State) -> State {
+        self.freshness.take();
         State {
             model: std::mem::replace(&mut self.model, state.model),
             design: std::mem::replace(&mut self.design, state.design),
@@ -664,7 +666,8 @@ impl Session {
         let bytes = self.kept_bytes(&after);
         let command = entry.0.clone();
         let rev = self.revision;
-        let redo_step = RedoStep { state: after, entry, bytes };
+        let mesh_targets = self.journal_header.mesh_targets.remove(&self.journal.len());
+        let redo_step = RedoStep { state: after, entry, mesh_targets, bytes };
         if trim {
             self.history.push_redo(redo_step, rev);
         } else {
@@ -800,7 +803,8 @@ impl Session {
                     post_state.document = Some(replay.document());
                 }
                 let bytes = self.kept_bytes(&post_state);
-                steps.push(RedoStep { state: post_state, entry: (cmd, params), bytes });
+                let mesh_targets = replay.journal_header.mesh_targets.get(&prev_len).cloned();
+                steps.push(RedoStep { state: post_state, entry: (cmd, params), mesh_targets, bytes });
             }
             steps.reverse();
             self.history.redo = steps;
@@ -839,6 +843,9 @@ impl Session {
         let before = self.restore(step.state);
         let bytes = self.kept_bytes(&before);
         let command = step.entry.0.clone();
+        if let Some(names) = step.mesh_targets {
+            self.journal_header.mesh_targets.insert(self.journal.len(), names);
+        }
         self.journal.push(step.entry);
         let rev = self.revision;
         let undo_step = UndoStep { state: before, bytes };

@@ -209,7 +209,7 @@ fn covered(design: &Design, r: &GeometryRef) -> Result<Vec<String>> {
     })
 }
 
-fn selects(r: &GeometryRef, body: &str, face: &str) -> bool {
+pub(super) fn selects(r: &GeometryRef, body: &str, face: &str) -> bool {
     GeometryRef::new(body.to_string(), Entity::Face(face.to_string())).is_ok_and(|g| r.selects(&g))
 }
 
@@ -297,7 +297,7 @@ pub(crate) struct Sizing {
 }
 
 /// The triangles of `shape`'s faces that `select` picks.
-fn triangles(shape: &Shape, select: impl Fn(&str) -> bool) -> Result<Vec<[[f64; 3]; 3]>> {
+pub(super) fn triangles(shape: &Shape, select: impl Fn(&str) -> bool) -> Result<Vec<[[f64; 3]; 3]>> {
     let tolerance = FACE_TOLERANCE * shape.size()?;
     let mesh = shape.tessellate(tolerance)?;
     let names = shape.faces();
@@ -350,7 +350,7 @@ pub(crate) fn sizing(s: &Session) -> Result<Sizing> {
 /// The controls `(size, growth)` each of which is the finest at some distance: those no other is
 /// at least as fine as and grows no faster than (`growth` `None`: at the rate `inherited`). A
 /// coarser control with a slower rate stays, the finer one farther away.
-fn finest_somewhere(controls: impl IntoIterator<Item = (f64, Option<f64>)>, inherited: f64) -> Vec<(f64, Option<f64>)> {
+pub(super) fn finest_somewhere(controls: impl IntoIterator<Item = (f64, Option<f64>)>, inherited: f64) -> Vec<(f64, Option<f64>)> {
     let rate = |g: Option<f64>| g.unwrap_or(inherited);
     let mut front: Vec<(f64, Option<f64>)> = Vec::new();
     for (size, growth) in controls {

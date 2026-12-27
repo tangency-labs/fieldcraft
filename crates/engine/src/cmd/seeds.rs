@@ -129,11 +129,11 @@ pub(super) fn mesh_seed(seed: &Seed, body: &Shape, e: &Edge, tolerance: f64) -> 
 /// ([`fieldcraft_mesh::seeds::with_face_seeds`]). A mesher matches them to its own curves by
 /// position, so a seed on an edge two partition cells share holds in both.
 pub(crate) fn edge_seeds(s: &Session) -> Result<Vec<EdgeSeed>> {
-    edge_seeds_with_refs(s, |_, _, _| {})
+    edge_seeds_with_refs(s, |_, _, _, _| {})
 }
 
 /// Keep the persistent CAD reference available to callers that combine multiple seed reports.
-pub(super) fn edge_seeds_with_refs(s: &Session, mut record: impl FnMut(&EdgeSeed, GeometryRef, &[GeometryRef])) -> Result<Vec<EdgeSeed>> {
+pub(super) fn edge_seeds_with_refs(s: &Session, mut record: impl FnMut(&EdgeSeed, GeometryRef, &[GeometryRef], &Seed)) -> Result<Vec<EdgeSeed>> {
     let Some(design) = s.design.as_deref() else { return Ok(Vec::new()) };
     let seeds = s.model.seeds();
     // Each seeded body's edge tolerance and edges, found once.
@@ -147,7 +147,7 @@ pub(super) fn edge_seeds_with_refs(s: &Session, mut record: impl FnMut(&EdgeSeed
         for e in edges {
             let Some(edge) = edge_ref(body, e).filter(|g| seed.on.selects(g)) else { continue };
             let resolved = mesh_seed(seed, body, e, *tolerance);
-            record(&resolved, edge, &edge_faces(body, e));
+            record(&resolved, edge, &edge_faces(body, e), seed);
             on_edges.push(resolved);
         }
     }
@@ -159,7 +159,7 @@ pub(super) fn edge_seeds_with_refs(s: &Session, mut record: impl FnMut(&EdgeSeed
                 let adjacent = edge_faces(body, e);
                 if let Some(face) = s.model.edge_seed(&edge, &adjacent, e.length).filter(|seed| seed.on_face()) {
                     let resolved = mesh_seed(face, body, e, *tolerance);
-                    record(&resolved, edge, &adjacent);
+                    record(&resolved, edge, &adjacent, face);
                     on_faces.push(resolved);
                 }
             }
@@ -205,7 +205,7 @@ fn report(s: &Session, seed: &Seed) -> Result<Value> {
 
 /// Set seeds on the edges or faces (`kind`) `p` names, from its count or size, bias and
 /// constraint.
-fn seed_on(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
+pub(super) fn definitions(p: &Value, kind: &str) -> Result<Vec<Seed>> {
     let refs = refs(p, kind, true)?.unwrap_or_default();
     let divisions = match (opt::<u32>(p, "count")?, opt::<f64>(p, "size")?) {
         (Some(n), None) => Divisions::Count(n),
@@ -214,17 +214,21 @@ fn seed_on(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
     };
     let bias: Option<Bias> = opt(p, "bias")?;
     let constraint: SeedConstraint = opt(p, "constraint")?.unwrap_or_default();
-    let design = design(s)?.clone();
-    let mut seeds = Vec::with_capacity(refs.len());
-    for r in refs {
-        if seeded_edges(&design, &r)?.is_empty() {
-            return Err(EngineError::Params(if resolves(&design, &r)? {
+    refs.into_iter().map(|r| Ok(Seed::new(r, divisions, bias, constraint)?)).collect()
+}
+
+fn seed_on(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
+    let seeds = definitions(p, kind)?;
+    let design = design(s)?;
+    for seed in &seeds {
+        let r = &seed.on;
+        if seeded_edges(design, r)?.is_empty() {
+            return Err(EngineError::Params(if resolves(design, r)? {
                 format!("the {r} has no edges to seed")
             } else {
                 format!("the design has no {r} (geometry.bodies lists the {kind}s)")
             }));
         }
-        seeds.push(Seed::new(r, divisions, bias, constraint)?);
     }
     for seed in &seeds {
         s.model.set_seed(seed.clone())?;
