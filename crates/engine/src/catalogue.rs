@@ -363,6 +363,13 @@ pub static CATALOGUE: &[Capability] = &[
         "Clean up",
         "Absorb tiny and sliver faces into a neighbour for meshing, one picked or every one Check Geometry found",
     ).short("Absorb"),
+    ready(
+        "geometry.edge.collapse",
+        "Collapse Edges",
+        Geometry,
+        "Clean up",
+        "Take short edges between smoothly meeting faces out of the mesh: the two faces mesh as one, one picked or every one Check Geometry found",
+    ).short("Collapse"),
     covering(
         "geometry.face.split",
         "Split Face",
