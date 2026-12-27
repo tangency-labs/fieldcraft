@@ -214,9 +214,10 @@ fn sphere_drag(r: f64, l: usize, steps: u64, w: WallTreatment, nu: f64) -> f64 {
     let skin = flow.groups().iter().position(|g| g.name == "skin").unwrap();
     let force = flow.forces()[skin][0];
     // Steady: the wall takes the driving force (on the fluid's mass).
-    let drive = a * flow.mass();
+    let mass = flow.mass();
+    let drive = a * mass;
     assert!((force - drive).abs() < 1e-3 * drive, "{force} vs {drive}");
-    let k = force * cells / flow.fluid_cells() as f64 / (6.0 * std::f64::consts::PI * nu * r * u);
+    let k = sphere_array_drag(force, cells, mass, nu, r, u);
     let c = 4.0 / 3.0 * std::f64::consts::PI * r.powi(3) / cells;
     let error = k / hasimoto(c) - 1.0;
     println!(
