@@ -13,6 +13,15 @@ use fieldcraft_lbm::Error;
 use fieldcraft_lbm::backend::Backend;
 use fieldcraft_lbm_gpu::{GpuFlow, Options, Streaming};
 use fieldcraft_model::{BoxFace, FaceCondition};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+/// Only one benchmark in this binary owns the shared device at a time (#800). Take the
+/// turn before setup so time spent waiting never counts towards `fixed_cost_per_solve`.
+/// `verification` exercises concurrent uploads and readbacks separately.
+fn benchmark_turn() -> MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// A required device or a failed setup must never turn a benchmark into a passing no-op.
 fn admit_gpu<T>(result: fieldcraft_lbm::Result<T>, required: bool) -> fieldcraft_lbm::Result<Option<T>> {
@@ -69,6 +78,7 @@ fn gpu_setup_reports_no_device_for_cpu_policy() {
 #[ignore = "a real-device throughput measurement"]
 fn zone_throughput_and_diagnostic_cost() {
     use fieldcraft_model::{Axis, Fan, FanDirection, PorousZone, Resistance};
+    let _turn = benchmark_turn();
     for kind in ["none", "porous", "fan + porous"] {
         let mut d = domain([0.0; 3], [64.0; 3], 1.0);
         for face in BoxFace::ALL {
@@ -121,6 +131,7 @@ fn zone_throughput_and_diagnostic_cost() {
 #[test]
 #[ignore]
 fn cell_updates_per_second() {
+    let _turn = benchmark_turn();
     let cases = [("periodic box", 64usize, 0.0), ("periodic box", 128, 0.0), ("box with a sphere", 128, 32.0)];
     for ((name, l, sphere_radius), collision) in cases.into_iter().flat_map(|c| COLLISIONS.map(move |k| (c, k))) {
         let side = l as f64;
@@ -199,6 +210,7 @@ fn peak_resident() -> u64 {
 #[test]
 #[ignore]
 fn conjugate_cell_updates_per_second() {
+    let _turn = benchmark_turn();
     let side: usize = std::env::var("FIELDCRAFT_CHT_SIDE").ok().and_then(|v| v.parse().ok()).unwrap_or(64);
     let (l, h) = (2.0 * side as f64, side as f64);
     let mut d = domain([0.0; 3], [l, h, h], 1.0);
@@ -265,6 +277,7 @@ fn conjugate_cell_updates_per_second() {
 #[test]
 #[ignore]
 fn fixed_cost_per_solve() {
+    let _turn = benchmark_turn();
     let (l, h) = (32.0, 16.0);
     let mut d = domain([0.0; 3], [l, h, h], 1.0);
     d.faces.x_min = FaceCondition::Velocity { velocity: [0.05, 0.0, 0.0], profile: fieldcraft_model::Profile::Uniform };
@@ -310,6 +323,7 @@ fn fixed_cost_per_solve() {
 #[test]
 #[ignore]
 fn smagorinsky_cost() {
+    let _turn = benchmark_turn();
     let l = 128usize;
     for collision in COLLISIONS {
         for heat in [false, true] {
@@ -381,6 +395,7 @@ fn smagorinsky_cost() {
 #[ignore]
 fn les_cost() {
     use fieldcraft_model::{Collision, HrrSigma, Turbulence};
+    let _turn = benchmark_turn();
     let vreman = Some(Turbulence::Vreman { constant: 0.18, prandtl: 0.9, wall_model: None });
     let variants: [(&str, Collision, Option<HrrSigma>, Option<Turbulence>); 4] = [
         ("rr", Collision::Regularized, None, None),
