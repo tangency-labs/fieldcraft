@@ -187,6 +187,14 @@ pub fn fitted_order(cells: &[f64], errors: &[f64]) -> f64 {
     -sxy / sxx
 }
 
+/// K from momentum exchange in one periodic cell. The force acts on the fluid alone, so
+/// multiply it by `cells / fluid_cells` for the whole-cell driving force. With superficial
+/// velocity `u` and μ = ν × mass / fluid_cells, the fluid cell count cancels. Interpolated
+/// walls need not conserve mass, so the mean density need not stay at one.
+pub fn sphere_array_drag(force: f64, cells: f64, mass: f64, nu: f64, r: f64, u: f64) -> f64 {
+    force * cells / mass / (6.0 * std::f64::consts::PI * nu * r * u)
+}
+
 /// The Stokes drag coefficient K = F / (6 π μ R U) of a simple cubic array of spheres at volume
 /// fraction c (H. Hasimoto, JFM 5(2):317–328, 1959, with the higher terms of A. S. Sangani,
 /// A. Acrivos, Int. J. Multiphase Flow 8(4):343–360, 1982), U the mean velocity over the cell.

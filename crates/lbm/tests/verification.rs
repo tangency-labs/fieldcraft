@@ -10,7 +10,8 @@ mod common;
 
 use common::*;
 use fieldcraft_lbm::{Error, Limits, Setup, solve_fluid};
-use fieldcraft_model::{FaceCondition, Outflow, Profile};
+use fieldcraft_mesh::tet::geometry::AnalyticSurface;
+use fieldcraft_model::{FaceCondition, Outflow, Profile, WallTreatment};
 
 const PERIODIC: FaceCondition = FaceCondition::Periodic {};
 
@@ -218,6 +219,8 @@ struct SphereCase {
     shift: [f64; 3],
     /// The icosahedron subdivisions of the sphere's surface.
     levels: u32,
+    /// Halfway bounce-back or linear interpolation to the exact sphere.
+    walls: WallTreatment,
     /// The kinematic viscosity in lattice units (τ = 3ν + ½).
     nu: f64,
     /// The TRT magic parameter Λ (`None`: the solver's 3/16).
@@ -232,7 +235,16 @@ impl SphereCase {
     /// `r` is a multiple of 3, so the box side 16 R / 3 is a whole number of cells.
     fn new(r: usize) -> Self {
         assert_eq!(r % 3, 0, "R = {r}: the box side 16 R / 3 must be whole cells");
-        Self { r: r as f64, l: 16 * r / 3, shift: [0.0; 3], levels: 5, nu: 5.0 / 6.0, magic: None, a: 1e-6 * (3.0 / r as f64).powi(3) }
+        Self {
+            r: r as f64,
+            l: 16 * r / 3,
+            shift: [0.0; 3],
+            levels: 5,
+            walls: WallTreatment::Halfway,
+            nu: 5.0 / 6.0,
+            magic: None,
+            a: 1e-6 * (3.0 / r as f64).powi(3),
+        }
     }
 
     /// `SETTLE` relaxation times ρ V / (6 π μ R K) of the mean flow, which starts at rest: the
@@ -266,14 +278,14 @@ struct SphereRun {
 fn sphere_drag(r: f64, l: usize, steps: u64) -> (f64, f64) {
     // τ = 3: with Λ = 3/16 the steady solution does not depend on τ, and a high viscosity
     // reaches it sooner.
-    let case = SphereCase { r, l, shift: [0.0; 3], levels: 4, nu: 5.0 / 6.0, magic: None, a: 1e-6 };
+    let case = SphereCase { r, l, shift: [0.0; 3], levels: 4, walls: WallTreatment::Halfway, nu: 5.0 / 6.0, magic: None, a: 1e-6 };
     let run = sphere_drag_run(&case, steps);
     (run.k / hasimoto(run.c), run.mass_drift)
 }
 
 /// Runs `case` for `steps` steps and measures its drag.
 fn sphere_drag_run(case: &SphereCase, steps: u64) -> SphereRun {
-    let SphereCase { r, l, shift, levels, nu, magic, a } = *case;
+    let SphereCase { r, l, shift, levels, walls, nu, magic, a } = *case;
     let side = l as f64;
     let mut d = domain([0.0; 3], [side; 3], 1.0);
     for f in fieldcraft_model::BoxFace::ALL {
@@ -282,7 +294,10 @@ fn sphere_drag_run(case: &SphereCase, steps: u64) -> SphereRun {
     d.acceleration = [a, 0.0, 0.0];
     d.obstacles = vec!["Ball".into()];
     let centre = [side / 2.0 + shift[0], side / 2.0 + shift[1], side / 2.0 + shift[2]];
-    let ball = obstacle("Ball", sphere(centre, r, levels), &["skin"]);
+    let mut ball = obstacle("Ball", sphere(centre, r, levels), &["skin"]);
+    if walls == WallTreatment::Interpolated {
+        ball.exact = vec![Some(AnalyticSurface::Sphere { center: centre, radius: r })];
+    }
     let m = model(
         1.0,
         nu,
@@ -298,31 +313,43 @@ fn sphere_drag_run(case: &SphereCase, steps: u64) -> SphereRun {
             collision: None,
             turbulence: None,
             steady: None,
-            walls: Default::default(),
+            walls,
             inlet_ramp: None,
             trace_bulk_one: false,
         },
     );
     let (setup, mut flow) = prepare(&m, std::slice::from_ref(&ball));
+    if walls == WallTreatment::Interpolated {
+        let links = flow.wall_links().unwrap();
+        // The sphere has an exact surface and enough space on every side for the second fluid cell.
+        assert!(links.interpolated > 0 && links.halfway() == 0, "R = {r}, shift {shift:?}: {links:?}");
+        println!("{} interpolated links, {} halfway fallbacks", links.interpolated, links.halfway());
+    }
     let mass0 = flow.mass();
     run_all(&setup, &mut flow);
     let cells = (l * l * l) as f64;
-    let moments: Vec<[f64; 3]> = (0..l * l * l).filter_map(|c| flow.moments(c)).map(|(_, u)| u).collect();
-    let u: f64 = moments.iter().map(|u| u[0]).sum::<f64>() / cells;
-    let u_max = moments.iter().map(|u| (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt()).fold(0.0, f64::max);
+    let mut sum = 0.0;
+    let mut max_sq = 0.0_f64;
+    for (_, u) in (0..l * l * l).filter_map(|c| flow.moments(c)) {
+        sum += u[0];
+        max_sq = max_sq.max(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+    }
+    let u = sum / cells;
+    let u_max = max_sq.sqrt();
     let skin = flow.groups().iter().position(|g| g.name == "skin").unwrap();
     let force = flow.forces()[skin][0];
     let fluid = flow.fluid_cells() as f64;
-    // Momentum balance at steady state.
-    assert!((force - a * fluid).abs() < 1e-3 * a * fluid, "{force} vs {}", a * fluid);
-    // The array's drag per sphere is the driving force over the whole cell (the body force acts
-    // on the fluid only, so the measured force is that times the fluid fraction).
-    let k = force * cells / fluid / (6.0 * std::f64::consts::PI * nu * r * u);
+    // At steady state the wall takes the force on the fluid's mass. Interpolation can move that mass.
+    let mass = flow.mass();
+    let drive = a * mass;
+    let imbalance = (force - drive).abs() / drive;
+    assert!(imbalance < 1e-3, "{force} vs {drive} at R = {r}, shift {shift:?}");
+    let k = sphere_array_drag(force, cells, mass, nu, r, u);
     let c = 4.0 / 3.0 * std::f64::consts::PI * r.powi(3) / cells;
     let re = u * 2.0 * r / nu;
-    println!("sphere array, R = {r}, L = {l}: c = {c:.4}, Re = {re:.1e}, K = {k:.4}, Hasimoto {:.4}", hasimoto(c));
+    println!("sphere array, R = {r}, L = {l}: {fluid} fluid cells, force imbalance {imbalance:.3e}, K = {k:.9}, Hasimoto {:.9}", hasimoto(c));
     assert!(re < 0.1);
-    SphereRun { k, c, c_voxel: 1.0 - fluid / cells, re, mach: u_max * 3f64.sqrt(), mass_drift: (flow.mass() - mass0).abs() / mass0 }
+    SphereRun { k, c, c_voxel: 1.0 - fluid / cells, re, mach: u_max * 3f64.sqrt(), mass_drift: (mass - mass0).abs() / mass0 }
 }
 
 #[test]
@@ -358,13 +385,13 @@ fn sphere_positions(random: usize) -> Vec<[f64; 3]> {
     positions
 }
 
-/// Runs `case` to its steady state, prints what it measured and checks the mass is conserved to
-/// round-off (bounce-back walls neither add nor remove mass; a leak would be many orders larger).
+/// Halfway walls conserve mass to round-off. For interpolation report the drift instead:
+/// the reflected populations do not sum to the outgoing ones (Bouzidi et al. 2001).
 fn sphere_case(case: &SphereCase) -> SphereRun {
     let run = sphere_drag_run(case, case.steps());
     let s = case.shift;
     println!(
-        "R = {:>2}, L = {}, shift ({:.3}, {:.3}, {:.3}), levels {}, ν = {:.4}, Λ = {:?}: K = {:.6}, {:+.3} % of Hasimoto's ({:+.3} % against the voxelised solid fraction), Re = {:.1e}, Ma = {:.1e}, mass drift {:.1e}",
+        "R = {:>2}, L = {}, shift ({:.3}, {:.3}, {:.3}), levels {}, ν = {:.4}, Λ = {:?}: K = {:.9}, {:+.3} % of Hasimoto's ({:+.3} % against the voxelised solid fraction), Re = {:.3e}, Ma = {:.3e}, mass drift {:.3e}",
         case.r,
         case.l,
         s[0],
@@ -380,7 +407,9 @@ fn sphere_case(case: &SphereCase) -> SphereRun {
         run.mach,
         run.mass_drift
     );
-    assert!(run.mass_drift < 1e-9, "mass drift {}", run.mass_drift);
+    if case.walls == WallTreatment::Halfway {
+        assert!(run.mass_drift < 1e-9, "mass drift {}", run.mass_drift);
+    }
     run
 }
 
@@ -392,16 +421,37 @@ fn sphere_case(case: &SphereCase) -> SphereRun {
 #[test]
 #[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
 fn stokes_drag_of_a_sphere_array_over_radii_and_grid_phase() {
-    const RADII: [usize; 5] = [3, 6, 9, 12, 15];
+    sphere_phase_study(&[3, 6, 9, 12, 15], WallTreatment::Halfway);
+}
+
+/// Reflecting in y and translating by one cell maps the periodic lattice onto itself and
+/// leaves the force along x unchanged. Neither sphere has a cell centre on its surface.
+#[test]
+fn reflecting_a_shifted_sphere_preserves_the_interpolated_drag() {
+    let drag = |y| sphere_case(&SphereCase { shift: [0.25, y, 0.375], walls: WallTreatment::Interpolated, ..SphereCase::new(3) }).k;
+    let (a, b) = (drag(0.125), drag(0.875));
+    assert!((a / b - 1.0).abs() < 1e-9, "reflected sphere: K = {a} vs {b}");
+}
+
+/// The same eight positions and τ as the halfway series, with link distances to the exact sphere.
+/// Linear interpolation depends on τ: this isolates the wall change at τ = 3, not the τ = 1
+/// study in `interpolated.rs`. Report the order; a finite set of phases cannot establish it.
+#[test]
+#[ignore = "heavy: cargo xtask test --heavy (monthly heavy run)"]
+fn stokes_drag_of_a_sphere_array_over_grid_phase_with_interpolated_walls() {
+    sphere_phase_study(&[3, 6, 9, 12], WallTreatment::Interpolated);
+}
+
+fn sphere_phase_study(radii: &[usize], walls: WallTreatment) {
     let positions = sphere_positions(6);
     let n = positions.len() as f64;
     // (R, errors per position, mean, standard error of the mean, range)
     let mut rows = vec![];
-    for r in RADII {
+    for &r in radii {
         let errors: Vec<f64> = positions
             .iter()
             .map(|&shift| {
-                let run = sphere_case(&SphereCase { shift, ..SphereCase::new(r) });
+                let run = sphere_case(&SphereCase { shift, walls, ..SphereCase::new(r) });
                 assert!(run.re < 1e-3 && run.mach < 1e-3, "Stokes flow: Re {}, Ma {}", run.re, run.mach);
                 run.k / hasimoto(run.c) - 1.0
             })
@@ -414,7 +464,7 @@ fn stokes_drag_of_a_sphere_array_over_radii_and_grid_phase() {
     println!("| R | corner | centre | mean of {n} | standard error | range |\n|---|---|---|---|---|---|");
     for (r, errors, mean, se, range) in &rows {
         println!(
-            "| {r} | {:+.2} % | {:+.2} % | {:+.2} % | {:.2} points | {:.1} points |",
+            "| {r} | {:+.2} % | {:+.2} % | {:+.2} % | {:.2} points | {:.2} points |",
             100.0 * errors[0],
             100.0 * errors[1],
             100.0 * mean,
@@ -426,12 +476,17 @@ fn stokes_drag_of_a_sphere_array_over_radii_and_grid_phase() {
     let radii: Vec<f64> = rows.iter().map(|row| row.0).collect();
     let means: Vec<f64> = rows.iter().map(|row| row.2).collect();
     println!(
-        "observed order of the mean error between successive R: {pair_orders:.2?}; fitted over R = 3 to 15: {:.2}",
+        "{}: observed order of the mean error between successive R: {pair_orders:.2?}; fitted over R = {} to {}: {:.2}",
+        walls.name(),
+        radii[0],
+        radii.last().unwrap(),
         fitted_order(&radii, &means)
     );
-    let (r0, range0) = (rows[0].0, rows[0].4);
-    for (r, _, _, _, range) in &rows[1..] {
-        assert!(range * r <= range0 * r0, "range {range} at R = {r} against {range0} at R = {r0}");
+    if walls == WallTreatment::Halfway {
+        let (r0, range0) = (rows[0].0, rows[0].4);
+        for (r, _, _, _, range) in &rows[1..] {
+            assert!(range * r <= range0 * r0, "range {range} at R = {r} against {range0} at R = {r0}");
+        }
     }
 }
 
