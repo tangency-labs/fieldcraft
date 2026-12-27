@@ -1316,9 +1316,11 @@ impl GpuFlow {
                     *slot = if holds(cell) { (value(q, cell) - w) as f32 } else { 0.0 };
                 }
                 queue.write_buffer(buffer, 4 * (q * n) as u64, &bytes_f32(&direction));
-                queue.submit([]);
+                // A different solve can submit work between this upload and the poll. Only
+                // this submission needs to finish to free the direction's staging memory.
+                let uploaded = queue.submit([]);
                 device
-                    .poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(DEVICE_TIMEOUT) })
+                    .poll(wgpu::PollType::Wait { submission_index: Some(uploaded), timeout: Some(DEVICE_TIMEOUT) })
                     .map_err(|e| gpu_error(format!("the device did not answer within {} s: {e}", DEVICE_TIMEOUT.as_secs())))?;
             }
             Ok(())

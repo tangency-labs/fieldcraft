@@ -684,18 +684,22 @@ fn a_profiling_solve_leaves_the_plain_kernels_compiled() {
 #[test]
 fn concurrent_solves_on_the_shared_device_read_back() {
     const SOLVES: usize = 4;
-    let mut d = domain([0.0; 3], [1.0, 1.0, 0.25], 0.0625);
-    d.faces.z_min = PERIODIC;
-    d.faces.z_max = PERIODIC;
-    let m = model(1.0, 0.1, d, step(1.0, 0.01, None));
-    let (_, flow) = prepare(&m, &[]);
     let policy = Policy::from_env().expect("FIELDCRAFT_GPU names a policy");
     // The other tests wait: these solves share the device only with each other.
     let _turn = turn();
     let solves: Vec<Option<std::result::Result<(), String>>> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..SOLVES)
-            .map(|_| {
-                scope.spawn(|| {
+            .map(|i| {
+                scope.spawn(move || {
+                    // A different depth gives each solve a different conserved mass. A
+                    // successful readback of another solve's data must not pass (#800).
+                    let dx = 1.0 / 16.0;
+                    let mut d = domain([0.0; 3], [1.0, 1.0, (4 + i) as f64 * dx], dx);
+                    d.faces.z_min = PERIODIC;
+                    d.faces.z_max = PERIODIC;
+                    let m = model(1.0, 0.1, d, step(1.0, 0.01, None));
+                    let (_, flow) = prepare(&m, &[]);
+                    let expected = flow.mass();
                     let mut g = match GpuFlow::with_options(&flow, policy, Options { streaming: Streaming::InPlace, profile: false }) {
                         Ok(g) => g,
                         Err(Error::NoDevice) if !gpu_required() => return None,
@@ -704,7 +708,11 @@ fn concurrent_solves_on_the_shared_device_read_back() {
                     Some((0..40).try_for_each(|_| {
                         g.advance(2).map_err(|e| e.to_string())?;
                         let mass = g.mass().map_err(|e| e.to_string())?;
-                        if mass.is_finite() && mass > 0.0 { Ok(()) } else { Err(format!("invalid mass read back: {mass}")) }
+                        if (mass - expected).abs() < 1e-6 * expected {
+                            Ok(())
+                        } else {
+                            Err(format!("solve {i} after {} steps: mass {mass}, expected {expected}", g.steps_done()))
+                        }
                     }))
                 })
             })
