@@ -103,6 +103,34 @@ Every capability that lands brings its oracle cases in the same pull request:
 4. A case that misses its reference stays honest: keep the tolerance its reason supports and add
    `known_failure` with what is missing. Never widen a tolerance to make a case pass.
 
+## Magnetic energy
+
+The magnetostatic cases compare quadratic reluctivity energy against
+analytic integrals over the modeled domain. Each checks all regional
+sums, the total and one signed interior field. The field detects a
+reversed source even when the energy is unchanged.
+
+Each case uses four meshes at $n=2,4,8,16$. Comparing the orders from
+$2,4,8$ and $4,8,16$ shows how sensitive the fit is to coarse meshes.
+For example, the coaxial field order at $b/R=2$ rises from 1.74 to 1.94.
+Across all 30 regional and total energies, halving the spacing from
+$n=8$ to $n=16$ reduces the absolute error by factors of 15.46 to 16.13,
+consistent with fourth-order convergence.
+
+The oracle runs on $n=16$. For each of the 39 quantities, use the three
+finest grids to estimate the error on that mesh. Add the absolute
+extrapolated residual to the estimated discretization error multiplied
+by Roache’s safety factor of 1.25. Round this allowance upward to two
+significant digits for the relative tolerance against the analytic value.
+The table gives the largest errors and allowance in each case.
+
+| Case | Absolute energy error | Absolute field error | Allowance |
+|---|---:|---:|---:|
+| [Coaxial return](../tests/oracle/mag-energy-coax/README.md) | 4.155875e-5% | 7.219137e-2% | 9.936680e-2% |
+| [Magnetized cylinder](../tests/oracle/mag-energy-cylinder/README.md) | 3.180432e-5% | 6.228168e-6% | 4.108416e-5% |
+| [Thick solenoid](../tests/oracle/mag-energy-solenoid/README.md) | 3.741419e-5% | 1.870710e-5% | 5.097739e-5% |
+| [Magnetized sphere](../tests/oracle/mag-energy-sphere/README.md) | 1.436103e-4% | 5.729541e-5% | 1.951768e-4% |
+
 ## The meshing corpus
 
 The meshers have a regression gate of the same kind: every part of the meshing test corpus

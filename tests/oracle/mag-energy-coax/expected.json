@@ -1,0 +1,55 @@
+{
+ "title": "Planar coaxial circuit with a solid inner conductor",
+ "kind": "theory",
+ "source": "M. Zahn, Electromagnetic Field Theory, §§6-5-4 and 6-5-5(b), Eqs. (22)–(23), (29)–(31). Integrate the field inside the conductor and up to the return sheet.",
+ "quantities": [
+  {
+   "id": "case1_conductor", "quantity": "Conductor (J/m), b/R = 2",
+   "measure": {"from":"case1","pointer":"/energy_sets/0/magnetic_energy","scale":4},
+   "value": 0.00025, "tolerance": {"relative":4.9e-7},
+   "reason": "The 4, 8, 16 fit with Roache’s safety factor gives A = 4.825364e-5%, rounded up to 4.9e-5% for n = 16 (README.md)."
+  },
+  {
+   "id": "case1_air", "quantity": "Air (J/m), b/R = 2",
+   "measure": {"from":"case1","pointer":"/energy_sets/1/magnetic_energy","scale":4},
+   "value": 0.0006931471805599453, "tolerance": {"relative":5.3e-7},
+   "reason": "The 4, 8, 16 fit with Roache’s safety factor gives A = 5.226858e-5%, rounded up to 5.3e-5% for n = 16 (README.md)."
+  },
+  {
+   "id": "case1_total", "quantity": "Total (J/m), b/R = 2",
+   "measure": {"from":"case1","pointer":"/magnetic_energy","scale":4},
+   "value": 0.0009431471805599453, "tolerance": {"relative":5.1e-7},
+   "reason": "The 4, 8, 16 fit with Roache’s safety factor gives A = 5.099206e-5%, rounded up to 5.1e-5% for n = 16 (README.md)."
+  },
+  {
+   "id": "case1_by", "quantity": "By (T), b/R = 2",
+   "measure": {"from":"case1","pointer":"/nodes/0/magnetic_field/1","scale":1},
+   "value": 0.001, "tolerance": {"relative":1.0e-3},
+   "reason": "The 4, 8, 16 fit with Roache’s safety factor gives A = 9.936587e-2%, rounded up to 1.0e-1% for n = 16 (README.md)."
+  },
+  {
+   "id": "case2_conductor", "quantity": "Conductor (J/m), b/R = 1.5",
+   "measure": {"from":"case2","pointer":"/energy_sets/0/magnetic_energy","scale":4},
+   "value": 0.00025, "tolerance": {"relative":4.9e-7},
+   "reason": "The 4, 8, 16 fit with Roache’s safety factor gives A = 4.825361e-5%, rounded up to 4.9e-5% for n = 16 (README.md)."
+  },
+  {
+   "id": "case2_air", "quantity": "Air (J/m), b/R = 1.5",
+   "measure": {"from":"case2","pointer":"/energy_sets/1/magnetic_energy","scale":4},
+   "value": 0.0004054651081081644, "tolerance": {"relative":4.9e-7},
+   "reason": "The 4, 8, 16 fit with Roache’s safety factor gives A = 4.886746e-5%, rounded up to 4.9e-5% for n = 16 (README.md)."
+  },
+  {
+   "id": "case2_total", "quantity": "Total (J/m), b/R = 1.5",
+   "measure": {"from":"case2","pointer":"/magnetic_energy","scale":4},
+   "value": 0.0006554651081081644, "tolerance": {"relative":4.9e-7},
+   "reason": "The 4, 8, 16 fit with Roache’s safety factor gives A = 4.853913e-5%, rounded up to 4.9e-5% for n = 16 (README.md)."
+  },
+  {
+   "id": "case2_by", "quantity": "By (T), b/R = 1.5",
+   "measure": {"from":"case2","pointer":"/nodes/0/magnetic_field/1","scale":1},
+   "value": 0.001, "tolerance": {"relative":1.0e-3},
+   "reason": "The 4, 8, 16 fit with Roache’s safety factor gives A = 9.936680e-2%, rounded up to 1.0e-1% for n = 16 (README.md)."
+  }
+ ]
+}

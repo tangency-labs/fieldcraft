@@ -1,0 +1,37 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "case1_air": {
+      "band": 1.8984375000000004e-8,
+      "value": 18.98437132690814
+    },
+    "case1_bx": {
+      "band": 4.5000000000000005e-10,
+      "value": 0.44999997197324576
+    },
+    "case1_magnet": {
+      "band": 2.5312500000000006e-8,
+      "value": 25.31249194953072
+    },
+    "case1_total": {
+      "band": 4.429687500000001e-8,
+      "value": 44.29686327643882
+    },
+    "case2_air": {
+      "band": 1.4062500000000003e-8,
+      "value": 14.06249727920131
+    },
+    "case2_bx": {
+      "band": 4.5000000000000005e-10,
+      "value": 0.4499999983689334
+    },
+    "case2_magnet": {
+      "band": 2.5312500000000006e-8,
+      "value": 25.31249491907565
+    },
+    "case2_total": {
+      "band": 3.937500000000001e-8,
+      "value": 39.374992198276956
+    }
+  }
+}
