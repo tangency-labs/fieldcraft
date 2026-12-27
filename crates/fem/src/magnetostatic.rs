@@ -115,27 +115,59 @@ impl<'a> Magnetostatic<'a> {
         Ok(())
     }
 
+    /// Visit the two components of each basis function's curl on the assembly rule.
+    /// Axisymmetric field output uses a different rule on triangles.
+    fn each_curl(&self, mut visit: impl FnMut(&[[f64; 2]], f64)) -> Result<()> {
+        if self.formulation == MagnetostaticFormulation::AxisymmetricAphi {
+            return self.revolved(self.ty.mass, |n, _, c, _, w| visit(&c[..n.len()], w));
+        }
+        self.each(self.ty.full, |_, g, w| {
+            let mut curl = [[0.0; 2]; crate::shape::MAX_NODES];
+            for (ci, gi) in curl.iter_mut().zip(g) {
+                *ci = [gi[1], -gi[0]];
+            }
+            visit(&curl[..g.len()], w);
+        })
+    }
+
     /// \(K=\int\nu\,\nabla N^T\nabla N\,dA\), n × n. Reluctivity is isotropic in the plane.
     pub fn reluctivity(&self, nu: f64) -> Result<Matrix> {
         let mut m = Matrix::zeros(self.ty.nodes);
-        if self.formulation == MagnetostaticFormulation::AxisymmetricAphi {
-            self.revolved(self.ty.mass, |n, _, c, _, w| {
-                for (i, ci) in c.iter().take(n.len()).enumerate() {
-                    for (j, cj) in c.iter().take(n.len()).enumerate() {
-                        m.add(i, j, w * nu * (ci[0] * cj[0] + ci[1] * cj[1]));
-                    }
-                }
-            })?;
-            return Ok(m);
-        }
-        self.each(self.ty.full, |_, g, w| {
-            for (i, gi) in g.iter().enumerate() {
-                for (j, gj) in g.iter().enumerate() {
-                    m.add(i, j, w * nu * (gi[0] * gj[0] + gi[1] * gj[1]));
+        self.each_curl(|curl, w| {
+            for (i, ci) in curl.iter().enumerate() {
+                for (j, cj) in curl.iter().enumerate() {
+                    m.add(i, j, w * nu * (ci[0] * cj[0] + ci[1] * cj[1]));
                 }
             }
         })?;
         Ok(m)
+    }
+
+    /// Quadratic field energy (J/m planar, J revolved) and its element average (J/m³).
+    /// Zahn, Electromagnetic Field Theory §6-5-4 (22–23). With remanence we retain
+    /// the quadratic \(\nu B^2/2\) convention. Squaring the field at each point
+    /// avoids cancellation between signed terms in the assembled quadratic form.
+    pub fn energy(&self, nu: f64, a: &[f64]) -> Result<(f64, f64)> {
+        if a.len() != self.ty.nodes {
+            return Err(Error::Invalid("wrong number of magnetic potentials".into()));
+        }
+        // A constant planar potential is pure gauge. A constant Aφ has a nonzero curl.
+        let offset = if self.formulation == MagnetostaticFormulation::PlanarAz { a.first().copied().unwrap_or_default() } else { 0.0 };
+        let (mut energy, mut measure) = (0.0, 0.0);
+        self.each_curl(|curl, w| {
+            let mut b = [0.0; 2];
+            for (ci, ai) in curl.iter().zip(a) {
+                b[0] += ci[0] * (ai - offset);
+                b[1] += ci[1] * (ai - offset);
+            }
+            energy += 0.5 * w * nu * (b[0] * b[0] + b[1] * b[1]);
+            measure += w;
+        })?;
+        let density = energy / measure;
+        if !(measure > 0.0 && measure.is_finite() && energy >= 0.0 && energy.is_finite() && density.is_finite()) {
+            return Err(Error::Invalid("invalid magnetic energy or element measure".into()));
+        }
+        Ok((energy, density))
     }
 
     /// \(f=\int J_z N\,dA\) for a uniform current density.
@@ -259,6 +291,47 @@ mod tests {
 
     fn unit_quad() -> Vec<[f64; 3]> {
         vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]]
+    }
+
+    #[test]
+    fn quadratic_solenoid_energy_is_exact_on_each_revolved_triangle() {
+        // Unit R, μ and J. Aφ = r/2 - r²/3 gives Bz = 1 - r. The two errors
+        // from integrating with the field rule cancel over the square.
+        let mut total = 0.0;
+        for (flip, fraction, density) in [(false, 1.0 / 20.0, 3.0 / 20.0), (true, 1.0 / 30.0, 1.0 / 20.0)] {
+            let xyz =
+                [[0., 0.], [1., 0.], [0., 1.], [0.5, 0.], [0.5, 0.5], [0., 0.5]].map(|[r, z]| if flip { [1. - r, 1. - z, 0.] } else { [r, z, 0.] });
+            let a = xyz.map(|[r, _, _]| r / 2.0 - r * r / 3.0);
+            let e = Magnetostatic::with_formulation(ElementKind::Tri6, &xyz, MagnetostaticFormulation::AxisymmetricAphi).unwrap();
+            let (w, mean) = e.energy(1.0, &a).unwrap();
+            assert!((w - std::f64::consts::PI * fraction).abs() < 1e-14);
+            assert!((mean - density).abs() < 1e-14);
+            total += w;
+        }
+        assert!((total - std::f64::consts::PI / 12.0).abs() < 1e-14);
+    }
+
+    #[test]
+    fn thin_annulus_retains_constant_aphi_energy() {
+        // Aφ = 1 gives Bz = 1/r. Over a unit square far from the axis
+        // the gradient terms in aᵀKa cancel to the scale of round-off.
+        let r = 1e8;
+        let xyz = unit_quad().into_iter().map(|[x, z, _]| [r + x, z, 0.0]).collect::<Vec<_>>();
+        let e = Magnetostatic::with_formulation(ElementKind::Quad4, &xyz, MagnetostaticFormulation::AxisymmetricAphi).unwrap();
+        let (w, _) = e.energy(1.0, &[1.0; 4]).unwrap();
+        let exact = std::f64::consts::PI * (1.0 / r).ln_1p();
+        assert!((w / exact - 1.0).abs() < 1e-6, "{w} vs {exact}");
+    }
+
+    #[test]
+    fn planar_energy_is_gauge_invariant_and_rejects_overflow() {
+        let xyz = unit_quad();
+        let e = Magnetostatic::new(ElementKind::Quad4, &xyz).unwrap();
+        let a = [0.0, 0.0, 2.0, 2.0];
+        assert_eq!(e.energy(2.0, &a).unwrap(), e.energy(2.0, &a.map(|x| x + 1e12)).unwrap());
+        assert_eq!(e.energy(2.0, &[5.0; 4]).unwrap(), (0.0, 0.0));
+        assert!(e.energy(2.0, &a[..3]).is_err());
+        assert!(e.energy(2.0, &[0.0, 0.0, f64::MAX, f64::MAX]).is_err());
     }
 
     #[test]

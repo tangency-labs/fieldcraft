@@ -103,6 +103,8 @@ quantities! {
     Magnetization = "magnetization", di(-1, 0, 0, 0, 1), "A/m";
     MagneticFluxDensity = "magnetic_flux_density", di(0, 1, -2, 0, -1), "T";
     MagneticVectorPotential = "magnetic_vector_potential", di(1, 1, -2, 0, -1), "T·m";
+    EnergyPerLength = "energy_per_length", d(1, 1, -2, 0), "J/m";
+    EnergyDensity = "energy_density", d(-1, 1, -2, 0), "J/m³";
 }
 
 impl Quantity {

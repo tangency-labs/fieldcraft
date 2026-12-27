@@ -2371,6 +2371,8 @@ const UNIT_OVERRIDES: &[Field] = &[
     text("magnetic_vector_potential", "Magnetic vector potential")
         .help("Shows and takes magnetic vector potential values in this unit.")
         .hint("T·m in SI"),
+    text("energy_per_length", "Energy per length").help("Planar magnetic energy per unit depth.").hint("J/m in SI"),
+    text("energy_density", "Energy density").help("Mean magnetic energy per volume.").hint("J/m³ in SI"),
 ];
 
 pub const UNITS: &[Field] = &[

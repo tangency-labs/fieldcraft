@@ -100,6 +100,8 @@ const TABLE: &[Row] = {
         (Q::Magnetization, ["A/m", "A/m", "A/m", "A/m", "A/m"]),
         (Q::MagneticFluxDensity, ["T", "T", "T", "T", "T"]),
         (Q::MagneticVectorPotential, ["T·m", "T·m", "T·m", "T·m", "T·m"]),
+        (Q::EnergyPerLength, ["J/m", "mJ/mm", "J/mm", "mJ/mm", "lbf"]),
+        (Q::EnergyDensity, ["J/m³", "mJ/mm³", "J/mm³", "mJ/mm³", "psi"]),
     ]
 };
 
