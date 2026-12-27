@@ -12,7 +12,7 @@ A relative path is read from the application's current folder, so give the full 
 Choose the input's consistent unit system. A deck has no intrinsic units; FieldCraft does not
 infer them from its numbers, title or comments. Without `units`, the command uses the current
 display **preset**, ignoring individual display overrides. The reply states that preset.
-Coordinates, elastic moduli, yield stresses, density and section dimensions are converted
+Coordinates, elastic moduli, hyperelastic constants, yield stresses, density and section dimensions are converted
 through the central quantity table and stored in SI. The pure library `abaqus::read` defaults
 explicitly to SI;
 `abaqus::read_in` takes a chosen preset, and `abaqus::read_limited` also takes the caller's
@@ -77,6 +77,18 @@ the current document; save existing work before running it in a session you are 
   `PLASTIC` accompanied by `RATE DEPENDENT` or `POTENTIAL` in the same material, and
   data the model refuses (a first point off plastic strain 0, strains that do not increase)
   leave that `PLASTIC` unread with a line-numbered warning; the rest of the deck still reads.
+- `HYPERELASTIC` with `NEO HOOKE` (`C10, D1`), `MOONEY-RIVLIN` (`C10, C01, D1`) or `YEOH`
+  (`C10, C20, C30, D1` and optional zero `D2, D3`), inverted to isotropic `ELASTIC` constants
+  (E = 9 κ μ / (3 κ + μ) and ν = (3 κ − 2 μ) / (2(3 κ + μ)), with μ = 2(C₁₀ + C₀₁) and κ = 2/D₁)
+  and the matching hyperelastic law. Other models (`POLYNOMIAL`, `OGDEN`, `ARRUDA-BOYCE`,
+  `MARLOW`, `REDUCED POLYNOMIAL`, `VAN DER WAALS`), extra or valued parameters (`TEST DATA INPUT`,
+  `MODULI`, `N`, `POISSON`, `DEPENDENCIES`, …), missing or multiple data lines, temperature or
+  field-variable columns, nonzero Yeoh `D2` or `D3`, non-positive or non-finite `D1`
+  (incompressible), invalid constants, extreme modulus ratios whose `(E, ν)` encoding loses more
+  than half of binary64 precision, blocks outside a `MATERIAL`, duplicate blocks, and
+  combinations with `ELASTIC` or `PLASTIC` leave that `HYPERELASTIC` unread with a line-numbered
+  warning; the rest of the deck still reads (provided the material retains another supported
+  property, such as `DENSITY`).
 - `SOLID SECTION`, `SHELL SECTION` and the writer's `BEAM SECTION` profiles: rectangle, circle,
   pipe, centred symmetric I, and equal-thickness box. Thickness, rod area, shell offset/points
   and beam orientation are retained where representable.
@@ -215,17 +227,18 @@ target and load type in one step. A distributed load in a frequency step is refu
 `CLOAD`.
 
 Recognized material behaviors keep the current `MATERIAL` context even when they are unread.
-This includes `HYPERELASTIC`, `PLASTIC` (in a form it does not read), `POTENTIAL`,
+This includes `HYPERELASTIC` (in a form it does not read), `PLASTIC` (in a form it does not read), `POTENTIAL`,
 `RATE DEPENDENT`, `SPECIFIC HEAT`, `INELASTIC HEAT FRACTION`, `CONDUCTIVITY`, `EXPANSION`,
 `CREEP`, `VISCOELASTIC`, `DAMPING`, `DAMAGE INITIATION`, `DAMAGE EVOLUTION`, `DEPVAR` and
 `USER MATERIAL`. Constant elasticity and density before or after them are imported into that
-material, and rate-independent `PLASTIC` is imported except when accompanied by `RATE DEPENDENT`
-or `POTENTIAL` (which modify the plastic law and leave `PLASTIC` unread too); every unread option
-is still reported with its line number. For example, a writer-generated hyperelastic material
-retains its density, but
-its hyperelastic law is unread and its stiffness is absent. Review and supply the intended
-material behavior before solving. No hyperelastic or thermal law is inferred, and no plastic law
-beyond the `PLASTIC` forms above.
+material, compressible `NEO HOOKE`, `MOONEY-RIVLIN` and `YEOH` `HYPERELASTIC` blocks are imported
+except when combined with `ELASTIC` or `PLASTIC`, and rate-independent `PLASTIC` is imported except
+when accompanied by `RATE DEPENDENT` or `POTENTIAL` (which modify the plastic law and leave
+`PLASTIC` unread too); every unread option is still reported with its line number. For example, an
+unsupported hyperelastic material (such as `OGDEN` or incompressible `D1=0`) retains its density,
+but its hyperelastic law is unread and its stiffness is absent. Review and supply the intended
+material behavior before solving. No thermal law is inferred, and no hyperelastic or plastic law
+beyond the forms above.
 
 Another model option or an unrecognized keyword ends material context. A later `ELASTIC` or
 `DENSITY` then needs a new `MATERIAL` definition, preventing association across unknown scopes.
@@ -277,7 +290,7 @@ FieldCraft-generated decks, never a commercial CAE program's output or a vendor 
 
 The syntax and supported options follow Dassault Systemes' public documentation, cited by title
 and version: the "Input syntax rules" chapter of the *Abaqus 2017 Analysis User's Guide*, and
-the `*NODE`, `*ELEMENT`, `*NSET`, `*SURFACE`, `*ELASTIC` and `*SOLID SECTION` entries of the
+the `*NODE`, `*ELEMENT`, `*NSET`, `*SURFACE`, `*ELASTIC`, `*HYPERELASTIC` and `*SOLID SECTION` entries of the
 *Abaqus 2017 Keywords Reference Guide* and its `*BEAM SECTION` entry in the 2025 edition.
 Generalized plane strain and axisymmetric shells follow the `*SOLID SECTION` and `*SHELL SECTION`
 entries (`REF NODE`, the data lines) of the *Abaqus 2016 Keywords Reference Guide* and §28.1.3
@@ -327,3 +340,6 @@ These rules are FieldCraft's own conservative choices, not statements of the doc
   unread instead of summed or overwritten.
 - Gravity and centrifugal loads are read on the named set, also when the writer expanded a
   whole-model load into one row per section set.
+- A `*HYPERELASTIC` block whose `(μ, κ) -> (E, ν) -> (μ, κ)` round trip loses more than half of
+  binary64's significand (`√ε = 2⁻²⁶` relative error in either recovered modulus near `ν = 0.5` or
+  `−1`) is left unread rather than committing a distorted stiffness.

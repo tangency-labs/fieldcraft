@@ -1,9 +1,10 @@
 //! Flat model-data import, designed from the public Abaqus keyword reference.
 //!
 //! Syntax: Dassault Systemes, *Abaqus 2017 Analysis User's Guide*, "Input syntax rules", and the
-//! *NODE, *ELEMENT, *NSET, *ELSET, *SURFACE, *MATERIAL, *ELASTIC, *DENSITY, *PLASTIC and section
-//! entries of the *Abaqus 2017 Keywords Reference Guide*. Material scope: *Abaqus 2025 Materials
-//! Guide*, "Material data definition"; the rate-independent `*PLASTIC` forms are in [`plastic`].
+//! *NODE, *ELEMENT, *NSET, *ELSET, *SURFACE, *MATERIAL, *ELASTIC, *DENSITY, *HYPERELASTIC,
+//! *PLASTIC and section entries of the *Abaqus 2017 Keywords Reference Guide*. Material scope:
+//! *Abaqus 2025 Materials Guide*, "Material data definition"; the hyperelastic forms are in
+//! [`hyperelastic`] and the rate-independent `*PLASTIC` forms are in [`plastic`].
 //! Only original handwritten or FieldCraft-writer-generated decks are used in tests.
 //! The model-data reader does not import assembly, includes, raw-keyword passthrough, or history;
 //! [`read_analysis_limited`] adds the writer's supported linear history. Numbers in a deck have no
@@ -15,6 +16,7 @@
 //! (*SOLID SECTION, *SHELL SECTION; Analysis User's Guide 2016 §28.1.3, §29.6.9).
 
 mod history;
+mod hyperelastic;
 mod lex;
 mod plastic;
 mod types;
@@ -22,7 +24,9 @@ mod types;
 use crate::Result;
 use fieldcraft_model::progress;
 use fieldcraft_model::units::{Preset, Quantity};
-use fieldcraft_model::{BeamProfile, DisplaySystem, Elastic, ElementEdge, ElementFace, Material, Model, ReferencePoint, Section, SectionKind, Set};
+use fieldcraft_model::{
+    BeamProfile, DisplaySystem, Elastic, ElementEdge, ElementFace, Hyperelastic, Material, Model, ReferencePoint, Section, SectionKind, Set,
+};
 use lex::{Block, canonical, error, fields, unquote};
 use std::collections::{BTreeMap, BTreeSet};
 use types::{Family, Type};
@@ -339,6 +343,10 @@ fn parse(text: &str, preset: Preset, limits: Limits) -> Result<Read> {
     let mut plastic_lines: BTreeMap<String, usize> = BTreeMap::new();
     // First unread plasticity modifier (`*RATE DEPENDENT` or `*POTENTIAL`) seen in each material.
     let mut plastic_modifiers: BTreeMap<String, (&'static str, usize)> = BTreeMap::new();
+    // The `*HYPERELASTIC` line of each material that has one, read or not, and any parsed pair
+    // held aside until finalisation so `*ELASTIC` or `*PLASTIC` in either order never collides.
+    let mut hyperelastic_lines: BTreeMap<String, usize> = BTreeMap::new();
+    let mut hyperelastic_parsed: BTreeMap<String, (Elastic, Hyperelastic)> = BTreeMap::new();
     let (mut nsets, mut elsets): (BTreeMap<String, RawSet>, BTreeMap<String, RawSet>) = (BTreeMap::new(), BTreeMap::new());
     let mut node_from_element_sets = Vec::new();
     let mut elements = Vec::new();
@@ -349,6 +357,17 @@ fn parse(text: &str, preset: Preset, limits: Limits) -> Result<Read> {
     let mut transform_targets = Vec::new();
     let mut warnings = Vec::new();
     let (mut surface_warnings, mut plastic_warnings) = (0usize, 0usize);
+    // Retain the earliest MAX_UNKNOWN_SHOWN warnings by source line so deferred conflict warnings
+    // stay in line order, are not displaced by later blocks, and memory stays bounded.
+    let mut hyperelastic_warnings: BTreeMap<usize, String> = BTreeMap::new();
+    let push_hyperelastic_warning = |map: &mut BTreeMap<usize, String>, at: usize, msg: String| {
+        if map.len() < MAX_UNKNOWN_SHOWN || map.last_key_value().is_some_and(|(&last, _)| at < last) {
+            map.insert(at, msg);
+            if map.len() > MAX_UNKNOWN_SHOWN {
+                map.pop_last();
+            }
+        }
+    };
     let (mut material, mut history) = (None, None);
     // Last opened material, kept across unrecognized keywords until a recognized non-material
     // option so a later `*RATE DEPENDENT` or `*POTENTIAL` still leaves `*PLASTIC` unread.
@@ -640,6 +659,32 @@ fn parse(text: &str, preset: Preset, limits: Limits) -> Result<Read> {
                 let material = key(block.required("MATERIAL")?, line)?;
                 sections.push(SectionRecord { set, material, keyword: k.to_string(), params: block.params.clone(), values: values(block)?, line });
             }
+            "HYPERELASTIC" => {
+                // Only the writer's three compressible forms are read; anything else stays unread
+                // with its reason (`hyperelastic`), so reading hyperelasticity never fails a deck.
+                let outcome = match &material {
+                    None => Err("*HYPERELASTIC outside a supported *MATERIAL block".to_string()),
+                    Some(name) if hyperelastic_lines.contains_key(name) => Err("a second *HYPERELASTIC in one material".to_string()),
+                    Some(name) => {
+                        hyperelastic_lines.insert(name.clone(), line);
+                        hyperelastic::read(block, &units)?.map(|pair| (name.clone(), pair))
+                    }
+                };
+                match outcome {
+                    Ok((name, pair)) => {
+                        hyperelastic_parsed.insert(name, pair);
+                    }
+                    Err(reason) => {
+                        unknown_count += 1;
+                        let record = Unknown { keyword: k.to_string(), line };
+                        unknown_all.push(record.clone());
+                        if unknown.len() < MAX_UNKNOWN_SHOWN {
+                            unknown.push(record);
+                        }
+                        push_hyperelastic_warning(&mut hyperelastic_warnings, line, format!("line {line}: {reason}; *HYPERELASTIC is unread"));
+                    }
+                }
+            }
             "PLASTIC" => {
                 // Only a form the model holds exactly is read; anything else stays unread with
                 // its reason (`plastic`), so reading plasticity never fails a deck.
@@ -705,11 +750,33 @@ fn parse(text: &str, preset: Preset, limits: Limits) -> Result<Read> {
         model.set_element(e.label, e.typ.kind, nodes).map_err(|err| error(e.line, err.to_string()))?;
         types.insert(e.label, (e.typ, e.line));
     }
-    // Plasticity unread at this point joins the report in line order, sorted once below.
-    let mut plastic_unread = Vec::new();
+    // Hyperelasticity and plasticity unread at this point join the report in line order, sorted
+    // once below.
+    let mut material_unread = Vec::new();
     for (name, (mut m, line)) in materials {
         progress::check()?;
         let spelling = mat_names.get(&name).ok_or_else(|| error(line, "missing material spelling"))?;
+        if let Some((elastic, hyper)) = hyperelastic_parsed.remove(&name) {
+            let reason = if m.elastic.is_some() {
+                Some(format!("hyperelasticity of material `{spelling}` cannot be combined with *ELASTIC"))
+            } else if plastic_lines.contains_key(&name) {
+                Some(format!("hyperelasticity of material `{spelling}` cannot be combined with *PLASTIC"))
+            } else {
+                Material { elastic: Some(elastic), hyperelastic: Some(hyper), ..Material::default() }
+                    .validate()
+                    .err()
+                    .map(|e| format!("hyperelasticity of material `{spelling}`: {e}"))
+            };
+            if let Some(reason) = reason {
+                let at = hyperelastic_lines.get(&name).copied().ok_or_else(|| error(line, "missing *HYPERELASTIC line"))?;
+                material_unread.push(Unknown { keyword: "HYPERELASTIC".into(), line: at });
+                unknown_count += 1;
+                push_hyperelastic_warning(&mut hyperelastic_warnings, at, format!("line {at}: {reason}; *HYPERELASTIC is unread"));
+            } else {
+                m.elastic = Some(elastic);
+                m.hyperelastic = Some(hyper);
+            }
+        }
         // The model's von Mises plasticity is built on isotropic elastic constants and has no rate
         // dependence or anisotropic yield potential; without those invariants the `*PLASTIC` stays
         // unread rather than failing the material or guessing.
@@ -724,7 +791,7 @@ fn parse(text: &str, preset: Preset, limits: Limits) -> Result<Read> {
             if let Some(reason) = reason {
                 m.plastic = None;
                 let at = plastic_lines.get(&name).copied().ok_or_else(|| error(line, "missing *PLASTIC line"))?;
-                plastic_unread.push(Unknown { keyword: "PLASTIC".into(), line: at });
+                material_unread.push(Unknown { keyword: "PLASTIC".into(), line: at });
                 unknown_count += 1;
                 if plastic_warnings < MAX_UNKNOWN_SHOWN {
                     plastic_warnings += 1;
@@ -734,8 +801,9 @@ fn parse(text: &str, preset: Preset, limits: Limits) -> Result<Read> {
         }
         model.add_material(spelling, m).map_err(|e| error(line, e.to_string()))?;
     }
-    if !plastic_unread.is_empty() {
-        unknown_all.append(&mut plastic_unread);
+    warnings.extend(hyperelastic_warnings.into_values());
+    if !material_unread.is_empty() {
+        unknown_all.append(&mut material_unread);
         unknown_all.sort_by_key(|u| u.line);
         unknown = unknown_all.iter().take(MAX_UNKNOWN_SHOWN).cloned().collect();
     }
@@ -1088,6 +1156,8 @@ fn section_kind(raw: &SectionRecord, typ: Type, units: &DisplaySystem) -> Result
     Ok(typ.section(amount))
 }
 
+#[cfg(test)]
+mod hyperelastic_tests;
 #[cfg(test)]
 mod plastic_tests;
 #[cfg(test)]

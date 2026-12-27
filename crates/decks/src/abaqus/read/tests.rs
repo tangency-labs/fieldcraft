@@ -103,7 +103,7 @@ fn nonmaterial_and_unknown_options_end_material_context() {
 }
 
 #[test]
-fn own_hyperelastic_writer_decks_import_supported_data_and_report_unread_physics() {
+fn own_hyperelastic_writer_decks_import_supported_data() {
     use fieldcraft_model::{Hyperelastic, NonlinearStatic, Procedure, Step};
     for hyperelastic in [Hyperelastic::NeoHookean {}, Hyperelastic::MooneyRivlin { c01: 0.1 }, Hyperelastic::Yeoh { c20: 0.1, c30: 0.2 }] {
         let mut source = read_in(TET, Preset::MmTonneS).unwrap().model;
@@ -117,9 +117,9 @@ fn own_hyperelastic_writer_decks_import_supported_data_and_report_unread_physics
         assert_eq!(got.model.elements(), source.elements());
         let imported = got.model.material("Steel").unwrap();
         assert_eq!(imported.density, source.material("Steel").unwrap().density);
-        assert!(imported.elastic.is_none() && imported.hyperelastic.is_none());
-        let line = written.lines().position(|line| line.starts_with("*HYPERELASTIC")).unwrap() + 1;
-        assert!(got.unknown.contains(&Unknown { keyword: "HYPERELASTIC".into(), line }));
+        assert!(matches!(imported.elastic, Some(Elastic::Isotropic { .. })));
+        assert_eq!(imported.hyperelastic.as_ref().map(Hyperelastic::name), Some(hyperelastic.name()));
+        assert!(got.unknown.iter().all(|u| u.keyword != "HYPERELASTIC"), "{:?}", got.unknown);
         assert!(got.model.steps().is_empty());
     }
 }
