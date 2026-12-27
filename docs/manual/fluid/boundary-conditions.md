@@ -151,8 +151,9 @@ quadratic form (`quadratic`) and those that kept the linear one (`linear_moving_
 wall links kept the linear form (…)". (The quadratic interpolation of Bouzidi et al. 2001, checked here against the continuity at q = ½ and a parabola.)
 
 **Mass.** The populations an interpolated wall sends back no longer sum to those it received, so
-the fluid's mass drifts. In the verification cases below the drift is 10⁻¹⁰ to 10⁻⁷ of the mass
-over a run; `mass.relative_change` in the reply shows it for yours.
+the fluid's mass drifts. The drift depends on where the wall cuts the grid: it reaches 2 × 10⁻⁶
+of the mass on the coarsest sphere array below. Check `mass.relative_change` in the reply for
+your run.
 
 **The wall depends on τ.** The linear interpolation's effective wall position carries an error
 that depends on the relaxation rates (Ginzburg & d'Humières 2003), so its drag moves with τ. On
@@ -164,6 +165,30 @@ accurate for τ⁺ ≤ 1: keep the relaxation time near or below 1 (the automati
 **Heat.** The temperature lattice keeps its walls halfway on every link (anti-bounce-back for a
 held temperature, bounce-back for an adiabatic wall), and conducting solids keep their staircase
 interface ([Heat transfer](heat-transfer.md)).
+
+#### Sphere drag and grid position
+
+Moving the sphere within a cell changes the drag even though the periodic array is the same.
+These runs use linear interpolation with link distances to the exact sphere surface. They put
+the sphere's centre on a cell corner, on a cell centre and at six fixed pseudo-random offsets.
+They use τ⁺ = 3 for comparison with the halfway study below, **not** as a recommendation.
+
+The box side is 16R/3, so the solid fraction is 9π/1024 and the reference drag coefficient
+K is 2.021456 (Hasimoto with the Sangani & Acrivos terms). Each run measures the force by
+momentum exchange and uses the mean fluid density at the end of the run for the dynamic
+viscosity. The range is the largest minus the smallest error over the eight positions; the order
+uses the absolute value of the mean error on successive grids.
+
+| R (cells) | Mean K | Corner error (%) | Centre error (%) | Mean error (%) | Range (points) | Order |
+|---|---|---|---|---|---|---|
+| 3 | 1.7895 | −9.65 | −19.99 | −11.47 | 11.18 | — |
+| 6 | 1.9526 | −3.09 | −4.19 | −3.41 | 1.15 | 1.75 |
+| 9 | 1.9880 | −1.50 | −1.86 | −1.66 | 0.36 | 1.78 |
+| 12 | 2.0014 | −0.96 | −1.14 | −0.99 | 0.21 | 1.79 |
+
+The fitted order is 1.77 over these four grids. This does not establish the asymptotic order.
+At R = 12 the spread is much smaller than with halfway walls (1.4 points), but the mean error
+is about as large and of the opposite sign (+0.91 % for halfway walls).
 
 ### Slip walls
 
@@ -613,6 +638,7 @@ the closed form.
 | Annular Couette: rod of radius ½ sliding along the axis of a pipe of radius 1, 6/8/12/16 cells per radius, τ = 1 | u = U ln(r/R₂)/ln(R₁/R₂); rod drag 2πμUL/ln(R₂/R₁) (theory) | L2 halfway 8.4e-2 … 3.4e-2 (order 1.02), interpolated 7.3e-3 … 1.1e-3 (order 1.98); rod drag halfway +1.5 … +14 %, interpolated within 0.11 %; the two walls' forces balance to 2e-7 | interpolated order > 1.6, halfway < 1.3; drag within 0.5 % | `a_sliding_rod_on_eight_cells_per_radius_is_closer_with_interpolated_walls`; the order studies `annular_couette_with_a_sliding_rod_converges_at_second_order_with_interpolated_walls` and, to 48 cells, `annular_couette_orders_on_seven_grids` (both heavy; 6–48 cells: orders 1.16 and 1.92) |
 | Sphere array, R = 3 cells in 16³ (#798), τ = 1 | Hasimoto (1959) with Sangani & Acrivos (1982) (theory) | K halfway +11.66 %, interpolated −1.64 % | halfway > 11 %, interpolated within 2 % | `stokes_drag_of_a_coarse_sphere_array_with_interpolated_walls` (heavy) |
 | Sphere array, R = 3, 6, 9 cells (16³, 32³, 48³), τ = 1 | The same | K halfway +11.7 %, +1.7 %, +2.3 % (not monotone); interpolated −1.64 %, −0.85 %, −0.32 % | interpolated within 2 % and closer at every refinement | `stokes_drag_of_a_sphere_array_with_interpolated_walls_over_radii_and_tau` (heavy, with the τ sweep above) |
+| Sphere array, R = 3, 6, 9, 12 cells, linear interpolated walls, τ = 3, Λ = 3/16 (#940) | The same; reflection across the flow leaves the drag unchanged | [Drag and grid position](#sphere-drag-and-grid-position); Re ≤ 3.87e-4, Ma ≤ 1.27e-4, relative force imbalance ≤ 8.14e-5 | No halfway links; reflected drag within 1e-9 relative; Re, Ma and relative force imbalance below 1e-3 | `reflecting_a_shifted_sphere_preserves_the_interpolated_drag`, `stokes_drag_of_a_sphere_array_over_grid_phase_with_interpolated_walls` (heavy) |
 | Sphere array, R = 3, 6, 9, 12, 15 cells (box side 16R/3, c = 0.0276), halfway walls, τ = 3, Re ≤ 3.5e-4, the sphere at eight places on the grid: a cell corner, a cell centre and six pseudo-random (#940) | The same | K error, corner / centre / mean of 8 (standard error) / range, in %: R = 3: +11.66 / −12.06 / +0.19 (2.35) / 23.7; R = 6: +1.66 / +0.43 / +1.35 (0.27) / 1.8; R = 9: +2.33 / −0.76 / +1.13 (0.31) / 3.1; R = 12: +0.80 / −0.17 / +0.91 (0.17) / 1.4; R = 15: +1.80 / +0.25 / +0.92 (0.15) / 1.6. Observed order of the mean error from R = 6 to 15: 0.43, 0.75, −0.04 (eight places do not settle the last). At R = 9: τ = 1 and 2 move K by at most 3.2e-7, a 27 times higher Re by 1.4e-7, 6 surface subdivisions instead of 5 by 0, Λ = 1/4 by −0.45 % and Λ = 1/12 by +1.03 % | The range over the eight places falls at least as 1/R from R = 3; at a fixed Λ, τ leaves K unchanged to the runs' transient 2e⁻¹² (Ginzburg & d'Humières 2003); Re and Ma below 1e-3; mass drift below 1e-9 | `stokes_drag_of_a_sphere_array_over_radii_and_grid_phase`, `stokes_drag_of_a_sphere_array_one_factor_at_a_time` (both heavy) |
 | Round pipe from a SolidCraft design, interpolated walls, 8 and 16 cells per radius (oracle `pipe-poiseuille-interpolated-walls`) | u_max = a R²/(4ν) (theory) | −0.15 %, −0.04 % (halfway: −5.5 %, −2.1 %) | 0.5 %, 0.15 % | [Oracle results](../../oracle.md) |
 | A one-cell gap, interpolated walls | The links with no second fluid cell keep halfway bounce-back and are reported | 10 of 10 | exact | `links_without_a_second_fluid_cell_keep_halfway_and_are_reported` |
