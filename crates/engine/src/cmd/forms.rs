@@ -4485,8 +4485,7 @@ pub const SOLVE_FLUID: &[Field] = &[
 ];
 /// A fluid wall a probe reads: a box face, an obstacle face's name, or body/face.
 const PROBE_WALL: Field = text("", "Wall").help("A box face (x_min … z_max), an obstacle face by name (F2:top), or body/face.").req();
-/// Most walls a probe reads (`solve.probe` refuses more).
-const PROBE_WALLS: usize = 100;
+const PROBE_ENERGY_SET: Field = reference("", "Element set", C::Set).req();
 
 pub const SOLVE_PROBE: &[Field] = &[
     SOLVED.req(),
@@ -4495,10 +4494,13 @@ pub const SOLVE_PROBE: &[Field] = &[
     points("at", "Points", D::Length, 10_000).help("Points to read at the nearest nodes."),
     int("mode", "Mode", 1, 1_000_000).help("The mode to read, for frequency and buckling steps."),
     int("frame", "Frame", 0, 1_000_000_000).help("The frame to read, for explicit and transient steps."),
-    flag("elements", "Element results").help("Also read element results (stresses) around the nodes."),
+    labels("elements", "Elements", LabelOf::Element)
+        .help("Element labels to read, including magnetic energy and mean density for a magnetostatic step."),
+    list("energy_sets", "Magnetic energy", &PROBE_ENERGY_SET, super::solve::MAX_PROBE_REGIONS)
+        .help("Integrate magnetic energy over each named element set."),
     points("points", "Fluid points", D::Length, 10_000).help("Points in the fluid to read."),
-    list("forces", "Fluid walls", &PROBE_WALL, PROBE_WALLS).help("Walls whose fluid force histories to read."),
-    list("heat", "Fluid walls (heat)", &PROBE_WALL, PROBE_WALLS).help("Walls whose heat histories to read."),
+    list("forces", "Fluid walls", &PROBE_WALL, super::solve::MAX_PROBE_REGIONS).help("Walls whose fluid force histories to read."),
+    list("heat", "Fluid walls (heat)", &PROBE_WALL, super::solve::MAX_PROBE_REGIONS).help("Walls whose heat histories to read."),
     group(
         "line",
         "Fluid line",
@@ -5431,6 +5433,7 @@ mod tests {
     fn lists_and_frames_are_typed() {
         assert!(problems(PLANAR, &json!({"size": 1, "polygon": [[0, 0], [9, 0], [9, 9]], "holes": [[[1, 1], [2, 1], [2, 2]]]})).is_empty());
         assert!(!problems(PLANAR, &json!({"size": 1, "holes": [[[1, 1, 1]]]})).is_empty());
+        assert!(problems(SOLVE_PROBE, &json!({"step": "Field", "elements": [1, 2], "energy_sets": ["Core", "Gap"]})).is_empty());
         assert!(problems(SOLVE_PROBE, &json!({"step": "Flow", "forces": ["x_min", "F2:top"]})).is_empty());
         assert!(!problems(SOLVE_PROBE, &json!({"step": "Flow", "forces": ["x_min", 3]})).is_empty());
         let monitors = json!([{"type": "mass_flow", "face": "x_max"}, {"type": "force", "faces": ["x_min", {"body": "Ball", "face": "F3"}]}, {"type": "mean_temperature"}]);

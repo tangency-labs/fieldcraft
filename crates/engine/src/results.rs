@@ -647,7 +647,7 @@ impl Field {
     pub fn label_for(self, r: &StepResult) -> &'static str {
         if matches!(r.kind(), Kind::Magnetostatic(m) if m.formulation == MagnetostaticFormulation::AxisymmetricAphi) {
             match self {
-                Field::Magnetic(MagneticField::Potential) => return "Magnetic potential Aφ",
+                Field::Magnetic(MagneticField::Potential) => return "Magnetic potential A_phi",
                 Field::Magnetic(MagneticField::Z) => return "Axial magnetic field Bz",
                 _ => {}
             }
@@ -892,8 +892,19 @@ pub fn available_in(model: &Model, r: &StepResult) -> Vec<Field> {
     fields
 }
 
+pub(crate) fn magnetic_energy_quantity(formulation: MagnetostaticFormulation) -> Quantity {
+    match formulation {
+        MagnetostaticFormulation::PlanarAz => Quantity::EnergyPerLength,
+        MagnetostaticFormulation::AxisymmetricAphi => Quantity::Energy,
+    }
+}
+
 pub(crate) fn magnetic_summary(out: &mut Value, m: &MagnetostaticResult, display: &DisplaySystem) {
     out["formulation"] = json!(m.formulation);
+    if let Some(total) = m.magnetic_energy() {
+        let q = magnetic_energy_quantity(m.formulation);
+        out["magnetic_energy"] = json!(shown(q, total, display));
+    }
     out["bodies"] = Value::Array(
         m.bodies
             .iter()
@@ -1715,6 +1726,9 @@ impl Session {
                     }
                     MagnetostaticFormulation::AxisymmetricAphi => json!({"axial_force": display.symbol(Quantity::Force)}),
                 };
+                if out.get("magnetic_energy").is_some() {
+                    out["units"]["magnetic_energy"] = json!(display.symbol(magnetic_energy_quantity(m.formulation)));
+                }
             }
             Kind::Static(s) => {
                 if let Some(h) = &s.nonlinear {

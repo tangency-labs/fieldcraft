@@ -1726,6 +1726,9 @@ mod tests {
         s.execute("model.check", &json!({})).unwrap();
         let reply = s.execute("solve.magnetostatic", &json!({"threads":1})).unwrap();
         assert_eq!(reply["formulation"], "axisymmetric");
+        assert_eq!(reply["units"]["energy"], "J");
+        let energy = reply["magnetic_energy"].as_f64().unwrap();
+        assert!(energy > 0.0);
         assert_eq!(reply["units"]["force"], "N");
         assert_eq!(reply["bodies"][1]["name"], "Magnet", "{reply}");
         let f = reply["bodies"][1]["axial_force"].as_f64().unwrap();
@@ -1741,11 +1744,18 @@ mod tests {
         for field in ["magnetic_potential", "magnetic_field", "magnetic_field_r", "magnetic_field_z"] {
             let p = json!({"step":"Field","field":field});
             assert_eq!(t.execute("results.contour", &p).unwrap(), s.execute("results.contour", &p).unwrap());
+            if field == "magnetic_potential" {
+                assert_eq!(t.results_report()["contour"]["label"], "Magnetic potential A_phi");
+            }
         }
         assert!(t.execute("results.contour", &json!({"field":"magnetic_field_x"})).is_err());
         t.execute("model.units", &json!({"system":"in-lbf-s-psi"})).unwrap();
         let probe = t.execute("solve.probe", &json!({"step":"Field","nodes":[601]})).unwrap();
         assert_eq!(probe["units"]["axial_force"], "lbf");
+        let shown_energy = t.units().express(fieldcraft_model::units::Quantity::Energy, energy).unwrap();
+        assert_eq!(probe["magnetic_energy"], shown_energy);
+        assert_eq!(probe["units"]["magnetic_energy"], "in·lbf");
+        assert_eq!(t.results_report()["units"]["magnetic_energy"], "in·lbf");
         assert_eq!(t.results_report()["units"]["axial_force"], "lbf");
         assert_eq!(probe["magnetic_field_components"], json!(["Br", "Bz", "Bphi"]));
         assert_eq!(probe["nodes"][0]["magnetic_field"][0], 0.0);
@@ -1754,6 +1764,7 @@ mod tests {
         let imperial = t.execute("solve.magnetostatic", &json!({})).unwrap();
         assert_eq!(imperial["units"]["force"], "lbf");
         assert_eq!(imperial["bodies"], probe["bodies"]);
+        assert_eq!(imperial["magnetic_energy"], probe["magnetic_energy"]);
         std::fs::remove_dir_all(d).unwrap();
     }
 
