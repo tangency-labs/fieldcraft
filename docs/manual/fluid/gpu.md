@@ -396,6 +396,11 @@ from its cache, so the cost lands in the first dispatches instead). With
 timestamp queries; the throughput is then not representative, as every dispatch gets its own
 pass).
 
+The throughput tests take turns within that test binary, so they do not time each other's
+work on the shared device. Other processes can still compete for the card. To check concurrent
+readbacks instead of measuring throughput, run
+`cargo test -p fieldcraft-lbm-gpu --test verification concurrent_solves_on_the_shared_device_read_back`.
+
 Million cell updates per second, means of three runs, two relaxation times (the RTX 4090 row is
 from the first version of the in-place layout, before its addressing was made cheaper):
 
