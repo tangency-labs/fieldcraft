@@ -42,18 +42,16 @@ pub struct Energies {
 }
 
 impl Energies {
+    /// The largest energy in the account, which its balance is measured by.
+    pub fn largest(&self, initial_kinetic: f64) -> f64 {
+        [initial_kinetic, self.kinetic, self.internal + self.hourglass + self.viscous, self.external.abs(), self.constraint.abs(), self.contact.abs()]
+            .into_iter()
+            .fold(0.0, f64::max)
+    }
+
     /// The balance relative to the largest energy in the account.
     pub fn relative_error(&self, initial_kinetic: f64) -> f64 {
-        let scale = [
-            initial_kinetic,
-            self.kinetic,
-            self.internal + self.hourglass + self.viscous,
-            self.external.abs(),
-            self.constraint.abs(),
-            self.contact.abs(),
-        ]
-        .into_iter()
-        .fold(0.0, f64::max);
+        let scale = self.largest(initial_kinetic);
         if scale > 0.0 { self.balance.abs() / scale } else { 0.0 }
     }
 }
@@ -218,4 +216,19 @@ pub struct ExplicitResult {
     /// What mass scaling added, when the step asks for it.
     pub mass_scaling: Option<MassScalingSummary>,
     pub warnings: Vec<String>,
+}
+
+#[cfg(test)]
+mod energy_tests {
+    use super::Energies;
+
+    /// The balance is measured by the whole account: a run whose energy went into contact, or
+    /// started as motion, has round-off of that size.
+    #[test]
+    fn the_largest_energy_counts_the_whole_account() {
+        let e = Energies { kinetic: 1.0, contact: -5.0, constraint: 3.0, balance: 1e-15, ..Energies::default() };
+        assert_eq!(e.largest(2.0), 5.0);
+        assert_eq!(e.largest(9.0), 9.0);
+        assert!((e.relative_error(2.0) - 2e-16).abs() < 1e-30);
+    }
 }

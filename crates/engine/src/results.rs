@@ -1602,7 +1602,11 @@ impl Session {
                     })
                     .collect();
             }
-            Kind::Frequency(FrequencyResult { modes, .. }) | Kind::Buckling(BucklingResult { modes, .. }) => {
+            // A buckling mode has a load factor and no frequency.
+            Kind::Buckling(BucklingResult { modes, .. }) => {
+                out["modes"] = modes.iter().enumerate().map(|(i, m)| json!({"mode": i + 1, "load_factor": m.eigenvalue})).collect();
+            }
+            Kind::Frequency(FrequencyResult { modes, .. }) => {
                 out["modes"] = modes
                     .iter()
                     .enumerate()

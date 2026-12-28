@@ -5096,6 +5096,69 @@ mod tests {
         assert!(!takes_picks_as_region("model.set.create", &json!({"name": "picked"}).to_string(), "picked"));
     }
 
+    /// A buckling step's mode is announced by its load factor: it has no frequency ("Mode 1: 0 Hz").
+    #[test]
+    fn a_buckling_mode_is_announced_by_its_load_factor() {
+        let mut app = ModelApp::new(Session::default());
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
+        app.run_script(&json!([
+            {"command": "model.section.edit", "params": {"name": "Beam", "set": "beam", "material": "Steel", "kind": {"type": "solid"}, "formulation": {}}},
+            {"command": "model.load.create", "params": {"name": "Squeeze", "type": "force", "target": {"set": "tip"}, "vector": [-1000, 0, 0]}},
+            {"command": "model.step.create", "params": {"name": "Buckle", "procedure": {"type": "buckle", "modes": 2}, "boundary_conditions": ["Clamp"], "loads": ["Squeeze"]}},
+        ])).unwrap();
+        let solved = app.run("solve.buckle", json!({"step": "Buckle"})).unwrap();
+        let first = solved["modes"][0]["load_factor"].as_f64().unwrap();
+        app.run("results.modes", json!({"step": "Buckle", "mode": 1})).unwrap();
+        let status = app.status.as_ref().map(|s| s.text.clone()).unwrap_or_default();
+        assert_eq!(status, format!("Mode 1: load factor {}", results::number(first)));
+    }
+
+    /// The probe of an unstressed node on a safety factor contour reads ∞, as the legend's maximum does, not the top of
+    /// the colour scale: two bars that do not touch, one of them pulled.
+    #[test]
+    fn the_probe_of_an_unstressed_node_reads_an_infinite_safety_factor() {
+        let mut app = ModelApp::new(Session::default());
+        let bar = |name: &str, y: f64| {
+            let corners: Vec<[f64; 3]> = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]]
+                .iter()
+                .map(|c| [100.0 * f64::from(c[0]), y + 10.0 * f64::from(c[1]), 10.0 * f64::from(c[2])])
+                .collect();
+            json!({"command": "mesh.block", "params": {"body": name, "kind": "hex8", "corners": corners, "divisions": [2, 1, 1], "faces": {"6": "x0", "4": "x1"}}})
+        };
+        app.run_script(&json!([
+            {"command": "model.units", "params": {"system": "mm-t-s-N-MPa"}},
+            bar("Pulled", 0.0),
+            bar("Idle", 50.0),
+            {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Pulled"}, {"body": "Idle"}]}},
+            {"command": "model.set.create", "params": {"name": "held", "geometry": [{"body": "Pulled", "face": "x0"}, {"body": "Idle", "face": "x0"}]}},
+            {"command": "model.set.create", "params": {"name": "end", "geometry": [{"body": "Pulled", "face": "x1"}]}},
+            {"command": "model.set.create", "params": {"name": "idle", "geometry": [{"body": "Idle", "face": "x1"}]}},
+            {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}}},
+            {"command": "model.material.strength", "params": {"name": "Steel", "yield": 235}},
+            {"command": "model.section.create", "params": {"name": "s", "set": "all", "material": "Steel", "kind": {"type": "solid"}}},
+            {"command": "model.boundary_condition.create", "params": {"name": "fix", "type": "fixed", "target": {"set": "held"}}},
+            {"command": "model.load.create", "params": {"name": "pull", "type": "force", "target": {"set": "end"}, "vector": [1000, 0, 0]}},
+            {"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": "static"}, "boundary_conditions": ["fix"], "loads": ["pull"]}},
+            {"command": "solve.static", "params": {"step": "Load"}},
+            {"command": "results.contour", "params": {"step": "Load", "field": "safety_factor"}},
+        ])).unwrap();
+        let factor = |app: &mut ModelApp, set: &str| {
+            let node = app.session.model.resolve_set(set).unwrap().nodes[0];
+            app.probe_node(node).unwrap();
+            let rows = app.probe.as_ref().unwrap().rows.clone();
+            rows.into_iter().find(|(what, _)| what.to_lowercase().contains("safety")).map(|(_, value)| value)
+        };
+        assert_eq!(factor(&mut app, "idle").as_deref(), Some("∞"));
+        let pulled = factor(&mut app, "end").and_then(|v| v.parse::<f64>().ok());
+        assert!(pulled.is_some_and(|f| f > 1.0 && f < 100.0), "{pulled:?}");
+        // It is drawn with finite geometry, above the finite factors' bands.
+        let plot = app.plot().unwrap();
+        let contour = plot.contour.clone().unwrap();
+        let idle = app.session.model.resolve_set("idle").unwrap().nodes[0];
+        assert!(contour.bands.over && contour.drawn_at(plot.result.nodes(), idle).is_finite());
+        assert!(contour.drawn_at(plot.result.nodes(), idle) > contour.bands.max);
+    }
+
     /// probe_rows reads a finite-volume reply (`points[0]`): its pressure row and the vorticity row.
     #[test]
     fn probe_rows_read_a_finite_volume_reply() {

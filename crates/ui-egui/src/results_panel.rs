@@ -1161,12 +1161,22 @@ fn explicit(ui: &mut egui::Ui, e: &ExplicitResult, plot: &Plot, t: &Tokens, run:
         kit::row(ui, name, |ui| {
             let (key, _) = ui.allocate_exact_size(vec2(k.space_14, k.space_10), egui::Sense::hover());
             ui.painter().line_segment([key.left_center(), key.right_center()], Stroke::new(2.0, *color));
-            kit::text(ui, &with_unit(number_in(energy(f(at_now)), scale), energy_unit.as_deref()), kit::Text::Cell);
+            kit::text(ui, &energy_text(f(at_now), scale, &plot.units), kit::Text::Cell);
         });
     }
     kit::row(ui, "Balance", |ui| {
-        kit::text(ui, &number(at_now.balance), kit::Text::Cell).backing_on_hover_text("The energy balance's relative error")
+        // Round-off against the whole account at this moment (contact, constraints and the initial
+        // kinetic energy too), not against the largest of the history.
+        let initial = h.energies.first().map_or(0.0, |e| e.kinetic);
+        let largest = energy(at_now.largest(initial));
+        kit::text(ui, &energy_text(at_now.balance, largest, &plot.units), kit::Text::Cell)
+            .backing_on_hover_text("What the energies are out of balance by: 0 when energy is conserved")
     });
+}
+
+/// An energy (SI) in `units` with its unit, round-off against `scale` (as shown) as 0.
+fn energy_text(si: f64, scale: f64, units: &fieldcraft_model::DisplaySystem) -> String {
+    with_unit(number_in(shown_in(Quantity::Energy, si, units), scale), unit_of(Quantity::Energy, units).as_deref())
 }
 
 /// A line of a plot: its colour and its (x, y) points (those not finite are left out).
@@ -1785,6 +1795,14 @@ mod tests {
         let kept = thinned(&out);
         assert!(kept.len() <= MAX_PLOT_POINTS && kept.contains(&(10.0, 0.0)));
         assert_eq!(thinned(&[(0.0, 1.0), (1.0, f64::NAN), (2.0, 3.0)]), [(0.0, 1.0), (2.0, 3.0)]);
+    }
+
+    /// An explicit step's energies, its balance among them, are shown in the display unit: 2 J is 2,000 mJ, not a bare 2.
+    #[test]
+    fn an_energy_is_shown_with_its_unit() {
+        let units = fieldcraft_model::DisplaySystem::from_label("mm-t-s-N-MPa").unwrap();
+        assert_eq!(energy_text(2.0, 0.0, &units), "2,000 mJ");
+        assert_eq!(energy_text(1e-15, 5.0, &units), "0 mJ");
     }
 
     /// "Save to step" names what it stores: the range as a multiple of U/D and in the display unit; an automatic range

@@ -56,6 +56,15 @@ fn unit(q: Quantity, units: Option<&DisplaySystem>) -> Option<String> {
     units.and_then(|d| fieldcraft_engine::results::unit_of(q, d))
 }
 
+/// The heading over a solve's mode values: load factors, or frequencies in the unit the reply gives them in (SI
+/// without a system).
+fn mode_heading(buckling: bool, units: Option<&DisplaySystem>) -> String {
+    if buckling {
+        return "Load factor".into();
+    }
+    titled("Frequency", Some(unit(Quantity::Frequency, units).as_deref().unwrap_or("Hz")))
+}
+
 /// One line saying what `command` answered, in `units`: the sentence its reply makes
 /// ([`known`]), else where its details are. Never JSON, never its keys.
 pub fn summary_in(command: &str, v: &Value, units: &DisplaySystem) -> String {
@@ -210,16 +219,12 @@ fn displayed(command: &str, params: &Value, v: &Value, units: &DisplaySystem) ->
         }),
         "results.modes" => {
             let mode = view.and_then(|x| x["mode"].as_u64()).unwrap_or(1);
-            let hz = v
-                .get("modes")
-                .and_then(Value::as_array)
-                .and_then(|m| m.iter().find(|m| m["mode"].as_u64() == Some(mode)))
-                .and_then(|m| m["frequency"].as_f64());
-            Some(match hz {
-                Some(hz) => {
-                    format!("Mode {mode}: {}", frequency_in(hz, Some(units)))
-                }
-                None => format!("Showing mode {mode} of {step}"),
+            let shown = v.get("modes").and_then(Value::as_array).and_then(|m| m.iter().find(|m| m["mode"].as_u64() == Some(mode)));
+            let of = |key: &str| shown.and_then(|m| m[key].as_f64());
+            Some(match (of("load_factor"), of("frequency")) {
+                (Some(l), _) => format!("Mode {mode}: load factor {}", number(l)),
+                (None, Some(hz)) => format!("Mode {mode}: {}", frequency_in(hz, Some(units))),
+                (None, None) => format!("Showing mode {mode} of {step}"),
             })
         }
         "results.animate" => Some(if view.is_some_and(|x| x["animate"] == true) { "Animating" } else { "Animation stopped" }.to_string()),
@@ -1273,7 +1278,7 @@ fn solve_summary(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: Option<&Displa
                     ]
                 })
                 .collect();
-            text_table(ui, "fc_reply_solve_modes", &["Mode", if buckling { "Load factor" } else { "Frequency [Hz]" }], &rows);
+            text_table(ui, "fc_reply_solve_modes", &["Mode", &mode_heading(buckling, units)], &rows);
             more(ui, t, modes.len());
         });
     }
@@ -2025,6 +2030,17 @@ mod tests {
         assert_eq!(rows(false), [at, on]);
         // A mesh solve's peak is at a node: its row names it, and no row follows.
         assert!(peak_place(&json!({"node": 17, "value": 0.05}), true, Some(&mm), &place).is_empty());
+    }
+
+    /// The frequencies of a solve's modes are headed by the unit they are in: kHz in mm-kg-ms, where a "Hz" heading was
+    /// wrong by a thousand.
+    #[test]
+    fn the_modes_are_headed_by_the_reply_unit() {
+        let khz = DisplaySystem::new(fieldcraft_model::units::Preset::MmKgMs);
+        assert_eq!(mode_heading(false, Some(&khz)), "Frequency [kHz]");
+        assert_eq!(mode_heading(false, Some(&DisplaySystem::default())), "Frequency [Hz]");
+        assert_eq!(mode_heading(false, None), "Frequency [Hz]");
+        assert_eq!(mode_heading(true, Some(&khz)), "Load factor");
     }
 
     /// The reply shown in a panel high enough for all of it: every text it draws.
