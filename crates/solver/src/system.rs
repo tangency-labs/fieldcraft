@@ -963,9 +963,10 @@ impl Mesh {
 pub const BALANCE_TOLERANCE: f64 = 1e-6; // unit-factors: relative to the balance's scale
 
 /// The scale of the loads-and-reactions balance check: the largest load or reaction, nodal ones
-/// too, since reactions that cancel out (a part squeezed between held faces) still set it.
-pub(crate) fn balance_scale(applied: &[f64; 3], total: &[f64; 3], reaction: &[[f64; 3]]) -> f64 {
-    let largest = reaction.iter().flatten().fold(0.0f64, |m, v| m.max(v.abs()));
+/// too (`load` is the largest nodal load), since reactions that cancel out (a part squeezed
+/// between held faces) and loads that do (a part pressed on both ends, a heated one) still set it.
+pub(crate) fn balance_scale(applied: &[f64; 3], total: &[f64; 3], reaction: &[[f64; 3]], load: f64) -> f64 {
+    let largest = reaction.iter().flatten().fold(load, |m, v| m.max(v.abs()));
     applied.iter().chain(total).fold(largest, |m, v| m.max(v.abs()))
 }
 

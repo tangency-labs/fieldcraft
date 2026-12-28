@@ -2392,11 +2392,15 @@ fn finish(
     let reactions = problem.couplings.reactions(couplings, red, &out_of_balance);
     let (reaction, reaction_moment, point_reaction) = split(&reactions, mesh);
     let (mut applied_total, mut reaction_total) = ([0.0; 3], [0.0; 3]);
+    let mut largest_load = 0.0f64;
     for (dof, (fv, rv)) in e.external.iter().zip(&reactions).enumerate() {
         let Some(d) = mesh.kind(dof).and_then(DofKind::direction) else { continue };
         if let (Some(a), Some(r)) = (applied_total.get_mut(d), reaction_total.get_mut(d)) {
             *a += fv;
             *r += rv;
+        }
+        if d < 3 {
+            largest_load = largest_load.max(fv.abs());
         }
     }
     // What is left of the reaction of a support the step released still acts on the free
@@ -2416,7 +2420,7 @@ fn finish(
         .collect();
     let State { elements, stress, plastic_strain } = stresses(mesh, problem, &u, &displacement, lambda, committed)?;
     let von_mises = stress.iter().map(von_mises).collect();
-    let scale = crate::system::balance_scale(&applied_total, &reaction_total, &reaction);
+    let scale = crate::system::balance_scale(&applied_total, &reaction_total, &reaction, largest_load);
     let ground = mesh.discrete.ground_force(&u, mesh);
     let imbalance = (0..3).map(|c| (applied_total[c] + reaction_total[c] + ground[c]).abs()).fold(0.0, f64::max);
     if scale > 0.0 && imbalance > crate::system::BALANCE_TOLERANCE * scale {
