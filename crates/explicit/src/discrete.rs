@@ -754,6 +754,7 @@ mod tests {
             j_pivot: [[1.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
             j_pivot_inv: Some([[1.0, 0.0, 0.0], [0.0, 0.25, 0.0], [0.0, 0.0, 0.25]]),
             single_free_rot_axis: None,
+            all_trans_held: true,
             all_rot_held: false,
             fixed_pivot: None,
             anisotropy: 2.0,

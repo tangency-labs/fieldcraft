@@ -773,11 +773,9 @@ impl System {
             labels,
             xyz,
         };
-        // Refuse contacts touching coupled slave nodes before contact::interfaces can adjust coordinates.
-        sys.rigid.check_contacts(model, resolved, &sys.labels)?;
         // Contact first: nodes that start inside a surface are moved before the elements are
-        // built on the coordinates.
-        sys.contacts = crate::contact::interfaces(model, resolved, &mut sys.xyz, &sys.labels, &sys.elements, limits.max_contact_faces)?;
+        // built on the coordinates (rigid-body slave nodes are kept undistorted).
+        sys.contacts = crate::contact::interfaces(model, resolved, &mut sys.xyz, &sys.labels, &sys.elements, &sys.rigid, limits.max_contact_faces)?;
         for c in &sys.contacts {
             if let Some(deepest) = c.adjusted.iter().max_by(|a, b| a.depth.total_cmp(&b.depth)) {
                 sys.warnings.push(format!(

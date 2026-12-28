@@ -760,28 +760,30 @@ fn all_unsupported_and_invalid_coupling_cases_are_refused() {
         assert!(matches!(e, Error::NotSupported(_)) && e.to_string().contains("kinematically coupled"), "{e}");
     }
 
-    // 7. Contact pair touching a coupled slave node.
+    // 7. Rigid-to-rigid contact pair (neither surface has deformable nodes).
     {
         let mut m = base_cube();
         let (n2, e2) = add_hex_block(&mut m, 100, 100, [0.0, 1.0], [0.0, 1.0], [1.1, 2.1], [1, 1, 1]);
         m.add_set("all2", Set { nodes: n2, elements: e2, ..Set::default() }).unwrap();
         m.add_set("top2", Set { nodes: vec![100, 101, 102, 103], faces: vec![ElementFace { element: 100, face: 1 }], ..Set::default() }).unwrap();
         m.add_section("Sec2", reduced_solid_section("all2", "Mat")).unwrap();
+        m.add_reference_point("RP2", ReferencePoint { xyz: [0.5, 0.5, 1.6], label: 0 }).unwrap();
         m.add_coupling("C1", Coupling { reference_point: "RP".into(), set: "face".into(), kind: CouplingKind::Kinematic, dofs: Dofs::all() })
+            .unwrap();
+        m.add_coupling("C2", Coupling { reference_point: "RP2".into(), set: "all2".into(), kind: CouplingKind::Kinematic, dofs: Dofs::all() })
             .unwrap();
         m.add_contact("Hit", Contact::new(ContactSurfaces::Pair { main: "face".into(), secondary: "top2".into() })).unwrap();
         let e = solve_explicit(&m, Some("Run"), &Limits::default()).unwrap_err();
-        assert!(matches!(e, Error::NotSupported(_)) && e.to_string().contains("contact"), "{e}");
+        assert!(matches!(e, Error::NotSupported(_)) && e.to_string().contains("rigid-to-rigid") && e.to_string().contains("Hit"), "{e}");
     }
 
-    // 8. Whole-model general contact with a coupled rigid body.
+    // 8. Rigid-only general contact (every face in the contact belongs to rigid bodies).
     {
         let mut m = base_cube();
-        m.add_coupling("C1", Coupling { reference_point: "RP".into(), set: "face".into(), kind: CouplingKind::Kinematic, dofs: Dofs::all() })
-            .unwrap();
+        m.add_coupling("C1", Coupling { reference_point: "RP".into(), set: "all".into(), kind: CouplingKind::Kinematic, dofs: Dofs::all() }).unwrap();
         m.add_contact("Gen", Contact::new(ContactSurfaces::General { surface: None })).unwrap();
         let e = solve_explicit(&m, Some("Run"), &Limits::default()).unwrap_err();
-        assert!(matches!(e, Error::NotSupported(_)) && e.to_string().contains("contact"), "{e}");
+        assert!(matches!(e, Error::NotSupported(_)) && e.to_string().contains("rigid-to-rigid") && e.to_string().contains("Gen"), "{e}");
     }
 
     // 9. Rigid wall touching a coupled slave node.

@@ -37,7 +37,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use fieldcraft_fem::dense::inverse3;
 use fieldcraft_fem::rotation::{IDENTITY, Mat3, apply, exp_so3, log_so3, mul, transpose};
 use fieldcraft_fem::{DofKind, DofLayout, DofSet};
-use fieldcraft_model::{Amplitude, ContactSurfaces, CouplingKind, ExplicitDynamic, Model, Resolved};
+use fieldcraft_model::{Amplitude, CouplingKind, ExplicitDynamic, Model, Resolved};
 
 use crate::{Error, Result};
 
@@ -118,6 +118,8 @@ pub struct RigidBody {
     pub j_pivot_inv: Option<Mat3>,
     /// When only one fixed global rotation axis (`0..3`) is free (e.g. 2D planar Z or 3D hinge).
     pub single_free_rot_axis: Option<usize>,
+    /// Whether all three translational DOFs are prescribed/held (by BCs and/or symmetry planes).
+    pub all_trans_held: bool,
     /// Whether all three rotational DOFs are prescribed/held.
     pub all_rot_held: bool,
     /// When all three translations of the RP are constantly prescribed (no amplitudes, no symmetry),
@@ -274,6 +276,28 @@ pub fn add_mat3(a: &mut Mat3, b: &Mat3) {
     }
 }
 
+/// Skew-symmetric cross-product matrix `[r]_×` such that `[r]_× v = r × v`.
+#[inline]
+fn skew3(r: [f64; 3]) -> Mat3 {
+    [[0.0, -r[2], r[1]], [r[2], 0.0, -r[0]], [-r[1], r[0], 0.0]]
+}
+
+/// Exact largest eigenvalue of the symmetric positive-semidefinite rank-≤2 matrix
+/// `C = [r]_× Θ [r]_×^T`, which equals `max_{‖d‖=1} (r × d)^T Θ (r × d)` and is invariant under
+/// all `SO(3)` rotations of the rigid body.
+pub fn max_rotational_compliance(lever: [f64; 3], theta: &Mat3) -> f64 {
+    let s = skew3(lever);
+    let c = mul(&s, &mul(theta, &transpose(&s)));
+    let trace = c[0][0] + c[1][1] + c[2][2];
+    let mut frob2 = 0.0;
+    for r in 0..3 {
+        for col in 0..3 {
+            frob2 += c[r][col] * c[r][col];
+        }
+    }
+    let disc = (2.0 * frob2 - trace * trace).max(0.0);
+    0.5 * (trace + disc.sqrt())
+}
 /// Largest absolute row sum `‖m‖∞` of a 3 × 3 matrix.
 pub fn max_row_sum(m: &Mat3) -> f64 {
     m.iter().map(|row| row.iter().map(|c| c.abs()).sum::<f64>()).fold(0.0, f64::max)
@@ -603,11 +627,62 @@ impl RigidBody {
         min_eigenvalue_bound(j, j_inv)
     }
 
-    /// Whether this rigid body has any free translational DOF.
+    /// Whether this rigid body has any free translational DOF (computed from the rank of the
+    /// combined prescribed and symmetry constraint rows so redundant rows never hide a free axis).
     pub fn has_free_translation(&self, planar: bool) -> bool {
         let axes = if planar { 2 } else { 3 };
-        let held_count = (0..axes).filter(|&k| self.trans_held(k)).count();
-        held_count + self.sym_trans.len() < axes
+        let mut rows: Vec<[f64; 3]> = Vec::with_capacity(axes + self.sym_trans.len());
+        for k in 0..axes {
+            if self.trans_held(k) {
+                let mut e = [0.0; 3];
+                e[k] = 1.0;
+                rows.push(e);
+            }
+        }
+        for &n in &self.sym_trans {
+            rows.push(if planar { [n[0], n[1], 0.0] } else { n });
+        }
+        orthonormalize_rows3(&rows).len() < axes
+    }
+    /// Orientation-independent upper bound on the translational contact compliance
+    /// `max_{‖d‖=1} g_d^T M_B⁻¹ g_d` of a point at reference lever arm `lever_from_com = X − X_c`
+    /// on this rigid body (`0.0` when all active degrees of freedom of the body are prescribed).
+    pub fn point_contact_compliance(&self, lever_from_com: [f64; 3], planar: bool) -> Result<f64> {
+        let trans_held = self.all_trans_held || self.fixed_pivot.is_some();
+        let (c_trans, lever, j, j_inv) = if trans_held {
+            let r_piv = [0, 1, 2].map(|k| lever_from_com[k] - self.rp_lever[k]);
+            (0.0, r_piv, &self.j_pivot, self.j_pivot_inv.or(self.j0_inv))
+        } else {
+            if !(self.mass > 0.0 && self.mass.is_finite()) {
+                return Err(Error::Internal(format!("rigid body `{}` has non-positive mass {} on free translation", self.name, self.mass)));
+            }
+            (1.0 / self.mass, lever_from_com, &self.j0, self.j0_inv)
+        };
+        if self.all_rot_held {
+            return Ok(c_trans);
+        }
+        let theta = if planar {
+            let jz = j[2][2];
+            if !(jz > 0.0 && jz.is_finite()) {
+                return Err(Error::Internal(format!("rigid body `{}` has non-positive planar inertia {}", self.name, jz)));
+            }
+            [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 1.0 / jz]]
+        } else if let Some(a) = self.single_free_rot_axis {
+            let ja = j[a][a];
+            if !(ja > 0.0 && ja.is_finite()) {
+                return Err(Error::Internal(format!("rigid body `{}` has non-positive axis-{} inertia {}", self.name, a + 1, ja)));
+            }
+            let mut m = [[0.0; 3]; 3];
+            m[a][a] = 1.0 / ja;
+            m
+        } else {
+            j_inv.ok_or_else(|| Error::Internal(format!("rigid body `{}` missing inverse inertia on free rotation", self.name)))?
+        };
+        let c_rot = max_rotational_compliance(lever, &theta);
+        if !(c_rot >= 0.0 && c_rot.is_finite()) {
+            return Err(Error::Internal(format!("rigid body `{}` has non-finite rotational compliance", self.name)));
+        }
+        Ok(c_trans + c_rot)
     }
 }
 
@@ -636,6 +711,17 @@ impl RigidSystem {
         self.slave_body(node).is_some_and(|(_, rot)| rot)
     }
 
+    /// Orientation-independent translational contact compliance of slave mesh node `node` on rigid
+    /// body `bi`.
+    pub fn slave_contact_compliance(&self, bi: usize, node: usize, planar: bool) -> Result<f64> {
+        let body = self.bodies.get(bi).ok_or_else(|| Error::Internal(format!("rigid body index {bi}")))?;
+        let idx = body
+            .slaves
+            .binary_search_by_key(&node, |s| s.node)
+            .map_err(|_| Error::Internal(format!("node {node} is not in slave list of rigid body `{}`", body.name)))?;
+        let slave = body.slaves.get(idx).ok_or_else(|| Error::Internal(format!("slave index {idx} on rigid body `{}`", body.name)))?;
+        body.point_contact_compliance(slave.lever, planar)
+    }
     /// Whether an element with node indices `nodes` lies wholly inside a single rigid body
     /// (requiring rotational coupling as well when `has_rot_dofs` is true, i.e. beams and shells).
     pub fn element_is_rigid(&self, nodes: &[usize], has_rot_dofs: bool) -> bool {
@@ -794,6 +880,7 @@ impl RigidSystem {
                 j_pivot: [[0.0; 3]; 3],
                 j_pivot_inv: None,
                 single_free_rot_axis: None,
+                all_trans_held: false,
                 all_rot_held: false,
                 fixed_pivot: None,
                 anisotropy: 1.0,
@@ -810,62 +897,6 @@ impl RigidSystem {
             });
         }
         Ok(RigidSystem { bodies, slave_of })
-    }
-
-    /// Refuse any contact definition touching a coupled slave node before `contact::interfaces`
-    /// can inspect or adjust coordinates.
-    pub fn check_contacts(&self, model: &Model, resolved: &Resolved, labels: &[u32]) -> Result<()> {
-        let Some(first_body) = self.bodies.first() else {
-            return Ok(());
-        };
-        if model.contacts().is_empty() {
-            return Ok(());
-        }
-        for (name, c) in model.contacts() {
-            match &c.surfaces {
-                ContactSurfaces::General { surface: None } => {
-                    return Err(Error::NotSupported(format!(
-                        "general contact `{name}` without a surface with kinematic coupling `{}` in explicit dynamics (rigid-body contact is not supported yet)",
-                        first_body.coupling_name
-                    )));
-                }
-                ContactSurfaces::Pair { .. } | ContactSurfaces::General { surface: Some(_) } => {
-                    for set_name in c.surfaces.sets() {
-                        let Some(set) = resolved.sets.get(set_name) else { continue };
-                        let check_label = |lbl: u32| -> Result<()> {
-                            if let Ok(idx) = labels.binary_search(&lbl)
-                                && let Some((bi, _)) = self.slave_body(idx)
-                                && let Some(body) = self.bodies.get(bi)
-                            {
-                                return Err(Error::NotSupported(format!(
-                                    "contact `{name}` touches node {lbl} of kinematic coupling `{}` (reference point `{}`); rigid-body contact is not supported in explicit dynamics yet",
-                                    body.coupling_name, body.name
-                                )));
-                            }
-                            Ok(())
-                        };
-                        for &lbl in &set.nodes {
-                            check_label(lbl)?;
-                        }
-                        for &fc in &set.faces {
-                            if let Some(fnodes) = model.face_nodes(fc) {
-                                for lbl in fnodes {
-                                    check_label(lbl)?;
-                                }
-                            }
-                        }
-                        for g in resolved.planar_edges(set_name) {
-                            if let Some(enodes) = model.edge_nodes(g) {
-                                for lbl in enodes {
-                                    check_label(lbl)?;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        Ok(())
     }
 
     /// Transfer lumped nodal masses, rotary inertias, mass-scaling additions, and reference-point
@@ -1017,6 +1048,16 @@ impl RigidSystem {
                 _ => None,
             };
 
+            let mut trans_constraint_rows: Vec<[f64; 3]> = Vec::new();
+            for k in 0..3 {
+                if body.trans_held(k) {
+                    let mut e = [0.0; 3];
+                    e[k] = 1.0;
+                    trans_constraint_rows.push(e);
+                }
+            }
+            trans_constraint_rows.extend_from_slice(&body.sym_trans);
+            body.all_trans_held = orthonormalize_rows3(&trans_constraint_rows).len() >= 3;
             let held_rot = [body.rot_held(0), body.rot_held(1), body.rot_held(2)];
             let free_rot_axes: Vec<usize> = (0..3).filter(|&k| !held_rot[k]).collect();
             let mut rot_constraint_rows: Vec<[f64; 3]> = Vec::new();
@@ -1955,8 +1996,21 @@ pub fn rp_displacement(state: &RigidBodyState, nonlinear: bool, planar: bool) ->
     [state.u_r[0], state.u_r[1], state.u_r[2], rot[0], rot[1], rot[2]]
 }
 
+/// Reconstruct the centre-of-mass velocity `v_c = v_piv − ω × r_r^c` consistent with the
+/// current orientation `state.q` for a body with prescribed pivot velocity `v_piv`.
+pub fn com_velocity_from_pivot(body: &RigidBody, state: &RigidBodyState, v_piv: [f64; 3], w: [f64; 3], nonlinear: bool) -> [f64; 3] {
+    let r_rp = if nonlinear { apply(&state.q, &body.rp_lever) } else { body.rp_lever };
+    let rot_shift = cross3(w, r_rp);
+    [0, 1, 2].map(|k| v_piv[k] - rot_shift[k])
+}
+
 /// Current translational velocity `v_r = v_c + ω × r_r^c` of a rigid body's reference point.
+/// For fixed-pivot bodies, returns the prescribed pivot velocity directly so staggered
+/// orientation/velocity updates never produce spurious pivot velocity.
 pub fn rp_velocity(body: &RigidBody, state: &RigidBodyState, nonlinear: bool, use_now: bool) -> [f64; 3] {
+    if let Some(v_piv) = body.fixed_pivot {
+        return v_piv;
+    }
     let (vc, w) = if use_now { (state.v_c_now, state.w_now) } else { (state.v_c_half, state.w_half) };
     let r_rp = if nonlinear { apply(&state.q, &body.rp_lever) } else { body.rp_lever };
     let rot_v = cross3(w, r_rp);
@@ -1992,6 +2046,7 @@ mod tests {
             j_pivot,
             j_pivot_inv,
             single_free_rot_axis: None,
+            all_trans_held: false,
             all_rot_held: false,
             fixed_pivot: None,
             anisotropy,
@@ -2407,5 +2462,74 @@ mod tests {
         let rx_short = run_final_rx(1e-5);
         assert!((rx_uniform - 1.0).abs() < 5e-2, "uniform final Rx={rx_uniform}");
         assert!((rx_short - 1.0).abs() < 5e-2, "short final Rx={rx_short} (uniform={rx_uniform})");
+    }
+
+    /// Contact compliance of a rigid body point: zero when fully fixed (even at zero mass),
+    /// exact `1/M + λ_max([r]_× J⁻¹ [r]_×^T)` when free (tight on slender bars and invariant
+    /// under `SO(3)` rotation), and pure pivot compliance `‖r_piv × e_a‖² / J_pivot_aa` on a hinge.
+    #[test]
+    fn rigid_point_contact_compliance_is_exact_and_rotation_invariant() {
+        // 1. Fully fixed body with zero mass must return 0.0 without dividing by zero.
+        let mut fixed = test_body([0.0; 3], 0.0, [0.0; 3], [[0.0; 3]; 3]);
+        fixed.fixed_pivot = Some([0.0; 3]);
+        fixed.all_trans_held = true;
+        fixed.all_rot_held = true;
+        assert_eq!(fixed.point_contact_compliance([1.0, 2.0, 3.0], false).unwrap(), 0.0);
+
+        // 2. Slender free bar along X (L = 1, w = 0.04, M = 2): exact rotational compliance at tip
+        //    (0.5, 0.02, 0.02) matches max eigenvalue of [r]_× J⁻¹ [r]_×^T and stays invariant under Q.
+        let m = 2.0;
+        let (jx, jy, jz) = (m * 0.04 * 0.04 / 6.0, m * (1.0 + 0.04 * 0.04) / 12.0, m * (1.0 + 0.04 * 0.04) / 12.0);
+        let j0 = [[jx, 0.0, 0.0], [0.0, jy, 0.0], [0.0, 0.0, jz]];
+        let free = test_body([0.0; 3], m, [0.0; 3], j0);
+        let r = [0.5, 0.02, 0.02];
+        let c_got = free.point_contact_compliance(r, false).unwrap();
+        let inv = free.j0_inv.unwrap();
+        // Exact analytical maximum over unit directions d: d = (0, 1/√2, -1/√2) gives r×d = (0, 0.5/√2, 0.5/√2) + (-0.02√2, 0, 0).
+        let c_want = 1.0 / m + (2.0 * 0.02 * 0.02 / jx + 0.5 * 0.5 / jy);
+        assert!((c_got - c_want).abs() < 1e-12 * c_want, "got {c_got} vs want {c_want}");
+        // Verify SO(3) invariance of max_rotational_compliance.
+        let q = exp_so3([0.7, -1.1, 0.4]);
+        let rq = apply(&q, &r);
+        let inv_q = mul(&q, &mul(&inv, &transpose(&q)));
+        assert!((max_rotational_compliance(r, &inv) - max_rotational_compliance(rq, &inv_q)).abs() < 1e-12);
+
+        // 3. Fixed-pivot hinge about Z at origin, CoM at (0.5, 0, 0): zero mass division, exact r_piv_xy² / J_pivot_zz.
+        let mut hinge = test_body([0.0, 0.0, 0.0], m, [0.5, 0.0, 0.0], j0);
+        hinge.fixed_pivot = Some([0.0; 3]);
+        hinge.all_trans_held = true;
+        hinge.single_free_rot_axis = Some(2);
+        let lever_from_com = [0.5, 0.0, 3.0]; // X_s = (1.0, 0.0, 3.0) => r_piv = (1.0, 0.0, 3.0), r_piv × e_z = (0, -1, 0)
+        let c_hinge = hinge.point_contact_compliance(lever_from_com, false).unwrap();
+        assert!((c_hinge - 1.0 / hinge.j_pivot[2][2]).abs() < 1e-14);
+    }
+
+    /// A redundant symmetry row must not mask a free translational axis in `has_free_translation`.
+    #[test]
+    fn has_free_translation_uses_constraint_rank() {
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        let mut body = test_body([0.0; 3], 1.0, [0.0; 3], [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+        body.prescribed = [Some(0.0), Some(0.0), None, None, None, None];
+        body.sym_trans = vec![[s, s, 0.0]];
+        assert!(body.has_free_translation(false), "Uz remains free when [1,1,0] symmetry is redundant with Ux=Uy=0");
+        assert!(!body.has_free_translation(true), "all planar translations Ux, Uy are held");
+    }
+
+    /// Fixed-pivot bodies return the prescribed pivot velocity directly and reconstruct a
+    /// configuration-consistent CoM velocity at any interpolated full-step spin.
+    #[test]
+    fn fixed_pivot_rp_and_com_velocities_stay_consistent_after_rotation() {
+        let mut body = test_body([0.0; 3], 1.0, [1.0, 0.0, 0.0], [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+        let v_piv = [0.0; 3];
+        body.fixed_pivot = Some(v_piv);
+        let q = exp_so3([0.0, 0.0, 0.1]);
+        let w = [0.0, 0.0, 1.0];
+        // Stale v_c_half from orientation Q = I combined with updated Q = exp(0.1 e_z).
+        let mut st = RigidBodyState { q, v_c_half: [0.0, -1.0, 0.0], w_half: w, w_now: w, ..RigidBodyState::default() };
+        assert_eq!(rp_velocity(&body, &st, true, false), v_piv);
+        st.v_c_now = com_velocity_from_pivot(&body, &st, v_piv, w, true);
+        let r_rp = apply(&q, &body.rp_lever);
+        let check = [0, 1, 2].map(|k| st.v_c_now[k] + cross3(w, r_rp)[k]);
+        assert!(dot3(check, check) < 1e-30, "pivot velocity drift: {check:?}");
     }
 }

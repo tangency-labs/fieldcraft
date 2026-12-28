@@ -600,12 +600,11 @@ fn contact_forces(
     du: &[f64],
     dt_prev: f64,
     dt: f64,
-    mass: &[f64],
     state: &State,
     ws: &mut Workspace,
-) -> Vec<Evaluation> {
+) -> Result<Vec<Evaluation>> {
     ws.contact_force.fill(0.0);
-    contacts.iter_mut().map(|c| c.forces(&sys.xyz, &sys.node_offset, u, du, dt_prev, dt, mass, state, &mut ws.contact_force)).collect()
+    contacts.iter_mut().map(|c| c.forces(&sys.xyz, &sys.node_offset, u, du, dt_prev, dt, state, &mut ws.contact_force)).collect()
 }
 
 /// A contact's record over the run.
@@ -873,6 +872,7 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
     let mut ws = Workspace::new(&sys);
     let mut previous = Workspace::new(&sys);
     let mut contacts = std::mem::take(&mut sys.contacts);
+    crate::contact::prepare_penalties(&mut contacts, &sys.rigid, &mass, &sys.node_offset, sys.planar)?;
     let mut summaries: Vec<ContactSummary> =
         contacts.iter().map(|c| ContactSummary { name: c.name.clone(), adjusted: c.adjusted.clone(), ..ContactSummary::default() }).collect();
     let mut state = State::new(&sys);
@@ -924,7 +924,7 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
     let crit = if sys.nonlinear { rigid::spin_limit(spin_limited(crit, &rot_inertias, &v0), &sys.rigid, &state.rigid) } else { crit };
     let mut dt_half = (scale * crit).min(end);
     let initial_increment = dt_half;
-    let mut found = contact_forces(&mut contacts, &sys, &u, &du, 0.0, scale * crit, &mass, &state, &mut ws);
+    let mut found = contact_forces(&mut contacts, &sys, &u, &du, 0.0, scale * crit, &state, &mut ws)?;
     for (summary, e) in summaries.iter_mut().zip(&found) {
         track(summary, e, 0.0);
     }
@@ -947,6 +947,13 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
     }
     let mut v_half = vec![0.0; n];
     accelerate(&force, &ws, &mass, &v0, 0.5 * dt_half, &rot_inertias, &state.triads, sys.nonlinear, &held, &mut v_half);
+    if !sys.rigid.is_empty() {
+        for ((out, inp), &slave) in v_half.iter_mut().zip(&v0).zip(&is_slave_dof) {
+            if slave {
+                *out = *inp;
+            }
+        }
+    }
     let mut free = v_half.clone();
     let wall_friction = constrain(&sys, &u, &mut v_half, dt_half, &mass, &rates, &rot_inertias, &state.triads)?;
     let mut reaction = vec![0.0; n];
@@ -1184,7 +1191,7 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
         let dt_next = if last { 0.0 } else { (scale * crit).min(remaining) };
         let dt_n = 0.5 * (dt_half + dt_next);
         if !contacts.is_empty() {
-            found = contact_forces(&mut contacts, &sys, &u, &du, dt_half, scale * crit, &mass, &state, &mut ws);
+            found = contact_forces(&mut contacts, &sys, &u, &du, dt_half, scale * crit, &state, &mut ws)?;
             for (summary, e) in summaries.iter_mut().zip(&found) {
                 track(summary, e, t);
                 energy.friction += e.dissipation;
@@ -1206,6 +1213,13 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
             held.extend(rot_inertias.iter().map(|rn| held_rotation(&sys, rn, &rates)));
         }
         accelerate(&force, &ws, &mass, &v_half, dt_n, &rot_inertias, &state.triads, sys.nonlinear, &held, &mut v_new);
+        if !sys.rigid.is_empty() {
+            for ((out, inp), &slave) in v_new.iter_mut().zip(&v_half).zip(&is_slave_dof) {
+                if slave {
+                    *out = *inp;
+                }
+            }
+        }
         free.clone_from(&v_new);
         energy.friction += constrain(&sys, &u, &mut v_new, dt_next, &mass, &rates, &rot_inertias, &state.triads)?;
         impulses(&mass, &free, &v_new, dt_n, &rot_inertias, &state.triads, sys.nonlinear, &mut reaction);
@@ -1261,8 +1275,14 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
                 let (f_tot, m_c_tot) = rigid::reduce_forces(body, st, sys.nonlinear, &rp_ext, &rp_sp, &rp_vi, &mesh_forces)?;
                 let out = rigid::step_velocities(body, st, f_tot, m_c_tot, &clock)?;
                 for k in 0..3 {
-                    st.v_c_now[k] = st.v_c_half[k] + weight * (out.v_c_new[k] - st.v_c_half[k]);
                     st.w_now[k] = st.w_half[k] + weight * (out.w_new[k] - st.w_half[k]);
+                }
+                if let Some(v_piv) = body.fixed_pivot {
+                    st.v_c_now = rigid::com_velocity_from_pivot(body, st, v_piv, st.w_now, sys.nonlinear);
+                } else {
+                    for k in 0..3 {
+                        st.v_c_now[k] = st.v_c_half[k] + weight * (out.v_c_new[k] - st.v_c_half[k]);
+                    }
                 }
                 st.reaction = out.reaction;
                 rigid_constraint_work += out.constraint_work;

@@ -125,6 +125,20 @@
 //! elements are built) or the analysis is refused with the node, the face and the depth, as the
 //! contact's `initial_penetration` says.
 //!
+//! **Rigid bodies.** Surfaces belonging to kinematically coupled rigid bodies ([`crate::rigid`])
+//! participate in deformable-to-rigid pair and general contact (with Coulomb friction) in either
+//! main or secondary role. Contact forces on rigid-body slave nodes are reduced into the body's
+//! resultant force and torque in [`crate::rigid::reduce_forces`]. To preserve explicit stability
+//! without depending on dummy slave nodal masses, a rigid body's penalty bound uses its
+//! orientation-independent translational and rotational compliance
+//! `C_B = Σ_{f, n ∈ B} (A_f / count_f) c_B(n)` (zero when fully prescribed/fixed) rather than
+//! individual slave nodal masses, faces belonging to the same rigid body are excluded from
+//! contacting each other, initial-penetration adjustment moves deformable nodes only without
+//! distorting rigid bodies, and tangential friction stiffness scales with the active overlap area
+//! share so coarse rigid faces contacting fine deformable meshes stay unconditionally stable.
+//! Pure rigid-to-rigid contacts (with no deformable surface nodes to set a physical stiffness
+//! scale) are refused by name.
+//!
 //! **Erosion.** The faces of eroded elements leave the contact; the faces their removal exposes
 //! do not join it (eroding contact is later work).
 
@@ -138,6 +152,7 @@ use fieldcraft_model::{Contact, ContactSurfaces, ElementFace, ElementKind, Frict
 use serde::Serialize;
 
 use crate::elements::State;
+use crate::rigid::RigidSystem;
 use crate::{Error, Result};
 
 /// The penalty's share of the stability budget: ε = s γ min(m/A) / Δt² (see the module docs).
@@ -191,6 +206,10 @@ pub struct Face {
     /// element's thickness under the face, undeformed (the initial-penetration check; during the
     /// analysis no more than that fraction of its current thickness, `Surface::fill_face_info`).
     pub depth: f64,
+    /// Undeformed area of this face (for rigid-body contact compliance bounds).
+    pub rest_area: f64,
+    /// Rigid body index when every corner of this face belongs to the same rigid body.
+    pub rigid_body: Option<usize>,
 }
 
 impl Face {
@@ -323,6 +342,7 @@ struct Scratch {
     boxes: Vec<Vec<Aabb>>,
     blocks: Vec<BlockScratch>,
     normal: Vec<f64>,
+    active_area: Vec<f64>,
     partner: Vec<Option<(usize, f64)>>,
 }
 
@@ -336,7 +356,9 @@ pub struct Interface {
     passes: Vec<Pass>,
     /// Nodes moved onto the other surface before the analysis.
     pub adjusted: Vec<Adjustment>,
-    /// min over the contact's nodes of mass / area, once the masses are known.
+    /// Whether any node on any surface of this contact is slaved to a rigid body.
+    has_rigid: bool,
+    /// Effective mass per area `min(min_def m_i / A_i, min_rigid 1 / C_B)`, once masses are known.
     mass_per_area: Option<f64>,
     scratch: Scratch,
 }
@@ -478,6 +500,7 @@ impl Surface {
         xyz: &[Vec3],
         node: &impl Fn(u32) -> Option<usize>,
         element: &impl Fn(u32) -> Option<usize>,
+        rigid: &RigidSystem,
     ) -> Result<Surface> {
         let mut out = Surface::default();
         let mut owner_map: BTreeMap<usize, usize> = BTreeMap::new();
@@ -514,7 +537,21 @@ impl Surface {
             for (slot, n) in nodes.iter_mut().zip(&corners) {
                 *slot = *n;
             }
-            let face = Face { nodes, count: corners.len(), element: f.element, index, face: f.face, owner, depth: DEPTH_FRACTION * thickness };
+            let rigid_body = corners.first().and_then(|&first| {
+                let (bi, _) = rigid.slave_body(first)?;
+                corners[1..].iter().all(|&n| rigid.slave_body(n).is_some_and(|(b, _)| b == bi)).then_some(bi)
+            });
+            let face = Face {
+                nodes,
+                count: corners.len(),
+                element: f.element,
+                index,
+                face: f.face,
+                owner,
+                depth: DEPTH_FRACTION * thickness,
+                rest_area: area,
+                rigid_body,
+            };
             let owner_slot = *owner_map.entry(index).or_insert_with(|| {
                 let slot = out.owners.len();
                 out.owners.push(OwnerNodes::from_slice(&face.owner));
@@ -689,12 +726,20 @@ fn grid(positions: &[FacePositions], depths: &[f64]) -> Grid {
 
 /// The face a node at `x` (index `node`, outward normal `normal`) starts inside, among the grid's
 /// candidates: over it, behind it within its depth limit, facing it; the nearest.
-fn inside(surface: &Surface, positions: &[FacePositions], grid: &Grid, node: usize, x: Vec3, normal: Vec3) -> Option<(usize, Projection)> {
+fn inside(
+    surface: &Surface,
+    positions: &[FacePositions],
+    grid: &Grid,
+    node: usize,
+    x: Vec3,
+    normal: Vec3,
+    slave_body: Option<usize>,
+) -> Option<(usize, Projection)> {
     let mut best: Option<(usize, Projection)> = None;
     for &c in grid.candidates(x) {
         let c = c as usize;
         let (Some(face), Some(fx_pos)) = (surface.faces.get(c), positions.get(c)) else { continue };
-        if face.owner.contains(&node) {
+        if face.owner.contains(&node) || (slave_body.is_some() && face.rigid_body == slave_body) {
             continue;
         }
         let fx = fx_pos.as_slice();
@@ -871,8 +916,8 @@ struct BlockScratch {
     found: Vec<u32>,
     /// (node, force) contributions, in face and integration-point order.
     forces: Vec<(usize, Vec3)>,
-    /// (secondary node local index, normal force share, main face) when friction is active.
-    normal: Vec<(usize, f64, usize)>,
+    /// (secondary node local index, normal force share, active overlap area share, main face) when friction is active.
+    normal: Vec<(usize, f64, f64, usize)>,
     /// Per-face normal force total, summed sequentially in face order for bit-identical totals.
     face_totals: [f64; BLOCK],
     face_count: usize,
@@ -960,9 +1005,13 @@ fn integrate_face(
         let Some(&c) = out.found.get(idx) else { break };
         let c = c as usize;
         let (Some(m), Some(x_pos), Some(mi)) = (main.faces.get(c), mx.get(c), info.get(c)) else { continue };
-        // Never a face of the same element (a hexahedron's opposite faces share no node), nor
-        // one that shares a node with this face.
-        if !mi.alive || m.index == f.index || m.corners().iter().any(|k| f.corners().contains(k)) {
+        // Never a face of the same element (a hexahedron's opposite faces share no node), nor a
+        // face on the same rigid body, nor one that shares a node with this face.
+        if !mi.alive
+            || m.index == f.index
+            || (f.rigid_body.is_some() && f.rigid_body == m.rigid_body)
+            || m.corners().iter().any(|k| f.corners().contains(k))
+        {
             continue;
         }
         if !(mi.length > 0.0) || dot(mi.area, normal) >= -FACING * mi.length {
@@ -1007,7 +1056,7 @@ fn integrate_face(
                         if track_normal {
                             for ((node, local), w) in f.corners().iter().zip(local_nodes).zip(qs.weights) {
                                 out.forces.push((*node, force.map(|k| w * k)));
-                                out.normal.push((*local, w * push, c));
+                                out.normal.push((*local, w * push, w * weight * tri_area, c));
                             }
                         } else {
                             for (node, w) in f.corners().iter().zip(qs.weights) {
@@ -1031,6 +1080,7 @@ fn integrate_face(
 impl Interface {
     /// The contact `name` of the model on the analysed nodes and elements: its surfaces, and the
     /// initial penetrations adjusted in `xyz` (or refused).
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         model: &Model,
         resolved: &Resolved,
@@ -1039,6 +1089,7 @@ impl Interface {
         xyz: &mut [Vec3],
         labels: &[u32],
         elements: &[u32],
+        rigid: &RigidSystem,
     ) -> Result<Interface> {
         if resolved.is_planar() {
             return Err(Error::NotSupported(format!(
@@ -1054,8 +1105,8 @@ impl Interface {
         let faces_of = |set: &str| resolved.sets.get(set).map(|s| s.faces.clone()).unwrap_or_default();
         let (surfaces, passes) = match &contact.surfaces {
             ContactSurfaces::Pair { main, secondary } => {
-                let main = Surface::new(model, &faces_of(main), xyz, &node, &element).map_err(context)?;
-                let secondary = Surface::new(model, &faces_of(secondary), xyz, &node, &element).map_err(context)?;
+                let main = Surface::new(model, &faces_of(main), xyz, &node, &element, rigid).map_err(context)?;
+                let secondary = Surface::new(model, &faces_of(secondary), xyz, &node, &element, rigid).map_err(context)?;
                 (vec![main, secondary], vec![(1, 0), (0, 1)])
             }
             ContactSurfaces::General { surface } => {
@@ -1063,9 +1114,45 @@ impl Interface {
                     Some(s) => faces_of(s),
                     None => model.exterior_faces(),
                 };
-                (vec![Surface::new(model, &faces, xyz, &node, &element).map_err(context)?], vec![(0, 0)])
+                (vec![Surface::new(model, &faces, xyz, &node, &element, rigid).map_err(context)?], vec![(0, 0)])
             }
         };
+        let has_deformable_node = |s: &Surface| s.nodes.iter().any(|&n| !rigid.is_slave_trans(n));
+        let has_rigid_node = |s: &Surface| s.nodes.iter().any(|&n| rigid.is_slave_trans(n));
+        let rigid_names_on = |s: &Surface| -> Result<String> {
+            let mut indices: Vec<usize> = s.nodes.iter().filter_map(|&n| rigid.slave_body(n).map(|(bi, _)| bi)).collect();
+            indices.sort_unstable();
+            indices.dedup();
+            let mut names = Vec::with_capacity(indices.len());
+            for bi in indices {
+                let body = rigid.bodies.get(bi).ok_or_else(|| Error::Internal(format!("contact `{name}`: rigid body index {bi}")))?;
+                names.push(format!("`{}`", body.name));
+            }
+            Ok(names.join(", "))
+        };
+        match &contact.surfaces {
+            ContactSurfaces::Pair { .. } => {
+                let s0 = surfaces.first().ok_or_else(|| Error::Internal(format!("contact `{name}`: missing main surface")))?;
+                let s1 = surfaces.get(1).ok_or_else(|| Error::Internal(format!("contact `{name}`: missing secondary surface")))?;
+                if has_rigid_node(s0) && has_rigid_node(s1) && !has_deformable_node(s0) && !has_deformable_node(s1) {
+                    let main_bodies = rigid_names_on(s0)?;
+                    let sec_bodies = rigid_names_on(s1)?;
+                    return Err(Error::NotSupported(format!(
+                        "rigid-to-rigid contact `{name}` between rigid body {main_bodies} and {sec_bodies} in explicit dynamics: neither surface has deformable nodes to set a contact stiffness scale"
+                    )));
+                }
+            }
+            ContactSurfaces::General { .. } => {
+                let s0 = surfaces.first().ok_or_else(|| Error::Internal(format!("contact `{name}`: missing general surface")))?;
+                if has_rigid_node(s0) && !has_deformable_node(s0) {
+                    let bodies = rigid_names_on(s0)?;
+                    return Err(Error::NotSupported(format!(
+                        "rigid-to-rigid general contact `{name}` on rigid body {bodies} in explicit dynamics: no deformable surface nodes are present to set a contact stiffness scale"
+                    )));
+                }
+            }
+        }
+        let has_rigid = surfaces.iter().any(has_rigid_node);
         let passes = passes
             .into_iter()
             .map(|(secondary, main)| Pass { secondary, main, slip: vec![Slip::default(); surfaces.get(secondary).map_or(0, |s| s.nodes.len())] })
@@ -1077,56 +1164,201 @@ impl Interface {
             surfaces,
             passes,
             adjusted: Vec::new(),
+            has_rigid,
             mass_per_area: None,
             scratch: Scratch::default(),
         };
-        interface.adjust(xyz, labels, contact.initial_penetration)?;
+        interface.adjust(xyz, labels, contact.initial_penetration, rigid)?;
         Ok(interface)
     }
 
     /// Move the nodes that start inside a face onto it, or refuse them.
-    fn adjust(&mut self, xyz: &mut [Vec3], labels: &[u32], mode: InitialPenetration) -> Result<()> {
+    fn adjust(&mut self, xyz: &mut [Vec3], labels: &[u32], mode: InitialPenetration, rigid: &RigidSystem) -> Result<()> {
         let zero: Vec<f64> = Vec::new();
         // The model's extent: the round-off of a coordinate is relative to the larger of it and
         // this (so the test reads the same in any unit of length).
         let extent = xyz.iter().flatten().fold(0.0f64, |m, c| m.max(c.abs()));
-        for pass in &self.passes {
-            let (Some(nodes), Some(faces)) = (self.surfaces.get(pass.secondary), self.surfaces.get(pass.main)) else { continue };
-            let positions = faces.positions(xyz, &zero, &[]);
-            let undeformed: Vec<f64> = faces.faces.iter().map(|f| f.depth).collect();
-            let grid = grid(&positions, &undeformed);
-            let own = nodes.positions(xyz, &zero, &[]);
-            let normals = nodes.node_normals(&own);
-            // Each move is decided on the positions before any move of this pass.
-            let mut moves: Vec<(usize, Vec3, Adjustment)> = Vec::new();
-            for (i, &n) in nodes.nodes.iter().enumerate() {
-                let x = xyz.get(n).copied().unwrap_or_default();
-                let normal = normals.get(i).copied().unwrap_or_default();
-                let Some((c, q)) = inside(faces, &positions, &grid, n, x, normal) else { continue };
-                let Some(face) = faces.faces.get(c) else { continue };
-                // Coordinates are exact to a few units in the last place: a node a hair behind a
-                // face it was meshed on is touching, not inside.
-                let scale = x.iter().fold(extent, |m, c| m.max(c.abs()));
-                if -q.gap <= ROUND_OFF * scale {
-                    continue;
+        if !self.has_rigid {
+            for pass in &self.passes {
+                let (Some(nodes), Some(faces)) = (self.surfaces.get(pass.secondary), self.surfaces.get(pass.main)) else { continue };
+                let positions = faces.positions(xyz, &zero, &[]);
+                let undeformed: Vec<f64> = faces.faces.iter().map(|f| f.depth).collect();
+                let grid = grid(&positions, &undeformed);
+                let own = nodes.positions(xyz, &zero, &[]);
+                let normals = nodes.node_normals(&own);
+                // Each move is decided on the positions before any move of this pass.
+                let mut moves: Vec<(usize, Vec3, Adjustment)> = Vec::new();
+                for (i, &n) in nodes.nodes.iter().enumerate() {
+                    let x = xyz.get(n).copied().unwrap_or_default();
+                    let normal = normals.get(i).copied().unwrap_or_default();
+                    let Some((c, q)) = inside(faces, &positions, &grid, n, x, normal, None) else { continue };
+                    let Some(face) = faces.faces.get(c) else { continue };
+                    // Coordinates are exact to a few units in the last place: a node a hair behind a
+                    // face it was meshed on is touching, not inside.
+                    let scale = x.iter().fold(extent, |m, c| m.max(c.abs()));
+                    if -q.gap <= ROUND_OFF * scale {
+                        continue;
+                    }
+                    let label = labels.get(n).copied().unwrap_or(0);
+                    let adjustment = Adjustment { node: label, element: face.element, face: face.face, depth: -q.gap };
+                    if mode == InitialPenetration::Refuse {
+                        return Err(invalid(format!(
+                            "contact `{}`: node {label} starts {:.4e} inside face {} of element {} (move it out, or let the contact adjust it: initial_penetration \"adjust\")",
+                            self.name, -q.gap, face.face, face.element
+                        )));
+                    }
+                    moves.push((n, q.point, adjustment));
                 }
-                let label = labels.get(n).copied().unwrap_or(0);
-                let adjustment = Adjustment { node: label, element: face.element, face: face.face, depth: -q.gap };
-                if mode == InitialPenetration::Refuse {
-                    return Err(invalid(format!(
-                        "contact `{}`: node {label} starts {:.4e} inside face {} of element {} (move it out, or let the contact adjust it: initial_penetration \"adjust\")",
-                        self.name, -q.gap, face.face, face.element
-                    )));
+                for (n, point, a) in moves {
+                    if let Some(x) = xyz.get_mut(n) {
+                        *x = point;
+                    }
+                    self.adjusted.push(a);
                 }
-                moves.push((n, q.point, adjustment));
             }
-            for (n, point, a) in moves {
-                if let Some(x) = xyz.get_mut(n) {
-                    *x = point;
+            return Ok(());
+        }
+        // When rigid-body slave nodes are present, resolve initial overlaps on deformable secondary
+        // nodes first so rigid bodies stay undistorted, then check whether any rigid slave node
+        // still starts strictly inside another surface's face.
+        for check_rigid in [false, true] {
+            for pass in &self.passes {
+                let nodes = self
+                    .surfaces
+                    .get(pass.secondary)
+                    .ok_or_else(|| Error::Internal(format!("contact `{}`: invalid secondary surface", self.name)))?;
+                let faces = self.surfaces.get(pass.main).ok_or_else(|| Error::Internal(format!("contact `{}`: invalid main surface", self.name)))?;
+                let positions = faces.positions(xyz, &zero, &[]);
+                let undeformed: Vec<f64> = faces.faces.iter().map(|f| f.depth).collect();
+                let grid = grid(&positions, &undeformed);
+                let own = nodes.positions(xyz, &zero, &[]);
+                let normals = nodes.node_normals(&own);
+                let mut moves: Vec<(usize, Vec3, Adjustment)> = Vec::new();
+                for (i, &n) in nodes.nodes.iter().enumerate() {
+                    let slave_body = rigid.slave_body(n).map(|(bi, _)| bi);
+                    if slave_body.is_some() != check_rigid {
+                        continue;
+                    }
+                    let x = xyz.get(n).copied().ok_or_else(|| Error::Internal(format!("contact `{}`: node index {n}", self.name)))?;
+                    let normal = normals.get(i).copied().ok_or_else(|| Error::Internal(format!("contact `{}`: normal index {i}", self.name)))?;
+                    let Some((c, q)) = inside(faces, &positions, &grid, n, x, normal, slave_body) else { continue };
+                    let face = faces.faces.get(c).ok_or_else(|| Error::Internal(format!("contact `{}`: face index {c}", self.name)))?;
+                    let scale = x.iter().fold(extent, |m, c| m.max(c.abs()));
+                    if -q.gap <= ROUND_OFF * scale {
+                        continue;
+                    }
+                    let label = labels.get(n).copied().ok_or_else(|| Error::Internal(format!("contact `{}`: label index {n}", self.name)))?;
+                    let adjustment = Adjustment { node: label, element: face.element, face: face.face, depth: -q.gap };
+                    if mode == InitialPenetration::Refuse {
+                        return Err(invalid(format!(
+                            "contact `{}`: node {label} starts {:.4e} inside face {} of element {} (move it out, or let the contact adjust it: initial_penetration \"adjust\")",
+                            self.name, -q.gap, face.face, face.element
+                        )));
+                    }
+                    if let Some(bi) = slave_body {
+                        let rp_name = rigid
+                            .bodies
+                            .get(bi)
+                            .map(|b| b.name.as_str())
+                            .ok_or_else(|| Error::Internal(format!("contact `{}`: rigid body index {bi}", self.name)))?;
+                        return Err(invalid(format!(
+                            "contact `{}`: rigid-body node {label} (reference point `{rp_name}`) starts {:.4e} inside face {} of element {} and cannot be adjusted without distorting the rigid body (reposition the bodies out of initial overlap)",
+                            self.name, -q.gap, face.face, face.element
+                        )));
+                    }
+                    moves.push((n, q.point, adjustment));
                 }
-                self.adjusted.push(a);
+                for (n, point, a) in moves {
+                    let x = xyz.get_mut(n).ok_or_else(|| Error::Internal(format!("contact `{}`: node index {n}", self.name)))?;
+                    *x = point;
+                    self.adjusted.push(a);
+                }
             }
         }
+        Ok(())
+    }
+
+    /// Accumulate this interface's rigid-body compliance contributions `Σ share · C_i` per body
+    /// index into `out`.
+    fn accumulate_rigid_compliance(&self, rigid: &RigidSystem, planar: bool, out: &mut BTreeMap<usize, f64>) -> Result<()> {
+        if !self.has_rigid {
+            return Ok(());
+        }
+        for s in &self.surfaces {
+            for f in &s.faces {
+                if !(f.rest_area > 0.0) || f.count == 0 {
+                    continue;
+                }
+                let share = f.rest_area / f.count as f64;
+                for &n in f.corners() {
+                    if let Some((bi, _)) = rigid.slave_body(n) {
+                        let c = rigid.slave_contact_compliance(bi, n, planar)?;
+                        *out.entry(bi).or_insert(0.0) += share * c;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Compute and cache the contact's effective `mass_per_area` stability scale once nodal masses
+    /// and rigid-body inertia/constraints are finalized. When multiple contact interfaces share a
+    /// rigid body, prefer [`prepare_penalties`] so the body's stability budget is shared across
+    /// all of them.
+    pub fn prepare_penalty(&mut self, rigid: &RigidSystem, mass: &[f64], node_offset: &[usize], planar: bool) -> Result<()> {
+        let mut shared = BTreeMap::new();
+        self.accumulate_rigid_compliance(rigid, planar, &mut shared)?;
+        self.prepare_penalty_with_shared(rigid, mass, node_offset, planar, &shared)
+    }
+
+    fn prepare_penalty_with_shared(
+        &mut self,
+        rigid: &RigidSystem,
+        mass: &[f64],
+        node_offset: &[usize],
+        planar: bool,
+        shared_rigid_compliance: &BTreeMap<usize, f64>,
+    ) -> Result<()> {
+        let node_mass = |n: usize| -> Result<f64> {
+            let off = node_offset.get(n).copied().ok_or_else(|| Error::Internal(format!("contact `{}`: node offset {n}", self.name)))?;
+            let mut m_min = f64::INFINITY;
+            for k in 0..3 {
+                let m = mass.get(off + k).copied().ok_or_else(|| Error::Internal(format!("contact `{}`: node mass dof {}", self.name, off + k)))?;
+                m_min = m_min.min(m);
+            }
+            Ok(m_min)
+        };
+        if !self.has_rigid {
+            let mut mpa = f64::INFINITY;
+            for s in &self.surfaces {
+                for (&n, &a) in s.nodes.iter().zip(&s.area) {
+                    if a > 0.0 {
+                        mpa = mpa.min(node_mass(n)? / a);
+                    }
+                }
+            }
+            self.mass_per_area = Some(mpa);
+            return Ok(());
+        }
+        let mut mpa = f64::INFINITY;
+        for s in &self.surfaces {
+            for (&n, &a) in s.nodes.iter().zip(&s.area) {
+                if a > 0.0 && !rigid.is_slave_trans(n) {
+                    mpa = mpa.min(node_mass(n)? / a);
+                }
+            }
+        }
+        let mut local_bodies: BTreeMap<usize, f64> = BTreeMap::new();
+        self.accumulate_rigid_compliance(rigid, planar, &mut local_bodies)?;
+        for bi in local_bodies.into_keys() {
+            if let Some(&total_c) = shared_rigid_compliance.get(&bi)
+                && total_c > 0.0
+                && total_c.is_finite()
+            {
+                mpa = mpa.min(1.0 / total_c);
+            }
+        }
+        self.mass_per_area = Some(mpa);
         Ok(())
     }
 
@@ -1136,8 +1368,9 @@ impl Interface {
     }
 
     /// Add the contact forces at displacements `u` into `force` (per degree of freedom), with
-    /// `du` the displacement increment that led to `u` over `dt_prev`, the stable increment
-    /// `dt` and the lumped masses per degree of freedom `mass`; update the friction state.
+    /// `du` the displacement increment that led to `u` over `dt_prev` and the stable increment
+    /// `dt`; update the friction state. [`prepare_penalties`] (or [`Interface::prepare_penalty`])
+    /// must be called first.
     #[allow(clippy::too_many_arguments)]
     pub fn forces(
         &mut self,
@@ -1147,34 +1380,25 @@ impl Interface {
         du: &[f64],
         dt_prev: f64,
         dt: f64,
-        mass: &[f64],
         state: &State,
         force: &mut [f64],
-    ) -> Evaluation {
+    ) -> Result<Evaluation> {
         let mut e = Evaluation::default();
-        let node_mass = |n: usize| {
-            let off = node_offset.get(n).copied().unwrap_or(0);
-            (0..3).map(|k| mass.get(off + k).copied().unwrap_or(0.0)).fold(f64::INFINITY, f64::min)
-        };
-        let mass_per_area = *self.mass_per_area.get_or_insert_with(|| {
-            self.surfaces
-                .iter()
-                .flat_map(|s| s.nodes.iter().zip(&s.area))
-                .filter(|(_, a)| **a > 0.0)
-                .map(|(n, a)| node_mass(*n) / a)
-                .fold(f64::INFINITY, f64::min)
-        });
+        let mass_per_area = self
+            .mass_per_area
+            .ok_or_else(|| Error::Internal(format!("contact `{}`: penalty scale was not prepared before evaluation", self.name)))?;
         // Every contact runs both ways, at half the penalty each.
         let eps = 0.5 * self.scale * GAMMA * mass_per_area / (dt * dt);
         if !(eps > 0.0 && eps.is_finite()) {
             for pass in &mut self.passes {
                 pass.slip.fill(Slip::default());
             }
-            return e;
+            return Ok(e);
         }
         let alive = |f: &Face| state.elements.get(f.index).is_none_or(|s| s.failed.is_none());
         let friction = self.friction;
         let track_normal = !friction.is_frictionless();
+        let has_rigid = self.has_rigid;
         let Interface { surfaces, passes, scratch, .. } = self;
         let n_surfaces = surfaces.len();
         if scratch.positions.len() != n_surfaces {
@@ -1233,10 +1457,12 @@ impl Interface {
                     }
                 }
             });
-            // Per secondary node: its normal force, and the main face that gave it the most.
+            // Per secondary node: its normal force, active overlap area, and the main face that gave it the most.
             if track_normal {
                 scratch.normal.clear();
                 scratch.normal.resize(secondary.nodes.len(), 0.0);
+                scratch.active_area.clear();
+                scratch.active_area.resize(secondary.nodes.len(), 0.0);
                 scratch.partner.clear();
                 scratch.partner.resize(secondary.nodes.len(), None);
             }
@@ -1245,9 +1471,12 @@ impl Interface {
                     add_force(force, node_offset, *node, f);
                 }
                 if track_normal {
-                    for &(k, share, c) in &block.normal {
-                        if let (Some(slot), Some(best)) = (scratch.normal.get_mut(k), scratch.partner.get_mut(k)) {
+                    for &(k, share, area_share, c) in &block.normal {
+                        if let (Some(slot), Some(area_slot), Some(best)) =
+                            (scratch.normal.get_mut(k), scratch.active_area.get_mut(k), scratch.partner.get_mut(k))
+                        {
                             *slot += share;
+                            *area_slot += area_share;
                             if best.is_none_or(|(_, s)| share > s) {
                                 *best = Some((c, share));
                             }
@@ -1266,8 +1495,14 @@ impl Interface {
             // Friction at the secondary nodes, in node order, against the point under the node
             // of the main face that pressed it most.
             for (k, (&n, slip)) in secondary.nodes.iter().zip(pass.slip.iter_mut()).enumerate() {
-                let fn_ = scratch.normal.get(k).copied().unwrap_or(0.0);
-                let kt = eps * secondary.area.get(k).copied().unwrap_or(0.0);
+                let fn_ = scratch.normal.get(k).copied().ok_or_else(|| Error::Internal(format!("contact normal index {k}")))?;
+                let node_area = secondary.area.get(k).copied().ok_or_else(|| Error::Internal(format!("contact area index {k}")))?;
+                let eff_area = if has_rigid {
+                    scratch.active_area.get(k).copied().ok_or_else(|| Error::Internal(format!("contact active area index {k}")))?.min(node_area)
+                } else {
+                    node_area
+                };
+                let kt = eps * eff_area;
                 let hit = scratch
                     .partner
                     .get(k)
@@ -1309,7 +1544,7 @@ impl Interface {
                 }
             }
         }
-        e
+        Ok(e)
     }
 }
 
@@ -1321,12 +1556,13 @@ pub fn interfaces(
     xyz: &mut [Vec3],
     labels: &[u32],
     elements: &[u32],
+    rigid: &RigidSystem,
     max_faces: usize,
 ) -> Result<Vec<Interface>> {
     let mut out = Vec::with_capacity(model.contacts().len());
     let mut faces = 0usize;
     for (name, c) in model.contacts() {
-        let i = Interface::new(model, resolved, name, c, xyz, labels, elements)?;
+        let i = Interface::new(model, resolved, name, c, xyz, labels, elements, rigid)?;
         faces = faces.saturating_add(i.faces());
         if faces > max_faces {
             return Err(Error::Limit(format!(
@@ -1336,6 +1572,21 @@ pub fn interfaces(
         out.push(i);
     }
     Ok(out)
+}
+
+/// Compute and cache effective `mass_per_area` stability scales across all contact interfaces,
+/// aggregating each rigid body's compliance contributions across every interface it participates in
+/// so splitting a surface into separate named interfaces does not multiply its stability budget.
+/// Deformable-only interfaces preserve the existing per-interface calculation.
+pub fn prepare_penalties(contacts: &mut [Interface], rigid: &RigidSystem, mass: &[f64], node_offset: &[usize], planar: bool) -> Result<()> {
+    let mut shared_rigid_compliance: BTreeMap<usize, f64> = BTreeMap::new();
+    for c in contacts.iter() {
+        c.accumulate_rigid_compliance(rigid, planar, &mut shared_rigid_compliance)?;
+    }
+    for c in contacts.iter_mut() {
+        c.prepare_penalty_with_shared(rigid, mass, node_offset, planar, &shared_rigid_compliance)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1673,6 +1924,114 @@ mod tests {
             r.energy.internal,
             r.energy.internal.to_bits(),
             disp_checksum,
+        );
+    }
+
+    /// Splitting a rigid body's contact surface across separate named interfaces must share that
+    /// body's stability budget so each interface gets the same `mass_per_area` as one combined
+    /// interface, without affecting an unrelated rigid body's contact scale.
+    #[test]
+    fn split_rigid_interfaces_share_penalty_budget() {
+        let build = |split: bool| -> BTreeMap<String, f64> {
+            let mut mesh = TestMesh::new();
+            let rig = mesh.add_hex_block([0.0, 0.0, 0.0], [0.2, 1.4, 0.2], [1, 14, 1]);
+            let sup = mesh.add_hex_block([0.2, 0.0, 0.0], [0.2, 1.4, 0.2], [1, 14, 1]);
+            let rig2 = mesh.add_hex_block([0.0, 3.0, 0.0], [0.2, 0.2, 0.2], [1, 1, 1]);
+            let sup2 = mesh.add_hex_block([0.2, 3.0, 0.0], [0.2, 0.2, 0.2], [1, 1, 1]);
+
+            // Give the deformable support high mass so the rigid body's compliance controls mpa.
+            mesh.add_material("RigMat", 1.0e9, 0.25, 1.0);
+            mesh.add_material("SupMat", 1.0e4, 0.0, 1.0e6);
+            mesh.add_solid_section("rig", &rig, "RigMat", Integration::Reduced);
+            mesh.add_solid_section("sup", &sup, "SupMat", Integration::Reduced);
+            mesh.add_solid_section("rig2", &rig2, "RigMat", Integration::Reduced);
+            mesh.add_solid_section("sup2", &sup2, "SupMat", Integration::Reduced);
+
+            let collect_nodes = |m: &Model, elems: &[u32]| -> Vec<u32> {
+                let mut nodes: Vec<u32> = elems.iter().flat_map(|&e| m.element(e).unwrap().nodes.iter().copied()).collect();
+                nodes.sort_unstable();
+                nodes.dedup();
+                nodes
+            };
+            let rig_nodes = collect_nodes(&mesh.model, &rig);
+            let rig2_nodes = collect_nodes(&mesh.model, &rig2);
+            mesh.model.add_set("rig_all", Set { nodes: rig_nodes, elements: rig.clone(), ..Set::default() }).unwrap();
+            mesh.model.add_set("rig2_all", Set { nodes: rig2_nodes, elements: rig2.clone(), ..Set::default() }).unwrap();
+            mesh.model.add_reference_point("RP1", fieldcraft_model::ReferencePoint { xyz: [0.1, 0.7, 0.1], label: 0 }).unwrap();
+            mesh.model.add_reference_point("RP2", fieldcraft_model::ReferencePoint { xyz: [0.1, 3.1, 0.1], label: 0 }).unwrap();
+            mesh.model
+                .add_coupling(
+                    "C1",
+                    fieldcraft_model::Coupling {
+                        reference_point: "RP1".into(),
+                        set: "rig_all".into(),
+                        kind: fieldcraft_model::CouplingKind::Kinematic,
+                        dofs: fieldcraft_model::Dofs::all(),
+                    },
+                )
+                .unwrap();
+            mesh.model
+                .add_coupling(
+                    "C2",
+                    fieldcraft_model::Coupling {
+                        reference_point: "RP2".into(),
+                        set: "rig2_all".into(),
+                        kind: fieldcraft_model::CouplingKind::Kinematic,
+                        dofs: fieldcraft_model::Dofs::all(),
+                    },
+                )
+                .unwrap();
+
+            let rig_faces = mesh.faces_where(&rig, |c| (c[0] - 0.2).abs() < 1e-9);
+            let sup_faces = mesh.faces_where(&sup, |c| (c[0] - 0.2).abs() < 1e-9);
+            assert_eq!(rig_faces.len(), 14);
+            assert_eq!(sup_faces.len(), 14);
+            mesh.model.add_set("sup_face", Set { faces: sup_faces.clone(), ..Set::default() }).unwrap();
+            if split {
+                for (i, (rf, sf)) in rig_faces.into_iter().zip(sup_faces).enumerate() {
+                    let rn = format!("rf_{i}");
+                    let sn = format!("sf_{i}");
+                    mesh.model.add_set(&rn, Set { faces: vec![rf], ..Set::default() }).unwrap();
+                    mesh.model.add_set(&sn, Set { faces: vec![sf], ..Set::default() }).unwrap();
+                    mesh.model.add_contact(&format!("pair_{i}"), Contact::new(ContactSurfaces::Pair { main: rn, secondary: sn })).unwrap();
+                }
+            } else {
+                mesh.model.add_set("rig_face", Set { faces: rig_faces, ..Set::default() }).unwrap();
+                mesh.model
+                    .add_contact("pair_all", Contact::new(ContactSurfaces::Pair { main: "rig_face".into(), secondary: "sup_face".into() }))
+                    .unwrap();
+            }
+
+            let rig2_faces = mesh.faces_where(&rig2, |c| (c[0] - 0.2).abs() < 1e-9);
+            let sup2_faces = mesh.faces_where(&sup2, |c| (c[0] - 0.2).abs() < 1e-9);
+            mesh.model.add_set("rig2_face", Set { faces: rig2_faces, ..Set::default() }).unwrap();
+            mesh.model.add_set("sup2_face", Set { faces: sup2_faces, ..Set::default() }).unwrap();
+            mesh.model.add_contact("other", Contact::new(ContactSurfaces::Pair { main: "rig2_face".into(), secondary: "sup2_face".into() })).unwrap();
+
+            let ed = ExplicitDynamic::new(1.0e-3);
+            mesh.model.add_step(Step::new("Run", Procedure::ExplicitDynamic(ed.clone())), None).unwrap();
+            let resolved = mesh.model.resolve().unwrap();
+            let mut sys = crate::system::System::new(&mesh.model, &resolved, mesh.model.step("Run").unwrap(), &ed, &Limits::default()).unwrap();
+            let mass = sys.dof_mass();
+            prepare_penalties(&mut sys.contacts, &sys.rigid, &mass, &sys.node_offset, sys.planar).unwrap();
+            sys.contacts.iter().map(|c| (c.name.clone(), c.mass_per_area.unwrap())).collect()
+        };
+
+        let combined = build(false);
+        let split = build(true);
+        assert_eq!(combined.len(), 2);
+        assert_eq!(split.len(), 15);
+        let mpa_combined = combined["pair_all"];
+        let mpa_other_combined = combined["other"];
+        let mpa_other_split = split["other"];
+        for i in 0..14 {
+            let name = format!("pair_{i}");
+            let mpa_i = split[&name];
+            assert!((mpa_i - mpa_combined).abs() <= 1e-12 * mpa_combined, "{name} mpa {mpa_i} != combined {mpa_combined}");
+        }
+        assert!(
+            (mpa_other_split - mpa_other_combined).abs() <= 1e-12 * mpa_other_combined,
+            "unrelated rigid body scale changed: {mpa_other_split} vs {mpa_other_combined}"
         );
     }
 }
