@@ -815,6 +815,10 @@ fn quality_rows(v: &Value, units: &DisplaySystem) -> Vec<(&'static str, String, 
     let (invalid, undetermined) =
         (v.pointer("/invalid/count").and_then(Value::as_u64).unwrap_or(0), v.pointer("/undetermined/count").and_then(Value::as_u64).unwrap_or(0));
     let mut rows = vec![("Elements", count(n("measured")), false), ("Valid", count(n("valid")), false), ("Invalid", count(invalid), invalid > 0)];
+    // Shells: validity is certified for solids only, so they are neither valid nor invalid.
+    if n("uncertified") > 0 {
+        rows.insert(2, ("Not certified", count(n("uncertified")), false));
+    }
     if undetermined > 0 {
         rows.push(("Undetermined", count(undetermined), false));
     }
@@ -1876,6 +1880,10 @@ mod tests {
         let rows = quality_rows(&json!({"measured": 3125, "valid": 3125, "volume": 9552.3, "area": 0.0}), &units);
         let text: Vec<(&str, &str)> = rows.iter().map(|(k, v, _)| (*k, v.as_str())).collect();
         assert_eq!(text, [("Elements", "3,125"), ("Valid", "3,125"), ("Invalid", "0"), ("Volume", "9,550 mm³")]);
+        // A shell mesh's elements are not certified, not invalid.
+        let rows = quality_rows(&json!({"measured": 40, "valid": 0, "uncertified": 40, "volume": 0.0}), &units);
+        let keys: Vec<(&str, &str)> = rows.iter().map(|(k, v, _)| (*k, v.as_str())).collect();
+        assert_eq!(keys, [("Elements", "40"), ("Valid", "0"), ("Not certified", "40"), ("Invalid", "0")]);
     }
 
     /// A3-5: a reply's key/value rows share one value column, sized to its longest key.

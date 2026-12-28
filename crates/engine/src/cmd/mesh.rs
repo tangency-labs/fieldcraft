@@ -113,7 +113,7 @@ pub const ELEMENT_REMOVE: CommandSpec = CommandSpec {
 pub const QUALITY: CommandSpec = CommandSpec {
     id: "mesh.quality",
     label: "Mesh Quality",
-    params: r#"{"elements": [labels] (optional, default all), "bins": 10 (1..=1000)} — certified validity (det J > 0 everywhere), volume, and min/max/mean/worst/histogram per metric (angles in degrees, a concave quadrilateral's reflex corner over 180°; histograms over each metric's fixed range, out-of-range values in the end bins)"#,
+    params: r#"{"elements": [labels] (optional, default all), "bins": 10 (1..=1000)} — certified validity of the solids (det J > 0 everywhere: `valid` counts the solids proven valid, `invalid` and `undetermined` list the rest; `uncertified` counts the shells, whose validity is not certified, and the summary says so), volume, and min/max/mean/worst/histogram per metric (angles in degrees, a concave quadrilateral's reflex corner over 180°; histograms over each metric's fixed range, out-of-range values in the end bins)"#,
     form: Some(super::forms::QUALITY),
     kind: CommandKind::Model,
     requires: &[Requirement::Mesh],
@@ -133,7 +133,7 @@ pub const QUALITY_MARK: CommandSpec = CommandSpec {
 pub const VERIFY: CommandSpec = CommandSpec {
     id: "mesh.verify",
     label: "Verify Set",
-    params: r#"{"set": "web", "bins": 10 (1..=1000), "limits"?: {…} (as mesh.quality.mark: its defaults, given limits merged over them, null drops one), "mark"?: false} — after meshing, verifies the elements of one set: the set's elements; for a set with none, the elements its element faces and edges belong to (a face set verifies the elements on the face); for a set with only nodes, every element using one of them. Fails when the set does not exist, names members that are not on the mesh, or reaches no element. Replies what mesh.quality does for those elements (`summary`, `measured`, `skipped`, `valid`, `invalid`, `undetermined`, `volume`, `area`, `metrics`), with `set`, `by` (elements, faces or nodes: how the set reached them), `checked` (the elements verified), the `limits` used, `failing` (how many fail a limit or are not proven valid) and `elements` (the failing ones worst first, as mesh.quality.mark lists them; at most 100, `truncated` says when more). `mark: true` also keeps the failing elements as the element set `quality_marked` (replaced, removed when none fail), drawn in the marker colour: one undo step. Without it the model is not changed"#,
+    params: r#"{"set": "web", "bins": 10 (1..=1000), "limits"?: {…} (as mesh.quality.mark: its defaults, given limits merged over them, null drops one), "mark"?: false} — after meshing, verifies the elements of one set: the set's elements; for a set with none, the elements its element faces and edges belong to (a face set verifies the elements on the face); for a set with only nodes, every element using one of them. Fails when the set does not exist, names members that are not on the mesh, or reaches no element. Replies what mesh.quality does for those elements (`summary`, `measured`, `skipped`, `valid`, `uncertified`, `invalid`, `undetermined`, `volume`, `area`, `metrics`), with `set`, `by` (elements, faces or nodes: how the set reached them), `checked` (the elements verified), the `limits` used, `failing` (how many fail a limit or are not proven valid) and `elements` (the failing ones worst first, as mesh.quality.mark lists them; at most 100, `truncated` says when more). `mark: true` also keeps the failing elements as the element set `quality_marked` (replaced, removed when none fail), drawn in the marker colour: one undo step. Without it the model is not changed"#,
     form: Some(super::forms::VERIFY),
     kind: CommandKind::Model,
     requires: &[Requirement::Mesh, Requirement::Set],
@@ -1153,6 +1153,7 @@ fn report_json(r: &QualityReport) -> serde_json::Map<String, Value> {
         ("measured", json!(r.measured)),
         ("skipped", Value::Object(skipped)),
         ("valid", json!(r.valid)),
+        ("uncertified", json!(uncertified(r))),
         ("invalid", listed(&r.invalid)),
         ("undetermined", listed(&r.undetermined)),
         ("volume", json!(r.volume)),
@@ -1357,19 +1358,30 @@ fn verify(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// A quality report in a line, for the status bar and the CLI: the elements measured, how many
 /// are invalid or undetermined, and the scaled Jacobian's minimum and mean.
+/// The measured elements whose validity is not certified: the shells (validity, det J > 0
+/// everywhere, is certified for solids only), so `valid` counts solids.
+fn uncertified(r: &QualityReport) -> usize {
+    r.measured.saturating_sub(r.valid + r.invalid.len() + r.undetermined.len())
+}
+
 fn quality_summary(r: &QualityReport) -> String {
     if r.measured == 0 {
         return "no elements to measure".into();
     }
     let mut text = format!("{} elements", r.measured);
-    if r.invalid.is_empty() && r.undetermined.is_empty() {
-        text.push_str(", all valid");
+    let shells = uncertified(r);
+    let solids = r.measured - shells;
+    if solids > 0 && r.invalid.is_empty() && r.undetermined.is_empty() {
+        text.push_str(&if shells == 0 { ", all valid".to_string() } else { format!(", all {solids} solids valid") });
     }
     if !r.invalid.is_empty() {
         text.push_str(&format!(", {} invalid", r.invalid.len()));
     }
     if !r.undetermined.is_empty() {
         text.push_str(&format!(", {} undetermined", r.undetermined.len()));
+    }
+    if shells > 0 {
+        text.push_str(&format!("; validity not certified for the {shells} shells (solids only)"));
     }
     let jacobian = r.metrics.iter().find(|m| m.metric == quality::Metric::ScaledJacobian && m.count > 0);
     if let Some((min, mean)) = jacobian.and_then(|m| m.mean.map(|mean| (m.min, mean))) {
@@ -2686,6 +2698,24 @@ END-ISO-10303-21;
         s.execute("mesh.element.add", &json!({"label": 2, "kind": "tet4", "nodes": [1, 3, 2, 4]})).unwrap();
         let q = s.execute("mesh.quality", &json!({})).unwrap();
         assert!(q["summary"].as_str().unwrap().starts_with("2 elements, 1 invalid; scaled Jacobian min -"), "{q}");
+    }
+
+    /// Validity is certified for solids only: a shell is counted `uncertified`, not `valid`, and
+    /// the summary does not call it valid.
+    #[test]
+    fn quality_says_shells_are_not_certified() {
+        let mut s = Session::default();
+        for (label, xyz) in [(1, [0, 0, 0]), (2, [1, 0, 0]), (3, [0, 1, 0]), (4, [0, 0, 1])] {
+            s.execute("mesh.node.add", &json!({"label": label, "xyz": xyz})).unwrap();
+        }
+        s.execute("mesh.element.add", &json!({"label": 1, "kind": "tri3", "nodes": [1, 2, 3]})).unwrap();
+        let q = s.execute("mesh.quality", &json!({})).unwrap();
+        assert_eq!((q["valid"].as_u64(), q["uncertified"].as_u64()), (Some(0), Some(1)), "{q}");
+        assert!(q["summary"].as_str().unwrap().starts_with("1 elements; validity not certified for the 1 shells"), "{q}");
+        s.execute("mesh.element.add", &json!({"label": 2, "kind": "tet4", "nodes": [1, 2, 3, 4]})).unwrap();
+        let q = s.execute("mesh.quality", &json!({})).unwrap();
+        assert_eq!((q["valid"].as_u64(), q["uncertified"].as_u64()), (Some(1), Some(1)), "{q}");
+        assert!(q["summary"].as_str().unwrap().starts_with("2 elements, all 1 solids valid; validity not certified for the 1 shells"), "{q}");
     }
 
     /// The session's caps are the defaults of `max_steiner` and `max_tets`; a parameter overrides them.
