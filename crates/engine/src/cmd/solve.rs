@@ -404,13 +404,25 @@ fn run_static(s: &mut Session, p: &Value) -> Result<Value> {
     let model = &s.model;
     let r = with_threads(threads(s, p)?, || solve_static(model, step.as_deref(), &limits))?;
 
+    let mut warnings = warnings_with(&r.warnings, &r.table_ranges, s.units(), "the step's heat conduction: ");
+    let peak = crate::results::static_peak(&s.model, &r);
+    if let Some((node, _, Some(surface))) = peak
+        && surface != "top"
+    {
+        warnings.push(format!(
+            "the largest von Mises stress is on the {surface} surface of the shells at node {node}: contours, nodal probes, safety factors and exports read shells at their top surface, so they show less there (probe the elements for every surface)"
+        ));
+    }
     let summary = json!({
         "step": r.step,
         "dofs": r.stats.dofs,
         "equations": r.stats.equations,
         "factor_entries": r.stats.factor_entries,
         "max_displacement": largest(r.nodes.iter().zip(&r.displacement).map(|(l, u)| (*l, crate::results::magnitude(*u)))),
-        "max_von_mises": largest(r.nodes.iter().zip(&r.von_mises).map(|(l, v)| (*l, *v))),
+        "max_von_mises": peak.map_or(Value::Null, |(node, value, surface)| match surface {
+            Some(surface) => json!({"node": node, "value": value, "surface": surface}),
+            None => json!({"node": node, "value": value}),
+        }),
         "applied_total": settled(r.applied_total, &r.reaction),
         "reaction_total": settled(r.reaction_total, &r.reaction),
         "reference_points": r.reference_points.iter().map(|p| json!({
@@ -420,7 +432,7 @@ fn run_static(s: &mut Session, p: &Value) -> Result<Value> {
             "reaction": p.reaction,
         })).collect::<Vec<_>>(),
         "max_temperature": r.temperature.as_ref().map(|t| largest(r.nodes.iter().copied().zip(t.iter().copied()))),
-        "warnings": warnings_with(&r.warnings, &r.table_ranges, s.units(), "the step's heat conduction: "),
+        "warnings": warnings,
     });
     s.store_result(StepResult::Implicit(ImplicitResult::Static(r)));
     Ok(summary)
@@ -5152,6 +5164,68 @@ pub(crate) mod tests {
             json!({"step": "Modes", "nodes": [3], "elements": [1]}),
         ] {
             assert!(s.execute("solve.probe", &p).is_err(), "{p}");
+        }
+    }
+
+    /// A strip of four shells pulled (30 MPa) and bent (±60 MPa): 90 MPa on one surface and
+    /// −30 MPa on the other, whichever way it is bent and whichever way the shells' normals point.
+    #[test]
+    fn the_largest_shell_stress_is_found_on_every_surface() {
+        // (moment, the shells wound the other way, the surface that carries 90 MPa where every
+        // normal points the same way)
+        for (moment, turned, surface) in [
+            (100.0, vec![], Some("top")),
+            (-100.0, vec![], Some("bottom")),
+            (100.0, vec![1, 2, 3, 4], Some("bottom")),
+            (-100.0, vec![1, 2, 3, 4], Some("top")),
+            (100.0, vec![2], None),
+            (-100.0, vec![2], None),
+        ] {
+            let mut s = Session::default();
+            let mut script = Vec::new();
+            for i in 0..5 {
+                for j in 0..2 {
+                    script.push(json!({"command": "mesh.node.add", "params": {"label": 1 + i + 5 * j, "xyz": [10 * i, 10 * j, 0]}}));
+                }
+            }
+            for i in 1..5 {
+                let nodes = if turned.contains(&i) { [i, i + 5, i + 6, i + 1] } else { [i, i + 1, i + 6, i + 5] };
+                script.push(json!({"command": "mesh.element.add", "params": {"label": i, "kind": "quad4", "nodes": nodes}}));
+            }
+            script.extend([
+                json!({"command": "model.set.create", "params": {"name": "strip", "elements": [1, 2, 3, 4]}}),
+                json!({"command": "model.set.create", "params": {"name": "root", "nodes": [1, 6]}}),
+                json!({"command": "model.set.create", "params": {"name": "end", "nodes": [5, 10]}}),
+                json!({"command": "model.material.create", "params": {"name": "Mat", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0}}}),
+                json!({"command": "model.section.create", "params": {"name": "skin", "set": "strip", "material": "Mat", "kind": {"type": "shell", "thickness": 1}}}),
+                json!({"command": "model.boundary_condition.create", "params": {"name": "clamp", "type": "fixed", "target": {"set": "root"}}}),
+                json!({"command": "model.load.create", "params": {"name": "pull", "type": "force", "target": {"set": "end"}, "vector": [300, 0, 0]}}),
+                json!({"command": "model.load.create", "params": {"name": "bend", "type": "moment", "target": {"set": "end"}, "vector": [0, moment, 0]}}),
+                json!({"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": "static"}, "boundary_conditions": ["clamp"], "loads": ["pull", "bend"]}}),
+            ]);
+            s.run_script(&Value::Array(script)).unwrap();
+            let r = s.execute("solve.static", &json!({"step": "Load"})).unwrap();
+            let peak = &r["max_von_mises"];
+            assert!((peak["value"].as_f64().unwrap() - 90.0).abs() < 1e-6, "moment {moment}, turned {turned:?}: {r}");
+            let warned = r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("surface of the shells"));
+            assert_eq!(warned, peak["surface"] != "top", "moment {moment}, turned {turned:?}: {r}");
+            assert!(surface.is_none_or(|side| peak["surface"] == side), "moment {moment}, turned {turned:?}: {r}");
+            // Where shells 1 and 2 meet, with twice the stress there: their sides are averaged
+            // together even when one's top is the other's bottom.
+            let Some(StepResult::Implicit(ImplicitResult::Static(stored))) = s.result("Load").map(|r| &**r) else { panic!("no static result") };
+            let mut doubled = stored.clone();
+            doubled.shells.truncate(2);
+            for shell in &mut doubled.shells {
+                let nodes = &s.model.element(shell.label).unwrap().nodes;
+                let t = &mut shell.stress;
+                for (i, _) in nodes.iter().enumerate().filter(|(_, n)| matches!(n, 2 | 7)) {
+                    for surface in [&mut t.top, &mut t.middle, &mut t.bottom] {
+                        surface[i] = surface[i].map(|c| 2.0 * c);
+                    }
+                }
+            }
+            let (node, value, _) = crate::results::static_peak(&s.model, &doubled).unwrap();
+            assert!(matches!(node, 2 | 7) && (value - 180e6).abs() < 1.0, "moment {moment}, turned {turned:?}: {node} {value}");
         }
     }
 
