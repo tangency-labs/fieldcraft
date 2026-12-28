@@ -1598,6 +1598,12 @@ impl Session {
                 Ok(plot) => {
                     let end = |p: &crate::beam_plot::Peak| json!({"value": p.value, "element": p.element, "node": p.node});
                     out["beams"] = json!({"quantity": view.quantity, "label": view.quantity.label(), "unit": plot.unit, "convention": view.quantity.convention(view.diagram).join("; "), "range": {"min": end(&plot.min), "max": end(&plot.max)}, "legend": {"min": plot.bands.min, "max": plot.bands.max}});
+                    if !plot.notes.is_empty() {
+                        out["beams"]["notes"] = json!(plot.notes);
+                    }
+                    if let Some(factor) = plot.safety_factor {
+                        out["beams"]["safety_factor"] = if factor.is_finite() { json!(factor) } else { json!("infinity") };
+                    }
                 }
                 Err(e) => out["beams_unavailable"] = json!(e.to_string()),
             }

@@ -402,7 +402,7 @@ mod tests {
         let mut s = frame("timoshenko", &[(1, [0.0; 3]), (2, [2000.0, 0.0, 0.0])], &[(1, [2, 1])], &[], rest);
         s.execute("solve.static", &json!({})).unwrap();
         let p = crate::view::Palette::LIGHT;
-        for quantity in ["M_y"] {
+        for quantity in ["stress", "M_y"] {
             s.execute("results.beam.show", &json!({"quantity": quantity, "diagram": false, "members": true})).unwrap();
             let mut areas = Vec::new();
             for show in [false, true] {
