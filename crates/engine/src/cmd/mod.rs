@@ -147,6 +147,7 @@ pub static ALL: &[CommandSpec] = &[
     defeature::DEFEATURE,
     defeature::DEFEATURE_DELETE,
     defeature::DEFEATURE_PROPOSE,
+    defeature::DEFEATURE_RECOGNISE,
     midsurface::MIDSURFACE,
     midsurface::MIDSURFACE_DELETE,
     midsurface::MIDSURFACE_PROPOSE,

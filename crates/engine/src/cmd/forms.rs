@@ -3979,6 +3979,19 @@ pub const MIDSURFACE_PROPOSE: &[Field] = &[
     reference("body", "Body", C::Body).help("The solid whose walls to list.").req(),
     above_zero("max_thickness", "Largest thickness", D::Length).help("The thickest wall looked for.").hint("what takes in every clear wall"),
 ];
+pub const DEFEATURE_RECOGNISE: &[Field] = &[
+    reference("body", "Body", C::Body).help("The body whose fillets, chamfers and holes to find on its geometry alone.").req(),
+    group(
+        "below",
+        "Propose below",
+        &[
+            positive("hole_diameter", "Hole diameter", D::Length).help("Propose holes narrower than this."),
+            positive("fillet_radius", "Fillet radius", D::Length).help("Propose fillets with a smaller radius."),
+            positive("chamfer", "Chamfer", D::Length).help("Propose chamfers narrower than this."),
+        ],
+    )
+    .help("Size thresholds: a feature below its threshold is proposed."),
+];
 pub const DEFEATURE_PROPOSE: &[Field] = &[
     reference("body", "Body", C::Body).help("The body whose holes, fillets, chamfers and bosses to list.").req(),
     group(

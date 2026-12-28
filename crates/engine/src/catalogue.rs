@@ -380,7 +380,7 @@ pub static CATALOGUE: &[Capability] = &[
     ),
     // Propose lists the candidates with each one on or off (the live list Defeature is made from).
     Capability {
-        more: &["geometry.defeature.propose"],
+        more: &["geometry.defeature.propose", "geometry.defeature.recognise"],
         ..covering(
             "geometry.defeature",
             "Defeature",
