@@ -550,6 +550,12 @@ pub(super) fn interface(bodies: [&str; 2], faces: [&str; 2]) -> Value {
     json!({"bodies": bodies, "faces": faces})
 }
 
+/// The chordal tolerance touching bodies are compared within: the `tolerance` given, or the
+/// default share of their joint's `diagonal`.
+pub(super) fn joint_chordal(p: &Value, diagonal: f64) -> Result<f64> {
+    Ok(number(p, "tolerance")?.unwrap_or(DEFAULT_RELATIVE_TOLERANCE * diagonal))
+}
+
 /// Join the meshes of the bodies `names` (in `model`, meshed at the tolerance `p` gives) where
 /// their faces touch ([`super::cells::interfaces`]): the interfaces, each merged or not
 /// conforming, and a warning per pair of bodies whose touching faces do not match.
@@ -557,7 +563,7 @@ pub(super) fn join_bodies(s: &Session, model: &mut Model, p: &Value, names: &[St
     use super::cells::interfaces::{APART, COINCIDENT, Joined, contact_meetings, merge_matching};
     let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
     let shapes = names.iter().map(|n| design.body(n).ok_or_else(|| no_body(s, n))).collect::<Result<Vec<&Shape>>>()?;
-    let chordal = number(p, "tolerance")?.unwrap_or(DEFAULT_RELATIVE_TOLERANCE * diagonal);
+    let chordal = joint_chordal(p, diagonal)?;
     let meetings = contact_meetings(model, &shapes, chordal, |_, _| false)?;
     let mut interfaces = Vec::with_capacity(meetings.len());
     // Per pair of bodies, the touching faces that do not match.

@@ -16,7 +16,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const HEX_OCTREE: CommandSpec = CommandSpec {
     id: "mesh.hex.octree",
     label: "Octree Hex Mesh",
-    params: r#"{"body": "Body1" or "bodies": ["Body1", "Body2"] (not both, as in mesh.hex.generate; default: every body of the open design; an imported surface, named as a body or by its index as "surface", is refused: triangles without a B-rep are never volume-meshed), "size": 2.0 (element size in the interior, a length; default the global size (mesh.size.global), else 1/25 of the bounding-box diagonal), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of the diagonal), "max_depth": 4 (the most refinement levels below the size, each a third, 0..=5; the levels the part's thinnest wall, narrowest face and smallest local size (mesh.size.set) need are found before meshing, and a part that needs more levels or more than max_elements cells fails at once, naming them), "max_elements": 2000000 (1..=10000000; default the session limit; a mesh whose planned grids hold more elements is refused before anything is meshed, with the estimate per body), "attempts": 4 (builds, refining where one failed, 1..=8), "max_sweeps": 300 (optimiser sweeps, 0..=10000), and the boundary options of mesh.tet.generate ("weld", "weld_distance", "feature_angle")} — replaces the meshes of the bodies it meshes (as mesh.tet.generate; other bodies keep theirs) with an unstructured all-hex8 mesh of any part: an adaptive 3-refinement grid (root cells at `size`, refined where the size controls ask for smaller elements) with conforming transition templates, a core inside the part, two boundary layers that capture every B-rep face boundary and sharp edge, and untangling. Every element is proven valid; boundary element faces are tagged with their B-rep faces (named as in geometry.bodies; by index when a face has no name), so sets by geometry resolve. Reports per body the elements, quality, volume and grid statistics (root cell size, levels, the thinnest wall and narrowest face, cells per level after refinement and after closure)"#,
+    params: r#"{"body": "Body1" or "bodies": ["Body1", "Body2"] (not both, as in mesh.hex.generate; default: every body of the open design; an imported surface, named as a body or by its index as "surface", is refused: triangles without a B-rep are never volume-meshed), "size": 2.0 (element size in the interior, a length; default the global size (mesh.size.global), else 1/25 of the bounding-box diagonal), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of the diagonal), "max_depth": 4 (the most refinement levels below the size, each a third, 0..=5; the levels the part's thinnest wall, narrowest face and smallest local size (mesh.size.set) need are found before meshing, and a part that needs more levels or more than max_elements cells fails at once, naming them), "max_elements": 2000000 (1..=10000000; default the session limit; a mesh whose planned grids hold more elements is refused before anything is meshed, with the estimate per body), "attempts": 4 (builds, refining where one failed, 1..=8), "max_sweeps": 300 (optimiser sweeps, 0..=10000), and the boundary options of mesh.tet.generate ("weld", "weld_distance", "feature_angle")} — replaces the meshes of the bodies it meshes (as mesh.tet.generate; other bodies keep theirs) with an unstructured all-hex8 mesh of any part: an adaptive 3-refinement grid (root cells at `size`, refined where the size controls ask for smaller elements) with conforming transition templates, a core inside the part, two boundary layers that capture every B-rep face boundary and sharp edge, and untangling. Every element is proven valid; boundary element faces are tagged with their B-rep faces (named as in geometry.bodies; by index when a face has no name), so sets by geometry resolve. Reports per body the elements, quality, volume and grid statistics (root cell size, levels, the thinnest wall and narrowest face, cells per level after refinement and after closure); with several bodies, `interfaces` (each pair of touching faces: merged where their element faces match node for node, else apart or not conforming, as mesh.hex.generate reports them) and `warnings` (per pair of bodies whose touching faces do not match, so the mesh is cracked there: each body's grid is its own)"#,
     form: Some(super::forms::HEX_OCTREE),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -175,9 +175,44 @@ fn hex_octree(s: &mut Session, p: &Value) -> Result<Value> {
             "sweeps": r.sweeps,
         }));
     }
-    let (nodes, elements) = (model.nodes().len(), model.elements().len());
+    // Each body has its own grid, so touching bodies rarely meet node for node: they are joined
+    // where they do, and the rest is listed and warned of, as the structured hex mesher does.
+    let mut reply = json!({"bodies": report});
+    if meshes.len() > 1 {
+        let names: Vec<String> = meshes.iter().map(|(b, _)| b.name.clone()).collect();
+        let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
+        // Pair by pair, at the smaller body's own scale, as each body was meshed at its own: a
+        // distant or much larger third body widens neither the contact search nor the merge radius
+        // of two small touching ones.
+        let mut boxes = Vec::with_capacity(names.len());
+        for n in &names {
+            let shape = design.body(n).ok_or_else(|| EngineError::Params(format!("no body `{n}`")))?;
+            let m = shape.measure()?;
+            boxes.push((m.bbox_min, m.bbox_max, super::sizes::joint_diagonal([shape])?));
+        }
+        let (mut interfaces, mut warnings) = (Vec::new(), Vec::new());
+        for i in 0..names.len() {
+            for j in i + 1..names.len() {
+                let (Some(a), Some(b), Some(na), Some(nb)) = (boxes.get(i), boxes.get(j), names.get(i), names.get(j)) else { continue };
+                let diagonal = a.2.min(b.2);
+                // Left out only where the contact search would find nothing either.
+                let chordal = super::hex::joint_chordal(p, diagonal)?;
+                let reach = fieldcraft_fcm_step::bond_tolerance(chordal, chordal);
+                if (0..3).any(|k| a.0[k] > b.1[k] + reach || b.0[k] > a.1[k] + reach) {
+                    continue;
+                }
+                let (found, said) = super::hex::join_bodies(s, &mut model, p, &[na.clone(), nb.clone()], diagonal)?;
+                interfaces.extend(found);
+                warnings.extend(said);
+            }
+        }
+        reply["interfaces"] = json!(interfaces);
+        reply["warnings"] = json!(warnings);
+    }
+    reply["nodes"] = json!(model.nodes().len());
+    reply["elements"] = json!(model.elements().len());
     s.model = model;
-    Ok(cleared.report(s, json!({"bodies": report, "nodes": nodes, "elements": elements})))
+    Ok(cleared.report(s, reply))
 }
 
 /// A measure that may be infinite (no wall, no bounded face) as JSON: `null` when it is.
@@ -336,5 +371,59 @@ mod tests {
             assert_eq!(s.model, before, "{p}");
         }
         assert!(Session::default().execute("mesh.hex.octree", &json!({})).is_err());
+    }
+
+    /// Two touching bodies, each on its own octree grid, are cracked where they touch: the reply
+    /// lists their interface and warns of it, as the structured hex mesher's does.
+    #[test]
+    fn touching_bodies_are_warned_of_where_they_do_not_match() {
+        let (_d, mut s) = super::super::datum::tests::scripted(json!([
+            {"command": "solid.box", "params": {"body_name": "Base", "corner": [0, 0, 0], "length": 40, "width": 20, "height": 6}},
+            {"command": "solid.box", "params": {"body_name": "Web", "corner": [17, 0, 6], "length": 6, "width": 20, "height": 20}}
+        ]));
+        let r = s.execute("mesh.hex.octree", &json!({"size": 4})).unwrap();
+        let warnings = r["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1, "{r}");
+        assert!(warnings[0].as_str().unwrap().contains("between `Base` and `Web` do not match node for node"), "{r}");
+        assert_eq!(r["interfaces"][0]["joined"], "not conforming", "{r}");
+        let d = s.execute("mesh.check.duplicates", &json!({})).unwrap();
+        assert!(d["counts"]["cracks"].as_u64().unwrap() > 0, "{d}");
+        // One body has nothing to join.
+        let one = s.execute("mesh.hex.octree", &json!({"body": "Base", "size": 4})).unwrap();
+        assert!(one.get("warnings").is_none(), "{one}");
+    }
+
+    /// Two cubes 0.2 apart are not joined and not warned of, with or without a third cube far
+    /// away: each pair is searched at its own bodies' scale, not the whole selection's.
+    #[test]
+    fn a_distant_body_does_not_join_two_apart() {
+        let cube = |name: &str, x: f64| json!({"command": "solid.box", "params": {"body_name": name, "corner": [x, 0, 0], "length": 10, "width": 10, "height": 10}});
+        let apart = |far: bool| {
+            let mut script = vec![cube("A", 0.0), cube("B", 10.2)];
+            if far {
+                script.push(cube("C", 10000.0));
+            }
+            let (_d, mut s) = super::super::datum::tests::scripted(json!(script));
+            let r = s.execute("mesh.hex.octree", &json!({"size": 2.5})).unwrap();
+            (r["interfaces"].as_array().map_or(0, Vec::len), r["warnings"].as_array().map_or(0, Vec::len))
+        };
+        assert_eq!(apart(false), (0, 0));
+        assert_eq!(apart(true), (0, 0));
+    }
+
+    /// Bodies a hair apart count as touching as far as the contact search reaches: twice the chordal
+    /// tolerance, by default or as given.
+    #[test]
+    fn the_gap_that_counts_as_touching_follows_the_tolerance() {
+        let found = |gap: f64, tolerance: Option<f64>| {
+            let cube = |name: &str, x: f64| json!({"command": "solid.box", "params": {"body_name": name, "corner": [x, 0, 0], "length": 10, "width": 10, "height": 10}});
+            let (_d, mut s) = super::super::datum::tests::scripted(json!([cube("A", 0.0), cube("B", 10.0 + gap)]));
+            let params = tolerance.map_or(json!({"size": 2.5}), |t| json!({"size": 2.5, "tolerance": t}));
+            let r = s.execute("mesh.hex.octree", &params).unwrap();
+            r["interfaces"].as_array().map_or(0, Vec::len)
+        };
+        assert_eq!(found(0.019, None), 1);
+        assert_eq!(found(0.05, None), 0);
+        assert_eq!(found(0.019, Some(0.005)), 0);
     }
 }
