@@ -296,6 +296,33 @@ fn surface_scene_tris<'a>(display: &'a DisplayMesh, mesh_faces: bool, p: &'a Pal
     })
 }
 
+/// Draw the trusses and beams of a contoured mesh in `field`'s bands, as its faces are: `scene` as
+/// [`build`] made it of `display`, its lines ending with the line elements and its triangles
+/// replaced by the bands. The beams' sections, which went with the triangles, come back in the
+/// bands too. A beam without the field ([`Field::on_beams`]) takes the colour of a missing value,
+/// not its own, which could be read as one of the legend's.
+pub fn contour_line_elements(
+    scene: &mut Scene,
+    display: &DisplayMesh,
+    field: crate::results::Field,
+    at: &dyn Fn(u32) -> f64,
+    bands: &Bands,
+    color: &impl Fn(Option<u32>) -> Rgb,
+) {
+    let value = |kind: ElementKind, node: u32| if kind.is_beam() && !field.on_beams() { f64::NAN } else { at(node) };
+    for tri in &display.beam_tris {
+        banded(tri.p, tri.nodes.map(|n| value(tri.kind, n)), tri.normal, bands, color, &mut scene.tris);
+    }
+    let Some(first) = scene.lines.len().checked_sub(display.lines.len()) else { return };
+    scene.lines.truncate(first);
+    for line in &display.lines {
+        let ends = line.nodes.map(|n| Some(value(line.kind, n)).filter(|v| !v.is_nan()));
+        crate::external_view::split_line(line, ends, bands, |a, b, band| {
+            scene.lines.push(SceneLine { a, b, color: color(band), width: LINE_ELEMENT_WIDTH });
+        });
+    }
+}
+
 /// The bodies drawn beside a contoured mesh, as [`build`] draws them: a contour plot replaces the
 /// scene's triangles with its bands, then adds these back.
 pub fn context_tris<'a>(display: &'a DisplayMesh, p: &'a Palette) -> impl Iterator<Item = SceneTri> + 'a {
@@ -859,6 +886,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         for tri in &drawn.tris {
             banded(tri.p, tri.nodes.map(at), tri.normal, &bands, &color, &mut scene.tris);
         }
+        contour_line_elements(&mut scene, &drawn, field, &at, &bands, &color);
         scene.tris.extend(context_tris(&drawn, p));
         if let Some(cut) = cut {
             crate::flow::draw_cut(cut, &at, &bands, &color, &mut scene);
@@ -2098,6 +2126,62 @@ mod tests {
         assert!((capped - 1.0).abs() < 1e-12, "{capped}");
         let mesh_cap: f64 = on_plane(&cut, &plane, 5.0).filter(|t| t.color == Palette::LIGHT.hex).map(area).sum();
         assert!((mesh_cap - 1.0).abs() < 1e-12, "{mesh_cap}");
+    }
+
+    /// Beams and trusses take the colours of a contour, as the faces do: a displacement along
+    /// both, a stress on the truss alone, where the beam is grey. Neither keeps its own colour,
+    /// which is also one of the legend's.
+    #[test]
+    fn a_contour_colours_the_line_elements() {
+        let mut s = Session::default();
+        s.run_script(&json!([
+            {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 2, "xyz": [1000, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 3, "xyz": [1000, 0, 800]}},
+            {"command": "mesh.element.add", "params": {"label": 1, "kind": "beam2", "nodes": [1, 2]}},
+            {"command": "mesh.element.add", "params": {"label": 2, "kind": "rod2", "nodes": [2, 3]}},
+            {"command": "model.set.create", "params": {"name": "beam", "elements": [1]}},
+            {"command": "model.set.create", "params": {"name": "rod", "elements": [2]}},
+            {"command": "model.set.create", "params": {"name": "root", "nodes": [1]}},
+            {"command": "model.set.create", "params": {"name": "joint", "nodes": [2]}},
+            {"command": "model.set.create", "params": {"name": "hook", "nodes": [3]}},
+            {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}}},
+            {"command": "model.section.create", "params": {"name": "beam", "set": "beam", "material": "Steel", "kind": {"type": "beam", "profile": {"type": "rectangle", "width": 20, "height": 40}, "orientation": [0, 1, 0]}}},
+            {"command": "model.section.create", "params": {"name": "rod", "set": "rod", "material": "Steel", "kind": {"type": "rod", "area": 10}}},
+            {"command": "model.boundary_condition.create", "params": {"name": "clamp", "type": "fixed", "target": {"set": "root"}}},
+            {"command": "model.boundary_condition.create", "params": {"name": "hang", "type": "displacement", "target": {"set": "hook"}, "values": [0, 0, 0, null, null, null]}},
+            {"command": "model.load.create", "params": {"name": "push", "type": "force", "target": {"set": "joint"}, "vector": [0, 0, -500]}},
+            {"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": "static"}, "boundary_conditions": ["clamp", "hang"], "loads": ["push"]}}
+        ]))
+        .unwrap();
+        s.execute("solve.static", &json!({})).unwrap();
+        let p = Palette::LIGHT;
+        let bands = Bands::new(0.0, 1.0, 12);
+        let band = |k: u32| bands_color(&p.contour, p.contour_over, &bands, k);
+        let own = [ElementKind::Beam2, ElementKind::Rod2].map(|k| p.element(k));
+        for (field, on_beam) in [("displacement", true), ("displacement_z", true), ("von_mises", false), ("stress_zz", false)] {
+            s.execute("results.contour", &json!({"field": field})).unwrap();
+            let scene = super::scene(&s, &p).0;
+            let lines: Vec<_> = scene.lines.iter().filter(|l| l.width == LINE_ELEMENT_WIDTH).collect();
+            assert!(!lines.is_empty() && lines.iter().all(|l| !own.contains(&l.color)), "{field}");
+            let (rod, beam): (Vec<SceneLine>, Vec<SceneLine>) = lines.iter().map(|l| **l).partition(|l| l.a.x == l.b.x);
+            // The joint's displacement falls to 0 at both far ends: every band once along each.
+            if on_beam {
+                for (part, at) in [(&beam, (|q| q.x) as fn(Vec3) -> f64), (&rod, |q| 1.0 - q.z / 0.8)] {
+                    assert_eq!(part.len(), 12, "{field}");
+                    for l in part {
+                        let share = at((l.a + l.b) * 0.5);
+                        // A downward displacement_z has its smallest value at the joint.
+                        let k = if field == "displacement" { share } else { 1.0 - share };
+                        assert_eq!(l.color, band((k * 12.0) as u32), "{field} at {share}");
+                    }
+                }
+            } else {
+                assert!(beam.iter().all(|l| l.color == p.no_result) && rod.iter().all(|l| l.color != p.no_result), "{field}");
+            }
+            let section: Vec<_> = scene.tris.iter().map(|t| t.color).collect();
+            assert!(!section.is_empty() && section.iter().all(|c| (*c != p.no_result) == on_beam && !own.contains(c)), "{field}");
+        }
     }
 
     #[test]

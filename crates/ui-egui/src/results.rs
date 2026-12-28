@@ -637,6 +637,7 @@ fn contour_scene(s: &mut Scene, plot: &Plot, style: Style, show: crate::scene::S
     for tri in &plot.display.tris {
         banded(tri.p, tri.nodes.map(|l| c.drawn_at(nodes, l)), tri.normal, &c.bands, &color, &mut s.tris);
     }
+    fieldcraft_engine::view::contour_line_elements(s, &plot.display, c.field, &|l| c.drawn_at(nodes, l), &c.bands, &color);
     s.tris.extend(fieldcraft_engine::view::context_tris(&plot.display, &palette));
     slice(s);
     if let Some((x, plane)) = &section {

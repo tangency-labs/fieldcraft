@@ -348,7 +348,12 @@ fn triangle_capacity(tris: &[DisplayTri], bands: Option<&Bands>, values: impl Fn
 
 /// Visit exactly the colored segments used for allocation and drawing. An interval can
 /// span adjacent floats, so identify its band from its bounding levels.
-fn split_line(line: &fieldcraft_render::DisplayLine, values: [Option<f64>; 2], bands: &Bands, mut emit: impl FnMut(Vec3, Vec3, Option<u32>)) {
+pub(crate) fn split_line(
+    line: &fieldcraft_render::DisplayLine,
+    values: [Option<f64>; 2],
+    bands: &Bands,
+    mut emit: impl FnMut(Vec3, Vec3, Option<u32>),
+) {
     let [Some(first), Some(last)] = values else {
         emit(line.a, line.b, None);
         return;
