@@ -9,9 +9,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::bcs::{cross, unit};
 use crate::connector::axis_zero;
 use crate::loads::Distribution;
-use crate::{BoundaryCondition, Elastic, ElementKind, Error, Extent, Load, Model, Procedure, Result, SectionKind, Target};
+use crate::{BoundaryCondition, CouplingKind, Elastic, ElementKind, Error, Extent, Load, Model, Procedure, Result, SectionKind, Target};
 
 /// Phrase starting the warning and refusal for contact in a linear static step, matched by UI
 /// quick-fixes to offer switching the step to nonlinear static.
@@ -329,6 +330,94 @@ impl Model {
             .filter(|(l, e)| (e.kind.dimension() == 2 && !planar(**l)) || matches!(e.kind, ElementKind::Beam2 | ElementKind::Beam3))
             .flat_map(|(_, e)| e.nodes.iter().copied())
             .collect()
+    }
+
+    /// The nodes where a beam goes on from shells by that node alone: shared by a shell and a beam
+    /// that lies nearer to the shell's plane than to its normal, with no beam there that runs along
+    /// a shell (two of its nodes on one element) and no kinematic coupling or rigid connector that holds the
+    /// node's rotations with others (`nodes_of` a set). Shell theory has no stiffness for the rotation about the normal, only a
+    /// drilling penalty over the elements at the node, whose size falls with theirs. Where shells
+    /// meet at an angle the bending of one holds that rotation of the other. A beam that stands on
+    /// the shells needs the rotation only for its twist, and is left out. Elements for which
+    /// `planar` holds are not shells.
+    fn single_node_joints<'a>(&'a self, planar: impl Fn(u32) -> bool, nodes_of: impl Fn(&str) -> &'a [u32]) -> Vec<u32> {
+        let beams: Vec<&crate::Element> =
+            self.elements.iter().filter(|(l, e)| matches!(e.kind, ElementKind::Beam2 | ElementKind::Beam3) && !planar(**l)).map(|(_, e)| e).collect();
+        if beams.is_empty() {
+            return Vec::new();
+        }
+        let of_beams: BTreeSet<u32> = beams.iter().flat_map(|e| e.nodes.iter().copied()).collect();
+        let shared: BTreeSet<u32> = self
+            .elements
+            .iter()
+            .filter(|(l, e)| e.kind.dimension() == 2 && !planar(**l))
+            .flat_map(|(_, e)| e.nodes.iter().copied())
+            .filter(|n| of_beams.contains(n))
+            .collect();
+        let mut beside: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+        for (_, e) in self.elements.iter().filter(|(l, e)| e.kind.dimension() == 2 && !planar(**l)) {
+            let on: Vec<u32> = e.nodes.iter().copied().filter(|n| shared.contains(n)).collect();
+            for n in &on {
+                beside.entry(*n).or_default().extend(on.iter().filter(|m| *m != n));
+            }
+        }
+        let along = |e: &crate::Element, n: &u32| beside.get(n).is_some_and(|b| e.nodes.iter().any(|m| b.contains(m)));
+        let mut held: BTreeSet<u32> = beams.iter().flat_map(|e| e.nodes.iter().filter(|n| along(e, n))).copied().collect();
+        for c in self.couplings.values().filter(|c| c.kind == CouplingKind::Kinematic && [4, 5, 6].iter().all(|d| c.dofs.contains(*d))) {
+            // Alone in the set, the node is tied to nothing but the reference point.
+            let set = nodes_of(&c.set);
+            held.extend(set.iter().filter(|n| set.len() > 1 && shared.contains(n)));
+        }
+        // A rigid connector to ground, or to a node that is not the beam's own, holds it as well.
+        for c in self.connectors.values().filter(|c| c.kind == crate::ConnectorKind::Rigid) {
+            let end = |t: &Target| t.set().map(&nodes_of).filter(|n| n.len() == 1).and_then(|n| n.first().copied());
+            let (first, second) = (end(&c.first), c.second.as_ref().map(end));
+            for (here, there) in [(first, second), (second.flatten(), Some(first))] {
+                let holds = there.is_none_or(|t| t.is_some_and(|n| shared.contains(&n) || !of_beams.contains(&n)));
+                held.extend(here.filter(|n| holds && shared.contains(n)));
+            }
+        }
+        let alone: BTreeSet<u32> = shared.difference(&held).copied().collect();
+        if alone.is_empty() {
+            return Vec::new();
+        }
+        let minus = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        let (mut normals, mut directions): (BTreeMap<u32, Vec<[f64; 3]>>, BTreeMap<u32, Vec<[f64; 3]>>) = Default::default();
+        for (l, e) in &self.elements {
+            let shell = e.kind.dimension() == 2;
+            let beam = matches!(e.kind, ElementKind::Beam2 | ElementKind::Beam3);
+            if !(shell || beam) || planar(*l) || !e.nodes.iter().any(|n| alone.contains(n)) {
+                continue;
+            }
+            let Some(corners) = e.nodes.iter().take(e.kind.corner_count()).map(|n| Some(self.node(*n)?.xyz)).collect::<Option<Vec<[f64; 3]>>>()
+            else {
+                continue;
+            };
+            let middle = e.nodes.get(2).filter(|_| e.kind == ElementKind::Beam3).and_then(|n| Some(self.node(*n)?.xyz));
+            let to = if shell { &mut normals } else { &mut directions };
+            for (k, n) in e.nodes.iter().enumerate().filter(|(_, n)| alone.contains(n)) {
+                let direction = match (&corners[..], middle) {
+                    ([a, b, c], _) => unit(cross(minus(*b, *a), minus(*c, *a))),
+                    ([a, b, c, d], _) => unit(cross(minus(*c, *a), minus(*d, *b))),
+                    // The tangent of the parabola through the three nodes at its ends; in the middle it is the chord.
+                    ([a, b], Some(m)) if k < 2 => {
+                        let (here, there) = if k == 0 { (a, b) } else { (b, a) };
+                        unit([0, 1, 2].map(|i| 4.0 * m[i] - 3.0 * here[i] - there[i]))
+                    }
+                    ([a, b], _) => unit(minus(*b, *a)),
+                    _ => None,
+                };
+                to.entry(*n).or_default().extend(direction);
+            }
+        }
+        let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(&b).map(|(x, y)| x * y).sum::<f64>().abs() > std::f64::consts::FRAC_1_SQRT_2;
+        let goes_on = |n: &u32| {
+            let (Some(shells), Some(beams)) = (normals.get(n), directions.get(n)) else { return false };
+            // Every pair, and every shell for the beam, so that the order of the labels decides nothing.
+            let flat = shells.iter().enumerate().all(|(i, a)| shells.iter().skip(i + 1).all(|b| near(*a, *b)));
+            !shells.is_empty() && flat && beams.iter().any(|d| shells.iter().all(|m| !near(*m, *d)))
+        };
+        alone.into_iter().filter(goes_on).collect()
     }
 
     /// The mesh nodes with rotational degrees of freedom under the model's own sections: those of
@@ -749,6 +838,18 @@ impl Model {
             rp_labels.get_or_init(|| resolved.reference_point_nodes.values().copied().collect::<BTreeSet<u32>>()).contains(&n)
                 || rotational.get_or_init(|| self.rotational_nodes(|l| resolved.planar.contains_key(&l))).contains(&n)
         };
+
+        let joints = self.single_node_joints(|l| resolved.planar.contains_key(&l), |set| set_of(set).nodes.as_slice());
+        if let Some(first) = joints.first() {
+            let count = joints.len();
+            d.warning(
+                "mesh",
+                format!(
+                    "beams meet the shells at a single node in {count} place(s) (node {first}{}): a shell node holds almost no moment about the shell's normal, so there the joint turns far too easily when the beam bends in the shell's plane, and more so on a finer mesh; join the beam to the shell's edge or to a patch of its nodes with a coupling",
+                    if count > 1 { " first" } else { "" }
+                ),
+            );
+        }
 
         // Boundary conditions.
         for (name, bc) in &self.boundary_conditions {
