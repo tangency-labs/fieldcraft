@@ -1380,13 +1380,13 @@
         "applicability": "Nominal strength for this grade/thickness; informational only, not a selected safety factor, plastic law or failure criterion."
       },
       "tensile": {
-        "value": 510000000.0,
+        "value": 490000000.0,
         "unit": "Pa",
         "basis": "design",
         "source": {
           "document": "EN 1993-1-1",
           "edition": "2005, including AC2 correction",
-          "location": "Table 3.1, EN 10025-2 row, t <= 40 mm",
+          "location": "Table 3.1, EN 10025-2 row, t <= 40 mm; f_u as replaced by EN 1993-1-1:2005/AC:2009 (510 before it)",
           "page": "26"
         },
         "applicability": "Nominal strength for this grade/thickness; informational only, not a selected safety factor, plastic law or failure criterion."
