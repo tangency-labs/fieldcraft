@@ -1076,8 +1076,25 @@ fn probed(app: &ModelApp, plot: &Plot, ui: &mut egui::Ui) -> Option<Value> {
         return None;
     };
     kit::text(ui, &format!("Node {}", p.node), kit::Text::Heading("fc_results_probe"));
+    // Name and value on one line where both fit the panel, else the value under its name, at the
+    // panel's full width. As panel rows (`kit::row`) the long names ("S xy, xz, yz [MPa]") widened
+    // the names' column of the whole panel, which pushed every value, the legend fields
+    // included, past the card's right edge (#2011).
+    // At the size `kit::copy_cell` draws the value in, so a row that fits is not elided.
+    let font = FontId::proportional(solidcraft_theme::Tokens::get().font_label);
+    let dim = ui.visuals().weak_text_color();
     for (what, value) in &p.rows {
-        kit::row(ui, what, |ui| kit::copy_cell(ui, value, &format!("{what}: {value}"), false, "Copy the value"));
+        let wide = crate::elide::width(ui, what, &font) + crate::elide::width(ui, value, &font) + 3.0 * ui.spacing().item_spacing.x;
+        let copy = |ui: &mut egui::Ui| kit::copy_cell(ui, value, &format!("{what}: {value}"), false, "Copy the value");
+        if wide <= ui.available_width() {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(what).color(dim));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| copy(ui));
+            });
+        } else {
+            ui.label(egui::RichText::new(what).color(dim));
+            copy(ui);
+        }
     }
     kit::button(ui, "Export CSV…", kit::Button::Normal).backing_on_hover_text("Write the node's results to a CSV file").clicked().then(|| {
         let mut params = json!({"what": "probe", "step": p.step, "nodes": [p.node]});
