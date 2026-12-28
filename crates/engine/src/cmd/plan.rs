@@ -1338,18 +1338,38 @@ pub(crate) fn plan_bodies(s: &Session, p: &Value) -> Result<Vec<String>> {
     Ok(design.bodies.iter().filter(|b| design.cell_source(&b.name).is_some_and(|x| sources.contains(&x))).map(|b| b.name.clone()).collect())
 }
 
-/// Move a mesher's `replaced` and `stale_sets` (replace.rs) into `into`, which reports them once
-/// for the whole command.
+/// Move a mesher's `replaced`, `stale_sets` and `stale_initial_fields` (replace.rs) into `into`,
+/// which reports them once for the whole command (with the remap warning for each newly reported
+/// initial field).
 fn take_replaced(into: &mut Value, from: &Value) {
-    for key in ["replaced", "stale_sets"] {
+    let mut added_fields = Vec::new();
+    for key in ["replaced", "stale_sets", "stale_initial_fields"] {
         let Some(items) = from.get(key).and_then(Value::as_array).filter(|a| !a.is_empty()) else { continue };
         if let Some(o) = into.as_object_mut() {
             let list = o.entry(key).or_insert_with(|| json!([]));
             if let Some(list) = list.as_array_mut() {
                 for item in items {
                     if !list.contains(item) {
+                        if key == "stale_initial_fields"
+                            && let Some(name) = item.as_str()
+                        {
+                            added_fields.push(name.to_string());
+                        }
                         list.push(item.clone());
                     }
+                }
+            }
+        }
+    }
+    if !added_fields.is_empty()
+        && let Some(o) = into.as_object_mut()
+    {
+        let warnings = o.entry("warnings").or_insert_with(|| json!([]));
+        if let Some(warnings) = warnings.as_array_mut() {
+            for name in added_fields {
+                let msg = json!(super::replace::stale_initial_field_warning(&name));
+                if !warnings.contains(&msg) {
+                    warnings.push(msg);
                 }
             }
         }
@@ -1427,7 +1447,11 @@ fn apply_one(s: &mut Session, name: &str, plan: &MeshPlan) -> Result<Value> {
     });
     reply = cleared.report_if_any(s, reply);
     if let Some(m) = reply.get_mut("mesh").and_then(Value::as_object_mut) {
-        let theirs = json!({"replaced": m.remove("replaced"), "stale_sets": m.remove("stale_sets")});
+        let theirs = json!({
+            "replaced": m.remove("replaced"),
+            "stale_sets": m.remove("stale_sets"),
+            "stale_initial_fields": m.remove("stale_initial_fields"),
+        });
         m.remove("results_cleared");
         take_replaced(&mut reply, &theirs);
     }
@@ -2056,7 +2080,11 @@ fn apply_projection(s: &mut Session, name: &str, plan: &MeshPlan, tolerance: f64
     });
     reply = cleared.report_if_any(s, reply);
     if let Some(m) = reply.get_mut("mesh").and_then(Value::as_object_mut) {
-        let theirs = json!({"replaced": m.remove("replaced"), "stale_sets": m.remove("stale_sets")});
+        let theirs = json!({
+            "replaced": m.remove("replaced"),
+            "stale_sets": m.remove("stale_sets"),
+            "stale_initial_fields": m.remove("stale_initial_fields"),
+        });
         m.remove("results_cleared");
         take_replaced(&mut reply, &theirs);
     }
@@ -2386,6 +2414,65 @@ mod tests {
         for b in s.execute("geometry.bodies", &json!({})).unwrap().as_array().unwrap() {
             assert!(!s.model.body_elements(b["name"].as_str().unwrap()).is_empty(), "{b}");
         }
+    }
+
+    #[test]
+    fn mesh_plan_apply_forwards_stale_initial_fields_and_warnings() {
+        // Sweep path (apply_one) plus copy loop (take_replaced).
+        let (_d, mut s) = open(json!([
+            {"command": "solid.box", "params": {"length": 10, "width": 10, "height": 4, "body_name": "Tab"}},
+            {"command": "solid.pattern.rectangular", "params": {"bodies": ["Tab"], "dir1": [1, 0, 0], "count1": 2, "spacing1": 15}},
+        ]));
+        let plan = s.execute("mesh.plan", &json!({"body": "Tab.1"})).unwrap();
+        assert_eq!(plan["mesher"], "sweep", "{plan}");
+        let copy = plan["copies"][0].as_str().unwrap().to_string();
+        apply(&mut s, &plan, 0.5);
+        let main_node = s.model.body_mesh("Tab.1").nodes.iter().next().copied().unwrap();
+        let copy_node = s.model.body_mesh(&copy).nodes.iter().next().copied().unwrap();
+        s.model
+            .set_initial_field("MainT", fieldcraft_model::InitialField::Temperature { values: [(main_node, 320.0)].into(), source: String::new() })
+            .unwrap();
+        s.model
+            .set_initial_field("CopyT", fieldcraft_model::InitialField::Temperature { values: [(copy_node, 340.0)].into(), source: String::new() })
+            .unwrap();
+        let remesh = apply(&mut s, &plan, 0.5);
+        let stale: std::collections::BTreeSet<&str> = remesh["stale_initial_fields"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert_eq!(stale, std::collections::BTreeSet::from(["CopyT", "MainT"]), "{remesh}");
+        let warnings: Vec<&str> = remesh["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        for name in ["CopyT", "MainT"] {
+            assert!(warnings.contains(&super::super::replace::stale_initial_field_warning(name).as_str()), "{name}: {warnings:?}");
+            assert!(s.model.initial_field(name).is_none(), "{name} should be dropped");
+        }
+
+        // Projection path (apply_projection).
+        let (_d2, mut s2) = open(json!([
+            {"command": "solid.box", "params": {"length": 10, "width": 10, "height": 4, "body_name": "Tab"}},
+            {"command": "solid.hole", "params": {"position": [5, 5, 4], "diameter": 4, "depth": 4}},
+        ]));
+        let proj = s2.execute("mesh.plan", &json!({"body": "Tab"})).unwrap();
+        assert_eq!(proj["mesher"], "project", "{proj}");
+        apply(&mut s2, &proj, 0.5);
+        let node = s2.model.body_mesh("Tab").nodes.iter().next().copied().unwrap();
+        s2.model
+            .set_initial_field("ProjT", fieldcraft_model::InitialField::Temperature { values: [(node, 360.0)].into(), source: String::new() })
+            .unwrap();
+        let remesh2 = apply(&mut s2, &proj, 0.5);
+        assert_eq!(remesh2["stale_initial_fields"], json!(["ProjT"]), "{remesh2}");
+        let warnings2: Vec<&str> = remesh2["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert!(warnings2.contains(&super::super::replace::stale_initial_field_warning("ProjT").as_str()), "{warnings2:?}");
+        assert!(s2.model.initial_field("ProjT").is_none());
+
+        // Deduplication when both sides report the same field.
+        let mut into = json!({
+            "stale_initial_fields": ["T0"],
+            "warnings": [super::super::replace::stale_initial_field_warning("T0")],
+        });
+        super::take_replaced(&mut into, &json!({"stale_initial_fields": ["T0", "S0"]}));
+        assert_eq!(into["stale_initial_fields"], json!(["T0", "S0"]));
+        assert_eq!(
+            into["warnings"],
+            json!([super::super::replace::stale_initial_field_warning("T0"), super::super::replace::stale_initial_field_warning("S0")])
+        );
     }
 
     /// A cut's rectangular opening whose ends are faces of the body (a pocket's end walls): the

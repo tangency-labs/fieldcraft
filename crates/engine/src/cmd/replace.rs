@@ -29,6 +29,11 @@ pub(super) struct Cleared {
     stale_initial_fields: Vec<String>,
 }
 
+/// The warning reported when a mesh replacement prunes or drops an initial field.
+pub(super) fn stale_initial_field_warning(field: &str) -> String {
+    format!("initial field `{field}` lost removed mesh nodes and must be mapped again (`model.initial_field.map`)")
+}
+
 /// Remove the meshes of `bodies` from `model` (each body once).
 pub(super) fn clear<'a>(model: &mut Model, bodies: impl IntoIterator<Item = &'a str>) -> Cleared {
     let mut out = Cleared::default();
@@ -103,8 +108,7 @@ impl Cleared {
                 .map(|u| json!(format!("{} was not applied: the design has no {}; pick it again", u.owner, u.reference)))
                 .collect();
             for field in &self.stale_initial_fields {
-                warnings_out
-                    .push(json!(format!("initial field `{field}` lost removed mesh nodes and must be mapped again (`model.initial_field.map`)")));
+                warnings_out.push(json!(stale_initial_field_warning(field)));
             }
             if !warnings_out.is_empty() {
                 let warnings = o.entry("warnings").or_insert_with(|| json!([]));
