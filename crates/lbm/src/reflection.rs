@@ -240,7 +240,7 @@ fn probe_series(sigma: Option<f64>) -> Result<Vec<f64>> {
     let grid = *flow.grid();
     flow.set_equilibrium(|cell| {
         let x = grid.centre(cell).first().copied().unwrap_or(0.0);
-        let r = AMPLITUDE * libm::exp(-(x - START).powi(2) / (2.0 * WIDTH * WIDTH));
+        let r = AMPLITUDE * libm::exp(-fieldcraft_model::powi(x - START, 2) / (2.0 * WIDTH * WIDTH));
         (1.0 + r, [cs * r, 0.0, 0.0])
     });
     let probe = grid.index([PROBE, 0, 0]);

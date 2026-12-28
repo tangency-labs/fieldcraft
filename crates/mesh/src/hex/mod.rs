@@ -796,7 +796,7 @@ fn check_estimate(surfaces: &[&BoundarySurface], field: &dyn SizeField, opts: &H
         }
         volume += s.volume().abs();
     }
-    let estimate = volume / h_min.powi(3);
+    let estimate = volume / fieldcraft_model::powi(h_min, 3);
     if !(estimate <= 8.0 * opts.max_elements as f64) {
         return Err(Error::Limit(format!("about {estimate:.3e} hexahedra at this size; the limit is {}", opts.max_elements)));
     }

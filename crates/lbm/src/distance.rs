@@ -167,7 +167,7 @@ impl WallDistance {
             }
         }
 
-        let diagonal = cells.iter().map(|c| (*c as f64).powi(2)).sum::<f64>().sqrt();
+        let diagonal = cells.iter().map(|c| fieldcraft_model::powi(*c as f64, 2)).sum::<f64>().sqrt();
         let mut d = filled(n, 0.0, "wall distances")?;
         for (cell, out) in d.iter_mut().enumerate() {
             if !fluid.get(cell).copied().unwrap_or(false) {

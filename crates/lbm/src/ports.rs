@@ -139,7 +139,7 @@ impl FluidResult {
         {
             return Err(Error::Invalid("invalid saved port properties or cell spacing".into()));
         }
-        let cell_area = self.grid.spacing.powi(2);
+        let cell_area = fieldcraft_model::powi(self.grid.spacing, 2);
         let mut faces = Vec::new();
         for (face, open) in BoxFace::ALL.into_iter().zip(self.open_faces) {
             if !open {

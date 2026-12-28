@@ -316,7 +316,7 @@ pub fn equivalent_amplitude(f: &Properties, correction: MeanStress, amplitude: f
     let reduction = match correction {
         MeanStress::Uncorrected | MeanStress::Swt => return Ok(Some(amplitude)),
         MeanStress::Goodman => 1.0 - mean / strength(f.ultimate())?,
-        MeanStress::Gerber => 1.0 - (mean / strength(f.ultimate())?).powi(2),
+        MeanStress::Gerber => 1.0 - fieldcraft_model::powi(mean / strength(f.ultimate())?, 2),
         MeanStress::Soderberg => 1.0 - mean / strength(f.yield_strength())?,
     };
     Ok((reduction > 0.0).then(|| amplitude / reduction))

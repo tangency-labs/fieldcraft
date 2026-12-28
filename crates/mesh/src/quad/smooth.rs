@@ -165,7 +165,7 @@ fn optimize(
     let mut reach = 0.0_f64;
     for &u in neighbours {
         let p = nodes.get(u as usize).copied().ok_or_else(|| Error::Failed("node index".into()))?;
-        reach = reach.max(((p[0] - old[0]).powi(2) + (p[1] - old[1]).powi(2)).sqrt());
+        reach = reach.max((fieldcraft_model::powi(p[0] - old[0], 2) + fieldcraft_model::powi(p[1] - old[1], 2)).sqrt());
     }
     let (mut at, mut best) = (old, start);
     let mut step = 0.25 * reach;
@@ -227,7 +227,7 @@ fn smooth_on(
     for q in quads {
         for k in 0..4 {
             if let (Some(pa), Some(pb)) = (nodes.get(q[k] as usize), nodes.get(q[(k + 1) % 4] as usize)) {
-                total += ((pa[0] - pb[0]).powi(2) + (pa[1] - pb[1]).powi(2)).sqrt();
+                total += (fieldcraft_model::powi(pa[0] - pb[0], 2) + fieldcraft_model::powi(pa[1] - pb[1], 2)).sqrt();
             }
         }
     }
@@ -257,7 +257,7 @@ fn smooth_on(
                     break;
                 }
                 if local(nodes, quads, quads_of_v, v as u32, at)?.no_worse(&before) {
-                    largest = largest.max(((at[0] - old[0]).powi(2) + (at[1] - old[1]).powi(2)).sqrt());
+                    largest = largest.max((fieldcraft_model::powi(at[0] - old[0], 2) + fieldcraft_model::powi(at[1] - old[1], 2)).sqrt());
                     if let Some(x) = nodes.get_mut(v) {
                         *x = at;
                     }

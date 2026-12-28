@@ -17,12 +17,13 @@ use syn::{Attribute, Expr, ExprMethodCall, ExprPath, ImplItem, Item, Lit, Meta, 
 const SKIP_DIRS: &[&str] = &["target", ".git", "plan", "dist", "xtask", "tests", "benches", "node_modules"];
 
 /// Float methods that evaluate a transcendental function through the platform's maths library, so
-/// their last bits depend on it. Not listed, because they never call that library: `sqrt`, `abs`
-/// and `mul_add` are correctly rounded by IEEE 754, and `powi` is a sequence of IEEE multiplies
-/// (LLVM's expansion of a constant exponent, and compiler-builtins' `__powidf2` otherwise).
+/// their last bits depend on it. Also lists `powi`, because `f64::powi` routes through MSVC CRT
+/// `pow` on `x86_64-pc-windows-msvc` debug builds and can differ in the last bits from Linux and
+/// macOS (#1874); use `fieldcraft_model::powi` instead. Not listed, because they never call that
+/// library: `sqrt`, `abs` and `mul_add` are correctly rounded by IEEE 754.
 pub const FLOAT_METHODS: &[&str] = &[
-    "exp", "exp_m1", "ln", "ln_1p", "log", "log10", "log2", "powf", "sin", "cos", "sin_cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh",
-    "tanh", "asinh", "acosh", "atanh", "cbrt", "hypot",
+    "exp", "exp_m1", "ln", "ln_1p", "log", "log10", "log2", "powf", "powi", "sin", "cos", "sin_cos", "tan", "asin", "acos", "atan", "atan2", "sinh",
+    "cosh", "tanh", "asinh", "acosh", "atanh", "cbrt", "hypot",
 ];
 
 /// One source file: its path relative to the root, its text, and what it holds outside test code.
@@ -337,10 +338,10 @@ mod tests {
 
     #[test]
     fn float_method_calls_in_code_macros_and_paths() {
-        let code = "fn f(x: f64, n: usize) -> f64 {\n    let a = x.exp() + x.sqrt() + f64::sin(x);\n    let v: Vec<f64> = [x].iter().copied().map(f64::cos).collect();\n    \
+        let code = "fn f(x: f64, n: usize) -> f64 {\n    let a = x.exp() + x.sqrt() + f64::sin(x) + x.powi(2);\n    let v: Vec<f64> = [x].iter().copied().map(f64::cos).collect();\n    \
                     println!(\"{}\", x.ln());\n    let n = n.pow(2);\n    a + v[0]\n}\n";
         let (source, _) = scan("a/src/lib.rs", code);
         let names: Vec<(usize, &str)> = source.calls.iter().map(|(l, n)| (*l, n.as_str())).collect();
-        assert_eq!(names, vec![(2, "exp"), (2, "f64::sin"), (3, "f64::cos"), (4, "ln")]);
+        assert_eq!(names, vec![(2, "exp"), (2, "f64::sin"), (2, "powi"), (3, "f64::cos"), (4, "ln")]);
     }
 }

@@ -431,7 +431,9 @@ fn around_element(model: &Model, label: u32) -> Result<([f64; 3], f64)> {
     for edge in e.kind.edges() {
         let at = |i: usize| edge.get(i).and_then(|&k| x.get(k)).copied();
         if let (Some(a), Some(b)) = (at(0), at(1)) {
-            longest = longest.max(((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt());
+            longest = longest.max(
+                (fieldcraft_model::powi(a[0] - b[0], 2) + fieldcraft_model::powi(a[1] - b[1], 2) + fieldcraft_model::powi(a[2] - b[2], 2)).sqrt(),
+            );
         }
     }
     Ok((c, 2.0 * longest))

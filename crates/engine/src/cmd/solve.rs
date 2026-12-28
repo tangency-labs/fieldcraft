@@ -1528,7 +1528,9 @@ fn whole_model(summary: &Value, planes: &[BoxFace]) -> Option<Value> {
 /// The reply of a fluid solve, in SI but for the steady monitors' history, which is in `display`
 /// (its quantities follow the monitors, so the reply table cannot name them).
 fn fluid_summary(r: &FluidResult, display: &DisplaySystem) -> Value {
-    let speed = |v: &[f32; 3]| (f64::from(v[0]).powi(2) + f64::from(v[1]).powi(2) + f64::from(v[2]).powi(2)).sqrt();
+    let speed = |v: &[f32; 3]| {
+        (fieldcraft_model::powi(f64::from(v[0]), 2) + fieldcraft_model::powi(f64::from(v[1]), 2) + fieldcraft_model::powi(f64::from(v[2]), 2)).sqrt()
+    };
     let last = r.frames.last();
     // The largest speed of every frame: `max_speed` is the largest of all (the start-up often
     // passes the final state), `final_max_speed` the last frame's.
@@ -2234,7 +2236,8 @@ fn add_peak(out: &mut Value) {
 fn nearest(count: usize, candidate: impl Fn(usize) -> (u32, [f64; 3]) + Sync + Send, at: &[[f64; 3]]) -> Result<Vec<(u32, [f64; 3], f64)>> {
     let found = fieldcraft_parallel::map(at.len(), |k| {
         let p = at.get(k)?;
-        let squared = |x: [f64; 3]| (x[0] - p[0]).powi(2) + (x[1] - p[1]).powi(2) + (x[2] - p[2]).powi(2);
+        let squared =
+            |x: [f64; 3]| fieldcraft_model::powi(x[0] - p[0], 2) + fieldcraft_model::powi(x[1] - p[1], 2) + fieldcraft_model::powi(x[2] - p[2], 2);
         let (label, x, d) = (0..count).map(&candidate).map(|(l, x)| (l, x, squared(x))).min_by(|a, b| a.2.total_cmp(&b.2))?;
         Some((label, x, d.sqrt()))
     });

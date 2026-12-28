@@ -359,7 +359,7 @@ impl<'a> Watch<'a> {
             self.warn(0, t, format!("the convective number {cfl:.3} is above {CONVECTIVE_NUMBER}, outside the stability region of the step pair"));
         }
         if let Some(r) = &c.reference {
-            let mach2 = (r.speed / c.fluid.sound_speed).powi(2);
+            let mach2 = fieldcraft_model::powi(r.speed / c.fluid.sound_speed, 2);
             let allowance = drift_allowance(mach2, self.flow_length, c.ramp.value, r.speed, t);
             progress::live_limit("mass_drift", allowance);
             if drift.abs() > allowance {
@@ -371,7 +371,7 @@ impl<'a> Watch<'a> {
                     ),
                 );
             }
-            let peak = 0.5 * c.fluid.density * (SPEED_FACTOR * r.speed).powi(2) * self.volume;
+            let peak = 0.5 * c.fluid.density * fieldcraft_model::powi(SPEED_FACTOR * r.speed, 2) * self.volume;
             if first {
                 progress::live_limit("kinetic_energy", peak);
             }

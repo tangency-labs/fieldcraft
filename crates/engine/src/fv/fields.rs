@@ -104,5 +104,5 @@ pub fn probe(model: &Model, r: &FvResult, at: &[[f64; 3]], pick: Pick) -> Result
 }
 
 fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
-    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+    (fieldcraft_model::powi(a[0] - b[0], 2) + fieldcraft_model::powi(a[1] - b[1], 2) + fieldcraft_model::powi(a[2] - b[2], 2)).sqrt()
 }

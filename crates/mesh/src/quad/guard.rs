@@ -30,7 +30,7 @@ fn distance(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> f64 {
     let (d, w) = ([b[0] - a[0], b[1] - a[1]], [p[0] - a[0], p[1] - a[1]]);
     let len2 = d[0] * d[0] + d[1] * d[1];
     let t = if len2 > 0.0 { ((w[0] * d[0] + w[1] * d[1]) / len2).clamp(0.0, 1.0) } else { 0.0 };
-    ((w[0] - t * d[0]).powi(2) + (w[1] - t * d[1]).powi(2)).sqrt()
+    (fieldcraft_model::powi(w[0] - t * d[0], 2) + fieldcraft_model::powi(w[1] - t * d[1], 2)).sqrt()
 }
 
 impl Guard {
@@ -47,7 +47,7 @@ impl Guard {
             Guard { lo, step, g, segs: Vec::new(), caps: Vec::new(), seg_cells: vec![Vec::new(); g * g], cap_cells: vec![Vec::new(); g * g] };
         for (a, b, m) in chords {
             let (pa, pb, pm) = (a.coords(), b.coords(), m.coords());
-            let radius = 0.5 * ((pb[0] - pa[0]).powi(2) + (pb[1] - pa[1]).powi(2)).sqrt();
+            let radius = 0.5 * (fieldcraft_model::powi(pb[0] - pa[0], 2) + fieldcraft_model::powi(pb[1] - pa[1], 2)).sqrt();
             for (s, t) in [(pa, pm), (pm, pb)] {
                 let id = guard.segs.len() as u32;
                 guard.segs.push((s, t, radius));

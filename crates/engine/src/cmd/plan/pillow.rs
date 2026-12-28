@@ -457,7 +457,7 @@ pub(crate) fn layout(inp: &Input) -> Result<Layout, String> {
             hi[a] = hi[a].max(q[a]);
         }
     }
-    let diag = (0..3).map(|a| (hi[a] - lo[a]).powi(2)).sum::<f64>().sqrt();
+    let diag = (0..3).map(|a| fieldcraft_model::powi(hi[a] - lo[a], 2)).sum::<f64>().sqrt();
     if !(diag.is_finite() && diag > 0.0 && inp.size.is_finite() && inp.size > 0.0) {
         return Err("the body has no extent".into());
     }

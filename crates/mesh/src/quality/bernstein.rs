@@ -358,7 +358,7 @@ impl Bernstein {
                 for (f, fac) in self.factors.iter().enumerate() {
                     for c in 0..=fac.dim {
                         let l = bary.get(f).and_then(|b| b.get(c)).copied().unwrap_or(0.0);
-                        t *= l.powi(self.component(m, f, c) as i32);
+                        t *= fieldcraft_model::powi(l, self.component(m, f, c) as i32);
                     }
                 }
                 t

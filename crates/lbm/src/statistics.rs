@@ -199,7 +199,7 @@ fn half_width(values: &[f64]) -> f64 {
         return f64::INFINITY;
     }
     let m = mean(values);
-    let variance = values.iter().map(|x| (x - m).powi(2)).sum::<f64>() / (values.len() - 1) as f64;
+    let variance = values.iter().map(|x| fieldcraft_model::powi(x - m, 2)).sum::<f64>() / (values.len() - 1) as f64;
     critical(values.len() - 1) * (variance / values.len() as f64).sqrt()
 }
 
@@ -208,7 +208,7 @@ fn correlation(values: &[f64], lag: usize) -> f64 {
         return 1.0;
     }
     let m = mean(values);
-    let variance = values.iter().map(|x| (x - m).powi(2)).sum::<f64>();
+    let variance = values.iter().map(|x| fieldcraft_model::powi(x - m, 2)).sum::<f64>();
     if variance == 0.0 {
         return 0.0;
     }

@@ -39,7 +39,9 @@ pub fn run(root: &Path) -> Result<(), String> {
                 Some(_) => {}
                 None => {
                     total += 1;
-                    errors.push(format!("{}:{line}: `{method}` is a platform maths call: use libm:: (#1038)", source.rel));
+                    let fix =
+                        if method == "powi" || method.ends_with("::powi") { "use fieldcraft_model::powi (#1874)" } else { "use libm:: (#1038)" };
+                    errors.push(format!("{}:{line}: `{method}` is a platform maths call: {fix}", source.rel));
                 }
             }
         }

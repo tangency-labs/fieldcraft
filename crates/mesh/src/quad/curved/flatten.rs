@@ -271,7 +271,7 @@ pub(crate) fn planar_start(points: &[P], pins: [usize; 2]) -> Vec<[f64; 2]> {
 fn smallest_direction(m: [[f64; 3]; 3]) -> P {
     let q = (m[0][0] + m[1][1] + m[2][2]) / 3.0;
     let off = m[0][1] * m[0][1] + m[0][2] * m[0][2] + m[1][2] * m[1][2];
-    let p2 = (m[0][0] - q).powi(2) + (m[1][1] - q).powi(2) + (m[2][2] - q).powi(2) + 2.0 * off;
+    let p2 = fieldcraft_model::powi(m[0][0] - q, 2) + fieldcraft_model::powi(m[1][1] - q, 2) + fieldcraft_model::powi(m[2][2] - q, 2) + 2.0 * off;
     let p = (p2 / 6.0).sqrt();
     if !(p > 0.0) {
         return [0.0, 0.0, 1.0];

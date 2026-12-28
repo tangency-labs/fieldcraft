@@ -139,7 +139,7 @@ impl Poly {
                 let mut t = self.get(m) * self.weight(m);
                 for (&d, k) in self.deg.iter().zip(m) {
                     for c in [d - k, k] {
-                        t *= 0.5f64.powi(c as i32);
+                        t *= fieldcraft_model::powi(0.5f64, c as i32);
                     }
                 }
                 t

@@ -50,7 +50,7 @@ pub(crate) struct Arrangement {
 }
 
 pub(super) fn d2(a: Q, b: Q) -> f64 {
-    (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)
+    fieldcraft_model::powi(a[0] - b[0], 2) + fieldcraft_model::powi(a[1] - b[1], 2)
 }
 
 /// Squared distance from `p` to segment `ab`, and the parameter of the closest point.

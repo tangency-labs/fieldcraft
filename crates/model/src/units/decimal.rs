@@ -111,7 +111,7 @@ fn fahrenheit_to_kelvin_whole(f: f64) -> f64 {
 /// six places comes back as that decimal; any other in binary.
 pub(super) fn kelvin_to_fahrenheit(k: f64) -> f64 {
     for p in 2..=6u32 {
-        let scale = 10f64.powi(p as i32);
+        let scale = crate::powi(10f64, p as i32);
         let q = k * 9.0 * scale / 5.0;
         let n = q.round();
         if (q - n).abs() < 1e-6 && n.abs() < EXACT_INTEGER as f64 {

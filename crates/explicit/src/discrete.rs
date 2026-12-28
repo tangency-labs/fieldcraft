@@ -353,7 +353,16 @@ impl Discrete {
                     let ob = node_offset.get(*b).copied().ok_or_else(|| Error::Internal(format!("node offset {b}")))?;
                     let da = [oa, oa + 1, oa + 2];
                     let db = [ob, ob + 1, ob + 2];
-                    Some((*a, *b, da, db, ((pb[0] - pa[0]).powi(2) + (pb[1] - pa[1]).powi(2) + (pb[2] - pa[2]).powi(2)).sqrt()))
+                    Some((
+                        *a,
+                        *b,
+                        da,
+                        db,
+                        (fieldcraft_model::powi(pb[0] - pa[0], 2)
+                            + fieldcraft_model::powi(pb[1] - pa[1], 2)
+                            + fieldcraft_model::powi(pb[2] - pa[2], 2))
+                        .sqrt(),
+                    ))
                 }
                 _ => None,
             };

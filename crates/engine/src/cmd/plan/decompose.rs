@@ -42,7 +42,7 @@ pub(super) fn proposal(design: &Design, plan: &MeshPlan) -> Result<Option<Value>
     }
     let faces: Vec<u32> = lumps.iter().flat_map(|f| &f.faces).filter_map(|n| shape.face_index(n)).collect();
     let m = shape.measure()?;
-    let diagonal = (0..3).map(|k| (m.bbox_max[k] - m.bbox_min[k]).powi(2)).sum::<f64>().sqrt();
+    let diagonal = (0..3).map(|k| fieldcraft_model::powi(m.bbox_max[k] - m.bbox_min[k], 2)).sum::<f64>().sqrt();
     let mesh = shape.tessellate(plan.tolerance.unwrap_or(1e-3 * diagonal))?;
     // The frame: the sweep direction and two directions square to it (axes when it is one).
     let side = AXES.iter().copied().filter(|a| !parallel(*a, d)).min_by(|a, b| dot(*a, d).abs().total_cmp(&dot(*b, d).abs())).unwrap_or(AXES[0]);

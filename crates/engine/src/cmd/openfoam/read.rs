@@ -232,7 +232,7 @@ fn joined(parts: &[PathBuf], sizes: &[usize], rel: &Path, vector: bool, budget: 
 /// directory names carry `digits` significant digits, so a bound matches a name within half a
 /// unit of its last digit, 0.5·10^(1 − digits) relative.
 fn select(written: &[(f64, PathBuf)], every: usize, from: f64, to: f64, digits: u32) -> Vec<usize> {
-    let rounding = 0.5 * 10f64.powi(1 - digits as i32);
+    let rounding = 0.5 * fieldcraft_model::powi(10f64, 1 - digits as i32);
     let tol = |t: f64| rounding * t.abs();
     let inside: Vec<usize> = written.iter().enumerate().filter(|(_, w)| w.0 >= from - tol(from) && w.0 <= to + tol(to)).map(|(i, _)| i).collect();
     let mut out: Vec<usize> = inside.iter().copied().step_by(every.max(1)).collect();
@@ -427,7 +427,7 @@ fn read(s: &mut Session, p: &Value) -> Result<Value> {
                 (Some((g, gamma)), Some(t)) => {
                     let cell = if slot.is_some() { gas_cell(g, gamma, p, t, speed) } else { GasCell::SOLID };
                     max_mach = max_mach.max(cell.mach);
-                    gas_mass += cell.density * spacing.powi(3);
+                    gas_mass += cell.density * fieldcraft_model::powi(spacing, 3);
                     frame.pressure.push(cell.pressure as f32);
                     frame.temperature.push(cell.temperature as f32);
                     frame.density.push(cell.density as f32);
@@ -435,7 +435,7 @@ fn read(s: &mut Session, p: &Value) -> Result<Value> {
                 _ => frame.pressure.push((p * marker.density) as f32),
             }
         }
-        frame.mass = if gas.is_some() { gas_mass } else { marker.density * spacing.powi(3) * fluid as f64 };
+        frame.mass = if gas.is_some() { gas_mass } else { marker.density * fieldcraft_model::powi(spacing, 3) * fluid as f64 };
         frames.push(frame);
     }
 

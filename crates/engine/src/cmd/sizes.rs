@@ -241,7 +241,7 @@ pub(crate) fn joint_diagonal<'a>(shapes: impl IntoIterator<Item = &'a Shape>) ->
             hi[k] = hi[k].max(m.bbox_max[k]);
         }
     }
-    let diagonal = (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt();
+    let diagonal = (0..3).map(|k| fieldcraft_model::powi(hi[k] - lo[k], 2)).sum::<f64>().sqrt();
     if diagonal > 0.0 && diagonal.is_finite() { Ok(diagonal) } else { Err(EngineError::Params("the bodies have no extent".into())) }
 }
 

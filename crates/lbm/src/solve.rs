@@ -603,7 +603,7 @@ fn frame(setup: &Setup, flow: &mut dyn Backend, step: u64, validity: &mut crate:
             temperature.push(stored);
         }
     }
-    let mass = flow.mass()? * setup.density * setup.grid.spacing.powi(3);
+    let mass = flow.mass()? * setup.density * fieldcraft_model::powi(setup.grid.spacing, 3);
     Ok(Frame { time: step as f64 * setup.time_step, step, velocity, pressure, temperature, fill, density: Vec::new(), mass })
 }
 
@@ -980,7 +980,7 @@ fn run_checkpointed(
     }
     // A free surface's mass balance: the scheme conserves mass to round-off, so a loss shows a
     // fault.
-    let mass_scale = setup.density * setup.grid.spacing.powi(3);
+    let mass_scale = setup.density * fieldcraft_model::powi(setup.grid.spacing, 3);
     let free_surface = flow.surface_report().map(|r| FreeSurfaceStats {
         initial_mass: r.initial_mass * mass_scale,
         mass: r.mass * mass_scale,

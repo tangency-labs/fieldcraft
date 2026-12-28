@@ -1050,7 +1050,7 @@ impl System {
         let wanted = |label: u32| chosen.is_none_or(|l| l.binary_search(&label).is_ok());
         let factor = |length: f64, c: f64| -> f64 {
             let dt = settings.dt_scale * length / c;
-            if dt > 0.0 && dt < scaling.target_increment { (scaling.target_increment / dt).powi(2) } else { 1.0 }
+            if dt > 0.0 && dt < scaling.target_increment { fieldcraft_model::powi(scaling.target_increment / dt, 2) } else { 1.0 }
         };
         let hourglass = fieldcraft_model::Hourglass { kind: settings.hourglass.kind, coefficient: settings.hourglass.coefficient };
         let mut added = vec![0.0; self.labels.len()];
@@ -1134,7 +1134,7 @@ impl System {
         }
         for b in self.beams.iter_mut().filter(|b| wanted(b.label)) {
             let dt = settings.dt_scale * (2.0 / b.omega2.sqrt());
-            let f = if dt > 0.0 && dt < scaling.target_increment { (scaling.target_increment / dt).powi(2) } else { 1.0 };
+            let f = if dt > 0.0 && dt < scaling.target_increment { fieldcraft_model::powi(scaling.target_increment / dt, 2) } else { 1.0 };
             if f == 1.0 {
                 continue;
             }
@@ -1156,7 +1156,7 @@ impl System {
         }
         for s in self.shells.iter_mut().filter(|s| wanted(s.label)) {
             let dt = settings.dt_scale * (2.0 / s.omega2.sqrt());
-            let f = if dt > 0.0 && dt < scaling.target_increment { (scaling.target_increment / dt).powi(2) } else { 1.0 };
+            let f = if dt > 0.0 && dt < scaling.target_increment { fieldcraft_model::powi(scaling.target_increment / dt, 2) } else { 1.0 };
             if f == 1.0 {
                 continue;
             }

@@ -597,7 +597,7 @@ fn spread(grid: &Grid, fluid: &[bool], found: &[WallCell], wall_of: &mut [u32]) 
             if !fluid.get(next).copied().unwrap_or(false) {
                 continue;
             }
-            let d = (0..3).map(|a| (s[a] as f64 - point[a]).powi(2)).sum::<f64>().sqrt();
+            let d = (0..3).map(|a| fieldcraft_model::powi(s[a] as f64 - point[a], 2)).sum::<f64>().sqrt();
             let (Some(slot), Some(owner)) = (distance.get_mut(next), wall_of.get_mut(next)) else { continue };
             if d < *slot {
                 *slot = d;

@@ -88,7 +88,7 @@ pub(crate) fn tet(p: [P; 4]) -> Vec<(Metric, f64)> {
 
     // Smallest altitude 3|V| / largest face; normalized so the regular tetrahedron scores 1.
     let aspect = ratio((2.0_f64 / 3.0).sqrt() * l_max * a_max, 3.0 * volume.abs(), f64::INFINITY);
-    let volume_length = ratio(6.0 * SQRT_2 * volume, l_rms.powi(3), 0.0);
+    let volume_length = ratio(6.0 * SQRT_2 * volume, fieldcraft_model::powi(l_rms, 3), 0.0);
 
     // Scaled Jacobian: 6V over the largest product of the three edge lengths at a corner, × √2.
     let corner = [(0, 1, 2, 3), (1, 2, 0, 3), (2, 0, 1, 3), (3, 0, 2, 1)]
@@ -243,6 +243,6 @@ pub(crate) fn pyramid_scaled_jacobian(p: [P; 5]) -> f64 {
 pub(crate) fn jacobian_metrics(a: P, b: P, c: P) -> (f64, f64) {
     let d = det(a, b, c);
     let frob = dot(a, a) + dot(b, b) + dot(c, c);
-    let shape = if d > 0.0 { ratio(3.0 * crate::vec3::cbrt(d).powi(2), frob, 0.0) } else { 0.0 };
+    let shape = if d > 0.0 { ratio(3.0 * fieldcraft_model::powi(crate::vec3::cbrt(d), 2), frob, 0.0) } else { 0.0 };
     (corner_det(a, b, c), shape)
 }

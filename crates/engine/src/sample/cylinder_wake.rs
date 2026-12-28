@@ -105,7 +105,7 @@ struct Grading {
 /// last cell over its first.
 fn graded(length: f64, first: f64, growth: f64) -> (u32, f64) {
     let n = (libm::log(1.0 + length * (growth - 1.0) / first) / libm::log(growth)).ceil().max(1.0);
-    (n as u32, series_ratio(length, first, n as i32).powi(n as i32 - 1))
+    (n as u32, fieldcraft_model::powi(series_ratio(length, first, n as i32), n as i32 - 1))
 }
 
 /// A growth ratio this close to 1 is 1: the series' closed form divides by q − 1, so it takes the n equal cells instead.
@@ -117,7 +117,7 @@ const SAME_POINT: f64 = 1e-7;
 
 /// The ratio q of n cells, the first `first` long, that fill `length`: first·(qⁿ − 1)/(q − 1) = length.
 fn series_ratio(length: f64, first: f64, n: i32) -> f64 {
-    let fill = |q: f64| if (q - 1.0).abs() < UNIT_RATIO { first * f64::from(n) } else { first * (q.powi(n) - 1.0) / (q - 1.0) };
+    let fill = |q: f64| if (q - 1.0).abs() < UNIT_RATIO { first * f64::from(n) } else { first * (fieldcraft_model::powi(q, n) - 1.0) / (q - 1.0) };
     let (mut lo, mut hi) = RATIO_BRACKET;
     for _ in 0..200 {
         let mid = 0.5 * (lo + hi);
@@ -134,7 +134,7 @@ fn grading(n_c: u32, wall: f64) -> Grading {
     let edge = 30.0 / f64::from(n_c);
     let q = (10.0 - wall) / (10.0 - edge);
     let n_r = (libm::log(edge / wall) / libm::log(q)).round() as u32 + 1;
-    let radial = (n_r, series_ratio(10.0, wall, n_r as i32).powi(n_r as i32 - 1));
+    let radial = (n_r, fieldcraft_model::powi(series_ratio(10.0, wall, n_r as i32), n_r as i32 - 1));
     let up = graded(185.0, edge, 1.1);
     let wake = graded(135.0, edge, 1.01);
     let far = graded(250.0, edge * wake.1, 1.1);

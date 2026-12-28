@@ -992,8 +992,8 @@ pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOpt
     let two_pi = 2.0 * std::f64::consts::PI;
     let wanted = Wanted {
         count: usize::try_from(modes).unwrap_or(usize::MAX).min(neq),
-        min: min_hz.map_or(f64::NEG_INFINITY, |f| (two_pi * f).powi(2)),
-        max: max_hz.map_or(f64::INFINITY, |f| (two_pi * f).powi(2)),
+        min: min_hz.map_or(f64::NEG_INFINITY, |f| fieldcraft_model::powi(two_pi * f, 2)),
+        max: max_hz.map_or(f64::INFINITY, |f| fieldcraft_model::powi(two_pi * f, 2)),
     };
     let max_basis = lanczos_basis(limits, neq);
     let op = ShiftInvert { m: &mff, factor: &chol };

@@ -647,7 +647,7 @@ impl<const N: usize> UniformStrain<N> {
 pub fn largest_eigenvalue(a: &[[f64; 3]; 3]) -> f64 {
     let off = a[0][1] * a[0][1] + a[0][2] * a[0][2] + a[1][2] * a[1][2];
     let q = (a[0][0] + a[1][1] + a[2][2]) / 3.0;
-    let p2 = (a[0][0] - q).powi(2) + (a[1][1] - q).powi(2) + (a[2][2] - q).powi(2) + 2.0 * off;
+    let p2 = fieldcraft_model::powi(a[0][0] - q, 2) + fieldcraft_model::powi(a[1][1] - q, 2) + fieldcraft_model::powi(a[2][2] - q, 2) + 2.0 * off;
     if !(p2 > 1e-30 * q * q) {
         return a[0][0].max(a[1][1]).max(a[2][2]);
     }

@@ -94,7 +94,7 @@ pub(super) fn number(p: &Value, key: &str) -> Result<Option<f64>> {
 }
 
 fn diagonal(lo: [f64; 3], hi: [f64; 3]) -> f64 {
-    (0..3).map(|i| (hi[i] - lo[i]).powi(2)).sum::<f64>().sqrt()
+    (0..3).map(|i| fieldcraft_model::powi(hi[i] - lo[i], 2)).sum::<f64>().sqrt()
 }
 
 /// One body's hex-meshing input from its shape: the boundary tessellated within `tolerance`
@@ -632,7 +632,8 @@ fn hints(s: &Session, p: &Value, b: &Input) -> Result<HexHints> {
         let off = |q: &[f64; 3]| {
             let w = [q[0] - a[0], q[1] - a[1], q[2] - a[2]];
             let t = (w[0] * d[0] + w[1] * d[1] + w[2] * d[2]) / (length * length);
-            ((w[0] - t * d[0]).powi(2) + (w[1] - t * d[1]).powi(2) + (w[2] - t * d[2]).powi(2)).sqrt()
+            (fieldcraft_model::powi(w[0] - t * d[0], 2) + fieldcraft_model::powi(w[1] - t * d[1], 2) + fieldcraft_model::powi(w[2] - t * d[2], 2))
+                .sqrt()
         };
         if !(length > 0.0) || e.points.iter().any(|q| off(q) > STRAIGHT * length) {
             return Err(EngineError::invalid(key, format!("edge `{name}` is not straight: pick a straight edge")));
@@ -836,7 +837,7 @@ fn extrude_grid(s: &Session, p: &Value, b: &Input, found: &fieldcraft_mesh::hex:
         (g.nodes, g.quads, ends, fractions, g.hexes, None)
     };
     let layers = fractions.len().saturating_sub(1);
-    let paths: f64 = nodes.iter().zip(&ends).map(|(a, e)| (0..3).map(|k| (e[k] - a[k]).powi(2)).sum::<f64>().sqrt()).sum();
+    let paths: f64 = nodes.iter().zip(&ends).map(|(a, e)| (0..3).map(|k| fieldcraft_model::powi(e[k] - a[k], 2)).sum::<f64>().sqrt()).sum();
     let length = if nodes.is_empty() { 0.0 } else { paths / nodes.len() as f64 };
     let drawn = quads.len() <= MAX_PREVIEW_QUADS;
     let mut v = json!({

@@ -430,7 +430,7 @@ fn topology(p: &ProjectParams, lo: [f64; 3], hi: [f64; 3]) -> Result<Topology> {
             let across = corners
                 .iter()
                 .zip(&along)
-                .map(|(q, s)| (0..3).map(|d| (q[d] - c[d] - s * a[d]).powi(2)).sum::<f64>().sqrt() / 2f64.sqrt())
+                .map(|(q, s)| (0..3).map(|d| fieldcraft_model::powi(q[d] - c[d] - s * a[d], 2)).sum::<f64>().sqrt() / 2f64.sqrt())
                 .fold(0.0, f64::max);
             let r = p.radius.unwrap_or(across);
             let levels = p.levels.clone().unwrap_or_else(|| {
@@ -623,7 +623,7 @@ pub(crate) fn add_hexes(
                 continue;
             }
             let nearest = (0..face_count)
-                .filter_map(|f| b.target.project(f, mid).map(|p| ((0..3).map(|i| (p[i] - mid[i]).powi(2)).sum::<f64>(), f)))
+                .filter_map(|f| b.target.project(f, mid).map(|p| ((0..3).map(|i| fieldcraft_model::powi(p[i] - mid[i], 2)).sum::<f64>(), f)))
                 .min_by(|x, y| x.0.total_cmp(&y.0));
             if let Some((_, brep_face)) = nearest {
                 boundary.push(BoundaryFace { element: e as u32, face: fi as u8 + 1, brep_face });
@@ -662,9 +662,9 @@ pub(crate) fn fixed_patch(s: &Session, b: &Body, body: &str, names: &[String], s
             for l in quad {
                 let hit = *on.entry(l).or_insert_with(|| {
                     let x = s.model.node(l)?.xyz;
-                    faces
-                        .iter()
-                        .position(|&f| b.target.project(f, x).is_some_and(|q| (0..3).map(|k| (q[k] - x[k]).powi(2)).sum::<f64>().sqrt() <= tol))
+                    faces.iter().position(|&f| {
+                        b.target.project(f, x).is_some_and(|q| (0..3).map(|k| fieldcraft_model::powi(q[k] - x[k], 2)).sum::<f64>().sqrt() <= tol)
+                    })
                 });
                 lies &= hit.is_some();
             }

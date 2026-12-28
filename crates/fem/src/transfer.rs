@@ -174,7 +174,7 @@ pub fn natural(ty: &ElementType, xyz: &[[f64; 3]], p: [f64; 3]) -> Option<([f64;
     let clamped = project(ty.family, xi);
     let outside = (0..3).map(|k| (clamped[k] - xi[k]).abs()).fold(0.0, f64::max);
     let (x, _) = position(clamped);
-    let gap = (0..3).map(|k| (x[k] - p[k]).powi(2)).sum::<f64>().sqrt();
+    let gap = (0..3).map(|k| fieldcraft_model::powi(x[k] - p[k], 2)).sum::<f64>().sqrt();
     if outside > INSIDE {
         return Some((clamped, gap));
     }

@@ -82,7 +82,7 @@ pub const GAUSS_POINTS: usize = 16;
 /// a of the taper ν̃ = κ u_τ y (1 + a β y) (module docs), from the model's constants: 0.9058.
 pub fn taper() -> f64 {
     let k2 = KAPPA * KAPPA;
-    let c6 = C_W3.powi(6);
+    let c6 = fieldcraft_model::powi(C_W3, 6);
     // f_w'(1): g = r + c_w2 (r⁶ − r) has g'(1) = 1 + 5 c_w2, and f_w = g ((1 + c⁶)/(g⁶ + c⁶))^(1/6) has df_w/dg = c⁶/(1 + c⁶) at g = 1.
     let fw_slope = (1.0 + 5.0 * C_W2) * c6 / (1.0 + c6);
     let destruction = c_w1() * k2;

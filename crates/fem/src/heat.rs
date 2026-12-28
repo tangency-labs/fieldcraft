@@ -170,11 +170,11 @@ pub fn face_radiation(xyz: &[[f64; 3]], t: &[f64], es: f64, ambient: f64) -> Res
     }
     let mut loss = vec![0.0; xyz.len()];
     let mut m = Matrix::zeros(xyz.len());
-    let a4 = ambient.powi(4);
+    let a4 = fieldcraft_model::powi(ambient, 4);
     each_face_point(xyz, |n, w| {
         let tp = n.iter().zip(t).map(|(n, t)| n * t).sum::<f64>().max(0.0);
-        let q = es * (tp.powi(4) - a4);
-        let h = 4.0 * es * tp.powi(3);
+        let q = es * (fieldcraft_model::powi(tp, 4) - a4);
+        let h = 4.0 * es * fieldcraft_model::powi(tp, 3);
         for (i, a) in n.iter().enumerate() {
             if let Some(l) = loss.get_mut(i) {
                 *l += w * a * q;

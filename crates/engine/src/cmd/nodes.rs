@@ -65,7 +65,7 @@ pub(crate) fn tolerance(model: &Model, p: &Value) -> Result<f64> {
                     hi[k] = hi[k].max(n.xyz[k]);
                 }
             }
-            let diagonal = (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt();
+            let diagonal = (0..3).map(|k| fieldcraft_model::powi(hi[k] - lo[k], 2)).sum::<f64>().sqrt();
             Ok(if diagonal > 0.0 && diagonal.is_finite() { RELATIVE_TOLERANCE * diagonal } else { crate::units::min_length() })
         }
     }
