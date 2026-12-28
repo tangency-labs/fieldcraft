@@ -1043,8 +1043,13 @@ impl Session {
                 *solved = revision;
             }
         }
+        // A nonlinear continuation stores its whole chain, so a stale ancestor invalidates it;
+        // a frequency step may recompute its preload internally while an older preload cache entry
+        // remains stale, so only its definition hash (and `invalidate_continued_after` when a
+        // preload result is replaced) governs it.
         for s in self.model.steps() {
-            if let Some(pred) = Self::step_dependency(&s.procedure)
+            if matches!(s.procedure, fieldcraft_model::Procedure::NonlinearStatic(_))
+                && let Some(pred) = Self::step_dependency(&s.procedure)
                 && self.results.get(pred).is_some_and(|(r, _)| *r != revision)
                 && let Some((r, _)) = self.results.get_mut(&s.name)
             {

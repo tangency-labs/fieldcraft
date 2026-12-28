@@ -943,6 +943,14 @@ pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOpt
     solve_frequency_from(model, step, options, limits, None)
 }
 
+fn extend_unique(warnings: &mut Vec<String>, extra: &[String]) {
+    for w in extra {
+        if !warnings.contains(w) {
+            warnings.push(w.clone());
+        }
+    }
+}
+
 /// Solve a frequency step, reusing `preload` when supplied for the step's `preload` reference
 /// (otherwise solving that preload step first).
 pub fn solve_frequency_from(
@@ -1057,6 +1065,7 @@ pub fn solve_frequency_from(
             if pred_res.nodes != mesh.labels {
                 return Err(Error::Invalid(format!("preload step `{}` mesh does not match current mesh", pred.name)));
             }
+            extend_unique(&mut warnings, &pred_res.warnings);
             let pred_work = work_model.step(&pred.name).ok_or_else(|| Error::Internal("preload step".into()))?;
             let (kt, returned_red, u0, finite) =
                 crate::nonlinear::end_tangent(work_model, &resolved, &mesh, pred_work, red, pred_res, &mut warnings)?;
@@ -1084,6 +1093,7 @@ pub fn solve_frequency_from(
             if pred_res.nodes != mesh.labels {
                 return Err(Error::Invalid(format!("preload step `{}` mesh does not match current mesh", pred.name)));
             }
+            extend_unique(&mut warnings, &pred_res.warnings);
             let kg = crate::buckle::geometric_stiffness(&mesh, &graph, pred_res)?;
             let Assembled { k, m } = assemble(&mesh, &graph, Some(options.mass))?;
             let k_eff = k.add_scaled(1.0, &kg)?;

@@ -6375,6 +6375,15 @@ pub(crate) mod tests {
         s.execute("model.load.edit", &json!({"name": "pull", "type": "force", "target": {"set": "tip"}, "vector": [10_000.0, 0.0, 0.0]})).unwrap();
         assert!(s.result("Modes").is_none(), "changing preload load must invalidate prestressed Modes");
 
+        // An unused stale preload cache entry must not invalidate independently recomputed Modes
+        // across a later unrelated edit.
+        s.execute("solve.frequency", &json!({"step": "Modes"})).unwrap();
+        assert!(s.result("Tension").is_none(), "Tension cache entry remains stale");
+        assert!(s.result("Modes").is_some());
+        s.execute("model.load.create", &json!({"name": "unused", "type": "force", "target": {"set": "tip"}, "vector": [1.0, 0.0, 0.0]})).unwrap();
+        assert!(s.result("Modes").is_some(), "unrelated edit must keep independently recomputed Modes current");
+        s.execute("solve.probe", &json!({"step": "Modes", "mode": 1, "nodes": [3]})).unwrap();
+
         // Hostile parameters are rejected cleanly without mutating the model.
         for bad in [
             json!({"name": "Bad", "procedure": {"type": "frequency", "modes": 1, "preload": "Missing"}}),

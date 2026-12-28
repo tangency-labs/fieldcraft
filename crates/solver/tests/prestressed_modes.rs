@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use fieldcraft_model::{
-    BeamProfile, BoundaryCondition, Contact, ContactSurfaces, Coupling, CouplingKind, Direction, Directional, Distribution, Dofs, Elastic,
+    ArcLength, BeamProfile, BoundaryCondition, Contact, ContactSurfaces, Coupling, CouplingKind, Direction, Directional, Distribution, Dofs, Elastic,
     ElementFace, ElementKind, Formulation, Friction, Load, Material, Model, NonlinearStatic, Procedure, ReferencePoint, Section, SectionKind, Set,
     Spring, Step, Target, Thermal, Tie,
 };
@@ -715,4 +715,259 @@ fn nonlinear_preload_uses_achieved_end_state_temperatures() {
         r_cycled.modes[0].frequency,
         r_unloaded.modes[0].frequency
     );
+}
+
+#[test]
+fn preload_warnings_propagate_without_duplicating_setup_warnings() {
+    // 1. Nonlinear arc-length preload stopped at max_increments = 1 propagates its cap warning.
+    let (mut nl_model, _, _, _) = hex20_slender_beam(4, 1.0, 0.02, 0.01, 2.1e11, 7800.0, 1000.0);
+    let mut nl_pre = Step::new(
+        "Preload",
+        Procedure::NonlinearStatic(NonlinearStatic {
+            nonlinear_geometry: true,
+            arc_length: Some(ArcLength::default()),
+            initial_increment: 0.2,
+            max_increment: 0.2,
+            max_increments: 1,
+            ..NonlinearStatic::default()
+        }),
+    );
+    nl_pre.boundary_conditions.extend(["pin_root".into(), "pin_tip".into(), "hold_y".into()]);
+    nl_pre.loads.insert("pull".into());
+    nl_model.add_step(nl_pre, None).unwrap();
+    let mut nl_modes = Step::new("Modes", Procedure::Frequency { modes: 2, min_hz: None, max_hz: None, preload: Some("Preload".into()) });
+    nl_modes.boundary_conditions.extend(["pin_root".into(), "pin_tip".into(), "hold_y".into()]);
+    nl_model.add_step(nl_modes, None).unwrap();
+
+    let r_nl = solve_frequency(&nl_model, Some("Modes"), &FrequencyOptions::default(), &Limits::default()).unwrap();
+    let cap_warnings: Vec<_> = r_nl.warnings.iter().filter(|w| w.contains("ended at its cap of 1 increments")).collect();
+    assert_eq!(cap_warnings.len(), 1, "expected arc-length cap warning once, got {:?}", r_nl.warnings);
+    let unique_nl: BTreeSet<_> = r_nl.warnings.iter().collect();
+    assert_eq!(unique_nl.len(), r_nl.warnings.len(), "duplicate warnings in nonlinear prestressed result: {:?}", r_nl.warnings);
+
+    // 2. Linear preload warning (shell temperature load producing no thermal strain) propagates once.
+    let mut sh = Model::default();
+    sh.set_node(1, [0.0, 0.0, 0.0]).unwrap();
+    sh.set_node(2, [1.0, 0.0, 0.0]).unwrap();
+    sh.set_node(3, [1.0, 1.0, 0.0]).unwrap();
+    sh.set_node(4, [0.0, 1.0, 0.0]).unwrap();
+    sh.set_element(1, ElementKind::Quad4, vec![1, 2, 3, 4]).unwrap();
+    sh.add_set("all", Set { elements: vec![1], ..Set::default() }).unwrap();
+    sh.add_set("edge", Set { nodes: vec![1, 4], ..Set::default() }).unwrap();
+    sh.add_set("nodes", Set { nodes: vec![1, 2, 3, 4], ..Set::default() }).unwrap();
+    sh.add_material(
+        "Steel",
+        Material {
+            elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }),
+            density: Some(7800.0),
+            thermal: Some(Thermal {
+                conductivity: None,
+                specific_heat: None,
+                expansion: Some(Directional::Isotropic(1.2e-5)),
+                reference_temperature: 293.15,
+            }),
+            ..Material::default()
+        },
+    )
+    .unwrap();
+    sh.add_section(
+        "skin",
+        Section {
+            set: "all".into(),
+            material: "Steel".into(),
+            kind: SectionKind::Shell { thickness: 0.01, offset: 0.0, points: 3 },
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
+    )
+    .unwrap();
+    sh.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("edge".into()) }).unwrap();
+    sh.add_load("heat", Load::Temperature { target: Target::Set("nodes".into()), value: 393.15 }).unwrap();
+    let mut sh_pre = Step::new("Preload", Procedure::Static {});
+    sh_pre.boundary_conditions.insert("clamp".into());
+    sh_pre.loads.insert("heat".into());
+    sh.add_step(sh_pre, None).unwrap();
+    let mut sh_modes = Step::new("Modes", Procedure::Frequency { modes: 2, min_hz: None, max_hz: None, preload: Some("Preload".into()) });
+    sh_modes.boundary_conditions.insert("clamp".into());
+    sh.add_step(sh_modes, None).unwrap();
+
+    let r_sh = solve_frequency(&sh, Some("Modes"), &FrequencyOptions::default(), &Limits::default()).unwrap();
+    let shell_temp_warnings: Vec<_> = r_sh.warnings.iter().filter(|w| w.contains("shells and beams take no thermal strain yet")).collect();
+    assert_eq!(shell_temp_warnings.len(), 1, "expected shell thermal warning once, got {:?}", r_sh.warnings);
+    let unique_sh: BTreeSet<_> = r_sh.warnings.iter().collect();
+    assert_eq!(unique_sh.len(), r_sh.warnings.len(), "duplicate warnings in linear prestressed result: {:?}", r_sh.warnings);
+}
+
+#[test]
+fn thermal_restraint_controls_coupled_preload_frequency() {
+    // Slender simply supported Hex20 beam: L = 1 m, EI = 100 N*m^2, rho*A = 1 kg/m, nu = 0.3.
+    // Unloaded first bending frequency: f0 = 5*pi = 15.70796 Hz.
+    // Uniform rise with E*A*alpha*dT = P0 = pi^2*EI/(4*L^2) = 246.74011 N:
+    //   1. Axially restrained: reaction = 246.74011 N at each end, f1 -> 13.60350 Hz.
+    //   2. One end free axially at the same temperature: reaction = 0, f1 -> 15.70796 Hz.
+    //   3. Same force in tension: f1 -> 17.56204 Hz.
+    let length: f64 = 1.0;
+    let width: f64 = 0.02;
+    let height: f64 = 0.01;
+    let area = width * height;
+    let inertia = width * height.powi(3) / 12.0;
+    let young = 100.0 / inertia;
+    let density = 1.0 / area;
+    let p0 = std::f64::consts::PI.powi(2) * 100.0 / (4.0 * length * length);
+    let alpha = 1e-5;
+    let t_ref = 293.15;
+    let dt = p0 / (young * area * alpha);
+    let f0 = 5.0 * std::f64::consts::PI;
+    let f_comp = f0 * 0.75f64.sqrt();
+    let f_tens = f0 * 1.25f64.sqrt();
+
+    let (mut base, _, _, _) = hex20_slender_beam(16, length, width, height, young, density, p0);
+    base.replace_material(
+        "Steel",
+        Material {
+            elastic: Some(Elastic::Isotropic { young, poisson: 0.3 }),
+            density: Some(density),
+            thermal: Some(Thermal {
+                conductivity: Some(Directional::Isotropic(50.0)),
+                specific_heat: None,
+                expansion: Some(Directional::Isotropic(alpha)),
+                reference_temperature: t_ref,
+            }),
+            ..Material::default()
+        },
+    )
+    .unwrap();
+
+    let left_face: Vec<u32> = base.nodes().iter().filter_map(|(&l, n)| (n.xyz[0].abs() < 1e-12).then_some(l)).collect();
+    let right_face: Vec<u32> = base.nodes().iter().filter_map(|(&l, n)| ((n.xyz[0] - length).abs() < 1e-12).then_some(l)).collect();
+    // Hold uy = 0 only on the y = 0 symmetry plane so Poisson lateral expansion in y and z is free.
+    let y_center_ends: Vec<u32> = base
+        .nodes()
+        .iter()
+        .filter_map(|(&l, n)| {
+            let at_end = n.xyz[0].abs() < 1e-12 || (n.xyz[0] - length).abs() < 1e-12;
+            (at_end && n.xyz[1].abs() < 1e-12).then_some(l)
+        })
+        .collect();
+    let mut ends_temp = left_face.clone();
+    ends_temp.extend_from_slice(&right_face);
+    let root_axis = base.resolve_set("root_axis").unwrap().nodes;
+    base.add_set("left_face", Set { nodes: left_face, ..Set::default() }).unwrap();
+    base.add_set("right_face", Set { nodes: right_face, ..Set::default() }).unwrap();
+    base.add_set("y_center_ends", Set { nodes: y_center_ends, ..Set::default() }).unwrap();
+    base.add_set("ends_temp", Set { nodes: ends_temp, ..Set::default() }).unwrap();
+    base.add_set("x_left_axis_set", Set { nodes: root_axis, ..Set::default() }).unwrap();
+
+    base.add_boundary_condition(
+        "z_root",
+        BoundaryCondition::Displacement { target: Target::Set("root_axis".into()), values: [None, None, Some(0.0), None, None, None] },
+    )
+    .unwrap();
+    base.add_boundary_condition(
+        "z_tip",
+        BoundaryCondition::Displacement { target: Target::Set("tip_axis".into()), values: [None, None, Some(0.0), None, None, None] },
+    )
+    .unwrap();
+    base.add_boundary_condition(
+        "x_left_face",
+        BoundaryCondition::Displacement { target: Target::Set("left_face".into()), values: [Some(0.0), None, None, None, None, None] },
+    )
+    .unwrap();
+    base.add_boundary_condition(
+        "x_right_face",
+        BoundaryCondition::Displacement { target: Target::Set("right_face".into()), values: [Some(0.0), None, None, None, None, None] },
+    )
+    .unwrap();
+    base.add_boundary_condition(
+        "x_left_axis",
+        BoundaryCondition::Displacement { target: Target::Set("x_left_axis_set".into()), values: [Some(0.0), None, None, None, None, None] },
+    )
+    .unwrap();
+    base.add_boundary_condition(
+        "y_center",
+        BoundaryCondition::Displacement { target: Target::Set("y_center_ends".into()), values: [None, Some(0.0), None, None, None, None] },
+    )
+    .unwrap();
+    base.add_boundary_condition("heated", BoundaryCondition::Temperature { target: Target::Set("ends_temp".into()), value: t_ref + dt }).unwrap();
+
+    let end_rx = |model: &Model, res: &fieldcraft_solver::StaticResult, at_x: f64| -> f64 {
+        res.nodes.iter().zip(&res.reaction).filter_map(|(&lbl, rx)| model.node(lbl).filter(|n| (n.xyz[0] - at_x).abs() < 1e-12).map(|_| rx[0])).sum()
+    };
+    let first_z_bending = |model: &Model, res: &fieldcraft_solver::FrequencyResult| -> f64 {
+        let mid_y: Vec<usize> =
+            res.nodes.iter().enumerate().filter_map(|(i, &l)| model.node(l).filter(|n| n.xyz[1].abs() < 1e-12).map(|_| i)).collect();
+        res.modes
+            .iter()
+            .find(|m| {
+                let max_all = m.shape.iter().flat_map(|v| v.iter()).fold(0.0f64, |a, b| a.max(b.abs()));
+                let max_cz = mid_y.iter().map(|&i| m.shape[i][2].abs()).fold(0.0f64, f64::max);
+                let max_cy = mid_y.iter().map(|&i| m.shape[i][1].abs()).fold(0.0f64, f64::max);
+                max_cz > 0.5 * max_all && max_cz > 2.0 * max_cy
+            })
+            .expect("first Z-bending mode")
+            .frequency
+    };
+
+    // Unloaded reference on the same simply supported modal BCs.
+    let mut unloaded = base.clone();
+    let mut u_modes = Step::new("Modes", Procedure::Frequency { modes: 4, min_hz: None, max_hz: None, preload: None });
+    u_modes.boundary_conditions.extend(["z_root".into(), "z_tip".into(), "x_left_axis".into(), "y_center".into()]);
+    unloaded.add_step(u_modes, None).unwrap();
+    let r_unloaded = solve_frequency(&unloaded, Some("Modes"), &FrequencyOptions::default(), &Limits::default()).unwrap();
+    let got_unloaded = first_z_bending(&unloaded, &r_unloaded);
+    assert!((got_unloaded - f0).abs() / f0 < 0.01, "unloaded f1={got_unloaded:.5} Hz vs {f0:.5} Hz");
+
+    // 1. Axially restrained coupled preload: uniform compression -P0.
+    let mut restrained = base.clone();
+    let mut pre1 = Step::new("Preload", Procedure::CoupledTemperatureDisplacement {});
+    pre1.boundary_conditions.extend([
+        "z_root".into(),
+        "z_tip".into(),
+        "x_left_face".into(),
+        "x_right_face".into(),
+        "y_center".into(),
+        "heated".into(),
+    ]);
+    restrained.add_step(pre1, None).unwrap();
+    let mut m1 = Step::new("Modes", Procedure::Frequency { modes: 4, min_hz: None, max_hz: None, preload: Some("Preload".into()) });
+    m1.boundary_conditions.extend(["z_root".into(), "z_tip".into(), "x_left_axis".into(), "y_center".into()]);
+    restrained.add_step(m1, None).unwrap();
+    let s1 = solve_static(&restrained, Some("Preload"), &Limits::default()).unwrap();
+    let temps = s1.temperature.as_deref().expect("coupled preload temperatures");
+    assert!(temps.iter().all(|&t| (t - (t_ref + dt)).abs() < 1e-6), "expected uniform elevated temperature");
+    let (rx_left, rx_right) = (end_rx(&restrained, &s1, 0.0), end_rx(&restrained, &s1, length));
+    assert!((rx_left - p0).abs() / p0 < 1e-6 && (rx_right + p0).abs() / p0 < 1e-6, "reactions ({rx_left:.5}, {rx_right:.5}) vs ±{p0:.5} N");
+    let r1 = solve_frequency_from(&restrained, Some("Modes"), &FrequencyOptions::default(), &Limits::default(), Some(&s1)).unwrap();
+    let got_comp = first_z_bending(&restrained, &r1);
+    assert!((got_comp - f_comp).abs() / f_comp < 0.01, "restrained thermal f1={got_comp:.5} Hz vs {f_comp:.5} Hz");
+
+    // 2. Same elevated temperature with the right end free axially: stress vanishes, f1 returns to f0.
+    let mut free = base.clone();
+    let mut pre2 = Step::new("Preload", Procedure::CoupledTemperatureDisplacement {});
+    pre2.boundary_conditions.extend(["z_root".into(), "z_tip".into(), "x_left_face".into(), "y_center".into(), "heated".into()]);
+    free.add_step(pre2, None).unwrap();
+    let mut m2 = Step::new("Modes", Procedure::Frequency { modes: 4, min_hz: None, max_hz: None, preload: Some("Preload".into()) });
+    m2.boundary_conditions.extend(["z_root".into(), "z_tip".into(), "x_left_axis".into(), "y_center".into()]);
+    free.add_step(m2, None).unwrap();
+    let s2 = solve_static(&free, Some("Preload"), &Limits::default()).unwrap();
+    let rx_free = end_rx(&free, &s2, 0.0);
+    assert!(rx_free.abs() < 1e-6 * p0, "free expansion left axial reaction {rx_free:.3e} N");
+    let r2 = solve_frequency_from(&free, Some("Modes"), &FrequencyOptions::default(), &Limits::default(), Some(&s2)).unwrap();
+    let got_free = first_z_bending(&free, &r2);
+    assert!((got_free - f0).abs() / f0 < 0.01, "free thermal f1={got_free:.5} Hz vs {f0:.5} Hz");
+    assert!((got_free - got_unloaded).abs() / got_unloaded < 1e-6, "free thermal {got_free:.6} vs unloaded {got_unloaded:.6}");
+
+    // 3. Sign check: same force magnitude P0 in tension.
+    let mut tension = base;
+    let mut pre3 = Step::new("Preload", Procedure::Static {});
+    pre3.boundary_conditions.extend(["z_root".into(), "z_tip".into(), "x_left_face".into(), "y_center".into()]);
+    pre3.loads.insert("pull".into());
+    tension.add_step(pre3, None).unwrap();
+    let mut m3 = Step::new("Modes", Procedure::Frequency { modes: 4, min_hz: None, max_hz: None, preload: Some("Preload".into()) });
+    m3.boundary_conditions.extend(["z_root".into(), "z_tip".into(), "x_left_axis".into(), "y_center".into()]);
+    tension.add_step(m3, None).unwrap();
+    let r3 = solve_frequency(&tension, Some("Modes"), &FrequencyOptions::default(), &Limits::default()).unwrap();
+    let got_tens = first_z_bending(&tension, &r3);
+    assert!((got_tens - f_tens).abs() / f_tens < 0.01, "tension f1={got_tens:.5} Hz vs {f_tens:.5} Hz");
+    assert!(got_comp < got_free && got_free < got_tens, "expected {got_comp:.4} < {got_free:.4} < {got_tens:.4}");
 }
