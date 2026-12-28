@@ -370,7 +370,7 @@ unloading elastic, leaving ε = ε_p; lateral strain −ν σ/E − ½ ε_p (pla
 | Beam tip deflection at λ = 1 (mean of `tip`) | −1.1273 mm | elastic Timoshenko: −1.1086 mm | +1.7 % |
 | Beam tip deflection after unloading | −0.0295 mm | | |
 | `max_von_mises` after unloading (residual stress in the beam's root) | 56.3 MPa, node 85 | | |
-| `max_plastic_strain` | 0.025, node 3 (the bar) | | |
+| `max_plastic_strain` | 0.025, element 3 (the bar) | | |
 | `applied_total`, `reaction_total` after unloading | 0; 4.6 × 10⁻⁷ N | 0 | |
 
 The step took 28 increments. Up to λ = 0.8 every increment is elastic; increments 9 and 10 yield
