@@ -2878,6 +2878,9 @@ impl ModelApp {
             if let Some(f) = &p.flow {
                 bounds.union(f.bounds());
             }
+            if let Some(b) = &p.beams {
+                bounds.union(b.bounds(&p.display, p.size));
+            }
         }
         bounds.union(self.line_form_bounds());
         bounds
@@ -2891,6 +2894,9 @@ impl ModelApp {
         self.prepare_step_glyphs();
         let (drawn, show) = self.displayed_model();
         let mut bounds = show.extent(drawn);
+        if let Some((p, b)) = self.plot.1.as_ref().and_then(|p| Some((p, p.beams.as_ref()?))) {
+            bounds.union(b.bounds(&p.display, p.size));
+        }
         if let Some(glyphs) = self.visible_glyphs() {
             bounds.union(glyphs.anchor_bounds(drawn, show.glyphs(), bounds));
         }

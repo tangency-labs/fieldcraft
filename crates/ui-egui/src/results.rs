@@ -12,6 +12,7 @@
 
 use std::sync::Arc;
 
+use fieldcraft_engine::beam_plot::BeamPlot;
 use fieldcraft_engine::flow::FlowPlot;
 use fieldcraft_engine::results::{Field, Kind, Pick, ResultsView, displacements, field_values, range};
 use fieldcraft_engine::{Session, StepResult};
@@ -92,6 +93,12 @@ pub struct Plot {
     /// A harmonic step's animation angle ωt (radians), while it plays: the drawn shape is
     /// X cos ωt − Y sin ωt, the motion at that point of the cycle.
     pub cycle: Option<f64>,
+    /// A static step's beam diagrams, in the display units.
+    pub beams: Option<Arc<BeamPlot>>,
+    /// Why they could not be drawn.
+    pub beams_error: Option<Arc<str>>,
+    /// The undeformed model's size, which the diagrams' height is a share of.
+    pub size: f64,
 }
 
 /// The part of a plot that does not change with the animation frame.
@@ -105,6 +112,8 @@ pub struct Prepared {
     pub waiting: bool,
     /// Why the flow's slice or streamlines could not be drawn.
     pub flow_error: Option<Arc<str>>,
+    /// The beam diagrams, or why there are none.
+    pub beams: Option<Result<Arc<BeamPlot>, Arc<str>>>,
 }
 
 /// An SI frequency as `units` shows it: in the system's frequency unit, or with an `auto` one the
@@ -241,7 +250,7 @@ pub fn frame(view: &ResultsView, result: &StepResult, now: f64) -> Option<u64> {
         Kind::Explicit(_) => view.deformed || view.contour.is_some(),
         Kind::Static(r) if r.nonlinear.is_some() => view.deformed || view.contour.is_some(),
         Kind::Static(_) | Kind::Frequency(_) | Kind::Buckling(_) | Kind::Harmonic(_) => {
-            view.deformed || view.contour.is_some_and(|f| !f.is_thermal())
+            view.deformed || view.beams.is_some() || view.contour.is_some_and(|f| !f.is_thermal())
         }
     };
     (view.animate && plays && now.is_finite()).then(|| ((now.max(0.0) / PERIOD * FRAMES as f64).floor() as u64) % FRAMES)
@@ -373,7 +382,7 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
             let bands = Bands { min: c.field.shown(result, c.bands.min, units), max: c.field.shown(result, c.bands.max, units), ..c.bands };
             Arc::new(Contour { field: c.field, bands, min: cell(c.field, c.min), max: cell(c.field, c.max), values: Vec::new(), wall: None })
         });
-        return Some(Prepared { scale: 0.0, contour, flow: flow.map(Arc::new), unavailable: false, waiting: false, flow_error });
+        return Some(Prepared { scale: 0.0, contour, flow: flow.map(Arc::new), unavailable: false, waiting: false, flow_error, beams: None });
     }
     let units = session.units();
     let mut unavailable = false;
@@ -449,7 +458,13 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
         Some(Err(error)) => (None, Some(error)),
         None => (None, None),
     };
-    Some(Prepared { scale: scale(session, view, result, pick, base), contour, flow, unavailable, waiting, flow_error })
+    let beams = match (&view.beams, result.kind()) {
+        (Some(v), Kind::Static(r)) => {
+            Some(BeamPlot::new(&session.model, r, v, view.bands, units).map(Arc::new).map_err(|e| Arc::from(e.to_string())))
+        }
+        _ => None,
+    };
+    Some(Prepared { scale: scale(session, view, result, pick, base), contour, flow, unavailable, waiting, flow_error, beams })
 }
 
 /// Whether an animation's swing multiplies `field`'s values, as it does the load: not a
@@ -485,6 +500,10 @@ pub fn plot(session: &Session, base: &DisplayMesh, bodies: &[&str], frame: Optio
             (c.min, c.max) = (min, max);
         }
         Arc::new(c)
+    });
+    let beams = prepared.beams.as_ref().and_then(|b| b.as_ref().ok()).map(|b| match amplitude {
+        Some(factor) if factor != 1.0 => Arc::new(b.scaled(factor)),
+        _ => b.clone(),
     });
     // The shown scale multiplies the shape as the display units show it.
     let unit = fieldcraft_engine::results::deformation_unit(result, session.units());
@@ -553,6 +572,9 @@ pub fn plot(session: &Session, base: &DisplayMesh, bodies: &[&str], frame: Optio
         flow_error: prepared.flow_error.clone(),
         units: session.units().clone(),
         cycle,
+        beams,
+        beams_error: prepared.beams.as_ref().and_then(|b| b.as_ref().err().cloned()),
+        size: crate::scene::Show::DEFAULT.extent(base).diagonal(),
     })
 }
 
@@ -568,9 +590,14 @@ pub fn scene(plot: &Plot, style: Style, show: crate::scene::Show, t: &Tokens, se
         Kind::FluidFv(f) if f.normal.is_some() => Lighting::Unlit,
         // A lattice step's part is drawn as it is; its slices and lines carry the flow.
         Kind::Fluid(_) => Lighting::Lit,
-        _ if plot.contour.is_some() => Lighting::Contour,
+        _ if plot.contour.is_some() || plot.beams.is_some() => Lighting::Contour,
         _ => Lighting::Lit,
     };
+    if let Some(beams) = &plot.beams {
+        let stops = t.contour_stops();
+        let color = |band: Option<u32>| band.map_or(rgb(t.no_result), |k| bands_color(&stops, rgb(t.contour_over), &beams.bands, k));
+        beams.draw(&mut s, &plot.display, style, plot.size, &color, t.palette().mesh_edge);
+    }
     // Before the section, which cuts a finite-volume step's streamlines too.
     if let Some(flow) = &plot.flow {
         let stops = t.contour_stops();
