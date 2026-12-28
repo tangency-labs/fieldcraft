@@ -3918,6 +3918,10 @@ pub const FACES_MERGE: &[Field] = &[
         .req()
         .hint("Shift-click faces"),
 ];
+pub const FACES_MERGE_SAME_SURFACE: &[Field] = &[
+    text("name", "Name").help("The prefix of each merge's name: Name-1, Name-2, ….").hint("Same"),
+    reference("body", "Body", C::Body).help("The body whose faces on one surface are merged.").req(),
+];
 pub const FACE_ABSORB: &[Field] = &[
     text("name", "Name").help("The absorption's name (with From check: the prefix of each one's, Name-1, Name-2, …).").hint("Absorb"),
     group("face", "Face", FACE_ROW).help("The tiny or sliver face to absorb; leave empty with From check."),

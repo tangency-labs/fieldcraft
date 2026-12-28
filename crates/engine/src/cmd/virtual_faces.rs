@@ -26,6 +26,16 @@ pub const FACES_MERGE: CommandSpec = CommandSpec {
     run: merge,
 };
 
+pub const FACES_MERGE_SAME_SURFACE: CommandSpec = CommandSpec {
+    id: "geometry.faces.merge.same_surface",
+    label: "Merge Faces on One Surface",
+    params: r#"{"name"?: "Same", "body": "Base"} — merges, for meshing only as geometry.faces.merge does, every group of the body's faces that lie on one analytic surface (one plane, cylinder, cone, sphere or torus, the same within a millionth of the body's size) and touch along edges: a plane an exporter cut into strips, a hole in two halves. Each group goes into its largest face, which keeps its name so sets on it still select it, as a merge `<name>-1`, `<name>-2`, … (delete one with geometry.faces.merge.delete). Faces without an exact surface are left alone. A body with no such group is an error. The body loses its mesh (`replaced`); sets naming the other faces are `stale_sets`. Replies `merged` ([{name, faces, into}]). One undo step"#,
+    form: Some(super::forms::FACES_MERGE_SAME_SURFACE),
+    kind: CommandKind::Model,
+    requires: &[Requirement::Design],
+    run: merge_same_surface,
+};
+
 pub const FACES_MERGE_DELETE: CommandSpec = CommandSpec {
     id: "geometry.faces.merge.delete",
     label: "Delete Face Merge",
@@ -157,6 +167,43 @@ fn merge(s: &mut Session, p: &Value) -> Result<Value> {
         o.insert("brep_faces".into(), json!(brep));
     }
     Ok(reply)
+}
+
+/// `geometry.faces.merge.same_surface`: every group of faces of `body` on one analytic surface that
+/// touch along edges, each merged into its largest face as `<name>-1`, `<name>-2`, ….
+fn merge_same_surface(s: &mut Session, p: &Value) -> Result<Value> {
+    let name = match p.get("name") {
+        None => "Same".to_string(),
+        Some(_) => super::name(p)?.to_string(),
+    };
+    let body: String = super::req(p, "body")?;
+    let shape = s
+        .design
+        .as_deref()
+        .and_then(|d| d.body(&body))
+        .ok_or_else(|| EngineError::Params(format!("the open design has no body `{}`", body.chars().take(200).collect::<String>())))?
+        .clone();
+    let groups = shape.same_surface_groups()?;
+    if groups.is_empty() {
+        return Err(EngineError::Params(format!("body `{body}` has no faces on one surface that touch: nothing to merge")));
+    }
+    let areas = shape.face_areas()?;
+    let area = |f: &str| shape.faces_named(f).iter().map(|&i| areas.get(i as usize).copied().unwrap_or(0.0)).sum::<f64>();
+    let (mut merged, mut merges) = (Vec::new(), Vec::new());
+    for (k, faces) in groups.into_iter().enumerate() {
+        // The largest keeps its name (the first of equals), so sets on it still select it.
+        let into = faces.iter().fold(None::<&String>, |best, f| match best {
+            Some(b) if area(b) >= area(f) => Some(b),
+            _ => Some(f),
+        });
+        let Some(into) = into.cloned() else { continue };
+        let merge = format!("{name}-{}", k + 1);
+        s.model.add_face_merge(FaceMerge { name: merge.clone(), body: body.clone(), faces: faces.clone(), into: Some(into.clone()) })?;
+        merged.push(json!({"name": merge, "faces": faces, "into": into}));
+        merges.push(merge);
+    }
+    let features: Vec<String> = merges.iter().map(|m| format!("merge {m}")).collect();
+    reapply(s, &features, std::slice::from_ref(&body), json!({"body": body, "merged": merged}))
 }
 
 /// The faces to absorb, by body and name: the one named, or the small and sliver faces of the
@@ -417,6 +464,26 @@ mod tests {
         let seams = edges.iter().filter(|e| e.faces.len() == 2 && e.faces.iter().all(|&f| cylinder(f))).map(|e| e.name.clone()).collect();
         let rim = edges.iter().find(|e| e.faces.len() == 2 && e.faces.iter().filter(|&&f| cylinder(f)).count() == 1).unwrap().name.clone();
         (seams, rim)
+    }
+
+    /// Merging by rule finds the hole's two halves (one cylinder) and makes them one face that
+    /// keeps a half's name; a body with nothing on one surface left says so.
+    #[test]
+    fn faces_on_one_surface_merge_by_rule() {
+        let (mut s, dir) = halved_plate();
+        let body = s.design.as_ref().unwrap().bodies[0].name.clone();
+        let (before, old) = (faces(&s), halves(&s));
+        let r = s.execute("geometry.faces.merge.same_surface", &json!({"body": body})).unwrap();
+        let m = &r["merged"][0];
+        assert_eq!((r["merged"].as_array().unwrap().len(), m["name"].as_str()), (1, Some("Same-1")), "{r}");
+        let into = m["into"].as_str().unwrap().to_string();
+        assert!(old.contains(&into) && halves(&s) == vec![into], "{r}");
+        assert_eq!(faces(&s).len(), before.len() - 1);
+        let e = s.execute("geometry.faces.merge.same_surface", &json!({"body": body})).unwrap_err().to_string();
+        assert!(e.contains("nothing to merge"), "{e}");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(faces(&s), before);
+        std::fs::remove_dir_all(dir).ok();
     }
 
     /// Collapsing an edge between the hole's halves makes them one face, which keeps one half's

@@ -354,7 +354,7 @@ pub static CATALOGUE: &[Capability] = &[
         Geometry,
         "Clean up",
         "Mesh adjacent faces as one (virtual topology): a fillet in pieces, a face split by an imprint; the B-rep is unchanged",
-        &["geometry.faces.merge.delete"],
+        &["geometry.faces.merge.same_surface", "geometry.faces.merge.delete"],
     ),
     ready(
         "geometry.face.absorb",

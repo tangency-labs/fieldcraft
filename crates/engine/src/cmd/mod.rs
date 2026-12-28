@@ -139,6 +139,7 @@ pub static ALL: &[CommandSpec] = &[
     datum::PARTITION_SUPPRESS,
     datum::PARTITION_DELETE,
     virtual_faces::FACES_MERGE,
+    virtual_faces::FACES_MERGE_SAME_SURFACE,
     virtual_faces::FACES_MERGE_DELETE,
     virtual_faces::FACE_ABSORB,
     virtual_faces::EDGE_COLLAPSE,
