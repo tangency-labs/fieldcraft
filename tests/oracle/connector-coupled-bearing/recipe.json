@@ -1,0 +1,25 @@
+[
+ {"command": "model.units", "params": {"system": "mm-t-s-N-MPa"}},
+ {"command": "model.reference_point.create", "params": {"name": "Base", "xyz": [0, 0, 0]}},
+ {"command": "model.reference_point.create", "params": {"name": "Journal", "xyz": [0, 0, 0]}},
+ {"command": "model.boundary_condition.create", "params": {"name": "FixBase", "type": "fixed", "target": {"reference_point": "Base"}}},
+ {"command": "model.connector.create", "params": {
+  "name": "Bearing",
+  "kind": "bushing",
+  "first": {"reference_point": "Base"},
+  "second": {"reference_point": "Journal"},
+  "axis": [4, 3, 0],
+  "axis2": [0, 0, 1],
+  "stiffness_matrix": [
+   [1000, 0, 0, 0, 0, 0],
+   [0, 2000, 0, 0, 0, 20000],
+   [0, 0, 2000, 0, -20000, 0],
+   [0, 0, 0, 500000, 0, 0],
+   [0, 0, -20000, 0, 800000, 0],
+   [0, 20000, 0, 0, 0, 800000]
+  ]
+ }},
+ {"command": "model.load.create", "params": {"name": "Radial", "type": "force", "target": {"reference_point": "Journal"}, "vector": [432, -576, 960]}},
+ {"command": "model.step.create", "params": {"name": "Static", "procedure": {"type": "static"}, "boundary_conditions": ["FixBase"], "loads": ["Radial"]}},
+ {"command": "solve.static", "params": {"step": "Static"}, "id": "solve"}
+]
