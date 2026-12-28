@@ -45,26 +45,34 @@ pub struct Entry {
 
 /// What the event card offers after a command: nothing after a query or a failure, the next
 /// stage (Remesh while the mesh is out of date) after a change, Merge Nodes after a duplicate
-/// check found coincident nodes and no cracks, Remesh after one found cracks (touching parts
-/// meshed apart: merging their nodes cannot join faces that do not match), and the tool a thing
+/// check found coincident nodes and no cracks, a repair for cracked faces, and the tool a thing
 /// just made is for ([`MADE_FOR`]): the quad surface mesh after a midsurface, Partition after a
 /// datum plane. A datum axis or point is an input to other datums: nothing follows it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Follow {
     Nothing,
     Stage,
     MergeNodes,
-    Remesh,
+    /// The checked model's revision and the element labels of all reported crack faces,
+    /// empty when the list is incomplete. A later mesh can reuse the labels.
+    Cracks {
+        revision: u64,
+        elements: Arc<[u32]>,
+    },
     /// The catalogue entry of the tool the command's result is made for.
     Tool(&'static str),
 }
 
 impl Follow {
-    /// What follows `command`'s reply `v`, `changed` when it changed the model.
-    pub fn after(command: &str, v: &Value, changed: bool) -> Follow {
+    /// What follows `command`'s reply `v` at `revision`, `changed` when it changed the model.
+    pub fn after(command: &str, v: &Value, changed: bool, revision: u64) -> Follow {
         let found = |key: &str| v.pointer(&format!("/counts/{key}")).and_then(Value::as_u64).is_some_and(|n| n > 0);
         if command == MERGE_CHECK && found("cracks") {
-            Follow::Remesh
+            let labels = v["cracks"]
+                .as_array()
+                .filter(|faces| Some(faces.len() as u64) == v["counts"]["cracks"].as_u64())
+                .and_then(|faces| faces.iter().map(|face| u32::try_from(face["element"].as_u64()?).ok()).collect::<Option<Arc<[u32]>>>());
+            Follow::Cracks { revision, elements: labels.unwrap_or_default() }
         } else if command == MERGE_CHECK && found("coincident") {
             Follow::MergeNodes
         } else if let Some((_, tool)) = MADE_FOR.iter().find(|(made, _)| changed && *made == command) {
@@ -91,18 +99,31 @@ const MADE_FOR: [(&str, &str); 2] = [(MIDSURFACE, QUAD_SURFACE), ("geometry.datu
 const DATUM_INPUTS: [&str; 2] = ["geometry.datum.axis", "geometry.datum.point"];
 
 /// The event card's action.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Next {
     /// Start a command (its form, when it has parameters), named by `label`.
-    Start { command: &'static str, label: &'static str },
+    Start {
+        command: &'static str,
+        label: &'static str,
+    },
     /// Repeat the operation selected by the engine.
     Remesh,
+    CrackRemesh(fieldcraft_engine::CrackRemesh),
 }
 
 impl Next {
-    fn action(self, app: &ModelApp) -> (String, Option<String>) {
+    fn action(&self, app: &ModelApp) -> (String, Option<String>) {
         match self {
             Next::Start { label, .. } => (format!("Next: {label} →"), None),
+            Next::CrackRemesh(run) => {
+                let group = &run.bodies;
+                if let Some(action) =
+                    app.session.outdated_meshes().iter().find(|d| d.remesh.as_deref() == Some(group.as_slice())).and_then(remesh_action)
+                {
+                    return (action.0, Some(action.1));
+                }
+                (format!("Remesh {}", body_label(group)), Some(group.join(", ")))
+            }
             Next::Remesh => app
                 .session
                 .outdated_meshes()
@@ -114,14 +135,18 @@ impl Next {
     }
 }
 
-fn remesh_action(d: &fieldcraft_engine::OutdatedMesh) -> Option<(String, String)> {
-    let group = d.remesh.as_deref()?;
-    let bodies = match group {
+fn body_label(group: &[String]) -> String {
+    match group {
         [one] => one.clone(),
         [a, b] => format!("{a} and {b}"),
         [first, others @ ..] => format!("{first} + {} others", others.len()),
-        [] => return None,
-    };
+        [] => String::new(),
+    }
+}
+
+fn remesh_action(d: &fieldcraft_engine::OutdatedMesh) -> Option<(String, String)> {
+    let group = d.remesh.as_deref()?;
+    let bodies = body_label(group);
     if let Some(plan) = &d.updated_plan {
         let tip =
             format!("Remesh {} using the current saved plan “{plan}”. This may change existing partitions and mesh settings.", group.join(", "));
@@ -133,11 +158,11 @@ fn remesh_action(d: &fieldcraft_engine::OutdatedMesh) -> Option<(String, String)
 
 /// The latest command's next action ([`Follow`]).
 fn next(app: &mut ModelApp) -> Option<Next> {
-    let follow = app.feed.newest().next()?.follow;
+    let follow = &app.feed.newest().next()?.follow;
     match follow {
-        Follow::Nothing => None,
+        Follow::Cracks { revision, elements } if *revision == app.session.revision() => app.session.crack_remesh(elements).map(Next::CrackRemesh),
+        Follow::Nothing | Follow::Cracks { .. } => None,
         Follow::MergeNodes => Some(Next::Start { command: MERGE, label: crate::command_label(MERGE) }),
-        Follow::Remesh => app.session.remesh_for(None).is_ok().then_some(Next::Remesh),
         Follow::Tool(tool) => fieldcraft_engine::catalogue::find(tool).map(|c| Next::Start { command: c.id, label: c.label }),
         Follow::Stage => {
             let stages = app.setup_stages();
@@ -379,13 +404,18 @@ fn activity(app: &mut ModelApp, ui: &mut egui::Ui) {
         ui.label(egui::RichText::new("Nothing run yet: what each command does shows here.").color(t.text_dim));
         return;
     };
-    let action = next.map(|n| n.action(app));
+    let action = next.as_ref().map(|n| n.action(app));
+    let repair = match &latest.follow {
+        Follow::Cracks { revision, .. } if *revision != app.session.revision() => Some("Model changed. Run Check Duplicates again.".to_owned()),
+        Follow::Cracks { .. } if next.is_none() => Some(format!("{}\nChoose a repair for the cracked interface.", latest.line)),
+        _ => None,
+    };
     let actions: Vec<FeedAction> = action.iter().map(|(label, tip)| FeedAction { label, tooltip: tip.as_deref(), primary: true }).collect();
     let event = FeedEvent {
         tone: latest.tone,
         title: &latest.label,
         time: &crate::files::ago(latest.at.elapsed().as_secs()),
-        detail: &latest.line,
+        detail: repair.as_deref().unwrap_or(&latest.line),
         actions: &actions,
     };
     let clicked = components::feed_event(ui, &event);
@@ -397,6 +427,7 @@ fn activity(app: &mut ModelApp, ui: &mut egui::Ui) {
     let started = match (clicked, next) {
         (Some(0), Some(Next::Start { command, .. })) => app.start_button(command),
         (Some(0), Some(Next::Remesh)) => app.remesh(None),
+        (Some(0), Some(Next::CrackRemesh(run))) => app.run_mesher(&run.command, run.params),
         _ => Ok(()),
     };
     if let Err(e) = started {
@@ -487,7 +518,7 @@ fn history(app: &mut ModelApp, ui: &mut egui::Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::test_support::{click, frame, texts};
+    use crate::components::test_support::{click, flat, frame, texts};
     use serde_json::json;
 
     /// The feed keeps the newest [`MAX_FEED`] commands, newest first.
@@ -540,16 +571,150 @@ mod tests {
     }
 
     fn two_boxes(name: &str) -> (std::path::PathBuf, fieldcraft_engine::Session) {
-        let dir = crate::files::tests::temp(name);
-        let path = dir.join("boxes.solidcraft");
         let recipe = json!({"commands":[
             {"command":"solid.box","params":{"body_name":"Box","length":20,"width":10,"height":10}},
             {"command":"solid.split_body","params":{"body":"Box","plane":{"origin":[10,0,0],"normal":[1,0,0]}}}
         ]});
+        open_boxes(name, recipe)
+    }
+
+    fn open_boxes(name: &str, recipe: Value) -> (std::path::PathBuf, fieldcraft_engine::Session) {
+        let dir = crate::files::tests::temp(name);
+        let path = dir.join("boxes.solidcraft");
         std::fs::write(&path, fieldcraft_geometry::script_design(&recipe.to_string()).unwrap()).unwrap();
         let mut s = fieldcraft_engine::Session::default();
         s.execute("geometry.open", &json!({"path":path})).unwrap();
         (dir, s)
+    }
+
+    #[test]
+    fn cracks_between_blocks_leave_bar_remesh_in_checks() {
+        for outdated in [false, true] {
+            let (dir, mut s) = open_boxes(
+                "block-cracks",
+                json!({"commands":[
+                    {"command":"solid.box","params":{"body_name":"Bar","length":20,"width":10,"height":10,"corner":[100,0,0]}}
+                ]}),
+            );
+            s.execute("mesh.hex.generate", &json!({"body":"Bar","size":5})).unwrap();
+            for (body, x) in [("A", 0), ("B", 1)] {
+                let corners = [[x, 0, 0], [x + 1, 0, 0], [x + 1, 1, 0], [x, 1, 0], [x, 0, 1], [x + 1, 0, 1], [x + 1, 1, 1], [x, 1, 1]];
+                s.execute("mesh.block", &json!({"body":body,"kind":"hex8","corners":corners,"divisions":[1,1,1],"merge":0})).unwrap();
+            }
+            if outdated {
+                s.execute("mesh.size.set", &json!({"name":"Fine","size":2.5,"bodies":["Bar"]})).unwrap();
+            }
+            let mut app = ModelApp::new(s);
+            let report = app.run(MERGE_CHECK, json!({})).unwrap();
+            assert_eq!(report["counts"]["cracks"], 2);
+            let ctx = egui::Context::default();
+            crate::theme::apply(&ctx, true);
+            let shapes = frame(&ctx, WIDTH, vec![], |ui| activity(&mut app, ui));
+            let drawn = texts(&shapes);
+            assert!(!drawn.iter().any(|t| t.contains("Remesh")), "{drawn:?}");
+            assert!(drawn.iter().any(|t| t.contains("Choose a repair")), "{drawn:?}");
+            if outdated {
+                let before = ["A", "B"].map(|body| app.session.model.body_mesh(body));
+                click_action(&mut app, &ctx, checks, "Remesh Bar");
+                assert!(app.session.outdated_meshes().is_empty());
+                assert_eq!(["A", "B"].map(|body| app.session.model.body_mesh(body)), before);
+                assert_eq!(app.session.model.body_elements("Bar").len(), 128);
+            }
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    fn joint_cracks(name: &str) -> (std::path::PathBuf, fieldcraft_engine::Session) {
+        let (dir, mut s) = open_boxes(
+            name,
+            json!({"commands":[
+                {"command":"solid.box","params":{"body_name":"A","length":10,"width":10,"height":10}},
+                {"command":"solid.box","params":{"body_name":"B","length":10,"width":10,"height":10,"corner":[20,0,0],"operation":"new"}},
+                {"command":"solid.box","params":{"body_name":"Bar","length":20,"width":10,"height":10,"corner":[100,0,0],"operation":"new"}}
+            ]}),
+        );
+        s.execute("mesh.hex.generate", &json!({"bodies":["A","B"],"size":5})).unwrap();
+        let nodes = s.model.body_mesh("B").nodes;
+        s.execute("mesh.node.move", &json!({"nodes":nodes,"by":[-10,0,0],"on_geometry":false})).unwrap();
+        (dir, s)
+    }
+
+    #[test]
+    fn cracks_do_not_follow_reused_element_labels() {
+        let (dir, s) = joint_cracks("reused-labels");
+        let mut app = ModelApp::new(s);
+        let report = app.run(MERGE_CHECK, json!({})).unwrap();
+        assert_eq!(report["counts"]["cracks"], 8);
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, true);
+        let draw = |app: &mut ModelApp| texts(&frame(&ctx, WIDTH, vec![], |ui| activity(app, ui)));
+        // A read-only script leaves the report current.
+        app.run_script(&json!([{"command":"mesh.quality","params":{}}])).unwrap();
+        assert!(draw(&mut app).iter().any(|t| t == "Remesh A and B"));
+
+        // A script changes the model without replacing the check in Activity.
+        app.run_script(&json!([
+            {"command":"mesh.clear","params":{"bodies":["A","B"]}},
+            {"command":"mesh.hex.generate","params":{"body":"Bar","size":5}}
+        ]))
+        .unwrap();
+        assert_eq!(app.feed.newest().next().unwrap().command, MERGE_CHECK);
+        let bar = app.session.model.body_elements("Bar");
+        let cracks = report["cracks"].as_array().unwrap();
+        assert_eq!(cracks.len(), 8);
+        assert!(cracks.iter().all(|face| bar.contains(&u32::try_from(face["element"].as_u64().unwrap()).unwrap())));
+        let drawn = draw(&mut app);
+        assert!(!drawn.iter().any(|t| t.contains("Remesh")), "{drawn:?}");
+        assert!(!drawn.iter().any(|t| t.contains("crack faces")), "{drawn:?}");
+        assert!(drawn.iter().any(|t| t.contains("Run Check Duplicates again")), "{drawn:?}");
+
+        assert_eq!(app.run(MERGE_CHECK, json!({})).unwrap()["counts"]["cracks"], 0);
+        assert!(!draw(&mut app).iter().any(|t| t.contains("Run Check Duplicates again")));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn crack_action_replays_the_joint_mesh_despite_unrelated_warnings() {
+        for warning in ["none", "outdated", "blocked"] {
+            let (dir, mut s) = joint_cracks("joint-cracks");
+            if warning == "blocked" {
+                s.execute("mesh.shell", &json!({"body":"Bar","size":5})).unwrap();
+                let face = s.design.as_ref().unwrap().body("Bar").unwrap().faces()[0].name.clone();
+                s.execute("mesh.seed.face", &json!({"faces":[{"body":"Bar","face":face}],"count":4})).unwrap();
+            } else {
+                s.execute("mesh.hex.generate", &json!({"body":"Bar","size":5})).unwrap();
+                if warning == "outdated" {
+                    s.execute("mesh.size.set", &json!({"name":"Fine","size":2.5,"bodies":["Bar"]})).unwrap();
+                }
+            }
+            let bar = s.model.body_mesh("Bar");
+            let warnings = s.outdated_meshes().to_vec();
+            assert_eq!(warnings.len(), usize::from(warning != "none"));
+            assert_eq!(warnings.first().is_some_and(|d| d.remesh.is_none()), warning == "blocked");
+            let mut app = ModelApp::new(s);
+            assert_eq!(app.run(MERGE_CHECK, json!({})).unwrap()["counts"]["cracks"], 8);
+            let ctx = egui::Context::default();
+            crate::theme::apply(&ctx, true);
+            click_action(&mut app, &ctx, activity, "Remesh A and B");
+            assert_eq!(app.session.journal.last().unwrap().1["bodies"], json!(["A", "B"]));
+            assert_eq!(app.session.model.body_mesh("Bar"), bar);
+            assert_eq!(app.session.outdated_meshes(), warnings);
+            assert_eq!(app.run(MERGE_CHECK, json!({})).unwrap()["counts"]["cracks"], 0);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    fn click_action(app: &mut ModelApp, ctx: &egui::Context, draw: fn(&mut ModelApp, &mut egui::Ui), label: &str) {
+        let shapes = frame(ctx, WIDTH, vec![], |ui| draw(app, ui));
+        let at = flat(&shapes)
+            .into_iter()
+            .find_map(|s| match s {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() / 2.),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("expected {label} in {:?}", texts(&shapes)));
+        frame(ctx, WIDTH, click(at), |ui| draw(app, ui));
+        app.wait_loaded();
     }
 
     #[test]
@@ -617,12 +782,15 @@ mod tests {
         assert!(app.run("mesh.node.add", json!({"label": 0, "xyz": [0, 0, 0]})).is_err());
         assert_eq!(next(&mut app), None, "no Next after a failure");
         let found = json!({"counts": {"coincident": 2, "cracks": 0, "duplicate_elements": 0, "free_edges": 0}});
-        assert_eq!(Follow::after(MERGE_CHECK, &found, false), Follow::MergeNodes);
+        let revision = app.session.revision();
+        assert_eq!(Follow::after(MERGE_CHECK, &found, false, revision), Follow::MergeNodes);
         let clean = json!({"counts": {"coincident": 0, "cracks": 0, "duplicate_elements": 0, "free_edges": 0}});
-        assert_eq!(Follow::after(MERGE_CHECK, &clean, false), Follow::Nothing);
-        let cracked = json!({"counts": {"coincident": 20, "cracks": 36, "duplicate_elements": 0, "free_edges": 0}});
-        assert_eq!(Follow::after(MERGE_CHECK, &cracked, false), Follow::Remesh, "cracks are remeshed, not merged");
-        assert_eq!(Follow::after(MIDSURFACE, &json!({}), true), Follow::Tool(QUAD_SURFACE));
+        assert_eq!(Follow::after(MERGE_CHECK, &clean, false, revision), Follow::Nothing);
+        let mut cracked = json!({"counts": {"coincident": 20, "cracks": 36}, "cracks": [{"element":7,"face":2},{"element":9,"face":1}]});
+        assert_eq!(Follow::after(MERGE_CHECK, &cracked, false, revision), Follow::Cracks { revision, elements: Arc::default() });
+        cracked["counts"]["cracks"] = json!(2);
+        assert_eq!(Follow::after(MERGE_CHECK, &cracked, false, revision), Follow::Cracks { revision, elements: Arc::from([7, 9]) });
+        assert_eq!(Follow::after(MIDSURFACE, &json!({}), true, revision), Follow::Tool(QUAD_SURFACE));
         assert!(fieldcraft_engine::catalogue::find(QUAD_SURFACE).is_some_and(|c| c.command() == Some("mesh.shell")));
         // A datum plane is made to partition by; an axis or a point to make other datums.
         app.run("geometry.datum", json!({"name": "Mid", "by": {"type": "offset", "plane": "yz", "offset": 15}})).unwrap();

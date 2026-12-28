@@ -1249,7 +1249,7 @@ impl ModelApp {
                 } else {
                     self.set_status(line.clone(), false);
                 }
-                self.record(id, label, line, tone, study::Follow::after(id, v, changed));
+                self.record(id, label, line, tone, study::Follow::after(id, v, changed, self.session.revision()));
             }
             Err(e) => {
                 let message = self.in_words(&e.message);
@@ -5577,7 +5577,7 @@ mod tests {
         app.run_dialog().unwrap();
         let line = app.feed.newest().next().map(|e| e.line.clone()).unwrap_or_default();
         assert!(line.starts_with("Case › Mid: 6 surfaces, ") && line.ends_with(", 2 mm"), "{line}");
-        assert_eq!(app.feed.newest().next().map(|e| e.follow), Some(study::Follow::Tool("mesh.shell.quad")));
+        assert_eq!(app.feed.newest().next().map(|e| &e.follow), Some(&study::Follow::Tool("mesh.shell.quad")));
         assert_eq!(app.default_name("geometry.midsurface").as_deref(), Some("Mid-2"));
     }
 
