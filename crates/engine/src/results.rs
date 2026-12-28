@@ -1265,7 +1265,10 @@ pub fn field_values(model: &Model, r: &StepResult, field: Field, pick: Pick) -> 
             _ => Err(unavailable()),
         },
         Field::ContactPressure | Field::ContactGap | Field::ContactStatus | Field::ContactShear | Field::ContactSlip => match r.kind() {
-            Kind::Static(s) if !s.contacts.is_empty() => Ok(contact_values(&s.nodes, frame_fields.map_or(&s.contacts, |f| &f.contacts), field)),
+            Kind::Static(s) => {
+                let contacts = frame_fields.map_or(&s.contacts, |f| &f.contacts);
+                if contacts.is_empty() { Err(unavailable()) } else { Ok(contact_values(&s.nodes, contacts, field)) }
+            }
             _ => Err(unavailable()),
         },
         Field::PlasticStrain => match r.kind() {

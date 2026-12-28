@@ -29,8 +29,8 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session, StepResult};
 pub(crate) const MAX_TOP_EXTREMES: usize = 100;
 
 /// Maximum number of stored frames scanned by `frame: "all"`.
-/// Matches the multi-frame step history cap so one query cannot scan an unbounded trace.
-pub(crate) const MAX_SCAN_FRAMES: usize = 10_000;
+/// Derived from [`fieldcraft_model::steps::MAX_FRAMES`] so the two cannot drift.
+pub(crate) const MAX_SCAN_FRAMES: usize = fieldcraft_model::steps::MAX_FRAMES as usize;
 
 /// Maximum number of adjacent element labels listed per extreme (`element_count` always gives
 /// the full count).
@@ -1950,5 +1950,90 @@ mod tests {
         }));
         let err_nl = build_scan_plan(&nl, "NL", Field::VonMises, FrameSpec::Default, None).unwrap_err().to_string();
         assert!(err_nl.contains("frame: \"all\"") && err_nl.contains("frame: 0"), "nonlinear default refusal: {err_nl}");
+    }
+
+    #[test]
+    fn nonlinear_frame_only_contacts_are_evaluated_when_final_omits_them() {
+        let contact = fieldcraft_solver::contact::ContactResult {
+            name: "Pair".into(),
+            nodes: vec![1],
+            pressure: vec![12.5],
+            multiplier: vec![12.5],
+            shear: Vec::new(),
+            slip: Vec::new(),
+            gap: vec![Some(0.0)],
+            status: vec![fieldcraft_solver::contact::Status::Closed],
+            force: [0.0, 0.0, 12.5],
+            normal_force: 12.5,
+            penetration: 0.0,
+            augmentations: 0,
+        };
+        let nl = StepResult::Implicit(fieldcraft_solver::StepResult::Static(fieldcraft_solver::StaticResult {
+            step: "NL".into(),
+            nodes: vec![1],
+            displacement: vec![[0.1, 0.0, 0.0]],
+            rotation: Vec::new(),
+            reaction: Vec::new(),
+            reaction_moment: Vec::new(),
+            stress: Vec::new(),
+            von_mises: Vec::new(),
+            elements: Vec::new(),
+            shells: Vec::new(),
+            beams: Vec::new(),
+            reference_points: Vec::new(),
+            applied_total: [0.0; 3],
+            reaction_total: [0.0; 3],
+            stats: fieldcraft_solver::Stats::default(),
+            warnings: Vec::new(),
+            table_ranges: Vec::new(),
+            temperature: None,
+            nonlinear: Some(fieldcraft_solver::nonlinear::History {
+                increments: vec![fieldcraft_solver::nonlinear::Increment {
+                    number: 1,
+                    load_factor: 1.0,
+                    size: 1.0,
+                    iterations: Vec::new(),
+                    converged: true,
+                    cutback: None,
+                    negative_pivots: 0,
+                    augmentations: 0,
+                }],
+                frames: vec![
+                    fieldcraft_solver::nonlinear::Frame {
+                        load_factor: 0.5,
+                        displacement: vec![[0.05, 0.0, 0.0]],
+                        reaction: Vec::new(),
+                        reference_points: Vec::new(),
+                        stress: Vec::new(),
+                        contacts: vec![contact],
+                        plastic_strain: Vec::new(),
+                        element_plastic_strain: Vec::new(),
+                    },
+                    fieldcraft_solver::nonlinear::Frame {
+                        load_factor: 1.0,
+                        displacement: vec![[0.1, 0.0, 0.0]],
+                        reaction: Vec::new(),
+                        reference_points: Vec::new(),
+                        stress: Vec::new(),
+                        contacts: Vec::new(),
+                        plastic_strain: Vec::new(),
+                        element_plastic_strain: Vec::new(),
+                    },
+                ],
+                ..fieldcraft_solver::nonlinear::History::default()
+            }),
+            contacts: Vec::new(),
+            plastic_strain: Vec::new(),
+        }));
+        let model = Model::default();
+        let resolved = resolve_field(&model, &nl, "NL", &json!({"field": "contact_pressure"})).unwrap();
+        assert_eq!(resolved, Field::ContactPressure);
+        let plan = build_scan_plan(&nl, "NL", Field::ContactPressure, FrameSpec::All, None).unwrap();
+        assert_eq!(plan.frames, vec![Some(0)]);
+        assert_eq!(plan.frames_skipped, 1);
+        let values = field_values(&model, &nl, Field::ContactPressure, Pick { mode: 1, frame: Some(0) }).unwrap();
+        assert_eq!(values, vec![12.5]);
+        let err = build_scan_plan(&nl, "NL", Field::ContactPressure, FrameSpec::Default, None).unwrap_err().to_string();
+        assert!(err.contains("frame: \"all\"") && err.contains("frame: 0"), "nonlinear contact default refusal: {err}");
     }
 }
