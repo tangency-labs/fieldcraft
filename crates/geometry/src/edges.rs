@@ -244,14 +244,29 @@ impl Shape {
     /// judged on exact normals only.
     pub fn edge_turn(&self, name: &str) -> Result<EdgeTurn> {
         let (mesh, edges) = self.measured_edges()?;
-        let Some((i, edge)) = edges.iter().enumerate().find(|(_, e)| e.name == name) else {
+        let Some(i) = edges.iter().position(|e| e.name == name) else {
             return Err(Error::Invalid(format!("body `{}` has no edge `{name}`", self.name)));
         };
+        self.turn_of(&mesh, &edges, &self.face_surfaces()?, i)
+    }
+
+    /// The edges with [`Shape::edge_turn`] of each (an error where it has none), from one
+    /// tessellation.
+    pub(crate) fn edge_turns(&self) -> Result<Vec<(Edge, Result<EdgeTurn>)>> {
+        let (mesh, edges) = self.measured_edges()?;
+        let surfaces = self.face_surfaces()?;
+        let turns: Vec<Result<EdgeTurn>> = (0..edges.len()).map(|i| self.turn_of(&mesh, &edges, &surfaces, i)).collect();
+        Ok(edges.into_iter().zip(turns).collect())
+    }
+
+    /// [`Shape::edge_turn`] of edge `i` of `edges`, placed on `mesh`.
+    fn turn_of(&self, mesh: &SurfaceMesh, edges: &[Edge], surfaces: &[Option<FaceSurface>], i: usize) -> Result<EdgeTurn> {
+        let Some(edge) = edges.get(i) else { return Err(Error::Invalid(format!("body `{}` has no edge {i}", self.name))) };
+        let name = edge.name.as_str();
         let (a, b) = match edge.faces.as_slice() {
             [a, b] if a != b => (*a, *b),
             _ => return Err(Error::Invalid(format!("edge `{name}` of body `{}` bounds one face only (a seam or an open edge)", self.name))),
         };
-        let surfaces = self.face_surfaces()?;
         let exact = |f: u32| surfaces.get(f as usize).copied().flatten();
         let (Some(sa), Some(sb)) = (exact(a), exact(b)) else {
             return Err(Error::Invalid(format!(
@@ -269,7 +284,7 @@ impl Shape {
         }
         // The surfaces' normals are known up to sign: the faces' own triangles beside the edge
         // say whether one folds back over the other (π less the angle between them).
-        if !same_side(&mesh, i, a, b) {
+        if !same_side(mesh, i, a, b) {
             turn = std::f64::consts::PI - turn;
         }
         Ok(EdgeTurn { faces: [self.face_label(a), self.face_label(b)], turn })

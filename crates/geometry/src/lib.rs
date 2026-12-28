@@ -33,6 +33,7 @@ pub mod instances;
 pub mod midsurface;
 pub mod partition;
 pub mod places;
+pub mod recognise;
 pub mod sample;
 #[cfg(feature = "scripts")]
 mod script;
