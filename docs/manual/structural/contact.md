@@ -299,6 +299,16 @@ committed when an increment converges.
 out of their weighted gap (an offset: strain-free, the nodes are not moved), `refuse` stops naming
 the node and the depth.
 
+**Facets and small fits.** Linear faces cut a curved surface into straight facets. A facet over an
+angle θ of a circle of radius R lies on average R θ²/12 inside its arc, so the facets of a pin with
+the coarser mesh start R (θ_pin² − θ_bore²)/12 away from those of its bore, though the two circles
+are the same. A shrink fit or a clearance of that size is lost in the gap: 37 % of an interference
+of 1.2·10⁻³ R at 24 divisions of a quarter bore against 16 of the pin, and all of it at 12 against
+8. A nonlinear static step warns when at least half of the secondary nodes that face the main
+surface start with a gap smaller than the facets there are deep. Use quadratic elements, the same
+divisions on both sides, or the finer mesh on the inner part (its facets overlap, and `adjust` takes
+that out).
+
 ## Algorithm
 
 **Explicit dynamics**, every increment ([explicit dynamics](explicit-dynamics.md)):

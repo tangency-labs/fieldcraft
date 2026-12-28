@@ -72,7 +72,9 @@
 //! **Initial overclosure.** Before the step, nodes whose gap starts negative are reported:
 //! `adjust` (the default) takes the initial overclosure out of their gap (an offset of the
 //! weighted gap: strain-free, the nodes are not moved), `refuse` refuses the step naming the
-//! first node and its depth.
+//! first node and its depth. Gaps are left as they are. When half or more of the facing nodes
+//! start apart by less than the depth of the linear facets there, a warning says that the gap may
+//! come from the meshes alone ([`Interface::facet_gap`]).
 //!
 //! **Node normal.** A secondary node's normal is the sum of its overlaps' projection normals
 //! weighted by its support, Σ ∫ Φ_A n dA, normalised (in small sliding the reference pairs'
@@ -133,7 +135,9 @@ use fieldcraft_fem::mortar::{
     FACE_NODES, FaceSample, Sample, alpha, dot as dot_t, edge_area_vector, face_area_vector, facet_points, facet_vertices, facets, integrate,
     integrate_edges, integrate_faces, integrate_facet, interpolate_fixed, reversed, sub, vertex_weights,
 };
-use fieldcraft_model::{Contact, ContactSurfaces, ElementEdge, ElementFace, ElementKind, Extent, Friction, InitialPenetration, Model, Resolved};
+use fieldcraft_model::{
+    BEARING_MIN_SEGMENTS, Contact, ContactSurfaces, ElementEdge, ElementFace, ElementKind, Extent, Friction, InitialPenetration, Model, Resolved,
+};
 use fieldcraft_parallel as parallel;
 use serde::Serialize;
 
@@ -858,6 +862,59 @@ fn quadratic_terms(xs: &[Vec3], xm: &[Vec3], pressure: Option<&[f64]>) -> Option
     Some((gradient, hessian))
 }
 
+/// Per face, how far the curved surface it is a facet of lies from it: the rise L φ / 8 of an arc
+/// over its longest such edge, of length L with surface normals an angle φ apart at its ends
+/// (R (1 − cos(φ/2)) with L = R φ, to second order). A corner's normal is the mean over the
+/// faces around it that belong to the same smooth surface: those no further from this face's
+/// than two neighbours on the coarsest circle a bearing may be meshed with
+/// ([`BEARING_MIN_SEGMENTS`]); past that they meet at an edge of the part. Zero for quadratic
+/// faces, which follow the surface, and on flat ones.
+fn facet_depths(mesh: &Mesh, faces: &[Face]) -> Vec<f64> {
+    let smooth = libm::cos(2.0 * std::f64::consts::PI / f64::from(BEARING_MIN_SEGMENTS)) - ROUND_OFF;
+    let zero = vec![0.0; mesh.dofs()];
+    let positions: Vec<Vec<Vec3>> = faces.iter().map(|f| Interface::corners(mesh, &zero, f)).collect();
+    let areas: Vec<Option<Vec3>> = faces.iter().zip(&positions).map(|(f, x)| area_of(f.extent, x)).collect();
+    let normals: Vec<Option<Vec3>> = areas.iter().map(|a| a.and_then(unit)).collect();
+    let mut around: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (i, f) in faces.iter().enumerate() {
+        for n in &f.nodes {
+            around.entry(*n).or_default().push(i);
+        }
+    }
+    let one = |(i, f): (usize, &Face)| -> f64 {
+        let (Some(x), Some(Some(own))) = (positions.get(i), normals.get(i)) else { return 0.0 };
+        if f.nodes.len() > 4 {
+            return 0.0;
+        }
+        let corner: Vec<Option<Vec3>> = f
+            .nodes
+            .iter()
+            .map(|n| {
+                let mut sum = [0.0; 3];
+                for j in around.get(n).into_iter().flatten() {
+                    if let (Some(Some(a)), Some(Some(b))) = (areas.get(*j), normals.get(*j))
+                        && dot(*own, *b) >= smooth
+                    {
+                        (0..3).for_each(|k| sum[k] += a[k]);
+                    }
+                }
+                unit(sum)
+            })
+            .collect();
+        let next = |k: usize| (k + 1) % x.len().max(1);
+        (0..x.len())
+            .filter_map(|k| {
+                let (p, q, Some(a), Some(b)) = (x.get(k)?, x.get(next(k))?, *corner.get(k)?, *corner.get(next(k))?) else { return None };
+                let length = norm([0, 1, 2].map(|c| q[c] - p[c]));
+                // The angle from the chord between the unit normals: accurate for small angles.
+                let angle = 2.0 * libm::asin((0.5 * norm([0, 1, 2].map(|c| b[c] - a[c]))).min(1.0));
+                Some(length * angle / 8.0)
+            })
+            .fold(0.0, f64::max)
+    };
+    faces.iter().enumerate().map(one).collect()
+}
+
 /// The variables of a face pair: secondary corners at 0, main corners from 12.
 fn variables<T: Real>(xs: &[Vec3], xm: &[Vec3], var: impl Fn(f64, usize) -> T) -> (Vec<[T; 3]>, Vec<[T; 3]>) {
     let s = xs.iter().enumerate().map(|(i, x)| [0, 1, 2].map(|k| var(x[k], 3 * i + k))).collect();
@@ -994,6 +1051,7 @@ impl Interface {
                 deepest = (depth, label);
             }
         }
+        warnings.extend(self.facet_gap(mesh, &pairs, &gaps, &normalization, ROUND_OFF * scale));
         if count > 0 {
             warnings.push(format!(
                 "contact `{}`: {count} node(s) start inside the main surface (deepest node {}, {:.4e}); their initial overclosure is taken out of the gap",
@@ -1001,6 +1059,41 @@ impl Interface {
             ));
         }
         Ok(self)
+    }
+
+    /// A warning when the surfaces start apart by no more than the depth of their own facets, at
+    /// half or more of the nodes that face the main surface (one that follows it, not a roller on
+    /// a flat). Two meshes of one curved surface with different divisions leave such a gap, and
+    /// a fit or a clearance as small is lost in it. Gaps up to `touching` are closed.
+    fn facet_gap(&self, mesh: &Mesh, pairs: &[Vec<Found>], gaps: &[Option<f64>], area: &Normalization, touching: f64) -> Option<String> {
+        let (secondary, main) = (facet_depths(mesh, &self.secondary), facet_depths(mesh, &self.main));
+        let mut depth = vec![0.0f64; self.nodes.len()];
+        for ((f, own), found) in self.secondary.iter().zip(&secondary).zip(pairs) {
+            let deepest = found.iter().filter_map(|p| main.get(p.main)).fold(*own, |d, m| d.max(*m));
+            for n in &f.nodes {
+                if let Some(d) = self.nodes.binary_search(n).ok().and_then(|i| depth.get_mut(i)) {
+                    *d = d.max(deepest);
+                }
+            }
+        }
+        let (mut facing, mut count, mut widest) = (0usize, 0usize, (0.0f64, 0.0f64));
+        for (i, (g, d)) in gaps.iter().zip(&depth).enumerate() {
+            let (Some(g), Some((a, _, _))) = (g, area.at(i)) else { continue };
+            facing += 1;
+            let gap = g / a;
+            if gap > touching && gap <= *d {
+                count += 1;
+                if gap > widest.0 {
+                    widest = (gap, *d);
+                }
+            }
+        }
+        (count > 0 && 2 * count >= facing).then(|| {
+            format!(
+                "contact `{}`: {count} of the {facing} nodes facing the main surface start with a gap (up to {:.4e}) smaller than the depth of the facets there ({:.4e}): straight facets of different size leave such a gap between curved surfaces that touch, and a fit or clearance as small is lost in it; use quadratic elements, the same divisions on both sides, or the finer mesh on the inner part",
+                self.name, widest.0, widest.1
+            )
+        })
     }
 
     fn corners(mesh: &Mesh, u: &[f64], f: &Face) -> Vec<Vec3> {
