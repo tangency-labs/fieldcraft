@@ -6,7 +6,7 @@ Every entry is a toolbar button. **Ready** entries run their command; **coming s
 shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,
 the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
-137 ready, 45 coming soon.
+138 ready, 44 coming soon.
 
 ## Geometry
 
@@ -216,7 +216,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Files | Import VTU — Open an external result grid or PVD time series and keep it with the model | ready | `results.import.vtu`, `results.external.view` |
 | Media | Save Image — Write the view as a PNG image | ready | `view.image.save` |
 | Media | Export Animation — Draw a saved render picture by picture into a video | ready | `results.export.animation`, `results.render.save`, `results.render.delete` |
-| Report | Report — A report of the model and its results | coming soon (M9) |  |
+| Report | Report — A report of the model and its results | ready | `results.report` |
 | Report | Compare Runs — Compare the results of two runs | coming soon (M9) |  |
 | Report | Results Library — Keep and reuse results | coming soon (M9) |  |
 

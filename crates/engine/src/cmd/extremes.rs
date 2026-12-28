@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use fieldcraft_model::units::{DisplaySystem, Quantity};
 use fieldcraft_model::{Entity, GeometryRef, Model, Set};
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::path::current_result;
@@ -51,10 +52,163 @@ pub const EXTREMES: CommandSpec = CommandSpec {
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FrameSpec {
+pub(crate) enum FrameSpec {
     Default,
     Index(usize),
     All,
+}
+
+/// A displayed scalar extreme value: either a finite number in display units or `+infinity`
+/// (for unstressed safety factor or infinite fatigue life).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ExtremeValue {
+    Finite(f64),
+    Infinity,
+}
+
+impl ExtremeValue {
+    pub(crate) fn to_json(self) -> Value {
+        match self {
+            ExtremeValue::Finite(v) => json!(v),
+            ExtremeValue::Infinity => json!("infinity"),
+        }
+    }
+}
+
+impl Serialize for ExtremeValue {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        match *self {
+            ExtremeValue::Finite(v) => serializer.serialize_f64(v),
+            ExtremeValue::Infinity => serializer.serialize_str("infinity"),
+        }
+    }
+}
+
+/// One localized field extreme (max, min, or top-N hotspot) already expressed in display units.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct LocatedExtreme {
+    pub value: ExtremeValue,
+    pub node: u32,
+    pub xyz: [f64; 3],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deformed_xyz: Option<[f64; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bodies: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub faces: Vec<String>,
+    pub elements: Vec<u32>,
+    pub element_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub load_factor: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frequency: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<usize>,
+}
+
+impl LocatedExtreme {
+    pub(crate) fn to_json(&self) -> Value {
+        let mut obj = Map::new();
+        obj.insert("value".into(), self.value.to_json());
+        obj.insert("node".into(), json!(self.node));
+        obj.insert("xyz".into(), json!(self.xyz));
+        if let Some(def) = self.deformed_xyz {
+            obj.insert("deformed_xyz".into(), json!(def));
+        }
+        if let Some(body) = &self.body {
+            obj.insert("body".into(), json!(body));
+        }
+        if !self.bodies.is_empty() {
+            obj.insert("bodies".into(), json!(self.bodies));
+        }
+        if !self.faces.is_empty() {
+            obj.insert("faces".into(), json!(self.faces));
+        }
+        obj.insert("elements".into(), json!(self.elements));
+        obj.insert("element_count".into(), json!(self.element_count));
+        if let Some(k) = self.frame {
+            obj.insert("frame".into(), json!(k));
+        }
+        if let Some(t) = self.time {
+            obj.insert("time".into(), json!(t));
+        }
+        if let Some(lf) = self.load_factor {
+            obj.insert("load_factor".into(), json!(lf));
+        }
+        if let Some(hz) = self.frequency {
+            obj.insert("frequency".into(), json!(hz));
+        }
+        if let Some(m) = self.mode {
+            obj.insert("mode".into(), json!(m));
+        }
+        Value::Object(obj)
+    }
+}
+
+/// Unit labels for a localized extremes summary.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct ExtremesUnits {
+    pub value: Option<String>,
+    pub xyz: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frequency: Option<String>,
+}
+
+impl ExtremesUnits {
+    pub(crate) fn to_json(&self) -> Value {
+        let mut u = Map::new();
+        u.insert("value".into(), json!(self.value));
+        u.insert("xyz".into(), json!(self.xyz));
+        if let Some(t) = &self.time {
+            u.insert("time".into(), json!(t));
+        }
+        if let Some(hz) = &self.frequency {
+            u.insert("frequency".into(), json!(hz));
+        }
+        Value::Object(u)
+    }
+}
+
+/// Structured localized field extremes returned by [`compute_extremes`] and reused by
+/// `results.report`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct FieldExtremes {
+    pub step: String,
+    pub field: String,
+    pub field_title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub set: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(skip_serializing)]
+    pub scanned_all: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frames_evaluated: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frames_total: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<usize>,
+    pub max: LocatedExtreme,
+    pub min: LocatedExtreme,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub top_max: Vec<LocatedExtreme>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub top_min: Vec<LocatedExtreme>,
+    pub count: u64,
+    pub evaluated: u64,
+    pub mean: ExtremeValue,
+    pub units: ExtremesUnits,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -252,7 +406,7 @@ fn check_supported(result: &StepResult) -> Result<()> {
     }
 }
 
-fn is_supported(result: &StepResult) -> bool {
+pub(crate) fn is_supported(result: &StepResult) -> bool {
     check_supported(result).is_ok()
 }
 
@@ -1058,9 +1212,9 @@ fn express_xyz(display: &DisplaySystem, si: [f64; 3], what: &str) -> Result<[f64
     ])
 }
 
-fn format_field_value(field: Field, result: &StepResult, si: f64, display: &DisplaySystem) -> Result<Value> {
+fn express_field_value(field: Field, result: &StepResult, si: f64, display: &DisplaySystem) -> Result<ExtremeValue> {
     if si == f64::INFINITY && allows_infinity(field) {
-        return Ok(json!("infinity"));
+        return Ok(ExtremeValue::Infinity);
     }
     if !si.is_finite() {
         return Err(EngineError::Params(format!("field `{}` produced a non-finite value ({si})", field.id())));
@@ -1069,10 +1223,10 @@ fn format_field_value(field: Field, result: &StepResult, si: f64, display: &Disp
     if !shown.is_finite() {
         return Err(EngineError::Params(format!("displayed value of `{}` overflows the selected units", field.id())));
     }
-    Ok(json!(shown))
+    Ok(ExtremeValue::Finite(shown))
 }
 
-fn format_pick(
+fn locate_pick(
     cand: &Candidate,
     field: Field,
     result: &StepResult,
@@ -1081,105 +1235,107 @@ fn format_pick(
     scoped_body: Option<&str>,
     mode: usize,
     display: &DisplaySystem,
-) -> Result<Value> {
+) -> Result<LocatedExtreme> {
     let si_xyz = node_xyz(model, cand.node)?;
     let xyz = express_xyz(display, si_xyz, "xyz")?;
-    let value = format_field_value(field, result, cand.value, display)?;
+    let value = express_field_value(field, result, cand.value, display)?;
     let adj = adjacency.get(&cand.node).ok_or_else(|| EngineError::Internal {
         command: "results.extremes".into(),
         message: format!("missing adjacency record for node {}", cand.node),
     })?;
 
-    let mut obj = Map::new();
-    obj.insert("value".into(), value);
-    obj.insert("node".into(), json!(cand.node));
-    obj.insert("xyz".into(), json!(xyz));
-
-    if let Some(u) = physical_displacement(result, cand.node_idx, cand.frame)? {
+    let deformed_xyz = if let Some(u) = physical_displacement(result, cand.node_idx, cand.frame)? {
         let def_si = [si_xyz[0] + u[0], si_xyz[1] + u[1], si_xyz[2] + u[2]];
-        if def_si.iter().all(|c| c.is_finite()) {
-            obj.insert("deformed_xyz".into(), json!(express_xyz(display, def_si, "deformed_xyz")?));
-        }
-    }
+        if def_si.iter().all(|c| c.is_finite()) { Some(express_xyz(display, def_si, "deformed_xyz")?) } else { None }
+    } else {
+        None
+    };
 
-    if !adj.bodies.is_empty() {
+    let (body, bodies) = if !adj.bodies.is_empty() {
         let primary = scoped_body
             .filter(|b| adj.bodies.contains(*b))
             .map(str::to_string)
             .or_else(|| adj.bodies.iter().next().cloned())
             .ok_or_else(|| EngineError::Internal { command: "results.extremes".into(), message: "empty bodies set".into() })?;
-        obj.insert("body".into(), json!(primary));
-        if adj.bodies.len() > 1 {
-            obj.insert("bodies".into(), json!(adj.bodies.iter().collect::<Vec<_>>()));
-        }
-    }
-    if !adj.faces.is_empty() {
-        obj.insert("faces".into(), json!(adj.faces.iter().collect::<Vec<_>>()));
-    }
-    obj.insert("elements".into(), json!(adj.elements));
-    obj.insert("element_count".into(), json!(adj.element_count));
+        let extra = if adj.bodies.len() > 1 { adj.bodies.iter().cloned().collect() } else { Vec::new() };
+        (Some(primary), extra)
+    } else {
+        (None, Vec::new())
+    };
+    let faces: Vec<String> = adj.faces.iter().cloned().collect();
 
+    let (mut frame, mut time, mut load_factor, mut frequency, mut governing_mode) = (None, None, None, None, None);
     match governing_meta(result, cand.frame, mode)? {
         GoverningMeta::None => {}
-        GoverningMeta::Nonlinear { frame, load_factor } => {
-            if let Some(k) = frame {
-                obj.insert("frame".into(), json!(k));
-            }
-            if let Some(lf) = load_factor {
-                obj.insert("load_factor".into(), json!(lf));
-            }
+        GoverningMeta::Nonlinear { frame: k, load_factor: lf } => {
+            frame = k;
+            load_factor = lf;
         }
-        GoverningMeta::Explicit { frame, time } | GoverningMeta::Heat { frame, time } => {
-            obj.insert("frame".into(), json!(frame));
-            obj.insert("time".into(), json!(express_checked(display, Quantity::Time, time, "time")?));
+        GoverningMeta::Explicit { frame: k, time: t } | GoverningMeta::Heat { frame: k, time: t } => {
+            frame = Some(k);
+            time = Some(express_checked(display, Quantity::Time, t, "time")?);
         }
-        GoverningMeta::Harmonic { frame, frequency } => {
-            obj.insert("frame".into(), json!(frame));
-            obj.insert("frequency".into(), json!(express_checked(display, Quantity::Frequency, frequency, "frequency")?));
+        GoverningMeta::Harmonic { frame: k, frequency: hz } => {
+            frame = Some(k);
+            frequency = Some(express_checked(display, Quantity::Frequency, hz, "frequency")?);
         }
-        GoverningMeta::Frequency { mode, frequency } | GoverningMeta::Cavity { mode, frequency } => {
-            obj.insert("mode".into(), json!(mode));
-            obj.insert("frequency".into(), json!(express_checked(display, Quantity::Frequency, frequency, "frequency")?));
+        GoverningMeta::Frequency { mode: m, frequency: hz } | GoverningMeta::Cavity { mode: m, frequency: hz } => {
+            governing_mode = Some(m);
+            frequency = Some(express_checked(display, Quantity::Frequency, hz, "frequency")?);
         }
-        GoverningMeta::Buckling { mode, load_factor } => {
-            obj.insert("mode".into(), json!(mode));
-            obj.insert("load_factor".into(), json!(load_factor));
+        GoverningMeta::Buckling { mode: m, load_factor: lf } => {
+            governing_mode = Some(m);
+            load_factor = Some(lf);
         }
     }
 
-    Ok(Value::Object(obj))
+    Ok(LocatedExtreme {
+        value,
+        node: cand.node,
+        xyz,
+        deformed_xyz,
+        body,
+        bodies,
+        faces,
+        elements: adj.elements.clone(),
+        element_count: adj.element_count,
+        frame,
+        time,
+        load_factor,
+        frequency,
+        mode: governing_mode,
+    })
 }
 
-fn units_object(result: &StepResult, field: Field, display: &DisplaySystem) -> Value {
-    let mut u = Map::new();
-    u.insert("value".into(), json!(field.unit(result, display)));
-    u.insert("xyz".into(), json!(display.symbol(Quantity::Length)));
-    match result.kind() {
-        Kind::Explicit(_) | Kind::Heat(_) => {
-            u.insert("time".into(), json!(display.symbol(Quantity::Time)));
-        }
-        Kind::Frequency(_) | Kind::Cavity(_) | Kind::Harmonic(_) => {
-            u.insert("frequency".into(), json!(display.symbol(Quantity::Frequency)));
-        }
-        Kind::Static(_) | Kind::Buckling(_) | Kind::Magnetostatic(_) | Kind::Fluid(_) | Kind::FluidFv(_) | Kind::Driven(_) => {}
-    }
-    Value::Object(u)
+fn extremes_units(result: &StepResult, field: Field, display: &DisplaySystem) -> ExtremesUnits {
+    let (time, frequency) = match result.kind() {
+        Kind::Explicit(_) | Kind::Heat(_) => (Some(display.symbol(Quantity::Time).to_string()), None),
+        Kind::Frequency(_) | Kind::Cavity(_) | Kind::Harmonic(_) => (None, Some(display.symbol(Quantity::Frequency).to_string())),
+        Kind::Static(_) | Kind::Buckling(_) | Kind::Magnetostatic(_) | Kind::Fluid(_) | Kind::FluidFv(_) | Kind::Driven(_) => (None, None),
+    };
+    ExtremesUnits { value: field.unit(result, display), xyz: display.symbol(Quantity::Length).to_string(), time, frequency }
 }
 
-fn extremes(s: &mut Session, p: &Value) -> Result<Value> {
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ExtremesQuery<'a> {
+    pub step: &'a str,
+    pub field: Field,
+    pub set: Option<&'a str>,
+    pub body: Option<&'a str>,
+    pub frame: FrameSpec,
+    pub mode: Option<usize>,
+    pub top: usize,
+    pub min_distance: Option<f64>,
+}
+
+/// Core localized field extremes calculation shared by `results.extremes` and `results.report`.
+pub(crate) fn compute_extremes(model: &Model, result: &StepResult, query: &ExtremesQuery<'_>, display: &DisplaySystem) -> Result<FieldExtremes> {
+    let ExtremesQuery { step, field, set: set_name, body: body_name, frame: frame_spec, mode, top, min_distance } = *query;
     fieldcraft_model::progress::check()?;
-    let (step, result) = resolve_step(s, p)?;
-    let field = resolve_field(&s.model, &result, &step, p)?;
-    let set_name = optional_nonempty_string(p, "set")?;
-    let body_name = optional_nonempty_string(p, "body")?;
-    let frame_spec = parse_frame_spec(p)?;
-    let mode = parse_mode(p)?;
-    let top = parse_top(p)?;
-    let min_distance = parse_min_distance(p)?;
-
+    check_supported(result)?;
     let result_nodes = result.nodes();
-    let scope = resolve_scope(&s.model, result_nodes, &step, set_name.as_deref(), body_name.as_deref())?;
-    let plan = build_scan_plan(&result, &step, field, frame_spec, mode)?;
+    let scope = resolve_scope(model, result_nodes, step, set_name, body_name)?;
+    let plan = build_scan_plan(result, step, field, frame_spec, mode)?;
 
     let mut warnings = Vec::new();
     if plan.frames_skipped > 0
@@ -1202,7 +1358,7 @@ fn extremes(s: &mut Session, p: &Value) -> Result<Value> {
         let mut node_min: Vec<Option<Candidate>> = vec![None; scope.len()];
         for &frame_opt in &plan.frames {
             fieldcraft_model::progress::check()?;
-            let values = field_values(&s.model, &result, field, Pick { mode: plan.mode, frame: frame_opt })?;
+            let values = field_values(model, result, field, Pick { mode: plan.mode, frame: frame_opt })?;
             if values.len() != result_nodes.len() {
                 return Err(EngineError::Internal {
                     command: "results.extremes".into(),
@@ -1249,13 +1405,13 @@ fn extremes(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let max_pool: Vec<Candidate> = node_max.into_iter().flatten().collect();
         let min_pool: Vec<Candidate> = node_min.into_iter().flatten().collect();
-        (select_spaced(max_pool, cmp_max, top, limit_dist, &s.model)?, select_spaced(min_pool, cmp_min, top, limit_dist, &s.model)?)
+        (select_spaced(max_pool, cmp_max, top, limit_dist, model)?, select_spaced(min_pool, cmp_min, top, limit_dist, model)?)
     } else {
         let mut max_buf = TopBuffer::new(top, cmp_max);
         let mut min_buf = TopBuffer::new(top, cmp_min);
         for &frame_opt in &plan.frames {
             fieldcraft_model::progress::check()?;
-            let values = field_values(&s.model, &result, field, Pick { mode: plan.mode, frame: frame_opt })?;
+            let values = field_values(model, result, field, Pick { mode: plan.mode, frame: frame_opt })?;
             if values.len() != result_nodes.len() {
                 return Err(EngineError::Internal {
                     command: "results.extremes".into(),
@@ -1318,54 +1474,102 @@ fn extremes(s: &mut Session, p: &Value) -> Result<Value> {
     for c in top_max_cands.iter().chain(&top_min_cands) {
         selected_nodes.insert(c.node);
     }
-    let adjacency = collect_adjacency(&s.model, &selected_nodes);
+    let adjacency = collect_adjacency(model, &selected_nodes);
+
+    let max = locate_pick(best_max, field, result, model, &adjacency, body_name, plan.mode, display)?;
+    let min = locate_pick(best_min, field, result, model, &adjacency, body_name, plan.mode, display)?;
+    let mean = express_field_value(field, result, mean_si, display)?;
+    let (top_max, top_min) = if top > 1 {
+        let mut tmax = Vec::with_capacity(top_max_cands.len());
+        for c in &top_max_cands {
+            tmax.push(locate_pick(c, field, result, model, &adjacency, body_name, plan.mode, display)?);
+        }
+        let mut tmin = Vec::with_capacity(top_min_cands.len());
+        for c in &top_min_cands {
+            tmin.push(locate_pick(c, field, result, model, &adjacency, body_name, plan.mode, display)?);
+        }
+        (tmax, tmin)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+
+    let (frame, frames_evaluated, frames_total) =
+        if plan.scanned_all { (None, Some(plan.frames.len()), plan.frames_total) } else { (plan.frames.first().copied().flatten(), None, None) };
+
+    Ok(FieldExtremes {
+        step: step.to_string(),
+        field: field.id().to_string(),
+        field_title: field.title(result, display),
+        set: set_name.map(str::to_string),
+        body: body_name.map(str::to_string),
+        scanned_all: plan.scanned_all,
+        frame,
+        frames_evaluated,
+        frames_total,
+        mode: result.kind().modes().map(|_| plan.mode),
+        max,
+        min,
+        top_max,
+        top_min,
+        count: stats.count,
+        evaluated: stats.evaluated,
+        mean,
+        units: extremes_units(result, field, display),
+        warnings,
+    })
+}
+
+fn extremes(s: &mut Session, p: &Value) -> Result<Value> {
+    fieldcraft_model::progress::check()?;
+    let (step, result) = resolve_step(s, p)?;
+    let field = resolve_field(&s.model, &result, &step, p)?;
+    let set_name = optional_nonempty_string(p, "set")?;
+    let body_name = optional_nonempty_string(p, "body")?;
+    let frame_spec = parse_frame_spec(p)?;
+    let mode = parse_mode(p)?;
+    let top = parse_top(p)?;
+    let min_distance = parse_min_distance(p)?;
 
     let display = s.units().clone();
-    let max_json = format_pick(best_max, field, &result, &s.model, &adjacency, body_name.as_deref(), plan.mode, &display)?;
-    let min_json = format_pick(best_min, field, &result, &s.model, &adjacency, body_name.as_deref(), plan.mode, &display)?;
-    let mean_json = format_field_value(field, &result, mean_si, &display)?;
+    let query =
+        ExtremesQuery { step: &step, field, set: set_name.as_deref(), body: body_name.as_deref(), frame: frame_spec, mode, top, min_distance };
+    let computed = compute_extremes(&s.model, &result, &query, &display)?;
 
     let mut reply = Map::new();
-    reply.insert("step".into(), json!(step));
-    reply.insert("field".into(), json!(field.id()));
-    reply.insert("field_title".into(), json!(field.title(&result, &display)));
-    if let Some(name) = &set_name {
+    reply.insert("step".into(), json!(computed.step));
+    reply.insert("field".into(), json!(computed.field));
+    reply.insert("field_title".into(), json!(computed.field_title));
+    if let Some(name) = &computed.set {
         reply.insert("set".into(), json!(name));
     }
-    if let Some(body) = &body_name {
+    if let Some(body) = &computed.body {
         reply.insert("body".into(), json!(body));
     }
-    if plan.scanned_all {
+    if computed.scanned_all {
         reply.insert("frame".into(), json!("all"));
-        reply.insert("frames_evaluated".into(), json!(plan.frames.len()));
-        if let Some(total) = plan.frames_total {
+        if let Some(n) = computed.frames_evaluated {
+            reply.insert("frames_evaluated".into(), json!(n));
+        }
+        if let Some(total) = computed.frames_total {
             reply.insert("frames_total".into(), json!(total));
         }
-    } else if let Some(&Some(k)) = plan.frames.first() {
+    } else if let Some(k) = computed.frame {
         reply.insert("frame".into(), json!(k));
     }
-    if result.kind().modes().is_some() {
-        reply.insert("mode".into(), json!(plan.mode));
+    if let Some(m) = computed.mode {
+        reply.insert("mode".into(), json!(m));
     }
-    reply.insert("max".into(), max_json);
-    reply.insert("min".into(), min_json);
-    if top > 1 {
-        let mut top_max_json = Vec::with_capacity(top_max_cands.len());
-        for c in &top_max_cands {
-            top_max_json.push(format_pick(c, field, &result, &s.model, &adjacency, body_name.as_deref(), plan.mode, &display)?);
-        }
-        let mut top_min_json = Vec::with_capacity(top_min_cands.len());
-        for c in &top_min_cands {
-            top_min_json.push(format_pick(c, field, &result, &s.model, &adjacency, body_name.as_deref(), plan.mode, &display)?);
-        }
-        reply.insert("top_max".into(), Value::Array(top_max_json));
-        reply.insert("top_min".into(), Value::Array(top_min_json));
+    reply.insert("max".into(), computed.max.to_json());
+    reply.insert("min".into(), computed.min.to_json());
+    if !computed.top_max.is_empty() {
+        reply.insert("top_max".into(), Value::Array(computed.top_max.iter().map(LocatedExtreme::to_json).collect()));
+        reply.insert("top_min".into(), Value::Array(computed.top_min.iter().map(LocatedExtreme::to_json).collect()));
     }
-    reply.insert("count".into(), json!(stats.count));
-    reply.insert("evaluated".into(), json!(stats.evaluated));
-    reply.insert("mean".into(), mean_json);
-    reply.insert("units".into(), units_object(&result, field, &display));
-    reply.insert("warnings".into(), json!(warnings));
+    reply.insert("count".into(), json!(computed.count));
+    reply.insert("evaluated".into(), json!(computed.evaluated));
+    reply.insert("mean".into(), computed.mean.to_json());
+    reply.insert("units".into(), computed.units.to_json());
+    reply.insert("warnings".into(), json!(computed.warnings));
 
     Ok(Value::Object(reply))
 }

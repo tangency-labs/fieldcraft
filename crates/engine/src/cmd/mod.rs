@@ -66,6 +66,7 @@ mod psd;
 pub(crate) mod relax;
 mod render;
 pub mod replace;
+mod report;
 pub(crate) mod results;
 pub(crate) mod seeds;
 mod shell;
@@ -346,6 +347,7 @@ pub static ALL: &[CommandSpec] = &[
     fluid_forces::FORCES,
     results::EXPORT_CSV,
     results::EXPORT_VTU,
+    report::REPORT,
     em_results::SPARAMETERS,
     em_results::PORT_MODES,
     em_results::FAR_FIELD,

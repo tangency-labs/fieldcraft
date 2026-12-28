@@ -10,7 +10,7 @@ of threads.
 
 | | |
 |---|---|
-| **Commands** | `solve.static` (and `solve.run`); `solve.probe`, `results.contour`, `results.extremes`, `results.reactions`, `results.export.vtu`, `results.export.csv` |
+| **Commands** | `solve.static` (and `solve.run`); `solve.probe`, `results.contour`, `results.extremes`, `results.reactions`, `results.export.vtu`, `results.export.csv`, `results.report` |
 | **Step procedure** | `{"type": "static"}`; `{"type": "coupled_temperature_displacement"}` is solved by the same command ([Heat transfer](heat-transfer.md)) |
 | **Solver** | `crates/solver` (CPU, f64) |
 | **Method** | isoparametric displacement elements (Zienkiewicz, Taylor & Zhu 2013; Hughes 2000); master–slave elimination of constraints (Cook et al. 2002, §9.2); nested dissection (George 1973); supernodal Cholesky (Ng & Peyton 1993) |

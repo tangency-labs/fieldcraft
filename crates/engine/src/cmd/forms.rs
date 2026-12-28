@@ -4705,6 +4705,38 @@ pub const RESULTS_EXTREMES: &[Field] = &[
         .help("Optional spatial separation between reported top-N hotspots; nodes closer than this distance to an already-selected hotspot are suppressed.")
         .hint("none"),
 ];
+const REPORT_FIELD_CHOICE: Field = choice("", "Field", NODAL_FIELDS).help("Nodal contour field to include in the per-step extremes tables.");
+const REPORT_IMAGE_PATH: Field = path("", "Image file", false).help("Path to a PNG image file to include in the report.");
+const REPORT_IMAGE_OBJECT: &[Field] = &[
+    path("path", "Image file", false).help("Path to a PNG image file to include in the report.").req(),
+    text("caption", "Caption").help("Optional figure caption shown under the image (up to 256 bytes, no control characters)."),
+];
+const REPORT_IMAGE: Field = name_or("", "Image", &REPORT_IMAGE_PATH, "Image with caption", REPORT_IMAGE_OBJECT)
+    .help("PNG image file path, or an object with path and optional caption.");
+pub const RESULTS_REPORT: &[Field] = &[
+    path("path", "File", true).help("Output report path (.md, .html, .htm or .json).").req(),
+    choice("format", "Format", &[("markdown", "Markdown (.md)"), ("html", "Self-contained HTML5 (.html)"), ("json", "JSON (.json)")])
+        .help("Report format; when empty, inferred from the output file extension.")
+        .hint("inferred from path"),
+    references("steps", "Steps", C::SolvedStep)
+        .help("Solved steps to include, in order; when empty, every current solved step in model order is included.")
+        .hint("every current solved step"),
+    text("title", "Title")
+        .help("Optional report title (up to 256 bytes, no control characters); empty uses a deterministic default from the model.")
+        .hint("model name or Engineering Report"),
+    list("fields", "Fields", &REPORT_FIELD_CHOICE, super::report::MAX_REPORT_FIELDS)
+        .help("Optional nodal fields to summarize per step; empty selects each step's primary fields.")
+        .hint("step defaults"),
+    references("sets", "Sets", C::Set)
+        .help("Optional named sets for reaction sums and per-set field extremes; empty uses each static step's boundary-condition sets for reactions and global extremes.")
+        .hint("BC sets / whole model"),
+    int("top", "Top N", 1, super::report::MAX_REPORT_TOP as i64)
+        .help("Number of largest and smallest distinct locations per field (1 to 20).")
+        .def("1"),
+    list("images", "Images", &REPORT_IMAGE, super::report::MAX_REPORT_IMAGES)
+        .help("Optional PNG images (up to 16) to embed in HTML or link from Markdown, each as a file path or a path with caption.")
+        .hint("none"),
+];
 
 #[cfg(test)]
 mod tests {

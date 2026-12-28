@@ -57,3 +57,4 @@ and frequencies are converted once into the session's display units and labelled
   entries are skipped, and infinite safety factors or fatigue lives are formatted as `"infinity"`.
 - Multi-frame `"all"` scans stream one frame at a time with cancellation checks (`progress`),
   avoiding holding all frames in memory at once.
+- The same localized extremes calculation is reused by `results.report` ([Engineering reports](report.md)).

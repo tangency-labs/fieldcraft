@@ -283,6 +283,7 @@ pub const BACKGROUND: &[&str] = &[
     "geometry.partition",
     "results.path",
     "results.extremes",
+    "results.report",
 ];
 
 /// Most entries the recent-files list keeps, and the longest path it keeps.
@@ -1022,7 +1023,7 @@ pub(crate) fn off_thread(name: String, work: impl FnOnce() + Send + 'static) {
 type Work = Box<dyn FnOnce() + Send>;
 
 /// What a background job sends back: the command's reply and what it made, or why it failed.
-type Finished = Result<(Value, Product), String>;
+type Finished = Result<(Value, Product), crate::Failure>;
 
 /// What a successful background job hands the window.
 enum Product {
@@ -1074,7 +1075,17 @@ fn spawn(
             let mut s = session;
             let watched = progress.clone();
             #[allow(clippy::disallowed_methods, reason = "the job's worker thread")]
-            let r = fieldcraft_model::progress::scoped(Some(progress), || s.execute(command, &params)).map_err(|e| e.to_string());
+            let r = fieldcraft_model::progress::scoped(Some(progress), || s.execute(command, &params)).map_err(|e| {
+                let message = e.to_string();
+                let refused = match e {
+                    fieldcraft_engine::EngineError::Param(p) => {
+                        let shown = p.for_form();
+                        Some((p.path, shown))
+                    }
+                    _ => None,
+                };
+                crate::Failure { message, refused }
+            });
             // A command that only reads the model does not return a whole session: the copy is dropped here, on the worker,
             // not in a frame.
             let r = r.map(|v| match command {
@@ -1738,7 +1749,7 @@ impl ModelApp {
         let Some(l) = self.loading.take() else { return false };
         let reply = match &outcome {
             Some(Ok((v, _))) => json!({"ok": true, "result": v}),
-            Some(Err(e)) => json!({"ok": false, "error": e}),
+            Some(Err(e)) => json!({"ok": false, "error": e.message}),
             None => json!({"ok": false, "error": format!("{}: stopped unexpectedly", l.title)}),
         };
         // Another result's fields took the place of a chosen contour's before it could be drawn: they are calculated
@@ -1794,8 +1805,8 @@ impl ModelApp {
                     _ => self.take_opened(opened),
                 }
             }
-            Some(Err(e)) => {
-                let e = self.in_words(&e);
+            Some(Err(crate::Failure { message, refused })) => {
+                let e = self.in_words(&message);
                 if l.command == CONTOUR {
                     self.drop_contour(l.automatic, &l.params);
                 }
@@ -1804,6 +1815,7 @@ impl ModelApp {
                 self.record(l.command, crate::command_label(l.command), e.clone(), crate::components::Tone::Error, crate::study::Follow::Nothing);
                 if let Some(d) = self.dialog.as_mut().filter(|d| l.form == Some((d.command, d.opening))) {
                     d.error = Some(e);
+                    d.refused = refused;
                 }
             }
             None => {
