@@ -45,10 +45,11 @@ pub fn register_drawer() {
 /// `sampled_symbols`. The MCP `screenshot` reply and `fieldcraft-cli snapshot` print it.
 pub fn picture_report(r: &Renderer, shown: &Shown) -> Value {
     let renderer = r.report();
-    let contour = shown
-        .contour
-        .as_ref()
-        .map(|(field, min, max)| json!({"field": field, "min": {"node": min.0, "value": min.1}, "max": {"node": max.0, "value": max.1}}));
+    // In the display units, as results.contour gives them, with the unit.
+    let contour = shown.contour.as_ref().map(|(field, min, max)| {
+        let ([low, high], unit) = shown.contour_shown.clone().unwrap_or(([min.1, max.1], None));
+        json!({"field": field, "min": {"node": min.0, "value": low}, "max": {"node": max.0, "value": high}, "unit": unit})
+    });
     json!({
         "renderer": renderer,
         "results": shown.step.as_ref().map(|step| json!({"step": step, "scale": shown.scale, "contour": contour})),

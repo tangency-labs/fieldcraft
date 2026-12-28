@@ -206,7 +206,7 @@ pub const FLUID: CommandSpec = CommandSpec {
 pub const PROBE: CommandSpec = CommandSpec {
     id: "solve.probe",
     label: "Probe Results",
-    params: r#"{"step": "Load", "nodes": [1, 2] (or "set": "fillet", a set's nodes), "mode": 1, "frame": 0} — the stored result at nodes (with `max_von_mises`, the largest among them, for static steps): displacement, rotation, reaction, reaction moment, stress, principal stresses (the values, largest first, without their directions) and von Mises (static, with `fatigue` per node when the step has a fatigue assessment (model.fatigue.set): life, log10_life, damage, safety_factor, material, stress_amplitude, mean_stress, equivalent_amplitude, static_failure, above_yield, extrapolated; with `elements` each element's results: solid, 2D and truss nodal stresses (and, in a nonlinear step, the equivalent plastic strain at the integration points of a plastic element), shell section forces (N, M, Q per length in the element's axes) and bottom, middle and top stresses, beam end forces (`ends`: N, V_y, V_z, T, M_y, M_z at each end in that end's `axes`, which differ along a curved beam3; a pipe under a pipe pressure also gives `pipe`: the wall's `radial` and `hoop` stresses at the bore and at the outside, and its `axial` stress N/A at the two ends)), with a plastic material each node's equivalent plastic strain (`plastic_strain`, averaged over the plastic elements at the node), a nonlinear static step's frame `frame` (one per converged increment, from 0; the last, the final state, by default; the reply's `frame` and `load_factor`): its displacements, reactions and contact states, and its nodal stress and plastic strain when the step's `output` requests them (null otherwise), with `elements` each element's equivalent plastic strain at its integration points in that frame (element stresses are kept for the final state only, so a frame before it refuses `elements` without plastic strain), the shape of mode `mode` with its rotations (frequency, from 1), a harmonic step's response at frame `frame` (one per frequency of its sweep, from 0, the last by default; the reply's `frequency`): the real (`displacement`) and imaginary (`displacement_imag`) parts and each component's `amplitude` and `phase` (radians; u = amplitude cos(ωt + phase)), or displacement and velocity in field frame `frame` (explicit, from 0; the last by default) at `nodes` (or at the nodes nearest to points: "at": [[x, y, z], ...], lowest label on a tie, each entry then giving its `xyz` and `distance`) and, with `elements` (explicit), each element's stress, von Mises stress, strain, equivalent plastic strain, damage, temperature and whether it has eroded; a coupled reference point's label gives its six displacements (translations, rotations) and reactions (forces, moments). Heat transfer steps: `frame` selects temperature and heat_flux together (from 0, the last by default); reaction is included only in the last frame, including the sole frame of a steady step. Fluid steps: {"step": "Flow", "points": [[x, y, z]], "frame": 10 (default the last)} gives velocity, pressure and (with heat) temperature in the cells at the points; {"step": "Flow", "forces": ["x_min", "F2:top", "Body1/F2:top"]} gives those walls' force histories and {"step": "Flow", "heat": ["y_min"]} the heat into them over time (power, positive into the wall); {"step": "Flow", "line": {"from": [x, y, z], "to": [x, y, z], "count": 65 (default one point per cell spacing), "field": "velocity_x|velocity_y|velocity_z|speed|pressure|temperature|fill|wall_heat_flux", "face": "x_min" (wall_heat_flux: the box wall the line lies on)}, "frame": 10} gives the field at `count` points evenly along the line (`xyz`; trilinear between the cell centres, null outside the fluid; within half a cell of a box face the nearest cell centre's value, so a temperature line run onto a held wall reads the first cell, not the wall) and its `max` and `min` with their `xyz`, located between the samples by the parabola through the extreme sample and its neighbours; `wall_heat_flux` is the heat per area into a box wall (positive into the wall): at a held temperature from the second-order one-sided difference through the wall and the two cell layers beside it, at a flux face its flux, at an adiabatic face zero; `fill` is a free surface's fill level, 1 liquid to 0 gas; {"step": "Flow", "front": {"axis": "x", "end": "max", "at": [[x, y, z], …]}} gives a free surface's liquid front: the liquid's extent along the axis at every history time (the `max` (default) or `min` face of the cells at least half full) and its `volume`, and per point in `at` the time the extent first reached the point's coordinate along the axis, coming or going (`arrivals`; between two samples by linear interpolation; null when it never did); {"step": "Flow", "depth": {"axis": "z", "at": [[x, y, z], …]}, "frame": 10} gives, per point, the liquid in the column of cells through it along the axis in that frame (the fill levels summed times the spacing: a wave gauge's depth, a collapsing column's height at its wall). Grid steps (solve.static.grid): the result at the points it is sampled at on the body's surface, those nearest the points of `at` or those of `nodes` (labels its replies give), each with its `face`; `set` and `elements` are refused. Finite-volume steps: {"step": "Flow", "points": [[x, y, z]], "frame": 10 (default the last)} gives per point the cell with the nearest centre (the mean of its nodes) with its label, `xyz` and `distance`, and its velocity, speed, pressure and vorticity"#,
+    params: r#"{"step": "Load", "nodes": [1, 2] (or "set": "fillet", a set's nodes), "mode": 1, "frame": 0} — the stored result at nodes (with `max_von_mises`, the largest among them, for static steps; null when only beams or springs reach them, which give no nodal stress): displacement, rotation, reaction, reaction moment, stress, principal stresses (the values, largest first, without their directions) and von Mises (static, with `fatigue` per node when the step has a fatigue assessment (model.fatigue.set): life, log10_life, damage, safety_factor, material, stress_amplitude, mean_stress, equivalent_amplitude, static_failure, above_yield, extrapolated; with `elements` each element's results: solid, 2D and truss nodal stresses (and, in a nonlinear step, the equivalent plastic strain at the integration points of a plastic element), shell section forces (N, M, Q per length in the element's axes) and bottom, middle and top stresses, beam end forces (`ends`: N, V_y, V_z, T, M_y, M_z at each end in that end's `axes`, which differ along a curved beam3; a pipe under a pipe pressure also gives `pipe`: the wall's `radial` and `hoop` stresses at the bore and at the outside, and its `axial` stress N/A at the two ends)), with a plastic material each node's equivalent plastic strain (`plastic_strain`, averaged over the plastic elements at the node), a nonlinear static step's frame `frame` (one per converged increment, from 0; the last, the final state, by default; the reply's `frame` and `load_factor`): its displacements, reactions and contact states, and its nodal stress and plastic strain when the step's `output` requests them (null otherwise), with `elements` each element's equivalent plastic strain at its integration points in that frame (element stresses are kept for the final state only, so a frame before it refuses `elements` without plastic strain), the shape of mode `mode` with its rotations (frequency, from 1), a harmonic step's response at frame `frame` (one per frequency of its sweep, from 0, the last by default; the reply's `frequency`): the real (`displacement`) and imaginary (`displacement_imag`) parts and each component's `amplitude` and `phase` (radians; u = amplitude cos(ωt + phase)), or displacement and velocity in field frame `frame` (explicit, from 0; the last by default) at `nodes` (or at the nodes nearest to points: "at": [[x, y, z], ...], lowest label on a tie, each entry then giving its `xyz` and `distance`) and, with `elements` (explicit), each element's stress, von Mises stress, strain, equivalent plastic strain, damage, temperature and whether it has eroded; a coupled reference point's label gives its six displacements (translations, rotations) and reactions (forces, moments). Heat transfer steps: `frame` selects temperature and heat_flux together (from 0, the last by default); reaction is included only in the last frame, including the sole frame of a steady step. Fluid steps: {"step": "Flow", "points": [[x, y, z]], "frame": 10 (default the last)} gives velocity, pressure and (with heat) temperature in the cells at the points; {"step": "Flow", "forces": ["x_min", "F2:top", "Body1/F2:top"]} gives those walls' force histories and {"step": "Flow", "heat": ["y_min"]} the heat into them over time (power, positive into the wall); {"step": "Flow", "line": {"from": [x, y, z], "to": [x, y, z], "count": 65 (default one point per cell spacing), "field": "velocity_x|velocity_y|velocity_z|speed|pressure|temperature|fill|wall_heat_flux", "face": "x_min" (wall_heat_flux: the box wall the line lies on)}, "frame": 10} gives the field at `count` points evenly along the line (`xyz`; trilinear between the cell centres, null outside the fluid; within half a cell of a box face the nearest cell centre's value, so a temperature line run onto a held wall reads the first cell, not the wall) and its `max` and `min` with their `xyz`, located between the samples by the parabola through the extreme sample and its neighbours; `wall_heat_flux` is the heat per area into a box wall (positive into the wall): at a held temperature from the second-order one-sided difference through the wall and the two cell layers beside it, at a flux face its flux, at an adiabatic face zero; `fill` is a free surface's fill level, 1 liquid to 0 gas; {"step": "Flow", "front": {"axis": "x", "end": "max", "at": [[x, y, z], …]}} gives a free surface's liquid front: the liquid's extent along the axis at every history time (the `max` (default) or `min` face of the cells at least half full) and its `volume`, and per point in `at` the time the extent first reached the point's coordinate along the axis, coming or going (`arrivals`; between two samples by linear interpolation; null when it never did); {"step": "Flow", "depth": {"axis": "z", "at": [[x, y, z], …]}, "frame": 10} gives, per point, the liquid in the column of cells through it along the axis in that frame (the fill levels summed times the spacing: a wave gauge's depth, a collapsing column's height at its wall). Grid steps (solve.static.grid): the result at the points it is sampled at on the body's surface, those nearest the points of `at` or those of `nodes` (labels its replies give), each with its `face`; `set` and `elements` are refused. Finite-volume steps: {"step": "Flow", "points": [[x, y, z]], "frame": 10 (default the last)} gives per point the cell with the nearest centre (the mean of its nodes) with its label, `xyz` and `distance`, and its velocity, speed, pressure and vorticity"#,
     form: Some(super::forms::SOLVE_PROBE),
     kind: CommandKind::Model,
     requires: &[Requirement::Result],
@@ -398,11 +398,28 @@ fn smallest(values: impl Iterator<Item = (u32, f64)>) -> Value {
     extreme(values, |v, b| v < b)
 }
 
+/// The largest nodal von Mises stress of a static result. Beams and springs alone at a node give
+/// it no stress: a zero there is no value.
+fn largest_stress(model: &fieldcraft_model::Model, r: &StaticResult) -> Value {
+    if !crate::results::has_nodal_stress(r) {
+        return Value::Null;
+    }
+    let without = crate::results::nodes_without_stress(model, r);
+    largest(r.nodes.iter().zip(&r.von_mises).enumerate().filter(|(i, _)| !without.contains(i)).map(|(_, (l, v))| (*l, *v)))
+}
+
 fn run_static(s: &mut Session, p: &Value) -> Result<Value> {
     let limits = limits(s, p)?;
     let step = opt::<String>(p, "step")?;
     let model = &s.model;
-    let r = with_threads(threads(s, p)?, || solve_static(model, step.as_deref(), &limits))?;
+    let mut r = with_threads(threads(s, p)?, || solve_static(model, step.as_deref(), &limits))?;
+    if !r.beams.is_empty() && crate::results::has_nodal_stress(&r) {
+        let count = r.beams.len();
+        let beams = if count == 1 { "1 beam element is".to_string() } else { format!("{count} beam elements are") };
+        r.warnings.push(format!(
+            "{beams} not in the largest stress, the stress contours or the factor of safety: a beam has forces and moments, no stress at its nodes, and may be the most stressed part. Check it by its section forces (solve.probe with `elements`)"
+        ));
+    }
 
     let summary = json!({
         "step": r.step,
@@ -410,7 +427,7 @@ fn run_static(s: &mut Session, p: &Value) -> Result<Value> {
         "equations": r.stats.equations,
         "factor_entries": r.stats.factor_entries,
         "max_displacement": largest(r.nodes.iter().zip(&r.displacement).map(|(l, u)| (*l, crate::results::magnitude(*u)))),
-        "max_von_mises": largest(r.nodes.iter().zip(&r.von_mises).map(|(l, v)| (*l, *v))),
+        "max_von_mises": largest_stress(&s.model, &r),
         "applied_total": settled(r.applied_total, &r.reaction),
         "reaction_total": settled(r.reaction_total, &r.reaction),
         "reference_points": r.reference_points.iter().map(|p| json!({
@@ -486,7 +503,7 @@ fn run_nonlinear(s: &mut Session, p: &Value) -> Result<Value> {
                     "augmentations": c.augmentations,
                 })).collect::<Vec<_>>(),
                 "max_displacement": largest(r.nodes.iter().zip(&r.displacement).map(|(l, u)| (*l, crate::results::magnitude(*u)))),
-                "max_von_mises": largest(r.nodes.iter().zip(&r.von_mises).map(|(l, v)| (*l, *v))),
+                "max_von_mises": largest_stress(&s.model, &r),
                 "max_plastic_strain": largest(r.elements.iter().flat_map(|e| e.plastic_strain.iter().map(|v| (e.label, *v)))),
                 "applied_total": settled(r.applied_total, &r.reaction),
                 "reaction_total": settled(r.reaction_total, &r.reaction),
@@ -2034,19 +2051,15 @@ pub(crate) fn probe(s: &mut Session, p: &Value) -> Result<Value> {
         StepResult::Implicit(r) => {
             let nodes;
             (nodes, located) = probe_targets(&s.model, result, p)?;
-            probe_implicit(&s.model, r, &step, &nodes, p)?
+            // Every point of a grid solve's result has a stress.
+            let unstressed = match r {
+                ImplicitResult::Static(r) if result.grid().is_none() => crate::results::nodes_without_stress(&s.model, r),
+                _ => Default::default(),
+            };
+            probe_implicit(&s.model, r, &step, &nodes, &unstressed, p)?
         }
     };
-    // The largest von Mises stress among the probed nodes (static results).
-    let peak = out.get("nodes").and_then(Value::as_array).and_then(|entries| {
-        entries
-            .iter()
-            .filter_map(|e| Some((e.get("node")?.as_u64()?, e.get("von_mises")?.as_f64()?)))
-            .fold(None, |best: Option<(u64, f64)>, (n, v)| if best.is_none_or(|b| v > b.1) { Some((n, v)) } else { best })
-    });
-    if let (Some((node, value)), Some(obj)) = (peak, out.as_object_mut()) {
-        obj.insert("max_von_mises".into(), json!({"node": node, "value": value}));
-    }
+    add_peak(&mut out);
     // A linear static step with a fatigue assessment: each node's fatigue too.
     if let StepResult::Implicit(ImplicitResult::Static(_)) = result.as_ref()
         && s.model.fatigue(&step).is_some()
@@ -2215,16 +2228,16 @@ fn probe_grid(grid: &crate::results::GridResult, step: &str, p: &Value) -> Resul
     Ok(out)
 }
 
-/// The largest von Mises stress among a probe's entries, as its `max_von_mises`.
+/// The largest von Mises stress among a probe's entries, as its `max_von_mises`: null when the
+/// entries are of a kind that has it but none of the nodes does (only beams or springs reach them).
 fn add_peak(out: &mut Value) {
-    let peak = out.get("nodes").and_then(Value::as_array).and_then(|entries| {
-        entries
-            .iter()
-            .filter_map(|e| Some((e.get("node")?.as_u64()?, e.get("von_mises")?.as_f64()?)))
-            .fold(None, |best: Option<(u64, f64)>, (n, v)| if best.is_none_or(|b| v > b.1) { Some((n, v)) } else { best })
-    });
-    if let (Some((node, value)), Some(obj)) = (peak, out.as_object_mut()) {
-        obj.insert("max_von_mises".into(), json!({"node": node, "value": value}));
+    let Some(entries) = out.get("nodes").and_then(Value::as_array) else { return };
+    let entries: Vec<_> = entries.iter().filter_map(|e| Some((e.get("node")?.as_u64()?, e.get("von_mises")?))).collect();
+    let numbers = entries.iter().filter_map(|(n, v)| Some((*n, v.as_f64()?)));
+    let peak = numbers.fold(None, |best: Option<(u64, f64)>, (n, v)| if best.is_none_or(|b| v > b.1) { Some((n, v)) } else { best });
+    let peak = peak.map(|(node, value)| json!({"node": node, "value": value}));
+    if let (false, Some(obj)) = (entries.is_empty(), out.as_object_mut()) {
+        obj.insert("max_von_mises".into(), json!(peak));
     }
 }
 
@@ -2261,8 +2274,16 @@ fn modal_parts(r: &ImplicitResult) -> (&[fieldcraft_solver::Mode], &[(String, u3
     }
 }
 
-/// The result of an implicit step at nodes.
-fn probe_implicit(model: &fieldcraft_model::Model, result: &ImplicitResult, step: &str, nodes: &[u32], p: &Value) -> Result<Value> {
+/// The result of an implicit step at nodes; those
+/// of `unstressed` (positions in the result's order) have no stress.
+fn probe_implicit(
+    model: &fieldcraft_model::Model,
+    result: &ImplicitResult,
+    step: &str,
+    nodes: &[u32],
+    unstressed: &std::collections::BTreeSet<usize>,
+    p: &Value,
+) -> Result<Value> {
     let elements = if p.get("elements").is_some() { labels(p, "elements", MAX_PROBE)? } else { Vec::new() };
     let locate = |label: u32| {
         result
@@ -2273,7 +2294,7 @@ fn probe_implicit(model: &fieldcraft_model::Model, result: &ImplicitResult, step
     if let ImplicitResult::Static(r) = result
         && let Some((k, f)) = nonlinear_frame(r, step, opt::<usize>(p, "frame")?)?
     {
-        return probe_nonlinear_frame(r, step, k, f, nodes, &elements, locate);
+        return probe_nonlinear_frame(r, step, (k, f), nodes, unstressed, &elements, locate);
     }
     let out: Vec<Value> = match result {
         ImplicitResult::Static(r) => nodes
@@ -2285,15 +2306,17 @@ fn probe_implicit(model: &fieldcraft_model::Model, result: &ImplicitResult, step
                         json!({"node": l, "reference_point": p.map(|p| &p.name), "displacement": p.map(|p| p.displacement), "reaction": p.map(|p| p.reaction)})
                     }
                     Location::Node(i) => {
+                        // A node only beams or springs reach has no stress.
+                        let stress = r.stress.get(i).filter(|_| !unstressed.contains(&i));
                         let mut v = json!({
                             "node": l,
                             "displacement": r.displacement.get(i),
                             "rotation": r.rotation.get(i),
                             "reaction": r.reaction.get(i),
                             "reaction_moment": r.reaction_moment.get(i),
-                            "stress": r.stress.get(i),
-                            "principal": r.stress.get(i).map(fieldcraft_fem::principal),
-                            "von_mises": r.von_mises.get(i),
+                            "stress": stress,
+                            "principal": stress.map(fieldcraft_fem::principal),
+                            "von_mises": stress.and(r.von_mises.get(i)),
                             "temperature": r.temperature.as_ref().and_then(|t| t.get(i)),
                         });
                         if let Some(ep) = r.plastic_strain.get(i) {
@@ -2486,9 +2509,9 @@ fn nonlinear_frame<'r>(r: &'r StaticResult, step: &str, frame: Option<usize>) ->
 fn probe_nonlinear_frame(
     r: &StaticResult,
     step: &str,
-    k: usize,
-    f: &fieldcraft_solver::nonlinear::Frame,
+    (k, f): (usize, &fieldcraft_solver::nonlinear::Frame),
     nodes: &[u32],
+    unstressed: &std::collections::BTreeSet<usize>,
     elements: &[u32],
     locate: impl Fn(u32) -> Result<Location>,
 ) -> Result<Value> {
@@ -2501,7 +2524,7 @@ fn probe_nonlinear_frame(
                     json!({"node": l, "reference_point": r.reference_points.get(p).map(|p| &p.name), "displacement": at.map(|p| p.displacement), "reaction": at.map(|p| p.reaction)})
                 }
                 Location::Node(i) => {
-                    let stress = f.stress.get(i);
+                    let stress = f.stress.get(i).filter(|_| !unstressed.contains(&i));
                     let mut v = json!({
                         "node": l,
                         "displacement": f.displacement.get(i),
