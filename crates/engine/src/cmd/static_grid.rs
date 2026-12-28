@@ -492,6 +492,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         stats: fieldcraft_solver::Stats { dofs: unknowns, equations: unknowns, factor_entries, lanczos_vectors: 0 },
         warnings: solved.warnings,
         table_ranges: Vec::new(),
+        iterative: None,
         temperature: None,
         nonlinear: None,
         contacts: Vec::new(),

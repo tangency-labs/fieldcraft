@@ -1,0 +1,69 @@
+{
+ "title": "Cantilever under a tip load, Timoshenko deflection (hex20, iterative PCG)",
+ "kind": "theory",
+ "source": "Timoshenko and Gere, Mechanics of Materials (beam with shear deformation: δ = PL³/3EI + PL/κGA, κ = 5/6 for a rectangle); Cowper, J. Appl. Mech. 33 (1966) 335–340 for the shear coefficient; Hestenes and Stiefel, Methods of Conjugate Gradients for Solving Linear Systems (1952) and Saad, Iterative Methods for Sparse Linear Systems, 2nd ed., SIAM (2003) for PCG",
+ "quantities": [
+  {
+   "id": "tip_uz",
+   "quantity": "tip deflection u_z at (10, 0.5, 0.5)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Bend",
+     "at": [
+      [
+       10.0,
+       0.5,
+       0.5
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/2"
+   },
+   "value": -4.024,
+   "tolerance": {
+    "relative": 0.005
+   },
+   "reason": "beam theory vs 3D elasticity: the shear coefficient and the fully clamped end change the tip deflection by a few tenths of a percent at L/h = 10; matches cantilever-hex20"
+  },
+  {
+   "id": "reaction",
+   "quantity": "total reaction z",
+   "measure": {
+    "from": "solve",
+    "pointer": "/reaction_total/2"
+   },
+   "value": 1.0,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "equilibrium holds to the verified true residual bound"
+  },
+  {
+   "id": "residual",
+   "quantity": "verified true relative residual ||b - A x||_2 / ||b||_2",
+   "measure": {
+    "from": "solve",
+    "pointer": "/residual"
+   },
+   "value": 0.0,
+   "tolerance": {
+    "absolute": 1e-10
+   },
+   "reason": "PCG stops only once the recomputed unpreconditioned relative residual meets the default 1e-10 tolerance"
+  },
+  {
+   "id": "factor_entries",
+   "quantity": "Cholesky factor entries (must be zero for iterative solve)",
+   "measure": {
+    "from": "solve",
+    "pointer": "/factor_entries"
+   },
+   "value": 0.0,
+   "tolerance": {
+    "exact": true
+   },
+   "reason": "iterative solve builds only the nodal block-Jacobi preconditioner and allocates no sparse Cholesky factor"
+  }
+ ]
+}

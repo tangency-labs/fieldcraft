@@ -57,6 +57,7 @@ fn square(step: &str) -> GridResult {
         stats: Stats { dofs: 0, equations: 0, factor_entries: 0, lanczos_vectors: 0 },
         warnings: Vec::new(),
         table_ranges: Vec::new(),
+        iterative: None,
         temperature: None,
         nonlinear: None,
         contacts: Vec::new(),

@@ -1161,7 +1161,7 @@ fn solve_summary(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: Option<&Displa
         let word = face(body, name);
         if several { format!("{word} of {body}") } else { word }
     };
-    let rows: [(&str, &str, Row); 31] = [
+    let rows: [(&str, &str, Row); 34] = [
         ("step", "Step", Row::Text),
         ("body", "Body", Row::Text),
         ("material", "Material", Row::Text),
@@ -1192,6 +1192,9 @@ fn solve_summary(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: Option<&Displa
         ("adapt", "Adaptive rounds", Row::Count),
         ("unknowns", "Unknowns", Row::Count),
         ("solved_by", "Solved by", Row::Text),
+        ("preconditioner", "Preconditioner", Row::Text),
+        ("iterations", "Iterations", Row::Count),
+        ("residual", "Residual", Row::Number(Quantity::Dimensionless)),
         ("volume", "Volume in the cells", Row::Number(Quantity::Volume)),
         ("surface_volume", "Volume of the body", Row::Number(Quantity::Volume)),
         ("strain_energy", "Strain energy", Row::Number(Quantity::Energy)),

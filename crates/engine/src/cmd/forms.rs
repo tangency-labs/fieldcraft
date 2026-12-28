@@ -4086,8 +4086,22 @@ const MAX_FACTOR_DRIVEN: Field = int("max_factor_entries", "Max factor entries",
     .help("Cap on factor entries (8 bytes each): 400M by default; raise deliberately up to 2B (16 GB of values alone), shared with the port matrices and right-hand sides. Indices, workspace and other solver storage need additional memory.")
     .hint("400000000");
 const THREADS: Field = int("threads", "Threads", 1, 256).help("Threads to use; the session's setting when empty.").hint("the session's");
+const SOLVER: Field = choice("solver", "Linear solver", &[("direct", "Direct (Cholesky)"), ("iterative", "Iterative (PCG)")])
+    .help("Direct sparse Cholesky factorization (default) or iterative preconditioned conjugate gradient (PCG) for symmetric positive definite systems. PCG checks component rigid/constant nullspaces and excited mechanisms; use \"direct\" when checking for an unloaded internal mechanism such as an unexcited hinge.")
+    .def("\"direct\"");
+const PRECONDITIONER: Field = choice("preconditioner", "Preconditioner", &[("block_jacobi", "Block Jacobi")])
+    .help("Iterative only: preconditioner for PCG solves (nodal block-Jacobi, exact dense Cholesky of each node's diagonal block).")
+    .hint("block_jacobi");
+const SOLVER_TOLERANCE: Field =
+    range("tolerance", "Residual tolerance", D::None, fieldcraft_solver::pcg::MIN_TOLERANCE, fieldcraft_solver::pcg::MAX_TOLERANCE)
+        .help("Iterative only: PCG stopping tolerance on the verified true relative residual ||b - A x||_2 / ||b||_2.")
+        .hint("1e-10");
+const MAX_SOLVER_ITERATIONS: Field = int("max_solver_iterations", "Max solver iterations", 1, fieldcraft_solver::pcg::MAX_ITERATIONS_CAP as i64)
+    .help("Iterative only: maximum PCG iterations per linear solve.")
+    .hint("10000");
 
-pub const SOLVE_STATIC: &[Field] = &[STEP, MAX_DOFS, MAX_FACTOR, THREADS];
+pub const SOLVE_STATIC: &[Field] = &[STEP, SOLVER, PRECONDITIONER, SOLVER_TOLERANCE, MAX_SOLVER_ITERATIONS, MAX_DOFS, MAX_FACTOR, THREADS];
+pub const SOLVE_MAGNETOSTATIC: &[Field] = &[STEP, MAX_DOFS, MAX_FACTOR, THREADS];
 /// The degrees and the levels of refinement the finite cell solver takes.
 const GRID_DEGREES: i64 = fieldcraft_fcm::MAX_DEGREE as i64;
 const GRID_LEVELS: i64 = fieldcraft_fcm::MAX_REFINE as i64;

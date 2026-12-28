@@ -14,6 +14,7 @@ use fieldcraft_fem::shell::ShellStress;
 use fieldcraft_solver::analysis::{BeamResult, ElementStress, PointResult, ShellResult, StaticResult, Stats};
 use fieldcraft_solver::contact::ContactResult;
 use fieldcraft_solver::nonlinear::{CriticalKind, CriticalPoint, EndState, Frame, History, Increment, Iteration, PointFrame};
+use fieldcraft_solver::pcg::IterativeStats;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -46,6 +47,9 @@ struct Head {
     /// The contact status names, in the order a status's index refers to; written when a result has contacts.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     contact_status_names: Vec<String>,
+    /// Iterative PCG diagnostics when solved with `solver: "iterative"`; absent for direct solves and older files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    iterative: Option<IterativeStats>,
 }
 
 /// The history's head members: its total iterations and whether the end state has temperatures.
@@ -150,6 +154,7 @@ pub(super) fn write_unchecked<S: WriteStore + ?Sized>(
         nonlinear,
         history,
         contact_status_names,
+        iterative: r.iterative,
     };
     let head = serde_json::to_value(head).map_err(|e| Error::Invalid(format!("the static head: {e}")))?;
     Ok((head, frames))
@@ -205,6 +210,7 @@ pub fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<StaticResult
         stats: head.stats,
         warnings: r.strings("warnings")?,
         table_ranges: Vec::new(),
+        iterative: head.iterative,
         temperature,
         nonlinear,
         contacts: contact_list,

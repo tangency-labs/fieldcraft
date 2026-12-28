@@ -1,20 +1,22 @@
 # Linear solvers
 
-The sparse direct solvers behind every implicit analysis: a fill-reducing nested dissection
-ordering of the mesh nodes, a supernodal left-looking Cholesky factorization A = L Lᵀ for symmetric
-positive definite systems, and a symmetric indefinite factorization P A Pᵀ = L D Lᵀ with bounded
-Bunch–Kaufman pivoting on the same symbolic structure, which also reports the matrix's inertia.
-Both factor in parallel with a fixed operation order, so the factor is the same bit for bit on any
-number of threads. The factor's size is computed and checked against a cap before any of its
-memory is committed.
+The sparse direct and opt-in iterative solvers behind FieldCraft's implicit analyses: a
+fill-reducing nested dissection ordering of the mesh nodes, a supernodal left-looking Cholesky
+factorization A = L Lᵀ for symmetric positive definite systems, a symmetric indefinite
+factorization P A Pᵀ = L D Lᵀ with bounded Bunch–Kaufman pivoting on the same symbolic structure
+(which also reports the matrix's inertia), and an opt-in preconditioned conjugate gradient (PCG)
+solver with nodal block-Jacobi preconditioning for symmetric positive definite static and heat
+transfer systems. All run in parallel with a fixed operation order, so results are the same bit
+for bit on any number of threads. The direct factor's size is computed and checked against a cap
+before any of its memory is committed.
 
 | | |
 |---|---|
-| **Commands** | the `max_factor_entries`, `max_dofs`, `max_iterations` and `threads` parameters of `solve.static`, `solve.heat`, `solve.frequency`, `solve.buckle`, `solve.nonlinear` |
+| **Commands** | `solver`, `preconditioner`, `tolerance` and `max_solver_iterations` on `solve.static` and `solve.heat`; `max_factor_entries`, `max_dofs`, `max_iterations` and `threads` on `solve.static`, `solve.heat`, `solve.frequency`, `solve.buckle`, `solve.nonlinear` |
 | **Step procedure** | `static`, `coupled_temperature_displacement`, `heat_transfer`, `frequency`, `buckle`, `nonlinear_static` |
-| **Solver** | `crates/solver` (CPU, f64): `ordering`, `cholesky`, `ldlt`, `constraints`, `sparse` |
-| **Method** | nested dissection (George 1973; Simon 1991; George & Liu 1978); elimination tree and supernodes (Liu 1990; Liu, Ng & Peyton 1993), on the compressed matrix of a solid model's blocks (Ashcraft 1995); left-looking supernodal Cholesky (Ng & Peyton 1993; Rothberg & Gupta 1994); bounded Bunch–Kaufman pivoting (Ashcraft, Grimes & Lewis 1998) within supernodes (Schenk & Gärtner 2006) |
-| **Verified by** | `cholesky::tests`, `ldlt::tests`, `ordering::tests`, `constraints::tests`, `sparse::tests`; every solver test and oracle case runs on them |
+| **Solver** | `crates/solver` (CPU, f64): `ordering`, `cholesky`, `ldlt`, `pcg`, `constraints`, `sparse` |
+| **Method** | nested dissection (George 1973; Simon 1991; George & Liu 1978); elimination tree and supernodes (Liu 1990; Liu, Ng & Peyton 1993), on the compressed matrix of a solid model's blocks (Ashcraft 1995); left-looking supernodal Cholesky (Ng & Peyton 1993; Rothberg & Gupta 1994); bounded Bunch–Kaufman pivoting (Ashcraft, Grimes & Lewis 1998) within supernodes (Schenk & Gärtner 2006); preconditioned conjugate gradient with nodal block-Jacobi preconditioning and true residual verification (Hestenes & Stiefel 1952; Saad 2003; Golub & Van Loan 2013; Greenbaum 1997) |
+| **Verified by** | `cholesky::tests`, `ldlt::tests`, `pcg::tests`, `ordering::tests`, `constraints::tests`, `sparse::tests`, `crates/solver/tests/iterative.rs`, `cantilever-hex20-iterative`; every solver test and oracle case runs on them |
 
 ## Synopsis
 
@@ -22,19 +24,28 @@ memory is committed.
 {"command": "solve.static", "params": {"step": "Load", "max_factor_entries": 500000000, "threads": 16}}
 ```
 
-This raises the factor cap for this solve only (later solves keep the default) and runs on 16
-threads with the same result as on one.
+This raises the direct factor cap for this solve only (later solves keep the default) and runs on
+16 threads with the same result as on one. To opt into the iterative PCG solver on a static or
+heat transfer step:
+
+```json
+{"command": "solve.static", "params": {"step": "Load", "solver": "iterative", "preconditioner": "block_jacobi", "tolerance": 1e-10, "max_solver_iterations": 10000}}
+```
 
 ## Parameters
 
 | Field | Value | Default | Meaning |
 |---|---|---|---|
+| `solver` | `direct` or `iterative` (`solve.static`, `solve.heat`) | `direct` | sparse direct Cholesky factorization, or opt-in preconditioned conjugate gradient (PCG); `auto` is refused as not supported yet |
+| `preconditioner` | `block_jacobi` (`solver: "iterative"` only) | `block_jacobi` | nodal block-Jacobi preconditioner (exact dense Cholesky of each node's diagonal block); `amg` is refused as not supported yet |
+| `tolerance` | 10⁻¹⁴ to 10⁻³ (`solver: "iterative"` only) | 10⁻¹⁰ | verified true unpreconditioned relative residual ‖b − A x‖₂ / ‖b‖₂ required to stop |
+| `max_solver_iterations` | 1 to 1 000 000 (`solver: "iterative"` only) | 10 000 | cap on PCG iterations per linear solve |
 | `max_factor_entries` | 1 to 2 000 000 000, or more with memory | 400 000 000 | cap on the entries of the factor L (8 bytes each); may be raised deliberately for one solve |
 | `max_dofs` | 1 to 6 000 000 | 6 000 000 | cap on the model's unknowns; may only be lowered |
 | `max_iterations` | 1 to 3000 | 3000 | frequency and buckling: cap on the Lanczos vectors; may only be lowered |
 | `threads` | 1 to 256 | the session's (`FIELDCRAFT_THREADS` or the cores) | changes the time, never the result |
 
-Internal constants (`crates/solver/src/cholesky.rs`, `scalar.rs`, `ldlt.rs`, `ordering.rs`):
+Internal constants (`crates/solver/src/cholesky.rs`, `scalar.rs`, `ldlt.rs`, `ordering.rs`, `pcg.rs`):
 
 | Constant | Value | Role |
 |---|---|---|
@@ -52,6 +63,16 @@ Internal constants (`crates/solver/src/cholesky.rs`, `scalar.rs`, `ldlt.rs`, `or
 | `ROOK_STEPS` | 64 | most steps of one rook search |
 | `LEAF` | 16 | parts this small are ordered as they come |
 | `PERIPHERAL_SEARCHES` | 8 | searches for a pseudo-peripheral node per part |
+| `VEC_BLOCK` | 4096 | vector entries per deterministic parallel block in PCG |
+| `BLOCK_GROUP` | 1024 | nodal blocks per deterministic parallel group in `BlockJacobi` |
+| `MAX_RESTARTS` | 8 | cap on true-residual replacements per PCG solve |
+| `SINGULAR_CURVATURE` | `heat::ROUND_OFF` (16 ε) | scale-invariant floor on pᵀ A p / (pᵀ diag(A) p) for curvature nullspace detection |
+| `NULLSPACE_RAYLEIGH_TOL` | `64 * heat::ROUND_OFF` (1024 ε) | Rayleigh-quotient floor on λ_min(Qᵀ A Q, Qᵀ diag(A) Q) for component nullspace checks (keeps fine clamped beams well above the floor) |
+| `MGS_RANK_TOL_SQ` | ε | squared relative norm floor (`√ε` on norm) after two passes of modified Gram–Schmidt in component nullspace checks |
+| `GRAM_CHOLESKY_PIVOT_TOL` | `4 * heat::ROUND_OFF` (64 ε) | pivot floor for dense Cholesky of the unit-diagonal Gram matrix `D = Qᵀ diag(A) Q` |
+| `MAX_JACOBI_SWEEPS` | 32 | maximum cyclic Jacobi sweeps for the `m ≤ 6` nullspace eigenproblem (error if unconverged) |
+| `JACOBI_SCALE_FLOOR` | `f64::MIN_POSITIVE` | scale floor avoiding subnormal underflow in the Jacobi convergence test |
+| `JACOBI_OFFDIAG_TOL` | ε | relative off-diagonal stopping tolerance for cyclic Jacobi sweeps |
 
 `PANEL` and `TILE` are part of every entry's sequence of operations. The constants below
 only divide the work and its memory; the factor is the same bit for bit at any value of them.
@@ -204,6 +225,50 @@ not to be positive definite, LDLᵀ on the same symbolic factorization.
 
 ![The rook pivot search](../../media/manual/linear-solvers-3.svg)
 
+### Preconditioned conjugate gradient (PCG)
+
+`fieldcraft_solver::pcg` provides an opt-in iterative solver (`solver: "iterative"`) for symmetric
+positive definite systems in `solve.static` (including coupled temperature–displacement) and
+`solve.heat` (steady and transient, including Picard and radiation linear solves). Direct sparse
+Cholesky (`solver: "direct"`) remains the default.
+
+- **Nodal block-Jacobi preconditioner (`BlockJacobi`).** `Reduction::ordered` numbers each node or
+  reference point's free degrees of freedom contiguously (1–3 for solids, 1–6 for shells, beams and
+  reference points, 1 for heat transfer). `BlockJacobi` extracts each contiguous nodal diagonal
+  block A[b, b] and factors its lower triangle densely as L_b L_bᵀ using `PIVOT_TOLERANCE`. A
+  non-positive or rank-deficient diagonal block stops immediately and reports the first failing
+  node and degree of freedom in equation order. Memory is O(n) rather than the O(n^{4/3}) fill of
+  a 3D direct factor. In constant-matrix transient heat steps, the reduced matrix and
+  preconditioner are cached and reused across increments.
+- **True residual stopping and finite precision.** PCG (Hestenes & Stiefel 1952; Saad 2003; Golub
+  & Van Loan 2013) scales the right-hand side by a power of two (`libm::ilogb` / `libm::scalbn`)
+  before iterating so inner products stay free of overflow and underflow without rounding error.
+  When the recursive residual reaches `‖r_k‖₂ / ‖b‖₂ ≤ tol`, the true unpreconditioned residual
+  `r_true = b − A x_k` is recomputed explicitly (Greenbaum 1997). The iterate is accepted only
+  once `‖r_true‖₂ / ‖b‖₂ ≤ tol` (and, when rescaled, after re-verifying the rounded output vector in
+  the scaled residual space); otherwise `r` is replaced by `r_true` and the search direction is
+  restarted (at most `MAX_RESTARTS` times). Failing to satisfy the true residual check within
+  `max_solver_iterations` returns `Error::NotConverged`.
+- **Singularity and indefiniteness.** Before iterating, each connected component of the
+  reduced matrix is checked deterministically against its zero-strain nullspace (up to six
+  rigid-body modes per component around its centroid in structural steps and the constant
+  temperature mode in heat transfer, projected through `Reduction` and tested against `diag(A)` via
+  the smallest generalized eigenvalue `λ_min ≤ NULLSPACE_RAYLEIGH_TOL = 64 * heat::ROUND_OFF`
+  (`1024 ε ≈ 2.27e-13`), avoiding false rejection of fine clamped beams where rotation about the
+  clamp gives `λ_min ≈ 1 / (2 N³)`). Free bodies and detached unrestrained parts are thus refused
+  with `Error::Singular` naming a node or reference point in that component even under
+  self-equilibrated or zero loads. During PCG, a non-positive preconditioner energy `rᵀ M⁻¹ r ≤ 0`
+  or a non-positive / numerically singular curvature `pᵀ A p ≤ SINGULAR_CURVATURE · pᵀ diag(A) p`
+  (where `SINGULAR_CURVATURE = heat::ROUND_OFF = 16 ε`, invariant under arbitrary diagonal scaling
+  of units or material stiffness contrast) stops immediately with `Error::Singular`. Because a
+  load strictly orthogonal to an internal mechanism (such as an unloaded hinge) stays in the
+  orthogonal Krylov subspace, iterative static solves also emit a warning noting that `solver:
+  "direct"` is required to check for unexcited internal mechanisms.
+- **Determinism.** Sparse matrix–vector products (`Csr::mul`), `BlockJacobi::apply`, vector
+  updates and dot products split work into fixed blocks (`VEC_BLOCK`, `BLOCK_GROUP`) independent
+  of thread count and reduce partial sums in block order, giving bit-for-bit identical iterates,
+  residuals and solutions on any number of threads.
+
 ### Memory limits
 
 `solve.static`, `solve.nonlinear`, `solve.heat`, `solve.frequency` and `solve.buckle` accept
@@ -279,8 +344,11 @@ Lanczos basis (`max_iterations`).
 
 ## Output
 
-The solve replies report `dofs` (all unknowns), `equations` (the free ones factored) and
-`factor_entries` (entries of L); frequency and buckling replies add `lanczos_vectors`. Nonlinear
+The solve replies report `dofs` (all unknowns), `equations` (the free ones solved) and
+`factor_entries` (entries of L; `0` when solved iteratively); `solve.static` and `solve.heat`
+also report `solved_by` (`"direct"` or `"iterative"`), and when solved iteratively add
+`preconditioner`, `iterations`, `residual` (verified true relative Euclidean residual) and
+`preconditioner_entries`. Frequency and buckling replies add `lanczos_vectors`. Nonlinear
 steps record each iteration's negative pivot count, and a shifted buckling step its
 `below_shift` count, both from the LDLᵀ inertia.
 
@@ -371,14 +439,26 @@ lets it through.
 | Constraint budget | a held distributing coupling of 12 321 nodes refused with its size before allocating; byte counts that overflow refused | `oversized_reductions_are_refused_before_allocating`, `reduced_matrix_budget_refuses_byte_counts_that_overflow` |
 | Lanczos basis under a raised cap | 33 and 166 vectors at 6 000 000 equations | `raised_factor_budget_keeps_the_lanczos_vector_limit` |
 | Cap error text | entry count and byte estimate before allocation | `factor_limit_estimates_bytes_without_allocating_the_factor`, `heat_factor_cap_reports_value_bytes_before_allocation` |
+| PCG + `BlockJacobi` unit suite: SPD vs Cholesky, zero RHS, power-of-two RHS bit-identity, 1/2/7-thread bit-identity, indefinite/saddle-point/singular refusals, `max_iterations` exhaustion, cancellation | exact convergence and located errors | `pcg::tests` |
+| Static, coupled thermoelastic and steady/transient heat PCG: patch tests, Timoshenko cantilever, Lamé cylinder, couplings, inclined symmetry, 1/2/7-thread bit-identity, `auto`/`amg`/singular/balanced-nullspace/hinge/non-converged refusals | matches direct Cholesky and closed forms | `crates/solver/tests/iterative.rs`, `cantilever-hex20-iterative` |
 
 Every implicit solver test and oracle case runs on these factorizations; the oracle fixtures fail
 CI on any change of a frozen result beyond its band (10⁻⁹ of the value).
 
 ## Limitations
 
-- Direct solvers only: memory grows with the factor (O(n^{4/3}) entries for a 3D mesh under
-  nested dissection); there is no iterative solver and no out-of-core factorization.
+- The iterative solver (`solver: "iterative"`) is opt-in on `solve.static` and `solve.heat` and
+  currently provides nodal `block_jacobi` preconditioning only; algebraic multigrid
+  (`preconditioner: "amg"`) and automatic direct/iterative selection (`solver: "auto"`) are
+  refused as not supported yet. On slender or finely graded meshes, block-Jacobi iteration counts
+  grow with mesh refinement and aspect ratio.
+- Global rigid-body modes (static) and constant-temperature modes (heat) are checked per connected
+  component before PCG iterates, and an internal non-rigid mechanism inside a restrained component
+  (such as a hinge joint) stops with `Error::Singular` when excited by the load; if the applied
+  load is strictly orthogonal to that internal mechanism, PCG stays in the orthogonal subspace and
+  converges without flagging it (whereas `solver: "direct"` always detects every zero pivot).
+- Frequency, buckling, harmonic, nonlinear static, cavity, driven and magnetostatic steps use the
+  direct factorizations only; there is no out-of-core factorization.
 - LDLᵀ keeps a static structure: L's entries below a supernode are not bounded by the search
   (refinement covers accuracy where it matters), and a nonsingular saddle point whose zero
   diagonal couples only to rows of a later supernode would stop as singular. No FieldCraft system
@@ -399,6 +479,7 @@ CI on any change of a frozen result beyond its band (10⁻⁹ of the value).
 | `crates/solver/src/cholesky.rs` | `UpperColumns`, `Symbolic`, `Factor`, `FactorError`, `PIVOT_TOLERANCE`, `PANEL`, `TILE` |
 | `crates/solver/src/scalar.rs` | `Scalar` (`with_packed`), `PACKED_ROWS`, `PACKED_KEPT` |
 | `crates/solver/src/ldlt.rs` | `LdltFactor`, `Inertia`, `Kind`, `Symmetric` (`new`, `solve`, `solve_refined`, `inertia`) |
+| `crates/solver/src/pcg.rs` | `LinearSolver`, `PreconditionerKind`, `IterativeOptions`, `IterativeStats`, `Preconditioner`, `BlockJacobi`, `nodal_blocks`, `solve_pcg` |
 | `crates/solver/src/constraints.rs` | `Reduction`, `Budget` |
 | `crates/solver/src/analysis.rs` | `pattern`, `factor_raw`, `factor_symmetric`, `factor_error`, `budget`, `lanczos_basis` |
 | `crates/solver/src/lib.rs` | `Limits`, `Limits::max_store_entries`, `Error::factor_limit` |
@@ -424,3 +505,7 @@ CI on any change of a frozen result beyond its band (10⁻⁹ of the value).
 - J. W. H. Liu. *The multifrontal method for sparse matrix solution: theory and practice.* SIAM Review 34(1):82–109, 1992.
 - E. Anderson et al. *LAPACK Users' Guide.* SIAM, 1999.
 - N. J. Higham. *Accuracy and Stability of Numerical Algorithms*, 2nd ed. SIAM, 2002.
+- M. R. Hestenes, E. Stiefel. *Methods of Conjugate Gradients for Solving Linear Systems*, 1952.
+- Y. Saad. *Iterative Methods for Sparse Linear Systems*, 2nd ed. SIAM, 2003.
+- G. H. Golub, C. F. Van Loan. *Matrix Computations*, 4th ed. Johns Hopkins University Press, 2013.
+- A. Greenbaum. *Iterative Methods for Solving Linear Systems*, 1997.

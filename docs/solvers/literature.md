@@ -2298,3 +2298,21 @@ DOI [10.1080/14685248.2018.1540879](https://doi.org/10.1080/14685248.2018.154087
 interpolation is refused: in a lattice it adds a viscosity proportional to the spacing (X. He,
 *Error analysis for the interpolation-supplemented lattice-Boltzmann equation scheme*, Int. J. Mod. Phys. C
 8(4):737–745, 1997, DOI [10.1142/s012918319700062x](https://doi.org/10.1142/s012918319700062x)).
+
+---
+
+## Implicit iterative linear solvers (PCG and preconditioning)
+
+Implemented in `crates/solver/src/pcg.rs` (opt-in `solver: "iterative"` for `solve.static` and
+`solve.heat`, with nodal `BlockJacobi` preconditioning; algebraic multigrid and automatic
+fallback deferred).
+
+- M. R. Hestenes, E. Stiefel. *Methods of Conjugate Gradients for Solving Linear Systems*, 1952. (Original conjugate gradient algorithm for symmetric positive definite systems.)
+- Y. Saad. *Iterative Methods for Sparse Linear Systems*, 2nd ed. SIAM, 2003. (Preconditioned conjugate gradient and block-Jacobi preconditioning.)
+- G. H. Golub, C. F. Van Loan. *Matrix Computations*, 4th ed. Johns Hopkins University Press, 2013. (Conjugate gradients, Cholesky factorization and matrix conditioning.)
+- A. Greenbaum. *Iterative Methods for Solving Linear Systems*, 1997. (Finite-precision behaviour of conjugate gradients and true residual replacement.)
+- G. L. G. Sleijpen, H. A. van der Vorst. *Reliable updated residuals in hybrid Bi-CG methods*, Computing 56(2):141–163, 1996. (Residual drift and explicit residual replacement.)
+- N. J. Higham. *Accuracy and Stability of Numerical Algorithms*, 2nd ed. SIAM, 2002. (Floating-point rounding error bounds for inner products, matrix–vector products, and dense Cholesky.)
+- J. H. Wilkinson. *The Algebraic Eigenvalue Problem*. Oxford University Press, 1965. (Quadratic convergence of cyclic Jacobi sweeps for symmetric eigenproblems.)
+- L. Giraud, J. Langou, M. Rozložník. *The loss of orthogonality in the Gram–Schmidt orthogonalization process*, Computers & Mathematics with Applications 50(7):1069–1075, 2005. (Twice-orthogonalized modified Gram–Schmidt rank threshold.)
+- S. P. Timoshenko, J. N. Goodier. *Theory of Elasticity*, 3rd ed. McGraw-Hill, 1970. (Analytic beam and elasticity verification benchmarks.)

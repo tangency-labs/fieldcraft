@@ -18,6 +18,7 @@ use crate::constraints::{Budget, Reduction, connector_rows, coupling_rows, suppo
 use crate::cyclic::Sector;
 use crate::eigen::{Operator, Wanted, lanczos};
 use crate::ldlt::{Kind, Symmetric};
+use crate::pcg::{BlockJacobi, IterativeOptions, IterativeStats, LinearSolver, NullSpaceDof, check_rigid_null_modes, nodal_blocks, solve_pcg};
 use crate::sparse::{Csr, ElementMatrix, NodeGraph, Scatter};
 use crate::system::{
     InitialState, Mesh, StructuralKernel, add_thermal_loads, inelastic_warnings, kind_block, kind_spread, loads, pipe_pressures, prescribed,
@@ -120,6 +121,12 @@ pub struct StaticResult {
     /// [`crate::heat::HeatResult::table_ranges`].
     #[serde(skip)]
     pub table_ranges: Vec<fieldcraft_model::TableRange>,
+    /// Convergence diagnostics of an iterative linear solve (`None` for direct solves and results
+    /// read back from storage). On a coupled temperature–displacement step, both the steady heat
+    /// solve and the mechanical solve use the requested options, and this field records the
+    /// mechanical solve's diagnostics.
+    #[serde(skip)]
+    pub iterative: Option<IterativeStats>,
     /// The temperatures of a coupled temperature–displacement step, per node.
     pub temperature: Option<Vec<f64>>,
     /// The increments of a nonlinear static step (its stresses are Cauchy stresses and its
@@ -611,6 +618,52 @@ pub(crate) fn budget(limits: &Limits, mesh: &Mesh, graph: &NodeGraph, matrices: 
     Budget { max_bytes: limits.max_store_entries().saturating_mul(8), pattern_entries: graph.entries(&mesh.layout), matrices }
 }
 
+/// Options for [`solve_static_with`].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct StaticOptions {
+    pub solver: LinearSolver,
+    pub iterative: IterativeOptions,
+}
+
+impl StaticOptions {
+    /// Validate the solver selection and iterative options.
+    pub fn validate(&self) -> Result<()> {
+        match self.solver {
+            LinearSolver::Direct => Ok(()),
+            LinearSolver::Iterative => self.iterative.validate(),
+            LinearSolver::Auto => Err(Error::NotSupported(
+                "automatic iterative fallback (`solver: \"auto\"`) is not supported yet; use \"direct\" or \"iterative\"".into(),
+            )),
+        }
+    }
+}
+
+/// Format a singular structural free-equation error naming the node (or reference point) and direction.
+fn locate_static_dof(mesh: &Mesh, reduction: &Reduction, equation: usize) -> String {
+    let at = reduction.eq_dof.get(equation).map_or_else(|| format!("equation {equation}"), |d| mesh.describe_dof(*d));
+    format!(
+        "the stiffness is singular at {at}: the model can move without straining (missing or insufficient boundary conditions, a part not connected to the rest, or a reference point direction nothing holds)"
+    )
+}
+
+fn static_null_dofs(mesh: &Mesh, reduction: &Reduction) -> Vec<NullSpaceDof> {
+    reduction
+        .eq_dof
+        .iter()
+        .map(|&dof| {
+            let Some((slot, kind)) = mesh.layout.locate(dof) else { return NullSpaceDof::None };
+            if kind.direction().is_none() {
+                return NullSpaceDof::None;
+            }
+            let xyz = mesh.xyz.get(slot).copied().or_else(|| mesh.points.get(slot.checked_sub(mesh.labels.len())?).map(|p| p.xyz));
+            match xyz {
+                Some(xyz) => NullSpaceDof::Structural { xyz, kind },
+                None => NullSpaceDof::None,
+            }
+        })
+        .collect()
+}
+
 /// Solve a linear static step: the step named `step`, or the model's only static step.
 ///
 /// A coupled temperature–displacement step is solved here too: its steady temperatures first
@@ -622,8 +675,14 @@ pub(crate) fn budget(limits: &Limits, mesh: &Mesh, graph: &NodeGraph, matrices: 
 /// A model that is one sector of a cyclic part ([`fieldcraft_model::CyclicSymmetry`]) is solved as
 /// the whole part, in static steps only (`crate::cyclic`).
 pub fn solve_static(model: &Model, step: Option<&str>, limits: &Limits) -> Result<StaticResult> {
+    solve_static_with(model, step, &StaticOptions::default(), limits)
+}
+
+/// Like [`solve_static`], with explicit linear solver selection ([`StaticOptions`]).
+pub fn solve_static_with(model: &Model, step: Option<&str>, options: &StaticOptions, limits: &Limits) -> Result<StaticResult> {
     // A job cancelled before it starts stops here, before any setup work.
     fieldcraft_model::progress::check()?;
+    options.validate()?;
     let resolved = model.resolve_sector()?;
     let step = model.select_step(
         step,
@@ -633,12 +692,18 @@ pub fn solve_static(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
     crate::system::refuse_contact_in_step(model, step, "linear static")?;
     let mesh = Mesh::new(model, &resolved, limits.max_dofs)?;
     let sector = Sector::new(model, &resolved, &mesh, step)?;
-    static_on(&Setup { model, resolved: &resolved, mesh: &mesh, step, sector: sector.as_ref() }, limits)
+    static_on_with(&Setup { model, resolved: &resolved, mesh: &mesh, step, sector: sector.as_ref() }, options, limits)
 }
 
 /// Static equilibrium on an already validated step and mesh, also used for a buckling preload.
 pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResult> {
+    static_on_with(setup, &StaticOptions::default(), limits)
+}
+
+/// [`static_on`] with explicit linear solver options.
+pub(crate) fn static_on_with(setup: &Setup<'_>, options: &StaticOptions, limits: &Limits) -> Result<StaticResult> {
     fieldcraft_model::progress::check()?;
+    options.validate()?;
     let (model, resolved, mesh, step, sector) = (setup.model, setup.resolved, setup.mesh, setup.step, setup.sector);
     let mut warnings: Vec<String> = resolved.warnings.iter().map(ToString::to_string).chain(mesh.warnings.iter().cloned()).collect();
     warnings.extend(inelastic_warnings(model));
@@ -647,7 +712,9 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
     let mut table_ranges = Vec::new();
     let (field, temperature) = match step.procedure {
         Procedure::CoupledTemperatureDisplacement {} => {
-            let field = crate::heat::temperatures_at(model, resolved, step, limits, &mesh.labels, &mut warnings, &mut table_ranges)?;
+            let heat_options = crate::heat::HeatOptions { solver: options.solver, iterative: options.iterative };
+            let field =
+                crate::heat::temperatures_at_with(model, resolved, step, &heat_options, limits, &mesh.labels, &mut warnings, &mut table_ranges)?;
             let temperature = field.iter().map(|t| t.unwrap_or(0.0)).collect();
             (Some(field), Some(temperature))
         }
@@ -673,10 +740,44 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
         return Err(Error::Invalid("every degree of freedom is prescribed; there is nothing to solve".into()));
     }
     let [kff] = red.reduce([&k])?;
-    let chol = factor_raw(&kff, limits).map_err(|e| factor_error(e, mesh, &red))?;
-    drop(kff);
-    let mut q = red.rhs(&f, &k);
-    chol.solve(&mut q)?;
+    let (q, factor_entries, iterative) = match options.solver {
+        LinearSolver::Direct => {
+            let chol = factor_raw(&kff, limits).map_err(|e| factor_error(e, mesh, &red))?;
+            drop(kff);
+            let mut q = red.rhs(&f, &k);
+            chol.solve(&mut q)?;
+            (q, chol.entries(), None)
+        }
+        LinearSolver::Iterative => {
+            let blocks = nodal_blocks(&red.eq_dof, &mesh.layout).map_err(Error::from)?;
+            let precond = BlockJacobi::from_blocks(&kff, &blocks).map_err(|e| e.into_error(|eq| locate_static_dof(mesh, &red, eq)))?;
+            let null_dofs = static_null_dofs(mesh, &red);
+            check_rigid_null_modes(&kff, &null_dofs).map_err(|e| e.into_error(|eq| locate_static_dof(mesh, &red, eq)))?;
+            let rhs = red.rhs(&f, &k);
+            let pcg_opts = options.iterative.pcg_options();
+            let (q, pcg_stats) = solve_pcg(&kff, &rhs, &precond, &pcg_opts).map_err(|e| e.into_error(|eq| locate_static_dof(mesh, &red, eq)))?;
+            drop(kff);
+            warnings.push(format!(
+                "solved by iterative PCG ({}): component rigid-body nullspaces and load-excited mechanisms were checked, but an internal mechanism orthogonal to the load (such as an unloaded hinge) is not detected without solver \"direct\"",
+                options.iterative.preconditioner.name()
+            ));
+            (
+                q,
+                0,
+                Some(IterativeStats {
+                    preconditioner: options.iterative.preconditioner,
+                    iterations: pcg_stats.iterations,
+                    residual: pcg_stats.residual,
+                    preconditioner_entries: pcg_stats.preconditioner_entries,
+                }),
+            )
+        }
+        LinearSolver::Auto => {
+            return Err(Error::NotSupported(
+                "automatic iterative fallback (`solver: \"auto\"`) is not supported yet; use \"direct\" or \"iterative\"".into(),
+            ));
+        }
+    };
     let u = red.expand(&q, true);
     if u.iter().any(|x| !x.is_finite()) {
         return Err(Error::Singular("the solution is not finite; the model is ill-conditioned".into()));
@@ -846,9 +947,10 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
         reference_points,
         applied_total,
         reaction_total,
-        stats: Stats { dofs: mesh.dofs(), equations: red.neq(), factor_entries: chol.entries(), lanczos_vectors: 0 },
+        stats: Stats { dofs: mesh.dofs(), equations: red.neq(), factor_entries, lanczos_vectors: 0 },
         warnings,
         table_ranges,
+        iterative,
         temperature,
         nonlinear: None,
         contacts: Vec::new(),

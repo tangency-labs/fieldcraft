@@ -36,6 +36,10 @@ of threads.
 | Field | Value | Default | Meaning |
 |---|---|---|---|
 | `step` | step name | the only static or coupled step | the step to solve; with several such steps and none named: "name the step: the model has … steps …" |
+| `solver` | `direct` or `iterative` | `direct` | sparse Cholesky factorization, or opt-in preconditioned conjugate gradient (PCG) ([Linear solvers](linear-solvers.md#preconditioned-conjugate-gradient-pcg)); `auto` is not supported yet |
+| `preconditioner` | `block_jacobi` (`solver: "iterative"` only) | `block_jacobi` | nodal block-Jacobi preconditioner; `amg` is not supported yet |
+| `tolerance` | 10⁻¹⁴ to 10⁻³ (`solver: "iterative"` only) | 10⁻¹⁰ | verified true relative residual bound ‖b − A x‖₂ / ‖b‖₂ |
+| `max_solver_iterations` | 1 to 1 000 000 (`solver: "iterative"` only) | 10 000 | maximum PCG iterations per linear solve |
 | `max_dofs` | 1 to 6 000 000 | 6 000 000 | cap on the model's unknowns; may only be lowered |
 | `max_factor_entries` | 1 to 2 000 000 000, or more with memory | 400 000 000 | cap on the factor's entries (8 bytes each); may be raised for one solve ([Linear solvers](linear-solvers.md#memory-limits)) |
 | `threads` | 1 to 256 | the session's (`FIELDCRAFT_THREADS` or the cores) | changes the time, never the result |
@@ -224,18 +228,22 @@ arbitrary, are refused.
    unknown prescribed: "every degree of freedom is prescribed; there is nothing to solve".
 6. **Loads and assembly.** f from the step's loads (and the thermal loads); K assembled in
    rounds of 4096 elements in parallel, added in label order.
-7. **Factor and solve.** K_ff = T_fᵀ K T_f is factored by Cholesky against
-   `max_factor_entries`; a pivot at or below 10⁻¹⁰ of its diagonal is reported as
-   "the stiffness is singular at node N in direction: the model can move without straining
-   (missing or insufficient boundary conditions, a part not connected to the rest, or a reference
-   point direction nothing holds)". A non-finite solution is refused as ill-conditioned.
+7. **Factor and solve.** With the default `solver: "direct"`, K_ff = T_fᵀ K T_f is factored by
+   sparse Cholesky against `max_factor_entries`; a pivot at or below 10⁻¹⁰ of its diagonal is
+   reported as "the stiffness is singular at node N in direction: the model can move without
+   straining (missing or insufficient boundary conditions, a part not connected to the rest, or a
+   reference point direction nothing holds)". With opt-in `solver: "iterative"`, no sparse factor
+   is built (`factor_entries` is 0); instead, nodal block-Jacobi preconditioning and connected-component
+   rigid-body nullspace checks run before deterministic PCG iterates up to `max_solver_iterations`
+   until the recomputed true relative residual meets `tolerance`. A non-finite solution is refused
+   as ill-conditioned.
 8. **Recover.** Reactions, element stresses (in parallel, collected in label order), shell
    section forces and stresses, beam end forces with their body-force loads, nodal averages.
 9. **Balance.** The applied and reaction totals per direction (the forces of springs to the ground
    included); a difference above 10⁻⁶ of the largest load or reaction is a warning naming it.
 
-Every step is bounded: the work is fixed by the model size, and the only caps are `max_dofs` and
-`max_factor_entries`.
+Every step is bounded: direct work is fixed by the model size (capped by `max_dofs` and
+`max_factor_entries`), and iterative PCG work is additionally capped by `max_solver_iterations`.
 
 ## Output
 
@@ -243,7 +251,8 @@ The reply (in the display units):
 
 | Key | Meaning |
 |---|---|
-| `step`, `dofs`, `equations`, `factor_entries` | the step, its unknowns, the free ones solved for, the factor's entries |
+| `step`, `solved_by`, `dofs`, `equations`, `factor_entries` | the step, `"direct"` or `"iterative"`, its unknowns, the free ones solved for, the direct factor's entries (`0` for iterative) |
+| `preconditioner`, `iterations`, `residual`, `preconditioner_entries` | present when `solved_by` is `"iterative"`: preconditioner name, PCG iteration count, verified true relative residual and preconditioner entry count |
 | `max_displacement` | `{node, value}`: the largest displacement magnitude |
 | `max_von_mises` | `{node, value}`: the largest nodal von Mises stress |
 | `applied_total`, `reaction_total` | force sums along X, Y, Z (moments excluded); a component below 10⁻⁹ of the sum of the terms' magnitudes is set to 0 |
@@ -325,7 +334,7 @@ probe at the foot's end lies within 0.13 % of the fine tet10 solution.
 | Patch test, every solid and 2D element | theory | < 10⁻¹² (3D), < 10⁻¹⁵ (2D) | exact | `patch-*`, `patch_test_every_element`, `patch_test_every_element_and_theory` |
 | Uniaxial tension by pressure, distorted block, every solid | theory | σxx = p, balance to 10⁻⁹ | exact | `uniaxial_tension_by_pressure` |
 | Gravity and body force totals | theory: ρ g V | 10⁻⁹ | exact | `gravity_and_body_force_totals` |
-| Cantilever, Timoshenko deflection | theory | hex20 0.013 %, hex8 incompatible 0.16 %, tet10 0.018 %; reactions < 10⁻⁴ % | 0.5 % | `cantilever-hex20`, `cantilever-hex8-incompatible`, `cantilever-tet10` |
+| Cantilever, Timoshenko deflection | theory | hex20 0.013 %, hex8 incompatible 0.16 %, tet10 0.018 %; reactions < 10⁻⁴ % | 0.5 % | `cantilever-hex20`, `cantilever-hex20-iterative`, `cantilever-hex8-incompatible`, `cantilever-tet10` |
 | Cantilever convergence: hex8, tet4, wedge6 | theory | monotone, rate > 1.5; < 4 %, 12 %, 4 % at 40 × 8 × 8 | as stated | `cantilever_tip_deflection_and_convergence` (heavy) |
 | Lamé thick cylinder, plane strain (3D quarter, 2D plane strain, axisymmetric) | theory | u_r ≤ 0.00042 %, σ_θ −0.18 % to −0.41 %, σ_z +0.42 % | 0.1 %, 1 % | `lame-cylinder`, `lame-cylinder-plane-strain`, `lame-cylinder-axisymmetric` |
 | Lamé thick cylinder with closed ends, generalized plane strain (end caps' force on the reference point) | theory | u_r −0.00027 %, σ_z +0.25 %, w < 10⁻⁴ % | 0.1 %, 1 % | `lame-cylinder-generalized-plane-strain` |
@@ -386,7 +395,7 @@ probe at the foot's end lies within 0.13 % of the fine tet10 solution.
 | `crates/solver/src/constraints.rs` | `Reduction`, `coupling_rows`, `symmetry_rows` |
 | `crates/solver/src/cyclic.rs` | a sector's cut ties, axis nodes, refusals, stresses and reactions at the cuts |
 | `crates/solver/src/tie.rs`, `discrete.rs` | tie rows; point masses, springs |
-| `crates/solver/src/sparse.rs`, `ordering.rs`, `cholesky.rs` | assembly, ordering, factorization ([Linear solvers](linear-solvers.md)) |
+| `crates/solver/src/sparse.rs`, `ordering.rs`, `cholesky.rs`, `pcg.rs` | assembly, ordering, direct factorization and opt-in PCG ([Linear solvers](linear-solvers.md)) |
 | `crates/fem/src/element.rs`, `face.rs` | element kernels, stress extrapolation, pressure loads |
 
 ## References

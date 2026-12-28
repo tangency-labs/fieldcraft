@@ -48,6 +48,7 @@ pub mod ldlt;
 pub mod magnetostatic;
 pub mod nonlinear;
 pub mod ordering;
+pub mod pcg;
 pub mod psd;
 pub mod radiation;
 pub mod scalar;
@@ -58,8 +59,8 @@ mod tem;
 pub mod tie;
 
 pub use analysis::{
-    ElementStress, FrequencyOptions, FrequencyResult, Location, MassKind, Mode, PointResult, StaticResult, Stats, StepResult, solve_frequency,
-    solve_static,
+    ElementStress, FrequencyOptions, FrequencyResult, Location, MassKind, Mode, PointResult, StaticOptions, StaticResult, Stats, StepResult,
+    solve_frequency, solve_static, solve_static_with,
 };
 pub use buckle::{Buckling, BucklingResult, solve_buckle};
 pub use cavity::{CavityMode, CavityResult, solve_cavity};
@@ -68,10 +69,11 @@ pub use driven::{
     solve_driven, solve_driven_fields, solve_driven_with,
 };
 pub use harmonic::{HarmonicFrame, HarmonicOptions, HarmonicResult, solve_harmonic};
-pub use heat::{HeatResult, solve_heat};
+pub use heat::{HeatOptions, HeatResult, solve_heat, solve_heat_with};
 pub use implicit_dynamic::{DynamicEnergy, DynamicFrame, DynamicHistory, DynamicResult, ImplicitDynamicOptions, solve_implicit_dynamic};
 pub use magnetostatic::{BodyForce, ElementB, MagnetostaticResult, solve_magnetostatic};
 pub use nonlinear::{solve_nonlinear, solve_nonlinear_chain, solve_nonlinear_from};
+pub use pcg::{IterativeOptions, IterativeStats, LinearSolver, PreconditionerKind};
 pub use psd::{PsdDamping, PsdInput, PsdInterpolation, PsdResult, solve_psd};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]

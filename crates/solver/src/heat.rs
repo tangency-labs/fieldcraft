@@ -79,6 +79,7 @@ use fieldcraft_model::{
 use crate::cholesky::{Factor, FactorError, UpperColumns};
 use crate::constraints::{Budget, Reduction, Row};
 use crate::contact::thickness;
+use crate::pcg::{BlockJacobi, IterativeOptions, IterativeStats, LinearSolver, check_constant_null_modes, solve_pcg};
 use crate::sparse::{Csr, ElementMatrix, NodeGraph, Scatter, add_block};
 use crate::system::hold;
 use crate::tie::{TieFace, TieNodes, rows_of};
@@ -100,7 +101,7 @@ pub const RADIATION_TOLERANCE: f64 = 1e-10;
 /// The round-off allowed in a free equation's heat balance, in units of ε times the sizes of its
 /// terms (|g| + |A| |T| + s |r|): where large conductances meet nearly equal temperatures, the
 /// balance cannot be computed more closely than that, however well the temperatures are solved.
-const ROUND_OFF: f64 = 16.0 * f64::EPSILON;
+pub(crate) const ROUND_OFF: f64 = 16.0 * f64::EPSILON;
 
 /// Most solves of a step (steady) or an increment (transient) with temperature-dependent
 /// properties and no radiation.
@@ -486,6 +487,26 @@ pub struct LoadFlow {
     pub heat: f64,
 }
 
+/// Options for [`solve_heat_with`].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct HeatOptions {
+    pub solver: LinearSolver,
+    pub iterative: IterativeOptions,
+}
+
+impl HeatOptions {
+    /// Validate the solver selection and iterative options.
+    pub fn validate(&self) -> Result<()> {
+        match self.solver {
+            LinearSolver::Direct => Ok(()),
+            LinearSolver::Iterative => self.iterative.validate(),
+            LinearSolver::Auto => Err(Error::NotSupported(
+                "automatic iterative fallback (`solver: \"auto\"`) is not supported yet; use \"direct\" or \"iterative\"".into(),
+            )),
+        }
+    }
+}
+
 /// The result of a heat transfer step.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HeatResult {
@@ -522,6 +543,12 @@ pub struct HeatResult {
     /// step). Reported by the solve, not saved, like the table ranges.
     #[serde(skip)]
     pub history: Option<HeatHistory>,
+    /// Convergence diagnostics of an iterative linear solve (`None` for direct solves and results
+    /// read back from storage). For transient, temperature-dependent or radiating steps with
+    /// multiple linear solves, `iterations` is the sum across solves and `residual` is the worst
+    /// verified relative residual across solves.
+    #[serde(skip)]
+    pub iterative: Option<IterativeStats>,
 }
 
 impl HeatResult {
@@ -844,6 +871,7 @@ struct Solution {
     /// The heat each node loses by radiation at the end temperatures (zero without radiation).
     radiated: Vec<f64>,
     factor_entries: usize,
+    iterative: Option<IterativeStats>,
     warnings: Vec<String>,
     ranges: Vec<TableRange>,
     history: Option<HeatHistory>,
@@ -893,12 +921,24 @@ fn tie_rows<'m>(model: &'m Model, resolved: &Resolved, mesh: &HeatMesh, warnings
     rows_of(model, &nodes, &[DofKind::T], dof, warnings)
 }
 
+/// Format a singular thermal free-equation error naming the node label.
+fn locate_heat_dof(mesh: &HeatMesh, eqs: &Reduction, equation: usize) -> String {
+    let at = eqs
+        .eq_dof
+        .get(equation)
+        .and_then(|d| mesh.layout.locate(*d))
+        .and_then(|(slot, _)| mesh.labels.get(slot))
+        .map_or_else(|| format!("equation {equation}"), |label| format!("node {label}"));
+    format!("the temperature is undetermined at {at}: no temperature boundary condition, convection or radiation reaches its part of the model")
+}
+
 /// Solve the step's temperatures (steady unless the step is transient).
 ///
 /// The prescribed temperatures and the ties are eliminated by transformation
 /// ([`crate::constraints::Reduction`]): T = T_f q + T_p T̄ (T̄ the prescribed values), with the free temperatures q numbered
 /// by nested dissection. Without ties it is the plain elimination of the prescribed values.
-fn run(model: &Model, resolved: &Resolved, step: &Step, limits: &Limits) -> Result<Solution> {
+fn run(model: &Model, resolved: &Resolved, step: &Step, options: &HeatOptions, limits: &Limits) -> Result<Solution> {
+    options.validate()?;
     let transient = match step.procedure {
         Procedure::HeatTransfer { transient } => transient,
         _ => None,
@@ -933,7 +973,8 @@ fn run(model: &Model, resolved: &Resolved, step: &Step, limits: &Limits) -> Resu
     let supplied: Vec<(&fieldcraft_model::Amplitude, Vec<f64>)> =
         supplied.into_iter().filter_map(|(a, g)| model.amplitude(&a).map(|a| (a, g))).collect();
     let n = mesh.labels.len();
-    let mut p = Problem { model, resolved, step, limits, graph, mesh, eqs, radiation, k, c, f, taken, factored: None, entries: 0 };
+    let mut p =
+        Problem { model, resolved, step, options, limits, graph, mesh, eqs, radiation, k, c, f, taken, cached: None, entries: 0, iterative: None };
     let mut history = None;
     let (times, frames, rate, radiated) = match transient.filter(|_| p.c.is_some()) {
         Some(tr) => {
@@ -1044,8 +1085,8 @@ fn run(model: &Model, resolved: &Resolved, step: &Step, limits: &Limits) -> Resu
         }
     };
     let ranges = p.mesh.ranges(&frames, transient.is_some());
-    let Problem { mesh, eqs, k, c, f, entries: factor_entries, .. } = p;
-    Ok(Solution { mesh, eqs, k, c, f, times, frames, rate, radiated, factor_entries, warnings, ranges, history })
+    let Problem { mesh, eqs, k, c, f, entries: factor_entries, iterative, .. } = p;
+    Ok(Solution { mesh, eqs, k, c, f, times, frames, rate, radiated, factor_entries, iterative, warnings, ranges, history })
 }
 
 /// The increment an error of a transient step happened in, when it is a radiation solve that
@@ -1068,12 +1109,19 @@ fn steady_start(faces: &[RadiatingFace], f: &[f64], held: f64) -> f64 {
     if lumped.is_finite() { lumped.max(held) } else { held }
 }
 
+/// Cached linear solver state kept across constant-matrix transient increments.
+enum CachedSolver {
+    Direct(Factor),
+    Iterative { reduced: Csr, precond: BlockJacobi },
+}
+
 /// The heat problem of one step as it is iterated: the mesh with its properties as last taken,
 /// the matrices assembled from them, and the radiating faces.
 struct Problem<'a> {
     model: &'a Model,
     resolved: &'a Resolved,
     step: &'a Step,
+    options: &'a HeatOptions,
     limits: &'a Limits,
     graph: NodeGraph,
     mesh: HeatMesh,
@@ -1085,10 +1133,13 @@ struct Problem<'a> {
     /// The temperatures the temperature-dependent properties were last taken at (`None`: the
     /// constants).
     taken: Option<Vec<f64>>,
-    /// The factor of the last linear system, kept while its matrix stays the same.
-    factored: Option<Factor>,
-    /// The size of the last factor.
+    /// The factor or reduced matrix + preconditioner of the last linear system, kept while its
+    /// matrix stays the same.
+    cached: Option<CachedSolver>,
+    /// The size of the last direct factor (0 for iterative solves).
     entries: usize,
+    /// Accumulated diagnostics of iterative solves within this step.
+    iterative: Option<IterativeStats>,
 }
 
 impl Problem<'_> {
@@ -1097,22 +1148,71 @@ impl Problem<'_> {
         if self.radiation.is_empty() { MAX_PICARD_ITERATIONS } else { MAX_RADIATION_ITERATIONS.min(self.limits.max_newton_iterations) }
     }
 
-    /// Reduce, factor and solve M T = rhs (the prescribed values applied), the temperatures
-    /// checked finite.
+    /// Reduce and solve M T = rhs (the prescribed values applied), the temperatures checked finite.
     fn solve(&mut self, m: &Csr, rhs: &[f64], keep: bool) -> Result<Vec<f64>> {
-        let chol = match self.factored.take() {
-            Some(chol) => chol,
-            None => {
-                let [reduced] = self.eqs.reduce([m])?;
-                factor(&reduced, self.limits, &self.mesh, &self.eqs)?
+        let q = match self.options.solver {
+            LinearSolver::Direct => {
+                let chol = match self.cached.take() {
+                    Some(CachedSolver::Direct(chol)) => chol,
+                    None => {
+                        let [reduced] = self.eqs.reduce([m])?;
+                        factor(&reduced, self.limits, &self.mesh, &self.eqs)?
+                    }
+                    Some(CachedSolver::Iterative { .. }) => {
+                        return Err(Error::Internal("cached heat solver kind mismatch (expected direct)".into()));
+                    }
+                };
+                let mut q = self.eqs.rhs(rhs, m);
+                chol.solve(&mut q)?;
+                self.entries = chol.entries();
+                if keep {
+                    self.cached = Some(CachedSolver::Direct(chol));
+                }
+                q
+            }
+            LinearSolver::Iterative => {
+                let (reduced, precond) = match self.cached.take() {
+                    Some(CachedSolver::Iterative { reduced, precond }) => (reduced, precond),
+                    None => {
+                        let [reduced] = self.eqs.reduce([m])?;
+                        let precond = BlockJacobi::scalar(&reduced).map_err(|e| e.into_error(|eq| locate_heat_dof(&self.mesh, &self.eqs, eq)))?;
+                        check_constant_null_modes(&reduced).map_err(|e| e.into_error(|eq| locate_heat_dof(&self.mesh, &self.eqs, eq)))?;
+                        (reduced, precond)
+                    }
+                    Some(CachedSolver::Direct(_)) => {
+                        return Err(Error::Internal("cached heat solver kind mismatch (expected iterative)".into()));
+                    }
+                };
+                let q_rhs = self.eqs.rhs(rhs, m);
+                let pcg_opts = self.options.iterative.pcg_options();
+                let (q, pcg_stats) =
+                    solve_pcg(&reduced, &q_rhs, &precond, &pcg_opts).map_err(|e| e.into_error(|eq| locate_heat_dof(&self.mesh, &self.eqs, eq)))?;
+                self.entries = 0;
+                self.iterative = Some(match self.iterative {
+                    Some(prev) => IterativeStats {
+                        preconditioner: self.options.iterative.preconditioner,
+                        iterations: prev.iterations.saturating_add(pcg_stats.iterations),
+                        residual: prev.residual.max(pcg_stats.residual),
+                        preconditioner_entries: pcg_stats.preconditioner_entries,
+                    },
+                    None => IterativeStats {
+                        preconditioner: self.options.iterative.preconditioner,
+                        iterations: pcg_stats.iterations,
+                        residual: pcg_stats.residual,
+                        preconditioner_entries: pcg_stats.preconditioner_entries,
+                    },
+                });
+                if keep {
+                    self.cached = Some(CachedSolver::Iterative { reduced, precond });
+                }
+                q
+            }
+            LinearSolver::Auto => {
+                return Err(Error::NotSupported(
+                    "automatic iterative fallback (`solver: \"auto\"`) is not supported yet; use \"direct\" or \"iterative\"".into(),
+                ));
             }
         };
-        let mut q = self.eqs.rhs(rhs, m);
-        chol.solve(&mut q)?;
-        self.entries = chol.entries();
-        if keep {
-            self.factored = Some(chol);
-        }
         let t = self.eqs.expand(&q, true);
         if t.iter().any(|x| !x.is_finite()) {
             return Err(Error::Singular("the temperatures are not finite; the model is ill-conditioned".into()));
@@ -1153,7 +1253,7 @@ impl Problem<'_> {
                 if !steady && k < cap {
                     self.mesh.update(&t);
                     let HeatSystem { k, c, f, .. } = assemble(self.model, self.resolved, &self.mesh, &self.graph, self.step, self.c.is_some())?;
-                    (self.k, self.c, self.f, self.taken, self.factored) = (k, c, f, Some(t.clone()), None);
+                    (self.k, self.c, self.f, self.taken, self.cached) = (k, c, f, Some(t.clone()), None);
                     (a, g) = system(self)?;
                 }
             }
@@ -1215,7 +1315,21 @@ pub(crate) fn temperatures_at(
     warnings: &mut Vec<String>,
     ranges: &mut Vec<TableRange>,
 ) -> Result<Vec<Option<f64>>> {
-    let mut s = run(model, resolved, step, limits)?;
+    temperatures_at_with(model, resolved, step, &HeatOptions::default(), limits, labels, warnings, ranges)
+}
+
+/// Like [`temperatures_at`], with explicit linear solver selection ([`HeatOptions`]).
+pub(crate) fn temperatures_at_with(
+    model: &Model,
+    resolved: &Resolved,
+    step: &Step,
+    options: &HeatOptions,
+    limits: &Limits,
+    labels: &[u32],
+    warnings: &mut Vec<String>,
+    ranges: &mut Vec<TableRange>,
+) -> Result<Vec<Option<f64>>> {
+    let mut s = run(model, resolved, step, options, limits)?;
     warnings.extend(s.warnings.into_iter().map(|w| format!("the step's heat conduction: {w}")));
     ranges.append(&mut s.ranges);
     let t = s.frames.pop().unwrap_or_default();
@@ -1224,13 +1338,19 @@ pub(crate) fn temperatures_at(
 
 /// Solve a heat transfer step: the step named `step`, or the model's only one.
 pub fn solve_heat(model: &Model, step: Option<&str>, limits: &Limits) -> Result<HeatResult> {
+    solve_heat_with(model, step, &HeatOptions::default(), limits)
+}
+
+/// Like [`solve_heat`], with explicit linear solver selection ([`HeatOptions`]).
+pub fn solve_heat_with(model: &Model, step: Option<&str>, options: &HeatOptions, limits: &Limits) -> Result<HeatResult> {
     // A job cancelled before it starts stops here, before any setup work.
     fieldcraft_model::progress::check()?;
+    options.validate()?;
     let resolved = model.resolve()?;
     let step = model.select_step(step, |p| matches!(p, Procedure::HeatTransfer { .. }), "heat transfer")?;
     let mut warnings: Vec<String> = resolved.warnings.iter().map(ToString::to_string).collect();
     warnings.extend(fieldcraft_model::initial::left_out(model, step));
-    let mut s = run(model, &resolved, step, limits)?;
+    let mut s = run(model, &resolved, step, options, limits)?;
     warnings.append(&mut s.warnings);
     let t = s.temperature();
     // Reactions: the heat each prescribed node supplies, T_pᵀ (K T + r + C Ṫ − f) (a tied node
@@ -1269,6 +1389,7 @@ pub fn solve_heat(model: &Model, step: Option<&str>, limits: &Limits) -> Result<
         warnings,
         table_ranges: s.ranges,
         history: s.history,
+        iterative: s.iterative,
     })
 }
 
