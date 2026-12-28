@@ -785,6 +785,13 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
         heat_flows(ui, &fieldcraft_engine::results::heat_flows(h, &plot.units), &plot.units);
     } else if let Kind::Magnetostatic(m) = plot.result.kind() {
         kit::divider(ui, "fc_results_magnetostatic");
+        if let Some(energy) = plot.magnetic_energy {
+            let q = fieldcraft_engine::results::magnetic_energy_quantity(m.formulation);
+            let value = with_unit(number(shown_in(q, energy, &plot.units)), unit_of(q, &plot.units).as_deref());
+            kit::row(ui, "Magnetic energy", |ui| {
+                kit::copy_cell(ui, &value, &format!("Magnetic energy: {value}"), false, "Copy the step's magnetic energy")
+            });
+        }
         for b in &m.bodies {
             use fieldcraft_engine::results::MagneticBodyForce;
             let (force, t) = match b.load {

@@ -892,7 +892,8 @@ pub fn available_in(model: &Model, r: &StepResult) -> Vec<Field> {
     fields
 }
 
-pub(crate) fn magnetic_energy_quantity(formulation: MagnetostaticFormulation) -> Quantity {
+/// Energy per depth for a planar section, total energy for a revolved one.
+pub fn magnetic_energy_quantity(formulation: MagnetostaticFormulation) -> Quantity {
     match formulation {
         MagnetostaticFormulation::PlanarAz => Quantity::EnergyPerLength,
         MagnetostaticFormulation::AxisymmetricAphi => Quantity::Energy,
