@@ -1,0 +1,772 @@
+//! The section forces of beams drawn on them: diagrams along the members, the members in the
+//! colours of the legend, and the values at the peaks.
+//!
+//! **Members and signs** are those of the table (`results.beam.diagram`, [`crate::cmd::beam_diagram`]).
+//! A bending moment is drawn on the side it pulls on: M_y towards +z where it is positive, M_z
+//! towards −y. The other quantities are drawn towards the section's +z (V_y: +y) where they are
+//! positive. The axes are those along the member, whichever way its elements are numbered.
+//!
+//! **Size.** The largest magnitude is drawn [`DEFAULT_SIZE`] of the model's size, as the automatic
+//! deformation scale draws the largest displacement; [`BeamView::size`] changes it.
+//!
+//! **Colours.** Bands from the smallest to the largest value with 0 always among them, split
+//! exactly along their boundaries on the drawn curve, which follows a parabola in
+//! [`CURVE`] pieces and meets its peak.
+
+use fieldcraft_model::units::Quantity;
+use fieldcraft_model::{DisplaySystem, Model};
+use fieldcraft_render::contour::{Bands, banded, clip};
+use fieldcraft_render::{Aabb3, DisplayMesh, Rgb, Scene, SceneLabel, SceneLine, SceneTri, Vec3};
+use fieldcraft_solver::{BeamResult, StaticResult};
+use serde::{Deserialize, Serialize};
+
+use crate::cmd::beam_diagram::{Part, members};
+use crate::{EngineError, Result};
+
+/// The largest value's height as a share of the model's size: the automatic deformation scale's.
+pub const DEFAULT_SIZE: f64 = 0.1;
+/// The sizes `results.beam.show` takes.
+pub const SIZES: std::ops::RangeInclusive<f64> = 0.01..=1.0;
+/// Pieces a curved diagram is drawn in per element.
+const CURVE: usize = 16;
+/// Most elements drawn: more is a picture of nothing, and slow.
+pub const MAX_BEAMS: usize = 20_000;
+/// Most labels drawn, those of the largest values.
+pub const MAX_LABELS: usize = 40;
+/// A value below this share of the largest is round-off: it gets no label.
+const ROUND_OFF: f64 = 1e-9; // unit-factors: relative to the largest value
+/// Magnitudes a label writes as plain decimals.
+const PLAIN: std::ops::Range<f64> = 1e-3..1e6; // unit-factors: magnitudes of a written number
+/// Line widths, in points: the diagram's outline and a member drawn as a line.
+const OUTLINE: f64 = 1.5;
+const MEMBER: f64 = 5.0;
+
+/// A section force of a beam.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BeamQuantity {
+    #[serde(rename = "N")]
+    N,
+    #[serde(rename = "V_y")]
+    Vy,
+    #[serde(rename = "V_z")]
+    Vz,
+    #[serde(rename = "T")]
+    T,
+    #[serde(rename = "M_y")]
+    My,
+    #[serde(rename = "M_z")]
+    Mz,
+}
+
+impl BeamQuantity {
+    /// In the order of [`fieldcraft_fem::beam::BeamForces::ends`].
+    pub const ALL: [BeamQuantity; 6] = [Self::N, Self::Vy, Self::Vz, Self::T, Self::My, Self::Mz];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::N => "N",
+            Self::Vy => "V_y",
+            Self::Vz => "V_z",
+            Self::T => "T",
+            Self::My => "M_y",
+            Self::Mz => "M_z",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<BeamQuantity> {
+        Self::ALL.into_iter().find(|q| q.id() == id)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::N => "Axial force N",
+            Self::Vy => "Shear force V_y",
+            Self::Vz => "Shear force V_z",
+            Self::T => "Torque T",
+            Self::My => "Bending moment M_y",
+            Self::Mz => "Bending moment M_z",
+        }
+    }
+
+    /// The sign convention in short lines, with where the diagram is drawn when `diagram`.
+    pub fn convention(self, diagram: bool) -> Vec<&'static str> {
+        let sign: &[&str] = match self {
+            Self::N => &["Positive: tension"],
+            Self::Vy => &["Positive: along +y on the cut", "facing along the member"],
+            Self::Vz => &["Positive: along +z on the cut", "facing along the member"],
+            Self::T => &["Positive: right-hand turn on the cut", "facing along the member"],
+            Self::My => &["Positive: pulls on the section's +z side"],
+            Self::Mz => &["Positive: pulls on the section's -y side"],
+        };
+        let drawn = match self {
+            Self::My | Self::Mz => "Drawn on the tension side",
+            Self::Vy => "Drawn towards the section's +y",
+            _ => "Drawn towards the section's +z",
+        };
+        sign.iter().copied().chain(diagram.then_some(drawn)).collect()
+    }
+
+    fn index(self) -> usize {
+        self as usize
+    }
+
+    pub fn quantity(self) -> Quantity {
+        if self.index() < 3 { Quantity::Force } else { Quantity::Moment }
+    }
+
+    /// Where a positive value is drawn, in the section's axes (x, y, z).
+    fn side(self, [_, y, z]: [[f64; 3]; 3]) -> Vec3 {
+        match self {
+            Self::Vy => Vec3::from(y),
+            Self::Mz => -Vec3::from(y),
+            _ => Vec3::from(z),
+        }
+    }
+}
+
+/// What `results.beam.show` shows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BeamView {
+    pub quantity: BeamQuantity,
+    /// Only this set's beams; every beam without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set: Option<String>,
+    /// Draw the diagrams.
+    pub diagram: bool,
+    /// Colour the members.
+    pub members: bool,
+    /// Write the peak values.
+    pub labels: bool,
+    /// The largest value's height as a share of the model's size.
+    pub size: f64,
+}
+
+/// One element's part of a diagram, read along its member.
+#[derive(Clone, Debug, PartialEq)]
+struct Curve {
+    element: u32,
+    /// Its nodes along the member: two ends, and a three-node beam's middle one between them.
+    nodes: Vec<u32>,
+    /// Where a positive value is drawn.
+    side: Vec3,
+    /// The value at fractions 0..=1 of the way, straight between them.
+    samples: Vec<(f64, f64)>,
+}
+
+/// A value and where it is: at the fraction `t` along `element`, nearest to `node`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Peak {
+    pub value: f64,
+    pub element: u32,
+    pub node: u32,
+    curve: usize,
+    t: f64,
+}
+
+/// The diagrams of a static step, ready to draw. Values are in the display units.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BeamPlot {
+    pub view: BeamView,
+    pub unit: String,
+    pub bands: Bands,
+    pub min: Peak,
+    pub max: Peak,
+    /// The labelled values, the largest magnitude first.
+    pub peaks: Vec<Peak>,
+    curves: Vec<Curve>,
+}
+
+impl BeamPlot {
+    /// The diagrams of `view` for `r`, solved on `model`, with `bands` colour bands.
+    pub fn new(model: &Model, r: &StaticResult, view: &BeamView, bands: u32, units: &DisplaySystem) -> Result<BeamPlot> {
+        let beams: Vec<&BeamResult> = match &view.set {
+            None => r.beams.iter().collect(),
+            Some(name) => {
+                let within: std::collections::BTreeSet<u32> = model.resolve_set(name)?.elements.into_iter().collect();
+                r.beams.iter().filter(|b| within.contains(&b.label)).collect()
+            }
+        };
+        if beams.len() > MAX_BEAMS {
+            return Err(EngineError::invalid("set", format!("{} beams are more than the {MAX_BEAMS} drawn at once: name a set", beams.len())));
+        }
+        let (mut curves, mut peaks) = (Vec::new(), Vec::new());
+        let (mut min, mut max): (Option<Peak>, Option<Peak>) = (None, None);
+        for member in members(model, &beams)? {
+            let first = curves.len();
+            for part in &member {
+                curves.push(curve(model, part, view.quantity, units)?);
+            }
+            let (lo, hi) = extremes(curves.get(first..).unwrap_or_default(), first);
+            let (Some(lo), Some(hi)) = (lo, hi) else { continue };
+            if min.is_none_or(|m| lo.value < m.value) {
+                min = Some(lo);
+            }
+            if max.is_none_or(|m| hi.value > m.value) {
+                max = Some(hi);
+            }
+            peaks.extend(labelled(lo, hi, curves.get(first..).unwrap_or_default(), first));
+        }
+        let (Some(min), Some(max)) = (min, max) else {
+            return Err(EngineError::Params(match &view.set {
+                Some(name) => format!("set `{name}` has no beams with section forces"),
+                None => format!("step `{}` has no beams with section forces", r.step),
+            }));
+        };
+        let largest = min.value.abs().max(max.value.abs());
+        peaks.retain(|p| p.value.abs() > ROUND_OFF * largest);
+        peaks.sort_by(|a, b| b.value.abs().total_cmp(&a.value.abs()));
+        // Members that meet carry one moment to each other: said once.
+        let mut said: Vec<Peak> = Vec::new();
+        for p in peaks {
+            if said.len() < MAX_LABELS && !said.iter().any(|q| q.node == p.node && (q.value.abs() - p.value.abs()).abs() <= ROUND_OFF * largest) {
+                said.push(p);
+            }
+        }
+        let bands = Bands::new(min.value.min(0.0), max.value.max(0.0), bands);
+        let unit = units.symbol(view.quantity.quantity()).to_string();
+        Ok(BeamPlot { view: view.clone(), unit, bands, min, max, peaks: said, curves })
+    }
+
+    /// The same diagrams times `factor`, in the same bands (a proportional load, animated).
+    pub fn scaled(&self, factor: f64) -> BeamPlot {
+        let mut out = self.clone();
+        for (_, v) in out.curves.iter_mut().flat_map(|c| &mut c.samples) {
+            *v *= factor;
+        }
+        for p in [&mut out.min, &mut out.max].into_iter().chain(&mut out.peaks) {
+            p.value *= factor;
+        }
+        out
+    }
+
+    /// The model length one unit of value is drawn with, in a model of `extent`. It follows the
+    /// solved values' range, so an animated diagram grows.
+    fn height(&self, extent: f64) -> f64 {
+        let largest = self.bands.min.abs().max(self.bands.max.abs());
+        if largest > 0.0 && extent.is_finite() { self.view.size * extent / largest } else { 0.0 }
+    }
+
+    /// The point at `t` along `curve` as `drawn`, and the diagram's edge over it for `value`.
+    fn at(curve: &Curve, drawn: &DisplayMesh, t: f64, value: f64, height: f64) -> Option<[Vec3; 2]> {
+        if let Some((first, axis)) = drawn.bent.as_ref().and_then(|b| b.axes.get(&curve.element)) {
+            let own = if curve.nodes.first() == Some(first) { t } else { 1.0 - t };
+            let k = axis.partition_point(|(s, ..)| *s < own).clamp(1, axis.len().checked_sub(1)?);
+            let (&(s0, a, _), &(s1, b, _)) = (axis.get(k - 1)?, axis.get(k)?);
+            let p = a + (b - a) * ((own - s0) / (s1 - s0)).clamp(0.0, 1.0);
+            return Some([p, p + curve.side * (value * height)]);
+        }
+        let base = match *curve.nodes.as_slice() {
+            [a, b] => (drawn.node_position(a)?, drawn.node_position(b)?, t),
+            // Drawn as two straight halves.
+            [a, m, _] if t <= 0.5 => (drawn.node_position(a)?, drawn.node_position(m)?, 2.0 * t),
+            [_, m, b] => (drawn.node_position(m)?, drawn.node_position(b)?, 2.0 * t - 1.0),
+            _ => return None,
+        };
+        let p = base.0 + (base.1 - base.0) * base.2;
+        Some([p, p + curve.side * (value * height)])
+    }
+
+    /// The samples of `curve`, with one at each point its bent axis is drawn through.
+    fn samples(curve: &Curve, drawn: &DisplayMesh) -> Vec<(f64, f64)> {
+        let mut out = curve.samples.clone();
+        let Some((first, axis)) = drawn.bent.as_ref().and_then(|b| b.axes.get(&curve.element)) else { return out };
+        let own = |s: f64| if curve.nodes.first() == Some(first) { s } else { 1.0 - s };
+        for w in curve.samples.windows(2) {
+            let [(t0, v0), (t1, v1)] = *w else { continue };
+            out.extend(axis.iter().map(|(s, ..)| own(*s)).filter(|t| t0 < *t && *t < t1).map(|t| (t, v0 + (v1 - v0) * (t - t0) / (t1 - t0))));
+        }
+        out.sort_by(|a, b| a.0.total_cmp(&b.0));
+        out
+    }
+
+    /// Where `peak`'s label goes: the diagram's edge, or the member without one.
+    pub fn position(&self, peak: &Peak, drawn: &DisplayMesh, extent: f64) -> Option<Vec3> {
+        let height = if self.view.diagram { self.height(extent) } else { 0.0 };
+        Self::at(self.curves.get(peak.curve)?, drawn, peak.t, peak.value, height).map(|[_, tip]| tip)
+    }
+
+    /// The box around the diagrams as [`Self::draw`] draws them.
+    pub fn bounds(&self, drawn: &DisplayMesh, extent: f64) -> Aabb3 {
+        let mut bounds = Aabb3::EMPTY;
+        let height = if self.view.diagram { self.height(extent) } else { 0.0 };
+        for c in &self.curves {
+            for p in Self::samples(c, drawn).iter().filter_map(|(t, v)| Self::at(c, drawn, *t, *v, height)).flatten() {
+                bounds.add(p);
+            }
+        }
+        bounds
+    }
+
+    /// Draw into `scene`, which [`crate::view::build`] has just made of `drawn`, a model of size
+    /// `extent`, in `style`: the members in their bands' colours, or in the grey of no value (their own
+    /// colour could be read as one of the legend's), and the diagrams outlined in `edge`. With
+    /// diagrams the members are drawn as their axes: the curves start there, and a section around
+    /// it would hide the small values.
+    /// Returns the box around the diagrams.
+    pub fn draw(
+        &self,
+        scene: &mut Scene,
+        drawn: &DisplayMesh,
+        style: crate::view::Style,
+        extent: f64,
+        color: &impl Fn(Option<u32>) -> Rgb,
+        edge: Rgb,
+    ) -> Aabb3 {
+        if self.view.diagram {
+            crate::view::drop_beam_sections(scene, drawn, style);
+        }
+        self.color_members(scene, drawn, color);
+        let mut bounds = Aabb3::EMPTY;
+        if !self.view.diagram {
+            return bounds;
+        }
+        let height = self.height(extent);
+        for c in &self.curves {
+            let points: Vec<([Vec3; 2], f64)> =
+                crossed(&Self::samples(c, drawn)).iter().filter_map(|(t, v)| Some((Self::at(c, drawn, *t, *v, height)?, *v))).collect();
+            for ([base, tip], _) in &points {
+                bounds.add(*base);
+                bounds.add(*tip);
+            }
+            for w in points.windows(2) {
+                let [([a, ta], va), ([b, tb], vb)] = w else { continue };
+                let normal = (*b - *a).cross(c.side).normalized().unwrap_or(Vec3::Z);
+                banded([*a, *b, *tb], [*va, *vb, *vb], normal, &self.bands, color, &mut scene.tris);
+                banded([*a, *tb, *ta], [*va, *vb, *va], normal, &self.bands, color, &mut scene.tris);
+                scene.lines.push(SceneLine { a: *ta, b: *tb, color: edge, width: OUTLINE });
+            }
+            for ([base, tip], _) in points.first().into_iter().chain(points.last()) {
+                scene.lines.push(SceneLine { a: *base, b: *tip, color: edge, width: OUTLINE });
+            }
+        }
+        bounds
+    }
+
+    /// The labels of the peaks, each its value as `text` writes it.
+    pub fn labels(&self, drawn: &DisplayMesh, extent: f64, color: Rgb, text: impl Fn(f64) -> String) -> Vec<SceneLabel> {
+        let shown = if self.view.labels { self.peaks.as_slice() } else { &[] };
+        shown.iter().filter_map(|p| Some(SceneLabel { p: self.position(p, drawn, extent)?, text: text(p.value), color })).collect()
+    }
+
+    /// The members' extruded sections and lines in their bands' colours, or grey. A shaded scene's
+    /// triangles start with the drawn element faces, then the beams' sections; its lines end
+    /// with the line elements.
+    fn color_members(&self, scene: &mut Scene, drawn: &DisplayMesh, color: &impl Fn(Option<u32>) -> Rgb) {
+        let colored = if self.view.members { self.curves.as_slice() } else { &[] };
+        let at: std::collections::HashMap<u32, &Curve> = colored.iter().map(|c| (c.element, c)).collect();
+        let fraction = |c: &Curve, n: u32| {
+            let k = c.nodes.iter().position(|m| *m == n)?;
+            Some(k as f64 / (c.nodes.len().max(2) - 1) as f64)
+        };
+        // On a bent beam each piece says where it lies, from the element's first node.
+        let bent = drawn.bent.as_ref();
+        let along = |c: &Curve, own: f64| {
+            let (first, _) = bent?.axes.get(&c.element)?;
+            Some(if c.nodes.first() == Some(first) { own } else { 1.0 - own })
+        };
+        let faces = drawn.tris.iter().filter(|t| !t.wire).count();
+        let end = faces + drawn.beam_tris.len();
+        if !self.view.diagram && scene.tris.len() >= end && !drawn.beam_tris.is_empty() {
+            let own: Vec<SceneTri> = scene.tris.get(faces..end).unwrap_or_default().to_vec();
+            let mut out = Vec::with_capacity(own.len());
+            for (i, (tri, own)) in drawn.beam_tris.iter().zip(own).enumerate() {
+                let on = bent.and_then(|b| b.tris.get(i));
+                let corners = at.get(&tri.element).and_then(|c| {
+                    if let Some([a, b, d]) = on.map(|on| on.map(|(own, _)| along(c, own))) {
+                        return Some((*c, [a?, b?, d?]));
+                    }
+                    let [a, b, d] = tri.nodes.map(|n| fraction(c, n));
+                    Some((*c, [a?, b?, d?]))
+                });
+                let Some((c, t)) = corners else {
+                    out.push(SceneTri { color: color(None), ..own });
+                    continue;
+                };
+                for w in c.samples.windows(2) {
+                    let [(t0, v0), (t1, v1)] = *w else { continue };
+                    let corners: Vec<(Vec3, f64)> = tri.p.into_iter().zip(t).collect();
+                    let piece = clip(&clip(&corners, t0, true), t1, false);
+                    let value = |t: f64| v0 + (v1 - v0) * (t - t0) / (t1 - t0);
+                    for k in 1..piece.len().saturating_sub(1) {
+                        if let (Some(&(a, ta)), Some(&(b, tb)), Some(&(d, td))) = (piece.first(), piece.get(k), piece.get(k + 1)) {
+                            banded([a, b, d], [value(ta), value(tb), value(td)], tri.normal, &self.bands, color, &mut out);
+                        }
+                    }
+                }
+            }
+            scene.tris.splice(faces..end, out);
+        }
+        let Some(first) = scene.lines.len().checked_sub(drawn.lines.len()) else { return };
+        let own = scene.lines.split_off(first);
+        for (i, (line, own)) in drawn.lines.iter().zip(own).enumerate() {
+            let ends = at.get(&line.element).and_then(|c| match bent.and_then(|b| b.lines.get(i)) {
+                Some(&[from, to]) => Some((*c, along(c, from)?, along(c, to)?)),
+                None => Some((*c, fraction(c, line.nodes[0])?, fraction(c, line.nodes[1])?)),
+            });
+            let Some((c, from, to)) = ends.filter(|(_, from, to)| from != to) else {
+                let color = if line.kind.is_beam() { color(None) } else { own.color };
+                scene.lines.push(SceneLine { color, ..own });
+                continue;
+            };
+            let place = |t: f64| line.a + (line.b - line.a) * ((t - from) / (to - from));
+            let (lo, hi) = (from.min(to), from.max(to));
+            for w in c.samples.windows(2) {
+                let [(t0, v0), (t1, v1)] = *w else { continue };
+                let (a, b) = (t0.max(lo), t1.min(hi));
+                if a >= b {
+                    continue;
+                }
+                let value = |t: f64| v0 + (v1 - v0) * (t - t0) / (t1 - t0);
+                // Where the value crosses a band's boundary.
+                let mut cuts = vec![a, b];
+                if v0 != v1 {
+                    cuts.extend((1..self.bands.count).map(|k| t0 + (self.bands.level(k) - v0) / (v1 - v0) * (t1 - t0)).filter(|t| a < *t && *t < b));
+                    cuts.sort_by(f64::total_cmp);
+                }
+                for w in cuts.windows(2) {
+                    let [a, b] = *w else { continue };
+                    let band = self.bands.band(value(0.5 * (a + b)));
+                    scene.lines.push(SceneLine { a: place(a), b: place(b), color: color(band), width: MEMBER });
+                }
+            }
+        }
+    }
+}
+
+/// One element's curve of `quantity` along its member.
+fn curve(model: &Model, part: &Part<'_>, quantity: BeamQuantity, units: &DisplaySystem) -> Result<Curve> {
+    let label = part.beam.label;
+    let (forces, long) = (part.forces(), part.length(model)?);
+    let element = model.element(label).ok_or_else(|| EngineError::Params(format!("beam element {label} is no longer in the model")))?;
+    let [a, b] = part.ends;
+    let c = quantity.index();
+    let (nodes, ts) = match element.nodes.get(2) {
+        // A three-node beam has its end values: straight between them.
+        Some(&middle) => (vec![a, middle, b], vec![0.0, 1.0]),
+        None => {
+            // The shear whose change bends this moment's line into a parabola.
+            let shear = match quantity {
+                BeamQuantity::My => Some(2),
+                BeamQuantity::Mz => Some(1),
+                _ => None,
+            };
+            let curved = shear.is_some_and(|k| forces.ends[0].get(k) != forces.ends[1].get(k));
+            let pieces = if curved { CURVE } else { 1 };
+            let mut ts: Vec<f64> = (0..=pieces).map(|k| k as f64 / pieces as f64).collect();
+            let [peak_y, peak_z] = forces.moment_peaks(long);
+            ts.extend(if quantity == BeamQuantity::My { peak_y } else { peak_z }.filter(|_| curved));
+            ts.sort_by(f64::total_cmp);
+            ts.dedup();
+            (vec![a, b], ts)
+        }
+    };
+    let samples = ts
+        .into_iter()
+        .map(|t| {
+            let v = forces.along(long, t).get(c).copied().unwrap_or(f64::NAN);
+            units.express(quantity.quantity(), v).map(|v| (t, v)).map_err(|e| EngineError::Params(e.to_string()))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Curve { element: label, nodes, side: quantity.side(forces.axes[0]), samples })
+}
+
+/// The smallest and largest value of `curves`, the first of which is number `first`.
+fn extremes(curves: &[Curve], first: usize) -> (Option<Peak>, Option<Peak>) {
+    let (mut lo, mut hi): (Option<Peak>, Option<Peak>) = (None, None);
+    for (k, c) in curves.iter().enumerate() {
+        for &(t, value) in c.samples.iter().filter(|(_, v)| v.is_finite()) {
+            let near = if t <= 0.5 { c.nodes.first() } else { c.nodes.last() };
+            let peak = Peak { value, element: c.element, node: near.copied().unwrap_or_default(), curve: first + k, t };
+            if lo.is_none_or(|p| value < p.value) {
+                lo = Some(peak);
+            }
+            if hi.is_none_or(|p| value > p.value) {
+                hi = Some(peak);
+            }
+        }
+    }
+    (lo, hi)
+}
+
+/// The values of a member to write: its largest and smallest, or one at the middle of a member
+/// whose value does not change.
+fn labelled(lo: Peak, hi: Peak, curves: &[Curve], first: usize) -> Vec<Peak> {
+    if hi.value - lo.value > ROUND_OFF * hi.value.abs().max(lo.value.abs()) {
+        return vec![hi, lo];
+    }
+    let k = curves.len() / 2;
+    // The middle of the middle element, or the joint of two.
+    let t = if curves.len().is_multiple_of(2) { 0.0 } else { 0.5 };
+    curves.get(k).map(|c| Peak { element: c.element, curve: first + k, t, ..hi }).into_iter().collect()
+}
+
+/// A label's number: four significant figures, as a power of ten from a million up.
+pub(crate) fn short(v: f64) -> String {
+    if v == 0.0 || PLAIN.contains(&v.abs()) { crate::cmd::render::number(v) } else { format!("{v:.3e}") }
+}
+
+/// `samples` with a point where the value passes through zero, so a diagram changes side there.
+fn crossed(samples: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut out = Vec::with_capacity(samples.len() + 1);
+    for (k, &(t, v)) in samples.iter().enumerate() {
+        if let Some(&(t0, v0)) = k.checked_sub(1).and_then(|k| samples.get(k))
+            && v0 * v < 0.0
+        {
+            out.push((t0 + (t - t0) * v0 / (v0 - v), 0.0));
+        }
+        out.push((t, v));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::Session;
+    use crate::results::Kind;
+    use crate::view::{Palette, Show};
+
+    /// Two bays and two storeys of steel frame in space, 40 beams, their elements numbered both
+    /// ways: line loads on the girders, a force along X on the near side.
+    fn frame() -> Session {
+        let mut label = std::collections::BTreeMap::new();
+        let (mut nodes, mut elements) = (Vec::new(), Vec::new());
+        let mut line = |a: [i32; 3], b: [i32; 3], pieces: i32| {
+            for k in 0..pieces {
+                let at = |k: i32| [0, 1, 2].map(|c| a[c] + (b[c] - a[c]) * k / pieces);
+                let mut ends = [at(k), at(k + 1)].map(|p| {
+                    let next = label.len() + 1;
+                    *label.entry(p).or_insert_with(|| {
+                        nodes.push(json!({"command": "mesh.node.add", "params": {"label": next, "xyz": p}}));
+                        next
+                    })
+                });
+                let e = elements.len() + 1;
+                if e.is_multiple_of(3) {
+                    ends.reverse();
+                }
+                elements.push(json!({"command": "mesh.element.add", "params": {"label": e, "kind": "beam2", "nodes": ends}}));
+            }
+        };
+        for x in [0, 5000, 10000] {
+            for y in [0, 6000] {
+                line([x, y, 0], [x, y, 3500], 1);
+                line([x, y, 3500], [x, y, 7000], 1);
+            }
+        }
+        for z in [3500, 7000] {
+            for y in [0, 6000] {
+                line([0, y, z], [5000, y, z], 2);
+                line([5000, y, z], [10000, y, z], 2);
+            }
+            for x in [0, 5000, 10000] {
+                line([x, 0, z], [x, 6000, z], 2);
+            }
+        }
+        let count = elements.len();
+        let at = |f: &dyn Fn(&[i32; 3]) -> bool| label.iter().filter(|(p, _)| f(p)).map(|(_, l)| *l).collect::<Vec<_>>();
+        let (feet, near) = (at(&|p| p[2] == 0), at(&|p| p[0] == 0 && p[2] > 0 && p[1] % 6000 == 0));
+        let section = |name: &str, o: [i32; 3]| json!({"command": "model.section.create", "params": {"name": name, "set": name, "material": "Steel", "kind": {"type": "beam", "profile": {"type": "rectangle", "width": 150, "height": 300}, "orientation": o}}});
+        let script: Vec<Value> = nodes
+            .into_iter()
+            .chain(elements)
+            .chain([
+                json!({"command": "model.set.create", "params": {"name": "columns", "elements": (1..=12).collect::<Vec<_>>()}}),
+                json!({"command": "model.set.create", "params": {"name": "girders", "elements": (13..=count).collect::<Vec<_>>()}}),
+                json!({"command": "model.set.create", "params": {"name": "feet", "nodes": feet}}),
+                json!({"command": "model.set.create", "params": {"name": "near", "nodes": near}}),
+                json!({"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}}}),
+                section("columns", [0, 1, 0]),
+                section("girders", [-1, 1, 0]),
+                json!({"command": "model.boundary_condition.create", "params": {"name": "fix", "type": "fixed", "target": {"set": "feet"}}}),
+                json!({"command": "model.load.create", "params": {"name": "floor", "type": "body_force", "set": "girders", "vector": [0, 0, -0.0005]}}),
+                json!({"command": "model.load.create", "params": {"name": "wind", "type": "force", "target": {"set": "near"}, "vector": [60000, 5000, 0]}}),
+                json!({"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": "static"}, "boundary_conditions": ["fix"], "loads": ["floor", "wind"]}}),
+            ])
+            .collect();
+        let mut s = Session::default();
+        s.run_script(&Value::Array(script)).unwrap();
+        s.execute("solve.static", &json!({"step": "Load"})).unwrap();
+        s
+    }
+
+    fn plot(s: &Session) -> BeamPlot {
+        let v = s.results_view.as_ref().unwrap();
+        let (r, _) = s.latest_result(&v.step).unwrap();
+        let Kind::Static(r) = r.kind() else { panic!("static") };
+        BeamPlot::new(&s.model, r, v.beams.as_ref().unwrap(), v.bands, s.units()).unwrap()
+    }
+
+    /// The model as drawn, its size, and the drawn scene with every band in a colour of its own.
+    fn drawn(s: &Session, p: &BeamPlot) -> (DisplayMesh, f64, Scene) {
+        let (mesh, _) = crate::view::display(s);
+        let size = Show::DEFAULT.extent(&mesh).diagonal();
+        let mut scene = crate::view::build(&mesh, s.style, Show::DEFAULT, &Palette::LIGHT);
+        p.draw(&mut scene, &mesh, s.style, size, &|b| b.map_or(Rgb(9, 9, 9), |k| Rgb(k as u8, 200, 100)), Rgb(0, 0, 0));
+        (mesh, size, scene)
+    }
+
+    /// The legend's ends and the labels are the table's: every quantity's smallest and largest
+    /// value over all members, those between the nodes of an element included, and each label a
+    /// member's own.
+    #[test]
+    fn the_drawn_peaks_are_the_tables() {
+        let mut s = frame();
+        let table = s.execute("results.beam.diagram", &json!({"stations": 2})).unwrap();
+        let members = table["members"].as_array().unwrap();
+        let mut between = 0;
+        for q in BeamQuantity::ALL {
+            let shown = s.execute("results.beam.show", &json!({"quantity": q.id()})).unwrap();
+            let p = plot(&s);
+            let ends = |side: &'static str| members.iter().map(move |m| m["extremes"][q.id()][side]["value"].as_f64().unwrap());
+            let (lo, hi) = (ends("min").fold(f64::MAX, f64::min), ends("max").fold(f64::MIN, f64::max));
+            let near = |a: f64, b: f64| (a - b).abs() <= 1e-9 * lo.abs().max(hi.abs());
+            assert!(near(p.min.value, lo) && near(p.max.value, hi), "{}: {:?} {:?}, not {lo} {hi}", q.id(), p.min, p.max);
+            assert_eq!(shown["beams"]["range"]["max"]["value"].as_f64(), Some(p.max.value), "{shown}");
+            assert!(!p.peaks.is_empty() && p.peaks.len() <= MAX_LABELS);
+            for peak in &p.peaks {
+                let m = members.iter().find(|m| m["elements"].as_array().unwrap().contains(&json!(peak.element))).unwrap();
+                let own = ["min", "max"].map(|side| m["extremes"][q.id()][side]["value"].as_f64().unwrap());
+                assert!(own.iter().any(|v| near(*v, peak.value)), "{}: {peak:?}, not one of {own:?}", q.id());
+                between += usize::from(peak.t > 0.0 && peak.t < 1.0 && matches!(q, BeamQuantity::My | BeamQuantity::Mz));
+            }
+        }
+        assert!(between > 0, "no moment peaks between nodes: the frame does not test that");
+    }
+
+    /// Simply supported, L = 6000 under q = 10 per length in three elements: the curve's lowest
+    /// point is q L²/8 at midspan, inside the middle element, a tenth of the model's size below
+    /// the beam (where it pulls), and `size` doubles it.
+    #[test]
+    fn a_sagging_beam_is_drawn_below_with_its_peak_at_midspan() {
+        let mut s = Session::default();
+        let mut script: Vec<Value> = [0, 1500, 4500, 6000]
+            .iter()
+            .enumerate()
+            .map(|(i, x)| json!({"command": "mesh.node.add", "params": {"label": i + 1, "xyz": [x, 0, 0]}}))
+            .collect();
+        script.extend((1..4).map(
+            |e| json!({"command": "mesh.element.add", "params": {"label": e, "kind": "beam2", "nodes": if e == 2 { [3, 2] } else { [e, e + 1] }}}),
+        ));
+        script.extend([
+            json!({"command": "model.set.create", "params": {"name": "beam", "elements": [1, 2, 3]}}),
+            json!({"command": "model.set.create", "params": {"name": "a", "nodes": [1]}}),
+            json!({"command": "model.set.create", "params": {"name": "b", "nodes": [4]}}),
+            json!({"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}}}),
+            json!({"command": "model.section.create", "params": {"name": "beam", "set": "beam", "material": "Steel", "kind": {"type": "beam", "profile": {"type": "rectangle", "width": 150, "height": 300}, "orientation": [0, 1, 0]}}}),
+            json!({"command": "model.boundary_condition.create", "params": {"name": "pin", "type": "displacement", "target": {"set": "a"}, "values": [0, 0, 0, 0, null, 0]}}),
+            json!({"command": "model.boundary_condition.create", "params": {"name": "roll", "type": "displacement", "target": {"set": "b"}, "values": [null, 0, 0, null, null, null]}}),
+            json!({"command": "model.load.create", "params": {"name": "q", "type": "body_force", "set": "beam", "vector": [0, 0, -10.0 / 45000.0]}}),
+            json!({"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": "static"}, "boundary_conditions": ["pin", "roll"], "loads": ["q"]}}),
+        ]);
+        s.run_script(&Value::Array(script)).unwrap();
+        s.execute("solve.static", &json!({})).unwrap();
+        for size in [DEFAULT_SIZE, 2.0 * DEFAULT_SIZE] {
+            s.execute("results.beam.show", &json!({"size": size, "members": true})).unwrap();
+            let p = plot(&s);
+            let (mesh, extent, scene) = drawn(&s, &p);
+            let [peak] = p.peaks.as_slice() else { panic!("{:?}", p.peaks) };
+            assert!((peak.value + 45e6).abs() < 1.0 && peak.element == 2, "{peak:?}");
+            let at = p.position(peak, &mesh, extent).unwrap();
+            assert!((at - Vec3::new(3.0, 0.0, -size * extent)).len() < 1e-9 * extent, "{at:?}");
+            // Nothing is drawn lower, and the outline passes through it.
+            let lowest = scene.lines.iter().flat_map(|l| [l.a, l.b]).fold(f64::MAX, |z, p| z.min(p.z));
+            assert!((lowest - at.z).abs() < 1e-9 * extent);
+            // Every coloured piece, the diagram's and the member's, lies in its value's band.
+            let band = |x: f64| p.bands.band(-10.0 * (1e3 * x) * (6000.0 - 1e3 * x) / 2.0).unwrap();
+            let mut seen = std::collections::BTreeSet::new();
+            for t in scene.tris.iter().filter(|t| t.color.1 == 200) {
+                let x = (t.p[0].x + t.p[1].x + t.p[2].x) / 3.0;
+                // The parabola's chords stay within 1/256 of an element's rise below it.
+                let near = [x - 0.02, x, x + 0.02].map(|x| band(x.clamp(0.0, 6.0)));
+                assert!(near.contains(&u32::from(t.color.0)), "at {x}: band {}, not {near:?}", t.color.0);
+                seen.insert(t.color.0);
+            }
+            assert_eq!(seen.len(), p.bands.count as usize);
+        }
+    }
+
+    /// What is not coloured is grey, never a colour of its own that the legend could have; a set
+    /// narrows the beams drawn.
+    #[test]
+    fn members_without_a_value_are_grey() {
+        let mut s = frame();
+        s.execute("results.beam.show", &json!({"quantity": "N", "set": "columns", "members": true, "diagram": false})).unwrap();
+        let p = plot(&s);
+        let (mesh, _, scene) = drawn(&s, &p);
+        assert!(p.curves.iter().all(|c| c.element <= 12) && p.curves.len() == 12);
+        let own = Palette::LIGHT.element(fieldcraft_model::ElementKind::Beam2);
+        assert!(!mesh.beam_tris.is_empty() && scene.tris.iter().all(|t| t.color != own));
+        assert!(scene.lines.iter().all(|l| l.color != own));
+        assert!(scene.tris.iter().any(|t| t.color == Rgb(9, 9, 9)) && scene.tris.iter().any(|t| t.color.1 == 200));
+    }
+
+    /// Under a diagram the members are their axes: nothing hides a small value beside them. In
+    /// colour alone they keep their sections, and everything else in the scene stays as built.
+    #[test]
+    fn a_diagram_is_not_hidden_by_the_sections() {
+        let mut s = frame();
+        for (style, diagram) in [("shaded_edges", true), ("shaded", true), ("wireframe", true), ("shaded_edges", false)] {
+            s.execute("view.style", &json!({"style": style})).unwrap();
+            s.execute("results.beam.show", &json!({"quantity": "N", "diagram": diagram, "members": true})).unwrap();
+            let mut p = plot(&s);
+            p.view.size = 0.0; // The curves flat on the axes: what is left is the members.
+            let (mesh, size, scene) = drawn(&s, &p);
+            let built = crate::view::build(&mesh, s.style, Show::DEFAULT, &Palette::LIGHT);
+            let axis = |q: Vec3| mesh.lines.iter().map(|l| ((q - l.a).cross(l.b - l.a)).len() / (l.b - l.a).len()).fold(f64::MAX, f64::min);
+            let widest = scene.tris.iter().flat_map(|t| t.p).chain(scene.lines.iter().flat_map(|l| [l.a, l.b])).map(axis).fold(0.0, f64::max);
+            assert_eq!(widest < 1e-9 * size, diagram, "{style}: {widest}");
+            if !diagram {
+                assert!(scene.tris.len() >= built.tris.len() && widest > 0.1);
+            }
+        }
+    }
+
+    /// Without the diagrams a results view is what it was: its reply names no beams, and a field
+    /// takes their place.
+    #[test]
+    fn a_contour_and_the_diagrams_take_turns() {
+        let mut s = frame();
+        assert!(s.results_report().get("beams").is_none() && s.results_report()["view"].get("beams").is_none());
+        let r = s.execute("results.beam.show", &json!({"quantity": "V_z"})).unwrap();
+        assert!(r["view"]["contour"].is_null() && r["beams"]["quantity"] == "V_z" && r["beams"]["unit"] == "N", "{r}");
+        // What is left out stays.
+        s.execute("results.beam.show", &json!({"size": 0.3, "labels": false})).unwrap();
+        let r = s.execute("results.beam.show", &json!({"diagram": true})).unwrap();
+        assert_eq!(
+            (&r["view"]["beams"]["size"], &r["view"]["beams"]["labels"], &r["beams"]["quantity"]),
+            (&json!(0.3), &json!(false), &json!("V_z"))
+        );
+        let r = s.execute("results.contour", &json!({"field": "displacement"})).unwrap();
+        assert!(r.get("beams").is_none() && r["contour"]["field"] == "displacement", "{r}");
+        s.execute("results.beam.show", &json!({})).unwrap();
+        let r = s.execute("results.beam.show", &json!({"quantity": "none"})).unwrap();
+        assert!(r.get("beams").is_none(), "{r}");
+        for bad in [
+            json!({"quantity": "M"}),
+            json!({"size": 0}),
+            json!({"size": 2}),
+            json!({"bands": 1}),
+            json!({"set": "feet"}),
+            json!({"set": "nope"}),
+            json!({"diagram": false, "members": false}),
+        ] {
+            assert!(s.execute("results.beam.show", &bad).is_err(), "{bad}");
+        }
+        let mut solid = Session::default();
+        solid.run_script(&crate::sample::cantilever_mesh()).unwrap();
+        solid.execute("solve.static", &json!({})).unwrap();
+        let before = crate::view::scene(&solid, &Palette::LIGHT).0;
+        assert!(solid.execute("results.beam.show", &json!({})).is_err());
+        assert_eq!(crate::view::scene(&solid, &Palette::LIGHT).0, before);
+    }
+
+    #[test]
+    fn label_numbers_are_short() {
+        for (v, text) in [(-45e6, "-4.500e7"), (1234.5, "1234"), (0.25, "0.25"), (-999999.4, "-999999"), (0.0, "0")] {
+            assert_eq!(short(v), text);
+        }
+    }
+}

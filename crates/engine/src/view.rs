@@ -253,6 +253,23 @@ pub fn build(display: &DisplayMesh, style: Style, show: Show, p: &Palette) -> Sc
     s
 }
 
+/// Take the beams' extruded sections out of `scene`, just [`build`]t of `display` in `style`: their
+/// triangles come after the element faces', their edges after the mesh outlines. The beams stay as
+/// the lines they are drawn along.
+pub(crate) fn drop_beam_sections(scene: &mut Scene, display: &DisplayMesh, style: Style) {
+    let drop = |start: usize, count: usize, len: usize| (start + count <= len).then_some(start..start + count);
+    if style != Style::Wireframe {
+        let faces = display.tris.iter().filter(|t| !t.wire).count();
+        if let Some(range) = drop(faces, display.beam_tris.len(), scene.tris.len()) {
+            scene.tris.drain(range);
+        }
+    }
+    let outlines = display.edges.iter().filter(|e| style != Style::Shaded || e.wire).count();
+    if let Some(range) = drop(outlines, display.beam_edges.len(), scene.lines.len()) {
+        scene.lines.drain(range);
+    }
+}
+
 /// Whether surface `body` of `display` draws as faces: every body while no element faces are
 /// drawn (`mesh_faces` false), then only the bodies without elements ([`DisplayMesh::is_context`]).
 fn draws_faces(display: &DisplayMesh, body: u32, mesh_faces: bool) -> bool {
@@ -455,6 +472,8 @@ pub struct Shown {
     /// The contour field drawn, with its smallest and largest value and their nodes (a fluid
     /// step's: their cells).
     pub contour: Option<(String, (u32, f64), (u32, f64))>,
+    /// The beam quantity drawn, its smallest and largest value and their unit (display units).
+    pub beams: Option<(String, f64, f64, String)>,
     /// Bodies that could not be tessellated for display.
     pub failed: Vec<String>,
     /// Definitions whose symbols are a sample (`Clamp: 400 of 12000 nodes`).
@@ -779,6 +798,18 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
     if flat {
         scene.lighting = Lighting::Unlit;
     }
+    let mut diagrams = Aabb3::EMPTY;
+    if let (Some(beams), Kind::Static(solved)) = (&view.beams, result.kind())
+        && let Ok(plot) = crate::beam_plot::BeamPlot::new(&s.model, solved, beams, view.bands, s.units())
+    {
+        let size = Show::DEFAULT.extent(base).diagonal();
+        let color = |band: Option<u32>| band.map_or(p.no_result, |k| bands_color(&p.contour, p.contour_over, &plot.bands, k));
+        scene.lighting = Lighting::Contour;
+        diagrams = plot.draw(&mut scene, &drawn, s.style, size, &color, p.mesh_edge);
+        let labels = plot.labels(&drawn, size, p.glyphs.label, crate::beam_plot::short);
+        scene.labels.extend(labels.into_iter().filter(|l| plane.is_none_or(|cut| cut.distance(l.p) <= 0.0)));
+        shown.beams = Some((beams.quantity.id().to_string(), plot.min.value, plot.max.value, plot.unit));
+    }
     let contour = view.contour.and_then(|field| {
         if field.needs_current_solve() && !s.latest_result(&view.step).is_some_and(|(_, current)| current) {
             return None;
@@ -847,6 +878,8 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         bounds.union(f.bounds());
         framing_bounds.union(f.bounds());
     }
+    bounds.union(diagrams);
+    framing_bounds.union(diagrams);
     Picture { scene, drawn, bounds, extent, framing_bounds, shown, glyphs, colors, datums: Aabb3::EMPTY, bodies }
 }
 

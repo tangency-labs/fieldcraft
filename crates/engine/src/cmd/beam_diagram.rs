@@ -45,12 +45,39 @@ pub const DIAGRAM: CommandSpec = CommandSpec {
     run: diagram,
 };
 
+pub const SHOW: CommandSpec = CommandSpec {
+    id: "results.beam.show",
+    label: "Beam Diagrams",
+    params: r#"{"step": "Load", "quantity": "M_y" (N, V_y, V_z, T, M_y, M_z, or "none" to stop), "set": "girders" (default every beam; null for every beam again), "diagram": true, "members": false, "labels": true, "size": 0.1, "bands": 12} — draws a static step's section forces on its beams, in place of a contour: `diagram` the curve along each member, `members` the members themselves in the legend's colours (grey without it), `labels` each member's largest and smallest value (in the window the largest first, as far as there is room: zoom in for more). Values and signs are results.beam.diagram's. Bending moments are drawn on the side they pull on (M_y > 0 towards the section's +z, M_z > 0 towards −y), the others towards +z (V_y: +y) where positive. `size` is the height of the largest value as a share of the model's size (0.01 to 1, default 0.1). What is left out stays as shown. results.contour shows a field again"#,
+    form: Some(super::forms::RESULTS_BEAM_SHOW),
+    kind: CommandKind::Session,
+    requires: &[crate::requirement::Requirement::Result],
+    run: show,
+};
+
 /// One element of a member, read in the member's direction.
-struct Part<'a> {
-    beam: &'a BeamResult,
+pub(crate) struct Part<'a> {
+    pub(crate) beam: &'a BeamResult,
     /// Its end nodes, first the one the member meets first.
-    ends: [u32; 2],
+    pub(crate) ends: [u32; 2],
     reversed: bool,
+}
+
+impl Part<'_> {
+    /// Its section forces, read along the member.
+    pub(crate) fn forces(&self) -> BeamForces {
+        if self.reversed { self.beam.forces.reversed() } else { self.beam.forces }
+    }
+
+    /// The length of its axis.
+    pub(crate) fn length(&self, model: &Model) -> Result<f64> {
+        let label = self.beam.label;
+        let gone = || EngineError::Params(format!("beam element {label} has lost its nodes: solve the step again"));
+        let nodes = &model.element(label).ok_or_else(gone)?.nodes;
+        let xyz = nodes.iter().map(|n| model.node(*n).map(|n| n.xyz)).collect::<Option<Vec<_>>>().ok_or_else(gone)?;
+        let long = length(&xyz);
+        if long.is_finite() && long > 0.0 { Ok(long) } else { Err(EngineError::Params(format!("beam element {label} has no length"))) }
+    }
 }
 
 /// A point of a member's diagram.
@@ -71,7 +98,7 @@ fn end_nodes(model: &Model, label: u32) -> Result<[u32; 2]> {
 }
 
 /// `beams` (sorted by label) joined into members.
-fn members<'a>(model: &Model, beams: &[&'a BeamResult]) -> Result<Vec<Vec<Part<'a>>>> {
+pub(crate) fn members<'a>(model: &Model, beams: &[&'a BeamResult]) -> Result<Vec<Vec<Part<'a>>>> {
     let ends = beams.iter().map(|b| end_nodes(model, b.label)).collect::<Result<Vec<_>>>()?;
     let mut at: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
     for (i, pair) in ends.iter().enumerate() {
@@ -130,16 +157,12 @@ fn points(model: &Model, member: &[Part<'_>], stations: usize) -> Result<(Vec<Po
     for part in member {
         let label = part.beam.label;
         let gone = || EngineError::Params(format!("beam element {label} has lost its nodes: solve the step again"));
-        let nodes = &model.element(label).ok_or_else(gone)?.nodes;
-        let xyz = nodes.iter().map(|n| model.node(*n).map(|n| n.xyz)).collect::<Option<Vec<_>>>().ok_or_else(gone)?;
-        let long = length(&xyz);
-        if !(long.is_finite() && long > 0.0) {
-            return Err(EngineError::Params(format!("beam element {label} has no length")));
-        }
+        let long = part.length(model)?;
+        let straight = model.element(label).ok_or_else(gone)?.nodes.len() == 2;
         let at = |n: u32| model.node(n).map(|n| n.xyz).ok_or_else(gone);
         let [from, to] = [at(part.ends[0])?, at(part.ends[1])?];
-        let forces: BeamForces = if part.reversed { part.beam.forces.reversed() } else { part.beam.forces };
-        let mut ts: Vec<f64> = if nodes.len() == 2 {
+        let forces = part.forces();
+        let mut ts: Vec<f64> = if straight {
             (0..stations).map(|k| k as f64 / (stations - 1) as f64).chain(forces.moment_peaks(long).into_iter().flatten()).collect()
         } else {
             vec![0.0, 1.0]
@@ -172,10 +195,65 @@ fn extremes(points: &[Point], c: usize) -> Value {
 
 /// Whether the section's axes change along the member, by more than round-off.
 fn axes_turn(member: &[Part<'_>]) -> bool {
-    let axes = |p: &Part<'_>| if p.reversed { p.beam.forces.reversed().axes } else { p.beam.forces.axes };
+    let axes = |p: &Part<'_>| p.forces().axes;
     let Some(first) = member.first().map(|p| axes(p)[0]) else { return false };
     let differs = |a: &[[f64; 3]; 3]| a.as_flattened().iter().zip(first.as_flattened()).any(|(a, b)| (a - b).abs() > f64::EPSILON.sqrt());
     member.iter().flat_map(axes).any(|a| differs(&a))
+}
+
+/// `results.beam.show`: the beam diagrams of the results display.
+fn show(s: &mut Session, p: &Value) -> Result<Value> {
+    use crate::beam_plot::{BeamPlot, BeamQuantity, BeamView, DEFAULT_SIZE, SIZES};
+    use crate::results::{MAX_BANDS, MIN_BANDS};
+    let step = step_for(s, p, Want::Static("results.beam.show"))?;
+    let id = super::opt::<String>(p, "quantity")?;
+    let shown = s.results_view.as_ref().filter(|v| v.step == step).and_then(|v| v.beams.clone());
+    if id.as_deref() == Some("none") {
+        super::results::view_of(s, &step)?.beams = None;
+        return Ok(s.results_report());
+    }
+    let quantity = match &id {
+        Some(id) => BeamQuantity::parse(id).ok_or_else(|| {
+            EngineError::invalid("quantity", format!("must be one of {}, or none", BeamQuantity::ALL.map(BeamQuantity::id).join(", ")))
+        })?,
+        None => shown.as_ref().map_or(BeamQuantity::My, |v| v.quantity),
+    };
+    let mut view = shown.unwrap_or(BeamView { quantity, set: None, diagram: true, members: false, labels: true, size: DEFAULT_SIZE });
+    view.quantity = quantity;
+    if p.get("set").is_some() {
+        view.set = super::opt::<String>(p, "set")?;
+    }
+    for (key, on) in [("diagram", &mut view.diagram), ("members", &mut view.members), ("labels", &mut view.labels)] {
+        if let Some(v) = super::opt::<bool>(p, key)? {
+            *on = v;
+        }
+    }
+    if !view.diagram && !view.members {
+        return Err(EngineError::invalid("diagram", "draw the diagram, the members in colour, or both (\"quantity\": \"none\" stops)"));
+    }
+    if let Some(size) = super::opt::<f64>(p, "size")? {
+        if !SIZES.contains(&size) {
+            return Err(EngineError::invalid("size", format!("must be from {} to {}", SIZES.start(), SIZES.end())));
+        }
+        view.size = size;
+    }
+    let bands = super::opt::<u32>(p, "bands")?;
+    if bands.is_some_and(|b| !(MIN_BANDS..=MAX_BANDS).contains(&b)) {
+        return Err(EngineError::invalid("bands", format!("must be a whole number from {MIN_BANDS} to {MAX_BANDS}")));
+    }
+    // Refused here, not left to the picture.
+    let (result, _) = s.latest_result(&step).ok_or_else(|| EngineError::Params(format!("step `{step}` has no result")))?;
+    let Kind::Static(r) = result.kind() else {
+        return Err(EngineError::Params(format!("step `{step}` is not a static step: beam diagrams are drawn for static steps")));
+    };
+    BeamPlot::new(&s.model, r, &view, MIN_BANDS, s.units())?;
+    let v = super::results::view_of(s, &step)?;
+    (v.contour, v.range_min, v.range_max) = (None, None, None);
+    if let Some(b) = bands {
+        v.bands = b;
+    }
+    v.beams = Some(view);
+    Ok(s.results_report())
 }
 
 fn diagram(s: &mut Session, p: &Value) -> Result<Value> {
@@ -228,7 +306,7 @@ fn diagram(s: &mut Session, p: &Value) -> Result<Value> {
     for (m, member) in members(&s.model, &beams)?.iter().enumerate() {
         fieldcraft_model::progress::check()?;
         let (points, long) = points(&s.model, member, stations)?;
-        let axes = member.first().map(|p| if p.reversed { p.beam.forces.reversed().axes[0] } else { p.beam.forces.axes[0] });
+        let axes = member.first().map(|p| p.forces().axes[0]);
         let mut row = json!({
             "elements": member.iter().map(|p| p.beam.label).collect::<Vec<_>>(),
             "nodes": [member.first().map(|p| p.ends[0]), member.last().map(|p| p.ends[1])],

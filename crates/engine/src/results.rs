@@ -976,6 +976,9 @@ pub struct ResultsView {
     /// A fluid step's slice, surface colours and streamlines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<crate::flow::FlowView>,
+    /// A static step's beam diagrams, in place of a contour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beams: Option<crate::beam_plot::BeamView>,
 }
 
 /// A finite-volume step's saved vorticity range, from the model's step: its multiple of U/D and the bound it gives,
@@ -1054,6 +1057,7 @@ impl ResultsView {
             frame: None,
             animate: false,
             flow,
+            beams: None,
         }
     }
 
@@ -1589,6 +1593,15 @@ impl Session {
                 Err(error) => out["contour_unavailable"] = json!(error.to_string()),
             }
         }
+        if let (Some(view), Kind::Static(solved)) = (&v.beams, r.kind()) {
+            match crate::beam_plot::BeamPlot::new(&self.model, solved, view, v.bands, display) {
+                Ok(plot) => {
+                    let end = |p: &crate::beam_plot::Peak| json!({"value": p.value, "element": p.element, "node": p.node});
+                    out["beams"] = json!({"quantity": view.quantity, "label": view.quantity.label(), "unit": plot.unit, "convention": view.quantity.convention(view.diagram).join("; "), "range": {"min": end(&plot.min), "max": end(&plot.max)}, "legend": {"min": plot.bands.min, "max": plot.bands.max}});
+                }
+                Err(e) => out["beams_unavailable"] = json!(e.to_string()),
+            }
+        }
         let time = |t: f64| shown(Quantity::Time, t, display);
         match r.kind() {
             Kind::Cavity(c) => {
@@ -1911,6 +1924,7 @@ mod tests {
             frame: None,
             animate: false,
             flow: None,
+            beams: None,
         };
         assert_eq!(view.bands(-5.0, 5.0).count, 13);
         view.contour = Some(Field::Velocity);
