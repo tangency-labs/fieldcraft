@@ -725,13 +725,26 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
     let pick = view.pick();
     let nodes = result.nodes();
     let u = displacements(result, pick).unwrap_or(&[]);
-    let scale = if !view.deformed { 0.0 } else { shown_scale(view, result, pick, Show::DEFAULT.extent(base).diagonal(), s.units()) };
+    // Beams are bent by the sections they were solved with: those of a model changed since would bend them otherwise.
+    let bends = s.latest_result(&view.step).is_some_and(|(_, current)| current);
+    let scale = if !view.deformed {
+        0.0
+    } else {
+        shown_scale(view, bends.then_some(&s.model), result, pick, Show::DEFAULT.extent(base).diagonal(), s.units())
+    };
     shown.scale = scale;
     let factor = scale * deformation_unit(result, s.units());
     let mut drawn = base.displaced(|label| {
         let i = nodes.binary_search(&label).ok()?;
         u.get(i).map(|d| Vec3::from(*d) * factor)
     });
+    if let Some(turns) = crate::beam_shape::rotations(result, pick).filter(|_| bends && factor != 0.0) {
+        let motion = |label: u32| {
+            let i = nodes.binary_search(&label).ok()?;
+            Some([Vec3::from(*u.get(i)?) * factor, Vec3::from(*turns.get(i)?) * factor])
+        };
+        crate::beam_shape::bend(&mut drawn, base, &s.model, result, &motion, factor);
+    }
     // The sampled surfaces are their bodies' too, for a camera target that names a body: as
     // the faces of a mesh, they are not drawn again as geometry (their bodies are no context
     // bodies).

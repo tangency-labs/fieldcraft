@@ -288,6 +288,19 @@ nodes to points `at`) with the principal stresses, and with `elements` per eleme
 and moments over sets about a point; `results.export.vtu` writes displacement, rotation, reaction,
 stress and von Mises for ParaView.
 
+### The deformed shape of beams
+
+The deformed shape draws a two-node beam as the solution bends it, not as a straight line between
+its moved nodes: the element's own interpolation, which is exact between loaded nodes, plus the
+deflection of the clamped element under its uniform load (gravity, a body force). A beam of one
+element on two simple supports therefore shows its midspan sag, 5 q L⁴/(384 E I), and one clamped at both
+ends q L⁴/(384 E I); with the Timoshenko theory q L²/(8 G A_s) more. The sections turn with the nodes, so members that meet at
+a rigid joint keep their angle; with shear flexible beams the axes leave a joint at slightly
+different angles, by the shear strain. Three-node beams follow their quadratic shape functions.
+Mode, buckling and harmonic shapes are drawn the same way, without the load's part. The automatic
+scale counts the sag between nodes too; the contours still read the nodes. Explicit steps, whose rotations can be large, draw
+straight beams.
+
 ### Beam forces along a member
 
 `results.beam.diagram` gives the axial force N, the shears V_y and V_z, the torque T and the
