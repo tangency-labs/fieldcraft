@@ -317,6 +317,24 @@ pub(crate) fn pieces(shape: &fieldcraft_geometry::Shape, tri_piece: &[u32]) -> f
     fieldcraft_mesh::tet::geometry::Pieces { tri_piece: tri_piece.to_vec(), analytic }
 }
 
+/// The B-rep face (piece) of each triangle of `soup`, the canonical form of `input`'s surface
+/// ([`fieldcraft_mesh::tet::canonical::CanonicalSoup`] reorders the triangles): each canonical
+/// triangle takes the piece of the input triangle on the same three points. Empty when the input
+/// has no pieces.
+fn canonical_pieces(input: &super::hex::Input, soup: &CanonicalSoup) -> Vec<u32> {
+    if input.pieces.is_empty() {
+        return Vec::new();
+    }
+    let key = |points: &[[f64; 3]], t: &[u32; 3]| {
+        let mut k = t.map(|v| points.get(v as usize).copied().unwrap_or([f64::NAN; 3]).map(f64::to_bits));
+        k.sort_unstable();
+        k
+    };
+    let by_points: std::collections::HashMap<[[u64; 3]; 3], u32> =
+        input.mesh.triangles.iter().zip(&input.pieces).map(|(t, &p)| (key(&input.mesh.positions, t), p)).collect();
+    soup.triangles.iter().map(|t| by_points.get(&key(&soup.positions, t)).copied().unwrap_or(u32::MAX)).collect()
+}
+
 /// A [`TetQuality`] as JSON: the `quality` object under each body of a `mesh.tet.generate`
 /// reply — the mesh's element count and quality metrics.
 pub(super) fn quality_json(q: &TetQuality) -> Value {
@@ -387,7 +405,8 @@ pub(super) fn mesh_body(
         let tets = tetrahedralize(&surface, cdt)?;
         let mut mesh = if quality {
             let frozen_faces = options.frozen_faces.iter().filter_map(|&f| soup.canonical_tag(f)).collect();
-            let options = QualityOptions { seeds: input.seeds.clone(), frozen_faces, ..options.clone() };
+            let pieces = shape.map(|shape| pieces(shape, &canonical_pieces(&input, &soup))).unwrap_or_default();
+            let options = QualityOptions { seeds: input.seeds.clone(), frozen_faces, pieces, ..options.clone() };
             let freeform = shape
                 .and_then(|s| s.exact_faces().ok())
                 .map(|exact| std::sync::Arc::new(SoupFaces { exact, original: soup.faces.clone() }) as std::sync::Arc<dyn ExactFaceSurfaces>);

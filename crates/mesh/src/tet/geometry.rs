@@ -562,7 +562,7 @@ pub struct Tessellation {
 /// The B-rep faces of merged faces: per triangle of the surface a [`Tessellation`] is built on
 /// (as given to [`BoundarySurface::new`]) the B-rep face it lies on, and each B-rep face's exact
 /// surface when known.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Pieces {
     pub tri_piece: Vec<u32>,
     pub analytic: Vec<Option<AnalyticSurface>>,
@@ -1096,10 +1096,14 @@ impl Tessellation {
     }
 }
 
-/// The curvature of the boundary, sampled at its vertices: for each edge inside one B-rep face,
-/// the turn of the normal between its two triangles over the distance between their centroids
-/// (a discrete estimate of the normal curvature across the edge), or the exact surface's radius.
-/// Returns the smallest radius of curvature at each surface vertex (infinite where flat).
+/// The curvature of the boundary, sampled at its vertices: the exact surface's radius where the
+/// triangle's face has one, or the piece's of a merged face (virtual topology) that lies on no
+/// one surface ([`Tessellation::with_pieces`]); otherwise, for each edge inside one face and one
+/// piece of it, the turn of the normal between its two triangles over the distance between
+/// their centroids (a discrete estimate of the normal curvature across the edge). The edge
+/// between two pieces of a merged face is where two B-rep faces met, a crease or a tangent
+/// seam, not a curve of either: it is no curvature sample. Returns the smallest radius of
+/// curvature at each surface vertex (infinite where flat).
 pub fn curvature_radii(surface: &BoundarySurface, geometry: &Tessellation) -> Vec<f64> {
     let pts = surface.points();
     let tris = surface.triangles();
@@ -1109,7 +1113,8 @@ pub fn curvature_radii(surface: &BoundarySurface, geometry: &Tessellation) -> Ve
     let centroid = |t: &[u32; 3]| scale(add(add(pt(t[0]), pt(t[1])), pt(t[2])), 1.0 / 3.0);
     for (i, (t, nb)) in tris.iter().zip(surface.neighbors()).enumerate() {
         let face = faces.get(i).copied().unwrap_or(u32::MAX);
-        if let Some(s) = geometry.analytic(face) {
+        let Ok(ti) = u32::try_from(i) else { continue };
+        if let Some(s) = geometry.exact(face, ti) {
             for &v in t {
                 if let Some(r) = radius.get_mut(v as usize) {
                     *r = r.min(s.radius_at(pt(v)));
@@ -1120,7 +1125,7 @@ pub fn curvature_radii(surface: &BoundarySurface, geometry: &Tessellation) -> Ve
         let n = measure::triangle_normal(pt(t[0]), pt(t[1]), pt(t[2]));
         for (e, &j) in nb.iter().enumerate() {
             let Some(u) = tris.get(j as usize) else { continue };
-            if j as usize <= i || faces.get(j as usize) != Some(&face) {
+            if j as usize <= i || faces.get(j as usize) != Some(&face) || !geometry.same_piece(face, ti, j) {
                 continue;
             }
             let m = measure::triangle_normal(pt(u[0]), pt(u[1]), pt(u[2]));
