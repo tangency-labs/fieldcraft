@@ -1715,4 +1715,22 @@ pub(in crate::cmd) mod tests {
         let r = s.execute("mesh.hex.sweep", &json!({"body": "Body1", "size": 4})).unwrap();
         assert_eq!(r["bodies"][0]["method"], "extrude");
     }
+
+    /// #1509: hex20 on a shelled box (2 mm walls, open top) through STEP. The first all-quad
+    /// section of the wall strip comes out of the remesh with its triangles turned over; refused
+    /// before the quadrilaterals' smoothing, the finer retry meshes it at once (34 s before).
+    #[test]
+    fn a_shelled_box_meshes_with_hex20() {
+        let script = json!([
+            {"command": "solid.box", "params": {"body_name": "Housing", "corner": [0, 0, 0], "length": 60, "width": 40, "height": 30}},
+            {"command": "solid.shell", "params": {"faces": [[30, 20, 30]], "thickness": 2}}
+        ]);
+        let (dir, mut native) = super::super::datum::tests::scripted(script);
+        let step = dir.path().join("housing.step");
+        native.execute("geometry.export.step", &json!({"path": step.to_str().unwrap()})).unwrap();
+        let mut s = Session::default();
+        s.execute("geometry.open", &json!({"path": step.to_str().unwrap()})).unwrap();
+        let r = s.execute("mesh.hex.generate", &json!({"size": 3, "order": 2})).unwrap();
+        assert!(r["elements"].as_u64().is_some_and(|n| n > 1000), "{r}");
+    }
 }
