@@ -16,7 +16,7 @@ remote displacements, built on the same constraints, have [a page of their own](
 | **Step procedure** | Kinematic couplings: `"static"`, `"frequency"`, `"buckle"`, `"nonlinear_static"`, `"explicit_dynamic"`. Distributing couplings, ties: `"static"`, `"frequency"`, `"buckle"`, `"nonlinear_static"` (ties also `"heat_transfer"`, `"coupled_temperature_displacement"`). Symmetry, springs, point masses: the implicit structural steps and `"explicit_dynamic"`. Dashpots: `"explicit_dynamic"` |
 | **Solver** | `crates/solver` (`constraints`, `tie`, `discrete`), `crates/explicit` (`rigid`, `discrete`, `integrate`); CPU, f64 |
 | **Method** | Master–slave elimination by transformation (Cook, Malkus, Plesha & Witt 2002 §9.2; Abel & Shephard 1979); explicit nodal rigid bodies (Benson & Hallquist 1986; Hallquist 2006); dual mortar ties (Wohlmuth 2000; Popp et al. 2012); interpolation constraints (Heirman & Desmet 2010) |
-| **Verified by** | `crates/solver/tests/{couplings,contact,quadratic_ties,inclined_symmetry,one_d}.rs`, `crates/explicit/tests/{one_d,inclined_symmetry,rigid_couplings}.rs`; oracle cases `tube-torsion-coupling`, `pure-bending-coupling`, `explicit-rigid-flywheel-torsion`, `tie-patch`, `tie-patch-quadratic`, `tie-cantilever-tet10`, `tie-heat-series`, `tie-heat-series-quadratic` |
+| **Verified by** | `crates/solver/tests/{couplings,contact,quadratic_ties,inclined_symmetry,one_d}.rs`, `crates/explicit/tests/{one_d,inclined_symmetry,rigid_couplings,rigid_contact}.rs`; oracle cases `tube-torsion-coupling`, `pure-bending-coupling`, `explicit-rigid-flywheel-torsion`, `explicit-rigid-wall-impact`, `tie-patch`, `tie-patch-quadratic`, `tie-cantilever-tet10`, `tie-heat-series`, `tie-heat-series-quadratic` |
 
 ## Synopsis
 
@@ -479,6 +479,11 @@ Tests:
   (90° off-CoM pinned `hex8` compound pendulum, torque-free 3D Euler precession, deformable solid
   bar with rigid end cap, 2D planar `quad4` nonlinear vs linear coupling, beam pin vs full coupling,
   RP translational & rotational springs/dashpots, determinism, and explicit refusals).
+- `crates/explicit/tests/rigid_contact.rs`: deformable-to-rigid penalty contact and Coulomb friction
+  on rigid-body slave nodes (fixed rigid wall impact in both pair orders and general contact, free
+  equal-mass and lightweight rigid impactors, eccentric impact on free and pivoted rigid bodies,
+  frictional rigid slider deceleration and overturning torque, rigid-to-rigid refusals, initial
+  penetration handling, and multi-thread determinism).
 - `crates/explicit/tests/inclined_symmetry.rs`: turned planes move as the axis-aligned ones and
   the whole (10⁻¹²); a prescribed motion off the plane is refused.
 
@@ -489,10 +494,12 @@ Tests:
   couplings, and incompatible combinations explicitly, while ties keep a small-displacement linear
   constraint.
 - Explicit dynamics supports kinematic couplings as nodal rigid bodies (including BCs, loads,
-  isotropic point masses, full symmetric 3 × 3 rotary inertia, and translational/rotational springs
-  and dashpots on coupled reference points; see [explicit dynamics](explicit-dynamics.md)), and
-  explicitly refuses distributing couplings, ties, connectors, axisymmetric couplings, contact or
-  rigid walls touching coupled slave nodes, and uncoupled reference-point definitions.
+  isotropic point masses, full symmetric 3 × 3 rotary inertia, translational/rotational springs and
+  dashpots on coupled reference points, and deformable-to-rigid 3D solid contact pairs and general
+  contact with Coulomb friction; see [explicit dynamics](explicit-dynamics.md)), and explicitly
+  refuses distributing couplings, ties, connectors, axisymmetric couplings, pure rigid-to-rigid
+  contacts, kinematic `rigid_walls` touching coupled slave nodes, and uncoupled reference-point
+  definitions.
 - Ties take linear and quadratic solid faces (`tri3`, `quad4`, `tri6`, `quad8` of `tet4`, `tet10`,
   `wedge6`, `hex8`, `hex20`, including mixed linear/quadratic pairs) in 3D models, for heat as for
   displacement; a secondary surface may not share a mid-side node between a `tri6` face and a

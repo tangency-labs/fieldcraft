@@ -1,0 +1,79 @@
+{
+ "title": "Elastic bar impacting a meshed fixed rigid wall (explicit contact)",
+ "kind": "theory",
+ "source": "One-dimensional elastic bar impacting a rigid wall: contact duration 2L/c, interface force ρcA|v₀|, full rebound at |v₀| with energy conservation; Graff, Wave Motion in Elastic Solids, Dover 1991; Hughes, Taylor, Sackman, Curnier & Kanoknukulchai, A finite element method for a class of contact-impact problems, 1976; Benson & Hallquist, A simple rigid body algorithm for structural dynamics programs, 1986",
+ "quantities": [
+  {
+   "id": "duration",
+   "quantity": "time of the last contact (touching from t = 0) against 2L/c = 0.2",
+   "measure": {"from": "solve", "pointer": "/contacts/0/last_contact"},
+   "value": 0.2,
+   "tolerance": {"relative": 0.02},
+   "reason": "the interface penalty spring delays release by a few element transit times (~1.1% of 2L/c with 400 elements)"
+  },
+  {
+   "id": "peak_force",
+   "quantity": "peak contact normal force against ρcA|v₀| = 0.1",
+   "measure": {"from": "solve", "pointer": "/contacts/0/peak_force"},
+   "value": 0.1,
+   "tolerance": {"relative": 0.04},
+   "reason": "the contact plateau equals ρcA|v₀| while discrete wave-front ringing adds a small overshoot"
+  },
+  {
+   "id": "u_front",
+   "quantity": "struck-end displacement at t = 0.4 against |v₀|(t − 2L/c) = 0.02",
+   "measure": {"command": "solve.probe", "params": {"step": "Impact", "at": [[0.0, 0.0, 0.0]]}, "pointer": "/nodes/0/displacement/0"},
+   "value": 0.02,
+   "tolerance": {"relative": 0.03},
+   "reason": "the ~1.1% penalty release delay shifts the 0.2 s post-rebound flight by ~1.3%"
+  },
+  {
+   "id": "u_back",
+   "quantity": "far-end displacement at t = 0.4 against 0.02",
+   "measure": {"command": "solve.probe", "params": {"step": "Impact", "at": [[10.0, 0.0, 0.0]]}, "pointer": "/nodes/0/displacement/0"},
+   "value": 0.02,
+   "tolerance": {"relative": 0.03},
+   "reason": "matches the struck-end rebound shift from the finite interface penalty compliance"
+  },
+  {
+   "id": "ke",
+   "quantity": "kinetic energy after rebound over initial ½mv₀²",
+   "measure": {"from": "solve", "pointer": "/energy/kinetic", "scale": 2000.0},
+   "value": 1.0,
+   "tolerance": {"relative": 0.01},
+   "reason": "frictionless elastic impact preserves kinetic energy apart from <0.1% quadratic bulk viscosity and discrete wave ringing"
+  },
+  {
+   "id": "contact_energy",
+   "quantity": "residual contact energy after separation over initial ½mv₀²",
+   "measure": {"from": "solve", "pointer": "/energy/contact", "scale": 2000.0},
+   "value": 0.0,
+   "tolerance": {"absolute": 0.001},
+   "reason": "the penalty springs unload completely upon separation with trapezoidal drift under 1e-4"
+  },
+  {
+   "id": "wall_stress",
+   "quantity": "von Mises stress in wholly rigid wall element 1",
+   "measure": {"command": "solve.probe", "params": {"step": "Impact", "elements": [1]}, "pointer": "/elements/0/von_mises"},
+   "value": 0.0,
+   "tolerance": {"absolute": 1e-12},
+   "reason": "wholly rigid coupled elements are skipped from internal stress evaluation and CFL time-step bounds"
+  },
+  {
+   "id": "wall_rp_ux",
+   "quantity": "fixed rigid wall reference-point axial displacement u_x",
+   "measure": {"from": "solve", "pointer": "/reference_points/0/displacement/0"},
+   "value": 0.0,
+   "tolerance": {"absolute": 1e-12},
+   "reason": "fixed rigid-body pivot holds exact zero displacement throughout the impact"
+  },
+  {
+   "id": "energy_balance",
+   "quantity": "relative energy balance error at t = 0.4",
+   "measure": {"from": "solve", "pointer": "/energy_balance"},
+   "value": 0.0,
+   "tolerance": {"absolute": 0.002},
+   "reason": "central-difference work accounting over ~1800 increments of deformable-to-rigid impact"
+  }
+ ]
+}

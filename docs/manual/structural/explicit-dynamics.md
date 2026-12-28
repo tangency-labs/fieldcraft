@@ -15,7 +15,7 @@ shells are isotropic linear-elastic so far.
 | **Step procedure** | `"explicit_dynamic"` |
 | **Solver** | `crates/explicit` (CPU, f64) |
 | **Method** | Central differences with variable increments (Belytschko, Liu, Moran & Elkhodary 2014, Box 6.1); Flanagan–Belytschko one-point hexahedron and 2D quadrilateral; constant-strain 2D triangle; Belytschko–Lin–Tsay one-point `quad4` shell and MITC3 `tri3` shell with `SO(3)` nodal triads; Bonet–Burton average nodal pressure tetrahedron; Belytschko–Schwer / Crisfield corotational 2-node Timoshenko & Euler–Bernoulli beams (`SO(3)` nodal triads) |
-| **Verified by** | `crates/explicit/tests/*.rs`; oracle cases `bar-pressure-wave`, `bar-rigid-wall-impact`, `j2-uniaxial-explicit`, `explicit-neo-hookean-implicit`, `explicit-rigid-flywheel-torsion`, `explicit-*` (contact) |
+| **Verified by** | `crates/explicit/tests/*.rs`; oracle cases `bar-pressure-wave`, `bar-rigid-wall-impact`, `j2-uniaxial-explicit`, `explicit-neo-hookean-implicit`, `explicit-rigid-flywheel-torsion`, `explicit-rigid-wall-impact`, `explicit-*` (contact) |
 
 ## Synopsis
 
@@ -128,7 +128,8 @@ of the undeformed mesh: small-strain elasticity and plasticity.
 **Kinematic couplings and nodal rigid bodies.** A kinematic coupling (`model.coupling.create`, `"kind": "kinematic"`) ties a set of mesh nodes rigidly to a reference point as a nodal rigid body (Benson & Hallquist 1986; Hallquist 2006):
 
 - **Mass and Steiner inertia.** Each rigid body aggregates the lumped translational masses and (when rotations are coupled) nodal rotary inertias of its slave nodes together with any isotropic point mass and full symmetric 3 × 3 rotary inertia `[I11, I22, I33, I12, I13, I23]` attached to its reference point. The total mass `M`, initial centre of mass `X_c`, and constant body-frame inertia tensor `J₀` about `X_c` (via the parallel-axis theorem) are computed once at setup.
-- **Force reduction and Newton–Euler integration.** Each increment reduces all internal, hourglass, viscous, external, and reference-point spring/dashpot forces and moments acting on the body to its centre of mass (`F_tot`, `M_c`) in the current spatial configuration (`r_i = Q R_i` under `nonlinear_geometry: true`, or constant `R_i` under `nonlinear_geometry: false`), advances translational velocity `v_c^{n+½}` and body-frame angular velocity via the RK2 Euler step, and updates `Q ∈ SO(3)` by `Q ← exp(Δt ω) Q`.
+- **Force reduction and Newton–Euler integration.** Each increment reduces all internal, hourglass, viscous, external, contact (normal and Coulomb friction), and reference-point spring/dashpot forces and moments acting on the body to its centre of mass (`F_tot`, `M_c`) in the current spatial configuration (`r_i = Q R_i` under `nonlinear_geometry: true`, or constant `R_i` under `nonlinear_geometry: false`), advances translational velocity `v_c^{n+½}` and body-frame angular velocity via the RK2 Euler step, and updates `Q ∈ SO(3)` by `Q ← exp(Δt ω) Q`.
+- **Contact on rigid-body slave nodes.** Deformable-to-rigid contact pairs (rigid as either `main` or `secondary`) and general contact act on 3D `hex8`/`tet4` faces of coupled rigid bodies with Coulomb friction. Normal and tangential contact forces on rigid slave nodes reduce directly into `(F_tot, M_c)` while equal-and-opposite reactions act on the contacting deformable surface, conserving linear momentum, angular momentum, and energy balance. The contact penalty stiffness scale replaces individual slave nodal masses with each rigid body's orientation-independent translational and rotational compliance `C_B = Σ (A_f / count_f) c_B(n)` (zero when fully fixed/prescribed, so a fixed rigid wall's dummy density never alters the penalty), skips same-body face pairs, adjusts initial penetrations only on the deformable mesh, and scales tangential friction stiffness by the active overlap area share so coarse rigid surfaces contacting fine deformable meshes remain stable. Pure rigid-to-rigid contacts (with no deformable surface nodes) and kinematic `rigid_walls` touching coupled slave nodes are refused by name.
 - **Constraints and slave kinematics.** Prescribed reference-point translations, rotations (including amplitudes), and symmetry planes are enforced via an exact fixed-pivot formulation about `X_r` (when all translations of `X_r` are held or constant-velocity, avoiding pivot drift) or a mass-weighted 6 × 6 constraint projection with position-closure targeting. Slave-node displacements `u_i = u_c + (Q − I) R_i` (or `u_c + θ × R_i` when linear), velocities, and coupled nodal triads are enforced directly each increment.
 - **Rigid-element exclusion.** Any element whose nodes all belong to the same rigid body (including coupled rotations for beams and shells) carries zero internal stress and is excluded from element force evaluation, mass scaling, and the critical time-increment bound. Coupled reference-point springs and dashpots contribute an orientation-independent spectral stability bound to the step's critical increment, and spinning rigid bodies observe the nonlinear spin-rate increment cap.
 
@@ -460,6 +461,7 @@ Oracle cases ([results](../../oracle.md)):
 | `j2-uniaxial-explicit` | theory: logarithmic strain 0.2 | axial Cauchy stress; plastic strain | 0.00017 %; < 10⁻⁶ | 1 % |
 | `explicit-neo-hookean-implicit` | the implicit nonlinear solver, quasi-static pull | lateral corner displacement; σ_xx | −0.092 %; 0.026 % | 0.5 % |
 | `explicit-rigid-flywheel-torsion` | theory: clamped circular shaft + rigid end flywheel, β₁ tan β₁ = I_shaft / I_fly and SO(3) rim kinematics | peak twist; rim u_y, u_z; rigid flywheel stress; energy balance | see oracle results | 0.2 %; 0.5 %; ± 10⁻¹²; ± 0.002 |
+| `explicit-rigid-wall-impact` | theory: 1D elastic bar impacting a meshed fixed rigid wall (`2L/c`, `ρcA|v₀|`, rebound at `|v₀|`) | contact duration; peak force; end displacements; rebound KE; residual contact energy; rigid wall stress & RP displacement; energy balance | see oracle results | 2 %; 4 %; 3 %; 1 %; ± 10⁻³; ± 10⁻¹²; ± 0.002 |
 
 Contact cases (`explicit-bars-collision`, `explicit-contact-patch`, `explicit-sliding-block-*`)
 are on the [contact](contact.md) page.
@@ -490,6 +492,7 @@ Tests in `crates/explicit/tests/`:
 | `beams.rs` | `beam2` (`timoshenko`, `euler_bernoulli`): rigid translation & finite 3D `SO(3)` rotation objectivity, cantilever bending under tip force & moment, bending & torsional natural frequencies, full-circle large-rotation roll-up (`M = 2πEI/L`), planar mixed beam+`quad4` & 2D `I33` rotary inertia, rotational spring/dashpot & diagonal 3D rotary inertia, mass scaling, determinism & refusals | 2–3 % (deflection, frequency & roll-up); exact determinism |
 | `shells.rs` | `quad4` & `tri3` 3D shells: 135° SO(3) objectivity (flat & warped), membrane/bending patch tests (offset & thickness points), Navier simply-supported plate static deflection & frequency, Scordelis–Lo roof benchmark, moments/rotary inertia/rotational springs/mass scaling, mixed solid+shell & beam+shell triad-once determinism & refusals (`points < 2`) | < 3.5 % (Navier & Scordelis–Lo); exact determinism |
 | `rigid_couplings.rs` | kinematic couplings & nodal rigid bodies: off-CoM pinned rigid `hex8` compound pendulum (90° swing, peak ω, exact release & BDC pivot reactions, zero rigid-element stress & `E = 10¹¹` excluded from `Δt`), torque-free 3D asymmetric Euler precession (KE & `‖H‖` conservation), deformable solid bar with rigid end cap & amplitude loads, 2D planar `quad4` nonlinear vs linear coupling, beam pin vs full coupling, translational & rotational RP springs/dashpots, exhaustive refusals & determinism | < 0.5–1 % (analytical dynamics); exact determinism |
+| `rigid_contact.rs` | penalty contact & Coulomb friction on rigid-body slave nodes: elastic bar impacting a fixed rigid wall (rigid-main, deformable-main swap symmetry, and general contact: duration `2L/c`, force `ρcA|v₀|`, RP reaction = contact force, `E = 10¹¹` excluded from `Δt`), free moving equal-mass & lightweight rigid impactors (linear momentum conservation to `< 10⁻¹²`), eccentric impact on free & pivoted rigid bodies (linear & angular momentum conservation and `I ω = d × J`), frictional rigid slider on deformable slab (`-μg` deceleration, stopping distance/time, friction work, overturning torque `μ F_n h` reaction & free pitch), rigid-to-rigid & initial-penetration refusals, and multi-thread determinism | < 2–5 % (impact/friction); `< 10⁻¹²` momentum; exact determinism |
 | `verification.rs::runs_are_bit_identical`, `caps_and_unsupported_models_are_errors` | determinism; caps and refusals | exact |
 
 Pending: `taylor-bar` (copper, Wilkins & Guinan 1973) waits for the measured shapes to be
@@ -542,12 +545,13 @@ transcribed.
   conditions, and heat loads are refused. Explicit kinematic couplings require all active
   translations (`[1, 2, 3]` in 3D, `[1, 2]` in 2D) and either all or no rotations on rotational
   nodes (`beam2`/`shell`), and refuse: a slave node shared across multiple reference points;
-  boundary conditions applied directly to a coupled slave node; contact pairs, general contact, or
-  rigid walls touching coupled slave nodes; boundary conditions, loads, point masses, or
-  springs/dashpots on uncoupled reference points; anisotropic translational point masses on coupled
-  reference points or slave nodes; wholly rigid offset shells; conflicting initial velocities
-  across slave nodes of one rigid body; and partial non-zero prescribed rotations on a coupled
-  reference point under 3D nonlinear geometry. On uncoupled mesh nodes, applied moments, rotary
+  boundary conditions applied directly to a coupled slave node; pure rigid-to-rigid contacts (no
+  deformable surface nodes) or kinematic `rigid_walls` touching coupled slave nodes (deformable-to-rigid
+  contact pairs in either order and general contact are supported); boundary conditions, loads, point
+  masses, or springs/dashpots on uncoupled reference points; anisotropic translational point masses
+  on coupled reference points or slave nodes; wholly rigid offset shells; conflicting initial
+  velocities across slave nodes of one rigid body; and partial non-zero prescribed rotations on a
+  coupled reference point under 3D nonlinear geometry. On uncoupled mesh nodes, applied moments, rotary
   inertia (diagonal `I11`, `I22`, `I33` in 3D, or `I33` about Z on 2D planar beam nodes;
   off-diagonal inertia is refused), and rotational springs/dashpots require rotational degrees of
   freedom (`beam2` or `shell`); coupled reference points accept full symmetric 3 × 3 rotary inertia

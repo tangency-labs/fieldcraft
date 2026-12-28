@@ -1,0 +1,19 @@
+[
+ {"command": "model.units", "params": {"system": "m-kg-s-N-Pa"}},
+ {"command": "mesh.block", "params": {"body": "Wall", "kind": "hex8", "corners": [[-1.0, -0.1, -0.1], [0.0, -0.1, -0.1], [0.0, 0.2, -0.1], [-1.0, 0.2, -0.1], [-1.0, -0.1, 0.2], [0.0, -0.1, 0.2], [0.0, 0.2, 0.2], [-1.0, 0.2, 0.2]], "divisions": [1, 1, 1], "faces": {"4": "wall_face"}}},
+ {"command": "mesh.block", "params": {"body": "Bar", "kind": "hex8", "corners": [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 0.1, 0.0], [0.0, 0.1, 0.0], [0.0, 0.0, 0.1], [10.0, 0.0, 0.1], [10.0, 0.1, 0.1], [0.0, 0.1, 0.1]], "divisions": [400, 1, 1], "faces": {"6": "bar_front"}, "merge": 0}},
+ {"command": "model.set.create", "params": {"name": "wall", "geometry": [{"body": "Wall"}]}},
+ {"command": "model.set.create", "params": {"name": "bar", "geometry": [{"body": "Bar"}]}},
+ {"command": "model.set.create", "params": {"name": "wall_face", "geometry": [{"body": "Wall", "face": "wall_face"}]}},
+ {"command": "model.set.create", "params": {"name": "bar_front", "geometry": [{"body": "Bar", "face": "bar_front"}]}},
+ {"command": "model.material.create", "params": {"name": "WallMat", "elastic": {"type": "isotropic", "young": 100000000000.0, "poisson": 0.25}, "density": 1.0}},
+ {"command": "model.material.create", "params": {"name": "BarMat", "elastic": {"type": "isotropic", "young": 10000.0, "poisson": 0.0}, "density": 1.0}},
+ {"command": "model.section.create", "params": {"name": "wall_sec", "set": "wall", "material": "WallMat", "kind": {"type": "solid"}, "formulation": {"integration": "reduced"}}},
+ {"command": "model.section.create", "params": {"name": "bar_sec", "set": "bar", "material": "BarMat", "kind": {"type": "solid"}, "formulation": {"integration": "reduced"}}},
+ {"command": "model.reference_point.create", "params": {"name": "WallRP", "xyz": [-0.5, 0.05, 0.05]}},
+ {"command": "model.coupling.create", "params": {"name": "wall_rigid", "reference_point": "WallRP", "set": "wall", "kind": "kinematic", "dofs": [1, 2, 3, 4, 5, 6]}},
+ {"command": "model.boundary_condition.create", "params": {"name": "fix_wall", "type": "fixed", "target": {"reference_point": "WallRP"}}},
+ {"command": "interaction.contact.pair", "params": {"name": "impact", "main": "wall_face", "secondary": "bar_front"}},
+ {"command": "model.step.create", "params": {"name": "Impact", "procedure": {"type": "explicit_dynamic", "end_time": 0.4, "dt_scale": 0.9, "max_increments": 4000, "output_interval": 0.4, "history_interval": 0.002, "initial_velocities": [{"set": "bar", "velocity": [-0.1, 0.0, 0.0]}], "bulk_viscosity": {"linear": 0.0, "quadratic": 1.5}}, "boundary_conditions": ["fix_wall"], "loads": []}},
+ {"command": "solve.explicit", "params": {"step": "Impact"}, "id": "solve"}
+]
