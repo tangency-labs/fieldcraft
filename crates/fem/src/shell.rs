@@ -60,11 +60,17 @@
 //!   twisted beam, t τ = 0.042), and a larger γ locks coarse doubly curved meshes (issue #1077).
 //! - **Mass.** Consistent: ρ t on the translations, ρ (t³/12 + t e²) on the rotations and
 //!   ρ t e coupling translations and bending rotations when the reference surface is offset. The
-//!   drilling rotation gets the same rotary inertia as the bending ones (shell theory gives it
-//!   none; it is tiny next to the in-plane inertia of the translations and keeps the mass matrix
+//!   drilling rotation gets the bending ones' rotary inertia about the mid-surface, ρ t³/12: the
+//!   mass lies on the normal through the node, so the offset gives it no arm about it (shell theory gives the
+//!   drilling rotation no inertia; it is tiny next to the in-plane inertia of the translations and keeps the mass matrix
 //!   positive definite, as the frequency solver's Lanczos iteration needs). Lumped: the diagonal
 //!   scaled to the element's mass (Hinton, Rock & Zienkiewicz 1976), the rotary inertia
-//!   isotropic about the node so the lumped matrix stays diagonal in global axes.
+//!   isotropic about the node so the lumped matrix stays diagonal in global axes. With an offset
+//!   each node's mass sits on the mid-surface, at the arm a = e e₃ from the node, and moves with
+//!   v + ω × a: the implicit solvers' lumped matrix ([`Shell::lumped_mass_matrix`]) couples the
+//!   node's translation and rotation by it. Left out, the rotary inertia ρ t e² about the node
+//!   would count in full on top of the translations, and the frequencies converge too low. The
+//!   explicit solver keeps the diagonal, with ρ t e² about every axis.
 //! - **Stresses.** Section forces and the stresses at the bottom, middle and top of the section
 //!   at the integration points, extrapolated bilinearly to the nodes (quadrilateral) or taken at
 //!   the nodes (triangle, constant membrane and bending fields). Transverse shear stresses are
@@ -574,6 +580,7 @@ impl Shell {
     fn local_mass(&self, density: f64) -> Result<Matrix> {
         let (t, e) = (self.section.thickness, self.section.eccentricity);
         let (m0, m1, m2) = (density * t, density * t * e, density * (t * t * t / 12.0 + t * e * e));
+        let drilling = density * (t * t * t / 12.0);
         let mut mm = Matrix::zeros(self.size());
         for p in self.rule().points() {
             let m = self.map(p.xi[0], p.xi[1])?;
@@ -584,9 +591,10 @@ impl Shell {
                     for c in 0..3 {
                         mm.add(6 * i + c, 6 * j + c, m0 * nn);
                     }
-                    for c in 3..6 {
+                    for c in 3..5 {
                         mm.add(6 * i + c, 6 * j + c, m2 * nn);
                     }
+                    mm.add(6 * i + 5, 6 * j + 5, drilling * nn);
                     if m1 != 0.0 {
                         // u θ_y and −v θ_x, both ways.
                         mm.add(6 * i, 6 * j + 4, m1 * nn);
@@ -600,7 +608,33 @@ impl Shell {
         Ok(mm)
     }
 
-    /// The lumped mass per degree of freedom (the same in local and global axes).
+    /// The lumped mass matrix in global axes: [`Shell::lumped_mass`] on its diagonal and, for an
+    /// offset section, each node's coupling of translation and rotation through the arm from the
+    /// node to its mass on the mid-surface (module docs). It has no terms between nodes.
+    pub fn lumped_mass_matrix(&self, density: f64) -> Result<Matrix> {
+        let mut m = Matrix::zeros(self.size());
+        for (i, v) in self.lumped_mass(density)?.into_iter().enumerate() {
+            m.add(i, i, v);
+        }
+        let e = self.section.eccentricity;
+        if e == 0.0 {
+            return Ok(m);
+        }
+        for i in (0..self.size()).step_by(NODE_DOFS) {
+            let (first, second) = (m.get(i, i) * e, m.get(i, i) * e * e);
+            // The arm lies along the normal: no inertia ρ t e² about it.
+            m.add(i + 5, i + 5, -second);
+            // u θ_y and −v θ_x, both ways, as in the consistent mass.
+            for (translation, rotation, sign) in [(i, i + 4, 1.0), (i + 1, i + 3, -1.0)] {
+                m.add(translation, rotation, sign * first);
+                m.add(rotation, translation, sign * first);
+            }
+        }
+        Ok(rotate_matrix(&m, &self.axes))
+    }
+
+    /// The lumped mass per degree of freedom (the same in local and global axes), without the
+    /// coupling of an offset section ([`Shell::lumped_mass_matrix`]).
     pub fn lumped_mass(&self, density: f64) -> Result<Vec<f64>> {
         let (t, e) = (self.section.thickness, self.section.eccentricity);
         let mut diag = vec![0.0; self.size()];
@@ -1338,6 +1372,49 @@ mod tests {
                 d
             })
             .collect()
+    }
+
+    /// The offset only says where the nodes lie in the thickness: moved rigidly, a lumped shell
+    /// with an offset has the kinetic energy of the same shell with its nodes on the mid-surface,
+    /// for every translation and rotation, a warped or turned element too; and so has the
+    /// consistent mass.
+    #[test]
+    fn an_offset_moves_no_mass() {
+        let cross = |a: [f64; 3], b: [f64; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+        let quad = [[0.0, 0.0, 0.0], [2.0, 0.3, 1.0], [2.2, 1.5, 1.4], [0.1, 1.2, 0.3]];
+        let elastic = Elastic::Isotropic { young: 1e6, poisson: 0.3 };
+        for (kind, n) in [(ElementKind::Tri3, 3), (ElementKind::Quad4, 4)] {
+            for offset in [0.5, -0.5, 0.2] {
+                let shell = Shell::new(kind, &quad[..n], ShellSection::new(0.4, offset, &elastic).unwrap()).unwrap();
+                let [e1, e2, e3] = shell.axes();
+                let arm = e3.map(|c| c * shell.section().eccentricity);
+                let middle = Shell::new(kind, &quad[..n], ShellSection::new(0.4, 0.0, &elastic).unwrap()).unwrap();
+                let energy = |m: Matrix, u: &[f64]| m.mul_vec(u).iter().zip(u).map(|(a, b)| a * b).sum::<f64>();
+                for (v, spin) in [
+                    ([1.0, -2.0, 0.5], [0.0; 3]),
+                    ([0.0; 3], e1),
+                    ([0.3, 0.1, -0.7], e2),
+                    ([0.0; 3], e3),
+                    ([1.0, 1.0, 1.0], [0, 1, 2].map(|k| 0.6 * e1[k] - 0.8 * e2[k])),
+                ] {
+                    let (mut nodes, mut mid) = (Vec::new(), Vec::new());
+                    for x in &quad[..n] {
+                        let (at, off) = (cross(spin, *x), cross(spin, arm));
+                        nodes.extend((0..3).map(|k| v[k] + at[k]).chain(spin));
+                        mid.extend((0..3).map(|k| v[k] + at[k] + off[k]).chain(spin));
+                    }
+                    for mass in [Shell::lumped_mass_matrix, Shell::mass] {
+                        let (a, b) = (energy(mass(&shell, 3.0).unwrap(), &nodes), energy(mass(&middle, 3.0).unwrap(), &mid));
+                        assert!((a - b).abs() < 1e-12 * b, "{kind:?} offset {offset}: {a} vs {b}");
+                    }
+                }
+                // Positive definite, as the eigenvalue iteration needs.
+                assert!(crate::dense::Cholesky::new(&shell.lumped_mass_matrix(3.0).unwrap()).is_ok());
+            }
+            let flat = Shell::new(kind, &quad[..n], ShellSection::new(0.4, 0.0, &elastic).unwrap()).unwrap();
+            let (m, d) = (flat.lumped_mass_matrix(3.0).unwrap(), flat.lumped_mass(3.0).unwrap());
+            assert!((0..m.n).all(|i| (0..m.n).all(|j| m.get(i, j) == if i == j { d[i] } else { 0.0 })), "diagonal without an offset");
+        }
     }
 
     #[test]

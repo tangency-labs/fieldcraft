@@ -484,6 +484,14 @@ transcribed.
 
 ## Limitations
 
+- Shells with an offset bend a little too slowly: the explicit mass is a diagonal at the nodes and
+  cannot carry the coupling of translation and rotation that puts it on the mid-surface. With the
+  nodes on a face of a plate of thickness t, a bending wave of length λ has a frequency about
+  (2πt/λ)²/4 too low (the Rayleigh quotient with the inertia ρt(t²/12 + 2e²) in place of ρt³/12,
+  e = t/2): 0.6 % at λ = 40 t, 2.5 % at 20 t. That holds for elements of up to twice the thickness; wider ones
+  get the rotary inertia A/12 for their area A instead, offset or not, and are slower still until
+  the mesh is finer. Put the nodes on the mid-surface, or use an implicit
+  step.
 - Elements: one-point hex8 (reduced integration), full-integration tet4, one-point 2D quad4
   (reduced integration) and full-integration 2D tri3 (`plane_stress`, `plane_strain`,
   `axisymmetric` without twist), 3D Belytschko–Lin–Tsay `quad4` shell (reduced integration) and

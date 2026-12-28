@@ -346,8 +346,9 @@ fn a_shell_plate_has_its_thickness_at_its_offset() {
 }
 
 /// A free offset plate's six rigid modes hold all of its mass and inertia, but for the drilling
-/// inertia the element adds about its normal: a rigid turn about Z moves I + I_d, I_d = m (t²/12 +
-/// e²) of it no part of the body, so its mode holds the fraction I / (I + I_d) of the body's.
+/// inertia the element adds about its normal, which the offset does not change: a rigid turn about Z
+/// moves I + I_d, I_d = m t²/12 of it no part of the body, so its mode holds the fraction
+/// I / (I + I_d) of the body's.
 #[test]
 fn the_rigid_modes_of_an_offset_plate_hold_all_of_it() {
     let (a, b, t) = (0.4, 0.25, 0.03);
@@ -359,7 +360,7 @@ fn the_rigid_modes_of_an_offset_plate_hold_all_of_it() {
     assert!((r.center_of_mass[2] + t / 2.0).abs() < 1e-12, "half a thickness below the nodes: {:?}", r.center_of_mass);
     let want = cuboid(m, [a, b, t]);
     assert!((0..3).all(|k| (r.total_inertia[k] - want[k]).abs() < 1e-11 * want[2]), "{:?} for {want:?}", r.total_inertia);
-    let drilling = m * (t * t / 12.0 + t * t / 4.0);
+    let drilling = m * t * t / 12.0;
     let turn = 100.0 * want[2] / (want[2] + drilling);
     for (got, want) in r.total_cumulative_mass_fraction().iter().zip([100.0, 100.0, 100.0, 100.0, 100.0, turn]) {
         assert!((got - want).abs() < 1e-3, "{got} for {want}");

@@ -481,7 +481,7 @@ impl StructuralKernel {
     pub fn mass(&self, density: f64, kind: MassKind) -> fieldcraft_fem::Result<Matrix> {
         Ok(match (self, kind) {
             (StructuralKernel::Shell(s), MassKind::Consistent) => s.mass(density)?,
-            (StructuralKernel::Shell(s), MassKind::Lumped) => diagonal(&s.lumped_mass(density)?),
+            (StructuralKernel::Shell(s), MassKind::Lumped) => s.lumped_mass_matrix(density)?,
             (StructuralKernel::Beam(b), MassKind::Consistent) => b.mass(density),
             (StructuralKernel::Beam(b), MassKind::Lumped) => b.lumped_mass(density),
             (StructuralKernel::AxiShell(a), MassKind::Consistent) => a.mass(density)?,
