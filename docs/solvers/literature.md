@@ -1432,7 +1432,8 @@ the module docs):
   Timoshenko interpolation); G. R. Cowper, J. Appl. Mech. 33(2):335–340, 1966 (shear
   coefficients); S. P. Timoshenko, J. N. Goodier, *Theory of Elasticity*, 3rd ed., 1970, §109
   (torsion of a rectangle); W. D. Pilkey, *Analysis and Design of Elastic Beams*, Wiley 2002
-  (thin-walled shear areas and torsion).
+  (thin-walled shear areas and torsion); I. A. El Darwish, B. G. Johnston, J. Struct. Div. ASCE
+  91(ST1), 1965, errata 92(ST1):471, 1966 (torsion of I sections with root fillets).
 - Shell benchmarks (published values, tagged, not the analytic gate): Scordelis–Lo roof 0.3024
   (MacNeal & Harder 1985); pinched cylinder 1.8248 · 10⁻⁵ (T. Belytschko, H. Stolarski, W. K.
   Liu, N. Carpenter, J. S.-J. Ong, CMAME 51(1–3):221–258, 1985). Plate: S. Timoshenko,

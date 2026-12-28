@@ -1305,8 +1305,8 @@ impl<'m> Deck<'m> {
     }
 }
 
-/// A beam section's property entry: `PBEAML` with a shape's dimensions, or `PBEAM` with a general
-/// profile's section properties.
+/// A beam section's property entry: `PBEAML` with a shape's dimensions, or `PBEAM` with the section
+/// properties of a general profile or an I with a root radius ([`crate::written_profile`]).
 ///
 /// Nastran's sections have their height along the element y axis and their width (flanges)
 /// along z, which [`Deck::beam_vector`] makes the profile's local 1 direction. So plane 1 (the
@@ -1317,12 +1317,12 @@ impl<'m> Deck<'m> {
 /// between Nastran dialects.
 fn beam_property(pid: u32, mid: u32, p: BeamProfile) -> Card {
     let pbeaml = |shape: &'static str, dims: Vec<f64>| Card::new("PBEAML").int(pid).int(mid).blank().text(shape).end_line().reals(dims);
-    match p {
+    match crate::written_profile(p) {
         BeamProfile::Rectangle { width, height } => pbeaml("BAR", vec![width, height]),
         BeamProfile::Circle { radius } => pbeaml("ROD", vec![radius]),
         BeamProfile::Pipe { radius, thickness } if radius - thickness > 0.0 => pbeaml("TUBE", vec![radius, radius - thickness]),
         BeamProfile::Pipe { radius, .. } => pbeaml("ROD", vec![radius]),
-        BeamProfile::I { height, width, web, flange } => pbeaml("I", vec![height, width, width, web, flange, flange]),
+        BeamProfile::I { height, width, web, flange, .. } => pbeaml("I", vec![height, width, width, web, flange, flange]),
         BeamProfile::Box { width, height, thickness } => pbeaml("BOX", vec![width, height, thickness, thickness]),
         BeamProfile::General { area, iy, iz, torsion, shear_y, shear_z } => {
             let section = [area, iy, iz, 0.0, torsion];

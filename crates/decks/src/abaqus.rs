@@ -493,7 +493,9 @@ fn check_expressible(model: &Model) -> Result<()> {
         }
     }
     for (name, section) in model.sections() {
-        let SectionKind::Beam { profile: BeamProfile::General { .. }, .. } = section.kind else { continue };
+        if !crate::written_by_properties(&section.kind) {
+            continue;
+        }
         match general_section_material(model, name, section) {
             // A material that does not exist is the model check's to name.
             Err(GeneralMaterial::Missing) => {}
@@ -1582,12 +1584,14 @@ impl Deck {
                     // one for pipes under pressure: its wall stresses vary through it); I l, h,
                     // b1, b2, t1, t2, t3 (l: from the section origin to the bottom; centred
                     // here); BOX a, b, t1–t4.
+                    // `I` has no root radius: an I with one is written by its section properties.
+                    let profile = crate::written_profile(profile);
                     let (shape, dims) = match profile {
                         BeamProfile::Rectangle { width, height } => ("RECT", vec![width, height]),
                         BeamProfile::Circle { radius } => ("CIRC", vec![radius]),
                         BeamProfile::Pipe { radius, thickness } if pressurised.contains(name.as_str()) => ("THICK PIPE", vec![radius, thickness]),
                         BeamProfile::Pipe { radius, thickness } => ("PIPE", vec![radius, thickness]),
-                        BeamProfile::I { height, width, web, flange } => ("I", vec![height / 2.0, height, width, width, flange, flange, web]),
+                        BeamProfile::I { height, width, web, flange, .. } => ("I", vec![height / 2.0, height, width, width, flange, flange, web]),
                         BeamProfile::Box { width, height, thickness } => ("BOX", vec![width, height, thickness, thickness, thickness, thickness]),
                         BeamProfile::General { area, iy, iz, torsion, shear_y, shear_z } => {
                             self.general_beam_section(model, name, s, [area, iy, iz, torsion, shear_y, shear_z], axis)?;
@@ -1997,7 +2001,7 @@ impl Deck {
         };
         let node = pick([(OutputVariable::Displacement, "U"), (OutputVariable::ReactionForce, "RF")]);
         let element = pick([(OutputVariable::Stress, "S"), (OutputVariable::Strain, "E")]);
-        let general = |s: &Section| matches!(s.kind, SectionKind::Beam { profile: BeamProfile::General { .. }, .. });
+        let general = |s: &Section| crate::written_by_properties(&s.kind);
         if node.is_empty() && element.is_empty() {
             self.line("*OUTPUT, FIELD, OP=NEW, FREQUENCY=0");
             return;

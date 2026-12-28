@@ -33,12 +33,16 @@ pub enum BeamProfile {
         radius: f64,
         thickness: f64,
     },
-    /// A doubly symmetric I: overall height, flange width, web and flange thicknesses.
+    /// A doubly symmetric I: overall height, flange width, web and flange thicknesses, and the
+    /// radius of the four fillets between the web and the flanges of a rolled section (0, the
+    /// default: square corners).
     I {
         height: f64,
         width: f64,
         web: f64,
         flange: f64,
+        #[serde(default, skip_serializing_if = "crate::contact::is_zero")]
+        root_radius: f64,
     },
     /// A rectangular tube with one wall thickness.
     Box {
@@ -108,7 +112,47 @@ fn general_bounds(area: f64, iy: f64, iz: f64, torsion: f64, shear_y: f64, shear
     Ok(())
 }
 
+/// Largest root radius of an I profile, in flange thicknesses: how far its torsion constant
+/// ([`rolled_i_torsion`]) is a good one. Against Saint-Venant's problem solved on the outline
+/// (`fieldcraft_solver::section`) it is within 3 % up to 1.5 and 8 % at 2, then too stiff by tens
+/// of per cent; rolled I and H sections have about 0.7 to 2.
+const MAX_ROOT_RADIUS: f64 = 2.0;
+
+/// What the four root fillets of radius `r` add to an I section: area, I_y and I_z. Each fills a
+/// square corner with r² less a quarter disc: area (1 − π/4) r², centroid (10 − 3π)/(12 − 3π) r
+/// from each side of the corner, and second moment about its own centroid
+/// (1/3 − π/16 − 1/(9 (4 − π))) r⁴, by subtracting the quarter disc's integrals from the square's.
+/// The corners are `web`/2 and `inside`/2 from the axes (`inside` the clear height).
+fn root_fillets(r: f64, web: f64, inside: f64) -> [f64; 3] {
+    let pi = std::f64::consts::PI;
+    let area = (1.0 - pi / 4.0) * r * r;
+    let centroid = (10.0 - 3.0 * pi) / (12.0 - 3.0 * pi) * r;
+    let own = (1.0 / 3.0 - pi / 16.0 - 1.0 / (9.0 * (4.0 - pi))) * r.powi(4);
+    let about = |distance: f64| 4.0 * (own + area * distance * distance);
+    [4.0 * area, about(inside / 2.0 - centroid), about(web / 2.0 + centroid)]
+}
+
+/// The Saint-Venant torsion constant of an I section with parallel flanges and root fillets of
+/// radius `r`: the walls' b t³/3, 2 α D⁴ for the two junctions (D the diameter of the circle
+/// inscribed in one, α a fit to solutions of the membrane problem) and −0.42 t⁴ for the four
+/// flange tips (I. A. El Darwish, B. G. Johnston, *Torsion of Structural Shapes*, J. Struct. Div.
+/// ASCE 91(ST1), 1965, errata 92(ST1):471, 1966; in this form in ArcelorMittal's Orange Book,
+/// explanatory notes, 3.2.6).
+fn rolled_i_torsion(height: f64, width: f64, web: f64, flange: f64, r: f64) -> f64 {
+    let (w, q) = (web / flange, r / flange);
+    let alpha = -0.042 + 0.2204 * w + 0.1355 * q - 0.0865 * q * w - 0.0725 * w * w;
+    let inscribed = ((flange + r).powi(2) + (r + 0.25 * web) * web) / (2.0 * r + flange);
+    (2.0 * width * flange.powi(3) + (height - 2.0 * flange) * web.powi(3)) / 3.0 + 2.0 * alpha * inscribed.powi(4) - 0.42 * flange.powi(4)
+}
+
 impl BeamProfile {
+    /// The `general` profile with this one's section properties, for a writer that can state the
+    /// properties and not the shape; `poisson` as for [`BeamProfile::properties`].
+    pub fn general(&self, poisson: f64) -> BeamProfile {
+        let BeamProperties { area, iy, iz, torsion, shear_y, shear_z } = self.properties(poisson);
+        BeamProfile::General { area, iy, iz, torsion, shear_y, shear_z }
+    }
+
     /// `rectangle`, `circle`, `pipe`, `i`, `box` or `general` (the `type` it is written with).
     pub fn name(&self) -> &'static str {
         match self {
@@ -137,7 +181,7 @@ impl BeamProfile {
                     return Err(Error::Invalid(format!("a pipe's wall ({thickness}) cannot be thicker than its radius ({radius})")));
                 }
             }
-            BeamProfile::I { height, width, web, flange } => {
+            BeamProfile::I { height, width, web, flange, root_radius } => {
                 for (what, v) in [("height", height), ("width", width), ("web", web), ("flange", flange)] {
                     positive(what, v)?;
                 }
@@ -145,6 +189,22 @@ impl BeamProfile {
                     return Err(Error::Invalid(
                         "an I profile's web must be narrower than its flanges, and its flanges thinner than half its height".into(),
                     ));
+                }
+                if !(root_radius.is_finite() && root_radius >= 0.0) {
+                    return Err(Error::Invalid(format!("an I profile's root radius ({root_radius}) must be a finite number, 0 or more")));
+                }
+                if root_radius > 0.0 {
+                    let room = ((width - web) / 2.0).min(height / 2.0 - flange);
+                    if root_radius > room {
+                        return Err(Error::Invalid(format!(
+                            "an I profile's root radius ({root_radius}) does not fit between its web and flanges (at most {room})"
+                        )));
+                    }
+                    if root_radius > MAX_ROOT_RADIUS * flange || web > flange {
+                        return Err(Error::Invalid(format!(
+                            "an I profile's root radius ({root_radius}) can be at most {MAX_ROOT_RADIUS} times its flange thickness ({flange}), with a web no thicker than the flange: its torsion constant is not known well beyond that; compute the section from its outline (model.section.compute) and give a general profile"
+                        )));
+                    }
                 }
             }
             BeamProfile::Box { width, height, thickness } => {
@@ -171,7 +231,10 @@ impl BeamProfile {
             BeamProfile::Rectangle { width, height } => width * height,
             BeamProfile::Circle { radius } => std::f64::consts::PI * radius * radius,
             BeamProfile::Pipe { radius, thickness } => std::f64::consts::PI * (radius * radius - (radius - thickness).powi(2)),
-            BeamProfile::I { height, width, web, flange } => 2.0 * width * flange + (height - 2.0 * flange) * web,
+            BeamProfile::I { height, width, web, flange, root_radius } => {
+                let inside = height - 2.0 * flange;
+                2.0 * width * flange + inside * web + root_fillets(root_radius, web, inside)[0]
+            }
             BeamProfile::Box { width, height, thickness } => width * height - (width - 2.0 * thickness) * (height - 2.0 * thickness),
             BeamProfile::General { area, .. } => area,
         }
@@ -215,13 +278,18 @@ impl BeamProfile {
                 let k = 6.0 * (1.0 + poisson) * (1.0 + m2).powi(2) / ((7.0 + 6.0 * poisson) * (1.0 + m2).powi(2) + (20.0 + 12.0 * poisson) * m2);
                 BeamProperties { area, iy: i, iz: i, torsion: 2.0 * i, shear_y: k * area, shear_z: k * area }
             }
-            BeamProfile::I { height, width, web, flange } => {
+            BeamProfile::I { height, width, web, flange, root_radius } => {
                 let inside = height - 2.0 * flange;
+                let [_, fillets_y, fillets_z] = root_fillets(root_radius, web, inside);
                 BeamProperties {
                     area,
-                    iy: (width * height.powi(3) - (width - web) * inside.powi(3)) / 12.0,
-                    iz: (2.0 * flange * width.powi(3) + inside * web.powi(3)) / 12.0,
-                    torsion: (2.0 * width * flange.powi(3) + (height - flange) * web.powi(3)) / 3.0,
+                    iy: (width * height.powi(3) - (width - web) * inside.powi(3)) / 12.0 + fillets_y,
+                    iz: (2.0 * flange * width.powi(3) + inside * web.powi(3)) / 12.0 + fillets_z,
+                    torsion: if root_radius > 0.0 {
+                        rolled_i_torsion(height, width, web, flange, root_radius)
+                    } else {
+                        (2.0 * width * flange.powi(3) + (height - flange) * web.powi(3)) / 3.0
+                    },
                     shear_y: 5.0 / 6.0 * 2.0 * width * flange,
                     shear_z: (height - flange) * web,
                 }
@@ -259,7 +327,10 @@ impl BeamProfile {
 ///   4 A_m² t / p (closed box); shear areas the walls parallel to the shear, between the midlines
 ///   of the walls across it (the web for shear along z, 5/6 of the flanges along y; the two
 ///   webs or the two flanges of a box) (W. D. Pilkey, *Analysis and Design of Elastic Beams*,
-///   Wiley 2002, ch. 6).
+///   Wiley 2002, ch. 6);
+/// - an I with a root radius: the fillets' area and second moments exactly ([`root_fillets`]), J
+///   from El Darwish and Johnston 1965 ([`rolled_i_torsion`]); its shear areas are those without
+///   the fillets.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BeamProperties {
     pub area: f64,
@@ -652,10 +723,10 @@ mod tests {
     #[test]
     fn profiles_and_formulations_validate() {
         assert!(BeamProfile::Pipe { radius: 1.0, thickness: 1.5 }.validate().is_err());
-        assert!(BeamProfile::I { height: 10.0, width: 5.0, web: 6.0, flange: 1.0 }.validate().is_err());
+        assert!(BeamProfile::I { height: 10.0, width: 5.0, web: 6.0, flange: 1.0, root_radius: 0.0 }.validate().is_err());
         assert!(BeamProfile::Box { width: 10.0, height: 4.0, thickness: 2.0 }.validate().is_err());
         assert!(BeamProfile::Rectangle { width: 1.0, height: f64::NAN }.validate().is_err());
-        let i = BeamProfile::I { height: 10.0, width: 5.0, web: 1.0, flange: 1.0 };
+        let i = BeamProfile::I { height: 10.0, width: 5.0, web: 1.0, flange: 1.0, root_radius: 0.0 };
         i.validate().unwrap();
         assert_eq!(i.area(), 2.0 * 5.0 + 8.0);
         assert!((BeamProfile::Pipe { radius: 2.0, thickness: 2.0 }.area() - BeamProfile::Circle { radius: 2.0 }.area()).abs() < 1e-12);
@@ -724,10 +795,61 @@ mod tests {
         assert!((pipe.torsion / (2.0 * std::f64::consts::PI * r.powi(3) * t) - 1.0).abs() < 1e-3);
         // A box is a pair of I sections in bending: the same I_y with webs of twice the thickness.
         let b = BeamProfile::Box { width: 10.0, height: 20.0, thickness: 1.0 }.properties(0.3);
-        let i = BeamProfile::I { height: 20.0, width: 10.0, web: 2.0, flange: 1.0 }.properties(0.3);
+        let i = BeamProfile::I { height: 20.0, width: 10.0, web: 2.0, flange: 1.0, root_radius: 0.0 }.properties(0.3);
         assert!((b.iy - i.iy).abs() < 1e-9 && (b.area - i.area).abs() < 1e-12);
         let circle = BeamProfile::Circle { radius: 2.0 }.properties(0.3);
         assert!((circle.torsion - std::f64::consts::PI * 8.0).abs() < 1e-12);
+    }
+
+    /// Rolled sections by their dimensions and root radius against published tables: area, I_y,
+    /// I_z and J of IPE 200, 300 and 600 as eurocodeapplied.com prints them (read 2026-12-29), J
+    /// there from a solution on the outline, which El Darwish and Johnston's formula meets
+    /// within 1.1 %.
+    #[test]
+    fn a_rolled_section_has_the_properties_of_its_table() {
+        let ipe = |height, width, web, flange, root_radius| BeamProfile::I { height, width, web, flange, root_radius };
+        let table = [
+            (ipe(200.0, 100.0, 5.6, 8.5, 12.0), [2848.0, 19.43e6, 1.424e6, 68.46e3]),
+            (ipe(300.0, 150.0, 7.1, 10.7, 15.0), [5381.0, 83.56e6, 6.038e6, 197.5e3]),
+            (ipe(600.0, 220.0, 12.0, 19.0, 24.0), [15598.0, 920.8e6, 33.87e6, 1646e3]),
+        ];
+        for (shape, want) in table {
+            shape.validate().unwrap();
+            let p = shape.properties(0.3);
+            assert_eq!(p.area, shape.area());
+            for (what, got, want, within) in
+                [("A", p.area, want[0], 3e-4), ("I_y", p.iy, want[1], 3e-4), ("I_z", p.iz, want[2], 3e-4), ("J", p.torsion, want[3], 0.011)]
+            {
+                assert!((got / want - 1.0).abs() < within, "{shape:?} {what}: {got} for {want}");
+            }
+        }
+    }
+
+    /// Without a root radius an I is what it was before it could have one, number for number, and
+    /// a file without the field reads and writes unchanged. Radii that do not fit, or that the
+    /// torsion formula does not cover, are refused.
+    #[test]
+    fn an_i_profile_without_a_root_radius_is_unchanged_and_others_are_bounded() {
+        let json = serde_json::json!({"type": "i", "height": 100.0, "width": 50.0, "web": 5.0, "flange": 8.0});
+        let i: BeamProfile = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(serde_json::to_value(i).unwrap(), json);
+        let p = i.properties(0.3);
+        assert_eq!((p.area, p.torsion), (2.0 * 50.0 * 8.0 + 84.0 * 5.0, (2.0 * 50.0 * 512.0 + 92.0 * 125.0) / 3.0));
+        assert_eq!(p.iy, (50.0 * 1e6 - 45.0 * 84.0f64.powi(3)) / 12.0);
+        assert_eq!(p.iz, (16.0 * 125_000.0 + 84.0 * 125.0) / 12.0);
+        let with = |web: f64, flange: f64, root_radius: f64| BeamProfile::I { height: 100.0, width: 50.0, web, flange, root_radius }.validate();
+        with(5.0, 8.0, 16.0).unwrap();
+        for (bad, why) in [
+            (with(5.0, 8.0, -1.0), "finite number, 0 or more"),
+            (with(5.0, 8.0, f64::NAN), "finite number, 0 or more"),
+            (with(5.0, 8.0, f64::INFINITY), "finite number, 0 or more"),
+            (with(5.0, 20.0, 23.0), "does not fit"),
+            (with(5.0, 8.0, 17.0), "model.section.compute"),
+            (with(9.0, 8.0, 5.0), "model.section.compute"),
+        ] {
+            let e = bad.unwrap_err().to_string();
+            assert!(e.contains(why), "{e}");
+        }
     }
 
     /// A general profile is its section properties: given a shape's, it is that shape to every
@@ -737,7 +859,7 @@ mod tests {
         for shape in [
             BeamProfile::Rectangle { width: 20.0, height: 60.0 },
             BeamProfile::Pipe { radius: 20.0, thickness: 2.0 },
-            BeamProfile::I { height: 100.0, width: 50.0, web: 5.0, flange: 8.0 },
+            BeamProfile::I { height: 100.0, width: 50.0, web: 5.0, flange: 8.0, root_radius: 0.0 },
         ] {
             let p = shape.properties(0.3);
             let general = BeamProfile::General { area: p.area, iy: p.iy, iz: p.iz, torsion: p.torsion, shear_y: p.shear_y, shear_z: p.shear_z };
@@ -772,7 +894,7 @@ mod tests {
             BeamProfile::Circle { radius: 0.0123 },
             BeamProfile::Pipe { radius: 20.0, thickness: 2.0 },
             BeamProfile::Pipe { radius: 0.05, thickness: 0.05 },
-            BeamProfile::I { height: 100.0, width: 50.0, web: 5.0, flange: 8.0 },
+            BeamProfile::I { height: 100.0, width: 50.0, web: 5.0, flange: 8.0, root_radius: 0.0 },
             BeamProfile::Box { width: 40.0, height: 80.0, thickness: 3.0 },
         ];
         for shape in shapes {

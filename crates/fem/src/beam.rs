@@ -799,7 +799,9 @@ mod tests {
     #[test]
     fn a_general_profile_with_a_shapes_properties_is_that_shapes_element() {
         let xyz = [[1.0, 2.0, 3.0], [41.0, 32.0, 3.0]];
-        for shape in [BeamProfile::Rectangle { width: 3.0, height: 5.0 }, BeamProfile::I { height: 10.0, width: 6.0, web: 1.0, flange: 1.5 }] {
+        for shape in
+            [BeamProfile::Rectangle { width: 3.0, height: 5.0 }, BeamProfile::I { height: 10.0, width: 6.0, web: 1.0, flange: 1.5, root_radius: 0.0 }]
+        {
             let p = shape.properties(0.3);
             let general = BeamProfile::General { area: p.area, iy: p.iy, iz: p.iz, torsion: p.torsion, shear_y: p.shear_y, shear_z: p.shear_z };
             let [a, b] = [shape, general]
@@ -872,7 +874,7 @@ mod tests {
             (BeamProfile::Circle { radius: 2.0 }, BeamTheory::EulerBernoulli),
             (BeamProfile::Rectangle { width: 4.0, height: 10.0 }, BeamTheory::Timoshenko),
             (BeamProfile::Pipe { radius: 20.0, thickness: 2.0 }, BeamTheory::Timoshenko),
-            (BeamProfile::I { height: 200.0, width: 100.0, web: 6.0, flange: 10.0 }, BeamTheory::EulerBernoulli),
+            (BeamProfile::I { height: 200.0, width: 100.0, web: 6.0, flange: 10.0, root_radius: 0.0 }, BeamTheory::EulerBernoulli),
         ] {
             let section = BeamSection::new(&profile, &STEEL, theory).unwrap();
             let beam = Beam::new(&xyz, [0.0, 1.0, 0.0], section).unwrap();

@@ -202,8 +202,8 @@ impl Quantities for Section {
                     f(Q::Length, radius);
                     f(Q::Length, thickness);
                 }
-                BeamProfile::I { height, width, web, flange } => {
-                    for v in [height, width, web, flange] {
+                BeamProfile::I { height, width, web, flange, root_radius } => {
+                    for v in [height, width, web, flange, root_radius] {
                         f(Q::Length, v);
                     }
                 }

@@ -162,7 +162,7 @@ fn general_frame_spring() -> Model {
 
 /// The frame's I profile.
 fn frame_i() -> BeamProfile {
-    BeamProfile::I { height: 100.0, width: 50.0, web: 5.0, flange: 8.0 }
+    BeamProfile::I { height: 100.0, width: 50.0, web: 5.0, flange: 8.0, root_radius: 0.0 }
 }
 
 /// A general profile with the section properties of `shape` (in steel, ν 0.3).
@@ -869,7 +869,7 @@ fn orthotropic_solids_beams_and_rods_are_written() {
     f.add_set("rod", elements([2])).unwrap();
     f.add_set("base", Set { nodes: vec![1, 3], ..Set::default() }).unwrap();
     f.add_material("Steel", steel()).unwrap();
-    let i = BeamProfile::I { height: 100.0, width: 50.0, web: 5.0, flange: 8.0 };
+    let i = BeamProfile::I { height: 100.0, width: 50.0, web: 5.0, flange: 8.0, root_radius: 0.0 };
     let beam = SectionKind::Beam { profile: i, orientation: [0.0, 1.0, 0.0] };
     f.add_section(
         "b",
@@ -1323,4 +1323,15 @@ fn three_node_beams_are_b32_or_refused_by_name() {
     section.formulation.beam_theory = BeamTheory::EulerBernoulli;
     m.replace_section("arc", section).unwrap();
     assert!(abaqus::write(&m).is_err());
+}
+
+/// The deck's I shape has no root radius, so an I with one is written by its section properties
+/// and loses none of them; without one it stays the shape.
+#[test]
+fn an_i_profile_with_a_root_radius_is_written_by_its_section_properties() {
+    let i = |root_radius| BeamProfile::I { height: 100.0, width: 50.0, web: 5.0, flange: 8.0, root_radius };
+    let deck = |girder| abaqus::write(&general_frame(girder)).unwrap();
+    assert_eq!(deck(i(10.0)), deck(general_of(i(10.0))));
+    assert_ne!(deck(i(10.0)), deck(general_of(i(0.0))));
+    assert_ne!(deck(i(0.0)), deck(general_of(i(0.0))));
 }

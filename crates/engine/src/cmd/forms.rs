@@ -595,6 +595,9 @@ const PROFILE: Field = variants(
                 positive("width", "Width", D::Length).help("Flange width.").req(),
                 positive("web", "Web", D::Length).help("Web thickness.").req(),
                 positive("flange", "Flange", D::Length).help("Flange thickness.").req(),
+                positive("root_radius", "Root radius", D::Length)
+                    .help("The fillets between the web and the flanges of a rolled section (IPE, HE): they add 4 to 5 % to its bending stiffness and a quarter or more to its torsional stiffness. 0 for a welded one.")
+                    .def("0"),
             ],
         ),
         variant(

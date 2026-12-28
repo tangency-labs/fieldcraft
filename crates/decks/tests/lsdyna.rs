@@ -799,7 +799,7 @@ fn what_lsdyna_cannot_take_is_named() {
     // when it is not square.
     let beam = |profile| SectionKind::Beam { profile, orientation: [0.0, 1.0, 1.0] };
     for (profile, what) in [
-        (BeamProfile::I { height: 100.0, width: 50.0, web: 5.0, flange: 8.0 }, "its `i` profile's shear areas differ by direction"),
+        (BeamProfile::I { height: 100.0, width: 50.0, web: 5.0, flange: 8.0, root_radius: 0.0 }, "its `i` profile's shear areas differ by direction"),
         (BeamProfile::Box { width: 40.0, height: 60.0, thickness: 3.0 }, "its `box` profile's shear areas differ by direction"),
         (
             BeamProfile::General { area: 100.0, iy: 1e4, iz: 2e4, torsion: 5e3, shear_y: 80.0, shear_z: 70.0 },

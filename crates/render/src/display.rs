@@ -843,23 +843,26 @@ fn beam_profile_loops(profile: &fieldcraft_model::BeamProfile) -> Vec<Vec<[f64; 
             }
             loops
         }
-        BeamProfile::I { height, width, web, flange } => {
+        BeamProfile::I { height, width, web, flange, root_radius } => {
+            const FILLET_SEGMENTS: usize = 4;
             let (hw, hh, hweb) = (0.5 * width, 0.5 * height, 0.5 * web);
             let y_in = hh - flange;
-            vec![vec![
-                [-hw, -hh],
-                [hw, -hh],
-                [hw, -y_in],
-                [hweb, -y_in],
-                [hweb, y_in],
-                [hw, y_in],
-                [hw, hh],
-                [-hw, hh],
-                [-hw, y_in],
-                [-hweb, y_in],
-                [-hweb, -y_in],
-                [-hw, -y_in],
-            ]]
+            // The lower right quarter from the flange's underside up the web, its fillet between.
+            let mut quarter = vec![[hw, -hh], [hw, -y_in]];
+            if root_radius > 0.0 {
+                quarter.extend((0..=FILLET_SEGMENTS).map(|k| {
+                    let a = std::f64::consts::FRAC_PI_2 * k as f64 / FILLET_SEGMENTS as f64;
+                    [hweb + root_radius * (1.0 - a.sin()), root_radius * (1.0 - a.cos()) - y_in]
+                }));
+            } else {
+                quarter.push([hweb, -y_in]);
+            }
+            // Mirrored up, then across: counter-clockwise from the bottom left corner.
+            let right: Vec<[f64; 2]> = quarter.iter().copied().chain(quarter.iter().rev().map(|[x, y]| [*x, -y])).collect();
+            let left: Vec<[f64; 2]> = right.iter().map(|[x, y]| [-x, -y]).collect();
+            let mut outline: Vec<[f64; 2]> = right.into_iter().chain(left).collect();
+            outline.rotate_right(1);
+            vec![outline]
         }
         BeamProfile::General { .. } => Vec::new(),
     }
@@ -1345,7 +1348,7 @@ mod tests {
                 set: "beams".into(),
                 material: "Steel".into(),
                 kind: SectionKind::Beam {
-                    profile: BeamProfile::I { height: 0.4, width: 0.2, web: 0.02, flange: 0.03 },
+                    profile: BeamProfile::I { height: 0.4, width: 0.2, web: 0.02, flange: 0.03, root_radius: 0.0 },
                     orientation: [0.0, 1.0, 0.0],
                 },
                 formulation: Formulation::default(),
@@ -1355,5 +1358,13 @@ mod tests {
         .unwrap();
         let d_i = DisplayMesh::from_model(&m);
         assert_eq!(d_i.beam_tris.len(), 24);
+        // With a root radius: each inner corner becomes five points, inside the same outline and
+        // clear of the corner they round.
+        let square = beam_profile_loops(&BeamProfile::I { height: 0.4, width: 0.2, web: 0.02, flange: 0.03, root_radius: 0.0 });
+        let round = beam_profile_loops(&BeamProfile::I { height: 0.4, width: 0.2, web: 0.02, flange: 0.03, root_radius: 0.05 });
+        assert_eq!((square[0].len(), round[0].len()), (12, 28));
+        let area = |l: &[[f64; 2]]| 0.5 * l.iter().zip(l.iter().cycle().skip(1)).map(|(a, b)| a[0] * b[1] - b[0] * a[1]).sum::<f64>();
+        let fillets = 4.0 * (1.0 - std::f64::consts::FRAC_PI_4) * 0.05 * 0.05;
+        assert!((area(&round[0]) - area(&square[0]) - fillets).abs() < 0.12 * fillets, "{} {}", area(&round[0]), area(&square[0]));
     }
 }
