@@ -112,6 +112,7 @@ fn object(fields: &[Field], obj: &Map<String, Value>, units: &DisplaySystem, out
     if depth > MAX_DEPTH {
         return;
     }
+    let parent = Value::Object(obj.clone());
     for f in fields {
         if f.key == "name" {
             continue;
@@ -149,14 +150,14 @@ fn object(fields: &[Field], obj: &Map<String, Value>, units: &DisplaySystem, out
                     None => out.push((f.label.to_string(), crate::context::value_text(value))),
                 }
             }
-            _ => out.push((f.label.to_string(), scalar(f, value, units))),
+            _ => out.push((f.label.to_string(), scalar(f, value, Some(&parent), units))),
         }
     }
 }
 
 /// One field's value as text, with its unit.
-fn scalar(f: &Field, v: &Value, units: &DisplaySystem) -> String {
-    let unit = f.unit_label(units);
+fn scalar(f: &Field, v: &Value, parent: Option<&Value>, units: &DisplaySystem) -> String {
+    let unit = f.unit_label_at(units, parent, 0);
     match f.kind {
         Kind::Number { .. } => v.as_f64().map_or_else(|| crate::context::value_text(v), |x| with_unit(x, unit.as_deref())),
         Kind::Integer { .. } => v.as_i64().map_or_else(|| crate::context::value_text(v), |x| quantity(x as f64)),
@@ -165,8 +166,8 @@ fn scalar(f: &Field, v: &Value, units: &DisplaySystem) -> String {
             let s = v.as_str().unwrap_or_default();
             options.iter().find(|(o, _)| *o == s).map_or_else(|| s.to_string(), |(_, l)| (*l).to_string())
         }
-        Kind::Vector { labels, .. } => vector(labels, v, unit.as_deref()),
-        Kind::Tuple { labels, .. } => vector(labels, v, None),
+        Kind::Vector { labels, .. } => vector(f, labels, v, parent, units),
+        Kind::Tuple { labels, .. } => vector(f, labels, v, parent, units),
         Kind::Ref(_) | Kind::Text | Kind::Path { .. } | Kind::Topology { .. } => {
             v.as_str().map_or_else(|| crate::context::value_text(v), str::to_string)
         }
@@ -198,7 +199,7 @@ fn scalar(f: &Field, v: &Value, units: &DisplaySystem) -> String {
                 .iter()
                 .next()
                 .map(|(k, x)| match options.iter().find(|op| op.key == k) {
-                    Some(op) => format!("{} {}", op.label, scalar(op, x, units)),
+                    Some(op) => format!("{} {}", op.label, scalar(op, x, parent, units)),
                     None => crate::context::value_text(v),
                 })
                 .unwrap_or_default(),
@@ -210,19 +211,20 @@ fn scalar(f: &Field, v: &Value, units: &DisplaySystem) -> String {
             if let (Some(face), Some(body)) = (o.get("face").and_then(Value::as_str), o.get("body").and_then(Value::as_str)) {
                 return Some(format!("{face} of {body}"));
             }
-            let parts: Vec<String> = fields.iter().filter_map(|f| o.get(f.key).filter(|x| !x.is_null()).map(|x| scalar(f, x, units))).collect();
+            let parts: Vec<String> =
+                fields.iter().filter_map(|f| o.get(f.key).filter(|x| !x.is_null()).map(|x| scalar(f, x, Some(row), units))).collect();
             (!parts.is_empty()).then(|| parts.join(" "))
         }),
         // `Gravity: 3 rows, Wind: 2 rows`.
         Kind::RefMap { item, .. } => v.as_object().map_or_else(
             || crate::context::value_text(v),
-            |o| o.iter().map(|(k, x)| format!("{k}: {}", scalar(item, x, units))).collect::<Vec<_>>().join(", "),
+            |o| o.iter().map(|(k, x)| format!("{k}: {}", scalar(item, x, parent, units))).collect::<Vec<_>>().join(", "),
         ),
         Kind::List { item, .. } => match v.as_array() {
-            Some(a) => a.iter().map(|x| scalar(item, x, units)).collect::<Vec<_>>().join("; "),
+            Some(a) => a.iter().map(|x| scalar(item, x, parent, units)).collect::<Vec<_>>().join("; "),
             None => crate::context::value_text(v),
         },
-        Kind::NameOrValue { name, value } => scalar(if v.is_string() { name } else { value }, v, units),
+        Kind::NameOrValue { name, value } => scalar(if v.is_string() { name } else { value }, v, parent, units),
         Kind::Sides(side) => match v
             .as_array()
             .and_then(|a| a.iter().map(|x| Some((x.get("element")?.as_u64()?, x.get(side.key())?.as_u64()?))).collect::<Option<Vec<_>>>())
@@ -243,7 +245,11 @@ fn scalar(f: &Field, v: &Value, units: &DisplaySystem) -> String {
         Kind::PerAxis { .. } => match v {
             Value::Array(a) => a
                 .iter()
-                .map(|x| x.as_f64().map_or_else(|| crate::context::value_text(x), |x| with_unit(x, unit.as_deref())))
+                .enumerate()
+                .map(|(i, x)| {
+                    let u = f.unit_label_at(units, parent, i);
+                    x.as_f64().map_or_else(|| crate::context::value_text(x), |x| with_unit(x, u.as_deref()))
+                })
                 .collect::<Vec<_>>()
                 .join(", "),
             _ => v.as_f64().map_or_else(|| crate::context::value_text(v), |x| with_unit(x, unit.as_deref())),
@@ -253,7 +259,7 @@ fn scalar(f: &Field, v: &Value, units: &DisplaySystem) -> String {
             _ => v.as_f64().map_or_else(|| crate::context::value_text(v), |x| with_unit(x, unit.as_deref())),
         },
         Kind::Seq(items) => match v.as_array() {
-            Some(a) => a.iter().zip(items.iter()).map(|(x, f)| scalar(f, x, units)).collect::<Vec<_>>().join(" "),
+            Some(a) => a.iter().zip(items.iter()).map(|(x, f)| scalar(f, x, parent, units)).collect::<Vec<_>>().join(" "),
             None => crate::context::value_text(v),
         },
         Kind::Unit | Kind::Group(_) | Kind::Variants { .. } => crate::context::value_text(v),
@@ -261,28 +267,26 @@ fn scalar(f: &Field, v: &Value, units: &DisplaySystem) -> String {
 }
 
 /// A vector by its components: "x 0, y −1 000, z 0 N". Components left free (null) are listed
-/// last as free; rotations (`ur…`) are in radians.
-fn vector(labels: &[&str], v: &Value, unit: Option<&str>) -> String {
+/// last as free; mixed-unit vectors give each component its own resolved unit.
+fn vector(f: &Field, labels: &[&str], v: &Value, parent: Option<&Value>, units: &DisplaySystem) -> String {
     let Some(a) = v.as_array() else { return crate::context::value_text(v) };
+    let comp_units: Vec<Option<String>> = (0..a.len()).map(|i| f.unit_label_at(units, parent, i)).collect();
     let (mut set, mut free) = (Vec::new(), Vec::new());
     for (i, x) in a.iter().enumerate() {
         let label = labels.get(i).copied().unwrap_or("?");
         match x.as_f64() {
-            Some(x) => {
-                let u = if label.starts_with("ur") { Some("rad") } else { unit };
-                set.push(format!("{} {}", label.to_uppercase(), with_unit(x, u)));
-            }
+            Some(x) => set.push(format!("{} {}", label.to_uppercase(), with_unit(x, comp_units[i].as_deref()))),
             None => free.push(label.to_uppercase()),
         }
     }
-    // A force or moment vector shares one unit: given once, at the end.
-    if free.is_empty() && labels.iter().all(|l| !l.starts_with("ur")) {
+    // A vector whose components all share one unit gives it once, at the end.
+    if free.is_empty() && comp_units.windows(2).all(|w| w[0] == w[1]) {
         let parts: Vec<String> = a
             .iter()
             .enumerate()
             .map(|(i, x)| format!("{} {}", labels.get(i).copied().unwrap_or("?"), x.as_f64().map_or("—".into(), quantity)))
             .collect();
-        return match unit {
+        return match comp_units.first().and_then(|u| u.as_deref()) {
             Some(u) => format!("{} {u}", parts.join(", ")),
             None => parts.join(", "),
         };
@@ -418,5 +422,36 @@ mod tests {
         s.run_script(&fieldcraft_engine::sample::rubber_seal()).unwrap();
         let press = text(&rows(&s.model, Def::BoundaryCondition, "Press", &mm).unwrap());
         assert!(press.contains("Type: Displacement") && press.contains("U3 −2.5 mm") && press.contains("UR1, UR2, UR3 free"), "{press}");
+    }
+
+    #[test]
+    fn connector_matrix_damping_and_stops_describe_per_component_units() {
+        use fieldcraft_model::{Connector, ConnectorStop, ReferencePoint, Target};
+        let mut m = Model::default();
+        m.add_reference_point("A", ReferencePoint { xyz: [0.0, 0.0, 0.0], label: 0 }).unwrap();
+        let mut c = Connector::bushing(Target::ReferencePoint("A".into()), None, [1.0e6; 6], None);
+        c.stiffness = None;
+        c.stiffness_matrix = Some([
+            [1.0e6, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [0.0, 2.0e6, 0.0, 0.0, 0.0, 20000.0],
+            [0.0, 0.0, 2.0e6, 0.0, -20000.0, 0.0],
+            [0.0, 0.0, 0.0, 500.0, 0.0, 0.0],
+            [0.0, 0.0, -20000.0, 0.0, 800.0, 0.0],
+            [0.0, 20000.0, 0.0, 0.0, 0.0, 800.0],
+        ]);
+        c.damping = Some([1000.0, 2000.0, 3000.0, 4.0, 5.0, 6.0]);
+        c.stops = vec![
+            ConnectorStop { component: 1, min: Some(-0.001), max: Some(0.002), stiffness: 9.9e6 },
+            ConnectorStop { component: 4, min: Some(-0.1), max: Some(0.2), stiffness: 5.0e3 },
+        ];
+        m.add_connector("Bearing", c).unwrap();
+
+        let mm = DisplaySystem::new(fieldcraft_model::units::Preset::MmTonneS);
+        let desc = text(&rows(&m, Def::Connector, "Bearing", &mm).unwrap());
+        assert!(desc.contains("1 1,000 N/mm") && desc.contains("4 0 N/rad"), "{desc}");
+        assert!(desc.contains("1 0 N/rad") && desc.contains("4 500,000 N·mm/rad"), "{desc}");
+        assert!(desc.contains("Damping: C1 1 N·s/mm") && desc.contains("CR1 4,000 N·mm·s/rad"), "{desc}");
+        assert!(desc.contains("−1 mm") && desc.contains("9,900 N/mm"), "{desc}");
+        assert!(desc.contains("−0.1 rad") && desc.contains("5,000,000 N·mm/rad"), "{desc}");
     }
 }
