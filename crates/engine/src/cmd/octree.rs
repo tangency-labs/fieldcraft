@@ -337,4 +337,36 @@ mod tests {
         }
         assert!(Session::default().execute("mesh.hex.octree", &json!({})).is_err());
     }
+
+    /// #1989: parts that failed at one size while the sizes either side meshed: a core quad
+    /// beside an edge took a face far down its column. A 60 × 30 × 6 mm plate with an 8 mm hole
+    /// at 2 mm, an L-bracket at 2.75 mm and a clevis at 3 mm.
+    #[test]
+    #[ignore = "heavy: cargo xtask test --heavy (monthly heavy run)"]
+    fn parts_mesh_at_the_sizes_that_failed() {
+        let plate = json!([
+            {"command": "solid.box", "params": {"body_name": "Plate", "corner": [0, 0, 0], "length": 60, "width": 30, "height": 6}},
+            {"command": "solid.hole", "params": {"position": [45, 15, 6], "diameter": 8}}
+        ]);
+        let bracket = json!([
+            {"command": "sketch.create", "params": {"plane": "XY", "name": "Profile"}},
+            {"command": "sketch.line", "params": {"points": [[0, 0], [60, 0], [60, 8], [8, 8], [8, 50], [0, 50]], "closed": true}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "solid.extrude", "params": {"distance": 40, "body_name": "Bracket"}},
+            {"command": "solid.fillet", "params": {"edges": [[8, 8, 20]], "radius": 4}},
+            {"command": "solid.hole", "params": {"position": [40, 8, 20], "diameter": 8}},
+            {"command": "solid.hole", "params": {"position": [8, 32, 20], "diameter": 8}}
+        ]);
+        let clevis = json!([
+            {"command": "solid.box", "params": {"body_name": "Clevis", "corner": [0, 0, 0], "length": 50, "width": 30, "height": 30}},
+            {"command": "solid.box", "params": {"body_name": "Slot", "corner": [20, -1, 10], "length": 31, "width": 32, "height": 10}},
+            {"command": "solid.combine", "params": {"target": "Clevis", "tools": ["Slot"], "operation": "cut"}},
+            {"command": "solid.cylinder", "params": {"base": [38, 15, -1], "radius": 5, "height": 32, "operation": "cut", "targets": ["Clevis"]}}
+        ]);
+        for (script, body, size) in [(plate, "Plate", 2.0), (bracket, "Bracket", 2.75), (clevis, "Clevis", 3.0)] {
+            let (_d, mut s) = super::super::datum::tests::scripted(script);
+            let r = s.execute("mesh.hex.octree", &json!({"body": body, "size": size}));
+            assert!(r.is_ok(), "{body} at {size} mm: {r:?}");
+        }
+    }
 }

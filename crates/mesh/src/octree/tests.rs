@@ -483,6 +483,43 @@ fn a_quad_takes_the_patch_that_blocks_its_column() {
     assert_eq!(map::quad_patch(&g, up(34.0, 4.0), 2.0, o.core_offset), patch(1));
 }
 
+/// A core quad facing along a plate's edge, cut out beside it but by no face ahead of it, takes
+/// the face nearest it, not the plate's far end 38 cells down its column (#1989: the regions of
+/// the bottom, the end and the far end then met with no corner there).
+#[test]
+fn a_quad_facing_along_an_edge_takes_the_face_beside_it() {
+    let pts = [
+        [0.0, 0.0, 0.0],
+        [60.0, 0.0, 0.0],
+        [60.0, 30.0, 0.0],
+        [0.0, 30.0, 0.0],
+        [0.0, 0.0, 6.0],
+        [60.0, 0.0, 6.0],
+        [60.0, 30.0, 6.0],
+        [0.0, 30.0, 6.0],
+    ];
+    let faces: [(u32, &[[u32; 3]]); 6] = [
+        (0, &[[0, 2, 1], [0, 3, 2]]),
+        (1, &[[4, 5, 6], [4, 6, 7]]),
+        (2, &[[0, 1, 5], [0, 5, 4]]),
+        (3, &[[3, 7, 6], [3, 6, 2]]),
+        (4, &[[0, 4, 7], [0, 7, 3]]),
+        (5, &[[1, 2, 6], [1, 6, 5]]),
+    ];
+    let (mut tris, mut tags) = (Vec::new(), Vec::new());
+    for (tag, ts) in faces {
+        tris.extend_from_slice(ts);
+        tags.extend(std::iter::repeat_n(tag, ts.len()));
+    }
+    let s = BoundarySurface::new(&pts, &tris, &tags, &crate::surface::SurfaceOptions::default()).unwrap();
+    let o = OctreeOptions::default();
+    let g = Geometry::new(&s, o.sharp_angle, o.blade_angle).unwrap();
+    let patch = |face: u32| (0..g.tri_patch.len()).find(|&t| s.tri_face()[t] == face).map(|t| g.tri_patch[t]).unwrap();
+    // Facing +x at x = 22, 1 to 2 from the bottom (z = 0 is face 0) and the side y = 0.
+    let quad = [[22.0, 1.0, 0.5], [22.0, 2.0, 0.5], [22.0, 2.0, 1.5], [22.0, 1.0, 1.5]];
+    assert_eq!(map::quad_patch(&g, quad, 1.0, o.core_offset), patch(0));
+}
+
 /// The ramp on a plate meshes with all ten faces, every element proven valid (the corner where the slope's foot meets the ramp's side and the plate).
 #[test]
 #[ignore = "known failure: the ramp on a plate meshes, but its worst element falls under the recorded scaled Jacobian of 0.091 (#1510)"]

@@ -34,6 +34,11 @@ use crate::vec3::{P, cross, dot, norm, sub};
 /// Rounds of label cleaning.
 const CLEAN_ROUNDS: usize = 16;
 
+/// How many of a quad's cells the cell outside it may span: a level of the 27-tree thirds a
+/// cell's edge, and the strongly balanced grid's neighbours differ by at most one level, so the
+/// cell beyond a core boundary quad is at most three of the quad's cells across.
+const NEIGHBOUR_CELLS: f64 = 3.0; // a count of cells
+
 /// Where and why the map failed.
 #[derive(Debug, Clone)]
 pub(crate) struct MapFailure {
@@ -302,8 +307,11 @@ pub(crate) fn map_features(g: &Geometry, quads: &[[u32; 4]], xyz: &dyn Fn(u32) -
 /// the cell outside it out of the core. The quad's corners are stepped outward a cell at a time;
 /// at the first step where one fails the core test (the boundary crossed on the way, or nearer
 /// than `offset` cells), the patches failing it are the candidates and the one facing the quad
-/// most squarely is taken. A quad without a normal, or whose column meets nothing, takes the
-/// patch nearest its centre.
+/// most squarely is taken. The steps go as far as the cell outside can reach (at most
+/// [`NEIGHBOUR_CELLS`] cells and its own core offset): a patch beyond that is not what kept the
+/// cell out, and a column running on along the part beside an edge would take a face far down
+/// it (#1989). A quad without a normal, or whose
+/// column meets nothing within that reach, takes the patch nearest its centre.
 pub(crate) fn quad_patch(g: &Geometry, p: [P; 4], cell: f64, offset: f64) -> u32 {
     let centre = [0, 1, 2].map(|k| 0.25 * (p[0][k] + p[1][k] + p[2][k] + p[3][k]));
     let nearest = || g.nearest(centre, |_| true).and_then(|(t, _, _)| g.tri_patch.get(t as usize).copied()).unwrap_or(0);
@@ -314,8 +322,8 @@ pub(crate) fn quad_patch(g: &Geometry, p: [P; 4], cell: f64, offset: f64) -> u32
     }
     let n = nrm.map(|x| x / l);
     let floor = offset * cell;
-    // A vertex inside the part crosses the boundary within the part's diagonal.
-    let steps = (norm(sub(g.bounds.hi, g.bounds.lo)) / cell).ceil() + 1.0;
+    // Within the part's diagonal, and as far as the cell outside reaches.
+    let steps = ((norm(sub(g.bounds.hi, g.bounds.lo)) / cell).ceil() + 1.0).min((NEIGHBOUR_CELLS * (1.0 + offset)).ceil());
     let mut k = 1.0;
     while k <= steps {
         let reach = k * cell;
