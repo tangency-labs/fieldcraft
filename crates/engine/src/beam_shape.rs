@@ -388,4 +388,46 @@ mod tests {
             }
         }
     }
+
+    /// In the picture: beams bend where the deformed shape is asked for and stay as they are
+    /// elsewhere, and their colours go along: each piece in the same band as undeformed.
+    #[test]
+    fn colours_go_along_with_the_bent_beam() {
+        let rest = json!([
+            support(1, json!([0, 0, 0, 0, null, 0])),
+            support(2, json!([null, 0, 0, null, null, null])),
+            {"command": "model.load.create", "params": {"name": "q", "type": "body_force", "set": "across", "vector": [0, 0, -0.004]}},
+            step(&["s1", "s2"], &["q"])
+        ]);
+        let mut s = frame("timoshenko", &[(1, [0.0; 3]), (2, [2000.0, 0.0, 0.0])], &[(1, [2, 1])], &[], rest);
+        s.execute("solve.static", &json!({})).unwrap();
+        let p = crate::view::Palette::LIGHT;
+        for quantity in ["M_y"] {
+            s.execute("results.beam.show", &json!({"quantity": quantity, "diagram": false, "members": true})).unwrap();
+            let mut areas = Vec::new();
+            for show in [false, true] {
+                s.execute("results.deformed", &json!({"show": show, "scale": 2})).unwrap();
+                let scene = crate::view::scene(&s, &p).0;
+                let sagged = scene.tris.iter().flat_map(|t| t.p).fold(f64::MAX, |z, p| z.min(p.z)) < -0.021;
+                assert_eq!(sagged, show);
+                let mut area: BTreeMap<[u8; 3], f64> = BTreeMap::new();
+                for t in &scene.tris {
+                    *area.entry([t.color.0, t.color.1, t.color.2]).or_default() += (t.p[1] - t.p[0]).cross(t.p[2] - t.p[0]).len() / 2.0;
+                }
+                areas.push(area);
+            }
+            let total: f64 = areas[0].values().sum();
+            assert!(areas[0].len() >= 12 && areas[0].keys().eq(areas[1].keys()), "{quantity}");
+            for (color, flat) in &areas[0] {
+                // The slope stretches the drawn beam a little.
+                assert!((areas[1][color] - flat).abs() < 0.03 * total, "{quantity} {color:?}: {flat}, bent {}", areas[1][color]);
+            }
+        }
+        // The diagram stands on the bent axis: its zero ends and its base follow it.
+        s.execute("results.beam.show", &json!({"quantity": "V_z", "diagram": true, "members": false})).unwrap();
+        let scene = crate::view::scene(&s, &p).0;
+        let (d, _) = drawn(&s, 2.0);
+        let low = axis(&d, 1, 0.5);
+        assert!(scene.tris.iter().flat_map(|t| t.p).any(|q| q.dist(low) < 1e-9), "{low:?}");
+    }
 }

@@ -228,7 +228,7 @@ pub fn banded(p: [Vec3; 3], v: [f64; 3], normal: Vec3, bands: &Bands, color: &im
 
 /// The part of a convex polygon where the value is at least (`keep_above`) or at most `level`
 /// (Sutherland–Hodgman against one level).
-fn clip(poly: &[(Vec3, f64)], level: f64, keep_above: bool) -> Vec<(Vec3, f64)> {
+pub fn clip(poly: &[(Vec3, f64)], level: f64, keep_above: bool) -> Vec<(Vec3, f64)> {
     if level.is_infinite() {
         return poly.to_vec();
     }

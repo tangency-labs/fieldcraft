@@ -227,7 +227,7 @@ pub(crate) fn step_for(s: &Session, p: &Value, want: Want) -> Result<String> {
 
 /// The view of `step`: the one shown, or the step's first look ([`ResultsView::for_result`])
 /// when another step (or none) is shown.
-fn view_of<'a>(s: &'a mut Session, step: &str) -> Result<&'a mut ResultsView> {
+pub(super) fn view_of<'a>(s: &'a mut Session, step: &str) -> Result<&'a mut ResultsView> {
     if s.results_view.as_ref().is_none_or(|v| v.step != step) {
         let fresh = s.latest_result(step).map(|(r, _)| ResultsView::for_result(r, &s.model)).ok_or_else(|| EngineError::Params(solved_list(s)))?;
         s.results_view = Some(fresh);
@@ -347,6 +347,10 @@ fn contour(s: &mut Session, p: &Value) -> Result<Value> {
         (v.range_min, v.range_max) = (None, None);
     }
     v.contour = field;
+    // One legend: a field takes the place of the beam diagrams.
+    if field.is_some() {
+        v.beams = None;
+    }
     if let Some(b) = bands {
         v.bands = b;
     }

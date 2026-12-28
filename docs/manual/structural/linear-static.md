@@ -10,7 +10,7 @@ of threads.
 
 | | |
 |---|---|
-| **Commands** | `solve.static` (and `solve.run`); `solve.probe`, `results.contour`, `results.reactions`, `results.beam.diagram`, `results.export.vtu`, `results.export.csv` |
+| **Commands** | `solve.static` (and `solve.run`); `solve.probe`, `results.contour`, `results.reactions`, `results.beam.diagram`, `results.beam.show`, `results.export.vtu`, `results.export.csv` |
 | **Step procedure** | `{"type": "static"}`; `{"type": "coupled_temperature_displacement"}` is solved by the same command ([Heat transfer](heat-transfer.md)) |
 | **Solver** | `crates/solver` (CPU, f64) |
 | **Method** | isoparametric displacement elements (Zienkiewicz, Taylor & Zhu 2013; Hughes 2000); master–slave elimination of constraints (Cook et al. 2002, §9.2); nested dissection (George 1973); supernodal Cholesky (Ng & Peyton 1993) |
@@ -325,10 +325,24 @@ bending moments M_y and M_z along beams (`path` writes them as a CSV table).
   are in each element's own axes at that point; a curved three-node beam has other axes at each end. The reply
   gives the axes at the member's start (`axes`).
 
+`results.beam.show` draws them in place of a contour: `diagram` the curve along each member,
+`members` the members in the legend's colours (grey otherwise), `labels` each member's largest and
+smallest value. The legend states the sign convention.
+
+- Bending moments are drawn on the side they pull on, whatever their sign. The other quantities
+  are drawn towards the section's +z axis (V_y: +y) where they are positive.
+- The largest value is drawn a tenth of the model's size high; `size` changes that share.
+- Under a diagram the members are drawn as their axes, where the curves start, so that their
+  sections do not hide small values.
+- The legend always includes 0, and its bands are cut exactly where the curve crosses them.
+- In the window the largest values are labelled first, each beside its point. Those with no room
+  are left out: zoom in to see them.
+
 The values are checked against statics: a cantilever with forces and a twist at its tip, simply
 supported and clamped beams under a line load (q L²/8, q L²/12 and q L²/24), a point load, two
 beams joined by a hinge, a joint of three beams and a quarter circle of three-node beams (tests in
-`crates/engine/src/cmd/beam_diagram.rs`).
+`crates/engine/src/cmd/beam_diagram.rs`). The drawn peaks are checked against the table in
+`crates/engine/src/beam_plot.rs`.
 
 ## Worked example
 
