@@ -13,6 +13,8 @@
 //! exactly along their boundaries on the drawn curve, which follows a parabola in
 //! [`CURVE`] pieces and meets its peak.
 
+use fieldcraft_fem::beam::BeamForces;
+use fieldcraft_fem::beam_stress::{Fibre, Fibres};
 use fieldcraft_model::units::Quantity;
 use fieldcraft_model::{DisplaySystem, Model};
 use fieldcraft_render::contour::{Bands, banded, clip};
@@ -21,6 +23,7 @@ use fieldcraft_solver::{BeamResult, StaticResult};
 use serde::{Deserialize, Serialize};
 
 use crate::cmd::beam_diagram::{Part, members};
+use crate::cmd::beam_stress::{Assessed, LEFT_OUT, assessed, notes, shear_note};
 use crate::{EngineError, Result};
 
 /// The largest value's height as a share of the model's size: the automatic deformation scale's.
@@ -29,6 +32,10 @@ pub const DEFAULT_SIZE: f64 = 0.1;
 pub const SIZES: std::ops::RangeInclusive<f64> = 0.01..=1.0;
 /// Pieces a curved diagram is drawn in per element.
 const CURVE: usize = 16;
+/// How far from straight a piece of a coloured surface may be, as a share of a band, and how
+/// often a triangle is split into four for it.
+const STRAIGHT: f64 = 1.0 / 16.0;
+const SPLITS: u32 = 5;
 /// Most elements drawn: more is a picture of nothing, and slow.
 pub const MAX_BEAMS: usize = 20_000;
 /// Most labels drawn, those of the largest values.
@@ -56,11 +63,20 @@ pub enum BeamQuantity {
     My,
     #[serde(rename = "M_z")]
     Mz,
+    /// The normal stress from N, M_y and M_z on the sections' surfaces ([`crate::cmd::beam_stress`]).
+    #[serde(rename = "stress")]
+    Stress,
 }
 
 impl BeamQuantity {
-    /// In the order of [`fieldcraft_fem::beam::BeamForces::ends`].
-    pub const ALL: [BeamQuantity; 6] = [Self::N, Self::Vy, Self::Vz, Self::T, Self::My, Self::Mz];
+    /// The section forces in the order of [`fieldcraft_fem::beam::BeamForces::ends`], then what
+    /// follows from them.
+    pub const ALL: [BeamQuantity; 7] = [Self::N, Self::Vy, Self::Vz, Self::T, Self::My, Self::Mz, Self::Stress];
+
+    /// Whether it is a stress of the sections, drawn on the members only, and not a section force.
+    pub fn is_stress(self) -> bool {
+        self == Self::Stress
+    }
 
     pub fn id(self) -> &'static str {
         match self {
@@ -70,6 +86,7 @@ impl BeamQuantity {
             Self::T => "T",
             Self::My => "M_y",
             Self::Mz => "M_z",
+            Self::Stress => "stress",
         }
     }
 
@@ -85,6 +102,7 @@ impl BeamQuantity {
             Self::T => "Torque T",
             Self::My => "Bending moment M_y",
             Self::Mz => "Bending moment M_z",
+            Self::Stress => "Normal stress",
         }
     }
 
@@ -97,21 +115,32 @@ impl BeamQuantity {
             Self::T => &["Positive: right-hand turn on the cut", "facing along the member"],
             Self::My => &["Positive: pulls on the section's +z side"],
             Self::Mz => &["Positive: pulls on the section's -y side"],
+            Self::Stress => &["From axial force and bending", "Positive: tension"],
         };
         let drawn = match self {
             Self::My | Self::Mz => "Drawn on the tension side",
             Self::Vy => "Drawn towards the section's +y",
             _ => "Drawn towards the section's +z",
         };
-        sign.iter().copied().chain(diagram.then_some(drawn)).collect()
+        sign.iter().copied().chain((diagram && !self.is_stress()).then_some(drawn)).collect()
     }
 
     fn index(self) -> usize {
         self as usize
     }
 
+    /// What it is measured in.
     pub fn quantity(self) -> Quantity {
-        if self.index() < 3 { Quantity::Force } else { Quantity::Moment }
+        match self {
+            Self::N | Self::Vy | Self::Vz => Quantity::Force,
+            Self::T | Self::My | Self::Mz => Quantity::Moment,
+            Self::Stress => Quantity::Pressure,
+        }
+    }
+
+    /// `v` in `units`.
+    fn shown(self, v: f64, units: &DisplaySystem) -> Result<f64> {
+        units.express(self.quantity(), v).map_err(|e| EngineError::Params(e.to_string()))
     }
 
     /// Where a positive value is drawn, in the section's axes (x, y, z).
@@ -149,8 +178,32 @@ struct Curve {
     nodes: Vec<u32>,
     /// Where a positive value is drawn.
     side: Vec3,
-    /// The value at fractions 0..=1 of the way, straight between them.
+    /// The value at fractions 0..=1 of the way, straight between them (a stress: the largest in
+    /// the section).
     samples: Vec<(f64, f64)>,
+    stress: Option<Surface>,
+}
+
+/// The stress on an element's section, whose value differs round it.
+#[derive(Clone, Debug, PartialEq)]
+struct Surface {
+    fibres: Fibres,
+    forces: BeamForces,
+    length: f64,
+    /// Shown units per Pa, times the animated load.
+    unit: f64,
+    /// At each sample: the smallest value, and where the largest and the smallest are from the
+    /// axis.
+    low: Vec<f64>,
+    places: Vec<[Vec3; 2]>,
+}
+
+impl Surface {
+    /// The shown stress at the fraction `t` and the offset `from` the axis.
+    fn at(&self, t: f64, from: Vec3) -> f64 {
+        let [_, y, z] = self.forces.axes[0].map(Vec3::from);
+        self.unit * self.fibres.at(self.forces.along(self.length, t), from.dot(y), from.dot(z))
+    }
 }
 
 /// A value and where it is: at the fraction `t` along `element`, nearest to `node`.
@@ -161,6 +214,8 @@ pub struct Peak {
     pub node: u32,
     curve: usize,
     t: f64,
+    /// From the axis to where a stress acts.
+    from: Vec3,
 }
 
 /// The diagrams of a static step, ready to draw. Values are in the display units.
@@ -173,6 +228,8 @@ pub struct BeamPlot {
     pub max: Peak,
     /// The labelled values, the largest magnitude first.
     pub peaks: Vec<Peak>,
+    /// What a stress leaves out: said wherever it is shown.
+    pub notes: Vec<String>,
     curves: Vec<Curve>,
 }
 
@@ -189,12 +246,19 @@ impl BeamPlot {
         if beams.len() > MAX_BEAMS {
             return Err(EngineError::invalid("set", format!("{} beams are more than the {MAX_BEAMS} drawn at once: name a set", beams.len())));
         }
+        let stress = view.quantity.is_stress();
+        let sections = if stress { assessed(model)? } else { Default::default() };
+        let mut notes = if stress { notes(&beams, &sections) } else { Vec::new() };
         let (mut curves, mut peaks) = (Vec::new(), Vec::new());
         let (mut min, mut max): (Option<Peak>, Option<Peak>) = (None, None);
         for member in members(model, &beams)? {
             let first = curves.len();
             for part in &member {
-                curves.push(curve(model, part, view.quantity, units)?);
+                curves.extend(if stress {
+                    stress_curve(model, part, view.quantity, &sections, units)?
+                } else {
+                    Some(curve(model, part, view.quantity, units)?)
+                });
             }
             let (lo, hi) = extremes(curves.get(first..).unwrap_or_default(), first);
             let (Some(lo), Some(hi)) = (lo, hi) else { continue };
@@ -207,6 +271,9 @@ impl BeamPlot {
             peaks.extend(labelled(lo, hi, curves.get(first..).unwrap_or_default(), first));
         }
         let (Some(min), Some(max)) = (min, max) else {
+            if !notes.is_empty() {
+                return Err(EngineError::Params(format!("no beam has a {}: {}", view.quantity.label().to_lowercase(), notes.join("; "))));
+            }
             return Err(EngineError::Params(match &view.set {
                 Some(name) => format!("set `{name}` has no beams with section forces"),
                 None => format!("step `{}` has no beams with section forces", r.step),
@@ -218,25 +285,41 @@ impl BeamPlot {
         // Members that meet carry one moment to each other: said once.
         let mut said: Vec<Peak> = Vec::new();
         for p in peaks {
-            if said.len() < MAX_LABELS && !said.iter().any(|q| q.node == p.node && (q.value.abs() - p.value.abs()).abs() <= ROUND_OFF * largest) {
+            if said.len() < MAX_LABELS
+                && !said.iter().any(|q| q.node == p.node && q.from == p.from && (q.value.abs() - p.value.abs()).abs() <= ROUND_OFF * largest)
+            {
                 said.push(p);
             }
         }
         let bands = Bands::new(min.value.min(0.0), max.value.max(0.0), bands);
         let unit = units.symbol(view.quantity.quantity()).to_string();
-        Ok(BeamPlot { view: view.clone(), unit, bands, min, max, peaks: said, curves })
+        if stress {
+            notes.splice(0..0, std::iter::once(LEFT_OUT.to_string()).chain(shear_note(model, &beams, &sections)?));
+        }
+        Ok(BeamPlot { view: view.clone(), unit, bands, min, max, peaks: said, notes, curves })
     }
 
     /// The same diagrams times `factor`, in the same bands (a proportional load, animated).
     pub fn scaled(&self, factor: f64) -> BeamPlot {
         let mut out = self.clone();
-        for (_, v) in out.curves.iter_mut().flat_map(|c| &mut c.samples) {
-            *v *= factor;
+        for c in &mut out.curves {
+            for (_, v) in &mut c.samples {
+                *v *= factor;
+            }
+            if let Some(s) = &mut c.stress {
+                s.unit *= factor;
+                s.low.iter_mut().for_each(|v| *v *= factor);
+            }
         }
         for p in [&mut out.min, &mut out.max].into_iter().chain(&mut out.peaks) {
             p.value *= factor;
         }
         out
+    }
+
+    /// Whether the curves are drawn: a stress has none.
+    fn diagram(&self) -> bool {
+        self.view.diagram && !self.view.quantity.is_stress()
     }
 
     /// The model length one unit of value is drawn with, in a model of `extent`. It follows the
@@ -281,14 +364,21 @@ impl BeamPlot {
 
     /// Where `peak`'s label goes: the diagram's edge, or the member without one.
     pub fn position(&self, peak: &Peak, drawn: &DisplayMesh, extent: f64) -> Option<Vec3> {
-        let height = if self.view.diagram { self.height(extent) } else { 0.0 };
-        Self::at(self.curves.get(peak.curve)?, drawn, peak.t, peak.value, height).map(|[_, tip]| tip)
+        let height = if self.diagram() { self.height(extent) } else { 0.0 };
+        let curve = self.curves.get(peak.curve)?;
+        // A stress's place turns with the section.
+        let turn = drawn.bent.as_ref().and_then(|b| b.axes.get(&curve.element)).and_then(|(first, axis)| {
+            let own = if curve.nodes.first() == Some(first) { peak.t } else { 1.0 - peak.t };
+            axis.iter().min_by(|a, b| (a.0 - own).abs().total_cmp(&(b.0 - own).abs())).map(|(_, _, turn)| *turn)
+        });
+        let from = peak.from + turn.unwrap_or(Vec3::ZERO).cross(peak.from);
+        Self::at(curve, drawn, peak.t, peak.value, height).map(|[_, tip]| tip + from)
     }
 
     /// The box around the diagrams as [`Self::draw`] draws them.
     pub fn bounds(&self, drawn: &DisplayMesh, extent: f64) -> Aabb3 {
         let mut bounds = Aabb3::EMPTY;
-        let height = if self.view.diagram { self.height(extent) } else { 0.0 };
+        let height = if self.diagram() { self.height(extent) } else { 0.0 };
         for c in &self.curves {
             for p in Self::samples(c, drawn).iter().filter_map(|(t, v)| Self::at(c, drawn, *t, *v, height)).flatten() {
                 bounds.add(p);
@@ -312,12 +402,12 @@ impl BeamPlot {
         color: &impl Fn(Option<u32>) -> Rgb,
         edge: Rgb,
     ) -> Aabb3 {
-        if self.view.diagram {
+        if self.diagram() {
             crate::view::drop_beam_sections(scene, drawn, style);
         }
         self.color_members(scene, drawn, color);
         let mut bounds = Aabb3::EMPTY;
-        if !self.view.diagram {
+        if !self.diagram() {
             return bounds;
         }
         let height = self.height(extent);
@@ -352,7 +442,7 @@ impl BeamPlot {
     /// triangles start with the drawn element faces, then the beams' sections; its lines end
     /// with the line elements.
     fn color_members(&self, scene: &mut Scene, drawn: &DisplayMesh, color: &impl Fn(Option<u32>) -> Rgb) {
-        let colored = if self.view.members { self.curves.as_slice() } else { &[] };
+        let colored = if self.view.members || self.view.quantity.is_stress() { self.curves.as_slice() } else { &[] };
         let at: std::collections::HashMap<u32, &Curve> = colored.iter().map(|c| (c.element, c)).collect();
         let fraction = |c: &Curve, n: u32| {
             let k = c.nodes.iter().position(|m| *m == n)?;
@@ -366,7 +456,7 @@ impl BeamPlot {
         };
         let faces = drawn.tris.iter().filter(|t| !t.wire).count();
         let end = faces + drawn.beam_tris.len();
-        if !self.view.diagram && scene.tris.len() >= end && !drawn.beam_tris.is_empty() {
+        if !self.diagram() && scene.tris.len() >= end && !drawn.beam_tris.is_empty() {
             let own: Vec<SceneTri> = scene.tris.get(faces..end).unwrap_or_default().to_vec();
             let mut out = Vec::with_capacity(own.len());
             for (i, (tri, own)) in drawn.beam_tris.iter().zip(own).enumerate() {
@@ -382,6 +472,20 @@ impl BeamPlot {
                     out.push(SceneTri { color: color(None), ..own });
                     continue;
                 };
+                // A stress varies along the member and round the section.
+                if let Some(s) = c.stress.as_ref().filter(|_| self.view.quantity == BeamQuantity::Stress) {
+                    // Where a corner is in the undeformed section.
+                    let from = |k: usize| match on {
+                        Some(on) => on[k].1,
+                        None => Self::at(c, drawn, t[k], 0.0, 0.0).map_or(Vec3::ZERO, |[axis, _]| tri.p[k] - axis),
+                    };
+                    let corners = [0, 1, 2].map(|k| Corner { p: tri.p[k], t: t[k], from: from(k) });
+                    let value = |c: &Corner| s.at(c.t, c.from);
+                    split(corners, &value, self.bands.level(1) - self.bands.level(0), SPLITS, &mut |corners| {
+                        banded(corners.map(|c| c.p), corners.map(|c| value(&c)), tri.normal, &self.bands, color, &mut out);
+                    });
+                    continue;
+                }
                 for w in c.samples.windows(2) {
                     let [(t0, v0), (t1, v1)] = *w else { continue };
                     let corners: Vec<(Vec3, f64)> = tri.p.into_iter().zip(t).collect();
@@ -410,7 +514,12 @@ impl BeamPlot {
             };
             let place = |t: f64| line.a + (line.b - line.a) * ((t - from) / (to - from));
             let (lo, hi) = (from.min(to), from.max(to));
-            for w in c.samples.windows(2) {
+            // A stress as a line shows the larger of its two sides.
+            let mut samples = c.samples.clone();
+            for ((_, v), low) in samples.iter_mut().zip(c.stress.iter().flat_map(|s| &s.low)) {
+                *v = if low.abs() > v.abs() { *low } else { *v };
+            }
+            for w in samples.windows(2) {
                 let [(t0, v0), (t1, v1)] = *w else { continue };
                 let (a, b) = (t0.max(lo), t1.min(hi));
                 if a >= b {
@@ -430,6 +539,31 @@ impl BeamPlot {
                 }
             }
         }
+    }
+}
+
+/// A corner of a coloured surface: where it is drawn, its fraction along the member and its place
+/// in the section, from the axis.
+#[derive(Clone, Copy)]
+struct Corner {
+    p: Vec3,
+    t: f64,
+    from: Vec3,
+}
+
+/// Split a triangle of points at fractions along a member until `value` is linear over each piece
+/// to a share [`STRAIGHT`] of a colour band (checked at the middles of its edges), at most `left`
+/// times into four.
+fn split(corners: [Corner; 3], value: &impl Fn(&Corner) -> f64, band: f64, left: u32, out: &mut impl FnMut([Corner; 3])) {
+    let [a, b, c] = corners;
+    let middle = |p: Corner, q: Corner| Corner { p: (p.p + q.p) * 0.5, t: 0.5 * (p.t + q.t), from: (p.from + q.from) * 0.5 };
+    let straight = |p, q| (value(&middle(p, q)) - 0.5 * (value(&p) + value(&q))).abs() <= STRAIGHT * band;
+    if left == 0 || (straight(a, b) && straight(b, c) && straight(c, a)) {
+        return out(corners);
+    }
+    let (ab, bc, ca) = (middle(a, b), middle(b, c), middle(c, a));
+    for piece in [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]] {
+        split(piece, value, band, left - 1, out);
     }
 }
 
@@ -464,24 +598,61 @@ fn curve(model: &Model, part: &Part<'_>, quantity: BeamQuantity, units: &Display
         .into_iter()
         .map(|t| {
             let v = forces.along(long, t).get(c).copied().unwrap_or(f64::NAN);
-            units.express(quantity.quantity(), v).map(|v| (t, v)).map_err(|e| EngineError::Params(e.to_string()))
+            Ok((t, quantity.shown(v, units)?))
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(Curve { element: label, nodes, side: quantity.side(forces.axes[0]), samples })
+    Ok(Curve { element: label, nodes, side: quantity.side(forces.axes[0]), samples, stress: None })
+}
+
+/// One element's stress along its member; `None` without an outline.
+fn stress_curve(
+    model: &Model,
+    part: &Part<'_>,
+    quantity: BeamQuantity,
+    sections: &std::collections::BTreeMap<u32, Assessed>,
+    units: &DisplaySystem,
+) -> Result<Option<Curve>> {
+    let label = part.beam.label;
+    let Some((own, fibres)) = sections.get(&label).and_then(|a| Some((a, a.fibres?))) else { return Ok(None) };
+    let samples = own.along(model, part, CURVE + 1)?;
+    let [a, b] = part.ends;
+    let nodes = match model.element(label).and_then(|e| e.nodes.get(2)) {
+        Some(&middle) => vec![a, middle, b],
+        None => vec![a, b],
+    };
+    let forces = part.forces();
+    let [_, y, z] = forces.axes[0].map(Vec3::from);
+    let place = |f: &Fibre| y * f.y + z * f.z;
+    let side = quantity.side(forces.axes[0]);
+    let surface = Surface {
+        fibres,
+        forces,
+        length: part.length(model)?,
+        unit: quantity.shown(1.0, units)?,
+        low: samples.iter().map(|s| quantity.shown(s.min.stress, units)).collect::<Result<_>>()?,
+        places: samples.iter().map(|s| [place(&s.max), place(&s.min)]).collect(),
+    };
+    let samples = samples.iter().map(|s| Ok((s.t, quantity.shown(s.max.stress, units)?))).collect::<Result<_>>()?;
+    Ok(Some(Curve { element: label, nodes, side, samples, stress: Some(surface) }))
 }
 
 /// The smallest and largest value of `curves`, the first of which is number `first`.
 fn extremes(curves: &[Curve], first: usize) -> (Option<Peak>, Option<Peak>) {
     let (mut lo, mut hi): (Option<Peak>, Option<Peak>) = (None, None);
     for (k, c) in curves.iter().enumerate() {
-        for &(t, value) in c.samples.iter().filter(|(_, v)| v.is_finite()) {
+        for (i, &(t, value)) in c.samples.iter().enumerate().filter(|(_, (_, v))| v.is_finite()) {
             let near = if t <= 0.5 { c.nodes.first() } else { c.nodes.last() };
-            let peak = Peak { value, element: c.element, node: near.copied().unwrap_or_default(), curve: first + k, t };
-            if lo.is_none_or(|p| value < p.value) {
-                lo = Some(peak);
+            let peak =
+                |value: f64, from: Vec3| Peak { value, element: c.element, node: near.copied().unwrap_or_default(), curve: first + k, t, from };
+            let (high, low) = match c.stress.as_ref().and_then(|s| Some((s.places.get(i)?, s.low.get(i)?))) {
+                Some(([a, b], low)) => (peak(value, *a), peak(*low, *b)),
+                None => (peak(value, Vec3::ZERO), peak(value, Vec3::ZERO)),
+            };
+            if lo.is_none_or(|p| low.value < p.value) {
+                lo = Some(low);
             }
-            if hi.is_none_or(|p| value > p.value) {
-                hi = Some(peak);
+            if hi.is_none_or(|p| high.value > p.value) {
+                hi = Some(high);
             }
         }
     }
@@ -493,6 +664,9 @@ fn extremes(curves: &[Curve], first: usize) -> (Option<Peak>, Option<Peak>) {
 fn labelled(lo: Peak, hi: Peak, curves: &[Curve], first: usize) -> Vec<Peak> {
     if hi.value - lo.value > ROUND_OFF * hi.value.abs().max(lo.value.abs()) {
         return vec![hi, lo];
+    }
+    if hi.value != lo.value || curves.iter().flat_map(|c| &c.samples).any(|(_, v)| (v - hi.value).abs() > ROUND_OFF * hi.value.abs()) {
+        return vec![hi];
     }
     let k = curves.len() / 2;
     // The middle of the middle element, or the joint of two.
@@ -592,6 +766,10 @@ mod tests {
         s
     }
 
+    fn end(c: &Curve, mesh: &DisplayMesh, t: f64) -> Vec3 {
+        BeamPlot::at(c, mesh, t, 0.0, 0.0).unwrap()[0]
+    }
+
     fn plot(s: &Session) -> BeamPlot {
         let v = s.results_view.as_ref().unwrap();
         let (r, _) = s.latest_result(&v.step).unwrap();
@@ -617,7 +795,7 @@ mod tests {
         let table = s.execute("results.beam.diagram", &json!({"stations": 2})).unwrap();
         let members = table["members"].as_array().unwrap();
         let mut between = 0;
-        for q in BeamQuantity::ALL {
+        for q in BeamQuantity::ALL.into_iter().filter(|q| !q.is_stress()) {
             let shown = s.execute("results.beam.show", &json!({"quantity": q.id()})).unwrap();
             let p = plot(&s);
             let ends = |side: &'static str| members.iter().map(move |m| m["extremes"][q.id()][side]["value"].as_f64().unwrap());
@@ -701,6 +879,49 @@ mod tests {
         assert!(!mesh.beam_tris.is_empty() && scene.tris.iter().all(|t| t.color != own));
         assert!(scene.lines.iter().all(|l| l.color != own));
         assert!(scene.tris.iter().any(|t| t.color == Rgb(9, 9, 9)) && scene.tris.iter().any(|t| t.color.1 == 200));
+    }
+
+    /// The stress in colour: the legend's ends are the table's, their labels
+    /// sit on the section's surface where the table puts them, and every coloured piece has the
+    /// band of N/A + M_y z/I_y − M_z y/I_z where it is. Both views say what is left out.
+    #[test]
+    fn the_drawn_stress_is_the_tables_and_says_what_is_left_out() {
+        let mut s = frame();
+        let table = s.execute("results.beam.stress", &json!({})).unwrap();
+        let near = |a: f64, b: f64| (a - b).abs() <= 1e-9 * b.abs();
+        let number = |v: &Value| v.as_f64().unwrap();
+        let r = s.execute("results.beam.show", &json!({"quantity": "stress"})).unwrap();
+        assert_eq!((&r["beams"]["unit"], &r["beams"]["notes"]), (&json!("MPa"), &json!([LEFT_OUT])), "{r}");
+        let p = plot(&s);
+        let (mesh, size, scene) = drawn(&s, &p);
+        for (peak, side) in [(&p.max, "max"), (&p.min, "min")] {
+            assert!(near(peak.value, number(&table[side]["value"])), "{peak:?}, not {}", table[side]);
+            let at = p.position(peak, &mesh, size).unwrap();
+            let xyz = [0, 1, 2].map(|k| 1e-3 * number(&table[side]["xyz"][k]));
+            assert!((at - Vec3::from(xyz)).len() < 1e-9 * size, "{at:?}, not {xyz:?}");
+        }
+        let colored: Vec<_> = scene.tris.iter().filter(|t| t.color.1 == 200).collect();
+        let mut checked = 0;
+        for t in &colored {
+            let middle = (t.p[0] + t.p[1] + t.p[2]) * (1.0 / 3.0);
+            // The member it is on: the one whose axis is within the section's half diagonal.
+            let on = |c: &&Curve| {
+                let [a, b] = [end(c, &mesh, 0.0), end(c, &mesh, 1.0)];
+                let along = (middle - a).dot(b - a) / (b - a).dot(b - a);
+                (0.0..=1.0).contains(&along) && (middle - a - (b - a) * along).len() < 0.17
+            };
+            let mut on = p.curves.iter().filter(on);
+            // Beside a joint a piece may be near two: skipped.
+            let (Some(c), None) = (on.next(), on.next()) else { continue };
+            let [a, b] = [end(c, &mesh, 0.0), end(c, &mesh, 1.0)];
+            let along = (middle - a).dot(b - a) / (b - a).dot(b - a);
+            let want = c.stress.as_ref().unwrap().at(along, middle - a - (b - a) * along);
+            let slack = 2.0 * STRAIGHT * (p.bands.level(1) - p.bands.level(0));
+            let bands = [want - slack, want, want + slack].map(|v| p.bands.band(v).unwrap());
+            assert!(bands.contains(&u32::from(t.color.0)), "{middle:?}: band {}, not {bands:?}", t.color.0);
+            checked += 1;
+        }
+        assert!(checked > colored.len() / 2 && checked > 1000, "{checked} of {}", colored.len());
     }
 
     /// A saved view keeps the diagrams as they were set, and one saved without them shows none.

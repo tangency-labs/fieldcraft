@@ -48,7 +48,7 @@ pub const DIAGRAM: CommandSpec = CommandSpec {
 pub const SHOW: CommandSpec = CommandSpec {
     id: "results.beam.show",
     label: "Beam Diagrams",
-    params: r#"{"step": "Load", "quantity": "M_y" (N, V_y, V_z, T, M_y, M_z, or "none" to stop), "set": "girders" (default every beam; null for every beam again), "diagram": true, "members": false, "labels": true, "size": 0.1, "bands": 12} — draws a static step's section forces on its beams, in place of a contour: `diagram` the curve along each member, `members` the members themselves in the legend's colours (grey without it), `labels` each member's largest and smallest value (in the window the largest first, as far as there is room: zoom in for more). Values and signs are results.beam.diagram's. Bending moments are drawn on the side they pull on (M_y > 0 towards the section's +z, M_z > 0 towards −y), the others towards +z (V_y: +y) where positive. `size` is the height of the largest value as a share of the model's size (0.01 to 1, default 0.1). What is left out stays as shown. results.contour shows a field again"#,
+    params: r#"{"step": "Load", "quantity": "M_y" (N, V_y, V_z, T, M_y, M_z, stress, or "none" to stop), "set": "girders" (default every beam; null for every beam again), "diagram": true, "members": false, "labels": true, "size": 0.1, "bands": 12} — draws a static step's section forces on its beams, in place of a contour: `diagram` the curve along each member, `members` the members themselves in the legend's colours (grey without it), `labels` each member's largest and smallest value (in the window the largest first, as far as there is room: zoom in for more). Values and signs are results.beam.diagram's. Bending moments are drawn on the side they pull on (M_y > 0 towards the section's +z, M_z > 0 towards −y), the others towards +z (V_y: +y) where positive. `stress` colours the sections' surfaces by the normal stress from axial force and bending; it leaves out shear and torsion, which the legend says, and has no diagram. `size` is the height of the largest value as a share of the model's size (0.01 to 1, default 0.1). What is left out stays as shown. results.contour shows a field again"#,
     form: Some(super::forms::RESULTS_BEAM_SHOW),
     kind: CommandKind::Session,
     requires: &[crate::requirement::Requirement::Result],
@@ -67,6 +67,20 @@ impl Part<'_> {
     /// Its section forces, read along the member.
     pub(crate) fn forces(&self) -> BeamForces {
         if self.reversed { self.beam.forces.reversed() } else { self.beam.forces }
+    }
+
+    /// The fractions of its length to look at: `stations` evenly spaced on a two-node element,
+    /// with those of `peaks` between them; its ends on a three-node one.
+    pub(crate) fn fractions(&self, model: &Model, stations: usize, peaks: impl FnOnce(&BeamForces, f64) -> Vec<f64>) -> Result<Vec<f64>> {
+        let long = self.length(model)?;
+        if model.element(self.beam.label).is_none_or(|e| e.nodes.len() != 2) {
+            return Ok(vec![0.0, 1.0]);
+        }
+        let last = stations.max(2) - 1;
+        let mut ts: Vec<f64> = (0..=last).map(|k| k as f64 / last as f64).chain(peaks(&self.forces(), long)).collect();
+        ts.sort_by(f64::total_cmp);
+        ts.dedup();
+        Ok(ts)
     }
 
     /// The length of its axis.
@@ -158,17 +172,10 @@ fn points(model: &Model, member: &[Part<'_>], stations: usize) -> Result<(Vec<Po
         let label = part.beam.label;
         let gone = || EngineError::Params(format!("beam element {label} has lost its nodes: solve the step again"));
         let long = part.length(model)?;
-        let straight = model.element(label).ok_or_else(gone)?.nodes.len() == 2;
         let at = |n: u32| model.node(n).map(|n| n.xyz).ok_or_else(gone);
         let [from, to] = [at(part.ends[0])?, at(part.ends[1])?];
         let forces = part.forces();
-        let mut ts: Vec<f64> = if straight {
-            (0..stations).map(|k| k as f64 / (stations - 1) as f64).chain(forces.moment_peaks(long).into_iter().flatten()).collect()
-        } else {
-            vec![0.0, 1.0]
-        };
-        ts.sort_by(f64::total_cmp);
-        ts.dedup();
+        let ts = part.fractions(model, stations, |f, long| f.moment_peaks(long).into_iter().flatten().collect())?;
         for t in ts {
             let xyz = [0, 1, 2].map(|k| from[k] * (1.0 - t) + to[k] * t);
             out.push(Point { element: label, s: start + t * long, xyz, forces: forces.along(long, t) });
@@ -176,6 +183,48 @@ fn points(model: &Model, member: &[Part<'_>], stations: usize) -> Result<(Vec<Po
         start += long;
     }
     Ok((out, start))
+}
+
+/// The static step a query of `command` reads, solved and current.
+pub(crate) fn static_step<'a>(s: &'a Session, p: &Value, command: &'static str) -> Result<(String, &'a fieldcraft_solver::StaticResult)> {
+    let step = step_for(s, p, Want::Static(command))?;
+    let (result, current) = s.latest_result(&step).ok_or_else(|| EngineError::Params(format!("step `{step}` has no result")))?;
+    let Kind::Static(r) = result.kind() else {
+        return Err(EngineError::Params(format!("step `{step}` is not a static step: beam forces along a member are read from static steps")));
+    };
+    if !current {
+        return Err(EngineError::Params(format!("the result of step `{step}` is stale (the model changed since it was solved); solve it again")));
+    }
+    Ok((step, r))
+}
+
+/// The beams of `r` a query names: its `elements`, those of its `set`, or every one.
+pub(crate) fn chosen<'a>(s: &Session, r: &'a fieldcraft_solver::StaticResult, step: &str, p: &Value) -> Result<Vec<&'a BeamResult>> {
+    let listed = p.get("elements").is_some_and(|v| !v.is_null());
+    let set = super::opt::<String>(p, "set")?;
+    let beams: Vec<&BeamResult> = match (listed, &set) {
+        (true, Some(_)) => return Err(EngineError::invalid("set", "give `elements` or `set`, not both")),
+        (true, None) => {
+            let wanted: BTreeSet<u32> = super::labels(p, "elements", MAX_ELEMENTS)?.into_iter().collect();
+            let found: Vec<_> = r.beams.iter().filter(|b| wanted.contains(&b.label)).collect();
+            if let Some(other) = wanted.iter().find(|l| !found.iter().any(|b| b.label == **l)) {
+                return Err(EngineError::invalid("elements", format!("element {other} is not a beam solved in step `{step}`")));
+            }
+            found
+        }
+        (false, Some(name)) => {
+            let within: BTreeSet<u32> = s.model.resolve_set(name)?.elements.into_iter().collect();
+            r.beams.iter().filter(|b| within.contains(&b.label)).collect()
+        }
+        (false, None) => r.beams.iter().collect(),
+    };
+    if beams.is_empty() {
+        let of = set.map_or_else(|| format!("step `{step}`"), |n| format!("set `{n}`"));
+        return Err(EngineError::Params(format!(
+            "{of} has no beam elements with section forces (trusses have a stress, solids and shells none of these)"
+        )));
+    }
+    Ok(beams)
 }
 
 /// The smallest and largest value of force `c` over `points`, the first of equal ones.
@@ -228,7 +277,7 @@ fn show(s: &mut Session, p: &Value) -> Result<Value> {
             *on = v;
         }
     }
-    if !view.diagram && !view.members {
+    if !quantity.is_stress() && !view.diagram && !view.members {
         return Err(EngineError::invalid("diagram", "draw the diagram, the members in colour, or both (\"quantity\": \"none\" stops)"));
     }
     if let Some(size) = super::opt::<f64>(p, "size")? {
@@ -257,42 +306,12 @@ fn show(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn diagram(s: &mut Session, p: &Value) -> Result<Value> {
-    let step = step_for(s, p, Want::Static("results.beam.diagram"))?;
-    let (result, current) = s.latest_result(&step).ok_or_else(|| EngineError::Params(format!("step `{step}` has no result")))?;
-    let Kind::Static(r) = result.kind() else {
-        return Err(EngineError::Params(format!("step `{step}` is not a static step: beam forces along a member are read from static steps")));
-    };
-    if !current {
-        return Err(EngineError::Params(format!("the result of step `{step}` is stale (the model changed since it was solved); solve it again")));
-    }
+    let (step, r) = static_step(s, p, "results.beam.diagram")?;
     let stations = super::opt::<usize>(p, "stations")?.unwrap_or(DEFAULT_STATIONS);
     if !STATIONS.contains(&stations) {
         return Err(EngineError::invalid("stations", format!("must be from {} to {}", STATIONS.start(), STATIONS.end())));
     }
-    let listed = p.get("elements").is_some_and(|v| !v.is_null());
-    let set = super::opt::<String>(p, "set")?;
-    let beams: Vec<&BeamResult> = match (listed, &set) {
-        (true, Some(_)) => return Err(EngineError::invalid("set", "give `elements` or `set`, not both")),
-        (true, None) => {
-            let wanted: BTreeSet<u32> = super::labels(p, "elements", MAX_ELEMENTS)?.into_iter().collect();
-            let found: Vec<_> = r.beams.iter().filter(|b| wanted.contains(&b.label)).collect();
-            if let Some(other) = wanted.iter().find(|l| !found.iter().any(|b| b.label == **l)) {
-                return Err(EngineError::invalid("elements", format!("element {other} is not a beam solved in step `{step}`")));
-            }
-            found
-        }
-        (false, Some(name)) => {
-            let within: BTreeSet<u32> = s.model.resolve_set(name)?.elements.into_iter().collect();
-            r.beams.iter().filter(|b| within.contains(&b.label)).collect()
-        }
-        (false, None) => r.beams.iter().collect(),
-    };
-    if beams.is_empty() {
-        let of = set.map_or_else(|| format!("step `{step}`"), |n| format!("set `{n}`"));
-        return Err(EngineError::Params(format!(
-            "{of} has no beam elements with section forces (trusses have a stress, solids and shells none of these)"
-        )));
-    }
+    let beams = chosen(s, r, &step, p)?;
     // Two more per element for the peaks.
     if beams.len().saturating_mul(stations + 2) > MAX_POINTS {
         return Err(EngineError::invalid(

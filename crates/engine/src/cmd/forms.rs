@@ -4834,6 +4834,14 @@ pub const RESULTS_BEAM_DIAGRAM: &[Field] = &[
         .def("5"),
     path("path", "CSV file", true).help("Optional table in display units, a row per point: member,element,s,x,y,z,N,V_y,V_z,T,M_y,M_z."),
 ];
+pub const RESULTS_BEAM_STRESS: &[Field] = &[
+    SOLVED,
+    reference("set", "Set", C::Set)
+        .help("Only this set's beams. Normal stress from axial force and bending: shear and torsion are not included.")
+        .hint("every beam"),
+    labels("elements", "Elements", LabelOf::Element).help("Beam element labels, instead of a set."),
+    path("path", "CSV file", true).help("Optional table in display units, a row per point: member,element,s,x,y,z,stress_max,stress_min."),
+];
 pub const RESULTS_BEAM_SHOW: &[Field] = &[
     SOLVED,
     choice(
@@ -4846,6 +4854,7 @@ pub const RESULTS_BEAM_SHOW: &[Field] = &[
             ("T", "Torque T"),
             ("M_y", "Bending moment M_y"),
             ("M_z", "Bending moment M_z"),
+            ("stress", "Normal stress (no shear or torsion)"),
             ("none", "None"),
         ],
     )

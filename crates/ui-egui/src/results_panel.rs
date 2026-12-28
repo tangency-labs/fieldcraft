@@ -178,7 +178,8 @@ fn title(plot: &Plot) -> String {
         return plot.view.contour.map_or_else(|| "Field unavailable".into(), |f| f.title(&plot.result, &plot.units));
     }
     if let Some(b) = plot.beams.as_ref().filter(|_| plot.contour.is_none()) {
-        return format!("{} ({})", b.view.quantity.label(), b.unit);
+        let label = b.view.quantity.label();
+        return if b.unit.is_empty() { label.into() } else { format!("{label} ({})", b.unit) };
     }
     match (&plot.contour, plot.mode()) {
         (Some(l), _) => l.field.title(&plot.result, &plot.units),
@@ -206,7 +207,10 @@ fn extreme_lines(plot: &Plot) -> Option<[(String, u32); 2]> {
     if let Some(b) = plot.beams.as_ref().filter(|_| plot.contour.is_none()) {
         let scale = b.max.value.abs().max(b.min.value.abs());
         let line = |what: &str, p: &fieldcraft_engine::beam_plot::Peak| {
-            (format!("{what} {} in element {}", with_unit(number_in(p.value, scale), Some(&b.unit)), p.element), p.node)
+            (
+                format!("{what} {} in element {}", with_unit(number_in(p.value, scale), Some(b.unit.as_str()).filter(|u| !u.is_empty())), p.element),
+                p.node,
+            )
         };
         return Some([line("Max", &b.max), line("Min", &b.min)]);
     }
@@ -281,6 +285,9 @@ fn legend_layout(plot: &Plot, painter: &egui::Painter, view: Rect, rect: Rect, a
     }
     if let Some(b) = plot.beams.as_ref().filter(|_| plot.contour.is_none()) {
         lines.extend(b.view.quantity.convention(b.view.diagram).into_iter().map(|text| (text.to_string(), t.overlay_text)));
+    }
+    if let Some(b) = plot.beams.as_ref().filter(|_| plot.contour.is_none()) {
+        lines.extend(b.notes.iter().map(|note| (note.clone(), t.warm)));
     }
     if let Some(error) = &plot.beams_error {
         lines.push((format!("Diagrams not drawn: {error}"), t.warm));
@@ -1074,7 +1081,7 @@ fn beam_rows(plot: &Plot, ui: &mut egui::Ui, run: &mut Vec<(&'static str, Value)
         return;
     }
     let shown = plot.view.beams.as_ref();
-    kit::row(ui, "Beam forces", |ui| {
+    kit::row(ui, "Beams", |ui| {
         kit::bounded_dropdown_menu(ui, "fc_results_beams", shown.map_or("None", |v| v.quantity.label()), ui.available_width(), |ui| {
             if ui.selectable_label(shown.is_none(), "None").clicked() {
                 run.push(("results.beam.show", json!({"quantity": "none"})));
@@ -1087,25 +1094,28 @@ fn beam_rows(plot: &Plot, ui: &mut egui::Ui, run: &mut Vec<(&'static str, Value)
         })
     });
     let Some(v) = shown else { return };
-    kit::row(ui, "Draw", |ui| {
-        // One of the two is always drawn: the last one ticked cannot be unticked.
-        for (label, key, on, other, tip) in [
-            ("Diagrams", "diagram", v.diagram, v.members, "The curve along each member"),
-            ("Colours", "members", v.members, v.diagram, "The members in the legend's colours"),
-        ] {
-            let mut on = on;
-            if ui.add_enabled_ui(other || !on, |ui| kit::checkbox(ui, label, &mut on).backing_on_hover_text(tip)).inner.changed() {
-                run.push(("results.beam.show", json!({key: on})));
+    let force = !v.quantity.is_stress();
+    if force {
+        kit::row(ui, "Draw", |ui| {
+            // One of the two is always drawn: the last one ticked cannot be unticked.
+            for (label, key, on, other, tip) in [
+                ("Diagrams", "diagram", v.diagram, v.members, "The curve along each member"),
+                ("Colours", "members", v.members, v.diagram, "The members in the legend's colours"),
+            ] {
+                let mut on = on;
+                if ui.add_enabled_ui(other || !on, |ui| kit::checkbox(ui, label, &mut on).backing_on_hover_text(tip)).inner.changed() {
+                    run.push(("results.beam.show", json!({key: on})));
+                }
             }
-        }
-    });
+        });
+    }
     kit::row(ui, "Label", |ui| {
         let mut labels = v.labels;
         if kit::checkbox(ui, "Peak values", &mut labels).backing_on_hover_text("Each member's largest and smallest value").changed() {
             run.push(("results.beam.show", json!({"labels": labels})));
         }
     });
-    if v.diagram {
+    if force && v.diagram {
         kit::row(ui, "Diagram size", |ui| {
             let mut percent = v.size * 100.0;
             let range = SIZES.start() * 100.0..=SIZES.end() * 100.0;
@@ -2167,6 +2177,16 @@ mod tests {
         for line in ["Positive: pulls on the section's +z side", "Drawn on the tension side"] {
             assert!(texts.iter().any(|t| t == line), "{texts:?}");
         }
+        // A stress says what it leaves out, in the warning colour.
+        app.run("results.beam.show", json!({"quantity": "stress"})).unwrap();
+        let plot = app.plot().unwrap();
+        assert_eq!(title(&plot), "Normal stress (MPa)");
+        let mut lines = Vec::new();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let view = Rect::from_min_size(Pos2::ZERO, vec2(900.0, 700.0));
+            lines = legend_layout(&plot, ui.painter(), view, view, &[], LegendAnchor::default(), &Tokens::dark()).lines;
+        });
+        assert!(lines.iter().any(|(text, color)| text == "Shear and torsion are not included" && *color == Tokens::dark().warm), "{lines:?}");
     }
 
     /// A crowded label goes to another side of its point, and is left out when all are taken.

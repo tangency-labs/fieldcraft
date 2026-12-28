@@ -10,7 +10,7 @@ of threads.
 
 | | |
 |---|---|
-| **Commands** | `solve.static` (and `solve.run`); `solve.probe`, `results.contour`, `results.reactions`, `results.beam.diagram`, `results.beam.show`, `results.export.vtu`, `results.export.csv` |
+| **Commands** | `solve.static` (and `solve.run`); `solve.probe`, `results.contour`, `results.reactions`, `results.beam.diagram`, `results.beam.show`, `results.beam.stress`, `results.export.vtu`, `results.export.csv` |
 | **Step procedure** | `{"type": "static"}`; `{"type": "coupled_temperature_displacement"}` is solved by the same command ([Heat transfer](heat-transfer.md)) |
 | **Solver** | `crates/solver` (CPU, f64) |
 | **Method** | isoparametric displacement elements (Zienkiewicz, Taylor & Zhu 2013; Hughes 2000); master–slave elimination of constraints (Cook et al. 2002, §9.2); nested dissection (George 1973); supernodal Cholesky (Ng & Peyton 1993) |
@@ -343,6 +343,36 @@ supported and clamped beams under a line load (q L²/8, q L²/12 and q L²/24), 
 beams joined by a hinge, a joint of three beams and a quarter circle of three-node beams (tests in
 `crates/engine/src/cmd/beam_diagram.rs`). The drawn peaks are checked against the table in
 `crates/engine/src/beam_plot.rs`.
+
+### Normal stress in beam sections
+
+`results.beam.stress` gives the normal stress from axial force and both bending moments,
+σ = N/A + M_y z/I_y − M_z y/I_z: the most tensile and the most compressive value of each member and
+of all, with the element, the distance along the member and the point of the section. `path` writes
+it as a CSV table. `results.beam.show` with `quantity` `stress` colours the sections' surfaces by
+it.
+
+**This is not a full check.** The shear stresses of shear force and torsion are left out, and so
+are restrained warping, buckling and what a joint, a hole or a concentrated load does near itself.
+Replies and the legend say that shear and torsion are not included, and where they are large: from a third
+of the largest normal stress on, where they would change a von Mises stress by 5 %, judged by V/A and
+T r/J, times √3.
+
+- **Sections.** Rectangle, I and box: at a corner of the section. Circle and pipe: at
+  N/A ± R √(M_y² + M_z²)/I. A `general` profile has properties and no outline, so it has no stress;
+  its beams are counted in `warnings` and drawn grey.
+- **Along the member** the largest value is found exactly on two-node beams, between their nodes
+  too. Three-node beams are looked at at their ends.
+- **No safety factor.** One without shear and torsion would be endless for a shaft that only twists.
+  It needs the von Mises stress of the section.
+- The hoop stress of a pipe under pressure is not part of this stress; `warnings` says so.
+- The nodes of beams still have no stress of their own: it differs from one side of the section to
+  the other, and a node has one value. The von Mises contour and its factor of safety do not show
+  beams.
+
+Each section type is checked against its hand formula, and a rectangular cantilever against a
+solid model of the same bar (tests in `crates/engine/src/cmd/beam_stress.rs` and
+`crates/fem/src/beam_stress.rs`).
 
 ## Worked example
 
