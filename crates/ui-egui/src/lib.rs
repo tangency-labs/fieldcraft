@@ -2821,7 +2821,11 @@ impl ModelApp {
         self.display();
         self.plot();
         let unit = glyphs::unit_for(&self.cam, height, self.ui.symbol_size, pixels_per_point).and_then(glyphs::quantise_unit);
+        // A lattice flow is drawn through its part, which no section cuts.
+        let flow = self.plot.1.as_ref().is_some_and(|p| matches!(p.result.kind(), fieldcraft_engine::results::Kind::Fluid(_)));
+        let section = self.session.section.filter(|_| !flow);
         let mut h = std::hash::DefaultHasher::new();
+        section.map(|p| [p.origin.x, p.origin.y, p.origin.z, p.normal.x, p.normal.y, p.normal.z].map(f64::to_bits)).hash(&mut h);
         let external = self.external_drawn().is_some();
         external.hash(&mut h);
         let plot = self.plot.1.as_ref().map(|p| Arc::as_ptr(p) as usize);
@@ -2835,7 +2839,7 @@ impl ModelApp {
             let mut s = Scene::default();
             let unit = unit.map_or(f64::NAN, |u| u.1);
             let d = self.visible_glyphs().map_or_else(Drawn::default, |glyphs| {
-                scene::symbols(&mut s, glyphs, drawn, show, self.plot.1.is_some(), unit, displayed.extent(drawn), self.highlighted(), &t)
+                scene::symbols(&mut s, glyphs, drawn, show, self.plot.1.is_some(), unit, displayed.extent(drawn), self.highlighted(), section, &t)
             });
             self.symbols = (Some(key), s, d);
         }
@@ -6635,6 +6639,22 @@ mod tests {
         let after = measure(&mut app);
         assert!((after / before - 2.0).abs() < 0.2, "{before} -> {after}");
         assert_eq!(app.scene_key(), scene);
+    }
+
+    /// Section View takes the clamp's half away: its symbols go with it, and come back.
+    #[test]
+    fn a_section_view_leaves_out_the_symbols_of_the_side_taken_away() {
+        let mut app = ModelApp::new(Session::default());
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
+        let clamp = theme::rgb(theme::Tokens::get(app.ui.dark).glyph_constraint);
+        let count = |app: &mut ModelApp| app.symbols_for(800.0, 1.0).1.lines.iter().filter(|l| l.color == clamp).count();
+        let whole = count(&mut app);
+        app.run("view.section", json!({"plane": "x", "flip": true})).unwrap();
+        let without = count(&mut app);
+        app.run("view.section", json!({"plane": "x"})).unwrap();
+        let with = count(&mut app);
+        app.run("view.section", json!({"off": true})).unwrap();
+        assert!(whole > 0 && without == 0 && with == whole && count(&mut app) == whole, "{whole} {without} {with}");
     }
 
     #[test]

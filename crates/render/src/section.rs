@@ -56,7 +56,7 @@ impl Plane {
     }
 
     /// Whether `p` is taken away.
-    fn away(&self, p: Vec3) -> bool {
+    pub(crate) fn away(&self, p: Vec3) -> bool {
         self.distance(p) > 0.0
     }
 
