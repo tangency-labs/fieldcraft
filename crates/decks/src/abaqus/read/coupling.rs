@@ -51,14 +51,27 @@ const MAX_ABAQUS_SURFACE_NAME: usize = 80;
 /// Multiplier on `f64::EPSILON` when comparing a node surface's weights against `∫ Nᵢ dA` of an
 /// element-based surface.
 ///
-/// The writer evaluates `surface_weights` in the deck's unit system and formats each weight with
-/// shortest-roundtrip `f64` precision; on import, node coordinates are scaled to SI (`|δx| ≤ u R`
-/// per coordinate with `u = ε/2`) and the weights are integrated again. On a face `f` with
-/// maximum coordinate magnitude `r_f` and bounding extent `d_f`, each tangent `∂x/∂ξ` shifts by
-/// `O(u r_f)` while `|∂x/∂η| = O(d_f)`, so `dA = |∂x/∂ξ × ∂x/∂η|` shifts by `O(u r_f d_f)`
-/// alongside `O(u A_f)` quadrature rounding (and the 15-digit six-point triangle rule in
-/// `fieldcraft_model::nodal`, whose flat-corner weights are `O(1e-15 A)`). `128 ε (A + Σ r_f d_f)`
-/// bounds those roundings across all consistent unit presets and off-origin meshes.
+/// The writer scales coordinates via `crate::express` (`|δx| ≤ u r_f` per component, where
+/// `u = ε / 2 = 2^-53` is IEEE-754 binary64 unit roundoff and `f64::EPSILON == 2u`), integrates
+/// `∫ Nᵢ dA` in [`fieldcraft_model::nodal::integrate_face`] (`m ≤ 8` nodes, `q ≤ 9` Gauss points),
+/// and formats each coordinate and weight with shortest-roundtrip `f64` (`{v:?}`, zero extra error).
+/// On import, `quantity` scales coordinates (`≤ u r_f`) and weights (`≤ u |w|`) back to SI and
+/// integrates again. Applying forward error analysis (Higham, N. J., *Accuracy and Stability of
+/// Numerical Algorithms*, 2nd ed., 2002, §3.1 eq. (3.5) and §4.2 eq. (4.3)) on a face `f` with
+/// maximum coordinate magnitude `r_f` and bounding extent `d_f`:
+/// - Coordinate-offset term (`u r_f d_f`): write+read scaling contributes `2u r_f`; each `m`-term
+///   tangent sum `∂x/∂ξ`, `∂x/∂η` contributes `≤ m u r_f` per side (`2·8u = 16u` for `m = 8`),
+///   giving `18u r_f` per tangent component; across two tangents and two products per cross-product
+///   component that is `72u`, and `√3 · 72u ≈ 125u ≈ 62.4ε` for the Euclidean norm (flat `quad8`
+///   measured L1 sensitivity is `≈ 2.1 · (2 + m) u ≈ 10.4ε`).
+/// - Area term (`u A_f`): cross product (`2u`), Euclidean norm (`4u`, 3 muls + 2 adds + sqrt),
+///   quadrature weight (`1u`), and `q ≤ 9` Gauss-point sum (`9u`) give `16u` per side (`32u`
+///   writer+reader), plus `1u` weight scaling and `~9u` (`≤ 1e-15 ≈ 4.5ε`) from the 15-digit
+///   6-point triangle constants (Dunavant, D. A., *Int. J. Numer. Meth. Eng.* 21:1129–1148, 1985),
+///   totalling `≈ 42u = 21ε`.
+///
+/// Rounding the `62.4ε` vector-norm bound up to the next power of two gives `128.0` (`2^7`), a
+/// `~2×` margin on that bound and `> 5×` on the `u A_f` term.
 const WEIGHT_MATCH_EPSILONS: f64 = 128.0;
 
 /// A parsed `*SURFACE, TYPE=NODE` block before coupling resolution.
@@ -77,13 +90,16 @@ struct NodeSurface {
     first_negative: Option<(u32, f64)>,
     single_nset: Option<(String, String)>,
     error: Option<String>,
+    materialized_set: Option<String>,
     consumed: bool,
 }
 
 struct CachedSurfaceWeights {
     weights: BTreeMap<u32, f64>,
     area: f64,
+    abs_weight_sum: f64,
     tol: f64,
+    min_nonzero_weight: f64,
     has_off_face_nodes: bool,
 }
 
@@ -202,6 +218,8 @@ struct Context<'a> {
     reference_sets: &'a mut BTreeMap<String, Vec<u32>>,
     element_surface_names: &'a BTreeSet<String>,
     used_by_elements: &'a BTreeSet<u32>,
+    rp_by_label: BTreeMap<u32, String>,
+    sets_by_node: BTreeMap<u32, Vec<String>>,
     surface_weights_cache: BTreeMap<String, Option<CachedSurfaceWeights>>,
     slave_nodes: BTreeSet<u32>,
     coupling_names: BTreeMap<String, String>,
@@ -243,12 +261,10 @@ pub(super) fn resolve(
             unread_surfaces.push((raw.line, format!("duplicate *SURFACE `{spelling}`")));
             continue;
         }
-        if let Some(old) = names.get(&upper)
-            && old != &spelling
-        {
-            unread_surfaces.push((raw.line, format!("names `{old}` and `{spelling}` differ only in case")));
-            continue;
-        }
+        // Do not reject case-only overlap with an unrelated set name here: `abaqus::write` only
+        // reserves names that own surfaces when emitting `<coupling>-nodes`, so a distributing or
+        // single-NSET node surface that resolves to an existing set never creates a model set.
+        // Model-set name collisions are checked in `plan_node_set`.
         if let Some(reason) = raw.error {
             node_surfaces.insert(
                 upper,
@@ -260,6 +276,7 @@ pub(super) fn resolve(
                     first_negative: None,
                     single_nset: None,
                     error: Some(reason),
+                    materialized_set: None,
                     consumed: false,
                 },
             );
@@ -296,15 +313,18 @@ pub(super) fn resolve(
                         break;
                     }
                 };
+                // Check `reference_sets` even when `expanded_nodes` also holds the set: a mixed
+                // set carrying a generalized plane strain reference node loses that node from
+                // `expanded_nodes` earlier, so silently expanding only the mesh nodes would drop
+                // the reference node from the coupling surface.
+                if reference_sets.contains_key(&set_key) {
+                    err = Some(format!("node surface `{spelling}` references reference point set `{target}`"));
+                    break;
+                }
                 match expanded_nodes.get(&set_key) {
                     Some(labels) => labels.clone(),
                     None => {
-                        let msg = if reference_sets.contains_key(&set_key) {
-                            format!("node surface `{spelling}` references reference point set `{target}`")
-                        } else {
-                            format!("node surface `{spelling}` names missing node set `{target}`")
-                        };
-                        err = Some(msg);
+                        err = Some(format!("node surface `{spelling}` names missing node set `{target}`"));
                         break;
                     }
                 }
@@ -329,17 +349,44 @@ pub(super) fn resolve(
         if err.is_none() && nodes.is_empty() {
             err = Some(format!("empty node surface `{spelling}`"));
         }
-        node_surfaces
-            .insert(upper, NodeSurface { line: raw.line, spelling, nodes, duplicate_node, first_negative, single_nset, error: err, consumed: false });
+        node_surfaces.insert(
+            upper,
+            NodeSurface {
+                line: raw.line,
+                spelling,
+                nodes,
+                duplicate_node,
+                first_negative,
+                single_nset,
+                error: err,
+                materialized_set: None,
+                consumed: false,
+            },
+        );
     }
 
     let mut used_by_elements = BTreeSet::new();
-    for (index, e) in model.elements().values().enumerate() {
-        check_work(index)?;
-        used_by_elements.extend(&e.nodes);
+    let mut rp_by_label = BTreeMap::new();
+    let mut sets_by_node: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+    let mut face_surface_names = Vec::new();
+    if !raw_couplings.is_empty() {
+        for (index, e) in model.elements().values().enumerate() {
+            check_work(index)?;
+            used_by_elements.extend(&e.nodes);
+        }
+        for (rp_name, rp) in model.reference_points() {
+            rp_by_label.insert(rp.label, rp_name.clone());
+        }
+        for (set_name, set) in model.sets() {
+            if !set.faces.is_empty() && set.edges.is_empty() {
+                face_surface_names.push(set_name.clone());
+            }
+            for (index, &n) in set.nodes.iter().enumerate() {
+                check_work(index)?;
+                sets_by_node.entry(n).or_default().push(set_name.clone());
+            }
+        }
     }
-    let face_surface_names: Vec<String> =
-        model.sets().iter().filter(|(_, s)| !s.faces.is_empty() && s.edges.is_empty()).map(|(n, _)| n.clone()).collect();
     let mut ctx = Context {
         model,
         units,
@@ -349,6 +396,8 @@ pub(super) fn resolve(
         reference_sets,
         element_surface_names,
         used_by_elements: &used_by_elements,
+        rp_by_label,
+        sets_by_node,
         surface_weights_cache: BTreeMap::new(),
         slave_nodes: BTreeSet::new(),
         coupling_names: BTreeMap::new(),
@@ -480,6 +529,7 @@ fn apply_coupling(
         Err(reason) => return Ok(Err(reason)),
     };
 
+    let mut created_set: Option<String> = None;
     let target_set = match surface_plan {
         SurfacePlan::Reuse(existing) => existing,
         SurfacePlan::CreateNodeSet { name: set_name, upper, nodes } => {
@@ -487,6 +537,9 @@ fn apply_coupling(
                 return Ok(Err(e.to_string()));
             }
             ctx.names.insert(upper, set_name.clone());
+            // Nodes of `set_name` are added to `ctx.slave_nodes` below, so none of them can later
+            // be promoted to a reference point; `ctx.sets_by_node` therefore needs no update.
+            created_set = Some(set_name.clone());
             set_name
         }
     };
@@ -499,8 +552,13 @@ fn apply_coupling(
     }
     ctx.coupling_names.insert(name_upper, name);
     ctx.slave_nodes.extend(target_nodes);
-    if mark_consumed && let Some(ns) = node_surfaces.get_mut(&surf_key) {
-        ns.consumed = true;
+    if let Some(ns) = node_surfaces.get_mut(&surf_key) {
+        if let Some(set_name) = created_set {
+            ns.materialized_set = Some(set_name);
+        }
+        if mark_consumed {
+            ns.consumed = true;
+        }
     }
     Ok(Ok(()))
 }
@@ -529,7 +587,7 @@ fn resolve_ref_node(raw: &str, line: usize, ctx: &Context<'_>) -> std::result::R
     if ctx.used_by_elements.contains(&node) {
         return Err(format!("reference node {node} is used by an element"));
     }
-    if ctx.model.node(node).is_none() && !ctx.model.reference_points().values().any(|p| p.label == node) {
+    if ctx.model.node(node).is_none() && !ctx.rp_by_label.contains_key(&node) {
         return Err(format!("reference node {node} is not a node of the model"));
     }
     Ok(node)
@@ -691,6 +749,11 @@ fn plan_surface(
         {
             return Ok(Ok((SurfacePlan::Reuse(existing_spelling.clone()), ns_nodes, true)));
         }
+        if let Some(existing) = &ns.materialized_set
+            && ctx.model.set(existing).is_some()
+        {
+            return Ok(Ok((SurfacePlan::Reuse(existing.clone()), ns_nodes, true)));
+        }
         let plan = match plan_node_set(&ns.spelling, surf_key, ns_nodes.clone(), ctx) {
             Ok(p) => p,
             Err(reason) => return Ok(Err(reason)),
@@ -725,6 +788,11 @@ fn plan_surface(
 
     if let Err(reason) = validate_uniform_positive_weights(name, ns) {
         return Ok(Err(reason));
+    }
+    if let Some(existing) = &ns.materialized_set
+        && ctx.model.set(existing).is_some()
+    {
+        return Ok(Ok((SurfacePlan::Reuse(existing.clone()), ns_nodes, true)));
     }
     let plan = match plan_node_set(&ns.spelling, surf_key, ns_nodes.clone(), ctx) {
         Ok(p) => p,
@@ -791,12 +859,26 @@ fn compute_surface_weights(model: &Model, name: &str) -> Result<Option<CachedSur
     if !(area > 0.0 && area.is_finite()) {
         return Ok(None);
     }
+    let abs_weight_sum: f64 = weights.values().map(|w| w.abs()).sum();
     let Ok(resolved) = model.resolve_set(name) else { return Ok(None) };
     let has_off_face_nodes = resolved.nodes.iter().any(|n| !weights.contains_key(n));
     let mut coord_scale = 0.0_f64;
+    // A node can genuinely have zero consistent nodal weight only when every incident face on the
+    // surface is a 6-node quadratic triangle (`tri6`) and the node sits at one of its 3 corners
+    // (`0..3`); Dunavant quadrature round-off can leave those corner weights slightly positive.
+    let mut tri6_corner_only: BTreeSet<u32> = weights.keys().copied().collect();
     for (index, &face) in set.faces.iter().enumerate() {
         check_work(index)?;
         let Some(nodes) = model.face_nodes(face) else { return Ok(None) };
+        if nodes.len() == 6 {
+            for n in nodes.get(3..).unwrap_or_default() {
+                tri6_corner_only.remove(n);
+            }
+        } else {
+            for n in &nodes {
+                tri6_corner_only.remove(n);
+            }
+        }
         let Some(first) = nodes.first().and_then(|n| model.node(*n)).map(|n| n.xyz) else { return Ok(None) };
         let mut r_f = 0.0_f64;
         let mut d_f = 0.0_f64;
@@ -813,7 +895,9 @@ fn compute_surface_weights(model: &Model, name: &str) -> Result<Option<CachedSur
         return Ok(None);
     }
     let tol = WEIGHT_MATCH_EPSILONS * f64::EPSILON * (area + coord_scale);
-    Ok(Some(CachedSurfaceWeights { weights, area, tol, has_off_face_nodes }))
+    let min_nonzero_weight =
+        weights.iter().filter(|&(n, w)| *w != 0.0 && !tri6_corner_only.contains(n)).map(|(_, &w)| w.abs()).fold(f64::INFINITY, f64::min);
+    Ok(Some(CachedSurfaceWeights { weights, area, abs_weight_sum, tol, min_nonzero_weight, has_off_face_nodes }))
 }
 
 fn cached_surface_weights<'c>(ctx: &'c mut Context<'_>, name: &str) -> Result<Option<&'c CachedSurfaceWeights>> {
@@ -836,6 +920,7 @@ fn match_element_surface(
 ) -> Result<Option<String>> {
     let mut surf_weights: BTreeMap<u32, f64> = BTreeMap::new();
     let mut surf_sum = 0.0_f64;
+    let mut surf_abs_sum = 0.0_f64;
     for (&node, &w) in &ns.nodes {
         // In Abaqus/Standard an omitted weight on a node-based surface defaults to 0.0, which
         // matches quadratic triangle corner nodes whose consistent nodal weight `∫ Nᵢ dA` is 0.
@@ -843,6 +928,7 @@ fn match_element_surface(
         let Ok(w_si) = quantity(ctx.units, Quantity::Area, w, ns.line) else { return Ok(None) };
         surf_weights.insert(node, w_si);
         surf_sum += w_si;
+        surf_abs_sum += w_si.abs();
     }
     if !(surf_sum > 0.0 && surf_sum.is_finite()) {
         return Ok(None);
@@ -855,10 +941,22 @@ fn match_element_surface(
         if cand.has_off_face_nodes || cand.weights.contains_key(&ref_node) {
             continue;
         }
-        if surf_weights.len() > cand.weights.len() {
+        // Refuse face inference when `tol` is not strictly below the smallest nonzero weight that
+        // cannot be a zero-weight flat `tri6` corner; otherwise coordinate uncertainty on a small
+        // face far from the origin can hide a missing positive-weight node as zero.
+        if !(cand.tol < cand.min_nonzero_weight && cand.min_nonzero_weight.is_finite()) {
             continue;
         }
-        if (surf_sum - cand.area).abs() > cand.tol * ((cand.weights.len() + 1) as f64) {
+        let n = cand.weights.len();
+        if surf_weights.len() > n {
+            continue;
+        }
+        // Triangle inequality on Σ (w_surf_i - w_cand_i): `n * cand.tol` bounds the `n` per-node
+        // differences, and `(n - 1) * f64::EPSILON * (surf_abs_sum + cand.abs_weight_sum)` bounds
+        // the recursive summation rounding of `surf_sum` and `cand.area` (`γ_{n-1} ≤ (n-1)ε` for
+        // `n ≤ 2^51`, Higham 2002, §4.2 eq. (4.3)).
+        let sum_tol = (n as f64) * cand.tol + (n.saturating_sub(1) as f64) * f64::EPSILON * (surf_abs_sum + cand.abs_weight_sum);
+        if (surf_sum - cand.area).abs() > sum_tol {
             continue;
         }
         if surf_weights.keys().any(|n| !cand.weights.contains_key(n)) {
@@ -898,6 +996,9 @@ fn plan_node_set(spelling: &str, upper: &str, nodes: Vec<u32>, ctx: &Context<'_>
         {
             return Ok(SurfacePlan::Reuse(existing_name.clone()));
         }
+        if existing_name != spelling {
+            return Err(format!("names `{existing_name}` and `{spelling}` differ only in case"));
+        }
         fieldcraft_model::check_name("imported", spelling).map_err(|e| e.to_string())?;
         let mut taken: BTreeSet<String> = ctx.names.keys().cloned().collect();
         let fresh = unique_set_name(spelling, &mut taken);
@@ -909,7 +1010,7 @@ fn plan_node_set(spelling: &str, upper: &str, nodes: Vec<u32>, ctx: &Context<'_>
 }
 
 fn plan_reference_point(node: u32, ctx: &Context<'_>) -> std::result::Result<RefPointPlan, String> {
-    if let Some((existing, _)) = ctx.model.reference_points().iter().find(|(_, p)| p.label == node) {
+    if let Some(existing) = ctx.rp_by_label.get(&node) {
         return Ok(RefPointPlan::Reuse(existing.clone()));
     }
     if ctx.model.reference_points().len() >= fieldcraft_model::MAX_DEFINITIONS {
@@ -921,7 +1022,7 @@ fn plan_reference_point(node: u32, ctx: &Context<'_>) -> std::result::Result<Ref
         return Err(format!("duplicate reference point `{rp_name}`"));
     }
     let with_node: Vec<(String, Set)> =
-        ctx.model.sets().iter().filter(|(_, s)| s.nodes.binary_search(&node).is_ok()).map(|(n, s)| (n.clone(), s.clone())).collect();
+        ctx.sets_by_node.get(&node).into_iter().flatten().filter_map(|n| ctx.model.set(n).map(|s| (n.clone(), s.clone()))).collect();
     for (set_name, _) in &with_node {
         let upper = set_name.to_ascii_uppercase();
         if ctx.expanded_elements.contains_key(&upper) || ctx.element_surface_names.contains(&upper) {
@@ -952,5 +1053,7 @@ fn commit_reference_point(plan: RefPointPlan, line: usize, ctx: &mut Context<'_>
     }
     ctx.model.remove_node(node).map_err(|e| format!("coupling reference node {node} cannot leave the mesh: {e}"))?;
     ctx.model.add_reference_point(&rp_name, ReferencePoint { xyz, label: node }).map_err(|e| e.to_string())?;
+    ctx.sets_by_node.remove(&node);
+    ctx.rp_by_label.insert(node, rp_name.clone());
     Ok(rp_name)
 }

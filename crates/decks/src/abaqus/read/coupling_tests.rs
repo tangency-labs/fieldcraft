@@ -453,3 +453,73 @@ fn mixed_node_set_with_3d_coupling_ref_node_applies_all_dofs_to_both() {
         "{loads:?}"
     );
 }
+
+#[test]
+fn generated_surface_name_overlapping_unrelated_nset_case_roundtrips() {
+    for kind in [CouplingKind::Distributing, CouplingKind::Kinematic] {
+        let mut source = hex8_model(kind, Dofs::all(), true);
+        source.add_set("tie-NODES", Set { nodes: vec![1, 2], ..Set::default() }).unwrap();
+        let written = super::super::write(&source, Preset::MKgS).unwrap();
+        assert!(written.contains("*NSET, NSET=tie-NODES"), "{written}");
+        assert!(written.contains("*SURFACE, TYPE=NODE, NAME=tie-nodes"), "{written}");
+        let got = read_analysis_limited(&written, Preset::MKgS, Limits::default()).unwrap();
+        let unread: Vec<_> = got.unknown_all.iter().filter(|u| !matches!(u.keyword.as_str(), "OUTPUT" | "NODEOUTPUT" | "ELEMENTOUTPUT")).collect();
+        assert!(unread.is_empty(), "{kind:?}: {unread:?}");
+        assert!(got.warnings.is_empty(), "{kind:?}: {:?}", got.warnings);
+        assert_eq!(got.model.couplings(), source.couplings(), "{kind:?}");
+        assert_eq!(got.model.set("tie-NODES").map(|s| s.nodes.clone()), Some(vec![1, 2]), "{kind:?}");
+    }
+
+    // When a node surface must actually be stored as a model set (no matching face set and no
+    // matching single-NSET), a case-only collision with an unrelated NSET still stays unread.
+    let collide = "*NODE\n1,0,0,0\n2,1,0,0\n3,0,1,0\n4,0,0,1\n900,2,0,0\n*ELEMENT,TYPE=C3D4,ELSET=All\n10,1,2,3,4\n*NSET,NSET=tie-NODES\n1,2\n*MATERIAL,NAME=Steel\n*ELASTIC\n210000,0.3\n*SOLID SECTION,ELSET=All,MATERIAL=Steel\n,\n*SURFACE,TYPE=NODE,NAME=tie-nodes\n2,1.0\n3,1.0\n*COUPLING,CONSTRAINT NAME=C,REF NODE=900,SURFACE=tie-nodes\n*DISTRIBUTING\n1,6\n";
+    let got = read(collide).unwrap();
+    assert!(got.model.couplings().is_empty());
+    assert!(got.model.node(900).is_some());
+    assert!(got.warnings.iter().any(|w| w.contains("differ only in case")), "{:?}", got.warnings);
+}
+
+#[test]
+fn mixed_node_set_with_cpeg_reference_node_stays_unread_for_both_coupling_kinds() {
+    let base = "*NODE\n1,0,0,0\n2,2,0,0\n3,2,1,0\n4,0,1,0\n900,1,0.5,0\n901,3,0.5,0\n*ELEMENT,TYPE=CPEG4,ELSET=All\n1,1,2,3,4\n*NSET,NSET=Mixed\n1,2,900\n*MATERIAL,NAME=Steel\n*ELASTIC\n210000,0.3\n*SOLID SECTION,ELSET=All,MATERIAL=Steel,REF NODE=900\n1.\n*SURFACE,TYPE=NODE,NAME=MixedSurf\nMixed,1.0\n";
+    for sub in ["*KINEMATIC\n1,2\n", "*DISTRIBUTING\n1,6\n"] {
+        let deck = format!("{base}*COUPLING,CONSTRAINT NAME=C,REF NODE=901,SURFACE=MixedSurf\n{sub}");
+        let got = read(&deck).unwrap();
+        assert!(got.model.couplings().is_empty(), "{sub}");
+        assert!(got.model.node(901).is_some(), "{sub}");
+        assert_eq!(got.unknown_count, 3, "{sub}: {:?}", got.unknown);
+        assert!(got.warnings.iter().any(|w| w.contains("reference point set")), "{sub}: {:?}", got.warnings);
+    }
+}
+
+#[test]
+fn small_face_far_from_origin_does_not_match_missing_node() {
+    // 1) tol > area: linear triangle with vertices (1e8,0,0), (1e8+1e-6,0,0), (1e8,1e-6,0).
+    // 2) tol < area but tol > w_node: side 1e-5 at (1e8,0,0), where area ≈ 5e-11, tol ≈ 2.84e-11,
+    //    and each corner weight ≈ 1.67e-11.
+    for (side, w) in [(1e-6_f64, 1e-13_f64), (1e-5_f64, 1e-11_f64)] {
+        let deck = format!(
+            "*NODE\n1,1.0E8,0.0,0.0\n2,{:.17E},0.0,0.0\n3,1.0E8,{side:.17E},0.0\n4,1.0E8,0.0,{side:.17E}\n900,1.0E8,1.0,0.0\n*ELEMENT,TYPE=C3D4,ELSET=All\n1,1,2,3,4\n*SURFACE,TYPE=ELEMENT,NAME=Tip\n1,S1\n*MATERIAL,NAME=Steel\n*ELASTIC\n210000,0.3\n*SOLID SECTION,ELSET=All,MATERIAL=Steel\n,\n*SURFACE,TYPE=NODE,NAME=TwoNodes\n1,{w:.17E}\n2,{w:.17E}\n*COUPLING,CONSTRAINT NAME=C,REF NODE=900,SURFACE=TwoNodes\n*DISTRIBUTING\n1,6\n",
+            1.0e8_f64 + side
+        );
+        let got = read(&deck).unwrap();
+        assert!(got.warnings.is_empty(), "side={side}: {:?}", got.warnings);
+        let c = got.model.coupling("C").unwrap();
+        assert_eq!(c.set, "TwoNodes", "side={side}: must keep node-only fallback instead of matching 3-node face `Tip`");
+        assert_eq!(got.model.resolve_set(&c.set).unwrap().nodes, vec![1, 2], "side={side}");
+    }
+}
+
+#[test]
+fn two_couplings_on_same_occupied_node_surface_reuse_one_materialized_set() {
+    let deck = "*NODE\n1,0,0,0\n2,1,0,0\n3,0,1,0\n4,0,0,1\n900,2,0,0\n901,3,0,0\n*ELEMENT,TYPE=C3D4,ELSET=Shared\n10,1,2,3,4\n*NSET,NSET=Shared\n1,2,3\n*MATERIAL,NAME=Steel\n*ELASTIC\n210000,0.3\n*SOLID SECTION,ELSET=Shared,MATERIAL=Steel\n,\n*SURFACE,TYPE=NODE,NAME=Shared\n1,1.0\n2,1.0\n3,1.0\n*COUPLING,CONSTRAINT NAME=C1,REF NODE=900,SURFACE=Shared\n*KINEMATIC\n1,6\n*COUPLING,CONSTRAINT NAME=C2,REF NODE=901,SURFACE=Shared\n*DISTRIBUTING\n1,6\n";
+    let got = read(deck).unwrap();
+    assert!(got.warnings.is_empty(), "{:?}", got.warnings);
+    assert_eq!(got.model.couplings().len(), 2);
+    let s1 = &got.model.coupling("C1").unwrap().set;
+    let s2 = &got.model.coupling("C2").unwrap().set;
+    assert_eq!(s1, s2);
+    assert_ne!(s1, "Shared");
+    assert_eq!(got.model.sets().len(), 2, "sets={:?}", got.model.sets().keys().collect::<Vec<_>>());
+    assert_eq!(got.model.resolve_set(s1).unwrap().nodes, vec![1, 2, 3]);
+}
