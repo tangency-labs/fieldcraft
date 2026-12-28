@@ -1331,7 +1331,9 @@ mod tests {
                     axis: Some(axis),
                     axis2: Some(n_perp),
                     stiffness: Some([k_ax, k_tr, k_tr, 500.0, 500.0, 500.0]),
+                    stiffness_matrix: None,
                     damping: Some([c_ax, c_tr, c_tr, 2.0, 2.0, 2.0]),
+                    stops: Vec::new(),
                 },
             )
             .unwrap();

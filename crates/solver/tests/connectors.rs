@@ -80,7 +80,9 @@ fn hinge_between_two_beams_transmits_shear_zero_bending_moment() {
             axis: Some([0.0, 0.0, 1.0]),
             axis2: None,
             stiffness: None,
+            stiffness_matrix: None,
             damping: None,
+            stops: Vec::new(),
         },
     )
     .unwrap();
@@ -140,7 +142,9 @@ fn offset_hinge_pivots_at_second_end_with_lever_arm_equilibrium() {
             axis: Some([0.0, 0.0, 1.0]),
             axis2: None,
             stiffness: None,
+            stiffness_matrix: None,
             damping: None,
+            stops: Vec::new(),
         },
     )
     .unwrap();
@@ -185,7 +189,9 @@ fn slider_slides_freely_along_inclined_axis() {
             axis: Some(axis),
             axis2: None,
             stiffness: Some([k_slide, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            stiffness_matrix: None,
             damping: None,
+            stops: Vec::new(),
         },
     )
     .unwrap();
@@ -277,7 +283,17 @@ fn cylindrical_spherical_and_planar_match_exact_dof_masks() {
         m.add_boundary_condition("hold", BoundaryCondition::Fixed { target: rp("a") }).unwrap();
         m.add_connector(
             "joint",
-            Connector { kind, first: rp("a"), second: Some(rp("b")), axis: None, axis2: None, stiffness: Some(free_k), damping: None },
+            Connector {
+                kind,
+                first: rp("a"),
+                second: Some(rp("b")),
+                axis: None,
+                axis2: None,
+                stiffness: Some(free_k),
+                stiffness_matrix: None,
+                damping: None,
+                stops: Vec::new(),
+            },
         )
         .unwrap();
         m.add_load("f", Load::Force { target: rp("b"), vector: load_f, distribution: Distribution::Total }).unwrap();
@@ -312,7 +328,9 @@ fn bushing_static_modal_nonlinear_and_thread_determinism() {
             axis: Some([1.0, 1.0, 0.0]),
             axis2: Some([0.0, 0.0, 1.0]),
             stiffness: Some(k),
+            stiffness_matrix: None,
             damping: Some(c),
+            stops: Vec::new(),
         },
     )
     .unwrap();
@@ -416,7 +434,9 @@ fn offset_spherical_pivots_at_second_end_on_first_rotations() {
             axis: None,
             axis2: None,
             stiffness: None,
+            stiffness_matrix: None,
             damping: None,
+            stops: Vec::new(),
         },
     )
     .unwrap();
@@ -450,7 +470,9 @@ fn offset_slider_spring_is_invariant_under_rigid_body_rotation() {
             axis: Some([1.0, 0.0, 0.0]),
             axis2: None,
             stiffness: Some([k_slide, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            stiffness_matrix: None,
             damping: None,
+            stops: Vec::new(),
         },
     )
     .unwrap();
@@ -517,7 +539,9 @@ fn grounded_inclined_planar_connector_recovers_full_normal_reaction_through_rigi
             axis2: None,
             // Positive stiffness on the plane's 3 free DOFs (u2, u3, ur1) prevents rigid-body singularity.
             stiffness: Some([0.0, 1000.0, 1000.0, 500.0, 0.0, 0.0]),
+            stiffness_matrix: None,
             damping: None,
+            stops: Vec::new(),
         },
     )
     .unwrap();
@@ -555,7 +579,9 @@ fn separated_two_point_bushing_is_refused() {
             axis: None,
             axis2: None,
             stiffness: Some([1000.0, 1000.0, 1000.0, 100.0, 100.0, 100.0]),
+            stiffness_matrix: None,
             damping: None,
+            stops: Vec::new(),
         },
     )
     .unwrap();

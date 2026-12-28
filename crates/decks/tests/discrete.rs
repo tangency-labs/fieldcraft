@@ -216,7 +216,9 @@ fn decks_handle_connectors_honestly() {
             axis: Some([0.0, 1.0, 0.0]),
             axis2: None,
             stiffness: Some([100.0, 200.0, 300.0, 10.0, 20.0, 30.0]),
+            stiffness_matrix: None,
             damping: Some([1.0, 2.0, 3.0, 0.1, 0.2, 0.3]),
+            stops: Vec::new(),
         },
     )
     .unwrap();
@@ -250,7 +252,9 @@ fn decks_handle_connectors_honestly() {
             axis: None,
             axis2: None,
             stiffness: Some([100.0, 200.0, 300.0, 10.0, 20.0, 30.0]),
+            stiffness_matrix: None,
             damping: Some([1.0, 2.0, 3.0, 0.1, 0.2, 0.3]),
+            stops: Vec::new(),
         },
     )
     .unwrap();
@@ -289,7 +293,9 @@ fn decks_handle_connectors_honestly() {
             axis: None,
             axis2: None,
             stiffness: Some([100.0, 100.0, 100.0, 0.0, 0.0, 0.0]),
+            stiffness_matrix: None,
             damping: None,
+            stops: Vec::new(),
         },
     )
     .unwrap();
@@ -304,7 +310,9 @@ fn decks_handle_connectors_honestly() {
             axis: None,
             axis2: None,
             stiffness: Some([100.0, 200.0, 300.0, 10.0, 20.0, 30.0]),
+            stiffness_matrix: None,
             damping: None,
+            stops: Vec::new(),
         },
     )
     .unwrap();
@@ -350,7 +358,9 @@ fn decks_handle_connectors_honestly() {
             axis: Some([0.0, 0.0, 1.0]),
             axis2: None,
             stiffness: None,
+            stiffness_matrix: None,
             damping: None,
+            stops: Vec::new(),
         },
     )
     .unwrap();
@@ -368,7 +378,9 @@ fn decks_handle_connectors_honestly() {
             axis: Some([1.0, 0.0, 0.0]),
             axis2: None,
             stiffness: Some([50.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            stiffness_matrix: None,
             damping: None,
+            stops: Vec::new(),
         },
     )
     .unwrap();
@@ -385,7 +397,9 @@ fn decks_handle_connectors_honestly() {
             axis: None,
             axis2: None,
             stiffness: Some([0.0, 0.0, 0.0, 25.0, 0.0, 0.0]),
+            stiffness_matrix: None,
             damping: None,
+            stops: Vec::new(),
         },
     )
     .unwrap();
@@ -400,7 +414,9 @@ fn decks_handle_connectors_honestly() {
             axis: None,
             axis2: None,
             stiffness: None,
+            stiffness_matrix: None,
             damping: None,
+            stops: Vec::new(),
         },
     )
     .unwrap();
@@ -461,7 +477,9 @@ fn decks_handle_connectors_honestly() {
             axis: Some([1.0, 0.0, 0.0]),
             axis2: None,
             stiffness: None,
+            stiffness_matrix: None,
             damping: None,
+            stops: Vec::new(),
         },
     )
     .unwrap();
@@ -476,7 +494,9 @@ fn decks_handle_connectors_honestly() {
             axis: Some([0.0, 0.0, 1.0]),
             axis2: None,
             stiffness: None,
+            stiffness_matrix: None,
             damping: None,
+            stops: Vec::new(),
         },
     )
     .unwrap();
@@ -490,7 +510,9 @@ fn decks_handle_connectors_honestly() {
             axis: None,
             axis2: None,
             stiffness: Some([10.0, 10.0, 0.0, 0.0, 0.0, 1.0]),
+            stiffness_matrix: None,
             damping: None,
+            stops: Vec::new(),
         },
     )
     .unwrap();
@@ -622,7 +644,9 @@ fn abaqus_bushing_rotational_support_couplings_chains_split_bcs_and_units() {
                 axis: None,
                 axis2: None,
                 stiffness: Some([100.0, 100.0, 100.0, 10.0, 20.0, 30.0]),
+                stiffness_matrix: None,
                 damping: None,
+                stops: Vec::new(),
             },
         )
         .unwrap();
@@ -636,7 +660,9 @@ fn abaqus_bushing_rotational_support_couplings_chains_split_bcs_and_units() {
                 axis: None,
                 axis2: None,
                 stiffness: Some([100.0, 100.0, 100.0, 10.0, 20.0, 30.0]),
+                stiffness_matrix: None,
                 damping: None,
+                stops: Vec::new(),
             },
         )
         .unwrap();
@@ -663,7 +689,9 @@ fn abaqus_bushing_rotational_support_couplings_chains_split_bcs_and_units() {
             axis: None,
             axis2: None,
             stiffness: Some([100.0, 100.0, 100.0, 10.0, 20.0, 30.0]),
+            stiffness_matrix: None,
             damping: None,
+            stops: Vec::new(),
         },
     )
     .unwrap();
@@ -740,7 +768,9 @@ fn bushing_coincidence_is_relative_to_the_model_size() {
                 axis: None,
                 axis2: None,
                 stiffness: Some([100.0, 200.0, 300.0, 10.0, 20.0, 30.0]),
+                stiffness_matrix: None,
                 damping: None,
+                stops: Vec::new(),
             },
         )
         .unwrap();
