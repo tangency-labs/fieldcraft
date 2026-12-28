@@ -581,6 +581,40 @@ fn pyramid13_writes_a_thirteen_grid_cpyram_in_model_edge_order() {
     assert_eq!(nodes, model.element(7).unwrap().nodes);
 }
 
+/// A pressure on each face of a pyramid: its triangles by the ends of their edge on the base,
+/// ordered about the inward normal, and its base by one corner alone.
+#[test]
+fn pressure_on_every_face_of_a_pyramid_names_that_face() {
+    for kind in [ElementKind::Pyramid5, ElementKind::Pyramid13] {
+        let mut seen = std::collections::BTreeSet::new();
+        for face in 1..=5u8 {
+            let mut m = one_element(kind);
+            m.add_set("wall", Set { faces: vec![ElementFace { element: 7, face }], ..Set::default() }).unwrap();
+            m.add_load("wind", Load::Pressure { set: "wall".into(), magnitude: 3.0 }).unwrap();
+            m.add_step(static_step("Blow", &["hold"], &["wind"]), None).unwrap();
+            let r = read(&nastran::write(&m).unwrap());
+            let p = r.cards("PLOAD4").find(|p| real(&p[2]) == 3.0).unwrap();
+            let on_face = m.face_nodes(ElementFace { element: 7, face }).unwrap();
+            let (base, apex) = m.element(7).unwrap().nodes.split_at(4);
+            let g3 = p.get(7).map(String::as_str).unwrap_or("");
+            if face == 1 {
+                assert!(base.contains(&int(&p[6])) && g3.is_empty(), "{kind:?}: {p:?}");
+                continue;
+            }
+            let ends = [int(&p[6]), int(g3)];
+            assert!(ends[0] != ends[1] && ends.iter().all(|n| base.contains(n) && on_face.contains(n)), "{kind:?} face {face}: {p:?}");
+            assert!(seen.insert(ends), "{kind:?} face {face}: the same edge names two faces");
+            // G1 to G3 to the apex turns about a normal that points into the element.
+            let at = |n: u32| m.node(n).unwrap().xyz;
+            let (a, b, c) = (at(ends[0]), at(ends[1]), at(apex[0]));
+            let (u, v) = ([0, 1, 2].map(|k| b[k] - a[k]), [0, 1, 2].map(|k| c[k] - a[k]));
+            let normal = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+            let inward = [0, 1, 2].map(|k| base.iter().map(|n| at(*n)[k]).sum::<f64>() / 4.0 - a[k]);
+            assert!((0..3).map(|k| normal[k] * inward[k]).sum::<f64>() > 0.0, "{kind:?} face {face}: {p:?}");
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // The rest of the model.
 
