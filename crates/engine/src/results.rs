@@ -786,7 +786,7 @@ impl Field {
             _ => false,
         };
         let (stress, velocity, temperature, flux) = match r.kind() {
-            Kind::Static(s) => (true, false, s.temperature.is_some(), false),
+            Kind::Static(s) => (r.grid().is_some() || has_nodal_stress(s), false, s.temperature.is_some(), false),
             Kind::Frequency(_) | Kind::Buckling(_) => (false, false, false, false),
             Kind::Explicit(e) => {
                 e.frames.last().map_or((false, false, false, false), |f| (!f.stress.is_empty(), !f.velocity.is_empty(), false, false))
@@ -824,7 +824,7 @@ impl Field {
             .filter(move |f| match f {
                 f if f.is_fatigue() => false,
                 Field::Velocity => velocity,
-                Field::SafetyFactor => matches!(r.kind(), Kind::Static(s) if !s.stress.is_empty()) && r.grid().is_none(),
+                Field::SafetyFactor => matches!(r.kind(), Kind::Static(s) if has_nodal_stress(s)) && r.grid().is_none(),
                 Field::Pressure => false,
                 f if f.is_finite_volume() => false,
                 Field::WallHeatFlux => false,
@@ -1177,7 +1177,38 @@ fn saved_frame(r: &StepResult, field: Field, pick: Pick) -> Result<Option<&field
     Ok(frame_fields)
 }
 
-/// The stress at every node of a static or explicit result, from `frame_fields` when given.
+/// Whether a static result on a mesh has stress anywhere: a model of beams and springs alone has
+/// section forces (per element, `solve.probe`), and its saved nodal stresses are zeros that say
+/// nothing. A grid solve's result has stress and no elements: ask [`StepResult::grid`] first.
+pub(crate) fn has_nodal_stress(r: &StaticResult) -> bool {
+    !r.stress.is_empty() && !(r.elements.is_empty() && r.shells.is_empty())
+}
+
+/// The nodes (positions in the order of a result on a mesh) no element with a stress reaches, only beams or
+/// springs: the zero saved there is no value. The elements are the model's as it is now: a node
+/// whose saved stress is not zero had an element with stress when it was solved, whatever was
+/// edited since, and is not one of them.
+pub(crate) fn nodes_without_stress(model: &Model, r: &StaticResult) -> std::collections::BTreeSet<usize> {
+    // Without beams and springs every node of the result has a stress, and nothing is looked for.
+    if r.beams.is_empty() && model.springs().is_empty() && model.connectors().is_empty() && model.masses().is_empty() {
+        return Default::default();
+    }
+    let zero = r.stress.iter().enumerate().filter(|(_, t)| t.iter().all(|v| *v == 0.0));
+    let mut without: std::collections::BTreeSet<usize> = zero.map(|(i, _)| i).collect();
+    if without.is_empty() {
+        return without;
+    }
+    let stressed = r.elements.iter().map(|e| e.label).chain(r.shells.iter().map(|e| e.label));
+    for n in stressed.filter_map(|l| model.element(l)).flat_map(|e| &e.nodes) {
+        if let Ok(i) = r.nodes.binary_search(n) {
+            without.remove(&i);
+        }
+    }
+    without
+}
+
+/// The stress at every node of a static or explicit result, from `frame_fields` when given;
+/// NaN at the nodes only beams or springs reach.
 fn nodal_stresses<'a>(
     model: &Model,
     r: &'a StepResult,
@@ -1187,7 +1218,16 @@ fn nodal_stresses<'a>(
 ) -> Result<std::borrow::Cow<'a, [[f64; 6]]>> {
     let unavailable = || EngineError::Params(format!("{} is not available for step `{}`", field.label(), r.step()));
     match r.kind() {
-        Kind::Static(s) => Ok(std::borrow::Cow::Borrowed(frame_fields.map_or(s.stress.as_slice(), |f| f.stress.as_slice()))),
+        Kind::Static(s) => {
+            let mut stress = std::borrow::Cow::Borrowed(frame_fields.map_or(s.stress.as_slice(), |f| f.stress.as_slice()));
+            let without = if r.grid().is_some() { Default::default() } else { nodes_without_stress(model, s) };
+            for i in without {
+                if let Some(t) = stress.to_mut().get_mut(i) {
+                    *t = [f64::NAN; 6];
+                }
+            }
+            Ok(stress)
+        }
         Kind::Frequency(_)
         | Kind::Buckling(_)
         | Kind::Fluid(_)
