@@ -1222,14 +1222,21 @@ fn plan(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(reply)
 }
 
-/// The partitions (and their datums) an earlier apply of plan `name` made.
-fn plan_cut_names(s: &Session, name: &str) -> Vec<String> {
+/// The partitions (and their datums) an earlier apply of plan `name` on `body` made: those that
+/// record the plan as theirs. A partition from before plans recorded it counts only when it is
+/// exactly what an apply made: named `<name>-cut<k>`, cutting by the datum of its own name and
+/// only `body`. Any other, however it is named, is someone else's and stays (#1986).
+fn plan_cut_names(s: &Session, name: &str, body: &str) -> Vec<String> {
     let prefix = format!("{name}-cut");
+    let named = |n: &str| n.strip_prefix(&prefix).is_some_and(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit()));
     s.model
         .partitions()
         .iter()
+        .filter(|p| match &p.plan {
+            Some(plan) => plan == name,
+            None => named(&p.name) && p.datum == p.name && p.bodies.len() == 1 && p.bodies.first().is_some_and(|b| b == body),
+        })
         .map(|p| p.name.clone())
-        .filter(|n| n.strip_prefix(&prefix).is_some_and(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit())))
         .collect()
 }
 
@@ -1523,7 +1530,7 @@ fn apply_symmetric(s: &mut Session, name: &str, plan: &MeshPlan, corners: bool) 
     let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
     let (Some(shape), Some(d)) = (design.source_body(&plan.body), plan.direction) else { return Ok(None) };
     // A body other partitions have cut already is its cells (the whole body's plan is refused).
-    if plan_cut_names(s, name).is_empty() && design.body(&plan.body).is_none() {
+    if plan_cut_names(s, name, &plan.body).is_empty() && design.body(&plan.body).is_none() {
         return Ok(None);
     }
     let planes = symmetry_planes(shape, d, &plan.rings)?;
@@ -2080,7 +2087,7 @@ fn cut(
     tolerance: f64,
 ) -> Result<(super::replace::Cleared, Vec<String>, Vec<(String, String)>)> {
     let display = s.units().clone();
-    for old in plan_cut_names(s, name) {
+    for old in plan_cut_names(s, name, body) {
         s.model.remove_partition(&old)?;
         if s.model.datum_users(&old).is_empty() && s.model.datum(&old).is_some() {
             s.model.remove_datum(&old)?;
@@ -2089,11 +2096,20 @@ fn cut(
     let mut names = Vec::with_capacity(cuts.len());
     for (k, c) in cuts.iter().enumerate() {
         let n = format!("{name}-cut{}", k + 1);
+        if s.model.partitions().iter().any(|p| p.name == n) {
+            return Err(EngineError::Params(format!("partition `{n}` exists and is not the plan's: rename it or the plan")));
+        }
         if s.model.datum(&n).is_some() {
             return Err(EngineError::Params(format!("datum `{n}` exists and is not the plan's: rename it or the plan")));
         }
         s.model.add_datum(&n, Datum::Plane { point: c.point, normal: c.normal })?;
-        s.model.add_partition(Partition { name: n.clone(), datum: n.clone(), bodies: vec![body.to_string()], suppressed: false })?;
+        s.model.add_partition(Partition {
+            name: n.clone(),
+            datum: n.clone(),
+            bodies: vec![body.to_string()],
+            suppressed: false,
+            plan: Some(name.to_string()),
+        })?;
         names.push(n);
     }
     let cleared = super::datum::recut(s)?;
@@ -2216,6 +2232,71 @@ mod tests {
         assert!(s.model.mesh_plans().is_empty());
         s.undo().unwrap();
         assert!(s.model.mesh_plan("Plan-Base").is_some());
+    }
+
+    /// #1986: a plan replaces only the partitions it made. A partition made by hand that happens
+    /// to follow the plan's naming stays, on the plan's body or another, and one in the way of a
+    /// cut the plan makes is refused by name; the ownership survives undo, redo and a save.
+    #[test]
+    fn a_plan_replaces_only_its_own_partitions() {
+        let (_d, mut s) = open(json!([
+            {"command": "solid.box", "params": {"corner": [0, 0, 0], "length": 20, "width": 10, "height": 10, "body_name": "A"}},
+            {"command": "solid.box", "params": {"corner": [40, 0, 0], "length": 20, "width": 10, "height": 10, "body_name": "B"}},
+        ]));
+        let mut plan = s.execute("mesh.plan", &json!({"body": "A", "name": "One"})).unwrap();
+        let keep =
+            ["body", "size", "tolerance", "layers", "mesher", "direction", "directions", "features", "cuts", "rings", "copies", "unmapped", "notes"];
+        plan.as_object_mut().unwrap().retain(|k, _| keep.contains(&k.as_str()));
+        plan["cuts"] = json!([{"point": [10, 5, 5], "normal": [1, 0, 0], "reason": "a cut for the test"}]);
+        plan["mesher"] = json!("cells");
+        let mine = |s: &mut Session, name: &str, datum: &str, at: f64, body: &str| {
+            s.execute("geometry.datum", &json!({"name": datum, "by": {"type": "offset", "plane": "yz", "offset": at}})).unwrap();
+            s.execute("geometry.partition", &json!({"name": name, "datum": datum, "bodies": [body]})).unwrap();
+        };
+        // In the way of the plan's first cut: refused by name, nothing changed.
+        mine(&mut s, "One-cut1", "Mine", 5.0, "A");
+        let before = s.model.partitions().to_vec();
+        let refused = s.execute("mesh.plan.apply", &json!({"plan": plan, "name": "One", "symmetry": false})).unwrap_err().to_string();
+        assert!(refused.contains("partition `One-cut1` exists and is not the plan's"), "{refused}");
+        assert_eq!(s.model.partitions(), before.as_slice());
+        s.execute("geometry.partition.delete", &json!({"name": "One-cut1"})).unwrap();
+        s.execute("mesh.plan.apply", &json!({"plan": plan, "name": "One", "symmetry": false})).unwrap();
+        let owned =
+            |s: &Session| -> Vec<(String, Option<String>)> { s.model.partitions().iter().map(|p| (p.name.clone(), p.plan.clone())).collect() };
+        assert_eq!(owned(&s), [("One-cut1".to_string(), Some("One".to_string()))]);
+        // Partitions named like the plan's: on the plan's body (with a datum of their own) and on
+        // another body (with a datum of the same name), each made by hand.
+        mine(&mut s, "One-cut7", "Mine7", 3.0, "A/a");
+        mine(&mut s, "One-cut99", "One-cut99", 50.0, "B");
+        s.execute("mesh.plan.apply", &json!({"plan": "One", "symmetry": false})).unwrap();
+        let names: Vec<String> = owned(&s).into_iter().map(|(n, _)| n).collect();
+        for n in ["One-cut1", "One-cut7", "One-cut99"] {
+            assert!(names.iter().any(|m| m == n), "{n} gone: {names:?}");
+        }
+        let after = owned(&s);
+        // Undo and redo keep who made what; so does a save (the model's own form).
+        s.undo().unwrap();
+        s.redo().unwrap();
+        assert_eq!(owned(&s), after);
+        let saved = serde_json::to_string(&s.model.partitions()).unwrap();
+        let back: Vec<fieldcraft_model::Partition> = serde_json::from_str(&saved).unwrap();
+        assert_eq!(back.as_slice(), s.model.partitions());
+        // A partition from before plans recorded theirs counts as the plan's only when it is just
+        // what an apply made.
+        let legacy = |name: &str, datum: &str, body: &str| fieldcraft_model::Partition {
+            name: name.into(),
+            datum: datum.into(),
+            bodies: vec![body.into()],
+            suppressed: false,
+            plan: None,
+        };
+        assert_eq!(super::plan_cut_names(&s, "One", "A"), ["One-cut1"]);
+        let mut model = s.model.clone();
+        model.add_datum("One-cut2", fieldcraft_model::Datum::Plane { point: [15.0, 0.0, 0.0], normal: [1.0, 0.0, 0.0] }).unwrap();
+        model.add_partition(legacy("One-cut2", "One-cut2", "A")).unwrap();
+        let t = Session { model, ..Session::default() };
+        // One-cut2 is; One-cut7 (its own datum) and One-cut99 (another body) are not.
+        assert_eq!(super::plan_cut_names(&t, "One", "A"), ["One-cut1", "One-cut2"]);
     }
 
     fn templates(plan: &Value) -> Vec<(String, String)> {

@@ -105,6 +105,10 @@ pub struct Partition {
     /// Kept in the model but left out of it: the design is cut without it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub suppressed: bool,
+    /// The mesh plan whose apply made it (`mesh.plan.apply` replaces only its own partitions);
+    /// `None` for one made by hand, and for one a plan made before plans recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
 }
 
 impl Model {
@@ -240,7 +244,7 @@ mod tests {
         let mut m = Model::default();
         m.add_datum("Mid", plane(5.0)).unwrap();
         m.add_datum("Low", plane(1.0)).unwrap();
-        let p = |name: &str, datum: &str| Partition { name: name.into(), datum: datum.into(), bodies: vec![], suppressed: false };
+        let p = |name: &str, datum: &str| Partition { name: name.into(), datum: datum.into(), bodies: vec![], suppressed: false, plan: None };
         m.add_partition(p("Half", "Mid")).unwrap();
         m.add_partition(p("Base", "Low")).unwrap();
         assert!(m.partitions().iter().all(|p| m.partition_cuts(p)));
@@ -269,7 +273,7 @@ mod tests {
         let Some(Datum::Axis { direction, .. }) = m.datum("Axis") else { panic!() };
         assert!((direction[0] - 0.5f64.sqrt()).abs() < 1e-15);
 
-        let p = |name: &str, datum: &str| Partition { name: name.into(), datum: datum.into(), bodies: vec![], suppressed: false };
+        let p = |name: &str, datum: &str| Partition { name: name.into(), datum: datum.into(), bodies: vec![], suppressed: false, plan: None };
         m.add_partition(p("Half", "Mid")).unwrap();
         assert!(m.add_partition(p("Half", "Mid")).is_err());
         assert!(m.add_partition(p("Bad", "Axis")).is_err());

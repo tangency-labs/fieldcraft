@@ -402,7 +402,7 @@ mod tests {
         m.set_load_active("go", "p", true).unwrap();
         m.set_load_active("go", "f", true).unwrap();
         m.add_datum("d", Datum::Plane { point: [0.0; 3], normal: [0.0, 0.0, 1.0] }).unwrap();
-        m.add_partition(Partition { name: "half".into(), datum: "d".into(), bodies: Vec::new(), suppressed: false }).unwrap();
+        m.add_partition(Partition { name: "half".into(), datum: "d".into(), bodies: Vec::new(), suppressed: false, plan: None }).unwrap();
         m
     }
 
