@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 
 pub mod autosave;
+pub mod beam_shape;
 pub mod bug_report;
 pub mod catalogue;
 pub mod cmd;

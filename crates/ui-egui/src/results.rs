@@ -314,8 +314,11 @@ fn trace(
 
 /// The deformation scale factor: the view's, or automatic ([`auto_scale`]), whether or not the
 /// view is deformed.
-pub fn scale(view: &ResultsView, result: &StepResult, pick: Pick, base: &DisplayMesh, units: &fieldcraft_model::DisplaySystem) -> f64 {
-    fieldcraft_engine::results::shown_scale(view, result, pick, crate::scene::Show::DEFAULT.extent(base).diagonal(), units)
+pub fn scale(session: &Session, view: &ResultsView, result: &StepResult, pick: Pick, base: &DisplayMesh) -> f64 {
+    let size = crate::scene::Show::DEFAULT.extent(base).diagonal();
+    // A stale result's beams are drawn straight, as its sections may be other ones now.
+    let current = session.latest_result(&view.step).is_some_and(|(_, current)| current);
+    fieldcraft_engine::results::shown_scale(view, current.then_some(&session.model), result, pick, size, session.units())
 }
 
 type RangeKey = (Arc<StepResult>, Field, String);
@@ -446,7 +449,7 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
         Some(Err(error)) => (None, Some(error)),
         None => (None, None),
     };
-    Some(Prepared { scale: scale(view, result, pick, base, units), contour, flow, unavailable, waiting, flow_error })
+    Some(Prepared { scale: scale(session, view, result, pick, base), contour, flow, unavailable, waiting, flow_error })
 }
 
 /// Whether an animation's swing multiplies `field`'s values, as it does the load: not a
@@ -513,6 +516,24 @@ pub fn plot(session: &Session, base: &DisplayMesh, bodies: &[&str], frame: Optio
             })
         })
     };
+    if let Some(turns) = fieldcraft_engine::beam_shape::rotations(result, pick).filter(|_| view.deformed && current) {
+        let imag_turns: &[[f64; 3]] = match result.kind() {
+            Kind::Harmonic(h) if lag != 0.0 => {
+                fieldcraft_engine::results::harmonic::frame(h, pick).map(|f| f.rotation_imag.as_slice()).unwrap_or(&[])
+            }
+            _ => &[],
+        };
+        // Real and imaginary parts as the nodes move.
+        let moved = |x: &[[f64; 3]], y: &[[f64; 3]], i: usize| {
+            let own = Vec3::from(*x.get(i)?) * factor;
+            Some(y.get(i).map_or(own, |y| own + Vec3::from(*y) * lag))
+        };
+        let motion = |label: u32| {
+            let i = nodes.binary_search(&label).ok()?;
+            Some([moved(u, imag, i)?, moved(turns, imag_turns, i)?])
+        };
+        fieldcraft_engine::beam_shape::bend(&mut display, base, &session.model, result, &motion, factor);
+    }
     // A plot colours a wireframe body's faces as any other, so they are drawn and picked here.
     for t in &mut display.tris {
         t.wire = false;
