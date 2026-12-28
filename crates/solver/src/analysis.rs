@@ -631,6 +631,9 @@ pub fn solve_static(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
         "static or coupled temperature–displacement",
     )?;
     crate::system::refuse_contact_in_step(model, step, "linear static")?;
+    let stop_analysis =
+        if matches!(step.procedure, Procedure::CoupledTemperatureDisplacement {}) { "coupled temperature–displacement" } else { "linear static" };
+    crate::system::refuse_connector_stops_in_step(model, step, stop_analysis)?;
     let mesh = Mesh::new(model, &resolved, limits.max_dofs)?;
     let sector = Sector::new(model, &resolved, &mesh, step)?;
     static_on(&Setup { model, resolved: &resolved, mesh: &mesh, step, sector: sector.as_ref() }, limits)
@@ -910,6 +913,7 @@ pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOpt
         return Err(Error::Invalid(format!("the shift must be a finite number, got {s}")));
     }
     crate::system::refuse_contact(model, "frequency")?;
+    crate::system::refuse_connector_stops(model, "frequency")?;
     let mesh = Mesh::new(model, &resolved, limits.max_dofs)?;
     let mut warnings: Vec<String> = resolved.warnings.iter().map(ToString::to_string).chain(mesh.warnings.iter().cloned()).collect();
     warnings.extend(inelastic_warnings(model));

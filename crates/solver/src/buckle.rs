@@ -143,6 +143,7 @@ pub fn solve_buckle(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
     step.procedure.validate()?;
     let resolved = model.resolve()?;
     crate::system::refuse_contact(model, "buckling")?;
+    crate::system::refuse_connector_stops(model, "buckling")?;
     let mesh = Mesh::new(model, &resolved, limits.max_dofs)?;
     if !mesh.generalized.is_empty() {
         return Err(Error::NotSupported(

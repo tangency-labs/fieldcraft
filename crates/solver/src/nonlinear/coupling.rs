@@ -250,12 +250,28 @@ impl FiniteCouplings {
                 *out = mesh.dof(slot, kind)?;
             }
 
-            // Reject rotational springs on coupled reference points (they assume fixed global axes).
+            // Reject rotational springs and connectors on coupled reference points (they assume fixed global axes).
             for s in &mesh.discrete.springs {
                 if !s.dashpot && s.terms.iter().any(|(d, _)| rp_dofs[3..6].contains(d)) {
                     return Err(Error::NotSupported(format!(
                         "rotational spring `{}` on coupled reference point `{rp_name}` with nonlinear geometry in step `{}`",
                         s.name, step.name
+                    )));
+                }
+            }
+            for mat in &mesh.discrete.matrices {
+                if mat.terms.iter().flatten().any(|(d, _)| rp_dofs[3..6].contains(d)) {
+                    return Err(Error::NotSupported(format!(
+                        "rotational connector stiffness matrix `{}` on coupled reference point `{rp_name}` with nonlinear geometry in step `{}`",
+                        mat.name, step.name
+                    )));
+                }
+            }
+            for stop in &mesh.discrete.stops {
+                if stop.terms.iter().any(|(d, _)| rp_dofs[3..6].contains(d)) {
+                    return Err(Error::NotSupported(format!(
+                        "rotational connector stop `{}` on coupled reference point `{rp_name}` with nonlinear geometry in step `{}`",
+                        stop.name, step.name
                     )));
                 }
             }
