@@ -121,6 +121,9 @@ fn check(s: &mut Session, _: &Value) -> Result<Value> {
                 }
             }
         }
+        for (subject, message) in super::em_region::bare(&s.model, design) {
+            diagnostics.push(Diagnostic { severity: Severity::Warning, subject, message });
+        }
         for (body, n) in super::replace::stale(&s.model, design) {
             diagnostics.push(Diagnostic {
                 severity: Severity::Warning,
@@ -130,6 +133,9 @@ fn check(s: &mut Session, _: &Value) -> Result<Value> {
                 ),
             });
         }
+    }
+    for (subject, message) in s.model.steps().iter().flat_map(|step| super::em_region::bare_in_step(s, &step.name)) {
+        diagnostics.push(Diagnostic { severity: Severity::Warning, subject, message });
     }
     if let Some(why) = s.mesh_outdated() {
         diagnostics.push(Diagnostic { severity: Severity::Warning, subject: "mesh".into(), message: why });

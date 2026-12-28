@@ -29,6 +29,7 @@ mod step;
 
 pub use datum::edit_params as datum_edit_params;
 pub use datum::preview as datum_preview;
+pub use em_region::params as em_region_params;
 pub use fieldcraft_mesh::relax::{ElementChange, Moved as NodeMoved};
 pub use hex::detect as hex_detect;
 pub use mesh::analytic_surfaces;
@@ -43,6 +44,7 @@ pub use plan::untagged_faces;
 pub use relax::{Preview as RelaxPreview, preview as relax_preview, sphere as relax_sphere};
 pub use sizes::automatic_size;
 pub use solve::{FluidEstimate, fluid_estimate};
+mod em_region;
 mod external;
 mod fluid_forces;
 mod fluid_measure;
@@ -143,6 +145,8 @@ pub static ALL: &[CommandSpec] = &[
     midsurface::MIDSURFACE,
     midsurface::MIDSURFACE_DELETE,
     midsurface::MIDSURFACE_PROPOSE,
+    em_region::EM_REGION,
+    em_region::EM_REGION_DELETE,
     stitch::STITCH,
     stitch::STITCH_DELETE,
     mesh::NODE_ADD,

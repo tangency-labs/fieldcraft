@@ -468,6 +468,9 @@ pub struct Session {
     /// definition, so neither journalled nor undone; the machine may override them
     /// (`FIELDCRAFT_SOLVE_BACKEND`, or a solve's own `backend`).
     pub run: fieldcraft_io::Run,
+    /// The shapes the opened file's region meshes were made in: what tells whether they still fit
+    /// once the design is there (`cmd::em_region::outdated`).
+    pub(crate) em_shapes: fieldcraft_io::EmShapes,
     /// The run settings as last saved (or opened): a change to them is unsaved too.
     saved_run: fieldcraft_io::Run,
     /// Whether saving embeds the geometry files (`file.save`'s `geometry`): a model opened from a

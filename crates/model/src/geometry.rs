@@ -423,6 +423,13 @@ impl Model {
         c.elements.iter().filter(|(_, t)| t.region.is_some_and(|r| tags.contains(&r))).map(|(&label, _)| label).collect()
     }
 
+    /// The bodies with elements ([`Model::body_elements`]), in one pass over the mesh.
+    pub fn meshed_bodies(&self) -> BTreeSet<&str> {
+        let c = &self.classification;
+        let tags: BTreeSet<u32> = c.elements.values().filter_map(|t| t.region).collect();
+        tags.into_iter().filter_map(|t| c.entity(t)).map(|e| e.body.as_str()).collect()
+    }
+
     /// The mesh of `body`: its elements ([`Model::body_elements`]) and the nodes no other
     /// element uses.
     pub fn body_mesh(&self, body: &str) -> BodyMesh {
@@ -514,15 +521,24 @@ mod tests {
         m.add_set("other", Set { nodes: vec![5], ..Set::default() }).unwrap();
         m.add_set("geometry", Set::of_geometry(vec![GeometryRef::body("A").unwrap()])).unwrap();
 
+        // A shell on a body's face is of the body; a tag no element fills is of none.
+        m.set_element(4, ElementKind::Tri3, vec![2, 3, 4]).unwrap();
+        let c_face = m.geometry_tag(&GeometryRef::face("C", "top").unwrap()).unwrap();
+        m.tag_element(4, c_face).unwrap();
+        m.geometry_tag(&GeometryRef::body("bare").unwrap()).unwrap();
+        assert_eq!(m.body_elements("C"), vec![4]);
+        assert_eq!(m.meshed_bodies().into_iter().collect::<Vec<_>>(), vec!["A", "B", "C"]);
+
         assert_eq!(m.body_elements("A"), vec![1]);
         let removed = m.remove_body_mesh("A");
         assert_eq!(removed.elements.iter().copied().collect::<Vec<_>>(), vec![1]);
         // Node 1 was only A's; 2, 3 and 4 are B's too.
         assert_eq!(removed.nodes.iter().copied().collect::<Vec<_>>(), vec![1]);
-        assert_eq!(m.elements().keys().copied().collect::<Vec<_>>(), vec![2, 3]);
+        assert_eq!(m.elements().keys().copied().collect::<Vec<_>>(), vec![2, 3, 4]);
         assert!(m.classification().elements().get(&1).is_none());
         assert_eq!(m.sets_using(&removed), vec!["labels".to_string()]);
         assert!(m.resolve_set("geometry").is_err(), "the cleared body's tags stay interned, but it has no elements");
+        assert_eq!(m.meshed_bodies().into_iter().collect::<Vec<_>>(), vec!["B", "C"]);
         assert!(m.remove_body_mesh("A").elements.is_empty());
         assert!(m.remove_body_mesh("nobody").elements.is_empty());
     }

@@ -343,6 +343,54 @@ impl Port {
     }
 }
 
+/// The extent of a port's aperture: the axis its plane is normal to, its sides `eu` and `ev` along
+/// the axes `u` < `v` of the plane, and the longer one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Aperture {
+    axis: usize,
+    u: usize,
+    v: usize,
+    size: f64,
+    eu: f64,
+    ev: f64,
+}
+
+/// Why a driven step takes no rectangular waveguide port on an aperture.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NotAPort {
+    /// It does not lie in one plane normal to a coordinate axis.
+    OffAxis,
+    /// It does not fill the rectangle of its extent, whose sides run along the axes.
+    NotFilled(Aperture),
+    /// A square: TE₁₀ and TE₀₁ have one cutoff.
+    Square(Aperture),
+}
+
+/// The aperture of faces with corners from `lo` to `hi` and the total `area`, when a driven step
+/// takes a rectangular port on it: a rectangle in a coordinate plane, its sides along the axes and not equal,
+/// to [`TOLERANCE`] relative to its size (the module documentation says why).
+/// One that is not filled may still be the ring of a TEM port, which takes its conductors to tell.
+pub fn aperture(lo: [f64; 3], hi: [f64; 3], area: f64) -> std::result::Result<Aperture, NotAPort> {
+    let [x, y, z] = [0, 1, 2].map(|d| hi[d] - lo[d]);
+    let size = x.max(y).max(z);
+    let flat = |t: f64| t <= TOLERANCE * size;
+    // The plane: the axis along which the faces have no extent.
+    let (axis, u, v, eu, ev) = if flat(x) {
+        (0, 1, 2, y, z)
+    } else if flat(y) {
+        (1, 0, 2, x, z)
+    } else if flat(z) {
+        (2, 0, 1, x, y)
+    } else {
+        return Err(NotAPort::OffAxis);
+    };
+    let a = Aperture { axis, u, v, size, eu, ev };
+    if !((area - eu * ev).abs() <= TOLERANCE * eu * ev && eu > 0.0 && ev > 0.0) {
+        return Err(NotAPort::NotFilled(a));
+    }
+    if (eu - ev).abs() <= TOLERANCE * size { Err(NotAPort::Square(a)) } else { Ok(a) }
+}
+
 /// A port's shape, mode and medium from its faces.
 fn port(number: u32, name: &str, faces: Vec<Face>, system: &EdgeSystem, elements: &[EdgeTet], degree: u8, limits: &Limits) -> Result<Port> {
     let tets = &system.tets;
@@ -372,24 +420,22 @@ fn port(number: u32, name: &str, faces: Vec<Face>, system: &EdgeSystem, elements
     let Some((nu, eps)) = medium else {
         return Err(Error::Invalid(format!("port `{name}`: its set has no faces")));
     };
-    // The plane: the axis along which the faces have no extent, to the module's tolerance.
-    let extent = [0, 1, 2].map(|d| hi[d] - lo[d]);
-    let size = extent.iter().copied().fold(0.0, f64::max);
-    let Some(axis) = (0..3).find(|d| extent.get(*d).is_some_and(|t| *t <= TOLERANCE * size)) else {
+    // The plane and the extent; a ring between two conductors does not fill it, and a square is
+    // refused once its faces are known to tile it.
+    let shape = aperture(lo, hi, area);
+    let (Ok(extent) | Err(NotAPort::NotFilled(extent) | NotAPort::Square(extent))) = shape else {
         return Err(Error::NotSupported(format!(
             "port `{name}`: its faces do not lie in one plane normal to a coordinate axis (ports in the axis planes only, for now)"
         )));
     };
-    let others: Vec<usize> = (0..3).filter(|d| *d != axis).collect();
-    let [u, v] = others[..] else { return Err(Error::Internal("axes".into())) };
-    let (eu, ev) = (extent.get(u).copied().unwrap_or(0.0), extent.get(v).copied().unwrap_or(0.0));
+    let Aperture { axis, u, v, size, eu, ev } = extent;
     // A ring between two conductors is a line's port; anything else has to be a rectangle.
     let triangles = triangles(&faces, tets, elements)?;
     if let Some(ring) = crate::tem::find_ring(name, &triangles, axis, |e| system.conductor_edge(&e))? {
         let mode = Mode::Tem(crate::tem::solve(&triangles, &ring, degree, limits)?);
         return Port { number, faces, width: eu.max(ev), height: eu.min(ev), mode, nu, eps }.finite(name);
     }
-    if !((area - eu * ev).abs() <= TOLERANCE * eu * ev && eu > 0.0 && ev > 0.0) {
+    if matches!(shape, Err(NotAPort::NotFilled(_))) {
         return Err(Error::NotSupported(format!(
             "port `{name}`: its faces do not fill the rectangle of their extent, nor a ring between two conductors (rectangular and two-conductor ports only, for now)"
         )));
@@ -413,7 +459,7 @@ fn port(number: u32, name: &str, faces: Vec<Face>, system: &EdgeSystem, elements
             )));
         }
     }
-    if (eu - ev).abs() <= TOLERANCE * size {
+    if matches!(shape, Err(NotAPort::Square(_))) {
         return Err(Error::NotSupported(format!(
             "port `{name}`: a square port's TE₁₀ and TE₀₁ have one cutoff, and a single-mode port cannot tell them apart"
         )));

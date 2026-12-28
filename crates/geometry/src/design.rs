@@ -46,6 +46,11 @@ pub struct Design {
     pub(crate) defeat: Option<std::sync::Arc<crate::defeature::Applied>>,
     /// What the midsurfaces made ([`Design::midsurfaced`]), in order.
     pub(crate) mids: Vec<crate::midsurface::MidsurfaceReport>,
+    /// What the EM regions made ([`Design::with_em_regions`]), in order.
+    pub(crate) regions: Vec<crate::em_region::EmRegionReport>,
+    /// The regions last built and the bodies they were built from: built again only when those
+    /// change.
+    pub(crate) built_regions: std::sync::Arc<Vec<crate::em_region::Built>>,
     /// The midsurfaces last built from [`Design::source`], which partitions and merges do not
     /// change: built once, not at every cut.
     pub(crate) built: std::sync::Arc<Vec<crate::midsurface::Built>>,
@@ -334,6 +339,8 @@ fn rebuild_with_body_names(doc: &Document, naming: BodyNames) -> Result<Design> 
         history: Some(std::sync::Arc::new(history)),
         defeat: None,
         mids: Vec::new(),
+        regions: Vec::new(),
+        built_regions: Default::default(),
         built: Default::default(),
     })
 }

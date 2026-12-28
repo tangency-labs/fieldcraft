@@ -847,6 +847,7 @@ impl Model {
             face_splits: _,
             defeatures: _,
             midsurfaces,
+            em_regions,
             instances,
             // Load factors and choices only: dimensionless.
             fatigue: _,
@@ -904,6 +905,9 @@ impl Model {
         }
         for m in midsurfaces {
             f(Q::Length, &mut m.max_thickness);
+        }
+        for at in em_regions.iter_mut().flat_map(|r| &mut r.ports).filter_map(|p| p.opening.as_mut()) {
+            at.iter_mut().for_each(|x| f(Q::Length, x));
         }
         for inst in instances {
             f(Q::Length, &mut inst.transform[3]);
@@ -1005,6 +1009,7 @@ impl Model {
         keep_map(&self.mesh_plans, &c.mesh_plans, &b.mesh_plans, &mut out.mesh_plans);
         keep_list(&self.stitches, &c.stitches, &b.stitches, &mut out.stitches);
         keep_list(&self.midsurfaces, &c.midsurfaces, &b.midsurfaces, &mut out.midsurfaces);
+        keep_by_id(&self.em_regions, &c.em_regions, &b.em_regions, &mut out.em_regions, |r| r.name.as_str());
         keep_by_id(&self.instances, &c.instances, &b.instances, &mut out.instances, |inst| inst.id.as_str());
         Ok(out)
     }
@@ -1069,6 +1074,28 @@ mod tests {
         assert_eq!(back.instances()[1], i1);
         assert_eq!(back.instances()[2].id, "3");
         assert_eq!(back.instances()[2].origin(), [0.005, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn round_trips_keep_an_unchanged_em_region_when_an_earlier_one_goes() {
+        let make = |name: &str, x: f64| EmRegion {
+            name: name.into(),
+            metal: vec!["Guide".into()],
+            ports: vec![EmPort { port: 1, body: "Guide".into(), face: "F1:face:1".into(), opening: Some([x, 0.0, 0.0]) }],
+        };
+        let to_mm = |q: Q, v: f64| (q == Q::Length).then_some(v * 1e3).or(Some(v));
+        let to_m = |q: Q, v: f64| (q == Q::Length).then(|| v / 1e3).or(Some(v));
+        // Moved by an ulp on the way there and back.
+        let x = 1.05e-3;
+        assert_ne!(to_m(Q::Length, to_mm(Q::Length, x).unwrap()).unwrap(), x);
+        let mut m = Model::default();
+        m.set_em_region(make("A", 0.002)).unwrap();
+        m.set_em_region(make("B", x)).unwrap();
+        let mm = m.converted(&to_mm).unwrap();
+        let mut without = mm.clone();
+        without.remove_em_region("A").unwrap();
+        let back = without.from_converted(&mm, &m, &to_m).unwrap();
+        assert_eq!(back.em_regions(), [make("B", x)]);
     }
 
     #[test]

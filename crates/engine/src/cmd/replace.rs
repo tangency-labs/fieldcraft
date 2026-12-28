@@ -25,6 +25,8 @@ pub(super) struct Cleared {
     removed: BodyMesh,
     /// Sets that listed a removed node or element by label.
     stale_sets: Vec<String>,
+    /// What else the user must know of the bodies that changed.
+    pub(super) warnings: Vec<String>,
 }
 
 /// Remove the meshes of `bodies` from `model` (each body once).
@@ -50,6 +52,11 @@ pub(super) fn clear<'a>(model: &mut Model, bodies: impl IntoIterator<Item = &'a 
 }
 
 impl Cleared {
+    /// Each body whose mesh went, and how many elements it had.
+    pub(super) fn bodies(&self) -> impl Iterator<Item = (&str, usize)> {
+        self.bodies.iter().map(|(body, elements, _)| (body.as_str(), *elements))
+    }
+
     /// Add what `other` removed (a body in both counts once, as `other` reports it).
     pub(super) fn extend(&mut self, other: Cleared) {
         self.bodies.retain(|(b, _, _)| !other.bodies.iter().any(|(o, _, _)| o == b));
@@ -59,15 +66,31 @@ impl Cleared {
         self.stale_sets.extend(other.stale_sets);
         self.stale_sets.sort();
         self.stale_sets.dedup();
+        self.warnings.extend(other.warnings);
     }
 
-    /// [`Cleared::report`] when anything was removed; `reply` as it is otherwise.
-    pub(super) fn report_if_any(self, s: &Session, reply: Value) -> Value {
-        if self.bodies.is_empty() { reply } else { self.report(s, reply) }
+    /// [`Cleared::report`] when anything was removed; else `reply` with what else there is to say.
+    pub(super) fn report_if_any(self, s: &Session, mut reply: Value) -> Value {
+        if self.bodies.is_empty() {
+            self.report_warnings(&mut reply);
+            return reply;
+        }
+        self.report(s, reply)
+    }
+
+    /// Add `warnings` to a reply when there are any.
+    fn report_warnings(&self, reply: &mut Value) {
+        if !self.warnings.is_empty()
+            && let Some(o) = reply.as_object_mut()
+            && let Some(w) = o.entry("warnings").or_insert_with(|| json!([])).as_array_mut()
+        {
+            w.extend(self.warnings.iter().map(|x| json!(x)));
+        }
     }
 
     /// Add `replaced`, `stale_sets` and `results_cleared` to a command's reply (an object).
     pub(super) fn report(self, s: &Session, mut reply: Value) -> Value {
+        self.report_warnings(&mut reply);
         if let Some(o) = reply.as_object_mut() {
             let replaced: Vec<Value> = self.bodies.iter().map(|(b, e, n)| json!({"body": b, "elements": e, "nodes": n})).collect();
             o.insert("replaced".into(), json!(replaced));
@@ -126,8 +149,8 @@ fn clear_meshes(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// The meshed bodies the open design no longer has because its partitions changed (#385): cells
 /// of a partition that is gone (`Base/a/b`), or a body partitions now cut (`Base`), each with
-/// its element count. Other bodies the design lacks (mirror images, imported surfaces, blocks)
-/// are not stale.
+/// its element count; so is the body of an electromagnetic region that no longer builds. Other
+/// bodies the design lacks (mirror images, imported surfaces, blocks) are not stale.
 pub(crate) fn stale(model: &Model, design: &fieldcraft_geometry::Design) -> Vec<(String, usize)> {
     model
         .classification()
@@ -135,7 +158,7 @@ pub(crate) fn stale(model: &Model, design: &fieldcraft_geometry::Design) -> Vec<
         .iter()
         .filter(|g| matches!(g.entity, fieldcraft_model::geometry::Entity::Body))
         .map(|g| g.body.as_str())
-        .filter(|b| design.body(b).is_none() && design.cell_source(b).is_some())
+        .filter(|b| design.body(b).is_none() && (design.cell_source(b).is_some() || model.em_region(b).is_some()))
         .filter_map(|b| {
             let n = model.body_elements(b).len();
             (n > 0).then(|| (b.to_string(), n))

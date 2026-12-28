@@ -467,6 +467,7 @@ fn same_design(a: &Option<Arc<fieldcraft_geometry::Design>>, b: &Option<Arc<fiel
                 || a.cuts != b.cuts
                 || a.defeat_report() != b.defeat_report()
                 || a.midsurfaces() != b.midsurfaces()
+                || a.em_regions() != b.em_regions()
             {
                 return Ok(false);
             }
@@ -488,20 +489,28 @@ fn same_shapes(a: &[fieldcraft_geometry::Shape], b: &[fieldcraft_geometry::Shape
     }
     for (sa, sb) in a.iter().zip(b) {
         fieldcraft_model::progress::check()?;
-        if sa.name != sb.name
-            || sa.color != sb.color
-            || sa.faces() != sb.faces()
-            || sa.has_merged_faces() != sb.has_merged_faces()
-            || sa.shells()? != sb.shells()?
-            || sa.measure()? != sb.measure()?
-            || sa.face_surfaces()? != sb.face_surfaces()?
-            || sa.projection_surfaces()? != sb.projection_surfaces()?
-            || sa.edges()? != sb.edges()?
-        {
+        if !same_shape(sa, sb)? {
             return Ok(false);
         }
     }
     Ok(true)
+}
+
+/// Whether two bodies are one: their names, faces, surfaces, edges and measures.
+pub(super) fn same_shape(a: &fieldcraft_geometry::Shape, b: &fieldcraft_geometry::Shape) -> Result<bool> {
+    // Most often nothing changed: the rest reads the bodies' surfaces and edges.
+    if a.same_as(b) {
+        return Ok(true);
+    }
+    Ok(a.name == b.name
+        && a.color == b.color
+        && a.faces() == b.faces()
+        && a.has_merged_faces() == b.has_merged_faces()
+        && a.shells()? == b.shells()?
+        && a.measure()? == b.measure()?
+        && a.face_surfaces()? == b.face_surfaces()?
+        && a.projection_surfaces()? == b.projection_surfaces()?
+        && a.edges()? == b.edges()?)
 }
 
 #[cfg(test)]
