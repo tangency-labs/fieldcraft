@@ -30,7 +30,8 @@
 //!   and held direction (n · u = 0, and t · θ = 0 about the plane's two axes at shell and beam
 //!   grids), its dependent component one no `SPC` or rigid element constrains;
 //! - forces, moments and tractions: `FORCE` and `MOMENT` at the nodal values the model resolves,
-//!   so every writer and the solver share one distribution; pressure: `PLOAD4` per element face;
+//!   so every writer and the solver share one distribution; pressure: `PLOAD4` per element face
+//!   (a pyramid's triangles are named by their edge on the base, its base by one corner);
 //!   gravity: `GRAV`; a step with several loads combines them with `LOAD`;
 //! - kinematic coupling: `RBE2` (the reference point independent); distributing coupling: `RBE3`
 //!   (each node weighted by ∫ N dA over the set's faces; a set of nodes only: equal weights; the
@@ -1284,7 +1285,18 @@ impl<'m> Deck<'m> {
         let local = el.kind.faces().get(usize::from(f.face).checked_sub(1)?)?;
         let face_corners = local.get(..local.iter().take_while(|&&i| i < corners).count())?;
         let node = |i: usize| el.nodes.get(i).copied();
-        let card = card.real(magnitude).blank().blank().blank().int(node(*face_corners.first()?)?);
+        let card = card.real(magnitude).blank().blank().blank();
+        if matches!(el.kind, ElementKind::Pyramid5 | ElementKind::Pyramid13) {
+            // Each base corner is on two of a pyramid's triangles, so a triangle is named by its
+            // edge on the base: G1 and G3 are that edge's ends, in the order that turns about the
+            // inward normal (the model's faces turn about the outward one). The base has G1 alone. From the
+            // remarks on PLOAD4 in Altair's public reference of the Nastran bulk data entries.
+            return Some(match face_corners {
+                [a, b, _] => card.int(node(*b)?).int(node(*a)?),
+                _ => card.int(node(*face_corners.first()?)?),
+            });
+        }
+        let card = card.int(node(*face_corners.first()?)?);
         Some(match (el.kind, face_corners.len()) {
             // Tetrahedra: the corner off the face.
             (ElementKind::Tet4 | ElementKind::Tet10, _) => card.int(node((0..corners).find(|i| !face_corners.contains(i))?)?),
