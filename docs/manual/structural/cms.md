@@ -137,7 +137,7 @@ acting exclusively on the interface (`f_i = 0`), static condensation is exact ev
 | `reduced_modes` | lowest `check_modes` eigenmodes of `(K_r, M_r)` (empty when `check_modes: 0`) |
 | `diagnostics` | dimensionless `stiffness_coupling_error`, `mass_orthogonality_error`, `symmetry_error` |
 | `static_recovery` | when mechanical loads are active: `max_displacement` (`node`, `value`), `boundary_displacements`, `relative_residual`, `matrix_unit_system` |
-| `matrix_unit_system`, `k_reduced`, `m_reduced`, `reduced_load` | present in reply when `include_matrices: true` (`n_r ≤ 128`) and always written to `export` |
+| `matrix_unit_system` (`unit_system` in `export`), `k_reduced`, `m_reduced`, `reduced_load` | present in reply when `include_matrices: true` (`n_r ≤ 128`) and written to `export`; `reduced_load` is omitted when no loads are active |
 | `export` | resolved path of the written `fieldcraft.cms/1` JSON file (with `interior_dof_info`, `phi_c`, `phi_n` when `include_recovery: true`) |
 | `stats`, `warnings` | `dofs`, `equations`, `factor_entries`, `lanczos_vectors` and solver warnings |
 
@@ -167,6 +167,8 @@ acting exclusively on the interface (`f_i = 0`), static condensation is exact ev
   whenever clamping the interface `b` restrains all interior rigid-body motions.
 - Free-interface (MacNeal/Rubin) CMS, damped/gyroscopic reduction, binary `.op4`/`.mtx` matrix
   formats, and multi-substructure assembly orchestration are deferred to follow-up work.
+- Recovered displacements from static recovery are returned in the command reply only, not in the
+  results panel.
 
 ## Implementation
 

@@ -290,7 +290,14 @@ fn resolve_step(model: &Model, input: &CmsInput) -> Result<(Step, bool)> {
         }
         return Ok((step.clone(), has_loads));
     }
-    let mut step = Step::new("Cms", Procedure::Static {});
+    let has_loads = !input.loads.is_empty();
+    let procedure = if has_loads {
+        Procedure::Static {}
+    } else {
+        // Frequency permits load-free / free-free validation even when the model defines unused BCs or loads.
+        Procedure::Frequency { modes: 1, min_hz: None, max_hz: None }
+    };
+    let mut step = Step::new("Cms", procedure);
     for name in &input.boundary_conditions {
         if model.boundary_condition(name).is_none() {
             return Err(Error::Invalid(format!("boundary condition `{name}` does not exist")));
@@ -304,7 +311,6 @@ fn resolve_step(model: &Model, input: &CmsInput) -> Result<(Step, bool)> {
         }
         step.loads.insert(name.clone());
     }
-    let has_loads = !step.loads.is_empty();
     if has_loads {
         check_mechanical_loads(model, &step.loads)?;
     }

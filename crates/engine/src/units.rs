@@ -699,7 +699,6 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
             ("/fixed_interface_modes/*/eigenvalue", Dim::Eigenvalue),
             ("/reduced_modes/*/frequency", Dim::Hertz),
             ("/reduced_modes/*/eigenvalue", Dim::Eigenvalue),
-            ("/static_recovery/max_displacement/value", Dim::Length),
         ],
     ),
     (

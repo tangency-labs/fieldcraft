@@ -716,3 +716,36 @@ fn hostile_and_refused_inputs_return_clear_errors() {
     };
     assert!(matches!(solve_cms(&free_loaded, &free_static_in, &Limits::default()), Err(Error::Singular(_))));
 }
+
+#[test]
+fn step_free_reduction_allows_unused_bcs_and_loads() {
+    // Model has no steps, defines unused BCs (`xy_bending`, `clamp_left`) and an unused load.
+    let mut model = planar_eb_beam(0.0, 10.0, 4, 0.2, 0.2, 2.1e11, 7850.0, true);
+    model
+        .add_load("unused_tip", Load::Force { target: Target::Set("right".into()), vector: [0.0, 100.0, 0.0], distribution: Distribution::Total })
+        .unwrap();
+    assert!(model.steps().is_empty());
+
+    let cms = solve_cms(
+        &model,
+        &CmsInput {
+            boundary: vec![Target::Set("left".into())],
+            boundary_dofs: None,
+            modes: 2,
+            max_hz: None,
+            step: None,
+            boundary_conditions: Vec::new(),
+            loads: Vec::new(),
+            mass: MassKind::Consistent,
+            check_modes: 6,
+        },
+        &Limits::default(),
+    )
+    .unwrap();
+
+    assert_eq!(cms.boundary_dofs.len(), 6);
+    assert_eq!(cms.interior_dofs, 24);
+    assert_eq!(cms.fixed_interface_modes.len(), 2);
+    assert_eq!(cms.reduced_modes.len(), 6);
+    assert!(cms.static_recovery.is_none());
+}

@@ -265,6 +265,17 @@ fn run_cms(s: &mut Session, p: &Value) -> Result<Value> {
     let scaled_k = if need_scaled_matrices { Some(scaling.scale_k_reduced(&out)?) } else { None };
     let scaled_m = if need_scaled_matrices { Some(scaling.scale_m_reduced(&out)?) } else { None };
     let scaled_load = if need_scaled_matrices && !out.reduced_load.is_empty() { Some(scaling.scale_reduced_load(&out)?) } else { None };
+    // Express every field of `static_recovery` in the bare consistent preset so `matrix_unit_system`
+    // holds across the whole block even when the session overrides display length units.
+    let scaled_recovery = if let Some(ref rec) = out.static_recovery {
+        let max_disp =
+            scaling.sys.express(Quantity::Length, rec.max_displacement).map_err(|e| EngineError::Params(format!("length conversion failed: {e}")))?;
+        let max_obj = rec.max_displacement_node.map_or(Value::Null, |node| json!({ "node": node, "value": max_disp }));
+        let boundary_disps = scaling.scale_boundary_displacements(&out, &rec.boundary_displacements)?;
+        Some((max_obj, boundary_disps, rec.relative_residual))
+    } else {
+        None
+    };
 
     if let Some(ref path) = export_path {
         let mut doc = Map::new();
@@ -289,18 +300,13 @@ fn run_cms(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(ref f_r) = scaled_load {
             doc.insert("reduced_load".into(), json!(f_r));
         }
-        if let Some(ref rec) = out.static_recovery {
-            let max_disp = scaling
-                .sys
-                .express(Quantity::Length, rec.max_displacement)
-                .map_err(|e| EngineError::Params(format!("length conversion failed: {e}")))?;
-            let max_obj = rec.max_displacement_node.map_or(Value::Null, |node| json!({ "node": node, "value": max_disp }));
+        if let Some((ref max_obj, ref boundary_disps, rel_res)) = scaled_recovery {
             doc.insert(
                 "static_recovery".into(),
                 json!({
                     "max_displacement": max_obj,
-                    "boundary_displacements": scaling.scale_boundary_displacements(&out, &rec.boundary_displacements)?,
-                    "relative_residual": rec.relative_residual,
+                    "boundary_displacements": boundary_disps,
+                    "relative_residual": rel_res,
                 }),
             );
         }
@@ -328,14 +334,13 @@ fn run_cms(s: &mut Session, p: &Value) -> Result<Value> {
     reply.insert("diagnostics".into(), json!(out.diagnostics));
     reply.insert("stats".into(), json!(out.stats));
     reply.insert("warnings".into(), json!(out.warnings));
-    if let Some(ref rec) = out.static_recovery {
-        let max_obj = rec.max_displacement_node.map_or(Value::Null, |node| json!({ "node": node, "value": rec.max_displacement }));
+    if let Some((max_obj, boundary_disps, rel_res)) = scaled_recovery {
         reply.insert(
             "static_recovery".into(),
             json!({
                 "max_displacement": max_obj,
-                "boundary_displacements": scaling.scale_boundary_displacements(&out, &rec.boundary_displacements)?,
-                "relative_residual": rec.relative_residual,
+                "boundary_displacements": boundary_disps,
+                "relative_residual": rel_res,
                 "matrix_unit_system": scaling.preset.label(),
             }),
         );
@@ -519,6 +524,27 @@ mod tests {
         assert!((mm["m_reduced"][0][0].as_f64().unwrap() - m00_si * 1e-3).abs() / (m00_si * 1e-3) < 1e-12);
         assert!((mm["reduced_modes"][0]["frequency"].as_f64().unwrap() - f1_si).abs() / f1_si < 1e-12);
         assert!((mm["static_recovery"]["max_displacement"]["value"].as_f64().unwrap() - w_si * 1e3).abs() / (w_si * 1e3) < 1e-12);
+
+        // A display length override must not make static_recovery.max_displacement disagree with
+        // boundary_displacements: both carry the bare preset named by matrix_unit_system.
+        s.execute("model.units", &json!({"system": "mm-t-s-N-MPa", "overrides": {"length": "m"}})).unwrap();
+        let overridden = s
+            .execute(
+                "solve.cms",
+                &json!({
+                    "boundary": [{"set": "tip"}],
+                    "modes": 2,
+                    "boundary_conditions": ["clamp", "xy"],
+                    "loads": ["tip_shear"],
+                    "check_modes": 2
+                }),
+            )
+            .unwrap();
+        assert_eq!(overridden["static_recovery"]["matrix_unit_system"], "mm-t-s-N-MPa");
+        let max_ov = overridden["static_recovery"]["max_displacement"]["value"].as_f64().unwrap();
+        let tip_ov = overridden["static_recovery"]["boundary_displacements"][0].as_f64().unwrap();
+        assert!((max_ov - w_si * 1e3).abs() / (w_si * 1e3) < 1e-12, "max_ov={max_ov} vs {}", w_si * 1e3);
+        assert!((tip_ov - w_si * 1e3).abs() / (w_si * 1e3) < 1e-12, "tip_ov={tip_ov} vs {}", w_si * 1e3);
 
         // Switch to mm-kg-ms-kN-GPa: frequency is in kHz (1e-3 * Hz) and M_mm diagonal remains 1.0.
         s.execute("model.units", &json!({"system": "mm-kg-ms-kN-GPa"})).unwrap();
