@@ -333,7 +333,7 @@ smallest value. The legend states the sign convention.
   are drawn towards the section's +z axis (V_y: +y) where they are positive.
 - The largest value is drawn a tenth of the model's size high; `size` changes that share.
 - Under a diagram the members are drawn as their axes, where the curves start, so that their
-  sections do not hide small values.
+  sections do not hide small values. A saved view keeps the diagrams.
 - The legend always includes 0, and its bands are cut exactly where the curve crosses them.
 - In the window the largest values are labelled first, each beside its point. Those with no room
   are left out: zoom in to see them.

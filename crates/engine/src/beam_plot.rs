@@ -703,6 +703,23 @@ mod tests {
         assert!(scene.tris.iter().any(|t| t.color == Rgb(9, 9, 9)) && scene.tris.iter().any(|t| t.color.1 == 200));
     }
 
+    /// A saved view keeps the diagrams as they were set, and one saved without them shows none.
+    #[test]
+    fn a_saved_view_keeps_the_diagrams() {
+        let mut s = frame();
+        let camera = json!({"yaw": 30, "pitch": 20});
+        s.execute("view.save", &json!({"name": "Plain", "camera": camera})).unwrap();
+        s.execute("results.beam.show", &json!({"quantity": "V_z", "set": "girders", "size": 0.25, "labels": false, "bands": 8})).unwrap();
+        s.execute("view.save", &json!({"name": "Shear", "camera": camera})).unwrap();
+        let shown = s.results_view.clone();
+        s.execute("view.restore", &json!({"name": "Plain"})).unwrap();
+        assert!(s.results_view.as_ref().is_some_and(|v| v.beams.is_none() && v.contour.is_some()));
+        let r = s.execute("view.restore", &json!({"name": "Shear"})).unwrap();
+        assert_eq!((r["warnings"].as_array().map(Vec::len), &s.results_view), (Some(0), &shown), "{r}");
+        let text = serde_json::to_string(&s.view.views).unwrap();
+        assert_eq!(serde_json::from_str::<Vec<fieldcraft_io::views::SavedView>>(&text).unwrap(), s.view.views);
+    }
+
     /// Under a diagram the members are their axes: nothing hides a small value beside them. In
     /// colour alone they keep their sections, and everything else in the scene stays as built.
     #[test]
