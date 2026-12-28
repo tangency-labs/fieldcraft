@@ -60,7 +60,8 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(o) = params.as_object_mut() {
         o.retain(|_, v| !v.is_null());
     }
-    let render: Render = serde_json::from_value(params).map_err(|e| EngineError::Params(format!("render: {e}")))?;
+    let mut render: Render = serde_json::from_value(params).map_err(|e| EngineError::Params(format!("render: {e}")))?;
+    render.combination_terms = render.step.as_deref().and_then(|name| s.model.combination(name)).map(|c| c.terms.clone());
     render.check().map_err(|e| EngineError::Params(e.to_string()))?;
     if s.view.saved(&render.view).is_none() {
         return Err(EngineError::Params(format!("no saved view `{}` (view.save keeps one)", render.view)));
@@ -193,11 +194,16 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn draw_clip(s: &mut Session, render: &Render, path: &str) -> Result<Value> {
-    let shown_view = super::views::show(s, &render.view)?;
+    let shown_view = super::views::show_for_render(s, &render.view)?;
     if shown_view["pending"] == true {
         return Err(EngineError::Params(format!("view `{}` shows a step that has no result yet: solve it first", render.view)));
     }
-    let step = match (&render.step, s.view.saved(&render.view).and_then(|v| v.results.as_ref())) {
+    // An explicit override has a target of its own, in addition to the view's.
+    if let Some(name) = &render.step {
+        super::views::check_target(s, name, render.combination_terms.as_deref())?;
+    }
+    let saved = s.view.saved(&render.view).and_then(|v| v.results.as_ref());
+    let step = match (&render.step, saved) {
         (Some(step), _) => step.clone(),
         (None, Some(r)) => r.step.clone(),
         (None, None) => s
@@ -206,6 +212,9 @@ fn draw_clip(s: &mut Session, render: &Render, path: &str) -> Result<Value> {
             .map(|v| v.step.clone())
             .ok_or_else(|| EngineError::Params(format!("view `{}` shows no results: give the render a `step`", render.view)))?,
     };
+    if s.model.combination(&step).is_some() {
+        s.combine(&step)?;
+    }
     // The step's frames (one still when it has none).
     let count = match s.latest_result(&step).map(|(r, _)| r.kind()) {
         None => return Err(EngineError::Params(format!("step `{step}` has no result: solve it first"))),

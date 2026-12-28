@@ -10,8 +10,8 @@
 //! camera ([`Session::request_camera`]).
 
 use fieldcraft_io::views::{Params, ResultsSetup, SavedView};
-use fieldcraft_model::DisplaySystem;
 use fieldcraft_model::units::Quantity;
+use fieldcraft_model::{DisplaySystem, Term};
 use serde_json::{Value, json};
 
 use crate::results::{Field, Kind, ResultsView};
@@ -30,7 +30,7 @@ pub const SAVE: CommandSpec = CommandSpec {
 pub const RESTORE: CommandSpec = CommandSpec {
     id: "view.restore",
     label: "Show Saved View",
-    params: r#"{"name": "Cutaway"} — shows a saved view: runs its results commands in turn and aims the camera (the reply's `camera`, in the display units; the app's viewport and MCP pictures follow it); it becomes the current view. A view of a step not solved yet is shown once it is (`pending`); what no longer applies (a field the step has not) comes back in `warnings`"#,
+    params: r#"{"name": "Cutaway"} — shows a saved view: runs its results commands in turn and aims the camera (the reply's `camera`, in the display units; the app's viewport and MCP pictures follow it); it becomes the current view. A view of a step not solved yet is shown once it is (`pending`); what no longer applies (a field the step has not, a load combination whose steps cannot be added any more) comes back in `warnings`, for a view that waited in those of the solve that completes it (in its error when a later step fails)"#,
     form: Some(super::forms::VIEW_NAME),
     kind: CommandKind::Session,
     requires: &[],
@@ -109,7 +109,13 @@ fn capture_results(s: &Session, v: &ResultsView) -> Option<ResultsSetup> {
     let display = s.units();
     let object = |v: Value| v.as_object().cloned();
     let fluid = matches!(r.kind(), Kind::Fluid(_));
-    let mut out = ResultsSetup { step: v.step.clone(), frame: v.frame.map(|f| f as u64), ..ResultsSetup::default() };
+    let combination = s.model.combination(&v.step);
+    let mut out = ResultsSetup {
+        step: v.step.clone(),
+        combination_terms: combination.map(|c| c.terms.clone()),
+        frame: v.frame.map(|f| f as u64),
+        ..ResultsSetup::default()
+    };
     if !fluid {
         out.deformed = object(json!({"show": v.deformed, "scale": v.scale.map_or(json!("auto"), |x| json!(x))}));
     }
@@ -207,11 +213,47 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"view": view, "replaced": replaced, "views": s.view.views.iter().map(|v| &v.name).collect::<Vec<_>>()}))
 }
 
+/// A name can be reused. Only the ordered steps and factors determine which sum was saved.
+pub(super) fn check_target(s: &Session, name: &str, terms: Option<&[Term]>) -> Result<()> {
+    match (terms, s.model.combination(name)) {
+        (None, Some(_)) => Err(EngineError::Params(format!("saved step `{name}` is now a load combination"))),
+        (Some(_), None) => Err(EngineError::Params(format!("no combination `{name}`"))),
+        (Some(saved), Some(live)) if saved != live.terms.as_slice() => {
+            Err(EngineError::Params(format!("combination `{name}` has different steps or factors than when saved")))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// A missing result can arrive later. A different target cannot be fixed by solving it.
+fn ready(s: &mut Session, r: &ResultsSetup) -> Result<bool> {
+    check_target(s, &r.step, r.combination_terms.as_deref())?;
+    if r.combination_terms.is_some() {
+        if s.steps_of(&r.step).iter().any(|step| s.latest_result(step).is_none()) {
+            return Ok(false);
+        }
+        s.combine(&r.step)?;
+    }
+    Ok(s.latest_result(&r.step).is_some())
+}
+
+enum Restore {
+    Display,
+    WithoutCamera,
+    Render,
+}
+
+/// A render must never draw the previous display in place of a refused target.
+pub(super) fn show_for_render(s: &mut Session, name: &str) -> Result<Value> {
+    apply_saved(s, name, Restore::Render)
+}
+
 /// Show saved view `name`: its results commands in turn (once its step is solved), and its
-/// camera asked of the hosts. What no longer applies comes back as warnings; `pending` when its
-/// step has no result yet.
+/// camera asked of the hosts. What no longer applies comes back as warnings, the reason why a load
+/// combination of solved steps cannot be formed among them; `pending` when its step has no result
+/// yet.
 pub(crate) fn show(s: &mut Session, name: &str) -> Result<Value> {
-    apply_saved(s, name, true)
+    apply_saved(s, name, Restore::Display)
 }
 
 /// Rebuild the native display state behind an imported grid when opening a project.
@@ -220,12 +262,12 @@ pub(super) fn show_on_open(s: &mut Session, name: &str) -> Result<Value> {
     let external = s.external_view.take();
     let external_shown = external.as_ref().is_some_and(|v| v.show);
     let restore_camera = s.view.saved(name).is_some_and(|view| view.external_camera == external_shown);
-    let result = apply_saved(s, name, restore_camera);
+    let result = apply_saved(s, name, if restore_camera { Restore::Display } else { Restore::WithoutCamera });
     s.external_view = external;
     result
 }
 
-fn apply_saved(s: &mut Session, name: &str, restore_camera: bool) -> Result<Value> {
+fn apply_saved(s: &mut Session, name: &str, mode: Restore) -> Result<Value> {
     let view = s.view.saved(name).cloned().ok_or_else(|| {
         let names: Vec<&str> = s.view.views.iter().map(|v| v.name.as_str()).collect();
         EngineError::Params(format!(
@@ -237,20 +279,27 @@ fn apply_saved(s: &mut Session, name: &str, restore_camera: bool) -> Result<Valu
     let mut warnings = Vec::new();
     let mut pending = false;
     if let Some(r) = &view.results {
-        if s.latest_result(&r.step).is_some() {
-            for (id, params) in setup_commands(r) {
-                if let Err(e) = run_in(s, id, &params, &view.units) {
-                    warnings.push(format!("view `{name}`: {id}: {e}"));
+        s.pending_view = None;
+        match ready(s, r) {
+            Err(e) if matches!(mode, Restore::Render) => return Err(e),
+            Err(e) => warnings.push(format!("view `{name}`: {e}")),
+            Ok(true) => {
+                for (id, params) in setup_commands(r) {
+                    if let Err(e) = run_in(s, id, &params, &view.units) {
+                        warnings.push(format!("view `{name}`: {id}: {e}"));
+                    }
                 }
             }
-            s.pending_view = None;
-        } else {
-            pending = true;
-            s.pending_view = Some(name.to_string());
+            Ok(false) => {
+                pending = true;
+                s.pending_view = Some(name.to_string());
+            }
         }
     }
     let mut camera = Value::Null;
-    if restore_camera && let Some(c) = &view.camera {
+    if !matches!(mode, Restore::WithoutCamera)
+        && let Some(c) = &view.camera
+    {
         match crate::view::camera(&Value::Object(c.clone())) {
             Ok(aim) => {
                 let aim = aim_in(&aim, &view.units, s.units());
@@ -264,11 +313,46 @@ fn apply_saved(s: &mut Session, name: &str, restore_camera: bool) -> Result<Valu
     Ok(json!({"view": name, "camera": camera, "pending": pending, "warnings": warnings, "results": s.results_report()}))
 }
 
-/// After a step's result is stored: the view waiting for that step is shown.
+/// After a step's result is stored: the view waiting for that step, or for a combination whose
+/// last missing result it is, is shown. A combination that cannot be formed with a stale result
+/// waits for the end of the running command ([`settle_pending`]): `solve.run` may solve that step
+/// next.
 pub(crate) fn show_pending(s: &mut Session, step: &str) {
     let Some(name) = s.pending_view.clone() else { return };
-    if s.view.saved(&name).and_then(|v| v.results.as_ref()).is_some_and(|r| r.step == step) {
-        let _ = show(s, &name);
+    let Some(r) = s.view.saved(&name).and_then(|v| v.results.as_ref()) else { return };
+    if check_target(s, &r.step, r.combination_terms.as_deref()).is_err() {
+        show_late(s, &name);
+        return;
+    }
+    let wanted = r.step.clone();
+    let steps = s.steps_of(&wanted);
+    if !steps.contains(&step) || steps.iter().any(|step| s.latest_result(step).is_none()) {
+        return;
+    }
+    let stale = steps.iter().any(|step| s.result(step).is_none());
+    if stale && s.combine(&wanted).is_err() {
+        s.pending_view_due = true;
+        return;
+    }
+    show_late(s, &name);
+}
+
+/// When the running command has succeeded: the view whose results do not fit together and were not
+/// solved again by it says so, and waits no more. A command that fails leaves it waiting.
+pub(crate) fn settle_pending(s: &mut Session) {
+    if std::mem::take(&mut s.pending_view_due)
+        && let Some(name) = s.pending_view.clone()
+    {
+        show_late(s, &name);
+    }
+}
+
+/// Show the view that waited; its warnings (a combination that cannot be formed) go into the
+/// running command's reply or error ([`Session::late_warnings`]).
+fn show_late(s: &mut Session, name: &str) {
+    if let Ok(shown) = show(s, name) {
+        let warnings = shown["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string);
+        s.late_warnings.extend(warnings);
     }
 }
 

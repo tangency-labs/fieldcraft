@@ -851,6 +851,8 @@ impl Model {
             instances,
             // Load factors and choices only: dimensionless.
             fatigue: _,
+            // Names and factors: dimensionless.
+            combinations: _,
         } = self;
         for n in nodes.values_mut() {
             each(&mut n.xyz, Q::Length, f);

@@ -3,6 +3,7 @@
 mod block;
 pub(crate) mod bond_find;
 mod cells;
+mod combination;
 mod contact;
 mod cyclic;
 pub(crate) mod datum;
@@ -294,6 +295,8 @@ pub static ALL: &[CommandSpec] = &[
     define::STEP_ACTIVATE,
     fatigue::SET,
     fatigue::DELETE,
+    combination::CREATE,
+    combination::DELETE,
     define::RENAME,
     define::ACTIVITY,
     file::NEW,
