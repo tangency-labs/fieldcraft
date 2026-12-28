@@ -180,4 +180,46 @@ mod temperature_tests {
             assert!(s.execute("model.units", &bad).is_err(), "{bad}");
         }
     }
+
+    #[test]
+    fn check_warns_on_disconnected_part_and_clears_when_tied() {
+        let mut s = Session::default();
+        s.run_script(&json!([
+            {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 2, "xyz": [1, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 3, "xyz": [1, 1, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 4, "xyz": [0, 1, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 5, "xyz": [0, 0, 1]}},
+            {"command": "mesh.node.add", "params": {"label": 6, "xyz": [1, 0, 1]}},
+            {"command": "mesh.node.add", "params": {"label": 7, "xyz": [1, 1, 1]}},
+            {"command": "mesh.node.add", "params": {"label": 8, "xyz": [0, 1, 1]}},
+            {"command": "mesh.node.add", "params": {"label": 9, "xyz": [2, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 10, "xyz": [3, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 11, "xyz": [3, 1, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 12, "xyz": [2, 1, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 13, "xyz": [2, 0, 1]}},
+            {"command": "mesh.node.add", "params": {"label": 14, "xyz": [3, 0, 1]}},
+            {"command": "mesh.node.add", "params": {"label": 15, "xyz": [3, 1, 1]}},
+            {"command": "mesh.node.add", "params": {"label": 16, "xyz": [2, 1, 1]}},
+            {"command": "mesh.element.add", "params": {"label": 1, "kind": "hex8", "nodes": [1, 2, 3, 4, 5, 6, 7, 8]}},
+            {"command": "mesh.element.add", "params": {"label": 2, "kind": "hex8", "nodes": [9, 10, 11, 12, 13, 14, 15, 16]}},
+            {"command": "model.set.create", "params": {"name": "all", "elements": [1, 2]}},
+            {"command": "model.set.create", "params": {"name": "part_b", "elements": [2]}},
+            {"command": "model.set.create", "params": {"name": "fix", "nodes": [1, 4, 5, 8]}},
+            {"command": "model.set.create", "params": {"name": "fa", "faces": [{"element": 1, "face": 4}]}},
+            {"command": "model.set.create", "params": {"name": "fb", "faces": [{"element": 2, "face": 6}]}},
+            {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}}},
+            {"command": "model.section.create", "params": {"name": "Solid", "set": "all", "material": "Steel", "kind": {"type": "solid"}}},
+            {"command": "model.boundary_condition.create", "params": {"name": "Clamp", "type": "fixed", "target": {"set": "fix"}}},
+            {"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": "static"}, "boundary_conditions": ["Clamp"]}}
+        ]))
+        .unwrap();
+        let r = s.execute("model.check", &json!({})).unwrap();
+        let diags = r["diagnostics"].as_array().unwrap();
+        assert!(diags.iter().any(|d| d["severity"] == "warning" && d["message"].as_str().unwrap_or("").contains("set `part_b`")), "{r}");
+        s.execute("interaction.tie", &json!({"name": "Join", "main": "fa", "secondary": "fb"})).unwrap();
+        let after = s.execute("model.check", &json!({})).unwrap();
+        let diags = after["diagnostics"].as_array().unwrap();
+        assert!(diags.iter().all(|d| !d["message"].as_str().unwrap_or("").contains("not connected to any active boundary condition")), "{after}");
+    }
 }

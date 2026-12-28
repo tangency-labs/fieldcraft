@@ -305,7 +305,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Check Geometry",
         Geometry,
         "Inspect",
-        "Short edges, small and sliver faces and near faces against the element size, located",
+        "Short edges, small and sliver faces, near faces and overlapping bodies against the element size, located",
     ).short("Check"),
     ready(
         "mesh.surface.check",
