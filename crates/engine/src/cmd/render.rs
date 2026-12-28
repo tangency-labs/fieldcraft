@@ -423,8 +423,13 @@ mod tests {
         assert_eq!(number(12345.678), "12346");
         assert_eq!(number(-0.0001234), "-0.0001234");
         assert_eq!(number(f64::NAN), "–");
-        assert_eq!(picture_path("/a/b/clip.mp4", 7), "/a/b/clip_00007.png");
-        assert_eq!(ffmpeg("/a/it's.gif", 10), "ffmpeg -framerate 10 -i '/a/it'\\''s_%05d.png' '/a/it'\\''s.gif'");
+        assert_eq!(picture_path("/a/b/clip.mp4", 7), std::path::Path::new("/a/b").join("clip_00007.png").to_string_lossy());
+        #[cfg(unix)]
+        assert_eq!(picture_path(r"out\run/clip.mp4", 0), r"out\run/clip_00000.png");
+        assert_eq!(
+            ffmpeg("/a/it's.gif", 10),
+            format!("ffmpeg -framerate 10 -i '/a{}it'\\''s_%05d.png' '/a/it'\\''s.gif'", std::path::MAIN_SEPARATOR),
+        );
         assert!(ffmpeg("/a/clip.png", 12).ends_with("'/a/clip.mp4'"));
     }
 }
