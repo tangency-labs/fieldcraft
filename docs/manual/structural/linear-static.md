@@ -270,7 +270,7 @@ The reply (in the display units):
 |---|---|
 | `step`, `dofs`, `equations`, `factor_entries` | the step, its unknowns, the free ones solved for, the factor's entries |
 | `max_displacement` | `{node, value}`: the largest displacement magnitude |
-| `max_von_mises` | `{node, value}`: the largest nodal von Mises stress |
+| `max_von_mises` | `{node, value}`: the largest nodal von Mises stress; null in a model of beams alone, which have section forces and no stress at their nodes. Beside other elements a warning says that the beams are left out |
 | `applied_total`, `reaction_total` | force sums along X, Y, Z (moments excluded); a component below 10⁻⁹ of the sum of the terms' magnitudes is set to 0 |
 | `reference_points` | per coupled reference point: `name`, `label`, `displacement` (3 translations, 3 rotations), `reaction` (forces, moments) |
 | `max_temperature` | coupled steps: `{node, value}` |
@@ -285,7 +285,8 @@ stresses; per beam end forces. `solve.probe` reads them at nodes (`nodes`, `set`
 nodes to points `at`) with the principal stresses, and with `elements` per element.
 `results.contour` draws `displacement`, `displacement_x/y/z`, `von_mises`,
 `max/mid/min_principal` and `stress_xx` … `stress_yz`; `results.reactions` sums reaction forces
-and moments over sets about a point; `results.export.vtu` writes displacement, rotation, reaction,
+and moments over sets about a point, with the moments held rotations carry, and lists the supports held at
+a reference point, which are in the total; `results.export.vtu` writes displacement, rotation, reaction,
 stress and von Mises for ParaView.
 
 ### The deformed shape of beams

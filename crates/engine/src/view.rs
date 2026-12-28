@@ -501,6 +501,9 @@ pub struct Shown {
     pub contour: Option<(String, (u32, f64), (u32, f64))>,
     /// The beam quantity drawn, its smallest and largest value and their unit (display units).
     pub beams: Option<(String, f64, f64, String)>,
+    /// Its smallest and largest value as the display system shows them, and their unit (`contour`
+    /// is in SI; a result read from a file has no units and leaves this out).
+    pub contour_shown: Option<([f64; 2], Option<String>)>,
     /// Bodies that could not be tessellated for display.
     pub failed: Vec<String>,
     /// Definitions whose symbols are a sample (`Clamp: 400 of 12000 nodes`).
@@ -763,6 +766,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
             if let Some(c) = &fp.contour {
                 let cell = |(k, v): (usize, f64)| (u32::try_from(k).unwrap_or(u32::MAX), v);
                 shown.contour = Some((c.field.id().to_string(), cell(c.min), cell(c.max)));
+                shown.contour_shown = Some(([c.min.1, c.max.1].map(|v| c.field.shown(result, v, s.units())), c.field.unit(result, s.units())));
             }
             crate::flow::draw(&fp, &mut scene, &crate::flow::FlowColors { stops: &p.contour, over: p.contour_over, plain: p.streamline });
             bounds.union(fp.bounds());
@@ -873,6 +877,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
             }
             None => view.bands(min.1, max.1),
         };
+        shown.contour_shown = Some(([extrema.0.1, extrema.1.1].map(|v| field.shown(result, v, s.units())), field.unit(result, s.units())));
         if field == crate::results::Field::SafetyFactor {
             crate::results::safety_factor_plot_values(&mut values, &mut bands);
         } else if field.is_fatigue() {

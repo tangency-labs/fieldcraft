@@ -857,6 +857,8 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
             ("/about", Dim::Length),
             ("/sets/*/force", Dim::Force),
             ("/sets/*/moment", Dim::Moment),
+            ("/reference_points/*/force", Dim::Force),
+            ("/reference_points/*/moment", Dim::Moment),
             ("/total/force", Dim::Force),
             ("/total/moment", Dim::Moment),
             ("/applied", Dim::Force),
