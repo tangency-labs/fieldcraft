@@ -1,5 +1,6 @@
 //! The command registry. Each area has its own module; [`ALL`] lists every command.
 
+mod beam_diagram;
 mod block;
 pub(crate) mod bond_find;
 mod cells;
@@ -345,6 +346,7 @@ pub static ALL: &[CommandSpec] = &[
     results::SURFACE,
     results::STREAMLINES,
     results::REACTIONS,
+    beam_diagram::DIAGRAM,
     fluid_measure::MEASURE,
     fluid_exchanger::ENERGY,
     fluid_exchanger::EXCHANGER,

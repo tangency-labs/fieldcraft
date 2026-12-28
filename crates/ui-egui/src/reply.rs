@@ -371,6 +371,7 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
             "mesh.quality" => quality(ui, t, &reply.value, app.session.units(), &mut acts),
             "mesh.check.duplicates" => duplicates(ui, t, &reply.value),
             "results.sparameters" => crate::sparameters::show(ui, t, &reply.value, app.session.units()),
+            "results.beam.diagram" => beam_forces(ui, t, &reply.value, app.session.units()),
             "model.fluid_region.check" => fluid_check(ui, t, &reply.value),
             "geometry.defeature.propose" => defeature_list(ui, t, &reply.value, app.session.units(), &mut acts),
             "geometry.features" => {
@@ -1544,6 +1545,60 @@ fn grid_tables(
 const DUPLICATE_COUNTS: [(&str, &str); 4] =
     [("coincident", "Coincident nodes"), ("duplicate_elements", "Duplicate elements"), ("cracks", "Crack faces"), ("free_edges", "Free edges")];
 
+/// The section forces along the members of `results.beam.diagram`: each member's extremes and where they are, as
+/// its points are too many to read here (the command's CSV file has them all).
+fn beam_forces(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: &DisplaySystem) {
+    let members = v.get("members").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    if let Some(step) = v.get("step").and_then(Value::as_str) {
+        kit::row(ui, "Step", |ui| kit::text(ui, step, kit::Text::Cell));
+    }
+    if let Some(path) = v.get("path").and_then(Value::as_str) {
+        kit::row(ui, "CSV file", |ui| kit::text(ui, path, kit::Text::Cell));
+    }
+    for (i, m) in members.iter().take(MAX_ROWS).enumerate() {
+        let (title, rows) = beam_member(m, units);
+        kit::section(ui, egui::Id::unique(("fc_beam_member", i)), &title, i == 0, |ui| {
+            for (name, text) in &rows {
+                kit::row(ui, name, |ui| kit::text(ui, text, kit::Text::Cell));
+            }
+        });
+    }
+    more(ui, t, members.len());
+}
+
+/// One member's title, and per force its smallest and largest value along it with the distances from the
+/// member's start (one value when the force is the same all along).
+fn beam_member(m: &Value, units: &DisplaySystem) -> (String, Vec<(String, String)>) {
+    let shown = |x: f64, q: Quantity| {
+        let text = crate::describe::quantity(sig3(x));
+        unit(q, Some(units)).map_or(text.clone(), |u| format!("{text} {u}"))
+    };
+    let elements = m["elements"].as_array().map_or(0, Vec::len) as u64;
+    let node = |i: usize| m["nodes"].get(i).and_then(scalar).unwrap_or_default();
+    let length = shown(m["length"].as_f64().unwrap_or(f64::NAN), Quantity::Length);
+    let title = format!("{}, node {} to node {}, {length}", plural(elements, "element"), node(0), node(1));
+    let rows = ["N", "V_y", "V_z", "T", "M_y", "M_z"].into_iter().filter_map(|name| {
+        let q = if matches!(name, "T" | "M_y" | "M_z") { Quantity::Moment } else { Quantity::Force };
+        let end = |side: &str| {
+            let e = &m["extremes"][name][side];
+            Some((e["value"].as_f64()?, e["s"].as_f64()?))
+        };
+        let (low, high) = (end("min")?, end("max")?);
+        let at = |(value, s): (f64, f64)| format!("{} at {}", shown(value, q), shown(s, Quantity::Length));
+        let text = if low.0 == high.0 { shown(low.0, q) } else { format!("{}, {}", at(low), at(high)) };
+        Some((name.to_string(), text))
+    });
+    let axis = |i: usize| {
+        let v = m["axes"].get(i).and_then(|a| serde_json::from_value::<[f64; 3]>(a.clone()).ok())?;
+        Some(format!("({})", v.map(|x| crate::describe::quantity(sig3(x))).join(", ")))
+    };
+    let axes = axis(1).zip(axis(2)).map(|(y, z)| {
+        let turn = if m["axes_turn"] == true { " at the start; they turn along the member" } else { "" };
+        ("Section axes".to_string(), format!("y {y}, z {z}{turn}"))
+    });
+    (title, rows.chain(axes).collect())
+}
+
 /// Check Duplicates' report: every count, zero as 0, the free faces and the tolerance, then
 /// each list found, one finding a line (a coincident pair and how far apart, on one line).
 fn duplicates(ui: &mut egui::Ui, t: &Tokens, v: &Value) {
@@ -2312,6 +2367,30 @@ mod tests {
         app.set_default_units(other(&app));
         let read = app.reply.as_ref().map(|r| (r.command.as_str(), r.value.get("kept").is_some()));
         assert_eq!(read, Some(("model.check", false)), "the check was not read again");
+    }
+
+    /// A member's row says its elements, nodes and length, and each force's extremes with where they are.
+    #[test]
+    fn beam_forces_are_shown_by_their_extremes() {
+        let mut session = fieldcraft_engine::Session::default();
+        session.execute("model.units", &json!({"system": "mm-t-s-N-MPa"})).unwrap();
+        let units = session.units();
+        let zero = json!({"min": {"value": 0.0, "s": 0.0, "element": 1}, "max": {"value": 0.0, "s": 0.0, "element": 1}});
+        let v = json!({"members": [{
+            "elements": [1, 2, 3], "nodes": [1, 4], "length": 1200.0, "axes": [[1, 0, 0], [0, 1, 0], [0, 0, 1]], "axes_turn": false,
+            "extremes": {"N": zero, "V_y": zero, "V_z": {"min": {"value": -900.0, "s": 0.0, "element": 1}, "max": {"value": 900.0, "s": 1200.0, "element": 3}},
+                         "T": zero, "M_y": {"min": {"value": -270_000.0, "s": 600.0, "element": 2}, "max": {"value": 0.0, "s": 0.0, "element": 1}}, "M_z": zero}
+        }]});
+        let (title, rows) = beam_member(&v["members"][0], units);
+        assert_eq!(title, "3 elements, node 1 to node 4, 1,200 mm");
+        let row = |name: &str| rows.iter().find(|(k, _)| k == name).unwrap().1.clone();
+        assert_eq!(row("V_z"), "−900 N at 0 mm, 900 N at 1,200 mm");
+        assert_eq!(row("M_y"), "−270,000 N·mm at 600 mm, 0 N·mm at 0 mm");
+        assert_eq!((rows.len(), row("T")), (7, "0 N·mm".to_string()));
+        assert_eq!(row("Section axes"), "y (0, 1, 0), z (0, 0, 1)");
+        let mut bent = v["members"][0].clone();
+        bent["axes_turn"] = json!(true);
+        assert!(beam_member(&bent, units).1[6].1.ends_with("at the start; they turn along the member"));
     }
 
     /// A CAD file's import notes are counted on the status line, never quoted there (#1480).

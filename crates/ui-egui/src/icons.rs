@@ -150,6 +150,7 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     ("solve.probe", "inspect", ACCENT),
     ("results.difference", "cut", ACCENT),
     ("model.section.compute", "compute", ACCENT),
+    ("results.beam.diagram", "curvature_comb", ACCENT),
     // Time stepping, until an implicit dynamic icon of FieldCraft's own is drawn in the icon library.
     ("model.step.implicit_dynamic", "timeline_play", ACCENT),
     ("solve.implicit_dynamic", "timeline_play", ACCENT),
