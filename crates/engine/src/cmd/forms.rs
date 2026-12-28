@@ -4825,6 +4825,15 @@ pub const RESULTS_PATH: &[Field] = &[
     int("mode", "Mode", 1, 1_000_000).help("Frequency results only; empty means mode 1."),
     path("path", "CSV file", true).help("Optional distance,x,y,z,value CSV in display units; gaps have empty values."),
 ];
+pub const RESULTS_BEAM_DIAGRAM: &[Field] = &[
+    SOLVED,
+    reference("set", "Set", C::Set).help("Only this set's beams.").hint("every beam"),
+    labels("elements", "Elements", LabelOf::Element).help("Beam element labels, instead of a set."),
+    int("stations", "Points per element", 2, 101)
+        .help("Evenly spaced along each element, both ends included; peaks of the bending moments are added.")
+        .def("5"),
+    path("path", "CSV file", true).help("Optional table in display units, a row per point: member,element,s,x,y,z,N,V_y,V_z,T,M_y,M_z."),
+];
 pub const RESULTS_FATIGUE: &[Field] = &[
     SOLVED,
     reference("set", "Set", C::Set).help("Summarise over this set's nodes only (to leave out a support's singular stress, say).").hint("every node"),
@@ -5097,6 +5106,7 @@ mod tests {
         "no saved view",
         "cannot be subtracted",
         "no render",
+        "no beam elements",
     ];
 
     /// Fill top-level required names (a fresh one) and references (the first existing item).
