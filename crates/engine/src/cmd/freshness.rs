@@ -28,6 +28,14 @@ pub(crate) struct Freshness {
     outdated: Vec<OutdatedMesh>,
 }
 
+/// The exact operation and targets offered after a duplicate check.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CrackRemesh {
+    pub bodies: Vec<String>,
+    pub command: String,
+    pub params: Value,
+}
+
 /// These runs size and mesh each selected body independently. All other multi-body runs
 /// may share a constraint, a size field, nodes or a surface triangulation.
 fn independent(id: &str, p: &Value) -> bool {
@@ -117,8 +125,47 @@ impl Session {
         self.mesher_at(index)
     }
 
+    /// Resolve the complete list of cracked elements against the current mesh. Prefer a
+    /// joint operation covering more of the reported bodies, then the most recent run.
+    pub fn crack_remesh(&self, elements: &[u32]) -> Option<CrackRemesh> {
+        let tags = self.model.classification();
+        let mut cracked = BTreeSet::new();
+        for label in elements {
+            let region = tags.elements().get(label)?.region?;
+            cracked.insert(tags.entity(region)?.body.as_str());
+        }
+        if cracked.is_empty() {
+            return None;
+        }
+        let history = self.mesh_history();
+        let blocked: BTreeSet<_> = history.outdated.iter().filter(|d| d.remesh.is_none()).map(|d| d.body.as_str()).collect();
+        let mut best = None;
+        let mut seen = BTreeSet::new();
+        for &body in &cracked {
+            let Some(&i) = history.active.get(body) else { continue };
+            if blocked.contains(body) || !seen.insert(i) {
+                continue;
+            }
+            let Some((command, mut params)) = self.mesher_at(i) else { continue };
+            let bodies = if independent(&command, &params) {
+                select_body(&mut params, body);
+                vec![body.to_owned()]
+            } else {
+                let Ok(group) = replay_targets(self, &history.active, i) else { continue };
+                group
+            };
+            if bodies.iter().any(|b| !cracked.contains(b.as_str()) || blocked.contains(b.as_str())) {
+                continue;
+            }
+            let rank = (bodies.len(), i);
+            if best.as_ref().is_none_or(|(previous, _)| rank > *previous) {
+                best = Some((rank, CrackRemesh { bodies, command, params }));
+            }
+        }
+        best.map(|(_, run)| run)
+    }
+
     /// A warning's original operation, or the first safe outstanding operation for Activity.
-    /// Keep the last-run shortcut for e.g. a duplicate check finding a crack.
     pub fn remesh_for(&self, body: Option<&str>) -> Result<(String, Value)> {
         let history = self.mesh_history();
         let mut blocked = None;
@@ -129,18 +176,15 @@ impl Session {
             }
             let i = d.mesher_index;
             let Some((id, mut p)) = self.mesher_at(i) else { continue };
-            if independent(&id, &p)
-                && let Some(o) = p.as_object_mut()
-            {
-                o.remove("bodies");
-                o.insert("body".into(), json!(d.body));
+            if independent(&id, &p) {
+                select_body(&mut p, &d.body);
             }
             return Ok((id, p));
         }
         if body.is_none()
             && history.outdated.is_empty()
             && let Some(i) = history.active.values().max()
-            && replay_blocker(self, &history.active, *i).is_none()
+            && replay_targets(self, &history.active, *i).is_ok()
             && let Some(run) = self.mesher_at(*i)
         {
             return Ok(run);
@@ -149,21 +193,28 @@ impl Session {
     }
 }
 
-fn replay_blocker(s: &Session, active: &BTreeMap<String, usize>, i: usize) -> Option<&'static str> {
+fn select_body(p: &mut Value, body: &str) {
+    if let Some(o) = p.as_object_mut() {
+        o.remove("bodies");
+        o.insert("body".into(), json!(body));
+    }
+}
+
+fn replay_targets(s: &Session, active: &BTreeMap<String, usize>, i: usize) -> std::result::Result<Vec<String>, &'static str> {
     let changed = "The original group has changed. Select the bodies and meshing method explicitly";
-    let Some((id, p)) = s.journal.get(i) else { return Some(changed) };
-    let Ok(p) = parameters(s, id, p) else { return Some(changed) };
-    let Ok(now) = journal_targets(s, id, &p) else { return Some(changed) };
+    let (id, p) = s.journal.get(i).ok_or(changed)?;
+    let p = parameters(s, id, p).map_err(|_| changed)?;
+    let now = journal_targets(s, id, &p).map_err(|_| changed)?;
     if now.is_empty() || now.iter().any(|b| active.get(b) != Some(&i)) || s.journal_header.mesh_targets.get(&i).is_some_and(|then| *then != now) {
-        return Some(changed);
+        return Err(changed);
     }
     if id == "mesh.plan.apply" && !super::plan::replay_cuts_are_local(s, &p).unwrap_or(false) {
-        return Some("A plan cut name matches a partition outside its body. Resolve the name conflict before remeshing");
+        return Err("A plan cut name matches a partition outside its body. Resolve the name conflict before remeshing");
     }
     if id == "mesh.shell" && s.model.seeds().iter().any(|seed| now.contains(&seed.on.body)) {
-        return Some("Clear the seeds on the selected bodies before shell meshing");
+        return Err("Clear the seeds on the selected bodies before shell meshing");
     }
-    None
+    Ok(now)
 }
 
 /// Parameters are already in geometry units. Mirrors also read model coordinates and datums.
@@ -494,7 +545,7 @@ fn evaluate(s: &Session) -> Freshness {
             continue;
         }
         let shared = shared.into_iter().collect::<Vec<_>>();
-        let blocked = if joint { replay_blocker(s, &out.active, i) } else { None };
+        let blocked = if joint { replay_targets(s, &out.active, i).err() } else { None };
         let group = (joint && blocked.is_none()).then(|| Arc::<[String]>::from(names.clone()));
         let place = crate::catalogue::entry_of(id).map_or_else(|| id.clone(), |e| format!("{} › {}", e.tab.label(), e.label));
         for b in names.iter().filter(|b| out.active.get(*b) == Some(&i)) {

@@ -295,6 +295,25 @@ fn overridden_face_seed_is_inert_until_an_edge_is_cleared() {
 }
 
 #[test]
+fn crack_replay_never_expands_to_an_unreported_body() {
+    let (_dir, mut s) = two_boxes();
+    s.execute("mesh.hex.generate", &json!({"size":5})).unwrap();
+    let one = s.model.body_elements("Box.1")[0];
+    assert!(s.crack_remesh(&[one]).is_none(), "a joint run also replaces Box.2");
+    let both = [one, s.model.body_elements("Box.2")[0]];
+    assert_eq!(s.crack_remesh(&both).unwrap().bodies, ["Box.1", "Box.2"]);
+    generate(&mut s, "Box.2");
+    assert!(s.crack_remesh(&[one]).is_none(), "the joint run would overwrite a newer mesh");
+    assert!(s.crack_remesh(&[one, u32::MAX]).is_none());
+    s.execute("mesh.tet.generate", &json!({"meshing":{"type":"independent"},"size":5})).unwrap();
+    let one = s.model.body_elements("Box.1")[0];
+    let run = s.crack_remesh(&[one]).unwrap();
+    assert_eq!(run.bodies, ["Box.1"]);
+    assert_eq!(run.params["body"], "Box.1");
+    assert!(run.params.get("bodies").is_none());
+}
+
+#[test]
 fn explicit_tet_grading_and_independent_selection() {
     let (_dir, mut s) = two_boxes();
     s.execute("mesh.tet.generate", &json!({"meshing":{"type":"independent"},"grading":0.5,"size":5})).unwrap();
