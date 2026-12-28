@@ -923,11 +923,12 @@ pub fn deformation_unit(r: &StepResult, display: &DisplaySystem) -> f64 {
 
 /// The deformation scale `view` draws `r` with, as it is shown (the view's, or the automatic
 /// one, [`auto_scale`], for a model `size` across in metres): the displacement drawn is the SI
-/// one times this and [`deformation_unit`].
-pub fn shown_scale(view: &ResultsView, r: &StepResult, pick: Pick, size: f64, display: &DisplaySystem) -> f64 {
+/// one times this and [`deformation_unit`]. `model` has the beams, which can move most between their nodes: `None`
+/// for a stale result, whose beams are drawn straight.
+pub fn shown_scale(view: &ResultsView, model: Option<&Model>, r: &StepResult, pick: Pick, size: f64, display: &DisplaySystem) -> f64 {
     view.scale.unwrap_or_else(|| {
         let unit = deformation_unit(r, display);
-        if unit > 0.0 { auto_scale(r, pick, size) / unit } else { 0.0 }
+        if unit > 0.0 { auto_scale(r, pick, size, model.map_or(0.0, |m| crate::beam_shape::largest(m, r, pick))) / unit } else { 0.0 }
     })
 }
 
@@ -1094,8 +1095,9 @@ pub fn true_scale(r: &StepResult) -> bool {
 
 /// The automatic deformation scale of `r` at `pick` on a model `size` across (its bounding box
 /// diagonal): 1 for a [`true_scale`] result, else the factor that draws the largest
-/// displacement [`AUTO_FRACTION`] of the size; 0 when nothing moves.
-pub fn auto_scale(r: &StepResult, pick: Pick, size: f64) -> f64 {
+/// displacement [`AUTO_FRACTION`] of the size; 0 when nothing moves. `between` is the largest between
+/// the nodes ([`crate::beam_shape::largest`]).
+pub fn auto_scale(r: &StepResult, pick: Pick, size: f64, between: f64) -> f64 {
     if true_scale(r) {
         return 1.0;
     }
@@ -1105,6 +1107,7 @@ pub fn auto_scale(r: &StepResult, pick: Pick, size: f64) -> f64 {
         }
         _ => displacements(r, pick).map_or(0.0, |u| u.iter().map(|v| magnitude(*v)).filter(|m| m.is_finite()).fold(0.0, f64::max)),
     };
+    let largest = largest.max(between);
     if largest > 0.0 && size.is_finite() && size > 0.0 { AUTO_FRACTION * size / largest } else { 0.0 }
 }
 
