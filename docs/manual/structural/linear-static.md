@@ -274,6 +274,7 @@ The reply (in the display units):
 | `max_displacement` | `{node, value}`: the largest displacement magnitude |
 | `max_von_mises` | `{node, value}`: the largest nodal von Mises stress; null in a model of beams alone, which have section forces and no stress at their nodes. Beside other elements a warning says that the beams are left out |
 | `applied_total`, `reaction_total` | force sums along X, Y, Z (moments excluded); a component below 10⁻⁹ of the sum of the terms' magnitudes is set to 0 |
+| `ground_total` | with springs or elastic connectors to the ground: the force they hold the model with, which `reaction_total` leaves out; with it the totals balance |
 | `reference_points` | per coupled reference point: `name`, `label`, `displacement` (3 translations, 3 rotations), `reaction` (forces, moments) |
 | `max_temperature` | coupled steps: `{node, value}` |
 | `warnings` | what was ignored or left out (dashpots, plasticity, shells under temperature, balance) |
@@ -288,7 +289,8 @@ nodes to points `at`) with the principal stresses, and with `elements` per eleme
 `results.contour` draws `displacement`, `displacement_x/y/z`, `von_mises`,
 `max/mid/min_principal` and `stress_xx` … `stress_yz`; `results.reactions` sums reaction forces
 and moments over sets about a point, with the moments held rotations carry, and lists the supports held at
-a reference point, which are in the total; `results.export.vtu` writes displacement, rotation, reaction,
+a reference point and the springs and elastic connectors to the ground, which are in the total (their
+forces follow from the stiffnesses as they are now, so with them a changed model is refused until it is solved again); `results.export.vtu` writes displacement, rotation, reaction,
 stress and von Mises for ParaView.
 
 ## Worked example

@@ -469,6 +469,19 @@ fn hidden_where_sections_meet(s: &Session, r: &StaticResult) -> Option<String> {
     ))
 }
 
+/// The force the springs and elastic connectors to the ground hold the model with, which is no
+/// node's reaction; `None` without one.
+fn ground_total(model: &fieldcraft_model::Model, r: &StaticResult) -> Result<Option<[f64; 3]>> {
+    let rows = super::results::ground_rows(model, r, None, [0.0; 3])?;
+    let mut total = [0.0; 3];
+    for row in &rows {
+        for (sum, v) in total.iter_mut().zip(row["force"].as_array().into_iter().flatten()) {
+            *sum += v.as_f64().unwrap_or(0.0);
+        }
+    }
+    Ok((!rows.is_empty()).then_some(total))
+}
+
 fn run_static(s: &mut Session, p: &Value) -> Result<Value> {
     let limits = limits(s, p)?;
     let step = opt::<String>(p, "step")?;
@@ -484,7 +497,8 @@ fn run_static(s: &mut Session, p: &Value) -> Result<Value> {
 
     let hidden = hidden_where_sections_meet(s, &r);
     r.warnings.extend(hidden);
-    let summary = json!({
+    let ground = ground_total(&s.model, &r)?;
+    let mut summary = json!({
         "step": r.step,
         "dofs": r.stats.dofs,
         "equations": r.stats.equations,
@@ -502,6 +516,9 @@ fn run_static(s: &mut Session, p: &Value) -> Result<Value> {
         "max_temperature": r.temperature.as_ref().map(|t| largest(r.nodes.iter().copied().zip(t.iter().copied()))),
         "warnings": warnings_with(&r.warnings, &r.table_ranges, s.units(), "the step's heat conduction: "),
     });
+    if let Some(ground) = ground {
+        summary["ground_total"] = json!(ground);
+    }
     s.store_result(StepResult::Implicit(ImplicitResult::Static(r)));
     Ok(summary)
 }
@@ -578,6 +595,9 @@ fn run_nonlinear(s: &mut Session, p: &Value) -> Result<Value> {
                 })).collect::<Vec<_>>(),
                 "warnings": warnings_with(&r.warnings, &r.table_ranges, s.units(), "the step's heat conduction: "),
             });
+            if let Some(ground) = ground_total(&s.model, &r)? {
+                summary["ground_total"] = json!(ground);
+            }
         }
         s.store_result(StepResult::Implicit(ImplicitResult::Static(r)));
     }

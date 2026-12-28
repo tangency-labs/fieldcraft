@@ -1741,6 +1741,10 @@ fn reactions_table(ui: &mut egui::Ui, r: &Value, plot: &Plot) {
                 .flatten()
                 .map(|p| (format!("{} (reference point)", p["name"].as_str().unwrap_or("?")), vector(&p["force"]), vector(&p["moment"]))),
         )
+        .chain(r["ground"].as_array().into_iter().flatten().map(|g| {
+            let label = format!("{} ({} to the ground)", g["name"].as_str().unwrap_or("?"), g["kind"].as_str().unwrap_or("spring"));
+            (label, vector(&g["force"]), vector(&g["moment"]))
+        }))
         .chain(std::iter::once(("All supports".to_string(), vector(&r["total"]["force"]), vector(&r["total"]["moment"]))))
         .collect();
     let applied = vector(&r["applied"]);
