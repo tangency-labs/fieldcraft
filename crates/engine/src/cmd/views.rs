@@ -74,9 +74,13 @@ fn setup_commands(r: &ResultsSetup) -> Vec<(&'static str, Value)> {
     if let Some(f) = r.frame {
         out.push(("results.frame", json!({"step": r.step, "frame": f})));
     }
-    for (id, p) in
-        [("results.contour", &r.contour), ("results.slice", &r.slice), ("results.surface", &r.surface), ("results.streamlines", &r.streamlines)]
-    {
+    for (id, p) in [
+        ("results.contour", &r.contour),
+        ("results.beam.show", &r.beams),
+        ("results.slice", &r.slice),
+        ("results.surface", &r.surface),
+        ("results.streamlines", &r.streamlines),
+    ] {
         if let Some(p) = p {
             out.push((id, with_step(p)));
         }
@@ -128,6 +132,7 @@ fn capture_results(s: &Session, v: &ResultsView) -> Option<ResultsSetup> {
         contour["range"] = json!({"min": end(v.range_min), "max": end(v.range_max)});
     }
     out.contour = object(contour);
+    out.beams = v.beams.as_ref().and_then(|b| object(json!(b)));
     let length = |m: f64| crate::results::shown(Quantity::Length, m, display);
     let slice = |s: Option<&crate::flow::SliceView>| match s {
         Some(crate::flow::SliceView { oblique: Some(o), .. }) => json!({"origin": o.origin.map(length), "normal": o.normal}),
@@ -247,6 +252,10 @@ fn apply_saved(s: &mut Session, name: &str, restore_camera: bool) -> Result<Valu
     let mut pending = false;
     if let Some(r) = &view.results {
         if s.latest_result(&r.step).is_some() {
+            // A view without beam diagrams shows none, also over a step drawn with them.
+            if let Some(v) = &mut s.results_view {
+                v.beams = None;
+            }
             for (id, params) in setup_commands(r) {
                 if let Err(e) = run_in(s, id, &params, &view.units) {
                     warnings.push(format!("view `{name}`: {id}: {e}"));
