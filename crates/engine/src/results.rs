@@ -757,6 +757,24 @@ impl Field {
         matches!(self, Field::ContactPressure | Field::ContactGap | Field::ContactStatus | Field::ContactShear | Field::ContactSlip)
     }
 
+    /// Whether a beam has it at its nodes: a motion or a temperature. A stress differs over a
+    /// beam's section, so the nodal value there is of the other elements at the node, or of none.
+    pub fn on_beams(self) -> bool {
+        matches!(
+            self,
+            Field::Displacement
+                | Field::DisplacementX
+                | Field::DisplacementY
+                | Field::DisplacementZ
+                | Field::Velocity
+                | Field::VelocityX
+                | Field::VelocityY
+                | Field::VelocityZ
+                | Field::Harmonic(_)
+                | Field::Temperature
+        )
+    }
+
     /// Whether it is a heat transfer quantity.
     pub fn is_thermal(self) -> bool {
         matches!(self, Field::Temperature | Field::HeatFlux)
