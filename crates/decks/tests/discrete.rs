@@ -783,3 +783,97 @@ fn bushing_coincidence_is_relative_to_the_model_size() {
     assert!(nastran::write(&build(1.0)).is_ok());
     assert!(matches!(abaqus::write(&build(1e-16)), Err(Error::Model(e)) if e.to_string().contains("coincident endpoints")));
 }
+
+#[test]
+fn coupled_6x6_stiffness_matrix_is_refused_by_decks_naming_connector() {
+    use fieldcraft_model::{Connector, ConnectorKind};
+
+    let mut m = Model::default();
+    m.add_reference_point("A", ReferencePoint { xyz: [0.0, 0.0, 0.0], label: 1 }).unwrap();
+    let mut mat = [[0.0; 6]; 6];
+    for (i, row) in mat.iter_mut().enumerate() {
+        row[i] = 1000.0;
+    }
+    mat[0][5] = 100.0;
+    mat[5][0] = 100.0;
+    m.add_connector(
+        "coupled_mount",
+        Connector {
+            kind: ConnectorKind::Bushing,
+            first: Target::ReferencePoint("A".into()),
+            second: None,
+            axis: None,
+            axis2: None,
+            stiffness: None,
+            stiffness_matrix: Some(mat),
+            damping: None,
+            stops: Vec::new(),
+        },
+    )
+    .unwrap();
+    m.add_step(Step::new("Static", Procedure::Static {}), None).unwrap();
+
+    for err in [unsupported(abaqus::write(&m)), unsupported(nastran::write(&m)), unsupported(lsdyna::write(&m))] {
+        assert!(err.contains("coupled_mount"), "{err}");
+    }
+
+    // Diagonal-only stiffness_matrix exports through effective_stiffness() in Abaqus and Nastran.
+    let mut diag = [[0.0; 6]; 6];
+    for (i, row) in diag.iter_mut().enumerate() {
+        row[i] = 1000.0;
+    }
+    m.replace_connector(
+        "coupled_mount",
+        Connector {
+            kind: ConnectorKind::Bushing,
+            first: Target::ReferencePoint("A".into()),
+            second: None,
+            axis: None,
+            axis2: None,
+            stiffness: None,
+            stiffness_matrix: Some(diag),
+            damping: None,
+            stops: Vec::new(),
+        },
+    )
+    .unwrap();
+    assert!(abaqus::write(&m).unwrap().contains("*CONNECTOR ELASTICITY"));
+    assert!(nastran::write(&m).unwrap().contains("PBUSH"));
+
+    // Chained bushing carrying rotational support from a grounded diagonal stiffness_matrix bushing
+    // exports cleanly to Abaqus (rot_supported propagation uses effective_stiffness()).
+    m.add_reference_point("B", ReferencePoint { xyz: [0.0, 0.0, 0.0], label: 2 }).unwrap();
+    let mut link = Connector::bushing(Target::ReferencePoint("A".into()), Some(Target::ReferencePoint("B".into())), [0.0; 6], None);
+    link.stiffness = None;
+    link.stiffness_matrix = Some(diag);
+    m.add_connector("chained_mount", link).unwrap();
+    assert!(abaqus::write(&m).unwrap().contains("chained_mount"));
+}
+
+#[test]
+fn connector_stops_are_refused_by_decks_naming_connector() {
+    use fieldcraft_model::{Connector, ConnectorKind, ConnectorStop, NonlinearStatic};
+
+    let mut m = Model::default();
+    m.add_reference_point("A", ReferencePoint { xyz: [0.0, 0.0, 0.0], label: 1 }).unwrap();
+    m.add_connector(
+        "bump_stop",
+        Connector {
+            kind: ConnectorKind::Bushing,
+            first: Target::ReferencePoint("A".into()),
+            second: None,
+            axis: None,
+            axis2: None,
+            stiffness: Some([100.0; 6]),
+            stiffness_matrix: None,
+            damping: None,
+            stops: vec![ConnectorStop { component: 1, min: Some(-0.01), max: Some(0.01), stiffness: 1e6 }],
+        },
+    )
+    .unwrap();
+    m.add_step(Step::new("NL", Procedure::NonlinearStatic(NonlinearStatic::default())), None).unwrap();
+
+    for err in [unsupported(abaqus::write(&m)), unsupported(nastran::write(&m)), unsupported(lsdyna::write(&m))] {
+        assert!(err.contains("bump_stop"), "{err}");
+    }
+}
