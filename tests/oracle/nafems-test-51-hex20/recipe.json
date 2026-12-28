@@ -1,0 +1,14 @@
+[
+ {"command": "mesh.block", "params": {"body": "Beam", "kind": "hex20", "corners": [[0, 0, 0], [10, 0, 0], [10, 2, 0], [0, 2, 0], [0, 0, 2], [10, 0, 2], [10, 2, 2], [0, 2, 2]], "divisions": [5, 1, 1], "edges": [{"corners": [1, 4], "name": "left"}, {"corners": [2, 3], "name": "right"}], "faces": {"5": "side"}}},
+ {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Beam"}]}},
+ {"command": "model.set.create", "params": {"name": "A", "geometry": [{"body": "Beam", "edge": "left"}]}},
+ {"command": "model.set.create", "params": {"name": "B", "geometry": [{"body": "Beam", "edge": "right"}]}},
+ {"command": "model.set.create", "params": {"name": "side", "geometry": [{"body": "Beam", "face": "side"}]}},
+ {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 200000000000.0, "poisson": 0.3}, "density": 8000.0}},
+ {"command": "model.section.create", "params": {"name": "solid", "set": "all", "material": "Steel", "kind": {"type": "solid"}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "pin", "type": "displacement", "target": {"set": "A"}, "values": [0, null, 0, null, null, null]}},
+ {"command": "model.boundary_condition.create", "params": {"name": "roller", "type": "displacement", "target": {"set": "B"}, "values": [null, null, 0, null, null, null]}},
+ {"command": "model.boundary_condition.create", "params": {"name": "side", "type": "displacement", "target": {"set": "side"}, "values": [null, 0, null, null, null, null]}},
+ {"command": "model.step.create", "params": {"name": "Modes", "procedure": {"type": "frequency", "modes": 5}, "boundary_conditions": ["pin", "roller", "side"], "loads": []}},
+ {"command": "solve.frequency", "params": {"step": "Modes"}, "id": "modes"}
+]

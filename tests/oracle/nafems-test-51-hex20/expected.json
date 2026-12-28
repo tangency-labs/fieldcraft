@@ -1,0 +1,72 @@
+{
+ "title": "NAFEMS Test 51 deep simply supported solid beam, free vibration (5 × 1 × 1 hex20)",
+ "kind": "benchmark",
+ "source": "F. Abbassian, D. J. Dawswell, N. C. Knowles, Selected Benchmarks for Natural Frequency Analysis, NAFEMS, 1987, test 51: target results of the mesh of five 20-node bricks (38.821, 88.451, 159.34, 259.20, 307.92 Hz); as reproduced in the DIANA 10.3 verification report, section 3.1, table 3.75",
+ "quantities": [
+  {
+   "id": "f1",
+   "quantity": "frequency of mode 1 (Hz)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/0/frequency"
+   },
+   "value": 38.821,
+   "tolerance": {
+    "relative": 0.02
+   },
+   "reason": "NAFEMS's target for this very mesh, not the converged solution, which does not exist (README); programs differ in the bricks' integration and mass, here full 3 × 3 × 3 and consistent"
+  },
+  {
+   "id": "f2",
+   "quantity": "frequency of mode 2 (Hz)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/1/frequency"
+   },
+   "value": 88.451,
+   "tolerance": {
+    "relative": 0.02
+   },
+   "reason": "NAFEMS's target for this very mesh, not the converged solution, which does not exist (README); programs differ in the bricks' integration and mass, here full 3 × 3 × 3 and consistent"
+  },
+  {
+   "id": "f3",
+   "quantity": "frequency of mode 3 (Hz)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/2/frequency"
+   },
+   "value": 159.34,
+   "tolerance": {
+    "relative": 0.02
+   },
+   "reason": "NAFEMS's target for this very mesh, not the converged solution, which does not exist (README); programs differ in the bricks' integration and mass, here full 3 × 3 × 3 and consistent"
+  },
+  {
+   "id": "f4",
+   "quantity": "frequency of mode 4 (Hz)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/3/frequency"
+   },
+   "value": 259.2,
+   "tolerance": {
+    "relative": 0.02
+   },
+   "reason": "NAFEMS's target for this very mesh, not the converged solution, which does not exist (README); programs differ in the bricks' integration and mass, here full 3 × 3 × 3 and consistent"
+  },
+  {
+   "id": "f5",
+   "quantity": "frequency of mode 5 (Hz)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/4/frequency"
+   },
+   "value": 307.92,
+   "tolerance": {
+    "relative": 0.02
+   },
+   "reason": "NAFEMS's target for this very mesh, not the converged solution, which does not exist (README); programs differ in the bricks' integration and mass, here full 3 × 3 × 3 and consistent"
+  }
+ ]
+}

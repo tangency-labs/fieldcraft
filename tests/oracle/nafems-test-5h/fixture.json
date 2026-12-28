@@ -1,0 +1,17 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "amplitude": {
+      "band": 1.3487639127427941e-11,
+      "value": 0.01348763912742794
+    },
+    "amplitude_exact": {
+      "band": 1.3487639127427941e-11,
+      "value": 0.01348763912742794
+    },
+    "frequency": {
+      "band": 0.000050042650000000004,
+      "value": 42.65
+    }
+  }
+}

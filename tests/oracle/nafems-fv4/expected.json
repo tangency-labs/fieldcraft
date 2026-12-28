@@ -1,0 +1,85 @@
+{
+ "title": "NAFEMS FV4 cantilever with off-centre point masses, free vibration (Euler–Bernoulli beams)",
+ "kind": "benchmark",
+ "source": "F. Abbassian, D. J. Dawswell, N. C. Knowles, Selected Benchmarks for Natural Frequency Analysis, NAFEMS R0015, 1987, test FV4 (1.723, 1.727, 7.413, 9.972, 18.155, 26.957 Hz); as reproduced in the Altair OptiStruct verification manual, OS-V: 0410, 'Cantilever with Off-Center Point Masses'",
+ "quantities": [
+  {
+   "id": "f1",
+   "quantity": "frequency of mode 1 (Hz)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/0/frequency"
+   },
+   "value": 1.723,
+   "tolerance": {
+    "relative": 0.0025
+   },
+   "reason": "targets published to four or five figures; the converged Euler–Bernoulli model differs from them by 0.02, 0.01, 0.01, 0.03, 0.15 and 0.11 % (README), and ten elements are within 0.003 % of convergence"
+  },
+  {
+   "id": "f2",
+   "quantity": "frequency of mode 2 (Hz)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/1/frequency"
+   },
+   "value": 1.727,
+   "tolerance": {
+    "relative": 0.0025
+   },
+   "reason": "targets published to four or five figures; the converged Euler–Bernoulli model differs from them by 0.02, 0.01, 0.01, 0.03, 0.15 and 0.11 % (README), and ten elements are within 0.003 % of convergence"
+  },
+  {
+   "id": "f3",
+   "quantity": "frequency of mode 3 (Hz)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/2/frequency"
+   },
+   "value": 7.413,
+   "tolerance": {
+    "relative": 0.0025
+   },
+   "reason": "targets published to four or five figures; the converged Euler–Bernoulli model differs from them by 0.02, 0.01, 0.01, 0.03, 0.15 and 0.11 % (README), and ten elements are within 0.003 % of convergence"
+  },
+  {
+   "id": "f4",
+   "quantity": "frequency of mode 4 (Hz)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/3/frequency"
+   },
+   "value": 9.972,
+   "tolerance": {
+    "relative": 0.0025
+   },
+   "reason": "targets published to four or five figures; the converged Euler–Bernoulli model differs from them by 0.02, 0.01, 0.01, 0.03, 0.15 and 0.11 % (README), and ten elements are within 0.003 % of convergence"
+  },
+  {
+   "id": "f5",
+   "quantity": "frequency of mode 5 (Hz)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/4/frequency"
+   },
+   "value": 18.155,
+   "tolerance": {
+    "relative": 0.0025
+   },
+   "reason": "targets published to four or five figures; the converged Euler–Bernoulli model differs from them by 0.02, 0.01, 0.01, 0.03, 0.15 and 0.11 % (README), and ten elements are within 0.003 % of convergence"
+  },
+  {
+   "id": "f6",
+   "quantity": "frequency of mode 6 (Hz)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/5/frequency"
+   },
+   "value": 26.957,
+   "tolerance": {
+    "relative": 0.0025
+   },
+   "reason": "targets published to four or five figures; the converged Euler–Bernoulli model differs from them by 0.02, 0.01, 0.01, 0.03, 0.15 and 0.11 % (README), and ten elements are within 0.003 % of convergence"
+  }
+ ]
+}
