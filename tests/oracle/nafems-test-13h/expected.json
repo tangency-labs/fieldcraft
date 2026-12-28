@@ -1,0 +1,33 @@
+{
+ "title": "NAFEMS R0016 Test 13H: simply supported thin plate under a harmonic pressure with 2% Rayleigh damping (MITC4 shells)",
+ "kind": "benchmark",
+ "source": "J. Maguire, D. J. Dawswell, L. Gould, Selected Benchmarks for Forced Vibration, NAFEMS R0016, Test 13H: uniform pressure 100 N/m² · sin ωt, Rayleigh damping α = 0.299 s⁻¹, β = 1.339 × 10⁻³ s; peak displacement 45.42 mm at 2.377 Hz; as reproduced in the Altair OptiStruct verification manual, OS-V: 0340",
+ "quantities": [
+  {
+   "id": "amplitude",
+   "quantity": "largest amplitude of the central deflection in the sweep (m)",
+   "measure": {
+    "from": "sweep",
+    "pointer": "/peak/amplitude"
+   },
+   "value": 0.04542,
+   "tolerance": {
+    "relative": 0.005
+   },
+   "reason": "target published to four figures and equal to the exact thin-plate solution (45.421 mm); 8 × 8 shells on a quarter are 0.2 % below it and 16 × 16 are 0.04 %"
+  },
+  {
+   "id": "frequency",
+   "quantity": "frequency of the largest amplitude (Hz)",
+   "measure": {
+    "from": "sweep",
+    "pointer": "/peak/frequency"
+   },
+   "value": 2.377,
+   "tolerance": {
+    "relative": 0.006
+   },
+   "reason": "the exact solution peaks at 2.376 Hz; the mesh raises the first frequency by 0.4 % (16 × 16: 0.1 %)"
+  }
+ ]
+}
