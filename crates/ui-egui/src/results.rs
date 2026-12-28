@@ -16,7 +16,7 @@ use fieldcraft_engine::flow::FlowPlot;
 use fieldcraft_engine::results::{Field, Kind, Pick, ResultsView, displacements, field_values, range};
 use fieldcraft_engine::{Session, StepResult};
 use fieldcraft_render::contour::{Bands, banded, bands_color, layer_range};
-use fieldcraft_render::{DisplayMesh, Scene, Vec3};
+use fieldcraft_render::{DisplayMesh, Lighting, Scene, Vec3};
 
 use crate::Style;
 use crate::theme::{Tokens, rgb};
@@ -564,7 +564,13 @@ pub fn plot(session: &Session, base: &DisplayMesh, bodies: &[&str], frame: Optio
 pub fn scene(plot: &Plot, style: Style, show: crate::scene::Show, t: &Tokens, session: Option<&fieldcraft_engine::Session>) -> Scene {
     let (style, show) = if show.mesh { (style, show) } else { (Style::Shaded, crate::scene::Show { mesh: true, ..show }) };
     let mut s = crate::scene::build(&plot.display, style, show, t);
-    s.unlit = matches!(plot.result.kind(), Kind::FluidFv(f) if f.normal.is_some());
+    s.lighting = match plot.result.kind() {
+        Kind::FluidFv(f) if f.normal.is_some() => Lighting::Unlit,
+        // A lattice step's part is drawn as it is; its slices and lines carry the flow.
+        Kind::Fluid(_) => Lighting::Lit,
+        _ if plot.contour.is_some() => Lighting::Contour,
+        _ => Lighting::Lit,
+    };
     // Before the section, which cuts a finite-volume step's streamlines too.
     if let Some(flow) = &plot.flow {
         let stops = t.contour_stops();

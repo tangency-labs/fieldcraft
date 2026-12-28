@@ -16,7 +16,7 @@ use fieldcraft_model::ElementKind;
 use fieldcraft_render::contour::{Bands, banded, bands_color};
 use fieldcraft_render::glyphs::{self, GlyphColors, GlyphShow, GlyphView, Glyphs};
 use fieldcraft_render::section::{Plane, clip_scene, mesh_caps, surface_caps};
-use fieldcraft_render::{Aabb3, Camera, DisplayMesh, Orientation, Rgb, Scene, SceneLine, ScenePoint, SceneTri, SurfaceTri, Vec3};
+use fieldcraft_render::{Aabb3, Camera, DisplayMesh, Lighting, Orientation, Rgb, Scene, SceneLine, ScenePoint, SceneTri, SurfaceTri, Vec3};
 use serde_json::Value;
 
 use crate::results::{Kind, deformation_unit, displacements, shown_scale};
@@ -275,6 +275,7 @@ fn surface_scene_tris<'a>(display: &'a DisplayMesh, mesh_faces: bool, p: &'a Pal
         normal: d.normal,
         color: surface_color(display, d.body, mesh_faces, p),
         normals: d.normals,
+        plain: false,
     })
 }
 
@@ -286,6 +287,7 @@ pub fn context_tris<'a>(display: &'a DisplayMesh, p: &'a Palette) -> impl Iterat
         normal: d.normal,
         color: display.context_color(d.body, p.geometry),
         normals: d.normals,
+        plain: true,
     })
 }
 
@@ -331,7 +333,9 @@ pub fn cut_scene(scene: &mut Scene, s: &Session, drawn: &DisplayMesh, show: Show
             None => scene.tris.extend(caps.iter().map(|c| SceneTri::flat(c.positions(), plane.normal, p.element(c.kind)))),
         }
         let sampled = drawn.tris.iter().filter(|t| t.element >= crate::results::GRID_LABELS).map(|t| t.p);
-        scene.tris.extend(surface_caps(sampled, plane).into_iter().map(|t| SceneTri::flat(t, plane.normal, shade_cap(p.no_result))));
+        scene.tris.extend(
+            surface_caps(sampled, plane).into_iter().map(|t| SceneTri { plain: true, ..SceneTri::flat(t, plane.normal, shade_cap(p.no_result)) }),
+        );
     }
     if show.geometry {
         for body in 0..drawn.bodies {
@@ -340,7 +344,9 @@ pub fn cut_scene(scene: &mut Scene, s: &Session, drawn: &DisplayMesh, show: Show
             }
             let color = surface_color(drawn, body, mesh_faces, p);
             let tris = drawn.surface_tris.iter().filter(|t| t.body == body).map(|t| t.p);
-            scene.tris.extend(surface_caps(tris, plane).into_iter().map(|t| SceneTri::flat(t, plane.normal, shade_cap(color))));
+            scene
+                .tris
+                .extend(surface_caps(tris, plane).into_iter().map(|t| SceneTri { plain: true, ..SceneTri::flat(t, plane.normal, shade_cap(color)) }));
         }
     }
 }
@@ -768,7 +774,11 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         drawn = drawn.without_elements(&f.cells);
     }
     let mut scene = model_scene(s, &drawn, p);
-    scene.unlit = fv.is_some_and(|f| f.normal.is_some());
+    // A flat flow model is shown in its own colours.
+    let flat = fv.is_some_and(|f| f.normal.is_some());
+    if flat {
+        scene.lighting = Lighting::Unlit;
+    }
     let contour = view.contour.and_then(|field| {
         if field.needs_current_solve() && !s.latest_result(&view.step).is_some_and(|(_, current)| current) {
             return None;
@@ -813,6 +823,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         }
         let at = |label: u32| nodes.binary_search(&label).ok().and_then(|i| values.get(i).copied()).unwrap_or(f64::NAN);
         let color = |band: Option<u32>| band.map_or(p.no_result, |k| bands_color(&p.contour, p.contour_over, &bands, k));
+        scene.lighting = if flat { Lighting::Unlit } else { Lighting::Contour };
         scene.tris.clear();
         for tri in &drawn.tris {
             banded(tri.p, tri.nodes.map(at), tri.normal, &bands, &color, &mut scene.tris);
@@ -1429,6 +1440,51 @@ pub fn render_png(s: &Session, at: &Orientation, w: usize, h: usize, p: &Palette
 #[cfg(test)]
 mod tests {
     use fieldcraft_render::StandardView;
+
+    /// However a contour's face is turned, its colour is still closer to its own swatch in the
+    /// legend than to any other, up to the most bands a legend has, in either colour map (distance
+    /// in CIELAB, D65).
+    #[test]
+    fn a_shaded_contour_keeps_its_legends_colours() {
+        let lab = |c: [f64; 3]| -> [f64; 3] {
+            let [r, g, b] = c.map(|u| if u <= 0.04045 { u / 12.92 } else { ((u + 0.055) / 1.055).powf(2.4) });
+            let f = |t: f64| if t > (6.0f64 / 29.0).powi(3) { t.cbrt() } else { t * (29.0f64 / 6.0).powi(2) / 3.0 + 4.0 / 29.0 };
+            let x = f((0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047);
+            let y = f(0.2126 * r + 0.7152 * g + 0.0722 * b);
+            let z = f((0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883);
+            [116.0 * y - 16.0, 500.0 * (x - y), 200.0 * (y - z)]
+        };
+        let apart = |a: [f64; 3], b: [f64; 3]| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt();
+        let eye = Vec3::new(0.0, 0.0, 1.0);
+        let p = Palette::LIGHT;
+        let counts = crate::results::MIN_BANDS..=crate::results::MAX_BANDS;
+        // A signed field gets one band more than asked for when its range is symmetric.
+        let lows = [(0.0, false), (-1.0, true), (-0.5, true)];
+        for (asked, (low, diverging)) in counts.flat_map(|n| lows.map(|low| (n, low))) {
+            let mut bands = Bands::new(low, 1.0, asked);
+            (bands.over, bands.clipped_below) = (true, diverging);
+            if diverging {
+                bands = bands.centred();
+            }
+            let count = bands.count;
+            let part = |c: Rgb| [c.0, c.1, c.2].map(|v| f64::from(v) / 255.0);
+            let swatches: Vec<[f64; 3]> =
+                (0..=bands.under_band().unwrap_or(count)).map(|k| part(bands_color(&p.contour, p.contour_over, &bands, k))).collect();
+            for (k, own) in swatches.iter().enumerate() {
+                // From facing the eye to edge-on, as a pixel's whole levels hold it.
+                for step in 0..=200 {
+                    let facing = 1.0 - f64::from(step) / 200.0;
+                    let n = Vec3::new((1.0 - facing * facing).sqrt(), 0.0, facing);
+                    let drawn = lab(Lighting::Contour.color(n, eye, *own).map(|c| (c * 255.0).round() / 255.0));
+                    let nearest =
+                        (0..swatches.len()).min_by(|a, b| apart(drawn, lab(swatches[*a])).total_cmp(&apart(drawn, lab(swatches[*b])))).unwrap();
+                    assert_eq!(nearest, k, "band {k} of {count} from {low}, facing {facing}");
+                }
+                // Facing the eye it is the swatch itself.
+                assert_eq!(Lighting::Contour.color(eye, eye, *own), *own);
+            }
+        }
+    }
     use serde_json::json;
 
     use super::*;

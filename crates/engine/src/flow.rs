@@ -1526,6 +1526,7 @@ pub(crate) mod tests {
             normal: Vec3::X,
             color: Rgb(1, 2, 3),
             normals: None,
+            plain: false,
         };
         let mut scene = Scene { tris: vec![tri(5.0), tri(500.0)], ..Scene::default() };
         let stops = [Rgb(0, 0, 255), Rgb(255, 0, 0)];
