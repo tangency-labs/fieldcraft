@@ -48,6 +48,9 @@ pub const FIND: CommandSpec = CommandSpec {
     run: find,
 };
 
+/// Bodies triangulated together (in parallel) before their pairs are searched.
+const SURFACES_AT_ONCE: usize = 16;
+
 /// The bodies to search: `bodies`, or every body of the design but the cells of a partitioned
 /// body (their cut faces are where the cells already are one). Cells named in `bodies` are
 /// searched, but not bonded with `create`: the grid solve refuses a cell.
@@ -78,24 +81,96 @@ fn find(s: &mut Session, p: &Value) -> Result<Value> {
     // The design is shared, so the model can take the bonds while its bodies are read.
     let design = s.design.clone();
     let shapes = bodies(design.as_deref(), s, p, create)?;
-    let mut surfaces = Vec::with_capacity(shapes.len());
-    let mut chordal = Vec::with_capacity(shapes.len());
-    let mut cells = Vec::with_capacity(shapes.len());
+    let n = shapes.len();
+    let mut chordal = Vec::with_capacity(n);
+    let mut diagonals = Vec::with_capacity(n);
+    let mut boxes = Vec::with_capacity(n);
     for shape in &shapes {
         let diagonal = crate::units::geometry_length(shape.size()?);
         if !(diagonal > 0.0 && diagonal.is_finite()) {
             return Err(EngineError::Params(format!("body `{}` has no size", short(&shape.name))));
         }
-        let tolerance = default_chordal(diagonal)?;
-        chordal.push(tolerance);
-        let surface = super::static_grid::surface(shape, tolerance)?;
-        cells.push(default_cells(&surface, diagonal)?);
-        surfaces.push(surface);
+        chordal.push(default_chordal(diagonal)?);
+        diagonals.push(diagonal);
+        let m = shape.measure()?;
+        boxes.push((crate::units::geometry_point(m.bbox_min), crate::units::geometry_point(m.bbox_max)));
     }
     let of = |body: usize| chordal.get(body).copied().unwrap_or(0.0);
     let tolerance = |first: usize, second: usize| asked.unwrap_or_else(|| fieldcraft_fcm_step::bond_tolerance(of(first), of(second)));
-    let refs: Vec<_> = surfaces.iter().collect();
-    let pairs = fieldcraft_fcm_step::touching_pairs(&refs, tolerance, of)?;
+    // Pair by pair, each body's surface triangulated once (bodies whose boxes come within the
+    // tolerance of no other's are never triangulated) and let go after its last pair: a body's
+    // triangulation at the grid solve's tolerance is fine, and the bodies of an assembly are
+    // many (#2037). The search of a pair is the one of all the bodies for that pair.
+    let mut partners: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut left = vec![0usize; n];
+    for b in 0..n {
+        for a in 0..b {
+            let (Some(&(lo_a, hi_a)), Some(&(lo_b, hi_b))) = (boxes.get(a), boxes.get(b)) else { continue };
+            let reach = tolerance(a, b);
+            if (0..3).all(|k| lo_a[k] <= hi_b[k] + reach && lo_b[k] <= hi_a[k] + reach) {
+                if let Some(list) = partners.get_mut(b) {
+                    list.push(a);
+                }
+                for body in [a, b] {
+                    if let Some(count) = left.get_mut(body) {
+                        *count += 1;
+                    }
+                }
+            }
+        }
+    }
+    let mut kept: Vec<Option<fieldcraft_mesh::surface::BoundarySurface>> = (0..n).map(|_| None).collect();
+    let mut cells: Vec<Option<(f64, f64)>> = vec![None; n];
+    let mut pairs: std::collections::BTreeMap<(usize, usize), fieldcraft_fcm_step::Pair> = std::collections::BTreeMap::new();
+    // One budget of looks and face pairs for every pair's search, as for one search of all the
+    // bodies.
+    let mut budget = fieldcraft_fcm::TouchBudget::default();
+    for block in (0..n).step_by(SURFACES_AT_ONCE) {
+        // The bodies of this block that have a pair, triangulated together.
+        let todo: Vec<usize> = (block..(block + SURFACES_AT_ONCE).min(n)).filter(|&b| left.get(b).is_some_and(|&c| c > 0)).collect();
+        let made = fieldcraft_parallel::map(todo.len(), |k| -> Result<(fieldcraft_mesh::surface::BoundarySurface, (f64, f64))> {
+            let b = todo.get(k).copied().unwrap_or(0);
+            let (Some(shape), Some(&diagonal)) = (shapes.get(b), diagonals.get(b)) else {
+                return Err(EngineError::Params("a body went missing".into()));
+            };
+            let surface = super::static_grid::surface(shape, of(b))?;
+            let cell = default_cells(&surface, diagonal)?;
+            Ok((surface, cell))
+        });
+        for (&b, made) in todo.iter().zip(made) {
+            let (surface, cell) = made?;
+            if let (Some(slot), Some(c)) = (kept.get_mut(b), cells.get_mut(b)) {
+                *slot = Some(surface);
+                *c = Some(cell);
+            }
+        }
+        for b in block..(block + SURFACES_AT_ONCE).min(n) {
+            for &a in partners.get(b).map(Vec::as_slice).unwrap_or_default() {
+                if let (Some(Some(sa)), Some(Some(sb))) = (kept.get(a), kept.get(b)) {
+                    let ends = [a, b];
+                    let found = fieldcraft_fcm_step::touching_pairs_shared(
+                        &[sa, sb],
+                        |_, _| tolerance(a, b),
+                        |i| of(ends.get(i).copied().unwrap_or(a)),
+                        &mut budget,
+                    )?;
+                    if let Some(pair) = found.into_values().next() {
+                        pairs.insert((a, b), pair);
+                    }
+                }
+                for body in [a, b] {
+                    if let Some(count) = left.get_mut(body) {
+                        *count = count.saturating_sub(1);
+                        if *count == 0
+                            && let Some(slot) = kept.get_mut(body)
+                        {
+                            *slot = None;
+                        }
+                    }
+                }
+            }
+        }
+    }
     // A face of the triangulation the design does not name (none is expected) is shown by its
     // number, and no set is made of it.
     let named_face = |body: usize, tag: u32| shapes.get(body).and_then(|b| b.faces().get(tag as usize)).map(|f| f.name.clone());
@@ -142,7 +217,10 @@ fn find(s: &mut Session, p: &Value) -> Result<Value> {
             s.model.add_bond(&name, bond)?;
             // The solve compares the tolerance it takes with the smallest cells of the two.
             let used = tolerance(a, b);
-            let finer = [a, b].into_iter().filter_map(|body| cells.get(body).map(|cells| (*cells, body))).min_by(|x, y| x.0.1.total_cmp(&y.0.1));
+            let finer = [a, b]
+                .into_iter()
+                .filter_map(|body| cells.get(body).copied().flatten().map(|cells| (cells, body)))
+                .min_by(|x, y| x.0.1.total_cmp(&y.0.1));
             if let Some(((cell, finest), body)) = finer
                 && used > finest
             {
@@ -397,5 +475,36 @@ mod tests {
         assert!(s.model.bonds().is_empty() && s.model.sets().is_empty());
         let mut empty = Session::default();
         assert!(empty.execute("interaction.bond.find", &json!({})).is_err());
+    }
+
+    /// Searched pair by pair, the bodies give what one search over all of them gives: a block on
+    /// a base, a pin through a plate, and a body far from the rest (#2037).
+    #[test]
+    fn pairs_match_one_search_over_all_bodies() {
+        let (_dir, mut s) = super::super::datum::tests::scripted(json!([
+            {"command": "solid.box", "params": {"length": 20, "width": 20, "height": 5, "body_name": "Base"}},
+            {"command": "solid.box", "params": {"length": 10, "width": 10, "height": 5, "corner": [0, 0, 5], "operation": "new_body", "body_name": "Cap"}},
+            {"command": "solid.cylinder", "params": {"base": [15, 15, -1], "radius": 2, "height": 7, "operation": "cut", "targets": ["Base"]}},
+            {"command": "solid.cylinder", "params": {"base": [15, 15, -3], "radius": 2, "height": 11, "operation": "new_body", "body_name": "Pin"}},
+            {"command": "solid.box", "params": {"length": 5, "width": 5, "height": 5, "corner": [100, 0, 0], "operation": "new_body", "body_name": "Far"}}
+        ]));
+        let r = s.execute("interaction.bond.find", &json!({})).unwrap();
+        let design = s.design.clone().unwrap();
+        let shapes: Vec<&Shape> = design.bodies.iter().collect();
+        let chordal: Vec<f64> = shapes.iter().map(|b| default_chordal(crate::units::geometry_length(b.size().unwrap())).unwrap()).collect();
+        let surfaces: Vec<_> = shapes.iter().zip(&chordal).map(|(b, c)| super::super::static_grid::surface(b, *c).unwrap()).collect();
+        let refs: Vec<_> = surfaces.iter().collect();
+        let of = |b: usize| chordal[b];
+        let all = fieldcraft_fcm_step::touching_pairs(&refs, |a, b| fieldcraft_fcm_step::bond_tolerance(of(a), of(b)), of).unwrap();
+        let pairs = r["pairs"].as_array().unwrap();
+        assert_eq!(pairs.len(), all.len(), "{r}");
+        for (((a, b), pair), got) in all.iter().zip(pairs) {
+            assert_eq!(got["first"]["body"], json!(shapes[*a].name), "{r}");
+            assert_eq!(got["second"]["body"], json!(shapes[*b].name), "{r}");
+            // The reply is in the display units (mm²), the search in SI.
+            let area = got["area"].as_f64().unwrap();
+            assert!((area - pair.area * 1e6).abs() <= 1e-9 * area, "{r}");
+        }
+        assert!(pairs.iter().all(|p| p["first"]["body"] != "Far" && p["second"]["body"] != "Far"), "{r}");
     }
 }

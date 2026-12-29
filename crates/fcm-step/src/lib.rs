@@ -610,8 +610,19 @@ pub fn touching_pairs(
     tolerance: impl Fn(usize, usize) -> f64,
     chordal: impl Fn(usize) -> f64,
 ) -> Result<BTreeMap<(usize, usize), Pair>> {
+    touching_pairs_shared(surfaces, tolerance, chordal, &mut fieldcraft_fcm::TouchBudget::default())
+}
+
+/// [`touching_pairs`] spending `budget` ([`fieldcraft_fcm::touching_shared`]), so searches of
+/// one command body pair by body pair share the limits of one search.
+pub fn touching_pairs_shared(
+    surfaces: &[&BoundarySurface],
+    tolerance: impl Fn(usize, usize) -> f64,
+    chordal: impl Fn(usize) -> f64,
+    budget: &mut fieldcraft_fcm::TouchBudget,
+) -> Result<BTreeMap<(usize, usize), Pair>> {
     let mut pairs: BTreeMap<(usize, usize), Pair> = BTreeMap::new();
-    for touch in fieldcraft_fcm::touching(surfaces, tolerance, chordal)? {
+    for touch in fieldcraft_fcm::touching_shared(surfaces, tolerance, chordal, budget)? {
         let pair = pairs.entry((touch.first.0, touch.second.0)).or_default();
         pair.first.insert(touch.first.1);
         pair.second.insert(touch.second.1);

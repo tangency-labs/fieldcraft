@@ -149,7 +149,7 @@ use crate::{Error, Result};
 mod free;
 mod touching;
 
-pub use touching::{MAX_TOUCH_LOOKS, MAX_TOUCHES, Touch, touching};
+pub use touching::{MAX_TOUCH_LOOKS, MAX_TOUCHES, Touch, TouchBudget, touching, touching_shared};
 
 /// Bodies of one solve, at most.
 pub const MAX_PARTS: usize = 64;
