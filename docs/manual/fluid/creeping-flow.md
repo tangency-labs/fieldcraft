@@ -11,11 +11,11 @@ viscosity grows.
 | **Step procedure** | none: it takes the mesh and a material, and stores nothing |
 | **Solver** | `crates/solver` (CPU, f64) |
 | **Method** | Taylor–Hood finite elements (quadratic velocity, linear pressure), linear temperatures with SUPG upwinding; Picard then Newton iterations on the viscosity; sparse symmetric LDLᵀ |
-| **Verified by** | `crates/solver/tests/creeping.rs`: Newtonian slits at any angle, power-law and Carreau pipes, a dragged film, a closed box under a lid; a film that heats itself (Nahme), the heat of a pipe (Graetz), the heat's balance |
+| **Verified by** | `crates/solver/tests/creeping.rs`: Newtonian slits at any angle, power-law and Carreau pipes, a dragged film, a closed box under a lid; a film that heats itself (Nahme), the heat of a pipe (Graetz), layered walls and a steel pipe that conduct the heat away, the heat's balance |
 
 ## Synopsis
 
-Mesh the **fluid**, not the die, with quadratic elements, and name its openings. Half of a slit
+Mesh the **fluid** (the die round it only to conduct heat, below) with quadratic elements, and name its openings. Half of a slit
 30 mm long, 2 mm high and 10 mm wide, with 20 mm³/s through it:
 
 ```json
@@ -50,6 +50,20 @@ material then needs a conductivity and a specific heat (`Wall` is a set of the s
                    {"set": "Wall", "temperature": "200 °C", "film": "500 W/(m²·K)"}]}}
 ```
 
+**With the metal round it**, mesh the nozzle or the die together with the fluid, so that they share their
+nodes where they touch, and give the temperatures on the outside of the two. The sets of `symmetry` and
+`openings` stay on the fluid's free faces, never where it meets the metal:
+
+```json
+{"command": "solve.creeping_flow", "params": {"material": "Melt",
+  "openings": [{"set": "In", "flow_rate": "20 mm³/s"}, {"set": "Out", "pressure": 0}],
+  "symmetry": ["Middle", "Left", "Right"],
+  "solids": [{"set": "Nozzle", "material": "Brass"}],
+  "temperatures": [{"set": "In", "temperature": "220 °C"},
+                   {"set": "Heater", "temperature": "230 °C"},
+                   {"set": "Tip", "temperature": "25 °C", "film": "20 W/(m²·K)"}]}}
+```
+
 ## Parameters
 
 | Field | Value | Default | Meaning |
@@ -57,14 +71,15 @@ material then needs a conductivity and a specific heat (`Wall` is a set of the s
 | `material` | a material with a `fluid` | — | its viscosity: Newtonian, power law, Carreau–Yasuda, Cross or Cross-WLF |
 | `temperature` | above absolute zero | none | the fluid's temperature, the same everywhere; Cross-WLF needs it unless `temperatures` are given |
 | `temperatures` | rows of `set`, `temperature` and `film` | none | faces held at a temperature, or with `film`, a heat transfer coefficient, passing heat to what is at that temperature behind them. With any, the flow has heat; not with `temperature` |
+| `solids` | rows of `set`, a set of elements, and `material` | none | solids at rest that conduct the flow's heat; their materials need a conductivity. Only with `temperatures` |
 | `openings` | rows of `set` and `pressure` or `flow_rate` | none | where the fluid comes in and goes out; a flow rate is positive in and negative out |
 | `velocities` | rows of `set`, `velocity` | none | moving walls, and inlets with a given velocity |
 | `symmetry` | sets of faces | none | flat faces that nothing crosses and nothing drags at; a set with a `velocity` that meets one moves along it |
-| `set` | a set of elements | every solid element | the fluid |
-| `nodes` | up to 1000 labels | none | nodes whose velocity and pressure the reply gives |
+| `set` | a set of elements | every solid element not in `solids` | the fluid |
+| `nodes` | up to 1000 labels | none | nodes whose velocity and pressure the reply gives, and with heat the temperature; a solid's have that alone |
 | `max_dofs`, `max_factor_entries`, `threads` | | | as for `solve.static` |
 
-The elements are `tet10` or `hex20`; or, in a model without solids, the `tri6` or `quad8` of an
+The elements are `tet10` or `hex20`; or, in an axisymmetric model (its solids may be axisymmetric too), the `tri6` or `quad8` of an
 **axisymmetric section**, x the radius and y the axis, whose boundaries are sets of element edges. The
 axis needs no set. Flow rates and powers are those of the whole ring.
 
@@ -79,13 +94,20 @@ wall alone, has its pressures measured from their mean.
 A face with none of the `temperatures` is **insulated**. Give one where the fluid comes in: without it,
 the fluid is taken to come in as hot as what it meets there, as in a flow long since settled, and the
 reply warns of it. An outlet needs none. Where two sets with a temperature meet, the first listed has the
-nodes they share.
+nodes they share, unless the earlier one is a film row: a film row adds heat transfer but holds no
+temperature, so a fixed-temperature row listed after it holds their shared nodes.
+
+The **solids** have elements of the same kinds as the fluid. The fluid sticks to a face it shares with one,
+which can be in none of the other sets. Every face on the outside of a solid with no temperature is
+insulated. A set whose faces are partly the fluid's and partly a solid's, such as the whole inlet end of a
+nozzle, holds both at its temperature.
 
 The reply gives each opening's `pressure` and `flow_rate`, the `max_velocity`, the range of the
 `pressure`, the largest `shear_rate` and the range of the `viscosity` at the integration points (0 for
 a fluid at rest whose law has none there), the `power` the flow turns into heat, the fluid's `volume` and the `reynolds` number. With heat it also gives
 the range of the `temperature`, the mean `temperature` of what passes each opening, by volume, and the
-`heat` conducted into the fluid through each set of `temperatures`, negative where the fluid is cooled.
+`heat` conducted into the fluid and its solids through each set of `temperatures`, negative where they are
+cooled, and the range of the `temperature` in each of the `solids`.
 
 ## Theory
 
@@ -127,6 +149,9 @@ of the functions the divergence is zero against, the heat balances as a whole: w
 is what it makes and what is conducted in. With a table of the specific heat the heat carried is no longer
 linear in the temperature, and the balance closes only as the mesh is refined.
 
+In a solid nothing moves and nothing is made, so 0 = ∇·(k∇T) with its own conductivity. The corners it
+shares with the fluid have one temperature, and the heat that leaves the one enters the other.
+
 Every iteration solves the flow at the last temperatures and then the temperatures at that flow, until
 the forces balance as above and the heat to 1e-10 of what is carried, conducted and made. A melt driven by
 a **pressure** may have no steady flow: the heat it makes thins it, it runs faster and makes more. The
@@ -138,8 +163,9 @@ left out matters. It needs the material's density.
 
 ## Limitations
 
-- The heat stays in the fluid: the metal of a nozzle or a die is a temperature or a film coefficient at
-  its wall. No latent heat, and no frozen layer: a Cross-WLF melt below D₂ − A₂ is refused.
+- The solids are at rest and touch the fluid perfectly: no contact resistance, no heat made in them, and no
+  wire or screw that carries heat along as it moves.
+- No latent heat, and no frozen layer: a Cross-WLF melt below D₂ − A₂ is refused.
 - The temperature is linear between corners and a melt's changes fast near a wall, so use several
   elements through the layer there, thinner towards the wall.
 - No elasticity of the melt, so no die swell and none of the extra pressure of a sudden contraction.
@@ -154,7 +180,7 @@ left out matters. It needs the material's density.
 |---|---|
 | `crates/engine/src/cmd/creeping.rs` | `CREEPING_FLOW` spec, `run` |
 | `crates/solver/src/creeping.rs` | `solve_creeping_flow`, `CreepingInput`, `Opening`, `GivenVelocity`, `CreepingResult` |
-| `crates/solver/src/creeping/heat.rs` | `GivenTemperature`, `CreepingHeat`, the temperatures' equations |
+| `crates/solver/src/creeping/heat.rs` | `GivenTemperature`, `ConductingSolid`, `CreepingHeat`, the temperatures' equations |
 | `crates/fem/src/creeping.rs` | `Flow`, the element's viscous forces, tangent, coupling and heat |
 | `crates/model/src/materials.rs` | `Fluid`, the viscosities |
 

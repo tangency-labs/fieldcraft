@@ -16,6 +16,8 @@
 //! - **A pipe's wall at another temperature** (L. Graetz, *Über die Wärmeleitungsfähigkeit von
 //!   Flüssigkeiten*, Ann. Phys. 261(7):337–357, 1885): far down it the difference falls as
 //!   e^{−λ²ζ}, ζ = kx/(ρc u_max R²), λ² = 7.3136 (a Nusselt number of λ²/2 = 3.657).
+//! - **A solid wall behind the fluid** passes heat to its outside as a film coefficient of 1/Σ(S/k) does,
+//!   S the thicknesses of its layers, and as 2πk/ln(R₂/R₁) per length and kelvin round a pipe.
 //! - **The heat's balance**: what the flow carries out is what it makes and what is conducted in.
 
 mod common;
@@ -26,7 +28,7 @@ use std::f64::consts::PI;
 use common::*;
 use fieldcraft_model::*;
 use fieldcraft_solver::creeping::{
-    CreepingInput, CreepingResult, GivenTemperature, GivenVelocity, MAX_BOUNDARIES, Opening, OpeningCondition, solve_creeping_flow,
+    ConductingSolid, CreepingInput, CreepingResult, GivenTemperature, GivenVelocity, MAX_BOUNDARIES, Opening, OpeningCondition, solve_creeping_flow,
 };
 use fieldcraft_solver::{Error, Limits};
 
@@ -44,6 +46,7 @@ fn through(pressure: f64) -> CreepingInput {
         material: "Melt".into(),
         temperature: None,
         temperatures: Vec::new(),
+        solids: Vec::new(),
         region: None,
         velocities: Vec::new(),
         openings: vec![opening("in", OpeningCondition::Pressure(pressure)), opening("out", OpeningCondition::Pressure(0.0))],
@@ -625,8 +628,8 @@ fn a_viscosity_table_is_followed() {
     let around = |t: f64| CreepingInput { temperatures: vec![held("in", t), held("wall", t)], ..through(1e4) };
     let r = solve(&m, &around(350.0));
     close(r.openings[0].flow_rate, flow(500.0), 1e-3);
-    assert!(r.heat.unwrap().table_range.is_none());
-    assert!(solve(&m, &around(410.0)).heat.unwrap().table_range.is_some());
+    assert!(r.heat.unwrap().table_ranges.is_empty());
+    assert_eq!(solve(&m, &around(410.0)).heat.unwrap().table_ranges.len(), 1);
 }
 
 /// Nothing moves: a Newtonian fluid keeps its viscosity, and a power law has none there.
@@ -693,4 +696,203 @@ fn heat_that_cannot_be_found_is_refused() {
     let with = Material { phase_change: Some(latent), ..m.material("Melt").unwrap().clone() };
     m.replace_material("Melt", with).unwrap();
     assert!(matches!(run(&m, vec![held("in", 500.0)]), Err(Error::NotSupported(_))));
+}
+
+fn conducts(m: &mut Model, name: &str, conductivity: f64) {
+    let thermal = Thermal { conductivity: Some(Directional::Isotropic(conductivity)), ..Thermal::default() };
+    m.add_material(name, Material { thermal: Some(thermal), ..Material::default() }).unwrap();
+}
+
+/// A set of the elements whose nodes are all where `within` says.
+fn part(m: &mut Model, name: &str, within: impl Fn(u32, [f64; 3]) -> bool) {
+    let inside = |e: &Element| e.nodes.iter().all(|n| within(*n, m.node(*n).unwrap().xyz));
+    let elements: Vec<u32> = m.elements().iter().filter(|(_, e)| inside(e)).map(|(l, _)| *l).collect();
+    assert!(!elements.is_empty(), "{name}");
+    m.add_set(name, Set { elements, ..Set::default() }).unwrap();
+}
+
+fn solid(set: &str, material: &str) -> ConductingSolid {
+    ConductingSolid { set: set.into(), material: material.into() }
+}
+
+/// The film between a moving wall at a temperature and a wall of two layers, held behind.
+#[test]
+fn a_layered_wall_cools_a_dragged_film() {
+    // Half of the height is fluid, a quarter each layer.
+    let (length, height, width, speed) = (0.002, 0.001, 0.003, 0.1);
+    let (low, sink, conductivity, layers) = (450.0, 300.0, 0.2, [0.4, 0.1]);
+    let fluid = Fluid::Newtonian { viscosity: 800.0 };
+    for kind in [ElementKind::Hex20, ElementKind::Tet10] {
+        let mut g = slit([1, 8, 1], kind, |p| [length * p[0], 2.0 * height * p[1], width * p[2]]);
+        melt(&mut g.model, fluid);
+        warm(&mut g.model, fluid, conductivity, 1e-3);
+        let param = g.param.clone();
+        for (name, [from, to], k) in [("inner", [0.5, 0.75], layers[0]), ("outer", [0.75, 1.0], layers[1])] {
+            conducts(&mut g.model, name, k);
+            part(&mut g.model, name, |n, _| (from..=to).contains(&param[&n][1]));
+        }
+        let i = CreepingInput {
+            velocities: vec![GivenVelocity { set: "low".into(), velocity: [speed, 0.0, 0.0] }],
+            symmetry: vec!["left".into(), "right".into()],
+            temperatures: vec![held("low", low), held("high", sink)],
+            solids: vec![solid("inner", "inner"), solid("outer", "outer")],
+            ..through(0.0)
+        };
+        let r = solve(&g.model, &i);
+        close(r.volume, length * height * width, 1e-9);
+        let film = 1.0 / (0.5 * height / layers[0] + 0.5 * height / layers[1]);
+        let made = 800.0 * (speed / height).powi(2);
+        let slope = (made * height - film * (low - sink) + film * made * height * height / (2.0 * conductivity)) / (conductivity + film * height);
+        let want = |y: f64| low + slope * y - made * y * y / (2.0 * conductivity);
+        for part in [0.25, 0.5, 1.0] {
+            let got = temperature_at(&g, &r, 0.5 * part);
+            assert!((got - want(height * part)).abs() < 1e-2 * (low - sink), "{kind:?} {part}: {got} vs {}", want(height * part));
+        }
+        let heat = r.heat.as_ref().unwrap();
+        let through = film * (want(height) - sink);
+        close(heat.taken[1], -through * length * width, 1e-2);
+        close(heat.taken[0] + heat.taken[1], -r.dissipation, 1e-5);
+        // Between the layers, on both of them.
+        let between = sink + through * 0.5 * height / layers[1];
+        for s in &heat.solids {
+            let at = s.nodes.iter().position(|n| (param[n][1] - 0.75).abs() < 1e-12).unwrap();
+            assert!((s.temperature[at] - between).abs() < 1e-2 * (low - sink), "{kind:?}: {} vs {between}", s.temperature[at]);
+        }
+    }
+}
+
+/// A bore of half the radius in a steel pipe. Far from its ends all the heat the melt makes leaves
+/// through the steel.
+#[test]
+fn a_pipes_wall_conducts_its_heat_away() {
+    let (bore, conductivity, outside) = (0.5 * RADIUS, 2.0, 400.0);
+    let steel = |m: &mut Model| {
+        conducts(m, "Steel", conductivity);
+        part(m, "Tube", |_, x| x[0] > 0.999 * bore);
+    };
+    let fluid = Fluid::Newtonian { viscosity: 1000.0 };
+    for kind in [ElementKind::Quad8, ElementKind::Tri6] {
+        let mut m = pipe([12, 2], kind, fluid);
+        // Hardly any heat capacity: the temperature does not change along the pipe.
+        warm(&mut m, fluid, 0.2, 1e-3);
+        steel(&mut m);
+        let drop = 1e6;
+        let i = CreepingInput { temperatures: vec![held("wall", outside)], solids: vec![solid("Tube", "Steel")], ..through(drop) };
+        let r = solve(&m, &i);
+        close(r.openings[0].flow_rate, PI * bore.powi(4) * drop / (8.0 * 1000.0 * LENGTH), 1e-3);
+        close(r.dissipation, drop * r.openings[0].flow_rate, 1e-5);
+        let heat = r.heat.as_ref().unwrap();
+        close(heat.taken[0], -r.dissipation, 1e-3);
+        let tube = &heat.solids[0];
+        // On the bore, half-way along: at the ends the triangles' linear temperatures are one-sided.
+        let middle = tube.nodes.iter().position(|n| {
+            let [x, y, _] = m.node(*n).unwrap().xyz;
+            (x - bore).abs() < 1e-9 && (y - 0.5 * LENGTH).abs() < 1e-9
+        });
+        let there = tube.temperature[middle.unwrap()];
+        close(there - outside, r.dissipation / LENGTH * 2.0f64.ln() / (2.0 * PI * conductivity), 3e-3);
+    }
+
+    // With heat carried along: the balance, whatever the solid and its film do.
+    let thinning = Fluid::CrossWlf { d1: 5e12, d2: 373.0, a1: 28.0, a2: 51.6, critical_stress: 3e4, index: 0.3 };
+    let mut m = pipe([8, 8], ElementKind::Quad8, thinning);
+    warm(&mut m, thinning, 0.2, 2000.0);
+    steel(&mut m);
+    let q = 5e-7;
+    // The inlet's set has the tube's end too.
+    let i = CreepingInput {
+        openings: vec![opening("in", OpeningCondition::FlowRate(q)), opening("out", OpeningCondition::Pressure(0.0))],
+        temperatures: vec![held("in", 500.0), GivenTemperature { film: Some(500.0), ..held("wall", 430.0) }],
+        solids: vec![solid("Tube", "Steel")],
+        ..through(0.0)
+    };
+    let r = solve(&m, &i);
+    let heat = r.heat.as_ref().unwrap();
+    let carried: f64 = r.openings.iter().zip(&heat.openings).map(|(o, t)| -2e6 * o.flow_rate * t.unwrap()).sum();
+    let given = r.dissipation + heat.taken.iter().sum::<f64>();
+    let size = r.dissipation + heat.taken.iter().map(|t| t.abs()).sum::<f64>();
+    assert!((carried - given).abs() < 1e-4 * size, "{carried} vs {given}");
+    assert!(heat.taken[1] < 0.0 && heat.solids[0].temperature.iter().all(|t| (430.0..=500.1).contains(t)), "{heat:?}");
+}
+
+#[test]
+fn solids_that_cannot_conduct_the_flows_heat_are_refused() {
+    let fluid = Fluid::Newtonian { viscosity: 1000.0 };
+    let mut m = pipe([4, 2], ElementKind::Quad8, fluid);
+    warm(&mut m, fluid, 0.2, 2000.0);
+    conducts(&mut m, "Steel", 40.0);
+    m.add_material("Bare", Material { density: Some(7800.0), ..Material::default() }).unwrap();
+    let ring = |from: f64, to: f64| move |_: u32, x: [f64; 3]| x[0] > (from - 1e-3) * RADIUS && x[0] < (to + 1e-3) * RADIUS;
+    part(&mut m, "Melted", ring(0.0, 0.5));
+    part(&mut m, "Tube", ring(0.5, 1.0));
+    part(&mut m, "Skin", ring(0.75, 1.0));
+    m.add_set("Nothing", Set { nodes: vec![1], ..Set::default() }).unwrap();
+    // The bore's surface: the elements' edges at half the radius.
+    let at = |n: &u32| (m.node(*n).unwrap().xyz[0] - 0.5 * RADIUS).abs() < 1e-9;
+    let mut edges = Vec::new();
+    for (l, e) in m.elements() {
+        // The melt's side of it only: an edge listed from both sides is refused for being there twice.
+        if e.nodes.iter().any(|n| m.node(*n).unwrap().xyz[0] > 0.6 * RADIUS) {
+            continue;
+        }
+        for (k, edge) in e.kind.edges().iter().enumerate() {
+            if edge.iter().all(|a| at(&e.nodes[*a])) {
+                edges.push(ElementEdge { element: *l, edge: k as u8 + 1 });
+            }
+        }
+    }
+    m.add_set("bore", Set { edges, ..Set::default() }).unwrap();
+    let good = CreepingInput {
+        temperatures: vec![held("in", 500.0), held("wall", 450.0)],
+        solids: vec![solid("Tube", "Steel")],
+        region: Some("Melted".into()),
+        ..through(1e5)
+    };
+    solve(&m, &good);
+    // Two solids on each other and off the melt, the only one with a temperature given.
+    part(&mut m, "Core", ring(0.0, 0.25));
+    part(&mut m, "Sleeve", ring(0.5, 0.75));
+    let at_mouth = |n: &u32| m.node(*n).is_some_and(|n| n.xyz[1] == 0.0 && n.xyz[0] < 0.26 * RADIUS);
+    let mut edges = Vec::new();
+    for (l, e) in m.elements() {
+        for (k, edge) in e.kind.edges().iter().enumerate() {
+            if edge.iter().all(|a| at_mouth(&e.nodes[*a])) {
+                edges.push(ElementEdge { element: *l, edge: k as u8 + 1 });
+            }
+        }
+    }
+    m.add_set("mouth", Set { edges, ..Set::default() }).unwrap();
+    let apart = CreepingInput {
+        temperatures: vec![held("mouth", 500.0)],
+        solids: vec![solid("Sleeve", "Steel"), solid("Skin", "Steel")],
+        region: Some("Core".into()),
+        ..through(1e5)
+    };
+    let e = solve_creeping_flow(&m, &apart, &Limits::default()).unwrap_err();
+    assert!(matches!(&e, Error::Invalid(why) if why.contains("leaves its own open")), "{e}");
+    let bad = [
+        CreepingInput { solids: vec![solid("none", "Steel")], ..good.clone() },
+        CreepingInput { solids: vec![solid("Nothing", "Steel")], ..good.clone() },
+        CreepingInput { solids: vec![solid("Tube", "none")], ..good.clone() },
+        CreepingInput { solids: vec![solid("Tube", "Bare")], ..good.clone() },
+        CreepingInput { solids: vec![solid("Tube", "Steel"), solid("Skin", "Steel")], ..good.clone() },
+        // Not against the melt.
+        CreepingInput { solids: vec![solid("Skin", "Steel")], ..good.clone() },
+        CreepingInput { solids: vec![solid("Tube", "Steel"); MAX_BOUNDARIES + 1], ..good.clone() },
+        CreepingInput { region: Some("Tube".into()), ..good.clone() },
+        CreepingInput { temperatures: Vec::new(), ..good.clone() },
+    ];
+    for i in bad {
+        assert!(matches!(solve_creeping_flow(&m, &i, &Limits::default()), Err(Error::Invalid(_) | Error::Limit(_) | Error::Model(_))), "{i:?}");
+    }
+    // Between the two.
+    let bore = vec![GivenVelocity { set: "bore".into(), velocity: [0.0, 0.1, 0.0] }];
+    let between = [
+        (CreepingInput { temperatures: vec![held("in", 500.0), held("bore", 450.0)], ..good.clone() }, "inside the fluid or against a solid"),
+        (CreepingInput { velocities: bore, ..good.clone() }, "set `bore` has a side against a solid"),
+    ];
+    for (i, why) in between {
+        let e = solve_creeping_flow(&m, &i, &Limits::default()).unwrap_err().to_string();
+        assert!(e.contains(why), "{e}");
+    }
 }

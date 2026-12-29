@@ -48,7 +48,8 @@
 //! them. Every iteration solves the flow at the last temperatures, then the temperatures at that flow,
 //! whose heating takes the viscosity's fall with the temperature along (Newton's step at a held
 //! velocity), until both balance at once. A boundary without a temperature is insulated; the fluid
-//! leaves through it with the temperature it has.
+//! leaves through it with the temperature it has. Solids round the fluid, a nozzle or a die, conduct
+//! the heat on (`creeping/heat.rs`); the fluid sticks to them.
 
 mod heat;
 
@@ -68,8 +69,8 @@ use crate::ordering::fill_reducing_order;
 use crate::sparse::{Csr, ElementMatrix, NodeGraph, Scatter};
 use crate::{Error, Limits, Result};
 
-use heat::{Assembled, Warmth};
-pub use heat::{CreepingHeat, GivenTemperature, HEAT_TOLERANCE};
+use heat::{Assembled, Medium, SolidPart, Warmth};
+pub use heat::{ConductingSolid, CreepingHeat, GivenTemperature, HEAT_TOLERANCE, SolidTemperature};
 
 /// Most openings, and most sets with a velocity.
 pub const MAX_BOUNDARIES: usize = 100;
@@ -138,8 +139,10 @@ pub struct CreepingInput {
     pub temperature: Option<f64>,
     /// The temperatures at the boundary; none for a flow without heat.
     pub temperatures: Vec<GivenTemperature>,
+    /// The solids that conduct the flow's heat.
+    pub solids: Vec<ConductingSolid>,
     /// The set whose elements are the fluid; every solid element (or every 2D one, in a model
-    /// without any) when `None`.
+    /// without any) but those of `solids` when `None`.
     pub region: Option<String>,
     pub velocities: Vec<GivenVelocity>,
     pub openings: Vec<Opening>,
@@ -469,7 +472,7 @@ impl Unknowns {
 struct State {
     velocity: Vec<[f64; 3]>,
     pressure: Vec<f64>,
-    /// Empty for a flow at one temperature.
+    /// Empty for a flow at one temperature; the solids' nodes follow the fluid's.
     temperature: Vec<f64>,
     openings: Vec<f64>,
 }
@@ -514,6 +517,21 @@ fn ratio(value: f64, size: f64) -> f64 {
     }
 }
 
+/// Each cell's `f`, in the cells' order, a round at a time given to `then`.
+fn each<T: Send>(cells: &[Cell], f: impl Fn(&Cell, &Flow) -> T + Sync, mut then: impl FnMut(&[Cell], Vec<T>) -> Result<()>) -> Result<()> {
+    for round in parallel::blocks(cells.len(), ROUND) {
+        fieldcraft_model::progress::check()?;
+        let batch = cells.get(round).unwrap_or_default();
+        let computed = parallel::map_grained(batch.len(), GRAIN, |i| -> Result<T> {
+            let cell = batch.get(i).ok_or_else(|| Error::Internal("element index".into()))?;
+            let flow = Flow::new(cell.kind, &cell.xyz).map_err(|e| Error::element(cell.label, e))?;
+            Ok(f(cell, &flow))
+        });
+        then(batch, computed.into_iter().collect::<Result<_>>()?)?;
+    }
+    Ok(())
+}
+
 impl Problem<'_> {
     fn local(&self, cell: &Cell, state: &State) -> (Vec<f64>, Vec<f64>) {
         let c = self.unknowns.components;
@@ -534,19 +552,9 @@ impl Problem<'_> {
         self.fluid.at(rate, self.temperature.unwrap_or(mean))
     }
 
-    /// Each cell's `f`, in the cells' order, a round at a time given to `then`.
-    fn each<T: Send>(&self, f: impl Fn(&Cell, &Flow) -> T + Sync, mut then: impl FnMut(&[Cell], Vec<T>) -> Result<()>) -> Result<()> {
-        for round in parallel::blocks(self.cells.len(), ROUND) {
-            fieldcraft_model::progress::check()?;
-            let batch = self.cells.get(round).unwrap_or_default();
-            let computed = parallel::map_grained(batch.len(), GRAIN, |i| -> Result<T> {
-                let cell = batch.get(i).ok_or_else(|| Error::Internal("element index".into()))?;
-                let flow = Flow::new(cell.kind, &cell.xyz).map_err(|e| Error::element(cell.label, e))?;
-                Ok(f(cell, &flow))
-            });
-            then(batch, computed.into_iter().collect::<Result<_>>()?)?;
-        }
-        Ok(())
+    /// [`each`] of the fluid's cells.
+    fn each<T: Send>(&self, f: impl Fn(&Cell, &Flow) -> T + Sync, then: impl FnMut(&[Cell], Vec<T>) -> Result<()>) -> Result<()> {
+        each(&self.cells, f, then)
     }
 
     fn law(&self, typical: f64, slope: bool) -> Law<'_> {
@@ -753,8 +761,28 @@ fn in_one_part(cells: &[Cell], nodes: usize) -> Result<()> {
     }
 }
 
-/// The labels of the fluid's elements: solids, or a 2D section.
-fn elements(model: &Model, region: Option<&str>) -> Result<Vec<u32>> {
+/// The elements of each of the flow's solids.
+fn solid_elements(model: &Model, solids: &[ConductingSolid]) -> Result<Vec<BTreeSet<u32>>> {
+    let mut owner: BTreeMap<u32, &str> = BTreeMap::new();
+    let mut out = Vec::with_capacity(solids.len());
+    for s in solids {
+        let own: BTreeSet<u32> = model.resolve_set(&s.set)?.elements.into_iter().collect();
+        if own.is_empty() {
+            return Err(Error::Invalid(format!("set `{}` has no elements to be a solid", s.set)));
+        }
+        for label in &own {
+            if let Some(other) = owner.insert(*label, &s.set) {
+                return Err(Error::Invalid(format!("element {label} is in the solids `{other}` and `{}`: each element has one material", s.set)));
+            }
+        }
+        out.push(own);
+    }
+    Ok(out)
+}
+
+/// The labels of the fluid's elements, none of them `solids`': solid elements, or a 2D section.
+fn elements(model: &Model, region: Option<&str>, solids: &[BTreeSet<u32>]) -> Result<Vec<u32>> {
+    let is_solid = |l: &u32| solids.iter().any(|s| s.contains(l));
     let dimension = |l: &u32| model.element(*l).map_or(0, |e| e.kind.dimension());
     let labels: Vec<u32> = match region {
         Some(name) => {
@@ -762,10 +790,13 @@ fn elements(model: &Model, region: Option<&str>) -> Result<Vec<u32>> {
             if set.is_empty() {
                 return Err(Error::Invalid(format!("set `{name}` has no elements to be the fluid")));
             }
+            if let Some(label) = set.iter().find(|l| is_solid(l)) {
+                return Err(Error::Invalid(format!("element {label} of the fluid `{name}` is in a solid too")));
+            }
             set.into_iter().collect()
         }
         None => {
-            let of = |d: u8| model.elements().keys().copied().filter(|l| dimension(l) == d).collect::<Vec<u32>>();
+            let of = |d: u8| model.elements().keys().copied().filter(|l| dimension(l) == d && !is_solid(l)).collect::<Vec<u32>>();
             let solids = of(3);
             if solids.is_empty() { of(2) } else { solids }
         }
@@ -777,7 +808,53 @@ fn elements(model: &Model, region: Option<&str>) -> Result<Vec<u32>> {
     if d < 2 || labels.iter().any(|l| dimension(l) != d) {
         return Err(Error::Invalid("the fluid is solid elements, or the 2D elements of an axisymmetric section, not both and no others".into()));
     }
+    if solids.iter().flatten().any(|l| dimension(l) != d) {
+        return Err(Error::Invalid(
+            "the solids round the fluid have elements of its kind: solid ones, or those of the same axisymmetric section".into(),
+        ));
+    }
     Ok(labels)
+}
+
+/// The nodes of some elements.
+fn nodes_of<'a>(model: &Model, labels: impl IntoIterator<Item = &'a u32>) -> BTreeSet<u32> {
+    labels.into_iter().filter_map(|l| model.element(*l)).flat_map(|e| e.nodes.iter().copied()).collect()
+}
+
+/// The elements `labels`, their nodes numbered by `place`.
+fn cells_of(model: &Model, labels: impl IntoIterator<Item = u32>, place: &BTreeMap<u32, usize>, xyz: &[[f64; 3]]) -> Result<Vec<Cell>> {
+    let cell = |label: u32| -> Result<Cell> {
+        let e = model.element(label).ok_or_else(|| Error::Internal(format!("element {label} is missing")))?;
+        let nodes: Vec<usize> = e.nodes.iter().filter_map(|n| place.get(n).copied()).collect();
+        let xyz = nodes.iter().filter_map(|i| xyz.get(*i).copied()).collect();
+        Ok(Cell { label, kind: e.kind, nodes, xyz })
+    };
+    labels.into_iter().map(cell).collect()
+}
+
+/// The surface of some cells: the sides of one of them only, by their nodes.
+fn surface<'a>(cells: impl Iterator<Item = &'a Cell>, solid: bool) -> Result<BTreeMap<BTreeSet<usize>, Side>> {
+    let mut found: BTreeMap<BTreeSet<usize>, Option<(&Cell, &'static [usize])>> = BTreeMap::new();
+    for cell in cells {
+        let sides = if solid { cell.kind.faces() } else { cell.kind.edges() };
+        for side in sides {
+            let key: BTreeSet<usize> = side.iter().filter_map(|k| cell.nodes.get(*k).copied()).collect();
+            found.entry(key).and_modify(|e| *e = None).or_insert(Some((cell, *side)));
+        }
+    }
+    let mut out = BTreeMap::new();
+    for (key, owner) in found {
+        let Some((cell, local)) = owner else { continue };
+        let at: Vec<[f64; 3]> = local.iter().filter_map(|k| cell.xyz.get(*k).copied()).collect();
+        // A unit suction pulls each node by ∫ N n dS.
+        let weights = if solid {
+            fieldcraft_fem::face::pressure(&at, -1.0).map_err(|e| Error::element(cell.label, e))?
+        } else {
+            fieldcraft_model::nodal::edge_pressure(&at, Extent::Revolved, -1.0)?
+        };
+        out.insert(key, Side { nodes: local.iter().filter_map(|k| cell.nodes.get(*k).copied()).collect(), xyz: at, weights });
+    }
+    Ok(out)
 }
 
 /// The sides of a set that lie on the fluid's surface, by their nodes.
@@ -853,6 +930,12 @@ fn check(input: &CreepingInput) -> Result<()> {
         }
     }
     heat::check(&input.temperatures)?;
+    if input.solids.len() > MAX_BOUNDARIES {
+        return Err(Error::Limit(format!("a flow has at most {MAX_BOUNDARIES} solids")));
+    }
+    if !input.solids.is_empty() && input.temperatures.is_empty() {
+        return Err(Error::Invalid("the solids round a flow conduct its heat: give the temperatures at the boundary, or leave them out".into()));
+    }
     if input.temperature.is_some() && !input.temperatures.is_empty() {
         return Err(Error::Invalid(
             "the flow has one temperature everywhere, or temperatures at its boundary and its own between them: give one of the two".into(),
@@ -929,51 +1012,43 @@ pub fn solve_creeping_flow(model: &Model, input: &CreepingInput, limits: &Limits
     let fluid = Viscosity { fluid, table };
 
     // The mesh of the fluid.
-    let labels = elements(model, input.region.as_deref())?;
-    let mut found = Vec::with_capacity(labels.len());
-    for label in labels {
-        let e = model.element(label).ok_or_else(|| Error::Internal(format!("element {label} is missing")))?;
-        found.push((label, e.kind, &e.nodes));
-    }
-    let solid = found.first().is_some_and(|e| e.1.dimension() == 3);
+    let solid_labels = solid_elements(model, &input.solids)?;
+    let labels = elements(model, input.region.as_deref(), &solid_labels)?;
+    let solid = labels.first().and_then(|l| model.element(*l)).is_some_and(|e| e.kind.dimension() == 3);
     let components = if solid { 3 } else { 2 };
-    let nodes: Vec<u32> = found.iter().flat_map(|e| e.2.iter().copied()).collect::<BTreeSet<u32>>().into_iter().collect();
-    if nodes.len().saturating_mul(components) > limits.max_dofs {
-        return Err(Error::Limit(format!("the flow has {} velocities; the limit is {}", nodes.len().saturating_mul(components), limits.max_dofs)));
+    let mut nodes: Vec<u32> = nodes_of(model, &labels).into_iter().collect();
+    let fluid_nodes = nodes.len();
+    // The nodes that only the solids have follow the fluid's.
+    let more: Vec<u32> = nodes_of(model, solid_labels.iter().flatten()).into_iter().filter(|n| nodes.binary_search(n).is_err()).collect();
+    nodes.extend(more);
+    let unknown = fluid_nodes.saturating_mul(components).saturating_add(nodes.len() - fluid_nodes);
+    if unknown > limits.max_dofs {
+        return Err(Error::Limit(format!("the flow has {unknown} velocities and temperatures of solids; the limit is {}", limits.max_dofs)));
     }
-    let place: BTreeMap<u32, usize> = nodes.iter().enumerate().map(|(i, n)| (*n, i)).collect();
-    let xyz: Vec<[f64; 3]> =
+    let everywhere: BTreeMap<u32, usize> = nodes.iter().enumerate().map(|(i, n)| (*n, i)).collect();
+    let place: BTreeMap<u32, usize> = nodes.iter().enumerate().take(fluid_nodes).map(|(i, n)| (*n, i)).collect();
+    let all_xyz: Vec<[f64; 3]> =
         nodes.iter().map(|n| model.node(*n).map(|n| n.xyz).ok_or_else(|| Error::Invalid(format!("node {n} is missing")))).collect::<Result<_>>()?;
-    let cells: Vec<Cell> = found
-        .into_iter()
-        .map(|(label, kind, labels)| {
-            let nodes: Vec<usize> = labels.iter().filter_map(|n| place.get(n).copied()).collect();
-            let xyz = nodes.iter().filter_map(|i| xyz.get(*i).copied()).collect();
-            Cell { label, kind, nodes, xyz }
-        })
-        .collect();
-    in_one_part(&cells, nodes.len())?;
+    let xyz = all_xyz.get(..fluid_nodes).unwrap_or_default();
+    let cells = cells_of(model, labels, &place, xyz)?;
+    in_one_part(&cells, fluid_nodes)?;
+    let sides = surface(cells.iter(), solid)?;
 
-    // Its surface: the sides of one element only.
-    let mut surface: BTreeMap<BTreeSet<usize>, Option<(usize, &'static [usize])>> = BTreeMap::new();
-    for (i, cell) in cells.iter().enumerate() {
-        let sides = if solid { cell.kind.faces() } else { cell.kind.edges() };
-        for side in sides {
-            let key: BTreeSet<usize> = side.iter().filter_map(|k| cell.nodes.get(*k).copied()).collect();
-            surface.entry(key).and_modify(|e| *e = None).or_insert(Some((i, *side)));
-        }
+    // The solids, and the surface of them and the fluid together.
+    let mut parts = Vec::with_capacity(solid_labels.len());
+    for (s, labels) in input.solids.iter().zip(solid_labels) {
+        let material = model.material(&s.material).ok_or_else(|| Error::Invalid(format!("there is no material `{}`", s.material)))?;
+        parts.push(SolidPart { medium: Medium::solid(&s.material, material)?, cells: cells_of(model, labels, &everywhere, &all_xyz)? });
     }
-    let mut sides: BTreeMap<BTreeSet<usize>, Side> = BTreeMap::new();
-    for (key, owner) in surface {
-        let Some((cell, local)) = owner.and_then(|(i, side)| cells.get(i).map(|c| (c, side))) else { continue };
-        let at: Vec<[f64; 3]> = local.iter().filter_map(|k| cell.xyz.get(*k).copied()).collect();
-        // A unit suction pulls each node by ∫ N n dS.
-        let weights = if solid {
-            fieldcraft_fem::face::pressure(&at, -1.0).map_err(|e| Error::element(cell.label, e))?
-        } else {
-            fieldcraft_model::nodal::edge_pressure(&at, Extent::Revolved, -1.0)?
-        };
-        sides.insert(key, Side { nodes: local.iter().filter_map(|k| cell.nodes.get(*k).copied()).collect(), xyz: at, weights });
+    let around = if parts.is_empty() { None } else { Some(surface(cells.iter().chain(parts.iter().flat_map(|p| &p.cells)), solid)?) };
+    let outside = around.as_ref().unwrap_or(&sides);
+    for (s, part) in input.solids.iter().zip(&parts) {
+        if surface(part.cells.iter(), solid)?.keys().all(|k| outside.contains_key(k)) {
+            return Err(Error::Invalid(format!(
+                "the solid `{}` shares no side with the fluid or another solid: mesh them together, so that they have the same nodes where they touch",
+                s.set
+            )));
+        }
     }
 
     // What each side does.
@@ -983,6 +1058,9 @@ pub fn solve_creeping_flow(model: &Model, input: &CreepingInput, limits: &Limits
         for key in &own {
             if !sides.contains_key(key) {
                 return Err(Error::Invalid(format!("set `{name}` has a side inside the fluid; a boundary of the flow is on its surface")));
+            }
+            if !outside.contains_key(key) {
+                return Err(Error::Invalid(format!("set `{name}` has a side against a solid, which is at rest and which the fluid sticks to")));
             }
         }
         Ok(own)
@@ -1008,8 +1086,14 @@ pub fn solve_creeping_flow(model: &Model, input: &CreepingInput, limits: &Limits
     let mut warmed: Vec<Vec<&Side>> = Vec::with_capacity(input.temperatures.len());
     let mut with_temperature: BTreeMap<BTreeSet<usize>, &str> = BTreeMap::new();
     for given in &input.temperatures {
-        let keys = claim(&given.set)?;
-        warmed.push(keys.iter().filter_map(|k| sides.get(k)).collect());
+        let keys = sides_of(model, &given.set, solid, &everywhere)?;
+        if keys.iter().any(|k| !outside.contains_key(k)) {
+            return Err(Error::Invalid(format!(
+                "set `{}` has a side inside the fluid or against a solid; a temperature is given on the outside of the two together",
+                given.set
+            )));
+        }
+        warmed.push(keys.iter().filter_map(|k| outside.get(k)).collect());
         for key in keys {
             if let Some(other) = with_temperature.insert(key, &given.set) {
                 return Err(Error::Invalid(format!("sets `{other}` and `{}` share a side, and give it a temperature each", given.set)));
@@ -1019,7 +1103,7 @@ pub fn solve_creeping_flow(model: &Model, input: &CreepingInput, limits: &Limits
     let radius = xyz.iter().map(|x| x[0]).fold(0.0, f64::max);
     let on_axis = |n: usize| !solid && xyz.get(n).is_some_and(|x| x[0].abs() <= 1e-8 * radius);
 
-    let mut holds: Vec<Hold> = (0..nodes.len()).map(|n| Hold::Directions(if on_axis(n) { vec![[1.0, 0.0, 0.0]] } else { Vec::new() })).collect();
+    let mut holds: Vec<Hold> = (0..fluid_nodes).map(|n| Hold::Directions(if on_axis(n) { vec![[1.0, 0.0, 0.0]] } else { Vec::new() })).collect();
     let mut wall_area = 0.0;
     let mut walls: BTreeSet<usize> = BTreeSet::new();
     for (_, side) in sides.iter().filter(|(k, _)| !taken.contains_key(*k)) {
@@ -1096,12 +1180,16 @@ pub fn solve_creeping_flow(model: &Model, input: &CreepingInput, limits: &Limits
         }
     }
 
-    let mut warmth = if warm { Some(Warmth::new(&input.material, material, &input.temperatures, &warmed, &cells, &xyz, solid)?) } else { None };
+    let mut warmth = if warm {
+        Some(Warmth::new(Medium::fluid(&input.material, material)?, parts, &input.temperatures, &warmed, &cells, &all_xyz, solid)?)
+    } else {
+        None
+    };
     let store = limits.max_store_entries();
     if warmth.as_ref().is_some_and(|w| w.entries() > store) {
         return Err(Error::Limit(format!("the heat's matrix has more than {store} entries; refine less or raise max_factor_entries")));
     }
-    let unknowns = Unknowns::new(&cells, &xyz, holds, components)?;
+    let unknowns = Unknowns::new(&cells, xyz, holds, components)?;
     if unknowns.graph.entries(&unknowns.layout) > store {
         return Err(Error::Limit(format!("the flow's matrix has more than {store} entries; refine less or raise max_factor_entries")));
     }
@@ -1152,7 +1240,7 @@ pub fn solve_creeping_flow(model: &Model, input: &CreepingInput, limits: &Limits
     let datum = input.openings.iter().find_map(|o| if let OpeningCondition::Pressure(p) = o.condition { Some(p) } else { None }).unwrap_or(0.0);
     let mut state = State {
         velocity: problem.unknowns.held.clone(),
-        pressure: vec![0.0; nodes.len()],
+        pressure: vec![0.0; fluid_nodes],
         temperature: warmth.as_ref().map_or_else(Vec::new, |w| w.start(nodes.len())),
         openings: input.openings.iter().map(|o| if let OpeningCondition::Pressure(p) = o.condition { p - datum } else { 0.0 }).collect(),
     };
@@ -1311,6 +1399,7 @@ pub fn solve_creeping_flow(model: &Model, input: &CreepingInput, limits: &Limits
     }
     halfway(&problem.cells, &mut state.pressure);
     halfway(&problem.cells, &mut state.temperature);
+    warmth.iter().flat_map(|w| &w.solids).for_each(|s| halfway(&s.cells, &mut state.temperature));
     let heat = match (&warmth, &last_heat) {
         (Some(w), Some(h)) => {
             let velocities = input.velocities.len();
@@ -1321,7 +1410,7 @@ pub fn solve_creeping_flow(model: &Model, input: &CreepingInput, limits: &Limits
                 .take(velocities + input.openings.len())
                 .flat_map(|(i, n)| of(i).into_iter().map(move |s| (n.0, s)))
                 .collect();
-            Some(w.result(&input.material, h, &state, &through, &crossed, solid)?)
+            Some(w.result(&nodes, h, &state, &through, &crossed, solid)?)
         }
         _ => None,
     };
@@ -1347,6 +1436,7 @@ pub fn solve_creeping_flow(model: &Model, input: &CreepingInput, limits: &Limits
         .map(|i| OpeningFlow { pressure: state.openings.get(i).copied().unwrap_or(0.0), flow_rate: -problem.outflow(i, &state) })
         .collect();
     let factor_entries = kept.map_or(0, |(_, f)| f.entries());
+    nodes.truncate(fluid_nodes);
     Ok(CreepingResult {
         nodes,
         velocity: state.velocity,

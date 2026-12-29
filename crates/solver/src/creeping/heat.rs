@@ -1,5 +1,10 @@
 //! The heat of a creeping flow: carried along, conducted and made by its shear
-//! ([`fieldcraft_fem::creeping::Flow::heat`]), with temperatures given at its boundary.
+//! ([`fieldcraft_fem::creeping::Flow::heat`]), with temperatures given at its boundary, and conducted
+//! on through the solids round it.
+//!
+//! **Solids.** A solid's elements share the nodes of the fluid's where the two touch, so both have one
+//! temperature there, and what leaves the one enters the other: its equations are the fluid's at no
+//! velocity, without the heat made.
 //!
 //! **The unsymmetric matrix.** What a flow carries goes one way, so the temperatures' matrix A is not
 //! symmetric. A x = b is solved as
@@ -31,26 +36,48 @@ const NO_FLOW: f64 = 1e-6; // unit-factors: a ratio of flows
 /// A part of the boundary with a temperature.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GivenTemperature {
-    /// A set of faces (edges of an axisymmetric section): walls, openings or inlets.
+    /// A set of faces (edges of an axisymmetric section): walls, openings or inlets, or the outside of
+    /// a solid.
     pub set: String,
-    /// K: the fluid's there, or, with a `film`, that of what lies behind it.
+    /// K: the temperature there, or, with a `film`, that of what lies behind it.
     pub temperature: f64,
     /// The heat that passes per area and kelvin, W/(m²·K); held at the temperature without one.
     pub film: Option<f64>,
 }
 
+/// A solid at rest that conducts the flow's heat: a nozzle, a die, a heater block.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConductingSolid {
+    /// A set of elements, which share the fluid's nodes where they touch it.
+    pub set: String,
+    /// The material whose conductivity it has.
+    pub material: String,
+}
+
+/// The temperatures of a solid.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SolidTemperature {
+    /// Its nodes, in ascending order.
+    pub nodes: Vec<u32>,
+    /// K, at each.
+    pub temperature: Vec<f64>,
+}
+
 /// The heat of a creeping flow.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreepingHeat {
-    /// The temperature at each node, K: a mid-side node's is halfway between its edge's corners.
+    /// The temperature at each node of the fluid, K: a mid-side node's is halfway between its edge's
+    /// corners.
     pub temperature: Vec<f64>,
+    /// In the input's order.
+    pub solids: Vec<SolidTemperature>,
     /// The mean temperature of what flows through each opening, by volume; `None` where nothing does.
     pub openings: Vec<Option<f64>>,
-    /// The heat that comes into the fluid by conduction through each part with a temperature, W, in the
-    /// input's order.
+    /// The heat that comes into the fluid and its solids by conduction through each part with a
+    /// temperature, W, in the input's order.
     pub taken: Vec<f64>,
-    /// The material's temperature tables the flow leaves.
-    pub table_range: Option<TableRange>,
+    /// The materials' temperature tables the flow and its solids leave.
+    pub table_ranges: Vec<TableRange>,
     /// The set of the side without a temperature that the most fluid comes in by, if any does.
     pub open_inflow: Option<String>,
 }
@@ -153,12 +180,72 @@ pub(super) struct Assembled {
     films: Vec<f64>,
 }
 
+/// What a material carries and conducts heat with.
+pub(super) struct Medium<'a> {
+    name: &'a str,
+    /// ρ, c and k; no ρ and no c for a solid, which carries nothing.
+    constants: [f64; 3],
+    /// The tables c and k follow.
+    tables: Option<&'a TemperatureDependent>,
+    moves: bool,
+}
+
+impl<'a> Medium<'a> {
+    pub(super) fn fluid(name: &'a str, material: &'a Material) -> Result<Medium<'a>> {
+        if material.phase_change.is_some() {
+            return Err(Error::NotSupported(format!("the latent heat of `{name}` in a creeping flow")));
+        }
+        let missing = |what: &str| Error::Invalid(format!("the heat of the flow needs {what} of material `{name}`"));
+        let specific_heat = material.thermal.as_ref().and_then(|t| t.specific_heat).ok_or_else(|| missing("the specific heat"))?;
+        let density = material.density.ok_or_else(|| missing("the density"))?;
+        let still = Medium::solid(name, material)?;
+        let [_, _, conductivity] = still.constants;
+        Ok(Medium { constants: [density, specific_heat, conductivity], moves: true, ..still })
+    }
+
+    /// A solid at rest, whose steady temperatures ask for its conductivity alone.
+    pub(super) fn solid(name: &'a str, material: &'a Material) -> Result<Medium<'a>> {
+        match material.thermal.as_ref().and_then(|t| t.conductivity) {
+            Some(Directional::Isotropic(k)) => {
+                Ok(Medium { name, constants: [0.0, 0.0, k], tables: material.temperature_dependent.as_ref(), moves: false })
+            }
+            _ => Err(Error::Invalid(format!("the heat of the flow needs an isotropic conductivity of material `{name}`"))),
+        }
+    }
+
+    /// ρc, k and dk/dT at a temperature.
+    fn at(&self, t: f64) -> [f64; 3] {
+        let [density, c, k] = self.constants;
+        let c = self.tables.and_then(|d| d.specific_heat.as_ref()).map_or(c, |table| table.value(t));
+        let (k, rise) = self.tables.and_then(|d| d.conductivity.as_ref()).map_or((k, 0.0), |table| (table.value(t), table.slope(t)));
+        [density * c, k, rise]
+    }
+
+    /// The tables that `temperatures` leave.
+    fn range(&self, temperatures: impl Iterator<Item = f64>) -> Option<TableRange> {
+        let tables = self.tables?;
+        let used = if self.moves {
+            // The density is the constant one: the flow keeps its volume.
+            TemperatureDependent { density: None, ..tables.clone() }
+        } else {
+            TemperatureDependent { conductivity: tables.conductivity.clone(), ..TemperatureDependent::default() }
+        };
+        let [low, high] = temperatures.fold([f64::INFINITY, 0.0], |[low, high]: [f64; 2], t| [low.min(t), high.max(t)]);
+        used.range(self.name, low, high)
+    }
+}
+
+/// A solid's elements and what they conduct with.
+pub(super) struct SolidPart<'a> {
+    pub(super) medium: Medium<'a>,
+    pub(super) cells: Vec<Cell>,
+}
+
 /// The equations of the temperatures.
 pub(super) struct Warmth<'a> {
     rows: &'a [GivenTemperature],
-    /// ρ, c and k, and the tables c and k follow.
-    constants: [f64; 3],
-    tables: Option<&'a TemperatureDependent>,
+    fluid: Medium<'a>,
+    pub(super) solids: Vec<SolidPart<'a>>,
     /// The row whose temperature a node has.
     held: BTreeMap<usize, usize>,
     films: Vec<Film>,
@@ -184,29 +271,32 @@ pub(super) fn check(rows: &[GivenTemperature]) -> Result<()> {
     Ok(())
 }
 
+/// The first node of the part of the mesh that `node` is in, by `parts`, which names another node of it
+/// for each. The way there is halved for the next to ask (R. E. Tarjan, J. van Leeuwen, *Worst-case
+/// analysis of set union algorithms*, J. ACM 31:245–281, 1984).
+fn part_of(parts: &mut [usize], mut node: usize) -> usize {
+    while let Some(up) = parts.get(node).copied().filter(|up| *up != node) {
+        let next = parts.get(up).copied().unwrap_or(up);
+        if let Some(p) = parts.get_mut(node) {
+            *p = next;
+        }
+        node = next;
+    }
+    node
+}
+
 impl<'a> Warmth<'a> {
-    /// `sides` are those of each row.
+    /// `sides` are those of each row, `cells` the fluid's elements and `xyz` where every node is, the
+    /// solids' too.
     pub(super) fn new(
-        name: &str,
-        material: &'a Material,
+        fluid: Medium<'a>,
+        solids: Vec<SolidPart<'a>>,
         rows: &'a [GivenTemperature],
         sides: &[Vec<&Side>],
         cells: &[Cell],
         xyz: &[[f64; 3]],
         solid: bool,
     ) -> Result<Warmth<'a>> {
-        if material.phase_change.is_some() {
-            return Err(Error::NotSupported(format!("the latent heat of `{name}` in a creeping flow")));
-        }
-        let missing = |what: &str| Error::Invalid(format!("the heat of the flow needs {what} of material `{name}`"));
-        let thermal = material.thermal.as_ref();
-        let conductivity = match thermal.and_then(|t| t.conductivity) {
-            Some(Directional::Isotropic(k)) => k,
-            _ => return Err(missing("an isotropic conductivity")),
-        };
-        let specific_heat = thermal.and_then(|t| t.specific_heat).ok_or_else(|| missing("the specific heat"))?;
-        let density = material.density.ok_or_else(|| missing("the density"))?;
-
         let mut held = BTreeMap::new();
         let mut films = Vec::new();
         for (i, (row, sides)) in rows.iter().zip(sides).enumerate() {
@@ -222,9 +312,31 @@ impl<'a> Warmth<'a> {
         }
 
         let corners = |c: &Cell| c.nodes.iter().take(c.kind.corner_count()).copied().filter(|n| !held.contains_key(n)).collect::<Vec<usize>>();
-        let free: Vec<usize> = cells.iter().flat_map(corners).collect::<BTreeSet<usize>>().into_iter().collect();
+        let all = || cells.iter().chain(solids.iter().flat_map(|s| &s.cells));
+        let free: Vec<usize> = all().flat_map(corners).collect::<BTreeSet<usize>>().into_iter().collect();
+        // A part of the mesh where no temperature is given and no film passes heat has temperatures that
+        // nothing determines.
+        let mut parts: Vec<usize> = (0..xyz.len()).collect();
+        for c in all() {
+            let mut own = c.nodes.iter().take(c.kind.corner_count());
+            if let Some(first) = own.next() {
+                for n in own {
+                    let (root, other) = (part_of(&mut parts, *first), part_of(&mut parts, *n));
+                    if let Some(p) = parts.get_mut(other) {
+                        *p = root;
+                    }
+                }
+            }
+        }
+        let given: BTreeSet<usize> = held.keys().chain(films.iter().flat_map(|f| &f.nodes)).map(|n| part_of(&mut parts, *n)).collect();
+        if free.iter().any(|n| !given.contains(&part_of(&mut parts, *n))) {
+            return Err(Error::Invalid(
+                "a part of the fluid and the solids touches nothing with a given temperature, which leaves its own open: give one on its boundary"
+                    .into(),
+            ));
+        }
         let numbered = |of: &BTreeMap<usize, usize>| {
-            let elements = cells.iter().map(|c| corners(c).iter().filter_map(|n| of.get(n).copied()).collect::<Vec<usize>>());
+            let elements = all().map(|c| corners(c).iter().filter_map(|n| of.get(n).copied()).collect::<Vec<usize>>());
             NodeGraph::new(free.len(), elements)
         };
         let places: Vec<[f64; 3]> = free.iter().filter_map(|n| xyz.get(*n).copied()).collect();
@@ -237,18 +349,7 @@ impl<'a> Warmth<'a> {
             // y and x of the module docs: two unknowns to a slot, whatever their names.
             builder.node(label, DofSet::of(&[DofKind::Ux, DofKind::Uy]));
         }
-        let tables = material.temperature_dependent.as_ref();
-        Ok(Warmth {
-            rows,
-            constants: [density, specific_heat, conductivity],
-            tables,
-            held,
-            films,
-            slots,
-            layout: builder.build(),
-            graph,
-            symbolic: None,
-        })
+        Ok(Warmth { rows, fluid, solids, held, films, slots, layout: builder.build(), graph, symbolic: None })
     }
 
     /// The entries of the matrix [`Warmth::assemble`] stores.
@@ -260,14 +361,6 @@ impl<'a> Warmth<'a> {
     pub(super) fn start(&self, nodes: usize) -> Vec<f64> {
         let hottest = self.rows.iter().map(|r| r.temperature).fold(0.0, f64::max);
         (0..nodes).map(|n| self.held.get(&n).and_then(|i| self.rows.get(*i)).map_or(hottest, |r| r.temperature)).collect()
-    }
-
-    /// ρc, k and dk/dT at a temperature.
-    fn medium(&self, t: f64) -> [f64; 3] {
-        let [density, c, k] = self.constants;
-        let c = self.tables.and_then(|d| d.specific_heat.as_ref()).map_or(c, |table| table.value(t));
-        let (k, rise) = self.tables.and_then(|d| d.conductivity.as_ref()).map_or((k, 0.0), |table| (table.value(t), table.slope(t)));
-        [density * c, k, rise]
     }
 
     /// The first equation of a node's two, if it is a free corner.
@@ -305,21 +398,33 @@ impl<'a> Warmth<'a> {
                 }
             }
         };
-        problem.each(
+        let mut add = |cells: &[Cell], parts: Vec<(Heat, (Vec<usize>, Vec<f64>))>| -> Result<()> {
+            for (cell, (Heat { rest, size, .. }, _)) in cells.iter().zip(&parts) {
+                gather(cell.corners(), rest, size);
+            }
+            let blocks: Vec<ElementMatrix<'_>> = parts.iter().map(|(_, (dofs, data))| ElementMatrix::Dofs { dofs, data }).collect();
+            scatter.add(&mut matrix, &self.layout, &blocks)
+        };
+        let doubled = |cell: &Cell, heat: Heat| {
+            let doubled = self.doubled(cell.corners(), &heat.matrix);
+            (heat, doubled)
+        };
+        each(
+            &problem.cells,
             |cell, flow| {
                 let u = problem.local(cell, state).0;
-                let heat = flow.heat(&u, &problem.temperatures(cell, state), |t| self.medium(t), at);
-                let doubled = self.doubled(cell.corners(), &heat.matrix);
-                (heat, doubled)
+                doubled(cell, flow.heat(&u, &problem.temperatures(cell, state), |t| self.fluid.at(t), at))
             },
-            |cells, parts| {
-                for (cell, (Heat { rest, size, .. }, _)) in cells.iter().zip(&parts) {
-                    gather(cell.corners(), rest, size);
-                }
-                let blocks: Vec<ElementMatrix<'_>> = parts.iter().map(|(_, (dofs, data))| ElementMatrix::Dofs { dofs, data }).collect();
-                scatter.add(&mut matrix, &self.layout, &blocks)
-            },
+            &mut add,
         )?;
+        for part in &self.solids {
+            // No velocities: nothing is carried and nothing sheared.
+            each(
+                &part.cells,
+                |cell, flow| doubled(cell, flow.heat(&[], &problem.temperatures(cell, state), |t| part.medium.at(t), |_, _| (0.0, 0.0))),
+                &mut add,
+            )?;
+        }
         let mut films = vec![0.0; self.rows.len()];
         let mut doubled = Vec::with_capacity(self.films.len());
         for film in &self.films {
@@ -348,7 +453,7 @@ impl<'a> Warmth<'a> {
         let upper = UpperColumns::from_symmetric(&heat.matrix);
         let located = |e: FactorError| match e {
             FactorError::Singular { .. } | FactorError::NotPositiveDefinite { .. } => {
-                Error::Singular("the heat's matrix is singular: part of the fluid has no temperature given to it or carried in".into())
+                Error::Singular("the heat's matrix is singular: part of the fluid, or a solid, has no temperature given to it or carried in".into())
             }
             e => factor_error(e),
         };
@@ -381,10 +486,11 @@ impl<'a> Warmth<'a> {
     }
 
     /// What the reply gives of the heat, `heat` assembled at `state`. `openings` are the sides of each
-    /// opening, and `crossed` every side the fluid may cross, with its set's name.
+    /// opening, `crossed` every side the fluid may cross, with its set's name, and `labels` the nodes',
+    /// the fluid's first.
     pub(super) fn result(
         &self,
-        name: &str,
+        labels: &[u32],
         heat: &Assembled,
         state: &State,
         openings: &[Vec<&Side>],
@@ -419,13 +525,18 @@ impl<'a> Warmth<'a> {
                 *x += r;
             }
         }
-        let corners = || self.held.keys().chain(self.slots.keys()).filter_map(|n| state.temperature.get(*n).copied());
-        let table_range = self.tables.and_then(|d| {
-            // The density is the constant one: the flow keeps its volume.
-            let used = TemperatureDependent { density: None, ..d.clone() };
-            used.range(name, corners().fold(f64::INFINITY, f64::min), corners().fold(0.0, f64::max))
-        });
-        Ok(CreepingHeat { temperature: state.temperature.clone(), openings: mixed, taken, table_range, open_inflow })
+        let temperature = state.temperature.get(..state.velocity.len()).unwrap_or_default().to_vec();
+        let mut table_ranges: Vec<TableRange> = self.fluid.range(temperature.iter().copied()).into_iter().collect();
+        let mut solids = Vec::with_capacity(self.solids.len());
+        for part in &self.solids {
+            let nodes: BTreeSet<usize> = part.cells.iter().flat_map(|c| &c.nodes).copied().collect();
+            let mut at: Vec<(u32, f64)> = nodes.iter().filter_map(|n| labels.get(*n).copied().zip(state.temperature.get(*n).copied())).collect();
+            at.sort_unstable_by_key(|x| x.0);
+            table_ranges.extend(part.medium.range(at.iter().map(|x| x.1)));
+            let (nodes, temperature) = at.into_iter().unzip();
+            solids.push(SolidTemperature { nodes, temperature });
+        }
+        Ok(CreepingHeat { temperature, solids, openings: mixed, taken, table_ranges, open_inflow })
     }
 }
 
@@ -465,6 +576,15 @@ mod tests {
         // 2π ∫ 2(r − 3/2) r dr from 1 to 2.
         assert!((out / (std::f64::consts::PI / 3.0) - 1.0).abs() < 1e-12 && (carried / (400.0 * out) - 1.0).abs() < 1e-12, "{out} {carried}");
         assert!(inward > 1.0 && (size - (out + 2.0 * inward)).abs() < 1e-12 * size, "{inward} {size}");
+    }
+
+    /// Joined back to front, the parts make one chain, which the first to walk it halves.
+    #[test]
+    fn the_way_to_a_part_is_halved() {
+        let mut parts: Vec<usize> = (0..9).map(|n: usize| n.saturating_sub(1)).collect();
+        assert_eq!(part_of(&mut parts, 8), 0);
+        assert_eq!(parts, [0, 0, 0, 2, 2, 4, 4, 6, 6]);
+        assert_eq!(part_of(&mut parts, 20), 20);
     }
 
     #[test]

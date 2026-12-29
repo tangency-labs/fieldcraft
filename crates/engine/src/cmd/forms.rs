@@ -4342,6 +4342,16 @@ pub const SOLVE_CREEPING_FLOW: &[Field] = &[
     .help("With these the flow carries, conducts and makes heat, and its viscosity follows; every other face is insulated.")
     .hint("one temperature"),
     rows(
+        "solids",
+        "Conducting solids",
+        &[
+            reference("set", "Elements", C::Set).help("The solid's elements, which share the fluid's nodes where they touch it.").req(),
+            reference("material", "Material", C::Material).help("The material whose conductivity it has.").req(),
+        ],
+    )
+    .help("A nozzle or a die round the fluid that conducts its heat on; give the temperatures on its outside.")
+    .hint("none"),
+    rows(
         "openings",
         "Openings",
         &[
@@ -4363,7 +4373,7 @@ pub const SOLVE_CREEPING_FLOW: &[Field] = &[
     .hint("none"),
     references("symmetry", "Symmetry planes", C::Set).help("Flat sets of faces that nothing crosses and nothing drags at."),
     reference("set", "Fluid", C::Set)
-        .help("The elements that are the fluid: tet10 or hex20, or the tri6 or quad8 of an axisymmetric section; every solid element when empty.")
+        .help("The elements that are the fluid: tet10 or hex20, or the tri6 or quad8 of an axisymmetric section; every solid element but the conducting solids' when empty.")
         .hint("every solid element"),
     labels("nodes", "Nodes", LabelOf::Node).help("Nodes whose velocity and pressure the reply gives."),
     MAX_DOFS,
