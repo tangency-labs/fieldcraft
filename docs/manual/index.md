@@ -31,7 +31,8 @@ Before a solve, `model.mass` gives the mass, centre and inertia of the model fro
 and densities: [Mass properties](structural/mass.md).
 The fatigue of a linear static step is post-processing of its stress: [Fatigue (stress-life)](structural/fatigue.md).
 The frequencies in a quantity kept over time, by a dynamic or a flow step (`results.spectrum`):
-[Spectrum of a history](structural/spectrum.md).
+[Spectrum of a history](structural/spectrum.md). How they change along the record and when each arrives
+(`results.spectrogram`): [Spectrogram of a history](structural/spectrogram.md).
 The structural pages that apply to several procedures: [elements](structural/elements.md),
 [materials](structural/materials.md), [contact](structural/contact.md),
 [constraints and connectors](structural/constraints-and-connectors.md),

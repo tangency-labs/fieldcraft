@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use super::opt;
 use super::results::{Cell, Table, Want, step_for};
-use super::xy::{Axis, MAX_POINTS, natural, series, shown_as};
+use super::xy::{Axis, MAX_POINTS, Series, natural, series, shown_as};
 use crate::requirement::Requirement;
 use crate::results::{Quantity, with_unit};
 use crate::schema::ProblemKind;
@@ -243,8 +243,41 @@ impl Record {
     }
 }
 
+/// The solved step `p` names (for `command`), and its result, which keeps quantities over time.
+pub(super) fn over_time(s: &Session, p: &Value, command: &'static str) -> Result<(String, std::sync::Arc<crate::StepResult>)> {
+    let step = step_for(s, p, Want::Mesh(command))?;
+    let result = super::path::current_result(s, &step)?;
+    if natural(&step, &result)? != Axis::Time {
+        return Err(EngineError::Params(format!(
+            "step `{step}` keeps nothing over time: a spectrum needs a dynamic, transient heat or finite-volume step"
+        )));
+    }
+    Ok((step, result))
+}
+
+/// The samples (time, value) of a series between `from` and `to`, finite and the times rising: a sample at the
+/// time of the one before is left out.
+pub(super) fn samples_of(series: &Series<'_>, from: Option<f64>, to: Option<f64>) -> Result<Vec<(f64, f64)>> {
+    let mut points: Vec<(f64, f64)> = Vec::new();
+    for i in 0..series.len {
+        fieldcraft_model::progress::check()?;
+        let (t, v) = (series.point)(i)?;
+        if from.is_some_and(|from| t < from) || to.is_some_and(|to| t > to) || points.last().is_some_and(|p| t <= p.0) {
+            continue;
+        }
+        if !(t.is_finite() && v.is_finite()) {
+            return Err(EngineError::invalid("y", format!("has no value at sample {}", i + 1)));
+        }
+        if points.len() >= MAX_POINTS {
+            return Err(EngineError::invalid("y", format!("has more than {MAX_POINTS} samples: keep a part of the record with `from` and `to`")));
+        }
+        points.push((t, v));
+    }
+    Ok(points)
+}
+
 /// An optional number that must be finite.
-fn finite(p: &Value, key: &str) -> Result<Option<f64>> {
+pub(super) fn finite(p: &Value, key: &str) -> Result<Option<f64>> {
     match opt::<f64>(p, key)? {
         Some(v) if !v.is_finite() => Err(EngineError::invalid(key, "must be finite")),
         v => Ok(v),
@@ -266,32 +299,11 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         None | Some(Value::Null) => None,
         Some(_) => Some(super::file_param(s, p, "path", fieldcraft_io::roots::Access::Write)?),
     };
-    let step = step_for(s, p, Want::Mesh("results.spectrum"))?;
-    let result = super::path::current_result(s, &step)?;
-    if natural(&step, &result)? != Axis::Time {
-        return Err(EngineError::Params(format!(
-            "step `{step}` keeps nothing over time: a spectrum needs a dynamic, transient heat or finite-volume step"
-        )));
-    }
+    let (step, result) = over_time(s, p, "results.spectrum")?;
     let units = s.units();
     let series = series(s, units, &step, &result, Axis::Time, y)?;
 
-    // A sample at the time of the one before is left out.
-    let mut points: Vec<(f64, f64)> = Vec::new();
-    for i in 0..series.len {
-        fieldcraft_model::progress::check()?;
-        let (t, v) = (series.point)(i)?;
-        if from.is_some_and(|from| t < from) || to.is_some_and(|to| t > to) || points.last().is_some_and(|p| t <= p.0) {
-            continue;
-        }
-        if !(t.is_finite() && v.is_finite()) {
-            return Err(EngineError::invalid("y", format!("has no value at sample {}", i + 1)));
-        }
-        if points.len() >= MAX_POINTS {
-            return Err(EngineError::invalid("y", format!("has more than {MAX_POINTS} samples: keep a part of the record with `from` and `to`")));
-        }
-        points.push((t, v));
-    }
+    let points = samples_of(&series, from, to)?;
     let record = Record::new(&points, hann).ok_or_else(|| {
         EngineError::Params(format!("a spectrum needs at least {MIN_SAMPLES} samples over time; step `{step}` has {} there", points.len()))
     })?;

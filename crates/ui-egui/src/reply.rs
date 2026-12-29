@@ -354,7 +354,7 @@ pub(crate) fn curves(command: &str, v: &Value) -> Option<Curves> {
     let numbers = |v: &Value| -> Option<Vec<f64>> { Some(v.as_array()?.iter().map(|n| n.as_f64().unwrap_or(f64::NAN)).collect()) };
     let xs = numbers(v.pointer("/x/values")?)?;
     let (mut plots, mut members) = (Vec::new(), vec!["x"]);
-    for member in ["y", "amplitude", "phase"] {
+    for member in ["y", "amplitude", "phase", "group_velocity"] {
         let Some(ys) = v.get(member).and_then(|c| numbers(c.get("values")?)) else { continue };
         let label = v[member]["label"].as_str().unwrap_or(member).to_string();
         plots.push(vec![(label, xs.iter().copied().zip(ys).collect())]);
@@ -446,7 +446,7 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
                 }
             }
             Act::Rerun if reply.command == "model.mass" => app.run_or_start("model.mass", reply.params.clone()),
-            Act::Rerun if matches!(reply.command.as_str(), "geometry.open" | "results.spectrum") => {
+            Act::Rerun if matches!(reply.command.as_str(), "geometry.open" | "results.spectrum" | "results.spectrogram") => {
                 if let Err(e) = app.start_job(&reply.command, reply.params.clone()) {
                     app.set_status(e, true);
                 }

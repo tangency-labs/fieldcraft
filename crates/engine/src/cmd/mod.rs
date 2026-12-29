@@ -77,6 +77,7 @@ pub(crate) mod solve;
 mod solve_stop;
 mod spacemouse;
 pub mod spacemouse_driver;
+mod spectrogram;
 mod static_grid;
 pub(crate) mod stitch;
 mod supports;
@@ -364,6 +365,7 @@ pub static ALL: &[CommandSpec] = &[
     results::VIEW_SAVE,
     xy::XY,
     history_spectrum::SPECTRUM,
+    spectrogram::SPECTROGRAM,
     path::PATH,
     linearize::LINEARIZE,
     difference::DIFFERENCE,

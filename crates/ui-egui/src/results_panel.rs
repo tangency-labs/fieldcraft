@@ -1369,8 +1369,11 @@ pub(crate) fn curves_plot(ui: &mut egui::Ui, x_label: &str, curves: &[Curve], t:
     }
     let k = solidcraft_theme::Tokens::get();
     for ((name, points), color) in keyed() {
-        let Some((x, y)) = points.iter().copied().filter(|p| p.1.is_finite()).max_by(|a, b| a.1.total_cmp(&b.1)) else { continue };
         kit::status_line(ui, name, kit::StatusTone::Dim);
+        let Some((x, y)) = points.iter().copied().filter(|p| p.1.is_finite()).max_by(|a, b| a.1.total_cmp(&b.1)) else {
+            kit::text(ui, "No values", kit::Text::Cell);
+            continue;
+        };
         kit::row(ui, "Largest", |ui| {
             let (key, _) = ui.allocate_exact_size(vec2(k.space_14, k.space_10), egui::Sense::hover());
             ui.painter().line_segment([key.left_center(), key.right_center()], Stroke::new(2.0, color));

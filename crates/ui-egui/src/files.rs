@@ -284,6 +284,7 @@ pub const BACKGROUND: &[&str] = &[
     "model.mass",
     "results.path",
     "results.spectrum",
+    "results.spectrogram",
 ];
 
 /// Most entries the recent-files list keeps, and the longest path it keeps.
@@ -1265,7 +1266,11 @@ impl ModelApp {
         let base = if fresh(command) { self.session.empty_like() } else { self.session.clone() };
         let progress = Progress::new();
         // Run again must read bare values as the worker did, even if the defaults change before it replies.
-        let rerun = if matches!(command, "model.mass" | "results.spectrum") { base.params_with_units(command, &params) } else { params.clone() };
+        let rerun = if matches!(command, "model.mass" | "results.spectrum" | "results.spectrogram") {
+            base.params_with_units(command, &params)
+        } else {
+            params.clone()
+        };
         let (rx, pending) = spawn(base, command, params, progress.clone(), self.bodies.0.clone());
         self.set_status(format!("{title}…"), false);
         let started = web_time::Instant::now();
@@ -1933,7 +1938,7 @@ impl ModelApp {
             });
         }
         // A spectrum's plot is its answer: it opens as when the command runs on the window's thread.
-        if o.command == "results.spectrum" {
+        if matches!(o.command, "results.spectrum" | "results.spectrogram") {
             crate::context::opened(self, crate::context::Opened::Reply);
             self.reply = Some(crate::reply::Reply {
                 command: o.command.into(),
@@ -2097,6 +2102,7 @@ impl ModelApp {
             "results.xy" => "xy".to_string(),
             "results.path" => "path".to_string(),
             "results.spectrum" => "spectrum".to_string(),
+            "results.spectrogram" => "spectrogram".to_string(),
             _ => part("what"),
         };
         let name = format!("{}-{}-{what}.csv", self.model_name(), part("step"));

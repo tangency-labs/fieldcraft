@@ -180,7 +180,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Plots | Path Plot — Interpolate a solid nodal field along a reference-coordinate path, with CSV export | ready | `results.path` |
 | Plots | Result Histories — Time histories of a solved explicit step: energies, momentum, constraint and contact forces | ready | `solve.history` |
 | Frequency | Frequency Response — Response against frequency | coming soon (M16) |  |
-| Frequency | Spectrum — The frequency content of a quantity over time: its amplitude spectrum and largest peaks | ready | `results.spectrum` |
+| Frequency | Spectrum — The frequency content of a quantity over time: its amplitude spectrum and largest peaks | ready | `results.spectrum`, `results.spectrogram` |
 | Frequency | PSD Response — Random vibration response over frequency | coming soon (M16) |  |
 | Frequency | S-Parameters — Scattering parameters over frequency | coming soon (M19) |  |
 | Studies | Convergence — Mesh convergence studies | coming soon (M9) |  |

@@ -4858,6 +4858,28 @@ pub const RESULTS_SPECTRUM: &[Field] = &[
     above_zero("max_frequency", "Max frequency", D::Hertz).help("The highest frequency to list; by default the highest the samples can show."),
     path("path", "CSV file", true).help("Also write the spectrum as a two-column CSV."),
 ];
+pub const RESULTS_SPECTROGRAM: &[Field] = &[
+    SOLVED,
+    group("y", "Quantity", XY_SERIES)
+        .help("What to follow: a history node's quantity, an energy or history, a finite-volume wall's force or probe, or a nodal field at a node.")
+        .req(),
+    choice("method", "Method", &[("wavelet", "Wavelet (Morlet)"), ("fourier", "Short-time Fourier")])
+        .help("The wavelet's window holds the same number of periods at every frequency; the short-time Fourier transform's has one length.")
+        .def("\"wavelet\""),
+    range("omega0", "Wavelet ω₀", D::None, 5.0, 100.0).help("Larger tells frequencies apart better and times worse. For the wavelet.").hint("6"),
+    above_zero("window", "Window length", D::Time).help("The length of the short-time Fourier transform's Hann window; required for it."),
+    int("frequencies", "Frequencies", 1, super::spectrogram::MAX_FREQUENCIES as i64).help("How many frequencies to work out.").hint("40"),
+    above_zero("min_frequency", "Min frequency", D::Hertz).help("The lowest frequency; by default the lowest the record and the window show."),
+    above_zero("max_frequency", "Max frequency", D::Hertz).help("The highest frequency; by default the highest the samples can show."),
+    num("from", "From", D::Time).help("Leave out what comes before this time."),
+    num("to", "To", D::Time).help("Leave out what comes after this time, such as echoes."),
+    flag("at_rest", "At rest before").help("The quantity is zero before the record starts, so its first arrivals are read too."),
+    above_zero("distance", "Distance", D::Length).help("The path from the source: gives each frequency's group velocity."),
+    num("departure", "Departure", D::Time).help("When the wave left the source, for the group velocity.").hint("0"),
+    flag("map", "Reply the map").help("Also reply the amplitude at every time and frequency."),
+    int("times", "Times of the map", 2, super::spectrogram::MAX_TIMES as i64).help("How many times the map and the file have.").hint("100"),
+    path("path", "CSV file", true).help("Also write the map as a CSV of time, frequency and amplitude."),
+];
 pub const RESULTS_PATH: &[Field] = &[
     SOLVED,
     choice("field", "Nodal field", NODAL_FIELDS).req().help("The nodal field to interpolate along the path.").def("\"displacement\""),
