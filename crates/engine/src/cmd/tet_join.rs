@@ -7,7 +7,9 @@
 //! ([`fieldcraft_fcm::touching`], within [`fieldcraft_fcm_step::bond_tolerance`] of the chordal
 //! tolerance). Where one face of a touching pair covers the other whole (the same face of two
 //! cells, or a small face on a larger one), the covered face is left out and the bodies' skins
-//! are remeshed together at the element size ([`fieldcraft_mesh::shell`]). Before that, each
+//! are remeshed together at the element size, refined by the size controls
+//! ([`fieldcraft_mesh::shell`]): the shared triangles are frozen, so a control on them has to
+//! hold here. Before that, each
 //! body's tessellation points that lie inside another body's edge split that edge (the
 //! T-junctions of two bodies tessellated apart along an edge they share), so every edge the
 //! bodies share is one curve of the remesh; the shell mesher then stitches and imprints across
@@ -44,6 +46,7 @@ use fieldcraft_mesh::tet::geometry::closest_on_triangle;
 
 use fieldcraft_mesh::cdt::CdtOptions;
 use fieldcraft_mesh::seeds::EdgeSeed;
+use fieldcraft_mesh::size::LocalSize;
 use fieldcraft_mesh::tet::QualityOptions;
 use fieldcraft_model::{GeometryRef, SeedConstraint};
 use serde_json::Value;
@@ -178,7 +181,11 @@ pub(super) fn share(s: &Session, mode: &Mode, request: &Request<'_>) -> Result<(
         (Some(_), Some(design), Some(size), Some(tolerance)) => {
             let inherited = if p.get("grading").is_some() { request.options.grading } else { sizing.growth };
             sizing = sizing.joint_at(&request.names.iter().map(String::as_str).collect::<Vec<_>>(), inherited);
-            match automatic(design, &mut inputs, size, tolerance) {
+            // The controls without a rate of their own at the rate the volume meshes take. The
+            // growth off curved faces stays the shell mesher's.
+            let locals = sizing.locals.iter().map(|l| LocalSize { growth: Some(l.growth.unwrap_or(inherited)), ..l.clone() }).collect();
+            let shell = ShellOptions { size, locals, max_elements: DEFAULT_MAX_ELEMENTS, ..ShellOptions::default() };
+            match automatic(design, &mut inputs, &shell, tolerance) {
                 Ok(shared) => shared,
                 Err(e) if e.is_cancelled() => return Err(e),
                 Err(e) => Shared { refused: vec![format!("every touching face: sharing their triangles failed ({e})")], ..Default::default() },
@@ -196,10 +203,10 @@ pub(super) fn share(s: &Session, mode: &Mode, request: &Request<'_>) -> Result<(
     Ok((meshed, shared))
 }
 
-/// Put one triangulation of the touching faces of `inputs` (meshed at `size`, tessellated within
+/// Put one triangulation of the touching faces of `inputs` (meshed by `shell`, tessellated within
 /// `chordal`) into both bodies' boundaries, and say which faces to freeze. `inputs` change only
 /// where faces are shared.
-fn automatic(design: &Design, inputs: &mut [Input], size: f64, chordal: f64) -> Result<Shared> {
+fn automatic(design: &Design, inputs: &mut [Input], shell: &ShellOptions, chordal: f64) -> Result<Shared> {
     let mut out = Shared { frozen: vec![Vec::new(); inputs.len()], ..Shared::default() };
     if inputs.len() < 2 {
         return Ok(out);
@@ -254,7 +261,7 @@ fn automatic(design: &Design, inputs: &mut [Input], size: f64, chordal: f64) -> 
         if chosen.is_empty() {
             return Ok(out);
         }
-        let built = match build(design, inputs, &chosen, &remainders, size, reach)? {
+        let built = match build(design, inputs, &chosen, &remainders, shell, reach)? {
             Ok(built) => built,
             Err(failure) => {
                 // The joint remesh failed: the pairs whose faces lie near where it failed (else
@@ -263,7 +270,7 @@ fn automatic(design: &Design, inputs: &mut [Input], size: f64, chordal: f64) -> 
                     inputs.get(b).is_some_and(|i| {
                         i.mesh.triangles.iter().zip(&i.mesh.tri_face).filter(|(_, g)| **g == f).any(|(t, _)| {
                             let [a, bb, c] = t.map(|v| i.mesh.positions.get(v as usize).copied().unwrap_or([f64::NAN; 3]));
-                            failure.at.iter().any(|&p| norm(sub(closest_on_triangle(p, a, bb, c), p)) <= size)
+                            failure.at.iter().any(|&p| norm(sub(closest_on_triangle(p, a, bb, c), p)) <= shell.size)
                         })
                     })
                 };
@@ -273,7 +280,7 @@ fn automatic(design: &Design, inputs: &mut [Input], size: f64, chordal: f64) -> 
                     // Where it failed is on no pair's face: the pair that fails the remesh when
                     // added to those before it.
                     let order: Vec<usize> = (0..pairs.len()).filter(|&i| live[i]).collect();
-                    hit = first_failing(design, inputs, &pairs, &order, &remainders, size, reach)?.into_iter().collect();
+                    hit = first_failing(design, inputs, &pairs, &order, &remainders, shell, reach)?.into_iter().collect();
                 }
                 for i in hit {
                     let Some(pair) = pairs.get(i) else { continue };
@@ -402,7 +409,7 @@ fn first_failing(
     pairs: &[Pair],
     order: &[usize],
     remainders: &Remainders,
-    size: f64,
+    options: &ShellOptions,
     reach: f64,
 ) -> Result<Option<usize>> {
     // The first `lo` pairs remesh (none do, trivially); the first `hi` fail.
@@ -410,7 +417,7 @@ fn first_failing(
     while hi - lo > 1 {
         let mid = lo + (hi - lo) / 2;
         let prefix: Vec<Pair> = order.iter().take(mid).filter_map(|&i| pairs.get(i).copied()).collect();
-        match build(design, inputs, &prefix, remainders, size, reach)? {
+        match build(design, inputs, &prefix, remainders, options, reach)? {
             Ok(_) => lo = mid,
             Err(_) => hi = mid,
         }
@@ -418,7 +425,7 @@ fn first_failing(
     Ok(hi.checked_sub(1).and_then(|k| order.get(k).copied()))
 }
 
-/// The bodies `pairs` involve remeshed together at `size` with the covered faces left out, and
+/// The bodies `pairs` involve remeshed together by `options` with the covered faces left out, and
 /// each body's boundary from it.
 /// Why the joint remesh of [`build`] failed, and the points its error names.
 struct Failure {
@@ -431,7 +438,7 @@ fn build(
     inputs: &[Input],
     pairs: &[Pair],
     remainders: &Remainders,
-    size: f64,
+    options: &ShellOptions,
     reach: f64,
 ) -> Result<std::result::Result<Built, Failure>> {
     let involved: BTreeSet<usize> = pairs.iter().flat_map(|p| [p.keep.0, p.drop.0]).collect();
@@ -486,7 +493,7 @@ fn build(
         analytic: &analytic,
         imprint_distance: reach,
     };
-    let mesh = match shell_mesh(&shell, &ShellOptions { size, max_elements: DEFAULT_MAX_ELEMENTS, ..ShellOptions::default() }) {
+    let mesh = match shell_mesh(&shell, options) {
         Ok(mesh) => mesh,
         Err(e @ fieldcraft_mesh::Error::Model(fieldcraft_model::Error::Cancelled)) => return Err(e.into()),
         Err(e) => {

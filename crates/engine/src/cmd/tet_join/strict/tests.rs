@@ -528,6 +528,39 @@ fn automatic_and_independent_meshing_respect_the_same_body_list() {
     assert!(s.model.body_elements("C").is_empty());
 }
 
+/// A size control on either side of a shared face, or in a region across it, sizes the shared
+/// triangles, which the volume meshes keep: the finer size reached the volume only (#2025).
+#[test]
+fn automatic_sharing_takes_the_size_controls_on_the_shared_face() {
+    let patch = |control: Option<Value>| {
+        let (_dir, mut s) = three_boxes(4);
+        let [a, b] = ["A", "B"].map(|body| face_at_x(&s, body, 1.0));
+        if let Some(mut control) = control {
+            if let Some(side) = control.get("on").cloned() {
+                control = json!({"faces": [if side == "A" { &a } else { &b }]});
+            }
+            control["name"] = json!("Spot");
+            control["size"] = json!(0.125);
+            s.execute("mesh.size.set", &control).unwrap();
+        }
+        let meshing = json!({"type":"automatic","interfaces":[{"name":"Joint","a":a,"b":b}]});
+        let r = s.execute("mesh.tet.generate", &json!({"bodies":["A","B"],"size":0.5,"meshing":meshing})).unwrap();
+        assert_eq!(r["shared"]["faces"], 1, "{r}");
+        // Every node of the two sides is a node of both bodies, and each side has as many faces.
+        let joint = s.model.resolve_set("Joint").unwrap();
+        let shared: Vec<u32> = used(&s, &a).intersection(&used(&s, &b)).copied().collect();
+        assert_eq!(joint.nodes, shared);
+        assert_eq!(joint.faces.len() % 2, 0);
+        (shared.len(), joint.faces.len() / 2)
+    };
+    let plain = patch(None);
+    for control in [json!({"on":"A"}), json!({"on":"B"}), json!({"sphere":{"center":[1.0,0.5,0.5],"radius":1.0}})] {
+        let refined = patch(Some(control.clone()));
+        // A quarter of the size over the whole face.
+        assert!(refined.0 > 3 * plain.0 && refined.1 > 4 * plain.1, "{control}: {plain:?} → {refined:?}");
+    }
+}
+
 #[test]
 fn paired_selection_checks_picks_and_previews_only_the_participants() {
     let (_dir, mut s) = three_boxes(4);
