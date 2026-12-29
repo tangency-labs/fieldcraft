@@ -707,8 +707,10 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
                 kit::checkbox(ui, "Max/Min", &mut app.ui.result_extremes).backing_on_hover_text("Mark the nodes of the largest and smallest value");
             }
             if loads {
-                kit::checkbox(ui, "Loads & BCs", &mut app.ui.result_symbols)
-                    .backing_on_hover_text("The symbols of the step's boundary conditions and loads");
+                // "Loads" alone, so it fits beside Max/Min in the panel's usual width ("Loads &
+                // BCs" was cut to "Loads & ..."); its hover says it is the supports' symbols too.
+                kit::checkbox(ui, "Loads", &mut app.ui.result_symbols)
+                    .backing_on_hover_text("The symbols of the step's loads and boundary conditions");
             }
         });
     }
@@ -2120,7 +2122,7 @@ mod tests {
         assert!(right("Deformed").is_some(), "the deformed shape has its own toggle");
     }
 
-    /// The Loads & BCs switch shows only while the model has loads or boundary conditions to mark:
+    /// The Loads switch shows only while the model has loads or boundary conditions to mark:
     /// a free-free modal solve has none.
     #[test]
     fn the_loads_switch_needs_loads() {
@@ -2142,7 +2144,7 @@ mod tests {
         let mut loaded = ModelApp::new(fieldcraft_engine::Session::default());
         loaded.run("file.sample", json!({"name": "cantilever"})).unwrap();
         loaded.run("solve.run", json!({})).unwrap();
-        assert!(texts(&mut loaded).iter().any(|t| t == "Loads & BCs"), "a model with loads offers the switch");
+        assert!(texts(&mut loaded).iter().any(|t| t == "Loads"), "a model with loads offers the switch");
         let mut free = ModelApp::new(fieldcraft_engine::Session::default());
         free.run("file.sample", json!({"name": "cantilever"})).unwrap();
         for (command, name) in [
@@ -2156,7 +2158,7 @@ mod tests {
         free.run("model.step.create", json!({"name": "Free", "procedure": {"type": "frequency", "modes": 6}})).unwrap();
         free.run("solve.frequency", json!({})).unwrap();
         assert_eq!(crate::browser::group_len(&free.session.model, "loads"), 0);
-        assert!(!texts(&mut free).iter().any(|t| t == "Loads & BCs"), "nothing to mark, no switch");
+        assert!(!texts(&mut free).iter().any(|t| t == "Loads"), "nothing to mark, no switch");
     }
 
     /// The Results rows fill the body the card gives them, on both sides: the card's body margin
