@@ -1542,3 +1542,83 @@ fn continued_contact_step_carries_frictional_preload_and_slips() {
     assert!(start.status.contains(&Status::Slip));
     assert_eq!((start.normal_force, start.force), (c2.normal_force, c2.force));
 }
+
+/// A square bolt with a head and a nut through square holes in two plates (mm, N), clamped by
+/// cooling its shank: friction under head and nut (meshes that do not match) and between the plates.
+fn bolted(max_iterations: u32) -> fieldcraft_solver::Result<StaticResult> {
+    let mut b = Blocks::default();
+    // One part of hex8 boxes that share the nodes where they meet.
+    let mut part = |boxes: &[([f64; 3], [f64; 3], [usize; 3])]| -> Vec<u32> {
+        let mut labels: BTreeMap<[i64; 3], u32> = BTreeMap::new();
+        let mut out = Vec::new();
+        for (from, to, n) in boxes {
+            for cell in 0..n[0] * n[1] * n[2] {
+                let at = [cell % n[0], cell / n[0] % n[1], cell / (n[0] * n[1])];
+                let nodes = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]].map(|d: [usize; 3]| {
+                    let x: [f64; 3] = std::array::from_fn(|k| from[k] + (to[k] - from[k]) * (at[k] + d[k]) as f64 / n[k] as f64);
+                    *labels.entry(x.map(|v| (v * 1e6).round() as i64)).or_insert_with(|| b.add_node(x))
+                });
+                b.next_element += 1;
+                b.model.set_element(b.next_element, ElementKind::Hex8, nodes.to_vec()).unwrap();
+                out.push(b.next_element);
+            }
+        }
+        out
+    };
+    // The nine boxes of a square with lines at ±`inner` and ±`outer`, without the middle one or with it.
+    let ring = |inner: f64, outer: f64, z: [f64; 2], n: [usize; 3], middle: bool| -> Vec<([f64; 3], [f64; 3], [usize; 3])> {
+        let cuts = [(-outer, -inner), (-inner, inner), (inner, outer)];
+        let boxes = (0..9).filter(|i| middle || *i != 4);
+        boxes.map(|i| (cuts[i % 3], cuts[i / 3])).map(|(x, y)| ([x.0, y.0, z[0]], [x.1, y.1, z[1]], n)).collect()
+    };
+    let low = part(&ring(5.5, 20.0, [0.0, 10.0], [3, 3, 2], false));
+    let up = part(&ring(5.5, 20.0, [10.0, 20.0], [3, 3, 2], false));
+    let mut boxes = vec![([-4.0, -4.0, 0.0], [4.0, 4.0, 20.0], [2, 2, 2])];
+    boxes.extend(ring(4.0, 9.0, [-5.0, 0.0], [2, 2, 2], true));
+    boxes.extend(ring(4.0, 9.0, [20.0, 25.0], [2, 2, 2], true));
+    let bolt = part(&boxes);
+    let settings =
+        NonlinearStatic { nonlinear_geometry: false, initial_increment: 1.0, min_increment: 0.5, max_iterations, ..NonlinearStatic::default() };
+    b.model.add_step(Step::new("Step", Procedure::NonlinearStatic(settings)), None).unwrap();
+    let thermal = Thermal { expansion: Some(Directional::Isotropic(1.2e-5)), reference_temperature: 0.0, ..Thermal::default() };
+    for (name, elements, thermal) in [("plates", [low.clone(), up.clone()].concat(), None), ("bolt", bolt.clone(), Some(thermal))] {
+        b.model.add_set(name, Set { elements, ..Set::default() }).unwrap();
+        let elastic = Some(Elastic::Isotropic { young: 210_000.0, poisson: 0.3 });
+        b.model.add_material(name, Material { elastic, thermal, ..Material::default() }).unwrap();
+        let formulation = Formulation { incompatible_modes: true, ..Formulation::default() };
+        let section = Section { set: name.into(), material: name.into(), kind: SectionKind::Solid {}, formulation, reference_point: None };
+        b.model.add_section(name, section).unwrap();
+    }
+    b.model.add_set("shank", Set { elements: bolt[..8].to_vec(), ..Set::default() }).unwrap();
+    b.model.add_load("cool", Load::Temperature { target: Target::Set("shank".into()), value: -150.0 }).unwrap();
+    b.model.set_load_active("Step", "cool", true).unwrap();
+    for (name, main, secondary, z) in [("plates", &low, &up, 10.0), ("head", &up, &bolt, 20.0), ("nut", &low, &bolt, 0.0)] {
+        let sides = [format!("{name}_main"), format!("{name}_secondary")];
+        b.face_set(&sides[0], main, |x| near(x[2], z));
+        b.face_set(&sides[1], secondary, |x| near(x[2], z));
+        let [main, secondary] = sides;
+        let mut c = Contact::new(ContactSurfaces::Pair { main, secondary });
+        c.friction = Friction::coulomb(0.15);
+        b.model.add_contact(name, c).unwrap();
+    }
+    b.bc("end", [Some(0.0); 3], |x| near(x[0], -20.0) && x[2] < 9.0);
+    solve_nonlinear(&b.model, Some("Step"), &Limits::default())
+}
+
+/// A bolt preloaded by its own shrinking clamps two plates that nothing else holds together. Nodes
+/// open, close, stick and slip on the way to the solution at every load, which it scales with, so
+/// no smaller increment helps: the step has to go on while its residual falls. All three contacts
+/// carry the bolt's force, less than that of a shank held at its full length, E A α ΔT. Stopped
+/// on the way, the step says that more iterations would do.
+#[test]
+fn a_preloaded_bolted_joint_converges() {
+    let r = bolted(16).unwrap();
+    report(&r);
+    let force: Vec<f64> = r.contacts.iter().map(|c| c.force[2].abs()).collect();
+    let held = 210_000.0 * 64.0 * 1.2e-5 * 150.0;
+    eprintln!("clamped with {force:?}, held at its length {held}");
+    assert!(force.iter().all(|f| (f / force[0] - 1.0).abs() < 1e-6), "{force:?}");
+    assert!((0.5..0.9).contains(&(force[0] / held)), "{} of {held}", force[0]);
+    let stopped = bolted(4).unwrap_err().to_string();
+    assert!(stopped.contains("raise `max_iterations`"), "{stopped}");
+}

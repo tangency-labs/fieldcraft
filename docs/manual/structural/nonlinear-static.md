@@ -331,7 +331,8 @@ pressures with their current faces.
    by half (up to `max_increment`); one that needs more than eight shrinks the next to three
    quarters. An increment is cut back to a quarter of its size when an element inverts, the
    residual is not finite, the residual grows in two successive iterations, the tangent is
-   singular, the contact active set chatters, or it does not converge in `max_iterations`.
+   singular, the contact active set chatters, or it does not converge in `max_iterations`. With
+   frictional contact, growth and chattering count only while the residual as a whole does not fall.
 6. **Commit.** A converged increment commits the material history, contact tractions and slip
    states, stores a displacement frame and, with contact, runs the augmentations
    ([contact](contact.md)). With arc length, the tangent at the converged state is factored for

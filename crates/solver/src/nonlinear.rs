@@ -54,7 +54,8 @@
 //! increments in a row that converge in at most four iterations let the next grow by half (up
 //! to `max_increment`), one that needs more than eight shrinks it by a quarter. An increment is
 //! cut back to a quarter of its size when it fails: an element inverts, the residual is not
-//! finite, the residual grows in two successive iterations, the tangent is singular, or it does
+//! finite, the residual grows in two successive iterations (with frictional contact: while its
+//! size, which every step is chosen to reduce, does not fall), the tangent is singular, or it does
 //! not converge in `max_iterations`. The
 //! step fails cleanly, naming the load factor and the last reason, when an increment falls below
 //! `min_increment`, when it has taken `max_increments` increments, or when the Newton iterations
@@ -1364,6 +1365,8 @@ impl Run<'_> {
         // before the last (chattering).
         let mut sets = (None, active_sets(&eval));
         let mut flips = 0usize;
+        // Whether the last iteration still brought a frictional contact's residual down.
+        let mut falling = false;
         let max_iterations = usize::try_from(self.settings.max_iterations).unwrap_or(usize::MAX);
         for _ in 0..max_iterations {
             fieldcraft_model::progress::check().map_err(Error::from)?;
@@ -1391,16 +1394,17 @@ impl Run<'_> {
                 return Err(Failure::Cutback("the Newton correction is not finite".into()));
             }
             let g0 = dot(&dq, &r);
-            let (s, next) = if self.problem.contacts.iter().any(Interface::has_friction) {
-                self.residual_search(&current, &dq, lambda, &r)?
-            } else {
-                self.line_search(&current, &dq, lambda, g0)?
-            };
+            let searched = self.problem.contacts.iter().any(Interface::has_friction);
+            let (s, next) = if searched { self.residual_search(&current, &dq, lambda, &r)? } else { self.line_search(&current, &dq, lambda, g0)? };
             current = self.problem.advance_state(&current, &dq, s, lambda);
             eval = next;
+            let r_old = std::mem::replace(&mut r, self.residual(&eval, lambda));
+            // Steps chosen for a smaller residual neither cycle nor diverge while it falls, though
+            // nodes open and close on the way and the largest residual force moves between them.
+            falling = searched && self.residual_size(&r) < self.residual_size(&r_old);
             if !self.problem.contacts.is_empty() {
                 let set = active_sets(&eval);
-                if sets.0 == Some(set) && set != sets.1 {
+                if sets.0 == Some(set) && set != sets.1 && !falling {
                     flips += 1;
                     if flips >= contact::CHATTER_LIMIT {
                         // Through this increment's retries/augmentations the nodes about to
@@ -1411,7 +1415,6 @@ impl Run<'_> {
                 }
                 sets = (Some(sets.1), set);
             }
-            let r_old = std::mem::replace(&mut r, self.residual(&eval, lambda));
             let energy = (s * dot(&dq, &r_old)).abs();
             let first = *first_energy.get_or_insert(energy);
             let moved = self.problem.diff_state(state0, &current);
@@ -1437,11 +1440,13 @@ impl Run<'_> {
             if let [.., a, b, c] = history[..]
                 && c > b
                 && b > a
+                && !falling
             {
                 return Err(Failure::Cutback(format!("the residual grows ({a:.2e}, {b:.2e}, {c:.2e} of the force scale)")));
             }
         }
-        Err(Failure::Cutback(format!("no convergence in {} iterations", self.settings.max_iterations)))
+        let advice = if falling { ", though the residual was still falling: raise `max_iterations`" } else { "" };
+        Err(Failure::Cutback(format!("no convergence in {} iterations{advice}", self.settings.max_iterations)))
     }
 
     /// The augmented Lagrangian loop of a converged increment (Uzawa: the contacts' multipliers
