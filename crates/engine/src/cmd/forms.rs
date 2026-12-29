@@ -4624,8 +4624,12 @@ pub const CONTOUR: &[Field] = &[
         "range",
         "Legend range",
         &[
-            num("min", "Min", D::None).help("Values below it take the lowest colour.").hint("the field's minimum"),
-            num("max", "Max", D::None).help("Values above it are drawn in the over colour.").hint("the field's maximum"),
+            num("min", "Min", D::None)
+                .help("Values below it take the lowest colour. In the field's unit, as the legend shows it.")
+                .hint("the field's minimum"),
+            num("max", "Max", D::None)
+                .help("Values above it are drawn in the over colour. In the field's unit, as the legend shows it.")
+                .hint("the field's maximum"),
         ],
     )
     .help("Clamp the legend, e.g. below a singular peak; empty follows the field."),
