@@ -456,6 +456,65 @@ mod tests {
         }
     }
 
+    /// The rim of the plate's hole on its top face, a closed edge (radius 5 mm at (15, 15)).
+    const RIM: &str = "F2:top|F4:side:c1";
+
+    /// The azimuths about the hole's axis of the model's nodes on the rim, in degrees, sorted.
+    fn rim_azimuths(s: &Session) -> Vec<f64> {
+        let mut out: Vec<f64> = s
+            .model
+            .nodes()
+            .values()
+            .filter_map(|n| {
+                let [x, y, z] = crate::units::to_geometry_point(n.xyz);
+                let (x, y) = (x - 15.0, y - 15.0);
+                ((z - 10.0).abs() < 1e-6 && (x.hypot(y) - 5.0).abs() < 1e-3).then(|| y.atan2(x).to_degrees().rem_euclid(360.0))
+            })
+            .collect();
+        out.sort_by(f64::total_cmp);
+        out
+    }
+
+    /// An exact seed on a closed edge holds round the seam too: 16 on a hole's rim gave 15, with
+    /// a gap of two divisions across it (#2026).
+    #[test]
+    fn an_exact_tet_seed_on_a_hole_s_rim_holds_across_the_seam() {
+        for count in [8_usize, 16] {
+            let mut s = plate();
+            s.execute("mesh.seed.edge", &json!({"edges": [{"body": "Body1", "edge": RIM}], "count": count})).unwrap();
+            let r = s.execute("mesh.tet.generate", &json!({"size": 5})).unwrap();
+            assert_eq!(r["bodies"][0]["seeds"][0]["mesh_edges"], count, "{}", r["bodies"][0]);
+            let at = rim_azimuths(&s);
+            assert_eq!(at.len(), count, "{at:?}");
+            let step = 360.0 / count as f64;
+            for (k, a) in at.iter().enumerate() {
+                let next = at.get(k + 1).copied().unwrap_or(at[0] + 360.0);
+                assert!((next - a - step).abs() < 0.1, "{count}: {at:?}");
+            }
+        }
+    }
+
+    /// A count the mesh cannot take is refused, naming the edge and both counts, and the mesh
+    /// there was stays: two divisions of a rim would be one chord there and back.
+    #[test]
+    fn a_tet_mesh_that_misses_an_exact_count_is_refused_and_changes_nothing() {
+        let mut s = plate();
+        s.execute("mesh.tet.generate", &json!({"size": 5})).unwrap();
+        s.execute("mesh.seed.edge", &json!({"edges": [{"body": "Body1", "edge": RIM}], "count": 2})).unwrap();
+        let before = s.model.clone();
+        let e = s.execute("mesh.tet.generate", &json!({"size": 5})).unwrap_err().to_string();
+        let achieved = e
+            .split(&format!("Body1:{RIM} (2 exact) has "))
+            .nth(1)
+            .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
+            .and_then(|n| n.parse::<usize>().ok());
+        assert!(achieved.is_some_and(|n| n != 2), "no achieved count after the prefix: {e}");
+        assert!(s.model == before, "the model changed");
+        // As a goal it is taken.
+        s.execute("mesh.seed.edge", &json!({"edges": [{"body": "Body1", "edge": RIM}], "count": 2, "constraint": "free"})).unwrap();
+        s.execute("mesh.tet.generate", &json!({"size": 5})).unwrap();
+    }
+
     /// Four edges of one face, each seeded 6, give 6 each, and the mesh does not depend on the
     /// order the seeds were given in (#894: 8, 6, 5 and 9, changing with the order).
     #[test]
