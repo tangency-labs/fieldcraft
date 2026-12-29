@@ -4,7 +4,8 @@
 //! displacement fields (and the deformed shape) show.
 //!
 //! A component's amplitude is |U_j| = √(X_j² + Y_j²) and its phase atan2(Y_j, X_j) (radians), so
-//! u_j(t) = |U_j| cos(ωt + phase); the amplitude of the whole displacement is √(Σ_j |U_j|²).
+//! u_j(t) = |U_j| cos(ωt + phase); the amplitude of the whole displacement is √(Σ_j |U_j|²). A
+//! component that is zero has no phase: its contour value is 0, and a plot leaves it out.
 
 use fieldcraft_solver::{HarmonicFrame, HarmonicResult};
 
@@ -79,6 +80,20 @@ impl HarmonicField {
             HarmonicField::PhaseX | HarmonicField::PhaseY | HarmonicField::PhaseZ => Quantity::Angle,
             _ => Quantity::Length,
         }
+    }
+
+    /// Whether it is a phase that node `i` of the harmonic result does not have at the frame
+    /// `pick` shows: the component is zero there.
+    pub fn undefined_at(self, h: &HarmonicResult, pick: Pick, i: usize) -> Result<bool> {
+        let c = match self {
+            HarmonicField::PhaseX => 0,
+            HarmonicField::PhaseY => 1,
+            HarmonicField::PhaseZ => 2,
+            _ => return Ok(false),
+        };
+        let f = frame(h, pick)?;
+        let part = |v: &[[f64; 3]]| v.get(i).and_then(|v| v.get(c)).copied();
+        Ok(part(&f.displacement).zip(part(&f.displacement_imag)).is_some_and(|(re, im)| !fieldcraft_solver::harmonic::phase_defined(re, im)))
     }
 
     /// Its value at every node of the harmonic result, in the result's node order, at the frame

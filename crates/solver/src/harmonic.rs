@@ -111,9 +111,23 @@ impl HarmonicResult {
     }
 }
 
-/// The amplitude |U| and phase atan2(Y, X) (radians, in (−π, π]) of one complex component.
+/// The amplitude |U| and phase atan2(Y, X) (radians, in [−π, π]) of one complex component. A zero
+/// component has no phase ([`phase_defined`]): it is given as 0, whatever the signs of its zeros
+/// (atan2 would make ±π of a negative zero real part, a half cycle that is not there).
 pub fn amplitude_and_phase(re: f64, im: f64) -> (f64, f64) {
-    ((re * re + im * im).sqrt(), libm::atan2(im, re))
+    if !phase_defined(re, im) {
+        return (0.0, 0.0);
+    }
+    let square = re * re + im * im;
+    // Squares of tiny (or huge) parts leave the range of f64 where the amplitude does not.
+    let amplitude = if square.is_normal() { square.sqrt() } else { libm::hypot(re, im) };
+    (amplitude, libm::atan2(im, re))
+}
+
+/// Whether the complex component X + iY has a phase: any but an exact zero, however small. No
+/// threshold is applied, so round-off left where a zero is meant still has a (meaningless) phase.
+pub fn phase_defined(re: f64, im: f64) -> bool {
+    re != 0.0 || im != 0.0
 }
 
 /// The step's load vector as the real and imaginary parts of Σ F e^{iφ}: each load's own vector
@@ -303,7 +317,32 @@ mod tests {
         let (a, p) = amplitude_and_phase(0.0, -2.0);
         assert_eq!(a, 2.0);
         assert!((p + std::f64::consts::FRAC_PI_2).abs() < 1e-15, "{p}");
-        assert_eq!(amplitude_and_phase(0.0, 0.0), (0.0, 0.0));
+    }
+
+    /// A zero component has no phase, whatever the signs of its zeros (#2055); any other has one:
+    /// a negative real one ±π, an imaginary one ±π/2, and one too small for its square to be kept.
+    #[test]
+    fn a_zero_component_has_no_phase() {
+        use std::f64::consts::{FRAC_PI_2, PI};
+        for (re, im) in [(0.0, 0.0), (-0.0, 0.0), (0.0, -0.0), (-0.0, -0.0)] {
+            assert!(!phase_defined(re, im), "{re:?} {im:?}");
+            let (a, p) = amplitude_and_phase(re, im);
+            assert_eq!((a.to_bits(), p.to_bits()), (0, 0), "{re:?} {im:?}");
+        }
+        let tiny = f64::from_bits(1);
+        for (re, im, amplitude, phase) in [
+            (-2.0, 0.0, 2.0, PI),
+            (-2.0, -0.0, 2.0, -PI),
+            (0.0, 0.1, 0.1, FRAC_PI_2),
+            (-0.0, -0.1, 0.1, -FRAC_PI_2),
+            (tiny, 0.0, tiny, 0.0),
+            (-0.0, -tiny, tiny, -FRAC_PI_2),
+            (-1e-200, 0.0, 1e-200, PI),
+        ] {
+            assert!(phase_defined(re, im), "{re:?} {im:?}");
+            let (a, p) = amplitude_and_phase(re, im);
+            assert!((a / amplitude - 1.0).abs() < 1e-15 && (p - phase).abs() < 1e-15, "{re:?} {im:?}: {a:?} at {p}");
+        }
     }
 
     /// A solution is accepted up to the backward error [`MAX_BACKWARD_ERROR`]; above it, or NaN,
