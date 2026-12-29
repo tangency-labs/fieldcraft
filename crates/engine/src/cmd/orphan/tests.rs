@@ -189,7 +189,7 @@ fn orphan_refusals_preserve_model_and_journal_even_when_labels_match() {
     s.model.add_reference_point("RP", ReferencePoint { xyz: [0.; 3], label: 2 }).unwrap();
     assert!(s.execute("mesh.import.orphan", &json!({"path":input.path})).unwrap_err().to_string().contains("reference point `RP`"));
     input.write(b"$MeshFormat\n4.1 1 8\n\xff");
-    assert!(s.execute("mesh.import.orphan", &json!({"path":input.path})).unwrap_err().to_string().contains("binary MSH not supported yet"));
+    assert!(s.execute("mesh.import.orphan", &json!({"path":input.path})).unwrap_err().to_string().contains("truncated section"));
     input.write(TET);
     let mut capped = Session { limits: crate::Limits { max_import_nodes: 3, ..crate::Limits::default() }, ..Session::default() };
     assert!(capped.execute("mesh.import.orphan", &json!({"path":input.path})).unwrap_err().to_string().contains("node count"));

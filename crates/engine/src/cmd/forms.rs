@@ -4042,7 +4042,7 @@ pub const IMPORT_MESH: &[Field] = &[
 ];
 pub const IMPORT_ORPHAN: &[Field] = &[
     path("path", "MSH file", false)
-        .help("ASCII Gmsh MSH 4.1. Unitless coordinates use the current length unit. Replaces the mesh; remove existing mesh selections first, or import into a new model.")
+        .help("Gmsh MSH 4.1, ASCII or binary. Unitless coordinates use the current length unit. Replaces the mesh; remove existing mesh selections first, or import into a new model.")
         .req(),
     choice("unmatched", "Unmatched surfaces", &[("refuse", "Refuse"), ("shell", "Keep intentional shells")])
         .help("Boundary surfaces select existing volume faces. Keep shells only for intentional surface elements that match no volume face.")

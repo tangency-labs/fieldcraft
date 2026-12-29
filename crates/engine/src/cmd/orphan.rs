@@ -21,17 +21,8 @@ pub(super) fn import(s: &mut Session, p: &Value) -> Result<Value> {
         _ => return Err(EngineError::invalid("unmatched", "must be refuse or shell")),
     };
     let bytes = super::file::read_file(&path, gmsh::MAX_BYTES)?;
-    // Binary bodies need not be UTF-8; recognize their ASCII header before decoding text.
-    let mut header = bytes.split(|b| b.is_ascii_whitespace()).filter(|b| !b.is_empty());
-    if header.next() == Some(b"$MeshFormat".as_slice()) {
-        let version = header.next();
-        if version == Some(b"4.1".as_slice()) && header.next() == Some(b"1".as_slice()) {
-            return Err(EngineError::Params("binary MSH not supported yet".into()));
-        }
-    }
-    let text = std::str::from_utf8(&bytes).map_err(|_| EngineError::Params("ASCII MSH must be valid UTF-8 text".into()))?;
     let imported = gmsh::read_msh(
-        text,
+        bytes,
         gmsh::Limits { nodes: s.limits.max_import_nodes, elements: s.limits.max_import_elements, members: s.limits.max_import_members },
         unmatched,
     )?;
