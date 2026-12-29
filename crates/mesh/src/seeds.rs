@@ -9,6 +9,8 @@
 
 use fieldcraft_model::{Bias, SeedConstraint, seeds::spacing};
 
+use crate::predicates::{Point3, Sign, orient3d, snap_to_domain};
+use crate::tet::geometry::closest_on_triangle;
 use crate::vec3::{P, dist, lerp, sub};
 use crate::{Error, Result};
 
@@ -78,6 +80,79 @@ fn point_polyline(p: P, poly: &[P]) -> f64 {
         [a] => dist(p, *a),
         _ => poly.windows(2).map(|w| point_segment(p, w[0], w[1])).fold(f64::INFINITY, f64::min),
     }
+}
+
+/// Steps of [`segment_near_triangle`]'s search, each keeping two thirds of the bracket: 64 leave
+/// 5e-12 of the segment.
+const SEARCH_STEPS: usize = 64;
+
+/// Whether segment `ab` passes through triangle `t`, by exact orientations (the test of Segura and Feito 2001,
+/// *Algorithms to test ray-triangle intersection*): its ends are not on one side of the plane, and the three edges do
+/// not turn about its line in different directions. A segment in the triangle's plane, or with a coordinate out of the
+/// predicates' range, is left to the search.
+fn segment_crosses(a: P, b: P, t: [P; 3]) -> bool {
+    let exact = |p: P| Point3::try_from(p.map(snap_to_domain)).ok();
+    let [t0, t1, t2] = t.map(exact);
+    let (Some(a), Some(b), Some(t0), Some(t1), Some(t2)) = (exact(a), exact(b), t0, t1, t2) else { return false };
+    let (above, below) = (orient3d(&t0, &t1, &t2, &a), orient3d(&t0, &t1, &t2, &b));
+    if above == below {
+        return false;
+    }
+    let turns = [orient3d(&a, &b, &t0, &t1), orient3d(&a, &b, &t1, &t2), orient3d(&a, &b, &t2, &t0)];
+    !(turns.contains(&Sign::Positive) && turns.contains(&Sign::Negative))
+}
+
+/// Whether segment `ab` comes within `tol` of triangle `t`. The distance from a point moving along
+/// the segment to the triangle is convex in the point's parameter (the distance to a convex set
+/// along a line; Boyd and Vandenberghe 2004, *Convex Optimization*, §3.2.5), so a ternary search
+/// finds its least value.
+fn segment_near_triangle(a: P, b: P, t: [P; 3], tol: f64) -> bool {
+    // A segment through the triangle's interior is at distance zero whatever the search samples.
+    if segment_crosses(a, b, t) {
+        return true;
+    }
+    let gap = |x: f64| {
+        let p = lerp(a, b, x);
+        dist(p, closest_on_triangle(p, t[0], t[1], t[2]))
+    };
+    let (mut lo, mut hi) = (0.0, 1.0);
+    if gap(lo) <= tol || gap(hi) <= tol {
+        return true;
+    }
+    for _ in 0..SEARCH_STEPS {
+        let third = (hi - lo) / 3.0;
+        let (x, y) = (lo + third, hi - third);
+        let (gx, gy) = (gap(x), gap(y));
+        if gx <= tol || gy <= tol {
+            return true;
+        }
+        if gx < gy { hi = y } else { lo = x }
+    }
+    false
+}
+
+/// Whether a seed's edge meets the surface `triangles` (on `positions`, tessellated within
+/// `chordal` of its exact faces) anywhere. A seed on another body that touches this one meets it
+/// (a partition's cut edge has its seed in one of the cells and holds in both); one that does not
+/// says nothing about this surface.
+pub fn meets_surface(seed: &EdgeSeed, positions: &[P], triangles: &[[u32; 3]], chordal: f64) -> bool {
+    let tol = 2.0 * seed.tolerance + chordal;
+    let bounds = |points: &[P]| {
+        points.iter().fold(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]), |(lo, hi), p| {
+            (std::array::from_fn(|k| f64::min(lo[k], p[k])), std::array::from_fn(|k| f64::max(hi[k], p[k])))
+        })
+    };
+    let apart = |(al, ah): (P, P), (bl, bh): (P, P)| (0..3).any(|k| al[k] > bh[k] + tol || bl[k] > ah[k] + tol);
+    let edge = bounds(&seed.points);
+    if apart(edge, bounds(positions)) {
+        return false;
+    }
+    triangles.iter().any(|t| {
+        let [Some(&a), Some(&b), Some(&c)] = t.map(|v| positions.get(v as usize)) else { return false };
+        let corners = [a, b, c];
+        let around = bounds(&corners);
+        !apart(edge, around) && seed.points.windows(2).any(|w| !apart(bounds(w), around) && segment_near_triangle(w[0], w[1], corners, tol))
+    })
 }
 
 /// Whether polyline `curve` is the seed's edge within `tol`: `Some(reversed)` when it runs from
@@ -287,6 +362,34 @@ mod tests {
         let h = node_sizes(&s);
         assert_eq!(h.len(), 4);
         assert!((h[0].1 - 10.0 * f[1]).abs() < 1e-9);
+    }
+
+    /// A seed meets a surface it lies on, runs onto or crosses, not one it only passes: the
+    /// middle of a segment counts as its ends do, and a box overlap is not enough.
+    #[test]
+    fn a_seed_meets_only_the_surfaces_its_edge_touches() {
+        let points = [[0.0; 3], [4.0, 0.0, 0.0], [0.0, 4.0, 0.0]];
+        let meets = |line: [P; 2], chordal| meets_surface(&seed(line.to_vec()), &points, &[[0, 1, 2]], chordal);
+        // Along an edge, longer than it at both ends.
+        assert!(meets([[-9.0, 0.0, 0.0], [9.0, 0.0, 0.0]], 1e-6));
+        // Through the middle, and ending at a corner.
+        assert!(meets([[1.0, 1.0, -7.0], [1.0, 1.0, 2.0]], 1e-6));
+        assert!(meets([[4.0, 0.0, 0.0], [9.0, 1.0, 3.0]], 1e-6));
+        // Above it by more, then less, than the tolerance.
+        assert!(!meets([[-9.0, 1.0, 0.1], [9.0, 1.0, 0.1]], 0.05));
+        assert!(meets([[-9.0, 1.0, 0.1], [9.0, 1.0, 0.1]], 0.11));
+        // Beside the long side, inside the triangle's box.
+        assert!(!meets([[3.5, 3.5, 0.0], [3.0, 3.0, 0.0]], 1e-6));
+        // Elsewhere, and with nothing to meet.
+        assert!(!meets([[20.0, 0.0, 0.0], [21.0, 0.0, 0.0]], 1e-6));
+        // Through the interior at its midpoint, with no tolerance at all: the search's samples miss it.
+        assert!(meets([[1.0, 1.0, -1.0], [1.0, 1.0, 1.0]], 0.0));
+        // On the long side, either way round, and past it by one rounding.
+        let past = f64::from_bits(2.0_f64.to_bits() + 1);
+        assert!(meets([[2.0, 2.0, -1.0], [2.0, 2.0, 1.0]], 0.0) && meets([[2.0, 2.0, 1.0], [2.0, 2.0, -1.0]], 0.0));
+        assert!(!meets([[2.0, past, -1.0], [2.0, past, 1.0]], 0.0));
+        assert!(!meets_surface(&seed(Vec::new()), &points, &[[0, 1, 2]], 1.0));
+        assert!(!meets_surface(&seed(vec![[0.0; 3], [1.0, 0.0, 0.0]]), &points, &[[0, 1, 9]], 1.0));
     }
 
     /// On a curve two bodies share, a seed on the edge wins over a face seed, and of two face

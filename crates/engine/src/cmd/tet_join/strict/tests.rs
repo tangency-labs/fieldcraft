@@ -528,6 +528,45 @@ fn automatic_and_independent_meshing_respect_the_same_body_list() {
     assert!(s.model.body_elements("C").is_empty());
 }
 
+/// An edge seed on a body that is not meshed and touches none of those that are changes nothing
+/// (#2022).
+#[test]
+fn a_seed_on_a_body_elsewhere_leaves_the_shared_mesh_alone() {
+    let (_dir, mut s) = three_boxes(4);
+    let params = json!({"bodies":["A","B"], "size":0.5});
+    let plain = s.execute("mesh.tet.generate", &params).unwrap();
+    assert_eq!(plain["shared"]["faces"], 1, "{plain}");
+    let (nodes, elements) = (s.model.nodes().clone(), s.model.elements().clone());
+    s.execute("mesh.seed.edge", &json!({"edges":[{"body":"C","edge":"F3:+z|F3:-x"}], "count":3})).unwrap();
+    let seeded = s.execute("mesh.tet.generate", &params).unwrap();
+    assert_eq!(seeded["shared"], plain["shared"], "{seeded}");
+    assert_eq!((s.model.nodes(), s.model.elements()), (&nodes, &elements));
+    for body in seeded["bodies"].as_array().unwrap() {
+        assert_eq!(body["seeds"], json!([]), "{body}");
+        assert_eq!(body["quality"]["stopped"], json!([]), "{body}");
+    }
+}
+
+/// A seed on a body that is not meshed still holds on the edge it shares with one that is; on
+/// that body's far side it does not.
+#[test]
+fn a_seed_on_the_edge_of_a_touching_body_holds_on_the_shared_edge_only() {
+    let (_dir, mut s) = three_boxes(2);
+    let params = json!({"bodies":["A","B"], "size":0.5});
+    let mut run = |edge: &str| {
+        let _ = s.execute("mesh.seed.clear", &json!({})); // refused while there is none
+        s.execute("mesh.seed.edge", &json!({"edges":[{"body":"C","edge":edge}], "count":3})).unwrap();
+        s.execute("mesh.tet.generate", &params).unwrap()
+    };
+    let beside = run("F3:+z|F3:-x");
+    assert_eq!(beside["bodies"][0]["seeds"], json!([]), "{beside}");
+    assert_eq!(beside["bodies"][1]["seeds"][0]["count"], 3, "{beside}");
+    assert_eq!(beside["bodies"][1]["seeds"][0]["mesh_edges"], 3, "{beside}");
+    let far = run("F3:+x|F3:+z");
+    assert_eq!(far["bodies"][1]["seeds"], json!([]), "{far}");
+    assert_eq!(far["shared"]["faces"], 1, "{far}");
+}
+
 #[test]
 fn paired_selection_checks_picks_and_previews_only_the_participants() {
     let (_dir, mut s) = three_boxes(4);

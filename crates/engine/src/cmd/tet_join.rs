@@ -32,6 +32,9 @@
 //! the overlapping face is refused before. No failure of the sharing
 //! fails automatic meshing: the refused pairs keep their own triangulations, reported in `shared`.
 //!
+//! Nothing is shared while an edge seed lies on one of the bodies: the joint remesh does not
+//! place seeds' nodes. A seed on a body elsewhere in the design does not count.
+//!
 //! [`QualityOptions::frozen_faces`]: fieldcraft_mesh::tet::QualityOptions::frozen_faces
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -43,7 +46,7 @@ use fieldcraft_mesh::surface::{BoundarySurface, SurfaceOptions};
 use fieldcraft_mesh::tet::geometry::closest_on_triangle;
 
 use fieldcraft_mesh::cdt::CdtOptions;
-use fieldcraft_mesh::seeds::EdgeSeed;
+use fieldcraft_mesh::seeds::{EdgeSeed, meets_surface};
 use fieldcraft_mesh::tet::QualityOptions;
 use fieldcraft_model::{GeometryRef, SeedConstraint};
 use serde_json::Value;
@@ -174,6 +177,13 @@ pub(super) fn share(s: &Session, mode: &Mode, request: &Request<'_>) -> Result<(
         let bodies = strict::recover(s, request, &inputs, pairs, &refs, graded)?;
         return Ok((bodies, Shared { pairs: pairs.len(), ..Shared::default() }));
     }
+    // The list has every body's seeds: a body takes those whose edge meets it, its own and those
+    // on an edge a body beside it shares, and nothing from a body elsewhere (#2022).
+    let given = hex::number(p, "tolerance")?;
+    for Input { seeds, mesh, diagonal, .. } in &mut inputs {
+        let chordal = given.unwrap_or(fieldcraft_mesh::DEFAULT_RELATIVE_TOLERANCE * *diagonal);
+        seeds.retain(|seed| meets_surface(seed, &mesh.positions, &mesh.triangles, chordal));
+    }
     let shared = match (request.diagonal, s.design.as_deref(), hex::number(p, "size")?, hex::number(p, "tolerance")?) {
         (Some(_), Some(design), Some(size), Some(tolerance)) => {
             let inherited = if p.get("grading").is_some() { request.options.grading } else { sizing.growth };
@@ -204,8 +214,12 @@ fn automatic(design: &Design, inputs: &mut [Input], size: f64, chordal: f64) -> 
     if inputs.len() < 2 {
         return Ok(out);
     }
-    if let Some(b) = inputs.iter().find(|b| !b.seeds.is_empty()) {
-        out.refused.push(format!("every touching face: body `{}` has edge seeds, whose nodes a shared triangulation would not keep", b.name));
+    if let Some((b, seed)) = inputs.iter().find_map(|b| Some((b, b.seeds.first()?))) {
+        out.refused.push(format!(
+            "every touching face: the edge seed {} lies on body `{}`, and a shared triangulation would not keep its nodes",
+            seed.describe(),
+            b.name
+        ));
         return Ok(out);
     }
     let reach = fieldcraft_fcm_step::bond_tolerance(chordal, chordal);
