@@ -11,6 +11,7 @@ mod defeature;
 pub(crate) mod define;
 pub mod diagnostics;
 mod difference;
+mod draw;
 pub(crate) mod edit;
 mod em_results;
 mod extrude;

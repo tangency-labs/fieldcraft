@@ -8,7 +8,7 @@ viscosity grows.
 | | |
 |---|---|
 | **Commands** | `solve.creeping_flow` |
-| **Step procedure** | none: it takes the mesh and a material, and stores nothing |
+| **Step procedure** | none: it takes the mesh and a material, and has no stored result; `draw` shows the flow |
 | **Solver** | `crates/solver` (CPU, f64) |
 | **Method** | Taylor–Hood finite elements (quadratic velocity, linear pressure), linear temperatures with SUPG upwinding; Picard then Newton iterations on the viscosity; sparse symmetric LDLᵀ |
 | **Verified by** | `crates/solver/tests/creeping.rs`: Newtonian slits at any angle, power-law and Carreau pipes, a dragged film, a closed box under a lid; a film that heats itself (Nahme), the heat of a pipe (Graetz), layered walls and a steel pipe that conduct the heat away, the heat's balance |
@@ -77,6 +77,7 @@ nodes where they touch, and give the temperatures on the outside of the two. The
 | `symmetry` | sets of faces | none | flat faces that nothing crosses and nothing drags at; a set with a `velocity` that meets one moves along it |
 | `set` | a set of elements | every solid element not in `solids` | the fluid |
 | `nodes` | up to 1000 labels | none | nodes whose velocity and pressure the reply gives, and with heat the temperature; a solid's have that alone |
+| `draw` | true or false | false | show the flow on the mesh (below) |
 | `max_dofs`, `max_factor_entries`, `threads` | | | as for `solve.static` |
 
 The elements are `tet10` or `hex20`; or, in an axisymmetric model (its solids may be axisymmetric too), the `tri6` or `quad8` of an
@@ -108,6 +109,13 @@ a fluid at rest whose law has none there), the `power` the flow turns into heat,
 the range of the `temperature`, the mean `temperature` of what passes each opening, by volume, and the
 `heat` conducted into the fluid and its solids through each set of `temperatures`, negative where they are
 cooled, and the range of the `temperature` in each of the `solids`.
+
+With `draw` the app shows the flow on the mesh, contoured by its speed. The velocity, the pressure and,
+with heat, the temperature are kept as results that come with their own grid, as an imported VTU's are:
+they take the place of any imported before, are saved with the project, and are chosen with
+`results.external.view` by the names the reply lists in `drawn`, which give their units. They stay as they
+were solved when the model changes. In a solid the velocity is zero. The pressure is the fluid's where a solid node meets the fluid, so a
+solid's contour shows that pressure near the interface, and zero only at solid nodes away from it.
 
 ## Theory
 
@@ -172,13 +180,15 @@ left out matters. It needs the material's density.
 - One connected fluid: parts that do not touch flow on their own, so solve each with its `region`.
 - The walls hold the fluid. There is no slip, and no free surface.
 - Gravity is left out.
-- The flow is not stored, so it cannot be drawn yet.
+- What `draw` shows is a picture of one solve: it belongs to no step, and the commands that read a step's
+  result do not see it.
 
 ## Implementation
 
 | File | Contents |
 |---|---|
 | `crates/engine/src/cmd/creeping.rs` | `CREEPING_FLOW` spec, `run` |
+| `crates/engine/src/cmd/draw.rs` | `draw`, nodal fields shown without a step |
 | `crates/solver/src/creeping.rs` | `solve_creeping_flow`, `CreepingInput`, `Opening`, `GivenVelocity`, `CreepingResult` |
 | `crates/solver/src/creeping/heat.rs` | `GivenTemperature`, `ConductingSolid`, `CreepingHeat`, the temperatures' equations |
 | `crates/fem/src/creeping.rs` | `Flow`, the element's viscous forces, tangent, coupling and heat |

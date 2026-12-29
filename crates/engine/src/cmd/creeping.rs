@@ -1,10 +1,16 @@
 //! `solve.creeping_flow`: the steady flow of a very viscous fluid, a polymer melt in a nozzle or a die
 //! ([`fieldcraft_solver::creeping`]).
 
-use fieldcraft_solver::{ConductingSolid, CreepingInput, GivenTemperature, GivenVelocity, Opening, OpeningCondition, solve_creeping_flow};
+use std::collections::{BTreeMap, BTreeSet};
+
+use fieldcraft_model::units::Quantity;
+use fieldcraft_solver::{
+    ConductingSolid, CreepingInput, CreepingResult, GivenTemperature, GivenVelocity, Opening, OpeningCondition, solve_creeping_flow,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::draw::{NodalField, draw};
 use super::solve::{limits, threads, warnings_with, with_threads};
 use super::{labels, opt, req};
 use crate::requirement::Requirement;
@@ -16,7 +22,7 @@ const MAX_NODES: usize = 1000;
 pub const CREEPING_FLOW: CommandSpec = CommandSpec {
     id: "solve.creeping_flow",
     label: "Creeping Flow",
-    params: r#"{"material": "Melt", "temperature"?: "220 °C", "temperatures"?: [{"set": "In", "temperature": "220 °C"}, {"set": "Wall", "temperature": "200 °C", "film"?: "500 W/(m²·K)"}], "solids"?: [{"set": "Nozzle", "material": "Brass"}], "openings": [{"set": "In", "flow_rate": "20 mm³/s"}, {"set": "Out", "pressure": 0}], "velocities"?: [{"set": "Screw", "velocity": [0, 10, 0]}], "symmetry"?: ["Middle"], "set"?: "Bore", "nodes"?: [5], "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — the steady flow of a fluid so viscous that its inertia does not count: a polymer melt in a nozzle, a die or a runner, grease, honey. The elements of `set` (every solid element when left out, but those of `solids`) are the fluid: tet10 or hex20, or the tri6 or quad8 of an axisymmetric section, x the radius and y the axis. `material` gives its viscosity, Newtonian or falling with the shear rate, at one `temperature` (a cross_wlf viscosity needs one, or `temperatures`), or at the temperatures the flow comes to: with `temperatures`, sets of faces held at a `temperature`, or passing heat through a `film` coefficient to what is at that temperature behind them, the fluid carries, conducts and makes heat (its material needs a conductivity and a specific heat) and its viscosity follows. Give one where the fluid comes in; every other face is insulated. Each of `solids` is a set of elements at rest round the fluid, a nozzle or a die, that conducts the heat on with the conductivity of its `material`: mesh it together with the fluid, so that they share nodes where they touch, and give the `temperatures` on its outside. Each of `openings` is a flat set of faces (edges of a section) with a `pressure` outside it or the `flow_rate` in through it, negative for out; at least one has a pressure, and the fluid crosses an opening at right angles, as in a long channel. Each of `velocities` is a set that moves the fluid with it, a moving wall or an inlet. `symmetry` names flat sets nothing crosses and nothing drags at. Every other face is a wall that the fluid sticks to. Needs a mesh and the material, and no section or step. Replies with each opening's `pressure` and `flow_rate` in, the `max_velocity`, the range of the `pressure`, the largest `shear_rate`, the range of the `viscosity`, the `power` the flow turns into heat, the fluid's `volume`, the `reynolds` number (which should be under 1), and at each of `nodes` the `velocity` and `pressure`; with `temperatures` also the range of the `temperature`, the mean `temperature` of what passes each opening, the `heat` conducted in through each of the sets, the range of the `temperature` of each of the `solids`, and the nodes' `temperature`, a solid's too. Nothing is stored"#,
+    params: r#"{"material": "Melt", "temperature"?: "220 °C", "temperatures"?: [{"set": "In", "temperature": "220 °C"}, {"set": "Wall", "temperature": "200 °C", "film"?: "500 W/(m²·K)"}], "solids"?: [{"set": "Nozzle", "material": "Brass"}], "openings": [{"set": "In", "flow_rate": "20 mm³/s"}, {"set": "Out", "pressure": 0}], "velocities"?: [{"set": "Screw", "velocity": [0, 10, 0]}], "symmetry"?: ["Middle"], "set"?: "Bore", "nodes"?: [5], "draw"?: true, "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — the steady flow of a fluid so viscous that its inertia does not count: a polymer melt in a nozzle, a die or a runner, grease, honey. The elements of `set` (every solid element when left out, but those of `solids`) are the fluid: tet10 or hex20, or the tri6 or quad8 of an axisymmetric section, x the radius and y the axis. `material` gives its viscosity, Newtonian or falling with the shear rate, at one `temperature` (a cross_wlf viscosity needs one, or `temperatures`), or at the temperatures the flow comes to: with `temperatures`, sets of faces held at a `temperature`, or passing heat through a `film` coefficient to what is at that temperature behind them, the fluid carries, conducts and makes heat (its material needs a conductivity and a specific heat) and its viscosity follows. Give one where the fluid comes in; every other face is insulated. Each of `solids` is a set of elements at rest round the fluid, a nozzle or a die, that conducts the heat on with the conductivity of its `material`: mesh it together with the fluid, so that they share nodes where they touch, and give the `temperatures` on its outside. Each of `openings` is a flat set of faces (edges of a section) with a `pressure` outside it or the `flow_rate` in through it, negative for out; at least one has a pressure, and the fluid crosses an opening at right angles, as in a long channel. Each of `velocities` is a set that moves the fluid with it, a moving wall or an inlet. `symmetry` names flat sets nothing crosses and nothing drags at. Every other face is a wall that the fluid sticks to. Needs a mesh and the material, and no section or step. Replies with each opening's `pressure` and `flow_rate` in, the `max_velocity`, the range of the `pressure`, the largest `shear_rate`, the range of the `viscosity`, the `power` the flow turns into heat, the fluid's `volume`, the `reynolds` number (which should be under 1), and at each of `nodes` the `velocity` and `pressure`; with `temperatures` also the range of the `temperature`, the mean `temperature` of what passes each opening, the `heat` conducted in through each of the sets, the range of the `temperature` of each of the `solids`, and the nodes' `temperature`, a solid's too. Nothing is stored, but with `draw` the velocity, the pressure and the temperature are shown on the mesh, in place of imported results and as they are: `drawn` names them for `results.external.view`, and the project keeps them"#,
     form: Some(super::forms::SOLVE_CREEPING_FLOW),
     kind: CommandKind::Session,
     requires: &[Requirement::Mesh, Requirement::Material],
@@ -84,6 +90,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         None | Some(Value::Null) => Vec::new(),
         Some(_) => labels(p, "nodes", MAX_NODES)?,
     };
+    let to_draw = opt::<bool>(p, "draw")?.unwrap_or(false);
     let model = &s.model;
     let r = with_threads(threads(s, p)?, || solve_creeping_flow(model, &input, &limits))?;
     let at = nodes
@@ -121,6 +128,14 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         json!({"min": low, "max": high})
     };
     let ranges: Vec<_> = r.heat.iter().flat_map(|h| h.table_ranges.iter().cloned()).collect();
+    let mut warnings = warnings_with(&r.warnings, &ranges, s.units(), "");
+    let drawn = to_draw.then(|| {
+        // The flow is found: one too big to draw still has its reply.
+        draw_flow(s, &r).unwrap_or_else(|e| {
+            warnings.push(format!("the flow is not drawn: {e}"));
+            Vec::new()
+        })
+    });
     let mut reply = json!({
         "openings": openings,
         "max_velocity": (fastest.1 > 0.0).then(|| json!({"node": fastest.0, "value": fastest.1})),
@@ -133,7 +148,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         "nodes": at,
         "iterations": r.iterations,
         "equations": r.stats.equations,
-        "warnings": warnings_with(&r.warnings, &ranges, s.units(), ""),
+        "warnings": warnings,
     });
     if let (Some(heat), Some(reply)) = (&r.heat, reply.as_object_mut()) {
         let taken = input.temperatures.iter().zip(&heat.taken).map(|(t, q)| json!({"set": t.set, "power": q}));
@@ -144,7 +159,34 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
             reply.insert("solids".into(), solids.collect());
         }
     }
+    if let (Some(names), Some(reply)) = (drawn, reply.as_object_mut()) {
+        reply.insert("drawn".into(), json!(names));
+    }
     Ok(reply)
+}
+
+/// The flow on its elements, and the temperature on the solids' too, where nothing moves.
+fn draw_flow(s: &mut Session, r: &CreepingResult) -> Result<Vec<String>> {
+    let scalar = |nodes: &[u32], values: &[f64]| nodes.iter().copied().zip(values.iter().map(|v| [*v, 0.0, 0.0])).collect::<BTreeMap<_, _>>();
+    let mut elements: BTreeSet<u32> = r.elements.iter().copied().collect();
+    let mut fields = vec![
+        NodalField {
+            name: "velocity",
+            quantity: Quantity::Velocity,
+            components: 3,
+            values: r.nodes.iter().copied().zip(r.velocity.iter().copied()).collect(),
+        },
+        NodalField { name: "pressure", quantity: Quantity::Pressure, components: 1, values: scalar(&r.nodes, &r.pressure) },
+    ];
+    if let Some(heat) = &r.heat {
+        let mut values = scalar(&r.nodes, &heat.temperature);
+        for solid in &heat.solids {
+            elements.extend(&solid.elements);
+            values.extend(scalar(&solid.nodes, &solid.temperature));
+        }
+        fields.push(NodalField { name: "temperature", quantity: Quantity::Temperature, components: 1, values });
+    }
+    draw(s, &elements, &fields)
 }
 
 /// Add a temperature to a row, if there is one.
@@ -201,6 +243,21 @@ mod tests {
         let r = s.execute("solve.creeping_flow", &by_flow).unwrap();
         near(&r["openings"][0]["pressure"], 0.2);
         near(&r["pressure"]["max"], 0.2);
+        assert_eq!(s.model, before);
+
+        // Drawn, in the units shown, its velocity contoured.
+        assert!(s.external_results().is_none() && r.get("drawn").is_none());
+        let mut drawing = by_pressure.clone();
+        drawing["draw"] = json!(true);
+        let r = s.execute("solve.creeping_flow", &drawing).unwrap();
+        let names: Vec<&str> = r["drawn"].as_array().unwrap().iter().map(|n| n.as_str().unwrap()).collect();
+        assert!(matches!(names[..], [u, p] if u.starts_with("velocity (") && p.starts_with("pressure (")), "{names:?}");
+        let frame = &s.external_results().unwrap().frames[0];
+        assert_eq!((frame.grid.cells.len(), frame.grid.points.len()), (4, s.model.nodes().len()));
+        let largest = |name: &str| frame.point_data[name].values.iter().copied().fold(0.0, f64::max);
+        near(&r["max_velocity"]["value"], largest(names[0]));
+        near(&r["pressure"]["max"], largest(names[1]));
+        assert_eq!(s.external_view.as_ref().unwrap().field.as_deref(), Some(names[0]));
         assert_eq!(s.model, before);
 
         // One temperature and no heat, so none in the reply.
@@ -295,6 +352,16 @@ mod tests {
         // It leaves cooler than it came, by what the plate takes.
         assert!(number(&r["openings"][1]["temperature"]) < number(&r["openings"][0]["temperature"]), "{r}");
         assert!(number(&r["heat"][1]["power"]) < 0.0, "{r}");
+
+        // The plate is drawn too, with the melt's temperatures and its own.
+        let mut drawing = p.clone();
+        drawing["draw"] = json!(true);
+        let r = s.execute("solve.creeping_flow", &drawing).unwrap();
+        let name = r["drawn"][2].as_str().unwrap();
+        let frame = &s.external_results().unwrap().frames[0];
+        assert_eq!(frame.grid.cells.len(), 4);
+        let lowest = frame.point_data[name].values.iter().copied().fold(f64::INFINITY, f64::min);
+        assert!((lowest - number(&r["solids"][0]["temperature"]["min"])).abs() < 1e-6, "{lowest} {r}");
 
         for (key, bad) in [
             ("solids", json!([{"set": "none", "material": "Steel"}])),

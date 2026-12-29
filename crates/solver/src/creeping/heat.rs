@@ -57,6 +57,7 @@ pub struct ConductingSolid {
 /// The temperatures of a solid.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SolidTemperature {
+    pub elements: Vec<u32>,
     /// Its nodes, in ascending order.
     pub nodes: Vec<u32>,
     /// K, at each.
@@ -534,7 +535,7 @@ impl<'a> Warmth<'a> {
             at.sort_unstable_by_key(|x| x.0);
             table_ranges.extend(part.medium.range(at.iter().map(|x| x.1)));
             let (nodes, temperature) = at.into_iter().unzip();
-            solids.push(SolidTemperature { nodes, temperature });
+            solids.push(SolidTemperature { elements: part.cells.iter().map(|c| c.label).collect(), nodes, temperature });
         }
         Ok(CreepingHeat { temperature, solids, openings: mixed, taken, table_ranges, open_inflow })
     }

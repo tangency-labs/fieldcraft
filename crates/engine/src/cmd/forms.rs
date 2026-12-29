@@ -4376,6 +4376,9 @@ pub const SOLVE_CREEPING_FLOW: &[Field] = &[
         .help("The elements that are the fluid: tet10 or hex20, or the tri6 or quad8 of an axisymmetric section; every solid element but the conducting solids' when empty.")
         .hint("every solid element"),
     labels("nodes", "Nodes", LabelOf::Node).help("Nodes whose velocity and pressure the reply gives."),
+    flag("draw", "Show the flow")
+        .help("Shows the velocity, the pressure and the temperature on the mesh, in place of imported results.")
+        .def("false"),
     MAX_DOFS,
     MAX_FACTOR,
     THREADS,

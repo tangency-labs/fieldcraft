@@ -161,6 +161,8 @@ pub struct OpeningFlow {
 /// A creeping flow.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreepingResult {
+    /// The fluid's elements.
+    pub elements: Vec<u32>,
     pub nodes: Vec<u32>,
     pub velocity: Vec<[f64; 3]>,
     /// The pressure at each node: a mid-side node's is halfway between its edge's corners.
@@ -1438,6 +1440,7 @@ pub fn solve_creeping_flow(model: &Model, input: &CreepingInput, limits: &Limits
     let factor_entries = kept.map_or(0, |(_, f)| f.entries());
     nodes.truncate(fluid_nodes);
     Ok(CreepingResult {
+        elements: problem.cells.iter().map(|c| c.label).collect(),
         nodes,
         velocity: state.velocity,
         pressure: state.pressure,

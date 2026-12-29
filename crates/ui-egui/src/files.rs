@@ -1956,7 +1956,7 @@ impl ModelApp {
         } else {
             self.set_status(done.clone(), false);
         }
-        self.open_solved(o.command, result);
+        self.open_solved(o.command, result, Some(&o.reply));
         self.record(o.command, crate::command_label(o.command), done, tone, crate::study::Follow::Stage);
     }
 
