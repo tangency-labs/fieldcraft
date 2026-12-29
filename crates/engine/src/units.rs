@@ -734,6 +734,20 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     (
+        "solve.modal_transient",
+        &[
+            ("/increment", Dim::Time),
+            ("/max_displacement/value", Dim::Length),
+            ("/max_displacement/time", Dim::Time),
+            ("/times", Dim::Time),
+            ("/nodes/*/peak/value", Dim::Length),
+            ("/nodes/*/peak/time", Dim::Time),
+            ("/nodes/*/displacement", Dim::Length),
+            ("/nodes/*/velocity", Dim::Velocity),
+            ("/nodes/*/acceleration", Dim::Acceleration),
+        ],
+    ),
+    (
         "solve.psd",
         &[
             ("/input_rms_acceleration", Dim::Acceleration),

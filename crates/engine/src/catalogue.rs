@@ -969,6 +969,7 @@ pub static CATALOGUE: &[Capability] = &[
             "solve.settings",
             "solve.outlet_reflection",
             "solve.psd",
+            "solve.modal_transient",
             "solve.cavity",
             "solve.driven",
             "results.sparameters",

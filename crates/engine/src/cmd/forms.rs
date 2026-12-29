@@ -4357,6 +4357,29 @@ pub const SOLVE_PSD: &[Field] = &[
     int("max_newton_iterations", "Max Newton iterations", 1, 500).help("Cap on Newton iterations.").hint("50"),
     int("max_result_values", "Max result values", 1, 50_000_000).help("Cap on the modal stress values held: modes × surfaces × nodes × 6.").hint("50000000"),
 ];
+const TRANSIENT_DAMPING_ITEM: Field = range("", "ζ", D::None, 0.0, 0.999_999);
+pub const SOLVE_MODAL_TRANSIENT: &[Field] = &[
+    SOLVED,
+    references("loads", "Loads", C::Load).help("The model's loads that act, each by its amplitude (constant from the start without one)."),
+    xyz("base_acceleration", "Base acceleration", D::Acceleration).help("The acceleration of the supports, X, Y and Z."),
+    reference("base_amplitude", "Base amplitude", C::Amplitude)
+        .help("The amplitude that scales the base acceleration over time; constant from the start without one."),
+    above_zero("duration", "Duration", D::Time).req().help("The time the response covers, from rest."),
+    above_zero("increment", "Increment", D::Time)
+        .req()
+        .help("The time between the response's points; a tenth of the shortest period used or less. Shortened to fill the duration."),
+    range("damping", "Modal damping ζ", D::None, 0.0, 0.999_999)
+        .help("Critical damping ratio ζ of every mode, from 0 to below 1; omit when passing `modal_damping`.")
+        .hint("0"),
+    list("modal_damping", "Per-mode damping", &TRANSIENT_DAMPING_ITEM, 10_000).help("Critical damping ratios, one per mode."),
+    int("max_modes", "Max modes", 1, 10_000).help("Superpose the first modes of the step only."),
+    labels("nodes", "Nodes", LabelOf::Node).help("Up to 100 nodes whose displacement, velocity and acceleration histories to reply."),
+    MAX_DOFS,
+    MAX_FACTOR,
+    int("max_iterations", "Max Lanczos vectors", 1, 3000).help("Cap on the Lanczos vectors.").hint("3000"),
+    int("max_newton_iterations", "Max Newton iterations", 1, 500).help("Cap on Newton iterations.").hint("50"),
+    int("max_result_values", "Max result values", 1, 50_000_000).help("Cap on the modal values held: modes × times × 3.").hint("50000000"),
+];
 pub const SOLVE_CAVITY: &[Field] =
     &[STEP, MAX_DOFS, MAX_FACTOR, int("max_iterations", "Max Lanczos vectors", 1, 3000).help("Cap on the Lanczos vectors.").hint("3000"), THREADS];
 const FAR_FIELD: &[Field] = &[
