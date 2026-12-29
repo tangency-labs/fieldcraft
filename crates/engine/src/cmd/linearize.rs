@@ -7,12 +7,12 @@
 
 use serde_json::{Value, json};
 
-use super::path::{current_result, path_index};
+use super::path::{current_result, path_index, solid_stresses};
 use super::results::{Want, step_for};
 use super::xyz;
 use crate::linearise::{COMPONENTS, MAX_POINTS, MIN_POINTS, frame, linearise};
 use crate::requirement::Requirement;
-use crate::results::{Kind, shown_all};
+use crate::results::shown_all;
 use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 use fieldcraft_model::units::Quantity;
 
@@ -34,28 +34,7 @@ fn linearize(s: &mut Session, p: &Value) -> Result<Value> {
     fieldcraft_model::progress::check()?;
     let step = step_for(s, p, Want::Mesh("results.linearize"))?;
     let result = current_result(s, &step)?;
-    let Kind::Static(r) = result.kind() else {
-        return Err(EngineError::invalid(
-            "step",
-            format!("step `{step}` is not a linear static step: stresses are linearised for linear static steps only"),
-        ));
-    };
-    if r.nonlinear.is_some() {
-        return Err(EngineError::invalid("step", "not supported yet: linearisation of nonlinear static steps"));
-    }
-    if let Some(extent) = s.model.sections().values().find_map(|section| section.kind.extent()) {
-        let what = match extent {
-            fieldcraft_model::Extent::Revolved => "axisymmetric",
-            fieldcraft_model::Extent::Thickness(_) => "2D plane stress and plane strain",
-        };
-        return Err(EngineError::invalid("step", format!("not supported yet: linearisation of {what} models")));
-    }
-    if r.elements.is_empty() {
-        return Err(EngineError::invalid("step", format!("step `{step}` kept no element stresses to linearise")));
-    }
-    if !r.elements.is_sorted_by_key(|e| e.label) {
-        return Err(EngineError::invalid("step", format!("step `{step}` keeps its element stresses out of label order; solve it again")));
-    }
+    let nodal = solid_stresses(s, &step, &result, "linearisation")?;
     let from = xyz(p, "from")?;
     let to = xyz(p, "to")?;
     let points = super::mesh::optional_count(p, "points", 41, MIN_POINTS as u64..=MAX_POINTS as u64)?;
@@ -71,9 +50,7 @@ fn linearize(s: &mut Session, p: &Value) -> Result<Value> {
         )
     })?;
     let (distance, stations) = crate::path::stations(&[from, to], points)?;
-    let sampled = index.tensors(&s.model, &stations, |label| {
-        r.elements.binary_search_by_key(&label, |e| e.label).ok().and_then(|k| r.elements.get(k)).map(|e| e.nodal.as_slice())
-    })?;
+    let sampled = index.tensors(&s.model, &stations, nodal)?;
     let mut samples = Vec::with_capacity(points);
     let mut elements = Vec::with_capacity(points);
     for (i, (point, sample)) in stations.iter().zip(&sampled).enumerate() {

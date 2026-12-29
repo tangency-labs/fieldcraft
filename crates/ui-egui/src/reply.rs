@@ -124,9 +124,30 @@ pub fn known(command: &str, v: &Value, units: &DisplaySystem) -> Option<String> 
         "results.reactions" => serde_json::from_value::<Vec<f64>>(v["total"]["force"].clone())
             .ok()
             .map(|f| format!("total reaction force ({})", with_unit(components(&f, 0.0), unit(Quantity::Force, Some(units)).as_deref()))),
+        "results.weld.throat" => weld_throat_summary(v),
         _ => None,
     };
     line.or_else(|| crate::message::general(v, units)).map(|l| one_line(&l))
+}
+
+fn weld_throat_summary(v: &Value) -> Option<String> {
+    let unit = v.pointer("/units/pressure").and_then(Value::as_str);
+    let peaks = [
+        ("shear", v.get("peak_resultant_shear")?.as_f64()?),
+        ("equivalent", v.get("peak_directional_equivalent")?.as_f64()?),
+        ("normal", v.get("peak_normal_abs")?.as_f64()?),
+    ];
+    // The tightest allowable can govern even if another stress is larger.
+    let governing = peaks
+        .iter()
+        .filter_map(|&(name, stress)| Some((name, stress, v.get("checks")?.get(name)?.get("utilisation")?.as_f64()?)))
+        .max_by(|a, b| a.2.total_cmp(&b.2));
+    let value = |stress| with_unit(number(stress), unit);
+    if let Some((name, stress, utilisation)) = governing {
+        return Some(format!("Peak {name} {}, utilisation {}", value(stress), number(utilisation)));
+    }
+    let [shear, equivalent, normal] = peaks.map(|(_, stress)| value(stress));
+    Some(format!("Peak shear {shear}, equivalent {equivalent}, |σ⊥| {normal}"))
 }
 
 /// The line a command run from the window leaves, in `units`: what it shows now, else the
@@ -1410,6 +1431,17 @@ fn finding(key: &str, item: &Value, length: &dyn Fn(f64) -> String, tolerance: f
 
 /// A reply key as a row label, in sentence case: `shell_free_edges` → "Shell free edges".
 fn key_label(key: &str) -> String {
+    // Keep the stress and its position distinct even in a narrow results panel.
+    match key {
+        "directional_equivalent" => return "Equivalent stress".into(),
+        "peak_directional_equivalent" => return "Peak equivalent".into(),
+        "peak_directional_equivalent_s" => return "s at peak equiv.".into(),
+        "peak_resultant_shear" => return "Peak shear".into(),
+        "peak_resultant_shear_s" => return "s at peak shear".into(),
+        "peak_normal_abs" => return "Peak |σ⊥|".into(),
+        "peak_normal_abs_s" => return "s at peak |σ⊥|".into(),
+        _ => {}
+    }
     let words = key.replace('_', " ");
     let mut chars = words.chars();
     chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
@@ -1744,6 +1776,18 @@ mod tests {
         let button = solidcraft_ui_registry::rect_of("dialog:button::Run again").expect("the Run again button");
         let height = solidcraft_theme::Tokens::get().control_height;
         assert!(button.height() >= height - 0.5, "Run again is {} pt tall, the kit's buttons {height}", button.height());
+    }
+
+    #[test]
+    fn weld_summary_shows_station_peaks_and_the_governing_utilisation() {
+        let mut throat = json!({
+            "resultant_shear": 0, "directional_equivalent": 0,
+            "peak_resultant_shear": 84.85, "peak_directional_equivalent": 120.0, "peak_normal_abs": 60.0,
+            "units": {"pressure": "MPa"}, "checks": {}
+        });
+        assert_eq!(summary("results.weld.throat", &throat), "Peak shear 84.85 MPa, equivalent 120.0 MPa, |σ⊥| 60.00 MPa");
+        throat["checks"] = json!({"equivalent": {"utilisation": 0.8}, "normal": {"utilisation": 1.2}});
+        assert_eq!(summary("results.weld.throat", &throat), "Peak normal 60.00 MPa, utilisation 1.200");
     }
 
     #[test]

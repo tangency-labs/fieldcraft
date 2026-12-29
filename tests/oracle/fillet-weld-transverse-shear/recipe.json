@@ -1,0 +1,17 @@
+[
+ {"command": "mesh.block", "params": {"body": "Patch", "kind": "hex20", "corners": [[0,0,0],[20,0,0],[20,5,0],[0,5,0],[0,0,5],[20,0,5],[20,5,5],[0,5,5]], "divisions": [4,1,1], "faces": {"1":"z0","3":"y0","5":"y1","6":"x0"}}},
+ {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body":"Patch"}]}},
+ {"command": "model.set.create", "params": {"name": "x0", "geometry": [{"body":"Patch","face":"x0"}]}},
+ {"command": "model.set.create", "params": {"name": "y0", "geometry": [{"body":"Patch","face":"y0"}]}},
+ {"command": "model.set.create", "params": {"name": "y1", "geometry": [{"body":"Patch","face":"y1"}]}},
+ {"command": "model.set.create", "params": {"name": "z0", "geometry": [{"body":"Patch","face":"z0"}]}},
+ {"command": "model.material.create", "params": {"name": "Elastic", "elastic": {"type":"isotropic","young":200000,"poisson":0.3}}},
+ {"command": "model.section.create", "params": {"name": "Solid", "set": "all", "material": "Elastic", "kind": {"type":"solid"}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "X", "type": "symmetry", "target": {"set":"x0"}, "plane": "x"}},
+ {"command": "model.boundary_condition.create", "params": {"name": "Y", "type": "symmetry", "target": {"set":"y0"}, "plane": "y"}},
+ {"command": "model.boundary_condition.create", "params": {"name": "Z", "type": "symmetry", "target": {"set":"z0"}, "plane": "z"}},
+ {"command": "model.load.create", "params": {"name": "Pull", "type": "force", "target": {"set":"y1"}, "vector": [0,12000,0]}},
+ {"command": "model.step.create", "params": {"name": "Transverse", "procedure": {"type":"static"}, "boundary_conditions": ["X","Y","Z"], "loads": ["Pull"]}},
+ {"command": "solve.static", "params": {"step":"Transverse"}},
+ {"id": "throat", "command": "results.weld.throat", "params": {"step":"Transverse", "root_start":[0,0,0], "root_end":[20,0,0], "throat_end":[0,5,5]}}
+]

@@ -2128,6 +2128,7 @@ mod tests {
             "results.fluid.measure",
             "results.fluid.forces",
             "results.linearize",
+            "results.weld.throat",
             "results.difference",
             "results.xy",
             "results.path",

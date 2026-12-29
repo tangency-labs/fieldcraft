@@ -818,6 +818,32 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
             ("/samples/*/stress", Dim::Stress),
         ],
     ),
+    (
+        "results.weld.throat",
+        &[
+            ("/root_start", Dim::Length),
+            ("/root_end", Dim::Length),
+            ("/throat_end", Dim::Length),
+            ("/length", Dim::Length),
+            ("/throat", Dim::Length),
+            ("/area", Dim::Area),
+            ("/mean/*", Dim::Stress),
+            ("/forces/*", Dim::Force),
+            ("/resultant_shear", Dim::Stress),
+            ("/directional_equivalent", Dim::Stress),
+            ("/peak_resultant_shear", Dim::Stress),
+            ("/peak_resultant_shear_s", Dim::Length),
+            ("/peak_directional_equivalent", Dim::Stress),
+            ("/peak_directional_equivalent_s", Dim::Length),
+            ("/peak_normal_abs", Dim::Stress),
+            ("/peak_normal_abs_s", Dim::Length),
+            ("/stations/*/s", Dim::Length),
+            ("/stations/*/mean/*", Dim::Stress),
+            ("/stations/*/resultant_shear", Dim::Stress),
+            ("/stations/*/directional_equivalent", Dim::Stress),
+            ("/checks/*/allowable", Dim::Stress),
+        ],
+    ),
 ];
 
 /// The lengths of a mesh plan ([`fieldcraft_model::MeshPlan`]) as JSON: `mesh.plan`'s reply and
