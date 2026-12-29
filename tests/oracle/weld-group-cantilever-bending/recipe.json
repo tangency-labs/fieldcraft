@@ -1,0 +1,14 @@
+[
+ {"command": "mesh.block", "params": {"body": "Lower", "kind": "hex8", "corners": [[-8,-5,-15],[8,-5,-15],[8,-3,-15],[-8,-3,-15],[-8,-5,15],[8,-5,15],[8,-3,15],[-8,-3,15]], "divisions": [1,1,1], "faces": {"1": "base", "2": "tip"}}},
+ {"command": "mesh.block", "params": {"body": "Upper", "kind": "hex8", "corners": [[-8,5,-15],[8,5,-15],[8,7,-15],[-8,7,-15],[-8,5,15],[8,5,15],[8,7,15],[-8,7,15]], "divisions": [1,1,1], "faces": {"1": "base", "2": "tip"}}},
+ {"command": "model.set.create", "params": {"name": "Bars", "geometry": [{"body": "Lower"},{"body": "Upper"}]}},
+ {"command": "model.set.create", "params": {"name": "Base", "geometry": [{"body": "Lower", "face": "base"},{"body": "Upper", "face": "base"}]}},
+ {"command": "model.set.create", "params": {"name": "Tips", "geometry": [{"body": "Lower", "face": "tip"},{"body": "Upper", "face": "tip"}]}},
+ {"command": "model.material.create", "params": {"name": "Elastic", "elastic": {"type": "isotropic", "young": 200000, "poisson": 0}}},
+ {"command": "model.section.create", "params": {"name": "Solid", "kind": {"type": "solid"}, "set": "Bars", "material": "Elastic", "formulation": {"incompatible_modes": true}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "Clamp", "type": "fixed", "target": {"set": "Base"}}},
+ {"command": "model.load.create", "params": {"name": "Down", "type": "traction", "set": "Tips", "vector": [0,-1,0]}},
+ {"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": "static"}, "boundary_conditions": ["Clamp"], "loads": ["Down"]}},
+ {"command": "solve.static", "params": {"step": "Load"}},
+ {"command": "results.weld.group", "params": {"step": "Load", "segments": [{"name": "Lower", "root_start": [-8,-5,0], "root_end": [8,-5,0], "throat_end": [-8,-3,0]},{"name": "Upper", "root_start": [-8,5,0], "root_end": [8,5,0], "throat_end": [-8,7,0]}]}, "id": "group"}
+]

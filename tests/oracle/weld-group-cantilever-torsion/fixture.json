@@ -1,0 +1,29 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "area": {
+      "band": 4.8000000000000006e-8,
+      "value": 48.0
+    },
+    "peak": {
+      "band": 2.153911623355802e-9,
+      "value": 2.153911623355802
+    },
+    "polar": {
+      "band": 1.776e-6,
+      "value": 1776.0
+    },
+    "shear": {
+      "band": 4.80000000000003e-8,
+      "value": 48.00000000000029
+    },
+    "station": {
+      "band": 2.500000000000016e-9,
+      "value": 2.500000000000016
+    },
+    "torque": {
+      "band": 3.120000000000018e-7,
+      "value": 312.00000000000176
+    }
+  }
+}

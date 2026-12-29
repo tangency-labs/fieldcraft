@@ -1,0 +1,18 @@
+[
+ {"command": "mesh.block", "params": {"body": "Left", "kind": "hex8", "corners": [[-7,-6,-10],[-5,-6,-10],[-5,6,-10],[-7,6,-10],[-7,-6,10],[-5,-6,10],[-5,6,10],[-7,6,10]], "divisions": [1,1,1], "faces": {"1": "base", "2": "tip"}}},
+ {"command": "mesh.block", "params": {"body": "Right", "kind": "hex8", "corners": [[3,-6,-10],[5,-6,-10],[5,6,-10],[3,6,-10],[3,-6,10],[5,-6,10],[5,6,10],[3,6,10]], "divisions": [1,1,1], "faces": {"1": "base", "2": "tip"}}},
+ {"command": "model.set.create", "params": {"name": "Bars", "geometry": [{"body": "Left"},{"body": "Right"}]}},
+ {"command": "model.set.create", "params": {"name": "Base", "geometry": [{"body": "Left", "face": "base"},{"body": "Right", "face": "base"}]}},
+ {"command": "model.set.create", "params": {"name": "Tips", "geometry": [{"body": "Left", "face": "tip"},{"body": "Right", "face": "tip"}]}},
+ {"command": "model.set.create", "params": {"name": "LeftTip", "geometry": [{"body": "Left", "face": "tip"}]}},
+ {"command": "model.set.create", "params": {"name": "RightTip", "geometry": [{"body": "Right", "face": "tip"}]}},
+ {"command": "model.material.create", "params": {"name": "Elastic", "elastic": {"type": "isotropic", "young": 200000, "poisson": 0}}},
+ {"command": "model.section.create", "params": {"name": "Solid", "kind": {"type": "solid"}, "set": "Bars", "material": "Elastic"}},
+ {"command": "model.boundary_condition.create", "params": {"name": "Clamp", "type": "fixed", "target": {"set": "Base"}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "Guide", "type": "symmetry", "target": {"set": "Tips"}, "plane": "z"}},
+ {"command": "model.load.create", "params": {"name": "LeftLoad", "type": "traction", "set": "LeftTip", "vector": [0,-0.5,0]}},
+ {"command": "model.load.create", "params": {"name": "RightLoad", "type": "traction", "set": "RightTip", "vector": [0,2.5,0]}},
+ {"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": "static"}, "boundary_conditions": ["Clamp", "Guide"], "loads": ["LeftLoad", "RightLoad"]}},
+ {"command": "solve.static", "params": {"step": "Load"}},
+ {"command": "results.weld.group", "params": {"step": "Load", "segments": [{"name": "Left", "root_start": [-5,-6,0], "root_end": [-5,6,0], "throat_end": [-7,-6,0]},{"name": "Right", "root_start": [5,-6,0], "root_end": [5,6,0], "throat_end": [3,-6,0]}]}, "id": "group"}
+]
