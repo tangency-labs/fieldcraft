@@ -187,76 +187,145 @@ fn assemble(elements: &[Element], layout: &DofLayout, graph: &NodeGraph) -> Resu
     Ok((k, m))
 }
 
+/// The fluid of a cavity: its elements, its nodes and which of them are open.
+pub(crate) struct Cavity {
+    /// Ascending labels.
+    pub(crate) nodes: Vec<u32>,
+    pub(crate) place: BTreeMap<u32, usize>,
+    elements: Vec<Element>,
+    pub(crate) layout: DofLayout,
+    pub(crate) graph: NodeGraph,
+    /// The nodes with a pressure to find, in a fill-reducing order.
+    pub(crate) free: Vec<usize>,
+    /// The parts that share no node, and those of them with no open node.
+    pub(crate) parts: usize,
+    pub(crate) uniform: usize,
+    /// The diagonal of its bounding box.
+    diagonal: f64,
+    /// The longest distance between neighbouring nodes: an edge, or with a mid-side node the longer
+    /// of its two halves (the mid-side node need not be central).
+    pub(crate) spacing: f64,
+    pub(crate) warnings: Vec<String>,
+}
+
+impl Cavity {
+    pub(crate) fn new(model: &Model, sound_speed: f64, region: Option<&str>, open: &[String], limits: &Limits) -> Result<Cavity> {
+        if !(sound_speed.is_finite() && sound_speed > 0.0) {
+            return Err(Error::Invalid(format!("the speed of sound must be above zero, got {sound_speed}")));
+        }
+        let mut elements = Vec::new();
+        for label in fluid(model, region)? {
+            let e = model.element(label).ok_or_else(|| Error::Internal(format!("element {label} is missing")))?;
+            elements.push((label, e.kind, &e.nodes));
+        }
+        let layout = DofLayout::uniform(elements.iter().flat_map(|e| e.2.iter().copied()), DofSet::TEMPERATURE);
+        if layout.dofs() > limits.max_dofs {
+            return Err(Error::Limit(format!("the cavity has {} pressures; the limit is {}", layout.dofs(), limits.max_dofs)));
+        }
+        let nodes: Vec<u32> = (0..layout.nodes()).filter_map(|s| layout.label(s)).collect();
+        let place: BTreeMap<u32, usize> = nodes.iter().enumerate().map(|(i, n)| (*n, i)).collect();
+        let xyz: Vec<[f64; 3]> = nodes
+            .iter()
+            .map(|n| model.node(*n).map(|n| n.xyz).ok_or_else(|| Error::Invalid(format!("node {n} is missing"))))
+            .collect::<Result<_>>()?;
+        let elements: Vec<Element> = elements
+            .into_iter()
+            .map(|(label, kind, labels)| {
+                let nodes: Vec<usize> = labels.iter().filter_map(|n| place.get(n).copied()).collect();
+                let xyz = nodes.iter().filter_map(|i| xyz.get(*i).copied()).collect();
+                Element { label, kind, nodes, xyz }
+            })
+            .collect();
+
+        let open = open_nodes(model, open, &place)?;
+        let store = limits.max_store_entries();
+        // Bounded while it is built: a graph of repeated pairs is refused before it takes the memory.
+        let rows: Vec<&[usize]> = elements.iter().map(|e| e.nodes.as_slice()).collect();
+        let graph = NodeGraph::bounded(nodes.len(), &rows, store).map_err(|pairs| {
+            Error::Limit(format!(
+                "the cavity's matrices have more than {store} entries ({pairs} node pairs); refine less or raise max_factor_entries"
+            ))
+        })?;
+        if graph.entries(&layout) > store {
+            return Err(Error::Limit(format!("the cavity's matrices have more than {store} entries; refine less or raise max_factor_entries")));
+        }
+        let (parts, uniform) = parts(&graph, &open);
+        if parts > MAX_PARTS {
+            return Err(Error::Limit(format!(
+                "the fluid is in {parts} separate parts; the limit is {MAX_PARTS} (are its elements joined at their nodes?)"
+            )));
+        }
+        let mut warnings = Vec::new();
+        if parts > 1 {
+            warnings.push(format!("the fluid is in {parts} parts that share no nodes: they are separate cavities, with a rigid wall between them"));
+        }
+        let free: Vec<usize> = fill_reducing_order(&xyz, &graph.adjacency).into_iter().filter(|i| !open.contains(i)).collect();
+        let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for p in &xyz {
+            for ((l, h), v) in low.iter_mut().zip(&mut high).zip(p) {
+                (*l, *h) = (l.min(*v), h.max(*v));
+            }
+        }
+        let spacing = elements.iter().fold(0.0_f64, |longest, e| {
+            e.kind.edges().iter().fold(longest, |longest, edge| match (edge.first(), edge.get(1)) {
+                (Some(a), Some(b)) => match (e.xyz.get(*a), e.xyz.get(*b)) {
+                    (Some(a), Some(b)) => {
+                        let span = match edge.get(2).and_then(|m| e.xyz.get(*m)) {
+                            Some(mid) if e.kind.is_quadratic() => distance(a, mid).max(distance(mid, b)),
+                            _ if e.kind.is_quadratic() => 0.5 * distance(a, b),
+                            _ => distance(a, b),
+                        };
+                        longest.max(span)
+                    }
+                    _ => longest,
+                },
+                _ => longest,
+            })
+        });
+        Ok(Cavity { nodes, place, elements, layout, graph, free, parts, uniform, diagonal: distance(&low, &high), spacing, warnings })
+    }
+
+    /// K = ∫ ∇Nᵀ∇N dV and M = ∫ NᵀN dV over every node.
+    pub(crate) fn matrices(&self) -> Result<(Csr, Csr)> {
+        assemble(&self.elements, &self.layout, &self.graph)
+    }
+
+    /// The nodes of every face of every element, by their places.
+    pub(crate) fn element_faces(&self) -> impl Iterator<Item = BTreeSet<usize>> + '_ {
+        self.elements.iter().flat_map(|e| e.kind.faces().iter().map(move |f| f.iter().filter_map(|i| e.nodes.get(*i).copied()).collect()))
+    }
+}
+
 /// The lowest acoustic modes of a cavity with rigid walls and open faces (the module docs).
 pub fn solve_acoustic_modes(model: &Model, input: &AcousticInput, limits: &Limits) -> Result<AcousticResult> {
     fieldcraft_model::progress::check()?;
     let c = input.sound_speed;
-    if !(c.is_finite() && c > 0.0) {
-        return Err(Error::Invalid(format!("the speed of sound must be above zero, got {c}")));
-    }
     if !(1..=MAX_MODES).contains(&input.modes) {
         return Err(Error::Invalid(format!("the modes must be 1 to {MAX_MODES}, got {}", input.modes)));
     }
-    let mut elements = Vec::new();
-    for label in fluid(model, input.region.as_deref())? {
-        let e = model.element(label).ok_or_else(|| Error::Internal(format!("element {label} is missing")))?;
-        elements.push((label, e.kind, &e.nodes));
-    }
-    let layout = DofLayout::uniform(elements.iter().flat_map(|e| e.2.iter().copied()), DofSet::TEMPERATURE);
-    if layout.dofs() > limits.max_dofs {
-        return Err(Error::Limit(format!("the cavity has {} pressures; the limit is {}", layout.dofs(), limits.max_dofs)));
-    }
-    let nodes: Vec<u32> = (0..layout.nodes()).filter_map(|s| layout.label(s)).collect();
-    let place: BTreeMap<u32, usize> = nodes.iter().enumerate().map(|(i, n)| (*n, i)).collect();
-    let xyz: Vec<[f64; 3]> =
-        nodes.iter().map(|n| model.node(*n).map(|n| n.xyz).ok_or_else(|| Error::Invalid(format!("node {n} is missing")))).collect::<Result<_>>()?;
-    let elements: Vec<Element> = elements
-        .into_iter()
-        .map(|(label, kind, labels)| {
-            let nodes: Vec<usize> = labels.iter().filter_map(|n| place.get(n).copied()).collect();
-            let xyz = nodes.iter().filter_map(|i| xyz.get(*i).copied()).collect();
-            Element { label, kind, nodes, xyz }
-        })
-        .collect();
-
-    let open = open_nodes(model, &input.open, &place)?;
-    let store = limits.max_store_entries();
-    // Bounded while it is built: a graph of repeated pairs is refused before it takes the memory.
-    let rows: Vec<&[usize]> = elements.iter().map(|e| e.nodes.as_slice()).collect();
-    let graph = NodeGraph::bounded(nodes.len(), &rows, store).map_err(|pairs| {
-        Error::Limit(format!("the cavity's matrices have more than {store} entries ({pairs} node pairs); refine less or raise max_factor_entries"))
-    })?;
-    if graph.entries(&layout) > store {
-        return Err(Error::Limit(format!("the cavity's matrices have more than {store} entries; refine less or raise max_factor_entries")));
-    }
-    let (all, uniform) = parts(&graph, &open);
-    if all > MAX_PARTS {
+    let cavity = Cavity::new(model, c, input.region.as_deref(), &input.open, limits)?;
+    // Each mode keeps one pressure per node: refused before anything is factored.
+    let kept = input.modes.saturating_mul(cavity.nodes.len());
+    if kept > limits.max_result_values {
         return Err(Error::Limit(format!(
-            "the fluid is in {all} separate parts; the limit is {MAX_PARTS} (are its elements joined at their nodes?)"
+            "{} modes of {} nodes keep {kept} values; the limit is {} (use fewer modes or nodes, or raise max_result_values)",
+            input.modes,
+            cavity.nodes.len(),
+            limits.max_result_values
         )));
     }
-    let mut warnings = Vec::new();
-    if all > 1 {
-        warnings.push(format!("the fluid is in {all} parts that share no nodes: they are separate cavities, with a rigid wall between them"));
-    }
-    let free: Vec<usize> = fill_reducing_order(&xyz, &graph.adjacency).into_iter().filter(|i| !open.contains(i)).collect();
+    let (k, m) = cavity.matrices()?;
+    let Cavity { nodes, free, parts: all, uniform, diagonal, spacing, mut warnings, .. } = cavity;
     // The modes that sound: every free node's but the uniform pressures.
     let available = free.len().saturating_sub(uniform);
     if available == 0 {
         return Err(Error::Invalid("every node of the cavity is open, or it has a single node: there is no pressure to ring".into()));
     }
 
-    let (k, m) = assemble(&elements, &layout, &graph)?;
     // Σ M_ij = ∫ (Σ N)² dV, the volume.
     let volume: f64 = m.val.iter().sum();
     let (k, m) = (restrict(&k, &free), restrict(&m, &free));
-    let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for p in &xyz {
-        for ((l, h), v) in low.iter_mut().zip(&mut high).zip(p) {
-            (*l, *h) = (l.min(*v), h.max(*v));
-        }
-    }
-    let sigma = -(std::f64::consts::PI / distance(&low, &high)).powi(2);
+    let sigma = -(std::f64::consts::PI / diagonal).powi(2);
     if !sigma.is_finite() {
         return Err(Error::Invalid("the cavity has no size".into()));
     }
@@ -292,24 +361,6 @@ pub fn solve_acoustic_modes(model: &Model, input: &AcousticInput, limits: &Limit
         }
     }
 
-    // The longest distance between neighbouring nodes: an edge, or with a mid-side node the longer
-    // of its two halves (the mid-side node need not be central).
-    let spacing = elements.iter().fold(0.0_f64, |longest, e| {
-        e.kind.edges().iter().fold(longest, |longest, edge| match (edge.first(), edge.get(1)) {
-            (Some(a), Some(b)) => match (e.xyz.get(*a), e.xyz.get(*b)) {
-                (Some(a), Some(b)) => {
-                    let span = match edge.get(2).and_then(|m| e.xyz.get(*m)) {
-                        Some(mid) if e.kind.is_quadratic() => distance(a, mid).max(distance(mid, b)),
-                        _ if e.kind.is_quadratic() => 0.5 * distance(a, b),
-                        _ => distance(a, b),
-                    };
-                    longest.max(span)
-                }
-                _ => longest,
-            },
-            _ => longest,
-        })
-    });
     let modes: Vec<AcousticMode> = pairs
         .values
         .iter()
@@ -339,6 +390,6 @@ pub fn solve_acoustic_modes(model: &Model, input: &AcousticInput, limits: &Limit
             mode.nodes_per_wavelength
         ));
     }
-    let stats = Stats { dofs: layout.dofs(), equations: free.len(), factor_entries, lanczos_vectors: pairs.basis };
+    let stats = Stats { dofs: nodes.len(), equations: free.len(), factor_entries, lanczos_vectors: pairs.basis };
     Ok(AcousticResult { nodes, modes, uniform, volume, stats, warnings })
 }

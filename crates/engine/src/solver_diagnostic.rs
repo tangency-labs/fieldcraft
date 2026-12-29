@@ -24,6 +24,7 @@ pub(crate) fn is_solve(id: &str) -> bool {
             | "solve.heat"
             | "solve.frequency"
             | "solve.acoustic_modes"
+            | "solve.acoustic_response"
             | "solve.harmonic"
             | "solve.cavity"
             | "solve.driven"

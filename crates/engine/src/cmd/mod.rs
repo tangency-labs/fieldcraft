@@ -324,6 +324,7 @@ pub static ALL: &[CommandSpec] = &[
     solve::NONLINEAR,
     solve::FREQUENCY,
     acoustic::ACOUSTIC_MODES,
+    acoustic::ACOUSTIC_RESPONSE,
     solve::HARMONIC,
     psd::PSD,
     solve::CAVITY,

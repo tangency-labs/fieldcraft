@@ -70,8 +70,8 @@ mode the mesh is too coarse for.
 
 ## Limitations
 
-- Rigid walls or open faces only: no absorbing wall, no flexible wall and no sound radiated away, so
-  no damping. An open end really acts as if the pipe were a little longer (by about 0.6 of its
+- Rigid walls or open faces only: no flexible wall and no sound radiated away, so no damping.
+  [Acoustic response](acoustic-response.md) has moving and absorbing walls. An open end really acts as if the pipe were a little longer (by about 0.6 of its
   radius for a thin-walled round one); add that length to the mesh if it matters.
 - One speed of sound in the whole cavity, and no flow in it.
 - Parts whose elements share no nodes are separate cavities, with a rigid wall between them, even
@@ -82,7 +82,7 @@ mode the mesh is too coarse for.
 | File | Contents |
 |---|---|
 | `crates/engine/src/cmd/acoustic.rs` | `ACOUSTIC_MODES` spec, `run_acoustic` |
-| `crates/solver/src/acoustic.rs` | `solve_acoustic_modes`, `AcousticInput`, `AcousticMode`, `AcousticResult` |
+| `crates/solver/src/acoustic.rs` | `solve_acoustic_modes`, `Cavity`, `AcousticInput`, `AcousticMode`, `AcousticResult` |
 | `crates/fem/src/heat.rs` | `Conduction`, the element matrices |
 | `crates/solver/src/eigen.rs` | `lanczos` |
 
