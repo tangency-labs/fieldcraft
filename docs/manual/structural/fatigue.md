@@ -118,6 +118,20 @@ From the reference stress σ_ref at a node:
 - `max_abs_principal`: the principal stress of largest magnitude, with its sign (for brittle
   materials, and cracks that grow normal to the largest principal stress).
 
+**Shells.** A bent shell carries different stresses on its two surfaces, and either can fail first.
+Both are assessed, each with its own mean and amplitude. The node takes the one with the larger
+damage, which the replies name as `surface`: `top` or `bottom` of the element they name as `shell`,
+the first (by label) of the shells joined there; the top is the side its normal points to. The
+safety factor is the smaller of the two, whichever surface it is of. Each surface is averaged over
+the shells that join by their edges at the node; a shell wound the other way joins with its other
+side. Shells that touch at the node alone, or meet with two or more others at one edge, are
+assessed apart, each by its own material. At the cuts of a cyclic sector each side is read from its own
+shells, so the two nodes of a pair can differ by what the elements beside them differ. Where a shell shares a node with a solid, their averaged stress is assessed too, and
+when that governs neither `surface` nor `shell` is named. Contours, path plots and probes of the
+fatigue fields show what governs. The stress contours show something else, the stored nodal stress:
+the average of each shell's own top surface and of the solids there
+([Linear static](linear-static.md)).
+
 **The sign rule.** The sign of a signed measure is that of the principal stress of largest
 magnitude. Where the largest tensile and the largest compressive principal stress cannot be told
 apart in magnitude, to within 16 rounding errors (`SIGN_TIE_ULPS` × the double precision epsilon,
@@ -302,6 +316,7 @@ them: they assess the load as the assessment gives it, not the illustrative defo
 | Uniform bar, 10 hex8, σ = 200 MPa, at R = −1 and R = 0 (none, Goodman, Gerber, Soderberg) and a cycle from −0.5 to 1.5: every node's life Basquin's at the formula's σ_ar | theory | equal to 10⁻⁹ in log₁₀ N at all 44 nodes | log₁₀ N to 10⁻⁹ | `a_uniform_bar_reproduces_the_basquin_curve_and_the_mean_stress_corrections` |
 | Uniform bar, S_e = 150 MPa: n = 0.75 at σa = 200; at σa = 100 n = 1.5, infinite life, no damage | theory | exact to 10⁻⁹ | 10⁻⁹ | `the_endurance_limit_gives_infinite_life_and_the_safety_factor` |
 | Uniform bar, the two-block history as load factors: damage 3/N(200) + 5/N(100) per block | hand calculation | exact to 10⁻⁹ | 10⁻⁹ | `a_two_block_history_gives_miners_sum` |
+| Shell strip pulled to 30 MPa and bent to ±60 MPa (90 on one surface, −30 on the other), bent either way, normals up, down and mixed: fully reversed σa = 90; from zero with Goodman (S_u = 360) σ_ar = 45/(1 − 45/360) = 360/7 | N = ½ (σ_ar/σf′)^(1/b) and 1/n = σa/S_e + σm/S_u, by hand | 10⁻⁶ in log₁₀ N at every node | 10⁻⁶ | `a_shell_is_assessed_on_its_worse_surface` |
 | Plate with a hole in tension, plane stress quad8 (the mesh of `kirsch-plate-plane-stress`), S = 100 MPa fully reversed: least life at the top of the hole, at Kt S | Kirsch (1898): Kt = 3, N = ½ (300/1000)^(−10) = 84 675 | Kt 3.0029 (+0.10 %); N 83 867 (−0.95 %), log₁₀ N off by 0.0042 | Kt within 2 % (the oracle case's), so log₁₀ N within 10 log₁₀ 1.02 = 0.086 | `the_life_at_a_hole_follows_its_stress_concentration` |
 | Saved and opened: the same fields, the result current; undo of an assessment | — | bit for bit | exact | `fatigue_fields_survive_save_and_open` |
 | Hostile input: bad curves, ratios, factors, histories, names and choices; strengths in the fatigue data refused, pointing to `model.material.strength`; missing strengths named; refusals change nothing | — | located errors | — | `hostile_assessments_are_refused`, `hostile_fatigue_data_is_refused`, `hostile_fatigue_input_is_refused` |
@@ -336,9 +351,8 @@ them: they assess the load as the assessment gives it, not the illustrative defo
 - **Signed measures near pure shear.** Where shear dominates, the sign of a signed measure is
   decided by the sign rule above, not by the physics: see [Stress measures](#stress-measures).
 - **Nodal stresses.** The stress at a node is the average over the elements around it, as the
-  step stores it; a coarse mesh at a notch under-reads the peak, and so over-reads the life
-  (by |1/b| times the stress error on log₁₀ N: ten times for b = −0.1). Refine there. Shells are
-  read at their top surface (the other surface is not assessed, with a warning); beams and
+  step stores it (at shells over those of one sheet, for each surface); a coarse mesh at a notch under-reads the peak, and so over-reads the life
+  (by |1/b| times the stress error on log₁₀ N: ten times for b = −0.1). Refine there. Beams and
   trusses are not assessed.
 - **One curve per material**, at one temperature, environment and surface; no statistical
   scatter or survival probability: the curve's own basis (median, design curve) carries over.

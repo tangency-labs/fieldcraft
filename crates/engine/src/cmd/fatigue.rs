@@ -39,7 +39,7 @@ pub const DELETE: CommandSpec = CommandSpec {
 pub const REPORT: CommandSpec = CommandSpec {
     id: "results.fatigue",
     label: "Fatigue",
-    params: r#"{"step": "Load", "set"?: "fillet"} — the stress-life fatigue of a solved linear static step under its fatigue assessment (model.fatigue.set), its materials' S-N data (model.material.fatigue) and strengths (model.material.strength), over every node with fatigue data or over a set's nodes: the counted load factor `cycles` (range, mean and count; `cycles_per_block`), the `life_unit` (cycles of a constant amplitude loading, blocks of a history that repeats, none for a history counted once, which has damage only) with its `life_note`, and `static_check` (every material in use has an ultimate strength), the node of least life (`min_life`: its life, log₁₀ life, damage per cycle or block, material, governing cycle's stress amplitude, mean and equivalent fully reversed amplitude, and safety factor), the node of least safety factor against the endurance limit (`min_safety_factor`, when a material has one), counts of nodes assessed, of infinite life, of static failures (an amplitude beyond the curve's end, a mean beyond the strength, or a peak stress at or above the ultimate strength), of those above the yield strength at the peak load (the stress-life method does not apply there) and of those read beyond a tabulated curve's points, and `warnings`. Stresses in the display units. A query: not journalled"#,
+    params: r#"{"step": "Load", "set"?: "fillet"} — the stress-life fatigue of a solved linear static step under its fatigue assessment (model.fatigue.set), its materials' S-N data (model.material.fatigue) and strengths (model.material.strength), over every node with fatigue data or over a set's nodes: the counted load factor `cycles` (range, mean and count; `cycles_per_block`), the `life_unit` (cycles of a constant amplitude loading, blocks of a history that repeats, none for a history counted once, which has damage only) with its `life_note`, and `static_check` (every material in use has an ultimate strength), the node of least life (`min_life`: its life, log₁₀ life, damage per cycle or block, material, governing cycle's stress amplitude, mean and equivalent fully reversed amplitude, and safety factor; at shells both surfaces are assessed, the one with the larger damage is given and `surface` names it, `top` or `bottom` of the element `shell` (the first of those joined there); where the average with a solid governs, neither is given; the safety factor is the smaller of the two), the node of least safety factor against the endurance limit (`min_safety_factor`, when a material has one), counts of nodes assessed, of infinite life, of static failures (an amplitude beyond the curve's end, a mean beyond the strength, or a peak stress at or above the ultimate strength), of those above the yield strength at the peak load (the stress-life method does not apply there) and of those read beyond a tabulated curve's points, and `warnings`. Stresses in the display units. A query: not journalled"#,
     form: Some(super::forms::RESULTS_FATIGUE),
     kind: CommandKind::Session,
     requires: &[Requirement::Result],
@@ -73,7 +73,7 @@ fn number(v: f64) -> Value {
 /// history counted once, which has damage but no life (null).
 fn node_json(n: &NodeFatigue, stress_of: &dyn Fn(f64) -> f64, life: bool) -> Value {
     let stress = |v: f64| if v.is_finite() { json!(stress_of(v)) } else { number(v) };
-    json!({
+    let mut out = json!({
         "life": if life { number(n.point.life) } else { Value::Null },
         "log10_life": if life { number(n.point.log10_life()) } else { Value::Null },
         "damage": n.point.damage,
@@ -86,7 +86,12 @@ fn node_json(n: &NodeFatigue, stress_of: &dyn Fn(f64) -> f64, life: bool) -> Val
         "static_failure": n.point.static_failure,
         "above_yield": n.above_yield,
         "extrapolated": n.point.extrapolated,
-    })
+    });
+    if let (Some(surface), Some(shell)) = (n.surface, n.shell) {
+        out["surface"] = json!(surface);
+        out["shell"] = json!(shell);
+    }
+    out
 }
 
 fn report(s: &mut Session, p: &Value) -> Result<Value> {
