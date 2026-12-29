@@ -152,7 +152,8 @@ struct Draft {
 }
 
 /// A number field: shows `value` (or the typed text), greys `hint` when empty, and reports a new
-/// value only when the text is a finite number (or empty). `integer` refuses fractions. `id` is the
+/// value only when the text is a finite number (or empty), its signs typed as either minus
+/// ([`keyboard_minus`]). `integer` refuses fractions. `id` is the
 /// field's own (unique in the form, and differing between forms): it keys both the typed text and
 /// the widget, so focus and typing never move to another form's field at the same place.
 pub fn number(ui: &mut Ui, id: Id, value: Option<f64>, hint: &str, integer: bool, width: f32, unit: Option<&str>) -> NumberEdit {
@@ -181,7 +182,7 @@ pub fn number_typed(
         unit: unit.map(str::to_string),
     });
     let parse = |t: &str| -> Option<Option<f64>> {
-        let t = t.trim();
+        let t = &keyboard_minus(t.trim());
         if t.is_empty() {
             return Some(None);
         }
@@ -208,6 +209,23 @@ pub fn number_typed(
         NumberEdit::Unchanged
     };
     ui.data_mut(|d| d.insert_temp(id, draft));
+    out
+}
+
+/// `text` with the minus sign (U+2212) the panels write numbers with as the keyboard's hyphen
+/// where it is a number's sign: before the number and in its exponent. Any other stays, so what is
+/// no number with a hyphen is none with a minus either.
+fn keyboard_minus(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let mut before = out.chars().rev();
+        let sign = match before.next() {
+            None => true,
+            Some('e' | 'E') => before.next().is_some_and(|c| c.is_ascii_digit() || c == '.'),
+            Some(_) => false,
+        };
+        out.push(if c == '−' && sign { '-' } else { c });
+    }
     out
 }
 
@@ -432,6 +450,58 @@ mod tests {
         let (Some(unit), Some(value)) = (unit, value) else { panic!("unit {unit:?} value {value:?}") };
         assert!(field.contains_rect(unit), "{unit:?} in {field:?}");
         assert!(value.right() <= unit.left(), "{value:?} left of {unit:?}");
+    }
+
+    /// Only a number's own signs are rewritten: the one before it and its exponent's.
+    #[test]
+    fn a_minus_is_a_hyphen_where_a_sign_goes() {
+        for (text, read) in [
+            ("−2.5", "-2.5"),
+            ("1e−3", "1e-3"),
+            ("−4.000E−7", "-4.000E-7"),
+            ("−.5", "-.5"),
+            ("1.e−", "1.e-"),
+            ("−3 mm", "-3 mm"),
+            ("-4e-7", "-4e-7"),
+            ("", ""),
+        ] {
+            assert_eq!(keyboard_minus(text), read);
+        }
+        for kept in ["5−3", "1−", "e−3", "−−2", "2 −3"] {
+            assert!(keyboard_minus(kept).contains('−'), "{kept}");
+            assert!(keyboard_minus(kept).parse::<f64>().is_err(), "{kept}");
+        }
+    }
+
+    /// Text put into a number field with the minus sign the panels show gives the value the
+    /// hyphen gives, and what is no number stays invalid (#1920).
+    #[test]
+    fn a_number_field_takes_the_minus_the_panels_show() {
+        crate::theme::install_look();
+        let put = |text: &str, integer: bool, unit: Option<&str>| {
+            let ctx = egui::Context::default();
+            let id = Id::unique("x");
+            let mut out = NumberEdit::Unchanged;
+            crate::components::test_support::frame(&ctx, 400.0, Vec::new(), |ui| {
+                number(ui, id, None, "", integer, 160.0, unit);
+            });
+            ctx.memory_mut(|m| m.request_focus(id));
+            crate::components::test_support::frame(&ctx, 400.0, vec![egui::Event::Paste(text.into())], |ui| {
+                out = number(ui, id, None, "", integer, 160.0, unit);
+            });
+            out
+        };
+        for unit in [None, Some("mm")] {
+            for (text, value) in [("−2.5", -2.5), ("1e−3", 1e-3), ("-4e-7", -4e-7), ("−4.000e−7", -4e-7), ("−1E−3", -1e-3), ("−0", 0.0)]
+            {
+                assert_eq!(put(text, false, unit), NumberEdit::Set(Some(value)), "{text}");
+            }
+            assert_eq!(put("−7", true, unit), NumberEdit::Set(Some(-7.0)));
+            assert_eq!(put("−7.5", true, unit), NumberEdit::Invalid);
+            for bad in ["1e−", "5−3", "−−2", "−", "−inf", "−1,000"] {
+                assert_eq!(put(bad, false, unit), NumberEdit::Invalid, "{bad}");
+            }
+        }
     }
 
     /// Text typed over a value in one unit (`210 GPa` held as 210000 MPa) is dropped once the
