@@ -141,7 +141,7 @@ fn script() -> Filter {
     Filter::cased("FieldCraft script (JSON)", &["json"])
 }
 fn deck() -> Filter {
-    Filter::cased("Abaqus input deck", &["inp"])
+    Filter::cased("Solver deck", &["inp", "k", "key", "dyn"])
 }
 /// Largest script File › Run Script… reads (bytes), as `fieldcraft-cli run`.
 const MAX_SCRIPT_BYTES: u64 = 256 * 1024 * 1024;
@@ -1909,7 +1909,7 @@ impl ModelApp {
         }
         if o.command == "deck.read" {
             self.imported_document = Some(self.session.opened());
-            done = format!("Read Abaqus Deck: {} unread keywords (details in the panel)", o.reply["unknown_count"]);
+            done = format!("Read Solver Deck: {} unread keywords (details in the panel)", o.reply["unknown_count"]);
             crate::context::opened(self, crate::context::Opened::Reply);
             self.reply = Some(crate::reply::Reply {
                 command: o.command.into(),
@@ -3807,7 +3807,7 @@ pub(crate) mod tests {
             let requests = chooser.requests.borrow();
             assert_eq!(requests.as_slice(), &[FilePicker::Open { filters: deck_filters() }]);
             let FilePicker::Open { filters } = &requests[0] else { panic!("expected Open picker") };
-            assert_eq!(filters[0].extensions, ["inp", "INP"]);
+            assert_eq!(filters[0].extensions, ["inp", "INP", "k", "K", "key", "KEY", "dyn", "DYN"]);
         }
         assert!(app.loading.is_none());
         *chooser.answer.borrow_mut() = Some(Some(deck_path.clone()));
