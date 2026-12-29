@@ -1,0 +1,37 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "mooney_c01": {
+      "band": 1.0000000000000002e-10,
+      "value": 0.1
+    },
+    "mooney_c10": {
+      "band": 5.000000000000001e-10,
+      "value": 0.5000000000000001
+    },
+    "neo_c10": {
+      "band": 9.142857142857145e-10,
+      "value": 0.9142857142857145
+    },
+    "neo_largest": {
+      "band": 8.000000000000001e-10,
+      "value": 0.7999999999999995
+    },
+    "neo_rms": {
+      "band": 6.324555320336759e-10,
+      "value": 0.6324555320336758
+    },
+    "yeoh_c10": {
+      "band": 5e-10,
+      "value": 0.5
+    },
+    "yeoh_c20": {
+      "band": 1.0000000000000001e-11,
+      "value": -0.009999999999999972
+    },
+    "yeoh_c30": {
+      "band": 2.0000000000000004e-12,
+      "value": 0.0019999999999999974
+    }
+  }
+}

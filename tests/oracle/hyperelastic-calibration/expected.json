@@ -1,0 +1,111 @@
+{
+ "title": "Hyperelastic constants fitted to test data by linear least squares",
+ "kind": "theory",
+ "source": "The nominal stress of an incompressible material in uniaxial, equibiaxial and planar tension, P = 2 f(λ) (W1 + k(λ) W2) (R. W. Ogden, Non-Linear Elastic Deformations, Ellis Horwood 1984, ch. 4 and 7), and the normal equations of its linear least squares solved by hand",
+ "quantities": [
+  {
+   "id": "neo_c10",
+   "quantity": "neo-Hookean fit of two uniaxial rows: C10",
+   "measure": {
+    "from": "neo",
+    "pointer": "/constants/c10"
+   },
+   "value": 0.9142857142857143,
+   "tolerance": {
+    "relative": 1e-10
+   },
+   "reason": "solved by hand from two rows: the tolerance admits rounding only"
+  },
+  {
+   "id": "neo_rms",
+   "quantity": "neo-Hookean fit of two uniaxial rows: root mean square residual",
+   "measure": {
+    "from": "neo",
+    "pointer": "/overall/rms"
+   },
+   "value": 0.6324555320336759,
+   "tolerance": {
+    "relative": 1e-10
+   },
+   "reason": "solved by hand from two rows: the tolerance admits rounding only"
+  },
+  {
+   "id": "neo_largest",
+   "quantity": "neo-Hookean fit of two uniaxial rows: largest residual",
+   "measure": {
+    "from": "neo",
+    "pointer": "/overall/largest"
+   },
+   "value": 0.8,
+   "tolerance": {
+    "relative": 1e-10
+   },
+   "reason": "solved by hand from two rows: the tolerance admits rounding only"
+  },
+  {
+   "id": "mooney_c10",
+   "quantity": "Mooney–Rivlin through a row of each test: C10",
+   "measure": {
+    "from": "mooney",
+    "pointer": "/constants/c10"
+   },
+   "value": 0.5,
+   "tolerance": {
+    "relative": 1e-10
+   },
+   "reason": "the rows are on the model's own curves, so the fit gives its constants back: the tolerance admits rounding, which the solve's conditioning raises"
+  },
+  {
+   "id": "mooney_c01",
+   "quantity": "Mooney–Rivlin through a row of each test: C01",
+   "measure": {
+    "from": "mooney",
+    "pointer": "/constants/c01"
+   },
+   "value": 0.1,
+   "tolerance": {
+    "relative": 1e-10
+   },
+   "reason": "the rows are on the model's own curves, so the fit gives its constants back: the tolerance admits rounding, which the solve's conditioning raises"
+  },
+  {
+   "id": "yeoh_c10",
+   "quantity": "Yeoh through three uniaxial rows: C10",
+   "measure": {
+    "from": "yeoh",
+    "pointer": "/constants/c10"
+   },
+   "value": 0.5,
+   "tolerance": {
+    "relative": 1e-10
+   },
+   "reason": "the rows are on the model's own curves, so the fit gives its constants back: the tolerance admits rounding, which the solve's conditioning raises"
+  },
+  {
+   "id": "yeoh_c20",
+   "quantity": "Yeoh through three uniaxial rows: C20",
+   "measure": {
+    "from": "yeoh",
+    "pointer": "/constants/c20"
+   },
+   "value": -0.01,
+   "tolerance": {
+    "relative": 1e-10
+   },
+   "reason": "the rows are on the model's own curves, so the fit gives its constants back: the tolerance admits rounding, which the solve's conditioning raises"
+  },
+  {
+   "id": "yeoh_c30",
+   "quantity": "Yeoh through three uniaxial rows: C30",
+   "measure": {
+    "from": "yeoh",
+    "pointer": "/constants/c30"
+   },
+   "value": 0.002,
+   "tolerance": {
+    "relative": 1e-10
+   },
+   "reason": "the rows are on the model's own curves, so the fit gives its constants back: the tolerance admits rounding, which the solve's conditioning raises"
+  }
+ ]
+}
