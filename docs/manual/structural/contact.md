@@ -289,11 +289,27 @@ w_A = B_A Δx,   B_A = [∫ Φ_A N_i P, −∫ Φ_A N_j P],   P = I − n n,   �
 t* = P t_n − ε_A ĝ_T sticks when |t*| ≤ μ p_A and otherwise returns to the cone,
 t = μ p_A t*/|t*|, with the static coefficient for a node that stuck in the last increment and the
 kinetic one for one that slipped. The traction does the virtual work t · B_A δx, so a slipping
-interface carries exactly μ times its normal force. The tangent is symmetrised: it keeps
-(ε_A/A_A) Bᵀ B in stick and (ε_A μ p_A/(A_A |t*|)) Bᵀ (I − t̂ t̂) B in slip and leaves out the
-coupling to the pressure (μ t̂ ⊗ ∂p_A/∂x) and the change of B with the geometry. The residual is
-exact, so only the rate of convergence suffers while nodes slip. Tractions and slip states are
-committed when an increment converges.
+interface carries exactly μ times its normal force. The tangent is (ε_A/A_A) Bᵀ B in stick and
+
+```text
+(ε_A μ p_A/(A_A |t*|)) Bᵀ (I − t̂ t̂) B + μ (ε_A/A_A) Bᵀ t̂ ⊗ ∂g̃_A
+```
+
+in slip; only the change of B with the geometry is left out. The last term, the friction's coupling
+to the pressure, is not symmetric. The rest of the tangent S is factored as before, and with that
+term as U Vᵀ, one column per slipping node, the correction (S + U Vᵀ) δq = r is solved through the
+pressures' change w = Vᵀ δq,
+
+```text
+(I + Vᵀ S⁻¹ U) w = Vᵀ S⁻¹ r,   δq = S⁻¹ (r − U w)
+```
+
+by GMRES (Saad & Schultz 1986), one solve with the factor of S per iteration. The residual also has
+kinks where a node starts to slip or its slip turns round: a slipping node resists no further slip
+along its direction, so a full step can take it over its whole stick range to slip the other way,
+and the next one back. Every step is therefore halved, at most five times, until the residual falls
+(De Luca, Facchinei & Kanzow 1996). Tractions and slip states are committed when an increment
+converges.
 
 **Initial overclosure.** Nodes whose gap starts negative are reported; `adjust` takes the overlap
 out of their weighted gap (an offset: strain-free, the nodes are not moved), `refuse` stops naming
@@ -525,8 +541,8 @@ folds onto itself (heavy suite).
   are consistent, a node's pressure is its force over its area in the transformed basis.
 - Arc-length steps refuse contact. The linear implicit analyses (static, frequency, buckling,
   heat) refuse contact by name.
-- The static friction tangent is symmetrised: convergence slows while nodes slip. A static step
-  has no slip rate, so the exponential decay is not used there.
+- The static friction tangent leaves out the change of the slip operator with the geometry:
+  convergence can slow with finite sliding. A static step has no slip rate, so the exponential decay is not used there.
 - Explicit contact: faces exposed by eroded elements do not join the contact (eroding contact is
   not implemented).
 - Explicit self contact is face against face: two edges that cross without either touching the
@@ -576,6 +592,8 @@ folds onto itself (heavy suite).
 - K. A. Fischer, P. Wriggers. *Frictionless 2D contact formulations for finite deformations based on the mortar method.* Comput. Mech. 36:226–244, 2005.
 - T. W. McDevitt, T. A. Laursen. *A mortar-finite element formulation for frictional contact problems.* IJNME 48:1525–1547, 2000.
 - J. C. Simo, T. A. Laursen. *An augmented Lagrangian treatment of contact problems involving friction.* Comput. Struct. 42(1):97–116, 1992.
+- Y. Saad, M. H. Schultz. *GMRES: a generalized minimal residual algorithm for solving nonsymmetric linear systems.* SIAM J. Sci. Stat. Comput. 7:856–869, 1986.
+- T. De Luca, F. Facchinei, C. Kanzow. *A semismooth equation approach to the solution of nonlinear complementarity problems.* Math. Programming 75:407–439, 1996.
 - P. Alart, A. Curnier. *A mixed formulation for frictional contact problems prone to Newton like solution methods.* CMAME 92:353–375, 1991.
 - B. Yang, T. A. Laursen, X. Meng. IJNME 62:1183–1225, 2005 (2D mortar contact).
 - P. Wriggers. *Computational Contact Mechanics*, 2nd ed., Springer 2006.

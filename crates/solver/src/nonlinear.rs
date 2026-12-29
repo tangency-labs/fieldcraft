@@ -16,7 +16,10 @@
 //! converges in fewer iterations), a line search on the work of the residual along δq, G(s) = δq · r(q + s δq): s = 1 is taken when
 //! |G(1)| ≤ 0.8 |G(0)| (always near the solution, so quadratic convergence is kept), otherwise
 //! s is moved to the root of the line through (0, G(0)) and (s, G(s)), within [0.1, 1], at most
-//! five times (Crisfield 1991, §9.3). An increment has converged when, at once,
+//! five times (Crisfield 1991, §9.3). With frictional contact the tangent is not symmetric (its
+//! unsymmetric part is applied around the symmetric factor, module `slip`) and every step is
+//! searched on the size of the residual instead: halved, at most five times, until it falls
+//! ([`Run::residual_search`]). An increment has converged when, at once,
 //! - **force**: the largest residual force is at most `force` times the force scale, the largest
 //!   force the step has seen (applied, internal, reaction), never less than a round-off floor of
 //!   10⁻⁸ of a typical diagonal stiffness times the model's size; and the largest residual
@@ -158,6 +161,7 @@ use crate::{Error, Limits, Result};
 #[cfg(test)]
 mod band_tests;
 mod coupling;
+mod slip;
 
 use coupling::{CouplingState, FiniteCouplings, TangentPrep};
 
@@ -380,6 +384,12 @@ const LINE_SEARCH_ACCEPT: f64 = 0.8;
 /// Line search: most trial steps, and the range of the step.
 const LINE_SEARCH_TRIALS: usize = 5;
 const LINE_SEARCH_MIN: f64 = 0.1;
+/// With frictional contact: the part of a step s by which the residual must fall for it to be taken,
+/// |r(s)| ≤ (1 − α s) |r(0)| (C. T. Kelley, *Solving Nonlinear Equations with Newton's Method*, SIAM
+/// 2003, §1.6, α = 10⁻⁴).
+const SUFFICIENT_DECREASE: f64 = 1e-4;
+/// With frictional contact: the most times a step is halved.
+const HALVINGS: usize = 5;
 /// Cutback factor of a failed increment, growth after fast ones and shrinking after slow ones.
 const CUTBACK: f64 = 0.25;
 const GROWTH: f64 = 1.5;
@@ -1066,6 +1076,8 @@ struct Run<'a> {
     /// The largest force and moment of the converged states (contact's scales,
     /// [`Run::residual`]).
     converged_scale: f64,
+    /// Corrections with slipping contact nodes whose linear solve stopped before its tolerance.
+    inexact: usize,
     converged_moment: f64,
 }
 
@@ -1349,12 +1361,21 @@ impl Run<'_> {
             let first = self.force_floor.is_none();
             let (factor, prep) = self.assemble_and_factor(&current, &mut eval, first)?;
             let mut dq = r.clone();
-            prep.solve(&factor, &mut dq)?;
+            let slipping: Vec<&contact::PressureCoupling> = eval.contact.iter().flat_map(|c| &c.coupling).collect();
+            // The factorization may have looked at the undeformed model.
+            self.problem.couplings.sync_reduction(&current.couplings, &mut self.problem.red);
+            if !slip::solve(&self.problem.red, &factor, &prep, &slipping, self.problem.mesh.dofs(), &mut dq)? {
+                self.inexact += 1;
+            }
             if dq.iter().any(|v| !v.is_finite()) {
                 return Err(Failure::Cutback("the Newton correction is not finite".into()));
             }
             let g0 = dot(&dq, &r);
-            let (s, next) = self.line_search(&current, &dq, lambda, g0)?;
+            let (s, next) = if self.problem.contacts.iter().any(Interface::has_friction) {
+                self.residual_search(&current, &dq, lambda, &r)?
+            } else {
+                self.line_search(&current, &dq, lambda, g0)?
+            };
             current = self.problem.advance_state(&current, &dq, s, lambda);
             eval = next;
             if !self.problem.contacts.is_empty() {
@@ -1451,6 +1472,71 @@ impl Run<'_> {
             let start = c.state.clone();
             c = self.increment(state0, Some(&start), c.energy, lambda, size, iterations)?;
         }
+    }
+
+    /// The size of a residual over the free equations, moments taken as forces at the model's length.
+    fn residual_size(&self, r: &[f64]) -> f64 {
+        let squares = r.iter().enumerate().map(|(i, x)| {
+            let x = if self.rotation_eq.get(i).copied().unwrap_or(false) { x / self.length } else { *x };
+            x * x
+        });
+        squares.sum::<f64>().sqrt()
+    }
+
+    /// The step along `dq` from `state` with frictional contact, and the state there (with the
+    /// tangent): the first of 1, ½, ¼, … whose residual is smaller than the one before it, `r`,
+    /// by [`SUFFICIENT_DECREASE`] of the step, else the one with the smallest residual.
+    ///
+    /// The residual has kinks where a node starts to slip or its slip turns round. A slipping
+    /// node resists no further slip along its direction, so a full step can take it over its
+    /// whole stick range to slip the other way, and the next one back, for ever; no smaller
+    /// increment helps, as proportional Coulomb loading from rest scales with the load. The size
+    /// of the residual says when a step went too far (T. De Luca, F. Facchinei, C. Kanzow, *A
+    /// semismooth equation approach to the solution of nonlinear complementarity problems*, Math.
+    /// Programming 75:407–439, 1996); its work along `dq`, which [`Run::line_search`] uses, does
+    /// not, the tangent being unsymmetric.
+    fn residual_search(&mut self, state: &NonlinearState, dq: &[f64], lambda: f64, r: &[f64]) -> std::result::Result<(f64, Evaluation), Failure> {
+        let before = self.residual_size(r);
+        let full_state = self.problem.advance_state(state, dq, 1.0, lambda);
+        let full = self.state(&full_state, lambda, true);
+        let mut best: Option<(f64, f64)> = None;
+        match &full {
+            Ok(e) => {
+                let size = self.residual_size(&self.problem.free_residual_at(e, lambda));
+                if size <= (1.0 - SUFFICIENT_DECREASE) * before {
+                    return full.map(|e| (1.0, e));
+                }
+                best = Some((1.0, size));
+            }
+            Err(Failure::Cutback(_)) => {}
+            Err(Failure::Fatal(_)) => return full.map(|e| (1.0, e)),
+        }
+        let mut s = 1.0;
+        for _ in 0..HALVINGS {
+            s *= 0.5;
+            let trial = self.problem.advance_state(state, dq, s, lambda);
+            let size = match self.state(&trial, lambda, false) {
+                Ok(e) => self.residual_size(&self.problem.free_residual_at(&e, lambda)),
+                Err(Failure::Cutback(_)) => continue,
+                Err(f) => return Err(f),
+            };
+            let falls = size <= (1.0 - SUFFICIENT_DECREASE * s) * before;
+            if falls || best.is_none_or(|(_, b)| size < b) {
+                best = Some((s, size));
+            }
+            if falls {
+                break;
+            }
+        }
+        let Some((s, _)) = best else {
+            return Err(Failure::Cutback("every step along the Newton correction inverts an element".into()));
+        };
+        if s == 1.0 {
+            self.problem.couplings.sync_reduction(&full_state.couplings, &mut self.problem.red);
+            return full.map(|e| (1.0, e));
+        }
+        let chosen = self.problem.advance_state(state, dq, s, lambda);
+        self.state(&chosen, lambda, true).map(|e| (s, e))
     }
 
     /// The line search along `dq` from `state`: the accepted step and the state there (with the
@@ -2077,6 +2163,7 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
         augmentations: 0,
         augmentation: 0,
         converged_scale: init_scale,
+        inexact: 0,
         converged_moment: init_moment,
     };
 
@@ -2199,6 +2286,13 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
         (state, lambda, last)
     };
     history.iterations = run.iterations;
+    if run.inexact > 0 {
+        warnings.push(format!(
+            "contact: {} Newton correction(s) with slipping nodes were solved less exactly than asked (at most {} iterations each); the solution is exact, Newton may converge more slowly",
+            run.inexact,
+            slip::MAX_ITERATIONS
+        ));
+    }
     run.problem.couplings.sync_reduction(&state.couplings, &mut run.problem.red);
     let u = run.problem.expand_state(&state, lambda);
     let evaluation = match last {
@@ -3038,6 +3132,7 @@ mod tests {
             augmentations: 0,
             augmentation: 0,
             converged_scale: 0.0,
+            inexact: 0,
             converged_moment: 0.0,
         };
         f(&mut run)

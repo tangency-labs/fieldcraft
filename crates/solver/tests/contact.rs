@@ -757,6 +757,54 @@ fn coulomb_friction_sticks_below_the_cone_and_slips_on_it() {
     }
 }
 
+/// A block pressed on a larger one whose mesh does not match, where some nodes stick while others
+/// slip (#2018): for every coefficient the interface carries the whole load and no node more shear
+/// than μ times its pressure; pushed sideways too, it carries the push below the cone, whatever
+/// share of its nodes slips. Small sliding is proportional, so no increment size helps a solver
+/// that fails here.
+#[test]
+fn friction_settles_where_some_nodes_stick_and_others_slip() {
+    let pressed = |kind: ElementKind, mu: f64, push: f64, finite: bool| -> StaticResult {
+        let mut b = Blocks::default();
+        // Uneven cells, so that no node of one surface lies on the other's and nothing is symmetric.
+        let uneven = |x: f64| x + 0.08 * (std::f64::consts::PI * x).sin();
+        let low = b.block(kind, [7, 5, 2], |p| [-1.5 + 4.0 * p[0], -0.5 + 2.0 * p[1], 0.4 * p[2]]);
+        let up = b.block(kind, [4, 4, 3], |p| [uneven(p[0]), 1.0 - uneven(p[1]), 1.4 - p[2]]);
+        b.define(210_000.0, 0.3, NonlinearStatic { nonlinear_geometry: finite, ..NonlinearStatic::default() });
+        b.face_set("lower_top", &low, |x| near(x[2], 0.4));
+        b.face_set("upper_bottom", &up, |x| near(x[2], 0.4));
+        let mut c = Contact::new(ContactSurfaces::Pair { main: "lower_top".into(), secondary: "upper_bottom".into() });
+        c.friction = Friction::coulomb(mu);
+        b.model.add_contact("interface", c).unwrap();
+        b.bc("base", [Some(0.0); 3], |x| near(x[2], 0.0));
+        b.face_set("upper_top", &up, |x| near(x[2], 1.4));
+        let load = Load::Traction { set: "upper_top".into(), vector: [push, 0.0, -100.0] };
+        b.model.add_load("push", load).unwrap();
+        b.model.set_load_active("Step", "push", true).unwrap();
+        solve_nonlinear(&b.model, Some("Step"), &Limits::default()).unwrap_or_else(|e| panic!("{kind:?} μ {mu} push {push} finite {finite}: {e}"))
+    };
+    for (kind, finite) in [(ElementKind::Hex8, false), (ElementKind::Tet4, false), (ElementKind::Hex8, true)] {
+        for (mu, share) in [(0.1, 0.0), (0.3, 0.0), (0.1, 0.5), (0.3, 0.5), (0.3, 0.9)] {
+            let r = pressed(kind, mu, share * mu * 100.0, finite);
+            let c = &r.contacts[0];
+            let what = format!("{kind:?} μ {mu} share {share} finite {finite}: {:?}", c.force);
+            // Unit area: 100 down, and the push across, exactly.
+            assert!((c.force[2] - 100.0).abs() < 1e-3 && (c.force[0] + share * mu * 100.0).abs() < 1e-3 && c.force[1].abs() < 1e-3, "{what}");
+            let slipping = c.status.iter().filter(|s| **s == Status::Slip).count();
+            eprintln!("{what}, {slipping} of {} nodes slip", c.closed());
+            // At μ = 0.3 the middle of the pressed surface sticks while its edges slip.
+            assert!(mu < 0.3 || share > 0.5 || (slipping > 0 && slipping < c.closed()), "{what}: {slipping} of {} slip", c.closed());
+            // Exactly on the cone in small sliding. With large displacements the contact forces are not all
+            // along the node's mean normal, by which pressure and shear are told apart: 0.1 % here.
+            let over = if finite { 2e-3 } else { 1e-9 };
+            for (t, p) in c.shear.iter().zip(&c.pressure) {
+                let t = t.iter().map(|x| x * x).sum::<f64>().sqrt();
+                assert!(t <= (1.0 + over) * mu * p + 1e-9, "{what}: {t} on {p}");
+            }
+        }
+    }
+}
+
 /// Coulomb friction on quadratic faces: hex20 blocks slipping carry μ N, every secondary node
 /// (corners and mid-side nodes) slipping.
 #[test]

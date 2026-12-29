@@ -2,24 +2,24 @@
   "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
   "values": {
     "centre_traction_50": {
-      "band": 9.007786371819581e-11,
-      "value": 0.0900778637181958
+      "band": 8.997538865321117e-11,
+      "value": 0.08997538865321117
     },
     "centre_traction_75": {
-      "band": 1.534291000813069e-10,
-      "value": 0.1534291000813069
+      "band": 1.5376115260721792e-10,
+      "value": 0.1537611526072179
     },
     "peak_pressure_75": {
-      "band": 2.8885867020168263e-6,
-      "value": 2888.586702016826
+      "band": 2.8885303674756692e-6,
+      "value": 2888.530367475669
     },
     "slip_fraction_50": {
       "band": 0.000030000307692307692,
       "value": 0.3076923076923077
     },
     "slip_fraction_75": {
-      "band": 0.000030000500000000002,
-      "value": 0.48717948717948717
+      "band": 0.00003000051282051282,
+      "value": 0.5128205128205128
     }
   }
 }
