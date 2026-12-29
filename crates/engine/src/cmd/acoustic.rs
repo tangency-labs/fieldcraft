@@ -1,11 +1,14 @@
 //! `solve.acoustic_modes`: the acoustic natural frequencies of the fluid in a cavity
 //! ([`fieldcraft_solver::acoustic`]). `solve.acoustic_response`: the sound its moving walls make
-//! ([`fieldcraft_solver::acoustic_response`]).
+//! ([`fieldcraft_solver::acoustic_response`]). `solve.vibroacoustic`: a vibrating structure and the
+//! sound in the fluid it touches ([`fieldcraft_solver::vibroacoustic`]).
 
 use fieldcraft_model::Spacing;
 use fieldcraft_model::units::radians_to_degrees;
 use fieldcraft_solver::harmonic::amplitude_and_phase;
-use fieldcraft_solver::{AcousticInput, AcousticResponseInput, Lining, MovingWall, solve_acoustic_modes, solve_acoustic_response};
+use fieldcraft_solver::{
+    AcousticInput, AcousticResponseInput, Lining, MovingWall, VibroacousticInput, solve_acoustic_modes, solve_acoustic_response, solve_vibroacoustic,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -36,10 +39,7 @@ fn run_acoustic(s: &mut Session, p: &Value) -> Result<Value> {
         region: opt(p, "set")?,
         open: opt(p, "open")?.unwrap_or_default(),
     };
-    let nodes = match p.get("nodes") {
-        None | Some(Value::Null) => Vec::new(),
-        Some(_) => labels(p, "nodes", MAX_NODES)?,
-    };
+    let nodes = asked_nodes(p)?;
     let model = &s.model;
     let r = with_threads(threads(s, p)?, || solve_acoustic_modes(model, &input, &limits))?;
     let places = nodes
@@ -108,14 +108,34 @@ struct LiningRow {
     reactance: f64,
 }
 
-fn run_response(s: &mut Session, p: &Value) -> Result<Value> {
-    let limits = limits(s, p)?;
-    let moving: Vec<MovingRow> = req(p, "moving")?;
-    let linings: Vec<LiningRow> = opt(p, "linings")?.unwrap_or_default();
+fn moving_walls(rows: Vec<MovingRow>) -> Vec<MovingWall> {
+    rows.into_iter().map(|w| MovingWall { set: w.set, velocity: w.velocity }).collect()
+}
+
+fn linings(p: &Value) -> Result<Vec<Lining>> {
+    let rows: Vec<LiningRow> = opt(p, "linings")?.unwrap_or_default();
+    Ok(rows.into_iter().map(|l| Lining { set: l.set, resistance: l.resistance, reactance: l.reactance }).collect())
+}
+
+fn asked_nodes(p: &Value) -> Result<Vec<u32>> {
+    match p.get("nodes") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(_) => labels(p, "nodes", MAX_NODES),
+    }
+}
+
+/// The level in dB of a root mean square pressure over the reference of `p`; none for silence.
+fn levels(p: &Value) -> Result<impl Fn(f64) -> Option<f64>> {
     let reference: f64 = opt(p, "reference_pressure")?.unwrap_or(REFERENCE_PRESSURE);
     if !(reference.is_finite() && reference > 0.0) {
         return Err(EngineError::invalid("reference_pressure", "must be above zero"));
     }
+    Ok(move |rms: f64| (rms > 0.0).then(|| 20.0 * (libm::log10(rms) - libm::log10(reference))))
+}
+
+fn run_response(s: &mut Session, p: &Value) -> Result<Value> {
+    let limits = limits(s, p)?;
+    let level = levels(p)?;
     let start_hz: f64 = req(p, "start_hz")?;
     let input = AcousticResponseInput {
         sound_speed: req(p, "sound_speed")?,
@@ -126,17 +146,12 @@ fn run_response(s: &mut Session, p: &Value) -> Result<Value> {
         spacing: opt::<Spacing>(p, "spacing")?.unwrap_or_default(),
         region: opt(p, "set")?,
         open: opt(p, "open")?.unwrap_or_default(),
-        moving: moving.into_iter().map(|w| MovingWall { set: w.set, velocity: w.velocity }).collect(),
-        linings: linings.into_iter().map(|l| Lining { set: l.set, resistance: l.resistance, reactance: l.reactance }).collect(),
-        nodes: match p.get("nodes") {
-            None | Some(Value::Null) => Vec::new(),
-            Some(_) => labels(p, "nodes", MAX_NODES)?,
-        },
+        moving: moving_walls(req(p, "moving")?),
+        linings: linings(p)?,
+        nodes: asked_nodes(p)?,
     };
     let model = &s.model;
     let r = with_threads(threads(s, p)?, || solve_acoustic_response(model, &input, &limits))?;
-    // The level of a root mean square pressure; none for silence.
-    let level = |rms: f64| (rms > 0.0).then(|| 20.0 * (libm::log10(rms) - libm::log10(reference)));
     let response: Vec<Value> = r
         .frames
         .iter()
@@ -164,6 +179,76 @@ fn run_response(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({
         "response": response,
         "volume": r.volume,
+        "equations": r.stats.equations,
+        "warnings": r.warnings,
+    }))
+}
+
+pub const VIBROACOUSTIC: CommandSpec = CommandSpec {
+    id: "solve.vibroacoustic",
+    label: "Vibroacoustic Response",
+    params: r#"{"step"?: "Shake", "sound_speed": "1482 m/s", "density": "998 kg/m³", "set"?: "Water", "moving"?: [{"set": "Source", "velocity": "10 mm/s"}], "linings"?: [{"set": "Far", "resistance": 1, "reactance"?: 0}], "open"?: ["Surface"], "nodes"?: [5], "reference_pressure"?: "1e-6 Pa", "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — the steady vibration of a structure and the sound in the still fluid it touches, solved together at each frequency of a harmonic step (the only one when `step` is left out): a panel that radiates, a tank full of water, the sound a wall lets through. The step has the sweep and the structure's loads (each F cos(ωt + φ)), supports and damping, as for solve.harmonic. The solid elements of `set` (every solid element without a section when left out) are the fluid, of one `sound_speed` and `density`; they are in no section, and share the nodes of whole element faces with the structure's solids or shells where the two touch. There the pressure pushes the structure and the structure moves the fluid. The fluid's other faces are rigid walls, but for `moving` (a given velocity along the normal, into the fluid), `linings` (specific impedance, as for solve.acoustic_response; 1 and 0 end a fluid that goes on) and `open` (zero pressure). Loads and boundary conditions act on the structure alone. Replies with `response`, one entry a frequency: the largest `displacement` and its node, the `rms_pressure` over time and the fluid's volume and its `level` in dB re `reference_pressure` (null for no sound), the `peak` pressure amplitude and its node, the mean `power` the loads and moving walls put in, which the structure's damping (`damped`) and each lining (`absorbed`) take, and for each of `nodes` its `displacement` (null off the structure), the `amplitude` and `phase` along X, Y and Z, and its `pressure` (null off the fluid) with `amplitude`, `phase` and `level`, the phases in degrees; and the fluid's `volume` and the `wetted_area` where it touches the structure. Nothing is stored"#,
+    form: Some(super::forms::SOLVE_VIBROACOUSTIC),
+    kind: CommandKind::Session,
+    requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
+    run: run_vibroacoustic,
+};
+
+fn run_vibroacoustic(s: &mut Session, p: &Value) -> Result<Value> {
+    let limits = limits(s, p)?;
+    let level = levels(p)?;
+    let step: Option<String> = opt(p, "step")?;
+    let input = VibroacousticInput {
+        sound_speed: req(p, "sound_speed")?,
+        density: req(p, "density")?,
+        region: opt(p, "set")?,
+        open: opt(p, "open")?.unwrap_or_default(),
+        moving: moving_walls(opt(p, "moving")?.unwrap_or_default()),
+        linings: linings(p)?,
+        nodes: asked_nodes(p)?,
+    };
+    let model = &s.model;
+    let r = with_threads(threads(s, p)?, || solve_vibroacoustic(model, step.as_deref(), &input, &limits))?;
+    let polar = |[re, im]: [f64; 2]| {
+        let (amplitude, phase) = amplitude_and_phase(re, im);
+        (amplitude, radians_to_degrees(phase))
+    };
+    let response: Vec<Value> = r
+        .frames
+        .iter()
+        .map(|f| {
+            let nodes: Vec<Value> = input
+                .nodes
+                .iter()
+                .zip(&f.nodes)
+                .map(|(node, x)| {
+                    let motion = x.displacement.map(|u| u.map(polar));
+                    let pressure = x.pressure.map(polar);
+                    json!({
+                        "node": node,
+                        "displacement": motion.map(|u| json!({"amplitude": u.map(|(a, _)| a), "phase": u.map(|(_, phase)| phase)})),
+                        "pressure": pressure.map(|(a, phase)| json!({"amplitude": a, "phase": phase, "level": level(a / 2f64.sqrt())})),
+                    })
+                })
+                .collect();
+            json!({
+                "frequency": f.frequency,
+                "displacement": {"node": f.displacement.0, "value": f.displacement.1},
+                "rms_pressure": f.rms,
+                "level": level(f.rms),
+                "peak": {"node": f.peak.0, "value": f.peak.1},
+                "power": f.power,
+                "damped": f.damped,
+                "absorbed": f.absorbed,
+                "nodes": nodes,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "step": r.step,
+        "response": response,
+        "volume": r.volume,
+        "wetted_area": r.wetted_area,
         "equations": r.stats.equations,
         "warnings": r.warnings,
     }))
@@ -265,6 +350,82 @@ mod tests {
             let mut p = good.clone();
             p[key] = bad.clone();
             assert!(s.execute("solve.acoustic_response", &p).is_err(), "{key}: {bad}");
+        }
+    }
+
+    /// A metal block 100 mm long pushed at one end, and 900 mm of water behind it that goes on. Well
+    /// below the block's first resonance it is a mass m on ρc, per area: v = P/(iωm + ρc).
+    #[test]
+    fn a_pushed_block_radiates_into_water() {
+        let mut s = Session::default();
+        let mut run = |command: &str, p: Value| s.execute(command, &p).unwrap();
+        let block = |body: &str, a: f64, b: f64, cells: usize, faces: Value| {
+            let corners = json!([[a, 0, 0], [b, 0, 0], [b, 50, 0], [a, 50, 0], [a, 0, 50], [b, 0, 50], [b, 50, 50], [a, 50, 50]]);
+            json!({"body": body, "kind": "hex20", "corners": corners, "divisions": [cells, 1, 1], "faces": faces})
+        };
+        run("mesh.block", block("Metal", 0.0, 100.0, 2, json!({"6": "push"})));
+        run("mesh.block", block("Water", 100.0, 1000.0, 9, json!({"4": "far"})));
+        for (name, geometry) in [
+            ("Metal", json!({"body": "Metal"})),
+            ("Water", json!({"body": "Water"})),
+            ("Push", json!({"body": "Metal", "face": "push"})),
+            ("Far", json!({"body": "Water", "face": "far"})),
+        ] {
+            run("model.set.create", json!({"name": name, "geometry": [geometry]}));
+        }
+        run(
+            "model.material.create",
+            json!({"name": "Alloy", "elastic": {"type": "isotropic", "young": 70000, "poisson": 0}, "density": "2700 kg/m³"}),
+        );
+        run("model.section.create", json!({"name": "block", "set": "Metal", "material": "Alloy", "kind": {"type": "solid"}}));
+        let held = json!([null, 0, 0, null, null, null]);
+        run("model.boundary_condition.create", json!({"name": "guide", "type": "displacement", "target": {"set": "Metal"}, "values": held}));
+        run("model.load.create", json!({"name": "push", "type": "pressure", "set": "Push", "magnitude": "1000 Pa"}));
+        let procedure = json!({"type": "harmonic", "start_hz": 50, "stop_hz": 100, "points": 2});
+        run("model.step.create", json!({"name": "Shake", "procedure": procedure, "boundary_conditions": ["guide"], "loads": ["push"]}));
+        let node =
+            |s: &Session, x: f64| *s.model.nodes().iter().find(|(_, n)| (n.xyz[0] - x).abs() < 1e-9 && n.xyz[1] == 0.0 && n.xyz[2] == 0.0).unwrap().0;
+        let (pushed, wet, far) = (node(&s, 0.0), node(&s, 0.1), node(&s, 1.0));
+        let before = s.model.clone();
+        let good = json!({"sound_speed": "1482 m/s", "density": "998 kg/m³", "linings": [{"set": "Far", "resistance": 1}],
+            "nodes": [pushed, wet, far], "reference_pressure": "1e-6 Pa"});
+        let r = s.execute("solve.vibroacoustic", &good).unwrap();
+        assert_eq!(s.model, before);
+        assert_eq!((&r["step"], &r["warnings"]), (&json!("Shake"), &json!([])));
+        let near = |v: &Value, want: f64| assert!((v.as_f64().unwrap() / want - 1.0).abs() < 2e-3, "{v} vs {want}");
+        let last = &r["response"][1];
+        near(&last["frequency"], 100.0);
+        let (omega, z) = (std::f64::consts::TAU * 100.0, 998.0 * 1482.0);
+        let v = 1000.0 / libm::hypot(omega * 270.0, z);
+        // In mm, MPa and mW.
+        near(&last["nodes"][0]["displacement"]["amplitude"][0], v / omega * 1e3);
+        assert_eq!(last["nodes"][0]["pressure"], Value::Null);
+        near(&last["nodes"][1]["pressure"]["amplitude"], v * z * 1e-6);
+        near(&last["nodes"][2]["pressure"]["amplitude"], v * z * 1e-6);
+        near(&last["nodes"][2]["pressure"]["level"], 20.0 * (v * z / 2f64.sqrt() / 1e-6).log10());
+        assert_eq!(last["nodes"][2]["displacement"], Value::Null);
+        near(&last["power"], 0.5 * z * v * v * 0.0025 * 1e3);
+        near(&last["absorbed"][0], 0.5 * z * v * v * 0.0025 * 1e3);
+        near(&r["wetted_area"], 2500.0);
+        near(&r["volume"], 900.0 * 2500.0);
+
+        for (key, bad) in [
+            ("step", json!("none")),
+            ("sound_speed", json!(0)),
+            ("density", json!(-1)),
+            ("set", json!("none")),
+            ("set", json!("Metal")),
+            ("moving", json!([{"set": "Push", "velocity": 1}])),
+            ("linings", json!([{"set": "Far", "resistance": -1}])),
+            ("open", json!(["none"])),
+            ("nodes", json!([4_000_000])),
+            ("reference_pressure", json!(0)),
+            ("max_dofs", json!(3)),
+            ("max_factor_entries", json!(3)),
+        ] {
+            let mut p = good.clone();
+            p[key] = bad.clone();
+            assert!(s.execute("solve.vibroacoustic", &p).is_err(), "{key}: {bad}");
         }
     }
 

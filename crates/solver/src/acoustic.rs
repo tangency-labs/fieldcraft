@@ -103,8 +103,8 @@ fn distance(a: &[f64; 3], b: &[f64; 3]) -> f64 {
     a.iter().zip(b).map(|(p, q)| (p - q) * (p - q)).sum::<f64>().sqrt()
 }
 
-/// The labels of the fluid's elements.
-fn fluid(model: &Model, region: Option<&str>) -> Result<Vec<u32>> {
+/// The labels of the fluid's elements, ascending.
+pub(crate) fn fluid(model: &Model, region: Option<&str>) -> Result<Vec<u32>> {
     let solid = |l: &u32| model.element(*l).is_some_and(|e| e.kind.dimension() == 3);
     let Some(name) = region else {
         let all: Vec<u32> = model.elements().keys().copied().filter(solid).collect();
@@ -187,11 +187,28 @@ fn assemble(elements: &[Element], layout: &DofLayout, graph: &NodeGraph) -> Resu
     Ok((k, m))
 }
 
+/// A face of the fluid: its nodes' places in the cavity's node list and their coordinates.
+pub(crate) struct Face {
+    pub(crate) element: u32,
+    pub(crate) nodes: Vec<usize>,
+    pub(crate) xyz: Vec<[f64; 3]>,
+}
+
+impl Face {
+    /// Its nodes in ascending order, the same from both sides.
+    pub(crate) fn key(&self) -> Vec<usize> {
+        let mut key = self.nodes.clone();
+        key.sort_unstable();
+        key
+    }
+}
+
 /// The fluid of a cavity: its elements, its nodes and which of them are open.
 pub(crate) struct Cavity {
     /// Ascending labels.
     pub(crate) nodes: Vec<u32>,
     pub(crate) place: BTreeMap<u32, usize>,
+    pub(crate) xyz: Vec<[f64; 3]>,
     elements: Vec<Element>,
     pub(crate) layout: DofLayout,
     pub(crate) graph: NodeGraph,
@@ -208,13 +225,23 @@ pub(crate) struct Cavity {
     pub(crate) warnings: Vec<String>,
 }
 
+/// The warning for a fluid in `parts` parts that share no nodes.
+pub(crate) fn separate_parts_warning(parts: usize) -> String {
+    format!("the fluid is in {parts} parts that share no nodes: they are separate cavities, with a rigid wall between them")
+}
+
 impl Cavity {
     pub(crate) fn new(model: &Model, sound_speed: f64, region: Option<&str>, open: &[String], limits: &Limits) -> Result<Cavity> {
+        Cavity::of(model, sound_speed, &fluid(model, region)?, open, limits)
+    }
+
+    /// The cavity of the elements `labels`, ascending.
+    pub(crate) fn of(model: &Model, sound_speed: f64, labels: &[u32], open: &[String], limits: &Limits) -> Result<Cavity> {
         if !(sound_speed.is_finite() && sound_speed > 0.0) {
             return Err(Error::Invalid(format!("the speed of sound must be above zero, got {sound_speed}")));
         }
         let mut elements = Vec::new();
-        for label in fluid(model, region)? {
+        for &label in labels {
             let e = model.element(label).ok_or_else(|| Error::Internal(format!("element {label} is missing")))?;
             elements.push((label, e.kind, &e.nodes));
         }
@@ -257,7 +284,7 @@ impl Cavity {
         }
         let mut warnings = Vec::new();
         if parts > 1 {
-            warnings.push(format!("the fluid is in {parts} parts that share no nodes: they are separate cavities, with a rigid wall between them"));
+            warnings.push(separate_parts_warning(parts));
         }
         let free: Vec<usize> = fill_reducing_order(&xyz, &graph.adjacency).into_iter().filter(|i| !open.contains(i)).collect();
         let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
@@ -282,7 +309,7 @@ impl Cavity {
                 _ => longest,
             })
         });
-        Ok(Cavity { nodes, place, elements, layout, graph, free, parts, uniform, diagonal: distance(&low, &high), spacing, warnings })
+        Ok(Cavity { nodes, place, xyz, elements, layout, graph, free, parts, uniform, diagonal: distance(&low, &high), spacing, warnings })
     }
 
     /// K = ∫ ∇Nᵀ∇N dV and M = ∫ NᵀN dV over every node.
@@ -290,9 +317,25 @@ impl Cavity {
         assemble(&self.elements, &self.layout, &self.graph)
     }
 
-    /// The nodes of every face of every element, by their places.
-    pub(crate) fn element_faces(&self) -> impl Iterator<Item = BTreeSet<usize>> + '_ {
-        self.elements.iter().flat_map(|e| e.kind.faces().iter().map(move |f| f.iter().filter_map(|i| e.nodes.get(*i).copied()).collect()))
+    /// Every face of every element, its normal out of the element.
+    pub(crate) fn element_faces(&self) -> impl Iterator<Item = Face> + '_ {
+        self.elements.iter().flat_map(|e| {
+            e.kind.faces().iter().map(move |f| Face {
+                element: e.label,
+                nodes: f.iter().filter_map(|i| e.nodes.get(*i).copied()).collect(),
+                xyz: f.iter().filter_map(|i| e.xyz.get(*i).copied()).collect(),
+            })
+        })
+    }
+
+    /// The warning of a mesh too coarse for the sound of speed `sound_speed` at `hz`.
+    pub(crate) fn coarse(&self, sound_speed: f64, hz: f64) -> Option<String> {
+        let finest = sound_speed / hz / self.spacing;
+        (finest < NODES_PER_WAVELENGTH).then(|| {
+            format!(
+                "the mesh is coarse at {hz} Hz: {finest:.1} nodes a wavelength over its longest element edge, where {NODES_PER_WAVELENGTH} keep linear elements within about 2 %; refine, use quadratic elements or stop the sweep lower"
+            )
+        })
     }
 }
 

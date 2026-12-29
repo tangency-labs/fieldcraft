@@ -98,7 +98,8 @@ elements, far fewer for quadratic ones. The reply warns when the top of the swee
 ## Limitations
 
 - The walls' motion is given: the pressure does not push back on them. That is right for air on a
-  stiff panel and wrong for water on a thin one.
+  stiff panel and wrong for water on a thin one, which [vibroacoustic response](vibroacoustic.md)
+  solves.
 - No sound is lost in the fluid itself. Without a lining the pressure is unbounded at the cavity's
   natural frequencies: a warning says so, and a frequency on one is refused.
 - An impedance is one number over the sweep. Where a lining's changes with frequency, solve each

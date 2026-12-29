@@ -747,6 +747,22 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     (
+        "solve.vibroacoustic",
+        &[
+            ("/response/*/frequency", Dim::Hertz),
+            ("/response/*/displacement/value", Dim::Length),
+            ("/response/*/rms_pressure", Dim::Stress),
+            ("/response/*/peak/value", Dim::Stress),
+            ("/response/*/power", Dim::Power),
+            ("/response/*/damped", Dim::Power),
+            ("/response/*/absorbed", Dim::Power),
+            ("/response/*/nodes/*/displacement/amplitude", Dim::Length),
+            ("/response/*/nodes/*/pressure/amplitude", Dim::Stress),
+            ("/volume", Dim::Of(Quantity::Volume)),
+            ("/wetted_area", Dim::Area),
+        ],
+    ),
+    (
         "solve.psd",
         &[
             ("/input_rms_acceleration", Dim::Acceleration),

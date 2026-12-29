@@ -156,6 +156,7 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     ("solve.psd", "measure", ACCENT),
     ("solve.acoustic_modes", "graph", ACCENT),
     ("solve.acoustic_response", "graph", ACCENT),
+    ("solve.vibroacoustic", "graph", ACCENT),
     // A closed box, until icons of FieldCraft's own for the electromagnetic steps are drawn
     // in the icon library.
     ("solve.cavity", "box", ACCENT),

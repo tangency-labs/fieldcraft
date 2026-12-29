@@ -965,6 +965,7 @@ pub static CATALOGUE: &[Capability] = &[
             "solve.frequency",
             "solve.acoustic_modes",
             "solve.acoustic_response",
+            "solve.vibroacoustic",
             "solve.harmonic",
             "solve.explicit",
             "solve.fluid",
