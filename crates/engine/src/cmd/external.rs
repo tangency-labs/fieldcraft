@@ -15,7 +15,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const IMPORT: CommandSpec = CommandSpec {
     id: "results.import.vtu",
     label: "Import VTU Results",
-    params: r#"{"path":"solution.vtu" | "solution.pvtu" | "series.pvd","unit"?:"m"} — replace the imported results with a visualization grid or time series. VTU carries no units. Set the length unit of coordinates and displacement vectors (default: meters). The editable model and its solved steps are kept. Saving the project embeds the imported frames by default."#,
+    params: r#"{"path":"solution.vtu" | "solution.pvtu" | "series.pvd" | "solution.vtk","unit"?:"m"} — replace the imported results with a visualization grid or time series. A .vtk file is a serial ASCII unstructured grid of legacy version 1 to 3; it gives one frame at time zero, and what it holds beside the grid and its named arrays is listed in `omitted`. The files carry no units. Set the length unit of coordinates and displacement vectors (default: meters). The editable model and its solved steps are kept. Saving the project embeds the imported frames by default."#,
     form: Some(super::forms::IMPORT_VTU),
     kind: CommandKind::Session,
     requires: &[],
@@ -42,16 +42,25 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let path = super::file_param(s, p, "path", Access::Read)?;
     let source = Path::new(&path);
     let mut remaining_input = MAX_BYTES;
+    let mut omitted = None;
     let frames = if extension(source, "pvd") {
         read_collection(s, source, &mut remaining_input, unit)?
     } else if extension(source, "vtu") || extension(source, "pvtu") {
         vec![read_grid(s, source, extension(source, "pvtu"), 0.0, &mut remaining_input, MAX_FRAME_BYTES, unit)?]
+    } else if extension(source, "vtk") {
+        let bytes = read_bytes(source, MAX_FRAME_BYTES, &mut remaining_input)?;
+        let read = fieldcraft_io::legacy_vtk::read(&bytes, 0.0, unit)?;
+        omitted = Some(read.omitted);
+        vec![read.frame]
     } else {
-        return Err(EngineError::invalid("path", "expected a .vtu grid, a single-piece .pvtu, or a .pvd time series"));
+        return Err(EngineError::invalid("path", "expected a .vtu grid, a single-piece .pvtu, a .pvd time series, or a legacy .vtk grid"));
     };
     let series = Series { frames };
     let initial = ExternalView::initial(&series);
-    let result = describe(&series, &initial)?;
+    let mut result = describe(&series, &initial)?;
+    if let Some(omitted) = omitted {
+        result["omitted"] = json!(omitted);
+    }
     s.set_external_results(series)?;
     Ok(result)
 }
@@ -253,6 +262,70 @@ mod tests {
         reopened.execute("file.open", &json!({"path":project})).unwrap();
         assert_eq!(displayed(&reopened), expected);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// #1983: two tetrahedra on a shared face, in a legacy file and in a VTU written by hand.
+    #[test]
+    fn a_legacy_vtk_file_imports_as_its_vtu_does() {
+        let dir = std::env::temp_dir().join(format!("fieldcraft-legacy-vtk-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (legacy, vtu, project) = (dir.join("tets.vtk"), dir.join("tets.vtu"), dir.join("tets.fieldcraft"));
+        let text = "# vtk DataFile Version 3.0
+tets
+ASCII
+DATASET UNSTRUCTURED_GRID
+FIELD FieldData 1
+TIME 1 1 double
+3.5
+POINTS 5 double
+0 0 0 0.01 0 0 0 0.01 0 0 0 0.01 0 0 -0.01
+CELLS 2 10
+4 0 1 2 3
+4 0 2 1 4
+CELL_TYPES 2
+10 10
+POINT_DATA 5
+SCALARS T double 1
+LOOKUP_TABLE default
+291 292 293 294 295
+CELL_DATA 2
+SCALARS p double 1
+LOOKUP_TABLE default
+2 8
+";
+        let xml = r#"<VTKFile type="UnstructuredGrid" byte_order="LittleEndian" version="1.0">
+<UnstructuredGrid><Piece NumberOfPoints="5" NumberOfCells="2">
+<Points><DataArray type="Float64" NumberOfComponents="3" format="ascii">0 0 0  0.01 0 0  0 0.01 0  0 0 0.01  0 0 -0.01</DataArray></Points>
+<Cells><DataArray type="Int32" Name="connectivity" format="ascii">0 1 2 3 0 2 1 4</DataArray>
+<DataArray type="Int32" Name="offsets" format="ascii">4 8</DataArray><DataArray type="UInt8" Name="types" format="ascii">10 10</DataArray></Cells>
+<PointData><DataArray type="Float64" Name="T" format="ascii">291 292 293 294 295</DataArray></PointData>
+<CellData><DataArray type="Float64" Name="p" format="ascii">2 8</DataArray></CellData>
+</Piece></UnstructuredGrid></VTKFile>"#;
+        fs::write(&legacy, text).unwrap();
+        fs::write(&vtu, xml).unwrap();
+        let mut s = Session::default();
+        s.execute(IMPORT.id, &json!({"path":vtu})).unwrap();
+        let expected = s.external_results().unwrap().clone();
+        let reply = s.execute(IMPORT.id, &json!({"path":legacy})).unwrap();
+        assert_eq!((&reply["time"], &reply["omitted"]), (&json!(0.0), &json!(["data set field TIME"])));
+        assert_eq!(s.external_results(), Some(&expected));
+
+        // A cell list of the wrong length and a missing value leave the series as it was.
+        for (good, damaged) in [("CELLS 2 10", "CELLS 2 11"), ("294 295", "294")] {
+            fs::write(&legacy, text.replace(good, damaged)).unwrap();
+            assert!(s.execute(IMPORT.id, &json!({"path":legacy})).is_err(), "{damaged}");
+            assert_eq!(s.external_results(), Some(&expected), "{damaged}");
+        }
+
+        s.execute("file.save_as", &json!({"path":project})).unwrap();
+        let mut reopened = Session::default();
+        reopened.execute("file.open", &json!({"path":project})).unwrap();
+        let frame = &reopened.external_results().unwrap().frames[0];
+        assert_eq!(frame.point_data["T"].values, [291.0, 292.0, 293.0, 294.0, 295.0]);
+        assert_eq!(frame.cell_data["p"].values, [2.0, 8.0]);
+        let (a, b) = (&frame.grid.cells[0].points, &frame.grid.cells[1].points);
+        assert_eq!(a.iter().filter(|p| b.contains(p)).count(), 3);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(unix)]

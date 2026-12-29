@@ -4849,12 +4849,12 @@ pub const RESULTS_LINEARIZE: &[Field] = &[
         .def("41"),
 ];
 pub const IMPORT_VTU: &[Field] = &[
-    path("path", "Results file", false)
-        .req()
-        .help("A VTU grid, a single-piece PVTU, or a PVD time series. Importing replaces the previous external result series."),
+    path("path", "Results file", false).req().help(
+        "A VTU grid, a single-piece PVTU, a PVD time series, or an ASCII Legacy VTK grid. Importing replaces the previous external result series.",
+    ),
     text("unit", "Length unit")
         .hint("m")
-        .help("VTU carries no units. Enter the unit of the coordinates and displacement vectors, such as mm, m, or in. The default is meters."),
+        .help("The files carry no units. Enter the unit of the coordinates and displacement vectors, such as mm, m, or in. The default is meters."),
 ];
 pub const EXTERNAL_VIEW: &[Field] = &[
     int("frame", "Frame", 0, fieldcraft_io::external::MAX_FRAMES as i64 - 1).help("Frame index, starting at zero."),

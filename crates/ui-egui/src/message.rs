@@ -271,10 +271,13 @@ fn line_mesh(v: &Value) -> Option<String> {
 /// A model change whose reply needs the user's attention, so the desktop shows it whole: Line
 /// Mesh's crossings, unjoined ends, skipped curves and searches cut short, with every listed place
 /// and reason, and a beam frame's members left without a section, each with why (a rod frame's
-/// members take none by design).
+/// members take none by design). Imported results too, when the file holds something they left out.
 pub(crate) fn keeps_report(command: &str, v: &Value) -> bool {
     let some = |x: &Value| x.as_u64().is_some_and(|n| n > 0);
     let beams = v["kind"].as_str().is_some_and(|k| k.starts_with("beam"));
+    if command == "results.import.vtu" {
+        return v["omitted"].as_array().is_some_and(|a| !a.is_empty());
+    }
     command == "mesh.line.generate"
         && (some(&v["crossings"]["count"])
             || some(&v["unjoined"]["count"])
@@ -528,6 +531,12 @@ mod tests {
             "crossings": {"count": 0, "listed": []}, "unjoined": {"count": 0, "listed": []}, "checked": true});
         assert_eq!(line("mesh.line.generate", skipped.clone()), "4 beam2 elements on 1 curve; 1 curve skipped");
         assert!(keeps_report("mesh.line.generate", &skipped));
+        // Results of a file that holds more than was imported.
+        assert!(keeps_report("results.import.vtu", &json!({"omitted": ["data set field TIME"]})));
+        assert_eq!(tone("results.import.vtu", &json!({"omitted": ["data set field TIME"]})), Tone::Warning);
+        for whole in [json!({"omitted": []}), json!({"frames": 1})] {
+            assert!(!keeps_report("results.import.vtu", &whole));
+        }
         // More crossings than the reply lists.
         let listed: Vec<serde_json::Value> = (0..100).map(|_| json!({"curves": ["l1", "l2"], "at": [0.0, 0.0, 0.0]})).collect();
         let many = json!({"elements": 6, "kind": "beam2", "curves": 2, "units": {"length": "mm"},
