@@ -1,4 +1,5 @@
-//! Guided waves of layered plates: dispersion curves by semi-analytical finite elements.
+//! Guided waves of layered plates, pipes and rods: dispersion curves by semi-analytical finite
+//! elements.
 //!
 //! A flat plate of perfectly bonded layers, unbounded in its plane and free on both faces, carries
 //! waves u = U(z) e^{i(kx − ωt)} along x. Only the thickness is discretised, the wave along x being
@@ -39,6 +40,24 @@
 //! symmetric waves (w = 0) and once with those of the antisymmetric ones (u_x = u_y = 0). So each
 //! branch is one eigenvalue index of its family, and no branch has to be traced through a crossing
 //! with one of another family.
+//!
+//! **Pipes and rods.** With x along the pipe, y round it and z out along the radius r, a wave is
+//! u = U(r) e^{i(kx + nθ − ωt)}, n whole waves to the circumference (D. C. Gazis, *Three-dimensional
+//! investigation of the propagation of waves in hollow circular cylinders*, Journal of the Acoustical
+//! Society of America 31(5):568–578, 1959). With u_r = i w again, the curvature adds
+//! ε_θθ = (n u_θ + w)/r, n u_x/r to γ_xθ and −(u_θ + n w)/r to γ_θr, in the same phases, so the problem
+//! stays real and symmetric, its integrals over r dr. The families are the orders n, each named by its
+//! number from 1 as M. G. Silk and K. F. Bainton have it (*The propagation in metal tubing of ultrasonic
+//! wave modes equivalent to Lamb waves*, Ultrasonics 17(1):11–19, 1979): for n = 0 the torsional waves
+//! T(0,m) and the longitudinal L(0,m), which are apart without coupling to the shear γ_xθ, and else the
+//! flexural F(n,m). A wrap that couples them tells a wave winding one way from one winding the other,
+//! −n.
+//!
+//! **The axis of a rod.** The element that starts there takes the Gauss–Lobatto points for the weight
+//! r, which has one on the axis with a share of the volume (C. Bernardi, M. Dauge, Y. Maday, *Spectral
+//! Methods for Axisymmetric Domains*, Gauthier-Villars 1999). A displacement has one value there
+//! whatever the angle, which leaves u_x alone for n = 0, one motion across, u_θ = −n w, for n = ±1 and
+//! nothing else, and a quotient by r is the derivative.
 
 use fieldcraft_fem::material::Elasticity;
 use fieldcraft_model::progress;
@@ -46,7 +65,7 @@ use fieldcraft_model::progress;
 use crate::eigen::symmetric_eigen;
 use crate::{Error, Result};
 
-/// Layers of a plate.
+/// Layers of a plate or a pipe.
 pub const MAX_LAYERS: usize = 64;
 /// Wavenumbers of a sweep.
 pub const MAX_POINTS: usize = 400;
@@ -57,6 +76,10 @@ pub const THINNEST_LAYER: f64 = 1e-4;
 /// The mesh is fine enough when halving its elements moves no frequency by more than this part of
 /// the highest frequency asked for, where it is looked at (the module docs).
 pub const TOLERANCE: f64 = 1e-6; // unit-factors: a relative tolerance
+/// Waves round the circumference of a pipe.
+pub const MAX_ORDER: u32 = 50;
+/// The largest bore of a pipe, over its wall's thickness.
+pub const LARGEST_BORE: f64 = 1e4;
 /// Differences below this part are round-off.
 const ROUND_OFF: f64 = 1e-12; // unit-factors: a relative tolerance
 /// Two ω² this part apart are of one frequency: twice what the mesh leaves of either.
@@ -66,6 +89,11 @@ const MAX_UNKNOWNS: usize = 1600;
 /// Doublings of the wavenumber when looking for the end of the sweep.
 const MAX_DOUBLINGS: usize = 60;
 const BISECTIONS: usize = 8;
+/// Wavenumbers of a sweep looked at for the last one at which a family has a wave within the range.
+const LOOKS: u32 = 32;
+/// Wavenumbers looked at past the end of the sweep of a pipe whose wall is stiffer one way than another, for a wave that
+/// comes back into the range.
+const LOOKS_PAST: u32 = 64;
 const ROOT_ITERATIONS: usize = 60;
 const ROOT_TOLERANCE: f64 = 1e-10;
 
@@ -80,10 +108,22 @@ pub struct GuidedLayer {
     pub thickness: f64,
 }
 
+/// A round section.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GuidedPipe {
+    /// The bore's radius (m); 0 for a rod.
+    pub inner_radius: f64,
+    /// The most waves round the circumference, at most [`MAX_ORDER`].
+    pub max_order: u32,
+}
+
 #[derive(Clone, Debug)]
 pub struct GuidedInput {
-    /// From the bottom face to the top one.
+    /// From the bottom face to the top one, or from the inside of a pipe out, y then round it and z
+    /// along the radius.
     pub layers: Vec<GuidedLayer>,
+    /// A pipe, or a rod, instead of a plate.
+    pub pipe: Option<GuidedPipe>,
     /// The highest frequency of the curves (Hz).
     pub max_frequency: f64,
     /// Steps of the wavenumber, from zero to the largest one a wave has at `max_frequency`.
@@ -109,7 +149,8 @@ pub struct GuidedPoint {
 #[derive(Clone, Debug)]
 pub struct GuidedBranch {
     /// `S0`, `A1`, `SH2`; `L0` for the in-plane waves of a layup that does not mirror about its
-    /// midplane and `M0` when shear-horizontal motion couples too.
+    /// midplane and `M0` when shear-horizontal motion couples too. In a pipe `T(0,1)`, `L(0,1)`,
+    /// `F(1,1)`; `M(0,1)` and `F(-1,1)` when its wraps couple.
     pub name: String,
     /// The frequency at zero wavenumber (Hz); it may lie above the highest one asked for, when the
     /// branch first falls.
@@ -121,10 +162,13 @@ pub struct GuidedBranch {
 #[derive(Clone, Debug)]
 pub struct GuidedResult {
     pub thickness: f64,
-    /// Whether the layup mirrors about its midplane.
+    /// Whether the layup mirrors about its midplane; not of a pipe, whose wall never does.
     pub symmetric: bool,
-    /// Whether shear-horizontal motion couples with the rest.
+    /// Whether shear-horizontal motion couples with the rest, or a pipe's torsion.
     pub coupled: bool,
+    /// Whether waves with more round the circumference than asked for reach below the highest
+    /// frequency.
+    pub more_orders: bool,
     pub max_wavenumber: f64,
     /// Elements over the thickness modelled (half the plate's when it is symmetric).
     pub elements: usize,
@@ -178,15 +222,37 @@ pub fn rotated(d: &Elasticity, angle: f64) -> Elasticity {
 
 /// The points, weights and derivatives of the element: `slope[q][a]` = N_a′(ξ_q).
 struct Rule {
+    at: [f64; N],
     weight: [f64; N],
     slope: [[f64; N]; N],
 }
 
-impl Rule {
-    fn new() -> Rule {
+/// The points for ∫ f dξ, and those for ∫ f (1 + ξ) dξ of the element at a rod's axis.
+struct Rules {
+    line: Rule,
+    axis: Rule,
+}
+
+impl Rules {
+    fn new() -> Rules {
         let inner = (3.0_f64 / 7.0).sqrt();
-        let at = [-1.0, -inner, 0.0, inner, 1.0];
-        let weight = [0.1, 49.0 / 90.0, 32.0 / 45.0, 49.0 / 90.0, 0.1];
+        let line = Rule::new([-1.0, -inner, 0.0, inner, 1.0], [0.1, 49.0 / 90.0, 32.0 / 45.0, 49.0 / 90.0, 0.1]);
+        // The ends and the roots of ξ³ − ξ²/3 − ξ/3 + 1/21, the cubic at right angles to every
+        // quadratic under (1 − ξ)(1 + ξ)², with the weights that make every quartic exact.
+        let axis = Rule::new(
+            [-1.0, -0.5077876295583149, 0.13230082077732322, 0.708820142114325, 1.0],
+            [1.0 / 75.0, 0.28965669456116333, 0.7360043694816327, 0.794338935957204, 1.0 / 6.0],
+        );
+        Rules { line, axis }
+    }
+
+    fn of(&self, element: &Element) -> &Rule {
+        if element.on_axis() { &self.axis } else { &self.line }
+    }
+}
+
+impl Rule {
+    fn new(at: [f64; N], weight: [f64; N]) -> Rule {
         // The barycentric form of the differentiation matrix (J.-P. Berrut, L. N. Trefethen,
         // Barycentric Lagrange Interpolation, SIAM Review 46(3):501–517, 2004, §9.3).
         let mut bary = [1.0; N];
@@ -208,7 +274,7 @@ impl Rule {
             }
             slope[q][q] = -sum;
         }
-        Rule { weight, slope }
+        Rule { at, weight, slope }
     }
 }
 
@@ -227,10 +293,23 @@ enum Lower {
 struct Family {
     components: [bool; 3],
     lower: Lower,
+    /// Waves round the circumference of a pipe.
+    order: Option<i32>,
+    /// Whether the lower end is the axis of a rod.
+    axis: bool,
 }
 
 impl Family {
     fn name(&self, index: usize) -> String {
+        if let Some(n) = self.order {
+            let kind = match (n, self.components) {
+                (0, [false, true, false]) => "T",
+                (0, [_, false, _]) => "L",
+                (0, _) => "M",
+                _ => "F",
+            };
+            return format!("{kind}({n},{})", index + 1);
+        }
         match (self.components, self.lower) {
             ([false, true, false], Lower::Free) => format!("SH{index}"),
             ([false, true, false], Lower::Symmetric) => format!("SH{}", 2 * index),
@@ -243,6 +322,16 @@ impl Family {
     }
 
     fn has(&self, node: usize, component: usize) -> bool {
+        if node == 0 && self.axis {
+            // The axial motion of no waves round, and the radial one of one, which the
+            // circumferential follows.
+            let free = match self.order.map(i32::abs) {
+                Some(0) => component == 0,
+                Some(1) => component == 2,
+                _ => false,
+            };
+            return self.components[component] && free;
+        }
         let held = node == 0
             && match self.lower {
                 Lower::Free => false,
@@ -252,19 +341,22 @@ impl Family {
         self.components[component] && !held
     }
 
-    /// The number of each (node, component), and how many there are.
-    fn numbering(&self, nodes: usize) -> (Vec<[Option<usize>; 3]>, usize) {
+    /// The number of each (node, component) and what of that unknown it is, and how many there are.
+    fn numbering(&self, nodes: usize) -> (Vec<[Option<(usize, f64)>; 3]>, usize) {
         let mut count = 0;
-        let map = (0..nodes)
+        let mut map: Vec<[Option<(usize, f64)>; 3]> = (0..nodes)
             .map(|node| {
                 std::array::from_fn(|c| {
                     self.has(node, c).then(|| {
                         count += 1;
-                        count - 1
+                        (count - 1, 1.0)
                     })
                 })
             })
             .collect();
+        if let (true, Some(n @ (1 | -1)), Some(first)) = (self.axis, self.order, map.first_mut()) {
+            first[1] = first[2].map(|(i, _)| (i, -f64::from(n)));
+        }
         (map, count)
     }
 
@@ -273,13 +365,34 @@ impl Family {
     }
 }
 
-/// An element: its layer's elasticity and density, and half its length.
+/// An element: its layer's elasticity and density, half its length, and the radius of its lower end
+/// in a pipe.
 #[derive(Clone, Copy)]
 struct Element {
     elasticity: Elasticity,
     density: f64,
     half: f64,
+    radius: Option<f64>,
 }
+
+impl Element {
+    fn on_axis(&self) -> bool {
+        self.radius == Some(0.0)
+    }
+
+    /// The share of the section of its point `q`: a length, or a length times the radius.
+    fn share(&self, rule: &Rule, q: usize) -> f64 {
+        match self.radius {
+            None => rule.weight[q] * self.half,
+            // r = half (1 + ξ), which the rule's weights have.
+            Some(_) if self.on_axis() => rule.weight[q] * self.half * self.half,
+            Some(r) => rule.weight[q] * self.half * (r + self.half * (1.0 + rule.at[q])),
+        }
+    }
+}
+
+/// The strains of an element's unknowns at a point: strain, node, component.
+type Strains = [[[f64; 3]; N]; 6];
 
 /// A wave in the scaled units: ω² and dω²/dk.
 #[derive(Clone, Copy)]
@@ -300,11 +413,12 @@ impl Wave {
     }
 }
 
-/// The strains (xx, yy, zz, xy, xz, yz) of each unknown of an element at its point `q`: `m[i][a][c]`.
-fn strains(rule: &Rule, half: f64, k: f64, q: usize) -> [[[f64; 3]; N]; 6] {
+/// The strains (xx, yy, zz, xy, xz, yz) of each unknown of an element at its point `q`, for `n` waves
+/// round a pipe: `m[i][a][c]`.
+fn strains(rule: &Rule, element: &Element, k: f64, n: f64, q: usize) -> Strains {
     let mut b = [[[0.0; 3]; N]; 6];
     for a in 0..N {
-        let slope = rule.slope[q][a] / half;
+        let slope = rule.slope[q][a] / element.half;
         b[2][a][2] = slope;
         b[4][a][0] = slope;
         b[5][a][1] = slope;
@@ -312,6 +426,25 @@ fn strains(rule: &Rule, half: f64, k: f64, q: usize) -> [[[f64; 3]; N]; 6] {
     b[0][q][0] = k;
     b[3][q][1] = k;
     b[4][q][2] = -k;
+    let Some(start) = element.radius else { return b };
+    let r = start + element.half * (1.0 + rule.at[q]);
+    if r > 0.0 {
+        b[1][q][1] = n / r;
+        b[1][q][2] = 1.0 / r;
+        b[3][q][0] = n / r;
+        b[5][q][1] -= 1.0 / r;
+        b[5][q][2] = -n / r;
+    } else {
+        // On the axis n u_θ + w, n u_x and u_θ + n w are zero, and over r their derivatives.
+        for a in 0..N {
+            let slope = rule.slope[q][a] / element.half;
+            b[1][a][1] = n * slope;
+            b[1][a][2] = slope;
+            b[3][a][0] = n * slope;
+            b[5][a][1] = 0.0;
+            b[5][a][2] = -n * slope;
+        }
+    }
     b
 }
 
@@ -328,31 +461,35 @@ fn each<T: Send>(count: usize, f: impl Fn(usize) -> Result<T> + Sync + Send) -> 
 }
 
 /// Every wave of `family` at wavenumber `k`, from the slowest.
-fn waves(rule: &Rule, elements: &[Element], family: Family, k: f64) -> Result<Vec<Wave>> {
+fn waves(rules: &Rules, elements: &[Element], family: Family, k: f64) -> Result<Vec<Wave>> {
+    let order = f64::from(family.order.unwrap_or(0));
     let nodes = elements.len() * (N - 1) + 1;
     let (map, n) = family.numbering(nodes);
     let number = |node: usize, c: usize| map.get(node).and_then(|m| m[c]);
     let mut mass = vec![0.0; n];
     let mut stiffness = vec![0.0; n * n];
+    let mut points: Vec<(f64, Strains)> = Vec::with_capacity(elements.len() * N);
     for (e, element) in elements.iter().enumerate() {
         let first = e * (N - 1);
+        let rule = rules.of(element);
         for q in 0..N {
-            let weight = rule.weight[q] * element.half;
-            let b = strains(rule, element.half, k, q);
+            let weight = element.share(rule, q);
+            let b = strains(rule, element, k, order, q);
+            points.push((weight, b));
             for c in 0..3 {
-                if let Some(i) = number(first + q, c) {
-                    mass[i] += weight * element.density;
+                if let Some((i, part)) = number(first + q, c) {
+                    mass[i] += weight * element.density * part * part;
                 }
             }
             for a in 0..N {
                 for c in 0..3 {
-                    let Some(row) = number(first + a, c) else { continue };
+                    let Some((row, part)) = number(first + a, c) else { continue };
                     let stress: [f64; 6] = std::array::from_fn(|i| (0..6).map(|j| element.elasticity[i][j] * b[j][a][c]).sum::<f64>());
                     for a2 in 0..N {
                         for c2 in 0..3 {
-                            let Some(column) = number(first + a2, c2) else { continue };
+                            let Some((column, part2)) = number(first + a2, c2) else { continue };
                             let work: f64 = (0..6).map(|i| stress[i] * b[i][a2][c2]).sum();
-                            stiffness[row * n + column] += weight * work;
+                            stiffness[row * n + column] += weight * part * part2 * work;
                         }
                     }
                 }
@@ -374,17 +511,15 @@ fn waves(rule: &Rule, elements: &[Element], family: Family, k: f64) -> Result<Ve
         }
     }
     let (values, vectors) = symmetric_eigen(&stiffness, n)?;
-    let shape = |node: usize, c: usize, mode: usize| number(node, c).map_or(0.0, |i| vectors[i * n + mode] * scale[i]);
+    let shape = |node: usize, c: usize, mode: usize| number(node, c).map_or(0.0, |(i, part)| part * vectors[i * n + mode] * scale[i]);
     told_apart(&values, |mode| {
-        let mut out = Vec::with_capacity(elements.len() * N);
-        for (e, element) in elements.iter().enumerate() {
+        let mut out = Vec::with_capacity(points.len());
+        for (e, (element, points)) in elements.iter().zip(points.as_chunks::<N>().0).enumerate() {
             let first = e * (N - 1);
             let u: [[f64; 3]; N] = std::array::from_fn(|a| std::array::from_fn(|c| shape(first + a, c, mode)));
-            for q in 0..N {
-                let derivative = |c: usize| (0..N).map(|a| rule.slope[q][a] * u[a][c]).sum::<f64>() / element.half;
-                let [x, y, w] = u[q];
-                let strain = [k * x, 0.0, derivative(2), k * y, derivative(0) - k * w, derivative(1)];
-                let weight = rule.weight[q] * element.half;
+            for ((weight, b), [x, y, w]) in points.iter().zip(u) {
+                let strain: [f64; 6] =
+                    std::array::from_fn(|i| b[i].iter().zip(&u).map(|(b, u)| b[0] * u[0] + b[1] * u[1] + b[2] * u[2]).sum::<f64>());
                 let stress = std::array::from_fn(|i| weight * (0..6).map(|j| element.elasticity[i][j] * strain[j]).sum::<f64>());
                 out.push(Strained { stress, strain, change: [x, 0.0, 0.0, y, -w, 0.0] });
             }
@@ -456,12 +591,22 @@ struct Scaled {
     thickness: f64,
     /// The unit of velocity.
     velocity: f64,
+    /// The bore's radius, in a pipe.
+    radius: Option<f64>,
 }
 
 fn checked(input: &GuidedInput) -> Result<Scaled> {
     let bad = |what: String| Err(Error::Invalid(what));
     if input.layers.is_empty() || input.layers.len() > MAX_LAYERS {
-        return bad(format!("a plate has 1 to {MAX_LAYERS} layers, not {}", input.layers.len()));
+        return bad(format!("a plate or a pipe has 1 to {MAX_LAYERS} layers, not {}", input.layers.len()));
+    }
+    if let Some(pipe) = &input.pipe {
+        if !(pipe.inner_radius >= 0.0 && pipe.inner_radius.is_finite()) {
+            return bad("the inner radius of a pipe must be positive, or zero for a rod".into());
+        }
+        if pipe.max_order > MAX_ORDER {
+            return bad(format!("at most {MAX_ORDER} waves round the circumference, not {}", pipe.max_order));
+        }
     }
     if !(input.max_frequency > 0.0 && input.max_frequency.is_finite()) {
         return bad("the highest frequency must be positive".into());
@@ -499,14 +644,18 @@ fn checked(input: &GuidedInput) -> Result<Scaled> {
         }
         let crossed = (0..4).any(|a| (4..6).any(|b| d[a][b] != 0.0 || d[b][a] != 0.0));
         if crossed {
-            return Err(Error::NotSupported(format!("layer {at}: a material whose axis 3 is not the plate's normal")));
+            return Err(Error::NotSupported(format!("layer {at}: a material whose axis 3 is not the plate's normal, or the pipe's radius")));
         }
         thickness += layer.thickness;
         stiffness = (0..6).fold(stiffness, |m, c| m.max(d[c][c]));
         density = density.max(layer.density);
     }
     if let Some(i) = input.layers.iter().position(|l| l.thickness < THINNEST_LAYER * thickness) {
-        return bad(format!("layer {} is thinner than {THINNEST_LAYER:e} of the plate", i + 1));
+        return bad(format!("layer {} is thinner than {THINNEST_LAYER:e} of the whole", i + 1));
+    }
+    let radius = input.pipe.map(|p| p.inner_radius / thickness);
+    if radius.is_some_and(|r| !(r <= LARGEST_BORE)) {
+        return bad(format!("the pipe's bore is more than {LARGEST_BORE:e} times its wall's thickness: solve it as a plate"));
     }
     let velocity = (stiffness / density).sqrt();
     if !(thickness.is_finite() && velocity.is_finite() && velocity > 0.0) {
@@ -525,7 +674,7 @@ fn checked(input: &GuidedInput) -> Result<Scaled> {
             _ => layers.push(next),
         }
     }
-    Ok(Scaled { layers, thickness, velocity })
+    Ok(Scaled { layers, thickness, velocity, radius })
 }
 
 /// Whether the layup mirrors about its midplane, thicknesses to round-off.
@@ -575,28 +724,35 @@ fn upper_half(layers: &[GuidedLayer]) -> Vec<GuidedLayer> {
     upper
 }
 
-/// `counts` elements of each layer, times `refine`.
-fn mesh(layers: &[GuidedLayer], counts: &[usize], refine: usize) -> Vec<Element> {
+/// `counts` elements of each layer, times `refine`, from `radius` out in a pipe.
+fn mesh(layers: &[GuidedLayer], radius: Option<f64>, counts: &[usize], refine: usize) -> Vec<Element> {
     let mut out = Vec::new();
+    let mut inside = 0.0;
     for (layer, count) in layers.iter().zip(counts) {
         let count = count * refine;
         let half = 0.5 * layer.thickness / count as f64;
-        out.extend(std::iter::repeat_n(Element { elasticity: layer.elasticity, density: layer.density, half }, count));
+        out.extend((0..count).map(|i| Element {
+            elasticity: layer.elasticity,
+            density: layer.density,
+            half,
+            radius: radius.map(|r| r + inside + 2.0 * half * i as f64),
+        }));
+        inside += layer.thickness;
     }
     out
 }
 
-/// The dispersion curves of a layered plate.
+/// The dispersion curves of a layered plate or pipe.
 pub fn solve_guided_waves(input: &GuidedInput) -> Result<GuidedResult> {
     let scaled = checked(input)?;
-    let rule = Rule::new();
+    let rule = Rules::new();
     // In the scaled units ω is in velocity / thickness.
     let to_omega = 2.0 * std::f64::consts::PI * scaled.thickness / scaled.velocity;
     let top = input.max_frequency * to_omega;
     if !(top.is_finite() && top > 0.0) {
         return Err(Error::Invalid("the highest frequency is out of range".into()));
     }
-    let symmetric = mirrors(&scaled.layers);
+    let symmetric = scaled.radius.is_none() && mirrors(&scaled.layers);
     let coupled = scaled.layers.iter().any(|l| {
         let d = &l.elasticity;
         [d[0][3], d[1][3], d[2][3], d[4][5]].iter().any(|c| *c != 0.0)
@@ -604,7 +760,21 @@ pub fn solve_guided_waves(input: &GuidedInput) -> Result<GuidedResult> {
     let layers = if symmetric { upper_half(&scaled.layers) } else { scaled.layers.clone() };
     let motions: &[[bool; 3]] = if coupled { &[[true; 3]] } else { &[[true, false, true], [false, true, false]] };
     let lowers: &[Lower] = if symmetric { &[Lower::Symmetric, Lower::Antisymmetric] } else { &[Lower::Free] };
-    let families: Vec<Family> = motions.iter().flat_map(|&components| lowers.iter().map(move |&lower| Family { components, lower })).collect();
+    let axis = scaled.radius == Some(0.0);
+    let family = |components: [bool; 3], lower: Lower, order: Option<i32>| Family { components, lower, order, axis };
+    // The families of `order` waves round a pipe.
+    let round = |order: i32| -> Vec<Family> {
+        match order {
+            0 => motions.iter().map(|m| family(*m, Lower::Free, Some(0))).collect(),
+            n if coupled => vec![family([true; 3], Lower::Free, Some(n)), family([true; 3], Lower::Free, Some(-n))],
+            n => vec![family([true; 3], Lower::Free, Some(n))],
+        }
+    };
+    let highest = input.pipe.map(|p| p.max_order.min(MAX_ORDER) as i32);
+    let families: Vec<Family> = match highest {
+        Some(highest) => (0..=highest).flat_map(round).collect(),
+        None => motions.iter().flat_map(|m| lowers.iter().map(move |l| family(*m, *l, None))).collect(),
+    };
 
     // One element per wavelength of the layer's slowest shear wave to start from.
     let mut counts = Vec::with_capacity(layers.len());
@@ -617,20 +787,33 @@ pub fn solve_guided_waves(input: &GuidedInput) -> Result<GuidedResult> {
         counts.push((wavelengths.ceil() as usize).max(1));
     }
 
+    // Not by `coupled`: the couplings of a cloth at 45° cancel, and its waves come back all the same.
+    let past = if scaled.radius.is_some() && !layers.iter().all(one_stiffness) { Some(top / slowest_bulk(&layers)?) } else { None };
     let (elements, max_wavenumber, mesh_change) = loop {
         let total: usize = counts.iter().sum();
         if families.iter().any(|f| f.unknowns(2 * total) > MAX_UNKNOWNS) {
             return Err(too_fine());
         }
-        let coarse = mesh(&layers, &counts, 1);
-        let end = end_of_sweep(&rule, &coarse, &families, top)?;
-        let change = mesh_change(&rule, &coarse, &mesh(&layers, &counts, 2), &families, end, top)?;
+        let coarse = mesh(&layers, scaled.radius, &counts, 1);
+        let end = end_of_sweep(&rule, &coarse, &families, top, past)?;
+        let change = mesh_change(&rule, &coarse, &mesh(&layers, scaled.radius, &counts, 2), &families, end, top)?;
         if change <= TOLERANCE {
             break (coarse, end, change);
         }
         for c in &mut counts {
             *c *= 2;
         }
+    };
+
+    // The lowest wave of an order starts near its lowest frequency.
+    let more_orders = match highest {
+        Some(highest) => round(highest + 1)
+            .into_iter()
+            .map(|f| waves(&rule, &elements, f, 0.0))
+            .collect::<Result<Vec<_>>>()?
+            .iter()
+            .any(|w| w.first().is_some_and(|w| w.omega() <= top)),
+        None => false,
     };
 
     progress::stage("Dispersion curves", None, "");
@@ -705,6 +888,7 @@ pub fn solve_guided_waves(input: &GuidedInput) -> Result<GuidedResult> {
         thickness: scaled.thickness,
         symmetric,
         coupled,
+        more_orders,
         max_wavenumber: max_wavenumber / scaled.thickness,
         elements: elements.len(),
         mesh_change,
@@ -716,13 +900,37 @@ pub fn solve_guided_waves(input: &GuidedInput) -> Result<GuidedResult> {
 
 fn too_fine() -> Error {
     Error::Limit(format!(
-        "the plate needs more than {MAX_UNKNOWNS} unknowns over its thickness at the highest frequency; lower the frequency or merge thin layers"
+        "the plate or pipe needs more than {MAX_UNKNOWNS} unknowns over its thickness at the highest frequency; lower the frequency, merge thin layers, or take a very narrow bore as none"
     ))
 }
 
+/// Whether a layer is as stiff in every direction along the wall, to round-off: C₁₁ = C₂₂ = C₁₂ + 2 C₆₆, C₁₃ = C₂₃, C₄₄ = C₅₅
+/// and no coupling.
+fn one_stiffness(layer: &GuidedLayer) -> bool {
+    let d = &layer.elasticity;
+    let scale = (0..6).fold(0.0_f64, |m, c| m.max(d[c][c].abs()));
+    let apart = [d[0][0] - d[1][1], d[0][0] - d[0][1] - 2.0 * d[3][3], d[0][2] - d[1][2], d[4][4] - d[5][5], d[0][3], d[1][3], d[2][3], d[4][5]];
+    apart.iter().all(|c| c.abs() <= ROUND_OFF * scale)
+}
+
+/// A speed below that of every bulk wave of the layers. A wave along n moving along a has ρc² = ε·Dε at the strain ε of a ⊗ n,
+/// whose six components (the shears whole) square to at least 1/2: 1 + (a·n)² − Σ aᵢ²nᵢ², least for a and n across each
+/// other between two axes.
+fn slowest_bulk(layers: &[GuidedLayer]) -> Result<f64> {
+    let mut least = f64::INFINITY;
+    for l in layers {
+        let (stiffness, _) = symmetric_eigen(l.elasticity.as_flattened(), 6)?;
+        least = least.min(stiffness.first().map_or(0.0, |s| 0.5 * s / l.density));
+    }
+    // A material of no stiffness that the arithmetic can see would be looked for without end.
+    Ok(least.max(f64::MIN_POSITIVE).sqrt())
+}
+
 /// The wavenumber from which every wave is above `top`: the slowest branch rises with k, so its
-/// frequency is bracketed by doubling and then bisected, keeping the end above.
-fn end_of_sweep(rule: &Rule, elements: &[Element], families: &[Family], top: f64) -> Result<f64> {
+/// frequency is bracketed by doubling and then bisected, keeping the end above. That of a pipe whose wall is stiffer one
+/// way than another may come back into the range where it runs along a soft direction: it is looked for at
+/// [`LOOKS_PAST`] wavenumbers up to `past`, from which no bulk wave is that slow.
+fn end_of_sweep(rule: &Rules, elements: &[Element], families: &[Family], top: f64, past: Option<f64>) -> Result<f64> {
     let slowest = |k: f64| -> Result<f64> {
         let lowest = each(families.len(), |f| match families.get(f) {
             Some(family) => waves(rule, elements, *family, k).map(|w| w.first().map_or(f64::INFINITY, Wave::omega)),
@@ -730,22 +938,33 @@ fn end_of_sweep(rule: &Rule, elements: &[Element], families: &[Family], top: f64
         })?;
         Ok(lowest.into_iter().fold(f64::INFINITY, f64::min))
     };
-    // No wave of the scaled plate is much faster than 1, so the end is not far below `top`.
-    let (mut below, mut above) = (0.0, top);
-    let mut doublings = 0;
-    while slowest(above)? < top {
-        doublings += 1;
-        if doublings > MAX_DOUBLINGS {
-            return Err(Error::NotConverged("no wavenumber was found above the highest frequency's".into()));
+    let bracketed = |mut below: f64, mut above: f64| -> Result<f64> {
+        let mut doublings = 0;
+        while slowest(above)? < top {
+            doublings += 1;
+            if doublings > MAX_DOUBLINGS {
+                return Err(Error::NotConverged("no wavenumber was found above the highest frequency's".into()));
+            }
+            below = above;
+            above *= 2.0;
         }
-        below = above;
-        above *= 2.0;
+        for _ in 0..BISECTIONS {
+            let middle = 0.5 * (below + above);
+            if slowest(middle)? < top { below = middle } else { above = middle }
+        }
+        Ok(above)
+    };
+    // No wave of the scaled plate is much faster than 1, so the end is not far below `top`.
+    let end = bracketed(0.0, top)?;
+    let Some(past) = past.filter(|past| *past > end && past.is_finite()) else { return Ok(end) };
+    let step = (past - end) / f64::from(LOOKS_PAST);
+    for look in (1..=LOOKS_PAST).rev() {
+        let k = end + step * f64::from(look);
+        if slowest(k)? < top {
+            return bracketed(k, k + step);
+        }
     }
-    for _ in 0..BISECTIONS {
-        let middle = 0.5 * (below + above);
-        if slowest(middle)? < top { below = middle } else { above = middle }
-    }
-    Ok(above)
+    Ok(end)
 }
 
 /// Stop a cancelled run between two dense eigenproblems: this thread may not have the run itself.
@@ -756,14 +975,26 @@ fn go_on(run: Option<&progress::Progress>) -> Result<()> {
     Ok(())
 }
 
-/// The largest wavenumber found up to `end` at which a wave of `family` is still within `top`: its slowest branch
-/// rises with k. Zero when none is.
-fn last_in_band(rule: &Rule, elements: &[Element], family: Family, end: f64, top: f64, run: Option<&progress::Progress>) -> Result<f64> {
-    let (mut below, mut above) = (0.0, end);
-    for _ in 0..BISECTIONS {
+/// The largest wavenumber found up to `end` at which a wave of `family` is still within `top`. Zero when none
+/// is. The slowest branch of a plate rises with k, but that of a wrapped pipe may dip into the range and leave it
+/// again: the last of [`LOOKS`] wavenumbers within it is found first, and the end bisected after it.
+fn last_in_band(rule: &Rules, elements: &[Element], family: Family, end: f64, top: f64, run: Option<&progress::Progress>) -> Result<f64> {
+    let within = |k: f64| -> Result<bool> {
         go_on(run)?;
+        Ok(waves(rule, elements, family, k)?.first().is_some_and(|w| w.omega() <= top))
+    };
+    let (mut below, mut above) = (0.0, end);
+    for look in (1..LOOKS).rev() {
+        let k = end * f64::from(look) / f64::from(LOOKS);
+        if within(k)? {
+            below = k;
+            break;
+        }
+        above = k;
+    }
+    for _ in 0..BISECTIONS {
         let middle = 0.5 * (below + above);
-        if waves(rule, elements, family, middle)?.first().is_some_and(|w| w.omega() <= top) { below = middle } else { above = middle }
+        if within(middle)? { below = middle } else { above = middle }
     }
     Ok(below)
 }
@@ -771,7 +1002,7 @@ fn last_in_band(rule: &Rule, elements: &[Element], family: Family, end: f64, top
 /// The largest change of a frequency up to `top` between two meshes, over `top`, at the start and
 /// the middle of the sweep and where each family's slowest branch leaves it: at the end itself no wave
 /// is within `top`.
-fn mesh_change(rule: &Rule, coarse: &[Element], fine: &[Element], families: &[Family], end: f64, top: f64) -> Result<f64> {
+fn mesh_change(rule: &Rules, coarse: &[Element], fine: &[Element], families: &[Family], end: f64, top: f64) -> Result<f64> {
     let run = progress::current();
     let changes = each(3 * families.len(), |i| {
         let Some(family) = families.get(i / 3) else { return Ok(0.0) };
@@ -808,7 +1039,7 @@ struct Crossing {
 /// The wavenumber of a crossing and its wave: Newton's method on the group velocity, or a
 /// bisection where its step leaves the bracket. `run` is the one to stop with: this thread may not
 /// have it.
-fn root(rule: &Rule, elements: &[Element], crossing: &Crossing, run: Option<&progress::Progress>) -> Result<(f64, Wave)> {
+fn root(rule: &Rules, elements: &[Element], crossing: &Crossing, run: Option<&progress::Progress>) -> Result<(f64, Wave)> {
     let Crossing { family, index, target, .. } = *crossing;
     let (mut a, mut b) = crossing.bracket;
     let mut k = 0.5 * (a + b);
@@ -856,14 +1087,14 @@ mod tests {
                 }
             })
         });
-        let plate = mesh(&[GuidedLayer { elasticity, density: 1.0, thickness: 1.0 }], &[2], 1);
-        let shear = Family { components: [false, true, false], lower: Lower::Free };
+        let plate = mesh(&[GuidedLayer { elasticity, density: 1.0, thickness: 1.0 }], None, &[2], 1);
+        let shear = Family { components: [false, true, false], lower: Lower::Free, order: None, axis: false };
         let (top, end) = (2.0, 6.0);
-        let k = last_in_band(&Rule::new(), &plate, shear, end, top, None).unwrap();
+        let k = last_in_band(&Rules::new(), &plate, shear, end, top, None).unwrap();
         assert!(k <= 4.0 + 1e-9 && k > 4.0 - end / 128.0, "{k}");
         // Above a cutoff that the range does not reach there is none.
         let odd = Family { lower: Lower::Antisymmetric, ..shear };
-        assert_eq!(last_in_band(&Rule::new(), &plate, odd, end, 0.1, None).unwrap(), 0.0);
+        assert_eq!(last_in_band(&Rules::new(), &plate, odd, end, 0.1, None).unwrap(), 0.0);
     }
 
     /// Two soft layers beside one 10¹² times as stiff are still two materials, and two of one are one.

@@ -4417,11 +4417,17 @@ const GUIDED_LAYER: &[Field] = &[
 ];
 pub const SOLVE_GUIDED_WAVES: &[Field] = &[
     rows_up_to("layers", "Layers", GUIDED_LAYER, fieldcraft_solver::guided::MAX_LAYERS)
-        .help("The plate's layers, from the bottom face to the top one, perfectly bonded.")
+        .help("The plate's layers, from the bottom face to the top one, perfectly bonded; a pipe's from the inside out.")
         .req()
         .non_empty(),
     above_zero("max_frequency", "Highest frequency", D::Hertz).help("The curves run up to this frequency.").req(),
-    num("direction", "Wave direction", D::Degree).help("From the plate's x axis to the direction the wave travels in.").def("0"),
+    num("inner_radius", "Inner radius", D::Length)
+        .help("Of a pipe, whose wall the layers are; 0 for a solid rod, empty for a flat plate.")
+        .hint("a flat plate"),
+    int("order", "Waves round", 0, fieldcraft_solver::guided::MAX_ORDER as i64)
+        .help("In a pipe or a rod, list the waves with 0 to this many whole waves round the circumference.")
+        .hint("3"),
+    num("direction", "Wave direction", D::Degree).help("From the plate's x axis to the direction the wave travels in; not of a pipe.").def("0"),
     above_zero("frequency", "List waves at", D::Hertz).help("Also list every wave at this frequency; none when empty."),
     int("points", "Wavenumber steps", 2, fieldcraft_solver::guided::MAX_POINTS as i64)
         .help("Even steps of the wavenumber along the curves.")

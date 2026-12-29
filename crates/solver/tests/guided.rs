@@ -1,8 +1,9 @@
 //! Guided waves of plates against closed forms: the Rayleigh–Lamb and shear-horizontal frequency
 //! equations, the bending wave of a thin plate, the shear waves of two bonded layers, and the slow
-//! in-plane waves of a laminate.
+//! in-plane waves of a laminate. Of rods and pipes: the Pochhammer–Chree equation, the cut-offs of a
+//! rod, the speed of a bar and its bending, and the plate a wide pipe is.
 //!
-//! K. F. Graff, *Wave Motion in Elastic Solids*, Dover 1991, ch. 8; J. D. Achenbach, *Wave
+//! K. F. Graff, *Wave Motion in Elastic Solids*, Dover 1991, ch. 3 and 8; J. D. Achenbach, *Wave
 //! Propagation in Elastic Solids*, North-Holland 1973, ch. 6; R. M. Jones, *Mechanics of Composite
 //! Materials*, 2nd ed., Taylor & Francis 1999, ch. 4.
 
@@ -10,7 +11,7 @@ use std::f64::consts::PI;
 
 use fieldcraft_fem::material::{Elasticity, isotropic, orthotropic};
 use fieldcraft_solver::guided::rotated;
-use fieldcraft_solver::{Error, GuidedInput, GuidedLayer, GuidedPoint, GuidedResult, solve_guided_waves};
+use fieldcraft_solver::{Error, GuidedInput, GuidedLayer, GuidedPipe, GuidedPoint, GuidedResult, solve_guided_waves};
 
 const YOUNG: f64 = 70e9;
 const POISSON: f64 = 0.33;
@@ -32,7 +33,7 @@ fn speeds() -> (f64, f64) {
 }
 
 fn input(layers: &[GuidedLayer], max_frequency: f64) -> GuidedInput {
-    GuidedInput { layers: layers.to_vec(), max_frequency, points: 24, max_branches: 200, frequency: None }
+    GuidedInput { layers: layers.to_vec(), pipe: None, max_frequency, points: 24, max_branches: 200, frequency: None }
 }
 
 fn branch<'a>(r: &'a GuidedResult, name: &str) -> &'a [GuidedPoint] {
@@ -381,4 +382,170 @@ fn bad_input_is_refused() {
     assert!(matches!(refused(&|i| i.max_frequency = 1e300), Error::Limit(_)));
     assert!(matches!(refused(&|i| i.layers[0].thickness = 1e3), Error::Limit(_)));
     assert!(matches!(refused(&|i| (i.layers[0].elasticity[0][4], i.layers[0].elasticity[4][0]) = (1e9, 1e9)), Error::NotSupported(_)));
+}
+
+fn pipe(inner_radius: f64, max_order: u32, layers: &[GuidedLayer], max_frequency: f64) -> GuidedInput {
+    GuidedInput { pipe: Some(GuidedPipe { inner_radius, max_order }), ..input(layers, max_frequency) }
+}
+
+/// J₀(√x) and J₁(√x)/√x, real for either sign of x, by their power series.
+fn bessel(x: f64) -> (f64, f64) {
+    let (mut term, mut zero, mut one) = (1.0, 0.0, 0.0);
+    for m in 0..60 {
+        let m = f64::from(m);
+        zero += term;
+        one += 0.5 * term / (m + 1.0);
+        term *= -0.25 * x / ((m + 1.0) * (m + 1.0));
+    }
+    (zero, one)
+}
+
+/// The Pochhammer–Chree equation of the longitudinal waves of [`plate`]'s material in a rod of radius
+/// [`THICKNESS`], free of poles: zero on a branch (Achenbach 1973, §6.11).
+fn pochhammer(frequency: f64, k: f64) -> f64 {
+    let (cl, ct) = speeds();
+    let omega = 2.0 * PI * frequency * THICKNESS;
+    let kk = (k * THICKNESS).powi(2);
+    let (p, q) = ((omega / cl).powi(2) - kk, (omega / ct).powi(2) - kk);
+    let ((p0, p1), (q0, q1)) = (bessel(p), bessel(q));
+    2.0 * p * (q + kk) * p1 * q1 - (q - kk).powi(2) * p0 * q1 - 4.0 * kk * p * p1 * q0
+}
+
+/// The longitudinal waves of a rod are roots of Pochhammer and Chree's equation, its first torsional
+/// wave is the shear wave at every frequency, and the cut-offs are the roots of Bessel functions:
+/// J₂ (torsion), J₁ and J₁′, J₂′ (axial shear of 0, 1 and 2 waves round), and
+/// x J₀(x) = (1 − 2ν)/(1 − ν) J₁(x), x = ωa/c_L (the rod breathing).
+#[test]
+fn a_rod_follows_pochhammer_and_chree() {
+    let (cl, ct) = speeds();
+    let unit = ct / (2.0 * PI * THICKNESS);
+    let r = solve_guided_waves(&pipe(0.0, 2, &[plate()], 6.0 * unit)).unwrap();
+    assert!(!r.symmetric && !r.coupled && r.more_orders);
+    let mut checked = 0;
+    for b in r.branches.iter().filter(|b| b.name.starts_with('L')) {
+        for p in b.points.iter().filter(|p| p.wavenumber > 0.0) {
+            let (low, high) = (pochhammer(p.frequency * (1.0 - 1e-5), p.wavenumber), pochhammer(p.frequency * (1.0 + 1e-5), p.wavenumber));
+            assert!(low * high <= 0.0, "{} at k = {}: {} Hz is no root ({low:e}, {high:e})", b.name, p.wavenumber, p.frequency);
+            checked += 1;
+        }
+    }
+    assert!(checked > 30, "{checked}");
+    for p in branch(&r, "T(0,1)").iter().filter(|p| p.wavenumber > 0.0) {
+        close(p.phase_velocity.unwrap(), ct, 1e-6, "T(0,1)");
+        close(p.group_velocity.unwrap(), ct, 1e-5, "T(0,1)");
+    }
+    let cutoff = |name: &str| r.branches.iter().find(|b| b.name == name).unwrap_or_else(|| panic!("no branch {name}")).cutoff / unit;
+    let breathing = {
+        let ratio = (1.0 - 2.0 * POISSON) / (1.0 - POISSON);
+        let miss = |x: f64| bessel(x * x).0 - ratio * bessel(x * x).1;
+        let (mut a, mut b) = (1.0, 3.0);
+        assert!(miss(a) > 0.0 && miss(b) < 0.0);
+        for _ in 0..60 {
+            let middle = 0.5 * (a + b);
+            if miss(middle) > 0.0 { a = middle } else { b = middle }
+        }
+        a * cl / ct
+    };
+    close(cutoff("T(0,2)"), 5.135_622_3, 1e-5, "torsion");
+    close(cutoff("L(0,2)"), 3.831_706_0, 1e-5, "axial shear");
+    close(cutoff("L(0,3)"), breathing, 1e-5, "breathing");
+    close(cutoff("F(1,2)"), 1.841_183_8, 1e-5, "axial shear, one wave round");
+    close(cutoff("F(2,2)"), 3.054_236_9, 1e-5, "axial shear, two waves round");
+}
+
+/// Long waves of a rod and of a pipe: the bar's √(E/ρ), and its bending ω = k² √(EI/ρA).
+#[test]
+fn long_waves_of_rods_and_pipes_are_a_bars() {
+    let bar = (YOUNG / DENSITY).sqrt();
+    for (inner, outer) in [(0.0, THICKNESS), (3.0 * THICKNESS, 4.0 * THICKNESS)] {
+        let r = solve_guided_waves(&pipe(inner, 1, &[plate()], 2e3)).unwrap();
+        assert!(!r.more_orders);
+        let last = |name: &str| *branch(&r, name).last().unwrap();
+        close(last("L(0,1)").phase_velocity.unwrap(), bar, 1e-4, "the bar's speed");
+        let bending = last("F(1,1)");
+        let gyration = 0.5 * f64::hypot(inner, outer);
+        close(2.0 * PI * bending.frequency, bending.wavenumber.powi(2) * gyration * bar, 2e-2, "the bar's bending");
+        close(bending.group_velocity.unwrap(), 2.0 * bending.phase_velocity.unwrap(), 2e-2, "bending energy goes twice as fast");
+        assert_eq!(r.branches.len(), 3, "{:?}", r.branches.iter().map(|b| &b.name).collect::<Vec<_>>());
+    }
+}
+
+/// The wall of a pipe a thousand times as wide as it is thick is a plate: torsion is its
+/// shear-horizontal waves.
+#[test]
+fn a_wide_pipe_is_a_plate() {
+    let flat = solve_guided_waves(&input(&[plate()], 4e6)).unwrap();
+    let round = solve_guided_waves(&pipe(1e3 * THICKNESS, 0, &[plate()], 4e6)).unwrap();
+    let mut lamb: Vec<f64> = flat.branches.iter().filter(|b| !b.name.starts_with("SH")).map(|b| b.cutoff).collect();
+    let mut long: Vec<f64> = round.branches.iter().filter(|b| b.name.starts_with('L')).map(|b| b.cutoff).collect();
+    lamb.sort_by(f64::total_cmp);
+    long.sort_by(f64::total_cmp);
+    assert_eq!(lamb.len(), long.len());
+    // The ring's own breathing is where the plate only moves as a whole.
+    for (a, b) in lamb.iter().zip(&long).skip(2) {
+        close(*b, *a, 1e-4, "a cut-off");
+    }
+    for (i, name) in ["SH0", "SH1", "SH2"].iter().enumerate() {
+        let (a, b) = (branch(&flat, name).last().unwrap(), branch(&round, &format!("T(0,{})", i + 1)).last().unwrap());
+        close(b.wavenumber, a.wavenumber, 1e-4, name);
+    }
+}
+
+/// Cutting the wall into its own material changes nothing; a wrap turned the other way swaps the
+/// waves that wind one way with those that wind the other.
+#[test]
+fn a_wrapped_pipe_tells_the_ways_round_apart() {
+    let whole = solve_guided_waves(&pipe(2e-3, 1, &[plate()], 1e6)).unwrap();
+    let half = GuidedLayer { thickness: THICKNESS / 2.0, ..plate() };
+    let cut = solve_guided_waves(&pipe(2e-3, 1, &[half; 2], 1e6)).unwrap();
+    assert_eq!(whole.branches.len(), cut.branches.len());
+    for a in &whole.branches {
+        close(branch(&cut, &a.name).last().unwrap().wavenumber, a.points.last().unwrap().wavenumber, 1e-4, &a.name);
+    }
+
+    let wrapped = |angle: f64| solve_guided_waves(&pipe(3e-3, 1, &[layer(rotated(&ply(), angle), 1600.0, 1e-3)], 3e5)).unwrap();
+    let (left, right) = (wrapped(0.5), wrapped(-0.5));
+    assert!(left.coupled && left.branches.iter().any(|b| b.name == "M(0,1)"));
+    let last = |r: &GuidedResult, name: &str| branch(r, name).last().unwrap().wavenumber;
+    close(last(&left, "F(1,1)"), last(&right, "F(-1,1)"), 1e-6, "the mirrored wrap");
+    close(last(&left, "F(-1,1)"), last(&right, "F(1,1)"), 1e-6, "the mirrored wrap");
+    assert!((last(&left, "F(1,1)") / last(&left, "F(-1,1)") - 1.0).abs() > 1e-3);
+}
+
+/// A wave of a wrapped pipe that dips into the range and leaves it again is looked at where it leaves: one
+/// element, enough for the others, moves its frequency there by 8·10⁻⁶ of the highest.
+#[test]
+fn a_wave_that_is_in_the_range_for_a_while_is_looked_at() {
+    let r = solve_guided_waves(&pipe(3e-3, 2, &[layer(rotated(&ply(), 0.4), 1600.0, 1e-3)], 26_235.565716841)).unwrap();
+    assert!(branch(&r, "F(-2,1)").iter().all(|p| p.wavenumber > 50.0));
+    assert!(r.elements > 1 && r.mesh_change <= 1e-6, "{} {}", r.elements, r.mesh_change);
+}
+
+/// A wave of a pipe wrapped at 45° with a cloth soft in shear leaves the range at a wavenumber of 10.4 and comes back into
+/// it between 89.5 and 100.2, past the end of every other wave's range: the sweep runs on to there, although the cloth's
+/// couplings cancel and the pipe's twist is apart from its other waves.
+#[test]
+fn a_wave_that_comes_back_into_the_range_is_found() {
+    let mut d = [[0.0; 6]; 6];
+    for (i, c) in [1e12, 1e12, 1e12, 1e6, 1e12, 1e12].into_iter().enumerate() {
+        d[i][i] = c;
+    }
+    let frequency = 1_006.584_242_089_740_8;
+    let cloth = layer(rotated(&d, PI / 4.0), 1000.0, 1e-3);
+    let r = solve_guided_waves(&GuidedInput { points: 100, frequency: Some(frequency), ..pipe(10e-3, 2, &[cloth], frequency) }).unwrap();
+    assert!(!r.coupled);
+    let mut found: Vec<f64> = r.at_frequency.iter().filter(|(name, _)| name == "L(0,1)").map(|(_, p)| p.wavenumber).collect();
+    found.sort_by(f64::total_cmp);
+    assert_eq!(found.len(), 3, "{found:?}");
+    for (got, want) in found.iter().zip([10.417, 89.528, 100.153]) {
+        close(*got, want, 1e-3, "wavenumber");
+    }
+}
+
+#[test]
+fn a_pipe_that_is_none_is_refused() {
+    let run = |inner: f64, order: u32| solve_guided_waves(&pipe(inner, order, &[plate()], 1e5));
+    for (inner, order) in [(-1e-3, 1), (f64::NAN, 1), (f64::INFINITY, 1), (2e4 * THICKNESS, 1), (1e-3, 51), (1e-3, u32::MAX)] {
+        assert!(matches!(run(inner, order), Err(Error::Invalid(_))), "{inner} {order}");
+    }
 }
