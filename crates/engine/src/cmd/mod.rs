@@ -69,6 +69,7 @@ pub(crate) mod relax;
 mod render;
 pub mod replace;
 pub(crate) mod results;
+mod samples;
 pub(crate) mod seeds;
 mod shell;
 pub(crate) mod sizes;
@@ -335,6 +336,8 @@ pub static ALL: &[CommandSpec] = &[
     solve::SETTINGS,
     solve::FLUID,
     solve::OUTLET_REFLECTION,
+    samples::SAMPLE,
+    samples::FAILURE_RATE,
     solve::PROBE,
     results::DEFORMED,
     results::CONTOUR,

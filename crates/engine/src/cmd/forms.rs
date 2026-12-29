@@ -4409,6 +4409,82 @@ pub const SOLVE_HISTORY: &[Field] = &[
         .help("Nonlinear static steps: the sets whose mean displacement and reaction sum to give per frame; the boundary-condition sets when none."),
     int("node", "Node", 1, 4_294_967_295).help("Nonlinear static steps: a node whose displacement to give per frame."),
 ];
+const SAMPLE_LOW: Field = num("low", "Lowest", D::None).help("The input's lowest value, in its own unit.").req();
+const SAMPLE_HIGH: Field = num("high", "Highest", D::None).help("The input's highest value, in its own unit.").req();
+const SAMPLE_SEED: Field = int("seed", "Seed", 0, 9_007_199_254_740_991).help("Any whole number: the same seed draws the same samples.").req();
+const SAMPLE_COUNT: Field = int("count", "Samples", 1, 100_000).help("How many samples to draw; more keep the first ones as they are.").req();
+const SAMPLE_INPUTS: Field = rows_up_to(
+    "inputs",
+    "Inputs",
+    &[
+        text("name", "Name").help("The input's name; its values follow from it.").req(),
+        text("unit", "Unit").help("The unit its numbers are in, kept as text and never converted."),
+        variants(
+            "distribution",
+            "Distribution",
+            &[
+                variant("uniform", "Uniform", &[SAMPLE_LOW, SAMPLE_HIGH]),
+                variant(
+                    "triangular",
+                    "Triangular",
+                    &[SAMPLE_LOW, num("mode", "Most likely", D::None).help("The most likely value, within the bounds.").req(), SAMPLE_HIGH],
+                ),
+                variant(
+                    "normal",
+                    "Normal, cut",
+                    &[
+                        num("mean", "Mean", D::None).help("The mean before the bounds cut the distribution.").req(),
+                        above_zero("deviation", "Standard deviation", D::None).help("The standard deviation before the bounds cut it.").req(),
+                        SAMPLE_LOW,
+                        SAMPLE_HIGH,
+                    ],
+                ),
+            ],
+        )
+        .help("How the input's values scatter between its bounds.")
+        .req(),
+    ],
+    20,
+)
+.help("The uncertain inputs, independent of each other.")
+.req();
+pub const STUDY_SAMPLE: &[Field] = &[
+    SAMPLE_SEED,
+    SAMPLE_COUNT,
+    SAMPLE_INPUTS,
+    path("path", "CSV file", true).help("Also write the samples as a CSV file: the id, then a column per input."),
+];
+pub const STUDY_FAILURE_RATE: &[Field] = &[
+    either(
+        "limit",
+        "Requirement",
+        &[
+            num("at_most", "At most", D::None).help("A passing value is this or less, in the results' own unit."),
+            num("at_least", "At least", D::None).help("A passing value is this or more, in the results' own unit."),
+        ],
+    )
+    .help("What a passing sample's value keeps.")
+    .req(),
+    rows_up_to(
+        "results",
+        "Results",
+        &[
+            int("id", "Sample", 0, 9_007_199_254_740_991).help("The sample's id.").req(),
+            choice("status", "Status", &[("solved", "Solved"), ("not_converged", "Did not converge"), ("invalid", "Invalid inputs")])
+                .help("Whether the sample was solved; one that was not is never a pass.")
+                .def("\"solved\""),
+            num("value", "Value", D::None).help("The solved sample's value the requirement is on."),
+            list("values", "Solved with", &num("", "Input", D::None).help("An input's value, in its own unit."), 20)
+                .help("The inputs it was solved with, in the sample's order: checked against what was drawn."),
+        ],
+        100_000,
+    )
+    .help("One row per sample with a result, in any order.")
+    .req(),
+    group("sample", "Random sample", &[SAMPLE_SEED, SAMPLE_COUNT, SAMPLE_INPUTS])
+        .help("What study.sample was given. Without it the results are a chosen table and the rate gets no limits."),
+    between("confidence", "Confidence", D::None, 0.0, 1.0).help("The confidence of each one-sided limit.").def("0.95"),
+];
 const OMEGA: Field = above("", "Angular frequency", D::None, 0.0, std::f64::consts::PI).help("Radians per lattice step, above 0 and at most π.");
 pub const OUTLET_REFLECTION: &[Field] = &[
     above("sigma", "Relaxation σ", D::None, 0.0, 1.0)

@@ -968,6 +968,8 @@ pub static CATALOGUE: &[Capability] = &[
             "solve.fluid",
             "solve.settings",
             "solve.outlet_reflection",
+            "study.sample",
+            "study.failure_rate",
             "solve.psd",
             "solve.cavity",
             "solve.driven",
