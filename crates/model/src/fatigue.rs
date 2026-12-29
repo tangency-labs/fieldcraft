@@ -255,6 +255,109 @@ impl MeanStress {
     }
 }
 
+/// How damage is read at and below the knee of the S-N curve, in place of the material's own
+/// endurance limit (no damage there). The knee is a fully reversed stress amplitude: the
+/// material's endurance limit, or `knee` for materials that state none. The rule is read at the
+/// equivalent amplitude, after the mean stress correction. A `cutoff` is an amplitude below the
+/// knee at and below which there is no damage after all; `source` notes where the choice comes from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum BelowKnee {
+    /// No damage at or below the knee.
+    Cutoff {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        knee: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+    },
+    /// The curve goes on with the slope it has above the knee.
+    Continue {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        knee: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cutoff: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+    },
+    /// A second branch from the knee with the inverse slope `exponent`:
+    /// N = N_knee (σ_knee/σ)^exponent.
+    SecondSlope {
+        exponent: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        knee: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cutoff: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+    },
+}
+
+impl BelowKnee {
+    /// The largest inverse slope exponent taken: a cap on hostile input.
+    pub const MAX_EXPONENT: f64 = 1000.0; // unit-factors: a cap on an exponent, not a conversion
+
+    pub fn id(&self) -> &'static str {
+        match self {
+            BelowKnee::Cutoff { .. } => "cutoff",
+            BelowKnee::Continue { .. } => "continue",
+            BelowKnee::SecondSlope { .. } => "second_slope",
+        }
+    }
+
+    /// The knee's amplitude, where the assessment states it.
+    pub fn knee(&self) -> Option<f64> {
+        match self {
+            BelowKnee::Cutoff { knee, .. } | BelowKnee::Continue { knee, .. } | BelowKnee::SecondSlope { knee, .. } => *knee,
+        }
+    }
+
+    /// The amplitude at and below which there is no damage, under a rule that has damage below
+    /// the knee.
+    pub fn cutoff(&self) -> Option<f64> {
+        match self {
+            BelowKnee::Cutoff { .. } => None,
+            BelowKnee::Continue { cutoff, .. } | BelowKnee::SecondSlope { cutoff, .. } => *cutoff,
+        }
+    }
+
+    pub fn source(&self) -> Option<&str> {
+        match self {
+            BelowKnee::Cutoff { source, .. } | BelowKnee::Continue { source, .. } | BelowKnee::SecondSlope { source, .. } => source.as_deref(),
+        }
+    }
+
+    /// Its stresses, to convert.
+    pub fn stresses_mut(&mut self) -> impl Iterator<Item = &mut f64> {
+        let (knee, cutoff) = match self {
+            BelowKnee::Cutoff { knee, .. } => (knee.as_mut(), None),
+            BelowKnee::Continue { knee, cutoff, .. } | BelowKnee::SecondSlope { knee, cutoff, .. } => (knee.as_mut(), cutoff.as_mut()),
+        };
+        knee.into_iter().chain(cutoff)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if let Some(k) = self.knee() {
+            positive("the knee's stress amplitude `knee`", k)?;
+        }
+        if let Some(c) = self.cutoff() {
+            positive("the stress amplitude `cutoff`", c)?;
+            if self.knee().is_some_and(|k| c >= k) {
+                return Err(Error::Invalid("the `cutoff` must be below the `knee`".into()));
+            }
+        }
+        if let BelowKnee::SecondSlope { exponent, .. } = self {
+            positive("the inverse slope `exponent` below the knee", *exponent)?;
+            if *exponent > Self::MAX_EXPONENT {
+                return Err(Error::Invalid(format!("the inverse slope exponent {exponent} is above {}", Self::MAX_EXPONENT)));
+            }
+        }
+        if self.source().is_some_and(|s| s.chars().count() > MAX_SOURCE) {
+            return Err(Error::Invalid(format!("the `source` note is longer than {MAX_SOURCE} characters")));
+        }
+        Ok(())
+    }
+}
+
 /// A fatigue assessment of one linear static step.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -270,6 +373,10 @@ pub struct FatigueAssessment {
     /// does not yield, to the mean too). 1 (the default) leaves the stresses as solved.
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub stress_factor: f64,
+    /// How damage is read below the knee of the curve; `None` (the default) reads each material as
+    /// it is: no damage at or below its endurance limit, the curve going on where it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub below_knee: Option<BelowKnee>,
 }
 
 impl FatigueAssessment {
@@ -281,6 +388,9 @@ impl FatigueAssessment {
         positive("the stress factor", self.stress_factor)?;
         if self.stress_factor > Self::MAX_STRESS_FACTOR {
             return Err(Error::Invalid(format!("the stress factor {} is above {}", self.stress_factor, Self::MAX_STRESS_FACTOR)));
+        }
+        if let Some(rule) = &self.below_knee {
+            rule.validate().map_err(|e| context("the rule", "below_knee", e))?;
         }
         Ok(())
     }
@@ -399,6 +509,43 @@ mod tests {
         let a = assessment(block.clone()).unwrap();
         assert!(a.loading.repeats());
         assert_eq!(serde_json::to_value(&a.loading).unwrap(), block);
+    }
+
+    #[test]
+    fn a_rule_below_the_knee_is_kept_and_checked() {
+        let with = |rule: serde_json::Value| -> serde_json::Result<FatigueAssessment> {
+            let loading = json!({"type": "stress_ratio", "ratio": -1.0});
+            serde_json::from_value(json!({"loading": loading, "measure": "signed_von_mises", "mean_stress": "none", "below_knee": rule}))
+        };
+        for rule in [
+            json!({"type": "cutoff"}),
+            json!({"type": "continue", "knee": 100.0, "cutoff": 20.0}),
+            json!({"type": "second_slope", "exponent": 5.0, "source": "2k - 1"}),
+        ] {
+            let a = with(rule.clone()).unwrap();
+            a.validate().unwrap();
+            assert_eq!(a.below_knee.as_ref().map(|b| b.id()), rule["type"].as_str());
+            assert_eq!(serde_json::to_value(&a).unwrap()["below_knee"], rule);
+        }
+        for bad in [
+            json!({"type": "continue", "knee": 0}),
+            json!({"type": "continue", "knee": 100, "cutoff": 100}),
+            json!({"type": "continue", "cutoff": -1}),
+            json!({"type": "second_slope", "exponent": 0}),
+            json!({"type": "second_slope", "exponent": -3}),
+            json!({"type": "second_slope", "exponent": 1e9}),
+            json!({"type": "cutoff", "source": "x".repeat(MAX_SOURCE + 1)}),
+        ] {
+            assert!(with(bad.clone()).unwrap().validate().is_err(), "{bad}");
+        }
+        for bad in [
+            json!({"type": "second_slope"}),
+            json!({"type": "cutoff", "cutoff": 20}),
+            json!({"type": "continue", "exponent": 3}),
+            json!({"type": "haibach"}),
+        ] {
+            assert!(with(bad.clone()).is_err(), "{bad}");
+        }
     }
 
     #[test]

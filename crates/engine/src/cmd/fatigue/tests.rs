@@ -616,6 +616,64 @@ fn a_table_of_counted_cycles_gives_miners_sum() {
     assert!(values(&s, Field::FatigueDamage).iter().all(|d| close(*d, 10.0 / n, 1e-9)));
 }
 
+/// #1901 on the solved bar, through the commands: the three rules below a knee of 100 MPa at 10⁶
+/// cycles, 10⁵ cycles at 50 MPa, compared by results.fatigue without touching the material or
+/// the assessment, then set in the assessment and drawn. By hand 0, 0.0125 and 0.003125.
+#[test]
+fn rules_below_the_knee_compare_on_one_solved_step() {
+    let mut s = Session::default();
+    bar(&mut s);
+    give_data(&mut s, None);
+    let points = json!([{"cycles": 1e3, "amplitude": 1000}, {"cycles": 1e6, "amplitude": 100}]);
+    let data = json!({"curve": {"type": "table", "points": points}, "endurance_limit": 100});
+    s.execute("model.material.fatigue", &json!({"name": "Steel", "fatigue": data})).unwrap();
+    // The bar is at 200 MPa: a quarter of its load is 50.
+    let loading = json!({"type": "counted", "cycles": [{"min": -0.25, "max": 0.25, "count": 1e5}]});
+    assess(&mut s, loading.clone(), "none");
+    let before = s.model.clone();
+    let own = s.execute("results.fatigue", &json!({"step": "Pull"})).unwrap();
+    assert!(own.get("below_knee").is_none() && own["min_safety_factor"]["value"].as_f64().is_some_and(|n| close(n, 2.0, 1e-9)), "{own}");
+    let second = json!({"type": "second_slope", "exponent": 5, "cutoff": 20, "source": "Haibach 1970"});
+    for (rule, damage, below) in
+        [(json!({"type": "cutoff"}), 0.0, None), (json!({"type": "continue"}), 0.0125, Some(3.0)), (second.clone(), 0.003125, Some(5.0))]
+    {
+        let r = s.execute("results.fatigue", &json!({"step": "Pull", "below_knee": rule})).unwrap();
+        assert_eq!(r["below_knee"]["rule"], rule["type"], "{r}");
+        let k = &r["below_knee"]["materials"][0];
+        assert!(close(k["knee"].as_f64().unwrap(), 100.0, 1e-9) && close(k["knee_cycles"].as_f64().unwrap(), 1e6, 1e-9), "{r}");
+        assert!(close(k["exponent_above"].as_f64().unwrap(), 3.0, 1e-9), "{r}");
+        assert!(k["exponent_below"].as_f64().zip(below).map_or(k["exponent_below"].is_null() && below.is_none(), |(a, b)| close(a, b, 1e-9)), "{r}");
+        if damage > 0.0 {
+            assert!(close(r["min_life"]["damage"].as_f64().unwrap(), damage, 1e-9), "{r}");
+            assert!(close(r["min_life"]["damage_below_knee"].as_f64().unwrap(), damage, 1e-9) && r["min_life"]["damage_above_knee"] == 0.0, "{r}");
+            assert!(r["min_safety_factor"].is_null() && r["warnings"].to_string().contains("no safety factor"), "{r}");
+        } else {
+            assert!(r["min_life"].is_null() && !r["min_safety_factor"].is_null(), "{r}");
+        }
+    }
+    let r = s.execute("results.fatigue", &json!({"step": "Pull", "below_knee": second})).unwrap();
+    assert_eq!(r["below_knee"]["source"], "Haibach 1970");
+    assert!(close(r["below_knee"]["materials"][0]["cutoff"].as_f64().unwrap(), 20.0, 1e-9), "{r}");
+    assert!(close(r["assessment"]["below_knee"]["cutoff"].as_f64().unwrap(), 20.0, 1e-9), "the reply is in display units: {r}");
+    assert_eq!(s.model, before, "comparing changes nothing");
+    // In the assessment, the fields follow it and the material keeps its data.
+    let set = |s: &mut Session, rule: Value| {
+        s.execute(
+            "model.fatigue.set",
+            &json!({"step": "Pull", "loading": loading, "measure": "signed_von_mises", "mean_stress": "none", "below_knee": rule}),
+        )
+    };
+    set(&mut s, second).unwrap();
+    assert!(values(&s, Field::FatigueDamage).iter().all(|d| close(*d, 0.003125, 1e-9)));
+    assert_eq!(s.model.material("Steel"), before.material("Steel"));
+    let e = field_values(&s.model, s.result("Pull").unwrap(), Field::FatigueSafetyFactor, Pick::default()).unwrap_err().to_string();
+    assert!(e.contains("below_knee"), "{e}");
+    // A rule that does not fit the material's data is refused by name when it is read.
+    let e = s.execute("results.fatigue", &json!({"step": "Pull", "below_knee": {"type": "continue", "knee": 80}})).unwrap_err().to_string();
+    assert!(e.contains("`Steel`") && e.contains("endurance limit"), "{e}");
+    assert!(set(&mut s, json!({"type": "second_slope", "exponent": -5})).is_err());
+}
+
 /// A path plot through nodes of infinite life marks them: the values are null (an infinite life
 /// has no interpolated number) and `infinite_life` is true there, so it is not read as outside
 /// the part (null in both `values` and `infinite_life`).

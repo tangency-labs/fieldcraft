@@ -19,6 +19,11 @@
 //!   A tabulated curve is a straight line between its points on log-log axes (Basquin's relation
 //!   piece by piece); beyond its ends the end segments are extended. Below the endurance limit the
 //!   life is infinite (the knee of a steel's curve).
+//! - **Below the knee** ([`Knee`]) an assessment may instead go on along the slope k₁ the curve has
+//!   above it, or along a second branch N = N_k (σ_k/σ)^k₂ from the knee, for small cycles that do
+//!   damage once larger ones have started it (E. Haibach, *Modifizierte lineare
+//!   Schadensakkumulations-Hypothese*, LBF Technische Mitteilung 50/70, Darmstadt, 1970, who takes
+//!   k₂ = 2k₁ − 1; E. Haibach, *Betriebsfestigkeit*, 3rd ed., Springer, 2006).
 //! - **Mean stress.** The equivalent fully reversed amplitude σ_ar a cycle of amplitude σ_a and
 //!   mean σ_m > 0 is read at (Dowling, chapter 9; J. A. Bannantine, J. J. Comer, J. L. Handrock,
 //!   *Fundamentals of Metal Fatigue Analysis*, Prentice Hall, 1990, chapter 2): Goodman
@@ -51,7 +56,7 @@
 //! - **Damage.** The Palmgren–Miner linear rule, D = Σ nᵢ/Nᵢ, failure at D = 1: M. A. Miner,
 //!   *Cumulative damage in fatigue*, J. Appl. Mech. 12 (1945) A159–A164.
 
-use fieldcraft_model::{Fatigue, MeanStress, SnCurve, Strength, StressMeasure};
+use fieldcraft_model::{BelowKnee, Fatigue, MeanStress, SnCurve, Strength, StressMeasure};
 
 use crate::{Error, Result, principal, von_mises};
 
@@ -276,9 +281,95 @@ pub fn life(f: &Fatigue, amplitude: f64) -> Life {
 pub struct Properties {
     pub fatigue: Fatigue,
     pub strength: Option<Strength>,
+    /// How the life is read below the curve's knee, where the assessment says so.
+    pub knee: Option<Knee>,
 }
 
+/// The knee of an S-N curve and how the life goes on below it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Knee {
+    /// The fully reversed stress amplitude of the knee, and the curve's life there.
+    pub amplitude: f64,
+    pub cycles: f64,
+    /// The inverse slope exponent k₁ of the curve just above the knee: N ∝ σ^(−k₁).
+    pub above: f64,
+    /// The exponent at and below the knee, N = `cycles` (`amplitude`/σ)^`below`; `None`: no damage.
+    pub below: Option<f64>,
+    /// The amplitude at and below which there is no damage after all.
+    pub cutoff: Option<f64>,
+}
+
+/// A knee stated by the assessment is the material's endurance limit when it is within this
+/// fraction of it (the same number typed in two units).
+const SAME_KNEE: f64 = 1e-9; // unit-factors: relative to the endurance limit
+
 impl Properties {
+    /// A material's data, read below the knee by `rule`; the error says why the rule does not
+    /// fit the data.
+    pub fn with_rule(fatigue: &Fatigue, strength: Option<Strength>, rule: &BelowKnee) -> std::result::Result<Properties, String> {
+        let amplitude = match (rule.knee(), fatigue.endurance_limit) {
+            (Some(k), Some(e)) if (k - e).abs() > SAME_KNEE * e => {
+                return Err("the assessment's `knee` is not the material's endurance limit: leave `knee` out to use the material's".into());
+            }
+            (_, Some(e)) => e,
+            (Some(k), None) => k,
+            (None, None) => return Err("it has no endurance limit to take as the knee: give the assessment's rule below the knee a `knee`".into()),
+        };
+        let at_knee = Fatigue { endurance_limit: Some(amplitude), ..fatigue.clone() };
+        at_knee.validate().map_err(|_| {
+            "the `knee` is not on its S-N curve: it lies below the curve's amplitude at the short-life end and, for a table, not above the last point".to_string()
+        })?;
+        if rule.cutoff().is_some_and(|c| c >= amplitude) {
+            return Err("the `cutoff` is not below the knee".into());
+        }
+        let open = Fatigue { endurance_limit: None, ..fatigue.clone() };
+        let above = match &fatigue.curve {
+            SnCurve::Basquin { exponent, .. } => -1.0 / exponent,
+            SnCurve::Table { points } => match points.as_slice() {
+                [.., a, b] => libm::log(b.cycles / a.cycles) / log_ratio(a.amplitude, b.amplitude),
+                _ => f64::NAN,
+            },
+        };
+        let cycles = life(&open, amplitude).cycles;
+        if !(cycles.is_finite() && cycles > MIN_LIFE && above.is_finite() && above > 0.0) {
+            return Err("its S-N curve gives no finite fatigue life at the knee".into());
+        }
+        let below = match rule {
+            BelowKnee::Cutoff { .. } => None,
+            BelowKnee::Continue { .. } => Some(above),
+            BelowKnee::SecondSlope { exponent, .. } => Some(*exponent),
+        };
+        // A stress below the knee does damage now, so the material has no endurance limit.
+        let fatigue = if below.is_some() { open } else { at_knee };
+        Ok(Properties { fatigue, strength, knee: Some(Knee { amplitude, cycles, above, below, cutoff: rule.cutoff() }) })
+    }
+
+    /// The life at the equivalent fully reversed amplitude `amplitude` (≥ 0): the curve's
+    /// ([`life`]), or at and below the knee what its rule gives.
+    pub fn life(&self, amplitude: f64) -> Life {
+        match self.knee {
+            Some(k) if amplitude <= k.amplitude => {
+                let cycles = match k.below {
+                    Some(exponent) if amplitude > 0.0 && k.cutoff.is_none_or(|c| amplitude > c) => {
+                        if amplitude == k.amplitude {
+                            k.cycles
+                        } else {
+                            // In logarithms: the ratio of a tiny amplitude to the knee can overflow
+                            // before the exponent is taken. Nearby amplitudes take `log_ratio`'s
+                            // log1p, which keeps the digits the difference of two logarithms loses.
+                            let near = k.amplitude < 2.0 * amplitude && amplitude < 2.0 * k.amplitude;
+                            let log_knee = if near { log_ratio(k.amplitude, amplitude) } else { libm::log(k.amplitude) - libm::log(amplitude) };
+                            libm::exp(libm::log(k.cycles) + exponent * log_knee)
+                        }
+                    }
+                    _ => f64::INFINITY,
+                };
+                Life { cycles, static_failure: false, extrapolated: false }
+            }
+            _ => life(&self.fatigue, amplitude),
+        }
+    }
+
     /// The ultimate tensile strength S_u, where the material states one.
     pub fn ultimate(&self) -> Option<f64> {
         self.strength.and_then(|s| s.ultimate)
@@ -384,6 +475,9 @@ pub struct Point {
     pub static_failure: bool,
     /// Some cycle was read on an extended end segment of a tabulated curve.
     pub extrapolated: bool,
+    /// The cycles' damage above the knee, and at and below it, where the assessment states a rule
+    /// there ([`Knee`]); their sum is `damage`, save where a static failure raises that.
+    pub branches: Option<[f64; 2]>,
 }
 
 impl Point {
@@ -432,6 +526,7 @@ pub fn assess(
         equivalent: -1.0,
         static_failure: false,
         extrapolated: false,
+        branches: f.knee.map(|_| [0.0; 2]),
     };
     // A steady load: one cycle of no range at its load factor, counted no times (no damage).
     let steady = [Cycle { range: 0.0, mean: 0.5 * (extent.0 + extent.1), count: 0.0 }];
@@ -440,10 +535,13 @@ pub fn assess(
         let amplitude = stress_factor * 0.5 * c.range * m.abs();
         let mean = stress_factor * if tie { (c.mean * m).abs() } else { c.mean * m };
         let (equivalent, life) = match equivalent_amplitude(f, correction, amplitude, mean)? {
-            Some(e) => (e, life(&f.fatigue, e)),
+            Some(e) => (e, f.life(e)),
             None => (f64::INFINITY, Life { cycles: MIN_LIFE, static_failure: true, extrapolated: false }),
         };
         out.damage += c.count / life.cycles;
+        if let (Some([above, below]), Some(k)) = (out.branches.as_mut(), f.knee) {
+            *(if equivalent <= k.amplitude { below } else { above }) += c.count / life.cycles;
+        }
         out.static_failure |= life.static_failure;
         out.extrapolated |= life.extrapolated;
         if let (Some(n), Some(worst)) = (safety_factor(f, correction, amplitude, mean)?, out.safety_factor.as_mut()) {
@@ -495,6 +593,85 @@ mod tests {
         Properties {
             fatigue: Fatigue { curve: SnCurve::Basquin { coefficient: 1000.0, exponent: -0.1 }, endurance_limit: endurance },
             strength: Some(STRENGTH),
+            knee: None,
+        }
+    }
+
+    /// #1901's synthetic knee: 100 MPa at 10⁶ cycles with an inverse slope of 3 above it (a table
+    /// from 1000 MPa at 10³), and 10⁵ fully reversed cycles at 50 MPa. By hand: no damage with a
+    /// cutoff; N = 8·10⁶ and D = 0.0125 on the same slope; N = 32·10⁶ and D = 0.003125 on a
+    /// second branch of slope 5. At the knee both give 10⁶ cycles, the cutoff none.
+    #[test]
+    fn the_rule_below_the_knee_gives_the_damage_by_hand() {
+        let points = vec![SnPoint { cycles: 1e3, amplitude: 1000.0 }, SnPoint { cycles: 1e6, amplitude: 100.0 }];
+        let table = Fatigue { curve: SnCurve::Table { points: points.clone() }, endurance_limit: Some(100.0) };
+        // The same curve in reversals: b = −1/3, σ_f′ = 100 (2·10⁶)^(1/3).
+        let basquin = SnCurve::Basquin { coefficient: 100.0 * 2e6f64.cbrt(), exponent: -1.0 / 3.0 };
+        let line = Fatigue { curve: basquin, endurance_limit: None };
+        let (knee, source) = (Some(100.0), None);
+        let rules = [
+            (BelowKnee::Cutoff { knee, source: source.clone() }, 0.0, f64::INFINITY),
+            (BelowKnee::Continue { knee, cutoff: None, source: source.clone() }, 0.0125, 1e6),
+            (BelowKnee::SecondSlope { exponent: 5.0, knee, cutoff: None, source: source.clone() }, 0.003125, 1e6),
+        ];
+        for data in [&table, &line] {
+            for (rule, damage, at_knee) in &rules {
+                let f = Properties::with_rule(data, None, rule).unwrap();
+                let k = f.knee.unwrap();
+                assert!(close(k.above, 3.0, 1e-12) && close(k.cycles, 1e6, 1e-12), "{k:?}");
+                let cycles = [Cycle { range: 2.0, mean: 0.0, count: 1e5 }];
+                let p = assess(&f, MeanStress::Uncorrected, 1.0, (50.0, false), &cycles, (-1.0, 1.0)).unwrap();
+                assert!(close(p.damage, *damage, 1e-12), "{rule:?}: {}", p.damage);
+                assert_eq!(p.branches, Some([0.0, p.damage]));
+                assert_eq!(p.safety_factor.is_some(), *damage == 0.0, "an endurance safety factor only with a cutoff");
+                let n = f.life(100.0).cycles;
+                assert!(n == *at_knee || close(n, *at_knee, 1e-12), "{rule:?} at the knee: {n}");
+                // Above the knee the curve is as it was.
+                assert!(close(f.life(200.0).cycles, 1.25e5, 1e-12));
+            }
+        }
+        // A tiny amplitude whose ratio to the knee overflows: 10⁶ · (10³¹²)^0.001 ≈ 2.051·10⁶.
+        let slow = BelowKnee::SecondSlope { exponent: 0.001, knee, cutoff: None, source: None };
+        let f = Properties::with_rule(&table, None, &slow).unwrap();
+        assert!(close(f.life(1e-310).cycles, 2.0512e6, 1e-3), "{}", f.life(1e-310).cycles);
+        // A close amplitude on a steep slope: the points 10³ and 10⁶ cycles at 100(1 + 10⁻⁸) and 100 give
+        // m = ln 10³ / ln(1 + 10⁻⁸) ≈ 6.9·10⁸. At a = 100 − 10⁻⁹ the life is 10⁶·exp(m·ln(100/a)); a
+        // difference of the two logarithms would be off by about 10⁻⁷ relative there, log1p is not.
+        let steep_amplitude: f64 = 100.0 * (1.0 + 1e-8);
+        let steep = vec![SnPoint { cycles: 1e3, amplitude: steep_amplitude }, SnPoint { cycles: 1e6, amplitude: 100.0 }];
+        let steep = Fatigue { curve: SnCurve::Table { points: steep }, endurance_limit: Some(100.0) };
+        let continuing = BelowKnee::Continue { knee, cutoff: None, source: None };
+        let f = Properties::with_rule(&steep, None, &continuing).unwrap();
+        let a: f64 = 100.0 - 1e-9;
+        let m = 1000f64.ln() / ((steep_amplitude - 100.0) / 100.0).ln_1p();
+        let expected = 1e6 * (m * ((100.0 - a) / a).ln_1p()).exp();
+        assert!(close(f.life(a).cycles, expected, 1e-9), "{} vs {expected}", f.life(a).cycles);
+        // The second branch is the curve with the branch's points added to the table.
+        let second = Properties::with_rule(&table, None, &rules[2].0).unwrap();
+        let mut long = points;
+        long.push(SnPoint { cycles: 1e11, amplitude: 10.0 });
+        let long = Fatigue { curve: SnCurve::Table { points: long }, endurance_limit: None };
+        for s in [99.0, 80.0, 50.0, 20.0, 10.0, 300.0] {
+            assert!(close(second.life(s).cycles, life(&long, s).cycles, 1e-12), "{s}");
+        }
+        // A cutoff below the knee ends the branch, itself included.
+        let ended = BelowKnee::SecondSlope { exponent: 5.0, knee: None, cutoff: Some(50.0), source: None };
+        let ended = Properties::with_rule(&table, None, &ended).unwrap();
+        assert_eq!(ended.life(50.0).cycles, f64::INFINITY);
+        assert!(ended.life(50.1).cycles.is_finite() && ended.life(0.0).cycles == f64::INFINITY);
+        // The rule reads the corrected amplitude: 90 MPa with a mean of 400 is 180 by Goodman.
+        let f = Properties::with_rule(&table, Some(STRENGTH), &rules[2].0).unwrap();
+        let cycles = [Cycle { range: 180.0, mean: 400.0, count: 1.0 }];
+        let p = assess(&f, MeanStress::Goodman, 1.0, (1.0, false), &cycles, (310.0, 490.0)).unwrap();
+        assert!(close(p.equivalent, 180.0, 1e-12) && p.branches == Some([p.damage, 0.0]) && p.damage > 0.0, "{p:?}");
+        // Rules that do not fit the data.
+        for (data, rule) in [
+            (&line, BelowKnee::Continue { knee: None, cutoff: None, source: None }),
+            (&table, BelowKnee::Continue { knee: Some(90.0), cutoff: None, source: None }),
+            (&table, BelowKnee::Continue { knee: None, cutoff: Some(100.0), source: None }),
+            (&line, BelowKnee::Cutoff { knee: Some(1e6), source: None }),
+        ] {
+            assert!(Properties::with_rule(data, None, &rule).is_err(), "{rule:?}");
         }
     }
 
@@ -928,8 +1105,11 @@ mod tests {
     /// of a static failure (−0.301).
     #[test]
     fn a_life_below_half_a_block_is_shown_as_it_is() {
-        let f =
-            Properties { fatigue: Fatigue { curve: SnCurve::Basquin { coefficient: 110.0, exponent: -0.5 }, endurance_limit: None }, strength: None };
+        let f = Properties {
+            fatigue: Fatigue { curve: SnCurve::Basquin { coefficient: 110.0, exponent: -0.5 }, endurance_limit: None },
+            strength: None,
+            knee: None,
+        };
         let cycles = rainflow_repeated(&[-1.0, 1.0, -1.0, 1.0, -1.0, 1.0]);
         assert_eq!(cycles, [Cycle { range: 2.0, mean: 0.0, count: 3.0 }]);
         let p = assess(&f, MeanStress::Uncorrected, 1.0, (100.0, false), &cycles, (-1.0, 1.0)).unwrap();

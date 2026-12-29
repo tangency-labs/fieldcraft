@@ -78,6 +78,7 @@ S = A N^b converts by σf′ = A / 2^b, with the same b.
 | `measure` | `signed_von_mises`, `max_abs_principal` | — | the scalar stress read at each node ([Stress measures](#stress-measures)) |
 | `mean_stress` | `none`, `goodman`, `gerber`, `soderberg`, `swt` | — | the mean stress correction ([Mean stress](#mean-stress)) |
 | `stress_factor` | above 0, at most 100 | 1 | multiplies the whole stress history, amplitude and mean, before the curve and the strengths (the ultimate-strength check and the `above_yield` flag) are read |
+| `below_knee` | `{"type": "cutoff"}`, `{"type": "continue"}` or `{"type": "second_slope", "exponent": k₂}`, each with `knee`?, `source`? and (but `cutoff`) `cutoff`? | each material as it is | how damage is read at and below the knee, for this assessment only ([Below the knee](#below-the-knee)) |
 
 Load factors are at most 10⁹ in magnitude. The method and the correction have no default: they
 are the engineer's choice.
@@ -97,6 +98,7 @@ resolves already has its stress concentration in the solved stress: do not count
 |---|---|---|---|
 | `step` | a solved step with an assessment | the step shown | |
 | `set` | set name | every node | summarise over the set's nodes only, for example to leave out the singular stress at a point support |
+| `below_knee` | as in `model.fatigue.set` | the assessment's | read the step under this rule instead, to compare rules on one solved step; nothing is changed |
 
 ## Theory
 
@@ -254,6 +256,31 @@ and failure is predicted at D = 1. What the life means depends on the loading:
   reply gives the damage and no life (`life_unit` is `none`, the node entries have a null
   `life`), and `fatigue_log_life` is refused; use `fatigue_damage`, or `repeated` for a life.
 
+#### Below the knee
+
+A material's endurance limit ends its curve: a cycle whose equivalent amplitude is at or below it
+does no damage (Miner's original rule). Under a load of varying amplitude that can be
+unconservative, since the larger cycles start damage that the smaller ones then carry on. An
+assessment can state another rule, without a change to the material. With the knee at the
+amplitude σ_k and the life N_k the curve gives there, a cycle of equivalent amplitude σ ≤ σ_k (after
+the mean stress correction) has the life
+
+| `type` | Life at σ ≤ σ_k |
+|---|---|
+| `cutoff` | infinite |
+| `continue` | N_k (σ_k/σ)^k₁, k₁ the inverse slope of the curve above the knee (Basquin −1/b; a table's last segment) |
+| `second_slope` | N_k (σ_k/σ)^k₂, k₂ the `exponent` given; Haibach (1970) takes k₂ = 2k₁ − 1 |
+
+The knee is each material's endurance limit. `knee` states it for materials that have none; it is
+refused when it differs from an endurance limit a material does state, or when it is not on the curve
+(for a table: above its last point). `cutoff` is an amplitude below the knee at and below which there
+is no damage after all. The reply gives the rule, its `source` and each material's knee and
+exponents, and splits a node's damage into `damage_above_knee` and `damage_below_knee`. Under
+`continue` and `second_slope` no amplitude is safe for ever, so there is no safety factor against an
+endurance limit, and `fatigue_safety_factor` is refused.
+
+#### Where materials meet
+
 A node on the boundary of two materials with fatigue data takes the
 worse of them: a static failure before any fatigue life, then the larger damage. Its safety factor
 is the smaller of theirs and, where either fails statically, at most its strength factor. It is
@@ -310,6 +337,7 @@ them: they assess the load as the assessment gives it, not the illustrative defo
 | Static overload: a mean of 1000 against S_u = 800 with no cycle gives life 0 and n = 0.8; a peak of 1000 past S_u is a failure under every correction; just under S_u is not; the stress factor scales the mean (σ_ar = 200/0.75) | by hand | exact | 10⁻¹⁵ | `a_static_overload_and_a_peak_at_the_strength_are_failures`, `a_static_overload_is_reported_not_called_safe`, `the_stress_factor_scales_the_mean_too` |
 | A history counted once and repeated: [0, 1, −1, 0] gives N(200) blocks repeated; once gives damage ½/N(200) + 1/N(100) and no life | by hand | exact | 10⁻⁹ | `a_history_counted_once_has_damage_and_no_life` |
 | A table of counted cycles: 100 cycles between ±1 and 200 between ±0.5 at 100 MPa, on a curve through (10⁴, 100 MPa) and (10⁵, 50 MPa), do 0.012 of damage, 0.01205 with a half cycle more, in any order and split; a life only when the table repeats | by hand | exact | 10⁻⁹ | `a_table_of_counted_cycles_gives_miners_sum` |
+| Below a knee of 100 MPa at 10⁶ cycles, slope 3 above it, 10⁵ cycles at 50 MPa: damage 0 with a cutoff, 0.0125 on the same slope, 0.003125 on a second slope of 5, from a table and from Basquin's relation; both slopes give 10⁶ at the knee; the second is the table with its branch added; the material and the assessment are unchanged by a comparison | by hand | exact | 10⁻¹² (10⁻⁹ on the bar) | `the_rule_below_the_knee_gives_the_damage_by_hand`, `rules_below_the_knee_compare_on_one_solved_step` |
 | Editing an assessed step to a procedure that is not linear static is refused; every accepted command leaves a file that opens | — | refusal; round trip | — | `an_assessed_step_cannot_become_a_step_fatigue_cannot_read`, `an_assessment_round_trips_and_belongs_to_a_static_step` |
 | A path through nodes of infinite life marks them | — | `infinite_life` true | — | `a_path_marks_where_the_life_is_infinite` |
 | Rainflow of ASTM E1049-85's example history −2, 1, −3, 5, −1, 3, −4, 4, −2: ½ cycle of range 3, 1½ of 4, ½ of 6, 1 of 8, ½ of 9, each mean by hand | the example history as widely reproduced from ASTM E1049-85 (the standard itself was not read; the count redone by hand with the three-point procedure) | exact | exact | `rainflow_counts_the_astm_e1049_example` |
@@ -329,7 +357,7 @@ them: they assess the load as the assessment gives it, not the illustrative defo
   amplitude is at or below it does no damage, in a counted history as well as at constant
   amplitude (Miner's original rule). For a spectrum with many small cycles near the limit that is
   unconservative: design practice often continues the curve below the knee (Haibach's modified
-  Miner rule). Leave the endurance limit out to keep the curve falling at every life.
+  Miner rule): choose it with [`below_knee`](#below-the-knee). This stays the default.
 - **Stress-life only.** No strain-life (ε-N, Coffin–Manson, Morrow, and the strain form of
   Smith–Watson–Topper; the `swt` correction here is its stress-life form) and no
   Neuber or Glinka notch plasticity: where the peak stress yields, the elastic stress the method
@@ -378,6 +406,8 @@ them: they assess the load as the assessment gives it, not the illustrative defo
 
 - O. H. Basquin. *The exponential law of endurance tests.* Proc. ASTM 10:625–630, 1910.
 - M. A. Miner. *Cumulative damage in fatigue.* J. Appl. Mech. 12:A159–A164, 1945.
+- E. Haibach. *Modifizierte lineare Schadensakkumulations-Hypothese zur Berücksichtigung des Dauerfestigkeitsabfalls mit fortschreitender Schädigung.* LBF Technische Mitteilung 50/70, Darmstadt, 1970.
+- E. Haibach. *Betriebsfestigkeit*, 3rd ed. Springer, 2006.
 - W. Gerber. *Bestimmung der zulässigen Spannungen in Eisenconstructionen.* Z. Bayer. Architekten- u. Ingenieur-Vereins 6:101–110, 1874.
 - J. Goodman. *Mechanics Applied to Engineering.* Longmans, Green, London, 1899.
 - C. R. Soderberg. *Factor of safety and working stress.* Trans. ASME 52 (APM-52-2):13–28, 1930.

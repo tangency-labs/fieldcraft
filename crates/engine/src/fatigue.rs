@@ -65,6 +65,8 @@ pub struct Evaluation {
     /// Every material in use has an ultimate strength, so the peak stress was checked against it
     /// everywhere; otherwise (some or none) the warnings say where no static check was made.
     pub static_check: bool,
+    /// Where the assessment states a rule below the knee: each material in use and its knee.
+    pub knees: Vec<(String, method::Knee)>,
     /// What the user should know about where the method may not apply.
     pub warnings: Vec<String>,
 }
@@ -170,6 +172,11 @@ pub fn evaluate(model: &Model, r: &StepResult, only: Option<&[usize]>) -> Result
     evaluate_within(model, r, only, MAX_WORK)
 }
 
+/// [`evaluate`] with the assessment `a` in place of the step's own (which stays as it is).
+pub fn evaluate_as(model: &Model, a: &FatigueAssessment, r: &StepResult, only: Option<&[usize]>) -> Result<Evaluation> {
+    evaluate_of(model, a, r, only, MAX_WORK)
+}
+
 /// What decides which fatigue fields a result offers ([`availability`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Availability {
@@ -198,18 +205,23 @@ fn section_materials(model: &Model) -> Result<BTreeSet<&str>> {
     Ok(used)
 }
 
-/// Each material in `used` with its S-N data and strengths, refused where `mean_stress` needs a
-/// strength it lacks.
-fn material_data<'a>(model: &'a Model, used: &BTreeSet<&'a str>, mean_stress: fieldcraft_model::MeanStress) -> Result<BTreeMap<&'a str, Properties>> {
+/// Each material in `used` with its S-N data (read below the knee as `a` says) and strengths,
+/// refused where the mean stress correction needs a strength it lacks or the rule does not fit it.
+fn material_data<'a>(model: &'a Model, used: &BTreeSet<&'a str>, a: &FatigueAssessment) -> Result<BTreeMap<&'a str, Properties>> {
     let data: BTreeMap<&str, Properties> = used
         .iter()
         .filter_map(|name| {
             let m = model.material(name)?;
-            Some((*name, Properties { fatigue: m.fatigue.clone()?, strength: m.strength }))
+            let fatigue = m.fatigue.as_ref()?;
+            let read = match &a.below_knee {
+                Some(rule) => Properties::with_rule(fatigue, m.strength, rule).map_err(|e| EngineError::Params(format!("material `{name}`: {e}"))),
+                None => Ok(Properties { fatigue: fatigue.clone(), strength: m.strength, knee: None }),
+            };
+            Some(read.map(|p| (*name, p)))
         })
-        .collect();
+        .collect::<Result<_>>()?;
     for (name, f) in &data {
-        method::check(f, mean_stress).map_err(|e| EngineError::Params(format!("material `{name}`: {e}: give it with model.material.strength")))?;
+        method::check(f, a.mean_stress).map_err(|e| EngineError::Params(format!("material `{name}`: {e}: give it with model.material.strength")))?;
     }
     Ok(data)
 }
@@ -227,7 +239,7 @@ pub fn availability(model: &Model, r: &StepResult) -> Result<Availability> {
     if used.is_empty() {
         return Err(EngineError::Params(NO_DATA.into()));
     }
-    let data = material_data(model, &used, a.mean_stress)?;
+    let data = material_data(model, &used, a)?;
     let endurance = data.values().any(|f| f.fatigue.endurance_limit.is_some());
     Ok(Availability { once: !a.loading.repeats(), endurance })
 }
@@ -236,7 +248,10 @@ const NO_DATA: &str = "no section's material has fatigue data: give the material
 
 /// [`evaluate`] with its work limit given (the tests lower it).
 pub(crate) fn evaluate_within(model: &Model, r: &StepResult, only: Option<&[usize]>, limit: usize) -> Result<Evaluation> {
-    let a = assessment(model, r.step())?;
+    evaluate_of(model, assessment(model, r.step())?, r, only, limit)
+}
+
+fn evaluate_of(model: &Model, a: &FatigueAssessment, r: &StepResult, only: Option<&[usize]>, limit: usize) -> Result<Evaluation> {
     let s = linear_static(r)?;
     if s.stress.len() != s.nodes.len() {
         return Err(EngineError::Params(format!("step `{}` kept no nodal stresses to assess", s.step)));
@@ -247,7 +262,11 @@ pub(crate) fn evaluate_within(model: &Model, r: &StepResult, only: Option<&[usiz
         return Err(EngineError::Params(NO_DATA.into()));
     }
     // Each material's S-N data with its own strengths (`strength`).
-    let data = material_data(model, &used, a.mean_stress)?;
+    let data = material_data(model, &used, a)?;
+    let knees: Vec<(String, method::Knee)> = data.iter().filter_map(|(name, f)| Some((name.to_string(), f.knee?))).collect();
+    if knees.iter().any(|(_, k)| k.below.is_some()) {
+        warnings.push("the assessment has damage below the knee of the S-N curve, so there is no safety factor against an endurance limit".into());
+    }
     for (name, f) in &data {
         if f.ultimate().is_none() {
             warnings.push(format!(
@@ -330,7 +349,7 @@ pub(crate) fn evaluate_within(model: &Model, r: &StepResult, only: Option<&[usiz
     }
     let endurance = data.values().any(|f| f.fatigue.endurance_limit.is_some());
     let once = !a.loading.repeats();
-    Ok(Evaluation { nodes, constant: a.loading.constant().is_some(), cycles, endurance, once, static_check, warnings })
+    Ok(Evaluation { nodes, constant: a.loading.constant().is_some(), cycles, endurance, once, static_check, knees, warnings })
 }
 
 /// Why a loading that happens once has no life field.
@@ -375,7 +394,7 @@ impl Fields {
         match quantity {
             Quantity::LogLife if self.once => Err(EngineError::Params(ONCE_HAS_NO_LIFE.into())),
             Quantity::SafetyFactor if !self.endurance => {
-                Err(EngineError::Params("the safety factor needs an endurance limit: no material in use gives one (model.material.fatigue)".into()))
+                Err(EngineError::Params("the safety factor needs an endurance limit: no material in use gives one (model.material.fatigue), or the assessment has damage below it (`below_knee`)".into()))
             }
             Quantity::LogLife => Ok(&self.log_life),
             Quantity::Damage => Ok(&self.damage),

@@ -511,6 +511,35 @@ const COUNTING: &[(&str, &str)] = &[("repeated", "Repeated block"), ("once", "On
 const STRESS_MEASURES: &[(&str, &str)] = &[("signed_von_mises", "Signed von Mises"), ("max_abs_principal", "Largest principal (signed)")];
 const MEAN_STRESS: &[(&str, &str)] =
     &[("none", "None"), ("goodman", "Goodman"), ("gerber", "Gerber"), ("soderberg", "Soderberg"), ("swt", "Smith-Watson-Topper")];
+const KNEE: Field = above_zero("knee", "Knee", D::Stress)
+    .help("The fully reversed stress amplitude of the curve's knee, for materials that state no endurance limit.")
+    .hint("each material's endurance limit");
+const BELOW_CUTOFF: Field = above_zero("cutoff", "Cutoff", D::Stress)
+    .help("A stress amplitude below the knee, at and below which there is no damage.")
+    .hint("none: damage at every amplitude");
+const RULE_SOURCE: Field = text("source", "Source").help("Where the rule comes from (a code, a book, a test programme); kept with it.");
+const BELOW_KNEE: Field = variants(
+    "below_knee",
+    "Below the knee",
+    &[
+        variant("cutoff", "No damage", &[KNEE, RULE_SOURCE]),
+        variant("continue", "Same slope", &[KNEE, BELOW_CUTOFF, RULE_SOURCE]),
+        variant(
+            "second_slope",
+            "Second slope",
+            &[
+                above_zero("exponent", "Inverse slope exponent", D::None)
+                    .help("k₂ in N = N_knee (σ_knee/σ)^k₂. Haibach takes 2k₁ − 1, with k₁ the exponent above the knee: 5 for 3.")
+                    .req(),
+                KNEE,
+                BELOW_CUTOFF,
+                RULE_SOURCE,
+            ],
+        ),
+    ],
+)
+.help("How damage is read at and below the knee of the S-N curve, in this assessment only. When empty, each material is read as it is: no damage at or below its endurance limit.")
+.hint("as the material's data");
 pub const FATIGUE_SET: &[Field] = &[
     reference("step", "Step", C::Step).help("The linear static step whose stress field the repeated load scales.").req(),
     variants(
@@ -580,6 +609,7 @@ pub const FATIGUE_SET: &[Field] = &[
     above("stress_factor", "Stress factor", D::None, 0.0, 100.0)
         .help("Multiplies the whole stress history, amplitude and mean alike (the result is linear in the load): a stress concentration the mesh does not hold, or 1/k for a surface or size factor k. One number for both; a fatigue notch factor is usually applied to the amplitude and, where the notch does not yield, the mean too. 1 leaves the stresses as solved.")
         .def("1"),
+    BELOW_KNEE,
 ];
 pub const FATIGUE_DELETE: &[Field] = &[reference("step", "Step", C::Step).help("The step whose fatigue assessment is removed.").req()];
 pub const MATERIAL_DAMAGE: &[Field] = &[
@@ -4850,6 +4880,7 @@ pub const RESULTS_PATH: &[Field] = &[
 pub const RESULTS_FATIGUE: &[Field] = &[
     SOLVED,
     reference("set", "Set", C::Set).help("Summarise over this set's nodes only (to leave out a support's singular stress, say).").hint("every node"),
+    BELOW_KNEE,
 ];
 pub const RESULTS_DIFFERENCE: &[Field] = &[
     SOLVED,
