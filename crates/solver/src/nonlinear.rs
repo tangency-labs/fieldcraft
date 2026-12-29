@@ -2399,7 +2399,7 @@ fn finish(
             *a += fv;
             *r += rv;
         }
-        if d < 3 {
+        if mesh.balances(d) {
             largest_load = largest_load.max(fv.abs());
         }
     }
@@ -2420,9 +2420,11 @@ fn finish(
         .collect();
     let State { elements, stress, plastic_strain } = stresses(mesh, problem, &u, &displacement, lambda, committed)?;
     let von_mises = stress.iter().map(von_mises).collect();
-    let scale = crate::system::balance_scale(&applied_total, &reaction_total, &reaction, largest_load);
+    let in_balance = |v: &[f64; 3]| -> [f64; 3] { std::array::from_fn(|d| if mesh.balances(d) { v[d] } else { 0.0 }) };
+    let in_balance_reaction: Vec<_> = reaction.iter().map(in_balance).collect();
+    let scale = crate::system::balance_scale(&in_balance(&applied_total), &in_balance(&reaction_total), &in_balance_reaction, largest_load);
     let ground = mesh.discrete.ground_force(&u, mesh);
-    let imbalance = (0..3).map(|c| (applied_total[c] + reaction_total[c] + ground[c]).abs()).fold(0.0, f64::max);
+    let imbalance = (0..3).filter(|d| mesh.balances(*d)).map(|c| (applied_total[c] + reaction_total[c] + ground[c]).abs()).fold(0.0, f64::max);
     if scale > 0.0 && imbalance > crate::system::BALANCE_TOLERANCE * scale {
         warnings.push(format!("loads and reactions differ by {imbalance:.3e} (relative {:.1e})", imbalance / scale));
     }

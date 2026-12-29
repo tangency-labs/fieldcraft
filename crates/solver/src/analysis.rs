@@ -689,8 +689,6 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
         Some(sector) => sector.reactions(mesh, &red, &k, &u, &f),
     };
     let (reaction, reaction_moment, point_reaction) = split(&reactions, mesh);
-    // With twist the hoop forces (Z) balance as torques about the axis, r F_θ, not as sums.
-    let directions = if mesh.twist { 2 } else { 3 };
     let (mut applied_total, mut reaction_total) = ([0.0; 3], [0.0; 3]);
     let mut largest_load = 0.0f64;
     for (dof, (fv, rv)) in f.iter().zip(&reactions).enumerate() {
@@ -699,7 +697,7 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
             *a += fv;
             *r += rv;
         }
-        if d < directions {
+        if mesh.balances(d) {
             largest_load = largest_load.max(fv.abs());
         }
     }
@@ -808,11 +806,11 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
     }
     let stress: Vec<[f64; 6]> = sum.iter().zip(&count).map(|(s, c)| s.map(|v| if *c > 0 { v / f64::from(*c) } else { 0.0 })).collect();
     let von_mises = stress.iter().map(von_mises).collect();
-    let in_balance = |v: &[f64; 3]| if mesh.twist { [v[0], v[1], 0.0] } else { *v };
+    let in_balance = |v: &[f64; 3]| -> [f64; 3] { std::array::from_fn(|d| if mesh.balances(d) { v[d] } else { 0.0 }) };
     let in_balance_reaction: Vec<_> = reaction.iter().map(in_balance).collect();
     let scale = crate::system::balance_scale(&in_balance(&applied_total), &in_balance(&reaction_total), &in_balance_reaction, largest_load);
     let ground = mesh.discrete.ground_force(&u, mesh);
-    let imbalance = (0..directions).map(|c| (applied_total[c] + reaction_total[c] + ground[c]).abs()).fold(0.0, f64::max);
+    let imbalance = (0..3).filter(|d| mesh.balances(*d)).map(|c| (applied_total[c] + reaction_total[c] + ground[c]).abs()).fold(0.0, f64::max);
     if let Some(sector) = sector {
         warnings.extend(sector.imbalance(mesh, &f, &reactions));
     } else if scale > 0.0 && imbalance > crate::system::BALANCE_TOLERANCE * scale {

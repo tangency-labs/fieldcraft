@@ -614,6 +614,14 @@ pub struct Mesh {
 }
 
 impl Mesh {
+    /// Whether the forces along global axis `d` balance as a sum (3 and up are moments, which are
+    /// not compared). Of a body of revolution only
+    /// those along its axis (Y) do: hoop stress carries what the radial supports do not, and hoop
+    /// forces balance as torques about the axis.
+    pub(crate) fn balances(&self, d: usize) -> bool {
+        d < 3 && (d == 1 || self.theory != Some(Theory::Axisymmetric))
+    }
+
     pub fn node(&self, label: u32) -> Option<usize> {
         self.labels.binary_search(&label).ok()
     }

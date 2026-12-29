@@ -276,6 +276,27 @@ fn uniform_traction_is_exact() {
     }
 }
 
+/// A ring with pressure in its bore and its foot held along the radius and the axis: hoop stress
+/// carries most of the radial load, so its loads and reactions along the radius do not add up to
+/// zero and that is no imbalance; along the axis they do. Linear and nonlinear steps alike.
+#[test]
+fn a_ring_is_balanced_along_its_axis_only() {
+    let small = NonlinearStatic { nonlinear_geometry: false, ..NonlinearStatic::default() };
+    for (procedure, nonlinear) in [(Procedure::Static {}, false), (Procedure::NonlinearStatic(small), true)] {
+        let mut g = grid([4, 4], ElementKind::Quad8, |p| [10.0 + 10.0 * p[0], 10.0 * p[1]]);
+        g.define(AXI, 200e3, 0.3, None, full(), procedure);
+        g.fixed("foot", |p| near(p[1], 0.0));
+        for (name, axis, at) in [("bore", 0, 0.0), ("top", 1, 1.0)] {
+            g.edge_set(name, |p| near(p[axis], at));
+            g.load(name, Load::Pressure { set: name.into(), magnitude: 10.0 });
+        }
+        let r = if nonlinear { solve_nonlinear(&g.model, Some("Step"), &Limits::default()).unwrap() } else { g.solve() };
+        let left = [0, 1].map(|k| (r.applied_total[k] + r.reaction_total[k]).abs() / r.applied_total[k].abs());
+        assert!(left[0] > 0.1 && left[1] < 1e-9, "{left:?}");
+        assert!(!r.warnings.iter().any(|w| w.contains("loads and reactions differ")), "{:?}", r.warnings);
+    }
+}
+
 /// Cantilever L × h of thickness t in plane stress, clamped at x = 0, a shear traction on the free
 /// end; Timoshenko's deflection δ = P L³/(3 E I) + P L/(κ G A), κ = 5/6, with ν = 0.
 fn cantilever_tip(kind: ElementKind, formulation: Formulation, n: [usize; 2]) -> f64 {
