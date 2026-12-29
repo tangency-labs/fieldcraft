@@ -266,7 +266,8 @@ const DEPTH_BIAS: f64 = 2e-4;
 
 /// [`render`] with overlays drawn over the scene (the setup's symbols, a selection highlight):
 /// their faces over the scene's faces they coincide with (a highlight repeats the faces it
-/// marks), then every layer's translucent faces blended over them, then every layer's lines and points depth-tested, then every layer's
+/// marks), then the translucent faces of all layers blended over them from back to front
+/// ([`back_to_front`]), then every layer's lines and points depth-tested, then every layer's
 /// [`Scene::on_top`] lines and labels over everything. The overlays' background and radius are
 /// not used.
 pub fn render_layers(scene: &Scene, overlays: &[&Scene], cam: &Camera, w: usize, h: usize) -> Result<Canvas, RenderError> {
@@ -343,7 +344,12 @@ fn draw_layers(scene: &Scene, overlays: &[&Scene], cam: &Camera, w: usize, h: us
     }
     let layers = || std::iter::once(scene).chain(overlays.iter().copied());
     // Translucent faces over the opaque ones, without writing depth: what is behind shows.
+    let mut fills: Vec<&SceneFill> = Vec::new();
     for f in layers().flat_map(|s| &s.fills) {
+        try_push(&mut fills, f)?;
+    }
+    let order = try_back_to_front(fills.iter().map(|f| f.tri.p.map(Vec3::to_f32)), view_dir.to_f32())?;
+    for f in order.into_iter().filter_map(|i| fills.get(i)) {
         let t = &f.tri;
         let (Some(a), Some(b), Some(cc)) = (project(t.p[0]), project(t.p[1]), project(t.p[2])) else { continue };
         let alpha = if f.alpha.is_finite() { f.alpha.clamp(0.0, 1.0) } else { 0.0 };
@@ -382,6 +388,48 @@ fn draw_layers(scene: &Scene, overlays: &[&Scene], cam: &Camera, w: usize, h: us
         }
     }
     downsample(&c, w, h)
+}
+
+/// The order translucent triangles (their corners, as the GPU has them) are blended in for a camera
+/// looking along `-back` ([`Camera::back`]): their indices, the farthest first, by the depth of
+/// their centroids along the view (Newell, Newell & Sancha 1972, without its splitting), equal
+/// depths in the order given. The CPU and GPU renderers share it, so they blend alike. It depends
+/// on the view's direction only: panning and zooming keep it. Triangles that cross, or a large one
+/// beside small ones, have no such order of centroids that is right at every pixel.
+///
+/// The buffers are allocated fallibly: when that fails, the image is `RenderError::OutOfMemory`.
+/// [`back_to_front`] is the same order for callers without an error to return.
+pub fn try_back_to_front(tris: impl IntoIterator<Item = [[f32; 3]; 3]>, back: [f32; 3]) -> Result<Vec<usize>, RenderError> {
+    let depth = |p: &[[f32; 3]; 3]| -> f64 {
+        let d = p.iter().flat_map(|q| q.iter().zip(&back)).map(|(x, b)| f64::from(*x) * f64::from(*b)).sum::<f64>();
+        // One zero, and one place (behind all) for what has no depth.
+        if d.is_finite() { d + 0.0 } else { f64::NEG_INFINITY }
+    };
+    let mut order: Vec<(f64, usize)> = Vec::new();
+    for (i, p) in tris.into_iter().enumerate() {
+        try_push(&mut order, (depth(&p), i))?;
+    }
+    // Sorting on (depth, index) is the stable sort by depth, and the unstable sort needs no scratch buffer.
+    order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut out = Vec::new();
+    out.try_reserve_exact(order.len()).map_err(|_| RenderError::OutOfMemory)?;
+    out.extend(order.into_iter().map(|(_, i)| i));
+    Ok(out)
+}
+
+/// [`try_back_to_front`] for callers with no error to return: if its buffers cannot be allocated,
+/// the result is empty, so no translucent face is drawn.
+pub fn back_to_front(tris: impl IntoIterator<Item = [[f32; 3]; 3]>, back: [f32; 3]) -> Vec<usize> {
+    try_back_to_front(tris, back).unwrap_or_default()
+}
+
+/// Push onto `v`, growing it fallibly.
+fn try_push<T>(v: &mut Vec<T>, x: T) -> Result<(), RenderError> {
+    if v.len() == v.capacity() {
+        v.try_reserve(v.len().max(16)).map_err(|_| RenderError::OutOfMemory)?;
+    }
+    v.push(x);
+    Ok(())
 }
 
 /// `layers`' labels drawn over finished `w × h` RGBA pixels (a GPU picture), as [`render_layers`]
@@ -635,6 +683,43 @@ mod tests {
         let mut back = red.clone();
         back.fills.push(fill(1.0));
         assert_eq!(px(&render(&back, &cam, 64, 64).unwrap()), plain);
+    }
+
+    /// Overlapping translucent faces are blended from back to front whatever order they are
+    /// stored in and whichever layer holds them: the nearer one's colour prevails, from either
+    /// side (#2013).
+    #[test]
+    fn translucent_faces_blend_back_to_front() {
+        let base = red_triangle();
+        let fill =
+            |y: f64, color: Rgb| SceneFill { tri: SceneTri { p: base.tris[0].p.map(|p| Vec3::new(p.x, y, p.z)), color, ..base.tris[0] }, alpha: 0.5 };
+        let (green, blue) = (fill(-1.0, Rgb(0, 255, 0)), fill(1.0, Rgb(0, 0, 255)));
+        let of = |fills: Vec<SceneFill>| Scene { fills, radius: base.radius, ..Scene::default() };
+        // Front looks along +y, so the green face (y = -1) is the nearer; from the back, the blue.
+        for (view, near, far) in [(StandardView::Front, 1, 2), (StandardView::Back, 2, 1)] {
+            for fov in [0.0, 0.6] {
+                let mut cam = Camera { distance: 50.0, fov, ..Default::default() };
+                cam.set_view(view);
+                let one = render(&of(vec![green, blue]), &cam, 64, 64).unwrap();
+                let other = render(&of(vec![blue, green]), &cam, 64, 64).unwrap();
+                let split = render_layers(&of(vec![green]), &[&of(vec![blue])], &cam, 64, 64).unwrap();
+                assert!(one.rgba == other.rgba && one.rgba == split.rgba, "{view:?}: the stored order shows");
+                let px = &one.rgba[(32 * one.w + 32) * 4..(32 * one.w + 32) * 4 + 3];
+                assert!(px[near] > px[far] + 20, "{view:?}: {px:?}");
+            }
+        }
+    }
+
+    /// Depth along the view orders the triangles, equal depths keep their order, and one with no
+    /// depth comes first; nothing panics.
+    #[test]
+    fn back_to_front_is_stable_and_total() {
+        let at = |z: f32| [[0.0, 0.0, z], [1.0, 0.0, z], [0.0, 1.0, z]];
+        let up = [0.0, 0.0, 1.0];
+        assert_eq!(back_to_front([at(2.0), at(-1.0), at(2.0), at(0.0), at(-0.0)], up), [1, 3, 4, 0, 2]);
+        assert_eq!(back_to_front([at(2.0), at(-1.0), at(2.0)], [0.0, 0.0, -1.0]), [0, 2, 1]);
+        assert_eq!(back_to_front([at(1.0), at(f32::NAN), at(f32::INFINITY)], up), [1, 2, 0]);
+        assert!(back_to_front([], up).is_empty());
     }
 
     /// In perspective, close to the part (the near plane at its smallest), a line a little

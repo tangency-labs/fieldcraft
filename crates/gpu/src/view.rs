@@ -5,7 +5,8 @@
 //! symbols and the overlay, the selection highlight), each uploaded on its own: the overlay's
 //! faces pass the depth test over the faces they repeat. Every layer's `on_top` lines are drawn
 //! last, with no depth test. Translucent faces (a datum plane's fill) are drawn after every
-//! opaque face, blended, depth-tested without writing depth, as the CPU renderer draws them.
+//! opaque face, blended, depth-tested without writing depth, as the CPU renderer draws them:
+//! those of all layers together, from back to front ([`Fills`]).
 //!
 //! A large mesh does not fit one vertex buffer (wgpu's default `max_buffer_size` is 256 MiB):
 //! geometry is split into batches of at most [`MAX_BATCH_BYTES`] and the device's limit, each a
@@ -17,7 +18,9 @@
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
-use fieldcraft_render::{Rgb, Scene};
+use fieldcraft_render::{Rgb, Scene, try_back_to_front};
+
+use crate::{GpuError, Result};
 
 /// Triangle vertex: position (3 × f32), normal (3 × f32), sRGB colour (4 × u8).
 pub const TRI_SIZE: usize = 28;
@@ -131,7 +134,8 @@ struct Batch {
 #[derive(Default)]
 pub struct Layer {
     tris: Vec<Batch>,
-    fills: Vec<Batch>,
+    /// The translucent triangles, which [`Fills`] uploads in the order they are blended.
+    fills: Arc<Vec<u8>>,
     lines: Vec<Batch>,
     top_lines: Vec<Batch>,
     unlit: bool,
@@ -141,13 +145,95 @@ impl Layer {
     /// Replace the layer's geometry with `sc`. The old buffers go first, so the new ones don't
     /// have to fit beside them.
     pub fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, sc: &GpuScene) {
-        *self = Layer { unlit: sc.unlit, ..Layer::default() };
+        // Unchanged fill bytes keep their `Arc`, so the translucent fills are not sorted and uploaded again.
+        let fills = if *self.fills == sc.fills { self.fills.clone() } else { Arc::new(sc.fills.clone()) };
+        *self = Layer { unlit: sc.unlit, fills, ..Layer::default() };
         let max = device.limits().max_buffer_size;
         self.tris = upload(device, queue, "fc_tris", &sc.tris, TRI_SIZE, 3, max);
-        self.fills = upload(device, queue, "fc_fills", &sc.fills, TRI_SIZE, 3, max);
         self.lines = upload(device, queue, "fc_lines", &sc.lines, LINE_SIZE, 1, max);
         self.top_lines = upload(device, queue, "fc_top_lines", &sc.top_lines, LINE_SIZE, 1, max);
     }
+}
+
+/// The translucent triangles of a picture's layers on the GPU, in the order they are blended:
+/// from back to front ([`back_to_front`]) for the view's direction. They are uploaded again only
+/// when a layer's change or the view turns, the rest of the scene never for that.
+#[derive(Default)]
+pub struct Fills {
+    /// What the batches hold: the layers' triangles, and the direction they are ordered for.
+    of: Option<([Arc<Vec<u8>>; 3], [f32; 3])>,
+    batches: Vec<Batch>,
+}
+
+impl Fills {
+    /// Order the fills of `layers` (the scene, the symbols, the overlay) for `frame`'s camera.
+    ///
+    /// When the order cannot be allocated the batches keep the previous order, and the next call
+    /// tries again.
+    pub fn arrange(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, layers: [&Layer; 3], frame: &Frame) -> Result<()> {
+        let fills = layers.map(|l| l.fills.clone());
+        if let Some((held, back)) = &self.of
+            && *back == frame.back
+            && held.iter().zip(&fills).all(|(a, b)| Arc::ptr_eq(a, b))
+        {
+            return Ok(());
+        }
+        let bytes = match sorted_fills(&fills, frame.back) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                self.of = None;
+                return Err(e);
+            }
+        };
+        self.of = Some((fills, frame.back));
+        let max = device.limits().max_buffer_size;
+        let ranges = batch_ranges(bytes.len(), TRI_SIZE, 3, max);
+        // The view turned: the same triangles in another order, into the buffers they are in.
+        let fits = ranges.len() == self.batches.len() && ranges.iter().zip(&self.batches).all(|(r, b)| r.len() as u64 == b.buffer.size());
+        if fits {
+            for (r, b) in ranges.into_iter().zip(&self.batches) {
+                if let Some(data) = bytes.get(r) {
+                    queue.write_buffer(&b.buffer, 0, data);
+                }
+            }
+        } else {
+            // The old buffers go first, so the new ones don't have to fit beside them.
+            self.batches.clear();
+            self.batches = upload(device, queue, "fc_fills", &bytes, TRI_SIZE, 3, max);
+        }
+        Ok(())
+    }
+}
+
+/// The error for a buffer of the translucent faces that could not be allocated.
+fn fills_out_of_memory() -> GpuError {
+    GpuError::Failed("not enough memory to order the translucent faces".to_string())
+}
+
+/// The triangles of `layers` (in [`GpuScene::fills`]' format), from back to front for a view whose
+/// direction toward the eye is `back`. Its buffers are allocated fallibly: a host that runs out of
+/// memory gets an error here, not an abort.
+fn sorted_fills(layers: &[Arc<Vec<u8>>], back: [f32; 3]) -> Result<Vec<u8>> {
+    let count: usize = layers.iter().map(|l| l.as_chunks::<{ 3 * TRI_SIZE }>().0.len()).sum();
+    let mut tris: Vec<&[u8; 3 * TRI_SIZE]> = Vec::new();
+    tris.try_reserve_exact(count).map_err(|_| fills_out_of_memory())?;
+    tris.extend(layers.iter().flat_map(|l| l.as_chunks().0));
+    let corners = |tri: &&[u8; 3 * TRI_SIZE]| -> [[f32; 3]; 3] {
+        let mut p = [[0.0; 3]; 3];
+        for (q, vertex) in p.iter_mut().zip(tri.as_chunks::<TRI_SIZE>().0) {
+            for (x, b) in q.iter_mut().zip(vertex.as_chunks::<4>().0) {
+                *x = f32::from_le_bytes(*b);
+            }
+        }
+        p
+    };
+    let order = try_back_to_front(tris.iter().map(corners), back).map_err(|_| fills_out_of_memory())?;
+    let mut out: Vec<u8> = Vec::new();
+    out.try_reserve_exact(tris.len() * 3 * TRI_SIZE).map_err(|_| fills_out_of_memory())?;
+    for t in order.into_iter().filter_map(|i| tris.get(i)) {
+        out.extend_from_slice(&t[..]);
+    }
+    Ok(out)
 }
 
 fn paint_tri_batches(batches: &[Batch], pass: &mut wgpu::RenderPass<'_>, tri: &wgpu::RenderPipeline) {
@@ -433,18 +519,17 @@ impl Pipelines {
     }
 
     /// Draw the scene, the symbols and the overlay into `pass`: faces first, the overlay's over
-    /// the scene's, then the translucent faces, then every line, so the mesh edges stay on
-    /// highlighted faces, then the lines over everything (as the CPU renderer draws them).
-    pub fn paint(&self, pass: &mut wgpu::RenderPass<'_>, scene: &Layer, symbols: &Layer, overlay: &Layer) {
+    /// the scene's, then the translucent faces (`fills`, arranged for these layers and this
+    /// frame), then every line, so the mesh edges stay on highlighted faces, then the lines over
+    /// everything (as the CPU renderer draws them).
+    pub fn paint(&self, pass: &mut wgpu::RenderPass<'_>, scene: &Layer, symbols: &Layer, overlay: &Layer, fills: &Fills) {
         pass.set_bind_group(0, &self.bind, &[]);
         let faces = |l: &Layer| if l.unlit { &self.tri_unlit } else { &self.tri };
         paint_tri_batches(&scene.tris, pass, faces(scene));
         paint_tri_batches(&symbols.tris, pass, faces(symbols));
         paint_tri_batches(&overlay.tris, pass, &self.overlay_tri);
         let layers = [scene, symbols, overlay];
-        for layer in layers {
-            paint_tri_batches(&layer.fills, pass, &self.fill);
-        }
+        paint_tri_batches(&fills.batches, pass, &self.fill);
         for layer in layers {
             paint_line_batches(&layer.lines, pass, &self.line);
         }
@@ -543,6 +628,21 @@ mod tests {
             }
             assert_eq!(at, len / (stride * per) * (stride * per));
         }
+    }
+
+    /// The fills of all layers go to the GPU in the order the CPU renderer blends them.
+    #[test]
+    fn fills_are_sorted_across_layers_for_the_view() {
+        let fill = |z: f64, red: u8| {
+            let up = |x: f64, y: f64| Vec3::new(x, y, z);
+            fieldcraft_render::SceneFill { tri: SceneTri::flat([up(0.0, 0.0), up(1.0, 0.0), up(0.0, 1.0)], Vec3::Z, Rgb(red, 0, 0)), alpha: 0.5 }
+        };
+        let layer = |fills: Vec<fieldcraft_render::SceneFill>| Arc::new(GpuScene::from_scene(&Scene { fills, ..Default::default() }, 1.0).fills);
+        let layers = [layer(vec![fill(3.0, 3), fill(1.0, 1)]), layer(Vec::new()), layer(vec![fill(2.0, 2)])];
+        let reds =
+            |back: [f32; 3]| -> Vec<u8> { sorted_fills(&layers, back).unwrap().as_chunks::<{ 3 * TRI_SIZE }>().0.iter().map(|t| t[24]).collect() };
+        assert_eq!(reds([0.0, 0.0, 1.0]), [1, 2, 3]);
+        assert_eq!(reds([0.0, 0.0, -1.0]), [3, 2, 1]);
     }
 
     #[test]

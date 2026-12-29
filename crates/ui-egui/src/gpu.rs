@@ -1,10 +1,10 @@
 //! The GPU viewport in the window: an `egui_wgpu` paint callback drawing through
 //! [`fieldcraft_gpu::view`]'s pipelines. Geometry is uploaded when the scene changes; each frame
-//! only the camera uniform changes. The setup's symbols are a second scene, uploaded on their
-//! own, so zooming (which resizes them) never uploads the mesh again; the selection highlight is
-//! a third, small scene (the overlay), so a hover change uploads only the overlay. Device errors
-//! (out of memory, validation) go to [`GpuErrors`] and the status bar instead of wgpu's default
-//! handler, which panics.
+//! only the camera uniform changes and, when the view turns, the order of the translucent faces.
+//! The setup's symbols are a second scene, uploaded on their own, so zooming (which resizes them)
+//! never uploads the mesh again; the selection highlight is a third, small scene (the overlay), so
+//! a hover change uploads only the overlay. Device errors (out of memory, validation) go to
+//! [`GpuErrors`] and the status bar instead of wgpu's default handler, which panics.
 //!
 //! Adapted from SolidCraft's `crates/ui-egui/src/gpu.rs` (MIT OR Apache-2.0), see
 //! ATTRIBUTION.md.
@@ -12,8 +12,8 @@
 use std::sync::{Arc, Mutex};
 
 use egui_wgpu::wgpu;
+use fieldcraft_gpu::view::{Fills, Layer, Pipelines};
 pub use fieldcraft_gpu::view::{Frame, GpuErrors, GpuScene, GpuTarget};
-use fieldcraft_gpu::view::{Layer, Pipelines};
 
 /// Longest device error message kept for the status bar.
 const MAX_ERROR_LEN: usize = 500;
@@ -59,6 +59,8 @@ struct Resources {
     scene: Keyed,
     symbols: Keyed,
     overlay: Keyed,
+    /// The three layers' translucent faces, from back to front.
+    fills: Fills,
 }
 
 /// What a lost device means for the user, or `None` when it was only let go (the window closing).
@@ -99,7 +101,13 @@ pub fn install(rs: &egui_wgpu::RenderState, depth_bits: u8, samples: u32, errors
 
 impl Resources {
     fn new(device: &wgpu::Device, t: GpuTarget) -> Self {
-        Resources { pipelines: Pipelines::new(device, t), scene: Keyed::default(), symbols: Keyed::default(), overlay: Keyed::default() }
+        Resources {
+            pipelines: Pipelines::new(device, t),
+            scene: Keyed::default(),
+            symbols: Keyed::default(),
+            overlay: Keyed::default(),
+            fills: Fills::default(),
+        }
     }
 }
 
@@ -116,6 +124,10 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         res.scene.take(device, queue, self.key, &self.slot);
         res.symbols.take(device, queue, self.symbols_key, &self.symbols_slot);
         res.overlay.take(device, queue, self.overlay_key, &self.overlay_slot);
+        // A failed order keeps the previous one; the next frame tries again.
+        if let Err(e) = res.fills.arrange(device, queue, [&res.scene.layer, &res.symbols.layer, &res.overlay.layer], &self.frame) {
+            log::error!("{e}");
+        }
         res.pipelines.write_frame(queue, &self.frame);
         Vec::new()
     }
@@ -127,7 +139,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             return;
         }
         pass.set_viewport(vp.left_px as f32, vp.top_px as f32, vp.width_px as f32, vp.height_px as f32, 0.0, 1.0);
-        res.pipelines.paint(pass, &res.scene.layer, &res.symbols.layer, &res.overlay.layer);
+        res.pipelines.paint(pass, &res.scene.layer, &res.symbols.layer, &res.overlay.layer, &res.fills);
     }
 }
 
