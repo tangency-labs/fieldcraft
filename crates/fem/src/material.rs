@@ -63,7 +63,8 @@ pub fn orthotropic(young: [f64; 3], poisson: [f64; 3], shear: [f64; 3]) -> Resul
     let s = [[1.0 / e1, -n12 / e1, -n13 / e1], [-n12 / e1, 1.0 / e2, -n23 / e2], [-n13 / e1, -n23 / e2, 1.0 / e3]];
     let scale = (1.0 / e1) * (1.0 / e2) * (1.0 / e3);
     let inverse = inverse3(&s).filter(|(_, det)| *det > SINGULAR_COMPLIANCE * scale);
-    let Some((normal, _)) = inverse.filter(|_| shear.iter().all(|g| *g > 0.0 && g.is_finite())) else {
+    let positive = |v: &[f64; 3]| v.iter().all(|x| *x > 0.0 && x.is_finite());
+    let Some((normal, _)) = inverse.filter(|_| positive(&shear) && positive(&young)) else {
         return Err(Error::Invalid("the orthotropic constants do not describe a stable material".into()));
     };
     let mut d = [[0.0; 6]; 6];

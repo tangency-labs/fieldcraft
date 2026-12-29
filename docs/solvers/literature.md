@@ -2301,3 +2301,19 @@ DOI [10.1080/14685248.2018.1540879](https://doi.org/10.1080/14685248.2018.154087
 interpolation is refused: in a lattice it adds a viscosity proportional to the spacing (X. He,
 *Error analysis for the interpolation-supplemented lattice-Boltzmann equation scheme*, Int. J. Mod. Phys. C
 8(4):737–745, 1997, DOI [10.1142/s012918319700062x](https://doi.org/10.1142/s012918319700062x)).
+
+## Part V: Effective properties of composites (M18), as implemented
+
+`crates/fem/src/homogenise.rs`, `model.material.homogenise`.
+
+- The mean field: T. Mori, K. Tanaka, *Average stress in matrix and average elastic energy of
+  materials with misfitting inclusions*, Acta Metall. 21(5):571–574, 1973; in the form of
+  Y. Benveniste, *A new approach to the application of Mori–Tanaka's theory in composite
+  materials*, Mech. Mater. 6(2):147–157, 1987.
+- The spheroid's strain: J. D. Eshelby, Proc. R. Soc. A 241:376–396, 1957, its components as in
+  G. P. Tandon, G. J. Weng, Polym. Compos. 5(4):327–333, 1984.
+- Expansion: V. M. Levin, Mech. Solids 2:58–61, 1967. Conductivity: H. Hatta, M. Taya, J. Appl.
+  Phys. 58:2478–2486, 1985. Random directions: S. G. Advani, C. L. Tucker, J. Rheol.
+  31(8):751–784, 1987.
+- Checked against Z. Hashin, B. W. Rosen, J. Appl. Mech. 31(2):223–232, 1964 (long fibres) and
+  Z. Hashin, S. Shtrikman, J. Mech. Phys. Solids 11(2):127–140, 1963 (spheres).
