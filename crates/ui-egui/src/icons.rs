@@ -30,6 +30,7 @@ pub const ACCENT: &str = "form";
 pub const ALIASES: &[(&str, &str, &str)] = &[
     ("model.material.strength", "shield", ""),
     ("model.material.fatigue", "equation_curve", ""),
+    ("model.material.strain_life", "equation_curve", ""),
     ("results.fatigue", "break", ""),
     ("model.material.library.add", "library", ""),
     ("solve.history", "timeline_1d", ""),

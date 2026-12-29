@@ -658,6 +658,15 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
             ("/transition_temperature", Dim::Temperature),
         ],
     ),
+    (
+        "model.material.initiation_life",
+        &[
+            ("/strain_amplitude", Dim::Of(Quantity::Dimensionless)),
+            ("/strain_range", Dim::Of(Quantity::Dimensionless)),
+            ("/elastic_amplitude", Dim::Of(Quantity::Dimensionless)),
+            ("/plastic_amplitude", Dim::Of(Quantity::Dimensionless)),
+        ],
+    ),
     ("solve.static", STATIC),
     ("solve.static.grid", STATIC_GRID),
     ("solve.nonlinear", NONLINEAR),

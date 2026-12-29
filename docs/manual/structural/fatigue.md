@@ -11,11 +11,11 @@ fields for contours, probes and path plots, and a summary of where the life is l
 
 | | |
 |---|---|
-| **Commands** | `model.material.fatigue` (S-N data), `model.material.strength` (the strengths it reads), `model.fatigue.set` and `model.fatigue.delete` (the loading), `results.fatigue` (summary); fields `fatigue_log_life`, `fatigue_damage`, `fatigue_safety_factor` in `results.contour`, `solve.probe` and `results.path` |
+| **Commands** | `model.material.fatigue` (S-N data), `model.material.strain_life` and `model.material.initiation_life` (strain-life data, and a life from a local strain), `model.material.strength` (the strengths it reads), `model.fatigue.set` and `model.fatigue.delete` (the loading), `results.fatigue` (summary); fields `fatigue_log_life`, `fatigue_damage`, `fatigue_safety_factor` in `results.contour`, `solve.probe` and `results.path` |
 | **Step procedure** | `static` (linear) |
 | **Solver** | post-processing in `crates/fem/src/fatigue.rs` (the method) and `crates/engine/src/fatigue.rs` (the fields), from the step's stored nodal stresses |
 | **Method** | Basquin's S-N relation (Basquin 1910; Dowling 2013, ch. 9); Goodman (1899), Gerber (1874), Soderberg (1930) and Smith–Watson–Topper (1970) mean stress corrections (Dowling 2013, ch. 9; Shigley); rainflow counting (Matsuishi & Endo 1968; ASTM E1049-85; Downing & Socie 1982); Palmgren–Miner damage (Miner 1945) |
-| **Verified by** | `crates/fem/src/fatigue.rs` tests; `crates/engine/src/cmd/fatigue/tests.rs` |
+| **Verified by** | `crates/fem/src/fatigue.rs` and `crates/fem/src/strain_life.rs` tests; `crates/engine/src/cmd/define.rs` tests (strain-life); `crates/engine/src/cmd/fatigue/tests.rs` |
 
 ## Synopsis
 
@@ -41,6 +41,22 @@ strengths are the material's own `strength` ([Materials](materials.md#strength-f
 shared with the static factor of safety, so a material has one yield strength; as a material
 property they are a step input, and changing them makes the result stale (solve again).
 
+To read a life from a local strain instead, give the material strain-life data and ask for it (again
+an illustration, not a real material's data):
+
+```json
+[
+  {"command": "model.material.strain_life", "params": {"name": "Steel", "strain_life": {
+    "young": 200000, "strength_coefficient": 1000, "strength_exponent": -0.1,
+    "ductility_coefficient": 0.4, "ductility_exponent": -0.5,
+    "calibrated_cycles": [100, 1000000], "source": "illustration"}}},
+  {"command": "model.material.initiation_life", "params": {"name": "Steel",
+    "strain": "0.599053585 %", "convention": "amplitude"}}
+]
+```
+
+The reply is 5000 cycles, with an elastic amplitude of 0.00199 and a plastic one of 0.004.
+
 ## Parameters
 
 ### Fatigue data (`model.material.fatigue`, or `fatigue` in `model.material.create`; `null` removes it)
@@ -65,6 +81,34 @@ material assessed with Goodman states its yield strength as well.
 Basquin's relation is stored in reversals, as the strain-life literature writes it (Dowling
 2013, ch. 9). The same curve in cycles is S = A N^b with **A = σf′ 2^b**: a curve given as
 S = A N^b converts by σf′ = A / 2^b, with the same b.
+
+### Strain-life data (`model.material.strain_life`, or `strain_life` in `model.material.create`; `null` removes it)
+
+| Field | Value | Default | Meaning |
+|---|---|---|---|
+| `young` | stress above 0 | — | the modulus E the curve was fitted with; its own, not the elastic constants' |
+| `strength_coefficient` | stress above 0 | — | σf′, a stress amplitude at one reversal |
+| `strength_exponent` | −1 < b < 0 | — | b of the elastic part |
+| `ductility_coefficient` | above 0, a plain ratio | — | εf′, a plastic strain amplitude at one reversal |
+| `ductility_exponent` | −1 < c < 0 | — | c of the plastic part |
+| `calibrated_cycles` | two rising lives from 0.5, in cycles | not stated | the shortest and longest life of the tests; a life outside is flagged |
+| `source` | text, up to 1000 characters | not stated | where the data comes from |
+
+The curve is always total strain **amplitude** (half the range) against **reversals** (two in a
+cycle). Data fitted against cycles, ε = A N^b, converts as for the S-N curve above: divide each
+coefficient by 2 to the power of its exponent.
+
+### A life from a strain (`model.material.initiation_life`)
+
+| Field | Value | Default | Meaning |
+|---|---|---|---|
+| `strain` | above 0: a plain ratio, or with its unit (`"0.6 %"`, `"6000 µε"`) | — | the local total strain, elastic plus plastic |
+| `convention` | `amplitude`, `range` | — | what `strain` is; required, never assumed |
+| `mean_strain` | 0 | 0 | the middle of the cycle; any other value is refused |
+
+The reply gives `cycles`, `reversals`, `strain_amplitude`, `strain_range`, the `elastic_amplitude`
+and `plastic_amplitude` that make up the strain, the curve's `calibrated_cycles` and `source`,
+`extrapolated` (`null` when the data states no interval) and `warnings`.
 
 ### The loading (`model.fatigue.set`; one per step, replaced by the next)
 
@@ -243,6 +287,25 @@ worse of them: a static failure before any fatigue life, then the larger damage.
 is the smaller of theirs and, where either fails statically, at most its strength factor. It is
 above the yield strength if it is above either material's.
 
+### Strain-life at a local strain
+
+`model.material.initiation_life` inverts the Coffin–Manson–Basquin relation (Coffin 1954; Manson
+1953; Basquin 1910; Dowling 2013, ch. 14)
+
+    ε_a = (σf′/E) (2N)^b + εf′ (2N)^c
+
+for the cycles N at a total strain amplitude ε_a. The first part is the elastic strain and governs
+long lives; the second is the plastic strain and governs short ones. There is no closed-form
+inverse, but with b and c both negative each part falls as the life grows, so one life answers each
+strain: it is bracketed between one reversal and 10³⁰ cycles in ln 2N and bisected until the bracket
+is two neighbouring numbers. A strain outside that bracket is refused, never clamped.
+
+The strain is the local total strain, from a gauge or an elastic-plastic analysis. FieldCraft does
+not make one from an elastic stress as σ/E: at a notch that yields, that leaves the plastic part out
+and over-reads the life. The relation describes fully reversed cycles, so a mean strain is refused.
+"Initiation" is what the tests behind the curve called failure (ASTM E606 leaves the criterion to
+the test), so the life means the same as theirs.
+
 ## Output
 
 | Field | Meaning | Where it has no value |
@@ -305,6 +368,9 @@ them: they assess the load as the assessment gives it, not the illustrative defo
 | Plate with a hole in tension, plane stress quad8 (the mesh of `kirsch-plate-plane-stress`), S = 100 MPa fully reversed: least life at the top of the hole, at Kt S | Kirsch (1898): Kt = 3, N = ½ (300/1000)^(−10) = 84 675 | Kt 3.0029 (+0.10 %); N 83 867 (−0.95 %), log₁₀ N off by 0.0042 | Kt within 2 % (the oracle case's), so log₁₀ N within 10 log₁₀ 1.02 = 0.086 | `the_life_at_a_hole_follows_its_stress_concentration` |
 | Saved and opened: the same fields, the result current; undo of an assessment | — | bit for bit | exact | `fatigue_fields_survive_save_and_open` |
 | Hostile input: bad curves, ratios, factors, histories, names and choices; strengths in the fatigue data refused, pointing to `model.material.strength`; missing strengths named; refusals change nothing | — | located errors | — | `hostile_assessments_are_refused`, `hostile_fatigue_data_is_refused`, `hostile_fatigue_input_is_refused` |
+| Strain-life, synthetic E = 200 GPa, σf′ = 1000 MPa, b = −0.1, εf′ = 0.4, c = −0.5, at an amplitude of 0.00599053585 (10 000 reversals); the same as a range, in % and in µε | the relation itself (#1879) | 5000 cycles, parts 0.001990536 and 0.004 | 10⁻⁸ | `a_local_strain_gives_its_cycles_to_initiation_in_every_convention_and_unit` |
+| Strain-life inverse, from half a cycle to 10²⁹ cycles; each part alone against its closed form | theory | the life put in | 10⁻¹¹ | `the_inverse_undoes_the_relation_at_every_life`, `each_part_alone_has_its_closed_form` |
+| Strain-life: 5000 cycles against a curve calibrated from 6000 to 20 000 is flagged, not clamped | — | flagged | — | `a_life_outside_the_calibrated_interval_is_flagged_and_not_clamped` |
 
 ## Limitations
 
@@ -313,9 +379,11 @@ them: they assess the load as the assessment gives it, not the illustrative defo
   amplitude (Miner's original rule). For a spectrum with many small cycles near the limit that is
   unconservative: design practice often continues the curve below the knee (Haibach's modified
   Miner rule). Leave the endurance limit out to keep the curve falling at every life.
-- **Stress-life only.** No strain-life (ε-N, Coffin–Manson, Morrow, and the strain form of
-  Smith–Watson–Topper; the `swt` correction here is its stress-life form) and no
-  Neuber or Glinka notch plasticity: where the peak stress yields, the elastic stress the method
+- **Strain-life at a given strain only.** `model.material.initiation_life` takes one fully reversed,
+  uniaxial strain that you supply. It reads no solved step, counts no strain history, and has no
+  mean strain or mean stress correction (Morrow, or the strain form of Smith–Watson–Topper).
+- **The step assessment is stress-life.** Its `swt` correction is the stress-life form, and there is
+  no Neuber or Glinka notch plasticity: where the peak stress yields, the elastic stress the method
   reads is wrong. The summary counts the nodes whose von Mises stress at the largest load factor
   exceeds the yield strength and warns that stress-life does not apply there.
 - **Proportional loading only.** One step's stress field times load factors. Several load cases
@@ -355,11 +423,16 @@ them: they assess the load as the assessment gives it, not the illustrative defo
 | `crates/fem/src/fatigue.rs` | `Properties` (a material's S-N data and its `strength`), `measure`, `reversals`, `rainflow`, `rainflow_repeated`, `life`, `equivalent_amplitude`, `safety_factor`, `assess` |
 | `crates/engine/src/fatigue.rs` | `evaluate` over a result, the nodes' materials, the fields |
 | `crates/engine/src/cmd/fatigue.rs` | `model.fatigue.set`, `model.fatigue.delete`, `results.fatigue`; the probe entries |
-| `crates/engine/src/cmd/define.rs` | `model.material.fatigue` |
+| `crates/model/src/strain_life.rs` | `StrainLife` and its validation |
+| `crates/fem/src/strain_life.rs` | `initiation`: the inverse of the Coffin–Manson–Basquin relation |
+| `crates/engine/src/cmd/define.rs` | `model.material.fatigue`, `model.material.strain_life`, `model.material.initiation_life` |
 
 ## References
 
 - O. H. Basquin. *The exponential law of endurance tests.* Proc. ASTM 10:625–630, 1910.
+- L. F. Coffin. *A study of the effects of cyclic thermal stresses on a ductile metal.* Trans. ASME 76:931–950, 1954.
+- S. S. Manson. *Behavior of materials under conditions of thermal stress.* NACA TN 2933, 1953.
+- ASTM E606/E606M. *Standard Test Method for Strain-Controlled Fatigue Testing.* ASTM International.
 - M. A. Miner. *Cumulative damage in fatigue.* J. Appl. Mech. 12:A159–A164, 1945.
 - W. Gerber. *Bestimmung der zulässigen Spannungen in Eisenconstructionen.* Z. Bayer. Architekten- u. Ingenieur-Vereins 6:101–110, 1874.
 - J. Goodman. *Mechanics Applied to Engineering.* Longmans, Green, London, 1899.
@@ -368,7 +441,7 @@ them: they assess the load as the assessment gives it, not the illustrative defo
 - T. Matsuishi, T. Endo. *Fatigue of metals subjected to varying stress.* Japan Society of Mechanical Engineers, Fukuoka, 1968.
 - S. D. Downing, D. F. Socie. *Simple rainflow counting algorithms.* Int. J. Fatigue 4(1):31–40, 1982.
 - ASTM E1049-85 (reapproved 2017). *Standard Practices for Cycle Counting in Fatigue Analysis.* ASTM International.
-- N. E. Dowling. *Mechanical Behavior of Materials*, 4th ed. Pearson, 2013 (chapter 9).
+- N. E. Dowling. *Mechanical Behavior of Materials*, 4th ed. Pearson, 2013 (chapter 9; strain-life in chapter 14).
 - R. I. Stephens, A. Fatemi, R. R. Stephens, H. O. Fuchs. *Metal Fatigue in Engineering*, 2nd ed. Wiley, 2001.
 - J. A. Bannantine, J. J. Comer, J. L. Handrock. *Fundamentals of Metal Fatigue Analysis.* Prentice Hall, 1990 (chapters 2 and 5).
 - R. G. Budynas, J. K. Nisbett. *Shigley's Mechanical Engineering Design*, 10th ed. McGraw-Hill, 2015 (the chapter on fatigue failure resulting from variable loading; section numbers not checked).
