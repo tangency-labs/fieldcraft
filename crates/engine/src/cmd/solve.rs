@@ -11,8 +11,8 @@ use fieldcraft_model::units::Quantity;
 use fieldcraft_model::{BoxFace, DisplaySystem, Model, Procedure, SectionKind};
 use fieldcraft_parallel as parallel;
 use fieldcraft_solver::{
-    FrequencyOptions, HarmonicOptions, Limits, Location, MassKind, StaticResult, StepResult as ImplicitResult, solve_buckle, solve_cavity,
-    solve_frequency, solve_harmonic, solve_heat, solve_magnetostatic, solve_nonlinear_chain, solve_static,
+    FrequencyOptions, HarmonicOptions, Limits, Location, MassKind, StaticResult, StaticShared, StepResult as ImplicitResult, solve_buckle,
+    solve_cavity, solve_frequency, solve_harmonic, solve_heat, solve_magnetostatic, solve_nonlinear_chain, solve_static_with,
 };
 use serde_json::{Value, json};
 
@@ -24,7 +24,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session, StepResult};
 pub const RUN: CommandSpec = CommandSpec {
     id: "solve.run",
     label: "Solve All Steps",
-    params: r#"{} — solves every step in order with its procedure's solver (solve.static, solve.frequency, solve.harmonic, solve.explicit, solve.fluid with their default caps) and keeps the results; stops at the first step that fails, naming it"#,
+    params: r#"{} — solves every step in order with its procedure's solver (solve.static, solve.frequency, solve.harmonic, solve.explicit, solve.fluid with their default caps) and keeps the results; linear static steps in a row that hold the same degrees of freedom share one factorization, with the results of separate solves; stops at the first step that fails, naming it"#,
     form: Some(&[]),
     kind: CommandKind::Model,
     requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step, Requirement::ActiveStep],
@@ -346,13 +346,22 @@ fn run_all(s: &mut Session, _: &Value) -> Result<Value> {
     }
     let mut done = Vec::new();
     let count = steps.len();
+    // Linear static steps in a row share their stiffness and, holding the same degrees of
+    // freedom, its factor; solving changes no definition, so it stays this model's.
+    let mut shared = StaticShared::default();
     for (index, (name, procedure, solve, id)) in steps.into_iter().enumerate() {
         fieldcraft_model::progress::step(&name, index + 1, count);
         fieldcraft_model::progress::check()?;
         let params = json!({"step": name});
         let progress = fieldcraft_model::progress::current();
         let before = progress.as_ref().map_or(0, |p| p.observations());
-        let outcome = solve(s, &params);
+        let outcome = if id == STATIC.id {
+            run_static_with(s, &params, &mut shared)
+        } else {
+            // The factor's memory is this step's.
+            shared = StaticShared::default();
+            solve(s, &params)
+        };
         let display = s.units().clone();
         let outcome = outcome.and_then(|mut summary| {
             crate::units::convert_reply(id, &mut summary, crate::units::si(), &display)?;
@@ -399,10 +408,14 @@ fn smallest(values: impl Iterator<Item = (u32, f64)>) -> Value {
 }
 
 fn run_static(s: &mut Session, p: &Value) -> Result<Value> {
+    run_static_with(s, p, &mut StaticShared::default())
+}
+
+fn run_static_with(s: &mut Session, p: &Value, shared: &mut StaticShared) -> Result<Value> {
     let limits = limits(s, p)?;
     let step = opt::<String>(p, "step")?;
     let model = &s.model;
-    let r = with_threads(threads(s, p)?, || solve_static(model, step.as_deref(), &limits))?;
+    let r = with_threads(threads(s, p)?, || solve_static_with(model, step.as_deref(), &limits, shared))?;
 
     let summary = json!({
         "step": r.step,
@@ -2792,6 +2805,30 @@ pub(crate) mod tests {
             json!({"command": "model.step.create", "params": {"name": "Modes", "procedure": {"type": "frequency", "modes": 4}, "boundary_conditions": ["clamp"]}}),
         ]);
         s.run_script(&Value::Array(script)).unwrap();
+    }
+
+    /// #1779: `solve.run` solves static steps in a row on one factor, with the results and replies
+    /// of solving each alone, also around a step of another kind.
+    #[test]
+    fn solve_run_gives_static_steps_the_results_of_separate_solves() {
+        let mut s = Session::default();
+        cantilever(&mut s);
+        s.run_script(&json!([
+            {"command": "model.load.create", "params": {"name": "pull", "type": "force", "target": {"set": "tip"}, "vector": [3, 0, 0]}},
+            {"command": "model.boundary_condition.create", "params": {"name": "prop", "type": "displacement", "target": {"set": "tip"}, "values": [null, null, 0.1, null, null, null]}},
+            {"command": "model.step.create", "params": {"name": "Pull", "procedure": {"type": "static"}, "boundary_conditions": ["clamp"], "loads": ["pull"]}},
+            {"command": "model.step.create", "params": {"name": "Both", "procedure": {"type": "static"}, "boundary_conditions": ["clamp"], "loads": ["pull", "push"]}},
+            {"command": "model.step.create", "params": {"name": "Propped", "procedure": {"type": "static"}, "boundary_conditions": ["clamp", "prop"], "loads": ["pull"]}},
+        ]))
+        .unwrap();
+        let mut apart = s.clone();
+        let all = s.execute("solve.run", &json!({})).unwrap();
+        for step in ["Bend", "Pull", "Both", "Propped"] {
+            let reply = apart.execute("solve.static", &json!({"step": step})).unwrap();
+            let in_run = all["steps"].as_array().unwrap().iter().find(|x| x["step"] == step).unwrap();
+            assert_eq!(in_run["summary"], reply, "{step}");
+            assert_eq!(result_hash(&s, step), result_hash(&apart, step), "{step}");
+        }
     }
 
     #[test]
