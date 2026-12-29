@@ -313,7 +313,9 @@ converges.
 
 **Initial overclosure.** Nodes whose gap starts negative are reported; `adjust` takes the overlap
 out of their weighted gap (an offset: strain-free, the nodes are not moved), `refuse` stops naming
-the node and the depth.
+the node and the depth. A node that starts within 10⁻⁵ of the element's thickness of the main
+surface, or behind it by round-off, starts with no gap, with `refuse` too, so it closes that much
+early: imported parts that lie flush seldom meet to the last digit.
 
 ## Algorithm
 
@@ -337,7 +339,10 @@ the node and the depth.
    loads and the current state, not the largest force of every trial.
 3. An increment whose active set alternates between two states three times is cut back
    (chattering); for the rest of the step, nodes open by less than 10⁻³ of their element's
-   thickness keep their penalty in the tangent (their pressure, and the residual, stay exact).
+   thickness keep their penalty in the tangent (their pressure, and the residual, stay exact). Where
+   an increment starts, nodes that touch without pressure (open by at most 10⁻⁵ of the thickness)
+   count as closed in the tangent, and with friction as sticking, so a part that lies flush on
+   another is held from the first iteration.
 4. After convergence, update the multipliers and solve the increment again (augmentations),
    measured against the increment's start and its first correction, until the gaps are within
    tolerance or 25 augmentations. The next increment's size follows the increment's own
@@ -539,6 +544,9 @@ folds onto itself (heavy suite).
 - On quadratic faces the reported nodal pressures alternate between corners and mid-side nodes
   where the pressure varies (by about a tenth in the Hertz test on hex20 and tet10); the forces
   are consistent, a node's pressure is its force over its area in the transformed basis.
+- An open contact holds nothing until it closes. A part held by nothing else can move freely, and
+  the step is refused with an error that names the contact: close the gap, hold the part with a
+  support or a soft spring until it touches, or bring it there with a prescribed displacement.
 - Arc-length steps refuse contact. The linear implicit analyses (static, frequency, buckling,
   heat) refuse contact by name.
 - The static friction tangent leaves out the change of the slip operator with the geometry:

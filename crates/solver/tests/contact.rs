@@ -805,6 +805,76 @@ fn friction_settles_where_some_nodes_stick_and_others_slip() {
     }
 }
 
+/// Three blocks laid on each other, the lowest one fixed, the others held by friction alone.
+fn piled(mu: f64, gap: f64, push: f64, drag: Option<f64>) -> fieldcraft_solver::Result<StaticResult> {
+    let mut b = Blocks::default();
+    let low = b.block(ElementKind::Hex8, [7, 5, 2], |p| [-1.5 + 4.0 * p[0], -0.5 + 2.0 * p[1], 0.4 * p[2]]);
+    let mid = b.block(ElementKind::Hex8, [5, 5, 2], |p| [-0.3 + 1.6 * p[0], -0.3 + 1.6 * p[1], 0.4 + gap + 0.3 * p[2]]);
+    let up = b.block(ElementKind::Hex8, [4, 4, 3], |p| [p[0], p[1], 0.7 + gap + p[2]]);
+    b.define(210_000.0, 0.3, NonlinearStatic { nonlinear_geometry: false, ..NonlinearStatic::default() });
+    let mut pair = |name: &str, below: &[u32], above: &[u32], z: [f64; 2]| {
+        let (main, secondary) = (format!("{name}_main"), format!("{name}_secondary"));
+        b.face_set(&main, below, |x| near(x[2], z[0]));
+        b.face_set(&secondary, above, |x| near(x[2], z[1]));
+        let mut c = Contact::new(ContactSurfaces::Pair { main, secondary });
+        c.friction = Friction::coulomb(mu);
+        b.model.add_contact(name, c).unwrap();
+    };
+    pair("lower", &low, &mid, [0.4, 0.4 + gap]);
+    pair("upper", &mid, &up, [0.7 + gap, 0.7 + gap]);
+    b.bc("base", [Some(drag.unwrap_or(0.0)), Some(0.0), Some(0.0)], |x| near(x[2], 0.0));
+    if let Some(drag) = drag {
+        // Nodes of the contact's own surface, so its first state is a moved one.
+        b.bc("ends", [Some(drag), None, None], |x| near(x[0], -1.5) || near(x[0], 2.5));
+    }
+    b.face_set("top", &up, |x| near(x[2], 1.7 + gap));
+    b.model.add_load("press", Load::Traction { set: "top".into(), vector: [push, 0.0, -100.0] }).unwrap();
+    b.model.set_load_active("Step", "press", true).unwrap();
+    solve_nonlinear(&b.model, Some("Step"), &Limits::default())
+}
+
+/// Parts that lie flush on each other and that nothing but friction holds, meeting exactly or open
+/// by a billionth of their size, as imported parts are: every node that touches holds from the
+/// start. Both interfaces carry the load and the push.
+#[test]
+fn parts_held_by_friction_alone_hold_from_the_start() {
+    let mu = 0.3;
+    for (share, gap) in [(0.0, 0.0), (0.5, 0.0), (0.0, 1e-9), (0.5, 1e-9)] {
+        let r = piled(mu, gap, share * mu * 100.0, None).unwrap();
+        for c in &r.contacts {
+            eprintln!("share {share} gap {gap} {}: {:?}, {} closed", c.name, c.force, c.closed());
+            assert!((c.force[2] - 100.0).abs() < 1e-3 && (c.force[0] + share * mu * 100.0).abs() < 1e-3, "{}: {:?}", c.name, c.force);
+        }
+        report(&r);
+    }
+}
+
+/// The same pile with its base moved sideways, ends of the lower surface included: the prescribed
+/// motion is on the surface before the first iteration, and the parts that only touch are held all the same and go along.
+#[test]
+fn parts_held_by_friction_alone_go_along_with_a_moved_base() {
+    for gap in [-1e-9, 0.0, 1e-9] {
+        let r = piled(0.3, gap, 0.0, Some(0.02)).unwrap();
+        for c in &r.contacts {
+            eprintln!("gap {gap} {}: {:?}, {} closed", c.name, c.force, c.closed());
+            assert!((c.force[2] - 100.0).abs() < 1e-3 && c.force[0].abs() < 1e-3, "{}: {:?}", c.name, c.force);
+        }
+        report(&r);
+    }
+}
+
+/// A part that a contact alone could hold, but does not yet, or not that way: the error names the
+/// contact and what helps.
+#[test]
+fn a_free_part_s_error_names_its_contact() {
+    let error = |mu: f64, gap: f64| piled(mu, gap, 0.0, None).unwrap_err().to_string();
+    let open = error(0.3, 0.01);
+    assert!(open.contains("can move without straining") && open.contains("contact `lower` is open at the start"), "{open}");
+    assert!(!open.contains("`upper`"), "the pair that touches with friction is not at fault: {open}");
+    let smooth = error(0.0, 0.0);
+    assert!(smooth.contains("contact `lower` has no friction") && smooth.contains("contact `upper` has no friction"), "{smooth}");
+}
+
 /// Coulomb friction on quadratic faces: hex20 blocks slipping carry μ N, every secondary node
 /// (corners and mid-side nodes) slipping.
 #[test]
