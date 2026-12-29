@@ -19,6 +19,7 @@ pub(crate) mod file;
 pub(crate) mod forms;
 mod geometry;
 mod hex;
+mod hex_decompose;
 mod image;
 mod implicit_dynamic;
 mod initial;
