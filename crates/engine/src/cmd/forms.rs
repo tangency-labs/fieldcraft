@@ -4882,6 +4882,30 @@ pub const RESULTS_FATIGUE: &[Field] = &[
     reference("set", "Set", C::Set).help("Summarise over this set's nodes only (to leave out a support's singular stress, say).").hint("every node"),
     BELOW_KNEE,
 ];
+pub const RESULTS_FATIGUE_TRACE: &[Field] = &[
+    SOLVED,
+    int("node", "Node", 1, u32::MAX as i64).help("The node whose damage to break down, such as the one of least life in the Fatigue summary.").req(),
+    reference("material", "Material", C::Material).help("Where materials meet, the one to read the damage in.").hint("the node's worst material"),
+    choice(
+        "sort",
+        "Order",
+        &[
+            ("damage", "Most damage first"),
+            ("amplitude", "Largest amplitude first"),
+            ("count", "Largest count first"),
+            ("cycle", "Largest range first"),
+        ],
+    )
+    .help("The order of the contributions; the pages follow it.")
+    .def("\"damage\""),
+    int("cycle", "Cycle", 1, u32::MAX as i64)
+        .help("A cycle's number from the contributions: lists where in the load history it occurs, or its rows in a table of counted cycles.")
+        .hint("list the contributions"),
+    int("offset", "Offset", 0, u32::MAX as i64).help("How many rows to skip: the reply's `next` gives the next page.").def("0"),
+    int("limit", "Rows", 1, super::fatigue_trace::MAX_PAGE as i64).help("The most rows of this page.").def("50"),
+    text("trace", "Trace").help("The `trace` of the first page: a page of a changed assessment or result is then refused.").hint("not checked"),
+    BELOW_KNEE,
+];
 pub const RESULTS_DIFFERENCE: &[Field] = &[
     SOLVED,
     reference("minus", "Minus", C::SolvedStep).req().help("The step to subtract: another load case, or the same step at another frame."),

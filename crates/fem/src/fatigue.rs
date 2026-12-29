@@ -129,12 +129,61 @@ pub fn sign_tie(t: &[f64; 6]) -> bool {
 /// The peaks and valleys of `series`, in order: a point between two others on a monotonic run
 /// is dropped, and repeated values are kept once. The first and last points are kept.
 pub fn reversals(series: &[f64]) -> Vec<f64> {
-    let mut out: Vec<f64> = Vec::with_capacity(series.len());
+    turning(&samples(series)).iter().map(|p| p.value).collect()
+}
+
+/// A value of a load history and its place in it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sample {
+    /// The position in the history, from 0.
+    pub index: usize,
+    pub value: f64,
+}
+
+/// How a rainflow count came to a cycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Closure {
+    /// A full cycle: the history came back past its start.
+    Closed,
+    /// Half a cycle that holds the history's starting point (ASTM E1049's rule for it).
+    Start,
+    /// Half a cycle left open at the end of the history.
+    Residual,
+}
+
+/// One cycle of a rainflow count, before equal ones are combined.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Occurrence {
+    pub cycle: Cycle,
+    /// The two samples its range is between, in the order the load passes them (of a run of
+    /// equal values, the first).
+    pub from: Sample,
+    pub to: Sample,
+    pub closure: Closure,
+    /// In a block that repeats: the range, or the one that closes it, runs from the end of one
+    /// block into the next.
+    pub across_join: bool,
+}
+
+impl Occurrence {
+    fn new(from: Sample, to: Sample, closure: Closure) -> Occurrence {
+        let count = if closure == Closure::Closed { 1.0 } else { 0.5 };
+        Occurrence { cycle: Cycle::between(from.value, to.value, count), from, to, closure, across_join: false }
+    }
+}
+
+fn samples(series: &[f64]) -> Vec<Sample> {
+    series.iter().enumerate().map(|(index, value)| Sample { index, value: *value }).collect()
+}
+
+/// [`reversals`], each with its place.
+fn turning(series: &[Sample]) -> Vec<Sample> {
+    let mut out: Vec<Sample> = Vec::with_capacity(series.len());
     for &x in series {
         match out.as_mut_slice() {
-            [.., last] if *last == x => {}
+            [.., last] if last.value == x.value => {}
             // Compared, not multiplied: the product of two tiny steps rounds to 0.
-            [.., a, b] if (*a < *b && *b < x) || (*a > *b && *b > x) => *b = x,
+            [.., a, b] if (a.value < b.value && b.value < x.value) || (a.value > b.value && b.value > x.value) => *b = x,
             _ => out.push(x),
         }
     }
@@ -142,66 +191,73 @@ pub fn reversals(series: &[f64]) -> Vec<f64> {
 }
 
 /// Ranges counted by the three-point rule: each point of `points` is pushed and, while the most
-/// recent range X is at least the one before it, Y, Y is counted and removed. `half_at_start`
-/// applies ASTM E1049's starting-point rule (a Y holding the history's first point is counted as
-/// half a cycle and only that point is removed); without it every Y is a full cycle. Returns
-/// the cycles and the points left over.
-fn three_point(points: &[f64], half_at_start: bool) -> (Vec<Cycle>, Vec<f64>) {
+/// recent range X is at least the one before it, Y, Y is counted and removed. `once` applies ASTM
+/// E1049's starting-point rule (a Y holding the history's first point is counted as half a cycle
+/// and only that point is removed); without it every Y is a full cycle of a block that repeats.
+/// The ranges left over are half cycles.
+fn three_point(points: &[Sample], once: bool) -> Vec<Occurrence> {
     let mut cycles = Vec::new();
-    let mut stack: Vec<f64> = Vec::with_capacity(points.len());
+    let mut stack: Vec<Sample> = Vec::with_capacity(points.len());
     for &p in points {
         stack.push(p);
         while let [.., a, b, c] = stack.as_slice() {
-            let (x, y) = ((c - b).abs(), (b - a).abs());
+            let (x, y) = ((c.value - b.value).abs(), (b.value - a.value).abs());
             if x < y {
                 break;
             }
             let (a, b, c) = (*a, *b, *c);
             let n = stack.len();
-            if half_at_start && n == 3 {
-                cycles.push(Cycle::between(a, b, 0.5));
+            if once && n == 3 {
+                cycles.push(Occurrence::new(a, b, Closure::Start));
                 stack.remove(0);
             } else {
-                cycles.push(Cycle::between(a, b, 1.0));
+                // The points are in the order the load passes them, so an earlier place after a
+                // later one is in the next block.
+                let across_join = !once && (b.index <= a.index || c.index <= b.index);
+                cycles.push(Occurrence { across_join, ..Occurrence::new(a, b, Closure::Closed) });
                 stack.truncate(n - 3);
                 stack.push(c);
             }
         }
     }
-    (cycles, stack)
+    cycles.extend(stack.windows(2).filter_map(|w| match w {
+        [a, b] => Some(Occurrence::new(*a, *b, Closure::Residual)),
+        _ => None,
+    }));
+    cycles
+}
+
+/// The cycles of [`rainflow`] one by one, in the order they are counted.
+pub fn rainflow_occurrences(series: &[f64]) -> Vec<Occurrence> {
+    three_point(&turning(&samples(series)), true)
 }
 
 /// Rainflow cycles of a history that happens once (the three-point procedure of ASTM E1049-85): full cycles where
 /// they close, the ranges left at the end as half cycles. Equal cycles are combined
 /// ([`combine`]).
 pub fn rainflow(series: &[f64]) -> Vec<Cycle> {
-    let (mut cycles, rest) = three_point(&reversals(series), true);
-    cycles.extend(rest.windows(2).filter_map(|w| match w {
-        [a, b] => Some(Cycle::between(*a, *b, 0.5)),
-        _ => None,
-    }));
-    combine(cycles)
+    combine(rainflow_occurrences(series).iter().map(|o| o.cycle).collect())
+}
+
+/// The cycles of [`rainflow_repeated`] one by one, in the order they are counted.
+pub fn rainflow_repeated_occurrences(series: &[f64]) -> Vec<Occurrence> {
+    let points = turning(&samples(series));
+    let start = points.iter().enumerate().fold(None, |best: Option<(usize, f64)>, (i, p)| match best {
+        Some((_, b)) if p.value.abs() <= b => best,
+        _ => Some((i, p.value.abs())),
+    });
+    let Some((k, _)) = start else { return Vec::new() };
+    let (head, tail) = points.split_at(k);
+    let closed: Vec<Sample> = tail.iter().chain(head).chain(tail.first()).copied().collect();
+    // Nothing is left but the starting point; anything else would be counted as a half cycle.
+    three_point(&turning(&closed), false)
 }
 
 /// Rainflow cycles of one block of a history that repeats (Downing & Socie's method for a repeating history): the
 /// block is rotated to start at its value of largest magnitude and closed back to it, so every
 /// cycle is a full one, the block's join included. Equal cycles are combined.
 pub fn rainflow_repeated(series: &[f64]) -> Vec<Cycle> {
-    let points = reversals(series);
-    let start = points.iter().enumerate().fold(None, |best: Option<(usize, f64)>, (i, v)| match best {
-        Some((_, b)) if v.abs() <= b => best,
-        _ => Some((i, v.abs())),
-    });
-    let Some((k, _)) = start else { return Vec::new() };
-    let (head, tail) = points.split_at(k);
-    let closed: Vec<f64> = tail.iter().chain(head).chain(tail.first()).copied().collect();
-    let (mut cycles, rest) = three_point(&reversals(&closed), false);
-    // Nothing is left but the starting point; anything else would be counted as a half cycle.
-    cycles.extend(rest.windows(2).filter_map(|w| match w {
-        [a, b] => Some(Cycle::between(*a, *b, 0.5)),
-        _ => None,
-    }));
-    combine(cycles)
+    combine(rainflow_repeated_occurrences(series).iter().map(|o| o.cycle).collect())
 }
 
 /// The cycles with every set of equal ones (the same range and mean) made one with their counts
@@ -489,6 +545,30 @@ impl Point {
     }
 }
 
+/// What one load factor cycle does at a point.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CycleStress {
+    /// The stress amplitude and mean, stress factor included.
+    pub amplitude: f64,
+    pub mean: f64,
+    /// The equivalent fully reversed amplitude the curve is read at; infinite where the mean
+    /// reaches the strength of the correction.
+    pub equivalent: f64,
+    pub life: Life,
+}
+
+/// The stress and life of the load factor cycle `c` at a point whose reference stress measure is
+/// `m`, at the tie of its sign or not ([`sign_tie`]).
+pub fn cycle_stress(f: &Properties, correction: MeanStress, stress_factor: f64, (m, tie): (f64, bool), c: &Cycle) -> Result<CycleStress> {
+    let amplitude = stress_factor * 0.5 * c.range * m.abs();
+    let mean = stress_factor * if tie { (c.mean * m).abs() } else { c.mean * m };
+    let (equivalent, life) = match equivalent_amplitude(f, correction, amplitude, mean)? {
+        Some(e) => (e, f.life(e)),
+        None => (f64::INFINITY, Life { cycles: MIN_LIFE, static_failure: true, extrapolated: false }),
+    };
+    Ok(CycleStress { amplitude, mean, equivalent, life })
+}
+
 /// The fatigue at a point whose reference stress measure is `m`, under the load factor
 /// `cycles` (from [`rainflow`], [`rainflow_repeated`] or one constant amplitude cycle) of a
 /// history whose smallest and largest load factors are `extent` (min, max), with every stress,
@@ -532,12 +612,7 @@ pub fn assess(
     let steady = [Cycle { range: 0.0, mean: 0.5 * (extent.0 + extent.1), count: 0.0 }];
     let cycles = if cycles.is_empty() { &steady[..] } else { cycles };
     for c in cycles {
-        let amplitude = stress_factor * 0.5 * c.range * m.abs();
-        let mean = stress_factor * if tie { (c.mean * m).abs() } else { c.mean * m };
-        let (equivalent, life) = match equivalent_amplitude(f, correction, amplitude, mean)? {
-            Some(e) => (e, f.life(e)),
-            None => (f64::INFINITY, Life { cycles: MIN_LIFE, static_failure: true, extrapolated: false }),
-        };
+        let CycleStress { amplitude, mean, equivalent, life } = cycle_stress(f, correction, stress_factor, (m, tie), c)?;
         out.damage += c.count / life.cycles;
         if let (Some([above, below]), Some(k)) = (out.branches.as_mut(), f.knee) {
             *(if equivalent <= k.amplitude { below } else { above }) += c.count / life.cycles;
@@ -594,6 +669,32 @@ mod tests {
             fatigue: Fatigue { curve: SnCurve::Basquin { coefficient: 1000.0, exponent: -0.1 }, endurance_limit: endurance },
             strength: Some(STRENGTH),
             knee: None,
+        }
+    }
+
+    /// #1900's second check: 0, 1, −1, 0 happens once as three half cycles, and repeated as one full
+    /// cycle between the peak and the valley; each says which samples it is between.
+    #[test]
+    fn occurrences_name_their_samples() {
+        let short = |o: &[Occurrence]| o.iter().map(|o| (o.from.index, o.to.index, o.cycle.count, o.closure, o.across_join)).collect::<Vec<_>>();
+        let series = [0.0, 1.0, -1.0, 0.0];
+        let (start, residual, closed) = (Closure::Start, Closure::Residual, Closure::Closed);
+        assert_eq!(short(&rainflow_occurrences(&series)), [(0, 1, 0.5, start, false), (1, 2, 0.5, residual, false), (2, 3, 0.5, residual, false)]);
+        // From the peak (sample 1) to the valley (2), closed by the peak of the next block.
+        assert_eq!(short(&rainflow_repeated_occurrences(&series)), [(1, 2, 1.0, closed, true)]);
+        // A small cycle inside the block, its plateau and the point on the way left out.
+        let series = [0.0, 3.0, 1.0, 1.0, 2.0, 0.5, -3.0];
+        assert_eq!(short(&rainflow_repeated_occurrences(&series)), [(2, 4, 1.0, closed, false), (1, 6, 1.0, closed, true)]);
+        // Combined, they are the count.
+        for series in [&[0.0, 5.0, 1.0, 4.0, 1.0, 4.0, -2.0, 3.0, 0.0][..], &[1.0], &[], &[2.0, 2.0]] {
+            for (all, combined) in
+                [(rainflow_occurrences(series), rainflow(series)), (rainflow_repeated_occurrences(series), rainflow_repeated(series))]
+            {
+                assert_eq!(combine(all.iter().map(|o| o.cycle).collect()), combined);
+                for o in all {
+                    assert_eq!((series[o.from.index], series[o.to.index]), (o.from.value, o.to.value));
+                }
+            }
         }
     }
 

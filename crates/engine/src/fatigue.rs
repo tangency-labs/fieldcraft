@@ -352,6 +352,60 @@ fn evaluate_of(model: &Model, a: &FatigueAssessment, r: &StepResult, only: Optio
     Ok(Evaluation { nodes, constant: a.loading.constant().is_some(), cycles, endurance, once, static_check, knees, warnings })
 }
 
+/// One node's damage under one material, cycle by cycle.
+#[derive(Debug, Clone)]
+pub struct Trace {
+    pub node: NodeFatigue,
+    /// The combined load factor cycles ([`cycles`]), each with the stress and life it is read at.
+    pub cycles: Vec<(Cycle, method::CycleStress)>,
+}
+
+/// The damage at node `label` of `r` under the assessment `a`, cycle by cycle: in `material`, or
+/// in the node's material that is worst.
+pub fn trace(model: &Model, a: &FatigueAssessment, r: &StepResult, label: u32, material: Option<&str>) -> Result<Trace> {
+    let s = linear_static(r)?;
+    let stress = s.nodes.binary_search(&label).ok().and_then(|i| s.stress.get(i));
+    let t = stress.ok_or_else(|| EngineError::invalid("node", format!("node {label} has no stress in step `{}`", s.step)))?;
+    if t.iter().any(|x| !x.is_finite()) {
+        return Err(EngineError::invalid("node", format!("the stress at node {label} is not finite")));
+    }
+    let (around, _) = node_materials(model)?;
+    let mut here: BTreeSet<&str> = around.get(&label).into_iter().flatten().copied().collect();
+    if here.is_empty() {
+        return Err(EngineError::invalid("node", format!("node {label} is not assessed: no material with fatigue data around it")));
+    }
+    if let Some(name) = material {
+        here.retain(|n| *n == name);
+        if here.is_empty() {
+            return Err(EngineError::invalid("material", format!("no fatigue data of material `{name}` is assessed at node {label}")));
+        }
+    }
+    let data = material_data(model, &here, a)?;
+    let counted = cycles(&a.loading);
+    let (m, tie) = (method::measure(a.measure, t), method::sign_tie(t));
+    let vm = fieldcraft_fem::von_mises(t) * a.loading.peak() * a.stress_factor;
+    let failed = |name: &str, e: fieldcraft_fem::Error| EngineError::Params(format!("material `{name}`: {e}"));
+    let mut worst: Option<(NodeFatigue, &Properties)> = None;
+    for (name, f) in &data {
+        fieldcraft_model::progress::check()?;
+        let point = method::assess(f, a.mean_stress, a.stress_factor, (m, tie), &counted, a.loading.extent()).map_err(|e| failed(name, e))?;
+        if worst.as_ref().is_none_or(|(w, _)| worse(&point, &w.point)) {
+            let above_yield = f.yield_strength().is_some_and(|y| vm > y);
+            worst = Some((NodeFatigue { point, material: name.to_string(), reference: m, above_yield }, f));
+        }
+    }
+    let (node, f) = worst.ok_or_else(|| EngineError::Params(NO_DATA.into()))?;
+    let mut cycles = Vec::with_capacity(counted.len());
+    for (i, c) in counted.into_iter().enumerate() {
+        if i % CHECK_EVERY == 0 {
+            fieldcraft_model::progress::check()?;
+        }
+        let read = method::cycle_stress(f, a.mean_stress, a.stress_factor, (m, tie), &c).map_err(|e| failed(&node.material, e))?;
+        cycles.push((c, read));
+    }
+    Ok(Trace { node, cycles })
+}
+
 /// Why a loading that happens once has no life field.
 pub const ONCE_HAS_NO_LIFE: &str = "a history counted once has damage (fatigue_damage) but no life: its ranges left at the end are counted as half cycles, so 1/damage is not a number of repeats of the history; use counting `repeated` for a life in blocks (a table of counted cycles: `repeats` true, when it is a block that repeats)";
 
