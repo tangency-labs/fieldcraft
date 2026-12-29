@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use fieldcraft_io::external::{Frame, MAX_BYTES, MAX_FRAME_BYTES, Series};
 use fieldcraft_io::roots::Access;
+use fieldcraft_io::vtu::pieces;
 use fieldcraft_model::units::{Quantity, Unit};
 use serde_json::{Value, json};
 
@@ -15,7 +16,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const IMPORT: CommandSpec = CommandSpec {
     id: "results.import.vtu",
     label: "Import VTU Results",
-    params: r#"{"path":"solution.vtu" | "solution.pvtu" | "series.pvd","unit"?:"m"} — replace the imported results with a visualization grid or time series. VTU carries no units. Set the length unit of coordinates and displacement vectors (default: meters). The editable model and its solved steps are kept. Saving the project embeds the imported frames by default."#,
+    params: r#"{"path":"solution.vtu" | "solution.pvtu" | "series.pvd","unit"?:"m"} — replace the imported results with a visualization grid or time series. The pieces of a PVTU are joined without welding their points, and cells marked as ghost copies are left out; `partition` in the reply counts both over the import (a PVTU with one piece is read as a serial VTU, without the join). VTU carries no units. Set the length unit of coordinates and displacement vectors (default: meters). The editable model and its solved steps are kept. Saving the project embeds the imported frames by default."#,
     form: Some(super::forms::IMPORT_VTU),
     kind: CommandKind::Session,
     requires: &[],
@@ -42,16 +43,22 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let path = super::file_param(s, p, "path", Access::Read)?;
     let source = Path::new(&path);
     let mut remaining_input = MAX_BYTES;
+    let mut partition = Partition::default();
     let frames = if extension(source, "pvd") {
-        read_collection(s, source, &mut remaining_input, unit)?
+        read_collection(s, source, &mut remaining_input, unit, &mut partition)?
     } else if extension(source, "vtu") || extension(source, "pvtu") {
-        vec![read_grid(s, source, extension(source, "pvtu"), 0.0, &mut remaining_input, MAX_FRAME_BYTES, unit)?]
+        let (frame, read) = read_grid(s, source, extension(source, "pvtu"), 0.0, &mut remaining_input, MAX_FRAME_BYTES, unit)?;
+        partition = read;
+        vec![frame]
     } else {
-        return Err(EngineError::invalid("path", "expected a .vtu grid, a single-piece .pvtu, or a .pvd time series"));
+        return Err(EngineError::invalid("path", "expected a .vtu grid, a .pvtu of its pieces, or a .pvd time series"));
     };
     let series = Series { frames };
     let initial = ExternalView::initial(&series);
-    let result = describe(&series, &initial)?;
+    let mut result = describe(&series, &initial)?;
+    if partition.pieces > 0 {
+        result["partition"] = json!({"pieces": partition.pieces, "ghost_cells": partition.ghost_cells});
+    }
     s.set_external_results(series)?;
     Ok(result)
 }
@@ -83,6 +90,13 @@ fn relative_file(s: &Session, index: &Path, name: &str) -> Result<PathBuf> {
     Ok(s.checked_path(utf8_path(&child)?, Access::Read)?.into())
 }
 
+/// The files read as pieces of grids split between several, and the ghost cells left out of them.
+#[derive(Clone, Copy, Default)]
+struct Partition {
+    pieces: usize,
+    ghost_cells: usize,
+}
+
 fn read_grid(
     s: &Session,
     source: &Path,
@@ -91,29 +105,56 @@ fn read_grid(
     remaining_input: &mut usize,
     remaining_decoded: usize,
     unit: Option<&Unit>,
-) -> Result<Frame> {
+) -> Result<(Frame, Partition)> {
     let piece;
     let source = if is_wrapper {
         let xml = read_bytes(source, fieldcraft_io::vtu::MAX_INDEX_BYTES, remaining_input)?;
-        let name = fieldcraft_io::vtu::single_piece(&xml)?;
-        piece = relative_file(s, source, &name)?;
+        let index = pieces::index(&xml)?;
+        let [name] = index.files.as_slice() else {
+            return join_pieces(s, source, &index, time, remaining_input, remaining_decoded, unit);
+        };
+        piece = relative_file(s, source, name)?;
         piece.as_path()
     } else {
         source
     };
     let bytes = read_bytes(source, MAX_FRAME_BYTES, remaining_input)?;
-    Ok(fieldcraft_io::vtu::read_with_unit(&bytes, time, remaining_decoded, unit)?)
+    Ok((fieldcraft_io::vtu::read_with_unit(&bytes, time, remaining_decoded, unit)?, Partition::default()))
 }
 
-fn read_collection(s: &Session, source: &Path, remaining_input: &mut usize, unit: Option<&Unit>) -> Result<Vec<Frame>> {
+/// The pieces of the PVTU `source`, joined.
+fn join_pieces(
+    s: &Session,
+    source: &Path,
+    index: &pieces::Index,
+    time: f64,
+    remaining_input: &mut usize,
+    remaining_decoded: usize,
+    unit: Option<&Unit>,
+) -> Result<(Frame, Partition)> {
+    let mut joiner = pieces::Joiner::new(index, time, remaining_decoded, unit)?;
+    for name in &index.files {
+        let mut add = || -> Result<()> {
+            let bytes = read_bytes(&relative_file(s, source, name)?, MAX_FRAME_BYTES, remaining_input)?;
+            Ok(joiner.add(name, &bytes)?)
+        };
+        add().map_err(|e| EngineError::invalid("path", format!("piece {name}: {e}")))?;
+    }
+    let (frame, ghost_cells) = joiner.finish()?;
+    Ok((frame, Partition { pieces: index.files.len(), ghost_cells }))
+}
+
+fn read_collection(s: &Session, source: &Path, remaining_input: &mut usize, unit: Option<&Unit>, partition: &mut Partition) -> Result<Vec<Frame>> {
     let index = read_bytes(source, fieldcraft_io::vtu::MAX_INDEX_BYTES, remaining_input)?;
     let entries = fieldcraft_io::vtu::collection(&index)?;
     let mut frames = Vec::new();
     let mut decoded = 0usize;
     for (time, name) in entries {
         let path = relative_file(s, source, &name)?;
-        let frame = read_grid(s, &path, extension(Path::new(&name), "pvtu"), time, remaining_input, MAX_BYTES - decoded, unit)
+        let (frame, read) = read_grid(s, &path, extension(Path::new(&name), "pvtu"), time, remaining_input, MAX_BYTES - decoded, unit)
             .map_err(|e| EngineError::invalid("path", format!("{name} at time {time}: {e}")))?;
+        partition.pieces += read.pieces;
+        partition.ghost_cells += read.ghost_cells;
         decoded = decoded.saturating_add(frame.storage_bytes());
         if decoded > MAX_BYTES {
             return Err(EngineError::invalid("path", format!("imported series exceeds {MAX_BYTES} bytes")));
@@ -286,7 +327,7 @@ mod tests {
         assert!(read_grid(&s, &wrapper, true, 0., &mut remaining, MAX_FRAME_BYTES, None).is_err());
         let second = xml.replace("</PUnstructuredGrid>", r#"<Piece Source="rank1.vtu"/></PUnstructuredGrid>"#);
         fs::write(&wrapper, second).unwrap();
-        assert!(s.execute(IMPORT.id, &json!({"path":index})).unwrap_err().to_string().contains("multi-piece"));
+        assert!(s.execute(IMPORT.id, &json!({"path":index})).unwrap_err().to_string().contains("rank1.vtu"), "a missing piece");
         assert_eq!(s.external_results().unwrap().frames.len(), 2);
         #[cfg(unix)]
         {
@@ -296,6 +337,77 @@ mod tests {
             fs::write(&wrapper, xml.replace("rank0.vtu", "linked.vtu")).unwrap();
             assert!(s.execute(IMPORT.id, &json!({"path":index})).is_err());
         }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// #1978: a cube from each of two ranks, with the first rank's cube also a ghost in the second.
+    #[test]
+    fn the_pieces_of_a_pvtu_join_with_every_cell_once() {
+        let dir = std::env::temp_dir().join(format!("fieldcraft-pvtu-pieces-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        // Unit cubes from x = `x0`, each with its pressure and its ghost mark.
+        let piece = |cubes: &[(f64, f64, u8)], temperature: f64| {
+            let n = cubes.len();
+            let corners = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
+            let points: Vec<String> = cubes.iter().flat_map(|c| corners.map(|p| format!("{} {} {}", c.0 + f64::from(p[0]), p[1], p[2]))).collect();
+            let list = |v: Vec<String>| v.join(" ");
+            format!(
+                r#"<VTKFile type="UnstructuredGrid"><UnstructuredGrid><Piece NumberOfPoints="{}" NumberOfCells="{n}">
+<Points><DataArray type="Float64" NumberOfComponents="3">{}</DataArray></Points>
+<Cells><DataArray type="Int32" Name="connectivity">{}</DataArray><DataArray type="Int32" Name="offsets">{}</DataArray>
+<DataArray type="UInt8" Name="types">{}</DataArray></Cells>
+<PointData><DataArray type="Float64" Name="T">{}</DataArray></PointData>
+<CellData><DataArray type="Float64" Name="p">{}</DataArray><DataArray type="UInt8" Name="vtkGhostType">{}</DataArray></CellData>
+</Piece></UnstructuredGrid></VTKFile>"#,
+                8 * n,
+                list(points),
+                list((0..8 * n).map(|i| i.to_string()).collect()),
+                list((1..=n).map(|i| (8 * i).to_string()).collect()),
+                list(vec!["12".into(); n]),
+                list(vec![temperature.to_string(); 8 * n]),
+                list(cubes.iter().map(|c| c.1.to_string()).collect()),
+                list(cubes.iter().map(|c| c.2.to_string()).collect()),
+            )
+        };
+        let index = |files: [&str; 2]| {
+            let pieces = files.map(|f| format!(r#"<Piece Source="{f}"/>"#)).concat();
+            format!(
+                r#"<VTKFile type="PUnstructuredGrid"><PUnstructuredGrid GhostLevel="1"><PPointData><PDataArray type="Float64" Name="T"/></PPointData><PCellData><PDataArray type="Float64" Name="p"/></PCellData>{pieces}</PUnstructuredGrid></VTKFile>"#
+            )
+        };
+        let (path, ranks) = (dir.join("field.pvtu"), [dir.join("rank0.vtu"), dir.join("rank1.vtu")]);
+        let second = piece(&[(1.0, 30.0, 0), (0.0, 10.0, 1)], 320.0);
+        fs::write(&ranks[0], piece(&[(0.0, 10.0, 0)], 300.0)).unwrap();
+        fs::write(&ranks[1], &second).unwrap();
+        let mut s = Session::default();
+        for files in [["rank0.vtu", "rank1.vtu"], ["rank1.vtu", "rank0.vtu"]] {
+            fs::write(&path, index(files)).unwrap();
+            let reply = s.execute(IMPORT.id, &json!({"path":path})).unwrap();
+            assert_eq!(reply["partition"], json!({"pieces": 2, "ghost_cells": 1}), "{reply}");
+            // Two cells of 1 m³: 2 m³ and 40 Pa·m³.
+            let frame = &s.external_results().unwrap().frames[0];
+            assert_eq!((frame.grid.cells.len(), frame.cell_data["p"].values.iter().sum::<f64>()), (2, 40.0));
+            // The shared face's points are kept apart, with a value from each rank.
+            let shared = [1.0, 0.0, 0.0];
+            let mut values: Vec<f64> =
+                frame.grid.points.iter().zip(&frame.point_data["T"].values).filter(|(p, _)| **p == shared).map(|(_, t)| *t).collect();
+            values.sort_by(f64::total_cmp);
+            assert_eq!((frame.grid.points.len(), values), (16, vec![300.0, 320.0]));
+        }
+        // What cannot be joined leaves the frame before it.
+        let before = s.external_results().unwrap().clone();
+        for (text, message) in [
+            (second.replace(r#"Name="T""#, r#"Name="T" NumberOfComponents="2""#).replace("320 320", "320 320 320 320"), "`T`"),
+            (second.replace("vtkGhostType", "level"), "vtkGhostType"),
+        ] {
+            fs::write(&ranks[1], text).unwrap();
+            let e = s.execute(IMPORT.id, &json!({"path":path})).unwrap_err().to_string();
+            assert!(e.contains("rank1.vtu") && e.contains(message), "{e}");
+            assert_eq!(s.external_results(), Some(&before));
+        }
+        fs::remove_file(&ranks[1]).unwrap();
+        assert!(s.execute(IMPORT.id, &json!({"path":path})).unwrap_err().to_string().contains("rank1.vtu"));
+        assert_eq!(s.external_results(), Some(&before));
         fs::remove_dir_all(dir).unwrap();
     }
 
