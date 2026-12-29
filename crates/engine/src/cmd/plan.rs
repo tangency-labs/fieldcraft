@@ -194,7 +194,7 @@ pub const PLAN: CommandSpec = CommandSpec {
 pub const APPLY: CommandSpec = CommandSpec {
     id: "mesh.plan.apply",
     label: "Apply Mesh Plan",
-    params: r#"{"plan": "Plan-Base" (a saved plan) | {plan object, as mesh.plan replies it; edited}, "name"?: "Plan-Base" (the name an object is saved under; default Plan-<body>), "symmetry"?: true (a projection plan on a body mirror symmetric across planes through its middle square to the sweep meshes one cell and mirrors it: false meshes the whole body), "corners"?: true (with symmetry: when the cell's two ends along another in-plane axis are alike — the planes of its block layout mirror one another from both ends inward, and its surface there too — the cell is cut midway into the next sheet of blocks and at its image, the low end meshed and mirrored onto the high one, and the middle meshed with both cut faces fixed to those meshes, so both ends mesh exactly alike; reported in `corners`; false meshes the cell whole)} — carries the plan out with today's meshers: replaces the plan's earlier partitions (`<plan>-cut<k>`) with its `cuts` (datum planes and partitions of the plan's body only; a cut the kernel cannot make, or that leaves a cell no mesher takes, is left out and reported in `skipped_cuts`), then meshes the body: its cells swept together with structured hex (mesh.cells, `default` hex) when there are cuts, else the body swept (mesh.hex.generate, swept), at the plan's size; each of its `copies` is meshed the same way by a plan of its own (`Plan-<copy>`, saved). No fallback: a cell that does not mesh all-hex is the error. Replies the cuts made and skipped, the cells, the element count, the smallest scaled Jacobian, `all_hex`, whether the cells joined node to node into one mesh (`conforming`), the mapped features, what today's meshers cannot build yet (`pending`: the O-grid and butterfly rings, which need the projection blocking mesher, #399), the `unmapped` features, the copies and the mesher's reply (`mesh`); `untagged_faces` names each face of the meshed bodies no element face is tagged with (a set by it finds nothing: only a face narrower than the elements beside it); `replaced` names the meshes it replaced. A plan object is checked and saved first"#,
+    params: r#"{"plan": "Plan-Base" (a saved plan) | {plan object, as mesh.plan replies it; edited}, "name"?: "Plan-Base" (the name an object is saved under; default Plan-<body>), "symmetry"?: true (a projection plan on a body mirror symmetric across planes through its middle square to the sweep meshes one cell and mirrors it: false meshes the whole body), "corners"?: true (with symmetry: when the cell's two ends along another in-plane axis are alike — the planes of its block layout mirror one another from both ends inward, and its surface there too — the cell is cut midway into the next sheet of blocks and at its image, the low end meshed and mirrored onto the high one, and the middle meshed with both cut faces fixed to those meshes, so both ends mesh exactly alike; reported in `corners`; false meshes the cell whole)} — carries the plan out with today's meshers: replaces the plan's earlier partitions (`<plan>-cut<k>`) with its `cuts` (datum planes and partitions of the plan's body only; a cut the kernel cannot make, or that leaves a cell no mesher takes, is left out and reported in `skipped_cuts`), then meshes the body: its cells swept together with structured hex (mesh.cells, `default` hex) when there are cuts, else the body swept (mesh.hex.generate, swept), at the plan's size (a size control on the whole body, mesh.size.set, replaces a projection plan's; the saved plan keeps its own); each of its `copies` is meshed the same way by a plan of its own (`Plan-<copy>`, saved). No fallback: a cell that does not mesh all-hex is the error. Replies the cuts made and skipped, the cells, the element count, the smallest scaled Jacobian, `all_hex`, whether the cells joined node to node into one mesh (`conforming`), the mapped features, what today's meshers cannot build yet (`pending`: the O-grid and butterfly rings, which need the projection blocking mesher, #399), the `unmapped` features, the copies and the mesher's reply (`mesh`); `untagged_faces` names each face of the meshed bodies no element face is tagged with (a set by it finds nothing: only a face narrower than the elements beside it); `replaced` names the meshes it replaced. A plan object is checked and saved first"#,
     form: Some(super::forms::MESH_PLAN_APPLY),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -1356,6 +1356,14 @@ fn take_replaced(into: &mut Value, from: &Value) {
     }
 }
 
+/// `plan` at the size its projection is meshed at: the finest size control on its whole body in
+/// place of its own size (as mesh.hex.project takes it). Looked up by the plan's body, which the
+/// design no longer has while the plan's own cuts divide it. The saved plan keeps its size, so
+/// deleting the control restores it.
+fn at_body_size(s: &Session, plan: &MeshPlan) -> MeshPlan {
+    MeshPlan { size: s.model.body_size(&plan.body).unwrap_or(plan.size), ..plan.clone() }
+}
+
 /// Carry out one plan: its cuts, then the mesh of the cells (or of the body when it has none).
 fn apply_one(s: &mut Session, name: &str, plan: &MeshPlan) -> Result<Value> {
     let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
@@ -1371,7 +1379,7 @@ fn apply_one(s: &mut Session, name: &str, plan: &MeshPlan) -> Result<Value> {
         }
     };
     if plan.mesher == PlanMesher::Project {
-        return apply_projection(s, name, plan, tolerance);
+        return apply_projection(s, name, &at_body_size(s, plan), tolerance);
     }
     let cuts: Vec<&PlanCut> = plan.cuts.iter().collect();
     let (cleared, made, skipped) = cut(s, name, &plan.body, &cuts, tolerance)?;
@@ -1520,6 +1528,8 @@ fn apply_symmetric(s: &mut Session, name: &str, plan: &MeshPlan, corners: bool) 
     if plan.mesher != PlanMesher::Project || !plan.copies.is_empty() {
         return Ok(None);
     }
+    let own_size = plan.size;
+    let plan = &at_body_size(s, plan);
     let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
     let (Some(shape), Some(d)) = (design.source_body(&plan.body), plan.direction) else { return Ok(None) };
     // A body other partitions have cut already is its cells (the whole body's plan is refused).
@@ -1548,7 +1558,7 @@ fn apply_symmetric(s: &mut Session, name: &str, plan: &MeshPlan, corners: bool) 
         })
         .collect();
     let refs: Vec<&PlanCut> = cuts.iter().collect();
-    let (cleared, made, skipped) = cut(s, name, &plan.body, &refs, tolerance)?;
+    let (mut cleared, made, skipped) = cut(s, name, &plan.body, &refs, tolerance)?;
     let undo = |s: &mut Session| -> Result<()> { cut(s, name, &plan.body, &[], tolerance).map(|_| ()) };
     if !skipped.is_empty() {
         undo(s)?;
@@ -1573,13 +1583,16 @@ fn apply_symmetric(s: &mut Session, name: &str, plan: &MeshPlan, corners: bool) 
         undo(s)?;
         return Ok(None);
     }
+    // The same cuts made again leave the cells their meshes, which the mirroring would take for
+    // ones it has made.
+    cleared.extend(super::replace::clear(&mut s.model, cells.iter().map(|(n, _)| n.as_str())));
     let copied = if corners { copy_corner(s, name, plan, &cuts, &cell, &cell_plan, tolerance)? } else { Err(None) };
     let (r, mut meshed, corner) = match copied {
         Ok(c) => (c.reply, c.cells, Some(c.summary)),
         Err(why) => {
             let corner = why.map(|w| json!({"skipped": w}));
             let cell_name = MeshPlan::default_name(&cell);
-            s.model.set_mesh_plan(&cell_name, cell_plan.clone())?;
+            s.model.set_mesh_plan(&cell_name, MeshPlan { size: own_size, ..cell_plan.clone() })?;
             (apply_projection(s, &cell_name, &cell_plan, tolerance)?, vec![cell.clone()], corner)
         }
     };
@@ -2305,6 +2318,53 @@ mod tests {
         assert_eq!(plan["rings"][0]["frame"], 5.0);
         apply(&mut s, &plan, 0.7);
         volume_matches(&mut s);
+    }
+
+    /// A size control on the whole body replaces a projection plan's size (#2007), for a saved
+    /// plan and a plan object, meshed whole and by its symmetry; the saved plan keeps its own
+    /// size, so deleting the control brings its mesh back.
+    #[test]
+    fn a_body_size_control_replaces_a_projection_plan_s_size() {
+        let cylinder = json!([{"command": "solid.cylinder", "params": {"diameter": 20, "height": 30, "body_name": "Body"}}]);
+        let filleted = json!([
+            {"command": "solid.box", "params": {"length": 40, "width": 30, "height": 20, "body_name": "Body"}},
+            {"command": "solid.fillet", "params": {"edges": [[0, 0, 10], [40, 0, 10], [40, 30, 10], [0, 30, 10]], "radius": 4}},
+        ]);
+        for (commands, symmetry) in [(cylinder, false), (filleted, true)] {
+            let (_d, mut s) = open(commands);
+            let mut plan = s.execute("mesh.plan", &json!({"body": "Body"})).unwrap();
+            assert_eq!(plan["mesher"], "project", "{plan}");
+            let o = plan.as_object_mut().unwrap();
+            o.remove("name");
+            o.remove("decomposition");
+            o.remove("units");
+            let at = |size: f64| {
+                let mut p = plan.clone();
+                p["size"] = json!(size);
+                p
+            };
+            // The size meshed at, the element and node counts and the smallest scaled Jacobian.
+            let mesh = |s: &mut Session, plan: Value| {
+                let r = s.execute("mesh.plan.apply", &json!({"plan": plan, "name": "P", "symmetry": symmetry})).unwrap();
+                assert_eq!(r["symmetry"].is_array(), symmetry, "{r}");
+                let [size, sj] = ["size", "min_scaled_jacobian"].map(|k| r[k].as_f64().unwrap());
+                (size, r["elements"].as_u64().unwrap(), s.model.nodes().len(), sj)
+            };
+            let same = |a: (f64, u64, usize, f64), b: (f64, u64, usize, f64)| {
+                assert!((a.1, a.2) == (b.1, b.2) && (a.0 - b.0).abs() < 1e-9 && (a.3 - b.3).abs() < 1e-6, "{a:?} vs {b:?}");
+            };
+            s.execute("mesh.size.set", &json!({"name": "Fine", "bodies": ["Body"], "size": 2})).unwrap();
+            let fine = mesh(&mut s, at(5.0));
+            let own = s.model.mesh_plan("P").unwrap().size;
+            assert!((own - 5e-3).abs() < 1e-9, "the plan's own size, in metres: {own}");
+            // Again over the plan's own cuts, which leave the design without the whole body.
+            same(mesh(&mut s, json!("P")), fine);
+            assert!(s.model.mesh_plans().iter().all(|(n, p)| n == "Plan-Body" || p.size == own), "the saved plans keep their size");
+            s.execute("mesh.size.clear", &json!({"names": ["Fine"]})).unwrap();
+            let coarse = mesh(&mut s, json!("P"));
+            assert!((coarse.0 - 5.0).abs() < 1e-9 && fine.1 > coarse.1, "{fine:?} vs {coarse:?}");
+            same(mesh(&mut s, at(2.0)), fine);
+        }
     }
 
     #[test]
