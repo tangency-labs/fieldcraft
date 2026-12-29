@@ -23,6 +23,22 @@ This script selects the second frame and saves the project.
 ]
 ```
 
+## Compare with a solved step
+
+`results.external.compare` (**Results → Files → Import VTU ▾ → Compare Imported Displacements**) checks that an imported displacement field is that of a solved step on the open mesh. It changes nothing.
+
+```json
+{"command":"results.external.compare","params":{"step":"Load","labels":"node_id","displacement":"u","basis":"global","tolerance":"0.01 um","position_tolerance":"1 um"}}
+```
+
+- Points are matched to nodes by the array of node labels you name, never by the nearest point.
+- The components must be along the model's global axes. A VTU does not say, so you state it with `basis`. Values are read in the unit given at import, which the reply repeats as `external_unit`.
+- `agrees` is true only when every node of the step is imported once and at its place, the cells are the model's elements, and no displacement component differs by more than `tolerance`. `problems` lists what is not so, and `nodes` and `cells` give the labels.
+- A cell matches an element of the same type on the same nodes. The order of its nodes is not checked.
+- `largest` gives the node with the largest difference (imported less solved), with both displacements.
+
+A stale result, mode shapes and harmonic steps are refused. Two solvers that agree can still both be wrong: this is not a check against theory.
+
 ## Try the included time series
 
 Open `docs/recipes/vtu-bending-strip/bending.pvd`. Select frame 1 and choose `displacement` for both the contour and the displacement. At the free end of the two-meter strip, the prescribed vertical displacement is 0.08 m. At a scale of 8 the tip moves 0.64 m on screen. Returning to frame 0 restores the straight strip. [Bending strip collection](../recipes/vtu-bending-strip/bending.pvd)

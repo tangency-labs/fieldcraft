@@ -24,7 +24,7 @@ pub const DIFFERENCE: CommandSpec = CommandSpec {
 };
 
 /// Refuse a result with no scale of its own.
-fn scaled(name: &str, r: &StepResult) -> Result<()> {
+pub(super) fn scaled(name: &str, r: &StepResult) -> Result<()> {
     match r.kind() {
         Kind::Frequency(_) | Kind::Buckling(_) | Kind::Cavity(_) => {
             Err(EngineError::Params(format!("step `{name}` has mode shapes, whose size is arbitrary: they cannot be subtracted")))

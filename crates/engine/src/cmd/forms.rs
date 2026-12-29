@@ -4869,6 +4869,26 @@ pub const EXTERNAL_VIEW: &[Field] = &[
         .help("Dimensionless multiplier. One shows the actual displacement."),
     flag("show", "Show external results").help("Display the selected result grid. Turn off to return to the model."),
 ];
+pub const EXTERNAL_COMPARE: &[Field] = &[
+    SOLVED,
+    int("frame", "Frame", 0, 1_000_000_000).help("A stored field frame of the step.").hint("the final state"),
+    int("external_frame", "Imported frame", 0, fieldcraft_io::external::MAX_FRAMES as i64 - 1)
+        .help("Index of the imported frame, starting at zero.")
+        .hint("the frame shown"),
+    text("labels", "Node label array")
+        .req()
+        .help("The imported point array that holds each point's node label. Points are matched to nodes by it alone."),
+    text("displacement", "Displacement array")
+        .req()
+        .help("The imported point array of displacements, with three components in the length unit given at import."),
+    choice("basis", "Axes", &[("global", "Global X, Y, Z")])
+        .req()
+        .help("The axes of the imported components. The file does not state them, so check the export before you choose."),
+    above_zero("tolerance", "Displacement tolerance", D::Length).req().help("Largest difference allowed in a displacement component."),
+    above_zero("position_tolerance", "Position tolerance", D::Length)
+        .req()
+        .help("Largest distance allowed between a node and the imported point with its label."),
+];
 pub const EXPORT_VTU: &[Field] = &[
     path("path", "File", true)
         .help("A .vtu file for one state (.vti for a fluid step on a lattice), or a .pvd collection for every frame or mode.")

@@ -45,6 +45,7 @@ pub use relax::{Preview as RelaxPreview, preview as relax_preview, sphere as rel
 pub use sizes::automatic_size;
 pub use solve::{FluidEstimate, fluid_estimate};
 mod external;
+mod external_compare;
 mod fluid_exchanger;
 mod fluid_forces;
 mod fluid_load;
@@ -356,6 +357,7 @@ pub static ALL: &[CommandSpec] = &[
     em_results::FAR_FIELD,
     external::IMPORT,
     external::VIEW,
+    external_compare::COMPARE,
     render::SAVE,
     render::DELETE,
     render::EXPORT,
