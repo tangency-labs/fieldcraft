@@ -36,6 +36,7 @@ pub mod cholesky;
 pub mod constraints;
 pub mod contact;
 mod cyclic;
+pub mod damped;
 pub mod discrete;
 pub mod driven;
 pub(crate) mod edges;
@@ -52,6 +53,7 @@ pub mod ordering;
 pub mod psd;
 pub mod radiation;
 pub mod scalar;
+mod schur;
 pub mod section;
 pub mod sparse;
 pub mod system;
@@ -64,6 +66,7 @@ pub use analysis::{
 };
 pub use buckle::{Buckling, BucklingResult, solve_buckle};
 pub use cavity::{CavityMode, CavityResult, solve_cavity};
+pub use damped::{DampedInput, DampedMode, DampedResult, solve_damped};
 pub use driven::{
     DrivenField, DrivenPoint, DrivenResult, FarFieldPoint, FarFieldRequest, LUMPED, PatternPoint, PortMode, decibels_and_phase, magnitude_and_phase,
     solve_driven, solve_driven_fields, solve_driven_with,

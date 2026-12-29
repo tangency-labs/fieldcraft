@@ -2115,6 +2115,41 @@ mod tests {
         assert_eq!(again.value["expected"]["agrees"], true);
     }
 
+    /// The damped modes run off the window thread from their form too, and their job brings back only the reply.
+    #[test]
+    fn damped_modes_from_their_form_are_a_job() {
+        assert!(crate::files::is_long("solve.damped_modes"));
+        let mut s = fieldcraft_engine::Session::default();
+        for (command, params) in [
+            ("model.units", json!({"system": "m-kg-s-N-Pa"})),
+            ("mesh.node.add", json!({"label": 7, "xyz": [0, 0, 0]})),
+            ("model.set.create", json!({"name": "mass", "nodes": [7]})),
+            ("model.mass.create", json!({"name": "m", "target": {"set": "mass"}, "mass": 2})),
+            ("model.spring.create", json!({"name": "k", "type": "spring", "first": {"set": "mass"}, "direction": {"dof": 1}, "stiffness": 800})),
+            ("model.spring.create", json!({"name": "c", "type": "dashpot", "first": {"set": "mass"}, "direction": {"dof": 1}, "coefficient": 8})),
+            (
+                "model.boundary_condition.create",
+                json!({"name": "guide", "type": "displacement", "target": {"set": "mass"}, "values": [null, 0, 0, null, null, null]}),
+            ),
+            (
+                "model.step.create",
+                json!({"name": "Modes", "procedure": {"type": "frequency", "modes": 1}, "boundary_conditions": ["guide"], "loads": []}),
+            ),
+        ] {
+            s.execute(command, &params).unwrap_or_else(|e| panic!("{command}: {e}"));
+        }
+        let mut app = ModelApp::new(s);
+        let before = app.session.model.clone();
+        app.open_form("solve.damped_modes", json!({"modes": 1}));
+        app.submit_dialog();
+        assert_eq!(app.loading.as_ref().unwrap().command, "solve.damped_modes");
+        app.wait_loaded();
+        let reply = app.reply.as_ref().expect("the reply is open");
+        let damping = reply.value["modes"][0]["damping"].as_f64().unwrap();
+        assert!((damping - 0.1).abs() < 1e-9, "{damping}");
+        assert!(app.session.model == before);
+    }
+
     /// Mass Properties shows the numbers with their units, whether the expected mass is met, what is
     /// not counted, and a table each for the sections and the point masses.
     #[test]

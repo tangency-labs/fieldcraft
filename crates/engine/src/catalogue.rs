@@ -963,6 +963,7 @@ pub static CATALOGUE: &[Capability] = &[
             "solve.heat",
             "solve.static.grid",
             "solve.frequency",
+            "solve.damped_modes",
             "solve.harmonic",
             "solve.explicit",
             "solve.fluid",
