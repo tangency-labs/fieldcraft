@@ -1306,7 +1306,7 @@ fn line_generate(s: &mut Session, p: &Value) -> Result<Value> {
     // A body's edge its shell or solid mesh already divides is divided at the same nodes: each
     // element edge of that mesh along it becomes one member, its middle node shared too. The
     // element edges are those tagged with the edge, or, for a mesh whose edges carry no tags (a
-    // solid mesh), those whose ends are both nodes on the edge with no other such node between.
+    // solid mesh of cells), those whose ends are both nodes on the edge with no other such node between.
     // By the curve: another edge of the body may join the same two corners.
     let mut covered: BTreeSet<(usize, u32, u32)> = BTreeSet::new();
     // The middle node of each element edge a curve lies on, by the curve and the edge's corners:
