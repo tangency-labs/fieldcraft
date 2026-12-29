@@ -559,6 +559,24 @@ pub const FATIGUE_SET: &[Field] = &[
         .help("Multiplies the whole stress history, amplitude and mean alike (the result is linear in the load): a stress concentration the mesh does not hold, or 1/k for a surface or size factor k. One number for both; a fatigue notch factor is usually applied to the amplitude and, where the notch does not yield, the mean too. 1 leaves the stresses as solved.")
         .def("1"),
 ];
+const TARGET_NAME: Field = text("name", "Name").help("The reaction target's name.");
+pub const REACTION_TARGET_SET: &[Field] = &[
+    NAME,
+    reference("step", "Step", C::Step).help("The linear or nonlinear static step whose final reaction is expected.").req(),
+    reference("set", "Support", C::Set).help("The set whose nodes' reactions are summed: one support.").req(),
+    choice("component", "Component", AXIS)
+        .help("The global force component. Its sign is that of the force the support exerts on the model: positive along the positive axis.")
+        .req(),
+    num("expected", "Expected reaction", D::Force)
+        .help("The hand-calculated value with its sign: negative when the support pulls towards the negative axis.")
+        .req(),
+    text("source", "Source").help("Where the value comes from: the force balance, formula or reference.").req(),
+    text("assumptions", "Assumptions").help("What the value rests on, to review when the model changes.").hint("none written"),
+    positive("tolerance", "Tolerance", D::Force).help("The largest absolute difference that still agrees.").hint("only show the difference"),
+];
+pub const REACTION_TARGET_NAME: &[Field] = &[TARGET_NAME.req()];
+pub const REACTION_TARGET_COMPARE: &[Field] =
+    &[TARGET_NAME.hint("every target"), reference("step", "Step", C::Step).help("Compare only this step's targets.").hint("every step")];
 pub const FATIGUE_DELETE: &[Field] = &[reference("step", "Step", C::Step).help("The step whose fatigue assessment is removed.").req()];
 pub const MATERIAL_DAMAGE: &[Field] = &[
     reference("name", "Material", C::Material).help("The material to change.").req(),

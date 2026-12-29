@@ -2371,6 +2371,15 @@ impl Model {
                 step.procedure.name()
             )));
         }
+        if !crate::reaction_targets::keeps_reactions(&step.procedure)
+            && let Some((target, _)) = self.reaction_targets.iter().find(|(_, t)| t.now.step == step.name)
+        {
+            return Err(Error::Invalid(format!(
+                "step `{}` has reaction target `{target}`, which needs a static step: delete the target (model.reaction_target.delete) before changing the procedure to {}",
+                step.name,
+                step.procedure.name()
+            )));
+        }
         let name = step.name.clone();
         *self.step_mut(&name)? = step;
         Ok(())
@@ -2395,6 +2404,8 @@ impl Model {
         self.steps.remove(i);
         // Its fatigue assessment belongs to it.
         self.fatigue.remove(name);
+        // So do the reactions expected of it.
+        self.reaction_targets.retain(|_, t| t.now.step != name);
         Ok(())
     }
 

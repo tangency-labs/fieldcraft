@@ -288,6 +288,33 @@ nodes to points `at`) with the principal stresses, and with `elements` per eleme
 and moments over sets about a point; `results.export.vtu` writes displacement, rotation, reaction,
 stress and von Mises for ParaView.
 
+### Checking against a hand calculation
+
+`model.reaction_target.set` (Steps, Reaction Target) writes down the reaction you expect of one
+support before you solve: a named support (a set), one global component, the signed force, where the
+number comes from (`source`), what it assumes, and optionally the largest absolute difference that
+still agrees. The force is the one the support exerts on the model, positive along the positive
+axis: a bar with −60 N/mm² on its 40 mm² right face, fixed at the left, reacts with −2.4 kN along X
+when that load pulls towards +X.
+
+```json
+{"command": "model.reaction_target.set", "params": {"name": "Rx", "step": "Load", "set": "left",
+  "component": "x", "expected": "-2.4 kN", "source": "-60 N/mm^2 * 40 mm^2",
+  "assumptions": "only the end pressure acts", "tolerance": "10 N"}}
+```
+
+`model.reaction_target.compare`, `results.reactions` (its `targets`) and the reaction sums of the
+results panel give the computed reaction less the expected one, and the difference relative to the
+expected value (none for a zero target, or one so small that the ratio is out of range). The target remembers what the step read when it was
+written, and a History edit of an earlier command does not change that. When what the step reads
+changes (a load is added, the part is remeshed), the comparison is withheld and
+says what changed, before and after the step is solved again, until you either keep the target
+(`model.reaction_target.keep`: it still holds) or revise it (set it again under its name). Both keep
+the record they replace. Changing the display units or renaming a definition asks for no review, and
+writing or changing a target leaves results current. `after_result` marks a target written when the
+step already had a result, which is no independent check of that result. A support that lists nodes
+by label has to be defined again after a remesh: until then the target is not compared, kept or revised.
+
 ## Worked example
 
 The `bracket-hex` sample: the filleted steel L-bracket meshed all-hex in 30 mapped blocks,

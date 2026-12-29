@@ -283,6 +283,9 @@ impl Model {
                 }
             }
             Kind::Step => {
+                for r in self.reaction_targets.values_mut().flat_map(|t| t.records_mut()) {
+                    r.rename(false, from, to);
+                }
                 for step in &mut self.steps {
                     if let Procedure::NonlinearStatic(n) = &mut step.procedure {
                         if let Some(i) = &mut n.imperfection {
@@ -318,6 +321,9 @@ impl Model {
 
     /// The references only a set has: sections, contacts, ties, bonds and dynamic steps.
     fn rewrite_set_only(&mut self, from: &str, to: &str) {
+        for r in self.reaction_targets.values_mut().flat_map(|t| t.records_mut()) {
+            r.rename(true, from, to);
+        }
         for s in self.sections.values_mut() {
             swap(&mut s.set, from, to);
         }

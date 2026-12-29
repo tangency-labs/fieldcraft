@@ -863,6 +863,7 @@ impl Model {
             instances,
             // Load factors and choices only: dimensionless.
             fatigue: _,
+            reaction_targets,
         } = self;
         for n in nodes.values_mut() {
             each(&mut n.xyz, Q::Length, f);
@@ -898,6 +899,12 @@ impl Model {
             }
         }
         masses.values_mut().for_each(|x| x.quantities(f));
+        for r in reaction_targets.values_mut().flat_map(|t| t.records_mut()) {
+            f(Q::Force, &mut r.expected);
+            if let Some(t) = &mut r.tolerance {
+                f(Q::Force, t);
+            }
+        }
         springs.values_mut().for_each(|x| x.quantities(f));
         connectors.values_mut().for_each(|x| x.quantities(f));
         boundary_conditions.values_mut().for_each(|x| x.quantities(f));
@@ -1025,6 +1032,7 @@ impl Model {
         keep_map(&self.size_controls, &c.size_controls, &b.size_controls, &mut out.size_controls);
         keep_map(&self.relaxations, &c.relaxations, &b.relaxations, &mut out.relaxations);
         keep_map(&self.mesh_plans, &c.mesh_plans, &b.mesh_plans, &mut out.mesh_plans);
+        keep_map(&self.reaction_targets, &c.reaction_targets, &b.reaction_targets, &mut out.reaction_targets);
         keep_list(&self.stitches, &c.stitches, &b.stitches, &mut out.stitches);
         keep_list(&self.midsurfaces, &c.midsurfaces, &b.midsurfaces, &mut out.midsurfaces);
         keep_by_id(&self.instances, &c.instances, &b.instances, &mut out.instances, |inst| inst.id.as_str());

@@ -816,6 +816,7 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
         });
         if let Some(r) = app.reactions.as_ref().filter(|r| r["step"] == plot.view.step.as_str()) {
             reactions_table(ui, r, plot);
+            targets_list(ui, r, r[STAMP] == stamp(&app.session, &plot.view.step), plot, &mut run);
         }
     }
     if matches!(plot.result.kind(), Kind::FluidFv(_)) {
@@ -1764,6 +1765,85 @@ fn reactions_table(ui: &mut egui::Ui, r: &Value, plot: &Plot) {
     }
 }
 
+/// Where a reply of `results.reactions` keeps the [`stamp`] of what it was read from.
+const STAMP: &str = "read_from";
+
+/// The model's state and the result of `step` in it: a comparison read from another state no
+/// longer says anything about this one.
+fn stamp(s: &fieldcraft_engine::Session, step: &str) -> String {
+    let result = s.latest_result(step).map(|(r, current)| format!("{:p} {current}", Arc::as_ptr(r)));
+    format!("{} {}", s.revision(), result.unwrap_or_default())
+}
+
+/// `results.reactions`' reply `r` with the state it was read from.
+pub(crate) fn stamped(s: &fieldcraft_engine::Session, mut r: Value) -> Value {
+    if let Some(step) = r["step"].as_str() {
+        let read = stamp(s, step);
+        r[STAMP] = json!(read);
+    }
+    r
+}
+
+/// The step's reaction targets beside the solved reactions (`r`, `fresh` while the model and its
+/// result are the ones it was read from).
+fn targets_list(ui: &mut egui::Ui, r: &Value, fresh: bool, plot: &Plot, run: &mut Vec<(&'static str, Value)>) {
+    let targets = r["targets"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if targets.is_empty() {
+        return;
+    }
+    let force = unit_of(Quantity::Force, &plot.units);
+    kit::text(ui, "Expected reactions", kit::Text::Heading("fc_results_targets"));
+    if !fresh {
+        let text = "The model or its result changed since these were compared: press Reaction sums again";
+        kit::check_status_line(ui, "fc_results_targets:changed", text, kit::CheckStatus::Warning);
+        return;
+    }
+    for t in targets {
+        let text = |key: &str| t[key].as_str().unwrap_or_default().to_string();
+        let name = text("name");
+        let (line, status) = target_line(t, force.as_deref());
+        kit::check_status_line(ui, &format!("fc_results_targets:{name}"), &line, status);
+        kit::status_line(ui, &format!("{}; {}", text("set"), text("sign")), kit::StatusTone::Dim);
+        let assumptions = text("assumptions");
+        let rests = if assumptions.is_empty() { String::new() } else { format!("; assumes: {assumptions}") };
+        kit::status_line(ui, &format!("From: {}{rests}", text("source")), kit::StatusTone::Dim);
+        if text("status") == "needs_review"
+            && kit::button(ui, format!("Keep {name}"), kit::Button::Normal)
+                .backing_on_hover_text("The expected value still holds for the model as it is now")
+                .clicked()
+        {
+            run.push(("model.reaction_target.keep", json!({"name": name})));
+            run.push(("results.reactions", json!({"step": plot.view.step})));
+        }
+    }
+}
+
+/// A reaction target in one line: expected, computed and their difference, or why they are not
+/// compared.
+fn target_line(t: &Value, unit: Option<&str>) -> (String, kit::CheckStatus) {
+    let value = |key: &str| t[key].as_f64().map(|v| with_unit(number(v), unit));
+    let name = t["name"].as_str().unwrap_or("?");
+    let mut line = format!("{name}: expected {}", value("expected").unwrap_or_else(|| "—".into()));
+    if let Some(computed) = value("computed") {
+        line.push_str(&format!(", computed {computed}"));
+    }
+    if let Some(difference) = value("difference") {
+        line.push_str(&format!(", difference {difference}"));
+        if let Some(relative) = t["relative_error"].as_f64() {
+            line.push_str(&format!(" ({} %)", number(100.0 * relative)));
+        }
+    }
+    // Written once the step had a result, the expected value is no independent check of it.
+    if t["after_result"].as_bool() == Some(true) {
+        line.push_str(", written after the result was solved");
+    }
+    if let Some(message) = t["message"].as_str() {
+        line.push_str(&format!(". {message}"));
+    }
+    let agrees = t["within_tolerance"].as_bool() == Some(true);
+    (line, if agrees { kit::CheckStatus::Ok } else { kit::CheckStatus::Warning })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1785,6 +1865,26 @@ mod tests {
         let kept = thinned(&out);
         assert!(kept.len() <= MAX_PLOT_POINTS && kept.contains(&(10.0, 0.0)));
         assert_eq!(thinned(&[(0.0, 1.0), (1.0, f64::NAN), (2.0, 3.0)]), [(0.0, 1.0), (2.0, 3.0)]);
+    }
+
+    /// A target says its numbers in one line, and a comparison read before an edit is not shown
+    /// as if it held for the edited model.
+    #[test]
+    fn a_reaction_target_reads_in_one_line_until_the_model_changes() {
+        let mut app = crate::ModelApp::new(crate::results::tests::solved_cantilever());
+        let step = "Load";
+        let target =
+            json!({"name": "Rx", "step": step, "set": "root", "component": "x", "expected": 0, "source": "no load along X", "tolerance": "1 N"});
+        app.run("model.reaction_target.set", target).unwrap();
+        app.run("results.reactions", json!({"step": step})).unwrap();
+        let read = app.reactions.clone().unwrap();
+        let (line, status) = target_line(&read["targets"][0], Some("N"));
+        assert!(line.starts_with("Rx: expected 0 N, computed ") && line.ends_with("Agrees within the tolerance"), "{line}");
+        // A zero target has no percentage.
+        assert!(!line.contains('%') && status == kit::CheckStatus::Ok, "{line}");
+        assert_eq!(read[STAMP], stamp(&app.session, step));
+        app.run("model.load.create", json!({"name": "more", "type": "force", "target": {"set": "tip"}, "vector": [1, 0, 0]})).unwrap();
+        assert_ne!(read[STAMP], stamp(&app.session, step));
     }
 
     /// "Save to step" names what it stores: the range as a multiple of U/D and in the display unit; an automatic range

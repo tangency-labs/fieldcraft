@@ -195,6 +195,7 @@ fn edit_journal_step(s: &mut Session, p: &Value) -> Result<Value> {
     }
     verify_committed_sources(&full_journal, index, &target_id, &old_params, &prepared_params, &verified_sources, &work.sources)?;
     let warnings = replay_warnings(&run.results, replay_start);
+    work.replayed_targets.clear();
 
     work.non_journalled_base = if from_start { false } else { s.non_journalled_base };
     work.opened = s.opened;
@@ -264,6 +265,7 @@ fn prepare_replay_session(s: &Session, undo_budget: Option<usize>) -> Session {
         saved_external_generation: s.saved_external_generation,
         external_range: s.external_range.clone(),
         fatigue_fields: s.fatigue_fields.clone(),
+        replayed_targets: s.target_history(),
         external_view: s.external_view.clone(),
         saved_external_view: s.saved_external_view.clone(),
         results_view: s.results_view.clone(),

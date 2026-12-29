@@ -16,12 +16,12 @@
 //! exceeded, the oldest undo steps go first, then the redo steps farthest from the current state.
 //! Designs and surfaces are shared ([`Arc`]), so a step only pays for those it alone keeps alive.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use fieldcraft_geometry::Design;
 use fieldcraft_geometry::tagged_mesh::TaggedSurface;
-use fieldcraft_model::Model;
+use fieldcraft_model::{Model, ReactionTarget};
 use serde_json::{Value, json};
 
 use crate::{EngineError, Result, Session};
@@ -72,6 +72,9 @@ impl State {
         &self.sources
     }
 }
+
+/// The reaction targets after a number of journalled commands, wherever they changed, oldest first.
+pub(crate) type TargetHistory = Vec<(usize, BTreeMap<String, ReactionTarget>)>;
 
 /// Which document the session is: the model file it belongs to and the revision saved
 /// there ([`Session::is_dirty`]).
@@ -134,6 +137,8 @@ struct EditSnapshot {
     edit_index: usize,
     undo_len: usize,
     redo_entries: Vec<(String, Value)>,
+    /// The reaction targets of `journal` and `redo_entries` ([`Session::target_history`]).
+    targets: TargetHistory,
     external: Option<ExternalState>,
     /// The session's external-results generation when the snapshot's edit is current; results
     /// imported afterwards are newer than `external` and stay when the edit is undone or redone.
@@ -482,6 +487,7 @@ impl Session {
     /// Commit an in-place journal edit: splice any untouched live-undo prefix onto `self`,
     /// record a lean pre-edit snapshot, and prune unreachable or excess snapshots.
     pub(crate) fn commit_edit_history(&mut self, before: &mut Session, from_start: bool, index: usize, oldest_undo: usize, replayed: usize) {
+        let targets = before.target_history();
         let pre_undo_len = before.history.undo.len();
         let pre_redo_entries: Vec<(String, Value)> = before.redo_entries().cloned().collect();
         let is_last_step_no_redo = !from_start && index + 1 == before.journal.len() && before.history.redo.is_empty();
@@ -522,6 +528,7 @@ impl Session {
             edit_index: index,
             undo_len: pre_undo_len,
             redo_entries: pre_redo_entries,
+            targets,
             external: pre_external,
             after_external_generation: self.external_generation,
             bytes,
@@ -604,6 +611,30 @@ impl Session {
         self.history.redo.iter().rev().map(|r| &r.entry)
     }
 
+    /// The reaction targets as the full journal had them, its redo entries included, as far back as
+    /// the undo steps go: a replay runs those commands again, those a later one undid too.
+    pub(crate) fn target_history(&self) -> TargetHistory {
+        let before = self.history.undo.iter().map(|u| &u.state.model);
+        let after = self.history.redo.iter().rev().map(|r| &r.state.model);
+        let oldest = self.journal.len().saturating_sub(self.history.undo.len());
+        let mut out = TargetHistory::new();
+        for (k, model) in before.chain(std::iter::once(&self.model)).chain(after).enumerate() {
+            let targets = model.reaction_targets();
+            if out.last().is_none_or(|(_, last)| last != targets) {
+                out.push((oldest + k, targets.clone()));
+            }
+        }
+        out
+    }
+
+    /// While a History edit runs the journal again: target `name` as the running command left it
+    /// the first time (a command from before the undo steps: as the oldest of them has it).
+    pub(crate) fn replayed_target(&self, name: &str) -> Option<&ReactionTarget> {
+        let done = self.journal.len() + 1;
+        let (_, targets) = self.replayed_targets.iter().rfind(|(k, _)| *k <= done).or(self.replayed_targets.first())?;
+        targets.get(name)
+    }
+
     /// Geometry sources at the end of the full journal (including any rolled-back redo entries).
     pub(crate) fn final_sources(&self) -> &fieldcraft_io::Geometry {
         self.history.redo.first().map_or(&self.sources, |r| &r.state.sources)
@@ -674,6 +705,7 @@ impl Session {
     }
 
     fn apply_edit_snapshot(&mut self, snap: EditSnapshot) -> EditSnapshot {
+        let cur_targets = self.target_history();
         let cur_done = self.journal.len();
         let cur_undo_len = self.history.undo.len();
         let cur_oldest = cur_done.saturating_sub(cur_undo_len);
@@ -698,6 +730,7 @@ impl Session {
             edit_index: snap.edit_index,
             undo_len: cur_undo_len,
             redo_entries: cur_redo_entries,
+            targets: cur_targets,
             external: prev_external,
             after_external_generation: self.external_generation,
             bytes: opp_bytes,
@@ -742,6 +775,7 @@ impl Session {
                     && let Some(script) = build_replay_script(&self.journal_header, entries)
                 {
                     let mut replay = crate::cmd::edit::prepare_within_history_replay(self, snap.edit_index, anchor_state, Some(budget));
+                    replay.replayed_targets.clone_from(&snap.targets);
                     if let Ok(run) = replay.run_script_kept(&script, |_| ())
                         && run.failure.is_none()
                         && replay.journal.len() == target_done
@@ -767,6 +801,7 @@ impl Session {
                     && let Some(entries) = self.journal.get(..target_done)
                     && let Some(script) = build_replay_script(&self.journal_header, entries)
                     && let Ok(mut replay) = crate::cmd::edit::prepare_from_start_session(self, Some(budget))
+                        .map(|r| Session { replayed_targets: snap.targets.clone(), ..r })
                     && let Ok(run) = replay.run_script_kept(&script, |_| ())
                     && run.failure.is_none()
                     && replay.journal.len() == target_done
@@ -781,6 +816,7 @@ impl Session {
 
         if !snap.redo_entries.is_empty() {
             let mut replay = crate::cmd::edit::prepare_within_history_replay(self, target_done, self.snapshot(), None);
+            replay.replayed_targets = snap.targets;
             let mut steps = Vec::with_capacity(snap.redo_entries.len());
             for (cmd, params) in snap.redo_entries {
                 let single = [(cmd.clone(), params.clone())];

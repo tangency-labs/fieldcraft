@@ -860,6 +860,23 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
             ("/total/force", Dim::Force),
             ("/total/moment", Dim::Moment),
             ("/applied", Dim::Force),
+            ("/targets/*/expected", Dim::Force),
+            ("/targets/*/tolerance", Dim::Force),
+            ("/targets/*/computed", Dim::Force),
+            ("/targets/*/difference", Dim::Force),
+            ("/targets/*/previous/*/expected", Dim::Force),
+            ("/targets/*/previous/*/tolerance", Dim::Force),
+        ],
+    ),
+    (
+        "model.reaction_target.compare",
+        &[
+            ("/targets/*/expected", Dim::Force),
+            ("/targets/*/tolerance", Dim::Force),
+            ("/targets/*/computed", Dim::Force),
+            ("/targets/*/difference", Dim::Force),
+            ("/targets/*/previous/*/expected", Dim::Force),
+            ("/targets/*/previous/*/tolerance", Dim::Force),
         ],
     ),
     (

@@ -1139,7 +1139,9 @@ fn rename(s: &mut Session, p: &Value) -> Result<Value> {
         let kinds: Vec<&str> = RENAME_KINDS.iter().map(|(id, _)| *id).collect();
         return Err(EngineError::Params(format!("`kind` is one of {}", kinds.join(", "))));
     };
+    let targets = super::reaction_target::current(s);
     s.model.rename(*k, from, to)?;
+    super::reaction_target::rebase(s, targets)?;
     // What the viewport hides follows the new name.
     let item = match k {
         RenameKind::Datum => Some(ItemKind::Datum),
