@@ -697,8 +697,11 @@ impl Quantities for Step {
                     continues_from: _,
                 } = n;
                 // The buckling mode, scaled to a largest component of one, times `scale`.
-                if let Some(Imperfection { step: _, mode: _, scale }) = imperfection {
+                if let Some(Imperfection { step: _, mode: _, scale, more, sign_at: _ }) = imperfection {
                     f(Q::Length, scale);
+                    for crate::ScaledMode { mode: _, scale } in more {
+                        f(Q::Length, scale);
+                    }
                 }
                 if let Some(shape) = initial_shape {
                     let crate::InitialShape { points, reach, remove_rigid_motion: _ } = shape.as_mut();

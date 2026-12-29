@@ -124,7 +124,7 @@ fn an_imperfection_from_the_buckling_mode() {
     g.model
         .add_load("push", Load::Force { target: Target::Set("tip".into()), vector: [0.0, 0.0, -0.5 * critical], distribution: Distribution::Total })
         .unwrap();
-    let settings = NonlinearStatic { imperfection: Some(Imperfection { step: "Step".into(), mode: 1, scale: delta0 }), ..NonlinearStatic::default() };
+    let settings = NonlinearStatic { imperfection: Some(Imperfection::new("Step", 1, delta0)), ..NonlinearStatic::default() };
     let mut nl = Step::new("Push", Procedure::NonlinearStatic(settings));
     nl.boundary_conditions.insert("base".into());
     nl.loads.insert("push".into());
@@ -139,7 +139,7 @@ fn an_imperfection_from_the_buckling_mode() {
     let mut bad = g.model.clone();
     let mut s = bad.step("Push").unwrap().clone();
     if let Procedure::NonlinearStatic(n) = &mut s.procedure {
-        n.imperfection = Some(Imperfection { step: "Step".into(), mode: 9, scale: delta0 });
+        n.imperfection = Some(Imperfection::new("Step", 9, delta0));
     }
     bad.replace_step(s).unwrap();
     assert!(fieldcraft_solver::solve_nonlinear(&bad, Some("Push"), &Limits::default()).is_err());
@@ -186,4 +186,30 @@ fn a_measured_bow_grows_as_theory_says() {
     assert!((shifted / added - 1.0).abs() < 1e-6, "{shifted} against {added}");
     let e = solve("Push", points(0.0, 16)).unwrap_err().to_string();
     assert!(e.contains("does not cover"), "{e}");
+}
+
+/// A vibration mode seeds an imperfection as a buckling mode does: a clamped–free column's first
+/// mode is close to its buckling shape, so under half the buckling load the top moves by about the
+/// imperfection again.
+#[test]
+fn an_imperfection_from_a_vibration_mode() {
+    let mut g = grid([2, 2, 10], ElementKind::Hex20, |x| [B * x[0], B * x[1], L / 2.0 * x[2]]);
+    g.define(iso(E, 0.0), Some(1.0), Formulation::default(), Procedure::Frequency { modes: 2, min_hz: None, max_hz: None });
+    g.fixed("base", |x| near(x[2], 0.0));
+    g.node_set("tip", |x| near(x[2], 1.0));
+    let vector = [0.0, 0.0, -0.5 * engesser(L)];
+    g.model.add_load("push", Load::Force { target: Target::Set("tip".into()), vector, distribution: Distribution::Total }).unwrap();
+    let delta0 = 0.01;
+    let settings = NonlinearStatic { imperfection: Some(Imperfection::new("Step", 1, delta0)), ..NonlinearStatic::default() };
+    let mut nl = Step::new("Push", Procedure::NonlinearStatic(settings));
+    nl.boundary_conditions.insert("base".into());
+    nl.loads.insert("push".into());
+    g.model.add_step(nl, None).unwrap();
+    let r = fieldcraft_solver::solve_nonlinear(&g.model, Some("Push"), &Limits::default()).unwrap();
+    assert!(r.warnings.iter().any(|w| w.contains("of frequency step `Step`")), "{:?}", r.warnings);
+    assert!(r.warnings.iter().any(|w| w.contains("same eigenvalue")), "the square section's two planes: {:?}", r.warnings);
+    // The largest component is δ₀; the direction in the section's plane is the solver's.
+    let lateral = r.displacement.iter().map(|u| u[0].abs().max(u[1].abs())).fold(0.0, f64::max);
+    eprintln!("vibration mode {delta0}: added top deflection {lateral:.6e}");
+    assert!((lateral / delta0 - 1.0).abs() < 0.2, "{lateral}");
 }

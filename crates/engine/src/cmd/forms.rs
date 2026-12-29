@@ -1890,14 +1890,33 @@ const PROCEDURE: Field = variants(
                     "imperfection",
                     "Imperfection",
                     &[
-                        reference("step", "Buckling step", C::Step).help("The solved buckling step whose mode is used.").req().existing(),
-                        int("mode", "Mode", 1, 100_000).help("Which buckling mode, from 1.").req().def("1"),
+                        reference("step", "Mode step", C::Step).help("The buckling or frequency step whose modes are used; it is solved first.").req().existing(),
+                        int("mode", "Mode", 1, 100_000).help("Which mode, from 1.").req().def("1"),
                         num("scale", "Largest component", D::Length)
-                            .help("The largest displacement of the scaled mode, e.g. 1 % of the thickness.")
+                            .help("The largest displacement of the scaled mode, e.g. 1 % of the thickness; negative turns the mode over.")
                             .req(),
+                        rows_up_to(
+                            "more",
+                            "More modes",
+                            &[
+                                int("mode", "Mode", 1, 100_000).help("Another mode of the step, from 1.").req(),
+                                num("scale", "Largest component", D::Length).help("Its largest displacement; negative turns it over.").req(),
+                            ],
+                            fieldcraft_model::MAX_MORE_MODES,
+                        )
+                        .help("Other modes of the same step, added to the first."),
+                        group(
+                            "sign_at",
+                            "Positive at",
+                            &[
+                                int("node", "Node", 1, u32::MAX as i64).help("The label of a node every mode moves.").req(),
+                                int("direction", "Direction", 1, 3).help("1, 2, 3: its translation along X, Y, Z.").req().def("3"),
+                            ],
+                        )
+                        .help("Turn every mode to be positive here before scaling it; a mode's own sign is arbitrary."),
                     ],
                 )
-                .help("Seed a buckling mode shape into the geometry, for post-buckling analysis."),
+                .help("Seed mode shapes into the geometry, stress-free, for post-buckling analysis."),
                 group(
                     "initial_shape",
                     "Measured initial shape",

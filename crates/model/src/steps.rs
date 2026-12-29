@@ -941,14 +941,74 @@ pub struct DisplacementLimit {
     pub displacement: f64,
 }
 
-/// Mode `mode` (from 1) of buckling step `step`, scaled so its largest component is `scale`
-/// (a length), as an initial imperfection.
+/// Mode `mode` (from 1) of buckling or frequency step `step`, scaled so its largest component is
+/// `scale` (a length), as an initial imperfection, with any `more` modes of the step added to it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Imperfection {
     pub step: String,
     pub mode: u32,
     pub scale: f64,
+    /// More modes of the same step, each with its own signed scale.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more: Vec<ScaledMode>,
+    /// The component every mode is made positive at before it is scaled: a mode's own sign is
+    /// arbitrary, so without it neither is the sign of its scale.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_at: Option<SignAt>,
+}
+
+/// A mode and the size of its largest component, with its sign.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScaledMode {
+    pub mode: u32,
+    pub scale: f64,
+}
+
+/// The translation of `node` along `direction` (1, 2, 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignAt {
+    pub node: u32,
+    pub direction: u8,
+}
+
+/// Most modes an imperfection adds to its first.
+pub const MAX_MORE_MODES: usize = 50;
+
+impl Imperfection {
+    /// One mode, as the solver signs it.
+    pub fn new(step: &str, mode: u32, scale: f64) -> Imperfection {
+        Imperfection { step: step.into(), mode, scale, more: Vec::new(), sign_at: None }
+    }
+
+    /// Every mode and its scale, the first one first.
+    pub fn modes(&self) -> impl Iterator<Item = (u32, f64)> + '_ {
+        std::iter::once((self.mode, self.scale)).chain(self.more.iter().map(|m| (m.mode, m.scale)))
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if self.more.len() > MAX_MORE_MODES {
+            return Err(Error::Invalid(format!("an imperfection adds at most {MAX_MORE_MODES} modes to its first, got {}", self.more.len())));
+        }
+        let mut seen = BTreeSet::new();
+        for (mode, scale) in self.modes() {
+            if !(1..=MAX_MODES).contains(&mode) {
+                return Err(Error::Invalid(format!("an imperfection takes mode 1 to {MAX_MODES}, got {mode}")));
+            }
+            finite("imperfection scale", scale)?;
+            if !seen.insert(mode) {
+                return Err(Error::Invalid(format!("an imperfection names mode {mode} twice: give it one scale")));
+            }
+        }
+        if let Some(at) = self.sign_at
+            && !(1..=3).contains(&at.direction)
+        {
+            return Err(Error::Invalid(format!("an imperfection's sign is read along direction 1, 2 or 3, got {}", at.direction)));
+        }
+        Ok(())
+    }
 }
 
 /// A measured initial shape: the part's offsets from its nominal geometry at scattered points, in
@@ -1063,10 +1123,7 @@ impl NonlinearStatic {
                     "a continued nonlinear static step keeps the geometry of the step it continues from; it cannot also apply an imperfection".into(),
                 ));
             }
-            if !(1..=MAX_MODES).contains(&imp.mode) {
-                return Err(Error::Invalid(format!("an imperfection takes mode 1 to {MAX_MODES}, got {}", imp.mode)));
-            }
-            finite("imperfection scale", imp.scale)?;
+            imp.validate()?;
         }
         if let Some(shape) = &self.initial_shape {
             if self.continues_from.is_some() {
@@ -2226,7 +2283,7 @@ impl Model {
                     .imperfection
                     .as_ref()
                     .and_then(|i| self.step(&i.step))
-                    .filter(|b| matches!(b.procedure, Procedure::Buckle { .. }))
+                    .filter(|b| matches!(b.procedure, Procedure::Buckle { .. } | Procedure::Frequency { .. }))
                     .map(|b| Box::new(self.step_own(b))),
                 _ => None,
             },
@@ -3093,7 +3150,7 @@ mod tests {
         assert!(m.add_step(Step::new("Before", Procedure::NonlinearStatic(cont("Preload"))), Some("Preload")).is_err());
         let mismatch = NonlinearStatic { nonlinear_geometry: true, continues_from: Some("Preload".into()), ..NonlinearStatic::default() };
         assert!(m.add_step(Step::new("Mismatch", Procedure::NonlinearStatic(mismatch)), None).is_err());
-        let with_imp = NonlinearStatic { imperfection: Some(Imperfection { step: "Lin".into(), mode: 1, scale: 0.1 }), ..cont("Preload") };
+        let with_imp = NonlinearStatic { imperfection: Some(Imperfection::new("Lin", 1, 0.1)), ..cont("Preload") };
         assert!(m.add_step(Step::new("Imp", Procedure::NonlinearStatic(with_imp)), None).is_err());
         let mut sched = Step::new(
             "Sched",
@@ -3172,11 +3229,8 @@ mod tests {
         let mut buck = Step::new("Buck", Procedure::Buckle { modes: 1, shift: None });
         buck.loads.insert("p".into());
         m.add_step(buck, None).unwrap();
-        let imperfect = NonlinearStatic {
-            nonlinear_geometry: false,
-            imperfection: Some(Imperfection { step: "Buck".into(), mode: 1, scale: 0.1 }),
-            ..NonlinearStatic::default()
-        };
+        let imperfect =
+            NonlinearStatic { nonlinear_geometry: false, imperfection: Some(Imperfection::new("Buck", 1, 0.1)), ..NonlinearStatic::default() };
         m.add_step(Step::new("Root", Procedure::NonlinearStatic(imperfect)), None).unwrap();
         let kid = NonlinearStatic { nonlinear_geometry: false, continues_from: Some("Root".into()), ..NonlinearStatic::default() };
         m.add_step(Step::new("Kid", Procedure::NonlinearStatic(kid)), None).unwrap();

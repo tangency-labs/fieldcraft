@@ -635,13 +635,17 @@ impl Model {
         Ok(())
     }
 
-    /// The nodes steps name by label (an arc-length step's displacement limit), relabelled.
+    /// The nodes steps name by label (an arc-length step's displacement limit, where an imperfection's sign is read),
+    /// relabelled.
     fn relabel_step_nodes(&mut self, node: &dyn Fn(u32) -> u32) {
         for step in &mut self.steps {
-            if let crate::steps::Procedure::NonlinearStatic(ns) = &mut step.procedure
-                && let Some(limit) = ns.arc_length.as_mut().and_then(|a| a.displacement_limit.as_mut())
-            {
-                limit.node = node(limit.node);
+            if let crate::steps::Procedure::NonlinearStatic(ns) = &mut step.procedure {
+                if let Some(limit) = ns.arc_length.as_mut().and_then(|a| a.displacement_limit.as_mut()) {
+                    limit.node = node(limit.node);
+                }
+                if let Some(at) = ns.imperfection.as_mut().and_then(|i| i.sign_at.as_mut()) {
+                    at.node = node(at.node);
+                }
             }
         }
     }
@@ -923,6 +927,29 @@ mod tests {
         m.merge_nodes(&[(1, 21)].into()).unwrap();
         let Procedure::NonlinearStatic(ns) = &m.steps()[0].procedure else { panic!() };
         assert_eq!(ns.arc_length.as_ref().and_then(|a| a.displacement_limit.as_ref()).map(|l| l.node), Some(21));
+    }
+
+    /// The node an imperfection's sign is read at is renumbered and merged with the mesh, without an arc-length limit too.
+    #[test]
+    fn an_imperfections_node_is_relabelled() {
+        use crate::steps::{Imperfection, NonlinearStatic, Procedure, SignAt, Step};
+        let mut m = cube();
+        let imperfection = Imperfection { sign_at: Some(SignAt { node: 8, direction: 1 }), ..Imperfection::new("Buckle", 1, 0.01) };
+        m.add_step(
+            Step::new("Push", Procedure::NonlinearStatic(NonlinearStatic { imperfection: Some(imperfection), ..NonlinearStatic::default() })),
+            None,
+        )
+        .unwrap();
+        let read = |m: &Model| match &m.steps()[0].procedure {
+            Procedure::NonlinearStatic(ns) => ns.imperfection.as_ref().and_then(|i| i.sign_at).map(|at| at.node),
+            _ => None,
+        };
+        m.renumber(&[(8, 108)].into(), &std::collections::BTreeMap::new()).unwrap();
+        assert_eq!(read(&m), Some(108));
+        let at = m.node(108).unwrap().xyz;
+        m.set_node(208, at).unwrap();
+        m.merge_nodes(&[(108, 208)].into()).unwrap();
+        assert_eq!(read(&m), Some(208));
     }
 
     /// A beam's own orientation moves with it when labels are offset, stays when a beam replaces it
