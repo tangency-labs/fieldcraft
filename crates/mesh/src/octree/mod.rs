@@ -209,6 +209,11 @@ pub struct OctreeReport {
     pub boundary_distance: f64,
     /// Why earlier builds were refined.
     pub retries: Vec<Message>,
+    /// The elements of the mesh still under [`RETRY_BELOW`] scaled Jacobian after its rebuilds.
+    pub poor_elements: usize,
+    /// What to tell the user of them: how many, the worst and where, and what to do; `None`
+    /// when there are none.
+    pub poor: Option<Message>,
 }
 
 /// An all-hex8 mesh.
@@ -240,7 +245,7 @@ const IMPROVE_BELOW: f64 = 0.3;
 const WALL_OPENING: f64 = 60.0;
 /// A mesh with elements below this scaled Jacobian is rebuilt with the grid refined
 /// where they are under [`REFINE_BELOW`], and the better of the two kept.
-const RETRY_BELOW: f64 = 0.1;
+pub const RETRY_BELOW: f64 = 0.1;
 const REFINE_BELOW: f64 = 0.2;
 /// Closure rounds of the grid (each splits at least one leaf; the cell cap bounds them too).
 const CLOSURE_ROUNDS: usize = 1000;
@@ -1237,12 +1242,31 @@ impl Context<'_> {
             surface_volume: g.surface.volume(),
             boundary_distance,
             retries: Vec::new(),
+            poor_elements: poor.iter().filter(|(sj, _)| *sj < RETRY_BELOW).count(),
+            poor: poor_note(&poor),
         };
         // Refining where the elements are poor may raise them.
         poor.sort_by(|a, b| a.0.total_cmp(&b.0));
         let weak = if sj_min < RETRY_BELOW { poor.into_iter().map(|x| x.1).collect() } else { Vec::new() };
         Ok(Attempt::Done(Box::new(OctreeHexMesh { nodes, hexes, boundary, report }), weak))
     }
+}
+
+/// The warning for the elements of `poor` (scaled Jacobian and centroid) under [`RETRY_BELOW`]:
+/// how many, the worst and where, and what to try; `None` when there are none.
+fn poor_note(poor: &[(f64, P)]) -> Option<Message> {
+    let under: Vec<&(f64, P)> = poor.iter().filter(|(sj, _)| *sj < RETRY_BELOW).collect();
+    let (worst, at) = under.iter().min_by(|a, b| a.0.total_cmp(&b.0)).map(|x| (x.0, x.1))?;
+    // Three decimals, or two figures for one too small to show in them.
+    let worst = if worst < 0.01 { format!("{worst:.1e}") } else { format!("{worst:.3}") };
+    Some(message![
+        match under.len() {
+            1 => format!("1 element has a scaled Jacobian under {RETRY_BELOW} ({worst}, near "),
+            n => format!("{n} elements have a scaled Jacobian under {RETRY_BELOW} (the worst {worst}, near "),
+        },
+        crate::message::point(at),
+        "): results there are less accurate; mesh with a smaller size, or use Tet (mesh.tet.generate) or a structured hex mesh (mesh.hex.generate) where the part allows"
+    ])
 }
 
 /// The core boundary's components and genus against the part's shells; on a mismatch, a retry

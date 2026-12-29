@@ -334,6 +334,8 @@ fn mesh_with(min_scaled_jacobian: f64) -> Box<OctreeHexMesh> {
         surface_volume: 0.0,
         boundary_distance: 0.0,
         retries: Vec::new(),
+        poor_elements: 0,
+        poor: None,
     };
     Box::new(OctreeHexMesh { nodes: Vec::new(), hexes: Vec::new(), boundary: Vec::new(), report })
 }
@@ -534,4 +536,17 @@ fn a_box_stacked_off_centre_on_another_meshes() {
         let m = octree_hex_mesh(&s, &UniformSize(size), &OctreeOptions::default()).unwrap();
         assert!(((m.report.volume - 12_000.0) / 12_000.0).abs() < 0.01, "size {size}: {:?}", m.report);
     }
+}
+
+/// Elements left under the rebuild threshold are told of: how many, the worst and where; none
+/// under it, nothing.
+#[test]
+fn poor_elements_are_told_of() {
+    let poor = [(0.15, [9.0, 9.0, 9.0]), (0.05, [1.0, 2.0, 3.0]), (0.08, [4.0, 5.0, 6.0])];
+    let note = super::poor_note(&poor).unwrap().to_string();
+    assert!(note.starts_with("2 elements have a scaled Jacobian under 0.1 (the worst 0.050, near "), "{note}");
+    assert!(note.contains("near (1, 2, 3)") && note.contains("mesh.tet.generate"), "{note}");
+    assert!(super::poor_note(&poor[..1]).is_none());
+    assert!(super::poor_note(&poor[1..2]).unwrap().to_string().starts_with("1 element has a scaled Jacobian under 0.1 (0.050, near "));
+    assert!(super::poor_note(&[(1.1e-4, [0.0; 3])]).unwrap().to_string().contains("(1.1e-4, near "));
 }

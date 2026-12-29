@@ -16,7 +16,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const HEX_OCTREE: CommandSpec = CommandSpec {
     id: "mesh.hex.octree",
     label: "Octree Hex Mesh",
-    params: r#"{"body": "Body1" or "bodies": ["Body1", "Body2"] (not both, as in mesh.hex.generate; default: every body of the open design; an imported surface, named as a body or by its index as "surface", is refused: triangles without a B-rep are never volume-meshed), "size": 2.0 (element size in the interior, a length; default the global size (mesh.size.global), else 1/25 of the bounding-box diagonal), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of the diagonal), "max_depth": 4 (the most refinement levels below the size, each a third, 0..=5; the levels the part's thinnest wall, narrowest face and smallest local size (mesh.size.set) need are found before meshing, and a part that needs more levels or more than max_elements cells fails at once, naming them), "max_elements": 2000000 (1..=10000000; default the session limit; a mesh whose planned grids hold more elements is refused before anything is meshed, with the estimate per body), "attempts": 4 (builds, refining where one failed, 1..=8), "max_sweeps": 300 (optimiser sweeps, 0..=10000), and the boundary options of mesh.tet.generate ("weld", "weld_distance", "feature_angle")} — replaces the meshes of the bodies it meshes (as mesh.tet.generate; other bodies keep theirs) with an unstructured all-hex8 mesh of any part: an adaptive 3-refinement grid (root cells at `size`, refined where the size controls ask for smaller elements) with conforming transition templates, a core inside the part, two boundary layers that capture every B-rep face boundary and sharp edge, and untangling. Every element is proven valid; boundary element faces are tagged with their B-rep faces (named as in geometry.bodies; by index when a face has no name), so sets by geometry resolve. Reports per body the elements, quality, volume and grid statistics (root cell size, levels, the thinnest wall and narrowest face, cells per level after refinement and after closure)"#,
+    params: r#"{"body": "Body1" or "bodies": ["Body1", "Body2"] (not both, as in mesh.hex.generate; default: every body of the open design; an imported surface, named as a body or by its index as "surface", is refused: triangles without a B-rep are never volume-meshed), "size": 2.0 (element size in the interior, a length; default the global size (mesh.size.global), else 1/25 of the bounding-box diagonal), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of the diagonal), "max_depth": 4 (the most refinement levels below the size, each a third, 0..=5; the levels the part's thinnest wall, narrowest face and smallest local size (mesh.size.set) need are found before meshing, and a part that needs more levels or more than max_elements cells fails at once, naming them), "max_elements": 2000000 (1..=10000000; default the session limit; a mesh whose planned grids hold more elements is refused before anything is meshed, with the estimate per body), "attempts": 4 (builds, refining where one failed, 1..=8), "max_sweeps": 300 (optimiser sweeps, 0..=10000), and the boundary options of mesh.tet.generate ("weld", "weld_distance", "feature_angle")} — replaces the meshes of the bodies it meshes (as mesh.tet.generate; other bodies keep theirs) with an unstructured all-hex8 mesh of any part: an adaptive 3-refinement grid (root cells at `size`, refined where the size controls ask for smaller elements) with conforming transition templates, a core inside the part, two boundary layers that capture every B-rep face boundary and sharp edge, and untangling. Every element is proven valid; boundary element faces are tagged with their B-rep faces (named as in geometry.bodies; by index when a face has no name), so sets by geometry resolve. Reports per body the elements, quality, volume and grid statistics (root cell size, levels, the thinnest wall and narrowest face, cells per level after refinement and after closure) and `poor_elements`, the elements still under a scaled Jacobian of 0.1 after the rebuilds, which `warnings` tells of per body (how many, the worst and where, and what to try)"#,
     form: Some(super::forms::HEX_OCTREE),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -146,6 +146,7 @@ fn hex_octree(s: &mut Session, p: &Value) -> Result<Value> {
     let mut model = s.model.clone();
     let cleared = super::replace::clear(&mut model, meshes.iter().map(|(b, _)| b.name.as_str()));
     let mut report = Vec::with_capacity(meshes.len());
+    let mut warnings: Vec<String> = Vec::new();
     for (b, m) in &meshes {
         let (first_node, first_element) = super::fresh_labels(&model, m.nodes.len(), m.hexes.len())?;
         for (i, xyz) in m.nodes.iter().enumerate() {
@@ -173,11 +174,15 @@ fn hex_octree(s: &mut Session, p: &Value) -> Result<Value> {
             "attempts": r.attempts,
             "retries": r.retries.iter().map(|m| crate::units::mesh_text(s, m)).collect::<Vec<_>>(),
             "sweeps": r.sweeps,
+            "poor_elements": r.poor_elements,
         }));
+        if let Some(poor) = &r.poor {
+            warnings.push(format!("body `{}`: {}", b.name, crate::units::mesh_text(s, poor)));
+        }
     }
     let (nodes, elements) = (model.nodes().len(), model.elements().len());
     s.model = model;
-    Ok(cleared.report(s, json!({"bodies": report, "nodes": nodes, "elements": elements})))
+    Ok(cleared.report(s, json!({"bodies": report, "nodes": nodes, "elements": elements, "warnings": warnings})))
 }
 
 /// A measure that may be infinite (no wall, no bounded face) as JSON: `null` when it is.
@@ -218,6 +223,9 @@ mod tests {
         // under RETRY_BELOW (0.1), not yet met at the window's concave corners (the padding there,
         // open).
         assert!(r["bodies"][0]["quality"]["min_scaled_jacobian"].as_f64().unwrap() >= 0.082, "{r}");
+        // Elements under 0.1 are told of, by body.
+        assert!(r["bodies"][0]["poor_elements"].as_u64().unwrap() > 0, "{r}");
+        assert!(r["warnings"][0].as_str().is_some_and(|w| w.starts_with("body `Bracket`: ") && w.contains("scaled Jacobian under 0.1")), "{r}");
     }
 
     #[test]
@@ -228,6 +236,10 @@ mod tests {
         let n = body["elements"].as_u64().unwrap() as usize;
         assert!(n > 50, "{r}");
         assert!(body["quality"]["min_scaled_jacobian"].as_f64().unwrap() > 0.0, "{r}");
+        // Poor elements and the warning go together.
+        let poor = body["poor_elements"].as_u64().unwrap();
+        assert_eq!(r["warnings"].as_array().map(Vec::len), Some(usize::from(poor > 0)), "{r}");
+        assert_eq!(poor > 0, body["quality"]["min_scaled_jacobian"].as_f64().unwrap() < 0.1, "{r}");
         assert_eq!(s.model.element_counts(), vec![(fieldcraft_model::ElementKind::Hex8, n)]);
         let (v, sv) = (body["volume"].as_f64().unwrap(), body["surface_volume"].as_f64().unwrap());
         assert!((v - sv).abs() < 0.02 * sv, "{r}");
