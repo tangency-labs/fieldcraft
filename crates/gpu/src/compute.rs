@@ -58,6 +58,16 @@ impl ComputeDevice {
         self.lost.load(Ordering::Acquire)
     }
 
+    fn check_device(&self) -> Result<()> {
+        if self.is_lost() { Err(compute_error("the shared compute device was lost")) } else { Ok(()) }
+    }
+
+    /// Deliver a pending device-lost callback when there is no mapping to wait for.
+    fn poll_for_loss(&self) -> Result<()> {
+        self.device.poll(wgpu::PollType::Poll).map_err(compute_error)?;
+        self.check_device()
+    }
+
     pub fn storage_buffers(&self) -> u32 {
         self.storage_buffers
     }
@@ -83,6 +93,7 @@ impl ComputeDevice {
         regions: &[(&wgpu::Buffer, u64, u64)],
         timeout: Duration,
     ) -> Result<Vec<Vec<u8>>> {
+        self.check_device()?;
         let mut sizes = Vec::with_capacity(regions.len());
         for &(src, offset, size) in regions {
             if !offset.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT) {
@@ -103,7 +114,8 @@ impl ComputeDevice {
             _ => return Err(compute_error(format!("a readback of {} regions exceeds the device's largest buffer ({cap} bytes)", regions.len()))),
         };
         if total == 0 {
-            self.queue.submit([enc.finish()]);
+            self.scoped(|_| self.queue.submit([enc.finish()]))?;
+            self.poll_for_loss()?;
             return Ok(vec![Vec::new(); regions.len()]);
         }
         // Scoped: as large as the data read, it can fail with the memory full, and an error outside a
@@ -116,25 +128,36 @@ impl ComputeDevice {
                 mapped_at_creation: false,
             })
         })?;
-        // Every size is a multiple of the copy alignment, so each region lands aligned.
-        let mut at = 0;
-        for (&(src, offset, _), &size) in regions.iter().zip(&sizes) {
-            enc.copy_buffer_to_buffer(src, offset, &staging, at, size);
-            at += size;
-        }
-        let copied = self.queue.submit([enc.finish()]);
         let slice = staging.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
+        // wgpu can return an invalid staging buffer before it delivers the device-lost
+        // callback. The validation error then comes from finish, submit or map_async (#800).
+        let copied = self.scoped(|_| {
+            let mut at = 0;
+            for (&(src, offset, _), &size) in regions.iter().zip(&sizes) {
+                enc.copy_buffer_to_buffer(src, offset, &staging, at, size);
+                at += size;
+            }
+            let copied = self.queue.submit([enc.finish()]);
+            slice.map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
+            copied
         });
+        let copied = match copied {
+            Ok(index) => index,
+            Err(error) => {
+                self.poll_for_loss()?;
+                return Err(error);
+            }
+        };
         // Bounded. Another solver's poll on the shared device may collect this mapping's callback, so the
         // callback itself is waited for; each poll waits for this copy's submission only.
         wait_for_readback(&rx, timeout, |left| {
             self.device
                 .poll(wgpu::PollType::Wait { submission_index: Some(copied.clone()), timeout: Some(left) })
-                .map(|_| ())
-                .map_err(|e| compute_error(format!("the device did not answer within {} s: {e}", timeout.as_secs())))
+                .map_err(|e| compute_error(format!("the device did not answer within {} s: {e}", timeout.as_secs())))?;
+            self.check_device()
         })?;
         let mapped = slice.get_mapped_range().map_err(compute_error)?;
         let mut parts = Vec::with_capacity(regions.len());
@@ -195,6 +218,7 @@ impl ComputeDevice {
         const PER_SUBMISSION: usize = (wgpu::QUERY_SET_MAX_QUERIES / 2) as usize;
         let mut seconds = Vec::with_capacity(count);
         for first in (0..count).step_by(PER_SUBMISSION) {
+            self.check_device().map_err(&map)?;
             let n = PER_SUBMISSION.min(count - first);
             let queries = u32::try_from(2 * n).map_err(|_| map(compute_error("too many timestamp queries")))?;
             let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
@@ -547,6 +571,66 @@ mod tests {
 
     /// The test deadline for waits that must not expire.
     const WAIT: Duration = Duration::from_secs(120);
+
+    /// A second solve can still hold the old device when the registry replaces it (#800).
+    /// Destroy only this test's logical device, not the process-wide one.
+    #[test]
+    fn a_readback_on_a_lost_device_fails_and_the_next_solve_reads_on_a_new_one() {
+        let Ok(Some((adapter, _))) = select::adapter(Policy::from_env().unwrap_or_default()) else {
+            assert!(!select::gpu_required(), "no adapter");
+            return;
+        };
+        let registry = Registry { devices: Mutex::new(Vec::new()) };
+        let request = Request { features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY, storage_buffers: 1 };
+        let (device, _) = registry.open(&adapter, request).unwrap();
+        let (peer, _) = registry.open(&adapter, request).unwrap();
+        let buffer = |d: &ComputeDevice| {
+            d.device().create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 4,
+                usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        // A bad source is a submission error, not a lost device. The same peer still works.
+        let discarded = buffer(&device);
+        discarded.destroy();
+        let error = peer.read(&discarded, 0, 4, WAIT).unwrap_err();
+        assert!(!error.to_string().contains("lost"), "{error}");
+        let src = buffer(&device);
+        device.queue().write_buffer(&src, 0, &[1, 2, 3, 4]);
+        assert_eq!(peer.read(&src, 0, 4, WAIT).unwrap(), [1, 2, 3, 4]);
+        let enc = peer.device().create_command_encoder(&Default::default());
+        device.device().destroy();
+        // No poll between the loss and finishing an encoder made before it.
+        let error = peer.read_after(enc, &src, 0, 4, WAIT).unwrap_err();
+        assert!(error.to_string().contains("lost"), "{error}");
+        for size in [0, 4] {
+            let error = peer.read(&src, 0, size, WAIT).unwrap_err();
+            assert!(error.to_string().contains("lost"), "{error}");
+        }
+        if request.features.contains(wgpu::Features::TIMESTAMP_QUERY) {
+            let mut ran = false;
+            let error = peer
+                .timed(
+                    "timing",
+                    1,
+                    WAIT,
+                    |_, _| {
+                        ran = true;
+                        Ok(())
+                    },
+                    |e| e,
+                )
+                .unwrap_err();
+            assert!(!ran && error.to_string().contains("lost"), "{error}");
+        }
+        let (next, opened) = registry.open(&adapter, request).unwrap();
+        assert!(opened);
+        let fresh = buffer(&next);
+        next.queue().write_buffer(&fresh, 0, &[5, 6, 7, 8]);
+        assert_eq!(next.read(&fresh, 0, 4, WAIT).unwrap(), [5, 6, 7, 8]);
+    }
 
     /// A callback another poll collected: the first poll returns before it is delivered, the second delivers it.
     #[test]
