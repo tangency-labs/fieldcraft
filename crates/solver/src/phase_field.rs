@@ -23,7 +23,7 @@ use fieldcraft_model::{Load, Model, Procedure, progress};
 use crate::analysis::{Setup, Stats, budget, factor_raw, ignored_dashpots, pattern, reduction, split};
 use crate::cholesky::FactorError;
 use crate::constraints::{Budget, Reduction};
-use crate::graded::{Part, Structure, each_part, energies, gather, parts, region_nodes, rest};
+use crate::graded::{Part, Structure, each_part, energies, gather, of_parts, parts, region_nodes, rest};
 use crate::sparse::{ElementMatrix, NodeGraph, Scatter};
 use crate::system::{Elem, InitialState, Mesh, inelastic_warnings, loads};
 use crate::{Error, Limits, Result};
@@ -250,20 +250,11 @@ impl Damage {
 
 /// The share of the stiffness the damage leaves at every integration point.
 fn shares(parts: &[Part<'_>], memory: &[Memory], damage: &[f64]) -> Result<Vec<Vec<f64>>> {
-    let mut out = Vec::with_capacity(parts.len());
-    each_part(
-        parts,
-        |i, part| {
-            let closed = memory.get(i).map(|m| m.closed.as_slice()).unwrap_or_default();
-            let damage = part.kernel.values(&gather(damage, &part.nodes))?;
-            Ok(damage.into_iter().zip(closed).map(|(d, closed)| kept(d, *closed)).collect())
-        },
-        |_, computed| {
-            out.extend(computed);
-            Ok(())
-        },
-    )?;
-    Ok(out)
+    of_parts(parts, |i, part| {
+        let closed = memory.get(i).map(|m| m.closed.as_slice()).unwrap_or_default();
+        let damage = part.kernel.values(&gather(damage, &part.nodes))?;
+        Ok(damage.into_iter().zip(closed).map(|(d, closed)| kept(d, *closed)).collect())
+    })
 }
 
 fn close(memory: &mut [Memory], psi: &[Vec<[f64; 2]>]) {
@@ -377,18 +368,10 @@ pub fn solve_fracture(model: &Model, step: Option<&str>, input: &FractureInput, 
             }
         };
         close(&mut memory, &psi);
-        let mut crack = 0.0;
-        each_part(
-            &parts,
-            |i, p| {
-                let toughness = memory.get(i).map(|m| m.toughness).ok_or_else(|| fieldcraft_fem::Error::Invalid("no toughness".into()))?;
-                surface(&p.kernel, &toughness, &gather(&damage, &p.nodes))
-            },
-            |_, computed| {
-                crack += computed.iter().sum::<f64>();
-                Ok(())
-            },
-        )?;
+        let taken = of_parts(&parts, |i, p| {
+            let toughness = memory.get(i).map(|m| m.toughness).ok_or_else(|| fieldcraft_fem::Error::Invalid("no toughness".into()))?;
+            surface(&p.kernel, &toughness, &gather(&damage, &p.nodes))
+        })?;
         let (mut reaction, mut displacement) = ([0.0; 3], [0.0; 3]);
         if let Some(nodes) = &watched {
             let reactions = structure.red.reactions(&response.k, &response.u, &structure.f);
@@ -401,7 +384,7 @@ pub fn solve_fracture(model: &Model, step: Option<&str>, input: &FractureInput, 
         increments.push(FractureIncrement {
             factor,
             stored: 0.5 * factor * factor * response.twice,
-            crack,
+            crack: taken.iter().sum(),
             damage: damage.iter().fold(0.0, |m, d| m.max(*d)),
             passes,
             settled,

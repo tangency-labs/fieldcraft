@@ -155,6 +155,7 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     ("solve.implicit_dynamic", "timeline_play", ACCENT),
     ("solve.psd", "measure", ACCENT),
     ("solve.fracture", "break", ACCENT),
+    ("solve.bone_remodelling", "timeline_play", ACCENT),
     // A closed box, until icons of FieldCraft's own for the electromagnetic steps are drawn
     // in the icon library.
     ("solve.cavity", "box", ACCENT),

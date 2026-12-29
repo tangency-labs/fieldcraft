@@ -162,6 +162,49 @@ impl<'a> Graded<'a> {
         Ok(out)
     }
 
+    /// The stress (xx, yy, zz, xy, xz, yz) at each point for the nodes' displacements, at whole
+    /// stiffness.
+    pub fn stresses(&self, u: &[f64]) -> Result<Vec<[f64; 6]>> {
+        let mut out = Vec::with_capacity(self.points());
+        self.each(|_, at| {
+            let e = self.strain(at, u);
+            let swell = self.lambda * (e[0] + e[1] + e[2]);
+            let normal = |e: f64| swell + 2.0 * self.mu * e;
+            out.push([normal(e[0]), normal(e[1]), normal(e[2]), self.mu * e[3], self.mu * e[4], self.mu * e[5]]);
+        })?;
+        Ok(out)
+    }
+
+    /// The strain energy density of the `stress` at whole stiffness.
+    pub fn energy_of(&self, stress: &[f64; 6]) -> f64 {
+        let [xx, yy, zz, xy, xz, yz] = *stress;
+        let trace = xx + yy + zz;
+        let square = xx * xx + yy * yy + zz * zz + 2.0 * (xy * xy + xz * xz + yz * yz);
+        (square - self.lambda / (3.0 * self.lambda + 2.0 * self.mu) * trace * trace) / (4.0 * self.mu)
+    }
+
+    /// ∫ v dV for the `values` v at the points.
+    pub fn integral(&self, values: &[f64]) -> Result<f64> {
+        let mut out = 0.0;
+        self.each(|p, at| out += at.dv * values.get(p).copied().unwrap_or(0.0))?;
+        Ok(out)
+    }
+
+    /// ∫ Nᵢ² v dV per node for the `values` v at the points: over the same of v = 1 it is a mean of
+    /// v around the node, and N² keeps every weight positive on quadratic elements too.
+    pub fn around<const M: usize>(&self, values: &[[f64; M]]) -> Result<Vec<[f64; M]>> {
+        let mut out = vec![[0.0; M]; self.nodes()];
+        self.each(|p, at| {
+            let Some(v) = values.get(p) else { return };
+            for (sum, n) in out.iter_mut().zip(&at.shape) {
+                for (x, v) in sum.iter_mut().zip(v) {
+                    *x += at.dv * n * n * v;
+                }
+            }
+        })?;
+        Ok(out)
+    }
+
     /// The stiffness with the `share` of each point.
     pub fn stiffness(&self, share: &[f64]) -> Result<Matrix> {
         let mut k = Matrix::zeros(self.nodes() * self.components());
@@ -241,10 +284,25 @@ mod tests {
             // A share that follows x, by way of the nodes.
             let share = e.values(&xyz.iter().map(|x| x[0]).collect::<Vec<_>>()).unwrap();
             let psi = e.energies(&u).unwrap();
+            for (s, psi) in e.stresses(&u).unwrap().iter().zip(&psi) {
+                close(e.energy_of(s), psi[0] + psi[1]);
+            }
             let mut held = 0.0;
             e.each(|p, at| held += at.dv * share[p] * (psi[p][0] + psi[p][1])).unwrap();
             let twice = dot(&e.stiffness(&share).unwrap().mul_vec(&u), &u);
             assert!((twice / (2.0 * held) - 1.0).abs() < 1e-9, "{theory:?}: {twice} against {}", 2.0 * held);
+        }
+    }
+
+    /// Over the cube ∫ x dV = ½, and ∫ Nᵢ² dV = (⅓)³ at every corner.
+    #[test]
+    fn values_are_summed_and_gathered_at_the_nodes() {
+        let e = Graded::new(ElementKind::Hex8, &CUBE, None, &isotropic(10.0, 0.25).unwrap()).unwrap();
+        let x = e.values(&CUBE.iter().map(|x| x[0]).collect::<Vec<_>>()).unwrap();
+        close(e.integral(&x).unwrap(), 0.5);
+        for [v, twice] in e.around(&[[1.0, 2.0]; 8]).unwrap() {
+            close(v, 1.0 / 27.0);
+            close(twice, 2.0 / 27.0);
         }
     }
 

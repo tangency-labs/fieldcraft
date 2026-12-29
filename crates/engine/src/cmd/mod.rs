@@ -2,6 +2,7 @@
 
 mod block;
 pub(crate) mod bond_find;
+mod bone;
 mod cells;
 mod contact;
 mod cyclic;
@@ -326,6 +327,7 @@ pub static ALL: &[CommandSpec] = &[
     solve::HARMONIC,
     psd::PSD,
     fracture::FRACTURE,
+    bone::BONE_REMODELLING,
     solve::CAVITY,
     solve::DRIVEN,
     solve::MAGNETOSTATIC,

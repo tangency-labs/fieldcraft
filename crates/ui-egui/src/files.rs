@@ -264,6 +264,7 @@ fn fresh(command: &str) -> bool {
 /// Commands a form runs in the background: they can take a while on a large part.
 pub const BACKGROUND: &[&str] = &[
     "solve.fracture",
+    "solve.bone_remodelling",
     "results.import.vtu",
     "mesh.import.orphan",
     "deck.read",

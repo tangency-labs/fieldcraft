@@ -977,6 +977,7 @@ pub static CATALOGUE: &[Capability] = &[
             "solve.implicit_dynamic",
             "solve.magnetostatic",
             "solve.fracture",
+            "solve.bone_remodelling",
         ],
     ),
     ready_more(

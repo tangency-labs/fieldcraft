@@ -79,6 +79,16 @@ pub(crate) fn each_part<T: Send>(
     Ok(())
 }
 
+/// `f` of every part, in order.
+pub(crate) fn of_parts<T: Send>(parts: &[Part<'_>], f: impl Fn(usize, &Part<'_>) -> fieldcraft_fem::Result<T> + Sync + Send) -> Result<Vec<T>> {
+    let mut out = Vec::with_capacity(parts.len());
+    each_part(parts, f, |_, computed| {
+        out.extend(computed);
+        Ok(())
+    })?;
+    Ok(out)
+}
+
 /// The structure: what is not graded, and the reduction by a step's supports.
 pub(crate) struct Structure<'a> {
     pub(crate) mesh: &'a Mesh,
@@ -138,14 +148,5 @@ impl Structure<'_> {
 
 /// [ψ⁺, ψ⁻] at every part's integration points for the displacements `u`, at whole stiffness.
 pub(crate) fn energies(parts: &[Part<'_>], u: &[f64]) -> Result<Vec<Vec<[f64; 2]>>> {
-    let mut out = Vec::with_capacity(parts.len());
-    each_part(
-        parts,
-        |_, part| part.kernel.energies(&gather(u, &part.dofs)),
-        |_, computed| {
-            out.extend(computed);
-            Ok(())
-        },
-    )?;
-    Ok(out)
+    of_parts(parts, |_, part| part.kernel.energies(&gather(u, &part.dofs)))
 }
