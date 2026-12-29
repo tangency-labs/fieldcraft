@@ -4869,6 +4869,15 @@ pub const EXTERNAL_VIEW: &[Field] = &[
         .help("Dimensionless multiplier. One shows the actual displacement."),
     flag("show", "Show external results").help("Display the selected result grid. Turn off to return to the model."),
 ];
+pub const EXTERNAL_EXPORT: &[Field] = &[
+    path("path", "File", true).help("The .vtu file to write.").req(),
+    int("frame", "Frame", 0, fieldcraft_io::external::MAX_FRAMES as i64 - 1)
+        .help("Frame index, starting at zero; the frame shown when empty.")
+        .hint("the one shown"),
+    choice("encoding", "Encoding", &[("ascii", "Text"), ("binary", "Binary (base64)")])
+        .help("Text is readable; binary is smaller. Both are exact.")
+        .def("\"ascii\""),
+];
 pub const EXPORT_VTU: &[Field] = &[
     path("path", "File", true)
         .help("A .vtu file for one state (.vti for a fluid step on a lattice), or a .pvd collection for every frame or mode.")
