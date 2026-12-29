@@ -669,6 +669,88 @@ mod tests {
         assert!(diag.iter().all(|d| d.severity != crate::check::Severity::Error), "{diag:?}");
     }
 
+    /// A beam from (0, 0, 0) to (1, 0, 0) far from the origin, held by grounded springs alone: six
+    /// that hold all its rigid motions together, none of them alone. Without the one that stops it
+    /// rolling about its own axis, or with a dashpot in its place, it is free; two bushings without
+    /// rotational stiffness leave the same roll, and a third one beside the axis stops it.
+    #[test]
+    fn grounded_springs_together_hold_a_part() {
+        use crate::{ElementKind, Procedure, Step};
+        let beam = || {
+            let mut m = Model::default();
+            for (l, x, y) in [(1, 0.0, 0.0), (2, 1.0, 0.0), (3, 1.0, 1.0)] {
+                m.set_node(l, [500.0 + x, y, 0.0]).unwrap();
+                m.add_set(format!("n{l}").as_str(), Set { nodes: vec![l], ..Set::default() }).unwrap();
+            }
+            m.set_element(1, ElementKind::Beam2, vec![1, 2]).unwrap();
+            m.set_element(2, ElementKind::Beam2, vec![2, 3]).unwrap();
+            m.add_step(Step::new("Static", Procedure::Static {}), None).unwrap();
+            m
+        };
+        let free = |m: &Model| m.check().iter().any(|d| d.message.contains("free to move as a rigid body"));
+        let spring = |node: u32, dof: u8| crate::Spring::Spring {
+            first: Target::Set(format!("n{node}")),
+            second: None,
+            direction: crate::Direction::Dof(dof),
+            stiffness: 1e6,
+        };
+        let mut m = beam();
+        for (i, (node, dof)) in [(1, 1), (1, 2), (1, 3), (2, 2), (2, 3)].into_iter().enumerate() {
+            m.add_spring(&format!("s{i}"), spring(node, dof)).unwrap();
+        }
+        assert!(free(&m), "it rolls about its axis");
+        let damper = crate::Spring::Dashpot { first: Target::Set("n3".into()), second: None, direction: crate::Direction::Dof(3), coefficient: 1.0 };
+        m.add_spring("damper", damper).unwrap();
+        assert!(free(&m), "a dashpot holds nothing at rest");
+        m.add_spring("roll", spring(3, 3)).unwrap();
+        assert!(!free(&m), "{:?}", m.check());
+
+        let mut m = beam();
+        for node in 1..=3 {
+            assert!(free(&m), "{} bushings", node - 1);
+            let mut c = Connector::rigid(Target::Set(format!("n{node}")), None);
+            c.kind = ConnectorKind::Bushing;
+            c.stiffness = Some([1e6, 1e6, 1e6, 0.0, 0.0, 0.0]);
+            m.add_connector(&format!("b{node}"), c).unwrap();
+        }
+        assert!(!free(&m), "{:?}", m.check());
+        // Something far away that is no part of it changes nothing.
+        m.add_reference_point("far", crate::ReferencePoint { xyz: [1e9, 0.0, 0.0], label: 0 }).unwrap();
+        assert!(!free(&m), "{:?}", m.check());
+
+        // A solid of revolution with twist, held at its axis: it still turns about the axis, where
+        // a hoop spring has no arm. One away from the axis stops it.
+        let mut m = Model::default();
+        for (l, x, y) in [(1, 0.0, 0.0), (2, 1.0, 0.0), (3, 1.0, 1.0), (4, 0.0, 1.0)] {
+            m.set_node(l, [x, y, 0.0]).unwrap();
+            m.add_set(format!("n{l}").as_str(), Set { nodes: vec![l], ..Set::default() }).unwrap();
+        }
+        m.set_element(1, ElementKind::Quad4, vec![1, 2, 3, 4]).unwrap();
+        m.add_set("all", Set { elements: vec![1], ..Set::default() }).unwrap();
+        let elastic = Some(crate::Elastic::Isotropic { young: 2.1e11, poisson: 0.3 });
+        m.add_material("steel", crate::Material { elastic, ..crate::Material::default() }).unwrap();
+        m.add_section(
+            "axi",
+            crate::Section {
+                set: "all".into(),
+                material: "steel".into(),
+                kind: crate::SectionKind::Axisymmetric { twist: true },
+                formulation: crate::Formulation::default(),
+                reference_point: None,
+            },
+        )
+        .unwrap();
+        m.add_step(Step::new("Static", Procedure::Static {}), None).unwrap();
+        for node in [1, 4, 2] {
+            assert!(free(&m), "before node {node}");
+            let mut c = Connector::rigid(Target::Set(format!("n{node}")), None);
+            c.kind = ConnectorKind::Bushing;
+            c.stiffness = Some([1e6, 1e6, 1e6, 0.0, 0.0, 0.0]);
+            m.add_connector(&format!("b{node}"), c).unwrap();
+        }
+        assert!(!free(&m), "{:?}", m.check());
+    }
+
     #[test]
     fn planar_twist_grounding_and_partial_restraint_checks() {
         use crate::{Direction, Elastic, ElementKind, Formulation, Material, Procedure, ReferencePoint, Section, SectionKind, Spring, Step};
