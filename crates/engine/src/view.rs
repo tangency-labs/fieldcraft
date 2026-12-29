@@ -538,27 +538,43 @@ fn display_parts(s: &Session) -> (DisplayMesh, Vec<String>, Vec<String>) {
 }
 
 /// Move every point within `distance` of an earlier one (in x order) onto it, so copies of one
-/// point are identical.
-fn weld_points(positions: &mut [[f64; 3]], distance: f64) {
+/// point are identical. Points are looked up by the cell of `distance` they lie in, so the work
+/// is near linear. A point lands on the earliest welded point within reach; a non-finite
+/// `distance` welds nothing.
+pub(crate) fn weld_points(positions: &mut [[f64; 3]], distance: f64) {
+    if !distance.is_finite() {
+        return;
+    }
+    let cell = if distance > 0.0 { distance } else { 1.0 };
+    let close = |p: [f64; 3], q: [f64; 3]| (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f64>() <= distance * distance;
+    let key = |p: [f64; 3]| p.map(|x| (x / cell).floor() as i64);
     let mut order: Vec<usize> = (0..positions.len()).collect();
     order.sort_by(|&a, &b| positions.get(a).map_or(0.0, |p| p[0]).total_cmp(&positions.get(b).map_or(0.0, |p| p[0])));
-    let close = |p: [f64; 3], q: [f64; 3]| (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f64>() <= distance * distance;
+    // The welded points so far, by the cell they now lie in: (order number, index).
+    let mut cells: std::collections::BTreeMap<[i64; 3], Vec<(usize, usize)>> = std::collections::BTreeMap::new();
     for (k, &i) in order.iter().enumerate() {
         let Some(p) = positions.get(i).copied() else { continue };
-        // The earliest point within reach, among those not far behind in x.
-        let mut to = p;
-        for &j in order.get(..k).unwrap_or_default().iter().rev() {
-            let Some(q) = positions.get(j).copied() else { continue };
-            if p[0] - q[0] > distance {
-                break;
-            }
-            if close(p, q) {
-                to = q;
+        let c = key(p);
+        // The earliest welded point within reach, from the neighbouring cells.
+        let mut to: Option<(usize, [f64; 3])> = None;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    let n = [c[0].saturating_add(dx), c[1].saturating_add(dy), c[2].saturating_add(dz)];
+                    for &(kq, j) in cells.get(&n).into_iter().flatten() {
+                        let Some(q) = positions.get(j).copied() else { continue };
+                        if close(p, q) && to.is_none_or(|(best, _)| kq < best) {
+                            to = Some((kq, q));
+                        }
+                    }
+                }
             }
         }
+        let to = to.map_or(p, |(_, q)| q);
         if let Some(slot) = positions.get_mut(i) {
             *slot = to;
         }
+        cells.entry(key(to)).or_default().push((k, i));
     }
 }
 

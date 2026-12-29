@@ -61,7 +61,7 @@ impl Plane {
     }
 
     /// Two unit vectors in the plane, at right angles, with `normal` a right-handed frame.
-    fn basis(&self) -> (Vec3, Vec3) {
+    pub(crate) fn basis(&self) -> (Vec3, Vec3) {
         let n = self.normal;
         let helper = if n.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
         let u = n.cross(helper).normalized().unwrap_or(Vec3::Y);
@@ -354,7 +354,7 @@ fn area2(ring: &[[f64; 2]]) -> f64 {
 }
 
 /// Whether `p` is inside `ring` (even–odd rule).
-fn inside(ring: &[[f64; 2]], p: [f64; 2]) -> bool {
+pub(crate) fn inside(ring: &[[f64; 2]], p: [f64; 2]) -> bool {
     let n = ring.len();
     let mut c = false;
     for i in 0..n {
