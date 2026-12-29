@@ -983,8 +983,8 @@ pub static CATALOGUE: &[Capability] = &[
         "Check Model",
         Steps,
         "Run",
-        "Name every missing or bad definition before writing or solving",
-        &["model.mass"],
+        "Name every missing or bad definition before writing or solving, or predict the harmonic response of one degree of freedom",
+        &["model.mass", "model.check.oscillator"],
     )
     .short("Check"),
     soon("solve.blast", "Blast & Impact", Steps, "Run", "M14", "EOS-driven fluids with fluid–structure contact (ALE or SPH)").row_only(),

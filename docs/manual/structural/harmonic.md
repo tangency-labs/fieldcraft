@@ -128,6 +128,30 @@ deformed shape at phase 0); the contour fields `amplitude`, `amplitude_x`/`y`/`z
 The result is saved with the model (results encoding MCRSLT10 and later). `results.export.vtu` refuses
 harmonic results for now.
 
+## Checking one degree of freedom by hand
+
+`model.check.oscillator` gives the closed-form response of a single mass on a spring and a dashpot,
+X(ω) = F/(k − mω² + icω), at the frequencies the step asks for, before you solve:
+
+```json
+{"command": "model.check.oscillator", "params": {"step": "Shake"}}
+```
+
+Three frequencies are easy to mix up, and the reply keeps them apart: `natural`, √(k/m); `peak`,
+where the displacement is really largest, √(k/m − c²/(2m²)); and `sampled_peak`, the largest of the
+samples you asked for. `warnings` says when the sweep misses the peak, and when a sample falls on the
+natural frequency of an undamped oscillator, which the solve refuses. With c² ≥ 2mk there is no peak
+at all: the amplitude falls from zero frequency on.
+
+After the solve the computed real and imaginary parts stand beside the predicted ones. Compare those
+before the phase: a force turned round leaves the amplitude as it was and turns both parts, and the
+phase of a response near zero means little.
+
+The model must be one degree of freedom: no elements, one node with point masses and springs and
+dashpots to the ground, two of its translations held, and forces on it. Otherwise `applies` is false
+and `reasons` lists why. A structure that one mode dominates is refused too: its response at a node
+also holds the other modes. Rayleigh damping counts as c = αm + βk; structural damping is refused.
+
 ## Verification
 
 | Case | Reference | Error | Tolerance | Test |
