@@ -1037,6 +1037,34 @@ END-ISO-10303-21;
     }
 
     #[test]
+    fn check_finds_a_small_footprint_in_either_creation_order() {
+        let large = json!({"command": "solid.box", "params": {
+            "body_name": "Large", "operation": "new", "corner": [0, 0, 0], "length": 10, "width": 10, "height": 10
+        }});
+        let small = json!({"command": "solid.box", "params": {
+            "body_name": "Small", "operation": "new", "corner": [0.1, 0.1, 10.1], "length": 0.25, "width": 0.25, "height": 2
+        }});
+        for commands in [json!([large, small]), json!([small, large])] {
+            let (_dir, mut s) = design(commands);
+            let r = s.execute("geometry.check", &json!({"size": 0.4})).unwrap();
+            assert_eq!(r["counts"]["near_faces"], 1, "{r}");
+            let finding = r["findings"].as_array().unwrap().iter().find(|f| f["kind"] == "near_faces").unwrap();
+            assert!((finding["value"].as_f64().unwrap() - 0.10).abs() < 1e-9, "{finding}");
+            assert!((finding["limit"].as_f64().unwrap() - 0.12).abs() < 1e-9, "{finding}");
+            let z = match (finding["body"].as_str(), finding["other_body"].as_str()) {
+                (Some("Large"), Some("Small")) => 10.0,
+                (Some("Small"), Some("Large")) => 10.1,
+                _ => panic!("unexpected bodies: {finding}"),
+            };
+            let at = finding["at"].as_array().unwrap();
+            assert!((at[2].as_f64().unwrap() - z).abs() < 1e-9, "{finding}");
+            for coord in &at[..2] {
+                assert!((0.1 - 1e-9..=0.35 + 1e-9).contains(&coord.as_f64().unwrap()), "{finding}");
+            }
+        }
+    }
+
+    #[test]
     fn check_rejects_hostile_parameters() {
         let mut s = Session::default();
         assert!(s.execute("geometry.check", &json!({})).is_err(), "needs a design");
