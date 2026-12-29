@@ -40,6 +40,8 @@
 //!   their curl–curl and mass matrices (docs/rfc/0001-electromagnetics.md);
 //! - [`fatigue`]: stress-life (S-N) fatigue at a material point: signed stress measures, rainflow
 //!   counting, mean stress corrections, Palmgren–Miner damage;
+//! - [`strain_life`]: strain-life (ε-N) fatigue at a material point: cycles to crack initiation by
+//!   the Coffin–Manson–Basquin relation;
 //! - [`heat`]: heat conduction (conductivity, capacity, sources, surface flux and convection,
 //!   heat flux); thermal strain loads and stresses are in [`element`];
 //! - [`magnetostatic`]: 2D magnetostatics (reluctivity, current, magnetization, \(\mathbf{B}=\nabla\times A_z\),
@@ -99,6 +101,7 @@ pub mod quadrature;
 pub mod rotation;
 pub mod shape;
 pub mod shell;
+pub mod strain_life;
 pub mod surface_load;
 pub mod transfer;
 pub mod truss;

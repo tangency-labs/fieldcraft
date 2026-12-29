@@ -38,6 +38,7 @@ impl Quantities for Material {
             phase_change,
             temperature_dependent,
             fatigue,
+            strain_life,
         } = self;
         match elastic {
             Some(Elastic::Isotropic { young, poisson: _ }) => f(Q::Pressure, young),
@@ -174,6 +175,11 @@ impl Quantities for Material {
             if let Some(v) = endurance_limit {
                 f(Q::Pressure, v);
             }
+        }
+        if let Some(c) = strain_life {
+            // The ductility coefficient is a strain, and the exponents and lives are numbers.
+            f(Q::Pressure, &mut c.young);
+            f(Q::Pressure, &mut c.strength_coefficient);
         }
     }
 }

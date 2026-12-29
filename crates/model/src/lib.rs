@@ -74,6 +74,7 @@ pub mod sets;
 pub mod shell_side;
 pub mod sizes;
 pub mod steps;
+mod strain_life;
 pub mod tie;
 pub mod units;
 pub mod virtual_faces;
@@ -133,6 +134,7 @@ pub use steps::{
     MIN_HHT_ALPHA, MassScaling, NonlinearStatic, OutputVariable, Procedure, RigidWall, Spacing, Steady, Step, StepInputs, StressRate, Tolerances,
     Transient, Turbulence, WallModel, WallTreatment,
 };
+pub use strain_life::StrainLife;
 pub use tie::Tie;
 pub use units::DisplaySystem;
 pub use virtual_faces::{Defeature, FaceMerge, FaceSplit, Midsurface, Stitch};
