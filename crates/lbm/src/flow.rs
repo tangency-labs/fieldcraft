@@ -3349,6 +3349,27 @@ impl Flow {
         self.walls.as_ref()
     }
 
+    /// The 1-indexed cell row off the wall where the Musker wall model samples velocity (`None`
+    /// when the flow does not use the `musker` wall model). Defaults to `2` (`1.5 Δx` from the
+    /// wall, Malaspinas & Sagaut 2014).
+    pub fn musker_sample_row(&self) -> Option<usize> {
+        self.walls.as_ref().filter(|_| self.wall_model).map(Walls::sample_row)
+    }
+
+    /// Set the 1-indexed cell row off the wall where the Musker wall model samples velocity
+    /// (Malaspinas & Sagaut 2014 use `2`; Kawai & Larsson 2012 motivate sampling farther off the
+    /// wall). Refuses flows not using the `musker` wall model, `sample_row == 0`, or out-of-range
+    /// row indices.
+    pub fn set_musker_sample_row(&mut self, sample_row: usize) -> Result<()> {
+        if !self.wall_model {
+            return Err(Error::Invalid("Musker sample row applies only to flows using the `musker` wall model".into()));
+        }
+        let Some(walls) = &mut self.walls else {
+            return Err(Error::Invalid("Musker wall cells are not present on this flow".into()));
+        };
+        walls.set_sample_row(&self.grid, &self.fluid, sample_row)
+    }
+
     /// With Van Driest's damping: the largest y⁺ of a wall cell's centre in the last step.
     pub fn wall_y_plus(&self) -> Option<f64> {
         self.walls.as_ref().filter(|w| w.damped()).map(Walls::largest_wall_y_plus)
