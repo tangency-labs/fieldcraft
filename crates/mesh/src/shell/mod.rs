@@ -610,6 +610,7 @@ fn length_field(
     surface: (&[P], &[[u32; 3]], &[u32]),
     analytic: &[Option<AnalyticSurface>],
     held: &[(P, f64)],
+    corner_angle: f64,
 ) -> GradedSize {
     let (points, tris, face) = surface;
     let scale_up = remesh / size;
@@ -651,6 +652,32 @@ fn length_field(
         if turn > crate::tet::geometry::MIN_TURN && d > 0.0 {
             ask(pt(a), d / turn);
             ask(pt(b), d / turn);
+        }
+    }
+    // Curved curves too (a hole's rim in a flat face, whose wall a midsurface does not have): the
+    // tessellation's polyline turns by its segment over the radius at each vertex, so the radius
+    // there is the mean of its two segments over the turn; a turn of `corner_angle` or more is a
+    // corner, not curvature.
+    let corner = corner_angle.to_radians();
+    let mut along: std::collections::BTreeMap<u32, Vec<u32>> = std::collections::BTreeMap::new();
+    for (a, b, r) in edge_groups(&edges) {
+        let faces: std::collections::BTreeSet<u32> =
+            edges.get(r.clone()).unwrap_or_default().iter().filter_map(|&(_, _, t)| face.get(t as usize).copied()).collect();
+        if r.len() != 2 || faces.len() > 1 {
+            along.entry(a).or_default().push(b);
+            along.entry(b).or_default().push(a);
+        }
+    }
+    for (&v, next) in &along {
+        let &[a, b] = next.as_slice() else { continue };
+        let (p, u, w) = (pt(v), sub(pt(v), pt(a)), sub(pt(b), pt(v)));
+        let (lu, lw) = (norm(u), norm(w));
+        if !(lu > 0.0 && lw > 0.0) {
+            continue;
+        }
+        let turn = libm::acos((dot(u, w) / (lu * lw)).clamp(-1.0, 1.0));
+        if turn > crate::tet::geometry::MIN_TURN && turn < corner {
+            ask(p, 0.5 * (lu + lw) / turn);
         }
     }
     let (lo, hi) = points
@@ -788,7 +815,7 @@ pub fn shell_mesh_on(input: &ShellInput, options: &ShellOptions, exact: Option<&
         })
         .flatten()
         .collect();
-    let lengths = length_field(remesh, size, options.growth, (&points, &tris, &tface), input.analytic, &held_lengths);
+    let lengths = length_field(remesh, size, options.growth, (&points, &tris, &tface), input.analytic, &held_lengths, options.corner_angle);
     let mut w = Work {
         points,
         place: Vec::new(),

@@ -460,6 +460,26 @@ mod tests {
     }
 
     /// A tube (radii 10 and 8, 50 long): the cylinder of radius 9.
+    /// A web with holes meshes all-quad (the shell round of 29 Dec): a Ø10 hole through a flat
+    /// sheet has no curved face, and the remesh at twice the size once gave its rim five chords a
+    /// millimetre off the circle, so the split folded the elements beside it at every size. The
+    /// rim's own curvature now sizes the mesh round it, as a curved face's does.
+    #[test]
+    fn a_web_with_holes_meshes_all_quad() {
+        let mut script =
+            vec![json!({"command": "solid.box", "params": {"length": 46, "width": 2, "height": 200, "corner": [2, 0, 0], "body_name": "Web"}})];
+        for z in [50, 100, 150] {
+            script.push(json!({"command": "solid.cylinder", "params": {"base": [25, -1, z], "radius": 5, "height": 4, "axis": "Y", "operation": "cut", "targets": ["Web"]}}));
+        }
+        let (_dir, mut s) = scripted(Value::Array(script));
+        s.execute("geometry.midsurface", &json!({"name": "Mid", "body": "Web"})).unwrap();
+        for size in [3.0, 4.0, 6.0] {
+            let m = s.execute("mesh.shell", &json!({"size": size, "kind": "quad4"})).unwrap();
+            assert_eq!(m["triangles"], 0, "{size}: {m}");
+            assert!(m["quads"].as_u64().unwrap() > 0, "{size}: {m}");
+        }
+    }
+
     #[test]
     fn a_tube_becomes_the_cylinder_between_its_faces() {
         let (_dir, mut s) = scripted(json!([

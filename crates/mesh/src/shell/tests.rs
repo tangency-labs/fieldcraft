@@ -1815,7 +1815,7 @@ fn triangles_wound_alike_along_their_edge_are_not_paired() {
 /// lower arc: every curve edge is tagged with the arc it came from.
 #[test]
 fn each_curve_edge_keeps_its_own_arc_between_two_corners() {
-    let (h_up, h_down, n) = (0.5, 0.1, 16);
+    let (h_up, h_down, n) = (0.05, 0.01, 16);
     let mut s = Soup::default();
     s.positions.push([-1.0, 0.0, 0.0]);
     for i in 1..n {
@@ -1831,7 +1831,7 @@ fn each_curve_edge_keeps_its_own_arc_between_two_corners() {
     }
     let m = s.mesh(&[None], 4.0).unwrap();
     // Which arc each curve is: the upper one's points lie above the x axis.
-    let upper = |c: u32| m.curves[c as usize].points.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max) > 0.25;
+    let upper = |c: u32| m.curves[c as usize].points.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max) > 0.025;
     let mut between_corners = 0;
     for &(t, k, c) in &m.curve_edges {
         let tri = m.triangles[t as usize];
