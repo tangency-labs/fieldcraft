@@ -657,12 +657,13 @@ pub static CATALOGUE: &[Capability] = &[
     ),
     ready("model.material.strength", "Material strength", Materials, "Materials", "Explicit yield and ultimate tensile strengths"),
     ready("model.material.plasticity", "Plasticity", Materials, "Materials", "Von Mises plasticity: bilinear, hardening table or Johnson–Cook"),
-    ready(
+    ready_more(
         "model.material.fatigue",
         "Fatigue Data",
         Materials,
         "Materials",
-        "Stress-life (S-N) data: a Basquin or tabulated curve and endurance limit, for fatigue post-processing",
+        "Stress-life (S-N) data: a Basquin or tabulated curve and endurance limit, for fatigue post-processing; Weibull life and survival of specimens tested at one level, runouts included",
+        &["model.material.life_data"],
     ),
     variant(
         "model.material.hyperelastic",

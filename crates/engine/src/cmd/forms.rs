@@ -505,6 +505,50 @@ pub const MATERIAL_SPECIFIC_VOLUME: &[Field] = &[
 
 pub const MATERIAL_PHASE_CHANGE: &[Field] = &[reference("name", "Material", C::Material).help("The material to change.").req(), PHASE_CHANGE.req()];
 pub const MATERIAL_FATIGUE: &[Field] = &[reference("name", "Material", C::Material).help("The material to change.").req(), FATIGUE.req()];
+pub const MATERIAL_LIFE_DATA: &[Field] = &[
+    rows_up_to(
+        "specimens",
+        "Specimens",
+        &[
+            text("id", "Specimen").help("The specimen's own name or number, kept in the reply."),
+            above("cycles", "Cycles", D::None, 0.0, fieldcraft_fem::life_data::MAX_CYCLES)
+                .help("The cycles it failed at, or had run when its test stopped.")
+                .req(),
+            choice("outcome", "Outcome", &[("failure", "Failure"), ("runout", "Runout")])
+                .help("Failure, or runout: still whole when the test stopped, so its life is longer than these cycles.")
+                .req(),
+        ],
+        fieldcraft_fem::life_data::MAX_SPECIMENS,
+    )
+    .help("Independent specimens tested at one stress or strain level under the same conditions. Not needed when both the shape and the scale are given.")
+    .hint("needed unless the shape and scale are given"),
+    range("shape", "Weibull shape β", D::None, fieldcraft_fem::life_data::SHAPE_RANGE[0], fieldcraft_fem::life_data::SHAPE_RANGE[1])
+        .help("The slope of the Weibull distribution, from earlier tests of the same kind. When empty it is estimated from the specimens.")
+        .hint("estimated"),
+    above("scale", "Weibull scale η", D::None, 0.0, fieldcraft_fem::life_data::MAX_CYCLES)
+        .help("The cycles by which 63.2 % have failed. Give it with the shape to read a known distribution; when empty it is estimated.")
+        .hint("estimated"),
+    above("cycles", "Survival at", D::None, 0.0, fieldcraft_fem::life_data::MAX_CYCLES)
+        .help("Also gives the fraction of specimens that survive this many cycles.")
+        .hint("no survival"),
+    between("failure_probability", "Failure probability", D::None, 0.0, 1.0)
+        .help("Gives the life by which this fraction has failed: 0.1 for the B10 life.")
+        .def("0.1"),
+    between("confidence", "Confidence", D::None, 0.0, 1.0)
+        .help("The confidence of the two-sided intervals of the estimates. An interval's lower end is not a life at a lower failure probability.")
+        .def("0.95"),
+    group(
+        "test",
+        "Test",
+        &[
+            text("level", "Level").help("The stress or strain level all the specimens were tested at."),
+            text("loading", "Loading").help("The loading convention: amplitude or range, stress ratio, wave form."),
+            text("conditions", "Conditions").help("Temperature, environment, frequency and surface of the tests."),
+            text("failure", "Failure definition").help("What counted as a failure: separation, a crack length, a stiffness drop."),
+        ],
+    )
+    .help("What the specimens have in common, in your own words; kept in the reply."),
+];
 
 const LOAD_FACTOR: Field = num("", "Load factor", D::None).help("A multiple of the step's load.");
 const COUNTING: &[(&str, &str)] = &[("repeated", "Repeated block"), ("once", "Once")];
