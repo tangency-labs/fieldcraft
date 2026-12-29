@@ -159,7 +159,7 @@ pub(super) fn on_end_corners(m: &Model, set: &str, bar: &Prism) -> bool {
 
 /// The axial force of the step's loads (positive along the axis) and the loads it comes from;
 /// why any of them is not a uniform axial load on the end face.
-fn axial_load(m: &Model, step: &Step, bar: &Prism) -> std::result::Result<(f64, Vec<String>), Vec<String>> {
+pub(super) fn axial_load(m: &Model, step: &Step, bar: &Prism) -> std::result::Result<(f64, Vec<String>), Vec<String>> {
     let axial = |v: [f64; 3]| along(v, bar.axis).then(|| dot(v, bar.axis));
     let (mut force, mut from, mut other) = (0.0, Vec::new(), Vec::new());
     for name in &step.loads {

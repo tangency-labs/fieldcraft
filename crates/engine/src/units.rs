@@ -917,6 +917,26 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     (
+        "model.check.column",
+        &[
+            ("/inputs/full_length/value", Dim::Length),
+            ("/inputs/half_length/value", Dim::Length),
+            ("/inputs/sides/value", Dim::Length),
+            ("/inputs/area/value", Dim::Area),
+            ("/inputs/young/value", Dim::Stress),
+            ("/inputs/shear_modulus/value", Dim::Stress),
+            ("/reference_load/force", Dim::Force),
+            ("/reference_load/pressure", Dim::Stress),
+            ("/axes/*/second_moment", Dim::Of(Quantity::SecondMomentOfArea)),
+            ("/axes/*/euler/force", Dim::Force),
+            ("/axes/*/euler/pressure", Dim::Stress),
+            ("/axes/*/shear_corrected/force", Dim::Force),
+            ("/axes/*/shear_corrected/pressure", Dim::Stress),
+            ("/axes/*/computed/force", Dim::Force),
+            ("/axes/*/computed/pressure", Dim::Stress),
+        ],
+    ),
+    (
         "results.reactions",
         &[
             ("/about", Dim::Length),

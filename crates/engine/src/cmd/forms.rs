@@ -577,6 +577,19 @@ pub const CHECK_CANTILEVER: &[Field] = &[
         .help("The share of the section that carries the shear; 5/6 is the common value of a rectangle.")
         .hint("bending only"),
 ];
+pub const CHECK_COLUMN: &[Field] = &[
+    reference("step", "Step", C::Step).help("The buckling step of the column.").req(),
+    reference("midspan", "Midspan", C::Set).help("The whole face in the plane of symmetry, halfway along the column.").req(),
+    reference("end", "Pinned end", C::Set).help("The whole opposite face: held across the axis, free along it, and pressed.").req(),
+    above_zero("full_length", "Full length", D::Length)
+        .help(
+            "The length of the whole column between its two pins: twice the mesh's. The mesh's own length would make the load four times too large.",
+        )
+        .req(),
+    above("shear_factor", "Shear factor", D::None, 0.0, 1.0)
+        .help("The share of the section that carries the shear; 5/6 is the common value of a rectangle.")
+        .hint("Euler only"),
+];
 pub const CHECK_SLAB: &[Field] = &[
     reference("step", "Step", C::Step).help("The steady heat transfer step of the slab.").req(),
     reference("root", "Root", C::Set).help("The whole face the heat flux is counted from.").req(),

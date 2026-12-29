@@ -32,7 +32,7 @@ pub const CANTILEVER: CommandSpec = CommandSpec {
 
 /// Young's modulus and Poisson's ratio of material `name`, when it is isotropic. (They are constant:
 /// the temperature tables a material may have are of other properties.)
-fn stiffness(m: &Model, name: &str) -> std::result::Result<(f64, f64), String> {
+pub(super) fn stiffness(m: &Model, name: &str) -> std::result::Result<(f64, f64), String> {
     let material = m.material(name).ok_or_else(|| format!("material `{name}` is missing"))?;
     match material.elastic {
         Some(Elastic::Isotropic { young, poisson }) => Ok((young, poisson)),
