@@ -880,7 +880,15 @@ impl Model {
         for rp in reference_points.values_mut() {
             each(&mut rp.xyz, Q::Length, f);
         }
-        contacts.values_mut().for_each(|c| c.friction.quantities(f));
+        for c in contacts.values_mut() {
+            let Contact { surfaces: _, friction, penalty_scale: _, initial_penetration: _, cohesive } = c;
+            friction.quantities(f);
+            if let Some(Cohesive::Bilinear { stiffness, strength, fracture_energy }) = cohesive {
+                f(Q::ForcePerVolume, stiffness);
+                f(Q::Pressure, strength);
+                f(Q::ForcePerLength, fracture_energy);
+            }
+        }
         for t in ties.values_mut() {
             if let Some(p) = &mut t.position_tolerance {
                 f(Q::Length, p);

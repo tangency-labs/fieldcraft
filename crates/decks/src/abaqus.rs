@@ -474,6 +474,9 @@ fn check_expressible(model: &Model) -> Result<()> {
         ("couplings", model.couplings().keys().map(String::as_str).collect()),
         ("steps", model.steps().iter().map(|s| s.name.as_str()).collect()),
     ];
+    for (name, _) in model.contacts().iter().filter(|(_, c)| c.cohesive.is_some()) {
+        bad.insert(format!("contact `{name}`: a cohesive bond (Abaqus's cohesive behaviour; not written yet)"));
+    }
     for (what, names) in namespaces {
         let mut seen: BTreeMap<String, &str> = BTreeMap::new();
         for n in names {

@@ -2422,6 +2422,26 @@ const PENETRATION: Field = choice("initial_penetration", "Initial penetration", 
     .help("Adjust: move secondary nodes onto the main surface at the start. Refuse: report overlaps as errors.")
     .def("\"adjust\"");
 
+const COHESIVE: Field = variants(
+    "cohesive",
+    "Bond",
+    &[variant(
+        "bilinear",
+        "Bilinear",
+        &[
+            above_zero("stiffness", "Stiffness", D::ForcePerVolume)
+                .help("The traction per opening before damage: for an adhesive layer, its modulus over its thickness.")
+                .req(),
+            above_zero("strength", "Strength", D::Stress).help("The largest tension the bond carries.").req(),
+            above_zero("fracture_energy", "Fracture energy", D::Of(Quantity::ForcePerLength))
+                .help("The energy to separate a unit area, the area under the traction curve. More than strength²/(2 × stiffness).")
+                .req(),
+        ],
+    )],
+)
+.help("Bonds the surfaces until tension opens and fails them, in nonlinear static steps without nonlinear geometry. It carries no shear and takes no friction.")
+.hint("not bonded");
+
 pub const CONTACT_PAIR: &[Field] = &[
     NAME,
     reference("main", "Main surface", C::Set).help("The stiffer or coarser surface.").req(),
@@ -2429,6 +2449,7 @@ pub const CONTACT_PAIR: &[Field] = &[
     FRICTION,
     PENALTY,
     PENETRATION,
+    COHESIVE,
 ];
 pub const CONTACT_GENERAL: &[Field] = &[
     NAME,
@@ -2465,6 +2486,7 @@ pub const CONTACT_EDIT: &[Field] = &[
     FRICTION,
     PENALTY,
     PENETRATION,
+    COHESIVE,
 ];
 pub const TIE: &[Field] = &[
     NAME,

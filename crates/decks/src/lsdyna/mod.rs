@@ -330,7 +330,10 @@ fn plan<'a>(model: &'a Model, r: &Resolved) -> Result<Plan<'a>> {
         }
     }
     // Contact surfaces are segment sets.
-    for c in model.contacts().values() {
+    for (name, c) in model.contacts() {
+        if c.cohesive.is_some() {
+            refused.insert(format!("contact `{name}`: a cohesive bond (this writer does not write one yet)"));
+        }
         segment_sets.extend(c.surfaces.sets());
     }
     for t in model.ties().values() {

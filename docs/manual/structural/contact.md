@@ -4,7 +4,8 @@ Contact keeps surfaces of a model from passing through each other and transmits 
 Coulomb friction across them. In explicit dynamics it is penalty contact integrated segment to
 segment over the overlaps of facing element faces; in nonlinear static steps it is mortar contact
 enforced by an augmented Lagrangian with its exact consistent tangent. Both pass the contact patch
-test on non-matching meshes. Planar rigid walls stop a set's nodes in explicit dynamics.
+test on non-matching meshes. A pair can also be bonded: the bond opens and fails under tension (a
+cohesive zone). Planar rigid walls stop a set's nodes in explicit dynamics.
 
 | | |
 |---|---|
@@ -57,9 +58,21 @@ contact and offer a one-click button to perform this conversion.
 | `penalty_scale` | 10⁻⁶ to 1 | 1 | Factor on the solver's penalty: explicit, the stiffest that leaves the time increment alone; static, the augmented Lagrangian's. |
 | `initial_penetration` | `"adjust"` \| `"refuse"` | `"adjust"` | Nodes that start inside the other surface. Explicit moves them onto it, strain-free; static takes the overlap out of their gap; both report them. `refuse` stops the analysis naming the first node, its depth and the face. |
 
+`interaction.contact.pair` also takes `cohesive`, a bond between the two surfaces that fails under
+tension, in nonlinear static steps without nonlinear geometry:
+
+| Field | Value | Default | Meaning |
+|---|---|---|---|
+| `cohesive.type` | `"bilinear"` | — | The traction rises linearly, then falls linearly to zero. |
+| `cohesive.stiffness` | K > 0, a stress per length | required | Traction per opening before damage. For an adhesive layer, its modulus over its thickness. |
+| `cohesive.strength` | σ_c > 0, a stress | required | The largest traction, at the opening δ₀ = σ_c/K. |
+| `cohesive.fracture_energy` | G > σ_c²/(2K), an energy per area | required | The area under the curve: the bond has failed at the opening δ_f = 2G/σ_c. |
+
+The bond starts where the surfaces are, across whatever gap or overlap the meshes leave, and the opening is counted from there. A secondary node is bonded only when a main face lies over it within the thickness of the main element under it: a node whose mean gap is beyond that is left unbonded, and the run warns of the nodes that have no main face within it. The bond is not made across every gap or overlap: the search takes the main faces near each secondary face, and an overlap deeper than half the main face's element is refused, so nodes outside those limits stay unbonded, with a warning.
+
 `interaction.contact.edit` replaces a contact with the model's form: `{"name", "surfaces":
 {"type": "pair", "main", "secondary"} | {"type": "general", "surface"}, "friction",
-"penalty_scale", "initial_penetration"}`. `interaction.contact.delete` takes `{"name"}`.
+"penalty_scale", "initial_penetration", "cohesive"}`. `interaction.contact.delete` takes `{"name"}`.
 
 `interaction.contact.find`:
 
@@ -299,6 +312,28 @@ committed when an increment converges.
 out of their weighted gap (an offset: strain-free, the nodes are not moved), `refuse` stops naming
 the node and the depth.
 
+**Cohesive bonds** (`fieldcraft_fem::cohesive`). A bonded pair starts joined wherever a main face lies
+over a secondary node within the thickness of the main face's element, across the gap or overlap the
+meshes leave (reported in a warning). The
+opening of a node, δ_A = g̃_A / ∫ Φ_A over the overlaps, is counted from there, and its normal
+traction follows the bilinear law (Camanho & Dávila 2002):
+
+```text
+t = K δ                          δ ≤ δ₀ = σ_c/K
+t = σ_c (δ_f − δ)/(δ_f − δ₀)     δ₀ < δ < δ_f = 2G/σ_c
+t = 0                            δ ≥ δ_f
+```
+
+The largest opening so far, κ, is each node's history. Below it the bond unloads and reloads along
+the secant to the origin, t = (1 − d) K δ, with the damage d = 1 − t(κ)/(K κ). As κ never falls,
+the damage never heals. The energy dissipated per area is G (κ − δ₀)/(δ_f − δ₀) between δ₀ and
+δ_f. A closed node (δ < 0) has no cohesive traction: the contact pressure above carries the
+compression, before and after the bond has failed. The traction does the virtual work t δg̃_A, so
+a uniform opening loads both meshes with a uniform traction's consistent nodal forces, matching
+or not. The tangent is consistent, and negative along the bond while it softens.
+
+The law is mode I. The bond carries no shear: hold the parts sideways with supports.
+
 ## Algorithm
 
 **Explicit dynamics**, every increment ([explicit dynamics](explicit-dynamics.md)):
@@ -347,9 +382,15 @@ surface, the normal force Σ p_A ∫Φ_A, the deepest penetration and the augmen
 node's `contact` entries, and the results display draws `contact_pressure`, `contact_gap`,
 `contact_status`, `contact_shear` and `contact_slip`.
 
+With a cohesive bond, `solve.nonlinear` adds `bond` to the contact: `max_opening`, `max_traction`
+and `max_damage` with their nodes, the bonded `area`, the `failed_area` and the energy
+`dissipated`. `solve.probe` adds `bond` (`opening`, `traction`, `damage`) to the node's entry, for
+any frame. A bonded node that is pulled has a negative `pressure` and the status `open`.
+
 **Decks.** Abaqus writes `*SURFACE INTERACTION` with `*FRICTION` (exponential decay),
 `*CONTACT PAIR` and general `*CONTACT`; LS-DYNA writes `*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE` and
-`_SINGLE_SURFACE` (`fs`, `fd`, `dc`, `sfsa`, `sfsb`). Nastran refuses contact by name.
+`_SINGLE_SURFACE` (`fs`, `fd`, `dc`, `sfsa`, `sfsb`). Nastran refuses contact by name, and all three refuse a
+cohesive bond.
 
 A worked loading–unloading example is in [contact loading and
 unloading](../../recipes/contact-load-unload.md).
@@ -514,8 +555,24 @@ general (self) contact, a rubber ring's two ends meet and press on each other wi
 through, keeping the model's mirror symmetry; a quarter rubber bellows squeezed axially by 0.8
 folds onto itself (heavy suite).
 
+Cohesive bonds, in `crates/solver/tests/contact.rs`, on two 10 × 10 × 1 mm blocks with K = 1000 N/mm³,
+σ_c = 10 MPa and G = 0.5 N/mm (hand calculation: 1000 N at 0.01 mm, failed at 0.10 mm, 50 N·mm):
+
+| Test | Checks | Tolerance |
+|---|---|---|
+| `a_bonded_joint_peaks_at_its_strength_and_spends_its_fracture_energy` | peak force, work of the pull and energy dissipated, on non-matching hex8 meshes of three sizes, hex20 and tet10, and across an initial gap | 10⁻⁴ rel.; 2·10⁻⁴ rel. |
+| `an_unloaded_bond_keeps_its_damage` | the force at each increment of an opening, closing and reopening; constant damage below the largest opening | 0.1 N |
+| `a_failed_bond_still_takes_compression` | contact pressure after failure | 10⁻³ rel. |
+| `a_continued_step_keeps_the_bond_s_damage` | damage carried into the next step | 0.1 N |
+
 ## Limitations
 
+- Cohesive bonds are mode I only (no shear traction, no mixed-mode damage), bilinear, without
+  friction, in nonlinear static steps without nonlinear geometry. Explicit dynamics refuses them.
+  There is no viscous regularisation and no arc length with contact, so a joint that snaps back
+  (blocks more compliant than the softening bond) stops at the minimum increment. The mesh must
+  resolve the softening zone ahead of a crack; delamination benchmarks (a double cantilever beam)
+  have not been run.
 - Nonlinear static contact takes linear and quadratic faces (tri3, quad4, tri6, quad8: tet4, tet10,
   wedge6, hex8, hex20) and in 2D the linear edges of tri3 and quad4; quadratic edges are refused
   by name, as is a mid-side node shared by a tri6 and a quad8 face of a secondary surface (their
@@ -571,6 +628,7 @@ folds onto itself (heavy suite).
 
 ## References
 
+- P. P. Camanho, C. G. Dávila. *Mixed-Mode Decohesion Finite Elements for the Simulation of Delamination in Composite Materials.* NASA/TM-2002-211737, 2002.
 - M. A. Puso, T. A. Laursen. *A mortar segment-to-segment contact method for large deformation solid mechanics.* CMAME 193:601–629, 2004.
 - M. A. Puso, T. A. Laursen, J. Solberg. *A segment-to-segment mortar contact method for quadratic elements and large deformations.* CMAME 197:555–566, 2008.
 - K. A. Fischer, P. Wriggers. *Frictionless 2D contact formulations for finite deformations based on the mortar method.* Comput. Mech. 36:226–244, 2005.

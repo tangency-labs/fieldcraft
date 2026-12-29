@@ -18,8 +18,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::common::{
-    ascending, check_count, flat, frame_of, from_serde_name, kind_names, next_of, parse_kinds, ragged, ragged_offsets, ragged_u32, read_named,
-    records, scalars, serde_name, summary, write_named, write_summary,
+    added_scalars, ascending, check_count, flat, frame_of, from_serde_name, kind_names, next_of, parse_kinds, ragged, ragged_offsets, ragged_u32,
+    read_named, records, scalars, serde_name, summary, write_named, write_summary,
 };
 use super::contacts;
 use crate::rstore::frames::FrameData;
@@ -803,6 +803,12 @@ fn write_end_state<S: WriteStore + ?Sized>(store: &mut S, w: &mut StepWriter, es
     let slipping: Vec<u32> = es.contact.iter().flat_map(|c| c.slipping.iter().map(|s| u32::from(*s))).collect();
     w.ragged_u32(store, "tables/end_state_contacts/slipping", &slipping_at, &slipping)?;
 
+    if es.contact.iter().any(|c| !c.opening.is_empty()) {
+        let opening_at = ragged_offsets(es.contact.iter().map(|c| c.opening.len()))?;
+        let opening: Vec<f64> = es.contact.iter().flat_map(|c| c.opening.iter().copied()).collect();
+        w.ragged_f64(store, "tables/end_state_contacts/opening", 1, &opening_at, &opening)?;
+    }
+
     if let Some((weights, offsets)) = &es.temperatures {
         w.field_f64(store, "end_state_temperature_weights", "nodes", 1, None, weights, Encoding::LOSSLESS)?;
         w.field_f64(store, "end_state_temperature_offsets", "nodes", 1, None, offsets, Encoding::LOSSLESS)?;
@@ -853,10 +859,12 @@ fn read_end_state<S: ReadStore + ?Sized>(
     let multipliers = scalars(ragged::<_, 1>(r, "tables/end_state_contacts/multipliers", shape.contacts)?);
     let traction = ragged::<_, 3>(r, "tables/end_state_contacts/traction", shape.contacts)?;
     let slipping = ragged_u32(r, "tables/end_state_contacts/slipping", shape.contacts)?;
+    let opening = added_scalars(r, "tables/end_state_contacts/opening", shape.contacts)?;
 
     let mut multipliers = multipliers.into_iter();
     let mut traction = traction.into_iter();
     let mut slipping = slipping.into_iter();
+    let mut opening = opening.into_iter();
     let mut contact = Vec::with_capacity(contact_list.len());
     for c in contact_list {
         let m = next_of(&mut multipliers, "end_state_contacts")?;
@@ -873,7 +881,9 @@ fn read_end_state<S: ReadStore + ?Sized>(
                 other => Err(Error::Invalid(format!("a slip flag {other} is not 0 or 1"))),
             })
             .collect::<Result<Vec<bool>>>()?;
-        contact.push(fieldcraft_solver::contact::Committed { multipliers: m, traction: t, slipping });
+        let opening = next_of(&mut opening, "end_state_contacts")?;
+        check_count("an end-state contact's openings", opening.len(), c.nodes.len(), true)?;
+        contact.push(fieldcraft_solver::contact::Committed { multipliers: m, traction: t, slipping, opening });
     }
     let temperatures = if temperatures {
         let weights = r.field_f64("end_state_temperature_weights", "nodes", 1)?;
@@ -973,6 +983,7 @@ pub fn check(s: &StaticResult) -> Result<()> {
             check_count("an end-state contact's multipliers", cc.multipliers.len(), cr.nodes.len(), false)?;
             check_count("an end-state contact's tractions", cc.traction.len(), cr.nodes.len(), true)?;
             check_count("an end-state contact's slip states", cc.slipping.len(), cr.nodes.len(), true)?;
+            check_count("an end-state contact's openings", cc.opening.len(), cr.nodes.len(), true)?;
         }
         if let Some((weights, offsets)) = &es.temperatures {
             check_count("the end state's temperature weights", weights.len(), n, false)?;

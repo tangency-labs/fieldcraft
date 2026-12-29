@@ -118,6 +118,18 @@
 //! quadratic face is its nodal force in the multiplier basis over its area
 //! ([`Interface::in_multiplier_basis`]).
 //!
+//! **Cohesive bonds** ([`fieldcraft_model::Cohesive`], [`fieldcraft_fem::cohesive`]). A bonded pair
+//! starts joined: every secondary node over a main face, within the thickness of its element, is
+//! bonded, and its opening
+//! δ_A = g̃_A / ∫ Φ_A (over the overlaps, the area that is bonded) is counted from where it
+//! starts, across whatever gap or overlap the meshes leave (reported). The node's traction t_A
+//! pulls its surfaces together with the forces t_A ∂g̃_A/∂x, whose tangent is
+//! (∂t/∂δ)_A / ∫ Φ_A ∂g̃_A ⊗ ∂g̃_A, negative while the bond softens; so a uniform opening gives
+//! both sides the consistent nodal forces of a uniform traction, on non-matching meshes too. The
+//! largest opening of each node is committed with the increment, and never decreases. The
+//! augmented Lagrangian above takes the compression, before and after the bond has failed. The
+//! law is mode I: the bond carries no shear. Small sliding only.
+//!
 //! **Scope.** Solid faces (tri3, quad4, tri6 and quad8 faces: tet4, tet10, wedge6, hex8 and hex20
 //! elements) in 3D models and linear edges (tri3 and quad4 elements) in 2D ones, with Coulomb
 //! friction ([`Interface::friction`]). Quadratic edges and arc-length steps are refused by name,
@@ -126,6 +138,7 @@
 
 use std::collections::BTreeMap;
 
+use fieldcraft_fem::cohesive::Cohesive;
 use fieldcraft_fem::contact::{Aabb, Grid, bounds};
 use fieldcraft_fem::dual::{Dual, Hyper, PACKED, Real, VARS, packed};
 use fieldcraft_fem::frame::{Vec3, dot, norm, unit};
@@ -210,30 +223,38 @@ pub struct Interface {
     all_faces: Normalization,
     /// Offset taken out of the weighted gap (initial overclosure).
     offset: Vec<f64>,
+    /// The gap a bonded node starts at, from which its cohesive opening is counted. It is not taken
+    /// out of the contact gap, so a node that returns to its start gap is not in compression.
+    start: Vec<f64>,
     /// Small sliding (steps without nonlinear geometry): the face pairs and their integrals,
     /// fixed in the reference configuration; `None`: finite sliding, searched and integrated
     /// on the current configuration at every evaluation.
     fixed: Option<Vec<Vec<Fixed>>>,
     /// Coulomb friction (frictionless: none).
     friction: Option<Friction>,
+    /// The bond between the surfaces (none: they only touch).
+    cohesive: Option<Cohesive>,
     /// The mid-side nodes of the quadratic secondary faces, the corners at their ends (indices in
     /// [`Interface::nodes`]) and their faces' α, for the nodal forces in the multiplier basis.
     mid_sides: Vec<((usize, usize, usize), f64)>,
 }
 
 /// A contact's state carried from one converged increment to the next: per secondary node the
-/// augmented Lagrange multiplier, and with friction the tangential traction and whether the node
-/// was slipping.
+/// augmented Lagrange multiplier, with friction the tangential traction and whether the node
+/// was slipping, and with a cohesive bond the largest opening so far.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, serde::Deserialize)]
 pub struct Committed {
     pub multipliers: Vec<f64>,
     pub traction: Vec<Vec3>,
     pub slipping: Vec<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opening: Vec<f64>,
 }
 
 impl Committed {
-    /// Take a converged state's friction (the multipliers are the augmentation's).
+    /// Take a converged state's friction and openings (the multipliers are the augmentation's).
     pub fn commit(&mut self, state: &State) {
+        self.opening.clone_from(&state.largest_opening);
         self.traction.clone_from(&state.traction);
         self.slipping.clone_from(&state.slipping);
     }
@@ -283,6 +304,11 @@ pub struct State {
     pub traction: Vec<Vec3>,
     pub slip: Vec<Vec3>,
     pub slipping: Vec<bool>,
+    /// A cohesive bond's traction on each secondary node (toward the main surface), its opening
+    /// (negative: closed) and the largest opening so far; empty without a bond.
+    pub cohesion: Vec<f64>,
+    pub opening: Vec<f64>,
+    pub largest_opening: Vec<f64>,
 }
 
 /// Reference scales summed over the secondary faces that currently have main-face pairs.
@@ -360,6 +386,26 @@ pub struct ContactResult {
     pub penetration: f64,
     /// Augmentations over the step.
     pub augmentations: usize,
+    /// The cohesive bond between the surfaces, when the pair has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cohesive: Option<CohesiveResult>,
+}
+
+/// The state of a contact pair's cohesive bond, per secondary node (as [`ContactResult::nodes`]).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, serde::Deserialize)]
+pub struct CohesiveResult {
+    /// How far the surfaces have opened since the start (negative: pressed together).
+    pub opening: Vec<f64>,
+    /// The traction that holds them together.
+    pub traction: Vec<f64>,
+    /// 0 intact to 1 failed; it never decreases.
+    pub damage: Vec<f64>,
+    /// The bonded area the node stands for (0: no main face lies over it, so it is not bonded).
+    pub area: Vec<f64>,
+    /// The area of the nodes that have failed.
+    pub failed_area: f64,
+    /// The energy the bond has dissipated.
+    pub dissipated: f64,
 }
 
 /// The contribution of one face pair to the forces and the tangent.
@@ -927,6 +973,7 @@ impl Interface {
             return Err(Error::Invalid(format!("contact `{name}`: the secondary faces at node {} have no area", label_of(i))));
         }
         let offset = vec![0.0; nodes.len()];
+        let start = vec![0.0; nodes.len()];
         // Each mid-side node with the node count of the faces it is on.
         let mut mid_sides: BTreeMap<(usize, usize, usize), usize> = BTreeMap::new();
         for f in secondary.iter().filter(|f| f.nodes.len() > 4) {
@@ -956,8 +1003,13 @@ impl Interface {
             penalty_scale: contact.penalty_scale,
             all_faces,
             offset,
+            start,
             fixed: None,
             friction: (!contact.friction.is_frictionless()).then_some(contact.friction),
+            cohesive: match &contact.cohesive {
+                Some(law) => Some(Cohesive::from_model(law).map_err(|e| Error::Invalid(format!("contact `{name}`: {e}")))?),
+                None => None,
+            },
             mid_sides: mid_sides.into_iter().map(|(edge, count)| (edge, alpha(count))).collect(),
         })
     }
@@ -966,17 +1018,30 @@ impl Interface {
     fn overclosure(mut self, mesh: &Mesh, mode: InitialPenetration, warnings: &mut Vec<String>) -> Result<Interface> {
         let zero = vec![0.0; mesh.dofs()];
         let pairs = self.pairs(mesh, &zero)?;
-        let (gaps, _, corner_index) = self.sums(&pairs);
+        let (gaps, support, corner_index) = self.sums(&pairs);
         let normalization = self.normalization(&pairs, &corner_index);
         // The model's extent (relative, so the test reads the same in any unit of length).
         let scale = mesh.xyz.iter().flatten().fold(0.0f64, |m, c| m.max(c.abs()));
         let (mut count, mut deepest) = (0usize, (0.0f64, 0u32));
+        let (mut apart, mut farthest) = (0usize, (0.0f64, 0u32));
         for (i, g) in gaps.iter().enumerate() {
             let (Some(g), Some((a, _, _))) = (g, normalization.at(i)) else { continue };
             let depth = -g / a;
             // Coordinates are exact to a few units in the last place: a node a hair behind a
             // face it was meshed on is touching.
             if depth <= ROUND_OFF * scale {
+                // A bond starts where the surfaces are: its opening is counted from there.
+                if self.cohesive.is_some()
+                    && let Some(s) = self.start.get_mut(i)
+                {
+                    *s = *g;
+                    if -depth > ROUND_OFF * scale {
+                        apart += 1;
+                        if -depth > farthest.0 {
+                            farthest = (-depth, self.nodes.get(i).and_then(|n| mesh.labels.get(*n)).copied().unwrap_or(0));
+                        }
+                    }
+                }
                 continue;
             }
             let label = self.nodes.get(i).and_then(|n| mesh.labels.get(*n)).copied().unwrap_or(0);
@@ -999,6 +1064,28 @@ impl Interface {
                 "contact `{}`: {count} node(s) start inside the main surface (deepest node {}, {:.4e}); their initial overclosure is taken out of the gap",
                 self.name, deepest.1, deepest.0
             ));
+        }
+        if self.cohesive.is_some() {
+            // A node is free when no main face lies over it within its element's thickness.
+            let free = gaps.iter().zip(&support).filter(|(g, s)| g.is_none() || **s <= 0.0).count();
+            if free == gaps.len() {
+                return Err(Error::Invalid(format!(
+                    "contact `{}`: its cohesive bond joins nothing: no secondary node lies over the main surface within its element's thickness",
+                    self.name
+                )));
+            }
+            if free > 0 {
+                warnings.push(format!(
+                    "contact `{}`: {free} secondary node(s) have no main face within their element's thickness over them and are not bonded",
+                    self.name
+                ));
+            }
+            if apart > 0 {
+                warnings.push(format!(
+                    "contact `{}`: {apart} bonded node(s) start apart from the main surface (the farthest, node {}, by {:.4e}); the bond starts unstrained across the gap",
+                    self.name, farthest.1, farthest.0
+                ));
+            }
         }
         Ok(self)
     }
@@ -1041,6 +1128,17 @@ impl Interface {
             found
                 .into_iter()
                 .filter_map(|f| {
+                    // The grid also gives faces farther than that. An open contact there does
+                    // nothing, but a bond would join them (the multiplier basis sums to one, so
+                    // the ratio is the mean gap).
+                    // A bond holds each secondary node within the thickness of its element, by the node's own mean gap:
+                    // a node beyond it is left out (its rows vanish), and the pair is dropped when no node is in.
+                    let thickness = self.main.get(f.main)?.thickness;
+                    let within = |a: usize| f.support[a] > 0.0 && f.gap[a] <= thickness * f.support[a];
+                    if self.cohesive.is_some() && !(0..FACE_NODES).any(within) {
+                        return None;
+                    }
+                    let masked: [bool; FACE_NODES] = std::array::from_fn(|a| self.cohesive.is_some() && !within(a));
                     let xm = xm.get(f.main)?;
                     let (mut d, mut m, mut normal) = ([[0.0; FACE_NODES]; FACE_NODES], [[0.0; FACE_NODES]; FACE_NODES], [0.0; 3]);
                     let mut mean = [0.0; 3];
@@ -1054,11 +1152,18 @@ impl Interface {
                             }
                         }
                     })?;
+                    for (a, bad) in masked.iter().enumerate() {
+                        if *bad {
+                            d[a] = [0.0; FACE_NODES];
+                            m[a] = [0.0; FACE_NODES];
+                        }
+                    }
+                    let support: [f64; FACE_NODES] = std::array::from_fn(|a| if masked[a] { 0.0 } else { f.support[a] });
                     // A quadratic pair's facets may face apart (a curved face): their mean normal.
                     if xs.len() > 4 || xm.len() > 4 {
                         normal = unit(mean).unwrap_or(normal);
                     }
-                    Some(Fixed { main: f.main, d, m, normal, support: f.support })
+                    Some(Fixed { main: f.main, d, m, normal, support })
                 })
                 .collect()
         })
@@ -1156,6 +1261,7 @@ impl Interface {
             multipliers: vec![0.0; n],
             traction: if friction { vec![[0.0; 3]; n] } else { Vec::new() },
             slipping: vec![false; if friction { n } else { 0 }],
+            opening: vec![0.0; if self.cohesive.is_some() { n } else { 0 }],
         }
     }
 
@@ -1190,6 +1296,9 @@ impl Interface {
             traction: Vec::new(),
             slip: Vec::new(),
             slipping: Vec::new(),
+            cohesion: Vec::new(),
+            opening: Vec::new(),
+            largest_opening: Vec::new(),
         };
         // Nodes closed, or open by less than `band` of their element's thickness: their penalty
         // stays in the tangent.
@@ -1204,10 +1313,33 @@ impl Interface {
                 engaged[i] = lambda - e * gap > -e * band * h;
             }
         }
-        // The pairs with a closed secondary corner, linearised.
+        // The bond's tractions, and per node the slope of its traction over its bonded area: what
+        // it adds to the stiffness along its gap's gradient.
+        let mut bonded = vec![0.0; n];
+        if let Some(law) = &self.cohesive {
+            state.cohesion = vec![0.0; n];
+            state.opening = vec![0.0; n];
+            state.largest_opening = vec![0.0; n];
+            for (i, slope) in bonded.iter_mut().enumerate() {
+                let before = committed.opening.get(i).copied().unwrap_or(0.0);
+                let (Some(Some(g)), Some(&area)) = (weighted.get(i), state.support.get(i)) else { continue };
+                if !(area > 0.0) {
+                    continue;
+                }
+                let opening = (*g - self.start.get(i).copied().unwrap_or(0.0)) / area;
+                let t = law.traction(opening, before);
+                *slope = t.slope / area;
+                if let (Some(c), Some(o), Some(l)) = (state.cohesion.get_mut(i), state.opening.get_mut(i), state.largest_opening.get_mut(i)) {
+                    (*c, *o, *l) = (t.value, opening, t.largest);
+                }
+            }
+        }
+        // Nodes that press, pull or resist: those whose gap's gradient is needed.
+        let acts: Vec<bool> = (0..n).map(|i| engaged[i] || bonded[i] != 0.0 || state.cohesion.get(i).is_some_and(|c| *c != 0.0)).collect();
+        // The pairs with an acting secondary corner, linearised.
         let mut active: Vec<(usize, usize)> = Vec::new();
         for (s, found) in pairs.iter().enumerate() {
-            let closed = corner_index.get(s).is_some_and(|c| c.iter().any(|i| engaged.get(*i).copied().unwrap_or(false)));
+            let closed = corner_index.get(s).is_some_and(|c| c.iter().any(|i| acts.get(*i).copied().unwrap_or(false)));
             if closed {
                 active.extend((0..found.len()).map(|k| (s, k)));
             }
@@ -1260,12 +1392,12 @@ impl Interface {
             let dofs = f.dofs.iter().chain(&m.dofs).copied().collect();
             Ok(Some(PairTerms { nodes, dofs, corners: corners.clone(), gradient, hessian }))
         });
-        // Forces −p_A ∂g̃_A/∂x, and per closed node its gradient over the nodes it reaches.
+        // Forces −(p_A − t_A) ∂g̃_A/∂x, t_A a bond's traction, and per acting node its gradient over the nodes it reaches.
         let mut node_gradients: BTreeMap<usize, BTreeMap<usize, Vec3>> = BTreeMap::new();
         for t in terms {
             let Some(t) = t? else { continue };
             for (a, i) in t.corners.iter().enumerate() {
-                let p = state.pressure.get(*i).copied().unwrap_or(0.0);
+                let p = state.pressure.get(*i).copied().unwrap_or(0.0) - state.cohesion.get(*i).copied().unwrap_or(0.0);
                 let Some(g) = t.gradient.get(a) else { continue };
                 for (c, (node, dofs)) in t.nodes.iter().zip(&t.dofs).enumerate() {
                     let gv = [0, 1, 2].map(|k| g.get(3 * c + k).copied().unwrap_or(0.0));
@@ -1281,7 +1413,7 @@ impl Interface {
                     if let Some(own) = own {
                         (0..3).for_each(|k| own[k] += on[k]);
                     }
-                    if tangent && engaged.get(*i).copied().unwrap_or(false) {
+                    if tangent && acts.get(*i).copied().unwrap_or(false) {
                         let entry = node_gradients.entry(*i).or_default().entry(*node).or_insert([0.0; 3]);
                         for k in 0..3 {
                             entry[k] += gv[k];
@@ -1293,10 +1425,11 @@ impl Interface {
                 blocks.push((t.nodes, data));
             }
         }
-        // (ε_A / A_A) ∂g̃_A ⊗ ∂g̃_A per closed node.
+        // (ε_A / A_A) ∂g̃_A ⊗ ∂g̃_A per closed node, plus a bond's (∂t/∂δ)_A / ∫ Φ_A.
         for (i, gradient) in node_gradients {
             let Some((a, e, _)) = state.normalization.at(i) else { continue };
-            let c = e / a;
+            let pressed = if engaged.get(i).copied().unwrap_or(false) { e / a } else { 0.0 };
+            let c = pressed + bonded.get(i).copied().unwrap_or(0.0);
             let nodes: Vec<usize> = gradient.keys().copied().collect();
             let g: Vec<f64> = gradient.values().flatten().copied().collect();
             let width = g.len();
@@ -1514,6 +1647,18 @@ impl Interface {
             normal_force: normal.iter().sum(),
             penetration,
             augmentations,
+            cohesive: self.cohesive.as_ref().map(|law| {
+                let area = state.support.clone();
+                let over = |f: &dyn Fn(f64) -> f64| state.largest_opening.iter().zip(&area).map(|(o, a)| a * f(*o)).sum::<f64>();
+                CohesiveResult {
+                    opening: state.opening.clone(),
+                    traction: state.cohesion.clone(),
+                    damage: state.largest_opening.iter().map(|o| law.damage(*o)).collect(),
+                    failed_area: over(&|o| if law.failed(o) { 1.0 } else { 0.0 }),
+                    dissipated: over(&|o| law.dissipated(o)),
+                    area,
+                }
+            }),
         }
     }
 

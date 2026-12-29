@@ -13,7 +13,7 @@ use fieldcraft_io::store::{Key, MemoryStore};
 use fieldcraft_io::zarr::array::{Array, write_array};
 use fieldcraft_model::ElementKind;
 use fieldcraft_solver::analysis::{ElementStress, PointResult, StaticResult, Stats};
-use fieldcraft_solver::contact::{Committed, ContactResult, Status};
+use fieldcraft_solver::contact::{CohesiveResult, Committed, ContactResult, Status};
 use fieldcraft_solver::nonlinear::{CriticalKind, CriticalPoint, EndState, Frame, History, Increment, Iteration, PointFrame};
 use serde_json::json;
 
@@ -115,6 +115,7 @@ fn contacts() -> Vec<ContactResult> {
         normal_force: 10.0,
         penetration: 1e-6,
         augmentations: 2,
+        cohesive: None,
     };
     let tie = ContactResult {
         name: "tie".into(),
@@ -129,6 +130,14 @@ fn contacts() -> Vec<ContactResult> {
         normal_force: 0.75,
         penetration: -0.0,
         augmentations: 0,
+        cohesive: Some(CohesiveResult {
+            opening: vec![0.1, -0.2, 0.0],
+            traction: vec![5.0, 0.0, 0.0],
+            damage: vec![0.5, 1.0, 0.0],
+            area: vec![1.0, 2.0, 0.0],
+            failed_area: 2.0,
+            dissipated: 0.75,
+        }),
     };
     vec![slide, tie]
 }
@@ -136,8 +145,8 @@ fn contacts() -> Vec<ContactResult> {
 /// The end-state contact history of `contacts()`, in the same order.
 fn committed() -> Vec<Committed> {
     vec![
-        Committed { multipliers: vec![-10.0, 0.0], traction: vec![[0.0, 0.0, 10.0], [0.0; 3]], slipping: vec![false, true] },
-        Committed { multipliers: vec![0.5, 0.25, 0.0], traction: Vec::new(), slipping: Vec::new() },
+        Committed { multipliers: vec![-10.0, 0.0], traction: vec![[0.0, 0.0, 10.0], [0.0; 3]], slipping: vec![false, true], opening: Vec::new() },
+        Committed { multipliers: vec![0.5, 0.25, 0.0], traction: Vec::new(), slipping: Vec::new(), opening: vec![0.1, 0.2, 0.0] },
     ]
 }
 
@@ -423,6 +432,8 @@ const NONLINEAR_ARRAYS: &[&str] = &[
     "tables/end_state_contacts/traction_values",
     "tables/end_state_contacts/slipping_offsets",
     "tables/end_state_contacts/slipping_values",
+    "tables/end_state_contacts/opening_offsets",
+    "tables/end_state_contacts/opening_values",
     "tables/contacts/name_offsets",
     "tables/contacts/name_values",
     "tables/contacts/force",
@@ -445,6 +456,16 @@ const NONLINEAR_ARRAYS: &[&str] = &[
     "tables/contacts/gap_present_values",
     "tables/contacts/status_offsets",
     "tables/contacts/status_values",
+    "tables/contacts/bond_opening_offsets",
+    "tables/contacts/bond_opening_values",
+    "tables/contacts/bond_traction_offsets",
+    "tables/contacts/bond_traction_values",
+    "tables/contacts/bond_damage_offsets",
+    "tables/contacts/bond_damage_values",
+    "tables/contacts/bond_area_offsets",
+    "tables/contacts/bond_area_values",
+    "tables/contacts/bond_failed_area",
+    "tables/contacts/bond_dissipated",
     "tables/frame_contacts/frame",
     "tables/frame_contacts/name_offsets",
     "tables/frame_contacts/name_values",
@@ -468,6 +489,16 @@ const NONLINEAR_ARRAYS: &[&str] = &[
     "tables/frame_contacts/gap_present_values",
     "tables/frame_contacts/status_offsets",
     "tables/frame_contacts/status_values",
+    "tables/frame_contacts/bond_opening_offsets",
+    "tables/frame_contacts/bond_opening_values",
+    "tables/frame_contacts/bond_traction_offsets",
+    "tables/frame_contacts/bond_traction_values",
+    "tables/frame_contacts/bond_damage_offsets",
+    "tables/frame_contacts/bond_damage_values",
+    "tables/frame_contacts/bond_area_offsets",
+    "tables/frame_contacts/bond_area_values",
+    "tables/frame_contacts/bond_failed_area",
+    "tables/frame_contacts/bond_dissipated",
 ];
 
 /// Non-finite totals and follower magnitudes read back bit for bit.

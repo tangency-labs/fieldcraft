@@ -1,9 +1,11 @@
 //! The contact tables of a static result: one row per contact, its per-node members ragged, and a `frame` column for
 //! the contacts of a frame set. The end-of-step contacts and the per-frame contacts share this layout.
 
-use fieldcraft_solver::contact::{ContactResult, Status};
+use fieldcraft_solver::contact::{CohesiveResult, ContactResult, Status};
 
-use super::common::{ascending, check_count, from_serde_name, next_of, ragged, ragged_offsets, ragged_u32, records, scalars, serde_name};
+use super::common::{
+    added_scalars, ascending, check_count, from_serde_name, next_of, ragged, ragged_offsets, ragged_u32, records, scalars, serde_name,
+};
 use crate::rstore::{StepReader, StepWriter};
 use crate::store::{ReadStore, WriteStore};
 use crate::{Error, Result};
@@ -80,6 +82,22 @@ pub(crate) fn write<S: WriteStore + ?Sized>(
         }
     }
     w.ragged_u32(store, &column("status"), &nodes_at, &status)?;
+
+    // The cohesive bonds: empty rows for the contacts without one, nothing when none has one.
+    if contacts.iter().any(|(_, c)| c.cohesive.is_some()) {
+        let bonds: Vec<Option<&CohesiveResult>> = contacts.iter().map(|(_, c)| c.cohesive.as_ref()).collect();
+        let bond_at = ragged_offsets(bonds.iter().map(|b| b.map_or(0, |b| b.opening.len())))?;
+        let members: [(&str, fn(&CohesiveResult) -> &Vec<f64>); 4] =
+            [("bond_opening", |b| &b.opening), ("bond_traction", |b| &b.traction), ("bond_damage", |b| &b.damage), ("bond_area", |b| &b.area)];
+        for (name, member) in members {
+            let values: Vec<f64> = bonds.iter().flatten().flat_map(|b| member(b).iter().copied()).collect();
+            w.ragged_f64(store, &column(name), 1, &bond_at, &values)?;
+        }
+        let failed: Vec<f64> = bonds.iter().map(|b| b.map_or(0.0, |b| b.failed_area)).collect();
+        w.column_f64(store, table, "bond_failed_area", 1, &failed)?;
+        let dissipated: Vec<f64> = bonds.iter().map(|b| b.map_or(0.0, |b| b.dissipated)).collect();
+        w.column_f64(store, table, "bond_dissipated", 1, &dissipated)?;
+    }
     Ok(())
 }
 
@@ -106,6 +124,8 @@ pub(crate) fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, table: &str, na
     let gap = scalars(ragged::<_, 1>(r, &column("gap"), count)?);
     let gap_present = ragged_u32(r, &column("gap_present"), count)?;
     let status = ragged_u32(r, &column("status"), count)?;
+
+    let mut bonds = read_bonds(r, table, count)?.into_iter();
 
     let framed = !frame.is_empty();
     let frames: Vec<Option<u32>> = if framed { frame.into_iter().map(Some).collect() } else { vec![None; count] };
@@ -154,11 +174,43 @@ pub(crate) fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, table: &str, na
             normal_force: next_of(&mut normal, table)?,
             penetration: next_of(&mut penetration, table)?,
             augmentations: usize::try_from(augmentations).map_err(|_| Error::Invalid(format!("the augmentations of `{table}` are out of range")))?,
+            cohesive: next_of(&mut bonds, table)?,
         };
         check_contact(&contact)?;
         out.push((frame, contact));
     }
     Ok(out)
+}
+
+/// The cohesive bond of each contact of `tables/<table>`; a table without the bond columns has none.
+fn read_bonds<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, table: &str, count: usize) -> Result<Vec<Option<CohesiveResult>>> {
+    let list = |name: &str| added_scalars(r, &format!("tables/{table}/{name}"), count);
+    let (opening, traction, damage, area) = (list("bond_opening")?, list("bond_traction")?, list("bond_damage")?, list("bond_area")?);
+    let failed = r.column_f64(table, "bond_failed_area", 1)?;
+    let dissipated = r.column_f64(table, "bond_dissipated", 1)?;
+    let bonded = opening.iter().any(|o| !o.is_empty());
+    check_count(&format!("the failed areas of `{table}`"), failed.len(), count, !bonded)?;
+    check_count(&format!("the dissipated energies of `{table}`"), dissipated.len(), count, !bonded)?;
+    let mut failed = failed.into_iter().chain(std::iter::repeat(0.0));
+    let mut dissipated = dissipated.into_iter().chain(std::iter::repeat(0.0));
+    opening
+        .into_iter()
+        .zip(traction)
+        .zip(damage)
+        .zip(area)
+        .map(|(((opening, traction), damage), area)| {
+            let bond = CohesiveResult {
+                failed_area: next_of(&mut failed, table)?,
+                dissipated: next_of(&mut dissipated, table)?,
+                opening,
+                traction,
+                damage,
+                area,
+            };
+            let empty = [&bond.opening, &bond.traction, &bond.damage, &bond.area].iter().all(|v| v.is_empty());
+            Ok(if empty { None } else { Some(bond) })
+        })
+        .collect()
 }
 
 /// The shape of one contact's per-node members: nodes ascend; pressure, gap and status hold one row per node, and the
@@ -173,7 +225,13 @@ fn check_contact(c: &ContactResult) -> Result<()> {
     check_count(&format!("contact `{}`'s status", c.name), c.status.len(), m, false)?;
     check_count(&format!("contact `{}`'s multipliers", c.name), c.multiplier.len(), m, true)?;
     check_count(&format!("contact `{}`'s shear", c.name), c.shear.len(), m, true)?;
-    check_count(&format!("contact `{}`'s slip", c.name), c.slip.len(), m, true)
+    check_count(&format!("contact `{}`'s slip", c.name), c.slip.len(), m, true)?;
+    if let Some(b) = &c.cohesive {
+        for (what, list) in [("opening", &b.opening), ("traction", &b.traction), ("damage", &b.damage), ("area", &b.area)] {
+            check_count(&format!("the bond's {what} of contact `{}`", c.name), list.len(), m, false)?;
+        }
+    }
+    Ok(())
 }
 
 /// A status as its index in the head's list of names.

@@ -1126,6 +1126,11 @@ const NONLINEAR: &[(&str, Dim)] = &[
     ("/contacts/*/force", Dim::Force),
     ("/contacts/*/max_pressure/value", Dim::Stress),
     ("/contacts/*/penetration", Dim::Length),
+    ("/contacts/*/bond/max_opening/value", Dim::Length),
+    ("/contacts/*/bond/max_traction/value", Dim::Stress),
+    ("/contacts/*/bond/area", Dim::Area),
+    ("/contacts/*/bond/failed_area", Dim::Area),
+    ("/contacts/*/bond/dissipated", Dim::Of(Quantity::Energy)),
 ];
 
 /// Whether JSON pointer `pattern` (`*` for any segment, empty for the root) names `path`.

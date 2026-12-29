@@ -110,6 +110,45 @@ impl Friction {
     }
 }
 
+/// The bond of a contact pair that opens and fails under tension (mode I, a cohesive zone). A
+/// nonlinear static step without nonlinear geometry takes it. The bond resists opening only: it
+/// carries no shear.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Cohesive {
+    /// The traction rises linearly to the strength, then falls linearly to zero.
+    Bilinear {
+        /// K, the traction per opening before damage (a stress per length).
+        stiffness: f64,
+        /// σ_c, the largest traction.
+        strength: f64,
+        /// G, the energy to separate a unit area: the area under the traction–opening curve.
+        fracture_energy: f64,
+    },
+}
+
+impl Cohesive {
+    pub fn validate(&self) -> Result<()> {
+        let Cohesive::Bilinear { stiffness, strength, fracture_energy } = *self;
+        for (what, v) in [("stiffness", stiffness), ("strength", strength), ("fracture energy", fracture_energy)] {
+            if !(v > 0.0 && v.is_finite()) {
+                return Err(Error::Invalid(format!("the {what} of a cohesive bond is positive, got {v}")));
+            }
+        }
+        let (onset, failure) = (strength / stiffness, 2.0 * fracture_energy / strength);
+        if !(onset > 0.0 && failure.is_finite()) {
+            return Err(Error::Invalid("the openings of a cohesive bond are out of range".into()));
+        }
+        // At a smaller energy the curve would have to fall back on itself.
+        if failure <= onset {
+            return Err(Error::Invalid(
+                "the fracture energy of a cohesive bond is more than strength²/(2 stiffness), the energy it stores up to its strength".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Which faces a contact puts against which.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -157,6 +196,9 @@ pub struct Contact {
     pub penalty_scale: f64,
     #[serde(default)]
     pub initial_penetration: InitialPenetration,
+    /// A bond between the surfaces of a pair, which fails under tension (`None`: not bonded).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cohesive: Option<Cohesive>,
 }
 
 fn one() -> f64 {
@@ -166,7 +208,7 @@ fn one() -> f64 {
 impl Contact {
     /// A frictionless contact with the default penalty and initial adjustment.
     pub fn new(surfaces: ContactSurfaces) -> Contact {
-        Contact { surfaces, friction: Friction::NONE, penalty_scale: 1.0, initial_penetration: InitialPenetration::Adjust }
+        Contact { surfaces, friction: Friction::NONE, penalty_scale: 1.0, initial_penetration: InitialPenetration::Adjust, cohesive: None }
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -181,6 +223,15 @@ impl Contact {
         let (lo, hi) = PENALTY_SCALE_RANGE;
         if !(lo..=hi).contains(&self.penalty_scale) {
             return Err(Error::Invalid(format!("the penalty scale is in {lo:e}..={hi}, got {}", self.penalty_scale)));
+        }
+        if let Some(bond) = &self.cohesive {
+            if !matches!(self.surfaces, ContactSurfaces::Pair { .. }) {
+                return Err(Error::Invalid("a cohesive bond joins the two surfaces of a contact pair, not general contact".into()));
+            }
+            if !self.friction.is_frictionless() {
+                return Err(Error::Invalid("a cohesive bond with friction is not supported yet: leave the friction out".into()));
+            }
+            bond.validate()?;
         }
         Ok(())
     }
@@ -320,6 +371,7 @@ mod tests {
         assert!(serde_json::from_value::<Contact>(serde_json::json!({"surfaces": {"type": "general"}, "mu": 1})).is_err(), "typos are errors");
 
         let base = Contact::new(ContactSurfaces::Pair { main: "bottom".into(), secondary: "top".into() });
+        let bond = |stiffness: f64, strength: f64, fracture_energy: f64| Cohesive::Bilinear { stiffness, strength, fracture_energy };
         let bad = [
             Contact { friction: Friction::coulomb(-0.1), ..base.clone() },
             Contact { friction: Friction::coulomb(f64::NAN), ..base.clone() },
@@ -329,7 +381,17 @@ mod tests {
             Contact { penalty_scale: f64::NAN, ..base.clone() },
             Contact { penalty_scale: 1.5, ..base.clone() },
             Contact::new(ContactSurfaces::Pair { main: "bottom".into(), secondary: "bottom".into() }),
+            Contact { cohesive: Some(bond(1e12, 1e7, 500.0)), friction: Friction::coulomb(0.1), ..base.clone() },
+            Contact { cohesive: Some(bond(1e12, 1e7, 500.0)), ..Contact::new(ContactSurfaces::General { surface: None }) },
+            Contact { cohesive: Some(bond(0.0, 1e7, 500.0)), ..base.clone() },
+            Contact { cohesive: Some(bond(1e12, f64::NAN, 500.0)), ..base.clone() },
+            Contact { cohesive: Some(bond(1e12, 1e7, 50.0)), ..base.clone() },
+            Contact { cohesive: Some(bond(1e-300, 1e300, 1e300)), ..base.clone() },
         ];
+        let bonded = Contact { cohesive: Some(bond(1e12, 1e7, 500.0)), ..base.clone() };
+        bonded.validate().unwrap();
+        assert_eq!(serde_json::from_value::<Contact>(serde_json::to_value(&bonded).unwrap()).unwrap(), bonded);
+        assert!(serde_json::to_value(&base).unwrap().get("cohesive").is_none());
         for b in bad {
             assert!(b.validate().is_err(), "{b:?}");
         }
