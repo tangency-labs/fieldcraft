@@ -550,10 +550,16 @@ pub fn scene(plot: &Plot, style: Style, show: crate::scene::Show, t: &Tokens, se
         let colors = fieldcraft_engine::flow::FlowColors { stops: &stops, over: rgb(t.contour_over), plain: rgb(t.streamline) };
         fieldcraft_engine::flow::draw(flow, &mut s, &colors);
     }
-    if !matches!(plot.result.kind(), Kind::Fluid(_)) {
+    if section_cuts(plot) {
         contour_scene(&mut s, plot, style, show, t, session);
     }
     s
+}
+
+/// Whether the section view cuts `plot` as [`scene`] draws it: every result but a lattice
+/// fluid's, whose flow is drawn whole.
+pub(crate) fn section_cuts(plot: &Plot) -> bool {
+    !matches!(plot.result.kind(), Kind::Fluid(_))
 }
 
 /// The plot's faces split into contour bands (and its section cut, its caps carrying the field) over the scene `s` of its
