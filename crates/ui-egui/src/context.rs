@@ -603,6 +603,10 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                 };
                 kit::status_line(ui, hint, kit::StatusTone::Dim);
             }
+            if target == Some(selection::Target::Look) {
+                let hint = "Click a face, an edge or three points; with nothing picked the view faces the section.";
+                kit::status_line(ui, hint, kit::StatusTone::Dim);
+            }
             if target == Some(selection::Target::Plane) {
                 let hint = "Click a planar face, an edge and a point off it, or three points (their order gives the side); or set the numbers.";
                 kit::status_line(ui, hint, kit::StatusTone::Dim);

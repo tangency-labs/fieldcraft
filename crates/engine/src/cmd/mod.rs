@@ -25,6 +25,7 @@ mod initial;
 mod instances;
 mod line_mesh;
 mod linearize;
+mod look_at;
 pub(crate) mod mesh;
 mod step;
 
@@ -126,6 +127,7 @@ pub static ALL: &[CommandSpec] = &[
     view::SHOW_ALL,
     view::SECTION,
     view::STYLE,
+    look_at::LOOK_AT,
     view::WIREFRAME,
     views::SAVE,
     views::RESTORE,

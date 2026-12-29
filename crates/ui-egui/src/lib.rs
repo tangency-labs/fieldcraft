@@ -424,6 +424,8 @@ pub struct PickState {
     pub selection: selection::Selection,
     /// What a click would pick under the pointer.
     pub hover: Option<selection::Item>,
+    /// What was last clicked in the view, and where on the part ([`ModelApp::part_point`]).
+    clicked: Option<(selection::Item, Vec3)>,
     /// The faces of the feature whose row in the Feature Graph is under the pointer.
     feature_hover: Vec<selection::Item>,
     /// How picks are made and what narrows them (the set form's selector and the Select bar).
@@ -528,6 +530,8 @@ pub struct Viewport {
     pub marker: Option<Vec3>,
     /// The item the open context menu was opened on (a datum or a partition), if any.
     pub menu_target: Option<menu::Target>,
+    /// The point on the part the viewport's context menu was opened on ([`ModelApp::part_point`]).
+    pub menu_point: Option<Vec3>,
 }
 
 /// The XY plot in the results panel (results.xy): the quantity picked, the node it is read at,
@@ -1141,6 +1145,10 @@ impl ModelApp {
     #[allow(clippy::disallowed_methods, reason = "the window's quick commands; long ones (`files::is_long`) start as jobs")]
     fn run_command(&mut self, id: &str, params: Value, invocation: Invocation) -> Result<Value, Failure> {
         self.ensure_idle().map_err(|message| Failure { message, refused: None })?;
+        // A look that turns from the camera as it is needs the requests before it resolved first.
+        if id == "view.look_at" {
+            self.follow_camera();
+        }
         let (revision, view, result) = (self.session.revision(), self.session.view.clone(), self.result_on_show());
         let wireframe = self.session.wireframe.clone();
         // The viewport's style is the session's, so a saved view and a picture take it.
@@ -3084,16 +3092,26 @@ impl ModelApp {
     /// The nearest drawn point under window point `at`: the pick ray's first hit on the results
     /// plot when one shows, else on the shown elements' faces or the design's surfaces.
     pub fn surface_point(&mut self, at: egui::Pos2) -> Option<Vec3> {
+        self.surface_hit(at).map(|(p, _)| p)
+    }
+
+    /// [`Self::surface_point`], and whether it may be on an element's face (not on a body drawn beside
+    /// the mesh of a result plot, which does not deform).
+    fn surface_hit(&mut self, at: egui::Pos2) -> Option<(Vec3, bool)> {
         if self.external_drawn().is_some() {
             return None;
         }
         let rect = self.viewport.rect.filter(|r| r.contains(at))?;
         let (o, d) = self.cam.ray(f64::from(at.x - rect.left()), f64::from(at.y - rect.top()), f64::from(rect.width()), f64::from(rect.height()));
+        let mut deforms = true;
         let t = if let Some(plane) = self.session.section {
             self.section_hit(&plane, o, d)
         } else if let Some(plot) = self.plot() {
             // A result plot's faces are drawn with the Mesh toggle off too (only their edges go).
-            plot.display.hit_element_face(o, d).map(|h| h.t)
+            let face = plot.display.hit_element_face(o, d).map(|h| h.t);
+            let beside = self.ui.show_geometry.then(|| plot.display.hit_context_surface(o, d)).flatten().map(|h| h.t);
+            deforms = beside.is_none_or(|b| face.is_some_and(|f| f <= b));
+            face.into_iter().chain(beside).min_by(f64::total_cmp)
         } else {
             // Whatever is drawn, a body shown beside a mesh included.
             let (mesh, geometry) = (self.ui.show_mesh, self.ui.show_geometry);
@@ -3103,7 +3121,35 @@ impl ModelApp {
             faces.into_iter().chain(surface).min_by(f64::total_cmp)
         }?;
         let p = o + d * t;
-        p.is_finite().then_some(p)
+        p.is_finite().then_some((p, deforms))
+    }
+
+    /// [`Self::surface_point`] on the part as it is modelled: on a deformed plot, the same point of the
+    /// undeformed face.
+    pub(crate) fn part_point(&mut self, at: egui::Pos2) -> Option<Vec3> {
+        let (p, deforms) = self.surface_hit(at)?;
+        let Some(plot) = self.plot().filter(|_| deforms) else { return Some(p) };
+        // The bodies drawn beside the mesh have no element faces, and do not move.
+        Some(plot.display.carried(p, |n| self.session.model.node(n).map(|n| Vec3::from(n.xyz))).unwrap_or(p))
+    }
+
+    /// A point as a command's parameter, in the display units.
+    pub(crate) fn point_param(&self, p: Vec3) -> Option<Value> {
+        let units = self.session.units();
+        let shown = [p.x, p.y, p.z].map(|x| units.express(fieldcraft_model::units::Quantity::Length, x).ok());
+        if let [Some(x), Some(y), Some(z)] = shown { Some(json!([x, y, z])) } else { None }
+    }
+
+    /// Where the selected face was clicked, when it is all that is selected.
+    fn clicked_near(&self) -> Option<Value> {
+        let (item, p) = self.pick.clicked.as_ref()?;
+        let face = match item {
+            selection::Item::Face(_) => true,
+            selection::Item::Geometry(g) => matches!(g.entity, fieldcraft_model::Entity::Face(_)),
+            _ => false,
+        };
+        let only = self.pick.selection.items().iter().eq(std::iter::once(item));
+        if face && only { self.point_param(*p) } else { None }
     }
 
     /// On a section view, the distance along ray `o + t d` to the first point drawn on the kept
@@ -3332,9 +3378,19 @@ impl ModelApp {
         }
         match &item {
             Some(i) => {
+                let (point, generation) = (self.part_point(at), self.pick.generation);
+                self.pick.clicked = point.map(|p| (i.clone(), p));
                 let (tool, filter) = (self.pick.tool.clone(), self.pick_filter());
                 let items = self.with_picker(|p| tool.refine(p, filter, vec![i.clone()]));
                 self.select_picked(items, mode);
+                // Another point of what was selected already: Look At takes the point too.
+                if self.pick.generation == generation
+                    && let Some(d) = self.dialog.as_ref().filter(|d| d.picks_seen == Some(generation))
+                    && let Ok(params) = serde_json::from_str::<Value>(&d.text)
+                    && selection::target(d.command, &params) == Some(selection::Target::Look)
+                {
+                    self.fill_form_picks(selection::Target::Look, &params);
+                }
             }
             None if mode == selection::Mode::Replace => self.clear_selection(),
             None => {}
@@ -3752,6 +3808,8 @@ impl ModelApp {
                 self.set_hex_slot(selection::next_slot(&filled, slot), None);
                 filled
             }
+            selection::Target::Look => selection::with_look(&params, &self.pick.selection, self.clicked_near())
+                .ok_or("the view faces a face, an edge or three points: pick those")?,
             selection::Target::Plane => selection::with_plane(&params, &self.pick.selection)
                 .ok_or("a section goes through a planar face, an edge and a point off it, or three points: pick those")?,
             selection::Target::Bodies => {
@@ -4223,6 +4281,10 @@ impl ModelApp {
         }
         let mut out = params.as_object().cloned().unwrap_or_default();
         match target {
+            selection::Target::Look => {
+                out.remove("on");
+                out.remove("near");
+            }
             selection::Target::Plane => {
                 out = selection::without_plane(params).as_object().cloned().unwrap_or_default();
             }
@@ -5672,6 +5734,64 @@ mod tests {
         assert_eq!(selection::without_plane(&by_datum), by_datum);
         app.select([selection::Item::Element(1)], selection::Mode::Replace);
         assert_eq!(selection::with_plane(&params, &app.pick.selection), None);
+    }
+
+    /// Look At turns to where a face was clicked: another click on the same face, which changes nothing that is selected,
+    /// takes the new point.
+    #[test]
+    fn look_at_follows_another_click_on_the_same_face() {
+        let corners = [[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0], [0, 0, 10], [10, 0, 10], [10, 10, 10], [0, 10, 10]];
+        let mut app = ModelApp::new(Session::default());
+        app.run("model.units", json!({"system": "mm-t-s-N-MPa"})).unwrap();
+        app.run("mesh.block", json!({"body": "Bar", "kind": "hex8", "corners": corners, "divisions": [1, 1, 1]})).unwrap();
+        app.viewport.rect = Some(egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(800.0, 600.0)));
+        app.set_view(StandardView::Right);
+        app.fit_view();
+        app.open_form("view.look_at", json!({}));
+        app.follow_form_picks();
+        app.pick.filter = selection::Filter::ElementFaces;
+        // The right view looks along −X, on the face x = 10.
+        let mut picked = Vec::new();
+        for (y, z) in [(7.0, 3.0), (4.0, 6.0)] {
+            let at = viewport::to_screen(&app, results::tests::mm([10.0, y, z])).unwrap();
+            picked.push(app.select_at(at, selection::Mode::Replace).unwrap());
+            app.follow_form_picks();
+            let params: Value = serde_json::from_str(&app.dialog.as_ref().unwrap().text).unwrap();
+            let near: Vec<f64> = params["near"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+            assert!(near.iter().zip([10.0, y, z]).all(|(a, b)| (a - b).abs() < 1e-3), "{params}");
+        }
+        assert!(matches!(picked[0], selection::Item::Face(_)) && picked[0] == picked[1], "{picked:?}");
+    }
+
+    /// A click on a deformed plot is a click on the part as it is modelled: on the bar's own flat sides, not where the
+    /// drawn deflection took them.
+    #[test]
+    fn a_click_on_a_deformed_plot_is_on_the_part() {
+        let mut app = solved_app();
+        app.run("results.deformed", json!({"step": "Load", "scale": "auto"})).unwrap();
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        app.viewport.rect = Some(rect);
+        app.set_view(StandardView::Iso);
+        app.fit_view();
+        let mut part = Aabb3::default();
+        for n in app.session.model.nodes().values() {
+            part.add(Vec3::from(n.xyz));
+        }
+        let (low, high, size) = (part.min, part.max, part.diagonal());
+        let (mut hits, mut furthest) = (0, 0.0f64);
+        for i in 1..40 {
+            for j in 1..30 {
+                let at = egui::pos2(20.0 * i as f32, 20.0 * j as f32);
+                let (Some(drawn), Some(p)) = (app.surface_point(at), app.part_point(at)) else { continue };
+                let sides = [(p.x, low.x, high.x), (p.y, low.y, high.y), (p.z, low.z, high.z)];
+                assert!(sides.iter().all(|(x, a, b)| *x > a - 1e-6 * size && *x < b + 1e-6 * size), "{p:?} is outside the part");
+                assert!(sides.iter().any(|(x, a, b)| (x - a).abs().min((x - b).abs()) < 1e-6 * size), "{p:?} is not on a side");
+                hits += 1;
+                furthest = furthest.max(drawn.dist(p));
+            }
+        }
+        assert!(hits > 20, "{hits} points on the plot");
+        assert!(furthest > 1e-3 * size, "the plot is drawn deformed: {furthest}");
     }
 
     /// Relax Nodes by face (#471): Use selection puts the picked design faces in the form in

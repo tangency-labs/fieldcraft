@@ -1180,6 +1180,13 @@ pub static CATALOGUE: &[Capability] = &[
         "Cut the model by a plane and close the cut: the mesh sliced with its field on the plane, the design's bodies capped in their colours",
         &["view.style"],
     ),
+    ready(
+        "view.look_at",
+        "Look At",
+        Tools,
+        "View",
+        "Turn the view to face the section, a face or an element face, or to look along an edge, a round rim's axis or a datum",
+    ),
     soon("results.display_group", "Display Group", Tools, "View", "M9", "Show and hide parts of the model"),
     covering("edit.undo", "Undo", Tools, "History", "Undo the last command that changed the model", &["edit.journal.step", "edit.roll"]),
     ready("edit.redo", "Redo", Tools, "History", "Redo the command undone last"),

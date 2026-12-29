@@ -748,6 +748,11 @@ impl DisplayMesh {
         first_hit(origin, dir, self.surface_tris.iter().map(|t| t.p))
     }
 
+    /// The triangle of a body drawn beside the mesh ([`DisplayMesh::is_context`]) a ray hits first.
+    pub fn hit_context_surface(&self, origin: Vec3, dir: Vec3) -> Option<Hit> {
+        first_hit_of(origin, dir, self.surface_tris.iter().enumerate().filter(|(_, t)| self.is_context(t.body)).map(|(i, t)| (i, t.p)))
+    }
+
     /// The node nearest to where a ray (`origin`, `dir`) first hits an element face ahead of
     /// its origin: the hit face's closest corner, and the hit point. Line elements and geometry
     /// are not hit.
@@ -757,6 +762,35 @@ impl DisplayMesh {
         let hit = origin + dir * h.t;
         let (i, _) = t.p.iter().enumerate().min_by(|a, b| a.1.dist(hit).total_cmp(&b.1.dist(hit)))?;
         Some((*t.nodes.get(i)?, hit))
+    }
+
+    /// Where a point on a drawn element face is when its nodes are where `place(label)` puts them: the
+    /// point of the undeformed face under a click on a deformed plot. `None` away from every face.
+    pub fn carried(&self, at: Vec3, place: impl Fn(u32) -> Option<Vec3>) -> Option<Vec3> {
+        // A hit is on its triangle but for rounding.
+        const ROUNDING: f64 = 1e-9; // unit-factors: a share of the drawn size, not a conversion
+        let mut best: Option<(f64, &DisplayTri, [f64; 3])> = None;
+        for t in &self.tris {
+            let [a, b, c] = t.p;
+            let normal = (b - a).cross(c - a);
+            let twice = normal.dot(normal);
+            let weight = |from: Vec3, to: Vec3| (to - from).cross(at - from).dot(normal) / twice;
+            let weights = [weight(b, c), weight(c, a), weight(a, b)];
+            let height = (at - a).dot(normal).abs() / twice.sqrt();
+            // Not a number, for a triangle with no area, is outside too.
+            if weights.iter().all(|w| *w >= -ROUNDING)
+                && height <= ROUNDING * self.bounds.diagonal()
+                && best.as_ref().is_none_or(|(h, ..)| height < *h)
+            {
+                best = Some((height, t, weights));
+            }
+        }
+        let (_, t, weights) = best?;
+        let mut out = Vec3::ZERO;
+        for (node, w) in t.nodes.iter().zip(weights) {
+            out = out + place(*node)? * w;
+        }
+        out.is_finite().then_some(out)
     }
 
     /// The elements moved by `offset(label)` (no offset for a node it has none for): faces,
@@ -932,6 +966,27 @@ mod tests {
         let shown = moved.visible_bounds(true, true, false);
         assert_eq!((shown.max.x, shown.min.z, shown.max.z), (11., 0., 1.));
         assert_eq!(moved.visible_bounds(true, false, false).min.z, 1.);
+        // The body beside the mesh is hit, in a deformed picture too; the one under the mesh is not.
+        for d in [&display, &moved] {
+            let hit = |x: f64| d.hit_context_surface(Vec3::new(x, 0.2, 5.0), -Vec3::Z).map(|h| h.t);
+            assert!(hit(10.2).is_some_and(|t| (t - 5.0).abs() < 1e-12) && hit(50.2).is_none());
+        }
+    }
+
+    /// A point on a deformed face is carried back to the face as it was; one off every face is not.
+    #[test]
+    fn a_point_on_a_deformed_face_is_carried_back() {
+        let mut m = Model::default();
+        for (label, xyz) in [(1, [0., 0., 0.]), (2, [2., 0., 0.]), (3, [0., 2., 0.])] {
+            m.set_node(label, xyz).unwrap();
+        }
+        m.set_element(1, ElementKind::Tri3, vec![1, 2, 3]).unwrap();
+        // Node 2 goes from x = 2 to x = 4, and the whole face up by 1.
+        let moved = DisplayMesh::from_model(&m).displaced(|n| Some(Vec3::new(if n == 2 { 2.0 } else { 0.0 }, 0.0, 1.0)));
+        let place = |n: u32| m.node(n).map(|n| Vec3::from(n.xyz));
+        let back = moved.carried(Vec3::new(1.0, 0.5, 1.0), place).unwrap();
+        assert!(back.dist(Vec3::new(0.5, 0.5, 0.0)) < 1e-12, "{back:?}");
+        assert!(moved.carried(Vec3::new(1.0, 0.5, 1.1), place).is_none() && moved.carried(Vec3::new(5.0, 0.0, 1.0), place).is_none());
     }
 
     /// `nx × ny × nz` unit hex8 cells.

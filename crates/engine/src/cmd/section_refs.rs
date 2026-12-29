@@ -26,13 +26,13 @@ const MAX_PICKS: usize = 3;
 /// What the section goes through. Lengths are in metres.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
-struct Through {
-    datum: Option<String>,
-    geometry: Option<Vec<GeometryRef>>,
-    nodes: Option<Vec<u32>>,
-    faces: Option<Vec<ElementFace>>,
-    points: Option<Vec<[f64; 3]>>,
-    offset: Option<f64>,
+pub(super) struct Through {
+    pub datum: Option<String>,
+    pub geometry: Option<Vec<GeometryRef>>,
+    pub nodes: Option<Vec<u32>>,
+    pub faces: Option<Vec<ElementFace>>,
+    pub points: Option<Vec<[f64; 3]>>,
+    pub offset: Option<f64>,
 }
 
 /// A plane and what it was made from, in words.
@@ -63,7 +63,7 @@ pub(super) fn place(s: &Session, through: &Value, flip: bool) -> Result<Placed> 
 }
 
 /// The point, the normal (of any length) and the kind of the reference `t` names.
-fn reference(s: &Session, t: &Through) -> Result<(Vec3, Vec3, &'static str)> {
+pub(super) fn reference(s: &Session, t: &Through) -> Result<(Vec3, Vec3, &'static str)> {
     let geometry = t.geometry.as_deref().unwrap_or_default();
     let nodes = t.nodes.as_deref().unwrap_or_default();
     let faces = t.faces.as_deref().unwrap_or_default();
@@ -144,9 +144,24 @@ fn normal_of(a: Vec3, b: Vec3, c: Vec3) -> Option<Vec3> {
     (n.len() > FLAT * longest * longest).then_some(n)
 }
 
-/// The plane of an element's face, its normal out of the element (of a shell, out of the side the
-/// face number names). All of the face's nodes must lie on it.
+/// The plane of an element's face. All of the face's nodes must lie on it.
 fn element_face(s: &Session, face: ElementFace) -> Result<(Vec3, Vec3, &'static str)> {
+    let (centre, unit, warp) = facet(s, face)?;
+    if warp > FLAT {
+        return refuse(format!(
+            "face {} of element {} is warped: a node lies {:.2} % of the face's size off its mean plane. Pick three of its nodes, in order, instead",
+            face.face,
+            face.element,
+            warp * 100.0
+        ));
+    }
+    Ok((centre, unit, "element face"))
+}
+
+/// The mean plane of an element's face: the middle of its corners, its unit normal out of the
+/// element (of a shell, out of the side the face number names), and how far its furthest node lies
+/// off the plane, over the face's size.
+pub(super) fn facet(s: &Session, face: ElementFace) -> Result<(Vec3, Vec3, f64)> {
     let name = format!("face {} of element {}", face.face, face.element);
     let labels = s.model.face_nodes(face).ok_or_else(|| EngineError::Params(format!("there is no {name}")))?;
     let points: Option<Vec<Vec3>> = labels.iter().map(|n| s.model.node(*n).map(|n| n.xyz.into())).collect();
@@ -164,22 +179,36 @@ fn element_face(s: &Session, face: ElementFace) -> Result<(Vec3, Vec3, &'static 
         return refuse(format!("{name} has no area: pick another"));
     };
     let warp = points.iter().map(|p| (*p - centre).dot(unit).abs()).fold(0.0, f64::max) / size;
-    if warp > FLAT {
-        return refuse(format!(
-            "{name} is warped: a node lies {:.2} % of the face's size off its mean plane. Pick three of its nodes, in order, instead",
-            warp * 100.0
-        ));
-    }
-    Ok((centre, unit, "element face"))
+    Ok((centre, unit, warp))
 }
 
-fn design_body<'a>(s: &'a Session, body: &str) -> Result<&'a fieldcraft_geometry::Shape> {
+/// The distance from `p` to an element's face as it is drawn: of its triangles, through the mid-side
+/// nodes where it has them. `None` for a face that is not there.
+pub(super) fn facet_distance(s: &Session, face: ElementFace, p: Vec3) -> Option<f64> {
+    let points = s.model.face_nodes(face)?.iter().map(|n| s.model.node(*n).map(|n| n.xyz)).collect::<Option<Vec<_>>>()?;
+    // Corners come first, then the node on the side after each.
+    let corners = if points.len() > 4 { points.len() / 2 } else { points.len() };
+    let (corner, mid) = points.split_at_checked(corners)?;
+    let fan = |ring: &[[f64; 3]]| -> Vec<[[f64; 3]; 3]> {
+        ring.first().into_iter().flat_map(|a| ring.iter().zip(ring.iter().skip(1)).skip(1).map(|(b, c)| [*a, *b, *c])).collect()
+    };
+    let triangles = if mid.is_empty() {
+        fan(corner)
+    } else {
+        let before = mid.iter().cycle().skip(mid.len().saturating_sub(1));
+        corner.iter().zip(mid).zip(before).map(|((c, after), before)| [*c, *after, *before]).chain(fan(mid)).collect()
+    };
+    let to = |[a, b, c]: [[f64; 3]; 3]| p.dist(fieldcraft_mesh::tet::geometry::closest_on_triangle([p.x, p.y, p.z], a, b, c).into());
+    triangles.into_iter().map(to).filter(|d| d.is_finite()).min_by(f64::total_cmp)
+}
+
+pub(super) fn design_body<'a>(s: &'a Session, body: &str) -> Result<&'a fieldcraft_geometry::Shape> {
     let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
     design.body(body).ok_or_else(|| EngineError::Params(format!("the design has no body `{body}`")))
 }
 
 /// A point of the design (millimetres) in the model's metres.
-fn metres(p: [f64; 3]) -> Vec3 {
+pub(super) fn metres(p: [f64; 3]) -> Vec3 {
     crate::units::geometry_point(p).into()
 }
 
@@ -200,7 +229,7 @@ fn design_vertex(s: &Session, body: &str, vertex: &str) -> Result<Vec3> {
 }
 
 /// The two ends of a straight design edge.
-fn design_edge(s: &Session, body: &str, edge: &str) -> Result<[Vec3; 2]> {
+pub(super) fn design_edge(s: &Session, body: &str, edge: &str) -> Result<[Vec3; 2]> {
     let found = design_body(s, body)?.edges()?.into_iter().find(|e| e.name == edge);
     let found = found.ok_or_else(|| EngineError::Params(format!("body `{body}` has no edge `{edge}`")))?;
     let points: Vec<Vec3> = found.points.iter().map(|p| Vec3::from(*p)).collect();

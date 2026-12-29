@@ -358,7 +358,7 @@ fn circumcentre(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> Option<[f64; 3]> {
 
 /// The centre of an edge's polyline when it is an arc or circle (every point at one distance
 /// from it, within a thousandth), else `None`.
-fn circle_centre(points: &[[f64; 3]]) -> Option<[f64; 3]> {
+pub(super) fn circle_centre(points: &[[f64; 3]]) -> Option<[f64; 3]> {
     let n = points.len();
     if n < 3 {
         return None;

@@ -3756,6 +3756,37 @@ pub const VIEW_SECTION: &[Field] = &[
         .help("Places the plane from what is picked: a planar face, an edge and a point off it, or three points; or a datum plane."),
     flag("off", "Off").help("Draw the model whole again."),
 ];
+const LOOK_ON: &[Field] = &[
+    reference("datum", "Datum", C::Datum).help("A datum plane, faced; or a datum axis, looked along."),
+    rows_up_to(
+        "geometry",
+        "Geometry",
+        &[
+            reference("body", "Body", C::Body).help("A body of the open design.").req(),
+            topology("face", "Face", Side3::Face, "body").help("A face, faced from outside the body."),
+            topology("edge", "Edge", Side3::Edge, "body").help("A straight edge, looked along; a round one, along its axis."),
+            topology("vertex", "Vertex", Side3::Vertex, "body").help("A vertex: one of three points."),
+        ],
+        3,
+    )
+    .help("A face, an edge, or vertices among three points."),
+    labels("nodes", "Nodes", LabelOf::Node).help("Mesh nodes among three points; their order gives the side.").hint("none"),
+    sides("faces", "Element faces", Side::Face).help("One element face as element:face, such as 25:1.").hint("element:face"),
+    points("points", "Points", D::Length, 3).help("Coordinates among three points."),
+];
+const LOOK_UP: &[Field] = &[
+    vector("direction", "Direction", D::None, &["X", "Y", "Z"]).help("The direction that points up on screen."),
+    reference("body", "Body", C::Body).help("The body of the edge or face below."),
+    topology("edge", "Edge", Side3::Edge, "body").help("A straight edge, upright on screen."),
+    topology("face", "Face", Side3::Face, "body").help("A planar face whose outward side points up."),
+];
+pub const LOOK_AT: &[Field] = &[
+    group("on", "Look at", LOOK_ON).help("What the view faces.").hint("the section view's cut"),
+    xyz("near", "Point", D::Length).help("The point picked on it, put in the middle; a curved face is faced there.").hint("its middle"),
+    group("up", "Up", LOOK_UP).help("What is upright on screen.").hint("the Z axis"),
+    flag("reverse", "From behind").help("Look from the other side.").hint("yes, when the view faces it already"),
+    flag("fit", "Fit").help("Fit the whole model in the view; otherwise the scale stays."),
+];
 pub const VIEW_STYLE: &[Field] =
     &[choice("style", "Style", &[("shaded_edges", "Shaded with edges"), ("shaded", "Shaded"), ("wireframe", "Wireframe")])
         .help("How pictures draw the model.")
@@ -5121,6 +5152,7 @@ mod tests {
         "no saved view",
         "cannot be subtracted",
         "no render",
+        "or set a section view first",
     ];
 
     /// Fill top-level required names (a fresh one) and references (the first existing item).

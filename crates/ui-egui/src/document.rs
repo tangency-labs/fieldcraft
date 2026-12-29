@@ -316,6 +316,7 @@ impl Viewport {
             scroll_orbiting,
             marker,
             menu_target,
+            menu_point,
         } = self;
         if let Some(d) = drag {
             d.pivot = None;
@@ -326,6 +327,7 @@ impl Viewport {
         *scroll_orbiting = false;
         *marker = None;
         *menu_target = None;
+        *menu_point = None;
     }
 }
 
@@ -339,6 +341,7 @@ impl PickState {
             filter: _,
             selection,
             hover,
+            clicked,
             feature_hover,
             tool,
             dragging,
@@ -355,6 +358,7 @@ impl PickState {
             hover_key,
             checked: _,
         } = self;
+        *clicked = None;
         if !selection.is_empty() {
             selection.clear();
             *generation = generation.wrapping_add(1);
