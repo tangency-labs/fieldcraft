@@ -70,12 +70,14 @@ fn slab_steady_conduction_is_linear_with_the_fourier_flux() {
         let mut g = grid([4, 1, 1], kind, |p| [4.0 * p[0], p[1], p[2]]);
         g.define(iso(2e5, 0.3), None, f, Procedure::HeatTransfer { transient: None });
         thermal(&mut g, iso(2e5, 0.3), None, conductor(K));
-        hold(&mut g, "cold", 20.0, |p| near(p[0], 0.0));
-        hold(&mut g, "hot", 100.0, |p| near(p[0], 1.0));
+        // The temperatures are absolute: 20 °C and 100 °C, in kelvin.
+        let base = units::celsius_to_kelvin(20.0);
+        hold(&mut g, "cold", base, |p| near(p[0], 0.0));
+        hold(&mut g, "hot", base + 80.0, |p| near(p[0], 1.0));
         let r = solve_heat(&g.model, None, &Limits::default()).unwrap();
         for (l, p) in &g.param {
             let t = temperature_at(&r, *l);
-            assert!((t - (20.0 + 80.0 * p[0])).abs() < 1e-9, "{name} node {l}: {t}");
+            assert!((t - (base + 80.0 * p[0])).abs() < 1e-9, "{name} node {l}: {t}");
         }
         for e in &r.elements {
             for p in &e.points {
@@ -132,6 +134,98 @@ fn slab_with_a_heat_source_and_convection() {
         let want = -q * x * x / (2.0 * K) + (q * l + qs) * x / K;
         assert!((temperature_at(&r, *lb) - want).abs() < 1e-9 * want.abs().max(1.0));
     }
+}
+
+/// What the manufactured slab of `n` hex8 elements shows of its error against
+/// T* = 20 + 80 ξ (1 − ξ), ξ = x/L. The method of manufactured solutions: a field is chosen, and
+/// the source that makes it the solution follows (Navah & Nadarajah 2017, arXiv:1712.09478).
+struct Manufactured {
+    /// The worst nodal temperature error.
+    nodal: f64,
+    /// The temperature error integrated over the slab, as a root mean square.
+    rms: f64,
+    /// The recovered axial flux at the left wall.
+    wall_flux: f64,
+    /// The heat reactions of the two ends.
+    ends: [f64; 2],
+    middle: f64,
+    supplied: f64,
+}
+
+/// A 60 × 20 × 10 mm prism, k = 30 W/(m K), its sides insulated and its ends held at 20 °C, with
+/// `sign` times the source −k T*″ = 160 k/L² (4/3 mW/mm³).
+fn manufactured(n: usize, sign: f64) -> Manufactured {
+    let (k, l, section) = (30.0, 0.06, [0.02, 0.01]);
+    // Absolute temperatures are kelvin: the 20 °C of the field is 293.15 K.
+    let base = units::celsius_to_kelvin(20.0);
+    let exact = |xi: f64| base + 80.0 * xi * (1.0 - xi);
+    let mut g = grid([n, 1, 1], ElementKind::Hex8, |p| [l * p[0], section[0] * p[1], section[1] * p[2]]);
+    g.define(iso(2e5, 0.3), None, full(), Procedure::HeatTransfer { transient: None });
+    thermal(&mut g, iso(2e5, 0.3), None, conductor(k));
+    hold(&mut g, "left", base, |p| near(p[0], 0.0));
+    hold(&mut g, "right", base, |p| near(p[0], 1.0));
+    g.load("source", Load::HeatSource { set: "all".into(), power: sign * 160.0 * k / (l * l) });
+    let r = solve_heat(&g.model, None, &Limits::default()).unwrap();
+    let nodal = g.param.iter().map(|(label, p)| (temperature_at(&r, *label) - exact(p[0])).abs()).fold(0.0, f64::max);
+    // The solution is the same across the section: its value at each plane of nodes, along X.
+    let planes: Vec<f64> = (0..=n).map(|i| temperature_at(&r, g.nodes_where(|p| near(p[0], i as f64 / n as f64))[0])).collect();
+    // The squared error is quartic in each element: three Gauss points integrate it exactly.
+    let outer = 0.6_f64.sqrt();
+    let gauss = [(-outer, 5.0 / 9.0), (0.0, 8.0 / 9.0), (outer, 5.0 / 9.0)];
+    let mut square = 0.0;
+    for (i, ends) in planes.windows(2).enumerate() {
+        for (s, w) in gauss {
+            let at = 0.5 * (1.0 + s);
+            let error = ends[0] + (ends[1] - ends[0]) * at - exact((i as f64 + at) / n as f64);
+            square += 0.5 * w * error * error / n as f64;
+        }
+    }
+    let end = |xi: f64| -> Vec<usize> { g.nodes_where(|p| near(p[0], xi)).iter().map(|label| r.nodes.binary_search(label).unwrap()).collect() };
+    let wall = end(0.0);
+    Manufactured {
+        nodal,
+        rms: square.sqrt(),
+        wall_flux: wall.iter().map(|i| r.flux[*i][0]).sum::<f64>() / wall.len() as f64,
+        ends: [0.0, 1.0].map(|xi| end(xi).iter().map(|i| r.reaction[*i]).sum()),
+        middle: planes[n / 2],
+        supplied: r.applied_total,
+    }
+}
+
+/// Linear elements hit this field exactly at every node, on any mesh, so a comparison of nodal
+/// temperatures alone passes at once. Between the nodes the error is that of linear
+/// interpolation, 80/(√30 N²), and the flux at the wall that of the first element's mean,
+/// −40 (1 − 1/N) mW/mm² for an exact −40: the temperature error quarters with each halving of
+/// the elements and the flux error halves. Both orders belong to this one-dimensional field.
+#[test]
+fn a_manufactured_field_shows_the_error_between_nodes_and_at_the_wall() {
+    for n in [2, 4, 8, 16] {
+        let m = manufactured(n, 1.0);
+        assert!(m.nodal < 1e-9, "{n}: {}", m.nodal);
+        let cells = n as f64;
+        let rms = 80.0 / (30.0_f64.sqrt() * cells * cells);
+        assert!((m.rms - rms).abs() < 1e-9 * rms.max(1.0), "{n}: {} vs {rms}", m.rms);
+        // In W/m²: 1 mW/mm² is 1000 W/m².
+        let flux = -40e3 * (1.0 - 1.0 / cells);
+        assert!((m.wall_flux - flux).abs() < 1e-9 * flux.abs(), "{n}: {} vs {flux}", m.wall_flux);
+        // The source brings 16 W, and each end takes half of it away.
+        assert!(m.ends.iter().all(|q| (q + 8.0).abs() < 1e-9) && (m.supplied - 16.0).abs() < 1e-9, "{n}: {:?} {}", m.ends, m.supplied);
+    }
+}
+
+/// The source turned round still balances, and is far from the field: the balance alone would
+/// not notice.
+#[test]
+fn a_balanced_solution_of_the_wrong_source_misses_the_manufactured_field() {
+    let m = manufactured(8, -1.0);
+    assert!(
+        (m.ends[0] + m.ends[1] + m.supplied).abs() < 1e-9 && (m.middle - units::celsius_to_kelvin(0.0)).abs() < 1e-9,
+        "{:?} {} {}",
+        m.ends,
+        m.supplied,
+        m.middle
+    );
+    assert!((m.nodal - 40.0).abs() < 1e-9 && m.rms > 20.0 && m.wall_flux > 0.0, "{} {} {}", m.nodal, m.rms, m.wall_flux);
 }
 
 #[test]
