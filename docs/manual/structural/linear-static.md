@@ -310,6 +310,21 @@ force you worked out yourself: the model's load is shown beside it, so a load ap
 the wrong sign stands out in the reaction. Doubling both the load and E leaves the displacement
 unchanged; the stress and the reaction show it.
 
+## Checking a cantilever by hand
+
+`model.check.cantilever {"step", "root", "end", "shear_factor"?}` estimates the end displacement of
+a solid cantilever under a transverse end force: P L³/(3 E I) in bending, and with a shear factor κ
+(5/6 is common for a rectangle) the shear term P L/(κ G A) too. After the solve it compares them
+with the area-weighted mean displacement of the end face, not with the largest displacement
+anywhere. Balanced reactions do not show that a mesh bends too stiffly; this does: a 120 × 6 × 12 mm
+steel cantilever with two hex8 elements through its depth moves less than half the estimate, and
+quadratic elements come within about a percent. The estimates are a beam's, so a small gap remains
+on any mesh.
+
+The model must be one straight solid bar of rectangular section with one isotropic material, held
+over its whole root face, with the force spread over the whole opposite face along one side of the
+section. Otherwise `applies` is false and `reasons` says why.
+
 ## Worked example
 
 The `bracket-hex` sample: the filleted steel L-bracket meshed all-hex in 30 mapped blocks,

@@ -569,6 +569,14 @@ pub const CHECK_BAR: &[Field] = &[
         )
         .hint("the model's load"),
 ];
+pub const CHECK_CANTILEVER: &[Field] = &[
+    reference("step", "Step", C::Step).help("The linear static step of the cantilever.").req(),
+    reference("root", "Root", C::Set).help("The whole end face that is held.").req(),
+    reference("end", "End", C::Set).help("The whole opposite face, which the transverse force is spread over.").req(),
+    above("shear_factor", "Shear factor", D::None, 0.0, 1.0)
+        .help("The share of the section that carries the shear; 5/6 is the common value of a rectangle.")
+        .hint("bending only"),
+];
 pub const CHECK_SLAB: &[Field] = &[
     reference("step", "Step", C::Step).help("The steady heat transfer step of the slab.").req(),
     reference("root", "Root", C::Set).help("The whole face the heat flux is counted from.").req(),

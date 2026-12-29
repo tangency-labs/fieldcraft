@@ -23,8 +23,9 @@ pub(crate) struct Prism {
     /// The unit vector from the root to the end.
     pub axis: V,
     pub length: f64,
-    /// The section's two side lengths.
+    /// The section's two side lengths, and the unit vectors along them.
     pub sides: [f64; 2],
+    pub across: [V; 2],
     pub area: f64,
     pub root_nodes: BTreeSet<u32>,
     pub end_nodes: BTreeSet<u32>,
@@ -178,6 +179,7 @@ pub(crate) fn measure(m: &Model, (root, root_set): (&str, &ResolvedSet), (end, e
         axis,
         length,
         sides: [a, b],
+        across: [directions[1], directions[2]],
         area: a * b,
         root_nodes: nodes(&roots),
         end_nodes: nodes(&ends),

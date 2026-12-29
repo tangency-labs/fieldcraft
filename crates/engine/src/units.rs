@@ -898,6 +898,25 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     (
+        "model.check.cantilever",
+        &[
+            ("/inputs/length/value", Dim::Length),
+            ("/inputs/depth/value", Dim::Length),
+            ("/inputs/width/value", Dim::Length),
+            ("/inputs/area/value", Dim::Area),
+            ("/inputs/second_moment/value", Dim::Of(Quantity::SecondMomentOfArea)),
+            ("/inputs/young/value", Dim::Stress),
+            ("/inputs/shear_modulus/value", Dim::Stress),
+            ("/inputs/load/value", Dim::Force),
+            ("/estimate/bending", Dim::Length),
+            ("/estimate/shear", Dim::Length),
+            ("/estimate/total", Dim::Length),
+            ("/computed", Dim::Length),
+            ("/difference/bending", Dim::Length),
+            ("/difference/total", Dim::Length),
+        ],
+    ),
+    (
         "results.reactions",
         &[
             ("/about", Dim::Length),

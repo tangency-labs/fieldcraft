@@ -105,7 +105,7 @@ fn stiffness(m: &Model, name: &str) -> std::result::Result<f64, String> {
 }
 
 /// Why the step's supports, together, are not the root face held in every direction.
-fn support(m: &Model, step: &Step, bar: &Prism) -> Vec<String> {
+pub(super) fn support(m: &Model, step: &Step, bar: &Prism) -> Vec<String> {
     let mut out = Vec::new();
     // The held translations of each root node: several conditions may share them out.
     let mut held: BTreeMap<u32, [bool; 3]> = BTreeMap::new();
@@ -140,13 +140,13 @@ fn support(m: &Model, step: &Step, bar: &Prism) -> Vec<String> {
 }
 
 /// Whether set `set` is the whole end face.
-fn on_end(m: &Model, set: &str, bar: &Prism) -> bool {
+pub(super) fn on_end(m: &Model, set: &str, bar: &Prism) -> bool {
     m.resolve_set(set).is_ok_and(|s| s.faces.len() == bar.end_faces.len() && s.faces.iter().all(|f| bar.end_faces.contains(f)))
 }
 
 /// Whether set `set` is the four corner nodes of the end alone, which a total shares equally: a
 /// uniform traction's shares where the end is one quadrilateral face, not where it is two triangles.
-fn on_end_corners(m: &Model, set: &str, bar: &Prism) -> bool {
+pub(super) fn on_end_corners(m: &Model, set: &str, bar: &Prism) -> bool {
     m.resolve_set(set).is_ok_and(|s| {
         s.faces.is_empty()
             && s.elements.is_empty()
