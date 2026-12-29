@@ -16,7 +16,7 @@
 //! other; with `create`, each becomes two face sets and a contact pair.
 
 use crate::schema::ProblemKind;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use fieldcraft_fem::contact::{Grid, bounds, closest_point};
 use fieldcraft_model::{
@@ -342,7 +342,7 @@ pub const FIND: CommandSpec = CommandSpec {
     label: "Find Contacts",
     params: concat!(
         r#"{"tolerance": 0.1 (distance within which surfaces touch; default a tenth of the mean exterior face size), "create": false (true: add two face sets and a contact pair per touching pair of parts, named find-N-main, find-N-secondary and find-N), "#,
-        r#""friction", "penalty_scale", "initial_penetration" (of the created pairs, as interaction.contact.pair)} — the parts of the mesh (solid elements connected through their nodes) whose exterior faces come within the tolerance of each other"#
+        r#""friction", "penalty_scale", "initial_penetration" (of the created pairs, as interaction.contact.pair)} — the parts of the mesh (solid elements connected through their nodes) whose exterior faces come within the tolerance of each other; mesh bodies that are one part (meshed together, so joined node to node where they touch, which bonds them) are listed in `bonded`, with a warning saying to mesh each body on its own for contact"#
     ),
     form: Some(super::forms::CONTACT_FIND),
     kind: CommandKind::Model,
@@ -493,12 +493,56 @@ fn find(s: &mut Session, p: &Value) -> Result<Value> {
         let surfaces = ContactSurfaces::Pair { main: main_name, secondary: secondary_name };
         s.model.add_contact(&contact_name, Contact { surfaces, ..options.clone() })?;
     }
-    Ok(json!({"parts": part_count, "exterior_faces": faces.len(), "tolerance": tolerance, "touching": found}))
+    let mut reply = json!({"parts": part_count, "exterior_faces": faces.len(), "tolerance": tolerance, "touching": found});
+    let bonded = bonded_bodies(&s.model, &part_of);
+    if !bonded.is_empty() {
+        let listed: Vec<String> = bonded.iter().map(|group| group.iter().map(|b| format!("`{b}`")).collect::<Vec<_>>().join(", ")).collect();
+        reply["bonded"] = json!(bonded);
+        reply["warnings"] = json!([format!(
+            "bodies {} share nodes where they touch: they were meshed together, which bonds them, so no contact is found between them; to put contact there, mesh each body on its own (`body` of the mesh command) and find contacts again",
+            listed.join("; ")
+        )]);
+    }
+    Ok(reply)
+}
+
+/// The groups of mesh bodies that are one part ([`parts`]: their solid elements share nodes),
+/// each listed by name: bodies meshed together, joined node to node where they touch.
+fn bonded_bodies(model: &Model, part_of: &BTreeMap<u32, usize>) -> Vec<Vec<String>> {
+    // One pass over the classified elements: each element's region names its body.
+    let c = model.classification();
+    let mut by_part: BTreeMap<usize, BTreeSet<&str>> = BTreeMap::new();
+    for (label, tags) in c.elements() {
+        let (Some(&k), Some(body)) = (part_of.get(label), tags.region.and_then(|r| c.entity(r)).map(|g| g.body.as_str())) else { continue };
+        by_part.entry(k).or_default().insert(body);
+    }
+    by_part.into_values().filter(|b| b.len() > 1).map(|b| b.into_iter().map(str::to_string).collect()).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two boxes meshed together are one part, bonded where they touch: the finder says so and
+    /// how to get contact; meshed one by one they are two parts with one touching pair.
+    #[test]
+    fn find_names_bodies_bonded_by_meshing_them_together() {
+        let (_d, mut s) = super::super::datum::tests::scripted(json!([
+            {"command": "solid.box", "params": {"length": 20, "width": 10, "height": 4, "body_name": "Plate"}},
+            {"command": "solid.box", "params": {"length": 6, "width": 6, "height": 6, "corner": [7, 2, 4], "operation": "new_body", "body_name": "Block"}}
+        ]));
+        s.execute("mesh.tet.generate", &json!({"size": 2})).unwrap();
+        let r = s.execute("interaction.contact.find", &json!({})).unwrap();
+        assert_eq!((r["parts"].clone(), r["touching"].clone()), (json!(1), json!([])), "{r}");
+        assert_eq!(r["bonded"], json!([["Block", "Plate"]]), "{r}");
+        let warning = r["warnings"][0].as_str().unwrap();
+        assert!(warning.contains("`Block`, `Plate`") && warning.contains("mesh each body on its own"), "{r}");
+        s.execute("mesh.tet.generate", &json!({"body": "Plate", "size": 2})).unwrap();
+        s.execute("mesh.tet.generate", &json!({"body": "Block", "size": 2})).unwrap();
+        let r = s.execute("interaction.contact.find", &json!({})).unwrap();
+        assert_eq!((r["parts"].clone(), r["touching"].as_array().unwrap().len()), (json!(2), 1), "{r}");
+        assert!(r.get("bonded").is_none() && r.get("warnings").is_none(), "{r}");
+    }
 
     /// Rigid walls go into the explicit step (the model's only one, or the one named) and come
     /// out by index; a model without an explicit step, or a step of another kind, is refused.
