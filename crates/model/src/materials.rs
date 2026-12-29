@@ -791,6 +791,41 @@ impl Fatigue {
     }
 }
 
+/// Secondary (steady) creep of an isotropic material: the equivalent creep strain rate as a
+/// function of the von Mises stress, with the von Mises flow rule. The constants hold at one
+/// temperature. The data is the user's: FieldCraft ships none.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Creep {
+    /// Norton's power law ε̇ = ε̇₀ (σ/σ₀)ⁿ, which is A σⁿ with A = ε̇₀/σ₀ⁿ. Written with a
+    /// reference stress and the rate at it, no constant has a unit that depends on n.
+    Norton {
+        /// σ₀, a stress.
+        reference_stress: f64,
+        /// ε̇₀, the creep strain rate at σ₀ (0: no creep).
+        reference_rate: f64,
+        /// n, from 1 to [`Creep::MAX_EXPONENT`].
+        exponent: f64,
+    },
+}
+
+impl Creep {
+    /// The largest stress exponent.
+    pub const MAX_EXPONENT: f64 = 100.0;
+
+    pub fn validate(&self) -> Result<()> {
+        let Creep::Norton { reference_stress, reference_rate, exponent } = *self;
+        positive("the reference stress of creep", reference_stress)?;
+        if !(reference_rate >= 0.0 && reference_rate.is_finite()) {
+            return Err(Error::Invalid(format!("the reference rate of creep is a finite number, 0 or more, got {reference_rate}")));
+        }
+        if !(1.0..=Self::MAX_EXPONENT).contains(&exponent) {
+            return Err(Error::Invalid(format!("the stress exponent of creep is from 1 to {}, got {exponent}", Self::MAX_EXPONENT)));
+        }
+        Ok(())
+    }
+}
+
 /// A material.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -816,6 +851,10 @@ pub struct Material {
     /// the elastic constants alone).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plastic: Option<Plastic>,
+    /// Secondary creep (nonlinear static steps with a duration, at small strain; other steps
+    /// leave it out).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creep: Option<Creep>,
     /// Damage to failure (explicit dynamics: a failed element erodes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage: Option<Damage>,
@@ -888,6 +927,15 @@ impl Material {
                 return Err(Error::Invalid(format!("{} needs isotropic elastic constants", p.name())));
             }
             p.validate()?;
+        }
+        if let Some(c) = &self.creep {
+            if !matches!(self.elastic, Some(Elastic::Isotropic { .. })) {
+                return Err(Error::Invalid("creep needs isotropic elastic constants".into()));
+            }
+            if self.plastic.is_some() || self.hyperelastic.is_some() {
+                return Err(Error::Invalid("creep of a plastic or hyperelastic material is not supported yet".into()));
+            }
+            c.validate()?;
         }
         if let Some(Damage::JohnsonCook { d1, d2, d3, d4, d5 }) = self.damage {
             for (what, v) in [("D1", d1), ("D2", d2), ("D3", d3), ("D4", d4), ("D5", d5)] {
@@ -997,6 +1045,60 @@ impl Model {
     pub fn remove_material(&mut self, name: &str) -> Result<()> {
         not_in_use("material", name, self.material_users(name))?;
         remove_existing(&mut self.materials, "material", name).map(|_| ())
+    }
+}
+
+impl Model {
+    /// The warnings of a procedure that takes no creep: one per creeping material a section uses.
+    pub fn creep_left_out(&self) -> Vec<String> {
+        let used: std::collections::BTreeSet<&str> = self.sections().values().map(|s| s.material.as_str()).collect();
+        used.into_iter()
+            .filter(|name| self.material(name).is_some_and(|m| m.creep.is_some()))
+            .map(|name| format!("material `{name}`: it does not creep in this step (creep acts in nonlinear static steps with a duration)"))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod creep_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn alloy(creep: serde_json::Value) -> Material {
+        serde_json::from_value(json!({"elastic": {"type": "isotropic", "young": 1.0e11, "poisson": 0.3}, "creep": creep})).unwrap()
+    }
+
+    #[test]
+    fn a_creep_law_round_trips_and_hostile_constants_are_refused() {
+        let law = |stress: f64, rate: f64, n: f64| json!({"type": "norton", "reference_stress": stress, "reference_rate": rate, "exponent": n});
+        let good = alloy(law(1.0e8, 1.0e-5, 1.0));
+        good.validate().unwrap();
+        assert_eq!(serde_json::from_value::<Material>(serde_json::to_value(&good).unwrap()).unwrap(), good);
+        assert!(serde_json::to_value(Material { creep: None, ..good.clone() }).unwrap().get("creep").is_none());
+        // A rate of zero is a material that does not creep.
+        alloy(law(1.0e8, 0.0, 4.0)).validate().unwrap();
+        for bad in [law(0.0, 1e-5, 1.0), law(-1e8, 1e-5, 1.0), law(1e8, -1e-5, 1.0), law(1e8, 1e-5, 0.5), law(1e8, 1e-5, 1e3)] {
+            assert!(alloy(bad.clone()).validate().is_err(), "{bad}");
+        }
+        for rate in [f64::NAN, f64::INFINITY] {
+            assert!(Creep::Norton { reference_stress: 1e8, reference_rate: rate, exponent: 1.0 }.validate().is_err());
+        }
+        let plastic = Some(Plastic::Bilinear { yield_stress: 2e8, hardening_modulus: 0.0, hardening: Hardening::Isotropic });
+        assert!(Material { plastic, ..good.clone() }.validate().is_err());
+        assert!(Material { hyperelastic: Some(Hyperelastic::NeoHookean {}), ..good.clone() }.validate().is_err());
+        assert!(Material { elastic: None, density: Some(1.0), ..good }.validate().is_err());
+    }
+
+    #[test]
+    fn a_step_duration_is_a_positive_time() {
+        use crate::{ArcLength, NonlinearStatic};
+        let step = |duration: Option<f64>, creep_tolerance: Option<f64>| NonlinearStatic { duration, creep_tolerance, ..NonlinearStatic::default() };
+        step(Some(100.0), None).validate().unwrap();
+        step(Some(100.0), Some(1e-5)).validate().unwrap();
+        for bad in [step(Some(0.0), None), step(Some(-1.0), None), step(Some(f64::NAN), None), step(None, Some(1e-5)), step(Some(1.0), Some(0.0))] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
+        assert!(NonlinearStatic { arc_length: Some(ArcLength::default()), ..step(Some(1.0), None) }.validate().is_err());
     }
 }
 

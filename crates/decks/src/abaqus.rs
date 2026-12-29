@@ -530,6 +530,9 @@ fn check_expressible(model: &Model) -> Result<()> {
                     step.name
                 ));
             }
+            if n.duration.is_some() {
+                bad.insert(format!("step `{}`: a duration, over which materials creep (Abaqus's visco procedure; not written yet)", step.name));
+            }
             if let Some(load) = n.load_paths.keys().next() {
                 bad.insert(format!("step `{}`: load `{load}`'s own load path (it would be an amplitude on the load; not written yet)", step.name));
             }

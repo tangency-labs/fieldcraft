@@ -14,7 +14,7 @@ use fieldcraft_io::zarr::array::{Array, write_array};
 use fieldcraft_model::ElementKind;
 use fieldcraft_solver::analysis::{ElementStress, PointResult, StaticResult, Stats};
 use fieldcraft_solver::contact::{Committed, ContactResult, Status};
-use fieldcraft_solver::nonlinear::{CriticalKind, CriticalPoint, EndState, Frame, History, Increment, Iteration, PointFrame};
+use fieldcraft_solver::nonlinear::{CreepHistory, CriticalKind, CriticalPoint, EndState, Frame, History, Increment, Iteration, PointFrame};
 use serde_json::json;
 
 const BUDGET: u64 = 1 << 30;
@@ -241,6 +241,13 @@ fn history() -> History {
         iterations: 5,
         critical_points: vec![CriticalPoint { kind: CriticalKind::Limit, increment: 4, load_factor: 0.75, negative_before: 0, negative_after: 1 }],
         end_state,
+        creep: Some(Box::new(CreepHistory {
+            times: vec![0.0, 50.0, 100.0],
+            strain: vec![vec![0.0; 3], vec![1e-4, 2e-4, 3e-4], Vec::new()],
+            end_strain: vec![2e-4, 4e-4, 6e-4],
+            end_points: vec![vec![2e-4, 6e-4], Vec::new()],
+            error: 1e-6,
+        })),
     }
 }
 
@@ -381,6 +388,12 @@ fn slipping_flag_out_of_range_is_refused() -> Result<(), Error> {
 
 /// The table arrays of the nonlinear result (end-of-step and frame contacts included), by path under the step.
 const NONLINEAR_ARRAYS: &[&str] = &[
+    "creep_strain",
+    "tables/creep/time",
+    "tables/creep/strain_offsets",
+    "tables/creep/strain_values",
+    "tables/elements/creep_strain_offsets",
+    "tables/elements/creep_strain_values",
     "end_state_temperature_weights",
     "end_state_temperature_offsets",
     "tables/increments/number",

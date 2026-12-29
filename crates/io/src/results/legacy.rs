@@ -216,6 +216,7 @@ impl Static {
             iterations: h.iterations,
             critical_points: h.critical_points,
             end_state: h.end_state,
+            creep: None,
         });
         StaticResult {
             step,

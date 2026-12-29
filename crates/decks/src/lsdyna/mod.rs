@@ -342,6 +342,9 @@ fn plan<'a>(model: &'a Model, r: &Resolved) -> Result<Plan<'a>> {
             refused.insert(format!("step `{}`: explicit dynamic steps (this writer writes implicit analyses so far)", step.name));
         }
         if let Procedure::NonlinearStatic(n) = &step.procedure {
+            if n.duration.is_some() {
+                refused.insert(format!("step `{}`: a duration, over which materials creep (LS-DYNA's creep materials; not written yet)", step.name));
+            }
             if let Some(load) = n.load_paths.keys().next() {
                 refused.insert(format!("step `{}`: load `{load}`'s own load path (a load curve per load; not written yet)", step.name));
             }

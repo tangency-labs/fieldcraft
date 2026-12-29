@@ -105,6 +105,17 @@
 //! heating act in explicit dynamics only, with a warning. Results add the equivalent plastic
 //! strain at the integration points.
 //!
+//! **Creep** (`Material::creep`, [`fieldcraft_fem::creep`]): a step with a `duration` runs in physical
+//! time, the step fraction times the duration, apart from the load factor. An increment from
+//! fraction t₀ to t₁ advances the creep strain by backward Euler over (t₁ − t₀) times the duration,
+//! at small strain; without a duration a step is instantaneous and creep strains stay as they
+//! were, so a load applied by one step and held by the next (`continues_from`) is the classical
+//! creep or relaxation test. The creep strain is history like the plastic strain: committed when
+//! an increment converges, carried into a continued step. The largest estimate of the local
+//! integration error over the points, ½ Δt |ε̇ₙ₊₁ − ε̇ₙ|, is reported, and with a `creep_tolerance`
+//! an increment above it is cut back and the next one is at most the size whose estimate, which
+//! grows as Δt², meets the tolerance.
+//!
 //! **Finite-rotation kinematic couplings** ([`coupling`]): with nonlinear geometry, kinematically
 //! coupled reference points follow finite `SO(3)` rigid-body kinematics (Simo & Vu-Quoc 1986;
 //! Crisfield 1997, ch. 16), `x_s = X_r + u_r + Q_r (X_s − X_r)`, with Rodrigues exponential-map
@@ -128,6 +139,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fieldcraft_fem::constitutive::MaterialModel;
+use fieldcraft_fem::creep::Creep;
 use fieldcraft_fem::dense::Matrix;
 use fieldcraft_fem::element::{Extrapolation, ThermalStrain, extrapolation};
 use fieldcraft_fem::finite::{Kinematics, Temperature};
@@ -342,6 +354,29 @@ pub struct History {
     pub critical_points: Vec<CriticalPoint>,
     /// End state for continuing subsequent nonlinear static steps.
     pub end_state: EndState,
+    /// The times and creep strains of a step with a duration or a creeping material.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creep: Option<Box<CreepHistory>>,
+}
+
+/// The times of a nonlinear static step's frames and the equivalent creep strain along it.
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub struct CreepHistory {
+    /// The time of every frame since the start of the step, in seconds (zeros in a step without
+    /// a duration).
+    pub times: Vec<f64>,
+    /// The equivalent creep strain of every frame, averaged at the nodes as
+    /// [`StaticResult::plastic_strain`] is over the creeping elements, per node in
+    /// [`StaticResult::nodes`] order; empty for a frame past [`MAX_FIELD_VALUES`] and when no
+    /// element creeps.
+    pub strain: Vec<Vec<f64>>,
+    /// The same at the end of the step; empty when no element creeps.
+    pub end_strain: Vec<f64>,
+    /// At the end of the step at the integration points, per element in
+    /// [`StaticResult::elements`] order (empty for an element that does not creep).
+    pub end_points: Vec<Vec<f64>>,
+    /// The largest estimated integration error of an increment (a creep strain).
+    pub error: f64,
 }
 
 impl History {
@@ -352,6 +387,23 @@ impl History {
         k.checked_add(1) == Some(self.frames.len())
             && self.increments.iter().filter(|i| i.converged).count().checked_add(1) == Some(self.frames.len())
             && self.frames.get(k).is_some_and(|f| f.displacement == displacement)
+    }
+
+    /// The time of every frame of a step with a duration.
+    pub fn times(&self) -> Option<&[f64]> {
+        self.creep.as_ref().map(|c| c.times.as_slice()).filter(|t| t.iter().any(|t| *t > 0.0))
+    }
+
+    /// The nodal equivalent creep strain of frame `k`, or at the end of the step (`None`), when
+    /// it was kept.
+    pub fn creep_strain(&self, k: Option<usize>) -> Option<&[f64]> {
+        let c = self.creep.as_ref()?;
+        match k {
+            Some(k) => c.strain.get(k),
+            None => Some(&c.end_strain),
+        }
+        .map(Vec::as_slice)
+        .filter(|s| !s.is_empty())
     }
 
     /// The load factor of every frame.
@@ -1063,6 +1115,8 @@ struct Run<'a> {
     augmentations: usize,
     /// The augmentation being solved in the current increment.
     augmentation: usize,
+    /// The time of the last converged increment since the start of the step.
+    time: f64,
     /// The largest force and moment of the converged states (contact's scales,
     /// [`Run::residual`]).
     converged_scale: f64,
@@ -1078,6 +1132,30 @@ struct Converged {
 }
 
 impl Run<'_> {
+    /// The time the evaluations advance the creeping materials by from the committed state.
+    fn set_time_increment(&mut self, dt: f64) {
+        self.problem.materials.iter_mut().for_each(|m| m.set_time_increment(dt));
+    }
+
+    /// The largest estimated integration error of the creep strain over the increment `dt` from
+    /// the committed state to `evaluation` ([`Creep::error`]).
+    fn creep_error(&self, evaluation: &Evaluation, dt: f64) -> Result<f64> {
+        let mut largest = 0.0f64;
+        for ((el, material), (old, new)) in
+            self.problem.mesh.elements.iter().zip(&self.problem.materials).zip(self.committed.iter().zip(&evaluation.history))
+        {
+            if !matches!(material, MaterialModel::Creep { .. }) {
+                continue;
+            }
+            let (kernel, len) = (el.kernel()?, material.history_len().max(1));
+            let (old, new) = (kernel.points_history(material, old), kernel.points_history(material, new));
+            for (a, b) in old.chunks(len).zip(new.chunks(len)) {
+                largest = largest.max(Creep::error(dt, a, b));
+            }
+        }
+        Ok(largest)
+    }
+
     /// Commit a fully converged load-control increment, after its contact augmentations.
     fn commit_increment(&mut self, state: &NonlinearState, lambda: f64, evaluation: &Evaluation) {
         self.committed.clone_from(&evaluation.history);
@@ -1548,6 +1626,7 @@ fn check_supported(
         return Err(at(format!("centrifugal loads (load `{name}`), which depend on the deformed position")));
     }
     plasticity(model, step, warnings)?;
+    creep(model, step, settings, warnings)?;
     if settings.nonlinear_geometry && !mesh.generalized.is_empty() {
         let is_gps = |element: u32| mesh.element(element).is_some_and(|e| e.reference.is_some());
         if let Some(name) = step.loads.iter().find(|n| match model.load(n) {
@@ -1609,6 +1688,33 @@ fn plasticity(model: &Model, step: &Step, warnings: &mut Vec<String>) -> Result<
         }
         if m.plastic.is_some() && (m.damage.is_some() || m.erosion.is_some()) {
             warnings.push(format!("material `{name}`: damage and erosion act in explicit dynamics; this static step leaves them out"));
+        }
+    }
+    Ok(())
+}
+
+/// Refuse the creep a nonlinear step cannot take yet, and warn about what it leaves out, for the
+/// materials of the solid and 2D sections.
+fn creep(model: &Model, step: &Step, settings: &NonlinearStatic, warnings: &mut Vec<String>) -> Result<()> {
+    let used: BTreeSet<&str> = model
+        .sections()
+        .values()
+        .filter(|s| matches!(s.kind, SectionKind::Solid {}) || s.kind.is_continuum_2d())
+        .map(|s| s.material.as_str())
+        .filter(|name| model.material(name).is_some_and(|m| m.creep.is_some()))
+        .collect();
+    let heated = step.boundary_conditions.iter().any(|b| model.boundary_conditions().get(b).is_some_and(BoundaryCondition::is_thermal))
+        || step.loads.iter().any(|l| model.load(l).is_some_and(|l| l.is_thermal() || l.is_temperature()));
+    for name in used {
+        if settings.duration.is_none() {
+            warnings.push(format!("material `{name}`: it does not creep in step `{}`, which has no duration (it is instantaneous)", step.name));
+        } else if settings.nonlinear_geometry {
+            return Err(Error::NotSupported(format!(
+                "creep (material `{name}`) with nonlinear geometry (step `{}`): the creep law is integrated at small strain; set nonlinear_geometry to false",
+                step.name
+            )));
+        } else if heated {
+            warnings.push(format!("material `{name}`: its creep constants do not follow the temperatures of step `{}`", step.name));
         }
     }
     Ok(())
@@ -1916,9 +2022,11 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
     let materials: Vec<MaterialModel> = mesh
         .elements
         .iter()
-        .map(|e| match &e.plastic {
-            Some(j2) => MaterialModel::Plastic(j2.clone()),
-            None => MaterialModel::from_elasticity(&e.d, e.hyperelastic.as_ref()),
+        .map(|e| match (&e.plastic, &e.creep) {
+            (Some(j2), _) => MaterialModel::Plastic(j2.clone()),
+            // With no time increment until an increment sets one: elastic.
+            (None, Some(law)) if !settings.nonlinear_geometry => MaterialModel::Creep { law: law.clone(), dt: 0.0 },
+            (None, _) => MaterialModel::from_elasticity(&e.d, e.hyperelastic.as_ref()),
         })
         .collect();
     let setup = Setup { model, resolved: &resolved, mesh: &mesh, step, sector: None };
@@ -2036,7 +2144,9 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
         .sum();
     let frame_plastic = step.output.contains(&OutputVariable::PlasticStrain) && plastic_points > 0;
     let plastic_values = if frame_plastic { mesh.labels.len() + plastic_points } else { 0 };
-    let fields = stress_values + plastic_values + problem.contacts.iter().map(|c| CONTACT_FRAME_VALUES * c.nodes.len()).sum::<usize>();
+    let creeps = problem.materials.iter().any(|m| matches!(m, MaterialModel::Creep { .. }));
+    let creep_values = if creeps { mesh.labels.len() } else { 0 };
+    let fields = stress_values + plastic_values + creep_values + problem.contacts.iter().map(|c| CONTACT_FRAME_VALUES * c.nodes.len()).sum::<usize>();
     let (init_scale, init_moment) = if let Some(es) = prev_state {
         let (ef, em) = norm_inf_split(&es.external, &rotation);
         let (inf, inm) = norm_inf_split(&es.internal, &rotation);
@@ -2053,6 +2163,7 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
         values: 3 * mesh.labels.len(),
         frame_stress,
         frame_plastic,
+        creeps,
         fields,
     };
     let mut run = Run {
@@ -2076,11 +2187,12 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
         band: 0.0,
         augmentations: 0,
         augmentation: 0,
+        time: 0.0,
         converged_scale: init_scale,
         converged_moment: init_moment,
     };
 
-    let mut history = History::default();
+    let mut history = History { creep: (creeps || settings.duration.is_some()).then(Box::default), ..History::default() };
     recorder.push(&run, &mut history, 0.0, &start_u, &run.couplings_committed, &undeformed, false, &mut warnings)?;
     drop(undeformed);
     let (state, lambda, last) = if let Some(arc) = &settings.arc_length {
@@ -2114,6 +2226,9 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
             let (target, this) = if size >= remaining * (1.0 - SAME_TIME) { (turn, remaining) } else { (t + size, size) };
             let target_lambda = settings.load_factor(target);
             let change = if settings.load_path.is_some() { target_lambda - lambda } else { this };
+            // The time over the increment: what the creeping materials flow for.
+            let dt = settings.duration.map_or(0.0, |d| (target - t) * d);
+            run.set_time_increment(dt);
             let mut iterations = Vec::new();
             let number = history.increments.len() + 1;
             // Linear extrapolation of the last converged increment's free motion, in proportion to
@@ -2136,12 +2251,23 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
             run.augmentation = 0;
             let solved = run
                 .increment(&state, predictor.as_ref(), predicted_energy, target_lambda, change.abs(), &mut iterations)
-                .and_then(|c| run.augment(c, &state, target_lambda, change.abs(), &mut iterations, &mut augmentations, &mut warnings));
+                .and_then(|c| run.augment(c, &state, target_lambda, change.abs(), &mut iterations, &mut augmentations, &mut warnings))
+                .and_then(|c| {
+                    let error = if creeps && dt > 0.0 { run.creep_error(&c.evaluation, dt)? } else { 0.0 };
+                    match settings.creep_tolerance {
+                        Some(tol) if error > tol => Err(Failure::Cutback(format!(
+                            "the creep strain's integration error is estimated at {error:.2e}, above the step's creep tolerance {tol:.2e}"
+                        ))),
+                        _ => Ok((c, error)),
+                    }
+                });
+            // The committed state is recovered as it is, without flowing again.
+            run.set_time_increment(0.0);
             if solved.is_err() {
                 run.contact = saved;
             }
             match solved {
-                Ok(c) => {
+                Ok((c, creep_error)) => {
                     // Loads with their own paths turn at their points independently: no
                     // extrapolation across one.
                     previous = (settings.load_paths.is_empty() || target != turn).then(|| (run.problem.diff_state(&state, &c.state), change));
@@ -2159,6 +2285,10 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
                         augmentations,
                     });
                     (t, lambda) = (target, target_lambda);
+                    run.time = settings.duration.map_or(0.0, |d| t * d);
+                    if let Some(h) = history.creep.as_mut() {
+                        h.error = h.error.max(creep_error);
+                    }
                     state = c.state;
                     run.problem.couplings.sync_reduction(&state.couplings, &mut run.problem.red);
                     let u = run.problem.expand_state(&state, lambda);
@@ -2170,6 +2300,12 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
                         size *= GROWTH;
                     } else if count > SLOW_ITERATIONS {
                         size *= SHRINK;
+                    }
+                    // The estimate grows as the square of the increment.
+                    if let Some(tol) = settings.creep_tolerance
+                        && creep_error > 0.0
+                    {
+                        size = size.min(this * (tol / creep_error).sqrt());
                     }
                     size = size.clamp(settings.min_increment, settings.max_increment);
                 }
@@ -2224,6 +2360,9 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
             "follower pressure: the skew part of its load stiffness ({a:.1e} of it, over the free degrees of freedom) is left out of the tangent; the solution is exact, Newton may converge more slowly"
         ));
     }
+    if creeps && let Some(h) = history.creep.as_mut() {
+        (h.end_points, h.end_strain) = equivalent_strains(&mesh, &run.problem, &run.committed, MaterialModel::creep_strain)?;
+    }
     let follower_mags: BTreeMap<String, f64> = run
         .problem
         .followers
@@ -2274,6 +2413,8 @@ struct FrameRecorder {
     values: usize,
     frame_stress: bool,
     frame_plastic: bool,
+    /// Whether an element creeps.
+    creeps: bool,
     fields: usize,
 }
 
@@ -2334,7 +2475,7 @@ impl FrameRecorder {
             point_motion.into_iter().zip(point_reaction).map(|(displacement, reaction)| PointFrame { displacement, reaction }).collect();
         if !self.fields_full && self.field_values.saturating_add(self.fields) > MAX_FIELD_VALUES {
             warnings.push(format!(
-                "the frames keep their stress, plastic strain and contact fields up to the one before load factor {lambda}: the step keeps at most {MAX_FIELD_VALUES} field values"
+                "the frames keep their stress, plastic strain, creep strain and contact fields up to the one before load factor {lambda}: the step keeps at most {MAX_FIELD_VALUES} field values"
             ));
             self.fields_full = true;
         }
@@ -2365,6 +2506,14 @@ impl FrameRecorder {
             plastic_strain,
             element_plastic_strain,
         });
+        if let Some(c) = history.creep.as_mut() {
+            c.times.push(run.time);
+            c.strain.push(if self.creeps && !self.fields_full {
+                equivalent_strains(mesh, &run.problem, &at.history, MaterialModel::creep_strain)?.1
+            } else {
+                Vec::new()
+            });
+        }
         Ok(())
     }
 }
@@ -2510,24 +2659,36 @@ fn stresses(mesh: &Mesh, problem: &Problem, u: &[f64], displacement: &[[f64; 3]]
 /// (empty when no element is plastic). Only the history is read, so a frame that keeps the
 /// plastic strain without the stress costs no stress recovery.
 fn plastic_strains(mesh: &Mesh, problem: &Problem, committed: &[Vec<f64>]) -> Result<(Vec<Vec<f64>>, Vec<f64>)> {
+    equivalent_strains(mesh, problem, committed, MaterialModel::plastic_strain)
+}
+
+/// An equivalent inelastic strain of the material history, `read` from a point's values (`None`
+/// for a material without it), as [`plastic_strains`] says.
+fn equivalent_strains(
+    mesh: &Mesh,
+    problem: &Problem,
+    committed: &[Vec<f64>],
+    read: impl Fn(&MaterialModel, &[f64]) -> Option<f64>,
+) -> Result<(Vec<Vec<f64>>, Vec<f64>)> {
     let mut extrapolations = Extrapolations::default();
     let mut at_points = Vec::with_capacity(mesh.elements.len());
     let mut nodal = NodalAverage::new(mesh.labels.len());
     for (i, el) in mesh.elements.iter().enumerate() {
         let material = problem.materials.get(i).ok_or_else(|| Error::Internal("element material".into()))?;
         let len = material.history_len();
-        if !matches!(material, MaterialModel::Plastic(_)) || len == 0 {
+        // The virgin values tell whether the material has this strain at all.
+        if len == 0 || read(material, &[]).is_none() {
             at_points.push(Vec::new());
             continue;
         }
         let kernel = el.kernel()?;
         let history = committed.get(i).map(Vec::as_slice).unwrap_or_default();
-        let values: Vec<f64> = kernel.points_history(material, history).chunks(len).filter_map(|h| material.plastic_strain(h)).collect();
+        let values: Vec<f64> = kernel.points_history(material, history).chunks(len).filter_map(|h| read(material, h)).collect();
         let x = extrapolations.of(kernel.ty(), kernel.rule(), el.label)?;
         // One value per integration point, as the stresses.
         if values.len() != x.points {
             return Err(Error::Internal(format!(
-                "element {}: {} equivalent plastic strains for the {} integration points its extrapolation takes",
+                "element {}: {} equivalent inelastic strains for the {} integration points its extrapolation takes",
                 el.label,
                 values.len(),
                 x.points
@@ -3037,6 +3198,7 @@ mod tests {
             band: 0.0,
             augmentations: 0,
             augmentation: 0,
+            time: 0.0,
             converged_scale: 0.0,
             converged_moment: 0.0,
         };
