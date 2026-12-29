@@ -2115,6 +2115,47 @@ mod tests {
         assert_eq!(again.value["expected"]["agrees"], true);
     }
 
+    /// The piezoelectric solve runs off the window thread from its form too, and its job brings back only the reply.
+    #[test]
+    fn a_piezoelectric_solve_from_its_form_is_a_job() {
+        assert!(crate::files::is_long("solve.piezoelectric"));
+        let mut s = fieldcraft_engine::Session::default();
+        let corners = json!([[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0], [0, 0, 1], [10, 0, 1], [10, 10, 1], [0, 10, 1]]);
+        s.execute("mesh.block", &json!({"body": "Plate", "kind": "hex8", "corners": corners, "divisions": [2, 2, 1]})).unwrap();
+        let at = |s: &fieldcraft_engine::Session, top: bool| -> Vec<u32> {
+            s.model.nodes().iter().filter(|(_, n)| (n.xyz[2] > 0.0005) == top).map(|(l, _)| *l).collect()
+        };
+        let (bottom, top) = (at(&s, false), at(&s, true));
+        let elements: Vec<u32> = s.model.elements().keys().copied().collect();
+        for (command, params) in [
+            ("model.set.create", json!({"name": "plate", "elements": elements})),
+            ("model.set.create", json!({"name": "bottom", "nodes": bottom})),
+            ("model.set.create", json!({"name": "top", "nodes": top})),
+            ("model.material.create", json!({"name": "Ceramic", "elastic": {"type": "isotropic", "young": "60 GPa", "poisson": 0.3}})),
+            ("model.section.create", json!({"name": "Plate", "set": "plate", "material": "Ceramic", "kind": {"type": "solid"}})),
+            ("model.boundary_condition.create", json!({"name": "held", "type": "fixed", "target": {"set": "bottom"}})),
+            ("model.step.create", json!({"name": "Hold", "procedure": {"type": "static"}, "boundary_conditions": ["held"]})),
+        ] {
+            s.execute(command, &params).unwrap();
+        }
+        let mut app = ModelApp::new(s);
+        let before = app.session.model.clone();
+        app.open_form(
+            "solve.piezoelectric",
+            json!({
+                "regions": [{"set": "plate", "poling": [0, 0, 1], "d31": -170e-12, "d33": 370e-12, "d15": 580e-12,
+                    "permittivity_across": 1700, "permittivity_along": 1800}],
+                "electrodes": [{"set": "bottom", "voltage": 0}, {"set": "top", "voltage": 200}],
+            }),
+        );
+        app.submit_dialog();
+        assert_eq!(app.loading.as_ref().unwrap().command, "solve.piezoelectric");
+        app.wait_loaded();
+        let reply = app.reply.as_ref().expect("the reply is open");
+        assert!(reply.value["electrodes"][1]["charge"].as_f64().unwrap() > 0.0, "{}", reply.value);
+        assert!(app.session.model == before);
+    }
+
     /// Mass Properties shows the numbers with their units, whether the expected mass is met, what is
     /// not counted, and a table each for the sections and the point masses.
     #[test]
