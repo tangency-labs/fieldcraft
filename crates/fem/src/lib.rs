@@ -40,6 +40,7 @@
 //!   their curl–curl and mass matrices (docs/rfc/0001-electromagnetics.md);
 //! - [`fatigue`]: stress-life (S-N) fatigue at a material point: signed stress measures, rainflow
 //!   counting, mean stress corrections, Palmgren–Miner damage;
+//! - [`crack_growth`]: fatigue crack growth by Paris's law on published stress intensity equations;
 //! - [`heat`]: heat conduction (conductivity, capacity, sources, surface flux and convection,
 //!   heat flux); thermal strain loads and stresses are in [`element`];
 //! - [`magnetostatic`]: 2D magnetostatics (reluctivity, current, magnetization, \(\mathbf{B}=\nabla\times A_z\),
@@ -74,6 +75,7 @@ pub mod beam;
 pub mod beam3;
 pub mod constitutive;
 pub mod contact;
+pub mod crack_growth;
 pub mod dense;
 pub mod dof;
 pub mod dual;
