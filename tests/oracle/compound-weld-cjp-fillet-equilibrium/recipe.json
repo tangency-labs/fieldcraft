@@ -1,0 +1,17 @@
+[
+ {"command": "model.units", "params": {"system": "mm-t-s-N-MPa"}},
+ {"command": "mesh.block", "params": {"body": "Joint", "kind": "hex20", "divisions": [4,2,2], "corners": [[0,0,0],[12.7,0,0],[12.7,12,0],[0,12,0],[0,0,6.35],[12.7,0,6.35],[12.7,12,6.35],[0,12,6.35]], "faces": {"6": "held", "4": "end"}}},
+ {"command": "mesh.block", "params": {"body": "Joint", "kind": "hex20", "divisions": [4,2,1], "corners": [[0,0,-3.175],[12.7,0,-3.175],[12.7,12,-3.175],[0,12,-3.175],[0,0,0],[12.7,0,0],[12.7,12,0],[0,12,0]], "faces": {"6": "held", "4": "end"}}},
+ {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Joint"}]}},
+ {"command": "model.set.create", "params": {"name": "held", "geometry": [{"body": "Joint", "face": "held"}]}},
+ {"command": "model.set.create", "params": {"name": "end", "geometry": [{"body": "Joint", "face": "end"}]}},
+ {"command": "model.material.create", "params": {"name": "Mat", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0}}},
+ {"command": "model.section.create", "params": {"name": "Weld", "set": "all", "material": "Mat", "kind": {"type": "solid"}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "fix", "type": "fixed", "target": {"set": "held"}}},
+ {"command": "model.reference_point.create", "params": {"name": "RP", "xyz": [12.7,6,1.5875]}},
+ {"command": "model.coupling.create", "params": {"name": "plate", "reference_point": "RP", "set": "end", "kind": "kinematic"}},
+ {"command": "model.load.create", "params": {"name": "pull", "type": "force", "target": {"reference_point": "RP"}, "vector": [1143,0,0]}},
+ {"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": "static"}, "boundary_conditions": ["fix"], "loads": ["pull"]}},
+ {"command": "solve.static", "params": {"step": "Load"}},
+ {"command": "results.weld.compound", "params": {"step": "Load", "groove": {"root_start": [6.35,12,0], "root_end": [6.35,0,0], "face_end": [6.35,12,6.35]}, "fillets": [{"name": "Back", "root_start": [6.35,0,0], "root_end": [6.35,12,0], "throat_end": [9.525,0,-3.175]}]}, "id": "joint"}
+]

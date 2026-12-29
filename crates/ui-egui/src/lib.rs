@@ -5227,6 +5227,28 @@ mod tests {
         assert!(app.reply.is_none(), "the viewport shows it");
     }
 
+    #[test]
+    fn compound_weld_form_shows_the_governing_check_and_named_shares() {
+        let mut app = ModelApp::new(crate::results::tests::solved_cantilever());
+        app.start("results.weld.compound").unwrap();
+        app.dialog.as_mut().unwrap().text = json!({
+            "step":"Load",
+            "groove":{"root_start":[52.5,5,5],"root_end":[52.5,0,5],"face_end":[52.5,5,20]},
+            "fillets":[{"name":"Back","root_start":[52.5,0,5],"root_end":[52.5,5,5],"throat_end":[55,0,0]}],
+            "allowables":{"fillet_equivalent":120}
+        })
+        .to_string();
+        app.run_dialog().unwrap();
+        let reply = app.reply.as_ref().unwrap();
+        assert_eq!(reply.command, "results.weld.compound");
+        assert_eq!(reply.value["governing"]["part"], "Back");
+        assert!(reply::summary(&reply.command, &reply.value).contains("Back equivalent governs"));
+        let texts = reply::tests::shown_texts(&mut app);
+        for label in ["Groove", "Back", "Governing check", "Peak surface", "Peak equivalent", "Stations"] {
+            assert!(texts.iter().any(|s| s.eq_ignore_ascii_case(label)), "{label} in {texts:?}");
+        }
+    }
+
     /// Check Model and the Step Table open their readable view in the context panel, which
     /// follows the model as it changes.
     #[test]

@@ -121,6 +121,15 @@ pub fn known(command: &str, v: &Value, units: &DisplaySystem) -> Option<String> 
             Some(h) => format!("{held}; {}", h.trim_end_matches(" (details in the panel)")),
             None => held,
         }),
+        "results.weld.compound" => {
+            let force = with_unit(number(v["resultant_force"].as_f64()?), v["units"]["force"].as_str());
+            let g = &v["governing"];
+            Some(if let (Some(part), Some(check), Some(ratio)) = (g["part"].as_str(), g["check"].as_str(), g["utilisation"].as_f64()) {
+                format!("Resultant {force}, {part} {check} governs at {}% utilisation", number(100.0 * ratio))
+            } else {
+                format!("Resultant {force} across the groove and {}", plural(count("fillets") as u64, "fillet"))
+            })
+        }
         "results.reactions" => serde_json::from_value::<Vec<f64>>(v["total"]["force"].clone())
             .ok()
             .map(|f| format!("total reaction force ({})", with_unit(components(&f, 0.0), unit(Quantity::Force, Some(units)).as_deref()))),
@@ -353,6 +362,7 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
                 solve_summary(ui, t, &reply.value, units, &face);
             }
             "model.activity" => activity(ui, t, &reply.value),
+            "results.weld.compound" => compound_panel(ui, t, &reply.value),
             "geometry.bodies" => bodies(ui, t, &reply.value, app.session.units(), &mut acts),
             "mesh.quality" => quality(ui, t, &reply.value, app.session.units(), &mut acts),
             "mesh.check.duplicates" => duplicates(ui, t, &reply.value),
@@ -1408,6 +1418,65 @@ fn finding(key: &str, item: &Value, length: &dyn Fn(f64) -> String, tolerance: f
     }
 }
 
+/// Pair shares with names. Keep each station expandable so even the groove's
+/// full linearisation fits in the narrow results panel.
+fn compound_panel(ui: &mut egui::Ui, t: &Tokens, v: &Value) {
+    let id = egui::Id::unique("fc_compound");
+    let share = |x: Option<&Value>| x.and_then(Value::as_f64).map_or_else(|| "—".into(), |r| format!("{}%", number(100.0 * r)));
+    let mut rows = vec![vec!["Groove".into(), share(v.get("groove_area_share")), share(v.get("groove_force_share"))]];
+    let fillets = v["fillets"].as_array().map(Vec::as_slice).unwrap_or_default();
+    for (i, f) in fillets.iter().enumerate() {
+        rows.push(vec![f["name"].as_str().unwrap_or_default().into(), share(v["fillet_area_shares"].get(i)), share(v["fillet_force_shares"].get(i))]);
+    }
+    text_table(ui, "fc_compound_shares", &["Part", "Area", "Force"], &rows);
+    if v["governing"].is_object() {
+        kit::section(ui, id.with("governing"), "Governing check", true, |ui| value(ui, t, id, &v["governing"], 1));
+    }
+    let length = v["units"]["length"].as_str().unwrap_or_default();
+    let pressure = v["units"]["pressure"].as_str();
+    for (i, part) in std::iter::once(&v["groove"]).chain(fillets).enumerate() {
+        let id = id.with(i);
+        let title = part["name"].as_str().unwrap_or("Groove");
+        kit::section(ui, id, title, true, |ui| {
+            let peak = &part["peak"];
+            for (label, key, unit) in [
+                ("Peak membrane", "membrane_normal_abs", pressure),
+                ("Peak bending", "bending_normal_abs", pressure),
+                ("Peak surface", "surface_normal_abs", pressure),
+                ("Peak shear", "shear", pressure),
+                ("Maximum km", "magnification_km", None),
+                ("Effective km", "magnification_km_eff", None),
+                ("Peak shear", "resultant_shear", pressure),
+                ("Peak equivalent", "directional_equivalent", pressure),
+                ("Peak normal", "normal_abs", pressure),
+            ] {
+                let Some(stress) = peak[key].as_f64() else { continue };
+                let at = &peak[format!("{key}_s")];
+                let text = format!("{} at {} {length}", with_unit(number(stress), unit), inline(at).unwrap_or_default());
+                kit::row(ui, label, |ui| ui.add(egui::Label::new(text).wrap()));
+            }
+            if part["checks"].as_object().is_some_and(|o| !o.is_empty()) {
+                kit::section(ui, id.with("checks"), "Checks", false, |ui| value(ui, t, id.with("checks"), &part["checks"], 1));
+            }
+            kit::section(ui, id.with("details"), "Section and forces", false, |ui| {
+                let details = part.as_object().into_iter().flatten().filter(|(k, _)| !matches!(k.as_str(), "stations" | "checks" | "peak" | "name"));
+                value(ui, t, id, &Value::Object(details.map(|(k, x)| (k.clone(), x.clone())).collect()), 1);
+            });
+            kit::section(ui, id.with("stations"), "Stations", false, |ui| {
+                for (j, row) in part["stations"].as_array().into_iter().flatten().enumerate() {
+                    let title = format!("s = {} {length}", inline(&row["s"]).unwrap_or_default());
+                    kit::section(ui, id.with(j), &title, false, |ui| value(ui, t, id.with(j), row, 1));
+                }
+            });
+        });
+    }
+    kit::section(ui, id.with("joint"), "Joint and units", false, |ui| {
+        let joint =
+            v.as_object().into_iter().flatten().filter(|(k, _)| !matches!(k.as_str(), "groove" | "fillets" | "governing") && !k.contains("share"));
+        value(ui, t, id, &Value::Object(joint.map(|(k, x)| (k.clone(), x.clone())).collect()), 1);
+    });
+}
+
 /// A reply key as a row label, in sentence case: `shell_free_edges` → "Shell free edges".
 fn key_label(key: &str) -> String {
     let words = key.replace('_', " ");
@@ -1526,7 +1595,7 @@ fn frequency_in(value: f64, units: Option<&DisplaySystem>) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use serde_json::json;
 
     use super::*;
@@ -1782,7 +1851,7 @@ mod tests {
     }
 
     /// The reply shown in a panel high enough for all of it: every text it draws.
-    fn shown_texts(app: &mut ModelApp) -> Vec<String> {
+    pub(crate) fn shown_texts(app: &mut ModelApp) -> Vec<String> {
         let t = Tokens::get(false);
         let ctx = egui::Context::default();
         let mut texts = Vec::new();

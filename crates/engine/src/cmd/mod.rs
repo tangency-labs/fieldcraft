@@ -85,6 +85,7 @@ pub mod update;
 pub(crate) mod view;
 pub(crate) mod views;
 mod virtual_faces;
+mod weld_compound;
 pub mod xy;
 
 use crate::schema::ProblemKind;
@@ -357,6 +358,7 @@ pub static ALL: &[CommandSpec] = &[
     xy::XY,
     path::PATH,
     linearize::LINEARIZE,
+    weld_compound::WELD_COMPOUND,
     difference::DIFFERENCE,
     fatigue::REPORT,
     diagnostics::CRASH_REPORTS,
