@@ -129,6 +129,31 @@ pub enum RenderFormat {
     PngSequence,
 }
 
+/// Most pictures of an illustrative cycle, and most clip frames of a timed playback.
+pub const MAX_CYCLE_SAMPLES: u32 = 1_000;
+pub const MAX_TIMED_SAMPLES: u32 = 100_000;
+
+/// Which pictures a render plays.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Playback {
+    /// The step's recorded frames one after the other, each for as long.
+    #[default]
+    Frames,
+    /// One illustrative cycle of a linear static step, a mode or a harmonic response in `samples`
+    /// pictures, the first and the last at the same point of it.
+    Cycle { samples: u32 },
+    /// The recorded frames at their own times, spread over `samples` frames of the clip: each
+    /// shows the last state recorded by then.
+    Timed { samples: u32 },
+}
+
+impl Playback {
+    fn is_frames(&self) -> bool {
+        *self == Playback::Frames
+    }
+}
+
 /// How a saved view becomes a clip (`results.export.animation`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -140,6 +165,8 @@ pub struct Render {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub step: Option<String>,
     pub frames: Frames,
+    #[serde(skip_serializing_if = "Playback::is_frames")]
+    pub playback: Playback,
     /// Frames per second of the clip.
     pub fps: u32,
     pub hold: Hold,
@@ -162,6 +189,7 @@ impl Default for Render {
             view: String::new(),
             step: None,
             frames: Frames::All,
+            playback: Playback::Frames,
             fps: 12,
             hold: Hold::default(),
             size: [1280, 720],
@@ -203,6 +231,28 @@ impl Render {
         }
         if !(1..=MAX_HOLD).contains(&self.hold.each) || !(1..=MAX_HOLD).contains(&self.hold.last) {
             return invalid(format!("render `{}`: hold.each and hold.last are 1 to {MAX_HOLD} frames", self.name));
+        }
+        match self.playback {
+            Playback::Frames => {}
+            Playback::Cycle { samples } => {
+                if !(3..=MAX_CYCLE_SAMPLES).contains(&samples) {
+                    return invalid(format!("render `{}`: a cycle has 3 to {MAX_CYCLE_SAMPLES} pictures", self.name));
+                }
+                if self.frames != Frames::All {
+                    return invalid(format!("render `{}`: a cycle plays one state, not a range of `frames`", self.name));
+                }
+            }
+            Playback::Timed { samples } => {
+                if !(2..=MAX_TIMED_SAMPLES).contains(&samples) {
+                    return invalid(format!("render `{}`: a timed playback has 2 to {MAX_TIMED_SAMPLES} clip frames", self.name));
+                }
+                if self.hold.each != 1 {
+                    return invalid(format!(
+                        "render `{}`: in a timed playback the recorded times set how long a picture shows: hold.each is 1",
+                        self.name
+                    ));
+                }
+            }
         }
         if self.size.iter().any(|s| !(MIN_SIDE..=MAX_SIDE).contains(s)) {
             return invalid(format!("render `{}`: size is [width, height], each {MIN_SIDE} to {MAX_SIDE} pixels", self.name));
@@ -266,7 +316,16 @@ mod tests {
         assert_eq!(serde_json::from_value::<Render>(v).unwrap(), r);
         let r: Render = serde_json::from_value(json!({"name": "R", "view": "V", "frames": [2, 9], "hold": {"each": 2, "last": 16}})).unwrap();
         assert_eq!(r.frames, Frames::Range([2, 9]));
+        for playback in [Playback::Cycle { samples: 5 }, Playback::Timed { samples: 48 }] {
+            let r = Render { name: "R".into(), view: "V".into(), playback, ..Render::default() };
+            r.check().unwrap();
+            assert_eq!(serde_json::from_value::<Render>(serde_json::to_value(&r).unwrap()).unwrap(), r);
+        }
+        assert!(serde_json::to_value(&r).unwrap().get("playback").is_none(), "a plain render is written as before");
         for bad in [
+            json!({"name": "R", "view": "V", "playback": {"type": "cycle"}}),
+            json!({"name": "R", "view": "V", "playback": {"type": "cycle", "samples": 5, "speed": 1}}),
+            json!({"name": "R", "view": "V", "playback": {"type": "loop"}}),
             json!({"name": "R", "view": "V", "frames": "some"}),
             json!({"name": "R", "view": "V", "format": "mp4"}),
             json!({"name": "R", "view": "V", "speed": 2}),
@@ -278,6 +337,11 @@ mod tests {
             Render { fps: 0, ..r.clone() },
             Render { fps: 1000, ..r.clone() },
             Render { size: [8, 720], ..r.clone() },
+            Render { playback: Playback::Cycle { samples: 5 }, ..r.clone() },
+            Render { playback: Playback::Cycle { samples: 2 }, frames: Frames::All, ..r.clone() },
+            Render { playback: Playback::Cycle { samples: u32::MAX }, frames: Frames::All, ..r.clone() },
+            Render { playback: Playback::Timed { samples: 48 }, ..r.clone() },
+            Render { playback: Playback::Timed { samples: 1 }, hold: Hold { each: 1, last: 1 }, ..r.clone() },
             Render { hold: Hold { each: 0, last: 1 }, ..r.clone() },
             Render { frames: Frames::Range([5, 1]), ..r.clone() },
             Render { caption: Some("a\nb".into()), ..r.clone() },

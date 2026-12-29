@@ -35,6 +35,8 @@ pub use electromagnetic::{ElectricField, MagneticField};
 pub mod harmonic;
 pub use harmonic::HarmonicField;
 
+pub mod playback;
+
 #[cfg(test)]
 mod grid_tests;
 
