@@ -569,6 +569,11 @@ pub const CHECK_BAR: &[Field] = &[
         )
         .hint("the model's load"),
 ];
+pub const CHECK_SLAB: &[Field] = &[
+    reference("step", "Step", C::Step).help("The steady heat transfer step of the slab.").req(),
+    reference("root", "Root", C::Set).help("The whole face the heat flux is counted from.").req(),
+    reference("end", "End", C::Set).help("The whole opposite face.").req(),
+];
 pub const FATIGUE_DELETE: &[Field] = &[reference("step", "Step", C::Step).help("The step whose fatigue assessment is removed.").req()];
 pub const MATERIAL_DAMAGE: &[Field] = &[
     reference("name", "Material", C::Material).help("The material to change.").req(),

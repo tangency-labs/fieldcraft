@@ -32,7 +32,7 @@ pub const BAR: CommandSpec = CommandSpec {
 };
 
 /// What acts between parts or on top of the elements anywhere in the model.
-fn connections(m: &Model) -> Vec<String> {
+pub(super) fn connections(m: &Model) -> Vec<String> {
     let mut out = Vec::new();
     let mut list = |what: &str, names: Vec<&String>| out.extend(names.into_iter().map(|n| format!("{what} `{n}` acts on the model")));
     list("coupling", m.couplings().keys().collect());
@@ -67,7 +67,7 @@ pub(super) fn along(v: [f64; 3], d: [f64; 3]) -> bool {
 }
 
 /// The name of the one material of the solid sections that cover the whole mesh.
-fn material(m: &Model) -> std::result::Result<String, String> {
+pub(super) fn material(m: &Model) -> std::result::Result<String, String> {
     let mut covered = BTreeSet::new();
     let mut found: Option<&str> = None;
     for (name, section) in m.sections() {
