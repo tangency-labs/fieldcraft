@@ -453,7 +453,7 @@ fn markers(app: &ModelApp, plot: &Plot, painter: &egui::Painter, rect: Rect, leg
     let (high, low) = (t.contour[4], t.contour[0]);
     // The Min label keeps off the Max label when the two cells are close on screen.
     for (what, (node, v), color) in [("Max", l.max, high), ("Min", l.min, low)] {
-        let Some(at) = plot.extreme_position(node).and_then(|w| crate::viewport::to_screen(app, w)) else { continue };
+        let Some(at) = extreme_drawn(app, plot, node).and_then(|w| crate::viewport::to_screen(app, w)) else { continue };
         if !rect.contains(at) || legend.is_some_and(|l| l.contains(at)) {
             continue;
         }
@@ -462,6 +462,15 @@ fn markers(app: &ModelApp, plot: &Plot, painter: &egui::Painter, rect: Rect, leg
         placed.extend(label_beside(painter, at, text, rect, legend, &placed, t));
     }
     placed
+}
+
+/// Where an extreme's marker goes: at its node, unless the section view takes that node away
+/// (the cut part is not drawn, and a marker there would float in empty space; the legend still
+/// names the node). A lattice-fluid result is drawn whole, section or not
+/// ([`crate::results::scene`]), so its markers stay.
+fn extreme_drawn(app: &ModelApp, plot: &Plot, node: u32) -> Option<fieldcraft_render::Vec3> {
+    let cut = crate::results::section_cuts(plot);
+    plot.extreme_position(node).filter(|w| !cut || app.session.section.is_none_or(|p| p.distance(*w) <= 0.0))
 }
 
 /// `results.contour`'s parameters that change one end of the legend's range (`key` `min` or
@@ -2065,6 +2074,24 @@ mod tests {
         let min = label_box(pos2(100.0, 230.0), size, bounds, Some(max));
         let probe = clear_label(pos2(102.0, 201.0), size, bounds, None, &[max, min]).expect("a free place");
         assert!(!probe.intersects(max) && !probe.intersects(min), "{probe:?} over {max:?} or {min:?}");
+    }
+
+    /// An extreme the section view cuts away has no marker: the part it is on is not drawn.
+    #[test]
+    fn extremes_cut_away_by_the_section_have_no_marker() {
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        app.run("file.sample", json!({"name": "cantilever"})).unwrap();
+        app.run("solve.run", json!({})).unwrap();
+        app.run("results.contour", json!({"field": "von_mises"})).unwrap();
+        let plot = app.plot().unwrap();
+        let node = plot.contour.as_ref().unwrap().max.0;
+        let at = extreme_drawn(&app, &plot, node).expect("drawn without a section");
+        // A plane just short of the node, taking its side away; then the other side.
+        let normal = fieldcraft_render::Vec3::X;
+        app.session.section = fieldcraft_render::section::Plane::new(at - normal * 1e-6, normal);
+        assert_eq!(extreme_drawn(&app, &plot, node), None);
+        app.session.section = fieldcraft_render::section::Plane::new(at + normal * 1e-6, normal);
+        assert!(extreme_drawn(&app, &plot, node).is_some());
     }
 
     /// A3-14: the Results rows share one control column: the drop-downs and the number fields
