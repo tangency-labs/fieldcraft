@@ -17,6 +17,8 @@ use fieldcraft_model::{ElementEdge, ElementFace, ElementKind, MAX_COORD, MAX_DEF
 
 use crate::{Error, Result};
 
+pub mod write;
+
 /// Largest file accepted, and longest individual line of text (including ignored sections).
 pub const MAX_BYTES: u64 = 256 << 20;
 const MAX_LINE: usize = 64 << 10;
@@ -48,8 +50,22 @@ pub enum Unmatched {
 #[derive(Debug)]
 pub struct Imported {
     pub model: Model,
+    /// The physical group each of the model's sets came from, by set name.
+    pub groups: BTreeMap<String, PhysicalGroup>,
     pub skipped_sections: Vec<String>,
 }
+
+/// A physical group as the file identifies it: its tag is only unique within its dimension.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PhysicalGroup {
+    pub dimension: u8,
+    pub tag: u32,
+    /// The file's own name for it, which an alias may have replaced.
+    pub name: Option<String>,
+}
+
+/// Set names to use instead of the file's, by the group's dimension and tag.
+pub type Aliases = BTreeMap<(u8, u32), String>;
 
 /// Where in the file something is: a line of text (from 1), or a byte of a binary file (from 0).
 #[derive(Clone, Copy, Debug)]
@@ -296,6 +312,7 @@ struct Reader {
     entity_refs: BTreeMap<(u8, u32), At>,
     has_entities: bool,
     names: BTreeMap<(u8, u32), String>,
+    aliases: Aliases,
     limits: Limits,
     memberships: usize,
 }
@@ -548,11 +565,26 @@ impl Reader {
                 }
             }
         }
-        for ((dim, tag), set) in groups {
-            let name = self.names.get(&(dim, tag)).cloned().unwrap_or_else(|| format!("physical_{dim}_{tag}"));
-            self.model.add_set(&name, set).map_err(|e| error(At::File, format!("physical group ({dim}, {tag}) `{name}`: {e}")))?;
+        if let Some((dim, tag)) = self.aliases.keys().find(|key| !groups.contains_key(key)) {
+            return Err(error(At::File, format!("an alias names physical group ({dim}, {tag}), which has no elements in the file")));
         }
-        Ok(Imported { model: self.model, skipped_sections })
+        let mut sources = BTreeMap::<String, PhysicalGroup>::new();
+        for ((dim, tag), set) in groups {
+            let file_name = self.names.remove(&(dim, tag));
+            let name = self.aliases.remove(&(dim, tag)).or_else(|| file_name.clone()).unwrap_or_else(|| format!("physical_{dim}_{tag}"));
+            if let Some(other) = sources.get(&name) {
+                return Err(error(
+                    At::File,
+                    format!(
+                        "physical groups ({}, {}) and ({dim}, {tag}) would both be set `{name}`; give one of them an alias",
+                        other.dimension, other.tag
+                    ),
+                ));
+            }
+            self.model.add_set(&name, set).map_err(|e| error(At::File, format!("physical group ({dim}, {tag}) `{name}`: {e}")))?;
+            sources.insert(name, PhysicalGroup { dimension: dim, tag, name: file_name });
+        }
+        Ok(Imported { model: self.model, groups: sources, skipped_sections })
     }
 }
 
@@ -703,6 +735,13 @@ fn format(t: &mut Tokens<'_>, mode: u8) -> Result<usize> {
 /// validation happens on a new model: refusal cannot mutate the caller's model. Unsupported metadata
 /// is reported by section name; no periodic or partition semantics are guessed.
 pub fn read_msh(file: impl AsRef<[u8]>, limits: Limits, unmatched: Unmatched) -> Result<Imported> {
+    read_msh_as(file, limits, unmatched, Aliases::new())
+}
+
+/// [`read_msh`], naming the groups in `aliases` as it says. The format lets a surface and a volume
+/// group share a name, which two sets of a model cannot. An alias for a group the file does not
+/// have is refused.
+pub fn read_msh_as(file: impl AsRef<[u8]>, limits: Limits, unmatched: Unmatched, aliases: Aliases) -> Result<Imported> {
     let bytes = file.as_ref();
     if bytes.len() as u64 > MAX_BYTES {
         return Err(Error::Limit("MSH file exceeds 256 MiB".into()));
@@ -716,6 +755,7 @@ pub fn read_msh(file: impl AsRef<[u8]>, limits: Limits, unmatched: Unmatched) ->
         entity_refs: BTreeMap::new(),
         has_entities: false,
         names: BTreeMap::new(),
+        aliases,
         limits,
         memberships: 0,
     };

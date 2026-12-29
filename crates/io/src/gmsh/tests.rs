@@ -370,3 +370,47 @@ fn unsupported_types_and_unsafe_boundaries_are_named() {
     let text = file(&[(1, [0., 0., 0.]), (2, [1., 0., 0.])], &[(1, 1, 1, vec![(1, vec![1, 2])]), (0, 1, 15, vec![(2, vec![1])])], "");
     assert!(read_msh(&text, Limits::default(), Unmatched::Refuse).unwrap_err().to_string().contains("0-dimensional physical group"));
 }
+
+/// A file past what the reader takes is refused before it replaces anything; one just within it reads back.
+#[test]
+fn an_export_stays_within_what_the_reader_takes() {
+    use super::write::{Caps, write_within};
+    let model = read(&physical_tet()).model;
+    /// A folder of this test's own, removed even when it fails.
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("fieldcraft-msh-caps-{}-{started}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let dir = Scratch(dir);
+    let path = dir.0.join("tet.msh");
+    let unit = fieldcraft_model::units::Unit::parse("m").unwrap();
+    let export = |groups, members, bytes| write_within(&path, &model, &["solid".into()], &["wall".into()], &unit, &Caps { groups, members, bytes });
+    // Two entities with a tag each, one element in the volume and one face in the wall.
+    export(2, 4, MAX_BYTES).unwrap();
+    let written = std::fs::read(&path).unwrap();
+    let size = written.len() as u64;
+    export(2, 4, size).unwrap();
+    for (groups, members, bytes, why) in [(1, 4, size, "up to 1 physical groups"), (2, 3, size, "the 3 memberships"), (2, 4, size - 1, "larger than")]
+    {
+        let e = export(groups, members, bytes).unwrap_err().to_string();
+        assert!(e.contains(why), "{why}: {e}");
+        assert_eq!(std::fs::read(&path).unwrap(), written, "{why}");
+    }
+    read_msh(String::from_utf8(written).unwrap(), Limits { members: 4, ..Limits::default() }, Unmatched::Refuse).unwrap();
+
+    // Many sets over the same face: refused at the first past the limit, before the later ones are looked up.
+    let mut many = model.clone();
+    let wall = many.sets().get("wall").unwrap().clone();
+    let names: Vec<String> = (0..100).map(|i| format!("wall{i}")).collect();
+    for name in &names[..50] {
+        many.add_set(name, wall.clone()).unwrap();
+    }
+    let caps = Caps { groups: 100, members: 20, bytes: MAX_BYTES };
+    let e = write_within(&path, &many, &[], &names, &unit, &caps).unwrap_err().to_string();
+    assert!(e.contains("the 20 memberships"), "{e}");
+}

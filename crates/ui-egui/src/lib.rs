@@ -1421,12 +1421,14 @@ impl ModelApp {
             let mut params = spec.form.map_or(params.clone(), |form| fieldcraft_engine::schema::prefill(form, &params));
             // A required reference with one obvious candidate starts picked.
             if let (Some(form), Some(obj)) = (spec.form, params.as_object_mut()) {
-                if spec.id == "mesh.export.vol" && !obj.contains_key("path") {
+                if let Some((_, extension)) = files::mesh_export_file(spec.id)
+                    && !obj.contains_key("path")
+                {
                     let source = self.session.path.as_deref().or_else(|| self.session.sources.design.as_ref().map(|d| d.path()));
                     let target = source
                         .map(std::path::Path::new)
-                        .map(|p| p.with_extension("vol"))
-                        .unwrap_or_else(|| std::path::PathBuf::from(format!("{}.vol", self.model_name())));
+                        .map(|p| p.with_extension(extension))
+                        .unwrap_or_else(|| std::path::PathBuf::from(format!("{}.{extension}", self.model_name())));
                     obj.insert("path".into(), json!(target));
                 }
                 let selected = self.selected.clone();

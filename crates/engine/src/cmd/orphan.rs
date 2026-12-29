@@ -2,13 +2,32 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use fieldcraft_io::gmsh::{self, Unmatched};
+use fieldcraft_io::gmsh::{self, Aliases, Unmatched};
 use fieldcraft_io::roots::Access;
 use fieldcraft_model::Procedure;
 use fieldcraft_model::units::Quantity;
 use serde_json::{Value, json};
 
 use crate::{EngineError, Result, Session};
+
+/// A set name for one physical group, which its dimension and tag identify together.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Alias {
+    dimension: u8,
+    tag: u32,
+    name: String,
+}
+
+fn aliases(p: &Value) -> Result<Aliases> {
+    let mut aliases = Aliases::new();
+    for Alias { dimension, tag, name } in super::opt::<Vec<Alias>>(p, "aliases")?.unwrap_or_default() {
+        if aliases.insert((dimension, tag), name).is_some() {
+            return Err(EngineError::invalid("aliases", format!("physical group ({dimension}, {tag}) has two aliases")));
+        }
+    }
+    Ok(aliases)
+}
 
 pub(super) fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let path = super::file_param(s, p, "path", Access::Read)?;
@@ -20,11 +39,13 @@ pub(super) fn import(s: &mut Session, p: &Value) -> Result<Value> {
         "shell" => Unmatched::Shell,
         _ => return Err(EngineError::invalid("unmatched", "must be refuse or shell")),
     };
+    let aliases = aliases(p)?;
     let bytes = super::file::read_file(&path, gmsh::MAX_BYTES)?;
-    let imported = gmsh::read_msh(
+    let imported = gmsh::read_msh_as(
         bytes,
         gmsh::Limits { nodes: s.limits.max_import_nodes, elements: s.limits.max_import_elements, members: s.limits.max_import_members },
         unmatched,
+        aliases,
     )?;
     // A still-valid label could name another point or side. Do not carry old constraints or
     // silently replace them with same-named physical groups.
@@ -63,7 +84,11 @@ pub(super) fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let mut sets = Vec::new();
     for (name, set) in imported.model.sets() {
         model.add_set(name, set.clone())?;
-        sets.push(json!({"name":name,"nodes":set.nodes.len(),"elements":set.elements.len(),"faces":set.faces.len(),"edges":set.edges.len()}));
+        let group = imported.groups.get(name);
+        sets.push(json!({
+            "name":name, "dimension":group.map(|g| g.dimension), "tag":group.map(|g| g.tag), "file_name":group.and_then(|g| g.name.as_deref()),
+            "nodes":set.nodes.len(), "elements":set.elements.len(), "faces":set.faces.len(), "edges":set.edges.len(),
+        }));
     }
     let reply = json!({
         "nodes":model.nodes().len(), "elements":counts, "sets":sets,

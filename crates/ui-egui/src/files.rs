@@ -107,7 +107,7 @@ enum PickerAction {
         extension: &'static str,
         alternatives: &'static [&'static str],
     },
-    /// Fill the active VOL form and leave its region and boundary selection intact.
+    /// Fill the active mesh export form (VOL or MSH) and leave its region and boundary selection intact.
     VolPath {
         opening: u64,
     },
@@ -1005,6 +1005,15 @@ fn recut_replacement(session: &Session, command: &str, params: &Value) -> Option
     Some(fieldcraft_engine::Replacement { question, warnings })
 }
 
+/// The picker label and extension of a mesh export whose form has a Browse button.
+pub(crate) fn mesh_export_file(command: &str) -> Option<(&'static str, &'static str)> {
+    match command {
+        "mesh.export.vol" => Some(("Netgen mesh", "vol")),
+        "mesh.export.msh" => Some(("Gmsh mesh", "msh")),
+        _ => None,
+    }
+}
+
 /// `path` with `ext` added when it has no extension of that name (some pickers leave it off).
 fn with_extension(path: String, ext: &str) -> String {
     let has = Path::new(&path).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(ext));
@@ -1180,9 +1189,10 @@ impl ModelApp {
             }
             PickerAction::Script => self.run_script_file(&path).is_ok(),
             PickerAction::VolPath { opening } => {
-                let Some(d) = self.dialog.as_mut().filter(|d| d.opening == opening && d.command == "mesh.export.vol") else { return false };
+                let Some(d) = self.dialog.as_mut().filter(|d| d.opening == opening) else { return false };
+                let Some((_, extension)) = mesh_export_file(d.command) else { return false };
                 let Ok(mut params) = serde_json::from_str::<Value>(&d.text) else { return false };
-                params["path"] = json!(with_extension(path, "vol"));
+                params["path"] = json!(with_extension(path, extension));
                 d.text = params.to_string();
                 d.error = None;
                 d.refused = None;
@@ -2030,10 +2040,12 @@ impl ModelApp {
 
     /// Choose the filename without submitting the remaining export options.
     pub(crate) fn browse_vol_path(&mut self) {
-        let Some(d) = self.dialog.as_ref().filter(|d| d.command == "mesh.export.vol") else { return };
+        let Some(d) = self.dialog.as_ref() else { return };
+        let Some((label, extension)) = mesh_export_file(d.command) else { return };
         let params = serde_json::from_str::<Value>(&d.text).unwrap_or(Value::Null);
-        let name = params["path"].as_str().filter(|p| !p.is_empty()).map(str::to_owned).unwrap_or_else(|| format!("{}.vol", self.model_name()));
-        self.pick_file(FilePicker::Save { name, filters: vec![Filter::new("Netgen mesh", &["vol"])] }, PickerAction::VolPath { opening: d.opening });
+        let name =
+            params["path"].as_str().filter(|p| !p.is_empty()).map(str::to_owned).unwrap_or_else(|| format!("{}.{extension}", self.model_name()));
+        self.pick_file(FilePicker::Save { name, filters: vec![Filter::new(label, &[extension])] }, PickerAction::VolPath { opening: d.opening });
     }
 
     /// Choose an input deck file without submitting the Read Deck form.
@@ -3791,6 +3803,16 @@ pub(crate) mod tests {
         app.open_form("mesh.export.vol", json!({"path": "custom.vol"}));
         assert!(!app.picked_file(PickerAction::VolPath { opening: old_opening }, "stale.vol".into()));
         assert_eq!(serde_json::from_str::<Value>(&app.dialog.as_ref().unwrap().text).unwrap()["path"], "custom.vol");
+        // The MSH export has the same button, with its own extension.
+        app.open_form("mesh.export.msh", json!({}));
+        let (suggested, picked) = (dir.join("plate study.msh").to_string_lossy().into_owned(), dir.join("out").to_string_lossy().into_owned());
+        app.services.pick_save = Some(Box::new(move |name, filters| {
+            assert_eq!(name, suggested);
+            assert_eq!(filters, &[Filter::new("Gmsh mesh", &["msh"])]);
+            Some(picked.clone())
+        }));
+        app.browse_vol_path();
+        assert_eq!(serde_json::from_str::<Value>(&app.dialog.as_ref().unwrap().text).unwrap()["path"], json!(dir.join("out.msh")));
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -166,6 +166,7 @@ pub static ALL: &[CommandSpec] = &[
     mesh::VERIFY,
     mesh::EXPORT_STL,
     mesh::EXPORT_VOL,
+    mesh::EXPORT_MSH,
     mesh::DELAUNAY_POINTS,
     mesh::SURFACE_CHECK,
     mesh::PLANAR,

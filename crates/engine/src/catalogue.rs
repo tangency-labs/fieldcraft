@@ -1147,7 +1147,14 @@ pub static CATALOGUE: &[Capability] = &[
         "Read an Abaqus input deck's model data and the current writer's linear history: mesh, sets, materials, sections, static/frequency/buckling steps, boundary conditions and concentrated loads; unread keywords are listed, not kept",
     ),
     ready("mesh.export.stl", "Export STL", Tools, "File", "Write the mesh's outer surface (or a set's faces) as binary STL"),
-    ready("mesh.export.vol", "Export Netgen Mesh", Tools, "File", "Write a linear 2D or 3D mesh with named regions and boundaries as Netgen VOL"),
+    ready_more(
+        "mesh.export.vol",
+        "Export Netgen Mesh",
+        Tools,
+        "File",
+        "Write a linear 2D or 3D mesh with named regions and boundaries as Netgen VOL",
+        &["mesh.export.msh"],
+    ),
     ready("model.units", "Units", Tools, "File", "The units the model is shown and typed in"),
     // Hide, show and isolate act on the browser's items, from their eyes and item menus; saved
     // views are also saved and shown from the Results panel's Views row. The 3D mouse settings
