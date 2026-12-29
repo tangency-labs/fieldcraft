@@ -114,12 +114,14 @@ pub fn check(bodies: &[&Shape], options: &CheckOptions) -> Result<Vec<Finding>> 
             return Err(Error::Invalid(format!("the bodies have more than {MAX_TRIANGLES} triangles to check")));
         }
         let edges = shape.edges_of(&mesh);
-        // Short edges, and each face's perimeter (a seam, both sides on one face, bounds nothing).
+        // Short edges, and each face's perimeter (a seam, both sides on one face, bounds nothing;
+        // the kernel lists its face once, as SurfaceMesh::seams takes it).
         let mut perimeter: BTreeMap<u32, f64> = BTreeMap::new();
         for e in &edges {
             let length = e.length;
             let distinct: BTreeSet<u32> = e.faces.iter().copied().collect();
-            if !(e.faces.len() == 2 && distinct.len() == 1) {
+            let seam = distinct.len() == 1;
+            if !seam {
                 for &f in &distinct {
                     *perimeter.entry(f).or_default() += length;
                 }
@@ -128,7 +130,10 @@ pub fn check(bodies: &[&Shape], options: &CheckOptions) -> Result<Vec<Finding>> 
                 adjacent.insert((b, f.min(g), f.max(g)));
             }
             let limit = o.short_edge * o.size;
-            if length < limit {
+            // A seam joins a face to itself and is as long as that face is wide, which the
+            // sliver check (narrower than `sliver × size`, the same fraction by default) already
+            // reports; nothing can collapse it, so it is not a short edge of its own (#1903).
+            if length < limit && !seam {
                 findings.push(Finding {
                     kind: Kind::ShortEdge,
                     body: shape.name.clone(),
