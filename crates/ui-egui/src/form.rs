@@ -563,8 +563,7 @@ impl Form<'_> {
                 changed.then(|| if text.is_empty() && !f.required && !f.clearable { Value::Null } else { json!(text) })
             }
             Kind::Bool => {
-                // An unset key runs with the field's default, so the box shows that.
-                let mut on = value.and_then(Value::as_bool).unwrap_or(f.default == Some("true"));
+                let mut on = switch_on(f, value, self.scopes.last());
                 let r = kit::checkbox(ui, "", &mut on);
                 if !f.hint.is_empty() {
                     r.clone().backing_on_hover_text(f.hint);
@@ -2005,6 +2004,19 @@ fn stacked(ui: &Ui, f: &Field, label_width: f32) -> bool {
     }
 }
 
+/// Whether a switch is on: as set, else as the switch it follows in `scope` (the fields beside it and their
+/// values), else by its default, which is what the command runs an unset key with.
+fn switch_on(f: &Field, value: Option<&Value>, scope: Option<&(&'static [Field], Map<String, Value>)>) -> bool {
+    if let Some(on) = value.and_then(Value::as_bool) {
+        return on;
+    }
+    let followed = scope.and_then(|(fields, obj)| Some((fields.iter().find(|g| g.key == f.follows)?, obj))).filter(|_| !f.follows.is_empty());
+    match followed {
+        Some((g, obj)) => obj.get(g.key).and_then(Value::as_bool).unwrap_or(g.default == Some("true")),
+        None => f.default == Some("true"),
+    }
+}
+
 /// A choice drop-down's label and rows for `options` holding `current`. Unset, a choice with a
 /// default runs with it, so it shows the default and offers no other row; an optional one without
 /// a default offers to be left unset, labelled as unset shows (its hint).
@@ -3364,6 +3376,23 @@ pub(crate) mod tests {
         let (removed, texts) = drive(form, added, &["dialog:section:plastic:remove"]);
         assert!(removed.get("plastic").is_none(), "{removed}");
         assert!(!texts.iter().any(|t| t == "Plasticity"), "{texts:?}");
+    }
+
+    /// An unset switch shows what the command will do: what the switch it follows is, else its default.
+    #[test]
+    fn an_unset_switch_shows_the_one_it_follows() {
+        let fields = fieldcraft_engine::find_command("view.save").and_then(|c| c.form).unwrap();
+        let display = fields.iter().find(|f| f.key == "display").unwrap();
+        for (params, on) in [
+            (json!({}), true),
+            (json!({"results": true}), true),
+            (json!({"results": false}), false),
+            (json!({"results": false, "display": true}), true),
+            (json!({"results": true, "display": false}), false),
+        ] {
+            let obj = params.as_object().unwrap().clone();
+            assert_eq!(switch_on(display, obj.get("display"), Some(&(fields, obj.clone()))), on, "{params}");
+        }
     }
 
     /// An optional group without a word keeps its checkbox heading.
