@@ -2326,6 +2326,7 @@ const UNIT_OVERRIDES: &[Field] = &[
     text("acceleration_psd", "Acceleration PSD")
         .help("Shows and takes acceleration power spectral density values in this unit.")
         .hint("(m/s²)²/Hz in SI"),
+    text("stress_psd", "Stress PSD").help("Shows and takes stress power spectral density values in this unit.").hint("Pa²/Hz in SI"),
     text("volume_flow", "Volume flow").help("Shows and takes volume flow values in this unit.").hint("m³/s in SI"),
     text("mass_flow", "Mass flow").help("Shows and takes mass flow values in this unit.").hint("kg/s in SI"),
     text("momentum", "Momentum").help("Shows and takes momentum values in this unit.").hint("N·s in SI"),
@@ -4828,6 +4829,20 @@ pub const RESULTS_PATH: &[Field] = &[
 pub const RESULTS_FATIGUE: &[Field] = &[
     SOLVED,
     reference("set", "Set", C::Set).help("Summarise over this set's nodes only (to leave out a support's singular stress, say).").hint("every node"),
+];
+pub const RESULTS_FATIGUE_SPECTRAL: &[Field] = &[
+    reference("material", "Material", C::Material).help("The material whose S-N curve (Fatigue Data) is read.").req(),
+    table("psd", "Stress PSD", D::StressPsdCurve, &["frequency", "spectral density"], fieldcraft_fem::spectral_fatigue::MAX_POINTS)
+        .help("One-sided spectrum of one signed stress component, per hertz: ascending [frequency, density] points, zero outside them. Not an acceleration spectrum.")
+        .req(),
+    choice("interpolation", "Interpolation", &[("log_log", "Log–log"), ("linear", "Linear")])
+        .help("How the density runs between two points; log–log is linear where it touches zero.")
+        .def("\"log_log\""),
+    positive("exposure", "Exposure", D::Time).help("How long the stress acts.").req(),
+    above("min_irregularity", "Least irregularity factor", D::None, 0.0, 1.0)
+        .help("The least γ = m2/√(m0 m4) you accept as narrow-band; 1 is a single frequency. Below it the reply names the stress broad-band and gives no damage. There is no default: how close is close enough is your judgement.")
+        .req(),
+    num("mean_stress", "Mean stress", D::Stress).help("Only a zero-mean stress is supported.").def("0"),
 ];
 pub const RESULTS_DIFFERENCE: &[Field] = &[
     SOLVED,

@@ -232,9 +232,17 @@ pub struct Life {
 }
 
 /// ln(x / y) for positive `x` and `y`, from their difference when they are close: there the quotient
-/// rounds to a few units around 1, and its logarithm keeps few digits or none.
-fn log_ratio(x: f64, y: f64) -> f64 {
-    if x < 2.0 * y && y < 2.0 * x { libm::log1p((x - y) / y) } else { libm::log(x / y) }
+/// rounds to a few units around 1, and its logarithm keeps few digits or none. From the difference
+/// of their logarithms where the quotient is out of range (0, infinite or subnormal).
+pub(crate) fn log_ratio(x: f64, y: f64) -> f64 {
+    let quotient = x / y;
+    if x < 2.0 * y && y < 2.0 * x {
+        libm::log1p((x - y) / y)
+    } else if quotient.is_normal() {
+        libm::log(quotient)
+    } else {
+        libm::log(x) - libm::log(y)
+    }
 }
 
 /// The cycles to failure the curve of `f` gives at the equivalent fully reversed amplitude
