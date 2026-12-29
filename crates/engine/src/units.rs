@@ -898,6 +898,8 @@ const DATUM: Numbers = &[("/point", Dim::Length)];
 /// A mesher's volumes and size, at the top of its reply and per body.
 const MESHED: Numbers = &[
     ("/size", Dim::Length),
+    ("/interfaces/*/gap", Dim::Length),
+    ("/interfaces/*/overlap", Dim::Length),
     ("/volume", Dim::Of(Quantity::Volume)),
     ("/boundary_volume", Dim::Of(Quantity::Volume)),
     ("/surface_volume", Dim::Of(Quantity::Volume)),
