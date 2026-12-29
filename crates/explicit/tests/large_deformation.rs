@@ -304,6 +304,36 @@ fn j2_uniaxial_stress_strain_curve_and_unloading_at_large_strain() {
     }
 }
 
+/// A Drucker–Prager block pressed with its sides held. In the logarithmic strain ε the trial state
+/// is q* = 2Gε, p* = −Kε, and the path is straight, so ε_p = (q* + a p* − b c)/(3G + K a ā + b H),
+/// q = q* − 3G ε_p, p = p* − K ā ε_p: at an axial stress of p − ⅔q and p + ⅓q on the sides.
+#[test]
+fn drucker_prager_confined_compression_follows_its_closed_form() {
+    let (young, poisson, c, h, strain) = (20_000.0, 0.2, 10.0, 200.0, 0.05);
+    let (shear, bulk) = (young / (2.0 * (1.0 + poisson)), young / (3.0 * (1.0 - 2.0 * poisson)));
+    for (kind, psi) in [(ElementKind::Hex8, None), (ElementKind::Tet4, Some(5.0))] {
+        let plastic =
+            Plastic::DruckerPrager { cohesion: c, friction_angle: 30.0, dilation_angle: psi, hardening_modulus: h, cone: Cone::Compression };
+        let mut m = block([1, 1, 1], [1.0; 3], kind);
+        define(&mut m, kind, Material { plastic: Some(plastic), ..elastic(young, poisson, 2e-9) }, ExplicitDynamic::new(1.0));
+        let mut d = Driver::new(&m);
+        let mut s = [0.0; 6];
+        for k in 1..=500 {
+            let stretch = (-strain * k as f64 / 500.0).exp();
+            s = d.go(|x| [stretch * x[0], x[1], x[2]], 1e-6);
+        }
+        let (a, b) = Cone::Compression.constants(30.0);
+        let (swell, _) = Cone::Compression.constants(psi.unwrap_or(30.0));
+        let (qt, pt) = (2.0 * shear * strain, -bulk * strain);
+        let ep = (qt + a * pt - b * c) / (3.0 * shear + bulk * a * swell + b * h);
+        let (q, p) = (qt - 3.0 * shear * ep, pt - bulk * swell * ep);
+        for e in &d.state.elements {
+            assert!((e.point.plastic_strain / ep - 1.0).abs() < 1e-5, "{kind:?}: {} vs {ep}", e.point.plastic_strain);
+        }
+        assert!((s[0] / (p - 2.0 / 3.0 * q) - 1.0).abs() < 1e-5 && (s[1] / (p + q / 3.0) - 1.0).abs() < 1e-5, "{kind:?}: {s:?}");
+    }
+}
+
 /// The Taylor bar: a copper-like bar of square section hits a rigid wall at 190 m/s (units mm,
 /// t, s, MPa) and mushrooms. Taylor's one-dimensional analysis of a rigid–perfectly plastic bar
 /// (Taylor 1948) relates the final length L₁ and the length X of the undeformed rear part to the

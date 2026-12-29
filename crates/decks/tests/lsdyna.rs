@@ -953,6 +953,15 @@ fn plasticity_is_written_as_plastic_materials() {
     };
     let Err(Error::Unsupported { what, .. }) = lsdyna::write(&with(jc, None)) else { panic!() };
     assert!(what.contains("Johnson–Cook"), "{what}");
+    let cone = fieldcraft_model::Plastic::DruckerPrager {
+        cohesion: 1.0,
+        friction_angle: 30.0,
+        dilation_angle: None,
+        hardening_modulus: 0.0,
+        cone: fieldcraft_model::Cone::Compression,
+    };
+    let Err(Error::Unsupported { what, .. }) = lsdyna::write(&with(cone, None)) else { panic!() };
+    assert!(what.contains("Drucker–Prager"), "{what}");
 }
 
 /// A nonlinear static step: the ramped implicit run with full Newton and automatic increments;

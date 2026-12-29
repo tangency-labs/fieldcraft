@@ -254,7 +254,7 @@ pub const MATERIAL_FATIGUE: CommandSpec = CommandSpec {
 pub const MATERIAL_PLASTICITY: CommandSpec = CommandSpec {
     id: "model.material.plasticity",
     label: "Plasticity",
-    params: r#"{"name": "Steel", "plastic": {"type": "bilinear", "yield_stress": 250, "hardening_modulus": 1000, "hardening": "isotropic|kinematic"} | {"type": "table", "points": [{"strain": 0, "stress": 250}, {"strain": 0.1, "stress": 300}]} | {"type": "johnson_cook", "a": 792, "b": 510, "n": 0.26, "c": 0.014, "m": 1.03, "reference_strain_rate": 1, "room_temperature": 294, "melt_temperature": 1793, "specific_heat": 4.77e8, "taylor_quinney": 0.9} | null} — von Mises plasticity of an isotropic material (null removes it); explicit dynamics uses it, the linear solver the elastic constants alone"#,
+    params: r#"{"name": "Steel", "plastic": {"type": "bilinear", "yield_stress": 250, "hardening_modulus": 1000, "hardening": "isotropic|kinematic"} | {"type": "table", "points": [{"strain": 0, "stress": 250}, {"strain": 0.1, "stress": 300}]} | {"type": "johnson_cook", "a": 792, "b": 510, "n": 0.26, "c": 0.014, "m": 1.03, "reference_strain_rate": 1, "room_temperature": 294, "melt_temperature": 1793, "specific_heat": 4.77e8, "taylor_quinney": 0.9} | {"type": "drucker_prager", "cohesion": 0.05, "friction_angle": 30, "dilation_angle"?: 10, "hardening_modulus"?: 0, "cone"?: "compression|extension|plane_strain"} | null} — von Mises plasticity of an isotropic material, or for soil, rock and concrete Drucker–Prager, whose yield stress rises with the pressure (angles in degrees; the dilation angle is the friction angle when left out; `cone` is the test whose Mohr–Coulomb strength it matches) (null removes it); explicit dynamics uses it, the linear solver the elastic constants alone"#,
     form: Some(super::forms::MATERIAL_PLASTICITY),
     kind: CommandKind::Model,
     requires: &[Requirement::Material],
@@ -1694,6 +1694,16 @@ pub(crate) mod tests {
         let bilinear = json!({"type": "bilinear", "yield_stress": 250, "hardening_modulus": 1000});
         s.execute("model.material.plasticity", &json!({"name": "Steel", "plastic": bilinear})).unwrap();
         assert!(s.model.material("Steel").unwrap().plastic.is_some());
+        // Drucker–Prager's stresses are in the units typed, its angles in degrees.
+        let cone = json!({"type": "drucker_prager", "cohesion": 5, "friction_angle": 30, "dilation_angle": 10, "cone": "plane_strain"});
+        s.execute("model.material.plasticity", &json!({"name": "Steel", "plastic": cone})).unwrap();
+        let read = s.model.material("Steel").unwrap().plastic.clone();
+        let Some(fieldcraft_model::Plastic::DruckerPrager { cohesion, friction_angle, dilation_angle, cone, .. }) = read else { panic!("{read:?}") };
+        assert!((cohesion / 5e6 - 1.0).abs() < 1e-12 && friction_angle == 30.0 && dilation_angle == Some(10.0));
+        assert_eq!(cone, fieldcraft_model::Cone::PlaneStrain);
+        let steep = json!({"type": "drucker_prager", "cohesion": 5, "friction_angle": 30, "dilation_angle": 40});
+        assert!(s.execute("model.material.plasticity", &json!({"name": "Steel", "plastic": steep})).is_err());
+        s.execute("model.material.plasticity", &json!({"name": "Steel", "plastic": bilinear})).unwrap();
         // Damage needs plasticity; D4 and D5 need Johnson–Cook: refused, the model unchanged.
         let before = s.model.clone();
         let jc_damage = json!({"type": "johnson_cook", "d1": 0.05, "d2": 3.44, "d3": -2.12, "d4": 0.002, "d5": 0.61});

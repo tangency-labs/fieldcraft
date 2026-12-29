@@ -2,7 +2,8 @@
 
 The constitutive models a material can carry and the procedures each acts in: linear elasticity
 (isotropic, or orthotropic by engineering constants), mass density, thermal properties, von
-Mises (J2) plasticity with bilinear, tabulated or Johnson–Cook hardening, Johnson–Cook damage
+Mises (J2) plasticity with bilinear, tabulated or Johnson–Cook hardening, Drucker–Prager
+plasticity for soil, rock and concrete, Johnson–Cook damage
 with element erosion, hyperelasticity (neo-Hookean, Mooney–Rivlin, Yeoh), and the
 specific volume of a polymer against temperature and pressure (two-domain Tait PVT). One material
 record serves every solver: each takes the parts it can use, warns about the parts it leaves out,
@@ -95,6 +96,10 @@ At least one of `conductivity`, `specific_heat`, `expansion` is required.
 | `room_temperature`, `melt_temperature` | finite, melt > room | — | the range of T* |
 | `specific_heat` | > 0 | none | with it, plastic work heats the material adiabatically; without it the temperature stays at room temperature |
 | `taylor_quinney` | 0 to 1 | 0.9 | the fraction χ of plastic work turned into heat |
+| `type` | `drucker_prager` | — | for soil, rock, concrete and powders: q + a p ≤ b (c + H ε_p), with `cohesion` c > 0 and `friction_angle` φ from 0 to below 90 degrees |
+| `dilation_angle` | 0 to φ, degrees | φ | how much it swells as it shears; 0 keeps the volume of the plastic flow on the cone (not at the apex, which swells whatever the dilation) |
+| `hardening_modulus` | ≥ 0 | 0 | H, the rise of the cohesion with the plastic shear strain |
+| `cone` | `compression`, `extension`, `plane_strain` | `compression` | the Mohr–Coulomb strength the cone is laid through ([Drucker–Prager](#druckerprager)) |
 
 Plasticity needs isotropic elastic constants and cannot be combined with a hyperelastic option.
 
@@ -190,6 +195,49 @@ subtracted first.
 
 ![Uniaxial flow curves of the three hardening laws and the Bauschinger effect of kinematic hardening](../../media/manual/materials-1.svg)
 
+### Drucker–Prager
+
+The strength of soil, rock, concrete and powders rises with the pressure on them (Drucker & Prager
+1952). With q the von Mises stress, p the mean stress (tension positive) and ε_p the equivalent
+plastic shear strain, the material yields at
+
+```text
+q + a p = b (c + H ε_p)
+```
+
+a cone about the pressure axis, whose apex p = b (c + H ε_p) / a is the most even tension it bears (b c / a before any hardening; with zero friction the cone is a cylinder with no finite apex). The
+constants come from the Mohr–Coulomb friction angle φ and cohesion c by `cone` (de Souza Neto,
+Perić & Owen 2008, §6.4.4). Mohr–Coulomb's own surface has six edges, so one cone matches one test:
+
+| `cone` | a | b | Exact for |
+|---|---|---|---|
+| `compression` | 6 sin φ / (3 − sin φ) | 6 cos φ / (3 − sin φ) | triaxial and uniaxial compression |
+| `extension` | 6 sin φ / (3 + sin φ) | 6 cos φ / (3 + sin φ) | triaxial extension |
+| `plane_strain` | 3√3 tan φ / √(9 + 12 tan² φ) | 3√3 / √(9 + 12 tan² φ) | collapse in plane strain, with associated flow |
+
+The compression cone is too strong away from compression: at 30° it is 1.4 times the extension one.
+In plane strain (embankments, strip footings, tunnels) take `plane_strain`.
+
+Flow is along q + ā p, ā the same function of the dilation angle ψ, so shearing swells the material by
+ā Δε_p. The return from the elastic trial q*, p* is closed: to the cone,
+
+```text
+Δε_p = (q* + a p* − b (c + H ε_p)) / (3G + K a ā + b H),   q = q* − 3G Δε_p,   p = p* − K ā Δε_p
+```
+
+or, where that would take q below zero, to the apex: q = 0, Δε_p = q*/3G. Its tangent is consistent.
+With ψ below φ it is not symmetric, and the solver takes its symmetric part. A converged answer is the
+same, but Newton's iterations converge at a steady rate rather than quadratically, slower the further
+ψ is below φ and the further plastic flow has spread. A nonlinear step can then stop short of its full
+load: a cantilever with φ = 25° and ψ = 5° bent to a fiftieth of its length reached 85 % of it in 100
+increments, where ψ = φ took 6. A warning says so; raise ψ or the hardening, or use explicit dynamics,
+which has no tangent. At finite strain it is the same return
+on the whole principal logarithmic strain.
+
+It acts in nonlinear static steps and explicit dynamics, on solid, plane strain and axisymmetric
+elements. Refused: hybrid elements (the flow changes the volume), plane stress, Johnson–Cook damage
+and the solver decks.
+
 ### Plasticity in implicit analysis
 
 `fieldcraft_fem::elastoplastic` wraps the same return with consistent tangents
@@ -272,7 +320,7 @@ temperature at or below 0 K.
 | Density | mass, gravity, centrifugal | capacity (transient) | gravity | required |
 | Conductivity, specific heat | — | yes (coupled steps: steady) | steady conduction of the step's thermal conditions | — |
 | Expansion | temperature loads, coupled steps; solids, 2D, trusses | — | yes (multiplicative at finite strain) | isotropic only, as a strain rate |
-| Plasticity | elastic constants only, with a warning | — | J2 with consistent tangent; refused: the Johnson–Cook rate term (C ≠ 0) | J2 radial return; trusses refused |
+| Plasticity | elastic constants only, with a warning | — | J2 and Drucker–Prager with consistent tangent; refused: the Johnson–Cook rate term (C ≠ 0), Drucker–Prager in hybrid elements | J2 radial return, Drucker–Prager (not in plane stress); trusses refused |
 | Johnson–Cook adiabatic heating | — | — | warning, not applied | yes |
 | Damage, erosion | warning, not applied | — | warning, not applied | yes |
 | Hyperelastic | the small-strain linear material | — | yes | yes, with nonlinear geometry and no thermal strain |
@@ -410,13 +458,17 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | Johnson–Cook impact: heating, damage, erosion | consistency | eroded elements reported, energy balance < 2 %, bit-identical runs | as stated | `johnson_cook_impact_erodes_elements` |
 | Material point | theory | consistent tangents against central differences (finite and small strain, from a plastic history); bilinear, table and Johnson–Cook flow curves; heating and damage; hostile increments stay finite | round-off | `crates/fem/src/{plasticity,elastoplastic,constitutive}.rs` tests |
 | Orthotropic elasticity | theory | isotropic constants give the isotropic D; uniaxial response | round-off | `orthotropic_with_isotropic_constants_is_isotropic`, `orthotropic_uniaxial_response` |
+| Drucker–Prager uniaxial curve, compression and tension, three dilations | theory | stress, plastic strain, sideways strain | 10⁻⁵ rel. | `drucker_prager_follows_its_uniaxial_closed_form` |
+| Drucker–Prager collapse in plane strain | theory: Mohr–Coulomb's 2c cos φ/(1 − sin φ) | — | 10⁻⁴ rel. | `drucker_prager_collapses_in_plane_strain_at_mohr_coulombs_load` |
+| Drucker–Prager confined compression, explicit | theory | — | 10⁻⁵ rel. | `drucker_prager_confined_compression_follows_its_closed_form` |
 | Two-domain Tait PVT | theory only, on a constructed coefficient set (the equation written out term by term; zero-pressure limit; monotonic in T and p within a domain; branches meeting at the transition; densities in the handbook range of unfilled PP); not checked against measured PVT data (see [Limitations](#limitations)) | round-off | 10⁻¹⁴ rel. | `crates/model/src/pvt.rs` tests |
 
 ## Limitations
 
 - Material axes are the global axes; there are no material orientations.
-- Plasticity is von Mises with isotropic, linear kinematic or Johnson–Cook hardening, on
-  isotropic materials only; kinematic hardening is linear (Prager) and bilinear only.
+- Plasticity is von Mises with isotropic, linear kinematic or Johnson–Cook hardening, or
+  Drucker–Prager with linear hardening, on isotropic materials only; no Mohr–Coulomb corners, cap or
+  tension cut-off; kinematic hardening is linear (Prager) and bilinear only.
 - The Johnson–Cook rate term is refused in nonlinear
   static steps; damage, erosion and adiabatic heating act in explicit dynamics only.
 - No hyperelastic plasticity; no hyperelastic thermal strain in explicit dynamics.
@@ -451,6 +503,8 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 - J. C. Simo, T. J. R. Hughes. *Computational Inelasticity.* Springer, 1998.
 - R. D. Krieg, D. B. Krieg. J. Press. Vessel Technol. 99(4):510–515, 1977. doi:[10.1115/1.3454568](https://doi.org/10.1115/1.3454568)
 - J. C. Simo. *Algorithms for static and dynamic multiplicative plasticity that preserve the classical return mapping schemes of the infinitesimal theory.* CMAME 99:61–112, 1992.
+- D. C. Drucker, W. Prager. *Soil mechanics and plastic analysis or limit design.* Quart. Appl. Math. 10(2):157–165, 1952.
+- E. A. de Souza Neto, D. Perić, D. R. J. Owen. *Computational Methods for Plasticity: Theory and Applications.* Wiley, 2008.
 - G. R. Johnson, W. H. Cook. *A constitutive model and data for metals subjected to large strains, high strain rates and high temperatures.* Proc. 7th Int. Symp. on Ballistics, The Hague, 541–547, 1983.
 - G. R. Johnson, W. H. Cook. *Fracture characteristics of three metals subjected to various strains, strain rates, temperatures and pressures.* Eng. Fract. Mech. 21(1):31–48, 1985. doi:[10.1016/0013-7944(85)90052-9](https://doi.org/10.1016/0013-7944(85)90052-9)
 - G. A. Holzapfel. *Nonlinear Solid Mechanics.* Wiley, 2000.

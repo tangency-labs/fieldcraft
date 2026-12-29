@@ -111,7 +111,7 @@ pub use loads::{
     centrifugal_acceleration, step_temperatures,
 };
 pub use materials::{
-    Damage, Directional, Elastic, Electromagnetic, Erosion, Fatigue, Fluid, Hardening, HardeningPoint, Hyperelastic, MAX_RELATIVE, Material,
+    Cone, Damage, Directional, Elastic, Electromagnetic, Erosion, Fatigue, Fluid, Hardening, HardeningPoint, Hyperelastic, MAX_RELATIVE, Material,
     PhaseChange, Plastic, SnCurve, SnPoint, Strength, Thermal,
 };
 pub use mesh::{

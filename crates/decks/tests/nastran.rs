@@ -963,6 +963,14 @@ fn plasticity_is_written_as_mats1() {
     m.replace_material("Steel", steel).unwrap();
     let Err(Error::Unsupported { what, .. }) = nastran::write(&m) else { panic!() };
     assert!(what.contains("Johnson–Cook plasticity") && what.contains("damage and erosion"), "{what}");
+    let cone = fieldcraft_model::Plastic::DruckerPrager {
+        cohesion: 1.0,
+        friction_angle: 30.0,
+        dilation_angle: None,
+        hardening_modulus: 0.0,
+        cone: fieldcraft_model::Cone::Compression,
+    };
+    assert!(unsupported(&with(cone)).contains("Drucker–Prager"));
 }
 
 #[test]

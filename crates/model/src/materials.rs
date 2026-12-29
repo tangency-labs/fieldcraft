@@ -349,7 +349,41 @@ pub struct HardeningPoint {
     pub stress: f64,
 }
 
-/// Rate-independent or Johnson–Cook von Mises plasticity (needs isotropic elasticity).
+/// Which edge of the Mohr–Coulomb pyramid a Drucker–Prager cone is laid through: the test the
+/// cohesion and the friction angle stand for (E. A. de Souza Neto, D. Perić, D. R. J. Owen,
+/// *Computational Methods for Plasticity*, Wiley 2008, §6.4.4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cone {
+    /// The outer edges: the strength in triaxial (and uniaxial) compression.
+    #[default]
+    Compression,
+    /// The inner edges: the strength in triaxial extension.
+    Extension,
+    /// The collapse load in plane strain, with associated flow.
+    PlaneStrain,
+}
+
+impl Cone {
+    /// `(a, b)` of the cone q + a p ≤ b c at an angle in degrees, q the von Mises stress, p the
+    /// mean stress (tension positive) and c the cohesion.
+    pub fn constants(self, degrees: f64) -> (f64, f64) {
+        let angle = degrees.to_radians();
+        let (sin, cos) = (libm::sin(angle), libm::cos(angle));
+        match self {
+            Cone::Compression => (6.0 * sin / (3.0 - sin), 6.0 * cos / (3.0 - sin)),
+            Cone::Extension => (6.0 * sin / (3.0 + sin), 6.0 * cos / (3.0 + sin)),
+            // 3√3 tan φ/√(9 + 12 tan² φ), without the tangent.
+            Cone::PlaneStrain => {
+                let root = (3.0 * cos * cos + 4.0 * sin * sin).sqrt();
+                (3.0 * sin / root, 3.0 * cos / root)
+            }
+        }
+    }
+}
+
+/// Rate-independent or Johnson–Cook von Mises plasticity, or Drucker–Prager (needs isotropic
+/// elasticity).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Plastic {
@@ -390,6 +424,25 @@ pub enum Plastic {
         #[serde(default = "default_taylor_quinney")]
         taylor_quinney: f64,
     },
+    /// Drucker–Prager: a yield stress that rises with the pressure, for soil, rock, concrete and
+    /// powders (D. C. Drucker, W. Prager, *Soil mechanics and plastic analysis or limit design*,
+    /// Quart. Appl. Math. 10(2):157–165, 1952): q + a p ≤ b (c + H ε_p), q the von Mises stress, p
+    /// the mean stress (tension positive), ε_p the equivalent plastic shear strain, a and b from
+    /// the friction angle by `cone` ([`Cone::constants`]). Angles are in degrees.
+    DruckerPrager {
+        /// c, the shear strength at no pressure.
+        cohesion: f64,
+        /// φ, 0 to below 90.
+        friction_angle: f64,
+        /// ψ, 0 (it shears without a change of volume) to φ; φ (associated flow) when left out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dilation_angle: Option<f64>,
+        /// H, the rise of the cohesion with the equivalent plastic strain.
+        #[serde(default)]
+        hardening_modulus: f64,
+        #[serde(default)]
+        cone: Cone,
+    },
 }
 
 fn one() -> f64 {
@@ -407,16 +460,22 @@ impl Plastic {
             Plastic::Bilinear { .. } => "bilinear plasticity",
             Plastic::Table { .. } => "tabulated plasticity",
             Plastic::JohnsonCook { .. } => "Johnson–Cook plasticity",
+            Plastic::DruckerPrager { .. } => "Drucker–Prager plasticity",
         }
     }
 
     /// The initial yield stress (at zero plastic strain, the reference rate and room
-    /// temperature).
+    /// temperature); the uniaxial compressive one of a Drucker–Prager material.
     pub fn initial_yield(&self) -> f64 {
         match self {
             Plastic::Bilinear { yield_stress, .. } => *yield_stress,
             Plastic::Table { points } => points.first().map_or(0.0, |p| p.stress),
             Plastic::JohnsonCook { a, .. } => *a,
+            // q = σ and p = −σ/3.
+            Plastic::DruckerPrager { cohesion, friction_angle, cone, .. } => {
+                let (a, b) = cone.constants(*friction_angle);
+                b * cohesion / (1.0 - a / 3.0)
+            }
         }
     }
 
@@ -460,6 +519,20 @@ impl Plastic {
                 }
                 if !(0.0..=1.0).contains(taylor_quinney) {
                     return Err(Error::Invalid(format!("the Taylor–Quinney fraction is in [0, 1], got {taylor_quinney}")));
+                }
+            }
+            Plastic::DruckerPrager { cohesion, friction_angle, dilation_angle, hardening_modulus, cone: _ } => {
+                positive("cohesion", *cohesion)?;
+                nonnegative("hardening modulus", *hardening_modulus)?;
+                if !(0.0..90.0).contains(friction_angle) {
+                    return Err(Error::Invalid(format!("the friction angle is from 0 to below 90 degrees, got {friction_angle}")));
+                }
+                if let Some(psi) = dilation_angle
+                    && !(0.0..=*friction_angle).contains(psi)
+                {
+                    return Err(Error::Invalid(format!(
+                        "the dilation angle is from 0 to the friction angle, {friction_angle} degrees, got {psi} (more would make energy)"
+                    )));
                 }
             }
         }
@@ -896,6 +969,9 @@ impl Material {
             match &self.plastic {
                 None => return Err(Error::Invalid("damage needs plasticity (it accumulates with the plastic strain)".into())),
                 Some(Plastic::JohnsonCook { .. }) => {}
+                Some(p @ Plastic::DruckerPrager { .. }) => {
+                    return Err(Error::Invalid(format!("Johnson–Cook damage is for von Mises plasticity, not {}", p.name())));
+                }
                 Some(_) if d4 != 0.0 || d5 != 0.0 => {
                     return Err(Error::Invalid(
                         "the damage terms D4 and D5 need Johnson–Cook plasticity (its reference strain rate and temperatures)".into(),
@@ -1281,6 +1357,42 @@ mod tests {
             specific_heat: Some(4.77e8),
             taylor_quinney: 0.9,
         }
+    }
+
+    /// The cones' closed forms at 30°, where sin φ = ½: each passes through the Mohr–Coulomb
+    /// strength it is named for.
+    #[test]
+    fn drucker_prager_cones_and_limits() {
+        let (c, phi) = (10.0, 30.0_f64);
+        let near = |a: f64, b: f64| assert!((a / b - 1.0).abs() < 1e-12, "{a} vs {b}");
+        let (sin, cos) = (0.5, 0.75_f64.sqrt());
+        let p = |cone, dilation_angle| Plastic::DruckerPrager { cohesion: c, friction_angle: phi, dilation_angle, hardening_modulus: 0.0, cone };
+        // Uniaxial compression: 2c cos φ/(1 − sin φ).
+        near(p(Cone::Compression, None).initial_yield(), 2.0 * c * cos / (1.0 - sin));
+        // Uniaxial tension, on the extension edges: 2c cos φ/(1 + sin φ).
+        let (a, b) = Cone::Extension.constants(phi);
+        near(b * c / (1.0 + a / 3.0), 2.0 * c * cos / (1.0 + sin));
+        // The published form of the plane strain constants.
+        let (a, b) = Cone::PlaneStrain.constants(phi);
+        let tan = phi.to_radians().tan();
+        near(a, 27.0_f64.sqrt() * tan / (9.0 + 12.0 * tan * tan).sqrt());
+        near(b, 27.0_f64.sqrt() / (9.0 + 12.0 * tan * tan).sqrt());
+
+        let ok = |p: Plastic| Material { plastic: Some(p), ..steel() }.validate();
+        for psi in [None, Some(0.0), Some(phi)] {
+            ok(p(Cone::PlaneStrain, psi)).unwrap();
+        }
+        assert!(ok(p(Cone::Compression, Some(30.1))).is_err() && ok(p(Cone::Compression, Some(-1.0))).is_err());
+        for (cohesion, friction_angle, hardening_modulus) in
+            [(0.0, 30.0, 0.0), (1.0, 90.0, 0.0), (1.0, -1.0, 0.0), (1.0, f64::NAN, 0.0), (1.0, 30.0, -1.0)]
+        {
+            let bad = Plastic::DruckerPrager { cohesion, friction_angle, dilation_angle: None, hardening_modulus, cone: Cone::default() };
+            assert!(ok(bad.clone()).is_err(), "{bad:?}");
+        }
+        let damage = Damage::JohnsonCook { d1: 0.1, d2: 0.0, d3: 0.0, d4: 0.0, d5: 0.0 };
+        assert!(Material { plastic: Some(p(Cone::Compression, None)), damage: Some(damage), ..steel() }.validate().is_err());
+        let read: Plastic = serde_json::from_str(r#"{"type":"drucker_prager","cohesion":10,"friction_angle":30}"#).unwrap();
+        assert_eq!(read, p(Cone::Compression, None));
     }
 
     #[test]

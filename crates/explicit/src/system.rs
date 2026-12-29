@@ -614,6 +614,14 @@ impl System {
                     )));
                 }
                 check_formulation(el.kind, name, &section.formulation)?;
+                if matches!(shape, SectionShape::Plane(Theory::PlaneStress { .. }, _))
+                    && materials.get(mi).and_then(|m| m.j2.as_ref()).is_some_and(|j| j.is_pressure_dependent())
+                {
+                    return Err(Error::NotSupported(format!(
+                        "Drucker–Prager plasticity in plane stress (material `{}`, section `{name}`); it takes solid, plane strain and axisymmetric elements",
+                        section.material
+                    )));
+                }
                 if el.kind == ElementKind::Tet4 && materials.get(mi).is_some_and(|m| m.j2.is_none()) {
                     return Err(Error::NotSupported(format!(
                         "nodal-pressure tet4 elements of the orthotropic material `{}` (section `{name}`)",
