@@ -121,6 +121,11 @@ pub fn known(command: &str, v: &Value, units: &DisplaySystem) -> Option<String> 
             Some(h) => format!("{held}; {}", h.trim_end_matches(" (details in the panel)")),
             None => held,
         }),
+        "results.weld.groove" => {
+            let peak = &v["peak"];
+            let stress = |key: &str| Some(with_unit(number(peak[key].as_f64()?), v["units"]["pressure"].as_str()));
+            Some(format!("Groove weld peak surface stress {}, peak shear {}", stress("surface_normal_abs")?, stress("shear")?))
+        }
         "results.reactions" => serde_json::from_value::<Vec<f64>>(v["total"]["force"].clone())
             .ok()
             .map(|f| format!("total reaction force ({})", with_unit(components(&f, 0.0), unit(Quantity::Force, Some(units)).as_deref()))),
@@ -353,6 +358,7 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
                 solve_summary(ui, t, &reply.value, units, &face);
             }
             "model.activity" => activity(ui, t, &reply.value),
+            "results.weld.groove" => groove_panel(ui, t, &reply.value),
             "geometry.bodies" => bodies(ui, t, &reply.value, app.session.units(), &mut acts),
             "mesh.quality" => quality(ui, t, &reply.value, app.session.units(), &mut acts),
             "mesh.check.duplicates" => duplicates(ui, t, &reply.value),
@@ -1406,6 +1412,54 @@ fn finding(key: &str, item: &Value, length: &dyn Fn(f64) -> String, tolerance: f
         }
         (_, other) => scalar(other).unwrap_or_default(),
     }
+}
+
+/// Show independent governing locations first. A station has more components
+/// than the generic table can show, so each opens as its own group of rows.
+fn groove_panel(ui: &mut egui::Ui, t: &Tokens, v: &Value) {
+    let pressure = v["units"]["pressure"].as_str().unwrap_or_default();
+    let length = v["units"]["length"].as_str().unwrap_or_default();
+    let cell = |x: &Value| inline(x).unwrap_or_default();
+    let peak = &v["peak"];
+    let id = egui::Id::unique("fc_groove");
+    let field = |ui: &mut egui::Ui, name: &str, text: String| {
+        kit::row(ui, name, |ui| ui.add(egui::Label::new(text).wrap()));
+    };
+    kit::section(ui, id.with("peak"), &format!("Peak stresses ({pressure})"), true, |ui| {
+        for (name, key) in
+            [("Membrane", "membrane_normal_abs"), ("Bending", "bending_normal_abs"), ("Surface", "surface_normal_abs"), ("Shear", "shear")]
+        {
+            field(ui, name, format!("{} at {} {length}", cell(&peak[key]), cell(&peak[format!("{key}_s")])));
+        }
+    });
+    if peak["magnification_km"].is_number() {
+        field(ui, "Maximum km", format!("{} at {} {length}", cell(&peak["magnification_km"]), cell(&peak["magnification_km_s"])));
+        field(ui, "Effective km", cell(&peak["magnification_km_eff"]));
+    }
+    for (label, key) in [("Membrane limit", "membrane"), ("Bending limit", "bending"), ("Shear limit", "shear")] {
+        let check = &v["checks"][key];
+        if check.is_object() {
+            kit::section(ui, id.with(key), label, true, |ui| {
+                field(ui, "Stress", format!("{} {pressure}", cell(&check["stress"])));
+                field(ui, "Allowable", format!("{} {pressure}", cell(&check["allowable"])));
+                field(ui, "Utilisation", cell(&check["utilisation"]));
+                field(ui, "Safety factor", cell(&check["safety_factor"]));
+            });
+        }
+    }
+    if let Some(rows) = v["stations"].as_array() {
+        kit::section_count(ui, id.with("stations"), "Stations", false, Some(rows.len()), |ui| {
+            for (i, row) in rows.iter().enumerate() {
+                let title = format!("s = {} {length}", cell(&row["s"]));
+                kit::section(ui, id.with(i), &title, false, |ui| value(ui, t, id.with(i), row, 1));
+            }
+        });
+    }
+    kit::section(ui, id.with("section"), "Section and resultants", true, |ui| {
+        let rest = v.as_object().into_iter().flatten().filter(|(k, _)| !matches!(k.as_str(), "stations" | "checks" | "peak"));
+        let section = Value::Object(rest.map(|(k, x)| (k.clone(), x.clone())).collect());
+        value(ui, t, id, &section, 0);
+    });
 }
 
 /// A reply key as a row label, in sentence case: `shell_free_edges` → "Shell free edges".

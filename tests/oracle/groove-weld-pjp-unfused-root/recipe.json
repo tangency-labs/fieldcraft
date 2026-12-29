@@ -1,0 +1,18 @@
+[
+ {"command": "model.units", "params": {"system": "mm-t-s-N-MPa"}},
+ {"command": "mesh.block", "params": {"body": "Left", "kind": "hex20", "divisions": [8, 2, 2], "corners": [[0,0,0],[21,0,0],[21,12,0],[0,12,0],[0,0,12],[21,0,12],[21,12,12],[0,12,12]], "faces": {"6": "held"}}},
+ {"command": "mesh.block", "params": {"body": "Weld", "kind": "hex20", "divisions": [3, 2, 1], "corners": [[21,0,6],[27,0,6],[27,12,6],[21,12,6],[21,0,12],[27,0,12],[27,12,12],[21,12,12]]}},
+ {"command": "mesh.block", "params": {"body": "Right", "kind": "hex20", "divisions": [8, 2, 2], "corners": [[27,0,0],[48,0,0],[48,12,0],[27,12,0],[27,0,12],[48,0,12],[48,12,12],[27,12,12]], "faces": {"4": "end"}}},
+ {"command": "model.set.create", "params": {"name": "plates", "geometry": [{"body": "Left"}, {"body": "Right"}]}},
+ {"command": "model.set.create", "params": {"name": "ligament", "geometry": [{"body": "Weld"}]}},
+ {"command": "model.set.create", "params": {"name": "held", "geometry": [{"body": "Left", "face": "held"}]}},
+ {"command": "model.set.create", "params": {"name": "end", "geometry": [{"body": "Right", "face": "end"}]}},
+ {"command": "model.material.create", "params": {"name": "Elastic", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0}}},
+ {"command": "model.section.create", "params": {"name": "plate", "set": "plates", "material": "Elastic", "kind": {"type": "solid"}}},
+ {"command": "model.section.create", "params": {"name": "fused", "set": "ligament", "material": "Elastic", "kind": {"type": "solid"}, "formulation": {"integration": "reduced"}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "fix", "type": "fixed", "target": {"set": "held"}}},
+ {"command": "model.load.create", "params": {"name": "pull", "type": "traction", "set": "end", "vector": [10,0,0]}},
+ {"command": "model.step.create", "params": {"name": "Pull", "procedure": {"type": "static"}, "boundary_conditions": ["fix"], "loads": ["pull"]}},
+ {"command": "solve.static", "params": {"step": "Pull"}},
+ {"command": "results.weld.groove", "params": {"step": "Pull", "root_start": [24,12,6], "root_end": [24,0,6], "face_end": [24,12,12]}, "id": "groove"}
+]

@@ -1035,6 +1035,13 @@ pub static CATALOGUE: &[Capability] = &[
         "Assess",
         "Membrane, bending and peak stresses along a path through a wall (ASME VIII-2 Annex 5-A)",
     ),
+    ready(
+        "results.weld.groove",
+        "Groove Weld",
+        Evaluate,
+        "Assess",
+        "Assess a complete or partial penetration butt weld for membrane stress, bending, shear and misalignment across its fused section",
+    ),
     soon("results.safety_factor", "Safety Factor", Evaluate, "Assess", "M9", "Safety factor against an allowable"),
     ready_more(
         "results.fatigue",

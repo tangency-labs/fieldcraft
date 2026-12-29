@@ -1,0 +1,12 @@
+{
+ "title": "Single-sided partial joint penetration butt weld with an open root slit",
+ "kind": "theory",
+ "source": "Net-section equilibrium, Budynas and Nisbett, Shigley's Mechanical Engineering Design, 11th ed. (2020), §9-2, Eq. (9-1), Budynas and Sadegh, Roark's Formulas for Stress and Strain, 9th ed. (2020), §19.2, p. 726, Eq. (19.2-1), ASME VIII-2 Annex 5-A ¶5-A.4 and Hobbacher (1996), §3.8.2, Table {3.8}-2",
+ "quantities": [
+  {"id": "force", "quantity": "Axial force carried by the ligament (N)", "measure": {"from": "groove", "pointer": "/forces/0"}, "value": 1440, "tolerance": {"relative": 1e-8}, "reason": "midplane integration preserves the element axial resultant"},
+  {"id": "membrane", "quantity": "Mean membrane stress F/(EL), twice nominal (MPa)", "measure": {"from": "groove", "pointer": "/mean_membrane/0"}, "value": 20, "tolerance": {"relative": 1e-8}, "reason": "same equilibrium over half the original area"},
+  {"id": "moment", "quantity": "Eccentric moment Fe (N·mm)", "measure": {"from": "groove", "pointer": "/bending_moment"}, "value": 4320, "tolerance": {"relative": 1e-8}, "reason": "the force acts 3 mm below the ligament centroid"},
+  {"id": "bending", "quantity": "Positive bending stress at the fused root (MPa)", "measure": {"from": "groove", "pointer": "/stations/5/bending_normal"}, "value": 60, "tolerance": {"relative": 1e-8}, "reason": "uniform width and exact first moment of the recovered traction"},
+  {"id": "km", "quantity": "Maximum structural magnification 1 + 6e/E", "measure": {"from": "groove", "pointer": "/peak/magnification_km"}, "value": 4, "tolerance": {"relative": 1e-8}, "reason": "the ratio of section stresses is uniform across the width at zero Poisson ratio"}
+ ]
+}
