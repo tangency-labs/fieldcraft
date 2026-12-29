@@ -1,0 +1,37 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "bending": {
+      "band": 6.000000000003025e-9,
+      "value": 6.000000000003024
+    },
+    "face": {
+      "band": 4e-9,
+      "value": 3.99999999999703
+    },
+    "force": {
+      "band": 1.4400000000000082e-6,
+      "value": 1440.0000000000082
+    },
+    "km": {
+      "band": 1.6000000000003148e-9,
+      "value": 1.6000000000003147
+    },
+    "km_eff": {
+      "band": 1.230769230769473e-9,
+      "value": 1.2307692307694729
+    },
+    "membrane": {
+      "band": 1.0000000000000056e-8,
+      "value": 10.000000000000055
+    },
+    "moment": {
+      "band": 1.728000000000871e-6,
+      "value": 1728.0000000008708
+    },
+    "root": {
+      "band": 1.600000000000308e-8,
+      "value": 16.00000000000308
+    }
+  }
+}

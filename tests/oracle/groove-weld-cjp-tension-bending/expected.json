@@ -1,0 +1,15 @@
+{
+ "title": "Complete joint penetration butt weld in tension and bending",
+ "kind": "theory",
+ "source": "Budynas and Nisbett, Shigley's Mechanical Engineering Design, 11th ed. (2020), §9-2, Eq. (9-1), Budynas and Sadegh, Roark's Formulas for Stress and Strain, 9th ed. (2020), §19.2, p. 726, Eq. (19.2-1), ASME VIII-2 Annex 5-A ¶5-A.4 and Hobbacher (1996), §3.8.2, Table {3.8}-2",
+ "quantities": [
+  {"id": "membrane", "quantity": "Mean normal membrane stress F/(EL) (MPa)", "measure": {"from": "groove", "pointer": "/mean_membrane/0"}, "value": 10, "tolerance": {"relative": 1e-8}, "reason": "hex20 reproduces the quadratic displacement field to round-off"},
+  {"id": "bending", "quantity": "Root bending stress 6M/(E²L) (MPa)", "measure": {"from": "groove", "pointer": "/mean_bending_normal"}, "value": 6, "tolerance": {"relative": 1e-8}, "reason": "Simpson integrates the quadratic first moment exactly"},
+  {"id": "root", "quantity": "Midspan root normal stress (MPa)", "measure": {"from": "groove", "pointer": "/stations/5/root_normal"}, "value": 16, "tolerance": {"relative": 1e-8}, "reason": "sum of the two exact components"},
+  {"id": "face", "quantity": "Midspan face normal stress (MPa)", "measure": {"from": "groove", "pointer": "/stations/5/face_normal"}, "value": 4, "tolerance": {"relative": 1e-8}, "reason": "difference of the two exact components"},
+  {"id": "force", "quantity": "Axial force N (N)", "measure": {"from": "groove", "pointer": "/forces/0"}, "value": 1440, "tolerance": {"relative": 1e-8}, "reason": "equilibrium with the applied traction integral"},
+  {"id": "moment", "quantity": "Bending moment about the section centroid (N·mm)", "measure": {"from": "groove", "pointer": "/bending_moment"}, "value": 1728, "tolerance": {"relative": 1e-8}, "reason": "equilibrium with the applied first moment"},
+  {"id": "km", "quantity": "Maximum structural magnification km", "measure": {"from": "groove", "pointer": "/peak/magnification_km"}, "value": 1.6, "tolerance": {"relative": 1e-8}, "reason": "the stress ratio is constant along the root"},
+  {"id": "km_eff", "quantity": "Effective transverse magnification", "measure": {"from": "groove", "pointer": "/peak/magnification_km_eff"}, "value": 1.2307692307692308, "tolerance": {"relative": 1e-8}, "reason": "same rounding as km divided by 1.30"}
+ ]
+}
