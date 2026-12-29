@@ -1292,8 +1292,10 @@ pub fn target(id: &str, params: &Value) -> Option<Target> {
             Some(Target::Set)
         }
         "model.load.create" | "model.load.edit" => {
-            let kind = params.get("type").and_then(Value::as_str);
-            Some(if matches!(kind, None | Some("force" | "moment" | "temperature")) { Target::TargetSet } else { Target::Set })
+            // As the chosen type's fields have it: a target, a set, or no region (a dipole). A form
+            // with no type yet starts as a force.
+            let typed = params.get("type").and_then(Value::as_str).is_some();
+            if !typed || takes(id, params, "target") { Some(Target::TargetSet) } else { takes(id, params, "set").then_some(Target::Set) }
         }
         _ => None,
     }
@@ -1738,16 +1740,25 @@ pub fn carry_region(id: &str, old: &Value, new: &Value) -> Value {
 
 /// Whether command `id`'s form, for the variant `params` names, has field `key`.
 fn takes(id: &str, params: &Value, key: &str) -> bool {
+    field(id, params, key).is_some()
+}
+
+/// Whether command `id` runs without field `key`, for the variant `params` names: its form has the
+/// field and does not require it (gravity with no set acts on the whole model).
+pub fn optional(id: &str, params: &Value, key: &str) -> bool {
+    field(id, params, key).is_some_and(|f| !f.required)
+}
+
+/// Field `key` of command `id`'s form, for the variant `params` names.
+fn field(id: &str, params: &Value, key: &str) -> Option<&'static fieldcraft_engine::schema::Field> {
     use fieldcraft_engine::schema::Kind;
-    let Some(fields) = fieldcraft_engine::find_command(id).and_then(|c| c.form) else { return false };
-    fields.iter().any(|f| {
-        f.key == key
-            || match f.kind {
-                Kind::Variants { tag, .. } if f.key.is_empty() => {
-                    params.get(tag).and_then(Value::as_str).and_then(|t| f.kind.variant(t)).is_some_and(|v| v.fields.iter().any(|g| g.key == key))
-                }
-                _ => false,
-            }
+    let fields = fieldcraft_engine::find_command(id).and_then(|c| c.form)?;
+    fields.iter().find_map(|f| match f.kind {
+        _ if f.key == key => Some(f),
+        Kind::Variants { tag, .. } if f.key.is_empty() => {
+            params.get(tag).and_then(Value::as_str).and_then(|t| f.kind.variant(t))?.fields.iter().find(|g| g.key == key)
+        }
+        _ => None,
     })
 }
 
