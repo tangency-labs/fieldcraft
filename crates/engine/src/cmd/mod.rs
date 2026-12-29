@@ -18,6 +18,7 @@ mod fatigue;
 pub(crate) mod file;
 pub(crate) mod forms;
 mod geometry;
+mod guided;
 mod hex;
 mod image;
 mod implicit_dynamic;
@@ -324,6 +325,7 @@ pub static ALL: &[CommandSpec] = &[
     solve::FREQUENCY,
     solve::HARMONIC,
     psd::PSD,
+    guided::GUIDED_WAVES,
     solve::CAVITY,
     solve::DRIVEN,
     solve::MAGNETOSTATIC,
