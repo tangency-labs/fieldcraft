@@ -98,6 +98,29 @@ impl<'a> Conduction<'a> {
         Ok(f)
     }
 
+    /// f = ∫ N ∇φ·k ∇φ dV for nodal potentials `t`: the heat a current driven by them dissipates, k
+    /// the electrical conductivity. At the points of [`Conduction::conductivity`], so that the
+    /// entries sum to tᵀ K t.
+    pub fn dissipation(&self, k: [f64; 3], t: &[f64]) -> Result<Vec<f64>> {
+        if t.len() != self.ty.nodes {
+            return Err(Error::Invalid(format!("{} potentials for a {}-node element", t.len(), self.ty.nodes)));
+        }
+        let mut f = vec![0.0; self.ty.nodes];
+        self.each(self.ty.full, |n, g, w| {
+            let mut grad = [0.0; 3];
+            for (gi, ti) in g.iter().zip(t) {
+                for c in 0..3 {
+                    grad[c] += gi[c] * ti;
+                }
+            }
+            let density = k[0] * grad[0] * grad[0] + k[1] * grad[1] * grad[1] + k[2] * grad[2] * grad[2];
+            for (fi, ni) in f.iter_mut().zip(n) {
+                *fi += w * density * ni;
+            }
+        })?;
+        Ok(f)
+    }
+
     /// The heat flux −k∇T at the full rule's points for nodal temperatures `t`.
     pub fn flux(&self, k: [f64; 3], t: &[f64]) -> Result<Vec<PointFlux>> {
         if t.len() != self.ty.nodes {
@@ -220,6 +243,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The heat of a current sums to φᵀ K φ even on a distorted element, and is σ |∇φ|² V for a
+    /// uniform gradient.
+    #[test]
+    fn dissipation_sums_to_the_energy_of_the_conductance() {
+        let mut xyz = box_hex([2.0, 1.0, 3.0]);
+        let linear: Vec<f64> = xyz.iter().map(|x| 0.5 * x[0] - x[2]).collect();
+        let q = Conduction::new(ElementKind::Hex8, &xyz).unwrap().dissipation([4.0; 3], &linear).unwrap();
+        assert!((q.iter().sum::<f64>() - 4.0 * 1.25 * 6.0).abs() < 1e-12 && q.iter().all(|v| (v - 3.75).abs() < 1e-12), "{q:?}");
+        xyz[6] = [2.4, 1.3, 3.2];
+        let e = Conduction::new(ElementKind::Hex8, &xyz).unwrap();
+        let phi = [0.0, 1.0, -2.0, 0.5, 3.0, 0.1, 0.7, -1.0];
+        let energy: f64 = e.conductivity([4.0; 3]).unwrap().mul_vec(&phi).iter().zip(&phi).map(|(a, b)| a * b).sum();
+        let heat: f64 = e.dissipation([4.0; 3], &phi).unwrap().iter().sum();
+        assert!((heat - energy).abs() < 1e-12 * energy, "{heat} vs {energy}");
+        assert!(e.dissipation([4.0; 3], &phi[..3]).is_err());
     }
 
     #[test]

@@ -81,6 +81,11 @@ for the Soderberg correction and its yield check.
 
 At least one of `conductivity`, `specific_heat`, `expansion` is required.
 
+### Electrical conductivity (`electrical_conductivity`)
+
+σ > 0 in S/m, none by default: the conductivity of an isotropic conductor to a steady current. Only
+the `joule_heating` load reads it ([Joule heating](heat-transfer.md#joule-heating)).
+
 ### Plasticity (`plastic`, set by `model.material.plasticity`; `null` removes it)
 
 | Field | Value | Default | Meaning |

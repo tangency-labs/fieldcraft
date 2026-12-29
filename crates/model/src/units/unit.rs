@@ -39,6 +39,8 @@ const RESISTANCE: Dimension = Dimension::new(2, 1, -3, 0).with_current(-2);
 const FLUX_DENSITY: Dimension = Dimension::new(0, 1, -2, 0).with_current(-1);
 /// Electrical conductance, A²·s³/(kg·m²).
 const CONDUCTANCE: Dimension = Dimension::new(-2, -1, 3, 0).with_current(2);
+/// Electric potential, kg·m²/(A·s³).
+const POTENTIAL: Dimension = Dimension::new(2, 1, -3, 0).with_current(-1);
 const ACCELERATION: Dimension = Dimension::new(1, 0, -2, 0);
 
 /// A named unit: its spellings (the first is the canonical symbol), dimension, the size of one
@@ -133,6 +135,10 @@ const ATOMS: &[Atom] = &[
     ten(&["mA"], CURRENT, -3),
     ten(&["kA"], CURRENT, 3),
     ten(&["S"], CONDUCTANCE, 0),
+    // Electric potential: W/A.
+    ten(&["V"], POTENTIAL, 0),
+    ten(&["mV"], POTENTIAL, -3),
+    ten(&["kV"], POTENTIAL, 3),
     ten(&["mS"], CONDUCTANCE, -3),
     ten(&["kS"], CONDUCTANCE, 3),
     ten(&["MS"], CONDUCTANCE, 6),

@@ -107,8 +107,8 @@ pub use initial::InitialField;
 pub use instances::{PartInstance, check_rigid_transform};
 pub use line_axis::{AxisProblem, ORIENTATION_PARALLEL, check_line_axis};
 pub use loads::{
-    Distribution, Load, NodalTemperature, STEFAN_BOLTZMANN, SurfaceRadiation, TRANSVERSE_ROUNDING, TemperatureExpression, VACUUM_PERMEABILITY,
-    centrifugal_acceleration, step_temperatures,
+    Distribution, Load, MAX_TERMINALS, NodalTemperature, STEFAN_BOLTZMANN, SurfaceRadiation, TRANSVERSE_ROUNDING, TemperatureExpression, Terminal,
+    VACUUM_PERMEABILITY, centrifugal_acceleration, step_temperatures,
 };
 pub use materials::{
     Damage, Directional, Elastic, Electromagnetic, Erosion, Fatigue, Fluid, Hardening, HardeningPoint, Hyperelastic, MAX_RELATIVE, Material,

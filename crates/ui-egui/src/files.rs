@@ -283,6 +283,7 @@ pub const BACKGROUND: &[&str] = &[
     "geometry.partition",
     "model.mass",
     "results.path",
+    "results.joule_heating",
 ];
 
 /// Most entries the recent-files list keeps, and the longest path it keeps.
@@ -1031,8 +1032,8 @@ enum Product {
     /// A read-only query leaves the model as it was: only the path plot and its
     /// search index come back, so the window keeps its session and its display.
     PathPlot(Option<Arc<fieldcraft_engine::path::Plot>>, fieldcraft_engine::path::Cache),
-    /// The display system of the worker's mass report, including any unit overrides.
-    Mass(fieldcraft_model::DisplaySystem),
+    /// The display system of a worker's report (`model.mass`, `results.joule_heating`), including any unit overrides.
+    Report(fieldcraft_model::DisplaySystem),
     /// `results.contour` of a fatigue field: the window's session shares the fields the job evaluated
     /// ([`Session::field_values`]) and runs the command itself.
     Contour,
@@ -1081,7 +1082,7 @@ fn spawn(
             // not in a frame.
             let r = r.map(|v| match command {
                 "results.path" => (v, Product::PathPlot(s.path_plot.take(), std::mem::take(&mut s.path_index))),
-                "model.mass" => (v, Product::Mass(s.units().clone())),
+                "model.mass" | "results.joule_heating" => (v, Product::Report(s.units().clone())),
                 CONTOUR => (v, Product::Contour),
                 _ => {
                     // What the window draws of the new session is built here too, not in a frame. A fatigue field that
@@ -1742,13 +1743,11 @@ impl ModelApp {
         };
         let Some(l) = self.loading.take() else { return false };
         // The panel, status line and control channel must all see the same numbers and labels.
-        if let Some(Ok((value, Product::Mass(from)))) = &mut outcome
+        if let Some(Ok((value, Product::Report(from)))) = &mut outcome
             && from != self.session.units()
         {
-            // convert_reply leaves a command's own units object intact. Replace the one it generated on the worker.
-            if let Some(fields) = value.as_object_mut() {
-                fields.remove("units");
-            }
+            // The worker named the units of its own system: convert_reply would keep those names.
+            fieldcraft_engine::units::forget_units(l.command, value);
             if let Err(e) = fieldcraft_engine::units::convert_reply(l.command, value, from, self.session.units()) {
                 outcome = Some(Err(e.to_string()));
             }
@@ -1784,7 +1783,7 @@ impl ModelApp {
                 self.set_status(done.clone(), false);
                 self.record(l.command, crate::command_label(l.command), done, crate::components::Tone::Ok, crate::study::Follow::Nothing);
             }
-            Some(Ok((value, Product::Mass(_)))) => {
+            Some(Ok((value, Product::Report(_)))) => {
                 if self.dialog.as_ref().is_some_and(|d| l.form == Some((d.command, d.opening))) {
                     self.form_done();
                 }

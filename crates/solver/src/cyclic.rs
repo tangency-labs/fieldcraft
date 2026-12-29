@@ -295,6 +295,7 @@ impl<'m> Sector<'m> {
                 | Load::Convection { .. }
                 | Load::Radiation { .. }
                 | Load::HeatSource { .. }
+                | Load::JouleHeating { .. }
                 | Load::CurrentDensity { .. }
                 | Load::Dipole { .. }
                 | Load::PlaneWave { .. } => continue,

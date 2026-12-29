@@ -169,7 +169,7 @@ impl Model {
         let mut users = self.set_model_users(set);
         users
             .extend(self.boundary_conditions.iter().filter(|(_, b)| b.target().set() == Some(set)).map(|(n, _)| format!("boundary condition `{n}`")));
-        users.extend(self.loads.iter().filter(|(_, l)| l.set() == Some(set)).map(|(n, _)| format!("load `{n}`")));
+        users.extend(self.loads.iter().filter(|(_, l)| l.sets().any(|s| s == set)).map(|(n, _)| format!("load `{n}`")));
         users.extend(self.steps.iter().filter(|s| s.procedure.sets().any(|x| x == set)).map(|s| format!("step `{}`", s.name)));
         users
     }
@@ -194,7 +194,7 @@ impl Model {
     pub(crate) fn step_uses_set(&self, step: &crate::Step, set: &str) -> bool {
         !self.set_model_users(set).is_empty()
             || step.boundary_conditions.iter().any(|n| self.boundary_conditions.get(n).is_some_and(|b| b.target().set() == Some(set)))
-            || step.loads.iter().any(|n| self.loads.get(n).is_some_and(|l| l.set() == Some(set)))
+            || step.loads.iter().any(|n| self.loads.get(n).is_some_and(|l| l.sets().any(|s| s == set)))
             || step.procedure.sets().any(|x| x == set)
     }
 

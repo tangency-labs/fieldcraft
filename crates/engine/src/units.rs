@@ -680,6 +680,24 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
             ("/heat_flows/imbalance", Dim::Power),
         ],
     ),
+    (
+        "results.joule_heating",
+        &[
+            ("/loads/*/materials/*/conductivity", Dim::Of(Quantity::ElectricalConductivity)),
+            ("/loads/*/terminals/*/potential", Dim::Of(Quantity::ElectricPotential)),
+            ("/loads/*/terminals/*/power", Dim::Power),
+            ("/loads/*/loss", Dim::Power),
+            ("/loads/*/terminal_power", Dim::Power),
+            ("/loads/*/max_heat_density/value", Dim::HeatGeneration),
+            ("/loads/*/max_heat_density/xyz", Dim::Length),
+            ("/loads/*/max_current_density/value", Dim::Of(Quantity::ElectricCurrentDensity)),
+            ("/loads/*/max_current_density/xyz", Dim::Length),
+            ("/loads/*/node_values/*/potential", Dim::Of(Quantity::ElectricPotential)),
+            ("/loads/*/element_values/*/points/*/xyz", Dim::Length),
+            ("/loads/*/element_values/*/points/*/current_density", Dim::Of(Quantity::ElectricCurrentDensity)),
+            ("/loads/*/element_values/*/points/*/heat_density", Dim::HeatGeneration),
+        ],
+    ),
     ("solve.cavity", &[("/modes/*/frequency", Dim::Hertz)]),
     ("solve.harmonic", &[("/frequencies", Dim::Hertz), ("/peak/frequency", Dim::Hertz), ("/peak/amplitude", Dim::Length)]),
     (
@@ -1145,6 +1163,15 @@ fn rule_for(rules: &[(&'static str, Dim)], path: &[String]) -> Option<Dim> {
     rules.iter().find_map(|(pattern, dim)| matches(pattern, path).then_some(*dim))
 }
 
+/// Take the unit names [`convert_reply`] gave a reply out of it, before it is converted to another
+/// system: all but those the command names itself.
+pub fn forget_units(id: &str, reply: &mut Value) {
+    let own: &[(&str, &str)] = if id == crate::cmd::joule::JOULE_HEATING.id { &crate::cmd::joule::OWN_UNITS } else { &[] };
+    if let Some(Value::Object(units)) = reply.get_mut("units") {
+        units.retain(|key, _| own.iter().any(|(k, _)| k == key));
+    }
+}
+
 /// Convert `reply` of command `id` from `from` (the command's frame) to `to` (the display
 /// system), and name the units it is in.
 pub fn convert_reply(id: &str, reply: &mut Value, from: &DisplaySystem, to: &DisplaySystem) -> Result<()> {
@@ -1158,9 +1185,15 @@ pub fn convert_reply(id: &str, reply: &mut Value, from: &DisplaySystem, to: &Dis
     reply_values(reply, None, &mut path, &rules, from, to, &mut units)?;
     if let Value::Object(o) = reply
         && !units.is_empty()
-        && !o.contains_key("units")
     {
-        o.insert("units".into(), Value::Object(units));
+        // The generated names fill in a units map the handler wrote; its own labels stay as they are.
+        if let Some(existing) = o.get_mut("units").and_then(Value::as_object_mut) {
+            for (name, unit) in units {
+                existing.entry(name).or_insert(unit);
+            }
+        } else if !o.contains_key("units") {
+            o.insert("units".into(), Value::Object(units));
+        }
     }
     Ok(())
 }
@@ -1350,6 +1383,22 @@ mod tests {
         num("t", "T", Dim::Temperature),
         num("ratio", "Ratio", Dim::None),
     ];
+
+    /// A report converted again names the units of the system it is then in, and keeps the command's own.
+    #[test]
+    fn a_reply_converted_again_names_its_new_units() {
+        let id = "results.joule_heating";
+        let mut reply = json!({"units": {"current": "A"}, "loads": [{"loss": 1.0, "terminals": [{"current": 2.0}]}]});
+        let mm = DisplaySystem::new(Preset::MmTonneS);
+        convert_reply(id, &mut reply, si(), &mm).unwrap();
+        let first = reply["units"]["power"].clone();
+        assert!(first.is_string() && reply["loads"][0]["loss"] != 1.0, "{reply}");
+        forget_units(id, &mut reply);
+        convert_reply(id, &mut reply, &mm, si()).unwrap();
+        assert!(reply["units"]["power"].is_string() && reply["units"]["power"] != first, "{reply}");
+        assert!((reply["loads"][0]["loss"].as_f64().unwrap() - 1.0).abs() < 1e-12, "{reply}");
+        assert!(reply["units"]["current"] == "A" && reply["loads"][0]["terminals"][0]["current"] == 2.0, "{reply}");
+    }
 
     const HOLE: Field = table("", "Hole", Dim::Length, &["x", "y"], 100);
     const SIZE_NAME: Field = choice("", "", &[("auto", "Automatic")]);
