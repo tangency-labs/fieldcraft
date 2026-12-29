@@ -349,6 +349,8 @@ fn flow_fields(time: f64, location: Location, rows: impl Iterator<Item = [f64; 5
         Field { name: "vorticity".into(), location, components: 1, values: vorticity, integer: false },
     ];
     let units = vec![
+        ("Points".to_string(), display.symbol(Q::Length).to_string()),
+        ("time".to_string(), display.symbol(Q::Time).to_string()),
         ("velocity".to_string(), display.symbol(Q::Velocity).to_string()),
         ("pressure".to_string(), display.symbol(Q::Pressure).to_string()),
         ("vorticity".to_string(), display.symbol(Q::StrainRate).to_string()),
@@ -492,6 +494,17 @@ mod tests {
         assert!(xml.contains(&format!("NumberOfPoints=\"{}\" NumberOfCells=\"{}\"", nodes.len(), fv.cells.len())), "{xml}");
         assert!(xml.contains("Name=\"velocity\" NumberOfComponents=\"3\""));
         assert!(xml.contains("Name=\"pressure\"") && xml.contains("Name=\"vorticity\""));
+        // Read back in the units it states, whatever they are.
+        s.execute("model.units", &json!({"system": "mm-kg-ms-kN-GPa"})).unwrap();
+        let series = dir.join("flow.pvd");
+        s.execute("results.export.vtu", &json!({"step": "Flow", "path": series.to_string_lossy()})).unwrap();
+        assert_eq!(s.execute("results.import.vtu", &json!({"path": series.to_string_lossy()})).unwrap()["unit"], "mm");
+        let last = s.external_results().unwrap().frames.last().unwrap();
+        let far = |points: &mut dyn Iterator<Item = f64>| points.fold(f64::NEG_INFINITY, f64::max);
+        let solved = far(&mut nodes.iter().map(|n| s.model.node(*n).unwrap().xyz[0]));
+        assert!((far(&mut last.grid.points.iter().map(|p| p[0])) - solved).abs() < 1e-9 * solved.abs(), "{solved}");
+        let end = fv.frames.last().unwrap().time;
+        assert!((last.time - end).abs() < 1e-9 * end, "{} against {end}", last.time);
     }
 
     /// The 4 x 2 x 0.1 m channel two cells deep, its last frame a uniform stream.

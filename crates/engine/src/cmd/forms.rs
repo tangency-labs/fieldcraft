@@ -4853,8 +4853,8 @@ pub const IMPORT_VTU: &[Field] = &[
         .req()
         .help("A VTU grid, a single-piece PVTU, or a PVD time series. Importing replaces the previous external result series."),
     text("unit", "Length unit")
-        .hint("m")
-        .help("VTU carries no units. Enter the unit of the coordinates and displacement vectors, such as mm, m, or in. The default is meters."),
+        .hint("the file's, else m")
+        .help("The unit of the coordinates and displacement vectors, such as mm, m, or in. A file exported from FieldCraft states its own. Any other VTU has none and is read in meters unless you enter one."),
 ];
 pub const EXTERNAL_VIEW: &[Field] = &[
     int("frame", "Frame", 0, fieldcraft_io::external::MAX_FRAMES as i64 - 1).help("Frame index, starting at zero."),

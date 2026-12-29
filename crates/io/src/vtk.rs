@@ -157,15 +157,29 @@ fn units_comment(out: &mut String, units: &[(String, String)]) {
     if units.is_empty() {
         return;
     }
-    // A comment holds no `--`; unit symbols never do, names are kept to letters and `_`.
+    // A comment holds no `--` and ends in none, and `;` parts the list. Names are kept to letters and
+    // `_`; a unit is written whole ([`stated_unit`] reads it back) or left out.
     let list: Vec<String> = units
         .iter()
+        .filter(|(_, unit)| !unit.contains(['<', '>', '&', ';']) && !unit.contains("--") && !unit.ends_with('-') && !unit.contains(char::is_control))
         .map(|(name, unit)| {
-            let clean = |t: &str| t.chars().filter(|c| c.is_alphanumeric() || "_·²³⁴⁻¹/()°%".contains(*c)).collect::<String>();
-            format!("{} {}", clean(name), clean(unit))
+            let name: String = name.chars().filter(|c| c.is_alphanumeric() || *c == '_').collect();
+            format!("{name} {unit}")
         })
         .collect();
     let _ = writeln!(out, "<!-- units: {} -->", list.join("; "));
+}
+
+/// The unit a file written here states for its array `name` ([`units_comment`]); `None` for any
+/// other file, and for a unit that does not read.
+pub fn stated_unit(bytes: &[u8], name: &str) -> Option<fieldcraft_model::units::Unit> {
+    /// The comment follows the XML declaration.
+    const HEAD: usize = 4096;
+    let head = String::from_utf8_lossy(bytes.get(..HEAD.min(bytes.len()))?);
+    let (_, list) = head.split_once("<!-- units: ")?;
+    let (list, _) = list.split_once(" -->")?;
+    let unit = list.split("; ").find_map(|entry| entry.strip_prefix(name)?.strip_prefix(' '))?;
+    fieldcraft_model::units::Unit::parse(unit).ok()
 }
 
 /// The `FieldData` of a dataset: its whole-dataset values.
@@ -476,6 +490,21 @@ fn base64(bytes: &[u8], out: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A unit is read back as it was meant, however it is spelt, or not at all.
+    #[test]
+    fn units_are_stated_whole_and_read_back() {
+        use fieldcraft_model::units::Quantity;
+        for (unit, metres) in
+            [("mm", Some(1e-3)), ("in", Some(0.0254)), ("mm^-1/cm^-1·cm^2/mm", Some(1.0)), ("m--", None), ("m;", None), ("<m>", None)]
+        {
+            let mut out = String::new();
+            units_comment(&mut out, &[("time".into(), "ms".into()), ("Points".into(), unit.into())]);
+            assert!(roxmltree::Document::parse(&format!("{out}<a/>")).is_ok(), "{out}");
+            let read = stated_unit(out.as_bytes(), "Points").map(|u| Quantity::Length.to_si(1.0, &u).unwrap());
+            assert!(read == metres || (read.unwrap() - metres.unwrap()).abs() < 1e-15, "{unit}: {read:?}");
+        }
+    }
 
     #[test]
     fn a_uniform_grid_writes_its_cells_as_image_data() {
