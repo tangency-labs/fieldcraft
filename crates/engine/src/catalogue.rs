@@ -1035,6 +1035,13 @@ pub static CATALOGUE: &[Capability] = &[
         "Assess",
         "Membrane, bending and peak stresses along a path through a wall (ASME VIII-2 Annex 5-A)",
     ),
+    ready(
+        "results.weld.throat",
+        "Weld Throat",
+        Evaluate,
+        "Assess",
+        "Integrate tractions on a straight fillet weld throat in solids and check peak station stresses against supplied allowables",
+    ),
     soon("results.safety_factor", "Safety Factor", Evaluate, "Assess", "M9", "Safety factor against an allowable"),
     ready_more(
         "results.fatigue",

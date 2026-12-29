@@ -1,6 +1,7 @@
 //! The commands' parameter schemas ([`crate::schema`]), area by area. Each describes the JSON
 //! the command's `run` reads, as its `params` doc string does in words.
 
+use fieldcraft_fem::weld_throat;
 use fieldcraft_model::units::Quantity;
 
 use crate::schema::Collection as C;
@@ -4613,6 +4614,22 @@ pub const RESULTS_LINEARIZE: &[Field] = &[
     int("points", "Points", crate::linearise::MIN_POINTS as i64, crate::linearise::MAX_POINTS as i64)
         .help("Odd number of equally spaced stations integrated with Simpson's rule.")
         .def("41"),
+];
+pub const RESULTS_WELD_THROAT: &[Field] = &[
+    SOLVED,
+    xyz("root_start", "Root start", D::Length).req().help("Start of the straight weld root in undeformed coordinates."),
+    xyz("root_end", "Root end", D::Length).req().help("End of the weld root. The order sets the positive longitudinal direction."),
+    xyz("throat_end", "Throat end", D::Length).req().help("Point on the weld face across the throat from Root start, perpendicular to the root."),
+    int("points_along", "Points along root", weld_throat::MIN_POINTS_ALONG as i64, weld_throat::MAX_POINTS_ALONG as i64)
+        .help("Odd count including both ends of the root.")
+        .def("11"),
+    int("points_throat", "Points across throat", weld_throat::MIN_POINTS_THROAT as i64, weld_throat::MAX_POINTS_THROAT as i64)
+        .help("Odd count from the root to the weld face, including both.")
+        .def("7"),
+    above_zero("allowable_shear", "Allowable shear", D::Stress).help("Peak magnitude of the through-throat mean traction along the root."),
+    above_zero("allowable_equivalent", "Allowable equivalent stress", D::Stress)
+        .help("Peak directional equivalent of the through-throat mean traction along the root."),
+    above_zero("allowable_normal", "Allowable normal stress", D::Stress).help("Peak absolute through-throat mean normal stress along the root."),
 ];
 pub const IMPORT_VTU: &[Field] = &[
     path("path", "Results file", false)

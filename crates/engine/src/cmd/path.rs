@@ -139,6 +139,36 @@ pub(super) fn current_result(s: &Session, step: &str) -> Result<Arc<StepResult>>
     })
 }
 
+/// Element-local extrapolated stresses for solid stress integration. Both the wall
+/// and weld queries must preserve jumps across element boundaries.
+pub(super) fn solid_stresses<'a>(
+    s: &Session,
+    step: &str,
+    result: &'a StepResult,
+    assessment: &str,
+) -> Result<impl Fn(u32) -> Option<&'a [[f64; 6]]> + use<'a>> {
+    let Kind::Static(r) = result.kind() else {
+        return Err(EngineError::invalid("step", format!("step `{step}` is not a linear static step")));
+    };
+    if r.nonlinear.is_some() {
+        return Err(EngineError::invalid("step", format!("not supported yet: {assessment} of nonlinear static steps")));
+    }
+    if let Some(extent) = s.model.sections().values().find_map(|section| section.kind.extent()) {
+        let what = match extent {
+            fieldcraft_model::Extent::Revolved => "axisymmetric",
+            fieldcraft_model::Extent::Thickness(_) => "2D plane stress and plane strain",
+        };
+        return Err(EngineError::invalid("step", format!("not supported yet: {assessment} of {what} models")));
+    }
+    if r.elements.is_empty() {
+        return Err(EngineError::invalid("step", format!("step `{step}` kept no element stresses")));
+    }
+    if !r.elements.is_sorted_by_key(|e| e.label) {
+        return Err(EngineError::invalid("step", format!("step `{step}` keeps its element stresses out of label order; solve it again")));
+    }
+    Ok(move |label| r.elements.binary_search_by_key(&label, |e| e.label).ok().and_then(|k| r.elements.get(k)).map(|e| e.nodal.as_slice()))
+}
+
 /// The path index of `step`'s current `result` (cached while the result and its definition last).
 pub(super) fn path_index(s: &mut Session, step: &str, result: &Arc<StepResult>) -> Result<Arc<crate::path::Index>> {
     let definition =

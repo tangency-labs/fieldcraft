@@ -5222,6 +5222,13 @@ mod tests {
         let reply = app.reply.clone().expect("the linearised stresses are shown");
         assert_eq!(reply.command, "results.linearize");
         assert!(reply.value["membrane"].is_array(), "{}", reply.value);
+        app.start("results.weld.throat").unwrap();
+        let throat = json!({"step": "Load", "root_start": [50, 2.5, 0], "root_end": [55, 2.5, 0], "throat_end": [50, 2.5, 20]});
+        app.dialog.as_mut().unwrap().text = throat.to_string();
+        app.run_dialog().unwrap();
+        let reply = app.reply.as_ref().expect("the throat assessment is shown");
+        assert_eq!(reply.command, "results.weld.throat");
+        assert!(reply.value["forces"]["resultant"].is_number());
         app.reply = None;
         app.run("results.contour", json!({"step": "Load", "field": "von_mises"})).unwrap();
         assert!(app.reply.is_none(), "the viewport shows it");
