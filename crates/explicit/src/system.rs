@@ -1651,6 +1651,9 @@ impl System {
                 | Load::CurrentDensity { .. } => {
                     return Err(Error::NotSupported(format!("{} loads (`{name}`) in explicit dynamics", load.kind())));
                 }
+                Load::LineLoad { .. } => {
+                    return Err(Error::NotSupported(format!("line loads (`{name}`) in explicit dynamics")));
+                }
                 Load::PipePressure { .. } => {
                     return Err(Error::NotSupported(format!("pipe pressures (`{name}`) in explicit dynamics")));
                 }

@@ -493,7 +493,7 @@ transcribed.
   quadratic solids/2D elements (`tri6`, `quad8`), `generalized_plane_strain`, and `axisymmetric` with
   twist are refused. `rod3` is small-displacement only.
 - Beams and shells require isotropic linear-elastic materials (orthotropic, plastic, damaging,
-  eroding, and hyperelastic beam/shell materials, `pipe_pressure`, and single-point `points < 2`
+  eroding, and hyperelastic beam/shell materials, `pipe_pressure`, `line_load`, and single-point `points < 2`
   shell thickness integration are refused); in 2D planar models, beam orientations must lie along Z
   (`Ux, Uy, Rz` active) and applied moments must act about Z. 2D plane/axisymmetric sections cannot
   be mixed with 3D shells, and beam and axisymmetric sections cannot be mixed in one model. A 2D

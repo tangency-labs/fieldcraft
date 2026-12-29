@@ -202,8 +202,8 @@ use std::fmt::Write as _;
 
 use fieldcraft_model::{
     BeamProfile, BeamTheory, BoundaryCondition, ConnectorKind, ContactSurfaces, CouplingKind, Elastic, Element, ElementEdge, ElementKind, Hardening,
-    Hyperelastic, InitialPenetration, Integration, Load, Material, Model, OutputVariable, Plastic, Procedure, Resolved, Section, SectionKind, Step,
-    Target,
+    Hyperelastic, InitialPenetration, Integration, LineMeasure, Load, Material, Model, OutputVariable, Plastic, Procedure, Resolved, Section,
+    SectionKind, Step, Target,
 };
 
 use fieldcraft_model::units::Preset;
@@ -241,7 +241,7 @@ pub fn write_resolved(model: &Model, r: &Resolved, units: Preset) -> Result<Stri
     crate::refuse_fluid(FORMAT, model)?;
     let pressurised = pressurised_sections(model, r);
     let by_type = elements_by_type(model, r, &pressurised)?;
-    check_expressible(model)?;
+    check_expressible(model, r)?;
     let discrete = discrete_groups(model, r)?;
     let mut d = Deck::default();
     d.heading(units);
@@ -466,7 +466,7 @@ fn elements_by_type<'m>(model: &'m Model, r: &Resolved, pressurised: &BTreeSet<&
 
 /// Everything else the format cannot express: case-only name clashes, orthotropic materials
 /// outside solids, distributing couplings with a free translation.
-fn check_expressible(model: &Model) -> Result<()> {
+fn check_expressible(model: &Model, r: &Resolved) -> Result<()> {
     let mut bad = BTreeSet::new();
     let namespaces: [(&str, Vec<&str>); 4] = [
         ("sets", model.sets().keys().map(String::as_str).collect()),
@@ -584,6 +584,13 @@ fn check_expressible(model: &Model) -> Result<()> {
     }
     bad.extend(crate::thermal_items(model));
     bad.extend(crate::amplitude_items(model));
+    for (name, load) in model.loads() {
+        if let Load::LineLoad { set, .. } = load
+            && let Some(trusses) = crate::trusses_of(model, r, set)
+        {
+            bad.insert(format!("load `{name}`: a line load on trusses (elements {trusses}; PX, PY and PZ act on beams)"));
+        }
+    }
     for (name, c) in model.couplings() {
         if c.kind == CouplingKind::Distributing && !(1..=3).all(|d| c.dofs.contains(d)) {
             bad.insert(format!("coupling `{name}`: an Abaqus distributing coupling always couples translations 1-3"));
@@ -1062,11 +1069,13 @@ enum ElementTarget<'a> {
     Element(u32),
 }
 
-/// Gravity (an acceleration) or a body force (a force per volume).
+/// Gravity (an acceleration), a body force (a force per volume) or a line load on beams (a force
+/// per length: `PX`, `PY`, `PZ`, along the global axes).
 #[derive(Clone, Copy, PartialEq)]
 enum BodyKind {
     Gravity,
     Force,
+    Line,
 }
 
 /// A gravity or body force on some elements, before it is written.
@@ -1182,7 +1191,10 @@ impl<'a> StepLoads<'a> {
         if r.twist {
             s.concentrated = twist_loads(model, std::mem::take(&mut s.concentrated));
         }
-        let (mut gravity, mut body) = (Vec::new(), Vec::new());
+        let (mut gravity, mut body, mut line) = (Vec::new(), Vec::new(), Vec::new());
+        // Beam → its summed line loads, once one of them differs from beam to beam.
+        let mut per_beam: BTreeMap<u32, [f64; 3]> = BTreeMap::new();
+        let varies = step.loads.iter().any(|l| matches!(model.load(l), Some(Load::LineLoad { per: LineMeasure::Projected, .. })));
         for name in &step.loads {
             match model.load(name) {
                 Some(Load::Pressure { set, magnitude }) => {
@@ -1200,6 +1212,16 @@ impl<'a> StepLoads<'a> {
                     gravity.push(ElementLoad { elsets: everything.0.clone(), elements: &everything.1, vector: *acceleration })
                 }
                 Some(Load::BodyForce { set, vector }) => body.push(ElementLoad::on_set(r, set, *vector)),
+                Some(Load::LineLoad { set, vector, .. }) if !varies => line.push(ElementLoad::on_set(r, set, *vector)),
+                Some(Load::LineLoad { set, vector, per }) => {
+                    for e in r.sets.get(set).map(|s| s.elements.as_slice()).unwrap_or_default() {
+                        // A member the model's check refused never gets here.
+                        let Ok(q) = model.line_force(*e, *vector, *per) else { continue };
+                        for (sum, c) in per_beam.entry(*e).or_default().iter_mut().zip(q) {
+                            *sum += c;
+                        }
+                    }
+                }
                 Some(Load::Centrifugal { angular_velocity, point, axis, set }) => {
                     let w2 = angular_velocity * angular_velocity;
                     match set {
@@ -1222,6 +1244,9 @@ impl<'a> StepLoads<'a> {
         s.shell.retain(|_, p| *p != 0.0);
         element_loads(&gravity, BodyKind::Gravity, &mut s.element);
         element_loads(&body, BodyKind::Force, &mut s.element);
+        element_loads(&line, BodyKind::Line, &mut s.element);
+        s.element
+            .extend(per_beam.into_iter().filter(|(_, v)| v.iter().any(|c| *c != 0.0)).map(|(e, v)| (ElementTarget::Element(e), BodyKind::Line, v)));
         s
     }
 
@@ -1953,8 +1978,12 @@ impl Deck {
                         let g = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
                         self.numbers_line(&format!("{target}, GRAV"), &[g, v[0] / g, v[1] / g, v[2] / g])?;
                     }
-                    BodyKind::Force => {
-                        let labels: &[&str] = if loads.axisymmetric { &["BR", "BZ"] } else { &["BX", "BY", "BZ"] };
+                    BodyKind::Force | BodyKind::Line => {
+                        let labels: &[&str] = match kind {
+                            BodyKind::Line => &["PX", "PY", "PZ"],
+                            _ if loads.axisymmetric => &["BR", "BZ"],
+                            _ => &["BX", "BY", "BZ"],
+                        };
                         for (label, c) in labels.iter().zip(v) {
                             if *c != 0.0 {
                                 self.numbers_line(&format!("{target}, {label}"), &[*c])?;

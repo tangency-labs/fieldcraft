@@ -643,6 +643,12 @@ impl Builder<'_> {
             }
             Load::Gravity { acceleration, .. } => self.free_arrow(owner, Vec3::from(*acceleration)),
             Load::BodyForce { vector, .. } => self.free_arrow(owner, Vec3::from(*vector)),
+            // Arrows on the members' nodes, spread evenly.
+            Load::LineLoad { set, vector, .. } => {
+                let Some(dir) = Vec3::from(*vector).normalized() else { return };
+                let (spots, total) = self.spots(&Target::Set(set.clone()));
+                self.group(owner, Shape::Force(dir), spots, Vec::new(), total, 2.8);
+            }
             Load::Centrifugal { point, axis, .. } => {
                 let (Some(axis), point) = (Vec3::from(*axis).normalized(), Vec3::from(*point)) else { return };
                 if !point.is_finite() {

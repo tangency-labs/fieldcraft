@@ -31,7 +31,7 @@
 //!   grids), its dependent component one no `SPC` or rigid element constrains;
 //! - forces, moments and tractions: `FORCE` and `MOMENT` at the nodal values the model resolves,
 //!   so every writer and the solver share one distribution; pressure: `PLOAD4` per element face;
-//!   gravity: `GRAV`; a step with several loads combines them with `LOAD`;
+//!   line loads on beams: `PLOAD1` over the whole length, along the basic axes; gravity: `GRAV`; a step with several loads combines them with `LOAD`;
 //! - kinematic coupling: `RBE2` (the reference point independent); distributing coupling: `RBE3`
 //!   (each node weighted by ∫ N dA over the set's faces; a set of nodes only: equal weights; the
 //!   reference point dependent);
@@ -891,6 +891,11 @@ impl<'m> Deck<'m> {
                     Load::BodyForce { .. } => {
                         self.problems.insert(format!("load `{name}`: a body force (Nastran has no force-per-volume load for these elements)"));
                     }
+                    Load::LineLoad { set, .. } => {
+                        if let Some(trusses) = crate::trusses_of(model, r, set) {
+                            self.problems.insert(format!("load `{name}`: a line load on trusses (elements {trusses}; PLOAD1 acts on beams)"));
+                        }
+                    }
                     // Reported above.
                     Load::Dipole { .. } | Load::PlaneWave { .. } => {}
                     Load::PipePressure { .. } => {
@@ -1247,6 +1252,17 @@ impl<'m> Deck<'m> {
                     // the model's axis is a direction of any length, so R is of length 1.
                     let a = angular_velocity / (2.0 * std::f64::consts::PI);
                     entry(Card::new("RFORCE").int(*sid).blank().blank().real(a).reals(unit(*axis)), out, &mut first)?
+                }
+                Load::LineLoad { set, vector, per } => {
+                    for e in self.r.sets.get(set).map(|s| s.elements.as_slice()).unwrap_or_default() {
+                        // PLOAD1 SID EID TYPE SCALE X1 P1 X2 P2: a force per length along a basic
+                        // axis, from fraction X1 to X2 of the beam.
+                        let q = self.model.line_force(*e, *vector, *per)?;
+                        for (axis, p) in ["FX", "FY", "FZ"].into_iter().zip(q).filter(|(_, p)| *p != 0.0) {
+                            let card = Card::new("PLOAD1").int(*sid).int(*e).text(axis).text("FR").real(0.0).real(p).real(1.0).real(p);
+                            entry(card, out, &mut first)?;
+                        }
+                    }
                 }
                 Load::BodyForce { .. }
                 | Load::PipePressure { .. }

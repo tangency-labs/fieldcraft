@@ -1270,6 +1270,20 @@ pub fn loads(model: &Model, resolved: &Resolved, mesh: &Mesh, step: &Step, activ
                     body(&mut f, mesh, e, *vector)?;
                 }
             }
+            Load::LineLoad { set, vector, per } => {
+                for label in resolved.sets.get(set).map(|r| r.elements.as_slice()).unwrap_or_default() {
+                    let per_length = model.line_force(*label, *vector, *per).map_err(|e| Error::Invalid(format!("load `{name}`: {e}")))?;
+                    if let Some(t) = mesh.truss(*label) {
+                        bar_body(&mut f, mesh, t, per_length.map(|q| q / t.area))?;
+                        continue;
+                    }
+                    let e = mesh
+                        .structural_index(*label)
+                        .and_then(|i| mesh.structural.get(i))
+                        .ok_or_else(|| Error::Invalid(format!("load `{name}`: element {label} is not a beam or a truss")))?;
+                    structural_body(&mut f, mesh, e, per_volume(name, e, per_length)?)?;
+                }
+            }
             Load::Dipole { .. } | Load::PlaneWave { .. } => {
                 return Err(Error::Invalid(format!("load `{name}` is an electromagnetic source; it drives driven steps only")));
             }
@@ -1323,6 +1337,14 @@ fn bar_body(f: &mut [f64], mesh: &Mesh, t: &Bar, b: [f64; 3]) -> Result<()> {
         add(f, &translations(mesh, *node)?, v);
     }
     Ok(())
+}
+
+/// The force per volume of a beam that is `per_length` along it: over its area.
+fn per_volume(load: &str, e: &Structural, per_length: [f64; 3]) -> Result<[f64; 3]> {
+    let Section::Beam { section, .. } = e.section else {
+        return Err(Error::Invalid(format!("load `{load}`: element {} is not a beam or a truss", e.label)));
+    };
+    Ok(per_length.map(|q| q / section.properties.area))
 }
 
 /// Consistent forces and moments of a uniform force per volume on a shell or beam.
@@ -1503,6 +1525,16 @@ pub fn structural_body_forces(model: &Model, resolved: &Resolved, mesh: &Mesh, s
                 for label in resolved.sets.get(set).map(|r| r.elements.as_slice()).unwrap_or_default() {
                     if let Some(b) = mesh.structural_index(*label).and_then(|i| out.get_mut(i)) {
                         *b = [0, 1, 2].map(|k| b[k] + vector[k]);
+                    }
+                }
+            }
+            Load::LineLoad { set, vector, per } => {
+                for label in resolved.sets.get(set).map(|r| r.elements.as_slice()).unwrap_or_default() {
+                    let Some(i) = mesh.structural_index(*label) else { continue };
+                    if let (Some(e), Some(b)) = (mesh.structural.get(i), out.get_mut(i)) {
+                        let per_length = model.line_force(*label, *vector, *per).map_err(|e| Error::Invalid(format!("load `{name}`: {e}")))?;
+                        let v = per_volume(name, e, per_length)?;
+                        *b = [0, 1, 2].map(|k| b[k] + v[k]);
                     }
                 }
             }

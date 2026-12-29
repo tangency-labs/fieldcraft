@@ -277,7 +277,7 @@ impl Amplitude {
 
 impl Load {
     /// Whether an amplitude can scale it: the loads with a magnitude (forces, moments, tractions,
-    /// pressures, gravity, body forces, surface heat fluxes and heat sources). A centrifugal load
+    /// pressures, gravity, body forces, line loads, surface heat fluxes and heat sources). A centrifugal load
     /// (its speed), convection and radiation (their surroundings' temperature), a temperature
     /// field and a pipe pressure take none.
     pub fn takes_amplitude(&self) -> bool {
@@ -289,6 +289,7 @@ impl Load {
                 | Load::Pressure { .. }
                 | Load::Gravity { .. }
                 | Load::BodyForce { .. }
+                | Load::LineLoad { .. }
                 | Load::SurfaceFlux { .. }
                 | Load::HeatSource { .. }
         )
