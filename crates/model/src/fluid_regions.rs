@@ -111,6 +111,15 @@ fn finite_vector(what: &str, v: &[f64; 3]) -> Result<()> {
 }
 
 impl FluidRegion {
+    /// The face lists it names: each boundary row's, then each periodic pair's two sides.
+    pub fn faces(&self) -> impl Iterator<Item = &Vec<GeometryRef>> {
+        self.boundaries.iter().map(|r| &r.faces).chain(self.periodic.iter().flat_map(|p| [&p.a, &p.b]))
+    }
+
+    pub(crate) fn faces_mut(&mut self) -> impl Iterator<Item = &mut Vec<GeometryRef>> {
+        self.boundaries.iter_mut().map(|r| &mut r.faces).chain(self.periodic.iter_mut().flat_map(|p| [&mut p.a, &mut p.b]))
+    }
+
     /// What stops a flow set up this way, or makes it one that was hardly meant: no speed on any
     /// boundary, which the solver takes its time step and sound speed from, a first inflow (the flow's
     /// direction) with no velocity, and an inflow with no way out.
@@ -163,8 +172,7 @@ impl FluidRegion {
         // Every face is named once: in one row, or on one side of one pair.
         let mut named: BTreeSet<&GeometryRef> = BTreeSet::new();
         let mut total = 0usize;
-        let sides = self.boundaries.iter().map(|r| r.faces.as_slice()).chain(self.periodic.iter().flat_map(|p| [p.a.as_slice(), p.b.as_slice()]));
-        for faces in sides {
+        for faces in self.faces() {
             if faces.is_empty() {
                 return Err(Error::Invalid("a boundary row or a periodic side names no faces".into()));
             }

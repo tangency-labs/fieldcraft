@@ -112,7 +112,10 @@ lies on another face is reported (`mismatched`). The open lists
 each rename (`renamed`, and the warnings the status line shows) and marks the model changed, so
 it is saved deliberately; each definition still naming what the design lacks is listed
 (`stale.references`) and asked to be picked again, and a remesh says which seeds and size
-controls it could not apply.
+controls it could not apply. What is left is the user's to decide: `geometry.remap`
+(`crates/engine/src/cmd/remap.rs`) carries the definitions to the open design by an explicit map
+from entity to entities, previewed first and applied all at once, so names can swap and a face can
+become the several it was cut into; it never matches by likeness.
 
 SolidCraft v0.40's kernel (solidcore) names geometry otherwise, and FieldCraft adopts its names
 without a migration: a full cylinder or sphere that truck made of two half faces is one face now,

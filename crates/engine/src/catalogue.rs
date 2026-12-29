@@ -298,7 +298,7 @@ pub static CATALOGUE: &[Capability] = &[
         Geometry,
         "Inspect",
         "List the open design's bodies, volumes and named faces, edges and vertices",
-        &["geometry.centre", "geometry.features"],
+        &["geometry.centre", "geometry.features", "geometry.remap"],
     ),
     ready(
         "geometry.check",

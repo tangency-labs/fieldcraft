@@ -100,21 +100,21 @@ fn stale_sets(s: &Session, body: &str) -> Vec<String> {
     s.model.sets().iter().filter(|(_, set)| set.geometry.iter().any(gone)).map(|(n, _)| n.clone()).collect()
 }
 
+/// The errors the rebuilt design holds of `features` (`merge <name>`, `split <name>`, …), if any.
+/// Without an open design nothing was rebuilt, so no feature can have failed (a delete still
+/// clears the meshes and names the stale sets).
+pub(super) fn failures(s: &Session, features: &[String]) -> Result<()> {
+    let errors = s.design.iter().flat_map(|d| &d.errors).filter(|e| features.contains(&e.feature));
+    let errors: Vec<String> = errors.map(|e| format!("{}: {}", e.feature, e.message)).collect();
+    if errors.is_empty() { Ok(()) } else { Err(EngineError::Params(errors.join("; "))) }
+}
+
 /// Apply the model's partitions, midsurfaces, merges and splits to the design again, failing with
 /// the error of one of `features` (`merge <name>`, `split <name>`, …) when it has one; the meshes
 /// of `bodies` go (their faces changed).
 pub(super) fn reapply(s: &mut Session, features: &[String], bodies: &[String], reply: Value) -> Result<Value> {
     let mut cleared = super::datum::recut(s)?;
-    // Without an open design nothing was rebuilt, so no feature can have failed (a delete still
-    // clears the meshes and names the stale sets).
-    let errors: Vec<String> = s
-        .design
-        .as_deref()
-        .map(|d| d.errors.iter().filter(|e| features.contains(&e.feature)).map(|e| format!("{}: {}", e.feature, e.message)).collect())
-        .unwrap_or_default();
-    if !errors.is_empty() {
-        return Err(EngineError::Params(errors.join("; ")));
-    }
+    failures(s, features)?;
     cleared.extend(super::replace::clear(&mut s.model, bodies.iter().map(String::as_str)));
     let stale: Vec<String> = bodies.iter().flat_map(|b| stale_sets(s, b)).collect();
     let mut reply = cleared.report_if_any(s, reply);
