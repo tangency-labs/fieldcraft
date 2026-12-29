@@ -1780,12 +1780,14 @@ fn chain_results(
     }
     chain.reverse();
     let start_idx = predecessor.and_then(|p| chain.iter().position(|(_, ns)| ns.continues_from.as_deref() == Some(p.step.as_str()))).unwrap_or(0);
-    let root_imperfection = chain.first().and_then(|(_, ns)| ns.imperfection.as_ref());
-    let (perturbed, root_note) = match root_imperfection {
-        Some(imperfection) => {
-            let (m, note) = imperfect(model, imperfection, limits)?;
-            (Some(m), vec![note])
-        }
+    let root = chain.first().map(|(_, ns)| *ns);
+    let moved = match (root.and_then(|ns| ns.imperfection.as_ref()), root.and_then(|ns| ns.initial_shape.as_deref())) {
+        (Some(imperfection), _) => Some(imperfect(model, imperfection, limits)?),
+        (None, Some(shape)) => Some(crate::initial_shape::shaped(model, shape)?),
+        (None, None) => None,
+    };
+    let (perturbed, root_note) = match moved {
+        Some((m, note)) => (Some(m), vec![note]),
         None => (None, Vec::new()),
     };
     let work_model = perturbed.as_ref().unwrap_or(model);

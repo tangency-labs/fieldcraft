@@ -144,3 +144,46 @@ fn an_imperfection_from_the_buckling_mode() {
     bad.replace_step(s).unwrap();
     assert!(fieldcraft_solver::solve_nonlinear(&bad, Some("Push"), &Limits::default()).is_err());
 }
+
+/// The column of `an_imperfection_from_the_buckling_mode` with the same bow measured along its
+/// centreline, w = δ₀ (1 − cos(πz/2H)), the exact shape of its first mode: under half its buckling
+/// load the top again deflects by δ₀ more. A shift of every point changes nothing, and points that
+/// stop short of the top are refused.
+#[test]
+fn a_measured_bow_grows_as_theory_says() {
+    let height = L / 2.0;
+    let mut g = column(height, 10, None);
+    g.fixed("base", |x| near(x[2], 0.0));
+    let critical = solve_buckle(&g.model, Some("Step"), &Limits::default()).unwrap().modes[0].eigenvalue * B * B;
+    let delta0 = 0.01;
+    g.node_set("tip", |x| near(x[2], 1.0));
+    g.model
+        .add_load("push", Load::Force { target: Target::Set("tip".into()), vector: [0.0, 0.0, -0.5 * critical], distribution: Distribution::Total })
+        .unwrap();
+    let points = |shift: f64, upto: usize| -> Vec<[f64; 6]> {
+        (0..=upto)
+            .map(|i| height * i as f64 / 20.0)
+            .map(|z| [B / 2.0, B / 2.0, z, shift + delta0 * (1.0 - (std::f64::consts::PI * z / (2.0 * height)).cos()), 0.0, 0.0])
+            .collect()
+    };
+    let solve = |name: &str, points: Vec<[f64; 6]>| {
+        let shape = InitialShape { points, reach: 1.3, remove_rigid_motion: false };
+        let settings = NonlinearStatic { initial_shape: Some(Box::new(shape)), ..NonlinearStatic::default() };
+        let mut model = g.model.clone();
+        let mut nl = Step::new(name, Procedure::NonlinearStatic(settings));
+        nl.boundary_conditions.insert("base".into());
+        nl.loads.insert("push".into());
+        model.add_step(nl, None).unwrap();
+        fieldcraft_solver::solve_nonlinear(&model, Some(name), &Limits::default())
+    };
+    let r = solve("Push", points(0.0, 20)).unwrap();
+    assert!(r.warnings.iter().any(|w| w.contains("measured geometry")), "{:?}", r.warnings);
+    let lateral = |r: &fieldcraft_solver::StaticResult| r.displacement.iter().map(|u| u[0].hypot(u[1])).fold(0.0, f64::max);
+    let added = lateral(&r);
+    eprintln!("measured bow {delta0}: added top deflection {added:.6e}");
+    assert!((added / delta0 - 1.0).abs() < 0.05, "{added}");
+    let shifted = lateral(&solve("Push", points(0.3, 20)).unwrap());
+    assert!((shifted / added - 1.0).abs() < 1e-6, "{shifted} against {added}");
+    let e = solve("Push", points(0.0, 16)).unwrap_err().to_string();
+    assert!(e.contains("does not cover"), "{e}");
+}
