@@ -44,6 +44,7 @@ pub mod gmsh;
 pub mod memory;
 pub mod mesh;
 pub mod migrate;
+pub mod op2;
 mod packed;
 pub mod recovery;
 pub mod results;

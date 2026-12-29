@@ -78,6 +78,7 @@ pub fn cell_arity(vtk_type: u8) -> Option<usize> {
         12 | 23 => 8, // hexahedron, quadratic quad
         24 => 10,     // quadratic tetrahedron
         25 => 20,     // quadratic hexahedron
+        27 => 13,     // quadratic pyramid
         _ => return None,
     })
 }
