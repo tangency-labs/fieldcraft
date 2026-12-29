@@ -896,6 +896,101 @@ const RIGID_SHIFT: f64 = 1e-6; // unit-factors: relative to the diagonal's ratio
 /// accepted at a residual below `TOLERANCE` · θ, which for a symmetric problem bounds θ's error.
 pub const TOLERANCE: f64 = 1e-9; // unit-factors: a relative residual
 
+/// The motion of `mode` on every degree of freedom: what [`split`] took apart.
+fn joined(mode: &Mode, mesh: &Mesh, dofs: usize) -> Vec<f64> {
+    let nodes = mesh.labels.len();
+    let at = |dof: usize| {
+        let (slot, kind) = mesh.layout.locate(dof)?;
+        let (rotation, axis) = match kind {
+            DofKind::Ux => (false, 0),
+            DofKind::Uy => (false, 1),
+            DofKind::Uz => (false, 2),
+            DofKind::Rx => (true, 0),
+            DofKind::Ry => (true, 1),
+            DofKind::Rz => (true, 2),
+            _ => return None,
+        };
+        match slot.checked_sub(nodes) {
+            Some(point) => mode.point_shape.get(point)?.get(if rotation { 3 + axis } else { axis }),
+            None => (if rotation { &mode.rotation } else { &mode.shape }).get(slot)?.get(axis),
+        }
+        .copied()
+    };
+    (0..dofs).map(|dof| at(dof).unwrap_or(0.0)).collect()
+}
+
+/// The mass added to each equation in [`free_mass`] when the matrix is singular, relative to its own.
+const MASSLESS: f64 = 1e-9; // unit-factors: relative to the diagonal
+
+/// The mass the modes of a frequency result can move along `direction`, all of them together: with
+/// r the rigid translation and T the supports' and ties' reduction, the sum of the effective masses
+/// Σ (φᵀ M r)² over a complete basis with Φᵀ M Φ = I, so Φ Φᵀ = M⁻¹ (K.-J. Bathe, *Finite Element Procedures*,
+/// 2nd ed. 2014, §10.2, for the orthonormal basis; A. K. Chopra, *Dynamics of Structures*, §13.2, for the
+/// effective masses), is bᵀ (Tᵀ M T)⁻¹ b, b = Tᵀ M r. The held
+/// nodes' share is missing from it. M is the matrix the modes were found with, consistent or
+/// lumped: the one they are normalised to. Where the modes fit both (they move only point masses), it is
+/// the smaller mass of the two, so that a warning about missing modes holds for either.
+pub(crate) fn free_mass(
+    model: &Model,
+    resolved: &Resolved,
+    mesh: &Mesh,
+    freq: &FrequencyResult,
+    direction: [f64; 3],
+    limits: &Limits,
+) -> Result<f64> {
+    let step = model.select_step(Some(&freq.step), |p| matches!(p, Procedure::Frequency { .. }), "frequency")?;
+    let graph = pattern(mesh);
+    let red = reduction(&Setup { model, resolved, mesh, step, sector: None }, false, &graph, budget(limits, mesh, &graph, 2), &mut Vec::new())?;
+    let mut kinds: Vec<(f64, Csr)> = Vec::new();
+    for kind in [MassKind::Consistent, MassKind::Lumped] {
+        let m = assemble(mesh, &graph, Some(kind))?.m.ok_or_else(|| Error::Internal("mass matrix".into()))?;
+        let mut product = vec![0.0; m.n];
+        let mut off = 0.0f64;
+        for mode in &freq.modes {
+            let phi = joined(mode, mesh, m.n);
+            m.mul(&phi, &mut product);
+            off = off.max((product.iter().zip(&phi).map(|(a, b)| a * b).sum::<f64>() - 1.0).abs());
+        }
+        kinds.push((off, m));
+    }
+    let least = kinds.iter().fold(f64::INFINITY, |a, (off, _)| a.min(*off));
+    let mut free = f64::INFINITY;
+    for (_, m) in kinds.into_iter().filter(|(off, _)| *off <= least + SAME_NORM) {
+        free = free.min(free_mass_of(m, mesh, &red, direction, limits)?);
+    }
+    Ok(free)
+}
+
+/// Norms of the modes with two mass matrices this near each other say nothing about which was used.
+const SAME_NORM: f64 = 1e-6; // unit-factors: relative to a norm of one
+
+/// bᵀ (Tᵀ M T)⁻¹ b with b = Tᵀ M r, r the unit translation along `direction`.
+fn free_mass_of(m: Csr, mesh: &Mesh, red: &Reduction, direction: [f64; 3], limits: &Limits) -> Result<f64> {
+    let translation = |dof: usize| match mesh.layout.locate(dof) {
+        Some((_, DofKind::Ux)) => direction[0],
+        Some((_, DofKind::Uy)) => direction[1],
+        Some((_, DofKind::Uz)) => direction[2],
+        _ => 0.0,
+    };
+    let r: Vec<f64> = (0..m.n).map(translation).collect();
+    let mut mr = vec![0.0; m.n];
+    m.mul(&r, &mut mr);
+    let b = red.restrict(&mr);
+    let [mff] = red.reduce([&m])?;
+    // Equations without mass (a spring's free end) make the matrix singular; b is zero there, so any
+    // mass will do. Only if that is not enough (supports that couple equations with and without mass)
+    // does each of the others get a share of its own, far below what the warning resolves.
+    let largest = mff.diagonal().iter().fold(0.0f64, |a, v| a.max(v.abs()));
+    let mff = mff.raise_diagonal(0.0, largest);
+    let factor = match factor_raw(&mff, limits) {
+        Err(FactorError::NotPositiveDefinite { .. }) => factor_raw(&mff.raise_diagonal(MASSLESS, largest), limits),
+        done => done,
+    };
+    let mut x = b.clone();
+    factor.map_err(|e| factor_error(e, mesh, red))?.solve(&mut x)?;
+    Ok(b.iter().zip(&x).map(|(a, b)| a * b).sum())
+}
+
 /// Solve a frequency step (the step named `step`, or the model's only frequency step): the
 /// lowest natural modes within the step's frequency range.
 pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOptions, limits: &Limits) -> Result<FrequencyResult> {

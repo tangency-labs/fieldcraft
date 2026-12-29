@@ -52,6 +52,10 @@ fn is_rigid_mode(frequency: f64, highest: f64) -> bool {
 /// Relative tolerance for deduplicating frequency grid breakpoints.
 const FREQ_DEDUP_TOL: f64 = 1e-12; // unit-factors: relative frequency deduplication tolerance
 
+/// The part of the mass along the direction the modes are to move, below which what they leave out
+/// is looked at: EN 1998-1:2004 (Eurocode 8), §4.3.3.3.1.
+const ENOUGH_MASS: f64 = 0.9;
+
 /// One-third-octave frequency ratio `2^(1/3)` (IEC 61260 / ANSI S1.11): wide off-resonant gaps
 /// are subdivided geometrically so no sub-interval spans more than one-third of an octave, keeping
 /// 8-point Gauss–Legendre quadrature error well below `1e-10` on power-law PSDs and smooth tails.
@@ -945,6 +949,41 @@ fn superpose_stresses(
     Ok((stress_1sigma, stress_3sigma, vm_1sigma, vm_3sigma))
 }
 
+/// A warning when the modes used leave out a part of the response that counts. Along a direction
+/// they hardly move in, the response is near zero without a word otherwise. `gammas` and `omegas`
+/// are the modes' participations along the direction and angular frequencies, `cq` the covariance
+/// of their coordinates, `total` the mass free to move along the direction, `acceleration` the
+/// input's RMS and `band` the highest frequencies of the modes and of the input (Hz).
+///
+/// Modes that move [`ENOUGH_MASS`] pass. Fewer count when the input goes on above the highest of
+/// them, where the rest may resonate, or when the modes' own RMS inertia force Σ Γᵢ ωᵢ² qᵢ is less
+/// than [`ENOUGH_MASS`] of the force with the rest of the mass following the base (added as squares:
+/// a resonance and the base's motion are hardly correlated). A few low modes of a slender part move
+/// less mass and still give its response.
+fn missing_modes(gammas: &[f64], omegas: &[f64], cq: &[f64], total: f64, acceleration: f64, [used, end]: [f64; 2]) -> Option<String> {
+    let moved: f64 = gammas.iter().map(|g| g * g).sum();
+    if moved >= ENOUGH_MASS * total {
+        return None;
+    }
+    let force: Vec<f64> = gammas.iter().zip(omegas).map(|(g, w)| g * w * w).collect();
+    let mut carried = 0.0;
+    for (row, a) in cq.chunks(force.len().max(1)).zip(&force) {
+        carried += a * row.iter().zip(&force).map(|(c, b)| c * b).sum::<f64>();
+    }
+    let share = 100.0 * moved / total;
+    let what = if end > used {
+        format!("and reach {used:.4e} Hz, while the PSD goes on to {end:.4e} Hz, so resonances may be missing")
+    } else if carried.max(0.0).sqrt() < ENOUGH_MASS * (carried.max(0.0) + ((total - moved) * acceleration).powi(2)).sqrt() {
+        "and what the rest adds is left out".into()
+    } else {
+        return None;
+    };
+    Some(format!(
+        "the {} mode(s) used move {share:.1} % of the free mass along the direction {what}: the response may be far too small; take more of the modes found (max_modes) or find more in the frequency step (at least 90 % of the mass)",
+        gammas.len()
+    ))
+}
+
 /// Solve a base-excited random vibration (PSD) analysis from a solved [`FrequencyResult`].
 pub fn solve_psd(model: &Model, freq: &FrequencyResult, input: &PsdInput, limits: &Limits) -> Result<PsdResult> {
     fieldcraft_model::progress::check()?;
@@ -1031,6 +1070,15 @@ pub fn solve_psd(model: &Model, freq: &FrequencyResult, input: &PsdInput, limits
     }
 
     let (cq, input_ms) = modal_covariance(&table, input.interpolation, &grid, &omegas, &active_dampings, &active_gammas)?;
+    // The whole mass first: what the supports hold is only worth finding when that is not reached.
+    let moved: f64 = active_gammas.iter().map(|g| g * g).sum();
+    if moved < ENOUGH_MASS * direction.iter().zip(freq.total_mass_axis).map(|(e, m)| e * e * m).sum::<f64>() {
+        // An axis with no mass of its own is no rigid motion of the model (a radius).
+        let along: [f64; 3] = std::array::from_fn(|d| if freq.total_mass_axis[d] > 0.0 { direction[d] } else { 0.0 });
+        let free = crate::analysis::free_mass(model, &resolved, &mesh, freq, along, limits)?;
+        let band = [active_freqs.iter().copied().fold(0.0, f64::max), table.last().map_or(0.0, |p| p[0])];
+        warnings.extend(missing_modes(&active_gammas, &omegas, &cq, free, input_ms.max(0.0).sqrt(), band));
+    }
 
     let shapes: Vec<&[[f64; 3]]> = active_indices.iter().map(|&idx| freq.modes.get(idx).map_or(&[][..], |mode| mode.shape.as_slice())).collect();
     let (disp_1sigma, disp_3sigma, disp_mag_1sigma, disp_mag_3sigma) = superpose_displacements(&shapes, &cq, n_nodes)?;
@@ -1074,6 +1122,37 @@ pub fn solve_psd(model: &Model, freq: &FrequencyResult, input: &PsdInput, limits
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The mass the modes can move is what all of them together move, with either mass matrix and
+    /// under supports along no axis: held nodes' share and coupled motions left out as in the modes.
+    #[test]
+    fn the_free_mass_is_that_of_all_modes() {
+        use fieldcraft_model::{BoundaryCondition, Procedure, Set, Step, Symmetry, Target};
+        let mut m = build_solid_cantilever_model();
+        let tip: Vec<u32> = m.nodes().iter().filter(|(_, x)| (x.xyz[0] - 1.0).abs() < 1e-9).map(|(n, _)| *n).collect();
+        m.add_set("tip", Set { nodes: tip, ..Set::default() }).unwrap();
+        let slide = BoundaryCondition::Symmetry { target: Target::Set("tip".into()), plane: Symmetry::from_normal([1.0, 1.0, 0.0]).unwrap() };
+        m.add_boundary_condition("slide", slide).unwrap();
+        let clamp = m.steps().iter().flat_map(|s| s.boundary_conditions.clone()).next().unwrap();
+        for (name, conditions) in [("Clamped", vec![clamp.clone()]), ("Sliding", vec![clamp, "slide".into()])] {
+            let mut step = Step::new(name, Procedure::Frequency { modes: 200, min_hz: None, max_hz: None });
+            step.boundary_conditions = conditions.into_iter().collect();
+            m.add_step(step, None).unwrap();
+            for mass in [crate::MassKind::Consistent, crate::MassKind::Lumped] {
+                let limits = Limits::default();
+                let f = crate::solve_frequency(&m, Some(name), &crate::FrequencyOptions { mass, shift: None }, &limits).unwrap();
+                assert_eq!(f.modes.len(), if name == "Clamped" { 108 } else { 99 });
+                let resolved = m.resolve().unwrap();
+                let mesh = Mesh::new(&m, &resolved, limits.max_dofs).unwrap();
+                for direction in [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.6, 0.8, 0.0]] {
+                    let all: f64 = f.modes.iter().map(|q| q.participation.iter().zip(direction).map(|(g, e)| g * e).sum::<f64>().powi(2)).sum();
+                    let free = crate::analysis::free_mass(&m, &resolved, &mesh, &f, direction, &limits).unwrap();
+                    assert!((free / all - 1.0).abs() < 1e-8, "{name} {mass:?} {direction:?}: {free} against {all}");
+                    assert!(free < f.total_mass);
+                }
+            }
+        }
+    }
 
     #[test]
     fn hostile_psd_inputs_are_refused() {
@@ -1140,6 +1219,212 @@ mod tests {
         let miles = gammas[0] * gammas[0] * s0 / (8.0 * zetas[0] * omegas[0].powi(3));
         assert!((cq[0] / miles - 1.0).abs() < 1e-8, "{} against Miles {miles}", cq[0]);
         assert!(cq[1] < 0.0, "modes with opposite participation anti-correlate");
+    }
+
+    /// The steel strip of #2097, 100 × 60 × 3 mm, a mass on its free edge, shaken from 20 to 2000 Hz.
+    /// Three modes give its bending and nothing of its motion in its own plane, which has its
+    /// first resonance higher in the band; along its length no mode found moves at all.
+    #[test]
+    fn modes_that_leave_out_the_response_are_said() {
+        let mut m = Model::default();
+        let label = |i: u32, j: u32| 1 + i + 11 * j;
+        for j in 0..=6 {
+            for i in 0..=10 {
+                m.set_node(label(i, j), [0.01 * f64::from(i), 0.01 * f64::from(j), 0.0]).unwrap();
+            }
+        }
+        for j in 0..6 {
+            for i in 0..10 {
+                let corners = vec![label(i, j), label(i + 1, j), label(i + 1, j + 1), label(i, j + 1)];
+                m.set_element(1 + i + 10 * j, fieldcraft_model::ElementKind::Quad4, corners).unwrap();
+            }
+        }
+        use fieldcraft_model::{BoundaryCondition, Elastic, Formulation, Material, Procedure, Set, Step, Target};
+        m.add_set("all", Set { elements: (1..=60).collect(), ..Set::default() }).unwrap();
+        m.add_set("root", Set { nodes: (0..=6).map(|j| label(0, j)).collect(), ..Set::default() }).unwrap();
+        let elastic = Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 });
+        m.add_material("steel", Material { elastic, density: Some(7850.0), ..Material::default() }).unwrap();
+        let kind = fieldcraft_model::SectionKind::Shell { thickness: 0.003, offset: 0.0, points: 5 };
+        let formulation = Formulation::default();
+        m.add_section("s", fieldcraft_model::Section { set: "all".into(), material: "steel".into(), kind, formulation, reference_point: None })
+            .unwrap();
+        m.add_boundary_condition("fix", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
+        let limits = Limits::default();
+        let warned = |modes: u32, direction: [f64; 3], end: f64| {
+            let mut m = m.clone();
+            let mut step = Step::new("Modes", Procedure::Frequency { modes, min_hz: None, max_hz: None });
+            step.boundary_conditions = std::iter::once("fix".to_string()).collect();
+            m.add_step(step, None).unwrap();
+            let f = crate::solve_frequency(&m, None, &crate::FrequencyOptions::default(), &limits).unwrap();
+            let input = PsdInput {
+                direction,
+                damping: PsdDamping::Uniform(0.02),
+                table: vec![[20.0, 4.0], [end, 4.0]],
+                interpolation: PsdInterpolation::LogLog,
+                max_modes: None,
+            };
+            let r = solve_psd(&m, &f, &input, &limits).unwrap();
+            let largest = r.von_mises_1sigma.iter().copied().fold(0.0, f64::max);
+            (largest, r.warnings.iter().find(|w| w.contains("of the free mass along the direction")).cloned())
+        };
+        for direction in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+            let (few, said) = warned(3, direction, 8000.0);
+            assert!(said.as_ref().is_some_and(|w| w.contains("resonances may be missing")), "{said:?}");
+            let (many, _) = warned(30, direction, 8000.0);
+            assert!(few < 1e-3 * many, "{few} {many}");
+        }
+        // Bending, all its modes in the band found: they move less than 90 % of the mass, and more
+        // of them change nothing.
+        let (few, said) = warned(2, [0.0, 0.0, 1.0], 300.0);
+        let (many, none) = warned(30, [0.0, 0.0, 1.0], 300.0);
+        assert!((few / many - 1.0).abs() < 0.01 && said.is_none() && none.is_none(), "{few} {many} {said:?} {none:?}");
+        // In its plane, below every mode that moves there: no resonance is missed, the response is.
+        let (_, said) = warned(3, [0.0, 1.0, 0.0], 100.0);
+        assert!(said.as_ref().is_some_and(|w| w.contains("what the rest adds")), "{said:?}");
+    }
+
+    /// What counts of the mass: 85 % moved and an input that ends exactly at the only mode is no
+    /// missing resonance, one above it is; 90 % is enough.
+    #[test]
+    fn the_input_s_end_decides_whether_a_resonance_is_missing() {
+        let (f, w) = (100.0, 2.0 * std::f64::consts::PI * 100.0);
+        // The mode's RMS acceleration is 5 times the input's.
+        let cq = [(5.0 / (w * w)) * (5.0 / (w * w))];
+        let said = |mass: f64, end: f64| missing_modes(&[0.85f64.sqrt()], &[w], &cq, mass, 1.0, [f, end]);
+        assert!(said(1.0, f).is_none() && said(0.9, 1e6).is_none());
+        assert!(said(1.0, f * (1.0 + 1e-12)).is_some_and(|t| t.contains("resonances may be missing")));
+    }
+
+    /// A mass on a spring, as much mass on its held base: its one mode is all there is, although it
+    /// moves half of the model's mass, so an input that goes on above it misses nothing.
+    #[test]
+    fn mass_on_a_held_node_is_not_missing() {
+        use fieldcraft_model::{BoundaryCondition, Direction, Mass, PointMass, Procedure, Set, Spring, Step, Target};
+        let mut m = Model::default();
+        let set = |name: &str| Target::Set(name.into());
+        for (l, name) in [(1, "base"), (2, "mass")] {
+            m.set_node(l, [f64::from(l), 0.0, 0.0]).unwrap();
+            m.add_set(name, Set { nodes: vec![l], ..Set::default() }).unwrap();
+            m.add_mass(name, PointMass { target: set(name), mass: Some(Mass::Isotropic(2.5)), inertia: None }).unwrap();
+        }
+        let spring = Spring::Spring { first: set("base"), second: Some(set("mass")), direction: Direction::Dof(1), stiffness: 1e4 };
+        m.add_spring("k", spring).unwrap();
+        m.add_boundary_condition("fix", BoundaryCondition::Fixed { target: set("base") }).unwrap();
+        m.add_boundary_condition(
+            "guide",
+            BoundaryCondition::Displacement { target: set("mass"), values: [None, Some(0.0), Some(0.0), None, None, None] },
+        )
+        .unwrap();
+        let mut step = Step::new("Modes", Procedure::Frequency { modes: 1, min_hz: None, max_hz: None });
+        step.boundary_conditions = ["fix", "guide"].map(String::from).into_iter().collect();
+        m.add_step(step, None).unwrap();
+        let f = crate::solve_frequency(&m, None, &crate::FrequencyOptions::default(), &Limits::default()).unwrap();
+        assert!((f.modes[0].participation[0].powi(2) / f.total_mass_axis[0] - 0.5).abs() < 1e-12);
+        let input = PsdInput {
+            direction: [1.0, 0.0, 0.0],
+            damping: PsdDamping::Uniform(0.02),
+            table: vec![[1.0, 4.0], [1e4, 4.0]],
+            interpolation: PsdInterpolation::LogLog,
+            max_modes: None,
+        };
+        let r = solve_psd(&m, &f, &input, &Limits::default()).unwrap();
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    }
+
+    /// A sprung point mass beside a block: its mode has the same norm with either mass matrix. With a mode of
+    /// the block too the matrix is known; with that one alone the smaller mass counts.
+    #[test]
+    fn a_point_masss_mode_does_not_choose_the_mass_matrix() {
+        use fieldcraft_model::{BoundaryCondition, Direction, Mass, PointMass, Procedure, Set, Spring, Step, Target};
+        let mut m = build_solid_cantilever_model();
+        m.set_node(9000, [5.0, 0.0, 0.0]).unwrap();
+        m.add_set("lone", Set { nodes: vec![9000], ..Set::default() }).unwrap();
+        let lone = Target::Set("lone".into());
+        m.add_mass("lone", PointMass { target: lone.clone(), mass: Some(Mass::Isotropic(3.0)), inertia: None }).unwrap();
+        m.add_spring("lone", Spring::Spring { first: lone.clone(), second: None, direction: Direction::Dof(1), stiffness: 1e5 }).unwrap();
+        m.add_boundary_condition("lone", BoundaryCondition::Displacement { target: lone, values: [None, Some(0.0), Some(0.0), None, None, None] })
+            .unwrap();
+        let clamp = m.steps().iter().flat_map(|s| s.boundary_conditions.clone()).next().unwrap();
+        let limits = Limits::default();
+        let resolved = m.resolve().unwrap();
+        let mesh = Mesh::new(&m, &resolved, limits.max_dofs).unwrap();
+        for (name, modes) in [("One", 1), ("Two", 2), ("All", 200)] {
+            let mut step = Step::new(name, Procedure::Frequency { modes, min_hz: None, max_hz: None });
+            step.boundary_conditions = [clamp.clone(), "lone".into()].into_iter().collect();
+            m.add_step(step, None).unwrap();
+        }
+        let solve = |name: &str, mass| crate::solve_frequency(&m, Some(name), &crate::FrequencyOptions { mass, shift: None }, &limits).unwrap();
+        let along = [1.0, 0.0, 0.0];
+        let kinds = [crate::MassKind::Consistent, crate::MassKind::Lumped];
+        let all = kinds.map(|mass| solve("All", mass).modes.iter().map(|q| q.participation[0].powi(2)).sum::<f64>());
+        assert!((all[0] / all[1] - 1.0).abs() > 1e-3, "{all:?}");
+        for (mass, want) in kinds.into_iter().zip(all) {
+            for (name, want) in [("Two", want), ("One", all[0].min(all[1]))] {
+                let free = crate::analysis::free_mass(&m, &resolved, &mesh, &solve(name, mass), along, &limits).unwrap();
+                assert!((free / want - 1.0).abs() < 1e-8, "{name} {mass:?}: {free} against {want}");
+            }
+        }
+    }
+
+    /// Seven springs from a held base, each to a node of its own, the last one without mass, and a very
+    /// heavy node that moves across: the frequency step solves it, and so does the PSD, which counts the
+    /// six masses along X.
+    #[test]
+    fn a_node_without_mass_stops_nothing() {
+        use fieldcraft_model::{BoundaryCondition, Direction, Mass, PointMass, Procedure, Set, Spring, Step, Target};
+        let mut m = Model::default();
+        let set = |n: u32| Target::Set(format!("n{n}"));
+        let mut step = Step::new("Modes", Procedure::Frequency { modes: 4, min_hz: None, max_hz: None });
+        for n in 0..=8u32 {
+            m.set_node(n + 1, [f64::from(n), 0.0, 0.0]).unwrap();
+            m.add_set(&format!("n{n}"), Set { nodes: vec![n + 1], ..Set::default() }).unwrap();
+            let along = if n == 0 || n == 8 { Some(0.0) } else { None };
+            let across = if n == 8 { None } else { Some(0.0) };
+            let values = [along, across, Some(0.0), None, None, None];
+            m.add_boundary_condition(&format!("b{n}"), BoundaryCondition::Displacement { target: set(n), values }).unwrap();
+            step.boundary_conditions.insert(format!("b{n}"));
+            if n > 0 {
+                let spring = Spring::Spring {
+                    first: set(0),
+                    second: Some(set(n)),
+                    direction: Direction::Dof(if n == 8 { 2 } else { 1 }),
+                    stiffness: 1e4 * f64::from(n),
+                };
+                m.add_spring(&format!("k{n}"), spring).unwrap();
+            }
+            if n > 0 && n != 7 {
+                let mass = if n == 8 { 1e10 } else { 2.5 };
+                m.add_mass(&format!("m{n}"), PointMass { target: set(n), mass: Some(Mass::Isotropic(mass)), inertia: None }).unwrap();
+            }
+        }
+        // A mass of (1, 1, 10¹⁰) on a slope of normal n = (1, 1, −2): along X it has
+        // 1 − (n·r)²/(nᵀ M⁻¹ n) = 1/2 free.
+        m.set_node(10, [9.0, 0.0, 0.0]).unwrap();
+        m.add_set("n9", Set { nodes: vec![10], ..Set::default() }).unwrap();
+        m.add_mass("m9", PointMass { target: set(9), mass: Some(Mass::Directional([1.0, 1.0, 1e10])), inertia: None }).unwrap();
+        for d in 1..=3 {
+            let ground = Spring::Spring { first: set(9), second: None, direction: Direction::Dof(d), stiffness: 1e5 };
+            m.add_spring(&format!("g{d}"), ground).unwrap();
+        }
+        let plane = fieldcraft_model::Symmetry::from_normal([1.0, 1.0, -2.0]).unwrap();
+        m.add_boundary_condition("slope", BoundaryCondition::Symmetry { target: set(9), plane }).unwrap();
+        step.boundary_conditions.insert("slope".into());
+        m.add_step(step, None).unwrap();
+        let limits = Limits::default();
+        let f = crate::solve_frequency(&m, None, &crate::FrequencyOptions::default(), &limits).unwrap();
+        let resolved = m.resolve().unwrap();
+        let mesh = Mesh::new(&m, &resolved, limits.max_dofs).unwrap();
+        let free = crate::analysis::free_mass(&m, &resolved, &mesh, &f, [1.0, 0.0, 0.0], &limits).unwrap();
+        assert!((free / 15.5 - 1.0).abs() < 1e-6, "{free}");
+        let input = PsdInput {
+            direction: [1.0, 0.0, 0.0],
+            damping: PsdDamping::Uniform(0.02),
+            table: vec![[1.0, 4.0], [1e4, 4.0]],
+            interpolation: PsdInterpolation::LogLog,
+            max_modes: None,
+        };
+        let r = solve_psd(&m, &f, &input, &limits).unwrap();
+        assert!(r.displacement_1sigma.iter().any(|u| u[0] > 0.0));
     }
 
     fn next_unit(state: &mut u64) -> f64 {
