@@ -41,6 +41,7 @@ pub mod driven;
 pub(crate) mod edges;
 pub mod eigen;
 pub mod excitation;
+pub(crate) mod graded;
 pub mod harmonic;
 pub mod heat;
 pub mod implicit_dynamic;
@@ -49,6 +50,7 @@ pub mod magnetostatic;
 pub mod mass;
 pub mod nonlinear;
 pub mod ordering;
+pub mod phase_field;
 pub mod psd;
 pub mod radiation;
 pub mod scalar;
@@ -74,6 +76,7 @@ pub use implicit_dynamic::{DynamicEnergy, DynamicFrame, DynamicHistory, DynamicR
 pub use magnetostatic::{BodyForce, ElementB, MagnetostaticResult, solve_magnetostatic};
 pub use mass::{ElementGroup, MassBy, MissingMembers, ModelMass, PointMasses, Principal, RigidMass, model_mass};
 pub use nonlinear::{solve_nonlinear, solve_nonlinear_chain, solve_nonlinear_from};
+pub use phase_field::{FractureIncrement, FractureInput, FractureRegion, FractureResult, solve_fracture};
 pub use psd::{PsdDamping, PsdInput, PsdInterpolation, PsdResult, solve_psd};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
