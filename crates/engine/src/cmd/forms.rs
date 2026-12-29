@@ -3285,6 +3285,13 @@ pub const NODE_MERGE: &[Field] = &[
     choice("keep", "Keep", &[("lowest", "Lowest label"), ("highest", "Highest label")]).help("Which node of each group survives.").def("\"lowest\""),
 ];
 
+pub const ORDER_QUADRATIC: &[Field] = &[
+    references("bodies", "Bodies", C::Body).help("The bodies whose elements to make second-order.").hint("the whole mesh"),
+    flag("on_geometry", "On the geometry")
+        .help("Put the mid-side nodes of curved faces and edges on the design's own surface; off, every element edge stays straight.")
+        .def("true"),
+];
+
 pub const CHECK_DUPLICATES: &[Field] = &[MERGE_TOLERANCE];
 
 pub const NODE_RELAX: &[Field] = &[

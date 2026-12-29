@@ -53,7 +53,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Volume | Polycube — Polycube hex mesh of blocky parts | coming soon (M6) |  |
 | Volume | Quad Faces — All-quad meshes of faces on shared edge nodes, for the structured hex meshers | coming soon (M5) |  |
 | Volume | Delaunay Points — Delaunay tetrahedralization of a point list (debugging aid) | ready | `mesh.delaunay.points` |
-| Volume | Quadratic — Second-order elements with mid-side nodes on the geometry | coming soon (M2) |  |
+| Volume | Quadratic — Second-order elements with mid-side nodes on the geometry | ready | `mesh.order.quadratic` |
 | Surface | Tri Surface Mesh — Triangle (tri3) mesh of surfaces (midsurfaces) or a solid's skin: conforming where bodies share an edge, faces and edges tagged; the section decides what the elements are | ready | `mesh.shell`, (`mesh.planar`) |
 | Surface | Quad Surface Mesh — All-quadrilateral (quad4) mesh of surfaces or a solid's skin: the triangle mesh recombined in pairs and split once, conforming where bodies share an edge | ready | `mesh.shell {"kind":"quad4"}` |
 | Surface | Quad-Dominant Surface Mesh — Mostly quadrilaterals with a few triangles where the surface needs them: the triangle mesh recombined in pairs at the size, four-sided faces mapped on their side nodes, conforming where bodies share an edge | ready | `mesh.shell {"allow_triangles":true,"kind":"quad4","method":"fast"}` |

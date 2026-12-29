@@ -313,8 +313,15 @@ pub(crate) fn design_geometry(s: &Session, nodes: &BTreeSet<u32>, refuse_shells:
 
 /// The nodes of `bodies`' elements, when given.
 fn body_nodes(model: &Model, p: &Value) -> Result<Option<(Vec<String>, BTreeSet<u32>)>> {
+    let Some((bodies, elements)) = listed_elements(model, p)? else { return Ok(None) };
+    let nodes = elements.iter().filter_map(|e| model.element(*e)).flat_map(|e| e.nodes.iter().copied()).collect();
+    Ok(Some((bodies, nodes)))
+}
+
+/// The elements of `bodies`, when given.
+pub(super) fn listed_elements(model: &Model, p: &Value) -> Result<Option<(Vec<String>, BTreeSet<u32>)>> {
     let Some(bodies) = super::opt::<Vec<String>>(p, "bodies")? else { return Ok(None) };
-    let mut nodes = BTreeSet::new();
+    let mut found = BTreeSet::new();
     // A body cut into cells by partitions is meshed as its cells (`Base/a`, `Base/b/a`, …).
     let meshed: BTreeSet<String> = model.classification().entities().iter().map(|r| r.body.clone()).collect();
     for b in &bodies {
@@ -323,13 +330,9 @@ fn body_nodes(model: &Model, p: &Value) -> Result<Option<(Vec<String>, BTreeSet<
         if elements.is_empty() {
             return Err(EngineError::Params(format!("body `{}` has no mesh", b.chars().take(80).collect::<String>())));
         }
-        for e in elements {
-            if let Some(el) = model.element(e) {
-                nodes.extend(el.nodes.iter().copied());
-            }
-        }
+        found.extend(elements);
     }
-    Ok(Some((bodies, nodes)))
+    Ok(Some((bodies, found)))
 }
 
 pub(crate) fn point(p: &Value, key: &str) -> Result<Option<[f64; 3]>> {

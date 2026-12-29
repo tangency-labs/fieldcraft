@@ -795,9 +795,12 @@ impl Session {
         }
         // A command over the whole mesh (no body, nodes, region or sphere) acts on the blocks too
         // when the mesh has both kinds.
-        const WHOLE_MESH: [&str; 4] = ["mesh.node.relax", "mesh.node.relax.apply", "mesh.node.merge", "mesh.mirror"];
+        const WHOLE_MESH: [&str; 5] = ["mesh.node.relax", "mesh.node.relax.apply", "mesh.node.merge", "mesh.mirror", "mesh.order.quadratic"];
         const TARGETS: [&str; 10] = ["body", "bodies", "nodes", "elements", "faces", "edges", "set", "center", "around_element", "geometry"];
+        // With `on_geometry: false` the command places nothing, so the block's unit does not matter.
+        let placed = !(id == "mesh.order.quadratic" && params.get("on_geometry") == Some(&Value::Bool(false)));
         if WHOLE_MESH.contains(&id)
+            && placed
             && !TARGETS.iter().any(|k| params.get(*k).is_some_and(|v| !v.is_null()))
             && let Some(b) = blocks.iter().find(|b| !self.model.body_elements(b).is_empty())
         {
