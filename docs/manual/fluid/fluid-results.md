@@ -265,6 +265,28 @@ them, `temperature`, `fill` (a free surface's fill level) and `density`, in sing
 display units, which each file names. `encoding: "binary"` is the smaller form for a large grid; an
 export over 8 GiB is refused.
 
+## Checking a driven channel by hand
+
+`model.check.channel` gives the settled laminar flow between two walls at rest that a uniform
+acceleration a drives, u(y) = a y (H − y)/(2ν), before you solve, and compares the last frame with it:
+
+```json
+{"command": "model.check.channel", "params": {"step": "Run"}}
+```
+
+The velocities are stored at cell centres, and with an even number of cells across the gap none of
+them lies halfway. So the largest sample is below the peak aH²/(8ν) even when the flow is exact, and
+the mean of the samples is not the mean aH²/(12ν). The reply gives the theory at the same cell
+centres, and keeps three things apart: the samples, the extremum of the parabola through the largest
+sample and its neighbours, and the continuous peak and mean.
+
+`settling` says whether the run is long enough. A flow from rest lacks at most (32/π³) e^(−π²νt/H²)
+of its peak at the time t; above a thousandth the reply calls the flow `developing` and gives no
+differences. The number of frames says nothing about that.
+
+The domain must be two opposite no-slip walls at rest, the other faces periodic, one Newtonian fluid
+and nothing else in the box or the step. Otherwise `applies` is false and `reasons` lists why.
+
 ## Worked example
 
 The bundled `flow-past` sample ([Lattice Boltzmann flow](lattice-boltzmann.md#worked-example))
