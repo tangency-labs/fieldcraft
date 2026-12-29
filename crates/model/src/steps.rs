@@ -885,6 +885,10 @@ pub struct NonlinearStatic {
     /// coordinates before this step is solved (the step and its results are on that geometry).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub imperfection: Option<Imperfection>,
+    /// The part's measured shape: offsets from the nominal geometry added to the node coordinates
+    /// before this step is solved, stress-free. Not together with an `imperfection`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial_shape: Option<Box<InitialShape>>,
     /// Arc-length (Riks–Crisfield) control: the load factor becomes an unknown, so the step can
     /// follow its equilibrium path through limit points (snap-through, snap-back). The first
     /// increment's load factor change is `initial_increment`; the increment sizes become arc
@@ -947,6 +951,39 @@ pub struct Imperfection {
     pub scale: f64,
 }
 
+/// A measured initial shape: the part's offsets from its nominal geometry at scattered points, in
+/// the model's coordinates (the scan registered to the model).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InitialShape {
+    /// Each point's place on the nominal geometry and its offset: `[x, y, z, dx, dy, dz]`.
+    pub points: Vec<[f64; 6]>,
+    /// How far from a node a measured point still tells its offset. A node with none within reach
+    /// is not covered, and the step is refused.
+    pub reach: f64,
+    /// Take the rigid motion closest to the offsets (a registration error) out of them first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remove_rigid_motion: bool,
+}
+
+/// Most points of a measured initial shape.
+pub const MAX_SHAPE_POINTS: usize = 100_000;
+
+impl InitialShape {
+    pub fn validate(&self) -> Result<()> {
+        if !(1..=MAX_SHAPE_POINTS).contains(&self.points.len()) {
+            return Err(Error::Invalid(format!("a measured initial shape has 1 to {MAX_SHAPE_POINTS} points, got {}", self.points.len())));
+        }
+        for v in self.points.iter().flatten() {
+            finite("measured initial shape's points", *v)?;
+        }
+        if !(self.reach.is_finite() && self.reach > 0.0) {
+            return Err(Error::Invalid(format!("a measured initial shape's reach is a positive length, got {}", self.reach)));
+        }
+        Ok(())
+    }
+}
+
 /// Most points of a nonlinear step's load path.
 pub const MAX_LOAD_PATH_POINTS: usize = 1000;
 
@@ -992,6 +1029,7 @@ impl Default for NonlinearStatic {
             load_path: None,
             load_paths: BTreeMap::new(),
             imperfection: None,
+            initial_shape: None,
             arc_length: None,
             continues_from: None,
         }
@@ -1029,6 +1067,18 @@ impl NonlinearStatic {
                 return Err(Error::Invalid(format!("an imperfection takes mode 1 to {MAX_MODES}, got {}", imp.mode)));
             }
             finite("imperfection scale", imp.scale)?;
+        }
+        if let Some(shape) = &self.initial_shape {
+            if self.continues_from.is_some() {
+                return Err(Error::Invalid(
+                    "a continued nonlinear static step keeps the geometry of the step it continues from; it cannot also start from a measured initial shape"
+                        .into(),
+                ));
+            }
+            if self.imperfection.is_some() {
+                return Err(Error::Invalid("a step takes a buckling mode's imperfection or a measured initial shape, not both".into()));
+            }
+            shape.validate()?;
         }
         let initial = fraction("initial increment", self.initial_increment)?;
         let min = fraction("minimum increment", self.min_increment)?;

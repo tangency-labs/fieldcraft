@@ -1899,6 +1899,22 @@ const PROCEDURE: Field = variants(
                 )
                 .help("Seed a buckling mode shape into the geometry, for post-buckling analysis."),
                 group(
+                    "initial_shape",
+                    "Measured initial shape",
+                    &[
+                        table("points", "Measured points", D::Length, &["x", "y", "z", "dx", "dy", "dz"], fieldcraft_model::MAX_SHAPE_POINTS)
+                            .help("Points of the nominal geometry and the part's measured offset from it at each, in the model's coordinates.")
+                            .req(),
+                        positive("reach", "Reach", D::Length)
+                            .help("How far from a node a measured point still tells its offset: a few point spacings, and through the thickness when only a surface or centreline is measured.")
+                            .req(),
+                        flag("remove_rigid_motion", "Remove rigid motion")
+                            .help("Take the closest rigid motion, such as a registration error, out of the offsets first.")
+                            .def("false"),
+                    ],
+                )
+                .help("Start stress-free on the part as measured, instead of its nominal geometry."),
+                group(
                     "arc_length",
                     "Arc length",
                     &[
@@ -2248,6 +2264,11 @@ pub const STEP_CREATE: &[Field] = &[
 ];
 
 pub const STEP_EDIT: &[Field] = &[reference("name", "Step", C::Step).help("The step to change.").req(), PROCEDURE, OUTPUT, STEP_BCS, STEP_LOADS];
+
+pub const STEP_INITIAL_SHAPE: &[Field] = &[reference("step", "Step", C::Step)
+    .existing()
+    .help("The nonlinear static step whose measured initial shape to check.")
+    .hint("the first with one")];
 
 pub const STEP_ACTIVATE: &[Field] = &[
     reference("step", "Step", C::Step).help("The step to change.").req(),
@@ -5080,6 +5101,7 @@ mod tests {
     const STATE: &[&str] = &[
         "open a design first",
         "has no fatigue assessment",
+        "measured initial shape",
         "update checks are off",
         "`boundary_conditions` or `loads`",
         "give one of",
