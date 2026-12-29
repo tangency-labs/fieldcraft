@@ -182,6 +182,11 @@ mod browser {
         FILES.with(|f| f.borrow().is_file(path))
     }
 
+    /// Whether anything is at `path` (a file, a folder or a link, which is not followed).
+    pub fn has_entry(path: &Path) -> bool {
+        is_file(path) || FILES.with(|f| f.borrow().holds_any(path))
+    }
+
     pub fn remove(path: &Path) -> Result<()> {
         FILES.with(|f| f.borrow_mut().remove(path))
     }
@@ -484,6 +489,11 @@ mod disk {
 
     pub fn is_file(path: &Path) -> bool {
         path.is_file()
+    }
+
+    /// Whether anything is at `path` (a file, a folder or a link, which is not followed).
+    pub fn has_entry(path: &Path) -> bool {
+        fs::symlink_metadata(path).is_ok()
     }
 
     /// The first `n` bytes of a file (fewer when it is shorter; none when it cannot be read).

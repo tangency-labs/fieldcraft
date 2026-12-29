@@ -13,7 +13,7 @@
 use std::path::{Path, PathBuf};
 
 use fieldcraft_decks::openfoam::fields::{Count, FieldValues, read_field};
-use fieldcraft_decks::openfoam::{MAX_PROCESSES, sample_reach};
+use fieldcraft_decks::openfoam::sample_reach;
 use fieldcraft_io::roots::Access;
 use fieldcraft_lbm::solve::{FluidResult, FluidStats, Frame};
 use fieldcraft_lbm::voxel::Grid;
@@ -22,6 +22,7 @@ use fieldcraft_model::units::Quantity;
 use fieldcraft_model::{BoxFace, FaceCondition};
 use serde_json::{Value, json};
 
+use super::partitions::Partitions;
 use super::{MARKER, Marker, MarkerGas, nearest};
 use crate::cmd::opt;
 use crate::requirement::Requirement;
@@ -30,7 +31,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session, StepResult};
 pub const READ: CommandSpec = CommandSpec {
     id: "results.openfoam",
     label: "Read OpenFOAM Results",
-    params: r#"{"path": "case_dir", "spacing"?: 0.4, "max_cells"?: 16000000, "every"?: 1, "from"?: 0, "to"?: 1} — reads the results of a case `deck.openfoam` wrote and OpenFOAM ran (ASCII; reconstructed, or else straight from its processor directories) as the fluid results of its step, for viewing: the written times from `from` to `to` (input units, inclusive), every `every`-th of them and always the last, each a frame sampled at the centres of a lattice over the step's domain box (its spacing, or `spacing` in the input units) from the nearest OpenFOAM cell; the obstacles' cells are solid. Velocity, and the gauge pressure (OpenFOAM's kinematic pressure times the density the case was written with). A compressible case (rhoCentralFoam): the gauge pressure (the absolute pressure less the ambient the case was written with), the temperature above the case's temperature, each cell's density p/(R T) from the gas the case was written with, and `max_mach`, the largest Mach number of the frames read (`mach_basis`: `physical U/c`, the cell's speed over its local speed of sound). A pressure or temperature that is not positive is an error naming its cell. A lattice cell no OpenFOAM cell is near is an error, never a zero. Replaces the step's results; the model is unchanged"#,
+    params: r#"{"path": "case_dir", "spacing"?: 0.4, "max_cells"?: 16000000, "every"?: 1, "from"?: 0, "to"?: 1} — reads the results of a case `deck.openfoam` wrote and OpenFOAM ran (ASCII; reconstructed, or else straight from its processor directories: every one the case was written for, each with the same times) as the fluid results of its step, for viewing: the written times from `from` to `to` (input units, inclusive), every `every`-th of them and always the last, each a frame sampled at the centres of a lattice over the step's domain box (its spacing, or `spacing` in the input units) from the nearest OpenFOAM cell; the obstacles' cells are solid. Velocity, and the gauge pressure (OpenFOAM's kinematic pressure times the density the case was written with). A compressible case (rhoCentralFoam): the gauge pressure (the absolute pressure less the ambient the case was written with), the temperature above the case's temperature, each cell's density p/(R T) from the gas the case was written with, and `max_mach`, the largest Mach number of the frames read (`mach_basis`: `physical U/c`, the cell's speed over its local speed of sound). A pressure or temperature that is not positive is an error naming its cell. A lattice cell no OpenFOAM cell is near is an error, never a zero. A mesh that changed after the start is refused: every time is read on the cells of `0/C`. `partitions` says how many processor directories were `read` and `expected` (null when the case does not record it: a missing one is then not noticed, `verified` is false and `warnings` says so); `warnings` also names times only the processor directories have when the reconstructed case is read. Replaces the step's results; the model is unchanged"#,
     form: Some(crate::cmd::forms::RESULTS_OPENFOAM),
     kind: CommandKind::Session,
     requires: &[Requirement::FluidDomain, Requirement::Step],
@@ -61,7 +62,7 @@ const JOINING_CELL_BYTES: u64 = 2 * CENTRE_BYTES;
 /// What a read may take at its peak: the session's memory bound, or no bound when the machine's
 /// memory is unknown (the fixed caps then hold, the defaults `solve.fluid` uses).
 #[derive(Clone, Copy)]
-struct Budget {
+pub(super) struct Budget {
     bound: u64,
     /// The bytes held from the start: the lattice and every frame.
     resident: u64,
@@ -73,8 +74,13 @@ impl Budget {
         (self.bound != 0).then(|| self.bound.saturating_sub(self.resident).saturating_sub(held))
     }
 
+    /// The bytes `cells` OpenFOAM cells take once their centres are bucketed.
+    pub fn centres(cells: usize) -> u64 {
+        (cells as u64).saturating_mul(BUCKETED_CELL_BYTES)
+    }
+
     /// Refuses `held` bytes beyond the resident ones when together they pass the bound.
-    fn check(&self, held: u64, what: &str) -> Result<()> {
+    pub fn check(&self, held: u64, what: &str) -> Result<()> {
         let peak = self.resident.saturating_add(held);
         if self.bound != 0 && peak > self.bound {
             return Err(EngineError::invalid(
@@ -90,7 +96,7 @@ impl Budget {
     }
 
     /// The most bytes a file read now may have, given `held` other bytes.
-    fn file_cap(&self, held: u64) -> u64 {
+    pub fn file_cap(&self, held: u64) -> u64 {
         self.room(held).map_or(MAX_FIELD_BYTES, |r| r.min(MAX_FIELD_BYTES))
     }
 }
@@ -159,14 +165,14 @@ fn refuse_unless_positive(
     ))
 }
 
-fn field(path: &Path, count: Count, max_bytes: u64) -> Result<FieldValues> {
+pub(super) fn field(path: &Path, count: Count, max_bytes: u64) -> Result<FieldValues> {
     let bytes = super::super::file::read_file(&path.to_string_lossy(), max_bytes)?;
     let text = std::str::from_utf8(&bytes).map_err(|_| EngineError::invalid("path", format!("{} is not text", path.display())))?;
     read_field(text, count).map_err(|e| EngineError::context(format!("{}", path.display()), e))
 }
 
 /// The written times of a case part, in order (`0`, the initial state, left out).
-fn times(root: &Path) -> Result<Vec<(f64, PathBuf)>> {
+pub(super) fn times(root: &Path) -> Result<Vec<(f64, PathBuf)>> {
     let mut out: Vec<(f64, PathBuf)> = fieldcraft_io::fs::list_dirs(root)?
         .into_iter()
         .filter_map(|d| {
@@ -179,29 +185,6 @@ fn times(root: &Path) -> Result<Vec<(f64, PathBuf)>> {
         return Err(EngineError::invalid("path", format!("two time directories for the same time: {} and {}", w[0].1.display(), w[1].1.display())));
     }
     Ok(out)
-}
-
-/// Where a case's results are: the case itself (reconstructed) or its processor directories in
-/// rank order (decomposed), each with its own `0/C` and time directories.
-fn parts(root: &Path) -> Result<(Vec<PathBuf>, bool)> {
-    if !times(root)?.is_empty() {
-        return Ok((vec![root.to_path_buf()], false));
-    }
-    let mut ranks: Vec<(usize, PathBuf)> = fieldcraft_io::fs::list_dirs(root)?
-        .into_iter()
-        .filter_map(|d| Some((d.file_name()?.to_str()?.strip_prefix("processor")?.parse().ok()?, d)))
-        .collect();
-    if ranks.is_empty() {
-        return Err(EngineError::invalid("path", "the case has no written times yet: run it (sh Allrun)"));
-    }
-    if ranks.len() > MAX_PROCESSES as usize {
-        return Err(EngineError::invalid("path", format!("{} processor directories (a case is written for at most {MAX_PROCESSES})", ranks.len())));
-    }
-    ranks.sort_by_key(|r| r.0);
-    if ranks.iter().enumerate().any(|(i, r)| r.0 != i) {
-        return Err(EngineError::invalid("path", "the processor directories are not numbered 0 to N − 1"));
-    }
-    Ok((ranks.into_iter().map(|r| r.1).collect(), true))
 }
 
 /// A field over every part, joined in part order; `sizes` are the parts' cell counts.
@@ -228,13 +211,18 @@ fn joined(parts: &[PathBuf], sizes: &[usize], rel: &Path, vector: bool, budget: 
     Ok((scalars, vectors))
 }
 
-/// The times read: those in `[from, to]`, every `every`-th of them and always the last. Time
-/// directory names carry `digits` significant digits, so a bound matches a name within half a
-/// unit of its last digit, 0.5·10^(1 − digits) relative.
-fn select(written: &[(f64, PathBuf)], every: usize, from: f64, to: f64, digits: u32) -> Vec<usize> {
+/// Whether a written time lies in `[from, to]`. Time directory names carry `digits` significant
+/// digits, so a bound matches a name within half a unit of its last digit, 0.5·10^(1 − digits)
+/// relative.
+fn within(t: f64, from: f64, to: f64, digits: u32) -> bool {
     let rounding = 0.5 * 10f64.powi(1 - digits as i32);
     let tol = |t: f64| rounding * t.abs();
-    let inside: Vec<usize> = written.iter().enumerate().filter(|(_, w)| w.0 >= from - tol(from) && w.0 <= to + tol(to)).map(|(i, _)| i).collect();
+    t >= from - tol(from) && t <= to + tol(to)
+}
+
+/// The times read: those `wanted`, every `every`-th of them and always the last.
+fn select(written: &[(f64, PathBuf)], every: usize, wanted: impl Fn(f64) -> bool) -> Vec<usize> {
+    let inside: Vec<usize> = written.iter().enumerate().filter(|(_, w)| wanted(w.0)).map(|(i, _)| i).collect();
     let mut out: Vec<usize> = inside.iter().copied().step_by(every.max(1)).collect();
     if let Some(&last) = inside.last()
         && out.last() != Some(&last)
@@ -263,12 +251,16 @@ fn read(s: &mut Session, p: &Value) -> Result<Value> {
     if from.is_nan() || to.is_nan() || from > to {
         return Err(EngineError::invalid("from", "must not be after `to`"));
     }
-    let (parts, decomposed) = parts(&root)?;
+    let partitions = Partitions::find(&root, marker.processes)?;
+    let wanted = |t: f64| within(t, from, to, marker.time_precision);
+    partitions.same_times(s.units(), wanted)?;
+    let warnings = partitions.warnings(&root, s.units(), wanted)?;
+    let (parts, decomposed) = (&partitions.parts, partitions.decomposed);
     let written = times(parts.first().map_or(&root, |p| p.as_path()))?;
     if written.is_empty() {
         return Err(EngineError::invalid("path", "the case has no written times yet: run it (sh Allrun)"));
     }
-    let chosen = select(&written, every, from, to, marker.time_precision);
+    let chosen = select(&written, every, wanted);
     if chosen.is_empty() {
         let shown = |t: Option<&(f64, PathBuf)>| crate::units::shown(s.units(), crate::units::si(), Quantity::Time, t.map_or(0.0, |w| w.0));
         return Err(EngineError::invalid(
@@ -276,6 +268,10 @@ fn read(s: &mut Session, p: &Value) -> Result<Value> {
             format!("no written time between `from` and `to`: the case has {} to {}", shown(written.first()), shown(written.last())),
         ));
     }
+
+    // A mesh written in a time not read still ends the reads that come after it.
+    let last = chosen.iter().filter_map(|k| written.get(*k)).map(|w| w.0).fold(f64::NEG_INFINITY, f64::max);
+    partitions.no_mesh_before(last)?;
 
     // The lattice over the domain box.
     let spacing = opt::<f64>(p, "spacing")?.unwrap_or(domain.spacing);
@@ -330,7 +326,7 @@ fn read(s: &mut Session, p: &Value) -> Result<Value> {
     // lattice cell.
     let mut centres = Vec::new();
     let mut sizes = Vec::with_capacity(parts.len());
-    for part in &parts {
+    for part in parts {
         let held = (centres.len() as u64).saturating_mul(BUCKETED_CELL_BYTES);
         let fits = budget.room(held).map_or(MAX_OPENFOAM_CELLS, |r| usize::try_from(r / BUCKETED_CELL_BYTES).unwrap_or(usize::MAX));
         let left = MAX_OPENFOAM_CELLS.min(fits).saturating_sub(centres.len());
@@ -376,22 +372,23 @@ fn read(s: &mut Session, p: &Value) -> Result<Value> {
     for &k in &chosen {
         let Some((time, path)) = written.get(k) else { continue };
         let name = path.file_name().map(PathBuf::from).unwrap_or_default();
-        let (_, u) = joined(&parts, &sizes, &name.join("U"), true, budget)?;
-        let (pf, _) = joined(&parts, &sizes, &name.join("p"), false, budget)?;
+        partitions.same_mesh(&name, &sizes, &centres, marker.spacing, budget)?;
+        let (_, u) = joined(parts, &sizes, &name.join("U"), true, budget)?;
+        let (pf, _) = joined(parts, &sizes, &name.join("p"), false, budget)?;
         let tf = match gas {
-            Some(_) => Some(joined(&parts, &sizes, &name.join("T"), false, budget)?.0),
+            Some(_) => Some(joined(parts, &sizes, &name.join("T"), false, budget)?.0),
             None => None,
         };
         if let Some(tf) = &tf {
             // Every cell of the case, before any is sampled: a failed run leaves one behind.
             let absolute = |what: &str| format!("an absolute {what} must be finite and positive (the run failed there)");
-            refuse_unless_positive(s.units(), (&parts, &sizes), &name.join("p"), &pf, "pressure", Quantity::Pressure, &absolute("pressure"))?;
-            refuse_unless_positive(s.units(), (&parts, &sizes), &name.join("T"), tf, "temperature", Quantity::Temperature, &absolute("temperature"))?;
+            refuse_unless_positive(s.units(), (parts, &sizes), &name.join("p"), &pf, "pressure", Quantity::Pressure, &absolute("pressure"))?;
+            refuse_unless_positive(s.units(), (parts, &sizes), &name.join("T"), tf, "temperature", Quantity::Temperature, &absolute("temperature"))?;
             // The density the frame stores (f32): p/(R_s T) of two positive numbers still overflows.
             if let Some((g, _)) = gas {
                 let rho: Vec<f64> = pf.iter().zip(tf).map(|(p, t)| f64::from((p / (g.gas_constant * t)) as f32)).collect();
                 let need = "the density p/(R T) of the gas must be finite and positive as a single-precision number";
-                refuse_unless_positive(s.units(), (&parts, &sizes), &name.join("T"), &rho, "density", Quantity::Density, need)?;
+                refuse_unless_positive(s.units(), (parts, &sizes), &name.join("T"), &rho, "density", Quantity::Density, need)?;
             }
         }
         let mut frame = Frame { time: *time, step: k as u64, ..Frame::default() };
@@ -467,6 +464,8 @@ fn read(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let history_times = frames.iter().map(|f| f.time).collect();
     let n_frames = frames.len();
+    let mut result_warnings = vec![format!("read from the OpenFOAM case {} ({}), not solved on the lattice", root.display(), marker.solver)];
+    result_warnings.extend(warnings.iter().cloned());
     let result = FluidResult {
         port_properties: Some(PortProperties { density: marker.density, specific_heat: gas.map(|(g, _)| g.specific_heat) }),
         step: step_name.clone(),
@@ -480,7 +479,7 @@ fn read(s: &mut Session, p: &Value) -> Result<Value> {
         baffles: Box::default(),
         zones: Vec::new(),
         stats,
-        warnings: vec![format!("read from the OpenFOAM case {} ({}), not solved on the lattice", root.display(), marker.solver)],
+        warnings: result_warnings,
         steady: None,
         temperature_reference: gas.map_or(fieldcraft_model::units::CELSIUS_ZERO, |(g, _)| g.temperature),
         solids: Vec::new(),
@@ -490,7 +489,7 @@ fn read(s: &mut Session, p: &Value) -> Result<Value> {
     let source = if decomposed { format!("decomposed ({} processors)", parts.len()) } else { "reconstructed".to_string() };
     let mut reply = json!({"step": step_name, "path": dir, "solver": marker.solver, "source": source, "frames": n_frames,
         "written_times": written.len(), "end_time": end_time, "cells": cells, "spacing": spacing, "fluid_cells": fluid_cells,
-        "openfoam_cells": centres.len(), "max_speed": max_speed});
+        "openfoam_cells": centres.len(), "max_speed": max_speed, "partitions": partitions.report(), "warnings": warnings});
     if gas.is_some() {
         reply["max_mach"] = json!(max_mach);
         reply["mach_basis"] = json!("physical U/c");

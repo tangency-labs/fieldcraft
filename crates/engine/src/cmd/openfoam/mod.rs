@@ -4,6 +4,7 @@
 //! theory and published benchmarks (docs/verification.md), never against OpenFOAM's.
 
 mod location;
+mod partitions;
 pub mod read;
 
 /// The record `deck.openfoam` writes beside the case, from which `results.openfoam` reads it
@@ -30,6 +31,11 @@ pub(crate) struct Marker {
     /// A compressible case's gas, in SI: what reading its results back needs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gas: Option<MarkerGas>,
+    /// The processors the case was written for, when more than one: how many processor
+    /// directories a complete copy of its results has. Absent from a case written for one, and
+    /// from every case written before it was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub processes: Option<u32>,
 }
 
 /// A compressible case's gas, in SI: what reading its results back needs.
@@ -56,7 +62,7 @@ impl MarkerGas {
 
 impl Marker {
     /// The most bytes a marker may have: it holds a step name (at most
-    /// [`fieldcraft_model::MAX_NAME_LEN`] characters), a solver name and at most eight numbers, a
+    /// [`fieldcraft_model::MAX_NAME_LEN`] characters), a solver name and at most nine numbers, a
     /// few hundred bytes.
     pub const MAX_BYTES: u64 = 4096;
 
@@ -70,6 +76,9 @@ impl Marker {
                 "path",
                 format!("{MARKER} holds a density, cell size or time precision deck.openfoam does not write"),
             ));
+        }
+        if self.processes.is_some_and(|n| !(1..=fieldcraft_decks::openfoam::MAX_PROCESSES).contains(&n)) {
+            return Err(crate::EngineError::invalid("path", format!("{MARKER} holds a number of processors deck.openfoam does not write")));
         }
         match (self.solver.as_str(), &self.gas) {
             (fieldcraft_decks::openfoam::INCOMPRESSIBLE_SOLVER, None) => Ok(()),
@@ -252,6 +261,7 @@ fn write(s: &mut Session, p: &Value) -> Result<Value> {
             gas_constant: g.gas_constant,
             specific_heat: g.specific_heat,
         }),
+        processes: (options.processes > 1).then_some(options.processes),
     };
     let marker_text = serde_json::to_string_pretty(&marker).map_err(|e| crate::EngineError::Params(e.to_string()))?;
     let mut bytes = 0;
@@ -277,3 +287,5 @@ mod tests_gas_read;
 mod tests_gas_write;
 #[cfg(test)]
 mod tests_marker;
+#[cfg(test)]
+mod tests_partitions;

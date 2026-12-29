@@ -48,6 +48,7 @@ fn writes_a_fluid_step_as_an_openfoam_case() {
     assert!(read("0/U").contains("x_min { type fixedValue; value uniform (1e0 0 0); }"), "{}", read("0/U"));
     assert!(read("constant/transportProperties").contains("nu 1e-6;"));
     assert!(read("system/decomposeParDict").contains("numberOfSubdomains 4;"));
+    assert!(read("fieldcraft.json").contains("\"processes\": 4"));
     assert!(read("Allrun").contains("snappyHexMesh -overwrite"));
     // A second export into the same directory is refused and leaves the first case as it was.
     let before = read("Allrun");
@@ -216,7 +217,7 @@ fn reads_a_cases_results_back_onto_the_lattice() {
 
 /// The plate's case written by `deck.openfoam`, with its session, domain box and a time directory
 /// per name in `times` (empty folders: what these cases refuse comes before any file is read).
-fn written_case(times: &[&str]) -> (crate::tests::TempDir, Session, std::path::PathBuf, Vec<f64>, Vec<f64>) {
+pub(super) fn written_case(times: &[&str]) -> (crate::tests::TempDir, Session, std::path::PathBuf, Vec<f64>, Vec<f64>) {
     let (guard, design) = crate::tests::sample_design_file(&fieldcraft_geometry::sample::Plate::default());
     let dir = std::path::Path::new(&design).parent().unwrap().to_path_buf();
     let mut s = Session::default();
@@ -240,7 +241,7 @@ fn written_case(times: &[&str]) -> (crate::tests::TempDir, Session, std::path::P
     (guard, s, case, min, max)
 }
 
-fn refusal(s: &mut Session, case: &std::path::Path, extra: serde_json::Value) -> String {
+pub(super) fn refusal(s: &mut Session, case: &std::path::Path, extra: serde_json::Value) -> String {
     let mut params = json!({"path": case.to_str().unwrap()});
     if let (Some(o), Some(e)) = (params.as_object_mut(), extra.as_object()) {
         o.extend(e.clone());
