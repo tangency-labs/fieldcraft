@@ -34,7 +34,7 @@ use fieldcraft_model::geometry::Entity;
 use fieldcraft_model::{GeometryRef, Model, Set, Tie};
 use serde_json::{Value, json};
 
-use super::hex::{Input, add_cells, add_hex, hex_body};
+use super::hex::{Input, add_cells, add_hex};
 use super::mesh::{add_tets, mesh_body, quality_options};
 use crate::requirement::Requirement;
 use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
@@ -189,6 +189,8 @@ fn cells(s: &mut Session, p: &Value) -> Result<Value> {
     let mut joint: Vec<Option<usize>> = vec![None; shapes.len()];
     let mut not_together: BTreeMap<usize, String> = BTreeMap::new();
     let mut swept: Vec<(String, Vec<usize>, Vec<Input>, CellsMesh)> = Vec::new();
+    // What the reply warns of: free-form faces left on the tessellation, edges divided apart.
+    let mut notes: Vec<String> = Vec::new();
     for ((source, m), members) in groups {
         if members.len() < 2 {
             continue;
@@ -201,7 +203,8 @@ fn cells(s: &mut Session, p: &Value) -> Result<Value> {
             .map(|shape| Ok(Input { seeds: seeds.clone(), ..super::hex::shape_input(shape, Some(tolerance))? }))
             .collect::<Result<_>>()?;
         match swept_together(p, &inputs, m, quadratic, size, tolerance, &seeds, &sizing, &display)? {
-            Ok(cm) => {
+            Ok((cm, note)) => {
+                notes.extend(note.map(|n| format!("{source}: {n}")));
                 for &i in &members {
                     if let Some(slot) = joint.get_mut(i) {
                         *slot = Some(swept.len());
@@ -243,9 +246,10 @@ fn cells(s: &mut Session, p: &Value) -> Result<Value> {
         fieldcraft_model::progress::check()?;
         let method = method_of(&shape.name);
         let input = || Ok::<_, EngineError>(Input { seeds: hex_seeds.clone(), ..super::hex::shape_input(shape, Some(tolerance))? });
-        let hex = |m: HexMethod| -> Result<(Input, HexMesh)> {
+        let mut hex = |m: HexMethod| -> Result<(Input, HexMesh)> {
             let b = input()?;
-            let mesh = hex_body(&hex_params, &b, m, quadratic, size, &sizing)?;
+            let (mesh, note) = super::hex::hex_body_noted(&hex_params, &b, m, quadratic, size, &sizing, &display)?;
+            notes.extend(note);
             Ok((b, mesh))
         };
         let (cell, mut info) = match method {
@@ -372,8 +376,9 @@ fn cells(s: &mut Session, p: &Value) -> Result<Value> {
     explain_ties(&design, &report, &mut interfaces);
     let (nodes, elements) = (model.nodes().len(), model.elements().len());
     let mut reply = json!({"cells": report, "interfaces": interfaces, "nodes": nodes, "elements": elements, "size": size});
-    if let Some(note) = shared_note {
-        reply["warnings"] = json!([note]);
+    notes.extend(shared_note);
+    if !notes.is_empty() {
+        reply["warnings"] = json!(notes);
     }
     Ok(cleared.report(s, reply))
 }
@@ -391,7 +396,7 @@ fn swept_together(
     seeds: &[fieldcraft_mesh::seeds::EdgeSeed],
     sizing: &super::sizes::Sizing,
     display: &fieldcraft_model::DisplaySystem,
-) -> Result<std::result::Result<CellsMesh, String>> {
+) -> Result<std::result::Result<(CellsMesh, Option<String>), String>> {
     let h = size.ok_or_else(|| EngineError::Params("no element size".into()))?;
     let field = sizing.field("", h)?;
     let mut surfaces = Vec::with_capacity(inputs.len());
@@ -409,12 +414,20 @@ fn swept_together(
         chordal_tolerance: tolerance,
         max_elements: fieldcraft_model::MAX_ELEMENTS / 8,
         seeds: seeds.to_vec(),
+        cell_freeform: inputs.iter().map(|b| b.freeform.clone()).collect(),
         ..HexOptions::default()
     };
+    let exact = options.cell_freeform.iter().any(|f| f.0.is_some());
     match hex_mesh_swept_cells(&cells, &field, &options) {
-        Ok(cm) => Ok(Ok(cm)),
+        Ok(cm) => Ok(Ok((cm, None))),
         Err(fieldcraft_mesh::Error::Model(fieldcraft_model::Error::Cancelled)) => Err(EngineError::Model(fieldcraft_model::Error::Cancelled)),
         Err(e) if e.kind() == Some(fieldcraft_mesh::Kind::Limit) => Err(e.into()),
+        // As a single body: on the tessellation, and say so, when the exact surfaces fail.
+        Err(e) if exact => match hex_mesh_swept_cells(&cells, &field, &HexOptions { cell_freeform: Vec::new(), ..options }) {
+            Ok(cm) => Ok(Ok((cm, Some(super::hex::cells_freeform_note(&crate::units::mesh_error_text(&e, display)))))),
+            Err(fieldcraft_mesh::Error::Model(fieldcraft_model::Error::Cancelled)) => Err(EngineError::Model(fieldcraft_model::Error::Cancelled)),
+            Err(_) => Ok(Err(crate::units::mesh_error_text(&e, display))),
+        },
         Err(e) => Ok(Err(crate::units::mesh_error_text(&e, display))),
     }
 }
@@ -1076,5 +1089,37 @@ mod tests {
         assert!(s.model.ties().is_empty(), "{r}");
         let d = s.execute("mesh.check.duplicates", &json!({})).unwrap();
         assert_eq!((d["counts"]["coincident"].as_u64(), d["counts"]["cracks"].as_u64()), (Some(0), Some(0)), "{d}");
+    }
+
+    /// Cells put their free-form faces' nodes on the exact surface, as a single body does
+    /// (#2002): the spline-sided bar cut across its spline (two cells meshed one by one, as
+    /// sweeping together takes no free-form walls) meshes to its CAD volume in hex20, and the two
+    /// cells merge on the cut, the spline's nodes included.
+    #[test]
+    fn partitioned_cells_put_free_form_nodes_on_the_surface() {
+        let (_d, mut s) = super::super::datum::tests::scripted(json!([
+            {"command": "sketch.create", "params": {"plane": "XY", "name": "Profile"}},
+            {"command": "sketch.line", "params": {"points": [[0, 0], [40, 0]], "ids": ["base"]}},
+            {"command": "sketch.spline.fit_point", "params": {"points": ["base.end", [50, 12], [32, 26], [10, 30]]}},
+            {"command": "sketch.line", "params": {"points": [[10, 30], [0, 30], [0, 0]]}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "solid.extrude", "params": {"distance": 25, "body_name": "Bar"}}
+        ]));
+        let cad = s.design.as_ref().unwrap().body("Bar").unwrap().measure().unwrap().volume;
+        s.execute("geometry.datum", &json!({"name": "X20", "by": {"type": "offset", "plane": "yz", "offset": 20}})).unwrap();
+        s.execute("geometry.partition", &json!({"name": "Cut", "datum": "X20"})).unwrap();
+        let r = s.execute("mesh.cells", &json!({"order": 2})).unwrap();
+        assert!(r.get("warnings").is_none(), "{r}");
+        assert_eq!(r["interfaces"][0]["joined"], "merged", "{r}");
+        let q = s.execute("mesh.quality", &json!({})).unwrap();
+        let volume = q["volume"].as_f64().unwrap();
+        assert!(((volume - cad) / cad).abs() < 1e-5, "hex20 volume {volume} against {cad}: {r}");
+        assert!(q["metrics"]["scaled_jacobian"]["min"].as_f64().unwrap() > 0.5, "{q}");
+        // One node at each place: the cells share theirs on the cut.
+        let mut at: Vec<[i64; 3]> = s.model.nodes().values().map(|n| n.xyz.map(|x| (x * 1e9).round() as i64)).collect();
+        let all = at.len();
+        at.sort_unstable();
+        at.dedup();
+        assert_eq!(at.len(), all, "coincident nodes: {r}");
     }
 }

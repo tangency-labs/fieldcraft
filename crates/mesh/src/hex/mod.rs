@@ -193,6 +193,9 @@ pub struct HexOptions {
     /// The geometry kernel's exact surfaces of the faces that have no closed form (free-form
     /// faces), by face tag: nodes go onto them as they go onto an analytic surface (#2002).
     pub freeform: Freeform,
+    /// Cells meshed together ([`hex_mesh_cells`], [`hex_mesh_swept_cells`]): each cell's free-form
+    /// surfaces, by cell, in place of `freeform`; a cell past the end has none.
+    pub cell_freeform: Vec<Freeform>,
 }
 
 /// The exact surfaces of a body's free-form faces ([`HexOptions::freeform`]): none by default,
@@ -477,6 +480,7 @@ impl Default for HexOptions {
             hints: HexHints::default(),
             elements: SweepElements::HexDominant,
             freeform: Freeform::default(),
+            cell_freeform: Vec::new(),
         }
     }
 }
@@ -572,6 +576,9 @@ pub(crate) struct Ctx<'a> {
     pub edge_seeds: Vec<Option<(usize, bool)>>,
     /// Each B-rep edge's exact polyline once made ([`Ctx::exact_edge_points`]).
     exact: Vec<std::sync::OnceLock<Vec<P>>>,
+    /// The exact surfaces of this body's free-form faces ([`HexOptions::freeform`], or its
+    /// cell's in [`HexOptions::cell_freeform`]).
+    pub freeform: Option<&'a Freeform>,
 }
 
 impl<'a> Ctx<'a> {
@@ -590,7 +597,13 @@ impl<'a> Ctx<'a> {
         let curves: Vec<Vec<P>> = (0..brep.edges.len()).map(|e| brep.edge_points(e, true)).collect();
         let edge_seeds = crate::seeds::match_curves(&opts.seeds, &curves, seed_tolerance(opts, tol))?;
         let exact = (0..brep.edges.len()).map(|_| std::sync::OnceLock::new()).collect();
-        Ok(Ctx { brep, tree, field, opts, tol, edge_seeds, exact })
+        Ok(Ctx { brep, tree, field, opts, tol, edge_seeds, exact, freeform: Some(&opts.freeform) })
+    }
+
+    /// This context as cell `cell` of cells meshed together: on that cell's free-form surfaces.
+    pub(crate) fn for_cell(self, cell: usize) -> Ctx<'a> {
+        let opts = self.opts;
+        Ctx { freeform: opts.cell_freeform.get(cell), ..self }
     }
 
     /// The seed on B-rep edge `e`, and whether it runs against the edge.
@@ -1454,7 +1467,7 @@ pub(crate) fn project_to_face(ctx: &Ctx, f: usize, p: P) -> Option<P> {
     // its triangles lie within the chordal tolerance of it, so a node left on them sat up to that
     // inside the part, a volume short by the tolerance times the face's area at any size (#2002).
     let freeform = || {
-        let surfaces = ctx.opts.freeform.0.as_ref()?;
+        let surfaces = ctx.freeform?.0.as_ref()?;
         let &m = member?;
         if !surfaces.has(m) {
             return None;

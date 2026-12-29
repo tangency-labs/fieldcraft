@@ -378,14 +378,36 @@ pub(super) fn hex_blocks(s: &mut Session, p: &Value) -> Result<Value> {
         chordal_tolerance: tolerance,
         max_elements: fieldcraft_model::MAX_ELEMENTS / 8,
         seeds: super::seeds::edge_seeds(s)?,
+        cell_freeform: inputs.iter().map(|b| b.freeform.clone()).collect(),
         ..HexOptions::default()
     };
     let names: Vec<&str> = inputs.iter().map(|b| b.name.as_str()).collect();
     let field = super::sizes::sizing(s)?.joint(&names).field("", h)?;
-    let cm = hex_mesh_cells(&cells, &field, &options).map_err(|e| match e {
+    let failed = |e| match e {
         fieldcraft_mesh::Error::Model(fieldcraft_model::Error::Cancelled) => EngineError::Model(fieldcraft_model::Error::Cancelled),
         e => EngineError::Mesh(e),
-    })?;
+    };
+    let mut note = None;
+    let cm = match hex_mesh_cells(&cells, &field, &options) {
+        Ok(cm) => cm,
+        Err(e)
+            if matches!(e, fieldcraft_mesh::Error::Model(fieldcraft_model::Error::Cancelled))
+                || e.kind() == Some(fieldcraft_mesh::Kind::Limit)
+                || options.cell_freeform.iter().all(|f| f.0.is_none()) =>
+        {
+            return Err(failed(e));
+        }
+        // As a single body: on the tessellation, and say so, when the exact surfaces fail.
+        Err(e) => match hex_mesh_cells(&cells, &field, &HexOptions { cell_freeform: Vec::new(), ..options.clone() }) {
+            Ok(cm) => {
+                note = Some(cells_freeform_note(&crate::units::mesh_error_text(&e, s.units())));
+                cm
+            }
+            // A cancelled retry is a cancelled command, not the first attempt's failure.
+            Err(retry @ fieldcraft_mesh::Error::Model(fieldcraft_model::Error::Cancelled)) => return Err(failed(retry)),
+            Err(_) => return Err(failed(e)),
+        },
+    };
     let m = &cm.mesh;
     // Replace the cells' meshes (replace.rs); other bodies and the definitions stay.
     let model = &mut s.model;
@@ -407,6 +429,10 @@ pub(super) fn hex_blocks(s: &mut Session, p: &Value) -> Result<Value> {
         "size": h,
         "blocks": blocks,
     });
+    let mut reply = reply;
+    if let Some(note) = note {
+        reply["warnings"] = json!([note]);
+    }
     Ok(cleared.report(s, reply))
 }
 
@@ -931,7 +957,7 @@ fn revolve_grid(p: &Value, b: &Input, sizing: &Sizing, size: Option<f64>) -> Res
     Ok(v)
 }
 
-/// What [`hex_body`] meshes body `b` with: its boundary surface, the options and the size field.
+/// What [`hex_body_noted`] meshes body `b` with: its boundary surface, the options and the size field.
 fn body_setup(
     p: &Value,
     b: &Input,
@@ -970,17 +996,12 @@ fn body_setup(
 }
 
 /// Mesh one body with `method` (hex20 when `quadratic`) at `size` (default: from its extent) and
-/// the size controls of `sizing`; the model is not touched. Errors name the body.
-pub(super) fn hex_body(p: &Value, b: &Input, method: HexMethod, quadratic: bool, size: Option<f64>, sizing: &Sizing) -> Result<HexMesh> {
-    // The note is dropped, so its units do not matter.
-    hex_body_noted(p, b, method, quadratic, size, sizing, crate::units::geometry()).map(|(mesh, _)| mesh)
-}
-
-/// [`hex_body`], and a note when the body's free-form faces' nodes could not go onto their exact
+/// the size controls of `sizing`; the model is not touched. Errors name the body. With the mesh,
+/// a note when the body's free-form faces' nodes could not go onto their exact
 /// surfaces: a mesh that fails with them there (a node pressed onto another, an element folded)
 /// is made again with those nodes left on the tessellation, within the chordal tolerance of the
 /// surface, as before #2002, and the note says so.
-fn hex_body_noted(
+pub(super) fn hex_body_noted(
     p: &Value,
     b: &Input,
     method: HexMethod,
@@ -1018,6 +1039,15 @@ fn hex_body_noted(
             }
         }
     }
+}
+
+/// The note for cells meshed together whose free-form faces' nodes stay on the tessellation:
+/// with them on the exact surfaces the mesh failed with `why`, and the cells were meshed again
+/// without (as a single body is, [`hex_body_noted`]).
+pub(super) fn cells_freeform_note(why: &str) -> String {
+    format!(
+        "the nodes on the cells' free-form faces stay on their tessellation, within the chordal tolerance of the surface: on the exact surface the mesh failed ({why})"
+    )
 }
 
 /// Add a mesh of several cells (`inputs[c]` is cell `c`) after the model's largest labels, its
@@ -1824,5 +1854,34 @@ pub(in crate::cmd) mod tests {
         let volume = q["volume"].as_f64().unwrap();
         assert!(((volume - cad) / cad).abs() < 1e-5, "hex20 volume {volume} against {cad}: {r}");
         assert!(q["metrics"]["scaled_jacobian"]["min"].as_f64().unwrap() > 0.5, "{q}");
+    }
+
+    /// Mapped blocks put their free-form faces' nodes on the exact surface too: a box with a
+    /// spline top, cut in two, meshes in hex20 to its CAD volume with the two blocks sharing
+    /// their nodes on the cut, the spline's included.
+    #[test]
+    fn blocks_put_free_form_nodes_on_the_surface() {
+        let (_d, mut s) = super::super::datum::tests::scripted(json!([
+            {"command": "sketch.create", "params": {"plane": "XZ", "name": "Profile"}},
+            {"command": "sketch.line", "params": {"points": [[0, 10], [0, 0], [40, 0], [40, 10]], "ids": ["walls"]}},
+            {"command": "sketch.spline.fit_point", "params": {"points": [[40, 10], [28, 16], [12, 8], [0, 10]]}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "solid.extrude", "params": {"distance": 20, "body_name": "Lid"}}
+        ]));
+        let cad = s.design.as_ref().unwrap().body("Lid").unwrap().measure().unwrap().volume;
+        s.execute("geometry.datum", &json!({"name": "X20", "by": {"type": "offset", "plane": "yz", "offset": 20}})).unwrap();
+        s.execute("geometry.partition", &json!({"name": "Cut", "datum": "X20"})).unwrap();
+        let r = s.execute("mesh.hex.blocks", &json!({"order": 2, "size": 2.5})).unwrap();
+        assert!(r.get("warnings").is_none(), "{r}");
+        assert_eq!(r["interfaces"], 1, "{r}");
+        let q = s.execute("mesh.quality", &json!({})).unwrap();
+        let volume = q["volume"].as_f64().unwrap();
+        assert!(((volume - cad) / cad).abs() < 1e-5, "hex20 volume {volume} against {cad}: {r}");
+        assert!(q["metrics"]["scaled_jacobian"]["min"].as_f64().unwrap() > 0.5, "{q}");
+        let mut at: Vec<[i64; 3]> = s.model.nodes().values().map(|n| n.xyz.map(|x| (x * 1e9).round() as i64)).collect();
+        let all = at.len();
+        at.sort_unstable();
+        at.dedup();
+        assert_eq!(at.len(), all, "coincident nodes: {r}");
     }
 }
