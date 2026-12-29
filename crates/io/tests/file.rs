@@ -666,6 +666,7 @@ fn results_round_trip_and_hostile_results_are_refused() {
         contacts: Vec::new(),
         mass_scaling: None,
         warnings: Vec::new(),
+        end_state: Default::default(),
     };
     assert_encode_refused("Explicit", SolvedRef::Explicit(&explicit), "node or element labels do not ascend");
     assert_encode_refused("Heat", SolvedRef::Implicit(&other), "step `Heat` is step `Other`'s");
@@ -1361,6 +1362,7 @@ fn explicit_beam_results_round_trip_and_v14_compat() {
         contacts: Vec::new(),
         mass_scaling: None,
         warnings: Vec::new(),
+        end_state: Default::default(),
     };
     let f = sample();
     let bytes = with_results(&f, &[("Flex", StoredRef { definition: [9u8; 32], result: SolvedRef::Explicit(&explicit) })]);

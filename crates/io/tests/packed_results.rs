@@ -292,6 +292,7 @@ fn implicit_dynamic_results_are_named_from_the_model() {
         contacts: Vec::new(),
         mass_scaling: None,
         warnings: Vec::new(),
+        end_state: Default::default(),
     };
     let solved = Solved::Explicit(result);
     let kind_written = |model: &Model| -> String {

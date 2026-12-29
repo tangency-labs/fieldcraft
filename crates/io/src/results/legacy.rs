@@ -406,6 +406,7 @@ impl ExplicitV16 {
             contacts: self.contacts,
             mass_scaling: self.mass_scaling,
             warnings: self.warnings,
+            end_state: Default::default(),
         }
     }
 }

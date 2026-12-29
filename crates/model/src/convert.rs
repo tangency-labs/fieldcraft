@@ -601,6 +601,7 @@ impl Quantities for Step {
                     nonlinear_geometry: _,
                     stress_rate: _,
                     mass_scaling,
+                    continues_from: _,
                 } = e;
                 f(Q::Time, end_time);
                 for v in [output_interval, history_interval].into_iter().flatten() {

@@ -32,7 +32,12 @@
 //!    impulses add or remove), and the kinetic energy of v^n = v^{n−½} + ½Δt^{n−½} a^n.
 //!
 //! The run starts from u = 0 and the initial velocities with the half increment
-//! v^{½} = v^0 + ½Δt^{½} a^0.
+//! v^{½} = v^0 + ½Δt^{½} a^0. A step that continues from another starts the same way from that
+//! step's end: its u, v^n, element and contact states, and the forces of its last increment (not
+//! evaluated again: a rate-dependent material point updated over no time would fall to its static
+//! yield stress; only the viscous forces are, where the step gives initial velocities of its
+//! own). As v^n = v^{n−½} + ½Δt^{n−½} a^n, the half increment gives the v^{n+½} the
+//! uninterrupted run has, so two steps are one run when their increments are the same.
 //!
 //! Loads that follow an amplitude ([`fieldcraft_model::amplitudes`]) act as a(tⁿ) times their
 //! value in f_ext at tⁿ (their work by the same trapezoidal rule); a prescribed displacement U
@@ -44,11 +49,13 @@ const PROGRESS_EVERY: u64 = 64;
 
 use fieldcraft_fem::dense::inverse3;
 use fieldcraft_fem::rotation::{IDENTITY, Mat3, apply, mul, transpose};
-use fieldcraft_model::{ExplicitDynamic, Model, OutputVariable, Procedure, Step};
+use fieldcraft_model::{ExplicitDynamic, HourglassKind, Model, OutputVariable, Procedure, Step};
 
 use crate::contact::{Evaluation, Interface};
 use crate::elements::{Motion, State, Workspace, internal_forces, update_rotational_triads};
-use crate::result::{BeamFrame, ContactSummary, ControllingElement, Energies, ErodedElement, ExplicitResult, Frame, History, ShellFrame};
+use crate::result::{
+    BeamFrame, ContactSummary, ControllingElement, Energies, ErodedElement, ExplicitResult, Frame, History, KeptState, ShellFrame, Started,
+};
 use crate::system::{RotSymmetry, System};
 use crate::{Error, Limits, Result};
 
@@ -681,9 +688,100 @@ fn node_angular_velocity(sys: &System, node: usize, v: &[f64]) -> [f64; 3] {
 
 /// Solve an explicit dynamic step: the step named `step`, or the model's only one.
 pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Result<ExplicitResult> {
+    solve_explicit_chain(model, step, limits, None)?.pop().ok_or_else(|| Error::Internal("explicit dynamic step".into()))
+}
+
+/// Solve an explicit dynamic step after the steps it continues from, in order, returning every
+/// newly solved result. When `predecessor` is the result of one of those steps and still keeps
+/// its end state, the solve starts after it; it must have been solved from this model's inputs
+/// (its sizes are checked, not what produced it).
+pub fn solve_explicit_chain(model: &Model, step: Option<&str>, limits: &Limits, predecessor: Option<&ExplicitResult>) -> Result<Vec<ExplicitResult>> {
+    let mut chain = vec![select_step(model, step)?];
+    while let Some(before) = chain.last().and_then(|&(_, e)| e.continues_from.as_deref()) {
+        if chain.len() >= model.steps().len() {
+            return Err(Error::Invalid(format!("step `{before}` continues in a cycle")));
+        }
+        chain.push(select_step(model, Some(before))?);
+    }
+    chain.reverse();
+    if chain.len() > 1 {
+        let resolved = model.resolve()?;
+        for (s, _) in &chain {
+            if fieldcraft_model::step_temperatures(model, &resolved, s, |label| model.node(label).map(|n| n.xyz))?.is_some() {
+                return Err(Error::NotSupported(format!("temperature loads in step `{}`, one of a chain of explicit dynamic steps", s.name)));
+            }
+        }
+    }
+    let first = predecessor
+        .filter(|p| p.end_state.is_kept())
+        .and_then(|p| chain.iter().position(|(_, e)| e.continues_from.as_deref() == Some(p.step.as_str())))
+        .unwrap_or(0);
+    let mut out: Vec<ExplicitResult> = Vec::with_capacity(chain.len() - first);
+    for (step, settings) in chain.into_iter().skip(first) {
+        let result = match &settings.continues_from {
+            None => run_step(model, step, settings, limits, None)?,
+            Some(name) => {
+                let before = out.last().or(predecessor);
+                let Some(start) = before.and_then(|r| r.end_state.0.as_deref()) else {
+                    return Err(Error::Invalid(format!(
+                        "step `{}` continues from `{name}`, which stopped at its increment cap before its end time: raise its `max_increments`",
+                        step.name
+                    )));
+                };
+                run_step(model, step, settings, limits, Some(start))?
+            }
+        };
+        out.push(result);
+    }
+    Ok(out)
+}
+
+/// The state a completed step ends in, all a step that continues from it needs.
+#[derive(Debug, Clone)]
+pub struct EndState {
+    /// Displacements and velocities at the same time, per degree of freedom.
+    u: Vec<f64>,
+    v: Vec<f64>,
+    state: State,
+    /// The internal forces of the last increment, by origin, and the contact forces.
+    stress_force: Vec<f64>,
+    hourglass_force: Vec<f64>,
+    viscous_force: Vec<f64>,
+    contact_force: Vec<f64>,
+    /// The contacts with their friction, and what their last evaluation found.
+    contacts: Vec<Interface>,
+    found: Vec<Evaluation>,
+}
+
+impl EndState {
+    /// Whether the state is one of `sys`'s model.
+    fn check(&self, sys: &System) -> Result<()> {
+        let new = State::new(sys);
+        let same = [
+            (self.u.len(), sys.dofs()),
+            (self.v.len(), sys.dofs()),
+            (self.stress_force.len(), sys.dofs()),
+            (self.state.elements.len(), new.elements.len()),
+            (self.state.triads.len(), new.triads.len()),
+            (self.state.beams.len(), new.beams.len()),
+            (self.state.shells.len(), new.shells.len()),
+            (self.contacts.len(), sys.contacts.len()),
+        ];
+        if same.iter().any(|(a, b)| a != b) {
+            return Err(Error::Invalid("the step it continues from was solved on another mesh or model".into()));
+        }
+        Ok(())
+    }
+}
+
+/// Run one step, from the undeformed model or from the end of the step before it.
+fn run_step(model: &Model, step: &Step, settings: &ExplicitDynamic, limits: &Limits, start: Option<&EndState>) -> Result<ExplicitResult> {
     let resolved = model.resolve()?;
-    let (step, settings) = select_step(model, step)?;
     let mut sys = System::new(model, &resolved, step, settings, limits)?;
+    if let Some(s) = start {
+        s.check(&sys)?;
+        sys.continue_from(&s.v, &resolved, settings)?;
+    }
     let end = settings.end_time;
     let scale = settings.dt_scale;
     let bulk = settings.bulk_viscosity;
@@ -829,6 +927,16 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
     let mut state = State::new(&sys);
     let mut eroded: Vec<ErodedElement> = Vec::new();
     let mut u = vec![0.0; n];
+    if let Some(s) = start {
+        u.clone_from(&s.u);
+        state.clone_from(&s.state);
+        state.eroded.clear();
+        contacts.clone_from(&s.contacts);
+        ws.stress_force.clone_from(&s.stress_force);
+        ws.hourglass_force.clone_from(&s.hourglass_force);
+        ws.viscous_force.clone_from(&s.viscous_force);
+        ws.contact_force.clone_from(&s.contact_force);
+    }
     let mut du = vec![0.0; n];
     // The initial angular velocity already satisfies the rotational symmetry rows (the prescribed components kept): a
     // prescribed rate about one axis of a plane's tangent drags the other.
@@ -864,13 +972,41 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
         0.5 * added
     };
 
-    // Start: forces at rest with the initial velocities, then the half increment.
-    let start = Motion { u: &u, du: &du, v: &v0, dt: 0.0, time: 0.0, bulk: &bulk };
-    let crit = internal_forces(&sys, &start, &mut state, &mut ws)?;
+    // Start: forces at rest with the initial velocities (or those the step before ended with),
+    // then the half increment.
+    // A continued step's critical increment is its own: the predecessor's was found with its bulk viscosity. It is found
+    // on a copy of the inherited state, so the stresses and the workspace it carries stay as they are. The copy has no
+    // stress: the bound does not read it, and a stress above the yield of no strain rate would flow here, and could
+    // erode an element that the step still has.
+    let mut critical_now = match start {
+        Some(_) => {
+            let mut probe = state.clone();
+            probe.elements.iter_mut().for_each(|e| e.point.stress = [0.0; 6]);
+            let mut scratch = Workspace::new(&sys);
+            let critical = internal_forces(&sys, &Motion { u: &u, du: &du, v: &v0, dt: 0.0, time: 0.0, bulk: &bulk }, &mut probe, &mut scratch)?;
+            // Velocities of the step's own damp as themselves: the inherited forces are those of the velocities they replace.
+            if !settings.initial_velocities.is_empty() {
+                ws.viscous_force.clone_from(&scratch.viscous_force);
+                if sys.hourglass == HourglassKind::Viscous {
+                    ws.hourglass_force.clone_from(&scratch.hourglass_force);
+                }
+            }
+            critical
+        }
+        None => internal_forces(&sys, &Motion { u: &u, du: &du, v: &v0, dt: 0.0, time: 0.0, bulk: &bulk }, &mut state, &mut ws)?,
+    };
+    let crit = critical_now;
     let crit = if sys.nonlinear { spin_limited(crit, &rot_inertias, &v0) } else { crit };
     let mut dt_half = (scale * crit).min(end);
     let initial_increment = dt_half;
-    let mut found = contact_forces(&mut contacts, &sys, &u, &du, 0.0, scale * crit, &mass, &state, &mut ws);
+    let mut found = match start {
+        Some(s) => s.found.clone(),
+        None => contact_forces(&mut contacts, &sys, &u, &du, 0.0, scale * crit, &mass, &state, &mut ws),
+    };
+    // The inherited evaluation's dissipation is the predecessor's last increment: not this step's.
+    for e in &mut found {
+        e.dissipation = 0.0;
+    }
     for (summary, e) in summaries.iter_mut().zip(&found) {
         track(summary, e, 0.0);
     }
@@ -986,11 +1122,20 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
             failed: if output.stress { state.elements.iter().map(|e| e.failed.is_some()).collect() } else { Vec::new() },
         }
     };
-    let plastic = |state: &State| state.elements.iter().map(|e| e.plastic_work).sum::<f64>();
+    // The energy account is the step's own: the plastic work done before it is not in it.
+    let plastic_work = |state: &State| state.elements.iter().map(|e| e.plastic_work).sum::<f64>();
+    let plastic_before = if start.is_some() { plastic_work(&state) } else { 0.0 };
+    let plastic = |state: &State| plastic_work(state) - plastic_before;
     let mut histories = Schedule { interval: settings.history_interval(), next: settings.history_interval() };
     let mut frames_due = Schedule { interval: settings.output_interval(), next: settings.output_interval() };
     sample(&mut history, 0.0, dt_half, energy, &u, &v0, &reaction, &state, &found);
     out_frames.push(frame(0.0, &u, &v0, &state));
+    let most = |of: fn(&crate::elements::ElementState) -> f64| state.elements.iter().filter(|_| inelastic).map(of).reduce(f64::max);
+    let started = Started {
+        failed: state.elements.iter().filter(|e| e.failed.is_some()).count(),
+        damage: most(|e| e.point.damage),
+        plastic_strain: most(|e| e.point.plastic_strain),
+    };
 
     let mut t = 0.0;
     let mut increments = 0u64;
@@ -1018,7 +1163,8 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
         std::mem::swap(&mut ws, &mut previous);
         update_rotational_triads(&sys, &du, &mut state)?;
         let motion = Motion { u: &u, du: &du, v: &v_half, dt: dt_half, time: t, bulk: &bulk };
-        let crit = internal_forces(&sys, &motion, &mut state, &mut ws)?;
+        critical_now = internal_forces(&sys, &motion, &mut state, &mut ws)?;
+        let crit = critical_now;
         let crit = if sys.nonlinear { spin_limited(crit, &rot_inertias, &v_half) } else { crit };
         for &(index, failure) in &state.eroded {
             let element = state.elements.get(index);
@@ -1135,6 +1281,22 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
             100.0 * energy.hourglass.abs() / peak_internal.max(f64::MIN_POSITIVE)
         ));
     }
+    // Kept only while a step continues from this one: it is several hundred bytes an element.
+    let continued = model.steps().iter().any(|s| s.procedure.continues_from() == Some(step.name.as_str()));
+    let kept = (completed && continued).then(|| {
+        std::sync::Arc::new(EndState {
+            u,
+            v: v_now,
+            state,
+            stress_force: ws.stress_force,
+            hourglass_force: ws.hourglass_force,
+            viscous_force: ws.viscous_force,
+            contact_force: ws.contact_force,
+            contacts,
+            found,
+        })
+    });
+    let end_state = KeptState(kept, Some(started));
     Ok(ExplicitResult {
         step: step.name.clone(),
         nodes: sys.labels.clone(),
@@ -1153,6 +1315,7 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
         contacts: summaries,
         mass_scaling: sys.mass_scaling.clone(),
         warnings,
+        end_state,
     })
 }
 

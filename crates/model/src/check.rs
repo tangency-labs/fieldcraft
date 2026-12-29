@@ -1114,7 +1114,7 @@ impl Model {
                 }
                 Procedure::ExplicitDynamic(e) => {
                     let moves = e.initial_velocities.iter().any(|v| v.velocity.iter().any(|c| *c != 0.0));
-                    if s.loads.is_empty() && !prescribes_motion && !moves {
+                    if s.loads.is_empty() && !prescribes_motion && !moves && e.continues_from.is_none() {
                         d.warning(&subject, "nothing loads or moves the model in this step");
                     }
                 }

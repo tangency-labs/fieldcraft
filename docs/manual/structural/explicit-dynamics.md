@@ -51,6 +51,7 @@ Step procedure (`model.step.create`, `"type": "explicit_dynamic"`):
 | `nonlinear_geometry` | bool | `true` | Updated Lagrangian kinematics; `false` keeps the gradients of the undeformed mesh. |
 | `stress_rate` | `"jaumann"` \| `"green_naghdi"` | `"jaumann"` | The objective stress rate of large deformation. |
 | `mass_scaling` | `{"target_increment", "set"}` | none | Opt-in mass scaling to a target increment (> 0, at most `end_time`), over a set or every element. |
+| `continues_from` | step name | none (undeformed) | An earlier explicit dynamic step this one starts from the end of ([below](#a-second-load-event)). |
 
 The lists of initial velocities and of rigid walls hold at most 10 000 entries each. `output` defaults
 to `["displacement", "stress"]`; `"strain"` adds the strain to the frames.
@@ -299,6 +300,32 @@ dynamic response in a mixed model. The kinetic energy of the added mass is repor
 inertia only: gravity and centrifugal loads keep the physical weight (density × volume), for
 solids, beams and shells alike, so a scaled model accelerates less; use it for quasi-static runs.
 
+### A second load event
+
+A step with `continues_from` starts from the state the named step ended in, such as a second impact
+on a part the first one damaged. It takes over the displacements, the velocities vⁿ at the end
+time, the stresses, plastic strain, back stress and damage of every material point, the
+temperatures, the eroded elements, the hourglass forces and the contacts' friction. Zero stress after
+unloading is therefore not taken for undamaged material. These start again:
+
+- **Time**, and with it amplitudes, frames and histories.
+- **Loads and boundary conditions**: those this step lists act. A prescribed displacement is the
+  motion over this step, from where the node is; a zero holds the node where it is.
+- **Initial velocities** replace the inherited ones of the sets they name.
+- **The energy account**: its works, and the plastic work, are this step's.
+
+Frames report displacements from the undeformed mesh, and total plastic strain and damage. The
+forces of the last increment are taken over rather than evaluated again: a rate-dependent point
+updated over no time would fall to its static yield stress. Since
+vⁿ = v^{n−½} + ½Δt aⁿ and v^{n+½} = vⁿ + ½Δt aⁿ, two steps are the uninterrupted run when their
+increments are the same; otherwise the two differ by the increment shortened to end the first step.
+
+Both steps must agree on `nonlinear_geometry`, `stress_rate`, `hourglass` and `mass_scaling`. The
+end state is kept in memory with the first step's result, not in the file: when it is gone,
+`solve.explicit` solves the first step again. Any edit the first step reads puts both results out of
+date, so no state passes to a changed mesh or material law. A static step cannot continue from an
+explicit one.
+
 ### Energy account
 
 The works of the internal, contact and external forces are integrated by the trapezoidal rule,
@@ -470,6 +497,8 @@ Tests in `crates/explicit/tests/`:
 | `large_deformation.rs::taylor_bar_recovers_its_yield_stress` | Taylor's estimate from the computed shape; energy balance | 25 %; 1 % |
 | `large_deformation.rs::johnson_cook_impact_erodes_elements` | erosion reported, heating, balance, bit-identical runs | balance 2 % |
 | `large_deformation.rs::damage_fails_an_element_at_its_fracture_strain` | failure at ε_p = D1, no stress after | 10⁻¹² |
+| `continued.rs::a_rate_dependent_plastic_bar_split_in_two_is_one_run`, `a_sliding_block_split_in_two_is_one_run` | two steps end as the uninterrupted run: displacement, velocity, stress, sums of energies | 10⁻⁸ |
+| `continued.rs::damage_goes_on_in_the_second_event_and_failure_stays` | D1 = 0.2: D = 0.6 after ε_p = 0.12, failure after 0.08 more, no stress after | 10⁻⁸; one increment |
 | `hyperelastic.rs::hyperelastic_uniaxial_strain_matches_the_material_point` | three laws, hex8 and tet4, λ = 1.5 | 1 % |
 | `thermal.rs` | free bar expands without stress; clamped bar carries −EαΔT up to yield | 2 % |
 | `inclined_symmetry.rs` | turned symmetry planes move as the axis-aligned ones and the whole | 10⁻¹² |
@@ -530,12 +559,13 @@ transcribed.
   `I33` in 3D, or `I33` about Z on 2D planar beam nodes; off-diagonal inertia is refused), and
   rotational springs/dashpots require nodes with rotational degrees of freedom (`beam2` or `shell`).
 - Pressure loads act on the undeformed faces with constant magnitude.
+- Temperature loads are refused in a step that continues from another and in the steps before it.
 - The faces exposed by eroded elements do not join contact.
 - Every material needs a density.
 
 ## Implementation
 
-- `crates/explicit/src/integrate.rs`: `solve_explicit`, the time loop, constraints, energy
+- `crates/explicit/src/integrate.rs`: `solve_explicit`, `solve_explicit_chain`, the time loop, constraints, energy
   account, output schedule, warnings.
 - `crates/explicit/src/elements.rs`: hexahedron, tetrahedron, 2D quadrilateral, 2D triangle, and
   3D shell (`tri3`, `quad4`) forces, `SO(3)` nodal triad updates, stress update, plane-stress

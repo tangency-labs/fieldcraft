@@ -2005,6 +2005,10 @@ const PROCEDURE: Field = variants(
                     ],
                 )
                 .help("Adds mass to small elements so the time step reaches the target; check the added mass stays small."),
+                reference("continues_from", "Continues from", C::Step)
+                    .existing()
+                    .help("An earlier explicit dynamic step whose final displacements, velocities, stresses, plastic strain, damage, eroded elements and contact friction this step starts from.")
+                    .hint("undeformed when empty"),
             ],
         ),
         variant(

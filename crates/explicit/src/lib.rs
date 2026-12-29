@@ -47,9 +47,10 @@ pub mod system;
 pub use elements::Failure;
 pub use fieldcraft_fem::beam::BeamForces;
 pub use fieldcraft_fem::shell::ShellStress;
-pub use integrate::solve_explicit;
+pub use integrate::{solve_explicit, solve_explicit_chain};
 pub use result::{
-    BeamFrame, ContactSummary, ControllingElement, Energies, ErodedElement, ExplicitResult, Frame, History, MassScalingSummary, ShellFrame,
+    BeamFrame, ContactSummary, ControllingElement, Energies, ErodedElement, ExplicitResult, Frame, History, KeptState, MassScalingSummary,
+    ShellFrame, Started,
 };
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]

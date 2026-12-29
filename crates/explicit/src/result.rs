@@ -218,4 +218,47 @@ pub struct ExplicitResult {
     /// What mass scaling added, when the step asks for it.
     pub mass_scaling: Option<MassScalingSummary>,
     pub warnings: Vec<String>,
+    /// The state the step ended in, kept in memory while a step of the model continues from it.
+    #[serde(skip)]
+    pub end_state: KeptState,
+}
+
+/// The state at the end of a completed run that a step continuing from it starts from. It is
+/// kept in memory only, never in a file, and is no part of what the run found: results compare
+/// equal with or without it.
+#[derive(Clone, Default)]
+pub struct KeptState(pub(crate) Option<std::sync::Arc<crate::integrate::EndState>>, pub(crate) Option<Started>);
+
+/// What the elements had taken when a step started, whatever output the step asks for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Started {
+    /// How many had failed.
+    pub failed: usize,
+    /// The largest damage and plastic strain; `None` without an inelastic material.
+    pub damage: Option<f64>,
+    pub plastic_strain: Option<f64>,
+}
+
+impl KeptState {
+    /// Whether there is a state to continue from.
+    pub fn is_kept(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// What the elements had taken when the step itself started; `None` for a result read from a file.
+    pub fn started(&self) -> Option<Started> {
+        self.1
+    }
+}
+
+impl PartialEq for KeptState {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for KeptState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.is_kept() { "kept" } else { "not kept" })
+    }
 }

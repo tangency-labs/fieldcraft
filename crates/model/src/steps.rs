@@ -1171,7 +1171,8 @@ impl Transient {
 /// Loads act in full from the start of the step; a displacement boundary condition with a value
 /// is reached at constant velocity over the step (value / `end_time`), a zero value holds the
 /// node. A load or displacement that follows an amplitude ([`crate::amplitudes`]) is instead
-/// a(t) times its value at time t. The step starts from the undeformed model at rest, apart from `initial_velocities`.
+/// a(t) times its value at time t. The step starts from the undeformed model at rest, apart from `initial_velocities`, or
+/// where the step it `continues_from` ended.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExplicitDynamic {
@@ -1219,6 +1220,12 @@ pub struct ExplicitDynamic {
     /// density that brings them to it (the added mass is reported).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mass_scaling: Option<MassScaling>,
+    /// An earlier explicit dynamic step this one starts from the end of: its displacements,
+    /// velocities, stresses, plastic strain, hardening, damage, temperatures, eroded elements and
+    /// contact friction. Time, the loads and the energy account start again; a prescribed
+    /// displacement is the motion over this step, from where the node is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continues_from: Option<String>,
 }
 
 /// Mass scaling to a target time increment: every element (of `set`, or of the whole model) whose
@@ -1274,6 +1281,7 @@ impl ExplicitDynamic {
             nonlinear_geometry: true,
             stress_rate: StressRate::default(),
             mass_scaling: None,
+            continues_from: None,
         }
     }
 
@@ -1340,6 +1348,22 @@ impl ExplicitDynamic {
         }
         self.hourglass.validate()?;
         self.bulk_viscosity.validate()
+    }
+
+    /// The first setting that keeps this step from starting at the end of `before`, if one does:
+    /// the state's stresses, hourglass forces and momenta mean the same only with the same
+    /// kinematics, stress rate, hourglass control and mass. With mass scaling the masses follow
+    /// the safety factor too, so it must match as well.
+    fn differs_from(&self, before: &ExplicitDynamic) -> Option<&'static str> {
+        [
+            ("nonlinear_geometry", self.nonlinear_geometry == before.nonlinear_geometry),
+            ("stress_rate", self.stress_rate == before.stress_rate),
+            ("hourglass", self.hourglass == before.hourglass),
+            ("mass_scaling", self.mass_scaling == before.mass_scaling),
+            ("dt_scale", self.mass_scaling.is_none() || self.dt_scale == before.dt_scale),
+        ]
+        .into_iter()
+        .find_map(|(what, same)| (!same).then_some(what))
     }
 }
 
@@ -1705,6 +1729,15 @@ impl Procedure {
             Procedure::Harmonic(_) => "harmonic",
             Procedure::Magnetostatic {} => "magnetostatic",
             Procedure::FluidFv(_) => "fluid_fv",
+        }
+    }
+
+    /// The earlier step this one starts from the end of.
+    pub fn continues_from(&self) -> Option<&str> {
+        match self {
+            Procedure::NonlinearStatic(n) => n.continues_from.as_deref(),
+            Procedure::ExplicitDynamic(e) => e.continues_from.as_deref(),
+            _ => None,
         }
     }
 
@@ -2086,6 +2119,15 @@ impl Step {
     }
 }
 
+/// Refuse the explicit step `e`, named `name`, continuing from `before` when it cannot.
+fn explicit_follows(name: &str, e: &ExplicitDynamic, before: &Step) -> Result<()> {
+    let refused = |why: String| context("step", name, Error::Invalid(format!("continues from `{}`, {why}", before.name)));
+    let Procedure::ExplicitDynamic(b) = &before.procedure else {
+        return Err(refused(format!("which is a {} step, not an explicit_dynamic one", before.procedure.name())));
+    };
+    e.differs_from(b).map_or(Ok(()), |what| Err(refused(format!("so both must agree on `{what}`"))))
+}
+
 impl Model {
     /// What solving step `name` reads: the mesh, the materials, sections, interactions and every
     /// definition that acts in all steps, the step itself and the boundary conditions, loads and
@@ -2097,8 +2139,7 @@ impl Model {
         let own = self.step_own(step);
         let mut continues_from = Vec::new();
         let mut cursor = step;
-        while let Procedure::NonlinearStatic(n) = &cursor.procedure
-            && let Some(pred) = &n.continues_from
+        while let Some(pred) = cursor.procedure.continues_from()
             && continues_from.len() < self.steps.len()
         {
             cursor = self.step(pred)?;
@@ -2260,14 +2301,7 @@ impl Model {
                 return Err(context("step", &step.name, Error::Invalid(format!("load `{name}` has a load path but the step does not list it"))));
             }
             if let Some(pred_name) = &n.continues_from {
-                if pred_name == &step.name {
-                    return Err(context("step", &step.name, Error::Invalid("cannot continue from itself".into())));
-                }
-                let pred_idx = self.step_index(pred_name).map_err(|e| context("step", &step.name, e))?;
-                if pred_idx >= at {
-                    return Err(context("step", &step.name, Error::Invalid(format!("continues from `{pred_name}`, which does not come before it"))));
-                }
-                let pred = self.steps.get(pred_idx).ok_or_else(|| Error::NotFound(format!("step `{pred_name}`")))?;
+                let pred = self.step_before(step, pred_name, at)?;
                 let Procedure::NonlinearStatic(pn) = &pred.procedure else {
                     return Err(context(
                         "step",
@@ -2299,12 +2333,29 @@ impl Model {
                 }
             }
         }
+        if let Procedure::ExplicitDynamic(e) = &step.procedure
+            && let Some(pred_name) = &e.continues_from
+        {
+            explicit_follows(&step.name, e, self.step_before(step, pred_name, at)?)?;
+        }
         if let Procedure::Harmonic(h) = &step.procedure
             && let Some(p) = h.phases.iter().find(|p| !step.loads.contains(&p.load))
         {
             return Err(context("step", &step.name, Error::Invalid(format!("load `{}` has a phase but the step does not list it", p.load))));
         }
         Ok(())
+    }
+
+    /// The step `name` that `step`, going in at `at`, continues from: another one, before it.
+    fn step_before(&self, step: &Step, name: &str, at: usize) -> Result<&Step> {
+        if name == step.name {
+            return Err(context("step", &step.name, Error::Invalid("cannot continue from itself".into())));
+        }
+        let index = self.step_index(name).map_err(|e| context("step", &step.name, e))?;
+        if index >= at {
+            return Err(context("step", &step.name, Error::Invalid(format!("continues from `{name}`, which does not come before it"))));
+        }
+        self.steps.get(index).ok_or_else(|| Error::NotFound(format!("step `{name}`")))
     }
 
     /// Add a step at the end, or just before the step named `before`.
@@ -2330,6 +2381,11 @@ impl Model {
         let at = self.step_index(&step.name)?;
         self.check_step(&step, at)?;
         for later in self.steps.iter().skip(at + 1) {
+            if let Procedure::ExplicitDynamic(e) = &later.procedure
+                && e.continues_from.as_deref() == Some(step.name.as_str())
+            {
+                explicit_follows(&later.name, e, &step)?;
+            }
             if let Procedure::NonlinearStatic(ln) = &later.procedure
                 && ln.continues_from.as_deref() == Some(step.name.as_str())
             {
@@ -2382,13 +2438,8 @@ impl Model {
             .steps
             .iter()
             .filter_map(|s| {
-                if let Procedure::NonlinearStatic(n) = &s.procedure
-                    && (n.continues_from.as_deref() == Some(name) || n.imperfection.as_ref().is_some_and(|imp| imp.step == name))
-                {
-                    Some(format!("step `{}`", s.name))
-                } else {
-                    None
-                }
+                let imperfect = matches!(&s.procedure, Procedure::NonlinearStatic(n) if n.imperfection.as_ref().is_some_and(|imp| imp.step == name));
+                (imperfect || s.procedure.continues_from() == Some(name)).then(|| format!("step `{}`", s.name))
             })
             .collect();
         crate::not_in_use("step", name, referrers)?;
@@ -3023,6 +3074,48 @@ mod tests {
             o.extend(e.clone());
         }
         v
+    }
+
+    #[test]
+    fn continued_explicit_steps_validate_order_settings_rename_and_inputs() {
+        let explicit = |from: Option<&str>| ExplicitDynamic { continues_from: from.map(Into::into), ..ExplicitDynamic::new(1.0) };
+        let step = |name: &str, e: ExplicitDynamic| Step::new(name, Procedure::ExplicitDynamic(e));
+        let mut m = Model::default();
+        m.add_step(Step::new("Lin", Procedure::Static {}), None).unwrap();
+        m.add_step(step("First", explicit(None)), None).unwrap();
+        let stiff = Hourglass { kind: HourglassKind::Stiffness, ..Hourglass::default() };
+        for (bad, before, why) in [
+            (step("S", explicit(Some("S"))), None, "itself"),
+            (step("S", explicit(Some("Nope"))), None, "Nope"),
+            (step("S", explicit(Some("Lin"))), None, "not an explicit_dynamic one"),
+            (step("S", explicit(Some("First"))), Some("First"), "does not come before it"),
+            (step("S", ExplicitDynamic { nonlinear_geometry: false, ..explicit(Some("First")) }), None, "`nonlinear_geometry`"),
+            (step("S", ExplicitDynamic { stress_rate: StressRate::GreenNaghdi, ..explicit(Some("First")) }), None, "`stress_rate`"),
+            (step("S", ExplicitDynamic { hourglass: stiff, ..explicit(Some("First")) }), None, "`hourglass`"),
+            (
+                step("S", ExplicitDynamic { mass_scaling: Some(MassScaling { target_increment: 0.1, set: None }), ..explicit(Some("First")) }),
+                None,
+                "`mass_scaling`",
+            ),
+        ] {
+            let e = m.add_step(bad, before).unwrap_err().to_string();
+            assert!(e.contains(why), "{why}: {e}");
+        }
+        m.add_step(step("Second", explicit(Some("First"))), None).unwrap();
+        // The step it continues from keeps what they share, stays explicit and cannot go.
+        assert!(m.replace_step(Step::new("First", Procedure::Static {})).is_err());
+        assert!(m.replace_step(step("First", ExplicitDynamic { nonlinear_geometry: false, ..explicit(None) })).is_err());
+        assert!(m.remove_step("First").unwrap_err().to_string().contains("step `Second`"));
+        // The inputs of the second follow the first's, not the other way round.
+        let inputs = |m: &Model, name: &str| serde_json::to_string(&m.step_inputs(name).unwrap()).unwrap();
+        let (first, second) = (inputs(&m, "First"), inputs(&m, "Second"));
+        m.replace_step(step("First", ExplicitDynamic { end_time: 2.0, ..explicit(None) })).unwrap();
+        assert!(inputs(&m, "First") != first && inputs(&m, "Second") != second);
+        let first = inputs(&m, "First");
+        m.replace_step(step("Second", ExplicitDynamic { end_time: 3.0, ..explicit(Some("First")) })).unwrap();
+        assert_eq!(inputs(&m, "First"), first);
+        m.rename(crate::rename::Kind::Step, "First", "Impact").unwrap();
+        assert_eq!(m.step("Second").and_then(|s| s.procedure.continues_from()), Some("Impact"));
     }
 
     #[test]

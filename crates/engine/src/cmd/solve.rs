@@ -2,7 +2,7 @@
 //! solver, keep the results in the session, and read them back.
 
 use crate::schema::ProblemKind;
-use fieldcraft_explicit::{ExplicitResult, solve_explicit};
+use fieldcraft_explicit::{ExplicitResult, solve_explicit_chain};
 use fieldcraft_lbm::{FluidResult, Obstacle};
 use fieldcraft_mesh::surface::{BoundarySurface, SurfaceOptions};
 use fieldcraft_mesh::tet::geometry::AnalyticSurface;
@@ -124,7 +124,7 @@ pub const BUCKLE: CommandSpec = CommandSpec {
 pub const EXPLICIT: CommandSpec = CommandSpec {
     id: "solve.explicit",
     label: "Solve Explicit Dynamic Step",
-    params: r#"{"step": "Impact", "max_dofs": 6000000, "max_increments": 1000000000, "max_output_values": 50000000, "max_contact_faces": 10000000, "threads": 8} — transient response of an explicit dynamic step (the only one when `step` is left out) by central differences, with the model's contacts (interaction.contact.*) and the step's rigid walls; keeps its histories and field frames in the session and reports each contact's peak force, first and last contact, deepest penetration, friction dissipated and the nodes adjusted at the start; the caps may only be lowered (the step's own increment cap applies too); `threads` as for solve.static"#,
+    params: r#"{"step": "Impact", "max_dofs": 6000000, "max_increments": 1000000000, "max_output_values": 50000000, "max_contact_faces": 10000000, "threads": 8} — transient response of an explicit dynamic step (the only one when `step` is left out) by central differences, with the model's contacts (interaction.contact.*) and the step's rigid walls; keeps its histories and field frames in the session and reports each contact's peak force, first and last contact, deepest penetration, friction dissipated and the nodes adjusted at the start; a step that `continues_from` another starts from that step's end, which is solved first unless its current result still has its end state (kept in memory only, not in the file), and the reply's `continues_from` lists what was `inherited`, what was `reset`, and the failed elements, largest damage and plastic strain it started with; the caps may only be lowered (the step's own increment cap applies too); `threads` as for solve.static"#,
     form: Some(super::forms::SOLVE_EXPLICIT),
     kind: CommandKind::Model,
     requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
@@ -730,12 +730,59 @@ fn run_explicit(s: &mut Session, p: &Value) -> Result<Value> {
         max_contact_faces: cap(p, "max_contact_faces", ExplicitLimits::MAX_CONTACT_FACES)?,
     };
     let step = opt::<String>(p, "step")?;
+    let chosen = s.model.select_step(step.as_deref(), |p| matches!(p, Procedure::ExplicitDynamic(_)), "explicit dynamic")?.name.clone();
+    // The nearest step it continues from whose current result still has its end state starts the
+    // chain.
+    let mut predecessor: Option<std::sync::Arc<StepResult>> = None;
+    let mut cursor = Some(chosen.as_str());
+    for _ in s.model.steps() {
+        cursor = cursor.and_then(|name| s.model.step(name)).and_then(|st| st.procedure.continues_from());
+        let Some(name) = cursor else { break };
+        if let Some(cached) = s.result(name)
+            && matches!(cached.as_ref(), StepResult::Explicit(r) if r.end_state.is_kept())
+        {
+            predecessor = Some(cached.clone());
+            break;
+        }
+    }
+    let before = match predecessor.as_deref() {
+        Some(StepResult::Explicit(r)) => Some(r),
+        _ => None,
+    };
     let model = &s.model;
     let planar = model.sections().values().any(|sec| sec.kind.is_continuum_2d());
-    let r = with_threads(threads(s, p)?, || solve_explicit(model, step.as_deref(), &limits))?;
-    let summary = explicit_summary(&r, model, planar);
-    s.store_result(StepResult::Explicit(r));
+    let solved = with_threads(threads(s, p)?, || solve_explicit_chain(model, Some(chosen.as_str()), &limits, before))?;
+    let mut summary = solved.last().map_or(Value::Null, |r| explicit_summary(r, model, planar));
+    if let (Some(o), Some(r), Some(from)) = (summary.as_object_mut(), solved.last(), model.step(&chosen).and_then(|st| st.procedure.continues_from()))
+    {
+        o.insert("continues_from".into(), carried_over(r, from));
+    }
+    // The results view, when none is shown yet, follows the step asked for, not the first one
+    // of its chain. It is set first: storing a result brings back a saved view that waits for it.
+    let results: Vec<StepResult> = solved.into_iter().map(StepResult::Explicit).collect();
+    if s.results_view.is_none()
+        && let Some(asked) = results.last()
+    {
+        s.results_view = Some(crate::results::ResultsView::for_result(asked, &s.model));
+    }
+    for r in results {
+        s.store_result(r);
+    }
     Ok(summary)
+}
+
+/// What a step that continues from `from` started with: what it took over and what starts
+/// again, and the damage already there, whatever output the step asks for.
+fn carried_over(r: &ExplicitResult, from: &str) -> Value {
+    let start = r.end_state.started();
+    json!({
+        "step": from,
+        "inherited": ["displacement", "velocity", "stress", "plastic_strain", "hardening", "damage", "temperature", "eroded_elements", "contact_friction"],
+        "reset": ["time", "loads", "prescribed_displacements", "energy"],
+        "failed_elements": start.map(|s| s.failed),
+        "max_damage": start.and_then(|s| s.damage),
+        "max_plastic_strain": start.and_then(|s| s.plastic_strain),
+    })
 }
 
 fn explicit_dofs(r: &ExplicitResult, model: &Model, planar: bool) -> usize {
@@ -4558,6 +4605,54 @@ pub(crate) mod tests {
         }
         s.limits.threads = 3;
         s.execute("solve.static", &json!({})).unwrap();
+    }
+
+    /// A second explicit event starts where the first ended: solving it solves the first too, and
+    /// an edit of the first puts both out of date.
+    #[test]
+    fn an_explicit_step_continues_from_another() {
+        let mut s = Session::default();
+        explicit_cantilever(&mut s, 10.0, [10, 2]);
+        let hit = |more: Value| {
+            let mut p = json!({"type": "explicit_dynamic", "end_time": 0.05});
+            p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            p
+        };
+        let first = hit(json!({"initial_velocities": [{"set": "x10", "velocity": [0, 0, -2]}]}));
+        s.run_script(&json!([
+            {"command": "model.section.edit", "params": {"name": "beam", "set": "all", "material": "Mat", "kind": {"type": "solid"}, "formulation": {"integration": "reduced"}}},
+            {"command": "model.step.create", "params": {"name": "First", "procedure": first, "boundary_conditions": ["clamp"]}},
+            {"command": "model.step.create", "params": {"name": "Second", "procedure": hit(json!({"continues_from": "First"})), "boundary_conditions": ["clamp"]}},
+        ]))
+        .unwrap();
+        let r = s.execute("solve.explicit", &json!({"step": "Second"})).unwrap();
+        assert_eq!((&r["step"], &r["continues_from"]["step"]), (&json!("Second"), &json!("First")), "{r}");
+        assert_eq!(r["continues_from"]["failed_elements"], 0, "{r}");
+        let explicit = |s: &Session, step: &str| match s.result(step).map(|r| r.as_ref().clone()) {
+            Some(StepResult::Explicit(r)) => r,
+            _ => panic!("{step} has no explicit result"),
+        };
+        let (a, b) = (explicit(&s, "First"), explicit(&s, "Second"));
+        assert_eq!(a.frames.last().unwrap().displacement, b.frames[0].displacement);
+        assert_eq!(s.results_view.as_ref().map(|v| v.step.as_str()), Some("Second"));
+        // From the kept state: the same result.
+        s.execute("solve.explicit", &json!({"step": "Second"})).unwrap();
+        assert_eq!(explicit(&s, "Second"), b);
+        // A saved view waiting for the step comes back once it is solved, its frame with it.
+        s.execute("results.frame", &json!({"step": "Second", "frame": 1})).unwrap();
+        s.execute("view.save", &json!({"name": "Start"})).unwrap();
+        let saved = s.results_view.clone();
+        // What the step started with is reported without stress output too.
+        s.execute("model.step.edit", &json!({"name": "Second", "output": ["displacement"]})).unwrap();
+        (s.pending_view, s.results_view) = (Some("Start".into()), None);
+        let r = s.execute("solve.explicit", &json!({"step": "Second"})).unwrap();
+        assert_eq!(r["continues_from"]["failed_elements"], 0, "{r}");
+        assert_eq!(s.results_view.as_ref().map(|v| v.frame), saved.as_ref().map(|v| v.frame));
+        let e = s.execute("model.step.delete", &json!({"name": "First"})).unwrap_err().to_string();
+        assert!(e.contains("Second"), "{e}");
+        let shorter = json!({"type": "explicit_dynamic", "end_time": 0.04});
+        s.execute("model.step.edit", &json!({"name": "First", "procedure": shorter})).unwrap();
+        assert!(s.result("First").is_none() && s.result("Second").is_none());
     }
 
     /// Upward zero crossings of a sampled signal, linearly interpolated.

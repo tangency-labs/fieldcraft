@@ -1885,8 +1885,16 @@ impl System {
         resolved.sets.get(set).map(|s| s.nodes.as_slice()).unwrap_or_default().iter().filter_map(|l| self.node(*l)).collect()
     }
 
-    /// Initial velocities, rigid walls and history nodes of the step.
-    fn conditions(&mut self, resolved: &Resolved, settings: &ExplicitDynamic) -> Result<()> {
+    /// Start from the velocities `carried` (per degree of freedom) of the step before: the
+    /// step's own initial velocities and constraints replace those they name.
+    pub(crate) fn continue_from(&mut self, carried: &[f64], resolved: &Resolved, settings: &ExplicitDynamic) -> Result<()> {
+        self.initial_velocity = carried.to_vec();
+        self.start_velocities(resolved, settings)
+    }
+
+    /// Put the step's initial velocities, then what its constraints prescribe, into the
+    /// velocities at the start.
+    fn start_velocities(&mut self, resolved: &Resolved, settings: &ExplicitDynamic) -> Result<()> {
         for iv in &settings.initial_velocities {
             if self.planar && iv.velocity[2] != 0.0 {
                 return Err(invalid(format!("initial velocity on set `{}` has a Z component in a 2D plane model", iv.set)));
@@ -1920,6 +1928,12 @@ impl System {
         for row in &self.planes {
             row.project(&mut self.initial_velocity);
         }
+        Ok(())
+    }
+
+    /// Initial velocities, rigid walls and history nodes of the step.
+    fn conditions(&mut self, resolved: &Resolved, settings: &ExplicitDynamic) -> Result<()> {
+        self.start_velocities(resolved, settings)?;
         // The model's extent (relative, so the test reads the same in any unit of length).
         let size = self.xyz.iter().flatten().fold(0.0f64, |m, c| m.max(c.abs()));
         for w in &settings.rigid_walls {
