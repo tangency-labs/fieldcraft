@@ -293,7 +293,12 @@ pub fn context_tris<'a>(display: &'a DisplayMesh, p: &'a Palette) -> impl Iterat
 /// the model has elements on it, and its colour in the design. Set on a [`DisplayMesh`]
 /// (`meshed`, `colors`), it draws the bodies without elements beside the mesh in their own colours.
 pub fn body_context(s: &Session, bodies: &[&str]) -> (Vec<bool>, Vec<Option<[u8; 3]>>) {
-    let has_elements = |name: &str| !s.model.body_elements(name).is_empty();
+    // The bodies with elements, in one pass over the elements' regions (not one per body: an
+    // assembly's hundreds of bodies made every edit's redraw scan the mesh hundreds of times).
+    let c = s.model.classification();
+    let regions: std::collections::BTreeSet<u32> = c.elements().values().filter_map(|t| t.region).collect();
+    let meshed: std::collections::BTreeSet<&str> = regions.iter().filter_map(|&r| c.entity(r)).map(|g| g.body.as_str()).collect();
+    let has_elements = |name: &str| meshed.contains(name);
     let color = |name: &str| s.design.as_ref().and_then(|d| d.body(name)).and_then(|b| b.color);
     (bodies.iter().map(|b| has_elements(b)).collect(), bodies.iter().map(|b| color(b)).collect())
 }
