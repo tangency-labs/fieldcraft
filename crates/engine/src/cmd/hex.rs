@@ -1007,6 +1007,41 @@ pub(in crate::cmd) mod tests {
     use super::*;
     use fieldcraft_geometry::sample::Plate;
 
+    /// A solid stepped shaft with a shoulder fillet revolves (the refinement round of 29 Dec):
+    /// the section's element at the corner where the end face meets the axis has one corner on
+    /// the axis, and is split into two pyramids there instead of refusing the body, so auto
+    /// meshes it in hex (it fell back to tet). Every element is valid and the volume is the
+    /// shaft's within the chords.
+    #[test]
+    fn a_solid_stepped_shaft_with_a_fillet_revolves() {
+        let script = json!([
+            {"command": "solid.cylinder", "params": {"base": [0, 0, 0], "radius": 10, "height": 52, "body_name": "Shaft"}},
+            {"command": "solid.cylinder", "params": {"base": [0, 0, 50], "radius": 20, "height": 50, "operation": "join", "targets": ["Shaft"]}},
+            {"command": "solid.fillet", "params": {"edges": [[10, 0, 50]], "radius": 2}}
+        ]);
+        let bytes = fieldcraft_geometry::script_design(&script.to_string()).unwrap();
+        let (_dir, path) = crate::tests::design_file(&bytes);
+        let mut s = Session::default();
+        s.execute("geometry.open", &json!({"path": path})).unwrap();
+        // The revolution's grid preview counts the two pyramids of each split element too.
+        let d = s.execute("mesh.hex.detect", &json!({"body": "Shaft", "size": 4, "grid": true})).unwrap();
+        let preview = d["bodies"][0]["methods"]["revolve"]["grid"]["hexes"].clone();
+        let made = s.execute("mesh.hex.generate", &json!({"body": "Shaft", "size": 4, "method": "revolve"})).unwrap();
+        assert_eq!(made["bodies"][0]["elements"], preview, "{d}");
+        let r = s.execute("mesh.cells", &json!({"default": "auto"})).unwrap();
+        assert_eq!(r["cells"][0]["method"], "revolve", "{r}");
+        let q = s.execute("mesh.quality", &json!({})).unwrap();
+        assert_eq!(q["valid"].as_u64(), Some(s.model.elements().len() as u64), "{q}");
+        let counts = s.model.element_counts();
+        assert!(counts.iter().any(|(k, n)| *k == fieldcraft_model::ElementKind::Pyramid5 && *n > 0), "{counts:?}");
+        assert!(counts.iter().find(|(k, _)| *k == fieldcraft_model::ElementKind::Hex8).is_some_and(|(_, n)| *n > 1000), "{counts:?}");
+        // π (10² · 50 + 20² · 50) mm³, within 1 % (the fillet ring adds 0.08 %, the chords take
+        // a little off).
+        let solid = std::f64::consts::PI * (100.0 * 50.0 + 400.0 * 50.0);
+        let volume = r["cells"][0]["quality"]["volume"].as_f64().unwrap();
+        assert!((volume - solid).abs() < 0.01 * solid, "{volume} against {solid}");
+    }
+
     /// A session with the meshing recipe `bytes` open.
     fn recipe(bytes: &[u8]) -> Session {
         Session { design: Some(std::sync::Arc::new(fieldcraft_geometry::open_design(bytes).unwrap())), ..Session::default() }
