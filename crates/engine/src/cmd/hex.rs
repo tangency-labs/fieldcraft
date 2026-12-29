@@ -1527,6 +1527,50 @@ pub(in crate::cmd) mod tests {
         }
     }
 
+    /// A Ø30 shaft with a 5 × 4 keyway part way along it extrudes into hex (#2072): the levels
+    /// with and without the keyway give two copies of the circle, and the full circle is cut at
+    /// the keyway's corners so the copies merge instead of leaving a sliver between them.
+    #[test]
+    fn a_keyed_shaft_extrudes() {
+        let script = json!([
+            {"command": "solid.cylinder", "params": {"base": [0, 0, 0], "radius": 15, "height": 60, "body_name": "Shaft"}},
+            {"command": "solid.box", "params": {"corner": [-2.5, 12, 20], "length": 5, "width": 4, "height": 20, "body_name": "Key"}},
+            {"command": "solid.combine", "params": {"target": "Shaft", "tools": ["Key"], "operation": "cut"}}
+        ]);
+        let bytes = fieldcraft_geometry::script_design(&script.to_string()).unwrap();
+        let (_dir, path) = crate::tests::design_file(&bytes);
+        let mut s = Session::default();
+        s.execute("geometry.open", &json!({"path": path})).unwrap();
+        let r = s.execute("mesh.hex.generate", &json!({"body": "Shaft", "method": "extrude"})).unwrap();
+        let body = &r["bodies"][0];
+        assert_eq!(body["method"], "extrude", "{r}");
+        assert!(body["quality"]["min_scaled_jacobian"].as_f64().unwrap() > 0.3, "{r}");
+        // The shaft less the keyway, within what the circle's chords cut off. The keyway box
+        // reaches past the circle (y 12 to 16, the circle to 15): it takes the part of the circle
+        // above y = 12 with |x| ≤ 2.5, ∫ (√(r² − x²) − 12) dx, over its 20 mm.
+        let r: f64 = 15.0;
+        let primitive = |x: f64| 0.5 * (x * (r * r - x * x).sqrt() + r * r * libm::asin(x / r));
+        let cut = (primitive(2.5) - primitive(-2.5) - 12.0 * 5.0) * 20.0;
+        let exact = std::f64::consts::PI * r * r * 60.0 - cut;
+        let error = (exact - body["volume"].as_f64().unwrap()) / exact;
+        assert!((0.0..0.03).contains(&error), "{} against {exact}", body["volume"]);
+        // And it is where it should be: no element's centre in the keyway (|x| < 2.5, y > 12,
+        // 20 < z < 40), and material above y = 12 beside it along the shaft (z < 20 and z > 40).
+        let nodes = s.model.nodes();
+        let centres: Vec<[f64; 3]> = s
+            .model
+            .elements()
+            .values()
+            .map(|e| {
+                let share = |k: usize| e.nodes.iter().map(|n| nodes[n].xyz[k]).sum::<f64>() / e.nodes.len() as f64;
+                [0, 1, 2].map(|k| fieldcraft_model::units::to_geometry_length(share(k)))
+            })
+            .collect();
+        let in_key = |c: &[f64; 3], z: std::ops::Range<f64>| c[0].abs() < 2.5 && c[1] > 12.0 && z.contains(&c[2]);
+        assert!(!centres.iter().any(|c| in_key(c, 20.5..39.5)), "an element inside the keyway");
+        assert!(centres.iter().any(|c| in_key(c, 0.0..19.5)) && centres.iter().any(|c| in_key(c, 40.5..60.0)), "material beside the keyway");
+    }
+
     /// A 600 × 400 × 1 plate with a Ø10 hole at the origin (x −200…400), cut into the 23 blocks of an O-grid in a
     /// square of half-width 15, a wake column to x = 150 and bands to |y| = 50, seeded for `n_c` cells per quarter
     /// circle and a first cell `wall` off the hole, and meshed. Returns the session, the reply and the element count
