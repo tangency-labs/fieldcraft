@@ -52,6 +52,7 @@ mod fluid_measure;
 mod fluid_region;
 mod library;
 mod mass;
+mod mhd;
 mod midsurface;
 mod mirror;
 mod model;
@@ -331,6 +332,7 @@ pub static ALL: &[CommandSpec] = &[
     solve::HEAT,
     solve::EXPLICIT,
     implicit_dynamic::IMPLICIT_DYNAMIC,
+    mhd::MHD_DUCT,
     solve::HISTORY,
     solve::SETTINGS,
     solve::FLUID,

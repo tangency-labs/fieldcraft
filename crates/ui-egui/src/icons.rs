@@ -153,6 +153,7 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     // Time stepping, until an implicit dynamic icon of FieldCraft's own is drawn in the icon library.
     ("model.step.implicit_dynamic", "timeline_play", ACCENT),
     ("solve.implicit_dynamic", "timeline_play", ACCENT),
+    ("solve.mhd_duct", "graph", ACCENT),
     ("solve.psd", "measure", ACCENT),
     // A closed box, until icons of FieldCraft's own for the electromagnetic steps are drawn
     // in the icon library.
