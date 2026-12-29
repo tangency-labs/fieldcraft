@@ -107,6 +107,7 @@ pub use imprint::Imprinted;
 pub use lattice::{LatticeReport, Leftover};
 pub use measure::{PERCENTILES, ShellQuality, Spread, shell_quality};
 pub use order::ExactGeometry;
+pub(crate) use order::{quad8_positive, tri6_positive};
 
 use segments::Segments;
 
