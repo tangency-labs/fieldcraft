@@ -303,6 +303,10 @@ fn the_other_electric_and_magnetic_quantities_are_si_in_every_preset() {
         (Q::Magnetization, "magnetization", "A/m", "1 kA/m", 1e3),
         (Q::MagneticFluxDensity, "magnetic_flux_density", "T", "1 mT", 1e-3),
         (Q::MagneticVectorPotential, "magnetic_vector_potential", "T·m", "1 T·m", 1.0),
+        (Q::ElectricPotential, "electric_potential", "V", "1 kV", 1e3),
+        (Q::ElectricField, "electric_field", "V/m", "1 kV/mm", 1e6),
+        (Q::ElectricCharge, "electric_charge", "C", "1 A·s", 1.0),
+        (Q::Capacitance, "capacitance", "F", "1 pC/V", 1e-12),
     ];
     for (q, name, symbol, typed, si) in cases {
         assert_eq!((q.name(), q.si_symbol()), (name, symbol));
