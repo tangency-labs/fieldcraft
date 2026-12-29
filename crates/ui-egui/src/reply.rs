@@ -121,6 +121,21 @@ pub fn known(command: &str, v: &Value, units: &DisplaySystem) -> Option<String> 
             Some(h) => format!("{held}; {}", h.trim_end_matches(" (details in the panel)")),
             None => held,
         }),
+        "results.weld.group" => {
+            let stress = |x: f64| with_unit(number(x), unit(Quantity::Pressure, Some(units)).as_deref());
+            let fe = stress(v.pointer("/peak/resultant_shear/value")?.as_f64()?);
+            let elastic = stress(v.pointer("/elastic_peak/resultant_shear")?.as_f64()?);
+            let mut line = format!("Peak throat stress {fe}, elastic peak {elastic}");
+            if v["elastic_bending_defined"] == false {
+                line.push_str(" (unsupported bending omitted)");
+            }
+            if let Some(key) = v["governing"].as_str()
+                && let Some(ratio) = v["checks"][key]["utilisation"].as_f64()
+            {
+                line.push_str(&format!(", {key} utilisation {}", number(ratio)));
+            }
+            Some(line)
+        }
         "results.reactions" => serde_json::from_value::<Vec<f64>>(v["total"]["force"].clone())
             .ok()
             .map(|f| format!("total reaction force ({})", with_unit(components(&f, 0.0), unit(Quantity::Force, Some(units)).as_deref()))),
@@ -353,6 +368,7 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
                 solve_summary(ui, t, &reply.value, units, &face);
             }
             "model.activity" => activity(ui, t, &reply.value),
+            "results.weld.group" => weld_group(ui, t, &reply.value, app.session.units()),
             "geometry.bodies" => bodies(ui, t, &reply.value, app.session.units(), &mut acts),
             "mesh.quality" => quality(ui, t, &reply.value, app.session.units(), &mut acts),
             "mesh.check.duplicates" => duplicates(ui, t, &reply.value),
@@ -1406,6 +1422,61 @@ fn finding(key: &str, item: &Value, length: &dyn Fn(f64) -> String, tolerance: f
         }
         (_, other) => scalar(other).unwrap_or_default(),
     }
+}
+
+/// Put the independent peak locations and the allowable checks ahead of the station tables.
+fn weld_group(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: &DisplaySystem) {
+    let id = egui::Id::unique("fc_weld_group");
+    let measured = |x: &Value, q| with_unit(inline(x).unwrap_or_default(), Some(units.symbol(q)));
+    for (key, label) in [("resultant_shear", "Resultant"), ("directional_equivalent", "Equivalent"), ("normal_abs", "Normal magnitude")] {
+        let peak = &v["peak"][key];
+        let stress = measured(&peak["value"], Quantity::Pressure);
+        let name = peak["segment"].as_str().unwrap_or_default();
+        kit::value_row(ui, label, &format!("{stress} on {name}"));
+    }
+    let elastic = &v["elastic_peak"];
+    if let (Some(name), Some(end)) = (elastic["segment"].as_str(), elastic["end"].as_str()) {
+        kit::value_row(ui, "Elastic peak", &format!("{} at {name} {end}", measured(&elastic["resultant_shear"], Quantity::Pressure)));
+    }
+    if let Some(checks) = v["checks"].as_object().filter(|m| !m.is_empty()) {
+        let rows: Vec<_> = checks
+            .iter()
+            .map(|(key, check)| {
+                vec![key_label(key), inline(&check["utilisation"]).unwrap_or_default(), inline(&check["safety_factor"]).unwrap_or_default()]
+            })
+            .collect();
+        text_table(ui, "fc_weld_checks", &["", "Utilisation", "Safety factor"], &rows);
+    }
+    kit::section(ui, id.with("section"), "Section and loads", true, |ui| {
+        for (key, label, q) in [
+            ("total_area", "Area", Quantity::Area),
+            ("centroid", "Centroid", Quantity::Length),
+            ("i_uu", "Iuu", Quantity::SecondMomentOfArea),
+            ("i_vv", "Ivv", Quantity::SecondMomentOfArea),
+            ("i_uv", "Iuv", Quantity::SecondMomentOfArea),
+            ("j_polar", "Polar J", Quantity::SecondMomentOfArea),
+            ("direct_shear_u", "Shear u", Quantity::Force),
+            ("direct_shear_v", "Shear v", Quantity::Force),
+            ("normal_force", "Normal force", Quantity::Force),
+            ("bending_moment_u", "Bending u", Quantity::Moment),
+            ("bending_moment_v", "Bending v", Quantity::Moment),
+            ("torque", "Torque", Quantity::Moment),
+        ] {
+            kit::value_row(ui, label, &measured(&v[key], q));
+        }
+    });
+    kit::section(ui, id.with("details"), "All results", false, |ui| {
+        // A table of segments would hide fields beyond the column limit and put
+        // an entire station table in a single cell. Give each run its own section.
+        if let Some(fields) = v.as_object() {
+            let group = fields.iter().filter(|(k, _)| *k != "segments").map(|(k, x)| (k.clone(), x.clone())).collect();
+            value(ui, t, id, &Value::Object(group), 0);
+        }
+        for (i, segment) in v["segments"].as_array().into_iter().flatten().enumerate() {
+            let name = segment["name"].as_str().unwrap_or("Segment");
+            kit::section(ui, id.with(i), name, false, |ui| value(ui, t, id.with(i), segment, 1));
+        }
+    });
 }
 
 /// A reply key as a row label, in sentence case: `shell_free_edges` → "Shell free edges".

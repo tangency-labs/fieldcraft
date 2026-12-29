@@ -1,0 +1,85 @@
+{
+  "title": "Two vertical welds under eccentric in-plane shear",
+  "kind": "theory",
+  "source": "Budynas and Nisbett, Shigley’s Mechanical Engineering Design, 11th ed. (2020), §9-4, Eqs. (9-4)–(9-6), Table 9-1, weld 2, p. 494. Budynas and Sadegh, Roark’s Formulas for Stress and Strain, 9th ed. (2020), §19.2, pp. 726–727, Eqs. (19.2-3)–(19.2-5)",
+  "quantities": [
+    {
+      "id": "area",
+      "quantity": "throat area (mm²)",
+      "measure": {
+        "from": "group",
+        "pointer": "/total_area"
+      },
+      "value": 48,
+      "tolerance": {
+        "relative": 1e-9
+      },
+      "reason": "roundoff in the sum of two rectangles"
+    },
+    {
+      "id": "polar",
+      "quantity": "polar second moment J (mm⁴)",
+      "measure": {
+        "from": "group",
+        "pointer": "/j_polar"
+      },
+      "value": 1776,
+      "tolerance": {
+        "relative": 1e-9
+      },
+      "reason": "closed-form line integral"
+    },
+    {
+      "id": "shear",
+      "quantity": "shear along u (N)",
+      "measure": {
+        "from": "group",
+        "pointer": "/direct_shear_u"
+      },
+      "value": 48,
+      "tolerance": {
+        "relative": 1e-9
+      },
+      "reason": "midsection equilibrium to roundoff"
+    },
+    {
+      "id": "torque",
+      "quantity": "torque about the centroid (N·mm)",
+      "measure": {
+        "from": "group",
+        "pointer": "/torque"
+      },
+      "value": 312,
+      "tolerance": {
+        "relative": 1e-9
+      },
+      "reason": "exact first moment on the brick midsections"
+    },
+    {
+      "id": "peak",
+      "quantity": "elastic corner stress (MPa)",
+      "measure": {
+        "from": "group",
+        "pointer": "/elastic_peak/resultant_shear"
+      },
+      "value": 2.1539116233557896,
+      "tolerance": {
+        "relative": 1e-9
+      },
+      "reason": "roundoff in the vector sum"
+    },
+    {
+      "id": "station",
+      "quantity": "peak FE throat resultant (MPa)",
+      "measure": {
+        "from": "group",
+        "pointer": "/peak/resultant_shear/value"
+      },
+      "value": 2.5,
+      "tolerance": {
+        "relative": 1e-9
+      },
+      "reason": "uniform guided shear"
+    }
+  ]
+}

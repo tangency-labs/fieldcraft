@@ -1035,6 +1035,13 @@ pub static CATALOGUE: &[Capability] = &[
         "Assess",
         "Membrane, bending and peak stresses along a path through a wall (ASME VIII-2 Annex 5-A)",
     ),
+    ready(
+        "results.weld.group",
+        "Weld Group",
+        Evaluate,
+        "Assess",
+        "Peak throat stresses, centroidal loads and elastic corner stresses for planar weld groups under torsion and bending",
+    ),
     soon("results.safety_factor", "Safety Factor", Evaluate, "Assess", "M9", "Safety factor against an allowable"),
     ready_more(
         "results.fatigue",
