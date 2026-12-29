@@ -188,6 +188,19 @@ mod tests {
         assert!(app.external_clock.is_none());
     }
 
+    /// The plane the open Section View form places is drawn over imported results too.
+    #[test]
+    fn the_section_preview_shows_over_imported_results() {
+        let mut app = app_with_frames();
+        app.ui.select_workspace(fieldcraft_engine::catalogue::Workspace::Results);
+        assert!(app.external_drawn().is_some());
+        let bare = app.scene().1.on_top.len();
+        app.open_form("view.section", json!({"through": {"points": [[0, 0, 0], [0, 1, 0], [0, 0, 1]]}}));
+        assert!(app.section_preview().is_some());
+        // An arrow of five lines at least.
+        assert!(app.scene().1.on_top.len() >= bare + 5);
+    }
+
     #[test]
     fn play_reports_the_visible_frame_and_manual_seeking_pauses_it() {
         let mut app = app_with_frames();

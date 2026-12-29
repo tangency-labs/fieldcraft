@@ -53,6 +53,15 @@ pub(crate) fn geometry_params(s: &crate::Session, id: &str, params: &Value) -> R
     }
 }
 
+/// The parameters of command `id`, typed in `s`'s input system, in SI: what a preview of a command
+/// that works in the model's own units reads.
+pub(crate) fn si_params(s: &crate::Session, id: &str, params: &Value) -> Result<Value> {
+    match crate::find_command(id).and_then(|c| c.form) {
+        Some(form) => convert_params(form, params, s.input_units(), si()),
+        None => Ok(params.clone()),
+    }
+}
+
 /// A number of `q` in `s`'s frame `from` (the geometry's millimetres, say) as a message shows it:
 /// in the display system, with its unit (`0.19685 in`).
 pub fn shown(display: &DisplaySystem, from: &DisplaySystem, q: Quantity, v: f64) -> String {
