@@ -27,6 +27,7 @@ impl Quantities for Material {
             elastic,
             strength,
             hyperelastic,
+            eos,
             electromagnetic,
             density,
             fluid,
@@ -60,6 +61,32 @@ impl Quantities for Material {
                 f(Q::Pressure, c20);
                 f(Q::Pressure, c30);
             }
+        }
+        match eos {
+            // The slope and the Grüneisen coefficient are ratios.
+            Some(Eos::MieGruneisen { sound_speed, slope: _, gruneisen: _, tension_limit }) => {
+                f(Q::Velocity, sound_speed);
+                if let Some(t) = tension_limit {
+                    f(Q::Pressure, t);
+                }
+            }
+            // C₄ to C₆ multiply an energy per volume, itself a pressure.
+            Some(Eos::Polynomial { c0, c1, c2, c3, c4: _, c5: _, c6: _, initial_energy, tension_limit }) => {
+                for p in [c0, c1, c2, c3, initial_energy] {
+                    f(Q::Pressure, p);
+                }
+                if let Some(t) = tension_limit {
+                    f(Q::Pressure, t);
+                }
+            }
+            Some(Eos::IdealGas { gamma: _, initial_pressure }) => f(Q::Pressure, initial_pressure),
+            // R₁, R₂ and ω go with the volume ratio.
+            Some(Eos::Jwl { a, b, r1: _, r2: _, omega: _, initial_energy }) => {
+                for p in [a, b, initial_energy] {
+                    f(Q::Pressure, p);
+                }
+            }
+            None => {}
         }
         if let Some(em) = electromagnetic {
             // The permittivity and permeability are ratios.
