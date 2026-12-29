@@ -291,7 +291,10 @@ nodes to points `at`) with the principal stresses, and with `elements` per eleme
 and moments over sets about a point, with the moments held rotations carry, and lists the supports held at
 a reference point and the springs and elastic connectors to the ground, which are in the total (their
 forces follow from the stiffnesses as they are now, so with them a changed model is refused until it is solved again); `results.export.vtu` writes displacement, rotation, reaction,
-stress and von Mises for ParaView.
+stress and von Mises for ParaView. The moments of a step with nonlinear geometry
+are taken on the deformed model. For a body of revolution the forces are totals round the
+circumference: X is the ring's radial force, which is no net force, and the only moment is the
+torque about the axis.
 
 ## Worked example
 

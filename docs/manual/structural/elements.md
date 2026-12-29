@@ -381,6 +381,8 @@ generators and the circumference are exactly flat.
 - **Stresses.** Section forces and the stresses at the bottom, middle and top of the section at
   the integration points, extrapolated bilinearly to the nodes (quadrilateral) or taken at the
   nodes (triangle). Transverse shear stress is reported at the mid-surface as 3/2 Q/t.
+  M is about the surface the nodes lie on: with an offset the moment about the mid-surface, which
+  bends the section by 6 M/t², is M − e N.
 
 ![MITC tying points on the reference quadrilateral and triangle](../../media/manual/elements-2.svg)
 

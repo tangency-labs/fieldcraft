@@ -1753,7 +1753,13 @@ fn reactions_table(ui: &mut egui::Ui, r: &Value, plot: &Plot) {
     let moment_scale = largest(&mut rows.iter().filter_map(|r| r.2));
     let (force, moment) = (unit_of(Quantity::Force, &plot.units), unit_of(Quantity::Moment, &plot.units));
     let about = vector(&r["about"]).unwrap_or_default();
-    kit::status_line(ui, &format!("Moments about ({})", components(&about, 0.0)), kit::StatusTone::Dim);
+    let ring = r["axisymmetric"] == true;
+    let line = if ring {
+        "Round the whole circumference: X is the radial force of the ring, the moment its torque about Y".to_string()
+    } else {
+        format!("Moments about ({})", components(&about, 0.0))
+    };
+    kit::status_line(ui, &line, kit::StatusTone::Dim);
     let cells = |v: Option<[f64; 3]>, scale: f64| -> Vec<String> {
         (0..3).map(|k| v.and_then(|v| v.get(k).copied()).map_or("—".into(), |x| number_in(x, scale))).collect()
     };
@@ -1769,7 +1775,10 @@ fn reactions_table(ui: &mut egui::Ui, r: &Value, plot: &Plot) {
     }
     // Equilibrium: the reactions over the whole model balance the applied loads.
     if let (Some(total), Some(applied)) = (rows.last().and_then(|r| r.1), applied) {
-        let residual = (0..3).map(|k| (total[k] + applied[k]).abs()).fold(0.0, f64::max);
+        // The radial forces of a body of revolution do not balance as a sum, nor do its hoop
+        // forces: only those along the axis (Y).
+        let along = if ring { 1..2 } else { 0..3 };
+        let residual = along.map(|k| (total[k] + applied[k]).abs()).fold(0.0, f64::max);
         let balanced = residual <= fieldcraft_engine::results::BALANCE_TOLERANCE * force_scale.max(f64::MIN_POSITIVE);
         if balanced {
             kit::check_status_line(ui, "fc_results_reactions:balance", "Reactions balance the applied loads", kit::CheckStatus::Ok);
