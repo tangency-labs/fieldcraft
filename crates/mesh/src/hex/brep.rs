@@ -403,6 +403,11 @@ impl<'a> Brep<'a> {
             .collect()
     }
 
+    /// The two surface triangles sharing the face-boundary segment `(a, b)`, if any.
+    pub(crate) fn segment_triangles(&self, a: u32, b: u32) -> Option<[u32; 2]> {
+        self.edge_triangles.get(&(a.min(b), a.max(b))).copied()
+    }
+
     /// Whether edge `e` is a seam: the one face on both of its sides.
     pub(crate) fn is_seam(&self, e: usize) -> bool {
         self.edges.get(e).is_some_and(|x| x.faces[0] == x.faces[1])
