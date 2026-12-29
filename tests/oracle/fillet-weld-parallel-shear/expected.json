@@ -1,0 +1,43 @@
+{
+ "title": "Longitudinal shear along an equal-leg fillet weld throat",
+ "kind": "theory",
+ "source": "R. G. Budynas and A. M. Sadegh, Roark's Formulas for Stress and Strain, 9th ed., McGraw-Hill Education, 2020, Sec. 19.2, pp. 725–726, Eq. (19.2-2), and EN 1993-1-8:2005 §4.5.3.2. With F = 12000 N along the root, z = 10 mm and L = 20 mm, τ∥ = √2 F/(zL) and the directional equivalent is √3 τ∥",
+ "quantities": [
+  {
+   "id": "normal", "quantity": "mean normal stress σ⊥ (MPa)",
+   "measure": {"from": "throat", "pointer": "/mean/sigma_perp"},
+   "value": 0, "tolerance": {"absolute": 6e-8},
+   "reason": "pure shear has no normal projection, allowing 1e-9 of F/(zL) for round-off"
+  },
+  {
+   "id": "transverse", "quantity": "mean transverse shear τ⊥ (MPa)",
+   "measure": {"from": "throat", "pointer": "/mean/tau_perp"},
+   "value": 0, "tolerance": {"absolute": 6e-8},
+   "reason": "the traction is parallel to the root, allowing 1e-9 of F/(zL) for round-off"
+  },
+  {
+   "id": "parallel", "quantity": "mean longitudinal shear τ∥ (MPa)",
+   "measure": {"from": "throat", "pointer": "/mean/tau_parallel"},
+   "value": 84.8528137423857, "tolerance": {"relative": 1e-9},
+   "reason": "the affine Hex20 patch reproduces constant shear to round-off"
+  },
+  {
+   "id": "resultant_shear", "quantity": "nominal shear √2 F/(zL) (MPa)",
+   "measure": {"from": "throat", "pointer": "/resultant_shear"},
+   "value": 84.8528137423857, "tolerance": {"relative": 1e-9},
+   "reason": "a single component gives the full magnitude to round-off"
+  },
+  {
+   "id": "directional", "quantity": "directional equivalent √6 F/(zL) (MPa)",
+   "measure": {"from": "throat", "pointer": "/directional_equivalent"},
+   "value": 146.9693845669907, "tolerance": {"relative": 1e-9},
+   "reason": "only rounding enters the √3 multiplier for pure shear"
+  },
+  {
+   "id": "force", "quantity": "resultant across the throat (N)",
+   "measure": {"from": "throat", "pointer": "/forces/resultant"},
+   "value": 12000, "tolerance": {"relative": 1e-9},
+   "reason": "the two loaded side faces balance the throat force to round-off"
+  }
+ ]
+}
