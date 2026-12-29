@@ -361,6 +361,11 @@ fn duplicable(def: Def) -> bool {
 /// reads the one chosen.
 pub fn items(app: &ModelApp, target: &Target) -> Vec<kit::Item> {
     let mut items = Vec::new();
+    if let Some(all) = several(app, target) {
+        let tip = Some("Delete every item selected in the browser.".to_string());
+        let label = format!("Delete {} Items…", all.len());
+        return vec![kit::Item { tip, danger: true, ..kit::Item::action("delete", &label, "") }];
+    }
 
     match target {
         Target::Def(def, name) => {
@@ -514,6 +519,16 @@ pub fn items(app: &ModelApp, target: &Target) -> Vec<kit::Item> {
         items.push(kit::Item { tip: Some(hover), danger: true, ..kit::Item::action("delete", &label, "") });
     }
     items
+}
+
+/// The definitions selected in the browser, when there are several and `target` is one of them: its
+/// menu acts on them all.
+fn several(app: &ModelApp, target: &Target) -> Option<Vec<(Def, String)>> {
+    let Target::Def(kind, name) = target else { return None };
+    if !app.is_selected(*kind, name) {
+        return None;
+    }
+    Some(app.selected_definitions()).filter(|all| all.len() > 1)
 }
 
 /// Whether a part's bodies are shown (any of them): its Hide hides them, else Show shows them.
@@ -933,7 +948,10 @@ pub fn apply(app: &mut ModelApp, target: Target, action: Action) {
         Action::Delete => match target {
             Target::Mesh(body) => app.run_once("mesh.clear", json!({"bodies": [body]})),
             Target::Def(def, name) => {
-                app.ask_delete(def, &name);
+                match several(app, &Target::Def(def, name.clone())) {
+                    Some(all) => app.ask_delete_many(all),
+                    None => app.ask_delete(def, &name),
+                }
                 Ok(Value::Null)
             }
             Target::Seed(on) => app.run("mesh.seed.clear", json!({seed_key(&on): [on]})),
@@ -1107,7 +1125,115 @@ impl DeleteAsk {
     }
 }
 
+/// The question the deletion of several definitions asks ([`crate::files::Prompt::DeleteMany`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeleteManyAsk {
+    /// What to delete, in an order that deletes each item after the selected ones that use it.
+    pub items: Vec<(Def, String)>,
+    /// The items in words, as [`Def::as_user`] says them.
+    pub names: Vec<String>,
+    /// What the datums among them take along: partitions and face splits that are not selected.
+    pub cascaded: Vec<String>,
+    /// Why it is refused: each item something outside the selection uses, and what.
+    pub blocked: Vec<String>,
+}
+
+/// The items a question names one by one; it counts the rest.
+const NAMED_ITEMS: usize = 12;
+
+impl DeleteManyAsk {
+    /// What deleting `items` takes.
+    fn new(m: &fieldcraft_model::Model, items: Vec<(Def, String)>) -> DeleteManyAsk {
+        let selected: std::collections::BTreeSet<String> = items.iter().map(|(kind, name)| kind.as_user(m, name)).collect();
+        let (mut cascaded, mut blocked) = (Vec::new(), Vec::new());
+        // Each item with the selected items that use it.
+        let mut left: Vec<((Def, String), Vec<String>)> = Vec::new();
+        for (kind, name) in items {
+            let (within, outside): (Vec<String>, Vec<String>) = kind.users(m, &name).into_iter().partition(|u| selected.contains(u));
+            if kind == Def::Datum {
+                cascaded.extend(outside);
+            } else if !outside.is_empty() {
+                blocked.push(format!("{} is used by {}", kind.as_user(m, &name), outside.join(", ")));
+            }
+            left.push(((kind, name), within));
+        }
+        let mut ordered: Vec<(Def, String)> = Vec::new();
+        while !left.is_empty() {
+            let waiting: std::collections::BTreeSet<String> = left.iter().map(|((kind, name), _)| kind.as_user(m, name)).collect();
+            let (free, held): (Vec<_>, Vec<_>) = left.into_iter().partition(|(_, users)| !users.iter().any(|u| waiting.contains(u)));
+            let stuck = free.is_empty();
+            ordered.extend(free.into_iter().map(|(item, _)| item));
+            left = held;
+            if stuck {
+                // Items that use each other: their delete commands say why they are refused.
+                ordered.extend(left.drain(..).map(|(item, _)| item));
+            }
+        }
+        let names = ordered.iter().map(|(kind, name)| kind.as_user(m, name)).collect();
+        DeleteManyAsk { items: ordered, names, cascaded, blocked }
+    }
+
+    pub fn allowed(&self) -> bool {
+        self.blocked.is_empty()
+    }
+
+    /// The question, in words.
+    pub fn question(&self) -> String {
+        let short = |all: Vec<String>, separator: &str| {
+            let more = all.len().saturating_sub(NAMED_ITEMS);
+            let named = all.into_iter().take(NAMED_ITEMS).collect::<Vec<_>>().join(separator);
+            if more > 0 { format!("{named} and {more} more") } else { named }
+        };
+        if !self.allowed() {
+            return format!("{}: change or delete those first, or select them too.", short(self.blocked.clone(), "; "));
+        }
+        let names = short(self.names.clone(), ", ");
+        let with = if self.cascaded.is_empty() { String::new() } else { format!(", and what uses them: {}", short(self.cascaded.clone(), ", ")) };
+        format!("Delete {} items: {names}{with}?", self.items.len())
+    }
+}
+
 impl ModelApp {
+    /// Ask before deleting the definitions selected in the browser: one question for them all.
+    pub fn ask_delete_many(&mut self, items: Vec<(Def, String)>) {
+        self.prompt = Some(crate::files::Prompt::DeleteMany(DeleteManyAsk::new(&self.session.model, items)));
+    }
+
+    /// Answer [`crate::files::Prompt::DeleteMany`]: delete them one after the other, each by its own
+    /// command, or leave them. A refusal stops there and shows in the status bar.
+    pub fn answer_delete_many(&mut self, delete: bool) {
+        let Some(crate::files::Prompt::DeleteMany(ask)) = self.prompt.clone() else { return };
+        self.prompt = None;
+        if !delete {
+            return;
+        }
+        // The model may have changed since the question (a script, the control channel): what it
+        // would delete now is asked again, not deleted as it was asked.
+        let now = DeleteManyAsk::new(&self.session.model, ask.items.clone());
+        if now.items != ask.items || now.cascaded != ask.cascaded || now.blocked != ask.blocked {
+            self.prompt = Some(crate::files::Prompt::DeleteMany(now));
+            return;
+        }
+        if !now.allowed() {
+            return;
+        }
+        for (kind, name) in &ask.items {
+            // One deleted with another (a partition with its datum) is gone already.
+            if !kind.exists(&self.session.model, name) {
+                continue;
+            }
+            let (command, mut params) = Deletable::Def(*kind).command(name);
+            if *kind == Def::Datum && !kind.users(&self.session.model, name).is_empty() {
+                params["cascade"] = json!(true);
+            }
+            if self.run(&command, params).is_err() {
+                return;
+            }
+        }
+        self.selected = None;
+        self.also_selected = None;
+    }
+
     /// Ask before deleting definition `name` of `kind` (the item menu's Delete…, the Delete key).
     pub fn ask_delete(&mut self, kind: Def, name: &str) {
         if !kind.exists(&self.session.model, name) {
@@ -1172,6 +1298,7 @@ impl ModelApp {
             && self.selected.as_ref() == Some(&(kind, ask.name))
         {
             self.selected = None;
+            self.also_selected = None;
         }
     }
 }
@@ -1756,6 +1883,43 @@ mod tests {
         assert!(ask.allowed() && ask.steps.is_empty(), "{ask:?}");
         app.answer_delete(true);
         assert!(!app.session.model.loads().contains_key(load));
+    }
+
+    /// Several selected definitions are deleted in one go, each after those that use it; one that
+    /// something else uses refuses them all, naming what (#1928).
+    #[test]
+    fn several_are_deleted_users_first_or_refused_together() {
+        let mut app = ModelApp::new(Session::default());
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
+        let of = |app: &ModelApp, kind: Def| kind.names(&app.session.model).into_iter().map(move |n| (kind, n)).collect::<Vec<_>>();
+        let (materials, sections, steps) = (of(&app, Def::Material), of(&app, Def::Section), of(&app, Def::Step));
+        assert!(!materials.is_empty() && !sections.is_empty() && !steps.is_empty());
+        let before = app.session.model.clone();
+        // The material alone is used by its section.
+        app.select_definitions(materials.iter().chain(&steps).cloned().collect());
+        let target = Target::Def(Def::Material, materials[0].1.clone());
+        let menu = items(&app, &target);
+        assert!(menu.len() == 1 && menu[0].id == "delete", "the menu acts on them all");
+        apply(&mut app, target, Action::Delete);
+        let Some(crate::files::Prompt::DeleteMany(ask)) = app.prompt.clone() else { panic!("{:?}", app.prompt) };
+        assert!(!ask.allowed() && ask.question().contains(&sections[0].1), "{}", ask.question());
+        app.answer_delete_many(true);
+        assert_eq!(app.session.model, before, "nothing is deleted");
+        // With the section selected too, all of them go, the section before its material.
+        let all: Vec<_> = materials.iter().chain(&sections).chain(&steps).cloned().collect();
+        app.ask_delete_many(all.clone());
+        let Some(crate::files::Prompt::DeleteMany(ask)) = app.prompt.clone() else { panic!("{:?}", app.prompt) };
+        let at = |item: &(Def, String)| ask.items.iter().position(|x| x == item).unwrap();
+        assert!(ask.allowed() && ask.items.len() == all.len() && at(&sections[0]) < at(&materials[0]), "{ask:?}");
+        app.answer_delete_many(false);
+        assert_eq!(app.session.model, before, "Cancel deletes nothing");
+        app.ask_delete_many(all.clone());
+        app.answer_delete_many(true);
+        assert!(all.iter().all(|(k, n)| !k.exists(&app.session.model, n)), "{:?}", app.status);
+        for _ in &all {
+            app.run("edit.undo", json!({})).unwrap();
+        }
+        assert_eq!(app.session.model, before, "undo brings them back");
     }
 
     /// Delete… on every item the browser lists runs its kind's delete command once confirmed,

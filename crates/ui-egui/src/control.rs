@@ -331,6 +331,7 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
                     v[on.entity.kind()] = json!(on);
                     v
                 })),
+                "selected_all": app.selected_definitions().iter().map(|(k, n)| json!({"kind": k, "name": n})).collect::<Vec<_>>(),
                 "browser": crate::browser::describe(app),
                 "nav": app.nav,
                 "layout": app.layout.iter().map(|(k, r)| (k.to_string(), json!([r.left(), r.top(), r.width(), r.height()]))).collect::<serde_json::Map<String, Value>>(),
@@ -348,6 +349,10 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
                     crate::files::Prompt::ReplaceMesh(r, _) => json!({"replace_mesh": r.question, "warnings": r.warnings}),
                     crate::files::Prompt::Delete(d) => {
                         json!({"delete": d.question(), "kind": d.kind, "name": d.name, "users": d.users, "allowed": d.allowed(), "deactivate": d.deactivate_label()})
+                    }
+                    crate::files::Prompt::DeleteMany(d) => {
+                        let items: Vec<Value> = d.items.iter().map(|(k, n)| json!({"kind": k, "name": n})).collect();
+                        json!({"delete": d.question(), "items": items, "allowed": d.allowed()})
                     }
                     crate::files::Prompt::Crashed(r) => json!({"crashed": r}),
                     crate::files::Prompt::CrashReports(r) => json!({"crash_reports": r}),
@@ -374,12 +379,18 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
             let kind = p.get("kind").cloned().and_then(|k| serde_json::from_value::<crate::browser::Def>(k).ok());
             match (kind, s("name")) {
                 (Some(kind), Some(name)) if crate::browser::definition(&app.session.model, kind, name).is_some() => {
-                    app.select_definition(Some((kind, name.to_string())));
+                    // `add`: as a Ctrl+click does, but one selected already stays so.
+                    if p.get("add").and_then(Value::as_bool) != Some(true) {
+                        app.select_definition(Some((kind, name.to_string())));
+                    } else if !app.is_selected(kind, name) {
+                        app.toggle_selected(kind, name.to_string());
+                    }
                     ok(Value::Null)
                 }
                 (Some(_), Some(name)) => err(format!("no such definition `{name}`")),
                 _ => {
                     app.selected = None;
+                    app.also_selected = None;
                     ok(Value::Null)
                 }
             }
@@ -649,6 +660,11 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
                 },
                 (crate::files::Prompt::Delete(_), Some(a @ ("delete" | "cancel" | "close"))) => {
                     app.answer_delete(a == "delete");
+                    ok(json!({"status": app.status}))
+                }
+                (crate::files::Prompt::DeleteMany(ask), Some("delete")) if !ask.allowed() => err(format!("not allowed: {}", ask.question())),
+                (crate::files::Prompt::DeleteMany(_), Some(a @ ("delete" | "cancel" | "close"))) => {
+                    app.answer_delete_many(a == "delete");
                     ok(json!({"status": app.status}))
                 }
                 (crate::files::Prompt::Samples, Some("open")) => match s("name") {

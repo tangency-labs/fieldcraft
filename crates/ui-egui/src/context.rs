@@ -285,6 +285,7 @@ pub(crate) fn mark_selected(app: &mut ModelApp, selected: Option<(Def, String)>)
         app.selected_mesh = false;
     }
     app.selected = selected;
+    app.also_selected = None;
 }
 
 /// The form's primary button, named after the action: Create for `*.create`, Apply when editing a

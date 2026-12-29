@@ -2376,22 +2376,21 @@ impl Model {
         Ok(())
     }
 
+    /// The steps that continue from step `name` or take its imperfection, as `step \`x\`` strings.
+    pub fn step_users(&self, name: &str) -> Vec<String> {
+        self.steps
+            .iter()
+            .filter(|s| {
+                matches!(&s.procedure, Procedure::NonlinearStatic(n)
+                    if n.continues_from.as_deref() == Some(name) || n.imperfection.as_ref().is_some_and(|imp| imp.step == name))
+            })
+            .map(|s| format!("step `{}`", s.name))
+            .collect()
+    }
+
     pub fn remove_step(&mut self, name: &str) -> Result<()> {
         let i = self.step_index(name)?;
-        let referrers: Vec<String> = self
-            .steps
-            .iter()
-            .filter_map(|s| {
-                if let Procedure::NonlinearStatic(n) = &s.procedure
-                    && (n.continues_from.as_deref() == Some(name) || n.imperfection.as_ref().is_some_and(|imp| imp.step == name))
-                {
-                    Some(format!("step `{}`", s.name))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        crate::not_in_use("step", name, referrers)?;
+        crate::not_in_use("step", name, self.step_users(name))?;
         self.steps.remove(i);
         // Its fatigue assessment belongs to it.
         self.fatigue.remove(name);

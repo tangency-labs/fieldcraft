@@ -853,6 +853,8 @@ pub struct ModelApp {
     pub(crate) timeline_menu: Option<timeline::StepMenu>,
     /// The definition selected in the browser: (kind, name), its properties on the right.
     pub selected: Option<(browser::Def, String)>,
+    /// The definitions selected with it (Ctrl+click, Shift+click), to delete together.
+    pub also_selected: Option<browser::AlsoSelected>,
     /// The edge seed selected in the browser (by its edge), its properties on the right; never
     /// together with [`ModelApp::selected`].
     pub selected_seed: Option<fieldcraft_model::GeometryRef>,
@@ -1030,6 +1032,7 @@ impl ModelApp {
             last_timeline_roll: None,
             timeline_menu: None,
             selected: None,
+            also_selected: None,
             selected_seed: None,
             selected_mesh: false,
             pick: PickState::default(),
@@ -1143,14 +1146,19 @@ impl ModelApp {
         }
         let changed = self.session.revision() != revision;
         // The definition selected in the browser keeps its selection under its new name.
+        // Every selected definition of the renamed one, the primary and the others, keeps its selection.
         if id == "model.rename"
             && let Ok(v) = &r
-            && let Some((def, name)) = &mut self.selected
-            && def.rename_kind() == v["kind"].as_str()
-            && v["from"].as_str() == Some(name.as_str())
+            && let Some(kind) = v["kind"].as_str()
+            && let Some(from) = v["from"].as_str()
             && let Some(to) = v["name"].as_str()
         {
-            *name = to.to_string();
+            let selected = self.selected.iter_mut().chain(self.also_selected.iter_mut().flat_map(|a| a.each_mut()));
+            for (def, name) in selected {
+                if def.rename_kind() == Some(kind) && name.as_str() == from {
+                    *name = to.to_string();
+                }
+            }
         }
         // A view change (hide, show, a body drawn as wireframe) draws the model again, as an edit
         // does.
@@ -1558,6 +1566,7 @@ impl ModelApp {
             && kind.exists(&self.session.model, name)
         {
             self.selected = Some((kind, name.to_string()));
+            self.also_selected = None;
             self.selected_mesh = false;
             self.selected_seed = None;
         }
@@ -1718,6 +1727,7 @@ impl ModelApp {
             && kind.exists(&self.session.model, name)
         {
             self.selected = Some((kind, name.to_string()));
+            self.also_selected = None;
         }
         // The set may have changed since (a script edited it): the picks are spent only if they
         // have not changed since OK and the set the form named still holds exactly them.
@@ -3483,6 +3493,7 @@ impl ModelApp {
     pub fn select_mesh(&mut self) {
         crate::context::opened(self, crate::context::Opened::Selection);
         self.selected = None;
+        self.also_selected = None;
         self.selected_seed = None;
         self.selected_mesh = true;
     }
@@ -3558,6 +3569,7 @@ impl ModelApp {
     pub fn select_seed(&mut self, edge: fieldcraft_model::GeometryRef) {
         crate::context::opened(self, crate::context::Opened::Selection);
         self.selected = None;
+        self.also_selected = None;
         self.selected_mesh = false;
         self.select([selection::Item::Geometry(edge.clone())], selection::Mode::Replace);
         self.selected_seed = Some(edge);
@@ -4040,6 +4052,7 @@ impl ModelApp {
         // A selected definition that is gone (undo, delete) is no longer selected.
         if self.selected.as_ref().is_some_and(|(kind, name)| !kind.exists(&self.session.model, name)) {
             self.selected = None;
+            self.also_selected = None;
         }
         if self.selected_seed.as_ref().is_some_and(|edge| self.seed(edge).is_none()) {
             self.selected_seed = None;
@@ -4279,13 +4292,18 @@ impl ModelApp {
                 let _ = self.run("edit.undo", json!({}));
             }
         }
-        // Delete (or Backspace) deletes the definition selected in the browser, after asking.
+        // Delete (or Backspace) deletes the definitions selected in the browser, after asking.
         if self.prompt.is_none()
-            && let Some((kind, name)) = self.selected.clone()
+            && self.selected.is_some()
             && ctx
                 .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete) || i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace))
         {
-            self.ask_delete(kind, &name);
+            let all = self.selected_definitions();
+            match all.as_slice() {
+                [] => {}
+                [(kind, name)] => self.ask_delete(*kind, name),
+                _ => self.ask_delete_many(all),
+            }
         }
         // The command search: S (as in SolidCraft), Cmd/Ctrl+K, or a click on the ribbon's field
         // last frame.

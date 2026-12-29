@@ -9,6 +9,8 @@
 //! shows it. Each item the viewport draws on its own (bodies, surfaces, datums, boundary
 //! conditions, loads, reference points, couplings) has its own eye, and a right click on an item
 //! opens its menu ([`crate::menu`]: edit, hide, isolate, active in step, delete).
+//! Ctrl+click (Cmd on macOS) adds a definition to the selection or takes it out, and Shift+click
+//! selects every definition from the selected one to it ([`AlsoSelected`]), to delete them at once.
 //! Up and Down move keyboard focus through the expanded tree and scroll the focused row into view.
 //!
 //! The tree lists only what the model has: a node shows once it holds an item ([`holds`]), so an
@@ -458,8 +460,22 @@ impl Def {
         }
     }
 
+    /// Definition `name` as [`Def::users`] lists it: `kind \`name\``.
+    pub fn as_user(self, m: &Model, name: &str) -> String {
+        let kind = match self {
+            Def::Mass => Some("point mass".to_string()),
+            Def::Spring => m.springs().get(name).map(|s| s.kind().to_string()),
+            Def::Connector => m.connectors().get(name).map(|c| format!("{} connector", c.kind.label())),
+            _ => None,
+        };
+        let kind = kind.unwrap_or_else(|| self.stem().replace('_', " "));
+        format!("{kind} `{name}`")
+    }
+
     /// The definitions that refer to `name`, as `kind \`name\`` strings: what refuses its
     /// deletion (a datum's partitions are deleted with it instead, when confirmed).
+    ///
+    /// [`Def::as_user`] gives the string for one definition.
     pub fn users(self, m: &Model, name: &str) -> Vec<String> {
         match self {
             Def::Set => m.set_users(name),
@@ -468,11 +484,11 @@ impl Def {
             Def::Load => m.load_users(name),
             Def::ReferencePoint => m.reference_point_users(name),
             Def::FluidDomain => m.fluid_domain_users(name),
-            Def::FluidRegion => Vec::new(),
+            Def::FluidRegion => m.fluid_region_users(name),
+            Def::Step => m.step_users(name),
             Def::Datum => m.datum_users(name),
             Def::Amplitude => m.amplitude_users(name),
             Def::Section
-            | Def::Step
             | Def::Coupling
             | Def::Contact
             | Def::Tie
@@ -773,6 +789,8 @@ struct RowResp {
 struct Tree {
     rows: Vec<(egui::Id, Rect)>,
     actions: Vec<Act>,
+    /// The definitions' rows in tree order, listed while Shift is held (for [`Act::Extend`]).
+    defs: Vec<(Def, String)>,
     /// The centre of the eyes' column, from the first row drawn with an eye.
     eye_column: Option<f32>,
 }
@@ -935,10 +953,16 @@ fn item_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, mut row: Row, t
         row.eye = Some(app.session.shows(item.kind, &item.name));
     }
     match &target {
-        Target::Def(kind, name) => row.selected = app.selected.as_ref().is_some_and(|(k, n)| k == kind && n == name),
+        Target::Def(kind, name) => row.selected = app.is_selected(*kind, name),
         Target::Seed(edge) => row.selected = app.selected_seed.as_ref() == Some(edge),
         Target::View(name) => row.selected = app.session.view.current.as_ref() == Some(name),
         _ => {}
+    }
+    let modifiers = ui.input(|i| i.modifiers);
+    if modifiers.shift
+        && let Target::Def(kind, name) = &target
+    {
+        tree.defs.push((*kind, name.clone()));
     }
     let mut r = draw_row(app, ui, id, &row, tree);
     if let Target::Def(Def::Set, name) = &target
@@ -959,6 +983,12 @@ fn item_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, mut row: Row, t
     }
     if r.eye {
         tree.actions.push(Act::Menu(target, if row.eye == Some(true) { Action::Hide } else { Action::Show }));
+    } else if (r.clicked || r.double)
+        && (modifiers.shift || modifiers.command)
+        && let Target::Def(kind, name) = &target
+    {
+        let (kind, name) = (*kind, name.clone());
+        tree.actions.push(if modifiers.shift { Act::Extend(kind, name) } else { Act::Toggle(kind, name) });
     } else if r.double && matches!(target, Target::View(_)) {
         tree.actions.push(Act::Menu(target, Action::Restore));
     } else if (r.double || (r.clicked && target == Target::GlobalSize))
@@ -974,10 +1004,86 @@ fn item_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, mut row: Row, t
     }
 }
 
+/// The definitions selected in the browser beside the selected one ([`ModelApp::selected`], whose
+/// properties show). They hold only while `with` is that definition, so whatever selects another
+/// one, or none, ends the selection of several.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AlsoSelected {
+    with: (Def, String),
+    others: Vec<(Def, String)>,
+}
+
+impl AlsoSelected {
+    /// Every definition selected with the primary one, to update them (a rename).
+    pub(crate) fn each_mut(&mut self) -> impl Iterator<Item = &mut (Def, String)> {
+        std::iter::once(&mut self.with).chain(self.others.iter_mut())
+    }
+}
+
+impl ModelApp {
+    fn others_selected(&self) -> &[(Def, String)] {
+        match (&self.selected, &self.also_selected) {
+            (Some(first), Some(also)) if also.with == *first => &also.others,
+            _ => &[],
+        }
+    }
+
+    /// Every definition selected in the browser, the one whose properties show first.
+    pub fn selected_definitions(&self) -> Vec<(Def, String)> {
+        let m = &self.session.model;
+        self.selected.iter().chain(self.others_selected()).filter(|(kind, name)| kind.exists(m, name)).cloned().collect()
+    }
+
+    /// Whether definition `name` of `kind` is selected, alone or with others.
+    pub(crate) fn is_selected(&self, kind: Def, name: &str) -> bool {
+        self.selected.iter().chain(self.others_selected()).any(|(k, n)| *k == kind && n == name)
+    }
+
+    /// Select these definitions, the first one's properties shown (none deselects).
+    pub(crate) fn select_definitions(&mut self, mut all: Vec<(Def, String)>) {
+        let first = if all.is_empty() { None } else { Some(all.remove(0)) };
+        self.select_definition(first.clone());
+        self.also_selected = first.filter(|_| !all.is_empty()).map(|with| AlsoSelected { with, others: all });
+    }
+
+    /// A Ctrl+click: add `name` to the selected definitions (its properties show), or take it out.
+    pub(crate) fn toggle_selected(&mut self, kind: Def, name: String) {
+        let mut all = self.selected_definitions();
+        let item = (kind, name);
+        match all.iter().position(|x| *x == item) {
+            Some(i) => drop(all.remove(i)),
+            None => all.insert(0, item),
+        }
+        self.select_definitions(all);
+    }
+
+    /// A Shift+click: select every definition of `listed` (the rows in order) from the selected
+    /// one to `name`. The selected one stays first, so another Shift+click starts from it again.
+    fn extend_selected(&mut self, listed: &[(Def, String)], kind: Def, name: String) {
+        let to = (kind, name);
+        let at = |x: &(Def, String)| listed.iter().position(|l| l == x);
+        let all = match (self.selected.clone(), at(&to)) {
+            (Some(first), Some(b)) => match at(&first) {
+                Some(a) => {
+                    let between = listed.iter().skip(a.min(b)).take(a.abs_diff(b) + 1).filter(|x| **x != first).cloned();
+                    std::iter::once(first.clone()).chain(between).collect()
+                }
+                None => vec![to],
+            },
+            _ => vec![to],
+        };
+        self.select_definitions(all);
+    }
+}
+
 /// What the browser asks for after drawing (it cannot run commands while it borrows the model).
 enum Act {
     Fold(String),
     Select(Def, String),
+    /// Add the definition to the selection, or take it out (Ctrl+click).
+    Toggle(Def, String),
+    /// Select the definitions from the selected one to this one (Shift+click).
+    Extend(Def, String),
     /// Select (or deselect) the seed on this edge.
     SelectSeed(fieldcraft_model::GeometryRef),
     /// Select the item a right click opened its menu on (nothing for an item that cannot be).
@@ -1073,9 +1179,12 @@ pub(crate) fn body(app: &mut ModelApp, ui: &mut egui::Ui) -> f32 {
                 }
             }
             Act::Select(kind, name) => {
-                let again = app.selected.as_ref() == Some(&(kind, name.clone()));
+                // Of several selected, a click leaves only its own.
+                let again = app.others_selected().is_empty() && app.is_selected(kind, &name);
                 app.select_definition((!again).then_some((kind, name)));
             }
+            Act::Toggle(kind, name) => app.toggle_selected(kind, name),
+            Act::Extend(kind, name) => app.extend_selected(&tree.defs, kind, name),
             Act::SelectSeed(edge) => {
                 if app.selected_seed.as_ref() == Some(&edge) {
                     app.selected_seed = None;
@@ -1084,6 +1193,8 @@ pub(crate) fn body(app: &mut ModelApp, ui: &mut egui::Ui) -> f32 {
                 }
             }
             Act::Focus(target) => match target {
+                // The menu of one of several selected acts on them all.
+                Target::Def(kind, name) if app.is_selected(kind, &name) && !app.others_selected().is_empty() => {}
                 Target::Def(kind, name) => app.select_definition(Some((kind, name))),
                 Target::Seed(edge) => app.select_seed(edge),
                 Target::Part { bodies, .. } => {
@@ -2351,6 +2462,57 @@ pub(crate) mod tests {
         let mut out = ctx.run_ui(raw, |ui| app.shortcuts(ui.ctx()));
         out.textures_delta.clear();
         assert!(app.ui.palette);
+    }
+
+    /// Click the row called `name` with `modifiers` held.
+    fn click_row(app: &mut ModelApp, ctx: &egui::Context, name: &str, modifiers: egui::Modifiers) {
+        let size = vec2(1400.0, 900.0);
+        let at = solidcraft_ui_registry::handle_at(&format!("row:{name}")).unwrap_or_else(|| panic!("no row {name}"));
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers };
+        let held = egui::Event::ModifiersChanged;
+        draw(app, ctx, size, vec![held(modifiers), egui::Event::PointerMoved(at)]);
+        draw(app, ctx, size, vec![button(true)]);
+        draw(app, ctx, size, vec![button(false)]);
+        draw(app, ctx, size, vec![held(egui::Modifiers::NONE)]);
+        settle(app, ctx, size);
+    }
+
+    /// Ctrl+click and Shift+click select several rows, and Delete asks once and deletes them all
+    /// (#1928); a plain click goes back to one.
+    #[test]
+    fn several_rows_are_selected_and_deleted_together() {
+        let mut app = ModelApp::new(Session::default());
+        for name in ["Ash", "Beech", "Cedar", "Douglas", "Elm"] {
+            app.run("model.material.create", json!({"name": name, "elastic": {"type": "isotropic", "young": 10000, "poisson": 0.3}})).unwrap();
+        }
+        app.select_definition(None);
+        app.tree_open.insert("materials".into());
+        let ctx = egui::Context::default();
+        settle(&mut app, &ctx, vec2(1400.0, 900.0));
+        let names = |app: &ModelApp| app.selected_definitions().into_iter().map(|(_, n)| n).collect::<Vec<_>>();
+        let (none, ctrl, shift) = (egui::Modifiers::NONE, egui::Modifiers::COMMAND, egui::Modifiers::SHIFT);
+        click_row(&mut app, &ctx, "Beech", none);
+        assert_eq!(names(&app), ["Beech"]);
+        click_row(&mut app, &ctx, "Douglas", ctrl);
+        assert_eq!(names(&app), ["Douglas", "Beech"], "the last one's properties show");
+        click_row(&mut app, &ctx, "Douglas", ctrl);
+        assert_eq!(names(&app), ["Beech"]);
+        click_row(&mut app, &ctx, "Elm", shift);
+        assert_eq!(names(&app), ["Beech", "Cedar", "Douglas", "Elm"]);
+        click_row(&mut app, &ctx, "Ash", shift);
+        assert_eq!(names(&app), ["Beech", "Ash"], "from the same row again");
+        click_row(&mut app, &ctx, "Beech", none);
+        assert_eq!(names(&app), ["Beech"], "a plain click keeps its own row alone");
+        click_row(&mut app, &ctx, "Cedar", shift);
+        let raw = egui::RawInput { events: vec![key(egui::Key::Delete)], ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| app.shortcuts(ui.ctx()));
+        out.textures_delta.clear();
+        let Some(crate::files::Prompt::DeleteMany(ask)) = app.prompt.clone() else { panic!("{:?}", app.prompt) };
+        assert_eq!(ask.question(), "Delete 2 items: material `Beech`, material `Cedar`?");
+        settle(&mut app, &ctx, vec2(1400.0, 900.0));
+        app.answer_delete_many(true);
+        assert_eq!(Def::Material.names(&app.session.model), ["Ash", "Douglas", "Elm"]);
+        assert!(app.selected_definitions().is_empty() && app.prompt.is_none());
     }
 
     /// The browser has no model-name row: the document tab carries the name.
