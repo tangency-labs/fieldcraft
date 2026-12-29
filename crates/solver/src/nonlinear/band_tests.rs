@@ -114,6 +114,7 @@ fn with_run<T>(model: &Model, f: impl FnOnce(&mut Run<'_>) -> T) -> T {
         band: 0.,
         augmentations: 0,
         augmentation: 0,
+        time: 0.0,
         converged_scale: 0.,
         converged_moment: 0.,
     };

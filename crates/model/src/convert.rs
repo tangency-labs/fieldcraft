@@ -31,6 +31,7 @@ impl Quantities for Material {
             density,
             fluid,
             plastic,
+            creep,
             damage,
             erosion,
             thermal,
@@ -126,6 +127,10 @@ impl Quantities for Material {
                 }
             }
             None => {}
+        }
+        if let Some(Creep::Norton { reference_stress, reference_rate, exponent: _ }) = creep {
+            f(Q::Pressure, reference_stress);
+            f(Q::StrainRate, reference_rate);
         }
         // Johnson–Cook damage constants and the erosion strain are dimensionless.
         let _: (&mut Option<Damage>, &mut Option<Erosion>) = (damage, erosion);
@@ -694,7 +699,13 @@ impl Quantities for Step {
                     imperfection,
                     arc_length,
                     continues_from: _,
+                    duration,
+                    // A strain.
+                    creep_tolerance: _,
                 } = n;
+                if let Some(t) = duration {
+                    f(Q::Time, t);
+                }
                 // The buckling mode, scaled to a largest component of one, times `scale`.
                 if let Some(Imperfection { step: _, mode: _, scale }) = imperfection {
                     f(Q::Length, scale);

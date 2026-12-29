@@ -128,7 +128,7 @@ pub struct Increment {
 }
 
 /// ‖s‖² of a symmetric tensor's 6-vector (tensor components).
-fn norm2(s: &[f64; 6]) -> f64 {
+pub(crate) fn norm2(s: &[f64; 6]) -> f64 {
     s[0] * s[0] + s[1] * s[1] + s[2] * s[2] + 2.0 * (s[3] * s[3] + s[4] * s[4] + s[5] * s[5])
 }
 

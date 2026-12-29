@@ -44,11 +44,14 @@
 //!   Lagrangian logarithmic-strain return (finite kinematic hardening), or the
 //!   additive radial return (small strain, [`MaterialModel::small_strain`]); decoupled too, the
 //!   return deviatoric and the Hencky volume K/2 (ln J)².
+//! - **Creep** ([`crate::creep`]): Norton's law with the von Mises flow rule, by backward Euler over
+//!   the time increment the solver sets ([`MaterialModel::set_time_increment`]); small strain only.
 
 use std::sync::Arc;
 
 use fieldcraft_model::{Elastic, Hyperelastic};
 
+use crate::creep::{self, Creep};
 use crate::dense::det3;
 use crate::elastoplastic;
 use crate::material::{Elasticity, elasticity, stress};
@@ -87,6 +90,12 @@ pub enum MaterialModel {
     },
     /// Von Mises plasticity (shared: one per material, whatever the element count).
     Plastic(Arc<J2>),
+    /// Elastic with secondary creep over the time increment `dt` (0: elastic, the creep strain
+    /// stays), at small strain.
+    Creep {
+        law: Arc<Creep>,
+        dt: f64,
+    },
 }
 
 /// The 6 × 6 matrix of the symmetric fourth-order identity 𝕀 (engineering-shear columns).
@@ -173,6 +182,7 @@ impl MaterialModel {
             MaterialModel::NeoHookean { .. } => "neo-Hookean",
             MaterialModel::Polynomial { name, .. } => name,
             MaterialModel::Plastic(_) => "J2 plastic",
+            MaterialModel::Creep { .. } => "creeping",
         }
     }
 
@@ -180,6 +190,7 @@ impl MaterialModel {
     pub fn history_len(&self) -> usize {
         match self {
             MaterialModel::Plastic(_) => elastoplastic::HISTORY,
+            MaterialModel::Creep { .. } => creep::HISTORY,
             _ => 0,
         }
     }
@@ -195,6 +206,22 @@ impl MaterialModel {
         match self {
             MaterialModel::Plastic(_) => Some(elastoplastic::value(history, elastoplastic::PLASTIC_STRAIN)),
             _ => None,
+        }
+    }
+
+    /// The equivalent creep strain in one point's history; `None` for a material without creep.
+    pub fn creep_strain(&self, history: &[f64]) -> Option<f64> {
+        match self {
+            MaterialModel::Creep { .. } => Some(elastoplastic::value(history, creep::CREEP_STRAIN)),
+            _ => None,
+        }
+    }
+
+    /// Set the time the next evaluations advance a creeping material by from its committed
+    /// history; the other materials do not depend on time.
+    pub fn set_time_increment(&mut self, time: f64) {
+        if let MaterialModel::Creep { dt, .. } = self {
+            *dt = time;
         }
     }
 
@@ -218,7 +245,7 @@ impl MaterialModel {
                 let t = push_forward(f);
                 Ok(Response { stress: std::array::from_fn(|a| (0..6).map(|b| t[a][b] * s[b]).sum()), tangent: sandwich(&t, d) })
             }
-            MaterialModel::NeoHookean { .. } | MaterialModel::Polynomial { .. } | MaterialModel::Plastic(_) => {
+            MaterialModel::NeoHookean { .. } | MaterialModel::Polynomial { .. } | MaterialModel::Plastic(_) | MaterialModel::Creep { .. } => {
                 let iso = self.isochoric(f, temperature, committed, updated)?;
                 let (p, dp) = self.volumetric(j, false).ok_or_else(|| Error::Invalid("volumetric response".into()))?;
                 Ok(add_pressure(&iso, j, p, j * dp))
@@ -234,6 +261,7 @@ impl MaterialModel {
             MaterialModel::NeoHookean { shear, .. } => *shear,
             MaterialModel::Plastic(j2) => return elastoplastic::finite_isochoric(j2, f, temperature, committed, updated),
             MaterialModel::Polynomial { c, .. } => return polynomial_isochoric(c, f),
+            MaterialModel::Creep { .. } => return Err(Error::NotSupported("creep at finite strain".into())),
             MaterialModel::StVenantKirchhoff(_) => {
                 return Err(Error::NotSupported(format!("the isochoric–volumetric split of a {} material", self.name())));
             }
@@ -265,6 +293,7 @@ impl MaterialModel {
         match self {
             MaterialModel::NeoHookean { bulk, .. } | MaterialModel::Polynomial { bulk, .. } => Some((bulk * (j - 1.0), *bulk)),
             MaterialModel::Plastic(j2) => elastoplastic::volumetric(j2, j, small),
+            MaterialModel::Creep { law, .. } => elastoplastic::volumetric(&law.elastic, j, small),
             MaterialModel::StVenantKirchhoff(_) => None,
         }
     }
@@ -278,6 +307,7 @@ impl MaterialModel {
         updated.iter_mut().zip(committed).for_each(|(u, c)| *u = *c);
         match self {
             MaterialModel::Plastic(j2) => elastoplastic::small(j2, strain, temperature, committed, updated, bulk),
+            MaterialModel::Creep { law, dt } => law.small(*dt, strain, committed, updated, bulk),
             MaterialModel::StVenantKirchhoff(d) if bulk => Ok(Response { stress: stress(d, strain), tangent: **d }),
             _ => Err(Error::NotSupported(format!("the {} material at small strain{}", self.name(), if bulk { "" } else { " in mixed elements" }))),
         }

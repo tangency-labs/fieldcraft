@@ -215,6 +215,7 @@ pub fn solve_implicit_dynamic(model: &Model, step: Option<&str>, options: &Impli
     let mesh = Mesh::new(model, &resolved, limits.max_dofs)?;
     let mut warnings: Vec<String> = resolved.warnings.iter().map(ToString::to_string).chain(mesh.warnings.iter().cloned()).collect();
     warnings.extend(fieldcraft_model::initial::left_out(model, step));
+    warnings.extend(model.creep_left_out());
 
     let n = settings.increments();
     let h = settings.time_increment();

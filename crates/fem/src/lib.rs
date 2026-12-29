@@ -74,6 +74,7 @@ pub mod beam;
 pub mod beam3;
 pub mod constitutive;
 pub mod contact;
+pub mod creep;
 pub mod dense;
 pub mod dof;
 pub mod dual;

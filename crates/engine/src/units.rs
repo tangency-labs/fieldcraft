@@ -1116,6 +1116,7 @@ const STATIC_GRID: &[(&str, Dim)] = &[
 
 /// A nonlinear static step's summary.
 const NONLINEAR: &[(&str, Dim)] = &[
+    ("/times", Dim::Time),
     ("/max_displacement/value", Dim::Length),
     ("/max_von_mises/value", Dim::Stress),
     ("/applied_total", Dim::Force),
