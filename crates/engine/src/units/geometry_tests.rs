@@ -314,3 +314,16 @@ fn geometry_and_mesh_sources_name_no_fixed_unit() {
     }
     assert!(found.is_empty(), "literal millimetres in what geometry and mesh commands say: {found:#?}");
 }
+
+/// Check Geometry's default size, a twentieth of the 4.58 in diagonal (0.229 in), is rounded to
+/// two figures in the unit it is shown in, whatever the display system.
+#[test]
+fn the_default_check_size_is_round_in_the_display_unit() {
+    for (system, size, shown) in [(INCH, 0.23, "0.23 in"), (MM, 5.8, "5.8 mm"), (SI, 0.0058, "0.0058 m")] {
+        let (_dir, mut s) = block(system);
+        let r = s.execute("geometry.check", &json!({})).unwrap();
+        let got = r["size"].as_f64().unwrap();
+        assert!((got - size).abs() < 1e-9 * size.max(1.0), "{system}: {r}");
+        assert!(r["summary"].as_str().unwrap().ends_with(&format!("size {shown}")), "{system}: {r}");
+    }
+}
