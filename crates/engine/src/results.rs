@@ -789,7 +789,10 @@ impl Field {
             Kind::Static(s) => (true, false, s.temperature.is_some(), false),
             Kind::Frequency(_) | Kind::Buckling(_) => (false, false, false, false),
             Kind::Explicit(e) => {
-                e.frames.last().map_or((false, false, false, false), |f| (!f.stress.is_empty(), !f.velocity.is_empty(), false, false))
+                e.frames.last().map_or((false, false, false, false), |f| {
+                    // A model of beams alone has no nodal stress ([`explicit_nodal_stress`]).
+                    (f.beams.len() < f.stress.len(), !f.velocity.is_empty(), false, false)
+                })
             }
             // Cell fields averaged at the nodes ([`crate::fv::fields`]).
             Kind::FluidFv(_) => {
@@ -1199,10 +1202,10 @@ fn nodal_stresses<'a>(
         | Kind::Driven(_) => Err(unavailable()),
         Kind::Explicit(e) => {
             let f = frame(e, pick)?;
-            if f.stress.is_empty() {
+            if f.stress.is_empty() || f.beams.len() >= f.stress.len() {
                 return Err(unavailable());
             }
-            Ok(std::borrow::Cow::Owned(nodal_average(model, &e.nodes, &e.elements, &f.stress)))
+            Ok(std::borrow::Cow::Owned(explicit_nodal_stress(model, e, f)))
         }
     }
 }
@@ -1406,6 +1409,18 @@ fn contact_values(nodes: &[u32], contacts: &[fieldcraft_solver::contact::Contact
         }
     }
     out
+}
+
+/// An explicit frame's element stresses averaged at the nodes, beams left out: the frame has the
+/// stress at a beam's axis only, without the bending and torsion that usually govern. Its section
+/// forces give those ([`fieldcraft_explicit::Frame::beams`]). A static step leaves them out too.
+fn explicit_nodal_stress(model: &Model, e: &ExplicitResult, f: &fieldcraft_explicit::Frame) -> Vec<[f64; 6]> {
+    let beams: std::collections::BTreeSet<u32> = f.beams.iter().map(|b| b.label).collect();
+    if beams.is_empty() {
+        return nodal_average(model, &e.nodes, &e.elements, &f.stress);
+    }
+    let (labels, stress): (Vec<u32>, Vec<[f64; 6]>) = e.elements.iter().zip(&f.stress).filter(|(l, _)| !beams.contains(l)).unzip();
+    nodal_average(model, &e.nodes, &labels, &stress)
 }
 
 /// Element values (in `elements` order) averaged at the nodes (in `nodes` order) of the

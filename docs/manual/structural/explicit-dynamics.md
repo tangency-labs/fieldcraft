@@ -377,7 +377,9 @@ probes without `"stress"`) and shell section forces and surface stresses (`Shell
 `units` entry of a beam's `ends` or a shell's `forces` names both: the shell's `N_x, N_y, N_xy,
 Q_x, Q_y` are forces per length and its `M_x, M_y, M_xy` moments per length, in force units); with
 plasticity the equivalent plastic strain, damage, temperature (NaN where the material has none) and
-whether the element has eroded.
+whether the element has eroded. A beam gives no `stress`, `von_mises` or `strain`, and stress contours
+leave it out: the value at its axis would miss the bending and torsion. Read its section forces. In a VTU file,
+where a value that is not given is written as 0, its cell `stress` is 0.
 
 Histories (`solve.history`): time, increment, the energy account, total momentum, the sum of the
 forces (and `constraint_moment` when rotational DOFs are active) of the boundary conditions and

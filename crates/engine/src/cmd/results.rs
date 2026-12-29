@@ -1535,7 +1535,13 @@ fn vtu_fields(
                 add("velocity", point, 3, spread(nodes, &e.nodes, &f.velocity), false);
             }
             if !f.stress.is_empty() {
-                let stress: Vec<[f64; 6]> = f.stress.iter().map(vtk_tensor).collect();
+                // A beam's is the stress at its axis, without the bending: 0, as a static step has it.
+                let mut stress: Vec<[f64; 6]> = f.stress.iter().map(vtk_tensor).collect();
+                for i in f.beams.iter().filter_map(|b| e.elements.binary_search(&b.label).ok()) {
+                    if let Some(t) = stress.get_mut(i) {
+                        *t = [0.0; 6];
+                    }
+                }
                 add("stress", cell, 6, spread(elements, &e.elements, &stress), false);
             }
             if !f.plastic_strain.is_empty() {
