@@ -1,6 +1,7 @@
 //! The commands' parameter schemas ([`crate::schema`]), area by area. Each describes the JSON
 //! the command's `run` reads, as its `params` doc string does in words.
 
+use fieldcraft_fem::weld_group;
 use fieldcraft_model::units::Quantity;
 
 use crate::schema::Collection as C;
@@ -4613,6 +4614,37 @@ pub const RESULTS_LINEARIZE: &[Field] = &[
     int("points", "Points", crate::linearise::MIN_POINTS as i64, crate::linearise::MAX_POINTS as i64)
         .help("Odd number of equally spaced stations integrated with Simpson's rule.")
         .def("41"),
+];
+pub const WELD_GROUP: &[Field] = &[
+    SOLVED,
+    rows_up_to(
+        "segments",
+        "Weld segments",
+        &[
+            text("name", "Name").req().help("Unique segment name, ignoring case."),
+            xyz("root_start", "Root start", D::Length).req().help("Start of the straight weld in the undeformed solid."),
+            xyz("root_end", "Root end", D::Length).req().help("End of the root. The first root sets the group u axis."),
+            xyz("throat_end", "Throat end", D::Length)
+                .req()
+                .help("Opposite root start, perpendicular to the root. Root direction crossed with this throat direction sets the traction normal."),
+        ],
+        weld_group::MAX_SEGMENTS,
+    )
+    .req()
+    .non_empty()
+    .help("One row per welded length. Omit gaps. Keep the roots coplanar and the throats inside solved solids."),
+    xyz("plane_normal", "Joint plane normal", D::None)
+        .hint("from roots")
+        .help("Optional direction. For collinear roots the first throat normal is used by default."),
+    int("points_along", "Along root", weld_group::MIN_POINTS_ALONG as i64, weld_group::MAX_POINTS_ALONG as i64)
+        .def("11")
+        .help("Odd number of stations along each weld, including its ends."),
+    int("points_throat", "Across throat", weld_group::MIN_POINTS_THROAT as i64, weld_group::MAX_POINTS_THROAT as i64)
+        .def("7")
+        .help("Odd number of stations across each throat, including its edges."),
+    above_zero("allowable_shear", "Allowable shear", D::Stress).help("Optional limit for the FE resultant and the separate elastic estimate."),
+    above_zero("allowable_equivalent", "Allowable equivalent", D::Stress).help("Optional limit for peak directional equivalent stress."),
+    above_zero("allowable_normal", "Allowable normal", D::Stress).help("Optional limit for peak absolute normal stress."),
 ];
 pub const IMPORT_VTU: &[Field] = &[
     path("path", "Results file", false)

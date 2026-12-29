@@ -5210,6 +5210,23 @@ mod tests {
         assert!(ran >= 20, "only {ran} commands ran");
     }
 
+    #[test]
+    fn weld_group_shows_both_stress_estimates_in_the_panel() {
+        let mut app = ModelApp::new(crate::results::tests::solved_cantilever());
+        app.start("results.weld.group").unwrap();
+        let group = json!({"step":"Load","segments":[
+            {"name":"Low","root_start":[50,2,1],"root_end":[55,2,1],"throat_end":[50,3,1]},
+            {"name":"High","root_start":[50,2,19],"root_end":[55,2,19],"throat_end":[50,3,19]}
+        ],"allowable_shear":100});
+        app.dialog.as_mut().unwrap().text = group.to_string();
+        app.run_dialog().unwrap();
+        let reply = app.reply.as_ref().unwrap();
+        assert_eq!(reply.command, "results.weld.group");
+        let line = reply::summary_in(&reply.command, &reply.value, app.session.units());
+        assert!(line.contains("MPa") && line.contains("elastic peak") && line.contains("shear utilisation"), "{line}");
+        assert!(context::has_context(&mut app));
+    }
+
     /// The Evaluate tab's results commands answer with values: their reply opens in the context panel, as Probe's
     /// does, while a command that changes the results display leaves it alone.
     #[test]
