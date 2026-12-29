@@ -52,6 +52,37 @@ pub fn datum_preview(s: &mut Scene, datum: fieldcraft_model::Datum, bounds: &Aab
     fieldcraft_render::glyphs::datums(&model, bounds, &|_| true, Some(NAME), &t.glyph_colors(), s)
 }
 
+/// The section plane a form's picks place, drawn as a datum preview is, with an arrow from its
+/// middle into the side that is taken away.
+pub fn section_preview(s: &mut Scene, plane: &fieldcraft_render::section::Plane, bounds: &Aabb3, t: &Tokens) -> Aabb3 {
+    /// The arrow's length over the model's diagonal, and its head's length and half width over the arrow's.
+    const ARROW: f64 = 0.2;
+    const HEAD: f64 = 0.25;
+    const HALF_HEAD: f64 = 0.1;
+    let (o, n) = (plane.origin, plane.normal);
+    let datum = fieldcraft_model::Datum::Plane { point: [o.x, o.y, o.z], normal: [n.x, n.y, n.z] };
+    let mut drawn = datum_preview(s, datum, bounds, t);
+    if bounds.is_empty() {
+        return drawn;
+    }
+    let from = bounds.center() - n * plane.distance(bounds.center());
+    let length = ARROW * bounds.diagonal();
+    let tip = from + n * length;
+    // Any direction across the arrow: the axis it leans on least is never along it.
+    let across = [Vec3::X, Vec3::Y, Vec3::Z].into_iter().min_by(|a, b| a.dot(n).abs().total_cmp(&b.dot(n).abs()));
+    let Some(u) = across.and_then(|a| n.cross(a).normalized()) else { return drawn };
+    let v = n.cross(u);
+    let color = rgb(t.warm);
+    let mut line = |a: Vec3, b: Vec3| s.on_top.push(SceneLine { a, b, color, width: 2.0 });
+    line(from, tip);
+    for side in [u, -u, v, -v] {
+        line(tip, tip - n * (HEAD * length) + side * (HALF_HEAD * length));
+    }
+    drawn.add(from);
+    drawn.add(tip);
+    drawn
+}
+
 /// A sphere drawn translucent (a tool's region of influence, such as Relax Nodes'), with its
 /// three great circles as lines.
 pub fn sphere(s: &mut Scene, c: Vec3, r: f64, color: Rgb) {

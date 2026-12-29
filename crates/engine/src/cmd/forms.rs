@@ -3726,6 +3726,25 @@ const CAMERA: &[Field] = &[
         .hint("the camera's"),
     num("roll", "Roll", D::Degree).help("The turn of the picture about the line of sight.").hint("0, upright"),
 ];
+const SECTION_THROUGH: &[Field] = &[
+    reference("datum", "Datum plane", C::Datum).help("A datum plane, instead of picks."),
+    rows_up_to(
+        "geometry",
+        "Geometry",
+        &[
+            reference("body", "Body", C::Body).help("A body of the open design.").req(),
+            topology("face", "Face", Side3::Face, "body").help("A planar face: the plane is its own."),
+            topology("edge", "Edge", Side3::Edge, "body").help("A straight edge, with one point off it."),
+            topology("vertex", "Vertex", Side3::Vertex, "body").help("A vertex: one of the points."),
+        ],
+        3,
+    )
+    .help("One planar face, a straight edge and a point off it, or vertices among the three points."),
+    labels("nodes", "Nodes", LabelOf::Node).help("Mesh nodes among the three points; their order gives the side taken away.").hint("none"),
+    sides("faces", "Element faces", Side::Face).help("One flat element face as element:face, such as 25:1.").hint("element:face"),
+    points("points", "Points", D::Length, 3).help("Coordinates among the three points."),
+    num("offset", "Offset", D::Length).help("How far the plane is moved along the picks' own normal; below 0 the other way.").hint("0"),
+];
 pub const VIEW_SECTION: &[Field] = &[
     choice("plane", "Plane", &[("x", "Normal to X"), ("y", "Normal to Y"), ("z", "Normal to Z")])
         .help("The plane normal to an axis; the side the axis points to is taken away (flip for the other)."),
@@ -3733,6 +3752,8 @@ pub const VIEW_SECTION: &[Field] = &[
     flag("flip", "Flip").help("Take away the other side."),
     xyz("origin", "Origin", D::Length).help("A point on a plane of any direction (with Normal, instead of Plane)."),
     vector("normal", "Normal", D::None, &["X", "Y", "Z"]).help("The direction of the side taken away."),
+    group("through", "Through picks", SECTION_THROUGH)
+        .help("Places the plane from what is picked: a planar face, an edge and a point off it, or three points; or a datum plane."),
     flag("off", "Off").help("Draw the model whole again."),
 ];
 pub const VIEW_STYLE: &[Field] =

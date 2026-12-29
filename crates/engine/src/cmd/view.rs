@@ -104,11 +104,18 @@ pub const SECTION: CommandSpec = CommandSpec {
     label: "Section View",
     params: concat!(
         r#"{"plane": "x" | "y" | "z", "at"?: 12.5 (along the axis; default the middle of the mesh, or of the model drawn), "flip"?: false} | "#,
-        r#"{"origin": [x, y, z], "normal": [nx, ny, nz]} | {"off": true}"#,
+        r#"{"origin": [x, y, z], "normal": [nx, ny, nz]} | "#,
+        r#"{"through": {"datum": "Mid"} | {"geometry": [{"body": "Body1", "face" | "edge" | "vertex": "F2:top"}], "nodes": [12, 40, 7], "#,
+        r#""faces": [{"element": 5, "face": 3}], "points": [[x, y, z]]} with "offset"?: 1.5, "flip"?: false} | {"off": true}"#,
         " — cuts the viewport and pictures by a plane: what lies on the side the normal points to (+X, +Y or +Z, or the other with",
         " `flip`) is taken away, and the cut is closed: the mesh's solid elements are sliced on the plane, a contour plot's field",
         " interpolated onto it, and the design's bodies drawn as faces capped in their colours; `off` draws the model whole.",
-        " View state: no edit, kept only by a saved view (view.save). Replies the plane (origin and unit normal)"
+        " `through` places the plane from references: a datum plane; one planar design face or flat element face (its outward normal);",
+        " one straight design edge and one point off it; or three points in order a, b, c (design vertices, then nodes, then points),",
+        " normal (b − a) × (c − a). `offset` moves it along that normal, then `flip` takes the other side away. It stays where it was",
+        " put when the references move later; nodes count where the undeformed mesh has them.",
+        " View state: no edit, kept only by a saved view (view.save). Replies the plane (origin and unit normal) and,",
+        " for `through`, what it is `from`"
     ),
     form: Some(super::forms::VIEW_SECTION),
     kind: CommandKind::Session,
@@ -133,10 +140,12 @@ pub const STYLE: CommandSpec = CommandSpec {
 fn section(s: &mut Session, p: &Value) -> Result<Value> {
     use fieldcraft_render::Vec3;
     use fieldcraft_render::section::Plane;
-    let o = p.as_object().ok_or_else(|| EngineError::Params("an object: {plane, at?, flip?}, {origin, normal} or {off: true}".into()))?;
-    if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "plane" | "at" | "flip" | "origin" | "normal" | "off")) {
+    let o = p
+        .as_object()
+        .ok_or_else(|| EngineError::Params("an object: {plane, at?, flip?}, {origin, normal}, {through, flip?} or {off: true}".into()))?;
+    if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "plane" | "at" | "flip" | "origin" | "normal" | "through" | "off")) {
         return Err(EngineError::Params(format!(
-            "unknown field `{}` (plane, at, flip, origin, normal, off)",
+            "unknown field `{}` (plane, at, flip, origin, normal, through, off)",
             k.chars().take(40).collect::<String>()
         )));
     }
@@ -154,7 +163,16 @@ fn section(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(Some(a))
     };
-    let plane = if let Some(axis) = o.get("plane").filter(|v| !v.is_null()) {
+    let flip = o.get("flip").and_then(Value::as_bool).unwrap_or(false);
+    let mut from = None;
+    let plane = if let Some(through) = o.get("through").filter(|v| !v.is_null() && !v.as_object().is_some_and(|t| t.is_empty())) {
+        if ["plane", "at", "origin", "normal"].iter().any(|k| o.get(*k).is_some_and(|v| !v.is_null())) {
+            return Err(EngineError::Params("place the section one way: `through` picks, `plane`, or `origin` and `normal`".into()));
+        }
+        let placed = super::section_refs::place(s, through, flip)?;
+        from = Some(placed.from);
+        Some(placed.plane)
+    } else if let Some(axis) = o.get("plane").filter(|v| !v.is_null()) {
         let axis = axis.as_str().and_then(|a| ["x", "y", "z"].iter().position(|n| n.eq_ignore_ascii_case(a.trim())));
         let axis = axis.ok_or_else(|| EngineError::Params("`plane` must be x, y or z".into()))?;
         let at = match o.get("at").filter(|v| !v.is_null()) {
@@ -163,22 +181,24 @@ fn section(s: &mut Session, p: &Value) -> Result<Value> {
             }
             None => None,
         };
-        let flip = o.get("flip").and_then(Value::as_bool).unwrap_or(false);
         let unit = [Vec3::X, Vec3::Y, Vec3::Z].get(axis).copied().unwrap_or(Vec3::Z);
         let bounds = crate::view::section_bounds(&crate::view::display(s).0);
         crate::view::axis_section(bounds, unit, at, flip)
     } else {
         let (Some(origin), Some(normal)) = (triple("origin")?, triple("normal")?) else {
-            return Err(EngineError::Params("give one of `plane` (x, y or z), `origin` and `normal`, or `off`".into()));
+            return Err(EngineError::Params("give one of `plane` (x, y or z), `origin` and `normal`, `through`, or `off`".into()));
         };
         Plane::new(Vec3::from(origin), Vec3::from(normal))
     };
     let plane = plane.ok_or_else(|| EngineError::Params("the section plane needs a normal that is not zero".into()))?;
     let o = plane.origin;
-    let reply = serde_json::json!({
+    let mut reply = serde_json::json!({
         "origin": [o.x, o.y, o.z],
         "normal": [plane.normal.x, plane.normal.y, plane.normal.z],
     });
+    if let (Some(from), Some(o)) = (from, reply.as_object_mut()) {
+        o.insert("from".into(), from.into());
+    }
     s.section = Some(plane);
     Ok(reply)
 }
