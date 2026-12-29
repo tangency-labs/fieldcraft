@@ -65,6 +65,23 @@ pub(super) struct Input {
     pub(super) sheet: usize,
     /// What the structured methods are held to ([`hints`]).
     pub(super) hints: HexHints,
+    /// The kernel's exact surfaces of the body's free-form faces, by face tag: hex nodes go onto
+    /// them (#2002).
+    pub(super) freeform: fieldcraft_mesh::hex::Freeform,
+}
+
+/// A body's free-form exact surfaces ([`fieldcraft_geometry::Shape::exact_faces`]) by its face
+/// index, which the hex mesher's face tags are.
+struct ShapeFaces(fieldcraft_geometry::exact::ExactFaces);
+
+impl fieldcraft_mesh::tet::geometry::ExactFaceSurfaces for ShapeFaces {
+    fn has(&self, face: u32) -> bool {
+        self.0.has(face)
+    }
+
+    fn closest(&self, face: u32, p: [f64; 3]) -> Option<[f64; 3]> {
+        self.0.closest(face, p)
+    }
 }
 
 /// The boundary surface a structured hex mesher takes for body `b`: its tessellation welded as
@@ -116,7 +133,29 @@ pub(super) fn shape_input(shape: &Shape, tolerance: Option<f64>) -> Result<Input
     let (mesh, pieces) = shape.tessellate_pieces(tol)?;
     let one_face = mesh.edge_faces.iter().filter(|f| f.len() == 1).count();
     let sheet = if one_face == 0 || encloses_volume(shape, tol) { 0 } else { one_face };
-    Ok(Input { name: shape.name.clone(), mesh, surfaces, face_names, diagonal: diag, seeds: Vec::new(), pieces, sheet, hints: HexHints::default() })
+    // Free-form faces are on the kernel's exact surface for the mesher; without them (a failed
+    // query) their nodes stay on the tessellation, as before.
+    // Kept only when a face of the tessellation has one: a body of closed-form faces alone has
+    // nothing to project, and its failures nothing to retry.
+    let freeform = fieldcraft_mesh::hex::Freeform(
+        shape
+            .exact_faces()
+            .ok()
+            .filter(|f| mesh.tri_face.iter().any(|&t| f.has(t)))
+            .map(|f| std::sync::Arc::new(ShapeFaces(f)) as std::sync::Arc<dyn fieldcraft_mesh::tet::geometry::ExactFaceSurfaces>),
+    );
+    Ok(Input {
+        name: shape.name.clone(),
+        mesh,
+        surfaces,
+        face_names,
+        diagonal: diag,
+        seeds: Vec::new(),
+        pieces,
+        sheet,
+        hints: HexHints::default(),
+        freeform,
+    })
 }
 
 /// Whether `shape` encloses a volume: its mean thickness (twice its volume over its area, a
@@ -447,9 +486,11 @@ fn generate(s: &mut Session, p: &Value, default: HexMethod, allowed: &[HexMethod
             Err(e) => notes.push(format!("the touching bodies' edges keep their own division counts: assigning them together failed ({e})")),
         }
     }
+    let display = s.units().clone();
     let mut meshes: Vec<(Input, HexMesh)> = Vec::with_capacity(bodies.len());
     for b in bodies {
-        let mesh = hex_body(p, &b, method, quadratic, size, &sizing)?;
+        let (mesh, note) = hex_body_noted(p, &b, method, quadratic, size, &sizing, &display)?;
+        notes.extend(note);
         meshes.push((b, mesh));
     }
     // Replace the bodies' meshes (replace.rs); other bodies and the definitions stay.
@@ -479,6 +520,8 @@ fn generate(s: &mut Session, p: &Value, default: HexMethod, allowed: &[HexMethod
         reply["interfaces"] = json!(interfaces);
         reply["warnings"] = json!(notes.into_iter().chain(warnings).collect::<Vec<_>>());
         reply["shared_edges"] = json!(shared_edges);
+    } else if !notes.is_empty() {
+        reply["warnings"] = json!(notes);
     }
     reply["nodes"] = json!(model.nodes().len());
     reply["elements"] = json!(model.elements().len());
@@ -920,6 +963,7 @@ fn body_setup(
         seeds: b.seeds.clone(),
         sphere_cube_ratio,
         hints: b.hints.clone(),
+        freeform: b.freeform.clone(),
         ..defaults
     };
     Ok((surface, options, sizing.field(&b.name, h)?))
@@ -928,8 +972,52 @@ fn body_setup(
 /// Mesh one body with `method` (hex20 when `quadratic`) at `size` (default: from its extent) and
 /// the size controls of `sizing`; the model is not touched. Errors name the body.
 pub(super) fn hex_body(p: &Value, b: &Input, method: HexMethod, quadratic: bool, size: Option<f64>, sizing: &Sizing) -> Result<HexMesh> {
+    // The note is dropped, so its units do not matter.
+    hex_body_noted(p, b, method, quadratic, size, sizing, crate::units::geometry()).map(|(mesh, _)| mesh)
+}
+
+/// [`hex_body`], and a note when the body's free-form faces' nodes could not go onto their exact
+/// surfaces: a mesh that fails with them there (a node pressed onto another, an element folded)
+/// is made again with those nodes left on the tessellation, within the chordal tolerance of the
+/// surface, as before #2002, and the note says so.
+fn hex_body_noted(
+    p: &Value,
+    b: &Input,
+    method: HexMethod,
+    quadratic: bool,
+    size: Option<f64>,
+    sizing: &Sizing,
+    display: &fieldcraft_model::DisplaySystem,
+) -> Result<(HexMesh, Option<String>)> {
     let (surface, options, field) = body_setup(p, b, method, quadratic, size, sizing)?;
-    hex_mesh(&surface, &b.surfaces, &field, &options).map_err(|e| EngineError::of_body(&b.name, e.with_faces(&b.face_names)))
+    let named = |e: fieldcraft_mesh::Error| EngineError::of_body(&b.name, e.with_faces(&b.face_names));
+    match hex_mesh(&surface, &b.surfaces, &field, &options) {
+        Ok(mesh) => Ok((mesh, None)),
+        // A cancel or a work cap ends the attempt: the retry would hit the same cap.
+        Err(e)
+            if matches!(e, fieldcraft_mesh::Error::Model(fieldcraft_model::Error::Cancelled))
+                || e.kind() == Some(fieldcraft_mesh::Kind::Limit)
+                || options.freeform.0.is_none() =>
+        {
+            Err(named(e))
+        }
+        Err(e) => {
+            let plain = HexOptions { freeform: fieldcraft_mesh::hex::Freeform::default(), ..options };
+            match hex_mesh(&surface, &b.surfaces, &field, &plain) {
+                Ok(mesh) => {
+                    let why = crate::units::mesh_error_text(&e, display);
+                    let note = format!(
+                        "body `{}`: the nodes on its free-form faces stay on their tessellation, within the chordal tolerance of the surface: on the exact surface the mesh failed ({why})",
+                        b.name
+                    );
+                    Ok((mesh, Some(note)))
+                }
+                // A cancelled retry is a cancelled command, not the first attempt's failure.
+                Err(retry @ fieldcraft_mesh::Error::Model(fieldcraft_model::Error::Cancelled)) => Err(named(retry)),
+                Err(_) => Err(named(e)),
+            }
+        }
+    }
 }
 
 /// Add a mesh of several cells (`inputs[c]` is cell `c`) after the model's largest labels, its
@@ -1714,5 +1802,27 @@ pub(in crate::cmd) mod tests {
         assert_eq!(s.model, before);
         let r = s.execute("mesh.hex.sweep", &json!({"body": "Body1", "size": 4})).unwrap();
         assert_eq!(r["bodies"][0]["method"], "extrude");
+    }
+
+    /// #2002: a free-form face's nodes go onto its exact surface, so a hex20 mesh of a bar with a
+    /// spline side holds the part's volume (it was 0.06 % short at any size, its nodes up to the
+    /// chordal tolerance inside the surface).
+    #[test]
+    fn hex20_nodes_lie_on_a_free_form_face() {
+        let (_d, mut s) = super::super::datum::tests::scripted(json!([
+            {"command": "sketch.create", "params": {"plane": "XY", "name": "Profile"}},
+            {"command": "sketch.line", "params": {"points": [[0, 0], [40, 0]], "ids": ["base"]}},
+            {"command": "sketch.spline.fit_point", "params": {"points": ["base.end", [50, 12], [32, 26], [10, 30]]}},
+            {"command": "sketch.line", "params": {"points": [[10, 30], [0, 30], [0, 0]]}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "solid.extrude", "params": {"distance": 25, "body_name": "Bar"}}
+        ]));
+        let cad = s.design.as_ref().unwrap().body("Bar").unwrap().measure().unwrap().volume;
+        let r = s.execute("mesh.hex.generate", &json!({"body": "Bar", "order": 2})).unwrap();
+        assert!(r.get("warnings").is_none(), "{r}");
+        let q = s.execute("mesh.quality", &json!({})).unwrap();
+        let volume = q["volume"].as_f64().unwrap();
+        assert!(((volume - cad) / cad).abs() < 1e-5, "hex20 volume {volume} against {cad}: {r}");
+        assert!(q["metrics"]["scaled_jacobian"]["min"].as_f64().unwrap() > 0.5, "{q}");
     }
 }

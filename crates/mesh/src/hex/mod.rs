@@ -190,6 +190,31 @@ pub struct HexOptions {
     pub hints: HexHints,
     /// What a swept section's elements stack into: hexahedra and wedges, or hexahedra only.
     pub elements: SweepElements,
+    /// The geometry kernel's exact surfaces of the faces that have no closed form (free-form
+    /// faces), by face tag: nodes go onto them as they go onto an analytic surface (#2002).
+    pub freeform: Freeform,
+}
+
+/// The exact surfaces of a body's free-form faces ([`HexOptions::freeform`]): none by default,
+/// when such a face's nodes stay on its triangles, within the chordal tolerance of it.
+#[derive(Clone, Default)]
+pub struct Freeform(pub Option<std::sync::Arc<dyn crate::tet::geometry::ExactFaceSurfaces>>);
+
+impl std::fmt::Debug for Freeform {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Freeform").field(&self.0.is_some()).finish()
+    }
+}
+
+/// Options compare equal when they hold the same surfaces (the same `Arc`) or none.
+impl PartialEq for Freeform {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (None, None) => true,
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
 }
 
 /// The elements a swept section (an extrusion's or a revolution's) stacks into
@@ -451,6 +476,7 @@ impl Default for HexOptions {
             seeds: Vec::new(),
             hints: HexHints::default(),
             elements: SweepElements::HexDominant,
+            freeform: Freeform::default(),
         }
     }
 }
@@ -1422,13 +1448,20 @@ pub(crate) fn project_to_face(ctx: &Ctx, f: usize, p: P) -> Option<P> {
     // On the exact surface of the member face the closest triangle tessellates, which lies
     // within the chordal tolerance of it: a composite face is as exact as its members.
     let member = ctx.brep.surface.tri_face().get(hit.triangle as usize);
-    let exact = face
-        .members
-        .iter()
-        .find(|(m, _)| Some(m) == member)
-        .and_then(|(_, s)| s.project(hit.point))
-        .filter(|q| dist(*q, hit.point) <= 2.0 * ctx.opts.chordal_tolerance.max(0.0) + 4.0 * ctx.tol);
-    Some(exact.unwrap_or(hit.point))
+    let reach = 2.0 * ctx.opts.chordal_tolerance.max(0.0) + 4.0 * ctx.tol;
+    let exact = face.members.iter().find(|(m, _)| Some(m) == member).and_then(|(_, s)| s.project(hit.point)).filter(|q| dist(*q, hit.point) <= reach);
+    // A free-form face (no closed form) on the kernel's exact surface, held to the same reach:
+    // its triangles lie within the chordal tolerance of it, so a node left on them sat up to that
+    // inside the part, a volume short by the tolerance times the face's area at any size (#2002).
+    let freeform = || {
+        let surfaces = ctx.opts.freeform.0.as_ref()?;
+        let &m = member?;
+        if !surfaces.has(m) {
+            return None;
+        }
+        surfaces.closest(m, hit.point).filter(|q| dist(*q, hit.point) <= reach)
+    };
+    Some(exact.or_else(freeform).unwrap_or(hit.point))
 }
 
 /// The point on every listed face (their common curve or corner) nearest `p`, by alternating

@@ -2929,6 +2929,7 @@ END-ISO-10303-21;
                 pieces: Vec::new(),
                 sheet: 0,
                 hints: Default::default(),
+                freeform: Default::default(),
             };
             let error = super::mesh_body(None, &params, input, &CdtOptions::default(), &options, quality, false)
                 .err()
