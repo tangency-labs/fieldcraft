@@ -58,8 +58,9 @@ pub struct Evaluation {
     pub constant: bool,
     /// Whether some material in use has an endurance limit (the safety factor is defined).
     pub endurance: bool,
-    /// The history is counted once: its damage is of one pass, and there is no life (a block
-    /// that repeats is what a life counts).
+    /// The loading happens once (a history counted once, or a table of counted cycles that does
+    /// not repeat): its damage is of one pass, and there is no life (a block that repeats is what
+    /// a life counts).
     pub once: bool,
     /// Every material in use has an ultimate strength, so the peak stress was checked against it
     /// everywhere; otherwise (some or none) the warnings say where no static check was made.
@@ -106,6 +107,10 @@ pub fn cycles(loading: &Loading) -> Vec<Cycle> {
     match loading {
         Loading::History { factors, counting: Counting::Repeated } => method::rainflow_repeated(factors),
         Loading::History { factors, counting: Counting::Once } => method::rainflow(factors),
+        // Counted already: rows alike are added up, and nothing is counted again.
+        Loading::Counted { cycles, .. } => {
+            method::combine(cycles.iter().map(|c| Cycle { range: c.max - c.min, mean: 0.5 * (c.max + c.min), count: c.count }).collect())
+        }
         _ => {
             let (max, min) = loading.constant().unwrap_or((0.0, 0.0));
             method::combine(vec![Cycle { range: max - min, mean: 0.5 * (max + min), count: 1.0 }])
@@ -168,7 +173,7 @@ pub fn evaluate(model: &Model, r: &StepResult, only: Option<&[usize]>) -> Result
 /// What decides which fatigue fields a result offers ([`availability`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Availability {
-    /// The history is counted once: there is no life field.
+    /// The loading happens once ([`Evaluation::once`]): there is no life field.
     pub once: bool,
     /// Some material in use has an endurance limit: there is a safety factor field.
     pub endurance: bool,
@@ -224,7 +229,7 @@ pub fn availability(model: &Model, r: &StepResult) -> Result<Availability> {
     }
     let data = material_data(model, &used, a.mean_stress)?;
     let endurance = data.values().any(|f| f.fatigue.endurance_limit.is_some());
-    Ok(Availability { once: matches!(a.loading, Loading::History { counting: Counting::Once, .. }), endurance })
+    Ok(Availability { once: !a.loading.repeats(), endurance })
 }
 
 const NO_DATA: &str = "no section's material has fatigue data: give the material an S-N curve with model.material.fatigue";
@@ -264,7 +269,7 @@ pub(crate) fn evaluate_within(model: &Model, r: &StepResult, only: Option<&[usiz
     let work = wanted.iter().fold(0usize, |w, i| w.saturating_add(per_node(*i)));
     if work > limit {
         return Err(EngineError::Params(format!(
-            "{} nodes with {} distinct cycles at each of their materials is {work} evaluations, more than {limit}: shorten the history or assess fewer nodes",
+            "{} nodes with {} distinct cycles at each of their materials is {work} evaluations, more than {limit}: shorten the history or the table of cycles, or assess fewer nodes",
             wanted.len(),
             cycles.len()
         )));
@@ -324,12 +329,12 @@ pub(crate) fn evaluate_within(model: &Model, r: &StepResult, only: Option<&[usiz
         *slot = worst;
     }
     let endurance = data.values().any(|f| f.fatigue.endurance_limit.is_some());
-    let once = matches!(a.loading, Loading::History { counting: Counting::Once, .. });
+    let once = !a.loading.repeats();
     Ok(Evaluation { nodes, constant: a.loading.constant().is_some(), cycles, endurance, once, static_check, warnings })
 }
 
-/// Why a history counted once has no life field.
-pub const ONCE_HAS_NO_LIFE: &str = "a history counted once has damage (fatigue_damage) but no life: its ranges left at the end are counted as half cycles, so 1/damage is not a number of repeats of the history; use counting `repeated` for a life in blocks";
+/// Why a loading that happens once has no life field.
+pub const ONCE_HAS_NO_LIFE: &str = "a history counted once has damage (fatigue_damage) but no life: its ranges left at the end are counted as half cycles, so 1/damage is not a number of repeats of the history; use counting `repeated` for a life in blocks (a table of counted cycles: `repeats` true, when it is a block that repeats)";
 
 /// Which fatigue field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -438,6 +443,7 @@ impl Session {
         let (Ok(a), Ok(s)) = (assessment(&self.model, step), linear_static(r)) else { return false };
         let points = match &a.loading {
             Loading::History { factors, .. } => factors.len().max(1),
+            Loading::Counted { cycles, .. } => cycles.len().max(1),
             _ => 1,
         };
         s.nodes.len().saturating_mul(points) > LONG_WORK && self.kept_fatigue(r).is_none()

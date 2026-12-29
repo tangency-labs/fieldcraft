@@ -560,6 +560,62 @@ fn a_history_counted_once_has_damage_and_no_life() {
     assert!(p["nodes"][0]["fatigue"]["life"].is_null(), "{p}");
 }
 
+/// A table of counted cycles (#1886), by hand: at a reference stress of 100 MPa and a curve
+/// through 100 MPa at 10⁴ cycles and 50 MPa at 10⁵, 100 cycles between −1 and 1 and 200 between
+/// −0.5 and 0.5 do 100/10⁴ + 200/10⁵ = 0.012 of damage. A half cycle of the first adds 0.00005;
+/// the order of the rows and how they are split do not matter; there is a life, 1/0.012 blocks,
+/// only when the table is said to repeat; and a refused table leaves the assessment as it was.
+#[test]
+fn a_table_of_counted_cycles_gives_miners_sum() {
+    let mut s = Session::default();
+    bar(&mut s);
+    give_data(&mut s, None);
+    let points = json!([{"cycles": 1e4, "amplitude": 100}, {"cycles": 1e5, "amplitude": 50}]);
+    s.execute("model.material.fatigue", &json!({"name": "Steel", "fatigue": {"curve": {"type": "table", "points": points}}})).unwrap();
+    // The bar is at 200 MPa; the stress factor makes the reference 100.
+    let set = |s: &mut Session, loading: Value| {
+        let p = json!({"step": "Pull", "loading": loading, "measure": "signed_von_mises", "mean_stress": "none", "stress_factor": 0.5});
+        s.execute("model.fatigue.set", &p)
+    };
+    let row = |min: f64, max: f64, count: f64| json!({"min": min, "max": max, "count": count});
+    let mut damage = |rows: Vec<Value>| {
+        set(&mut s, json!({"type": "counted", "cycles": rows, "source": "rig 4"})).unwrap();
+        let d = values(&s, Field::FatigueDamage);
+        assert!(d.iter().all(|x| close(*x, d[0], 1e-9)));
+        d[0]
+    };
+    let (big, small) = (row(-1.0, 1.0, 100.0), row(-0.5, 0.5, 200.0));
+    assert!(close(damage(vec![big.clone(), small.clone()]), 0.012, 1e-9));
+    assert!(close(damage(vec![small.clone(), big.clone()]), 0.012, 1e-9), "the order does not matter");
+    assert!(close(damage(vec![row(-1.0, 1.0, 60.0), small.clone(), row(-1.0, 1.0, 40.0)]), 0.012, 1e-9), "nor how a row is split");
+    assert!(close(damage(vec![big.clone(), small.clone(), row(-1.0, 1.0, 0.5)]), 0.01205, 1e-9), "a half cycle");
+    // One pass: damage, no life. The table and its source are kept and reported.
+    damage(vec![big.clone(), small.clone()]);
+    let r = s.execute("results.fatigue", &json!({"step": "Pull"})).unwrap();
+    assert_eq!((&r["life_unit"], &r["cycles_per_block"], &r["min_life"]["life"]), (&json!("none"), &json!(300.0), &Value::Null), "{r}");
+    assert_eq!(r["assessment"]["loading"], json!({"type": "counted", "cycles": [big, small], "source": "rig 4"}));
+    assert_eq!(r["cycles"], json!([{"range": 2.0, "mean": 0.0, "count": 100.0}, {"range": 1.0, "mean": 0.0, "count": 200.0}]));
+    assert!(r["life_note"].as_str().unwrap().contains("`repeats`"), "{r}");
+    assert!(s.execute("results.contour", &json!({"step": "Pull", "field": "fatigue_log_life"})).is_err());
+    // A block that repeats has a life in blocks.
+    set(&mut s, json!({"type": "counted", "cycles": [big, small], "repeats": true})).unwrap();
+    let r = s.execute("results.fatigue", &json!({"step": "Pull"})).unwrap();
+    assert_eq!(r["life_unit"], "blocks", "{r}");
+    assert!(close(r["min_life"]["life"].as_f64().unwrap(), 1.0 / 0.012, 1e-9), "{r}");
+    // Refused tables change nothing.
+    let before = s.model.clone();
+    for bad in [json!([big, row(-1.0, 1.0, -5.0)]), json!([row(1.0, -1.0, 5.0)]), json!([{"range": 2, "count": 5}]), json!([])] {
+        assert!(set(&mut s, json!({"type": "counted", "cycles": bad})).is_err(), "{bad}");
+    }
+    assert_eq!(s.model, before);
+    // The mean of a row is read by the correction: Goodman at σ_a = σ_m = 50, S_u = 800.
+    let p = json!({"step": "Pull", "loading": {"type": "counted", "cycles": [row(0.0, 1.0, 10.0)]}, "measure": "signed_von_mises", "mean_stress": "goodman", "stress_factor": 0.5});
+    s.execute("model.fatigue.set", &p).unwrap();
+    // On the curve's one segment N = 10⁴ (σ/100)^(−1/log₁₀ 2).
+    let n = 1e4 * (50.0 / (1.0 - 50.0 / 800.0) / 100.0f64).powf(-1.0 / 2f64.log10());
+    assert!(values(&s, Field::FatigueDamage).iter().all(|d| close(*d, 10.0 / n, 1e-9)));
+}
+
 /// A path plot through nodes of infinite life marks them: the values are null (an infinite life
 /// has no interpolated number) and `infinite_life` is true there, so it is not read as outside
 /// the part (null in both `values` and `infinite_life`).

@@ -204,7 +204,9 @@ pub fn rainflow_repeated(series: &[f64]) -> Vec<Cycle> {
 /// distinct cycle.
 pub fn combine(mut cycles: Vec<Cycle>) -> Vec<Cycle> {
     cycles.retain(|c| c.range > 0.0);
-    cycles.sort_by(|a, b| b.range.total_cmp(&a.range).then(a.mean.total_cmp(&b.mean)));
+    // The counts are summed smallest first, so the total does not depend on the order of the rows
+    // (a large count would otherwise absorb small ones that follow it).
+    cycles.sort_by(|a, b| b.range.total_cmp(&a.range).then(a.mean.total_cmp(&b.mean)).then(a.count.total_cmp(&b.count)));
     let mut out: Vec<Cycle> = Vec::with_capacity(cycles.len());
     for c in cycles {
         match out.last_mut() {
@@ -956,5 +958,21 @@ mod tests {
         assert!(assess(&basquin(None), MeanStress::Soderberg, 1.0, (1.0, false), &[], (-1.0, 1.0)).is_ok());
         let bare = Properties { strength: None, ..basquin(None) };
         assert!(assess(&bare, MeanStress::Soderberg, 1.0, (1.0, false), &[], (-1.0, 1.0)).is_err(), "checked even without cycles");
+    }
+
+    /// Rows alike are added up the same whatever their order: a large count put first no longer
+    /// absorbs the half cycles that follow it (1e15 + 0.5 × 99 990 gave 1e16 in input order).
+    #[test]
+    fn combine_sums_equal_rows_independently_of_their_order() {
+        let row = |count: f64| Cycle { range: 2.0, mean: 0.0, count };
+        let mut big_first: Vec<Cycle> = (0..10).map(|_| row(1e15)).collect();
+        big_first.extend((0..99_990).map(|_| row(0.5)));
+        let mut small_first = big_first.clone();
+        small_first.reverse();
+        let total = |cycles: Vec<Cycle>| combine(cycles).iter().map(|c| c.count).sum::<f64>();
+        // The half cycles are kept: the total is the ten large counts plus 49 995, rounded to the
+        // doubles near 1e16 (two units apart there), the same in either order.
+        assert_eq!(total(big_first), 1.0000000000049996e16);
+        assert_eq!(total(small_first), 1.0000000000049996e16);
     }
 }

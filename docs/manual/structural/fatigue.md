@@ -2,8 +2,8 @@
 
 Stress-life (S-N) fatigue is post-processing of a solved linear static step. The step's stress
 field is the response to one reference load; a fatigue assessment says how that load repeats (a
-constant amplitude cycle, a stress ratio, or a history of load factors counted by rainflow), and
-each material's S-N data says how many cycles it survives. At every node FieldCraft reads a
+constant amplitude cycle, a stress ratio, a history of load factors counted by rainflow, or a
+table of cycles counted beforehand), and each material's S-N data says how many cycles it survives. At every node FieldCraft reads a
 signed scalar stress, corrects each cycle for its mean stress, reads the life off the S-N curve,
 and sums the damage with the Palmgren–Miner rule: the result is the life (cycles, or blocks of a
 history), the damage per cycle or block, and the safety factor against the endurance limit, as
@@ -74,6 +74,7 @@ S = A N^b converts by σf′ = A / 2^b, with the same b.
 | `loading` | `{"type": "constant_amplitude", "max", "min"}` | — | one cycle repeated, from `min` to `max` times the step's load (`max` ≥ `min`) |
 | | `{"type": "stress_ratio", "ratio": R, "scale"?: 1}` | — | one cycle from `scale` to R · `scale` times the step's load, −1 ≤ R ≤ 1 |
 | | `{"type": "history", "factors": […], "counting"?: "repeated"}` | — | one block of 2 to 100 000 load factors, rainflow counted: `repeated` (the block repeats; every cycle closes) or `once` (the history happens once; ranges left at the end count as half cycles) |
+| | `{"type": "counted", "cycles": [{"min", "max", "count"}, …], "repeats"?: false, "source"?: "…"}` | — | 1 to 100 000 rows of cycles counted beforehand ([Counted cycles](#counted-cycles)): `count` cycles (above 0; 0.5 for a half cycle) between the load factors `min` and `max`; `repeats`: the table is a block that repeats; `source`: a note of where it comes from |
 | `measure` | `signed_von_mises`, `max_abs_principal` | — | the scalar stress read at each node ([Stress measures](#stress-measures)) |
 | `mean_stress` | `none`, `goodman`, `gerber`, `soderberg`, `swt` | — | the mean stress correction ([Mean stress](#mean-stress)) |
 | `stress_factor` | above 0, at most 100 | 1 | multiplies the whole stress history, amplitude and mean, before the curve and the strengths (the ultimate-strength check and the `above_yield` flag) are read |
@@ -155,6 +156,19 @@ its peaks and valleys:
   rotated to start at its value of largest magnitude and closed back to it, so the same three-point
   rule closes every cycle, the one across the join of two blocks included.
 
+#### Counted cycles
+
+A `counted` table holds cycles that were counted elsewhere, for a duty cycle delivered without its
+signal. Each row is nᵢ cycles between two load factors, so it states its range and its mean like
+any counted cycle; it is read as it is and never counted again, rows alike are added up, and
+neither the order of the rows nor how one is split changes the damage. A half cycle is a count of
+0.5. A histogram of ranges alone does not say the means, which every correction but `none`
+needs: it is refused rather than given a mean of zero. If a range and mean are known, min = mean −
+range/2 and max = mean + range/2. A table no longer holds the order of the cycles or the phase
+between loads, so neither can be recovered from it.
+
+#### Reading them at a node
+
 Counting looks only at ranges, so the cycles of m λ(t) are those of λ(t) with ranges times |m|
 and means times m: the history is counted once, and each node reads its own m. At a node the
 cycle's stress amplitude and mean are
@@ -232,6 +246,8 @@ and failure is predicted at D = 1. What the life means depends on the loading:
 - a constant amplitude loading: the block is one cycle, D = 1/N, and the life is N cycles;
 - a history counted `repeated`: the block repeats with every cycle closed, and the life is 1/D
   blocks (how many times the history can be applied);
+- a table of `counted` cycles: D is the damage of the table, and the reply gives no life unless
+  `repeats` says that the table is a block of a loading that repeats; its life is then 1/D blocks;
 - a history counted `once`: the ranges left at the end are half cycles, so D is the damage of one
   pass, but 1/D is not a number of repeats (a block applied again would close those half cycles
   into full ones; for [0, 1, −1, 0] the once damage is about half the repeated damage). The
@@ -293,6 +309,7 @@ them: they assess the load as the assessment gives it, not the illustrative defo
 | Display: a fatigue path plot goes stale with its assessment or data; an all-infinite or mixed field is drawn in the top band with finite geometry; a stale solve withholds the contour; the animation does not scale the fields; the desktop lists offer them | — | — | — | `a_fatigue_path_plot_goes_stale_when_its_assessment_or_data_change`, `an_infinite_fatigue_field_is_drawn_in_the_top_band`, `a_mixed_finite_and_infinite_fatigue_field_is_drawn_with_finite_geometry`, `a_fatigue_contour_is_withheld_while_the_solve_is_stale`, `the_contour_form_offers_the_fatigue_fields`, `the_overlay_stations_do_not_serialise_the_fatigue_inputs`, `fatigue_fields_do_not_change_with_deformation_animation`, `the_field_list_offers_the_fatigue_fields_of_an_assessed_step` |
 | Static overload: a mean of 1000 against S_u = 800 with no cycle gives life 0 and n = 0.8; a peak of 1000 past S_u is a failure under every correction; just under S_u is not; the stress factor scales the mean (σ_ar = 200/0.75) | by hand | exact | 10⁻¹⁵ | `a_static_overload_and_a_peak_at_the_strength_are_failures`, `a_static_overload_is_reported_not_called_safe`, `the_stress_factor_scales_the_mean_too` |
 | A history counted once and repeated: [0, 1, −1, 0] gives N(200) blocks repeated; once gives damage ½/N(200) + 1/N(100) and no life | by hand | exact | 10⁻⁹ | `a_history_counted_once_has_damage_and_no_life` |
+| A table of counted cycles: 100 cycles between ±1 and 200 between ±0.5 at 100 MPa, on a curve through (10⁴, 100 MPa) and (10⁵, 50 MPa), do 0.012 of damage, 0.01205 with a half cycle more, in any order and split; a life only when the table repeats | by hand | exact | 10⁻⁹ | `a_table_of_counted_cycles_gives_miners_sum` |
 | Editing an assessed step to a procedure that is not linear static is refused; every accepted command leaves a file that opens | — | refusal; round trip | — | `an_assessed_step_cannot_become_a_step_fatigue_cannot_read`, `an_assessment_round_trips_and_belongs_to_a_static_step` |
 | A path through nodes of infinite life marks them | — | `infinite_life` true | — | `a_path_marks_where_the_life_is_infinite` |
 | Rainflow of ASTM E1049-85's example history −2, 1, −3, 5, −1, 3, −4, 4, −2: ½ cycle of range 3, 1½ of 4, ½ of 6, 1 of 8, ½ of 9, each mean by hand | the example history as widely reproduced from ASTM E1049-85 (the standard itself was not read; the count redone by hand with the three-point procedure) | exact | exact | `rainflow_counts_the_astm_e1049_example` |
