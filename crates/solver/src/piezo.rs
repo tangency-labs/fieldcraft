@@ -22,6 +22,8 @@
 //! has a voltage, so the matrix is symmetric quasi-definite and has an LDLᵀ factor in any order of
 //! its unknowns.
 
+mod response;
+
 use std::collections::BTreeMap;
 
 use fieldcraft_fem::piezo::{Ceramic, Constants, Electric, plane, plane_field, solid, solid_field};
@@ -33,9 +35,12 @@ use crate::cavity::{SPEED_OF_LIGHT, VACUUM_PERMEABILITY};
 use crate::cholesky::FactorError;
 use crate::constraints::Reduction;
 use crate::ldlt::Kind;
+use crate::scalar::Scalar;
 use crate::sparse::Csr;
 use crate::system::{Elem, InitialState, Kernel, Mesh, inelastic_warnings, loads};
 use crate::{Error, Limits, Result, Stats};
+
+pub use response::{ElectrodeResponse, PiezoFrame, PiezoResponse, PiezoResponseInput, solve_piezoelectric_response};
 
 /// Most regions of ceramic, and most electrodes.
 pub const MAX_ROWS: usize = 200;
@@ -130,8 +135,9 @@ struct Field<'a> {
     coupling: Vec<Vec<(usize, f64)>>,
     /// P's rows, `(unknown, value)`, ascending.
     rows: Vec<Vec<(usize, f64)>>,
-    /// The right side of Gauss's law, −q − Cᵀ u + P φ with the known u and φ.
+    /// The right side of Gauss's law, −q − Cᵀ u with the known u, and P φ with the known φ.
     right_side: Vec<f64>,
+    displaced: Vec<f64>,
     /// The known potentials' forces over the free equations, C φ.
     force: Vec<f64>,
 }
@@ -368,6 +374,7 @@ impl<'a> Field<'a> {
         let mut coupling: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(); count];
         let mut rows: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(); count];
         let mut right_side: Vec<f64> = charges.iter().map(|q| -q).collect();
+        let mut displaced = vec![0.0; count];
         let mut force = vec![0.0; red.neq()];
         for (e, m) in &elements {
             fieldcraft_model::progress::check()?;
@@ -406,7 +413,7 @@ impl<'a> Field<'a> {
                     match *j {
                         Potential::None => {}
                         Potential::Known(known) => {
-                            if let Some(x) = right_side.get_mut(i) {
+                            if let Some(x) = displaced.get_mut(i) {
                                 *x += v * known;
                             }
                         }
@@ -428,6 +435,7 @@ impl<'a> Field<'a> {
             coupling: coupling.into_iter().map(|c| c.into_iter().collect()).collect(),
             rows: rows.into_iter().map(|r| r.into_iter().collect()).collect(),
             right_side,
+            displaced,
             force,
         })
     }
@@ -547,27 +555,40 @@ impl System {
     }
 
     fn matrix(&self, k: &Csr, field: &Field) -> Csr {
+        self.matrix_of(k, field, |i| k.val.get(i).copied().unwrap_or(0.0), |c| c, |p| p)
+    }
+
+    /// The matrix on the pattern of the stiffness `k`, with the structure's entry for each of
+    /// `k`'s by its place in the list, and what stands for each entry of C and of P.
+    fn matrix_of<T: Scalar>(
+        &self,
+        k: &Csr,
+        field: &Field,
+        structure: impl Fn(usize) -> T,
+        coupled: impl Fn(f64) -> T,
+        electric: impl Fn(f64) -> T,
+    ) -> Csr<T> {
         // C by rows, from its columns.
-        let mut by_row: Vec<Vec<(usize, f64)>> = vec![Vec::new(); k.n];
+        let mut by_row: Vec<Vec<(usize, T)>> = vec![Vec::new(); k.n];
         for (column, place) in field.coupling.iter().zip(&self.potentials) {
             for (e, c) in column {
                 if let Some(row) = by_row.get_mut(*e) {
-                    row.push((*place, c * self.scale));
+                    row.push((*place, coupled(c * self.scale)));
                 }
             }
         }
         let place = |list: &[usize], i: usize| list.get(i).copied().unwrap_or(0);
         let mut out = Csr { n: self.order.len(), ptr: vec![0], idx: Vec::new(), val: Vec::new() };
-        let mut row: Vec<(usize, f64)> = Vec::new();
+        let mut row: Vec<(usize, T)> = Vec::new();
         for (potential, i) in &self.order {
             row.clear();
             if *potential {
-                row.extend(field.coupling.get(*i).into_iter().flatten().map(|(e, c)| (place(&self.equations, *e), c * self.scale)));
+                row.extend(field.coupling.get(*i).into_iter().flatten().map(|(e, c)| (place(&self.equations, *e), coupled(c * self.scale))));
                 let square = self.scale * self.scale;
-                row.extend(field.rows.get(*i).into_iter().flatten().map(|(j, p)| (place(&self.potentials, *j), -p * square)));
+                row.extend(field.rows.get(*i).into_iter().flatten().map(|(j, p)| (place(&self.potentials, *j), electric(-p * square))));
             } else {
-                let (cols, vals) = k.row(*i);
-                row.extend(cols.iter().zip(vals).map(|(c, v)| (place(&self.equations, *c), *v)));
+                let first = k.ptr.get(*i).copied().unwrap_or(0);
+                row.extend(k.row(*i).0.iter().enumerate().map(|(n, c)| (place(&self.equations, *c), structure(first + n))));
                 row.extend(by_row.get(*i).into_iter().flatten().copied());
             }
             row.sort_unstable_by_key(|(c, _)| *c);
@@ -585,7 +606,11 @@ impl System {
         let v = |list: &[f64], i: usize| list.get(i).copied().unwrap_or(0.0);
         self.order
             .iter()
-            .map(|(potential, i)| if *potential { v(&field.right_side, *i) * self.scale } else { v(f, *i) - v(&field.force, *i) })
+            .map(
+                |(potential, i)| {
+                    if *potential { (v(&field.right_side, *i) + v(&field.displaced, *i)) * self.scale } else { v(f, *i) - v(&field.force, *i) }
+                },
+            )
             .collect()
     }
 
@@ -618,6 +643,15 @@ impl System {
     }
 }
 
+/// The matrices over the equations: empty ones for a structure held everywhere, which still has its potentials to solve
+/// for, and its charges.
+fn reduced<const M: usize>(red: &Reduction, matrices: [&Csr; M]) -> Result<[Csr; M]> {
+    if red.neq() == 0 {
+        return Ok(std::array::from_fn(|_| Csr { n: 0, ptr: vec![0], idx: Vec::new(), val: Vec::new() }));
+    }
+    red.reduce(matrices)
+}
+
 /// The displacements, potentials and charges under a static step's loads and boundary conditions
 /// and the electrodes' voltages and charges (the module docs).
 pub fn solve_piezoelectric(model: &Model, step: Option<&str>, input: &PiezoInput, limits: &Limits) -> Result<PiezoResult> {
@@ -648,13 +682,7 @@ pub fn solve_piezoelectric(model: &Model, step: Option<&str>, input: &PiezoInput
     let field = Field::new(model, &mesh, &red, input, limits.max_store_entries())?;
     let k = assemble(&mesh, &graph, None)?.k;
     let f = red.rhs(&loads(model, &resolved, &mesh, step, &red.active)?, &k);
-    // A structure held everywhere still has its potentials to solve for, and its charges.
-    let kff = if red.neq() == 0 {
-        Csr { n: 0, ptr: vec![0], idx: Vec::new(), val: Vec::new() }
-    } else {
-        let [kff] = red.reduce([&k])?;
-        kff
-    };
+    let [kff] = reduced(&red, [&k])?;
     drop(k);
 
     let system = System::new(&kff, &field, &mesh, &red)?;

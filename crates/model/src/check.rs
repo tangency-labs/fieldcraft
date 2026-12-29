@@ -16,6 +16,9 @@ use crate::{BoundaryCondition, Elastic, ElementKind, Error, Extent, Load, Model,
 /// The warning of a step with no load and no prescribed motion.
 pub const NOTHING_LOADS: &str = "nothing loads the model in this step";
 
+/// The warning of a harmonic step with no load.
+pub const NOTHING_RESPONDS: &str = "nothing loads the model in this step, so its response is zero";
+
 /// Phrase starting the warning and refusal for contact in a linear static step, matched by UI
 /// quick-fixes to offer switching the step to nonlinear static.
 pub const CONTACT_LINEAR_STEP_HINT: &str = "contact needs a nonlinear static step";
@@ -1009,7 +1012,7 @@ impl Model {
                 // The loads drive the response; the boundary conditions hold at zero.
                 Procedure::Harmonic(_) => {
                     if s.loads.is_empty() {
-                        d.warning(&subject, "nothing loads the model in this step, so its response is zero");
+                        d.warning(&subject, NOTHING_RESPONDS);
                     }
                     if prescribes_motion {
                         d.error(

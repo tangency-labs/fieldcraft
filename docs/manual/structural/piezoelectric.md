@@ -92,7 +92,7 @@ The capacitance of a two-electrode device is the charge at 1 V, with no load.
 - Full integration only: ceramic elements with reduced integration, incompatible modes or a hybrid pressure are
   refused, as the electric coupling is not integrated or condensed with them yet.
 - In bending, use quadratic elements: the potential is quadratic through a layer that bends.
-- Statics only: no resonance or impedance.
+- Statics: [piezoelectric response](piezoelectric-response.md) has the impedance and the vibration.
 
 ## References
 
