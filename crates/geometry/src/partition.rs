@@ -210,6 +210,38 @@ impl Design {
     }
 }
 
+/// Transiently partition a single [`Shape`] by `cuts` in order, returning the resulting cells with
+/// `partition:<name>:a|b` cut faces and inherited parent face names.
+///
+/// Unlike [`Design::partitioned`], this does not mutate or rebuild a [`Design`] and fails
+/// immediately if the kernel fails to execute any cut on a cell it intersects.
+pub fn partition_shape(body: &Shape, cuts: &[Cut]) -> Result<Vec<Shape>> {
+    if cuts.len() > MAX_CUTS {
+        return Err(Error::Invalid(format!("a body takes at most {MAX_CUTS} cuts")));
+    }
+    let planes: Vec<(Plane, [f64; 3])> = cuts.iter().map(plane_of).collect::<Result<_>>()?;
+    let mut cells = vec![body.clone()];
+    for (cut, (plane, n)) in cuts.iter().zip(&planes) {
+        fieldcraft_model::progress::check()?;
+        let mut next = Vec::with_capacity(cells.len() + 1);
+        for cell in cells {
+            fieldcraft_model::progress::check()?;
+            match split(&cell, plane, *n, cut)? {
+                Split::Cells(parts, _) => next.extend(parts),
+                Split::Misses => next.push(cell),
+                Split::Failed(msg) => {
+                    return Err(Error::Invalid(format!("partition `{}`: the kernel could not cut `{}` ({msg})", cut.name, cell.name)));
+                }
+            }
+            if next.len() > MAX_CELLS {
+                return Err(Error::Invalid(format!("the partitions make at most {MAX_CELLS} cells")));
+            }
+        }
+        cells = next;
+    }
+    Ok(cells)
+}
+
 /// A coordinate-axis half-space tool using the kernel's box primitive, as `solid.box` does.
 /// Its planar face construction differs from extruding along the cutting plane's normal.
 /// Only exact axis normals qualify: an almost-axis plane must keep its original orientation.
@@ -841,5 +873,26 @@ mod tests {
         }
         let many = vec![cut("M", [1.0, 0.0, 0.0], [1.0, 0.0, 0.0]); MAX_CUTS + 1];
         assert!(d.partitioned(&many).is_err());
+    }
+
+    #[test]
+    fn partition_shape_splits_single_body_preserving_parent_face_names() {
+        let d = plate();
+        let body = &d.bodies[0];
+        let orig_faces: std::collections::BTreeSet<&str> = body.faces.iter().map(|f| f.name.as_str()).collect();
+        let cells = partition_shape(body, &[cut("C0", [30.0, 0.0, 0.0], [1.0, 0.0, 0.0])]).unwrap();
+        assert_eq!(cells.len(), 2);
+        for cell in &cells {
+            let mut has_cut = false;
+            for face in &cell.faces {
+                let base = base_name(&face.name);
+                if base.starts_with("partition:C0:") {
+                    has_cut = true;
+                } else {
+                    assert!(orig_faces.contains(base), "unexpected non-cut face `{}` (base `{base}`)", face.name);
+                }
+            }
+            assert!(has_cut, "cell `{}` missing cut face", cell.name);
+        }
     }
 }
