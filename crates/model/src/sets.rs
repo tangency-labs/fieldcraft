@@ -36,6 +36,11 @@ use crate::{
     replace_existing,
 };
 
+/// The sets (indices) that select tag `tag` in one role of [`Model::resolve_definitions`].
+fn selecting(marks: &[Vec<usize>], tag: u32) -> &[usize] {
+    marks.get(tag as usize).map(Vec::as_slice).unwrap_or_default()
+}
+
 /// Most geometry references in one set.
 pub const MAX_SET_REFERENCES: usize = 100_000;
 
@@ -174,6 +179,12 @@ impl Model {
         users
     }
 
+    /// Whether a definition other than a section refers to set `set` (what a picture of the
+    /// model's loads, supports and interactions can draw a set for).
+    pub fn set_used_beyond_sections(&self, set: &str) -> bool {
+        self.set_users(set).len() > self.sections.values().filter(|s| s.set == set).count()
+    }
+
     /// The users of a set that act in every step (sections, couplings, contacts, ties, bonds,
     /// point masses and springs): all but boundary conditions, loads and steps, which act only in
     /// the steps that list them ([`Model::step_inputs`]).
@@ -221,89 +232,125 @@ impl Model {
 
     /// Resolve a definition, and list the members that are not on the mesh.
     pub fn resolve_definition(&self, set: &Set) -> (ResolvedSet, Vec<String>) {
-        let c = &self.classification;
-        let mut nodes = Vec::new();
-        let mut elements = Vec::new();
-        let mut faces = Vec::new();
-        let mut edges = Vec::new();
-        let mut missing = Vec::new();
+        self.resolve_definitions(&[set]).pop().unwrap_or_default()
+    }
 
-        // Geometry: mark the selected tags by role, then make one pass over the tagged elements.
-        let n = c.entities().len();
-        let (mut regions, mut face_tags, mut edge_tags, mut vertex_tags) = (vec![false; n], vec![false; n], vec![false; n], vec![false; n]);
-        let mark = |marks: &mut Vec<bool>, tag: u32| {
-            if let Some(m) = marks.get_mut(tag as usize) {
-                *m = true;
+    /// Resolve several definitions, each as [`Model::resolve_definition`] does, in one pass over
+    /// the mesh's tagged elements for all of them: resolving a large assembly's sets one at a time
+    /// took one such pass per set (hundreds of sets over a million elements).
+    pub fn resolve_definitions(&self, sets: &[&Set]) -> Vec<(ResolvedSet, Vec<String>)> {
+        let c = &self.classification;
+        let mut out: Vec<(ResolvedSet, Vec<String>)> = vec![Default::default(); sets.len()];
+        if sets.is_empty() {
+            return out;
+        }
+        // The per-tag tables only when a set selects geometry: label-only sets need none.
+        let n = if sets.iter().any(|s| !s.geometry.is_empty()) { c.entities().len() } else { 0 };
+        // Per tag and role, the sets that select it, each once.
+        let empty = || vec![Vec::<usize>::new(); n];
+        let (mut regions, mut face_tags, mut edge_tags, mut vertex_tags) = (empty(), empty(), empty(), empty());
+        let mark = |marks: &mut Vec<Vec<usize>>, tag: u32, k: usize| {
+            if let Some(m) = marks.get_mut(tag as usize)
+                && m.last() != Some(&k)
+            {
+                m.push(k);
             }
         };
         let not_on_mesh = |r: &GeometryRef| {
             if c.is_empty() { format!("{r} is not on the mesh (the mesh carries no geometry tags)") } else { format!("{r} is not on the mesh") }
         };
-        for r in &set.geometry {
-            if r.entity == Entity::Body {
-                let Some(dim) = c.body_dimension(&r.body) else {
+        // Geometry: mark the selected tags by role.
+        for (k, (set, (_, missing))) in sets.iter().zip(&mut out).enumerate() {
+            for r in &set.geometry {
+                if r.entity == Entity::Body {
+                    let Some(dim) = c.body_dimension(&r.body) else {
+                        missing.push(not_on_mesh(r));
+                        continue;
+                    };
+                    // A body resolves to elements of its own dimension (3D solids on the body,
+                    // 2D/sheet bodies on their faces, 1D/wire bodies on their edges) and, for
+                    // solids, the tagged faces of the body's skin.
+                    for (i, e) in c.entities().iter().enumerate() {
+                        if e.body != r.body {
+                            continue;
+                        }
+                        let Ok(t) = u32::try_from(i) else { continue };
+                        if e.entity.dimension() == dim {
+                            mark(&mut regions, t, k);
+                        }
+                        if e.entity.dimension() == 2 {
+                            mark(&mut face_tags, t, k);
+                        }
+                    }
+                    continue;
+                }
+                let tags = c.tags_selected_by(r);
+                if tags.is_empty() {
                     missing.push(not_on_mesh(r));
                     continue;
-                };
-                // A body resolves to elements of its own dimension (3D solids on the body,
-                // 2D/sheet bodies on their faces, 1D/wire bodies on their edges) and, for
-                // solids, the tagged faces of the body's skin.
-                for (i, e) in c.entities().iter().enumerate() {
-                    if e.body != r.body {
-                        continue;
-                    }
-                    let Ok(t) = u32::try_from(i) else { continue };
-                    if e.entity.dimension() == dim {
-                        mark(&mut regions, t);
-                    }
-                    if e.entity.dimension() == 2 {
-                        mark(&mut face_tags, t);
-                    }
                 }
-                continue;
-            }
-            let tags = c.tags_selected_by(r);
-            if tags.is_empty() {
-                missing.push(not_on_mesh(r));
-                continue;
-            }
-            for t in tags {
-                match &r.entity {
-                    Entity::Vertex(_) => mark(&mut vertex_tags, t),
-                    Entity::Edge(_) => {
-                        mark(&mut regions, t);
-                        mark(&mut edge_tags, t);
+                for t in tags {
+                    match &r.entity {
+                        Entity::Vertex(_) => mark(&mut vertex_tags, t, k),
+                        Entity::Edge(_) => {
+                            mark(&mut regions, t, k);
+                            mark(&mut edge_tags, t, k);
+                        }
+                        Entity::Face(_) => {
+                            mark(&mut regions, t, k);
+                            mark(&mut face_tags, t, k);
+                        }
+                        Entity::Body => mark(&mut regions, t, k),
                     }
-                    Entity::Face(_) => {
-                        mark(&mut regions, t);
-                        mark(&mut face_tags, t);
-                    }
-                    Entity::Body => mark(&mut regions, t),
                 }
             }
         }
-        let on = |marks: &[bool], tag: u32| marks.get(tag as usize).copied().unwrap_or(false);
-        if !set.geometry.is_empty() {
+        // One pass over the tagged elements and nodes for every set that selects geometry.
+        if sets.iter().any(|s| !s.geometry.is_empty()) {
             for (&label, tags) in c.elements() {
                 let Some(element) = self.elements.get(&label) else { continue };
-                if tags.region.is_some_and(|t| on(&regions, t)) {
-                    elements.push(label);
-                    nodes.extend_from_slice(&element.nodes);
+                if let Some(t) = tags.region {
+                    for &k in selecting(&regions, t) {
+                        if let Some((r, _)) = out.get_mut(k) {
+                            r.elements.push(label);
+                            r.nodes.extend_from_slice(&element.nodes);
+                        }
+                    }
                 }
                 for (&face, &t) in &tags.faces {
-                    if on(&face_tags, t) {
-                        faces.push(ElementFace { element: label, face });
+                    for &k in selecting(&face_tags, t) {
+                        if let Some((r, _)) = out.get_mut(k) {
+                            r.faces.push(ElementFace { element: label, face });
+                        }
                     }
                 }
                 for (&edge, &t) in &tags.edges {
-                    if on(&edge_tags, t) {
-                        edges.push(ElementEdge { element: label, edge });
+                    for &k in selecting(&edge_tags, t) {
+                        if let Some((r, _)) = out.get_mut(k) {
+                            r.edges.push(ElementEdge { element: label, edge });
+                        }
                     }
                 }
             }
-            nodes.extend(c.nodes().iter().filter(|(_, t)| on(&vertex_tags, **t)).map(|(n, _)| n));
+            for (&node, &t) in c.nodes() {
+                for &k in selecting(&vertex_tags, t) {
+                    if let Some((r, _)) = out.get_mut(k) {
+                        r.nodes.push(node);
+                    }
+                }
+            }
         }
+        for (set, (resolved, missing)) in sets.iter().zip(&mut out) {
+            self.finish_resolved(set, resolved, missing);
+        }
+        out
+    }
 
+    /// The rest of a set's resolution after its geometry: its explicit labels, the nodes of its
+    /// faces and edges, every list sorted without repeats, and a long list of missing members
+    /// summarised.
+    fn finish_resolved(&self, set: &Set, resolved: &mut ResolvedSet, missing: &mut Vec<String>) {
+        let ResolvedSet { nodes, elements, faces, edges } = resolved;
         // Explicit labels.
         for &n in &set.nodes {
             if self.nodes.contains_key(&n) {
@@ -360,13 +407,13 @@ impl Model {
         faces.dedup();
         edges.sort_unstable();
         edges.dedup();
-        for f in &faces {
+        for f in faces.iter() {
             if let Some(e) = self.elements.get(&f.element) {
                 let local = usize::from(f.face).checked_sub(1).and_then(|i| e.kind.faces().get(i)).copied().unwrap_or_default();
                 nodes.extend(local.iter().filter_map(|&i| e.nodes.get(i)));
             }
         }
-        for g in &edges {
+        for g in edges.iter() {
             nodes.extend(self.edge_nodes(*g).unwrap_or_default());
         }
         nodes.sort_unstable();
@@ -377,7 +424,6 @@ impl Model {
             missing.truncate(20);
             missing.push(format!("and {more} more"));
         }
-        (ResolvedSet { nodes, elements, faces, edges }, missing)
     }
 
     /// The node labels of an element edge, in the edge's order ([`crate::ElementKind::edges`]:
