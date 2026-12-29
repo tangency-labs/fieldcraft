@@ -1,0 +1,103 @@
+{
+  "title": "Partial penetration with an open slit and opposite ¼ inch fillet under eccentric tension",
+  "kind": "theory",
+  "source": "Bowditch, Fig. 3-31C/D (topology), elastic section equilibrium (README), ASME VIII-2 Annex 5-A ¶5-A.4, Hobbacher (1996) §3.8.2 and Table {3.8}-2, EN 1993-1-8:2005 §4.5.3.2",
+  "status": "active",
+  "quantities": [
+    {
+      "id": "axial",
+      "quantity": "combined global x force (N)",
+      "measure": { "from": "joint", "pointer": "/total_force/0" },
+      "value": 762,
+      "tolerance": {"relative": 1e-9},
+      "reason": "axial equilibrium to roundoff"
+    },
+    {
+      "id": "resultant",
+      "quantity": "magnitude of the combined force (N)",
+      "measure": { "from": "joint", "pointer": "/resultant_force" },
+      "value": 762,
+      "tolerance": {"relative": 1e-9},
+      "reason": "transverse components vanish in the exact field"
+    },
+    {
+      "id": "groove_share",
+      "quantity": "groove share along the resultant",
+      "measure": { "from": "joint", "pointer": "/groove_force_share" },
+      "value": 0.2692307692307692,
+      "tolerance": {"relative": 1e-9},
+      "reason": "integrated axial load divided by the applied force"
+    },
+    {
+      "id": "fillet_share",
+      "quantity": "fillet share along the resultant",
+      "measure": { "from": "joint", "pointer": "/fillet_force_shares/0" },
+      "value": 0.7307692307692307,
+      "tolerance": {"relative": 1e-9},
+      "reason": "projection of the inclined cut to roundoff"
+    },
+    {
+      "id": "sum",
+      "quantity": "sum of directional shares",
+      "measure": {
+        "from": "joint",
+        "pointer": "/groove_force_share",
+        "plus": {
+          "from": "joint",
+          "pointer": "/fillet_force_shares/0"
+        }
+      },
+      "value": 1,
+      "tolerance": {"relative": 1e-12},
+      "reason": "roundoff in the two projections"
+    },
+    {
+      "id": "membrane",
+      "quantity": "groove membrane normal stress (MPa)",
+      "measure": { "from": "joint", "pointer": "/groove/mean_membrane/0" },
+      "value": 5.384615384615385,
+      "tolerance": {"relative": 1e-9},
+      "reason": "Simpson integration is exact for the axial field"
+    },
+    {
+      "id": "bending",
+      "quantity": "groove bending stress at the root (MPa)",
+      "measure": { "from": "joint", "pointer": "/groove/mean_bending_normal" },
+      "value": 2.3076923076923075,
+      "tolerance": {"relative": 1e-9},
+      "reason": "linear stress gives a quadratic moment integrand"
+    },
+    {
+      "id": "root",
+      "quantity": "linearised root stress (MPa)",
+      "measure": { "from": "joint", "pointer": "/groove/stations/5/root_normal" },
+      "value": 7.6923076923076925,
+      "tolerance": {"relative": 1e-9},
+      "reason": "membrane plus bending to roundoff"
+    },
+    {
+      "id": "km",
+      "quantity": "peak groove magnification",
+      "measure": { "from": "joint", "pointer": "/groove/peak/magnification_km" },
+      "value": 1.4285714285714286,
+      "tolerance": {"relative": 1e-9},
+      "reason": "finite ratio of the linearised stresses"
+    },
+    {
+      "id": "km_eff",
+      "quantity": "effective transverse butt magnification",
+      "measure": { "from": "joint", "pointer": "/groove/peak/magnification_km_eff" },
+      "value": 1.098901098901099,
+      "tolerance": {"relative": 1e-9},
+      "reason": "roundoff in the IIW adjustment"
+    },
+    {
+      "id": "equivalent",
+      "quantity": "peak fillet directional equivalent (MPa)",
+      "measure": { "from": "joint", "pointer": "/fillets/0/peak/directional_equivalent" },
+      "value": 14.615384615384615,
+      "tolerance": {"relative": 1e-9},
+      "reason": "the throat means are exact for this field"
+    }
+  ]
+}

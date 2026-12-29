@@ -1,0 +1,45 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "axial": {
+      "band": 1.1430000000000001e-6,
+      "value": 1142.9999999999827
+    },
+    "equivalent": {
+      "band": 1e-8,
+      "value": 9.99999999999987
+    },
+    "fillet_share": {
+      "band": 3.3333333333333353e-10,
+      "value": 0.3333333333333335
+    },
+    "groove_share": {
+      "band": 6.666666666666666e-10,
+      "value": 0.6666666666666666
+    },
+    "membrane": {
+      "band": 1e-8,
+      "value": 9.99999999999985
+    },
+    "normal": {
+      "band": 5e-9,
+      "value": 4.999999999999935
+    },
+    "resultant": {
+      "band": 1.1430000000000001e-6,
+      "value": 1142.9999999999827
+    },
+    "shear": {
+      "band": 7.071067811865476e-9,
+      "value": 7.0710678118653725
+    },
+    "sum": {
+      "band": 1e-9,
+      "value": 1.0
+    },
+    "transverse": {
+      "band": 5e-9,
+      "value": 4.99999999999992
+    }
+  }
+}

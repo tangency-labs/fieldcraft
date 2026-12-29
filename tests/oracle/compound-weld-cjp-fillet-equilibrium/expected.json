@@ -1,0 +1,95 @@
+{
+  "title": "Complete penetration with a ¼ inch reinforcing fillet under axial tension",
+  "kind": "theory",
+  "source": "Shigley’s Mechanical Engineering Design, 11th ed., §9-2, Eqs. (9-1) and (9-3), Roark’s Formulas for Stress and Strain, 9th ed., §19.2, Eqs. (19.2-1) and (19.2-2), EN 1993-1-8:2005 §4.5.3.2",
+  "status": "active",
+  "quantities": [
+    {
+      "id": "axial",
+      "quantity": "combined global x force (N)",
+      "measure": { "from": "joint", "pointer": "/total_force/0" },
+      "value": 1143,
+      "tolerance": {"relative": 1e-9},
+      "reason": "axial equilibrium to roundoff"
+    },
+    {
+      "id": "resultant",
+      "quantity": "magnitude of the combined force (N)",
+      "measure": { "from": "joint", "pointer": "/resultant_force" },
+      "value": 1143,
+      "tolerance": {"relative": 1e-9},
+      "reason": "transverse components vanish in the exact field"
+    },
+    {
+      "id": "groove_share",
+      "quantity": "groove share along the resultant",
+      "measure": { "from": "joint", "pointer": "/groove_force_share" },
+      "value": 0.6666666666666666,
+      "tolerance": {"relative": 1e-9},
+      "reason": "integrated axial load divided by the applied force"
+    },
+    {
+      "id": "fillet_share",
+      "quantity": "fillet share along the resultant",
+      "measure": { "from": "joint", "pointer": "/fillet_force_shares/0" },
+      "value": 0.3333333333333333,
+      "tolerance": {"relative": 1e-9},
+      "reason": "projection of the inclined cut to roundoff"
+    },
+    {
+      "id": "sum",
+      "quantity": "sum of directional shares",
+      "measure": {
+        "from": "joint",
+        "pointer": "/groove_force_share",
+        "plus": {
+          "from": "joint",
+          "pointer": "/fillet_force_shares/0"
+        }
+      },
+      "value": 1,
+      "tolerance": {"relative": 1e-12},
+      "reason": "roundoff in the two projections"
+    },
+    {
+      "id": "membrane",
+      "quantity": "groove membrane normal stress (MPa)",
+      "measure": { "from": "joint", "pointer": "/groove/mean_membrane/0" },
+      "value": 10,
+      "tolerance": {"relative": 1e-9},
+      "reason": "Simpson integration is exact for the axial field"
+    },
+    {
+      "id": "normal",
+      "quantity": "fillet mean normal stress (MPa)",
+      "measure": { "from": "joint", "pointer": "/fillets/0/mean/0" },
+      "value": 5,
+      "tolerance": {"relative": 1e-9},
+      "reason": "two 45° projections of uniform tension"
+    },
+    {
+      "id": "transverse",
+      "quantity": "fillet mean transverse shear (MPa)",
+      "measure": { "from": "joint", "pointer": "/fillets/0/mean/1" },
+      "value": 5,
+      "tolerance": {"relative": 1e-9},
+      "reason": "the same signed rotation to roundoff"
+    },
+    {
+      "id": "shear",
+      "quantity": "nominal fillet shear (MPa)",
+      "measure": { "from": "joint", "pointer": "/fillets/0/resultant_shear" },
+      "value": 7.0710678118654755,
+      "tolerance": {"relative": 1e-9},
+      "reason": "exact constant-traction patch"
+    },
+    {
+      "id": "equivalent",
+      "quantity": "peak fillet directional equivalent (MPa)",
+      "measure": { "from": "joint", "pointer": "/fillets/0/peak/directional_equivalent" },
+      "value": 10,
+      "tolerance": {"relative": 1e-9},
+      "reason": "the throat means are exact for this field"
+    }
+  ]
+}
