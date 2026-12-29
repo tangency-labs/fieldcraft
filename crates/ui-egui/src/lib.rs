@@ -1138,7 +1138,7 @@ impl ModelApp {
             }
             e => Failure { message: e.to_string(), refused: None },
         });
-        if r.is_ok() && matches!(id, "results.animate" | "results.import.vtu") {
+        if r.is_ok() && matches!(id, "results.animate" | "results.import.vtu" | "results.import.nastran") {
             self.external_clock = None;
         }
         let changed = self.session.revision() != revision;
@@ -1281,7 +1281,7 @@ impl ModelApp {
         let r = self
             .session
             .run_script_with(script, |id| {
-                if matches!(id, "results.animate" | "results.import.vtu") {
+                if matches!(id, "results.animate" | "results.import.vtu" | "results.import.nastran") {
                     self.external_clock = None;
                 }
                 if let Some(tab) = catalogue::stage_tab(id) {

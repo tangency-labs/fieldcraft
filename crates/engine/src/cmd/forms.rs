@@ -4856,6 +4856,22 @@ pub const IMPORT_VTU: &[Field] = &[
         .hint("m")
         .help("VTU carries no units. Enter the unit of the coordinates and displacement vectors, such as mm, m, or in. The default is meters."),
 ];
+pub const IMPORT_OP2: &[Field] = &[
+    path("path", "OP2 file", false)
+        .req()
+        .help("A Nastran OUTPUT2 file of a run on this mesh. Importing replaces the previous external result series."),
+    text("unit", "Length unit").req().hint("mm").help("An OP2 file states no unit. Enter the length unit the run used, such as mm, m, or in."),
+    choice("frame", "Output axes", &[("basic", "Basic system"), ("axes", "One rectangular system")])
+        .help("The axes the displacement components are along. An OP2 file does not state them, except in the table BOUGV1, which is basic."),
+    xyz("axis", "First axis", D::None).help("First axis of the rectangular output system, in basic components.").hint("with one rectangular system"),
+    xyz("axis2", "Second axis", D::None)
+        .help("A vector in the 1–2 plane of the rectangular output system, in basic components.")
+        .hint("with one rectangular system"),
+    int("subcase", "Subcase", 0, i32::MAX as i64).help("The subcase to import; needed when the file has several.").hint("the only one"),
+    text("table", "Table")
+        .hint("the only one")
+        .help("The displacement table to import (OUGV1, BOUGV1 or OUG1); needed when several hold the subcase."),
+];
 pub const EXTERNAL_VIEW: &[Field] = &[
     int("frame", "Frame", 0, fieldcraft_io::external::MAX_FRAMES as i64 - 1).help("Frame index, starting at zero."),
     choice("association", "Field location", &[("point", "Points"), ("cell", "Cells")]).help("Where the selected values are stored."),

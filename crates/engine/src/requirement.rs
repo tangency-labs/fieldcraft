@@ -267,7 +267,7 @@ impl Requirement {
             Requirement::Step => "a step",
             Requirement::ActiveStep => "every static step with its boundary conditions and loads active",
             Requirement::Result => "a solved step",
-            Requirement::ExternalResults => "imported VTU results",
+            Requirement::ExternalResults => "imported external results",
             Requirement::AnimationSource => "a solved step or an imported time series",
             Requirement::ResultsShown => "results on the display",
             Requirement::FluidResult => "a solved fluid step",
