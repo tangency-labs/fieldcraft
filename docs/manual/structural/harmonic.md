@@ -125,8 +125,22 @@ deformed shape at phase 0); the contour fields `amplitude`, `amplitude_x`/`y`/`z
 (radians) and `displacement_imag_x`/`y`/`z` show the rest. `results.frame` picks a frequency by
 `frame` (from 0); `results.xy` plots a node's field against frequency, a frequency response;
 `solve.probe` with `frame` gives X, Y, the amplitudes and phases at nodes and reference points.
-The result is saved with the model (results encoding MCRSLT10 and later). `results.export.vtu` refuses
-harmonic results for now.
+The result is saved with the model (results encoding MCRSLT10 and later). `results.export.vtu` writes
+one frequency, named by `frame`, to a `.vtu`:
+
+| Array | Where | Meaning |
+|---|---|---|
+| `displacement_real`, `displacement_imag` | points, 3 components | X and Y of U = X + iY along the global X, Y and Z, in the display length (named in the file's units comment) |
+| `node_label`, `has_result` | points | the node, and 0 where the step has no value (written as 0) |
+| `frequency_hz` | field data | the frequency in Hz |
+| `phasor_sign` | field data | +1: the motion is u(t) = Re(U e^{+iωt}) = X cos ωt − Y sin ωt |
+| `phasor_peak` | field data | 1: \|U\| is the peak of the motion, not its RMS |
+
+So U = 3 + 4i has amplitude 5 and phase 53.13°, and is 3 at t = 0 and −4 a quarter period later. The
+file has no time, and a `.pvd` series is refused because it would give the frequencies as times. The
+reply lists in `omitted` what the step has beside this (`rotation`, `reference_points`).
+`results.import.vtu` reads both arrays back as point vectors; it does not read the field data, so note
+the frequency and the sign when you import the file.
 
 ## Verification
 
@@ -157,7 +171,8 @@ harmonic results for now.
 - No frequency-dependent material damping or modal damping; η applies to the whole stiffness.
 - Static frames and snapshots show the real part X (at phase 0); live animation sweeps the full
   harmonic cycle `X cos ωt − Y sin ωt` (incorporating phase), whereas `results.frame` captures phase 0.
-- Results are not written to VTU files yet; the Abaqus, LS-DYNA and Nastran writers refuse
+- A VTU file holds one frequency, without rotations and reference points, and importing it keeps the
+  two parts but not the frequency; the Abaqus, LS-DYNA and Nastran writers refuse
   harmonic steps.
 
 ## Implementation

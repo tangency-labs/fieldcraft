@@ -74,7 +74,7 @@ pub const REACTIONS: CommandSpec = CommandSpec {
 pub const EXPORT_VTU: CommandSpec = CommandSpec {
     id: "results.export.vtu",
     label: "Export VTU",
-    params: r#"{"step": "Load", "path": "out.vtu" | "out.vti" | "out.pvd", "mode": 1, "frames": "all|last", "encoding": "ascii|binary", "slice": false} — writes a solved step as VTK XML unstructured grids for ParaView: the mesh (points in node label order, cells in element label order, arrays `node_label` and `element_label`), the step's nodal fields as point data and per-element fields as cell data. Static: displacement, rotation (with shells or beams), reaction, stress (6 components in VTK order XX, YY, ZZ, XY, YZ, XZ), von_mises, temperature (coupled steps); nonlinear static: displacement per frame, with stress and von_mises when the step's `output` requests stress and, with a plastic material, plastic_strain (the equivalent plastic strain averaged at the nodes over the plastic elements) and cell plastic_strain_max (the largest at each element's integration points) when it requests plastic_strain, the final fields on the last; frequency: mode_shape, with mode, frequency and eigenvalue as field data; explicit: displacement and velocity per frame, cell stress, plastic_strain, damage, eroded; heat: temperature per frame, heat_flux on the last. Point array `has_result` is 0 at nodes the step has no values for (written as 0, as are values that are not finite). A `.vtu` path writes one state (the last frame, or `mode`, default 1); a `.pvd` path writes every frame or mode (`frames: "last"` only the last) as `out_0000.vtu`, … beside it and the collection listing each with its time (load factor, mode number). `encoding` ascii (default) or binary (inline base64). Finite-volume steps write their cells (velocity, pressure and vorticity per frame; `.pvd` frames); with `slice: true` the slice `results.slice` shows instead, as triangles with those fields averaged at the nodes and interpolated onto the plane as point data (without the hidden cells; whole when a section view cuts the picture). Fluid steps on a lattice write their grid as VTK image data, a `.vti` path (one frame, the last) or `out_0000.vti`, … beside a `.pvd`, with cell arrays velocity, pressure, solid (1 in cells that are not fluid, where velocity and pressure are 0) and, when the frames have them, temperature, fill and density. Replies {files, bytes, points, cells}"#,
+    params: r#"{"step": "Load", "path": "out.vtu" | "out.vti" | "out.pvd", "mode": 1, "frame": 2, "frames": "all|last", "encoding": "ascii|binary", "slice": false} — writes a solved step as VTK XML unstructured grids for ParaView: the mesh (points in node label order, cells in element label order, arrays `node_label` and `element_label`), the step's nodal fields as point data and per-element fields as cell data. Static: displacement, rotation (with shells or beams), reaction, stress (6 components in VTK order XX, YY, ZZ, XY, YZ, XZ), von_mises, temperature (coupled steps); nonlinear static: displacement per frame, with stress and von_mises when the step's `output` requests stress and, with a plastic material, plastic_strain (the equivalent plastic strain averaged at the nodes over the plastic elements) and cell plastic_strain_max (the largest at each element's integration points) when it requests plastic_strain, the final fields on the last; frequency: mode_shape, with mode, frequency and eigenvalue as field data; explicit: displacement and velocity per frame, cell stress, plastic_strain, damage, eroded; heat: temperature per frame, heat_flux on the last; harmonic: one frequency, named by `frame` (from 0; required), in a `.vtu` only: displacement_real and displacement_imag, the parts X and Y of U = X + iY with u(t) = Re(U exp(+iωt)), and the field data frequency_hz, phasor_sign (+1) and phasor_peak (1: peak amplitudes, not RMS), with what the step has beside them listed in `omitted`. Point array `has_result` is 0 at nodes the step has no values for (written as 0, as are values that are not finite). A `.vtu` path writes one state (the last frame, or `mode`, default 1); a `.pvd` path writes every frame or mode (`frames: "last"` only the last) as `out_0000.vtu`, … beside it and the collection listing each with its time (load factor, mode number). `encoding` ascii (default) or binary (inline base64). Finite-volume steps write their cells (velocity, pressure and vorticity per frame; `.pvd` frames); with `slice: true` the slice `results.slice` shows instead, as triangles with those fields averaged at the nodes and interpolated onto the plane as point data (without the hidden cells; whole when a section view cuts the picture). Fluid steps on a lattice write their grid as VTK image data, a `.vti` path (one frame, the last) or `out_0000.vti`, … beside a `.pvd`, with cell arrays velocity, pressure, solid (1 in cells that are not fluid, where velocity and pressure are 0) and, when the frames have them, temperature, fill and density. Replies {files, bytes, points, cells}"#,
     form: Some(super::forms::EXPORT_VTU),
     kind: CommandKind::Session,
     requires: &[Requirement::Result],
@@ -1183,6 +1183,7 @@ fn export_vtu(s: &mut Session, p: &Value) -> Result<Value> {
     use fieldcraft_io::vtk::{self, Encoding};
     let step = step_for(s, p, Want::Mesh("results.export.vtu"))?;
     let mode: Option<usize> = opt(p, "mode")?;
+    let frame: Option<usize> = opt(p, "frame")?;
     let last_only = match opt::<String>(p, "frames")?.as_deref() {
         None | Some("all") => false,
         Some("last") => true,
@@ -1227,10 +1228,25 @@ fn export_vtu(s: &mut Session, p: &Value) -> Result<Value> {
     if mode.is_some() && r.kind().modal().is_none() {
         return Err(EngineError::invalid("mode", "is for frequency and buckling steps"));
     }
+    if frame.is_some() && !matches!(r.kind(), Kind::Harmonic(_)) {
+        return Err(EngineError::invalid("frame", "is for harmonic steps; other steps write their last frame, or every one in a .pvd"));
+    }
     let states: Vec<State> = match r.kind() {
         Kind::Fluid(f) => frames(f.frames.len(), "frames")?,
         Kind::Cavity(_) => return Err(EngineError::Params("cavity results are not written to VTU files yet".into())),
-        Kind::Harmonic(_) => return Err(EngineError::Params("harmonic results are not written to VTU files yet".into())),
+        Kind::Harmonic(h) => {
+            if series {
+                return Err(EngineError::invalid(
+                    "path",
+                    "must end in .vtu for a harmonic step: a series would give its frequencies as times (write one frequency per file with `frame`)",
+                ));
+            }
+            let k = frame.ok_or_else(|| EngineError::param("frame", crate::schema::ProblemKind::Required))?;
+            if k >= h.frames.len() {
+                return Err(EngineError::invalid("frame", format!("must be from 0 to {}", h.frames.len().saturating_sub(1))));
+            }
+            vec![State::Frame(k)]
+        }
         Kind::Magnetostatic(_) => return Err(EngineError::Params("magnetostatic results are not written to VTU files yet".into())),
         Kind::Driven(d) => return Err(crate::results::no_nodal_field(&d.step)),
         Kind::Static(st) => match &st.nonlinear {
@@ -1375,7 +1391,14 @@ fn export_vtu(s: &mut Session, p: &Value) -> Result<Value> {
         bytes = sample.1.len() as u64;
     }
     files.push(path.clone());
-    Ok(json!({"files": files, "bytes": bytes, "points": points, "cells": cells, "units": display.label(), "display_units": display.label()}))
+    let mut reply =
+        json!({"files": files, "bytes": bytes, "points": points, "cells": cells, "units": display.label(), "display_units": display.label()});
+    if let Kind::Harmonic(h) = r.kind() {
+        let rotations = h.frames.iter().any(|f| !f.rotation.is_empty());
+        let omitted = [(rotations, "rotation"), (!h.reference_points.is_empty(), "reference_points")];
+        reply["omitted"] = omitted.iter().filter(|(has, _)| *has).map(|(_, what)| json!(what)).collect();
+    }
+    Ok(reply)
 }
 
 /// A stress (xx, yy, zz, xy, xz, yz) in VTK's symmetric tensor order (XX, YY, ZZ, XY, YZ, XZ).
@@ -1424,7 +1447,7 @@ fn vtu_fields(
     let heat = matches!(r.kind(), Kind::Heat(_));
     let mut add = |name: &str, location: Location, components: usize, mut values: Vec<f64>, integer: bool| {
         let unit = match name {
-            "displacement" => Unit::Of(Q::Length),
+            "displacement" | "displacement_real" | "displacement_imag" => Unit::Of(Q::Length),
             "rotation" => Unit::Of(Q::Angle),
             "reaction" if heat => Unit::Of(Q::Power),
             "reaction" => Unit::Of(Q::Force),
@@ -1551,6 +1574,15 @@ fn vtu_fields(
             let time = crate::results::shown(Q::Time, f.time, display);
             data.push(("time", time));
             time
+        }
+        (Kind::Harmonic(h), State::Frame(k)) => {
+            let Some(f) = h.frames.get(k) else { return (0.0, fields, data, units) };
+            add("displacement_real", point, 3, spread(nodes, &h.nodes, &f.displacement), false);
+            add("displacement_imag", point, 3, spread(nodes, &h.nodes, &f.displacement_imag), false);
+            // In hertz whatever the display system: the name says so, and it is no time.
+            data.extend([("frequency_hz", f.frequency), ("phasor_sign", 1.0), ("phasor_peak", 1.0)]);
+            units.push(("frequency_hz".to_string(), "Hz".to_string()));
+            0.0
         }
         (Kind::Heat(h), State::Frame(k)) => {
             let time = crate::results::shown(Q::Time, h.times.get(k).copied().unwrap_or(0.0), display);
@@ -1939,6 +1971,87 @@ mod tests {
 
     /// A buckling mode's eigenvalue is the dimensionless load factor: written as `load_factor`
     /// as it is, with no unit and no frequency; a frequency mode keeps `frequency` and `eigenvalue`.
+    /// #1979: U = 3 + 4i mm on one node: amplitude 5 mm, phase 53.130102°, 3 mm at t = 0 and −4 mm
+    /// a quarter period later, from what an independent reading of the file gives.
+    #[test]
+    fn a_harmonic_displacement_keeps_its_phase_and_frequency_in_a_file() {
+        use fieldcraft_solver::{HarmonicFrame, HarmonicResult};
+        let display = fieldcraft_model::DisplaySystem::default();
+        let frame = |frequency: f64, scale: f64| HarmonicFrame {
+            frequency,
+            displacement: vec![[0.0; 3], [0.003 * scale, 0.0, 0.0]],
+            displacement_imag: vec![[0.0; 3], [0.004 * scale, 0.0, 0.0]],
+            rotation: Vec::new(),
+            rotation_imag: Vec::new(),
+            point_motion: Vec::new(),
+            point_motion_imag: Vec::new(),
+        };
+        let result = crate::StepResult::Implicit(fieldcraft_solver::StepResult::Harmonic(HarmonicResult {
+            step: "Shake".into(),
+            nodes: vec![4, 9],
+            reference_points: Vec::new(),
+            frames: vec![frame(20.0, 1.0), frame(10.0, 2.0)],
+            stats: Default::default(),
+            warnings: Vec::new(),
+        }));
+        // Node 7 has no result.
+        for (k, frequency, scale) in [(0, 20.0, 1.0), (1, 10.0, 2.0)] {
+            let (_, fields, data, units) = vtu_fields(&result, State::Frame(k), &[4, 7, 9], &[], &display);
+            let field = |name: &str| fields.iter().find(|f| f.name == name).unwrap().values.clone();
+            assert_eq!(field("has_result"), [1.0, 0.0, 1.0]);
+            let (re, im) = (field("displacement_real"), field("displacement_imag"));
+            assert!(re[..6].iter().chain(&im[..6]).all(|v| *v == 0.0), "zero amplitude stays zero");
+            let (x, y) = (re[6] / scale, im[6] / scale);
+            assert!((x.hypot(y) - 5.0).abs() < 1e-12 && (y.atan2(x).to_degrees() - 53.130_102_354).abs() < 1e-8, "{x} {y}");
+            // u(t) = X cos ωt − Y sin ωt.
+            let at = |cycle: f64| x * (std::f64::consts::TAU * cycle).cos() - y * (std::f64::consts::TAU * cycle).sin();
+            assert!((at(0.0) - 3.0).abs() < 1e-12 && (at(0.25) + 4.0).abs() < 1e-12);
+            assert_eq!(data, [("frequency_hz", frequency), ("phasor_sign", 1.0), ("phasor_peak", 1.0)]);
+            assert!(units.contains(&("displacement_imag".into(), "mm".into())) && units.contains(&("frequency_hz".into(), "Hz".into())));
+        }
+    }
+
+    /// The written file against the probe, and the imported arrays after a save and reopening.
+    #[test]
+    fn export_vtu_writes_one_frequency_of_a_harmonic_step() {
+        let dir = scratch("harmonic");
+        let file = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        let mut s = Session::default();
+        crate::cmd::file::tests::shaken_cantilever(&mut s);
+        s.execute("solve.harmonic", &json!({"step": "Shake"})).unwrap();
+        for bad in [
+            json!({"path": file("a.vtu")}),
+            json!({"path": file("a.vtu"), "frame": 5}),
+            json!({"path": file("a.vtu"), "frame": 1, "mode": 1}),
+            json!({"path": file("a.pvd"), "frame": 1}),
+        ] {
+            let mut p = bad;
+            p["step"] = json!("Shake");
+            assert!(s.execute("results.export.vtu", &p).is_err(), "{p}");
+        }
+        s.execute("solve.static", &json!({"step": "Bend"})).unwrap();
+        assert!(s.execute("results.export.vtu", &json!({"step": "Bend", "path": file("a.vtu"), "frame": 0})).is_err());
+
+        let out = file("shake.vtu");
+        let reply = s.execute("results.export.vtu", &json!({"step": "Shake", "path": out, "frame": 1})).unwrap();
+        assert_eq!(reply["omitted"], json!([]), "{reply}");
+        let xml = std::fs::read_to_string(&out).unwrap();
+        let probe = s.execute("solve.probe", &json!({"step": "Shake", "nodes": [11], "frame": 1})).unwrap();
+        assert!((vtu_array(&xml, "frequency_hz")[0] / probe["frequency"].as_f64().unwrap() - 1.0).abs() < 1e-12, "{probe}");
+        let amplitude = probe["nodes"][0]["amplitude"][2].as_f64().unwrap();
+        let phase = probe["nodes"][0]["phase"][2].as_f64().unwrap();
+
+        s.execute("results.import.vtu", &json!({"path": out, "unit": "mm"})).unwrap();
+        s.execute("file.save_as", &json!({"path": file("shake.fieldcraft")})).unwrap();
+        let mut t = Session::default();
+        t.execute("file.open", &json!({"path": file("shake.fieldcraft")})).unwrap();
+        let points = &t.external_results().unwrap().frames[0].point_data;
+        let at = points["node_label"].values.iter().position(|l| *l == 11.0).unwrap();
+        let (x, y) = (points["displacement_real"].values[3 * at + 2], points["displacement_imag"].values[3 * at + 2]);
+        assert!((x.hypot(y) / amplitude - 1.0).abs() < 1e-12 && (y.atan2(x) - phase).abs() < 1e-12, "{x} + {y}i: {probe}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn export_vtu_writes_a_buckling_mode_with_its_load_factor() {
         let dir = scratch("buckling");

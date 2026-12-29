@@ -4875,6 +4875,7 @@ pub const EXPORT_VTU: &[Field] = &[
         .req(),
     SOLVED,
     int("mode", "Mode", 1, 1_000_000).help("Frequency steps: the mode to write; every mode in a .pvd when empty.").hint("all (.pvd) or 1"),
+    int("frame", "Frequency", 0, 1_000_000_000).help("Harmonic steps: the frequency to write, counted from 0 in the sweep. They need one."),
     choice("frames", "Frames", &[("all", "Every frame"), ("last", "The last frame")])
         .help("A .pvd series: every frame or only the last.")
         .def("\"all\""),
