@@ -131,7 +131,7 @@ use fieldcraft_fem::constitutive::MaterialModel;
 use fieldcraft_fem::dense::Matrix;
 use fieldcraft_fem::element::{Extrapolation, ThermalStrain, extrapolation};
 use fieldcraft_fem::finite::{Kinematics, Temperature};
-use fieldcraft_fem::plane::GENERALIZED_DOFS;
+use fieldcraft_fem::plane::{GENERALIZED_DOFS, Theory};
 use fieldcraft_fem::quadrature::Rule;
 use fieldcraft_fem::{DofKind, DofLayout, DofSet, ElementType, PointStress, face, von_mises};
 use fieldcraft_model::fluid_zones::curve_value;
@@ -1542,6 +1542,16 @@ fn check_supported(
     for e in &mesh.elements {
         if !settings.nonlinear_geometry && e.hyperelastic.is_some() {
             return Err(at(format!("a hyperelastic material without nonlinear geometry (element {})", e.label)));
+        }
+        if let (Some(theory), Some(h)) = (&e.theory, &e.hyperelastic)
+            && h.fibres().iter().any(Option::is_some)
+        {
+            if matches!(theory, Theory::PlaneStress { .. }) {
+                return Err(at(format!("fibre-reinforced materials in plane stress (element {})", e.label)));
+            }
+            if !h.mirrors_about_xy() {
+                return Err(at(format!("fibres that leave a 2D model's plane without a second family as their mirror image (element {})", e.label)));
+            }
         }
     }
     if let Some(name) = step.loads.iter().find(|n| matches!(model.load(n), Some(Load::Centrifugal { .. }))) {

@@ -270,9 +270,25 @@ const HYPERELASTIC: Field = variants(
                 .help("The stretch, above 1, at which a molecular chain is fully extended.")
                 .req()],
         ),
+        variant(
+            "holzapfel",
+            "Holzapfel–Gasser–Ogden (tissue)",
+            &[
+                above_zero("k1", "Fibre stiffness k1", D::Stress).help("The stiffness of a family of collagen fibres at small stretch.").req(),
+                num("k2", "Fibre exponent k2", D::None).help("How fast the fibres stiffen with stretch; zero or more.").req(),
+                range("dispersion", "Dispersion", D::None, 0.0, 1.0 / 3.0)
+                    .help("How the fibres spread about their direction: 0 all along it, 1/3 none preferred.")
+                    .def("0"),
+                xyz("fibre", "Fibre direction", D::None)
+                    .help("The fibres' direction before loading, in the global axes, of any length.")
+                    .req()
+                    .def("[1, 0, 0]"),
+                xyz("second_fibre", "Second family", D::None).help("The direction of a second family of fibres; none when empty."),
+            ],
+        ),
     ],
 )
-.help("A large-strain rubber model (nonlinear steps), built on the isotropic constants.")
+.help("A large-strain rubber or soft-tissue model (nonlinear steps), built on the isotropic constants.")
 .hint("large strain in nonlinear steps, from the isotropic constants");
 
 /// The material axes 1, 2, 3 (the global X, Y, Z until material orientations land).
@@ -5528,6 +5544,39 @@ mod tests {
         ] {
             assert!(give(&mut s, "model.material.create", "Refused", hyper.clone()).is_err(), "{hyper}");
             assert!(s.model.material("Refused").is_none(), "{hyper}");
+        }
+    }
+
+    /// A tissue is made and edited by commands: a stiffness typed in a unit is stored in Pa, and
+    /// constants out of range or a zero fibre direction make no material.
+    #[test]
+    fn a_fibre_tissue_is_made_and_edited_by_commands() {
+        use fieldcraft_model::Hyperelastic;
+        let mut s = Session::default();
+        let elastic = json!({"type": "isotropic", "young": "1 MPa", "poisson": 0.49});
+        let artery = json!({"type": "holzapfel", "k1": "1 MPa", "k2": 10, "dispersion": 0.1, "fibre": [0, 1, 0], "second_fibre": [0, -1, 0]});
+        s.execute("model.material.create", &json!({"name": "Artery", "elastic": elastic, "hyperelastic": artery})).unwrap();
+        match s.model.material("Artery").unwrap().hyperelastic {
+            Some(Hyperelastic::Holzapfel { k1, k2, dispersion, second_fibre, .. }) => {
+                assert!((k1 - 1.0e6).abs() < 1e-6, "{k1}");
+                assert!(k2 == 10.0 && dispersion == 0.1 && second_fibre == Some([0.0, -1.0, 0.0]));
+            }
+            other => panic!("{other:?}"),
+        }
+        // Edited: the second family goes, the stiffness is the new one.
+        let edited = json!({"type": "holzapfel", "k1": "2 MPa", "k2": 10, "fibre": [0, 1, 0]});
+        s.execute("model.material.edit", &json!({"name": "Artery", "elastic": elastic, "hyperelastic": edited})).unwrap();
+        match s.model.material("Artery").unwrap().hyperelastic {
+            Some(Hyperelastic::Holzapfel { k1, second_fibre, .. }) => assert!((k1 - 2.0e6).abs() < 1e-6 && second_fibre.is_none(), "{k1}"),
+            other => panic!("{other:?}"),
+        }
+        let refused = [
+            ("Loose", json!({"type": "holzapfel", "k1": "-1 MPa", "k2": 10, "fibre": [0, 1, 0]})),
+            ("Nofibre", json!({"type": "holzapfel", "k1": "1 MPa", "k2": 10, "fibre": [0, 0, 0]})),
+        ];
+        for (name, hyper) in refused {
+            assert!(s.execute("model.material.create", &json!({"name": name, "elastic": elastic, "hyperelastic": hyper})).is_err(), "{name}");
+            assert!(s.model.material(name).is_none(), "{name}");
         }
     }
 }

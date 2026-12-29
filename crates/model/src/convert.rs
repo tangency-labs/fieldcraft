@@ -57,6 +57,8 @@ impl Quantities for Material {
             // A chain's limit is a ratio of lengths.
             Some(Hyperelastic::NeoHookean {} | Hyperelastic::Gent { .. } | Hyperelastic::ArrudaBoyce { .. }) | None => {}
             Some(Hyperelastic::MooneyRivlin { c01 }) => f(Q::Pressure, c01),
+            // The exponent, the dispersion and the directions are ratios.
+            Some(Hyperelastic::Holzapfel { k1, .. }) => f(Q::Pressure, k1),
             Some(Hyperelastic::Yeoh { c20, c30 }) => {
                 f(Q::Pressure, c20);
                 f(Q::Pressure, c30);

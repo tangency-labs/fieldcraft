@@ -115,6 +115,38 @@ pub enum Hyperelastic {
     /// W = μ₀ Σ aᵢ λ_m^(2−2i) (Ī₁ⁱ − 3ⁱ) + κ/2 (J − 1)² ([`Self::arruda_boyce`]). `locking_stretch` is
     /// λ_m > 1, the stretch at which a chain is fully extended (√N of N rigid links).
     ArrudaBoyce { locking_stretch: f64 },
+    /// Holzapfel–Gasser–Ogden, soft tissue with one or two families of collagen fibres (G. A.
+    /// Holzapfel, T. C. Gasser, R. W. Ogden, *A new constitutive framework for arterial wall
+    /// mechanics and a comparative study of material models*, J. Elasticity 61:1–48, 2000), with
+    /// the dispersion of T. C. Gasser, R. W. Ogden, G. A. Holzapfel, *Hyperelastic modelling of
+    /// arterial layers with distributed collagen fibre orientations*, J. R. Soc. Interface
+    /// 3(6):15–35, 2006, decoupled:
+    /// W = μ/2 (Ī₁ − 3) + Σ k₁/(2k₂) (exp(k₂ ⟨Eᵢ⟩²) − 1) + κ/2 (J − 1)² with the fibre strain
+    /// Eᵢ = κ_d (Ī₁ − 3) + (1 − 3κ_d)(Ī₄ᵢ − 1), Ī₄ᵢ = J^(−2/3) |F aᵢ|². Fibres carry tension only
+    /// (⟨E⟩ = max(E, 0)). `k1` > 0 is a stress, `k2` ≥ 0 a number, `dispersion` κ_d from 0 (all
+    /// fibres along a) to 1/3 (no preferred direction).
+    Holzapfel {
+        k1: f64,
+        k2: f64,
+        #[serde(default)]
+        dispersion: f64,
+        /// The direction of the fibres before loading, in the global axes, of any length.
+        fibre: [f64; 3],
+        /// The second family's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        second_fibre: Option<[f64; 3]>,
+    },
+}
+
+/// `v` over its length; `None` when it is zero or not finite.
+fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
+    let largest = v.iter().fold(0.0f64, |m, c| m.max(c.abs()));
+    if !(largest > 0.0 && v.iter().all(|c| c.is_finite())) {
+        return None;
+    }
+    let s = v.map(|c| c / largest);
+    let length = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt();
+    Some(s.map(|c| c / length))
 }
 
 impl Hyperelastic {
@@ -132,6 +164,30 @@ impl Hyperelastic {
             Hyperelastic::Yeoh { .. } => "Yeoh",
             Hyperelastic::Gent { .. } => "Gent",
             Hyperelastic::ArrudaBoyce { .. } => "Arruda–Boyce",
+            Hyperelastic::Holzapfel { .. } => "Holzapfel–Gasser–Ogden",
+        }
+    }
+
+    /// The unit directions of the fibre families, none for an isotropic model.
+    pub fn fibres(&self) -> [Option<[f64; 3]>; 2] {
+        match *self {
+            Hyperelastic::Holzapfel { fibre, second_fibre, .. } => [unit(fibre), second_fibre.and_then(unit)],
+            _ => [None, None],
+        }
+    }
+
+    /// Whether the material mirrors about the XY plane, as a 2D element's motion does: each fibre
+    /// lies in the plane or along Z, or the two families are each other's mirror images.
+    pub fn mirrors_about_xy(&self) -> bool {
+        /// Components of unit vectors closer than this are equal.
+        const SAME: f64 = 1e-9; // unit-factors: a tolerance on direction cosines
+        // In the plane (no Z component), or along Z (no X or Y component, a unit vector).
+        let alone = |a: [f64; 3]| a[2].abs() <= SAME || libm::hypot(a[0], a[1]) <= SAME;
+        match self.fibres() {
+            [Some(a), Some(b)] if !(alone(a) && alone(b)) => {
+                [1.0_f64, -1.0].iter().any(|s| (a[0] - s * b[0]).abs() <= SAME && (a[1] - s * b[1]).abs() <= SAME && (a[2] + s * b[2]).abs() <= SAME)
+            }
+            [a, b] => a.is_none_or(alone) && b.is_none_or(alone),
         }
     }
 
@@ -155,10 +211,10 @@ impl Hyperelastic {
 
     /// The polynomial constants (C₁₀, C₀₁, C₂₀, C₃₀) for the shear modulus μ: the whole energy of the
     /// neo-Hookean, Mooney–Rivlin and Yeoh models, and the expansion to third order in Ī₁ − 3 of the
-    /// Gent and Arruda–Boyce ones.
+    /// Gent and Arruda–Boyce ones; the matrix's alone for the Holzapfel–Gasser–Ogden one.
     pub fn constants(&self, shear: f64) -> [f64; 4] {
         match *self {
-            Hyperelastic::NeoHookean {} => [shear / 2.0, 0.0, 0.0, 0.0],
+            Hyperelastic::NeoHookean {} | Hyperelastic::Holzapfel { .. } => [shear / 2.0, 0.0, 0.0, 0.0],
             Hyperelastic::MooneyRivlin { c01 } => [shear / 2.0 - c01, c01, 0.0, 0.0],
             Hyperelastic::Yeoh { c20, c30 } => [shear / 2.0, 0.0, c20, c30],
             Hyperelastic::Gent { limit } => [shear / 2.0, 0.0, shear / (4.0 * limit), shear / (6.0 * limit * limit)],
@@ -196,6 +252,22 @@ impl Hyperelastic {
                     return Err(Error::Invalid(format!(
                         "the Gent limit J_m = {limit} is too small for the shear modulus μ = {shear}: its constants overflow"
                     )));
+                }
+            }
+            Hyperelastic::Holzapfel { k1, k2, dispersion, fibre, second_fibre } => {
+                if !(k1 > 0.0 && k1.is_finite()) {
+                    return Err(Error::Invalid(format!("the fibre stiffness k1 = {k1} must be a positive stress")));
+                }
+                if !(k2 >= 0.0 && k2.is_finite()) {
+                    return Err(Error::Invalid(format!("the fibre exponent k2 = {k2} must be zero or more")));
+                }
+                if !(0.0..=1.0 / 3.0).contains(&dispersion) {
+                    return Err(Error::Invalid(format!(
+                        "the fibre dispersion {dispersion} must be from 0 (all along the fibre direction) to 1/3 (no preferred direction)"
+                    )));
+                }
+                if unit(fibre).is_none() || second_fibre.is_some_and(|b| unit(b).is_none()) {
+                    return Err(Error::Invalid("a fibre direction must be a finite vector other than zero".into()));
                 }
             }
             Hyperelastic::ArrudaBoyce { locking_stretch } => {
@@ -1415,6 +1487,33 @@ mod tests {
         let no_heat = Material { thermal: Some(Thermal { specific_heat: None, ..m.thermal.unwrap() }), ..m.clone() };
         assert!(no_heat.validate().is_err(), "needs a specific heat");
         assert!(serde_json::from_value::<Material>(serde_json::json!({"density": 1, "phase_change": {"latent_heat": 1}})).is_err());
+    }
+
+    /// Fibres need a stiffness and a direction, and a 2D model their mirror images.
+    #[test]
+    fn fibres_have_a_direction_and_mirror_in_2d() {
+        let of = |v: serde_json::Value| serde_json::from_value::<Hyperelastic>(v).unwrap();
+        let one = of(serde_json::json!({"type": "holzapfel", "k1": 2.0, "k2": 0.8, "fibre": [3, 4, 0]}));
+        assert!(one.validate(1.0).is_ok() && one.mirrors_about_xy());
+        assert_eq!(one.fibres(), [Some([0.6, 0.8, 0.0]), None]);
+        assert_eq!(serde_json::to_value(one).unwrap().get("second_fibre"), None);
+        let pair = |a: [f64; 3], b: [f64; 3]| Hyperelastic::Holzapfel { k1: 2.0, k2: 0.8, dispersion: 0.1, fibre: a, second_fibre: Some(b) };
+        assert!(pair([0.0, 1.0, 2.0], [0.0, -2.0, 4.0]).mirrors_about_xy());
+        assert!(pair([1.0, 0.0, 0.0], [0.0, 0.0, -5.0]).mirrors_about_xy());
+        assert!(!pair([0.0, 1.0, 2.0], [0.0, 1.0, 3.0]).mirrors_about_xy());
+        assert!(!pair([0.0, 1.0, 2.0], [1.0, 0.0, 0.0]).mirrors_about_xy());
+        for (k1, k2, dispersion, fibre) in [
+            (0.0, 1.0, 0.0, [1.0, 0.0, 0.0]),
+            (f64::NAN, 1.0, 0.0, [1.0, 0.0, 0.0]),
+            (1.0, -1.0, 0.0, [1.0, 0.0, 0.0]),
+            (1.0, 1.0, 0.4, [1.0, 0.0, 0.0]),
+            (1.0, 1.0, -0.1, [1.0, 0.0, 0.0]),
+            (1.0, 1.0, 0.0, [0.0; 3]),
+            (1.0, 1.0, 0.0, [f64::INFINITY, 0.0, 0.0]),
+        ] {
+            let bad = Hyperelastic::Holzapfel { k1, k2, dispersion, fibre, second_fibre: None };
+            assert!(bad.validate(1.0).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
