@@ -597,6 +597,17 @@ impl Builder<'_> {
             }
             dofs &= 0b000_111;
         }
+        // An antisymmetry plane shows the two directions it holds in the plane.
+        if matches!(bc, BoundaryCondition::Antisymmetry { .. }) {
+            if let Some(held) = bc.inclined_axes() {
+                for t in held.translations.into_iter().filter_map(|t| Vec3::from(t).normalized()) {
+                    let (spots, total) = self.spots(bc.target());
+                    self.group(owner, Shape::Support(t), spots, Vec::new(), total, 2.4);
+                }
+                return;
+            }
+            dofs &= 0b000_111;
+        }
         if dofs == 0 {
             return;
         }
@@ -1546,6 +1557,13 @@ mod tests {
         assert_eq!(s.lines.len(), 6);
         let n = Vec3::new(1.0, 1.0, 0.0).normalized().unwrap();
         assert_eq!(near(&bases(&s, Vec3::ZERO), -n * u), 2);
+        // Antisymmetry about the same planes shows the two directions in each.
+        let s = beam(BoundaryCondition::Antisymmetry { target: end(), plane: fieldcraft_model::Symmetry::Y });
+        assert_eq!(s.lines.len(), 2 * 6);
+        assert_eq!(near(&bases(&s, Vec3::ZERO), -Vec3::X * u) + near(&bases(&s, Vec3::ZERO), -Vec3::Z * u), 4);
+        let s = beam(BoundaryCondition::Antisymmetry { target: end(), plane });
+        assert_eq!(s.lines.len(), 2 * 6);
+        assert_eq!(near(&bases(&s, Vec3::ZERO), -n * u), 0);
         // A rotation alone keeps its place behind the node, apart from it.
         let s = beam(BoundaryCondition::Displacement { target: end(), values: [None, None, None, Some(0.0), None, None] });
         assert_eq!(s.lines.len(), 6);

@@ -12,7 +12,7 @@ remote displacements, built on the same constraints, have [a page of their own](
 
 | | |
 |---|---|
-| **Commands** | `model.reference_point.create\|edit\|delete`, `model.coupling.create\|edit\|delete`, `interaction.tie`, `interaction.tie.edit`, `interaction.tie.delete`, `model.boundary_condition.create` (`"type": "symmetry"`), `model.boundary_condition.symmetry`, `model.spring.create\|edit\|delete`, `model.mass.create\|edit\|delete` |
+| **Commands** | `model.reference_point.create\|edit\|delete`, `model.coupling.create\|edit\|delete`, `interaction.tie`, `interaction.tie.edit`, `interaction.tie.delete`, `model.boundary_condition.create` (`"type": "symmetry"`, `"antisymmetry"`), `model.boundary_condition.symmetry`, `model.spring.create\|edit\|delete`, `model.mass.create\|edit\|delete` |
 | **Step procedure** | Couplings, ties: `"static"`, `"frequency"`, `"buckle"`, `"nonlinear_static"` (ties also `"heat_transfer"`, `"coupled_temperature_displacement"`). Symmetry, springs, point masses: the implicit structural steps and `"explicit_dynamic"` (translational only). Dashpots: `"explicit_dynamic"` |
 | **Solver** | `crates/solver` (`constraints`, `tie`, `discrete`), `crates/explicit` (`discrete`, `integrate`); CPU, f64 |
 | **Method** | Master–slave elimination by transformation (Cook, Malkus, Plesha & Witt 2002 §9.2; Abel & Shephard 1979); dual mortar ties (Wohlmuth 2000; Popp et al. 2012); interpolation constraints (Heirman & Desmet 2010) |
@@ -64,17 +64,19 @@ remote displacements, built on the same constraints, have [a page of their own](
 | `main`, `secondary` | face sets | required | Each secondary node follows the main surface under it. |
 | `position_tolerance` | length | half the main element's thickness | How far a secondary node may lie from the main surface and still be tied. |
 
-**Symmetry** (`model.boundary_condition.create`, `"type": "symmetry"`):
+**Symmetry, antisymmetry** (`model.boundary_condition.create`, `"type": "symmetry"` or `"antisymmetry"`):
 
 | Field | Value | Default | Meaning |
 |---|---|---|---|
 | `target` | `{"set"}` \| `{"reference_point"}` | required | The nodes held. |
 | `plane` | `"x"` \| `"y"` \| `"z"` \| `{"normal": [nx, ny, nz]}` | required | The plane's normal; any finite, non-zero vector. |
 
-`model.boundary_condition.symmetry` takes `{"name", "datum", "set"?, "bodies"?}`: a datum plane of
+`model.boundary_condition.symmetry` takes `{"name", "datum", "set"?, "bodies"?, "antisymmetric"?}`: a datum plane of
 any orientation and, unless `set` is given, a new set of the same name holding every face of the
 open design's bodies (or of `bodies`) that lies on the plane within 10⁻⁶ of the body's size, such
-as a partition's cut faces. It reports the plane as `"x"`, `"y"`, `"z"` or its unit normal. Both
+as a partition's cut faces. It reports the plane as `"x"`, `"y"`, `"z"` or its unit normal, and in
+`holds` the unit directions along which it holds `translations` and `rotations`. With
+`"antisymmetric": true` the condition is antisymmetry. Both
 forms are activated in steps with `model.step.activate`.
 
 **Spring or dashpot** (`model.spring.create`):
@@ -257,6 +259,17 @@ two planes, is no conflict; a prescribed motion off the plane is (an error). In 
 an inclined plane removes its nodes' velocity along its normal after the velocity update, from
 their free components (the mass-weighted projection onto the constraint).
 
+**Antisymmetry** is for the half of a symmetric part whose loads change sign in the mirror (a push
+along the normal, a twist about an axis in the plane). The displacement is then minus its mirror
+image: with M = I − 2 n nᵀ, u(Mx) = −M u(x), and a rotation, an axial vector, follows
+θ(Mx) = M θ(x). On the plane, x = Mx, that leaves u along n and θ across n, so the condition holds
+exactly what symmetry leaves free: t₁ · u = 0, t₂ · u = 0 and, at nodes with rotations, n · θ = 0. On
+x = 0 those are u2, u3 and ur1, with u1, ur2 and ur3 free. Any load on a symmetric part is the sum of a
+symmetric and an antisymmetric one, each solved on the half in a step of its own; the two
+conditions about one plane in the same step hold its nodes fixed, which `model.check` warns of.
+Antisymmetry follows from superposition, so it is exact in linear steps only: at large
+displacements an antisymmetric load does not give an antisymmetric motion.
+
 ### Springs, dashpots and point masses
 
 **Implicit.** A point mass adds m_x, m_y, m_z on the node's translations and its inertia tensor J
@@ -325,7 +338,8 @@ and dashpot work in the internal and viscous energies.
 | Kinematic coupling | `*COUPLING` with `*KINEMATIC` | `RBE2` (reference point independent) | `*CONSTRAINED_NODAL_RIGID_BODY`; some degrees of freedom only: refused |
 | Distributing coupling | `*COUPLING` with `*DISTRIBUTING, WEIGHTING METHOD=UNIFORM`, each node's weight on the node-based `*SURFACE` | `RBE3` (one weight group per node, reference point dependent) | `*CONSTRAINED_INTERPOLATION` (one independent node card per node with its weight) |
 | Tie | `*TIE, ADJUST=NO` (secondary first, `POSITION TOLERANCE` when given) | refused | `*CONTACT_TIED_SURFACE_TO_SURFACE` between segment sets |
-| Inclined symmetry plane | `*EQUATION` (model data: refused when active in some steps only) | one `MPC` set per step | `*BOUNDARY_SPC_*_ID` in a `*DEFINE_COORDINATE_SYSTEM` whose x axis is the normal |
+| Inclined symmetry or antisymmetry plane | `*EQUATION` (model data: refused when active in some steps only) | one `MPC` set per step | `*BOUNDARY_SPC_*_ID` in a `*DEFINE_COORDINATE_SYSTEM` whose x axis is the normal |
+| Antisymmetry about a plane normal to X, Y or Z | `*BOUNDARY` with `XASYMM`, `YASYMM` or `ZASYMM`; the degrees of freedom by number (explicit steps are refused on export) | `SPC1` | `*BOUNDARY_SPC_*_ID` |
 | Point mass, rotary inertia | `MASS` / `*MASS`, `ROTARYI` / `*ROTARY INERTIA` | `CONM1` | `*ELEMENT_MASS`, `*ELEMENT_INERTIA` |
 | Spring, dashpot | `SPRING1/2/A`, `DASHPOT1/2/A` | `CELAS2`, `CDAMP2` | `*ELEMENT_DISCRETE` |
 

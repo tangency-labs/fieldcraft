@@ -5,7 +5,9 @@
 //! to R times the displacements of the unturned one (the elements are frame-indifferent), so an
 //! inclined plane is checked against the axis-aligned plane it is the image of; and half of a
 //! part whose mesh is mirror-symmetric about the plane, with the condition and half the load,
-//! solves exactly as the whole does at the nodes they share.
+//! solves exactly as the whole does at the nodes they share. Antisymmetry (#1882: t · u = 0 for the
+//! two directions in the plane, n · θ = 0) is checked the same ways, under loads that change sign in
+//! the mirror.
 
 mod common;
 
@@ -118,6 +120,126 @@ fn a_turned_half_solid_matches_the_axis_aligned_half_and_the_whole() {
             eprintln!("{kind:?}: half with the plane vs whole: displacement {worst:.1e}");
             assert!(worst < 1e-9, "{kind:?}: {worst}");
         }
+    }
+}
+
+/// The cantilever pushed across its mid-plane, along y: a load that changes sign in the mirror, so
+/// the displacement is minus its mirror image. Half of it with the antisymmetry condition on the
+/// plane (solid nodes: the two in-plane translations) moves as the whole does, on the axis-aligned
+/// plane and with everything turned; on the plane only the motion along the normal is left.
+#[test]
+fn an_antisymmetric_half_solid_matches_the_whole_on_any_plane() {
+    let bent = |whole: bool, turn: &[[f64; 3]; 3]| {
+        let n = if whole { [8, 4, 2] } else { [8, 2, 2] };
+        let place = |p: [f64; 3]| [10.0 * p[0], if whole { 2.0 * p[1] - 1.0 } else { p[1] }, p[2]];
+        let mut g = grid(n, ElementKind::Hex20, |p| apply(turn, place(p)));
+        g.define(iso(210e3, 0.3), None, full(), Procedure::Static {});
+        g.fixed("root", |p| near(p[0], 0.0));
+        g.face_set("tip", |p| near(p[0], 1.0));
+        g.load("push", Load::Traction { set: "tip".into(), vector: apply(turn, [0.0, 10.0, 0.0]) });
+        if !whole {
+            g.node_set("mid", |p| near(p[1], 0.0));
+            let plane = Symmetry::from_normal(apply(turn, [0.0, 1.0, 0.0])).unwrap();
+            g.bc("mid", BoundaryCondition::Antisymmetry { target: Target::Set("mid".into()), plane });
+        }
+        let r = solve_static(&g.model, None, &Limits::default()).unwrap();
+        let imbalance = (0..3).map(|c| (r.applied_total[c] + r.reaction_total[c]).abs()).fold(0.0, f64::max);
+        assert!(imbalance < 1e-8 * norm(r.applied_total), "{:?} vs {:?}", r.applied_total, r.reaction_total);
+        let turned_back = |v: [f64; 3]| [0, 1, 2].map(|i| (0..3).map(|j| turn[j][i] * v[j]).sum::<f64>());
+        let at = r.nodes.iter().zip(&r.displacement).map(|(l, u)| (key(turned_back(g.model.nodes()[l].xyz)), turned_back(*u)));
+        at.collect::<BTreeMap<_, _>>()
+    };
+    let (identity, turn) = (rotation([0.0, 0.0, 1.0], 0.0), rotation([1.0, 2.0, 3.0], 0.7));
+    let whole = bent(true, &identity);
+    let size = whole.values().fold(0.0f64, |m, u| m.max(norm(*u)));
+    for (what, turn) in [("axis-aligned", identity), ("turned", turn)] {
+        let half = bent(false, &turn);
+        let worst = half.iter().map(|(x, u)| norm([0, 1, 2].map(|k| u[k] - whole[x][k])) / size).fold(0.0, f64::max);
+        eprintln!("antisymmetric half, {what}: against the whole {worst:.1e} of {size:.3e}");
+        assert!(worst < 1e-9, "{what}: {worst}");
+        for (x, u) in half.iter().filter(|(x, _)| x[1] == 0) {
+            assert!(u[0].abs().max(u[2].abs()) < 1e-12 * size, "{what} {x:?}: {u:?}");
+        }
+        let across = half.iter().filter(|(x, _)| x[1] == 0).fold(0.0f64, |m, (_, u)| m.max(u[1].abs()));
+        assert!(across > 0.5 * size, "{what}: the plane's nodes are free along its normal: {across}");
+    }
+}
+
+/// A shell strip (8 × 8 quad4, 2 × 1, 0.05 thick) clamped at x = 0 and twisted by opposite forces
+/// along Z at the two corners of its end, which change sign in the mirror about its middle y = 0.
+/// Half of it with the antisymmetry condition there (the two in-plane translations and the
+/// rotation about the normal) deflects and turns as the whole does, unturned and turned; on the
+/// plane the rotation about the normal vanishes and the twist, about an axis in the plane, does not.
+#[test]
+fn an_antisymmetric_half_shell_matches_the_whole_on_any_plane() {
+    type Motion = BTreeMap<[i64; 3], ([f64; 3], [f64; 3])>;
+    let twisted = |whole: bool, turn: &[[f64; 3]; 3]| -> Motion {
+        let (nx, first) = (8u32, if whole { -4i32 } else { 0 });
+        let label = |i: u32, j: i32| 1 + i + (nx + 1) * (j - first) as u32;
+        let mut m = Model::default();
+        m.add_material("Mat", Material { elastic: Some(Elastic::Isotropic { young: 1e7, poisson: 0.3 }), ..Material::default() }).unwrap();
+        for j in first..=4 {
+            for i in 0..=nx {
+                m.set_node(label(i, j), apply(turn, [f64::from(i) / 4.0, f64::from(j) / 8.0, 0.0])).unwrap();
+            }
+        }
+        let mut elements = Vec::new();
+        for j in first..4 {
+            for i in 0..nx {
+                let e = elements.len() as u32 + 1;
+                m.set_element(e, ElementKind::Quad4, vec![label(i, j), label(i + 1, j), label(i + 1, j + 1), label(i, j + 1)]).unwrap();
+                elements.push(e);
+            }
+        }
+        m.add_set("strip", Set { elements, ..Set::default() }).unwrap();
+        let kind = SectionKind::Shell { thickness: 0.05, offset: 0.0, points: 5 };
+        let section = Section { set: "strip".into(), material: "Mat".into(), kind, formulation: Formulation::default(), reference_point: None };
+        m.add_section("strip", section).unwrap();
+        m.add_step(Step::new("Step", Procedure::Static {}), None).unwrap();
+        let mut hold = |name: &str, nodes: Vec<u32>, bc: BoundaryCondition| {
+            m.add_set(name, Set { nodes, ..Set::default() }).unwrap();
+            m.add_boundary_condition(name, bc).unwrap();
+            m.set_boundary_condition_active("Step", name, true).unwrap();
+        };
+        hold("root", (first..=4).map(|j| label(0, j)).collect(), BoundaryCondition::Fixed { target: Target::Set("root".into()) });
+        if !whole {
+            let plane = Symmetry::from_normal(apply(turn, [0.0, 1.0, 0.0])).unwrap();
+            let middle = (0..=nx).map(|i| label(i, 0)).collect();
+            hold("mid", middle, BoundaryCondition::Antisymmetry { target: Target::Set("mid".into()), plane });
+        }
+        for (name, j, f) in [("up", 4, 1.0), ("down", -4, -1.0)].into_iter().filter(|c| c.1 >= first) {
+            m.add_set(name, Set { nodes: vec![label(nx, j)], ..Set::default() }).unwrap();
+            let load = Load::Force {
+                target: Target::Set(name.into()),
+                vector: apply(turn, [0.0, 0.0, f]),
+                distribution: fieldcraft_model::Distribution::Total,
+            };
+            m.add_load(name, load).unwrap();
+            m.set_load_active("Step", name, true).unwrap();
+        }
+        let r = solve_static(&m, None, &Limits::default()).unwrap();
+        let back = |v: [f64; 3]| [0, 1, 2].map(|i| (0..3).map(|j| turn[j][i] * v[j]).sum::<f64>());
+        r.nodes.iter().enumerate().map(|(i, l)| (key(back(m.nodes()[l].xyz)), (back(r.displacement[i]), back(r.rotation[i])))).collect()
+    };
+    let (identity, turn) = (rotation([0.0, 0.0, 1.0], 0.0), rotation([1.0, 2.0, 3.0], 0.7));
+    let whole = twisted(true, &identity);
+    let size = whole.values().fold((0.0f64, 0.0f64), |m, (u, t)| (m.0.max(norm(*u)), m.1.max(norm(*t))));
+    for (what, turn) in [("axis-aligned", identity), ("turned", turn)] {
+        let half = twisted(false, &turn);
+        let mut worst = (0.0f64, 0.0f64);
+        for (x, (u, t)) in &half {
+            let (wu, wt) = whole[x];
+            worst.0 = worst.0.max(norm([0, 1, 2].map(|k| u[k] - wu[k])) / size.0);
+            worst.1 = worst.1.max(norm([0, 1, 2].map(|k| t[k] - wt[k])) / size.1);
+        }
+        eprintln!("antisymmetric half shell, {what}: against the whole, displacement {:.1e}, rotation {:.1e}", worst.0, worst.1);
+        assert!(worst.0 < 1e-8 && worst.1 < 1e-8, "{what}: {worst:?}");
+        let middle: Vec<_> = half.iter().filter(|(x, _)| x[1] == 0).map(|(_, m)| *m).collect();
+        assert_eq!(middle.len(), 9);
+        for (u, t) in &middle {
+            assert!(u[0].abs().max(u[2].abs()) < 1e-12 * size.0 && t[1].abs() < 1e-12 * size.1, "{what}: {u:?} {t:?}");
+        }
+        assert!(middle.iter().any(|(_, t)| t[0].abs() > 0.3 * size.1), "{what}: the strip twists about its middle line");
     }
 }
 

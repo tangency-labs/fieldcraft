@@ -196,6 +196,59 @@ fn lsdyna_holds_the_plane_in_a_local_system() {
     assert_eq!(&card[2..], [1.0, 0.0, 0.0, 0.0, 1.0, 1.0]);
 }
 
+/// The plate with antisymmetry (#1882) instead of symmetry about `plane` on the diagonal's nodes.
+fn antisymmetric(plane: Symmetry) -> Model {
+    let mut m = plate(true);
+    m.replace_boundary_condition("sym", BoundaryCondition::Antisymmetry { target: Target::Set("diagonal".into()), plane }).unwrap();
+    m
+}
+
+/// Antisymmetry about the inclined plane: at each free node of it Abaqus gets an equation for each
+/// of the two directions in the plane and one for the rotation about the normal; LS-DYNA holds
+/// the local directions symmetry leaves free.
+#[test]
+fn an_inclined_antisymmetry_plane_holds_the_other_directions() {
+    let m = antisymmetric(Symmetry::from_normal([1.0, -1.0, 0.0]).unwrap());
+    let deck = abaqus::write(&m).unwrap();
+    let lines: Vec<&str> = deck.lines().collect();
+    let mut found = std::collections::BTreeMap::<u32, (usize, usize)>::new();
+    let n = [1.0 / 2f64.sqrt(), -1.0 / 2f64.sqrt(), 0.0];
+    for (i, _) in lines.iter().enumerate().filter(|(_, l)| **l == "*EQUATION") {
+        let f: Vec<&str> = lines[i + 2].split(',').map(str::trim).collect();
+        let mut v = [0.0; 3];
+        let dofs: Vec<u8> = f.chunks(3).map(|t| t[1].parse().unwrap()).collect();
+        for (t, dof) in f.chunks(3).zip(&dofs) {
+            v[usize::from((dof - 1) % 3)] = t[2].parse().unwrap();
+        }
+        let at = found.entry(f[0].parse().unwrap()).or_default();
+        if dofs[0] > 3 {
+            assert!((dot(v, n).abs() - 1.0).abs() < 1e-12, "{v:?}");
+            at.1 += 1;
+        } else {
+            assert!(dot(v, n).abs() < 1e-12, "{v:?}");
+            at.0 += 1;
+        }
+    }
+    // Node 1 is clamped.
+    assert_eq!(found, [(5, (2, 1)), (9, (2, 1))].into());
+
+    let deck = lsdyna::write(&m).unwrap().text;
+    let at = deck.find("*DEFINE_COORDINATE_SYSTEM").unwrap();
+    let spc = deck[at..].find("*BOUNDARY_SPC_SET_ID").unwrap() + at;
+    let card = deck[spc..].lines().skip(2).find(|l| !l.starts_with('$')).unwrap();
+    let card: Vec<f64> = card.as_bytes().chunks(20).map(|c| String::from_utf8_lossy(c).trim().parse().unwrap()).collect();
+    assert_eq!(&card[2..], [0.0, 1.0, 1.0, 1.0, 0.0, 0.0]);
+}
+
+/// About a plane normal to an axis Abaqus names the antisymmetry type.
+#[test]
+fn an_axis_aligned_antisymmetry_plane_is_written_by_its_type() {
+    for (plane, name) in [(Symmetry::X, "XASYMM"), (Symmetry::Y, "YASYMM"), (Symmetry::Z, "ZASYMM")] {
+        let deck = abaqus::write(&antisymmetric(plane)).unwrap();
+        assert!(deck.lines().any(|l| l == format!("diagonal, {name}")) && !deck.contains("*EQUATION"), "{deck}");
+    }
+}
+
 /// Frictionless and cylindrical supports (#980) hold each node along directions of its own; no
 /// writer expresses them yet, so each one refuses them by name rather than dropping them.
 #[test]

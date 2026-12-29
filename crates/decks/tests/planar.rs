@@ -590,6 +590,30 @@ fn inclined_symmetry_at_a_planar_beam_node_has_no_terms_on_rotations_about_x_and
     assert!(components.iter().all(|c| c == "6"), "{components:?}\n{deck}");
 }
 
+/// A plane that leans out of a 2D model holds its nodes in the plane only: they have no motion along Z to relate.
+#[test]
+fn a_plane_leaning_out_of_a_2d_model_relates_no_motion_along_z() {
+    let plane = Symmetry::from_normal([1.0, 0.0, 1.0]).unwrap();
+    let target = || Target::Set("mid".into());
+    for (condition, held) in [
+        (BoundaryCondition::Antisymmetry { target: target(), plane }, vec!["1", "2"]),
+        (BoundaryCondition::Symmetry { target: target(), plane }, vec!["1"]),
+    ] {
+        let mut m = plate(SectionKind::PlaneStress { thickness: 2.0 }, ElementKind::Quad4, Formulation::default());
+        m.add_set("mid", Set { nodes: vec![2], ..Set::default() }).unwrap();
+        m.add_boundary_condition("lean", condition).unwrap();
+        m.set_boundary_condition_active("Load", "lean", true).unwrap();
+        let deck = abaqus::write(&m).unwrap();
+        let lines: Vec<&str> = deck.lines().collect();
+        let mut dofs: Vec<&str> = Vec::new();
+        for i in (0..lines.len()).filter(|i| lines[*i] == "*EQUATION") {
+            dofs.extend(lines[i + 2].split(',').map(str::trim).skip(1).step_by(3));
+        }
+        dofs.sort_unstable();
+        assert_eq!(dofs, held, "{deck}");
+    }
+}
+
 #[test]
 fn axisymmetric_elements_with_twist_in_every_format() {
     let twist = SectionKind::Axisymmetric { twist: true };
@@ -624,6 +648,12 @@ fn axisymmetric_elements_with_twist_in_every_format() {
     for bc in ["still", "mirror"] {
         m.set_boundary_condition_active("Load", bc, true).unwrap();
     }
+    // An inclined antisymmetry plane holds the hoop motion too, which no equation of the node's
+    // displacements says.
+    let mut leaning = m.clone();
+    let plane = Symmetry::from_normal([1.0, 1.0, 0.0]).unwrap();
+    leaning.replace_boundary_condition("mirror", BoundaryCondition::Antisymmetry { target: Target::Set("mid".into()), plane }).unwrap();
+    assert!(unsupported(abaqus::write(&leaning)).contains("inclined antisymmetry plane in an axisymmetric model with twist"));
     let deck = abaqus::write(&m).unwrap();
     let cload: Vec<(&str, f64)> = deck
         .lines()
@@ -754,6 +784,16 @@ fn generalized_plane_strain_in_every_deck() {
     m.set_load_active("Load", "bend", true).unwrap();
     let deck = abaqus::write(&m).unwrap();
     assert!(deck.contains("900, 4, 3.0") && deck.contains("900, 5, -2.0"), "{deck}");
+    // An inclined plane there would hold the stretch and the rotations too.
+    let plane = Symmetry::from_normal([1.0, 1.0, 0.0]).unwrap();
+    let target = || Target::ReferencePoint("RP".into());
+    for bc in [BoundaryCondition::Antisymmetry { target: target(), plane }, BoundaryCondition::Symmetry { target: target(), plane }] {
+        let mut m = generalized(Formulation::default());
+        m.add_boundary_condition("mirror", bc).unwrap();
+        m.set_boundary_condition_active("Load", "mirror", true).unwrap();
+        let why = unsupported(abaqus::write(&m));
+        assert!(why.contains("`mirror`") && why.contains("`RP`, the reference point of a generalized plane strain section"), "{why}");
+    }
     let why = unsupported(nastran::write(&generalized(Formulation::default())));
     assert!(
         why.contains(

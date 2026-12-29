@@ -894,6 +894,17 @@ pub const BOUNDARY_CONDITION: &[Field] = &[
                         .def("\"x\""),
                 ],
             ),
+            variant(
+                "antisymmetry",
+                "Antisymmetry",
+                &[
+                    TARGET,
+                    choice("plane", "Plane normal", &[("x", "X"), ("y", "Y"), ("z", "Z")])
+                        .help("The axis normal to the plane, for loads that change sign in the mirror: the two translations in the plane and the rotation about the axis are held.")
+                        .req()
+                        .def("\"x\""),
+                ],
+            ),
             variant("temperature", "Temperature", &[TARGET, num("value", "Temperature", D::Temperature).help("The prescribed temperature.").req()]),
             variant(
                 "magnetic_potential",
@@ -994,7 +1005,7 @@ pub const BOUNDARY_CONDITION: &[Field] = &[
             ),
         ],
     )
-    .help("What is held: everything fixed, given displacements, a symmetry plane, a temperature, a magnetic potential, a perfect conductor, a conductor, a waveguide port, a lumped port, an absorbing boundary, a matched layer, a frictionless support or a cylindrical support.")
+    .help("What is held: everything fixed, given displacements, a symmetry or antisymmetry plane, a temperature, a magnetic potential, a perfect conductor, a conductor, a waveguide port, a lumped port, an absorbing boundary, a matched layer, a frictionless support or a cylindrical support.")
     .req()
     .def("\"fixed\""),
     reference("amplitude", "Amplitude", C::Amplitude)
@@ -2934,6 +2945,9 @@ pub const SYMMETRY: &[Field] = &[
     reference("datum", "Datum plane", C::DatumPlane).help("The symmetry plane.").req(),
     reference("set", "Set", C::Set).help("The faces on the plane; found from the design when empty.").hint("the faces of the design on the plane"),
     references("bodies", "Bodies", C::Body).help("The bodies cut by the symmetry plane; every body when empty.").hint("every body"),
+    flag("antisymmetric", "Antisymmetric")
+        .help("For loads that change sign in the mirror: holds the two displacements in the plane and the rotation about its normal, instead of the displacement along the normal and the rotations about the axes in the plane.")
+        .def("false"),
 ];
 
 pub const CYCLIC_SYMMETRY_CREATE: &[Field] = &[

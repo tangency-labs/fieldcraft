@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fieldcraft_model::nodal::edge_pressure;
 use fieldcraft_model::units::{DisplaySystem, Preset};
-use fieldcraft_model::{BoundaryCondition, Coupling, CouplingKind, Diagnostic, Load, Model, Resolved, ResolvedDirection};
+use fieldcraft_model::{BoundaryCondition, Coupling, CouplingKind, Diagnostic, Load, Model, Resolved, ResolvedDirection, Section, SectionKind};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum Error {
@@ -296,9 +296,10 @@ const NEGLIGIBLE: f64 = 1e-12; // unit-factors: relative to the row's largest co
 /// the sum of its terms' magnitudes.
 const ON_PLANE: f64 = 1e-9; // unit-factors: relative to the equation's terms
 
-/// The equations of the inclined symmetry conditions `names` (others are skipped), node by node
-/// in label order: n · u = 0 and, at a node in `rotating`, t₁ · θ = 0 and t₂ · θ = 0 for the
-/// plane's in-plane axes ([`fieldcraft_model::Symmetry`]); in a 2D model only the Z component
+/// The equations of the inclined symmetry and antisymmetry conditions `names` (others are
+/// skipped), node by node in label order: n · u = 0 and, at a node in `rotating`, t₁ · θ = 0 and
+/// t₂ · θ = 0 for the plane's in-plane axes ([`fieldcraft_model::Symmetry`]); for antisymmetry
+/// t₁ · u = 0, t₂ · u = 0 and n · θ = 0; in a 2D model only the Z component
 /// of those axes (a node there turns about Z alone). The rows of one node (several planes
 /// meet at an edge) are reduced against each other, so each has a dependent degree of freedom
 /// of its own: the largest coefficient among those `held` says are free. A row of held degrees
@@ -319,16 +320,44 @@ pub(crate) fn symmetry_equations<'a>(
         if !seen.insert(name.as_str()) {
             continue;
         }
-        let Some(BoundaryCondition::Symmetry { target, plane }) = model.boundary_condition(name) else { continue };
-        let (Some(n), Some([t1, t2])) = (plane.inclined(), plane.in_plane()) else { continue };
+        let Some(bc) = model.boundary_condition(name) else { continue };
+        let Some(axes) = bc.inclined_axes() else { continue };
+        // The hoop motion it holds is no displacement of a deck's node (Abaqus turns the node
+        // instead, on 5), so no equation of these degrees of freedom says it.
+        if r.twist && matches!(bc, BoundaryCondition::Antisymmetry { .. }) {
+            problems.insert(format!("boundary condition `{name}`: an inclined antisymmetry plane in an axisymmetric model with twist"));
+            continue;
+        }
+        if r.twist && axes.translations.iter().any(|t| t[2] != 0.0) {
+            problems.insert(format!("boundary condition `{name}`: a symmetry plane leaning out of the section of an axisymmetric model with twist"));
+            continue;
+        }
+        let target = bc.target();
+        // Such a point stretches the section along Z and turns it about X and Y, which the equations of a 2D
+        // model's nodes leave out.
+        let stretches = |s: &Section| matches!(s.kind, SectionKind::GeneralizedPlaneStrain { .. });
+        if let Some(point) = target.reference_point()
+            && model.sections().values().any(|s| stretches(s) && s.reference_point.as_deref() == Some(point))
+        {
+            problems.insert(format!(
+                "boundary condition `{name}`: an inclined symmetry or antisymmetry plane at `{point}`, the reference point of a generalized plane strain section"
+            ));
+            continue;
+        }
         for &node in r.target_nodes(target) {
             let at = rows.entry(node).or_default();
-            at.push((name, [n[0], n[1], n[2], 0.0, 0.0, 0.0]));
+            for t in &axes.translations {
+                // A 2D model's node has no motion along Z: only the rest of the direction holds anything.
+                let t = [t[0], t[1], if planar { 0.0 } else { t[2] }];
+                if t != [0.0; 3] {
+                    at.push((name, [t[0], t[1], t[2], 0.0, 0.0, 0.0]));
+                }
+            }
             if rotating.contains(&node) || target.reference_point().is_some() {
                 // A 2D model's node has no rotation about X or Y (a planar beam's is about Z),
                 // so only the Z component of an in-plane axis holds anything.
                 let keep = |t: [f64; 3]| [0.0, 0.0, 0.0, if planar { 0.0 } else { t[0] }, if planar { 0.0 } else { t[1] }, t[2]];
-                for t in [t1, t2] {
+                for t in axes.rotations.iter().copied() {
                     if keep(t).iter().any(|c| *c != 0.0) {
                         at.push((name, keep(t)));
                     }

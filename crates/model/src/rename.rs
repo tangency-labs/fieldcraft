@@ -177,6 +177,7 @@ impl Model {
                     let (B::Fixed { target }
                     | B::Displacement { target, .. }
                     | B::Symmetry { target, .. }
+                    | B::Antisymmetry { target, .. }
                     | B::Temperature { target, .. }
                     | B::MagneticPotential { target, .. }
                     | B::PerfectConductor { target }

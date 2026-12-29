@@ -164,7 +164,7 @@
 //! displacement of zero is φ = 0 on 5; a non-zero one is refused, since φ differs by node. A
 //! held radial or axial displacement, and a symmetry about X or Y, are the translation alone:
 //! `XSYMM` and `YSYMM` would hold the twist angle as well, so they are never written for a twist
-//! model. A symmetry about an inclined plane is refused. Incompatible modes have no twist
+//! model. An antisymmetry about an inclined plane is refused. Incompatible modes have no twist
 //! element and are refused. The reader does not read CGAX elements.
 //!
 //! `H` marks the hybrid variant. A four-node tetrahedron integrates at one point either way, so
@@ -599,14 +599,15 @@ fn check_expressible(model: &Model) -> Result<()> {
     unsupported(FORMAT, bad)
 }
 
-/// The symmetry conditions on inclined planes some step uses: linear equations rather than held
+/// The symmetry and antisymmetry conditions on inclined planes some step uses: linear equations rather than held
 /// degrees of freedom.
 fn inclined_symmetries(model: &Model) -> BTreeSet<&String> {
     model
         .boundary_conditions()
         .iter()
         .filter(|(n, bc)| {
-            matches!(bc, BoundaryCondition::Symmetry { plane, .. } if plane.axis().is_none()) && !model.boundary_condition_users(n).is_empty()
+            matches!(bc, BoundaryCondition::Symmetry { plane, .. } | BoundaryCondition::Antisymmetry { plane, .. } if plane.axis().is_none())
+                && !model.boundary_condition_users(n).is_empty()
         })
         .map(|(n, _)| n)
         .collect()
@@ -735,6 +736,7 @@ fn discrete_groups<'r>(model: &Model, r: &'r Resolved) -> Result<Vec<DiscreteGro
                 Some(2) => [true, true, false],
                 _ => [false, false, false],
             },
+            BoundaryCondition::Antisymmetry { plane, .. } if !r.twist => [0, 1, 2].map(|k| plane.axis() == Some(k)),
             _ => [false, false, false],
         }
     };
@@ -830,6 +832,26 @@ fn discrete_groups<'r>(model: &Model, r: &'r Resolved) -> Result<Vec<DiscreteGro
         let rounding = 6.0 * (3.0 * (axes as f64 + 2.0) + 7.0) * f64::EPSILON * trace.powi(3);
         det > rounding
     };
+    // The rotations inclined planes hold, by the `*EQUATION`s written for them: model data, so in
+    // every step.
+    let mut inclined_rot: BTreeMap<u32, Vec<[f64; 3]>> = BTreeMap::new();
+    if !r.is_planar() {
+        let rotating = model.rotating_nodes();
+        for bc in inclined_symmetries(model).into_iter().filter_map(|n| model.boundary_condition(n)) {
+            let Some(axes) = bc.inclined_axes() else { continue };
+            for &node in r.target_nodes(bc.target()) {
+                if rotating.contains(&node) || bc.target().reference_point().is_some() {
+                    inclined_rot.entry(node).or_default().extend(&axes.rotations);
+                }
+            }
+        }
+    }
+    // Whether what holds a node's rotations, with those a bushing holds about `axes`, leaves none free.
+    let held_with = |node: u32, axes: &[[f64; 3]]| -> bool {
+        let planes = inclined_rot.get(&node).map(Vec::as_slice).unwrap_or_default();
+        rot_axes_span_3d(bc_rot.get(&node).copied().unwrap_or([false; 3]), &[axes, planes].concat())
+    };
+    rot_supported.extend(inclined_rot.keys().copied().filter(|n| held_with(*n, &[])));
     let mut grounded_bush_axes: BTreeMap<u32, Vec<[f64; 3]>> = BTreeMap::new();
     for c in &r.connectors {
         if c.second.is_none() {
@@ -846,7 +868,7 @@ fn discrete_groups<'r>(model: &Model, r: &'r Resolved) -> Result<Vec<DiscreteGro
         }
     }
     for (node, axes) in &grounded_bush_axes {
-        if rot_axes_span_3d(bc_rot.get(node).copied().unwrap_or([false; 3]), axes) {
+        if held_with(*node, axes) {
             rot_supported.insert(*node);
         }
     }
@@ -868,15 +890,9 @@ fn discrete_groups<'r>(model: &Model, r: &'r Resolved) -> Result<Vec<DiscreteGro
                 }
             } else if is_eligible_bushing(c) {
                 let axes: Vec<[f64; 3]> = (0..3).filter(|&i| c.stiffness[3 + i] > 0.0).map(|i| c.frame[i]).collect();
-                if rot_supported.contains(&c.first)
-                    && !rot_supported.contains(&b)
-                    && rot_axes_span_3d(bc_rot.get(&b).copied().unwrap_or([false; 3]), &axes)
-                {
+                if rot_supported.contains(&c.first) && !rot_supported.contains(&b) && held_with(b, &axes) {
                     changed |= rot_supported.insert(b);
-                } else if rot_supported.contains(&b)
-                    && !rot_supported.contains(&c.first)
-                    && rot_axes_span_3d(bc_rot.get(&c.first).copied().unwrap_or([false; 3]), &axes)
-                {
+                } else if rot_supported.contains(&b) && !rot_supported.contains(&c.first) && held_with(c.first, &axes) {
                     changed |= rot_supported.insert(c.first);
                 }
             }
@@ -1774,7 +1790,7 @@ impl Deck {
             BoundaryCondition::Fixed { .. } => self.line(&format!("{target}, ENCASTRE")),
             // Refused up front (check_expressible).
             BoundaryCondition::Temperature { .. } | BoundaryCondition::MagneticPotential { .. } => {}
-            BoundaryCondition::Symmetry { plane, .. } if plane.axis().is_none() => {
+            BoundaryCondition::Symmetry { plane, .. } | BoundaryCondition::Antisymmetry { plane, .. } if plane.axis().is_none() => {
                 return Err(no("an inclined symmetry plane in an axisymmetric model with twist"));
             }
             _ => {
@@ -1814,6 +1830,23 @@ impl Deck {
                         Some(0) => "XSYMM",
                         Some(1) => "YSYMM",
                         Some(2) => "ZSYMM",
+                        // An inclined plane is an `*EQUATION` (model data), never here.
+                        _ => continue,
+                    };
+                    self.line(&format!("{target}, {s}"));
+                }
+                // The named antisymmetry types are Abaqus/Standard's alone: a deck with an
+                // explicit step holds the same degrees of freedom by number.
+                BoundaryCondition::Antisymmetry { .. } if model.steps().iter().any(|s| matches!(s.procedure, Procedure::ExplicitDynamic(_))) => {
+                    for dof in bc.dofs().list() {
+                        self.numbers_line(&format!("{target}, {dof}, {dof}"), &[0.0])?;
+                    }
+                }
+                BoundaryCondition::Antisymmetry { plane, .. } => {
+                    let s = match plane.axis() {
+                        Some(0) => "XASYMM",
+                        Some(1) => "YASYMM",
+                        Some(2) => "ZASYMM",
                         // An inclined plane is an `*EQUATION` (model data), never here.
                         _ => continue,
                     };
@@ -1893,7 +1926,7 @@ impl Deck {
         let mut problems = BTreeSet::new();
         let equations = crate::symmetry_equations(model, r, inclined, &model.rotating_nodes(), state, &mut problems);
         unsupported(FORMAT, problems)?;
-        self.comment("Symmetry planes not normal to X, Y or Z: per node, no motion along the normal (and no rotation about the plane's axes)");
+        self.comment("Symmetry planes not normal to X, Y or Z: per node, no motion along the normal (and no rotation about the plane's axes), or for antisymmetry none along the plane (and no rotation about the normal)");
         for e in &equations {
             self.line("*EQUATION");
             self.line(&e.terms.len().to_string());

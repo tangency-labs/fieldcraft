@@ -180,6 +180,38 @@ impl Symmetry {
         }
     }
 
+    /// The global degrees of freedom antisymmetry about an axis-aligned plane holds: the two
+    /// translations in the plane and the rotation about its normal, exactly those
+    /// [`Symmetry::dofs`] leaves free; none for an inclined plane.
+    pub fn antisymmetric_dofs(self) -> Dofs {
+        match self.axis() {
+            Some(_) => Dofs(Dofs::all().0 & !self.dofs().0),
+            None => Dofs::none(),
+        }
+    }
+
+    /// Whether the two planes have the same normal (either way round).
+    pub fn parallel(self, other: Symmetry) -> bool {
+        let (Some(a), Some(b)) = (self.unit_normal(), other.unit_normal()) else { return false };
+        let dot: f64 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+        (dot.abs() - 1.0).abs() < ALONG_AXIS
+    }
+
+    /// The unit directions along which symmetry (or, with `antisymmetric`, antisymmetry) about
+    /// the plane holds the translations and the rotations; `None` for a zero or non-finite normal.
+    pub fn held(self, antisymmetric: bool) -> Option<HeldAxes> {
+        let normal = vec![self.unit_normal()?];
+        let in_plane: Vec<[f64; 3]> = match self.axis() {
+            Some(k) => (0..3).filter(|i| *i != k).map(|i| [0, 1, 2].map(|j| if i == j { 1.0 } else { 0.0 })).collect(),
+            None => self.in_plane()?.to_vec(),
+        };
+        Some(if antisymmetric {
+            HeldAxes { translations: in_plane, rotations: normal }
+        } else {
+            HeldAxes { translations: normal, rotations: in_plane }
+        })
+    }
+
     /// The inclined plane's unit normal; `None` for one normal to an axis.
     pub fn inclined(self) -> Option<[f64; 3]> {
         if self.axis().is_some() { None } else { self.unit_normal() }
@@ -208,6 +240,15 @@ impl Symmetry {
     }
 }
 
+/// The unit directions a symmetry or antisymmetry condition holds at zero ([`Symmetry::held`]):
+/// d · u = 0 for each of `translations` and, at nodes with rotations, d · θ = 0 for each of
+/// `rotations`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeldAxes {
+    pub translations: Vec<[f64; 3]>,
+    pub rotations: Vec<[f64; 3]>,
+}
+
 /// `v` scaled to unit length; `None` for a zero or non-finite vector.
 pub(crate) fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
     let scale = v.iter().fold(0.0f64, |m, c| m.max(c.abs()));
@@ -230,6 +271,14 @@ pub enum BoundaryCondition {
     Displacement { target: Target, values: [Option<f64>; 6] },
     /// Mirror symmetry about a plane through the nodes.
     Symmetry { target: Target, plane: Symmetry },
+    /// Mirror antisymmetry about a plane through the nodes: half of a symmetric part whose loads
+    /// change sign in the mirror. The displacement is then minus its mirror image, so on the plane
+    /// the two translations in it vanish and so does the rotation about its normal (a rotation is
+    /// an axial vector); the translation along the normal and the rotations about the in-plane
+    /// axes are free. It holds what [`BoundaryCondition::Symmetry`] leaves free and the reverse
+    /// (R. D. Cook, D. S. Malkus, M. E. Plesha and R. J. Witt, *Concepts and Applications of
+    /// Finite Element Analysis*, 4th ed., Wiley 2002, on symmetry and antisymmetry).
+    Antisymmetry { target: Target, plane: Symmetry },
     /// A prescribed temperature (degree of freedom [`TEMPERATURE_DOF`]) at the target's nodes,
     /// in heat transfer and coupled temperature–displacement steps.
     Temperature { target: Target, value: f64 },
@@ -612,6 +661,7 @@ impl BoundaryCondition {
             BoundaryCondition::Fixed { target }
             | BoundaryCondition::Displacement { target, .. }
             | BoundaryCondition::Symmetry { target, .. }
+            | BoundaryCondition::Antisymmetry { target, .. }
             | BoundaryCondition::Temperature { target, .. }
             | BoundaryCondition::MagneticPotential { target, .. }
             | BoundaryCondition::PerfectConductor { target }
@@ -645,7 +695,21 @@ impl BoundaryCondition {
                 Dofs(values.iter().enumerate().filter(|(_, v)| v.is_some()).fold(0, |m, (i, _)| m | (1 << i)))
             }
             BoundaryCondition::Symmetry { plane, .. } => plane.dofs(),
+            BoundaryCondition::Antisymmetry { plane, .. } => plane.antisymmetric_dofs(),
         }
+    }
+
+    /// The directions a symmetry or antisymmetry condition on a plane not normal to X, Y or Z
+    /// holds, as linear constraints; `None` for every other condition (one on an axis-aligned
+    /// plane holds global degrees of freedom, [`BoundaryCondition::dofs`]).
+    pub fn inclined_axes(&self) -> Option<HeldAxes> {
+        let (plane, antisymmetric) = match self {
+            BoundaryCondition::Symmetry { plane, .. } => (plane, false),
+            BoundaryCondition::Antisymmetry { plane, .. } => (plane, true),
+            _ => return None,
+        };
+        plane.inclined()?;
+        plane.held(antisymmetric)
     }
 
     /// Whether it drives the model on its own, as a load does: a non-zero prescribed
@@ -659,6 +723,7 @@ impl BoundaryCondition {
             BoundaryCondition::Fixed { .. }
             | BoundaryCondition::Frictionless { .. }
             | BoundaryCondition::Symmetry { .. }
+            | BoundaryCondition::Antisymmetry { .. }
             | BoundaryCondition::PerfectConductor { .. }
             | BoundaryCondition::Conductor { .. }
             | BoundaryCondition::WaveguidePort { .. }
@@ -769,7 +834,7 @@ impl BoundaryCondition {
             crate::positive("conductivity", *conductivity)?;
             crate::Electromagnetic { permittivity: 1.0, permeability: *permeability, magnetization: [0.0, 0.0] }.validate()?;
         }
-        if let BoundaryCondition::Symmetry { plane, .. } = self {
+        if let BoundaryCondition::Symmetry { plane, .. } | BoundaryCondition::Antisymmetry { plane, .. } = self {
             plane.validate()?;
         }
         if let BoundaryCondition::Frictionless { target } = self {
@@ -891,6 +956,35 @@ mod tests {
         assert!(BoundaryCondition::Temperature { target: Target::ReferencePoint("RP".into()), value: 1.0 }.validate().is_err());
         let json = serde_json::json!({"type": "symmetry", "target": {"reference_point": "RP"}, "plane": "z"});
         let parsed: BoundaryCondition = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), json);
+    }
+
+    /// Antisymmetry about x = 0 holds u2, u3 and ur1 and leaves u1, ur2 and ur3 free; on every
+    /// axis it holds what symmetry leaves free. On an inclined plane it holds the two in-plane
+    /// translations and the rotation about the normal.
+    #[test]
+    fn antisymmetry_holds_what_symmetry_leaves_free() {
+        let on = |plane| BoundaryCondition::Antisymmetry { target: Target::Set("s".into()), plane };
+        assert_eq!(on(Symmetry::X).dofs().list(), vec![2, 3, 4]);
+        assert_eq!(on(Symmetry::Y).dofs().list(), vec![1, 3, 5]);
+        assert_eq!(on(Symmetry::Z).dofs().list(), vec![1, 2, 6]);
+        assert_eq!((on(Symmetry::X).value(2), on(Symmetry::X).value(1)), (Some(0.0), None));
+        assert!(!on(Symmetry::X).drives() && on(Symmetry::X).inclined_axes().is_none());
+        let held = Symmetry::X.held(true).unwrap();
+        assert_eq!(held, HeldAxes { translations: vec![[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], rotations: vec![[1.0, 0.0, 0.0]] });
+
+        let tilt = Symmetry::from_normal([1.0, 1.0, 0.0]).unwrap();
+        let (n, t) = (tilt.unit_normal().unwrap(), tilt.in_plane().unwrap().to_vec());
+        assert!(on(tilt).dofs().is_empty());
+        assert_eq!(on(tilt).inclined_axes(), Some(HeldAxes { translations: t.clone(), rotations: vec![n] }));
+        let symmetric = BoundaryCondition::Symmetry { target: Target::Set("s".into()), plane: tilt };
+        assert_eq!(symmetric.inclined_axes(), Some(HeldAxes { translations: vec![n], rotations: t }));
+
+        assert!(tilt.parallel(Symmetry::Normal([-3.0, -3.0, 0.0])) && !tilt.parallel(Symmetry::X));
+        assert!(on(Symmetry::Normal([0.0; 3])).validate().is_err());
+        let json = serde_json::json!({"type": "antisymmetry", "target": {"set": "s"}, "plane": "x"});
+        let parsed: BoundaryCondition = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(parsed, on(Symmetry::X));
         assert_eq!(serde_json::to_value(&parsed).unwrap(), json);
     }
 

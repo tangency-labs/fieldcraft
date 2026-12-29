@@ -720,6 +720,26 @@ fn abaqus_bushing_rotational_support_couplings_chains_split_bcs_and_units() {
     assert!(unsupported(abaqus::write(&split)).contains("BUSHING"));
 }
 
+/// The rotation about the normal of an inclined antisymmetry plane is held by its equation: with a
+/// bushing stiff about Y and Z it leaves a reference point no free rotation when the normal leans
+/// towards X, and one when it lies in the plane of Y and Z.
+#[test]
+fn a_bushing_counts_the_rotation_an_inclined_plane_holds() {
+    use fieldcraft_model::{Connector, Symmetry};
+    let on = |normal: [f64; 3]| {
+        let mut m = model(false);
+        let hub = || Target::ReferencePoint("Hub".into());
+        m.add_connector("bush", Connector::bushing(hub(), None, [100.0, 100.0, 100.0, 0.0, 25.0, 25.0], None)).unwrap();
+        let plane = Symmetry::from_normal(normal).unwrap();
+        m.add_boundary_condition("mirror", BoundaryCondition::Antisymmetry { target: hub(), plane }).unwrap();
+        m.set_boundary_condition_active("Modes", "mirror", true).unwrap();
+        abaqus::write(&m)
+    };
+    let deck = on([1.0, 1.0, 0.0]).unwrap();
+    assert!(deck.contains("*EQUATION") && deck.contains("BUSHING"), "{deck}");
+    assert!(unsupported(on([0.0, 1.0, 1.0])).contains("unconstrained rotational modes"));
+}
+
 /// A bushing end at the origin by rounding (5.55e-17) is coincident in a model that spans a metre; the same offset is a separation in a nanometre model.
 #[test]
 fn bushing_coincidence_is_relative_to_the_model_size() {

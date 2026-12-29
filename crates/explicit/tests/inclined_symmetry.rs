@@ -164,6 +164,65 @@ fn a_prescribed_motion_off_the_plane_is_refused() {
     assert!(e.contains("moves off a symmetry plane"), "{e}");
 }
 
+/// Antisymmetry about an inclined plane (#1882) leaves its nodes free along the normal alone, as
+/// holding their motion across it does: the half bar pushed along the plane's normal moves, and
+/// the plane's nodes move along the normal, unturned and turned.
+#[test]
+fn an_antisymmetry_plane_leaves_only_the_motion_along_its_normal() {
+    for turn in [rotation([0.0, 0.0, 1.0], 0.0), rotation([1.0, 2.0, 3.0], 0.7)] {
+        let (mut m, _) = bar([false, true], [0.0, -1.0, 0.0], &turn);
+        let normal = apply(&turn, [0.0, 1.0, 0.0]);
+        let plane = Symmetry::from_normal(normal).unwrap();
+        m.replace_boundary_condition("y0", BoundaryCondition::Antisymmetry { target: Target::Set("y0".into()), plane }).unwrap();
+        let r = solve_explicit(&m, None, &Limits::default()).unwrap();
+        let u = &r.frames.last().unwrap().displacement;
+        let size = u.iter().fold(0.0f64, |m, u| m.max(norm(*u)));
+        let on = &m.set("y0").unwrap().nodes;
+        let mut along = 0.0f64;
+        for (_, u) in r.nodes.iter().zip(u).filter(|(l, _)| on.contains(l)) {
+            let a: f64 = (0..3).map(|k| u[k] * normal[k]).sum();
+            along = along.max(a.abs());
+            assert!(norm([0, 1, 2].map(|k| u[k] - a * normal[k])) < 1e-12 * size, "{u:?}");
+        }
+        assert!(along > 0.5 * size, "{along} of {size}");
+    }
+}
+
+/// A cube whose every node has the masses 1, 2 and 1 along X, Y and Z (the element's 0.1 and a
+/// directional point mass), free along n = (1, 1, 0)/√2 alone and pushed by (1, 1, 0) at each node,
+/// moves as a rigid body with the acceleration n (F · n)/(n · M n) = (2/3, 2/3, 0): the planes'
+/// forces act across n, and each direction answers them by its own mass.
+#[test]
+fn an_antisymmetry_plane_weighs_each_direction_by_its_mass() {
+    let mut m = Model::default();
+    let corners = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
+    for (l, c) in (1u32..).zip(corners) {
+        m.set_node(l, c.map(f64::from)).unwrap();
+    }
+    m.set_element(1, ElementKind::Hex8, (1..=8).collect()).unwrap();
+    m.add_set("all", Set { nodes: (1..=8).collect(), elements: vec![1], ..Set::default() }).unwrap();
+    let elastic = Elastic::Isotropic { young: 1.0e4, poisson: 0.3 };
+    m.add_material("Mat", Material { elastic: Some(elastic), density: Some(0.8), ..Material::default() }).unwrap();
+    let formulation = Formulation { integration: Integration::Reduced, ..Formulation::default() };
+    m.add_section("cube", Section { set: "all".into(), material: "Mat".into(), kind: SectionKind::Solid {}, formulation, reference_point: None })
+        .unwrap();
+    let all = || Target::Set("all".into());
+    m.add_mass("heavy", PointMass { target: all(), mass: Some(Mass::Directional([0.9, 1.9, 0.9])), inertia: None }).unwrap();
+    let plane = Symmetry::from_normal([1.0, 1.0, 0.0]).unwrap();
+    m.add_boundary_condition("mirror", BoundaryCondition::Antisymmetry { target: all(), plane }).unwrap();
+    m.add_load("push", Load::Force { target: all(), vector: [1.0, 1.0, 0.0], distribution: Distribution::PerNode }).unwrap();
+    let end = 0.2;
+    let mut step = Step::new("Push", Procedure::ExplicitDynamic(ExplicitDynamic::new(end)));
+    step.boundary_conditions.insert("mirror".into());
+    step.loads.insert("push".into());
+    m.add_step(step, None).unwrap();
+    let r = solve_explicit(&m, None, &Limits::default()).unwrap();
+    let moved = 0.5 * (2.0 / 3.0) * end * end;
+    for u in &r.frames.last().unwrap().displacement {
+        assert!(norm([u[0] - moved, u[1] - moved, u[2]]) < 1e-9 * moved, "{u:?}, not {moved}");
+    }
+}
+
 /// A frictionless support (#980) on the faces of the half bar's cut holds them as the symmetry
 /// plane does (the motion along the faces' normal removed, translations only at solid nodes):
 /// the turned half bar moves the same, to round-off.

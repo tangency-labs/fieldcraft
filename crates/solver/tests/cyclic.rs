@@ -236,6 +236,25 @@ fn a_sector_is_the_whole_part() {
     }
 }
 
+/// A half turn leaves a plane through the axis where it is, so with two sectors a condition on it
+/// across the cuts repeats: symmetry and antisymmetry alike.
+#[test]
+fn two_sectors_repeat_a_plane_through_the_axis() {
+    let [normal, _] = Symmetry::Normal(AXIS).in_plane().unwrap();
+    let plane = Symmetry::Normal(normal);
+    for (what, bc) in [
+        ("symmetry", BoundaryCondition::Symmetry { target: set("rim"), plane }),
+        ("antisymmetry", BoundaryCondition::Antisymmetry { target: set("rim"), plane }),
+    ] {
+        let mut g = blade(ElementKind::Hex8, 2);
+        loaded(&mut g);
+        g.fixed("hub", |q| near(q[0], 0.0));
+        g.node_set("rim", |q| near(q[0], 1.0) && near(q[2], 0.0));
+        g.bc("mirror", bc);
+        matches_whole(&format!("{what} about a plane through the axis"), &g.model);
+    }
+}
+
 /// A bore held radially at its cuts, by one support or by one at each cut, the high one at
 /// `value`; the high cut is turned by `off` (rad) from its place, within `tolerance`.
 fn held_at_the_cuts(split: bool, off: f64, tolerance: Option<f64>, value: f64) -> fieldcraft_solver::Result<StaticResult> {
