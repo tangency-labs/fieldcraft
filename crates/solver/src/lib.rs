@@ -33,6 +33,7 @@ pub mod analysis;
 pub mod buckle;
 pub mod cavity;
 pub mod cholesky;
+pub mod consolidation;
 pub mod constraints;
 pub mod contact;
 mod cyclic;
@@ -64,6 +65,7 @@ pub use analysis::{
 };
 pub use buckle::{Buckling, BucklingResult, solve_buckle};
 pub use cavity::{CavityMode, CavityResult, solve_cavity};
+pub use consolidation::{ConsolidationHistory, ConsolidationInput, ConsolidationResult, solve_consolidation};
 pub use driven::{
     DrivenField, DrivenPoint, DrivenResult, FarFieldPoint, FarFieldRequest, LUMPED, PatternPoint, PortMode, decibels_and_phase, magnitude_and_phase,
     solve_driven, solve_driven_fields, solve_driven_with,

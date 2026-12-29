@@ -734,6 +734,17 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     (
+        "solve.consolidation",
+        &[
+            ("/times", Dim::Time),
+            ("/mean_pore_pressure", Dim::Stress),
+            ("/peak_pore_pressure/*/value", Dim::Stress),
+            ("/max_displacement/value", Dim::Length),
+            ("/nodes/*/displacement", Dim::Length),
+            ("/nodes/*/pore_pressure", Dim::Stress),
+        ],
+    ),
+    (
         "solve.psd",
         &[
             ("/input_rms_acceleration", Dim::Acceleration),

@@ -3,6 +3,7 @@
 mod block;
 pub(crate) mod bond_find;
 mod cells;
+mod consolidation;
 mod contact;
 mod cyclic;
 pub(crate) mod datum;
@@ -324,6 +325,7 @@ pub static ALL: &[CommandSpec] = &[
     solve::FREQUENCY,
     solve::HARMONIC,
     psd::PSD,
+    consolidation::CONSOLIDATION,
     solve::CAVITY,
     solve::DRIVEN,
     solve::MAGNETOSTATIC,

@@ -54,6 +54,8 @@
 //!   consistent tangents, on the radial return of [`plasticity`];
 //! - [`plasticity`]: J2 radial return with isotropic, kinematic and Johnson–Cook hardening,
 //!   Johnson–Cook damage;
+//! - [`poro`]: a porous solid's coupling, flow and storage matrices, a linear pore pressure on
+//!   quadratic displacements;
 //! - [`truss`]: two- and three-node trusses (straight or curved), their stiffness, mass, body
 //!   force and axial stress;
 //! - [`transfer`]: locating points in a mesh's solid elements and interpolating nodal fields
@@ -95,6 +97,7 @@ pub mod pipe;
 pub mod plane;
 pub mod plasticity;
 pub mod pml;
+pub mod poro;
 pub mod quadrature;
 pub mod rotation;
 pub mod shape;
