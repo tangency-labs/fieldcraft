@@ -5227,6 +5227,24 @@ mod tests {
         assert!(app.reply.is_none(), "the viewport shows it");
     }
 
+    #[test]
+    fn groove_weld_form_reports_governing_stresses_in_the_panel() {
+        let mut app = ModelApp::new(crate::results::tests::solved_cantilever());
+        app.run("results.clear", json!({})).unwrap();
+        app.ui.select_tab(Tab::Evaluate);
+        app.start("results.weld.groove").unwrap();
+        let section =
+            json!({"step": "Load", "root_start": [52.5, 0, 0], "root_end": [52.5, 10, 0], "face_end": [52.5, 0, 20], "allowable_bending": 160});
+        app.dialog.as_mut().unwrap().text = section.to_string();
+        app.run_dialog().unwrap();
+        let reply = app.reply.as_ref().expect("the groove assessment is shown");
+        assert_eq!(reply.command, "results.weld.groove");
+        assert_eq!(reply.value["stations"].as_array().unwrap().len(), 11);
+        assert!(reply.value["checks"]["bending"]["utilisation"].is_number());
+        let text = crate::reply::summary(&reply.command, &reply.value);
+        assert!(text.contains("peak surface stress") && text.contains("MPa") && text.contains("peak shear"), "{text}");
+    }
+
     /// Check Model and the Step Table open their readable view in the context panel, which
     /// follows the model as it changes.
     #[test]

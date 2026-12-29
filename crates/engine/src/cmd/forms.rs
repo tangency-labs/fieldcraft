@@ -1,6 +1,7 @@
 //! The commands' parameter schemas ([`crate::schema`]), area by area. Each describes the JSON
 //! the command's `run` reads, as its `params` doc string does in words.
 
+use fieldcraft_fem::weld_groove as groove;
 use fieldcraft_model::units::Quantity;
 
 use crate::schema::Collection as C;
@@ -4613,6 +4614,26 @@ pub const RESULTS_LINEARIZE: &[Field] = &[
     int("points", "Points", crate::linearise::MIN_POINTS as i64, crate::linearise::MAX_POINTS as i64)
         .help("Odd number of equally spaced stations integrated with Simpson's rule.")
         .def("41"),
+];
+pub const WELD_GROOVE: &[Field] = &[
+    reference("step", "Step", C::SolvedStep)
+        .help("A solved linear static step on the mesh. Leave empty to use the shown step if it qualifies.")
+        .hint("a linear static result"),
+    xyz("root_start", "Root start", D::Length).req().help("Start of the fused root in undeformed coordinates. Exclude any unfused ligament."),
+    xyz("root_end", "Root end", D::Length).req().help("Other end of the straight fused root."),
+    xyz("face_end", "Face point", D::Length)
+        .req()
+        .help("Point on the face directly across the fused depth from Root start, perpendicular to the root."),
+    int("points_along", "Points along", groove::MIN_POINTS_ALONG as i64, groove::MAX_POINTS_ALONG as i64)
+        .help("Odd number of equally spaced stations along the weld, including both ends.")
+        .def("11"),
+    int("points_depth", "Points through depth", groove::MIN_POINTS_DEPTH as i64, groove::MAX_POINTS_DEPTH as i64)
+        .help("Odd number of stress samples per station, including the root and face.")
+        .def("11"),
+    above_zero("allowable_membrane", "Membrane limit", D::Stress).help("Allowable for the largest absolute normal membrane stress."),
+    above_zero("allowable_bending", "Bending limit", D::Stress)
+        .help("Allowable for the largest absolute membrane plus bending stress at either surface."),
+    above_zero("allowable_shear", "Shear limit", D::Stress).help("Allowable for the largest resultant membrane shear stress."),
 ];
 pub const IMPORT_VTU: &[Field] = &[
     path("path", "Results file", false)

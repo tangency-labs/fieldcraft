@@ -166,12 +166,15 @@ pub(crate) enum Want {
     /// Steps solved on the model's mesh, for the command named, which reads a result through
     /// the mesh's nodes and elements: not a grid solve's ([`crate::StepResult::on_mesh`]).
     Mesh(&'static str),
+    /// A linear static result on the model's mesh, with element stresses.
+    LinearStaticMesh(&'static str),
 }
 
 impl Want {
     fn fits(self, s: &Session, step: &str) -> bool {
         s.latest_result(step).is_some_and(|(r, _)| match (self, r.kind()) {
             (Want::Mesh(_), _) => r.on_mesh("").is_ok(),
+            (Want::LinearStaticMesh(_), kind) => r.on_mesh("").is_ok() && matches!(kind, Kind::Static(step) if step.nonlinear.is_none()),
             (Want::Any, _) | (Want::Frames | Want::Fluid, Kind::Fluid(_)) => true,
             (Want::Modes, Kind::Frequency(_) | Kind::Buckling(_) | Kind::Cavity(_)) => true,
             (Want::Frames, Kind::Explicit(_) | Kind::Harmonic(_) | Kind::FluidFv(_)) => true,
@@ -188,6 +191,7 @@ impl Want {
             Want::Fluid => "fluid",
             Want::Driven => "driven",
             Want::Mesh(_) => "mesh-solved",
+            Want::LinearStaticMesh(_) => "linear static mesh",
         }
     }
 }
@@ -200,7 +204,7 @@ pub(crate) fn step_for(s: &Session, p: &Value, want: Want) -> Result<String> {
             return Err(EngineError::Params(format!("step `{name}` has no result; {}", solved_list(s))));
         }
         if !want.fits(s, &name) {
-            if let (Want::Mesh(what), Some((r, _))) = (want, s.latest_result(&name)) {
+            if let (Want::Mesh(what) | Want::LinearStaticMesh(what), Some((r, _))) = (want, s.latest_result(&name)) {
                 r.on_mesh(what)?;
             }
             return Err(EngineError::Params(format!("step `{name}` is not a {} step", want.name())));
@@ -2128,6 +2132,7 @@ mod tests {
             "results.fluid.measure",
             "results.fluid.forces",
             "results.linearize",
+            "results.weld.groove",
             "results.difference",
             "results.xy",
             "results.path",
