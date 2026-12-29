@@ -65,7 +65,9 @@ pub use analysis::{
 };
 pub use buckle::{Buckling, BucklingResult, solve_buckle};
 pub use cavity::{CavityMode, CavityResult, solve_cavity};
-pub use creeping::{CreepingInput, CreepingResult, GivenVelocity, Opening, OpeningCondition, OpeningFlow, solve_creeping_flow};
+pub use creeping::{
+    CreepingHeat, CreepingInput, CreepingResult, GivenTemperature, GivenVelocity, Opening, OpeningCondition, OpeningFlow, solve_creeping_flow,
+};
 pub use driven::{
     DrivenField, DrivenPoint, DrivenResult, FarFieldPoint, FarFieldRequest, LUMPED, PatternPoint, PortMode, decibels_and_phase, magnitude_and_phase,
     solve_driven, solve_driven_fields, solve_driven_with,

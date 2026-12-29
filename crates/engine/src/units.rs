@@ -738,6 +738,10 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         &[
             ("/openings/*/pressure", Dim::Stress),
             ("/openings/*/flow_rate", Dim::VolumeFlow),
+            ("/openings/*/temperature", Dim::Temperature),
+            ("/temperature/*", Dim::Temperature),
+            ("/heat/*/power", Dim::Power),
+            ("/nodes/*/temperature", Dim::Temperature),
             ("/max_velocity/value", Dim::Velocity),
             ("/pressure/*", Dim::Stress),
             ("/shear_rate", Dim::StrainRate),

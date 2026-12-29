@@ -8,6 +8,15 @@
 //!   Q = πR³/τ³ ∫₀^τ t² γ̇(t) dt (the Weissenberg–Rabinowitsch equation), γ̇(t) the rate at which the
 //!   fluid's stress μ(γ̇)γ̇ is t; for a power law Q = πR³/(1/n + 3) (τ/K)^{1/n}.
 //! - **A dragged film**: a wall moving at V a height H over another, the rate V/H everywhere.
+//! - **A dragged film that heats itself**, its viscosity μ₀e^{−β(T−T₀)} and both walls at T₀. The stress
+//!   τ is the same across it, so kT′ + τu is too, and with dT/du = −μ(u − V/2)/k the middle is at
+//!   T₀ + ln(1 + Na/8)/β, Na = βμ₀V²/k, and τH = ∫μ du = (2k/βa) ln((a + V/2)/(a − V/2)),
+//!   a² = V²/4 + 2k/(βμ₀) (R. Nahme, *Beiträge zur hydrodynamischen Theorie der Lagerreibung*,
+//!   Ing.-Arch. 11:191–209, 1940).
+//! - **A pipe's wall at another temperature** (L. Graetz, *Über die Wärmeleitungsfähigkeit von
+//!   Flüssigkeiten*, Ann. Phys. 261(7):337–357, 1885): far down it the difference falls as
+//!   e^{−λ²ζ}, ζ = kx/(ρc u_max R²), λ² = 7.3136 (a Nusselt number of λ²/2 = 3.657).
+//! - **The heat's balance**: what the flow carries out is what it makes and what is conducted in.
 
 mod common;
 
@@ -16,7 +25,9 @@ use std::f64::consts::PI;
 
 use common::*;
 use fieldcraft_model::*;
-use fieldcraft_solver::creeping::{CreepingInput, CreepingResult, GivenVelocity, MAX_BOUNDARIES, Opening, OpeningCondition, solve_creeping_flow};
+use fieldcraft_solver::creeping::{
+    CreepingInput, CreepingResult, GivenTemperature, GivenVelocity, MAX_BOUNDARIES, Opening, OpeningCondition, solve_creeping_flow,
+};
 use fieldcraft_solver::{Error, Limits};
 
 fn melt(m: &mut Model, fluid: Fluid) {
@@ -32,6 +43,7 @@ fn through(pressure: f64) -> CreepingInput {
     CreepingInput {
         material: "Melt".into(),
         temperature: None,
+        temperatures: Vec::new(),
         region: None,
         velocities: Vec::new(),
         openings: vec![opening("in", OpeningCondition::Pressure(pressure)), opening("out", OpeningCondition::Pressure(0.0))],
@@ -112,6 +124,11 @@ const LENGTH: f64 = 0.01;
 
 /// An axisymmetric section of a pipe along y, `n` elements across and along.
 fn pipe(n: [usize; 2], kind: ElementKind, fluid: Fluid) -> Model {
+    long_pipe(LENGTH, n, kind, fluid)
+}
+
+/// The pipe at any length, its wall a set.
+fn long_pipe(length: f64, n: [usize; 2], kind: ElementKind, fluid: Fluid) -> Model {
     let mut m = Model::default();
     let label = |i: usize, j: usize| (1 + i + (2 * n[0] + 1) * j) as u32;
     let (mut place, mut next) = (BTreeMap::new(), 1);
@@ -125,7 +142,7 @@ fn pipe(n: [usize; 2], kind: ElementKind, fluid: Fluid) -> Model {
             .iter()
             .map(|[i, j]| {
                 let l = label(*i, *j);
-                let xyz = [RADIUS * *i as f64 / (2 * n[0]) as f64, LENGTH * *j as f64 / (2 * n[1]) as f64, 0.0];
+                let xyz = [RADIUS * *i as f64 / (2 * n[0]) as f64, length * *j as f64 / (2 * n[1]) as f64, 0.0];
                 if place.insert(l, xyz).is_none() {
                     m.set_node(l, xyz).unwrap();
                 }
@@ -146,11 +163,11 @@ fn pipe(n: [usize; 2], kind: ElementKind, fluid: Fluid) -> Model {
             }
         }
     }
-    for (name, y) in [("in", 0.0), ("out", LENGTH)] {
+    for (name, axis, at) in [("in", 1, 0.0), ("out", 1, length), ("wall", 0, RADIUS)] {
         let mut edges = Vec::new();
         for (l, e) in m.elements() {
             for (k, edge) in e.kind.edges().iter().enumerate() {
-                if edge.iter().all(|a| (place[&e.nodes[*a]][1] - y).abs() < 1e-12) {
+                if edge.iter().all(|a| (place[&e.nodes[*a]][axis] - at).abs() < 1e-12) {
                     edges.push(ElementEdge { element: *l, edge: k as u8 + 1 });
                 }
             }
@@ -425,8 +442,255 @@ fn what_cannot_flow_is_refused() {
     }
     assert!(matches!(run(&through(1.0), Limits { max_dofs: 5, ..Limits::default() }), Err(Error::Limit(_))));
     assert!(matches!(run(&through(1.0), Limits { max_factor_entries: 5, ..Limits::default() }), Err(Error::Limit(_))));
+    // One warped face, and faces bulged by their mid-side nodes: their mean normals agree.
+    for bulge in [|y: f64, z: f64| y * z, |y: f64, z: f64| y * (1.0 - y) + z * (1.0 - z)] {
+        let mut g = slit([1, 1, 1], ElementKind::Hex20, |[x, y, z]| [x * (1.0 + 0.2 * bulge(y, z)), y, z]);
+        melt(&mut g.model, Fluid::Newtonian { viscosity: 1.0 });
+        for i in [through(1.0), CreepingInput { openings: vec![pressure("in")], symmetry: vec!["out".into()], ..through(1.0) }] {
+            let e = solve_creeping_flow(&g.model, &i, &Limits::default()).unwrap_err().to_string();
+            assert!(e.contains("`out` is not flat"), "{e}");
+        }
+    }
     let linear = slit([2, 2, 1], ElementKind::Hex8, |p| p);
     let mut linear = linear.model;
     melt(&mut linear, Fluid::Newtonian { viscosity: 1.0 });
     assert!(solve_creeping_flow(&linear, &through(1.0), &Limits::default()).is_err());
+}
+
+fn held(set: &str, temperature: f64) -> GivenTemperature {
+    GivenTemperature { set: set.into(), temperature, film: None }
+}
+
+/// The melt with a density of 1000 kg/m³.
+fn warm(m: &mut Model, fluid: Fluid, conductivity: f64, specific_heat: f64) {
+    let thermal = Thermal { conductivity: Some(Directional::Isotropic(conductivity)), specific_heat: Some(specific_heat), ..Thermal::default() };
+    m.replace_material("Melt", Material { density: Some(1000.0), fluid: Some(fluid), thermal: Some(thermal), ..Material::default() }).unwrap();
+}
+
+fn temperature_at(g: &Grid, r: &CreepingResult, y: f64) -> f64 {
+    let node = r.nodes.iter().position(|n| g.param[n][0] == 0.0 && g.param[n][2] == 0.0 && (g.param[n][1] - y).abs() < 1e-12).unwrap();
+    r.heat.as_ref().unwrap().temperature[node]
+}
+
+#[test]
+fn a_dragged_film_heats_and_thins_itself() {
+    let (length, height, width, speed) = (0.002, 0.001, 0.003, 0.4);
+    let (cold, viscosity, conductivity, beta) = (450.0, 1000.0, 0.2, 0.02);
+    // Cross-WLF is e^{−β(T − D₂)} for A₂ far above any temperature, and does not thin below a stress
+    // as far off.
+    let a2 = 1e12;
+    let fluid = Fluid::CrossWlf { d1: viscosity, d2: cold, a1: beta * a2, a2, critical_stress: 1e30, index: 0.5 };
+    let mut g = slit([1, 8, 1], ElementKind::Hex20, |p| [length * p[0], height * p[1], width * p[2]]);
+    melt(&mut g.model, fluid);
+    // Hardly any heat capacity: the temperature does not change along the film.
+    warm(&mut g.model, fluid, conductivity, 1e-3);
+    let i = CreepingInput {
+        velocities: vec![GivenVelocity { set: "high".into(), velocity: [speed, 0.0, 0.0] }],
+        symmetry: vec!["left".into(), "right".into()],
+        temperatures: vec![held("low", cold), held("high", cold)],
+        ..through(0.0)
+    };
+    let r = solve(&g.model, &i);
+    let nahme = beta * viscosity * speed * speed / conductivity;
+    close(temperature_at(&g, &r, 0.5) - cold, (1.0 + nahme / 8.0).ln() / beta, 1e-2);
+    let a = (speed * speed / 4.0 + 2.0 * conductivity / (beta * viscosity)).sqrt();
+    let stress = 2.0 * conductivity / (beta * a) * ((a + speed / 2.0) / (a - speed / 2.0)).ln() / height;
+    close(r.dissipation, stress * speed * length * width, 1e-2);
+    // All of it leaves through the walls, half through each.
+    let heat = r.heat.as_ref().unwrap();
+    for taken in &heat.taken {
+        close(*taken, -0.5 * r.dissipation, 1e-3);
+    }
+    assert_eq!(heat.open_inflow.as_deref(), Some("in"));
+    assert!(r.warnings.iter().any(|w| w.contains("has no temperature")), "{:?}", r.warnings);
+    assert!(r.iterations < 40, "{}", r.iterations);
+}
+
+/// A film of constant viscosity between a wall at a temperature and one behind a film coefficient h:
+/// kT″ = −Φ, which the elements have exactly at their nodes.
+#[test]
+fn a_film_coefficient_cools_a_dragged_film() {
+    let (length, height, width, speed) = (0.002, 0.001, 0.003, 0.1);
+    let (low, sink, conductivity, film) = (450.0, 300.0, 0.2, 500.0);
+    let fluid = Fluid::Newtonian { viscosity: 800.0 };
+    for kind in [ElementKind::Hex20, ElementKind::Tet10] {
+        let mut g = slit([1, 4, 1], kind, |p| [length * p[0], height * p[1], width * p[2]]);
+        melt(&mut g.model, fluid);
+        warm(&mut g.model, fluid, conductivity, 1e-3);
+        let i = CreepingInput {
+            velocities: vec![GivenVelocity { set: "high".into(), velocity: [speed, 0.0, 0.0] }],
+            symmetry: vec!["left".into(), "right".into()],
+            temperatures: vec![held("low", low), GivenTemperature { film: Some(film), ..held("high", sink) }],
+            ..through(0.0)
+        };
+        let r = solve(&g.model, &i);
+        let made = 800.0 * (speed / height).powi(2);
+        let slope = (made * height - film * (low - sink) + film * made * height * height / (2.0 * conductivity)) / (conductivity + film * height);
+        let want = |y: f64| low + slope * y - made * y * y / (2.0 * conductivity);
+        for y in [0.25, 0.5, 1.0] {
+            let got = temperature_at(&g, &r, y);
+            assert!((got - want(height * y)).abs() < 1e-2 * (low - sink), "{kind:?} {y}: {got} vs {}", want(height * y));
+        }
+        let taken = &r.heat.as_ref().unwrap().taken;
+        close(taken[1], film * (sink - want(height)) * length * width, 1e-2);
+        close(taken[0] + taken[1], -r.dissipation, 1e-5);
+    }
+}
+
+#[test]
+fn a_pipes_heat_decays_as_graetz_says() {
+    // u_max R/(k/ρc) = 100, over ζ = 0.3.
+    let (peclet, zeta) = (100.0, 0.3);
+    let (length, along) = (zeta * peclet * RADIUS, 48);
+    let fluid = Fluid::Newtonian { viscosity: 1000.0 };
+    let mut m = long_pipe(length, [8, along], ElementKind::Quad8, fluid);
+    let drop = 1.0;
+    let fastest = drop * RADIUS * RADIUS / (4.0 * 1000.0 * length);
+    warm(&mut m, fluid, 1e6 * fastest * RADIUS / peclet, 1000.0);
+    // The wall holds the corner it shares with the inlet.
+    let i = CreepingInput { temperatures: vec![held("wall", 300.0), held("in", 400.0)], ..through(drop) };
+    let r = solve(&m, &i);
+    let heat = r.heat.as_ref().unwrap();
+    let above = |part: f64| {
+        let node = r.nodes.iter().position(|n| {
+            let x = m.node(*n).unwrap().xyz;
+            x[0] == 0.0 && (x[1] / length - part).abs() < 1e-9
+        });
+        heat.temperature[node.unwrap()] - 300.0
+    };
+    let decay = (above(0.625) / above(0.875)).ln() / (0.25 * zeta);
+    close(decay, 7.3136, 3e-2);
+    // It cools on its way, by what the wall takes.
+    let mean = heat.openings[1].unwrap();
+    assert!(mean > 300.0 && mean < 320.0, "{mean}");
+    assert!(heat.taken[0] < 0.0 && r.warnings.is_empty(), "{:?} {:?}", heat.taken, r.warnings);
+}
+
+/// ρc Σ T Q out = the heat made + the heat conducted in, for a melt that thins with its rate and its
+/// temperature.
+#[test]
+fn what_the_flow_carries_out_is_what_it_makes_and_takes_in() {
+    let fluid = Fluid::CrossWlf { d1: 5e12, d2: 373.0, a1: 28.0, a2: 51.6, critical_stress: 3e4, index: 0.3 };
+    let q = 2e-6;
+    let rated = |temperatures: Vec<GivenTemperature>| CreepingInput {
+        openings: vec![opening("in", OpeningCondition::FlowRate(q)), opening("out", OpeningCondition::Pressure(0.0))],
+        temperatures,
+        ..through(0.0)
+    };
+    let balanced = |r: &CreepingResult, what: &str| {
+        let heat = r.heat.as_ref().unwrap();
+        let carried: f64 = r.openings.iter().zip(&heat.openings).map(|(o, t)| -2e6 * o.flow_rate * t.unwrap()).sum();
+        let given = r.dissipation + heat.taken.iter().sum::<f64>();
+        let size = r.dissipation + heat.taken.iter().map(|t| t.abs()).sum::<f64>();
+        assert!((carried - given).abs() < 1e-4 * size, "{what}: {carried} vs {given}");
+        assert!(r.warnings.iter().all(|w| w.contains("Reynolds")), "{what}: {:?}", r.warnings);
+    };
+    for kind in [ElementKind::Quad8, ElementKind::Tri6] {
+        let mut m = pipe([5, 8], kind, fluid);
+        warm(&mut m, fluid, 0.2, 2000.0);
+        let r = solve(&m, &rated(vec![held("in", 500.0)]));
+        balanced(&r, "insulated");
+        // Insulated, the pressure's work heats the melt: P/(ρc) on the mean, but for what is conducted
+        // back to the inlet.
+        let rise = r.heat.as_ref().unwrap().openings[1].unwrap() - 500.0;
+        close(rise, (r.dissipation + r.heat.as_ref().unwrap().taken[0]) / (2e6 * q), 2e-2);
+        close(r.dissipation, r.openings[0].pressure * q, 1e-5);
+
+        let cooled = solve(&m, &rated(vec![held("in", 500.0), GivenTemperature { film: Some(500.0), ..held("wall", 430.0) }]));
+        balanced(&cooled, "cooled");
+        // A colder wall is a stiffer melt.
+        assert!(cooled.openings[0].pressure > 1.02 * r.openings[0].pressure, "{:?} {:?}", cooled.openings, r.openings);
+    }
+    let mut g = slit([4, 3, 1], ElementKind::Tet10, |p| turned([0.02 * p[0], 0.002 * p[1], 0.004 * p[2]]));
+    melt(&mut g.model, fluid);
+    warm(&mut g.model, fluid, 0.2, 2000.0);
+    let i = CreepingInput { symmetry: ["low", "left", "right"].map(String::from).to_vec(), ..rated(vec![held("in", 500.0), held("high", 460.0)]) };
+    balanced(&solve(&g.model, &i), "slit");
+}
+
+/// A Newtonian viscosity's table is followed, at one temperature and at the flow's own.
+#[test]
+fn a_viscosity_table_is_followed() {
+    let fluid = Fluid::Newtonian { viscosity: 1.0 };
+    let mut m = pipe([3, 2], ElementKind::Quad8, fluid);
+    warm(&mut m, fluid, 0.2, 2000.0);
+    let viscosity = Some(TemperatureTable(vec![[300.0, 900.0], [400.0, 100.0]]));
+    let tables = TemperatureDependent { viscosity, ..TemperatureDependent::default() };
+    let with = Material { temperature_dependent: Some(tables), ..m.material("Melt").unwrap().clone() };
+    m.replace_material("Melt", with).unwrap();
+    let flow = |viscosity: f64| PI * RADIUS.powi(4) * 1e4 / (8.0 * viscosity * LENGTH);
+    close(solve(&m, &through(1e4)).openings[0].flow_rate, flow(1.0), 1e-6);
+    close(solve(&m, &CreepingInput { temperature: Some(350.0), ..through(1e4) }).openings[0].flow_rate, flow(500.0), 1e-6);
+    // Held at one temperature all round, and heated by next to nothing.
+    let around = |t: f64| CreepingInput { temperatures: vec![held("in", t), held("wall", t)], ..through(1e4) };
+    let r = solve(&m, &around(350.0));
+    close(r.openings[0].flow_rate, flow(500.0), 1e-3);
+    assert!(r.heat.unwrap().table_range.is_none());
+    assert!(solve(&m, &around(410.0)).heat.unwrap().table_range.is_some());
+}
+
+/// Nothing moves: a Newtonian fluid keeps its viscosity, and a power law has none there.
+#[test]
+fn a_fluid_at_rest_reports_its_viscosity() {
+    let r = solve(&pipe([3, 2], ElementKind::Quad8, Fluid::Newtonian { viscosity: 800.0 }), &through(0.0));
+    assert_eq!((r.viscosity, r.largest_rate, r.dissipation), ([800.0; 2], 0.0, 0.0));
+    let thinning = Fluid::PowerLaw { consistency: 1e4, index: 0.4, reference_shear_rate: None };
+    let r = solve(&pipe([3, 2], ElementKind::Quad8, thinning), &through(0.0));
+    assert_eq!((r.viscosity, r.largest_rate), ([0.0; 2], 0.0));
+}
+
+/// One element along the pipe has every corner in an opening: their temperatures are all given, and the
+/// heat the flow makes leaves through them.
+#[test]
+fn a_fluid_whose_every_corner_is_held_is_solved() {
+    let fluid = Fluid::CrossWlf { d1: 5e12, d2: 373.0, a1: 28.0, a2: 51.6, critical_stress: 3e4, index: 0.3 };
+    let mut m = pipe([3, 1], ElementKind::Quad8, fluid);
+    warm(&mut m, fluid, 0.2, 2000.0);
+    let r = solve(&m, &CreepingInput { temperatures: vec![held("in", 500.0), held("out", 500.0)], ..through(1e5) });
+    let heat = r.heat.as_ref().unwrap();
+    assert!(heat.temperature.iter().all(|t| *t == 500.0), "{:?}", heat.temperature);
+    assert!(r.openings[0].flow_rate > 0.0 && heat.taken.iter().sum::<f64>() < 0.0 && heat.open_inflow.is_none(), "{heat:?}");
+}
+
+#[test]
+fn heat_that_cannot_be_found_is_refused() {
+    let fluid = Fluid::CrossWlf { d1: 5e12, d2: 373.0, a1: 28.0, a2: 51.6, critical_stress: 3e4, index: 0.3 };
+    let mut m = pipe([3, 2], ElementKind::Quad8, fluid);
+    let run = |m: &Model, temperatures: Vec<GivenTemperature>| {
+        solve_creeping_flow(m, &CreepingInput { temperatures, ..through(1e5) }, &Limits::default()).map(|r| r.iterations)
+    };
+    // No conductivity and no specific heat.
+    assert!(matches!(run(&m, vec![held("in", 500.0)]), Err(Error::Invalid(_))));
+    warm(&mut m, fluid, 0.2, 2000.0);
+    run(&m, vec![held("in", 500.0)]).unwrap();
+    // The heat's matrix keeps to the limit on stores before it is made.
+    let i = CreepingInput { temperatures: vec![held("in", 500.0)], ..through(1e5) };
+    let e = solve_creeping_flow(&m, &i, &Limits { max_factor_entries: 5, ..Limits::default() }).unwrap_err();
+    assert!(matches!(&e, Error::Limit(why) if why.contains("the heat's matrix")), "{e}");
+    let film = |film: f64| GivenTemperature { film: Some(film), ..held("wall", 450.0) };
+    let bad = [
+        vec![held("none", 500.0)],
+        vec![held("in", 0.0)],
+        vec![held("in", f64::NAN)],
+        vec![held("in", 500.0), held("in", 510.0)],
+        vec![held("in", 500.0), film(0.0)],
+        vec![held("in", 500.0), film(f64::INFINITY)],
+        vec![held("in", 500.0); MAX_BOUNDARIES + 1],
+        // Below D₂ − A₂ the melt is solid.
+        vec![held("in", 500.0), held("wall", 250.0)],
+    ];
+    for rows in bad {
+        assert!(run(&m, rows.clone()).is_err(), "{:?}", rows.first());
+    }
+    // And so it is where nothing moves it.
+    let still = |wall: f64| CreepingInput { temperatures: vec![held("in", 500.0), held("wall", wall)], ..through(0.0) };
+    let e = solve_creeping_flow(&m, &still(250.0), &Limits::default()).unwrap_err();
+    assert!(matches!(&e, Error::Invalid(why) if why.contains("freezes")), "{e}");
+    assert_eq!(solve(&m, &still(450.0)).largest_rate, 0.0);
+    let both = CreepingInput { temperature: Some(500.0), temperatures: vec![held("in", 500.0)], ..through(1e5) };
+    assert!(matches!(solve_creeping_flow(&m, &both, &Limits::default()), Err(Error::Invalid(_))));
+    let latent = PhaseChange { latent_heat: 1e5, solidus: 390.0, liquidus: 400.0 };
+    let with = Material { phase_change: Some(latent), ..m.material("Melt").unwrap().clone() };
+    m.replace_material("Melt", with).unwrap();
+    assert!(matches!(run(&m, vec![held("in", 500.0)]), Err(Error::NotSupported(_))));
 }

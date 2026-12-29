@@ -5,8 +5,8 @@
 //!
 //! for a generalised Newtonian fluid (R. B. Bird, R. C. Armstrong, O. Hassager, *Dynamics of
 //! Polymeric Liquids*, vol. 1, 2nd ed., Wiley 1987, ch. 4), one of the model's fluid behaviours at one
-//! temperature. The velocities are quadratic and the pressures linear on each element, the
-//! Taylor–Hood pair ([`fieldcraft_fem::creeping`]).
+//! temperature or at the flow's own. The velocities are quadratic and the pressures linear on each
+//! element, the Taylor–Hood pair ([`fieldcraft_fem::creeping`]).
 //!
 //! **Boundary.** Every face of the fluid's surface that no set names is a wall, u = 0. A moving wall
 //! or an inlet has a given velocity; a symmetry plane, no velocity through it and no shear on it; an
@@ -39,13 +39,25 @@
 //!
 //! **Flow rates.** An opening with a flow rate has an unknown pressure, found from its flow in each
 //! iteration's linear problem.
+//!
+//! **Heat.** With temperatures given at the boundary, the flow carries, conducts and makes heat,
+//!
+//! ρc u·∇T = ∇·(k∇T) + μγ̇²,
+//!
+//! the temperatures linear on each element ([`fieldcraft_fem::creeping`]), and the viscosity follows
+//! them. Every iteration solves the flow at the last temperatures, then the temperatures at that flow,
+//! whose heating takes the viscosity's fall with the temperature along (Newton's step at a held
+//! velocity), until both balance at once. A boundary without a temperature is insulated; the fluid
+//! leaves through it with the temperature it has.
+
+mod heat;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use fieldcraft_fem::creeping::{Balance, Flow, Tangent};
 use fieldcraft_fem::dense::{Cholesky, Matrix};
 use fieldcraft_fem::{DofKind, DofLayout, DofSet};
-use fieldcraft_model::{ElementKind, Extent, Fluid, Model};
+use fieldcraft_model::{ElementKind, Extent, Fluid, Model, TemperatureTable};
 use fieldcraft_parallel as parallel;
 
 use crate::analysis::{GRAIN, ROUND, Stats};
@@ -56,10 +68,13 @@ use crate::ordering::fill_reducing_order;
 use crate::sparse::{Csr, ElementMatrix, NodeGraph, Scatter};
 use crate::{Error, Limits, Result};
 
+use heat::{Assembled, Warmth};
+pub use heat::{CreepingHeat, GivenTemperature, HEAT_TOLERANCE};
+
 /// Most openings, and most sets with a velocity.
 pub const MAX_BOUNDARIES: usize = 100;
 
-/// Most linear solves.
+/// Most iterations.
 pub const MAX_ITERATIONS: usize = 200;
 
 /// The forces left over, as a share of the largest viscous force of a node, and the divergence left
@@ -119,8 +134,10 @@ pub struct Opening {
 pub struct CreepingInput {
     /// The material whose fluid behaviour the flow has.
     pub material: String,
-    /// The absolute temperature, K, for a viscosity that needs one.
+    /// The absolute temperature, K, the same everywhere, for a viscosity that needs one.
     pub temperature: Option<f64>,
+    /// The temperatures at the boundary; none for a flow without heat.
+    pub temperatures: Vec<GivenTemperature>,
     /// The set whose elements are the fluid; every solid element (or every 2D one, in a model
     /// without any) when `None`.
     pub region: Option<String>,
@@ -151,14 +168,16 @@ pub struct CreepingResult {
     pub dissipation: f64,
     /// The largest shear rate at an integration point, 1/s.
     pub largest_rate: f64,
-    /// The least and largest viscosity at one, Pa·s.
+    /// The least and largest viscosity at one, Pa·s; zeros for a fluid at rest whose law has none there.
     pub viscosity: [f64; 2],
     /// The fluid's volume, m³.
     pub volume: f64,
     /// ρ U D/μ with U the largest velocity, D four times the volume over the walls' area, and μ the
     /// viscosity at the root mean square shear rate; `None` without a density or a wall.
     pub reynolds: Option<f64>,
-    /// Linear solves.
+    /// With temperatures given.
+    pub heat: Option<CreepingHeat>,
+    /// Rounds of the flow's linear solve and the heat's.
     pub iterations: usize,
     pub stats: Stats,
     pub warnings: Vec<String>,
@@ -252,10 +271,17 @@ fn surface_area(xyz: &[[f64; 3]], solid: bool) -> Result<f64> {
     Ok(area)
 }
 
-/// A face of the fluid's surface (an edge of a section): its nodes and ∫ N n dS of each, n out of
-/// the fluid.
+impl Cell {
+    fn corners(&self) -> &[usize] {
+        self.nodes.get(..self.kind.corner_count()).unwrap_or_default()
+    }
+}
+
+/// A face of the fluid's surface (an edge of a section): its nodes, where they are, and ∫ N n dS of
+/// each, n out of the fluid.
 struct Side {
     nodes: Vec<usize>,
+    xyz: Vec<[f64; 3]>,
     weights: Vec<[f64; 3]>,
 }
 
@@ -272,10 +298,35 @@ impl Side {
     }
 }
 
+/// The fluid's viscosity: its behaviour, or the table a Newtonian fluid's follows with the
+/// temperature.
+#[derive(Clone, Copy)]
+struct Viscosity<'a> {
+    fluid: &'a Fluid,
+    table: Option<&'a TemperatureTable>,
+}
+
+impl Viscosity<'_> {
+    fn at(&self, rate: f64, temperature: f64) -> f64 {
+        self.table.map_or_else(|| self.fluid.viscosity(rate, temperature), |t| t.value(temperature))
+    }
+
+    /// Whether it is the same at every rate.
+    fn newtonian(&self) -> bool {
+        self.fluid.newtonian().is_some()
+    }
+
+    /// Whether it is the same at every rate and temperature.
+    fn constant(&self) -> bool {
+        self.newtonian() && self.table.is_none()
+    }
+}
+
 /// The viscosity as the kernels ask for it.
 struct Law<'a> {
-    fluid: &'a Fluid,
-    temperature: f64,
+    fluid: Viscosity<'a>,
+    /// The temperature everywhere; that of the point without one.
+    temperature: Option<f64>,
     /// Rates below are taken as this one.
     floor: f64,
     /// Whether the slope counts (Newton), or only one that thickens the fluid (Picard elsewhere).
@@ -283,20 +334,32 @@ struct Law<'a> {
 }
 
 impl Law<'_> {
-    fn viscosity(&self, rate: f64) -> f64 {
-        self.fluid.viscosity(rate.max(self.floor), self.temperature)
+    fn viscosity(&self, rate: f64, here: f64) -> f64 {
+        self.fluid.at(rate.max(self.floor), self.temperature.unwrap_or(here))
     }
 
-    /// The viscosity and d ln μ/d ln γ̇, by central differences: only the convergence rests on it.
-    fn at(&self, rate: f64) -> (f64, f64) {
-        let viscosity = self.viscosity(rate);
-        if rate <= self.floor || self.fluid.newtonian().is_some() {
+    /// The viscosity and d ln μ/d ln γ̇ at a rate and the temperature `here`, by central differences:
+    /// only the convergence rests on it.
+    fn at(&self, rate: f64, here: f64) -> (f64, f64) {
+        let viscosity = self.viscosity(rate, here);
+        if rate <= self.floor || self.fluid.newtonian() {
             return (viscosity, 0.0);
         }
         const H: f64 = 1e-5;
-        let log = |h: f64| libm::log(self.fluid.viscosity(rate * libm::exp(h), self.temperature));
+        let log = |h: f64| libm::log(self.viscosity(rate * libm::exp(h), here));
         let slope = (log(H) - log(-H)) / (2.0 * H);
         (viscosity, if slope.is_finite() && (self.slope || slope > 0.0) { slope } else { 0.0 })
+    }
+
+    /// The viscosity and dμ/dT, by central differences as [`Law::at`]'s.
+    fn warming(&self, rate: f64, here: f64) -> (f64, f64) {
+        let viscosity = self.viscosity(rate, here);
+        if self.fluid.constant() {
+            return (viscosity, 0.0);
+        }
+        let h = 1e-5 * here;
+        let slope = (self.viscosity(rate, here + h) - self.viscosity(rate, here - h)) / (2.0 * h);
+        (viscosity, if slope.is_finite() { slope } else { 0.0 })
     }
 }
 
@@ -400,12 +463,14 @@ impl Unknowns {
     }
 }
 
-/// A flow: the velocity and pressure at each node (a pressure only at corners), and each opening's
-/// pressure.
+/// A flow: the velocity, pressure and temperature at each node (the last two only at corners), and
+/// each opening's pressure.
 #[derive(Clone)]
 struct State {
     velocity: Vec<[f64; 3]>,
     pressure: Vec<f64>,
+    /// Empty for a flow at one temperature.
+    temperature: Vec<f64>,
     openings: Vec<f64>,
 }
 
@@ -431,8 +496,9 @@ struct Problem<'a> {
     unknowns: Unknowns,
     /// ∫ N n dS over each opening, by node.
     openings: Vec<BTreeMap<usize, [f64; 3]>>,
-    fluid: &'a Fluid,
-    temperature: f64,
+    fluid: Viscosity<'a>,
+    /// The temperature everywhere; the state's without one.
+    temperature: Option<f64>,
     volume: f64,
     /// The size of a velocity's entries over a pressure's, for a unit viscosity.
     scale: f64,
@@ -452,8 +518,20 @@ impl Problem<'_> {
     fn local(&self, cell: &Cell, state: &State) -> (Vec<f64>, Vec<f64>) {
         let c = self.unknowns.components;
         let u = cell.nodes.iter().flat_map(|n| state.velocity.get(*n).copied().unwrap_or_default().into_iter().take(c)).collect();
-        let p = cell.nodes.iter().take(cell.kind.corner_count()).map(|n| state.pressure.get(*n).copied().unwrap_or(0.0)).collect();
+        let p = cell.corners().iter().map(|n| state.pressure.get(*n).copied().unwrap_or(0.0)).collect();
         (u, p)
+    }
+
+    /// The corners' temperatures; none for a flow at one temperature.
+    fn temperatures(&self, cell: &Cell, state: &State) -> Vec<f64> {
+        cell.corners().iter().filter_map(|n| state.temperature.get(*n).copied()).collect()
+    }
+
+    /// The viscosity at a rate and the temperature of the flow, the mean of its corners'.
+    fn typical(&self, rate: f64, state: &State) -> f64 {
+        let corners: Vec<f64> = state.temperature.iter().zip(&self.unknowns.pressure).filter(|(_, p)| p.is_some()).map(|(t, _)| *t).collect();
+        let mean = corners.iter().sum::<f64>() / corners.len().max(1) as f64;
+        self.fluid.at(rate, self.temperature.unwrap_or(mean))
     }
 
     /// Each cell's `f`, in the cells' order, a round at a time given to `then`.
@@ -500,11 +578,19 @@ impl Problem<'_> {
         let (mut size, mut shear) = (vec![[0.0; 3]; count], vec![0.0; count]);
         let c = self.unknowns.components;
         // Nothing shears: no viscous force, whatever the viscosity.
-        let at = |rate: f64| if typical > 0.0 { law.at(rate) } else { (0.0, 0.0) };
+        // Its zero-shear viscosity is reported when the law has a finite one (a power law has none).
+        let at = |rate: f64, here: f64| {
+            if typical > 0.0 {
+                law.at(rate, here)
+            } else {
+                let mu = law.viscosity(0.0, here);
+                (if mu.is_finite() { mu } else { 0.0 }, 0.0)
+            }
+        };
         self.each(
             |cell, flow| {
                 let (u, p) = self.local(cell, state);
-                flow.balance(&u, &p, at)
+                flow.balance(&u, &p, &self.temperatures(cell, state), at)
             },
             |cells, parts: Vec<Balance>| {
                 for (cell, b) in cells.iter().zip(parts) {
@@ -555,14 +641,14 @@ impl Problem<'_> {
 
     /// The matrix of the module docs at `state`, the pressures times `scale` to bring their entries
     /// to the size of the velocities', and the viscosity `typical` of the ε term.
-    fn matrix(&self, state: &State, law: &(dyn Fn(f64) -> (f64, f64) + Sync), typical: f64, scale: f64) -> Result<Csr> {
+    fn matrix(&self, state: &State, law: &(dyn Fn(f64, f64) -> (f64, f64) + Sync), typical: f64, scale: f64) -> Result<Csr> {
         let c = self.unknowns.components;
         let mut out = self.unknowns.graph.zero_matrix(&self.unknowns.layout);
         let mut scatter = Scatter::new(self.unknowns.layout.slots());
         let proximal = PROXIMAL / typical * scale * scale;
         self.each(
             |cell, flow| {
-                let Tangent { stiffness, coupling, storage } = flow.tangent(&self.local(cell, state).0, law);
+                let Tangent { stiffness, coupling, storage } = flow.tangent(&self.local(cell, state).0, &self.temperatures(cell, state), law);
                 // The cell's equations: the free directions, as (equation, node, direction), then pressures.
                 let mut velocities = Vec::new();
                 for (a, n) in cell.nodes.iter().enumerate() {
@@ -730,6 +816,16 @@ fn normal(name: &str, sides: &[&Side]) -> Result<[f64; 3]> {
     }
     let bad = || Error::Invalid(format!("set `{name}` is not flat: an opening or a symmetry plane is in one plane, its faces looking one way"));
     let n = unit(sum).ok_or_else(bad)?;
+    // Every node must lie in that plane: a curved face has one normal only where it is flat, and
+    // the velocity constraints use one normal for all its nodes.
+    let p0 = sides.first().and_then(|s| s.xyz.first()).copied().ok_or_else(bad)?;
+    let offset = |p: [f64; 3]| [p[0] - p0[0], p[1] - p0[1], p[2] - p0[2]];
+    let points: Vec<[f64; 3]> = sides.iter().flat_map(|s| s.xyz.iter().copied()).collect();
+    let size = points.iter().map(|p| dot(&offset(*p), &offset(*p)).sqrt()).fold(0.0, f64::max);
+    let off = points.iter().map(|p| dot(&offset(*p), &n).abs()).fold(0.0, f64::max);
+    if off > FLAT * size {
+        return Err(bad());
+    }
     for s in sides {
         let own = unit(s.area()).ok_or_else(bad)?;
         // The length of own − n is the angle between them.
@@ -756,6 +852,12 @@ fn check(input: &CreepingInput) -> Result<()> {
             return Err(Error::Invalid(format!("the pressure or flow rate of `{}` must be finite, got {v}", o.set)));
         }
     }
+    heat::check(&input.temperatures)?;
+    if input.temperature.is_some() && !input.temperatures.is_empty() {
+        return Err(Error::Invalid(
+            "the flow has one temperature everywhere, or temperatures at its boundary and its own between them: give one of the two".into(),
+        ));
+    }
     if input.velocities.is_empty() && input.openings.is_empty() {
         return Err(Error::Invalid("nothing moves the fluid: name an opening with a pressure or a flow rate, or a set with a velocity".into()));
     }
@@ -767,6 +869,45 @@ fn check(input: &CreepingInput) -> Result<()> {
     Ok(())
 }
 
+/// Put the mid-side nodes' values halfway between their edges' corners'.
+fn halfway(cells: &[Cell], values: &mut [f64]) {
+    for cell in cells {
+        for edge in cell.kind.edges() {
+            let mut at = edge.iter().filter_map(|k| cell.nodes.get(*k).copied());
+            if let (Some(a), Some(b), Some(middle)) = (at.next(), at.next(), at.next()) {
+                let mean = 0.5 * (values.get(a).copied().unwrap_or(0.0) + values.get(b).copied().unwrap_or(0.0));
+                if let Some(v) = values.get_mut(middle) {
+                    *v = mean;
+                }
+            }
+        }
+    }
+}
+
+/// Refuse a flow with a corner whose temperature the fluid has no finite viscosity at: the viscosity
+/// is read at the Gauss points, which may be warmer than a cold corner. At rest it is the viscosity
+/// at [`FIRST_RATE`]: a fluid that nothing shears is as solid there.
+fn corners_thawed(material: &str, problem: &Problem<'_>, state: &State, rate: f64) -> Result<()> {
+    let corners = state.temperature.iter().zip(&problem.unknowns.pressure).filter(|(_, p)| p.is_some()).map(|(t, _)| *t);
+    let rate = if rate > 0.0 { rate } else { FIRST_RATE };
+    if corners.into_iter().any(|t| !problem.fluid.at(rate, t).is_finite()) {
+        return Err(Error::Invalid(format!(
+            "`{material}` freezes at a corner of the flow, where it has no finite viscosity: leave the frozen layer out of the fluid, or raise the temperature given"
+        )));
+    }
+    Ok(())
+}
+
+/// Refuse a flow whose viscosity is not finite where it shears.
+fn thawed(material: &str, residual: &Residual) -> Result<()> {
+    if residual.typical > 0.0 && !residual.viscosity[1].is_finite() {
+        return Err(Error::Invalid(format!(
+            "`{material}` freezes where it is coldest, and has no finite viscosity there: leave the frozen layer out of the fluid, or raise the temperature given"
+        )));
+    }
+    Ok(())
+}
+
 /// The steady creeping flow of a fluid (the module docs).
 pub fn solve_creeping_flow(model: &Model, input: &CreepingInput, limits: &Limits) -> Result<CreepingResult> {
     fieldcraft_model::progress::check()?;
@@ -774,14 +915,18 @@ pub fn solve_creeping_flow(model: &Model, input: &CreepingInput, limits: &Limits
     let material = model.material(&input.material).ok_or_else(|| Error::Invalid(format!("there is no material `{}`", input.material)))?;
     let fluid =
         material.fluid.as_ref().ok_or_else(|| Error::Invalid(format!("material `{}` has no fluid behaviour (a viscosity)", input.material)))?;
+    let warm = !input.temperatures.is_empty();
     let temperature = match input.temperature {
-        Some(t) if t.is_finite() && t > 0.0 => t,
+        Some(t) if t.is_finite() && t > 0.0 => Some(t),
         Some(t) => return Err(Error::Invalid(format!("the temperature must be above absolute zero, got {t} K"))),
+        None if warm => None,
         None if fluid.needs_temperature() => {
             return Err(Error::Invalid(format!("the {} viscosity of `{}` needs a temperature", fluid.name(), input.material)));
         }
-        None => 0.0,
+        None => Some(0.0),
     };
+    let table = material.temperature_dependent.as_ref().and_then(|d| d.viscosity.as_ref()).filter(|_| warm || input.temperature.is_some());
+    let fluid = Viscosity { fluid, table };
 
     // The mesh of the fluid.
     let labels = elements(model, input.region.as_deref())?;
@@ -828,7 +973,7 @@ pub fn solve_creeping_flow(model: &Model, input: &CreepingInput, limits: &Limits
         } else {
             fieldcraft_model::nodal::edge_pressure(&at, Extent::Revolved, -1.0)?
         };
-        sides.insert(key, Side { nodes: local.iter().filter_map(|k| cell.nodes.get(*k).copied()).collect(), weights });
+        sides.insert(key, Side { nodes: local.iter().filter_map(|k| cell.nodes.get(*k).copied()).collect(), xyz: at, weights });
     }
 
     // What each side does.
@@ -860,6 +1005,17 @@ pub fn solve_creeping_flow(model: &Model, input: &CreepingInput, limits: &Limits
         }
     }
     let of = |i: usize| -> Vec<&Side> { names.get(i).into_iter().flat_map(|(_, keys)| keys).filter_map(|k| sides.get(k)).collect() };
+    let mut warmed: Vec<Vec<&Side>> = Vec::with_capacity(input.temperatures.len());
+    let mut with_temperature: BTreeMap<BTreeSet<usize>, &str> = BTreeMap::new();
+    for given in &input.temperatures {
+        let keys = claim(&given.set)?;
+        warmed.push(keys.iter().filter_map(|k| sides.get(k)).collect());
+        for key in keys {
+            if let Some(other) = with_temperature.insert(key, &given.set) {
+                return Err(Error::Invalid(format!("sets `{other}` and `{}` share a side, and give it a temperature each", given.set)));
+            }
+        }
+    }
     let radius = xyz.iter().map(|x| x[0]).fold(0.0, f64::max);
     let on_axis = |n: usize| !solid && xyz.get(n).is_some_and(|x| x[0].abs() <= 1e-8 * radius);
 
@@ -940,8 +1096,12 @@ pub fn solve_creeping_flow(model: &Model, input: &CreepingInput, limits: &Limits
         }
     }
 
-    let unknowns = Unknowns::new(&cells, &xyz, holds, components)?;
+    let mut warmth = if warm { Some(Warmth::new(&input.material, material, &input.temperatures, &warmed, &cells, &xyz, solid)?) } else { None };
     let store = limits.max_store_entries();
+    if warmth.as_ref().is_some_and(|w| w.entries() > store) {
+        return Err(Error::Limit(format!("the heat's matrix has more than {store} entries; refine less or raise max_factor_entries")));
+    }
+    let unknowns = Unknowns::new(&cells, &xyz, holds, components)?;
     if unknowns.graph.entries(&unknowns.layout) > store {
         return Err(Error::Limit(format!("the flow's matrix has more than {store} entries; refine less or raise max_factor_entries")));
     }
@@ -969,7 +1129,7 @@ pub fn solve_creeping_flow(model: &Model, input: &CreepingInput, limits: &Limits
     problem.each(
         |cell, flow| {
             let still = vec![0.0; cell.nodes.len() * flow.components];
-            let t = flow.tangent(&still, |_| (1.0, 0.0));
+            let t = flow.tangent(&still, &[], |_, _| (1.0, 0.0));
             let diagonal = (0..t.stiffness.n).map(|i| t.stiffness.get(i, i)).fold(0.0, f64::max);
             (flow.squared_rate(&still)[0], diagonal, t.coupling.iter().fold(0.0f64, |m, v| m.max(v.abs())))
         },
@@ -993,6 +1153,7 @@ pub fn solve_creeping_flow(model: &Model, input: &CreepingInput, limits: &Limits
     let mut state = State {
         velocity: problem.unknowns.held.clone(),
         pressure: vec![0.0; nodes.len()],
+        temperature: warmth.as_ref().map_or_else(Vec::new, |w| w.start(nodes.len())),
         openings: input.openings.iter().map(|o| if let OpeningCondition::Pressure(p) = o.condition { p - datum } else { 0.0 }).collect(),
     };
     let rated: Vec<(usize, f64)> = input
@@ -1006,32 +1167,36 @@ pub fn solve_creeping_flow(model: &Model, input: &CreepingInput, limits: &Limits
     let mut symbolic: Option<Symbolic> = None;
     let mut kept: Option<(Csr, LdltFactor)> = None;
     let mut iterations = 0;
+    let mut last_heat = None;
     fieldcraft_model::progress::stage("Iteration", None, "");
     loop {
         if iterations == MAX_ITERATIONS {
+            let heat = last_heat.map_or_else(String::new, |h: Assembled| {
+                format!("; its heat balances to {:e}, where {HEAT_TOLERANCE:e} is asked for. A melt driven by a pressure may have no steady flow: the heat it makes thins it, it runs faster and makes more (give the flow rate)", h.left)
+            });
             return Err(Error::NotConverged(format!(
-                "the flow's forces balance to {:e} of the viscous ones and its divergence to {:e} of the shear after {MAX_ITERATIONS} iterations, where {TOLERANCE:e} is asked for",
+                "the flow's forces balance to {:e} of the viscous ones and its divergence to {:e} of the shear after {MAX_ITERATIONS} iterations, where {TOLERANCE:e} is asked for{heat}",
                 residual.unbalanced, residual.leak
             )));
         }
         fieldcraft_model::progress::check()?;
         let first = iterations == 0;
-        let newton = !first && residual.unbalanced < newton_start && fluid.newtonian().is_none();
+        let newton = !first && residual.unbalanced < newton_start && !fluid.newtonian();
         let rate = if first || residual.typical == 0.0 { FIRST_RATE } else { residual.typical };
-        let typical = fluid.viscosity(rate, temperature);
+        let typical = problem.typical(rate, &state);
         if !(typical.is_finite() && typical > 0.0) {
             return Err(Error::Invalid(format!("the viscosity of `{}` is {typical} Pa·s at the flow's shear rate, {rate:e} 1/s", input.material)));
         }
         let scale = problem.scale * typical;
-        // A Newtonian fluid's matrix stays as it is.
+        // A constant viscosity's matrix stays as it is.
         let (matrix, factor) = match kept.take() {
-            Some(k) if fluid.newtonian().is_some() => k,
+            Some(k) if fluid.constant() => k,
             _ => {
                 let law = problem.law(rate, newton);
                 let matrix = if first {
-                    problem.matrix(&state, &|_| (typical, 0.0), typical, scale)?
+                    problem.matrix(&state, &|_, _| (typical, 0.0), typical, scale)?
                 } else {
-                    problem.matrix(&state, &|r| law.at(r), typical, scale)?
+                    problem.matrix(&state, &|rate, here| law.at(rate, here), typical, scale)?
                 };
                 let upper = UpperColumns::from_symmetric(&matrix);
                 let located = |e: FactorError| {
@@ -1099,13 +1264,31 @@ pub fn solve_creeping_flow(model: &Model, input: &CreepingInput, limits: &Limits
         let moved = State { openings: pressures, ..problem.moved(&state, &x, scale) };
         let next = problem.residual(&moved)?;
         fieldcraft_model::progress::count(iterations as f64);
-        if newton && !(next.unbalanced <= residual.unbalanced) {
+        if newton && !(next.unbalanced <= residual.unbalanced.max(TOLERANCE)) {
             newton_start = 0.1 * residual.unbalanced;
             continue;
         }
         (state, residual) = (moved, next);
         kept = Some((matrix, factor));
-        if residual.unbalanced <= TOLERANCE && residual.leak <= TOLERANCE {
+        let flows = residual.unbalanced <= TOLERANCE && residual.leak <= TOLERANCE;
+        let Some(warmth) = &mut warmth else {
+            if flows {
+                break;
+            }
+            continue;
+        };
+        thawed(&input.material, &residual)?;
+        corners_thawed(&input.material, &problem, &state, residual.typical)?;
+        let heat = warmth.assemble(&problem, &state, residual.typical)?;
+        let warm = heat.left <= HEAT_TOLERANCE;
+        if !(flows && warm) {
+            state.temperature = warmth.step(&heat, &state.temperature, limits.max_factor_entries)?;
+            residual = problem.residual(&state)?;
+            thawed(&input.material, &residual)?;
+            corners_thawed(&input.material, &problem, &state, residual.typical)?;
+        }
+        last_heat = Some(heat);
+        if flows && warm {
             break;
         }
     }
@@ -1126,16 +1309,26 @@ pub fn solve_creeping_flow(model: &Model, input: &CreepingInput, limits: &Limits
     for (p, _) in state.pressure.iter_mut().zip(&problem.unknowns.pressure).filter(|(_, at)| at.is_some()) {
         *p += datum;
     }
-    for cell in &problem.cells {
-        for edge in cell.kind.edges() {
-            let mut at = edge.iter().filter_map(|k| cell.nodes.get(*k).copied());
-            if let (Some(a), Some(b), Some(middle)) = (at.next(), at.next(), at.next()) {
-                let mean = 0.5 * (state.pressure.get(a).copied().unwrap_or(0.0) + state.pressure.get(b).copied().unwrap_or(0.0));
-                if let Some(p) = state.pressure.get_mut(middle) {
-                    *p = mean;
-                }
-            }
+    halfway(&problem.cells, &mut state.pressure);
+    halfway(&problem.cells, &mut state.temperature);
+    let heat = match (&warmth, &last_heat) {
+        (Some(w), Some(h)) => {
+            let velocities = input.velocities.len();
+            let through: Vec<Vec<&Side>> = (velocities..velocities + input.openings.len()).map(of).collect();
+            let crossed: Vec<(&str, &Side)> = names
+                .iter()
+                .enumerate()
+                .take(velocities + input.openings.len())
+                .flat_map(|(i, n)| of(i).into_iter().map(move |s| (n.0, s)))
+                .collect();
+            Some(w.result(&input.material, h, &state, &through, &crossed, solid)?)
         }
+        _ => None,
+    };
+    if let Some(set) = heat.as_ref().and_then(|h: &CreepingHeat| h.open_inflow.as_ref()) {
+        warnings.push(format!(
+            "fluid comes in through `{set}`, which has no temperature: it is taken to come in as hot as what it meets there, as in a flow long since settled"
+        ));
     }
     let fastest = state.velocity.iter().map(|u| dot(u, u).sqrt()).fold(0.0, f64::max);
     let reynolds = material.density.filter(|_| wall_area > 0.0).map(|density| {
@@ -1143,7 +1336,7 @@ pub fn solve_creeping_flow(model: &Model, input: &CreepingInput, limits: &Limits
             return 0.0;
         }
         let across = 4.0 * volume / wall_area;
-        density * fastest * across / fluid.viscosity(residual.typical, temperature)
+        density * fastest * across / problem.typical(residual.typical, &state)
     });
     if let Some(re) = reynolds.filter(|re| *re > 1.0) {
         warnings.push(format!(
@@ -1154,7 +1347,6 @@ pub fn solve_creeping_flow(model: &Model, input: &CreepingInput, limits: &Limits
         .map(|i| OpeningFlow { pressure: state.openings.get(i).copied().unwrap_or(0.0), flow_rate: -problem.outflow(i, &state) })
         .collect();
     let factor_entries = kept.map_or(0, |(_, f)| f.entries());
-    let viscosity = if residual.typical > 0.0 { residual.viscosity } else { [0.0; 2] };
     Ok(CreepingResult {
         nodes,
         velocity: state.velocity,
@@ -1162,9 +1354,10 @@ pub fn solve_creeping_flow(model: &Model, input: &CreepingInput, limits: &Limits
         openings,
         dissipation: residual.dissipation,
         largest_rate: residual.largest_rate,
-        viscosity,
+        viscosity: residual.viscosity,
         volume,
         reynolds,
+        heat,
         iterations,
         stats: Stats {
             dofs: problem.unknowns.free.len() * components,
@@ -1208,14 +1401,26 @@ mod tests {
     #[test]
     fn the_law_has_the_power_laws_slope() {
         let fluid = Fluid::PowerLaw { consistency: 5.0, index: 0.4, reference_shear_rate: None };
-        let law = Law { fluid: &fluid, temperature: 0.0, floor: 0.01, slope: true };
-        let (viscosity, slope) = law.at(3.0);
+        let law = Law { fluid: Viscosity { fluid: &fluid, table: None }, temperature: Some(0.0), floor: 0.01, slope: true };
+        let (viscosity, slope) = law.at(3.0, 0.0);
         assert!((slope + 0.6).abs() < 1e-9, "{slope}");
         assert_eq!(viscosity, fluid.viscosity(3.0, 0.0));
-        assert_eq!(law.at(0.0), (fluid.viscosity(0.01, 0.0), 0.0));
-        assert_eq!(Law { slope: false, ..law }.at(3.0), (viscosity, 0.0));
+        assert_eq!(law.at(0.0, 0.0), (fluid.viscosity(0.01, 0.0), 0.0));
+        assert_eq!(Law { slope: false, ..law }.at(3.0, 0.0), (viscosity, 0.0));
         let fluid = Fluid::PowerLaw { consistency: 5.0, index: 3.0, reference_shear_rate: None };
-        let (_, slope) = Law { fluid: &fluid, slope: false, ..law }.at(3.0);
+        let (_, slope) = Law { fluid: Viscosity { fluid: &fluid, table: None }, slope: false, ..law }.at(3.0, 0.0);
         assert!((slope - 2.0).abs() < 1e-9, "{slope}");
+    }
+
+    /// A viscosity table is followed at the point's temperature, and its slope is the table's.
+    #[test]
+    fn the_law_follows_a_table_with_the_temperature() {
+        let (fluid, table) = (Fluid::Newtonian { viscosity: 9.0 }, TemperatureTable(vec![[300.0, 5.0], [400.0, 1.0]]));
+        let law = Law { fluid: Viscosity { fluid: &fluid, table: Some(&table) }, temperature: None, floor: 0.0, slope: true };
+        let (viscosity, slope) = law.warming(2.0, 350.0);
+        assert!((viscosity - 3.0).abs() < 1e-12 && (slope + 0.04).abs() < 1e-8, "{viscosity} {slope}");
+        assert_eq!(law.at(2.0, 400.0), (1.0, 0.0));
+        let plain = Law { fluid: Viscosity { fluid: &fluid, table: None }, temperature: None, floor: 0.0, slope: true };
+        assert_eq!(plain.warming(2.0, 350.0), (9.0, 0.0));
     }
 }

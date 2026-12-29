@@ -10,8 +10,8 @@ viscosity grows.
 | **Commands** | `solve.creeping_flow` |
 | **Step procedure** | none: it takes the mesh and a material, and stores nothing |
 | **Solver** | `crates/solver` (CPU, f64) |
-| **Method** | Taylor–Hood finite elements (quadratic velocity, linear pressure); Picard then Newton iterations on the viscosity; sparse symmetric LDLᵀ |
-| **Verified by** | `crates/solver/tests/creeping.rs`: Newtonian slits at any angle, power-law and Carreau pipes, a dragged film, a closed box under a lid |
+| **Method** | Taylor–Hood finite elements (quadratic velocity, linear pressure), linear temperatures with SUPG upwinding; Picard then Newton iterations on the viscosity; sparse symmetric LDLᵀ |
+| **Verified by** | `crates/solver/tests/creeping.rs`: Newtonian slits at any angle, power-law and Carreau pipes, a dragged film, a closed box under a lid; a film that heats itself (Nahme), the heat of a pipe (Graetz), the heat's balance |
 
 ## Synopsis
 
@@ -39,12 +39,24 @@ Mesh the **fluid**, not the die, with quadratic elements, and name its openings.
 
 The pressure at the inlet is 3μLQ/(Wh³) = 0.018 MPa.
 
+**With heat**, say where the fluid's temperature is known instead of giving it one everywhere. The
+material then needs a conductivity and a specific heat (`Wall` is a set of the slit's upper face):
+
+```json
+{"command": "solve.creeping_flow", "params": {"material": "Melt",
+  "openings": [{"set": "In", "flow_rate": "20 mm³/s"}, {"set": "Out", "pressure": 0}],
+  "symmetry": ["Middle", "Left", "Right"],
+  "temperatures": [{"set": "In", "temperature": "220 °C"},
+                   {"set": "Wall", "temperature": "200 °C", "film": "500 W/(m²·K)"}]}}
+```
+
 ## Parameters
 
 | Field | Value | Default | Meaning |
 |---|---|---|---|
 | `material` | a material with a `fluid` | — | its viscosity: Newtonian, power law, Carreau–Yasuda, Cross or Cross-WLF |
-| `temperature` | above absolute zero | none | the fluid's temperature, the same everywhere; needed by Cross-WLF |
+| `temperature` | above absolute zero | none | the fluid's temperature, the same everywhere; Cross-WLF needs it unless `temperatures` are given |
+| `temperatures` | rows of `set`, `temperature` and `film` | none | faces held at a temperature, or with `film`, a heat transfer coefficient, passing heat to what is at that temperature behind them. With any, the flow has heat; not with `temperature` |
 | `openings` | rows of `set` and `pressure` or `flow_rate` | none | where the fluid comes in and goes out; a flow rate is positive in and negative out |
 | `velocities` | rows of `set`, `velocity` | none | moving walls, and inlets with a given velocity |
 | `symmetry` | sets of faces | none | flat faces that nothing crosses and nothing drags at; a set with a `velocity` that meets one moves along it |
@@ -64,9 +76,16 @@ goes on from it: put it a gap's height or so away from a corner or a change of s
 opening has a pressure, which the others' are measured from. A flow with no opening, driven by a moving
 wall alone, has its pressures measured from their mean.
 
+A face with none of the `temperatures` is **insulated**. Give one where the fluid comes in: without it,
+the fluid is taken to come in as hot as what it meets there, as in a flow long since settled, and the
+reply warns of it. An outlet needs none. Where two sets with a temperature meet, the first listed has the
+nodes they share.
+
 The reply gives each opening's `pressure` and `flow_rate`, the `max_velocity`, the range of the
-`pressure`, the largest `shear_rate` and the range of the `viscosity` at the integration points, the
-`power` the flow turns into heat, the fluid's `volume` and the `reynolds` number.
+`pressure`, the largest `shear_rate` and the range of the `viscosity` at the integration points (0 for
+a fluid at rest whose law has none there), the `power` the flow turns into heat, the fluid's `volume` and the `reynolds` number. With heat it also gives
+the range of the `temperature`, the mean `temperature` of what passes each opening, by volume, and the
+`heat` conducted into the fluid through each set of `temperatures`, negative where the fluid is cooled.
 
 ## Theory
 
@@ -91,14 +110,38 @@ power law's stays finite on a centreline.
 increment alone. It makes the matrix safe to factor in any order, and leaves nothing behind in the
 converged flow, whose divergence is zero against every linear pressure.
 
+**Heat.**
+
+```text
+ρc u·∇T = ∇·(k∇T) + μγ̇²
+```
+
+The temperature is linear on each element, like the pressure, and the viscosity at every point is that
+of the temperature there: Cross-WLF's, or a Newtonian fluid's temperature table. The conductivity and the
+specific heat follow their tables too; the density is the constant one, for the flow keeps its volume.
+Melts conduct so badly that the flow outruns conduction in any element, so the equations lean upwind
+along the flow, with the parameter that makes a uniform flow exact at the nodes (Brooks and Hughes 1982).
+The upwinding tests the whole equation, the conduction's change with a conductivity table included.
+It adds no smearing across the flow, and vanishes as the mesh is refined. Because the temperature is one
+of the functions the divergence is zero against, the heat balances as a whole: what the flow carries out
+is what it makes and what is conducted in. With a table of the specific heat the heat carried is no longer
+linear in the temperature, and the balance closes only as the mesh is refined.
+
+Every iteration solves the flow at the last temperatures and then the temperatures at that flow, until
+the forces balance as above and the heat to 1e-10 of what is carried, conducted and made. A melt driven by
+a **pressure** may have no steady flow: the heat it makes thins it, it runs faster and makes more. The
+iterations then run out; give the flow rate instead, whose heating falls as the melt thins.
+
 **Reynolds number.** ρUD/μ, with U the largest velocity, D four times the volume over the walls'
 area, and μ the viscosity at the root mean square shear rate. Above 1 the reply warns that the inertia
 left out matters. It needs the material's density.
 
 ## Limitations
 
-- One temperature: no heat carried or made in the fluid changes its viscosity. The `power` says how
-  much is made; divide it by the mass flow and the specific heat for the mean rise.
+- The heat stays in the fluid: the metal of a nozzle or a die is a temperature or a film coefficient at
+  its wall. No latent heat, and no frozen layer: a Cross-WLF melt below D₂ − A₂ is refused.
+- The temperature is linear between corners and a melt's changes fast near a wall, so use several
+  elements through the layer there, thinner towards the wall.
 - No elasticity of the melt, so no die swell and none of the extra pressure of a sudden contraction.
 - One connected fluid: parts that do not touch flow on their own, so solve each with its `region`.
 - The walls hold the fluid. There is no slip, and no free surface.
@@ -111,12 +154,17 @@ left out matters. It needs the material's density.
 |---|---|
 | `crates/engine/src/cmd/creeping.rs` | `CREEPING_FLOW` spec, `run` |
 | `crates/solver/src/creeping.rs` | `solve_creeping_flow`, `CreepingInput`, `Opening`, `GivenVelocity`, `CreepingResult` |
-| `crates/fem/src/creeping.rs` | `Flow`, the element's viscous forces, tangent and coupling |
+| `crates/solver/src/creeping/heat.rs` | `GivenTemperature`, `CreepingHeat`, the temperatures' equations |
+| `crates/fem/src/creeping.rs` | `Flow`, the element's viscous forces, tangent, coupling and heat |
 | `crates/model/src/materials.rs` | `Fluid`, the viscosities |
 
 ## References
 
 - R. B. Bird, R. C. Armstrong, O. Hassager. *Dynamics of Polymeric Liquids*, vol. 1: *Fluid Mechanics*, 2nd ed. Wiley, 1987.
+- A. N. Brooks, T. J. R. Hughes. *Streamline upwind/Petrov–Galerkin formulations for convection dominated flows with particular emphasis on the incompressible Navier–Stokes equations.* Comput. Methods Appl. Mech. Eng. 32:199–259, 1982.
+- T. E. Tezduyar, Y. J. Park. *Discontinuity-capturing finite element formulations for nonlinear convection-diffusion-reaction equations.* Comput. Methods Appl. Mech. Eng. 59:307–325, 1986.
+- R. Nahme. *Beiträge zur hydrodynamischen Theorie der Lagerreibung.* Ing.-Arch. 11:191–209, 1940.
+- L. Graetz. *Über die Wärmeleitungsfähigkeit von Flüssigkeiten.* Ann. Phys. 261(7):337–357, 1885.
 - C. Taylor, P. Hood. *A numerical solution of the Navier–Stokes equations using the finite element technique.* Comput. Fluids 1:73–100, 1973.
 - R. T. Rockafellar. *Augmented Lagrangians and applications of the proximal point algorithm in convex programming.* Math. Oper. Res. 1(2):97–116, 1976.
 - R. J. Vanderbei. *Symmetric quasidefinite matrices.* SIAM J. Optim. 5(1):100–113, 1995.

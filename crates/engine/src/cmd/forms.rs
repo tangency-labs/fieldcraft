@@ -4326,8 +4326,21 @@ pub const SOLVE_FREQUENCY: &[Field] = &[
 pub const SOLVE_CREEPING_FLOW: &[Field] = &[
     reference("material", "Material", C::Material).help("The fluid: a material with a fluid behaviour, which gives its viscosity.").req(),
     num("temperature", "Temperature", D::Temperature)
-        .help("The fluid's temperature, the same everywhere; needed by a Cross-WLF viscosity.")
+        .help("The fluid's temperature, the same everywhere; needed by a Cross-WLF viscosity unless temperatures are given below.")
         .hint("not needed"),
+    rows(
+        "temperatures",
+        "Boundary temperatures",
+        &[
+            reference("set", "Faces", C::Set).help("A set of faces, or of edges of an axisymmetric section: an inlet or a wall.").req(),
+            num("temperature", "Temperature", D::Temperature).help("The fluid's there; with a film coefficient, that of what lies behind.").req(),
+            positive("film", "Film coefficient", D::FilmCoefficient)
+                .help("The heat that passes per area and kelvin; held at the temperature when empty.")
+                .hint("held"),
+        ],
+    )
+    .help("With these the flow carries, conducts and makes heat, and its viscosity follows; every other face is insulated.")
+    .hint("one temperature"),
     rows(
         "openings",
         "Openings",
