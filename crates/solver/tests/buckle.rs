@@ -144,3 +144,37 @@ fn an_imperfection_from_the_buckling_mode() {
     bad.replace_step(s).unwrap();
     assert!(fieldcraft_solver::solve_nonlinear(&bad, Some("Push"), &Limits::default()).is_err());
 }
+
+/// A straight column under 1.2 times its buckling load: the step keeps the straight, unstable shape,
+/// and the warning says that it may have buckled and what finds the bent one. Doing so bends the
+/// column as the elastica does (Timoshenko & Gere 1961, §2.7: with K(k) = π/2 √1.2 the top moves
+/// 2k/K = 0.649 of the length sideways), without the warning.
+#[test]
+fn a_column_past_its_buckling_load_says_so() {
+    let mut g = column(L / 2.0, 10, None);
+    g.fixed("base", |x| near(x[2], 0.0));
+    let critical = solve_buckle(&g.model, Some("Step"), &Limits::default()).unwrap().modes[0].eigenvalue * B * B;
+    g.node_set("tip", |x| near(x[2], 1.0));
+    g.model
+        .add_load("push", Load::Force { target: Target::Set("tip".into()), vector: [0.0, 0.0, -1.2 * critical], distribution: Distribution::Total })
+        .unwrap();
+    let top = g.param.values().position(|x| near(x[0], 0.5) && near(x[1], 0.5) && near(x[2], 1.0)).unwrap();
+    let mut push = |name: &str, settings: NonlinearStatic| {
+        let mut nl = Step::new(name, Procedure::NonlinearStatic(settings));
+        nl.boundary_conditions.insert("base".into());
+        nl.loads.insert("push".into());
+        g.model.add_step(nl, None).unwrap();
+        let r = fieldcraft_solver::solve_nonlinear(&g.model, Some(name), &Limits::default()).unwrap();
+        let u = r.displacement[top];
+        let lateral = u[0].hypot(u[1]) / (L / 2.0);
+        eprintln!("{name}: lateral {lateral:.4} of the length, {:?}", r.warnings);
+        (lateral, r.warnings.into_iter().find(|w| w.contains("may have buckled")))
+    };
+    let (straight, warning) = push("Straight", NonlinearStatic::default());
+    let warning = warning.unwrap();
+    assert!(straight < 1e-3, "{straight}");
+    assert!(warning.contains("`imperfection`") && warning.contains("smaller increments") && warning.contains("too small"), "{warning}");
+    let imperfection = Some(Imperfection { step: "Step".into(), mode: 1, scale: 0.01 });
+    let (bent, warning) = push("Bent", NonlinearStatic { imperfection, initial_increment: 0.05, max_increment: 0.05, ..NonlinearStatic::default() });
+    assert!((bent / 0.649 - 1.0).abs() < 0.03 && warning.is_none(), "{bent} {warning:?}");
+}

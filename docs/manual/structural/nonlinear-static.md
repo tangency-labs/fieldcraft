@@ -361,7 +361,7 @@ The reply of `solve.nonlinear`:
 | `max_displacement`, `max_von_mises`, `max_plastic_strain` | The largest values and where |
 | `applied_total`, `reaction_total` | Load and reaction resultants |
 | `reference_points` | Each coupled point's six displacements and reactions |
-| `warnings` | Including an unstable equilibrium kept by a converged state (negative eigenvalues), the follower-pressure skew part, and what acts in explicit dynamics only |
+| `warnings` | Including a model that may have buckled: a converged state in balance but unstable (negative eigenvalues of its tangent), and what finds the stable one, the follower-pressure skew part, and what acts in explicit dynamics only |
 
 Stored results: the final displacements and reactions, the Cauchy stress and the logarithmic
 strain (ln V, engineering shears; the small strain without nonlinear geometry) at the

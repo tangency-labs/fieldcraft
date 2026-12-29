@@ -2213,9 +2213,7 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
         .filter_map(|i| i.iterations.last().map(|it| (i.load_factor, it.negative_pivots)))
         .find(|(_, n)| *n > 0)
     {
-        warnings.push(format!(
-            "the converged tangent had {negative} negative eigenvalue(s) from load factor {at:.6} on: an unstable equilibrium under load control (past a limit or bifurcation point, or an unstable material)"
-        ));
+        warnings.push(unstable_note(at, negative, settings.nonlinear_geometry));
     }
     if let Some(a) = run.problem.follower_asymmetry(&u, lambda)?
         && a > NOTABLE_ASYMMETRY
@@ -2861,6 +2859,21 @@ fn arc_length(
     }
     history.critical_points = critical_points(&states);
     Ok((state, lambda, last))
+}
+
+/// The warning for a state that converged in an unstable equilibrium under load control: what it
+/// means for the results, and what finds the stable one.
+fn unstable_note(load_factor: f64, negative: usize, nonlinear_geometry: bool) -> String {
+    let found = format!("the converged tangent has {negative} negative eigenvalue(s)");
+    if nonlinear_geometry {
+        format!(
+            "the model may have buckled at load factor {load_factor:.6}: from there on the result is in balance but unstable, a real part would move away from it, and its displacements and stresses can be far too small. Find the buckling load with a buckling step, then solve again with an `imperfection` from a buckling mode and smaller increments (`initial_increment`, `max_increment`). A material that softens can also cause this ({found})"
+        )
+    } else {
+        format!(
+            "the result is in balance but unstable from load factor {load_factor:.6} on: the load may be past what the material can carry, and a real part would move away from this state. Check the material's hardening data, solve with smaller increments, or follow the path with `arc_length` ({found})"
+        )
+    }
 }
 
 /// Critical points from the converged states' (increment, load factor, negative eigenvalues):
