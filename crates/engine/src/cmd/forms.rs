@@ -1,6 +1,7 @@
 //! The commands' parameter schemas ([`crate::schema`]), area by area. Each describes the JSON
 //! the command's `run` reads, as its `params` doc string does in words.
 
+use fieldcraft_fem::weld_compound as compound;
 use fieldcraft_model::units::Quantity;
 
 use crate::schema::Collection as C;
@@ -4613,6 +4614,62 @@ pub const RESULTS_LINEARIZE: &[Field] = &[
     int("points", "Points", crate::linearise::MIN_POINTS as i64, crate::linearise::MAX_POINTS as i64)
         .help("Odd number of equally spaced stations integrated with Simpson's rule.")
         .def("41"),
+];
+const ROOT_START: Field = xyz("root_start", "Root start", D::Length).req().help("Start of the straight root in undeformed coordinates.");
+const ROOT_END: Field = xyz("root_end", "Root end", D::Length)
+    .req()
+    .help("Orient the root so the span crossed with the root points out of the same free body for all cuts.");
+const POINTS_ALONG: Field = int("points_along", "Along root", compound::MIN_POINTS_ALONG as i64, compound::MAX_POINTS_ALONG as i64)
+    .help("Odd number of equally spaced stations along this root.")
+    .def("11");
+pub const WELD_COMPOUND: &[Field] = &[
+    SOLVED,
+    group(
+        "groove",
+        "Groove",
+        &[
+            ROOT_START,
+            ROOT_END,
+            xyz("face_end", "Face end", D::Length).req().help("From the root start across the fused depth only, perpendicular to the root."),
+            POINTS_ALONG,
+            int("points_depth", "Through depth", compound::MIN_POINTS_DEPTH as i64, compound::MAX_POINTS_DEPTH as i64)
+                .help("Odd sample count. Increase it to check convergence across elements.")
+                .def("11"),
+        ],
+    )
+    .req()
+    .help("The rectangular fused ligament, excluding any unfused root."),
+    rows_up_to(
+        "fillets",
+        "Fillets",
+        &[
+            text("name", "Name").req().help("A unique fillet name distinct from groove."),
+            ROOT_START,
+            ROOT_END,
+            xyz("throat_end", "Throat end", D::Length).req().help("From the root start across the effective throat, perpendicular to the root."),
+            POINTS_ALONG,
+            int("points_throat", "Through throat", compound::MIN_POINTS_THROAT as i64, compound::MAX_POINTS_THROAT as i64)
+                .help("Odd number of samples across the throat at each station.")
+                .def("7"),
+        ],
+        compound::MAX_FILLETS,
+    )
+    .req()
+    .non_empty()
+    .help("One to four reinforcing fillet sections. Count each load path once."),
+    group(
+        "allowables",
+        "Allowable stresses",
+        &[
+            positive("groove_membrane", "Groove membrane", D::Stress).help("Limit on absolute membrane normal stress."),
+            positive("groove_bending", "Groove bending", D::Stress).help("Limit on extreme linearised normal stress including membrane."),
+            positive("groove_shear", "Groove shear", D::Stress).help("Limit on resultant membrane shear."),
+            positive("fillet_shear", "Fillet shear", D::Stress).help("Limit on the magnitude of mean throat traction."),
+            positive("fillet_equivalent", "Fillet equivalent", D::Stress).help("Limit on the directional equivalent stress."),
+            positive("fillet_normal", "Fillet normal", D::Stress).help("Limit on the absolute mean normal stress across the throat."),
+        ],
+    )
+    .help("Each supplied limit checks its worst station. Leave a limit empty to omit the check."),
 ];
 pub const IMPORT_VTU: &[Field] = &[
     path("path", "Results file", false)

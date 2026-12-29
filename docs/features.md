@@ -6,7 +6,7 @@ Every entry is a toolbar button. **Ready** entries run their command; **coming s
 shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,
 the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
-136 ready, 46 coming soon.
+137 ready, 46 coming soon.
 
 ## Geometry
 
@@ -198,6 +198,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Values | Difference — A nodal field of one result less that of another, node by node: load cases or frames | ready | `results.difference` |
 | Values | Max / Min — The largest and smallest values of a field, located | coming soon (M9) |  |
 | Assess | Linearize — Membrane, bending and peak stresses along a path through a wall (ASME VIII-2 Annex 5-A) | ready | `results.linearize` |
+| Assess | Compound Weld — Load sharing and governing peak stress checks across a fused groove and reinforcing fillet throats | ready | `results.weld.compound` |
 | Assess | Safety Factor — Safety factor against an allowable | coming soon (M9) |  |
 | Assess | Fatigue — Stress-life fatigue of a linear static step: life, damage and safety factor under a cycled load or a rainflow-counted history | ready | `results.fatigue`, `model.fatigue.set`, `model.fatigue.delete` |
 | Assess | Failure Criteria — Failure indices of composite layups | coming soon (M18) |  |
