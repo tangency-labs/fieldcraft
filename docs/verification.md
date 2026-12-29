@@ -794,6 +794,45 @@ U_b drifted 7.81 % and wall stress 13.62 %; neither passed. To run only the othe
 use `FIELDCRAFT_MUSKER_CHANNEL_GPU=30:0.10`. This avoids repeating the completed case
 without shortening either averaging window.
 
+#### Musker sampling height: live first-, second- and third-cell runs (#938)
+
+Recorded on `3e9b8307` (`crates/lbm/tests/musker_matching.rs`), CPU backend (`f64`, 4 threads on
+Intel Xeon Platinum 8581C @ 2.10 GHz). Identical `Re_τ = 950`, `N = 13` (82 × 26 × 41 cells),
+`M = 0.10`, `τ⁺ = 0.50011962`, 17,792-step (`1.555 × 10⁹` cell updates), `2 + 2` startup window
+(`t = 1.99397–3.98794`, 32 samples per block) as above, changing only the Musker wall model's
+1-indexed sampling row (`Flow::set_musker_sample_row`, matching at `y_sample = (2 * row - 1) * 0.5 Δx`,
+so `h_wm/δ = (row - 0.5) / N`) in live runs rather than evaluating a frozen profile.
+
+| N | M | sample_row | h_wm/δ | U_b (block 1 → 2) | τ_w (Pa) | u_τ (m/s) | C_f | Peak Mach | U⁺ (30 / 100 / 300) |
+|---|---|---|---|---|---|---|---|---|---|
+| 13 | 0.10 | 1 | 0.03846 | 20.966 → 21.391 | 0.5849 | 0.7648 | 0.002608 | 0.1437 | 5.434 / 16.213 / 31.176 |
+| 13 | 0.10 | 2 | 0.11538 | 22.643 → 23.374 | 0.2888 | 0.5374 | 0.001091 | 0.1389 | 28.138 / 38.180 / 46.546 |
+| 13 | 0.10 | 3 | 0.19231 | 23.016 → 23.825 | 0.2090 | 0.4572 | 0.000762 | 0.1381 | 37.602 / 48.133 / 55.213 |
+
+- **CPU vs GPU cross-check at the default (`sample_row = 2`).** The CPU `f64` run matches the
+  GPU `f32` startup entry above (`U_b` 22.643 → 23.374 m/s, `u_τ` 0.5374 vs 0.5373 m/s, `C_f`
+  0.001091, `Peak Mach` 0.1389).
+- **Transient acceleration, not stationary flow.** Both `U_b` and `τ_w` rise between block 1 and
+  block 2 in every row (`τ_w`: `0.5633 → 0.6065`, `0.2689 → 0.3086`, `0.1934 → 0.2246` Pa), and
+  two blocks cannot satisfy [statistical acceptance](#statistical-acceptance-of-study-windows)
+  (which requires at least 40 blocks). Peak `|ρ/ρ₀ − 1|` is `0.00306`, `0.00393`, and `0.00397`
+  for rows 1, 2, and 3.
+- **Effect of raising the sampling row in `musker`.** Moving `sample_row` from `1` to `2` to `3`
+  monotonically lowers the carried wall stress (`0.5849 → 0.2888 → 0.2090` Pa) and `C_f`
+  (`0.002608 → 0.001091 → 0.000762`, against nominal Lee & Moser `0.005094`), while `U_b`
+  accelerates faster (`21.178 → 23.008 → 23.420` m/s window mean). Because `musker` only
+  reconstructs row `1` without adding an inner-layer eddy viscosity on rows `2..sample_row`,
+  sampling higher in the blunt startup profile infers a smaller `u_τ` and weakens the wall
+  cell's stress rather than restoring it.
+
+To reproduce (~226 s per row on 4 CPU cores):
+
+```sh
+FIELDCRAFT_MUSKER_MATCHING_CPU=13:0.10:1,2,3 \
+  cargo test --release -p fieldcraft-lbm --test musker_matching -- \
+  --ignored --exact musker_matching_height_study --nocapture
+```
+
 ### Wall-modelled channel at Re_τ 1000 on the regularised collision (#785)
 
 > Probe runs of 2026-11-23/24 on develop 655d92fe: 2πδ × 2δ × πδ, constant force u_τ²/δ, Smagorinsky C 0.1, the
