@@ -852,6 +852,28 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     (
+        "model.check.bar",
+        &[
+            ("/inputs/length/value", Dim::Length),
+            ("/inputs/sides/value", Dim::Length),
+            ("/inputs/area/value", Dim::Area),
+            ("/inputs/young/value", Dim::Stress),
+            ("/inputs/model_load/value", Dim::Force),
+            ("/inputs/expected_load/value", Dim::Force),
+            ("/predicted/displacement", Dim::Length),
+            ("/predicted/reaction", Dim::Force),
+            ("/predicted/stress", Dim::Stress),
+            ("/computed/displacement", Dim::Length),
+            ("/computed/reaction", Dim::Force),
+            ("/computed/stress", Dim::Stress),
+            ("/difference/displacement", Dim::Length),
+            ("/difference/reaction", Dim::Force),
+            ("/difference/stress", Dim::Stress),
+            ("/computed/displacement_range", Dim::Length),
+            ("/computed/stress_range", Dim::Stress),
+        ],
+    ),
+    (
         "results.reactions",
         &[
             ("/about", Dim::Length),
