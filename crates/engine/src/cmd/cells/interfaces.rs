@@ -122,18 +122,25 @@ pub(in crate::cmd) fn partition_meetings(model: &Model, cells: &[String], tol: f
 }
 
 /// Where the faces of the meshed bodies `shapes` touch, each pair of bodies `apart` does not
-/// rule out (in the order of the bodies, then of their faces): the bodies tessellated within
-/// `chordal` (a length, the tolerance their meshes were made with), and each pair of touching
-/// faces with the element faces tagged with them.
+/// rule out (in the order of the bodies, then of their faces): each body tessellated within
+/// `chordal` (a length, the tolerance their meshes were made with) or a thousandth of its own
+/// diagonal if that is finer, and each pair of touching faces with the element faces tagged
+/// with them.
 pub(in crate::cmd) fn contact_meetings(model: &Model, shapes: &[&Shape], chordal: f64, apart: impl Fn(&str, &str) -> bool) -> Result<Vec<Meeting>> {
     if shapes.len() < 2 {
         return Ok(Vec::new());
     }
-    let reach = fieldcraft_fcm_step::bond_tolerance(chordal, chordal);
+    // Each body is searched within its own tolerance: the run's, but no coarser than
+    // [`fieldcraft_mesh::DEFAULT_RELATIVE_TOLERANCE`] of the body's own diagonal. Faces within
+    // twice it count as touching, on either side, so a tolerance taken from a large assembly's
+    // extent (11 mm across 11 m) would join faces on the two sides of a 10 mm plate (#2037).
+    let mut own = Vec::with_capacity(shapes.len());
     let mut surfaces = Vec::with_capacity(shapes.len());
     let mut boxes = Vec::with_capacity(shapes.len());
     for shape in shapes {
-        let mesh = shape.tessellate(chordal)?;
+        let tolerance = chordal.min(fieldcraft_mesh::DEFAULT_RELATIVE_TOLERANCE * shape.size()?);
+        own.push(tolerance);
+        let mesh = shape.tessellate(tolerance)?;
         let options = SurfaceOptions { weld_distance: mesh.weld_distance, ..SurfaceOptions::default() };
         let surface = BoundarySurface::new(&mesh.positions, &mesh.triangles, &mesh.tri_face, &options)
             .map_err(|e| EngineError::context(format!("body `{}`", shape.name), e))?;
@@ -156,14 +163,21 @@ pub(in crate::cmd) fn contact_meetings(model: &Model, shapes: &[&Shape], chordal
         Ok(Some(Side::new(model, shape.name.clone(), name, faces)))
     };
     let mut out = Vec::new();
-    let bodies: Vec<(&Shape, &BoundarySurface, [f64; 3], [f64; 3])> =
-        shapes.iter().zip(&surfaces).zip(&boxes).map(|((shape, surface), &(lo, hi))| (*shape, surface, lo, hi)).collect();
-    for (i, &(first, sa, lo_a, hi_a)) in bodies.iter().enumerate() {
-        for &(second, sb, lo_b, hi_b) in bodies.iter().skip(i + 1) {
+    let bodies: Vec<(&Shape, &BoundarySurface, [f64; 3], [f64; 3], f64)> = shapes
+        .iter()
+        .zip(&surfaces)
+        .zip(&boxes)
+        .zip(&own)
+        .map(|(((shape, surface), &(lo, hi)), &tolerance)| (*shape, surface, lo, hi, tolerance))
+        .collect();
+    for (i, &(first, sa, lo_a, hi_a, ta)) in bodies.iter().enumerate() {
+        for &(second, sb, lo_b, hi_b, tb) in bodies.iter().skip(i + 1) {
+            let reach = fieldcraft_fcm_step::bond_tolerance(ta, tb);
             if apart(&first.name, &second.name) || (0..3).any(|k| lo_a[k] > hi_b[k] + reach || lo_b[k] > hi_a[k] + reach) {
                 continue;
             }
-            let touches = fieldcraft_fcm::touching(&[sa, sb], |_, _| reach, |_| chordal).map_err(fieldcraft_fcm_step::Error::from)?;
+            let chordal_of = |body: usize| if body == 0 { ta } else { tb };
+            let touches = fieldcraft_fcm::touching(&[sa, sb], |_, _| reach, chordal_of).map_err(fieldcraft_fcm_step::Error::from)?;
             for t in touches {
                 if let (Some(a), Some(b)) = (side(first, t.first.1)?, side(second, t.second.1)?) {
                     out.push(Meeting { partition: None, a, b });

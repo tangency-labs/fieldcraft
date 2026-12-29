@@ -1077,4 +1077,22 @@ mod tests {
         let d = s.execute("mesh.check.duplicates", &json!({})).unwrap();
         assert_eq!((d["counts"]["coincident"].as_u64(), d["counts"]["cracks"].as_u64()), (Some(0), Some(0)), "{d}");
     }
+
+    /// Touching faces are found within each body's own tolerance, so a run that reaches far (a
+    /// body 12 m away makes the run's tolerance 12 mm) does not take the two outer faces of two
+    /// stacked 10 mm plates, 20 mm apart, for faces that touch (#2037): the plates meet on their
+    /// one shared face only.
+    #[test]
+    fn a_far_body_does_not_join_faces_across_a_plate() {
+        let (_d, mut s) = super::super::datum::tests::scripted(json!([
+            {"command": "solid.box", "params": {"length": 100, "width": 100, "height": 10, "body_name": "Lower"}},
+            {"command": "solid.box", "params": {"length": 100, "width": 100, "height": 10, "corner": [0, 0, 10], "operation": "new_body", "body_name": "Upper"}},
+            {"command": "solid.box", "params": {"length": 10, "width": 10, "height": 10, "corner": [12000, 0, 0], "operation": "new_body", "body_name": "Far"}}
+        ]));
+        let r = s.execute("mesh.cells", &json!({"size": 10, "default": "tet"})).unwrap();
+        let interfaces = r["interfaces"].as_array().unwrap();
+        assert_eq!(interfaces.len(), 1, "{r}");
+        assert_eq!(interfaces[0]["cells"], json!(["Lower", "Upper"]), "{r}");
+        assert_ne!(interfaces[0]["joined"], "apart", "{r}");
+    }
 }
