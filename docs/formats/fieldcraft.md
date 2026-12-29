@@ -110,7 +110,9 @@ legend and time label on. `results.export.animation {"render", "path"}` draws it
 by picture, with the host's GPU pipeline (the CPU rasterizer without one), and writes the pictures
 beside `path` as `<stem>_00000.png`, `<stem>_00001.png`, … (each repeated for its hold); the only
 `format` is `png-sequence`: FieldCraft bundles no video encoder, and the reply's `ffmpeg` is the
-command line that encodes the sequence as `path` (an `.mp4` or `.gif`). At most 1000 renders, each
+command line that encodes the sequence as `path`: H.264 in an `.mp4`, `.mov` or `.mkv`, VP9 in a
+`.webm`, or a `.gif`; another extension becomes `.mp4`. It encodes the number of pictures this export
+wrote (`clip.frames` in the reply), so pictures left beside them by a longer clip stay out of it. At most 1000 renders, each
 starting from a saved view (a view a render uses is not deleted).
 
 `run` keeps each step's preferred run settings (`solve.settings`), a preference outside the

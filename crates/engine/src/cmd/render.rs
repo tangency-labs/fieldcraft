@@ -43,7 +43,7 @@ pub const DELETE: CommandSpec = CommandSpec {
 pub const EXPORT: CommandSpec = CommandSpec {
     id: "results.export.animation",
     label: "Export Animation",
-    params: r#"{"render": "Airflow clip", "path": "clip.mp4"} — draws a saved render offscreen, picture by picture: its view's camera and results display at each frame, with the caption, the legend and the time under it, and writes them as numbered PNG pictures beside `path` (`clip_00000.png`, `clip_00001.png`, …; each picture repeated for its hold, so the sequence plays at the render's frame rate). FieldCraft bundles no video encoder: the reply's `ffmpeg` is the command line that encodes the sequence as `path` (an .mp4 or .gif; `<stem>.mp4` otherwise). The session's own display and camera are left as they were. Replies {render, pictures, files, first, size, fps, renderer, ffmpeg}"#,
+    params: r#"{"render": "Airflow clip", "path": "clip.mp4"} — draws a saved render offscreen, picture by picture: its view's camera and results display at each frame, with the caption, the legend and the time under it, and writes them as numbered PNG pictures beside `path` (`clip_00000.png`, `clip_00001.png`, …; each picture repeated for its hold, so the sequence plays at the render's frame rate). FieldCraft bundles no video encoder: the reply's `ffmpeg` is the command line that encodes the sequence as `path` (H.264 in an .mp4, .mov or .mkv, VP9 in a .webm, or a .gif; `<stem>.mp4` otherwise), exactly the pictures this export wrote. The session's own display and camera are left as they were. Replies {render, pictures, files, first, size, fps, renderer, clip: {path, container, codec, frames, size}, ffmpeg}"#,
     form: Some(super::forms::EXPORT_ANIMATION),
     kind: CommandKind::Session,
     requires: &[Requirement::Result],
@@ -156,22 +156,47 @@ fn quoted(path: &str) -> String {
     format!("'{}'", path.replace('\'', r"'\''"))
 }
 
-/// The ffmpeg command line that encodes the pictures beside `path` at `fps` as `path` (an .mp4 or
-/// .gif), or as `<stem>.mp4`.
-fn ffmpeg(path: &str, fps: u32) -> String {
+/// How a picture sequence becomes a clip.
+struct Encoding {
+    /// The clip: the path asked for, or `<stem>.mp4` when its extension is not one of these.
+    path: String,
+    container: &'static str,
+    codec: &'static str,
+    /// The clip's sides in pixels.
+    size: [u32; 2],
+    /// The ffmpeg command line.
+    command: String,
+}
+
+/// The encoding of the `files` pictures of `size` beside `path` at `fps`. A folder may hold more
+/// pictures of the same name from a longer clip, so the count is part of the command (`-frames:v`,
+/// ffmpeg manual, "Video Options"). Codecs follow the container: WebM takes VP9 and no H.264.
+fn encoding(path: &str, fps: u32, files: usize, size: [u32; 2]) -> Encoding {
+    const H264: &str = "-c:v libx264 -pix_fmt yuv420p";
+    // Constant quality: a CRF with no bit rate (ffmpeg wiki, Encode/VP9).
+    const VP9: &str = "-c:v libvpx-vp9 -crf 30 -b:v 0 -pix_fmt yuv420p";
     let p = std::path::Path::new(path);
-    let pattern = picture_path(path, 0).replace("_00000.png", "_%05d.png");
-    let out = match p.extension().and_then(|e| e.to_str()) {
-        Some("mp4" | "gif" | "webm" | "mov" | "mkv") => path.to_string(),
-        _ => p.with_extension("mp4").to_string_lossy().into_owned(),
+    let extension = p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    let (container, codec, options) = match extension.as_deref() {
+        Some("gif") => ("gif", "gif", String::new()),
+        Some("webm") => ("webm", "vp9", VP9.to_string()),
+        Some("mkv") => ("mkv", "h264", H264.to_string()),
+        Some("mov") => ("mov", "h264", format!("{H264} -movflags +faststart")),
+        _ => ("mp4", "h264", format!("{H264} -movflags +faststart")),
     };
-    let codec = if out.ends_with(".gif") {
-        String::new()
-    } else {
+    let out = if extension.as_deref() == Some(container) { path.to_string() } else { p.with_extension(container).to_string_lossy().into_owned() };
+    // In ffmpeg's pattern a percent sign of the path itself is doubled.
+    let first = picture_path(path, 0).replace('%', "%%");
+    let pattern = first.strip_suffix("00000.png").map_or_else(|| first.clone(), |stem| format!("{stem}%05d.png"));
+    let mut command = format!("ffmpeg -framerate {fps} -i {} -frames:v {files}", quoted(&pattern));
+    let mut size = size;
+    if container != "gif" {
         // Even sides, as yuv420p needs.
-        " -vf 'pad=ceil(iw/2)*2:ceil(ih/2)*2' -c:v libx264 -pix_fmt yuv420p -movflags +faststart".to_string()
-    };
-    format!("ffmpeg -framerate {fps} -i {}{codec} {}", quoted(&pattern), quoted(&out))
+        size = size.map(|side| side.saturating_add(side % 2));
+        command.push_str(&format!(" -vf 'pad=ceil(iw/2)*2:ceil(ih/2)*2' {options}"));
+    }
+    command.push_str(&format!(" {}", quoted(&out)));
+    Encoding { path: out, container, codec, size, command }
 }
 
 fn export(s: &mut Session, p: &Value) -> Result<Value> {
@@ -279,6 +304,7 @@ fn draw_clip(s: &mut Session, render: &Render, path: &str) -> Result<Value> {
             written += 1;
         }
     }
+    let clip = encoding(path, render.fps, written, size);
     Ok(json!({
         "render": render.name,
         "pictures": frames.len(),
@@ -287,7 +313,8 @@ fn draw_clip(s: &mut Session, render: &Render, path: &str) -> Result<Value> {
         "size": size,
         "fps": render.fps,
         "renderer": renderer,
-        "ffmpeg": ffmpeg(path, render.fps),
+        "clip": {"path": clip.path, "container": clip.container, "codec": clip.codec, "frames": written, "size": clip.size},
+        "ffmpeg": clip.command,
     }))
 }
 
@@ -354,7 +381,11 @@ mod tests {
         let height = 64 + fieldcraft_render::caption::height(64) as u32;
         assert_eq!(r["size"], json!([96, height]));
         let ffmpeg = r["ffmpeg"].as_str().unwrap();
-        assert!(ffmpeg.starts_with("ffmpeg -framerate 12 -i ") && ffmpeg.contains("clip_%05d.png") && ffmpeg.ends_with("clip.mp4'"), "{ffmpeg}");
+        assert!(
+            ffmpeg.starts_with("ffmpeg -framerate 12 -i ") && ffmpeg.contains("clip_%05d.png' -frames:v 11 ") && ffmpeg.ends_with("clip.mp4'"),
+            "{ffmpeg}"
+        );
+        assert_eq!(r["clip"], json!({"path": path, "container": "mp4", "codec": "h264", "frames": 11, "size": [96, height + height % 2]}));
         let file = |n: usize| std::fs::read(d.join(format!("clip_{n:05}.png"))).unwrap();
         assert_eq!(png_size(&file(0)), (96, height));
         assert_eq!(file(0), file(1), "each picture held for two frames");
@@ -424,7 +455,60 @@ mod tests {
         assert_eq!(number(-0.0001234), "-0.0001234");
         assert_eq!(number(f64::NAN), "–");
         assert_eq!(picture_path("/a/b/clip.mp4", 7), "/a/b/clip_00007.png");
-        assert_eq!(ffmpeg("/a/it's.gif", 10), "ffmpeg -framerate 10 -i '/a/it'\\''s_%05d.png' '/a/it'\\''s.gif'");
-        assert!(ffmpeg("/a/clip.png", 12).ends_with("'/a/clip.mp4'"));
+        assert_eq!(encoding("/a/it's.gif", 10, 5, [97, 71]).command, "ffmpeg -framerate 10 -i '/a/it'\\''s_%05d.png' -frames:v 5 '/a/it'\\''s.gif'");
+        assert!(encoding("/a/100%/clip.mp4", 12, 1, [32, 32]).command.contains(" -i '/a/100%%/clip_%05d.png' "));
+    }
+
+    /// #1960: the codec fits the container, and an extension that is not a clip's becomes .mp4.
+    #[test]
+    fn each_container_gets_a_codec_it_takes() {
+        for (path, out, container, codec, encoder, size) in [
+            ("/a/clip.mp4", "/a/clip.mp4", "mp4", "h264", Some("libx264"), [98, 72]),
+            ("/a/clip.MP4", "/a/clip.MP4", "mp4", "h264", Some("libx264"), [98, 72]),
+            ("/a/clip.mov", "/a/clip.mov", "mov", "h264", Some("libx264"), [98, 72]),
+            ("/a/clip.mkv", "/a/clip.mkv", "mkv", "h264", Some("libx264"), [98, 72]),
+            ("/a/clip.webm", "/a/clip.webm", "webm", "vp9", Some("libvpx-vp9"), [98, 72]),
+            ("/a/clip.gif", "/a/clip.gif", "gif", "gif", None, [97, 71]),
+            ("/a/clip.png", "/a/clip.mp4", "mp4", "h264", Some("libx264"), [98, 72]),
+            ("/a/clip", "/a/clip.mp4", "mp4", "h264", Some("libx264"), [98, 72]),
+        ] {
+            let e = encoding(path, 12, 5, [97, 71]);
+            assert_eq!((e.path.as_str(), e.container, e.codec, e.size), (out, container, codec, size), "{path}");
+            assert!(e.command.ends_with(&format!("'{out}'")) && e.command.contains(" -frames:v 5 "), "{}", e.command);
+            assert_eq!(e.command.split_once("-c:v ").and_then(|(_, rest)| rest.split(' ').next()), encoder, "{}", e.command);
+            assert_eq!(e.command.contains("+faststart"), matches!(container, "mp4" | "mov"), "{}", e.command);
+        }
+    }
+
+    /// #1959: a shorter clip beside a longer one's pictures encodes its own count, holds included,
+    /// and leaves the others alone; a write that fails reports no clip.
+    #[test]
+    fn a_shorter_export_does_not_encode_the_pictures_of_a_longer_one() {
+        let d = dir("shorter");
+        let mut s = crate::cmd::views::tests::cutaway();
+        s.execute("view.save", &json!({"name": "V"})).unwrap();
+        let path = d.join("clip.mp4");
+        let mut export = |frames: serde_json::Value, each: u32, last: u32| {
+            s.execute(
+                "results.render.save",
+                &json!({"name": "R", "view": "V", "frames": frames, "hold": {"each": each, "last": last}, "size": [32, 32]}),
+            )
+            .unwrap();
+            s.execute("results.export.animation", &json!({"render": "R", "path": path}))
+        };
+        let long = export(json!("all"), 2, 2).unwrap();
+        assert_eq!(long["files"], 10);
+        let old = std::fs::read(d.join("clip_00005.png")).unwrap();
+        // Two pictures held for 2 and 3: five frames, in a folder of ten.
+        let short = export(json!([0, 1]), 2, 3).unwrap();
+        assert_eq!((&short["pictures"], &short["files"], &short["clip"]["frames"]), (&json!(2), &json!(5), &json!(5)));
+        assert!(short["ffmpeg"].as_str().unwrap().contains("clip_%05d.png' -frames:v 5 "), "{short}");
+        assert_eq!(std::fs::read(d.join("clip_00005.png")).unwrap(), old);
+        assert!(d.join("clip_00009.png").exists());
+        // The second picture's place is taken by a folder.
+        std::fs::remove_file(d.join("clip_00001.png")).unwrap();
+        std::fs::create_dir(d.join("clip_00001.png")).unwrap();
+        assert!(export(json!([0, 1]), 1, 1).is_err());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
