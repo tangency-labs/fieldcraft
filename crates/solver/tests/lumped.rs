@@ -17,7 +17,7 @@ use fieldcraft_model::*;
 use fieldcraft_solver::analysis::TOLERANCE;
 use fieldcraft_solver::cavity::{SPEED_OF_LIGHT, VACUUM_PERMEABILITY};
 use fieldcraft_solver::driven::LUMPED;
-use fieldcraft_solver::{DrivenResult, Limits, solve_driven};
+use fieldcraft_solver::{DrivenAsked, DrivenResult, Limits, solve_driven, solve_driven_asking};
 use num_complex::Complex64;
 
 /// The plates' width w (along x), their spacing d (along y) and the line's length (metres).
@@ -169,6 +169,24 @@ fn a_ports_direction_is_the_sign_of_its_voltage() {
     let turned = s(&solve(&turned), 0);
     for (q, p, sign) in [(0, 0, 1.0), (1, 1, 1.0), (0, 1, -1.0), (1, 0, -1.0)] {
         assert!((turned[q][p] - sign * straight[q][p]).norm() <= TOLERANCE, "S{}{}", q + 1, p + 1);
+    }
+}
+
+/// Between lumped ports the plates' shares are of the power |V|² / (2R) a port brings in: on a line
+/// whose field is uniform over the ports they are what the S-matrix says is absorbed.
+#[test]
+fn lossy_plates_take_the_absorbed_share_of_a_lumped_port() {
+    let mut g = line([2, 1, 6], 2, 1.0, [50.0, 300.0], (F, F, 1));
+    for plate in ["plates", "top"] {
+        let metal = BoundaryCondition::Conductor { target: Target::Set(plate.into()), conductivity: 1e3, permeability: 1.0 };
+        g.model.replace_boundary_condition(plate, metal).unwrap();
+    }
+    let r = solve_driven_asking(&g.model, None, &Limits::default(), DrivenAsked { wall_losses: true, ..DrivenAsked::default() }).unwrap();
+    let point = &r.points[0];
+    assert_eq!(point.wall_losses.len(), 2);
+    for (losses, absorbed) in point.wall_losses.iter().zip(&point.absorbed) {
+        let (walls, absorbed) = (losses.as_ref().unwrap().faces.iter().sum::<f64>(), absorbed.unwrap());
+        assert!(absorbed > 1e-3 && (walls / absorbed - 1.0).abs() < 0.01, "{walls:e} of {absorbed:e}");
     }
 }
 

@@ -57,6 +57,7 @@ pub mod sparse;
 pub mod system;
 mod tem;
 pub mod tie;
+pub mod wall_loss;
 
 pub use analysis::{
     ElementStress, FrequencyOptions, FrequencyResult, Location, MassKind, Mode, PointResult, StaticResult, Stats, StepResult, solve_frequency,
@@ -65,8 +66,8 @@ pub use analysis::{
 pub use buckle::{Buckling, BucklingResult, solve_buckle};
 pub use cavity::{CavityMode, CavityResult, solve_cavity};
 pub use driven::{
-    DrivenField, DrivenPoint, DrivenResult, FarFieldPoint, FarFieldRequest, LUMPED, PatternPoint, PortMode, decibels_and_phase, magnitude_and_phase,
-    solve_driven, solve_driven_fields, solve_driven_with,
+    DrivenAsked, DrivenField, DrivenPoint, DrivenResult, FarFieldPoint, FarFieldRequest, LUMPED, PatternPoint, PortMode, decibels_and_phase,
+    magnitude_and_phase, solve_driven, solve_driven_asking, solve_driven_fields, solve_driven_with,
 };
 pub use harmonic::{HarmonicFrame, HarmonicOptions, HarmonicResult, solve_harmonic};
 pub use heat::{HeatResult, solve_heat};

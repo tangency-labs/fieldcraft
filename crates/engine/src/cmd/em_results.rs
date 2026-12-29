@@ -1,4 +1,4 @@
-//! `results.sparameters`, `results.port_modes`, `results.far_field`: what a driven
+//! `results.sparameters`, `results.port_modes`, `results.far_field`, `results.wall_losses`: what a driven
 //! electromagnetic step's stored result holds (RFC 0001 §3.5), read by commands so that scripts,
 //! MCP, exports and the panels that draw them get the same numbers.
 //!
@@ -11,6 +11,10 @@
 //! The far field is the one `solve.driven` computed on its
 //! Huygens box (docs/rfc/0001-phase4-open.md); directivity in dBi is 10 log₁₀ D (C. A. Balanis,
 //! *Antenna Theory*, 4th ed., Wiley 2016, §2.6).
+//!
+//! The wall losses are the shares of a port's incident power that `solve.driven` integrated on each
+//! conductor face ([`fieldcraft_solver::wall_loss`]); the step is linear, so a share times the
+//! incident power is the face's heat in watts.
 
 use serde_json::{Value, json};
 
@@ -19,7 +23,9 @@ use crate::requirement::Requirement;
 use crate::results::Kind;
 use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 use fieldcraft_model::units::radians_to_degrees;
-use fieldcraft_solver::DrivenResult;
+use fieldcraft_solver::analysis::TOLERANCE;
+use fieldcraft_solver::wall_loss::LossyWalls;
+use fieldcraft_solver::{DrivenPoint, DrivenResult};
 
 pub const SPARAMETERS: CommandSpec = CommandSpec {
     id: "results.sparameters",
@@ -50,6 +56,19 @@ pub const FAR_FIELD: CommandSpec = CommandSpec {
     requires: &[Requirement::Result],
     run: far_field,
 };
+
+pub const WALL_LOSSES: CommandSpec = CommandSpec {
+    id: "results.wall_losses",
+    label: "Wall Losses",
+    params: r#"{"step": "Sweep", "power": 10, "port"?: 1, "frequency"?: 1e10, "faces"?: false} — where the time-averaged `power` that `port` (the lowest number when left out) brings in goes, the other ports matched, for a driven step solved with `wall_losses`: per solved frequency (or the one given) the `incident`, `reflected` and `transmitted` power (per other port, null for one below cutoff, whose mode carries none), what leaves through absorbing boundaries (`radiated`), what the conductors turn into heat (`walls`), and the `residual` left over, which the solve makes zero but for rounding, unless the step has lumped ports: what their resistances take of the field that is not uniform over them is left in it. `conductors` splits the heat by conductor boundary condition: `area`, `power`, `share` of the incident power, `mean_flux` (power / area, the value a surface_flux load takes) and `peak_flux` over its faces. `faces` lists every conductor face (element and face number) with its power and flux, at most 100000 rows. A port below cutoff at a frequency brings no power in: every power there is null, not zero. Replies {step, stale, port, points}"#,
+    form: Some(super::forms::RESULTS_WALL_LOSSES),
+    kind: CommandKind::Session,
+    requires: &[Requirement::Result],
+    run: wall_losses,
+};
+
+/// The most face rows one reply lists, over its frequencies.
+const MAX_FACE_ROWS: usize = 100_000;
 
 /// The driven result `p` names (or the one shown, or the first solved), and whether it is
 /// current; with `ports`, refused for a step its sources drive, which has none.
@@ -161,6 +180,126 @@ fn far_field(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"step": step, "stale": !current, "points": points}))
 }
 
+/// Where a port's incident power goes, by conductor and by face.
+fn wall_losses(s: &mut Session, p: &Value) -> Result<Value> {
+    let power: f64 = super::req(p, "power")?;
+    if !(power.is_finite() && power > 0.0) {
+        return Err(EngineError::invalid("power", "the incident power is above zero"));
+    }
+    let port = super::opt::<u32>(p, "port")?;
+    let frequency = super::opt::<f64>(p, "frequency")?;
+    let list = super::opt::<bool>(p, "faces")?.unwrap_or(false);
+    let (step, r, current) = driven(s, p, true)?;
+    let Some(walls) = &r.walls else {
+        return Err(EngineError::Params(format!("step `{step}` was solved without its wall losses; run solve.driven with `wall_losses`")));
+    };
+    let place = match port {
+        None => 0,
+        Some(n) => r.ports.iter().position(|m| m.port == n).ok_or_else(|| EngineError::invalid("port", format!("step `{step}` has no port {n}")))?,
+    };
+    let number = r.ports.get(place).map(|m| m.port);
+    // A frequency is the solved one exactly, or else the nearest within rounding (a frequency typed
+    // in GHz); the points of a sweep close together must not both be taken for it.
+    let points: Vec<&DrivenPoint> = match frequency {
+        None => r.points.iter().collect(),
+        Some(f) => match r.points.iter().find(|pt| pt.frequency == f) {
+            Some(exact) => vec![exact],
+            None => r
+                .points
+                .iter()
+                .filter(|pt| (pt.frequency - f).abs() <= TOLERANCE * pt.frequency)
+                .min_by(|a, b| (a.frequency - f).abs().total_cmp(&(b.frequency - f).abs()))
+                .into_iter()
+                .collect(),
+        },
+    };
+    if points.is_empty() {
+        return Err(EngineError::invalid("frequency", format!("step `{step}` was not solved there; leave it out for every frequency of its sweep")));
+    }
+    if list && walls.faces.len().saturating_mul(points.len()) > MAX_FACE_ROWS {
+        return Err(EngineError::invalid(
+            "faces",
+            format!(
+                "{} faces at {} frequencies are more than the {MAX_FACE_ROWS} rows a reply lists; give one frequency",
+                walls.faces.len(),
+                points.len()
+            ),
+        ));
+    }
+    let points: Vec<Value> = points.into_iter().map(|pt| wall_point(r, walls, pt, place, power, list)).collect::<Result<_>>()?;
+    Ok(json!({"step": step, "stale": !current, "port": number, "points": points}))
+}
+
+/// One frequency's power balance with the port at `place` bringing in `power` watts.
+fn wall_point(r: &DrivenResult, walls: &LossyWalls, pt: &DrivenPoint, place: usize, power: f64, list: bool) -> Result<Value> {
+    let propagates = |q: usize| pt.beta.get(q).is_some_and(|b| b.is_none_or(|[_, im]| im == 0.0));
+    // A flux must be a number: a finite power over a tiny area can overflow, and JSON has no
+    // infinity to report it in.
+    let flux = |x: f64| -> Result<f64> {
+        if x.is_finite() { Ok(x) } else { Err(EngineError::invalid("power", "a wall flux at this frequency is too large to report")) }
+    };
+    let Some(losses) = pt.wall_losses.get(place).and_then(Option::as_ref) else {
+        return Ok(json!({
+            "frequency": pt.frequency, "incident": null, "reflected": null, "transmitted": null, "radiated": null,
+            "walls": null, "residual": null, "conductors": null,
+        }));
+    };
+    let leaving = |q: usize| {
+        let [re, im] = pt.s.get(q).and_then(|row| row.get(place)).copied().unwrap_or_default();
+        (re * re + im * im) * power
+    };
+    let others: Vec<usize> = (0..r.ports.len()).filter(|q| *q != place).collect();
+    let reflected = leaving(place);
+    let transmitted: f64 = others.iter().filter(|q| propagates(**q)).map(|q| leaving(*q)).sum();
+    let radiated = losses.radiated * power;
+    let total = losses.faces.iter().sum::<f64>() * power;
+    let conductors: Vec<Value> = walls
+        .conductors
+        .iter()
+        .enumerate()
+        .map(|(i, name)| -> Result<Value> {
+            let (mut area, mut share, mut peak) = (0.0, 0.0, 0.0f64);
+            for (f, x) in walls.faces.iter().zip(&losses.faces).filter(|(f, _)| f.conductor as usize == i) {
+                area += f.area;
+                share += x;
+                peak = peak.max(x / f.area);
+            }
+            Ok(json!({
+                "name": name, "area": area, "power": share * power, "share": share,
+                "mean_flux": flux(share * power / area)?, "peak_flux": flux(peak * power)?,
+            }))
+        })
+        .collect::<Result<_>>()?;
+    let mut out = json!({
+        "frequency": pt.frequency,
+        "incident": power,
+        "reflected": reflected,
+        "transmitted": others
+            .iter()
+            .map(|q| json!({"port": r.ports.get(*q).map(|m| m.port), "power": propagates(*q).then(|| leaving(*q))}))
+            .collect::<Vec<_>>(),
+        "radiated": radiated,
+        "walls": total,
+        "residual": power - reflected - transmitted - radiated - total,
+        "conductors": conductors,
+    });
+    if list {
+        out["faces"] = walls
+            .faces
+            .iter()
+            .zip(&losses.faces)
+            .map(|(f, x)| -> Result<Value> {
+                Ok(json!({
+                    "element": f.element, "face": f.face, "conductor": walls.conductors.get(f.conductor as usize),
+                    "area": f.area, "power": x * power, "flux": flux(x * power / f.area)?,
+                }))
+            })
+            .collect::<Result<Vec<Value>>>()?
+            .into();
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
@@ -264,6 +403,48 @@ mod tests {
             let named = s.execute(cmd, &json!({"step": "Sweep"})).unwrap();
             assert_eq!(s.execute(cmd, &json!({"step": ""})).unwrap(), named, "{cmd}");
         }
+    }
+
+    /// 10 W into the copper guide: the balance closes, the conductor's heat is its faces', it is what
+    /// the S-matrix leaves, and twice the power is twice the heat.
+    #[test]
+    fn wall_losses_balance_the_incident_power() {
+        let (mut s, solved) = solved_guide();
+        let e = s.execute("results.wall_losses", &json!({"power": 10})).unwrap_err().to_string();
+        assert!(e.contains("without its wall losses"), "{e}");
+        let again = s.execute("solve.driven", &json!({"step": "Sweep", "wall_losses": true})).unwrap();
+        assert_eq!(again["points"], solved["points"], "the S-matrix is the same, and the reply holds no face list");
+        // The default system's power is mW: watts are named.
+        let at = |s: &mut Session, p: Value| s.execute("results.wall_losses", &p).unwrap()["points"][0].clone();
+        let r = at(&mut s, json!({"power": "10 W", "faces": true}));
+        let v = |p: &Value| p.as_f64().unwrap();
+        let incident = v(&r["incident"]);
+        let absorbed = solved["points"][0]["absorbed"][0].as_f64().unwrap();
+        let walls = v(&r["walls"]);
+        assert!((walls / incident - absorbed).abs() < 1e-9, "{walls} of {incident} against {absorbed}");
+        assert!(v(&r["residual"]).abs() < 1e-9 * incident, "{}", r["residual"]);
+        assert_eq!(r["radiated"].as_f64(), Some(0.0));
+        let copper = &r["conductors"][0];
+        assert_eq!((copper["name"].as_str(), r["conductors"].as_array().map(Vec::len)), (Some("copper"), Some(1)));
+        // 2 (1 m + 0.5 m) × 2 m of wall, in the session's mm².
+        let area = v(&copper["area"]);
+        assert!((area / 6e6 - 1.0).abs() < 1e-9, "{area}");
+        let faces = r["faces"].as_array().unwrap();
+        let sum: f64 = faces.iter().map(|f| v(&f["power"])).sum();
+        assert!((sum / walls - 1.0).abs() < 1e-9 && faces.iter().all(|f| v(&f["power"]) >= 0.0), "{sum} against {walls}");
+        assert!(v(&copper["peak_flux"]) > v(&copper["mean_flux"]), "{copper}");
+        let twice = at(&mut s, json!({"power": "20 W", "port": 1}));
+        assert!((v(&twice["walls"]) / walls - 2.0).abs() < 1e-9, "{} against {walls}", twice["walls"]);
+        assert!(twice.get("faces").is_none());
+        // Driven from the other end, the same copper but for the mesh.
+        let back = at(&mut s, json!({"power": "10 W", "port": 2}));
+        assert!((v(&back["walls"]) / walls - 1.0).abs() < 0.05, "{} against {walls}", back["walls"]);
+        assert_eq!(back["transmitted"][0]["port"], 1);
+        let f = 1.5 * fieldcraft_solver::cavity::SPEED_OF_LIGHT / 2.0;
+        for p in [json!({"power": 0}), json!({"power": -1}), json!({}), json!({"power": 1, "port": 3}), json!({"power": 1, "frequency": 2.0 * f})] {
+            assert!(s.execute("results.wall_losses", &p).is_err(), "{p} was accepted");
+        }
+        assert!(s.execute("results.wall_losses", &json!({"power": 1, "frequency": format!("{f} Hz")})).is_ok());
     }
 
     /// What does not fit is refused, and nothing panics: no driven result, another kind of step,

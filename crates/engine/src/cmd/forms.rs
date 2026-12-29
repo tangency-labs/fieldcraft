@@ -4376,6 +4376,9 @@ const FAR_FIELD: &[Field] = &[
 pub const SOLVE_DRIVEN: &[Field] = &[
     STEP,
     group("far_field", "Far field", FAR_FIELD).help("For a step driven by sources: the far field from a box round them, in the given directions."),
+    flag("wall_losses", "Wall losses")
+        .help("For a step driven by ports: also the power each face of its conductors takes, read by results.wall_losses.")
+        .def("false"),
     MAX_DOFS,
     MAX_FACTOR_DRIVEN,
     THREADS,
@@ -4927,6 +4930,13 @@ const DRIVEN_STEP: Field =
 pub const RESULTS_SPARAMETERS: &[Field] = &[DRIVEN_STEP];
 pub const RESULTS_PORT_MODES: &[Field] = &[DRIVEN_STEP];
 pub const RESULTS_FAR_FIELD: &[Field] = &[DRIVEN_STEP];
+pub const RESULTS_WALL_LOSSES: &[Field] = &[
+    DRIVEN_STEP,
+    above_zero("power", "Incident power", D::Power).help("The time-averaged power the driven port's mode brings in.").req(),
+    int("port", "Port", 1, 4_294_967_295).help("The driven port, the others matched.").hint("the lowest number"),
+    above_zero("frequency", "Frequency", D::Hertz).help("One solved frequency of the sweep.").hint("every frequency"),
+    flag("faces", "Each face").help("List every conductor face with its power and heat flux.").def("false"),
+];
 pub const REACTIONS: &[Field] = &[
     SOLVED,
     references("sets", "Sets", C::Set)

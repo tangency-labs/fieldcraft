@@ -199,9 +199,12 @@ pub(crate) struct Walls {
     pub(crate) lossy: Vec<LossyFace>,
 }
 
-/// A face of a good conductor: the tetrahedron behind it, its corners and the metal's σ and μᵣ.
+/// A face of a good conductor: the boundary condition that holds it, the tetrahedron behind it and
+/// its number there, its corners and the metal's σ and μᵣ.
 pub(crate) struct LossyFace {
+    pub(crate) condition: String,
     pub(crate) element: u32,
+    pub(crate) face: u8,
     pub(crate) nodes: [u32; 3],
     pub(crate) conductivity: f64,
     pub(crate) permeability: f64,
@@ -263,7 +266,7 @@ pub(crate) fn walls(
             }
             metals.entry([a, b, d]).or_insert((name.as_str(), (conductivity, permeability)));
             if sides.insert((f.element, [a, b, d])) {
-                lossy.push(LossyFace { element: f.element, nodes: [a, b, d], conductivity, permeability });
+                lossy.push(LossyFace { condition: name.clone(), element: f.element, face: f.face, nodes: [a, b, d], conductivity, permeability });
             }
         }
     }
@@ -882,7 +885,7 @@ mod tests {
         let layout = builder.build();
         let own = vec![slots(&layout, corners, Order::One).unwrap()];
         let lacking = vec![vec![layout.slots(); own[0].len()]];
-        let lossy = [LossyFace { element: 1, nodes: [1, 2, 3], conductivity: 5.8e7, permeability: 1.0 }];
+        let lossy = [LossyFace { condition: "metal".into(), element: 1, face: 1, nodes: [1, 2, 3], conductivity: 5.8e7, permeability: 1.0 }];
         let mass = Csr { n: layout.dofs(), ptr: vec![0; layout.dofs() + 1], idx: Vec::new(), val: Vec::new() };
         let mode = vec![0.0; layout.dofs()];
         let found = [(1.0, &mode)];

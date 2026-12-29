@@ -244,7 +244,7 @@ pub(crate) use fieldcraft_model::short;
 /// The refusal for what reads a nodal field from a driven step, which holds none.
 pub(crate) fn no_nodal_field(step: &str) -> EngineError {
     EngineError::Params(format!(
-        "step `{}` is a driven step: it holds no nodal field; read results.sparameters, results.port_modes or results.far_field",
+        "step `{}` is a driven step: it holds no nodal field; read results.sparameters, results.port_modes, results.far_field or results.wall_losses",
         short(step)
     ))
 }
