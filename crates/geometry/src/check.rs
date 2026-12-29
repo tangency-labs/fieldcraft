@@ -18,8 +18,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use crate::edges::EDGE_TOLERANCE;
 use crate::{Error, Result, Shape};
 
-/// Most triangles the check looks at, over every body.
+/// Most triangles the check looks at in one body, and in the near-face search of one body or one
+/// pair of bodies.
 pub const MAX_TRIANGLES: usize = 1_000_000;
+
+/// Most triangles the check keeps over every body (each about a hundred bytes): a large
+/// assembly is checked body by body and pair by pair within it (#2037).
+pub const MAX_TOTAL_TRIANGLES: usize = 10_000_000;
 
 /// Most grid-cell insertions of the near-face search (a triangle goes into every cell its box
 /// covers).
@@ -94,6 +99,13 @@ pub struct Finding {
 
 /// Checks `bodies` against `options`. Findings come grouped by kind, worst first within a kind.
 pub fn check(bodies: &[&Shape], options: &CheckOptions) -> Result<Vec<Finding>> {
+    check_within(bodies, options, MAX_TRIANGLES, MAX_PAIR_SCANS)
+}
+
+/// [`check`], searching for near faces in one pass over every body up to `one_search`
+/// triangles, and body by body and pair by pair past it, the pairs looking through at most
+/// `max_scans` triangles in all.
+fn check_within(bodies: &[&Shape], options: &CheckOptions, one_search: usize, max_scans: usize) -> Result<Vec<Finding>> {
     let o = options;
     let fractions = [o.short_edge, o.small_face, o.sliver, o.gap];
     if !(o.size > 0.0 && o.size.is_finite()) || fractions.iter().any(|f| !(*f >= 0.0 && f.is_finite())) {
@@ -103,16 +115,24 @@ pub fn check(bodies: &[&Shape], options: &CheckOptions) -> Result<Vec<Finding>> 
         return Err(Error::Invalid("the parallel angle must be at least 0 and below 90°".into()));
     }
     let mut findings = Vec::new();
-    let mut triangles = Vec::new();
+    // Per body: its triangles and their box.
+    let mut triangles: Vec<Vec<Tri>> = Vec::with_capacity(bodies.len());
+    let mut boxes: Vec<([f64; 3], [f64; 3])> = Vec::with_capacity(bodies.len());
+    let mut total = 0usize;
     let mut adjacent = BTreeSet::new();
     let mut touch = 0.0f64;
     for (b, shape) in bodies.iter().enumerate() {
         let tolerance = (shape.size()? * EDGE_TOLERANCE).max(1e-4);
         touch = touch.max(2.0 * tolerance);
         let mesh = shape.tessellate(tolerance)?;
-        if triangles.len() + mesh.triangles.len() > MAX_TRIANGLES {
-            return Err(Error::Invalid(format!("the bodies have more than {MAX_TRIANGLES} triangles to check")));
+        if mesh.triangles.len() > MAX_TRIANGLES {
+            return Err(Error::Invalid(format!("body `{}` has more than {MAX_TRIANGLES} triangles to check", shape.name)));
         }
+        total += mesh.triangles.len();
+        if total > MAX_TOTAL_TRIANGLES {
+            return Err(Error::Invalid(format!("the bodies have more than {MAX_TOTAL_TRIANGLES} triangles to check; check fewer at a time")));
+        }
+        let mut own: Vec<Tri> = Vec::with_capacity(mesh.triangles.len());
         let edges = shape.edges_of(&mesh);
         // Short edges, and each face's perimeter (a seam, both sides on one face, bounds nothing).
         let mut perimeter: BTreeMap<u32, f64> = BTreeMap::new();
@@ -156,9 +176,20 @@ pub fn check(bodies: &[&Shape], options: &CheckOptions) -> Result<Vec<Finding>> 
             sum.moment = add(sum.moment, scale(centre, area));
             sum.centres.push(centre);
             if area > 0.0 && area.is_finite() {
-                triangles.push(Tri { body: b, face: f, corners: [p, q, r], normal: scale(n, 0.5 / area) });
+                own.push(Tri { body: b, face: f, corners: [p, q, r], normal: scale(n, 0.5 / area) });
             }
         }
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for tri in &own {
+            let (a, c) = bbox(tri);
+            for k in 0..3 {
+                lo[k] = lo[k].min(a[k]);
+                hi[k] = hi[k].max(c[k]);
+            }
+        }
+        boxes.push((lo, hi));
+        triangles.push(own);
         for (&f, sum) in &faces {
             let at = sum.location();
             let small = o.small_face * o.size * o.size;
@@ -174,9 +205,125 @@ pub fn check(bodies: &[&Shape], options: &CheckOptions) -> Result<Vec<Finding>> 
             }
         }
     }
-    findings.extend(near_faces(bodies, &triangles, &adjacent, touch, o)?);
+    // Near faces: one search over every body while they fit it, as they mostly do. Past that,
+    // within each body and then between each pair of bodies whose boxes come within the gap: a
+    // face pair is of one body or of two, so this finds what the one search would, the work of
+    // each search bounded by its bodies alone.
+    let gap = o.gap * o.size;
+    // No near-face search at all (as `near_faces` itself skips it): nothing to split or cap.
+    if gap <= touch {
+        findings.sort_by(|a, b| a.kind.cmp(&b.kind).then(a.value.total_cmp(&b.value)));
+        return Ok(findings);
+    }
+    if total <= one_search {
+        let all: Vec<Tri> = triangles.into_iter().flatten().collect();
+        findings.extend(near_faces(bodies, &all, &adjacent, touch, o, false)?);
+        findings.sort_by(|a, b| a.kind.cmp(&b.kind).then(a.value.total_cmp(&b.value)));
+        return Ok(findings);
+    }
+    for own in &triangles {
+        findings.extend(near_faces(bodies, own, &adjacent, touch, o, false)?);
+    }
+    // Every triangle the pairs' filters look at, counted against one budget: many bodies all
+    // within the gap of each other would otherwise scan their triangles once per pair.
+    let mut scanned: usize = 0;
+    for (a, b) in near_pairs(&boxes, gap)? {
+        let (Some(ta), Some(tb)) = (triangles.get(a), triangles.get(b)) else { continue };
+        scanned = scanned.saturating_add(ta.len()).saturating_add(tb.len());
+        if scanned > max_scans {
+            return Err(Error::Invalid(format!(
+                "the pairs of bodies that come within the gap of each other have more than {max_scans} triangles to look through for near faces; check fewer bodies at a time, or with a smaller gap"
+            )));
+        }
+        {
+            let (Some(&(lo_a, hi_a)), Some(&(lo_b, hi_b))) = (boxes.get(a), boxes.get(b)) else { continue };
+            if ta.is_empty() || tb.is_empty() {
+                continue;
+            }
+            // Of each body, the triangles within the gap of the other's box: a face pair of the two
+            // lies there, and a bolt beside a plate does not search the whole plate.
+            let near = |tris: &[Tri], (lo, hi): ([f64; 3], [f64; 3])| -> Vec<Tri> {
+                tris.iter()
+                    .filter(|t| {
+                        let (l, h) = bbox(t);
+                        (0..3).all(|k| l[k] <= hi[k] + gap && h[k] >= lo[k] - gap)
+                    })
+                    .cloned()
+                    .collect()
+            };
+            let mut pair = near(ta, (lo_b, hi_b));
+            let theirs = near(tb, (lo_a, hi_a));
+            if pair.is_empty() || theirs.is_empty() {
+                continue;
+            }
+            if pair.len() + theirs.len() > MAX_TRIANGLES {
+                return Err(Error::Invalid(format!(
+                    "bodies `{}` and `{}` have more than {MAX_TRIANGLES} triangles to search for near faces",
+                    bodies.get(a).map_or("", |s| s.name.as_str()),
+                    bodies.get(b).map_or("", |s| s.name.as_str())
+                )));
+            }
+            pair.extend(theirs);
+            findings.extend(near_faces(bodies, &pair, &adjacent, touch, o, true)?);
+        }
+    }
     findings.sort_by(|a, b| a.kind.cmp(&b.kind).then(a.value.total_cmp(&b.value)));
     Ok(findings)
+}
+
+/// Most triangles the split search's pairs look through in all (each pair scans both its
+/// bodies' triangles for those near the other): a bound on the whole search, as
+/// [`MAX_BODY_PAIRS`] bounds the pairs and [`MAX_TRIANGLES`] each pair's own search.
+pub const MAX_PAIR_SCANS: usize = 1 << 30;
+
+/// Most pairs of bodies whose boxes come within the gap of each other that the split search
+/// takes on: each is a search of its own, so this bounds their number, as [`MAX_TRIANGLES`]
+/// bounds the triangles of each.
+pub const MAX_BODY_PAIRS: usize = 1 << 20;
+
+/// Most box comparisons the sweep in [`near_pairs`] makes: boxes that overlap along x but lie
+/// apart along y or z are compared without making a pair, so the pairs alone do not bound it.
+pub const MAX_BOX_TESTS: usize = 1 << 26;
+
+/// The pairs `(a, b)`, `a < b`, of the bodies whose `boxes` come within `gap` of each other, in
+/// that order: a sweep along x over the boxes sorted by their low x, so far-apart bodies cost
+/// nothing; refused past [`MAX_BODY_PAIRS`] pairs or [`MAX_BOX_TESTS`] comparisons. Empty boxes
+/// (bodies without triangles) pair with none.
+fn near_pairs(boxes: &[([f64; 3], [f64; 3])], gap: f64) -> Result<Vec<(usize, usize)>> {
+    near_pairs_within(boxes, gap, MAX_BOX_TESTS)
+}
+
+fn near_pairs_within(boxes: &[([f64; 3], [f64; 3])], gap: f64, max_tests: usize) -> Result<Vec<(usize, usize)>> {
+    let mut order: Vec<usize> = (0..boxes.len()).filter(|&i| boxes.get(i).is_some_and(|(lo, hi)| (0..3).all(|k| lo[k] <= hi[k]))).collect();
+    let low = |i: usize| boxes.get(i).map_or(f64::INFINITY, |b| b.0[0]);
+    order.sort_by(|&i, &j| low(i).total_cmp(&low(j)).then(i.cmp(&j)));
+    let mut pairs = Vec::new();
+    let mut tests = 0usize;
+    for (k, &a) in order.iter().enumerate() {
+        let Some(&(lo_a, hi_a)) = boxes.get(a) else { continue };
+        for &b in order.get(k + 1..).unwrap_or_default() {
+            let Some(&(lo_b, hi_b)) = boxes.get(b) else { continue };
+            if lo_b[0] > hi_a[0] + gap {
+                break;
+            }
+            tests += 1;
+            if tests > max_tests {
+                return Err(Error::Invalid(format!(
+                    "the bodies' boxes need more than {max_tests} comparisons to find the near ones (many bodies side by side along x); check fewer bodies at a time"
+                )));
+            }
+            if (0..3).all(|d| lo_a[d] <= hi_b[d] + gap && lo_b[d] <= hi_a[d] + gap) {
+                pairs.push((a.min(b), a.max(b)));
+                if pairs.len() > MAX_BODY_PAIRS {
+                    return Err(Error::Invalid(format!(
+                        "more than {MAX_BODY_PAIRS} pairs of bodies come within the gap of each other; check fewer bodies at a time, or with a smaller gap"
+                    )));
+                }
+            }
+        }
+    }
+    pairs.sort_unstable();
+    Ok(pairs)
 }
 
 fn face_finding(kind: Kind, shape: &Shape, f: u32, value: f64, limit: f64, at: [f64; 3]) -> Finding {
@@ -210,6 +357,7 @@ impl FaceSum {
     }
 }
 
+#[derive(Clone)]
 struct Tri {
     body: usize,
     face: u32,
@@ -220,8 +368,16 @@ struct Tri {
 
 /// Pairs of nearly parallel faces closer than the gap but farther apart than `touch` (faces
 /// within it are the same surface tessellated twice, such as the shared face of two cells),
-/// measured from points on each triangle to their perpendicular foot on the other face.
-fn near_faces(bodies: &[&Shape], tris: &[Tri], adjacent: &BTreeSet<(usize, u32, u32)>, touch: f64, o: &CheckOptions) -> Result<Vec<Finding>> {
+/// measured from points on each triangle to their perpendicular foot on the other face; with
+/// `across`, only pairs of faces of two bodies.
+fn near_faces(
+    bodies: &[&Shape],
+    tris: &[Tri],
+    adjacent: &BTreeSet<(usize, u32, u32)>,
+    touch: f64,
+    o: &CheckOptions,
+    across: bool,
+) -> Result<Vec<Finding>> {
     let gap = o.gap * o.size;
     if gap <= touch || tris.is_empty() {
         return Ok(Vec::new());
@@ -263,7 +419,7 @@ fn near_faces(bodies: &[&Shape], tris: &[Tri], adjacent: &BTreeSet<(usize, u32, 
                     for z in lo[2]..=hi[2] {
                         for &j in grid.get(&[x, y, z]).into_iter().flatten() {
                             let Some(b) = tris.get(j) else { continue };
-                            if !seen.insert(j) || (a.body, a.face) >= (b.body, b.face) {
+                            if !seen.insert(j) || (a.body, a.face) >= (b.body, b.face) || (across && a.body == b.body) {
                                 continue;
                             }
                             if a.body == b.body && adjacent.contains(&(a.body, a.face.min(b.face), a.face.max(b.face))) {
@@ -419,5 +575,64 @@ mod tests {
         assert!((near[0].value - 0.1).abs() < 1e-9 && (near[0].at[2] - 10.0).abs() < 1e-9, "{:?}", near[0]);
         let c = crate::block([0.0, 0.0, 10.0], [10.0, 10.0, 20.0]).unwrap();
         assert!(check(&[&a, &c], &CheckOptions::new(2.0)).unwrap().is_empty());
+    }
+
+    /// The pairs of bodies within the gap come from a sweep over their boxes: in order, none of
+    /// far-apart or empty ones.
+    #[test]
+    fn near_pairs_sweep_the_boxes() {
+        let unit = |x: f64| ([x, 0.0, 0.0], [x + 1.0, 1.0, 1.0]);
+        let empty = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        // 3 at x 0, 1 at 1.05, 0 at 5, 2 empty: 3 and 1 within 0.1 of each other, 0 alone.
+        let boxes = [unit(5.0), unit(1.05), empty, unit(0.0)];
+        assert_eq!(near_pairs(&boxes, 0.1).unwrap(), vec![(1, 3)]);
+        assert_eq!(near_pairs(&boxes, 0.01).unwrap(), Vec::<(usize, usize)>::new());
+        assert_eq!(near_pairs(&boxes, 10.0).unwrap(), vec![(0, 1), (0, 3), (1, 3)]);
+    }
+
+    /// Past the one search's triangles, bodies are searched one by one and pair by pair, and find
+    /// the same findings: the gap between two blocks, and none between blocks that touch or are
+    /// far apart (#2037).
+    #[test]
+    fn body_by_body_finds_what_one_search_does() {
+        let named = |name: &str, lo: [f64; 3], hi: [f64; 3]| {
+            let mut s = crate::block(lo, hi).unwrap();
+            s.name = name.into();
+            s
+        };
+        let a = named("A", [0.0; 3], [10.0; 3]);
+        let b = named("B", [0.0, 0.0, 10.1], [10.0, 10.0, 20.0]);
+        let c = named("C", [0.0, 0.0, 20.0], [10.0, 10.0, 30.0]);
+        let far = named("Far", [100.0, 0.0, 0.0], [110.0, 10.0, 10.0]);
+        let bodies = [&a, &b, &c, &far];
+        let o = CheckOptions::new(2.0);
+        let round = |x: f64| (x * 1e9).round() as i64;
+        type Key = (Kind, String, Option<String>, Vec<String>, i64, [i64; 3]);
+        let key = |f: &Vec<Finding>| -> Vec<Key> {
+            let mut k: Vec<_> =
+                f.iter().map(|f| (f.kind, f.body.clone(), f.other_body.clone(), f.faces.clone(), round(f.value), f.at.map(round))).collect();
+            k.sort();
+            k
+        };
+        let one = check_within(&bodies, &o, MAX_TRIANGLES, MAX_PAIR_SCANS).unwrap();
+        let split = check_within(&bodies, &o, 0, MAX_PAIR_SCANS).unwrap();
+        assert_eq!(key(&one), key(&split));
+        // The pairs' triangle scans are bounded in all: a budget below them refuses, and says why.
+        let refused = check_within(&bodies, &o, 0, 10).unwrap_err().to_string();
+        assert!(refused.contains("more than 10 triangles to look through"), "{refused}");
+        let near: Vec<&Finding> = split.iter().filter(|f| f.kind == Kind::NearFaces).collect();
+        assert_eq!(near.len(), 1, "{split:?}");
+        // Between A's top and B's bottom, A's face at z = 10.
+        assert_eq!((near[0].body.as_str(), near[0].other_body.as_deref()), ("A", Some("B")), "{:?}", near[0]);
+        assert!((near[0].at[2] - 10.0).abs() < 1e-9, "{:?}", near[0]);
+    }
+
+    /// Boxes in a column along y overlap along x, so the sweep compares every pair without making
+    /// one: the comparison budget refuses them instead of running on.
+    #[test]
+    fn boxes_side_by_side_along_x_hit_the_comparison_budget() {
+        let boxes: Vec<([f64; 3], [f64; 3])> = (0..100).map(|i| ([0.0, 10.0 * f64::from(i), 0.0], [1.0, 10.0 * f64::from(i) + 1.0, 1.0])).collect();
+        assert!(near_pairs_within(&boxes, 0.5, 100).is_err());
+        assert_eq!(near_pairs_within(&boxes, 0.5, 100 * 99 / 2).unwrap(), Vec::new());
     }
 }
