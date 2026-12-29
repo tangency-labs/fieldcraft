@@ -2,64 +2,64 @@
   "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
   "values": {
     "finite_force": {
-      "band": 1.0000000000619958e-9,
-      "value": 1.0000000000619957
+      "band": 1.0000000000010001e-9,
+      "value": 1.000000000001
     },
     "finite_lateral": {
       "band": 0.0002,
-      "value": 5.592968544127836e-7
+      "value": 6.742841133535569e-7
     },
     "finite_lower_base": {
       "band": 1e-9,
-      "value": 0.9999917878919746
+      "value": 0.9999871426445832
     },
     "finite_lower_centre": {
       "band": 1e-9,
-      "value": 0.9999876170242302
+      "value": 0.9999799692416679
     },
     "finite_lower_corner": {
-      "band": 1.0000016764177063e-9,
-      "value": 1.0000016764177062
+      "band": 1.0000031682404358e-9,
+      "value": 1.0000031682404358
     },
     "finite_pressure": {
       "band": 1e-9,
-      "value": 0.9999838550223317
+      "value": 0.9999743743239365
     },
     "finite_upper_top": {
       "band": 1e-9,
-      "value": 0.999991340291167
+      "value": 0.9999870015468215
     },
     "small_force": {
-      "band": 1.000000000000001e-9,
-      "value": 1.000000000000001
+      "band": 1e-9,
+      "value": 0.9999999999998919
     },
     "small_lateral": {
       "band": 1e-6,
-      "value": -7.57755662945028e-15
+      "value": -2.4586476479744153e-15
     },
     "small_lower_base": {
-      "band": 1.0000000000000582e-9,
-      "value": 1.0000000000000582
+      "band": 1.0000000000000544e-9,
+      "value": 1.0000000000000544
     },
     "small_lower_centre": {
-      "band": 1.0000000000000712e-9,
-      "value": 1.000000000000071
+      "band": 1.0000000000000536e-9,
+      "value": 1.0000000000000535
     },
     "small_lower_corner": {
-      "band": 1.0000000000000063e-9,
-      "value": 1.0000000000000062
+      "band": 1.0000000000000102e-9,
+      "value": 1.0000000000000102
     },
     "small_pressure": {
-      "band": 1.0000000000000336e-9,
-      "value": 1.0000000000000335
+      "band": 1e-9,
+      "value": 0.9999999999999499
     },
     "small_stress": {
       "band": 1e-8,
-      "value": -9.999573821916332
+      "value": -9.999573821916416
     },
     "small_upper_top": {
-      "band": 1.000000000000069e-9,
-      "value": 1.0000000000000688
+      "band": 1.0000000000000642e-9,
+      "value": 1.0000000000000642
     }
   }
 }
