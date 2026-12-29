@@ -569,6 +569,8 @@ pub const CHECK_BAR: &[Field] = &[
         )
         .hint("the model's load"),
 ];
+pub const CHECK_CAVITY: &[Field] =
+    &[reference("step", "Step", C::Step).help("The cavity step of the closed box. Its number of modes and its band are the ones predicted.").req()];
 pub const CHECK_SLAB: &[Field] = &[
     reference("step", "Step", C::Step).help("The steady heat transfer step of the slab.").req(),
     reference("root", "Root", C::Set).help("The whole face the heat flux is counted from.").req(),

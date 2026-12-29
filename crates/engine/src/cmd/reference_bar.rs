@@ -88,7 +88,7 @@ pub(super) fn material(m: &Model) -> std::result::Result<String, String> {
     if covered.len() < m.elements().len() {
         return Err("some elements have no section".into());
     }
-    found.map(str::to_string).ok_or_else(|| "the bar has no section".into())
+    found.map(str::to_string).ok_or_else(|| "the mesh has no section".into())
 }
 
 /// Young's modulus of the bar's material `name`, when it is isotropic and constant with ν = 0.

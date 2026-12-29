@@ -898,6 +898,18 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     (
+        "model.check.cavity",
+        &[
+            ("/inputs/sides/value", Dim::Length),
+            ("/groups/*/frequency", Dim::Hertz),
+            ("/groups/*/lowest", Dim::Hertz),
+            ("/groups/*/highest", Dim::Hertz),
+            ("/groups/*/spread", Dim::Hertz),
+            ("/groups/*/largest_distance", Dim::Hertz),
+            ("/ambiguous", Dim::Hertz),
+        ],
+    ),
+    (
         "results.reactions",
         &[
             ("/about", Dim::Length),

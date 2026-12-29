@@ -123,6 +123,33 @@ fn normal(faces: &[&Free]) -> Option<V> {
     unit(faces.iter().fold([0.0; 3], |s, f| [s[0] + f.area[0], s[1] + f.area[1], s[2] + f.area[2]]))
 }
 
+/// A rectangular block: the lengths of its sides and every free face of its elements.
+pub(crate) struct Block {
+    pub sides: [f64; 3],
+    pub surface: BTreeSet<ElementFace>,
+}
+
+/// The one rectangular block the mesh is, however it is turned, or why it is not one.
+pub(crate) fn block(m: &Model) -> Result<Block, String> {
+    let free = free_faces(m)?;
+    let axis = free.iter().find_map(|f| unit(f.area)).ok_or("there is no mesh")?;
+    let heights = |f: &Free| f.points.iter().map(|p| dot(*p, axis)).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
+    let (low, high) = free.iter().map(heights).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), (a, b)| (lo.min(a), hi.max(b)));
+    // The faces lying in the plane at one end of that axis.
+    let side = |upper: bool| {
+        let (at, tolerance) = (if upper { high } else { low }, FLAT * (high - low));
+        let faces = free.iter().filter(|f| {
+            let (a, b) = heights(f);
+            (a - at).abs() <= tolerance && (b - at).abs() <= tolerance
+        });
+        ResolvedSet { faces: faces.map(|f| f.face).collect(), ..ResolvedSet::default() }
+    };
+    let bar = measure(m, ("one side", &side(false)), ("the opposite side", &side(true)))
+        .map_err(|why| format!("the mesh is not one rectangular block: {why}"))?;
+    let [a, b] = bar.sides;
+    Ok(Block { sides: [bar.length, a, b], surface: free.iter().map(|f| f.face).collect() })
+}
+
 /// The bar whose root is set `root` and whose end is set `end`, or why the mesh is not one.
 pub(crate) fn measure(m: &Model, (root, root_set): (&str, &ResolvedSet), (end, end_set): (&str, &ResolvedSet)) -> Result<Prism, String> {
     if m.elements().is_empty() {
