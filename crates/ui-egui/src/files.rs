@@ -282,6 +282,7 @@ pub const BACKGROUND: &[&str] = &[
     "geometry.export.step",
     "geometry.partition",
     "results.path",
+    "results.weld.faying",
 ];
 
 /// Most entries the recent-files list keeps, and the longest path it keeps.
@@ -1030,6 +1031,8 @@ enum Product {
     /// A read-only query leaves the model as it was: only the path plot and its
     /// search index come back, so the window keeps its session and its display.
     PathPlot(Option<Arc<fieldcraft_engine::path::Plot>>, fieldcraft_engine::path::Cache),
+    /// A solid assessment reuses the search index and leaves any open path plot alone.
+    Assessment(fieldcraft_engine::path::Cache, fieldcraft_model::DisplaySystem),
     /// `results.contour` of a fatigue field: the window's session shares the fields the job evaluated
     /// ([`Session::field_values`]) and runs the command itself.
     Contour,
@@ -1078,6 +1081,7 @@ fn spawn(
             // not in a frame.
             let r = r.map(|v| match command {
                 "results.path" => (v, Product::PathPlot(s.path_plot.take(), std::mem::take(&mut s.path_index))),
+                "results.weld.faying" => (v, Product::Assessment(std::mem::take(&mut s.path_index), s.units().clone())),
                 CONTOUR => (v, Product::Contour),
                 _ => {
                     // What the window draws of the new session is built here too, not in a frame. A fatigue field that
@@ -1260,6 +1264,8 @@ impl ModelApp {
         let base = if fresh(command) { self.session.empty_like() } else { self.session.clone() };
         let progress = Progress::new();
         let (rx, pending) = spawn(base, command, params.clone(), progress.clone(), self.bodies.0.clone());
+        // Run again must still refer to the original weld if Settings changes while the worker runs.
+        let params = if command == "results.weld.faying" { self.session.params_with_units(command, &params) } else { params };
         self.set_status(format!("{title}…"), false);
         let started = web_time::Instant::now();
         self.loading = Some(Loading {
@@ -1729,12 +1735,24 @@ impl ModelApp {
         if let Some(work) = l.pending.take() {
             work();
         }
-        let outcome = match l.rx.try_recv() {
+        let mut outcome = match l.rx.try_recv() {
             Ok(done) => Some(done),
             Err(TryRecvError::Empty) => return true,
             Err(TryRecvError::Disconnected) => None,
         };
         let Some(l) = self.loading.take() else { return false };
+        // Convert before notifying waiters or building the status line and panel. The worker's
+        // reply already has unit labels, which convert_reply only adds when absent.
+        if let Some(Ok((value, Product::Assessment(_, from)))) = &mut outcome
+            && from != self.session.units()
+        {
+            if let Some(fields) = value.as_object_mut() {
+                fields.remove("units");
+            }
+            if let Err(e) = fieldcraft_engine::units::convert_reply(l.command, value, from, self.session.units()) {
+                outcome = Some(Err(e.to_string()));
+            }
+        }
         let reply = match &outcome {
             Some(Ok((v, _))) => json!({"ok": true, "result": v}),
             Some(Err(e)) => json!({"ok": false, "error": e}),
@@ -1765,6 +1783,16 @@ impl ModelApp {
                 let done = reply.get("path").and_then(Value::as_str).map_or(l.done, |p| format!("Wrote {}", file_name(p)));
                 self.set_status(done.clone(), false);
                 self.record(l.command, crate::command_label(l.command), done, crate::components::Tone::Ok, crate::study::Follow::Nothing);
+            }
+            Some(Ok((value, Product::Assessment(index, _)))) => {
+                self.session.path_index = index;
+                if self.dialog.as_ref().is_some_and(|d| l.form == Some((d.command, d.opening))) {
+                    self.form_done();
+                }
+                let label = crate::command_label(l.command);
+                self.show_query_reply(l.command, label, l.params, value, crate::Invocation::Form);
+                self.set_status(l.done.clone(), false);
+                self.record(l.command, label, l.done, crate::components::Tone::Ok, crate::study::Follow::Nothing);
             }
             Some(Ok((_, Product::Contour))) => {
                 // One that started by itself is on show already, and its fields are there now.

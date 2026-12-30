@@ -1,0 +1,15 @@
+[
+ {"command": "mesh.block", "params": {"body": "Bar", "kind": "hex8", "corners": [[-10,-5,-10],[10,-5,-10],[10,5,-10],[-10,5,-10],[-10,-5,10],[10,-5,10],[10,5,10],[-10,5,10]], "divisions": [1,1,1], "faces": {"1": "base"}, "edges": [{"corners": [5,8], "name": "left"},{"corners": [6,7], "name": "right"}]}},
+ {"command": "model.set.create", "params": {"name": "Bar", "geometry": [{"body": "Bar"}]}},
+ {"command": "model.set.create", "params": {"name": "Base", "geometry": [{"body": "Bar", "face": "base"}]}},
+ {"command": "model.set.create", "params": {"name": "Left", "geometry": [{"body": "Bar", "edge": "left"}]}},
+ {"command": "model.set.create", "params": {"name": "Right", "geometry": [{"body": "Bar", "edge": "right"}]}},
+ {"command": "model.material.create", "params": {"name": "Elastic", "elastic": {"type": "isotropic", "young": 200000, "poisson": 0}}},
+ {"command": "model.section.create", "params": {"name": "Solid", "kind": {"type": "solid"}, "set": "Bar", "material": "Elastic", "formulation": {"incompatible_modes": true}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "Clamp", "type": "fixed", "target": {"set": "Base"}}},
+ {"command": "model.load.create", "params": {"name": "PullLeft", "type": "force", "target": {"set": "Left"}, "vector": [0,0,650], "distribution": "per_node"}},
+ {"command": "model.load.create", "params": {"name": "PullRight", "type": "force", "target": {"set": "Right"}, "vector": [0,0,1150], "distribution": "per_node"}},
+ {"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": "static"}, "boundary_conditions": ["Clamp"], "loads": ["PullLeft","PullRight"]}},
+ {"command": "solve.static", "params": {"step": "Load"}},
+ {"command": "results.weld.faying", "params": {"step": "Load", "center": [0,0,0], "normal": [0,0,1], "diameter": 6, "slot_length": 16, "length_axis": [1,0,0], "weld_kind": "slot"}, "id": "weld"}
+]

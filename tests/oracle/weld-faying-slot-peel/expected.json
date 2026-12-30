@@ -1,0 +1,85 @@
+{
+  "title": "Stadium slot weld in tension and bending",
+  "kind": "theory",
+  "source": "Althouse et al., Modern Welding, 12th ed. (2020), Ch. 3, pp. 49, 58–59. Budynas and Sadegh, Roark’s Formulas for Stress and Strain, 9th ed. (2020), §19.2, pp. 725–727. Wilson et al., Incompatible displacement models (1973), pp. 43–57",
+  "quantities": [
+    {
+      "id": "area",
+      "quantity": "slot area (mm²)",
+      "measure": {
+        "from": "weld",
+        "pointer": "/area"
+      },
+      "value": 88.27433388230814,
+      "tolerance": {
+        "relative": 1e-9
+      },
+      "reason": "roundoff in the sum of a rectangle and two half disks"
+    },
+    {
+      "id": "i_vv",
+      "quantity": "second moment I_vv (mm⁴)",
+      "measure": {
+        "from": "weld",
+        "pointer": "/i_vv"
+      },
+      "value": 1630.4755982928968,
+      "tolerance": {
+        "relative": 1e-9
+      },
+      "reason": "roundoff in the integral of x² over the stadium"
+    },
+    {
+      "id": "normal_force",
+      "quantity": "normal force (N)",
+      "measure": {
+        "from": "weld",
+        "pointer": "/normal_force"
+      },
+      "value": 1588.9380098815466,
+      "tolerance": {
+        "relative": 1e-9
+      },
+      "reason": "the linear bending term integrates to zero by symmetry"
+    },
+    {
+      "id": "bending_moment",
+      "quantity": "bending moment magnitude (N·mm)",
+      "measure": {
+        "from": "weld",
+        "pointer": "/bending_moment"
+      },
+      "value": 2445.7133974393455,
+      "tolerance": {
+        "relative": 1e-9
+      },
+      "reason": "the first moment of linear traction is exact to integration roundoff"
+    },
+    {
+      "id": "elastic_peel",
+      "quantity": "elastic peak tensile peel (MPa)",
+      "measure": {
+        "from": "weld",
+        "pointer": "/elastic/peak_peel_tension"
+      },
+      "value": 30,
+      "tolerance": {
+        "relative": 1e-9
+      },
+      "reason": "the axial and bending resultants recover the tip stress to roundoff"
+    },
+    {
+      "id": "peak_peel",
+      "quantity": "peak FE tensile peel (MPa)",
+      "measure": {
+        "from": "weld",
+        "pointer": "/peak/peel_tension/value"
+      },
+      "value": 30,
+      "tolerance": {
+        "relative": 1e-9
+      },
+      "reason": "linear stress extrapolated to the exact slot tip to roundoff"
+    }
+  ]
+}

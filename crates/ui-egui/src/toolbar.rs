@@ -641,7 +641,7 @@ mod tests {
     fn the_results_ribbon_lists_the_shown_steps_commands() {
         let mut app = ModelApp::new(crate::results::tests::solved_fv_channel([8, 4, 1]));
         app.ui.select_workspace(Workspace::Results);
-        for id in ["results.deformed", "results.modes", "results.reactions", "results.linearize", "results.openfoam"] {
+        for id in ["results.deformed", "results.modes", "results.reactions", "results.linearize", "results.weld.faying", "results.openfoam"] {
             assert!(!app.listed(id), "{id}");
         }
         for id in ["results.contour", "results.streamlines", "results.fluid.forces"] {
@@ -651,6 +651,7 @@ mod tests {
         app.run("results.deformed", serde_json::json!({"step": "Load"})).unwrap();
         app.ui.select_workspace(Workspace::Results);
         assert!(app.listed("results.deformed") && app.listed("results.reactions") && !app.listed("results.streamlines"));
+        assert!(app.listed("results.weld.faying"));
     }
 
     #[test]

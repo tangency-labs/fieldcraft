@@ -85,6 +85,7 @@ pub mod update;
 pub(crate) mod view;
 pub(crate) mod views;
 mod virtual_faces;
+mod weld_faying;
 pub mod xy;
 
 use crate::schema::ProblemKind;
@@ -357,6 +358,7 @@ pub static ALL: &[CommandSpec] = &[
     xy::XY,
     path::PATH,
     linearize::LINEARIZE,
+    weld_faying::WELD_FAYING,
     difference::DIFFERENCE,
     fatigue::REPORT,
     diagnostics::CRASH_REPORTS,

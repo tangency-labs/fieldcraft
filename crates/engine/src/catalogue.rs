@@ -1035,6 +1035,13 @@ pub static CATALOGUE: &[Capability] = &[
         "Assess",
         "Membrane, bending and peak stresses along a path through a wall (ASME VIII-2 Annex 5-A)",
     ),
+    ready(
+        "results.weld.faying",
+        "Faying Weld",
+        Evaluate,
+        "Assess",
+        "Shear, tensile peel and combined utilisation on the faying plane of a plug, slot, spot or stud weld",
+    ),
     soon("results.safety_factor", "Safety Factor", Evaluate, "Assess", "M9", "Safety factor against an allowable"),
     ready_more(
         "results.fatigue",
