@@ -27,6 +27,7 @@ impl Quantities for Material {
             elastic,
             strength,
             hyperelastic,
+            stress_softening,
             electromagnetic,
             density,
             fluid,
@@ -52,6 +53,10 @@ impl Quantities for Material {
             if let Some(ultimate) = ultimate {
                 f(Q::Pressure, ultimate);
             }
+        }
+        if let Some(StressSoftening { ratio: _, energy }) = stress_softening {
+            // An energy per volume has the unit of a stress.
+            f(Q::Pressure, energy);
         }
         match hyperelastic {
             // A chain's limit is a ratio of lengths.

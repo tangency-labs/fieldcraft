@@ -121,6 +121,16 @@ Damage and erosion need plasticity.
 μ = E/(2(1 + ν)) and κ = E/(3(1 − 2ν)) come from the isotropic elastic constants, which a
 hyperelastic material needs.
 
+### Stress softening (`stress_softening`)
+
+| Field | Value | Default | Meaning |
+|---|---|---|---|
+| `ratio` | r > 1 | — | at most 1/r of the isochoric stress is lost |
+| `energy` | m > 0, energy per volume (the unit of a stress) | — | how far the energy falls below its largest for most of that loss |
+
+The Mullins effect of a filled rubber, beside a `hyperelastic` law, which it needs. It acts in nonlinear
+static steps; explicit steps and decks with nonlinear steps refuse it.
+
 ### PVT behaviour (`pvt`, set by `model.material.pvt`; `null` removes it)
 
 The specific volume v of a polymer, and so its density ρ = 1/v, as a function of temperature
@@ -243,6 +253,19 @@ its Lie derivative from the deformation gradient. With the isochoric–volumetri
   its series, with μ₀ such that the small-strain shear modulus is the elastic μ. Five terms stiffen
   towards the locking stretch but do not lock: near it, use Gent.
 
+**Stress softening** (Ogden and Roxburgh 1999) multiplies the isochoric stress of any of these laws by
+
+```text
+η = 1 − erf((W_m − W̄)/m)/r   where W̄ < W_m,   1 elsewhere
+```
+
+with W̄ the law's isochoric energy and W_m its largest value so far at the integration point. A first loading
+is the law itself. Unloading, and loading again up to W_m, follow one softer curve, so a cycle repeats
+without further loss until the rubber is stretched past where it has been. The tangent is
+η c₀ + (dη/dW̄) τ₀ ⊗ τ₀. The volumetric stress does not soften, and there is no permanent set. To find r and m,
+fit the unloading curve of a cyclic tension test; 1/r is the share of the stress lost close to zero stretch
+after a stretch with W_m ≫ m.
+
 Every hyperelastic law's small-strain limit is the linear isotropic material, which the linear
 procedures use. Without a hyperelastic option an elastic material in a nonlinear step is
 St Venant–Kirchhoff, S = D E with E = ½(FᵀF − I), right for large rotations with small strains
@@ -286,6 +309,7 @@ temperature at or below 0 K.
 | Johnson–Cook adiabatic heating | — | — | warning, not applied | yes |
 | Damage, erosion | warning, not applied | — | warning, not applied | yes |
 | Hyperelastic | the small-strain linear material | — | yes | yes, with nonlinear geometry and no thermal strain |
+| Stress softening | — | — | yes | refused |
 
 The linear solvers' warning reads: "material `name`: the linear solver uses its elastic
 constants only (its plasticity acts in nonlinear static steps and explicit dynamics, its damage
@@ -413,6 +437,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | Mooney–Rivlin tube inflated and stretched to λ_z = 1.5 (Rivlin's incompressible solution, ν = 0.4995) | theory | 0.62 % (3D), 0.66 % (axisymmetric) | 1 % | `nl-mooney-rivlin-tube`, `nl-mooney-rivlin-tube-axisymmetric` |
 | Yeoh uniaxial stretch λ = 2 | theory | < 10⁻⁴ % | 10⁻⁶ rel. | `nl-yeoh-uniaxial` |
 | Gent and Arruda–Boyce uniaxial, equibiaxial, pure shear | theory | < 10⁻⁵ % | 10⁻⁷ rel. | `hyperelastic_models_in_the_homogeneous_modes` |
+| Stress softening: uniaxial, let back, and stretched further | theory | — | 10⁻⁷ rel. | `stretched_rubber_is_softer_until_it_is_stretched_further`, `rubber_softens_below_its_largest_energy` |
 | Hybrid nearly incompressible stretch, ν = 0.4999 | theory | < 10⁻⁴ % | 10⁻⁶ rel. | `nl-hybrid-incompressible` |
 | Explicit quasi-static neo-Hookean pull against the implicit solver | theory (cross-check) | −0.092 %, 0.026 % | 0.5 % | `explicit-neo-hookean-implicit` |
 | Free thermal expansion with orthotropic α, every solid | theory | displacement < 10⁻¹², stress < 10⁻⁶ | exact | `free_thermal_expansion_is_stress_free` |
@@ -451,7 +476,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | `crates/fem/src/material.rs` | `elasticity` (isotropic, orthotropic), `von_mises`, `principal` |
 | `crates/fem/src/plasticity.rs` | `J2::from_model`, `J2::radial_return`, `J2::update`, `J2::tangent`, Johnson–Cook flow and damage |
 | `crates/fem/src/elastoplastic.rs` | finite- and small-strain J2 material points with consistent tangents |
-| `crates/fem/src/constitutive.rs` | `MaterialModel`: St Venant–Kirchhoff, neo-Hookean, polynomial (Mooney–Rivlin, Yeoh), Gent, Arruda–Boyce, J2 |
+| `crates/fem/src/constitutive.rs` | `MaterialModel`: St Venant–Kirchhoff, neo-Hookean, polynomial (Mooney–Rivlin, Yeoh), Gent, Arruda–Boyce, their stress softening, J2 |
 | `crates/solver/src/system.rs` | `inelastic_warnings`; materials resolved per section |
 | `crates/explicit/src/system.rs` | the explicit solver's material and its refusals |
 
@@ -470,6 +495,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 - R. S. Rivlin. Phil. Trans. R. Soc. A 241:379–397, 1948.
 - O. H. Yeoh. Rubber Chem. Technol. 66(5):754–771, 1993.
 - A. N. Gent. *A new constitutive relation for rubber.* Rubber Chem. Technol. 69(1):59–61, 1996.
+- R. W. Ogden, D. G. Roxburgh. *A pseudo-elastic model for the Mullins effect in filled rubber.* Proc. R. Soc. Lond. A 455:2861–2877, 1999.
 - E. M. Arruda, M. C. Boyce. *A three-dimensional constitutive model for the large stretch behavior of rubber elastic materials.* J. Mech. Phys. Solids 41(2):389–412, 1993.
 - R. Y. Chang, C. H. Chen, K. S. Su. *Modifying the Tait equation with cooling-rate effects to predict the pressure–volume–temperature behaviors of amorphous polymers: modeling and experiments.* Polym. Eng. Sci. 36(13):1789–1795, 1996. doi:[10.1002/pen.10574](https://doi.org/10.1002/pen.10574)
 - T. Willerer, T. Brinkmann, K. Drechsler. *Development and Application of a Cooling Rate Dependent PVT Model for Injection Molding Simulation of Semi Crystalline Thermoplastics.* Polymers 16(22):3194, 2024. doi:[10.3390/polym16223194](https://doi.org/10.3390/polym16223194) (open access)

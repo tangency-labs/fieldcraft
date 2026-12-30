@@ -275,6 +275,20 @@ const HYPERELASTIC: Field = variants(
 .help("A large-strain rubber model (nonlinear steps), built on the isotropic constants.")
 .hint("large strain in nonlinear steps, from the isotropic constants");
 
+const STRESS_SOFTENING: Field = group(
+    "stress_softening",
+    "Stress softening",
+    &[
+        num("ratio", "Ratio r", D::None).help("Above 1: the largest share of the stress that is lost is 1/r.").req(),
+        above_zero("energy", "Energy m", D::Stress)
+            .help("How far the strain energy per volume (the unit of a stress) falls below its largest for most of that loss.")
+            .req(),
+    ],
+)
+.help(
+    "The Mullins effect: rubber that has been stretched is softer until it is stretched further. Needs a hyperelastic law; nonlinear static steps.",
+);
+
 /// The material axes 1, 2, 3 (the global X, Y, Z until material orientations land).
 const AXES_123: &[&str] = &["1", "2", "3"];
 
@@ -436,6 +450,7 @@ pub const MATERIAL: &[Field] = &[
         .help("Mass per volume; needed for dynamics, frequencies and gravity. Steel ≈ 7850 kg/m³, aluminium ≈ 2700 kg/m³. Type a value with its unit (7850 kg/m³) to give it in another unit than the field's."),
     PLASTIC.adds(BEHAVIOUR),
     HYPERELASTIC.adds(BEHAVIOUR),
+    STRESS_SOFTENING.adds(BEHAVIOUR),
     DAMAGE.adds(BEHAVIOUR),
     EROSION.adds(BEHAVIOUR),
     THERMAL.adds(BEHAVIOUR),

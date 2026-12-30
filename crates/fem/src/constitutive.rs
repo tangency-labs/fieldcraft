@@ -45,6 +45,11 @@
 //!   step answers with a smaller increment. Arruda–Boyce: W̄ = Σ Cᵢ (Ī₁ⁱ − 3ⁱ), five terms (E. M.
 //!   Arruda, M. C. Boyce, J. Mech. Phys. Solids 41(2):389–412, 1993). Stress and elasticity from
 //!   Ψ₁ = ∂W̄/∂Ī₁ and Ψ₁₁ as for the polynomials.
+//! - **Stress softening** (the Mullins effect) of any of these rubbers: R. W. Ogden, D. G. Roxburgh, *A
+//!   pseudo-elastic model for the Mullins effect in filled rubber*, Proc. R. Soc. Lond. A 455:2861–2877,
+//!   1999. The history is W_m, the largest isochoric energy so far; below it τ_iso = η τ₀ with τ₀ the rubber's own
+//!   and η = 1 − erf((W_m − W̄)/m)/r. As L_v W̄ = τ₀ : d, the tangent is η c₀ + (dη/dW̄) τ₀ ⊗ τ₀ with
+//!   dη/dW̄ = 2 exp(−((W_m − W̄)/m)²)/(√π r m). The volumetric part does not soften.
 //! - **J2 plasticity** ([`crate::elastoplastic`]): Simo's multiplicative plasticity with the
 //!   exponential return map in the principal logarithmic strains (isotropic hardening),
 //!   Lagrangian logarithmic-strain return (finite kinematic hardening), or the
@@ -53,7 +58,7 @@
 
 use std::sync::Arc;
 
-use fieldcraft_model::{Elastic, Hyperelastic};
+use fieldcraft_model::{Elastic, Hyperelastic, StressSoftening};
 
 use crate::dense::det3;
 use crate::elastoplastic;
@@ -101,6 +106,12 @@ pub enum MaterialModel {
     ArrudaBoyce {
         c: [f64; 5],
         bulk: f64,
+    },
+    /// A rubber (`base`, one of the four above) that softens once stretched: `ratio` is r, `energy` m.
+    Softening {
+        base: Box<MaterialModel>,
+        ratio: f64,
+        energy: f64,
     },
     /// Von Mises plasticity (shared: one per material, whatever the element count).
     Plastic(Arc<J2>),
@@ -190,6 +201,14 @@ impl MaterialModel {
         }
     }
 
+    /// The rubber with stress softening, when the material has it.
+    pub fn softening(self, softening: Option<&StressSoftening>) -> MaterialModel {
+        match softening {
+            None => self,
+            Some(s) => MaterialModel::Softening { base: Box::new(self), ratio: s.ratio, energy: s.energy },
+        }
+    }
+
     pub fn name(&self) -> &'static str {
         match self {
             MaterialModel::StVenantKirchhoff(_) => "St Venant–Kirchhoff",
@@ -197,6 +216,7 @@ impl MaterialModel {
             MaterialModel::Polynomial { name, .. } => name,
             MaterialModel::Gent { .. } => "Gent",
             MaterialModel::ArrudaBoyce { .. } => "Arruda–Boyce",
+            MaterialModel::Softening { .. } => "stress-softening",
             MaterialModel::Plastic(_) => "J2 plastic",
         }
     }
@@ -205,6 +225,7 @@ impl MaterialModel {
     pub fn history_len(&self) -> usize {
         match self {
             MaterialModel::Plastic(_) => elastoplastic::HISTORY,
+            MaterialModel::Softening { .. } => 1,
             _ => 0,
         }
     }
@@ -247,6 +268,7 @@ impl MaterialModel {
             | MaterialModel::Polynomial { .. }
             | MaterialModel::Gent { .. }
             | MaterialModel::ArrudaBoyce { .. }
+            | MaterialModel::Softening { .. }
             | MaterialModel::Plastic(_) => {
                 let iso = self.isochoric(f, temperature, committed, updated)?;
                 let (p, dp) = self.volumetric(j, false).ok_or_else(|| Error::Invalid("volumetric response".into()))?;
@@ -297,6 +319,27 @@ impl MaterialModel {
                     Ok([psi1, 0.0, psi11])
                 });
             }
+            MaterialModel::Softening { base, ratio, energy } => {
+                let mut out = base.isochoric(f, temperature, &[], &mut [])?;
+                let now = base.isochoric_energy(f)?;
+                let most = committed.first().copied().unwrap_or(0.0);
+                if let Some(u) = updated.first_mut() {
+                    *u = most.max(now);
+                }
+                if now < most {
+                    let below = (most - now) / energy;
+                    let eta = 1.0 - libm::erf(below) / ratio;
+                    let slope = std::f64::consts::FRAC_2_SQRT_PI * libm::exp(-below * below) / (ratio * energy);
+                    let tau = out.stress;
+                    for (row, a) in out.tangent.iter_mut().zip(tau) {
+                        for (c, b) in row.iter_mut().zip(tau) {
+                            *c = eta * *c + slope * a * b;
+                        }
+                    }
+                    out.stress = tau.map(|t| eta * t);
+                }
+                return Ok(out);
+            }
             MaterialModel::StVenantKirchhoff(_) => {
                 return Err(Error::NotSupported(format!("the isochoric–volumetric split of a {} material", self.name())));
             }
@@ -322,6 +365,30 @@ impl MaterialModel {
         Ok(Response { stress: tau, tangent: c })
     }
 
+    /// The isochoric energy W̄ per reference volume of a rubber, without its softening.
+    fn isochoric_energy(&self, f: &Mat3) -> Result<f64> {
+        let scale = libm::pow(jacobian(f)?, -2.0 / 3.0);
+        let b = mul(f, &transpose(f)).map(|row| row.map(|v| scale * v));
+        let i1 = b[0][0] + b[1][1] + b[2][2];
+        let x = past_three(f, i1);
+        match self {
+            MaterialModel::NeoHookean { shear, .. } => Ok(0.5 * shear * x),
+            MaterialModel::Polynomial { c: [c10, c01, c20, c30], .. } => {
+                let i2 = 0.5 * (i1 * i1 - b.iter().flatten().map(|v| v * v).sum::<f64>());
+                Ok(x * (c10 + x * (c20 + x * c30)) + c01 * (i2 - 3.0))
+            }
+            MaterialModel::Gent { shear, limit, .. } => Ok(-0.5 * shear * limit * libm::log1p(-x / limit)),
+            MaterialModel::ArrudaBoyce { c, .. } => {
+                let series = |i: f64| c.iter().rev().fold(0.0, |sum, ci| (sum + ci) * i);
+                Ok(series(i1) - series(3.0))
+            }
+            MaterialModel::Softening { base, .. } => base.isochoric_energy(f),
+            MaterialModel::StVenantKirchhoff(_) | MaterialModel::Plastic(_) => {
+                Err(Error::NotSupported(format!("the isochoric energy of a {} material", self.name())))
+            }
+        }
+    }
+
     /// U′(J) and U″(J) of a decoupled material's volumetric energy at dilatation J (with
     /// `small`, J = 1 + tr ε of small strain, where every material's is K/2 (J − 1)²).
     pub fn volumetric(&self, j: f64, small: bool) -> Option<(f64, f64)> {
@@ -330,6 +397,7 @@ impl MaterialModel {
             | MaterialModel::Polynomial { bulk, .. }
             | MaterialModel::Gent { bulk, .. }
             | MaterialModel::ArrudaBoyce { bulk, .. } => Some((bulk * (j - 1.0), *bulk)),
+            MaterialModel::Softening { base, .. } => base.volumetric(j, small),
             MaterialModel::Plastic(j2) => elastoplastic::volumetric(j2, j, small),
             MaterialModel::StVenantKirchhoff(_) => None,
         }
@@ -514,7 +582,13 @@ mod tests {
     /// The tangent's consistency: dS = C : dE with C the pull-back of c, checked by central
     /// differences of S along several directions dF (dE = sym(Fᵀ dF), engineering shears).
     fn check_tangent(m: &MaterialModel, f: &Mat3) {
-        let r = m.response(f, None, &[], &mut []).unwrap();
+        check_tangent_from(m, f, &[]);
+    }
+
+    /// [`check_tangent`] from a history.
+    fn check_tangent_from(m: &MaterialModel, f: &Mat3, history: &[f64]) {
+        let respond = |f: &Mat3| m.response(f, None, history, &mut history.to_vec()).unwrap();
+        let r = respond(f);
         let (inv, _) = inverse3(f).unwrap();
         let back = sandwich(&push_forward(&inv), &r.tangent);
         let scale = back.iter().flatten().fold(0.0f64, |a, v| a.max(v.abs()));
@@ -525,7 +599,7 @@ mod tests {
             df[(k + 1) % 3][(k + 2) % 3] += 0.3;
             let at = |s: f64| {
                 let fp: Mat3 = std::array::from_fn(|i| std::array::from_fn(|j| f[i][j] + s * df[i][j]));
-                pull_back_stress(&fp, &m.response(&fp, None, &[], &mut []).unwrap().stress)
+                pull_back_stress(&fp, &respond(&fp).stress)
             };
             let (sp, sm) = (at(h), at(-h));
             let ftdf = mul(&transpose(f), &df);
@@ -630,6 +704,71 @@ mod tests {
         assert!(a.tangent.iter().flatten().zip(b.tangent.iter().flatten()).all(|(x, y)| (x - y).abs() < 1e-10 * 5000.0));
         let ortho = crate::material::orthotropic([1000.0, 300.0, 500.0], [0.3, 0.2, 0.25], [100.0, 120.0, 90.0]).unwrap();
         check_tangent(&MaterialModel::StVenantKirchhoff(Box::new(ortho)), &deformation());
+    }
+
+    /// A chain softens too whose shears 5e-11 and 2e-11 leave an Ī₁ of 3: both energies are kept, and the larger is far enough
+    /// above for the whole softening, 1 − 1/1.6.
+    #[test]
+    fn a_tiny_gent_chain_softens_too() {
+        let gent = MaterialModel::Gent { shear: 300.0, limit: 1e-20, bulk: 5000.0 };
+        let soft = gent.clone().softening(Some(&StressSoftening { ratio: 1.6, energy: 1e-19 }));
+        let sheared = |gamma: f64| [[1.0, gamma, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let mut most = [0.0];
+        soft.isochoric(&sheared(5e-11), None, &[0.0], &mut most).unwrap();
+        assert!((most[0] / (-150.0 * 1e-20 * libm::log1p(-0.25)) - 1.0).abs() < 1e-6, "{most:?}");
+        let (softened, whole) = (
+            soft.isochoric(&sheared(2e-11), None, &most, &mut [0.0]).unwrap().stress[3],
+            gent.isochoric(&sheared(2e-11), None, &[], &mut []).unwrap().stress[3],
+        );
+        assert!((softened / whole - 0.375).abs() < 1e-5, "{softened} of {whole}");
+    }
+
+    /// Uniaxial stretch to λ = 2, back to 1.4 and on to 2.3: the first loading is the rubber's own, the way back
+    /// is η = 1 − erf((W_m − W̄)/m)/r of it, the way out again retraces it, and past 2 the rubber is as it was.
+    /// The tangent is consistent on the way back, and every rubber's energy is the one its stress comes from.
+    #[test]
+    fn rubber_softens_below_its_largest_energy() {
+        let (mu, bulk) = (300.0, 5000.0);
+        let f = |l: f64| [[l, 0.0, 0.0], [0.0, 1.0 / l.sqrt(), 0.0], [0.0, 0.0, 1.0 / l.sqrt()]];
+        let energy_at = |l: f64| 0.5 * mu * (l * l + 2.0 / l - 3.0);
+        let base = MaterialModel::NeoHookean { shear: mu, bulk };
+        let (ratio, energy) = (1.6, 150.0);
+        let soft = base.clone().softening(Some(&StressSoftening { ratio, energy }));
+        let mut history = [0.0];
+        for (l, most) in [(1.3, 0.0), (2.0, 0.0), (1.4, 2.0), (1.0, 2.0), (1.4, 2.0), (2.3, 2.0), (2.0, 2.3)] {
+            let mut updated = [f64::NAN];
+            let tau = soft.response(&f(l), None, &history, &mut updated).unwrap().stress;
+            let eta = if l < most { 1.0 - libm::erf((energy_at(most) - energy_at(l)) / energy) / ratio } else { 1.0 };
+            let want = eta * mu * (l * l - 1.0 / l);
+            assert!((tau[0] - tau[1] - want).abs() < 1e-10 * mu, "λ = {l}: {tau:?} vs {want}");
+            history = updated;
+            assert!((history[0] - energy_at(l.max(most))).abs() < 1e-10 * mu, "{history:?}");
+        }
+        for base in [
+            base,
+            MaterialModel::Polynomial { name: "Mooney–Rivlin", c: [120.0, 30.0, 0.0, 0.0], bulk },
+            MaterialModel::Polynomial { name: "Yeoh", c: [150.0, 0.0, -12.0, 1.5], bulk },
+            MaterialModel::Gent { shear: mu, limit: 0.5, bulk },
+            MaterialModel::ArrudaBoyce { c: Hyperelastic::arruda_boyce(mu, 1.2), bulk },
+        ] {
+            let now = base.isochoric_energy(&deformation()).unwrap();
+            assert!(now > 0.0 && base.isochoric_energy(&IDENTITY).unwrap().abs() < 1e-12 * mu, "{}", base.name());
+            // dW̄ = τ_iso : d, along a stretch of the first axis.
+            let along = |h: f64| {
+                let mut g = deformation();
+                for v in &mut g[0] {
+                    *v *= 1.0 + h;
+                }
+                base.isochoric_energy(&g).unwrap()
+            };
+            let slope = (along(1e-6) - along(-1e-6)) / 2e-6;
+            let tau = base.isochoric(&deformation(), None, &[], &mut []).unwrap().stress;
+            assert!((slope - tau[0]).abs() < 1e-6 * mu, "{}: {slope} vs {}", base.name(), tau[0]);
+            let soft = base.softening(Some(&StressSoftening { ratio: 1.2, energy: now }));
+            for most in [0.0, 1.5 * now, 3.0 * now] {
+                check_tangent_from(&soft, &deformation(), &[most]);
+            }
+        }
     }
 
     /// Gent's stress in uniaxial stretch grows as 1/(1 − (Ī₁ − 3)/J_m), and past the limit there is

@@ -158,6 +158,15 @@ fn a_gent_material_pulled_past_its_limit_says_so() {
 }
 
 #[test]
+fn stress_softening_is_refused() {
+    let mut m = block(false, Hyperelastic::NeoHookean {}, 1.1, 1.0, true);
+    let rubber = Material { stress_softening: Some(StressSoftening { ratio: 2.0, energy: 0.1 }), ..m.material("Rubber").unwrap().clone() };
+    m.replace_material("Rubber", rubber).unwrap();
+    let e = solve_explicit(&m, None, &Limits::default()).unwrap_err().to_string();
+    assert!(e.contains("stress softening") && e.contains("Rubber"), "{e}");
+}
+
+#[test]
 fn hyperelastic_materials_need_nonlinear_geometry() {
     let e = solve_explicit(&block(false, Hyperelastic::NeoHookean {}, 1.1, 1.0, false), None, &Limits::default()).unwrap_err().to_string();
     assert!(e.contains("nonlinear geometry") && e.contains("Rubber"), "{e}");

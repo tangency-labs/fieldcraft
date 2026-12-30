@@ -372,7 +372,7 @@ fn condensed<const N: usize, P>(
     let split = committed.len().saturating_sub(modes);
     let (material, stored) = committed.split_at(split);
     let (updated, alpha_out) = updated.split_at_mut(split);
-    let check = (tangent && kin == Kinematics::Finite && !m.is_path_dependent()).then(hourglass).transpose()?;
+    let check = (tangent && kin == Kinematics::Finite && !matches!(m, MaterialModel::Plastic(_))).then(hourglass).transpose()?;
     let check = check.as_ref().map(|(patterns, kind)| (patterns.as_slice(), kind.as_str()));
     let mut extended = u.to_vec();
     let (scale, floor) = mode_scales(u, xyz);

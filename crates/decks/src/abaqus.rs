@@ -1450,6 +1450,12 @@ impl Deck {
                     if has_nonlinear_step(model)
                         && let Some(h) = m.hyperelastic =>
                 {
+                    if m.stress_softening.is_some() {
+                        return Err(Error::Unsupported {
+                            format: FORMAT,
+                            what: format!("material `{name}`: stress softening in a nonlinear step is not written yet"),
+                        });
+                    }
                     // The polynomial constants of the option and U = (J − 1)²/D1 with D1 = 2/κ.
                     let (shear, bulk) = Hyperelastic::moduli(young, poisson);
                     let [c10, c01, c20, c30] = h.constants(shear);

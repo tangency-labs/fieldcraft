@@ -1098,7 +1098,7 @@ fn plasticity_is_written_and_failure_reported() {
 /// neo-Hookean material is then `*HYPERELASTIC` and a linear static step beside it is refused.
 #[test]
 fn nonlinear_steps_and_hyperelastic_materials_are_written() {
-    use fieldcraft_model::{Hyperelastic, NonlinearStatic};
+    use fieldcraft_model::{Hyperelastic, NonlinearStatic, StressSoftening};
     let mut m = cantilever();
     let controls = NonlinearStatic {
         initial_increment: 0.05,
@@ -1146,7 +1146,11 @@ fn nonlinear_steps_and_hyperelastic_materials_are_written() {
         m.replace_material("Steel", Material { hyperelastic: Some(h), ..steel() }).unwrap();
         assert!(unsupported(&m).contains(h.name()));
     }
-    m.replace_material("Steel", Material { hyperelastic: Some(Hyperelastic::NeoHookean {}), ..steel() }).unwrap();
+    let softening = Some(StressSoftening { ratio: 2.0, energy: 1.0 });
+    let neo = Material { hyperelastic: Some(Hyperelastic::NeoHookean {}), ..steel() };
+    m.replace_material("Steel", Material { stress_softening: softening, ..neo.clone() }).unwrap();
+    assert!(unsupported(&m).contains("stress softening"));
+    m.replace_material("Steel", neo).unwrap();
 
     m.add_step(step("Linear", Procedure::Static {}, &["clamp"], &["end"]), None).unwrap();
     assert!(unsupported(&m).contains("step `Linear`: a linear static step beside nonlinear steps of hyperelastic material `Steel`"));

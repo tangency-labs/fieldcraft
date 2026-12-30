@@ -627,6 +627,31 @@ pub struct Erosion {
     pub plastic_strain: f64,
 }
 
+/// The Mullins effect: rubber that has been stretched is softer until it is stretched further (R. W. Ogden,
+/// D. G. Roxburgh, *A pseudo-elastic model for the Mullins effect in filled rubber*, Proc. R. Soc. Lond. A
+/// 455:2861–2877, 1999). The isochoric stress of the [`Hyperelastic`] law is multiplied by
+/// η = 1 − erf((W_m − W̄)/m)/r, with W̄ its isochoric energy and W_m the largest one so far at the point:
+/// 1 on first loading. It acts in nonlinear steps.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StressSoftening {
+    /// r > 1: the largest share of the stress that is lost is 1/r.
+    pub ratio: f64,
+    /// m > 0 (energy per volume): how far the energy falls below its largest for most of that loss.
+    pub energy: f64,
+}
+
+impl StressSoftening {
+    pub fn validate(&self) -> Result<()> {
+        positive("stress softening energy", self.energy)?;
+        finite("stress softening ratio", self.ratio)?;
+        if !(self.ratio > 1.0) {
+            return Err(Error::Invalid(format!("the stress softening ratio must be above 1, got {}", self.ratio)));
+        }
+        Ok(())
+    }
+}
+
 /// Melting and freezing: the latent heat released between the liquidus and the solidus, over
 /// which the liquid fraction falls from 1 to 0 (linearly in temperature; an equal solidus and
 /// liquidus is a pure substance's isothermal front). A fluid domain of the material stops
@@ -868,6 +893,9 @@ pub struct Material {
     /// Large-strain behaviour in nonlinear steps, built on the isotropic elastic constants.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hyperelastic: Option<Hyperelastic>,
+    /// What stretching takes from the stress of the hyperelastic law.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stress_softening: Option<StressSoftening>,
     /// Mass per volume, needed by frequency steps, gravity and transient heat transfer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub density: Option<f64>,
@@ -940,6 +968,12 @@ impl Material {
             }
             if let Some(Elastic::Isotropic { young, poisson }) = self.elastic {
                 h.validate(Hyperelastic::moduli(young, poisson).0)?;
+            }
+        }
+        if let Some(s) = &self.stress_softening {
+            s.validate()?;
+            if self.hyperelastic.is_none() {
+                return Err(Error::Invalid("stress softening needs a hyperelastic law".into()));
             }
         }
         if let Some(d) = self.density {
@@ -1461,6 +1495,23 @@ mod tests {
         ] {
             assert!(Material { hyperelastic: Some(bad), ..m.clone() }.validate().is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn stress_softening_needs_a_rubber() {
+        let read = |softening: serde_json::Value| {
+            serde_json::from_value::<Material>(serde_json::json!({
+                "elastic": {"type": "isotropic", "young": 3.0, "poisson": 0.49}, "hyperelastic": {"type": "neo_hookean"}, "stress_softening": softening
+            }))
+        };
+        let m = read(serde_json::json!({"ratio": 1.5, "energy": 0.4})).unwrap();
+        m.validate().unwrap();
+        assert_eq!(serde_json::from_value::<Material>(serde_json::to_value(&m).unwrap()).unwrap(), m);
+        assert!(Material { hyperelastic: None, ..m }.validate().unwrap_err().to_string().contains("hyperelastic"));
+        for (ratio, energy) in [(1.0, 0.4), (-2.0, 0.4), (f64::INFINITY, 0.4), (f64::NAN, 0.4), (1.5, 0.0), (1.5, -1.0), (1.5, f64::NAN)] {
+            assert!(StressSoftening { ratio, energy }.validate().is_err(), "{ratio} {energy}");
+        }
+        assert!(read(serde_json::json!({"ratio": 1.5})).is_err());
     }
 
     /// The Arruda–Boyce constants keep the elastic μ: μ/μ₀ = 1 + 3/(5λ_m²) + 99/(175λ_m⁴) +

@@ -632,6 +632,61 @@ fn hyperelastic_models_in_the_homogeneous_modes() {
     }
 }
 
+/// The Mullins effect (Ogden & Roxburgh 1999) in uniaxial tension: a block stretched and let back carries
+/// η = 1 − erf((W_m − W̄)/m)/r of its isochoric stress beside the pressure that keeps its sides free, one stretched
+/// past where it has been the stress of a first loading.
+#[test]
+fn stretched_rubber_is_softer_until_it_is_stretched_further() {
+    let (e, nu) = (3.0, 0.49);
+    let (mu, kappa) = (e / (2.0 * (1.0 + nu)), e / (3.0 * (1.0 - 2.0 * nu)));
+    let (ratio, m) = (1.5, 0.4);
+    let hybrid = Formulation { hybrid: true, ..Formulation::default() };
+    for option in [Hyperelastic::NeoHookean {}, Hyperelastic::Yeoh { c20: -0.02, c30: 0.004 }] {
+        let energy = isochoric_energy(option, mu);
+        let stored = |[a, _, l]: [f64; 3]| {
+            let (j, c) = (a * l * l, [a * a, l * l, l * l]);
+            let (i1, i2) = (c[0] + 2.0 * c[1], 2.0 * c[0] * c[1] + c[1] * c[1]);
+            energy(i1 * j.powf(-2.0 / 3.0), i2 * j.powf(-4.0 / 3.0))
+        };
+        // The state at a stretch, from the largest energy before.
+        let state = |lam: f64, most: f64| {
+            let stress = |l: f64| {
+                let s = [lam, l, l];
+                let below = most - stored(s);
+                let eta = if below > 0.0 { 1.0 - libm::erf(below / m) / ratio } else { 1.0 };
+                principal_stress(&energy, 0.0, s).map(|t| eta * t + kappa * (lam * l * l - 1.0))
+            };
+            let (mut lo, mut hi) = (0.05, 1.5);
+            for _ in 0..200 {
+                let mid = 0.5 * (lo + hi);
+                if stress(mid)[2] > 0.0 { hi = mid } else { lo = mid }
+            }
+            let l = 0.5 * (lo + hi);
+            (stress(l)[0], stored([lam, l, l]))
+        };
+        let (first, most) = state(2.0, 0.0);
+        let (back, _) = state(1.5, most);
+        assert!(back < 0.8 * state(1.5, 0.0).0, "it is softer");
+        for (path, want) in [(vec![[0.0, 0.0], [0.5, 1.0], [1.0, 0.5]], back), (vec![[0.0, 0.0], [0.3, 0.8], [0.6, 0.3], [1.0, 1.0]], first)] {
+            let settings = NonlinearStatic { initial_increment: 0.05, max_increment: 0.1, load_path: Some(path), ..NonlinearStatic::default() };
+            let mut g = grid([1, 1, 1], ElementKind::Hex20, |x| x);
+            g.define(iso(e, nu), None, hybrid, Procedure::NonlinearStatic(settings));
+            let softening = Some(StressSoftening { ratio, energy: m });
+            let rubber = Material { elastic: Some(iso(e, nu)), hyperelastic: Some(option), stress_softening: softening, ..Material::default() };
+            g.model.replace_material("Mat", rubber).unwrap();
+            g.symmetry("x0", Symmetry::X, |x| near(x[0], 0.0));
+            g.symmetry("y0", Symmetry::Y, |x| near(x[1], 0.0));
+            g.symmetry("z0", Symmetry::Z, |x| near(x[2], 0.0));
+            g.node_set("x1", |x| near(x[0], 1.0));
+            g.bc("pull", BoundaryCondition::Displacement { target: Target::Set("x1".into()), values: [Some(1.0), None, None, None, None, None] });
+            let r = solve(&g);
+            for s in &r.stress {
+                assert!((s[0] - want).abs() < 1e-7 * first && s[1].abs() < 1e-7 * first, "{}: {s:?} vs {want}", option.name());
+            }
+        }
+    }
+}
+
 /// Nearly incompressible hybrid blocks (ν = 0.4999) stretched to λ = 2 by a prescribed
 /// displacement: the first states of an increment strain the boundary elements alone, so their
 /// mixed tangents are indefinite; Newton goes on with the LDLᵀ factor and converges to the
