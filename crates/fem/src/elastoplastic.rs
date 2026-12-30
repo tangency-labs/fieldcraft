@@ -51,6 +51,10 @@
 //! [`small`] through [`J2::cone_return`], with the same principal frame, history and tangent map;
 //! det Cₚ then grows with the dilation. Its response does not split, so mixed elements refuse it.
 //!
+//! **Hill** ([`crate::hill`]) returns in the material's axes. They stay with the undeformed body, so at
+//! finite strain it is the additive return in the Lagrangian logarithmic strain, as for kinematic hardening
+//! (Miehe, Apel & Lambrecht 2002). It keeps the volume, so mixed elements take it.
+//!
 //! **History layout** per integration point ([`HISTORY`] values): 0–5 Cₚ⁻¹ − I (finite strain,
 //! isotropic hardening, tensor components) or Eₚ (finite kinematic hardening) / εₚ (small strain),
 //! with engineering shears in both additive cases; 6–11 the back stress α, 12 the equivalent
@@ -127,7 +131,7 @@ fn trial_deviator(j2: &J2, e: &[f64; 6]) -> [f64; 6] {
 /// the volumetric part with [`volumetric`] (or the mixed element's pressure) for the whole
 /// response.
 pub fn finite_isochoric(j2: &J2, f: &Mat3, temperature: Option<f64>, committed: &[f64], updated: &mut [f64]) -> Result<Response> {
-    if let Some(crate::plasticity::Flow::Linear { kinematic: true, .. }) = j2.flow {
+    if j2.hill().is_some() || matches!(j2.flow, Some(crate::plasticity::Flow::Linear { kinematic: true, .. })) {
         return logarithmic::isochoric(j2, f, temperature, committed, updated);
     }
     if j2.is_pressure_dependent() {
@@ -249,6 +253,29 @@ pub fn volumetric(j2: &J2, j: f64, small: bool) -> Option<(f64, f64)> {
 /// `bulk` false only the deviatoric part (what a mixed element takes).
 pub fn small(j2: &J2, strain: &[f64; 6], temperature: Option<f64>, committed: &[f64], updated: &mut [f64], bulk: bool) -> Result<Response> {
     let elastic: [f64; 6] = std::array::from_fn(|k| strain[k] - value(committed, k));
+    if let Some(hill) = j2.hill() {
+        let r = hill.update(j2.shear, j2.bulk, &elastic, value(committed, PLASTIC_STRAIN))?;
+        let (mut stress, mut tangent) = (r.stress, r.tangent);
+        if !bulk {
+            // The flow keeps the volume, so the pressure is elastic.
+            let p = j2.bulk * (elastic[0] + elastic[1] + elastic[2]);
+            for k in 0..3 {
+                stress[k] -= p;
+                for c in tangent[k].iter_mut().take(3) {
+                    *c -= j2.bulk;
+                }
+            }
+        }
+        if let Some((strain, equivalent)) = r.flow {
+            for (k, slot) in updated.iter_mut().take(6).enumerate() {
+                *slot = value(committed, k) + strain[k];
+            }
+            if let Some(slot) = updated.get_mut(PLASTIC_STRAIN) {
+                *slot = value(committed, PLASTIC_STRAIN) + equivalent;
+            }
+        }
+        return Ok(Response { stress, tangent });
+    }
     let mut state = start(j2, committed, temperature);
     let mut stress = trial_deviator(j2, &elastic);
     if j2.is_pressure_dependent() {
@@ -406,6 +433,62 @@ mod tests {
 
     /// The cone's response is whole, not split: its tangent against differences of the stress. With
     /// associated flow it is consistent; without, it is the symmetric part of the consistent one.
+    #[test]
+    fn hill_tangents_are_consistent() {
+        let points = vec![HardeningPoint { strain: 0.0, stress: 250.0 }, HardeningPoint { strain: 0.5, stress: 600.0 }];
+        let hill = |ratios: [f64; 6]| {
+            j2(Plastic::Hill {
+                points: points.clone(),
+                lankford: None,
+                yield_ratios: Some(ratios),
+                rolling: [1.0, 2.0, 0.5],
+                normal: [2.0, -1.0, 0.0],
+            })
+        };
+        let ratios = fieldcraft_model::lankford_ratios(&[1.8, 1.4, 2.3]);
+        for m in [hill(ratios), hill([1.0, 0.8, 1.2, 0.9, 1.1, 0.7])] {
+            let mut prior = vec![0.0; HISTORY];
+            finite(&m, &[[1.1, 0.12, 0.0], [0.0, 0.95, 0.03], [0.0, 0.0, 0.96]], &[0.0; HISTORY], &mut prior);
+            assert!(prior[PLASTIC_STRAIN] > 0.0 && (prior[0] + prior[1] + prior[2]).abs() < 1e-12, "{prior:?}");
+            for f in [
+                [[1.0001, 0.0002, 0.0], [0.0, 0.9999, 0.0], [0.0, 0.0, 1.0]],
+                [[1.3, 0.15, -0.05], [-0.1, 0.85, 0.2], [0.07, -0.12, 1.05]],
+                [[1.2, 0.0, 0.0], [0.0, 0.92, 0.0], [0.0, 0.0, 0.92]],
+            ] {
+                for committed in [&[0.0; HISTORY][..], &prior[..]] {
+                    let worst = check_finite_tangent(&m, &f, committed);
+                    assert!(worst < 1e-6, "{f:?}: {worst}");
+                }
+            }
+            // The same strain again changes nothing, and the pressure is elastic.
+            let e = [0.02, -0.011, 0.004, 0.03, -0.01, 0.006];
+            let (mut first, mut second) = ([0.0; HISTORY], [0.0; HISTORY]);
+            let a = small(&m, &e, None, &[0.0; HISTORY], &mut first, true).unwrap();
+            let b = small(&m, &e, None, &first, &mut second, true).unwrap();
+            assert!((a.stress[0] + a.stress[1] + a.stress[2] - 3.0 * m.bulk * 0.013).abs() < 1e-9 * E);
+            for k in 0..6 {
+                assert!((a.stress[k] - b.stress[k]).abs() < 1e-9 * E, "{:?} vs {:?}", a.stress, b.stress);
+            }
+        }
+        // With equal strengths it is von Mises.
+        let (mises, equal) = (j2(Plastic::Table { points: points.clone() }), hill([1.0; 6]));
+        for committed in [[0.0; HISTORY], std::array::from_fn(|k| if k == PLASTIC_STRAIN { 0.01 } else { 0.0 })] {
+            let e = [0.02, -0.011, 0.004, 0.03, -0.01, 0.006];
+            let (mut u, mut v) = (committed, committed);
+            let a = small(&mises, &e, None, &committed, &mut u, true).unwrap();
+            let b = small(&equal, &e, None, &committed, &mut v, true).unwrap();
+            for k in 0..6 {
+                assert!((a.stress[k] - b.stress[k]).abs() < 1e-9 * E, "{:?} vs {:?}", a.stress, b.stress);
+                for l in 0..6 {
+                    assert!((a.tangent[k][l] - b.tangent[k][l]).abs() < 1e-7 * E, "{k} {l}");
+                }
+            }
+            for k in 0..HISTORY {
+                assert!((u[k] - v[k]).abs() < 1e-12, "{u:?} vs {v:?}");
+            }
+        }
+    }
+
     #[test]
     fn cone_tangents_are_consistent_in_small_strain() {
         let strains = [

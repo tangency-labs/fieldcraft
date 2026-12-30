@@ -51,6 +51,9 @@
 //! quadratic to linear, slower the further apart a and ā are and the further plastic flow has
 //! spread, until it may not converge at all.
 //!
+//! **Hill** ([`Flow::Hill`]) has a return of its own, [`crate::hill`], for the implicit material point; the
+//! updates here do not take it.
+//!
 //! The strain increment the update takes is the **mechanical** one: a caller with initial or
 //! thermal strains subtracts their increment first.
 //!
@@ -59,6 +62,7 @@
 
 use fieldcraft_model::{Damage, Elastic, Hardening, Plastic};
 
+use crate::hill::Hill;
 use crate::material::von_mises;
 use crate::{Error, Result};
 
@@ -96,6 +100,8 @@ pub enum Flow {
         y0: f64,
         h: f64,
     },
+    /// Hill's anisotropic yield, for the implicit material point alone ([`crate::hill`]).
+    Hill(Box<Hill>),
 }
 
 /// A hypoelastic, possibly plastic, isotropic material.
@@ -184,6 +190,7 @@ impl Flow {
                 }
             }
             Flow::Table(ref points) => table(points, e),
+            Flow::Hill(ref hill) => table(hill.points(), e),
             Flow::Cone { y0, h, .. } => (y0 + h * e, h),
             Flow::JohnsonCook { a, b, n, c, m, rate0, room, melt } => {
                 let hardening = a + b * libm::pow(e.max(0.0), n);
@@ -221,7 +228,7 @@ impl Flow {
 }
 
 /// The yield stress of a hardening table at plastic strain `e`, and its slope.
-fn table(points: &[(f64, f64)], e: f64) -> (f64, f64) {
+pub(crate) fn table(points: &[(f64, f64)], e: f64) -> (f64, f64) {
     for w in points.windows(2) {
         if let [(e0, s0), (e1, s1)] = *w
             && e < e1
@@ -242,30 +249,38 @@ impl J2 {
         let shear = young / (2.0 * (1.0 + poisson));
         let bulk = young / (3.0 * (1.0 - 2.0 * poisson));
         let mut heating = 0.0;
-        let flow = plastic.map(|p| match p {
-            Plastic::Bilinear { yield_stress, hardening_modulus, hardening } => {
-                Flow::Linear { y0: *yield_stress, h: *hardening_modulus, kinematic: *hardening == Hardening::Kinematic }
-            }
-            Plastic::Table { points } => Flow::Table(points.iter().map(|p| (p.strain, p.stress)).collect()),
-            Plastic::JohnsonCook { a, b, n, c, m, reference_strain_rate, room_temperature, melt_temperature, specific_heat, taylor_quinney } => {
-                heating = specific_heat.map_or(0.0, |cp| taylor_quinney / cp);
-                Flow::JohnsonCook {
-                    a: *a,
-                    b: *b,
-                    n: *n,
-                    c: *c,
-                    m: *m,
-                    rate0: *reference_strain_rate,
-                    room: *room_temperature,
-                    melt: *melt_temperature,
+        let flow: Option<Result<Flow>> = plastic.map(|p| {
+            Ok(match p {
+                Plastic::Bilinear { yield_stress, hardening_modulus, hardening } => {
+                    Flow::Linear { y0: *yield_stress, h: *hardening_modulus, kinematic: *hardening == Hardening::Kinematic }
                 }
-            }
-            Plastic::DruckerPrager { cohesion, friction_angle, dilation_angle, hardening_modulus, cone } => {
-                let (friction, b) = cone.constants(*friction_angle);
-                let (dilation, _) = cone.constants(dilation_angle.unwrap_or(*friction_angle));
-                Flow::Cone { friction, dilation, y0: b * cohesion, h: b * hardening_modulus }
-            }
+                Plastic::Table { points } => Flow::Table(points.iter().map(|p| (p.strain, p.stress)).collect()),
+                Plastic::JohnsonCook { a, b, n, c, m, reference_strain_rate, room_temperature, melt_temperature, specific_heat, taylor_quinney } => {
+                    heating = specific_heat.map_or(0.0, |cp| taylor_quinney / cp);
+                    Flow::JohnsonCook {
+                        a: *a,
+                        b: *b,
+                        n: *n,
+                        c: *c,
+                        m: *m,
+                        rate0: *reference_strain_rate,
+                        room: *room_temperature,
+                        melt: *melt_temperature,
+                    }
+                }
+                Plastic::DruckerPrager { cohesion, friction_angle, dilation_angle, hardening_modulus, cone } => {
+                    let (friction, b) = cone.constants(*friction_angle);
+                    let (dilation, _) = cone.constants(dilation_angle.unwrap_or(*friction_angle));
+                    Flow::Cone { friction, dilation, y0: b * cohesion, h: b * hardening_modulus }
+                }
+                Plastic::Hill { points, .. } => {
+                    let (ratios, axes) =
+                        p.anisotropy().ok_or_else(|| Error::Invalid("a Hill material without its r-values, ratios or axes".into()))?;
+                    Flow::Hill(Box::new(Hill::new(&ratios, axes, points)))
+                }
+            })
         });
+        let flow = flow.transpose()?;
         let damage = damage.map(|Damage::JohnsonCook { d1, d2, d3, d4, d5 }| [*d1, *d2, *d3, *d4, *d5]);
         if !(shear > 0.0 && bulk > 0.0 && shear.is_finite() && bulk.is_finite()) {
             return Err(Error::Invalid(format!("E = {young}, ν = {poisson} are not a stable material")));
@@ -282,6 +297,11 @@ impl J2 {
     /// changes the volume and the response does not split into a deviator and a volume.
     pub fn is_pressure_dependent(&self) -> bool {
         matches!(self.flow, Some(Flow::Cone { .. }))
+    }
+
+    /// Hill's surface, where the yield stress depends on the direction.
+    pub fn hill(&self) -> Option<&Hill> {
+        if let Some(Flow::Hill(h)) = &self.flow { Some(h) } else { None }
     }
 
     /// The temperature a point starts at: Johnson–Cook's room temperature; 0 for a law that
@@ -483,6 +503,8 @@ impl J2 {
             Flow::Linear { h, kinematic, .. } => (q - yield_now) / (g3 + if *kinematic { hk } else { *h }),
             // At no pressure; [`J2::cone_return`] is the cone's own return.
             Flow::Cone { h, .. } => (q - yield_now) / (g3 + h),
+            // [`crate::hill`] has its own return; the hypoelastic update never sees one (`explicit` refuses it).
+            Flow::Hill(_) => 0.0,
             Flow::Table(points) => {
                 // Walk the segments from the current one: on a segment of slope h starting at
                 // (e_a, s_a), q − 3G Δ = s_a + h (e0 + Δ − e_a).

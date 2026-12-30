@@ -43,7 +43,7 @@
 //!   exponential return map in the principal logarithmic strains (isotropic hardening),
 //!   Lagrangian logarithmic-strain return (finite kinematic hardening), or the
 //!   additive radial return (small strain, [`MaterialModel::small_strain`]); decoupled too, the
-//!   return deviatoric and the Hencky volume K/2 (ln J)². Drucker–Prager is the same material with
+//!   return deviatoric and the Hencky volume K/2 (ln J)². Hill's anisotropic yield and Drucker–Prager are the same material with
 //!   a cone in place of the cylinder; its flow changes the volume, so it does not split.
 
 use std::sync::Arc;
@@ -174,6 +174,7 @@ impl MaterialModel {
             MaterialModel::NeoHookean { .. } => "neo-Hookean",
             MaterialModel::Polynomial { name, .. } => name,
             MaterialModel::Plastic(j2) if j2.is_pressure_dependent() => "Drucker–Prager plastic",
+            MaterialModel::Plastic(j2) if j2.hill().is_some() => "Hill plastic",
             MaterialModel::Plastic(_) => "J2 plastic",
         }
     }

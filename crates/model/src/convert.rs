@@ -99,7 +99,7 @@ impl Quantities for Material {
                 f(Q::Pressure, yield_stress);
                 f(Q::Pressure, hardening_modulus);
             }
-            Some(Plastic::Table { points }) => {
+            Some(Plastic::Table { points } | Plastic::Hill { points, .. }) => {
                 for HardeningPoint { strain: _, stress } in points {
                     f(Q::Pressure, stress);
                 }

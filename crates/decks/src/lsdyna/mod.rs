@@ -470,7 +470,7 @@ fn plan<'a>(model: &'a Model, r: &Resolved) -> Result<Plan<'a>> {
                 "material `{name}`: Johnson–Cook plasticity and damage (LS-DYNA's Johnson–Cook material needs an equation of state and is for explicit analyses, which this writer does not write yet)"
             ));
         }
-        if let Some(p @ Plastic::DruckerPrager { .. }) = &m.plastic {
+        if let Some(p @ (Plastic::DruckerPrager { .. } | Plastic::Hill { .. })) = &m.plastic {
             refused.insert(format!("material `{name}`: {} (this writer writes von Mises plasticity so far)", p.name()));
         }
         if matches!(m.plastic, Some(Plastic::Table { .. })) {

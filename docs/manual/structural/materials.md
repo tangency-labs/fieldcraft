@@ -3,7 +3,7 @@
 The constitutive models a material can carry and the procedures each acts in: linear elasticity
 (isotropic, or orthotropic by engineering constants), mass density, thermal properties, von
 Mises (J2) plasticity with bilinear, tabulated or Johnson–Cook hardening, Drucker–Prager
-plasticity for soil, rock and concrete, Johnson–Cook damage
+plasticity for soil, rock and concrete, Hill plasticity for rolled metal, Johnson–Cook damage
 with element erosion, hyperelasticity (neo-Hookean, Mooney–Rivlin, Yeoh), and the
 specific volume of a polymer against temperature and pressure (two-domain Tait PVT). One material
 record serves every solver: each takes the parts it can use, warns about the parts it leaves out,
@@ -100,6 +100,10 @@ At least one of `conductivity`, `specific_heat`, `expansion` is required.
 | `dilation_angle` | 0 to φ, degrees | φ | how much it swells as it shears; 0 keeps the volume of the plastic flow on the cone (not at the apex, which swells whatever the dilation) |
 | `hardening_modulus` | ≥ 0 | 0 | H, the rise of the cohesion with the plastic shear strain |
 | `cone` | `compression`, `extension`, `plane_strain` | `compression` | the Mohr–Coulomb strength the cone is laid through ([Drucker–Prager](#druckerprager)) |
+| `type` | `hill` | — | for rolled and extruded metal ([Hill](#hill)): `points` as for `table`, the stresses never falling; along the rolling direction with `lankford`, or the reference curve with `yield_ratios` (the rolling-direction yield is then R₁₁ times it) |
+| `lankford` | [r₀, r₄₅, r₉₀], 0.01 to 100 | — | width strain over thickness strain of strips cut at 0°, 45° and 90° to the rolling direction |
+| `yield_ratios` | [R₁₁, R₂₂, R₃₃, R₁₂, R₁₃, R₂₃], 0.01 to 100 | — | in place of `lankford`: the yield stresses over the curve's, the shear ones over it divided by √3. The first three must define a closed yield surface, or the input is refused (for example [1, 1, 0.4, …]) |
+| `rolling`, `normal` | directions in the global axes, at right angles | X, Z | the axes 1 and 3 |
 
 Plasticity needs isotropic elastic constants and cannot be combined with a hyperelastic option.
 
@@ -238,6 +242,42 @@ It acts in nonlinear static steps and explicit dynamics, on solid, plane strain 
 elements. Refused: hybrid elements (the flow changes the volume), plane stress, Johnson–Cook damage
 and the solver decks.
 
+### Hill
+
+Rolling gives a sheet a texture: it is stronger one way than another, and when it is pulled it thins less, or
+more, than it narrows. Hill's yield (Hill 1948) has, in the axes 1 along the rolling direction, 2 across it and
+3 through the thickness,
+
+```text
+q² = F (σ₂₂ − σ₃₃)² + G (σ₃₃ − σ₁₁)² + H (σ₁₁ − σ₂₂)² + 2L σ₂₃² + 2M σ₁₃² + 2N σ₁₂² ≤ Y(ε̄)²
+```
+
+with flow normal to it and ε̄ the strain that q does its plastic work on. All r-values 1 is von Mises.
+
+The axes are the global ones the model's stresses and strains are in, mapped to the sheet by `rolling` and `normal`:
+in an axisymmetric model the components are radial, axial and hoop, so the defaults (`rolling` X, `normal` Z)
+make the sheet's normal the hoop direction. A sheet that lies across the axis needs `normal` along Y, or it gets
+a different anisotropy, with no warning. A tube rolled along its axis is right with `rolling` `[0, 1, 0]` and `normal`
+`[1, 0, 0]`. A flat circular sheet rolled in one direction is not: `rolling` in its plane is radial at every angle around
+the axis. Model such a part in 3D, where `rolling` is one fixed direction.
+
+- From the **r-values** of tensile tests: G = 1/(1 + r₀), H = r₀/(1 + r₀), F = r₀/(r₉₀ (1 + r₀)),
+  N = (r₀ + r₉₀)(1 + 2 r₄₅)/(2 r₉₀ (1 + r₀)). They say nothing of shear through the thickness, which is taken
+  as isotropic, L = M = 3/2.
+- From the **yield stresses**: F = ½ (R₂₂⁻² + R₃₃⁻² − R₁₁⁻²) and so on round, N = 3/(2 R₁₂²), M = 3/(2 R₁₃²),
+  L = 3/(2 R₂₃²).
+
+One surface cannot match both kinds of test for every metal: Hill's suits steel, whose r-values are above 1,
+better than aluminium, whose are below.
+
+The return is fully implicit with a consistent, symmetric tangent (de Borst & Feenstra 1990). The axes stay
+with the undeformed body, so at finite strain the return acts on the Lagrangian logarithmic strain (Miehe,
+Apel & Lambrecht 2002).
+
+It acts in nonlinear static steps, on solid, plane strain and axisymmetric elements, hybrid ones too. A 2D section
+needs one of the three axes along Z: any other sheet would flow in shear out of the plane, and is refused.
+Refused: explicit dynamics, Johnson–Cook damage and the solver decks.
+
 ### Plasticity in implicit analysis
 
 `fieldcraft_fem::elastoplastic` wraps the same return with consistent tangents
@@ -320,7 +360,7 @@ temperature at or below 0 K.
 | Density | mass, gravity, centrifugal | capacity (transient) | gravity | required |
 | Conductivity, specific heat | — | yes (coupled steps: steady) | steady conduction of the step's thermal conditions | — |
 | Expansion | temperature loads, coupled steps; solids, 2D, trusses | — | yes (multiplicative at finite strain) | isotropic only, as a strain rate |
-| Plasticity | elastic constants only, with a warning | — | J2 and Drucker–Prager with consistent tangent; refused: the Johnson–Cook rate term (C ≠ 0), Drucker–Prager in hybrid elements | J2 radial return, Drucker–Prager (not in plane stress); trusses refused |
+| Plasticity | elastic constants only, with a warning | — | J2, Drucker–Prager and Hill with consistent tangent; refused: the Johnson–Cook rate term (C ≠ 0), Drucker–Prager in hybrid elements | J2 radial return, Drucker–Prager (not in plane stress); Hill and trusses refused |
 | Johnson–Cook adiabatic heating | — | — | warning, not applied | yes |
 | Damage, erosion | warning, not applied | — | warning, not applied | yes |
 | Hyperelastic | the small-strain linear material | — | yes | yes, with nonlinear geometry and no thermal strain |
@@ -461,13 +501,18 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | Drucker–Prager uniaxial curve, compression and tension, three dilations | theory | stress, plastic strain, sideways strain | 10⁻⁵ rel. | `drucker_prager_follows_its_uniaxial_closed_form` |
 | Drucker–Prager collapse in plane strain | theory: Mohr–Coulomb's 2c cos φ/(1 − sin φ) | — | 10⁻⁴ rel. | `drucker_prager_collapses_in_plane_strain_at_mohr_coulombs_load` |
 | Drucker–Prager confined compression, explicit | theory | — | 10⁻⁵ rel. | `drucker_prager_confined_compression_follows_its_closed_form` |
+| Hill's sheet pulled along each axis, small and finite strain, hybrid too | theory | stress, plastic strain, sideways strain | 10⁻⁵ rel. | `a_rolled_sheet_yields_and_thins_by_its_r_values` |
+| Hill with r-values of 1 | theory: von Mises, a bent cantilever | stress, plastic strain | 10⁻⁵ of the yield stress | `an_isotropic_sheet_bends_as_von_mises_says` |
+| Hill at 0°, 45° and 90° to the rolling direction | theory: the r-values given | flow | round-off | `crates/fem/src/hill.rs` tests |
 | Two-domain Tait PVT | theory only, on a constructed coefficient set (the equation written out term by term; zero-pressure limit; monotonic in T and p within a domain; branches meeting at the transition; densities in the handbook range of unfilled PP); not checked against measured PVT data (see [Limitations](#limitations)) | round-off | 10⁻¹⁴ rel. | `crates/model/src/pvt.rs` tests |
 
 ## Limitations
 
-- Material axes are the global axes; there are no material orientations.
+- Material axes are the global axes, but for Hill plasticity, whose two directions are one pair for the whole
+  material: a sheet bent before the analysis needs a material for each flat part.
 - Plasticity is von Mises with isotropic, linear kinematic or Johnson–Cook hardening, or
-  Drucker–Prager with linear hardening, on isotropic materials only; no Mohr–Coulomb corners, cap or
+  Drucker–Prager with linear hardening, or Hill with isotropic hardening, on elastically isotropic
+  materials only; no Mohr–Coulomb corners, cap or
   tension cut-off; kinematic hardening is linear (Prager) and bilinear only.
 - The Johnson–Cook rate term is refused in nonlinear
   static steps; damage, erosion and adiabatic heating act in explicit dynamics only.
@@ -491,6 +536,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | `crates/engine/src/cmd/define.rs` | `model.material.create/edit/delete`, `model.material.plasticity`, `model.material.damage`, `model.material.pvt`, `model.material.specific_volume` |
 | `crates/fem/src/material.rs` | `elasticity` (isotropic, orthotropic), `von_mises`, `principal` |
 | `crates/fem/src/plasticity.rs` | `J2::from_model`, `J2::radial_return`, `J2::update`, `J2::tangent`, Johnson–Cook flow and damage |
+| `crates/fem/src/hill.rs` | Hill's surface, its return and tangent |
 | `crates/fem/src/elastoplastic.rs` | finite- and small-strain J2 material points with consistent tangents |
 | `crates/fem/src/constitutive.rs` | `MaterialModel`: St Venant–Kirchhoff, neo-Hookean, polynomial (Mooney–Rivlin, Yeoh), J2 |
 | `crates/solver/src/system.rs` | `inelastic_warnings`; materials resolved per section |
@@ -505,6 +551,8 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 - J. C. Simo. *Algorithms for static and dynamic multiplicative plasticity that preserve the classical return mapping schemes of the infinitesimal theory.* CMAME 99:61–112, 1992.
 - D. C. Drucker, W. Prager. *Soil mechanics and plastic analysis or limit design.* Quart. Appl. Math. 10(2):157–165, 1952.
 - E. A. de Souza Neto, D. Perić, D. R. J. Owen. *Computational Methods for Plasticity: Theory and Applications.* Wiley, 2008.
+- R. Hill. *A theory of the yielding and plastic flow of anisotropic metals.* Proc. R. Soc. Lond. A 193:281–297, 1948.
+- R. de Borst, P. H. Feenstra. *Studies in anisotropic plasticity with reference to the Hill criterion.* Int. J. Numer. Methods Eng. 29:315–336, 1990.
 - G. R. Johnson, W. H. Cook. *A constitutive model and data for metals subjected to large strains, high strain rates and high temperatures.* Proc. 7th Int. Symp. on Ballistics, The Hague, 541–547, 1983.
 - G. R. Johnson, W. H. Cook. *Fracture characteristics of three metals subjected to various strains, strain rates, temperatures and pressures.* Eng. Fract. Mech. 21(1):31–48, 1985. doi:[10.1016/0013-7944(85)90052-9](https://doi.org/10.1016/0013-7944(85)90052-9)
 - G. A. Holzapfel. *Nonlinear Solid Mechanics.* Wiley, 2000.

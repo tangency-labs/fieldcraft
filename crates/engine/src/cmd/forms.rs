@@ -172,6 +172,17 @@ const ELASTIC: Field = variants(
 const HARDENING: &[(&str, &str)] = &[("isotropic", "Isotropic"), ("kinematic", "Kinematic")];
 const CONES: &[(&str, &str)] = &[("compression", "Compression"), ("extension", "Extension"), ("plane_strain", "Plane strain")];
 
+const HARDENING_POINTS: Field = rows(
+    "points",
+    "Hardening curve",
+    &[
+        positive("strain", "Plastic strain", D::None).help("Equivalent plastic strain of the point; the first point is 0.").req(),
+        positive("stress", "Stress", D::Stress).help("Yield stress at that plastic strain.").req(),
+    ],
+)
+.help("Points of yield stress against plastic strain, plastic strain rising from 0 at the initial yield.")
+.req();
+
 const PLASTIC: Field = variants(
     "plastic",
     "Plasticity",
@@ -188,12 +199,7 @@ const PLASTIC: Field = variants(
         variant(
             "table",
             "Table",
-            &[rows(
-                "points",
-                "Hardening curve",
-                &[positive("strain", "Plastic strain", D::None).help("Equivalent plastic strain of the point; the first point is 0.").req(), positive("stress", "Stress", D::Stress).help("Yield stress at that plastic strain.").req()],
-            ).help("Points of yield stress against plastic strain, plastic strain rising from 0 at the initial yield.")
-            .req()],
+            &[HARDENING_POINTS],
         ),
         variant(
             "johnson_cook",
@@ -222,8 +228,25 @@ const PLASTIC: Field = variants(
                 choice("cone", "Cone through", CONES).help("The Mohr–Coulomb strength the round cone matches: in triaxial compression, in triaxial extension, or in plane strain (with the dilation angle left empty).").def("\"compression\""),
             ],
         ),
+        variant(
+            "hill",
+            "Hill (rolled metal)",
+            &[
+                HARDENING_POINTS,
+                vector("lankford", "r-values", D::None, &["r0", "r45", "r90"])
+                    .help("Width strain over thickness strain of strips pulled at 0°, 45° and 90° to the rolling direction. Deep-drawing steel ≈ 1.8, 1.4, 2.2; aluminium sheet ≈ 0.7, 0.5, 0.7; all 1 is isotropic. Or give the yield ratios.")
+                    .hint("from the yield ratios")
+                    .one_of("Anisotropy"),
+                vector("yield_ratios", "Yield ratios", D::None, &["11", "22", "33", "12", "13", "23"])
+                    .help("The yield stress in each direction over the hardening curve's, the shear ones over that divided by √3: 1 is along the rolling direction, 3 along the normal. Or give the r-values.")
+                    .hint("from the r-values")
+                    .one_of("Anisotropy"),
+                vector("rolling", "Rolling direction", D::None, XYZ).help("In the global axes.").hint("1, 0, 0"),
+                vector("normal", "Sheet normal", D::None, XYZ).help("In the global axes, at right angles to the rolling direction.").hint("0, 0, 1"),
+            ],
+        ),
     ],
-).help("Permanent deformation once the stress passes the yield stress: bilinear, a table of points, Johnson–Cook, or Drucker–Prager for soil, rock and concrete.");
+).help("Permanent deformation once the stress passes the yield stress: bilinear, a table of points, Johnson–Cook, Drucker–Prager for soil, rock and concrete, or Hill for a rolled metal that is stronger one way than another.");
 
 const DAMAGE: Field = variants(
     "damage",
