@@ -66,6 +66,13 @@
 //!   τ = μ b + h(J) I with h = J s (g(J₀J) − m) − μ J₀^(−2/3), g the potential of mixing
 //!   ([`fieldcraft_model::mixing_potential`]) and m the solvent's. The Lie derivative of b is zero, so
 //!   c = J h′ I ⊗ I − 2h 𝕀. It has no isochoric–volumetric split.
+//! - **Foam**: Hill's and Storåkers's compressible energy in the principal stretches (R. Hill, Adv. Appl.
+//!   Mech. 18:1–75, 1978; B. Storåkers, J. Mech. Phys. Solids 34(2):125–145, 1986). With λ_A² and n_A the
+//!   eigenvalues and directions of b, τ = Σ_A φ(λ_A²) n_A ⊗ n_A + h(J) I with φ(x) = Σ (2μᵢ/αᵢ) x^(αᵢ/2) and
+//!   h = −Σ (2μᵢ/αᵢ) J^(−αᵢβ). In the principal frame the tangent of the first part has 2x φ′(x) − 2φ(x) for each
+//!   direction and (y φ(x) − x φ(y))/(x − y) for the shear of two with x = λ_A², y = λ_B² (Holzapfel 2000, §6.6), found
+//!   as (y/(x − y)) (φ(x) − φ(y)) − φ(y) from a divided difference that holds at x = y; that of the second is
+//!   J h′ I ⊗ I − 2h 𝕀. It has no isochoric–volumetric split.
 //! - **J2 plasticity** ([`crate::elastoplastic`]): Simo's multiplicative plasticity with the
 //!   exponential return map in the principal logarithmic strains (isotropic hardening),
 //!   Lagrangian logarithmic-strain return (finite kinematic hardening), or the
@@ -74,7 +81,7 @@
 
 use std::sync::Arc;
 
-use fieldcraft_model::{Elastic, Hyperelastic, mixing_potential, muscle_force};
+use fieldcraft_model::{Elastic, FoamTerm, Hyperelastic, mixing_potential, muscle_force};
 
 use crate::dense::det3;
 use crate::elastoplastic;
@@ -139,6 +146,11 @@ pub enum MaterialModel {
     Gel {
         shear: f64,
         gel: Gel,
+    },
+    /// Compressible foam: its terms and β = ν/(1 − 2ν).
+    Foam {
+        terms: Vec<FoamTerm>,
+        beta: f64,
     },
     /// Von Mises plasticity (shared: one per material, whatever the element count).
     Plastic(Arc<J2>),
@@ -210,7 +222,7 @@ pub fn push_forward(f: &Mat3) -> Tangent {
 }
 
 /// T C Tᵀ.
-pub(crate) fn sandwich(t: &Tangent, c: &Tangent) -> Tangent {
+pub fn sandwich(t: &Tangent, c: &Tangent) -> Tangent {
     let mut tc = [[0.0; 6]; 6];
     for a in 0..6 {
         for b in 0..6 {
@@ -270,6 +282,8 @@ impl MaterialModel {
                 let gel = Gel { swelling: *swelling, chi: *chi, mixing_stress: *mixing_stress, start, change: potential - start };
                 MaterialModel::Gel { shear, gel }
             }
+            // ν/(1 − 2ν) = λ/(2μ).
+            Hyperelastic::Foam { .. } => MaterialModel::Foam { terms: h.foam_terms(shear), beta: bulk / (2.0 * shear) - 1.0 / 3.0 },
             Hyperelastic::MooneyRivlin { .. } | Hyperelastic::Yeoh { .. } => {
                 MaterialModel::Polynomial { name: h.name(), c: h.constants(shear), bulk }
             }
@@ -296,6 +310,7 @@ impl MaterialModel {
             MaterialModel::Holzapfel { .. } => "Holzapfel–Gasser–Ogden",
             MaterialModel::Fung { .. } => "Fung",
             MaterialModel::Gel { .. } => "swelling gel",
+            MaterialModel::Foam { .. } => "elastomeric foam",
             MaterialModel::Plastic(_) => "J2 plastic",
         }
     }
@@ -337,7 +352,7 @@ impl MaterialModel {
     /// Whether the strain energy splits into isochoric and volumetric parts (what mixed
     /// elements need).
     pub fn is_decoupled(&self) -> bool {
-        !matches!(self, MaterialModel::StVenantKirchhoff(_) | MaterialModel::Gel { .. })
+        !matches!(self, MaterialModel::StVenantKirchhoff(_) | MaterialModel::Gel { .. } | MaterialModel::Foam { .. })
     }
 
     /// The Kirchhoff stress and spatial tangent at deformation gradient `f` and (for
@@ -355,6 +370,7 @@ impl MaterialModel {
                 Ok(Response { stress: std::array::from_fn(|a| (0..6).map(|b| t[a][b] * s[b]).sum()), tangent: sandwich(&t, d) })
             }
             MaterialModel::Gel { shear, gel } => gel_response(f, j, *shear, gel),
+            MaterialModel::Foam { terms, beta } => foam_response(f, j, terms, *beta),
             MaterialModel::NeoHookean { .. }
             | MaterialModel::Polynomial { .. }
             | MaterialModel::Gent { .. }
@@ -413,7 +429,7 @@ impl MaterialModel {
             }
             MaterialModel::Holzapfel { shear, fibres, .. } => return fibre_isochoric(f, *shear, fibres),
             MaterialModel::Fung { shear, tissue, .. } => return fung_isochoric(f, *shear, tissue),
-            MaterialModel::StVenantKirchhoff(_) | MaterialModel::Gel { .. } => {
+            MaterialModel::StVenantKirchhoff(_) | MaterialModel::Gel { .. } | MaterialModel::Foam { .. } => {
                 return Err(Error::NotSupported(format!("the isochoric–volumetric split of a {} material", self.name())));
             }
         };
@@ -449,7 +465,7 @@ impl MaterialModel {
             | MaterialModel::Holzapfel { bulk, .. }
             | MaterialModel::Fung { bulk, .. } => Some((bulk * (j - 1.0), *bulk)),
             MaterialModel::Plastic(j2) => elastoplastic::volumetric(j2, j, small),
-            MaterialModel::StVenantKirchhoff(_) | MaterialModel::Gel { .. } => None,
+            MaterialModel::StVenantKirchhoff(_) | MaterialModel::Gel { .. } | MaterialModel::Foam { .. } => None,
         }
     }
 
@@ -605,8 +621,52 @@ fn gel_response(f: &Mat3, j: f64, shear: f64, gel: &Gel) -> Result<Response> {
     let osmotic = gel.mixing_stress * (g - gel.start - gel.change);
     let h = j * osmotic - shear * libm::pow(gel.swelling, -2.0 / 3.0);
     let network = Response { stress: voigt(&mul(f, &transpose(f))).map(|v| shear * v), tangent: [[0.0; 6]; 6] };
-    // h I is a pressure h/J, whose J² dp/dJ is J h′ − h.
-    Ok(add_pressure(&network, j, h / j, (j * j * gel.mixing_stress * gel.swelling * slope + j * osmotic - h) / j))
+    Ok(add_volumetric(&network, j, h, j * (osmotic + j * gel.mixing_stress * gel.swelling * slope)))
+}
+
+/// `r` with the stress h(J) I and its tangent J h′ I ⊗ I − 2h 𝕀, `j_dh` being J h′.
+fn add_volumetric(r: &Response, j: f64, h: f64, j_dh: f64) -> Response {
+    // A pressure h/J, with J dp/dJ = h′ − h/J.
+    add_pressure(r, j, h / j, (j_dh - h) / j)
+}
+
+/// (x^p − y^p)/(x − y) for x, y > 0, to rounding also where they are close.
+fn power_divided_difference(x: f64, y: f64, p: f64) -> f64 {
+    let d = (x - y) / y;
+    let slope = if d == 0.0 { p } else { libm::expm1(p * libm::log1p(d)) / d };
+    libm::pow(y, p - 1.0) * slope
+}
+
+/// The response of a foam (the module docs) at dilatation `j`.
+fn foam_response(f: &Mat3, j: f64, terms: &[FoamTerm], beta: f64) -> Result<Response> {
+    let (squares, axes) = fieldcraft_model::linalg::symmetric_eigen(&mul(f, &transpose(f)))
+        .filter(|(l, _)| l.iter().all(|x| *x > 0.0))
+        .ok_or_else(|| Error::Degenerate("the principal stretches of the foam cannot be found".into()))?;
+    let mut stress = [0.0; 6];
+    let mut tangent = [[0.0; 6]; 6];
+    let (mut h, mut j_dh) = (0.0, 0.0);
+    for t in terms {
+        let (scale, p) = (2.0 * t.shear / t.exponent, 0.5 * t.exponent);
+        let phi = squares.map(|x| scale * libm::pow(x, p));
+        for a in 0..3 {
+            stress[a] += phi[a];
+            tangent[a][a] += (t.exponent - 2.0) * phi[a];
+        }
+        for (k, &(a, b)) in PAIRS.iter().enumerate().skip(3) {
+            let (x, y) = (squares[a], squares[b]);
+            tangent[k][k] += scale * y * power_divided_difference(x, y, p) - phi[b];
+        }
+        let volume = scale * libm::pow(j, -t.exponent * beta);
+        h -= volume;
+        j_dh += t.exponent * beta * volume;
+    }
+    if !(tangent.iter().flatten().chain(&stress).all(|v| v.is_finite()) && h.is_finite() && j_dh.is_finite()) {
+        return Err(Error::Degenerate(format!("the foam is strained past any stress a number holds (J = {j:.4e})")));
+    }
+    // From the principal frame to the global one.
+    let turn = push_forward(&axes);
+    let part = Response { stress: std::array::from_fn(|i| (0..6).map(|k| turn[i][k] * stress[k]).sum()), tangent: sandwich(&turn, &tangent) };
+    Ok(add_volumetric(&part, j, h, j_dh))
 }
 
 /// The isochoric stress and tangent of the fictitious stress τ̄ and elasticity c̄:
@@ -1027,6 +1087,51 @@ mod tests {
         assert!(matches!(&e, Error::Degenerate(m) if m.contains("dry")), "{e}");
     }
 
+    /// A foam's stress is its energy's slope, τ : (dF F⁻¹) = dW, along every dF; its tangent is consistent and
+    /// symmetric, also where stretches are equal or nearly so.
+    #[test]
+    fn a_foam_has_the_stress_of_its_energy() {
+        let terms = [FoamTerm { shear: 180.0, exponent: 8.0 }, FoamTerm { shear: 120.0, exponent: -3.0 }];
+        let beta = 0.4;
+        let m = MaterialModel::Foam { terms: terms.to_vec(), beta };
+        let energy = |f: &Mat3| {
+            let (l, _) = fieldcraft_model::linalg::symmetric_eigen(&mul(&transpose(f), f)).unwrap();
+            terms
+                .iter()
+                .map(|t| {
+                    let sum: f64 = l.iter().map(|x| x.powf(0.5 * t.exponent)).sum();
+                    2.0 * t.shear / t.exponent.powi(2) * (sum - 3.0 + (det3(f).powf(-t.exponent * beta) - 1.0) / beta)
+                })
+                .sum::<f64>()
+        };
+        let f = deformation();
+        let r = m.response(&f, None, &[], &mut []).unwrap();
+        let (inverse, _) = inverse3(&f).unwrap();
+        for k in 0..9 {
+            let h = 1e-5;
+            let at = |s: f64| {
+                let mut moved = f;
+                moved[k / 3][k % 3] += s;
+                energy(&moved)
+            };
+            let slope = (at(h) - at(-h)) / (2.0 * h);
+            let work: f64 =
+                (0..3).map(|j| r.stress[PAIRS.iter().position(|p| *p == ((k / 3).min(j), (k / 3).max(j))).unwrap()] * inverse[k % 3][j]).sum();
+            assert!((slope - work).abs() < 1e-5 * 300.0, "{k}: {slope} vs {work}");
+        }
+        let nearly = [[1.3, 1e-9, 0.0], [0.0, 1.3, 0.0], [0.0, 0.0, 0.6]];
+        for f in [deformation(), IDENTITY, [[1.3, 0.0, 0.0], [0.0, 1.3, 0.0], [0.0, 0.0, 0.6]], nearly] {
+            check_tangent(&m, &f);
+            let c = m.response(&f, None, &[], &mut []).unwrap().tangent;
+            assert!((0..36).all(|k| (c[k / 6][k % 6] - c[k % 6][k / 6]).abs() < 1e-9 * 5000.0), "symmetric");
+        }
+        assert!((power_divided_difference(4.0, 1.0, 0.5) - 1.0 / 3.0).abs() < 1e-15);
+        assert!(!m.is_decoupled());
+        let flat = [[1e-60, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let hard = MaterialModel::Foam { terms: vec![FoamTerm { shear: 1.0, exponent: -100.0 }], beta };
+        assert!(matches!(hard.response(&flat, None, &[], &mut []), Err(Error::Degenerate(_))));
+    }
+
     /// Gent's stress in uniaxial stretch grows as 1/(1 − (Ī₁ − 3)/J_m), and past the limit there is
     /// none: an error a nonlinear step cuts its increment for. Far from the limit both chain models
     /// are the neo-Hookean one.
@@ -1063,6 +1168,7 @@ mod tests {
             rubber(Hyperelastic::NeoHookean {}),
             rubber(Hyperelastic::Gent { limit: 5.0 }),
             rubber(Hyperelastic::ArrudaBoyce { locking_stretch: 1.5 }),
+            rubber(Hyperelastic::Foam { exponent: 8.0, second: Some(FoamTerm { shear: 100.0, exponent: -3.0 }), third: None }),
         ] {
             let c = m.response(&IDENTITY, None, &[], &mut []).unwrap().tangent;
             for a in 0..6 {

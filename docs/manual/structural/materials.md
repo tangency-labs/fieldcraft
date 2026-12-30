@@ -3,7 +3,7 @@
 The constitutive models a material can carry and the procedures each acts in: linear elasticity
 (isotropic, or orthotropic by engineering constants), mass density, thermal properties, von
 Mises (J2) plasticity with bilinear, tabulated or Johnson–Cook hardening, Johnson–Cook damage
-with element erosion, hyperelasticity (neo-Hookean, Mooney–Rivlin, Yeoh, Gent, Arruda–Boyce, Holzapfel–Gasser–Ogden, Fung, swelling gels), and the
+with element erosion, hyperelasticity (neo-Hookean, Mooney–Rivlin, Yeoh, Gent, Arruda–Boyce, Holzapfel–Gasser–Ogden, Fung, foam, swelling gels), and the
 specific volume of a polymer against temperature and pressure (two-domain Tait PVT). One material
 record serves every solver: each takes the parts it can use, warns about the parts it leaves out,
 and refuses by name what it cannot represent. The J2 return map is one implementation shared by
@@ -119,6 +119,7 @@ Damage and erosion need plasticity.
 | `type` | `arruda_boyce` | — | `locking_stretch` λ_m > 1 |
 | `type` | `holzapfel` | — | soft tissue: `k1` > 0 (stress), `k2` ≥ 0, `dispersion` κ_d from 0 (default) to 1/3, `fibre` and an optional `second_fibre`, directions before loading in the global axes; for muscle `active_stress` ≥ 0 (0 when left out) and `optimal_stretch` above 0 and at most 10 (1 when left out) |
 | `type` | `fung` | — | soft tissue: `c` > 0 (stress), `normal` [b₁₁, b₂₂, b₃₃], `coupling` [b₁₂, b₁₃, b₂₃] (0 when left out), `shear` [s₁₂, s₁₃, s₂₃], all with Q ≥ 0 at every strain; `axis_1` and `axis_2`, the tissue's axes before loading in the global axes: the component of `axis_2` along `axis_1` is removed, and axis 3 is the normal to the two (`axis_1` [1, 0, 0] with `axis_2` [1, 1, 0] gives the second axis [0, 1, 0]) |
+| `type` | `foam` | — | compressible foam: `exponent` α₁, and up to two more terms `second` and `third`, each `{"shear": μᵢ, "exponent": αᵢ}`; μ₁ = μ less theirs, every μᵢ > 0, αᵢ from −100 to 100 and not 0 |
 | `type` | `gel` | — | swelling gel: `swelling` J₀ above 1 and at most 10⁴, `chi` χ, `mixing_stress` kT/v > 0 (stress), `potential` μ/kT ≤ 0 (0 when left out); these limits are not enough alone: the constants must also give a stable gel as drawn |
 
 μ = E/(2(1 + ν)) and κ = E/(3(1 − 2ν)) come from the isotropic elastic constants, which a
@@ -275,6 +276,11 @@ its Lie derivative from the deformation gradient. With the isochoric–volumetri
   close to 0.5 (check that κ is far above c b). Exponents that would let Q fall below 0 are refused. In 2D models one
   axis is along the plane's normal: an axisymmetric artery has its hoop direction along `[0, 0, 1]` and its axis along
   `[0, 1, 0]`. The axes are the same in every element, there is no plane stress, and explicit steps and decks refuse it.
+- **Foam** (Hill 1978; Storåkers 1986): a compressible elastomeric foam,
+  W = Σ 2μᵢ/αᵢ² [λ₁^αᵢ + λ₂^αᵢ + λ₃^αᵢ − 3 + (J^(−αᵢβ) − 1)/β] in the principal stretches with β = ν/(1 − 2ν). In uniaxial
+  stress the lateral stretch is λ^(−ν) at any strain, so ν is the one a compression test shows, often near 0. The law recovers
+  in full: for foam that stays crushed use a plastic one. One ν serves every term. Nonlinear static and explicit steps;
+  hybrid elements do not take it, and foam does not need them.
 - **Gel** (Hong, Liu & Suo 2009, with the free energy of Flory and Rehner): a polymer network that takes up
   solvent and gives it off until it is in equilibrium, which makes it a hyperelastic solid whose volume is its
   solvent's content. The Kirchhoff stress is
@@ -466,8 +472,9 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | Fung tissue: uniaxial tension | theory | — | 10⁻⁶ rel. | `crates/solver/tests/tissue.rs` `a_strip_of_fung_tissue` |
 | Fung tissue: an artery's wall under pressure | theory (incompressible) | — | 0.2 % | `crates/solver/tests/tissue.rs` `a_fung_artery_under_pressure` |
 | Gel: free swelling, then a pull; swelling of a layer held in its plane | theory | — | 10⁻⁵ | `crates/solver/tests/gel.rs` |
+| Foam: uniaxial compression and tension, two terms | theory | — | 10⁻⁶ rel. | `crates/solver/tests/foam.rs` |
 | Hybrid nearly incompressible stretch, ν = 0.4999 | theory | < 10⁻⁴ % | 10⁻⁶ rel. | `nl-hybrid-incompressible` |
-| Explicit quasi-static neo-Hookean pull against the implicit solver | theory (cross-check) | −0.092 %, 0.026 % | 0.5 % | `explicit-neo-hookean-implicit` |
+| Explicit quasi-static neo-Hookean pull against the implicit solver | theory (cross-check) | −0.078 %, 0.024 % | 0.5 % | `explicit-neo-hookean-implicit` |
 | Free thermal expansion with orthotropic α, every solid | theory | displacement < 10⁻¹², stress < 10⁻⁶ | exact | `free_thermal_expansion_is_stress_free` |
 | Plastic material in a linear step | elastic solution bit for bit, with the warning | — | exact | `plastic_materials_solve_elastically_with_a_warning` |
 | Damage with constant fracture strain D1 | theory | fails as ε_p reaches D1, then no stress | exact | `damage_fails_an_element_at_its_fracture_strain` |
@@ -504,7 +511,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | `crates/fem/src/material.rs` | `elasticity` (isotropic, orthotropic), `von_mises`, `principal` |
 | `crates/fem/src/plasticity.rs` | `J2::from_model`, `J2::radial_return`, `J2::update`, `J2::tangent`, Johnson–Cook flow and damage |
 | `crates/fem/src/elastoplastic.rs` | finite- and small-strain J2 material points with consistent tangents |
-| `crates/fem/src/constitutive.rs` | `MaterialModel`: St Venant–Kirchhoff, neo-Hookean, polynomial (Mooney–Rivlin, Yeoh), Gent, Arruda–Boyce, Holzapfel–Gasser–Ogden, Fung, gel, J2 |
+| `crates/fem/src/constitutive.rs` | `MaterialModel`: St Venant–Kirchhoff, neo-Hookean, polynomial (Mooney–Rivlin, Yeoh), Gent, Arruda–Boyce, Holzapfel–Gasser–Ogden, Fung, gel, foam, J2 |
 | `crates/solver/src/system.rs` | `inelastic_warnings`; materials resolved per section |
 | `crates/explicit/src/system.rs` | the explicit solver's material and its refusals |
 
@@ -526,6 +533,8 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 - T. C. Gasser, R. W. Ogden, G. A. Holzapfel. *Hyperelastic modelling of arterial layers with distributed collagen fibre orientations.* Journal of the Royal Society Interface 3(6):15–35, 2006.
 - C. J. Chuong, Y. C. Fung. *Three-dimensional stress distribution in arteries.* Journal of Biomechanical Engineering 105:268–274, 1983.
 - J. M. Guccione, A. D. McCulloch, L. K. Waldman. *Passive material properties of intact ventricular myocardium determined from a cylindrical model.* Journal of Biomechanical Engineering 113:42–55, 1991.
+- R. Hill. *Aspects of invariance in solid mechanics.* Advances in Applied Mechanics 18:1–75, 1978.
+- B. Storåkers. *On material representation and constitutive branching in finite compressible elasticity.* J. Mech. Phys. Solids 34(2):125–145, 1986.
 - W. Hong, Z. Liu, Z. Suo. *Inhomogeneous swelling of a gel in equilibrium with a solvent and mechanical load.* International Journal of Solids and Structures 46:3282–3289, 2009. doi:[10.1016/j.ijsolstr.2009.04.022](https://doi.org/10.1016/j.ijsolstr.2009.04.022)
 - S. S. Blemker, P. M. Pinsky, S. L. Delp. *A 3D model of muscle reveals the causes of nonuniform strains in the biceps brachii.* Journal of Biomechanics 38:657–665, 2005.
 - A. N. Gent. *A new constitutive relation for rubber.* Rubber Chem. Technol. 69(1):59–61, 1996.

@@ -196,6 +196,31 @@ pub enum Hyperelastic {
         #[serde(default)]
         potential: f64,
     },
+    /// Compressible elastomeric foam (R. Hill, *Aspects of invariance in solid mechanics*, Adv. Appl. Mech.
+    /// 18:1–75, 1978; B. Storåkers, *On material representation and constitutive branching in finite
+    /// compressible elasticity*, J. Mech. Phys. Solids 34(2):125–145, 1986), in the principal stretches:
+    /// W = Σ 2μᵢ/αᵢ² [λ₁^αᵢ + λ₂^αᵢ + λ₃^αᵢ − 3 + (J^(−αᵢβ) − 1)/β], β = ν/(1 − 2ν).
+    /// The shear moduli μᵢ add up to the elastic μ, the first term taking what the others leave, so at small
+    /// strain it is the elastic material. In uniaxial stress the lateral stretch is λ^(−ν). With every
+    /// μᵢ > 0 it is stable at every strain (Storåkers 1986).
+    Foam {
+        /// α₁, not 0. A large positive one stiffens in tension, a negative one in compression.
+        exponent: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        second: Option<FoamTerm>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        third: Option<FoamTerm>,
+    },
+}
+
+/// A term of a foam's energy ([`Hyperelastic::Foam`]).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FoamTerm {
+    /// μᵢ, a stress above 0.
+    pub shear: f64,
+    /// αᵢ, not 0.
+    pub exponent: f64,
 }
 
 fn is_zero(v: &f64) -> bool {
@@ -232,6 +257,9 @@ pub fn mixing_potential(swelling: f64, chi: f64) -> [f64; 2] {
     [libm::log1p(-share) + share + chi * share * share, share * share * (1.0 / (swelling - 1.0) - 2.0 * chi * share)]
 }
 
+/// The largest size of a foam's exponent: beyond any foam's, and a bound keeps its powers finite.
+const MAX_FOAM_EXPONENT: f64 = 100.0;
+
 /// `v` over its length; `None` when it is zero or not finite.
 fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
     let largest = v.iter().fold(0.0f64, |m, c| m.max(c.abs()));
@@ -265,6 +293,7 @@ impl Hyperelastic {
             Hyperelastic::Holzapfel { .. } => "Holzapfel–Gasser–Ogden",
             Hyperelastic::Fung { .. } => "Fung",
             Hyperelastic::Gel { .. } => "swelling gel",
+            Hyperelastic::Foam { .. } => "elastomeric foam",
         }
     }
 
@@ -279,6 +308,15 @@ impl Hyperelastic {
         }
         let third = unit(normal)?;
         Some([first, unit(vector_product(third, first))?, third])
+    }
+
+    /// The terms of a foam with the elastic shear modulus μ, the first with what the others leave of it; none for
+    /// another model.
+    pub fn foam_terms(&self, shear: f64) -> Vec<FoamTerm> {
+        let Hyperelastic::Foam { exponent, second, third } = *self else { return Vec::new() };
+        let others = [second, third];
+        let left = others.iter().flatten().fold(shear, |left, t| left - t.shear);
+        std::iter::once(FoamTerm { shear: left, exponent }).chain(others.into_iter().flatten()).collect()
     }
 
     /// Of a gel with the shear modulus μ as drawn, the solvent's potential m₀ in that state and the
@@ -346,12 +384,14 @@ impl Hyperelastic {
 
     /// The polynomial constants (C₁₀, C₀₁, C₂₀, C₃₀) for the shear modulus μ: the whole energy of the
     /// neo-Hookean, Mooney–Rivlin and Yeoh models, and the expansion to third order in Ī₁ − 3 of the
-    /// Gent and Arruda–Boyce ones; the matrix's alone for the Holzapfel–Gasser–Ogden and Fung ones; the network's shear alone for a gel.
+    /// Gent and Arruda–Boyce ones; the matrix's alone for the Holzapfel–Gasser–Ogden and Fung ones; the shear modulus alone for a gel and a foam.
     pub fn constants(&self, shear: f64) -> [f64; 4] {
         match *self {
-            Hyperelastic::NeoHookean {} | Hyperelastic::Holzapfel { .. } | Hyperelastic::Fung { .. } | Hyperelastic::Gel { .. } => {
-                [shear / 2.0, 0.0, 0.0, 0.0]
-            }
+            Hyperelastic::NeoHookean {}
+            | Hyperelastic::Holzapfel { .. }
+            | Hyperelastic::Fung { .. }
+            | Hyperelastic::Gel { .. }
+            | Hyperelastic::Foam { .. } => [shear / 2.0, 0.0, 0.0, 0.0],
             Hyperelastic::MooneyRivlin { c01 } => [shear / 2.0 - c01, c01, 0.0, 0.0],
             Hyperelastic::Yeoh { c20, c30 } => [shear / 2.0, 0.0, c20, c30],
             Hyperelastic::Gent { limit } => [shear / 2.0, 0.0, shear / (4.0 * limit), shear / (6.0 * limit * limit)],
@@ -472,6 +512,22 @@ impl Hyperelastic {
                     return Err(Error::Invalid(format!(
                         "a gel of swelling {swelling} with chi {chi} is not stable as drawn: it would give off its solvent and collapse; use a smaller chi or swelling, or a stiffer gel"
                     )));
+                }
+            }
+            Hyperelastic::Foam { .. } => {
+                for t in self.foam_terms(shear) {
+                    if !(t.shear > 0.0 && t.shear.is_finite()) {
+                        return Err(Error::Invalid(format!(
+                            "the shear moduli of the foam's terms must be above 0 and add up to less than the elastic μ = {shear}, whose rest is the first term's (one is {})",
+                            t.shear
+                        )));
+                    }
+                    if !(t.exponent != 0.0 && t.exponent.abs() <= MAX_FOAM_EXPONENT) {
+                        return Err(Error::Invalid(format!(
+                            "the foam's exponent {} must be from −{MAX_FOAM_EXPONENT} to {MAX_FOAM_EXPONENT} and not 0",
+                            t.exponent
+                        )));
+                    }
                 }
             }
             Hyperelastic::ArrudaBoyce { locking_stretch } => {
@@ -1786,6 +1842,25 @@ mod tests {
         }
         let text = r#"{"type": "gel", "swelling": 2, "chi": 0.1, "mixing_stress": 1000}"#;
         assert_eq!(serde_json::from_str::<Hyperelastic>(text).unwrap(), gel(2.0, 0.1, 1000.0, 0.0));
+    }
+
+    /// A foam's first term has what the others leave of the elastic shear modulus.
+    #[test]
+    fn a_foams_terms_add_up_to_the_shear_modulus() {
+        let of = |v: serde_json::Value| serde_json::from_value::<Hyperelastic>(v).unwrap();
+        let two = of(serde_json::json!({"type": "foam", "exponent": 8, "second": {"shear": 0.25, "exponent": -2}}));
+        two.validate(1.0).unwrap();
+        assert_eq!(two.foam_terms(1.0), [FoamTerm { shear: 0.75, exponent: 8.0 }, FoamTerm { shear: 0.25, exponent: -2.0 }]);
+        assert!(serde_json::to_value(two).unwrap().get("third").is_none());
+        assert!(two.validate(0.25).is_err(), "nothing is left for the first term");
+        for bad in [
+            serde_json::json!({"type": "foam", "exponent": 0}),
+            serde_json::json!({"type": "foam", "exponent": 1000}),
+            serde_json::json!({"type": "foam", "exponent": 8, "third": {"shear": -0.1, "exponent": 2}}),
+        ] {
+            assert!(of(bad.clone()).validate(1.0).is_err(), "{bad}");
+        }
+        assert!(Hyperelastic::NeoHookean {}.foam_terms(1.0).is_empty());
     }
 
     /// Fibres need a stiffness and a direction, and a 2D model their mirror images.

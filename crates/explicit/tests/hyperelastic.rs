@@ -1,5 +1,5 @@
 //! Hyperelastic materials in explicit dynamics: the stress of the shared finite-strain material
-//! point (neo-Hookean, Mooney–Rivlin, Yeoh) from the deformation gradient, on one-point hex8 and
+//! point (neo-Hookean, Mooney–Rivlin, Yeoh, Gent, Arruda–Boyce, foam) from the deformation gradient, on one-point hex8 and
 //! F-bar tet4, against the closed form of uniaxial strain reached quasi-statically, and the
 //! refusals.
 //!
@@ -120,6 +120,7 @@ fn hyperelastic_uniaxial_strain_matches_the_material_point() {
         Hyperelastic::Yeoh { c20: -0.01, c30: 0.002 },
         Hyperelastic::Gent { limit: 2.0 },
         Hyperelastic::ArrudaBoyce { locking_stretch: 1.5 },
+        Hyperelastic::Foam { exponent: 4.0, second: None, third: None },
     ];
     for hyper in materials {
         let reference = closed_form(hyper, stretch);

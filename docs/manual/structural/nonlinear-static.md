@@ -67,6 +67,7 @@ Material options that act in nonlinear steps (`model.material.create`): `"hypere
 `{"type": "gent", "limit"}`, `{"type": "arruda_boyce", "locking_stretch"}`,
 `{"type": "holzapfel", "k1", "k2", "dispersion", "fibre", "second_fibre", "active_stress", "optimal_stretch"}`,
 `{"type": "fung", "c", "normal", "coupling", "shear", "axis_1", "axis_2"}`,
+`{"type": "foam", "exponent", "second", "third"}`,
 `{"type": "gel", "swelling", "chi", "mixing_stress", "potential"}` on an isotropic elastic material, and `"plastic"` (bilinear isotropic or kinematic, `table`,
 `johnson_cook`). Sections take `"formulation": {"hybrid": true}`. See
 [materials](materials.md) and [elements](elements.md).
@@ -139,6 +140,7 @@ converges, so a cut-back increment leaves no trace.
 | Isotropic elastic with `{"type": "gent", "limit"}` or `{"type": "arruda_boyce", "locking_stretch"}` | Rubber whose chains have a limited extension, functions of Ī₁ alone with the same volume term ([materials](materials.md)). An iteration that stretches a Gent material past its limit cuts the increment. |
 | Isotropic elastic with `{"type": "holzapfel", "k1", "k2", "fibre"}` | Holzapfel–Gasser–Ogden soft tissue: a neo-Hookean matrix with one or two fibre families that carry tension only; with an `active_stress`, muscle that pulls along them as the load factor rises ([materials](materials.md)). |
 | Isotropic elastic with `{"type": "fung", "c", "normal", "coupling", "shear", "axis_1", "axis_2"}` | Fung's exponential law of an orthotropic soft tissue in a neo-Hookean matrix ([materials](materials.md)). |
+| Isotropic elastic with `{"type": "foam", "exponent"}` | Compressible elastomeric foam in the principal stretches, with up to three terms ([materials](materials.md)). |
 | Isotropic elastic with `{"type": "gel", "swelling", "chi", "mixing_stress", "potential"}` | A polymer gel in equilibrium with its solvent, which swells or dries as the load factor takes the solvent's potential to its own ([materials](materials.md)). |
 | Isotropic elastic with `"plastic"` (bilinear isotropic or kinematic, table, Johnson–Cook) | J2 plasticity (`fieldcraft_fem::elastoplastic`). At finite strain, isotropic hardening uses Simo's multiplicative model with a Hencky elastic energy, τ = K ln J I + 2G dev ½ ln bₑ, history Cₚ⁻¹ and the equivalent plastic strain, integrated by the exponential return map on the principal logarithmic strains. Linear kinematic hardening uses the Lagrangian logarithmic-strain model below. At small strain, both use the additive radial return with the back stress. All call `J2::radial_return`, the update explicit dynamics uses, and its consistent tangent `J2::tangent`. |
 
@@ -396,7 +398,7 @@ force–travel curve).
 
 Decks: Abaqus `*STEP, NLGEOM=YES|NO, INC=` with `*STATIC` (initial, period 1, minimum, maximum)
 and `*CONTROLS, PARAMETERS=LINE SEARCH`; the neo-Hookean option as `*HYPERELASTIC, NEO HOOKE`,
-Mooney–Rivlin and Yeoh as `*HYPERELASTIC, MOONEY-RIVLIN` / `YEOH` (Gent and Arruda–Boyce are refused: the format has no
+Mooney–Rivlin and Yeoh as `*HYPERELASTIC, MOONEY-RIVLIN` / `YEOH`, foam as `*HYPERFOAM` (Gent and Arruda–Boyce are refused: the format has no
 model with the same energy; Holzapfel–Gasser–Ogden, Fung and gels are not written yet); plasticity as `*PLASTIC`;
 arc length as `*STATIC, RIKS` (cylindrical only). Abaqus refuses a load path (it would be an
 amplitude on every load and boundary condition). Multiple general steps with plasticity export

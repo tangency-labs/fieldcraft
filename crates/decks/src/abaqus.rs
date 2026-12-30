@@ -178,7 +178,7 @@
 //! Isotropic elasticity is `*ELASTIC, TYPE=ISOTROPIC` (or, for a neo-Hookean material in a deck
 //! with nonlinear steps, `*HYPERELASTIC, NEO HOOKE` with C₁₀ = μ/2 and D₁ = 2/κ, the same strain
 //! energy, and likewise `MOONEY-RIVLIN` (C₁₀, C₀₁, D₁) and `YEOH` (C₁₀, C₂₀, C₃₀, D₁, the higher
-//! volumetric terms zero); a linear static step is then refused, since Abaqus's general static step would apply
+//! volumetric terms zero), or `*HYPERFOAM, N=` for foam (each term's μ and α, then each term's ν); a linear static step is then refused, since Abaqus's general static step would apply
 //! the hyperelastic law), engineering constants
 //! `TYPE=ENGINEERING CONSTANTS`, density `*DENSITY`. Von Mises plasticity is `*PLASTIC`: a
 //! hardening table as its (yield stress, plastic strain) lines; bilinear isotropic hardening as
@@ -223,6 +223,8 @@ pub const MAX_LINE: usize = 256;
 
 /// Labels per set data line.
 const SET_LABELS_PER_LINE: usize = 16;
+/// Numbers per data line.
+const VALUES_PER_LINE: usize = 8;
 
 /// Nodes on an element's first data line (after its label), and on each continuation line.
 const FIRST_LINE_NODES: usize = 15;
@@ -429,6 +431,8 @@ fn elements_by_type<'m>(model: &'m Model, r: &Resolved, pressurised: &BTreeSet<&
                 by_kind.entry(element.kind).or_default().push((e, element));
             }
         }
+        let foam =
+            has_nonlinear_step(model) && matches!(model.material(&section.material).and_then(|m| m.hyperelastic), Some(Hyperelastic::Foam { .. }));
         for (kind, elements) in by_kind {
             // Trusses and beams of a 2D model are the planar ones (the model check refuses an
             // Euler-Bernoulli beam and a pipe pressure there); a pipe under pressure is PIPE31.
@@ -443,6 +447,16 @@ fn elements_by_type<'m>(model: &'m Model, r: &Resolved, pressurised: &BTreeSet<&
                 }
             };
             match element_type(kind, section).map(line) {
+                // The Analysis User's Manual's elements of *HYPERFOAM: continuum elements, membranes and the
+                // finite-strain shells but S4.
+                Ok(t)
+                    if foam && (matches!(section.kind, SectionKind::Beam { .. } | SectionKind::Rod { .. }) || matches!(t.as_str(), "S4" | "S8R")) =>
+                {
+                    bad.insert(format!(
+                        "section `{name}`: elastomeric foam `{}` in {t} elements in a nonlinear step (Abaqus's foam model takes continuum elements and finite-strain shells other than S4)",
+                        section.material
+                    ));
+                }
                 Ok(t) => {
                     count += elements.len();
                     by_type.entry(t).or_default().extend(elements);
@@ -1454,9 +1468,15 @@ impl Deck {
                     let (shear, bulk) = Hyperelastic::moduli(young, poisson);
                     let [c10, c01, c20, c30] = h.constants(shear);
                     let (keyword, values) = match h {
-                        Hyperelastic::NeoHookean {} => ("NEO HOOKE", vec![c10, 2.0 / bulk]),
-                        Hyperelastic::MooneyRivlin { .. } => ("MOONEY-RIVLIN", vec![c10, c01, 2.0 / bulk]),
-                        Hyperelastic::Yeoh { .. } => ("YEOH", vec![c10, c20, c30, 2.0 / bulk]),
+                        Hyperelastic::NeoHookean {} => ("*HYPERELASTIC, NEO HOOKE".to_string(), vec![c10, 2.0 / bulk]),
+                        Hyperelastic::MooneyRivlin { .. } => ("*HYPERELASTIC, MOONEY-RIVLIN".to_string(), vec![c10, c01, 2.0 / bulk]),
+                        Hyperelastic::Yeoh { .. } => ("*HYPERELASTIC, YEOH".to_string(), vec![c10, c20, c30, 2.0 / bulk]),
+                        // μ₁, α₁, μ₂, α₂, … and then each term's ν: the same energy.
+                        Hyperelastic::Foam { .. } => {
+                            let terms = h.foam_terms(shear);
+                            let values = terms.iter().flat_map(|t| [t.shear, t.exponent]).chain(terms.iter().map(|_| poisson)).collect();
+                            (format!("*HYPERFOAM, N={}", terms.len()), values)
+                        }
                         // Abaqus has no Gent model of its own, and its Arruda–Boyce one takes
                         // another volumetric energy than κ/2 (J − 1)².
                         Hyperelastic::Gent { .. } | Hyperelastic::ArrudaBoyce { .. } => {
@@ -1475,8 +1495,10 @@ impl Deck {
                             continue;
                         }
                     };
-                    self.line(&format!("*HYPERELASTIC, {keyword}"));
-                    self.numbers_line("", &values)?;
+                    self.line(&keyword);
+                    for line in values.chunks(VALUES_PER_LINE) {
+                        self.numbers_line("", line)?;
+                    }
                 }
                 Some(Elastic::Isotropic { young, poisson }) => {
                     self.line("*ELASTIC, TYPE=ISOTROPIC");

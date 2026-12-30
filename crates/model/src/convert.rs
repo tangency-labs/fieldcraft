@@ -66,6 +66,11 @@ impl Quantities for Material {
             Some(Hyperelastic::Fung { c, .. }) => f(Q::Pressure, c),
             // The swelling, χ and the potential over kT are ratios.
             Some(Hyperelastic::Gel { mixing_stress, .. }) => f(Q::Pressure, mixing_stress),
+            Some(Hyperelastic::Foam { second, third, .. }) => {
+                for term in [second, third].into_iter().flatten() {
+                    f(Q::Pressure, &mut term.shear);
+                }
+            }
             Some(Hyperelastic::Yeoh { c20, c30 }) => {
                 f(Q::Pressure, c20);
                 f(Q::Pressure, c30);

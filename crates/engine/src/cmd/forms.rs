@@ -238,6 +238,13 @@ const EROSION: Field = group(
 )
 .help("Removes an element from an explicit analysis once it reaches the plastic strain given.");
 
+const FOAM_TERM: &[Field] = &[
+    above_zero("shear", "Shear modulus", D::Stress)
+        .help("The term's share of the elastic shear modulus; the first term has what the others leave.")
+        .req(),
+    num("exponent", "Exponent α", D::None).help("The term's exponent, not 0.").req(),
+];
+
 const HYPERELASTIC: Field = variants(
     "hyperelastic",
     "Hyperelasticity",
@@ -313,6 +320,17 @@ const HYPERELASTIC: Field = variants(
                     .help("The second axis; what of it lies along the first is left out. The third is normal to both.")
                     .req()
                     .def("[0, 1, 0]"),
+            ],
+        ),
+        variant(
+            "foam",
+            "Elastomeric foam",
+            &[
+                num("exponent", "Exponent α", D::None)
+                    .help("A large positive one stiffens in tension, a negative one in compression; not 0.")
+                    .req(),
+                group("second", "Second term", FOAM_TERM).help("Another stretch term, to fit test data better."),
+                group("third", "Third term", FOAM_TERM).help("A third stretch term."),
             ],
         ),
         variant(
@@ -5692,6 +5710,28 @@ mod tests {
         for made in hyperelastics(&base, &typed, &refused) {
             let Hyperelastic::Gel { swelling, chi, mixing_stress, potential } = made else { panic!("{made:?}") };
             assert!((mixing_stress - 137e6).abs() < 1e-3 && [swelling, chi, potential] == [2.0, 0.1, 0.0], "{made:?}");
+        }
+    }
+
+    /// A foam is made by commands: a term's shear modulus typed in a unit or in the display's is stored
+    /// in Pa, the other terms may be left out, and terms stiffer than the whole are refused.
+    #[test]
+    fn a_foam_is_made_by_commands() {
+        use fieldcraft_model::{FoamTerm, Hyperelastic};
+        let base = json!({"type": "foam", "exponent": 8, "second": {"shear": "100 kPa", "exponent": -2}});
+        let typed = [("Typed", json!({})), ("Bare", json!({"second": {"shear": 0.1, "exponent": -2}}))];
+        let refused = [
+            json!({"exponent": 0}),
+            json!({"exponent": 1e300}),
+            json!({"exponent": null}),
+            json!({"second": {"shear": "1 MPa", "exponent": -2}}),
+            json!({"second": {"shear": "100 mm", "exponent": -2}}),
+            json!({"second": {"shear": "100 kPa"}}),
+            json!({"third": {"shear": -0.1, "exponent": 2}}),
+        ];
+        for made in hyperelastics(&base, &typed, &refused) {
+            let Hyperelastic::Foam { exponent, second: Some(FoamTerm { shear, exponent: other }), third: None } = made else { panic!("{made:?}") };
+            assert!((shear - 1e5).abs() < 1e-6 && [exponent, other] == [8.0, -2.0], "{made:?}");
         }
     }
 }

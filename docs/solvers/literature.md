@@ -1665,7 +1665,10 @@ update are written from (cited again in the module docs):
   the biceps brachii*, J. Biomech. 38:657–665, 2005. Fung's exponential law: C. J. Chuong, Y. C. Fung,
   *Three-dimensional stress distribution in arteries*, J. Biomech. Eng. 105:268–274, 1983; J. M.
   Guccione, A. D. McCulloch, L. K. Waldman, *Passive material properties of intact ventricular
-  myocardium determined from a cylindrical model*, J. Biomech. Eng. 113:42–55, 1991. Swelling gels: W.
+  myocardium determined from a cylindrical model*, J. Biomech. Eng. 113:42–55, 1991. Compressible
+  foam: R. Hill, *Aspects of invariance in solid mechanics*, Adv. Appl. Mech. 18:1–75, 1978; B.
+  Storåkers, *On material representation and constitutive branching in finite compressible
+  elasticity*, J. Mech. Phys. Solids 34(2):125–145, 1986. Swelling gels: W.
   Hong, Z. Liu, Z. Suo, *Inhomogeneous swelling of a gel in equilibrium with a solvent and mechanical
   load*, Int. J. Solids Struct. 46:3282–3289, 2009.
 - The homogeneous modes of rubber testing: L. R. G. Treloar, *The Physics of Rubber

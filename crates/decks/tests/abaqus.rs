@@ -1160,6 +1160,16 @@ fn nonlinear_steps_and_hyperelastic_materials_are_written() {
     let line = deck.split("*HYPERELASTIC, YEOH\n").nth(1).and_then(|s| s.lines().next()).unwrap();
     let values: Vec<f64> = line.split(", ").map(|v| v.parse().unwrap()).collect();
     assert!((values[0] - c10).abs() < 1e-9 * c10 && values[1..3] == [-50.0, 2.0] && (values[3] - d1).abs() < 1e-9 * d1, "{line}");
+    // Foam: each term's μ and α, then each term's ν, eight numbers to a line.
+    let term = |shear: f64, exponent: f64| Some(fieldcraft_model::FoamTerm { shear, exponent });
+    let foam = fieldcraft_model::Hyperelastic::Foam { exponent: 8.0, second: term(10000.0, -2.0), third: term(20000.0, 4.0) };
+    m.replace_material("Steel", Material { hyperelastic: Some(foam), ..steel() }).unwrap();
+    let deck = abaqus::write(&m).unwrap();
+    let mut lines = deck.split("*HYPERFOAM, N=3\n").nth(1).unwrap().lines();
+    let mut next = || lines.next().unwrap().split(", ").map(|v| v.parse::<f64>().unwrap()).collect::<Vec<_>>();
+    let (first, second) = (next(), next());
+    assert!((first[0] - (2.0 * c10 - 30000.0)).abs() < 1e-9 * c10, "{first:?}");
+    assert!(first[1..] == [8.0, 10000.0, -2.0, 20000.0, 4.0, 0.3, 0.3] && second == [0.3], "{first:?} {second:?}");
     // The chain models have no equal in the format.
     for h in [Hyperelastic::Gent { limit: 50.0 }, Hyperelastic::ArrudaBoyce { locking_stretch: 4.0 }] {
         m.replace_material("Steel", Material { hyperelastic: Some(h), ..steel() }).unwrap();
@@ -1171,6 +1181,37 @@ fn nonlinear_steps_and_hyperelastic_materials_are_written() {
     assert!(unsupported(&m).contains("step `Linear`: a linear static step beside nonlinear steps of hyperelastic material `Steel`"));
     m.remove_step("Bend").unwrap();
     assert!(abaqus::write(&m).unwrap().contains("*ELASTIC, TYPE=ISOTROPIC\n"), "with linear steps only, the elastic constants are the whole of it");
+}
+
+/// `*HYPERFOAM` is for continuum elements and finite-strain shells: S4R takes it, S4 is refused by its section's name.
+#[test]
+fn foam_is_refused_in_elements_that_cannot_take_it() {
+    let sheet = |integration: Integration| {
+        let mut m = plate();
+        let foam = fieldcraft_model::Hyperelastic::Foam { exponent: 8.0, second: None, third: None };
+        m.replace_material("Aluminium", Material { hyperelastic: Some(foam), ..steel() }).unwrap();
+        let section = Section { formulation: Formulation { integration, ..Formulation::default() }, ..m.section("plate").unwrap().clone() };
+        m.replace_section("plate", section).unwrap();
+        let procedure = Procedure::NonlinearStatic(fieldcraft_model::NonlinearStatic::default());
+        m.replace_step(step("Load", procedure, &["clamp", "sym"], &["wind", "weight"])).unwrap();
+        m
+    };
+    assert!(abaqus::write(&sheet(Integration::Reduced)).unwrap().contains("*HYPERFOAM, N=1\n"));
+    let why = unsupported(&sheet(Integration::Full));
+    assert!(why.contains("section `plate`: elastomeric foam `Aluminium` in S4 elements"), "{why}");
+
+    // Two sections of two foams: both are named.
+    let mut m = sheet(Integration::Full);
+    let plate = m.section("plate").unwrap().clone();
+    m.add_material("Sponge", m.material("Aluminium").unwrap().clone()).unwrap();
+    m.add_set("near", elements([1, 3])).unwrap();
+    m.add_set("far", elements([2, 4])).unwrap();
+    m.replace_section("plate", Section { set: "near".into(), ..plate.clone() }).unwrap();
+    m.add_section("flap", Section { set: "far".into(), material: "Sponge".into(), ..plate }).unwrap();
+    let why = unsupported(&m);
+    for (section, material) in [("plate", "Aluminium"), ("flap", "Sponge")] {
+        assert!(why.contains(&format!("section `{section}`: elastomeric foam `{material}` in S4 elements")), "{why}");
+    }
 }
 
 /// A plastic material in nonlinear steps is `*PLASTIC` in a general step; what Abaqus would
