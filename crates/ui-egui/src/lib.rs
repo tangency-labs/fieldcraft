@@ -264,6 +264,15 @@ impl UiState {
             interactions: self.show_interactions,
         }
     }
+
+    /// Update the visibility toggles from `show`.
+    pub fn set_show(&mut self, show: scene::Show) {
+        self.show_geometry = show.geometry;
+        self.show_mesh = show.mesh;
+        self.show_nodes = show.nodes;
+        self.show_loads = show.loads;
+        self.show_interactions = show.interactions;
+    }
 }
 
 /// A camera move a drag makes (a button's binding, or the navigation bar's camera modes).
@@ -722,6 +731,8 @@ pub struct ModelApp {
     line_preview: (u64, Aabb3),
     /// The session's camera requests seen ([`Session::camera_requests`]: a saved view shown).
     camera_seen: u64,
+    /// The session's visibility requests seen ([`Session::show_requests`]: a saved view shown).
+    show_seen: u64,
     /// The open document ([`Session::opened`]) the view was framed for.
     framed_document: Option<u64>,
     /// Tessellated design bodies with their names, kept while the same design is open.
@@ -912,9 +923,12 @@ impl ModelApp {
         // The window's own model: its commands count as clicks unless said otherwise.
         session.origin.get_or_insert(fieldcraft_engine::usage::Origin::Ui);
         session.usage.get_or_insert_with(|| Arc::new(fieldcraft_engine::usage::Recorder::new()));
+        let mut ui = UiState::default();
+        ui.set_show(session.show);
+        let show_seen = session.show_requests();
         ModelApp {
             session,
-            ui: UiState::default(),
+            ui,
             cam: Camera::default(),
             status: None,
             feed: study::Feed::default(),
@@ -963,6 +977,7 @@ impl ModelApp {
             reframe: None,
             line_preview: (0, Aabb3::EMPTY),
             camera_seen: 0,
+            show_seen,
             framed_document: None,
             bodies: (None, Vec::new()),
             prebuilt: None,
@@ -1117,6 +1132,7 @@ impl ModelApp {
     #[allow(clippy::disallowed_methods, reason = "the window's quick commands; long ones (`files::is_long`) start as jobs")]
     fn run_command(&mut self, id: &str, params: Value, invocation: Invocation) -> Result<Value, Failure> {
         self.ensure_idle().map_err(|message| Failure { message, refused: None })?;
+        self.session.show = self.ui.show();
         let (revision, view, result) = (self.session.revision(), self.session.view.clone(), self.result_on_show());
         let wireframe = self.session.wireframe.clone();
         let spec = fieldcraft_engine::find_command(id);
@@ -1129,6 +1145,9 @@ impl ModelApp {
             }
             e => Failure { message: e.to_string(), refused: None },
         });
+        if r.is_ok() {
+            self.follow_show();
+        }
         if r.is_ok() && matches!(id, "results.animate" | "results.import.vtu") {
             self.external_clock = None;
         }
@@ -1260,6 +1279,7 @@ impl ModelApp {
         // A script waits for the background job, as a command does: the job's session would
         // replace what it changed.
         self.ensure_idle()?;
+        self.session.show = self.ui.show();
         let mut last_tab = None;
         let r = self
             .session
@@ -1273,6 +1293,7 @@ impl ModelApp {
             })
             .map(|_| ())
             .map_err(|e| e.to_string());
+        self.follow_show();
         self.model_changed();
         if r.is_ok()
             && let Some(tab) = last_tab
@@ -1404,6 +1425,18 @@ impl ModelApp {
             let mut params = spec.form.map_or(params.clone(), |form| fieldcraft_engine::schema::prefill(form, &params));
             // A required reference with one obvious candidate starts picked.
             if let (Some(form), Some(obj)) = (spec.form, params.as_object_mut()) {
+                if spec.id == "view.categories" {
+                    let show = self.ui.show();
+                    for (k, v) in [
+                        ("geometry", show.geometry),
+                        ("mesh", show.mesh),
+                        ("nodes", show.nodes),
+                        ("loads", show.loads),
+                        ("interactions", show.interactions),
+                    ] {
+                        obj.entry(k).or_insert_with(|| json!(v));
+                    }
+                }
                 if spec.id == "mesh.export.vol" && !obj.contains_key("path") {
                     let source = self.session.path.as_deref().or_else(|| self.session.sources.design.as_ref().map(|d| d.path()));
                     let target = source
@@ -2108,8 +2141,8 @@ impl ModelApp {
         {
             let colors = theme::Tokens::get(self.ui.dark).palette();
             let bands = self.session.external_bands();
-            let (scene, drawn, shown) = fieldcraft_engine::external_view::scene(frame, view, self.ui.style, self.ui.show(), &colors, bands, None);
-            self.external_bounds = scene::Show { mesh: true, ..self.ui.show() }.extent(&drawn);
+            let (scene, _drawn, shown) = fieldcraft_engine::external_view::scene(frame, view, self.ui.style, self.ui.show(), &colors, bands, None);
+            self.external_bounds = fieldcraft_engine::external_view::scene_bounds(&scene);
             self.external_display_error = shown.failed.into_iter().next();
 
             self.scene = (Some(key), scene, Aabb3::EMPTY);
@@ -3710,6 +3743,7 @@ impl ModelApp {
     /// Frame what is drawn in the part of the viewport the overlays leave free (see
     /// [`framing`]), keeping the direction of view.
     pub fn fit_view(&mut self) {
+        self.follow_show();
         // A view asked for replaces one still waiting to be done.
         self.reframe = None;
         self.scene();
@@ -3810,6 +3844,7 @@ impl ModelApp {
     /// `ui.camera`): turned, and with a target moved to look at it from the view's free part, as
     /// a standard view moves it. A framing still waiting is dropped.
     pub fn aim_camera(&mut self, aim: &fieldcraft_engine::view::Aim) -> Result<(), String> {
+        self.follow_show();
         let (aspect, _) = self.free_part();
         let external = fieldcraft_engine::external_view::visible(&self.session).is_some();
         let auto_distance = aim.needs_framing();
@@ -3858,6 +3893,17 @@ impl ModelApp {
             }
         }
         self.session.camera = Some(fieldcraft_engine::view::aim_of(&self.cam, &self.session));
+    }
+
+    /// Apply category visibility asked for by a saved view (`view.restore`, a model opened
+    /// showing one), once per request; then keep the session's `show` synced with the viewport's,
+    /// so `view.save`, `view.image.save` and `results.export.animation` see it.
+    pub(crate) fn follow_show(&mut self) {
+        if self.session.show_requests() != self.show_seen {
+            self.show_seen = self.session.show_requests();
+            self.ui.set_show(self.session.show);
+        }
+        self.session.show = self.ui.show();
     }
 
     /// Do the framing asked for ([`framing::Reframe`]) once there is something to frame; the
@@ -3951,6 +3997,7 @@ impl ModelApp {
         self.shape_shown = shape;
         // A saved camera takes precedence over automatic framing on opening a document or showing results.
         self.follow_camera();
+        self.follow_show();
         self.check_selection();
         self.follow_form_filter();
         self.follow_form_picks();
@@ -5069,6 +5116,100 @@ mod tests {
         app.follow_camera();
         assert_eq!((app.cam.target, app.cam.distance), placed);
         assert!((app.cam.yaw - 30f64.to_radians()).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_saved_view_restores_hidden_geometry_and_fluid_slice_in_the_viewport() {
+        let mut app = ModelApp::new(crate::results::tests::plate_in_a_tank(false));
+        app.ui.select_workspace(Workspace::Results);
+        app.run("results.contour", json!({"field": "velocity"})).unwrap();
+        app.run("results.slice", json!({"axis": "y", "position": 15})).unwrap();
+        let shown_tris = app.scene().1.tris.len();
+        app.ui.show_geometry = false;
+        let hidden_tris = app.scene().1.tris.len();
+        assert!(hidden_tris > 0 && hidden_tris < shown_tris);
+        app.follow_camera();
+        app.run("view.save", json!({"name": "Slice"})).unwrap();
+        app.ui.show_geometry = true;
+        assert_eq!(app.scene().1.tris.len(), shown_tris);
+        app.run("view.restore", json!({"name": "Slice"})).unwrap();
+        assert!(!app.ui.show_geometry);
+        assert_eq!(app.scene().1.tris.len(), hidden_tris);
+    }
+
+    #[test]
+    fn hiding_two_bodies_one_by_one_and_exporting_a_saved_view_from_the_window_renders_the_flow_slice() {
+        let dir = std::env::temp_dir().join(format!("fieldcraft-ui-cfd-two-bodies-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bytes = fieldcraft_geometry::script_design(
+            &json!({"commands": [
+                {"command": "solid.box", "params": {"length": 10, "width": 10, "height": 10, "corner": [0, 10, 0], "body_name": "Body1"}},
+                {"command": "solid.box", "params": {"length": 10, "width": 10, "height": 10, "corner": [25, 10, 0], "body_name": "Body2", "operation": "new"}},
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let cad_path = dir.join("two.solidcraft");
+        std::fs::write(&cad_path, bytes).unwrap();
+        let mut s = Session::default();
+        s.execute("geometry.open", &json!({"path": cad_path})).unwrap();
+        s.run_script(&json!([
+            {"command": "model.material.create", "params": {"name": "Water", "density": 1e-9, "fluid": {"type": "newtonian", "viscosity": 1e-7}}},
+            {"command": "model.fluid_domain.create", "params": {"name": "Tank", "material": "Water", "min": [-20, -20, -20], "max": [60, 50, 30], "spacing": 5, "obstacles": ["Body1", "Body2"],
+                "faces": {"x_min": {"type": "velocity", "velocity": [10, 0, 0]}, "x_max": {"type": "pressure", "pressure": 0}}}},
+            {"command": "model.step.create", "params": {"name": "Flow", "procedure": {"type": "fluid", "domain": "Tank", "steps": 40, "frames": 2}}},
+        ]))
+        .unwrap();
+        s.execute("solve.fluid", &json!({})).unwrap();
+        let mut app = ModelApp::new(s);
+        let ctx = egui::Context::default();
+        app.ui.select_workspace(Workspace::Results);
+        app.run("results.contour", json!({"field": "velocity"})).unwrap();
+        app.run("results.slice", json!({"axis": "y", "position": 15})).unwrap();
+        draw(&mut app, &ctx, 640.0, 480.0);
+
+        let unhidden_cam = fieldcraft_engine::view::aim_of(&app.cam, &app.session).json();
+        app.run("view.save", json!({"name": "ShownView", "camera": unhidden_cam})).unwrap();
+        app.run("results.render.save", json!({"name": "ShownClip", "view": "ShownView", "size": [96, 64]})).unwrap();
+        app.run("results.export.animation", json!({"render": "ShownClip", "path": dir.join("shown.mp4")})).unwrap();
+        let shown_png = std::fs::read(dir.join("shown_00000.png")).unwrap();
+
+        // Hide the two bodies one by one, as in the browser.
+        app.run("view.hide", json!({"items": [{"kind": "body", "name": "Body1"}]})).unwrap();
+        draw(&mut app, &ctx, 640.0, 480.0);
+        app.run("view.hide", json!({"items": [{"kind": "body", "name": "Body2"}]})).unwrap();
+        draw(&mut app, &ctx, 640.0, 480.0);
+
+        // Save View... prefills from aim_of, which carries a point target and never injects bodies.
+        let window_cam = fieldcraft_engine::view::aim_of(&app.cam, &app.session).json();
+        assert!(window_cam["target"].is_array(), "{window_cam}");
+        app.run("view.save", json!({"name": "WindowView", "camera": window_cam})).unwrap();
+        app.run("results.render.save", json!({"name": "WindowClip", "view": "WindowView", "size": [96, 64]})).unwrap();
+        let r_win = app.run("results.export.animation", json!({"render": "WindowClip", "path": dir.join("window.mp4")})).unwrap();
+        assert_eq!(r_win["pictures"], 3, "{r_win}");
+        assert_ne!(std::fs::read(dir.join("window_00000.png")).unwrap(), shown_png);
+
+        // Also with an explicit manual [x, y, z] target and Fit unchecked.
+        app.run(
+            "view.save",
+            json!({"name": "ManualView", "camera": {"yaw": -70, "pitch": 18, "distance": 150, "target": [20, 15, 5], "fit": false}}),
+        )
+        .unwrap();
+        app.run("results.render.save", json!({"name": "ManualClip", "view": "ManualView", "size": [96, 64]})).unwrap();
+        let r_manual = app.run("results.export.animation", json!({"render": "ManualClip", "path": dir.join("manual.mp4")})).unwrap();
+        assert_eq!(r_manual["pictures"], 3, "{r_manual}");
+
+        // Explicit body targets on the hidden bodies clearly report that the body is hidden.
+        app.run(
+            "view.save",
+            json!({"name": "HiddenBodyTarget", "camera": {"yaw": -70, "pitch": 18, "distance": 150, "target": {"center_of": "mass", "bodies": ["Body1"]}}}),
+        )
+        .unwrap();
+        app.run("results.render.save", json!({"name": "BadClip", "view": "HiddenBodyTarget", "size": [96, 64]})).unwrap();
+        let err = app.run("results.export.animation", json!({"render": "BadClip", "path": dir.join("bad.mp4")})).unwrap_err();
+        assert!(err.contains("is hidden"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A model saved showing a view opens with that view's camera, not the home view (#646).
@@ -7871,5 +8012,19 @@ mod tests {
 
         app.save_prefs_at(t0 + web_time::Duration::from_millis(250));
         assert_eq!(writes.borrow().len(), 2, "no repeated write after budget omission");
+    }
+
+    #[test]
+    fn view_categories_form_prefills_from_current_visibility() {
+        let mut app = ModelApp::new(Session::default());
+        app.ui.show_geometry = false;
+        app.ui.show_nodes = true;
+        app.open_form("view.categories", json!({}));
+        let params: Value = serde_json::from_str(&app.dialog.as_ref().unwrap().text).unwrap();
+        assert_eq!(params["geometry"], json!(false));
+        assert_eq!(params["mesh"], json!(true));
+        assert_eq!(params["nodes"], json!(true));
+        assert_eq!(params["loads"], json!(true));
+        assert_eq!(params["interactions"], json!(true));
     }
 }

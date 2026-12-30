@@ -489,6 +489,7 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
                     if p.get("status_bar").is_some() {
                         app.settings_edited.status_bar = None;
                     }
+                    app.session.show = app.ui.show();
                     ok(json!(app.ui))
                 }
                 Err(e) => err(e),
