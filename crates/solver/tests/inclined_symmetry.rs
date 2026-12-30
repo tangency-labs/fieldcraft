@@ -241,7 +241,7 @@ fn an_eighth_plate_on_the_diagonal_plane_matches_the_quarter() {
     assert!((2.0 * re.applied_total[2] - rq.applied_total[2]).abs() < 1e-12 * rq.applied_total[2].abs());
 
     let frequency = |eighth| {
-        let (m, _) = plate(n, eighth, Procedure::Frequency { modes: 1, min_hz: None, max_hz: None });
+        let (m, _) = plate(n, eighth, Procedure::Frequency { modes: 1, min_hz: None, max_hz: None, preload: None });
         solve_frequency(&m, None, &FrequencyOptions::default(), &Limits::default()).unwrap().modes[0].frequency
     };
     let (fq, fe) = (frequency(false), frequency(true));

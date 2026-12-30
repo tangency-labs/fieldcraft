@@ -289,7 +289,7 @@ fn a_cylindrical_support_prescribes_a_radial_displacement() {
 fn a_frequency_step_holds_cylindrical_values_at_zero() {
     let modes = |delta: f64| {
         let mut g = tube([2, 3, 1], ElementKind::Hex20, 1.0, 2.0, 0.5);
-        g.define(iso(1000.0, 0.3), Some(1.0), full(), Procedure::Frequency { modes: 3, min_hz: None, max_hz: None });
+        g.define(iso(1000.0, 0.3), Some(1.0), full(), Procedure::Frequency { modes: 3, min_hz: None, max_hz: None, preload: None });
         g.node_set("bore", |q| near(q[0], 0.0));
         let bore = BoundaryCondition::Cylindrical {
             target: set("bore"),

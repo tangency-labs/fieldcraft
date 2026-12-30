@@ -266,7 +266,7 @@ mod tests {
     fn model() -> Model {
         let mut m = Model::default();
         m.add_step(Step::new("Load", Procedure::Static {}), None).unwrap();
-        m.add_step(Step::new("Modes", Procedure::Frequency { modes: 3, min_hz: None, max_hz: None }), None).unwrap();
+        m.add_step(Step::new("Modes", Procedure::Frequency { modes: 3, min_hz: None, max_hz: None, preload: None }), None).unwrap();
         m
     }
 
@@ -294,7 +294,7 @@ mod tests {
         // A procedure that is not linear static is refused while the step has an assessment, and
         // nothing changes; deleting the assessment first allows it.
         let before = m.clone();
-        let mut nonlinear = Step::new("Load", Procedure::Frequency { modes: 3, min_hz: None, max_hz: None });
+        let mut nonlinear = Step::new("Load", Procedure::Frequency { modes: 3, min_hz: None, max_hz: None, preload: None });
         let e = m.replace_step(nonlinear.clone()).unwrap_err().to_string();
         assert!(e.contains("fatigue assessment") && e.contains("model.fatigue.delete") && e.contains("`Load`"), "{e}");
         assert_eq!(m, before);

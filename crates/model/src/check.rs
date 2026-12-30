@@ -939,14 +939,16 @@ impl Model {
                         d.warning(&subject, "nothing loads the model in this step");
                     }
                 }
-                Procedure::Frequency { .. } => {
+                Procedure::Frequency { preload, .. } => {
                     if !s.loads.is_empty() {
                         d.warning(&subject, "loads have no effect on natural frequencies");
                     }
-                    if !self.contacts.is_empty() {
+                    let nonlinear_preload =
+                        preload.as_deref().and_then(|name| self.step(name)).is_some_and(|p| matches!(p.procedure, Procedure::NonlinearStatic(_)));
+                    if !self.contacts.is_empty() && !nonlinear_preload {
                         d.warning(
                             &subject,
-                            "this model has contacts, which frequency steps do not carry: solve a nonlinear static or explicit dynamic step, or remove the contacts",
+                            "this model has contacts, which frequency steps do not carry without a nonlinear static preload: set `preload` to a nonlinear static step, solve a nonlinear static or explicit dynamic step, or remove the contacts",
                         );
                     }
                 }

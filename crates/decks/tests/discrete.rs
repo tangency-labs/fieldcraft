@@ -52,7 +52,7 @@ fn model(rod3: bool) -> Model {
     m.add_spring("link", Spring::Spring { first: tip.clone(), second: Some(hub), direction: Direction::Line, stiffness: 1000.0 }).unwrap();
     m.add_spring("damper", Spring::Dashpot { first: tip, second: None, direction: Direction::Vector([0.0, 0.0, -2.0]), coefficient: 0.5 }).unwrap();
     m.add_boundary_condition("fix", BoundaryCondition::Fixed { target: Target::Set("base".into()) }).unwrap();
-    let mut step = Step::new("Modes", Procedure::Frequency { modes: 3, min_hz: None, max_hz: None });
+    let mut step = Step::new("Modes", Procedure::Frequency { modes: 3, min_hz: None, max_hz: None, preload: None });
     step.boundary_conditions.insert("fix".into());
     m.add_step(step, None).unwrap();
     m

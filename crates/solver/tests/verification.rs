@@ -343,7 +343,7 @@ fn beam_frequency(beta_l: f64, l: f64, young: f64, rho: f64, side: f64) -> f64 {
 fn beam(kind: ElementKind, n: [usize; 3], clamped: bool, modes: u32) -> Grid {
     let l = 20.0;
     let mut g = grid(n, kind, |q| [l * q[0], q[1], q[2]]);
-    g.define(iso(1000.0, 0.0), Some(1.0), full(), Procedure::Frequency { modes, min_hz: None, max_hz: None });
+    g.define(iso(1000.0, 0.0), Some(1.0), full(), Procedure::Frequency { modes, min_hz: None, max_hz: None, preload: None });
     if clamped {
         g.fixed("root", |q| near(q[0], 0.0));
     }

@@ -1490,7 +1490,7 @@ mod tests {
                 },
             )
             .unwrap();
-        model.add_step(Step::new("Modes", Procedure::Frequency { modes: 6, min_hz: None, max_hz: None }), None).unwrap();
+        model.add_step(Step::new("Modes", Procedure::Frequency { modes: 6, min_hz: None, max_hz: None, preload: None }), None).unwrap();
         model.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
         model.set_boundary_condition_active("Modes", "clamp", true).unwrap();
         model
@@ -1541,7 +1541,7 @@ mod tests {
                 },
             )
             .unwrap();
-        model.add_step(Step::new("Modes", Procedure::Frequency { modes: 6, min_hz: None, max_hz: None }), None).unwrap();
+        model.add_step(Step::new("Modes", Procedure::Frequency { modes: 6, min_hz: None, max_hz: None, preload: None }), None).unwrap();
         model.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
         model.set_boundary_condition_active("Modes", "clamp", true).unwrap();
         model
@@ -1830,7 +1830,7 @@ mod tests {
                 },
             )
             .unwrap();
-        mixed.add_step(Step::new("Modes", Procedure::Frequency { modes: 4, min_hz: None, max_hz: None }), None).unwrap();
+        mixed.add_step(Step::new("Modes", Procedure::Frequency { modes: 4, min_hz: None, max_hz: None, preload: None }), None).unwrap();
         mixed.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
         mixed.set_boundary_condition_active("Modes", "clamp", true).unwrap();
 
@@ -1889,7 +1889,7 @@ mod tests {
                 },
             )
             .unwrap();
-        beam3.add_step(Step::new("Modes", Procedure::Frequency { modes: 2, min_hz: None, max_hz: None }), None).unwrap();
+        beam3.add_step(Step::new("Modes", Procedure::Frequency { modes: 2, min_hz: None, max_hz: None, preload: None }), None).unwrap();
         beam3.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
         beam3.set_boundary_condition_active("Modes", "clamp", true).unwrap();
 

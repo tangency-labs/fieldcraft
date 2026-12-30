@@ -683,7 +683,7 @@ fn other_analyses_refuse_a_sector() {
         m
     };
     let limits = Limits::default();
-    let m = with(Procedure::Frequency { modes: 2, min_hz: None, max_hz: None });
+    let m = with(Procedure::Frequency { modes: 2, min_hz: None, max_hz: None, preload: None });
     let e = fieldcraft_solver::solve_frequency(&m, Some("Other"), &Default::default(), &limits).unwrap_err().to_string();
     assert!(e.contains("cyclic symmetry `cyc`"), "{e}");
     let m = with(Procedure::Buckle { modes: 1, shift: None });

@@ -2139,7 +2139,27 @@ impl Deck {
                     self.step_loads(&loads, written)?;
                     written = loads.written();
                 }
-                Procedure::Frequency { modes, min_hz, max_hz } => {
+                Procedure::Frequency { modes, min_hz, max_hz, ref preload } => {
+                    if let Some(pred_name) = preload {
+                        let last_general = steps
+                            .iter()
+                            .take_while(|s| !std::ptr::eq(*s, step))
+                            .filter(|s| !matches!(s.procedure, Procedure::Frequency { .. } | Procedure::Buckle { .. }))
+                            .last();
+                        let ok = matches!(
+                            last_general,
+                            Some(s) if s.name == *pred_name && matches!(&s.procedure, Procedure::NonlinearStatic(n) if n.nonlinear_geometry)
+                        );
+                        if !ok {
+                            return Err(Error::Unsupported {
+                                format: FORMAT,
+                                what: format!(
+                                    "step `{}`: prestressed frequency from `{pred_name}` (Abaqus perturbs from the immediately preceding NLGEOM=YES general step)",
+                                    step.name
+                                ),
+                            });
+                        }
+                    }
                     self.line(&format!("*STEP, NAME={}", step.name));
                     self.line("*FREQUENCY, EIGENSOLVER=LANCZOS");
                     // Modes, then the frequency range; empty trailing fields are left off.

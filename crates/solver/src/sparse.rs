@@ -749,6 +749,45 @@ fn scatter_bucket<T: Scalar>(
     Ok(())
 }
 
+/// Add `src` into `dst`, whose pattern must be equal to or a superset of `src`'s.
+pub(crate) fn add_csr(dst: &mut Csr, src: &Csr) -> Result<()> {
+    if dst.n != src.n {
+        return Err(Error::Internal(format!("sparse matrix size mismatch: {} vs {}", dst.n, src.n)));
+    }
+    if dst.ptr == src.ptr && dst.idx == src.idx {
+        dst.val.iter_mut().zip(&src.val).for_each(|(x, v)| *x += v);
+        return Ok(());
+    }
+    for r in 0..src.n {
+        let (src_cols, src_vals) = src.row(r);
+        let da = dst.ptr.get(r).copied().ok_or_else(|| Error::Internal("pattern".into()))?;
+        let db = dst.ptr.get(r + 1).copied().ok_or_else(|| Error::Internal("pattern".into()))?;
+        let dst_cols = dst.idx.get(da..db).ok_or_else(|| Error::Internal("pattern".into()))?;
+        let dst_vals = dst.val.get_mut(da..db).ok_or_else(|| Error::Internal("pattern".into()))?;
+        if dst_cols == src_cols {
+            dst_vals.iter_mut().zip(src_vals).for_each(|(x, v)| *x += v);
+            continue;
+        }
+        let mut j = 0;
+        for (&sc, &sv) in src_cols.iter().zip(src_vals) {
+            if sv == 0.0 {
+                continue;
+            }
+            while dst_cols.get(j).is_some_and(|&dc| dc < sc) {
+                j += 1;
+            }
+            if dst_cols.get(j) == Some(&sc) {
+                let x = dst_vals.get_mut(j).ok_or_else(|| Error::Internal("pattern".into()))?;
+                *x += sv;
+                j += 1;
+            } else {
+                return Err(Error::Internal("entry outside the pattern".into()));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Add `(i, j, v)` entries to `k`, extending its pattern if any `(i, j)` is absent.
 /// Errors, leaving `k` unchanged, when an index is outside the matrix.
 pub fn add_entries_expanding(k: &mut Csr, entries: &[(usize, usize, f64)]) -> Result<()> {
