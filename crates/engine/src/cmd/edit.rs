@@ -85,7 +85,7 @@ fn roll_history(s: &mut Session, p: &Value) -> Result<Value> {
 pub const JOURNAL_STEP: CommandSpec = CommandSpec {
     id: "edit.journal.step",
     label: "Edit History Step",
-    params: r#"{"index": 0, "params": {...}} — replaces the parameters of journal step `index` (0-based, in the session's input units: display units interactively, or the script header's units inside a script) and atomically replays downstream steps `[index..]`; refused unless the unmodified replay reproduces the session exactly, or when the edit leaves a step that changes nothing. The reply's `warnings` come from the replayed steps (such as a missing file read from its embedded copy)"#,
+    params: r#"{"index": 0, "params": {...}, "discard_redo"?: false} — replaces the parameters of journal step `index` (0-based, in the session's input units: display units interactively, or the script header's units inside a script) and atomically replays downstream steps, including undone steps by default. Set `discard_redo` to true to replay only active steps and discard all undone steps on success. The unmodified replay must reproduce the selected history exactly and each edited replay step must change the model. The reply counts `discarded_redo` steps and lists replay `warnings`"#,
     form: Some(super::forms::EDIT_JOURNAL_STEP),
     kind: CommandKind::Session,
     requires: &[],
@@ -104,6 +104,10 @@ pub fn is_journal_step_editable(command: &str) -> bool {
 
 fn edit_journal_step(s: &mut Session, p: &Value) -> Result<Value> {
     let index = parse_step(p, "index")?;
+    let discard_redo = match p.get("discard_redo") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool().ok_or_else(|| EngineError::param("discard_redo", ProblemKind::NotABool))?,
+    };
     let Some((target_id, old_params)) = s.journal.get(index).cloned() else {
         return Err(EngineError::Params(format!("journal has no step with index {index} (the journal has {} steps)", s.journal.len())));
     };
@@ -141,9 +145,14 @@ fn edit_journal_step(s: &mut Session, p: &Value) -> Result<Value> {
     if from_start && s.non_journalled_base {
         return Err(EngineError::Params("steps beyond undo history cannot be edited on a model imported from a solver deck".into()));
     }
-    verify_replay_baseline(s, from_start, index, oldest_undo)?;
-    let full_journal: Vec<(String, Value)> = s.journal.iter().cloned().chain(s.redo_entries().cloned()).collect();
-    let verified_sources = s.final_sources().clone();
+    verify_replay_baseline(s, from_start, index, oldest_undo, discard_redo)?;
+    let mut full_journal = s.journal.clone();
+    let verified_sources = if discard_redo {
+        &s.sources
+    } else {
+        full_journal.extend(s.redo_entries().cloned());
+        s.final_sources()
+    };
 
     let is_last_step_no_redo = !from_start && index + 1 == s.journal.len() && redo_len == 0;
     let work_undo_budget = (!is_last_step_no_redo).then(|| s.undo_limit().saturating_sub(s.history_bytes())).filter(|&b| b > 0);
@@ -154,20 +163,12 @@ fn edit_journal_step(s: &mut Session, p: &Value) -> Result<Value> {
         prepare_within_history_replay(s, index, pre_state, work_undo_budget)
     };
 
-    let mut commands: Vec<Value> = (replay_start..s.journal.len())
-        .filter_map(|k| {
-            let (cmd, params) = s.journal.get(k)?;
-            let step_params = if k == index { &prepared_params } else { params };
-            Some(json!({"command": cmd, "params": step_params}))
-        })
-        .collect();
-    commands.extend(s.redo_entries().map(|(cmd, params)| json!({"command": cmd, "params": params})));
-    let replay_len = commands.len();
-    let mut header = serde_json::to_value(&s.journal_header).map_err(|e| EngineError::Params(format!("cannot serialize journal header: {e}")))?;
-    if let Some(obj) = header.as_object_mut() {
-        obj.insert("commands".into(), Value::Array(commands));
-    }
-
+    let mut commands = full_journal.iter().enumerate().skip(replay_start).map(|(k, (cmd, params))| {
+        let step_params = if k == index { &prepared_params } else { params };
+        json!({"command": cmd, "params": step_params})
+    });
+    let active_len = s.journal.len() - replay_start;
+    let header = replay_script(&s.journal_header, commands.by_ref().take(active_len).collect())?;
     let run = work.run_script_kept(&header, |_| ())?;
     if let Some(failure) = run.failure {
         if failure.error.is_cancelled() {
@@ -188,13 +189,32 @@ fn edit_journal_step(s: &mut Session, p: &Value) -> Result<Value> {
 
     // A step that no longer changes the model (a move onto the node's own place) is not
     // journalled; committing would drop it from History under the edited step's index.
-    if work.journal.len() != replay_start + replay_len {
+    if work.journal.len() != s.journal.len() {
         return Err(EngineError::Params(
             "cannot edit step: the edit would leave a command that no longer changes the model, which History would drop".into(),
         ));
     }
-    verify_committed_sources(&full_journal, index, &target_id, &old_params, &prepared_params, &verified_sources, &work.sources)?;
-    let warnings = replay_warnings(&run.results, replay_start);
+    let mut warnings = replay_warnings(&run.results, replay_start);
+    if !discard_redo && redo_len > 0 {
+        let header = replay_script(&s.journal_header, commands.collect())?;
+        let run = work.run_script_kept(&header, |_| ())?;
+        if let Some(failure) = run.failure {
+            if failure.error.is_cancelled() {
+                return Err(failure.error);
+            }
+            let cmd = failure.command.as_deref().unwrap_or("unknown");
+            let step = s.journal.len() + failure.index + 1;
+            return Err(EngineError::context(
+                format!("redo step {step} ({cmd}) conflicts with this edit. Discard undone steps to retry (discard_redo = true)"),
+                failure.error,
+            ));
+        }
+        if work.journal.len() != full_journal.len() {
+            return Err(EngineError::Params("A redo step no longer changes the model. Discard undone steps to retry (discard_redo = true)".into()));
+        }
+        warnings.extend(replay_warnings(&run.results, s.journal.len()));
+    }
+    verify_committed_sources(&full_journal, index, &target_id, &old_params, &prepared_params, verified_sources, &work.sources)?;
 
     work.non_journalled_base = if from_start { false } else { s.non_journalled_base };
     work.opened = s.opened;
@@ -224,6 +244,7 @@ fn edit_journal_step(s: &mut Session, p: &Value) -> Result<Value> {
         "from_start": from_start,
         "undo": undo_after.0,
         "redo": undo_after.1,
+        "discarded_redo": if discard_redo { redo_len } else { 0 },
         "warnings": warnings,
     }))
 }
@@ -323,6 +344,10 @@ pub(crate) fn prepare_within_history_replay(s: &Session, index: usize, pre_state
 
 fn replay_script_value<'a>(header: &fieldcraft_io::JournalHeader, entries: impl IntoIterator<Item = &'a (String, Value)>) -> Result<Value> {
     let commands: Vec<Value> = entries.into_iter().map(|(cmd, params)| json!({"command": cmd, "params": params})).collect();
+    replay_script(header, commands)
+}
+
+fn replay_script(header: &fieldcraft_io::JournalHeader, commands: Vec<Value>) -> Result<Value> {
     let mut obj = serde_json::to_value(header).map_err(|e| EngineError::Params(format!("cannot serialize journal header: {e}")))?;
     if let Some(map) = obj.as_object_mut() {
         map.insert("commands".into(), Value::Array(commands));
@@ -330,7 +355,7 @@ fn replay_script_value<'a>(header: &fieldcraft_io::JournalHeader, entries: impl 
     Ok(obj)
 }
 
-fn verify_replay_baseline(s: &Session, from_start: bool, index: usize, oldest_undo: usize) -> Result<()> {
+fn verify_replay_baseline(s: &Session, from_start: bool, index: usize, oldest_undo: usize, discard_redo: bool) -> Result<()> {
     let prefix_msg = if from_start { "cannot edit steps beyond undo history" } else { "cannot edit step" };
     let (mut base, replay_start) = if from_start {
         (prepare_from_start_session(s, None)?, 0)
@@ -355,7 +380,7 @@ fn verify_replay_baseline(s: &Session, from_start: bool, index: usize, oldest_un
     if let Some(what) = session_replay_mismatch(s, &base)? {
         return Err(EngineError::Params(format!("{prefix_msg}: replaying the existing journal does not reproduce the current {what}")));
     }
-    if let Some(final_state) = s.final_redo_state() {
+    if !discard_redo && let Some(final_state) = s.final_redo_state() {
         let redo_header = replay_script_value(&s.journal_header, s.redo_entries())?;
         let redo_run = base.run_script_kept(&redo_header, |_| ())?;
         if let Some(failure) = redo_run.failure {
@@ -364,14 +389,14 @@ fn verify_replay_baseline(s: &Session, from_start: bool, index: usize, oldest_un
             }
             let cmd = failure.command.as_deref().unwrap_or("unknown");
             return Err(EngineError::Params(format!(
-                "{prefix_msg}: replaying the existing journal failed at step {} ({cmd}): {}",
+                "{prefix_msg}: replaying the existing journal failed at redo step {} ({cmd}): {}",
                 s.journal.len() + failure.index + 1,
                 failure.error
             )));
         }
         fieldcraft_model::progress::check()?;
         if let Some(what) = state_replay_mismatch(final_state, &base)? {
-            return Err(EngineError::Params(format!("{prefix_msg}: replaying the existing journal does not reproduce the current {what}")));
+            return Err(EngineError::Params(format!("{prefix_msg}: replaying the redo branch does not reproduce the current {what}")));
         }
     }
     Ok(())
@@ -794,6 +819,7 @@ mod tests {
             json!({"index": u64::MAX, "params": {}}),
             json!({"index": 1_000_000_001_u64, "params": {}}),
             json!({"index": 0, "params": []}),
+            json!({"index": 0, "params": {"label": 1, "xyz": [0, 0, 0]}, "discard_redo": "true"}),
             json!({"index": 0, "params": {"label": 1, "xyz": [0, 0, 0], "bogus": 1}}),
             json!({"index": 0, "params": {"label": 0, "xyz": [0, 0, 0]}}),
             json!({"index": clear_idx, "params": {}}), // mesh.clear has empty form -> non-editable
@@ -952,6 +978,39 @@ mod tests {
         assert_eq!(s.opened(), saved_opened);
         assert_eq!(s.path, saved_path);
         assert_eq!(s.saved_revision, saved_rev);
+    }
+
+    #[test]
+    fn rolled_back_rod_requires_explicit_redo_discard() {
+        let mut s = Session::default();
+        s.execute("mesh.node.add", &json!({"label": 1, "xyz": [0, 0, 0]})).unwrap();
+        s.execute("mesh.node.add", &json!({"label": 2, "xyz": [1, 0, 0]})).unwrap();
+        s.execute("mesh.element.add", &json!({"label": 1, "kind": "rod2", "nodes": [1, 2]})).unwrap();
+        let mut edit = json!({"index": 0, "params": {"label": 3, "xyz": [0, 0, 0]}});
+        let active = s.execute("edit.journal.step", &edit).unwrap_err();
+        assert!(active.to_string().contains("downstream step 3"), "{active}");
+        s.execute("edit.roll", &json!({"to": 2})).unwrap();
+        let before = (s.model.clone(), s.journal.clone(), s.revision(), s.undo_depth());
+        let conflict = s.execute("edit.journal.step", &edit).unwrap_err();
+        assert!(conflict.to_string().contains("redo step 3 (mesh.element.add)"), "{conflict}");
+        assert_eq!((s.model.clone(), s.journal.clone(), s.revision(), s.undo_depth()), before);
+
+        edit["discard_redo"] = json!(true);
+        let reply = s.execute("edit.journal.step", &edit).unwrap();
+        assert_eq!(reply["discarded_redo"], 1);
+        assert_eq!(s.undo_depth(), (2, 0));
+        assert!(s.model.node(1).is_none() && s.model.node(3).is_some());
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.undo_depth(), (2, 1));
+        assert_eq!(s.model, before.0);
+        assert_eq!(s.journal, before.1);
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert_eq!(s.undo_depth(), (2, 0));
+        assert!(s.model.node(3).is_some());
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.execute("edit.roll", &json!({"to": 3})).unwrap();
+        assert!(s.model.element(1).is_some());
+        assert!(s.execute("edit.journal.step", &edit).is_err());
     }
 
     #[test]
@@ -1731,6 +1790,18 @@ mod tests {
             .unwrap_err();
         assert!(err_redo.to_string().contains("does not reproduce the current model"), "{err_redo}");
         assert_eq!(s.revision(), rolled_rev);
+
+        // Explicit discard skips the unavailable redo source. Undo must still restore the original import and set.
+        std::fs::remove_file(&msh_path).unwrap();
+        let reply = s.execute(
+            "edit.journal.step",
+            &json!({"index": 0, "params": {"name": "Mat", "elastic": {"type": "isotropic", "young": 210_000, "poisson": 0.3}}, "discard_redo": true}),
+        ).unwrap();
+        assert_eq!(reply["discarded_redo"], 2);
+        assert_eq!(s.execute("edit.undo", &json!({})).unwrap()["redo"], 2);
+        s.execute("edit.roll", &json!({"to": 3})).unwrap();
+        assert_eq!(s.model, before_model);
+        assert_eq!(s.revision(), before_rev);
     }
 
     #[test]
