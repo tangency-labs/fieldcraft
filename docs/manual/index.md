@@ -30,6 +30,8 @@ A step's procedure decides which solver runs it. `solve.run` solves every step i
 Before a solve, `model.mass` gives the mass, centre and inertia of the model from its mesh, sections
 and densities: [Mass properties](structural/mass.md).
 The fatigue of a linear static step is post-processing of its stress: [Fatigue (stress-life)](structural/fatigue.md).
+`solve.sound_beam` takes neither a mesh nor a step: the strong ultrasound of a round transducer through
+layers of fluid ([Sound beams](fluid/sound-beams.md)).
 The structural pages that apply to several procedures: [elements](structural/elements.md),
 [materials](structural/materials.md), [contact](structural/contact.md),
 [constraints and connectors](structural/constraints-and-connectors.md),
