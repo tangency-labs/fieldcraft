@@ -44,13 +44,17 @@ struct CoilRow {
 }
 
 fn particle(p: &Value) -> Result<Particle> {
-    let (mass, number): (Option<f64>, Option<i32>) = (opt(p, "atomic_mass")?, opt(p, "charge_number")?);
+    named_particle(opt::<String>(p, "particle")?.as_deref(), opt(p, "atomic_mass")?, opt(p, "charge_number")?)
+}
+
+/// A particle by its name, and an ion by its mass and its charge number.
+pub(super) fn named_particle(name: Option<&str>, mass: Option<f64>, number: Option<i32>) -> Result<Particle> {
     let known = |charge: f64, m: f64| match (mass, number) {
         (None, None) => Ok(Particle { charge: charge * ELEMENTARY_CHARGE, mass: m }),
         (Some(_), _) => Err(EngineError::invalid("atomic_mass", "only an ion has one")),
         _ => Err(EngineError::invalid("charge_number", "only an ion has one")),
     };
-    match opt::<String>(p, "particle")?.as_deref() {
+    match name {
         None | Some("electron") => known(-1.0, ELECTRON_MASS),
         Some("proton") => known(1.0, PROTON_MASS),
         Some("ion") => {

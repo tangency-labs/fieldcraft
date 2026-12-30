@@ -1626,10 +1626,9 @@ fn value(ui: &mut egui::Ui, t: &Tokens, id: egui::Id, v: &Value, depth: usize) {
         }
         Value::Array(a) if depth < MAX_DEPTH && a.iter().all(Value::is_object) => table(ui, t, id, a),
         Value::Array(a) if depth < MAX_DEPTH => {
-            for (i, x) in a.iter().take(MAX_ROWS).enumerate() {
+            for (i, x) in paged(ui, t, id, a).iter().enumerate() {
                 value(ui, t, id.with(i), x, depth + 1);
             }
-            more(ui, t, a.len());
         }
         other => {
             ui.add(egui::Label::new(inline(other).unwrap_or_else(|| crate::context::value_text(other))).wrap());
@@ -1663,8 +1662,9 @@ fn inline(v: &Value) -> Option<String> {
 
 /// A list of objects as a table: the columns are their keys (first seen first).
 fn table(ui: &mut egui::Ui, t: &Tokens, id: egui::Id, rows: &[Value]) {
+    let rows = paged(ui, t, id, rows);
     let mut columns: Vec<&str> = Vec::new();
-    for r in rows.iter().take(MAX_ROWS) {
+    for r in rows {
         for k in r.as_object().into_iter().flat_map(Map::keys) {
             if !columns.contains(&k.as_str()) && columns.len() < MAX_COLUMNS {
                 columns.push(k);
@@ -1675,11 +1675,35 @@ fn table(ui: &mut egui::Ui, t: &Tokens, id: egui::Id, rows: &[Value]) {
     let headings: Vec<&str> = headings.iter().map(String::as_str).collect();
     let cells: Vec<Vec<String>> = rows
         .iter()
-        .take(MAX_ROWS)
         .map(|r| columns.iter().map(|c| r.get(*c).map_or_else(String::new, |x| inline(x).unwrap_or_else(|| crate::context::value_text(x)))).collect())
         .collect();
     text_table(ui, &format!("fc_reply_table_{}", id.value()), &headings, &cells);
-    more(ui, t, rows.len());
+}
+
+/// The items of page `page` of a list, [`MAX_ROWS`] to a page, the last page for any beyond it.
+fn page_of(n: usize, page: usize) -> std::ops::Range<usize> {
+    let first = page.min(n.saturating_sub(1) / MAX_ROWS) * MAX_ROWS;
+    first..(first + MAX_ROWS).min(n)
+}
+
+/// The page of `list` on show, under what steps through the pages when it has several.
+fn paged<'a>(ui: &mut egui::Ui, t: &Tokens, id: egui::Id, list: &'a [Value]) -> &'a [Value] {
+    let at = id.with("page");
+    let mut shown = page_of(list.len(), ui.data(|d| d.get_temp::<usize>(at)).unwrap_or(0));
+    if list.len() > MAX_ROWS {
+        ui.horizontal(|ui| {
+            let page = shown.start / MAX_ROWS;
+            if kit::text_button(ui, "Previous", shown.start > 0).clicked() {
+                shown = page_of(list.len(), page.saturating_sub(1));
+            }
+            if kit::text_button(ui, "Next", shown.end < list.len()).clicked() {
+                shown = page_of(list.len(), page + 1);
+            }
+            ui.label(RichText::new(format!("{}–{} of {}", shown.start + 1, shown.end, list.len())).small().color(t.text_dim));
+        });
+        ui.data_mut(|d| d.insert_temp(at, shown.start / MAX_ROWS));
+    }
+    list.get(shown).unwrap_or_default()
 }
 
 /// A read-only kit table: `headings` over columns that share the width, one text cell per value.
@@ -2284,6 +2308,13 @@ mod tests {
         assert!(headed(&texts, "Bonds") && !headed(&texts, "Bonds found"), "{texts:?}");
         // The names are in the Bodies table, and no row repeats them.
         assert!(solidcraft_ui_registry::rect_of("dialog:control:Body").is_none(), "{drawn:?}");
+    }
+
+    /// Every item of a long list is on some page.
+    #[test]
+    fn a_long_list_has_pages() {
+        assert_eq!((page_of(0, 0), page_of(3, 0), page_of(200, 1)), (0..0, 0..3, 0..200));
+        assert_eq!((page_of(201, 0), page_of(201, 1), page_of(201, 9)), (0..200, 200..201, 200..201));
     }
 
     /// A change of the default units closes a kept summary, whose numbers are in the units before, and reads a live reply again.

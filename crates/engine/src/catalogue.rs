@@ -978,6 +978,7 @@ pub static CATALOGUE: &[Capability] = &[
             "solve.electrostatic",
             "solve.charged_particles",
             "solve.vlasov",
+            "solve.plasma_gap",
             "solve.magnetostatic",
         ],
     ),

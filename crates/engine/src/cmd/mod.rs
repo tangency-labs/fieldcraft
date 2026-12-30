@@ -65,6 +65,7 @@ pub(crate) mod openfoam;
 mod orphan;
 mod path;
 pub(crate) mod plan;
+mod plasma_gap;
 mod project;
 mod psd;
 pub(crate) mod relax;
@@ -337,6 +338,7 @@ pub static ALL: &[CommandSpec] = &[
     electrostatic::ELECTROSTATIC,
     beam::CHARGED_PARTICLES,
     vlasov::VLASOV,
+    plasma_gap::PLASMA_GAP,
     solve::HISTORY,
     solve::SETTINGS,
     solve::FLUID,

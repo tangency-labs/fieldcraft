@@ -4417,6 +4417,41 @@ pub const SOLVE_CHARGED_PARTICLES: &[Field] = &[
     MAX_FACTOR,
     THREADS,
 ];
+pub const SOLVE_PLASMA_GAP: &[Field] = &[
+    above_zero("gap", "Gap", D::Length).help("The distance between the plates.").req(),
+    num("voltage", "Voltage", D::Of(Quantity::ElectricPotential))
+        .help("The right plate's potential above the left one's. Left empty, the right plate is insulated and the charge that lands on it sets its potential.")
+        .hint("floating"),
+    rows(
+        "emitters",
+        "Emitters",
+        &[
+            choice("plate", "Plate", &[("left", "Left"), ("right", "Right")]).help("The plate that the particles leave.").def("\"left\""),
+            choice("particle", "Particle", &[("electron", "Electron"), ("proton", "Proton"), ("ion", "Ion")])
+                .help("What it sends; an ion by its mass and its charge.")
+                .def("\"electron\""),
+            above_zero("atomic_mass", "Atomic mass", D::None).help("An ion's mass in atomic mass units, 39.95 for argon.").hint("of an ion"),
+            int("charge_number", "Charge number", -200, 200)
+                .help("An ion's charge in elementary charges, with its sign.")
+                .hint("1 for an ion"),
+            above_zero("current_density", "Current density", D::Of(Quantity::ElectricCurrentDensity))
+                .help("The size of the current that leaves the plate. Left empty, as much as space charge lets through.")
+                .hint("space-charge-limited"),
+            above_zero("thermal_voltage", "Thermal voltage", D::Of(Quantity::ElectricPotential))
+                .help("The temperature as kT/e: 0.1 V for 1160 K.")
+                .req(),
+            int("per_step", "Particles per step", 1, 1000).help("Macro-particles that leave in a time step.").def("10"),
+        ],
+    )
+    .help("What the plates send into the gap, which is empty at the start.")
+    .req(),
+    above_zero("duration", "Duration", D::Time).help("The time to follow: several crossings of the slowest particle.").req(),
+    int("steps", "Time steps", 10, 1_000_000).help("Steps in the whole run.").def("4000"),
+    int("cells", "Cells", 10, 10_000).help("Cells between the plates.").def("200"),
+    above_zero("average", "Averaged share", D::None).help("The last share of the run that the means are taken over, 1 for all of it.").def("0.5"),
+    int("history_points", "History points", 2, 10_000).help("Most times of the history that the reply gives.").def("100"),
+];
+
 pub const SOLVE_VLASOV: &[Field] = &[
     rows(
         "beams",

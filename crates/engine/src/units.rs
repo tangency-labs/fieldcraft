@@ -740,6 +740,28 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     (
+        "solve.plasma_gap",
+        &[
+            ("/emitters/*/emitted", Dim::Of(Quantity::ElectricCurrentDensity)),
+            ("/emitters/*/landed/left", Dim::Of(Quantity::ElectricCurrentDensity)),
+            ("/emitters/*/landed/right", Dim::Of(Quantity::ElectricCurrentDensity)),
+            ("/emitters/*/impact_voltage/left", Dim::Of(Quantity::ElectricPotential)),
+            ("/emitters/*/impact_voltage/right", Dim::Of(Quantity::ElectricPotential)),
+            ("/emitters/*/density", Dim::Of(Quantity::NumberDensity)),
+            ("/current", Dim::Of(Quantity::ElectricCurrentDensity)),
+            ("/right_voltage", Dim::Of(Quantity::ElectricPotential)),
+            ("/lowest", Dim::Of(Quantity::ElectricPotential)),
+            ("/highest", Dim::Of(Quantity::ElectricPotential)),
+            ("/position", Dim::Length),
+            ("/potential", Dim::Of(Quantity::ElectricPotential)),
+            ("/history/*/time", Dim::Time),
+            ("/history/*/right_voltage", Dim::Of(Quantity::ElectricPotential)),
+            ("/history/*/lowest", Dim::Of(Quantity::ElectricPotential)),
+            ("/history/*/highest", Dim::Of(Quantity::ElectricPotential)),
+            ("/history/*/current", Dim::Of(Quantity::ElectricCurrentDensity)),
+        ],
+    ),
+    (
         "solve.vlasov",
         &[
             ("/plasma_frequency", Dim::Of(Quantity::Frequency)),
