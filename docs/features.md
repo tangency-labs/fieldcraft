@@ -163,7 +163,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Shape | Mode Shapes — Mode shapes and frequencies of a frequency step | ready | `results.modes` |
 | Shape | Animate — Animate the deformed shape, a mode or an explicit step's frames | ready | `results.animate`, `results.frame` |
 | Fringes | Contours — Contours of displacement and stress, with a legend | ready | `results.contour`, `results.view.save` |
-| Fringes | Cut — Section cuts through the model | coming soon (M9) |  |
+| Fringes | Cut — A field on a plane through the solids: the area cut, its mean and its extremes, with the view cut there | ready | `results.cut` |
 | Fringes | Flow Slice — A fluid step's velocity, pressure, temperature or vorticity on a slice | ready | `results.slice` |
 | Fringes | Flow on Surfaces — Colour a fluid step's obstacles by a field | ready | `results.surface` |
 | Fringes | Vectors — Vector fields as arrows | coming soon (M9) |  |

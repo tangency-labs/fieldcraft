@@ -4825,6 +4825,19 @@ pub const RESULTS_PATH: &[Field] = &[
     int("mode", "Mode", 1, 1_000_000).help("Frequency results only; empty means mode 1."),
     path("path", "CSV file", true).help("Optional distance,x,y,z,value CSV in display units; gaps have empty values."),
 ];
+pub const RESULTS_CUT: &[Field] = &[
+    SOLVED,
+    choice("field", "Nodal field", NODAL_FIELDS).req().help("The nodal field to measure on the plane.").def("\"von_mises\""),
+    choice("plane", "Plane", &[("x", "Normal to X"), ("y", "Normal to Y"), ("z", "Normal to Z")]).help("The plane normal to an axis."),
+    num("at", "At", D::Length).help("Where the plane crosses the axis, in undeformed coordinates.").hint("the middle of the mesh"),
+    flag("flip", "Flip").help("Show the other side of the cut in the view."),
+    xyz("origin", "Origin", D::Length).help("A point on a plane of any direction (with Normal, instead of Plane)."),
+    vector("normal", "Normal", D::None, &["X", "Y", "Z"]).help("The plane's normal; the view takes away the side it points to."),
+    reference("set", "Set", C::Set).help("Cut this set's elements only.").hint("every solid element"),
+    int("frame", "Frame", 0, 1_000_000_000).help("A stored field frame; empty means final state."),
+    int("mode", "Mode", 1, 1_000_000).help("Frequency results only; empty means mode 1."),
+    path("path", "CSV file", true).help("Optional x,y,z,value,area,element CSV in display units, a row per triangle of the cut."),
+];
 pub const RESULTS_FATIGUE: &[Field] = &[
     SOLVED,
     reference("set", "Set", C::Set).help("Summarise over this set's nodes only (to leave out a support's singular stress, say).").hint("every node"),

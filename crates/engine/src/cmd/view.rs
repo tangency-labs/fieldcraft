@@ -130,9 +130,41 @@ pub const STYLE: CommandSpec = CommandSpec {
     },
 };
 
-fn section(s: &mut Session, p: &Value) -> Result<Value> {
+/// The plane `p` names, in SI: `plane` (x, y or z) with `at` and `flip`, or `origin` and `normal`.
+pub(super) fn plane(s: &Session, p: &Value) -> Result<fieldcraft_render::section::Plane> {
     use fieldcraft_render::Vec3;
     use fieldcraft_render::section::Plane;
+    let triple = |key: &str| -> Result<Option<[f64; 3]>> {
+        let Some(v) = p.get(key).filter(|v| !v.is_null()) else { return Ok(None) };
+        let a: [f64; 3] = serde_json::from_value(v.clone()).map_err(|_| EngineError::Params(format!("`{key}` must be [x, y, z]")))?;
+        if a.iter().any(|x| !x.is_finite() || x.abs() > crate::view::MAX_SECTION) {
+            return Err(EngineError::Params(format!("`{key}` must be finite numbers within ±{}", crate::view::MAX_SECTION)));
+        }
+        Ok(Some(a))
+    };
+    let plane = if let Some(axis) = p.get("plane").filter(|v| !v.is_null()) {
+        let axis = axis.as_str().and_then(|a| ["x", "y", "z"].iter().position(|n| n.eq_ignore_ascii_case(a.trim())));
+        let axis = axis.ok_or_else(|| EngineError::Params("`plane` must be x, y or z".into()))?;
+        let at = match p.get("at").filter(|v| !v.is_null()) {
+            Some(v) => {
+                Some(v.as_f64().filter(|x| x.abs() <= crate::view::MAX_SECTION).ok_or_else(|| EngineError::Params("`at` must be a number".into()))?)
+            }
+            None => None,
+        };
+        let flip = p.get("flip").and_then(Value::as_bool).unwrap_or(false);
+        let unit = [Vec3::X, Vec3::Y, Vec3::Z].get(axis).copied().unwrap_or(Vec3::Z);
+        let bounds = crate::view::section_bounds(&crate::view::display(s).0);
+        crate::view::axis_section(bounds, unit, at, flip)
+    } else {
+        let (Some(origin), Some(normal)) = (triple("origin")?, triple("normal")?) else {
+            return Err(EngineError::Params("give one of `plane` (x, y or z), or `origin` and `normal`".into()));
+        };
+        Plane::new(Vec3::from(origin), Vec3::from(normal))
+    };
+    plane.ok_or_else(|| EngineError::Params("the section plane needs a normal that is not zero".into()))
+}
+
+fn section(s: &mut Session, p: &Value) -> Result<Value> {
     let o = p.as_object().ok_or_else(|| EngineError::Params("an object: {plane, at?, flip?}, {origin, normal} or {off: true}".into()))?;
     if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "plane" | "at" | "flip" | "origin" | "normal" | "off")) {
         return Err(EngineError::Params(format!(
@@ -146,34 +178,7 @@ fn section(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Lengths arrive in SI (the command's frame converts them from the display units by its
     // form) and the reply's origin goes back the same way (`units::REPLIES`).
-    let triple = |key: &str| -> Result<Option<[f64; 3]>> {
-        let Some(v) = o.get(key).filter(|v| !v.is_null()) else { return Ok(None) };
-        let a: [f64; 3] = serde_json::from_value(v.clone()).map_err(|_| EngineError::Params(format!("`{key}` must be [x, y, z]")))?;
-        if a.iter().any(|x| !x.is_finite() || x.abs() > crate::view::MAX_SECTION) {
-            return Err(EngineError::Params(format!("`{key}` must be finite numbers within ±{}", crate::view::MAX_SECTION)));
-        }
-        Ok(Some(a))
-    };
-    let plane = if let Some(axis) = o.get("plane").filter(|v| !v.is_null()) {
-        let axis = axis.as_str().and_then(|a| ["x", "y", "z"].iter().position(|n| n.eq_ignore_ascii_case(a.trim())));
-        let axis = axis.ok_or_else(|| EngineError::Params("`plane` must be x, y or z".into()))?;
-        let at = match o.get("at").filter(|v| !v.is_null()) {
-            Some(v) => {
-                Some(v.as_f64().filter(|x| x.abs() <= crate::view::MAX_SECTION).ok_or_else(|| EngineError::Params("`at` must be a number".into()))?)
-            }
-            None => None,
-        };
-        let flip = o.get("flip").and_then(Value::as_bool).unwrap_or(false);
-        let unit = [Vec3::X, Vec3::Y, Vec3::Z].get(axis).copied().unwrap_or(Vec3::Z);
-        let bounds = crate::view::section_bounds(&crate::view::display(s).0);
-        crate::view::axis_section(bounds, unit, at, flip)
-    } else {
-        let (Some(origin), Some(normal)) = (triple("origin")?, triple("normal")?) else {
-            return Err(EngineError::Params("give one of `plane` (x, y or z), `origin` and `normal`, or `off`".into()));
-        };
-        Plane::new(Vec3::from(origin), Vec3::from(normal))
-    };
-    let plane = plane.ok_or_else(|| EngineError::Params("the section plane needs a normal that is not zero".into()))?;
+    let plane = plane(s, p)?;
     let o = plane.origin;
     let reply = serde_json::json!({
         "origin": [o.x, o.y, o.z],

@@ -159,7 +159,14 @@ impl CapPoint {
     /// A nodal field at this point, linear along its edge.
     pub fn value(&self, at: &impl Fn(u32) -> f64) -> f64 {
         let (va, vb) = (at(self.a), at(self.b));
-        va + (vb - va) * self.t
+        // A node with weight exactly zero does not count, even when it is undefined.
+        if self.t == 0.0 {
+            va
+        } else if self.t == 1.0 {
+            vb
+        } else {
+            va + (vb - va) * self.t
+        }
     }
 }
 
@@ -204,9 +211,29 @@ pub fn mesh_caps(model: &Model, pos: &impl Fn(u32) -> Option<Vec3>, hidden: &std
     element_caps(model.elements().iter().filter(|(l, _)| !hidden.contains(l)).map(|(&l, e)| (l, e)), pos, plane)
 }
 
+/// [`mesh_caps`], stopping once it has more than `limit` triangles: the caller refuses such a cap, so it is never built whole.
+pub fn mesh_caps_within(
+    model: &Model,
+    pos: &impl Fn(u32) -> Option<Vec3>,
+    hidden: &std::collections::BTreeSet<u32>,
+    plane: &Plane,
+    limit: usize,
+) -> Vec<CapTri> {
+    caps_within(model.elements().iter().filter(|(l, _)| !hidden.contains(l)).map(|(&l, e)| (l, e)), pos, plane, limit)
+}
+
 /// [`mesh_caps`] of the `elements` given with their labels, in their order. An element whose faces only touch
 /// the plane gives a cap when it lies on the side taken away.
 pub fn element_caps<'a>(elements: impl Iterator<Item = (u32, &'a Element)>, pos: &impl Fn(u32) -> Option<Vec3>, plane: &Plane) -> Vec<CapTri> {
+    caps_within(elements, pos, plane, usize::MAX)
+}
+
+fn caps_within<'a>(
+    elements: impl Iterator<Item = (u32, &'a Element)>,
+    pos: &impl Fn(u32) -> Option<Vec3>,
+    plane: &Plane,
+    limit: usize,
+) -> Vec<CapTri> {
     let mut out = Vec::new();
     for (label, e) in elements {
         let tets = sub_tets(e.kind);
@@ -237,6 +264,9 @@ pub fn element_caps<'a>(elements: impl Iterator<Item = (u32, &'a Element)>, pos:
             for k in 1..poly.len().saturating_sub(1) {
                 if let (Some(&a), Some(&b), Some(&c)) = (poly.first(), poly.get(k), poly.get(k + 1)) {
                     out.push(CapTri { p: [a, b, c], kind: e.kind, element: label });
+                    if out.len() > limit {
+                        return out;
+                    }
                 }
             }
         }
@@ -600,5 +630,16 @@ mod tests {
         assert!((total - 0.75).abs() < 1e-12, "{total}");
         assert!(s.tris.iter().flat_map(|t| t.p).all(|q| q.x <= 1e-12));
         assert_eq!(s.lines.first().map(|l| l.b.x), Some(0.0));
+    }
+
+    /// A point at a node's end of its edge takes that node's value; the other node, undefined, does not count.
+    #[test]
+    fn a_cap_point_ignores_an_undefined_node_of_zero_weight() {
+        let at = |n: u32| if n == 1 { 1.0 } else { f64::NAN };
+        let p = |t: f64| CapPoint { p: Vec3::ZERO, a: 1, b: 2, t };
+        assert_eq!(p(0.0).value(&at), 1.0);
+        assert!(p(0.5).value(&at).is_nan());
+        let flip = |n: u32| if n == 2 { 3.0 } else { f64::NAN };
+        assert_eq!(CapPoint { p: Vec3::ZERO, a: 1, b: 2, t: 1.0 }.value(&flip), 3.0);
     }
 }
