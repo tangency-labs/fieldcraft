@@ -122,6 +122,7 @@ pub static ALL: &[CommandSpec] = &[
     view::SECTION,
     view::STYLE,
     view::WIREFRAME,
+    view::CATEGORIES,
     views::SAVE,
     views::RESTORE,
     views::DELETE,

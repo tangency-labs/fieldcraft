@@ -1142,6 +1142,7 @@ pub static CATALOGUE: &[Capability] = &[
             "view.restore",
             "view.delete",
             "view.list",
+            "view.categories",
             "view.spacemouse.settings",
             "view.spacemouse.set",
             "view.spacemouse.button.set",

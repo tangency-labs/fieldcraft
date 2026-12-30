@@ -478,12 +478,15 @@ pub fn scene(
     };
     let color =
         |v: Option<f64>, plain| bands.and_then(|b| Some(bands_color(&palette.contour, palette.contour_over, &b, b.band(v?)?))).unwrap_or(plain);
-    let mut lines = if style == Style::Shaded { 0 } else { drawn.edges.len() };
-    for line in &drawn.lines {
-        if let Some(b) = &bands {
-            split_line(line, line.nodes.map(|n| value(n, line.element as usize)), b, |_, _, _| lines = lines.saturating_add(1));
-        } else {
-            lines = lines.saturating_add(1);
+    let show_edges = show.mesh && style != Style::Shaded;
+    let mut lines = if show_edges { drawn.edges.len() } else { 0 };
+    if show.mesh {
+        for line in &drawn.lines {
+            if let Some(b) = &bands {
+                split_line(line, line.nodes.map(|n| value(n, line.element as usize)), b, |_, _, _| lines = lines.saturating_add(1));
+            } else {
+                lines = lines.saturating_add(1);
+            }
         }
     }
     let mut points = cells.clone().filter(|(_, c)| c.vtk_type == 1).count();
@@ -494,7 +497,7 @@ pub fn scene(
     let Some(remaining) = DISPLAY_BYTES.checked_sub(fixed) else {
         return limited(xyz, palette, "contour or edge primitives");
     };
-    let filled = if style == Style::Wireframe { &[][..] } else { drawn.tris.as_slice() };
+    let filled = if style == Style::Wireframe && show.mesh { &[][..] } else { drawn.tris.as_slice() };
     let tri_values = |tri: &DisplayTri| tri.nodes.map(|id| value(id, tri.element as usize).unwrap_or(f64::NAN));
     let Some(triangles) = triangle_capacity(filled, bands.as_ref(), tri_values, remaining / size_of::<SceneTri>()) else {
         return limited(xyz, palette, "contour or edge primitives");
@@ -507,7 +510,7 @@ pub fn scene(
     {
         return limited(xyz, palette, "scene allocation");
     }
-    if style != Style::Shaded {
+    if show_edges {
         scene.lines.extend(crate::view::mesh_outlines(&drawn, style, palette));
     }
     for tri in filled {
@@ -518,14 +521,16 @@ pub fn scene(
             scene.tris.push(SceneTri::flat(tri.p, tri.normal, palette.element(tri.kind)));
         }
     }
-    for line in &drawn.lines {
-        if let Some(bands) = &bands {
-            split_line(line, line.nodes.map(|n| value(n, line.element as usize)), bands, |a, b, band| {
-                let color = band.map_or(palette.no_result, |k| bands_color(&palette.contour, palette.contour_over, bands, k));
-                scene.lines.push(SceneLine { a, b, color, width: crate::view::LINE_ELEMENT_WIDTH });
-            });
-        } else {
-            scene.lines.push(SceneLine { a: line.a, b: line.b, color: palette.element(line.kind), width: crate::view::LINE_ELEMENT_WIDTH });
+    if show.mesh {
+        for line in &drawn.lines {
+            if let Some(bands) = &bands {
+                split_line(line, line.nodes.map(|n| value(n, line.element as usize)), bands, |a, b, band| {
+                    let color = band.map_or(palette.no_result, |k| bands_color(&palette.contour, palette.contour_over, bands, k));
+                    scene.lines.push(SceneLine { a, b, color, width: crate::view::LINE_ELEMENT_WIDTH });
+                });
+            } else {
+                scene.lines.push(SceneLine { a: line.a, b: line.b, color: palette.element(line.kind), width: crate::view::LINE_ELEMENT_WIDTH });
+            }
         }
     }
     for (id, cell) in cells.filter(|(_, c)| c.vtk_type == 1) {
@@ -541,6 +546,24 @@ pub fn scene(
         scene.points.extend(drawn.nodes.iter().map(|n| ScenePoint { p: n.p, color: palette.node, size: 3.0 }));
     }
     (scene, drawn, shown)
+}
+
+/// Bounds of the primitives actually drawn in an imported-result scene, excluding hidden line cells.
+pub fn scene_bounds(scene: &Scene) -> Aabb3 {
+    let mut b = Aabb3::EMPTY;
+    for t in &scene.tris {
+        for p in t.p {
+            b.add(p);
+        }
+    }
+    for l in &scene.lines {
+        b.add(l.a);
+        b.add(l.b);
+    }
+    for pt in &scene.points {
+        b.add(pt.p);
+    }
+    b
 }
 
 /// The independently imported frame currently taking the place of the model in the viewport.
@@ -850,5 +873,18 @@ mod tests {
         assert_eq!(colors.len(), DEFAULT_BANDS as usize);
         view.component = Component::Z;
         assert!(view.validate(&series).is_err());
+    }
+
+    #[test]
+    fn scene_bounds_excludes_hidden_imported_line_cells() {
+        let points = vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [100., 0., 0.], [101., 0., 0.]];
+        let grid = Grid { points, cells: vec![Cell { vtk_type: 5, points: vec![0, 1, 2] }, Cell { vtk_type: 3, points: vec![3, 4] }] };
+        let frame = Frame { displacement_unit: None, grid, time: 0., point_data: Default::default(), cell_data: Default::default() };
+        let series = Series { frames: vec![frame] };
+        let view = ExternalView::initial(&series);
+        let show = Show { mesh: false, nodes: false, ..Show::DEFAULT };
+        let (sc, _, _) = scene(&series.frames[0], &view, Style::Shaded, show, &Palette::LIGHT, None, None);
+        let b = scene_bounds(&sc);
+        assert!((b.max.x - 1.0).abs() < 1e-12, "hidden distant line cell inflated bounds: {b:?}");
     }
 }

@@ -12,7 +12,7 @@ use fieldcraft_render::{Aabb3, Camera, DisplayMesh, Rgb, Scene, SceneFill, Scene
 
 use crate::theme::{Tokens, rgb};
 
-pub use fieldcraft_engine::view::{Show, Style};
+pub use fieldcraft_engine::view::{Show, ShowExt, Style};
 
 /// Draw the analysis setup's symbols into `s` at the nodes' positions `pos` and symbol unit
 /// `unit` (model length, [`fieldcraft_render::glyphs::symbol_unit`]), muted over a results plot,

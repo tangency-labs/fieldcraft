@@ -188,6 +188,8 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
         camera: camera.and_then(|a| a.json().as_object().cloned()),
         external_camera,
         results,
+        show: Some(s.show),
+        hidden: Some(s.view.hidden.clone()),
     };
     let replaced = match s.view.views.iter_mut().find(|v| v.name == name) {
         Some(v) => {
@@ -211,7 +213,7 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
 /// camera asked of the hosts. What no longer applies comes back as warnings; `pending` when its
 /// step has no result yet.
 pub(crate) fn show(s: &mut Session, name: &str) -> Result<Value> {
-    apply_saved(s, name, true)
+    apply_saved(s, name, true, true)
 }
 
 /// Rebuild the native display state behind an imported grid when opening a project.
@@ -220,12 +222,12 @@ pub(super) fn show_on_open(s: &mut Session, name: &str) -> Result<Value> {
     let external = s.external_view.take();
     let external_shown = external.as_ref().is_some_and(|v| v.show);
     let restore_camera = s.view.saved(name).is_some_and(|view| view.external_camera == external_shown);
-    let result = apply_saved(s, name, restore_camera);
+    let result = apply_saved(s, name, restore_camera, false);
     s.external_view = external;
     result
 }
 
-fn apply_saved(s: &mut Session, name: &str, restore_camera: bool) -> Result<Value> {
+fn apply_saved(s: &mut Session, name: &str, restore_camera: bool, restore_hidden: bool) -> Result<Value> {
     let view = s.view.saved(name).cloned().ok_or_else(|| {
         let names: Vec<&str> = s.view.views.iter().map(|v| v.name.as_str()).collect();
         EngineError::Params(format!(
@@ -236,6 +238,13 @@ fn apply_saved(s: &mut Session, name: &str, restore_camera: bool) -> Result<Valu
     })?;
     let mut warnings = Vec::new();
     let mut pending = false;
+    if let Some(show) = view.show {
+        s.request_show(show);
+    }
+    if restore_hidden && let Some(hidden) = &view.hidden {
+        s.view.hidden = hidden.clone();
+        super::view::forget_missing(s);
+    }
     if let Some(r) = &view.results {
         if s.latest_result(&r.step).is_some() {
             for (id, params) in setup_commands(r) {
@@ -264,11 +273,11 @@ fn apply_saved(s: &mut Session, name: &str, restore_camera: bool) -> Result<Valu
     Ok(json!({"view": name, "camera": camera, "pending": pending, "warnings": warnings, "results": s.results_report()}))
 }
 
-/// After a step's result is stored: the view waiting for that step is shown.
+/// After a step's result is stored: the view waiting for that step is shown (keeping the file's open-time hidden items).
 pub(crate) fn show_pending(s: &mut Session, step: &str) {
     let Some(name) = s.pending_view.clone() else { return };
     if s.view.saved(&name).and_then(|v| v.results.as_ref()).is_some_and(|r| r.step == step) {
-        let _ = show(s, &name);
+        let _ = apply_saved(s, &name, true, false);
     }
 }
 
@@ -430,5 +439,144 @@ pub(crate) mod tests {
         }
         let r = s.execute("view.restore", &json!({"name": "V"})).unwrap();
         assert_eq!(r["warnings"].as_array().map(Vec::len), Some(2), "{r}");
+    }
+
+    /// A saved view keeps geometry visibility (`Session::show`) and hidden items
+    /// (`view.hide`) across restore and file reopen on a CFD slice, while legacy views without
+    /// visibility fields still open and leave current visibility untouched.
+    #[test]
+    fn a_saved_view_keeps_visibility_on_cfd_slice_and_legacy_views_open() {
+        use fieldcraft_geometry::sample::{Plate, plate_design};
+        let d = dir("visibility");
+        let design_path = d.join("plate.solidcraft");
+        std::fs::write(&design_path, plate_design(&Plate::default()).unwrap()).unwrap();
+        let mut s = Session::default();
+        s.execute("geometry.open", &json!({"path": design_path})).unwrap();
+        let faces = json!({"x_min": {"type": "velocity", "velocity": [10, 0, 0]}, "x_max": {"type": "pressure", "pressure": 0}});
+        let tank = json!({
+            "name": "Tank", "material": "Water", "min": [-20, -20, -20], "max": [60, 50, 30],
+            "spacing": 5, "obstacles": ["Body1"], "faces": faces,
+        });
+        let script = json!([
+            {"command": "model.material.create", "params": {"name": "Water", "density": 1e-9, "fluid": {"type": "newtonian", "viscosity": 1e-7}}},
+            {"command": "model.fluid_domain.create", "params": tank},
+            {"command": "model.step.create", "params": {"name": "Flow", "procedure": {"type": "fluid", "domain": "Tank", "steps": 60, "frames": 2}}},
+        ]);
+        s.run_script(&script).unwrap();
+        s.execute("solve.fluid", &json!({})).unwrap();
+        s.execute("results.contour", &json!({"field": "velocity"})).unwrap();
+        s.execute("results.slice", &json!({"axis": "y", "position": 15})).unwrap();
+        let (with_geom, ..) = crate::view::scene(&s, &crate::view::Palette::LIGHT);
+        assert!(with_geom.lines.iter().any(|l| l.color == crate::view::Palette::LIGHT.geometry_edge));
+
+        // Hide the Geometry folder and save a view.
+        s.show.geometry = false;
+        let (hidden_geom, ..) = crate::view::scene(&s, &crate::view::Palette::LIGHT);
+        assert!(hidden_geom.tris.len() < with_geom.tris.len() && !hidden_geom.tris.is_empty());
+        assert!(hidden_geom.lines.iter().all(|l| l.color != crate::view::Palette::LIGHT.geometry_edge));
+        s.execute("view.save", &json!({"name": "Cutaway", "camera": {"yaw": -70, "pitch": 18, "distance": 300}})).unwrap();
+
+        // Turn geometry back on, then restore the saved view: drawn scene matches hidden geometry.
+        s.show.geometry = true;
+        assert_eq!(crate::view::scene(&s, &crate::view::Palette::LIGHT).0.tris.len(), with_geom.tris.len());
+        s.execute("view.restore", &json!({"name": "Cutaway"})).unwrap();
+        assert!(!s.show.geometry);
+        assert_eq!(crate::view::scene(&s, &crate::view::Palette::LIGHT).0.tris, hidden_geom.tris);
+
+        // Hide the obstacle body individually, save a second view, show all, then save & reopen.
+        s.show.geometry = true;
+        s.execute("view.hide", &json!({"items": [{"kind": "body", "name": "Body1"}]})).unwrap();
+        s.execute("view.save", &json!({"name": "BodyHidden", "camera": {"yaw": -70, "pitch": 18, "distance": 300}})).unwrap();
+        s.execute("view.show_all", &json!({})).unwrap();
+        assert_eq!(crate::view::scene(&s, &crate::view::Palette::LIGHT).0.tris.len(), with_geom.tris.len());
+        s.execute("view.restore", &json!({"name": "BodyHidden"})).unwrap();
+        assert!(s.view.is_hidden(fieldcraft_io::ItemKind::Body, "Body1"));
+        assert_eq!(crate::view::scene(&s, &crate::view::Palette::LIGHT).0.tris, hidden_geom.tris);
+
+        let path = d.join("plate.fieldcraft");
+        s.execute("file.save_as", &json!({"path": path, "geometry": "embed"})).unwrap();
+        let mut t = Session::default();
+        t.execute("file.open", &json!({"path": path})).unwrap();
+        assert!(t.design.is_some());
+        assert!(!t.is_dirty(), "opening the saved view leaves the model clean");
+        assert!(t.view.is_hidden(fieldcraft_io::ItemKind::Body, "Body1"));
+        assert_eq!(crate::view::scene(&t, &crate::view::Palette::LIGHT).0.tris, hidden_geom.tris);
+
+        t.execute("view.restore", &json!({"name": "Cutaway"})).unwrap();
+        assert!(!t.show.geometry && !t.view.is_hidden(fieldcraft_io::ItemKind::Body, "Body1"));
+        assert_eq!(crate::view::scene(&t, &crate::view::Palette::LIGHT).0.tris, hidden_geom.tris);
+
+        // A legacy view without `show` / `hidden` still deserializes and restores cleanly.
+        let legacy: SavedView = serde_json::from_value(json!({"name": "Old", "units": "mm-t-s-N-MPa", "results": {"step": "Flow"}})).unwrap();
+        assert_eq!((legacy.show, legacy.hidden.as_ref()), (None, None));
+        t.view.views.push(legacy);
+        t.show.geometry = false;
+        t.execute("view.restore", &json!({"name": "Old"})).unwrap();
+        assert!(!t.show.geometry);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn file_hidden_wins_over_current_view_on_open() {
+        use fieldcraft_geometry::sample::{Plate, plate_design};
+        let d = dir("hidden-on-open");
+        let design_path = d.join("plate.solidcraft");
+        std::fs::write(&design_path, plate_design(&Plate::default()).unwrap()).unwrap();
+        let mut s = Session::default();
+        s.execute("geometry.open", &json!({"path": design_path})).unwrap();
+        s.execute("view.save", &json!({"name": "V", "camera": {"yaw": -70, "pitch": 18, "distance": 300}})).unwrap();
+        s.execute("view.hide", &json!({"items": [{"kind": "body", "name": "Body1"}]})).unwrap();
+        assert_eq!(s.view.current.as_deref(), Some("V"));
+        let path = d.join("model.fieldcraft");
+        s.execute("file.save_as", &json!({"path": path, "geometry": "embed"})).unwrap();
+
+        let mut t = Session::default();
+        t.execute("file.open", &json!({"path": path})).unwrap();
+        assert!(t.view.is_hidden(fieldcraft_io::ItemKind::Body, "Body1"), "file's own view.hidden must win on open");
+        assert!(!t.is_dirty(), "opening a saved file must leave the session clean");
+        assert_eq!(t.view.current.as_deref(), Some("V"));
+
+        t.execute("view.restore", &json!({"name": "V"})).unwrap();
+        assert!(!t.view.is_hidden(fieldcraft_io::ItemKind::Body, "Body1"), "restoring the view applies its saved hidden set");
+        assert!(t.is_dirty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn deferred_pending_view_after_open_without_results_keeps_file_hidden() {
+        use fieldcraft_geometry::sample::{Plate, plate_design};
+        let d = dir("pending-hidden-on-open");
+        let design_path = d.join("plate.solidcraft");
+        std::fs::write(&design_path, plate_design(&Plate::default()).unwrap()).unwrap();
+        let mut s = Session::default();
+        s.run_script(&json!([
+            {"command": "geometry.open", "params": {"path": design_path}},
+            {"command": "model.material.create", "params": {"name": "Water", "density": 1e-9, "fluid": {"type": "newtonian", "viscosity": 1e-7}}},
+            {"command": "model.fluid_domain.create", "params": {
+                "name": "Tank", "material": "Water", "min": [-20, -20, -20], "max": [60, 50, 30], "spacing": 10,
+                "obstacles": ["Body1"],
+                "faces": {"x_min": {"type": "velocity", "velocity": [10, 0, 0]}, "x_max": {"type": "pressure", "pressure": 0}}
+            }},
+            {"command": "model.step.create", "params": {"name": "Flow", "procedure": {"type": "fluid", "domain": "Tank", "steps": 60, "frames": 2}}},
+            {"command": "solve.fluid", "params": {"step": "Flow"}},
+            {"command": "results.contour", "params": {"field": "velocity"}},
+            {"command": "results.slice", "params": {"axis": "z", "position": 5}},
+            {"command": "view.save", "params": {"name": "FlowView", "camera": {"yaw": -70, "pitch": 18, "distance": 300}}}
+        ]))
+        .unwrap();
+        s.execute("view.hide", &json!({"items": [{"kind": "body", "name": "Body1"}]})).unwrap();
+        let path = d.join("pending.fieldcraft");
+        s.execute("file.save_as", &json!({"path": path, "geometry": "embed", "results": false})).unwrap();
+
+        let mut t = Session::default();
+        t.execute("file.open", &json!({"path": path})).unwrap();
+        assert_eq!(t.pending_view.as_deref(), Some("FlowView"));
+        assert!(t.view.is_hidden(fieldcraft_io::ItemKind::Body, "Body1"));
+        assert!(!t.is_dirty());
+
+        t.execute("solve.fluid", &json!({"step": "Flow"})).unwrap();
+        assert_eq!(t.pending_view, None);
+        assert!(t.view.is_hidden(fieldcraft_io::ItemKind::Body, "Body1"), "deferred view restore after solve must keep file's hidden items");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

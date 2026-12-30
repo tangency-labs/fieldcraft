@@ -88,8 +88,9 @@ impl ModelApp {
             reframe: _,
             // The old document's Line Mesh preview.
             line_preview,
-            // The hosts count camera requests across documents.
+            // The hosts count camera and visibility requests across documents.
             camera_seen: _,
+            show_seen: _,
             // The document identity the view follows.
             framed_document: _,
             // Caches keyed by the design, revision or step they were built for.

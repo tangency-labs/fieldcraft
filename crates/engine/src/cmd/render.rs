@@ -186,9 +186,18 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     let path = file_param(s, p, "path", Access::Write)?;
     // What the session shows is put back afterwards: exporting is not looking.
-    let kept = (s.results_view.clone(), s.camera.clone(), s.view.current.clone(), s.pending_view.clone(), s.camera_requests);
+    let kept = (
+        s.results_view.clone(),
+        s.camera.clone(),
+        s.view.current.clone(),
+        s.view.hidden.clone(),
+        s.pending_view.clone(),
+        s.camera_requests,
+        s.show,
+        s.show_requests,
+    );
     let out = draw_clip(s, &render, &path);
-    (s.results_view, s.camera, s.view.current, s.pending_view, s.camera_requests) = kept;
+    (s.results_view, s.camera, s.view.current, s.view.hidden, s.pending_view, s.camera_requests, s.show, s.show_requests) = kept;
     out
 }
 
@@ -426,5 +435,43 @@ mod tests {
         assert_eq!(picture_path("/a/b/clip.mp4", 7), "/a/b/clip_00007.png");
         assert_eq!(ffmpeg("/a/it's.gif", 10), "ffmpeg -framerate 10 -i '/a/it'\\''s_%05d.png' '/a/it'\\''s.gif'");
         assert!(ffmpeg("/a/clip.png", 12).ends_with("'/a/clip.mp4'"));
+    }
+
+    /// Exporting an animation from a saved view hides excluded geometry while leaving session visibility intact.
+    #[test]
+    fn an_exported_animation_preserves_hidden_geometry_on_a_fluid_slice() {
+        let d = dir("cfd-hidden");
+        let mut s = crate::flow::tests::plate_in_a_tank();
+        s.execute("results.contour", &json!({"field": "velocity"})).unwrap();
+        s.execute("results.slice", &json!({"axis": "y", "position": 15})).unwrap();
+        let cam = json!({"yaw": -70, "pitch": 18, "distance": 150, "target": [20, 15, 5]});
+        s.execute("view.save", &json!({"name": "Shown", "camera": cam})).unwrap();
+        s.execute("results.render.save", &json!({"name": "ShownClip", "view": "Shown", "size": [96, 64]})).unwrap();
+        let shown_path = d.join("shown.mp4");
+        s.execute("results.export.animation", &json!({"render": "ShownClip", "path": shown_path})).unwrap();
+        let shown_png = std::fs::read(d.join("shown_00000.png")).unwrap();
+
+        // Save a view with the Geometry folder hidden, then re-enable geometry before exporting.
+        s.show.geometry = false;
+        s.execute("view.save", &json!({"name": "Hidden", "camera": cam})).unwrap();
+        s.show.geometry = true;
+        s.execute("results.render.save", &json!({"name": "HiddenClip", "view": "Hidden", "size": [96, 64]})).unwrap();
+        let hidden_path = d.join("hidden.mp4");
+        s.execute("results.export.animation", &json!({"render": "HiddenClip", "path": hidden_path})).unwrap();
+        assert!(s.show.geometry, "exporting leaves the session's visibility as it was");
+        let hidden_png = std::fs::read(d.join("hidden_00000.png")).unwrap();
+        assert_ne!(hidden_png, shown_png, "hidden geometry must not obscure the fluid slice");
+
+        // Save a view with the CAD body hidden individually, show all, then export.
+        s.execute("view.hide", &json!({"items": [{"kind": "body", "name": "Body1"}]})).unwrap();
+        s.execute("view.save", &json!({"name": "BodyHidden", "camera": cam})).unwrap();
+        s.execute("view.show_all", &json!({})).unwrap();
+        s.execute("results.render.save", &json!({"name": "BodyHiddenClip", "view": "BodyHidden", "size": [96, 64]})).unwrap();
+        let body_hidden_path = d.join("body_hidden.mp4");
+        let r = s.execute("results.export.animation", &json!({"render": "BodyHiddenClip", "path": body_hidden_path})).unwrap();
+        assert_eq!(r["pictures"], 3, "{r}");
+        assert!(s.view.hidden.is_empty(), "exporting leaves hidden items as they were");
+        assert_eq!(std::fs::read(d.join("body_hidden_00000.png")).unwrap(), hidden_png);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
