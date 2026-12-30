@@ -13,7 +13,7 @@ element as an equivalent load.
 | **Commands** | `solve.heat` (heat transfer steps), `solve.static` (coupled steps and temperature loads), `solve.run`; `solve.probe`, `results.contour` (`temperature`), `results.frame`, `results.export.vtu`; `results.joule_heating` (currents and losses) |
 | **Step procedure** | `{"type": "heat_transfer", "transient"}`; `{"type": "coupled_temperature_displacement"}`; temperature loads in `static`, `buckle`, `nonlinear_static` and `explicit_dynamic` steps |
 | **Solver** | `crates/solver` (CPU, f64), sparse Cholesky |
-| **Method** | Galerkin conduction (Zienkiewicz, Taylor & Zhu 2013, §3.2 and ch. 7; Hughes 2000, ch. 1, §8.1); generalized trapezoidal integration (Hughes 2000, §8.2); radiation by Newton's method (Incropera et al. 2011, §1.2.3 and §12.6 for the gray surface to large surroundings); Joule heating (Jackson 1999, §5.1 and §5.7) |
+| **Method** | Galerkin conduction (Zienkiewicz, Taylor & Zhu 2013, §3.2 and ch. 7; Hughes 2000, ch. 1, §8.1); generalized trapezoidal integration (Hughes 2000, §8.2); radiation by Newton's method (Incropera et al. 2011, §1.2.3 and §12.6 for the gray surface to large surroundings); Joule heating (Jackson 1999, §5.1 and §5.7); thermoelectric conductors (Landau & Lifshitz 1984, §26; Goldsmid 2016, ch. 1 and 2), settled by Anderson's mixing (Walker & Ni 2011) |
 | **Verified by** | `tie-heat-series`, `tie-heat-series-quadratic`, `radiation-plate`, `radiation-lumped-cube`, `j2-heated-bar`, `nl-thermal-expansion`; `crates/solver/tests/thermal.rs`, `quadratic_ties.rs`, `radiation.rs`, `joule.rs`, `plane.rs` (thermal), `hybrid.rs` (thermal); `nafems-le11` pending |
 
 ## Synopsis
@@ -69,7 +69,7 @@ step lists the thermal and the mechanical conditions together and is solved by `
 Material properties: `thermal.conductivity` (k, or [kx, ky, kz] along the global axes),
 `thermal.specific_heat` with `density` (transient steps), `thermal.expansion` and
 `thermal.reference_temperature` (thermal strain) ([Materials](materials.md#thermal-properties-thermal)),
-and `electrical_conductivity` σ of a conductor's materials.
+and `electrical_conductivity` σ of a conductor's materials, with its `seebeck_coefficient` S.
 `temperature_dependent` tables of the conductivity (isotropic), specific heat and density,
 `[[kelvin, value], …]` in SI, replace those constants (each table needs its constant beside it);
 the [material library](material-library.md) adds cited ones. Mechanical boundary conditions and
@@ -200,6 +200,51 @@ exactly).
 σ is constant and isotropic. The potentials are steady: a transient heat step takes the same heat
 from its first instant, and an amplitude is refused.
 
+### Thermoelectric conductors
+
+A material with a `seebeck_coefficient` S beside its electrical conductivity couples the current and
+the heat both ways (Landau & Lifshitz, *Electrodynamics of Continuous Media*, 2nd ed., 1984, §26):
+
+```text
+J = −σ (∇φ + S ∇T)        q = S T J − k ∇T
+∇·J = 0                   ∇·q = −J·∇φ = J²/σ + S J·∇T
+```
+
+A temperature difference drives a current (the Seebeck effect, a thermogenerator), and a current
+carries heat, taken up where S rises along it and released where S falls (the Peltier effect, a
+thermoelectric cooler). S is absolute and of either sign. The leads at the terminals are taken to have
+S = 0, so S T J is released where a current leaves through a terminal; a couple of a +S and a −S leg
+is one conductor of two materials that share nodes, or joined by a third for the strap.
+
+Tested with N_i, the carried heat and the converted power together are −∫ S J·∇(N_i N_j) dV T_j, a
+symmetric matrix for a given J, so the heat step stays a symmetric solve. The current and the
+temperature are found in turn: the unknown is J, started at zero, the heat solved with it gives T, and
+T the current it drives. Anderson's mixing over the last five changes finds the J that comes back
+within 10⁻⁸, in about ten passes for a cooler and at most 100. The measure is the root of the sum of
+J²/σ over the integration points, without their weights (it is not the integrated Joule heat), and the
+change is held against the larger of the current's own and that of the field alone, σ|∇φ|², load by
+load, so a strong current does not hide an unsettled weak one. A pass at which the current pumps more heat into a part than
+the part can conduct away has no steady temperature, and is cut back; a step that never settles is an
+error. Radiation and temperature-dependent conductivity are solved inside each pass.
+
+The heat the step receives is still the terminals' power, Σ V I = ∫ J²/σ dV + ∫ S J·∇T dV, on any mesh.
+The heat flux reported is q, the carried heat included. With constant properties ψ = φ + S T is
+harmonic, so between two terminals at T_a and T_b any shape whose other surfaces are thermally
+insulated (no convection, radiation or flux there) keeps the bar's laws, with R its resistance and K its
+thermal conductance:
+
+```text
+I = (V_a − V_b + S (T_a − T_b)) / R
+heat supplied at a = S T_a I − I² R / 2 + K (T_a − T_b)
+```
+
+With the other end free, a leg held at T_h cools to T_c = (√(1 + 2 Z T_h) − 1)/Z, Z = S² σ/k, at the
+voltage S T_h. `crates/solver/tests/joule.rs` checks these on a bar of every solid element, a
+quarter cylinder and a couple, and the generator's open-circuit voltage S ΔT and matched power
+(S ΔT)²/(4R).
+
+Thermoelectric conductors need a steady step (heat transfer or coupled); a transient one is refused.
+
 ### Thermal strain and stress
 
 ε_th = α (T − T_ref) along the material axes. A solid takes the load ∫ Bᵀ D ε_th dV and its
@@ -302,13 +347,15 @@ conductivity or mesh; the heat step need not be solved. Per load it replies
 
 | Key | Meaning |
 |---|---|
-| `set`, `nodes`, `elements`, `materials` | the conductor, its mesh counts, and its materials with their conductivities |
+| `set`, `nodes`, `elements`, `materials` | the conductor, its mesh counts, and its materials with their conductivities and Seebeck coefficients |
 | `terminals` | per terminal `set`, `faces`, `potential`, `current` (A, positive into the conductor) and `power` |
-| `resistance` | ΔV² / P, Ω, when the terminals are at exactly two potentials; null otherwise |
-| `loss`, `terminal_power`, `relative_difference` | the heat the step receives, Σ V I, and how far apart they are |
+| `resistance` | ΔV² / P, Ω, when the terminals are at exactly two potentials; null otherwise, and for a thermoelectric conductor |
+| `loss`, `converted_power` | ∫ J²/σ dV, and ∫ S J·∇T dV: the power spent moving heat from cold to hot, negative where flowing heat generates it (0 without a Seebeck coefficient) |
+| `terminal_power`, `relative_difference` | Σ V I (negative: the conductor feeds the circuit), and how far it is from the two above |
+| `min_temperature`, `max_temperature` | of a thermoelectric conductor, whose heat is solved with the current; null otherwise |
 | `current_imbalance` | the terminals' currents summed, A |
 | `max_heat_density`, `max_current_density` | `{value, element, xyz}` over the integration points |
-| `node_values`, `element_values` | for the `nodes` and `elements` asked for: φ; and E, J and J·E at the integration points |
+| `node_values`, `element_values` | for the `nodes` and `elements` asked for: φ; and E, J and the heat density J²/σ at the integration points (the Joule heat only: with a Seebeck current the converted power S J·∇T is left out) |
 
 `current`, `resistance` and `electric_field` are in A, Ω and V/m in every unit system; the rest is in
 display units.
@@ -424,6 +471,9 @@ clamps the legend at 100 MPa (deformation scale 173).
 - Joule heating is one way: σ does not follow the temperature, the potentials are steady, and there
   is no contact resistance and no AC skin effect. A tie between two parts of a conductor is refused:
   mesh them with shared nodes. The conductor is solid elements.
+- Thermoelectric conductors: steady steps only, S and σ constant and isotropic (so no Thomson heat),
+  terminals at given potentials (not a given current or load resistance; two ends at the same
+  potential, a short circuit, take a very small difference), leads of S = 0.
 - Transient steps use fixed, equal increments (at most 100 000).
 - Ties in heat transfer take linear and quadratic solid faces (tet4, tet10, wedge6, hex8, hex20,
   including mixed pairs).
@@ -437,9 +487,10 @@ clamps the legend at 100 MPa (deformation scale 173).
 |---|---|
 | `crates/engine/src/cmd/solve.rs` | `HEAT` spec, `run_heat`; `run_static` for coupled steps |
 | `crates/solver/src/heat.rs` | `HeatMesh`, `solve_heat`, `run` (steady and θ-method), `temperatures_at`, `fluxes`, `load_flows`, `MAX_TEMPERATURE_VALUES` |
-| `crates/solver/src/joule.rs` | `joule_heating` and the heat it passes to the heat step |
+| `crates/solver/src/joule.rs` | `joule_heating`, the heat it passes to the heat step, and thermoelectric currents (`Settling`) |
+| `crates/solver/src/mixing.rs` | Anderson's mixing for fixed points |
 | `crates/engine/src/cmd/joule.rs` | `results.joule_heating` |
-| `crates/fem/src/heat.rs` | `Conduction` (conductivity, capacity, source, dissipation, flux), `face_weights`, `face_film`, `HEAT_DOFS` |
+| `crates/fem/src/heat.rs` | `Conduction` (conductivity, capacity, source, dissipation, carried heat, flux), `face_weights`, `face_film`, `HEAT_DOFS` |
 | `crates/solver/src/analysis.rs` | `static_on`: the coupled step's temperatures and thermal loads |
 | `crates/solver/src/system.rs` | `temperature_loads`, `add_thermal_loads` |
 | `crates/fem/src/element.rs`, `plane.rs`, `truss.rs`, `hybrid.rs` | `thermal_load`, `stresses_with` |

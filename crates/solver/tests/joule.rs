@@ -1,12 +1,13 @@
 //! Joule heating (docs/manual/structural/heat-transfer.md): the resistance of a uniform bar, of two
 //! materials in series and of a hollow quarter cylinder, the heat a current leaves, and the
-//! temperatures, elongation and reaction it causes.
+//! temperatures, elongation and reaction it causes; and thermoelectric conductors: the currents and
+//! heat flows between held temperatures, the Peltier cooler, the couple and the generator.
 
 mod common;
 
 use common::*;
 use fieldcraft_model::*;
-use fieldcraft_solver::{Limits, joule_heating, solve_heat, solve_static};
+use fieldcraft_solver::{HeatResult, Limits, joule_heating, solve_heat, solve_static};
 
 /// A bar 0.1 × 0.01 × 0.01 m of σ = 10⁵ S/m, k = 50 W/(m·K), E = 200 GPa, α = 12·10⁻⁶/K, with faces
 /// `left` and `right`.
@@ -61,8 +62,8 @@ fn a_uniform_bar_has_its_resistance_and_uniform_heat() {
                 assert!((v - 0.1 * sign * (1.0 - g.param[l][0])).abs() < 1e-12, "{name} node {l}: {v}");
             }
             for e in &r.elements {
-                for p in &e.points {
-                    assert!(close(p.flux[0], 1e5 * sign, 1e-8) && close(e.field(p.flux)[0], sign, 1e-8), "{name}: {:?}", p.flux);
+                for (p, field) in e.points.iter().zip(&e.field) {
+                    assert!(close(p.flux[0], 1e5 * sign, 1e-8) && close(field[0], sign, 1e-8), "{name}: {:?}", p.flux);
                     assert!(close(e.heat_density(p.flux), 1e5, 1e-8), "{name}");
                 }
             }
@@ -92,10 +93,8 @@ fn the_heated_bar_is_parabolic_and_loses_half_at_each_end() {
     }
 }
 
-/// The left half at σ and the right at 4σ in series: R = L/(2A) (1/σ + 1/4σ), the potential between
-/// them at 1/5 of the drop from the right.
-#[test]
-fn two_materials_in_series_add_their_resistances() {
+/// [`bar`] with its left half (x < L/2) of one material and its right half of another.
+fn halves(low: Material, high: Material) -> Grid {
     let mut g = bar([4, 2, 1], ElementKind::Hex8, full(), HEAT);
     let half = |g: &Grid, right: bool| -> Vec<u32> {
         let in_half = |nodes: &[u32]| nodes.iter().all(|n| if right { g.param[n][0] > 0.499 } else { g.param[n][0] < 0.501 });
@@ -105,7 +104,8 @@ fn two_materials_in_series_add_their_resistances() {
         let elements = half(&g, right);
         g.model.add_set(name, Set { elements, ..Set::default() }).unwrap();
     }
-    g.model.add_material("Better", conductor(4e5)).unwrap();
+    g.model.replace_material("Mat", low).unwrap();
+    g.model.add_material("Better", high).unwrap();
     let section = |set: &str, material: &str| Section {
         set: set.into(),
         material: material.into(),
@@ -115,6 +115,14 @@ fn two_materials_in_series_add_their_resistances() {
     };
     g.model.replace_section("solid", section("low", "Mat")).unwrap();
     g.model.add_section("better", section("high", "Better")).unwrap();
+    g
+}
+
+/// The left half at σ and the right at 4σ in series: R = L/(2A) (1/σ + 1/4σ), the potential between
+/// them at 1/5 of the drop from the right.
+#[test]
+fn two_materials_in_series_add_their_resistances() {
+    let mut g = halves(conductor(1e5), conductor(4e5));
     g.load("busbar", current(&[("left", 0.1), ("right", 0.0)]));
     let r = &joule_heating(&g.model, None, &Limits::default()).unwrap()[0];
     let resistance = 0.05 / 1e-4 * (1e-5 + 0.25e-5);
@@ -182,6 +190,254 @@ fn the_heated_bar_expands_by_its_mean_temperature() {
             assert!(close(mean, 2e-6, 1e-6), "{mean}");
         }
     }
+}
+
+/// S = 200 µV/K, k = 1.5 W/(m·K), σ = 10⁵ S/m: with [`bar`]'s size R = 0.01 Ω and K = kA/L = 1.5 mW/K.
+const SEEBECK: f64 = 2e-4;
+const RESISTANCE: f64 = 0.01;
+const CONDUCTANCE: f64 = 1.5e-3;
+
+fn thermoelectric(seebeck: f64) -> Material {
+    let base = conductor(1e5);
+    let thermal = base.thermal.map(|t| Thermal { conductivity: Some(Directional::Isotropic(1.5)), ..t });
+    Material { seebeck_coefficient: Some(seebeck), thermal, ..base }
+}
+
+/// The heat the held nodes where `f` holds supply.
+fn supplied(g: &Grid, r: &HeatResult, f: impl Fn([f64; 3]) -> bool) -> f64 {
+    g.nodes_where(f).iter().map(|l| r.reaction[r.nodes.binary_search(l).unwrap()]).sum()
+}
+
+/// Between ends held at T₀ and T_L the current is I = (V − S (T_L − T₀))/R, the temperature the straight
+/// line and the parabola of the Joule heat (S T J adds nothing inside where S is constant), and the
+/// heat the ends supply S T₀ I − I²R/2 + K (T₀ − T_L) and −S T_L I − I²R/2 + K (T_L − T₀) (H. J.
+/// Goldsmid, *Introduction to Thermoelectricity*, 2nd ed., Springer 2016, ch. 2).
+#[test]
+fn a_thermoelectric_bar_between_held_temperatures() {
+    for (kind, f, name) in variants() {
+        let mut g = bar([4, 1, 1], kind, f, HEAT);
+        g.model.replace_material("Mat", thermoelectric(SEEBECK)).unwrap();
+        hold(&mut g, "near", 300.0, |p| near(p[0], 0.0));
+        hold(&mut g, "far", 350.0, |p| near(p[0], 1.0));
+        g.load("leg", current(&[("left", 0.05), ("right", 0.0)]));
+        let i = (0.05 - SEEBECK * 50.0) / RESISTANCE;
+        let (joule, conducted) = (i * i * RESISTANCE, 50.0 * CONDUCTANCE);
+        let e = &joule_heating(&g.model, None, &Limits::default()).unwrap()[0];
+        assert!(close(e.terminals[0].current, i, 1e-6) && close(e.terminals[1].current, -i, 1e-6), "{name}: {:?}", e.terminals);
+        assert!(
+            close(e.loss, joule, 1e-6) && close(e.converted, SEEBECK * i * 50.0, 1e-6) && e.difference() < 1e-6,
+            "{name}: {} {}",
+            e.loss,
+            e.converted
+        );
+        let r = solve_heat(&g.model, None, &Limits::default()).unwrap();
+        let line = |s: f64| 300.0 + 50.0 * s + joule / (2.0 * CONDUCTANCE) * s * (1.0 - s);
+        // The nodal temperatures of tets and wedges with linear shape functions are not exact here.
+        let exact = !matches!(kind, ElementKind::Tet4 | ElementKind::Wedge6);
+        // Nor quite those of quadratic tets: their four points integrate ∇N · S T J, a cubic, only nearly.
+        let tolerance = if kind == ElementKind::Tet10 { 2e-3 } else { 1e-4 };
+        for (l, t) in r.nodes.iter().zip(r.temperature()).filter(|_| exact) {
+            assert!((t - line(g.param[l][0])).abs() < tolerance, "{name} node {l}: {t}");
+        }
+        let ends = [supplied(&g, &r, |p| near(p[0], 0.0)), supplied(&g, &r, |p| near(p[0], 1.0))];
+        assert!(close(ends[0], SEEBECK * 300.0 * i - 0.5 * joule - conducted, 1e-5), "{name}: {ends:?}");
+        assert!(close(ends[1], -SEEBECK * 350.0 * i - 0.5 * joule + conducted, 1e-5), "{name}: {ends:?}");
+        assert!(close(r.loads[0].heat, 0.05 * i, 1e-6) && r.warnings.is_empty(), "{name}: {:?} {:?}", r.loads, r.warnings);
+        // The flux S T J − k ∇T, where the elements hold the parabola.
+        if kind == ElementKind::Hex20 {
+            for p in r.elements.iter().flat_map(|e| &e.points) {
+                let s = p.xyz[0] / 0.1;
+                let slope = 50.0 + joule / (2.0 * CONDUCTANCE) * (1.0 - 2.0 * s);
+                assert!(close(p.flux[0] * 1e-4, SEEBECK * line(s) * i - CONDUCTANCE * slope, 1e-5), "{name}: {p:?}");
+            }
+        }
+    }
+}
+
+/// A couple of a +S and a −S leg, its outer ends held at T_h and its junction free: at V = 2 S T_h, the
+/// best there is, the junction is at T_c = (√(1 + 2 Z T_h) − 1)/Z with Z = S²σ/k, where the cooling
+/// S T_c I just meets half the Joule heat and the conduction, ΔT = Z T_c²/2 (Goldsmid 2016, ch. 2). The
+/// opposite current heats the junction instead, and any other voltage cools it less.
+#[test]
+fn a_peltier_couple_reaches_its_lowest_temperature() {
+    let z = SEEBECK * SEEBECK * 1e5 / 1.5;
+    let cold = ((1.0 + 2.0 * z * 300.0_f64).sqrt() - 1.0) / z;
+    let junction = |voltage: f64| {
+        let mut g = halves(thermoelectric(SEEBECK), thermoelectric(-SEEBECK));
+        hold(&mut g, "sink", 300.0, |p| near(p[0], 0.0) || near(p[0], 1.0));
+        g.load("couple", current(&[("left", 0.0), ("right", voltage)]));
+        let r = solve_heat(&g.model, None, &Limits::default()).unwrap();
+        let e = &joule_heating(&g.model, None, &Limits::default()).unwrap()[0];
+        assert!(r.warnings.is_empty() && e.difference() < 1e-6, "{:?}", r.warnings);
+        let l = g.nodes_where(|p| near(p[0], 0.5))[0];
+        (r.temperature()[r.nodes.binary_search(&l).unwrap()], e.terminals[1].current)
+    };
+    let best = 2.0 * SEEBECK * 300.0;
+    let (t, i) = junction(best);
+    assert!((t - cold).abs() < 1e-3 && close(i, 2.0 * SEEBECK * cold / RESISTANCE, 1e-5), "{t} vs {cold}, {i}");
+    assert!(junction(0.8 * best).0 > t + 0.1 && junction(1.2 * best).0 > t + 0.1);
+    // Without a bound on the current it would run away; the Seebeck voltage of the hot junction holds it.
+    assert!(junction(-4.0 * best).0 > 1000.0);
+}
+
+/// A generator between 500 and 300 K: no current at the open-circuit voltage S ΔT, and at half of it
+/// the most power, (S ΔT)²/(4R), taken from the heat.
+#[test]
+fn a_generator_gives_its_open_circuit_voltage_and_matched_power() {
+    let run = |voltage: f64| {
+        let mut g = bar([4, 1, 1], ElementKind::Hex20, full(), HEAT);
+        g.model.replace_material("Mat", thermoelectric(SEEBECK)).unwrap();
+        hold(&mut g, "hot", 500.0, |p| near(p[0], 0.0));
+        hold(&mut g, "cold", 300.0, |p| near(p[0], 1.0));
+        g.load("leg", current(&[("left", 0.0), ("right", voltage)]));
+        let r = solve_heat(&g.model, None, &Limits::default()).unwrap();
+        (joule_heating(&g.model, None, &Limits::default()).unwrap().remove(0), r.reaction_total)
+    };
+    let emf = SEEBECK * 200.0;
+    let (open, _) = run(emf);
+    assert!(open.terminals[0].current.abs() < 1e-6 && open.loss.abs() < 1e-9, "{:?}", open.terminals);
+    let (matched, heat) = run(0.5 * emf);
+    let most = emf * emf / (4.0 * RESISTANCE);
+    assert!(close(matched.terminal_power(), -most, 1e-6) && close(matched.converted, -2.0 * most, 1e-6), "{matched:?}");
+    assert!(close(matched.loss, most, 1e-6) && close(heat, most, 1e-5), "{heat}");
+    assert!(matched.temperatures.is_some_and(|[low, high]| close(low, 300.0, 1e-9) && close(high, 500.0, 1e-9)));
+}
+
+/// Whatever the shape, a conductor of constant properties between two terminals at T_a, T_b has
+/// ψ = φ + S T harmonic, and so I = σ G (ψ_a − ψ_b) and the heat S T_a I + k G (T_a − T_b) − I²R/2 at a, G the
+/// shape factor: (π/2) h / ln 2 for the quarter cylinder r = 1..2.
+#[test]
+fn a_thermoelectric_hollow_cylinder_keeps_the_bars_laws() {
+    let mut g = grid([4, 4, 1], ElementKind::Hex20, |p| {
+        let (r, th) = (1.0 + p[0], std::f64::consts::FRAC_PI_2 * p[1]);
+        [r * th.cos(), r * th.sin(), 0.3 * p[2]]
+    });
+    g.define(iso(2e11, 0.3), None, full(), HEAT);
+    g.model.replace_material("Mat", thermoelectric(SEEBECK)).unwrap();
+    g.face_set("inner", |p| near(p[0], 0.0));
+    g.face_set("outer", |p| near(p[0], 1.0));
+    hold(&mut g, "near", 300.0, |p| near(p[0], 0.0));
+    hold(&mut g, "far", 320.0, |p| near(p[0], 1.0));
+    g.load("disc", current(&[("inner", 0.05), ("outer", 0.0)]));
+    let shape = std::f64::consts::FRAC_PI_2 * 0.3 / 2f64.ln();
+    let drop = 0.05 - SEEBECK * 20.0;
+    let i = 1e5 * shape * drop;
+    let e = &joule_heating(&g.model, None, &Limits::default()).unwrap()[0];
+    assert!(close(e.terminals[0].current, i, 1e-3) && e.difference() < 1e-6, "{:?} vs {i}", e.terminals);
+    let r = solve_heat(&g.model, None, &Limits::default()).unwrap();
+    let inner = supplied(&g, &r, |p| near(p[0], 0.0));
+    let exact = SEEBECK * 300.0 * i - 1.5 * shape * 20.0 - 0.5 * i * drop;
+    assert!(close(inner, exact, 5e-3) && r.warnings.is_empty(), "{inner} vs {exact}, {:?}", r.warnings);
+}
+
+/// The far end gives its heat to the air or to its surroundings: what arrives there,
+/// S T I + I²R/2 − K (T − T₀), is what leaves it.
+#[test]
+fn a_thermoelectric_bar_cooled_at_its_end_balances() {
+    let (film, emissivity) = (100.0, 0.9);
+    for radiates in [false, true] {
+        let mut g = bar([4, 1, 1], ElementKind::Hex8, full(), HEAT);
+        g.model.replace_material("Mat", thermoelectric(SEEBECK)).unwrap();
+        hold(&mut g, "near", 300.0, |p| near(p[0], 0.0));
+        g.load("leg", current(&[("left", 0.05), ("right", 0.0)]));
+        let set = "right".to_string();
+        let end = if radiates { Load::Radiation { set, emissivity, ambient: 300.0 } } else { Load::Convection { set, film, sink: 300.0 } };
+        g.load("air", end);
+        let r = solve_heat(&g.model, None, &Limits::default()).unwrap();
+        let i = joule_heating(&g.model, None, &Limits::default()).unwrap()[0].terminals[0].current;
+        let l = g.nodes_where(|p| near(p[0], 1.0))[0];
+        let t = r.temperature()[r.nodes.binary_search(&l).unwrap()];
+        assert!(t > 310.0 && close(i, (0.05 - SEEBECK * (t - 300.0)) / RESISTANCE, 1e-6), "{t} {i}");
+        let arrives = SEEBECK * t * i + 0.5 * i * i * RESISTANCE - CONDUCTANCE * (t - 300.0);
+        let per_area = if radiates { emissivity * STEFAN_BOLTZMANN * (t.powi(4) - 300f64.powi(4)) } else { film * (t - 300.0) };
+        let leaves = per_area * 1e-4;
+        let air = r.loads.iter().find(|l| l.kind != "joule_heating").unwrap();
+        assert!(close(arrives, leaves, 1e-4) && close(-air.heat, leaves, 1e-6), "{radiates}: {arrives} vs {leaves}, {:?}", r.loads);
+        assert!((r.applied_total + r.reaction_total).abs() < 1e-6 && r.warnings.is_empty(), "{:?}", r.warnings);
+    }
+}
+
+#[test]
+fn a_transient_step_refuses_a_thermoelectric_conductor() {
+    let transient = Transient { end_time: 1.0, increment: 0.5, initial_temperature: 300.0, theta: 1.0 };
+    let mut g = bar([4, 1, 1], ElementKind::Hex8, full(), Procedure::HeatTransfer { transient: Some(transient) });
+    let mut material = thermoelectric(SEEBECK);
+    material.density = Some(7000.0);
+    material.thermal = material.thermal.map(|t| Thermal { specific_heat: Some(200.0), ..t });
+    g.model.replace_material("Mat", material).unwrap();
+    hold(&mut g, "near", 300.0, |p| near(p[0], 0.0));
+    g.load("leg", current(&[("left", 0.05), ("right", 0.0)]));
+    let e = solve_heat(&g.model, None, &Limits::default()).unwrap_err().to_string();
+    assert!(e.contains("thermoelectric") && e.contains("transient"), "{e}");
+    // Nor does the query answer when every temperature is held, and there is no heat to solve.
+    hold(&mut g, "every", 300.0, |_| true);
+    let e = joule_heating(&g.model, None, &Limits::default()).unwrap_err().to_string();
+    assert!(e.contains("thermoelectric") && e.contains("transient"), "{e}");
+}
+
+/// A weak circuit settles to its own tolerance beside one of forty times its voltage. The two meet at a
+/// plane of held temperature, so neither warms the other.
+#[test]
+fn a_strong_circuit_does_not_hide_an_unsettled_weak_one() {
+    let weak = |strong: Option<f64>| {
+        let mut g = halves(thermoelectric(SEEBECK), thermoelectric(SEEBECK));
+        hold(&mut g, "start", 300.0, |p| near(p[0], 0.0));
+        hold(&mut g, "middle", 300.0, |p| near(p[0], 0.5));
+        for (name, half) in [("low_end", "low"), ("high_end", "high")] {
+            let inside = g.model.set(half).unwrap().elements.clone();
+            let faces = g.faces_where(|p| near(p[0], 0.5)).into_iter().filter(|f| inside.contains(&f.element)).collect();
+            g.model.add_set(name, Set { faces, ..Set::default() }).unwrap();
+        }
+        let load = |set: &str, terminals: [(&str, f64); 2]| {
+            let terminals = terminals.iter().map(|(set, potential)| Terminal { set: (*set).into(), potential: *potential }).collect();
+            Load::JouleHeating { set: set.into(), terminals }
+        };
+        g.load("weak", load("high", [("high_end", 0.0), ("right", 0.05)]));
+        if let Some(voltage) = strong {
+            g.load("strong", load("low", [("left", voltage), ("low_end", 0.0)]));
+        }
+        let e = joule_heating(&g.model, None, &Limits::default()).unwrap().into_iter().find(|e| e.load == "weak").unwrap();
+        let r = solve_heat(&g.model, None, &Limits::default()).unwrap();
+        let l = g.nodes_where(|p| near(p[0], 1.0))[0];
+        (e.terminals[1].current, r.temperature()[r.nodes.binary_search(&l).unwrap()])
+    };
+    let (alone, beside) = (weak(None), weak(Some(2.0)));
+    // Against V/R of half the bar.
+    assert!((alone.0 - beside.0).abs() < 1e-7 * (0.05 / (0.5 * RESISTANCE)), "{alone:?} {beside:?}");
+    assert!((alone.1 - beside.1).abs() < 1e-4, "{alone:?} {beside:?}");
+}
+
+/// With every temperature held the held values are the state, but a tie between solids held at different
+/// temperatures is still refused.
+#[test]
+fn held_temperatures_must_agree_across_a_tie() {
+    let run = |block: f64| {
+        let mut g = bar([2, 1, 1], ElementKind::Hex8, full(), HEAT);
+        g.model.replace_material("Mat", thermoelectric(SEEBECK)).unwrap();
+        hold(&mut g, "every", 300.0, |_| true);
+        g.load("leg", current(&[("left", 0.05), ("right", 0.0)]));
+        // A block against the right end, on its own nodes.
+        let corners =
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0]];
+        let nodes: Vec<u32> = (5001..5009).collect();
+        for (l, c) in nodes.iter().zip(corners) {
+            g.model.set_node(*l, [0.1 + 0.05 * c[0], 0.01 * c[1], 0.01 * c[2]]).unwrap();
+        }
+        g.model.set_element(5001, ElementKind::Hex8, nodes.clone()).unwrap();
+        g.model.add_set("block", Set { elements: vec![5001], nodes, ..Set::default() }).unwrap();
+        let kind = SectionKind::Solid {};
+        let section = Section { set: "block".into(), material: "Mat".into(), kind, formulation: full(), reference_point: None };
+        g.model.add_section("block", section).unwrap();
+        let face = ElementKind::Hex8.faces().iter().position(|f| f.iter().all(|k| corners[*k][0] == 0.0)).unwrap();
+        let faces = vec![ElementFace { element: 5001, face: face as u8 + 1 }];
+        g.model.add_set("block_left", Set { faces, ..Set::default() }).unwrap();
+        g.model.add_tie("joint", Tie::new("right", "block_left")).unwrap();
+        g.bc("block", BoundaryCondition::Temperature { target: Target::Set("block".into()), value: block });
+        joule_heating(&g.model, None, &Limits::default())
+    };
+    assert!(close(run(300.0).unwrap()[0].terminals[0].current, 0.05 / RESISTANCE, 1e-6));
+    let e = run(350.0).unwrap_err().to_string();
+    assert!(e.contains("joint") && e.contains("contradicts the prescribed values"), "{e}");
 }
 
 #[test]

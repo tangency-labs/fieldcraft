@@ -143,7 +143,9 @@ pub enum Load {
     /// The heat of a steady electric current in the set's elements, σ |∇φ|² per volume: the
     /// potential φ solves ∇·(σ ∇φ) = 0 in them, held at each terminal's value and insulated
     /// everywhere else, with σ the materials' [`crate::Material::electrical_conductivity`]. The
-    /// potentials are steady and σ does not follow the temperature.
+    /// potentials are steady and σ does not follow the temperature. In materials with a
+    /// [`crate::Material::seebeck_coefficient`] the current also follows the temperature gradient and
+    /// carries heat (steady steps only).
     JouleHeating { set: String, terminals: Vec<Terminal> },
     /// Uniform current density \(J_z\) (A/m²) in the set's elements, in a magnetostatic step
     /// (docs/rfc/0004-magnetostatics.md). The current the set carries is \(I=\int J_z\,dA\).

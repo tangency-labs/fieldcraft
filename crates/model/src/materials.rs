@@ -807,6 +807,11 @@ pub struct Material {
     /// load only ([`crate::Load::JouleHeating`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub electrical_conductivity: Option<f64>,
+    /// Absolute Seebeck coefficient S, V/K (either sign; needs an electrical conductivity): the
+    /// potential falls by S per kelvin the temperature rises where no current flows, and a current
+    /// density J carries the heat S T J (Thomson's relation). Read by the `joule_heating` load only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seebeck_coefficient: Option<f64>,
     /// Large-strain behaviour in nonlinear steps, built on the isotropic elastic constants.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hyperelastic: Option<Hyperelastic>,
@@ -866,6 +871,12 @@ impl Material {
         }
         if let Some(v) = self.electrical_conductivity {
             positive("electrical conductivity", v)?;
+        }
+        if let Some(v) = self.seebeck_coefficient {
+            finite("Seebeck coefficient", v)?;
+            if self.electrical_conductivity.is_none() {
+                return Err(Error::Invalid("a Seebeck coefficient needs an electrical conductivity".into()));
+            }
         }
         if let Some(f) = &self.fluid {
             f.validate()?;

@@ -97,6 +97,7 @@ const TABLE: &[Row] = {
         (Q::ElectricalConductivity, ["S/m", "S/m", "S/m", "S/m", "S/m"]),
         (Q::ElectricPotential, ["V", "V", "V", "V", "V"]),
         (Q::ElectricalResistance, ["Ω", "Ω", "Ω", "Ω", "Ω"]),
+        (Q::SeebeckCoefficient, ["V/K", "V/K", "V/K", "V/K", "V/K"]),
         (Q::ElectricCurrentDensity, ["A/m²", "A/m²", "A/m²", "A/m²", "A/m²"]),
         (Q::Magnetization, ["A/m", "A/m", "A/m", "A/m", "A/m"]),
         (Q::MagneticFluxDensity, ["T", "T", "T", "T", "T"]),
@@ -162,6 +163,7 @@ const EXTRA: &[(Quantity, &[&str])] = {
         (Q::SpecificHeat, &["kJ/(kg·K)"]),
         (Q::ElectricalConductivity, &["MS/m"]),
         (Q::ElectricalResistance, &["mΩ", "kΩ"]),
+        (Q::SeebeckCoefficient, &["µV/K"]),
     ]
 };
 

@@ -39,6 +39,7 @@ current base unit, nothing electrical enters a deck, and a bare number has alway
 commands, scripts and stored models keep their numbers. Typed with any unit of its dimension
 (`"58 MS/m"`, `"5.8e4 S/mm"`, `"580000 S/cm"`, `{"value": 58, "unit": "MS/m"}`), or shown in another by
 an override (`"overrides": {"electrical_conductivity": "MS/m"}`, after which a bare 58 is 5.8e7 S/m).
+A Seebeck coefficient (`seebeck_coefficient`) is likewise in V/K in every preset, and takes `"200 µV/K"`.
 The unit table knows the ampere (`A`, `mA`, `kA`) and the siemens (`S`, `mS`, `kS`, `MS`).
 
 Electrical resistance (`electrical_resistance`, a lumped port's `resistance`) is in Ω in every preset too,

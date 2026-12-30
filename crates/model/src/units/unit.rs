@@ -138,6 +138,7 @@ const ATOMS: &[Atom] = &[
     // Electric potential: W/A.
     ten(&["V"], POTENTIAL, 0),
     ten(&["mV"], POTENTIAL, -3),
+    ten(&["µV", "μV", "uV"], POTENTIAL, -6),
     ten(&["kV"], POTENTIAL, 3),
     ten(&["mS"], CONDUCTANCE, -3),
     ten(&["kS"], CONDUCTANCE, 3),

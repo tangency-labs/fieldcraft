@@ -684,10 +684,14 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         "results.joule_heating",
         &[
             ("/loads/*/materials/*/conductivity", Dim::Of(Quantity::ElectricalConductivity)),
+            ("/loads/*/materials/*/seebeck_coefficient", Dim::Of(Quantity::SeebeckCoefficient)),
             ("/loads/*/terminals/*/potential", Dim::Of(Quantity::ElectricPotential)),
             ("/loads/*/terminals/*/power", Dim::Power),
             ("/loads/*/loss", Dim::Power),
+            ("/loads/*/converted_power", Dim::Power),
             ("/loads/*/terminal_power", Dim::Power),
+            ("/loads/*/min_temperature", Dim::Temperature),
+            ("/loads/*/max_temperature", Dim::Temperature),
             ("/loads/*/max_heat_density/value", Dim::HeatGeneration),
             ("/loads/*/max_heat_density/xyz", Dim::Length),
             ("/loads/*/max_current_density/value", Dim::Of(Quantity::ElectricCurrentDensity)),
@@ -1186,13 +1190,17 @@ pub fn convert_reply(id: &str, reply: &mut Value, from: &DisplaySystem, to: &Dis
     if let Value::Object(o) = reply
         && !units.is_empty()
     {
-        // The generated names fill in a units map the handler wrote; its own labels stay as they are.
-        if let Some(existing) = o.get_mut("units").and_then(Value::as_object_mut) {
-            for (name, unit) in units {
-                existing.entry(name).or_insert(unit);
+        // A command's own labels stay; the generated ones fill in the values it left unnamed.
+        match o.get_mut("units") {
+            Some(Value::Object(own)) => {
+                for (key, unit) in units {
+                    own.entry(key).or_insert(unit);
+                }
             }
-        } else if !o.contains_key("units") {
-            o.insert("units".into(), Value::Object(units));
+            Some(_) => {}
+            None => {
+                o.insert("units".into(), Value::Object(units));
+            }
         }
     }
     Ok(())

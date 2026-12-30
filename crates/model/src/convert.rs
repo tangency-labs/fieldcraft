@@ -29,6 +29,7 @@ impl Quantities for Material {
             hyperelastic,
             electromagnetic,
             electrical_conductivity,
+            seebeck_coefficient,
             density,
             fluid,
             plastic,
@@ -68,6 +69,9 @@ impl Quantities for Material {
         }
         if let Some(v) = electrical_conductivity {
             f(Q::ElectricalConductivity, v);
+        }
+        if let Some(v) = seebeck_coefficient {
+            f(Q::SeebeckCoefficient, v);
         }
         if let Some(rho) = density {
             f(Q::Density, rho);

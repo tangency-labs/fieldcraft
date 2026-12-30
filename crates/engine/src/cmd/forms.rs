@@ -428,6 +428,8 @@ pub const MATERIAL: &[Field] = &[
     ELECTROMAGNETIC.adds(BEHAVIOUR),
     above_zero("electrical_conductivity", "Electrical conductivity", D::Of(Quantity::ElectricalConductivity))
         .help("Conductivity to a steady electric current, for Joule heating. Copper ≈ 5.8e7 S/m, aluminium ≈ 3.5e7 S/m."),
+    num("seebeck_coefficient", "Seebeck coefficient", D::Of(Quantity::SeebeckCoefficient))
+        .help("Absolute thermopower, of either sign; needs an electrical conductivity. A Joule heating load's current then also follows the temperature and carries heat (Peltier coolers, thermogenerators). Bismuth telluride ≈ ±200 µV/K."),
     PVT.adds(BEHAVIOUR),
     PHASE_CHANGE.adds(BEHAVIOUR),
     FATIGUE.adds(BEHAVIOUR),
@@ -2383,6 +2385,7 @@ const UNIT_OVERRIDES: &[Field] = &[
     text("electrical_conductivity", "Electrical conductivity").help("Shows and takes electrical conductivity values in this unit.").hint("S/m in SI"),
     text("electric_potential", "Electric potential").help("Shows and takes electric potential values in this unit.").hint("V in SI"),
     text("electrical_resistance", "Electrical resistance").help("Shows and takes electrical resistance values in this unit.").hint("Ω in SI"),
+    text("seebeck_coefficient", "Seebeck coefficient").help("Shows and takes Seebeck coefficients in this unit.").hint("V/K in SI"),
     text("electric_current_density", "Electric current density")
         .help("Shows and takes electric current density values in this unit.")
         .hint("A/m² in SI"),
