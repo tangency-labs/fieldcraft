@@ -361,7 +361,7 @@ The reply of `solve.nonlinear`:
 | `max_displacement`, `max_von_mises`, `max_plastic_strain` | The largest values and where |
 | `applied_total`, `reaction_total` | Load and reaction resultants |
 | `reference_points` | Each coupled point's six displacements and reactions |
-| `warnings` | Including an unstable equilibrium kept by a converged state (negative eigenvalues), the follower-pressure skew part, and what acts in explicit dynamics only |
+| `warnings` | Including an unstable equilibrium kept by a converged state (negative eigenvalues), the follower-pressure skew part, what acts in explicit dynamics only, a plastic strain past the end of its hardening curve, and per material a von Mises stress more than 5 % above what it can carry at that node, the worst one (nodal stresses are extrapolated from the integration points, where the material law holds) |
 
 Stored results: the final displacements and reactions, the Cauchy stress and the logarithmic
 strain (ln V, engineering shears; the small strain without nonlinear geometry) at the
