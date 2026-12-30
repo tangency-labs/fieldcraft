@@ -45,7 +45,7 @@ const MAX_SUBINTERVALS: usize = 16_384;
 /// A mode is a rigid-body mode when its eigenvalue `λ ≤ TOLERANCE · λ_max` of the modes found:
 /// the eigensolver accepts a Ritz pair at a relative residual of `TOLERANCE`, so a zero
 /// eigenvalue is only resolved to that fraction of the largest one.
-fn is_rigid_mode(frequency: f64, highest: f64) -> bool {
+pub(crate) fn is_rigid_mode(frequency: f64, highest: f64) -> bool {
     !(frequency.is_finite() && frequency > 0.0 && frequency * frequency > crate::analysis::TOLERANCE * highest * highest)
 }
 

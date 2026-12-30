@@ -34,6 +34,53 @@ fn column(length: f64, cells: usize, shift: Option<f64>) -> Grid {
     g
 }
 
+/// A simply supported square plate, side 100 and thickness 1, pressed in one direction (a quarter of it by
+/// symmetry) in `n` × `n` × 2 hex8: the first load factor over Bryan's 4 π² D / (b² t) (Timoshenko & Gere,
+/// §9.2), and the percentage the warning names.
+fn plate(n: usize, formulation: Formulation) -> (f64, Option<f64>) {
+    let (e, nu, b, t) = (210e3, 0.3, 100.0, 1.0);
+    let mut g = grid([n, n, 2], ElementKind::Hex8, |x| [b / 2.0 * x[0], b / 2.0 * x[1], t * x[2]]);
+    g.define(iso(e, nu), None, formulation, buckle(1, None));
+    g.face_set("edge", |x| near(x[0], 0.0));
+    g.load("press", Load::Pressure { set: "edge".into(), magnitude: 1.0 });
+    g.node_set("rest", |x| (near(x[0], 0.0) || near(x[1], 0.0)) && near(x[2], 0.5));
+    g.bc("rest", BoundaryCondition::Displacement { target: Target::Set("rest".into()), values: [None, None, Some(0.0), None, None, None] });
+    g.symmetry("x", Symmetry::X, |x| near(x[0], 1.0));
+    g.symmetry("y", Symmetry::Y, |x| near(x[1], 1.0));
+    let r = solve_buckle(&g.model, Some("Step"), &Limits::default()).unwrap();
+    let named = r.warnings.iter().find(|w| w.contains("the lowest buckling load factor is at least"));
+    let named = named.map(|w| w.split("at least ").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap());
+    (r.modes[0].eigenvalue / (4.0 * std::f64::consts::PI.powi(2) * e * t.powi(3) / (12.0 * (1.0 - nu * nu)) / (b * b * t)), named)
+}
+
+/// Plain hex8 make a thin plate buckle at many times its load, evenly pressed, so that nothing in its
+/// preload shows it: the warning says by how much at least. With incompatible modes it is Bryan's load.
+#[test]
+fn first_order_hexahedra_that_raise_a_buckling_load_say_how_much() {
+    for n in [8, 16] {
+        let (stiff, named) = plate(n, Formulation::default());
+        let (soft, silent) = plate(n, Formulation { incompatible_modes: true, ..Formulation::default() });
+        let (named, really) = (named.unwrap(), 100.0 * (stiff / soft - 1.0));
+        eprintln!("{n} × {n} × 2 hex8: {stiff:.3} of Bryan's load, at least {named} % named, {really:.1} % too high; incompatible modes {soft:.4}");
+        assert!((soft - 1.0).abs() < 0.03 && silent.is_none(), "{soft} {silent:?}");
+        assert!(named < really + 0.5 && named > 0.75 * really, "{named} against {really}");
+    }
+}
+
+/// A column that is bent before it buckles: the preload has the same advice to give, which is given once.
+#[test]
+fn a_bent_column_is_told_once_that_its_elements_are_too_stiff() {
+    let mut g = grid([1, 1, 10], ElementKind::Hex8, |x| [B * x[0], B * x[1], L * x[2]]);
+    g.define(iso(E, 0.0), None, Formulation::default(), buckle(1, None));
+    g.fixed("base", |x| near(x[2], 0.0));
+    g.face_set("end", |x| near(x[2], 1.0));
+    g.load("press", Load::Pressure { set: "end".into(), magnitude: 1.0 });
+    g.load("push", Load::Traction { set: "end".into(), vector: [0.5, 0.0, 0.0] });
+    let said = solve_buckle(&g.model, Some("Step"), &Limits::default()).unwrap().warnings;
+    let stiff: Vec<_> = said.iter().filter(|w| w.contains("too stiff")).collect();
+    assert!(stiff.len() == 1 && stiff[0].contains("buckling load factor"), "{said:?}");
+}
+
 #[test]
 fn euler_columns() {
     // Pinned–pinned: half the column, the pinned end (z = 0 here is the loaded top) held
