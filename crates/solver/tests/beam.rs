@@ -8,6 +8,11 @@
 //! - **A thin magnetic lens**, the paraxial focal length and turn of a coil's field on its axis: 1/f =
 //!   (q/2p)² ∫B² dz and (q/2p) ∫B dz (H. Busch, Ann. Phys. 386:974–993, 1926), with ∫B² dz =
 //!   3π(μ₀I)²/(32a) and ∫B dz = μ₀I for a thin loop of radius a.
+//! - **A diode's space charge**: with K = (J/ε₀)√(m/2|q|), φ′² = E₀² + 4K√φ between plates, so the gap is
+//!   d = [w³/3 − E₀²w + 2E₀³/3]/(4K²), w² = E₀² + 4K√V; the most current is Child's, where E₀ = 0
+//!   (C. D. Child, 1911; I. Langmuir, 1913).
+//! - **A cylindrical diode**, its cathode inside: I = (8πε₀/9)√(2|q|/m) V^{3/2} L/(b β²), β = u − 2u²/5 +
+//!   11u³/120 − 47u⁴/3300 + …, u = ln(b/a) (I. Langmuir, K. B. Blodgett, Phys. Rev. 22:347–356, 1923).
 
 mod gap;
 
@@ -32,11 +37,17 @@ fn beam(conductors: Vec<Conductor>, section: Option<Extent>, sources: Vec<Source
         steps_per_element: 20.0,
         max_steps: 10_000,
         path_points: 0,
+        max_passes: 50,
     }
 }
 
 fn from(position: [f64; 3], direction: [f64; 3], voltage: f64) -> Source {
-    Source { start: Start::Point(position), direction: Some(direction), voltage }
+    Source { start: Start::Point(position), direction: Some(direction), voltage, emission: Emission::Particles }
+}
+
+/// From the sides at s = 0.
+fn cathode(rays: u8, voltage: f64, emission: Emission) -> Source {
+    Source { start: Start::Surface { set: "cathode".into(), rays }, direction: None, voltage, emission }
 }
 
 fn fly(m: &Model, i: &BeamInput) -> Vec<Track> {
@@ -62,8 +73,8 @@ fn an_electron_falls_between_plates() {
     let c = SPEED_OF_LIGHT;
     for (m, section) in [(grid([4, 3], None, map), Some(Extent::Thickness(1.0))), (grid([4, 3], Some(0.01), map), None)] {
         for volts in [1e3, 5e5] {
-            let cathode = Source { start: Start::Surface("cathode".into()), direction: None, voltage: 0.0 };
-            let tracks = fly(&m, &beam(vec![at("low", 0.0), at("high", volts)], section, vec![cathode]));
+            let sent = cathode(1, 0.0, Emission::Particles);
+            let tracks = fly(&m, &beam(vec![at("low", 0.0), at("high", volts)], section, vec![sent]));
             assert_eq!(tracks.len(), 3);
             let a = ELEMENTARY_CHARGE * volts / (gap * ELECTRON_MASS);
             let time = c / a * ((1.0 + a * gap / (c * c)).powi(2) - 1.0).sqrt();
@@ -76,7 +87,7 @@ fn an_electron_falls_between_plates() {
             }
         }
         // Against the field it turns back, and lands where it came from.
-        let sent = Source { start: Start::Surface("cathode".into()), direction: None, voltage: 500.0 };
+        let sent = cathode(1, 500.0, Emission::Particles);
         for t in fly(&m, &beam(vec![at("low", 1000.0), at("high", 0.0)], section, vec![sent])) {
             assert_eq!(t.fate, Fate::Conductor(0));
             close(t.voltage, 500.0, 1e-3);
@@ -97,7 +108,12 @@ fn a_surface_inside_the_field_sends_to_the_side_asked_for() {
     m.add_set("filament", Set { edges, ..Set::default() }).unwrap();
     let held = || vec![at("low", 100.0), at("middle", 0.0), at("high", 100.0)];
     for (way, plate, x) in [(-1.0, 0, 0.0), (1.0, 2, 0.01)] {
-        let sent = Source { start: Start::Surface("filament".into()), direction: Some([way, 0.0, 0.0]), voltage: 10.0 };
+        let sent = Source {
+            start: Start::Surface { set: "filament".into(), rays: 1 },
+            direction: Some([way, 0.0, 0.0]),
+            voltage: 10.0,
+            emission: Emission::Particles,
+        };
         let tracks = fly(&m, &beam(held(), Some(Extent::Thickness(1.0)), vec![sent]));
         assert_eq!(tracks.len(), 2);
         for t in &tracks {
@@ -225,7 +241,7 @@ fn a_flight_ends_on_what_is_in_its_way() {
     assert_eq!(t.fate, Fate::Dielectric(0));
     close(t.end[0], 0.005, 1e-6);
     // Nothing moves a particle at rest without a field.
-    let rest = Source { start: Start::Point([0.001, 0.002, 0.0]), direction: None, voltage: 0.0 };
+    let rest = Source { start: Start::Point([0.001, 0.002, 0.0]), direction: None, voltage: 0.0, emission: Emission::Particles };
     let t = &fly(&m, &beam(vec![at("low", 0.0), at("high", 0.0)], plane, vec![rest.clone()]))[0];
     assert!(matches!(t.fate, Fate::Still) && t.end == t.start, "{t:?}");
     // A magnetic field alone does not move it either: the force is u × B, zero at rest.
@@ -264,7 +280,8 @@ fn a_step_over_thin_elements_stays_in_the_mesh() {
 fn a_beam_that_cannot_fly_is_refused() {
     let m = grid([2, 2], None, |[s, t]| [0.01 * s, 0.01 * t]);
     let good = beam(vec![at("low", 0.0), at("high", 100.0)], Some(Extent::Thickness(1.0)), vec![from([0.002, 0.002, 0.0], [1.0, 0.0, 0.0], 10.0)]);
-    let source = |start, direction, voltage| BeamInput { sources: vec![Source { start, direction, voltage }], ..good.clone() };
+    let source =
+        |start, direction, voltage| BeamInput { sources: vec![Source { start, direction, voltage, emission: Emission::Particles }], ..good.clone() };
     let inside = || Start::Point([0.002, 0.002, 0.0]);
     let mut filled = good.clone();
     filled.field.dielectrics = vec![Dielectric { set: "inner".into(), material: "Two".into() }];
@@ -276,8 +293,8 @@ fn a_beam_that_cannot_fly_is_refused() {
         source(Start::Point([0.02, 0.0, 0.0]), None, 0.0),
         source(Start::Point([f64::NAN; 3]), None, 0.0),
         source(Start::Point([0.002, 0.002, f64::NAN]), None, 0.0),
-        source(Start::Surface("none".into()), None, 0.0),
-        source(Start::Surface("inner".into()), None, 0.0),
+        source(Start::Surface { set: "none".into(), rays: 1 }, None, 0.0),
+        source(Start::Surface { set: "inner".into(), rays: 1 }, None, 0.0),
         BeamInput { sources: Vec::new(), ..good.clone() },
         BeamInput { particle: Particle { charge: 0.0, ..ELECTRON }, ..good.clone() },
         BeamInput { particle: Particle { mass: 0.0, ..ELECTRON }, ..good.clone() },
@@ -285,9 +302,101 @@ fn a_beam_that_cannot_fly_is_refused() {
         BeamInput { steps_per_element: 0.0, ..good.clone() },
         BeamInput { max_steps: 0, ..good.clone() },
         BeamInput { path_points: 1, ..good.clone() },
+        BeamInput { max_passes: 0, ..good.clone() },
+        BeamInput { sources: vec![cathode(0, 0.0, Emission::Particles)], ..good.clone() },
+        BeamInput { sources: vec![cathode(5, 0.0, Emission::Particles)], ..good.clone() },
+        BeamInput { sources: vec![cathode(1, 0.0, Emission::Current(0.0))], ..good.clone() },
+        BeamInput { sources: vec![cathode(1, 5.0, Emission::Limited)], ..good.clone() },
+        BeamInput { sources: vec![Source { emission: Emission::Limited, voltage: 0.0, ..good.sources[0].clone() }], ..good.clone() },
         BeamInput { path_points: MAX_PATH_POINTS + 1, ..good.clone() },
     ] {
         let e = solve_beam(&m, &i, &Limits::default()).unwrap_err();
         assert!(!matches!(e, Error::Internal(_)), "{i:?}: {e}");
     }
+}
+
+/// Child's law, A/m².
+fn child(volts: f64, gap: f64) -> f64 {
+    4.0 * VACUUM_PERMITTIVITY / 9.0 * (2.0 * ELEMENTARY_CHARGE / ELECTRON_MASS).sqrt() * volts.powf(1.5) / (gap * gap)
+}
+
+#[test]
+fn a_beams_charge_lowers_the_potential_between_plates() {
+    let (gap, height, depth, volts) = (0.01, 0.01, 0.02, 1000.0);
+    let map = |[s, t]: [f64; 2]| [gap * s, height * t];
+    let area = height * depth;
+    for (m, section, tolerance) in [(grid([12, 2], None, map), Some(Extent::Thickness(depth)), 1e-3), (grid([24, 2], Some(depth), map), None, 3e-3)] {
+        for share in [0.5, 0.95] {
+            let density = share * child(volts, gap);
+            let i = beam(vec![at("low", 0.0), at("high", volts)], section, vec![cathode(2, 0.0, Emission::Current(density * area))]);
+            let r = solve_beam(&m, &i, &Limits::default()).unwrap();
+            assert!(r.passes > 1 && r.passes < 12, "{}", r.passes);
+            close(r.tracks.iter().map(|t| t.current).sum(), density * area, 1e-12);
+            // The field at the cathode that makes the gap what it is.
+            let k = density / VACUUM_PERMITTIVITY * (ELECTRON_MASS / (2.0 * ELEMENTARY_CHARGE)).sqrt();
+            let place = |e: f64, v: f64| {
+                let w = (e * e + 4.0 * k * v.sqrt()).sqrt();
+                (w * w * w / 3.0 - e * e * w + 2.0 / 3.0 * e * e * e) / (4.0 * k * k)
+            };
+            let root = |mut low: f64, mut high: f64, above: &dyn Fn(f64) -> bool| {
+                for _ in 0..80 {
+                    let middle = 0.5 * (low + high);
+                    if above(middle) { high = middle } else { low = middle }
+                }
+                0.5 * (low + high)
+            };
+            // More field, more potential at a place, so less gap to a potential.
+            let e = root(0.0, volts / gap, &|e| place(e, volts) < gap);
+            for (n, v) in r.field.nodes.iter().zip(&r.field.potential) {
+                let x = m.node(*n).unwrap().xyz[0];
+                let want = root(0.0, volts, &|v| place(e, v) > x);
+                assert!((v - want).abs() < tolerance * volts, "{share} at {x}: {v} vs {want}");
+            }
+            // What is on the plates is the other way round what is between them.
+            let on: f64 = r.field.conductors.iter().map(|c| c.charge).sum();
+            let between: f64 = r.tracks.iter().map(|t| t.current * t.time).sum();
+            close(on, between, 1e-6);
+        }
+    }
+}
+
+/// One linear element between the plates has no potential for a beam's charge to lower, so its current cannot be checked;
+/// where there is one, a current too small to change a digit of it flies.
+#[test]
+fn a_beam_needs_a_potential_to_lower() {
+    let sent = |cells: [usize; 2], current: f64| {
+        let m = grid(cells, Some(1.0), |[s, t]| [0.01 * s, 0.01 * t]);
+        let i = beam(vec![at("low", 0.0), at("high", 1000.0)], None, vec![cathode(1, 0.0, Emission::Current(current))]);
+        solve_beam(&m, &i, &Limits::default())
+    };
+    let flood = 5.0 * child(1000.0, 0.01) * 0.01;
+    assert!(matches!(sent([1, 1], flood), Err(Error::Invalid(_))));
+    assert_eq!(sent([4, 2], 1e-60).unwrap().passes, 1);
+}
+
+#[test]
+fn a_cathode_gives_what_its_space_charge_lets_it() {
+    let volts = 1000.0;
+    let plates = grid([8, 2], None, |[s, t]| [0.01 * s, 0.01 * t]);
+    let limited = |section| beam(vec![at("low", 0.0), at("high", volts)], Some(section), vec![cathode(2, 0.0, Emission::Limited)]);
+    let sent = |r: &BeamResult| r.tracks.iter().map(|t| t.current).sum::<f64>();
+    let r = solve_beam(&plates, &limited(Extent::Thickness(0.02)), &Limits::default()).unwrap();
+    close(sent(&r), child(volts, 0.01) * 0.01 * 0.02, 1.5e-2);
+    assert!(r.passes < 12 && r.tracks.iter().all(|t| t.fate == Fate::Conductor(1)));
+
+    let (a, b, length) = (0.01, 0.02, 0.01);
+    let tube = grid([12, 2], None, |[s, t]| [radius(a, b, s), length * t]);
+    let r = solve_beam(&tube, &limited(Extent::Revolved), &Limits::default()).unwrap();
+    let u = (b / a).ln();
+    let beta = u - 0.4 * u * u + 11.0 / 120.0 * u.powi(3) - 47.0 / 3300.0 * u.powi(4);
+    // Child's density at the outer radius, over its area, but for the gap: 2πbL J b²/(b β)².
+    let want = child(volts, b) / (beta * beta) * 2.0 * PI * b * length;
+    close(sent(&r), want, 2e-2);
+
+    // Nothing leaves a cathode that the field holds its electrons to, and too much does not fly.
+    let held = beam(vec![at("low", 1000.0), at("high", 0.0)], Some(Extent::Thickness(1.0)), vec![cathode(1, 0.0, Emission::Limited)]);
+    assert_eq!(sent(&solve_beam(&plates, &held, &Limits::default()).unwrap()), 0.0);
+    let flood = Emission::Current(5.0 * child(volts, 0.01) * 0.01);
+    let flood = beam(vec![at("low", 0.0), at("high", volts)], Some(Extent::Thickness(1.0)), vec![cathode(2, 0.0, flood)]);
+    assert!(matches!(solve_beam(&plates, &flood, &Limits::default()), Err(Error::NotConverged(_))));
 }

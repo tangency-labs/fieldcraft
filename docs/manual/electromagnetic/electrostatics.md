@@ -82,7 +82,8 @@ dielectric's surface, where it jumps, neither side's.
 ## Limitations
 
 - No open boundary: mesh far enough out, or close the space with a grounded conductor.
-- No charge in the space or on a dielectric's surface, and so no space charge of a beam.
+- No charge in the space or on a dielectric's surface. A beam's is in
+  [`solve.charged_particles`](charged-particles.md).
 - Dielectrics are linear, isotropic and without loss; no current leaks through them.
 - The force on a conductor is not given.
 - Nothing is drawn: the reply has the field at the nodes asked for. Particles fly through it with

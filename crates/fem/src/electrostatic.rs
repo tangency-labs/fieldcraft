@@ -11,7 +11,8 @@ use crate::dense::{Matrix, inverse3};
 use crate::element::{ElementType, element_type};
 use crate::locate::{center, inside};
 use crate::plane::plane_type;
-use crate::quadrature::Rule;
+use crate::quadrature::{Rule, gauss_legendre};
+use crate::shape::Shape;
 use crate::{Error, Result};
 
 /// The field at an integration point.
@@ -105,19 +106,12 @@ impl<'a> Electrostatic<'a> {
         let mut xi = seed.unwrap_or_else(|| center(self.ty.kind));
         for _ in 0..NEWTON {
             let s = self.basis.eval(xi);
-            let (mut left, mut jacobian) = (local, [[0.0; 3]; 3]);
-            for ((n, d), x) in s.values().iter().zip(s.derivatives()).zip(self.xyz) {
-                for c in 0..3 {
-                    left[c] -= n * (x[c] - origin[c]);
-                    for a in 0..3 {
-                        jacobian[a][c] += d[a] * (x[c] - origin[c]);
-                    }
-                }
-            }
+            let at = s.values().iter().zip(self.xyz).fold([0.0; 3], |at, (n, x)| [0, 1, 2].map(|c| at[c] + n * (x[c] - origin[c])));
+            let mut left = [0, 1, 2].map(|c| local[c] - at[c]);
             if self.extent.is_some() {
-                (left[2], jacobian[2]) = (0.0, [0.0, 0.0, 1.0]);
+                left[2] = 0.0;
             }
-            let (inverse, _) = inverse3(&jacobian)?;
+            let (inverse, _) = inverse3(&self.jacobian(&s))?;
             let step = [0, 1, 2].map(|a| (0..3).map(|c| left[c] * inverse[c][a]).sum::<f64>());
             xi = [0, 1, 2].map(|a| xi[a] + step[a]);
             let moved = step.iter().map(|s| s.abs()).fold(0.0, f64::max);
@@ -170,21 +164,75 @@ impl<'a> Electrostatic<'a> {
         (a, normal)
     }
 
-    /// The normal in space of side `side` at its middle, into the element (not of unit length): the gradient there of
-    /// the distance from the reference element's side, so that it is right on a warped or curved side too.
-    pub fn normal_of(&self, side: usize) -> Option<[f64; 3]> {
-        let middle = self.middle_of(side, 0.0)?;
+    /// The shape functions at natural coordinates: the shares of a charge there that the nodes get.
+    pub fn shares(&self, xi: [f64; 3]) -> Vec<f64> {
+        self.basis.eval(xi).values().to_vec()
+    }
+
+    /// `rays` Gauss points a direction, 1 to 4, on side `side`; none for a side the element lacks.
+    pub fn side_points(&self, side: usize, rays: u8) -> Vec<SidePoint> {
         let sides = if self.extent.is_some() { self.ty.kind.edges() } else { self.ty.kind.faces() };
-        let (_, normal) = self.reference_side(sides.get(side)?);
+        let corners: Vec<[f64; 3]> = sides
+            .get(side)
+            .into_iter()
+            .flat_map(|s| s.iter())
+            .filter(|k| **k < self.ty.corners)
+            .filter_map(|k| self.basis.nodes().get(*k).copied())
+            .collect();
+        let from = |a: [f64; 3], b: [f64; 3]| [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        // The reference element's sides are straight, flat, and triangles or parallelograms.
+        let (first, across, rule): ([f64; 3], [[f64; 3]; 2], Vec<([f64; 2], f64)>) = match (corners.as_slice(), self.extent) {
+            ([a, b], Some(_)) => {
+                (*a, [from(*a, *b), [0.0; 3]], gauss_legendre(usize::from(rays)).iter().map(|(x, w)| ([0.5 + 0.5 * x, 0.0], 0.5 * w)).collect())
+            }
+            ([a, b, c], None) => {
+                let rule = if rays <= 1 { Rule::TriCentroid } else { Rule::TriConical(rays) };
+                (*a, [from(*a, *b), from(*a, *c)], rule.points().iter().map(|p| ([p.xi[0], p.xi[1]], p.weight)).collect())
+            }
+            ([a, b, _, d], None) => {
+                let points = Rule::Quad(rays).points();
+                (*a, [from(*a, *b), from(*a, *d)], points.iter().map(|p| ([0.5 + 0.5 * p.xi[0], 0.5 + 0.5 * p.xi[1]], 0.25 * p.weight)).collect())
+            }
+            _ => ([0.0; 3], [[0.0; 3]; 2], Vec::new()),
+        };
+        let deep = self.place(center(self.ty.kind));
+        let mean = |of: &[[f64; 3]]| of.iter().fold([0.0; 3], |m, x| [0, 1, 2].map(|c| m[c] + x[c] / of.len() as f64));
+        let others: Vec<[f64; 3]> = self.basis.nodes().iter().take(self.ty.corners).filter(|x| !corners.contains(x)).copied().collect();
+        let (middle, opposite) = (mean(&corners), mean(&others));
+        rule.into_iter()
+            .map(|([r, s], weight)| {
+                let xi = [0, 1, 2].map(|c| first[c] + r * across[0][c] + s * across[1][c]);
+                let jacobian = self.jacobian(&self.basis.eval(xi));
+                let along = |d: [f64; 3]| [0, 1, 2].map(|c| (0..3).map(|a| d[a] * jacobian[a][c]).sum::<f64>());
+                let on = self.place(xi);
+                let normal = match self.extent {
+                    Some(_) => cross(along(across[0]), [0.0, 0.0, 1.0]),
+                    None => cross(along(across[0]), along(across[1])),
+                };
+                let size = normal.iter().map(|n| n * n).sum::<f64>().sqrt();
+                let inwards = from(on, deep).iter().zip(normal).map(|(x, n)| x * n).sum::<f64>().signum() / size;
+                // Straight across, or to the corner opposite where that is outside.
+                let straight = [0, 1, 2].map(|c| opposite[c] + xi[c] - middle[c]);
+                let far = if inside(self.ty.kind, straight, EDGE) { straight } else { opposite };
+                SidePoint { xi, far, normal: normal.map(|n| n * inwards), area: size * weight * self.extent.map_or(1.0, |e| e.at(on)) }
+            })
+            .collect()
+    }
+
+    /// Natural coordinates moved a share `inwards` of the way to the element's middle.
+    pub fn deeper(&self, xi: [f64; 3], inwards: f64) -> [f64; 3] {
         let deep = center(self.ty.kind);
-        let inwards = (0..3).map(|a| normal[a] * (deep[a] - middle[a])).sum::<f64>().signum();
-        // Relative to the first node, as in `locate`.
+        [0, 1, 2].map(|c| xi[c] + inwards * (deep[c] - xi[c]))
+    }
+
+    /// The rows are the position's derivatives by each natural coordinate; a 2D element's third is z's.
+    fn jacobian(&self, s: &Shape) -> [[f64; 3]; 3] {
+        // From the first node, so that a small element far from the origin keeps its digits.
         let origin = self.xyz.first().copied().unwrap_or_default();
-        let s = self.basis.eval(middle);
         let mut jacobian = [[0.0; 3]; 3];
         for (d, x) in s.derivatives().iter().zip(self.xyz) {
-            for a in 0..3 {
-                for c in 0..3 {
+            for c in 0..3 {
+                for a in 0..3 {
                     jacobian[a][c] += d[a] * (x[c] - origin[c]);
                 }
             }
@@ -192,22 +240,24 @@ impl<'a> Electrostatic<'a> {
         if self.extent.is_some() {
             jacobian[2] = [0.0, 0.0, 1.0];
         }
-        let (inverse, _) = inverse3(&jacobian)?;
-        Some([0, 1, 2].map(|c| inwards * (0..3).map(|a| inverse[c][a] * normal[a]).sum::<f64>()))
-    }
-
-    /// The natural coordinates of the middle of side `side`, moved into the element by a share `inwards`
-    /// of the way to its own middle.
-    pub fn middle_of(&self, side: usize, inwards: f64) -> Option<[f64; 3]> {
-        let sides = if self.extent.is_some() { self.ty.kind.edges() } else { self.ty.kind.faces() };
-        let corners: Vec<[f64; 3]> =
-            sides.get(side)?.iter().filter(|k| **k < self.ty.corners).filter_map(|k| self.basis.nodes().get(*k).copied()).collect();
-        let share = 1.0 / corners.len() as f64;
-        let middle = corners.iter().fold([0.0; 3], |m, x| [0, 1, 2].map(|c| m[c] + share * x[c]));
-        let deep = center(self.ty.kind);
-        Some([0, 1, 2].map(|c| middle[c] + inwards * (deep[c] - middle[c])))
+        jacobian
     }
 }
+
+/// A point of an element's side.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SidePoint {
+    pub xi: [f64; 3],
+    /// The natural coordinates across the element from it.
+    pub far: [f64; 3],
+    /// Of unit length, into the element.
+    pub normal: [f64; 3],
+    /// The point's share of the side's area; of a section's edge, of what it sweeps.
+    pub area: f64,
+}
+
+/// How far outside the reference element rounding may put a point of its side.
+const EDGE: f64 = 1e-9; // unit-factors: a tolerance of natural coordinates, not a conversion
 
 /// Most of Newton's iterations for a point, and how far outside the reference element they may go.
 const NEWTON: usize = 32;
@@ -266,10 +316,33 @@ mod tests {
             let ([x, y, _], (value, field)) = (e.place(inner), e.at(inner, &v).unwrap());
             assert!((value - (5.0 - 2.0 * x + 3.0 * y)).abs() < 1e-12 && (field[0] - 2.0).abs() < 1e-12 && (field[1] + 3.0).abs() < 1e-12);
             for side in 0..4 {
-                let at = e.middle_of(side, 1e-6).unwrap();
-                assert!(inside(kind, at, 0.0) && e.sides_at(at, 1e-5) == [side], "{kind:?} {side}: {at:?}");
+                for p in e.side_points(side, 2) {
+                    let at = e.deeper(p.xi, 1e-6);
+                    assert!(inside(kind, at, 0.0) && e.sides_at(at, 1e-5) == [side], "{kind:?} {side}: {at:?}");
+                    let (on, in_) = (e.place(p.xi), e.place(at));
+                    assert!((0..3).map(|c| (in_[c] - on[c]) * p.normal[c]).sum::<f64>() > 0.0);
+                    assert!(inside(kind, p.far, 1e-9) && !e.sides_at(p.far, 1e-5).contains(&side), "{kind:?} {side}: {:?}", p.far);
+                }
             }
-            assert_eq!(e.middle_of(9, 0.0), None);
+            assert!(e.side_points(9, 1).is_empty());
+        }
+    }
+
+    /// The normals of a closed surface add up to nothing over its area, and a cone's side has π(r + R)s.
+    #[test]
+    fn sides_have_their_area() {
+        for rays in 1..=4 {
+            let e = Electrostatic::new(ElementKind::Tet4, &TET, None).unwrap();
+            let all: Vec<SidePoint> = (0..4).flat_map(|s| e.side_points(s, rays)).collect();
+            for c in 0..3 {
+                assert!(all.iter().map(|p| p.normal[c] * p.area).sum::<f64>().abs() < 1e-12, "{rays}");
+            }
+            // The face at z = 0.
+            let flat: f64 = all.iter().filter(|p| p.normal[2] > 1.0 - 1e-12).map(|p| p.area).sum();
+            assert!((flat - 1.0).abs() < 1e-12, "{flat}");
+            let cone = Electrostatic::new(ElementKind::Quad4, &QUAD, Some(Extent::Revolved)).unwrap();
+            let area: f64 = cone.side_points(0, rays).iter().map(|p| p.area).sum();
+            assert!((area - std::f64::consts::PI * 4.0 * 2.0f64.hypot(0.1)).abs() < 1e-12, "{area}");
         }
     }
 
@@ -282,14 +355,12 @@ mod tests {
         for (kind, lift) in lifts {
             let xyz: Vec<[f64; 3]> = Basis::of(kind).nodes().iter().map(|[r, s, t]| [*r, *s, t + lift(*r, *s)]).collect();
             let e = Electrostatic::new(kind, &xyz, None).unwrap();
-            let side = (0..6).find(|i| e.middle_of(*i, 0.0).unwrap()[2] == -1.0).unwrap();
-            let n = e.normal_of(side).unwrap();
+            let n = (0..6).flat_map(|i| e.side_points(i, 1)).find(|p| p.xi[2] == -1.0).unwrap().normal;
             assert!(n[2] > 0.0 && n[0].abs() < 1e-12 * n[2] && n[1].abs() < 1e-12 * n[2], "{kind:?}: {n:?}");
-            assert_eq!(e.normal_of(6), None);
         }
         let e = Electrostatic::new(ElementKind::Quad4, &QUAD, Some(Extent::Revolved)).unwrap();
         // The edge from (1, 0) to (3, 0.1) runs along (2, 0.1).
-        let n = e.normal_of(0).unwrap();
+        let n = e.side_points(0, 1)[0].normal;
         assert!(n[1] > 0.0 && n[2] == 0.0 && (2.0 * n[0] + 0.1 * n[1]).abs() < 1e-12, "{n:?}");
     }
 

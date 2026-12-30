@@ -9,8 +9,8 @@ ion source.
 | **Command** | `solve.charged_particles` |
 | **Step procedure** | none: it takes the mesh of the space between the conductors, and stores nothing |
 | **Solver** | `crates/solver` (CPU, f64) |
-| **Method** | the field of [`solve.electrostatic`](electrostatics.md); Boris's leapfrog, relativistic; closed-form fields of thin coils |
-| **Verified by** | `crates/solver/tests/beam.rs`: the fall between plates at 1 kV and 500 kV, the circle in a magnetic field, the cylindrical deflector, the focal length and turn of a thin magnetic lens; `crates/solver/src/coils.rs`: a coil's field against the Biot–Savart sum |
+| **Method** | the field of [`solve.electrostatic`](electrostatics.md); Boris's leapfrog, relativistic; closed-form fields of thin coils; space charge by flying the beam and solving the field in turn |
+| **Verified by** | `crates/solver/tests/beam.rs`: the fall between plates at 1 kV and 500 kV, the circle in a magnetic field, the cylindrical deflector, the focal length and turn of a thin magnetic lens, the potential of a beam between plates, Child's law between plates and Langmuir and Blodgett's between cylinders; `crates/solver/src/coils.rs`: a coil's field against the Biot–Savart sum |
 
 ## Synopsis
 
@@ -29,7 +29,9 @@ Electrons from rest at one plate to another 10 mm away at 2 kV:
 ]
 ```
 
-Both land on the anode with 2000 V. A `magnetic_field` of `[0, 0, "50 mT"]` keeps them from it.
+Both land on the anode with 2000 V. A `magnetic_field` of `[0, 0, "50 mT"]` keeps them from it. With
+`"sources": [{"set": "Cathode", "space_charge_limited": true}]` the reply's `source_currents` has the most
+current that the cathode can give.
 
 ## Parameters
 
@@ -45,11 +47,18 @@ Both land on the anode with 2000 V. A `magnetic_field` of `[0, 0, "50 mT"]` keep
 | `steps_per_element` | 1 to 1000 | 20 | the least steps to cross an element |
 | `max_steps` | up to 1000000 | 100000 | the most steps of a flight |
 | `path_points` | 0, or 2 to 1000 | 0 | the most points of each path in the reply |
+| `max_passes` | 1 to 1000 | 50 | the most turns of solving the field and flying a beam with a current |
 | `max_dofs`, `max_factor_entries`, `threads` | | | as for `solve.static` |
 
 A source has a `position`, for one particle, or a `set`, for one from the middle of each of its faces (edges
 of a section). `direction` is where it starts to, straight off the surface when left out, and `voltage` the
-fall that would give it its speed, 0 when left out. At most 10000 particles fly.
+fall that would give it its speed, 0 when left out. `rays` (1 to 4) sends that many a direction from each
+face or edge. At most 10000 particles fly.
+
+A source with a `current` is a steady beam: its particles are rays that share the current by the area each
+stands for, and their charge acts on the field. With `space_charge_limited` in its place, a surface sends,
+at rest, as much as its own space charge lets it, as a hot cathode does. In a plane section the current is
+that of the `thickness`, and of 1 m when that is left out; in an axisymmetric one that of the whole turn.
 
 In a section the particles still move in space. Through an axisymmetric one, Y is the axis: a position off
 the XY plane, a skew direction and a coil that is not on the axis are all right. Through a plane one the
@@ -61,7 +70,8 @@ pushes it, `flying` one that used all its steps, and `lost` one whose next eleme
 distorted mesh.
 
 The reply gives for each particle its `start`, `end`, `time`, `velocity`, kinetic energy as a `voltage`, and
-`path`; for each set that particles `landed` on, their count and mean voltage; and `energy_error`.
+`path`; for each set that particles `landed` on, their count, `current` and mean voltage; the `source_currents`, in
+the order of `sources`; the `passes`; and `energy_error`.
 
 **Read `energy_error`.** What a particle gains is its charge times the potential it falls through, whatever
 its path. The number is the largest difference over all flights, as a share of the energy. When it is
@@ -85,12 +95,29 @@ at the conductor is no larger than that.
 The electric field is −∇φ inside each element, which jumps from one to the next by the field's own error:
 quadratic elements (`quad8`, `tet10`, `hex20`) are far better here than linear ones.
 
+**Space charge.** A ray of current I leaves the charge I Δt at the middle of each step, shared among the
+element's nodes by their shape functions. The rays are flown and the field solved with their charge in turn
+(Herrmannsfeldt 1988), until no potential changes by more than 10⁻⁴ of the larger of the conductors' potential span and
+the largest voltage of a source that carries current (a tracer's voltage does not count). A beam that the field
+cannot carry never settles, and is refused; so is one whose charge has no free potential to move (a mesh of plates alone).
+
+A space-charge-limited surface follows Child's law in the element next to it (Child 1911; Langmuir 1913):
+J = (4ε₀/9) √(2|q|/m) U^{3/2}/δ², with U the potential across the element, less its beam's share, and δ the
+element's depth. The potential near the surface goes as the 4/3 power of the distance, which quadratic
+elements follow much better: on 4 elements between plates they give the current to about 0.5 %, linear ones
+to 3 %.
+
 A coil is a thin loop, whose field in vacuum is known in closed form (Jackson 1999, §5.5; Simpson et al.
 2001). A thick winding is several loops.
 
 ## Limitations
 
-- No space charge: the beam does not push itself apart, and a cathode's current is not limited by it.
+- The magnetic field of the beam itself is left out. It pulls a beam together by v²/c² of what the space
+  charge pushes it apart: 4 % for electrons at 10 kV, 30 % at 100 kV.
+- A space-charge-limited surface sends its particles at rest, by the law for a flat cathode and slow
+  particles in the element next to it: keep that element small beside the cathode's radius. The heat of the
+  cathode (its spread of speeds, and the current it can give at most) is not in it.
+- A ray with a current must land: one that is held in the field for ever is refused.
 - The magnetic field is that of coils in vacuum: no iron, no pole pieces, and no field from
   `solve.magnetostatic`.
 - The fields are steady.
@@ -103,14 +130,18 @@ A coil is a thin loop, whose field in vacuum is known in closed form (Jackson 19
 | File | Contents |
 |---|---|
 | `crates/engine/src/cmd/beam.rs` | `CHARGED_PARTICLES` spec, `run` |
-| `crates/solver/src/beam.rs` | `solve_beam`, `BeamInput`, `Source`, `Track`, `Fate` |
+| `crates/solver/src/beam.rs` | `solve_beam`, `BeamInput`, `Source`, `Emission`, `Track`, `Fate` |
 | `crates/solver/src/coils.rs` | `Coil`, its field |
-| `crates/fem/src/electrostatic.rs` | `Electrostatic::locate`, `at` |
+| `crates/fem/src/electrostatic.rs` | `Electrostatic::locate`, `at`, `shares`, `side_points` |
 
 ## References
 
 - J. P. Boris. *Relativistic plasma simulation: optimization of a hybrid code.* Proc. 4th Conf. Numerical Simulation of Plasmas, 3–67, 1970.
 - C. K. Birdsall, A. B. Langdon. *Plasma Physics via Computer Simulation.* Adam Hilger, 1991.
 - J. D. Jackson. *Classical Electrodynamics.* 3rd ed., Wiley, 1999.
+- W. B. Herrmannsfeldt. *EGUN: An Electron Optics and Gun Design Program.* SLAC-331, 1988.
+- C. D. Child. *Discharge from hot CaO.* Phys. Rev. (Series I) 32:492–511, 1911.
+- I. Langmuir. *The effect of space charge and residual gases on thermionic currents in high vacuum.* Phys. Rev. 2:450–486, 1913.
+- I. Langmuir, K. B. Blodgett. *Currents limited by space charge between coaxial cylinders.* Phys. Rev. 22:347–356, 1923.
 - H. Busch. *Berechnung der Bahn von Kathodenstrahlen im axialsymmetrischen elektromagnetischen Felde.* Ann. Phys. 386:974–993, 1926.
 - J. Simpson, J. Lane, C. Immer, R. Youngquist. *Simple Analytic Expressions for the Magnetic Field of a Circular Current Loop.* NASA/TM-2013-217919, 2001.

@@ -2,8 +2,8 @@
 //! electron gun, a cathode-ray tube, a column of lenses.
 //!
 //! The electric field is the solved one ([`crate::electrostatic`]), −∇φ in the element a particle is in; the
-//! magnetic one a uniform field and that of thin coils in vacuum ([`crate::coils`]). Every particle flies on
-//! its own: the beam's own charge and the particles' radiation are left out.
+//! magnetic one a uniform field and that of thin coils in vacuum ([`crate::coils`]). The beam's own magnetic
+//! field and the particles' radiation are left out.
 //!
 //! **The motion.** d(γv)/dt = (q/m)(E + v × B), by the leapfrog of J. P. Boris (*Relativistic plasma
 //! simulation: optimization of a hybrid code*, Proc. 4th Conf. Num. Sim. Plasmas, 1970, 3–67; C. K. Birdsall,
@@ -22,9 +22,28 @@
 //!
 //! **Its error.** The kinetic energy a particle gains is q times the potential it falls through, whatever its path
 //! and the magnetic field: the difference is each flight's `energy_error`.
+//!
+//! **Space charge.** A source with a current sends a steady beam, each particle standing for a ray of its
+//! current I. A step of time Δt leaves the charge I Δt where the ray is in the middle of it, shared among the
+//! element's nodes by their shape functions. The rays are flown and the field solved with their charge in
+//! turn until the potential stands still (W. B. Herrmannsfeldt, *EGUN: an electron optics and gun design
+//! program*, SLAC-331, 1988).
+//!
+//! A cathode with more electrons than the field takes away gives as many as bring that field to 0 at its
+//! surface. Close to it, at a distance δ where the potential is U above its own, that is the current density
+//! between plates (C. D. Child, Phys. Rev. (Ser. I) 32:492–511, 1911; I. Langmuir, Phys. Rev. 2:450–486, 1913)
+//!
+//! J = (4ε₀/9) √(2|q|/m) U^{3/2}/δ².
+//!
+//! δ is the depth of the element at the surface. U is itself less by the beam's charge, by an amount in
+//! proportion to the current. So each ray's current is the root of that equation with U = U₀ − (J/J′) D,
+//! U₀ without the beam and D what the charge of the last currents J′ takes: taking U as it is would swing
+//! ever wider on a fine mesh.
+
+use std::collections::BTreeMap;
 
 use fieldcraft_fem::electrostatic::Electrostatic;
-use fieldcraft_model::{Extent, Model, SPEED_OF_LIGHT};
+use fieldcraft_model::{Extent, Model, SPEED_OF_LIGHT, VACUUM_PERMITTIVITY};
 use fieldcraft_parallel as parallel;
 
 use crate::coils::Coil;
@@ -61,6 +80,11 @@ const OFF_SURFACE: f64 = 1e-6; // unit-factors: a share of an element, not a con
 const JUMPS: usize = 8;
 const HALVINGS: usize = 40;
 
+/// How little the potential changes, as a share of what the beam falls through, once charge and field agree.
+const SETTLED: f64 = 1e-4;
+/// Most turns of flying the rays and solving their field.
+pub const MAX_PASSES: usize = 1000;
+
 /// Flights between two looks at whether the job is cancelled.
 const ROUND: usize = 64;
 
@@ -77,8 +101,19 @@ pub struct Particle {
 pub enum Start {
     /// One at a point, m.
     Point([f64; 3]),
-    /// One at the middle of each face, or edge of a section, of a set.
-    Surface(String),
+    /// From each face, or edge of a section, of a set: `rays` a direction, 1 to 4, at its Gauss points.
+    Surface { set: String, rays: u8 },
+}
+
+/// The current of a source.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Emission {
+    /// Single particles, without a charge that counts.
+    Particles,
+    /// A, over the whole source: evenly over a surface.
+    Current(f64),
+    /// As much as the space charge lets from a surface, at rest.
+    Limited,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -88,6 +123,7 @@ pub struct Source {
     pub direction: Option<[f64; 3]>,
     /// The potential that would give the particle its speed from rest, V, not negative.
     pub voltage: f64,
+    pub emission: Emission,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -104,6 +140,8 @@ pub struct BeamInput {
     pub max_steps: usize,
     /// Most points of each path that are kept; none when 0.
     pub path_points: usize,
+    /// Most turns of flying the rays and solving their field.
+    pub max_passes: usize,
 }
 
 /// How a flight ended.
@@ -139,6 +177,10 @@ pub struct Track {
     /// most the conductors differ by.
     pub energy_error: f64,
     pub steps: usize,
+    /// The index of its source.
+    pub source: usize,
+    /// The current it stands for, A.
+    pub current: f64,
     /// From the start to the end, at most the points asked for.
     pub path: Vec<[f64; 3]>,
 }
@@ -148,6 +190,8 @@ pub struct BeamResult {
     pub field: ElectrostaticResult,
     /// The sources' in order, a surface's by the element and the side.
     pub tracks: Vec<Track>,
+    /// Turns of flying the rays and solving their field; 1 without a current.
+    pub passes: usize,
 }
 
 /// What a particle has at a time: u = γv.
@@ -158,6 +202,24 @@ struct State {
     time: f64,
     cell: usize,
     xi: [f64; 3],
+    /// Where it was in the middle of its last step.
+    middle: (usize, [f64; 3]),
+}
+
+/// A ray and what is known of its current.
+#[derive(Debug, Clone, Copy)]
+struct Ray {
+    start: State,
+    source: usize,
+    supply: Supply,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Supply {
+    /// A.
+    Given(f64),
+    /// By Child's law: I = `perveance` U^{3/2} with U the potential from the surface to a point off it.
+    Limited { perveance: f64, on: [f64; 3], off: [f64; 3] },
 }
 
 /// What is at a point.
@@ -177,9 +239,9 @@ struct Space<'a> {
     input: &'a BeamInput,
     extent: Option<Extent>,
     /// The elements at each node.
-    around: Vec<Vec<usize>>,
+    around: &'a [Vec<usize>],
     /// The conductor each element is of.
-    inside: Vec<Option<usize>>,
+    inside: &'a [Option<usize>],
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -369,19 +431,20 @@ impl Space<'_> {
     /// A step of `time`: what is at its end, and the state there if it is in vacuum.
     fn step(&self, s: &State, time: f64) -> Result<(Where, State)> {
         let along = |u: [f64; 3]| 0.5 * time / gamma(u);
-        let middle = plus(s.x, along(s.u), s.u);
-        let (cell, xi, far) = match self.drift(s.x, middle, (s.cell, s.xi))? {
+        let at = plus(s.x, along(s.u), s.u);
+        let (cell, xi, far) = match self.drift(s.x, at, (s.cell, s.xi))? {
             Where::Free(cell, xi) => (cell, xi, false),
             Where::Far(cell, xi) => (cell, xi, true),
             other => return Ok((other, *s)),
         };
-        let (_, e) = self.electric(middle, cell, xi)?;
-        let u = self.input.particle.push(s.u, e, self.magnetic(middle), time);
-        let x = plus(middle, along(u), u);
-        let found = self.drift(middle, x, (cell, xi))?;
+        let (_, e) = self.electric(at, cell, xi)?;
+        let u = self.input.particle.push(s.u, e, self.magnetic(at), time);
+        let x = plus(at, along(u), u);
+        let middle = (cell, xi);
+        let found = self.drift(at, x, (cell, xi))?;
         Ok(match found {
-            Where::Free(cell, xi) => (if far { Where::Far(cell, xi) } else { found }, State { x, u, time: s.time + time, cell, xi }),
-            Where::Far(cell, xi) => (found, State { x, u, time: s.time + time, cell, xi }),
+            Where::Free(cell, xi) => (if far { Where::Far(cell, xi) } else { found }, State { x, u, time: s.time + time, cell, xi, middle }),
+            Where::Far(cell, xi) => (found, State { x, u, time: s.time + time, cell, xi, middle }),
             other => (other, *s),
         })
     }
@@ -418,7 +481,20 @@ impl Space<'_> {
         Ok(if self.exit(s)? == Fate::Conductor(met) { None } else { Some(met) })
     }
 
-    fn fly(&self, start: State, fall: f64) -> Result<Track> {
+    /// The flight of a ray, and the charge at each node of a beam of 1 A along it where it has a current.
+    fn fly(&self, ray: &Ray, current: f64, fall: f64) -> Result<(Track, BTreeMap<usize, f64>)> {
+        let start = ray.start;
+        let mut charge = BTreeMap::new();
+        let mut leave = |from: &State, to: &State| -> Result<()> {
+            if current > 0.0 {
+                let (cell, xi) = to.middle;
+                let held = (to.time - from.time) * self.input.particle.charge.signum();
+                for (n, share) in self.nodes(cell).iter().zip(self.kernel(cell)?.shares(xi)) {
+                    *charge.entry(*n).or_insert(0.0) += held * share;
+                }
+            }
+            Ok(())
+        };
         let particle = self.input.particle;
         let (first, _) = self.electric(start.x, start.cell, start.xi)?;
         let mut path = Path::new(self.input.path_points, start.x);
@@ -456,6 +532,7 @@ impl Space<'_> {
                 break Fate::Conductor(i);
             }
             if let (Where::Free(..) | Where::Far(..), to) = next {
+                leave(&s, &to)?;
                 s = to;
                 path.add(s.x);
                 continue;
@@ -478,6 +555,7 @@ impl Space<'_> {
             if longest.is_finite() {
                 continue;
             }
+            leave(&s, &last)?;
             let moved = last.cell != s.cell;
             s = last;
             break match end {
@@ -500,7 +578,13 @@ impl Space<'_> {
         let fallen = particle.charge.signum() * (first - last);
         let scale = voltage.max(fall);
         let g = gamma(s.u);
-        Ok(Track {
+        if current > 0.0 && matches!(fate, Fate::Flying | Fate::Still | Fate::Lost) {
+            return Err(Error::NotConverged(format!(
+                "a ray of source {} does not leave the mesh, so its charge would grow for ever: give it more steps, or a field that carries it away",
+                ray.source + 1
+            )));
+        }
+        let track = Track {
             start: start.x,
             end: s.x,
             fate,
@@ -509,55 +593,75 @@ impl Space<'_> {
             voltage,
             energy_error: if scale > 0.0 { (gained - fallen).abs() / scale } else { 0.0 },
             steps,
+            source: ray.source,
+            current,
             path: path.end(s.x),
-        })
+        };
+        Ok((track, charge))
     }
 
-    /// The states that the sources give.
-    fn starts(&self, model: &Model) -> Result<Vec<State>> {
-        let mut out = Vec::new();
-        for (i, source) in self.input.sources.iter().enumerate() {
-            let speed = self.input.particle.speed(source.voltage);
+    /// The potential from a surface to a point off it that draws the particle.
+    fn draw(&self, cell: usize, on: [f64; 3], off: [f64; 3], potential: &[f64]) -> f64 {
+        let own = self.solved.mesh.cells.get(cell).map(|c| c.of(potential)).unwrap_or_default();
+        let at = |xi| self.kernel(cell).map_or(0.0, |k| k.shares(xi).iter().zip(&own).map(|(n, v)| n * v).sum::<f64>());
+        -self.input.particle.charge.signum() * (at(off) - at(on))
+    }
+
+    /// The rays that the sources give.
+    fn rays(&self, model: &Model) -> Result<Vec<Ray>> {
+        let Particle { charge, mass } = self.input.particle;
+        let mut out: Vec<Ray> = Vec::new();
+        for (source, given) in self.input.sources.iter().enumerate() {
+            let speed = self.input.particle.speed(given.voltage);
             let state = |x, cell, xi, off: Option<[f64; 3]>| -> Result<State> {
-                let u = match source.direction.or(off) {
+                let u = match given.direction.or(off) {
                     Some(d) if size(d) > 0.0 && size(d).is_finite() => d.map(|x| speed * x / size(d)),
                     _ if speed == 0.0 => [0.0; 3],
-                    _ => return Err(Error::Invalid(format!("source {} has a voltage and no direction", i + 1))),
+                    _ => return Err(Error::Invalid(format!("source {} has a voltage and no direction", source + 1))),
                 };
                 if u.iter().any(|c| !c.is_finite()) {
-                    return Err(Error::Invalid(format!("source {} gives a momentum that is out of range: lower its voltage", i + 1)));
+                    return Err(Error::Invalid(format!("source {} gives a momentum that is out of range: lower its voltage", source + 1)));
                 }
-                Ok(State { x, u, time: 0.0, cell, xi })
+                Ok(State { x, u, time: 0.0, cell, xi, middle: (cell, xi) })
             };
-            match &source.start {
+            match &given.start {
                 Start::Point(x) => {
                     // A section drops the third coordinate of a plane, so a NaN there would pass the lookup unseen.
                     if x.iter().any(|c| !c.is_finite()) {
-                        return Err(Error::Invalid(format!("source {} starts at a point that is not finite", i + 1)));
+                        return Err(Error::Invalid(format!("source {} starts at a point that is not finite", source + 1)));
                     }
-                    let at = self.section(*x);
-                    let mut found = None;
-                    for cell in 0..self.solved.mesh.cells.len() {
-                        if let Some(xi) = self.kernel(cell)?.locate(at, None, IN)
-                            && matches!(self.holds(cell, xi), Where::Free(..))
-                        {
-                            found = Some((cell, xi));
-                            break;
-                        }
-                    }
-                    let (cell, xi) = found.ok_or_else(|| Error::Invalid(format!("source {} is not in the vacuum that is meshed", i + 1)))?;
-                    out.push(state(*x, cell, xi, None)?);
+                    let (cell, xi) =
+                        self.holder(*x)?.ok_or_else(|| Error::Invalid(format!("source {} is not in the vacuum that is meshed", source + 1)))?;
+                    let current = if let Emission::Current(i) = given.emission { i } else { 0.0 };
+                    out.push(Ray { start: state(*x, cell, xi, None)?, source, supply: Supply::Given(current) });
                 }
-                Start::Surface(set) => {
-                    let sides = self.surface(model, set, source.direction)?;
-                    for (cell, side) in sides {
+                Start::Surface { set, rays } => {
+                    let mut own = Vec::new();
+                    for (cell, side) in self.surface(model, set, given.direction)? {
                         let kernel = self.kernel(cell)?;
-                        let place = |inwards: f64| kernel.middle_of(side, inwards).map(|xi| (xi, kernel.place(xi)));
-                        let (Some((xi, x)), Some(inwards)) = (place(OFF_SURFACE), kernel.normal_of(side)) else { continue };
-                        out.push(state(x, cell, xi, Some(inwards))?);
-                        if out.len() > MAX_PARTICLES {
+                        own.extend(kernel.side_points(side, *rays).into_iter().map(|p| (cell, p)));
+                        if own.len() + out.len() > MAX_PARTICLES {
                             return Err(Error::Limit(format!("the sources give more than {MAX_PARTICLES} particles")));
                         }
+                    }
+                    let area: f64 = own.iter().map(|(_, p)| p.area).sum();
+                    // A prescribed current is spread over the area: a source with none (an axis's edges) has no share to give.
+                    if matches!(given.emission, Emission::Current(_)) && !(area > 0.0 && area.is_finite()) {
+                        return Err(Error::Invalid(format!("source {} has a current but no area to spread it over", source + 1)));
+                    }
+                    for (cell, p) in own {
+                        let kernel = self.kernel(cell)?;
+                        let xi = kernel.deeper(p.xi, OFF_SURFACE);
+                        let supply = match given.emission {
+                            Emission::Particles => Supply::Given(0.0),
+                            Emission::Current(i) => Supply::Given(i * p.area / area),
+                            Emission::Limited => {
+                                let depth = dot(plus(kernel.place(p.far), -1.0, kernel.place(p.xi)), p.normal);
+                                let perveance = 4.0 * VACUUM_PERMITTIVITY / 9.0 * (2.0 * charge.abs() / mass).sqrt() * p.area / (depth * depth);
+                                Supply::Limited { perveance, on: p.xi, off: p.far }
+                            }
+                        };
+                        out.push(Ray { start: state(kernel.place(xi), cell, xi, Some(p.normal))?, source, supply });
                     }
                 }
             }
@@ -566,6 +670,19 @@ impl Space<'_> {
             }
         }
         Ok(out)
+    }
+
+    /// The first element in vacuum that has a point.
+    fn holder(&self, x: [f64; 3]) -> Result<Option<(usize, [f64; 3])>> {
+        let at = self.section(x);
+        for cell in 0..self.solved.mesh.cells.len() {
+            if let Some(xi) = self.kernel(cell)?.locate(at, None, IN)
+                && matches!(self.holds(cell, xi), Where::Free(..))
+            {
+                return Ok(Some((cell, xi)));
+            }
+        }
+        Ok(None)
     }
 
     /// The sides of a set, each of an element in vacuum that has it: of the two beside an electrode inside the field, the
@@ -596,7 +713,7 @@ impl Space<'_> {
             let mut chosen = beside.first().copied();
             if let Some(d) = direction {
                 for (cell, side) in beside {
-                    if self.kernel(cell)?.normal_of(side).is_some_and(|n| dot(n, d) > 0.0) {
+                    if self.kernel(cell)?.side_points(side, 1).first().is_some_and(|p| dot(p.normal, d) > 0.0) {
                         chosen = Some((cell, side));
                         break;
                     }
@@ -672,6 +789,19 @@ fn check(input: &BeamInput) -> Result<()> {
             return Err(Error::Invalid(format!("the direction of source {} must not be 0", i + 1)));
         }
     }
+    for (i, s) in input.sources.iter().enumerate() {
+        let wrong = match (s.emission, &s.start) {
+            (Emission::Current(current), _) if !(current.is_finite() && current > 0.0) => "a current must be positive: the particle has the sign",
+            (Emission::Limited, Start::Point(_)) => "only a surface emits what the space charge lets it",
+            (Emission::Limited, _) if s.voltage != 0.0 => "what the space charge limits starts at rest: it has no voltage",
+            (_, Start::Surface { rays, .. }) if !(1..=4).contains(rays) => "a face or edge has 1 to 4 rays a direction",
+            _ => continue,
+        };
+        return Err(Error::Invalid(format!("source {}: {wrong}", i + 1)));
+    }
+    if !(1..=MAX_PASSES).contains(&input.max_passes) {
+        return Err(Error::Limit(format!("a beam takes 1 to {MAX_PASSES} passes, got {}", input.max_passes)));
+    }
     if input.coils.len() > MAX_COILS {
         return Err(Error::Limit(format!("a beam has at most {MAX_COILS} coils")));
     }
@@ -690,11 +820,42 @@ fn check(input: &BeamInput) -> Result<()> {
     Ok(())
 }
 
+/// The current of a ray by Child's law, from the potential `free` that draws it without the beam and the
+/// `taken` one that the beam's charge takes at the current `last`.
+fn limited(perveance: f64, free: f64, taken: f64, last: f64) -> f64 {
+    let most = perveance * free.max(0.0) * free.max(0.0).sqrt();
+    if last <= 0.0 || taken <= 0.0 {
+        return most;
+    }
+    // The left side rises with the current and the right one falls: one root.
+    let (mut low, mut high) = (0.0, most);
+    for _ in 0..HALVINGS {
+        let middle = 0.5 * (low + high);
+        let left = (free - middle / last * taken).max(0.0);
+        if middle > perveance * left * left.sqrt() { high = middle } else { low = middle }
+    }
+    0.5 * (low + high)
+}
+
+/// The charge at the nodes of rays of these currents.
+fn total(nodes: usize, currents: &[f64], charges: &[BTreeMap<usize, f64>]) -> Vec<f64> {
+    let mut out = vec![0.0; nodes];
+    for (current, charge) in currents.iter().zip(charges) {
+        for (n, q) in charge {
+            if let Some(x) = out.get_mut(*n) {
+                *x += current * q;
+            }
+        }
+    }
+    out
+}
+
 /// The field, and the particles' flights through it (the module docs).
 pub fn solve_beam(model: &Model, input: &BeamInput, limits: &Limits) -> Result<BeamResult> {
     check(input)?;
-    let solved = solve_on_mesh(model, &input.field, limits)?;
-    let mut around = vec![Vec::new(); solved.mesh.labels.len()];
+    let mut solved = solve_on_mesh(model, &input.field, limits)?;
+    let nodes = solved.mesh.labels.len();
+    let mut around = vec![Vec::new(); nodes];
     for (i, cell) in solved.mesh.cells.iter().enumerate() {
         for n in &cell.nodes {
             if let Some(a) = around.get_mut(*n) {
@@ -710,29 +871,101 @@ pub fn solve_beam(model: &Model, input: &BeamInput, limits: &Limits) -> Result<B
             }
         }
     }
-    let space = Space { solved: &solved, input, extent: input.field.section, around, inside };
-    let starts = space.starts(model)?;
-    if starts.len().saturating_mul(input.path_points) > MAX_PATH_POINTS {
-        return Err(Error::Limit(format!(
-            "{} paths of {} points are more than {MAX_PATH_POINTS}: keep fewer points",
-            starts.len(),
-            input.path_points
-        )));
+    fn space<'a>(solved: &'a Solved, input: &'a BeamInput, around: &'a [Vec<usize>], inside: &'a [Option<usize>]) -> Space<'a> {
+        Space { solved, input, extent: input.field.section, around, inside }
+    }
+    let rays = space(&solved, input, &around, &inside).rays(model)?;
+    if rays.len().saturating_mul(input.path_points) > MAX_PATH_POINTS {
+        return Err(Error::Limit(format!("{} paths of {} points are more than {MAX_PATH_POINTS}: keep fewer points", rays.len(), input.path_points)));
     }
     let potentials = || solved.result.conductors.iter().map(|c| c.potential);
     let fall = potentials().fold(f64::NEG_INFINITY, f64::max) - potentials().fold(f64::INFINITY, f64::min);
-    let mut tracks = Vec::with_capacity(starts.len());
+    // What draws each ray that the space charge limits.
+    let draws = |solved: &Solved, potential: &[f64]| -> Vec<f64> {
+        let space = space(solved, input, &around, &inside);
+        let draw = |r: &Ray| if let Supply::Limited { on, off, .. } = r.supply { space.draw(r.start.cell, on, off, potential) } else { 0.0 };
+        rays.iter().map(draw).collect()
+    };
+    let free = draws(&solved, &solved.result.potential);
+    let supplied = |taken: &[f64], last: &[f64]| -> Vec<f64> {
+        let known = |v: &[f64], i: usize| v.get(i).copied().unwrap_or(0.0);
+        let supply = |(i, r): (usize, &Ray)| match r.supply {
+            Supply::Given(current) => current,
+            Supply::Limited { perveance, .. } => limited(perveance, known(&free, i), known(taken, i), known(last, i)),
+        };
+        rays.iter().enumerate().map(supply).collect()
+    };
+    let mut currents = supplied(&[], &[]);
+    let some_limited = rays.iter().any(|r| matches!(r.supply, Supply::Limited { .. }));
+    // A tracer (particles only, no current) deposits no charge, so its voltage does not set the tolerance.
+    let scale = input.sources.iter().filter(|s| !matches!(s.emission, Emission::Particles)).map(|s| s.voltage).fold(fall, f64::max);
     // The workers report and are cancelled for this command, as its own thread is.
     let progress = fieldcraft_model::progress::current();
-    for round in parallel::blocks(starts.len(), ROUND) {
-        fieldcraft_model::progress::check()?;
-        let batch = starts.get(round).unwrap_or_default();
-        let flown = parallel::map_grained(batch.len(), 1, |i| {
-            let start = batch.get(i).ok_or_else(|| Error::Internal("a particle's index".into()))?;
-            fieldcraft_model::progress::scoped(progress.clone(), || space.fly(*start, fall))
-        });
-        tracks.extend(flown.into_iter().collect::<Result<Vec<Track>>>()?);
+    for pass in 1..=input.max_passes {
+        let mut tracks = Vec::with_capacity(rays.len());
+        let mut charges = Vec::with_capacity(rays.len());
+        let space = space(&solved, input, &around, &inside);
+        for round in parallel::blocks(rays.len(), ROUND) {
+            fieldcraft_model::progress::check()?;
+            let batch: Vec<(&Ray, f64)> = rays.iter().zip(currents.iter().copied()).skip(round.start).take(round.len()).collect();
+            let progress = progress.clone();
+            let flown = parallel::map_grained(batch.len(), 1, |i| {
+                let (ray, current) = batch.get(i).ok_or_else(|| Error::Internal("a particle's index".into()))?;
+                fieldcraft_model::progress::scoped(progress.clone(), || space.fly(ray, *current, fall))
+            });
+            for flight in flown {
+                let (track, charge) = flight?;
+                tracks.push(track);
+                charges.push(charge);
+            }
+        }
+        if currents.iter().all(|c| *c == 0.0) {
+            return Ok(BeamResult { field: solved.result, tracks, passes: pass });
+        }
+        let mut charge = total(nodes, &currents, &charges);
+        let (mut conductors, mut potential) = solved.with_charge(&input.field, &charge)?;
+        if some_limited {
+            let left = draws(&solved, &potential);
+            let taken: Vec<f64> = free.iter().zip(&left).map(|(f, l)| f - l).collect();
+            currents = supplied(&taken, &currents);
+            charge = total(nodes, &currents, &charges);
+            (conductors, potential) = solved.with_charge(&input.field, &charge)?;
+        }
+        let moved = potential.iter().zip(&solved.result.potential).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+        // With no free potential (a mesh between prescribed plates alone) a charge moves nothing, so no pass could ever
+        // correct the current: refuse it rather than accept it unchecked. In another mesh one too small to move any is fine.
+        if solved.result.stats.equations == 0 && moved == 0.0 && charge.iter().any(|q| *q != 0.0) {
+            return Err(Error::Invalid(
+                "the beam's charge moves no potential: the mesh has no free potential to carry it (mesh the vacuum between the plates)".into(),
+            ));
+        }
+        if !potential.iter().all(|p| p.is_finite()) {
+            return Err(Error::Invalid("the beam's potential is not finite: its current is out of range".into()));
+        }
+        solved.settle(&input.field, conductors, potential, &charge)?;
+        if moved <= SETTLED * scale {
+            for (track, current) in tracks.iter_mut().zip(&currents) {
+                track.current = *current;
+            }
+            return Ok(BeamResult { field: solved.result, tracks, passes: pass });
+        }
     }
-    drop(space);
-    Ok(BeamResult { field: solved.result, tracks })
+    Err(Error::NotConverged(format!(
+        "the beam's charge and field do not agree after {} passes: the current is likely more than the field carries away",
+        input.max_passes
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Child's law as it is without a beam's charge, and its root with it.
+    #[test]
+    fn a_limited_current_is_the_laws_root() {
+        assert_eq!(limited(2.0, 4.0, 0.0, 0.0), 16.0);
+        assert_eq!(limited(2.0, -4.0, 0.0, 0.0), 0.0);
+        let i = limited(2.0, 4.0, 1.5, 3.0);
+        assert!((i - 2.0 * (4.0 - i / 3.0 * 1.5f64).powf(1.5)).abs() < 1e-9 * i, "{i}");
+    }
 }

@@ -4383,12 +4383,19 @@ pub const SOLVE_CHARGED_PARTICLES: &[Field] = &[
         &[
             vector("position", "Position", D::Length, XYZ).help("Where one particle starts; or give a set.").hint("on the set"),
             reference("set", "Surface", C::Set)
-                .help("Faces, or edges of a section, that each send a particle from their middle; or give a position.")
+                .help("Faces, or edges of a section, that send particles; or give a position.")
                 .hint("at the position"),
             vector("direction", "Direction", D::None, XYZ).help("Where it starts to; straight off a surface when empty.").hint("off the surface"),
             positive("voltage", "Voltage", D::Of(Quantity::ElectricPotential))
                 .help("The potential that would give the particle the speed it starts with.")
                 .def("0"),
+            int("rays", "Rays", 1, 4).help("Particles a direction from each face or edge; 2 or more for a smooth beam.").hint("1"),
+            above_zero("current", "Current", D::Of(Quantity::ElectricCurrent))
+                .help("The current of a steady beam, whose space charge then acts on the field.")
+                .hint("single particles"),
+            flag("space_charge_limited", "Space-charge limited")
+                .help("A surface that sends, at rest, as much current as its space charge lets it: a hot cathode.")
+                .def("false"),
         ],
     )
     .help("Where the particles come from.")
@@ -4412,6 +4419,7 @@ pub const SOLVE_CHARGED_PARTICLES: &[Field] = &[
     above_zero("steps_per_element", "Steps per element", D::None).help("The least steps a particle takes to cross an element, 1 to 1000.").def("20"),
     int("max_steps", "Max steps", 1, 1_000_000).help("Cap on the steps of each flight.").def("100000"),
     int("path_points", "Path points", 0, 1000).help("Most points of each path that the reply gives; none at 0.").def("0"),
+    int("max_passes", "Max passes", 1, 1000).help("Cap on the turns of solving the field and flying a beam with a current.").def("50"),
     MAX_DOFS,
     MAX_FACTOR,
     THREADS,

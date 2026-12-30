@@ -323,8 +323,10 @@ fn assemble(mesh: &Mesh, extent: Option<Extent>, layout: &DofLayout, graph: &Nod
     Ok(matrix)
 }
 
-/// The conductors' potentials and charges from what is known of each.
-fn conductors(input: &ElectrostaticInput, capacitance: &[Vec<f64>]) -> Result<Vec<ConductorState>> {
+/// The conductors' potentials and charges from what is known of each and the charges `drawn` on them, all
+/// at 0 V, by what is between them.
+fn conductors(input: &ElectrostaticInput, capacitance: &[Vec<f64>], drawn: &[f64]) -> Result<Vec<ConductorState>> {
+    let drawn = |i: usize| drawn.get(i).copied().unwrap_or(0.0);
     let c = |i: usize, j: usize| capacitance.get(i).and_then(|r| r.get(j)).copied().unwrap_or(0.0);
     let mut potential: Vec<f64> = input.conductors.iter().map(|c| if let Held::Potential(v) = c.held { v } else { 0.0 }).collect();
     let floating: Vec<(usize, f64)> =
@@ -336,7 +338,8 @@ fn conductors(input: &ElectrostaticInput, capacitance: &[Vec<f64>]) -> Result<Ve
                 a.add(i, j, c(*p, *q));
             }
         }
-        let mut b: Vec<f64> = floating.iter().map(|(i, q)| q - potential.iter().enumerate().map(|(j, v)| c(*i, j) * v).sum::<f64>()).collect();
+        let mut b: Vec<f64> =
+            floating.iter().map(|(i, q)| q - drawn(*i) - potential.iter().enumerate().map(|(j, v)| c(*i, j) * v).sum::<f64>()).collect();
         let factor = Cholesky::new(&a).map_err(|_| {
             Error::Singular("a conductor given by its charge has no field to one whose potential is known, so its own is undetermined".into())
         })?;
@@ -354,7 +357,7 @@ fn conductors(input: &ElectrostaticInput, capacitance: &[Vec<f64>]) -> Result<Ve
         .map(|(i, own)| {
             let charge = match own.held {
                 Held::Charge(q) => q,
-                Held::Potential(_) => potential.iter().enumerate().map(|(j, v)| c(i, j) * v).sum(),
+                Held::Potential(_) => drawn(i) + potential.iter().enumerate().map(|(j, v)| c(i, j) * v).sum::<f64>(),
             };
             ConductorState { potential: potential.get(i).copied().unwrap_or(0.0), charge }
         })
@@ -412,6 +415,48 @@ pub(crate) struct Solved {
     /// The conductor each node is on.
     pub(crate) on: Vec<Option<usize>>,
     pub(crate) result: ElectrostaticResult,
+    matrix: Csr,
+    equations: Reduction,
+    /// None where every node is on a conductor.
+    factor: Option<Factor>,
+    /// The potential of each conductor at 1 V.
+    units: Vec<Vec<f64>>,
+}
+
+impl Solved {
+    /// The conductors and the potential with `charge` at the nodes, C.
+    pub(crate) fn with_charge(&mut self, input: &ElectrostaticInput, charge: &[f64]) -> Result<(Vec<ConductorState>, Vec<f64>)> {
+        self.equations.set_values(&vec![0.0; charge.len()])?;
+        let mut q = self.equations.rhs(charge, &self.matrix);
+        if let Some(factor) = &self.factor {
+            factor.solve(&mut q)?;
+        }
+        let own = self.equations.expand(&q, true);
+        // What a charge draws to a conductor at 0 V is its unit potential there (Green's reciprocity).
+        let drawn: Vec<f64> = self.units.iter().map(|u| -u.iter().zip(charge).map(|(u, c)| u * c).sum::<f64>()).collect();
+        let conductors = conductors(input, &self.result.capacitance, &drawn)?;
+        let potential = superposed(own, &conductors, &self.units);
+        Ok((conductors, potential))
+    }
+
+    /// Take those conductors and that potential as the result.
+    pub(crate) fn settle(&mut self, input: &ElectrostaticInput, conductors: Vec<ConductorState>, potential: Vec<f64>, charge: &[f64]) -> Result<()> {
+        let (field, mut dielectrics) = fields(&self.mesh, input, &potential)?;
+        let held: f64 = conductors.iter().map(|c| c.potential * c.charge).sum();
+        let r = &mut self.result;
+        r.energy = 0.5 * (held + potential.iter().zip(charge).map(|(p, c)| p * c).sum::<f64>());
+        r.vacuum = dielectrics.pop().flatten();
+        (r.field, r.dielectrics, r.conductors, r.potential) = (field, dielectrics, conductors, potential);
+        Ok(())
+    }
+}
+
+/// `own` and each conductor's potential field.
+fn superposed(mut own: Vec<f64>, conductors: &[ConductorState], units: &[Vec<f64>]) -> Vec<f64> {
+    for (c, unit) in conductors.iter().zip(units) {
+        own.iter_mut().zip(unit).for_each(|(p, u)| *p += c.potential * u);
+    }
+    own
 }
 
 pub(crate) fn solve_on_mesh(model: &Model, input: &ElectrostaticInput, limits: &Limits) -> Result<Solved> {
@@ -491,11 +536,8 @@ pub(crate) fn solve_on_mesh(model: &Model, input: &ElectrostaticInput, limits: &
             *c = 0.5 * (*c + raw.get(j).and_then(|r| r.get(i)).copied().unwrap_or(0.0));
         }
     }
-    let conductors = conductors(input, &capacitance)?;
-    let mut potential = vec![0.0; mesh.labels.len()];
-    for (c, unit) in conductors.iter().zip(&units) {
-        potential.iter_mut().zip(unit).for_each(|(p, u)| *p += c.potential * u);
-    }
+    let conductors = conductors(input, &capacitance, &[])?;
+    let potential = superposed(vec![0.0; mesh.labels.len()], &conductors, &units);
     let (field, mut dielectrics) = fields(&mesh, input, &potential)?;
     // The field energy is the sum of the media's, so adding a common potential cannot change it (the
     // conductors' Σ φ Q would cancel a large common potential against round-off).
@@ -514,5 +556,5 @@ pub(crate) fn solve_on_mesh(model: &Model, input: &ElectrostaticInput, limits: &
     let stats =
         Stats { dofs: mesh.labels.len(), equations: equations.neq(), factor_entries: factor.as_ref().map_or(0, Factor::entries), lanczos_vectors: 0 };
     let result = ElectrostaticResult { nodes: mesh.labels.clone(), potential, field, energy, conductors, capacitance, dielectrics, vacuum, stats };
-    Ok(Solved { mesh, on, result })
+    Ok(Solved { mesh, on, result, matrix, equations, factor, units })
 }

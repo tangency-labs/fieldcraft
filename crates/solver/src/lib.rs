@@ -65,7 +65,7 @@ pub use analysis::{
     ElementStress, FrequencyOptions, FrequencyResult, Location, MassKind, Mode, PointResult, StaticResult, Stats, StepResult, solve_frequency,
     solve_static,
 };
-pub use beam::{BeamInput, BeamResult, Fate, Particle, Source, Start, Track, solve_beam};
+pub use beam::{BeamInput, BeamResult, Emission, Fate, Particle, Source, Start, Track, solve_beam};
 pub use buckle::{Buckling, BucklingResult, solve_buckle};
 pub use cavity::{CavityMode, CavityResult, solve_cavity};
 pub use coils::Coil;
