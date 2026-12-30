@@ -1079,6 +1079,181 @@ fn body_sets_resolve_only_the_bodys_own_dimension_on_mixed_meshes() {
     assert_eq!(m.resolve_set("sheet_edge").unwrap().elements, vec![5]);
 }
 
+fn expanding(reference_temperature: f64, expansion: Option<f64>) -> Option<Thermal> {
+    let conductivity = Some(Directional::Isotropic(50.0));
+    Some(Thermal { conductivity, expansion: expansion.map(Directional::Isotropic), reference_temperature, ..Thermal::default() })
+}
+
+/// The bar with a material of its own on each half, `Steel` on element 1 and `Own` on element 2.
+fn of_two_materials(steel: Option<Thermal>, own: Option<Thermal>) -> Model {
+    let mut m = defined();
+    let mat = m.material("Steel").unwrap().clone();
+    m.replace_material("Steel", Material { thermal: steel, ..mat.clone() }).unwrap();
+    m.add_material("Own", Material { thermal: own, ..mat }).unwrap();
+    m.remove_section("bar").unwrap();
+    for (label, material) in [(1, "Steel"), (2, "Own")] {
+        let name = format!("half{label}");
+        m.add_set(&name, Set { elements: vec![label], ..Set::default() }).unwrap();
+        let (kind, formulation) = (SectionKind::Solid {}, Formulation::default());
+        m.add_section(&name, Section { set: name.clone(), material: material.into(), kind, formulation, reference_point: None }).unwrap();
+    }
+    m
+}
+
+/// A step that warms `set` to `value`.
+fn warmed(m: &mut Model, set: &str, value: f64, procedure: Procedure) {
+    m.add_load("warm", Load::Temperature { target: Target::Set(set.into()), value }).unwrap();
+    let mut s = Step::new("Warm", procedure);
+    s.boundary_conditions.insert("clamp".into());
+    s.loads.insert("warm".into());
+    m.add_step(s, None).unwrap();
+}
+
+/// A beam that hangs on nothing of the bar, of a material warmed from another temperature: beams take no thermal strain.
+fn with_a_beam(m: &mut Model, thermal: Option<Thermal>) {
+    for (label, x) in [(901, 0.0), (902, 1.0)] {
+        m.set_node(label, [x, 50.0, 0.0]).unwrap();
+    }
+    m.set_element(900, ElementKind::Beam2, vec![901, 902]).unwrap();
+    m.add_set("beam", Set { elements: vec![900], ..Set::default() }).unwrap();
+    let mat = m.material("Steel").unwrap().clone();
+    m.add_material("Beam", Material { thermal, ..mat }).unwrap();
+    let kind = SectionKind::Beam { profile: BeamProfile::Circle { radius: 0.01 }, orientation: [0.0, 0.0, 1.0] };
+    let section = Section { set: "beam".into(), material: "Beam".into(), kind, formulation: Formulation::default(), reference_point: None };
+    m.add_section("beam", section).unwrap();
+}
+
+/// A model warmed from the 0 °C that a reference temperature left out means is told so, with every such material; not
+/// one with a temperature of its own, 0 °C included, without expansion, or in a step that heeds no temperatures.
+#[test]
+fn a_reference_temperature_left_out_is_named() {
+    let alpha = Some(1.2e-5);
+    let zero = Thermal::default().reference_temperature;
+    let left = |t: Option<Thermal>| t.map(|t| Thermal { reference_left_out: true, ..t });
+    let said = |m: &Model| m.check().iter().map(ToString::to_string).filter(|t| t.contains("no reference temperature was given")).collect::<Vec<_>>();
+    let of = |thermal: Option<Thermal>, procedure: Procedure| {
+        let mut m = of_two_materials(thermal, thermal);
+        warmed(&mut m, "all", 373.15, procedure);
+        m
+    };
+    let one = said(&of(left(expanding(zero, alpha)), Procedure::Static {}));
+    assert!(one.len() == 1 && one[0].starts_with("warning: materials: `Own`, `Steel`: no reference") && one[0].contains("built at 20 °C"), "{one:?}");
+    let mut fahrenheit = of(left(expanding(zero, alpha)), Procedure::Static {});
+    fahrenheit.set_display_units(Some(DisplaySystem::from_label("in-lbf-s-psi").unwrap()));
+    let shown = said(&fahrenheit);
+    assert!(shown[0].contains("32 °F") && shown[0].contains("68 °F") && !shown[0].contains("°C"), "{shown:?}");
+    let frequency = Procedure::Frequency { modes: 2, min_hz: None, max_hz: None };
+    for (thermal, procedure) in [
+        (expanding(zero, alpha), Procedure::Static {}),
+        (expanding(293.15, alpha), Procedure::Static {}),
+        (left(expanding(zero, None)), Procedure::Static {}),
+        (left(expanding(zero, alpha)), frequency),
+    ] {
+        assert_eq!(said(&of(thermal, procedure)), Vec::<String>::new());
+    }
+    // A beam takes no thermal strain, so what it leaves out is nothing to ask about.
+    let mut m = of(expanding(293.15, alpha), Procedure::Static {});
+    with_a_beam(&mut m, left(expanding(zero, alpha)));
+    assert_eq!(said(&m), Vec::<String>::new());
+}
+
+/// Two materials with different stress-free temperatures strain against each other at any one
+/// temperature: named, in the display unit, once temperatures strain the model; not when they
+/// agree, when only one of them expands, when the step heeds no temperatures, or when every node
+/// starts at a given temperature in a step that takes it.
+#[test]
+fn different_reference_temperatures_are_named() {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Start {
+        No,
+        Part,
+        All,
+    }
+    // The second material's reference temperature and expansion, the step the warm load acts in, and
+    // the nodes that start at 20 °C.
+    let named = |reference: f64, expansion: Option<f64>, step: Option<Procedure>, start: Start| {
+        let mut m = of_two_materials(expanding(293.15, Some(1.2e-5)), expanding(reference, expansion));
+        // A beam that no field reaches and no temperature strains stands beside it all.
+        with_a_beam(&mut m, expanding(400.0, Some(1.2e-5)));
+        if let Some(procedure) = step {
+            warmed(&mut m, "all", 293.15, procedure);
+        }
+        if start != Start::No {
+            let bar = m.nodes().keys().copied().filter(|n| *n < 900);
+            let values = bar.take(if start == Start::All { usize::MAX } else { 4 }).map(|n| (n, 293.15)).collect();
+            m.set_initial_field("start", InitialField::Temperature { values, source: String::new() }).unwrap();
+        }
+        m.check().iter().map(ToString::to_string).filter(|t| t.contains("reference temperatures")).collect::<Vec<_>>()
+    };
+    let (alpha, still) = (Some(1.2e-5), Procedure::Static {});
+    let nonlinear = Procedure::NonlinearStatic(NonlinearStatic::default());
+    let one = named(273.15, alpha, Some(still.clone()), Start::No);
+    assert_eq!(one.len(), 1, "{one:?}");
+    assert!(one[0].starts_with("warning: materials: `Own` (0 °C) and `Steel` (20 °C) have different"), "{one:?}");
+    // A field on some of the nodes, or in a step that leaves it out, takes nobody's place.
+    assert_eq!(named(273.15, alpha, Some(still.clone()), Start::Part), one);
+    assert_eq!(named(273.15, alpha, Some(nonlinear), Start::All), one);
+    // What the step warms counts: the far end alone is one material, and a nonlinear step that
+    // conducts heat warms the whole without a temperature load.
+    let differing = |edit: &dyn Fn(&mut Model)| {
+        let mut m = of_two_materials(expanding(293.15, alpha), expanding(273.15, alpha));
+        edit(&mut m);
+        m.check().iter().filter(|d| d.message.contains("reference temperatures")).count()
+    };
+    let warm = |set: &'static str| {
+        move |m: &mut Model| {
+            m.add_load("warm", Load::Temperature { target: Target::Set(set.into()), value: 293.15 }).unwrap();
+            m.set_load_active("Bend", "warm", true).unwrap();
+        }
+    };
+    assert_eq!((differing(&warm("all")), differing(&warm("end"))), (1, 0));
+    let conducting = |m: &mut Model| {
+        m.add_boundary_condition("hot", BoundaryCondition::Temperature { target: Target::Set("end".into()), value: 293.15 }).unwrap();
+        let mut s = Step::new("Heat", Procedure::NonlinearStatic(NonlinearStatic::default()));
+        s.boundary_conditions.extend(["clamp".to_string(), "hot".to_string()]);
+        m.add_step(s, None).unwrap();
+    };
+    assert_eq!(differing(&conducting), 1);
+    // A solid that does not expand strains nothing: it needs no starting temperature for the
+    // start of the two that do to stand in for their references.
+    let beside_an_inert_solid = |start: bool| {
+        let mut m = of_two_materials(expanding(293.15, alpha), expanding(273.15, alpha));
+        let first = m.element(1).unwrap().clone();
+        let mut nodes = Vec::new();
+        for (k, n) in first.nodes.iter().enumerate() {
+            let x = m.node(*n).unwrap().xyz;
+            let label = 800 + k as u32;
+            m.set_node(label, [x[0], x[1] + 100.0, x[2]]).unwrap();
+            nodes.push(label);
+        }
+        m.set_element(700, first.kind, nodes).unwrap();
+        m.add_set("inert", Set { elements: vec![700], ..Set::default() }).unwrap();
+        let mat = m.material("Steel").unwrap().clone();
+        m.add_material("Inert", Material { thermal: expanding(400.0, None), ..mat }).unwrap();
+        let (kind, formulation) = (SectionKind::Solid {}, Formulation::default());
+        m.add_section("inert", Section { set: "inert".into(), material: "Inert".into(), kind, formulation, reference_point: None }).unwrap();
+        warmed(&mut m, "all", 293.15, Procedure::Static {});
+        if start {
+            let bar = m.nodes().keys().copied().filter(|n| *n < 700);
+            let values = bar.map(|n| (n, 293.15)).collect();
+            m.set_initial_field("start", InitialField::Temperature { values, source: String::new() }).unwrap();
+        }
+        m.check().iter().filter(|d| d.message.contains("reference temperatures")).count()
+    };
+    assert_eq!((beside_an_inert_solid(false), beside_an_inert_solid(true)), (1, 0));
+    let frequency = Procedure::Frequency { modes: 2, min_hz: None, max_hz: None };
+    for (reference, expansion, step, start) in [
+        (293.15, alpha, Some(still.clone()), Start::No),
+        (273.15, None, Some(still.clone()), Start::No),
+        (273.15, Some(0.0), Some(still.clone()), Start::No),
+        (273.15, alpha, None, Start::No),
+        (273.15, alpha, Some(frequency), Start::No),
+        (273.15, alpha, Some(still), Start::All),
+    ] {
+        assert_eq!(named(reference, expansion, step.clone(), start), Vec::<String>::new(), "{reference} {expansion:?} {step:?}");
+    }
+}
+
 /// An implicit dynamic step: it needs mass, warns when nothing loads or moves the model, refuses
 /// a prescribed motion (its boundary conditions hold at zero), keeps the sets it names from being
 /// deleted and follows them when they are renamed.

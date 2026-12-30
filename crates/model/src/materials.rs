@@ -503,6 +503,10 @@ pub struct Thermal {
     /// The temperature at which thermal strain is zero (kelvin; 0 °C when left out).
     #[serde(default = "celsius_zero")]
     pub reference_temperature: f64,
+    /// The command that defined the material left the reference temperature out, so the 0 °C it has is nobody's
+    /// word: the check asks about it, and not about a 0 °C that was given.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reference_left_out: bool,
 }
 
 fn celsius_zero() -> f64 {
@@ -511,7 +515,7 @@ fn celsius_zero() -> f64 {
 
 impl Default for Thermal {
     fn default() -> Self {
-        Thermal { conductivity: None, specific_heat: None, expansion: None, reference_temperature: celsius_zero() }
+        Thermal { conductivity: None, specific_heat: None, expansion: None, reference_temperature: celsius_zero(), reference_left_out: false }
     }
 }
 

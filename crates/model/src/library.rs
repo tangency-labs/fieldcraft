@@ -367,6 +367,7 @@ impl Entry {
             specific_heat,
             expansion,
             reference_temperature,
+            reference_left_out: false,
         });
         let table = |p| self.curves.get(&p).map(|c| c.points.clone());
         let tables = TemperatureDependent {

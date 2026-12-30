@@ -31,6 +31,17 @@ fn fields<T: DeserializeOwned>(p: &Value, what: &str) -> Result<T> {
             "set: `stale` is set by a remesh, not by a command: leave it out, and defining the set again clears it".into(),
         ));
     }
+    // Whether a material's reference temperature was given is remembered, for the check to ask when it was not.
+    if what == "material"
+        && let Some(thermal) = obj.get_mut("thermal").and_then(Value::as_object_mut)
+    {
+        if thermal.contains_key("reference_left_out") {
+            return Err(EngineError::Params("material: `reference_left_out` is no parameter: leave `reference_temperature` out".into()));
+        }
+        if !thermal.contains_key("reference_temperature") {
+            thermal.insert("reference_left_out".into(), json!(true));
+        }
+    }
     serde_json::from_value(Value::Object(obj)).map_err(|e| EngineError::Params(format!("{what}: {e}")))
 }
 
@@ -1259,6 +1270,24 @@ pub(crate) mod tests {
 
     /// Only a remesh marks a set stale: the set commands refuse the mark, whatever it says, and
     /// an edit without it clears it (#1599).
+    /// A material defined without a reference temperature is remembered as such, also through a file, and one with 0 °C
+    /// given is not; the mark is no parameter.
+    #[test]
+    fn a_reference_temperature_left_out_is_remembered() {
+        let mut s = Session::default();
+        let expansion = json!({"expansion": 1.2e-5});
+        s.execute("model.material.create", &json!({"name": "Left", "thermal": expansion})).unwrap();
+        s.execute("model.material.create", &json!({"name": "Zero", "thermal": {"expansion": 1.2e-5, "reference_temperature": "0 degC"}})).unwrap();
+        let marks = |m: &fieldcraft_model::Model| ["Left", "Zero"].map(|n| m.material(n).unwrap().thermal.unwrap().reference_left_out);
+        assert_eq!(marks(&s.model), [true, false]);
+        let back: fieldcraft_model::Model = serde_json::from_value(serde_json::to_value(&s.model).unwrap()).unwrap();
+        assert_eq!(marks(&back), [true, false]);
+        s.execute("model.material.edit", &json!({"name": "Left", "thermal": {"expansion": 1.2e-5, "reference_temperature": 20}})).unwrap();
+        assert_eq!(marks(&s.model), [false, false]);
+        let e = s.execute("model.material.create", &json!({"name": "M", "thermal": {"expansion": 1e-5, "reference_left_out": false}})).unwrap_err();
+        assert!(e.to_string().contains("no parameter"), "{e}");
+    }
+
     #[test]
     fn a_command_cannot_mark_a_set_stale_or_keep_the_mark() {
         let mut s = Session::default();

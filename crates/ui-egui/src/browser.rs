@@ -439,6 +439,13 @@ impl Def {
             // The mark a remesh leaves, not a parameter: defining the set again clears it.
             o.remove("stale");
         }
+        // A reference temperature that was left out stays so in the form.
+        if self == Def::Material
+            && let Some(t) = params.get_mut("thermal").and_then(Value::as_object_mut)
+            && t.remove("reference_left_out").is_some()
+        {
+            t.remove("reference_temperature");
+        }
         // The model is in SI, the form in the display units: an edit that changes nothing must
         // give back the same values.
         let shown = fieldcraft_engine::units::shown_params(&command, &params, units).ok()?;
