@@ -4492,7 +4492,9 @@ pub const SOLVE_PROBE: &[Field] = &[
     points("at", "Points", D::Length, 10_000).help("Points to read at the nearest nodes."),
     int("mode", "Mode", 1, 1_000_000).help("The mode to read, for frequency and buckling steps."),
     int("frame", "Frame", 0, 1_000_000_000).help("The frame to read, for explicit and transient steps."),
-    flag("elements", "Element results").help("Also read element results (stresses) around the nodes."),
+    labels("elements", "Elements", LabelOf::Element)
+        .help("Elements to read by themselves: their own stresses, not averaged with their neighbours; for shells the bottom, middle and top.")
+        .hint("none"),
     points("points", "Fluid points", D::Length, 10_000).help("Points in the fluid to read."),
     list("forces", "Fluid walls", &PROBE_WALL, PROBE_WALLS).help("Walls whose fluid force histories to read."),
     list("heat", "Fluid walls (heat)", &PROBE_WALL, PROBE_WALLS).help("Walls whose heat histories to read."),
@@ -5482,6 +5484,37 @@ mod tests {
         let mut s = Session::default();
         let r = s.execute("model.units", &p).unwrap();
         assert_eq!(r["units"]["energy"], "J", "{r}");
+    }
+
+    /// The Probe form reads elements by their labels, as the command does (it offered a switch the
+    /// command refused), so a shell's underside can be read in the app.
+    #[test]
+    fn the_probe_form_reads_elements_by_label() {
+        let mut s = Session::default();
+        for (label, xyz) in [(1, [0, 0, 0]), (2, [1, 0, 0]), (3, [1, 1, 0]), (4, [0, 1, 0])] {
+            s.execute("mesh.node.add", &json!({"label": label, "xyz": xyz})).unwrap();
+        }
+        for (command, params) in [
+            ("mesh.element.add", json!({"label": 1, "kind": "quad4", "nodes": [1, 2, 3, 4]})),
+            ("model.set.create", json!({"name": "all", "elements": [1]})),
+            ("model.set.create", json!({"name": "root", "nodes": [1, 4]})),
+            ("model.set.create", json!({"name": "tip", "nodes": [2, 3]})),
+            ("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0}})),
+            ("model.section.create", json!({"name": "sheet", "set": "all", "material": "Steel", "kind": {"type": "shell", "thickness": 0.1}})),
+            ("model.boundary_condition.create", json!({"name": "fix", "type": "fixed", "target": {"set": "root"}})),
+            ("model.load.create", json!({"name": "turn", "type": "moment", "target": {"set": "tip"}, "vector": [0, 1, 0]})),
+            ("model.step.create", json!({"name": "Bend", "procedure": {"type": "static"}, "boundary_conditions": ["fix"], "loads": ["turn"]})),
+            ("solve.static", json!({"step": "Bend"})),
+        ] {
+            s.execute(command, &params).unwrap();
+        }
+        let typed = json!({"step": "Bend", "elements": [1]});
+        assert!(problems(SOLVE_PROBE, &typed).is_empty(), "{:?}", problems(SOLVE_PROBE, &typed));
+        assert!(!problems(SOLVE_PROBE, &json!({"step": "Bend", "elements": true})).is_empty());
+        let r = s.execute("solve.probe", &typed).unwrap();
+        let at = |face: &str| r["elements"][0][face][0][0].as_f64().unwrap();
+        // M / (b t² / 6), opposite on the two faces.
+        assert!((at("top").abs() - 600.0).abs() < 1e-6 && (at("top") + at("bottom")).abs() < 1e-6, "{r}");
     }
 
     /// A1-13: a picture of the viewport is saved from any workspace's View drop-down.

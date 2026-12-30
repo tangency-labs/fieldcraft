@@ -352,6 +352,9 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
         ui.add_space(4.0);
         let units = Some(app.session.units());
         match reply.command.as_str() {
+            "solve.probe" if reply.value["elements"].is_array() => {
+                value(ui, t, egui::Id::unique("fc_probe"), &with_shell_faces(&reply.value), 0);
+            }
             "deck.read" => {
                 kit::status_line(ui, &deck_read_notice(&reply.value), kit::StatusTone::Dim);
                 value(ui, t, egui::Id::unique("fc_deck_read"), &reply.value, 0);
@@ -1600,6 +1603,42 @@ fn finding(key: &str, item: &Value, length: &dyn Fn(f64) -> String, tolerance: f
     }
 }
 
+/// A probe's reply with its shell elements as one line per face, "17 bottom: 139.2 MPa", the largest
+/// von Mises stress on that face of the element, in place of the lists of every corner's stresses.
+/// Without shells the reply is as it came.
+fn with_shell_faces(v: &Value) -> Value {
+    let mises = |s: [f64; 6]| {
+        let [xx, yy, zz, xy, xz, yz] = s;
+        (0.5 * ((xx - yy).powi(2) + (yy - zz).powi(2) + (zz - xx).powi(2)) + 3.0 * (xy * xy + xz * xz + yz * yz)).sqrt()
+    };
+    let mut faces = Map::new();
+    let mut others = Vec::new();
+    for e in v["elements"].as_array().into_iter().flatten() {
+        let before = faces.len();
+        for face in ["top", "middle", "bottom"] {
+            // An explicit step's reply keeps the faces under `shell`.
+            let values = if e["shell"].is_object() { &e["shell"][face] } else { &e[face] };
+            let corners = values.as_array().into_iter().flatten().filter_map(|c| serde_json::from_value::<[f64; 6]>(c.clone()).ok());
+            if let Some(worst) = corners.map(mises).max_by(f64::total_cmp) {
+                let unit = v["units"][face].as_str().unwrap_or("");
+                faces.insert(format!("{} {face}", e["element"].as_u64().unwrap_or(0)), format!("{} {unit}", number(worst)).trim_end().into());
+            }
+        }
+        if faces.len() == before {
+            others.push(e.clone());
+        }
+    }
+    let mut out = v.clone();
+    if let (false, Some(o)) = (faces.is_empty(), out.as_object_mut()) {
+        o.remove("elements");
+        o.insert("largest_von_mises_per_face".into(), Value::Object(faces));
+        if !others.is_empty() {
+            o.insert("elements".into(), Value::Array(others));
+        }
+    }
+    out
+}
+
 /// A reply key as a row label, in sentence case: `shell_free_edges` → "Shell free edges".
 fn key_label(key: &str) -> String {
     let words = key.replace('_', " ");
@@ -1746,6 +1785,25 @@ mod tests {
         assert_eq!(lines[0].label, "Viscous number");
         assert_eq!(lines[1].note, "above a half");
         assert_eq!(lines[3].value, format!("{} ms", number(0.0018)));
+    }
+
+    /// A probed shell element is one line per face with its largest von Mises stress, so the underside
+    /// can be read beside the top; elements without faces, and a reply without any, stay as they are.
+    #[test]
+    fn a_probed_shell_shows_each_face() {
+        let corner = |xx: f64| [xx, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let (top, middle, bottom) = ([corner(-50.0), corner(-20.0)], [corner(50.0); 2], [corner(120.0), corner(150.0)]);
+        let shell = json!({"element": 17, "kind": "quad4", "top": top, "middle": middle, "bottom": bottom});
+        let brick = json!({"element": 3, "kind": "hex8", "points": []});
+        let units = json!({"top": "MPa", "middle": "MPa", "bottom": "MPa"});
+        let v = with_shell_faces(&json!({"step": "Pull", "elements": [shell, brick], "units": units.clone()}));
+        assert_eq!(v["largest_von_mises_per_face"], json!({"17 top": "50.00 MPa", "17 middle": "50.00 MPa", "17 bottom": "150.0 MPa"}));
+        assert_eq!(v["elements"], json!([brick]));
+        let explicit = json!({"element": 5, "kind": "quad4", "shell": {"top": [corner(-50.0)], "middle": [corner(0.0)], "bottom": [corner(60.0)]}});
+        let v = with_shell_faces(&json!({"step": "Drop", "elements": [explicit], "units": units}));
+        assert_eq!(v["largest_von_mises_per_face"]["5 bottom"], "60.00 MPa", "{v}");
+        let plain = json!({"step": "Pull", "elements": [brick]});
+        assert_eq!(with_shell_faces(&plain), plain);
     }
 
     /// Saving, writing a deck, undo and redo say what they did in one sentence, never the
