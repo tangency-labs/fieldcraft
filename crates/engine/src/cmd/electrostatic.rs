@@ -2,7 +2,7 @@
 //! ([`fieldcraft_solver::electrostatic`]).
 
 use fieldcraft_model::Extent;
-use fieldcraft_solver::{Conductor, Dielectric, DielectricState, ElectrostaticInput, Held, solve_electrostatic};
+use fieldcraft_solver::{Conductor, Dielectric, DielectricState, ElectrostaticInput, ElectrostaticResult, Held, solve_electrostatic};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -53,8 +53,8 @@ fn section(p: &Value) -> Result<Option<Extent>> {
     Ok(section)
 }
 
-fn run(s: &mut Session, p: &Value) -> Result<Value> {
-    let limits = limits(s, p)?;
+/// The field that `conductors`, `dielectrics`, `section`, `thickness` and `set` describe.
+pub(super) fn field(p: &Value) -> Result<ElectrostaticInput> {
     let conductors = req::<Vec<ConductorRow>>(p, "conductors")?
         .into_iter()
         .map(|c| match (c.potential, c.charge) {
@@ -68,7 +68,18 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         .into_iter()
         .map(|d| Dielectric { set: d.set, material: d.material })
         .collect();
-    let input = ElectrostaticInput { conductors, dielectrics, section: section(p)?, region: opt(p, "set")? };
+    Ok(ElectrostaticInput { conductors, dielectrics, section: section(p)?, region: opt(p, "set")? })
+}
+
+/// Each conductor's potential and charge.
+pub(super) fn states(input: &ElectrostaticInput, r: &ElectrostaticResult) -> Vec<Value> {
+    let both = input.conductors.iter().zip(&r.conductors);
+    both.map(|(c, state)| json!({"set": c.set, "potential": state.potential, "charge": state.charge})).collect()
+}
+
+fn run(s: &mut Session, p: &Value) -> Result<Value> {
+    let limits = limits(s, p)?;
+    let input = field(p)?;
     let nodes = match p.get("nodes") {
         None | Some(Value::Null) => Vec::new(),
         Some(_) => labels(p, "nodes", MAX_NODES)?,
@@ -82,12 +93,6 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
             Ok(json!({"node": n, "potential": r.potential.get(i), "field": r.field.get(i)}))
         })
         .collect::<Result<Vec<Value>>>()?;
-    let conductors: Vec<Value> = input
-        .conductors
-        .iter()
-        .zip(&r.conductors)
-        .map(|(c, state)| json!({"set": c.set, "potential": state.potential, "charge": state.charge}))
-        .collect();
     let largest = |d: &DielectricState| json!({"element": d.element, "value": d.largest_field});
     let dielectrics: Vec<Value> = input
         .dielectrics
@@ -104,7 +109,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         _ => Some(d),
     });
     Ok(json!({
-        "conductors": conductors,
+        "conductors": states(&input, &r),
         "capacitance": r.capacitance,
         "energy": r.energy,
         "max_field": strongest.map(largest),

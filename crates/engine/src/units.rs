@@ -726,6 +726,20 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     (
+        "solve.charged_particles",
+        &[
+            ("/conductors/*/potential", Dim::Of(Quantity::ElectricPotential)),
+            ("/conductors/*/charge", Dim::Of(Quantity::ElectricCharge)),
+            ("/landed/*/voltage", Dim::Of(Quantity::ElectricPotential)),
+            ("/particles/*/start", Dim::Length),
+            ("/particles/*/end", Dim::Length),
+            ("/particles/*/time", Dim::Time),
+            ("/particles/*/velocity", Dim::Velocity),
+            ("/particles/*/voltage", Dim::Of(Quantity::ElectricPotential)),
+            ("/particles/*/path", Dim::Length),
+        ],
+    ),
+    (
         "solve.magnetostatic",
         &[
             ("/max_b/value", Dim::Of(Quantity::MagneticFluxDensity)),

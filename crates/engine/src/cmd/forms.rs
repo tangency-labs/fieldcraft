@@ -2362,6 +2362,7 @@ const UNIT_OVERRIDES: &[Field] = &[
     text("heat_generation", "Heat generation").help("Shows and takes heat generation values in this unit.").hint("W/m³ in SI"),
     text("electrical_conductivity", "Electrical conductivity").help("Shows and takes electrical conductivity values in this unit.").hint("S/m in SI"),
     text("electrical_resistance", "Electrical resistance").help("Shows and takes electrical resistance values in this unit.").hint("Ω in SI"),
+    text("electric_current", "Electric current").help("Shows and takes electric current values in this unit.").hint("A in SI"),
     text("electric_current_density", "Electric current density")
         .help("Shows and takes electric current density values in this unit.")
         .hint("A/m² in SI"),
@@ -4327,38 +4328,90 @@ pub const SOLVE_FREQUENCY: &[Field] = &[
     int("max_iterations", "Max Lanczos vectors", 1, 3000).help("Cap on the Lanczos vectors.").hint("3000"),
     THREADS,
 ];
+const CONDUCTORS: Field = rows(
+    "conductors",
+    "Conductors",
+    &[
+        reference("set", "Set", C::Set).help("Faces, edges, nodes or elements, all at one potential.").req(),
+        num("potential", "Potential", D::Of(Quantity::ElectricPotential))
+            .help("The conductor's potential, 0 for the ground; or give its charge.")
+            .hint("from the charge"),
+        num("charge", "Charge", D::Of(Quantity::ElectricCharge))
+            .help("The total charge of a conductor that floats, 0 for one that is only insulated; or give its potential.")
+            .hint("from the potential"),
+    ],
+)
+.help("What holds the field; at least one has a potential.")
+.req();
+const DIELECTRICS: Field = rows(
+    "dielectrics",
+    "Dielectrics",
+    &[
+        reference("set", "Elements", C::Set).help("A set of elements.").req(),
+        reference("material", "Material", C::Material).help("A material with a relative permittivity.").req(),
+    ],
+)
+.help("What fills the space; every other element is vacuum.")
+.hint("vacuum");
+const FIELD_SECTION: Field = choice("section", "Mesh", &[("solid", "Solid"), ("plane", "Plane section"), ("axisymmetric", "Axisymmetric section")])
+    .help("Whether the solid elements are solved or the 2D ones, as a section of a deep body or one that revolves about the Y axis.")
+    .def("\"solid\"");
+const FIELD_THICKNESS: Field = above_zero("thickness", "Thickness", D::Length).help("The depth of a plane section.").hint("1 m");
+const FIELD_REGION: Field = reference("set", "Region", C::Set).help("The elements that are solved; every one when empty.").hint("every element");
 pub const SOLVE_ELECTROSTATIC: &[Field] = &[
-    rows(
-        "conductors",
-        "Conductors",
-        &[
-            reference("set", "Set", C::Set).help("Faces, edges, nodes or elements, all at one potential.").req(),
-            num("potential", "Potential", D::Of(Quantity::ElectricPotential))
-                .help("The conductor's potential, 0 for the ground; or give its charge.")
-                .hint("from the charge"),
-            num("charge", "Charge", D::Of(Quantity::ElectricCharge))
-                .help("The total charge of a conductor that floats, 0 for one that is only insulated; or give its potential.")
-                .hint("from the potential"),
-        ],
-    )
-    .help("What holds the field; at least one has a potential.")
-    .req(),
-    rows(
-        "dielectrics",
-        "Dielectrics",
-        &[
-            reference("set", "Elements", C::Set).help("A set of elements.").req(),
-            reference("material", "Material", C::Material).help("A material with a relative permittivity.").req(),
-        ],
-    )
-    .help("What fills the space; every other element is vacuum.")
-    .hint("vacuum"),
-    choice("section", "Mesh", &[("solid", "Solid"), ("plane", "Plane section"), ("axisymmetric", "Axisymmetric section")])
-        .help("Whether the solid elements are solved or the 2D ones, as a section of a deep body or one that revolves about the Y axis.")
-        .def("\"solid\""),
-    above_zero("thickness", "Thickness", D::Length).help("The depth of a plane section.").hint("1 m"),
-    reference("set", "Region", C::Set).help("The elements that are solved; every one when empty.").hint("every element"),
+    CONDUCTORS,
+    DIELECTRICS,
+    FIELD_SECTION,
+    FIELD_THICKNESS,
+    FIELD_REGION,
     labels("nodes", "Nodes", LabelOf::Node).help("Nodes whose potential and field the reply gives."),
+    MAX_DOFS,
+    MAX_FACTOR,
+    THREADS,
+];
+pub const SOLVE_CHARGED_PARTICLES: &[Field] = &[
+    CONDUCTORS,
+    DIELECTRICS,
+    choice("particle", "Particle", &[("electron", "Electron"), ("proton", "Proton"), ("ion", "Ion")])
+        .help("What flies; an ion by its mass and its charge.")
+        .def("\"electron\""),
+    above_zero("atomic_mass", "Atomic mass", D::None).help("An ion's mass in atomic mass units, 39.95 for argon.").hint("of an ion"),
+    int("charge_number", "Charge number", -200, 200).help("An ion's charge in elementary charges, with its sign.").hint("1 for an ion"),
+    rows(
+        "sources",
+        "Sources",
+        &[
+            vector("position", "Position", D::Length, XYZ).help("Where one particle starts; or give a set.").hint("on the set"),
+            reference("set", "Surface", C::Set)
+                .help("Faces, or edges of a section, that each send a particle from their middle; or give a position.")
+                .hint("at the position"),
+            vector("direction", "Direction", D::None, XYZ).help("Where it starts to; straight off a surface when empty.").hint("off the surface"),
+            positive("voltage", "Voltage", D::Of(Quantity::ElectricPotential))
+                .help("The potential that would give the particle the speed it starts with.")
+                .def("0"),
+        ],
+    )
+    .help("Where the particles come from.")
+    .req(),
+    vector("magnetic_field", "Magnetic field", D::Of(Quantity::MagneticFluxDensity), XYZ).help("A uniform magnetic field.").hint("none"),
+    rows(
+        "coils",
+        "Coils",
+        &[
+            vector("center", "Centre", D::Length, XYZ).help("The middle of the coil.").req(),
+            vector("axis", "Axis", D::None, XYZ).help("The direction the current turns about by the right-hand rule.").hint("0, 1, 0"),
+            above_zero("radius", "Radius", D::Length).help("The mean radius of its turns.").req(),
+            num("current", "Ampere-turns", D::Of(Quantity::ElectricCurrent)).help("The current times the number of turns.").req(),
+        ],
+    )
+    .help("Thin circular coils in vacuum, inside the mesh or outside it.")
+    .hint("none"),
+    FIELD_SECTION,
+    FIELD_THICKNESS,
+    FIELD_REGION,
+    above_zero("steps_per_element", "Steps per element", D::None).help("The least steps a particle takes to cross an element, 1 to 1000.").def("20"),
+    int("max_steps", "Max steps", 1, 1_000_000).help("Cap on the steps of each flight.").def("100000"),
+    int("path_points", "Path points", 0, 1000).help("Most points of each path that the reply gives; none at 0.").def("0"),
     MAX_DOFS,
     MAX_FACTOR,
     THREADS,

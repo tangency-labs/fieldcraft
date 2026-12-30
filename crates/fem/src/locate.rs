@@ -276,8 +276,9 @@ pub fn locate(kind: ElementKind, xyz: &[[f64; 3]], point: [f64; 3], work: &mut W
     }
 }
 
-fn center(kind: ElementKind) -> [f64; 3] {
+pub(crate) fn center(kind: ElementKind) -> [f64; 3] {
     match kind {
+        ElementKind::Tri3 | ElementKind::Tri6 => [1.0 / 3.0, 1.0 / 3.0, 0.0],
         ElementKind::Tet4 | ElementKind::Tet10 => [0.25; 3],
         ElementKind::Wedge6 => [1.0 / 3.0, 1.0 / 3.0, 0.0],
         ElementKind::Pyramid5 | ElementKind::Pyramid13 => [0.0, 0.0, 0.25],
@@ -285,9 +286,11 @@ fn center(kind: ElementKind) -> [f64; 3] {
     }
 }
 
-fn inside(kind: ElementKind, xi: [f64; 3], tolerance: f64) -> bool {
+/// Whether natural coordinates are in the reference element; a 2D one's third is 0.
+pub(crate) fn inside(kind: ElementKind, xi: [f64; 3], tolerance: f64) -> bool {
     let [r, s, t] = xi;
     match kind {
+        ElementKind::Tri3 | ElementKind::Tri6 => r >= -tolerance && s >= -tolerance && r + s <= 1.0 + tolerance,
         ElementKind::Tet4 | ElementKind::Tet10 => r >= -tolerance && s >= -tolerance && t >= -tolerance && r + s + t <= 1.0 + tolerance,
         ElementKind::Wedge6 => r >= -tolerance && s >= -tolerance && r + s <= 1.0 + tolerance && t.abs() <= 1.0 + tolerance,
         ElementKind::Pyramid5 | ElementKind::Pyramid13 => t >= -tolerance && t <= 1.0 + tolerance && r.abs().max(s.abs()) <= 1.0 - t + tolerance,

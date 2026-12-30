@@ -1,5 +1,6 @@
 //! The command registry. Each area has its own module; [`ALL`] lists every command.
 
+mod beam;
 mod block;
 pub(crate) mod bond_find;
 mod cells;
@@ -333,6 +334,7 @@ pub static ALL: &[CommandSpec] = &[
     solve::EXPLICIT,
     implicit_dynamic::IMPLICIT_DYNAMIC,
     electrostatic::ELECTROSTATIC,
+    beam::CHARGED_PARTICLES,
     solve::HISTORY,
     solve::SETTINGS,
     solve::FLUID,

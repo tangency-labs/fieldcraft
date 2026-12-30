@@ -299,6 +299,7 @@ fn the_other_electric_and_magnetic_quantities_are_si_in_every_preset() {
     use Quantity as Q;
     let cases = [
         (Q::ElectricalResistance, "electrical_resistance", "Ω", "0.05 kohm", 50.0),
+        (Q::ElectricCurrent, "electric_current", "A", "1 kA", 1e3),
         (Q::ElectricCurrentDensity, "electric_current_density", "A/m²", "1 kA/mm²", 1e9),
         (Q::Magnetization, "magnetization", "A/m", "1 kA/m", 1e3),
         (Q::MagneticFluxDensity, "magnetic_flux_density", "T", "1 mT", 1e-3),

@@ -114,29 +114,29 @@ pub struct ElectrostaticResult {
     pub stats: Stats,
 }
 
-struct Cell {
-    label: u32,
-    kind: ElementKind,
-    nodes: Vec<usize>,
-    xyz: Vec<[f64; 3]>,
+pub(crate) struct Cell {
+    pub(crate) label: u32,
+    pub(crate) kind: ElementKind,
+    pub(crate) nodes: Vec<usize>,
+    pub(crate) xyz: Vec<[f64; 3]>,
     permittivity: f64,
     /// The dielectric's index.
-    medium: Option<usize>,
+    pub(crate) medium: Option<usize>,
 }
 
 impl Cell {
-    fn kernel(&self, extent: Option<Extent>) -> Result<Electrostatic<'_>> {
+    pub(crate) fn kernel(&self, extent: Option<Extent>) -> Result<Electrostatic<'_>> {
         Electrostatic::new(self.kind, &self.xyz, extent).map_err(|e| Error::element(self.label, e))
     }
 
-    fn of(&self, values: &[f64]) -> Vec<f64> {
+    pub(crate) fn of(&self, values: &[f64]) -> Vec<f64> {
         self.nodes.iter().map(|n| values.get(*n).copied().unwrap_or(0.0)).collect()
     }
 }
 
-struct Mesh {
-    cells: Vec<Cell>,
-    labels: Vec<u32>,
+pub(crate) struct Mesh {
+    pub(crate) cells: Vec<Cell>,
+    pub(crate) labels: Vec<u32>,
     xyz: Vec<[f64; 3]>,
 }
 
@@ -403,6 +403,18 @@ fn fields(mesh: &Mesh, input: &ElectrostaticInput, potential: &[f64]) -> Result<
 
 /// The field between conductors (the module docs).
 pub fn solve_electrostatic(model: &Model, input: &ElectrostaticInput, limits: &Limits) -> Result<ElectrostaticResult> {
+    Ok(solve_on_mesh(model, input, limits)?.result)
+}
+
+/// A solved field with the mesh it is on.
+pub(crate) struct Solved {
+    pub(crate) mesh: Mesh,
+    /// The conductor each node is on.
+    pub(crate) on: Vec<Option<usize>>,
+    pub(crate) result: ElectrostaticResult,
+}
+
+pub(crate) fn solve_on_mesh(model: &Model, input: &ElectrostaticInput, limits: &Limits) -> Result<Solved> {
     fieldcraft_model::progress::check()?;
     check(input)?;
     let mesh = mesh(model, input, limits)?;
@@ -414,8 +426,8 @@ pub fn solve_electrostatic(model: &Model, input: &ElectrostaticInput, limits: &L
         )));
     }
     let count = input.conductors.len();
-    // One potential field a conductor is held at a time.
-    if count.saturating_mul(mesh.labels.len()) > limits.max_result_values {
+    // The result holds per node the potential, the field (3 values) and one potential field per conductor.
+    if mesh.labels.len().saturating_mul(count.saturating_add(4)) > limits.max_result_values {
         return Err(Error::Limit(format!(
             "{count} conductors in a mesh of {} nodes need more than {} values: refine less",
             mesh.labels.len(),
@@ -501,5 +513,6 @@ pub fn solve_electrostatic(model: &Model, input: &ElectrostaticInput, limits: &L
     }
     let stats =
         Stats { dofs: mesh.labels.len(), equations: equations.neq(), factor_entries: factor.as_ref().map_or(0, Factor::entries), lanczos_vectors: 0 };
-    Ok(ElectrostaticResult { nodes: mesh.labels, potential, field, energy, conductors, capacitance, dielectrics, vacuum, stats })
+    let result = ElectrostaticResult { nodes: mesh.labels.clone(), potential, field, energy, conductors, capacitance, dielectrics, vacuum, stats };
+    Ok(Solved { mesh, on, result })
 }

@@ -85,7 +85,8 @@ dielectric's surface, where it jumps, neither side's.
 - No charge in the space or on a dielectric's surface, and so no space charge of a beam.
 - Dielectrics are linear, isotropic and without loss; no current leaks through them.
 - The force on a conductor is not given.
-- Nothing is drawn: the reply has the field at the nodes asked for.
+- Nothing is drawn: the reply has the field at the nodes asked for. Particles fly through it with
+  [`solve.charged_particles`](charged-particles.md).
 
 ## Implementation
 
