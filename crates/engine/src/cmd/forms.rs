@@ -246,6 +246,26 @@ const PLASTIC: Field = variants(
             ],
         ),
         variant(
+            "chaboche",
+            "Chaboche (cyclic loading)",
+            &[
+                positive("yield_stress", "Yield stress", D::Stress).help("Half the elastic range before any cycle, below the usual 0.2 % proof stress. Structural steel ≈ 200 MPa.").req(),
+                num("saturation", "Cyclic hardening Q", D::Stress).help("How much the yield stress changes over many cycles: above 0 the metal hardens (annealed steel), below 0 it softens (cold-worked or tempered steel). 0 keeps it.").def("0"),
+                num("rate", "Cyclic hardening rate b", D::None).help("How fast it does, per plastic strain; often 5–20.").def("0"),
+                rows_up_to(
+                    "back_stresses",
+                    "Back stresses",
+                    &[
+                        positive("modulus", "Modulus C", D::Stress).help("The slope of stress against plastic strain this back stress starts with. C over γ is the most stress it adds.").req(),
+                        num("recovery", "Recovery γ", D::None).help("How fast it fades: 0 is linear. Without a small one the strain creeps on with every cycle about a mean stress (ratcheting).").def("0"),
+                    ],
+                    fieldcraft_model::materials::MAX_BACK_STRESSES,
+                )
+                .help("One to three. Often one steep and quick (C = 60 000 MPa, γ = 600) for the knee of the curve and one slow (8000 MPa, 50) for the rest.")
+                .req(),
+            ],
+        ),
+        variant(
             "hill",
             "Hill (rolled metal)",
             &[
@@ -263,7 +283,7 @@ const PLASTIC: Field = variants(
             ],
         ),
     ],
-).help("Permanent deformation once the stress passes the yield stress: bilinear, a table of points, Johnson–Cook, Drucker–Prager or Mohr–Coulomb for soil, rock and concrete, a crushable foam, or Hill for a rolled metal that is stronger one way than another.");
+).help("Permanent deformation once the stress passes the yield stress: bilinear, a table of points, Johnson–Cook, Drucker–Prager or Mohr–Coulomb for soil, rock and concrete, a crushable foam, Chaboche for a metal under cyclic loading, or Hill for a rolled metal that is stronger one way than another.");
 
 const DAMAGE: Field = variants(
     "damage",

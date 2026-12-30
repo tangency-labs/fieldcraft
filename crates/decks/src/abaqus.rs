@@ -185,7 +185,9 @@
 //! two lines, the second at a plastic strain of [`BILINEAR_REACH`] (Abaqus holds the last yield
 //! stress beyond a table's end, so the line is written out further than any analysis strains);
 //! bilinear kinematic hardening as `HARDENING=KINEMATIC` with its yield stress at plastic strains
-//! 0 and 1 (Abaqus's linear kinematic model extends that line); Johnson–Cook as
+//! 0 and 1 (Abaqus's linear kinematic model extends that line); Chaboche's as `HARDENING=COMBINED, DATA
+//! TYPE=PARAMETERS` (σ₀, then C and γ of each back stress) with `*CYCLIC HARDENING, PARAMETERS` (σ₀, Q, b) when
+//! its size changes; Johnson–Cook as
 //! `HARDENING=JOHNSON COOK` (A, B, n, m, melting and transition temperature, the transition
 //! temperature being the model's room temperature) with `*RATE DEPENDENT, TYPE=JOHNSON COOK`
 //! (C, ε̇₀) when C is not zero, and adiabatic heating as `*SPECIFIC HEAT` and
@@ -1523,6 +1525,15 @@ impl Deck {
                     self.numbers_line("", &[*cp])?;
                     self.line("*INELASTIC HEAT FRACTION");
                     self.numbers_line("", &[*taylor_quinney])?;
+                }
+            }
+            Plastic::Chaboche { yield_stress, saturation, rate, back_stresses } => {
+                self.line(&format!("*PLASTIC, HARDENING=COMBINED, DATA TYPE=PARAMETERS, NUMBER BACKSTRESSES={}", back_stresses.len()));
+                let values: Vec<f64> = std::iter::once(*yield_stress).chain(back_stresses.iter().flat_map(|b| [b.modulus, b.recovery])).collect();
+                self.numbers_line("", &values)?;
+                if *saturation != 0.0 && *rate != 0.0 {
+                    self.line("*CYCLIC HARDENING, PARAMETERS");
+                    self.numbers_line("", &[*yield_stress, *saturation, *rate])?;
                 }
             }
             Plastic::DruckerPrager { .. } | Plastic::MohrCoulomb { .. } | Plastic::CrushableFoam { .. } | Plastic::Hill { .. } => {

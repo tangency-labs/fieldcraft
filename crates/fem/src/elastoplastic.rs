@@ -59,13 +59,19 @@
 //! finite strain it is the additive return in the Lagrangian logarithmic strain, as for kinematic hardening
 //! (Miehe, Apel & Lambrecht 2002). It keeps the volume, so mixed elements take it.
 //!
+//! **Chaboche** ([`crate::chaboche`]) hardens by several back stresses, so at finite strain it takes the way of
+//! kinematic hardening too.
+//!
 //! **History layout** per integration point ([`HISTORY`] values): 0–5 Cₚ⁻¹ − I (finite strain,
 //! isotropic hardening, tensor components) or Eₚ (finite kinematic hardening) / εₚ (small strain),
 //! with engineering shears in both additive cases; 6–11 the back stress α, 12 the equivalent
-//! plastic strain.
+//! plastic strain. A Chaboche material keeps its first back stress in 6–11 and the others after the plastic strain,
+//! six values each ([`history_len`]).
 
 use fieldcraft_model::linalg::symmetric_eigen;
+use fieldcraft_model::materials::MAX_BACK_STRESSES;
 
+use crate::chaboche::{Backs, Chaboche};
 use crate::constitutive::{Response, Tangent};
 use crate::dense::inverse3;
 use crate::foam::Measure;
@@ -78,6 +84,14 @@ mod logarithmic;
 
 /// History values per integration point.
 pub const HISTORY: usize = 13;
+
+/// The most history values per integration point: a Chaboche material's with all its back stresses.
+const MAX_HISTORY: usize = HISTORY + 6 * (MAX_BACK_STRESSES - 1);
+
+/// The history values per integration point of this material.
+pub fn history_len(j2: &J2) -> usize {
+    HISTORY + 6 * j2.chaboche().map_or(0, |c| c.count().saturating_sub(1))
+}
 
 /// Where the equivalent plastic strain is in a point's history.
 pub const PLASTIC_STRAIN: usize = 12;
@@ -145,7 +159,7 @@ fn trial_deviator(j2: &J2, e: &[f64; 6]) -> [f64; 6] {
 /// the volumetric part with [`volumetric`] (or the mixed element's pressure) for the whole
 /// response.
 pub fn finite_isochoric(j2: &J2, f: &Mat3, temperature: Option<f64>, committed: &[f64], updated: &mut [f64]) -> Result<Response> {
-    if j2.hill().is_some() || matches!(j2.flow, Some(crate::plasticity::Flow::Linear { kinematic: true, .. })) {
+    if j2.hill().is_some() || j2.chaboche().is_some() || matches!(j2.flow, Some(crate::plasticity::Flow::Linear { kinematic: true, .. })) {
         return logarithmic::isochoric(j2, f, temperature, committed, updated);
     }
     if j2.is_pressure_dependent() {
@@ -282,6 +296,43 @@ pub fn volumetric(j2: &J2, j: f64, small: bool) -> Option<(f64, f64)> {
     Some(if small { (k * (j - 1.0), k) } else { (k * libm::log(j) / j, k * (1.0 - libm::log(j)) / (j * j)) })
 }
 
+/// Where back stress `k` starts in the history.
+fn back_stress(k: usize) -> usize {
+    if k == 0 { 6 } else { HISTORY + 6 * (k - 1) }
+}
+
+/// [`small`] of a Chaboche material, from its elastic trial strain.
+fn small_combined(j2: &J2, c: &Chaboche, elastic: &[f64; 6], committed: &[f64], updated: &mut [f64], bulk: bool) -> Result<Response> {
+    let backs: Backs = std::array::from_fn(|k| std::array::from_fn(|i| if k < c.count() { value(committed, back_stress(k) + i) } else { 0.0 }));
+    let before = value(committed, PLASTIC_STRAIN);
+    let r = c.update(j2.shear, &trial_deviator(j2, elastic), &backs, before)?;
+    let (mut stress, mut tangent) = (r.stress, r.tangent);
+    if bulk {
+        let p = j2.bulk * (elastic[0] + elastic[1] + elastic[2]);
+        for (s, row) in stress.iter_mut().zip(tangent.iter_mut()).take(3) {
+            *s += p;
+            for t in row.iter_mut().take(3) {
+                *t += j2.bulk;
+            }
+        }
+    }
+    if let Some((step, normal, moved)) = r.flow {
+        let dg = (1.5f64).sqrt() * step;
+        for (k, slot) in updated.iter_mut().take(6).enumerate() {
+            *slot = value(committed, k) + dg * normal[k] * if k < 3 { 1.0 } else { 2.0 };
+        }
+        for (k, back) in moved.iter().enumerate().take(c.count()) {
+            for (slot, b) in updated.iter_mut().skip(back_stress(k)).zip(back) {
+                *slot = *b;
+            }
+        }
+        if let Some(slot) = updated.get_mut(PLASTIC_STRAIN) {
+            *slot = before + step;
+        }
+    }
+    Ok(Response { stress, tangent })
+}
+
 /// Small strain: the stress and the consistent tangent at total (mechanical) strain `strain`
 /// (engineering shears), from the history `committed` (written, updated, to `updated`); with
 /// `bulk` false only the deviatoric part (what a mixed element takes).
@@ -309,6 +360,9 @@ pub fn small(j2: &J2, strain: &[f64; 6], temperature: Option<f64>, committed: &[
             }
         }
         return Ok(Response { stress, tangent });
+    }
+    if let Some(c) = j2.chaboche() {
+        return small_combined(j2, c, &elastic, committed, updated, bulk);
     }
     let mut state = start(j2, committed, temperature);
     let mut stress = trial_deviator(j2, &elastic);
@@ -638,6 +692,36 @@ mod tests {
             for k in 0..HISTORY {
                 assert!((u[k] - v[k]).abs() < 1e-12, "{u:?} vs {v:?}");
             }
+        }
+    }
+
+    /// A Chaboche material of one linear back stress is bilinear kinematic hardening, its history longer by its
+    /// other back stresses, and its tangent is consistent at finite strain where the back stresses do not recover.
+    #[test]
+    fn chaboche_without_recovery_is_kinematic_hardening() {
+        let back = |modulus| fieldcraft_model::BackStress { modulus, recovery: 0.0 };
+        let of = |back_stresses| j2(Plastic::Chaboche { yield_stress: 250.0, saturation: 0.0, rate: 0.0, back_stresses });
+        let linear = bilinear(10_000.0, Hardening::Kinematic);
+        for (m, len) in [(of(vec![back(10_000.0)]), 13), (of(vec![back(7000.0), back(2000.0), back(1000.0)]), 25)] {
+            assert_eq!(history_len(&m), len);
+            let f = [[1.1, 0.12, 0.0], [0.0, 0.95, 0.03], [0.0, 0.0, 0.96]];
+            let g = [[1.02, -0.1, 0.05], [0.0, 1.01, 0.0], [0.0, 0.04, 0.99]];
+            let (mut u, mut v) = (vec![0.0; HISTORY], vec![0.0; len]);
+            finite(&linear, &f, &[0.0; HISTORY], &mut u);
+            finite(&m, &f, &vec![0.0; len], &mut v);
+            let (mut u2, mut v2) = (u.clone(), v.clone());
+            let (a, b) = (finite(&linear, &g, &u, &mut u2), finite(&m, &g, &v, &mut v2));
+            for k in 0..6 {
+                assert!((a.stress[k] - b.stress[k]).abs() < 1e-8 * E, "{:?} vs {:?}", a.stress, b.stress);
+                for l in 0..6 {
+                    assert!((a.tangent[k][l] - b.tangent[k][l]).abs() < 1e-7 * E, "{k} {l}");
+                }
+                let sum: f64 = v2[6 + k] + v2.iter().skip(HISTORY + k).step_by(6).sum::<f64>();
+                assert!((u2[k] - v2[k]).abs() < 1e-10 && (u2[6 + k] - sum).abs() < 1e-8 * E, "{u2:?} vs {v2:?}");
+            }
+            assert!(u2[PLASTIC_STRAIN] > u[PLASTIC_STRAIN] && (u2[PLASTIC_STRAIN] - v2[PLASTIC_STRAIN]).abs() < 1e-10);
+            let worst = check_finite_tangent(&m, &g, &v);
+            assert!(worst < 1e-6, "{worst}");
         }
     }
 

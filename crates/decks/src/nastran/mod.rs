@@ -440,9 +440,16 @@ impl<'m> Deck<'m> {
                             .insert(format!("material `{name}`: Johnson–Cook plasticity (MATS1 has no rate- and temperature-dependent flow stress)"));
                     }
                     Some(
-                        p @ (Plastic::DruckerPrager { .. } | Plastic::MohrCoulomb { .. } | Plastic::CrushableFoam { .. } | Plastic::Hill { .. }),
+                        p @ (Plastic::DruckerPrager { .. }
+                        | Plastic::MohrCoulomb { .. }
+                        | Plastic::CrushableFoam { .. }
+                        | Plastic::Hill { .. }
+                        | Plastic::Chaboche { .. }),
                     ) => {
-                        self.problems.insert(format!("material `{name}`: {} (this writer writes von Mises plasticity so far)", p.name()));
+                        self.problems.insert(format!(
+                            "material `{name}`: {} (this writer writes von Mises plasticity with bilinear or tabulated hardening so far)",
+                            p.name()
+                        ));
                     }
                     Some(Plastic::Table { .. }) => ids.table = Some(next_id(&mut self.next_sid)?),
                     _ => {}
@@ -1369,7 +1376,8 @@ fn plasticity(out: &mut String, name: &str, mid: u32, young: f64, plastic: &Plas
             | Plastic::DruckerPrager { .. }
             | Plastic::MohrCoulomb { .. }
             | Plastic::CrushableFoam { .. }
-            | Plastic::Hill { .. },
+            | Plastic::Hill { .. }
+            | Plastic::Chaboche { .. },
             _,
         ) => Err(Error::Model(fieldcraft_model::Error::Invalid(format!("material `{name}`: its plasticity was not planned for MATS1")))),
     }

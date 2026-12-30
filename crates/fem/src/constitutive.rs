@@ -177,6 +177,7 @@ impl MaterialModel {
             MaterialModel::Plastic(j2) if j2.foam().is_some() => "crushable foam",
             MaterialModel::Plastic(j2) if j2.is_pressure_dependent() => "Drucker–Prager plastic",
             MaterialModel::Plastic(j2) if j2.hill().is_some() => "Hill plastic",
+            MaterialModel::Plastic(j2) if j2.chaboche().is_some() => "Chaboche plastic",
             MaterialModel::Plastic(_) => "J2 plastic",
         }
     }
@@ -184,7 +185,7 @@ impl MaterialModel {
     /// History variables per integration point.
     pub fn history_len(&self) -> usize {
         match self {
-            MaterialModel::Plastic(_) => elastoplastic::HISTORY,
+            MaterialModel::Plastic(j2) => elastoplastic::history_len(j2),
             _ => 0,
         }
     }

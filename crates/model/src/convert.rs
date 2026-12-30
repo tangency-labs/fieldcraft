@@ -99,6 +99,13 @@ impl Quantities for Material {
                 f(Q::Pressure, yield_stress);
                 f(Q::Pressure, hardening_modulus);
             }
+            Some(Plastic::Chaboche { yield_stress, saturation, rate: _, back_stresses }) => {
+                f(Q::Pressure, yield_stress);
+                f(Q::Pressure, saturation);
+                for BackStress { modulus, recovery: _ } in back_stresses {
+                    f(Q::Pressure, modulus);
+                }
+            }
             Some(Plastic::Table { points } | Plastic::Hill { points, .. } | Plastic::CrushableFoam { points, plastic_poisson: _ }) => {
                 for HardeningPoint { strain: _, stress } in points {
                     f(Q::Pressure, stress);

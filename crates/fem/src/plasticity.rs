@@ -55,7 +55,8 @@
 //! in both solvers.
 //!
 //! **Hill** ([`Flow::Hill`]) and **Mohr–Coulomb** ([`Flow::Pyramid`]) have returns of their own, [`crate::hill`]
-//! and [`crate::mohr`], for the implicit material point; the updates here do not take them.
+//! and [`crate::mohr`], for the implicit material point; the updates here do not take them. No more do they take
+//! **Chaboche**'s combined hardening ([`Flow::Combined`]), which is in [`crate::chaboche`].
 //!
 //! The strain increment the update takes is the **mechanical** one: a caller with initial or
 //! thermal strains subtracts their increment first.
@@ -65,6 +66,7 @@
 
 use fieldcraft_model::{Damage, Elastic, Hardening, Plastic};
 
+use crate::chaboche::Chaboche;
 use crate::foam::{Foam, Measure};
 use crate::hill::Hill;
 use crate::material::von_mises;
@@ -111,6 +113,8 @@ pub enum Flow {
     Pyramid(MohrCoulomb),
     /// Hill's anisotropic yield, for the implicit material point alone ([`crate::hill`]).
     Hill(Box<Hill>),
+    /// Chaboche's combined hardening, for the implicit material point alone ([`crate::chaboche`]).
+    Combined(Box<Chaboche>),
 }
 
 /// A hypoelastic, possibly plastic, isotropic material.
@@ -204,6 +208,7 @@ impl Flow {
             }
             Flow::Table(ref points) => table(points, e),
             Flow::Hill(ref hill) => table(hill.points(), e),
+            Flow::Combined(ref c) => c.radius(e),
             Flow::Foam(ref foam) => table(foam.points(), e),
             Flow::Pyramid(ref m) => (m.strength(), 0.0),
             Flow::Cone { y0, h, .. } => (y0 + h * e, h),
@@ -294,6 +299,9 @@ impl J2 {
                 Plastic::MohrCoulomb { cohesion, friction_angle, dilation_angle } => {
                     Flow::Pyramid(MohrCoulomb::new(*cohesion, *friction_angle, dilation_angle.unwrap_or(*friction_angle)))
                 }
+                Plastic::Chaboche { yield_stress, saturation, rate, back_stresses } => {
+                    Flow::Combined(Box::new(Chaboche::new(*yield_stress, *saturation, *rate, back_stresses)))
+                }
                 Plastic::Hill { points, .. } => {
                     let (ratios, axes) =
                         p.anisotropy().ok_or_else(|| Error::Invalid("a Hill material without its r-values, ratios or axes".into()))?;
@@ -333,6 +341,11 @@ impl J2 {
     /// Hill's surface, where the yield stress depends on the direction.
     pub fn hill(&self) -> Option<&Hill> {
         if let Some(Flow::Hill(h)) = &self.flow { Some(h) } else { None }
+    }
+
+    /// Chaboche's hardening.
+    pub fn chaboche(&self) -> Option<&Chaboche> {
+        if let Some(Flow::Combined(c)) = &self.flow { Some(c) } else { None }
     }
 
     /// The temperature a point starts at: Johnson–Cook's room temperature; 0 for a law that
@@ -546,7 +559,7 @@ impl J2 {
             // At no pressure; [`J2::cone_return`] is the cone's own return.
             Flow::Cone { h, .. } => (q - yield_now) / (g3 + h),
             // These have their own returns, and the hypoelastic update sees none of them here.
-            Flow::Hill(_) | Flow::Pyramid(_) | Flow::Foam(_) => 0.0,
+            Flow::Hill(_) | Flow::Pyramid(_) | Flow::Foam(_) | Flow::Combined(_) => 0.0,
             Flow::Table(points) => {
                 // Walk the segments from the current one: on a segment of slope h starting at
                 // (e_a, s_a), q − 3G Δ = s_a + h (e0 + Δ − e_a).

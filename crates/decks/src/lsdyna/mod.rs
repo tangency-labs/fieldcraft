@@ -470,10 +470,18 @@ fn plan<'a>(model: &'a Model, r: &Resolved) -> Result<Plan<'a>> {
                 "material `{name}`: Johnson–Cook plasticity and damage (LS-DYNA's Johnson–Cook material needs an equation of state and is for explicit analyses, which this writer does not write yet)"
             ));
         }
-        if let Some(p @ (Plastic::DruckerPrager { .. } | Plastic::MohrCoulomb { .. } | Plastic::CrushableFoam { .. } | Plastic::Hill { .. })) =
-            &m.plastic
+        if let Some(
+            p @ (Plastic::DruckerPrager { .. }
+            | Plastic::MohrCoulomb { .. }
+            | Plastic::CrushableFoam { .. }
+            | Plastic::Hill { .. }
+            | Plastic::Chaboche { .. }),
+        ) = &m.plastic
         {
-            refused.insert(format!("material `{name}`: {} (this writer writes von Mises plasticity so far)", p.name()));
+            refused.insert(format!(
+                "material `{name}`: {} (this writer writes von Mises plasticity with bilinear or tabulated hardening so far)",
+                p.name()
+            ));
         }
         if matches!(m.plastic, Some(Plastic::Table { .. })) {
             // Curve ids after the steps' load ramps (ids 1 to the number of steps).

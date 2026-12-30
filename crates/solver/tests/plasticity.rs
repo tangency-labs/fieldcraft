@@ -1,7 +1,7 @@
 //! Implicit J2 plasticity in nonlinear static steps against closed forms: uniaxial tension at
 //! finite strain (Kirchhoff stress against the logarithmic strain) and at small strain in every
 //! element kind, the Bauschinger effect of linear kinematic hardening on a load path that comes
-//! back, Drucker–Prager's uniaxial curve and plane strain collapse, Mohr–Coulomb's uniaxial strengths and a thick cylinder's limit pressure, a crushed foam, a rolled sheet pulled along each of its axes, Newton's quadratic rate with the consistent tangent, and what plastic steps refuse or
+//! back, Drucker–Prager's uniaxial curve and plane strain collapse, Mohr–Coulomb's uniaxial strengths and a thick cylinder's limit pressure, a crushed foam, a rolled sheet pulled along each of its axes, Chaboche's cycles and ratcheting, Newton's quadratic rate with the consistent tangent, and what plastic steps refuse or
 //! stop at. Run with `--nocapture` to see the residuals.
 
 mod common;
@@ -676,6 +676,119 @@ fn an_isotropic_sheet_bends_as_von_mises_says() {
         }
     }
     assert!(most > 1e-3, "plastic: {most}");
+}
+
+const BACKS: [[f64; 2]; 2] = [[60_000.0, 600.0], [8000.0, 50.0]];
+
+fn chaboche(yield_stress: f64, saturation: f64, rate: f64, backs: &[[f64; 2]]) -> Plastic {
+    let back_stresses = backs.iter().map(|&[modulus, recovery]| BackStress { modulus, recovery }).collect();
+    Plastic::Chaboche { yield_stress, saturation, rate, back_stresses }
+}
+
+/// The uniaxial stress and the equivalent plastic strain of a Chaboche bar (σ₀ = 200, Q = 60, b = 8, [`BACKS`]) at the
+/// turns of a strain cycle: along each leg, in the direction ν, α = νC/γ + (α₀ − νC/γ) e^(−γ Δε̄).
+fn cycled(turns: &[f64]) -> Vec<(f64, f64)> {
+    let (mut total, mut plastic, mut backs, mut last) = (0.0, 0.0, [0.0; 2], 0.0);
+    let mut out = Vec::new();
+    for &turn in turns {
+        let way = if turn > last { 1.0 } else { -1.0 };
+        last = turn;
+        let at = |d: f64| {
+            let x: [f64; 2] = std::array::from_fn(|k| {
+                let most = way * BACKS[k][0] / BACKS[k][1];
+                most + (backs[k] - most) * (-BACKS[k][1] * d).exp()
+            });
+            (way * (200.0 + 60.0 * (1.0 - (-8.0 * (total + d)).exp())) + x[0] + x[1], x)
+        };
+        let (mut low, mut high) = (0.0, 0.1);
+        for _ in 0..100 {
+            let d = 0.5 * (low + high);
+            if way * (E * (turn - plastic - way * d) - at(d).0) > 0.0 { low = d } else { high = d }
+        }
+        let (stress, x) = at(low);
+        backs = x;
+        total += low;
+        plastic += way * low;
+        out.push((stress, total));
+    }
+    out
+}
+
+/// A Chaboche bar pulled, pressed and pulled again ends on the closed form of its hysteresis loop, at small strain and,
+/// in the logarithmic strain and the Kirchhoff stress, at finite strain. The return is first order in the increment:
+/// 40 of them a leg leave a quarter of a per cent.
+#[test]
+fn a_chaboche_bar_follows_its_hysteresis_loop() {
+    let reach: f64 = 0.01;
+    for (nonlinear_geometry, formulation) in [(false, full()), (false, hybrid()), (true, full()), (true, hybrid())] {
+        let step = NonlinearStatic {
+            nonlinear_geometry,
+            initial_increment: 0.01,
+            max_increment: 0.01,
+            max_increments: 1000,
+            load_path: Some(vec![[0.0, 0.0], [0.2, 1.0], [0.6, -1.0], [1.0, 1.0]]),
+            ..NonlinearStatic::default()
+        };
+        let r = solve(&cube(ElementKind::Hex8, formulation, step, chaboche(200.0, 60.0, 8.0, &BACKS), reach));
+        let turns = [reach, -reach, reach].map(|e| if nonlinear_geometry { (1.0 + e).ln() } else { e });
+        let (stress, total) = cycled(&turns)[2];
+        assert!(!r.elements.is_empty());
+        for e in &r.elements {
+            assert!(!e.points.is_empty() && e.points.len() == e.plastic_strain.len(), "{nonlinear_geometry}: {} points", e.points.len());
+            for (p, plastic) in e.points.iter().zip(&e.plastic_strain) {
+                let j = if nonlinear_geometry { (p.strain[0] + p.strain[1] + p.strain[2]).exp() } else { 1.0 };
+                assert!((p.stress[0] * j / stress - 1.0).abs() < 5e-3, "{nonlinear_geometry}: {} vs {stress}", p.stress[0] * j);
+                assert!(p.stress[1].abs() < 1e-5 * stress, "{nonlinear_geometry}: {:?}", p.stress);
+                assert!((plastic / total - 1.0).abs() < 2e-3, "{nonlinear_geometry}: {plastic} vs {total}");
+            }
+        }
+        let h = r.nonlinear.unwrap();
+        eprintln!("{nonlinear_geometry}: {} increments, {} iterations", h.increments.len(), h.iterations);
+    }
+}
+
+/// Cycled between two stresses about a mean one, a bar of one back stress grows by
+/// ln[((C/γ)² − (σ_min + σ₀)²)/((C/γ)² − (σ_max − σ₀)²)]/γ with every cycle (J. Lemaitre, J.-L. Chaboche, *Mechanics
+/// of Solid Materials*, Cambridge 1990, ch. 5): the plastic strains of the two legs' closed forms. The error is first
+/// order in the increment, so two solutions extrapolate it away.
+#[test]
+fn a_chaboche_bar_ratchets_about_a_mean_stress() {
+    let (most, least) = (300.0, -250.0);
+    let (modulus, recovery) = (40_000.0, 200.0);
+    let grown = |legs: f64| {
+        let turn = least / most;
+        let step = NonlinearStatic {
+            nonlinear_geometry: false,
+            initial_increment: 0.25 / legs,
+            max_increment: 0.25 / legs,
+            max_increments: 1000,
+            load_path: Some(vec![[0.0, 0.0], [0.25, 1.0], [0.5, turn], [0.75, 1.0], [1.0, turn]]),
+            ..NonlinearStatic::default()
+        };
+        let mut g = grid([2, 2, 2], ElementKind::Hex8, |x| x);
+        g.define(iso(E, NU), None, full(), Procedure::NonlinearStatic(step));
+        plastic(&mut g, chaboche(200.0, 0.0, 0.0, &[[modulus, recovery]]));
+        g.symmetry("x0", Symmetry::X, |x| near(x[0], 0.0));
+        g.symmetry("y0", Symmetry::Y, |x| near(x[1], 0.0));
+        g.symmetry("z0", Symmetry::Z, |x| near(x[2], 0.0));
+        g.face_set("end", |x| near(x[0], 1.0));
+        g.load("pull", Load::Pressure { set: "end".into(), magnitude: -most });
+        let r = solve(&g);
+        let frames = &r.nonlinear.as_ref().unwrap().frames;
+        let end = r.nodes.iter().position(|l| near(g.param[l][0], 1.0)).unwrap();
+        // How far the bar's end has moved at the two ends of a cycle.
+        let ends: Vec<f64> = frames.iter().filter(|f| (f.load_factor - turn).abs() < 1e-9).map(|f| f.displacement[end][0]).collect();
+        assert_eq!(ends.len(), 2, "{ends:?}");
+        ends[1] - ends[0]
+    };
+    let (coarse, fine) = (grown(20.0), grown(40.0));
+    let limit = modulus / recovery;
+    let squares = |x: f64| limit * limit - x * x;
+    let want = (squares(least + 200.0) / squares(most - 200.0)).ln() / recovery;
+    let got = 2.0 * fine - coarse;
+    eprintln!("ratchet strain per cycle: {coarse:.6e}, {fine:.6e}, extrapolated {got:.6e} (closed form {want:.6e})");
+    assert!((got / want - 1.0).abs() < 0.01, "{got} vs {want}");
+    assert!((fine / want - 1.0).abs() < 0.6 * (coarse / want - 1.0).abs(), "first order: {coarse}, {fine} vs {want}");
 }
 
 /// What a static step cannot take is refused by name; a material that softens faster than it

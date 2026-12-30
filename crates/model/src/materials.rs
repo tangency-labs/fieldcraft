@@ -339,6 +339,21 @@ pub enum Hardening {
     Kinematic,
 }
 
+/// Most back stresses of a Chaboche material.
+pub const MAX_BACK_STRESSES: usize = 3;
+
+/// One back stress of a Chaboche material: it rises with the plastic strain from the slope `modulus` towards
+/// `modulus`/`recovery`, both as uniaxial stresses.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackStress {
+    /// C, the slope of the stress against the plastic strain at first.
+    pub modulus: f64,
+    /// γ, how fast it forgets: 0 is linear (Prager), never full.
+    #[serde(default)]
+    pub recovery: f64,
+}
+
 /// One point of a hardening table: the yield stress at an equivalent plastic strain.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -465,6 +480,20 @@ pub enum Plastic {
         /// to below 0.5 (no loss of volume, von Mises).
         #[serde(default)]
         plastic_poisson: f64,
+    },
+    /// Combined hardening for cyclic loading (J.-L. Chaboche, Int. J. Plasticity 5:247–302, 1989): the surface moves
+    /// with the sum of its back stresses and its size goes from σ₀ to σ₀ + Q as σ₀ + Q (1 − e^(−b ε̄)).
+    Chaboche {
+        /// σ₀, half the elastic range at first.
+        yield_stress: f64,
+        /// Q, how much the size changes in the end: above 0 hardens under cycles, below 0 softens.
+        #[serde(default)]
+        saturation: f64,
+        /// b, how fast it does.
+        #[serde(default)]
+        rate: f64,
+        /// 1 to [`MAX_BACK_STRESSES`].
+        back_stresses: Vec<BackStress>,
     },
     /// Hill 1948: a rolled or extruded metal whose strength and flow differ by direction, with isotropic
     /// hardening. The anisotropy is given by one of `lankford` and `yield_ratios`.
@@ -607,6 +636,7 @@ impl Plastic {
             Plastic::DruckerPrager { .. } => "Drucker–Prager plasticity",
             Plastic::MohrCoulomb { .. } => "Mohr–Coulomb plasticity",
             Plastic::CrushableFoam { .. } => "crushable foam plasticity",
+            Plastic::Chaboche { .. } => "Chaboche plasticity",
             Plastic::Hill { .. } => "Hill plasticity",
         }
     }
@@ -615,7 +645,7 @@ impl Plastic {
     /// temperature); the uniaxial compressive one of a Drucker–Prager or Mohr–Coulomb material.
     pub fn initial_yield(&self) -> f64 {
         match self {
-            Plastic::Bilinear { yield_stress, .. } => *yield_stress,
+            Plastic::Bilinear { yield_stress, .. } | Plastic::Chaboche { yield_stress, .. } => *yield_stress,
             Plastic::Table { points } | Plastic::Hill { points, .. } | Plastic::CrushableFoam { points, .. } => {
                 points.first().map_or(0.0, |p| p.stress)
             }
@@ -681,6 +711,22 @@ impl Plastic {
                 check_rising(points, "a crushable foam")?;
                 if !(0.0..0.5).contains(plastic_poisson) {
                     return Err(Error::Invalid(format!("the plastic Poisson's ratio is from 0 to below 0.5, got {plastic_poisson}")));
+                }
+            }
+            Plastic::Chaboche { yield_stress, saturation, rate, back_stresses } => {
+                positive("yield stress", *yield_stress)?;
+                finite("saturation", *saturation)?;
+                positive("yield stress and saturation together", yield_stress + saturation)?;
+                nonnegative("rate", *rate)?;
+                if !(1..=MAX_BACK_STRESSES).contains(&back_stresses.len()) {
+                    return Err(Error::Invalid(format!(
+                        "a Chaboche material has 1 to {MAX_BACK_STRESSES} back stresses, got {}",
+                        back_stresses.len()
+                    )));
+                }
+                for b in back_stresses {
+                    positive("back stress modulus", b.modulus)?;
+                    nonnegative("back stress recovery", b.recovery)?;
                 }
             }
             Plastic::Hill { points, lankford, yield_ratios, rolling, normal } => {
@@ -1142,6 +1188,9 @@ impl Material {
                 Some(p @ (Plastic::DruckerPrager { .. } | Plastic::MohrCoulomb { .. } | Plastic::CrushableFoam { .. } | Plastic::Hill { .. })) => {
                     return Err(Error::Invalid(format!("Johnson–Cook damage is for von Mises plasticity, not {}", p.name())));
                 }
+                Some(Plastic::Chaboche { .. }) => {
+                    return Err(Error::Invalid("Johnson–Cook damage acts in explicit dynamics, which does not take Chaboche plasticity".into()));
+                }
                 Some(_) if d4 != 0.0 || d5 != 0.0 => {
                     return Err(Error::Invalid(
                         "the damage terms D4 and D5 need Johnson–Cook plasticity (its reference strain rate and temperatures)".into(),
@@ -1598,6 +1647,38 @@ mod tests {
         for bad in [foam([5.0, 4.0], 0.0), foam([5.0, 9.0], 0.5), foam([5.0, 9.0], -0.1), foam([5.0, 9.0], f64::NAN), foam([5.0, 1e30], 0.0)] {
             assert!(bad.validate().is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn chaboche_reads_and_has_limits() {
+        let read: Plastic =
+            serde_json::from_str(r#"{"type":"chaboche","yield_stress":200,"back_stresses":[{"modulus":6e4,"recovery":600}]}"#).unwrap();
+        let of = |yield_stress, saturation, rate, back_stresses: &[[f64; 2]]| Plastic::Chaboche {
+            yield_stress,
+            saturation,
+            rate,
+            back_stresses: back_stresses.iter().map(|&[modulus, recovery]| BackStress { modulus, recovery }).collect(),
+        };
+        assert_eq!(read, of(200.0, 0.0, 0.0, &[[6e4, 600.0]]));
+        assert_eq!(serde_json::from_str::<Plastic>(&serde_json::to_string(&read).unwrap()).unwrap(), read);
+        assert_eq!(read.initial_yield(), 200.0);
+        let ok = |p: Plastic| Material { plastic: Some(p), ..steel() }.validate();
+        ok(read.clone()).unwrap();
+        ok(of(200.0, -50.0, 8.0, &[[6e4, 600.0], [8e3, 50.0], [1e3, 0.0]])).unwrap();
+        for bad in [
+            of(0.0, 0.0, 0.0, &[[6e4, 600.0]]),
+            of(200.0, -200.0, 8.0, &[[6e4, 600.0]]),
+            of(200.0, f64::NAN, 8.0, &[[6e4, 600.0]]),
+            of(200.0, 10.0, -1.0, &[[6e4, 600.0]]),
+            of(200.0, 0.0, 0.0, &[]),
+            of(200.0, 0.0, 0.0, &[[6e4, 600.0]; MAX_BACK_STRESSES + 1]),
+            of(200.0, 0.0, 0.0, &[[0.0, 600.0]]),
+            of(200.0, 0.0, 0.0, &[[6e4, f64::INFINITY]]),
+        ] {
+            assert!(ok(bad.clone()).is_err(), "{bad:?}");
+        }
+        let damaged = Material { plastic: Some(read), damage: Some(Damage::JohnsonCook { d1: 0.3, d2: 0.0, d3: 0.0, d4: 0.0, d5: 0.0 }), ..steel() };
+        assert!(damaged.validate().is_err());
     }
 
     #[test]

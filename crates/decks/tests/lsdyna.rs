@@ -980,6 +980,14 @@ fn plasticity_is_written_as_plastic_materials() {
     };
     let Err(Error::Unsupported { what, .. }) = lsdyna::write(&with(sheet, None)) else { panic!() };
     assert!(what.contains("Hill"), "{what}");
+    let cyclic = fieldcraft_model::Plastic::Chaboche {
+        yield_stress: 200.0,
+        saturation: 0.0,
+        rate: 0.0,
+        back_stresses: vec![fieldcraft_model::BackStress { modulus: 60_000.0, recovery: 600.0 }],
+    };
+    let Err(Error::Unsupported { what, .. }) = lsdyna::write(&with(cyclic, None)) else { panic!() };
+    assert!(what.contains("Chaboche"), "{what}");
 }
 
 /// A nonlinear static step: the ramped implicit run with full Newton and automatic increments;

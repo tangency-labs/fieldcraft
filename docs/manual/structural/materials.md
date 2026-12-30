@@ -103,6 +103,9 @@ At least one of `conductivity`, `specific_heat`, `expansion` is required.
 | `type` | `mohr_coulomb` | — | for soil and rock ([Mohr–Coulomb](#mohrcoulomb-and-tresca)): `cohesion`, `friction_angle` and `dilation_angle` as for `drucker_prager`, without hardening; φ = 0 is Tresca |
 | `type` | `crushable_foam` | — | for metal and rigid polymer foam ([Crushable foam](#crushable-foam)): `points` as for `table`, the stresses never falling, of a pressed bar: its force over its current area against its logarithmic plastic strain |
 | `plastic_poisson` | 0 to below 0.5 | 0 | νₚ, the sideways plastic strain of a pressed bar over the axial one |
+| `type` | `chaboche` | — | for metal under cyclic loading ([Chaboche](#chaboche)): `yield_stress` σ₀ > 0, half the elastic range before any cycle |
+| `saturation`, `rate` | σ₀ + Q > 0; b ≥ 0 | 0, 0 | Q and b of the size σ₀ + Q (1 − e^(−b ε̄)): Q above 0 hardens under cycles, below 0 softens; with b at 0 (the default) the size stays σ₀ whatever Q |
+| `back_stresses` | 1 to 3 of `modulus` C > 0 and `recovery` γ ≥ 0 | γ = 0 | each rises from the slope C towards C/γ |
 | `type` | `hill` | — | for rolled and extruded metal ([Hill](#hill)): `points` as for `table`, the stresses never falling; along the rolling direction with `lankford`, or the reference curve with `yield_ratios` (the rolling-direction yield is then R₁₁ times it) |
 | `lankford` | [r₀, r₄₅, r₉₀], 0.01 to 100 | — | width strain over thickness strain of strips cut at 0°, 45° and 90° to the rolling direction |
 | `yield_ratios` | [R₁₁, R₂₂, R₃₃, R₁₂, R₁₃, R₂₃], 0.01 to 100 | — | in place of `lankford`: the yield stresses over the curve's, the shear ones over it divided by √3. The first three must define a closed yield surface, or the input is refused (for example [1, 1, 0.4, …]) |
@@ -309,6 +312,38 @@ The difference is small while the stress is far below Young's modulus.
 It acts in nonlinear static steps and explicit dynamics, on solid, plane strain and axisymmetric elements. Refused: plane
 stress, hybrid elements, Johnson–Cook damage and the solver decks. The rise of the strength with the strain rate is not modelled.
 
+### Chaboche
+
+Bilinear kinematic hardening gives straight loops that repeat at once. A metal's are round, and grow or shrink over
+the first cycles, and under a mean stress the strain creeps on with every cycle (ratcheting). Chaboche's model
+(1986, 1989) has all three. The surface moves by the sum of up to three back stresses, each by Armstrong and
+Frederick's rule (1966), and changes its size:
+
+```text
+√(3/2) ‖s − Σα_k‖ ≤ σ₀ + Q (1 − e^(−b ε̄)),   α̇_k = √(2/3) C_k n ε̄̇ − γ_k α_k ε̄̇
+```
+
+- **From tests.** Pulled from rest, σ = σ₀ + Q (1 − e^(−b ε̄)) + Σ (C_k/γ_k)(1 − e^(−γ_k ε̄)). In a loop that has
+  settled, of the plastic strain range Δε_p, half the stress range is σ₀ + Q + Σ (C_k/γ_k) tanh(γ_k Δε_p/2): fit C_k and
+  γ_k to settled loops of a few ranges, Q and b to the peaks of the cycles before. With γ_k = 0, the default, the terms
+  are their limits: C_k ε̄ pulled from rest, and C_k Δε_p/2 in the settled loop.
+- **Ratcheting.** One back stress between σ_min and σ_max adds
+  ln[((C/γ)² − (σ_min + σ₀)²)/((C/γ)² − (σ_max − σ₀)²)]/γ with every cycle, more than most metals do. A further back stress
+  with a small γ, or none, slows it.
+- **Increments.** The return is backward Euler (Kobayashi & Ohno 2002), first order in the increment: give a leg of a cycle
+  some 40 increments (`max_increment`). For a cycle of four equal legs that is 0.00625, below the default
+  `initial_increment` of 0.1, so lower that too and raise `max_increments` above the 160 steps the cycle then takes. The
+  accuracy figures are from the Chaboche loop and ratchet tests (`crates/solver/tests/plasticity.rs`): with 40 per leg
+  the loop's stress is within 0.3 % and the ratchet strain, a small difference, within 9 %; halving the increment halves both.
+
+The consistent tangent is not symmetric where the back stress is out of line with the flow, and the solver takes
+its symmetric part, so that a step may need a few more iterations. At finite strain the return acts on the
+Lagrangian logarithmic strain, as for linear kinematic hardening (Miehe, Apel & Lambrecht 2002).
+
+It acts in nonlinear static steps, on solid, plane strain and axisymmetric elements, hybrid ones too. The Abaqus
+deck writes it as `*PLASTIC, HARDENING=COMBINED` with `*CYCLIC HARDENING`. Refused: explicit dynamics, Johnson–Cook
+damage and the other solver decks.
+
 ### Hill
 
 Rolling gives a sheet a texture: it is stronger one way than another, and when it is pulled it thins less, or
@@ -427,7 +462,7 @@ temperature at or below 0 K.
 | Density | mass, gravity, centrifugal | capacity (transient) | gravity | required |
 | Conductivity, specific heat | — | yes (coupled steps: steady) | steady conduction of the step's thermal conditions | — |
 | Expansion | temperature loads, coupled steps; solids, 2D, trusses | — | yes (multiplicative at finite strain) | isotropic only, as a strain rate |
-| Plasticity | elastic constants only, with a warning | — | J2, Drucker–Prager, Mohr–Coulomb, crushable foam and Hill with consistent tangent; refused: the Johnson–Cook rate term (C ≠ 0), Drucker–Prager, Mohr–Coulomb and crushable foam in hybrid elements | J2 radial return, Drucker–Prager and crushable foam (not in plane stress); Mohr–Coulomb, Hill and trusses refused |
+| Plasticity | elastic constants only, with a warning | — | J2, Drucker–Prager, Mohr–Coulomb, crushable foam, Chaboche and Hill with consistent tangent; refused: the Johnson–Cook rate term (C ≠ 0), Drucker–Prager, Mohr–Coulomb and crushable foam in hybrid elements | J2 radial return, Drucker–Prager and crushable foam (not in plane stress); Mohr–Coulomb, Chaboche, Hill and trusses refused |
 | Johnson–Cook adiabatic heating | — | — | warning, not applied | yes |
 | Damage, erosion | warning, not applied | — | warning, not applied | yes |
 | Hyperelastic | the small-strain linear material | — | yes | yes, with nonlinear geometry and no thermal strain |
@@ -573,6 +608,9 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | Crushable foam pressed and pulled, small and finite strain | theory: the curve corrected for elastic volume change; νₚ of it sideways | stress, plastic strain; displacement | 10⁻⁶ rel. | `a_crushable_foam_follows_its_curve` |
 | Crushable foam pressed, explicit | theory: the curve corrected for elastic volume change | stress | 10⁻³ rel. | `a_crushed_foam_follows_its_curve` |
 | Mohr–Coulomb's planes, edges and apex | theory: on the surface; the most plastic work; tangent against differences | stress, flow | round-off; 10⁻⁵ of G | `crates/fem/src/mohr.rs` tests |
+| Chaboche's hysteresis loop, small and finite strain, hybrid too, 40 increments a leg | theory: each leg's closed form | stress; plastic strain | 0.5 %; 0.2 % | `a_chaboche_bar_follows_its_hysteresis_loop` |
+| Chaboche's ratcheting about a mean stress | theory: the strain added per cycle | extrapolated from 20 and 40 increments a leg | 1 % | `a_chaboche_bar_ratchets_about_a_mean_stress` |
+| Chaboche's shear cycle; without recovery | theory: closed form; bilinear kinematic hardening | stress, tangent | 0.05 % at 400 increments a leg; round-off | `crates/fem/src/{chaboche,elastoplastic}.rs` tests |
 | Hill's sheet pulled along each axis, small and finite strain, hybrid too | theory | stress, plastic strain, sideways strain | 10⁻⁵ rel. | `a_rolled_sheet_yields_and_thins_by_its_r_values` |
 | Hill with r-values of 1 | theory: von Mises, a bent cantilever | stress, plastic strain | 10⁻⁵ of the yield stress | `an_isotropic_sheet_bends_as_von_mises_says` |
 | Hill at 0°, 45° and 90° to the rolling direction | theory: the r-values given | flow | round-off | `crates/fem/src/hill.rs` tests |
@@ -583,8 +621,9 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 - Material axes are the global axes, but for Hill plasticity, whose two directions are one pair for the whole
   material: a sheet bent before the analysis needs a material for each flat part.
 - Plasticity is von Mises with isotropic, linear kinematic or Johnson–Cook hardening, or
-  Drucker–Prager with linear hardening, or Mohr–Coulomb without hardening, or a crushable foam or Hill with isotropic hardening, on
-  elastically isotropic materials only; no cap or tension cut-off; kinematic hardening is linear (Prager) and bilinear only.
+  Drucker–Prager with linear hardening, or Mohr–Coulomb without hardening, or a crushable foam or Hill with isotropic hardening, or Chaboche with combined hardening, on
+  elastically isotropic materials only; no cap or tension cut-off. Chaboche's constants are given, not fitted from test curves, and do not depend on the
+  strain range or the temperature.
 - The Johnson–Cook rate term is refused in nonlinear
   static steps; damage, erosion and adiabatic heating act in explicit dynamics only.
 - No hyperelastic plasticity; no hyperelastic thermal strain in explicit dynamics.
@@ -609,6 +648,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | `crates/fem/src/plasticity.rs` | `J2::from_model`, `J2::radial_return`, `J2::update`, `J2::tangent`, Johnson–Cook flow and damage |
 | `crates/fem/src/foam.rs` | The crushable foam's surface, its return and tangent |
 | `crates/fem/src/mohr.rs` | Mohr–Coulomb's surface, its return and tangent |
+| `crates/fem/src/chaboche.rs` | Chaboche's back stresses, their return and tangent |
 | `crates/fem/src/hill.rs` | Hill's surface, its return and tangent |
 | `crates/fem/src/elastoplastic.rs` | finite- and small-strain J2 material points with consistent tangents |
 | `crates/fem/src/constitutive.rs` | `MaterialModel`: St Venant–Kirchhoff, neo-Hookean, polynomial (Mooney–Rivlin, Yeoh), J2 |
@@ -626,6 +666,11 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 - D. C. Drucker, W. Prager. *Soil mechanics and plastic analysis or limit design.* Quart. Appl. Math. 10(2):157–165, 1952.
 - E. A. de Souza Neto, D. Perić, D. R. J. Owen. *Computational Methods for Plasticity: Theory and Applications.* Wiley, 2008.
 - J. Clausen, L. Damkilde, L. Andersen. *An efficient return algorithm for non-associated plasticity with linear yield criteria in principal stress space.* Comput. Struct. 85:1795–1807, 2007.
+- J.-L. Chaboche. *Time-independent constitutive theories for cyclic plasticity.* Int. J. Plasticity 2:149–188, 1986.
+- J.-L. Chaboche. *Constitutive equations for cyclic plasticity and cyclic viscoplasticity.* Int. J. Plasticity 5:247–302, 1989.
+- P. J. Armstrong, C. O. Frederick. *A mathematical representation of the multiaxial Bauschinger effect.* CEGB report RD/B/N 731, 1966.
+- M. Kobayashi, N. Ohno. *Implementation of cyclic plasticity models based on a general form of kinematic hardening.* Int. J. Numer. Methods Eng. 53:2217–2238, 2002.
+- J. Lemaitre, J.-L. Chaboche. *Mechanics of Solid Materials.* Cambridge University Press, 1990.
 - R. Hill. *A theory of the yielding and plastic flow of anisotropic metals.* Proc. R. Soc. Lond. A 193:281–297, 1948.
 - R. de Borst, P. H. Feenstra. *Studies in anisotropic plasticity with reference to the Hill criterion.* Int. J. Numer. Methods Eng. 29:315–336, 1990.
 - G. R. Johnson, W. H. Cook. *A constitutive model and data for metals subjected to large strains, high strain rates and high temperatures.* Proc. 7th Int. Symp. on Ballistics, The Hague, 541–547, 1983.

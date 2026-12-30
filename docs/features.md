@@ -88,7 +88,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 |---|---|---|---|
 | Materials | Material — Elastic (isotropic, orthotropic) material with density; hyperelasticity for nonlinear steps; temperature tables; Tait PVT behaviour; a fluid's viscosity, and latent heat where it melts and freezes | ready | `model.material.create`, `model.material.edit`, `model.material.delete`, `model.material.pvt`, `model.material.specific_volume`, `model.material.phase_change` |
 | Materials | Material strength — Explicit yield and ultimate tensile strengths | ready | `model.material.strength` |
-| Materials | Plasticity — Von Mises plasticity: bilinear, hardening table or Johnson–Cook; Drucker–Prager and Mohr–Coulomb for soil, rock and concrete; crushable foam; Hill for rolled metal | ready | `model.material.plasticity` |
+| Materials | Plasticity — Von Mises plasticity: bilinear, hardening table or Johnson–Cook; Drucker–Prager and Mohr–Coulomb for soil, rock and concrete; crushable foam; Chaboche for cyclic loading; Hill for rolled metal | ready | `model.material.plasticity` |
 | Materials | Fatigue Data — Stress-life (S-N) data: a Basquin or tabulated curve and endurance limit, for fatigue post-processing | ready | `model.material.fatigue` |
 | Materials | Hyperelastic — A rubber-like material for nonlinear steps: neo-Hookean, Mooney–Rivlin or Yeoh on the isotropic constants | ready | `model.material.create {"hyperelastic":{"type":"neo_hookean"}}` |
 | Materials | Damage — Johnson–Cook damage and element erosion | ready | `model.material.damage` |
