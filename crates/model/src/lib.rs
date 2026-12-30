@@ -94,7 +94,7 @@ pub use curves::{TableRange, TemperatureDependent, TemperatureTable};
 pub use cyclic::CyclicSymmetry;
 pub use datums::{Datum, Partition};
 pub use discrete::{Direction, Mass, PointMass, ResolvedDirection, ResolvedMass, ResolvedSpring, Spring};
-pub use eos::{Eos, EosPoint, EosTerms};
+pub use eos::{ChapmanJouguet, Eos, EosPoint, EosTerms};
 pub use fatigue::{Counting, FatigueAssessment, Loading, MeanStress, StressMeasure};
 pub use fluid_regions::{Depth, FluidRegion, PeriodicPair, RegionBoundary, RegionCondition};
 pub use fluid_zones::{ActuatorDisk, Axis, Fan, FanDirection, PorousZone, Resistance};
@@ -129,11 +129,11 @@ pub use sets::Set;
 pub use shell_side::ShellSide;
 pub use sizes::{SizeControl, SizeRegion};
 pub use steps::{
-    ArcConstraint, ArcLength, Averaging, BulkViscosity, Collision, DEFAULT_HRR_SIGMA, Damping, DisplacementLimit, ExplicitDynamic, FlowMonitor,
-    FluidFv, ForceReference, Harmonic, Hourglass, HourglassKind, HrrSigma, Imperfection, ImplicitDynamic, InitialVelocity, LoadPhase, MAX_DAMPING,
-    MAX_HARMONIC_POINTS, MAX_HZ, MAX_IMPLICIT_INCREMENTS, MAX_LOAD_PATH_POINTS, MAX_LOAD_PATHS, MAX_NONLINEAR_INCREMENTS, MAX_NONLINEAR_ITERATIONS,
-    MIN_HHT_ALPHA, MassScaling, NonlinearStatic, OutputVariable, Procedure, RigidWall, Spacing, Steady, Step, StepInputs, StressRate, Tolerances,
-    Transient, Turbulence, WallModel, WallTreatment,
+    ArcConstraint, ArcLength, Averaging, BulkViscosity, Collision, DEFAULT_HRR_SIGMA, Damping, Detonation, DisplacementLimit, ExplicitDynamic,
+    FlowMonitor, FluidFv, ForceReference, Harmonic, Hourglass, HourglassKind, HrrSigma, Imperfection, ImplicitDynamic, InitialVelocity, LoadPhase,
+    MAX_DAMPING, MAX_HARMONIC_POINTS, MAX_HZ, MAX_IMPLICIT_INCREMENTS, MAX_LOAD_PATH_POINTS, MAX_LOAD_PATHS, MAX_NONLINEAR_INCREMENTS,
+    MAX_NONLINEAR_ITERATIONS, MIN_HHT_ALPHA, MassScaling, NonlinearStatic, OutputVariable, Procedure, RigidWall, Spacing, Steady, Step, StepInputs,
+    StressRate, Tolerances, Transient, Turbulence, WallModel, WallTreatment,
 };
 pub use tie::Tie;
 pub use units::DisplaySystem;

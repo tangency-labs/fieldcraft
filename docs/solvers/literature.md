@@ -408,7 +408,7 @@ compression singularities.
   `p = ρ_0 c_0² η`) and a spall cut-off; invalid near phase transitions and in expansion to vapour.
 - **Complexity.** Low.
 
-**B2. JWL for detonation products.** **Verdict: build on (the equation implemented, `crates/model/src/eos.rs`; programmed burn not yet).**
+**B2. JWL for detonation products.** **Verdict: build on (implemented: `crates/model/src/eos.rs`, and the programmed burn in `crates/explicit/src/system.rs`).**
 - **Citations.**
   - E. L. Lee, H. C. Hornig, J. W. Kury. *Adiabatic Expansion of High Explosive Detonation Products.* LLNL report UCRL-50422, 1968. DOI [10.2172/4783904](https://doi.org/10.2172/4783904) (OSTI).
   - B. M. Dobratz. *LLNL explosives handbook: properties of chemical explosives and explosive simulants.* UCRL-52997, 1981. DOI [10.2172/6530310](https://doi.org/10.2172/6530310) (published JWL parameter sets).

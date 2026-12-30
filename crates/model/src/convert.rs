@@ -632,6 +632,7 @@ impl Quantities for Step {
                     history_nodes: _,
                     initial_velocities,
                     rigid_walls,
+                    detonations,
                     hourglass: _,
                     bulk_viscosity: _,
                     nonlinear_geometry: _,
@@ -648,6 +649,10 @@ impl Quantities for Step {
                 for RigidWall { set: _, point, normal: _, friction } in rigid_walls {
                     each(point, Q::Length, f);
                     friction.quantities(f);
+                }
+                for Detonation { point, time } in detonations {
+                    each(point, Q::Length, f);
+                    f(Q::Time, time);
                 }
                 if let Some(MassScaling { target_increment, set: _ }) = mass_scaling {
                     f(Q::Time, target_increment);

@@ -46,6 +46,7 @@ Step procedure (`model.step.create`, `"type": "explicit_dynamic"`):
 | `history_nodes` | set | none | Nodes whose displacement, velocity (and rotation/angular velocity on shell nodes) are recorded as histories (at most 1000 nodes). |
 | `initial_velocities` | `[{"set", "velocity": [vx, vy, vz]}]` | none | Velocities at the start; a node in several sets takes the last one listed. |
 | `rigid_walls` | `[{"set", "point", "normal", "friction"}]` | none | Fixed rigid planes the set's nodes cannot pass; the normal points to the side the nodes stay on ([contact](contact.md)). |
+| `detonations` | `[{"point", "time"}]` | none | Where and when (default 0) the explosives, elements of a JWL material, are lit ([Programmed burn](#programmed-burn)). Without any they are fully burnt from the start. |
 | `hourglass` | `{"type": "viscous" \| "stiffness", "coefficient"}` | viscous, 0.1 | Hourglass control of one-point hexahedra, 2D quadrilaterals, and 3D `quad4` shells; coefficient 0 to 0.25. |
 | `bulk_viscosity` | `{"linear", "quadratic"}` | 0.06, 1.5 | Artificial bulk viscosity coefficients, each 0 to 10. |
 | `nonlinear_geometry` | bool | `true` | Updated Lagrangian kinematics; `false` keeps the gradients of the undeformed mesh. |
@@ -216,13 +217,37 @@ with w_dev the work of the deviatoric stress, solved in closed form because p is
 without which the state behind it would miss the Rankine–Hugoniot conditions. Its share of the
 pressure acts from the next increment on. A `tension_limit` stops the pressure from falling
 further. The element starts under the pressure of its reference density and starting energy, so a
-gas pushes on what holds it from t = 0.
+gas pushes on what holds it from t = 0. A step with `detonations` is the exception: a JWL element there starts at zero
+pressure, whatever its reference EOS pressure.
 
 The isentropic bulk modulus ρc² = V (p g − f′ − g′E) sets the wave speed and the stable increment
 where it is above the one at the start; where it falls below, the starting one is kept, which only
 shortens the increment. An element brought to where the equation has no pressure (η = 1/s of a
 Mie–Grüneisen material, or a volume outside a table) stops the run naming it. A fluid has no shear stiffness, so its mesh
 tangles under strong shearing flow: this is a Lagrangian method.
+
+### Programmed burn
+
+With `detonations`, an element of a JWL material pushes with the burnt share F of the products'
+pressure, p = F (f + g E). The front leaves each point at its time and runs in a straight line at
+the detonation speed D of the element's material, and
+
+```text
+F = max( (t − t₁)/(t₂ − t₁), (1 − V)/(1 − V_CJ) ), between 0 and 1
+```
+
+with t₁ and t₂ the times it reaches the element's first and last node. The second term, burning by
+compression, lets the front carry the pressure behind it; without it pressure piles up in the
+cells ahead and grows with refinement (Wilkins 1999 describes burning by time and by volume).
+
+D and V_CJ are not entered: they are the Chapman–Jouguet state of the equation, the slowest
+detonation on its Hugoniot, D² = p/(ρ₀(1 − V)) at its least (Fickett & Davis 1979). The published
+constants of TNT give 6929 m/s and 21.0 GPa, against the published 6930 m/s and 21 GPa.
+
+The front goes straight through whatever lies between: an obstacle casts no shadow, and an
+explosive behind another takes the time at its own speed. Until it burns the explosive has only
+the shear stiffness of its elastic constants. A point off the plane of a 2D model counts in the
+plane; in an axisymmetric model a point off the axis is a ring, and a point with a negative radius (its x) is refused.
 
 ### Stable time increment
 
@@ -502,6 +527,7 @@ Tests in `crates/explicit/tests/`:
 | `equation_of_state.rs::a_tabulated_copper_shocks_like_its_equation` | the same shock from the equation's points 0.01 V₀ apart, hex8 | 2 % |
 | `equation_of_state.rs::a_shock_in_a_gas_meets_the_jump_conditions` | ideal gas piston at 1000 m/s from 1 bar | 3 % |
 | `equation_of_state.rs::sods_shock_tube_has_the_exact_star_state` | Sod 1978: p*, the densities either side of the contact and its travel, 200 hex8 | 2 % |
+| `equation_of_state.rs::a_detonation_is_the_taylor_wave_behind_its_front` | detonation from a rigid end, γ = 3 (Taylor 1950): pressure of the products at rest and of the wave, 100 cells (hex8, tet4, plane strain quad4) | 4 % |
 | `equation_of_state.rs::a_slow_compression_of_a_gas_is_isentropic` | p Vᵞ constant to half the volume | 1 % |
 | `equation_of_state.rs::small_strain_takes_the_shear_modulus_and_the_bulk_modulus_of_the_equation` | σ_xx = (ρ₀c₀² + 4G/3) ε | 2 % |
 | `thermal.rs` | free bar expands without stress; clamped bar carries −EαΔT up to yield | 2 % |
@@ -595,6 +621,9 @@ transcribed.
 - T. J. R. Hughes, J. Winget. IJNME 15(12):1862–1867, 1980 (incrementally objective integration).
 - D. P. Flanagan, L. M. Taylor. CMAME 62(3):305–320, 1987 (Green–Naghdi rate).
 - J. von Neumann, R. D. Richtmyer. J. Appl. Phys. 21(3):232–237, 1950.
+- M. L. Wilkins. *Computer Simulation of Dynamic Phenomena.* Springer, 1999.
+- W. Fickett, W. C. Davis. *Detonation.* University of California Press, 1979.
+- G. I. Taylor. *The dynamics of the combustion products behind plane and spherical detonation fronts in explosives.* Proc. R. Soc. A 200:235–247, 1950. doi:[10.1098/rspa.1950.0014](https://doi.org/10.1098/rspa.1950.0014)
 - M. L. Wilkins. J. Comput. Phys. 36(3):281–303, 1980.
 - T. J. R. Hughes, R. L. Taylor, J. L. Sackman, A. Curnier, W. Kanoknukulchai. *A finite element method for a class of contact-impact problems.* CMAME 8(3):249–276, 1976.
 - J. C. Simo, T. J. R. Hughes. *Computational Inelasticity*, Springer 1998.

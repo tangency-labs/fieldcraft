@@ -343,6 +343,34 @@ const REPEATED: f64 = 1e-10;
 /// units in the last place.
 const ROUND_OFF: f64 = 1e-9; // unit-factors: relative to the terms compared
 
+/// When the detonation front crosses an element, and the volume ratio its explosive burns to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Burn {
+    /// When the front reaches its first node, and its last.
+    pub start: f64,
+    pub end: f64,
+    /// The Chapman–Jouguet volume ratio.
+    pub volume: f64,
+}
+
+impl Burn {
+    /// The burnt share of the element at `time` and the volume ratio `ratio`, and whether its
+    /// compression gives it: the larger of the part the front has swept and (1 − V)/(1 − V_CJ). Where they are equal
+    /// the least compression burns more, so it counts as the compression's until all is burnt.
+    pub fn share(&self, time: f64, ratio: f64) -> (f64, bool) {
+        let swept = if time >= self.end {
+            1.0
+        } else if time > self.start {
+            (time - self.start) / (self.end - self.start)
+        } else {
+            0.0
+        };
+        // Below 0 where the element has expanded.
+        let pressed = (1.0 - ratio) / (1.0 - self.volume);
+        if pressed >= swept { (pressed.min(1.0), pressed < 1.0) } else { (swept, false) }
+    }
+}
+
 /// The discrete system of an explicit dynamic step.
 #[derive(Debug, Clone)]
 pub struct System {
@@ -394,6 +422,8 @@ pub struct System {
     pub rot_planes: Vec<RotSymmetry>,
     /// The model's contacts ([`crate::contact`]).
     pub contacts: Vec<Interface>,
+    /// Per element, how its explosive burns, in a step that lights any (empty otherwise).
+    pub burns: Vec<Option<Burn>>,
     /// Velocity per degree of freedom at the start (prescribed velocities included).
     pub initial_velocity: Vec<f64>,
     /// Constant external force per degree of freedom (of the loads that follow no amplitude).
@@ -793,6 +823,7 @@ impl System {
             planes: Vec::new(),
             rot_planes: Vec::new(),
             contacts: Vec::new(),
+            burns: Vec::new(),
             initial_velocity: vec![0.0; dofs],
             external: vec![0.0; dofs],
             amplitudes: Vec::new(),
@@ -1114,7 +1145,61 @@ impl System {
         sys.temperatures(model, resolved, step, settings.end_time)?;
         sys.conditions(resolved, settings)?;
         sys.check_finite_strain()?;
+        sys.light(settings)?;
         Ok(sys)
+    }
+
+    /// When the front of the step's detonation points crosses each element of a JWL material: it
+    /// runs in a straight line at the detonation speed of the element's own material, from the
+    /// point that lights a node first.
+    fn light(&mut self, settings: &ExplicitDynamic) -> Result<()> {
+        if settings.detonations.is_empty() {
+            return Ok(());
+        }
+        let mut states = Vec::with_capacity(self.materials.len());
+        for m in &self.materials {
+            states.push(match &m.eos {
+                Some(eos @ Eos::Jwl { .. }) => Some(eos.chapman_jouguet(m.density).ok_or_else(|| {
+                    invalid(format!("material `{}` has no steady detonation: check its JWL constants, its initial energy and its density", m.name))
+                })?),
+                _ => None,
+            });
+        }
+        if self.axisymmetric && settings.detonations.iter().any(|d| d.point[0] < 0.0) {
+            return Err(invalid("an axisymmetric model's detonation point has a negative radius (its x)"));
+        }
+        let mut burns = vec![None; self.elements.len()];
+        let elements = self
+            .hexes
+            .iter()
+            .map(|h| (h.index, h.material, h.nodes.as_slice()))
+            .chain(self.tets.iter().map(|t| (t.index, t.material, t.nodes.as_slice())))
+            .chain(self.quads.iter().map(|q| (q.index, q.material, q.nodes.as_slice())))
+            .chain(self.tris.iter().map(|t| (t.index, t.material, t.nodes.as_slice())));
+        for (index, material, nodes) in elements {
+            fieldcraft_model::progress::check()?;
+            let (Some(Some(state)), Some(slot)) = (states.get(material), burns.get_mut(index)) else { continue };
+            let mut burn = Burn { start: f64::INFINITY, end: 0.0, volume: state.volume };
+            for x in nodes.iter().filter_map(|n| self.xyz.get(*n)) {
+                let mut lit = f64::INFINITY;
+                for d in &settings.detonations {
+                    let away = [x[0] - d.point[0], x[1] - d.point[1], if self.planar { 0.0 } else { x[2] - d.point[2] }];
+                    let distance = (away[0] * away[0] + away[1] * away[1] + away[2] * away[2]).sqrt();
+                    lit = lit.min(d.time + distance / state.speed);
+                }
+                burn.start = burn.start.min(lit);
+                burn.end = burn.end.max(lit);
+            }
+            *slot = Some(burn);
+        }
+        if burns.iter().all(Option::is_none) {
+            self.warnings.push(
+                "the step's detonation points light nothing: no solid, plane strain or axisymmetric element has a JWL equation of state".into(),
+            );
+        } else {
+            self.burns = burns;
+        }
+        Ok(())
     }
 
     /// Mass scaling to a target increment (see [`fieldcraft_model::MassScaling`]): each continuum
@@ -1292,6 +1377,11 @@ impl System {
         self.added_mass = added;
         self.added_rot_inertia = added_rot;
         Ok(())
+    }
+
+    /// How the explosive of the element at `index` burns, with the time `time`.
+    pub(crate) fn burn(&self, index: usize, time: f64) -> Option<(&Burn, f64)> {
+        self.burns.get(index)?.as_ref().map(|b| (b, time))
     }
 
     /// Refuse what hyperelastic elements and those with an equation of state cannot take yet:

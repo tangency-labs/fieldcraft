@@ -442,7 +442,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
   static steps; damage, erosion and adiabatic heating act in explicit dynamics only.
 - No hyperelastic plasticity; no hyperelastic thermal strain in explicit dynamics.
 - Equations of state: a table is linear in the energy, p = f(V) + g(V)E, not a full p(V, E) grid,
-  and JWL products are fully burnt from the start (no programmed burn). They act in explicit dynamics only, which no deck writer writes yet.
+  and an explosive burns from given points, not from a shock (no initiation, no shadows). They act in explicit dynamics only, which no deck writer writes yet.
 - Thermal properties are constant in temperature.
 - Shells and beams take isotropic, linear elastic, homogeneous sections only.
 - Orthotropic thermal expansion is refused in explicit dynamics.

@@ -316,7 +316,7 @@ const EOS: Field = variants(
                 above_zero("r2", "R2", D::None).help("Decay of the second exponential with the volume ratio, typically about 1.").req(),
                 above_zero("omega", "ω", D::None).help("The gas-like share of the pressure at large expansion, typically 0.2–0.4.").req(),
                 above_zero("initial_energy", "Initial energy", D::Stress)
-                    .help("Energy released per reference volume (energy per volume is a pressure). All of it is there from the start: no burn front.")
+                    .help("Energy released per reference volume (energy per volume is a pressure). All of it is there from the start, unless the step has detonation points.")
                     .req(),
             ],
         ),
@@ -2061,6 +2061,15 @@ const PROCEDURE: Field = variants(
                     ],
                 )
                 .help("Flat walls the set's nodes cannot pass."),
+                rows(
+                    "detonations",
+                    "Detonation points",
+                    &[
+                        xyz("point", "Point", D::Length).help("Where the explosive is lit.").req(),
+                        positive("time", "Time", D::Time).help("When it is lit.").def("0"),
+                    ],
+                )
+                .help("Points the detonation front of JWL materials starts from, running straight at their own detonation speed. Without any, they are fully burnt from the start."),
                 group(
                     "hourglass",
                     "Hourglass control",

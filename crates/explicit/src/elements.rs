@@ -80,6 +80,14 @@
 //! Rankine–Hugoniot conditions. The wave speed and the critical increment follow the isentropic
 //! bulk modulus where it is above the one at the start.
 //!
+//! **Programmed burn** ([`crate::system::Burn`]): in a step that lights its explosives, the
+//! pressure of the detonation products is multiplied by the burnt share of the element, the larger
+//! of the part the front has swept (between the times it reaches the element's first and last
+//! node) and (1 − V)/(1 − V_CJ) (M. L. Wilkins, *Computer Simulation of Dynamic Phenomena*, Springer
+//! 1999, on burning by time and by volume). The second lets the front advance under the pressure
+//! behind it: with the first alone the pressure piles up in the cells ahead. It is not kept when
+//! the element expands again before the front is there, so noise cannot light an explosive.
+//!
 //! **Erosion** (G. R. Johnson, R. A. Stryk, Int. J. Impact Eng. 5:411–421, 1987; T. Belytschko,
 //! J. I. Lin, ibid. 5:111–127, 1987): an element whose material point fails (damage 1) or
 //! reaches its material's erosion plastic strain is removed: it carries no stress from then on,
@@ -93,9 +101,9 @@ use fieldcraft_fem::plasticity::{Increment, PointState};
 use fieldcraft_fem::rotation::{self, IDENTITY, Mat3, Polar};
 use fieldcraft_fem::shell::{ExplicitShellResponse, ShellStress};
 use fieldcraft_fem::uniform::{Hex8, Quad4, Tet4, Tri3, UniformStrain};
-use fieldcraft_model::{BulkViscosity, Eos, Hourglass, HourglassKind, StressRate};
+use fieldcraft_model::{BulkViscosity, Eos, EosTerms, Hourglass, HourglassKind, StressRate};
 
-use crate::system::{Material, System};
+use crate::system::{Burn, Material, System};
 use crate::{Error, Result};
 
 /// Scratch vectors of one evaluation.
@@ -221,14 +229,17 @@ impl State {
         }
         let elements = info
             .into_iter()
-            .map(|(m, thickness)| {
+            .enumerate()
+            .map(|(i, (m, thickness))| {
                 let material = sys.materials.get(m);
                 let j2 = material.and_then(|m| m.j2.as_ref());
                 let temperature = j2.map_or(0.0, |j| j.initial_temperature());
                 let mut point = PointState::new(temperature);
-                // It starts under the pressure of its reference density and starting energy.
+                // It starts under the pressure of its reference density and starting energy; an
+                // explosive still to be lit has none.
                 let eos = material.and_then(|m| m.eos.as_ref().map(|e| (e, m.density)));
-                if let Some((p, _)) = eos.and_then(|(e, density)| e.initial_state(density)) {
+                let unlit = sys.burns.get(i).is_some_and(Option::is_some);
+                if !unlit && let Some((p, _)) = eos.and_then(|(e, density)| e.initial_state(density)) {
                     for s in point.stress.iter_mut().take(3) {
                         *s = -p;
                     }
@@ -451,6 +462,35 @@ fn accumulate(mat: &Material, es: &mut ElementState, before: &[f64; 6], d: &[f64
     check_erosion(mat, es);
 }
 
+/// An equation of state at one volume, as far as an explosive has burnt.
+struct Pushing {
+    /// What the whole material would push with, and what it pushes with.
+    products: EosTerms,
+    terms: EosTerms,
+    /// The relative volume at which the explosive has burnt, while its compression burns it.
+    pressed: Option<f64>,
+}
+
+impl Pushing {
+    fn at(eos: &Eos, density: f64, ratio: f64, burn: Option<(&Burn, f64)>) -> Option<Pushing> {
+        let products = eos.terms(density, ratio)?;
+        let (terms, pressed) = match burn {
+            Some((burn, time)) => {
+                let (share, pressed) = burn.share(time, ratio);
+                (products.scaled(share), pressed.then_some(burn.volume))
+            }
+            None => (products, None),
+        };
+        Some(Pushing { products, terms, pressed })
+    }
+
+    fn bulk_modulus(&self, ratio: f64, energy: f64, pressure: f64) -> f64 {
+        // The burnt share grows with the compression too.
+        let burning = self.pressed.map_or(0.0, |volume| ratio * self.products.pressure(energy) / (1.0 - volume));
+        self.terms.bulk_modulus(energy, pressure) + burning
+    }
+}
+
 /// [`update`] for a material whose pressure comes from an equation of state, now at `ratio` times
 /// its rest volume. The energy per rest volume takes the work of the deviatoric stress and of the
 /// pressure, E₁ = E₀ + w_dev − ½(p₀ + p₁) ΔV, and p = f(V) + g(V) E is linear in it, so both are
@@ -460,6 +500,7 @@ fn accumulate(mat: &Material, es: &mut ElementState, before: &[f64; 6], d: &[f64
 /// sees the equation's triaxiality. `halfway` is the element's volume halfway through the increment, over its rest
 /// volume: the strain increment is measured on it. `own_change` is the element's own volume change over its rest volume,
 /// where `ratio` is an average over its neighbours: the forces work on the element's own.
+/// `burn` holds how much of an explosive pushes yet.
 ///
 /// Returns how much stiffer the element is than its material at the start: the ratio of the
 /// isentropic bulk moduli, at least 1 (it bounds the ratio of the moduli with shear too). `None`
@@ -468,6 +509,7 @@ fn accumulate(mat: &Material, es: &mut ElementState, before: &[f64; 6], d: &[f64
 fn update_with_eos(
     mat: &Material,
     eos: &Eos,
+    burn: Option<(&Burn, f64)>,
     es: &mut ElementState,
     q: &Mat3,
     d: &[f64; 6],
@@ -481,7 +523,8 @@ fn update_with_eos(
 ) -> Option<f64> {
     let j2 = mat.j2.as_ref()?;
     let state = es.eos?;
-    let terms = eos.terms(mat.density, ratio)?;
+    let pushing = Pushing::at(eos, mat.density, ratio, burn)?;
+    let terms = &pushing.terms;
     rotate_state(es, q);
     let before = es.point.stress;
     let old = -(before[0] + before[1] + before[2]) / 3.0;
@@ -509,9 +552,9 @@ fn update_with_eos(
     };
     let energy = given - 0.5 * pressure * change;
     // A capped pressure does not change with the volume: its tangent is zero, and the element keeps its starting stiffness.
-    let modulus = if limited { 0.0 } else { terms.bulk_modulus(energy, pressure) };
+    let modulus = if limited { 0.0 } else { pushing.bulk_modulus(ratio, energy, pressure) };
     // A negative modulus is a state the material cannot be in: refused, not stiffened. At zero, where the pressure does
-    // not change with the volume, the element keeps its starting stiffness too.
+    // not change with the volume or an explosive has expanded before it burns, the element keeps its starting stiffness too.
     if !(pressure.is_finite() && energy.is_finite() && (limited || (modulus.is_finite() && modulus >= 0.0))) {
         return None;
     }
@@ -540,11 +583,11 @@ fn viscous_heating(es: &mut ElementState, viscous: f64, own: Option<f64>) {
 
 /// Refuses a state that the viscosity's heat took out of the equation of state, as [`update_with_eos`] does
 /// before it: a run may end on this increment.
-fn check_heated(mat: &Material, es: &ElementState, label: u32, time: f64) -> Result<()> {
+fn check_heated(mat: &Material, burn: Option<(&Burn, f64)>, es: &ElementState, label: u32, time: f64) -> Result<()> {
     let (Some(eos), Some(state)) = (&mat.eos, es.eos) else { return Ok(()) };
-    let holds = eos.terms(mat.density, state.volume).is_some_and(|terms| {
-        let pressure = terms.pressure(state.energy);
-        let modulus = terms.bulk_modulus(state.energy, pressure);
+    let holds = Pushing::at(eos, mat.density, state.volume, burn).is_some_and(|pushing| {
+        let pressure = pushing.terms.pressure(state.energy);
+        let modulus = pushing.bulk_modulus(state.volume, state.energy, pressure);
         // On the limit itself too where the increment stopped there: the equation without it may have no solution.
         let limited = eos.tension_limit().is_some_and(|limit| pressure < -limit || (state.limited && pressure == -limit));
         pressure.is_finite() && (limited || (modulus.is_finite() && modulus >= 0.0))
@@ -1124,8 +1167,9 @@ fn hexahedron(sys: &System, h: &crate::system::Hex, m: &Motion, es: &mut Element
         }
         (None, Some(eos)) => {
             let (ratio, halfway) = (now.volume / h.kinematics.volume, mid.volume / h.kinematics.volume);
-            let stiffer = update_with_eos(mat, eos, es, &q, &d, d[0] + d[1] + d[2], ratio, None, halfway, m.dt, rho, mid.volume)
-                .ok_or_else(|| beyond_eos(h.label, m.time, mat, ratio))?;
+            let stiffer =
+                update_with_eos(mat, eos, sys.burn(h.index, m.time), es, &q, &d, d[0] + d[1] + d[2], ratio, None, halfway, m.dt, rho, mid.volume)
+                    .ok_or_else(|| beyond_eos(h.label, m.time, mat, ratio))?;
             c_s *= stiffer.sqrt();
             stiffer
         }
@@ -1182,7 +1226,7 @@ fn hexahedron(sys: &System, h: &crate::system::Hex, m: &Motion, es: &mut Element
         own_change: None,
     };
     let mut forces = element.finish(es, &e.v, m.bulk);
-    check_heated(mat, es, h.label, m.time)?;
+    check_heated(mat, sys.burn(h.index, m.time), es, h.label, m.time)?;
     forces.hourglass = Some(f);
     Ok(Outcome::Forces(forces))
 }
@@ -1246,8 +1290,22 @@ fn tetrahedron(
         // The volume ratio is averaged at the nodes as the volumetric strain is.
         (None, Some(eos)) => {
             let ratio = t.nodes.iter().map(|n| ratio.get(*n).copied().unwrap_or(1.0)).sum::<f64>() / 4.0;
-            let stiffer = update_with_eos(mat, eos, es, &q, &d, averaged, ratio, Some(own_change), halfway, m.dt, rho, inc.mid.volume)
-                .ok_or_else(|| beyond_eos(t.label, m.time, mat, ratio))?;
+            let stiffer = update_with_eos(
+                mat,
+                eos,
+                sys.burn(t.index, m.time),
+                es,
+                &q,
+                &d,
+                averaged,
+                ratio,
+                Some(own_change),
+                halfway,
+                m.dt,
+                rho,
+                inc.mid.volume,
+            )
+            .ok_or_else(|| beyond_eos(t.label, m.time, mat, ratio))?;
             c_s *= stiffer.sqrt();
             stiffer
         }
@@ -1270,12 +1328,13 @@ fn tetrahedron(
         own_change: Some(own_change),
     };
     let forces = element.finish(es, &inc.v, m.bulk);
-    check_heated(mat, es, t.label, m.time)?;
+    check_heated(mat, sys.burn(t.index, m.time), es, t.label, m.time)?;
     Ok(Outcome::Forces(forces))
 }
 
 struct PlaneParams<'a, const N: usize> {
     label: u32,
+    index: usize,
     material: usize,
     theory: Theory,
     rest_thickness: f64,
@@ -1363,8 +1422,9 @@ fn plane_step<const N: usize>(
         (None, Some(eos)) => {
             let d = mechanical(d, thermal);
             let (ratio, halfway) = (now.volume / p.rest.volume, mid.volume / p.rest.volume);
-            let stiffer = update_with_eos(mat, eos, es, &q, &d, d[0] + d[1] + d[2], ratio, None, halfway, m.dt, rho, mid.volume)
-                .ok_or_else(|| beyond_eos(p.label, m.time, mat, ratio))?;
+            let stiffer =
+                update_with_eos(mat, eos, sys.burn(p.index, m.time), es, &q, &d, d[0] + d[1] + d[2], ratio, None, halfway, m.dt, rho, mid.volume)
+                    .ok_or_else(|| beyond_eos(p.label, m.time, mat, ratio))?;
             (stiffer, p.rest_thickness)
         }
         (None, None) => {
@@ -1398,6 +1458,7 @@ fn quadrilateral(sys: &System, q: &crate::system::Quad, m: &Motion, es: &mut Ele
     let axisym = q.theory == Theory::Axisymmetric;
     let params = PlaneParams {
         label: q.label,
+        index: q.index,
         material: q.material,
         theory: q.theory,
         rest_thickness: q.thickness,
@@ -1455,7 +1516,7 @@ fn quadrilateral(sys: &System, q: &crate::system::Quad, m: &Motion, es: &mut Ele
         own_change: None,
     };
     let mut forces = element.finish(es, &step.e.v, m.bulk);
-    check_heated(mat, es, q.label, m.time)?;
+    check_heated(mat, sys.burn(q.index, m.time), es, q.label, m.time)?;
     forces.hourglass = Some(f);
     Ok(Outcome::Forces(forces))
 }
@@ -1465,6 +1526,7 @@ fn triangle(sys: &System, t: &crate::system::Tri, m: &Motion, es: &mut ElementSt
     let axisym = t.theory == Theory::Axisymmetric;
     let params = PlaneParams {
         label: t.label,
+        index: t.index,
         material: t.material,
         theory: t.theory,
         rest_thickness: t.thickness,
@@ -1500,7 +1562,7 @@ fn triangle(sys: &System, t: &crate::system::Tri, m: &Motion, es: &mut ElementSt
         own_change: None,
     };
     let forces = element.finish(es, &step.e.v, m.bulk);
-    check_heated(mat, es, t.label, m.time)?;
+    check_heated(mat, sys.burn(t.index, m.time), es, t.label, m.time)?;
     Ok(Outcome::Forces(forces))
 }
 
@@ -1948,11 +2010,11 @@ impl<const N: usize> Element<'_, N> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ElementState, EosState, Motion, State, check_heated, hexahedron, orthonormalize, spring_displacements, stops_at_limit,
+        ElementState, EosState, Motion, Pushing, State, check_heated, hexahedron, orthonormalize, spring_displacements, stops_at_limit,
         update_rotational_triads, viscous_heating,
     };
     use crate::Error;
-    use crate::system::System;
+    use crate::system::{Burn, System};
     use fieldcraft_fem::rotation::{self, IDENTITY};
     use fieldcraft_model::{
         BeamProfile, BeamTheory, BulkViscosity, Elastic, ElementKind, Eos, ExplicitDynamic, Material, Model, Procedure, Section, SectionKind, Set,
@@ -2047,7 +2109,37 @@ mod tests {
         let mut state = State::new(&sys).elements.remove(0);
         for limited in [true, false] {
             state.eos = Some(EosState { volume: 2.0, change: 1.0, energy: 0.0, viscous: 0.0, limited });
-            assert_eq!(check_heated(&sys.materials[0], &state, 1, 1.0).is_ok(), limited);
+            assert_eq!(check_heated(&sys.materials[0], None, &state, 1, 1.0).is_ok(), limited);
+        }
+    }
+
+    /// Products of a constant γ of 3 (p = 2E/V, 1/8 at V = 1) that burn as they are pressed to V = 3/4. Ahead of the front
+    /// the least compression burns (1 − V)/(1/4) of them, a modulus of 4/8; an expanded explosive has none, and a burnt
+    /// one the products' γp alone.
+    #[test]
+    fn an_explosive_at_rest_has_the_modulus_of_its_first_compression() {
+        let eos = Eos::Jwl { a: 0.0, b: 0.0, r1: 1.0, r2: 1.0, omega: 2.0, initial_energy: 0.0625 };
+        let burn = Burn { start: 1.0, end: 2.0, volume: 0.75 };
+        let modulus = |time: f64, ratio: f64| {
+            let pushing = Pushing::at(&eos, 1.0, ratio, Some((&burn, time))).unwrap();
+            pushing.bulk_modulus(ratio, 0.0625, pushing.terms.pressure(0.0625))
+        };
+        assert!((modulus(0.0, 1.0) - 0.5).abs() < 1e-12 && (modulus(0.0, 1.0 - 1e-7) - 0.5).abs() < 1e-5);
+        assert_eq!(modulus(0.0, 1.01), 0.0);
+        assert!((modulus(3.0, 1.0) - 0.375).abs() < 1e-12 && (modulus(3.0, 0.75) - 0.5).abs() < 1e-12);
+    }
+
+    /// The check after the viscosity's heat reads what an explosive pushes with yet: products without energy have no
+    /// stable state once burnt, and hold nothing back before the front comes.
+    #[test]
+    fn an_explosive_the_front_has_not_reached_is_checked_without_its_products() {
+        let mut sys = cube(fluid(1.0, 0.0, 0.0, None), 0.0);
+        sys.materials[0].eos = Some(Eos::Jwl { a: 0.0, b: 0.0, r1: 1.0, r2: 1.0, omega: 2.0, initial_energy: 0.0625 });
+        let burn = Burn { start: 1.0, end: 2.0, volume: 0.75 };
+        let mut state = State::new(&sys).elements.remove(0);
+        state.eos = Some(EosState { volume: 1.01, change: 0.01, energy: -0.01, viscous: 0.0, limited: false });
+        for (time, holds) in [(0.0, true), (3.0, false)] {
+            assert_eq!(check_heated(&sys.materials[0], Some((&burn, time)), &state, 1, time).is_ok(), holds, "{time}");
         }
     }
 

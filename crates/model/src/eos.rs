@@ -87,7 +87,8 @@ pub enum Eos {
         /// The pressure at the reference density, where the step starts (Pa).
         initial_pressure: f64,
     },
-    /// Jones–Wilkins–Lee: detonation products, fully burnt from the start.
+    /// Jones–Wilkins–Lee: detonation products, fully burnt from the start unless the step lights the
+    /// explosive ([`crate::Detonation`]).
     Jwl {
         a: f64,
         b: f64,
@@ -126,11 +127,39 @@ impl EosTerms {
         self.cold + self.thermal * energy
     }
 
+    /// The terms of a material of which only the share `share` pushes.
+    pub fn scaled(&self, share: f64) -> EosTerms {
+        EosTerms {
+            volume: self.volume,
+            cold: share * self.cold,
+            thermal: share * self.thermal,
+            cold_slope: share * self.cold_slope,
+            thermal_slope: share * self.thermal_slope,
+        }
+    }
+
     /// The isentropic bulk modulus ρc² at `energy` and the pressure `pressure`.
     pub fn bulk_modulus(&self, energy: f64, pressure: f64) -> f64 {
         self.volume * (pressure * self.thermal - self.cold_slope - self.thermal_slope * energy)
     }
 }
+
+/// The Chapman–Jouguet state of an explosive: the slowest steady detonation, in which the products
+/// leave the front at their own sound speed (W. Fickett, W. C. Davis, *Detonation*, University of
+/// California Press 1979, ch. 2).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChapmanJouguet {
+    /// The detonation speed D.
+    pub speed: f64,
+    /// The volume ratio behind the front.
+    pub volume: f64,
+    /// The pressure behind the front, ρ₀D²(1 − V).
+    pub pressure: f64,
+}
+
+/// Volume ratios the Chapman–Jouguet state is looked for at, from the products' limit of
+/// compression to 1.
+const CJ_SAMPLES: u32 = 2048;
 
 impl Eos {
     pub fn name(&self) -> &'static str {
@@ -218,6 +247,40 @@ impl Eos {
         };
         let all = [cold, thermal, cold_slope, thermal_slope];
         all.iter().all(|x| x.is_finite()).then_some(EosTerms { volume: v, cold, thermal, cold_slope, thermal_slope })
+    }
+
+    /// The detonation of a JWL explosive of reference density `density` at rest without pressure.
+    /// The jump conditions give the products' Hugoniot, p = f + g (E₀ + ½ p (1 − V)), and the front
+    /// speed D² = p/(ρ₀(1 − V)) of each of its states; the detonation is the slowest, the first one
+    /// met from V = 1 down, where the line from the unburnt state touches the Hugoniot. That curve ends
+    /// at 1 = ½ g (1 − V), g = ω/V: V = ω/(2 + ω). `None` for the other equations, and when none is slowest.
+    pub fn chapman_jouguet(&self, density: f64) -> Option<ChapmanJouguet> {
+        let Eos::Jwl { initial_energy, omega, .. } = *self else { return None };
+        let square = |v: f64| -> f64 {
+            let Some(t) = self.terms(density, v) else { return f64::INFINITY };
+            let share = 1.0 - 0.5 * t.thermal * (1.0 - v);
+            let p = t.pressure(initial_energy) / share;
+            if share > 0.0 && p > 0.0 { p / (density * (1.0 - v)) } else { f64::INFINITY }
+        };
+        let least = omega / (2.0 + omega);
+        let at = |i: u32| least + (1.0 - least) * f64::from(i) / f64::from(CJ_SAMPLES);
+        let slowest = (2..CJ_SAMPLES - 1).rev().find(|&i| {
+            let here = square(at(i));
+            here < square(at(i + 1)) && here <= square(at(i - 1))
+        })?;
+        // Thirds of the interval around it; the speed is flat there, so its error is second order.
+        let (mut low, mut high) = (at(slowest - 1), at(slowest + 1));
+        for _ in 0..80 {
+            let third = (high - low) / 3.0;
+            if square(low + third) < square(high - third) {
+                high -= third;
+            } else {
+                low += third;
+            }
+        }
+        let volume = 0.5 * (low + high);
+        let speed = square(volume).sqrt();
+        (speed > 0.0 && speed.is_finite()).then_some(ChapmanJouguet { speed, volume, pressure: density * speed * speed * (1.0 - volume) })
     }
 
     /// The pressure and the bulk modulus a step starts with.
@@ -390,6 +453,28 @@ mod tests {
         let (p, k) = eos.initial_state(1000.0).unwrap();
         assert!(p.abs() < 1.0 && (k / 1e10 - 1.0).abs() < 1e-9, "{p} {k}");
         assert!(eos.terms(1000.0, 0.79).is_none() && eos.terms(1000.0, 1.26).is_none());
+    }
+
+    /// TNT with the published constants detonates as published (B. M. Dobratz, UCRL-52997, 1981:
+    /// D = 6930 m/s, p = 21 GPa), and a gas of constant γ at V = γ/(γ + 1), D² = 2(γ² − 1)E₀/ρ₀.
+    #[test]
+    fn an_explosive_has_its_chapman_jouguet_state() {
+        let tnt = Eos::Jwl { a: 371.2e9, b: 3.231e9, r1: 4.15, r2: 0.95, omega: 0.3, initial_energy: 7.0e9 };
+        let cj = tnt.chapman_jouguet(1630.0).unwrap();
+        assert!((cj.speed / 6930.0 - 1.0).abs() < 2e-3 && (cj.pressure / 21.0e9 - 1.0).abs() < 5e-3, "{cj:?}");
+        for gamma in [1.4_f64, 2.0, 3.0] {
+            let gas = Eos::Jwl { a: 0.0, b: 0.0, r1: 1.0, r2: 1.0, omega: gamma - 1.0, initial_energy: 2.0e6 };
+            let cj = gas.chapman_jouguet(500.0).unwrap();
+            let speed = (2.0 * (gamma * gamma - 1.0) * 2.0e6 / 500.0).sqrt();
+            assert!((cj.speed / speed - 1.0).abs() < 1e-9 && (cj.volume - gamma / (gamma + 1.0)).abs() < 1e-6, "{gamma}: {cj:?}");
+            assert!((cj.pressure / (500.0 * speed * speed / (gamma + 1.0)) - 1.0).abs() < 1e-5, "{gamma}: {cj:?}");
+        }
+        // A small ω lets the products be compressed far: the state lies at V = 0.2372, D = 1011.58 m/s (the least of
+        // p/(ρ₀(1 − V)) along the Hugoniot).
+        let soft = Eos::Jwl { a: 1.0e9, b: 0.0, r1: 1.2, r2: 1.0, omega: 0.01, initial_energy: 1.0e9 };
+        let cj = soft.chapman_jouguet(1000.0).unwrap();
+        assert!((cj.speed / 1011.58 - 1.0).abs() < 1e-5 && (cj.volume - 0.2372).abs() < 1e-3, "{cj:?}");
+        assert!(COPPER.chapman_jouguet(RHO).is_none());
     }
 
     #[test]

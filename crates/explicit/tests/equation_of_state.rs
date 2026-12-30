@@ -8,6 +8,10 @@
 //! - Sod's shock tube: two gases at rest let go against each other, against the exact solution of
 //!   its Riemann problem (G. A. Sod, J. Comput. Phys. 27(1):1–31, 1978,
 //!   doi:10.1016/0021-9991(78)90023-2).
+//! - A detonation from a rigid end, with the products a gas of constant γ (a JWL equation without
+//!   its exponentials): behind the front at D t the Taylor wave falls from the Chapman–Jouguet
+//!   pressure ρ₀D²/(γ + 1) to the products at rest from D t/2 back (G. I. Taylor, Proc. R. Soc. A
+//!   200:235–247, 1950, doi:10.1098/rspa.1950.0014; W. Fickett, W. C. Davis, *Detonation*, 1979).
 //! - A slow compression of an ideal gas is isentropic: p Vᵞ is constant.
 //! - At small strain the elastic shear modulus with the bulk modulus ρ₀c₀².
 
@@ -240,6 +244,57 @@ fn sods_shock_tube_has_the_exact_star_state() {
     near("ρ right of the contact", 0.125 / stretch(&m, &r, 0.56, 0.78), 0.26557);
     let middle = r.nodes.iter().position(|l| m.nodes()[l].xyz[0] == 0.5).unwrap();
     near("the contact's travel", r.frames.last().unwrap().displacement[middle][0], 0.92745 * 0.2);
+}
+
+/// D = 1, ρ₀ = 1 and γ = 3 to t = 0.8, lit at x = 0. The sound speed behind the front is
+/// c = (γ − 1)/(γ + 1) x/t + D/(γ + 1) down to D/2, and p = p_CJ (c/c_CJ)^(2γ/(γ−1)), c_CJ = γD/(γ + 1).
+#[test]
+fn a_detonation_is_the_taylor_wave_behind_its_front() {
+    let (gamma, end): (f64, f64) = (3.0, 0.8);
+    let explosive = Eos::Jwl { a: 0.0, b: 0.0, r1: 1.0, r2: 1.0, omega: gamma - 1.0, initial_energy: 0.5 / (gamma * gamma - 1.0) };
+    let front = 1.0 / (gamma + 1.0);
+    let exact = |x: f64| {
+        let sound = ((gamma - 1.0) * front * x / end + front).max(0.5);
+        front * (sound / (gamma * front)).powf(2.0 * gamma / (gamma - 1.0))
+    };
+    for shape in [Shape::Hex, Shape::Tet, Shape::PlaneStrain] {
+        let mut m = column(shape, 100, material(explosive.clone(), 1.0), 0.0, end);
+        let mut step = m.step("Push").unwrap().clone();
+        if let Procedure::ExplicitDynamic(e) = &mut step.procedure {
+            // The column is thin: the front from its corner is plane to 0.02 % of the length from x = 0.5 on.
+            e.detonations = vec![Detonation { point: [0.0; 3], time: 0.0 }];
+        }
+        m.replace_step(step).unwrap();
+        let r = solve(&m);
+        let mean = |from: f64, to: f64| -mean_stress(&r, from, to)[0];
+        // The products at rest, then the wave up to near the front, by the elements' places now.
+        let rest = mean(0.1, 0.3);
+        let place = |x: f64| {
+            let near = |l: &u32| (m.nodes()[l].xyz[0] - x).abs();
+            let i = (0..r.nodes.len()).min_by(|a, b| near(&r.nodes[*a]).total_cmp(&near(&r.nodes[*b]))).unwrap();
+            x + r.frames.last().unwrap().displacement[i][0]
+        };
+        let cells: Vec<f64> = (45..75).map(|i| f64::from(i) / 100.0).collect();
+        let want = cells.iter().map(|x| exact(0.5 * (place(*x) + place(x + 0.01)))).sum::<f64>() / cells.len() as f64;
+        let wave = mean(0.45, 0.75);
+        let ahead = mean(0.88, 0.98);
+        eprintln!("detonation on {shape:?}: at rest {rest:.5} vs {:.5}, wave {wave:.5} vs {want:.5}, ahead {ahead:.1e}", exact(0.0));
+        assert!((rest / exact(0.0) - 1.0).abs() < 0.04, "{shape:?}: {rest}");
+        assert!((wave / want - 1.0).abs() < 0.04, "{shape:?}: {wave} vs {want}");
+        assert!(ahead.abs() < 1e-3 * front, "{shape:?}: {ahead} ahead of the front");
+    }
+}
+
+#[test]
+fn detonation_points_without_an_explosive_are_reported() {
+    let mut m = column(Shape::Hex, 2, material(GAS, GAS_DENSITY), 0.0, 0.001);
+    let mut step = m.step("Push").unwrap().clone();
+    if let Procedure::ExplicitDynamic(e) = &mut step.procedure {
+        e.detonations = vec![Detonation { point: [0.0; 3], time: 0.0 }];
+    }
+    m.replace_step(step).unwrap();
+    let r = solve(&m);
+    assert!(r.warnings.iter().any(|w| w.contains("light nothing")), "{:?}", r.warnings);
 }
 
 #[test]
