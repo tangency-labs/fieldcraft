@@ -1,0 +1,85 @@
+{
+  "title": "Circular plug weld in guided shear",
+  "kind": "theory",
+  "source": "Althouse et al., Modern Welding, 12th ed. (2020), Ch. 3, pp. 49, 58–59 and Ch. 19, p. 519. Budynas and Nisbett, Shigley’s Mechanical Engineering Design, 11th ed. (2020), §9-8, p. 508. EN 1993-1-8:2005, §§4.5.3.2–4.5.3.3",
+  "quantities": [
+    {
+      "id": "area",
+      "quantity": "disk area (mm²)",
+      "measure": {
+        "from": "weld",
+        "pointer": "/area"
+      },
+      "value": 50.26548245743669,
+      "tolerance": {
+        "relative": 1e-9
+      },
+      "reason": "roundoff in πR²"
+    },
+    {
+      "id": "polar",
+      "quantity": "polar second moment J (mm⁴)",
+      "measure": {
+        "from": "weld",
+        "pointer": "/j_polar"
+      },
+      "value": 402.1238596594935,
+      "tolerance": {
+        "relative": 1e-9
+      },
+      "reason": "roundoff in the disk polar moment πR⁴/2"
+    },
+    {
+      "id": "shear_force",
+      "quantity": "shear force (N)",
+      "measure": {
+        "from": "weld",
+        "pointer": "/shear_force"
+      },
+      "value": 502.6548245743669,
+      "tolerance": {
+        "relative": 1e-9
+      },
+      "reason": "constant traction integrated over the disk to roundoff"
+    },
+    {
+      "id": "mean_shear",
+      "quantity": "mean shear stress (MPa)",
+      "measure": {
+        "from": "weld",
+        "pointer": "/mean/shear"
+      },
+      "value": 10,
+      "tolerance": {
+        "relative": 1e-9
+      },
+      "reason": "the single guided brick reproduces constant shear to roundoff"
+    },
+    {
+      "id": "peak_shear",
+      "quantity": "peak FE shear stress (MPa)",
+      "measure": {
+        "from": "weld",
+        "pointer": "/peak/shear/value"
+      },
+      "value": 10,
+      "tolerance": {
+        "relative": 1e-9
+      },
+      "reason": "every station sees the same shear to extrapolation roundoff"
+    },
+    {
+      "id": "peak_equivalent",
+      "quantity": "peak FE equivalent stress (MPa)",
+      "measure": {
+        "from": "weld",
+        "pointer": "/peak/equivalent/value"
+      },
+      "value": 17.32050807568877,
+      "tolerance": {
+        "relative": 1e-9
+      },
+      "reason": "pure shear gives √3 times the applied stress to roundoff"
+    }
+  ]
+}

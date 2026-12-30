@@ -1,0 +1,14 @@
+[
+ {"command": "mesh.block", "params": {"body": "Bar", "kind": "hex8", "corners": [[-5,-5,-10],[5,-5,-10],[5,5,-10],[-5,5,-10],[-5,-5,10],[5,-5,10],[5,5,10],[-5,5,10]], "divisions": [1,1,1], "faces": {"1": "base", "2": "top"}}},
+ {"command": "model.set.create", "params": {"name": "Bar", "geometry": [{"body": "Bar"}]}},
+ {"command": "model.set.create", "params": {"name": "Base", "geometry": [{"body": "Bar", "face": "base"}]}},
+ {"command": "model.set.create", "params": {"name": "Top", "geometry": [{"body": "Bar", "face": "top"}]}},
+ {"command": "model.material.create", "params": {"name": "Elastic", "elastic": {"type": "isotropic", "young": 200000, "poisson": 0}}},
+ {"command": "model.section.create", "params": {"name": "Solid", "kind": {"type": "solid"}, "set": "Bar", "material": "Elastic", "formulation": {"incompatible_modes": false}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "Clamp", "type": "fixed", "target": {"set": "Base"}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "Guide", "type": "symmetry", "target": {"set": "Top"}, "plane": "z"}},
+ {"command": "model.load.create", "params": {"name": "Slide", "type": "traction", "set": "Top", "vector": [10,0,0]}},
+ {"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": "static"}, "boundary_conditions": ["Clamp","Guide"], "loads": ["Slide"]}},
+ {"command": "solve.static", "params": {"step": "Load"}},
+ {"command": "results.weld.faying", "params": {"step": "Load", "center": [0,0,0], "normal": [0,0,1], "diameter": 8, "weld_kind": "plug"}, "id": "weld"}
+]
