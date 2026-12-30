@@ -332,7 +332,7 @@ pub const MATERIAL_RATE_DEPENDENCE: CommandSpec = CommandSpec {
 pub const MATERIAL_DAMAGE: CommandSpec = CommandSpec {
     id: "model.material.damage",
     label: "Damage",
-    params: r#"{"name": "Steel", "damage": {"type": "johnson_cook", "d1": 0.05, "d2": 3.44, "d3": -2.12, "d4": 0.002, "d5": 0.61} | {"type": "lemaitre", "strength": 2, "exponent"?: 1, "threshold"?: 0, "critical": 0.3} | {"type": "fracture_table", "points": [{"triaxiality": 0, "strain": 0.5}, {"triaxiality": 0.33, "strain": 0.3}], "cutoff"?: -0.33} | null, "fracture_energy": 20 | null, "erosion": {"plastic_strain": 1.0} | null} — damage to failure and element erosion of a plastic material (each key optional; null removes it): Johnson–Cook's fracture strain; a `fracture_table` of 1 to 64 fracture strains against the triaxiality (mean over von Mises stress, rising), straight between the points and constant beyond them, with no damage at or below the `cutoff`; or Lemaitre's ductile damage, which takes its share of the stiffness and the strength as it grows: past the plastic strain `threshold` by (Y/S)^s per plastic strain, Y the elastic energy release rate, S the `strength` (a stress) and s the `exponent`, until the metal breaks at `critical`. With a `fracture_energy` (per area of crack; Johnson–Cook and tabulated damage) a point that reaches the damage 1 loses its strength over the opening that takes this energy, whatever the element size, and breaks at the damage 2; without it, it breaks at 1. A failed element is eroded in explicit dynamics"#,
+    params: r#"{"name": "Steel", "damage": {"type": "johnson_cook", "d1": 0.05, "d2": 3.44, "d3": -2.12, "d4": 0.002, "d5": 0.61} | {"type": "lemaitre", "strength": 2, "exponent"?: 1, "threshold"?: 0, "critical": 0.3} | {"type": "fracture_table", "points": [{"triaxiality": 0, "strain": 0.5}, {"triaxiality": 0.33, "strain": 0.3}], "cutoff"?: -0.33, "shear"?: {"points": [{"ratio": 1.73, "strain": 0.4}, {"ratio": 2, "strain": 0.25}], "pressure_factor"?: 0}} | null, "fracture_energy": 20 | null, "erosion": {"plastic_strain": 1.0} | null} — damage to failure and element erosion of a plastic material (each key optional; null removes it): Johnson–Cook's fracture strain; a `fracture_table` of 1 to 64 fracture strains against the triaxiality (mean over von Mises stress, rising), straight between the points and constant beyond them, with no damage at or below the `cutoff`, and beside it `shear`, fracture along bands of shear with a damage of its own, by fracture strains against (q − k σ_m)/τ_max (von Mises stress q, mean stress σ_m, largest shear stress τ_max, k the `pressure_factor`; 1.73 in shear and 2 in a bar without k): the metal breaks when either reaches 1; or Lemaitre's ductile damage, which takes its share of the stiffness and the strength as it grows: past the plastic strain `threshold` by (Y/S)^s per plastic strain, Y the elastic energy release rate, S the `strength` (a stress) and s the `exponent`, until the metal breaks at `critical`. With a `fracture_energy` (per area of crack; Johnson–Cook and tabulated damage) a point that reaches the damage 1 loses its strength over the opening that takes this energy, whatever the element size, and breaks at the damage 2; without it, it breaks at 1. A failed element is eroded in explicit dynamics"#,
     form: Some(super::forms::MATERIAL_DAMAGE),
     kind: CommandKind::Model,
     requires: &[Requirement::Material],
@@ -1738,7 +1738,16 @@ pub(crate) mod tests {
             json!({"type": "fracture_table", "points": [{"triaxiality": 0, "strain": 0.5}, {"triaxiality": 0.33, "strain": 0.3}], "cutoff": -0.33});
         s.execute("model.material.damage", &json!({"name": "Steel", "damage": table})).unwrap();
         let read = s.model.material("Steel").unwrap().damage.clone();
-        assert!(matches!(&read, Some(fieldcraft_model::Damage::FractureTable { points, cutoff: Some(_) }) if points.len() == 2), "{read:?}");
+        assert!(matches!(&read, Some(fieldcraft_model::Damage::FractureTable { points, cutoff: Some(_), .. }) if points.len() == 2), "{read:?}");
+        let shear = |points: serde_json::Value| json!({"type": "fracture_table", "points": [{"triaxiality": 0, "strain": 0.5}], "shear": {"points": points, "pressure_factor": 0.2}});
+        let ratios = json!([{"ratio": 1.73, "strain": 0.4}, {"ratio": 2, "strain": 0.25}]);
+        s.execute("model.material.damage", &json!({"name": "Steel", "damage": shear(ratios)})).unwrap();
+        let read = s.model.material("Steel").unwrap().damage.clone();
+        assert!(
+            matches!(&read, Some(fieldcraft_model::Damage::FractureTable { shear: Some(b), .. }) if b.points.len() == 2 && b.pressure_factor == 0.2),
+            "{read:?}"
+        );
+        assert!(s.execute("model.material.damage", &json!({"name": "Steel", "damage": shear(json!([]))})).is_err());
         for points in [json!([]), json!([{"triaxiality": 0, "strain": 0}]), json!([{"triaxiality": 0, "strain": 1}, {"triaxiality": 0, "strain": 1}])]
         {
             let bad = json!({"type": "fracture_table", "points": points});

@@ -267,6 +267,25 @@ const DAMAGE: Field = variants(
             .help("1 to 64 points, triaxiality rising, joined by straight lines; the first and last strains hold beyond the ends.")
             .req(),
             num("cutoff", "Cut-off triaxiality", D::None).help("No damage at or below this triaxiality; near −1/3 for many metals. Empty: damage at every triaxiality."),
+            group(
+                "shear",
+                "Shear fracture",
+                &[
+                    rows_up_to(
+                        "points",
+                        "Shear fracture strains",
+                        &[
+                            num("ratio", "Stress ratio θ", D::None).help("(q − k σm)/τmax: von Mises stress q, mean stress σm, largest shear stress τmax. Without k, 1.73 in shear and 2 in a bar.").req(),
+                            above_zero("strain", "Fracture strain", D::None).help("The equivalent plastic strain at which the metal breaks by shear at that ratio.").req(),
+                        ],
+                        fieldcraft_model::Damage::MAX_POINTS,
+                    )
+                    .help("1 to 64 points, the ratio rising, joined by straight lines; the first and last strains hold beyond the ends.")
+                    .req(),
+                    num("pressure_factor", "Pressure factor k", D::None).help("How much the mean stress counts in the ratio.").def("0"),
+                ],
+            )
+            .help("Fracture along bands of shear, with a damage of its own: the metal breaks when either damage reaches 1."),
         ],
     )],
 )

@@ -572,7 +572,7 @@ fn a_fracture_table_fails_an_element_at_its_triaxiality() {
     for (cutoff, fails) in [(None, true), (Some(-0.25), true), (Some(0.1), false)] {
         let mut m = block([1, 1, 1], [1.0; 3], ElementKind::Hex8);
         let plastic = Plastic::Bilinear { yield_stress: 250.0, hardening_modulus: 1000.0, hardening: Hardening::Isotropic };
-        let damage = Damage::FractureTable { points: points.to_vec(), cutoff };
+        let damage = Damage::FractureTable { points: points.to_vec(), cutoff, shear: None };
         define(
             &mut m,
             ElementKind::Hex8,
@@ -597,6 +597,41 @@ fn a_fracture_table_fails_an_element_at_its_triaxiality() {
             assert!(before > 0.25 && end.point.damage == 0.0, "{before} {}", end.point.damage);
         }
     }
+}
+
+/// An element sheared at one volume has θ = √3, and breaks by shear at the strain there, long before its voids would break it.
+#[test]
+fn shear_fracture_fails_a_sheared_element() {
+    let root = 3f64.sqrt();
+    let mut m = block([1, 1, 1], [1.0; 3], ElementKind::Hex8);
+    let damage = Damage::FractureTable {
+        points: vec![FracturePoint { triaxiality: 0.0, strain: 5.0 }],
+        cutoff: None,
+        shear: Some(ShearFracture {
+            points: [(root - 0.1, 0.3), (root + 0.1, 0.1)].map(|(ratio, strain)| ShearFracturePoint { ratio, strain }).to_vec(),
+            pressure_factor: 0.0,
+        }),
+    };
+    let plastic = Plastic::Bilinear { yield_stress: 250.0, hardening_modulus: 1000.0, hardening: Hardening::Isotropic };
+    define(
+        &mut m,
+        ElementKind::Hex8,
+        Material { plastic: Some(plastic), damage: Some(damage), ..elastic(200_000.0, 0.3, 7.8e-9) },
+        ExplicitDynamic::new(1.0),
+    );
+    let mut d = Driver::new(&m);
+    let mut before = 0.0;
+    for k in 1..=1000 {
+        let shear = 5e-4 * f64::from(k);
+        d.go(|x| [x[0] + shear * x[1], x[1], x[2]], 1e-6);
+        if d.state.elements[0].failed.is_some() {
+            break;
+        }
+        before = d.state.elements[0].point.plastic_strain;
+    }
+    let end = &d.state.elements[0];
+    assert_eq!(end.failed, Some(Failure::Damage));
+    assert!(before < 0.2 && end.point.plastic_strain > 0.2 * (1.0 - 1e-3), "{before} {}", end.point.plastic_strain);
 }
 
 /// Inelastic models that cannot run are refused by name, never panics.

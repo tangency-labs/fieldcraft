@@ -117,6 +117,7 @@ rate term.
 | `damage.type` | `fracture_table` | — | ε_f by points against the triaxiality ([Fracture strain table](#fracture-strain-table)) |
 | `points` | 1 to 64 of `{"triaxiality", "strain"}` | — | triaxialities finite and rising; strains > 0 |
 | `cutoff` | finite | none | no damage at or below this triaxiality |
+| `shear` | `points` (1 to 64 of `{"ratio", "strain"}`), `pressure_factor` | none | shear fracture beside the table ([Shear fracture](#shear-fracture)); ratios finite and rising, strains > 0, factor finite (0) |
 | `damage.type` | `lemaitre` | — | Ḋ = (Y/S)^s ε̇_p past a plastic strain ([Lemaitre damage](#lemaitre-damage)) |
 | `strength`, `exponent` | S > 0; 0 < s ≤ 100 | —, 1 | the strength is a stress |
 | `threshold`, `critical` | p_D ≥ 0; 0 < D_c ≤ 0.99 | 0, — | the plastic strain at which D starts, and the D at which the metal breaks |
@@ -266,6 +267,31 @@ D ← D + Δε_p / ε_f(σ*),   fracture at D = 1
 
 It acts where Johnson–Cook damage does: in explicit dynamics, with bilinear, tabulated or Johnson–Cook plasticity. Static
 steps leave it out with a warning, and the solver decks report it.
+
+### Shear fracture
+
+Thin extrusions and sheets often break along bands of shear before the voids between them have grown. Hooputra, Gese, Dell and
+Werner (2004) give this fracture a damage of its own, against another ratio of the stresses. `shear` in a fracture strain table
+adds it:
+
+```text
+D_s ← D_s + Δε_p / ε_s(θ),   θ = (q − k σ_m)/τ_max,   fracture when D or D_s reaches 1
+```
+
+q is the von Mises stress, σ_m the mean stress, τ_max half the difference of the largest and the smallest principal stress, and
+k the `pressure_factor`. The reported damage is the larger of the two.
+
+| Load | θ |
+|---|---|
+| Shear | √3 = 1.73 |
+| Tension or compression in one direction | 2 (1 ∓ k/3) |
+| Tension of a plane-strain strip that flows at one volume | √3 − k |
+
+- **From tests.** Each specimen that breaks by shear gives one point: its plastic strain at fracture and its θ averaged over it.
+  Specimens that dimple give the `points` against the triaxiality.
+- For shear fracture alone, give the triaxiality table one point with a large strain.
+- The cut-off triaxiality holds for the table only: shear breaks a metal in compression too.
+- The strain does not depend on the rate or the temperature. The published model lets it depend on the rate.
 
 ### Fracture energy
 
@@ -506,6 +532,8 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | Fracture energy: cubes of three sizes | theory | energy per section after D = 1 is G_f | 1 % | `a_crack_takes_the_same_energy_in_small_and_large_elements` |
 | Fracture strain table: a point sheared under a held pressure | theory: ε_p/ε_f(σ*) | damage at, between and beyond the points, below the cut-off, over a path of two triaxialities | 10⁻⁹ | `a_fracture_table_damages_by_the_triaxiality` |
 | Fracture strain table in a sheared element | theory | fails at the table's strain at σ* = 0 | one increment | `a_fracture_table_fails_an_element_at_its_triaxiality` |
+| Shear fracture: a point sheared and pulled under a held pressure | theory: ε_p/ε_s(θ), θ = √3 (1 − k σ*) and 2 (1 − k σ*) | two sums apart, the larger is the damage; the break with a fracture energy | 10⁻⁹; one increment | `shear_fracture_sums_up_apart` |
+| Shear fracture in a sheared element | theory | fails at the table's strain at θ = √3 | one increment | `shear_fracture_fails_a_sheared_element` |
 | Lemaitre damage: a perfectly plastic point pulled and sheared | theory: closed form | damage, stress, unloading slope | 10⁻⁸ | `lemaitres_damage_follows_its_closed_form` |
 | Lemaitre damage in an element until it breaks | theory: closed form | stress, plastic strain at failure | 10⁻⁵ | `lemaitres_damage_softens_an_element_until_it_breaks` |
 | Damage with constant fracture strain D1 | theory | fails as ε_p reaches D1, then no stress | exact | `damage_fails_an_element_at_its_fracture_strain` |
@@ -554,6 +582,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 - R. D. Krieg, D. B. Krieg. J. Press. Vessel Technol. 99(4):510–515, 1977. doi:[10.1115/1.3454568](https://doi.org/10.1115/1.3454568)
 - J. C. Simo. *Algorithms for static and dynamic multiplicative plasticity that preserve the classical return mapping schemes of the infinitesimal theory.* CMAME 99:61–112, 1992.
 - Y. Bao, T. Wierzbicki. *On fracture locus in the equivalent strain and stress triaxiality space.* Int. J. Mech. Sci. 46(1):81–98, 2004.
+- H. Hooputra, H. Gese, H. Dell, H. Werner. *A comprehensive failure model for crashworthiness simulation of aluminium extrusions.* Int. J. Crashworthiness 9(5):449–464, 2004.
 - Y. Bao, T. Wierzbicki. *On the cut-off value of negative triaxiality for fracture.* Eng. Fract. Mech. 72(7):1049–1069, 2005.
 - A. Hillerborg, M. Modéer, P.-E. Petersson. *Analysis of crack formation and crack growth in concrete by means of fracture mechanics and finite elements.* Cem. Concr. Res. 6(6):773–781, 1976.
 - Z. P. Bažant, B. H. Oh. *Crack band theory for fracture of concrete.* Mater. Struct. 16:155–177, 1983.

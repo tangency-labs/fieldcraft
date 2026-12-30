@@ -548,6 +548,30 @@ pub struct FracturePoint {
     pub strain: f64,
 }
 
+/// One point of a shear fracture table: the plastic strain at which a metal breaks along its bands of shear at one ratio of
+/// stresses.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShearFracturePoint {
+    /// (q − k σ_m)/τ_max: without k, √3 in shear and 2 in uniaxial tension or compression.
+    pub ratio: f64,
+    /// The equivalent plastic strain at fracture.
+    pub strain: f64,
+}
+
+/// Fracture along bands of shear, beside the one by voids that grow: a second damage, Ḋ = ε̇_p / ε_s(θ), with
+/// θ = (q − k σ_m)/τ_max, q the von Mises stress, σ_m the mean stress and τ_max the largest shear stress (H. Hooputra, H. Gese,
+/// H. Dell, H. Werner, Int. J. Crashworthiness 9(5):449–464, 2004).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShearFracture {
+    /// ε_s by points of θ, joined by straight lines and constant beyond the ends.
+    pub points: Vec<ShearFracturePoint>,
+    /// k, how much a mean stress counts.
+    #[serde(default)]
+    pub pressure_factor: f64,
+}
+
 /// Damage that accumulates with plastic strain; a material point fails when it reaches 1.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -586,6 +610,9 @@ pub enum Damage {
         /// 2005: near −1/3).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cutoff: Option<f64>,
+        /// Fracture by shear, whose damage accumulates apart: the metal breaks when either of the two reaches 1.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shear: Option<ShearFracture>,
     },
 }
 
@@ -1005,7 +1032,7 @@ impl Material {
                 None => return Err(Error::Invalid("damage needs plasticity (it accumulates with the plastic strain)".into())),
             }
         }
-        if let Some(Damage::FractureTable { points, cutoff }) = &self.damage {
+        if let Some(Damage::FractureTable { points, cutoff, shear }) = &self.damage {
             if points.is_empty() || points.len() > Damage::MAX_POINTS {
                 return Err(Error::Invalid(format!("a fracture strain table has 1 to {} points, got {}", Damage::MAX_POINTS, points.len())));
             }
@@ -1018,6 +1045,19 @@ impl Material {
             }
             if let Some(c) = cutoff {
                 finite("cut-off triaxiality", *c)?;
+            }
+            if let Some(s) = shear {
+                if s.points.is_empty() || s.points.len() > Damage::MAX_POINTS {
+                    return Err(Error::Invalid(format!("a shear fracture table has 1 to {} points, got {}", Damage::MAX_POINTS, s.points.len())));
+                }
+                for p in &s.points {
+                    finite("shear stress ratio", p.ratio)?;
+                    positive("shear fracture strain", p.strain)?;
+                }
+                if !s.points.is_sorted_by(|a, b| a.ratio < b.ratio) {
+                    return Err(Error::Invalid("the ratios of a shear fracture table must increase".into()));
+                }
+                finite("pressure factor", s.pressure_factor)?;
             }
             if self.plastic.is_none() {
                 return Err(Error::Invalid("damage needs plasticity (it accumulates with the plastic strain)".into()));
@@ -1267,8 +1307,9 @@ mod tests {
         let text = r#"{"type":"fracture_table","points":[{"triaxiality":0.0,"strain":0.3},{"triaxiality":0.5,"strain":0.2}]}"#;
         let read: Damage = serde_json::from_str(text).unwrap();
         let point = |triaxiality, strain| FracturePoint { triaxiality, strain };
-        assert_eq!(read, Damage::FractureTable { points: vec![point(0.0, 0.3), point(0.5, 0.2)], cutoff: None });
-        assert!(!serde_json::to_string(&read).unwrap().contains("cutoff"));
+        assert_eq!(read, Damage::FractureTable { points: vec![point(0.0, 0.3), point(0.5, 0.2)], cutoff: None, shear: None });
+        let written = serde_json::to_string(&read).unwrap();
+        assert!(!written.contains("cutoff") && !written.contains("shear"));
         let m = Material {
             elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }),
             plastic: Some(Plastic::Bilinear { yield_stress: 2.5e8, hardening_modulus: 0.0, hardening: Hardening::Kinematic }),
@@ -1287,7 +1328,24 @@ mod tests {
             (vec![point(0.0, 0.3)], Some(f64::NAN)),
             ((0..65).map(|k| point(f64::from(k), 0.3)).collect(), None),
         ] {
-            let bad = Material { damage: Some(Damage::FractureTable { points, cutoff }), ..m.clone() };
+            let bad = Material { damage: Some(Damage::FractureTable { points, cutoff, shear: None }), ..m.clone() };
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
+        let text = r#"{"type":"fracture_table","points":[{"triaxiality":0.0,"strain":0.3}],"shear":{"points":[{"ratio":1.7,"strain":0.4},{"ratio":2.0,"strain":0.2}]}}"#;
+        let read: Damage = serde_json::from_str(text).unwrap();
+        let point = |ratio, strain| ShearFracturePoint { ratio, strain };
+        let table = |shear| Damage::FractureTable { points: vec![FracturePoint { triaxiality: 0.0, strain: 0.3 }], cutoff: None, shear: Some(shear) };
+        assert_eq!(read, table(ShearFracture { points: vec![point(1.7, 0.4), point(2.0, 0.2)], pressure_factor: 0.0 }));
+        Material { damage: Some(read), ..m.clone() }.validate().unwrap();
+        for (points, pressure_factor) in [
+            (vec![], 0.0),
+            (vec![point(1.7, 0.0)], 0.0),
+            (vec![point(f64::NAN, 0.3)], 0.0),
+            (vec![point(2.0, 0.3), point(1.7, 0.2)], 0.0),
+            (vec![point(1.7, 0.3)], f64::INFINITY),
+            ((0..65).map(|k| point(f64::from(k), 0.3)).collect(), 0.0),
+        ] {
+            let bad = Material { damage: Some(table(ShearFracture { points, pressure_factor })), ..m.clone() };
             assert!(bad.validate().is_err(), "{bad:?}");
         }
     }
@@ -1311,7 +1369,7 @@ mod tests {
             .is_err()
         );
         assert_eq!(serde_json::from_str::<Material>(&serde_json::to_string(&m).unwrap()).unwrap(), m);
-        let table = Damage::FractureTable { points: vec![FracturePoint { triaxiality: 0.0, strain: 0.3 }], cutoff: None };
+        let table = Damage::FractureTable { points: vec![FracturePoint { triaxiality: 0.0, strain: 0.3 }], cutoff: None, shear: None };
         assert!(Material { damage: Some(table), ..m.clone() }.validate().is_ok());
         let lemaitre = Damage::Lemaitre { strength: 2e6, exponent: 1.0, threshold: 0.0, critical: 0.3 };
         assert!(Material { damage: Some(lemaitre), ..m.clone() }.validate().is_err());

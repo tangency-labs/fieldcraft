@@ -71,7 +71,8 @@ isotropic or kinematic, `table`, `johnson_cook` with `a`, `b`, `n`, `c`, `m`,
 `reference_strain_rate`, `room_temperature`, `melt_temperature`, `specific_heat`,
 `taylor_quinney` (default 0.9)); `damage: {"type": "johnson_cook", "d1", "d2", "d3", "d4", "d5"}` or
 `{"type": "lemaitre", "strength", "exponent", "threshold", "critical"}` or
-`{"type": "fracture_table", "points": [{"triaxiality", "strain"}, …], "cutoff"}`; `fracture_energy`;
+`{"type": "fracture_table", "points": [{"triaxiality", "strain"}, …], "cutoff", "shear": {"points": [{"ratio", "strain"}, …],
+"pressure_factor"}}`; `fracture_energy`;
 `erosion: {"plastic_strain"}`; `hyperelastic` as in [nonlinear static](nonlinear-static.md).
 
 ## Theory
@@ -268,7 +269,8 @@ of the increment. Mass scaling keeps the physical density for this.
 counts as 10⁻⁶. The point has failed at D ≥ 1.
 
 **A fracture strain table** gives ε_f by points of the triaxiality instead
-([Materials](materials.md#fracture-strain-table)).
+([Materials](materials.md#fracture-strain-table)), and may have shear fracture beside it, a second damage against another ratio of
+the stresses ([Materials](materials.md#shear-fracture)). The larger damage counts.
 
 **With a `fracture_energy`** a point does not fail at D = 1 but softens over the opening that takes this energy, and fails at
 D = 2 ([Materials](materials.md#fracture-energy)).
@@ -483,6 +485,7 @@ Tests in `crates/explicit/tests/`:
 | `large_deformation.rs::johnson_cook_impact_erodes_elements` | erosion reported, heating, balance, bit-identical runs | balance 2 % |
 | `large_deformation.rs::a_crack_takes_the_same_energy_in_small_and_large_elements` | cubes of three sizes take G_f per section after D = 1 | 1 % |
 | `large_deformation.rs::a_fracture_table_fails_an_element_at_its_triaxiality` | failure at the table's strain at triaxiality 0, none below the cut-off | one increment |
+| `large_deformation.rs::shear_fracture_fails_a_sheared_element` | failure at the shear table's strain at θ = √3 | one increment |
 | `large_deformation.rs::lemaitres_damage_softens_an_element_until_it_breaks` | (1 − D) σ_y at no pressure, failure at D_c, no stress after | 10⁻⁵ |
 | `large_deformation.rs::damage_fails_an_element_at_its_fracture_strain` | failure at ε_p = D1, no stress after | 10⁻¹² |
 | `hyperelastic.rs::hyperelastic_uniaxial_strain_matches_the_material_point` | three laws, hex8 and tet4, λ = 1.5 | 1 % |
