@@ -53,8 +53,13 @@ fn is_rigid_mode(frequency: f64, highest: f64) -> bool {
 const FREQ_DEDUP_TOL: f64 = 1e-12; // unit-factors: relative frequency deduplication tolerance
 
 /// The part of the mass along the direction the modes are to move, below which what they leave out
-/// is looked at: EN 1998-1:2004 (Eurocode 8), §4.3.3.3.1.
+/// is looked at: the rule for modal analysis under earthquakes, EN 1998-1:2004 (Eurocode 8),
+/// §4.3.3.3.1, taken over for a random base motion, which excites the modes the same way.
 const ENOUGH_MASS: f64 = 0.9;
+
+/// The weakest vibration half of all people can just feel, a peak of 0.015 m/s² (ISO 2631-1:1997,
+/// Annex C.3), as the RMS of a sine.
+const PERCEPTIBLE: f64 = 0.015 / std::f64::consts::SQRT_2;
 
 /// One-third-octave frequency ratio `2^(1/3)` (IEC 61260 / ANSI S1.11): wide off-resonant gaps
 /// are subdivided geometrically so no sub-interval spans more than one-third of an octave, keeping
@@ -984,6 +989,38 @@ fn missing_modes(gammas: &[f64], omegas: &[f64], cq: &[f64], total: f64, acceler
     ))
 }
 
+/// A warning when a table weaker than anyone can feel may have lost its unit: in millimetres a bare
+/// 0.04 meant in G²/Hz is read a hundred million times smaller. A quiet floor under an optical bench
+/// is as weak on purpose, so it only asks.
+fn faint_input(acceleration: f64) -> Option<String> {
+    let g = fieldcraft_model::units::STANDARD_GRAVITY;
+    (acceleration < PERCEPTIBLE).then(|| {
+        format!(
+            "the whole PSD table is {:.3e} g RMS, less than a person can feel (about {:.0e} g): if its values are in G²/Hz, give them that unit, as in \"0.04 G²/Hz\"; if it is meant to be this weak, all is well",
+            acceleration / g,
+            PERCEPTIBLE / g
+        )
+    })
+}
+
+/// A warning when the table starts above modes that move more than the tenth of the mass which
+/// [`ENOUGH_MASS`] lets go: outside the table the input is zero, so it leaves out their resonance.
+/// Modes above its end only follow the base and lose nothing.
+fn modes_below_table(gammas: &[f64], freqs: &[f64], start: f64) -> Option<String> {
+    let moved: f64 = gammas.iter().map(|g| g * g).sum();
+    let below: Vec<(f64, f64)> = gammas.iter().zip(freqs).filter(|(_, f)| **f < start).map(|(g, f)| (g * g, *f)).collect();
+    let mass: f64 = below.iter().map(|(m, _)| m).sum();
+    if !(mass > (1.0 - ENOUGH_MASS) * moved) {
+        return None;
+    }
+    let (_, frequency) = below.iter().copied().max_by(|a, b| a.0.total_cmp(&b.0))?;
+    Some(format!(
+        "the PSD table starts at {start:.3} Hz, above {} mode(s) with {:.1} % of the mass the modes used move along the direction (the largest at {frequency:.3} Hz): the input counts as zero there, so their resonance is left out. If the base moves below {start:.3} Hz in reality, the response is far too small: start the table lower",
+        below.len(),
+        100.0 * mass / moved
+    ))
+}
+
 /// Solve a base-excited random vibration (PSD) analysis from a solved [`FrequencyResult`].
 pub fn solve_psd(model: &Model, freq: &FrequencyResult, input: &PsdInput, limits: &Limits) -> Result<PsdResult> {
     fieldcraft_model::progress::check()?;
@@ -1070,6 +1107,8 @@ pub fn solve_psd(model: &Model, freq: &FrequencyResult, input: &PsdInput, limits
     }
 
     let (cq, input_ms) = modal_covariance(&table, input.interpolation, &grid, &omegas, &active_dampings, &active_gammas)?;
+    warnings.extend(faint_input(input_ms.max(0.0).sqrt()));
+    warnings.extend(modes_below_table(&active_gammas, &active_freqs, table.first().map_or(0.0, |p| p[0])));
     // The whole mass first: what the supports hold is only worth finding when that is not reached.
     let moved: f64 = active_gammas.iter().map(|g| g * g).sum();
     if moved < ENOUGH_MASS * direction.iter().zip(freq.total_mass_axis).map(|(e, m)| e * e * m).sum::<f64>() {
@@ -1293,6 +1332,29 @@ mod tests {
         let said = |mass: f64, end: f64| missing_modes(&[0.85f64.sqrt()], &[w], &cq, mass, 1.0, [f, end]);
         assert!(said(1.0, f).is_none() && said(0.9, 1e6).is_none());
         assert!(said(1.0, f * (1.0 + 1e-12)).is_some_and(|t| t.contains("resonances may be missing")));
+    }
+
+    /// A table 0.04 typed for G²/Hz and read in (mm/s²)²/Hz is far weaker than anyone can feel; the
+    /// weakest usual one, read right, is not.
+    #[test]
+    fn a_table_without_its_unit_is_said() {
+        let rms = |s: f64| (s * 1980.0).sqrt();
+        let said = faint_input(rms(0.04 * 1e-6)).unwrap();
+        assert!(said.contains("9.075e-4 g RMS") && said.contains("G²/Hz"), "{said}");
+        assert!(faint_input(rms(0.04 * fieldcraft_model::units::STANDARD_GRAVITY.powi(2))).is_none());
+        assert!(faint_input(PERCEPTIBLE).is_none() && faint_input(0.0).is_some());
+    }
+
+    /// The bracket of a truck: 27 Hz moves 38 % of the mass, 150 Hz 49 %, a third mode 6 %.
+    #[test]
+    fn modes_below_the_table_are_said() {
+        let (gammas, freqs) = ([0.38f64, 0.49, 0.06].map(f64::sqrt), [27.0, 150.0, 480.0]);
+        let said = |start: f64| modes_below_table(&gammas, &freqs, start);
+        assert!(said(5.0).is_none() && said(27.0).is_none());
+        assert!(said(40.0).is_some_and(|t| t.contains("above 1 mode(s) with 40.9 %") && t.contains("27.000 Hz")));
+        assert!(said(200.0).is_some_and(|t| t.contains("above 2 mode(s)") && t.contains("150.000 Hz")));
+        assert!(modes_below_table(&[0.1, 1.0], &[27.0, 150.0], 40.0).is_none());
+        assert!(modes_below_table(&[0.0], &[27.0], 40.0).is_none());
     }
 
     /// A mass on a spring, as much mass on its held base: its one mode is all there is, although it
