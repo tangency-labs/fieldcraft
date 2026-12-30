@@ -1215,16 +1215,7 @@ impl ModelApp {
                 let panel = !quiet && reply::sentence(id, v).is_none() && reply::is_rich(v) && !(in_panel && self.plot().is_some());
                 let line = self.in_words(&reply::line(id, label, &params, v, self.session.units(), panel));
                 if panel {
-                    // Kept with their units: a live reply runs again in whatever units are shown then.
-                    let params = self.session.params_with_units(id, &params);
-                    crate::context::opened(self, crate::context::Opened::Reply);
-                    self.reply = Some(reply::Reply {
-                        command: id.to_string(),
-                        label: label.to_string(),
-                        params,
-                        value: v.clone(),
-                        can_rerun: invocation != Invocation::Once && !reply::NO_RERUN.contains(&id),
-                    });
+                    self.show_query_reply(id, label, self.session.params_with_units(id, &params), v.clone(), invocation);
                 }
                 let tone = message::tone(id, v);
                 if tone == Tone::Warning {
@@ -1241,6 +1232,18 @@ impl ModelApp {
             }
         }
         r
+    }
+
+    /// Keep the query's input units so that Run again uses the same physical values.
+    fn show_query_reply(&mut self, id: &str, label: &str, params: Value, value: Value, invocation: Invocation) {
+        crate::context::opened(self, crate::context::Opened::Reply);
+        self.reply = Some(reply::Reply {
+            command: id.into(),
+            label: label.into(),
+            params,
+            value,
+            can_rerun: invocation != Invocation::Once && !reply::NO_RERUN.contains(&id),
+        });
     }
 
     /// Keep the command that just finished in the Study feed: the line it left (its event card's
@@ -5208,6 +5211,51 @@ mod tests {
             }
         }
         assert!(ran >= 20, "only {ran} commands ran");
+    }
+
+    #[test]
+    fn faying_job_follows_changed_display_units_and_keeps_the_weld_for_rerun() {
+        use fieldcraft_model::units::{DisplaySystem, Preset, Quantity};
+        let mut app = ModelApp::new(crate::results::tests::solved_cantilever());
+        // A model without a pinned preset follows Settings, even while the job runs.
+        app.session.model.set_display_units(None);
+        let id = "results.weld.faying";
+        let input = json!({"step":"Load","center":[52,5,10],"normal":[1,0,0],"diameter":6,"allowable_shear":50});
+        let typed = app.session.params_with_units(id, &input);
+        let diameter = app.session.units().to_si(Quantity::Length, 6.0).unwrap();
+        app.start_job(id, input).unwrap();
+        app.set_default_units(DisplaySystem::new(Preset::MKgS));
+        app.wait_loaded();
+        let reply = app.reply.as_ref().unwrap();
+        assert_eq!(reply.params, typed);
+        assert_eq!(reply.value["diameter"], diameter);
+        assert_eq!(reply.value["units"]["pressure"], "Pa");
+        assert_eq!(reply.value["units"]["section_modulus"], "m³");
+        let line = &app.status.as_ref().unwrap().text;
+        assert!(line.contains(" Pa") && !line.contains("MPa"), "{line}");
+    }
+
+    #[test]
+    fn faying_weld_opens_the_panel_and_summarises_the_governing_check() {
+        let mut app = ModelApp::new(crate::results::tests::solved_cantilever());
+        app.start("results.weld.faying").unwrap();
+        let input = json!({"step":"Load","center":[52,5,10],"normal":[1,0,0],"diameter":6,"allowable_shear":50,"allowable_tension":100});
+        app.dialog.as_mut().unwrap().text = input.to_string();
+        app.submit_dialog();
+        assert!(app.busy().is_some());
+        app.cancel_loading();
+        assert!(app.reply.is_none() && app.dialog.is_some());
+        app.submit_dialog();
+        app.wait_loaded();
+        assert!(app.dialog.is_none());
+        let reply = app.reply.as_ref().unwrap();
+        assert_eq!(reply.command, "results.weld.faying");
+        assert_eq!(reply.params, app.session.params_with_units(&reply.command, &input));
+        assert!(app.status.as_ref().is_some_and(|s| s.text.contains("Peak shear")));
+        let line = reply::summary_in(&reply.command, &reply.value, app.session.units());
+        assert!(line.contains("Peak shear") && line.contains("MPa") && line.contains("peak peel tension") && line.contains("utilisation"), "{line}");
+        assert!(context::has_context(&mut app));
+        draw(&mut app, &egui::Context::default(), 1280.0, 800.0);
     }
 
     /// The Evaluate tab's results commands answer with values: their reply opens in the context panel, as Probe's

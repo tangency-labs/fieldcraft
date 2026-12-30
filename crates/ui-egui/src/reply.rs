@@ -121,6 +121,18 @@ pub fn known(command: &str, v: &Value, units: &DisplaySystem) -> Option<String> 
             Some(h) => format!("{held}; {}", h.trim_end_matches(" (details in the panel)")),
             None => held,
         }),
+        "results.weld.faying" => {
+            let stress = |path| v.pointer(path)?.as_f64().map(|x| with_unit(number(x), Some(units.symbol(Quantity::Pressure))));
+            let mut line = format!("Peak shear {}", stress("/peak/shear/value")?);
+            if v.get("peel_present")?.as_bool()? {
+                line.push_str(&format!(", peak peel tension {}", stress("/peak/peel_tension/value")?));
+            }
+            if let Some(key) = v.get("governing").and_then(Value::as_str) {
+                let check = faying_check(v, key)?;
+                line.push_str(&format!(", {key} utilisation {}", number(check.get("utilisation")?.as_f64()?)));
+            }
+            Some(line)
+        }
         "results.reactions" => serde_json::from_value::<Vec<f64>>(v["total"]["force"].clone())
             .ok()
             .map(|f| format!("total reaction force ({})", with_unit(components(&f, 0.0), unit(Quantity::Force, Some(units)).as_deref()))),
@@ -353,6 +365,7 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
                 solve_summary(ui, t, &reply.value, units, &face);
             }
             "model.activity" => activity(ui, t, &reply.value),
+            "results.weld.faying" => weld_faying(ui, t, &reply.value, app.session.units()),
             "geometry.bodies" => bodies(ui, t, &reply.value, app.session.units(), &mut acts),
             "mesh.quality" => quality(ui, t, &reply.value, app.session.units(), &mut acts),
             "mesh.check.duplicates" => duplicates(ui, t, &reply.value),
@@ -377,20 +390,16 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
                 app.open_form("deck.read", reply.params.clone());
                 app.submit_dialog();
             }
-            // Opening a model again asks about unsaved changes, as any open does; opening a CAD
-            // file again runs in the background, with the parameters it was opened with.
+            // Opening a model again asks about unsaved changes, as any open does; long commands
+            // (including CAD imports and solid weld assessments) run in the background with the
+            // parameters they were run with.
             Act::Rerun if reply.command == "file.open" => {
                 if let Some(path) = reply.params["path"].as_str() {
                     app.open_model(path);
                 }
             }
-            Act::Rerun if reply.command == "geometry.open" => {
-                if let Err(e) = app.start_job("geometry.open", reply.params.clone()) {
-                    app.set_status(e, true);
-                }
-            }
             Act::Rerun => {
-                let _ = app.run(&reply.command, reply.params.clone());
+                app.run_or_start(&reply.command, reply.params.clone());
             }
             Act::Pick(g) => app.select([crate::selection::Item::Geometry(g)], crate::selection::Mode::Replace),
             Act::Open(key) => {
@@ -1408,6 +1417,56 @@ fn finding(key: &str, item: &Value, length: &dyn Fn(f64) -> String, tolerance: f
     }
 }
 
+fn faying_check<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+    let check = if key == "interaction" { v.get(key)? } else { v.get("checks")?.get(key)? };
+    check.is_object().then_some(check)
+}
+
+/// Show the measured peaks alongside the elastic estimates. Only the measured
+/// field enters the allowable checks, including interaction at one station.
+fn weld_faying(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: &DisplaySystem) {
+    let id = egui::Id::unique("fc_weld_faying");
+    let cell = |x: &Value| inline(x).unwrap_or_default();
+    let pressure = units.symbol(Quantity::Pressure);
+    let mut peaks = Vec::new();
+    for (key, label) in [("shear", "Shear"), ("peel_tension", "Peel"), ("normal_abs", "|Normal|"), ("equivalent", "Equiv.")] {
+        let peak = v.pointer(&format!("/peak/{key}/value")).map(cell).unwrap_or_default();
+        let elastic = v.pointer(&format!("/elastic/peak_{key}")).map(cell).unwrap_or_default();
+        peaks.push(vec![label.into(), peak, elastic]);
+    }
+    text_table(ui, "fc_faying_peaks", &[pressure, "FE peak", "Elastic"], &peaks);
+    if v.get("governing").is_some_and(Value::is_string) {
+        kit::section(ui, id.with("checks"), "Utilisation / safety factor", true, |ui| {
+            for key in ["shear", "tension", "equivalent", "interaction"] {
+                if let Some(check) = faying_check(v, key) {
+                    let field = |name: &str| check.get(name).map(cell).unwrap_or_default();
+                    kit::value_row(ui, &key_label(key), &format!("{} / {}", field("utilisation"), field("safety_factor")));
+                }
+            }
+        });
+    }
+    kit::section(ui, id.with("loads"), "Section and loads", true, |ui| {
+        for (key, label, q) in [
+            ("area", "Area", Quantity::Area),
+            ("i_uu", "Iuu", Quantity::SecondMomentOfArea),
+            ("i_vv", "Ivv", Quantity::SecondMomentOfArea),
+            ("j_polar", "Polar J", Quantity::SecondMomentOfArea),
+            ("z_u", "Modulus Zu", Quantity::SectionModulus),
+            ("z_v", "Modulus Zv", Quantity::SectionModulus),
+            ("shear_force", "Shear force", Quantity::Force),
+            ("normal_force", "Normal force", Quantity::Force),
+            ("bending_moment_u", "Bending u", Quantity::Moment),
+            ("bending_moment_v", "Bending v", Quantity::Moment),
+            ("torque", "Torque", Quantity::Moment),
+        ] {
+            if let Some(x) = v.get(key) {
+                kit::value_row(ui, label, &with_unit(cell(x), Some(units.symbol(q))));
+            }
+        }
+    });
+    kit::section(ui, id.with("details"), "All results", false, |ui| value(ui, t, id, v, 0));
+}
+
 /// A reply key as a row label, in sentence case: `shell_free_edges` → "Shell free edges".
 fn key_label(key: &str) -> String {
     let words = key.replace('_', " ");
@@ -1530,6 +1589,21 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn faying_summary_uses_the_joint_ratio_and_only_reports_tensile_peel() {
+        let mut v = json!({
+            "peak":{"shear":{"value":3},"peel_tension":{"value":8}},
+            "peel_present":true,"interaction":{"utilisation":1},"governing":"interaction"
+        });
+        let combined = summary("results.weld.faying", &v);
+        assert!(combined.contains("peak peel tension") && combined.contains("interaction utilisation 1"), "{combined}");
+        v["peel_present"] = json!(false);
+        v["governing"] = json!("shear");
+        v["checks"] = json!({"shear":{"utilisation":0.6}});
+        let shear = summary("results.weld.faying", &v);
+        assert!(shear.contains("shear utilisation 0.6") && !shear.contains("peel"), "{shear}");
+    }
 
     /// A check's rows list the errors first, each with its tone, and a dimensional value in the reply's unit.
     /// The forces toast says from when the average runs and on how many walls, in the reply's time unit.
@@ -1744,6 +1818,33 @@ mod tests {
         let button = solidcraft_ui_registry::rect_of("dialog:button::Run again").expect("the Run again button");
         let height = solidcraft_theme::Tokens::get().control_height;
         assert!(button.height() >= height - 0.5, "Run again is {} pt tall, the kit's buttons {height}", button.height());
+    }
+
+    #[test]
+    fn run_again_starts_a_cancellable_job_for_faying_weld() {
+        let mut app = ModelApp::new(crate::results::tests::solved_cantilever());
+        let params = json!({"step":"Load","center":[52,5,10],"normal":[1,0,0],"diameter":6,"allowable_shear":50});
+        app.start_job("results.weld.faying", params).unwrap();
+        app.wait_loaded();
+        assert!(app.busy().is_none() && app.reply.as_ref().is_some_and(|r| r.can_rerun));
+
+        let t = Tokens::get(false);
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| show(&mut app, ui, &t));
+        out.textures_delta.clear();
+        let pos = solidcraft_ui_registry::rect_of("dialog:button::Run again").expect("the Run again button").center();
+
+        for pressed in [true, false] {
+            let mut input = egui::RawInput::default();
+            input.events.push(egui::Event::PointerMoved(pos));
+            input.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            let mut out = ctx.run_ui(input, |ui| show(&mut app, ui, &t));
+            out.textures_delta.clear();
+        }
+
+        assert!(app.busy().is_some(), "Run again should start a background job for results.weld.faying");
+        app.cancel_loading();
+        assert!(app.busy().is_none(), "re-run job should be cancellable");
     }
 
     #[test]

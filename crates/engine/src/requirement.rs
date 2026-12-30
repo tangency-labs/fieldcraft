@@ -112,7 +112,7 @@ pub enum Requirement {
     DisplacementResult,
     /// Stresses and reactions (static or explicit steps).
     StressResult,
-    /// A solved linear static step (stresses to linearise through a section).
+    /// A solved linear static step (stresses for section and weld assessment).
     LinearStaticResult,
     /// A saved view.
     SavedView,
@@ -288,7 +288,7 @@ impl Requirement {
             Requirement::DisplacementResult => Some("displacements (flow and heat results have none)"),
             Requirement::ModalResult => Some("mode shapes (only frequency, buckling and cavity steps have them)"),
             Requirement::StressResult => Some("stresses (only static and explicit steps have them)"),
-            Requirement::LinearStaticResult => Some("linear static stresses to linearise"),
+            Requirement::LinearStaticResult => Some("linear static stresses"),
             Requirement::FluidResult => Some("lattice Boltzmann flow fields (a finite-volume step's forces are under Forces)"),
             Requirement::FluidFvResult => Some("finite-volume flow fields"),
             Requirement::FlowResult => Some("flow fields"),
@@ -531,7 +531,7 @@ mod tests {
         let mut s = crate::fv::case::tests::channel([8, 4, 1]);
         s.execute("solve.fluid", &json!({"step": "Flow", "backend": "cpu"})).unwrap();
         s.execute("results.contour", &json!({"step": "Flow", "field": "vorticity"})).unwrap();
-        for id in ["results.deformed", "results.modes", "results.reactions", "results.linearize"] {
+        for id in ["results.deformed", "results.modes", "results.reactions", "results.linearize", "results.weld.faying"] {
             assert!(!s.applies_to_shown(crate::find_command(id).unwrap()), "{id}");
         }
         assert!(!s.applies_to_shown(crate::find_command("results.openfoam").unwrap()), "results.openfoam");

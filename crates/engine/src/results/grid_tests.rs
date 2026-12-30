@@ -283,6 +283,7 @@ fn what_reads_a_mesh_refuses_a_grid_result() {
     for (id, params) in [
         ("results.path", json!({"step": "Pull", "field": "von_mises", "points": [[0, 0, 0], [1, 0, 0]]})),
         ("results.linearize", json!({"step": "Pull", "from": [0, 0, 0], "to": [1, 0, 0]})),
+        ("results.weld.faying", json!({"step":"Pull","center":[0,0,0],"normal":[0,0,1],"diameter":1})),
         ("results.xy", json!({"step": "Pull", "y": {"field": "displacement_x", "node": GRID_LABELS}})),
         ("results.export.vtu", json!({"step": "Pull", "path": "out.vtu"})),
         ("model.initial_field.map", json!({"name": "Residual", "quantity": "stress", "step": "Pull"})),

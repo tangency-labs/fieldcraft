@@ -1,6 +1,7 @@
 //! The commands' parameter schemas ([`crate::schema`]), area by area. Each describes the JSON
 //! the command's `run` reads, as its `params` doc string does in words.
 
+use fieldcraft_fem::weld_faying;
 use fieldcraft_model::units::Quantity;
 
 use crate::schema::Collection as C;
@@ -4613,6 +4614,32 @@ pub const RESULTS_LINEARIZE: &[Field] = &[
     int("points", "Points", crate::linearise::MIN_POINTS as i64, crate::linearise::MAX_POINTS as i64)
         .help("Odd number of equally spaced stations integrated with Simpson's rule.")
         .def("41"),
+];
+pub const WELD_FAYING: &[Field] = &[
+    SOLVED,
+    xyz("center", "Centre", D::Length).req().help("Centre of the weld interface in the undeformed solid."),
+    xyz("normal", "Plane normal", D::None).req().help("Outward direction of the faying plane. Positive normal stress opens the joint."),
+    above_zero("diameter", "Diameter or width", D::Length).req().help("Plug diameter, fused nugget diameter, stud shank diameter or slot width."),
+    above_zero("slot_length", "Slot length", D::Length)
+        .hint("diameter")
+        .help("Overall length including both rounded ends. Equal to the width for a disk."),
+    xyz("length_axis", "Length direction", D::None).help("Direction along the slot, perpendicular to the normal. Optional for a disk."),
+    choice("weld_kind", "Weld kind", &[("plug", "Plug"), ("slot", "Slot"), ("spot", "Spot"), ("stud", "Stud")])
+        .hint("from shape")
+        .help("Defaults to plug for a disk and slot otherwise. The kind does not set any strengths."),
+    int("points_radial", "Radial points", weld_faying::MIN_POINTS_RADIAL as i64, weld_faying::MAX_POINTS_RADIAL as i64)
+        .def("7")
+        .help("Odd count from centre to rim."),
+    int("points_angular", "Angular points", weld_faying::MIN_POINTS_ANGULAR as i64, weld_faying::MAX_POINTS_ANGULAR as i64)
+        .def("24")
+        .help("Even count for the disk or both rounded ends together."),
+    int("points_length", "Length points", weld_faying::MIN_POINTS_LENGTH as i64, weld_faying::MAX_POINTS_LENGTH as i64)
+        .def("11")
+        .help("Odd count along the straight portion of a slot."),
+    above_zero("allowable_shear", "Allowable shear", D::Stress)
+        .help("Limit on peak sampled shear. Also checks interaction when tension is supplied."),
+    above_zero("allowable_tension", "Allowable tension", D::Stress).help("Limit on peak sampled tensile peel. Compression does not count as peel."),
+    above_zero("allowable_equivalent", "Allowable equivalent", D::Stress).help("Limit on peak sampled directional equivalent stress."),
 ];
 pub const IMPORT_VTU: &[Field] = &[
     path("path", "Results file", false)
