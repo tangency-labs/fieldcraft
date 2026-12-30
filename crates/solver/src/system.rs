@@ -58,6 +58,8 @@ pub struct Elem {
     /// The expansion coefficients along X, Y, Z and the reference temperature, when the
     /// material expands.
     pub expansion: Option<([f64; 3], f64)>,
+    /// The growth tensor F_g of the element's material at its full growth (nonlinear steps).
+    pub growth: Option<[[f64; 3]; 3]>,
     /// The large-strain option of the element's material (nonlinear steps).
     pub hyperelastic: Option<Hyperelastic>,
     /// The element's material's plasticity (nonlinear steps), shared by the elements of a
@@ -389,6 +391,7 @@ struct SolidEntry {
     reference: Option<String>,
     dofs: ElementDofs,
     expansion: Option<([f64; 3], f64)>,
+    growth: Option<[[f64; 3]; 3]>,
     hyperelastic: Option<Hyperelastic>,
     plastic: Option<Arc<J2>>,
 }
@@ -788,6 +791,8 @@ impl Mesh {
                 )),
                 None => None,
             };
+            let growth =
+                material.growth.map(|g| g.tensor()).transpose().map_err(|e| Error::Invalid(format!("material `{}`: {e}", section.material)))?;
             for &label in &set.elements {
                 let el = model.element(label).ok_or_else(|| Error::Invalid(format!("element {label} is missing")))?;
                 let (formulation, dofs) = match theory {
@@ -809,6 +814,7 @@ impl Mesh {
                     reference: section.reference_point.clone(),
                     dofs,
                     expansion,
+                    growth,
                     hyperelastic: material.hyperelastic,
                     plastic: plastic.clone(),
                 });
@@ -904,6 +910,7 @@ impl Mesh {
                 twist: e.twist,
                 reference,
                 expansion: e.expansion,
+                growth: e.growth,
                 hyperelastic: e.hyperelastic,
                 plastic: e.plastic,
             });
@@ -1540,9 +1547,13 @@ fn body(f: &mut [f64], mesh: &Mesh, e: &Elem, b: [f64; 3]) -> Result<()> {
 }
 
 /// The linear solvers use the elastic constants alone: a warning for each material in use whose
-/// plasticity, damage or erosion they leave out.
+/// plasticity, damage or erosion they leave out, and for each that grows.
 pub fn inelastic_warnings(model: &Model) -> Vec<String> {
     let used: BTreeSet<&str> = model.sections().values().map(|s| s.material.as_str()).collect();
+    let growing = used.iter().filter(|name| model.material(name).is_some_and(|m| m.growth.is_some())).map(|name| {
+        format!("material `{name}`: the linear solver leaves its growth out (it acts in nonlinear static steps with large displacements)")
+    });
+    let growing: Vec<String> = growing.collect();
     used.into_iter()
         .filter(|name| model.material(name).is_some_and(|m| m.plastic.is_some() || m.damage.is_some() || m.erosion.is_some()))
         .map(|name| {
@@ -1550,5 +1561,6 @@ pub fn inelastic_warnings(model: &Model) -> Vec<String> {
                 "material `{name}`: the linear solver uses its elastic constants only (its plasticity acts in nonlinear static steps and explicit dynamics, its damage and erosion in explicit dynamics)"
             )
         })
+        .chain(growing)
         .collect()
 }

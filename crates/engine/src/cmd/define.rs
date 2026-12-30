@@ -188,7 +188,7 @@ definition_commands!(
     Material,
     "material",
     "Material",
-    r#"{"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3} | {"type": "engineering_constants", "young": [E1, E2, E3], "poisson": [ν12, ν13, ν23], "shear": [G12, G13, G23]}, "density": 7.85e-9, "fluid": {"type": "newtonian", "viscosity": 1.0e-9} (dynamic viscosity) | {"type": "power_law", "consistency": K, "index": n, "reference_shear_rate"?: 1 (default 1/s)} (η = K (γ̇/γ̇_ref)^(n−1): K is the viscosity at the reference rate) | {"type": "carreau_yasuda", "zero_shear_viscosity": η₀, "infinite_shear_viscosity"?: η∞ (default 0, at most η₀), "time_constant": λ, "a"?: 2, "index": n} (η = η∞ + (η₀ − η∞) (1 + (λγ̇)^a)^((n−1)/a)) | {"type": "cross", "zero_shear_viscosity": η₀, "time_constant": λ, "index": n (0 < n < 1)} (η = η₀ / (1 + (λγ̇)^(1−n))) | {"type": "cross_wlf", "d1", "d2" (temperature), "a1", "a2" (temperature difference), "critical_stress": τ*, "index": n (0 < n < 1)} (η = η₀ / (1 + (η₀ γ̇/τ*)^(1−n)), η₀ = D1 exp(−A1 (T − D2) / (A2 + T − D2)); needs heat in the fluid domain) (γ̇ the local shear rate; n from 0 to 5; a fluid needs a density), "plastic": {…} (see model.material.plasticity), "damage": {…}, "erosion": {…} (see model.material.damage), "hyperelastic": {"type": "neo_hookean"} | {"type": "mooney_rivlin", "c01": 0.1} (C10 = μ/2 − C01) | {"type": "yeoh", "c20": -0.01, "c30": 0.001} (C10 = μ/2) (large strain in nonlinear steps, from the isotropic constants: μ = E/(2(1 + ν)), κ = E/(3(1 − 2ν)); without it an elastic material is St Venant–Kirchhoff there), "thermal": {"conductivity": 0.05 | [kx, ky, kz], "specific_heat": 4.6e8, "expansion": 1.2e-5 | [αx, αy, αz], "reference_temperature": 20 (zero thermal strain; default 0 °C)} (heat transfer and thermal strain; each key optional), "electromagnetic": {"permittivity": 1, "permeability": 1} (relative εᵣ and μᵣ, for cavity steps; each defaults to 1), "pvt": {…} (see model.material.pvt), "phase_change": {…} (see model.material.phase_change), "fatigue": {…} (stress-life data, see model.material.fatigue), "temperature_dependent": {"conductivity": [[20, 0.05], [200, 0.045]], "specific_heat": [[T, c], …], "density": [[T, ρ], …], "viscosity": [[T, μ], …]} (each optional, 2 to 256 rows of rising temperature, linear between them; each needs its constant, which the solvers that do not follow the table use)} — numbers in the display units (model.units), or with their unit ("210 GPa")"#,
+    r#"{"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3} | {"type": "engineering_constants", "young": [E1, E2, E3], "poisson": [ν12, ν13, ν23], "shear": [G12, G13, G23]}, "density": 7.85e-9, "fluid": {"type": "newtonian", "viscosity": 1.0e-9} (dynamic viscosity) | {"type": "power_law", "consistency": K, "index": n, "reference_shear_rate"?: 1 (default 1/s)} (η = K (γ̇/γ̇_ref)^(n−1): K is the viscosity at the reference rate) | {"type": "carreau_yasuda", "zero_shear_viscosity": η₀, "infinite_shear_viscosity"?: η∞ (default 0, at most η₀), "time_constant": λ, "a"?: 2, "index": n} (η = η∞ + (η₀ − η∞) (1 + (λγ̇)^a)^((n−1)/a)) | {"type": "cross", "zero_shear_viscosity": η₀, "time_constant": λ, "index": n (0 < n < 1)} (η = η₀ / (1 + (λγ̇)^(1−n))) | {"type": "cross_wlf", "d1", "d2" (temperature), "a1", "a2" (temperature difference), "critical_stress": τ*, "index": n (0 < n < 1)} (η = η₀ / (1 + (η₀ γ̇/τ*)^(1−n)), η₀ = D1 exp(−A1 (T − D2) / (A2 + T − D2)); needs heat in the fluid domain) (γ̇ the local shear rate; n from 0 to 5; a fluid needs a density), "plastic": {…} (see model.material.plasticity), "damage": {…}, "erosion": {…} (see model.material.damage), "hyperelastic": {"type": "neo_hookean"} | {"type": "mooney_rivlin", "c01": 0.1} (C10 = μ/2 − C01) | {"type": "yeoh", "c20": -0.01, "c30": 0.001} (C10 = μ/2) (large strain in nonlinear steps, from the isotropic constants: μ = E/(2(1 + ν)), κ = E/(3(1 − 2ν)); without it an elastic material is St Venant–Kirchhoff there), "thermal": {"conductivity": 0.05 | [kx, ky, kz], "specific_heat": 4.6e8, "expansion": 1.2e-5 | [αx, αy, αz], "reference_temperature": 20 (zero thermal strain; default 0 °C)} (heat transfer and thermal strain; each key optional), "electromagnetic": {"permittivity": 1, "permeability": 1} (relative εᵣ and μᵣ, for cavity steps; each defaults to 1), "pvt": {…} (see model.material.pvt), "phase_change": {…} (see model.material.phase_change), "growth": {…} (see model.material.growth), "fatigue": {…} (stress-life data, see model.material.fatigue), "temperature_dependent": {"conductivity": [[20, 0.05], [200, 0.045]], "specific_heat": [[T, c], …], "density": [[T, ρ], …], "viscosity": [[T, μ], …]} (each optional, 2 to 256 rows of rising temperature, linear between them; each needs its constant, which the solvers that do not follow the table use)} — numbers in the display units (model.units), or with their unit ("210 GPa")"#,
     super::forms::MATERIAL,
     super::forms::MATERIAL_DELETE,
     add_material,
@@ -276,6 +276,21 @@ pub const MATERIAL_PVT: CommandSpec = CommandSpec {
     run: |s: &mut Session, p: &Value| {
         change_material(s, p, |m, p| {
             m.pvt = req(p, "pvt")?;
+            Ok(())
+        })
+    },
+};
+
+pub const MATERIAL_GROWTH: CommandSpec = CommandSpec {
+    id: "model.material.growth",
+    label: "Growth",
+    params: r#"{"name": "Artery", "growth": {"stretches": [1, 1, 1.2], "axis_1"?: [1, 0, 0], "axis_2"?: [0, 1, 0]} | null} — growth or shrinkage of a tissue, or the swelling of a gel (null removes it): the stretch ratios (0.1 to 10; above 1 grows, below 1 shrinks) that a small piece cut free would take along direction 1, direction 2 (at right angles to it) and their cross product, in global axes (an axisymmetric section's X is radial, Y axial and Z the hoop). Nonlinear static steps with large displacements apply it with the load factor, from none to all of it, and what the surroundings hold back becomes stress; the other solvers leave it out with a warning or refuse it"#,
+    form: Some(super::forms::MATERIAL_GROWTH),
+    kind: CommandKind::Model,
+    requires: &[Requirement::Material],
+    run: |s: &mut Session, p: &Value| {
+        change_material(s, p, |m, p| {
+            m.growth = req(p, "growth")?;
             Ok(())
         })
     },
@@ -1716,6 +1731,31 @@ pub(crate) mod tests {
             assert!(s.execute("model.material.plasticity", &bad).is_err(), "{bad}");
         }
         assert!(s.execute("model.material.damage", &json!({"name": "Steel"})).is_err());
+    }
+
+    #[test]
+    fn growth_is_stored_checked_and_removed() {
+        let mut s = Session::default();
+        s.execute("model.material.create", &json!({"name": "Artery", "elastic": {"type": "isotropic", "young": 0.3, "poisson": 0.45}})).unwrap();
+        s.execute("model.material.growth", &json!({"name": "Artery", "growth": {"stretches": [1, 1, 1.2]}})).unwrap();
+        let g = s.model.material("Artery").unwrap().growth.unwrap();
+        assert_eq!((g.stretches, g.axis_1, g.axis_2), ([1.0, 1.0, 1.2], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]));
+        let before = s.model.clone();
+        for bad in [
+            json!({"stretches": [1, 1, 0]}),
+            json!({"stretches": [1, 1, 100]}),
+            json!({"stretches": [1, 1]}),
+            json!({"stretches": [1, 1, 1.2], "axis_1": [0, 0, 0]}),
+            json!({"stretches": [1, 1, 1.2], "axis_2": [1, 1, 0]}),
+            json!({"axis_1": [1, 0, 0]}),
+        ] {
+            assert!(s.execute("model.material.growth", &json!({"name": "Artery", "growth": bad})).is_err(), "{bad}");
+        }
+        s.execute("model.material.create", &json!({"name": "Water", "density": 1e-9})).unwrap();
+        assert!(s.execute("model.material.growth", &json!({"name": "Water", "growth": {"stretches": [1, 1, 1.2]}})).is_err(), "no elasticity");
+        assert_eq!(s.model.material("Artery"), before.material("Artery"));
+        s.execute("model.material.growth", &json!({"name": "Artery", "growth": null})).unwrap();
+        assert!(s.model.material("Artery").unwrap().growth.is_none());
     }
 
     /// The model crate's constructed polypropylene-like set (realistic unfilled-PP densities),

@@ -13,7 +13,7 @@ constant and temperature-dependent properties, each value with its source.
 
 | | |
 |---|---|
-| **Commands** | `model.material.create`, `model.material.edit`, `model.material.strength`, `model.material.plasticity`, `model.material.damage`, `model.material.pvt`, `model.material.fatigue` ([fatigue](fatigue.md)), `model.material.specific_volume`, `model.material.delete`; `model.material.library.list` and `model.material.library.add` for the [cited material library](material-library.md) |
+| **Commands** | `model.material.create`, `model.material.edit`, `model.material.strength`, `model.material.plasticity`, `model.material.damage`, `model.material.pvt`, `model.material.growth`, `model.material.fatigue` ([fatigue](fatigue.md)), `model.material.specific_volume`, `model.material.delete`; `model.material.library.list` and `model.material.library.add` for the [cited material library](material-library.md) |
 | **Step procedure** | all structural and heat transfer procedures; see [Procedures](#procedures) |
 | **Solver** | `crates/fem` material kernels, used by `crates/solver` (CPU, f64) and `crates/explicit` |
 | **Method** | orthotropic compliance (Jones 1999); radial return (Simo & Hughes 1998, §3.3); multiplicative finite-strain plasticity (Simo 1992); Lagrangian logarithmic kinematic plasticity (Miehe, Apel & Lambrecht 2002); Johnson–Cook flow and fracture (Johnson & Cook 1983, 1985); decoupled hyperelasticity (Holzapfel 2000, §6.6); two-domain Tait PVT (Chang et al. 1996; Willerer et al. 2024, eqs. 1–9) |
@@ -141,6 +141,21 @@ Specific volume shows in the display system's volume per mass (mm³/t in mm-t-s-
 degree and per pressure follow the system's temperature step and pressure. Coefficients
 published in m³/kg, K and Pa can be typed with their unit (`"1.23e-3 m³/kg"`).
 
+### Growth (`growth`, set by `model.material.growth`; `null` removes it)
+
+The stretches a small piece of the material would take if it were cut free: a tissue that grows or
+shrinks, a gel that swells ([Theory](#kinematic-growth)). It needs elastic constants, and acts in
+[nonlinear static](nonlinear-static.md) steps with large displacements.
+
+| Field | Value | Default | Meaning |
+|---|---|---|---|
+| `stretches` | three ratios, 0.1 to 10 | — | the stretch along direction 1, direction 2 and direction 3 (their cross product): above 1 grows, below 1 shrinks |
+| `axis_1` | direction, any length | `[1, 0, 0]` | direction 1 in global axes |
+| `axis_2` | direction, any length | `[0, 1, 0]` | direction 2, at right angles to direction 1 |
+
+In an axisymmetric section X is radial, Y axial and Z the hoop, so `{"stretches": [1, 1, 1.2]}`
+grows a tube round its circumference.
+
 ### Fatigue data (`fatigue`, set by `model.material.fatigue`; `null` removes it)
 
 A stress-life (S-N) curve of fully reversed cycles, Basquin's `{"type": "basquin",
@@ -237,6 +252,22 @@ Every hyperelastic law's small-strain limit is the linear isotropic material, wh
 procedures use. Without a hyperelastic option an elastic material in a nonlinear step is
 St Venant–Kirchhoff, S = D E with E = ½(FᵀF − I), right for large rotations with small strains
 and softening without bound in large compression.
+
+### Kinematic growth
+
+The deformation gradient splits into the growth and the elastic part that joins the grown pieces
+again (Rodriguez, Hoger and McCulloch 1994; Lubarda 2004):
+
+```text
+F = F_e F_g,   F_g = Σ gₐ aₐ ⊗ aₐ
+```
+
+with the stretches gₐ along the unit directions aₐ. The material sees F_e = F F_g⁻¹ and the stress
+is integrated over the grown volume det F_g dV₀. A free body whose growth is the same everywhere
+takes the shape F_g without stress; a body whose parts do not fit after they grow, such as a tube
+that grows round its hoop, keeps a residual stress. In a step the growth follows the load factor,
+F_g(λ) = I + λ (F_g − I), with thermal strain F = F_e F_θ F_g. The growth is given; it does not
+follow the stress.
 
 ### Hybrid formulations and the material
 
@@ -410,6 +441,10 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | Johnson–Cook impact: heating, damage, erosion | consistency | eroded elements reported, energy balance < 2 %, bit-identical runs | as stated | `johnson_cook_impact_erodes_elements` |
 | Material point | theory | consistent tangents against central differences (finite and small strain, from a plastic history); bilinear, table and Johnson–Cook flow curves; heating and damage; hostile increments stay finite | round-off | `crates/fem/src/{plasticity,elastoplastic,constitutive}.rs` tests |
 | Orthotropic elasticity | theory | isotropic constants give the isotropic D; uniaxial response | round-off | `orthotropic_with_isotropic_constants_is_isotropic`, `orthotropic_uniaxial_response` |
+| Growth of a block held on its surface, along directions oblique to the axes | theory (F_e = F_g⁻¹) | see the test | 10⁻⁷ κ | `a_held_block_takes_the_stress_of_the_inverse_growth` |
+| Free growth along oblique directions | theory (no stress, strains ln gₐ) | see the test | 10⁻⁵ | `free_growth_is_stress_free` |
+| Bar growing between fixed ends, over two steps | theory | see the test | 10⁻⁶ E | `a_bar_held_at_its_ends_goes_on_growing_in_a_second_step` |
+| Thick tube growing (1.2) and shrinking (0.8) round its hoop, ν = 0.4999, axisymmetric | theory: incompressible neo-Hookean, radial equilibrium | see the test | bore movement 0.1 %, hoop less radial stress at element centres 0.5 % | `hoop_growth_leaves_a_thick_tube_its_residual_stress` |
 | Two-domain Tait PVT | theory only, on a constructed coefficient set (the equation written out term by term; zero-pressure limit; monotonic in T and p within a domain; branches meeting at the transition; densities in the handbook range of unfilled PP); not checked against measured PVT data (see [Limitations](#limitations)) | round-off | 10⁻¹⁴ rel. | `crates/model/src/pvt.rs` tests |
 
 ## Limitations
@@ -421,6 +456,11 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
   static steps; damage, erosion and adiabatic heating act in explicit dynamics only.
 - No hyperelastic plasticity; no hyperelastic thermal strain in explicit dynamics.
 - Thermal properties are constant in temperature.
+- Growth is given and the same throughout a material: it does not follow the stress or strain (no
+  growth law), and its directions are fixed in global axes, not along a curved wall. Nonlinear static
+  steps with large displacements take it, without arc length; linear, frequency, harmonic and
+  buckling steps leave it out with a warning, implicit and explicit dynamics refuse it, and no deck
+  format writes it.
 - Shells and beams take isotropic, linear elastic, homogeneous sections only.
 - Orthotropic thermal expansion is refused in explicit dynamics.
 - PVT behaviour is stored and evaluated (`model.material.specific_volume`) but no solver uses
@@ -434,7 +474,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 
 | File | Contents |
 |---|---|
-| `crates/model/src/materials.rs` | `Material`, `Elastic`, `Plastic`, `Hardening`, `Damage`, `Erosion`, `Hyperelastic`, `Thermal`, their validation |
+| `crates/model/src/materials.rs` | `Material`, `Elastic`, `Plastic`, `Hardening`, `Damage`, `Erosion`, `Hyperelastic`, `Thermal`, `Growth`, their validation |
 | `crates/model/src/pvt.rs` | `Pvt` (the two-domain Tait equation), `TaitDomain`, `Pvt::evaluate` |
 | `crates/engine/src/cmd/define.rs` | `model.material.create/edit/delete`, `model.material.plasticity`, `model.material.damage`, `model.material.pvt`, `model.material.specific_volume` |
 | `crates/fem/src/material.rs` | `elasticity` (isotropic, orthotropic), `von_mises`, `principal` |
@@ -458,5 +498,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 - M. Mooney. J. Appl. Phys. 11:582–592, 1940.
 - R. S. Rivlin. Phil. Trans. R. Soc. A 241:379–397, 1948.
 - O. H. Yeoh. Rubber Chem. Technol. 66(5):754–771, 1993.
+- E. K. Rodriguez, A. Hoger, A. D. McCulloch. *Stress-dependent finite growth in soft elastic tissues.* J. Biomech. 27(4):455–467, 1994.
+- V. A. Lubarda. *Constitutive theories based on the multiplicative decomposition of deformation gradient: thermoelasticity, elastoplasticity, and biomechanics.* Appl. Mech. Rev. 57(2):95–108, 2004.
 - R. Y. Chang, C. H. Chen, K. S. Su. *Modifying the Tait equation with cooling-rate effects to predict the pressure–volume–temperature behaviors of amorphous polymers: modeling and experiments.* Polym. Eng. Sci. 36(13):1789–1795, 1996. doi:[10.1002/pen.10574](https://doi.org/10.1002/pen.10574)
 - T. Willerer, T. Brinkmann, K. Drechsler. *Development and Application of a Cooling Rate Dependent PVT Model for Injection Molding Simulation of Semi Crystalline Thermoplastics.* Polymers 16(22):3194, 2024. doi:[10.3390/polym16223194](https://doi.org/10.3390/polym16223194) (open access)

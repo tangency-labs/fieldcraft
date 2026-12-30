@@ -36,6 +36,8 @@ impl Quantities for Material {
             thermal,
             pvt,
             phase_change,
+            // Stretch ratios and directions.
+            growth: _,
             temperature_dependent,
             fatigue,
         } = self;

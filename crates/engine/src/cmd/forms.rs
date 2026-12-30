@@ -320,6 +320,20 @@ const PVT: Field = variants(
 )
 .help("Specific volume against temperature and pressure (the modified two-domain Tait equation of a polymer): its density ρ = 1/v where the state is known.");
 
+const GROWTH: Field = group(
+    "growth",
+    "Growth",
+    &[
+        vector("stretches", "Stretches", D::None, &["1", "2", "3"])
+            .help("The stretch a free piece would take along direction 1, direction 2 and across both (0.1 to 10): above 1 grows, below 1 shrinks.")
+            .req()
+            .def("[1, 1, 1]"),
+        xyz("axis_1", "Direction 1", D::None).help("Any length. In an axisymmetric section X is radial, Y axial and Z the hoop.").def("[1, 0, 0]"),
+        xyz("axis_2", "Direction 2", D::None).help("At right angles to direction 1. Direction 3 is their cross product.").def("[0, 1, 0]"),
+    ],
+)
+.help("Growth or shrinkage of a tissue, or the swelling of a gel, in nonlinear static steps with large displacements.");
+
 const PHASE_CHANGE: Field = group(
     "phase_change",
     "Phase change",
@@ -428,6 +442,7 @@ pub const MATERIAL: &[Field] = &[
     ELECTROMAGNETIC.adds(BEHAVIOUR),
     PVT.adds(BEHAVIOUR),
     PHASE_CHANGE.adds(BEHAVIOUR),
+    GROWTH.adds(BEHAVIOUR),
     FATIGUE.adds(BEHAVIOUR),
     TEMPERATURE_DEPENDENT.adds(BEHAVIOUR),
     variants(
@@ -497,6 +512,7 @@ pub const MATERIAL_PLASTICITY: &[Field] =
     &[reference("name", "Material", C::Material).help("The material to change.").req(), PLASTIC.req().def(r#"{"type": "bilinear"}"#)];
 pub const MATERIAL_PVT: &[Field] =
     &[reference("name", "Material", C::Material).help("The material to change.").req(), PVT.req().def(r#"{"type": "tait"}"#)];
+pub const MATERIAL_GROWTH: &[Field] = &[reference("name", "Material", C::Material).help("The material to change.").req(), GROWTH.req()];
 pub const MATERIAL_SPECIFIC_VOLUME: &[Field] = &[
     reference("name", "Material", C::Material).help("The material to evaluate.").req(),
     num("temperature", "Temperature", D::Temperature).help("The temperature of the state.").req(),
