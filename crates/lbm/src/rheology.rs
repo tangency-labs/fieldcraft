@@ -192,6 +192,15 @@ impl Rheology {
         [0.0, f64::MAX].into_iter().map(|rate| self.tau_at(rate, kelvin)).fold(0.0, f64::max)
     }
 
+    /// The smallest τ⁺ a cell can attain at `kelvin` over every shear rate: a table's thinnest
+    /// entry, else the monotone endpoint at rest or high shear clamped to `[τ_min, τ_max]`.
+    pub fn smallest_tau(&self, kelvin: f64) -> f64 {
+        if let Some(t) = &self.table {
+            return 0.5 + 3.0 * t.range[0] * self.viscosity_scale;
+        }
+        [0.0, f64::MAX].into_iter().map(|rate| self.tau_at(rate, kelvin)).fold(f64::INFINITY, f64::min).clamp(self.tau[0], self.tau[1])
+    }
+
     /// The relaxation time τ⁺ of a cell with non-equilibrium flux `p` (as
     /// [`crate::turbulence::flux`] gives it), density `rho` and lattice temperature
     /// `temperature`, and whether it was clamped.

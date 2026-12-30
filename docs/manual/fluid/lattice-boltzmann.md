@@ -84,7 +84,7 @@ Numbers are in the model's display units, here SI (set by `model.units`), or car
 | `max_cell_updates` | whole number | 10¹² | Cap on cells × time steps. May be raised up to the machine's ceiling. |
 | `max_frame_bytes` | whole number | 2 × 10⁹ | Cap on the memory the output frames take. May be raised up to the machine's bound. |
 | `threads` | whole number | as for `solve.static` | CPU threads. The result does not depend on it. |
-| `estimate` | bool | `false` | Return only the memory estimate, without solving. |
+| `estimate` | bool | `false` | Validate the setup (including obstacles and lattice regime) and return `memory` and `regime`, without solving. |
 
 The machine's memory bound is half its physical memory. A run with a raised `max_cells` or
 `max_frame_bytes` must fit in it. A run over any cap is refused before it starts, with the value to
@@ -228,11 +228,11 @@ backend](gpu.md)).
 
 1. **Estimate.** The memory the run needs (populations, flags, temperature lattice, frames,
    readback) is estimated from the model and checked against the caps and the machine's bound.
-   With `estimate: true` the solve stops here.
 2. **Obstacles.** Each obstacle is triangulated or taken from its imported surface.
 3. **Setup.** The step in lattice units: the grid, Δt and the number of steps, τ⁺ and τ⁻, the
    characteristic velocity and its Mach number, the boundary conditions and zones, and the limit
-   checks above.
+   checks above. With `estimate: true` the call validates the setup, computes the flow `regime`
+   summary and notices, and stops here.
 4. **Preparation.** Voxelisation of every obstacle, the link list (every population that does not
    stream from its neighbour), the open cells of every inlet and outlet face, the zones' cells, and
    the initial equilibrium at ρ₀ and the initial velocity.
@@ -274,6 +274,7 @@ The reply of `solve.fluid`, in the display units (its `units` names them):
 | `stop` | With a steady rule ([Steady state and averaging](steady-state-and-averaging.md)). |
 | `validity` | Sampled density and Mach extrema and force-spike indicators ([Sampled runtime validity](#sampled-runtime-validity)). |
 | `memory` | The run's estimate: `flow_bytes`, `frame_bytes` (about 16 bytes per cell per frame, 20 with heat), `total_bytes`, `bound_bytes`, `frames_that_fit`, each cap's `ceilings`, and on the GPU the population buffer against the device's limit per buffer. |
+| `regime` | Pre-run flow regime summary (`tau`, `mach`, `grid_reynolds`, estimated no-slip first-cell `wall` `y⁺`, and `notices` for near-limit parameters and known fragile combinations). |
 | `backend_choice`, `notice` | What chose the backend, and a fallback notice. |
 | `provenance` | What made the result: the build (`version`, `commit`, `modified`, `target`, `profile`, `rustc`; `app.version` and `fieldcraft-cli --version --json` give the same), `backend`, the `gpu` it ran on or the CPU `threads`, and `checkpoint_identity`, which is the same for every run that may resume the checkpoint. A field the build or the backend did not record is null. |
 | `warnings` | Every warning of the setup and the run. |
