@@ -240,14 +240,21 @@ patch) instead of making the whole part fine.
    named as `inspect_model` lists them.
 2. `mesh.size.growth {rate}` sets how fast the size grows away from a control (the largest
    change of element size per unit length; 0.3 by default, 0.05 to 2).
-3. Mesh: every mesher honours the controls. The size at a point is the smallest of the mesh
+3. `mesh.size.adapt {bodies?, curvature_angle?, across?, size?, min_size?, name?}` sets the
+   controls the shape asks for: it measures each face's radius of curvature and the wall behind
+   it, and gives those that need elements finer than `size` (the global size by default) the
+   smaller of radius × angle (22.5°) and wall / `across` (2 elements), not below `min_size` (1/50
+   of `size`). Radius and wall are the values all but 5 % of the face's area exceeds, so
+   a cone's tip or a wedge's edge does not size the whole face. Faces of about one size share a
+   control, `Adapt-1` the finest; running it again replaces them. Solid bodies only.
+4. Mesh: every mesher honours the controls. The size at a point is the smallest of the mesh
    command's `size` and, over the controls, a control's size plus the growth rate times the
    distance to it. The tet mesher refines to that field; the structured hex meshers, the block
    projection and mesh plans divide their edges by it (a structured mesh carries a count across
    its block, so the refinement spans the row or layer); the octree refines its cells to it (a
    size that needs more levels than `max_depth` is refused before meshing). A control on whole
    bodies is their size in place of the command's.
-4. `mesh.size.list` lists the controls, what each covers in the open design (`stale` when the
+5. `mesh.size.list` lists the controls, what each covers in the open design (`stale` when the
    design no longer has a face it names) and the growth rate; `mesh.size.clear {names?}` removes
    them. Controls are saved with the model.
 

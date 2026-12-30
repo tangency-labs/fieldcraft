@@ -1,7 +1,8 @@
 //! Size controls: `mesh.size.global` sets the model's element size, the one every mesher starts
 //! from when its own `size` is not given; `mesh.size.set` asks for elements of a size on faces or
 //! bodies, in a box or in a sphere; `mesh.size.growth` sets how fast the size grows away from
-//! them; `mesh.size.clear` removes controls and `mesh.size.list` lists them with what each covers
+//! them; `mesh.size.adapt` measures the faces' curvature and wall thickness and sets the controls
+//! they ask for; `mesh.size.clear` removes controls and `mesh.size.list` lists them with what each covers
 //! in the open design.
 //! Controls live in the model (`fieldcraft_model::sizes`), are saved with it, and every mesher
 //! reads them through [`Sizing`]: the tetrahedral mesher bakes them into its graded size field,
@@ -12,8 +13,9 @@
 use std::collections::BTreeMap;
 
 use fieldcraft_geometry::{Design, Shape};
+use fieldcraft_mesh::face_needs::face_needs;
 use fieldcraft_mesh::size::{LocalSize, Region, RegionSize};
-use fieldcraft_mesh::tet::QualityOptions;
+use fieldcraft_mesh::tet::{DEFAULT_CURVATURE_ANGLE, DEFAULT_MIN_SIZE, QualityOptions};
 use fieldcraft_model::{Entity, GeometryRef, SizeControl, SizeRegion};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -24,6 +26,12 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 
 /// Most controls one `mesh.size.clear` names.
 const MAX_NAMES: usize = 10_000;
+/// `mesh.size.adapt`'s default elements through a wall: with two, nodes lie inside it.
+const ADAPT_ACROSS: u32 = 2;
+/// Most elements through a wall `mesh.size.adapt` asks for.
+const MAX_ACROSS: u32 = 100;
+/// Faces whose sizes are within this much of the finest of them share one control.
+const SAME_SIZE: f64 = 1.05;
 /// The chordal tolerance of the tessellation a face control is resolved on, relative to the
 /// body's diagonal (as the meshers' default).
 const FACE_TOLERANCE: f64 = 1e-3; // unit-factors: relative to the body's diagonal
@@ -56,6 +64,16 @@ pub const SIZE_SET: CommandSpec = CommandSpec {
     kind: CommandKind::Model,
     requires: &[],
     run: size_set,
+};
+
+pub const SIZE_ADAPT: CommandSpec = CommandSpec {
+    id: "mesh.size.adapt",
+    label: "Curvature",
+    params: r#"{"bodies"?: ["Body1", …] (or "body"; default: every body), "curvature_angle"?: 22.5 (1..=90, degrees: the most one element turns through on a curved face; the default is mesh.tet.generate's), "across"?: 2 (1..=100: elements through a wall), "size"?: 5 (the largest size, a length; default: the global size, else 1/25 of the bodies' diagonal), "min_size"?: 0.5 (the smallest; default: 1/50 of `size`), "name"?: "Adapt"} — measures every face of the solid bodies and sets size controls on those whose curvature or wall thickness asks for elements finer than `size`: min(radius × angle, thickness / across), not below `min_size`. A face's radius and thickness are those all but 5 % of its area exceeds. Faces of about one size share a control, named Adapt-1 (the finest), Adapt-2, …; a run replaces the controls an earlier one with the same `name` set, and no others: it passes over a name a control of your own has. Every mesher honours them. Replies `faces` (measured), `refined`, `floored` (wanted finer than `min_size`), and `controls`: name, size, faces, by_curvature, by_thickness"#,
+    form: Some(super::forms::SIZE_ADAPT),
+    kind: CommandKind::Model,
+    requires: &[Requirement::Design],
+    run: size_adapt,
 };
 
 pub const SIZE_GROWTH: CommandSpec = CommandSpec {
@@ -128,7 +146,7 @@ fn size_set(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         return Err(EngineError::Params("give one of `faces`, `bodies`, `box` or `sphere`".into()));
     };
-    let control = SizeControl { region, size, growth };
+    let control = SizeControl { region, size, growth, adapted: false };
     // Faces and bodies must name the open design's, when there is one.
     if let (Some(design), SizeRegion::Geometry(refs)) = (s.design.as_deref(), &control.region)
         && let Some(r) = refs.iter().find(|r| covered(design, r).is_ok_and(|c| c.is_empty()))
@@ -149,6 +167,87 @@ fn size_global_clear(s: &mut Session, _: &Value) -> Result<Value> {
     // Its requirement has refused a model without one.
     s.model.set_global_size(None)?;
     Ok(json!({"cleared": true}))
+}
+
+/// Whether `name` is one a `mesh.size.adapt` run gives: `<prefix>-<number>`.
+fn numbered(prefix: &str, name: &str) -> bool {
+    name.strip_prefix(prefix).and_then(|n| n.strip_prefix('-')).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// What one face asks for.
+struct Wanted {
+    face: GeometryRef,
+    size: f64,
+    /// Its curvature asks for the size, not its wall.
+    curved: bool,
+}
+
+fn size_adapt(s: &mut Session, p: &Value) -> Result<Value> {
+    let angle = super::mesh::number_in(p, "curvature_angle", DEFAULT_CURVATURE_ANGLE.to_degrees(), 1.0..=90.0)?.to_radians();
+    let across: u32 = opt(p, "across")?.unwrap_or(ADAPT_ACROSS);
+    if !(1..=MAX_ACROSS).contains(&across) {
+        return Err(EngineError::Params(format!("`across` must be 1 to {MAX_ACROSS} elements")));
+    }
+    let given = super::hex::number(p, "size")?;
+    let least = super::hex::number(p, "min_size")?;
+    let prefix: String = opt(p, "name")?.unwrap_or_else(|| "Adapt".into());
+    fieldcraft_model::check_name("size control", &prefix)?;
+    let names = super::hex::targets(s, p)?;
+    let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
+    let shapes = names.iter().map(|n| design.body(n).ok_or_else(|| super::hex::no_body(s, n))).collect::<Result<Vec<&Shape>>>()?;
+    let size = match given.or(s.model.global_size()) {
+        Some(size) => size,
+        None => DEFAULT_RELATIVE_SIZE * joint_diagonal(shapes.iter().copied())?,
+    };
+    let min_size = least.unwrap_or(DEFAULT_MIN_SIZE * size);
+    if min_size > size {
+        return Err(EngineError::Params("`min_size` must not be larger than `size` (the global size when not given)".into()));
+    }
+
+    let (mut wanted, mut faces, mut floored) = (Vec::new(), 0, 0);
+    for shape in shapes {
+        let input = super::hex::shape_input(shape, None)?;
+        let options = super::mesh::surface_options(&json!({}), &input.mesh)?;
+        let surface = super::hex::hex_surface(&options, &input).map_err(|e| EngineError::context(format!("body `{}`", input.name), e))?;
+        let needs = face_needs(&surface, &super::mesh::analytic_surfaces(shape), shape.faces().len());
+        faces += needs.len();
+        for (face, need) in shape.faces().iter().zip(needs) {
+            let (curve, wall) = (angle * need.radius, need.thickness / f64::from(across));
+            let asks = curve.min(wall);
+            if asks >= size {
+                continue;
+            }
+            floored += usize::from(asks < min_size);
+            let face = GeometryRef::new(shape.name.clone(), Entity::Face(face.name.clone()))?;
+            wanted.push(Wanted { face, size: asks.max(min_size), curved: curve <= wall });
+        }
+    }
+    // A stable sort: faces of one size stay in the design's order.
+    wanted.sort_by(|a, b| a.size.total_cmp(&b.size));
+
+    // The user may have a control named so too: a run replaces only what a run has set.
+    let old: Vec<String> = s.model.size_controls().iter().filter(|(n, c)| c.adapted && numbered(&prefix, n)).map(|(n, _)| n.clone()).collect();
+    for name in &old {
+        s.model.remove_size_control(name)?;
+    }
+    let refined = wanted.len();
+    let mut controls = Vec::new();
+    let mut free = (1u64..).map(|k| format!("{prefix}-{k}"));
+    let mut rest = wanted.as_slice();
+    while let Some(finest) = rest.first().map(|w| w.size) {
+        let (group, coarser) = rest.split_at(rest.partition_point(|w| w.size <= SAME_SIZE * finest));
+        rest = coarser;
+        // The model holds a bounded number of controls, so a free name comes soon.
+        let name =
+            free.find(|n| !s.model.size_controls().contains_key(n)).ok_or_else(|| EngineError::Params("no free name for a size control".into()))?;
+        let region = SizeRegion::Geometry(group.iter().map(|w| w.face.clone()).collect());
+        s.model.set_size_control(&name, SizeControl { region, size: finest, growth: None, adapted: true })?;
+        let curved = group.iter().filter(|w| w.curved).count();
+        controls.push(json!({"name": name, "size": finest, "faces": group.len(), "by_curvature": curved, "by_thickness": group.len() - curved}));
+    }
+    Ok(
+        json!({"size": size, "min_size": min_size, "faces": faces, "refined": refined, "floored": floored, "replaced": old.len(), "controls": controls}),
+    )
 }
 
 fn size_growth(s: &mut Session, p: &Value) -> Result<Value> {
@@ -531,6 +630,87 @@ pub(crate) mod tests {
         assert!(s.execute("mesh.size.clear", &json!({})).is_err(), "nothing to clear");
         s.execute("mesh.size.growth", &json!({})).unwrap();
         assert_eq!(s.model.size_growth(), fieldcraft_model::sizes::DEFAULT_GROWTH);
+    }
+
+    /// The sample plate (40 × 30 × 10 mm, a hole of radius 5 mm 10 mm from three of its sides) asks
+    /// for 22.5° of the hole and for half its thickness; its far side, 20 mm from the hole, for
+    /// nothing below 8 mm.
+    #[test]
+    fn curves_and_walls_set_their_own_sizes() {
+        let (mut s, _dir) = plate();
+        s.execute("mesh.size.set", &json!({"name": "Adapt-mine", "size": 3, "box": {"min": [0, 0, 0], "max": [5, 5, 10]}})).unwrap();
+        s.execute("mesh.size.global", &json!({"size": 8})).unwrap();
+        let r = s.execute("mesh.size.adapt", &json!({})).unwrap();
+        assert_eq!((r["faces"].as_u64(), r["refined"].as_u64(), r["floored"].as_u64()), (Some(7), Some(6), Some(0)), "{r}");
+        let controls = r["controls"].as_array().unwrap();
+        assert_eq!(controls.len(), 2, "{r}");
+        let hole = 5.0 * 22.5f64.to_radians();
+        assert!((controls[0]["size"].as_f64().unwrap() / hole - 1.0).abs() < 1e-6, "{r}");
+        assert_eq!((controls[0]["faces"].as_u64(), controls[0]["by_curvature"].as_u64()), (Some(1), Some(1)), "{r}");
+        assert!((controls[1]["size"].as_f64().unwrap() / 5.0 - 1.0).abs() < 1e-3, "{r}");
+        assert_eq!((controls[1]["faces"].as_u64(), controls[1]["by_thickness"].as_u64()), (Some(5), Some(5)), "{r}");
+        let far = GeometryRef::new("Body1".to_string(), Entity::Face(face_at_x(&s, 40.0))).unwrap();
+        for c in s.model.size_controls().values() {
+            assert!(!matches!(&c.region, SizeRegion::Geometry(refs) if refs.contains(&far)), "{c:?}");
+        }
+
+        // The mesh follows: finer at the hole than away from it.
+        s.execute("mesh.tet.generate", &json!({})).unwrap();
+        let from_axis = |p: &[f64; 3]| ((p[0] - 15.0).powi(2) + (p[1] - 15.0).powi(2)).sqrt();
+        let (mut near, mut away) = (Vec::new(), Vec::new());
+        for e in edges(&s) {
+            match (from_axis(&e.0), from_axis(&e.1)) {
+                (a, b) if a < 5.01 && b < 5.01 => near.push(length(&e)),
+                (a, b) if a > 15.0 && b > 15.0 => away.push(length(&e)),
+                _ => {}
+            }
+        }
+        assert!(mean(&near) < 1.5 * hole && mean(&away) > 1.5 * mean(&near), "{} {}", mean(&near), mean(&away));
+
+        // Again, coarser and with a floor: its own controls are replaced, the user's kept.
+        let r = s.execute("mesh.size.adapt", &json!({"bodies": ["Body1"], "across": 1, "curvature_angle": 10, "min_size": 2})).unwrap();
+        assert_eq!((r["replaced"].as_u64(), r["refined"].as_u64(), r["floored"].as_u64()), (Some(2), Some(1), Some(1)), "{r}");
+        assert_eq!(s.model.size_controls().keys().collect::<Vec<_>>(), ["Adapt-1", "Adapt-mine"]);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.model.size_controls().len(), 3);
+        // Where nothing asks for less than the size there is nothing to set.
+        let r = s.execute("mesh.size.adapt", &json!({"size": 1})).unwrap();
+        assert_eq!((r["controls"].as_array().unwrap().len(), s.model.size_controls().len()), (0, 1), "{r}");
+
+        // The user's own control may have a run's name: it is passed over, and a later run leaves it.
+        s.execute("mesh.size.set", &json!({"name": "Adapt-1", "size": 3, "box": {"min": [0, 0, 0], "max": [5, 5, 10]}})).unwrap();
+        let own = s.model.size_controls()["Adapt-1"].clone();
+        for replaced in [0, 2] {
+            let r = s.execute("mesh.size.adapt", &json!({})).unwrap();
+            assert_eq!(r["replaced"], replaced, "{r}");
+            assert_eq!(s.model.size_controls().keys().collect::<Vec<_>>(), ["Adapt-1", "Adapt-2", "Adapt-3", "Adapt-mine"]);
+            assert_eq!(s.model.size_controls()["Adapt-1"], own);
+        }
+    }
+
+    #[test]
+    fn hostile_adaptation_is_refused() {
+        assert!(Session::default().execute("mesh.size.adapt", &json!({})).is_err(), "no design");
+        let (mut s, _dir) = plate();
+        for bad in [
+            json!({"curvature_angle": 0}),
+            json!({"curvature_angle": 91}),
+            json!({"across": 0}),
+            json!({"across": 101}),
+            json!({"across": 1.5}),
+            json!({"size": 0}),
+            json!({"size": -1}),
+            json!({"min_size": "small"}),
+            json!({"size": 1, "min_size": 2}),
+            json!({"name": "a b"}),
+            json!({"name": ""}),
+            json!({"bodies": ["Nope"]}),
+            json!({"bodies": []}),
+            json!({"body": "Body1", "bodies": ["Body1"]}),
+        ] {
+            assert!(s.execute("mesh.size.adapt", &bad).is_err(), "{bad}");
+            assert!(s.model.size_controls().is_empty());
+        }
     }
 
     /// The global size is set in the display units and stored in SI, listed, saved, undone and

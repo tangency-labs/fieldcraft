@@ -3455,6 +3455,20 @@ pub const SIZE_GLOBAL: &[Field] = &[positive("size", "Element size", D::Length)
     .help("The model's element size: every mesher starts from it when its own size is not given, refined by edge seeds and local sizes.")
     .req()];
 
+pub const SIZE_ADAPT: &[Field] = &[
+    reference("body", "Body", C::Body).help("The body to measure; every body of the design when empty.").hint("every body of the design"),
+    references("bodies", "Bodies", C::Body).help("Several bodies to measure; instead of Body.").hint("instead of Body"),
+    range("curvature_angle", "Angle per element", D::Degree, 1.0, 90.0)
+        .help("The most one element turns through on a curved face: 22.5° puts 16 elements round a hole.")
+        .def("22.5"),
+    int("across", "Elements through walls", 1, 100).help("How many elements fit through a wall between two facing faces.").def("2"),
+    above_zero("size", "Largest size", D::Length).help("Faces that ask for nothing finer get no local size.").hint("the global size"),
+    above_zero("min_size", "Smallest size", D::Length)
+        .help("No face gets a smaller size than this, however tight its curve or thin its wall.")
+        .hint("1/50 of the largest"),
+    text("name", "Name").help("The local sizes are named with it and a number; running again replaces them.").def("\"Adapt\""),
+];
+
 pub const SIZE_GROWTH: &[Field] =
     &[range("rate", "Growth rate", D::None, 0.05, 2.0).help("The largest change of element size per unit length away from a local size.").def("0.3")];
 

@@ -10,6 +10,7 @@
 pub mod block;
 pub mod cdt;
 pub mod delaunay;
+pub mod face_needs;
 pub mod hex;
 pub mod join;
 pub mod matching;

@@ -236,7 +236,17 @@ impl AnalyticSurface {
             }
             AnalyticSurface::Plane { .. } => f64::INFINITY,
             AnalyticSurface::Cylinder { radius, .. } | AnalyticSurface::Sphere { radius, .. } => radius.abs(),
-            AnalyticSurface::Torus { minor, .. } => minor.abs(),
+            AnalyticSurface::Torus { center, axis, major, minor } => {
+                // Its two principal radii are the tube's (minor) and the parallel's ρ / |cos φ|, with ρ the distance from the
+                // axis and cos φ = (ρ − major) / minor: the sharper of the two is the bend that sizes the mesh.
+                let r = minor.abs();
+                let Some(a) = unit(axis) else { return r };
+                let d = sub(p, center);
+                let rho = norm(sub(d, scale(a, dot(d, a))));
+                let cos_phi = if r > 0.0 { ((rho - major.abs()) / r).abs() } else { 0.0 };
+                let parallel = if cos_phi > 0.0 { rho / cos_phi } else { f64::INFINITY };
+                r.min(parallel)
+            }
         }
     }
 
@@ -1567,6 +1577,16 @@ mod tests {
     /// A region outside the grid only geometrically, its bounds across the grid (a large ball
     /// beside a corner), still refines it: no node lies within a cell of it, so every node in
     /// range is seeded at its true distance (#1595).
+    /// A torus with major 3 and minor 2 is sharper along its parallel than across its tube where cos φ < 0: at the
+    /// inner part, ρ = 1.4 with cos φ = −0.8 gives 1.4 / 0.8 = 1.75, below the tube's 2.
+    #[test]
+    fn a_torus_takes_its_sharper_principal_radius() {
+        let torus = AnalyticSurface::Torus { center: [0.0; 3], axis: [0.0, 0.0, 1.0], major: 3.0, minor: 2.0 };
+        assert!((torus.radius_at([1.4, 0.0, 0.0]) - 1.75).abs() < 1e-12);
+        // The outer equator is only the tube's.
+        assert!((torus.radius_at([5.0, 0.0, 0.0]) - 2.0).abs() < 1e-12);
+    }
+
     #[test]
     fn graded_size_takes_a_ball_beside_a_corner() {
         let ball = LocalSize { region: Region::Sphere { center: [-100.0, -100.0, 10.0], radius: 110.0 }, size: 1.0, growth: None };

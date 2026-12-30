@@ -190,7 +190,7 @@ impl Session {
             let what = match c.as_str() {
                 "mesh.seed.edge" | "mesh.seed.face" | "mesh.seed.clear" => "Seeds",
                 "mesh.size.global" | "mesh.size.global.clear" => "The global size",
-                "mesh.size.set" | "mesh.size.clear" => "Local sizes",
+                "mesh.size.set" | "mesh.size.adapt" | "mesh.size.clear" => "Local sizes",
                 "mesh.size.growth" => "The size growth",
                 "geometry.partition" | "geometry.partition.delete" | "geometry.partition.suppress" => "Partitions",
                 "geometry.datum.edit" | "geometry.datum.suppress" => "Datum planes",
