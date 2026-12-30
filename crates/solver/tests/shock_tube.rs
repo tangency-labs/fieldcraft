@@ -3,7 +3,7 @@
 
 use fieldcraft_model::VACUUM_PERMEABILITY;
 use fieldcraft_solver::cavity::SPEED_OF_LIGHT;
-use fieldcraft_solver::shock_tube::{GasState, TubeInput, TubeResult, solve_shock_tube};
+use fieldcraft_solver::shock_tube::{GasState, Symmetry, TubeInput, TubeResult, solve_shock_tube};
 
 /// A state from a pressure, a velocity and a field in units of √μ₀.
 fn state(density: f64, pressure: f64, velocity: [f64; 3], field: [f64; 3]) -> GasState {
@@ -16,7 +16,19 @@ fn still(density: f64, pressure: f64) -> GasState {
 
 /// A tube of length 1 with its diaphragm in the middle.
 fn tube(left: GasState, right: GasState, heat_ratio: f64, duration: f64, cells: usize) -> TubeInput {
-    TubeInput { left, right, heat_ratio, length: 1.0, diaphragm: 0.5, duration, cells, closed: false, gauges: Vec::new(), readings: 2 }
+    TubeInput {
+        symmetry: Symmetry::Plane,
+        left,
+        right,
+        heat_ratio,
+        length: 1.0,
+        diaphragm: 0.5,
+        duration,
+        cells,
+        closed: false,
+        gauges: Vec::new(),
+        readings: 2,
+    }
 }
 
 /// The mean distance of the end's states from `want`, both by `of`.
@@ -265,4 +277,67 @@ fn a_cut_cell_hides_no_speed_and_is_no_arrival() {
     assert!(solve_shock_tube(&fast).unwrap_err().to_string().contains("speed of light"));
     let rest = TubeInput { diaphragm: 0.01, ..tube(still(1.0, 1.0), still(2.0, 1.0), 1.4, 0.01, 10) };
     assert_eq!(solve_shock_tube(&rest).unwrap().arrived, [false, false]);
+}
+
+/// Noh's implosion (W. F. Noh, J. Comput. Phys. 72:78–120, 1987): a cold gas of density 1 that falls at the speed 1 on an axis
+/// or a centre, for γ = 5/3. A shock runs out at 1/3; within it the gas is at rest with the density 4^d and the pressure
+/// 4^d/3, and outside its density is (1 + t/r)^(d − 1). The innermost cells keep an error of the density from the start.
+#[test]
+fn a_gas_falls_on_an_axis_and_on_a_centre() {
+    for (symmetry, d) in [(Symmetry::Cylinder, 2), (Symmetry::Sphere, 3)] {
+        let falls = state(1.0, 1e-6, [-1.0, 0.0, 0.0], [0.0; 3]);
+        let r = solve_shock_tube(&TubeInput { symmetry, ..tube(falls, falls, 5.0 / 3.0, 0.6, 400) }).unwrap();
+        let dense = 4f64.powi(d);
+        let within: Vec<&GasState> = r.position.iter().zip(&r.state).filter(|(x, _)| (0.05..0.18).contains(*x)).map(|(_, s)| s).collect();
+        let mean = |of: fn(&GasState) -> f64| within.iter().map(|s| of(s)).sum::<f64>() / within.len() as f64;
+        assert!((mean(|s| s.density) / dense - 1.0).abs() < 0.025, "{symmetry:?} {}", mean(|s| s.density));
+        assert!((mean(|s| s.pressure) / (dense / 3.0) - 1.0).abs() < 0.02, "{symmetry:?} {}", mean(|s| s.pressure));
+        assert!(within.iter().all(|s| s.velocity[0].abs() < 0.02), "{symmetry:?}");
+        for (x, s) in r.position.iter().zip(&r.state).filter(|(x, _)| (0.23..0.38).contains(*x)) {
+            assert!((s.density / (1.0 + 0.6 / x).powi(d - 1) - 1.0).abs() < 1e-3, "{symmetry:?} {x} {}", s.density);
+        }
+    }
+}
+
+/// A point explosion of the energy 0.851072 in a gas of density 1 with γ = 1.4 has its shock at the radius 1 at the time 1
+/// (L. I. Sedov, *Similarity and Dimensional Methods in Mechanics*, 1959; the energy from J. R. Kamm, F. X. Timmes, *On
+/// efficient generation of numerically robust Sedov solutions*, LA-UR-07-2849, 2007). Mass and energy are kept.
+#[test]
+fn a_point_explosion_drives_its_shock() {
+    let (energy, start) = (0.851072, 0.05);
+    let ball = 4.0 / 3.0 * std::f64::consts::PI;
+    let hot = still(1.0, 0.4 * energy / (ball * f64::powi(start, 3)));
+    let input = TubeInput { symmetry: Symmetry::Sphere, length: 1.2, diaphragm: start, ..tube(hot, still(1.0, 1e-5), 1.4, 1.0, 200) };
+    let r = solve_shock_tube(&input).unwrap();
+    let front = r.position.iter().zip(&r.state).filter(|(_, s)| s.density > 1.5).map(|(x, _)| *x).fold(0.0, f64::max);
+    assert!((front - 1.0).abs() < 0.013, "{front}");
+    // A strong shock makes the density 6 times; the cells round its peak off.
+    let peak = r.state.iter().map(|s| s.density).fold(0.0, f64::max);
+    assert!(peak > 4.0 && peak < 6.0, "{peak}");
+    let cell = 1.2 / 200.0;
+    let (mut mass, mut held) = (0.0, 0.0);
+    for (x, s) in r.position.iter().zip(&r.state) {
+        let volume = ball * ((x + 0.5 * cell).powi(3) - (x - 0.5 * cell).powi(3));
+        mass += volume * s.density;
+        held += volume * (s.pressure / 0.4 + 0.5 * s.density * s.velocity[0].powi(2));
+    }
+    let outside = 1e-5 / 0.4 * ball * 1.2f64.powi(3);
+    assert!((mass / (ball * 1.2f64.powi(3)) - 1.0).abs() < 1e-9, "{mass}");
+    assert!((held / (energy + outside) - 1.0).abs() < 1e-3, "{held}");
+    assert_eq!(r.arrived, [true, false]);
+}
+
+/// A gas at rest under one pressure stays at rest, whatever its shape; fields and swirl are for the plane one.
+#[test]
+fn a_still_gas_stays_still_in_a_sphere() {
+    let still = still(1.0, 1.0);
+    for symmetry in [Symmetry::Cylinder, Symmetry::Sphere] {
+        let input = TubeInput { symmetry, closed: true, ..tube(still, still, 1.4, 1.0, 50) };
+        let r = solve_shock_tube(&input).unwrap();
+        assert!(r.state.iter().all(|s| s.velocity[0].abs() < 1e-12 && (s.pressure - 1.0).abs() < 1e-12));
+        assert_eq!(r.arrived, [false; 2]);
+        for bad in [state(1.0, 1.0, [0.0, 1.0, 0.0], [0.0; 3]), state(1.0, 1.0, [0.0; 3], [0.0, 1.0, 0.0])] {
+            assert!(solve_shock_tube(&TubeInput { left: bad, ..input.clone() }).is_err());
+        }
+    }
 }

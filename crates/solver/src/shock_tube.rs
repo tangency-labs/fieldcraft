@@ -20,6 +20,12 @@
 //! a field is Toro's HLLC, and time goes by Heun's strong-stability-preserving Runge–Kutta steps (C.-W. Shu, S. Osher,
 //! J. Comput. Phys. 77:439–471, 1988). It is of second order where the flow is smooth and of first at shocks, which are two or
 //! three cells wide.
+//!
+//! **Cylinders and spheres.** A gas that moves only away from an axis (d = 2) or a centre (d = 3) and towards it, with
+//! x its distance from there, follows the same equations with the divergences ∂(x^(d−1)F)/x^(d−1)∂x, but the pressure's
+//! part of the momentum, which stays ∂p/∂x (E. F. Toro, *Riemann Solvers and Numerical Methods for Fluid Dynamics*, 3rd ed.,
+//! Springer 2009, §1.6.3). The cells are shells between the radii x₋ and x₊ of volume V = (x₊^d − x₋^d)/d with sides A = x^(d−1), and
+//! gain the momentum p(A₊ − A₋)/V, so that a gas at rest under one pressure stays at rest and mass and energy are kept.
 
 use fieldcraft_model::{VACUUM_PERMEABILITY, progress};
 
@@ -71,8 +77,42 @@ pub struct GasState {
     pub magnetic: [f64; 3],
 }
 
+/// The shape the gas keeps as it moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Symmetry {
+    /// Along a tube.
+    #[default]
+    Plane,
+    /// Away from an axis.
+    Cylinder,
+    /// Away from a centre.
+    Sphere,
+}
+
+impl Symmetry {
+    /// `x` to the power d − 1: the size of the surface at `x`.
+    fn side(self, x: f64) -> f64 {
+        match self {
+            Symmetry::Plane => 1.0,
+            Symmetry::Cylinder => x,
+            Symmetry::Sphere => x * x,
+        }
+    }
+
+    /// The volume between `a` and `b`.
+    fn volume(self, a: f64, b: f64) -> f64 {
+        match self {
+            Symmetry::Plane => b - a,
+            Symmetry::Cylinder => (b - a) * (a + b) / 2.0,
+            Symmetry::Sphere => (b - a) * (a * a + a * b + b * b) / 3.0,
+        }
+    }
+}
+
+/// With a [`Symmetry`] other than the plane one, positions are distances from the axis or the centre, and the left is inside.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TubeInput {
+    pub symmetry: Symmetry,
     pub left: GasState,
     pub right: GasState,
     /// γ, the ratio of the specific heats.
@@ -84,7 +124,7 @@ pub struct TubeInput {
     /// s.
     pub duration: f64,
     pub cells: usize,
-    /// Whether the ends are walls; else the gas flows on through them.
+    /// Whether the ends are walls; else the gas flows on through them. Nothing crosses an axis or a centre either way.
     pub closed: bool,
     /// Positions at which the state is read as time goes, m.
     pub gauges: Vec<f64>,
@@ -232,9 +272,34 @@ fn slope(a: f64, b: f64) -> f64 {
     if a * b > 0.0 { 2.0 * a * b / (a + b) } else { 0.0 }
 }
 
+/// The cells between the positions of their sides.
+struct Shells {
+    /// The sizes of the cells' sides, and their volumes.
+    side: Vec<f64>,
+    volume: Vec<f64>,
+}
+
+impl Shells {
+    /// Of `n` cells of length `cell`.
+    fn new(symmetry: Symmetry, n: usize, cell: f64) -> Shells {
+        let at = |i: usize| i as f64 * cell;
+        Shells { side: (0..=n).map(|i| symmetry.side(at(i))).collect(), volume: (0..n).map(|i| symmetry.volume(at(i), at(i + 1))).collect() }
+    }
+
+    /// Each cell's sides and volume.
+    fn each(&self) -> impl Iterator<Item = (f64, f64, f64)> + '_ {
+        self.side.windows(2).zip(&self.volume).filter_map(|(s, volume)| {
+            let [before, after] = s else { return None };
+            Some((*before, *after, *volume))
+        })
+    }
+}
+
 struct Tube {
     gas: Gas,
-    closed: bool,
+    /// Whether the left and the right ends send the gas back.
+    closed: [bool; 2],
+    shells: Shells,
     /// The primitive states, with two cells past each end.
     states: Vec<Row>,
     /// Between the cells, the ends included.
@@ -255,14 +320,16 @@ impl Tube {
             self.states.push(w);
         }
         // A wall is the gas's own mirror image.
-        let image = |w: Row| if self.closed { [w[0], -w[1], w[2], w[3], w[4], w[5], w[6]] } else { w };
+        let image = |w: Row| [w[0], -w[1], w[2], w[3], w[4], w[5], w[6]];
         let n = q.len();
         let at = |i: usize| self.states.get(i + 2).copied().unwrap_or_default();
-        let ends = if self.closed { [at(1), at(0), at(n - 1), at(n - 2)] } else { [at(0), at(0), at(n - 1), at(n - 1)] }.map(image);
-        for (slot, w) in self.states.iter_mut().take(2).zip(ends) {
+        let [left, right] = self.closed;
+        let (a, b) = if left { (image(at(1)), image(at(0))) } else { (at(0), at(0)) };
+        let (c, d) = if right { (image(at(n - 1)), image(at(n - 2))) } else { (at(n - 1), at(n - 1)) };
+        for (slot, w) in self.states.iter_mut().take(2).zip([a, b]) {
             *slot = w;
         }
-        self.states.extend([ends[2], ends[3]]);
+        self.states.extend([c, d]);
         Ok(())
     }
 
@@ -278,9 +345,9 @@ impl Tube {
         }));
     }
 
-    /// The largest speed of a wave.
-    fn fastest(&self) -> f64 {
-        self.states.iter().map(|w| w[1].abs() + self.gas.fast(w)).fold(0.0, f64::max)
+    /// The speed of a wave in a state.
+    fn wave(&self, w: &Row) -> f64 {
+        w[1].abs() + self.gas.fast(w)
     }
 
     /// The largest speed of the gas, transverse motion included, plus the fast wave: what the
@@ -289,12 +356,21 @@ impl Tube {
         self.states.iter().map(|w| (w[1] * w[1] + w[2] * w[2] + w[3] * w[3]).sqrt() + self.gas.fast(w)).fold(0.0, f64::max)
     }
 
-    /// `from` a step of `ratio`, time over a cell's length, further.
-    fn advance(&self, from: &[Row], ratio: f64, to: &mut Vec<Row>) {
+    /// The most a wave crosses of a cell in a unit of time: of its volume, through its larger side.
+    fn swiftest(&self) -> f64 {
+        self.states.iter().skip(2).zip(self.shells.each()).map(|(w, (a, b, volume))| self.wave(w) * a.max(b) / volume).fold(0.0, f64::max)
+    }
+
+    /// `from`, whose states were read, a `step` of time further.
+    fn advance(&self, from: &[Row], step: f64, to: &mut Vec<Row>) {
         to.clear();
-        to.extend(from.iter().zip(self.flux.windows(2)).filter_map(|(q, f)| {
+        let states = self.states.iter().skip(2);
+        to.extend(from.iter().zip(states).zip(self.flux.windows(2)).zip(self.shells.each()).filter_map(|(((q, w), f), (a, b, volume))| {
             let [before, after] = f else { return None };
-            Some(std::array::from_fn(|k| q[k] - ratio * (after[k] - before[k])))
+            let ratio = step / volume;
+            let mut next: Row = std::array::from_fn(|k| q[k] - ratio * (b * after[k] - a * before[k]));
+            next[1] += ratio * w[4] * (b - a);
+            Some(next)
         }));
     }
 }
@@ -326,6 +402,13 @@ fn check(input: &TubeInput) -> Result<()> {
     }
     if !CELLS.contains(&input.cells) {
         return bad(format!("a tube has {} to {} cells, got {}", CELLS.start(), CELLS.end(), input.cells));
+    }
+    if input.symmetry != Symmetry::Plane
+        && [&input.left, &input.right].iter().any(|s| s.magnetic != [0.0; 3] || s.velocity[1] != 0.0 || s.velocity[2] != 0.0)
+    {
+        return Err(Error::NotSupported(
+            "a magnetic field, or a velocity across the radius, in a cylinder or a sphere: give the plane symmetry".into(),
+        ));
     }
     if input.closed && a != 0.0 {
         return Err(Error::NotSupported("closed ends with a magnetic field along the tube: the field lines hold the plasma beside a wall".into()));
@@ -368,12 +451,17 @@ pub fn solve_shock_tube(input: &TubeInput) -> Result<TubeResult> {
     let cell = input.length / n as f64;
     let position: Vec<f64> = (0..n).map(|i| (i as f64 + 0.5) * cell).collect();
     // The cell with the diaphragm in it holds some of both.
-    let share = |i: usize| (input.diaphragm / cell - i as f64).clamp(0.0, 1.0);
+    let share = |i: usize| {
+        let (a, b) = (i as f64 * cell, (i + 1) as f64 * cell);
+        (input.symmetry.volume(a, input.diaphragm.clamp(a, b)) / input.symmetry.volume(a, b)).clamp(0.0, 1.0)
+    };
     let [left, right] = starts.map(|w| gas.conserved(&w));
     // Weighted this way the pure cells keep their exact values, however far apart the two states are.
     let mut now: Vec<Row> = (0..n).map(|i| std::array::from_fn(|k| share(i) * left[k] + (1.0 - share(i)) * right[k])).collect();
     let (mut first, mut second) = (Vec::with_capacity(n), Vec::with_capacity(n));
-    let mut tube = Tube { gas, closed: input.closed, states: Vec::with_capacity(n + 4), flux: Vec::with_capacity(n + 1) };
+    let closed = [input.closed || input.symmetry != Symmetry::Plane, input.closed];
+    let shells = Shells::new(input.symmetry, n, cell);
+    let mut tube = Tube { gas, closed, shells, states: Vec::with_capacity(n + 4), flux: Vec::with_capacity(n + 1) };
     let cell_of = |x: &f64| ((x / cell) as usize).min(n - 1);
     let mut gauges: Vec<Vec<Reading>> = input.gauges.iter().map(|_| Vec::new()).collect();
     let mut read = |tube: &Tube, time: f64| {
@@ -398,16 +486,16 @@ pub fn solve_shock_tube(input: &TubeInput) -> Result<TubeResult> {
                 5 | 6 => start[k].abs().max(sound * start[0].abs().sqrt()),
                 _ => start[k].abs(),
             };
-            (w[k] - start[k]).abs() > ARRIVED * scale
+            // Not `>`: a NaN state is not a state the wave has left, so it does not pass for one.
+            !((w[k] - start[k]).abs() <= ARRIVED * scale)
         })
     };
     let sounds = speeds.each_ref().map(|s| s.sound);
     while time < input.duration {
         progress::check()?;
-        let fastest = tube.fastest();
         not_relativistic(tube.largest())?;
         let left = input.duration - time;
-        let whole = COURANT * cell / fastest;
+        let whole = COURANT / tube.swiftest();
         if (steps as f64 + left / whole) * n as f64 > MAX_WORK {
             return Err(Error::Limit(format!(
                 "{:.1e} steps of {n} cells: more than {MAX_WORK:.0e} cells times steps; shorten the duration or take fewer cells",
@@ -417,10 +505,10 @@ pub fn solve_shock_tube(input: &TubeInput) -> Result<TubeResult> {
         let last = left <= whole;
         let step = if last { left } else { whole };
         tube.fluxes();
-        tube.advance(&now, step / cell, &mut first);
+        tube.advance(&now, step, &mut first);
         tube.read(&first, time + step)?;
         tube.fluxes();
-        tube.advance(&first, step / cell, &mut second);
+        tube.advance(&first, step, &mut second);
         for (q, s) in now.iter_mut().zip(&second) {
             *q = std::array::from_fn(|k| 0.5 * (q[k] + s[k]));
         }

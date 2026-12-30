@@ -1,6 +1,6 @@
 //! `solve.shock_tube`: a gas or a plasma in a tube, from its diaphragm's burst ([`fieldcraft_solver::shock_tube`]).
 
-use fieldcraft_solver::shock_tube::{CELLS, GasState, MAX_READINGS, TubeInput, WaveSpeeds, solve_shock_tube};
+use fieldcraft_solver::shock_tube::{CELLS, GasState, MAX_READINGS, Symmetry, TubeInput, WaveSpeeds, solve_shock_tube};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -13,7 +13,7 @@ const MAX_POINTS: usize = 10_000;
 pub const SHOCK_TUBE: CommandSpec = CommandSpec {
     id: "solve.shock_tube",
     label: "Shock Tube",
-    params: r#"{"left": {"density": "11.6 kg/m³", "pressure": "10 bar", "velocity"?: [0, 0, 0], "magnetic_field"?: [0, 0, 0]}, "right": {"density": "1.16 kg/m³", "pressure": "1 bar"}, "heat_ratio": 1.4, "length": "2 m", "diaphragm"?: "1 m", "duration": "1.5 ms", "ends": "open|closed", "gauges"?: ["1.9 m"], "history_points": 100, "cells": 1000, "points": 200} — a gas in a tube, in one dimension, from the burst of the diaphragm between two uniform states: shocks, contacts and rarefactions. With a `magnetic_field` it is a plasma that conducts perfectly (ideal magnetohydrodynamics), with fast, slow and rotational waves too. Needs no mesh and no model. X is along the tube; the field along it must be the same on both sides. The gas is ideal, without viscosity, with the ratio of specific heats `heat_ratio` (1.4 when left out; 5/3 for a monatomic gas or a plasma). The `diaphragm` is in the middle when left out. Gas flows on through `open` ends, and `closed` ones are walls that send shocks back. The reply gives at the end, at up to `points` places, `position`, `density`, `pressure`, `velocity` and, where there is a field, `magnetic_field`; for each of `gauges`, positions in the tube, the `time`, `pressure`, `density` and `velocity` at about `history_points` times; the speeds of `sound`, of `alfven` and `fast` waves in the states at the start; and `waves_at_ends`, whether a wave has got to the left and the right end. Nothing is stored. Theory: Miyoshi and Kusano, J. Comput. Phys. 208 (2005)"#,
+    params: r#"{"left": {"density": "11.6 kg/m³", "pressure": "10 bar", "velocity"?: [0, 0, 0], "magnetic_field"?: [0, 0, 0]}, "right": {"density": "1.16 kg/m³", "pressure": "1 bar"}, "heat_ratio": 1.4, "length": "2 m", "diaphragm"?: "1 m", "duration": "1.5 ms", "ends": "open|closed", "symmetry": "plane|cylinder|sphere", "gauges"?: ["1.9 m"], "history_points": 100, "cells": 1000, "points": 200} — a gas in a tube, in one dimension, from the burst of the diaphragm between two uniform states: shocks, contacts and rarefactions. With a `magnetic_field` it is a plasma that conducts perfectly (ideal magnetohydrodynamics), with fast, slow and rotational waves too. Needs no mesh and no model. X is along the tube; the field along it must be the same on both sides. The gas is ideal, without viscosity, with the ratio of specific heats `heat_ratio` (1.4 when left out; 5/3 for a monatomic gas or a plasma). The `diaphragm` is in the middle when left out. Gas flows on through `open` ends, and `closed` ones are walls that send shocks back. With the `symmetry` of a `cylinder` or a `sphere` the gas moves away from an axis or a centre instead (a vessel that bursts, a blast in the open): `left` is inside, `right` outside, the `diaphragm`, the `length` and all positions are radii, nothing crosses the centre, and there is no magnetic field and no velocity across the radius. The reply gives at the end, at up to `points` places, `position`, `density`, `pressure`, `velocity` and, where there is a field, `magnetic_field`; for each of `gauges`, positions in the tube, the `time`, `pressure`, `density` and `velocity` at about `history_points` times; the speeds of `sound`, of `alfven` and `fast` waves in the states at the start; and `waves_at_ends`, whether a wave has got to the left and the right end. Nothing is stored. Theory: Miyoshi and Kusano, J. Comput. Phys. 208 (2005)"#,
     form: Some(super::forms::SOLVE_SHOCK_TUBE),
     kind: CommandKind::Session,
     requires: &[],
@@ -51,6 +51,12 @@ fn whole(p: &Value, key: &str, default: usize, least: usize, most: usize) -> Res
 fn run(_: &mut Session, p: &Value) -> Result<Value> {
     let length: f64 = req(p, "length")?;
     let input = TubeInput {
+        symmetry: match opt::<String>(p, "symmetry")?.as_deref() {
+            None | Some("plane") => Symmetry::Plane,
+            Some("cylinder") => Symmetry::Cylinder,
+            Some("sphere") => Symmetry::Sphere,
+            Some(other) => return Err(EngineError::invalid("symmetry", format!("must be plane, cylinder or sphere, not `{other}`"))),
+        },
         left: req::<StateRow>(p, "left")?.state(),
         right: req::<StateRow>(p, "right")?.state(),
         heat_ratio: opt(p, "heat_ratio")?.unwrap_or(1.4),
@@ -135,6 +141,14 @@ mod tests {
         near(&gauge["pressure"][0], 0.01, 1e-12);
         assert_eq!(gauge["time"].as_array().unwrap().len(), gauge["pressure"].as_array().unwrap().len());
 
+        // The same burst from a ball: its shock weakens as it spreads.
+        let mut ball = p.clone();
+        ball["symmetry"] = json!("sphere");
+        let r = s.execute("solve.shock_tube", &ball).unwrap();
+        let most = |r: &Value| r["gauges"][0]["pressure"].as_array().unwrap().iter().filter_map(Value::as_f64).fold(0.0, f64::max);
+        assert!(r["pressure"][k].as_f64().unwrap() < 0.9 * 0.030313, "{r}");
+        assert!((most(&r) - 0.01).abs() < 1e-9);
+
         // A plasma, whose field is in teslas.
         let mut plasma = p.clone();
         plasma["left"]["magnetic_field"] = json!([0, "0.2 T", 0]);
@@ -154,6 +168,7 @@ mod tests {
             ("duration", json!(-1)),
             ("duration", json!(1e9)),
             ("ends", json!("half")),
+            ("symmetry", json!("cube")),
             ("gauges", json!([-5])),
             ("cells", json!(1)),
             ("points", json!(1)),

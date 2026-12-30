@@ -29,7 +29,7 @@ A step's procedure decides which solver runs it. `solve.run` solves every step i
 
 Before a solve, `model.mass` gives the mass, centre and inertia of the model from its mesh, sections
 and densities: [Mass properties](structural/mass.md).
-`solve.shock_tube` needs neither a step nor a mesh: a gas or a plasma in a tube after its diaphragm bursts
+`solve.shock_tube` needs neither a step nor a mesh: a gas or a plasma in a tube after its diaphragm bursts, or a gas round a bursting vessel
 ([Shock tubes](fluid/shock-tube.md)).
 
 The fatigue of a linear static step is post-processing of its stress: [Fatigue (stress-life)](structural/fatigue.md).

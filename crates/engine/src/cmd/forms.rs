@@ -4411,6 +4411,9 @@ pub const SOLVE_SHOCK_TUBE: &[Field] = &[
     choice("ends", "Ends", &[("open", "Open"), ("closed", "Closed")])
         .help("The gas flows on through open ends; closed ones are walls that send shocks back.")
         .def("\"open\""),
+    choice("symmetry", "Symmetry", &[("plane", "Plane: a tube"), ("cylinder", "Cylinder: from an axis"), ("sphere", "Sphere: from a centre")])
+        .help("The gas moves along a tube, or away from an axis or a centre: left is then inside and positions are radii.")
+        .def("\"plane\""),
     list("gauges", "Gauges", &TUBE_GAUGE, fieldcraft_solver::shock_tube::MAX_GAUGES)
         .help("Places in the tube whose pressure, density and velocity the reply gives over time.")
         .hint("none"),
