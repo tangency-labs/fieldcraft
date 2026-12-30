@@ -425,6 +425,20 @@ fn close(app: &mut ModelApp, card: &Info) {
     }
 }
 
+/// A History edit can discard the undone steps only on explicit request.
+pub(crate) fn discard_redo_option(ui: &mut egui::Ui, d: &mut crate::ParamsDialog, redo: usize) {
+    if d.edit_index.is_none() || redo == 0 {
+        return;
+    }
+    let label = if redo == 1 { "Discard 1 undone step".to_string() } else { format!("Discard all {redo} undone steps") };
+    let check = kit::checkbox(ui, &label, &mut d.discard_redo);
+    solidcraft_ui_registry::publish_target("history:discard_redo", check.rect);
+    if check.changed() {
+        d.error = None;
+        d.refused = None;
+    }
+}
+
 /// The open command's form, the kit's feature card with its top right corner at `anchor`, held to
 /// `bounds`: its header; typed fields drawn from its schema, each with its help on hover, and what
 /// is missing or wrong as the kit's status lines; then OK and Cancel pinned under the fields (or
@@ -806,6 +820,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                     kit::status_line(ui, "These parameters do not fit this form: cancel it and start the command again", kit::StatusTone::Error);
                 }
             }
+            discard_redo_option(ui, d, session.undo_depth().1);
             if let Some(e) = &d.error {
                 kit::status_line(ui, e, kit::StatusTone::Error);
             } else {

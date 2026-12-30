@@ -1039,6 +1039,42 @@ mod tests {
     }
 
     #[test]
+    fn history_edit_can_cancel_or_discard_conflicting_redo() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("mesh.node.add", json!({"label": 1, "xyz": [0, 0, 0]})).unwrap();
+        app.run("mesh.node.add", json!({"label": 2, "xyz": [1, 0, 0]})).unwrap();
+        app.run("mesh.element.add", json!({"label": 1, "kind": "rod2", "nodes": [1, 2]})).unwrap();
+        app.roll_to(2);
+        let before = (app.session.model.clone(), app.session.journal.clone(), app.session.undo_depth());
+        assert!(app.open_journal_step_edit(0));
+        app.dialog.as_mut().unwrap().text = json!({"label": 3, "xyz": [0, 0, 0]}).to_string();
+        app.submit_dialog();
+        let error = app.dialog.as_ref().unwrap().error.as_deref().unwrap();
+        assert!(error.contains("redo step 3"), "{error}");
+
+        let ctx = egui::Context::default();
+        let size = vec2(1400.0, 900.0);
+        for _ in 0..3 {
+            frame(&ctx, &mut app, size, Vec::new());
+        }
+        let check = solidcraft_ui_registry::handle_at("history:discard_redo").unwrap();
+        click_at(&ctx, &mut app, size, check);
+        assert!(app.dialog.as_ref().unwrap().discard_redo);
+        app.close_dialog();
+        assert_eq!((app.session.model.clone(), app.session.journal.clone(), app.session.undo_depth()), before);
+
+        assert!(app.open_journal_step_edit(0));
+        let dialog = app.dialog.as_mut().unwrap();
+        assert!(!dialog.discard_redo);
+        dialog.text = json!({"label": 3, "xyz": [0, 0, 0]}).to_string();
+        dialog.discard_redo = true;
+        app.submit_dialog();
+        assert!(app.dialog.is_none());
+        assert_eq!(app.session.undo_depth(), (2, 0));
+        assert!(app.session.model.node(3).is_some());
+    }
+
+    #[test]
     fn fast_journal_edit_submits_synchronously() {
         let mut app = ModelApp::new(Session::default());
         app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 200_000, "poisson": 0.3}})).unwrap();

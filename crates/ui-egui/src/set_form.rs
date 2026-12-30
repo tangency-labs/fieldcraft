@@ -587,7 +587,6 @@ pub(crate) fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Re
     let title = crate::context::form_title(d).unwrap_or_default();
     let form_id = egui::Id::unique(("fc_set_form", spec.id, d.opening));
     let mut params: Value = serde_json::from_str(&d.text).ok().filter(Value::is_object).unwrap_or_else(|| json!({}));
-    let error = d.error.clone();
     let running = app.busy().map(str::to_string);
     let waits = waits(app);
     let escape_elsewhere = app.ui.menu.is_some() || app.ui.palette;
@@ -657,8 +656,11 @@ pub(crate) fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Re
                     renamed = Some(name.clone());
                 }
             });
-            if let Some(e) = &error {
-                kit::status_line(ui, e, kit::StatusTone::Error);
+            if let Some(d) = app.dialog.as_mut() {
+                crate::context::discard_redo_option(ui, d, app.session.undo_depth().1);
+                if let Some(e) = &d.error {
+                    kit::status_line(ui, e, kit::StatusTone::Error);
+                }
             }
             kit::ComputeStatus { text: running.as_ref().map(|job| format!("{job} is running")), busy: running.is_some(), applying: running.is_some() }
         });

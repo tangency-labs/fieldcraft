@@ -340,6 +340,8 @@ pub struct ParamsDialog {
     pub picks_seen: Option<u64>,
     /// When editing a History step in place: its 0-based journal index (`edit.journal.step`).
     pub edit_index: Option<usize>,
+    /// Discard the undone steps only if this History edit succeeds.
+    pub discard_redo: bool,
     /// Session revision captured when the edit form opened, to reject stale submissions.
     pub edit_revision: Option<u64>,
     /// Display units label captured when the edit form opened, to prevent unit-mismatch replay.
@@ -1483,6 +1485,7 @@ impl ModelApp {
                 spent_picks: None,
                 picks_seen: None,
                 edit_index: None,
+                discard_redo: false,
                 edit_revision: None,
                 edit_units: None,
                 drawn: None,
@@ -1531,6 +1534,7 @@ impl ModelApp {
             spent_picks: None,
             picks_seen: None,
             edit_index: Some(index),
+            discard_redo: false,
             edit_revision: Some(self.session.revision()),
             edit_units: Some(self.session.units().label()),
             drawn: None,
@@ -1741,7 +1745,8 @@ impl ModelApp {
         if let Some(index) = self.dialog.as_ref().and_then(|d| d.edit_index) {
             self.check_journal_edit_fresh(index)?;
             let (_, params) = self.dialog_params()?;
-            return match self.run_command("edit.journal.step", json!({"index": index, "params": params}), Invocation::Form) {
+            let edit_params = self.journal_edit_params(index, params);
+            return match self.run_command("edit.journal.step", edit_params, Invocation::Form) {
                 Ok(v) => {
                     self.form_done();
                     Ok(v)
