@@ -136,8 +136,8 @@ use fieldcraft_fem::quadrature::Rule;
 use fieldcraft_fem::{DofKind, DofLayout, DofSet, ElementType, PointStress, face, von_mises};
 use fieldcraft_model::fluid_zones::curve_value;
 use fieldcraft_model::{
-    ArcConstraint, ArcLength, BoundaryCondition, ContactSurfaces, Extent, Imperfection, Load, Model, NonlinearStatic, OutputVariable, Plastic,
-    Procedure, Resolved, SectionKind, Step,
+    ArcConstraint, ArcLength, BoundaryCondition, ContactSurfaces, Extent, Hyperelastic, Imperfection, Load, Model, NonlinearStatic, OutputVariable,
+    Plastic, Procedure, Resolved, SectionKind, Step,
 };
 use fieldcraft_parallel as parallel;
 use serde::Serialize;
@@ -1913,12 +1913,27 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
         }
         None => Vec::new(),
     };
+    // Elements of one section material share their hyperelastic option, so its model (a Marlow curve) is built once and cloned.
+    let mut shared: Vec<(*const Hyperelastic, MaterialModel)> = Vec::new();
     let materials: Vec<MaterialModel> = mesh
         .elements
         .iter()
         .map(|e| match &e.plastic {
             Some(j2) => MaterialModel::Plastic(j2.clone()),
-            None => MaterialModel::from_elasticity(&e.d, e.hyperelastic.as_ref()),
+            None => match e.hyperelastic.as_deref() {
+                Some(h) => {
+                    let key = std::ptr::from_ref(h);
+                    match shared.iter().find(|(k, _)| *k == key) {
+                        Some((_, m)) => m.clone(),
+                        None => {
+                            let m = MaterialModel::from_elasticity(&e.d, Some(h));
+                            shared.push((key, m.clone()));
+                            m
+                        }
+                    }
+                }
+                None => MaterialModel::from_elasticity(&e.d, None),
+            },
         })
         .collect();
     let setup = Setup { model, resolved: &resolved, mesh: &mesh, step, sector: None };
@@ -2982,7 +2997,7 @@ mod tests {
         let dead = loads(model, &resolved, &mesh, step, &red.active).unwrap();
         let element_kinds: Vec<_> = mesh.elements.iter().map(|e| e.kernel().unwrap().dofs().node).collect();
         let element_dofs: Vec<Vec<usize>> = mesh.elements.iter().zip(&element_kinds).map(|(e, k)| e.dofs(&mesh.layout, *k).unwrap()).collect();
-        let materials: Vec<MaterialModel> = mesh.elements.iter().map(|e| MaterialModel::from_elasticity(&e.d, e.hyperelastic.as_ref())).collect();
+        let materials: Vec<MaterialModel> = mesh.elements.iter().map(|e| MaterialModel::from_elasticity(&e.d, e.hyperelastic.as_deref())).collect();
         let (mesh_tangent, nonlinear_elements) =
             assemble_linear_stiffness(&mesh, settings.nonlinear_geometry, &materials, &element_dofs, &element_kinds, &graph).unwrap();
         let problem = Problem {
@@ -3429,7 +3444,7 @@ mod tests {
             .iter()
             .map(|e| match &e.plastic {
                 Some(j2) => MaterialModel::Plastic(j2.clone()),
-                None => MaterialModel::from_elasticity(&e.d, e.hyperelastic.as_ref()),
+                None => MaterialModel::from_elasticity(&e.d, e.hyperelastic.as_deref()),
             })
             .collect();
         if let Some(field) = field.as_ref() {

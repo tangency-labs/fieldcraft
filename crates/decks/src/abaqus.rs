@@ -1448,7 +1448,7 @@ impl Deck {
             match m.elastic {
                 Some(Elastic::Isotropic { young, poisson })
                     if has_nonlinear_step(model)
-                        && let Some(h) = m.hyperelastic =>
+                        && let Some(h) = &m.hyperelastic =>
                 {
                     // The polynomial constants of the option and U = (J − 1)²/D1 with D1 = 2/κ.
                     let (shear, bulk) = Hyperelastic::moduli(young, poisson);
@@ -1458,8 +1458,8 @@ impl Deck {
                         Hyperelastic::MooneyRivlin { .. } => ("MOONEY-RIVLIN", vec![c10, c01, 2.0 / bulk]),
                         Hyperelastic::Yeoh { .. } => ("YEOH", vec![c10, c20, c30, 2.0 / bulk]),
                         // Abaqus has no Gent model of its own, and its Arruda–Boyce one takes
-                        // another volumetric energy than κ/2 (J − 1)².
-                        Hyperelastic::Gent { .. } | Hyperelastic::ArrudaBoyce { .. } => {
+                        // another volumetric energy than κ/2 (J − 1)². Its Marlow one interpolates the test in its own way.
+                        Hyperelastic::Gent { .. } | Hyperelastic::ArrudaBoyce { .. } | Hyperelastic::Marlow { .. } => {
                             refused.insert(format!(
                                 "material `{name}`: the {} hyperelastic model in a nonlinear step (the format has none with the same energy; use neo-Hookean, Mooney–Rivlin or Yeoh)",
                                 h.name()

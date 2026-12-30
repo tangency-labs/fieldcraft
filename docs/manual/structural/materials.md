@@ -3,7 +3,7 @@
 The constitutive models a material can carry and the procedures each acts in: linear elasticity
 (isotropic, or orthotropic by engineering constants), mass density, thermal properties, von
 Mises (J2) plasticity with bilinear, tabulated or Johnson–Cook hardening, Johnson–Cook damage
-with element erosion, hyperelasticity (neo-Hookean, Mooney–Rivlin, Yeoh, Gent, Arruda–Boyce), and the
+with element erosion, hyperelasticity (neo-Hookean, Mooney–Rivlin, Yeoh, Gent, Arruda–Boyce, Marlow), and the
 specific volume of a polymer against temperature and pressure (two-domain Tait PVT). One material
 record serves every solver: each takes the parts it can use, warns about the parts it leaves out,
 and refuses by name what it cannot represent. The J2 return map is one implementation shared by
@@ -117,6 +117,7 @@ Damage and erosion need plasticity.
 | `type` | `yeoh` | — | `c20`, `c30` finite; C₁₀ = μ/2 |
 | `type` | `gent` | — | `limit` J_m > 0, the largest Ī₁ − 3 |
 | `type` | `arruda_boyce` | — | `locking_stretch` λ_m > 1 |
+| `type` | `marlow` | — | `points`: 1 to 64 of `{"strain", "stress"}` of a tension test, nominal; strains rising from 10⁻⁴ to 100, stresses > 0 and not falling |
 
 μ = E/(2(1 + ν)) and κ = E/(3(1 − 2ν)) come from the isotropic elastic constants, which a
 hyperelastic material needs.
@@ -242,6 +243,15 @@ its Lie derivative from the deformation gradient. With the isochoric–volumetri
   11 (Ī₁³ − 27)/(1050λ_m⁴) + 19 (Ī₁⁴ − 81)/(7000λ_m⁶) + 519 (Ī₁⁵ − 243)/(673750λ_m⁸)], five terms of
   its series, with μ₀ such that the small-strain shear modulus is the elastic μ. Five terms stiffen
   towards the locking stretch but do not lock: near it, use Gent.
+- **Marlow** (2003): no formula, but the curve of a uniaxial tension test itself. At constant volume a bar stretched by λ has
+  Ī₁ = λ² + 2/λ and the nominal stress P = 2 (λ − λ⁻²) ∂W̄/∂Ī₁, so each point of the test gives ∂W̄/∂Ī₁ at one Ī₁. It is taken
+  straight in Ī₁ between the points, from μ/2 at no strain, and constant beyond the last.
+  - Give the first slope of the curve as Young's modulus; another value bends the curve before its first point.
+  - The energy knows Ī₁ alone, so compression, shear and biaxial tension follow from the tension test. Check them against
+    another test where you have one.
+  - Smooth the curve first: the model follows every bump. Between points far apart, and past the last one, it is only a guess;
+    test to the largest strain of the analysis.
+  - The curve comes back exactly in a material that keeps its volume; at ν = 0.49 it is slightly off.
 
 Every hyperelastic law's small-strain limit is the linear isotropic material, which the linear
 procedures use. Without a hyperelastic option an elastic material in a nonlinear step is
@@ -412,7 +422,8 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | Mooney–Rivlin uniaxial, equibiaxial, pure shear | theory | < 10⁻⁴ % | 10⁻⁶ rel. | `nl-mooney-rivlin-modes` |
 | Mooney–Rivlin tube inflated and stretched to λ_z = 1.5 (Rivlin's incompressible solution, ν = 0.4995) | theory | 0.62 % (3D), 0.66 % (axisymmetric) | 1 % | `nl-mooney-rivlin-tube`, `nl-mooney-rivlin-tube-axisymmetric` |
 | Yeoh uniaxial stretch λ = 2 | theory | < 10⁻⁴ % | 10⁻⁶ rel. | `nl-yeoh-uniaxial` |
-| Gent and Arruda–Boyce uniaxial, equibiaxial, pure shear | theory | < 10⁻⁵ % | 10⁻⁷ rel. | `hyperelastic_models_in_the_homogeneous_modes` |
+| Marlow: a bar stretched at constant volume | theory: gives back its test | nominal stress at each point and past the last | 10⁻¹⁰ | `marlow_gives_back_its_tension_test` |
+| Gent, Arruda–Boyce and Marlow uniaxial, equibiaxial, pure shear | theory | < 10⁻⁵ % | 10⁻⁷ rel. | `hyperelastic_models_in_the_homogeneous_modes` |
 | Hybrid nearly incompressible stretch, ν = 0.4999 | theory | < 10⁻⁴ % | 10⁻⁶ rel. | `nl-hybrid-incompressible` |
 | Explicit quasi-static neo-Hookean pull against the implicit solver | theory (cross-check) | −0.092 %, 0.026 % | 0.5 % | `explicit-neo-hookean-implicit` |
 | Free thermal expansion with orthotropic α, every solid | theory | displacement < 10⁻¹², stress < 10⁻⁶ | exact | `free_thermal_expansion_is_stress_free` |
@@ -451,7 +462,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | `crates/fem/src/material.rs` | `elasticity` (isotropic, orthotropic), `von_mises`, `principal` |
 | `crates/fem/src/plasticity.rs` | `J2::from_model`, `J2::radial_return`, `J2::update`, `J2::tangent`, Johnson–Cook flow and damage |
 | `crates/fem/src/elastoplastic.rs` | finite- and small-strain J2 material points with consistent tangents |
-| `crates/fem/src/constitutive.rs` | `MaterialModel`: St Venant–Kirchhoff, neo-Hookean, polynomial (Mooney–Rivlin, Yeoh), Gent, Arruda–Boyce, J2 |
+| `crates/fem/src/constitutive.rs` | `MaterialModel`: St Venant–Kirchhoff, neo-Hookean, polynomial (Mooney–Rivlin, Yeoh), Gent, Arruda–Boyce, Marlow, J2 |
 | `crates/solver/src/system.rs` | `inelastic_warnings`; materials resolved per section |
 | `crates/explicit/src/system.rs` | the explicit solver's material and its refusals |
 
@@ -471,5 +482,6 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 - O. H. Yeoh. Rubber Chem. Technol. 66(5):754–771, 1993.
 - A. N. Gent. *A new constitutive relation for rubber.* Rubber Chem. Technol. 69(1):59–61, 1996.
 - E. M. Arruda, M. C. Boyce. *A three-dimensional constitutive model for the large stretch behavior of rubber elastic materials.* J. Mech. Phys. Solids 41(2):389–412, 1993.
+- R. S. Marlow. *A general first-invariant hyperelastic constitutive model.* Constitutive Models for Rubber III, Balkema, 157–160, 2003.
 - R. Y. Chang, C. H. Chen, K. S. Su. *Modifying the Tait equation with cooling-rate effects to predict the pressure–volume–temperature behaviors of amorphous polymers: modeling and experiments.* Polym. Eng. Sci. 36(13):1789–1795, 1996. doi:[10.1002/pen.10574](https://doi.org/10.1002/pen.10574)
 - T. Willerer, T. Brinkmann, K. Drechsler. *Development and Application of a Cooling Rate Dependent PVT Model for Injection Molding Simulation of Semi Crystalline Thermoplastics.* Polymers 16(22):3194, 2024. doi:[10.3390/polym16223194](https://doi.org/10.3390/polym16223194) (open access)

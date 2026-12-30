@@ -45,6 +45,9 @@
 //!   step answers with a smaller increment. Arruda–Boyce: W̄ = Σ Cᵢ (Ī₁ⁱ − 3ⁱ), five terms (E. M.
 //!   Arruda, M. C. Boyce, J. Mech. Phys. Solids 41(2):389–412, 1993). Stress and elasticity from
 //!   Ψ₁ = ∂W̄/∂Ī₁ and Ψ₁₁ as for the polynomials.
+//! - **Marlow**: Ψ₁ straight in Ī₁ between the points of a tension test ([`Hyperelastic::marlow`]; R. S. Marlow, Constitutive
+//!   Models for Rubber III, Balkema 2003, 157–160) and constant beyond the last one, where the material is neo-Hookean in its
+//!   increments. Ψ₁₁ jumps at the points, the stress does not.
 //! - **J2 plasticity** ([`crate::elastoplastic`]): Simo's multiplicative plasticity with the
 //!   exponential return map in the principal logarithmic strains (isotropic hardening),
 //!   Lagrangian logarithmic-strain return (finite kinematic hardening), or the
@@ -100,6 +103,11 @@ pub enum MaterialModel {
     /// The five-term Arruda–Boyce series, `c` = (C₁, …, C₅) of W̄ = Σ Cᵢ (Ī₁ⁱ − 3ⁱ).
     ArrudaBoyce {
         c: [f64; 5],
+        bulk: f64,
+    },
+    /// Marlow's energy from a tension test: the points (Ī₁ − 3, ∂W̄/∂Ī₁), the first at 0.
+    Marlow {
+        points: Arc<[(f64, f64)]>,
         bulk: f64,
     },
     /// Von Mises plasticity (shared: one per material, whatever the element count).
@@ -174,6 +182,7 @@ impl MaterialModel {
             Hyperelastic::ArrudaBoyce { locking_stretch } => {
                 MaterialModel::ArrudaBoyce { c: Hyperelastic::arruda_boyce(shear, *locking_stretch), bulk }
             }
+            Hyperelastic::Marlow { points } => MaterialModel::Marlow { points: Hyperelastic::marlow(shear, points).into(), bulk },
             Hyperelastic::MooneyRivlin { .. } | Hyperelastic::Yeoh { .. } => {
                 MaterialModel::Polynomial { name: h.name(), c: h.constants(shear), bulk }
             }
@@ -197,6 +206,7 @@ impl MaterialModel {
             MaterialModel::Polynomial { name, .. } => name,
             MaterialModel::Gent { .. } => "Gent",
             MaterialModel::ArrudaBoyce { .. } => "Arruda–Boyce",
+            MaterialModel::Marlow { .. } => "Marlow",
             MaterialModel::Plastic(_) => "J2 plastic",
         }
     }
@@ -247,6 +257,7 @@ impl MaterialModel {
             | MaterialModel::Polynomial { .. }
             | MaterialModel::Gent { .. }
             | MaterialModel::ArrudaBoyce { .. }
+            | MaterialModel::Marlow { .. }
             | MaterialModel::Plastic(_) => {
                 let iso = self.isochoric(f, temperature, committed, updated)?;
                 let (p, dp) = self.volumetric(j, false).ok_or_else(|| Error::Invalid("volumetric response".into()))?;
@@ -297,6 +308,14 @@ impl MaterialModel {
                     Ok([psi1, 0.0, psi11])
                 });
             }
+            MaterialModel::Marlow { points, .. } => {
+                return invariant_isochoric(f, |_, x| {
+                    let after = points.partition_point(|(at, _)| *at <= x).max(1);
+                    let Some(&(x0, d0)) = points.get(after - 1) else { return Err(Error::Invalid("a tension test without points".into())) };
+                    let slope = points.get(after).map_or(0.0, |(x1, d1)| (d1 - d0) / (x1 - x0));
+                    Ok([d0 + slope * (x - x0), 0.0, slope])
+                });
+            }
             MaterialModel::StVenantKirchhoff(_) => {
                 return Err(Error::NotSupported(format!("the isochoric–volumetric split of a {} material", self.name())));
             }
@@ -329,7 +348,8 @@ impl MaterialModel {
             MaterialModel::NeoHookean { bulk, .. }
             | MaterialModel::Polynomial { bulk, .. }
             | MaterialModel::Gent { bulk, .. }
-            | MaterialModel::ArrudaBoyce { bulk, .. } => Some((bulk * (j - 1.0), *bulk)),
+            | MaterialModel::ArrudaBoyce { bulk, .. }
+            | MaterialModel::Marlow { bulk, .. } => Some((bulk * (j - 1.0), *bulk)),
             MaterialModel::Plastic(j2) => elastoplastic::volumetric(j2, j, small),
             MaterialModel::StVenantKirchhoff(_) => None,
         }
@@ -617,6 +637,10 @@ mod tests {
             MaterialModel::Gent { shear: 300.0, limit: 0.2, bulk: 5000.0 },
             MaterialModel::Gent { shear: 300.0, limit: 40.0, bulk: 5000.0 },
             MaterialModel::ArrudaBoyce { c: Hyperelastic::arruda_boyce(300.0, 1.2), bulk: 5000.0 },
+            // Between the first points, between the next ones and past the last one.
+            MaterialModel::Marlow { points: [(0.0, 150.0), (1.0, 400.0)].into(), bulk: 5000.0 },
+            MaterialModel::Marlow { points: [(0.0, 150.0), (0.02, 120.0), (1.0, 900.0)].into(), bulk: 5000.0 },
+            MaterialModel::Marlow { points: [(0.0, 150.0), (0.02, 120.0)].into(), bulk: 5000.0 },
         ] {
             check_tangent(&m, &deformation());
             check_tangent(&m, &IDENTITY);
@@ -658,6 +682,27 @@ mod tests {
         }
     }
 
+    /// A bar stretched at constant volume carries the nominal stress of the tension test at each of its points, P = σ/λ with
+    /// σ the axial less the lateral stress; past the last point P/(λ − λ⁻²) stays.
+    #[test]
+    fn marlow_gives_back_its_tension_test() {
+        let test = [(0.05, 0.1), (0.5, 0.45), (1.0, 0.62), (3.0, 1.6), (5.0, 5.2)];
+        let points = test.iter().map(|&(strain, stress)| fieldcraft_model::TensionPoint { strain, stress }).collect();
+        let elastic = Elastic::Isotropic { young: 2.1, poisson: 0.49 };
+        let m = MaterialModel::from_model(&elastic, Some(&Hyperelastic::Marlow { points })).unwrap();
+        let nominal = |l: f64| {
+            let f = [[l, 0.0, 0.0], [0.0, 1.0 / l.sqrt(), 0.0], [0.0, 0.0, 1.0 / l.sqrt()]];
+            let s = m.response(&f, None, &[], &mut []).unwrap().stress;
+            (s[0] - s[1]) / l
+        };
+        for (e, p) in test {
+            assert!((nominal(1.0 + e) / p - 1.0).abs() < 1e-10, "{e}: {} vs {p}", nominal(1.0 + e));
+        }
+        let g = |l: f64| l - l.powi(-2);
+        assert!((nominal(8.0) / (5.2 * g(8.0) / g(6.0)) - 1.0).abs() < 1e-10);
+        assert_eq!(m.name(), "Marlow");
+    }
+
     #[test]
     fn small_strain_limit_is_linear_elasticity_and_rotations_do_not_stress() {
         let (e, nu) = (1000.0, 0.3);
@@ -668,6 +713,7 @@ mod tests {
             rubber(Hyperelastic::NeoHookean {}),
             rubber(Hyperelastic::Gent { limit: 5.0 }),
             rubber(Hyperelastic::ArrudaBoyce { locking_stretch: 1.5 }),
+            rubber(Hyperelastic::Marlow { points: vec![fieldcraft_model::TensionPoint { strain: 0.5, stress: 300.0 }] }),
         ] {
             let c = m.response(&IDENTITY, None, &[], &mut []).unwrap().tangent;
             for a in 0..6 {

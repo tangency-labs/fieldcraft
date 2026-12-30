@@ -550,9 +550,30 @@ fn principal_stress(energy: &dyn Fn(f64, f64) -> f64, kappa: f64, l: [f64; 3]) -
 /// The isochoric energies as their authors write them: C₁₀ (Ī₁ − 3) + C₀₁ (Ī₂ − 3) + C₂₀ (Ī₁ − 3)² +
 /// C₃₀ (Ī₁ − 3)³ (Mooney–Rivlin, Yeoh), −(μ J_m/2) ln(1 − (Ī₁ − 3)/J_m) (Gent 1996), and
 /// μ₀ (½ (Ī₁ − 3) + (Ī₁² − 9)/(20λ_m²) + 11 (Ī₁³ − 27)/(1050λ_m⁴) + 19 (Ī₁⁴ − 81)/(7000λ_m⁶) +
-/// 519 (Ī₁⁵ − 243)/(673750λ_m⁸)) (Arruda & Boyce 1993), μ₀ from the elastic μ.
-fn isochoric_energy(option: Hyperelastic, mu: f64) -> Box<dyn Fn(f64, f64) -> f64> {
-    match option {
+/// 519 (Ī₁⁵ − 243)/(673750λ_m⁸)) (Arruda & Boyce 1993), μ₀ from the elastic μ. Marlow's is the area under the straight pieces of
+/// ∂W̄/∂Ī₁ = P/(2(λ − λ⁻²)) between the points of a tension test (μ/2 at no strain), and its last value from there on.
+fn isochoric_energy(option: &Hyperelastic, mu: f64) -> Box<dyn Fn(f64, f64) -> f64> {
+    match *option {
+        Hyperelastic::Marlow { ref points } => {
+            let mut table = vec![(0.0, 0.5 * mu)];
+            table.extend(points.iter().map(|p| {
+                let l = 1.0 + p.strain;
+                (l * l + 2.0 / l - 3.0, p.stress / (2.0 * (l - l.powi(-2))))
+            }));
+            Box::new(move |i1, _| {
+                let x = i1 - 3.0;
+                let mut w = 0.0;
+                for ends in table.windows(2) {
+                    let ((x0, d0), (x1, d1)) = (ends[0], ends[1]);
+                    let to = x.min(x1);
+                    if to > x0 {
+                        w += (to - x0) * (d0 + 0.5 * (d1 - d0) * (to - x0) / (x1 - x0));
+                    }
+                }
+                let (last, d) = table[table.len() - 1];
+                w + d * (x - last).max(0.0)
+            })
+        }
         Hyperelastic::Gent { limit } => Box::new(move |i1, _| -0.5 * mu * limit * (1.0 - (i1 - 3.0) / limit).ln()),
         Hyperelastic::ArrudaBoyce { locking_stretch } => {
             let s = locking_stretch.powi(-2);
@@ -575,7 +596,7 @@ fn isochoric_energy(option: Hyperelastic, mu: f64) -> Box<dyn Fn(f64, f64) -> f6
     }
 }
 
-/// Mooney–Rivlin, Yeoh, Gent and Arruda–Boyce blocks in the homogeneous modes of rubber testing (L. R. G. Treloar,
+/// Mooney–Rivlin, Yeoh, Gent, Arruda–Boyce and Marlow blocks in the homogeneous modes of rubber testing (L. R. G. Treloar,
 /// *The Physics of Rubber Elasticity*, 3rd ed., Oxford 1975, ch. 10): uniaxial and equibiaxial
 /// tension and pure shear, against the closed form of the compressible decoupled energy (the
 /// free stretches found by bisection so the free faces carry no stress).
@@ -586,8 +607,12 @@ fn hyperelastic_models_in_the_homogeneous_modes() {
     let hybrid = Formulation { hybrid: true, ..Formulation::default() };
     let (c01, c20, c30) = (0.2, -0.02, 0.004);
     let (gent, eight_chain) = (Hyperelastic::Gent { limit: 4.0 }, Hyperelastic::ArrudaBoyce { locking_stretch: 1.8 });
-    for option in [Hyperelastic::MooneyRivlin { c01 }, Hyperelastic::Yeoh { c20, c30 }, gent, eight_chain] {
-        let energy = isochoric_energy(option, mu);
+    // One curve ends short of the stretches, where its last ratio holds; one goes past them.
+    let curve =
+        |points: &[(f64, f64)]| Hyperelastic::Marlow { points: points.iter().map(|&(strain, stress)| TensionPoint { strain, stress }).collect() };
+    let (short, long) = (curve(&[(0.2, 0.4), (0.5, 0.8)]), curve(&[(0.2, 0.4), (0.7, 0.9), (2.0, 3.5)]));
+    for option in [Hyperelastic::MooneyRivlin { c01 }, Hyperelastic::Yeoh { c20, c30 }, gent, eight_chain, short, long] {
+        let energy = isochoric_energy(&option, mu);
         for (mode, lam) in [("uniaxial", 2.0), ("equibiaxial", 1.5), ("pure shear", 2.0)] {
             // The stretches with the free one(s) l from σ_free(l) = 0.
             let stretches = |l: f64| match mode {
@@ -603,7 +628,9 @@ fn hyperelastic_models_in_the_homogeneous_modes() {
             let want = principal_stress(&energy, kappa, stretches(0.5 * (lo + hi)));
             let mut g = grid([1, 1, 1], ElementKind::Hex20, |x| x);
             g.define(iso(e, nu), None, hybrid, nonlinear());
-            g.model.replace_material("Mat", Material { elastic: Some(iso(e, nu)), hyperelastic: Some(option), ..Material::default() }).unwrap();
+            g.model
+                .replace_material("Mat", Material { elastic: Some(iso(e, nu)), hyperelastic: Some(option.clone()), ..Material::default() })
+                .unwrap();
             g.symmetry("x0", Symmetry::X, |x| near(x[0], 0.0));
             g.symmetry("y0", Symmetry::Y, |x| near(x[1], 0.0));
             g.symmetry("z0", Symmetry::Z, |x| near(x[2], 0.0));

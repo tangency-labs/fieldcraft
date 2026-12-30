@@ -80,6 +80,16 @@ impl Elastic {
 /// neo-Hookean one to the last digit, and a bound keeps their powers finite.
 pub const MAX_CHAIN_LIMIT: f64 = 1e20;
 
+/// One point of a tension test of rubber.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TensionPoint {
+    /// The nominal strain, λ − 1.
+    pub strain: f64,
+    /// The nominal stress: the force over the undeformed section.
+    pub stress: f64,
+}
+
 /// Hyperelastic behaviour of an isotropic material at large strain, in nonlinear steps.
 ///
 /// The constants are the material's isotropic elastic ones: the shear modulus μ = E / (2(1 + ν))
@@ -87,7 +97,7 @@ pub const MAX_CHAIN_LIMIT: f64 = 1e20;
 /// elastic one (linear steps use it so). Without this option an elastic material in a nonlinear
 /// step is St Venant–Kirchhoff (the second Piola–Kirchhoff stress linear in the Green–Lagrange
 /// strain), which is right for large rotations with small strains.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Hyperelastic {
     /// Compressible neo-Hookean with the isochoric–volumetric split: the strain energy per
@@ -115,9 +125,18 @@ pub enum Hyperelastic {
     /// W = μ₀ Σ aᵢ λ_m^(2−2i) (Ī₁ⁱ − 3ⁱ) + κ/2 (J − 1)² ([`Self::arruda_boyce`]). `locking_stretch` is
     /// λ_m > 1, the stretch at which a chain is fully extended (√N of N rigid links).
     ArrudaBoyce { locking_stretch: f64 },
+    /// Marlow (R. S. Marlow, *A general first-invariant hyperelastic constitutive model*, Constitutive Models for Rubber III,
+    /// Balkema 2003, 157–160), decoupled: W = W̄(Ī₁) + κ/2 (J − 1)² with W̄ taken from the curve of a uniaxial tension test
+    /// instead of a formula ([`Self::marlow`]).
+    Marlow { points: Vec<TensionPoint> },
 }
 
 impl Hyperelastic {
+    /// The most points of a tension test.
+    pub const MAX_POINTS: usize = 64;
+    /// The smallest and the largest nominal strain of a tension test's points.
+    pub const TENSION_STRAINS: (f64, f64) = (1e-4, 100.0);
+
     /// The shear and bulk moduli μ = E / (2(1 + ν)) and κ = E / (3(1 − 2ν)) the model takes from
     /// the isotropic constants.
     pub fn moduli(young: f64, poisson: f64) -> (f64, f64) {
@@ -132,6 +151,7 @@ impl Hyperelastic {
             Hyperelastic::Yeoh { .. } => "Yeoh",
             Hyperelastic::Gent { .. } => "Gent",
             Hyperelastic::ArrudaBoyce { .. } => "Arruda–Boyce",
+            Hyperelastic::Marlow { .. } => "Marlow",
         }
     }
 
@@ -153,9 +173,22 @@ impl Hyperelastic {
         c.map(|a| a * shear / (2.0 * slope))
     }
 
+    /// The points (Ī₁ − 3, ∂W̄/∂Ī₁) of a tension test, after the point (0, μ/2) of the undeformed material. A bar stretched by λ
+    /// at constant volume has Ī₁ − 3 = λ² + 2/λ − 3 and the nominal stress P = 2 (λ − λ⁻²) ∂W̄/∂Ī₁, so each point of the test
+    /// gives the derivative of the energy there.
+    pub fn marlow(shear: f64, points: &[TensionPoint]) -> Vec<(f64, f64)> {
+        let measured = points.iter().map(|p| {
+            let (e, l) = (p.strain, 1.0 + p.strain);
+            // λ² + 2/λ − 3 = (λ − 1)² (λ + 2)/λ and λ − λ⁻² = (λ − 1)(λ² + λ + 1)/λ².
+            // The factors are ratios first, so a large stress does not overflow before the strain divides it.
+            (e * e * (l + 2.0) / l, p.stress * (l / (2.0 * (l * l + l + 1.0))) * (l / e))
+        });
+        std::iter::once((0.0, shear / 2.0)).chain(measured).collect()
+    }
+
     /// The polynomial constants (C₁₀, C₀₁, C₂₀, C₃₀) for the shear modulus μ: the whole energy of the
     /// neo-Hookean, Mooney–Rivlin and Yeoh models, and the expansion to third order in Ī₁ − 3 of the
-    /// Gent and Arruda–Boyce ones.
+    /// Gent and Arruda–Boyce ones, and of the Marlow one up to its first point.
     pub fn constants(&self, shear: f64) -> [f64; 4] {
         match *self {
             Hyperelastic::NeoHookean {} => [shear / 2.0, 0.0, 0.0, 0.0],
@@ -166,6 +199,11 @@ impl Hyperelastic {
                 // The binomial expansion of Σ Cᵢ (3 + x)ⁱ.
                 let [_, c2, c3, c4, c5] = Self::arruda_boyce(shear, locking_stretch);
                 [shear / 2.0, 0.0, c2 + 9.0 * c3 + 54.0 * c4 + 270.0 * c5, c3 + 12.0 * c4 + 90.0 * c5]
+            }
+            Hyperelastic::Marlow { ref points } => {
+                // Straight in Ī₁ up to the first point.
+                let slope = Self::marlow(shear, points).get(1).map_or(0.0, |(x, d)| (d - shear / 2.0) / x);
+                [shear / 2.0, 0.0, slope / 2.0, 0.0]
             }
         }
     }
@@ -203,6 +241,29 @@ impl Hyperelastic {
                     return Err(Error::Invalid(format!(
                         "the Arruda–Boyce locking stretch λ_m = {locking_stretch} must be above 1 and at most {MAX_CHAIN_LIMIT:e}"
                     )));
+                }
+            }
+            Hyperelastic::Marlow { ref points } => {
+                if points.is_empty() || points.len() > Self::MAX_POINTS {
+                    return Err(Error::Invalid(format!("a tension test has 1 to {} points, got {}", Self::MAX_POINTS, points.len())));
+                }
+                let (least, most) = Self::TENSION_STRAINS;
+                for p in points {
+                    if !(p.strain >= least && p.strain <= most) {
+                        return Err(Error::Invalid(format!("the nominal strains of a tension test are from {least} to {most}, got {}", p.strain)));
+                    }
+                    positive("nominal stress", p.stress)?;
+                }
+                if !points.is_sorted_by(|a, b| a.strain < b.strain && a.stress <= b.stress) {
+                    return Err(Error::Invalid("the strains of a tension test must increase and its stresses must not fall".into()));
+                }
+                // The converted coordinates must stay finite and strictly increasing, and so must the slopes between them, or the
+                // interpolation of the energy breaks.
+                let curve = Self::marlow(shear, points);
+                if !curve.iter().all(|(x, d)| x.is_finite() && d.is_finite())
+                    || !curve.windows(2).all(|w| w[0].0 < w[1].0 && ((w[1].1 - w[0].1) / (w[1].0 - w[0].0)).is_finite())
+                {
+                    return Err(Error::Invalid("the tension test does not convert to a finite, strictly increasing energy curve (its strains are too close or its stresses too large)".into()));
                 }
             }
         }
@@ -1446,6 +1507,10 @@ mod tests {
         let yeoh = Hyperelastic::Yeoh { c20: -0.01, c30: 0.001 };
         assert_eq!(yeoh.constants(mu), [mu / 2.0, 0.0, -0.01, 0.001]);
         assert!(Material { hyperelastic: Some(yeoh), ..m.clone() }.validate().is_ok());
+        let tension =
+            |points: &[(f64, f64)]| Hyperelastic::Marlow { points: points.iter().map(|&(strain, stress)| TensionPoint { strain, stress }).collect() };
+        let marlow = tension(&[(0.5, 1.0), (1.0, 1.0)]);
+        assert!(Material { hyperelastic: Some(marlow), ..m.clone() }.validate().is_ok());
         for bad in [
             Hyperelastic::MooneyRivlin { c01: -0.1 },
             Hyperelastic::MooneyRivlin { c01: 0.6 },
@@ -1458,9 +1523,51 @@ mod tests {
             Hyperelastic::Gent { limit: f64::INFINITY },
             Hyperelastic::ArrudaBoyce { locking_stretch: 1.0 },
             Hyperelastic::ArrudaBoyce { locking_stretch: f64::NAN },
+            Hyperelastic::Marlow { points: vec![] },
+            tension(&[(0.0, 1.0)]),
+            tension(&[(0.5, 0.0)]),
+            tension(&[(0.5, f64::NAN)]),
+            tension(&[(f64::INFINITY, 1.0)]),
+            tension(&[(0.5, 1.0), (0.5, 1.1)]),
+            tension(&[(0.5, 1.0), (1.0, 0.9)]),
+            tension(&[(0.1, 1.0); 65]),
+            // Finite points, but not the slope from the undeformed one.
+            tension(&[(1e-4, 1e300)]),
+            tension(&[(0.5, 1.0), (0.5001, 1e306)]),
         ] {
-            assert!(Material { hyperelastic: Some(bad), ..m.clone() }.validate().is_err(), "{bad:?}");
+            assert!(Material { hyperelastic: Some(bad.clone()), ..m.clone() }.validate().is_err(), "{bad:?}");
         }
+    }
+
+    /// The tension curve of a neo-Hookean bar at constant volume, P = μ (λ − λ⁻²), gives back ∂W̄/∂Ī₁ = μ/2 at every Ī₁; a stress
+    /// of twice that, twice it.
+    #[test]
+    fn a_tension_test_gives_the_energy_of_its_first_invariant() {
+        let mu = 1.7;
+        let strains = [1e-4, 0.1, 1.0, 5.0];
+        for factor in [1.0, 2.0] {
+            let points: Vec<TensionPoint> = strains
+                .iter()
+                .map(|e| {
+                    let l: f64 = 1.0 + e;
+                    TensionPoint { strain: *e, stress: factor * mu * (l - l.powi(-2)) }
+                })
+                .collect();
+            let got = Hyperelastic::marlow(mu, &points);
+            assert_eq!(got[0], (0.0, mu / 2.0));
+            assert_eq!(got.len(), 5);
+            for (e, (x, d)) in strains.iter().zip(&got[1..]) {
+                let l = 1.0 + e;
+                assert!((x - (l * l + 2.0 / l - 3.0)).abs() < 1e-14 * l * l && (d / (factor * mu / 2.0) - 1.0).abs() < 1e-10, "{e}: {x} {d}");
+            }
+        }
+        let text = r#"{"type": "marlow", "points": [{"strain": 0.5, "stress": 0.4}]}"#;
+        let read = serde_json::from_str::<Hyperelastic>(text).unwrap();
+        read.validate(mu).unwrap();
+        // λ = 1.5: Ī₁ − 3 = 7/12 and P/(2(λ − λ⁻²)) = 0.4/(2 · 19/18).
+        let [c10, c01, c20, c30] = read.constants(mu);
+        assert!(c10 == mu / 2.0 && c01 == 0.0 && c30 == 0.0);
+        assert!((c10 + 2.0 * c20 * 7.0 / 12.0 - 0.2 * 18.0 / 19.0).abs() < 1e-14, "{c20}");
     }
 
     /// The Arruda–Boyce constants keep the elastic μ: μ/μ₀ = 1 + 3/(5λ_m²) + 99/(175λ_m⁴) +

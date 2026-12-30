@@ -120,11 +120,12 @@ fn hyperelastic_uniaxial_strain_matches_the_material_point() {
         Hyperelastic::Yeoh { c20: -0.01, c30: 0.002 },
         Hyperelastic::Gent { limit: 2.0 },
         Hyperelastic::ArrudaBoyce { locking_stretch: 1.5 },
+        Hyperelastic::Marlow { points: [(0.2, 0.2), (0.6, 0.35), (2.0, 1.1)].map(|(strain, stress)| TensionPoint { strain, stress }).to_vec() },
     ];
     for hyper in materials {
-        let reference = closed_form(hyper, stretch);
+        let reference = closed_form(hyper.clone(), stretch);
         for tet in [false, true] {
-            let r = solve_explicit(&block(tet, hyper, stretch, end, true), None, &Limits::default()).unwrap();
+            let r = solve_explicit(&block(tet, hyper.clone(), stretch, end, true), None, &Limits::default()).unwrap();
             assert!(r.completed);
             let s = mean_stress(&r);
             let spread = r.frames.last().unwrap().stress.iter().map(|e| (e[0] - s[0]).abs()).fold(0.0, f64::max);
