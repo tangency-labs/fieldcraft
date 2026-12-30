@@ -48,6 +48,22 @@ fn name(s: &StageState) -> &'static str {
     if s.stage == Stage::BoundaryConditions { "Supports" } else { s.label }
 }
 
+fn stage_tip(s: &StageState, session: &fieldcraft_engine::Session) -> String {
+    let action = match s.block_steps.as_slice() {
+        [] => s.place.clone(),
+        [index] => session.journal.get(*index).and_then(|(_, p)| p["body"].as_str()).map_or_else(|| s.place.clone(), |body| format!("Edit {body}")),
+        _ => "Choose a block to edit".into(),
+    };
+    let mut tip = format!("{} · {action}", name(s));
+    if s.stage == Stage::Mesh
+        && let Some(detail) = &s.detail
+    {
+        tip.push('\n');
+        tip.push_str(detail);
+    }
+    tip
+}
+
 /// A lane's heading at `x` on the line `y` (12 pt semibold); returns its right edge.
 pub(crate) fn heading(p: &egui::Painter, x: f32, y: f32, text: &str, t: &Tokens) -> f32 {
     let k = solidcraft_theme::Tokens::get();
@@ -125,7 +141,7 @@ fn stages_lane(app: &mut ModelApp, ui: &mut egui::Ui, lane: Rect, pill: bool) ->
     for s in shown(&all) {
         let at = Rect::from_min_size(pos2(x, y - STAGE_CHIP / 2.0), Vec2::splat(STAGE_CHIP));
         let icon = fieldcraft_engine::catalogue::entry_of(s.command).map_or(FALLBACK_ICON, |c| c.id);
-        let tip = format!("{} · {}", name(s), s.place);
+        let tip = stage_tip(s, &app.session);
         let mut chip = left.new_child(egui::UiBuilder::new().id_salt(("fc_dock_stage", s.label)).max_rect(at));
         let r = crate::components::stage_chip(&mut chip, icon, s.status, &tip);
         solidcraft_ui_registry::publish_handle(&format!("dock:stage:{}", s.label), r.rect.center());
@@ -376,6 +392,22 @@ mod tests {
         let opened = app.dialog.as_ref().is_some_and(|d| d.command == first.command);
         let ran = app.setup_stages().iter().any(|s| s.stage == first.stage && s.status == Status::Done);
         assert!(opened || ran, "a click starts {}: {:?}", first.command, app.status.as_ref().map(|s| s.text.clone()));
+    }
+
+    #[test]
+    fn mesh_stage_tip_shows_the_block_action_and_why_the_mesh_is_outdated() {
+        let mut app = ModelApp::new(Session::default());
+        app.open_sample("cantilever");
+        app.wait_loaded();
+        let corners = [[200, 0, 0], [204, 0, 0], [204, 2, 0], [200, 2, 0]];
+        app.run("mesh.block", json!({"body": "Plate", "kind": "quad4", "corners": corners, "divisions": [4, 2]})).unwrap();
+        app.run("mesh.size.global", json!({"size": 4})).unwrap();
+        let stages = app.setup_stages();
+        let mesh = stages.iter().find(|s| s.stage == Stage::Mesh).unwrap();
+        assert_eq!(mesh.status, Status::Outdated);
+        let tip = super::stage_tip(mesh, &app.session);
+        assert!(tip.starts_with("Mesh · Edit Plate\n"), "{tip}");
+        assert!(tip.ends_with(&app.session.mesh_outdated().unwrap()), "{tip}");
     }
 
     #[test]

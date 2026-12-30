@@ -116,7 +116,7 @@ pub struct StageState {
     pub block_steps: Vec<usize>,
     /// Where that command is on the toolbar ("Properties › Material").
     pub place: String,
-    /// Why it is blocked: what its command misses, or the model check's first error.
+    /// What blocks the stage, why the mesh is outdated, or a warning about its block choices.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
@@ -153,7 +153,7 @@ impl Session {
                     Stage::Loads => modal_only || driven || dynamic_only,
                     _ => false,
                 };
-                let block_steps = if stage == Stage::Mesh && done { self.active_blocks() } else { Vec::new() };
+                let (block_steps, missing_plan) = if stage == Stage::Mesh && done { self.active_blocks() } else { (Vec::new(), None) };
                 let command = if !block_steps.is_empty() {
                     "mesh.block"
                 } else if stage == Stage::Mesh && done && self.design.is_none() && !m.elements().is_empty() {
@@ -167,7 +167,7 @@ impl Session {
                     _ => None,
                 };
                 let outdated = if done && stage == Stage::Mesh { self.mesh_outdated() } else { None };
-                let (status, detail) = if let Some(why) = outdated {
+                let (status, mut detail) = if let Some(why) = outdated {
                     (Status::Outdated, Some(why))
                 } else if done {
                     (Status::Done, None)
@@ -182,6 +182,15 @@ impl Session {
                     next_given = true;
                     (Status::Next, None)
                 };
+                if let Some(plan) = missing_plan {
+                    let text = detail.get_or_insert_default();
+                    if !text.is_empty() {
+                        text.push('\n');
+                    }
+                    text.push_str(&format!(
+                        "Mesh plan `{plan}` is missing. Some listed blocks may have been replaced. Editing them may leave the current mesh unchanged."
+                    ));
+                }
                 let place = crate::requirement::command_place(command);
                 StageState { stage, label: stage.label(), status, command, block_steps, place, detail }
             })
@@ -191,20 +200,28 @@ impl Session {
 
 impl Session {
     /// Blocks add to a body. A later remesh or clear supersedes all earlier blocks on that body.
-    fn active_blocks(&self) -> Vec<usize> {
+    fn active_blocks(&self) -> (Vec<usize>, Option<&str>) {
         if !self.journal.iter().any(|(cmd, _)| cmd == "mesh.block") {
-            return Vec::new();
+            return (Vec::new(), None);
         }
         let tags = self.model.classification();
         let mut bodies: std::collections::BTreeSet<_> =
             tags.elements().values().filter_map(|t| tags.entity(t.region?)).map(|e| e.body.as_str()).collect();
         let mut blocks = Vec::new();
+        let mut missing_plan = None;
+        let mut warning = None;
         for (index, (cmd, params)) in self.journal.iter().enumerate().rev() {
             match cmd.as_str() {
+                "mesh.import.orphan" => break,
+                "geometry.open" if params["model"] == "new" => break,
                 "mesh.block" => {
                     if params["body"].as_str().is_some_and(|body| bodies.contains(body)) {
                         blocks.push(index);
+                        warning = missing_plan;
                     }
+                }
+                "mesh.plan.apply" if params["plan"].as_str().is_some_and(|name| self.model.mesh_plan(name).is_none()) => {
+                    missing_plan = params["plan"].as_str();
                 }
                 "mesh.clear" => {
                     for body in params["bodies"].as_array().into_iter().flatten().filter_map(Value::as_str) {
@@ -223,7 +240,7 @@ impl Session {
             }
         }
         blocks.reverse();
-        blocks
+        (blocks, warning)
     }
 
     /// Why the mesh no longer matches what steers it: seeds, partitions or the datums they cut
@@ -360,6 +377,50 @@ mod tests {
         let stage = mesh(&s);
         assert_eq!((stage.status, stage.command), (Done, "mesh.quality"));
         assert!(stage.block_steps.is_empty());
+    }
+
+    #[test]
+    fn mesh_stage_forgets_blocks_before_a_new_model_but_not_a_kept_model() {
+        let (_dir, path) = crate::tests::sample_design_file(&fieldcraft_geometry::sample::Plate::default());
+        let mut s = Session::default();
+        let block = json!({"body": "Plate", "kind": "quad4", "corners": [[0,0,0],[2,0,0],[2,1,0],[0,1,0]], "divisions": [2,1]});
+        let steps = |s: &Session| s.progress().into_iter().find(|st| st.stage == Stage::Mesh).unwrap().block_steps;
+        s.execute("mesh.block", &block).unwrap();
+        s.execute("geometry.open", &json!({"path": path})).unwrap();
+        assert_eq!(steps(&s), [0]);
+        s.execute("geometry.open", &json!({"path": path, "model": "new"})).unwrap();
+        s.execute("mesh.block", &block).unwrap();
+        assert_eq!(steps(&s), [3]);
+    }
+
+    #[test]
+    fn mesh_stage_warns_about_a_missing_plan_alongside_an_outdated_mesh() {
+        let commands = json!({"commands": [
+            {"command": "solid.box", "params": {"length": 10, "width": 10, "height": 10, "body_name": "Base"}}
+        ]});
+        let bytes = fieldcraft_geometry::script_design(&commands.to_string()).unwrap();
+        let (_dir, path) = crate::tests::design_file(&bytes);
+        let mut s = Session::default();
+        let mesh = |s: &Session| s.progress().into_iter().find(|st| st.stage == Stage::Mesh).unwrap();
+        s.execute("geometry.open", &json!({"path": path})).unwrap();
+        let corners = [[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0], [0, 0, 10], [10, 0, 10], [10, 10, 10], [0, 10, 10]];
+        s.execute("mesh.block", &json!({"body": "Base", "kind": "hex8", "corners": corners, "divisions": [1,1,1]})).unwrap();
+        s.execute("mesh.plan", &json!({"body": "Base", "size": 5, "name": "Fine"})).unwrap();
+        s.execute("mesh.plan.apply", &json!({"plan": "Fine"})).unwrap();
+        assert!(mesh(&s).block_steps.is_empty());
+        s.execute("mesh.plan.delete", &json!({"name": "Fine"})).unwrap();
+        let stage = mesh(&s);
+        assert_eq!(stage.status, Done);
+        assert_eq!(stage.block_steps, [1]);
+        let warning = stage.detail.unwrap();
+        assert!(warning.contains("Mesh plan `Fine` is missing"), "{warning}");
+        s.execute("mesh.size.global", &json!({"size": 4})).unwrap();
+        let stage = mesh(&s);
+        assert_eq!(stage.status, Outdated);
+        let detail = stage.detail.unwrap();
+        assert!(detail.contains(&warning) && detail.contains(&s.mesh_outdated().unwrap()), "{detail}");
+        s.execute("mesh.clear", &json!({"bodies": ["Base"]})).unwrap();
+        assert!(!mesh(&s).detail.unwrap_or_default().contains(&warning));
     }
 
     #[test]
