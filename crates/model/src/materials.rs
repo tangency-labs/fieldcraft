@@ -554,7 +554,26 @@ pub enum Damage {
         #[serde(default)]
         d5: f64,
     },
+    /// Lemaitre's ductile damage (J. Eng. Mater. Technol. 107(1):83–89, 1985): past a plastic strain the voids that grow take
+    /// their share of the stiffness and the strength, by the elastic energy release rate Y: Ḋ = (Y/S)^s ε̇_p.
+    Lemaitre {
+        /// S, a stress (energy per volume).
+        strength: f64,
+        /// s.
+        #[serde(default = "one")]
+        exponent: f64,
+        /// p_D, the plastic strain at which the damage starts.
+        #[serde(default)]
+        threshold: f64,
+        /// D_c, the damage at which the metal breaks.
+        critical: f64,
+    },
 }
+
+/// The largest exponent s of Lemaitre's damage.
+const MAX_DAMAGE_EXPONENT: f64 = 100.0;
+/// The largest critical damage: some of the metal is left when it breaks.
+const MAX_CRITICAL_DAMAGE: f64 = 0.99;
 
 /// The rise of the yield stress with the plastic strain rate ε̇: by the factor 1 + (ε̇/D)^(1/n) (G. R. Cowper, P. S. Symonds,
 /// Brown University, Div. Appl. Math. Report 28, 1957), the same as P. Perzyna's viscoplastic flow ε̇ = D (σ/σ_y − 1)ⁿ (Adv.
@@ -943,6 +962,20 @@ impl Material {
                 Some(_) => {}
             }
         }
+        if let Some(Damage::Lemaitre { strength, exponent, threshold, critical }) = self.damage {
+            positive("damage strength S", strength)?;
+            nonnegative("damage threshold", threshold)?;
+            if !(exponent > 0.0 && exponent <= MAX_DAMAGE_EXPONENT) {
+                return Err(Error::Invalid(format!("the damage exponent is above 0 and up to {MAX_DAMAGE_EXPONENT}, got {exponent}")));
+            }
+            if !(critical > 0.0 && critical <= MAX_CRITICAL_DAMAGE) {
+                return Err(Error::Invalid(format!("the critical damage is above 0 and up to {MAX_CRITICAL_DAMAGE}, got {critical}")));
+            }
+            match &self.plastic {
+                Some(Plastic::Bilinear { .. } | Plastic::Table { .. } | Plastic::JohnsonCook { .. }) => {}
+                None => return Err(Error::Invalid("damage needs plasticity (it accumulates with the plastic strain)".into())),
+            }
+        }
         if let Some(e) = self.erosion {
             positive("erosion plastic strain", e.plastic_strain)?;
             if self.plastic.is_none() {
@@ -1136,6 +1169,32 @@ mod tests {
 
     fn iso(young: f64, poisson: f64) -> Material {
         Material { elastic: Some(Elastic::Isotropic { young, poisson }), ..Material::default() }
+    }
+
+    #[test]
+    fn lemaitres_damage_has_limits() {
+        let read: Damage = serde_json::from_str(r#"{"type":"lemaitre","strength":2e6,"critical":0.3}"#).unwrap();
+        assert_eq!(read, Damage::Lemaitre { strength: 2e6, exponent: 1.0, threshold: 0.0, critical: 0.3 });
+        let m = Material {
+            elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }),
+            plastic: Some(Plastic::Bilinear { yield_stress: 2.5e8, hardening_modulus: 0.0, hardening: Hardening::Kinematic }),
+            damage: Some(read),
+            ..Material::default()
+        };
+        m.validate().unwrap();
+        assert!(Material { plastic: None, ..m.clone() }.validate().is_err());
+        for (strength, exponent, threshold, critical) in [
+            (0.0, 1.0, 0.0, 0.3),
+            (1e6, 0.0, 0.0, 0.3),
+            (1e6, 1e3, 0.0, 0.3),
+            (1e6, 1.0, -0.1, 0.3),
+            (1e6, 1.0, 0.0, 0.0),
+            (1e6, 1.0, 0.0, 1.0),
+            (1e6, 1.0, 0.0, f64::NAN),
+        ] {
+            let bad = Material { damage: Some(Damage::Lemaitre { strength, exponent, threshold, critical }), ..m.clone() };
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
     }
 
     #[test]

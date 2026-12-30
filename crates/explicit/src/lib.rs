@@ -24,7 +24,7 @@
 //! With nonlinear geometry (the default) the elements are updated Lagrangian and the material
 //! state is integrated in rate form with an objective stress rate (Jaumann by Hughes–Winget,
 //! Green–Naghdi by Flanagan–Taylor); materials are hypoelastic or J2 plastic (bilinear,
-//! tabulated, Johnson–Cook) with Johnson–Cook damage and element erosion ([`elements`];
+//! tabulated, Johnson–Cook) with Johnson–Cook or Lemaitre damage and element erosion ([`elements`];
 //! docs/solvers/literature.md, Parts F and J). Without it the gradients stay those of the
 //! undeformed mesh (small displacements).
 //!

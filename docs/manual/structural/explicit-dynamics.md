@@ -69,7 +69,8 @@ Command `solve.explicit`:
 Material options (`model.material.create`): a `density` is required; `plastic` (bilinear
 isotropic or kinematic, `table`, `johnson_cook` with `a`, `b`, `n`, `c`, `m`,
 `reference_strain_rate`, `room_temperature`, `melt_temperature`, `specific_heat`,
-`taylor_quinney` (default 0.9)); `damage: {"type": "johnson_cook", "d1", "d2", "d3", "d4", "d5"}`;
+`taylor_quinney` (default 0.9)); `damage: {"type": "johnson_cook", "d1", "d2", "d3", "d4", "d5"}` or
+`{"type": "lemaitre", "strength", "exponent", "threshold", "critical"}`;
 `erosion: {"plastic_strain"}`; `hyperelastic` as in [nonlinear static](nonlinear-static.md).
 
 ## Theory
@@ -105,7 +106,7 @@ current configuration's gradients, f_iI = σ_ij b_jI(xₙ). The material state (
 accumulated strain, stiffness-form hourglass forces) is rotated with the increment's rotation (the
 Cayley transform of the spin increment for the Jaumann rate, the increment of the polar rotation
 for the Green–Naghdi rate, Flanagan & Taylor 1987), then the constitutive increment is added:
-hypoelastic, or J2 radial return with Johnson–Cook damage. Orthotropic elasticity is updated in
+hypoelastic, or J2 radial return with Johnson–Cook or Lemaitre damage. Orthotropic elasticity is updated in
 the polar frame whichever rate the step names. Without nonlinear geometry both gradients are those
 of the undeformed mesh: small-strain elasticity and plasticity.
 
@@ -265,8 +266,11 @@ of the increment. Mass scaling keeps the physical density for this.
 σ* the mean stress over the von Mises stress after the increment. A fracture strain below 10⁻⁶
 counts as 10⁻⁶. The point has failed at D ≥ 1.
 
+**Lemaitre damage** (Lemaitre 1985) lowers the stress and the stiffness by 1 − D as it grows, and the point has failed at
+its critical damage ([Materials](materials.md#lemaitre-damage)).
+
 **Erosion** (Johnson & Stryk 1987; Belytschko & Lin 1987). An element whose material point fails
-(damage 1) or reaches its material's `erosion.plastic_strain` is removed: it carries no stress
+(damage 1, or Lemaitre's critical damage) or reaches its material's `erosion.plastic_strain` is removed: it carries no stress
 from then on, its nodes keep their mass and momentum, its internal energy at that moment is
 reported, and its faces leave contact.
 
@@ -470,6 +474,7 @@ Tests in `crates/explicit/tests/`:
 | `large_deformation.rs::a_steady_strain_rate_raises_the_yield_stress` | σ_y (1 + (ε̇/D)^(1/n)) at a steady rate; a bar that hits a wall is shortened less | 10⁻⁵ |
 | `large_deformation.rs::taylor_bar_recovers_its_yield_stress` | Taylor's estimate from the computed shape; energy balance | 25 %; 1 % |
 | `large_deformation.rs::johnson_cook_impact_erodes_elements` | erosion reported, heating, balance, bit-identical runs | balance 2 % |
+| `large_deformation.rs::lemaitres_damage_softens_an_element_until_it_breaks` | (1 − D) σ_y at no pressure, failure at D_c, no stress after | 10⁻⁵ |
 | `large_deformation.rs::damage_fails_an_element_at_its_fracture_strain` | failure at ε_p = D1, no stress after | 10⁻¹² |
 | `hyperelastic.rs::hyperelastic_uniaxial_strain_matches_the_material_point` | three laws, hex8 and tet4, λ = 1.5 | 1 % |
 | `thermal.rs` | free bar expands without stress; clamped bar carries −EαΔT up to yield | 2 % |

@@ -132,7 +132,10 @@ impl Quantities for Material {
             f(Q::StrainRate, reference_strain_rate);
         }
         // Johnson–Cook damage constants and the erosion strain are dimensionless.
-        let _: (&mut Option<Damage>, &mut Option<Erosion>) = (damage, erosion);
+        let _: &mut Option<Erosion> = erosion;
+        if let Some(Damage::Lemaitre { strength, exponent: _, threshold: _, critical: _ }) = damage {
+            f(Q::Pressure, strength);
+        }
         if let Some(Thermal { conductivity, specific_heat, expansion, reference_temperature }) = thermal {
             directional(conductivity, Q::ThermalConductivity, f);
             if let Some(c) = specific_heat {

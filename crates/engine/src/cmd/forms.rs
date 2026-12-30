@@ -240,9 +240,19 @@ const DAMAGE: Field = variants(
             num("d4", "D4", D::None).help("Johnson–Cook strain-rate constant; 0 when empty."),
             num("d5", "D5", D::None).help("Johnson–Cook temperature constant; 0 when empty."),
         ],
+    ),
+    variant(
+        "lemaitre",
+        "Lemaitre (ductile)",
+        &[
+            above_zero("strength", "Damage strength S", D::Stress).help("The energy release rate at which the damage grows as fast as the plastic strain; the larger, the tougher. Fit it to the fall of the unloading stiffness, E (1 − D), of a bar pulled in steps.").req(),
+            above("exponent", "Exponent s", D::None, 0.0, 100.0).help("How strongly the growth follows the energy release rate; often 1.").def("1"),
+            positive("threshold", "Threshold strain", D::None).help("The plastic strain at which the damage starts.").def("0"),
+            above("critical", "Critical damage", D::None, 0.0, 0.99).help("The damage at which the metal breaks and its element is removed; often 0.2 to 0.5.").req(),
+        ],
     )],
 )
-.help("When the material fails: Johnson–Cook failure strain built from D1–D5.");
+.help("When the material fails: Johnson–Cook failure strain built from D1–D5, or Lemaitre's ductile damage, which also softens it on the way.");
 const EROSION: Field = group(
     "erosion",
     "Erosion",

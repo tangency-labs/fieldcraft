@@ -100,7 +100,7 @@ mod elements;
 use std::collections::{BTreeMap, BTreeSet};
 
 use fieldcraft_model::{
-    BeamProfile, BeamProperties, BoundaryCondition, ContactSurfaces, CouplingKind, Diagnostic, Dofs, Elastic, Element, ElementKind, Extent,
+    BeamProfile, BeamProperties, BoundaryCondition, ContactSurfaces, CouplingKind, Damage, Diagnostic, Dofs, Elastic, Element, ElementKind, Extent,
     Hardening, InitialPenetration, Load, Material, Model, OutputVariable, Plastic, Procedure, Resolved, ResolvedDirection, Section, SectionKind,
     Step, Target,
 };
@@ -466,7 +466,10 @@ fn plan<'a>(model: &'a Model, r: &Resolved) -> Result<Plan<'a>> {
         if m.density.is_none() {
             refused.insert(format!("material `{name}` has no density, and LS-DYNA requires a mass density on every material"));
         }
-        if matches!(m.plastic, Some(Plastic::JohnsonCook { .. })) || m.damage.is_some() {
+        if matches!(m.damage, Some(Damage::Lemaitre { .. })) {
+            refused.insert(format!("material `{name}`: Lemaitre damage (this writer writes no damage law yet)"));
+        }
+        if matches!(m.plastic, Some(Plastic::JohnsonCook { .. })) || matches!(m.damage, Some(Damage::JohnsonCook { .. })) {
             refused.insert(format!(
                 "material `{name}`: Johnson–Cook plasticity and damage (LS-DYNA's Johnson–Cook material needs an equation of state and is for explicit analyses, which this writer does not write yet)"
             ));

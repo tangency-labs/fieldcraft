@@ -33,6 +33,13 @@
 //! [`MIN_FRACTURE_STRAIN`] counts as that (some published sets give negative values at high
 //! triaxiality, where the point fails at once). The point has failed at D ≥ 1.
 //!
+//! **Lemaitre's ductile damage** (J. Lemaitre, *A continuous damage mechanics model for ductile fracture*, J. Eng. Mater.
+//! Technol. 107(1):83–89, 1985; J. Lemaitre, R. Desmorat, *Engineering Damage Mechanics*, Springer 2005): the metal between the
+//! voids bears σ̃ = σ/(1 − D) and follows the law above (strain equivalence), so stress and stiffness fall with 1 − D. Past a
+//! plastic strain p_D, D grows by (Y/S)^s Δε_p with the energy release rate Y = q̃²/6G + p̃²/2K, which is
+//! q̃² R_ν/2E with R_ν = ⅔(1 + ν) + 3(1 − 2ν)(p̃/q̃)², and the point fails at D_c. The return is taken first and Y at its end,
+//! from which D follows without iteration. The hardening curve is against ε_p itself.
+//!
 //! **One return map for both solvers.** [`J2::radial_return`] is the return above; explicit
 //! dynamics calls it through [`J2::update`] on its hypoelastic stress, the implicit material
 //! point ([`crate::elastoplastic`]) on its trial elastic strain, small or logarithmic, and adds
@@ -90,6 +97,24 @@ pub struct Overstress {
     pub exponent: f64,
 }
 
+/// How a point's damage D grows with its plastic strain.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PointDamage {
+    /// Johnson and Cook's fracture strain, by its constants D1–D5. The stress does not know the damage.
+    JohnsonCook([f64; 5]),
+    /// Lemaitre's ductile damage, which takes its share of the stress (the module docs).
+    Lemaitre {
+        /// S.
+        strength: f64,
+        /// s.
+        exponent: f64,
+        /// p_D.
+        threshold: f64,
+        /// D_c, below 1.
+        critical: f64,
+    },
+}
+
 /// A hypoelastic, possibly plastic, isotropic material.
 #[derive(Debug, Clone, PartialEq)]
 pub struct J2 {
@@ -98,8 +123,7 @@ pub struct J2 {
     pub flow: Option<Flow>,
     /// The rate dependence of a flow stress that has none of its own ([`J2::with_overstress`]).
     pub overstress: Option<Overstress>,
-    /// Johnson–Cook damage constants D1–D5.
-    pub damage: Option<[f64; 5]>,
+    pub damage: Option<PointDamage>,
     /// χ / c_p: the temperature rise per plastic work per mass (0 without heating).
     pub heating: f64,
 }
@@ -260,7 +284,10 @@ impl J2 {
                 }
             }
         });
-        let damage = damage.map(|Damage::JohnsonCook { d1, d2, d3, d4, d5 }| [*d1, *d2, *d3, *d4, *d5]);
+        let damage = damage.map(|d| match *d {
+            Damage::JohnsonCook { d1, d2, d3, d4, d5 } => PointDamage::JohnsonCook([d1, d2, d3, d4, d5]),
+            Damage::Lemaitre { strength, exponent, threshold, critical } => PointDamage::Lemaitre { strength, exponent, threshold, critical },
+        });
         if !(shear > 0.0 && bulk > 0.0 && shear.is_finite() && bulk.is_finite()) {
             return Err(Error::Invalid(format!("E = {young}, ν = {poisson} are not a stable material")));
         }
@@ -270,6 +297,14 @@ impl J2 {
     /// The same material with a flow stress that rises with the plastic strain rate.
     pub fn with_overstress(self, overstress: Option<Overstress>) -> J2 {
         J2 { overstress, ..self }
+    }
+
+    /// The damage at which a point fails.
+    pub fn critical_damage(&self) -> f64 {
+        match self.damage {
+            Some(PointDamage::Lemaitre { critical, .. }) => critical,
+            _ => 1.0,
+        }
     }
 
     /// Whether the flow stress depends on the temperature (Johnson–Cook softening).
@@ -290,6 +325,12 @@ impl J2 {
     /// `dev` (engineering shears; its trace is ignored) and the volumetric strain increment
     /// `vol`, at the current density `density` (for heating).
     pub fn update(&self, state: &mut PointState, dev: &[f64; 6], vol: f64, dt: f64, density: f64) -> Increment {
+        let lemaitre = matches!(self.damage, Some(PointDamage::Lemaitre { .. }));
+        // The undamaged metal's stress, which the return works on.
+        let whole = if lemaitre { 1.0 - state.damage } else { 1.0 };
+        if lemaitre {
+            state.stress = state.stress.map(|s| s / whole);
+        }
         let s = &mut state.stress;
         let mean = (s[0] + s[1] + s[2]) / 3.0;
         let tr = (dev[0] + dev[1] + dev[2]) / 3.0;
@@ -303,7 +344,7 @@ impl J2 {
         let mut out = Increment::default();
         if let Some(r) = self.radial_return(state, &mut trial, dt) {
             let q_new = r.trial - (3.0 * self.shear + r.kinematic) * r.plastic_strain;
-            out = Increment { plastic_strain: r.plastic_strain, plastic_work: q_new * r.plastic_strain };
+            out = Increment { plastic_strain: r.plastic_strain, plastic_work: whole * q_new * r.plastic_strain };
             if self.heating > 0.0 && density > 0.0 {
                 state.temperature += self.heating * out.plastic_work / density;
             }
@@ -318,10 +359,25 @@ impl J2 {
             let q = von_mises(&state.stress);
             let triaxiality = if q > 0.0 { pressure / q } else { 0.0 };
             let (rate0, homologous) = flow.rate_and_temperature(state.temperature);
-            let rate = if dt > 0.0 { out.plastic_strain / dt / rate0 } else { 0.0 };
-            let log_rate = if rate > 1.0 { libm::log(rate) } else { 0.0 };
-            let fracture = (d[0] + d[1] * libm::exp(d[2] * triaxiality)) * (1.0 + d[3] * log_rate) * (1.0 + d[4] * homologous);
-            state.damage += out.plastic_strain / fracture.max(MIN_FRACTURE_STRAIN);
+            match d {
+                PointDamage::JohnsonCook(d) => {
+                    let rate = if dt > 0.0 { out.plastic_strain / dt / rate0 } else { 0.0 };
+                    let log_rate = if rate > 1.0 { libm::log(rate) } else { 0.0 };
+                    let fracture = (d[0] + d[1] * libm::exp(d[2] * triaxiality)) * (1.0 + d[3] * log_rate) * (1.0 + d[4] * homologous);
+                    state.damage += out.plastic_strain / fracture.max(MIN_FRACTURE_STRAIN);
+                }
+                PointDamage::Lemaitre { strength, exponent, threshold, critical } => {
+                    // The part of the increment past the threshold.
+                    let flowed = out.plastic_strain.min(state.plastic_strain - threshold);
+                    if flowed > 0.0 {
+                        let release = q * q / (6.0 * self.shear) + pressure * pressure / (2.0 * self.bulk);
+                        state.damage = (state.damage + libm::pow(release / strength, exponent) * flowed).min(critical);
+                    }
+                }
+            }
+        }
+        if lemaitre {
+            state.stress = state.stress.map(|s| s * (1.0 - state.damage));
         }
         out
     }
@@ -776,6 +832,43 @@ mod tests {
             cold.update(&mut s, &[1e-3, -5e-4, -5e-4, 0.0, 0.0, 0.0], 0.0, 1e-3, 7.8e-9);
         }
         assert!((s.damage - s.plastic_strain / 0.5).abs() < 1e-12, "{} vs {}", s.damage, s.plastic_strain);
+    }
+
+    /// A perfectly plastic bar has R_ν = 1, so its damage grows evenly past the threshold, by (σ_y²/2ES)^s per plastic strain, its
+    /// stress is (1 − D) σ_y and it unloads by E (1 − D); in shear R_ν = ⅔(1 + ν). At D_c the damage stays.
+    #[test]
+    fn lemaitres_damage_follows_its_closed_form() {
+        let (yield_stress, strength, exponent, threshold, critical) = (400.0, 0.1, 1.5, 0.02, 0.6);
+        let elastic = Elastic::Isotropic { young: E, poisson: NU };
+        let plastic = Plastic::Bilinear { yield_stress, hardening_modulus: 0.0, hardening: Hardening::Isotropic };
+        let m = J2::from_model(&elastic, Some(&plastic), Some(&Damage::Lemaitre { strength, exponent, threshold, critical })).unwrap();
+        let rate = |triaxial: f64| (yield_stress * yield_stress * triaxial / (2.0 * E * strength)).powf(exponent);
+        let mut steps = vec![3e-4; 200];
+        steps.push(-1e-4);
+        let curve = uniaxial(&m, &steps, 1e-3);
+        for (_, s, p) in &curve[10..200] {
+            let d = rate(1.0) * (p - threshold).max(0.0);
+            assert!(d < critical && (s - (1.0 - d) * yield_stress).abs() < 1e-8 * yield_stress, "{s} at {p}: damage {d}");
+        }
+        let d = rate(1.0) * (curve[200].2 - threshold);
+        assert!(d > 0.2, "{d}");
+        assert!((curve[199].1 - curve[200].1 - E * (1.0 - d) * 1e-4).abs() < 1e-6, "{:?} {:?}", curve[199], curve[200]);
+        let mut s = PointState::new(0.0);
+        for _ in 0..100 {
+            m.update(&mut s, &[0.0, 0.0, 0.0, 1e-3, 0.0, 0.0], 0.0, 1e-3, 0.0);
+        }
+        let d = rate(2.0 / 3.0 * (1.0 + NU)) * (s.plastic_strain - threshold);
+        assert!((s.damage - d).abs() < 1e-10 && (von_mises(&s.stress) - (1.0 - d) * yield_stress).abs() < 1e-8 * yield_stress, "{s:?} vs {d}");
+        for _ in 0..300 {
+            m.update(&mut s, &[0.0, 0.0, 0.0, 1e-3, 0.0, 0.0], 0.0, 1e-3, 0.0);
+        }
+        assert!(
+            s.damage == critical && m.critical_damage() == critical && (von_mises(&s.stress) - 0.4 * yield_stress).abs() < 1e-8 * yield_stress,
+            "{s:?}"
+        );
+        // Nothing hostile gets past D_c.
+        m.update(&mut s, &[1e100, -1e100, 0.0, 0.0, 0.0, 0.0], 0.0, 1e-3, 0.0);
+        assert!(s.damage == critical, "{s:?}");
     }
 
     #[test]

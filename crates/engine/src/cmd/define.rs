@@ -332,7 +332,7 @@ pub const MATERIAL_RATE_DEPENDENCE: CommandSpec = CommandSpec {
 pub const MATERIAL_DAMAGE: CommandSpec = CommandSpec {
     id: "model.material.damage",
     label: "Damage",
-    params: r#"{"name": "Steel", "damage": {"type": "johnson_cook", "d1": 0.05, "d2": 3.44, "d3": -2.12, "d4": 0.002, "d5": 0.61} | null, "erosion": {"plastic_strain": 1.0} | null} — damage to failure and element erosion of a plastic material (each key optional; null removes it); a failed element is eroded in explicit dynamics"#,
+    params: r#"{"name": "Steel", "damage": {"type": "johnson_cook", "d1": 0.05, "d2": 3.44, "d3": -2.12, "d4": 0.002, "d5": 0.61} | {"type": "lemaitre", "strength": 2, "exponent"?: 1, "threshold"?: 0, "critical": 0.3} | null, "erosion": {"plastic_strain": 1.0} | null} — damage to failure and element erosion of a plastic material (each key optional; null removes it): Johnson–Cook's fracture strain, or Lemaitre's ductile damage, which takes its share of the stiffness and the strength as it grows: past the plastic strain `threshold` by (Y/S)^s per plastic strain, Y the elastic energy release rate, S the `strength` (a stress) and s the `exponent`, until the metal breaks at `critical`; a failed element is eroded in explicit dynamics"#,
     form: Some(super::forms::MATERIAL_DAMAGE),
     kind: CommandKind::Model,
     requires: &[Requirement::Material],
@@ -1723,6 +1723,14 @@ pub(crate) mod tests {
         assert!(m.damage.is_some() && m.erosion.is_some());
         s.execute("model.material.damage", &json!({"name": "Steel", "erosion": null})).unwrap();
         assert!(s.model.material("Steel").unwrap().erosion.is_none() && s.model.material("Steel").unwrap().damage.is_some());
+        // Lemaitre's strength is in the units typed.
+        let ductile = json!({"type": "lemaitre", "strength": 2, "threshold": 0.05, "critical": 0.3});
+        s.execute("model.material.damage", &json!({"name": "Steel", "damage": ductile})).unwrap();
+        let read = s.model.material("Steel").unwrap().damage;
+        let Some(fieldcraft_model::Damage::Lemaitre { strength, exponent, threshold, critical }) = read else { panic!("{read:?}") };
+        assert!((strength / 2e6 - 1.0).abs() < 1e-12 && (exponent, threshold, critical) == (1.0, 0.05, 0.3), "{read:?}");
+        let hollow = json!({"type": "lemaitre", "strength": 2, "critical": 1});
+        assert!(s.execute("model.material.damage", &json!({"name": "Steel", "damage": hollow})).is_err());
         // Removing plasticity under damage is refused.
         assert!(s.execute("model.material.plasticity", &json!({"name": "Steel", "plastic": null})).is_err());
         for bad in

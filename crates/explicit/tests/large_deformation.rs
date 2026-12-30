@@ -456,6 +456,46 @@ fn johnson_cook_impact_erodes_elements() {
     assert!(r == again, "bit-identical runs");
 }
 
+/// Lemaitre's damage in an element stretched at one volume, so without pressure: past the threshold it grows by (Y/S)^s per
+/// plastic strain with Y = σ_y² ⅔(1 + ν)/2E, the stress is (1 − D) σ_y, and at D_c the element is gone.
+#[test]
+fn lemaitres_damage_softens_an_element_until_it_breaks() {
+    let (young, poisson, yield_stress) = (200_000.0, 0.3, 400.0);
+    let (strength, exponent, threshold, critical) = (0.1, 1.0, 0.02, 0.3);
+    let mut m = block([1, 1, 1], [1.0; 3], ElementKind::Hex8);
+    let plastic = Plastic::Bilinear { yield_stress, hardening_modulus: 0.0, hardening: Hardening::Isotropic };
+    let damage = Damage::Lemaitre { strength, exponent, threshold, critical };
+    define(
+        &mut m,
+        ElementKind::Hex8,
+        Material { plastic: Some(plastic), damage: Some(damage), ..elastic(young, poisson, 7.8e-9) },
+        ExplicitDynamic::new(1.0),
+    );
+    let rate = yield_stress * yield_stress * 2.0 / 3.0 * (1.0 + poisson) / (2.0 * young * strength);
+    let mut d = Driver::new(&m);
+    let mut before = 0.0;
+    for k in 1..=600 {
+        let e = 2.5e-4 * f64::from(k);
+        let (a, l) = (e.exp(), (-0.5 * e).exp());
+        let s = d.go(|x| [a * x[0], l * x[1], l * x[2]], 1e-6);
+        let point = &d.state.elements[0].point;
+        if d.state.elements[0].failed.is_some() {
+            break;
+        }
+        before = point.plastic_strain;
+        if before > 0.0 {
+            let want = (1.0 - rate * (before - threshold).max(0.0)) * yield_stress;
+            assert!(((s[0] - s[1]) / want - 1.0).abs() < 1e-5, "{s:?} vs {want} at {before}");
+        }
+    }
+    let end = &d.state.elements[0];
+    assert_eq!(end.failed, Some(Failure::Damage));
+    let breaks = threshold + critical / rate;
+    assert!(before < breaks && end.point.plastic_strain > breaks * (1.0 - 1e-6), "{before} {} vs {breaks}", end.point.plastic_strain);
+    d.go(|x| [1.6 * x[0], x[1], x[2]], 1e-6);
+    assert!(d.ws.stress_force.iter().all(|f| *f == 0.0));
+}
+
 /// Damage with a constant fracture strain D1 (D2 = D4 = D5 = 0): an element stretched in
 /// tension fails when its plastic strain reaches D1, and from then on carries no stress.
 #[test]

@@ -114,6 +114,9 @@ rate term.
 |---|---|---|---|
 | `damage.type` | `johnson_cook` | — | ε_f = (D1 + D2 e^{D3 σ*})(1 + D4 ln ε̇*)(1 + D5 T*); `d1`, `d2`, `d3` finite |
 | `d4`, `d5` | finite | 0 | nonzero values need Johnson–Cook plasticity (its reference rate and temperatures) |
+| `damage.type` | `lemaitre` | — | Ḋ = (Y/S)^s ε̇_p past a plastic strain ([Lemaitre damage](#lemaitre-damage)) |
+| `strength`, `exponent` | S > 0; 0 < s ≤ 100 | —, 1 | the strength is a stress |
+| `threshold`, `critical` | p_D ≥ 0; 0 < D_c ≤ 0.99 | 0, — | the plastic strain at which D starts, and the D at which the metal breaks |
 | `erosion.plastic_strain` | > 0 | — | the equivalent plastic strain at which an element erodes |
 
 Damage and erosion need plasticity.
@@ -237,6 +240,30 @@ at once). A point has failed at D ≥ 1. In explicit dynamics an element whose m
 failed, or whose equivalent plastic strain reaches the erosion criterion, is eroded: removed
 from the analysis, carrying no stress from then on, reported with its time, cause and internal
 energy ([Explicit dynamics](explicit-dynamics.md)).
+
+### Lemaitre damage
+
+Johnson–Cook damage leaves the metal at full strength until it breaks. Lemaitre's (1985) weakens it on the way: voids take a
+share D of the section, and the metal between them bears σ̃ = σ/(1 − D) and follows the elastic and plastic law of the whole
+one. Stress and stiffness fall with 1 − D.
+
+```text
+Ḋ = (Y/S)^s ε̇_p   for ε_p > p_D,   until D = D_c
+Y = q̃² R_ν/(2E),   R_ν = ⅔ (1 + ν) + 3 (1 − 2ν)(p̃/q̃)²
+```
+
+q̃ and p̃ are the von Mises and mean stress of σ̃: tension from all sides damages fastest. The plastic return is taken on σ̃
+as above, then D from Y at its end.
+
+- **From tests.** The slope of unloading at a few strains is E (1 − D), which gives D against ε_p. A pulled bar that no
+  longer hardens has D = (σ̃²/2ES)^s (ε_p − p_D).
+- **Pressure.** Y does not tell compression from tension, so a metal pressed hard is damaged too, more than tests show.
+- **Mesh.** Where the damage outruns the hardening the strain gathers in one row of elements, and the energy of the break
+  depends on their size. Compare meshes, and fit S and D_c at the size used.
+- The hardening curve is taken against ε_p itself.
+
+It acts in explicit dynamics, with bilinear, tabulated or Johnson–Cook plasticity; static steps leave it out with a warning,
+and the solver decks report it.
 
 ### Hyperelasticity
 
@@ -425,6 +452,8 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | Free thermal expansion with orthotropic α, every solid | theory | displacement < 10⁻¹², stress < 10⁻⁶ | exact | `free_thermal_expansion_is_stress_free` |
 | Plastic material in a linear step | elastic solution bit for bit, with the warning | — | exact | `plastic_materials_solve_elastically_with_a_warning` |
 | Rate dependence at a constant strain rate, hex8 and tet4 | theory | q = Y (1 + (ε̇/D)^(1/n)) once the elastic strain is steady | 10⁻⁵ | `a_steady_strain_rate_raises_the_yield_stress` |
+| Lemaitre damage: a perfectly plastic point pulled and sheared | theory: closed form | damage, stress, unloading slope | 10⁻⁸ | `lemaitres_damage_follows_its_closed_form` |
+| Lemaitre damage in an element until it breaks | theory: closed form | stress, plastic strain at failure | 10⁻⁵ | `lemaitres_damage_softens_an_element_until_it_breaks` |
 | Damage with constant fracture strain D1 | theory | fails as ε_p reaches D1, then no stress | exact | `damage_fails_an_element_at_its_fracture_strain` |
 | Johnson–Cook impact: heating, damage, erosion | consistency | eroded elements reported, energy balance < 2 %, bit-identical runs | as stated | `johnson_cook_impact_erodes_elements` |
 | Material point | theory | consistent tangents against central differences (finite and small strain, from a plastic history); bilinear, table and Johnson–Cook flow curves; heating and damage; hostile increments stay finite | round-off | `crates/fem/src/{plasticity,elastoplastic,constitutive}.rs` tests |
@@ -470,6 +499,8 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 - J. C. Simo, T. J. R. Hughes. *Computational Inelasticity.* Springer, 1998.
 - R. D. Krieg, D. B. Krieg. J. Press. Vessel Technol. 99(4):510–515, 1977. doi:[10.1115/1.3454568](https://doi.org/10.1115/1.3454568)
 - J. C. Simo. *Algorithms for static and dynamic multiplicative plasticity that preserve the classical return mapping schemes of the infinitesimal theory.* CMAME 99:61–112, 1992.
+- J. Lemaitre. *A continuous damage mechanics model for ductile fracture.* J. Eng. Mater. Technol. 107(1):83–89, 1985.
+- J. Lemaitre, R. Desmorat. *Engineering Damage Mechanics.* Springer, 2005.
 - P. Perzyna. *Fundamental problems in viscoplasticity.* Adv. Appl. Mech. 9:243–377, 1966.
 - G. R. Cowper, P. S. Symonds. *Strain-hardening and strain-rate effects in the impact loading of cantilever beams.* Brown University, Division of Applied Mathematics Report 28, 1957.
 - N. Jones. *Structural Impact.* Cambridge University Press, 1989.
