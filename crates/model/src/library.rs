@@ -575,6 +575,9 @@ mod tests {
         // EN 1993-1-1:2005/AC:2009 replaced 510 by 490 in Table 3.1 (EN 10025-2, S 355, f_u).
         assert!(close(steel.value(Property::Yield).unwrap(), 355e6));
         assert!(close(steel.value(Property::Tensile).unwrap(), 490e6));
+        // The entry also says what the product standard gives, as National Annexes may ask for it.
+        let says = &steel.properties[&Property::Tensile].applicability;
+        assert!(says.split("EN 10025-2").nth(1).is_some_and(|product| product.contains("470 MPa from 3 to 100 mm")), "{says}");
         let s460 = entry("EN10025-S460N").unwrap();
         assert!(close(s460.value(Property::Yield).unwrap(), 460e6));
         assert!(close(s460.value(Property::Tensile).unwrap(), 540e6));

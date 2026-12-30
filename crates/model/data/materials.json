@@ -67,7 +67,7 @@
           "location": "Table 3.1, EN 10025-2 row, t <= 40 mm",
           "page": "26"
         },
-        "applicability": "Nominal strength for this grade/thickness; informational only, not a selected safety factor, plastic law or failure criterion."
+        "applicability": "Nominal strength of the design standard for nominal thickness up to 40 mm. The product standard EN 10025-2, which a National Annex may ask for instead, gives 235 MPa up to 16 mm and 225 MPa for > 16 to <= 40 mm; informational only, not a selected safety factor, plastic law or failure criterion."
       },
       "tensile": {
         "value": 360000000.0,
@@ -79,7 +79,7 @@
           "location": "Table 3.1, EN 10025-2 row, t <= 40 mm",
           "page": "26"
         },
-        "applicability": "Nominal strength for this grade/thickness; informational only, not a selected safety factor, plastic law or failure criterion."
+        "applicability": "Nominal strength of the design standard for nominal thickness up to 40 mm; the product standard EN 10025-2 gives the same 360 MPa from 3 to 100 mm; informational only, not a selected safety factor, plastic law or failure criterion."
       }
     },
     "curves": {
@@ -735,7 +735,7 @@
           "page": "2",
           "url": "https://www.thyssenkrupp-steel.com/media/content_1/publikationen/produktinformationen/wb_ukca_okt_23/wb-ukca-0011-10051-s275jr-tkse-30102023.pdf"
         },
-        "applicability": "Published minimum tensile strength (lower bound of 410-560 MPa) for hot-rolled strip S275JR up to 25.4 mm nominal thickness; informational only, not a selected safety factor, plastic law or failure criterion."
+        "applicability": "Published minimum tensile strength (lower bound of 410-560 MPa) for hot-rolled strip S275JR up to 25.4 mm nominal thickness (EN 1993-1-1, Table 3.1, has 430 MPa as design value up to 40 mm); informational only, not a selected safety factor, plastic law or failure criterion."
       }
     },
     "curves": {
@@ -1377,7 +1377,7 @@
           "location": "Table 3.1, EN 10025-2 row, t <= 40 mm",
           "page": "26"
         },
-        "applicability": "Nominal strength for this grade/thickness; informational only, not a selected safety factor, plastic law or failure criterion."
+        "applicability": "Nominal strength of the design standard for nominal thickness up to 40 mm. The product standard EN 10025-2, which a National Annex may ask for instead, gives 355 MPa up to 16 mm and 345 MPa for > 16 to <= 40 mm; informational only, not a selected safety factor, plastic law or failure criterion."
       },
       "tensile": {
         "value": 490000000.0,
@@ -1389,7 +1389,7 @@
           "location": "Table 3.1, EN 10025-2 row, t <= 40 mm; f_u as replaced by EN 1993-1-1:2005/AC:2009 (510 before it)",
           "page": "26"
         },
-        "applicability": "Nominal strength for this grade/thickness; informational only, not a selected safety factor, plastic law or failure criterion."
+        "applicability": "Nominal strength of the design standard for nominal thickness up to 40 mm (470 MPa for > 40 to <= 80 mm). The product standard EN 10025-2, which a National Annex may ask for instead (the British one does), gives 470 MPa from 3 to 100 mm; informational only, not a selected safety factor, plastic law or failure criterion."
       }
     },
     "curves": {
@@ -2705,7 +2705,7 @@
           "page": "1",
           "url": "https://en.saarstahl.com/app/uploads/2024/03/20160401102929-0503_C45.pdf"
         },
-        "applicability": "Published minimum tensile strength (lower bound of 700-850 MPa) for C45+QT at most 16 mm diameter (8 mm flat thickness); informational only, not a plasticity law or failure criterion."
+        "applicability": "Published minimum tensile strength (lower bound of 700-850 MPa) for C45+QT at most 16 mm diameter (8 mm flat thickness); drops to 650 MPa for > 16-40 mm and 630 MPa for > 40-100 mm; informational only, not a plasticity law or failure criterion."
       }
     }
   },
@@ -3781,7 +3781,7 @@
           "page": "1",
           "url": "https://ductilecastings.co.uk/wp-content/uploads/2025/01/Grey-Cast-Irons-DC.pdf"
         },
-        "applicability": "Lower bound of published tensile strength range (250-350 MPa) for EN-GJL-250; compression strength is 753 MPa in the sheet, and the sheet lists 0.1% proof stress Rp0.1 (165-228 MPa) rather than 0.2% proof stress Rp0.2 so yield stays absent. Informational only, not a failure criterion."
+        "applicability": "Lower bound of published tensile strength range (250-350 MPa) for EN-GJL-250, measured on a separately cast sample of 30 mm diameter and not in the casting: samples cast on to a wall of > 20 to <= 40 mm need reach only 210 MPa, > 40 to <= 80 mm 190 MPa; compression strength is 753 MPa in the sheet, and the sheet lists 0.1% proof stress Rp0.1 (165-228 MPa) rather than 0.2% proof stress Rp0.2 so yield stays absent. Informational only, not a failure criterion."
       }
     },
     "curves": {
