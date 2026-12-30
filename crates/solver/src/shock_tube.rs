@@ -42,9 +42,9 @@ pub const MAX_READINGS: usize = 10_000;
 
 /// The share of a cell that the fastest wave crosses in a step. Heun's steps with limited slopes keep a profile from
 /// overshooting up to a half (S. Gottlieb, C.-W. Shu, E. Tadmor, SIAM Rev. 43:89–112, 2001).
-const COURANT: f64 = 0.4;
+pub(crate) const COURANT: f64 = 0.4;
 /// The largest share of the speed of light that a wave may have: the equations are not relativistic.
-const SLOW: f64 = 0.1;
+pub(crate) const SLOW: f64 = 0.1;
 
 /// Refuses a state whose fastest wave or gas is faster than `SLOW` times the speed of light (NaN too).
 fn not_relativistic(largest: f64) -> Result<()> {
@@ -163,14 +163,14 @@ pub struct TubeResult {
 }
 
 /// ρ, **v**, p, B_y, B_z; or ρ, ρ**v**, E, B_y, B_z. The field is in units of √μ₀.
-type Row = [f64; 7];
+pub(crate) type Row = [f64; 7];
 
-/// What is the same in all the tube.
+/// What is the same in all the tube, or on both sides of a cell's side in a plane.
 #[derive(Clone, Copy)]
-struct Gas {
-    gamma: f64,
+pub(crate) struct Gas {
+    pub gamma: f64,
     /// Bₓ/√μ₀.
-    along: f64,
+    pub along: f64,
 }
 
 impl Gas {
@@ -178,13 +178,13 @@ impl Gas {
         0.5 * (self.along * self.along + w[5] * w[5] + w[6] * w[6])
     }
 
-    fn conserved(&self, w: &Row) -> Row {
+    pub fn conserved(&self, w: &Row) -> Row {
         let [r, u, v, z, p, b, c] = *w;
         [r, r * u, r * v, r * z, p / (self.gamma - 1.0) + 0.5 * r * (u * u + v * v + z * z) + self.magnetic(w), b, c]
     }
 
     /// None where a density or a pressure is not above 0.
-    fn primitive(&self, q: &Row) -> Option<Row> {
+    pub fn primitive(&self, q: &Row) -> Option<Row> {
         let [r, mu, mv, mz, e, b, c] = *q;
         let (u, v, z) = (mu / r, mv / r, mz / r);
         let p = (self.gamma - 1.0) * (e - 0.5 * r * (u * u + v * v + z * z) - self.magnetic(q));
@@ -192,7 +192,7 @@ impl Gas {
     }
 
     /// The fast wave's speed along the tube.
-    fn fast(&self, w: &Row) -> f64 {
+    pub fn fast(&self, w: &Row) -> f64 {
         let sound = self.gamma * w[4] / w[0];
         let both = sound + 2.0 * self.magnetic(w) / w[0];
         let apart = both * both - 4.0 * sound * self.along * self.along / w[0];
@@ -207,7 +207,7 @@ impl Gas {
     }
 
     /// The HLLD flux between two states.
-    fn between(&self, l: &Row, r: &Row) -> Row {
+    pub fn between(&self, l: &Row, r: &Row) -> Row {
         let x = self.along;
         let widest = self.fast(l).max(self.fast(r));
         let (first, last) = (l[1].min(r[1]) - widest, l[1].max(r[1]) + widest);
@@ -268,7 +268,7 @@ impl Gas {
 }
 
 /// Van Leer's limited slope of two differences.
-fn slope(a: f64, b: f64) -> f64 {
+pub(crate) fn slope(a: f64, b: f64) -> f64 {
     if a * b > 0.0 { 2.0 * a * b / (a + b) } else { 0.0 }
 }
 

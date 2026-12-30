@@ -790,6 +790,29 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     (
+        "solve.plasma",
+        &[
+            ("/cell", Dim::Length),
+            // An energy for a length along z.
+            ("/energy/time", Dim::Time),
+            ("/energy/kinetic", Dim::Force),
+            ("/energy/internal", Dim::Force),
+            ("/energy/magnetic", Dim::Force),
+            ("/gauges/*/position", Dim::Length),
+            ("/gauges/*/time", Dim::Time),
+            ("/gauges/*/pressure", Dim::Stress),
+            ("/gauges/*/density", Dim::Density),
+            ("/gauges/*/velocity", Dim::Velocity),
+            ("/gauges/*/magnetic_field", Dim::Of(Quantity::MagneticFluxDensity)),
+            ("/field/x", Dim::Length),
+            ("/field/y", Dim::Length),
+            ("/field/density", Dim::Density),
+            ("/field/pressure", Dim::Stress),
+            ("/field/velocity", Dim::Velocity),
+            ("/field/magnetic_field", Dim::Of(Quantity::MagneticFluxDensity)),
+        ],
+    ),
+    (
         "solve.implicit_dynamic",
         &[
             ("/increment", Dim::Time),

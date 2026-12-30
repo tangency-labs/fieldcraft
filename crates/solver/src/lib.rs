@@ -49,6 +49,7 @@ pub mod magnetostatic;
 pub mod mass;
 pub mod nonlinear;
 pub mod ordering;
+pub mod plasma;
 pub mod psd;
 pub mod radiation;
 pub mod scalar;

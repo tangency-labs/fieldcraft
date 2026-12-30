@@ -63,6 +63,7 @@ pub(crate) mod openfoam;
 mod orphan;
 mod path;
 pub(crate) mod plan;
+mod plasma;
 mod project;
 mod psd;
 pub(crate) mod relax;
@@ -333,6 +334,7 @@ pub static ALL: &[CommandSpec] = &[
     solve::EXPLICIT,
     implicit_dynamic::IMPLICIT_DYNAMIC,
     shock_tube::SHOCK_TUBE,
+    plasma::PLASMA,
     solve::HISTORY,
     solve::SETTINGS,
     solve::FLUID,
