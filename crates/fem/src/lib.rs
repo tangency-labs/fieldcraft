@@ -73,6 +73,7 @@ pub mod basis;
 pub mod beam;
 pub mod beam3;
 pub mod chaboche;
+pub mod clay;
 pub mod constitutive;
 pub mod contact;
 pub mod dense;

@@ -56,6 +56,9 @@
 //! **Gurson's porous metal** ([`crate::porous`]) too: the porosity follows from the volume of the plastic flow, which Cₚ or εₚ
 //! holds, and the equivalent plastic strain is that of the metal between the pores.
 //!
+//! **Modified Cam-clay** ([`crate::clay`]) as well: its preconsolidation pressure follows from the same volume. The
+//! equivalent plastic strain is that of the shear.
+//!
 //! **Mohr–Coulomb** ([`crate::mohr`]) is the same with its own return in the principal values.
 //!
 //! **Hill** ([`crate::hill`]) returns in the material's axes. They stay with the undeformed body, so at
@@ -233,7 +236,7 @@ fn finite_pyramid(j2: &J2, m: &MohrCoulomb, f: &Mat3, committed: &[f64], updated
 }
 
 /// The return of a material whose flow changes the volume, from the trial deviator and mean stress; `volume` gives the
-/// plastic volume strain so far, which a porous metal's porosity follows from.
+/// plastic volume strain so far, which a porous metal's porosity and a clay's size follow from.
 fn volume_return(
     j2: &J2,
     state: &mut PointState,
@@ -242,6 +245,11 @@ fn volume_return(
     trial: &mut [f64; 6],
     pressure: &mut f64,
 ) -> Result<Option<ConeReturn>> {
+    if let Some(clay) = j2.clay() {
+        let r = clay.flow([j2.shear, j2.bulk], volume(), trial, pressure)?;
+        state.plastic_strain += r.as_ref().map_or(0.0, |r| r.plastic_strain);
+        return Ok(r);
+    }
     let Some(metal) = j2.porous() else { return Ok(j2.cone_return(state, measure, trial, pressure)) };
     let small = matches!(measure, Measure::Small);
     let flow = metal.flow([j2.shear, j2.bulk], small, state.plastic_strain, volume(), trial, pressure)?;
@@ -251,7 +259,7 @@ fn volume_return(
     }))
 }
 
-/// Finite strain of a pressure-dependent material (Drucker–Prager, Mohr–Coulomb, a porous metal): the whole Kirchhoff stress and
+/// Finite strain of a pressure-dependent material (Drucker–Prager, Mohr–Coulomb, a porous metal, a clay): the whole Kirchhoff stress and
 /// its spatial tangent, as [`finite_isochoric`] with the volume in the return.
 pub fn finite_cone(j2: &J2, f: &Mat3, committed: &[f64], updated: &mut [f64]) -> Result<Response> {
     if let Some(m) = j2.mohr() {
@@ -707,6 +715,39 @@ mod tests {
                 }
             }
             assert!(small(&m, &e, None, &[0.0; HISTORY], &mut third, false).is_err(), "it has no deviatoric part alone");
+        }
+    }
+
+    /// A clay's tangent against differences of the stress, at finite strain, from no history and from a packed one, as it packs
+    /// and shears: the symmetric part of one that is nearly so (the part left out is up to 6.5 % here). The same strain again changes nothing.
+    #[test]
+    fn clay_tangents_are_consistent() {
+        let (critical_slope, preconsolidation) = (1.2, E / 200.0);
+        let m = j2(Plastic::CamClay {
+            critical_slope,
+            preconsolidation,
+            tensile_strength: 0.05 * preconsolidation,
+            compression_index: 0.2,
+            swelling_index: 0.05,
+            void_ratio: 1.0,
+        });
+        let whole = |f: &Mat3, c: &[f64], u: &mut [f64]| finite_cone(&m, f, c, u).unwrap();
+        let mut prior = vec![0.0; HISTORY];
+        whole(&[[0.97, 0.01, 0.0], [0.0, 0.99, 0.0], [0.0, 0.0, 0.99]], &[0.0; HISTORY], &mut prior);
+        assert!(prior[PLASTIC_STRAIN] > 0.0);
+        for f in [
+            [[0.96, 0.012, 0.0], [0.0, 0.985, 0.002], [0.0, 0.0, 0.985]],
+            [[0.965, 0.02, 0.001], [0.0, 0.985, 0.0], [0.002, 0.0, 0.99]],
+            [[0.98, 0.0, 0.0], [0.0, 0.98, 0.0], [0.0, 0.0, 0.98]],
+        ] {
+            for committed in [&[0.0; HISTORY][..], &prior[..]] {
+                let worst = tangent_error(&whole, &f, committed);
+                assert!(worst < 0.07, "{f:?}: {worst}");
+            }
+            let (mut first, mut second) = (vec![0.0; HISTORY], vec![0.0; HISTORY]);
+            let a = whole(&f, &[0.0; HISTORY], &mut first);
+            let b = whole(&f, &first, &mut second);
+            assert!((0..6).all(|k| (a.stress[k] - b.stress[k]).abs() < 1e-9 * E), "{:?} vs {:?}", a.stress, b.stress);
         }
     }
 

@@ -109,6 +109,11 @@ At least one of `conductivity`, `specific_heat`, `expansion` is required.
 | `type` | `gurson` | — | for a ductile metal with pores ([Gurson](#gurson)): `points` as for `table`, the stresses never falling, of the metal between the pores |
 | `initial_porosity` | above 0, below what leaves no strength (1/q₁ with the default q₃) and below 1, the separate validation limit | — | f₀, the share of the volume that is pores |
 | `q1`, `q2`, `q3` | above 0 to 10; 0 to q₁² for q₃ | 1.5, 1, q₁² | Tvergaard's factors; 1, 1, 1 is Gurson's own surface |
+| `type` | `cam_clay` | — | for soft clay and silt ([Cam-clay](#cam-clay)): all six fields below |
+| `critical_slope` | above 0, below 3 | — | M, q over (p + p_t) at the critical state, p_t the tensile strength: 6 sin φ/(3 − sin φ) |
+| `preconsolidation`, `tensile_strength` | above 0, the second below the first | — | p_c0, the largest mean pressure borne so far, and p_t, the mean tension it bears |
+| `compression_index`, `swelling_index` | λ > κ ≥ 0 | — | the slopes of the void ratio against ln p (natural logarithm), first pressed and unloaded |
+| `void_ratio` | above 0 | — | e₀, the volume of the pores over that of the grains before any strain |
 | `type` | `hill` | — | for rolled and extruded metal ([Hill](#hill)): `points` as for `table`, the stresses never falling; along the rolling direction with `lankford`, or the reference curve with `yield_ratios` (the rolling-direction yield is then R₁₁ times it) |
 | `lankford` | [r₀, r₄₅, r₉₀], 0.01 to 100 | — | width strain over thickness strain of strips cut at 0°, 45° and 90° to the rolling direction |
 | `yield_ratios` | [R₁₁, R₂₂, R₃₃, R₁₂, R₁₃, R₂₃], 0.01 to 100 | — | in place of `lankford`: the yield stresses over the curve's, the shear ones over it divided by √3. The first three must define a closed yield surface, or the input is refused (for example [1, 1, 0.4, …]) |
@@ -239,7 +244,7 @@ Flow is along q + ā p, ā the same function of the dilation angle ψ, so sheari
 ```
 
 or, where that would take q below zero, to the apex: q = 0, Δε_p = q*/3G. Its tangent is consistent.
-With ψ below φ it is not symmetric, and the solver takes its symmetric part. A converged answer is the
+With ψ below φ it is not symmetric, and the solver takes its symmetric part. For fixed accepted increments the converged answer is the
 same, but Newton's iterations converge at a steady rate rather than quadratically, slower the further
 ψ is below φ and the further plastic flow has spread. A nonlinear step can then stop short of its full
 load: a cantilever with φ = 25° and ψ = 5° bent to a fiftieth of its length reached 85 % of it in 100
@@ -327,7 +332,7 @@ Frederick's rule (1966), and changes its size:
 ```
 
 - **From tests.** Pulled from rest, σ = σ₀ + Q (1 − e^(−b ε̄)) + Σ (C_k/γ_k)(1 − e^(−γ_k ε̄)). In a loop that has
-  settled, of the plastic strain range Δε_p, half the stress range is σ₀ + Q + Σ (C_k/γ_k) tanh(γ_k Δε_p/2): fit C_k and
+  settled, of the plastic strain range Δε_p, half the stress range is R + Σ (C_k/γ_k) tanh(γ_k Δε_p/2), with R = σ₀ + Q when b > 0 and R = σ₀ when b = 0: fit C_k and
   γ_k to settled loops of a few ranges, Q and b to the peaks of the cycles before. With γ_k = 0, the default, the terms
   are their limits: C_k ε̄ pulled from rest, and C_k Δε_p/2 in the settled loop.
 - **Ratcheting.** One back stress between σ_min and σ_max adds
@@ -375,6 +380,44 @@ of εᵥ. Under pressure they shrink, and close when it is high enough.
   the last, steep fall of the load before fracture comes too late.
 - The return is backward Euler (Aravas 1987), first order in the increment: 40 increments to a strain of 0.2 give a
   bar's stress within 0.02 %.
+
+It acts in nonlinear static steps, on solid, plane strain and axisymmetric elements. Refused: explicit dynamics, plane
+stress, hybrid elements, Johnson–Cook damage and the solver decks.
+
+### Cam-clay
+
+Soft clay packs when it is pressed harder than ever before, and hardens as it packs. Sheared long enough it flows on at
+one volume and one stress, its critical state. Modified Cam-clay (Roscoe & Burland 1968) has both in one ellipse, with
+p here positive in compression:
+
+```text
+q²/M² + (p + p_t)(p − p_c) = 0
+p_c = p_c0 e^(θ ε_c),   θ = (1 + e₀)/(λ − κ)
+```
+
+ε_c is the plastic loss of volume. The flow is associated, so the soil packs and hardens where p is above the middle of
+the ellipse, and loosens and softens below it. In the middle, q = M (p + p_t), its volume stays. The small tensile
+strength p_t (Alonso, Gens & Josa 1990) keeps an unloaded surface from having no strength at all.
+
+- **From tests.** λ and κ are the slopes of a compression test's lines against ln p; from slopes against log₁₀ p,
+  C_c and C_s, divide by ln 10. M is 6 sin φ/(3 − sin φ) for a soil pressed along one axis.
+- **Elastic constants.** They are the material's own and do not change with the pressure. A swelling line has the bulk
+  modulus (1 + e₀) p/κ: give one for the pressures the soil works at.
+- **Start.** The soil starts without stress: the step has to bring in its weight and the pressures it stands under, which
+  also moves it.
+- **Water.** The stresses are effective ones, between the grains: no pore pressure acts here.
+- Where it softens (stiff clay at low pressure), the strain gathers in one row of elements and the load depends on their
+  size. Compare meshes.
+- The plastic strain in the results is that of the shear, ∫ dε_q; packing evenly leaves it at zero.
+- The return is backward Euler (Borja & Lee 1990), first order in the increment; pressed evenly it is exact. With q rising
+  as 0.6 p to three times p_c0, 40 increments give the shear strain within 0.2 %.
+
+At finite strain ε_c is logarithmic and the ellipse is one of Kirchhoff stresses (Borja & Tamagnini 1998). The tangent of
+an increment is not quite symmetric, and the solver takes its symmetric part, so that a step needs more iterations the
+nearer the stress is to the critical state: with q rising as 0.6 p to three times p_c0 in 20 increments up to 11 instead
+of 5, as 0.9 p up to 27 instead of 6 (M = 1.2). An increment that needs more
+than eight iterations makes the next a quarter smaller, and past the default `max_iterations` of 16 it is cut back, so a
+step close to the critical state may also need a higher `max_increments` than the default 100. The answer is the same.
 
 It acts in nonlinear static steps, on solid, plane strain and axisymmetric elements. Refused: explicit dynamics, plane
 stress, hybrid elements, Johnson–Cook damage and the solver decks.
@@ -497,7 +540,7 @@ temperature at or below 0 K.
 | Density | mass, gravity, centrifugal | capacity (transient) | gravity | required |
 | Conductivity, specific heat | — | yes (coupled steps: steady) | steady conduction of the step's thermal conditions | — |
 | Expansion | temperature loads, coupled steps; solids, 2D, trusses | — | yes (multiplicative at finite strain) | isotropic only, as a strain rate |
-| Plasticity | elastic constants only, with a warning | — | J2, Drucker–Prager, Mohr–Coulomb, crushable foam, Chaboche, Gurson and Hill with consistent tangent; refused: the Johnson–Cook rate term (C ≠ 0), Drucker–Prager, Mohr–Coulomb, crushable foam and Gurson in hybrid elements | J2 radial return, Drucker–Prager and crushable foam (not in plane stress); Mohr–Coulomb, Chaboche, Gurson, Hill and trusses refused |
+| Plasticity | elastic constants only, with a warning | — | J2, Drucker–Prager, Mohr–Coulomb, crushable foam, Chaboche, Gurson, Cam-clay and Hill with consistent tangent; refused: the Johnson–Cook rate term (C ≠ 0), Drucker–Prager, Mohr–Coulomb, crushable foam, Gurson and Cam-clay in hybrid elements | J2 radial return, Drucker–Prager and crushable foam (not in plane stress); Mohr–Coulomb, Chaboche, Gurson, Cam-clay, Hill and trusses refused |
 | Johnson–Cook adiabatic heating | — | — | warning, not applied | yes |
 | Damage, erosion | warning, not applied | — | warning, not applied | yes |
 | Hyperelastic | the small-strain linear material | — | yes | yes, with nonlinear geometry and no thermal strain |
@@ -648,6 +691,9 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | Chaboche's shear cycle; without recovery | theory: closed form; bilinear kinematic hardening | stress, tangent | 0.05 % at 400 increments a leg; round-off | `crates/fem/src/{chaboche,elastoplastic}.rs` tests |
 | Gurson's bar pulled to 0.1 and 0.2, small and finite strain, 40 increments | theory: the rate equations, integrated separately | stress; plastic strain, sideways strain | 0.1 %; 0.2 % | `a_porous_bar_follows_its_rate_equations` |
 | Gurson's metal pulled evenly; pressed until the pores close | theory: closed form | mean stress, porosity | 10⁻⁷; round-off | `crates/fem/src/porous.rs` tests |
+| Cam-clay pressed evenly past p_c0, small and finite strain | theory: closed form | mean stress | 10⁻⁶ | `a_clay_packs_along_its_compression_line` |
+| Cam-clay with q/p ratios of 0.2 and 0.4, 40 and 80 increments extrapolated | theory: closed form of the volume, the flow integrated separately | strains along and across | 0.1 % | `a_clay_pressed_and_sheared_follows_its_flow` |
+| Cam-clay sheared at one volume | theory: critical state | q, p, volume | 10⁻⁹ | `crates/fem/src/clay.rs` tests |
 | Hill's sheet pulled along each axis, small and finite strain, hybrid too | theory | stress, plastic strain, sideways strain | 10⁻⁵ rel. | `a_rolled_sheet_yields_and_thins_by_its_r_values` |
 | Hill with r-values of 1 | theory: von Mises, a bent cantilever | stress, plastic strain | 10⁻⁵ of the yield stress | `an_isotropic_sheet_bends_as_von_mises_says` |
 | Hill at 0°, 45° and 90° to the rolling direction | theory: the r-values given | flow | round-off | `crates/fem/src/hill.rs` tests |
@@ -658,7 +704,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 - Material axes are the global axes, but for Hill plasticity, whose two directions are one pair for the whole
   material: a sheet bent before the analysis needs a material for each flat part.
 - Plasticity is von Mises with isotropic, linear kinematic or Johnson–Cook hardening, or
-  Drucker–Prager with linear hardening, or Mohr–Coulomb without hardening, or a crushable foam or Hill with isotropic hardening, or Chaboche with combined hardening, or Gurson with growing pores (no nucleation, no coalescence), on
+  Drucker–Prager with linear hardening, or Mohr–Coulomb without hardening, or a crushable foam or Hill with isotropic hardening, or Chaboche with combined hardening, or Gurson with growing pores (no nucleation, no coalescence), or modified Cam-clay with constant elastic moduli, on
   elastically isotropic materials only; no cap or tension cut-off. Chaboche's constants are given, not fitted from test curves, and do not depend on the
   strain range or the temperature.
 - The Johnson–Cook rate term is refused in nonlinear
@@ -687,6 +733,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | `crates/fem/src/mohr.rs` | Mohr–Coulomb's surface, its return and tangent |
 | `crates/fem/src/chaboche.rs` | Chaboche's back stresses, their return and tangent |
 | `crates/fem/src/porous.rs` | Gurson's surface, its return and tangent |
+| `crates/fem/src/clay.rs` | Cam-clay's surface, its return and tangent |
 | `crates/fem/src/hill.rs` | Hill's surface, its return and tangent |
 | `crates/fem/src/elastoplastic.rs` | finite- and small-strain J2 material points with consistent tangents |
 | `crates/fem/src/constitutive.rs` | `MaterialModel`: St Venant–Kirchhoff, neo-Hookean, polynomial (Mooney–Rivlin, Yeoh), J2 |
@@ -704,6 +751,10 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 - D. C. Drucker, W. Prager. *Soil mechanics and plastic analysis or limit design.* Quart. Appl. Math. 10(2):157–165, 1952.
 - E. A. de Souza Neto, D. Perić, D. R. J. Owen. *Computational Methods for Plasticity: Theory and Applications.* Wiley, 2008.
 - J. Clausen, L. Damkilde, L. Andersen. *An efficient return algorithm for non-associated plasticity with linear yield criteria in principal stress space.* Comput. Struct. 85:1795–1807, 2007.
+- K. H. Roscoe, J. B. Burland. *On the generalized stress–strain behaviour of "wet" clay.* In: Engineering Plasticity, Cambridge University Press, 535–609, 1968.
+- E. E. Alonso, A. Gens, A. Josa. *A constitutive model for partially saturated soils.* Géotechnique 40(3):405–430, 1990.
+- R. I. Borja, S. R. Lee. *Cam-Clay plasticity, Part I: Implicit integration of elasto-plastic constitutive relations.* Comput. Methods Appl. Mech. Eng. 78(1):49–72, 1990.
+- R. I. Borja, C. Tamagnini. *Cam-Clay plasticity Part III: Extension of the infinitesimal model to include finite strains.* Comput. Methods Appl. Mech. Eng. 155(1–2):73–95, 1998.
 - A. L. Gurson. *Continuum theory of ductile rupture by void nucleation and growth: Part I — yield criteria and flow rules for porous ductile media.* J. Eng. Mater. Technol. 99(1):2–15, 1977.
 - V. Tvergaard. *Influence of voids on shear band instabilities under plane strain conditions.* Int. J. Fract. 17(4):389–407, 1981.
 - N. Aravas. *On the numerical integration of a class of pressure-dependent plasticity models.* Int. J. Numer. Methods Eng. 24(7):1395–1416, 1987.

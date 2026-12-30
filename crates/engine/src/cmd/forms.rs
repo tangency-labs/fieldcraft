@@ -277,6 +277,18 @@ const PLASTIC: Field = variants(
             ],
         ),
         variant(
+            "cam_clay",
+            "Cam-clay (soft soil)",
+            &[
+                between("critical_slope", "Critical state slope M", D::None, 0.0, 3.0).help("Shear stress over the mean pressure plus the tensile strength, q = M (p + p_t), when the soil shears on at one volume: 6 sin φ/(3 − sin φ) of its friction angle φ. 23° is 0.9, 30° is 1.2. Measured q/p is too high by 1 + p_t/p.").req(),
+                above_zero("preconsolidation", "Preconsolidation pressure", D::Stress).help("The largest mean pressure the soil has borne: past it, it packs for good. Soft clay ≈ 0.05–0.2 MPa.").req(),
+                above_zero("tensile_strength", "Tensile strength", D::Stress).help("The mean tension it bears, below the preconsolidation pressure. A small value, such as a hundredth of it, keeps an unloaded surface stable.").req(),
+                above_zero("compression_index", "Compression index λ", D::None).help("How far the void ratio falls with ln p when the soil is first pressed. From a curve against log₁₀ p, divide by 2.3. Soft clay ≈ 0.1–0.3.").req(),
+                num("swelling_index", "Swelling index κ", D::None).help("The same when it is unloaded and pressed again, below λ; often a tenth to a third of it.").req(),
+                above_zero("void_ratio", "Void ratio", D::None).help("The volume of the pores over that of the grains before any strain. Soft clay ≈ 0.8–2.").req(),
+            ],
+        ),
+        variant(
             "hill",
             "Hill (rolled metal)",
             &[
@@ -294,7 +306,7 @@ const PLASTIC: Field = variants(
             ],
         ),
     ],
-).help("Permanent deformation once the stress passes the yield stress: bilinear, a table of points, Johnson–Cook, Drucker–Prager or Mohr–Coulomb for soil, rock and concrete, a crushable foam, Chaboche for a metal under cyclic loading, Gurson for a metal whose pores grow, or Hill for a rolled metal that is stronger one way than another.");
+).help("Permanent deformation once the stress passes the yield stress: bilinear, a table of points, Johnson–Cook, Drucker–Prager or Mohr–Coulomb for soil, rock and concrete, a crushable foam, Chaboche for a metal under cyclic loading, Gurson for a metal whose pores grow, Cam-clay for soft soil that packs under pressure, or Hill for a rolled metal that is stronger one way than another.");
 
 const DAMAGE: Field = variants(
     "damage",

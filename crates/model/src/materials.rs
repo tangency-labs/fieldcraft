@@ -512,6 +512,22 @@ pub enum Plastic {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         q3: Option<f64>,
     },
+    /// Modified Cam-clay: soft clay and silt (K. H. Roscoe, J. B. Burland, in *Engineering Plasticity*, Cambridge 1968,
+    /// 535–609), which packs and hardens under pressure and shears at one volume in the end.
+    CamClay {
+        /// M, the shear stress q over p + p_t (the mean pressure shifted by the tensile strength) at the critical state: 6 sin φ/(3 − sin φ).
+        critical_slope: f64,
+        /// p_c0, the largest mean pressure the soil has borne.
+        preconsolidation: f64,
+        /// p_t, the mean tension it bears.
+        tensile_strength: f64,
+        /// λ, the fall of the void ratio with ln p of soil pressed for the first time.
+        compression_index: f64,
+        /// κ, the same of soil unloaded and pressed again.
+        swelling_index: f64,
+        /// e₀, the volume of the pores over that of the grains before any strain.
+        void_ratio: f64,
+    },
     /// Hill 1948: a rolled or extruded metal whose strength and flow differ by direction, with isotropic
     /// hardening. The anisotropy is given by one of `lankford` and `yield_ratios`.
     Hill {
@@ -644,6 +660,9 @@ fn tvergaard() -> f64 {
     1.5
 }
 
+/// The largest hardening (1 + e₀)/(λ − κ) of a Cam-clay soil; a stiff clay's is about 100.
+const MAX_CLAY_HARDENING: f64 = 1e4;
+
 /// The largest factor of a porous metal's surface.
 const MAX_POROUS_FACTOR: f64 = 10.0;
 
@@ -663,12 +682,13 @@ impl Plastic {
             Plastic::CrushableFoam { .. } => "crushable foam plasticity",
             Plastic::Chaboche { .. } => "Chaboche plasticity",
             Plastic::Gurson { .. } => "Gurson plasticity",
+            Plastic::CamClay { .. } => "Cam-clay plasticity",
             Plastic::Hill { .. } => "Hill plasticity",
         }
     }
 
     /// The initial yield stress (at zero plastic strain, the reference rate and room
-    /// temperature); the uniaxial compressive one of a Drucker–Prager or Mohr–Coulomb material; a porous metal's
+    /// temperature); the uniaxial compressive one of a Drucker–Prager, Mohr–Coulomb or Cam-clay material; a porous metal's
     /// between its pores.
     pub fn initial_yield(&self) -> f64 {
         match self {
@@ -677,6 +697,12 @@ impl Plastic {
                 points.first().map_or(0.0, |p| p.stress)
             }
             Plastic::JohnsonCook { a, .. } => *a,
+            // q = σ and a mean pressure of σ/3 on the ellipse: (1/M² + 1/9) σ² − (p_c − p_t) σ/3 − p_c p_t = 0.
+            Plastic::CamClay { critical_slope, preconsolidation, tensile_strength, .. } => {
+                let a = 1.0 / (critical_slope * critical_slope) + 1.0 / 9.0;
+                let half = (preconsolidation - tensile_strength) / 6.0;
+                (half + (half * half + a * preconsolidation * tensile_strength).sqrt()) / a
+            }
             // q = σ and p = −σ/3.
             Plastic::DruckerPrager { cohesion, friction_angle, cone, .. } => {
                 let (a, b) = cone.constants(*friction_angle);
@@ -738,6 +764,38 @@ impl Plastic {
                 check_rising(points, "a crushable foam")?;
                 if !(0.0..0.5).contains(plastic_poisson) {
                     return Err(Error::Invalid(format!("the plastic Poisson's ratio is from 0 to below 0.5, got {plastic_poisson}")));
+                }
+            }
+            Plastic::CamClay { critical_slope, preconsolidation, tensile_strength, compression_index, swelling_index, void_ratio } => {
+                // 3 is a friction angle of 90 degrees.
+                if !(*critical_slope > 0.0 && *critical_slope < 3.0) {
+                    return Err(Error::Invalid(format!("the critical state slope is above 0 and below 3, got {critical_slope}")));
+                }
+                positive("preconsolidation pressure", *preconsolidation)?;
+                positive("tensile strength", *tensile_strength)?;
+                nonnegative("swelling index", *swelling_index)?;
+                positive("compression index", *compression_index)?;
+                positive("void ratio", *void_ratio)?;
+                if tensile_strength >= preconsolidation {
+                    return Err(Error::Invalid("the tensile strength of a Cam-clay soil is below its preconsolidation pressure".into()));
+                }
+                // The yield surface squares the slope, the pressures and their sum: each must stay finite,
+                // and the slope's square must not vanish or overflow when inverted.
+                let slope_sq = critical_slope * critical_slope;
+                let scale = critical_slope * (preconsolidation + tensile_strength);
+                if !(slope_sq >= f64::MIN_POSITIVE
+                    && (1.0 / slope_sq).is_finite()
+                    && (scale * scale).is_finite()
+                    && (preconsolidation * preconsolidation).is_finite())
+                {
+                    return Err(Error::Invalid(
+                        "the critical state slope and pressures of this Cam-clay soil are outside the representable range".into(),
+                    ));
+                }
+                if !(compression_index > swelling_index && (1.0 + void_ratio) / (compression_index - swelling_index) <= MAX_CLAY_HARDENING) {
+                    return Err(Error::Invalid(format!(
+                        "the compression index {compression_index} must be above the swelling index {swelling_index}, by at least (1 + void ratio)/{MAX_CLAY_HARDENING}"
+                    )));
                 }
             }
             Plastic::Gurson { points, initial_porosity, q1, q2, q3 } => {
@@ -1236,7 +1294,7 @@ impl Material {
                 Some(p @ (Plastic::DruckerPrager { .. } | Plastic::MohrCoulomb { .. } | Plastic::CrushableFoam { .. } | Plastic::Hill { .. })) => {
                     return Err(Error::Invalid(format!("Johnson–Cook damage is for von Mises plasticity, not {}", p.name())));
                 }
-                Some(p @ (Plastic::Chaboche { .. } | Plastic::Gurson { .. })) => {
+                Some(p @ (Plastic::Chaboche { .. } | Plastic::Gurson { .. } | Plastic::CamClay { .. })) => {
                     return Err(Error::Invalid(format!("Johnson–Cook damage acts in explicit dynamics, which does not take {}", p.name())));
                 }
                 Some(_) if d4 != 0.0 || d5 != 0.0 => {
@@ -1651,6 +1709,43 @@ mod tests {
         }
         let falling = vec![HardeningPoint { strain: 0.0, stress: 250.0 }, HardeningPoint { strain: 0.5, stress: 200.0 }];
         assert!(Plastic::Gurson { points: falling, initial_porosity: 0.05, q1: 1.5, q2: 1.0, q3: None }.validate().is_err());
+    }
+
+    #[test]
+    fn a_cam_clay_reads_and_has_limits() {
+        let read: Plastic = serde_json::from_str(
+            r#"{"type":"cam_clay","critical_slope":1.2,"preconsolidation":1e5,"tensile_strength":1e3,"compression_index":0.2,"swelling_index":0.05,"void_ratio":1.0}"#,
+        )
+        .unwrap();
+        read.validate().unwrap();
+        // Pressed one way it yields on the ellipse.
+        let s = read.initial_yield();
+        let (q, p) = (s, s / 3.0);
+        assert!((q * q / 1.44 + (p + 1e3) * (p - 1e5)).abs() < 1e-3 && s > 0.0, "{s}");
+        let soil = |critical_slope, preconsolidation, tensile_strength, compression_index, swelling_index, void_ratio| Plastic::CamClay {
+            critical_slope,
+            preconsolidation,
+            tensile_strength,
+            compression_index,
+            swelling_index,
+            void_ratio,
+        };
+        for bad in [
+            soil(0.0, 1e5, 1e3, 0.2, 0.05, 1.0),
+            soil(3.0, 1e5, 1e3, 0.2, 0.05, 1.0),
+            soil(f64::NAN, 1e5, 1e3, 0.2, 0.05, 1.0),
+            soil(1.2, 0.0, 1e3, 0.2, 0.05, 1.0),
+            soil(1.2, 1e5, 0.0, 0.2, 0.05, 1.0),
+            soil(1.2, 1e5, 2e5, 0.2, 0.05, 1.0),
+            soil(1.2, 1e5, 1e3, 0.05, 0.05, 1.0),
+            soil(1.2, 1e5, 1e3, 0.2, -0.1, 1.0),
+            soil(1.2, 1e5, 1e3, 0.2, 0.05, 0.0),
+            soil(1.2, 1e5, 1e3, 0.2, 0.05, f64::INFINITY),
+            soil(1e-200, 1e5, 1e3, 0.2, 0.05, 1.0),
+            soil(1.2, 1e200, 1e198, 0.2, 0.05, 1.0),
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
     }
 
     /// The cones' closed forms at 30°, where sin φ = ½: each passes through the Mohr–Coulomb

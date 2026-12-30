@@ -412,6 +412,119 @@ fn a_porous_bar_follows_its_rate_equations() {
     }
 }
 
+const CLAY_YOUNG: f64 = 20.0;
+const CLAY_NU: f64 = 0.3;
+/// M, p_c0, p_t and (1 + e₀)/(λ − κ) of [`clay`].
+const CLAY: [f64; 4] = [1.2, 0.1, 0.005, 2.0 / 0.15];
+
+fn clay() -> Material {
+    let [critical_slope, preconsolidation, tensile_strength, _] = CLAY;
+    let plastic =
+        Plastic::CamClay { critical_slope, preconsolidation, tensile_strength, compression_index: 0.2, swelling_index: 0.05, void_ratio: 1.0 };
+    Material { elastic: Some(iso(CLAY_YOUNG, CLAY_NU)), plastic: Some(plastic), ..Material::default() }
+}
+
+/// A unit cube of clay on three symmetry planes.
+fn clay_cube(kind: ElementKind, formulation: Formulation, step: NonlinearStatic) -> Grid {
+    let mut g = grid([2, 2, 2], kind, |x| x);
+    g.define(iso(CLAY_YOUNG, CLAY_NU), None, formulation, Procedure::NonlinearStatic(step));
+    g.model.replace_material("Mat", clay()).unwrap();
+    for (name, plane, k) in [("x0", Symmetry::X, 0), ("y0", Symmetry::Y, 1), ("z0", Symmetry::Z, 2)] {
+        g.symmetry(name, plane, |x| near(x[k], 0.0));
+    }
+    g
+}
+
+/// Clay pressed evenly packs along its compression line: at a plastic loss of volume v its pressure is p_c0 e^(θv) and its whole
+/// loss v + p/K, logarithmic at finite strain, where p is Kirchhoff's. Hybrid elements are refused.
+#[test]
+fn a_clay_packs_along_its_compression_line() {
+    let [_, first, _, theta] = CLAY;
+    let bulk = CLAY_YOUNG / (3.0 * (1.0 - 2.0 * CLAY_NU));
+    let packed = 0.1;
+    let pressure = first * (theta * packed).exp();
+    let loss = packed + pressure / bulk;
+    let pressed = |kind: ElementKind, formulation: Formulation, finite: bool| {
+        let mut g = clay_cube(kind, formulation, close(finite));
+        let moved = if finite { (-loss / 3.0).exp_m1() } else { -loss / 3.0 };
+        for (name, k) in [("x1", 0), ("y1", 1), ("z1", 2)] {
+            g.node_set(name, |x| near(x[k], 1.0));
+            let mut values = [None; 6];
+            values[k] = Some(moved);
+            g.bc(name, BoundaryCondition::Displacement { target: Target::Set(name.into()), values });
+        }
+        g
+    };
+    for (kind, formulation, finite) in [(ElementKind::Hex8, full(), true), (ElementKind::Tet10, full(), true), (ElementKind::Hex20, reduced(), false)]
+    {
+        let r = solve(&pressed(kind, formulation, finite));
+        let want = if finite { pressure * loss.exp() } else { pressure };
+        for e in &r.elements {
+            for (p, sheared) in e.points.iter().zip(&e.plastic_strain) {
+                assert!(p.stress[..3].iter().all(|s| (s / -want - 1.0).abs() < 1e-6), "{kind:?}: {:?} vs {want}", p.stress);
+                assert!(p.stress[3..].iter().all(|s| s.abs() < 1e-6 * want) && *sheared < 1e-6, "{kind:?}: {:?}, {sheared}", p.stress);
+            }
+        }
+    }
+    let err = solve_nonlinear(&pressed(ElementKind::Hex8, hybrid(), true).model, None, &Limits::default()).unwrap_err().to_string();
+    assert!(err.contains("hybrid") && err.contains("Cam-clay"), "{err}");
+}
+
+/// Clay under a mean pressure p and a shear stress q = ηp that rise together. The surface gives p_c = p + q²/(M²(p + p_t)) and so
+/// the loss of volume ln(p_c/p_c0)/θ, whatever the increments; the flow gives dε_q = (2q/M²)/(2p − p_c + p_t) dε_c, integrated
+/// here by Simpson's rule from the first yield. That strain's error is first order in the increment, so two solutions
+/// extrapolate it away.
+#[test]
+fn a_clay_pressed_and_sheared_follows_its_flow() {
+    let [slope, first, tensile, theta] = CLAY;
+    let square = slope * slope;
+    let (shear, bulk) = (CLAY_YOUNG / (2.0 * (1.0 + CLAY_NU)), CLAY_YOUNG / (3.0 * (1.0 - 2.0 * CLAY_NU)));
+    let last = 0.3;
+    for (kind, formulation, ratio) in [(ElementKind::Hex8, full(), 0.2), (ElementKind::Hex20, reduced(), 0.4)] {
+        let size = |p: f64| p + (ratio * p).powi(2) / (square * (p + tensile));
+        let (mut low, mut high) = (0.0, last);
+        for _ in 0..100 {
+            let mid = 0.5 * (low + high);
+            if size(mid) < first { low = mid } else { high = mid }
+        }
+        let rate = |p: f64| {
+            let grows = 1.0 + ratio * ratio / square * p * (p + 2.0 * tensile) / (p + tensile).powi(2);
+            grows / (size(p) * theta) * (2.0 * ratio * p / square) / (2.0 * p - size(p) + tensile)
+        };
+        let h = (last - low) / 1000.0;
+        let inner: f64 = (1..1000).map(|i| (if i % 2 == 1 { 4.0 } else { 2.0 }) * rate(low + f64::from(i) * h)).sum();
+        let sheared = h / 3.0 * (rate(low) + inner + rate(last));
+        let volume = (size(last) / first).ln() / theta + last / bulk;
+        let turned = sheared + ratio * last / (3.0 * shear);
+        let solved = |increments: f64| {
+            // Equal increments, for the extrapolation: at these ratios none takes the more than eight iterations that shrink the next.
+            let step = NonlinearStatic { initial_increment: 1.0 / increments, max_increment: 1.0 / increments, ..close(false) };
+            let mut g = clay_cube(kind, formulation, step);
+            for (name, k, share) in [("x1", 0, 1.0 + 2.0 * ratio / 3.0), ("y1", 1, 1.0 - ratio / 3.0), ("z1", 2, 1.0 - ratio / 3.0)] {
+                g.face_set(name, |x| near(x[k], 1.0));
+                g.load(name, Load::Pressure { set: name.into(), magnitude: share * last });
+            }
+            let r = solve(&g);
+            assert_eq!(r.nonlinear.as_ref().unwrap().increments.len(), increments as usize, "{kind:?}: the increments changed size");
+            let p = &r.elements[0].points[0];
+            for e in &r.elements {
+                assert!(e.points.iter().all(|o| (0..6).all(|k| (o.strain[k] - p.strain[k]).abs() < 1e-5)), "{kind:?}: {:?}", e.points);
+            }
+            [p.strain[0], p.strain[1], r.elements[0].plastic_strain[0]]
+        };
+        let (coarse, fine) = (solved(40.0), solved(80.0));
+        for got in [coarse, fine] {
+            assert!(((got[0] + 2.0 * got[1]) / -volume - 1.0).abs() < 1e-5, "{kind:?}: {got:?} vs {volume}");
+        }
+        let got: [f64; 3] = std::array::from_fn(|k| 2.0 * fine[k] - coarse[k]);
+        let want = [-volume / 3.0 - turned, -volume / 3.0 + 0.5 * turned, sheared];
+        for k in 0..3 {
+            assert!((got[k] - want[k]).abs() < 1e-3 * sheared, "{kind:?}, {k}: {got:?} vs {want:?}");
+        }
+        assert!((fine[2] / sheared - 1.0).abs() < 5e-3, "{kind:?}: {} vs {sheared}", fine[2]);
+    }
+}
+
 /// A Mohr–Coulomb block pressed and pulled gives way at 2c cos φ/(1 ∓ sin φ), on an edge of the pyramid. The flow
 /// of its two planes is shared by the free sides, each of which takes ½ (1 + sin ψ)/(1 − sin ψ) of the axial
 /// plastic strain when pressed, and −½ (1 − sin ψ)/(1 + sin ψ) when pulled. Without friction it is Tresca's 2c.

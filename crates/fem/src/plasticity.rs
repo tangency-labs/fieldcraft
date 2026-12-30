@@ -67,6 +67,7 @@
 use fieldcraft_model::{Damage, Elastic, Hardening, Plastic};
 
 use crate::chaboche::Chaboche;
+use crate::clay::CamClay;
 use crate::foam::{Foam, Measure};
 use crate::hill::Hill;
 use crate::material::von_mises;
@@ -118,6 +119,8 @@ pub enum Flow {
     Combined(Box<Chaboche>),
     /// Gurson's porous metal, for the implicit material point alone ([`crate::porous`]).
     Porous(Box<Porous>),
+    /// Modified Cam-clay, for the implicit material point alone ([`crate::clay`]).
+    Clay(CamClay),
 }
 
 /// A hypoelastic, possibly plastic, isotropic material.
@@ -178,7 +181,7 @@ pub struct ConeReturn {
     pub normal: [f64; 6],
     /// Whether the return ended at the apex.
     pub apex: bool,
-    /// A foam's or a porous metal's tangent: its factors of ℙ, n ⊗ n, I ⊗ I and n ⊗ I + I ⊗ n.
+    /// A foam's, a porous metal's or a clay's tangent: its factors of ℙ, n ⊗ n, I ⊗ I and n ⊗ I + I ⊗ n.
     pub foam: Option<[f64; 4]>,
 }
 
@@ -215,6 +218,8 @@ impl Flow {
             Flow::Foam(ref foam) => table(foam.points(), e),
             Flow::Porous(ref metal) => table(metal.points(), e),
             Flow::Pyramid(ref m) => (m.strength(), 0.0),
+            // Its size is a pressure, which follows the volume.
+            Flow::Clay(ref m) => (m.preconsolidation(0.0), 0.0),
             Flow::Cone { y0, h, .. } => (y0 + h * e, h),
             Flow::JohnsonCook { a, b, n, c, m, rate0, room, melt } => {
                 let hardening = a + b * libm::pow(e.max(0.0), n);
@@ -300,6 +305,10 @@ impl J2 {
                 Plastic::CrushableFoam { points, plastic_poisson } => {
                     Flow::Foam(Foam::new(*plastic_poisson, points.iter().map(|p| (p.strain, p.stress)).collect()))
                 }
+                Plastic::CamClay { critical_slope, preconsolidation, tensile_strength, compression_index, swelling_index, void_ratio } => {
+                    let hardening = (1.0 + void_ratio) / (compression_index - swelling_index);
+                    Flow::Clay(CamClay::new(*critical_slope, *preconsolidation, *tensile_strength, hardening))
+                }
                 Plastic::Gurson { points, initial_porosity, q1, q2, q3 } => Flow::Porous(Box::new(Porous::new(
                     *initial_porosity,
                     *q1,
@@ -333,15 +342,20 @@ impl J2 {
         matches!(self.flow, Some(Flow::JohnsonCook { .. }))
     }
 
-    /// Whether the yield stress depends on the pressure (Drucker–Prager, Mohr–Coulomb, a foam, a porous metal), so that the plastic flow
+    /// Whether the yield stress depends on the pressure (Drucker–Prager, Mohr–Coulomb, a foam, a porous metal, a clay), so that the plastic flow
     /// changes the volume and the response does not split into a deviator and a volume.
     pub fn is_pressure_dependent(&self) -> bool {
-        matches!(self.flow, Some(Flow::Cone { .. } | Flow::Pyramid(_) | Flow::Foam(_) | Flow::Porous(_)))
+        matches!(self.flow, Some(Flow::Cone { .. } | Flow::Pyramid(_) | Flow::Foam(_) | Flow::Porous(_) | Flow::Clay(_)))
     }
 
     /// A crushable foam's surface.
     pub fn foam(&self) -> Option<&Foam> {
         if let Some(Flow::Foam(f)) = &self.flow { Some(f) } else { None }
+    }
+
+    /// A Cam-clay's surface.
+    pub fn clay(&self) -> Option<&CamClay> {
+        if let Some(Flow::Clay(c)) = &self.flow { Some(c) } else { None }
     }
 
     /// A porous metal's surface.
@@ -575,7 +589,7 @@ impl J2 {
             // At no pressure; [`J2::cone_return`] is the cone's own return.
             Flow::Cone { h, .. } => (q - yield_now) / (g3 + h),
             // These have their own returns, and the hypoelastic update sees none of them here.
-            Flow::Hill(_) | Flow::Pyramid(_) | Flow::Foam(_) | Flow::Combined(_) | Flow::Porous(_) => 0.0,
+            Flow::Hill(_) | Flow::Pyramid(_) | Flow::Foam(_) | Flow::Combined(_) | Flow::Porous(_) | Flow::Clay(_) => 0.0,
             Flow::Table(points) => {
                 // Walk the segments from the current one: on a segment of slope h starting at
                 // (e_a, s_a), q − 3G Δ = s_a + h (e0 + Δ − e_a).

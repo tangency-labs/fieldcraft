@@ -445,7 +445,8 @@ impl<'m> Deck<'m> {
                         | Plastic::CrushableFoam { .. }
                         | Plastic::Hill { .. }
                         | Plastic::Chaboche { .. }
-                        | Plastic::Gurson { .. }),
+                        | Plastic::Gurson { .. }
+                        | Plastic::CamClay { .. }),
                     ) => {
                         self.problems.insert(format!(
                             "material `{name}`: {} (this writer writes von Mises plasticity with bilinear or tabulated hardening so far)",
@@ -1379,7 +1380,8 @@ fn plasticity(out: &mut String, name: &str, mid: u32, young: f64, plastic: &Plas
             | Plastic::CrushableFoam { .. }
             | Plastic::Hill { .. }
             | Plastic::Chaboche { .. }
-            | Plastic::Gurson { .. },
+            | Plastic::Gurson { .. }
+            | Plastic::CamClay { .. },
             _,
         ) => Err(Error::Model(fieldcraft_model::Error::Invalid(format!("material `{name}`: its plasticity was not planned for MATS1")))),
     }

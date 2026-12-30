@@ -583,7 +583,8 @@ fn check_expressible(model: &Model) -> Result<()> {
             | Plastic::MohrCoulomb { .. }
             | Plastic::CrushableFoam { .. }
             | Plastic::Hill { .. }
-            | Plastic::Gurson { .. }),
+            | Plastic::Gurson { .. }
+            | Plastic::CamClay { .. }),
         ) = &m.plastic
         {
             bad.insert(format!("material `{name}`: {} (this writer writes von Mises plasticity so far)", p.name()));
@@ -1545,7 +1546,8 @@ impl Deck {
             | Plastic::MohrCoulomb { .. }
             | Plastic::CrushableFoam { .. }
             | Plastic::Hill { .. }
-            | Plastic::Gurson { .. } => {
+            | Plastic::Gurson { .. }
+            | Plastic::CamClay { .. } => {
                 return Err(Error::Model(fieldcraft_model::Error::Invalid(format!("{} was not planned for the deck", p.name()))));
             }
         }

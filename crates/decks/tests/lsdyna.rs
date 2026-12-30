@@ -980,6 +980,16 @@ fn plasticity_is_written_as_plastic_materials() {
     };
     let Err(Error::Unsupported { what, .. }) = lsdyna::write(&with(porous, None)) else { panic!() };
     assert!(what.contains("Gurson"), "{what}");
+    let clay = fieldcraft_model::Plastic::CamClay {
+        critical_slope: 1.2,
+        preconsolidation: 0.1,
+        tensile_strength: 0.001,
+        compression_index: 0.2,
+        swelling_index: 0.05,
+        void_ratio: 1.0,
+    };
+    let Err(Error::Unsupported { what, .. }) = lsdyna::write(&with(clay, None)) else { panic!() };
+    assert!(what.contains("Cam-clay"), "{what}");
     let sheet = fieldcraft_model::Plastic::Hill {
         points: vec![fieldcraft_model::HardeningPoint { strain: 0.0, stress: 200.0 }],
         lankford: Some([1.8, 1.4, 2.2]),
