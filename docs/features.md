@@ -6,7 +6,7 @@ Every entry is a toolbar button. **Ready** entries run their command; **coming s
 shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,
 the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
-136 ready, 46 coming soon.
+138 ready, 44 coming soon.
 
 ## Geometry
 
@@ -196,7 +196,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Values | Reactions — Reaction force and moment sums per set | ready | `results.reactions` |
 | Values | Free Body — Free-body forces across a cut | coming soon (M9) |  |
 | Values | Difference — A nodal field of one result less that of another, node by node: load cases or frames | ready | `results.difference` |
-| Values | Max / Min — The largest and smallest values of a field, located | coming soon (M9) |  |
+| Values | Max / Min — The largest and smallest values of a field, located | ready | `results.extremes` |
 | Assess | Linearize — Membrane, bending and peak stresses along a path through a wall (ASME VIII-2 Annex 5-A) | ready | `results.linearize` |
 | Assess | Safety Factor — Safety factor against an allowable | coming soon (M9) |  |
 | Assess | Fatigue — Stress-life fatigue of a linear static step: life, damage and safety factor under a cycled load or a rainflow-counted history | ready | `results.fatigue`, `model.fatigue.set`, `model.fatigue.delete` |
@@ -216,7 +216,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Files | Import VTU — Open an external result grid or PVD time series and keep it with the model | ready | `results.import.vtu`, `results.external.view` |
 | Media | Save Image — Write the view as a PNG image | ready | `view.image.save` |
 | Media | Export Animation — Draw a saved render picture by picture into a video | ready | `results.export.animation`, `results.render.save`, `results.render.delete` |
-| Report | Report — A report of the model and its results | coming soon (M9) |  |
+| Report | Report — A report of the model and its results | ready | `results.report` |
 | Report | Compare Runs — Compare the results of two runs | coming soon (M9) |  |
 | Report | Results Library — Keep and reuse results | coming soon (M9) |  |
 

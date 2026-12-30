@@ -1027,7 +1027,7 @@ pub static CATALOGUE: &[Capability] = &[
     ready_more("results.reactions", "Reactions", Evaluate, "Values", "Reaction force and moment sums per set", &[]),
     soon("results.free_body", "Free Body", Evaluate, "Values", "M9", "Free-body forces across a cut"),
     ready("results.difference", "Difference", Evaluate, "Values", "A nodal field of one result less that of another, node by node: load cases or frames"),
-    soon("results.extremes", "Max / Min", Evaluate, "Values", "M9", "The largest and smallest values of a field, located"),
+    ready("results.extremes", "Max / Min", Evaluate, "Values", "The largest and smallest values of a field, located"),
     ready(
         "results.linearize",
         "Linearize",
@@ -1095,7 +1095,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Draw a saved render picture by picture into a video",
         &["results.render.save","results.render.delete"],
     ),
-    soon("results.report", "Report", Export, "Report", "M9", "A report of the model and its results"),
+    ready("results.report", "Report", Export, "Report", "A report of the model and its results"),
     soon("results.compare", "Compare Runs", Export, "Report", "M9", "Compare the results of two runs"),
     soon("results.library", "Results Library", Export, "Report", "M9", "Keep and reuse results"),
     // Renaming starts from a definition's item menu (Rename…); the search finds it here too.

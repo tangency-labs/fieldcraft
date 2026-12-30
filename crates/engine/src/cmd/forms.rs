@@ -4681,6 +4681,62 @@ pub const REACTIONS: &[Field] = &[
     int("frame", "Frame", 0, 1_000_000_000)
         .help("Nonlinear static steps: the frame (converged increment) whose reactions to sum; the final state when empty."),
 ];
+const EXTREMES_ALL_FRAMES: Field = choice("", "All frames", &[("all", "All frames")]).help("Scan every stored frame of the step.");
+const EXTREMES_FRAME_INDEX: Field = int("", "Frame index", 0, 1_000_000_000).help("Stored frame index, from 0.");
+pub const RESULTS_EXTREMES: &[Field] = &[
+    SOLVED,
+    choice("field", "Field", NODAL_FIELDS)
+        .help(
+            "Nodal field to locate extremes of; empty uses the step's default (von_mises for static, temperature for heat, displacement for modal and dynamic, amplitude for harmonic, magnetic_field for magnetostatic, electric_field for cavity).",
+        )
+        .hint("step default"),
+    reference("set", "Set", C::Set).help("Restrict the search to this named set's nodes; mutually exclusive with Body.").hint("whole model"),
+    reference("body", "Body", C::Body)
+        .help("Restrict the search to the nodes of this tagged geometry body; mutually exclusive with Set.")
+        .hint("whole model"),
+    name_or_value("frame", "Frame", &EXTREMES_ALL_FRAMES, &EXTREMES_FRAME_INDEX)
+        .help("Stored frame index from 0, or \"all\" to scan every stored frame; empty uses the final state.")
+        .hint("final state"),
+    int("mode", "Mode", 1, 1_000_000).help("Mode number from 1 for frequency, buckling and cavity steps; empty uses mode 1.").hint("1"),
+    int("top", "Top N", 1, super::extremes::MAX_TOP_EXTREMES as i64)
+        .help("Number of largest and smallest distinct locations to return (1 to 100); values above 1 add top_max and top_min lists.")
+        .def("1"),
+    positive("min_distance", "Minimum distance", D::Length)
+        .help("Optional spatial separation between reported top-N hotspots; nodes closer than this distance to an already-selected hotspot are suppressed.")
+        .hint("none"),
+];
+const REPORT_FIELD_CHOICE: Field = choice("", "Field", NODAL_FIELDS).help("Nodal contour field to include in the per-step extremes tables.");
+const REPORT_IMAGE_PATH: Field = path("", "Image file", false).help("Path to a PNG image file to include in the report.");
+const REPORT_IMAGE_OBJECT: &[Field] = &[
+    path("path", "Image file", false).help("Path to a PNG image file to include in the report.").req(),
+    text("caption", "Caption").help("Optional figure caption shown under the image (up to 256 bytes, no control characters)."),
+];
+const REPORT_IMAGE: Field = name_or("", "Image", &REPORT_IMAGE_PATH, "Image with caption", REPORT_IMAGE_OBJECT)
+    .help("PNG image file path, or an object with path and optional caption.");
+pub const RESULTS_REPORT: &[Field] = &[
+    path("path", "File", true).help("Output report path (.md, .html, .htm or .json).").req(),
+    choice("format", "Format", &[("markdown", "Markdown (.md)"), ("html", "Self-contained HTML5 (.html)"), ("json", "JSON (.json)")])
+        .help("Report format; when empty, inferred from the output file extension.")
+        .hint("inferred from path"),
+    references("steps", "Steps", C::SolvedStep)
+        .help("Solved steps to include, in order; when empty, every current solved step in model order is included.")
+        .hint("every current solved step"),
+    text("title", "Title")
+        .help("Optional report title (up to 256 bytes, no control characters); empty uses a deterministic default from the model.")
+        .hint("model name or Engineering Report"),
+    list("fields", "Fields", &REPORT_FIELD_CHOICE, super::report::MAX_REPORT_FIELDS)
+        .help("Optional nodal fields to summarize per step; empty selects each step's primary fields.")
+        .hint("step defaults"),
+    references("sets", "Sets", C::Set)
+        .help("Optional named sets for reaction sums and per-set field extremes; empty uses each static step's boundary-condition sets for reactions and global extremes.")
+        .hint("BC sets / whole model"),
+    int("top", "Top N", 1, super::report::MAX_REPORT_TOP as i64)
+        .help("Number of largest and smallest distinct locations per field (1 to 20).")
+        .def("1"),
+    list("images", "Images", &REPORT_IMAGE, super::report::MAX_REPORT_IMAGES)
+        .help("Optional PNG images (up to 16) to embed in HTML or link from Markdown, each as a file path or a path with caption.")
+        .hint("none"),
+];
 
 #[cfg(test)]
 mod tests {

@@ -13,6 +13,8 @@
 - [Contact loading and unloading](recipes/contact-load-unload.md)
 - [Path plots](path-plots.md)
 - [Stress linearisation](stress-linearisation.md)
+- [Field extremes](field-extremes.md)
+- [Engineering reports](report.md)
 - [FieldCraft in the browser](web.md)
 - [Updates](updates.md)
 - [Crash reports](crash-reports.md)

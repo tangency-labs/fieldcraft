@@ -282,6 +282,8 @@ pub const BACKGROUND: &[&str] = &[
     "geometry.export.step",
     "geometry.partition",
     "results.path",
+    "results.extremes",
+    "results.report",
 ];
 
 /// Most entries the recent-files list keeps, and the longest path it keeps.
@@ -1021,7 +1023,7 @@ pub(crate) fn off_thread(name: String, work: impl FnOnce() + Send + 'static) {
 type Work = Box<dyn FnOnce() + Send>;
 
 /// What a background job sends back: the command's reply and what it made, or why it failed.
-type Finished = Result<(Value, Product), String>;
+type Finished = Result<(Value, Product), crate::Failure>;
 
 /// What a successful background job hands the window.
 enum Product {
@@ -1073,7 +1075,17 @@ fn spawn(
             let mut s = session;
             let watched = progress.clone();
             #[allow(clippy::disallowed_methods, reason = "the job's worker thread")]
-            let r = fieldcraft_model::progress::scoped(Some(progress), || s.execute(command, &params)).map_err(|e| e.to_string());
+            let r = fieldcraft_model::progress::scoped(Some(progress), || s.execute(command, &params)).map_err(|e| {
+                let message = e.to_string();
+                let refused = match e {
+                    fieldcraft_engine::EngineError::Param(p) => {
+                        let shown = p.for_form();
+                        Some((p.path, shown))
+                    }
+                    _ => None,
+                };
+                crate::Failure { message, refused }
+            });
             // A command that only reads the model does not return a whole session: the copy is dropped here, on the worker,
             // not in a frame.
             let r = r.map(|v| match command {
@@ -1737,7 +1749,7 @@ impl ModelApp {
         let Some(l) = self.loading.take() else { return false };
         let reply = match &outcome {
             Some(Ok((v, _))) => json!({"ok": true, "result": v}),
-            Some(Err(e)) => json!({"ok": false, "error": e}),
+            Some(Err(e)) => json!({"ok": false, "error": e.message}),
             None => json!({"ok": false, "error": format!("{}: stopped unexpectedly", l.title)}),
         };
         // Another result's fields took the place of a chosen contour's before it could be drawn: they are calculated
@@ -1793,8 +1805,8 @@ impl ModelApp {
                     _ => self.take_opened(opened),
                 }
             }
-            Some(Err(e)) => {
-                let e = self.in_words(&e);
+            Some(Err(crate::Failure { message, refused })) => {
+                let e = self.in_words(&message);
                 if l.command == CONTOUR {
                     self.drop_contour(l.automatic, &l.params);
                 }
@@ -1803,6 +1815,7 @@ impl ModelApp {
                 self.record(l.command, crate::command_label(l.command), e.clone(), crate::components::Tone::Error, crate::study::Follow::Nothing);
                 if let Some(d) = self.dialog.as_mut().filter(|d| l.form == Some((d.command, d.opening))) {
                     d.error = Some(e);
+                    d.refused = refused;
                 }
             }
             None => {
@@ -1887,12 +1900,15 @@ impl ModelApp {
         }
         // A reply that needs the user's attention (Line Mesh's crossings, unjoined ends, skipped
         // curves) shows whole in the context panel, as when it runs on the window's thread.
-        if crate::message::keeps_report(o.command, &o.reply) {
+        // So does a rich `results.extremes` reply; it stays out of `keeps_report` so a clean query
+        // is not coloured as a warning.
+        let query_keeps = o.command == "results.extremes" && crate::reply::sentence(o.command, &o.reply).is_none() && crate::reply::is_rich(&o.reply);
+        if crate::message::keeps_report(o.command, &o.reply) || query_keeps {
             crate::context::opened(self, crate::context::Opened::Reply);
             self.reply = Some(crate::reply::Reply {
                 command: o.command.into(),
                 label: crate::command_label(o.command).into(),
-                params: json!({}),
+                params: if query_keeps { o.params.clone() } else { json!({}) },
                 value: o.reply.clone(),
                 can_rerun: false,
             });
@@ -4235,5 +4251,29 @@ pub(crate) mod tests {
         app.run("file.save_as", json!({"path": path})).unwrap();
         assert!(path.exists() && app.picker.is_none());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Running Max / Min from its form runs it in the background and keeps the rich reply in the
+    /// context panel without marking a clean query as a warning.
+    #[test]
+    fn a_background_results_extremes_form_opens_its_reply_in_the_panel() {
+        let mut app = ModelApp::new(crate::results::tests::solved_cantilever());
+        let params = json!({"step": "Load", "field": "von_mises", "top": 3});
+        app.start("results.extremes").unwrap();
+        assert_eq!(app.dialog.as_ref().map(|d| d.command), Some("results.extremes"));
+        app.dialog.as_mut().unwrap().text = params.to_string();
+        app.submit_dialog();
+        assert_eq!(app.busy(), Some("Max / Min"), "Max / Min runs off the window thread");
+        app.wait_loaded();
+        assert!(app.dialog.is_none(), "the form closes when it succeeded: {:?}", app.status);
+        let status = app.status.as_ref().expect("status set");
+        assert!(!status.error && !status.warning, "a clean Max / Min reply is not a warning: {status:?}");
+        let reply = app.reply.as_ref().expect("Max / Min reply opens in the context panel");
+        assert_eq!(reply.command, "results.extremes");
+        assert!(reply.value["max"]["value"].is_number() && reply.value["min"]["value"].is_number(), "{}", reply.value);
+        assert_eq!(reply.value["top_max"].as_array().map(Vec::len), Some(3), "{}", reply.value);
+        assert_eq!(reply.value["top_min"].as_array().map(Vec::len), Some(3), "{}", reply.value);
+        assert!(!reply.can_rerun);
+        assert_eq!(reply.params, params);
     }
 }
