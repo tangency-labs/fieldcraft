@@ -542,10 +542,8 @@ transcribed.
   node turns past 162° (0.9 π), where the vector is no longer continuous. A 2D model keeps the sum
   of the increments about Z, which is exact.
 - Mass scaling does not scale gravity and centrifugal loads (see Mass scaling).
-- Contact on 2D continuum models and 3D shells is refused (contact acts on `hex8` and `tet4`
-  faces): a named surface that holds shell faces is refused, and a general contact without a surface
-  takes the exterior faces of the solid elements only, so the shells of a mixed model are left out of
-  it. 2D rigid walls, edge pressures (`Load::Pressure` on planar edges), `Symmetry`, and
+- Contact on 2D continuum models is refused (contact acts on `hex8` and `tet4` faces and on `tri3`
+  and `quad4` shells). 2D rigid walls, edge pressures (`Load::Pressure` on planar edges), `Symmetry`, and
   `Frictionless` BCs require in-plane (`z = 0`) normals and zero out-of-plane (`Uz`, `Rx`, `Ry`)
   motion.
 - Orthotropic materials are refused on nodal-pressure tet4, beams, and shells, and with plasticity,

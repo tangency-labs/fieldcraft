@@ -152,7 +152,7 @@ pub struct ElementState {
     /// Stiffness-form hourglass generalized forces Q_α (one-point hexahedra, and slot 0 for
     /// one-point quadrilaterals).
     pub hourglass: [[f64; 3]; 4],
-    /// Current thickness of a 2D plane element (1.0 for 3D solids and trusses).
+    /// Current thickness of a 2D plane element or a shell (1.0 for 3D solids and trusses).
     pub thickness: f64,
     /// Work of the stress on the element (its internal energy, hourglass apart).
     pub energy: f64,
@@ -1810,6 +1810,9 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
                 };
                 let resp = res?;
                 let history = state.shell_histories.get(s.shell_index).and_then(Option::as_ref);
+                if let (Some(history), Some(es)) = (history, state.elements.get_mut(s.index)) {
+                    es.thickness = history.section.stretch * s.shell.shell().section().thickness;
+                }
                 if let (Some(history), Some(es)) = (history, state.elements.get_mut(s.index))
                     && let Some(failure) = shell_state(es, history)
                 {

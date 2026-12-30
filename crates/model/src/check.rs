@@ -678,20 +678,23 @@ impl Model {
             }
         }
 
-        // Contacts: their surfaces are element faces of solids, or edges of 2D elements.
+        // Contacts: their surfaces are element faces of solids or shells, or edges of 2D elements.
         for (name, c) in &self.contacts {
             for set in c.surfaces.sets() {
                 let faces = &set_of(set).faces;
-                let solid = |f: &crate::ElementFace| self.elements.get(&f.element).is_some_and(|e| e.kind.dimension() == 3);
+                let taken = |f: &crate::ElementFace| {
+                    let dimension = self.elements.get(&f.element).map_or(0, |e| e.kind.dimension());
+                    dimension == 3 || (dimension == 2 && !resolved.planar.contains_key(&f.element))
+                };
                 if faces.is_empty() && resolved.planar_edges(set).is_empty() {
                     d.error(
                         format!("contact `{name}`"),
                         format!("set `{set}` has no element faces (a contact surface is a set of faces, or of 2D element edges)"),
                     );
-                } else if !faces.iter().all(solid) {
+                } else if !faces.iter().all(taken) {
                     d.error(
                         format!("contact `{name}`"),
-                        format!("set `{set}` has faces of elements that are not solids (contact acts on the faces of solid elements so far)"),
+                        format!("set `{set}` has faces of elements that are neither solids nor shells (a 2D model's contact acts on element edges)"),
                     );
                 }
             }

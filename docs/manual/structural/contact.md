@@ -50,7 +50,7 @@ contact and offer a one-click button to perform this conversion.
 |---|---|---|---|
 | `name` | text | required | Unique; at most 1000 contacts per model. |
 | `main`, `secondary` | face sets | required (pair) | Two different surfaces. In nonlinear static steps `secondary` is the non-mortar side. |
-| `surface` | face set | every exterior face of the solids (2D: every exterior edge) | General contact: every face against every other face of the surface (self contact). |
+| `surface` | face set | every exterior face of the solids, with both sides of the shells in explicit dynamics (2D: every exterior edge) | General contact: every face against every other face of the surface (self contact). |
 | `friction.static` | 0 to 10 | 0 (frictionless) | Static coefficient μ_s. |
 | `friction.kinetic` | 0 to 10 | the static one | Kinetic coefficient μ_k; a different value needs a decay. |
 | `friction.decay` | 0 to 10¹⁵ s/m | 0 | Decay d of μ = μ_k + (μ_s − μ_k) e^{−d γ̇} with the slip rate γ̇. |
@@ -188,6 +188,17 @@ the analysis is refused, as the contact says.
 **Energy.** Contact forces enter the equations of motion like external forces; their work (the
 penalty energy stored plus what friction dissipates) is integrated by the trapezoidal rule into
 the energy balance, and friction dissipation in contact and on rigid walls is reported apart.
+
+**Shells** (`tri3`, `quad4`) touch with their sides, half the current thickness from the middle
+surface: each side is a face of its own, the shell's face moved along its normal, and a section's
+`offset` moves both. Face 1 is the side the element's normal points to and face 2 the other. A pair
+takes the sides its surfaces name; general contact takes both sides of every shell, whichever the
+surface names. What presses on a side goes to the shell's nodes. A normal force has no moment about
+them, because the side lies over its nodes along the normal; the moment of friction at half a
+thickness is left out. The two sides of one sheet never meet (a side lies a whole thickness behind
+the other, and the depth limit is half of one). A node's stiffness counts the area of both sides,
+which can be pressed at once, and it rubs on each separately, so a sheet drawn between two tools
+feels both. A plastic shell that thins touches later (its thickness is followed).
 
 ### Nonlinear static: mortar, augmented Lagrangian
 
@@ -494,6 +505,12 @@ Nonlinear static, oracle cases:
 | `nl-hertz-cylinder-hex20` / `-tet10` (curved quadratic faces, half the divisions) | theory: Hertz line contact | peak pressure p₀; contact force; gap at x = 0.42 (inside b); pressure and separation at x = 0.72 (outside b) | 0.14 % / 1.7 %; 0.024 % / 0.023 %; < 10⁻⁷; 0; 4.5 % / 21 % | 2 % / 3 %; 0.2 %; 10⁻⁵ abs.; 1 abs.; 10 % / 25 % |
 | `nl-friction-sliding-blocks` | theory: Coulomb slip | tangential over normal force (μ = 0.2); balance with the reaction; slipping nodes | −10⁻⁶; < 10⁻⁶; 9 of 9 | 0.1 %; 10⁻⁶ rel.; exact |
 
+Shells, in `crates/explicit/tests/shell_contact.rs`: equal plates with non-matching meshes and nodes
+at the middle, top or bottom of their sections touch within two increments of when their sides meet
+and exchange their velocities within 1 %; a plate slides to a stop on a solid at v₀²/(2μg) within
+3 %; a block resting on a sheet that is pulled from under it is dragged by μF, its own side's friction
+alone, within 3 %; a bending strip moves bit for bit as without contact.
+
 Tests in `crates/solver/tests/contact.rs`: the contact patch test on non-matching hex8, tet4 and
 (plane strain, axisymmetric) quad4 meshes, to 10⁻⁹ with small sliding and 10⁻⁴ with finite sliding,
 where the gaps the augmentation leaves enter through their geometric terms, and on hex20 and tet10
@@ -531,8 +548,13 @@ folds onto itself (heavy suite).
   not implemented).
 - Explicit self contact is face against face: two edges that cross without either touching the
   inside of a face (edge-to-edge contact) are not caught, and a node that slides off the edge of a
-  surface into a sharp re-entrant corner may be caught late. It acts on hex8 and tet4 faces;
-  explicit dynamics has no shells or beams yet.
+  surface into a sharp re-entrant corner may be caught late. It acts on hex8 and tet4 faces and on
+  tri3 and quad4 shells; beams have no contact.
+- The sides of a shell are its flat faces moved along their own normals: where a surface folds, the
+  sides of neighbouring elements leave a small wedge on the outside and overlap on the inside, and
+  the free edge of a sheet touches nothing by itself. A node of a shell that starts deeper than half
+  the other shell's thickness counts as having passed through: leave the middle surfaces of two
+  sheets the sum of their half thicknesses apart. Nonlinear static contact takes no shells.
 - One penalty per contact, from the lightest node per area of its whole surface: general contact
   on every exterior face of a model that joins very different materials or element sizes gets
   the penalty its lightest part allows, and its stiff parts sink further into each other. Name

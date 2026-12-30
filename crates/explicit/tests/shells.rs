@@ -792,7 +792,7 @@ fn explicit_shell_refusals_and_warnings() {
     };
 
     // Quad4 shell refusals: Full integration, incompatible_modes, hybrid, orthotropic,
-    // hyperelastic, contact, products of inertia.
+    // hyperelastic, products of inertia.
     let mut m = build_plate(1, 1, 1.0, 1.0, ElementKind::Quad4);
     let iso = Material { elastic: Some(Elastic::Isotropic { young: YOUNG, poisson: POISSON }), density: Some(DENSITY), ..Material::default() };
     m.add_material("Mat", iso.clone()).unwrap();
@@ -877,22 +877,6 @@ fn explicit_shell_refusals_and_warnings() {
         let mut mm = m.clone();
         mm.replace_material("Mat", mat).unwrap();
         expect_not_supported(label, &mm, needle);
-    }
-
-    // Contact on shell faces refused.
-    {
-        let mut mc = m.clone();
-        mc.add_contact(
-            "self",
-            Contact {
-                surfaces: ContactSurfaces::General { surface: Some("top".into()) },
-                friction: Friction::NONE,
-                penalty_scale: 1.0,
-                initial_penetration: InitialPenetration::Adjust,
-            },
-        )
-        .unwrap();
-        expect_invalid("shell_contact", &mc, "contact acts on the faces of solid elements");
     }
 
     // Products of inertia on a shell node are refused (a diagonal anisotropic inertia is taken, as on beam nodes).
