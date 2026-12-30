@@ -628,6 +628,28 @@ impl Shell {
         Ok(diag)
     }
 
+    /// The nodes' own spin about the normal: of the nodal displacements and rotations `u` (global,
+    /// 6 per node), only the part of each node's rotation about the element's normal that the
+    /// membrane's in-plane rotation at the centre, ω = ½ (v,x − u,y), does not explain. Shell
+    /// theory knows no such motion (see the module's notes on the drilling rotation); it is zero
+    /// for every rigid motion.
+    pub fn drilling_spin(&self, u: &[f64]) -> Result<Vec<f64>> {
+        if u.len() != self.size() {
+            return Err(Error::Invalid(format!("{} values for a shell element with {} degrees of freedom", u.len(), self.size())));
+        }
+        let mut spin = rotate_to_local(u, &self.axes);
+        let (r, s) = if self.kind == ElementKind::Tri3 { (1.0 / 3.0, 1.0 / 3.0) } else { (0.0, 0.0) };
+        let (b, m) = self.operator(&self.tying()?, r, s)?;
+        // The operator's last row is θ_z − ω at the centre; θ_z there is the nodes' interpolated.
+        let mismatch: f64 = b[8].iter().zip(&spin).map(|(x, y)| x * y).sum();
+        let turn: f64 = m.n.iter().zip(spin.as_chunks::<6>().0).map(|(n, node)| n * node[5]).sum();
+        for node in spin.as_chunks_mut::<6>().0 {
+            node[..5].fill(0.0);
+            node[5] += mismatch - turn;
+        }
+        Ok(rotate_to_global(&spin, &self.axes))
+    }
+
     /// Consistent nodal forces and moments (global) of a uniform force per volume b: the
     /// consistent mass of unit density times the uniform nodal translation b.
     pub fn body_force(&self, b: [f64; 3]) -> Result<Vec<f64>> {
@@ -1452,6 +1474,29 @@ mod tests {
                 assert!(stress.forces.iter().flatten().all(|v| v.abs() < 1e-9 * young * thickness), "rigid {m}: {:?}", stress.forces);
             }
         }
+    }
+
+    #[test]
+    fn the_drilling_spin_is_the_rotation_the_membrane_does_not_follow() {
+        let section = ShellSection::new(0.5, 0.25, &STEEL).unwrap();
+        // A warped quadrilateral and a triangle, neither in a coordinate plane.
+        let quad = [[0.0, 0.0, 0.0], [2.0, 0.1, 0.4], [2.3, 1.7, 1.1], [0.2, 1.5, 0.5]];
+        for (kind, xyz) in [(ElementKind::Quad4, &quad[..]), (ElementKind::Tri3, &quad[..3])] {
+            let shell = Shell::new(kind, xyz, section).unwrap();
+            for m in 0..6 {
+                let spin = shell.drilling_spin(&rigid(xyz, m)).unwrap();
+                assert!(spin.iter().all(|v| v.abs() < 1e-12), "{kind:?} rigid motion {m}: {spin:?}");
+            }
+            // The nodes turned about the normal and about an edge direction, nothing moved: only
+            // the turn about the normal is left.
+            let [e1, _, e3] = shell.axes();
+            let u: Vec<f64> = xyz.iter().flat_map(|_| [0.0, 0.0, 0.0, e3[0] + e1[0], e3[1] + e1[1], e3[2] + e1[2]]).collect();
+            let expected: Vec<f64> = xyz.iter().flat_map(|_| [0.0, 0.0, 0.0, e3[0], e3[1], e3[2]]).collect();
+            let spin = shell.drilling_spin(&u).unwrap();
+            let warp = if kind == ElementKind::Tri3 { 1e-12 } else { 0.2 };
+            assert!(spin.iter().zip(&expected).all(|(a, b)| (a - b).abs() < warp), "{kind:?}: {spin:?} against {expected:?}");
+        }
+        assert!(Shell::new(ElementKind::Tri3, &quad[..3], section).unwrap().drilling_spin(&[0.0; 3]).is_err());
     }
 
     #[test]
