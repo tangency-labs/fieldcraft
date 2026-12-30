@@ -56,6 +56,7 @@ pub(super) fn display<T>(sampled: &Sampled<T>) -> Result<DisplayMesh> {
                 feature: true,
                 wire: false,
                 shared: false,
+                outline: true,
             });
         }
     }

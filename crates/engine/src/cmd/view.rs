@@ -341,7 +341,7 @@ mod tests {
         let plane = fieldcraft_render::section::Plane::new(mid, fieldcraft_render::Vec3::new(1.0, 0.0, 0.0)).unwrap();
         let caps = |s: &Session, d: &fieldcraft_render::DisplayMesh| {
             let mut scene = build(d, Style::ShadedEdges, Show { geometry: false, ..Show::DEFAULT }, &p);
-            crate::view::cut_scene(&mut scene, s, d, Show { geometry: false, ..Show::DEFAULT }, &plane, None, &p);
+            crate::view::cut_scene(&mut scene, s, d, Show { geometry: false, ..Show::DEFAULT }, &plane, None, &p, Style::ShadedEdges);
             scene.tris.len()
         };
         assert_eq!(caps(&s, &wire), 0);

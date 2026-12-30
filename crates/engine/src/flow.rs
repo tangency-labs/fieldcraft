@@ -573,9 +573,9 @@ pub struct FlowColors<'a> {
 }
 
 /// Draw `plot` into `scene`, which holds the model as drawn: its faces beside the fluid
-/// coloured by the field (when the surface is shown), then the slice and the streamlines.
-pub fn draw(plot: &FlowPlot, scene: &mut Scene, colors: &FlowColors) {
-    if let Some(c) = &plot.contour {
+/// coloured by the field (when `fills` and the surface are shown), then the slice and the streamlines.
+pub fn draw(plot: &FlowPlot, scene: &mut Scene, colors: &FlowColors, fills: bool) {
+    if fills && let Some(c) = &plot.contour {
         let color = |band: Option<u32>| band.map_or(colors.plain, |k| bands_color(colors.stops, colors.over, &c.bands, k));
         if plot.surface && c.field == Field::WallHeatFlux {
             // Only tagged geometry triangles can receive wall heat. A structural mesh or
@@ -1350,7 +1350,7 @@ pub(crate) mod tests {
         let p = plot(&view, &result, &TraceCache::default()).unwrap();
         let mut scene = Scene::default();
         let colors = FlowColors { stops: &[Rgb(0, 0, 255), Rgb(255, 0, 0)], over: Rgb(255, 255, 255), plain: Rgb(7, 7, 7) };
-        draw(&p, &mut scene, &colors);
+        draw(&p, &mut scene, &colors, true);
         assert!(!scene.tris.is_empty());
         assert!(!scene.lines.is_empty());
         assert!(scene.lines.iter().all(|l| l.color != colors.plain));
@@ -1430,7 +1430,7 @@ pub(crate) mod tests {
         let mut scene = Scene { tris: vec![tri(5.0), tri(500.0)], ..Scene::default() };
         let stops = [Rgb(0, 0, 255), Rgb(255, 0, 0)];
         let colors = FlowColors { stops: &stops, over: Rgb(9, 9, 9), plain: Rgb(7, 7, 7) };
-        draw(&p, &mut scene, &colors);
+        draw(&p, &mut scene, &colors, true);
         assert!(scene.tris.iter().any(|t| t.color == Rgb(1, 2, 3)), "the face off the grid keeps its colour");
         let coloured = scene.tris.iter().filter(|t| t.color != Rgb(1, 2, 3)).count();
         assert!(coloured > slice.tris.len(), "the slice and the block's face are coloured");
@@ -1440,7 +1440,7 @@ pub(crate) mod tests {
         view.contour = Some(Field::Pressure);
         let p = plot(&view, &result, &traced).unwrap();
         let mut scene = Scene::default();
-        draw(&p, &mut scene, &colors);
+        draw(&p, &mut scene, &colors, true);
         assert!(scene.lines.iter().all(|l| l.color == colors.plain));
         view.contour = None;
         let p = plot(&view, &result, &traced).unwrap();
