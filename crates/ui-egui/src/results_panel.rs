@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 use crate::ModelApp;
-use crate::results::{Plot, components, count, number, number_in, with_unit};
+use crate::results::{Plot, components, count, legend_number, legend_number_spaced, number, number_in, with_unit};
 use crate::shell::LegendAnchor;
 use crate::theme::Tokens;
 use fieldcraft_render::contour::min_max;
@@ -193,10 +193,26 @@ fn deformation(plot: &Plot) -> String {
 }
 
 /// The contour's Max and Min lines.
+/// A field extreme `v` as the legend writes it: with the levels' own precision when the legend
+/// spans the field (so "Max" reads like the top level), with the field's when a clamp leaves the
+/// extremes beyond the levels.
+fn extreme_text(l: &crate::results::Contour, v: f64) -> String {
+    let field_scale = l.max.1.abs().max(l.min.1.abs());
+    let spacing = (l.bands.max - l.bands.min).abs() / l.bands.count.max(1) as f64;
+    // A clamp leaves the extremes beyond the levels, and a range set far wider than the field
+    // puts the whole field inside one band: either way the levels' decimals would round the
+    // extremes away (0.4 of a 0 … 100,000 legend read 0), so they take the field's.
+    if l.bands.over || l.bands.clipped_below || (l.max.1 - l.min.1).abs() < spacing {
+        return legend_number(v, field_scale);
+    }
+    let shown = l.bands.min.abs().max(l.bands.max.abs());
+    let scale = if shown > 0.0 && shown.is_finite() { shown } else { field_scale };
+    legend_number_spaced(v, scale, spacing)
+}
+
 fn extreme_lines(plot: &Plot) -> Option<[(String, u32); 2]> {
     let l = plot.contour.as_ref()?;
     let unit = l.field.unit(&plot.result, &plot.units);
-    let scale = l.max.1.abs().max(l.min.1.abs());
     let at = |node: u32| match plot.extreme_position(node).filter(|_| plot.is_fluid()) {
         Some(p) => {
             let at = fieldcraft_engine::results::shown_all(Quantity::Length, [p.x, p.y, p.z], &plot.units);
@@ -204,7 +220,7 @@ fn extreme_lines(plot: &Plot) -> Option<[(String, u32); 2]> {
         }
         None => format!("at node {node}"),
     };
-    let line = |what: &str, (node, v): (u32, f64)| (format!("{what} {} {}", with_unit(number_in(v, scale), unit.as_deref()), at(node)), node);
+    let line = |what: &str, (node, v): (u32, f64)| (format!("{what} {} {}", with_unit(extreme_text(l, v), unit.as_deref()), at(node)), node);
     Some([line("Max", l.max), line("Min", l.min)])
 }
 
@@ -267,8 +283,11 @@ fn legend_layout(plot: &Plot, painter: &egui::Painter, view: Rect, rect: Rect, a
         lines.push((format!("Flow not drawn: {error}"), t.warm));
     }
     if let Some(l) = plot.contour.as_ref().filter(|_| plot.view.range_min.is_some() || plot.view.range_max.is_some()) {
-        let scale = l.max.1.abs().max(l.min.1.abs());
-        lines.push((format!("Legend clamped to {} … {}", number_in(l.bands.min, scale), number_in(l.bands.max, scale)), t.warm));
+        // The clamp's own range sets its decimals: 0 … 0.1 on a field up to 1000 stays readable.
+        let scale = l.bands.min.abs().max(l.bands.max.abs());
+        let spacing = (l.bands.max - l.bands.min).abs() / l.bands.count.max(1) as f64;
+        let text = |v: f64| legend_number_spaced(v, scale, spacing);
+        lines.push((format!("Legend clamped to {} … {}", text(l.bands.min), text(l.bands.max)), t.warm));
     }
     if let Some((lo, hi)) = plot.contour.as_ref().and_then(|l| l.wall) {
         let scale = lo.abs().max(hi.abs());
@@ -334,8 +353,15 @@ fn legend(plot: &Plot, painter: &egui::Painter, layout: Legend, t: &Tokens) -> V
     let (Some(l), Some(extremes)) = (&plot.contour, extreme_lines(plot)) else { return Vec::new() };
     y += 6.0;
     let stops = t.contour_stops();
-    // Round-off among the levels (a range from -1e-15 to 3) reads as 0.
-    let scale = l.max.1.abs().max(l.min.1.abs());
+    // Round-off among the levels (a range from -1e-15 to 3) reads as 0. The levels are written
+    // to the decimals of the range shown (a clamped legend's own), the field's true extremes
+    // beyond a clamp (the over and under bands' ends) to those of the field.
+    let field_scale = l.max.1.abs().max(l.min.1.abs());
+    let shown = l.bands.min.abs().max(l.bands.max.abs());
+    let scale = if shown > 0.0 && shown.is_finite() { shown } else { field_scale };
+    // And enough decimals that two neighbouring levels never read the same.
+    let spacing = (l.bands.max - l.bands.min).abs() / l.bands.count.max(1) as f64;
+    let level_text = |v: f64| legend_number_spaced(v, scale, spacing);
     // High values on top, each band's lower boundary written beside its swatch's bottom edge;
     // over a clamped maximum, the "over" band runs up to the field's true maximum.
     let rows = swatches(&l.bands);
@@ -346,9 +372,10 @@ fn legend(plot: &Plot, painter: &egui::Painter, layout: Legend, t: &Tokens) -> V
     // The values are right-aligned on their widest, so their decimal points line up.
     let highest = if l.bands.over { l.max.1 } else { l.bands.level(l.bands.count) };
     let value_w = (0..=l.bands.count)
-        .map(|k| l.bands.level(k))
-        .chain([highest])
-        .map(|v| painter.layout_no_wrap(number_in(v, scale), font.clone(), t.overlay_text).size().x)
+        .map(|k| level_text(l.bands.level(k)))
+        .chain([if l.bands.over { legend_number(highest, field_scale) } else { level_text(highest) }])
+        .chain(l.bands.under_band().map(|_| legend_number(l.min.1, field_scale)))
+        .map(|text| painter.layout_no_wrap(text, font.clone(), t.overlay_text).size().x)
         .fold(0.0_f32, f32::max);
     // The under band is the bottom row; the rows above it are the bands in order.
     let under = l.bands.under_band();
@@ -364,15 +391,15 @@ fn legend(plot: &Plot, painter: &egui::Painter, layout: Legend, t: &Tokens) -> V
         let c = fieldcraft_render::contour::bands_color(&stops, over, &l.bands, k);
         painter.rect_filled(r, 0.0, Color32::from_rgb(c.0, c.1, c.2));
         if top_row {
-            let top = if l.bands.is_over(k) { l.max.1 } else { l.bands.level(k + 1) };
-            painter.text(pos2(r.right() + 6.0 + value_w, r.top()), Align2::RIGHT_CENTER, number_in(top, scale), font.clone(), t.overlay_text);
+            let top = if l.bands.is_over(k) { legend_number(l.max.1, field_scale) } else { level_text(l.bands.level(k + 1)) };
+            painter.text(pos2(r.right() + 6.0 + value_w, r.top()), Align2::RIGHT_CENTER, top, font.clone(), t.overlay_text);
         }
         // Keep both end values and leave a readable gap between the remaining tick labels.
         // The selected contour bands and their colours never change when the window shrinks.
         let bottom_row = row == 0;
         if bottom_row || (r.bottom() - last_label >= SWATCH.y && swatch_bottom - r.bottom() >= SWATCH.y) {
-            let level = if l.bands.is_under(k) { l.min.1 } else { l.bands.level(k) };
-            painter.text(pos2(r.right() + 6.0 + value_w, r.bottom()), Align2::RIGHT_CENTER, number_in(level, scale), font.clone(), t.overlay_text);
+            let level = if l.bands.is_under(k) { legend_number(l.min.1, field_scale) } else { level_text(l.bands.level(k)) };
+            painter.text(pos2(r.right() + 6.0 + value_w, r.bottom()), Align2::RIGHT_CENTER, level, font.clone(), t.overlay_text);
             last_label = r.bottom();
         }
         y = r.bottom();
@@ -449,7 +476,6 @@ fn markers(app: &ModelApp, plot: &Plot, painter: &egui::Painter, rect: Rect, leg
     let mut placed = Vec::new();
     let Some(l) = &plot.contour else { return placed };
     let unit = l.field.unit(&plot.result, &plot.units);
-    let scale = l.max.1.abs().max(l.min.1.abs());
     let (high, low) = (t.contour[4], t.contour[0]);
     // The Min label keeps off the Max label when the two cells are close on screen.
     for (what, (node, v), color) in [("Max", l.max, high), ("Min", l.min, low)] {
@@ -458,7 +484,7 @@ fn markers(app: &ModelApp, plot: &Plot, painter: &egui::Painter, rect: Rect, leg
             continue;
         }
         painter.circle(at, 5.0, color, Stroke::new(2.0, t.overlay_text));
-        let text = format!("{what} {}", with_unit(number_in(v, scale), unit.as_deref()));
+        let text = format!("{what} {}", with_unit(extreme_text(l, v), unit.as_deref()));
         placed.extend(label_beside(painter, at, text, rect, legend, &placed, t));
     }
     placed
@@ -2171,6 +2197,73 @@ mod tests {
         for r in &rights {
             assert!((r - rights[0]).abs() <= 0.5, "the values end at different x: {rights:?}");
         }
+    }
+
+    /// On a legend that spans the field, the Max and Min lines read like its top and bottom levels.
+    #[test]
+    fn max_and_min_lines_read_like_the_end_levels() {
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        app.run("file.sample", json!({"name": "cantilever"})).unwrap();
+        app.run("solve.run", json!({})).unwrap();
+        app.run("results.contour", json!({"field": "von_mises", "bands": 5})).unwrap();
+        let plot = app.plot().unwrap();
+        let l = plot.contour.as_ref().unwrap();
+        let top = crate::results::legend_number_spaced(l.bands.max, l.bands.max.abs().max(l.bands.min.abs()), (l.bands.max - l.bands.min) / 5.0);
+        let lines = extreme_lines(&plot).unwrap();
+        assert!(lines[0].0.starts_with(&format!("Max {top} ")), "{:?} against the top level {top}", lines[0].0);
+        // A legend that starts above the field's minimum (clipped below, nothing over its top)
+        // leaves the extremes beyond its levels: they take the field's decimals, not the levels'.
+        let peak = l.max.1;
+        app.run("results.contour", json!({"field": "von_mises", "bands": 5, "range": {"min": peak * 0.5, "max": peak * 2.0}})).unwrap();
+        let plot = app.plot().unwrap();
+        let l = plot.contour.as_ref().unwrap();
+        assert!(l.bands.clipped_below && !l.bands.over, "{:?}", l.bands);
+        let lines = extreme_lines(&plot).unwrap();
+        let want = crate::results::legend_number(l.max.1, l.max.1.abs().max(l.min.1.abs()));
+        assert!(lines[0].0.starts_with(&format!("Max {want} ")), "{:?} against the field's {want}", lines[0].0);
+        // A range far wider than the field, nothing clipped: the peak is not rounded to 0.
+        app.run("results.contour", json!({"field": "von_mises", "bands": 5, "range": {"min": 0, "max": peak * 1e6}})).unwrap();
+        let plot = app.plot().unwrap();
+        let l = plot.contour.as_ref().unwrap();
+        assert!(!l.bands.clipped_below && !l.bands.over, "{:?}", l.bands);
+        let lines = extreme_lines(&plot).unwrap();
+        let want = crate::results::legend_number(l.max.1, l.max.1.abs().max(l.min.1.abs()));
+        assert!(want != "0" && lines[0].0.starts_with(&format!("Max {want} ")), "{:?} against the field's {want}", lines[0].0);
+    }
+
+    /// A legend clamped far below the field's peak keeps its levels apart: they take the decimals
+    /// of the range shown, not of the peak beyond it.
+    #[test]
+    fn a_clamped_legend_keeps_its_levels_apart() {
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        app.run("file.sample", json!({"name": "cantilever"})).unwrap();
+        app.run("solve.run", json!({})).unwrap();
+        app.run("results.contour", json!({"field": "von_mises", "bands": 5, "range": {"min": 0, "max": 0.1}})).unwrap();
+        let plot = app.plot().unwrap();
+        let peak = plot.contour.as_ref().unwrap().max.1;
+        assert!(peak > 10.0, "the field runs far past the clamp: {peak}");
+        let ctx = egui::Context::default();
+        let t = Tokens::get(true);
+        let view = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0));
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let painter = ui.painter_at(view);
+            legend(&plot, &painter, legend_layout(&plot, &painter, view, view, &[], LegendAnchor::default(), &t), &t);
+        });
+        out.textures_delta.clear();
+        let mut values: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(text) if text.galley.text().replace(',', "").parse::<f64>().is_ok() => Some(text.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        // The five bands' six levels, and the field's maximum on the over band.
+        assert!(values.len() >= 7, "{values:?}");
+        let all = values.len();
+        values.sort();
+        values.dedup();
+        assert_eq!(values.len(), all, "two levels read the same: {values:?}");
     }
 
     /// The results controls, Path Plot and command replies draw with the kit's rows, tables,
