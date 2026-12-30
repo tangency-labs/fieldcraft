@@ -1366,6 +1366,13 @@ faces, so a region need not be sweepable between two parallel faces.
 Triangles of a target size on the faces of surface bodies (midsurface models), conforming where
 faces and bodies share an edge.
 
+- **Stitching and joining sheets** (`fieldcraft-geometry::stitch`, before the remesh): boundary
+  edges matched under a tolerance, an edge that matches part of another split at its points:
+  G. Barequet, M. Sharir, *Filling gaps in the boundary of a polyhedron*, CAGD 12(2):207–229,
+  1995; G. Barequet, S. Kumar, *Repairing CAD models*, Proc. IEEE Visualization 1997, 363–370.
+  `join_sheets` applies the split step alone to a midsurface's sheets meeting three at an edge,
+  each split kept only where a static error-bound filter (Shewchuk 1997, A0) certifies both halves.
+
 - **Incremental isotropic remeshing**: split edges longer than 4/3 of the target, collapse those
   shorter than 4/5 (unless the collapse makes an edge longer than 4/3), flip towards valence 6
   (4 on a boundary), tangential relaxation, projection back onto the surface: M. Botsch,
