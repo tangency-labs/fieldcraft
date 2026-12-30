@@ -399,8 +399,13 @@ fn plan<'a>(model: &'a Model, r: &Resolved) -> Result<Plan<'a>> {
                 Load::Pressure { set, .. } => {
                     segment_sets.insert(set.as_str());
                 }
-                Load::Centrifugal { .. } => {
-                    refused.insert(format!("load `{l}`: a centrifugal load (not written to LS-DYNA decks yet)"));
+                Load::Centrifugal { angular_acceleration, .. } => {
+                    let detail = if angular_acceleration.is_some_and(|a| a != 0.0) {
+                        "a centrifugal load with angular acceleration"
+                    } else {
+                        "a centrifugal load"
+                    };
+                    refused.insert(format!("load `{l}`: {detail} (not written to LS-DYNA decks yet)"));
                 }
                 Load::Gravity { set, .. } => {
                     gravity_sets.insert(set.as_deref());

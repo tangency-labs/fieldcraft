@@ -1630,7 +1630,7 @@ impl Model {
             | Load::CurrentDensity { .. }
             | Load::Temperature { .. }
             | Load::TemperatureField { .. } => true,
-            Load::Centrifugal { point, axis, .. } => {
+            Load::Centrifugal { angular_acceleration, point, axis, .. } => {
                 let ok = if extent == Some(Extent::Revolved) {
                     axis[0] == 0.0 && axis[2] == 0.0 && point[0] == 0.0 && point[2] == 0.0
                 } else {
@@ -1640,6 +1640,12 @@ impl Model {
                     d.error(
                         subject,
                         "in a 2D model a rotation is about the Y axis (axisymmetric: through x = 0, z = 0) or about an axis along Z (plane models)",
+                    );
+                }
+                if extent == Some(Extent::Revolved) && !twist && angular_acceleration.is_some_and(|a| a != 0.0) {
+                    d.error(
+                        subject,
+                        "angular acceleration on a centrifugal load in an axisymmetric model needs a twisted section (otherwise there is no hoop degree of freedom)",
                     );
                 }
                 true

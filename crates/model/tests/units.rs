@@ -164,6 +164,9 @@ fn angles_and_ratios_are_kept_apart() {
     assert!(close(Q::AngularVelocity.parse("60 rpm", &mm).unwrap(), std::f64::consts::TAU));
     assert!(close(Q::AngularVelocity.parse("180 deg/s", &mm).unwrap(), std::f64::consts::PI));
     assert!(matches!(Q::AngularVelocity.parse("1 Hz", &mm), Err(UnitError::WrongKind { .. })));
+    assert!(close(Q::AngularAcceleration.parse("180 deg/s²", &mm).unwrap(), std::f64::consts::PI));
+    assert!(close(Q::AngularAcceleration.parse("1 rad/ms²", &mm).unwrap(), 1e6));
+    assert!(matches!(Q::AngularAcceleration.parse("1 1/s²", &mm), Err(UnitError::WrongKind { .. })));
     assert!(matches!(Q::Frequency.parse("1 rad/s", &mm), Err(UnitError::WrongKind { .. })));
     assert!(close(Q::RotationalStiffness.parse("2 N·m/rad", &mm).unwrap(), 2.0));
     assert!(close(Q::RotationalStiffness.parse("2", &mm).unwrap(), 2e-3)); // N·mm/rad

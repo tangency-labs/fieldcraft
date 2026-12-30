@@ -1363,3 +1363,153 @@ fn structural_models_that_cannot_be_solved_are_errors() {
     let err = solve_static(&b.model, None, &Limits::default()).unwrap_err();
     assert!(err.to_string().contains("rotations"), "{err}");
 }
+
+/// Hollow shell disk clamped at hub R₀, free at outer radius R, thickness h, under angular
+/// acceleration α: hub torque ½ π ρ h (R⁴ − R₀⁴) α and membrane shear ρ α (R⁴ − r⁴)/(4 r²).
+#[test]
+fn shell_hollow_disk_under_angular_acceleration_matches_closed_form() {
+    let (r0, r_out, h, rho, young, nu, alpha) = (1.0f64, 3.0f64, 0.2, 7.8e-9, 210e3, 0.3, 120.0);
+    let (nt, nr) = (96usize, 8usize);
+    let mut b = Build::new(Elastic::Isotropic { young, poisson: nu }, rho, Procedure::Static {});
+    let node_id = |ir: usize, it: usize| (1 + ir + (nr + 1) * (it % nt)) as u32;
+    for it in 0..nt {
+        let th = std::f64::consts::TAU * (it as f64) / (nt as f64);
+        for ir in 0..=nr {
+            let rad = r0 + (r_out - r0) * (ir as f64) / (nr as f64);
+            b.node(node_id(ir, it), [rad * th.cos(), rad * th.sin(), 0.0]);
+        }
+    }
+    let mut quads = Vec::new();
+    let mut hub = Vec::new();
+    for it in 0..nt {
+        hub.push(node_id(0, it));
+        for ir in 0..nr {
+            quads.push(b.element(ElementKind::Quad4, vec![node_id(ir, it), node_id(ir + 1, it), node_id(ir + 1, it + 1), node_id(ir, it + 1)]));
+        }
+    }
+    b.section("disk", quads, SectionKind::Shell { thickness: h, offset: 0.0, points: 5 });
+    b.hold_nodes("hub", [Some(0.0); 6], hub.clone());
+    b.load(
+        "euler",
+        Load::Centrifugal { angular_velocity: 0.0, angular_acceleration: Some(alpha), point: [0.0; 3], axis: [0.0, 0.0, 1.0], set: None },
+    );
+    let r = b.solve();
+    let want_torque = 0.5 * std::f64::consts::PI * rho * h * (r_out.powi(4) - r0.powi(4)) * alpha;
+    let torque: f64 = hub
+        .iter()
+        .map(|l| {
+            let x = b.model.node(*l).unwrap().xyz;
+            let react = r.reaction[at(&r, *l)];
+            x[0] * react[1] - x[1] * react[0]
+        })
+        .sum();
+    assert!(rel(torque, want_torque) < 5e-3, "shell torque {torque} vs {want_torque}");
+    let peak_tau = rho * alpha * (r_out.powi(4) - r0.powi(4)) / (4.0 * r0 * r0);
+    // Element centroid membrane stress at each radial ring matches ρ α (R⁴ − r⁴)/(4 r²).
+    for ir in 0..nr {
+        let elem_idx = ir;
+        let el = b.model.element(elem_idx as u32 + 1).unwrap();
+        let mid = [0, 1].map(|k| el.nodes.iter().map(|n| b.model.node(*n).unwrap().xyz[k]).sum::<f64>() / 4.0);
+        let rad = mid[0].hypot(mid[1]);
+        let (c, s) = (mid[0] / rad, mid[1] / rad);
+        let st = &r.shells[elem_idx].stress.middle;
+        let avg = [0, 1, 3].map(|k| st.iter().map(|v| v[k]).sum::<f64>() / 4.0);
+        let tau_rt = (avg[1] - avg[0]) * s * c + avg[2] * (c * c - s * s);
+        let want_tau = rho * alpha * (r_out.powi(4) - rad.powi(4)) / (4.0 * rad * rad);
+        assert!((tau_rt.abs() - want_tau).abs() < 2e-2 * peak_tau, "ir={ir}: {} vs {want_tau}", tau_rt.abs());
+    }
+}
+
+/// Spinning beam pinned on the rotation axis at angular velocity ω, with and without a tip point
+/// mass: axial force ½ ρ A ω² (L² − x²) (+ m ω² L) and tip displacement ρ ω² L³ / (3 E) (+ m ω² L² / E A).
+#[test]
+fn spinning_beam_and_tip_mass_match_closed_form() {
+    let (l, young, rho, omega, tip_mass) = (10.0f64, 210e3, 7.8e-9, 100.0, 5.0e-5);
+    let profile = BeamProfile::Rectangle { width: 0.4, height: 0.6 };
+    let area = profile.properties(0.3).area;
+    for (quadratic, elems) in [(false, 4usize), (true, 2usize)] {
+        for with_mass in [false, true] {
+            let mut b = Build::new(Elastic::Isotropic { young, poisson: 0.3 }, rho, Procedure::Static {});
+            let steps = if quadratic { 2 * elems } else { elems };
+            for i in 0..=steps {
+                b.node(i as u32 + 1, [l * (i as f64) / (steps as f64), 0.0, 0.0]);
+            }
+            let mut ids = Vec::new();
+            for e in 0..elems {
+                let nodes =
+                    if quadratic { vec![(2 * e + 1) as u32, (2 * e + 3) as u32, (2 * e + 2) as u32] } else { vec![(e + 1) as u32, (e + 2) as u32] };
+                ids.push(b.element(if quadratic { ElementKind::Beam3 } else { ElementKind::Beam2 }, nodes));
+            }
+            b.section("beam", ids, SectionKind::Beam { profile, orientation: [0.0, 1.0, 0.0] });
+            b.hold_nodes("root", [Some(0.0); 6], vec![1]);
+            let tip_node = (steps + 1) as u32;
+            let m_tip = if with_mass { tip_mass } else { 0.0 };
+            if with_mass {
+                b.model.add_set("tip", Set { nodes: vec![tip_node], ..Set::default() }).unwrap();
+                b.model
+                    .add_mass(
+                        "tip",
+                        PointMass { target: Target::Set("tip".into()), mass: Some(fieldcraft_model::Mass::Isotropic(tip_mass)), inertia: None },
+                    )
+                    .unwrap();
+            }
+            b.load(
+                "spin",
+                Load::Centrifugal { angular_velocity: omega, angular_acceleration: None, point: [0.0; 3], axis: [0.0, 0.0, 1.0], set: None },
+            );
+            let r = b.solve();
+            let want_u = rho * omega * omega * l.powi(3) / (3.0 * young) + m_tip * omega * omega * l * l / (young * area);
+            let want_rx = -(0.5 * rho * area * omega * omega * l * l + m_tip * omega * omega * l);
+            let got_u = r.displacement[at(&r, tip_node)][0];
+            let got_rx = r.reaction[at(&r, 1)][0];
+            assert!(rel(got_u, want_u) < 1e-11, "q={quadratic} m={with_mass}: {got_u} vs {want_u}");
+            assert!(rel(got_rx, want_rx) < 1e-11, "q={quadratic} m={with_mass}: {got_rx} vs {want_rx}");
+            let want_root_n = 0.5 * rho * area * omega * omega * l * l + m_tip * omega * omega * l;
+            let want_end_n = m_tip * omega * omega * l;
+            assert!(rel(r.beams[0].forces.ends[0][0], want_root_n) < 1e-10, "{:?}", r.beams[0].forces.ends);
+            let last_end_n = r.beams.last().unwrap().forces.ends[1][0];
+            if with_mass {
+                assert!(rel(last_end_n, want_end_n) < 1e-10, "{last_end_n} vs {want_end_n}");
+            } else {
+                assert!(last_end_n.abs() < 1e-12 * want_root_n, "{last_end_n}");
+            }
+        }
+    }
+}
+
+/// A shaft clamped at x = 0 under angular acceleration α about its own X axis carries rotary
+/// inertia torque ρ (I_y + I_z) L α at the root and twists by ρ (I_y + I_z) L² α / (2 G J) at the tip.
+#[test]
+fn beam_under_axial_angular_acceleration_twists_by_rotary_inertia() {
+    let (l, young, nu, rho, alpha) = (6.0, 210e3, 0.3, 7.8e-9, 250.0);
+    let profile = BeamProfile::Circle { radius: 0.25 };
+    let prop = profile.properties(nu);
+    let shear = young / (2.0 * (1.0 + nu));
+    let j_p = prop.iy + prop.iz;
+    for (quadratic, elems) in [(false, 4usize), (true, 2usize)] {
+        let mut b = Build::new(Elastic::Isotropic { young, poisson: nu }, rho, Procedure::Static {});
+        let steps = if quadratic { 2 * elems } else { elems };
+        for i in 0..=steps {
+            b.node(i as u32 + 1, [l * (i as f64) / (steps as f64), 0.0, 0.0]);
+        }
+        let mut ids = Vec::new();
+        for e in 0..elems {
+            let nodes =
+                if quadratic { vec![(2 * e + 1) as u32, (2 * e + 3) as u32, (2 * e + 2) as u32] } else { vec![(e + 1) as u32, (e + 2) as u32] };
+            ids.push(b.element(if quadratic { ElementKind::Beam3 } else { ElementKind::Beam2 }, nodes));
+        }
+        b.section("shaft", ids, SectionKind::Beam { profile, orientation: [0.0, 1.0, 0.0] });
+        b.hold_nodes("root", [Some(0.0); 6], vec![1]);
+        b.load(
+            "twist",
+            Load::Centrifugal { angular_velocity: 0.0, angular_acceleration: Some(alpha), point: [0.0; 3], axis: [1.0, 0.0, 0.0], set: None },
+        );
+        let r = b.solve();
+        let tip_node = (steps + 1) as u32;
+        let want_rx_moment = rho * j_p * l * alpha;
+        let want_tip_twist = -rho * j_p * l * l * alpha / (2.0 * shear * prop.torsion);
+        assert!(rel(r.reaction_moment[at(&r, 1)][0], want_rx_moment) < 1e-11, "{:?}", r.reaction_moment[at(&r, 1)]);
+        assert!(rel(r.rotation[at(&r, tip_node)][0], want_tip_twist) < 1e-11, "{:?}", r.rotation[at(&r, tip_node)]);
+        assert!(rel(r.beams[0].forces.ends[0][3], -want_rx_moment) < 1e-11, "{:?}", r.beams[0].forces.ends);
+    }
+}
