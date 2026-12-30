@@ -1014,7 +1014,7 @@ pub static CATALOGUE: &[Capability] = &[
         "A fluid step's velocity, pressure or temperature on slices and obstacles, speed or temperature along streamlines, and signed wall heat per area",
         &[],
     ),
-    soon("results.particles", "Particle Traces", View, "Flow", "M12", "Particles carried by a flow"),
+    ready("results.particles", "Particle Traces", View, "Flow", "Tracers, dust and droplets carried by a fluid step, and where they end").short("Particles"),
     ready("results.xy", "XY Plot", Graphs, "Plots", "Plot a quantity against the load factor, time or mode").short("XY"),
     ready("results.path", "Path Plot", Graphs, "Plots", "Interpolate a solid nodal field along a reference-coordinate path, with CSV export").short("Path"),
     ready("solve.history", "Result Histories", Graphs, "Plots", "Time histories of a solved explicit step: energies, momentum, constraint and contact forces"),

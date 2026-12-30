@@ -4729,6 +4729,37 @@ pub const STREAMLINES: &[Field] = &[
     flag("return_points", "List points").help("Reply with every line's points and the speed at them.").def("false"),
     FLUID_FRAME,
 ];
+pub const PARTICLES: &[Field] = &[
+    SOLVED,
+    flag("show", "Show").help("Draw the particles.").def("true"),
+    above_zero("diameter", "Diameter", D::Length).help("Diameter of the spheres carried; empty: massless tracers.").hint("massless tracers"),
+    above_zero("density", "Density", D::Density)
+        .help("Density of the spheres; needed with a diameter. Quartz dust ≈ 2650 kg/m³, water ≈ 1000 kg/m³."),
+    above_zero("fluid_density", "Fluid density", D::Density).help("Density of the fluid around the spheres.").hint("as solved"),
+    above_zero("fluid_viscosity", "Fluid viscosity", D::Viscosity)
+        .help("Dynamic viscosity of the fluid around the spheres; needed for a shear-dependent fluid.")
+        .hint("the step's material"),
+    xyz("gravity", "Gravity", D::Acceleration).help("Gravity on the spheres; zeros for none.").hint("standard gravity along −z"),
+    xyz("velocity", "Release velocity", D::Velocity).help("The spheres' velocity at their release.").hint("the fluid's"),
+    flag("unsteady", "Through the frames")
+        .help("Follow the saved frames in time, instead of holding the shown frame still. Animate the step to see the particles move.")
+        .def("false"),
+    num("start", "Release time", D::Time)
+        .help("When the particles are released, on the frames' clock (through the frames only).")
+        .hint("the first frame"),
+    above_zero("duration", "Duration", D::Time).help("The longest a particle is followed.").hint("until it ends"),
+    int("count", "Count", 1, 2000).help("Particles on the inlet face, or along the seed line.").def("64"),
+    int("max_steps", "Max steps", 1, 100_000).help("Most steps of about half a cell each particle takes.").def("4000"),
+    points("seeds", "Seeds", D::Length, 2000).help("The points particles are released from; the inlet face when empty."),
+    group(
+        "line",
+        "Seed line",
+        &[xyz("from", "From", D::Length).help("The seed line's first end."), xyz("to", "To", D::Length).help("The seed line's last end.")],
+    )
+    .help("Release `count` particles evenly along a line instead of the inlet face."),
+    flag("return_points", "List points").help("Reply with every path's points, times and speeds.").def("false"),
+    FLUID_FRAME,
+];
 pub const EXPORT_CSV: &[Field] = &[
     choice("what", "Export", &[("reactions", "Reaction sums"), ("probe", "Probed nodes or cells"), ("forces", "Fluid forces (finite volume)")])
         .help("What to write.")

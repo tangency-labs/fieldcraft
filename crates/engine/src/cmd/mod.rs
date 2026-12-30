@@ -344,6 +344,7 @@ pub static ALL: &[CommandSpec] = &[
     results::SLICE,
     results::SURFACE,
     results::STREAMLINES,
+    results::PARTICLES,
     results::REACTIONS,
     fluid_measure::MEASURE,
     fluid_exchanger::ENERGY,

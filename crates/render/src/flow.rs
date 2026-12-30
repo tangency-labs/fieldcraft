@@ -332,7 +332,7 @@ pub struct Streamline {
 
 /// The velocity at `p` interpolated trilinearly between the cell centres (solid cells at rest);
 /// `None` outside the grid.
-fn velocity_at(grid: &CellGrid, velocity: &[[f32; 3]], solid: &[bool], p: Vec3) -> Option<Vec3> {
+pub fn velocity_at(grid: &CellGrid, velocity: &[[f32; 3]], solid: &[bool], p: Vec3) -> Option<Vec3> {
     let st = grid.stencil(p, 0.0)?;
     let mut u = Vec3::ZERO;
     for (ijk, w) in corners(&st) {

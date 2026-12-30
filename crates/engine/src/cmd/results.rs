@@ -5,7 +5,10 @@
 use crate::schema::ProblemKind;
 use serde_json::{Value, json};
 
+use fieldcraft_model::BoxFace;
+
 use super::{fluid_forces, opt, xyz};
+use crate::flow::particles::{DRAG_LAW_END, End, ParticleView, Path, Sphere};
 use crate::flow::{Axis, FlowView, MAX_STREAMLINE_STEPS, MAX_STREAMLINES, Oblique, SliceView, StreamlineView, symmetry_position};
 use crate::requirement::Requirement;
 use crate::results::{Field, Kind, MAX_BANDS, MIN_BANDS, ResultsView};
@@ -119,6 +122,16 @@ pub const STREAMLINES: CommandSpec = CommandSpec {
     kind: CommandKind::Session,
     requires: &[Requirement::Result, Requirement::FlowResult],
     run: streamlines,
+};
+
+pub const PARTICLES: CommandSpec = CommandSpec {
+    id: "results.particles",
+    label: "Particle Traces",
+    params: r#"{"step": "Flow", "show": true, "diameter"?: 0.05, "density"?: 2.5e-9, "fluid_density"?, "fluid_viscosity"?, "gravity"?: [0, 0, -9810], "velocity"?: [x, y, z], "unsteady": false, "start"?: 0, "duration"?: 2, "count": 64, "max_steps": 4000, "seeds": [[x, y, z], …], "line": {"from": [x, y, z], "to": [x, y, z]}, "return_points": false, "frame": 10} — the paths of particles carried by a lattice fluid step: massless tracers, or with `diameter` and `density` small spheres moved by drag (Schiller–Naumann), weight less buoyancy, and the fluid's acceleration with their added mass; one-way, without lift, Brownian motion or turbulent dispersion. `fluid_density` and `fluid_viscosity` default to the solved density and the step's Newtonian material, `gravity` to standard gravity along −z, `velocity` (at the release) to the fluid's. Through the shown frame held still, or with `unsteady` through the saved frames in time from `start` (default the first frame), drawn up to the frame shown, so results.animate moves them. Released from `seeds`, along `line` or on the inlet face as results.streamlines (1 to 2000, default 64), each at most `max_steps` steps of about half a cell (default 4000) and `duration`, 2 000 000 points in all. Every call sets all of these afresh; `show: false` hides them. Replies with the view and `traced`: the particles, their points, the seeds and how many started none, how they `ended` (at an open face, a closed face, an obstacle, still, out of time, at the step cap or the point budget, lost), the `faces` they ended on, a sphere's `relaxation_time` and largest `reynolds` number; with `return_points`, `paths`: each one's points, times since its release, speeds and `end`"#,
+    form: Some(super::forms::PARTICLES),
+    kind: CommandKind::Session,
+    requires: &[Requirement::Result, Requirement::FluidResult],
+    run: particles,
 };
 
 pub const VIEW_SAVE: CommandSpec = CommandSpec {
@@ -545,7 +558,7 @@ fn fv_slice(s: &mut Session, p: &Value, step: &str, r: &crate::StepResult, f: &f
         return Err(EngineError::Params(format!("the cells of step `{step}` are no longer in the model; solve it again")));
     }
     let flow = s.results_view.as_ref().filter(|v| v.step == step).and_then(|v| v.flow.clone());
-    let flow = flow.unwrap_or(FlowView { slice: None, surface: false, streamlines: None });
+    let flow = flow.unwrap_or(FlowView { slice: None, surface: false, streamlines: None, particles: None });
     let shown = flow.slice.clone();
     let slice = if origin.is_some() || normal.is_some() {
         let kept = shown.as_ref().and_then(|s| s.oblique);
@@ -740,7 +753,7 @@ fn fv_streamlines(
     let last = f.frames.len().saturating_sub(1) as u64;
     let frame = whole(p, "frame", 0..=last)?.and_then(|k| usize::try_from(k).ok());
     let v = view_of(s, step)?;
-    let mut flow = v.flow.clone().unwrap_or(FlowView { slice: None, surface: false, streamlines: None });
+    let mut flow = v.flow.clone().unwrap_or(FlowView { slice: None, surface: false, streamlines: None, particles: None });
     flow.streamlines = streamline_settings(flow.streamlines.take(), args);
     if frame.is_some() {
         v.frame = frame;
@@ -755,6 +768,173 @@ fn fv_streamlines(
         out["traced"] = traced_report(&lines, seeds, sl.max_steps, list);
     }
     Ok(out)
+}
+
+fn particles(s: &mut Session, p: &Value) -> Result<Value> {
+    let (step, r) = fluid_step(s, p)?;
+    let Kind::Fluid(f) = r.kind() else { return Err(EngineError::Params(format!("step `{step}` is not a lattice fluid step"))) };
+    let list = opt::<bool>(p, "return_points")?.unwrap_or(false);
+    let frame = fluid_frame(f, p)?;
+    let asked = streamline_args(p)?;
+    let settings = if asked.show { Some(particle_settings(s, f, p, asked)?) } else { None };
+    let v = view_of(s, &step)?;
+    let mut flow = FlowView::of(v, f).into_owned();
+    flow.particles = settings.clone();
+    if frame.is_some() {
+        v.frame = frame;
+    }
+    let pick = v.pick();
+    v.flow = Some(flow);
+    let mut out = s.results_report();
+    if let Some(view) = settings {
+        // Followed once: the plot drawn after this reply takes the same paths from the session.
+        let k = crate::flow::frame_index(f, pick)?;
+        let (seeds, paths) = s.traced.follow(&r, k, &view)?;
+        out["traced"] = followed_report(f, &view, seeds, &paths, list);
+    }
+    Ok(out)
+}
+
+/// A number above zero, when given.
+fn above_zero(p: &Value, key: &str) -> Result<Option<f64>> {
+    match opt::<f64>(p, key)? {
+        Some(x) if !(x.is_finite() && x > 0.0) => Err(EngineError::param(key, ProblemKind::NotPositive)),
+        x => Ok(x),
+    }
+}
+
+/// A vector of finite components, when given.
+fn finite_vector(p: &Value, key: &str) -> Result<Option<[f64; 3]>> {
+    match p.get(key).filter(|v| !v.is_null()) {
+        None => Ok(None),
+        Some(v) => seed_point(v).map(Some).ok_or_else(|| EngineError::param(key, ProblemKind::NotAVector { len: 3 })),
+    }
+}
+
+/// The settings a particles command asks for; `a` holds the ones it shares with the streamlines.
+fn particle_settings(s: &Session, f: &fieldcraft_lbm::FluidResult, p: &Value, a: StreamlineArgs) -> Result<ParticleView> {
+    let sphere = sphere(s, f, p)?;
+    let velocity = finite_vector(p, "velocity")?;
+    if velocity.is_some() && sphere.is_none() {
+        return Err(EngineError::invalid("velocity", "is a sphere's: give its `diameter` and `density` (a tracer moves as the fluid)"));
+    }
+    let unsteady = opt::<bool>(p, "unsteady")?.unwrap_or(false);
+    let (first, last) = (f.frames.first().map_or(0.0, |k| k.time), f.frames.last().map_or(0.0, |k| k.time));
+    let start = opt::<f64>(p, "start")?;
+    if start.is_some() && !unsteady {
+        return Err(EngineError::invalid("start", "is a time of the saved frames: set `unsteady` to go through them"));
+    }
+    if unsteady && !(first < last) {
+        return Err(EngineError::invalid("unsteady", "needs a result with at least two frames"));
+    }
+    let start = start.unwrap_or(first);
+    if unsteady && !(start >= first && start < last) {
+        return Err(EngineError::invalid("start", "must lie from the first saved frame to before the last one"));
+    }
+    let duration = above_zero(p, "duration")?;
+    let shared = streamline_settings(None, a).unwrap_or_default();
+    let start = if unsteady { start } else { 0.0 };
+    Ok(ParticleView { sphere, velocity, unsteady, start, duration, count: shared.count, max_steps: shared.max_steps, seeds: shared.seeds })
+}
+
+/// The sphere a particles command describes, `None` for a massless tracer.
+fn sphere(s: &Session, f: &fieldcraft_lbm::FluidResult, p: &Value) -> Result<Option<Sphere>> {
+    let (diameter, density) = (above_zero(p, "diameter")?, above_zero(p, "density")?);
+    let (fluid_density, fluid_viscosity) = (above_zero(p, "fluid_density")?, above_zero(p, "fluid_viscosity")?);
+    let gravity = finite_vector(p, "gravity")?;
+    let Some(diameter) = diameter else {
+        let given = ["density", "fluid_density", "fluid_viscosity", "gravity"].into_iter().find(|k| p.get(*k).is_some_and(|v| !v.is_null()));
+        return match given {
+            Some(key) => Err(EngineError::invalid(key, "is for spheres: give their `diameter` too (a tracer has no size or weight)")),
+            None => Ok(None),
+        };
+    };
+    let density = density.ok_or_else(|| EngineError::param("density", ProblemKind::Required))?;
+    if f.surface.is_some() {
+        return Err(EngineError::invalid("diameter", "not supported yet with a free surface: only tracers follow it"));
+    }
+    let fluid_density = fluid_density
+        .or(f.port_properties.map(|m| m.density).filter(|d| d.is_finite() && *d > 0.0))
+        .ok_or_else(|| EngineError::invalid("fluid_density", "is not kept in this result: give it"))?;
+    let material = || {
+        let domain = s.model.step(&f.step)?.procedure.fluid_domain()?;
+        s.model.material(&s.model.fluid_domain(domain)?.material)?.fluid.as_ref()?.newtonian()
+    };
+    let fluid_viscosity = fluid_viscosity.or_else(material).ok_or_else(|| {
+        EngineError::invalid("fluid_viscosity", "is not one number in the model (no such step, or a shear-dependent fluid): give it")
+    })?;
+    let gravity = gravity.unwrap_or([0.0, 0.0, -fieldcraft_model::units::STANDARD_GRAVITY]);
+    let sphere = Sphere { diameter, density, fluid_density, fluid_viscosity, gravity };
+    if !sphere.relaxation_time().is_normal() {
+        return Err(EngineError::invalid("diameter", "gives, with the densities and the viscosity, no usable relaxation time"));
+    }
+    Ok(Some(sphere))
+}
+
+/// The `traced` part of a particles reply.
+fn followed_report(f: &fieldcraft_lbm::FluidResult, view: &ParticleView, seeds: usize, paths: &[Path], list: bool) -> Value {
+    use fieldcraft_render::flow::MAX_STREAMLINE_POINTS;
+    let open = |face: BoxFace| BoxFace::ALL.iter().zip(f.open_faces).any(|(b, open)| *b == face && open);
+    let end = |path: &Path| match path.end {
+        End::Face(face) if open(face) => "open_face",
+        End::Face(_) => "closed_face",
+        End::Obstacle => "obstacle",
+        End::Still => "still",
+        End::Time => "time",
+        End::StepCap => "step_cap",
+        End::Budget => "budget",
+        End::Lost => "lost",
+    };
+    let count = |why: &str| paths.iter().filter(|q| end(q) == why).count();
+    let points: usize = paths.iter().map(|q| q.points.len()).sum();
+    let mut warnings = Vec::new();
+    if count("step_cap") > 0 {
+        warnings.push(format!("{} of {} particles were cut short at {} steps (raise `max_steps`)", count("step_cap"), paths.len(), view.max_steps));
+    }
+    if count("budget") > 0 {
+        warnings.push(format!("{} of {} particles were cut short by the budget of {MAX_STREAMLINE_POINTS} points", count("budget"), paths.len()));
+    }
+    if !f.baffles.is_empty() {
+        warnings.push("thin walls do not stop the particles".into());
+    }
+    let mut out = json!({"particles": paths.len(), "points": points, "seeds": seeds, "no_start": seeds.saturating_sub(paths.len())});
+    let ends = ["open_face", "closed_face", "obstacle", "still", "time", "step_cap", "budget", "lost"];
+    out["ended"] = ends.into_iter().map(|e| (e.to_string(), json!(count(e)))).collect::<serde_json::Map<_, _>>().into();
+    let on = |face: BoxFace| paths.iter().filter(|q| q.end == End::Face(face)).count();
+    let faces = BoxFace::ALL.into_iter().filter(|b| on(*b) > 0).map(|b| (b.name().to_string(), json!(on(b))));
+    out["faces"] = faces.collect::<serde_json::Map<_, _>>().into();
+    if let Some(sphere) = &view.sphere {
+        let reynolds = paths.iter().map(|q| q.reynolds).fold(0.0, f64::max);
+        out["relaxation_time"] = json!(sphere.relaxation_time());
+        out["reynolds"] = json!(reynolds);
+        if sphere.diameter > f.grid.spacing {
+            warnings.push("the particles are larger than a cell: the flow around them is not the undisturbed one the drag law takes".into());
+        }
+        if reynolds > DRAG_LAW_END {
+            warnings.push(format!("the largest Reynolds number is past {DRAG_LAW_END}, where the drag of a sphere falls and the drag law ends"));
+        }
+    }
+    if list {
+        let mut total = 0usize;
+        let whole = paths.iter().take_while(|q| {
+            total = total.saturating_add(q.points.len());
+            total <= MAX_LISTED_POINTS
+        });
+        let listed: Vec<Value> = whole
+            .map(|q| {
+                let xyz: Vec<[f64; 3]> = q.points.iter().map(|c| [c.x, c.y, c.z]).collect();
+                json!({"points": xyz, "times": q.times, "speed": q.speed, "end": end(q)})
+            })
+            .collect();
+        let omitted = paths.len() - listed.len();
+        if omitted > 0 {
+            warnings.push(format!("{omitted} of {} paths are not listed: a reply lists at most {MAX_LISTED_POINTS} points", paths.len()));
+        }
+        out["paths"] = Value::Array(listed);
+        out["paths_omitted"] = json!(omitted);
+    }
+    out["warnings"] = json!(warnings);
+    out
 }
 
 /// The arguments of a streamlines command, checked.
@@ -849,7 +1029,7 @@ fn traced_report(lines: &[fieldcraft_render::flow::Streamline], seeds: usize, ma
     out
 }
 
-/// Most points a `results.streamlines` reply lists.
+/// Most points a `results.streamlines` or `results.particles` reply lists.
 const MAX_LISTED_POINTS: usize = 100_000;
 
 /// The first lines whole, up to [`MAX_LISTED_POINTS`] points: their points, speeds and why each stopped.
@@ -2503,6 +2683,64 @@ mod tests {
             assert!(t.execute(id, &json!({})).is_err(), "{id}");
             assert!(t.execute(id, &json!({"step": "Bend"})).is_err(), "{id}");
         }
+    }
+
+    /// Particles follow the flow, are counted by where they end, and stay out of the journal;
+    /// spheres need what the result does not hold.
+    #[test]
+    fn particles_are_followed_and_counted() {
+        let mut s = fluid();
+        let journal = s.journal.len();
+        let seeds = json!([[0.5, 0.5, 0.5], [0.5, 1.5, 1.5], [50, 0, 0]]);
+        let r = s.execute("results.particles", &json!({"seeds": seeds, "return_points": true})).unwrap();
+        let t = &r["traced"];
+        assert_eq!((t["particles"].as_u64(), t["seeds"].as_u64(), t["no_start"].as_u64()), (Some(2), Some(3), Some(1)), "{r}");
+        assert_eq!((t["ended"]["closed_face"].as_u64(), t["ended"]["obstacle"].as_u64()), (Some(1), Some(1)), "{r}");
+        assert_eq!((t["faces"].clone(), t["paths"][1]["end"].as_str()), (json!({"x_max": 1}), Some("obstacle")), "{r}");
+        assert_eq!(r["particles"], json!({"unsteady": false, "max_steps": 4000, "seeds": 3}));
+        // The plot draws the reply's paths, each with a dot at its end.
+        let (view, result) = (s.results_view.as_ref().unwrap(), s.latest_result("Flow").unwrap().0);
+        let plot = crate::flow::plot(view, result, &s.traced).unwrap();
+        let asked = view.flow.as_ref().and_then(|f| f.particles.as_ref()).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&plot.particles, &s.traced.follow(result, 1, asked).unwrap().1));
+        let colors = crate::flow::FlowColors {
+            stops: &[fieldcraft_render::Rgb(0, 0, 0)],
+            over: fieldcraft_render::Rgb(1, 1, 1),
+            plain: fieldcraft_render::Rgb(2, 2, 2),
+        };
+        let mut scene = fieldcraft_render::Scene::default();
+        crate::flow::draw(&plot, &mut scene, &colors);
+        assert_eq!(scene.points.len(), 2);
+        // Through the frames, at the first frame they are where they were released.
+        s.execute("results.particles", &json!({"seeds": seeds, "unsteady": true, "frame": 0})).unwrap();
+        let (view, result) = (s.results_view.as_ref().unwrap(), s.latest_result("Flow").unwrap().0);
+        let mut scene = fieldcraft_render::Scene::default();
+        crate::flow::draw(&crate::flow::plot(view, result, &s.traced).unwrap(), &mut scene, &colors);
+        assert_eq!(scene.points.iter().map(|p| p.p.x).collect::<Vec<_>>(), [0.5, 0.5]);
+        // A sphere, by its own numbers: settling in the first frame, at rest.
+        let ball = json!({"seeds": [[2.5, 0.5, 3.5]], "diameter": 1e-3, "density": 7850, "fluid_density": 1000, "fluid_viscosity": 1e-3, "frame": 0});
+        let r = s.execute("results.particles", &ball).unwrap();
+        assert_eq!(r["traced"]["faces"], json!({"z_min": 1}), "{r}");
+        assert!(r["traced"]["reynolds"].as_f64().unwrap() > 378.0 && r["traced"]["relaxation_time"].as_f64().unwrap() > 0.0, "{r}");
+        let bad = [
+            (json!({"diameter": 1e-3}), "density"),
+            (json!({"diameter": 0, "density": 1}), "diameter"),
+            (json!({"diameter": 1e-3, "density": 1}), "fluid_density"),
+            (json!({"diameter": 1e-3, "density": 1, "fluid_density": 1}), "fluid_viscosity"),
+            (json!({"gravity": [0, 0, -10]}), "gravity"),
+            (json!({"velocity": [0, 0, 1]}), "velocity"),
+            (json!({"start": 0.5}), "start"),
+            (json!({"unsteady": true, "start": 1.0}), "start"),
+            (json!({"duration": -1}), "duration"),
+            (json!({"count": 5000}), "count"),
+        ];
+        for (p, name) in bad {
+            let e = s.execute("results.particles", &p).unwrap_err().to_string();
+            assert!(e.contains(name), "{p}: {e}");
+        }
+        assert!(s.execute("results.particles", &json!({"show": false})).unwrap().get("particles").is_none());
+        assert_eq!(s.journal.len(), journal);
+        assert!(solved().execute("results.particles", &json!({})).is_err());
     }
 
     /// #1025: the traced points come back with the reply, in the display system.

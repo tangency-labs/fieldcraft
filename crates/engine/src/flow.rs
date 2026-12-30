@@ -16,14 +16,16 @@ use fieldcraft_model::{BoxFace, FaceCondition, Model};
 use fieldcraft_render::contour::{Bands, banded, bands_color};
 use fieldcraft_render::flow::{self, CellGrid, Slice, Streamline};
 use fieldcraft_render::section::Plane;
-use fieldcraft_render::{Aabb3, Rgb, Scene, SceneLine, Vec3};
+use fieldcraft_render::{Aabb3, Rgb, Scene, SceneLine, ScenePoint, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::results::{Field, Kind, Pick, ResultsView, magnitude};
 use crate::{EngineError, Result, StepResult};
+use particles::{ParticleView, Path};
 
 pub mod line;
+pub mod particles;
 pub mod wall;
 
 /// Streamlines traced when no count is given, and the steps (half a cell each) each may take.
@@ -34,6 +36,8 @@ pub const MAX_STREAMLINES: u32 = flow::MAX_STREAMLINES as u32;
 pub const MAX_STREAMLINE_STEPS: u32 = flow::MAX_STREAMLINE_STEPS as u32;
 /// A streamline's width, in points.
 pub const STREAMLINE_WIDTH: f64 = 1.5;
+/// The size of the dot where a particle is, in points.
+const PARTICLE_SIZE: f64 = 5.0;
 
 /// A coordinate axis: the normal of a slice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -157,6 +161,9 @@ pub struct FlowView {
     /// The obstacles' surfaces coloured by the field in the fluid beside them.
     pub surface: bool,
     pub streamlines: Option<StreamlineView>,
+    /// The particles carried by the flow (lattice steps).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub particles: Option<ParticleView>,
 }
 
 impl FlowView {
@@ -167,7 +174,7 @@ impl FlowView {
         // The slice holds the flow and the vertical (Z is up); for a flow along y, it is normal to x.
         let axis = if along == Axis::Y { Axis::X } else { Axis::Y };
         let position = symmetry_position(r, axis, symmetry);
-        FlowView { slice: Some(SliceView::normal_to(axis, position)), surface: true, streamlines: Some(StreamlineView::default()) }
+        FlowView { slice: Some(SliceView::normal_to(axis, position)), surface: true, streamlines: Some(StreamlineView::default()), particles: None }
     }
 
     /// What `view` shows of fluid result `r`: its own settings, or the result's first look. A view
@@ -309,11 +316,15 @@ pub fn slice_position(r: &FluidResult, s: &SliceView) -> f64 {
 /// The seeds streamlines start from: the given ones, or `count` on the inlet face (where the
 /// flow enters the domain) upstream of the obstacles.
 pub fn seeds(r: &FluidResult, f: &Frame, s: &StreamlineView) -> Vec<Vec3> {
-    match &s.seeds {
+    seeds_or_inlet(r, f, s.seeds.as_deref(), s.count)
+}
+
+fn seeds_or_inlet(r: &FluidResult, f: &Frame, given: Option<&[[f64; 3]]>, count: u32) -> Vec<Vec3> {
+    match given {
         Some(points) => points.iter().map(|p| Vec3::from(*p)).collect(),
         None => {
             let (axis, toward_high) = direction(r, f);
-            flow::face_seeds(&grid(r), &r.solid, axis.index(), !toward_high, s.count as usize)
+            flow::face_seeds(&grid(r), &r.solid, axis.index(), !toward_high, count as usize)
         }
     }
 }
@@ -327,9 +338,9 @@ pub fn trace(r: &FluidResult, f: &Frame, s: &StreamlineView) -> (usize, Vec<Stre
 /// Streamlines traced once and shared: `results.streamlines` traces them for its reply, and the
 /// plot drawn right after takes them from here instead of tracing them again (at the caps, a
 /// trace is 2 000 000 points). One entry: the lines of one result, frame and settings, kept
-/// while that result lives.
+/// while that result lives; and one for the particles' paths.
 #[derive(Debug, Default)]
-pub struct TraceCache(Mutex<Option<Traced>>);
+pub struct TraceCache(Mutex<Option<Traced>>, Mutex<Option<Followed>>);
 
 #[derive(Clone, Debug)]
 struct Traced {
@@ -340,15 +351,51 @@ struct Traced {
     lines: Arc<Vec<Streamline>>,
 }
 
+#[derive(Clone, Debug)]
+struct Followed {
+    result: Weak<StepResult>,
+    /// The frame held still; `None` through all of them, whichever is shown.
+    frame: Option<usize>,
+    view: ParticleView,
+    seeds: usize,
+    paths: Arc<Vec<Path>>,
+}
+
 impl Clone for TraceCache {
     fn clone(&self) -> Self {
-        TraceCache(Mutex::new(self.lock().clone()))
+        TraceCache(Mutex::new(self.lock().clone()), Mutex::new(self.lock_paths().clone()))
     }
 }
 
 impl TraceCache {
     fn lock(&self) -> std::sync::MutexGuard<'_, Option<Traced>> {
         self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn lock_paths(&self) -> std::sync::MutexGuard<'_, Option<Followed>> {
+        self.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The paths of the particles `s` asks for in frame `k` of the fluid result `result` (or
+    /// through its frames in time), and how many seeds they started from: the kept ones when they
+    /// are those, else followed now and kept.
+    pub fn follow(&self, result: &Arc<StepResult>, k: usize, s: &ParticleView) -> Result<(usize, Arc<Vec<Path>>)> {
+        let Kind::Fluid(r) = result.kind() else { return Err(EngineError::Params("particles are followed in lattice fluid steps".into())) };
+        let frame = (!s.unsteady).then_some(k);
+        if let Some(t) = self.lock_paths().as_ref()
+            && t.frame == frame
+            && t.view == *s
+            && t.result.upgrade().is_some_and(|a| Arc::ptr_eq(&a, result))
+        {
+            return Ok((t.seeds, t.paths.clone()));
+        }
+        // Through the frames in time, the inlet is where the flow of the last one enters.
+        let f = if s.unsteady { r.frames.last() } else { r.frames.get(k) };
+        let f = f.ok_or_else(|| EngineError::Params(format!("step `{}` has no frame {k}", r.step)))?;
+        let seeds = seeds_or_inlet(r, f, s.seeds.as_deref(), s.count);
+        let paths = Arc::new(particles::follow(r, k, s, &seeds)?);
+        *self.lock_paths() = Some(Followed { result: Arc::downgrade(result), frame, view: s.clone(), seeds: seeds.len(), paths: paths.clone() });
+        Ok((seeds.len(), paths))
     }
 
     /// The streamlines `s` asks for in frame `k` of the fluid result `result`, and how many
@@ -404,11 +451,13 @@ pub fn plot_fv(session: &crate::Session, view: &ResultsView, result: &Arc<StepRe
     let model = &session.model;
     let Kind::FluidFv(r) = result.kind() else { return Err(EngineError::Params("the finite-volume display shows finite-volume steps".into())) };
     let (k, frame) = crate::fv::fields::pick_frame(r, view.pick())?;
-    let fv = view.flow.clone().unwrap_or(FlowView { slice: None, surface: false, streamlines: None });
+    let fv = view.flow.clone().unwrap_or(FlowView { slice: None, surface: false, streamlines: None, particles: None });
     let (seeds, streamlines) = match &fv.streamlines {
         Some(s) => traced.trace_fv(model, result, k, s)?,
         None => (0, Arc::default()),
     };
+    // Particles are followed in lattice steps only.
+    let (particles, until) = (Arc::default(), None);
     let speed = if view.contour == Some(Field::Velocity) {
         let speeds: Vec<f64> = frame.velocity.iter().map(|v| magnitude(v.map(f64::from))).collect();
         cell_range(&speeds).map(|(lo, hi)| view.bands(lo.1, hi.1))
@@ -428,6 +477,8 @@ pub fn plot_fv(session: &crate::Session, view: &ResultsView, result: &Arc<StepRe
         surface: false,
         streamlines,
         seeds,
+        particles,
+        until,
         speed,
         view: fv,
         wall_values: Vec::new(),
@@ -465,6 +516,11 @@ pub struct FlowPlot {
     pub streamlines: Arc<Vec<Streamline>>,
     /// The seeds they were traced from (the given ones, or those the inlet face's grid fits).
     pub seeds: usize,
+    /// The particles' paths, shared with the [`TraceCache`] too.
+    pub particles: Arc<Vec<Path>>,
+    /// Through the frames in time: how long after their release the shown frame is; the paths are
+    /// drawn up to there. `None` draws them whole.
+    pub until: Option<f64>,
     /// The bands streamlines are coloured by speed over: the legend's when it shows velocity;
     /// `None` draws them in one colour (the legend shows another field).
     pub speed: Option<Bands>,
@@ -475,9 +531,13 @@ pub struct FlowPlot {
 }
 
 impl FlowPlot {
-    /// The box around what is drawn of the flow: the domain, with a slice or streamlines.
+    /// The box around what is drawn of the flow: the domain, with a slice, streamlines or particles.
     pub fn bounds(&self) -> Aabb3 {
-        if self.slice.is_some() || self.cut.is_some() || !self.streamlines.is_empty() { self.extent } else { Aabb3::EMPTY }
+        if self.slice.is_some() || self.cut.is_some() || !self.streamlines.is_empty() || !self.particles.is_empty() {
+            self.extent
+        } else {
+            Aabb3::EMPTY
+        }
     }
 }
 
@@ -507,6 +567,11 @@ pub fn plot(view: &ResultsView, result: &Arc<StepResult>, traced: &TraceCache) -
         Some(s) => traced.trace(result, k, s)?,
         None => (0, Arc::default()),
     };
+    let particles = match &fv.particles {
+        Some(s) => traced.follow(result, k, s)?.1,
+        None => Arc::default(),
+    };
+    let until = fv.particles.as_ref().filter(|s| s.unsteady).map(|s| f.time - s.start);
     let speed = contour.as_ref().filter(|c| c.field == Field::Velocity).map(|c| c.bands);
     Ok(FlowPlot {
         grid: Some(g),
@@ -517,6 +582,8 @@ pub fn plot(view: &ResultsView, result: &Arc<StepResult>, traced: &TraceCache) -
         surface: fv.surface,
         streamlines,
         seeds,
+        particles,
+        until,
         speed,
         view: fv,
         wall_values: Vec::new(),
@@ -691,19 +758,40 @@ pub fn draw(plot: &FlowPlot, scene: &mut Scene, colors: &FlowColors) {
         }
     }
     for l in plot.streamlines.iter() {
-        for (k, w) in l.points.windows(2).enumerate() {
-            let (Some(&a), Some(&b)) = (w.first(), w.get(1)) else { continue };
-            let speed = 0.5 * (l.speed.get(k).copied().unwrap_or(0.0) + l.speed.get(k + 1).copied().unwrap_or(0.0));
-            let temperature = plot.contour.as_ref().filter(|c| c.field == Field::Temperature);
-            let color = if let Some(c) = temperature {
-                let value = sample_at(plot, &c.values, (a + b) * 0.5);
-                c.bands.band(value).map(|k| bands_color(colors.stops, colors.over, &c.bands, k))
-            } else {
-                plot.speed.as_ref().and_then(|b| b.band(speed).map(|k| bands_color(colors.stops, colors.over, b, k)))
-            }
-            .unwrap_or(colors.plain);
-            scene.lines.push(SceneLine { a, b, color, width: STREAMLINE_WIDTH });
+        draw_line(plot, &l.points, &l.speed, scene, colors);
+    }
+    for path in plot.particles.iter() {
+        let Some(shown) = plot.until.map_or(Some(path.points.len()), |t| path.reached(t)) else { continue };
+        let head = plot.until.and_then(|t| path.at(t)).or_else(|| Some((*path.points.last()?, *path.speed.last()?)));
+        let Some((head, speed)) = head else { continue };
+        let mut points: Vec<Vec3> = path.points.iter().take(shown).copied().collect();
+        let mut speeds: Vec<f64> = path.speed.iter().take(shown).copied().collect();
+        if points.last() != Some(&head) {
+            points.push(head);
+            speeds.push(speed);
         }
+        draw_line(plot, &points, &speeds, scene, colors);
+        scene.points.push(ScenePoint { p: head, color: line_color(plot, head, speed, colors), size: PARTICLE_SIZE });
+    }
+}
+
+/// The colour of a line of the flow at `p`, where it moves at `speed`.
+fn line_color(plot: &FlowPlot, p: Vec3, speed: f64, colors: &FlowColors) -> Rgb {
+    let temperature = plot.contour.as_ref().filter(|c| c.field == Field::Temperature);
+    let banded = match temperature {
+        Some(c) => c.bands.band(sample_at(plot, &c.values, p)).map(|k| bands_color(colors.stops, colors.over, &c.bands, k)),
+        None => plot.speed.as_ref().and_then(|b| b.band(speed).map(|k| bands_color(colors.stops, colors.over, b, k))),
+    };
+    banded.unwrap_or(colors.plain)
+}
+
+/// The line through `points`, where the flow or a particle has the speeds `speeds`.
+fn draw_line(plot: &FlowPlot, points: &[Vec3], speeds: &[f64], scene: &mut Scene, colors: &FlowColors) {
+    for (k, w) in points.windows(2).enumerate() {
+        let (Some(&a), Some(&b)) = (w.first(), w.get(1)) else { continue };
+        let speed = 0.5 * (speeds.get(k).copied().unwrap_or(0.0) + speeds.get(k + 1).copied().unwrap_or(0.0));
+        let color = line_color(plot, (a + b) * 0.5, speed, colors);
+        scene.lines.push(SceneLine { a, b, color, width: STREAMLINE_WIDTH });
     }
 }
 
@@ -747,6 +835,18 @@ pub fn report(view: &ResultsView, r: &FluidResult, display: &fieldcraft_model::D
         }
         None => Value::Null,
     };
+    if let Some(s) = &fv.particles {
+        let mut v = json!({"unsteady": s.unsteady, "max_steps": s.max_steps});
+        match &s.seeds {
+            Some(points) => v["seeds"] = json!(points.len()),
+            None => v["count"] = json!(s.count),
+        }
+        if let Some(sphere) = &s.sphere {
+            v["diameter"] = json!(shown(Quantity::Length, sphere.diameter, display));
+            v["density"] = json!(shown(Quantity::Density, sphere.density, display));
+        }
+        out["particles"] = v;
+    }
     out
 }
 
@@ -1545,7 +1645,7 @@ pub(crate) mod tests {
         view.contour = None;
         let p = plot(&view, &result, &traced).unwrap();
         assert!(p.slice.is_none() && p.contour.is_none() && !p.streamlines.is_empty());
-        view.flow = Some(FlowView { slice: None, surface: false, streamlines: None });
+        view.flow = Some(FlowView { slice: None, surface: false, streamlines: None, particles: None });
         view.contour = Some(Field::Velocity);
         let p = plot(&view, &result, &traced).unwrap();
         assert!(p.slice.is_none() && p.streamlines.is_empty() && p.bounds().is_empty());

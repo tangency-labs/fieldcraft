@@ -5,7 +5,8 @@ heat, temperature in every cell; with a free surface, each cell's fill level), t
 wall and, with heat, the heat into every wall over time; with a free surface, the liquid's extent
 and volume over time ([Free surface](free-surface.md): `solve.probe` with `front` and `depth`). The results commands probe them at points, along lines and on walls, and show them as a
 coloured slice through the domain, as the obstacles coloured by the fluid beside them, and as
-streamlines traced through the velocity field.
+streamlines traced through the velocity field. Particles carried by the flow have their own page:
+[Particle traces](particles.md).
 
 | | |
 |---|---|

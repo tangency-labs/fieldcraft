@@ -83,7 +83,7 @@ which opening it shows again (once its step has a result, from `results.bin` or 
 ```
 
 Each part is the parameters of the command that sets it: `camera` is `ui.camera`'s (and the MCP
-`screenshot` tool's), `deformed`, `contour`, `slice`, `surface` and `streamlines` are those
+`screenshot` tool's), `deformed`, `contour`, `slice`, `surface`, `streamlines` and `particles` are those
 `results.*` commands' (without `step`), `mode` and `frame` the number `results.modes` and
 `results.frame` take. `units` names the system their bare numbers are in, as a journal's header
 does: they are read in it whatever the model is shown in. Showing a view (`view.restore`, or

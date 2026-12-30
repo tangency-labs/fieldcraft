@@ -243,6 +243,14 @@ fn displayed(command: &str, params: &Value, v: &Value, units: &DisplaySystem) ->
             Some(n) => format!("Traced {}", plural(n, "streamline")),
             None => "Streamlines off".to_string(),
         }),
+        "results.particles" => Some(match v.pointer("/traced/particles").and_then(Value::as_u64) {
+            Some(n) => {
+                let on = v.pointer("/traced/ended/obstacle").and_then(Value::as_u64).unwrap_or(0);
+                let caught = if on > 0 { format!("; {on} ended on obstacles") } else { String::new() };
+                format!("Followed {}{caught}", plural(n, "particle"))
+            }
+            None => "Particles off".to_string(),
+        }),
         "results.view.save" => match (v["vorticity_range"].as_f64(), v["bound"].as_f64()) {
             (Some(multiple), Some(bound)) => {
                 let unit = v.pointer("/units/strain_rate").and_then(Value::as_str).unwrap_or("1/s");
