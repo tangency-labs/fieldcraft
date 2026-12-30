@@ -90,6 +90,15 @@
 //!   bending, transverse shear, drilling, and both stiffness and viscous hourglass stabilization
 //!   via the lagged-damping central-difference criterion `Δt ≤ (2/ω)(√(1 + ξ²) − ξ)`
 //!   (Belytschko, Liu, Moran & Elkhodary 2014, §6.3, pp. 333–344).
+//! - **Explicit shells with a rate-form material** (plasticity). Each station through the
+//!   thickness takes its own strain increment Δε + z Δκ in the element's frame and returns its
+//!   plane stress ([`StationLaw`]); N = Σ w σ and M = Σ w z σ (Belytschko, Lin & Tsay 1984). The
+//!   increments are the change of the nodal coordinates and rotations in the element's frame on
+//!   the geometry halfway through the increment, so a rigid motion strains nothing and a stretch
+//!   accumulates to its logarithm. The thickness follows the mean strain through it (T. J. R.
+//!   Hughes, E. Carnoy, *Nonlinear finite element shell formulation accounting for large membrane
+//!   strains*, CMAME 39(1):69–82, 1983). Transverse shear, drilling and hourglass control keep
+//!   their elastic form on the undeformed thickness.
 
 use fieldcraft_model::{Elastic, ElementKind, Hourglass, HourglassKind};
 
@@ -700,6 +709,8 @@ pub struct ExplicitShellResponse {
     pub top_strain: [f64; 6],
     pub thickness_stresses: [[f64; 3]; fieldcraft_model::sections::MAX_SHELL_POINTS as usize],
     pub critical_increment: f64,
+    /// With a rate-form material, the work of the transverse shear forces and the drilling moments since the last evaluation.
+    pub elastic_work: f64,
 }
 
 /// Geometry data on one element configuration (reference or deformed) for explicit shell forces.
@@ -719,6 +730,55 @@ struct ExplicitFrame {
     tri_shear: Vec<(f64, Row, Row)>,
 }
 
+/// The stress a station through the thickness of an [`ExplicitShell`] takes over an increment.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Station {
+    /// σ_x, σ_y, σ_xy in the element's frame.
+    pub stress: [f64; 3],
+    /// The increment of the strain through the thickness that keeps σ_z = 0.
+    pub normal_strain: f64,
+    /// Whether the station still carries stress.
+    pub intact: bool,
+}
+
+/// The material of a shell's stations: given the station (counted from the −e₃ side), the
+/// volume it stands for, its strain increment (ε_x, ε_y, γ_xy in the element's frame) and the
+/// in-plane spin increment of the element's frame (the skew part W of the displacement gradient,
+/// zero unless `finite`: the stored stress turns with it, as a solid's does), its [`Station`].
+/// Called once per station and evaluation, in order.
+pub type StationLaw<'a> = dyn FnMut(usize, f64, [f64; 3], [[f64; 3]; 3]) -> Result<Station> + 'a;
+
+/// What an [`ExplicitShell`] with a rate-form material carries from one evaluation to the next.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SectionHistory {
+    /// Nodal displacements and rotations in the element's frame at the last evaluation.
+    moved: [[f64; 3]; 4],
+    turned: [[f64; 3]; 4],
+    /// The thickness over the undeformed one (1 in small displacement).
+    pub stretch: f64,
+    /// The accumulated strain ε_x, ε_y, γ_xy, ε_z of the last station (+e₃ side).
+    strain: [f64; 4],
+    /// The force and the strain of each part with a stiffness of its own: transverse shear, then drilling.
+    elastic: [[f64; 2]; ELASTIC_PARTS],
+}
+
+impl Default for SectionHistory {
+    fn default() -> SectionHistory {
+        SectionHistory { moved: [[0.0; 3]; 4], turned: [[0.0; 3]; 4], stretch: 1.0, strain: [0.0; 4], elastic: [[0.0; 2]; ELASTIC_PARTS] }
+    }
+}
+
+/// Most parts of a shell with a stiffness of their own: two shear strains at three points and the drilling at four (`Tri3`).
+const ELASTIC_PARTS: usize = 10;
+
+/// The rate-form section of one evaluation: its history and material, and whether the geometry
+/// follows the deformation.
+struct RateSection<'a, 'b> {
+    history: &'a mut SectionHistory,
+    law: &'a mut StationLaw<'b>,
+    finite: bool,
+}
+
 /// Gauss–Legendre thickness integration points `(z_k, w_k)` across `[e − t/2, e + t/2]`.
 ///
 /// Requires at least 2 points so Gauss–Legendre quadrature integrates `z²` (bending stiffness
@@ -727,6 +787,13 @@ pub fn thickness_points(section: ShellSection, points: u32) -> Result<Vec<(f64, 
     if points < 2 {
         return Err(Error::Invalid(format!(
             "explicit shell thickness integration requires at least 2 Gauss points to integrate bending stiffness (got {points})"
+        )));
+    }
+    // The kernel keeps its station stresses in an array of the model's cap: more would be dropped from the resultants.
+    if points > fieldcraft_model::sections::MAX_SHELL_POINTS {
+        return Err(Error::Invalid(format!(
+            "a shell has at most {} integration points through its thickness, got {points}",
+            fieldcraft_model::sections::MAX_SHELL_POINTS
         )));
     }
     let gl = legendre(usize::try_from(points).unwrap_or(0))?;
@@ -1048,6 +1115,36 @@ impl ExplicitShell {
         density: f64,
         hourglass: Hourglass,
     ) -> Result<ExplicitShellResponse> {
+        self.small(u, v, mass, rotary, density, hourglass, None)
+    }
+
+    /// [`ExplicitShell::small_forces`] with the stresses of the rate-form material `law`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn small_rate_forces(
+        &self,
+        u: &[f64],
+        v: &[f64],
+        mass: &[f64],
+        rotary: &[f64],
+        density: f64,
+        hourglass: Hourglass,
+        history: &mut SectionHistory,
+        law: &mut StationLaw<'_>,
+    ) -> Result<ExplicitShellResponse> {
+        self.small(u, v, mass, rotary, density, hourglass, Some(RateSection { history, law, finite: false }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn small(
+        &self,
+        u: &[f64],
+        v: &[f64],
+        mass: &[f64],
+        rotary: &[f64],
+        density: f64,
+        hourglass: Hourglass,
+        section: Option<RateSection<'_, '_>>,
+    ) -> Result<ExplicitShellResponse> {
         let nodes = self.shell.nodes;
         let expected_dofs = NODE_DOFS * nodes;
         if u.len() < expected_dofs || v.len() < expected_dofs {
@@ -1071,7 +1168,7 @@ impl ExplicitShell {
             vt_loc[i] = to_local(&self.shell.axes, [v_at(0), v_at(1), v_at(2)]);
             vr_loc[i] = to_local(&self.shell.axes, [v_at(3), v_at(4), v_at(5)]);
         }
-        Ok(self.eval_local(&self.rest, &u_loc, &t_loc, &vt_loc, &vr_loc, &mt, &mr, density, hourglass))
+        self.eval_local(&self.rest, &u_loc, &t_loc, &vt_loc, &vr_loc, &mt, &mr, density, hourglass, section)
     }
 
     /// Corotational finite-rotation internal forces, hourglass forces, stresses, and critical
@@ -1088,6 +1185,42 @@ impl ExplicitShell {
         rotary: &[f64],
         density: f64,
         hourglass: Hourglass,
+    ) -> Result<ExplicitShellResponse> {
+        self.corotational(x, triads, v_trans, v_rot, mass, rotary, density, hourglass, None)
+    }
+
+    /// [`ExplicitShell::corotational_forces`] with the stresses of the rate-form material `law`,
+    /// for large membrane strains: strain increments on the mid-increment geometry and a
+    /// thickness that follows the strain through it (module notes).
+    #[allow(clippy::too_many_arguments)]
+    pub fn corotational_rate_forces(
+        &self,
+        x: &[[f64; 3]],
+        triads: &[Mat3],
+        v_trans: &[[f64; 3]],
+        v_rot: &[[f64; 3]],
+        mass: &[f64],
+        rotary: &[f64],
+        density: f64,
+        hourglass: Hourglass,
+        history: &mut SectionHistory,
+        law: &mut StationLaw<'_>,
+    ) -> Result<ExplicitShellResponse> {
+        self.corotational(x, triads, v_trans, v_rot, mass, rotary, density, hourglass, Some(RateSection { history, law, finite: true }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn corotational(
+        &self,
+        x: &[[f64; 3]],
+        triads: &[Mat3],
+        v_trans: &[[f64; 3]],
+        v_rot: &[[f64; 3]],
+        mass: &[f64],
+        rotary: &[f64],
+        density: f64,
+        hourglass: Hourglass,
+        section: Option<RateSection<'_, '_>>,
     ) -> Result<ExplicitShellResponse> {
         let nodes = self.shell.nodes;
         if triads.len() < nodes || v_trans.len() < nodes || v_rot.len() < nodes {
@@ -1115,7 +1248,51 @@ impl ExplicitShell {
             vt_loc[i] = to_local(&axes, vt);
             vr_loc[i] = to_local(&axes, vr);
         }
-        Ok(self.eval_local(&now, &u_loc, &t_loc, &vt_loc, &vr_loc, &mt, &mr, density, hourglass))
+        self.eval_local(&now, &u_loc, &t_loc, &vt_loc, &vr_loc, &mt, &mr, density, hourglass, section)
+    }
+
+    /// The membrane strain and curvature increments (ε_x, ε_y, γ_xy; κ_x, κ_y, κ_xy) since the
+    /// last evaluation, on the geometry halfway between the two when `finite` and on the
+    /// undeformed one otherwise. Both displacements and rotations are in the element's frame, so
+    /// a rigid motion strains nothing.
+    fn strain_increment(
+        &self,
+        history: &mut SectionHistory,
+        u_loc: &[[f64; 3]; 4],
+        t_loc: &[[f64; 3]; 4],
+        finite: bool,
+    ) -> Result<([f64; 3], [f64; 3], [[f64; 3]; 3])> {
+        let nodes = self.shell.nodes;
+        let (mut bx, mut by) = (self.rest.bx, self.rest.by);
+        let mut warp = self.rest.offsets;
+        if finite {
+            let mut local = self.shell.local;
+            for i in 0..nodes {
+                let half: [f64; 3] = std::array::from_fn(|k| 0.5 * (history.moved[i][k] + u_loc[i][k]));
+                local[i][0] += half[0];
+                local[i][1] += half[1];
+                warp[i] += half[2];
+            }
+            (bx, by, _) = center_derivatives(self.shell.kind, &local)?;
+        }
+        let (mut eps, mut kappa) = ([0.0; 3], [0.0; 3]);
+        // The in-plane spin ½(∂u/∂y − ∂v/∂x), the skew part of the gradient (rotation::split's W, W₀₁ = ½(g₀₁ − g₁₀)).
+        let mut spin = 0.0;
+        for i in 0..nodes {
+            let du: [f64; 3] = std::array::from_fn(|k| u_loc[i][k] - history.moved[i][k]);
+            let dt: [f64; 3] = std::array::from_fn(|k| t_loc[i][k] - history.turned[i][k]);
+            let (u, v) = (du[0] - warp[i] * dt[1], du[1] + warp[i] * dt[0]);
+            eps[0] += bx[i] * u;
+            eps[1] += by[i] * v;
+            eps[2] += by[i] * u + bx[i] * v;
+            spin += 0.5 * (by[i] * u - bx[i] * v);
+            kappa[0] += bx[i] * dt[1];
+            kappa[1] -= by[i] * dt[0];
+            kappa[2] += by[i] * dt[1] - bx[i] * dt[0];
+        }
+        history.moved = *u_loc;
+        history.turned = *t_loc;
+        Ok((eps, kappa, [[0.0, spin, 0.0], [-spin, 0.0, 0.0], [0.0; 3]]))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1130,12 +1307,13 @@ impl ExplicitShell {
         rotary: &[f64; 4],
         density: f64,
         hourglass: Hourglass,
-    ) -> ExplicitShellResponse {
+        section: Option<RateSection<'_, '_>>,
+    ) -> Result<ExplicitShellResponse> {
         let nodes = self.shell.nodes;
         let sec = self.shell.section;
         let q_mat = sec.plane_stress();
-        let ks = sec.shear();
-        let drill_k = DRILLING * sec.shear_modulus() * sec.thickness;
+        let mut ks = sec.shear();
+        let mut drill_k = DRILLING * sec.shear_modulus() * sec.thickness;
 
         // Rigid-link reduction from nodes to the mean plane (offsets0 for strain, now.offsets for force equilibrium).
         let mut d0 = [0.0; MAX_DOFS];
@@ -1170,7 +1348,63 @@ impl ExplicitShell {
         // Integrate through thickness Gauss–Legendre stations.
         let mut thickness_stresses = [[0.0; 3]; fieldcraft_model::sections::MAX_SHELL_POINTS as usize];
         let (mut n_res, mut m_res) = ([0.0; 3], [0.0; 3]);
-        for (k, &(z, w)) in self.thickness_pts.iter().enumerate() {
+        // With a rate-form material: its stretch, and the bottom, middle and top stresses and the
+        // strain of the last station.
+        let mut rate: Option<(f64, [[f64; 3]; 3], [f64; 4])> = None;
+        let mut kept: Option<&mut SectionHistory> = None;
+        if let Some(RateSection { history, law, finite }) = section {
+            let (d_eps, d_kappa, spin) = self.strain_increment(history, u_loc, t_loc, finite)?;
+            // The stored stress turns with the element's spin only under finite strain, as a solid's does.
+            let spin = if finite { spin } else { [[0.0; 3]; 3] };
+            let before = history.stretch;
+            let (mut thinning, mut carrying) = (0.0, 0.0);
+            let mut last = [0.0; 4];
+            for (k, &(z, w)) in self.thickness_pts.iter().enumerate() {
+                let e_k: [f64; 3] = std::array::from_fn(|a| d_eps[a] + before * z * d_kappa[a]);
+                let s = law(k, before * w * now.area, e_k, spin)?;
+                if let Some(slot) = thickness_stresses.get_mut(k) {
+                    *slot = s.stress;
+                }
+                thinning += w * s.normal_strain;
+                carrying += if s.intact { w } else { 0.0 };
+                last = [e_k[0], e_k[1], e_k[2], s.normal_strain];
+            }
+            // The accumulated strain turns with the material too: the element's axes follow its first edge.
+            if spin != [[0.0; 3]; 3] {
+                let q = rotation::cayley(&spin).ok_or_else(|| Error::Degenerate("the spin of a shell element is not finite".into()))?;
+                let [x, y, xy, z] = history.strain;
+                let turned = rotation::rotate_strain(&q, &[x, y, z, xy, 0.0, 0.0]);
+                history.strain = [turned[0], turned[1], turned[3], turned[2]];
+            }
+            for (total, d) in history.strain.iter_mut().zip(last) {
+                *total += d;
+            }
+            if finite {
+                history.stretch *= libm::exp(thinning / self.effective_t);
+            }
+            let stretch = history.stretch;
+            if !(stretch > 0.0 && stretch.is_finite()) {
+                return Err(Error::Degenerate("the thickness of a shell element is no longer positive".into()));
+            }
+            for (&(z, w), s_k) in self.thickness_pts.iter().zip(&thickness_stresses) {
+                for a in 0..3 {
+                    n_res[a] += stretch * w * s_k[a];
+                    m_res[a] += stretch * stretch * w * z * s_k[a];
+                }
+            }
+            // Failed stations take their share of the shear and drilling stiffness with them.
+            let share = carrying / self.effective_t;
+            ks *= share;
+            drill_k *= share;
+            let count = self.thickness_pts.len();
+            let at = |k: usize| thickness_stresses.get(k).copied().unwrap_or([0.0; 3]);
+            let (below, above) = (at(count.saturating_sub(1) / 2), at(count / 2));
+            let middle: [f64; 3] = std::array::from_fn(|a| 0.5 * (below[a] + above[a]));
+            rate = Some((stretch, [at(0), middle, at(count.saturating_sub(1))], history.strain));
+            kept = Some(history);
+        }
+        let elastic_points: &[(f64, f64)] = if rate.is_some() { &[] } else { &self.thickness_pts };
+        for (k, &(z, w)) in elastic_points.iter().enumerate() {
             let e_k = [eps_m[0] + z * kappa[0], eps_m[1] + z * kappa[1], eps_m[2] + z * kappa[2]];
             let s_k: [f64; 3] = std::array::from_fn(|a| q_mat[a][0] * e_k[0] + q_mat[a][1] * e_k[1] + q_mat[a][2] * e_k[2]);
             if let Some(slot) = thickness_stresses.get_mut(k) {
@@ -1193,6 +1427,15 @@ impl ExplicitShell {
             f_mean[6 * i + 4] += a_now * (bx * m_res[0] + by * m_res[2]);
         }
 
+        // The force and the strain of each part with a stiffness of its own, in an order that stays.
+        let mut elastic = [[0.0; 2]; ELASTIC_PARTS];
+        let mut parts = elastic.iter_mut();
+        let mut part = |force: f64, strain: f64| {
+            if let Some(slot) = parts.next() {
+                *slot = [force, strain];
+            }
+        };
+
         // Transverse shear forces.
         let (qx, qy) = if self.shell.kind == ElementKind::Tri3 {
             let mut q_avg = [0.0; 2];
@@ -1201,6 +1444,8 @@ impl ExplicitShell {
                 let g_xz: f64 = (0..18).map(|k| s0_r[k] * d0[k]).sum();
                 let g_yz: f64 = (0..18).map(|k| s1_r[k] * d0[k]).sum();
                 let (qx_p, qy_p) = (ks * g_xz, ks * g_yz);
+                part(w_now * qx_p, g_xz);
+                part(w_now * qy_p, g_yz);
                 for k in 0..18 {
                     f_mean[k] += w_now * (qx_p * s0_n[k] + qy_p * s1_n[k]);
                 }
@@ -1217,6 +1462,8 @@ impl ExplicitShell {
                 g_yz += self.rest.by[i] * d0[6 * i + 2] - 0.25 * d0[6 * i + 3];
             }
             let (qx_c, qy_c) = (ks * g_xz, ks * g_yz);
+            part(a_now * qx_c, g_xz);
+            part(a_now * qy_c, g_yz);
             for i in 0..4 {
                 f_mean[6 * i + 2] += a_now * (now.bx[i] * qx_c + now.by[i] * qy_c);
                 f_mean[6 * i + 3] += -0.25 * a_now * qy_c;
@@ -1230,10 +1477,15 @@ impl ExplicitShell {
         for ((_, r0), (w_now, r_now)) in self.rest.drill.iter().zip(&now.drill) {
             let diff: f64 = (0..n_dofs).map(|k| r0[k] * d0[k]).sum();
             let c = w_now * drill_k * diff;
+            part(c, diff);
             for k in 0..n_dofs {
                 f_mean[k] += c * r_now[k];
             }
         }
+        let elastic_work = kept.map_or(0.0, |history| {
+            let before = std::mem::replace(&mut history.elastic, elastic);
+            before.iter().zip(&elastic).map(|(a, b)| 0.5 * (a[0] + b[0]) * (b[1] - a[1])).sum()
+        });
 
         // Hourglass stabilization for Quad4.
         let mut hg_mean = [0.0; MAX_DOFS];
@@ -1293,27 +1545,44 @@ impl ExplicitShell {
 
         // Surface stresses and section forces in the current element frame.
         let (t, e) = (sec.thickness, sec.eccentricity);
-        let at_z = |z: f64, shear_factor: f64| {
+        let t = rate.map_or(t, |(stretch, _, _)| stretch * t);
+        let at_z = |z: f64, surface: usize, shear_factor: f64| {
             let eps = [eps_m[0] + z * kappa[0], eps_m[1] + z * kappa[1], eps_m[2] + z * kappa[2]];
-            let s: [f64; 3] = std::array::from_fn(|a| q_mat[a][0] * eps[0] + q_mat[a][1] * eps[1] + q_mat[a][2] * eps[2]);
+            let s: [f64; 3] = match &rate {
+                Some((_, stresses, _)) => stresses.get(surface).copied().unwrap_or([0.0; 3]),
+                None => std::array::from_fn(|a| q_mat[a][0] * eps[0] + q_mat[a][1] * eps[1] + q_mat[a][2] * eps[2]),
+            };
             let (txz, tyz) = (shear_factor * qx / t, shear_factor * qy / t);
             tensor_to_global(&now.axes, [[s[0], s[2], txz], [s[2], s[1], tyz], [txz, tyz, 0.0]])
         };
-        let bot = at_z(e - 0.5 * t, 0.0);
-        let mid = at_z(e, 1.5);
-        let top = at_z(e + 0.5 * t, 0.0);
+        let bot = at_z(e - 0.5 * t, 0, 0.0);
+        let mid = at_z(e, 1, 1.5);
+        let top = at_z(e + 0.5 * t, 2, 0.0);
         let top_eps = [eps_m[0] + (e + 0.5 * t) * kappa[0], eps_m[1] + (e + 0.5 * t) * kappa[1], eps_m[2] + (e + 0.5 * t) * kappa[2]];
         let top_ezz = -sec.poisson / (1.0 - sec.poisson) * (top_eps[0] + top_eps[1]);
+        let [exx, eyy, gxy, ezz] = rate.map_or([top_eps[0], top_eps[1], top_eps[2], top_ezz], |(_, _, strain)| strain);
         let r_t = rotation::transpose(&now.axes);
-        let top_strain = rotation::rotate_strain(&r_t, &[top_eps[0], top_eps[1], top_ezz, top_eps[2], 0.0, 0.0]);
+        let top_strain = rotation::rotate_strain(&r_t, &[exx, eyy, ezz, gxy, 0.0, 0.0]);
         let f_vec = [n_res[0], n_res[1], n_res[2], m_res[0], m_res[1], m_res[2], qx, qy];
         let shell_stress =
             ShellStress { axes: now.axes, forces: vec![f_vec; nodes], bottom: vec![bot; nodes], middle: vec![mid; nodes], top: vec![top; nodes] };
 
-        let omega2 = self.frame_frequency_bound(now, mass, rotary, density, hourglass);
+        // A thicker section is stiffer on the same mass: the membrane by the stretch, the bending
+        // by its cube.
+        let thicker = rate.map_or(1.0, |(stretch, _, _)| stretch.max(1.0).powi(3));
+        let omega2 = thicker * self.frame_frequency_bound(now, mass, rotary, density, hourglass);
         let critical_increment = if omega2 > 0.0 && omega2.is_finite() { 2.0 / omega2.sqrt() } else { f64::INFINITY };
 
-        ExplicitShellResponse { global_forces, hourglass_forces, shell_stress, top_stress: top, top_strain, thickness_stresses, critical_increment }
+        Ok(ExplicitShellResponse {
+            global_forces,
+            hourglass_forces,
+            shell_stress,
+            top_stress: top,
+            top_strain,
+            thickness_stresses,
+            critical_increment,
+            elastic_work,
+        })
     }
 }
 
@@ -1533,6 +1802,36 @@ mod tests {
         let f_scale = resp_def.global_forces.iter().fold(0.0f64, |m, v| m.max(v.abs()));
         assert!(sum_f.iter().all(|v| v.abs() < 1e-11 * f_scale), "force balance: {sum_f:?}");
         assert!(sum_m.iter().all(|v| v.abs() < 1e-11 * f_scale), "moment balance: {sum_m:?}");
+    }
+
+    /// A triangle's axes follow its first edge, which turns in the material as it stretches: the
+    /// accumulated strain is that of the stretch, ln 1.25 along x, whichever node comes first.
+    #[test]
+    fn a_stretched_triangles_strain_does_not_depend_on_its_first_node() {
+        let section = ShellSection::new(0.1, 0.0, &STEEL).unwrap();
+        let corners = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.3, 0.8, 0.0]];
+        for order in [[0, 1, 2], [1, 2, 0], [2, 0, 1]] {
+            let xyz = order.map(|i: usize| corners[i]);
+            let shell = ExplicitShell::new(ElementKind::Tri3, &xyz, section, 2).unwrap();
+            let (mass, rotary) = shell.shell().lumped_mass_components(7.8e-9).unwrap();
+            let mut history = SectionHistory::default();
+            let mut law = |_: usize, _: f64, _: [f64; 3], _: [[f64; 3]; 3]| Ok(Station { stress: [0.0; 3], normal_strain: 0.0, intact: true });
+            let mut strain = [0.0; 6];
+            let steps = 400;
+            for k in 1..=steps {
+                let stretch = 1.0 + 0.25 * f64::from(k) / f64::from(steps);
+                let x = xyz.map(|p| [stretch * p[0], p[1], p[2]]);
+                let (still, triads) = ([[0.0; 3]; 3], [rotation::IDENTITY; 3]);
+                strain = shell
+                    .corotational_rate_forces(&x, &triads, &still, &still, &mass, &rotary, 7.8e-9, Hourglass::default(), &mut history, &mut law)
+                    .unwrap()
+                    .top_strain;
+            }
+            let exact = [1.25f64.ln(), 0.0, 0.0, 0.0, 0.0, 0.0];
+            // The turn is taken in the axes of the step's start, half a step old: an error of the first order
+            // in the step, 6e-5 here (without the turn it is 2.5e-2, whatever the step).
+            assert!(strain.iter().zip(exact).all(|(e, x)| (e - x).abs() < 1e-4), "{order:?}: {strain:?}");
+        }
     }
 
     #[test]

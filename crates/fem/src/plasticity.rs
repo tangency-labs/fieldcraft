@@ -75,6 +75,14 @@ pub enum Flow {
     },
 }
 
+impl Flow {
+    /// The steepest fall −dσ_y/dε_p of a yield stress given by points; 0 when it never falls.
+    pub fn steepest_fall(&self) -> f64 {
+        let Flow::Table(points) = self else { return 0.0 };
+        points.windows(2).map(|w| if let [(ea, sa), (eb, sb)] = *w { (sa - sb) / (eb - ea) } else { 0.0 }).fold(0.0, f64::max)
+    }
+}
+
 /// A hypoelastic, possibly plastic, isotropic material.
 #[derive(Debug, Clone, PartialEq)]
 pub struct J2 {

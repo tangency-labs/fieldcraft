@@ -117,7 +117,7 @@ pub struct ErodedElement {
     pub label: u32,
     pub time: f64,
     pub failure: Failure,
-    /// Its internal energy (stress work) when it eroded.
+    /// Its internal energy (the work of its stresses, hourglass control apart) when it eroded.
     pub internal_energy: f64,
 }
 

@@ -791,8 +791,8 @@ fn explicit_shell_refusals_and_warnings() {
         assert!(msg.contains(needle), "{label}: expected `{needle}` in `{msg}`");
     };
 
-    // Quad4 shell refusals: Full integration, incompatible_modes, hybrid, orthotropic, plastic,
-    // erosion, hyperelastic, contact, products of inertia.
+    // Quad4 shell refusals: Full integration, incompatible_modes, hybrid, orthotropic,
+    // hyperelastic, contact, products of inertia.
     let mut m = build_plate(1, 1, 1.0, 1.0, ElementKind::Quad4);
     let iso = Material { elastic: Some(Elastic::Isotropic { young: YOUNG, poisson: POISSON }), density: Some(DENSITY), ..Material::default() };
     m.add_material("Mat", iso.clone()).unwrap();
@@ -871,23 +871,6 @@ fn explicit_shell_refusals_and_warnings() {
                 ..Material::default()
             },
             "orthotropic shell",
-        ),
-        (
-            "plastic_shell",
-            Material {
-                plastic: Some(Plastic::Bilinear { yield_stress: 100.0, hardening_modulus: 1000.0, hardening: Hardening::Isotropic }),
-                ..iso.clone()
-            },
-            "plastic or damaging materials on shells",
-        ),
-        (
-            "eroding_shell",
-            Material {
-                plastic: Some(Plastic::Bilinear { yield_stress: 100.0, hardening_modulus: 1000.0, hardening: Hardening::Isotropic }),
-                erosion: Some(Erosion { plastic_strain: 0.5 }),
-                ..iso.clone()
-            },
-            "element erosion on shells",
         ),
         ("hyperelastic_shell", Material { hyperelastic: Some(Hyperelastic::NeoHookean {}), ..iso }, "hyperelastic materials on shells"),
     ] {
@@ -1246,4 +1229,268 @@ fn body_loads_on_an_offset_shell_have_a_moment_about_its_nodes() {
     assert!(close(force[1], 0.2) && close(force[2], 0.1 * 4.0 * e) && close(moment[0], -e * 0.2), "{force:?} {moment:?}");
     let (force, moment) = spin(0.0);
     assert!(close(force[1], 0.2) && force[2].abs() < 1.0e-12 && moment.iter().all(|m| m.abs() < 1.0e-12), "{force:?} {moment:?}");
+}
+
+const YIELD: f64 = 200.0;
+
+/// A plate of thickness 0.1 in the x–y plane whose material yields at [`YIELD`] and hardens
+/// with `modulus`.
+fn plastic_plate(
+    cells: [usize; 2],
+    size: [f64; 2],
+    kind: ElementKind,
+    points: u32,
+    modulus: f64,
+    erosion: Option<f64>,
+    step: ExplicitDynamic,
+) -> Model {
+    let mut m = build_plate(cells[0], cells[1], size[0], size[1], kind);
+    m.add_material(
+        "Mat",
+        Material {
+            elastic: Some(Elastic::Isotropic { young: YOUNG, poisson: POISSON }),
+            density: Some(DENSITY),
+            plastic: Some(Plastic::Bilinear { yield_stress: YIELD, hardening_modulus: modulus, hardening: Hardening::Isotropic }),
+            erosion: erosion.map(|plastic_strain| Erosion { plastic_strain }),
+            ..Material::default()
+        },
+    )
+    .unwrap();
+    m.add_section(
+        "sec",
+        Section {
+            set: "all".into(),
+            material: "Mat".into(),
+            kind: SectionKind::Shell { thickness: 0.1, offset: 0.0, points },
+            formulation: shell_formulation(kind),
+            reference_point: None,
+        },
+    )
+    .unwrap();
+    m.add_step(Step::new("Dynamic", Procedure::ExplicitDynamic(step)), None).unwrap();
+    m
+}
+
+fn system_of(m: &Model) -> System {
+    let resolved = m.resolve().unwrap();
+    let step = m.step("Dynamic").unwrap();
+    let Procedure::ExplicitDynamic(settings) = &step.procedure else { panic!("an explicit step") };
+    System::new(m, &resolved, step, settings, &Limits::default()).unwrap()
+}
+
+/// A plate stretched by 25 % in both directions while it turns by 90 degrees about a skew axis.
+/// With logarithmic strain ln λ = σ (1 − ν)/E + ε_p/2, σ = σ_y + H ε_p and the strain through
+/// the thickness −2 ν σ/E − ε_p: closed forms of the stress, the thickness and N = σ t.
+#[test]
+fn a_plastic_shell_stretches_thins_and_turns() {
+    for kind in [ElementKind::Quad4, ElementKind::Tri3] {
+        let modulus = 1000.0;
+        let mut step = ExplicitDynamic::new(1.0);
+        step.nonlinear_geometry = true;
+        let sys = system_of(&plastic_plate([1, 1], [1.0, 1.0], kind, 3, modulus, None, step));
+        let (mut state, mut ws) = (State::new(&sys), Workspace::new(&sys));
+        let bulk = BulkViscosity { linear: 0.0, quadratic: 0.0 };
+        let v = vec![0.0; sys.dofs()];
+        let mut u = vec![0.0; sys.dofs()];
+        let axis = [2.0 / 3.0, -1.0 / 3.0, 2.0 / 3.0];
+        let steps = 400;
+        for k in 1..=steps {
+            let part = k as f64 / steps as f64;
+            let turn = exp_so3(axis.map(|c| c * part * std::f64::consts::FRAC_PI_2));
+            let before = u.clone();
+            for (i, x) in sys.xyz.iter().enumerate() {
+                let now = apply(&turn, &x.map(|c| c * (1.0 + 0.25 * part)));
+                let (off, roff) = (sys.trans_offset(i), sys.rot_offset(i).unwrap());
+                for d in 0..3 {
+                    u[off + d] = now[d] - x[d];
+                    u[roff + d] = axis[d] * part * std::f64::consts::FRAC_PI_2;
+                }
+            }
+            let du: Vec<f64> = u.iter().zip(&before).map(|(a, b)| a - b).collect();
+            update_rotational_triads(&sys, &du, &mut state).unwrap();
+            internal_forces(&sys, &Motion { u: &u, du: &du, v: &v, dt: 0.01, time: part, bulk: &bulk }, &mut state, &mut ws).unwrap();
+        }
+        let stretch = 1.25f64.ln();
+        let sigma = (YIELD + 2.0 * modulus * stretch) / (1.0 + 2.0 * modulus * (1.0 - POISSON) / YOUNG);
+        let plastic = (sigma - YIELD) / modulus;
+        let thickness = (-2.0 * POISSON * sigma / YOUNG - plastic).exp();
+        for ((shell, history), element) in state.shells.iter().zip(&state.shell_histories).zip(&state.elements) {
+            let history = history.as_ref().unwrap();
+            let n = shell.forces[0];
+            eprintln!("{kind:?}: N = {:?}, σ t = {}, thickness {} against {thickness}", &n[..3], sigma * 0.1 * thickness, history.section.stretch);
+            assert!((history.section.stretch / thickness - 1.0).abs() < 1e-5);
+            assert!((n[0] / (sigma * 0.1 * thickness) - 1.0).abs() < 1e-5 && (n[1] / n[0] - 1.0).abs() < 1e-5);
+            assert!(n[2..].iter().all(|x| x.abs() < 1e-5 * n[0]), "{n:?}");
+            assert!((element.point.plastic_strain / plastic - 1.0).abs() < 1e-5);
+            // Plastic flow keeps the volume (to the elastic strain): the work of the bilinear curve.
+            let volume = 0.1 / state.elements.len() as f64;
+            let work = (YIELD + 0.5 * modulus * plastic) * plastic * volume;
+            assert!((element.plastic_work / work - 1.0).abs() < 0.01, "{} against {work}", element.plastic_work);
+        }
+    }
+}
+
+/// A plate bent to the same curvature κ in both directions: elastic–perfectly plastic layers
+/// yield from the surfaces inwards, M/M_e = 3/2 − ½ (κ_e/κ)² with M_e = σ_y t²/6 and
+/// κ_e = 2 σ_y (1 − ν)/(E t), and unload elastically. Fifteen stations integrate the section
+/// within 0.7 % at any curvature.
+#[test]
+fn a_plastic_shell_bends_to_its_moment_curvature_curve() {
+    for kind in [ElementKind::Quad4, ElementKind::Tri3] {
+        let mut step = ExplicitDynamic::new(1.0);
+        step.nonlinear_geometry = false;
+        let sys = system_of(&plastic_plate([2, 2], [2.0, 2.0], kind, 15, 0.0, None, step));
+        let (mut state, mut ws) = (State::new(&sys), Workspace::new(&sys));
+        let bulk = BulkViscosity { linear: 0.0, quadratic: 0.0 };
+        let v = vec![0.0; sys.dofs()];
+        let mut u = vec![0.0; sys.dofs()];
+        let first = 2.0 * YIELD * (1.0 - POISSON) / (YOUNG * 0.1);
+        let elastic_limit = YIELD * 0.1 * 0.1 / 6.0;
+        let mut bend = |ratio: f64| {
+            let curvature = ratio * first;
+            let before = u.clone();
+            for (i, x) in sys.xyz.iter().enumerate() {
+                let (off, roff) = (sys.trans_offset(i), sys.rot_offset(i).unwrap());
+                u[off + 2] = -0.5 * curvature * (x[0] * x[0] + x[1] * x[1]);
+                u[roff] = -curvature * x[1];
+                u[roff + 1] = curvature * x[0];
+            }
+            let du: Vec<f64> = u.iter().zip(&before).map(|(a, b)| a - b).collect();
+            internal_forces(&sys, &Motion { u: &u, du: &du, v: &v, dt: 0.01, time: 0.0, bulk: &bulk }, &mut state, &mut ws).unwrap();
+            for s in &state.shells {
+                let f = s.forces[0];
+                assert!((f[3] - f[4]).abs() < 1e-6 * f[3] && f[5].abs() < 1e-6 * f[3], "{f:?}");
+                assert!(f[..3].iter().chain(&f[6..]).all(|x| x.abs() < 1e-6 * YIELD * 0.1), "{f:?}");
+            }
+            state.shells[0].forces[0][3] / elastic_limit
+        };
+        let mut last = 0.0;
+        for k in 1..=250 {
+            let ratio = f64::from(k) / 50.0;
+            last = bend(ratio);
+            let exact = if ratio <= 1.0 { ratio } else { 1.5 - 0.5 / (ratio * ratio) };
+            assert!((last / exact - 1.0).abs() < 0.008, "{kind:?}, κ/κ_e = {ratio}: {last} against {exact}");
+        }
+        for k in 1..=10 {
+            let down = f64::from(k) / 10.0;
+            let m = bend(5.0 - down);
+            assert!((m - (last - down)).abs() < 1e-6, "{kind:?} unloading: {m} against {}", last - down);
+        }
+    }
+}
+
+/// A yield stress that falls faster than E/4(1 − ν), here 71 429, has no stable increment; a slower fall runs.
+#[test]
+fn a_plastic_shell_refuses_a_steep_fall_of_its_yield_stress() {
+    let falls = |by: f64| {
+        let mut m = plastic_plate([1, 1], [1.0, 1.0], ElementKind::Quad4, 5, 2000.0, None, ExplicitDynamic::new(0.1));
+        let mut material = m.materials()["Mat"].clone();
+        let points = vec![HardeningPoint { strain: 0.0, stress: YIELD }, HardeningPoint { strain: 0.001, stress: YIELD - 0.001 * by }];
+        material.plastic = Some(Plastic::Table { points });
+        m.replace_material("Mat", material).unwrap();
+        m
+    };
+    let e = solve_explicit(&falls(72_000.0), Some("Dynamic"), &Limits::default()).unwrap_err().to_string();
+    assert!(e.contains("falls faster than E/4(1 − ν)"), "{e}");
+    system_of(&falls(71_000.0));
+}
+
+/// The shell work is dispatched in chunks of 128 elements: a plate of more than one chunk (144
+/// plastic shells) must give the same result on one thread and on four, as the strip above does.
+#[test]
+fn plastic_shells_are_deterministic_across_chunks() {
+    let mut step = ExplicitDynamic::new(0.1);
+    step.nonlinear_geometry = true;
+    step.output_interval = Some(0.02);
+    let mut m = plastic_plate([16, 9], [2.0, 0.5], ElementKind::Quad4, 5, 2000.0, None, step);
+    add_disp_bc(&mut m, "Dynamic", "hold", "x0", [Some(0.0); 6]);
+    add_disp_bc(&mut m, "Dynamic", "pull", "x1", [Some(0.3), Some(0.0), Some(0.0), Some(0.0), Some(0.0), Some(0.0)]);
+    let one = fieldcraft_parallel::with_threads(1, || solve_explicit(&m, Some("Dynamic"), &Limits::default()).unwrap());
+    let four = fieldcraft_parallel::with_threads(4, || solve_explicit(&m, Some("Dynamic"), &Limits::default()).unwrap());
+    // (Not whole results: the temperature of a material without one is NaN.)
+    let (last, same) = (one.frames.last().unwrap(), four.frames.last().unwrap());
+    assert!(one.energy == four.energy && one.eroded == four.eroded, "the result depends on the threads");
+    assert!(last.displacement == same.displacement && last.stress == same.stress && last.plastic_strain == same.plastic_strain);
+}
+
+/// A plastic shell turns its stress with the spin, so it refuses the Green–Naghdi rate rather than run with the other
+/// one. Without large deformation nothing turns, whatever the rate.
+#[test]
+fn a_plastic_shell_refuses_the_green_naghdi_rate() {
+    let mut step = ExplicitDynamic::new(0.1);
+    step.stress_rate = fieldcraft_model::StressRate::GreenNaghdi;
+    let refused = plastic_plate([1, 1], [1.0, 1.0], ElementKind::Quad4, 5, 2000.0, None, step.clone());
+    let e = solve_explicit(&refused, Some("Dynamic"), &Limits::default()).unwrap_err().to_string();
+    assert!(e.contains("Green–Naghdi stress rate on plastic shells"), "{e}");
+    step.nonlinear_geometry = false;
+    system_of(&plastic_plate([1, 1], [1.0, 1.0], ElementKind::Quad4, 5, 2000.0, None, step));
+}
+
+/// A strip pulled past its erosion strain: elements leave once every station has failed, the
+/// energy account closes and the threads do not matter.
+#[test]
+fn a_plastic_strip_tears() {
+    let mut step = ExplicitDynamic::new(0.1);
+    step.nonlinear_geometry = true;
+    step.output_interval = Some(0.02);
+    let mut m = plastic_plate([8, 2], [2.0, 0.5], ElementKind::Quad4, 5, 2000.0, Some(0.15), step);
+    add_disp_bc(&mut m, "Dynamic", "hold", "x0", [Some(0.0); 6]);
+    add_disp_bc(&mut m, "Dynamic", "pull", "x1", [Some(0.6), Some(0.0), Some(0.0), Some(0.0), Some(0.0), Some(0.0)]);
+    let one = fieldcraft_parallel::with_threads(1, || solve_explicit(&m, Some("Dynamic"), &Limits::default()).unwrap());
+    let four = fieldcraft_parallel::with_threads(4, || solve_explicit(&m, Some("Dynamic"), &Limits::default()).unwrap());
+    let last = one.frames.last().unwrap();
+    // (Not whole results: the temperature of a material without one is NaN.)
+    let same = four.frames.last().unwrap();
+    assert!(one.energy == four.energy && one.eroded == four.eroded, "the result depends on the threads");
+    assert!(last.displacement == same.displacement && last.stress == same.stress && last.plastic_strain == same.plastic_strain);
+    eprintln!(
+        "torn strip: {} of 16 elements eroded, plastic work {:.3}, balance {:.2e}",
+        one.eroded.len(),
+        one.energy.plastic,
+        one.energy.relative_error(0.0)
+    );
+    assert!(one.completed && !one.eroded.is_empty());
+    assert!(one.eroded.iter().all(|e| e.failure == fieldcraft_explicit::elements::Failure::PlasticStrain && e.internal_energy > 0.0));
+    assert_eq!(last.failed.iter().filter(|x| **x).count(), one.eroded.len());
+    for ((failed, shell), strain) in last.failed.iter().zip(&last.shells).zip(&last.plastic_strain) {
+        if *failed {
+            assert!(*strain >= 0.15, "{strain}");
+            assert!(shell.stress.forces.iter().flatten().all(|f| *f == 0.0));
+        }
+    }
+    assert!(one.energy.plastic > 0.0 && one.energy.relative_error(0.0) < 0.02, "{:?}", one.energy);
+}
+
+/// A plate stretched to its erosion strain while its nodes' rotations put it in transverse shear, or turn against its plane: the
+/// energy it is reported with is larger by the work of that strain γ = r t/T on the area A (1 + s t/T),
+/// K A (r/T)² (t²/2 + s t³/(3 T)).
+#[test]
+fn a_torn_shells_energy_counts_its_shear_and_drilling() {
+    use fieldcraft_fem::shell::{DRILLING, SHEAR_CORRECTION};
+    let (end, stretch) = (0.1, 0.1);
+    for kind in [ElementKind::Quad4, ElementKind::Tri3] {
+        let torn = |tilt: f64, turn: f64| {
+            let mut step = ExplicitDynamic::new(end);
+            step.nonlinear_geometry = true;
+            step.dt_scale = 0.05;
+            let mut m = plastic_plate([1, 1], [1.0, 1.0], kind, 5, 2000.0, Some(0.05), step);
+            for (name, set, pull) in [("hold", "x0", 0.0), ("pull", "x1", stretch)] {
+                add_disp_bc(&mut m, "Dynamic", name, set, [Some(pull), Some(0.0), Some(0.0), Some(0.0), Some(tilt), Some(turn)]);
+            }
+            let r = solve_explicit(&m, Some("Dynamic"), &Limits::default()).unwrap();
+            let count = if kind == ElementKind::Quad4 { 1 } else { 2 };
+            assert!(r.completed && r.eroded.len() == count, "{kind:?}: {:?}", r.eroded);
+            (r.eroded[0].time, r.energy.eroded)
+        };
+        let (time, plain) = torn(0.0, 0.0);
+        let stiffness = YOUNG / (2.0 * (1.0 + POISSON)) * 0.1;
+        for (tilt, turn, factor) in [(0.2, 0.0, SHEAR_CORRECTION), (0.0, 0.6, DRILLING)] {
+            let (when, energy) = torn(tilt, turn);
+            let rate = (tilt + turn) / end;
+            let want = factor * stiffness * rate * rate * (0.5 * time * time + stretch / end * time.powi(3) / 3.0);
+            eprintln!("{kind:?}: torn at {when:.4}, energy {plain:.4} and {:.4} more against {want:.4}", energy - plain);
+            assert_eq!(when, time, "{kind:?}");
+            assert!(((energy - plain) / want - 1.0).abs() < 0.01, "{kind:?}: {} against {want}", energy - plain);
+        }
+    }
 }
