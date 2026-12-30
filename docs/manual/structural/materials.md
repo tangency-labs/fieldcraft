@@ -98,6 +98,16 @@ At least one of `conductivity`, `specific_heat`, `expansion` is required.
 
 Plasticity needs isotropic elastic constants and cannot be combined with a hyperelastic option.
 
+### Rate dependence (`rate_dependence`, set by `model.material.rate_dependence`; `null` removes it)
+
+| Field | Value | Default | Meaning |
+|---|---|---|---|
+| `reference_strain_rate` | D > 0 | — | the plastic strain rate that doubles the yield stress |
+| `exponent` | n, 1 to 100 | — | σ_y = Y(ε_p) (1 + (ε̇_p/D)^(1/n)) |
+
+It needs bilinear or tabulated plasticity, whose curve Y is then the one of a slow test. Johnson–Cook has its own
+rate term.
+
 ### Damage and erosion (`model.material.damage`; each key optional, `null` removes it)
 
 | Field | Value | Default | Meaning |
@@ -184,6 +194,13 @@ H_k Δε_p either way).
   logarithm stays ≥ 0), T* = (T − T_room)/(T_melt − T_room) is clamped to [0, 1], and the
   temperature is the one at the start of the increment. Adiabatic heating:
   ΔT = χ q Δε_p / (ρ c_p).
+
+- **Rate dependence** of the first two: Perzyna's viscoplastic flow ε̇_p = D (q/Y − 1)ⁿ (Perzyna 1966), which is Cowper and
+  Symonds's factor 1 + (ε̇_p/D)^(1/n) on the yield stress (1957). With x = (ε̇_p/D)^(1/n) the increment is Δε_p = D Δt xⁿ,
+  and q* − (3G + H_k) Δε_p = Y(ε_p + Δε_p)(1 + x) is solved for x by the same safeguarded Newton iteration: in x it has no
+  infinite slope at rest. The factor acts on the size of the surface, not on the back stress. Often quoted constants are
+  D = 40.4 s⁻¹, n = 5 for mild steel and 6500 s⁻¹, 4 for aluminium alloys (Jones 1989); they were fitted at small strains,
+  and at large ones the rate effect of mild steel is weaker.
 
 The strain increment the update takes is the mechanical one: thermal strain increments are
 subtracted first.
@@ -273,6 +290,7 @@ temperature at or below 0 K.
 | Conductivity, specific heat | — | yes (coupled steps: steady) | steady conduction of the step's thermal conditions | — |
 | Expansion | temperature loads, coupled steps; solids, 2D, trusses | — | yes (multiplicative at finite strain) | isotropic only, as a strain rate |
 | Plasticity | elastic constants only, with a warning | — | J2 with consistent tangent; refused: the Johnson–Cook rate term (C ≠ 0) | J2 radial return; trusses refused |
+| Rate dependence | — | — | warning, not applied | yes |
 | Johnson–Cook adiabatic heating | — | — | warning, not applied | yes |
 | Damage, erosion | warning, not applied | — | warning, not applied | yes |
 | Hyperelastic | the small-strain linear material | — | yes | yes, with nonlinear geometry and no thermal strain |
@@ -406,6 +424,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | Explicit quasi-static neo-Hookean pull against the implicit solver | theory (cross-check) | −0.092 %, 0.026 % | 0.5 % | `explicit-neo-hookean-implicit` |
 | Free thermal expansion with orthotropic α, every solid | theory | displacement < 10⁻¹², stress < 10⁻⁶ | exact | `free_thermal_expansion_is_stress_free` |
 | Plastic material in a linear step | elastic solution bit for bit, with the warning | — | exact | `plastic_materials_solve_elastically_with_a_warning` |
+| Rate dependence at a constant strain rate, hex8 and tet4 | theory | q = Y (1 + (ε̇/D)^(1/n)) once the elastic strain is steady | 10⁻⁵ | `a_steady_strain_rate_raises_the_yield_stress` |
 | Damage with constant fracture strain D1 | theory | fails as ε_p reaches D1, then no stress | exact | `damage_fails_an_element_at_its_fracture_strain` |
 | Johnson–Cook impact: heating, damage, erosion | consistency | eroded elements reported, energy balance < 2 %, bit-identical runs | as stated | `johnson_cook_impact_erodes_elements` |
 | Material point | theory | consistent tangents against central differences (finite and small strain, from a plastic history); bilinear, table and Johnson–Cook flow curves; heating and damage; hostile increments stay finite | round-off | `crates/fem/src/{plasticity,elastoplastic,constitutive}.rs` tests |
@@ -418,7 +437,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 - Plasticity is von Mises with isotropic, linear kinematic or Johnson–Cook hardening, on
   isotropic materials only; kinematic hardening is linear (Prager) and bilinear only.
 - The Johnson–Cook rate term is refused in nonlinear
-  static steps; damage, erosion and adiabatic heating act in explicit dynamics only.
+  static steps, which leave a rate dependence out with a warning; damage, erosion and adiabatic heating act in explicit dynamics only.
 - No hyperelastic plasticity; no hyperelastic thermal strain in explicit dynamics.
 - Thermal properties are constant in temperature.
 - Shells and beams take isotropic, linear elastic, homogeneous sections only.
@@ -451,6 +470,9 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 - J. C. Simo, T. J. R. Hughes. *Computational Inelasticity.* Springer, 1998.
 - R. D. Krieg, D. B. Krieg. J. Press. Vessel Technol. 99(4):510–515, 1977. doi:[10.1115/1.3454568](https://doi.org/10.1115/1.3454568)
 - J. C. Simo. *Algorithms for static and dynamic multiplicative plasticity that preserve the classical return mapping schemes of the infinitesimal theory.* CMAME 99:61–112, 1992.
+- P. Perzyna. *Fundamental problems in viscoplasticity.* Adv. Appl. Mech. 9:243–377, 1966.
+- G. R. Cowper, P. S. Symonds. *Strain-hardening and strain-rate effects in the impact loading of cantilever beams.* Brown University, Division of Applied Mathematics Report 28, 1957.
+- N. Jones. *Structural Impact.* Cambridge University Press, 1989.
 - G. R. Johnson, W. H. Cook. *A constitutive model and data for metals subjected to large strains, high strain rates and high temperatures.* Proc. 7th Int. Symp. on Ballistics, The Hague, 541–547, 1983.
 - G. R. Johnson, W. H. Cook. *Fracture characteristics of three metals subjected to various strains, strain rates, temperatures and pressures.* Eng. Fract. Mech. 21(1):31–48, 1985. doi:[10.1016/0013-7944(85)90052-9](https://doi.org/10.1016/0013-7944(85)90052-9)
 - G. A. Holzapfel. *Nonlinear Solid Mechanics.* Wiley, 2000.

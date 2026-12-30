@@ -221,6 +221,7 @@ pub static ALL: &[CommandSpec] = &[
     define::MATERIAL_DELETE,
     define::MATERIAL_STRENGTH,
     define::MATERIAL_PLASTICITY,
+    define::MATERIAL_RATE_DEPENDENCE,
     define::MATERIAL_DAMAGE,
     define::MATERIAL_PVT,
     define::MATERIAL_SPECIFIC_VOLUME,

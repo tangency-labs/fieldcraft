@@ -369,6 +369,47 @@ fn taylor_with(material: Material) -> (Model, ExplicitResult) {
     (m, r)
 }
 
+/// Stretched at a steady rate and one volume, a perfectly plastic element comes to the stress of that rate, σ_y (1 +
+/// (ε̇/D)^(1/n)): its elastic strain stays then, and the plastic strain rate is the whole one. The same metal hits a wall and is
+/// shortened less than without its rate dependence, and the energy still balances.
+#[test]
+fn a_steady_strain_rate_raises_the_yield_stress() {
+    let (yield_stress, rate) = (250.0, RateDependence { reference_strain_rate: 40.4, exponent: 5.0 });
+    let steel = |rate_dependence: Option<RateDependence>| Material {
+        plastic: Some(Plastic::Bilinear { yield_stress, hardening_modulus: 0.0, hardening: Hardening::Isotropic }),
+        rate_dependence,
+        ..elastic(200_000.0, 0.3, 7.8e-9)
+    };
+    for kind in [ElementKind::Hex8, ElementKind::Tet4] {
+        let mut m = block([1, 1, 1], [1.0; 3], kind);
+        define(&mut m, kind, steel(Some(rate)), ExplicitDynamic::new(1.0));
+        let mut d = Driver::new(&m);
+        let (strain, dt) = (5e-4, 1e-6);
+        let mut s = [0.0; 6];
+        for k in 1..=400 {
+            let e = strain * f64::from(k);
+            let (a, l) = (e.exp(), (-0.5 * e).exp());
+            s = d.go(|x| [a * x[0], l * x[1], l * x[2]], dt);
+        }
+        let want = yield_stress * (1.0 + (strain / dt / rate.reference_strain_rate).powf(1.0 / rate.exponent));
+        assert!(((s[0] - s[1]) / want - 1.0).abs() < 1e-5 && want > 2.0 * yield_stress, "{}: {s:?} vs {want}", kind.name());
+    }
+    let shortened = |material: Material| {
+        let (m, r) = taylor_with(material);
+        assert!(r.energy.relative_error(r.initial_kinetic) < 0.02, "{:?}", r.energy);
+        let f = r.frames.last().unwrap();
+        // How far the bar's far end has come beyond the one that hit the wall.
+        let mean = |at: f64| {
+            let ends: Vec<f64> =
+                r.nodes.iter().zip(&f.displacement).filter(|(l, _)| (m.node(**l).unwrap().xyz[2] - at).abs() < 1e-6).map(|(_, u)| u[2]).collect();
+            ends.iter().sum::<f64>() / ends.len() as f64
+        };
+        mean(0.0) - mean(25.4)
+    };
+    let (still, quick) = (shortened(steel(None)), shortened(steel(Some(rate))));
+    assert!(quick > 0.0 && quick < 0.9 * still, "{quick} vs {still}");
+}
+
 /// Johnson–Cook strength, adiabatic heating, damage and erosion in a fast impact: elements at
 /// the impact face reach the erosion strain (compression keeps their damage low, as the
 /// fracture strain grows with confinement), are removed and reported; the run stays balanced

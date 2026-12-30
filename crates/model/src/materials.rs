@@ -556,6 +556,39 @@ pub enum Damage {
     },
 }
 
+/// The rise of the yield stress with the plastic strain rate ε̇: by the factor 1 + (ε̇/D)^(1/n) (G. R. Cowper, P. S. Symonds,
+/// Brown University, Div. Appl. Math. Report 28, 1957), the same as P. Perzyna's viscoplastic flow ε̇ = D (σ/σ_y − 1)ⁿ (Adv.
+/// Appl. Mech. 9:243–377, 1966). For bilinear and tabulated plasticity, whose curve is then the one of a slow test; it acts in
+/// explicit dynamics.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RateDependence {
+    /// D, the plastic strain rate that doubles the yield stress.
+    pub reference_strain_rate: f64,
+    /// n.
+    pub exponent: f64,
+}
+
+impl RateDependence {
+    /// The exponents n taken: from a linear viscosity to a material that hardly tells one rate from another.
+    pub const EXPONENTS: [f64; 2] = [1.0, 100.0];
+
+    fn validate(&self, plastic: Option<&Plastic>) -> Result<()> {
+        positive("reference strain rate", self.reference_strain_rate)?;
+        let [low, high] = Self::EXPONENTS;
+        if !(low..=high).contains(&self.exponent) {
+            return Err(Error::Invalid(format!("the exponent of a rate dependence is between {low} and {high}, got {}", self.exponent)));
+        }
+        match plastic {
+            Some(Plastic::Bilinear { .. } | Plastic::Table { .. }) => Ok(()),
+            Some(Plastic::JohnsonCook { .. }) => Err(Error::Invalid(
+                "Johnson–Cook plasticity has its own strain-rate term (C); a rate dependence is for bilinear and tabulated plasticity: remove one of them".into(),
+            )),
+            None => Err(Error::Invalid("a rate dependence needs bilinear or tabulated plasticity: remove the rate dependence first".into())),
+        }
+    }
+}
+
 /// When elements of the material are removed from the analysis (eroded), besides failing by
 /// [`Damage`].
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -816,6 +849,9 @@ pub struct Material {
     /// the elastic constants alone).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plastic: Option<Plastic>,
+    /// How the yield stress rises with the strain rate (explicit dynamics).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_dependence: Option<RateDependence>,
     /// Damage to failure (explicit dynamics: a failed element erodes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage: Option<Damage>,
@@ -888,6 +924,9 @@ impl Material {
                 return Err(Error::Invalid(format!("{} needs isotropic elastic constants", p.name())));
             }
             p.validate()?;
+        }
+        if let Some(r) = &self.rate_dependence {
+            r.validate(self.plastic.as_ref())?;
         }
         if let Some(Damage::JohnsonCook { d1, d2, d3, d4, d5 }) = self.damage {
             for (what, v) in [("D1", d1), ("D2", d2), ("D3", d3), ("D4", d4), ("D5", d5)] {
@@ -1097,6 +1136,27 @@ mod tests {
 
     fn iso(young: f64, poisson: f64) -> Material {
         Material { elastic: Some(Elastic::Isotropic { young, poisson }), ..Material::default() }
+    }
+
+    #[test]
+    fn a_rate_dependence_needs_a_static_curve() {
+        let m: Material = serde_json::from_value(serde_json::json!({
+            "elastic": {"type": "isotropic", "young": 2.1e11, "poisson": 0.3},
+            "plastic": {"type": "bilinear", "yield_stress": 2.5e8, "hardening_modulus": 1e9},
+            "rate_dependence": {"reference_strain_rate": 40.4, "exponent": 5}
+        }))
+        .unwrap();
+        m.validate().unwrap();
+        assert_eq!(serde_json::from_value::<Material>(serde_json::to_value(&m).unwrap()).unwrap(), m);
+        for (reference_strain_rate, exponent) in [(0.0, 5.0), (-1.0, 5.0), (f64::NAN, 5.0), (40.0, 0.5), (40.0, 101.0), (40.0, f64::NAN)] {
+            let bad = Material { rate_dependence: Some(RateDependence { reference_strain_rate, exponent }), ..m.clone() };
+            assert!(bad.validate().is_err(), "{reference_strain_rate} {exponent}");
+        }
+        assert!(Material { plastic: None, ..m.clone() }.validate().is_err());
+        let jc: Plastic =
+            serde_json::from_str(r#"{"type":"johnson_cook","a":1e8,"b":1e8,"n":0.3,"room_temperature":293,"melt_temperature":1300}"#).unwrap();
+        let err = Material { plastic: Some(jc), ..m }.validate().unwrap_err().to_string();
+        assert!(err.contains("strain-rate term"), "{err}");
     }
 
     #[test]

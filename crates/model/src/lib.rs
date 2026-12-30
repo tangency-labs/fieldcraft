@@ -112,7 +112,7 @@ pub use loads::{
 };
 pub use materials::{
     Damage, Directional, Elastic, Electromagnetic, Erosion, Fatigue, Fluid, Hardening, HardeningPoint, Hyperelastic, MAX_RELATIVE, Material,
-    PhaseChange, Plastic, SnCurve, SnPoint, Strength, Thermal,
+    PhaseChange, Plastic, RateDependence, SnCurve, SnPoint, Strength, Thermal,
 };
 pub use mesh::{
     Element, ElementEdge, ElementFace, ElementKind, MIN_NORMALIZED_JACOBIAN, Node, admissible_jacobian, check_coordinates, normalized_jacobian,

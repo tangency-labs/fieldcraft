@@ -939,6 +939,26 @@ fn plasticity_is_written_as_plastic_materials() {
     let curve = w.text.split("*DEFINE_CURVE_TITLE\nSteel hardening\n").nth(1).unwrap();
     let rows: Vec<Vec<&str>> = curve.lines().filter(|l| !l.starts_with('$')).take(3).map(|l| l.split_whitespace().collect()).collect();
     assert_eq!(rows, [vec!["2"], vec!["0.0", "200.0"], vec!["0.1", "300.0"]]);
+    // A rate dependence is the Cowper–Symonds constants on the plastic strain rate.
+    let mut quick = with(Plastic::Bilinear { yield_stress: 250.0, hardening_modulus: 1000.0, hardening: Hardening::Kinematic }, Some(0.5));
+    let mut m = quick.material("Steel").unwrap().clone();
+    m.rate_dependence = Some(RateDependence { reference_strain_rate: 40.4, exponent: 5.0 });
+    quick.replace_material("Steel", m.clone()).unwrap();
+    let w = lsdyna::write(&quick).unwrap();
+    let mat = w.text.split("*MAT_PLASTIC_KINEMATIC_TITLE\nSteel\n").nth(1).unwrap();
+    let card = mat.lines().filter(|l| !l.starts_with('$')).nth(1).unwrap();
+    assert_eq!(card.split_whitespace().collect::<Vec<_>>(), ["40.4", "5.0", "0.5", "1.0"], "{card}");
+    m.plastic = Some(Plastic::Table { points: vec![HardeningPoint { strain: 0.0, stress: 200.0 }] });
+    quick.replace_material("Steel", m).unwrap();
+    let w = lsdyna::write(&quick).unwrap();
+    let mat = w.text.split("*MAT_PIECEWISE_LINEAR_PLASTICITY_TITLE\nSteel\n").nth(1).unwrap();
+    let card = mat.lines().filter(|l| !l.starts_with('$')).nth(1).unwrap();
+    // By their 20 columns: the fourth field, a curve of the rate, is blank before VP.
+    let fields: Vec<&str> = (0..5).map(|k| card.get(20 * k..card.len().min(20 * (k + 1))).unwrap().trim()).collect();
+    assert_eq!(fields, ["40.4", "5.0", "2", "", "1.0"], "{card}");
+    // With VP = 1 a positive SIGY would add to the rate term: the table alone must hold the yield (SIGY = 0).
+    let first = mat.lines().find(|l| !l.starts_with('$')).unwrap();
+    assert_eq!(first.split_whitespace().nth(4).and_then(|v| v.parse::<f64>().ok()), Some(0.0), "{first}");
     let jc = Plastic::JohnsonCook {
         a: 90.0,
         b: 292.0,
