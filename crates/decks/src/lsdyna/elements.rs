@@ -133,6 +133,7 @@ pub(crate) struct Elform {
 /// the reason, naming the section.
 pub(crate) fn elform(kind: ElementKind, section: &SectionKind, f: Formulation, section_name: &str) -> Result<Elform, String> {
     let plain = |elform| Ok(Elform { elform, hourglass: None, nip: None });
+    let f = f.for_kind(kind);
     let reduced = f.integration == Integration::Reduced;
     let no = |what: &str| Err(format!("section `{section_name}`: {what} {}", kind.name()));
     match section {

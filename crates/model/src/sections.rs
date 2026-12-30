@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Model, Result, context, finite, insert_new, positive, remove_existing, replace_existing, require};
+use crate::{ElementKind, Error, Model, Result, context, finite, insert_new, positive, remove_existing, replace_existing, require};
 
 /// Most integration points through a shell's thickness.
 pub const MAX_SHELL_POINTS: u32 = 15;
@@ -540,7 +540,18 @@ pub struct Formulation {
     pub beam_theory: BeamTheory,
 }
 
+/// The element kinds with an incompatible-modes formulation: the linear hexahedron in solid
+/// sections and the linear quadrilateral in 2D ones.
+pub const INCOMPATIBLE_KINDS: [ElementKind; 2] = [ElementKind::Hex8, ElementKind::Quad4];
+
 impl Formulation {
+    /// The formulation an element of `kind` takes from its section: incompatible modes act on the
+    /// kinds that have them ([`INCOMPATIBLE_KINDS`]) and leave the others in the section, such as
+    /// the few wedges of a swept mesh, as they are.
+    pub fn for_kind(self, kind: ElementKind) -> Formulation {
+        Formulation { incompatible_modes: self.incompatible_modes && INCOMPATIBLE_KINDS.contains(&kind), ..self }
+    }
+
     /// Check the options against each other and against the section kind (the element kinds are
     /// checked when the model is resolved).
     pub fn validate_for(&self, kind: &SectionKind) -> Result<()> {

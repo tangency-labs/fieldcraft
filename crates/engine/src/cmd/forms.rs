@@ -738,7 +738,7 @@ pub const SECTION: &[Field] = &[
                 .help("Full: every integration point. Reduced: fewer points, cheaper and less stiff, but may need hourglass control.")
                 .def("\"full\""),
             flag("incompatible_modes", "Incompatible modes")
-                .help("Extra bending modes for linear hexahedra, so a coarse hex8 mesh bends without locking.")
+                .help("Extra bending modes for linear hexahedra and quadrilaterals, so a coarse hex8 mesh bends without locking. Other elements of the section stay as they are.")
                 .def("false"),
             flag("hybrid", "Hybrid").help("Pressure as an extra unknown, for nearly incompressible materials such as rubber.").def("false"),
             choice("beam_theory", "Beam theory", &[("timoshenko", "Timoshenko"), ("euler_bernoulli", "Euler–Bernoulli")])

@@ -218,7 +218,8 @@ fn section_formulations() {
     assert_eq!(Formulation::from_section(ElementKind::Hex8, &im), Ok(Formulation::IncompatibleModes));
     assert_eq!(Formulation::from_section(ElementKind::Hex20, &reduced), Ok(Formulation::Reduced));
     assert!(Formulation::from_section(ElementKind::Hex8, &reduced).unwrap_err().to_string().contains("not supported yet"));
-    assert!(Formulation::from_section(ElementKind::Tet10, &im).is_err());
+    // A kind without the modes stays as it is beside those that have them.
+    assert_eq!(Formulation::from_section(ElementKind::Tet10, &im).unwrap(), Formulation::Full);
     assert!(Formulation::from_section(ElementKind::Tet4, &hybrid).is_err());
     assert!(Formulation::from_section(ElementKind::Quad4, &full).is_err());
 }

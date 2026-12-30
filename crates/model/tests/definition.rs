@@ -209,7 +209,15 @@ fn the_check_names_what_is_missing() {
     m.set_element(2, ElementKind::Tet4, vec![5, 6, 7, 9]).unwrap();
     let body = m.geometry_tag(&GeometryRef::body("Bar").unwrap()).unwrap();
     m.tag_element(2, body).unwrap();
-    assert!(m.check().iter().any(|d| d.message.contains("incompatible modes apply to hex8 elements only, not elements 2")));
+    // Beside a hex8 the tet4 stays as it is; a section without any hex8 has no use for the modes.
+    assert!(!m.check().iter().any(|d| d.message.contains("incompatible modes")), "{:?}", m.check());
+    let kind = m.section("bar").unwrap().formulation;
+    assert!(kind.for_kind(ElementKind::Hex8).incompatible_modes && !kind.for_kind(ElementKind::Tet4).incompatible_modes);
+    let hex = m.element(1).unwrap().clone();
+    m.remove_element(1).unwrap();
+    assert!(m.check().iter().any(|d| d.message == "incompatible modes apply to hex8 elements, and this solid section has none"), "{:?}", m.check());
+    m.set_element(1, hex.kind, hex.nodes).unwrap();
+    m.tag_element(1, body).unwrap();
     m.set_element(30, ElementKind::Beam2, vec![1, 5]).unwrap();
     m.add_set("beam", Set { elements: vec![30], ..Set::default() }).unwrap();
     let profile = BeamProfile::Rectangle { width: 1.0, height: 2.0 };

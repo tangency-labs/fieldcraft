@@ -272,6 +272,29 @@ fn golden(name: &str, model: &Model) -> lsdyna::Written {
     written
 }
 
+/// Incompatible modes in a section of hexahedra and a tetrahedron: a part each, the hexahedra with
+/// the form that has the modes (−18), the tetrahedron with its own (13 is its hybrid form, 10 the plain one).
+#[test]
+fn incompatible_modes_reach_only_the_hexahedra_of_a_section() {
+    let mut m = cantilever();
+    let mut section = m.section("beam").unwrap().clone();
+    section.formulation.incompatible_modes = true;
+    m.replace_section("beam", section).unwrap();
+    // A tetrahedron in the same section has no such modes and is written as it is.
+    let nodes = m.element(4).unwrap().nodes.clone();
+    m.set_node(99, [5.0, 0.5, 0.5]).unwrap();
+    m.set_element(5, ElementKind::Tet4, vec![nodes[1], nodes[2], nodes[5], 99]).unwrap();
+    m.replace_set("all", Set { elements: vec![1, 2, 3, 4, 5], ..Set::default() }).unwrap();
+    let text = lsdyna::write(&m).unwrap().text;
+    // The second field of each *SECTION_SOLID's first card is its ELFORM.
+    let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with('$')).collect();
+    let forms: Vec<i32> = (0..lines.len())
+        .filter(|i| lines[*i].starts_with("*SECTION_SOLID"))
+        .map(|i| lines[i + 1].split_whitespace().nth(1).unwrap().parse().unwrap())
+        .collect();
+    assert_eq!(forms, [10, -18], "{text}");
+}
+
 #[test]
 fn golden_hex8_cantilever() {
     let w = golden("cantilever", &cantilever());

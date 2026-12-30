@@ -238,12 +238,9 @@ pub fn formulation(kind: ElementKind, f: &fieldcraft_model::Formulation) -> Resu
             )))
         };
     }
-    if f.incompatible_modes {
-        return if ty.incompatible_modes {
-            Ok(Formulation::IncompatibleModes)
-        } else {
-            Err(Error::Invalid(format!("incompatible modes apply to quad4 elements, not {}", kind.name())))
-        };
+    // The kinds without such modes stay as they are.
+    if f.incompatible_modes && ty.incompatible_modes {
+        return Ok(Formulation::IncompatibleModes);
     }
     match f.integration {
         fieldcraft_model::Integration::Full => Ok(Formulation::Full),
