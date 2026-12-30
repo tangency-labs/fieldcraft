@@ -443,6 +443,18 @@ pub enum Plastic {
         #[serde(default)]
         cone: Cone,
     },
+    /// Mohr–Coulomb: soil and rock, whose shear strength on a plane is c − σₙ tan φ (tension positive), without
+    /// hardening; with no friction, Tresca's metal or undrained clay, of the shear strength c. Angles are in
+    /// degrees.
+    MohrCoulomb {
+        /// c, the shear strength at no pressure.
+        cohesion: f64,
+        /// φ, 0 to below 90.
+        friction_angle: f64,
+        /// ψ, 0 (it shears without a change of volume) to φ; φ (associated flow) when left out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dilation_angle: Option<f64>,
+    },
     /// Hill 1948: a rolled or extruded metal whose strength and flow differ by direction, with isotropic
     /// hardening. The anisotropy is given by one of `lankford` and `yield_ratios`.
     Hill {
@@ -463,6 +475,19 @@ pub enum Plastic {
         #[serde(default = "axis_z")]
         normal: [f64; 3],
     },
+}
+
+/// The angles of friction and dilation, in degrees.
+fn check_angles(friction: f64, dilation: Option<f64>) -> Result<()> {
+    if !(0.0..90.0).contains(&friction) {
+        return Err(Error::Invalid(format!("the friction angle is from 0 to below 90 degrees, got {friction}")));
+    }
+    match dilation {
+        Some(psi) if !(0.0..=friction).contains(&psi) => {
+            Err(Error::Invalid(format!("the dilation angle is from 0 to the friction angle, {friction} degrees, got {psi} (more would make energy)")))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Hardening points: from plastic strain 0, the strains rising, the stresses positive.
@@ -543,12 +568,13 @@ impl Plastic {
             Plastic::Table { .. } => "tabulated plasticity",
             Plastic::JohnsonCook { .. } => "Johnson–Cook plasticity",
             Plastic::DruckerPrager { .. } => "Drucker–Prager plasticity",
+            Plastic::MohrCoulomb { .. } => "Mohr–Coulomb plasticity",
             Plastic::Hill { .. } => "Hill plasticity",
         }
     }
 
     /// The initial yield stress (at zero plastic strain, the reference rate and room
-    /// temperature); the uniaxial compressive one of a Drucker–Prager material.
+    /// temperature); the uniaxial compressive one of a Drucker–Prager or Mohr–Coulomb material.
     pub fn initial_yield(&self) -> f64 {
         match self {
             Plastic::Bilinear { yield_stress, .. } => *yield_stress,
@@ -558,6 +584,10 @@ impl Plastic {
             Plastic::DruckerPrager { cohesion, friction_angle, cone, .. } => {
                 let (a, b) = cone.constants(*friction_angle);
                 b * cohesion / (1.0 - a / 3.0)
+            }
+            Plastic::MohrCoulomb { cohesion, friction_angle, .. } => {
+                let phi = friction_angle.to_radians();
+                2.0 * cohesion * libm::cos(phi) / (1.0 - libm::sin(phi))
             }
         }
     }
@@ -601,16 +631,11 @@ impl Plastic {
             Plastic::DruckerPrager { cohesion, friction_angle, dilation_angle, hardening_modulus, cone: _ } => {
                 positive("cohesion", *cohesion)?;
                 nonnegative("hardening modulus", *hardening_modulus)?;
-                if !(0.0..90.0).contains(friction_angle) {
-                    return Err(Error::Invalid(format!("the friction angle is from 0 to below 90 degrees, got {friction_angle}")));
-                }
-                if let Some(psi) = dilation_angle
-                    && !(0.0..=*friction_angle).contains(psi)
-                {
-                    return Err(Error::Invalid(format!(
-                        "the dilation angle is from 0 to the friction angle, {friction_angle} degrees, got {psi} (more would make energy)"
-                    )));
-                }
+                check_angles(*friction_angle, *dilation_angle)?;
+            }
+            Plastic::MohrCoulomb { cohesion, friction_angle, dilation_angle } => {
+                positive("cohesion", *cohesion)?;
+                check_angles(*friction_angle, *dilation_angle)?;
             }
             Plastic::Hill { points, lankford, yield_ratios, rolling, normal } => {
                 check_points(points)?;
@@ -1068,7 +1093,7 @@ impl Material {
             match &self.plastic {
                 None => return Err(Error::Invalid("damage needs plasticity (it accumulates with the plastic strain)".into())),
                 Some(Plastic::JohnsonCook { .. }) => {}
-                Some(p @ (Plastic::DruckerPrager { .. } | Plastic::Hill { .. })) => {
+                Some(p @ (Plastic::DruckerPrager { .. } | Plastic::MohrCoulomb { .. } | Plastic::Hill { .. })) => {
                     return Err(Error::Invalid(format!("Johnson–Cook damage is for von Mises plasticity, not {}", p.name())));
                 }
                 Some(_) if d4 != 0.0 || d5 != 0.0 => {
@@ -1460,6 +1485,19 @@ mod tests {
 
     /// The cones' closed forms at 30°, where sin φ = ½: each passes through the Mohr–Coulomb
     /// strength it is named for.
+    #[test]
+    fn mohr_coulomb_reads_and_has_limits() {
+        let read: Plastic = serde_json::from_str(r#"{"type":"mohr_coulomb","cohesion":10,"friction_angle":30}"#).unwrap();
+        read.validate().unwrap();
+        assert!((read.initial_yield() / (20.0 * 3f64.sqrt()) - 1.0).abs() < 1e-14, "2c cos φ/(1 − sin φ)");
+        for (cohesion, friction_angle, dilation_angle) in
+            [(0.0, 30.0, None), (10.0, 90.0, None), (10.0, -1.0, None), (10.0, f64::NAN, None), (10.0, 30.0, Some(31.0)), (10.0, 30.0, Some(-1.0))]
+        {
+            assert!(Plastic::MohrCoulomb { cohesion, friction_angle, dilation_angle }.validate().is_err());
+        }
+        assert!(serde_json::from_str::<Plastic>(r#"{"type":"mohr_coulomb","cohesion":10}"#).is_err());
+    }
+
     #[test]
     fn drucker_prager_cones_and_limits() {
         let (c, phi) = (10.0, 30.0_f64);

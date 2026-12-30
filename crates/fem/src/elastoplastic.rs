@@ -51,6 +51,8 @@
 //! [`small`] through [`J2::cone_return`], with the same principal frame, history and tangent map;
 //! det Cₚ then grows with the dilation. Its response does not split, so mixed elements refuse it.
 //!
+//! **Mohr–Coulomb** ([`crate::mohr`]) is the same with its own return in the principal values.
+//!
 //! **Hill** ([`crate::hill`]) returns in the material's axes. They stay with the undeformed body, so at
 //! finite strain it is the additive return in the Lagrangian logarithmic strain, as for kinematic hardening
 //! (Miehe, Apel & Lambrecht 2002). It keeps the volume, so mixed elements take it.
@@ -64,6 +66,7 @@ use fieldcraft_model::linalg::symmetric_eigen;
 
 use crate::constitutive::{Response, Tangent};
 use crate::dense::inverse3;
+use crate::mohr::MohrCoulomb;
 use crate::plasticity::{ConeReturn, J2, PointState, Return};
 use crate::rotation::{IDENTITY, Mat3, mul, tensor, transpose, voigt};
 use crate::{Error, Result};
@@ -105,6 +108,14 @@ fn log_divided_difference(r: f64) -> f64 {
     }
 }
 
+/// The divided difference (ln a − ln b)/(a − b) of the logarithm, scaled by (a + b)/2 so that it is 1 at
+/// a = b. Written with the logarithms rather than atanh of (a − b)/(a + b), which is infinite where a and b
+/// differ by their whole sum (a stretch that is nearly zero).
+fn log_ratio_theta(a: f64, b: f64) -> f64 {
+    let x = (a - b) / (a + b);
+    if x.abs() < 1e-4 { log_divided_difference(x) } else { 0.5 * (a + b) * (libm::log(a) - libm::log(b)) / (a - b) }
+}
+
 /// The state a return starts from: the committed back stress and plastic strain, at the point's
 /// temperature (Johnson–Cook softening; room temperature without one).
 fn start(j2: &J2, committed: &[f64], temperature: Option<f64>) -> PointState {
@@ -135,7 +146,7 @@ pub fn finite_isochoric(j2: &J2, f: &Mat3, temperature: Option<f64>, committed: 
         return logarithmic::isochoric(j2, f, temperature, committed, updated);
     }
     if j2.is_pressure_dependent() {
-        return Err(Error::NotSupported("the isochoric–volumetric split of a Drucker–Prager material (hybrid elements)".into()));
+        return Err(Error::NotSupported("the isochoric–volumetric split of a pressure-dependent plastic material (hybrid elements)".into()));
     }
     let (l, q) = elastic_stretch(f, committed)?;
     let eps = l.map(|x| 0.5 * libm::log(x));
@@ -183,9 +194,30 @@ fn store_elastic_stretch(f: &Mat3, be: &Mat3, plastic_strain: f64, updated: &mut
     Ok(())
 }
 
-/// Finite strain of a pressure-dependent material (Drucker–Prager): the whole Kirchhoff stress and
+/// The equivalent plastic strain of an increment with these principal values: √(2/3) of its deviator's norm.
+fn equivalent(flow: &[f64; 3]) -> f64 {
+    let mean = (flow[0] + flow[1] + flow[2]) / 3.0;
+    (2.0 / 3.0 * flow.iter().map(|f| (f - mean) * (f - mean)).sum::<f64>()).sqrt()
+}
+
+/// [`finite_cone`] of a Mohr–Coulomb material.
+fn finite_pyramid(j2: &J2, m: &MohrCoulomb, f: &Mat3, committed: &[f64], updated: &mut [f64]) -> Result<Response> {
+    let (l, q) = elastic_stretch(f, committed)?;
+    let eps = l.map(|x| 0.5 * libm::log(x));
+    let (stress, d, flow) = m.respond(j2.shear, j2.bulk, &eps, &q)?;
+    if let Some(flow) = flow {
+        let be = spectral(&q, std::array::from_fn(|a| libm::exp(2.0 * (eps[a] - flow[a]))));
+        store_elastic_stretch(f, &be, value(committed, PLASTIC_STRAIN) + equivalent(&flow), updated)?;
+    }
+    Ok(Response { stress, tangent: spatial(&d, &l, &q, &stress) })
+}
+
+/// Finite strain of a pressure-dependent material (Drucker–Prager, Mohr–Coulomb): the whole Kirchhoff stress and
 /// its spatial tangent, as [`finite_isochoric`] with the volume in the return.
 pub fn finite_cone(j2: &J2, f: &Mat3, committed: &[f64], updated: &mut [f64]) -> Result<Response> {
+    if let Some(m) = j2.mohr() {
+        return finite_pyramid(j2, m, f, committed, updated);
+    }
     let (l, q) = elastic_stretch(f, committed)?;
     let eps = l.map(|x| 0.5 * libm::log(x));
     let mut state = start(j2, committed, None);
@@ -208,8 +240,7 @@ pub fn finite_cone(j2: &J2, f: &Mat3, committed: &[f64], updated: &mut [f64]) ->
 /// the principal frame `l`, `q` and the stress `tau`.
 fn spatial(d: &Tangent, l: &[f64; 3], q: &Mat3, tau: &[f64; 6]) -> Tangent {
     // θ_AB of the logarithm's derivative.
-    let theta: Mat3 =
-        std::array::from_fn(|a| std::array::from_fn(|bb| if a == bb { 1.0 } else { log_divided_difference((l[a] - l[bb]) / (l[a] + l[bb])) }));
+    let theta: Mat3 = std::array::from_fn(|a| std::array::from_fn(|bb| if a == bb { 1.0 } else { log_ratio_theta(l[a], l[bb]) }));
     let tau_m = tensor(tau);
     let qt = transpose(q);
     let mut c: Tangent = [[0.0; 6]; 6];
@@ -280,7 +311,23 @@ pub fn small(j2: &J2, strain: &[f64; 6], temperature: Option<f64>, committed: &[
     let mut stress = trial_deviator(j2, &elastic);
     if j2.is_pressure_dependent() {
         if !bulk {
-            return Err(Error::NotSupported("the deviatoric part alone of a Drucker–Prager material (hybrid elements)".into()));
+            return Err(Error::NotSupported("the deviatoric part alone of a pressure-dependent plastic material (hybrid elements)".into()));
+        }
+        if let Some(m) = j2.mohr() {
+            let e = elastic;
+            let principal = symmetric_eigen(&tensor(&[e[0], e[1], e[2], 0.5 * e[3], 0.5 * e[4], 0.5 * e[5]]));
+            let (l, q) = principal.ok_or_else(|| Error::Degenerate("the principal strains of a plastic material point did not converge".into()))?;
+            let (stress, tangent, flow) = m.respond(j2.shear, j2.bulk, &l, &q)?;
+            if let Some(flow) = flow {
+                let global = voigt(&spectral(&q, flow));
+                for (k, slot) in updated.iter_mut().take(6).enumerate() {
+                    *slot = value(committed, k) + global[k] * if k < 3 { 1.0 } else { 2.0 };
+                }
+                if let Some(slot) = updated.get_mut(PLASTIC_STRAIN) {
+                    *slot = state.plastic_strain + equivalent(&flow);
+                }
+            }
+            return Ok(Response { stress, tangent });
         }
         let mut pressure = j2.bulk * (elastic[0] + elastic[1] + elastic[2]);
         let ret = j2.cone_return(&mut state, &mut stress, &mut pressure);
@@ -431,8 +478,59 @@ mod tests {
         })
     }
 
-    /// The cone's response is whole, not split: its tangent against differences of the stress. With
-    /// associated flow it is consistent; without, it is the symmetric part of the consistent one.
+    /// Mohr–Coulomb's tangent against differences of the stress, at finite and at small strain, through every part
+    /// of the pyramid: with associated flow it is consistent, but for the share of the elastic stiffness it keeps.
+    #[test]
+    fn mohr_coulomb_tangents_are_consistent() {
+        let pyramid = |friction_angle, dilation_angle| j2(Plastic::MohrCoulomb { cohesion: 250.0, friction_angle, dilation_angle });
+        for m in [pyramid(30.0, None), pyramid(0.0, None)] {
+            let whole = |f: &Mat3, c: &[f64], u: &mut [f64]| finite_cone(&m, f, c, u).unwrap();
+            let mut prior = vec![0.0; HISTORY];
+            whole(&[[1.02, 0.02, 0.0], [0.0, 0.95, 0.01], [0.0, 0.0, 1.0]], &[0.0; HISTORY], &mut prior);
+            assert!(prior[PLASTIC_STRAIN] > 0.0);
+            for f in [
+                [[1.0001, 0.0002, 0.0], [0.0, 0.9999, 0.0], [0.0, 0.0, 1.0]],
+                [[1.02, 0.01, 0.0], [0.0, 1.0, 0.005], [0.0, 0.0, 0.975]],
+                [[0.7, 0.15, -0.05], [-0.1, 1.05, 0.2], [0.07, -0.12, 1.1]],
+                [[1.1, 0.02, 0.0], [0.01, 0.97, 0.005], [0.0, 0.0, 0.968]],
+                [[1.05, 0.02, 0.0], [0.01, 1.045, 0.005], [0.0, 0.0, 0.8]],
+            ] {
+                for committed in [&[0.0; HISTORY][..], &prior[..]] {
+                    let worst = tangent_error(&whole, &f, committed);
+                    assert!(worst < 0.01, "{f:?}: {worst}");
+                }
+            }
+            // The history keeps what the stress leaves: the same strain again changes nothing.
+            let f = [[0.7, 0.15, -0.05], [-0.1, 1.05, 0.2], [0.07, -0.12, 1.1]];
+            let (mut first, mut second) = (vec![0.0; HISTORY], vec![0.0; HISTORY]);
+            let a = whole(&f, &[0.0; HISTORY], &mut first);
+            let b = whole(&f, &first, &mut second);
+            let e = [0.02, -0.031, 0.004, 0.03, -0.01, 0.006];
+            // An elastic point leaves its history as it was handed.
+            let mut third = [0.0; HISTORY];
+            let c = small(&m, &e, None, &[0.0; HISTORY], &mut third, true).unwrap();
+            let mut fourth = third;
+            let d = small(&m, &e, None, &third, &mut fourth, true).unwrap();
+            for k in 0..6 {
+                assert!((a.stress[k] - b.stress[k]).abs() < 1e-9 * E && (c.stress[k] - d.stress[k]).abs() < 1e-9 * E, "{k}");
+                let h = 1e-8;
+                let at = |h: f64| {
+                    let mut e = e;
+                    e[k] += h;
+                    small(&m, &e, None, &[0.0; HISTORY], &mut [0.0; HISTORY], true).unwrap().stress
+                };
+                let (up, down) = (at(h), at(-h));
+                for i in 0..6 {
+                    let slope = (up[i] - down[i]) / (2.0 * h);
+                    assert!((slope - c.tangent[i][k]).abs() < 3e-3 * E, "{i} {k}: {slope} vs {}", c.tangent[i][k]);
+                }
+            }
+            assert!((fourth[PLASTIC_STRAIN] - third[PLASTIC_STRAIN]).abs() < 1e-9 && third[PLASTIC_STRAIN] > 0.01);
+            assert!(small(&m, &e, None, &[0.0; HISTORY], &mut third, false).is_err(), "it has no deviatoric part alone");
+        }
+    }
+
+    /// Hill's tangent against differences of the stress, from no history and from a plastic one.
     #[test]
     fn hill_tangents_are_consistent() {
         let points = vec![HardeningPoint { strain: 0.0, stress: 250.0 }, HardeningPoint { strain: 0.5, stress: 600.0 }];
@@ -489,6 +587,8 @@ mod tests {
         }
     }
 
+    /// The cone's response is whole, not split: its tangent against differences of the stress. With
+    /// associated flow it is consistent; without, it is the symmetric part of the consistent one.
     #[test]
     fn cone_tangents_are_consistent_in_small_strain() {
         let strains = [

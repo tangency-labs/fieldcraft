@@ -1622,11 +1622,15 @@ fn plasticity(model: &Model, step: &Step, warnings: &mut Vec<String>) -> Result<
                 ));
             }
         }
-        if let Some(Plastic::DruckerPrager { friction_angle, dilation_angle: Some(dilation), .. }) = &m.plastic
+        if let Some(
+            p @ (Plastic::DruckerPrager { friction_angle, dilation_angle: Some(dilation), .. }
+            | Plastic::MohrCoulomb { friction_angle, dilation_angle: Some(dilation), .. }),
+        ) = &m.plastic
             && dilation < friction_angle
         {
+            let otherwise = if matches!(p, Plastic::DruckerPrager { .. }) { " or the hardening, or use explicit dynamics" } else { "" };
             warnings.push(format!(
-                "material `{name}`: with a dilation angle ({dilation}°) below the friction angle ({friction_angle}°) the solver uses the symmetric part of the tangent, which converges more slowly the further apart they are, and may stop short of the full load once plastic flow spreads; if it does, raise the dilation angle or the hardening, or use explicit dynamics"
+                "material `{name}`: with a dilation angle ({dilation}°) below the friction angle ({friction_angle}°) the solver uses the symmetric part of the tangent, which converges more slowly the further apart they are, and may stop short of the full load once plastic flow spreads; if it does, raise the dilation angle{otherwise}"
             ));
         }
         if m.plastic.is_some() && (m.damage.is_some() || m.erosion.is_some()) {

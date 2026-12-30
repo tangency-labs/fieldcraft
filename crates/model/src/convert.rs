@@ -126,6 +126,7 @@ impl Quantities for Material {
                 }
             }
             // The angles are in degrees in every unit system.
+            Some(Plastic::MohrCoulomb { cohesion, friction_angle: _, dilation_angle: _ }) => f(Q::Pressure, cohesion),
             Some(Plastic::DruckerPrager { cohesion, friction_angle: _, dilation_angle: _, hardening_modulus, cone: _ }) => {
                 f(Q::Pressure, cohesion);
                 f(Q::Pressure, hardening_modulus);

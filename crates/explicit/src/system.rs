@@ -614,9 +614,9 @@ impl System {
                     )));
                 }
                 check_formulation(el.kind, name, &section.formulation)?;
-                if materials.get(mi).and_then(|m| m.j2.as_ref()).is_some_and(|j| j.hill().is_some()) {
+                if materials.get(mi).and_then(|m| m.j2.as_ref()).is_some_and(|j| j.hill().is_some() || j.mohr().is_some()) {
                     return Err(Error::NotSupported(format!(
-                        "Hill plasticity in explicit dynamics (material `{}`, section `{name}`); nonlinear static steps take it",
+                        "Hill or Mohr–Coulomb plasticity in explicit dynamics (material `{}`, section `{name}`); nonlinear static steps take it",
                         section.material
                     )));
                 }

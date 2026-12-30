@@ -90,6 +90,7 @@ pub mod jet;
 pub mod locate;
 pub mod magnetostatic;
 pub mod material;
+pub mod mohr;
 pub mod mortar;
 pub mod nedelec;
 pub mod pipe;

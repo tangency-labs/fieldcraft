@@ -51,8 +51,8 @@
 //! quadratic to linear, slower the further apart a and ā are and the further plastic flow has
 //! spread, until it may not converge at all.
 //!
-//! **Hill** ([`Flow::Hill`]) has a return of its own, [`crate::hill`], for the implicit material point; the
-//! updates here do not take it.
+//! **Hill** ([`Flow::Hill`]) and **Mohr–Coulomb** ([`Flow::Pyramid`]) have returns of their own, [`crate::hill`]
+//! and [`crate::mohr`], for the implicit material point; the updates here do not take them.
 //!
 //! The strain increment the update takes is the **mechanical** one: a caller with initial or
 //! thermal strains subtracts their increment first.
@@ -64,6 +64,7 @@ use fieldcraft_model::{Damage, Elastic, Hardening, Plastic};
 
 use crate::hill::Hill;
 use crate::material::von_mises;
+use crate::mohr::MohrCoulomb;
 use crate::{Error, Result};
 
 /// Most iterations of the rate-dependent return mapping.
@@ -100,6 +101,8 @@ pub enum Flow {
         y0: f64,
         h: f64,
     },
+    /// Mohr–Coulomb's yield, for the implicit material point alone ([`crate::mohr`]).
+    Pyramid(MohrCoulomb),
     /// Hill's anisotropic yield, for the implicit material point alone ([`crate::hill`]).
     Hill(Box<Hill>),
 }
@@ -191,6 +194,7 @@ impl Flow {
             }
             Flow::Table(ref points) => table(points, e),
             Flow::Hill(ref hill) => table(hill.points(), e),
+            Flow::Pyramid(ref m) => (m.strength(), 0.0),
             Flow::Cone { y0, h, .. } => (y0 + h * e, h),
             Flow::JohnsonCook { a, b, n, c, m, rate0, room, melt } => {
                 let hardening = a + b * libm::pow(e.max(0.0), n);
@@ -273,6 +277,9 @@ impl J2 {
                     let (dilation, _) = cone.constants(dilation_angle.unwrap_or(*friction_angle));
                     Flow::Cone { friction, dilation, y0: b * cohesion, h: b * hardening_modulus }
                 }
+                Plastic::MohrCoulomb { cohesion, friction_angle, dilation_angle } => {
+                    Flow::Pyramid(MohrCoulomb::new(*cohesion, *friction_angle, dilation_angle.unwrap_or(*friction_angle)))
+                }
                 Plastic::Hill { points, .. } => {
                     let (ratios, axes) =
                         p.anisotropy().ok_or_else(|| Error::Invalid("a Hill material without its r-values, ratios or axes".into()))?;
@@ -293,10 +300,15 @@ impl J2 {
         matches!(self.flow, Some(Flow::JohnsonCook { .. }))
     }
 
-    /// Whether the yield stress depends on the pressure (Drucker–Prager), so that the plastic flow
+    /// Whether the yield stress depends on the pressure (Drucker–Prager, Mohr–Coulomb), so that the plastic flow
     /// changes the volume and the response does not split into a deviator and a volume.
     pub fn is_pressure_dependent(&self) -> bool {
-        matches!(self.flow, Some(Flow::Cone { .. }))
+        matches!(self.flow, Some(Flow::Cone { .. } | Flow::Pyramid(_)))
+    }
+
+    /// Mohr–Coulomb's surface.
+    pub fn mohr(&self) -> Option<&MohrCoulomb> {
+        if let Some(Flow::Pyramid(m)) = &self.flow { Some(m) } else { None }
     }
 
     /// Hill's surface, where the yield stress depends on the direction.
@@ -503,8 +515,8 @@ impl J2 {
             Flow::Linear { h, kinematic, .. } => (q - yield_now) / (g3 + if *kinematic { hk } else { *h }),
             // At no pressure; [`J2::cone_return`] is the cone's own return.
             Flow::Cone { h, .. } => (q - yield_now) / (g3 + h),
-            // [`crate::hill`] has its own return; the hypoelastic update never sees one (`explicit` refuses it).
-            Flow::Hill(_) => 0.0,
+            // These have their own returns; the hypoelastic update never sees one (`explicit` refuses them).
+            Flow::Hill(_) | Flow::Pyramid(_) => 0.0,
             Flow::Table(points) => {
                 // Walk the segments from the current one: on a segment of slope h starting at
                 // (e_a, s_a), q − 3G Δ = s_a + h (e0 + Δ − e_a).

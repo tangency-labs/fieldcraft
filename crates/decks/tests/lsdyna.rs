@@ -962,6 +962,9 @@ fn plasticity_is_written_as_plastic_materials() {
     };
     let Err(Error::Unsupported { what, .. }) = lsdyna::write(&with(cone, None)) else { panic!() };
     assert!(what.contains("Drucker–Prager"), "{what}");
+    let soil = fieldcraft_model::Plastic::MohrCoulomb { cohesion: 5.0, friction_angle: 30.0, dilation_angle: None };
+    let Err(Error::Unsupported { what, .. }) = lsdyna::write(&with(soil, None)) else { panic!() };
+    assert!(what.contains("Mohr–Coulomb"), "{what}");
     let sheet = fieldcraft_model::Plastic::Hill {
         points: vec![fieldcraft_model::HardeningPoint { strain: 0.0, stress: 200.0 }],
         lankford: Some([1.8, 1.4, 2.2]),

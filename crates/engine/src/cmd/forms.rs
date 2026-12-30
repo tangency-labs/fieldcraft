@@ -229,6 +229,15 @@ const PLASTIC: Field = variants(
             ],
         ),
         variant(
+            "mohr_coulomb",
+            "Mohr–Coulomb",
+            &[
+                above_zero("cohesion", "Cohesion", D::Stress).help("The shear strength at no pressure. Stiff clay ≈ 0.05–0.1 MPa; give sand a small one. Without friction, half the strength of a pulled bar (Tresca).").req(),
+                range("friction_angle", "Friction angle", D::Degree, 0.0, 90.0).help("How fast the strength rises with the pressure, below 90°. Clay ≈ 15–25°, sand ≈ 30–40°; 0 for undrained clay or a metal (Tresca).").req(),
+                range("dilation_angle", "Dilation angle", D::Degree, 0.0, 90.0).help("How much it swells as it shears, up to the friction angle. 0 keeps its volume. Far below the friction angle the solver converges slowly.").hint("the friction angle"),
+            ],
+        ),
+        variant(
             "hill",
             "Hill (rolled metal)",
             &[
@@ -246,7 +255,7 @@ const PLASTIC: Field = variants(
             ],
         ),
     ],
-).help("Permanent deformation once the stress passes the yield stress: bilinear, a table of points, Johnson–Cook, Drucker–Prager for soil, rock and concrete, or Hill for a rolled metal that is stronger one way than another.");
+).help("Permanent deformation once the stress passes the yield stress: bilinear, a table of points, Johnson–Cook, Drucker–Prager or Mohr–Coulomb for soil, rock and concrete, or Hill for a rolled metal that is stronger one way than another.");
 
 const DAMAGE: Field = variants(
     "damage",
