@@ -80,6 +80,7 @@ fn run() -> ExplicitResult {
         initial_kinetic: 0.0,
         eroded: Vec::new(),
         contacts: Vec::new(),
+        rigid_walls: None,
         mass_scaling: None,
         warnings: Vec::new(),
     }

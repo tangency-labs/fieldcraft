@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use fieldcraft_explicit::contact::Adjustment;
 use fieldcraft_explicit::{
     BeamForces, BeamFrame, ContactSummary, ControllingElement, Energies, ErodedElement, ExplicitResult, Failure, Frame, History, MassScalingSummary,
-    ShellFrame, ShellStress,
+    ShellFrame, ShellStress, WallSummary,
 };
 use fieldcraft_fem::frame::Axes;
 use serde::{Deserialize, Serialize};
@@ -41,6 +41,8 @@ struct Head {
     completed: bool,
     /// The mass scaling's element count; its floats are in the summary and its sections in `mass_scaling_sections`.
     mass_scaling: Option<MassScalingHead>,
+    /// Whether the run recorded the impulses of its rigid walls (results from before do not have them).
+    rigid_walls: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -50,6 +52,9 @@ struct MassScalingHead {
 
 /// The table of the mass scaling's added mass per section.
 const MASS_SCALING_SECTIONS: &str = "mass_scaling_sections";
+
+/// The table of the rigid walls: their set, impulse and shared nodes.
+const RIGID_WALLS: &str = "rigid_walls";
 
 /// A frame's f64 field: its entity list, its components per entity and its quantity.
 #[derive(Clone, Copy)]
@@ -148,6 +153,7 @@ pub(super) fn write_unchecked<S: WriteStore + ?Sized>(
     write_controlling(store, w, &r.controlling)?;
     write_eroded(store, w, &r.eroded)?;
     write_contacts(store, w, &r.contacts)?;
+    write_walls(store, w, r.rigid_walls.as_deref().unwrap_or_default())?;
     write_run_summary(store, w, r)?;
     if let Some(m) = &r.mass_scaling {
         write_summary(store, w, "mass_scaling", &[m.target_increment, m.added_mass, m.fraction])?;
@@ -156,7 +162,7 @@ pub(super) fn write_unchecked<S: WriteStore + ?Sized>(
     w.strings(store, "warnings", &r.warnings)?;
     let count = u64::try_from(r.frames.len()).map_err(|_| Error::Limit("the frames".into()))?;
     let mass_scaling = r.mass_scaling.as_ref().map(|m| MassScalingHead { elements: m.elements });
-    let head = Head { step: r.step.clone(), increments: r.increments, completed: r.completed, mass_scaling };
+    let head = Head { step: r.step.clone(), increments: r.increments, completed: r.completed, mass_scaling, rigid_walls: r.rigid_walls.is_some() };
     let head = head_value(&head, "the explicit head")?;
     // A run with no frames opens no frame set, so it commits no count.
     let sets = if count == 0 { Vec::new() } else { vec![("frames".to_string(), count)] };
@@ -194,6 +200,7 @@ pub fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<ExplicitResu
         initial_kinetic: run.initial_kinetic,
         eroded: read_eroded(r)?,
         contacts: read_contacts(r)?,
+        rigid_walls: if head.rigid_walls { Some(read_walls(r)?) } else { None },
         mass_scaling,
         warnings: r.strings("warnings")?,
     })
@@ -772,6 +779,35 @@ fn read_contacts<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<Vec<Con
         });
     }
     Ok(out)
+}
+
+fn write_walls<S: WriteStore + ?Sized>(store: &mut S, w: &mut StepWriter, walls: &[WallSummary]) -> Result<()> {
+    if walls.is_empty() {
+        return Ok(());
+    }
+    let sets: Vec<String> = walls.iter().map(|w| w.set.clone()).collect();
+    w.strings(store, &format!("tables/{RIGID_WALLS}/set"), &sets)?;
+    let impulses: Vec<f64> = walls.iter().flat_map(|w| w.impulse).collect();
+    w.column_f64(store, RIGID_WALLS, "impulse", 3, &impulses)?;
+    let shared: Vec<u32> = walls
+        .iter()
+        .map(|w| u32::try_from(w.shared_nodes).map_err(|_| Error::Limit("the shared nodes of a rigid wall".into())))
+        .collect::<Result<_>>()?;
+    w.column_u32(store, RIGID_WALLS, "shared_nodes", &shared)
+}
+
+fn read_walls<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<Vec<WallSummary>> {
+    let sets = r.strings(&format!("tables/{RIGID_WALLS}/set"))?;
+    let impulses = records::<3>(&r.column_f64(RIGID_WALLS, "impulse", 3)?)?;
+    let shared = r.column_u32(RIGID_WALLS, "shared_nodes")?;
+    check_count("the rigid walls' impulses", impulses.len(), sets.len(), false)?;
+    check_count("the rigid walls' shared nodes", shared.len(), sets.len(), false)?;
+    Ok(sets
+        .into_iter()
+        .zip(impulses)
+        .zip(shared)
+        .map(|((set, impulse), shared)| WallSummary { set, impulse, shared_nodes: shared as usize })
+        .collect())
 }
 
 fn optional(present: bool, value: f64) -> Option<f64> {

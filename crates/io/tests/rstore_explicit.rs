@@ -6,7 +6,7 @@ mod common;
 use fieldcraft_explicit::contact::Adjustment;
 use fieldcraft_explicit::{
     BeamForces, BeamFrame, ContactSummary, ControllingElement, Energies, ErodedElement, ExplicitResult, Failure, Frame, History, MassScalingSummary,
-    ShellFrame, ShellStress,
+    ShellFrame, ShellStress, WallSummary,
 };
 use fieldcraft_io::Error;
 use fieldcraft_io::rstore::ReadBudget;
@@ -107,6 +107,10 @@ fn base() -> ExplicitResult {
             },
             ContactSummary { name: "self".into(), ..ContactSummary::default() },
         ],
+        rigid_walls: Some(vec![
+            WallSummary { set: "floor".into(), impulse: [0.5, -0.25, 6.0], shared_nodes: 2 },
+            WallSummary { set: "stop".into(), impulse: [-6.0, 0.0, 0.0], shared_nodes: 0 },
+        ]),
         mass_scaling: Some(MassScalingSummary {
             target_increment: 1e-5,
             elements: 2,
@@ -136,6 +140,7 @@ fn empty() -> ExplicitResult {
         initial_kinetic: 0.0,
         eroded: Vec::new(),
         contacts: Vec::new(),
+        rigid_walls: None,
         mass_scaling: None,
         warnings: Vec::new(),
     }
@@ -213,6 +218,9 @@ fn run_with_frames_history_and_tables_round_trips() -> Result<(), Error> {
 fn run_with_every_optional_part_empty_round_trips() -> Result<(), Error> {
     let r = empty();
     assert_eq!(round_trip(&r)?, r);
+    // A run without walls is not one that did not record them.
+    let r = ExplicitResult { rigid_walls: Some(Vec::new()), ..empty() };
+    assert_eq!(round_trip(&r)?, r);
     Ok(())
 }
 
@@ -273,6 +281,8 @@ fn truncated_arrays_are_refused() -> Result<(), Error> {
         "tables/history/energies",
         "tables/summary/energy",
         "tables/contacts/peak_force",
+        "tables/rigid_walls/impulse",
+        "tables/rigid_walls/shared_nodes",
         "tables/contacts/first_contact_present",
         "tables/frames/stress_present",
         "tables/frames/failed_present",

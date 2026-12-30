@@ -290,6 +290,7 @@ fn implicit_dynamic_results_are_named_from_the_model() {
         initial_kinetic: 0.0,
         eroded: Vec::new(),
         contacts: Vec::new(),
+        rigid_walls: None,
         mass_scaling: None,
         warnings: Vec::new(),
     };

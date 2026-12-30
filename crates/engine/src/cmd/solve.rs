@@ -124,7 +124,7 @@ pub const BUCKLE: CommandSpec = CommandSpec {
 pub const EXPLICIT: CommandSpec = CommandSpec {
     id: "solve.explicit",
     label: "Solve Explicit Dynamic Step",
-    params: r#"{"step": "Impact", "max_dofs": 6000000, "max_increments": 1000000000, "max_output_values": 50000000, "max_contact_faces": 10000000, "threads": 8} — transient response of an explicit dynamic step (the only one when `step` is left out) by central differences, with the model's contacts (interaction.contact.*) and the step's rigid walls; keeps its histories and field frames in the session and reports each contact's peak force, first and last contact, deepest penetration, friction dissipated and the nodes adjusted at the start; the caps may only be lowered (the step's own increment cap applies too); `threads` as for solve.static"#,
+    params: r#"{"step": "Impact", "max_dofs": 6000000, "max_increments": 1000000000, "max_output_values": 50000000, "max_contact_faces": 10000000, "threads": 8} — transient response of an explicit dynamic step (the only one when `step` is left out) by central differences, with the model's contacts (interaction.contact.*) and the step's rigid walls; keeps its histories and field frames in the session and reports each contact's peak force, first and last contact, deepest penetration, friction dissipated and the nodes adjusted at the start, and in `rigid_walls` (in the step's order) the impulse each wall gave the model over the run, friction included, in world axes, and how many of its nodes another constraint also holds against it (`shared_nodes`: their impulse cannot be told apart); the caps may only be lowered (the step's own increment cap applies too); `threads` as for solve.static"#,
     form: Some(super::forms::SOLVE_EXPLICIT),
     kind: CommandKind::Model,
     requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
@@ -144,7 +144,7 @@ pub const SETTINGS: CommandSpec = CommandSpec {
 pub const HISTORY: CommandSpec = CommandSpec {
     id: "solve.history",
     label: "Result Histories",
-    params: r#"{"step": "Impact", "every": 1, "sets": ["top"], "node": 21} — the time histories of a solved explicit step: time, increment, energies, momentum, constraint force, the normal force across each contact (in `contacts` order) and the history nodes' displacement and velocity; or the frame histories of a nonlinear static step (one frame per converged increment, from load factor 0): `frames` (indices for results.frame), `load_factor` and, per set of `sets` (default the sets of the step's boundary conditions), the mean displacement of its nodes and the sum of their reactions per frame (a force–travel curve), `reference_points` (each point's displacement and reaction per frame), with `node` that node's displacement too; `every` keeps one sample in so many (by default enough to return at most 10000)"#,
+    params: r#"{"step": "Impact", "every": 1, "sets": ["top"], "node": 21} — the time histories of a solved explicit step: time, increment, energies, momentum, constraint force, the normal force across each contact (in `contacts` order) and the history nodes' displacement and velocity, with the impulse of each rigid wall over the run in `rigid_walls` (null: solved before it was recorded); or the frame histories of a nonlinear static step (one frame per converged increment, from load factor 0): `frames` (indices for results.frame), `load_factor` and, per set of `sets` (default the sets of the step's boundary conditions), the mean displacement of its nodes and the sum of their reactions per frame (a force–travel curve), `reference_points` (each point's displacement and reaction per frame), with `node` that node's displacement too; `every` keeps one sample in so many (by default enough to return at most 10000)"#,
     form: Some(super::forms::SOLVE_HISTORY),
     kind: CommandKind::Model,
     requires: &[Requirement::Result],
@@ -791,6 +791,7 @@ fn explicit_summary(r: &ExplicitResult, model: &Model, planar: bool) -> Value {
         "history_samples": r.history.time.len(),
         "eroded": r.eroded,
         "contacts": r.contacts,
+        "rigid_walls": r.rigid_walls,
         "mass_scaling": r.mass_scaling,
         "warnings": r.warnings,
     })
@@ -846,6 +847,7 @@ fn history(s: &mut Session, p: &Value) -> Result<Value> {
         "constraint_force": pick(&|i| json!(h.constraint_force.get(i))),
         "contact_force": pick(&|i| json!(h.contact_force.get(i))),
         "contacts": r.contacts.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        "rigid_walls": r.rigid_walls,
         "nodes": nodes,
     });
     if !h.constraint_moment.is_empty()
@@ -4675,6 +4677,15 @@ pub(crate) mod tests {
         assert!(e["stress"].as_array().unwrap().len() == 6 && e["von_mises"].as_f64().unwrap() >= 0.0 && e["eroded"] == false, "{el}");
         assert!(e["plastic_strain"].is_null(), "an elastic model has no plastic strain: {el}");
         assert_eq!(r["eroded"].as_array().map(Vec::len), Some(0), "{r}");
+        // The wall turns the bar round, and it is the only thing that pushes it.
+        let wall = &r["rigid_walls"][0];
+        assert_eq!((wall["set"].as_str(), wall["shared_nodes"].as_u64()), (Some("x0"), Some(0)), "{r}");
+        let h = s.execute("solve.history", &json!({"step": "Impact"})).unwrap();
+        let momentum = h["momentum"].as_array().unwrap();
+        let gained = momentum.last().unwrap()[0].as_f64().unwrap() - momentum[0][0].as_f64().unwrap();
+        let impulse = wall["impulse"][0].as_f64().unwrap();
+        assert!(impulse > 0.0 && (impulse / gained - 1.0).abs() < 1e-9, "{impulse} against {gained}");
+        assert_eq!(h["rigid_walls"], r["rigid_walls"]);
         let h = s.execute("solve.history", &json!({"step": "Impact", "every": 2})).unwrap();
         assert_eq!(h["time"].as_array().unwrap().len(), h["energies"].as_array().unwrap().len());
         assert!(h["nodes"][0]["velocity"].as_array().unwrap().len() > 5, "{h}");

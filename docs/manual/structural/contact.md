@@ -178,7 +178,8 @@ of the main face, and the reaction goes to the main face's nodes with −N_j. Th
 
 **Rigid walls** are kinematic (Hughes et al. 1976): a node that would cross its wall in the
 increment has its normal velocity set so it lands on it; friction is a tangential impulse at most μ
-times the normal one (the tangential velocity stops, or loses μ Δv_n when it slides).
+times the normal one (the tangential velocity stops, or loses μ Δv_n when it slides). The solve reports the impulse each wall
+gave the model ([Explicit dynamics](explicit-dynamics.md)).
 
 **Initial penetration.** Before the analysis each secondary node is projected onto the main
 surface; a node behind a face it lies over (within a fiftieth of the face's size), within the

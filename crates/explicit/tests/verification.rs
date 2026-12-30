@@ -249,6 +249,10 @@ fn bar_rebounds_from_a_rigid_wall() {
         // Contact lasts until the wall force drops for good.
         let release = hist.time.iter().zip(&force).filter(|(_, f)| **f > 0.01 * peak).map(|(t, _)| *t).fold(0.0, f64::max);
         let rebound = hist.momentum.last().unwrap()[0] / r.total_mass;
+        // The wall gives the bar the momentum it gains, whatever the samples.
+        let gained = hist.momentum.last().unwrap()[0] - hist.momentum[0][0];
+        let wall = &r.rigid_walls.as_ref().unwrap()[0];
+        assert!((wall.impulse[0] / gained - 1.0).abs() < 1e-9 && wall.impulse[0] > 0.0, "{wall:?} against {gained}");
         let error = r.energy.relative_error(r.initial_kinetic);
         let kinetic = r.energy.kinetic / r.initial_kinetic;
         let mid = hist.time.iter().position(|t| *t >= LENGTH / c).unwrap();

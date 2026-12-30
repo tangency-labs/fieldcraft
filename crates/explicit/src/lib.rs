@@ -50,6 +50,7 @@ pub use fieldcraft_fem::shell::ShellStress;
 pub use integrate::solve_explicit;
 pub use result::{
     BeamFrame, ContactSummary, ControllingElement, Energies, ErodedElement, ExplicitResult, Frame, History, MassScalingSummary, ShellFrame,
+    WallSummary,
 };
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]

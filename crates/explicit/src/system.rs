@@ -279,11 +279,14 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 /// A fixed rigid plane.
 #[derive(Debug, Clone)]
 pub struct Wall {
+    pub set: String,
     pub point: [f64; 3],
     /// Unit normal, towards the side the nodes stay on.
     pub normal: [f64; 3],
     pub nodes: Vec<usize>,
     pub friction: Friction,
+    /// The nodes that another constraint also holds against it ([`crate::WallSummary::shared_nodes`]).
+    pub shared: usize,
 }
 
 /// One velocity constraint of symmetry planes not normal to an axis at a node: c · v = 0 over
@@ -1885,6 +1888,43 @@ impl System {
         resolved.sets.get(set).map(|s| s.nodes.as_slice()).unwrap_or_default().iter().filter_map(|l| self.node(*l)).collect()
     }
 
+    /// Count each wall's nodes that another wall, a prescribed velocity or an inclined symmetry plane also holds against it.
+    fn shared_wall_nodes(&mut self) {
+        if self.walls.is_empty() {
+            return;
+        }
+        let mut walls_on = vec![0u32; self.labels.len()];
+        for node in self.walls.iter().flat_map(|w| &w.nodes) {
+            if let Some(count) = walls_on.get_mut(*node) {
+                *count += 1;
+            }
+        }
+        let scaled: std::collections::BTreeSet<usize> = self.scaled_prescribed.iter().map(|&(dof, _, _)| dof).collect();
+        let mut planes: std::collections::BTreeMap<usize, Vec<[f64; 3]>> = std::collections::BTreeMap::new();
+        for row in &self.planes {
+            planes.entry(row.dofs[0]).or_default().push(row.q);
+        }
+        let shared: Vec<usize> = self
+            .walls
+            .iter()
+            .map(|w| {
+                let is_shared = |node: usize| {
+                    let off = self.trans_offset(node);
+                    let held = |dof: usize| self.prescribed.get(dof).is_some_and(Option::is_some) || scaled.contains(&dof);
+                    // A plane square to the wall leaves its normal impulse alone, but not its friction.
+                    let turns = |q: &[f64; 3]| !w.friction.is_frictionless() || (0..3).map(|k| q[k] * w.normal[k]).sum::<f64>().abs() > ROUND_OFF;
+                    walls_on.get(node).is_some_and(|count| *count > 1)
+                        || (0..3).any(|k| w.normal[k] != 0.0 && held(off + k))
+                        || planes.get(&off).is_some_and(|rows| rows.iter().any(turns))
+                };
+                w.nodes.iter().filter(|node| is_shared(**node)).count()
+            })
+            .collect();
+        for (w, count) in self.walls.iter_mut().zip(shared) {
+            w.shared = count;
+        }
+    }
+
     /// Initial velocities, rigid walls and history nodes of the step.
     fn conditions(&mut self, resolved: &Resolved, settings: &ExplicitDynamic) -> Result<()> {
         for iv in &settings.initial_velocities {
@@ -1937,8 +1977,9 @@ impl System {
                     return Err(invalid(format!("node {label} of set `{}` starts behind its rigid wall (gap {gap:e})", w.set)));
                 }
             }
-            self.walls.push(Wall { point: w.point, normal, nodes, friction: w.friction });
+            self.walls.push(Wall { set: w.set.clone(), point: w.point, normal, nodes, friction: w.friction, shared: 0 });
         }
+        self.shared_wall_nodes();
         if let Some(set) = &settings.history_nodes {
             let nodes = self.nodes_of(resolved, set);
             if nodes.len() > MAX_HISTORY_NODES {
