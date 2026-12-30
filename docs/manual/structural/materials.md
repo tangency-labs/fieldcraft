@@ -117,7 +117,7 @@ Damage and erosion need plasticity.
 | `type` | `yeoh` | — | `c20`, `c30` finite; C₁₀ = μ/2 |
 | `type` | `gent` | — | `limit` J_m > 0, the largest Ī₁ − 3 |
 | `type` | `arruda_boyce` | — | `locking_stretch` λ_m > 1 |
-| `type` | `holzapfel` | — | soft tissue: `k1` > 0 (stress), `k2` ≥ 0, `dispersion` κ_d from 0 (default) to 1/3, `fibre` and an optional `second_fibre`, directions before loading in the global axes |
+| `type` | `holzapfel` | — | soft tissue: `k1` > 0 (stress), `k2` ≥ 0, `dispersion` κ_d from 0 (default) to 1/3, `fibre` and an optional `second_fibre`, directions before loading in the global axes; for muscle `active_stress` ≥ 0 (0 when left out) and `optimal_stretch` above 0 and at most 10 (1 when left out) |
 
 μ = E/(2(1 + ν)) and κ = E/(3(1 − 2ν)) come from the isotropic elastic constants, which a
 hyperelastic material needs.
@@ -253,6 +253,17 @@ its Lie derivative from the deformation gradient. With the isochoric–volumetri
   hoop direction they are `[0, sin β, cos β]` and `[0, −sin β, cos β]`. The directions are the same in
   every element, so a curved 3D wall takes a material per piece. The split of the energy supposes a
   nearly incompressible tissue: take ν of 0.499 or more, with hybrid elements.
+- **Muscle**: a Holzapfel–Gasser–Ogden tissue with an `active_stress` σ pulls along its fibres, with
+  T = σ f(x) x between the stress along them and across them (Blemker, Pinsky & Delp 2005, eqs. 5–7), where x is
+  the isochoric stretch over `optimal_stretch`. The force–length curve f is 1 at x = 1, 1 − 4 (1 − x)² from
+  0.6 to 1.4, 9 (x − 0.4)² below and 9 (x − 1.6)² above, and 0 below 0.4 and above 1.6. The paper takes σ = 0.3 MPa for the
+  biceps, times the activation from 0 to 1: give the product. The pull comes on with the step's load factor, along its load path when it has one,
+  and in a step that `continues_from` another it ramps from the activation that the first step's load path ends at to the target,
+  holding it only when that path ends at the target: contract the muscle in the first step and load it in the next. A load path
+  that takes the activation outside 0 to 1, a reversing one for example from `[0, 0]` to `[1, −1]`, is refused
+  with active muscle. The passive
+  fibres are the tissue's own (`k1`, `k2`), not the paper's curve. There is no force–velocity relation, since a static step has no
+  speed, no arc-length step, and in a linear step the muscle does not pull.
 
 Every hyperelastic law except Holzapfel's has the linear isotropic material as its small-strain
 limit, which the linear procedures use; for Holzapfel the linear procedures use the matrix alone. Without a hyperelastic option an elastic material in a nonlinear step is
@@ -425,6 +436,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | Yeoh uniaxial stretch λ = 2 | theory | < 10⁻⁴ % | 10⁻⁶ rel. | `nl-yeoh-uniaxial` |
 | Gent and Arruda–Boyce uniaxial, equibiaxial, pure shear | theory | < 10⁻⁵ % | 10⁻⁷ rel. | `hyperelastic_models_in_the_homogeneous_modes` |
 | Tissue with two fibre families, uniaxial tension | theory | — | 10⁻⁶ rel. | `crates/solver/tests/tissue.rs` `a_strip_with_two_fibre_families` |
+| Muscle: free shortening, held at its length, then stretched | theory | — | 10⁻⁵ | `crates/solver/tests/tissue.rs` `a_free_muscle_shortens`, `a_held_muscle_pulls_and_goes_on_pulling` |
 | An artery's wall under pressure, helical fibres | theory (incompressible) | — | 0.2 % | `crates/solver/tests/tissue.rs` `an_artery_under_pressure` |
 | Hybrid nearly incompressible stretch, ν = 0.4999 | theory | < 10⁻⁴ % | 10⁻⁶ rel. | `nl-hybrid-incompressible` |
 | Explicit quasi-static neo-Hookean pull against the implicit solver | theory (cross-check) | −0.092 %, 0.026 % | 0.5 % | `explicit-neo-hookean-implicit` |
@@ -484,6 +496,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 - O. H. Yeoh. Rubber Chem. Technol. 66(5):754–771, 1993.
 - G. A. Holzapfel, T. C. Gasser, R. W. Ogden. *A new constitutive framework for arterial wall mechanics and a comparative study of material models.* Journal of Elasticity 61:1–48, 2000.
 - T. C. Gasser, R. W. Ogden, G. A. Holzapfel. *Hyperelastic modelling of arterial layers with distributed collagen fibre orientations.* Journal of the Royal Society Interface 3(6):15–35, 2006.
+- S. S. Blemker, P. M. Pinsky, S. L. Delp. *A 3D model of muscle reveals the causes of nonuniform strains in the biceps brachii.* Journal of Biomechanics 38:657–665, 2005.
 - A. N. Gent. *A new constitutive relation for rubber.* Rubber Chem. Technol. 69(1):59–61, 1996.
 - E. M. Arruda, M. C. Boyce. *A three-dimensional constitutive model for the large stretch behavior of rubber elastic materials.* J. Mech. Phys. Solids 41(2):389–412, 1993.
 - R. Y. Chang, C. H. Chen, K. S. Su. *Modifying the Tait equation with cooling-rate effects to predict the pressure–volume–temperature behaviors of amorphous polymers: modeling and experiments.* Polym. Eng. Sci. 36(13):1789–1795, 1996. doi:[10.1002/pen.10574](https://doi.org/10.1002/pen.10574)

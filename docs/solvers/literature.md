@@ -1660,7 +1660,9 @@ update are written from (cited again in the module docs):
   T. C. Gasser, R. W. Ogden, *A new constitutive framework for arterial wall mechanics and a
   comparative study of material models*, J. Elasticity 61:1–48, 2000, with the dispersion of T. C.
   Gasser, R. W. Ogden, G. A. Holzapfel, *Hyperelastic modelling of arterial layers with distributed
-  collagen fibre orientations*, J. R. Soc. Interface 3(6):15–35, 2006.
+  collagen fibre orientations*, J. R. Soc. Interface 3(6):15–35, 2006, and active muscle after S. S.
+  Blemker, P. M. Pinsky, S. L. Delp, *A 3D model of muscle reveals the causes of nonuniform strains in
+  the biceps brachii*, J. Biomech. 38:657–665, 2005.
 - The homogeneous modes of rubber testing: L. R. G. Treloar, *The Physics of Rubber
   Elasticity*, 3rd ed., Oxford 1975, ch. 10; the inflation and extension of a tube: R. S. Rivlin,
   Phil. Trans. R. Soc. A 242:173–195, 1949, and R. W. Ogden, *Non-Linear Elastic Deformations*,

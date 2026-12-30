@@ -1,5 +1,5 @@
 //! Holzapfel–Gasser–Ogden tissue in nonlinear static steps: a strip with two fibre families in
-//! uniaxial tension, an artery's wall under pressure (G. A. Holzapfel, T. C. Gasser, R. W. Ogden,
+//! uniaxial tension, muscle that shortens or is held, an artery's wall under pressure (G. A. Holzapfel, T. C. Gasser, R. W. Ogden,
 //! J. Elasticity 61:1–48, 2000, §3 and §5), and the 2D models whose fibres have no mirror image.
 
 mod common;
@@ -17,7 +17,7 @@ const K2: f64 = 0.8393;
 fn tissue(poisson: f64, dispersion: f64, fibre: [f64; 3], second_fibre: Option<[f64; 3]>) -> Material {
     Material {
         elastic: Some(iso(2.0 * SHEAR * (1.0 + poisson), poisson)),
-        hyperelastic: Some(Hyperelastic::Holzapfel { k1: K1, k2: K2, dispersion, fibre, second_fibre }),
+        hyperelastic: Some(Hyperelastic::Holzapfel { k1: K1, k2: K2, dispersion, fibre, second_fibre, active_stress: 0.0, optimal_stretch: 1.0 }),
         ..Material::default()
     }
 }
@@ -84,6 +84,96 @@ fn a_strip_with_two_fibre_families() {
     for s in &r.stress {
         assert!((s[0] - want).abs() < 1e-6 * want && s[1].abs() < 1e-6 * want && s[2].abs() < 1e-6 * want, "{s:?}, not {want}");
     }
+}
+
+/// The stresses along and across a muscle of one family along X, at its stretches [along, across, across], from the energy
+/// of the matrix and the passive fibres and the force–length curve near its top: σ f x with f = 1 − 4 (1 − x)² and x the
+/// isochoric stretch.
+fn muscle_stress(l: [f64; 2], poisson: f64, active: f64) -> [f64; 2] {
+    let kappa = 2.0 * SHEAR * (1.0 + poisson) / (3.0 * (1.0 - 2.0 * poisson));
+    let j = l[0] * l[1] * l[1];
+    let scale = j.powf(-2.0 / 3.0);
+    let square = scale * l[0] * l[0];
+    let e = (square - 1.0).max(0.0);
+    let x = square.sqrt();
+    assert!((0.6..1.4).contains(&x), "{x}");
+    let fibres = 2.0 * K1 * e * (K2 * e * e).exp() * square + active * (1.0 - 4.0 * (1.0 - x) * (1.0 - x)) * x;
+    let matrix = SHEAR * scale * (l[0] * l[0] - l[1] * l[1]);
+    let volume = kappa * (j - 1.0);
+    [volume + (2.0 / 3.0) * (matrix + fibres) / j, volume - (matrix + fibres) / (3.0 * j)]
+}
+
+fn muscle(poisson: f64, active_stress: f64) -> Material {
+    let passive = tissue(poisson, 0.0, [1.0, 0.0, 0.0], None);
+    let fibres =
+        Hyperelastic::Holzapfel { k1: K1, k2: K2, dispersion: 0.0, fibre: [1.0, 0.0, 0.0], second_fibre: None, active_stress, optimal_stretch: 1.0 };
+    Material { hyperelastic: Some(fibres), ..passive }
+}
+
+/// A cube of muscle on three planes of symmetry.
+fn cube_of_muscle(poisson: f64, active_stress: f64, settings: NonlinearStatic) -> Grid {
+    let mut g = grid([1, 1, 1], ElementKind::Hex20, |x| x);
+    g.define(iso(1.0, 0.3), None, hybrid(), Procedure::NonlinearStatic(settings));
+    g.model.replace_material("Mat", muscle(poisson, active_stress)).unwrap();
+    g.symmetry("x0", Symmetry::X, |x| near(x[0], 0.0));
+    g.symmetry("y0", Symmetry::Y, |x| near(x[1], 0.0));
+    g.symmetry("z0", Symmetry::Z, |x| near(x[2], 0.0));
+    g.node_set("x1", |x| near(x[0], 1.0));
+    g
+}
+
+fn corner(g: &Grid, r: &StaticResult) -> [f64; 3] {
+    let corner = g.nodes_where(|x| near(x[0], 1.0) && near(x[1], 1.0) && near(x[2], 1.0))[0];
+    r.displacement[r.nodes.binary_search(&corner).unwrap()]
+}
+
+/// A muscle that nothing holds shortens until its matrix pushes back as hard as it pulls.
+#[test]
+fn a_free_muscle_shortens() {
+    let (poisson, active) = (0.49, 6.0);
+    let across = |along: f64| bisect(1.0, 1.35, |y| muscle_stress([along, y], poisson, active)[1] > 0.0);
+    let along = bisect(0.65, 1.0, |x| muscle_stress([x, across(x)], poisson, active)[0] > 0.0);
+    assert!((0.7..0.75).contains(&along), "{along}");
+    let g = cube_of_muscle(poisson, active, NonlinearStatic::default());
+    let r = solve_nonlinear(&g.model, Some("Step"), &Limits::default()).unwrap();
+    let u = corner(&g, &r);
+    assert!((u[0] - (along - 1.0)).abs() < 1e-5 && (u[1] - (across(along) - 1.0)).abs() < 1e-5, "{u:?}, not {along}");
+}
+
+/// Held at its length a muscle pulls with its whole stress; a step that continues stretches it while it goes on pulling.
+#[test]
+fn a_held_muscle_pulls_and_goes_on_pulling() {
+    let (poisson, active) = (0.49, 10.0);
+    let mut g = cube_of_muscle(poisson, active, NonlinearStatic::default());
+    let move_end = |by: f64| BoundaryCondition::Displacement { target: Target::Set("x1".into()), values: [Some(by), None, None, None, None, None] };
+    g.bc("hold", move_end(0.0));
+    let settings = NonlinearStatic { continues_from: Some("Step".into()), ..NonlinearStatic::default() };
+    let mut pull = Step::new("Pull", Procedure::NonlinearStatic(settings));
+    pull.boundary_conditions = ["x0", "y0", "z0", "pull"].map(String::from).into();
+    g.model.add_boundary_condition("pull", move_end(0.2)).unwrap();
+    g.model.add_step(pull, None).unwrap();
+    let check = |step: &str, along: f64| {
+        let y = bisect(0.8, 1.1, |y| muscle_stress([along, y], poisson, active)[1] > 0.0);
+        let want = muscle_stress([along, y], poisson, active)[0];
+        let r = solve_nonlinear(&g.model, Some(step), &Limits::default()).unwrap();
+        for s in &r.stress {
+            assert!((s[0] - want).abs() < 1e-5 * want && s[1].abs() < 1e-5 * want, "{step}: {s:?}, not {want}");
+        }
+        want
+    };
+    let held = check("Step", 1.0);
+    assert!((held / active - 1.0).abs() < 0.04, "{held}");
+    check("Pull", 1.2);
+}
+
+/// An arc length measures loads, which a muscle has none of.
+#[test]
+fn muscle_in_an_arc_length_step_is_refused() {
+    let settings = NonlinearStatic { arc_length: Some(ArcLength::default()), ..NonlinearStatic::default() };
+    let mut g = cube_of_muscle(0.45, 1.0, settings);
+    g.load("push", Load::Force { target: Target::Set("x1".into()), vector: [-0.1, 0.0, 0.0], distribution: Distribution::Total });
+    let e = solve_nonlinear(&g.model, Some("Step"), &Limits::default()).unwrap_err();
+    assert!(e.to_string().contains("active muscle"), "{e}");
 }
 
 /// A slice of a tube r ∈ [1, 1.4] held at its length: `n` elements over the wall, r along X and

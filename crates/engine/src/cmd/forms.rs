@@ -284,6 +284,12 @@ const HYPERELASTIC: Field = variants(
                     .req()
                     .def("[1, 0, 0]"),
                 xyz("second_fibre", "Second family", D::None).help("The direction of a second family of fibres; none when empty."),
+                positive("active_stress", "Active stress", D::Stress)
+                    .help("The largest stress that muscle pulls with along the fibres. It comes on with the step's loads; 0 for a tissue that is not muscle.")
+                    .def("0"),
+                above("optimal_stretch", "Optimal stretch", D::None, 0.0, 10.0)
+                    .help("The stretch from the shape as drawn at which the muscle pulls hardest.")
+                    .def("1"),
             ],
         ),
     ],

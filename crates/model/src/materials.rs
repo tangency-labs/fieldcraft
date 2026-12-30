@@ -135,7 +135,42 @@ pub enum Hyperelastic {
         /// The second family's.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         second_fibre: Option<[f64; 3]>,
+        /// The largest stress muscle fibres along these directions pull with; 0 for a tissue that is not
+        /// muscle. It comes on with a nonlinear step's load factor and stays on in the steps that
+        /// continue from it. S. S. Blemker, P. M. Pinsky, S. L. Delp, *A 3D model of muscle reveals the
+        /// causes of nonuniform strains in the biceps brachii*, J. Biomech. 38:657–665, 2005, eqs. 5–7:
+        /// λ̄ ∂W/∂λ̄ = σ f(λ̄/λ₀) λ̄/λ₀ with λ̄ = √Ī₄ and the force–length curve f of
+        /// [`muscle_force`].
+        #[serde(default, skip_serializing_if = "is_zero")]
+        active_stress: f64,
+        /// λ₀, the stretch at which the muscle pulls hardest.
+        #[serde(default = "one", skip_serializing_if = "is_one")]
+        optimal_stretch: f64,
     },
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
+
+fn is_one(v: &f64) -> bool {
+    *v == 1.0
+}
+
+/// The largest optimal stretch λ₀ of a muscle: beyond any tissue, and a bound keeps its powers finite.
+const MAX_OPTIMAL_STRETCH: f64 = 10.0;
+
+/// The share of its largest force that an active muscle fibre has at the stretch `x` over its optimal
+/// one, and the slope: 1 at x = 1, and 0 below 0.4 and above 1.6 (Blemker et al. 2005, table 1).
+pub fn muscle_force(x: f64) -> [f64; 2] {
+    if x > 0.6 && x < 1.4 {
+        [1.0 - 4.0 * (1.0 - x) * (1.0 - x), 8.0 * (1.0 - x)]
+    } else if x > 0.4 && x < 1.6 {
+        let end = if x < 1.0 { 0.4 } else { 1.6 };
+        [9.0 * (x - end) * (x - end), 18.0 * (x - end)]
+    } else {
+        [0.0, 0.0]
+    }
 }
 
 /// `v` over its length; `None` when it is zero or not finite.
@@ -254,7 +289,7 @@ impl Hyperelastic {
                     )));
                 }
             }
-            Hyperelastic::Holzapfel { k1, k2, dispersion, fibre, second_fibre } => {
+            Hyperelastic::Holzapfel { k1, k2, dispersion, fibre, second_fibre, active_stress, optimal_stretch } => {
                 if !(k1 > 0.0 && k1.is_finite()) {
                     return Err(Error::Invalid(format!("the fibre stiffness k1 = {k1} must be a positive stress")));
                 }
@@ -268,6 +303,14 @@ impl Hyperelastic {
                 }
                 if unit(fibre).is_none() || second_fibre.is_some_and(|b| unit(b).is_none()) {
                     return Err(Error::Invalid("a fibre direction must be a finite vector other than zero".into()));
+                }
+                if !(active_stress >= 0.0 && active_stress.is_finite()) {
+                    return Err(Error::Invalid(format!("the active stress {active_stress} of the muscle must be zero or more")));
+                }
+                if !(optimal_stretch > 0.0 && optimal_stretch <= MAX_OPTIMAL_STRETCH) {
+                    return Err(Error::Invalid(format!(
+                        "the optimal stretch {optimal_stretch} of the muscle must be above 0 and at most {MAX_OPTIMAL_STRETCH}"
+                    )));
                 }
             }
             Hyperelastic::ArrudaBoyce { locking_stretch } => {
@@ -1489,6 +1532,31 @@ mod tests {
         assert!(serde_json::from_value::<Material>(serde_json::json!({"density": 1, "phase_change": {"latent_heat": 1}})).is_err());
     }
 
+    /// The force–length curve is smooth where its pieces meet, and a file without a muscle says nothing of it.
+    #[test]
+    fn muscle_pulls_hardest_at_its_optimal_stretch() {
+        assert_eq!(muscle_force(1.0), [1.0, 0.0]);
+        assert_eq!([muscle_force(0.3), muscle_force(1.7), muscle_force(f64::NAN)], [[0.0; 2]; 3]);
+        for x in [0.4, 0.6, 1.4, 1.6] {
+            let (a, b) = (muscle_force(x - 1e-9), muscle_force(x + 1e-9));
+            assert!((a[0] - b[0]).abs() < 1e-7, "{x}: {a:?} {b:?}");
+        }
+        for x in [0.5, 0.8, 1.2, 1.5] {
+            let slope = (muscle_force(x + 1e-6)[0] - muscle_force(x - 1e-6)[0]) / 2e-6;
+            assert!((slope - muscle_force(x)[1]).abs() < 1e-6, "{x}");
+        }
+        let of = |v: serde_json::Value| serde_json::from_value::<Hyperelastic>(v).unwrap();
+        let tissue = of(serde_json::json!({"type": "holzapfel", "k1": 2.0, "k2": 0.8, "fibre": [1, 0, 0]}));
+        assert_eq!(serde_json::to_value(tissue).unwrap().as_object().unwrap().len(), 5, "{tissue:?}");
+        let muscle = |stress: f64, stretch: f64| {
+            of(
+                serde_json::json!({"type": "holzapfel", "k1": 2.0, "k2": 0.8, "fibre": [1, 0, 0], "active_stress": stress, "optimal_stretch": stretch}),
+            )
+        };
+        assert!(muscle(300.0, 1.4).validate(1.0).is_ok());
+        assert!(muscle(-1.0, 1.0).validate(1.0).is_err() && muscle(1.0, 0.0).validate(1.0).is_err() && muscle(1.0, 1e9).validate(1.0).is_err());
+    }
+
     /// Fibres need a stiffness and a direction, and a 2D model their mirror images.
     #[test]
     fn fibres_have_a_direction_and_mirror_in_2d() {
@@ -1497,7 +1565,15 @@ mod tests {
         assert!(one.validate(1.0).is_ok() && one.mirrors_about_xy());
         assert_eq!(one.fibres(), [Some([0.6, 0.8, 0.0]), None]);
         assert_eq!(serde_json::to_value(one).unwrap().get("second_fibre"), None);
-        let pair = |a: [f64; 3], b: [f64; 3]| Hyperelastic::Holzapfel { k1: 2.0, k2: 0.8, dispersion: 0.1, fibre: a, second_fibre: Some(b) };
+        let pair = |a: [f64; 3], b: [f64; 3]| Hyperelastic::Holzapfel {
+            k1: 2.0,
+            k2: 0.8,
+            dispersion: 0.1,
+            fibre: a,
+            second_fibre: Some(b),
+            active_stress: 0.0,
+            optimal_stretch: 1.0,
+        };
         assert!(pair([0.0, 1.0, 2.0], [0.0, -2.0, 4.0]).mirrors_about_xy());
         assert!(pair([1.0, 0.0, 0.0], [0.0, 0.0, -5.0]).mirrors_about_xy());
         assert!(!pair([0.0, 1.0, 2.0], [0.0, 1.0, 3.0]).mirrors_about_xy());
@@ -1511,7 +1587,7 @@ mod tests {
             (1.0, 1.0, 0.0, [0.0; 3]),
             (1.0, 1.0, 0.0, [f64::INFINITY, 0.0, 0.0]),
         ] {
-            let bad = Hyperelastic::Holzapfel { k1, k2, dispersion, fibre, second_fibre: None };
+            let bad = Hyperelastic::Holzapfel { k1, k2, dispersion, fibre, second_fibre: None, active_stress: 0.0, optimal_stretch: 1.0 };
             assert!(bad.validate(1.0).is_err(), "{bad:?}");
         }
     }

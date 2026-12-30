@@ -58,7 +58,10 @@ impl Quantities for Material {
             Some(Hyperelastic::NeoHookean {} | Hyperelastic::Gent { .. } | Hyperelastic::ArrudaBoyce { .. }) | None => {}
             Some(Hyperelastic::MooneyRivlin { c01 }) => f(Q::Pressure, c01),
             // The exponent, the dispersion and the directions are ratios.
-            Some(Hyperelastic::Holzapfel { k1, .. }) => f(Q::Pressure, k1),
+            Some(Hyperelastic::Holzapfel { k1, active_stress, .. }) => {
+                f(Q::Pressure, k1);
+                f(Q::Pressure, active_stress);
+            }
             Some(Hyperelastic::Yeoh { c20, c30 }) => {
                 f(Q::Pressure, c20);
                 f(Q::Pressure, c30);

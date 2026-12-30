@@ -53,6 +53,9 @@
 //!   (exp(k₂E²) − 1), it adds 2 g′ n̄ to the fictitious stress and 4 g″ n̄ ⊗ n̄ to the fictitious
 //!   elasticity while E > 0. (The 2006 paper leaves a family out when Ī₄ ≤ 1, which is E ≤ 0
 //!   without dispersion; with it, E ≤ 0 is the condition that keeps the stress continuous.)
+//!   Muscle along a direction adds T = λ̄ ∂W/∂λ̄ = σ f(λ̄/λ₀) λ̄/λ₀ with λ̄² = tr m̄ (S. S. Blemker, P. M.
+//!   Pinsky, S. L. Delp, J. Biomech. 38:657–665, 2005): T/λ̄² m̄ to the fictitious stress and, for
+//!   T as a function of λ̄, (T′/λ̄³ − 2T/λ̄⁴) m̄ ⊗ m̄ to the fictitious elasticity.
 //! - **J2 plasticity** ([`crate::elastoplastic`]): Simo's multiplicative plasticity with the
 //!   exponential return map in the principal logarithmic strains (isotropic hardening),
 //!   Lagrangian logarithmic-strain return (finite kinematic hardening), or the
@@ -61,7 +64,7 @@
 
 use std::sync::Arc;
 
-use fieldcraft_model::{Elastic, Hyperelastic};
+use fieldcraft_model::{Elastic, Hyperelastic, muscle_force};
 
 use crate::dense::det3;
 use crate::elastoplastic;
@@ -129,6 +132,10 @@ pub struct Fibres {
     pub dispersion: f64,
     /// Unit directions before loading.
     pub directions: [Option<[f64; 3]>; 2],
+    /// The stress that muscle along the directions pulls with at its optimal stretch, as far as it is
+    /// activated, and that stretch.
+    pub active: f64,
+    pub optimal: f64,
 }
 
 /// The 6 × 6 matrix of the symmetric fourth-order identity 𝕀 (engineering-shear columns).
@@ -199,8 +206,9 @@ impl MaterialModel {
             Hyperelastic::ArrudaBoyce { locking_stretch } => {
                 MaterialModel::ArrudaBoyce { c: Hyperelastic::arruda_boyce(shear, *locking_stretch), bulk }
             }
-            Hyperelastic::Holzapfel { k1, k2, dispersion, .. } => {
-                let fibres = Fibres { k1: *k1, k2: *k2, dispersion: *dispersion, directions: h.fibres() };
+            Hyperelastic::Holzapfel { k1, k2, dispersion, active_stress, optimal_stretch, .. } => {
+                let fibres =
+                    Fibres { k1: *k1, k2: *k2, dispersion: *dispersion, directions: h.fibres(), active: *active_stress, optimal: *optimal_stretch };
                 MaterialModel::Holzapfel { shear, fibres, bulk }
             }
             Hyperelastic::MooneyRivlin { .. } | Hyperelastic::Yeoh { .. } => {
@@ -249,6 +257,16 @@ impl MaterialModel {
     pub fn plastic_strain(&self, history: &[f64]) -> Option<f64> {
         match self {
             MaterialModel::Plastic(_) => Some(elastoplastic::value(history, elastoplastic::PLASTIC_STRAIN)),
+            _ => None,
+        }
+    }
+
+    /// The material with its muscle activated to `share` of its stress; `None` when it has none.
+    pub fn activated(&self, share: f64) -> Option<MaterialModel> {
+        match self {
+            MaterialModel::Holzapfel { shear, fibres, bulk } if fibres.active != 0.0 => {
+                Some(MaterialModel::Holzapfel { shear: *shear, fibres: Fibres { active: share * fibres.active, ..*fibres }, bulk: *bulk })
+            }
             _ => None,
         }
     }
@@ -431,6 +449,28 @@ fn fibre_isochoric(f: &Mat3, shear: f64, fibres: &Fibres) -> Result<Response> {
     let along = 1.0 - 3.0 * fibres.dispersion;
     for a in fibres.directions.iter().flatten() {
         let v: [f64; 3] = std::array::from_fn(|i| f[i][0] * a[0] + f[i][1] * a[1] + f[i][2] * a[2]);
+        if fibres.active != 0.0 {
+            let m: [f64; 6] = std::array::from_fn(|k| {
+                let (r, c) = PAIRS[k];
+                scale * v[r] * v[c]
+            });
+            let square = m[0] + m[1] + m[2];
+            let stretch = square.sqrt();
+            let x = stretch / fibres.optimal;
+            let [force, slope] = muscle_force(x);
+            // Out of its reach a muscle does not pull, however far out (x may be infinite).
+            if force != 0.0 || slope != 0.0 {
+                let pull = fibres.active * force * x;
+                let rise = fibres.active * (slope * x + force) / fibres.optimal;
+                let (first, second) = (pull / square, (rise * stretch - 2.0 * pull) / (square * square));
+                for k in 0..6 {
+                    fict[k] += first * m[k];
+                    for l in 0..6 {
+                        cbar[k][l] += second * m[k] * m[l];
+                    }
+                }
+            }
+        }
         let n: [f64; 6] = std::array::from_fn(|k| {
             let (r, c) = PAIRS[k];
             fibres.dispersion * b[k] + along * scale * v[r] * v[c]
@@ -713,7 +753,7 @@ mod tests {
     }
 
     fn tissue(k2: f64, dispersion: f64, directions: [Option<[f64; 3]>; 2]) -> MaterialModel {
-        MaterialModel::Holzapfel { shear: 300.0, fibres: Fibres { k1: 800.0, k2, dispersion, directions }, bulk: 5000.0 }
+        MaterialModel::Holzapfel { shear: 300.0, fibres: Fibres { k1: 800.0, k2, dispersion, directions, active: 0.0, optimal: 1.0 }, bulk: 5000.0 }
     }
 
     /// Two families whose stiffnesses are numbers and their sum in the projection is not: an error, not a tangent that is no number.
@@ -721,7 +761,8 @@ mod tests {
     fn fibres_past_any_number_are_an_error() {
         let stretched = [[2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 0.25]];
         let sheet = |k1: f64| {
-            let fibres = Fibres { k1, k2: 0.0, dispersion: 0.0, directions: [Some([1.0, 0.0, 0.0]), Some([0.0, 1.0, 0.0])] };
+            let fibres =
+                Fibres { k1, k2: 0.0, dispersion: 0.0, directions: [Some([1.0, 0.0, 0.0]), Some([0.0, 1.0, 0.0])], active: 0.0, optimal: 1.0 };
             MaterialModel::Holzapfel { shear: 1.0, fibres, bulk: 1.0 }.isochoric(&stretched, None, &[], &mut [])
         };
         assert!(sheet(1e300).is_ok());
@@ -742,6 +783,35 @@ mod tests {
         let neo = MaterialModel::NeoHookean { shear: 300.0, bulk: 5000.0 }.response(&deformation(), None, &[], &mut []).unwrap();
         let short = tissue(0.8, 0.0, [Some([0.0, 1.0, 0.0]), None]).response(&deformation(), None, &[], &mut []).unwrap();
         assert!(neo.stress.iter().zip(&short.stress).all(|(a, b)| (a - b).abs() < 1e-10 * 300.0), "{neo:?} {short:?}");
+    }
+
+    /// Muscle pulls along its fibres by the force–length curve, at a constant volume by all of T = σ f x between the
+    /// axial and the lateral stress, and its tangent is consistent on every piece of the curve.
+    #[test]
+    fn muscle_pulls_along_its_fibres() {
+        let l = 1.2f64;
+        let f = [[l, 0.0, 0.0], [0.0, 1.0 / l.sqrt(), 0.0], [0.0, 0.0, 1.0 / l.sqrt()]];
+        let of = |optimal: f64| {
+            let MaterialModel::Holzapfel { shear, fibres, bulk } = tissue(0.8, 0.1, [Some([1.0, 0.0, 0.0]), None]) else { panic!("tissue") };
+            MaterialModel::Holzapfel { shear, fibres: Fibres { active: 900.0, optimal, ..fibres }, bulk }
+        };
+        let apart = |m: &MaterialModel| {
+            let s = m.response(&f, None, &[], &mut []).unwrap().stress;
+            s[0] - s[1]
+        };
+        let rest = apart(&of(1.0).activated(0.0).unwrap());
+        assert!(tissue(0.8, 0.1, [Some([1.0, 0.0, 0.0]), None]).activated(1.0).is_none());
+        for (optimal, force) in [(1.0, 1.0 - 4.0 * 0.04), (1.2 / 0.5, 9.0 * 0.01), (1.2 / 1.5, 9.0 * 0.01), (4.0, 0.0)] {
+            let x = l / optimal;
+            for share in [1.0, 0.3] {
+                let got = apart(&of(optimal).activated(share).unwrap()) - rest;
+                assert!((got - share * 900.0 * force * x).abs() < 1e-9 * 900.0, "{optimal} {share}: {got}");
+            }
+            check_tangent(&of(optimal), &f);
+            check_tangent(&of(optimal), &deformation());
+        }
+        // So far out of reach that the stretch over the optimal one is infinite.
+        assert!((apart(&of(1e-309)) - rest).abs() < 1e-9 * 900.0);
     }
 
     /// A stretch λ along the fibres at constant volume: σ_axial − σ_lateral =
