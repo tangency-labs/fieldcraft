@@ -946,17 +946,14 @@ impl System {
                 }
                 (ElementKind::Tri3 | ElementKind::Quad4, SectionShape::Shell { thickness, offset, points }) => {
                     let source = model.material(&mat.name).ok_or_else(|| Error::Internal("shell material".into()))?;
-                    if source.erosion.is_some() {
-                        return Err(Error::NotSupported(format!("element erosion on shells (material `{}`, element {label})", mat.name)));
-                    }
-                    if source.plastic.is_some() || source.damage.is_some() {
-                        return Err(Error::NotSupported(format!(
-                            "plastic or damaging materials on shells (material `{}`, element {label}): explicit shells are linear-elastic so far",
-                            mat.name
-                        )));
-                    }
                     if source.hyperelastic.is_some() {
                         return Err(Error::NotSupported(format!("hyperelastic materials on shells (material `{}`, element {label})", mat.name)));
+                    }
+                    if source.plastic.is_some() && settings.nonlinear_geometry && settings.stress_rate == StressRate::GreenNaghdi {
+                        return Err(Error::NotSupported(format!(
+                            "the Green–Naghdi stress rate on plastic shells (material `{}`, element {label}): they turn their stress with the spin; choose the Jaumann rate",
+                            mat.name
+                        )));
                     }
                     let elastic = source.elastic.as_ref().ok_or_else(|| Error::Internal("shell material".into()))?;
                     let section = ShellSection::new(thickness, offset, elastic).map_err(|e| match e {
