@@ -785,11 +785,9 @@ pub fn hex_mesh(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
             let texts: Vec<String> = reasons.iter().map(|(_, why)| why.to_string()).collect();
             let each = reasons.into_iter().map(|(method, why)| message![format!("{}: ", method.name())].then(why));
             match fallback_headline(&texts) {
-                Some(headline) => message![format!(
-                    "no structured hex method fits this body: {headline}; split it into pieces that each run one way (geometry.partition) or mesh it with tetrahedra (details: "
-                )]
-                .then(Message::join(each, "; "))
-                .then(message![")"]),
+                Some((headline, advice)) => message![format!("no structured hex method fits this body: {headline}; {advice} (details: ")]
+                    .then(Message::join(each, "; "))
+                    .then(message![")"]),
                 None => message!["no structured hex method fits this body ("].then(Message::join(each, "; ")).then(message![")"]),
             }
         }
@@ -797,18 +795,40 @@ pub fn hex_mesh(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
     Err(Error::Measured(crate::Kind::Unsupported, why))
 }
 
-/// What stopped every structured method, in words a user knows, from their reasons' texts, where
-/// they show it: faces across every direction a sweep could take (a cross hole, a branch, a slot
-/// across), or a cross-section whose meshing failed. `None` otherwise (a seed or a face held that
-/// no method can keep: the reasons say what to change).
-pub(crate) fn fallback_headline(reasons: &[String]) -> Option<&'static str> {
+/// What stopped every structured method, in words a user knows, and what to do about it, from
+/// their reasons' texts, where they show it: quadratic elements closing on a revolution's axis
+/// (linear ones revolve), faces across every direction a sweep could take (a cross hole, a branch,
+/// a slot across), a countersink, chamfer or fillet round the extrusion's direction, or a
+/// cross-section whose meshing failed. `None` otherwise (a seed or a face held that no method can
+/// keep: the reasons say what to change).
+pub(crate) fn fallback_headline(reasons: &[String]) -> Option<(&'static str, &'static str)> {
     let any = |words: &[&str]| reasons.iter().any(|r| words.iter().any(|w| r.contains(w)));
-    if any(&["seed", "source", "target", "it takes no"]) {
+    // What the user held that no method can keep (a seed, a source or target face given): only
+    // those phrases, as every sweep's own reasons speak of its source and target faces. A method
+    // skipped because it takes no such face ("it takes no source or target face") says nothing
+    // about the face, so it leaves the other methods' reasons to speak.
+    if any(&["seed", " is the source: ", "the sweep ends on ", "the target is the source"]) {
         None
+    } else if any(&["15-node wedge"]) {
+        Some((
+            "it revolves, but quadratic elements close on its axis into wedges, which have no 15-node form yet",
+            "mesh it with linear elements (order 1): mostly bricks, with wedges and pyramids on the axis (check a stress there by halving the size), or with tetrahedra",
+        ))
     } else if any(&["not parallel to the direction", "curved across the direction", "reached twice", "boundary loops", "more than one direction"]) {
-        Some("it has holes, branches or curved faces running in more than one direction")
+        Some((
+            "it has holes, branches or curved faces running in more than one direction",
+            "split it into pieces that each run one way (geometry.partition) or mesh it with tetrahedra",
+        ))
+    } else if any(&["turns around the direction"]) {
+        Some((
+            "a countersink, chamfer or fillet turns around the direction it would extrude along, so its section narrows",
+            "take that detail out for the brick mesh (geometry.defeature, or geometry.face.absorb for a small one) or mesh it with tetrahedra",
+        ))
     } else if any(&["turned over", "meshing failed", "crosses itself"]) {
-        Some("meshing one of its cross-sections failed")
+        Some((
+            "meshing one of its cross-sections failed",
+            "split it into pieces that each run one way (geometry.partition) or mesh it with tetrahedra",
+        ))
     } else {
         None
     }
@@ -1555,12 +1575,37 @@ mod headline_tests {
     #[test]
     fn a_refusal_says_what_stopped_it() {
         let cross = ["extrude: cylindrical face 4 is not parallel to the direction".to_string(), "sweep: linking face 0 has 3 boundary loops".into()];
-        assert!(fallback_headline(&cross).is_some_and(|h| h.contains("more than one direction")));
+        assert!(fallback_headline(&cross).is_some_and(|(h, a)| h.contains("more than one direction") && a.contains("geometry.partition")));
         let pulley = ["extrude: meshing failed: a triangular shell element turned over".to_string()];
-        assert!(fallback_headline(&pulley).is_some_and(|h| h.contains("cross-sections failed")));
+        assert!(fallback_headline(&pulley).is_some_and(|(h, _)| h.contains("cross-sections failed")));
+        // A filleted solid shaft: the shoulder fillet stops the extrusion, and the revolution
+        // stops only at order 2. The advice is order 1, not a split.
+        let shaft = [
+            "extrude: face 0 turns around the direction (a countersink, chamfer or fillet), so the section narrows along it".to_string(),
+            "revolve: the body reaches the axis of revolution: its elements close there into wedges, and there is no 15-node wedge for order 2; mesh with order 1".into(),
+        ];
+        assert!(fallback_headline(&shaft).is_some_and(|(h, a)| h.contains("quadratic elements close on its axis") && a.contains("order 1")));
+        // A sweep's own words about its source and target faces are no face the user held.
+        let swept = [
+            "extrude: face 0 turns around the direction (a countersink, chamfer or fillet), so the section narrows along it".to_string(),
+            "sweep: from `F1:face:1`: `F1:face:5` is parallel to the source and only part of the ring reaches it, and a one-to-one sweep has one target face".into(),
+        ];
+        assert!(fallback_headline(&swept).is_some(), "the sweep's reasons keep the sentence");
+        assert_eq!(fallback_headline(&["sweep: the sweep ends on F2, not F7".to_string()]), None, "a target the user gave");
+        // A plate with a countersunk hole: the cone is round the extrusion; take it out.
+        let countersunk = [
+            "extrude: face 3 turns around the direction (a countersink, chamfer or fillet), so the section narrows along it".to_string(),
+            "revolve: face 2 is not a surface of revolution about the axis".into(),
+        ];
+        assert!(
+            fallback_headline(&countersunk).is_some_and(|(h, a)| h.contains("countersink, chamfer or fillet") && a.contains("geometry.defeature"))
+        );
         // Nothing shown: the reasons alone (an odd shape, a refused seed, a face held the wrong way).
         assert_eq!(fallback_headline(&["mapped: not a logical cube".to_string()]), None);
         assert_eq!(fallback_headline(&["extrude: the exact seeds on edges E1 and E3 cannot all hold".to_string()]), None);
         assert_eq!(fallback_headline(&["extrude: the target is the source".to_string()]), None);
+        // A method skipped for a held face does not hide what stopped the others.
+        let skipped = ["revolve: it takes no source or target face".to_string(), "extrude: face 3 is not parallel to the direction".to_string()];
+        assert_eq!(fallback_headline(&skipped).map(|h| h.0), Some("it has holes, branches or curved faces running in more than one direction"));
     }
 }
