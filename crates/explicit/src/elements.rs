@@ -414,7 +414,7 @@ fn update(mat: &Material, es: &mut ElementState, q: &Mat3, d: &[f64; 6], vol: f6
 
 /// Relative stress residual tolerance for scalar plane-stress root finding (`~1e3 * f64::EPSILON`).
 const PLANE_STRESS_STRESS_TOL: f64 = 1e-12; // unit-factors: dimensionless relative stress residual tolerance
-/// Strain-bracket collapse tolerance near `f64::EPSILON`.
+/// Strain-bracket collapse tolerance relative to the strain increment, near `f64::EPSILON`.
 const PLANE_STRESS_STEP_TOL: f64 = 1e-14;
 /// Minimum initial bracket expansion seed (in strain units) when the trial residual is tiny.
 const PLANE_STRESS_MIN_SPAN: f64 = 1e-12; // unit-factors: dimensionless strain bracket expansion seed
@@ -455,7 +455,10 @@ fn j2_plane_stress(
         return Ok((d_zz_elastic, inc0));
     }
     let scale = d33 * (PLANE_STRESS_MIN_SPAN + d_xx.abs() + d_yy.abs() + g_xy.abs() + d_zz_elastic.abs());
-    let tol = PLANE_STRESS_STRESS_TOL * scale;
+    // Also relative to the stress the increment starts from: σ_zz is a difference of numbers of
+    // that size, so a small increment of a stressed point cannot bring it below their round-off.
+    let level = point.stress.iter().fold(0.0f64, |m, s| m.max(s.abs()));
+    let tol = PLANE_STRESS_STRESS_TOL * (scale + level);
     let (mut xa, mut sa, mut inca) = (d_zz_elastic, s0, inc0);
     let mut fa = sa.stress[2];
     if fa.abs() <= tol {
@@ -490,7 +493,7 @@ fn j2_plane_stress(
     }
     let (mut best_x, mut best_s, mut best_inc) = if fa.abs() < fb.abs() { (xa, sa, inca) } else { (xb, sb, incb) };
     for _ in 0..PLANE_STRESS_MAX_ITERS {
-        if best_s.stress[2].abs() <= tol || (xb - xa).abs() <= PLANE_STRESS_STEP_TOL * (1.0 + best_x.abs()) {
+        if best_s.stress[2].abs() <= tol || (xb - xa).abs() <= PLANE_STRESS_STEP_TOL * best_x.abs() {
             break;
         }
         let secant = if (fb - fa).abs() > 0.0 { xa - fa * (xb - xa) / (fb - fa) } else { 0.5 * (xa + xb) };
@@ -1745,12 +1748,14 @@ impl<const N: usize> Element<'_, N> {
 
 #[cfg(test)]
 mod tests {
-    use super::{State, orthonormalize, spring_displacements, update_rotational_triads};
+    use super::{PointState, State, j2_plane_stress, orthonormalize, spring_displacements, update_rotational_triads};
     use crate::Error;
     use crate::system::System;
+    use fieldcraft_fem::plasticity::J2;
     use fieldcraft_fem::rotation::{self, IDENTITY};
     use fieldcraft_model::{
-        BeamProfile, BeamTheory, Elastic, ElementKind, ExplicitDynamic, Material, Model, Procedure, Section, SectionKind, Set, Step,
+        BeamProfile, BeamTheory, Elastic, ElementKind, ExplicitDynamic, Hardening, Material, Model, Plastic, Procedure, Section, SectionKind, Set,
+        Step,
     };
 
     #[test]
@@ -1763,6 +1768,37 @@ mod tests {
         assert!(orthonormalize(&collinear_diag).is_none());
         let nan_mat = [[f64::NAN, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         assert!(orthonormalize(&nan_mat).is_none());
+    }
+
+    /// A yielding plane-stress point takes strain increments however small (a slow run on a fine
+    /// mesh): the residual it can reach is the round-off of its stress, not of the increment.
+    #[test]
+    fn plane_stress_yields_under_tiny_increments() {
+        let elastic = Elastic::Isotropic { young: 2.0e5, poisson: 0.3 };
+        let (lambda_2mu, ratio) = (2.0e5 * 0.7 / (1.3 * 0.4), 0.3 / 0.7);
+        for modulus in [0.0, 2000.0] {
+            let plastic = Plastic::Bilinear { yield_stress: 200.0, hardening_modulus: modulus, hardening: Hardening::Isotropic };
+            let j2 = J2::from_model(&elastic, Some(&plastic), None).unwrap();
+            for d in [[1.0, 0.5, 0.3], [0.2, -1.0, 0.1], [1.0, 1.0, 0.0], [-0.4, 0.3, 1.0]] {
+                let mut point = PointState::new(0.0);
+                let mut go = |size: f64| {
+                    let [x, y, g] = d.map(|c| c * size);
+                    j2_plane_stress(&j2, &mut point, x, y, g, -ratio * (x + y), lambda_2mu, 1.0, 1.0).unwrap();
+                };
+                for _ in 0..4 {
+                    go(2.0e-3);
+                }
+                for size in [1.0e-7, 1.0e-8, 1.0e-10, 1.0e-13] {
+                    for _ in 0..100 {
+                        go(size);
+                    }
+                }
+                let s = point.stress;
+                let mises = (s[0] * s[0] - s[0] * s[1] + s[1] * s[1] + 3.0 * s[3] * s[3]).sqrt();
+                let flow = 200.0 + modulus * point.plastic_strain;
+                assert!((mises - flow).abs() < 1.0e-8 * flow, "{d:?}, H = {modulus}: {mises} against {flow}");
+            }
+        }
     }
 
     /// A beam with its own orientation takes it as its local y axis in the explicit system; one
