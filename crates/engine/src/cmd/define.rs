@@ -332,7 +332,7 @@ pub const MATERIAL_RATE_DEPENDENCE: CommandSpec = CommandSpec {
 pub const MATERIAL_DAMAGE: CommandSpec = CommandSpec {
     id: "model.material.damage",
     label: "Damage",
-    params: r#"{"name": "Steel", "damage": {"type": "johnson_cook", "d1": 0.05, "d2": 3.44, "d3": -2.12, "d4": 0.002, "d5": 0.61} | {"type": "lemaitre", "strength": 2, "exponent"?: 1, "threshold"?: 0, "critical": 0.3} | null, "erosion": {"plastic_strain": 1.0} | null} — damage to failure and element erosion of a plastic material (each key optional; null removes it): Johnson–Cook's fracture strain, or Lemaitre's ductile damage, which takes its share of the stiffness and the strength as it grows: past the plastic strain `threshold` by (Y/S)^s per plastic strain, Y the elastic energy release rate, S the `strength` (a stress) and s the `exponent`, until the metal breaks at `critical`; a failed element is eroded in explicit dynamics"#,
+    params: r#"{"name": "Steel", "damage": {"type": "johnson_cook", "d1": 0.05, "d2": 3.44, "d3": -2.12, "d4": 0.002, "d5": 0.61} | {"type": "lemaitre", "strength": 2, "exponent"?: 1, "threshold"?: 0, "critical": 0.3} | {"type": "fracture_table", "points": [{"triaxiality": 0, "strain": 0.5}, {"triaxiality": 0.33, "strain": 0.3}], "cutoff"?: -0.33} | null, "erosion": {"plastic_strain": 1.0} | null} — damage to failure and element erosion of a plastic material (each key optional; null removes it): Johnson–Cook's fracture strain; a `fracture_table` of 1 to 64 fracture strains against the triaxiality (mean over von Mises stress, rising), straight between the points and constant beyond them, with no damage at or below the `cutoff`; or Lemaitre's ductile damage, which takes its share of the stiffness and the strength as it grows: past the plastic strain `threshold` by (Y/S)^s per plastic strain, Y the elastic energy release rate, S the `strength` (a stress) and s the `exponent`, until the metal breaks at `critical`; a failed element is eroded in explicit dynamics"#,
     form: Some(super::forms::MATERIAL_DAMAGE),
     kind: CommandKind::Model,
     requires: &[Requirement::Material],
@@ -1726,11 +1726,21 @@ pub(crate) mod tests {
         // Lemaitre's strength is in the units typed.
         let ductile = json!({"type": "lemaitre", "strength": 2, "threshold": 0.05, "critical": 0.3});
         s.execute("model.material.damage", &json!({"name": "Steel", "damage": ductile})).unwrap();
-        let read = s.model.material("Steel").unwrap().damage;
+        let read = s.model.material("Steel").unwrap().damage.clone();
         let Some(fieldcraft_model::Damage::Lemaitre { strength, exponent, threshold, critical }) = read else { panic!("{read:?}") };
         assert!((strength / 2e6 - 1.0).abs() < 1e-12 && (exponent, threshold, critical) == (1.0, 0.05, 0.3), "{read:?}");
         let hollow = json!({"type": "lemaitre", "strength": 2, "critical": 1});
         assert!(s.execute("model.material.damage", &json!({"name": "Steel", "damage": hollow})).is_err());
+        let table =
+            json!({"type": "fracture_table", "points": [{"triaxiality": 0, "strain": 0.5}, {"triaxiality": 0.33, "strain": 0.3}], "cutoff": -0.33});
+        s.execute("model.material.damage", &json!({"name": "Steel", "damage": table})).unwrap();
+        let read = s.model.material("Steel").unwrap().damage.clone();
+        assert!(matches!(&read, Some(fieldcraft_model::Damage::FractureTable { points, cutoff: Some(_) }) if points.len() == 2), "{read:?}");
+        for points in [json!([]), json!([{"triaxiality": 0, "strain": 0}]), json!([{"triaxiality": 0, "strain": 1}, {"triaxiality": 0, "strain": 1}])]
+        {
+            let bad = json!({"type": "fracture_table", "points": points});
+            assert!(s.execute("model.material.damage", &json!({"name": "Steel", "damage": bad})).is_err());
+        }
         // Removing plasticity under damage is refused.
         assert!(s.execute("model.material.plasticity", &json!({"name": "Steel", "plastic": null})).is_err());
         for bad in

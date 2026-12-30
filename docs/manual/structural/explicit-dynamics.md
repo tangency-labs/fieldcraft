@@ -70,7 +70,8 @@ Material options (`model.material.create`): a `density` is required; `plastic` (
 isotropic or kinematic, `table`, `johnson_cook` with `a`, `b`, `n`, `c`, `m`,
 `reference_strain_rate`, `room_temperature`, `melt_temperature`, `specific_heat`,
 `taylor_quinney` (default 0.9)); `damage: {"type": "johnson_cook", "d1", "d2", "d3", "d4", "d5"}` or
-`{"type": "lemaitre", "strength", "exponent", "threshold", "critical"}`;
+`{"type": "lemaitre", "strength", "exponent", "threshold", "critical"}` or
+`{"type": "fracture_table", "points": [{"triaxiality", "strain"}, …], "cutoff"}`;
 `erosion: {"plastic_strain"}`; `hyperelastic` as in [nonlinear static](nonlinear-static.md).
 
 ## Theory
@@ -265,6 +266,9 @@ of the increment. Mass scaling keeps the physical density for this.
 
 σ* the mean stress over the von Mises stress after the increment. A fracture strain below 10⁻⁶
 counts as 10⁻⁶. The point has failed at D ≥ 1.
+
+**A fracture strain table** gives ε_f by points of the triaxiality instead
+([Materials](materials.md#fracture-strain-table)).
 
 **Lemaitre damage** (Lemaitre 1985) lowers the stress and the stiffness by 1 − D as it grows, and the point has failed at
 its critical damage ([Materials](materials.md#lemaitre-damage)).
@@ -474,6 +478,7 @@ Tests in `crates/explicit/tests/`:
 | `large_deformation.rs::a_steady_strain_rate_raises_the_yield_stress` | σ_y (1 + (ε̇/D)^(1/n)) at a steady rate; a bar that hits a wall is shortened less | 10⁻⁵ |
 | `large_deformation.rs::taylor_bar_recovers_its_yield_stress` | Taylor's estimate from the computed shape; energy balance | 25 %; 1 % |
 | `large_deformation.rs::johnson_cook_impact_erodes_elements` | erosion reported, heating, balance, bit-identical runs | balance 2 % |
+| `large_deformation.rs::a_fracture_table_fails_an_element_at_its_triaxiality` | failure at the table's strain at triaxiality 0, none below the cut-off | one increment |
 | `large_deformation.rs::lemaitres_damage_softens_an_element_until_it_breaks` | (1 − D) σ_y at no pressure, failure at D_c, no stress after | 10⁻⁵ |
 | `large_deformation.rs::damage_fails_an_element_at_its_fracture_strain` | failure at ε_p = D1, no stress after | 10⁻¹² |
 | `hyperelastic.rs::hyperelastic_uniaxial_strain_matches_the_material_point` | three laws, hex8 and tet4, λ = 1.5 | 1 % |

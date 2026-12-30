@@ -250,9 +250,27 @@ const DAMAGE: Field = variants(
             positive("threshold", "Threshold strain", D::None).help("The plastic strain at which the damage starts.").def("0"),
             above("critical", "Critical damage", D::None, 0.0, 0.99).help("The damage at which the metal breaks and its element is removed; often 0.2 to 0.5.").req(),
         ],
+    ),
+    variant(
+        "fracture_table",
+        "Fracture strain table",
+        &[
+            rows_up_to(
+                "points",
+                "Fracture strains",
+                &[
+                    num("triaxiality", "Triaxiality", D::None).help("The mean stress over the von Mises stress: −1/3 in compression, 0 in shear, 1/3 in tension.").req(),
+                    above_zero("strain", "Fracture strain", D::None).help("The equivalent plastic strain at which the metal breaks at that triaxiality.").req(),
+                ],
+                fieldcraft_model::Damage::MAX_POINTS,
+            )
+            .help("1 to 64 points, triaxiality rising, joined by straight lines; the first and last strains hold beyond the ends.")
+            .req(),
+            num("cutoff", "Cut-off triaxiality", D::None).help("No damage at or below this triaxiality; near −1/3 for many metals. Empty: damage at every triaxiality."),
+        ],
     )],
 )
-.help("When the material fails: Johnson–Cook failure strain built from D1–D5, or Lemaitre's ductile damage, which also softens it on the way.");
+.help("When the material fails: Johnson–Cook failure strain built from D1–D5, a table of fracture strains against the triaxiality, or Lemaitre's ductile damage, which also softens it on the way.");
 const EROSION: Field = group(
     "erosion",
     "Erosion",

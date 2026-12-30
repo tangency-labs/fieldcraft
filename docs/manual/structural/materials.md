@@ -114,6 +114,9 @@ rate term.
 |---|---|---|---|
 | `damage.type` | `johnson_cook` | — | ε_f = (D1 + D2 e^{D3 σ*})(1 + D4 ln ε̇*)(1 + D5 T*); `d1`, `d2`, `d3` finite |
 | `d4`, `d5` | finite | 0 | nonzero values need Johnson–Cook plasticity (its reference rate and temperatures) |
+| `damage.type` | `fracture_table` | — | ε_f by points against the triaxiality ([Fracture strain table](#fracture-strain-table)) |
+| `points` | 1 to 64 of `{"triaxiality", "strain"}` | — | triaxialities finite and rising; strains > 0 |
+| `cutoff` | finite | none | no damage at or below this triaxiality |
 | `damage.type` | `lemaitre` | — | Ḋ = (Y/S)^s ε̇_p past a plastic strain ([Lemaitre damage](#lemaitre-damage)) |
 | `strength`, `exponent` | S > 0; 0 < s ≤ 100 | —, 1 | the strength is a stress |
 | `threshold`, `critical` | p_D ≥ 0; 0 < D_c ≤ 0.99 | 0, — | the plastic strain at which D starts, and the D at which the metal breaks |
@@ -240,6 +243,27 @@ at once). A point has failed at D ≥ 1. In explicit dynamics an element whose m
 failed, or whose equivalent plastic strain reaches the erosion criterion, is eroded: removed
 from the analysis, carrying no stress from then on, reported with its time, cause and internal
 energy ([Explicit dynamics](explicit-dynamics.md)).
+
+### Fracture strain table
+
+Johnson–Cook's fracture strain falls evenly with the triaxiality σ* (mean stress over von Mises stress). Tests on some metals
+show another shape: Bao and Wierzbicki (2004) found the lowest strains of an aluminium alloy near shear, a rise towards
+uniaxial tension and a fall beyond it. A table takes the strains as measured:
+
+```text
+D ← D + Δε_p / ε_f(σ*),   fracture at D = 1
+```
+
+ε_f is straight between the points and constant beyond the ends. At or below the `cutoff` nothing is added: Bao and Wierzbicki
+(2005) put it at −1/3, the triaxiality of uniaxial compression.
+
+- **From tests.** Each specimen gives one point: its plastic strain at fracture, and its triaxiality averaged over that
+  strain. Shear specimens give σ* near 0, a smooth bar 1/3, notched bars more.
+- The strain does not depend on the rate, the temperature or the Lode angle.
+- The metal keeps its full strength until it breaks, so the energy of a crack falls with the element size. Compare meshes.
+
+It acts where Johnson–Cook damage does: in explicit dynamics, with bilinear, tabulated or Johnson–Cook plasticity. Static
+steps leave it out with a warning, and the solver decks report it.
 
 ### Lemaitre damage
 
@@ -452,6 +476,8 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | Free thermal expansion with orthotropic α, every solid | theory | displacement < 10⁻¹², stress < 10⁻⁶ | exact | `free_thermal_expansion_is_stress_free` |
 | Plastic material in a linear step | elastic solution bit for bit, with the warning | — | exact | `plastic_materials_solve_elastically_with_a_warning` |
 | Rate dependence at a constant strain rate, hex8 and tet4 | theory | q = Y (1 + (ε̇/D)^(1/n)) once the elastic strain is steady | 10⁻⁵ | `a_steady_strain_rate_raises_the_yield_stress` |
+| Fracture strain table: a point sheared under a held pressure | theory: ε_p/ε_f(σ*) | damage at, between and beyond the points, below the cut-off, over a path of two triaxialities | 10⁻⁹ | `a_fracture_table_damages_by_the_triaxiality` |
+| Fracture strain table in a sheared element | theory | fails at the table's strain at σ* = 0 | one increment | `a_fracture_table_fails_an_element_at_its_triaxiality` |
 | Lemaitre damage: a perfectly plastic point pulled and sheared | theory: closed form | damage, stress, unloading slope | 10⁻⁸ | `lemaitres_damage_follows_its_closed_form` |
 | Lemaitre damage in an element until it breaks | theory: closed form | stress, plastic strain at failure | 10⁻⁵ | `lemaitres_damage_softens_an_element_until_it_breaks` |
 | Damage with constant fracture strain D1 | theory | fails as ε_p reaches D1, then no stress | exact | `damage_fails_an_element_at_its_fracture_strain` |
@@ -499,6 +525,8 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 - J. C. Simo, T. J. R. Hughes. *Computational Inelasticity.* Springer, 1998.
 - R. D. Krieg, D. B. Krieg. J. Press. Vessel Technol. 99(4):510–515, 1977. doi:[10.1115/1.3454568](https://doi.org/10.1115/1.3454568)
 - J. C. Simo. *Algorithms for static and dynamic multiplicative plasticity that preserve the classical return mapping schemes of the infinitesimal theory.* CMAME 99:61–112, 1992.
+- Y. Bao, T. Wierzbicki. *On fracture locus in the equivalent strain and stress triaxiality space.* Int. J. Mech. Sci. 46(1):81–98, 2004.
+- Y. Bao, T. Wierzbicki. *On the cut-off value of negative triaxiality for fracture.* Eng. Fract. Mech. 72(7):1049–1069, 2005.
 - J. Lemaitre. *A continuous damage mechanics model for ductile fracture.* J. Eng. Mater. Technol. 107(1):83–89, 1985.
 - J. Lemaitre, R. Desmorat. *Engineering Damage Mechanics.* Springer, 2005.
 - P. Perzyna. *Fundamental problems in viscoplasticity.* Adv. Appl. Mech. 9:243–377, 1966.

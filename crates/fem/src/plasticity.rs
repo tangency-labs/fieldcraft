@@ -33,6 +33,10 @@
 //! [`MIN_FRACTURE_STRAIN`] counts as that (some published sets give negative values at high
 //! triaxiality, where the point fails at once). The point has failed at D ≥ 1.
 //!
+//! **A fracture strain table** (Y. Bao, T. Wierzbicki, Int. J. Mech. Sci. 46(1):81–98, 2004) accumulates in the same way,
+//! D ← D + Δε_p / ε_f(σ*), with ε_f interpolated between points of the triaxiality σ* and held beyond the ends; at or below a
+//! cut-off triaxiality nothing is added (Bao & Wierzbicki, Eng. Fract. Mech. 72(7):1049–1069, 2005).
+//!
 //! **Lemaitre's ductile damage** (J. Lemaitre, *A continuous damage mechanics model for ductile fracture*, J. Eng. Mater.
 //! Technol. 107(1):83–89, 1985; J. Lemaitre, R. Desmorat, *Engineering Damage Mechanics*, Springer 2005): the metal between the
 //! voids bears σ̃ = σ/(1 − D) and follows the law above (strain equivalence), so stress and stiffness fall with 1 − D. Past a
@@ -98,7 +102,7 @@ pub struct Overstress {
 }
 
 /// How a point's damage D grows with its plastic strain.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum PointDamage {
     /// Johnson and Cook's fracture strain, by its constants D1–D5. The stress does not know the damage.
     JohnsonCook([f64; 5]),
@@ -113,6 +117,9 @@ pub enum PointDamage {
         /// D_c, below 1.
         critical: f64,
     },
+    /// (triaxiality, fracture strain) points, and the triaxiality up to which there is no damage. The stress does not know the
+    /// damage.
+    FractureTable(Vec<(f64, f64)>, Option<f64>),
 }
 
 /// A hypoelastic, possibly plastic, isotropic material.
@@ -243,6 +250,26 @@ impl Flow {
     }
 }
 
+/// The strain of a fracture strain table at a triaxiality: straight between the points, constant beyond the ends.
+fn fracture_strain(points: &[(f64, f64)], triaxiality: f64) -> f64 {
+    let Some(&(first, strain)) = points.first() else { return MIN_FRACTURE_STRAIN };
+    if triaxiality <= first {
+        return strain;
+    }
+    for w in points.windows(2) {
+        if let [(t0, s0), (t1, s1)] = *w
+            && triaxiality < t1
+        {
+            // By its share of the way: between two very close points the slope itself can overflow.
+            // The width of two distant ones can too: only then of halves, which the smallest numbers lose.
+            let width = t1 - t0;
+            let share = if width.is_finite() { (triaxiality - t0) / width } else { (triaxiality / 2.0 - t0 / 2.0) / (t1 / 2.0 - t0 / 2.0) };
+            return s0 + share.clamp(0.0, 1.0) * (s1 - s0);
+        }
+    }
+    points.last().map_or(strain, |p| p.1)
+}
+
 /// The yield stress of a hardening table at plastic strain `e`, and its slope.
 fn table(points: &[(f64, f64)], e: f64) -> (f64, f64) {
     for w in points.windows(2) {
@@ -284,9 +311,14 @@ impl J2 {
                 }
             }
         });
-        let damage = damage.map(|d| match *d {
-            Damage::JohnsonCook { d1, d2, d3, d4, d5 } => PointDamage::JohnsonCook([d1, d2, d3, d4, d5]),
-            Damage::Lemaitre { strength, exponent, threshold, critical } => PointDamage::Lemaitre { strength, exponent, threshold, critical },
+        let damage = damage.map(|d| match d {
+            Damage::JohnsonCook { d1, d2, d3, d4, d5 } => PointDamage::JohnsonCook([*d1, *d2, *d3, *d4, *d5]),
+            Damage::Lemaitre { strength, exponent, threshold, critical } => {
+                PointDamage::Lemaitre { strength: *strength, exponent: *exponent, threshold: *threshold, critical: *critical }
+            }
+            Damage::FractureTable { points, cutoff } => {
+                PointDamage::FractureTable(points.iter().map(|p| (p.triaxiality, p.strain)).collect(), *cutoff)
+            }
         });
         if !(shear > 0.0 && bulk > 0.0 && shear.is_finite() && bulk.is_finite()) {
             return Err(Error::Invalid(format!("E = {young}, ν = {poisson} are not a stable material")));
@@ -353,7 +385,7 @@ impl J2 {
             trial[k] += pressure;
         }
         state.stress = trial;
-        if let (Some(d), Some(flow)) = (self.damage, &self.flow)
+        if let (Some(d), Some(flow)) = (&self.damage, &self.flow)
             && out.plastic_strain > 0.0
         {
             let q = von_mises(&state.stress);
@@ -366,7 +398,13 @@ impl J2 {
                     let fracture = (d[0] + d[1] * libm::exp(d[2] * triaxiality)) * (1.0 + d[3] * log_rate) * (1.0 + d[4] * homologous);
                     state.damage += out.plastic_strain / fracture.max(MIN_FRACTURE_STRAIN);
                 }
-                PointDamage::Lemaitre { strength, exponent, threshold, critical } => {
+                PointDamage::FractureTable(points, cutoff) => {
+                    if cutoff.is_none_or(|c| triaxiality > c) {
+                        // The table's strain is validated positive: it is used as given (the floor is for the Johnson–Cook fit only).
+                        state.damage += out.plastic_strain / fracture_strain(points, triaxiality).max(f64::MIN_POSITIVE);
+                    }
+                }
+                &PointDamage::Lemaitre { strength, exponent, threshold, critical } => {
                     // The part of the increment past the threshold.
                     let flowed = out.plastic_strain.min(state.plastic_strain - threshold);
                     if flowed > 0.0 {
@@ -744,6 +782,18 @@ mod tests {
         }
     }
 
+    /// Two points of a fracture strain table so close that the slope between them overflows are still read straight between.
+    #[test]
+    fn a_fracture_strain_between_close_points_is_finite() {
+        let points = [(0.0, 0.25), (1e-310, 0.5), (1.0, 0.1)];
+        assert!((fracture_strain(&points, 5e-311) - 0.375).abs() < 1e-9);
+        for (t, want) in [(-1.0, 0.25), (0.5, 0.3), (1.0, 0.1), (2.0, 0.1)] {
+            assert!((fracture_strain(&points, t) - want).abs() < 1e-12, "{t}");
+        }
+        // And between points whose distance is past the largest number.
+        assert!((fracture_strain(&[(-1e308, 0.2), (1e308, 0.6)], 0.0) - 0.4).abs() < 1e-12);
+    }
+
     /// So are a product D Δt past the largest number, a rate Δε_p/Δt or a share Δε_p/(D Δt) below the smallest, and a metal so
     /// stiff that its strain over D Δt is no number: the law still holds, slope and all.
     #[test]
@@ -832,6 +882,44 @@ mod tests {
             cold.update(&mut s, &[1e-3, -5e-4, -5e-4, 0.0, 0.0, 0.0], 0.0, 1e-3, 7.8e-9);
         }
         assert!((s.damage - s.plastic_strain / 0.5).abs() < 1e-12, "{} vs {}", s.damage, s.plastic_strain);
+    }
+
+    /// Under a held pressure a perfectly plastic metal sheared at one volume flows at one triaxiality p/σ_y, so its damage is
+    /// ε_p/ε_f(p/σ_y): at the points of the table, between them, beyond its ends, and none up to the cut-off. The shares of
+    /// stretches at different triaxialities add up.
+    #[test]
+    fn a_fracture_table_damages_by_the_triaxiality() {
+        let elastic = Elastic::Isotropic { young: 2.0e11, poisson: 0.3 };
+        let yield_stress = 4.0e8;
+        let plastic = Plastic::Bilinear { yield_stress, hardening_modulus: 0.0, hardening: Hardening::Isotropic };
+        let points = [(-0.25, 1.5), (0.0, 0.5), (0.5, 0.25)].map(|(triaxiality, strain)| fieldcraft_model::FracturePoint { triaxiality, strain });
+        let with = |cutoff| J2::from_model(&elastic, Some(&plastic), Some(&Damage::FractureTable { points: points.to_vec(), cutoff })).unwrap();
+        let m = with(None);
+        // Bring the point to the pressure of a triaxiality, then shear it until its plastic strain has grown by `by`.
+        let stretch = |m: &J2, s: &mut PointState, triaxiality: f64, by: f64| {
+            let mean = (s.stress[0] + s.stress[1] + s.stress[2]) / 3.0;
+            m.update(s, &[0.0; 6], (triaxiality * yield_stress - mean) / m.bulk, 1.0, 1.0);
+            let from = s.plastic_strain;
+            while s.plastic_strain - from < by {
+                m.update(s, &[0.0, 0.0, 0.0, 0.002, 0.0, 0.0], 0.0, 1.0, 1.0);
+            }
+            s.plastic_strain - from
+        };
+        for (triaxiality, fracture) in [(-1.0, 1.5), (-0.25, 1.5), (-0.125, 1.0), (0.0, 0.5), (0.25, 0.375), (0.5, 0.25), (2.0, 0.25)] {
+            let mut s = PointState::new(0.0);
+            let flowed = stretch(&m, &mut s, triaxiality, 0.1);
+            assert!((s.damage - flowed / fracture).abs() < 1e-9, "{triaxiality}: {} vs {}", s.damage, flowed / fracture);
+            assert!((von_mises(&s.stress) / yield_stress - 1.0).abs() < 1e-9 && m.critical_damage() == 1.0);
+        }
+        let mut s = PointState::new(0.0);
+        let shares = stretch(&m, &mut s, 0.5, 0.05) / 0.25 + stretch(&m, &mut s, -0.125, 0.1);
+        assert!((s.damage - shares).abs() < 1e-9, "{} vs {shares}", s.damage);
+        let cut = with(Some(-0.2));
+        for (triaxiality, fracture) in [(-0.25, f64::INFINITY), (-0.125, 1.0)] {
+            let mut s = PointState::new(0.0);
+            let flowed = stretch(&cut, &mut s, triaxiality, 0.1);
+            assert!((s.damage - flowed / fracture).abs() < 1e-9, "{triaxiality}: {}", s.damage);
+        }
     }
 
     /// A perfectly plastic bar has R_ν = 1, so its damage grows evenly past the threshold, by (σ_y²/2ES)^s per plastic strain, its

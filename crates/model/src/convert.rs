@@ -131,7 +131,7 @@ impl Quantities for Material {
         if let Some(RateDependence { reference_strain_rate, exponent: _ }) = rate_dependence {
             f(Q::StrainRate, reference_strain_rate);
         }
-        // Johnson–Cook damage constants and the erosion strain are dimensionless.
+        // Johnson–Cook damage constants, a fracture strain table and the erosion strain are dimensionless.
         let _: &mut Option<Erosion> = erosion;
         if let Some(Damage::Lemaitre { strength, exponent: _, threshold: _, critical: _ }) = damage {
             f(Q::Pressure, strength);

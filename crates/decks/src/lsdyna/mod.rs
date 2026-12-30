@@ -466,8 +466,13 @@ fn plan<'a>(model: &'a Model, r: &Resolved) -> Result<Plan<'a>> {
         if m.density.is_none() {
             refused.insert(format!("material `{name}` has no density, and LS-DYNA requires a mass density on every material"));
         }
-        if matches!(m.damage, Some(Damage::Lemaitre { .. })) {
-            refused.insert(format!("material `{name}`: Lemaitre damage (this writer writes no damage law yet)"));
+        let law = match m.damage {
+            Some(Damage::Lemaitre { .. }) => Some("Lemaitre damage"),
+            Some(Damage::FractureTable { .. }) => Some("damage by a fracture strain table"),
+            Some(Damage::JohnsonCook { .. }) | None => None,
+        };
+        if let Some(law) = law {
+            refused.insert(format!("material `{name}`: {law} (this writer writes no damage law yet)"));
         }
         if matches!(m.plastic, Some(Plastic::JohnsonCook { .. })) || matches!(m.damage, Some(Damage::JohnsonCook { .. })) {
             refused.insert(format!(

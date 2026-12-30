@@ -538,8 +538,18 @@ impl Thermal {
     }
 }
 
-/// Damage that accumulates with plastic strain; a material point fails when it reaches 1.
+/// One point of a fracture strain table: the plastic strain at which a metal breaks when it is pulled at one triaxiality.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FracturePoint {
+    /// The mean stress over the von Mises stress: −1/3 in uniaxial compression, 0 in shear, 1/3 in uniaxial tension.
+    pub triaxiality: f64,
+    /// The equivalent plastic strain at fracture.
+    pub strain: f64,
+}
+
+/// Damage that accumulates with plastic strain; a material point fails when it reaches 1.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Damage {
     /// Johnson–Cook fracture strain ε_f = (d1 + d2 e^{d3 σ*})(1 + d4 ln ε̇*)(1 + d5 T*), with σ*
@@ -568,6 +578,20 @@ pub enum Damage {
         /// D_c, the damage at which the metal breaks.
         critical: f64,
     },
+    /// A fracture strain ε_f by points against the triaxiality, joined by straight lines and constant beyond the ends:
+    /// Ḋ = ε̇_p / ε_f, as measured on specimens of several shapes (Y. Bao, T. Wierzbicki, Int. J. Mech. Sci. 46(1):81–98, 2004).
+    FractureTable {
+        points: Vec<FracturePoint>,
+        /// The triaxiality up to which the metal takes no damage (Y. Bao, T. Wierzbicki, Eng. Fract. Mech. 72(7):1049–1069,
+        /// 2005: near −1/3).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cutoff: Option<f64>,
+    },
+}
+
+impl Damage {
+    /// The most points of a fracture strain table.
+    pub const MAX_POINTS: usize = 64;
 }
 
 /// The largest exponent s of Lemaitre's damage.
@@ -976,6 +1000,24 @@ impl Material {
                 None => return Err(Error::Invalid("damage needs plasticity (it accumulates with the plastic strain)".into())),
             }
         }
+        if let Some(Damage::FractureTable { points, cutoff }) = &self.damage {
+            if points.is_empty() || points.len() > Damage::MAX_POINTS {
+                return Err(Error::Invalid(format!("a fracture strain table has 1 to {} points, got {}", Damage::MAX_POINTS, points.len())));
+            }
+            for p in points {
+                finite("triaxiality", p.triaxiality)?;
+                positive("fracture strain", p.strain)?;
+            }
+            if !points.is_sorted_by(|a, b| a.triaxiality < b.triaxiality) {
+                return Err(Error::Invalid("the triaxialities of a fracture strain table must increase".into()));
+            }
+            if let Some(c) = cutoff {
+                finite("cut-off triaxiality", *c)?;
+            }
+            if self.plastic.is_none() {
+                return Err(Error::Invalid("damage needs plasticity (it accumulates with the plastic strain)".into()));
+            }
+        }
         if let Some(e) = self.erosion {
             positive("erosion plastic strain", e.plastic_strain)?;
             if self.plastic.is_none() {
@@ -1193,6 +1235,36 @@ mod tests {
             (1e6, 1.0, 0.0, f64::NAN),
         ] {
             let bad = Material { damage: Some(Damage::Lemaitre { strength, exponent, threshold, critical }), ..m.clone() };
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_fracture_table_has_limits() {
+        let text = r#"{"type":"fracture_table","points":[{"triaxiality":0.0,"strain":0.3},{"triaxiality":0.5,"strain":0.2}]}"#;
+        let read: Damage = serde_json::from_str(text).unwrap();
+        let point = |triaxiality, strain| FracturePoint { triaxiality, strain };
+        assert_eq!(read, Damage::FractureTable { points: vec![point(0.0, 0.3), point(0.5, 0.2)], cutoff: None });
+        assert!(!serde_json::to_string(&read).unwrap().contains("cutoff"));
+        let m = Material {
+            elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }),
+            plastic: Some(Plastic::Bilinear { yield_stress: 2.5e8, hardening_modulus: 0.0, hardening: Hardening::Kinematic }),
+            damage: Some(read),
+            ..Material::default()
+        };
+        m.validate().unwrap();
+        assert!(Material { plastic: None, ..m.clone() }.validate().is_err());
+        for (points, cutoff) in [
+            (vec![], None),
+            (vec![point(0.0, 0.0)], None),
+            (vec![point(0.0, f64::INFINITY)], None),
+            (vec![point(f64::NAN, 0.3)], None),
+            (vec![point(0.0, 0.3), point(0.0, 0.2)], None),
+            (vec![point(0.5, 0.3), point(0.0, 0.2)], None),
+            (vec![point(0.0, 0.3)], Some(f64::NAN)),
+            ((0..65).map(|k| point(f64::from(k), 0.3)).collect(), None),
+        ] {
+            let bad = Material { damage: Some(Damage::FractureTable { points, cutoff }), ..m.clone() };
             assert!(bad.validate().is_err(), "{bad:?}");
         }
     }
@@ -1428,10 +1500,13 @@ mod tests {
         let ortho = Elastic::EngineeringConstants { young: [1.0; 3], poisson: [0.0; 3], shear: [1.0; 3] };
         assert!(Material { elastic: Some(ortho), plastic: Some(jc()), ..steel() }.validate().is_err());
         let damage = Damage::JohnsonCook { d1: 0.05, d2: 3.44, d3: -2.12, d4: 0.002, d5: 0.61 };
-        Material { plastic: Some(jc()), damage: Some(damage), erosion: Some(Erosion { plastic_strain: 2.0 }), ..steel() }.validate().unwrap();
-        assert!(Material { damage: Some(damage), ..steel() }.validate().is_err());
+        Material { plastic: Some(jc()), damage: Some(damage.clone()), erosion: Some(Erosion { plastic_strain: 2.0 }), ..steel() }.validate().unwrap();
+        assert!(Material { damage: Some(damage.clone()), ..steel() }.validate().is_err());
         let bilinear = Plastic::Bilinear { yield_stress: 250.0, hardening_modulus: 0.0, hardening: Hardening::Isotropic };
-        assert!(Material { plastic: Some(bilinear.clone()), damage: Some(damage), ..steel() }.validate().is_err(), "D4, D5 need Johnson–Cook");
+        assert!(
+            Material { plastic: Some(bilinear.clone()), damage: Some(damage.clone()), ..steel() }.validate().is_err(),
+            "D4, D5 need Johnson–Cook"
+        );
         let plain = Damage::JohnsonCook { d1: 0.5, d2: 0.0, d3: 0.0, d4: 0.0, d5: 0.0 };
         Material { plastic: Some(bilinear), damage: Some(plain), ..steel() }.validate().unwrap();
         assert!(Material { erosion: Some(Erosion { plastic_strain: 1.0 }), ..steel() }.validate().is_err());
@@ -1444,7 +1519,7 @@ mod tests {
             matches!(m.plastic, Some(Plastic::JohnsonCook { m, reference_strain_rate, taylor_quinney, .. }) if m == 1.0 && reference_strain_rate == 1.0 && taylor_quinney == 0.9)
         );
         assert!(serde_json::from_str::<Material>(r#"{"density":1,"plastic":{"type":"bilinear","yield_stress":1,"oops":2}}"#).is_err());
-        let text = serde_json::to_string(&Material { plastic: Some(jc()), damage: Some(damage), ..steel() }).unwrap();
+        let text = serde_json::to_string(&Material { plastic: Some(jc()), damage: Some(damage.clone()), ..steel() }).unwrap();
         assert_eq!(serde_json::from_str::<Material>(&text).unwrap(), Material { plastic: Some(jc()), damage: Some(damage), ..steel() });
     }
 

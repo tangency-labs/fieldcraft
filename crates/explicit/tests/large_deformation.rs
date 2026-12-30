@@ -530,6 +530,41 @@ fn damage_fails_an_element_at_its_fracture_strain() {
     assert!(d.ws.stress_force.iter().all(|f| *f == 0.0));
 }
 
+/// A fracture strain table in an element: sheared at one volume (triaxiality 0) it fails at the strain between the two points
+/// around 0, and with the cut-off above 0 it does not fail at all.
+#[test]
+fn a_fracture_table_fails_an_element_at_its_triaxiality() {
+    let points = [(-0.25, 0.3), (0.25, 0.1)].map(|(triaxiality, strain)| FracturePoint { triaxiality, strain });
+    for (cutoff, fails) in [(None, true), (Some(-0.25), true), (Some(0.1), false)] {
+        let mut m = block([1, 1, 1], [1.0; 3], ElementKind::Hex8);
+        let plastic = Plastic::Bilinear { yield_stress: 250.0, hardening_modulus: 1000.0, hardening: Hardening::Isotropic };
+        let damage = Damage::FractureTable { points: points.to_vec(), cutoff };
+        define(
+            &mut m,
+            ElementKind::Hex8,
+            Material { plastic: Some(plastic), damage: Some(damage), ..elastic(200_000.0, 0.3, 7.8e-9) },
+            ExplicitDynamic::new(1.0),
+        );
+        let mut d = Driver::new(&m);
+        let mut before = 0.0;
+        for k in 1..=1000 {
+            let shear = 5e-4 * f64::from(k);
+            d.go(|x| [x[0] + shear * x[1], x[1], x[2]], 1e-6);
+            if d.state.elements[0].failed.is_some() {
+                break;
+            }
+            before = d.state.elements[0].point.plastic_strain;
+        }
+        let end = &d.state.elements[0];
+        assert_eq!(end.failed, fails.then_some(Failure::Damage), "{cutoff:?}");
+        if fails {
+            assert!(before < 0.2 && end.point.plastic_strain > 0.2 * (1.0 - 1e-3), "{before} {}", end.point.plastic_strain);
+        } else {
+            assert!(before > 0.25 && end.point.damage == 0.0, "{before} {}", end.point.damage);
+        }
+    }
+}
+
 /// Inelastic models that cannot run are refused by name, never panics.
 #[test]
 fn inelastic_hostile_models_are_errors() {

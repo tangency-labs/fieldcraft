@@ -674,7 +674,7 @@ pub static CATALOGUE: &[Capability] = &[
         "model.material.create",
         r#"{"hyperelastic": {"type": "neo_hookean"}}"#,
     ),
-    ready("model.material.damage", "Damage", Materials, "Materials", "Johnson–Cook or Lemaitre damage and element erosion"),
+    ready("model.material.damage", "Damage", Materials, "Materials", "Johnson–Cook, tabulated or Lemaitre damage and element erosion"),
     variant(
         "model.material.thermal",
         "Thermal",
