@@ -113,7 +113,7 @@ pub const ELEMENT_REMOVE: CommandSpec = CommandSpec {
 pub const QUALITY: CommandSpec = CommandSpec {
     id: "mesh.quality",
     label: "Mesh Quality",
-    params: r#"{"elements": [labels] (optional, default all), "bins": 10 (1..=1000)} — certified validity (det J > 0 everywhere), volume, and min/max/mean/worst/histogram per metric (angles in degrees, a concave quadrilateral's reflex corner over 180°; histograms over each metric's fixed range, out-of-range values in the end bins)"#,
+    params: r#"{"elements": [labels] (optional, default all), "bins": 10 (1..=1000)} — certified validity (det J > 0 everywhere), volume, and min/max/mean/worst/histogram per metric (angles in degrees, a concave quadrilateral's reflex corner over 180°; histograms over each metric's fixed range, out-of-range values in the end bins), and `poor`, the valid elements under a scaled Jacobian of 0.2 (Mark Bad Elements' limit): their count, labels (the first 100, worst first), the worst, its element and where it is, which `warnings` tells of with what to do"#,
     form: Some(super::forms::QUALITY),
     kind: CommandKind::Model,
     requires: &[Requirement::Mesh],
@@ -1126,8 +1126,42 @@ fn quality_report(s: &mut Session, p: &Value) -> Result<Value> {
     let bins = bins_param(p)?;
     let selection = element_selection(p)?;
     let r: QualityReport = quality::quality_report(&s.model, selection.as_deref(), bins)?;
-    Ok(Value::Object(report_json(&r)))
+    let mut reply = report_json(&r);
+    // "All valid" is not "good": the elements under Mark Bad Elements' scaled Jacobian limit are
+    // counted, the worst located, and a warning says what to do.
+    let (_, poor) = quality::mark_elements(&s.model, selection.as_deref(), &[POOR_LIMIT])?;
+    let poor: Vec<&quality::Marked> = poor.iter().filter(|m| !m.is_invalid()).collect();
+    if let Some(worst) = poor.first() {
+        // The command runs in the geometry frame: the centroid is in its millimetres.
+        let at: Vec<String> = worst.centroid.iter().map(|&c| crate::units::shown_length(s, c)).collect();
+        let sj = worst.scaled_jacobian.unwrap_or(f64::NAN);
+        let n = poor.len();
+        let text = format!(
+            "{} a scaled Jacobian below {}; the worst, element {} ({sj:.3}), is near ({}). Results near {} are unreliable: Mark Bad Elements shows them; look there for a small detail (Check Geometry), set a Local Size, or use Relax around worst element",
+            if n == 1 { "1 element has".to_string() } else { format!("{n} elements have") },
+            POOR_LIMIT.1,
+            worst.label,
+            at.join(", "),
+            if n == 1 { "it" } else { "them" },
+        );
+        if let Some(summary) = reply.get_mut("summary").and_then(|v| v.as_str().map(String::from)) {
+            reply.insert("summary".into(), json!(format!("{summary}; {n} poor (below {})", POOR_LIMIT.1)));
+        }
+        let labels: Vec<u32> = poor.iter().map(|m| m.label).collect();
+        let mut entry = listed(&labels);
+        if let Some(o) = entry.as_object_mut() {
+            o.insert("limit".into(), json!(POOR_LIMIT.1));
+            o.insert("worst".into(), json!({"element": worst.label, "scaled_jacobian": number(sj), "at": worst.centroid}));
+        }
+        reply.insert("poor".into(), entry);
+        reply.insert("warnings".into(), json!([text]));
+    }
+    Ok(Value::Object(reply))
 }
+
+/// What `mesh.quality` calls a poor element: under Mark Bad Elements' own scaled Jacobian limit
+/// ([`MARK_LIMITS`]), the floor the block mesher's projection keeps its elements above too.
+const POOR_LIMIT: (quality::Metric, f64) = (quality::Metric::ScaledJacobian, 0.2);
 
 /// The reply of `mesh.quality` for a report (`mesh.verify` adds to it).
 fn report_json(r: &QualityReport) -> serde_json::Map<String, Value> {
@@ -2686,6 +2720,29 @@ END-ISO-10303-21;
         s.execute("mesh.element.add", &json!({"label": 2, "kind": "tet4", "nodes": [1, 3, 2, 4]})).unwrap();
         let q = s.execute("mesh.quality", &json!({})).unwrap();
         assert!(q["summary"].as_str().unwrap().starts_with("2 elements, 1 invalid; scaled Jacobian min -"), "{q}");
+    }
+
+    /// A valid but nearly flat tetrahedron is "all valid", and also counted as poor: the summary
+    /// says so, `poor` names it and where it is, and a warning says what to do. A good one alone
+    /// gets none of it.
+    #[test]
+    fn quality_names_poor_elements() {
+        let mut s = Session::default();
+        for (label, xyz) in [(1, [0.0, 0.0, 0.0]), (2, [10.0, 0.0, 0.0]), (3, [0.0, 10.0, 0.0]), (4, [0.0, 0.0, 10.0]), (5, [3.0, 3.0, 0.2])] {
+            s.execute("mesh.node.add", &json!({"label": label, "xyz": xyz})).unwrap();
+        }
+        s.execute("mesh.element.add", &json!({"label": 1, "kind": "tet4", "nodes": [1, 2, 3, 4]})).unwrap();
+        let good = s.execute("mesh.quality", &json!({})).unwrap();
+        assert!(good["poor"].is_null() && good["warnings"].is_null(), "{good}");
+        s.execute("mesh.element.add", &json!({"label": 2, "kind": "tet4", "nodes": [1, 2, 3, 5]})).unwrap();
+        let q = s.execute("mesh.quality", &json!({})).unwrap();
+        assert!(q["summary"].as_str().unwrap().contains("all valid") && q["summary"].as_str().unwrap().ends_with("1 poor (below 0.2)"), "{q}");
+        assert_eq!(q["poor"]["count"], 1, "{q}");
+        assert_eq!(q["poor"]["worst"]["element"], 2, "{q}");
+        assert!(
+            q["warnings"][0].as_str().is_some_and(|w| w.contains("element 2 (") && w.contains("near (3.") && w.contains("Mark Bad Elements")),
+            "{q}"
+        );
     }
 
     /// The session's caps are the defaults of `max_steiner` and `max_tets`; a parameter overrides them.
