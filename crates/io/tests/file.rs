@@ -95,6 +95,24 @@ fn with_manifest(bytes: &[u8], edit: impl FnOnce(&mut Value)) -> Vec<u8> {
     package(&ps)
 }
 
+#[test]
+fn mesh_replacements_must_refer_to_existing_journal_steps() {
+    let mut f = sample();
+    f.journal.push(("mesh.clear".into(), json!({"bodies": ["Plate"]})));
+    let save = |index| {
+        let extras = fieldcraft_io::Extras { mesh_replacements: [(index, vec!["Plate".into()])].into(), ..Default::default() };
+        fieldcraft_io::write_with(&f.model, &f.geometry, &f.journal, &f.journal_header, &f.view, &extras)
+    };
+    let bytes = save(2).unwrap();
+    assert_eq!(read(&bytes).unwrap().mesh_replacements.get(&2).unwrap(), &["Plate"]);
+    assert!(matches!(save(3), Err(Error::Invalid(_))));
+    let future = with_manifest(&bytes, |m| m["mesh_replacements"]["3"] = json!(["Plate"]));
+    assert!(matches!(read(&future), Err(Error::Invalid(_))));
+    let empty = bytes_of(&ModelFile::default());
+    let future = with_manifest(&empty, |m| m["mesh_replacements"] = json!({"0": ["Plate"]}));
+    assert!(matches!(read(&future), Err(Error::Invalid(_))));
+}
+
 /// Fatigue data (#1033) came with format 8: a file that holds it is never tagged with format 7, whose released
 /// reader refuses the fields, and a model without it writes neither.
 #[test]

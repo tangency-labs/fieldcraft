@@ -471,6 +471,15 @@ fn check_run(run: &Run) -> Result<()> {
 /// One journal entry: a command id and its parameters.
 pub type JournalEntry = (String, Value);
 
+fn check_mesh_replacements(replacements: &BTreeMap<usize, Vec<String>>, journal_len: usize) -> Result<()> {
+    if let Some((&index, _)) = replacements.last_key_value()
+        && index >= journal_len
+    {
+        return invalid(format!("{MANIFEST}: mesh_replacements index {index} is outside the journal of {journal_len} entries"));
+    }
+    Ok(())
+}
+
 /// What a journal's numbers mean: the unit system its bare numbers were typed in, and, for a
 /// journal of a model that predates SI storage (format 2 or older), the system the model was
 /// shown in before its first command. Replaying the journal reads every bare number in `units`.
@@ -657,6 +666,7 @@ fn write_with_text_cap(
     view.check()?;
     external::check_view(extras.external_view.as_ref(), extras.external.is_some())?;
     check_run(&extras.run)?;
+    check_mesh_replacements(&extras.mesh_replacements, journal.len())?;
     let mut model_json = serde_json::to_vec_pretty(&model.without_mesh()).map_err(|e| json_error(MODEL, e))?;
     model_json.push(b'\n');
     check_text_part_limit(MODEL, model_json.len(), text_part_cap, "reduce large tabular amplitudes or definitions")?;
@@ -946,6 +956,7 @@ pub fn read_versioned(bytes: &[u8]) -> Result<(ModelFile, u32)> {
     drop(mesh_bin);
     let journal_header = JournalHeader { units: journal.units, model_units: journal.model_units };
     let journal = read_journal(journal.commands)?;
+    check_mesh_replacements(&manifest.mesh_replacements, journal.len())?;
     Ok((
         ModelFile {
             model,
