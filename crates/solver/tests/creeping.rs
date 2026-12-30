@@ -18,6 +18,11 @@
 //!   e^{−λ²ζ}, ζ = kx/(ρc u_max R²), λ² = 7.3136 (a Nusselt number of λ²/2 = 3.657).
 //! - **A solid wall behind the fluid** passes heat to its outside as a film coefficient of 1/Σ(S/k) does,
 //!   S the thicknesses of its layers, and as 2πk/ln(R₂/R₁) per length and kelvin round a pipe.
+//! - **A polymer in a dragged film** has a uniform stress, which solves its mode's own equations.
+//! - **An Oldroyd-B melt in a slit or a pipe** has the Newtonian velocity of its whole viscosity, and the
+//!   tension 2ηλγ̇² along the flow (R. B. Bird and others, as above, §7.2).
+//! - **An Oldroyd-B melt round a cylinder** half as wide as its channel: the drag of M. A. Hulsen,
+//!   R. Fattal, R. Kupferman, J. Non-Newtonian Fluid Mech. 127:27–39, 2005.
 //! - **The heat's balance**: what the flow carries out is what it makes and what is conducted in.
 
 mod common;
@@ -377,6 +382,302 @@ fn a_velocity_crosses_neither_the_axis_nor_a_symmetry_plane() {
     };
     assert!(matches!(dragged([0.1, 0.0, 0.1]), Err(Error::Invalid(why)) if why.contains("symmetry plane")));
     dragged([0.1, 0.0, 0.0]).unwrap();
+}
+
+fn polymer(m: &mut Model, solvent: f64, modes: &[PolymerMode]) {
+    let fluid = Some(Fluid::Newtonian { viscosity: solvent });
+    m.add_material("Melt", Material { density: Some(1000.0), fluid, polymer: Some(modes.to_vec()), ..Material::default() }).unwrap();
+}
+
+const fn mode(viscosity: f64, relaxation_time: f64) -> PolymerMode {
+    PolymerMode { viscosity, relaxation_time, mobility: 0.0, elongation: 0.0, exponential: false }
+}
+
+/// In a film the stress is the same everywhere and solves its mode's equations: with g the shear rate,
+/// Y τxx + (αλ/η)(τxx² + τxy²) = 2λg τxy, Y τxy + (αλ/η)(τxx + τyy)τxy = ηg + λg τyy and
+/// Y τyy + (αλ/η)(τxy² + τyy²) = 0, Y of ε(λ/η)tr τ.
+#[test]
+fn a_polymer_in_a_dragged_film_solves_its_equations() {
+    let (length, height, width, speed) = (0.02, 0.001, 0.003, 0.05);
+    let g = speed / height;
+    let (solvent, viscosity, time) = (300.0, 600.0, 2.0 / g);
+    let maxwell = mode(viscosity, time);
+    for (kind, m) in [
+        (ElementKind::Hex20, maxwell),
+        (ElementKind::Hex20, PolymerMode { mobility: 0.3, ..maxwell }),
+        (ElementKind::Tet10, PolymerMode { elongation: 0.25, ..maxwell }),
+        (ElementKind::Hex20, PolymerMode { elongation: 0.25, exponential: true, ..maxwell }),
+    ] {
+        let mut film = slit([2, 2, 1], kind, |p| [length * p[0], height * p[1], width * p[2]]);
+        polymer(&mut film.model, solvent, &[m]);
+        let moving = CreepingInput {
+            velocities: vec![GivenVelocity { set: "high".into(), velocity: [speed, 0.0, 0.0] }],
+            symmetry: vec!["left".into(), "right".into()],
+            ..through(0.0)
+        };
+        let r = solve(&film.model, &moving);
+        for (n, u) in r.nodes.iter().zip(&r.velocity) {
+            let want = speed * film.param[n][1];
+            assert!((u[0] - want).abs() < 1e-4 * speed && u[1].abs() < 1e-4 * speed, "{} node {n}: {u:?} vs {want}", m.name());
+        }
+        let p = r.polymer.as_ref().unwrap();
+        close(p.weissenberg, 2.0, 1e-4);
+        let size = viscosity * g;
+        let over = time / viscosity;
+        for t in &p.stress {
+            let [xx, yy, zz, xy, xz, yz] = *t;
+            let trace = m.elongation * over * (xx + yy + zz);
+            let y = if m.exponential { trace.exp() } else { 1.0 + trace };
+            let a = m.mobility * over;
+            for left in [
+                y * xx + a * (xx * xx + xy * xy) - 2.0 * time * g * xy,
+                y * xy + a * (xx + yy) * xy - viscosity * g - time * g * yy,
+                y * yy + a * (xy * xy + yy * yy),
+                zz,
+                xz,
+                yz,
+            ] {
+                assert!(left.abs() < 1e-3 * size, "{}: {t:?} leaves {left:e} of {size:e}", m.name());
+            }
+        }
+        // The wall's drag, and the power it takes.
+        let drag = (solvent * g + p.stress[0][3]) * length * width;
+        close(r.forces[0][0], -drag, 1e-3);
+        close(r.dissipation, drag * speed, 1e-3);
+    }
+}
+
+/// A mode that forgets at once is a viscosity: its stress is that of one, however small its conformation.
+#[test]
+fn a_short_memory_has_all_of_its_stress() {
+    let (length, height, width, speed) = (0.02, 0.001, 0.003, 0.05);
+    let (solvent, viscosity, rate) = (300.0, 600.0, speed / height);
+    let mut film = slit([2, 2, 1], ElementKind::Hex20, |p| [length * p[0], height * p[1], width * p[2]]);
+    polymer(&mut film.model, solvent, &[mode(viscosity, 1e-12)]);
+    let moving = |speed: f64, common: f64| CreepingInput {
+        velocities: vec![GivenVelocity { set: "high".into(), velocity: [speed, 0.0, 0.0] }],
+        openings: ["in", "out"].map(|set| opening(set, OpeningCondition::Pressure(common))).to_vec(),
+        symmetry: vec!["left".into(), "right".into()],
+        ..through(0.0)
+    };
+    // Nor does a high pressure all round a slow wall pass for rest.
+    for common in [0.0, 1e8] {
+        let slow = 1e-9;
+        let r = solve(&film.model, &moving(slow, common));
+        for t in &r.polymer.as_ref().unwrap().stress {
+            close(t[3], viscosity * slow / height, 1e-5);
+        }
+        for (n, u) in r.nodes.iter().zip(&r.velocity) {
+            assert!((u[0] - slow * film.param[n][1]).abs() < 1e-5 * slow, "node {n}: {u:?}");
+        }
+    }
+    let r = solve(&film.model, &moving(speed, 0.0));
+    for t in &r.polymer.as_ref().unwrap().stress {
+        close(t[3], viscosity * rate, 1e-5);
+    }
+    let drag = (solvent + viscosity) * rate * length * width;
+    close(r.forces[0][0], -drag, 1e-5);
+    close(r.dissipation, drag * speed, 1e-5);
+}
+
+/// An Oldroyd-B melt has the velocity of a Newtonian one. The mode's tension is a square, which the
+/// linear stresses follow with an error that falls fourfold with half the element.
+#[test]
+fn an_oldroyd_b_melt_has_the_newtonian_velocity() {
+    // By half the height, the whole viscosity and the wall's rate.
+    let run = |rows: usize| {
+        let mut g = slit([2, rows, 1], ElementKind::Hex20, |p| [2.0 * p[0], p[1], 0.5 * p[2]]);
+        polymer(&mut g.model, 0.5, &[mode(0.3, 1.0), mode(0.2, 1.0)]);
+        let sides = ["low", "left", "right"].map(String::from).to_vec();
+        let r = solve(&g.model, &CreepingInput { symmetry: sides, ..through(2.0) });
+        let stress = &r.polymer.as_ref().unwrap().stress;
+        let mut worst = [0.0f64; 2];
+        for ((n, u), t) in r.nodes.iter().zip(&r.velocity).zip(stress) {
+            let y = g.param[n][1];
+            worst[0] = worst[0].max((u[0] - 0.5 * (1.0 - y * y)).abs() / 0.5);
+            // The stress is linear between the corners: only their rows are compared.
+            if (y * rows as f64).fract() == 0.0 {
+                worst[1] = worst[1].max((t[0] - y * y).abs());
+            }
+        }
+        worst
+    };
+    let (coarse, fine) = (run(4), run(8));
+    assert!(coarse[0] < 7e-3 && coarse[1] < 1e-2, "{coarse:?}");
+    assert!(fine[0] < coarse[0] / 3.0 && fine[1] < coarse[1] / 3.0, "{coarse:?} {fine:?}");
+}
+
+/// In a pipe too, whose hoops carry none of it.
+#[test]
+fn an_oldroyd_b_melt_in_a_pipe_has_poiseuilles_flow() {
+    let (solvent, viscosity, drop) = (200.0, 600.0, 4e5);
+    let mut m = pipe([5, 2], ElementKind::Quad8, Fluid::Newtonian { viscosity: solvent });
+    let rate = drop * RADIUS / (2.0 * LENGTH) / (solvent + viscosity);
+    let time = 0.5 / rate;
+    let modes = Some(vec![mode(viscosity, time)]);
+    let whole = Material { polymer: modes, ..m.material("Melt").unwrap().clone() };
+    m.replace_material("Melt", whole).unwrap();
+    let r = solve(&m, &through(drop));
+    close(r.openings[0].flow_rate, PI * RADIUS.powi(4) * drop / (8.0 * (solvent + viscosity) * LENGTH), 0.01);
+    let wall = r.nodes.iter().position(|n| {
+        let x = m.node(*n).unwrap().xyz;
+        (x[0] - RADIUS).abs() < 1e-12 && (x[1] - 0.5 * LENGTH).abs() < 1e-12
+    });
+    let t = r.polymer.as_ref().unwrap().stress[wall.unwrap()];
+    close(t[1], 2.0 * viscosity * time * rate * rate, 0.05);
+    assert!(t[0].abs().max(t[2].abs()) < 0.05 * t[1], "{t:?}");
+    // The wall is in no set with a velocity, so no force is given.
+    assert!(r.forces.is_empty());
+}
+
+/// Half of a channel of half height 2 from `ends[0]` to `ends[1]`, one element deep, with a cylinder of
+/// radius 1 across its middle: `n` elements from the cylinder out, to an eighth of its circle, and along
+/// the channel each way.
+fn cylinder(n: [usize; 3], ends: [f64; 2], solvent: f64, modes: &[PolymerMode]) -> Model {
+    let grown = |n: usize, by: f64| -> Vec<f64> {
+        let total: f64 = (0..n).map(|k| by.powi(k as i32)).sum();
+        (0..=n).map(|k| (0..k).map(|j| by.powi(j as i32)).sum::<f64>() / total).collect()
+    };
+    let even = |n: usize, to: f64| -> Vec<f64> { (0..=n).map(|k| to * k as f64 / n as f64).collect() };
+    // The square round the cylinder, from (2, 0) up, across and down to (−2, 0) for q from 0 to 4.
+    let square = |q: f64| {
+        if q <= 1.0 {
+            [2.0, 2.0 * q]
+        } else if q <= 3.0 {
+            [4.0 - 2.0 * q, 2.0]
+        } else {
+            [-2.0, 2.0 * (4.0 - q)]
+        }
+    };
+    let round = |s: f64, q: f64| {
+        let (y, x) = (PI * q / 4.0).sin_cos();
+        let out = square(q);
+        [(1.0 - s) * x + s * out[0], (1.0 - s) * y + s * out[1]]
+    };
+    let ahead = |a: f64, b: f64| [a, 2.0 * b];
+    let along = grown(n[2], 1.12);
+    let after: Vec<f64> = along.iter().map(|s| 2.0 + (ends[1] - 2.0) * s).collect();
+    let before: Vec<f64> = along.iter().rev().map(|s| -2.0 + (ends[0] + 2.0) * s).collect();
+    type Map<'a> = &'a dyn Fn(f64, f64) -> [f64; 2];
+    let blocks: [(Map<'_>, Vec<f64>, Vec<f64>); 3] =
+        [(&round, grown(n[0], 1.15), even(4 * n[1], 4.0)), (&ahead, after, even(n[1], 1.0)), (&ahead, before, even(n[1], 1.0))];
+
+    let mut m = Model::default();
+    let mut labels: BTreeMap<[i64; 3], u32> = BTreeMap::new();
+    let mut next = 1;
+    for (map, a, b) in blocks {
+        for a in a.windows(2) {
+            for b in b.windows(2) {
+                let mut at: Vec<[f64; 3]> =
+                    (0..8).map(|k| [a[usize::from(matches!(k % 4, 1 | 2))], b[usize::from(k % 4 >= 2)], f64::from(u8::from(k >= 4))]).collect();
+                for edge in ElementKind::Hex20.edges() {
+                    let (p, q) = (at[edge[0]], at[edge[1]]);
+                    at.push([0, 1, 2].map(|k| 0.5 * (p[k] + q[k])));
+                }
+                let nodes: Vec<u32> = at
+                    .iter()
+                    .map(|p| {
+                        let [x, y] = map(p[0], p[1]);
+                        let xyz = [x, y, p[2]];
+                        let count = labels.len() as u32 + 1;
+                        *labels.entry(xyz.map(|v| (v * 1e8).round() as i64)).or_insert_with(|| {
+                            m.set_node(count, xyz).unwrap();
+                            count
+                        })
+                    })
+                    .collect();
+                m.set_element(next, ElementKind::Hex20, nodes).unwrap();
+                next += 1;
+            }
+        }
+    }
+    let on = |v: f64, at: f64| (v - at).abs() < 1e-7;
+    let faces = |of: &dyn Fn([f64; 3]) -> bool| {
+        let mut out = Vec::new();
+        for (l, e) in m.elements() {
+            for (k, face) in e.kind.faces().iter().enumerate() {
+                if face.iter().all(|a| of(m.node(e.nodes[*a]).unwrap().xyz)) {
+                    out.push(ElementFace { element: *l, face: k as u8 + 1 });
+                }
+            }
+        }
+        Set { faces: out, ..Set::default() }
+    };
+    let sets = [
+        ("in", faces(&|p| on(p[0], ends[0]))),
+        ("out", faces(&|p| on(p[0], ends[1]))),
+        ("middle", faces(&|p| on(p[1], 0.0))),
+        ("front", faces(&|p| on(p[2], 0.0))),
+        ("back", faces(&|p| on(p[2], 1.0))),
+        ("body", faces(&|p| on(p[0].hypot(p[1]), 1.0))),
+    ];
+    for (name, set) in sets {
+        m.add_set(name, set).unwrap();
+    }
+    if modes.is_empty() {
+        melt(&mut m, Fluid::Newtonian { viscosity: solvent });
+    } else {
+        polymer(&mut m, solvent, modes);
+    }
+    m
+}
+
+/// Past the cylinder at rest.
+fn past(input: CreepingInput) -> CreepingInput {
+    CreepingInput {
+        velocities: vec![GivenVelocity { set: "body".into(), velocity: [0.0; 3] }],
+        symmetry: ["middle", "front", "back"].map(String::from).to_vec(),
+        ..input
+    }
+}
+
+/// A cross-check against regressions, not the evidence that the drag is right (that is the published one below): the
+/// flow rate and the whole cylinder's drag that a separate two-dimensional program of the same equations gave on the
+/// same mesh.
+#[test]
+fn a_melt_round_a_cylinder_keeps_its_flow_and_drag() {
+    let giesekus = PolymerMode { mobility: 0.1, ..mode(0.8, 2.0) };
+    let ptt = PolymerMode { elongation: 0.25, ..mode(0.8, 2.0) };
+    for (solvent, m, drop, flow, drag) in [
+        (0.59, mode(0.41, 0.3), 52.0, 1.8110474686, 124.5454015),
+        (0.2, giesekus, 40.0, 4.0116377748, 89.4313721),
+        (0.2, ptt, 30.0, 2.5979444579, 64.7958568),
+    ] {
+        let r = solve(&cylinder([3, 2, 4], [-6.0, 8.0], solvent, &[m]), &past(through(drop)));
+        close(r.openings[0].flow_rate, flow, 1e-4);
+        close(2.0 * r.forces[0][0], drag, 1e-4);
+    }
+}
+
+/// The drag for the mean velocity U in units of ηU: 132.36 for a Newtonian fluid, falling as the melt
+/// remembers more. This mesh is some way from converged where the stress is highest.
+#[test]
+#[ignore = "heavy: cargo xtask test --heavy (monthly heavy run)"]
+fn an_oldroyd_b_melt_drags_a_cylinder_as_published() {
+    let at = |modes: &[PolymerMode], solvent: f64| {
+        let rated = CreepingInput {
+            openings: vec![opening("in", OpeningCondition::FlowRate(2.0)), opening("out", OpeningCondition::Pressure(0.0))],
+            ..past(through(0.0))
+        };
+        2.0 * solve(&cylinder([8, 8, 12], [-8.0, 12.0], solvent, modes), &rated).forces[0][0]
+    };
+    close(at(&[], 1.0), 132.36, 1e-3);
+    close(at(&[mode(0.41, 0.1)], 0.59), 130.36, 0.01);
+    close(at(&[mode(0.41, 0.3)], 0.59), 123.19, 0.02);
+}
+
+#[test]
+fn a_polymers_flow_that_cannot_be_found_is_refused() {
+    let mut m = pipe([2, 2], ElementKind::Quad8, Fluid::Newtonian { viscosity: 1.0 });
+    let whole = Material { polymer: Some(vec![mode(1.0, 1.0)]), ..m.material("Melt").unwrap().clone() };
+    m.replace_material("Melt", whole).unwrap();
+    let run = |i: &CreepingInput| solve_creeping_flow(&m, i, &Limits::default());
+    assert!(matches!(run(&CreepingInput { temperature: Some(400.0), ..through(1.0) }), Err(Error::NotSupported(_))));
+    assert!(matches!(run(&CreepingInput { temperatures: vec![held("in", 400.0)], ..through(1.0) }), Err(Error::NotSupported(_))));
+    // Nothing moves, and nothing is stretched.
+    let still = run(&through(0.0)).unwrap();
+    let p = still.polymer.unwrap();
+    assert!(p.weissenberg == 0.0 && p.stress.iter().flatten().all(|t| *t == 0.0), "{p:?}");
 }
 
 /// A lid that drags the fluid round a closed box: no opening, so the pressures are about zero.

@@ -22,13 +22,20 @@
 //! flow h = 2|u|/Σ_a |u·∇L_a| (T. E. Tezduyar, Y. J. Park, *Discontinuity-capturing finite element
 //! formulations for nonlinear convection-diffusion-reaction equations*, Comput. Methods Appl. Mech.
 //! Eng. 59:307–325, 1986).
+//!
+//! **A polymer** ([`crate::polymer`]) has the logarithm s of its conformation linear between the
+//! corners too, and so its stress and the smoothed rate D̄ that steadies the forces (R. Guénette,
+//! M. Fortin, *A new mixed finite element method for computing viscoelastic flows*, J. Non-Newtonian
+//! Fluid Mech. 60:27–52, 1995). Its equation ds/dt + u·∇s = f(s, ∇u) leans upwind as the heat's does,
+//! without conduction and with the relaxation: τ = 1/√((Σ_a |u·∇L_a|)² + 1/λ²).
 
-use fieldcraft_model::ElementKind;
+use fieldcraft_model::{ElementKind, PolymerMode};
 
 use crate::basis::Basis;
 use crate::dense::Matrix;
 use crate::element::{Formulation, Solid};
 use crate::plane::{Plane, Theory};
+use crate::polymer::{Symmetric, add_gradient, change};
 use crate::{Error, Result};
 
 /// Most corners of an element.
@@ -106,6 +113,15 @@ pub struct Heat {
     pub rest: Vec<f64>,
     /// The sum of the sizes of `rest`'s parts, the size it is judged by.
     pub size: Vec<f64>,
+}
+
+/// The change of a polymer mode.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Carried {
+    /// ∫ (L_a + τ u·∇L_a)(f(s, ∇u) − u·∇s) dV per corner; ∫ L_a f dV where the fluid comes in.
+    pub rest: Vec<Symmetric>,
+    /// A bound of the rate at which `rest` over a corner's volume answers to s, 1/s.
+    pub fastest: f64,
 }
 
 /// coth x − 1/x for x ≥ 0.
@@ -353,6 +369,88 @@ impl Flow {
         }
         out
     }
+
+    /// A symmetric tensor at a point from the corners' ones.
+    fn tensor(point: &Point, corners: &[Symmetric]) -> Symmetric {
+        let mut out = [0.0; 6];
+        for (l, t) in point.linear.iter().zip(corners) {
+            out.iter_mut().zip(t).for_each(|(x, y)| *x += l * y);
+        }
+        out
+    }
+
+    /// ∫ L_a dV of each corner.
+    pub fn shares(&self) -> Vec<f64> {
+        let mut out = vec![0.0; self.corners];
+        for p in &self.points {
+            out.iter_mut().zip(&p.linear).for_each(|(x, l)| *x += p.dv * l);
+        }
+        out
+    }
+
+    /// ∫ T:D(N_i) dV per velocity of a stress T linear between the corners' `stress`.
+    pub fn pull(&self, stress: &[Symmetric]) -> Vec<f64> {
+        let mut out = vec![0.0; self.points.first().map_or(0, |p| p.modes.len())];
+        for p in &self.points {
+            let t = Flow::tensor(p, stress);
+            out.iter_mut().zip(&p.modes).for_each(|(f, m)| *f += p.dv * dot(m, &t));
+        }
+        out
+    }
+
+    /// ∫ T:D dV, the power that stress takes at the velocities `u`.
+    pub fn power(&self, u: &[f64], stress: &[Symmetric]) -> f64 {
+        self.points.iter().map(|p| p.dv * dot(&Flow::rate(p, u), &Flow::tensor(p, stress))).sum()
+    }
+
+    /// ∫ L_a (D − D̄) dV per corner, D̄ linear between the corners' `smooth`.
+    pub fn roughness(&self, u: &[f64], smooth: &[Symmetric]) -> Vec<Symmetric> {
+        let mut out = vec![[0.0; 6]; self.corners];
+        for p in &self.points {
+            let (d, s) = (Flow::rate(p, u), Flow::tensor(p, smooth));
+            for (o, l) in out.iter_mut().zip(&p.linear) {
+                for (x, (d, s)) in o.iter_mut().zip(d.iter().zip(&s)) {
+                    *x += p.dv * l * (d - s);
+                }
+            }
+        }
+        out
+    }
+
+    /// The change of `mode` at the velocities `u` and the corners' logarithms `s`. At a corner that
+    /// `enters` marks the fluid comes in, with the conformation it has there: as in a long channel that
+    /// leads up to it, along which nothing changes.
+    pub fn carried(&self, mode: &PolymerMode, u: &[f64], s: &[Symmetric], enters: &[bool]) -> Carried {
+        let mut out = Carried { rest: vec![[0.0; 6]; self.corners], fastest: 0.0 };
+        let slowest = 1.0 / mode.relaxation_time;
+        for p in &self.points {
+            let (mut velocity, mut gradient) = ([0.0; 3], [[0.0; 3]; 3]);
+            for ((n, u), modes) in p.values.iter().zip(u.chunks_exact(self.components)).zip(p.modes.chunks_exact(self.components)) {
+                velocity.iter_mut().zip(u).for_each(|(x, y)| *x += n * y);
+                for (component, (m, u)) in modes.iter().zip(u).enumerate() {
+                    add_gradient(&mut gradient, m, component, *u);
+                }
+            }
+            let mut streams = [0.0; CORNERS];
+            let mut carried = [0.0; 6];
+            for ((stream, slope), s) in streams.iter_mut().zip(&p.slopes).zip(s) {
+                *stream = velocity.iter().zip(slope).map(|(a, b)| a * b).sum();
+                carried.iter_mut().zip(s).for_each(|(x, y)| *x += *stream * y);
+            }
+            let busy: f64 = streams.iter().map(|x| x.abs()).sum();
+            let tau = 1.0 / (busy * busy + slowest * slowest).sqrt();
+            let change = change(mode, &Flow::tensor(p, s), &gradient);
+            for (a, (rest, (l, stream))) in out.rest.iter_mut().zip(p.linear.iter().zip(&streams)).enumerate() {
+                let enters = enters.get(a).copied().unwrap_or(false);
+                for (x, (f, c)) in rest.iter_mut().zip(change.rate.iter().zip(&carried)) {
+                    *x += p.dv * if enters { l * f } else { (l + tau * stream) * (f - c) };
+                }
+            }
+            let stretch = gradient.iter().flatten().map(|x| x * x).sum::<f64>().sqrt();
+            out.fastest = out.fastest.max(busy + 2.0 * stretch + change.stiffness);
+        }
+        out
+    }
 }
 
 #[cfg(test)]
@@ -568,6 +666,61 @@ mod tests {
             }
         }
         assert!(left.abs() < 1e-10 * size, "{left} of {size}");
+    }
+
+    /// A stress 2μD pulls as the viscosity μ does, and a velocity linear in space has a rate that its
+    /// corners smooth into itself.
+    #[test]
+    fn a_polymers_stress_pulls_as_a_viscous_one_does() {
+        for (kind, xyz) in elements() {
+            let e = Flow::new(kind, &xyz).unwrap();
+            let turn = [[0.3, 1.2, -0.4], [0.7, -0.5, 0.2], [-0.9, 0.1, 0.4]];
+            // In a ring only u = (ar, by) has a uniform D.
+            let u: Vec<f64> = if e.components == 3 {
+                xyz.iter().flat_map(|x| turn.map(|r| r.iter().zip(x).map(|(a, b)| a * b).sum::<f64>())).collect()
+            } else {
+                xyz.iter().flat_map(|x| [0.3 * x[0], -0.5 * x[1]]).collect()
+            };
+            let d = Flow::rate(&e.points[0], &u);
+            let b = e.balance(&u, &[0.0; 8], &[], |_, _| (2.5, 0.0));
+            let stress = vec![d.map(|x| 5.0 * x); e.corners];
+            let largest = b.size.iter().copied().fold(0.0, f64::max);
+            assert!(e.pull(&stress).iter().zip(&b.force).all(|(p, f)| (p - f).abs() < 1e-12 * largest), "{kind:?}");
+            assert!((e.power(&u, &stress) / b.dissipation - 1.0).abs() < 1e-12);
+            let volume = e.squared_rate(&u)[0];
+            assert!((e.shares().iter().sum::<f64>() / volume - 1.0).abs() < 1e-12);
+            assert!(e.roughness(&u, &vec![d; e.corners]).iter().flatten().all(|r| r.abs() < 1e-12 * volume), "{kind:?}");
+        }
+    }
+
+    /// In a velocity linear in space, a uniform s changes at every corner as at a point, and one that
+    /// varies linearly is carried exactly; where the fluid comes in it is not carried.
+    #[test]
+    fn a_uniform_polymer_changes_as_a_point_does() {
+        let mode = PolymerMode { viscosity: 1.0, relaxation_time: 0.7, mobility: 0.2, elongation: 0.0, exponential: false };
+        let s = [0.4, -0.1, 0.2, 0.3, -0.2, 0.1];
+        for (kind, xyz) in elements().into_iter().take(2) {
+            let e = Flow::new(kind, &xyz).unwrap();
+            let l = [[0.3, 1.2, -0.4], [0.7, -0.5, 0.2], [-0.9, 0.1, 0.2]];
+            let u: Vec<f64> = xyz.iter().flat_map(|x| l.map(|r| r.iter().zip(x).map(|(a, b)| a * b).sum::<f64>())).collect();
+            let volume = e.squared_rate(&u)[0];
+            let want = change(&mode, &s, &l);
+            let inside = e.carried(&mode, &u, &vec![s; e.corners], &[]);
+            // The corners' functions add up to one, and their gradients to none.
+            for k in 0..6 {
+                let sum: f64 = inside.rest.iter().map(|r| r[k]).sum();
+                assert!((sum - want.rate[k] * volume).abs() < 1e-11 * volume, "{kind:?} {k}: {sum} vs {}", want.rate[k] * volume);
+            }
+            assert!(inside.fastest > want.stiffness);
+
+            // A uniform velocity carries a slope of s; without a gradient, s changes by its relaxation.
+            let ahead: Vec<f64> = xyz.iter().flat_map(|_| [0.2, 0.5, -0.1]).collect();
+            let varied: Vec<Symmetric> = xyz.iter().take(e.corners).map(|x| [1e-6 * x[0], 0.0, 0.0, 0.0, 0.0, 0.0]).collect();
+            let still = e.carried(&mode, &ahead, &varied, &vec![true; e.corners]);
+            let moving = e.carried(&mode, &ahead, &varied, &[]);
+            let sum = |c: &Carried| c.rest.iter().map(|r| r[0]).sum::<f64>();
+            assert!((sum(&still) - sum(&moving) - 0.2e-6 * volume).abs() < 1e-12 * volume, "{kind:?}");
+        }
     }
 
     #[test]

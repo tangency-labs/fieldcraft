@@ -30,6 +30,7 @@ impl Quantities for Material {
             electromagnetic,
             density,
             fluid,
+            polymer,
             plastic,
             damage,
             erosion,
@@ -126,6 +127,10 @@ impl Quantities for Material {
                 }
             }
             None => {}
+        }
+        for PolymerMode { viscosity, relaxation_time, mobility: _, elongation: _, exponential: _ } in polymer.iter_mut().flatten() {
+            f(Q::DynamicViscosity, viscosity);
+            f(Q::Time, relaxation_time);
         }
         // Johnson–Cook damage constants and the erosion strain are dimensionless.
         let _: (&mut Option<Damage>, &mut Option<Erosion>) = (damage, erosion);

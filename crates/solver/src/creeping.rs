@@ -50,7 +50,12 @@
 //! velocity), until both balance at once. A boundary without a temperature is insulated; the fluid
 //! leaves through it with the temperature it has. Solids round the fluid, a nozzle or a die, conduct
 //! the heat on (`creeping/heat.rs`); the fluid sticks to them.
+//!
+//! **A polymer** in a Newtonian fluid adds a stress that remembers the way the fluid came, by an
+//! Oldroyd-B, a Giesekus or a Phan-Thien–Tanner mode or several ([`fieldcraft_model::polymer`]), at one
+//! temperature. The flow and the stress are found in turn until neither changes (`creeping/elastic.rs`).
 
+mod elastic;
 mod heat;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -69,6 +74,8 @@ use crate::ordering::fill_reducing_order;
 use crate::sparse::{Csr, ElementMatrix, NodeGraph, Scatter};
 use crate::{Error, Limits, Result};
 
+use elastic::Elastic;
+pub use elastic::{CreepingPolymer, ELASTIC_TOLERANCE, MAX_ELASTIC_ITERATIONS};
 use heat::{Assembled, Medium, SolidPart, Warmth};
 pub use heat::{ConductingSolid, CreepingHeat, GivenTemperature, HEAT_TOLERANCE, SolidTemperature};
 
@@ -169,11 +176,16 @@ pub struct CreepingResult {
     pub pressure: Vec<f64>,
     /// In the input's order.
     pub openings: Vec<OpeningFlow>,
-    /// The heat the flow makes, W.
+    /// The force of the fluid on each set with a velocity, N, in the input's order: that at its nodes,
+    /// those it shares with a wall too, and with an earlier set not. In an axisymmetric section the
+    /// axial force alone, for the radial ones of a ring cancel.
+    pub forces: Vec<[f64; 3]>,
+    /// The heat the flow makes, W: with a polymer the power its stress takes too.
     pub dissipation: f64,
     /// The largest shear rate at an integration point, 1/s.
     pub largest_rate: f64,
-    /// The least and largest viscosity at one, Pa·s; zeros for a fluid at rest whose law has none there.
+    /// The least and largest viscosity at one, Pa·s; with a polymer that of the whole at rest. Zeros for a fluid
+    /// at rest whose law has none there.
     pub viscosity: [f64; 2],
     /// The fluid's volume, m³.
     pub volume: f64,
@@ -182,6 +194,8 @@ pub struct CreepingResult {
     pub reynolds: Option<f64>,
     /// With temperatures given.
     pub heat: Option<CreepingHeat>,
+    /// With a polymer in the fluid.
+    pub polymer: Option<CreepingPolymer>,
     /// Rounds of the flow's linear solve and the heat's.
     pub iterations: usize,
     pub stats: Stats,
@@ -477,6 +491,8 @@ struct State {
     /// Empty for a flow at one temperature; the solids' nodes follow the fluid's.
     temperature: Vec<f64>,
     openings: Vec<f64>,
+    /// The forces at each node that do not answer to the velocity, a polymer's; empty without one.
+    pull: Vec<[f64; 3]>,
 }
 
 /// How well a state balances.
@@ -489,6 +505,8 @@ struct Residual {
     unbalanced: f64,
     /// The largest divergence over the largest shear.
     leak: f64,
+    /// At rest: what moves is the pressures' rounding.
+    still: bool,
     dissipation: f64,
     largest_rate: f64,
     viscosity: [f64; 2],
@@ -580,6 +598,7 @@ impl Problem<'_> {
             divergence: vec![0.0; count],
             unbalanced: 0.0,
             leak: 0.0,
+            still: false,
             dissipation: 0.0,
             largest_rate: 0.0,
             viscosity: [f64::INFINITY, 0.0],
@@ -625,6 +644,9 @@ impl Problem<'_> {
                 Ok(())
             },
         )?;
+        for (force, pull) in out.force.iter_mut().zip(&state.pull) {
+            force.iter_mut().zip(pull).for_each(|(x, y)| *x += y);
+        }
         for (opening, pressure) in self.openings.iter().zip(&state.openings) {
             for (n, w) in opening {
                 if let Some(force) = out.force.get_mut(*n) {
@@ -642,7 +664,8 @@ impl Problem<'_> {
         let still = STILL * largest(&mut pushed.into_iter());
         // At rest under pressures that balance, both are only the pressures' rounding: not where a given velocity moves it.
         let driven = self.unknowns.held.iter().flatten().any(|u| *u != 0.0);
-        if driven || !(left <= still && size <= still) {
+        out.still = !driven && left <= still && size <= still;
+        if !out.still {
             out.unbalanced = ratio(left, size);
             out.leak = ratio(largest(&mut out.divergence.iter().copied()), largest(&mut shear.into_iter()));
         }
@@ -1001,6 +1024,13 @@ pub fn solve_creeping_flow(model: &Model, input: &CreepingInput, limits: &Limits
     let fluid =
         material.fluid.as_ref().ok_or_else(|| Error::Invalid(format!("material `{}` has no fluid behaviour (a viscosity)", input.material)))?;
     let warm = !input.temperatures.is_empty();
+    let modes = material.polymer.as_deref();
+    if modes.is_some() && (warm || input.temperature.is_some()) {
+        return Err(Error::NotSupported(format!(
+            "a temperature for the polymer of `{}`: its viscosities and relaxation times are those at the flow's, so leave the temperature out",
+            input.material
+        )));
+    }
     let temperature = match input.temperature {
         Some(t) if t.is_finite() && t > 0.0 => Some(t),
         Some(t) => return Err(Error::Invalid(format!("the temperature must be above absolute zero, got {t} K"))),
@@ -1011,7 +1041,10 @@ pub fn solve_creeping_flow(model: &Model, input: &CreepingInput, limits: &Limits
         None => Some(0.0),
     };
     let table = material.temperature_dependent.as_ref().and_then(|d| d.viscosity.as_ref()).filter(|_| warm || input.temperature.is_some());
-    let fluid = Viscosity { fluid, table };
+    // With a polymer the matrix is that of the whole at rest (`creeping/elastic.rs`).
+    let solvent = fluid.newtonian().unwrap_or(0.0);
+    let whole = modes.map(|m| Fluid::Newtonian { viscosity: solvent + elastic::added(m) });
+    let fluid = Viscosity { fluid: whole.as_ref().unwrap_or(fluid), table };
 
     // The mesh of the fluid.
     let solid_labels = solid_elements(model, &input.solids)?;
@@ -1112,7 +1145,7 @@ pub fn solve_creeping_flow(model: &Model, input: &CreepingInput, limits: &Limits
         if side.nodes.iter().all(|n| on_axis(*n)) {
             continue;
         }
-        wall_area += surface_area(&side.nodes.iter().filter_map(|n| xyz.get(*n).copied()).collect::<Vec<_>>(), solid)?;
+        wall_area += surface_area(&side.xyz, solid)?;
         walls.extend(&side.nodes);
     }
     let mut openings = Vec::new();
@@ -1128,7 +1161,7 @@ pub fn solve_creeping_flow(model: &Model, input: &CreepingInput, limits: &Limits
             // A side that the fluid does not cross at any of its nodes is a wall, at rest or moving along itself.
             let speed = dot(&given.velocity, &given.velocity).sqrt();
             for side in own.iter().filter(|s| !s.nodes.iter().all(|n| on_axis(*n))) {
-                let area = surface_area(&side.nodes.iter().filter_map(|n| xyz.get(*n).copied()).collect::<Vec<_>>(), solid)?;
+                let area = surface_area(&side.xyz, solid)?;
                 if side.weights.iter().all(|w| dot(w, &given.velocity).abs() <= 1e-8 * speed * area) {
                     wall_area += area;
                 }
@@ -1245,7 +1278,18 @@ pub fn solve_creeping_flow(model: &Model, input: &CreepingInput, limits: &Limits
         pressure: vec![0.0; fluid_nodes],
         temperature: warmth.as_ref().map_or_else(Vec::new, |w| w.start(nodes.len())),
         openings: input.openings.iter().map(|o| if let OpeningCondition::Pressure(p) = o.condition { p - datum } else { 0.0 }).collect(),
+        pull: Vec::new(),
     };
+    let across = input.velocities.len() + input.openings.len();
+    let mut elastic = match modes {
+        Some(modes) => {
+            let through = (input.velocities.len()..across).flat_map(of).collect();
+            Some(Elastic::new(modes, &problem, (0..across).flat_map(of).collect(), through, solid)?)
+        }
+        None => None,
+    };
+    let most = if elastic.is_some() { MAX_ELASTIC_ITERATIONS } else { MAX_ITERATIONS };
+    let mut changing = 0.0;
     let rated: Vec<(usize, f64)> = input
         .openings
         .iter()
@@ -1260,12 +1304,18 @@ pub fn solve_creeping_flow(model: &Model, input: &CreepingInput, limits: &Limits
     let mut last_heat = None;
     fieldcraft_model::progress::stage("Iteration", None, "");
     loop {
-        if iterations == MAX_ITERATIONS {
+        if iterations == most && elastic.is_some() {
+            return Err(Error::NotConverged(format!(
+                "the polymer's flow is not steady after {most} iterations: its conformation still changes by {changing:e} in a relaxation time, and its forces balance to {:e} of the viscous ones, where {ELASTIC_TOLERANCE:e} is asked for. Oldroyd-B modes may have no steady flow at a high Weissenberg number (give them a mobility or an elongation)",
+                residual.unbalanced
+            )));
+        }
+        if iterations == most {
             let heat = last_heat.map_or_else(String::new, |h: Assembled| {
                 format!("; its heat balances to {:e}, where {HEAT_TOLERANCE:e} is asked for. A melt driven by a pressure may have no steady flow: the heat it makes thins it, it runs faster and makes more (give the flow rate)", h.left)
             });
             return Err(Error::NotConverged(format!(
-                "the flow's forces balance to {:e} of the viscous ones and its divergence to {:e} of the shear after {MAX_ITERATIONS} iterations, where {TOLERANCE:e} is asked for{heat}",
+                "the flow's forces balance to {:e} of the viscous ones and its divergence to {:e} of the shear after {most} iterations, where {TOLERANCE:e} is asked for{heat}",
                 residual.unbalanced, residual.leak
             )));
         }
@@ -1360,6 +1410,14 @@ pub fn solve_creeping_flow(model: &Model, input: &CreepingInput, limits: &Limits
         }
         (state, residual) = (moved, next);
         kept = Some((matrix, factor));
+        if let Some(elastic) = &mut elastic {
+            changing = elastic.step(&problem, &mut state, &residual)?;
+            residual = problem.residual(&state)?;
+            if [changing, residual.unbalanced, residual.leak].iter().all(|x| *x <= ELASTIC_TOLERANCE) {
+                break;
+            }
+            continue;
+        }
         let flows = residual.unbalanced <= TOLERANCE && residual.leak <= TOLERANCE;
         let Some(warmth) = &mut warmth else {
             if flows {
@@ -1421,6 +1479,27 @@ pub fn solve_creeping_flow(model: &Model, input: &CreepingInput, limits: &Limits
             "fluid comes in through `{set}`, which has no temperature: it is taken to come in as hot as what it meets there, as in a flow long since settled"
         ));
     }
+    // The pressures have moved (their datum, the halfway values): the forces are those of the pressures returned.
+    residual = problem.residual(&state)?;
+    let mut held: BTreeSet<usize> = BTreeSet::new();
+    let forces = (0..input.velocities.len())
+        .map(|i| {
+            let mut sum = [0.0; 3];
+            for n in of(i).iter().flat_map(|s| &s.nodes) {
+                if held.insert(*n) {
+                    // What holds the node is what the fluid pushes back on.
+                    let force = residual.force.get(*n).copied().unwrap_or_default();
+                    sum.iter_mut().zip(force).for_each(|(x, y)| *x -= y);
+                }
+            }
+            if solid { sum } else { [0.0, sum[1], 0.0] }
+        })
+        .collect();
+    let polymer = elastic.as_ref().map(|e| e.result(&problem, residual.typical));
+    let dissipation = match &elastic {
+        Some(e) => residual.dissipation * solvent / problem.typical(residual.typical, &state) + e.power(&problem, &state)?,
+        None => residual.dissipation,
+    };
     let fastest = state.velocity.iter().map(|u| dot(u, u).sqrt()).fold(0.0, f64::max);
     let reynolds = material.density.filter(|_| wall_area > 0.0).map(|density| {
         if residual.typical <= 0.0 {
@@ -1445,12 +1524,14 @@ pub fn solve_creeping_flow(model: &Model, input: &CreepingInput, limits: &Limits
         velocity: state.velocity,
         pressure: state.pressure,
         openings,
-        dissipation: residual.dissipation,
+        forces,
+        dissipation,
         largest_rate: residual.largest_rate,
         viscosity: residual.viscosity,
         volume,
         reynolds,
         heat,
+        polymer,
         iterations,
         stats: Stats {
             dofs: problem.unknowns.free.len() * components,

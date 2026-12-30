@@ -391,6 +391,27 @@ const FATIGUE: Field = group(
 .help("Stress-life data for the fatigue post-processing of linear static results (model.fatigue.set). The strengths it needs are the material's own (Strength). Your own data: FieldCraft ships none.")
 .hint("fatigue post-processing only");
 
+const POLYMER: Field = rows_up_to(
+    "polymer",
+    "Polymer (elastic melt)",
+    &[
+        positive("viscosity", "Viscosity", D::Viscosity).help("What the mode adds to the fluid's viscosity at rest.").req(),
+        positive("relaxation_time", "Relaxation time λ", D::Time).help("How long the mode remembers a deformation.").req(),
+        range("mobility", "Mobility α", D::None, 0.0, 1.0)
+            .help("Giesekus's: thins the mode and bounds its tension in a stretching flow. 0 is an Oldroyd-B mode. Not with an elongation.")
+            .def("0"),
+        range("elongation", "Elongation ε", D::None, 0.0, fieldcraft_model::polymer::MAX_ELONGATION)
+            .help("Phan-Thien and Tanner's: the lower, the higher the mode's tension in a stretching flow. Not with a mobility.")
+            .def("0"),
+        flag("exponential", "Exponential")
+            .help("Whether the elongation acts by its exponential, for strong stretching flows, or linearly.")
+            .def("false"),
+    ],
+    fieldcraft_model::polymer::MAX_POLYMER_MODES,
+)
+.help("The relaxation modes of a polymer in the fluid, whose Newtonian viscosity is then the solvent's. The creeping flow has their elasticity.")
+.hint("no elasticity");
+
 /// A property's `[temperature, value]` table.
 const fn against_temperature(key: &'static str, label: &'static str, q: Quantity) -> Field {
     table(key, label, D::AgainstTemperature(q), &["temperature", "value"], fieldcraft_model::curves::MAX_POINTS)
@@ -491,6 +512,7 @@ pub const MATERIAL: &[Field] = &[
     .help("Makes the material a fluid for a lattice Boltzmann flow analysis: a constant viscosity, or one that depends on the shear rate (and for Cross-WLF on the temperature, which needs heat in the fluid).")
     .hint("a fluid needs a density")
     .adds(BEHAVIOUR),
+    POLYMER.adds(BEHAVIOUR),
 ];
 
 pub const MATERIAL_PLASTICITY: &[Field] =
@@ -4377,7 +4399,7 @@ pub const SOLVE_CREEPING_FLOW: &[Field] = &[
         .hint("every solid element"),
     labels("nodes", "Nodes", LabelOf::Node).help("Nodes whose velocity and pressure the reply gives."),
     flag("draw", "Show the flow")
-        .help("Shows the velocity, the pressure and the temperature on the mesh, in place of imported results.")
+        .help("Shows the velocity, the pressure, the temperature and a polymer's tension on the mesh, in place of imported results.")
         .def("false"),
     MAX_DOFS,
     MAX_FACTOR,

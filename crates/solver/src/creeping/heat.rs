@@ -84,7 +84,7 @@ pub struct CreepingHeat {
 }
 
 /// The quadrature points of a side: the values of its nodes' functions, and n dS out of the fluid.
-fn side_points(side: &Side, solid: bool) -> Result<Vec<(Vec<f64>, [f64; 3])>> {
+pub(super) fn side_points(side: &Side, solid: bool) -> Result<Vec<(Vec<f64>, [f64; 3])>> {
     let mut out = Vec::new();
     if solid {
         integrate_face(&side.xyz, |n, normal| out.push((n.to_vec(), normal)))?;
@@ -107,7 +107,7 @@ fn side_points(side: &Side, solid: bool) -> Result<Vec<(Vec<f64>, [f64; 3])>> {
 
 /// The corners' linear functions on a side from its nodes' quadratic ones: each its corner's and half
 /// those of the mid-side nodes next to it, which follow the corners in the edges' order.
-fn corner_values(n: &[f64]) -> Vec<f64> {
+pub(super) fn corner_values(n: &[f64]) -> Vec<f64> {
     // An edge has two corners and a face half its nodes.
     let corners = if n.len() == 3 { 2 } else { n.len() / 2 };
     let (own, middle) = n.split_at(corners.min(n.len()));
@@ -572,6 +572,7 @@ mod tests {
             pressure: vec![0.0; 3],
             temperature: vec![400.0; 3],
             openings: Vec::new(),
+            pull: Vec::new(),
         };
         let [out, carried, size, inward] = outflow(&side, false, &state).unwrap();
         // 2π ∫ 2(r − 3/2) r dr from 1 to 2.

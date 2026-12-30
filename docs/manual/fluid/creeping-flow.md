@@ -10,8 +10,8 @@ viscosity grows.
 | **Commands** | `solve.creeping_flow` |
 | **Step procedure** | none: it takes the mesh and a material, and has no stored result; `draw` shows the flow |
 | **Solver** | `crates/solver` (CPU, f64) |
-| **Method** | Taylor–Hood finite elements (quadratic velocity, linear pressure), linear temperatures with SUPG upwinding; Picard then Newton iterations on the viscosity; sparse symmetric LDLᵀ |
-| **Verified by** | `crates/solver/tests/creeping.rs`: Newtonian slits at any angle, power-law and Carreau pipes, a dragged film, a closed box under a lid; a film that heats itself (Nahme), the heat of a pipe (Graetz), layered walls and a steel pipe that conduct the heat away, the heat's balance |
+| **Method** | Taylor–Hood finite elements (quadratic velocity, linear pressure), linear temperatures with SUPG upwinding; Picard then Newton iterations on the viscosity; sparse symmetric LDLᵀ. Elastic melts by the logarithm of the conformation, with SUPG and DEVSS |
+| **Verified by** | `crates/solver/tests/creeping.rs`: Newtonian slits at any angle, power-law and Carreau pipes, a dragged film, a closed box under a lid; a film that heats itself (Nahme), the heat of a pipe (Graetz), layered walls and a steel pipe that conduct the heat away, the heat's balance; elastic melts in a film, a slit, a pipe and round a cylinder |
 
 ## Synopsis
 
@@ -64,6 +64,22 @@ nodes where they touch, and give the temperatures on the outside of the two. The
                    {"set": "Tip", "temperature": "25 °C", "film": "20 W/(m²·K)"}]}}
 ```
 
+**An elastic melt** has a `polymer` in its material, one mode or several (below). The drag on a body at
+rest is the `force` on a set with no velocity:
+
+```json
+[
+  {"command": "model.material.create", "params": {"name": "Melt", "density": "1000 kg/m³",
+    "fluid": {"type": "newtonian", "viscosity": "100 Pa·s"},
+    "polymer": [{"viscosity": "2000 Pa·s", "relaxation_time": "20 ms", "mobility": 0.2},
+                {"viscosity": "800 Pa·s", "relaxation_time": "2 ms", "mobility": 0.2}]}},
+  {"command": "solve.creeping_flow", "params": {"material": "Melt",
+    "openings": [{"set": "In", "flow_rate": "20 mm³/s"}, {"set": "Out", "pressure": 0}],
+    "velocities": [{"set": "Pin", "velocity": [0, 0, 0]}],
+    "symmetry": ["Middle", "Left", "Right"]}}
+]
+```
+
 ## Parameters
 
 | Field | Value | Default | Meaning |
@@ -103,12 +119,19 @@ which can be in none of the other sets. Every face on the outside of a solid wit
 insulated. A set whose faces are partly the fluid's and partly a solid's, such as the whole inlet end of a
 nozzle, holds both at its temperature.
 
-The reply gives each opening's `pressure` and `flow_rate`, the `max_velocity`, the range of the
+The reply gives each opening's `pressure` and `flow_rate`, the `force` of the fluid on each of
+`velocities` (in an axisymmetric section along the axis alone), the `max_velocity`, the range of the
 `pressure`, the largest `shear_rate` and the range of the `viscosity` at the integration points (0 for
 a fluid at rest whose law has none there), the `power` the flow turns into heat, the fluid's `volume` and the `reynolds` number. With heat it also gives
 the range of the `temperature`, the mean `temperature` of what passes each opening, by volume, and the
 `heat` conducted into the fluid and its solids through each set of `temperatures`, negative where they are
 cooled, and the range of the `temperature` in each of the `solids`.
+
+With a polymer it gives the `weissenberg` number, the longest relaxation time times the root mean square
+shear rate, and the largest tension in the polymer, `max_tension`, its greatest principal stress at a
+node. Each of `nodes` has its `polymer_stress` (xx, yy, zz, xy, xz, yz; in an axisymmetric section zz is
+the hoop's). The `viscosity` is that of the whole at rest, and the `power` that which the viscous and the
+elastic stress take together. `draw` shows the tension too.
 
 With `draw` the app shows the flow on the mesh, contoured by its speed. The velocity, the pressure and,
 with heat, the temperature are kept as results that come with their own grid, as an imported VTU's are:
@@ -165,6 +188,50 @@ the forces balance as above and the heat to 1e-10 of what is carried, conducted 
 a **pressure** may have no steady flow: the heat it makes thins it, it runs faster and makes more. The
 iterations then run out; give the flow rate instead, whose heating falls as the melt thins.
 
+### Elastic melts
+
+A melt's chains remember how they were stretched for a time λ, and pull along the flow while they do.
+Each mode of the material's `polymer` has a conformation tensor c, the identity at rest, and a stress
+τ = (η/λ)(c − I) that adds to the solvent's 2η_s D:
+
+```text
+λ(∂c/∂t + u·∇c − (∇u)ᵀ·c − c·∇u) = −Y(c − I) − α(c − I)²,   Y = 1 + ε tr(c − I)  or  exp(ε tr(c − I))
+```
+
+| Model | `mobility` α | `elongation` ε | In a shear | Where it is stretched |
+|---|---|---|---|---|
+| Oldroyd-B (Oldroyd 1950) | 0 | 0 | a constant viscosity | no steady stress from λε̇ = ½ on |
+| Giesekus (1982) | above 0 | 0 | thins | a stretching viscosity of at most about 2η/α |
+| Phan-Thien–Tanner (1977, 1978) | 0 | above 0 | thins | the same by 2η/ε; with `exponential` it thins again |
+
+Use several modes for a melt whose relaxation spreads over decades, as a rheometer's fit gives them. The
+fluid's own viscosity is the solvent's, or that of the modes too quick to matter; a melt has little.
+
+**The logarithm.** c grows exponentially towards a wall or behind a body, which polynomials cannot follow,
+and a c that is no longer positive ends the solve. Its logarithm s grows linearly and any s has a
+positive c (Fattal and Kupferman 2004). s is linear on each element, like the pressure, and leans upwind
+as the heat does.
+
+**The forces.** The viscosity of the modes at rest is added to the matrix on the velocities and taken off
+again on a smoothed rate D̄, linear between the corners (Guénette and Fortin 1995). It steadies the forces,
+vanishes as the mesh is refined, and keeps one matrix, factored once, for the whole solve.
+
+**The iterations.** Each solves the flow under the last stress and moves every corner's s a step towards
+the steady one, as large as the rates at that corner allow. It ends when s changes by less than 1e-6 in a
+relaxation time, or 1e-6 of the strain in one where that is small, and the forces and the divergence are left over by less than 1e-6 of the largest. That
+takes some hundreds of quick iterations, whatever the mesh; it is refused after 20 000, or at once when the
+stress grows without end.
+
+**The boundary.** Nothing is given where the melt comes in: it is taken to come out of a long channel like
+the opening, with the stress it has there. An opening's `pressure` is the melt's own, without the
+polymer's stress across the opening, which the channel beyond carries on.
+
+**How well it does.** In a slit at a Weissenberg number of 1 at the wall, four elements across half the
+height have the velocity to 0.5 % and the tension to 0.8 %, and eight to a quarter of that. The drag of a
+cylinder half as wide as its channel (Hulsen, Fattal and Kupferman 2005) comes to within 0.5 % at a
+Weissenberg number of 0.1 and 1.2 % at 0.3 with eight elements from the cylinder to a square round it, and
+0.2 % and 0.5 % with fourteen (in the two-dimensional program the solver's tests are checked against).
+
 **Reynolds number.** ρUD/μ, with U the largest velocity, D four times the volume over the walls'
 area, and μ the viscosity at the root mean square shear rate. Above 1 the reply warns that the inertia
 left out matters. It needs the material's density.
@@ -176,9 +243,14 @@ left out matters. It needs the material's density.
 - No latent heat, and no frozen layer: a Cross-WLF melt below D₂ − A₂ is refused.
 - The temperature is linear between corners and a melt's changes fast near a wall, so use several
   elements through the layer there, thinner towards the wall.
-- No elasticity of the melt, so no die swell and none of the extra pressure of a sudden contraction.
 - One connected fluid: parts that do not touch flow on their own, so solve each with its `region`.
-- The walls hold the fluid. There is no slip, and no free surface.
+- An elastic melt has one temperature, that its modes were measured at, and a Newtonian solvent: no
+  `temperature` or `temperatures` with it. The lattice and the finite-volume solver refuse its material.
+- The tension of an elastic melt rises steeply at a wall and behind a body, and without limit at a sharp
+  corner, where it depends on the mesh. Refine there until what you read stops moving. An Oldroyd-B mode
+  may have no steady flow where it is stretched: give it a mobility or an elongation.
+- There is no free surface, so no die swell.
+- The walls hold the fluid: there is no slip.
 - Gravity is left out.
 - What `draw` shows is a picture of one solve: it belongs to no step, and the commands that read a step's
   result do not see it.
@@ -191,14 +263,24 @@ left out matters. It needs the material's density.
 | `crates/engine/src/cmd/draw.rs` | `draw`, nodal fields shown without a step |
 | `crates/solver/src/creeping.rs` | `solve_creeping_flow`, `CreepingInput`, `Opening`, `GivenVelocity`, `CreepingResult` |
 | `crates/solver/src/creeping/heat.rs` | `GivenTemperature`, `ConductingSolid`, `CreepingHeat`, the temperatures' equations |
-| `crates/fem/src/creeping.rs` | `Flow`, the element's viscous forces, tangent, coupling and heat |
+| `crates/solver/src/creeping/elastic.rs` | `CreepingPolymer`, the conformation's march to the steady flow and its pull |
+| `crates/fem/src/creeping.rs` | `Flow`, the element's viscous forces, tangent, coupling, heat and polymer |
+| `crates/fem/src/polymer.rs` | a mode's stress and the change of its conformation's logarithm |
 | `crates/model/src/materials.rs` | `Fluid`, the viscosities |
+| `crates/model/src/polymer.rs` | `PolymerMode` |
 
 ## References
 
 - R. B. Bird, R. C. Armstrong, O. Hassager. *Dynamics of Polymeric Liquids*, vol. 1: *Fluid Mechanics*, 2nd ed. Wiley, 1987.
 - A. N. Brooks, T. J. R. Hughes. *Streamline upwind/Petrov–Galerkin formulations for convection dominated flows with particular emphasis on the incompressible Navier–Stokes equations.* Comput. Methods Appl. Mech. Eng. 32:199–259, 1982.
 - T. E. Tezduyar, Y. J. Park. *Discontinuity-capturing finite element formulations for nonlinear convection-diffusion-reaction equations.* Comput. Methods Appl. Mech. Eng. 59:307–325, 1986.
+- R. Fattal, R. Kupferman. *Constitutive laws for the matrix-logarithm of the conformation tensor.* J. Non-Newtonian Fluid Mech. 123:281–285, 2004.
+- H. Giesekus. *A simple constitutive equation for polymer fluids based on the concept of deformation-dependent tensorial mobility.* J. Non-Newtonian Fluid Mech. 11:69–109, 1982.
+- R. Guénette, M. Fortin. *A new mixed finite element method for computing viscoelastic flows.* J. Non-Newtonian Fluid Mech. 60:27–52, 1995.
+- M. A. Hulsen, R. Fattal, R. Kupferman. *Flow of viscoelastic fluids past a cylinder at high Weissenberg number: stabilized simulations using matrix logarithms.* J. Non-Newtonian Fluid Mech. 127:27–39, 2005.
+- J. G. Oldroyd. *On the formulation of rheological equations of state.* Proc. R. Soc. Lond. A 200:523–541, 1950.
+- N. Phan-Thien. *A nonlinear network viscoelastic model.* J. Rheol. 22:259–283, 1978.
+- N. Phan-Thien, R. I. Tanner. *A new constitutive equation derived from network theory.* J. Non-Newtonian Fluid Mech. 2:353–365, 1977.
 - R. Nahme. *Beiträge zur hydrodynamischen Theorie der Lagerreibung.* Ing.-Arch. 11:191–209, 1940.
 - L. Graetz. *Über die Wärmeleitungsfähigkeit von Flüssigkeiten.* Ann. Phys. 261(7):337–357, 1885.
 - C. Taylor, P. Hood. *A numerical solution of the Navier–Stokes equations using the finite element technique.* Comput. Fluids 1:73–100, 1973.
