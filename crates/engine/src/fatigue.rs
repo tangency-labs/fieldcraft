@@ -328,6 +328,34 @@ pub(crate) fn evaluate_within(model: &Model, r: &StepResult, only: Option<&[usiz
     Ok(Evaluation { nodes, constant: a.loading.constant().is_some(), cycles, endurance, once, static_check, warnings })
 }
 
+/// How many times the damage at every node away from sharp corners the one in a corner must be for
+/// the corner to decide the life. A choice: a life half as long again is within what the mesh alone
+/// changes, since it follows the stress with a power of about ten (4 % of stress here).
+const CORNER_DECIDES: f64 = 1.5;
+
+/// Whether the shortest life, at the node `worst` of `e`, is read in a sharp inner corner
+/// ([`fieldcraft_model::corners`]) and only there: some node of its material away from every such
+/// corner is assessed, and the damage at `worst`, with its mean stress, is clearly above that at all
+/// of those, or it fails at once and none of them does.
+pub fn decided_by_a_corner(model: &Model, e: &Evaluation, worst: (u32, &NodeFatigue)) -> bool {
+    let corners = model.sharp_corners();
+    if !corners.near.contains(&worst.0) {
+        return false;
+    }
+    // The nodes of its material, whichever material governs them.
+    let sections = model.sections().values().filter(|section| section.material == worst.1.material);
+    let elements = sections.filter_map(|section| model.resolve_set(&section.set).ok()).flat_map(|set| set.elements);
+    let alike: BTreeSet<u32> = elements.filter_map(|e| model.element(e)).flat_map(|e| e.nodes.iter().copied()).collect();
+    let away = e.nodes.iter().filter(|(label, _)| alike.contains(label) && !corners.near.contains(label));
+    let next = away.filter_map(|(_, n)| n.as_ref()).map(|n| &n.point).reduce(|a, b| if worse(b, a) { b } else { a });
+    next.is_some_and(|next| decides(&worst.1.point, next))
+}
+
+/// Whether the point `here` clearly wears out before `next`, the worst of all others.
+pub(crate) fn decides(here: &method::Point, next: &method::Point) -> bool {
+    !next.static_failure && (here.static_failure || here.damage > CORNER_DECIDES * next.damage)
+}
+
 /// Why a history counted once has no life field.
 pub const ONCE_HAS_NO_LIFE: &str = "a history counted once has damage (fatigue_damage) but no life: its ranges left at the end are counted as half cycles, so 1/damage is not a number of repeats of the history; use counting `repeated` for a life in blocks";
 

@@ -149,6 +149,7 @@ fn summary(model: &fieldcraft_model::Model, step: &str, a: &FatigueAssessment, e
         v["xyz"] = json!(xyz(*l));
         v
     });
+    let in_corner = worst.is_some_and(|(l, n)| crate::fatigue::decided_by_a_corner(model, e, (*l, n)));
     let least_sf = assessed
         .iter()
         .filter_map(|(l, n)| n.point.safety_factor.map(|f| (*l, f)))
@@ -156,6 +157,12 @@ fn summary(model: &fieldcraft_model::Model, step: &str, a: &FatigueAssessment, e
     let (infinite, failures, yielded, extrapolated) =
         (count(&|n| n.point.damage == 0.0), count(&|n| n.point.static_failure), count(&|n| n.above_yield), count(&|n| n.point.extrapolated));
     let mut warnings = e.warnings.clone();
+    if in_corner {
+        let (what, change) = if e.once { ("largest damage", "grows") } else { ("shortest life", "gets shorter") };
+        warnings.push(format!(
+            "the {what} is read in a sharp inner corner. The exact elastic stress there is infinite, so it depends on the element size and {change} with every finer mesh: it is not the part's. Model the fillet, or leave the corner out with `set`; a weld there needs a weld method, not this one"
+        ));
+    }
     if yielded > 0 {
         warnings.push(format!(
             "{yielded} node(s) are above the yield strength at the peak load (von Mises stress times the largest load factor): the stress is not elastic there, and stress-life does not apply (strain-life would)"
@@ -205,6 +212,8 @@ fn summary(model: &fieldcraft_model::Model, step: &str, a: &FatigueAssessment, e
     })
 }
 
+#[cfg(test)]
+mod corner_tests;
 #[cfg(test)]
 mod cost_tests;
 #[cfg(test)]

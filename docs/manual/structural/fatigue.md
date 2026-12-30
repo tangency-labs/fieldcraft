@@ -97,6 +97,14 @@ resolves already has its stress concentration in the solved stress: do not count
 | `step` | a solved step with an assessment | the step shown | |
 | `set` | set name | every node | summarise over the set's nodes only, for example to leave out the singular stress at a point support |
 
+**Sharp inner corners.** Where the free surface turns inwards without a fillet, the exact elastic
+stress is infinite (Williams 1952), so the life there gets shorter with every finer mesh. The reply
+warns when the shortest life (or the largest damage) is read in such a corner and the damage there is
+more than 1.5 times that at every node away from the corners, about 4 % of stress. A corner is sharp when more than 225° of material lies around
+its edge: a hole or fillet meshed with at least eight linear elements to the full circle is not, and
+quadratic elements count with their curved sides. Point supports, point loads, corners between parts
+that are only tied, and corners cut by a symmetry plane are not recognised.
+
 ## Theory
 
 ### Proportional loading

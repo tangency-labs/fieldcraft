@@ -43,6 +43,7 @@ pub mod connector;
 pub mod constraints;
 pub mod contact;
 mod convert;
+pub mod corners;
 pub mod curves;
 pub mod cyclic;
 pub mod datums;
