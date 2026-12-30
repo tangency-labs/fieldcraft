@@ -709,6 +709,13 @@ pub static CATALOGUE: &[Capability] = &[
         "Add a material from the built-in library of standard steels and alloys",
         &["model.material.library.list"],
     ),
+    ready(
+        "model.material.scan",
+        "Material from Scan",
+        Materials,
+        "Materials",
+        "Give each element the stiffness a CT scan's density gives there, for bone",
+    ),
     soon("model.material.calibrate", "Calibrate", Materials, "Materials", "M17", "Fit material constants to test data"),
     ready_more(
         "model.section.create",

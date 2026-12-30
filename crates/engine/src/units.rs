@@ -630,6 +630,21 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     (
+        "model.material.scan",
+        &[
+            ("/volume", Dim::Of(Quantity::Volume)),
+            ("/density/min", Dim::Density),
+            ("/density/max", Dim::Density),
+            ("/density/mean", Dim::Density),
+            ("/modulus/min", Dim::Stress),
+            ("/modulus/max", Dim::Stress),
+            ("/modulus/mean", Dim::Stress),
+            ("/sections/*/modulus", Dim::Stress),
+            ("/sections/*/density", Dim::Density),
+            ("/sections/*/volume", Dim::Of(Quantity::Volume)),
+        ],
+    ),
+    (
         "model.section.compute",
         &[
             ("/area", Dim::Area),
