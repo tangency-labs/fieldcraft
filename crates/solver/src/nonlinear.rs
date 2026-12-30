@@ -2259,7 +2259,10 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
         contacts,
         warnings,
     )?;
-    Ok(StaticResult { table_ranges, ..result })
+    let strains = result.elements.iter().flat_map(|e| e.plastic_strain.iter().map(|v| (e.label, *v)));
+    let past = fieldcraft_model::hardening::past_curves(model, &resolved, strains);
+    let warnings = result.warnings.iter().cloned().chain(past).collect();
+    Ok(StaticResult { table_ranges, warnings, ..result })
 }
 
 /// Records converged frames into `History` up to `MAX_FRAME_VALUES` and `MAX_FIELD_VALUES`.

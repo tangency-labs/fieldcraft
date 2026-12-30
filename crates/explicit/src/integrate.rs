@@ -1122,6 +1122,10 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
         ));
     }
 
+    // From the material state, whatever fields the step's output asks for.
+    let strains = sys.elements.iter().copied().zip(state.elements.iter().map(|e| e.point.plastic_strain));
+    warnings.extend(fieldcraft_model::hardening::past_curves(model, &resolved, strains));
+
     let error = energy.relative_error(initial_kinetic);
     if error > BALANCE_TOLERANCE {
         warnings.push(format!("the energy balance is off by {:.2}% of the largest energy (kinetic, internal or work)", 100.0 * error));

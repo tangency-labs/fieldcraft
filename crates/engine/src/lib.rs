@@ -21,6 +21,8 @@ pub mod external_view;
 pub mod fatigue;
 pub mod flow;
 pub mod fv;
+#[cfg(test)]
+mod hardening_tests;
 pub mod logfile;
 pub mod machine;
 

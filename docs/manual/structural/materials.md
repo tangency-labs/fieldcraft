@@ -87,7 +87,7 @@ At least one of `conductivity`, `specific_heat`, `expansion` is required.
 |---|---|---|---|
 | `type` | `bilinear` | — | `yield_stress` σ_y > 0; `hardening_modulus` H ≥ 0 (0: perfectly plastic), the slope of uniaxial stress against plastic strain; `hardening` `isotropic` (the surface grows) or `kinematic` (it translates, Prager) |
 | `hardening` | `isotropic`, `kinematic` | `isotropic` | |
-| `type` | `table` | — | `points` [{`strain`, `stress`}]: 1 to 1000 points, the first at plastic strain 0, strains increasing, stresses > 0; linear between points, constant after the last; isotropic hardening |
+| `type` | `table` | — | `points` [{`strain`, `stress`}]: 1 to 1000 points, the first at plastic strain 0, strains increasing, stresses > 0; linear between points, constant after the last (a solve that strains past it names the material and the elements, unless the last two stresses are equal); isotropic hardening |
 | `type` | `johnson_cook` | — | σ_y = (A + B ε_pⁿ)(1 + C ln ε̇*)(1 − T*ᵐ): `a` > 0, `b` ≥ 0, `n` ≥ 0 |
 | `c` | ≥ 0 | 0 | strain-rate sensitivity |
 | `m` | > 0 | 1 | thermal softening exponent |
