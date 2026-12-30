@@ -492,11 +492,25 @@ fn a_total_force_on_a_face_is_the_same_on_every_mesh() {
     // A per-node force multiplies with the node count, by request.
     assert!(close(sum(&coarse.nodal_loads["each"]), [900.0, 0.0, -450.0]));
     assert!(close(sum(&fine.nodal_loads["each"]), [3600.0, 0.0, -1800.0]));
+    // It is said, as the count comes from the mesh; not of a total, nor of nodes named one by one.
+    let multiplied = |m: &Model| m.check().into_iter().filter(|d| d.message.contains("nodes of set")).map(|d| d.to_string()).collect::<Vec<_>>();
+    assert!(
+        matches!(multiplied(&m).as_slice(), [one] if one.contains("`each`") && one.contains("36 nodes of set `end`, 36 times in all")),
+        "{:?}",
+        multiplied(&m)
+    );
     let weights: Vec<f64> = fine.nodal_loads["total"].iter().map(|(_, v)| v[0]).collect();
     assert!(weights.iter().any(|w| (w - weights[0]).abs() > 1e-6), "graded faces give unequal shares");
 
     // A node set without faces splits a total force equally.
     m.add_set("pins", Set { nodes: vec![1, 2, 3, 4], ..Set::default() }).unwrap();
+    m.add_load("pin", Load::Force { target: Target::Set("pins".into()), vector: [4.0, 0.0, 0.0], distribution: Distribution::PerNode }).unwrap();
+    assert_eq!(multiplied(&m).len(), 1);
+    // A face with one node named beside it still takes its count from the mesh.
+    let mut mixed = m.clone();
+    mixed.add_set("both", Set { nodes: vec![1], ..Set::of_geometry(vec![GeometryRef::face("Block", "end").unwrap()]) }).unwrap();
+    mixed.add_load("both", Load::Force { target: Target::Set("both".into()), vector: [4.0, 0.0, 0.0], distribution: Distribution::PerNode }).unwrap();
+    assert_eq!(multiplied(&mixed).len(), 2);
     m.add_load("pinned", Load::Force { target: Target::Set("pins".into()), vector: [4.0, 0.0, 0.0], distribution: Distribution::Total }).unwrap();
     assert_eq!(
         m.resolve().unwrap().nodal_loads["pinned"],

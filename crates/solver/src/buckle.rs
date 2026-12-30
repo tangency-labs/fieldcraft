@@ -35,6 +35,7 @@
 use std::collections::BTreeMap;
 
 use fieldcraft_fem::DofSet;
+use fieldcraft_fem::dense::inverse3;
 use fieldcraft_model::{Model, Procedure};
 use serde::Serialize;
 
@@ -130,6 +131,91 @@ impl Operator for Shifted<'_> {
     fn eigenvalue(&self, shift: f64, theta: f64) -> f64 {
         shift * theta / (theta - 1.0)
     }
+}
+
+/// How far a sine wave sampled at `n` equal steps in a half wave bends between a node and the next, over its
+/// value there: 1 − cos(π / n), at every node alike, wherever the nodes lie on the wave. The limit is between three
+/// steps (0.5) and four (0.29): at three and a half.
+const COARSE: f64 = 0.376_510_198_141_266_4;
+
+/// A warning when the mode turns over within a few elements: a mesh that cannot follow the wave is too
+/// stiff, and its load factor too high. At each node the motion of its neighbours along element edges (half
+/// edges by the mid-side node of a quadratic one) is compared with a straight line through it: the linear field
+/// that fits them best is taken away. What turns as it is, such as the section of a thin-walled member that
+/// twists, is straight and counts for nothing. Solids and shells only (a truss is one straight member however
+/// long the wave). A wave to one side only, as between two clamped ends (1 − cos), is measured from its foot,
+/// twice its amplitude: it is found with fewer elements than a sine. Nodes at a free or held end have
+/// neighbours to one side, which are always straight: a half wave with none inside is not found.
+fn coarse_wave(mode: &Mode, mesh: &Mesh, model: &Model) -> Option<String> {
+    let size = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let largest = mode.shape.iter().map(|u| size(*u)).fold(0.0, f64::max);
+    let shells = mesh.structural.iter().filter(|e| matches!(e.section, Section::Shell(_)));
+    let elements = mesh.elements.iter().map(|e| (e.label, &e.nodes)).chain(shells.map(|e| (e.label, &e.nodes)));
+    let place: Vec<Option<[f64; 3]>> = mesh.labels.iter().map(|l| model.node(*l).map(|n| n.xyz)).collect();
+    // Each pair of neighbours once, with an element they are of.
+    let mut pairs: std::collections::BTreeMap<(usize, usize), u32> = std::collections::BTreeMap::new();
+    for (label, nodes) in elements {
+        let Some(kind) = model.element(label).map(|e| e.kind) else { continue };
+        for edge in kind.edges() {
+            let spans: &[[usize; 2]] = if edge.len() > 2 { &[[0, 2], [2, 1]] } else { &[[0, 1]] };
+            for [a, b] in spans {
+                let at = |i: &usize| edge.get(*i).and_then(|k| nodes.get(*k)).copied();
+                if let (Some(a), Some(b)) = (at(a), at(b)) {
+                    pairs.entry((a.min(b), a.max(b))).or_insert(label);
+                }
+            }
+        }
+    }
+    let step = |a: usize, b: usize| -> Option<([f64; 3], [f64; 3])> {
+        let (x, y) = (place.get(a).copied().flatten()?, place.get(b).copied().flatten()?);
+        let (u, v) = (mode.shape.get(a)?, mode.shape.get(b)?);
+        Some((std::array::from_fn(|k| y[k] - x[k]), std::array::from_fn(|k| v[k] - u[k])))
+    };
+    // Σ d dᵀ / |d|² and Σ Δu dᵀ / |d|² over the neighbours of each node.
+    let mut sums = vec![([[0.0; 3]; 3], [[0.0; 3]; 3]); mode.shape.len()];
+    for &(a, b) in pairs.keys() {
+        let Some((d, du)) = step(a, b) else { continue };
+        let square: f64 = d.iter().map(|x| x * x).sum();
+        for n in [a, b] {
+            if let (true, Some((metric, moved))) = (square > 0.0, sums.get_mut(n)) {
+                for i in 0..3 {
+                    for j in 0..3 {
+                        metric[i][j] += d[i] * d[j] / square;
+                        moved[i][j] += du[i] * d[j] / square;
+                    }
+                }
+            }
+        }
+    }
+    // The gradient that fits best, held towards 0 where there are hardly any neighbours. The unit matrix taken
+    // that small is felt in directions no neighbour lies along, such as across a curved shell: the little way that
+    // its neighbours fall off its tangent plane must not explain how a wave bends there. Along an
+    // edge, which adds 1 or 2, a turn is still taken away but for a tenth at most.
+    let gradients: Vec<[[f64; 3]; 3]> = sums
+        .into_iter()
+        .map(|(mut metric, moved)| {
+            const LEAST: f64 = 0.1;
+            (0..3).for_each(|i| metric[i][i] += LEAST);
+            let inverse = inverse3(&metric).map_or([[0.0; 3]; 3], |(m, _)| m);
+            moved.map(|row| std::array::from_fn(|j| (0..3).map(|k| row[k] * inverse[k][j]).sum()))
+        })
+        .collect();
+    let mut worst = (0.0, 0);
+    for (&(a, b), label) in &pairs {
+        for (a, b) in [(a, b), (b, a)] {
+            let (Some((d, du)), Some(g)) = (step(a, b), gradients.get(a)) else { continue };
+            let bent = size(std::array::from_fn(|i| du[i] - (0..3).map(|j| g[i][j] * d[j]).sum::<f64>()));
+            if bent > worst.0 {
+                worst = (bent, *label);
+            }
+        }
+    }
+    (worst.0 > COARSE * largest).then(|| {
+        format!(
+            "the first mode is too short for the mesh: it has fewer than four linear or two quadratic elements in a half wave (element {}), so the load factor can be far too high; refine the mesh there until it stops falling",
+            worst.1
+        )
+    })
 }
 
 /// Solve a buckling step (the step named `step`, or the model's only buckling step).
@@ -294,6 +380,10 @@ pub fn solve_buckle(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
             rotation_participation: [0.0; 3],
             rotation_effective_mass: [0.0; 3],
         });
+    }
+    // With a shift the first one returned is not the lowest.
+    if shift.is_none_or(|s| s == 0.0) {
+        warnings.extend(out.first().and_then(|first| coarse_wave(first, &mesh, model)));
     }
     if out.len() < count {
         warnings.push(format!("found {} of the {modes} buckling modes asked for", out.len()));

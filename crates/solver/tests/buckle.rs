@@ -76,6 +76,137 @@ fn euler_columns() {
     assert!((shifted.modes[0].eigenvalue / third - 1.0).abs() < 1e-7, "{} vs {third}", shifted.modes[0].eigenvalue);
 }
 
+/// A pinned strut buckles in one half wave over its length: with three linear elements along it, or
+/// one quadratic, the mesh is said to be too coarse; with four, or two, it is not.
+#[test]
+fn a_mesh_too_coarse_for_the_buckling_wave_is_said() {
+    let said = |kind: ElementKind, cells: usize| {
+        let mut g = grid([1, 1, cells], kind, |x| [B * x[0], B * x[1], L * x[2]]);
+        g.define(iso(E, 0.0), None, Formulation::default(), buckle(1, None));
+        for (name, end) in [("low", 0.0), ("high", 1.0)] {
+            g.face_set(name, |x| near(x[2], end));
+            g.load(name, Load::Pressure { set: name.into(), magnitude: 1.0 });
+        }
+        // The ends held sideways and free to turn; one node takes up the motion along the strut.
+        g.node_set("pins", |x| near(x[2], 0.0) || near(x[2], 1.0));
+        g.bc("pins", BoundaryCondition::Displacement { target: Target::Set("pins".into()), values: [Some(0.0), Some(0.0), None, None, None, None] });
+        g.node_set("one", |x| near(x[0], 0.0) && near(x[1], 0.0) && near(x[2], 0.0));
+        g.bc("one", BoundaryCondition::Displacement { target: Target::Set("one".into()), values: [None, None, Some(0.0), None, None, None] });
+        let r = solve_buckle(&g.model, Some("Step"), &Limits::default()).unwrap();
+        r.warnings.iter().any(|w| w.contains("too short for the mesh"))
+    };
+    assert!(said(ElementKind::Hex8, 3) && !said(ElementKind::Hex8, 4) && !said(ElementKind::Hex8, 9));
+    assert!(said(ElementKind::Hex20, 1) && !said(ElementKind::Hex20, 2) && !said(ElementKind::Hex20, 5));
+}
+
+/// A drum pressed from outside dents in some ten waves round it: with 36 shells round, under two in a half wave, that is
+/// said, though the neighbours of a node lie on a curve; with 120 it is not.
+#[test]
+fn a_coarse_wave_round_a_drum_is_said() {
+    let said = |round: u32, along: u32| {
+        let mut m = Model::default();
+        let node = |i: u32, k: u32| 1 + (i % round) + round * k;
+        for k in 0..=along {
+            for i in 0..round {
+                let a = 2.0 * std::f64::consts::PI * f64::from(i) / f64::from(round);
+                m.set_node(node(i, k), [a.cos(), a.sin(), f64::from(k) / f64::from(along)]).unwrap();
+            }
+        }
+        for k in 0..along {
+            for i in 0..round {
+                m.set_element(1 + i + round * k, ElementKind::Quad4, vec![node(i, k), node(i + 1, k), node(i + 1, k + 1), node(i, k + 1)]).unwrap();
+            }
+        }
+        let elements: Vec<u32> = (1..=round * along).collect();
+        let faces = elements.iter().map(|e| ElementFace { element: *e, face: 1 }).collect();
+        m.add_set("all", Set { elements, ..Set::default() }).unwrap();
+        m.add_set("outside", Set { faces, ..Set::default() }).unwrap();
+        m.add_set("rims", Set { nodes: (0..round).flat_map(|i| [node(i, 0), node(i, along)]).collect(), ..Set::default() }).unwrap();
+        m.add_set("one", Set { nodes: vec![1], ..Set::default() }).unwrap();
+        m.add_material("Mat", Material { elastic: Some(iso(E, 0.3)), ..Material::default() }).unwrap();
+        let kind = SectionKind::Shell { thickness: 0.005, offset: 0.0, points: 3 };
+        m.add_section(
+            "wall",
+            Section { set: "all".into(), material: "Mat".into(), kind, formulation: Formulation::default(), reference_point: None },
+        )
+        .unwrap();
+        m.add_step(Step::new("Step", buckle(1, None)), None).unwrap();
+        m.add_load("press", Load::Pressure { set: "outside".into(), magnitude: 1.0 }).unwrap();
+        m.set_load_active("Step", "press", true).unwrap();
+        for (set, values) in [("rims", [Some(0.0), Some(0.0), None, None, None, None]), ("one", [None, None, Some(0.0), None, None, None])] {
+            m.add_boundary_condition(set, BoundaryCondition::Displacement { target: Target::Set(set.into()), values }).unwrap();
+            m.set_boundary_condition_active("Step", set, true).unwrap();
+        }
+        let r = solve_buckle(&m, Some("Step"), &Limits::default()).unwrap();
+        r.warnings.iter().any(|w| w.contains("too short for the mesh"))
+    };
+    assert!(said(36, 8) && !said(120, 16));
+}
+
+/// A cross of four thin plates, pressed from both ends, twists: with one shell across each arm its section still turns
+/// as it is, so only the elements along it are judged.
+#[test]
+fn a_section_that_turns_is_no_short_wave() {
+    let said = |along: u32| {
+        let (arm, thickness, length) = (1.0, 0.05, 10.0);
+        let mut m = Model::default();
+        let level = |k: u32| 5 * k + 1;
+        for k in 0..=along {
+            let z = length * f64::from(k) / f64::from(along);
+            for (i, [x, y]) in [[0.0, 0.0], [arm, 0.0], [0.0, arm], [-arm, 0.0], [0.0, -arm]].into_iter().enumerate() {
+                m.set_node(level(k) + i as u32, [x, y, z]).unwrap();
+            }
+        }
+        for k in 0..along {
+            for tip in 1..=4 {
+                let nodes = vec![level(k), level(k) + tip, level(k + 1) + tip, level(k + 1)];
+                m.set_element(4 * k + tip, ElementKind::Quad4, nodes).unwrap();
+            }
+        }
+        let nodes = |nodes: Vec<u32>| Set { nodes, ..Set::default() };
+        m.add_set("all", Set { elements: (1..=4 * along).collect(), ..Set::default() }).unwrap();
+        m.add_material("Mat", Material { elastic: Some(iso(E, 0.3)), ..Material::default() }).unwrap();
+        let kind = SectionKind::Shell { thickness, offset: 0.0, points: 3 };
+        m.add_section(
+            "plates",
+            Section { set: "all".into(), material: "Mat".into(), kind, formulation: Formulation::default(), reference_point: None },
+        )
+        .unwrap();
+        m.add_step(Step::new("Step", buckle(1, None)), None).unwrap();
+        for (name, k, push) in [("low", 0, 1.0), ("high", along, -1.0)] {
+            // Each arm's end line gives half its share to the middle and half to its tip.
+            m.add_set(name, nodes(vec![level(k)])).unwrap();
+            m.add_set(&format!("{name}-tips"), nodes((1..=4).map(|t| level(k) + t).collect())).unwrap();
+            m.add_set(&format!("{name}-end"), nodes((0..=4).map(|t| level(k) + t).collect())).unwrap();
+            for (set, share) in [(name.to_string(), 0.5), (format!("{name}-tips"), 0.5)] {
+                let load = Load::Force { target: Target::Set(set.clone()), vector: [0.0, 0.0, share * push], distribution: Distribution::Total };
+                m.add_load(&set, load).unwrap();
+                m.set_load_active("Step", &set, true).unwrap();
+            }
+            let held = BoundaryCondition::Displacement {
+                target: Target::Set(format!("{name}-end")),
+                values: [Some(0.0), Some(0.0), None, None, None, None],
+            };
+            m.add_boundary_condition(name, held).unwrap();
+            m.set_boundary_condition_active("Step", name, true).unwrap();
+        }
+        m.add_boundary_condition(
+            "along",
+            BoundaryCondition::Displacement { target: Target::Set("low".into()), values: [None, None, Some(0.0), None, None, None] },
+        )
+        .unwrap();
+        m.set_boundary_condition_active("Step", "along", true).unwrap();
+        let r = solve_buckle(&m, Some("Step"), &Limits::default()).unwrap();
+        // It twists: the middle stays, the tips go round.
+        let shape = &r.modes[0].shape;
+        let at = |label: u32| shape[r.nodes.binary_search(&label).unwrap()];
+        let largest = shape.iter().flatten().fold(0.0f64, |a, v| a.max(v.abs()));
+        assert!((0..=along).all(|k| at(level(k))[0].abs() + at(level(k))[1].abs() < 1e-3 * largest), "no twist");
+        r.warnings.iter().any(|w| w.contains("too short for the mesh"))
+    };
+    assert!(said(3) && !said(6) && !said(20));
+}
+
 /// A buckling step's result is its own kind of step result, with the step's name, its nodes and
 /// the load factors as the modes' eigenvalues (a buckling mode has no frequency).
 #[test]

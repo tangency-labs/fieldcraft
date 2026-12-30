@@ -786,6 +786,20 @@ impl Model {
             let subject = format!("load `{name}`");
             match self.nodal_values(load, &resolved) {
                 Ok(Some(values)) => {
+                    // Nodes named one by one stay as many; those of a face or a body come with the mesh.
+                    if let Load::Force { target: Target::Set(set), distribution: Distribution::PerNode, .. }
+                    | Load::Moment { target: Target::Set(set), distribution: Distribution::PerNode, .. } = load
+                        && values.len() > 1
+                        && self.sets.get(set).is_some_and(|s| values.len() > s.nodes.len())
+                    {
+                        d.warning(
+                            &subject,
+                            format!(
+                                "acts in full at each of the {0} nodes of set `{set}`, {0} times in all, and more often on a finer mesh; for a load that is given in total, set its `distribution` to `total`",
+                                values.len()
+                            ),
+                        );
+                    }
                     nodal_loads.insert(name.clone(), values);
                 }
                 Ok(None) => {}
