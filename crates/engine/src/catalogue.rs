@@ -825,7 +825,7 @@ pub static CATALOGUE: &[Capability] = &[
         Loads,
         "Supports",
         "Fixed, displacement, symmetry, frictionless or cylindrical support on a set or reference point, or a remote displacement",
-        &["model.boundary_condition.edit", "model.boundary_condition.delete"],
+        &["model.boundary_condition.edit", "model.boundary_condition.delete", "model.boundary_condition.submodel"],
     ).short("Support"),
     ready("model.boundary_condition.symmetry", "Symmetry Plane", Loads, "Supports", "A symmetry condition on the faces of a datum plane"),
     ready("model.boundary_condition.remote", "Remote Displacement", Loads, "Supports", "A point's translations and rotations imposed on a region"),

@@ -307,6 +307,25 @@ pub enum BoundaryCondition {
     /// the layer twice (its far side is a perfect conductor or an [`BoundaryCondition::Absorbing`]
     /// face): 1e-6 is −120 dB. Other steps ignore it.
     MatchedLayer { target: Target, reflection: f64 },
+    /// Driven displacements on a set's nodes, interpolated from a global analysis's results
+    /// (submodeling: A. de Boer, A. H. van Zuijlen & H. Bijl, *Review of coupling methods for
+    /// non-matching meshes*, Comput. Methods Appl. Mech. Engrg. 196(8):1515–1525, 2007).
+    Submodel {
+        target: Target,
+        /// Prescribed translation components `[ux, uy, uz]` per node label, in SI (m).
+        #[serde(with = "crate::initial::by_node")]
+        values: BTreeMap<u32, [f64; 3]>,
+        /// Which translation degrees of freedom (1–3) are driven; defaults to `[1, 2, 3]`.
+        #[serde(default = "translation_dofs")]
+        dofs: Dofs,
+        /// Where the values came from (a file and step), for the person reading the model.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        source: String,
+    },
+}
+
+fn translation_dofs() -> Dofs {
+    Dofs(0b000_111)
 }
 
 fn one() -> f64 {
@@ -605,7 +624,8 @@ impl BoundaryCondition {
             | BoundaryCondition::Frictionless { target }
             | BoundaryCondition::Cylindrical { target, .. }
             | BoundaryCondition::Absorbing { target }
-            | BoundaryCondition::MatchedLayer { target, .. } => target,
+            | BoundaryCondition::MatchedLayer { target, .. }
+            | BoundaryCondition::Submodel { target, .. } => target,
         }
     }
 
@@ -628,6 +648,7 @@ impl BoundaryCondition {
                 Dofs(values.iter().enumerate().filter(|(_, v)| v.is_some()).fold(0, |m, (i, _)| m | (1 << i)))
             }
             BoundaryCondition::Symmetry { plane, .. } => plane.dofs(),
+            BoundaryCondition::Submodel { dofs, .. } => *dofs,
         }
     }
 
@@ -637,6 +658,7 @@ impl BoundaryCondition {
     pub fn drives(&self) -> bool {
         match self {
             BoundaryCondition::Displacement { values, .. } => values.iter().flatten().any(|v| *v != 0.0),
+            BoundaryCondition::Submodel { values, dofs, .. } => values.values().any(|u| (0..3).any(|i| dofs.contains((i + 1) as u8) && u[i] != 0.0)),
             BoundaryCondition::Cylindrical { radial, axial, tangential, .. } => [radial, axial, tangential].into_iter().flatten().any(|v| *v != 0.0),
             BoundaryCondition::Temperature { value, .. } | BoundaryCondition::MagneticPotential { value, .. } => *value != 0.0,
             BoundaryCondition::Fixed { .. }
@@ -716,10 +738,25 @@ impl BoundaryCondition {
             | BoundaryCondition::WaveguidePort { .. }
             | BoundaryCondition::Absorbing { .. }
             | BoundaryCondition::MatchedLayer { .. } => None,
-            // Their directions are not global degrees of freedom.
-            BoundaryCondition::Frictionless { .. } | BoundaryCondition::Cylindrical { .. } => None,
+            // Their directions are not global degrees of freedom (or vary per node for submodel).
+            BoundaryCondition::Frictionless { .. } | BoundaryCondition::Cylindrical { .. } | BoundaryCondition::Submodel { .. } => None,
             BoundaryCondition::Displacement { values, .. } => values.get(usize::from(dof).checked_sub(1)?).copied().flatten(),
             _ => self.dofs().contains(dof).then_some(0.0),
+        }
+    }
+
+    /// The prescribed value at `node` for degree of freedom `dof` (1–6, or [`TEMPERATURE_DOF`]);
+    /// `None` when it is free or `node` has no entry.
+    pub fn value_at(&self, node: u32, dof: u8) -> Option<f64> {
+        match self {
+            BoundaryCondition::Submodel { values, dofs, .. } => {
+                if !dofs.contains(dof) {
+                    return None;
+                }
+                let idx = usize::from(dof).checked_sub(1)?;
+                values.get(&node).and_then(|u| u.get(idx).copied())
+            }
+            _ => self.value(dof),
         }
     }
 
@@ -783,6 +820,27 @@ impl BoundaryCondition {
             }
             if values.iter().all(Option::is_none) {
                 return Err(Error::Invalid("a displacement boundary condition needs at least one value".into()));
+            }
+        }
+        if let BoundaryCondition::Submodel { target, values, dofs, source } = self {
+            support_set(target, "submodel boundary condition")?;
+            if dofs.is_empty() || (dofs.bits() & !0b000_111) != 0 {
+                return Err(Error::Invalid("a submodel boundary condition drives translation degrees of freedom 1 to 3 only".into()));
+            }
+            if values.len() > crate::MAX_NODES {
+                return Err(Error::Limit(format!("a submodel boundary condition gives at most {} nodes a value", crate::MAX_NODES)));
+            }
+            if source.len() > crate::initial::MAX_SOURCE_LEN {
+                return Err(Error::Invalid(format!("the source description is longer than {} bytes", crate::initial::MAX_SOURCE_LEN)));
+            }
+            for (&node, u) in values {
+                for (i, c) in u.iter().enumerate() {
+                    if dofs.contains((i + 1) as u8) {
+                        finite(&format!("node {node} degree of freedom {}", i + 1), *c)?;
+                    } else if !c.is_finite() {
+                        return Err(Error::Invalid(format!("node {node}: displacement components must be finite")));
+                    }
+                }
             }
         }
         Ok(())
@@ -1296,5 +1354,134 @@ mod tests {
                 assert!(d[0].abs() > 0.8, "node {node}: {d:?}");
             }
         }
+    }
+
+    #[test]
+    fn submodel_boundary_condition_validates_round_trips_and_evaluates_per_node() {
+        let mut values = BTreeMap::new();
+        values.insert(1, [0.001, -0.002, 0.0]);
+        values.insert(2, [0.0, 0.0, 0.003]);
+        let bc = BoundaryCondition::Submodel {
+            target: Target::Set("cut".into()),
+            values,
+            dofs: Dofs::try_from(vec![1, 3]).unwrap(),
+            source: "global.fc, step Pull".into(),
+        };
+        assert!(bc.validate().is_ok());
+        assert!(bc.drives());
+        assert_eq!(bc.dofs().list(), vec![1, 3]);
+        assert_eq!(bc.value(1), None);
+        assert_eq!(bc.value_at(1, 1), Some(0.001));
+        assert_eq!(bc.value_at(1, 2), None);
+        assert_eq!(bc.value_at(1, 3), Some(0.0));
+        assert_eq!(bc.value_at(2, 3), Some(0.003));
+        assert_eq!(bc.value_at(99, 1), None);
+
+        let json = serde_json::to_string(&bc).unwrap();
+        let back: BoundaryCondition = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, bc);
+
+        // Its displacements convert as lengths, whichever unit system reads them.
+        let mut mm = bc.clone();
+        crate::convert::Quantities::quantities(&mut mm, &mut |q, v| {
+            assert_eq!(q, crate::units::Quantity::Length);
+            *v *= 1000.0;
+        });
+        assert_eq!((mm.value_at(1, 1), mm.value_at(2, 3)), (Some(1.0), Some(3.0)));
+
+        // Zero displacements do not drive on their own.
+        let zero = BoundaryCondition::Submodel {
+            target: Target::Set("cut".into()),
+            values: [(1, [0.0, 0.0, 0.0])].into(),
+            dofs: translation_dofs(),
+            source: String::new(),
+        };
+        assert!(!zero.drives());
+
+        // Hostile inputs are refused.
+        assert!(
+            BoundaryCondition::Submodel {
+                target: Target::ReferencePoint("RP".into()),
+                values: [(1, [0.0; 3])].into(),
+                dofs: translation_dofs(),
+                source: String::new(),
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            BoundaryCondition::Submodel {
+                target: Target::Set("cut".into()),
+                values: [(1, [0.0; 3])].into(),
+                dofs: Dofs::try_from(vec![1, 4]).unwrap(),
+                source: String::new(),
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            BoundaryCondition::Submodel {
+                target: Target::Set("cut".into()),
+                values: [(1, [0.0; 3])].into(),
+                dofs: Dofs::none(),
+                source: String::new(),
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            BoundaryCondition::Submodel {
+                target: Target::Set("cut".into()),
+                values: [(1, [f64::NAN, 0.0, 0.0])].into(),
+                dofs: translation_dofs(),
+                source: String::new(),
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            BoundaryCondition::Submodel {
+                target: Target::Set("cut".into()),
+                values: [(1, [0.0; 3])].into(),
+                dofs: translation_dofs(),
+                source: "x".repeat(crate::initial::MAX_SOURCE_LEN + 1),
+            }
+            .validate()
+            .is_err()
+        );
+    }
+
+    /// The check counts a submodel boundary condition as loading its step, follows its set's new
+    /// name, and reports nodes of the set without a displacement and displacements off the set.
+    #[test]
+    fn the_check_reads_a_submodel_boundary_condition() {
+        let mut m = Model::default();
+        for n in 1..=4u32 {
+            m.set_node(n, [f64::from(n), 0.0, 0.0]).unwrap();
+        }
+        m.add_set("cut", crate::Set { nodes: vec![1, 2], ..crate::Set::default() }).unwrap();
+        let cut = |labels: &[u32]| BoundaryCondition::Submodel {
+            target: Target::Set("cut".into()),
+            values: labels.iter().map(|n| (*n, [1e-3, 0.0, 0.0])).collect(),
+            dofs: translation_dofs(),
+            source: String::new(),
+        };
+        m.add_boundary_condition("Cut", cut(&[1, 2])).unwrap();
+        let mut step = crate::Step::new("Local", crate::Procedure::Static {});
+        step.boundary_conditions.insert("Cut".into());
+        m.add_step(step, None).unwrap();
+        let found = |m: &Model| m.check().iter().map(ToString::to_string).collect::<Vec<_>>().join("\n");
+        let clean = found(&m);
+        assert!(!clean.contains("nothing loads the model") && !clean.contains("submodel") && !clean.contains("no longer"), "{clean}");
+
+        m.rename(crate::rename::Kind::Set, "cut", "boundary").unwrap();
+        assert_eq!(m.boundary_condition("Cut").map(|b| b.target().clone()), Some(Target::Set("boundary".into())));
+        m.rename(crate::rename::Kind::Set, "boundary", "cut").unwrap();
+
+        // As after a remesh: node 2 has no displacement, node 4 is not in the set.
+        m.replace_boundary_condition("Cut", cut(&[1, 4])).unwrap();
+        let stale = found(&m);
+        assert!(stale.contains("1 of the 2 nodes in set `cut` have no mapped submodel displacement"), "{stale}");
+        assert!(stale.contains("1 of its 2 mapped nodes are no longer in set `cut` or the mesh"), "{stale}");
     }
 }

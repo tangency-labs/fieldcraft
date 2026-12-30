@@ -411,11 +411,18 @@ impl Def {
         !matches!(self, Def::Partition | Def::FaceMerge | Def::FaceSplit | Def::Stitch | Def::InitialField | Def::MeshPlan | Def::Relaxation)
     }
 
+    /// Whether definition `name` can be edited: its kind can, and it is no submodel boundary
+    /// condition, whose displacements come from a solved step (mapped again instead).
+    fn edits(self, m: &Model, name: &str) -> bool {
+        let submodel = || matches!(m.boundary_condition(name), Some(fieldcraft_model::BoundaryCondition::Submodel { .. }));
+        self.editable() && !(self == Def::BoundaryCondition && submodel())
+    }
+
     /// The command that edits definition `name` (without building its parameters); `None` when
     /// it is gone or cannot be edited.
     pub fn edit_command(self, m: &Model, name: &str) -> Option<String> {
         match self {
-            _ if !self.editable() => None,
+            _ if !self.edits(m, name) => None,
             Def::Datum => m.datum(name).map(|d| fieldcraft_engine::cmd::datum_edit_params(name, d).0.to_string()),
             _ => self.exists(m, name).then(|| self.command("edit")),
         }
@@ -425,7 +432,7 @@ impl Def {
     /// edit form, filled in); `None` when it is gone or cannot be edited (a partition).
     pub fn edit(self, m: &Model, name: &str, units: &fieldcraft_model::DisplaySystem) -> Option<(String, Value)> {
         let (command, params) = match self {
-            _ if !self.editable() => return None,
+            _ if !self.edits(m, name) => return None,
             Def::Datum => m.datum(name).map(|d| {
                 let (command, params) = fieldcraft_engine::cmd::datum_edit_params(name, d);
                 (command.to_string(), params)
@@ -669,7 +676,13 @@ pub fn definition(m: &Model, kind: Def, name: &str) -> Option<Value> {
         Def::Material => serde_json::to_value(m.materials().get(name)?),
         Def::Section => serde_json::to_value(m.sections().get(name)?),
         Def::Step => serde_json::to_value(m.step(name)?),
-        Def::BoundaryCondition => serde_json::to_value(m.boundary_conditions().get(name)?),
+        Def::BoundaryCondition => match m.boundary_conditions().get(name)? {
+            // Without its displacements, one per node.
+            fieldcraft_model::BoundaryCondition::Submodel { target, values, dofs, source } => {
+                Ok(json!({"type": "submodel", "target": target, "dofs": dofs, "nodes": values.len(), "source": source}))
+            }
+            bc => serde_json::to_value(bc),
+        },
         Def::Load => serde_json::to_value(m.loads().get(name)?),
         Def::ReferencePoint => serde_json::to_value(m.reference_points().get(name)?),
         Def::Coupling => serde_json::to_value(m.couplings().get(name)?),
@@ -1952,6 +1965,33 @@ pub(crate) mod tests {
         assert_eq!(definition(m, Def::Defeature, "Small").unwrap(), json!({"name": "Small", "features": [3, 7]}));
         let thin = definition(m, Def::Midsurface, "Thin").unwrap();
         assert_eq!(thin, json!({"name": "Thin", "body": "Base", "max_thickness": 0.004, "walls": [{"a": "F1:+z", "b": "F1:-z"}]}));
+    }
+
+    /// A submodel boundary condition reads as what it is, not as a value per node, and offers no
+    /// Edit or Duplicate: no form holds its displacements.
+    #[test]
+    fn a_submodel_boundary_condition_is_described_and_not_edited() {
+        let mut app = ModelApp::new(Session::default());
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
+        let cut = json!({"type": "submodel", "target": {"set": "root"}, "values": [[1, [0.0, 0.0, 0.001]], [2, [0.0, 0.0, 0.002]]], "source": "global.fc, step Pull"});
+        app.session.model.add_boundary_condition("Cut", serde_json::from_value(cut).unwrap()).unwrap();
+        let m = &app.session.model;
+        let shown = definition(m, Def::BoundaryCondition, "Cut").unwrap();
+        assert_eq!(
+            shown,
+            json!({"name": "Cut", "type": "submodel", "target": {"set": "root"}, "dofs": [1, 2, 3], "nodes": 2, "source": "global.fc, step Pull"})
+        );
+        let units = app.session.units();
+        let rows = crate::describe::rows(m, Def::BoundaryCondition, "Cut", units).unwrap();
+        assert!(rows.contains(&("Source".to_string(), "global.fc, step Pull".to_string())), "{rows:?}");
+        assert!(Def::BoundaryCondition.edit_command(m, "Cut").is_none() && Def::BoundaryCondition.edit(m, "Cut", units).is_none());
+        let offered = |name: &str| {
+            let items = crate::menu::items(&app, &Target::Def(Def::BoundaryCondition, name.into()));
+            items.iter().any(|i| crate::menu::picked(i) == Some(crate::menu::Action::Duplicate))
+        };
+        let clamp = m.boundary_conditions().keys().find(|n| *n != "Cut").unwrap().clone();
+        assert!(offered(&clamp) && !offered("Cut"));
+        assert_eq!(item_icon(m, Def::BoundaryCondition, "Cut"), ("model.boundary_condition.create", true));
     }
 
     /// The shapes a frame of the whole window at `size` paints, nested ones flattened.

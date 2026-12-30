@@ -310,6 +310,11 @@ impl Quantities for BoundaryCondition {
                 }
             }
             BoundaryCondition::MagneticPotential { target: _, value } => f(Q::MagneticVectorPotential, value),
+            BoundaryCondition::Submodel { target: _, values, dofs: _, source: _ } => {
+                for u in values.values_mut() {
+                    each(u, Q::Length, f);
+                }
+            }
         }
     }
 }

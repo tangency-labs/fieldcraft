@@ -1373,6 +1373,9 @@ impl System {
             if bc.is_thermal() {
                 return Err(Error::NotSupported(format!("temperature boundary conditions (`{name}`) in explicit dynamics")));
             }
+            if matches!(bc, BoundaryCondition::Submodel { .. }) {
+                return Err(Error::NotSupported(format!("submodel boundary conditions (`{name}`) in explicit dynamics")));
+            }
             if let BoundaryCondition::Symmetry { plane, .. } = bc
                 && let Some(normal) = plane.inclined()
             {

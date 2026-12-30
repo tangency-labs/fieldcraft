@@ -1052,7 +1052,7 @@ fn dof_runs(dofs: &[u8]) -> Vec<(u8, u8)> {
 
 /// Whether a boundary condition holds every degree of freedom it constrains at zero.
 fn holds_at_zero(bc: &BoundaryCondition) -> bool {
-    (1..=6).all(|d| bc.value(d).is_none_or(|v| v == 0.0))
+    !matches!(bc, BoundaryCondition::Submodel { .. }) && (1..=6).all(|d| bc.value(d).is_none_or(|v| v == 0.0))
 }
 
 /// Where an element load acts: an element set, or one element.
@@ -1773,7 +1773,7 @@ impl Deck {
         match bc {
             BoundaryCondition::Fixed { .. } => self.line(&format!("{target}, ENCASTRE")),
             // Refused up front (check_expressible).
-            BoundaryCondition::Temperature { .. } | BoundaryCondition::MagneticPotential { .. } => {}
+            BoundaryCondition::Temperature { .. } | BoundaryCondition::MagneticPotential { .. } | BoundaryCondition::Submodel { .. } => {}
             BoundaryCondition::Symmetry { plane, .. } if plane.axis().is_none() => {
                 return Err(no("an inclined symmetry plane in an axisymmetric model with twist"));
             }
@@ -1828,7 +1828,8 @@ impl Deck {
                 | BoundaryCondition::Frictionless { .. }
                 | BoundaryCondition::Cylindrical { .. }
                 | BoundaryCondition::Absorbing { .. }
-                | BoundaryCondition::MatchedLayer { .. } => {}
+                | BoundaryCondition::MatchedLayer { .. }
+                | BoundaryCondition::Submodel { .. } => {}
                 BoundaryCondition::Displacement { values, .. } => {
                     for (dof, v) in (1u8..).zip(values) {
                         if let Some(v) = v {

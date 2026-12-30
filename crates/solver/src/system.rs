@@ -30,7 +30,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use fieldcraft_model::{
-    Elastic, ElementKind, Hyperelastic, Integration, Load, Model, Resolved, SectionKind, Step, Target, centrifugal_acceleration, step_temperatures,
+    BoundaryCondition, Elastic, ElementKind, Hyperelastic, Integration, Load, Model, Resolved, SectionKind, Step, Target, centrifugal_acceleration,
+    step_temperatures,
 };
 
 use crate::analysis::MassKind;
@@ -978,11 +979,31 @@ fn refuse_contact_in(model: &Model, linear_step: Option<&str>, analysis: &str) -
     }
 }
 
+/// How far a submodel's interpolated displacement may be from another condition's value at the
+/// same degree of freedom and still agree with it, relative to the submodel's largest
+/// displacement. [`fieldcraft_fem::transfer::Locator`] stops Newton's inverse map when every
+/// natural coordinate moves by less than [`fieldcraft_fem::transfer::NEWTON_TOLERANCE`], so by the
+/// mean-value theorem `|Σ (Nᵢ(ξ̂) − Nᵢ(ξ)) uᵢ| ≤ MAX_SHAPE_GRADIENT · NEWTON_TOLERANCE · U`
+/// (`28 × 10⁻¹³ = 2.8 × 10⁻¹²` of the largest mapped displacement).
+const MAPPED_ROUND_OFF: f64 = fieldcraft_fem::transfer::MAX_SHAPE_GRADIENT * fieldcraft_fem::transfer::NEWTON_TOLERANCE;
+
+/// [`MAPPED_ROUND_OFF`] of the largest displacement the step's submodel conditions prescribe;
+/// zero without one.
+fn mapped_round_off(model: &Model, step: &Step) -> f64 {
+    let largest = step.boundary_conditions.iter().filter_map(|name| match model.boundary_condition(name) {
+        Some(BoundaryCondition::Submodel { values, .. }) => Some(values.values().flatten().fold(0.0f64, |m, u| m.max(u.abs()))),
+        _ => None,
+    });
+    MAPPED_ROUND_OFF * largest.fold(0.0, f64::max)
+}
+
 /// The prescribed value of every degree of freedom (`None` = free) under a step's boundary
 /// conditions; `values: false` holds them at zero (frequency steps). Rotations of solid nodes do
 /// not exist and are ignored, like the directions of a reference point no coupling ties
 /// (`active`); a boundary condition on a reference point that no coupling ties to the mesh holds
-/// nothing and is reported in `warnings`.
+/// nothing and is reported in `warnings`. Two conditions that prescribe different values are
+/// refused; a submodel's displacement within [`MAPPED_ROUND_OFF`] of another condition's value
+/// gives way to it (two non-submodel conditions still require exact agreement).
 pub fn prescribed(
     model: &Model,
     resolved: &Resolved,
@@ -993,8 +1014,11 @@ pub fn prescribed(
     warnings: &mut Vec<String>,
 ) -> Result<Vec<Option<f64>>> {
     let mut out: Vec<Option<f64>> = vec![None; mesh.dofs()];
+    let mut from_submodel: Vec<bool> = vec![false; mesh.dofs()];
+    let round_off = mapped_round_off(model, step);
     for name in &step.boundary_conditions {
         let bc = model.boundary_condition(name).ok_or_else(|| Error::Invalid(format!("boundary condition `{name}` is missing")))?;
+        let mapped = matches!(bc, BoundaryCondition::Submodel { .. });
         if let Target::ReferencePoint(rp) = bc.target()
             && mesh.point(rp).is_none()
         {
@@ -1003,23 +1027,30 @@ pub fn prescribed(
             ));
             continue;
         }
-        for slot in resolved.target_nodes(bc.target()).iter().filter_map(|l| mesh.layout.slot(*l)) {
+        for &label in resolved.target_nodes(bc.target()) {
+            let Some(slot) = mesh.layout.slot(label) else { continue };
             for kind in mesh.layout.kinds(slot).iter() {
-                let Some(v) = kind.number().and_then(|dof| bc.value(dof)) else { continue };
+                let Some(v) = kind.number().and_then(|dof| bc.value_at(label, dof)) else { continue };
                 let index = mesh.dof(slot, kind)?;
                 if !active.get(index).copied().unwrap_or(false) {
                     continue;
                 }
                 let v = if values { v } else { 0.0 };
                 let slot = out.get_mut(index).ok_or_else(|| Error::Internal("dof index".into()))?;
+                let is_mapped = from_submodel.get_mut(index).ok_or_else(|| Error::Internal("dof index".into()))?;
+                let tol = if *is_mapped || mapped { round_off } else { 0.0 };
                 match *slot {
-                    Some(old) if old != v => {
+                    Some(old) if (old - v).abs() > tol => {
                         return Err(Error::Invalid(format!(
                             "{} is prescribed both {old} and {v} (boundary condition `{name}` and another)",
                             mesh.describe_dof(index)
                         )));
                     }
-                    _ => *slot = Some(v),
+                    Some(_) if mapped => {}
+                    _ => {
+                        *slot = Some(v);
+                        *is_mapped = mapped;
+                    }
                 }
             }
         }
@@ -1533,4 +1564,197 @@ pub fn inelastic_warnings(model: &Model) -> Vec<String> {
             )
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use fieldcraft_model::{
+        BoundaryCondition, Dofs, Elastic, ElementKind, Formulation, Material, Model, Procedure, Section, SectionKind, Set, Step, Symmetry, Target,
+    };
+
+    use crate::{FrequencyOptions, Limits, solve_frequency, solve_static};
+
+    const YOUNG: f64 = 2e11;
+    const STRAIN: f64 = 1e-3;
+
+    /// Two unit hex8 cubes along X whose two end faces (`skin`) follow uniaxial tension,
+    /// u = ε (x, −ν y, −ν z), through a submodel boundary condition; the four nodes of the middle
+    /// plane are free. A static and a frequency step use it.
+    fn patch() -> (Model, Vec<u32>) {
+        let mut m = Model::default();
+        let coords = [
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 1.0, 1.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [1.0, 1.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 1.0, 0.0],
+            [2.0, 1.0, 1.0],
+            [2.0, 0.0, 1.0],
+        ];
+        for (i, xyz) in coords.into_iter().enumerate() {
+            m.set_node((i + 1) as u32, xyz).unwrap();
+        }
+        m.set_element(1, ElementKind::Hex8, vec![1, 5, 6, 2, 4, 8, 7, 3]).unwrap();
+        m.set_element(2, ElementKind::Hex8, vec![5, 9, 10, 6, 8, 12, 11, 7]).unwrap();
+        m.add_set("all", Set { elements: vec![1, 2], ..Set::default() }).unwrap();
+        let cut: Vec<u32> = [1, 2, 3, 4, 9, 10, 11, 12].into();
+        m.add_set("skin", Set { nodes: cut.clone(), ..Set::default() }).unwrap();
+        m.add_material(
+            "Mat",
+            Material { elastic: Some(Elastic::Isotropic { young: YOUNG, poisson: 0.3 }), density: Some(7850.0), ..Material::default() },
+        )
+        .unwrap();
+        m.add_section(
+            "solid",
+            Section {
+                set: "all".into(),
+                material: "Mat".into(),
+                kind: SectionKind::Solid {},
+                formulation: Formulation::default(),
+                reference_point: None,
+            },
+        )
+        .unwrap();
+
+        let values: BTreeMap<u32, [f64; 3]> = cut
+            .iter()
+            .map(|&n| {
+                let p = coords[(n - 1) as usize];
+                (n, [STRAIN * p[0], -0.3 * STRAIN * p[1], -0.3 * STRAIN * p[2]])
+            })
+            .collect();
+        m.add_boundary_condition(
+            "Sub",
+            BoundaryCondition::Submodel {
+                target: Target::Set("skin".into()),
+                values,
+                dofs: Dofs::try_from(vec![1, 2, 3]).unwrap(),
+                source: "global, step Pull".into(),
+            },
+        )
+        .unwrap();
+        let mut s_step = Step::new("Static", Procedure::Static {});
+        s_step.boundary_conditions.insert("Sub".into());
+        m.add_step(s_step, None).unwrap();
+
+        let mut f_step = Step::new("Modes", Procedure::Frequency { modes: 1, min_hz: None, max_hz: None });
+        f_step.boundary_conditions.insert("Sub".into());
+        m.add_step(f_step, None).unwrap();
+        (m, cut)
+    }
+
+    /// The mapped displacements `change` edits, in place.
+    fn change(m: &mut Model, change: impl FnOnce(&mut BTreeMap<u32, [f64; 3]>)) {
+        let mut bc = m.boundary_condition("Sub").unwrap().clone();
+        let BoundaryCondition::Submodel { values, .. } = &mut bc else { panic!("a submodel boundary condition") };
+        change(values);
+        m.replace_boundary_condition("Sub", bc).unwrap();
+    }
+
+    /// Displacements of a linear field on the two end faces give the exact uniform stress, and the
+    /// free middle plane moves with it; a frequency step holds the same nodes at zero.
+    #[test]
+    fn submodel_boundary_condition_solves_patch_and_holds_zero_in_frequency() {
+        let (m, cut) = patch();
+        let res = solve_static(&m, Some("Static"), &Limits::default()).unwrap();
+        for (i, s) in res.stress.iter().enumerate() {
+            assert!((s[0] - YOUNG * STRAIN).abs() < 1e-3, "node {}: {:?}", i + 1, s);
+            for k in 1..6 {
+                assert!(s[k].abs() < 1e-3, "node {} component {k}: {:?}", i + 1, s);
+            }
+        }
+        // Frequency step holds the prescribed cut nodes at zero while free mid-plane nodes vibrate.
+        let freq = solve_frequency(&m, Some("Modes"), &FrequencyOptions::default(), &Limits::default()).unwrap();
+        assert_eq!(freq.modes.len(), 1);
+        assert!(freq.modes[0].frequency > 0.0);
+        for &n in &cut {
+            let idx = freq.nodes.binary_search(&n).unwrap();
+            assert_eq!(freq.modes[0].shape[idx], [0.0; 3], "cut node {n} moved in modal step");
+        }
+    }
+
+    /// Where the cut boundary meets a symmetry plane, the interpolated displacement is zero only to
+    /// round-off (`MAPPED_ROUND_OFF` of the largest mapped displacement): the plane's exact zero
+    /// holds, in either order of the two conditions. A displacement beyond that bound is refused.
+    #[test]
+    fn a_mapped_displacement_agrees_with_a_symmetry_plane_to_round_off() {
+        for name in ["Before", "Symmetry"] {
+            let (mut m, _) = patch();
+            // The end faces' nodes on y = 0. Max mapped displacement is 2e-3 m, so
+            // round_off = 28 * 1e-13 * 2e-3 = 5.6e-15 m.
+            m.add_set("y0", Set { nodes: vec![1, 4, 9, 12], ..Set::default() }).unwrap();
+            m.add_boundary_condition(name, BoundaryCondition::Symmetry { target: Target::Set("y0".into()), plane: Symmetry::Y }).unwrap();
+            let mut step = m.step("Static").unwrap().clone();
+            step.boundary_conditions.insert(name.into());
+            m.replace_step(step).unwrap();
+            for within in [3e-19, 2e-15] {
+                change(&mut m, |values| values.get_mut(&9).unwrap()[1] = within);
+                let r = solve_static(&m, Some("Static"), &Limits::default()).unwrap();
+                assert_eq!(r.displacement[r.nodes.binary_search(&9).unwrap()][1], 0.0, "{name} ({within:e})");
+            }
+            for beyond in [1e-14, 1e-6] {
+                change(&mut m, |values| values.get_mut(&9).unwrap()[1] = beyond);
+                let e = solve_static(&m, Some("Static"), &Limits::default()).unwrap_err().to_string();
+                assert!(e.contains("is prescribed both"), "{name} ({beyond:e}): {e}");
+            }
+        }
+    }
+
+    /// A submodel condition in a step never loosens the comparison between two non-submodel
+    /// boundary conditions, even when they differ by less than `mapped_round_off` or share a DOF
+    /// with the submodel condition.
+    #[test]
+    fn two_regular_conditions_are_not_loosened_by_a_submodel_in_the_step() {
+        // Test on a free interior node (5, outside `skin`) and on a cut node (1, inside `skin`),
+        // with both 5e-13 m and 1e-15 m (strictly below `round_off = 2.8e-15 m` for a 1 mm
+        // submodel), and in every ordering relative to `Sub`.
+        for (node, order) in [(5, ["D1", "D2"]), (1, ["D1", "D2"]), (1, ["D1", "Z2"]), (1, ["Z1", "Z2"])] {
+            for delta in [5e-13, 1e-15] {
+                let (mut m, _) = patch();
+                // Scale mapped displacements so the largest is 1 mm (1e-3 m).
+                change(&mut m, |values| {
+                    for u in values.values_mut() {
+                        for c in u.iter_mut() {
+                            *c *= 0.5;
+                        }
+                    }
+                });
+                m.add_set("probe", Set { nodes: vec![node], ..Set::default() }).unwrap();
+                m.add_boundary_condition(
+                    order[0],
+                    BoundaryCondition::Displacement { target: Target::Set("probe".into()), values: [None, Some(0.0), None, None, None, None] },
+                )
+                .unwrap();
+                m.add_boundary_condition(
+                    order[1],
+                    BoundaryCondition::Displacement { target: Target::Set("probe".into()), values: [None, Some(delta), None, None, None, None] },
+                )
+                .unwrap();
+                let mut step = m.step("Static").unwrap().clone();
+                step.boundary_conditions.insert(order[0].into());
+                step.boundary_conditions.insert(order[1].into());
+                m.replace_step(step).unwrap();
+                let e = solve_static(&m, Some("Static"), &Limits::default()).unwrap_err().to_string();
+                assert!(e.contains("is prescribed both"), "node {node}, order {order:?}, delta {delta:e}: {e}");
+            }
+        }
+    }
+
+    /// A node of the cut boundary without a displacement (after a remesh) is refused, not left free.
+    #[test]
+    fn a_cut_boundary_node_without_a_displacement_is_refused() {
+        let (mut m, _) = patch();
+        change(&mut m, |values| {
+            values.remove(&9);
+        });
+        let e = solve_static(&m, Some("Static"), &Limits::default()).unwrap_err().to_string();
+        assert!(e.contains("1 of the 8 nodes in set `skin` have no mapped submodel displacement"), "{e}");
+    }
 }
