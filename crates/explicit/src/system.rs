@@ -860,12 +860,6 @@ impl System {
                 }
                 (ElementKind::Rod2 | ElementKind::Rod3, SectionShape::Rod(area)) => {
                     let source = model.material(&mat.name).ok_or_else(|| Error::Internal("truss material".into()))?;
-                    if source.plastic.is_some() || source.damage.is_some() {
-                        return Err(Error::NotSupported(format!(
-                            "plastic or damaging materials on trusses (material `{}`, element {label}): explicit trusses are elastic so far",
-                            mat.name
-                        )));
-                    }
                     if kind == ElementKind::Rod3 && settings.nonlinear_geometry {
                         return Err(Error::NotSupported(format!(
                             "three-node trusses with nonlinear geometry (element {label}); set the step's nonlinear_geometry to false"
@@ -874,6 +868,12 @@ impl System {
                     let young =
                         fieldcraft_fem::truss::young_modulus(source.elastic.as_ref().ok_or_else(|| Error::Internal("truss material".into()))?)
                             .map_err(|e| invalid(format!("material `{}` of element {label}: {e}", mat.name)))?;
+                    if mat.j2.as_ref().and_then(|j| j.flow.as_ref()).is_some_and(|f| crate::discrete::softens_too_fast(f, young)) {
+                        return Err(Error::NotSupported(format!(
+                            "a yield stress that falls faster than half of Young's modulus with plastic strain on trusses (material `{}`, element {label}): no stable increment bounds it",
+                            mat.name
+                        )));
+                    }
                     let x: Vec<[f64; 3]> = idx.iter().map(|i| sys.xyz.get(*i).copied().unwrap_or_default()).collect();
                     let rod = Rod::new(
                         label,

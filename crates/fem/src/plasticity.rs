@@ -122,7 +122,8 @@ pub struct Return {
     pub normal: [f64; 6],
     /// The kinematic hardening modulus H_k.
     pub kinematic: f64,
-    /// The slope of the flow stress against the plastic strain at the end of the increment.
+    /// The slope of the flow stress against the plastic strain at the end of the increment, or of a stretch the return
+    /// jumped over because it falls faster than 3G.
     pub slope: f64,
 }
 
@@ -141,6 +142,16 @@ fn norm2(s: &[f64; 6]) -> f64 {
 }
 
 impl Flow {
+    /// The steepest slope of a table between the plastic strains `from` and `to`.
+    fn steepest(&self, from: f64, to: f64) -> Option<f64> {
+        let Flow::Table(points) = self else { return None };
+        let slope = |w: &[(f64, f64)]| match *w {
+            [(ea, sa), (eb, sb)] if eb > from && ea < to => Some((sb - sa) / (eb - ea)),
+            _ => None,
+        };
+        points.windows(2).filter_map(slope).min_by(f64::total_cmp)
+    }
+
     /// The flow stress at plastic strain `e`, plastic strain rate `rate` and temperature `t`, and
     /// its derivative with respect to the plastic strain increment over an increment `dt` (for
     /// the Newton iteration).
@@ -277,18 +288,46 @@ impl J2 {
             trial[k] += pressure;
         }
         state.stress = trial;
+        self.accumulate_damage(state, out.plastic_strain, pressure, dt);
+        out
+    }
+
+    /// [`Self::update`] of a bar: a point in uniaxial stress (`state.stress[0]`, the other
+    /// components zero) takes the axial strain increment `strain`. The lateral strain is whatever
+    /// keeps the lateral stresses zero, so the return is the radial one with Young's modulus in
+    /// place of 3G: |σ* − β| − (E + H_k) Δε_p = σ_y, with σ* = σ + E Δε and the axial back stress
+    /// β = 3/2 α_xx (Simo & Hughes 1998, §1.2 and Box 1.4). The mean stress is σ/3.
+    pub fn update_uniaxial(&self, state: &mut PointState, strain: f64, dt: f64, density: f64) -> Increment {
+        let young = 9.0 * self.bulk * self.shear / (3.0 * self.bulk + self.shear);
+        let axial = state.stress[0] + young * strain;
+        state.stress = [axial, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let mut trial = [2.0 / 3.0 * axial, -axial / 3.0, -axial / 3.0, 0.0, 0.0, 0.0];
+        let Some(r) = self.return_with(young / 3.0, state, &mut trial, dt) else { return Increment::default() };
+        state.stress[0] = 1.5 * trial[0];
+        let q_new = r.trial - (young + r.kinematic) * r.plastic_strain;
+        let out = Increment { plastic_strain: r.plastic_strain, plastic_work: q_new * r.plastic_strain };
+        if self.heating > 0.0 && density > 0.0 {
+            state.temperature += self.heating * out.plastic_work / density;
+        }
+        let mean = state.stress[0] / 3.0;
+        self.accumulate_damage(state, out.plastic_strain, mean, dt);
+        out
+    }
+
+    /// Add the Johnson–Cook damage of a plastic strain increment that ended at `state` with the
+    /// mean stress `pressure`.
+    fn accumulate_damage(&self, state: &mut PointState, plastic_strain: f64, pressure: f64, dt: f64) {
         if let (Some(d), Some(flow)) = (self.damage, &self.flow)
-            && out.plastic_strain > 0.0
+            && plastic_strain > 0.0
         {
             let q = von_mises(&state.stress);
             let triaxiality = if q > 0.0 { pressure / q } else { 0.0 };
             let (rate0, homologous) = flow.rate_and_temperature(state.temperature);
-            let rate = if dt > 0.0 { out.plastic_strain / dt / rate0 } else { 0.0 };
+            let rate = if dt > 0.0 { plastic_strain / dt / rate0 } else { 0.0 };
             let log_rate = if rate > 1.0 { libm::log(rate) } else { 0.0 };
             let fracture = (d[0] + d[1] * libm::exp(d[2] * triaxiality)) * (1.0 + d[3] * log_rate) * (1.0 + d[4] * homologous);
-            state.damage += out.plastic_strain / fracture.max(MIN_FRACTURE_STRAIN);
+            state.damage += plastic_strain / fracture.max(MIN_FRACTURE_STRAIN);
         }
-        out
     }
 
     /// The radial return of a trial deviator `trial` (tensor components) from `state`: when the
@@ -296,6 +335,11 @@ impl J2 {
     /// surface, the back stress and the equivalent plastic strain of `state` are advanced, and
     /// what the consistent tangent needs is returned; `None` when the point stays elastic.
     pub fn radial_return(&self, state: &mut PointState, trial: &mut [f64; 6], dt: f64) -> Option<Return> {
+        self.return_with(self.shear, state, trial, dt)
+    }
+
+    /// [`Self::radial_return`] with the modulus `shear` in place of G (E/3 in uniaxial stress).
+    fn return_with(&self, shear: f64, state: &mut PointState, trial: &mut [f64; 6], dt: f64) -> Option<Return> {
         let flow = self.flow.as_ref()?;
         let xi: [f64; 6] = std::array::from_fn(|k| trial[k] - state.back[k]);
         let norm = norm2(&xi).sqrt();
@@ -305,16 +349,18 @@ impl J2 {
             return None;
         }
         let hk = flow.kinematic();
-        let de = self.plastic_increment(flow, state, q, yield_now, hk, dt);
+        let de = Self::plastic_increment(shear, flow, state, q, yield_now, hk, dt);
         let n: [f64; 6] = xi.map(|x| x / norm);
-        let radial = 2.0 * self.shear * (1.5f64).sqrt() * de;
+        let radial = 2.0 * shear * (1.5f64).sqrt() * de;
         let shift = (2.0f64 / 3.0).sqrt() * hk * de;
         for k in 0..6 {
             trial[k] -= radial * n[k];
             state.back[k] += shift * n[k];
         }
         let rate = if dt > 0.0 { de / dt } else { 0.0 };
-        let (_, slope) = flow.stress(state.plastic_strain + de, rate, state.temperature, dt);
+        let (_, end) = flow.stress(state.plastic_strain + de, rate, state.temperature, dt);
+        // Where the stress falls faster than 3G the return jumps to the next stretch that holds it: it has no tangent.
+        let slope = flow.steepest(state.plastic_strain, state.plastic_strain + de).filter(|h| *h <= -3.0 * shear).unwrap_or(end);
         state.plastic_strain += de;
         Some(Return { plastic_strain: de, trial: q, normal: n, kinematic: hk, slope })
     }
@@ -354,8 +400,8 @@ impl J2 {
     }
 
     /// The plastic strain increment of a trial state that yields.
-    fn plastic_increment(&self, flow: &Flow, state: &PointState, q: f64, yield_now: f64, hk: f64, dt: f64) -> f64 {
-        let g3 = 3.0 * self.shear;
+    fn plastic_increment(shear: f64, flow: &Flow, state: &PointState, q: f64, yield_now: f64, hk: f64, dt: f64) -> f64 {
+        let g3 = 3.0 * shear;
         let (e0, t) = (state.plastic_strain, state.temperature);
         match flow {
             Flow::Linear { h, kinematic, .. } => (q - yield_now) / (g3 + if *kinematic { hk } else { *h }),
@@ -370,8 +416,14 @@ impl J2 {
                     let h = (sb - sa) / (eb - ea);
                     let at = sa + h * (e0 - ea);
                     let de = (q - at) / (g3 + h);
-                    if e0 + de <= eb {
-                        return de.max(0.0);
+                    // A root before the segment's start belongs to an earlier segment, a root behind the current
+                    // strain or past the segment's end is not on this one at all: none of them may be accepted
+                    // (clamping a negative one to zero would take a state that has not yielded to this stress).
+                    let end = e0 + de;
+                    // Round-off at the segment's start, relative to its end.
+                    let slack = 1e-12 * eb; // unit-factors: relative round-off
+                    if de >= 0.0 && end >= ea - slack && end <= eb {
+                        return de;
                     }
                 }
                 // Beyond the table: perfectly plastic at the last stress.
@@ -449,6 +501,46 @@ mod tests {
         out
     }
 
+    /// The uniaxial update is the three-dimensional one with the lateral strain that frees the
+    /// lateral stresses, for every flow law, through yielding, unloading and reverse yielding.
+    #[test]
+    fn a_bar_follows_the_three_dimensional_update() {
+        let bilinear = |hardening| Plastic::Bilinear { yield_stress: 250.0, hardening_modulus: 2000.0, hardening };
+        let laws = [
+            bilinear(Hardening::Isotropic),
+            bilinear(Hardening::Kinematic),
+            Plastic::Table { points: vec![HardeningPoint { strain: 0.0, stress: 250.0 }, HardeningPoint { strain: 0.004, stress: 300.0 }] },
+            Plastic::JohnsonCook {
+                a: 250.0,
+                b: 300.0,
+                n: 0.4,
+                c: 0.02,
+                m: 1.0,
+                reference_strain_rate: 1.0,
+                room_temperature: 293.0,
+                melt_temperature: 1800.0,
+                specific_heat: Some(4.5e8),
+                taylor_quinney: 0.9,
+            },
+        ];
+        let mut steps = vec![2e-4; 40];
+        steps.extend([-2e-4; 60]);
+        steps.extend([1.5e-4; 30]);
+        let dt = 1e-5;
+        for law in laws {
+            let m = material(law);
+            let solid = uniaxial(&m, &steps, dt);
+            let mut bar = PointState::new(m.initial_temperature());
+            for (de, (_, stress, plastic)) in steps.iter().zip(&solid) {
+                m.update_uniaxial(&mut bar, *de, dt, 7.8e-9);
+                assert!((bar.stress[0] - stress).abs() < 1e-6 * 250.0, "{:?}: {} against {stress}", m.flow, bar.stress[0]);
+                assert!((bar.plastic_strain - plastic).abs() < 1e-8, "{:?}: {} against {plastic}", m.flow, bar.plastic_strain);
+                assert_eq!(bar.stress[1..], [0.0; 5]);
+            }
+            assert!(bar.plastic_strain > 0.01);
+        }
+    }
+
     #[test]
     fn bilinear_uniaxial_curve_and_unloading() {
         let (y0, h) = (250.0, 2000.0);
@@ -523,6 +615,23 @@ mod tests {
         }
         eprintln!("Johnson–Cook uniaxial: largest relative error of the flow stress {worst:.2e}");
         assert!(worst < 1e-9, "{worst}");
+    }
+
+    /// A table that softens: the stress of every state of a uniaxial bar lies on the table at its
+    /// plastic strain. A root of an earlier segment's line that lies before that segment's start is
+    /// not a state of the table, so it must not be taken.
+    #[test]
+    fn a_descending_table_is_followed_on_each_segment() {
+        let pairs = [(0.0, 100.0), (0.01, 80.0), (0.02, 40.0)];
+        let points = pairs.iter().map(|&(strain, stress)| HardeningPoint { strain, stress }).collect();
+        let m = material(Plastic::Table { points });
+        let curve = uniaxial(&m, &vec![2e-4; 400], 1e-3);
+        for (_, s, p) in &curve {
+            if *p > 0.0 {
+                let want = table(&pairs, *p).0;
+                assert!((s - want).abs() < 1e-6 * 100.0, "{s} vs {want} at {p}");
+            }
+        }
     }
 
     #[test]

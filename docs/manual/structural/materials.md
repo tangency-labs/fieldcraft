@@ -268,11 +268,11 @@ temperature at or below 0 K.
 |---|---|---|---|---|
 | Isotropic elastic | yes | — | St Venant–Kirchhoff (or the hyperelastic option) | hypoelastic, objective stress rate |
 | Orthotropic elastic | solids, 2D | — | St Venant–Kirchhoff | one-point hex8; nodal-pressure tet4, trusses refused |
-| Shells, beams, trusses | isotropic only | — | refused (elements) | isotropic; shells elastic or J2 plastic, beams and trusses elastic |
+| Shells, beams, trusses | isotropic only | — | refused (elements) | isotropic; shells and trusses elastic or J2 plastic, beams elastic |
 | Density | mass, gravity, centrifugal | capacity (transient) | gravity | required |
 | Conductivity, specific heat | — | yes (coupled steps: steady) | steady conduction of the step's thermal conditions | — |
 | Expansion | temperature loads, coupled steps; solids, 2D, trusses | — | yes (multiplicative at finite strain) | isotropic only, as a strain rate |
-| Plasticity | elastic constants only, with a warning | — | J2 with consistent tangent; refused: the Johnson–Cook rate term (C ≠ 0) | J2 radial return (shells: one point per station through the thickness); trusses and beams refused |
+| Plasticity | elastic constants only, with a warning | — | J2 with consistent tangent; refused: the Johnson–Cook rate term (C ≠ 0) | J2 radial return (shells: one point per station through the thickness; trusses: in uniaxial stress); beams refused |
 | Johnson–Cook adiabatic heating | — | — | warning, not applied | yes |
 | Damage, erosion | warning, not applied | — | warning, not applied | yes |
 | Hyperelastic | the small-strain linear material | — | yes | yes, with nonlinear geometry and no thermal strain |

@@ -88,6 +88,7 @@ use fieldcraft_fem::shell::{ExplicitShellResponse, SectionHistory, ShellStress, 
 use fieldcraft_fem::uniform::{Hex8, Quad4, Tet4, Tri3, UniformStrain};
 use fieldcraft_model::{BulkViscosity, Hourglass, HourglassKind, StressRate};
 
+use crate::discrete::RodHistory;
 use crate::system::{Material, System};
 use crate::{Error, Result};
 
@@ -194,6 +195,8 @@ pub struct State {
     /// The through-thickness history of each shell element, in [`System::shells`] order: `None`
     /// for an elastic one (empty when they all are).
     pub shell_histories: Vec<Option<ShellHistory>>,
+    /// The history of each truss, in [`System::rods`] order: `None` for an elastic one.
+    pub rod_histories: Vec<Option<RodHistory>>,
 }
 
 impl State {
@@ -207,6 +210,7 @@ impl State {
             .chain(sys.quads.iter().map(|q| (q.index, q.material, q.thickness)))
             .chain(sys.tris.iter().map(|t| (t.index, t.material, t.thickness)))
             .chain(sys.shells.iter().map(|s| (s.index, s.material, s.shell.shell().section().thickness)))
+            .chain(sys.rods.iter().map(|r| (r.index, r.material, 1.0)))
         {
             if let Some(slot) = info.get_mut(index) {
                 *slot = (m, t);
@@ -261,7 +265,8 @@ impl State {
         if shell_histories.iter().all(Option::is_none) {
             shell_histories = Vec::new();
         }
-        State { elements, eroded: Vec::new(), triads, beams, shells, shell_histories }
+        let rod_histories = sys.rods.iter().map(|r| r.history(sys.materials.get(r.material)?)).collect();
+        State { elements, eroded: Vec::new(), triads, beams, shells, shell_histories, rod_histories }
     }
 }
 
@@ -403,7 +408,7 @@ fn check_erosion(mat: &Material, es: &mut ElementState) {
 }
 
 /// Whether a material point has failed, and why.
-fn point_failure(mat: &Material, point: &PointState) -> Option<Failure> {
+pub(crate) fn point_failure(mat: &Material, point: &PointState) -> Option<Failure> {
     if point.damage >= 1.0 {
         Some(Failure::Damage)
     } else if mat.erosion.is_some_and(|e| point.plastic_strain >= e) {
@@ -498,20 +503,20 @@ fn with_stations(
     }
 }
 
-/// What an element reports of its stations: the largest plastic strain, damage and temperature
-/// through the thickness, the work, and its erosion once every station has failed. Returns that
-/// failure (the first station's) in the evaluation it happens.
-fn shell_state(es: &mut ElementState, history: &ShellHistory) -> Option<Failure> {
-    es.energy = history.energy;
-    es.plastic_work = history.plastic_work;
-    let most = |f: fn(&PointState) -> f64| history.points.iter().map(f).fold(f64::NEG_INFINITY, f64::max);
+/// What an element reports of its material points (a shell's stations, a truss's integration
+/// points): the largest plastic strain, damage and temperature, the work, and its erosion once
+/// every point has failed. Returns that failure (the first point's) in the evaluation it happens.
+fn points_state(es: &mut ElementState, points: &[PointState], failed: &[Option<Failure>], energy: f64, plastic_work: f64) -> Option<Failure> {
+    es.energy = energy;
+    es.plastic_work = plastic_work;
+    let most = |f: fn(&PointState) -> f64| points.iter().map(f).fold(f64::NEG_INFINITY, f64::max);
     es.point.plastic_strain = most(|p| p.plastic_strain);
     es.point.damage = most(|p| p.damage);
     es.point.temperature = most(|p| p.temperature);
-    if es.failed.is_some() || !history.failed.iter().all(Option::is_some) {
+    if es.failed.is_some() || !failed.iter().all(Option::is_some) {
         return None;
     }
-    es.failed = history.failed.first().copied().flatten();
+    es.failed = failed.first().copied().flatten();
     es.failed
 }
 
@@ -1685,7 +1690,25 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
             },
         )?;
     }
-    for r in &sys.rods {
+    for (i, r) in sys.rods.iter().enumerate() {
+        if let Some(history) = state.rod_histories.get_mut(i).and_then(Option::as_mut) {
+            if history.failed.iter().all(Option::is_some) {
+                // Eroded: no forces.
+                continue;
+            }
+            let mat = sys.materials.get(r.material).ok_or_else(|| Error::Internal("truss material".into()))?;
+            let resp = r.plastic_forces(&sys.xyz, m.u, sys.nonlinear, m.dt, mat, history, &mut ws.stress_force)?;
+            if let Some(es) = state.elements.get_mut(r.index) {
+                es.point.stress = resp.stress;
+                es.strain = resp.strain;
+                if let Some(failure) = points_state(es, &history.points, &history.failed, history.energy, history.plastic_work) {
+                    state.eroded.push((r.index, failure));
+                    continue;
+                }
+            }
+            critical = critical.min(resp.length / mat.wave_speed);
+            continue;
+        }
         let (sigma, strain) = r.forces(&sys.xyz, m.u, sys.nonlinear, &mut ws.stress_force);
         if let Some(es) = state.elements.get_mut(r.index) {
             es.point.stress = sigma;
@@ -1819,7 +1842,7 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
                 let resp = res?;
                 let history = state.shell_histories.get(s.shell_index).and_then(Option::as_ref);
                 if let (Some(history), Some(es)) = (history, state.elements.get_mut(s.index))
-                    && let Some(failure) = shell_state(es, history)
+                    && let Some(failure) = points_state(es, &history.points, &history.failed, history.energy, history.plastic_work)
                 {
                     // The history has taken this increment: its strain is reported, the forces are not.
                     es.strain = resp.top_strain;
