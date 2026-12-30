@@ -149,6 +149,12 @@ harmonic results for now.
 - An undamped model's response is unbounded near each natural frequency, but only a frequency
   within round-off of one is refused: a sweep point close to one gives a very large, finite
   response, with the "undamped" warning. Add damping for a finite peak.
+- A resonance is about 2 ζ f wide (η f with structural damping). A sweep with wider steps misses its
+  peak. The step warns where two neighbouring points show a resonance between them, with its
+  frequency and about how much higher the response is there, or only with the two frequencies when
+  other modes blur it or there is no damping. Two resonances between the same two
+  points, or one that the loads hardly drive, can go unnoticed (measured by the work of the loads,
+  moments with their rotations).
 
 - Direct solution only: every frequency is a factorization; modal superposition is not available
   yet.

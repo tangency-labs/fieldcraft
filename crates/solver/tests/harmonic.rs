@@ -255,6 +255,82 @@ fn the_bar_resonates_at_its_first_natural_frequency() {
     assert!(response[9].1 > 0.0 && response[11].1 < 0.0, "{:?} {:?}", response[9], response[11]);
 }
 
+/// A sweep whose points are further apart than the bar's resonances are wide (their half-power width
+/// is η f) reports a largest response far below the real one, and says so: it names the resonance
+/// it steps over, where the frequency step and c/(4L) have it, and how much higher the response is
+/// there. A fine sweep, and one across the antiresonances between two modes, say nothing.
+#[test]
+fn a_sweep_that_steps_over_a_resonance_names_it() {
+    let (f1, _) = first_mode(&bar(Harmonic::new(1.0, 1.0, 1)));
+    let damping = Damping { structural: 0.01, ..Damping::default() };
+    let sweep = |from: f64, to: f64, points, damping| solve(&bar(Harmonic { damping, ..Harmonic::new(from * f1, to * f1, points) }), "Shake");
+    let largest = |r: &HarmonicResult| response(r, tip(r), 0).iter().map(|(_, x, y)| (x * x + y * y).sqrt()).fold(0.0, f64::max);
+    let warned = |r: &HarmonicResult| r.warnings.iter().find(|w| w.contains("steps over a resonance")).cloned();
+    let numbers = |w: &str| -> Vec<f64> { w.split([' ', '(']).filter_map(|t| t.parse().ok()).collect() };
+    let fine = sweep(0.95, 1.05, 201, damping);
+    assert_eq!(warned(&fine), None);
+    for points in [8, 14, 30] {
+        let coarse = sweep(0.2, 1.8, points, damping);
+        let w = warned(&coarse).unwrap_or_else(|| panic!("{points} points: {:?}", coarse.warnings));
+        let [near, factor, ..] = numbers(&w)[..] else { panic!("{w}") };
+        let missed = largest(&fine) / largest(&coarse);
+        eprintln!("{points} points: near {near} Hz against {f1:.4}, {factor} times named, {missed:.2} missed");
+        assert!((near - f1).abs() < 1e-2 * f1, "{near} against {f1}");
+        assert!((factor - missed).abs() < 0.05 * missed + 0.05, "{factor} against {missed}");
+    }
+    // Between the first two modes, f₁ and 3 f₁, lies an antiresonance, which is no peak.
+    assert_eq!(warned(&sweep(1.2, 2.8, 7, damping)), None);
+    // Several at once: the odd multiples of f₁ up to 6 f₁.
+    let w = warned(&sweep(0.2, 6.1, 14, damping)).unwrap();
+    let near: Vec<f64> = numbers(&w).into_iter().step_by(2).collect();
+    eprintln!("wide sweep: {w}");
+    assert_eq!(near.len(), 3, "{w}");
+    for (n, near) in near.iter().enumerate() {
+        let mode = (2 * n + 1) as f64 * f1;
+        assert!((near - mode).abs() < 0.03 * mode, "{near} against {mode}");
+    }
+    // Without damping there is no finite factor to name.
+    let w = warned(&sweep(0.2, 1.8, 8, Damping::default())).unwrap();
+    assert!(!w.contains("times"), "{w}");
+}
+
+/// One oscillator, k = 100 N/m and m = 1 kg under 1 N, whatever its damping, is one mode exactly:
+/// the peak named between two points is the closed form's, at ω_r √(1 − 2ζ²) and
+/// 1 / (2 ζ √(1 − ζ²)) times the static F/k with a dashpot (Craig & Kurdila, §3.2), and damping too
+/// heavy for a peak names none.
+#[test]
+fn a_missed_peak_is_the_closed_form_for_any_damping() {
+    let named = |c: f64, from: f64, to: f64| {
+        let r = solve(&oscillator(100.0, 1.0, c, Harmonic::new(from / (2.0 * PI), to / (2.0 * PI), 2), &[("push", 1.0, 0.0)]), "Shake");
+        let largest = response(&r, 0, 0).iter().map(|(_, x, y)| (x * x + y * y).sqrt()).fold(0.0, f64::max);
+        let w = r.warnings.iter().find(|w| w.contains("steps over a resonance"))?.clone();
+        let numbers: Vec<f64> = w.split([' ', '(']).filter_map(|t| t.parse().ok()).collect();
+        Some((numbers[0] * 2.0 * PI, numbers[1] * largest))
+    };
+    for zeta in [0.01f64, 0.05, 0.2, 0.4] {
+        let (at, size) = named(20.0 * zeta, 2.0, 20.0).unwrap_or_else(|| panic!("ζ {zeta} names nothing"));
+        let (peak, exact) = (10.0 * (1.0 - 2.0 * zeta * zeta).sqrt(), 0.01 / (2.0 * zeta * (1.0 - zeta * zeta).sqrt()));
+        eprintln!("ζ {zeta}: {at:.4} rad/s and {size:.5} m named, {peak:.4} and {exact:.5} exact");
+        // The factor is written to one decimal.
+        assert!((at - peak).abs() < 1e-3 * peak && (size - exact).abs() < 0.05 * exact, "{at} {size}");
+    }
+    // A natural frequency past the points (10 against 9.9 rad/s), its peak at 7.07 between them.
+    let (at, size) = named(10.0, 2.0, 9.9).unwrap();
+    assert!((at - 50.0f64.sqrt()).abs() < 5e-3 && (size - 0.01 / 0.75f64.sqrt()).abs() < 5e-4, "{at} {size}");
+    // Neither the size of the load nor a frequency far from everyday ones changes what is said.
+    let tiny = |k: f64, force: f64, from: f64, to: f64| {
+        let harmonic =
+            Harmonic { damping: Damping { structural: 0.01, ..Damping::default() }, ..Harmonic::new(from / (2.0 * PI), to / (2.0 * PI), 2) };
+        let r = solve(&oscillator(k, 1.0, 0.0, harmonic, &[("push", force, 0.0)]), "Shake");
+        r.warnings.iter().find(|w| w.contains("steps over a resonance")).cloned().unwrap()
+    };
+    assert_eq!(tiny(100.0, 1e-81, 2.0, 20.0), tiny(100.0, 1.0, 2.0, 20.0));
+    assert!(tiny(1e-14, 1.0, 2e-8, 2e-7).contains("near 1.592e-8 Hz"), "{}", tiny(1e-14, 1.0, 2e-8, 2e-7));
+    // ζ = 0.65 between 5 and 20 rad/s (its peak, at 3.9, lies below), and critical damping.
+    assert_eq!(named(13.0, 5.0, 20.0), None);
+    assert_eq!(named(20.0, 0.2 * PI, 8.0 * PI), None);
+}
+
 /// Rayleigh damping α = 0.02 ω₁, β = 0.02/ω₁ damps the first mode by ζ₁ = α/(2ω₁) + βω₁/2 = 0.02,
 /// Q = 1/(2ζ₁) = 25. At f₁ the first mode's term of the modal sum is −i φ(L)² F/(2ζ₁ω₁²), Q times
 /// its static share φ(L)² F/ω₁²; the other modes, damped as well, add about 2e-4 of it (mode r
