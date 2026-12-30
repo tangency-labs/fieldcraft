@@ -740,6 +740,21 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     (
+        "solve.vlasov",
+        &[
+            ("/plasma_frequency", Dim::Of(Quantity::Frequency)),
+            ("/debye_length", Dim::Length),
+            ("/growth_rate", Dim::Of(Quantity::StrainRate)),
+            ("/frequency", Dim::Of(Quantity::Frequency)),
+            ("/history/*/time", Dim::Time),
+            ("/history/*/amplitude", Dim::Of(Quantity::ElectricField)),
+            ("/velocities", Dim::Velocity),
+            ("/recurrence_time", Dim::Time),
+            ("/phase_space/position", Dim::Length),
+            ("/phase_space/velocity", Dim::Velocity),
+        ],
+    ),
+    (
         "solve.magnetostatic",
         &[
             ("/max_b/value", Dim::Of(Quantity::MagneticFluxDensity)),

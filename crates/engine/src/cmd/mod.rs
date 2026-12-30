@@ -90,6 +90,7 @@ pub mod update;
 pub(crate) mod view;
 pub(crate) mod views;
 mod virtual_faces;
+mod vlasov;
 pub mod xy;
 
 use crate::schema::ProblemKind;
@@ -335,6 +336,7 @@ pub static ALL: &[CommandSpec] = &[
     implicit_dynamic::IMPLICIT_DYNAMIC,
     electrostatic::ELECTROSTATIC,
     beam::CHARGED_PARTICLES,
+    vlasov::VLASOV,
     solve::HISTORY,
     solve::SETTINGS,
     solve::FLUID,

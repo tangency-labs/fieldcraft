@@ -32,7 +32,8 @@ and densities: [Mass properties](structural/mass.md).
 The fatigue of a linear static step is post-processing of its stress: [Fatigue (stress-life)](structural/fatigue.md).
 `solve.electrostatic` takes a mesh and no step: the field between conductors and their capacitances
 ([Electrostatics](electromagnetic/electrostatics.md)). `solve.charged_particles` flies electrons and ions through
-it and the field of coils ([Charged particles](electromagnetic/charged-particles.md)).
+it and the field of coils ([Charged particles](electromagnetic/charged-particles.md)). `solve.vlasov` needs no
+mesh: a wave in a plasma without collisions ([Plasma waves](electromagnetic/plasma-waves.md)).
 The structural pages that apply to several procedures: [elements](structural/elements.md),
 [materials](structural/materials.md), [contact](structural/contact.md),
 [constraints and connectors](structural/constraints-and-connectors.md),

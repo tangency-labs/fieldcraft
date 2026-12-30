@@ -50,6 +50,7 @@ const TABLE: &[Row] = {
         (Q::SecondMomentOfArea, ["m⁴", "mm⁴", "mm⁴", "mm⁴", "in⁴"]),
         (Q::WarpingConstant, ["m⁶", "mm⁶", "mm⁶", "mm⁶", "in⁶"]),
         (Q::InverseLength, ["1/m", "1/mm", "1/mm", "1/mm", "1/in"]),
+        (Q::NumberDensity, ["1/m³", "1/mm³", "1/mm³", "1/mm³", "1/in³"]),
         (Q::Mass, ["kg", "t", "kg", "g", "lbf·s²/in"]),
         (Q::RotaryInertia, ["kg·m²", "t·mm²", "kg·mm²", "g·mm²", "lbf·s²·in"]),
         (Q::Density, ["kg/m³", "t/mm³", "kg/mm³", "g/mm³", "lbf·s²/in⁴"]),

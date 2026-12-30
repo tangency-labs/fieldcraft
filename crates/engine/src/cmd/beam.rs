@@ -66,7 +66,7 @@ fn particle(p: &Value) -> Result<Particle> {
 }
 
 /// A whole number from `least` to `most`.
-fn count(p: &Value, key: &str, default: usize, least: usize, most: usize) -> Result<usize> {
+pub(super) fn count(p: &Value, key: &str, default: usize, least: usize, most: usize) -> Result<usize> {
     let n = opt::<usize>(p, key)?.unwrap_or(default);
     if (least..=most).contains(&n) { Ok(n) } else { Err(EngineError::invalid(key, format!("must be {least} to {most}, got {n}"))) }
 }

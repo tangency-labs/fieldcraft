@@ -28,6 +28,7 @@ pub(crate) fn is_solve(id: &str) -> bool {
             | "solve.driven"
             | "solve.electrostatic"
             | "solve.charged_particles"
+            | "solve.vlasov"
             | "solve.magnetostatic"
             | "solve.buckle"
             | "solve.explicit"

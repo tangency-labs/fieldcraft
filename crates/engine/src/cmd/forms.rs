@@ -2306,6 +2306,7 @@ const UNIT_OVERRIDES: &[Field] = &[
     text("second_moment_of_area", "Second moment of area").help("Shows and takes second moment of area values in this unit.").hint("m⁴ in SI"),
     text("warping_constant", "Warping constant").help("Shows and takes warping constant values in this unit.").hint("m⁶ in SI"),
     text("inverse_length", "Inverse length").help("Shows and takes inverse length values in this unit.").hint("1/m in SI"),
+    text("number_density", "Number density").help("Shows and takes number density values in this unit.").hint("1/m³ in SI"),
     text("mass", "Mass").help("Shows and takes mass values in this unit.").hint("kg in SI"),
     text("rotary_inertia", "Rotary inertia").help("Shows and takes rotary inertia values in this unit.").hint("kg·m² in SI"),
     text("density", "Density").help("Shows and takes density values in this unit.").hint("kg/m³ in SI"),
@@ -4414,6 +4415,40 @@ pub const SOLVE_CHARGED_PARTICLES: &[Field] = &[
     int("path_points", "Path points", 0, 1000).help("Most points of each path that the reply gives; none at 0.").def("0"),
     MAX_DOFS,
     MAX_FACTOR,
+    THREADS,
+];
+pub const SOLVE_VLASOV: &[Field] = &[
+    rows(
+        "beams",
+        "Electrons",
+        &[
+            above_zero("density", "Density", D::Of(Quantity::NumberDensity)).help("Electrons in a volume.").req(),
+            above_zero("thermal_voltage", "Thermal voltage", D::Of(Quantity::ElectricPotential))
+                .help("The temperature as kT/e: 2 V for 2 eV, or 23 200 K.")
+                .req(),
+            num("velocity", "Velocity", D::Velocity).help("The mean velocity.").def("0"),
+        ],
+    )
+    .help("The electrons at the start: beams that each have a Maxwellian spread of velocities. The ions stand still.")
+    .req(),
+    above_zero("wavelength", "Wavelength", D::Length).help("Of the disturbance, and the length of the periodic plasma.").req(),
+    above_zero("amplitude", "Amplitude", D::None).help("The disturbance's share of the density, below 1.").def("0.01"),
+    above_zero("duration", "Duration", D::Time).help("The time to follow the wave for.").req(),
+    vector("fit", "Measure between", D::Time, &["from", "to"])
+        .help("The times that the growth rate and the frequency are measured between: the straight part of the history.")
+        .hint("the whole run"),
+    vector("velocities", "Velocities", D::Velocity, &["least", "largest"])
+        .help("The velocities of the grid, where no electrons may reach the ends.")
+        .hint("well past the beams"),
+    int("space_cells", "Cells along the wave", 32, 4096).help("Cells of the grid in one wavelength.").def("32"),
+    int("velocity_cells", "Velocity cells", 32, 4096)
+        .help("Cells of the grid over the velocities, each no larger than the coldest beam's thermal speed.")
+        .def("128"),
+    int("steps_per_period", "Steps per plasma period", 10, 10_000).help("Time steps in one period of the plasma's oscillation.").def("64"),
+    int("history_points", "History points", 2, 10_000).help("Most times of the wave that the reply gives.").def("100"),
+    int("phase_space", "Phase-space points", 0, 256)
+        .help("Most points each way of the final density over position and velocity in the reply; none at 0.")
+        .def("0"),
     THREADS,
 ];
 pub const SOLVE_HARMONIC: &[Field] = &[

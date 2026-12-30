@@ -55,6 +55,7 @@ quantities! {
     SecondMomentOfArea = "second_moment_of_area", d(4, 0, 0, 0), "m⁴";
     WarpingConstant = "warping_constant", d(6, 0, 0, 0), "m⁶";
     InverseLength = "inverse_length", d(-1, 0, 0, 0), "1/m";
+    NumberDensity = "number_density", d(-3, 0, 0, 0), "1/m³";
     Mass = "mass", d(0, 1, 0, 0), "kg";
     RotaryInertia = "rotary_inertia", d(2, 1, 0, 0), "kg·m²";
     Density = "density", d(-3, 1, 0, 0), "kg/m³";

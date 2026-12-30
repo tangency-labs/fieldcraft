@@ -60,6 +60,7 @@ pub mod sparse;
 pub mod system;
 mod tem;
 pub mod tie;
+pub mod vlasov;
 
 pub use analysis::{
     ElementStress, FrequencyOptions, FrequencyResult, Location, MassKind, Mode, PointResult, StaticResult, Stats, StepResult, solve_frequency,
