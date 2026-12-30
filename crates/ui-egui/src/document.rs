@@ -346,6 +346,7 @@ impl PickState {
             hover_generation,
             // Keyed by the model revision they were built at.
             index: _,
+            caps,
             names: _,
             selected_overlay: _,
             form_filter: _,
@@ -367,6 +368,8 @@ impl PickState {
         *dragging = None;
         *form_hover = false;
         *hover_key = None;
+        // Cut for the other document's scene.
+        *caps = Default::default();
     }
 }
 

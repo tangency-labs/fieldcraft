@@ -439,6 +439,10 @@ pub struct PickState {
     hover_generation: u64,
     /// The geometry tags behind the drawn mesh and the model revision they were read at.
     index: (Option<u64>, Arc<selection::Index>),
+    /// A section view's caps the picker hits, and the scene key and mesh switch they were cut
+    /// for: every hover over a cut model picks, and cutting the whole mesh again each time took
+    /// 0.4 s at a million unknowns.
+    caps: (Option<(u64, bool)>, Arc<Vec<fieldcraft_render::section::CapTri>>),
     /// The names of the drawn geometry surfaces, in the order they were added to the display.
     names: Vec<selection::BodyNames>,
     /// The selection's highlight and what it was built for (kept while only the hover changes).
@@ -2978,16 +2982,23 @@ impl ModelApp {
         let mesh_faces = show_mesh && display.covers_geometry();
         // A section view's caps, where the drawn mesh is cut (#1591); a wireframe body's are not
         // drawn outside a results plot, as its faces.
-        let caps = match (&self.session.section, show_mesh) {
-            (Some(plane), true) => {
-                let mut skipped = self.session.hidden_elements();
-                if plot.is_none() {
-                    skipped.extend(self.session.wire_elements());
+        // The scene key holds everything the caps depend on: the model revision (hidden and
+        // wireframe bodies), the section plane and the results plot whose shape is drawn.
+        let caps_key = (self.scene_key(), show_mesh);
+        if self.pick.caps.0 != Some(caps_key) {
+            let caps = match (&self.session.section, show_mesh) {
+                (Some(plane), true) => {
+                    let mut skipped = self.session.hidden_elements();
+                    if plot.is_none() {
+                        skipped.extend(self.session.wire_elements());
+                    }
+                    fieldcraft_render::section::mesh_caps(&self.session.model, &|l| display.node_position(l), &skipped, plane)
                 }
-                fieldcraft_render::section::mesh_caps(&self.session.model, &|l| display.node_position(l), &skipped, plane)
-            }
-            _ => Vec::new(),
-        };
+                _ => Vec::new(),
+            };
+            self.pick.caps = (Some(caps_key), Arc::new(caps));
+        }
+        let caps = self.pick.caps.1.clone();
         let picker = selection::Picker {
             display,
             names: &self.pick.names,
@@ -7155,6 +7166,35 @@ mod tests {
         app.ui.show_mesh = false;
         let off = app.surface_point(rect.center());
         assert!(off.is_some_and(|p| p.dist(on) < 1e-9), "{on:?} -> {off:?}");
+    }
+
+    /// A section view's caps are cut once per scene, not on every pick: hovering over a cut model
+    /// picks on each pointer move. Moving the plane, or hiding the mesh, cuts them again, and the
+    /// point under the cursor is the one a fresh cut gives.
+    #[test]
+    fn a_section_view_cuts_its_caps_once_per_scene() {
+        let mut app = solved_app();
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        app.viewport.rect = Some(rect);
+        app.set_view(StandardView::Iso);
+        app.fit_view();
+        app.run("view.section", json!({"plane": "x"})).unwrap();
+        let first = app.with_picker(|p| p.caps.as_ptr());
+        let on = app.surface_point(rect.center());
+        assert!(on.is_some() && app.with_picker(|p| p.caps.as_ptr()) == first, "the second pick reuses the caps");
+        let n = app.with_picker(|p| p.caps.len());
+        assert!(n > 0, "the cut has caps");
+        // Moved: cut again, and the same point as a session that never cached.
+        app.run("view.section", json!({"plane": "x", "at": 30})).unwrap();
+        let moved = app.surface_point(rect.center());
+        let mut fresh = solved_app();
+        fresh.viewport.rect = Some(rect);
+        fresh.set_view(StandardView::Iso);
+        fresh.fit_view();
+        fresh.run("view.section", json!({"plane": "x", "at": 30})).unwrap();
+        assert_eq!(moved.map(|p| [p.x, p.y, p.z]), fresh.surface_point(rect.center()).map(|p| [p.x, p.y, p.z]));
+        app.ui.show_mesh = false;
+        assert_eq!(app.with_picker(|p| p.caps.len()), 0, "no caps without the mesh drawn");
     }
 
     /// Looking into a cut, the point under the cursor is on the cap that closes it, not on the
