@@ -577,6 +577,9 @@ fn check_expressible(model: &Model) -> Result<()> {
         ));
     }
     for (name, m) in model.materials() {
+        if matches!(m.plastic, Some(Plastic::Concrete(_))) {
+            bad.insert(format!("material `{name}`: concrete that cracks and crushes (this writer writes metal plasticity only)"));
+        }
         if m.damage.is_some() || m.erosion.is_some() {
             bad.insert(format!(
                 "material `{name}`: damage and erosion (Abaqus/Explicit failure models; this writer writes Abaqus/Standard procedures so far)"
@@ -1496,6 +1499,8 @@ impl Deck {
     /// Von Mises plasticity (see the module documentation for the mapping).
     fn plastic(&mut self, p: &Plastic) -> Result<()> {
         match p {
+            // `check_expressible` names the material.
+            Plastic::Concrete(_) => return Err(Error::Unsupported { format: FORMAT, what: "concrete that cracks and crushes".into() }),
             Plastic::Bilinear { yield_stress, hardening_modulus, hardening } => {
                 if *hardening_modulus == 0.0 {
                     self.line("*PLASTIC");

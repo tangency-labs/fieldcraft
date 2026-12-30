@@ -16,6 +16,7 @@
 use fieldcraft_explicit::elements::{Motion, State, Workspace, internal_forces};
 use fieldcraft_explicit::system::System;
 use fieldcraft_explicit::{ExplicitResult, Failure, Limits, solve_explicit};
+use fieldcraft_fem::plasticity::PointState;
 use fieldcraft_model::*;
 
 /// A block [0, size] of `n` cells: one hex8 per cell, or six tet4 (Kuhn's split).
@@ -632,6 +633,66 @@ fn shear_fracture_fails_a_sheared_element() {
     let end = &d.state.elements[0];
     assert_eq!(end.failed, Some(Failure::Damage));
     assert!(before < 0.2 && end.point.plastic_strain > 0.2 * (1.0 - 1e-3), "{before} {}", end.point.plastic_strain);
+}
+
+/// Concrete in an element, cracked, closed and pressed at no strain across, bears what the material point of its size does;
+/// the cracks do not fail it. Its own tests hold the point against the published curves.
+#[test]
+fn an_element_of_concrete_follows_its_material_point() {
+    let (young, poisson, edge) = (3.0e10, 0.2, 0.05);
+    let concrete = Concrete {
+        tensile_strength: 3.0e6,
+        compressive_strength: 3.0e7,
+        compressive_yield: 1.5e7,
+        fracture_energy: 100.0,
+        crushing_energy: 1.5e4,
+        biaxial_ratio: 1.16,
+        dilatancy: 0.2,
+        tensile_damage: 0.4,
+        compressive_damage: 0.3,
+        tensile_damage_kept: 0.0,
+    };
+    let law = fieldcraft_fem::concrete::Concrete::from_model(&concrete).unwrap();
+    let material = Material { plastic: Some(Plastic::Concrete(concrete)), ..elastic(young, poisson, 2400.0) };
+    let mut m = block([1, 1, 1], [edge; 3], ElementKind::Hex8);
+    let mut step = ExplicitDynamic::new(1.0);
+    step.nonlinear_geometry = false;
+    define(&mut m, ElementKind::Hex8, material.clone(), step);
+    let mut d = Driver::new(&m);
+    let mut point = PointState { size: edge, ..PointState::new(0.0) };
+    let by = 1e-5;
+    let (mut most, mut cracked) = (0.0f64, 0.0f64);
+    let path = (1..=100).chain((-300..100).rev());
+    let mut before = 0;
+    for k in path {
+        let stress = d.go(|x| [x[0] * (1.0 + by * f64::from(k)), x[1], x[2]], 1e-6);
+        let e = by * f64::from(k - before);
+        before = k;
+        law.update(young / (2.0 * (1.0 + poisson)), young / (3.0 * (1.0 - 2.0 * poisson)), &mut point, &[e, 0.0, 0.0, 0.0, 0.0, 0.0], e);
+        for (is, want) in stress.iter().zip(&point.stress) {
+            assert!((is - want).abs() < 1e-6 * 3.0e6, "{k}: {stress:?} against {:?}", point.stress);
+        }
+        most = most.max(stress[0]);
+        cracked = cracked.max(d.state.elements[0].point.damage);
+        assert_eq!(d.state.elements[0].failed, None);
+    }
+    assert!(most > 2.5e6 && most < 3.5e6 && cracked > 0.5, "{most} {cracked}");
+    assert!(d.state.elements[0].point.stress[0] < -1.5e7, "{:?}", d.state.elements[0].point);
+
+    // A plane-stress plate of it is refused.
+    let mut m = Model::default();
+    for (label, x) in [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]].into_iter().enumerate() {
+        m.set_node(label as u32 + 1, x).unwrap();
+    }
+    m.set_element(1, ElementKind::Quad4, vec![1, 2, 3, 4]).unwrap();
+    m.add_set("all", Set { elements: vec![1], ..Set::default() }).unwrap();
+    m.add_material("Mat", material).unwrap();
+    let formulation = Formulation { integration: Integration::Reduced, ..Formulation::default() };
+    let kind = SectionKind::PlaneStress { thickness: 1.0 };
+    m.add_section("plate", Section { set: "all".into(), material: "Mat".into(), kind, formulation, reference_point: None }).unwrap();
+    m.add_step(Step::new("Dynamic", Procedure::ExplicitDynamic(ExplicitDynamic::new(1.0))), None).unwrap();
+    let e = solve_explicit(&m, None, &Limits::default()).unwrap_err().to_string();
+    assert!(e.contains("concrete `Mat`"), "{e}");
 }
 
 /// Inelastic models that cannot run are refused by name, never panics.

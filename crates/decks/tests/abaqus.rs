@@ -1104,6 +1104,20 @@ fn plasticity_is_written_and_failure_reported() {
         s.contains("*PLASTIC, HARDENING=JOHNSON COOK\n90.0, 292.0, 0.31, 1.09, 1356.0, 294.0\n*RATE DEPENDENT, TYPE=JOHNSON COOK\n0.025, 1.0\n*SPECIFIC HEAT\n383000000.0\n*INELASTIC HEAT FRACTION\n0.9\n"),
         "{s}"
     );
+    let concrete = Plastic::Concrete(fieldcraft_model::Concrete {
+        tensile_strength: 3.0,
+        compressive_strength: 30.0,
+        compressive_yield: 15.0,
+        fracture_energy: 0.1,
+        crushing_energy: 15.0,
+        biaxial_ratio: 1.16,
+        dilatancy: 0.2,
+        tensile_damage: 0.0,
+        compressive_damage: 0.0,
+        tensile_damage_kept: 0.0,
+    });
+    let Err(Error::Unsupported { what, .. }) = abaqus::write(&plastic_cantilever(concrete)) else { panic!("concrete is not written") };
+    assert!(what.contains("material `Steel`: concrete"), "{what}");
     let mut failing = plastic_cantilever(jc);
     let mut steel = failing.material("Steel").unwrap().clone();
     steel.damage = Some(Damage::JohnsonCook { d1: 0.54, d2: 4.89, d3: -3.03, d4: 0.014, d5: 1.12 });

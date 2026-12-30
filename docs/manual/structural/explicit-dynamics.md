@@ -69,7 +69,7 @@ Command `solve.explicit`:
 Material options (`model.material.create`): a `density` is required; `plastic` (bilinear
 isotropic or kinematic, `table`, `johnson_cook` with `a`, `b`, `n`, `c`, `m`,
 `reference_strain_rate`, `room_temperature`, `melt_temperature`, `specific_heat`,
-`taylor_quinney` (default 0.9)); `damage: {"type": "johnson_cook", "d1", "d2", "d3", "d4", "d5"}` or
+`taylor_quinney` (default 0.9), or `concrete` with the fields in [Materials](materials.md#concrete)); `damage: {"type": "johnson_cook", "d1", "d2", "d3", "d4", "d5"}` or
 `{"type": "lemaitre", "strength", "exponent", "threshold", "critical"}` or
 `{"type": "fracture_table", "points": [{"triaxiality", "strain"}, …], "cutoff", "shear": {"points": [{"ratio", "strain"}, …],
 "pressure_factor"}}`; `fracture_energy`;
@@ -278,6 +278,9 @@ D = 2 ([Materials](materials.md#fracture-energy)).
 **Lemaitre damage** (Lemaitre 1985) lowers the stress and the stiffness by 1 − D as it grows, and the point has failed at
 its critical damage ([Materials](materials.md#lemaitre-damage)).
 
+**Concrete** (Lubliner et al. 1989; Lee & Fenves 1998) cracks and crushes by two softening curves that keep the energy of a
+crack at every element size, and carries again when its cracks close ([Materials](materials.md#concrete)).
+
 **Erosion** (Johnson & Stryk 1987; Belytschko & Lin 1987). An element whose material point fails
 (damage 1, 2 with a fracture energy, or Lemaitre's critical damage) or reaches its material's `erosion.plastic_strain` is removed: it carries no stress
 from then on, its nodes keep their mass and momentum, its internal energy at that moment is
@@ -371,7 +374,7 @@ The reply of `solve.explicit`:
 | `initial_increment` | The first increment (the scale times the smallest critical increment) |
 | `controlling_elements` | Up to ten elements with the smallest critical increments, at rest and before the scale |
 | `total_mass` | Model mass (point masses with their mean over the three directions) |
-| `energy` | `kinetic`, `internal`, `hourglass`, `viscous`, `external`, `constraint`, `contact`, `added_kinetic`, `friction`, `plastic`, `eroded`, `balance` |
+| `energy` | `kinetic`, `internal`, `hourglass`, `viscous`, `external`, `constraint`, `contact`, `added_kinetic`, `friction`, `plastic` (signed: concrete that widens against pressure takes from it), `eroded`, `balance` |
 | `energy_balance` | The balance relative to the largest energy |
 | `frames`, `history_samples` | Counts of field frames and history samples |
 | `eroded` | Per eroded element: `label`, `time`, `failure` (damage or plastic strain), `internal_energy` |
@@ -486,6 +489,7 @@ Tests in `crates/explicit/tests/`:
 | `large_deformation.rs::a_crack_takes_the_same_energy_in_small_and_large_elements` | cubes of three sizes take G_f per section after D = 1 | 1 % |
 | `large_deformation.rs::a_fracture_table_fails_an_element_at_its_triaxiality` | failure at the table's strain at triaxiality 0, none below the cut-off | one increment |
 | `large_deformation.rs::shear_fracture_fails_a_sheared_element` | failure at the shear table's strain at θ = √3 | one increment |
+| `large_deformation.rs::an_element_of_concrete_follows_its_material_point` | cracked, closed and pressed, the stress of the material point; plane stress refused | 10⁻⁶ f_t |
 | `large_deformation.rs::lemaitres_damage_softens_an_element_until_it_breaks` | (1 − D) σ_y at no pressure, failure at D_c, no stress after | 10⁻⁵ |
 | `large_deformation.rs::damage_fails_an_element_at_its_fracture_strain` | failure at ε_p = D1, no stress after | 10⁻¹² |
 | `hyperelastic.rs::hyperelastic_uniaxial_strain_matches_the_material_point` | three laws, hex8 and tet4, λ = 1.5 | 1 % |

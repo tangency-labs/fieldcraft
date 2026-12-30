@@ -32,7 +32,8 @@ pub struct Energies {
     /// Friction dissipation, in contact and on rigid walls (part of `contact` and of
     /// `constraint`).
     pub friction: f64,
-    /// Plastic work: the part of `internal` dissipated by plastic flow.
+    /// Plastic work: the part of `internal` done on plastic flow. Signed: it can fall, and be below 0, in concrete that widens
+    /// against pressure.
     pub plastic: f64,
     /// Internal energy of the eroded elements when they eroded (part of `internal`).
     pub eroded: f64,

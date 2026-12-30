@@ -156,7 +156,7 @@ pub struct ElementState {
     pub thickness: f64,
     /// Work of the stress on the element (its internal energy, hourglass apart).
     pub energy: f64,
-    /// Plastic work on the element.
+    /// Plastic work on the element (signed: concrete that widens against pressure counts below 0).
     pub plastic_work: f64,
     pub failed: Option<Failure>,
     /// Whether its material follows a temperature (Johnson–Cook): the others have none to

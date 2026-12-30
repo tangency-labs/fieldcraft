@@ -390,6 +390,97 @@ pub enum Plastic {
         #[serde(default = "default_taylor_quinney")]
         taylor_quinney: f64,
     },
+    /// Concrete, mortar or rock that cracks in tension and crushes in compression, in explicit dynamics.
+    Concrete(Concrete),
+}
+
+/// The plastic-damage model of concrete of J. Lubliner et al. (Int. J. Solids Struct. 25(3):299–326, 1989) in the form of
+/// J. Lee, G. L. Fenves (J. Eng. Mech. 124(8):892–900, 1998): the equations are in `fieldcraft_fem::concrete`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Concrete {
+    /// f_t.
+    pub tensile_strength: f64,
+    /// f_c, the peak in uniaxial compression.
+    pub compressive_strength: f64,
+    /// f_c0, where uniaxial compression leaves the straight line.
+    pub compressive_yield: f64,
+    /// G_t, the energy a crack takes per area.
+    pub fracture_energy: f64,
+    /// G_c, the energy a crushed band takes per area.
+    pub crushing_energy: f64,
+    /// The strength under two equal compressions over that under one: 1.16 (H. Kupfer, H. K. Hilsdorf, H. Rüsch, ACI J.
+    /// 66(8):656–666, 1969).
+    #[serde(default = "default_biaxial_ratio")]
+    pub biaxial_ratio: f64,
+    /// α_p, how much the concrete swells as it flows: 0.2 to 0.3 (Lee and Fenves).
+    #[serde(default = "default_dilatancy")]
+    pub dilatancy: f64,
+    /// The share of the stiffness that is lost when the tensile strength has fallen by half.
+    #[serde(default)]
+    pub tensile_damage: f64,
+    /// The share of the stiffness that is lost at the peak in compression.
+    #[serde(default)]
+    pub compressive_damage: f64,
+    /// s₀, the share of the damage in tension that stays when the cracks close.
+    #[serde(default)]
+    pub tensile_damage_kept: f64,
+}
+
+impl Concrete {
+    /// The compressive damage has to stay below this: beyond it the concrete between the cracks would grow stronger without
+    /// end. It is 1 − x at the peak of f_c0 [(1 + a) x − a x²].
+    pub fn most_compressive_damage(&self) -> f64 {
+        let ratio = self.compressive_strength / self.compressive_yield;
+        let a = 2.0 * ratio - 1.0 + 2.0 * (ratio * (ratio - 1.0)).max(0.0).sqrt();
+        1.0 - (1.0 + a) / (2.0 * a)
+    }
+
+    fn validate(&self) -> Result<()> {
+        positive("tensile strength", self.tensile_strength)?;
+        positive("compressive strength", self.compressive_strength)?;
+        positive("compressive yield stress", self.compressive_yield)?;
+        positive("fracture energy", self.fracture_energy)?;
+        positive("crushing energy", self.crushing_energy)?;
+        let wrong = |why: String| Err(Error::Invalid(why));
+        if self.compressive_yield > self.compressive_strength {
+            return wrong(format!(
+                "the compressive yield stress {} is above the compressive strength {}",
+                self.compressive_yield, self.compressive_strength
+            ));
+        }
+        if self.tensile_strength > self.compressive_yield {
+            return wrong(format!("the tensile strength {} is above the compressive yield stress {}", self.tensile_strength, self.compressive_yield));
+        }
+        if !(1.0..=2.0).contains(&self.biaxial_ratio) {
+            return wrong(format!("the biaxial strength is 1 to 2 times the uniaxial one, got {}", self.biaxial_ratio));
+        }
+        if !(self.dilatancy > 0.0 && self.dilatancy <= 0.5) {
+            return wrong(format!("the dilatancy is above 0 and up to 0.5, got {}", self.dilatancy));
+        }
+        if !(0.0..=0.5).contains(&self.tensile_damage) {
+            return wrong(format!("the damage at half the tensile strength is 0 to 0.5, got {}", self.tensile_damage));
+        }
+        let most = self.most_compressive_damage();
+        if !(self.compressive_damage == 0.0 || self.compressive_damage > 0.0 && self.compressive_damage < most) {
+            return wrong(format!(
+                "the damage at the compressive peak is 0 or more and below {most:.3} for these strengths, got {}",
+                self.compressive_damage
+            ));
+        }
+        if !(0.0..=1.0).contains(&self.tensile_damage_kept) {
+            return wrong(format!("the share of the damage that closed cracks keep is 0 to 1, got {}", self.tensile_damage_kept));
+        }
+        Ok(())
+    }
+}
+
+fn default_biaxial_ratio() -> f64 {
+    1.16
+}
+
+fn default_dilatancy() -> f64 {
+    0.2
 }
 
 fn one() -> f64 {
@@ -407,6 +498,7 @@ impl Plastic {
             Plastic::Bilinear { .. } => "bilinear plasticity",
             Plastic::Table { .. } => "tabulated plasticity",
             Plastic::JohnsonCook { .. } => "Johnson–Cook plasticity",
+            Plastic::Concrete(_) => "concrete plasticity",
         }
     }
 
@@ -417,11 +509,13 @@ impl Plastic {
             Plastic::Bilinear { yield_stress, .. } => *yield_stress,
             Plastic::Table { points } => points.first().map_or(0.0, |p| p.stress),
             Plastic::JohnsonCook { a, .. } => *a,
+            Plastic::Concrete(c) => c.compressive_yield,
         }
     }
 
     pub fn validate(&self) -> Result<()> {
         match self {
+            Plastic::Concrete(c) => c.validate()?,
             Plastic::Bilinear { yield_stress, hardening_modulus, .. } => {
                 positive("yield stress", *yield_stress)?;
                 nonnegative("hardening modulus", *hardening_modulus)?;
@@ -654,6 +748,7 @@ impl RateDependence {
             Some(Plastic::JohnsonCook { .. }) => Err(Error::Invalid(
                 "Johnson–Cook plasticity has its own strain-rate term (C); a rate dependence is for bilinear and tabulated plasticity: remove one of them".into(),
             )),
+            Some(Plastic::Concrete(_)) => Err(Error::Invalid("the rate dependence of concrete is not supported yet: remove one of them".into())),
             None => Err(Error::Invalid("a rate dependence needs bilinear or tabulated plasticity: remove the rate dependence first".into())),
         }
     }
@@ -1003,6 +1098,9 @@ impl Material {
         if let Some(r) = &self.rate_dependence {
             r.validate(self.plastic.as_ref())?;
         }
+        if self.damage.is_some() && matches!(self.plastic, Some(Plastic::Concrete(_))) {
+            return Err(Error::Invalid("concrete has a damage of its own, by its fracture and crushing energies: remove the other damage".into()));
+        }
         if let Some(Damage::JohnsonCook { d1, d2, d3, d4, d5 }) = self.damage {
             for (what, v) in [("D1", d1), ("D2", d2), ("D3", d3), ("D4", d4), ("D5", d5)] {
                 finite(what, v)?;
@@ -1028,7 +1126,7 @@ impl Material {
                 return Err(Error::Invalid(format!("the critical damage is above 0 and up to {MAX_CRITICAL_DAMAGE}, got {critical}")));
             }
             match &self.plastic {
-                Some(Plastic::Bilinear { .. } | Plastic::Table { .. } | Plastic::JohnsonCook { .. }) => {}
+                Some(_) => {}
                 None => return Err(Error::Invalid("damage needs plasticity (it accumulates with the plastic strain)".into())),
             }
         }
@@ -1377,6 +1475,45 @@ mod tests {
         for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
             assert!(Material { fracture_energy: Some(bad), ..m.clone() }.validate().is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn concrete_has_limits() {
+        let text = r#"{"type":"concrete","tensile_strength":3e6,"compressive_strength":3e7,"compressive_yield":1.5e7,"fracture_energy":100,"crushing_energy":1.5e4}"#;
+        let read: Plastic = serde_json::from_str(text).unwrap();
+        let Plastic::Concrete(good) = read.clone() else { panic!("{read:?}") };
+        assert_eq!((good.biaxial_ratio, good.dilatancy, good.tensile_damage, good.tensile_damage_kept), (1.16, 0.2, 0.0, 0.0));
+        assert_eq!(serde_json::from_str::<Plastic>(&serde_json::to_string(&read).unwrap()).unwrap(), read);
+        assert!(serde_json::from_str::<Plastic>(&text.replace("crushing_energy", "crush")).is_err());
+        let with = |c| Material {
+            elastic: Some(Elastic::Isotropic { young: 3e10, poisson: 0.2 }),
+            plastic: Some(Plastic::Concrete(c)),
+            ..Material::default()
+        };
+        with(good).validate().unwrap();
+        // (1 + a)/2a with a = 3 + 2√2.
+        assert!((good.most_compressive_damage() - 0.414_213_562).abs() < 1e-8);
+        with(Concrete { compressive_damage: 0.41, tensile_damage: 0.5, tensile_damage_kept: 1.0, ..good }).validate().unwrap();
+        with(Concrete { compressive_yield: 3e7, ..good }).validate().unwrap();
+        for bad in [
+            Concrete { tensile_strength: 0.0, ..good },
+            Concrete { tensile_strength: 2e7, ..good },
+            Concrete { compressive_yield: 4e7, ..good },
+            Concrete { compressive_strength: f64::NAN, ..good },
+            Concrete { fracture_energy: -1.0, ..good },
+            Concrete { crushing_energy: f64::INFINITY, ..good },
+            Concrete { biaxial_ratio: 0.9, ..good },
+            Concrete { dilatancy: 0.0, ..good },
+            Concrete { tensile_damage: 0.6, ..good },
+            Concrete { compressive_damage: 0.42, ..good },
+            Concrete { compressive_damage: 0.1, compressive_yield: 3e7, ..good },
+            Concrete { tensile_damage_kept: 1.1, ..good },
+        ] {
+            assert!(with(bad).validate().is_err(), "{bad:?}");
+        }
+        let damaged = Damage::JohnsonCook { d1: 0.2, d2: 0.0, d3: 0.0, d4: 0.0, d5: 0.0 };
+        assert!(Material { damage: Some(damaged), ..with(good) }.validate().is_err());
+        assert!(Material { rate_dependence: Some(RateDependence { reference_strain_rate: 40.0, exponent: 5.0 }), ..with(good) }.validate().is_err());
     }
 
     #[test]

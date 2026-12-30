@@ -95,6 +95,14 @@ At least one of `conductivity`, `specific_heat`, `expansion` is required.
 | `room_temperature`, `melt_temperature` | finite, melt > room | — | the range of T* |
 | `specific_heat` | > 0 | none | with it, plastic work heats the material adiabatically; without it the temperature stays at room temperature |
 | `taylor_quinney` | 0 to 1 | 0.9 | the fraction χ of plastic work turned into heat |
+| `type` | `concrete` | — | cracks in tension and crushes in compression ([Concrete](#concrete)); explicit dynamics only |
+| `tensile_strength`, `compressive_strength`, `compressive_yield` | 0 < f_t ≤ f_c0 ≤ f_c | — | f_t, the peak f_c in compression, and f_c0 where the compressive curve leaves its straight line |
+| `fracture_energy`, `crushing_energy` | > 0 | — | G_t and G_c, energies per area of a crack and of a crushed band |
+| `biaxial_ratio` | 1 to 2 | 1.16 | the strength under two equal compressions over that under one |
+| `dilatancy` | above 0, up to 0.5 | 0.2 | α_p, how much it swells as it flows |
+| `tensile_damage` | 0 to 0.5 | 0 | the share of the stiffness lost when f_t has fallen by half |
+| `compressive_damage` | 0 to a limit below 0.5 that f_c/f_c0 sets | 0 | the share lost at f_c |
+| `tensile_damage_kept` | 0 to 1 | 0 | the share of the tensile damage that stays when cracks close |
 
 Plasticity needs isotropic elastic constants and cannot be combined with a hyperelastic option.
 
@@ -341,6 +349,47 @@ as above, then D from Y at its end.
 It acts in explicit dynamics, with bilinear, tabulated or Johnson–Cook plasticity; static steps leave it out with a warning,
 and the solver decks report it.
 
+### Concrete
+
+Concrete bears about ten times more in compression than in tension, and fails in both by losing its strength over a narrow
+band. `concrete` is the plastic-damage model of Lubliner, Oliver, Oller and Oñate (1989) in the form of Lee and Fenves (1998).
+The concrete between the cracks bears σ̄, and the element σ = (1 − D) σ̄.
+
+```text
+yield      [α I₁ + q̄ + β ⟨σ̂_max⟩]/(1 − α) = c̄_c,   α = (r − 1)/(2r − 1),   β = (c̄_c/c̄_t)(1 − α) − (1 + α)
+           σ̂_max = c̄_t, where that is less
+flow       Δε_p = λ (s̄/‖s̄‖ + α_p 1)
+tension    σ = f_t x,                      x = exp(−L f_t ε_t/G_t)
+crushing   σ = f_c0 [(1 + a) x − a x²],    x = exp(−L f_c0 (1 + a/2) ε_c/G_c),   (1 + a)²/4a = f_c/f_c0
+damage     1 − D = (1 − D_c)(1 − s D_t),   s = s₀ + (1 − s₀) r̂
+```
+
+I₁ is the sum of the principal effective stresses σ̂, q̄ their von Mises stress, r the `biaxial_ratio`, and c̄_t and c̄_c the two
+curves over their undamaged shares. ε_t and ε_c are the plastic strains in tension and in compression; an increment is shared
+between them by r̂ = Σ⟨σ̂⟩/Σ|σ̂|. 1 − D_t and 1 − D_c are powers of x, set by `tensile_damage` and `compressive_damage`. L is the
+size of the element, as in [Fracture energy](#fracture-energy).
+
+- **Tension from all sides.** No principal stress passes the tensile strength (Rankine's criterion, beside the surface as in
+  Feenstra and de Borst 1996). Without that, concrete crushed to less than about its tensile strength would bear any pull from
+  all sides. In uniaxial tension the two are the same.
+- **Cracks close.** Under compression r̂ falls to 0 and the tensile damage no longer counts, except the share s₀ kept.
+- **Energy.** A crack takes G_t per area at every element size (Bažant and Oh 1983), and with `tensile_damage` a small part of
+  the elastic energy besides.
+- **Element size.** Keep L well below E G_t/f_t²: in a larger element the strength falls faster than it unloads, and it breaks
+  at once. For E = 30 GPa, f_t = 3 MPa and G_t = 100 N/m that is 0.33 m.
+- **Compression.** The whole curve after f_c0 is spread by L, also its rise to the peak. In a specimen that crushes evenly the
+  strain at the peak therefore depends on the element size.
+- **From tests.** f_c and f_c0 from a cylinder, f_t from pulling or splitting one, G_t from a notched beam. r is 1.16 in the
+  tests of Kupfer, Hilsdorf and Rüsch (1969); Lee and Fenves give 0.2 to 0.3 for α_p.
+- **Plastic work.** The `plastic` energy is signed: concrete widens as it is sheared, and where pressure holds it in, that part
+  of the work is negative and can outweigh the rest.
+- **Erosion.** Cracked concrete still bears compression, so its damage never removes an element. Set an
+  `erosion.plastic_strain` to remove rubble.
+
+It acts in explicit dynamics, in solid, plane strain and axisymmetric elements. Plane stress, trusses, beams and shells refuse
+it, as do nonlinear static steps and the solver decks; linear steps take its elastic constants with a warning. It takes no
+other damage and no rate dependence.
+
 ### Hyperelasticity
 
 `fieldcraft_fem::constitutive` returns the Kirchhoff stress τ = Jσ and the spatial tangent c of
@@ -395,6 +444,7 @@ temperature at or below 0 K.
 | Plasticity | elastic constants only, with a warning | — | J2 with consistent tangent; refused: the Johnson–Cook rate term (C ≠ 0) | J2 radial return; trusses refused |
 | Rate dependence | — | — | warning, not applied | yes |
 | Johnson–Cook adiabatic heating | — | — | warning, not applied | yes |
+| Concrete | elastic constants only, with a warning | — | refused | solids, plane strain, axisymmetric |
 | Damage, erosion | warning, not applied | — | warning, not applied | yes |
 | Hyperelastic | the small-strain linear material | — | yes | yes, with nonlinear geometry and no thermal strain |
 
@@ -537,6 +587,12 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | Lemaitre damage: a perfectly plastic point pulled and sheared | theory: closed form | damage, stress, unloading slope | 10⁻⁸ | `lemaitres_damage_follows_its_closed_form` |
 | Lemaitre damage in an element until it breaks | theory: closed form | stress, plastic strain at failure | 10⁻⁵ | `lemaitres_damage_softens_an_element_until_it_breaks` |
 | Damage with constant fracture strain D1 | theory | fails as ε_p reaches D1, then no stress | exact | `damage_fails_an_element_at_its_fracture_strain` |
+| Concrete: a point pulled until it is cracked through, two sizes | theory: closed form | stress f_t e^(−L f_t ε_t/G_t); energy per area G_t and the part of the damage | 10⁻⁶; 1 % | `a_crack_follows_its_curve_and_takes_its_energy` |
+| Concrete: a point crushed past its peak | theory: closed form | the curve; f_c and the damage there | 10⁻⁶; 10⁻³ and 0.02 | `crushing_follows_its_curve` |
+| Concrete under two equal compressions and three equal tensions | theory: the yield surface | 1.16 f_c0; f_t | 1 %; 3 % | `stresses_from_several_sides` |
+| Concrete crushed to less than its tensile strength, then pulled from all sides | theory: Rankine's criterion | f_t, then nothing | 3 % | `crushed_concrete_has_its_tensile_strength_from_all_sides` |
+| Concrete whose cracks close | theory | stiffness E (1 − s₀ D_t) | 10⁻⁶ | `cracks_close` |
+| Concrete in an element, cracked, closed and pressed | consistency with the material point | stress; plane stress refused | 10⁻⁶ f_t | `an_element_of_concrete_follows_its_material_point` |
 | Johnson–Cook impact: heating, damage, erosion | consistency | eroded elements reported, energy balance < 2 %, bit-identical runs | as stated | `johnson_cook_impact_erodes_elements` |
 | Material point | theory | consistent tangents against central differences (finite and small strain, from a plastic history); bilinear, table and Johnson–Cook flow curves; heating and damage; hostile increments stay finite | round-off | `crates/fem/src/{plasticity,elastoplastic,constitutive}.rs` tests |
 | Orthotropic elasticity | theory | isotropic constants give the isotropic D; uniaxial response | round-off | `orthotropic_with_isotropic_constants_is_isotropic`, `orthotropic_uniaxial_response` |
@@ -547,6 +603,8 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 - Material axes are the global axes; there are no material orientations.
 - Plasticity is von Mises with isotropic, linear kinematic or Johnson–Cook hardening, on
   isotropic materials only; kinematic hardening is linear (Prager) and bilinear only.
+- Concrete does not depend on the rate, and its yield surface has no term of its own for high confinement. It is checked against
+  its equations, not yet against a measured structure. A cracked one-point element keeps its elastic hourglass stiffness.
 - The Johnson–Cook rate term is refused in nonlinear
   static steps, which leave a rate dependence out with a warning; damage, erosion and adiabatic heating act in explicit dynamics only.
 - No hyperelastic plasticity; no hyperelastic thermal strain in explicit dynamics.
@@ -569,6 +627,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | `crates/engine/src/cmd/define.rs` | `model.material.create/edit/delete`, `model.material.plasticity`, `model.material.damage`, `model.material.pvt`, `model.material.specific_volume` |
 | `crates/fem/src/material.rs` | `elasticity` (isotropic, orthotropic), `von_mises`, `principal` |
 | `crates/fem/src/plasticity.rs` | `J2::from_model`, `J2::radial_return`, `J2::update`, `J2::tangent`, Johnson–Cook flow and damage |
+| `crates/fem/src/concrete.rs` | the concrete point: yield surface, return, curves, damage |
 | `crates/fem/src/elastoplastic.rs` | finite- and small-strain J2 material points with consistent tangents |
 | `crates/fem/src/constitutive.rs` | `MaterialModel`: St Venant–Kirchhoff, neo-Hookean, polynomial (Mooney–Rivlin, Yeoh), J2 |
 | `crates/solver/src/system.rs` | `inelastic_warnings`; materials resolved per section |
@@ -586,6 +645,10 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 - Y. Bao, T. Wierzbicki. *On the cut-off value of negative triaxiality for fracture.* Eng. Fract. Mech. 72(7):1049–1069, 2005.
 - A. Hillerborg, M. Modéer, P.-E. Petersson. *Analysis of crack formation and crack growth in concrete by means of fracture mechanics and finite elements.* Cem. Concr. Res. 6(6):773–781, 1976.
 - Z. P. Bažant, B. H. Oh. *Crack band theory for fracture of concrete.* Mater. Struct. 16:155–177, 1983.
+- J. Lubliner, J. Oliver, S. Oller, E. Oñate. *A plastic-damage model for concrete.* Int. J. Solids Struct. 25(3):299–326, 1989.
+- J. Lee, G. L. Fenves. *Plastic-damage model for cyclic loading of concrete structures.* J. Eng. Mech. 124(8):892–900, 1998.
+- P. H. Feenstra, R. de Borst. *A composite plasticity model for concrete.* Int. J. Solids Struct. 33(5):707–730, 1996.
+- H. Kupfer, H. K. Hilsdorf, H. Rüsch. *Behavior of concrete under biaxial stresses.* ACI J. 66(8):656–666, 1969.
 - J. Lemaitre. *A continuous damage mechanics model for ductile fracture.* J. Eng. Mater. Technol. 107(1):83–89, 1985.
 - J. Lemaitre, R. Desmorat. *Engineering Damage Mechanics.* Springer, 2005.
 - P. Perzyna. *Fundamental problems in viscoplasticity.* Adv. Appl. Mech. 9:243–377, 1966.

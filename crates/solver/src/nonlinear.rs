@@ -1595,6 +1595,9 @@ fn plasticity(model: &Model, step: &Step, warnings: &mut Vec<String>) -> Result<
         .collect();
     for name in used {
         let Some(m) = model.material(name) else { continue };
+        if let Some(Plastic::Concrete(_)) = &m.plastic {
+            return Err(at(format!("the cracking and crushing of concrete `{name}`: use explicit dynamics, or remove its plasticity")));
+        }
         if let Some(Plastic::JohnsonCook { c, specific_heat, .. }) = &m.plastic {
             if *c != 0.0 {
                 return Err(at(format!(

@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use fieldcraft_model::{
-    BeamTheory, Elastic, ElementKind, Hyperelastic, Integration, Load, Model, Resolved, SectionKind, Step, Target, centrifugal_acceleration,
+    BeamTheory, Elastic, ElementKind, Hyperelastic, Integration, Load, Model, Plastic, Resolved, SectionKind, Step, Target, centrifugal_acceleration,
     step_temperatures,
 };
 
@@ -782,6 +782,8 @@ impl Mesh {
             }
             let d = elasticity(elastic).map_err(|e| Error::Invalid(format!("material `{}`: {e}", section.material)))?;
             let plastic = match &material.plastic {
+                // Elastic in a linear step; a nonlinear one refuses it.
+                Some(Plastic::Concrete(_)) => None,
                 Some(p) => Some(Arc::new(
                     J2::from_model(elastic, Some(p), material.damage.as_ref())
                         .map_err(|e| Error::Invalid(format!("material `{}`: {e}", section.material)))?,
@@ -1546,8 +1548,10 @@ pub fn inelastic_warnings(model: &Model) -> Vec<String> {
     used.into_iter()
         .filter(|name| model.material(name).is_some_and(|m| m.plastic.is_some() || m.damage.is_some() || m.erosion.is_some()))
         .map(|name| {
+            let concrete = model.material(name).is_some_and(|m| matches!(m.plastic, Some(Plastic::Concrete(_))));
+            let acts = if concrete { "explicit dynamics" } else { "nonlinear static steps and explicit dynamics" };
             format!(
-                "material `{name}`: the linear solver uses its elastic constants only (its plasticity acts in nonlinear static steps and explicit dynamics, its damage and erosion in explicit dynamics)"
+                "material `{name}`: the linear solver uses its elastic constants only (its plasticity acts in {acts}, its damage and erosion in explicit dynamics)"
             )
         })
         .collect()

@@ -70,6 +70,7 @@
 
 use fieldcraft_model::{Damage, Elastic, Hardening, Plastic};
 
+use crate::concrete::Concrete;
 use crate::material::{principal, von_mises};
 use crate::{Error, Result};
 
@@ -151,6 +152,8 @@ pub struct J2 {
     /// The rate dependence of a flow stress that has none of its own ([`J2::with_overstress`]).
     pub overstress: Option<Overstress>,
     pub damage: Option<PointDamage>,
+    /// Concrete that cracks and crushes, in place of a flow stress and a damage ([`J2::with_concrete`]).
+    pub concrete: Option<Concrete>,
     /// G_f: a point softens after its damage has reached 1 ([`J2::with_fracture_energy`]).
     pub fracture_energy: Option<f64>,
     /// χ / c_p: the temperature rise per plastic work per mass (0 without heating).
@@ -165,7 +168,8 @@ pub struct PointState {
     pub plastic_strain: f64,
     pub temperature: f64,
     pub damage: f64,
-    /// The sums of a fracture strain table and of shear fracture beside it, whose larger one is the damage.
+    /// The sums of a fracture strain table and of shear fracture beside it, whose larger one is the damage;
+    /// or concrete's plastic strains in tension and in compression.
     pub sums: [f64; 2],
     /// The size of the element the point stands for, which a crack's opening is spread over ([`J2::fracture_energy`]).
     pub size: f64,
@@ -199,7 +203,7 @@ pub struct Return {
 pub struct Increment {
     /// The equivalent plastic strain increment.
     pub plastic_strain: f64,
-    /// Plastic work per volume, q Δε_p.
+    /// Plastic work per volume, σ : Δε_p (q Δε_p for a metal). Signed: below 0 where a material widens against pressure.
     pub plastic_work: f64,
 }
 
@@ -315,27 +319,33 @@ impl J2 {
         let Elastic::Isotropic { young, poisson } = *elastic else {
             return Err(Error::NotSupported("plasticity of an orthotropic material".into()));
         };
+        if let Some(Plastic::Concrete(_)) = plastic {
+            return Err(Error::NotSupported("concrete outside explicit dynamics".into()));
+        }
         let shear = young / (2.0 * (1.0 + poisson));
         let bulk = young / (3.0 * (1.0 - 2.0 * poisson));
         let mut heating = 0.0;
-        let flow = plastic.map(|p| match p {
-            Plastic::Bilinear { yield_stress, hardening_modulus, hardening } => {
-                Flow::Linear { y0: *yield_stress, h: *hardening_modulus, kinematic: *hardening == Hardening::Kinematic }
-            }
-            Plastic::Table { points } => Flow::Table(points.iter().map(|p| (p.strain, p.stress)).collect()),
-            Plastic::JohnsonCook { a, b, n, c, m, reference_strain_rate, room_temperature, melt_temperature, specific_heat, taylor_quinney } => {
-                heating = specific_heat.map_or(0.0, |cp| taylor_quinney / cp);
-                Flow::JohnsonCook {
-                    a: *a,
-                    b: *b,
-                    n: *n,
-                    c: *c,
-                    m: *m,
-                    rate0: *reference_strain_rate,
-                    room: *room_temperature,
-                    melt: *melt_temperature,
+        let flow = plastic.and_then(|p| {
+            Some(match p {
+                Plastic::Concrete(_) => return None,
+                Plastic::Bilinear { yield_stress, hardening_modulus, hardening } => {
+                    Flow::Linear { y0: *yield_stress, h: *hardening_modulus, kinematic: *hardening == Hardening::Kinematic }
                 }
-            }
+                Plastic::Table { points } => Flow::Table(points.iter().map(|p| (p.strain, p.stress)).collect()),
+                Plastic::JohnsonCook { a, b, n, c, m, reference_strain_rate, room_temperature, melt_temperature, specific_heat, taylor_quinney } => {
+                    heating = specific_heat.map_or(0.0, |cp| taylor_quinney / cp);
+                    Flow::JohnsonCook {
+                        a: *a,
+                        b: *b,
+                        n: *n,
+                        c: *c,
+                        m: *m,
+                        rate0: *reference_strain_rate,
+                        room: *room_temperature,
+                        melt: *melt_temperature,
+                    }
+                }
+            })
         });
         let damage = damage.map(|d| match d {
             Damage::JohnsonCook { d1, d2, d3, d4, d5 } => PointDamage::JohnsonCook([*d1, *d2, *d3, *d4, *d5]),
@@ -353,7 +363,7 @@ impl J2 {
         if !(shear > 0.0 && bulk > 0.0 && shear.is_finite() && bulk.is_finite()) {
             return Err(Error::Invalid(format!("E = {young}, ν = {poisson} are not a stable material")));
         }
-        Ok(J2 { shear, bulk, flow, overstress: None, damage, fracture_energy: None, heating })
+        Ok(J2 { shear, bulk, flow, overstress: None, damage, concrete: None, fracture_energy: None, heating })
     }
 
     /// The same material with a flow stress that rises with the plastic strain rate.
@@ -366,8 +376,17 @@ impl J2 {
         J2 { fracture_energy: energy, ..self }
     }
 
+    /// The same elastic constants of a concrete.
+    pub fn with_concrete(self, concrete: Concrete) -> J2 {
+        J2 { concrete: Some(concrete), ..self }
+    }
+
     /// The damage at which a point fails.
     pub fn critical_damage(&self) -> f64 {
+        if self.concrete.is_some() {
+            // Cracked concrete still bears compression.
+            return f64::INFINITY;
+        }
         match (&self.damage, self.fracture_energy) {
             (Some(PointDamage::Lemaitre { critical, .. }), _) => *critical,
             (Some(_), Some(_)) => 2.0,
@@ -414,6 +433,9 @@ impl J2 {
     /// `dev` (engineering shears; its trace is ignored) and the volumetric strain increment
     /// `vol`, at the current density `density` (for heating).
     pub fn update(&self, state: &mut PointState, dev: &[f64; 6], vol: f64, dt: f64, density: f64) -> Increment {
+        if let Some(c) = &self.concrete {
+            return c.update(self.shear, self.bulk, state, dev, vol);
+        }
         // The undamaged metal's stress, which the return works on.
         let whole = self.intact(state.damage);
         if !(whole > 0.0) {

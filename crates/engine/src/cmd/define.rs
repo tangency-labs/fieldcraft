@@ -254,7 +254,7 @@ pub const MATERIAL_FATIGUE: CommandSpec = CommandSpec {
 pub const MATERIAL_PLASTICITY: CommandSpec = CommandSpec {
     id: "model.material.plasticity",
     label: "Plasticity",
-    params: r#"{"name": "Steel", "plastic": {"type": "bilinear", "yield_stress": 250, "hardening_modulus": 1000, "hardening": "isotropic|kinematic"} | {"type": "table", "points": [{"strain": 0, "stress": 250}, {"strain": 0.1, "stress": 300}]} | {"type": "johnson_cook", "a": 792, "b": 510, "n": 0.26, "c": 0.014, "m": 1.03, "reference_strain_rate": 1, "room_temperature": 294, "melt_temperature": 1793, "specific_heat": 4.77e8, "taylor_quinney": 0.9} | null} — von Mises plasticity of an isotropic material (null removes it); explicit dynamics uses it, the linear solver the elastic constants alone"#,
+    params: r#"{"name": "Steel", "plastic": {"type": "bilinear", "yield_stress": 250, "hardening_modulus": 1000, "hardening": "isotropic|kinematic"} | {"type": "table", "points": [{"strain": 0, "stress": 250}, {"strain": 0.1, "stress": 300}]} | {"type": "johnson_cook", "a": 792, "b": 510, "n": 0.26, "c": 0.014, "m": 1.03, "reference_strain_rate": 1, "room_temperature": 294, "melt_temperature": 1793, "specific_heat": 4.77e8, "taylor_quinney": 0.9} | {"type": "concrete", "tensile_strength": 3, "compressive_strength": 30, "compressive_yield": 15, "fracture_energy": 0.1, "crushing_energy": 15, "biaxial_ratio": 1.16, "dilatancy": 0.2, "tensile_damage": 0, "compressive_damage": 0, "tensile_damage_kept": 0} | null} — von Mises plasticity of an isotropic material, or concrete that cracks and crushes (explicit dynamics only; its energies are per area of crack); null removes it. Explicit dynamics uses it, the linear solver the elastic constants alone"#,
     form: Some(super::forms::MATERIAL_PLASTICITY),
     kind: CommandKind::Model,
     requires: &[Requirement::Material],
@@ -1768,6 +1768,31 @@ pub(crate) mod tests {
             assert!(s.execute("model.material.plasticity", &bad).is_err(), "{bad}");
         }
         assert!(s.execute("model.material.damage", &json!({"name": "Steel"})).is_err());
+    }
+
+    #[test]
+    fn concrete_is_stored_in_the_units_typed() {
+        let mut s = Session::default();
+        defined_bar(&mut s);
+        let concrete = json!({"type": "concrete", "tensile_strength": 3, "compressive_strength": 30, "compressive_yield": 15, "fracture_energy": 0.1, "crushing_energy": 15});
+        s.execute("model.material.plasticity", &json!({"name": "Steel", "plastic": concrete})).unwrap();
+        let read = s.model.material("Steel").unwrap().plastic.clone();
+        let Some(fieldcraft_model::Plastic::Concrete(c)) = read else { panic!("{read:?}") };
+        for (is, want) in [
+            (c.tensile_strength, 3e6),
+            (c.compressive_strength, 3e7),
+            (c.compressive_yield, 1.5e7),
+            (c.fracture_energy, 100.0),
+            (c.crushing_energy, 1.5e4),
+        ] {
+            assert!((is / want - 1.0).abs() < 1e-12, "{is} against {want}");
+        }
+        assert_eq!((c.biaxial_ratio, c.dilatancy), (1.16, 0.2));
+        // It has a damage of its own.
+        let before = s.model.clone();
+        let damage = json!({"type": "johnson_cook", "d1": 0.3, "d2": 0, "d3": 0});
+        assert!(s.execute("model.material.damage", &json!({"name": "Steel", "damage": damage})).is_err());
+        assert_eq!(s.model, before);
     }
 
     #[test]

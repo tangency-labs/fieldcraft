@@ -210,8 +210,24 @@ const PLASTIC: Field = variants(
                 range("taylor_quinney", "Taylor–Quinney", D::None, 0.0, 1.0).help("Fraction of plastic work turned into heat, 0 to 1; usually 0.9.").def("0.9"),
             ],
         ),
+        variant(
+            "concrete",
+            "Concrete",
+            &[
+                above_zero("tensile_strength", "Tensile strength", D::Stress).help("The stress at which it cracks in tension. Ordinary concrete ≈ 2–4 MPa.").req(),
+                above_zero("compressive_strength", "Compressive strength", D::Stress).help("The peak stress of a slowly pressed cylinder. Ordinary concrete ≈ 20–50 MPa.").req(),
+                above_zero("compressive_yield", "Compressive yield stress", D::Stress).help("The compressive stress at which the curve leaves its straight line, often 0.4 to 0.5 of the strength.").req(),
+                above_zero("fracture_energy", "Fracture energy", D::Of(Quantity::ForcePerLength)).help("The energy a crack takes per area until it bears nothing. Ordinary concrete ≈ 70–150 N/m.").req(),
+                above_zero("crushing_energy", "Crushing energy", D::Of(Quantity::ForcePerLength)).help("The energy a crushed band takes per area, from the yield on; some hundred times the fracture energy. Fit it to the falling branch of a pressed cylinder.").req(),
+                range("biaxial_ratio", "Biaxial ratio", D::None, 1.0, 2.0).help("The strength pressed equally from two sides over the strength pressed from one.").def("1.16"),
+                above("dilatancy", "Dilatancy", D::None, 0.0, 0.5).help("How much it swells as it cracks and crushes; 0.2 to 0.3 for concrete.").def("0.2"),
+                range("tensile_damage", "Tensile damage", D::None, 0.0, 0.5).help("The share of the stiffness lost once the tensile strength has fallen by half. 0: it unloads with its first stiffness.").def("0"),
+                range("compressive_damage", "Compressive damage", D::None, 0.0, 0.5).help("The share of the stiffness lost at the compressive peak. The two compressive stresses set its limit, always below 0.5.").def("0"),
+                range("tensile_damage_kept", "Damage kept", D::None, 0.0, 1.0).help("The share of the tensile damage that stays when cracks close under compression. 0: closed cracks carry as if whole.").def("0"),
+            ],
+        ),
     ],
-).help("Permanent deformation once the stress passes the yield stress: bilinear, a table of points, or Johnson–Cook.");
+).help("Permanent deformation once the stress passes the yield stress: bilinear, a table of points, Johnson–Cook, or concrete that cracks and crushes.");
 
 const RATE_DEPENDENCE: Field = group(
     "rate_dependence",

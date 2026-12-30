@@ -101,6 +101,24 @@ impl Quantities for Material {
                 f(Q::Pressure, yield_stress);
                 f(Q::Pressure, hardening_modulus);
             }
+            Some(Plastic::Concrete(crate::Concrete {
+                tensile_strength,
+                compressive_strength,
+                compressive_yield,
+                fracture_energy,
+                crushing_energy,
+                biaxial_ratio: _,
+                dilatancy: _,
+                tensile_damage: _,
+                compressive_damage: _,
+                tensile_damage_kept: _,
+            })) => {
+                f(Q::Pressure, tensile_strength);
+                f(Q::Pressure, compressive_strength);
+                f(Q::Pressure, compressive_yield);
+                f(Q::ForcePerLength, fracture_energy);
+                f(Q::ForcePerLength, crushing_energy);
+            }
             Some(Plastic::Table { points }) => {
                 for HardeningPoint { strain: _, stress } in points {
                     f(Q::Pressure, stress);
