@@ -779,11 +779,39 @@ pub fn hex_mesh(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
             message![format!("{title}: ")].then(why.clone())
         }
         _ => {
+            // One plain sentence first, what stopped it and what to do, then each method's reason.
+            // Only where the reasons show it: a refused seed or a face given the wrong way is no
+            // shape the user should split, and keeps the reasons alone.
+            let texts: Vec<String> = reasons.iter().map(|(_, why)| why.to_string()).collect();
             let each = reasons.into_iter().map(|(method, why)| message![format!("{}: ", method.name())].then(why));
-            message!["no structured hex method fits this body ("].then(Message::join(each, "; ")).then(message![")"])
+            match fallback_headline(&texts) {
+                Some(headline) => message![format!(
+                    "no structured hex method fits this body: {headline}; split it into pieces that each run one way (geometry.partition) or mesh it with tetrahedra (details: "
+                )]
+                .then(Message::join(each, "; "))
+                .then(message![")"]),
+                None => message!["no structured hex method fits this body ("].then(Message::join(each, "; ")).then(message![")"]),
+            }
         }
     };
     Err(Error::Measured(crate::Kind::Unsupported, why))
+}
+
+/// What stopped every structured method, in words a user knows, from their reasons' texts, where
+/// they show it: faces across every direction a sweep could take (a cross hole, a branch, a slot
+/// across), or a cross-section whose meshing failed. `None` otherwise (a seed or a face held that
+/// no method can keep: the reasons say what to change).
+pub(crate) fn fallback_headline(reasons: &[String]) -> Option<&'static str> {
+    let any = |words: &[&str]| reasons.iter().any(|r| words.iter().any(|w| r.contains(w)));
+    if any(&["seed", "source", "target", "it takes no"]) {
+        None
+    } else if any(&["not parallel to the direction", "curved across the direction", "reached twice", "boundary loops", "more than one direction"]) {
+        Some("it has holes, branches or curved faces running in more than one direction")
+    } else if any(&["turned over", "meshing failed", "crosses itself"]) {
+        Some("meshing one of its cross-sections failed")
+    } else {
+        None
+    }
 }
 
 /// Refuse a mesh far beyond the element limit before any work: the solids' volume over the cube
@@ -1516,4 +1544,23 @@ fn mid_edge_nodes(
     }
     fieldcraft_model::check_coordinates(nodes.as_flattened())?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod headline_tests {
+    use super::fallback_headline;
+
+    /// The reasons of a cross-drilled shaft and of a pulley whose cross-section failed each give
+    /// their sentence; an odd shape, a refused seed or a face held wrongly give none.
+    #[test]
+    fn a_refusal_says_what_stopped_it() {
+        let cross = ["extrude: cylindrical face 4 is not parallel to the direction".to_string(), "sweep: linking face 0 has 3 boundary loops".into()];
+        assert!(fallback_headline(&cross).is_some_and(|h| h.contains("more than one direction")));
+        let pulley = ["extrude: meshing failed: a triangular shell element turned over".to_string()];
+        assert!(fallback_headline(&pulley).is_some_and(|h| h.contains("cross-sections failed")));
+        // Nothing shown: the reasons alone (an odd shape, a refused seed, a face held the wrong way).
+        assert_eq!(fallback_headline(&["mapped: not a logical cube".to_string()]), None);
+        assert_eq!(fallback_headline(&["extrude: the exact seeds on edges E1 and E3 cannot all hold".to_string()]), None);
+        assert_eq!(fallback_headline(&["extrude: the target is the source".to_string()]), None);
+    }
 }
