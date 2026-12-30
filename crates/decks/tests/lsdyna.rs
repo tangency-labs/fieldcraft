@@ -971,6 +971,15 @@ fn plasticity_is_written_as_plastic_materials() {
     };
     let Err(Error::Unsupported { what, .. }) = lsdyna::write(&with(foam, None)) else { panic!() };
     assert!(what.contains("crushable foam"), "{what}");
+    let porous = fieldcraft_model::Plastic::Gurson {
+        points: vec![fieldcraft_model::HardeningPoint { strain: 0.0, stress: 250.0 }],
+        initial_porosity: 0.05,
+        q1: 1.5,
+        q2: 1.0,
+        q3: None,
+    };
+    let Err(Error::Unsupported { what, .. }) = lsdyna::write(&with(porous, None)) else { panic!() };
+    assert!(what.contains("Gurson"), "{what}");
     let sheet = fieldcraft_model::Plastic::Hill {
         points: vec![fieldcraft_model::HardeningPoint { strain: 0.0, stress: 200.0 }],
         lankford: Some([1.8, 1.4, 2.2]),

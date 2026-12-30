@@ -175,6 +175,7 @@ impl MaterialModel {
             MaterialModel::Polynomial { name, .. } => name,
             MaterialModel::Plastic(j2) if j2.mohr().is_some() => "Mohr–Coulomb plastic",
             MaterialModel::Plastic(j2) if j2.foam().is_some() => "crushable foam",
+            MaterialModel::Plastic(j2) if j2.porous().is_some() => "Gurson plastic",
             MaterialModel::Plastic(j2) if j2.is_pressure_dependent() => "Drucker–Prager plastic",
             MaterialModel::Plastic(j2) if j2.hill().is_some() => "Hill plastic",
             MaterialModel::Plastic(j2) if j2.chaboche().is_some() => "Chaboche plastic",

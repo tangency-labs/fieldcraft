@@ -341,6 +341,77 @@ fn close(nonlinear_geometry: bool) -> NonlinearStatic {
     step
 }
 
+/// A porous metal bar (Gurson, q₁ = 1.5, q₂ = 1, q₃ = 2.25) of the matrix curve 250 + 700 ε̄ and first porosity `f0` pulled to the
+/// axial strain `target`, by the rate equations of uniaxial stress and Runge and Kutta's fourth-order steps in the plastic
+/// shear strain: q = 3p = τ on the surface, dεᵥ = (∂Φ/∂p)/(∂Φ/∂q) dε_q and (1 − f) σ_M dε̄ = q dε_q + p dεᵥ. Returns the
+/// stress (Kirchhoff's at finite strain, by which the surface grows with e^(εᵥ)), ε̄ and the sideways strain.
+fn porous_bar(f0: f64, target: f64, finite: bool) -> [f64; 3] {
+    let (q1, q3) = (1.5, 2.25);
+    let matrix = |e: f64| 250.0 + 700.0 * e;
+    let state = |v: f64, e: f64| {
+        let f = 1.0 - (1.0 - f0) * (-v).exp();
+        let volume = if finite { v.exp() } else { 1.0 };
+        let size = volume * matrix(e);
+        let (mut low, mut high) = (0.0, size);
+        for _ in 0..60 {
+            let t = 0.5 * (low + high) / size;
+            if t * t + 2.0 * q1 * f * (0.5 * t).cosh() - 1.0 - q3 * f * f < 0.0 { low = t * size } else { high = t * size }
+        }
+        (low, f, volume, size)
+    };
+    let rate = |v: f64, e: f64| {
+        let (t, f, volume, size) = state(v, e);
+        let swelling = 3.0 * q1 * f * (0.5 * t / size).sinh() / (2.0 * t / size);
+        (swelling, t * (1.0 + swelling / 3.0) / (volume * (1.0 - f) * matrix(e)))
+    };
+    let (mut shear, mut v, mut e, h) = (0.0, 0.0, 0.0, target / 1000.0);
+    let mut last = [0.0; 4];
+    loop {
+        let t = state(v, e).0;
+        let now = [shear + v / 3.0 + t / E, t, e, -0.5 * shear + v / 3.0 - NU * t / E];
+        if now[0] >= target {
+            let share = (target - last[0]) / (now[0] - last[0]);
+            return [1, 2, 3].map(|k| last[k] + share * (now[k] - last[k]));
+        }
+        last = now;
+        let a = rate(v, e);
+        let b = rate(v + 0.5 * h * a.0, e + 0.5 * h * a.1);
+        let c = rate(v + 0.5 * h * b.0, e + 0.5 * h * b.1);
+        let d = rate(v + h * c.0, e + h * c.1);
+        v += h / 6.0 * (a.0 + 2.0 * b.0 + 2.0 * c.0 + d.0);
+        e += h / 6.0 * (a.1 + 2.0 * b.1 + 2.0 * c.1 + d.1);
+        shear += h;
+    }
+}
+
+/// A porous metal bar pulled at small and at finite strain follows the rate equations: its stress, the plastic strain of the
+/// metal between the pores, and how much it narrows. The error is that of 40 increments.
+#[test]
+fn a_porous_bar_follows_its_rate_equations() {
+    for (kind, formulation, finite, f0, strain) in [
+        (ElementKind::Hex8, full(), true, 0.05, 0.2),
+        (ElementKind::Tet10, full(), true, 0.1, 0.1),
+        (ElementKind::Hex20, reduced(), false, 0.05, 0.1),
+    ] {
+        let points = [(0.0, 250.0), (1.0, 950.0)].map(|(strain, stress)| HardeningPoint { strain, stress });
+        let plastic = Plastic::Gurson { points: points.to_vec(), initial_porosity: f0, q1: 1.5, q2: 1.0, q3: None };
+        // The path is even in the logarithmic strain nearly enough: the pull itself is.
+        let step = NonlinearStatic { initial_increment: 0.025, max_increment: 0.025, ..close(finite) };
+        let moved = |e: f64| if finite { e.exp_m1() } else { e };
+        let r = solve(&cube(kind, formulation, step, plastic, moved(strain)));
+        let [stress, matrix, sideways] = porous_bar(f0, strain, finite);
+        let volume = if finite { (strain + 2.0 * sideways).exp() } else { 1.0 };
+        for e in &r.elements {
+            for (p, got) in e.points.iter().zip(&e.plastic_strain) {
+                assert!((p.stress[0] * volume / stress - 1.0).abs() < 1e-3, "{kind:?}: {} vs {stress}", p.stress[0] * volume);
+                assert!(p.stress[1..].iter().all(|s| s.abs() < 1e-5 * stress), "{kind:?}: {:?}", p.stress);
+                assert!((got / matrix - 1.0).abs() < 2e-3, "{kind:?}: {got} vs {matrix}");
+                assert!((p.strain[1] / sideways - 1.0).abs() < 2e-3, "{kind:?}: {} vs {sideways}", p.strain[1]);
+            }
+        }
+    }
+}
+
 /// A Mohr–Coulomb block pressed and pulled gives way at 2c cos φ/(1 ∓ sin φ), on an edge of the pyramid. The flow
 /// of its two planes is shared by the free sides, each of which takes ½ (1 + sin ψ)/(1 − sin ψ) of the axial
 /// plastic strain when pressed, and −½ (1 − sin ψ)/(1 + sin ψ) when pulled. Without friction it is Tresca's 2c.

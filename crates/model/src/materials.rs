@@ -495,6 +495,23 @@ pub enum Plastic {
         /// 1 to [`MAX_BACK_STRESSES`].
         back_stresses: Vec<BackStress>,
     },
+    /// A porous metal (A. L. Gurson, J. Eng. Mater. Technol. 99:2–15, 1977; V. Tvergaard, Int. J. Fract. 17:389–407,
+    /// 1981): its pores grow with the plastic volume strain and take its strength.
+    Gurson {
+        /// The yield stress of the metal between the pores against its plastic strain, never falling.
+        points: Vec<HardeningPoint>,
+        /// f₀, the share of the volume that is pores before any strain.
+        initial_porosity: f64,
+        /// Tvergaard's factor of the porosity; 1 is Gurson's own surface.
+        #[serde(default = "tvergaard")]
+        q1: f64,
+        /// His factor of the mean stress.
+        #[serde(default = "one")]
+        q2: f64,
+        /// His factor of the porosity's square: q₁² when left out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        q3: Option<f64>,
+    },
     /// Hill 1948: a rolled or extruded metal whose strength and flow differ by direction, with isotropic
     /// hardening. The anisotropy is given by one of `lankford` and `yield_ratios`.
     Hill {
@@ -622,6 +639,14 @@ fn one() -> f64 {
     1.0
 }
 
+/// Tvergaard's q₁, fitted to the plane strain bifurcation of a metal with rows of pores (Int. J. Fract. 17:389–407, 1981).
+fn tvergaard() -> f64 {
+    1.5
+}
+
+/// The largest factor of a porous metal's surface.
+const MAX_POROUS_FACTOR: f64 = 10.0;
+
 fn default_taylor_quinney() -> f64 {
     0.9
 }
@@ -637,16 +662,18 @@ impl Plastic {
             Plastic::MohrCoulomb { .. } => "Mohr–Coulomb plasticity",
             Plastic::CrushableFoam { .. } => "crushable foam plasticity",
             Plastic::Chaboche { .. } => "Chaboche plasticity",
+            Plastic::Gurson { .. } => "Gurson plasticity",
             Plastic::Hill { .. } => "Hill plasticity",
         }
     }
 
     /// The initial yield stress (at zero plastic strain, the reference rate and room
-    /// temperature); the uniaxial compressive one of a Drucker–Prager or Mohr–Coulomb material.
+    /// temperature); the uniaxial compressive one of a Drucker–Prager or Mohr–Coulomb material; a porous metal's
+    /// between its pores.
     pub fn initial_yield(&self) -> f64 {
         match self {
             Plastic::Bilinear { yield_stress, .. } | Plastic::Chaboche { yield_stress, .. } => *yield_stress,
-            Plastic::Table { points } | Plastic::Hill { points, .. } | Plastic::CrushableFoam { points, .. } => {
+            Plastic::Table { points } | Plastic::Hill { points, .. } | Plastic::CrushableFoam { points, .. } | Plastic::Gurson { points, .. } => {
                 points.first().map_or(0.0, |p| p.stress)
             }
             Plastic::JohnsonCook { a, .. } => *a,
@@ -711,6 +738,27 @@ impl Plastic {
                 check_rising(points, "a crushable foam")?;
                 if !(0.0..0.5).contains(plastic_poisson) {
                     return Err(Error::Invalid(format!("the plastic Poisson's ratio is from 0 to below 0.5, got {plastic_poisson}")));
+                }
+            }
+            Plastic::Gurson { points, initial_porosity, q1, q2, q3 } => {
+                check_rising(points, "a porous metal")?;
+                positive("initial porosity", *initial_porosity)?;
+                let q3 = q3.unwrap_or(q1 * q1);
+                for (what, q) in [("q1", *q1), ("q2", *q2)] {
+                    if !(q > 0.0 && q <= MAX_POROUS_FACTOR) {
+                        return Err(Error::Invalid(format!("{what} is above 0 and at most {MAX_POROUS_FACTOR}, got {q}")));
+                    }
+                }
+                if !(0.0..=q1 * q1).contains(&q3) {
+                    return Err(Error::Invalid(format!("q3 is from 0 to q1 squared, {}, got {q3}", q1 * q1)));
+                }
+                // The surface without stress, 2q₁f − 1 − q₃f², reaches 0 here.
+                let limit = 1.0 / (q1 + (q1 * q1 - q3).sqrt());
+                // A porosity of one is all pores: the solid share vanishes, and the surface's ratio is 0/0 at the start.
+                if *initial_porosity >= 1.0 || initial_porosity >= &limit {
+                    return Err(Error::Invalid(format!(
+                        "an initial porosity of {initial_porosity} leaves no strength: with these factors it is below {limit}"
+                    )));
                 }
             }
             Plastic::Chaboche { yield_stress, saturation, rate, back_stresses } => {
@@ -1188,8 +1236,8 @@ impl Material {
                 Some(p @ (Plastic::DruckerPrager { .. } | Plastic::MohrCoulomb { .. } | Plastic::CrushableFoam { .. } | Plastic::Hill { .. })) => {
                     return Err(Error::Invalid(format!("Johnson–Cook damage is for von Mises plasticity, not {}", p.name())));
                 }
-                Some(Plastic::Chaboche { .. }) => {
-                    return Err(Error::Invalid("Johnson–Cook damage acts in explicit dynamics, which does not take Chaboche plasticity".into()));
+                Some(p @ (Plastic::Chaboche { .. } | Plastic::Gurson { .. })) => {
+                    return Err(Error::Invalid(format!("Johnson–Cook damage acts in explicit dynamics, which does not take {}", p.name())));
                 }
                 Some(_) if d4 != 0.0 || d5 != 0.0 => {
                     return Err(Error::Invalid(
@@ -1576,6 +1624,33 @@ mod tests {
             specific_heat: Some(4.77e8),
             taylor_quinney: 0.9,
         }
+    }
+
+    #[test]
+    fn a_porous_metal_reads_and_has_limits() {
+        let read: Plastic = serde_json::from_str(r#"{"type":"gurson","points":[{"strain":0,"stress":250}],"initial_porosity":0.05}"#).unwrap();
+        read.validate().unwrap();
+        assert!(matches!(read, Plastic::Gurson { q1: 1.5, q2: 1.0, q3: None, .. }) && read.initial_yield() == 250.0, "{read:?}");
+        let points = vec![HardeningPoint { strain: 0.0, stress: 250.0 }, HardeningPoint { strain: 0.5, stress: 600.0 }];
+        let metal = |initial_porosity, q1, q2, q3| Plastic::Gurson { points: points.clone(), initial_porosity, q1, q2, q3 };
+        metal(0.6, 1.0, 1.0, Some(1.0)).validate().unwrap();
+        // Without the square the strength is gone at 1/(2q₁).
+        metal(0.3, 1.5, 1.0, Some(0.0)).validate().unwrap();
+        for (f, q1, q2, q3) in [
+            (0.0, 1.5, 1.0, None),
+            (0.7, 1.5, 1.0, None),
+            (0.34, 1.5, 1.0, Some(0.0)),
+            (f64::NAN, 1.5, 1.0, None),
+            (0.05, 0.0, 1.0, None),
+            (0.05, f64::NAN, 1.0, None),
+            (0.05, 1.5, 11.0, None),
+            (0.05, 1.5, 1.0, Some(3.0)),
+            (0.05, 1.5, 1.0, Some(-1.0)),
+        ] {
+            assert!(metal(f, q1, q2, q3).validate().is_err(), "{f} {q1} {q2} {q3:?}");
+        }
+        let falling = vec![HardeningPoint { strain: 0.0, stress: 250.0 }, HardeningPoint { strain: 0.5, stress: 200.0 }];
+        assert!(Plastic::Gurson { points: falling, initial_porosity: 0.05, q1: 1.5, q2: 1.0, q3: None }.validate().is_err());
     }
 
     /// The cones' closed forms at 30°, where sin φ = ½: each passes through the Mohr–Coulomb

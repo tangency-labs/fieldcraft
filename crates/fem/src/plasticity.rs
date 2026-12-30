@@ -71,6 +71,7 @@ use crate::foam::{Foam, Measure};
 use crate::hill::Hill;
 use crate::material::von_mises;
 use crate::mohr::MohrCoulomb;
+use crate::porous::Porous;
 use crate::{Error, Result};
 
 /// Most iterations of the rate-dependent return mapping.
@@ -115,6 +116,8 @@ pub enum Flow {
     Hill(Box<Hill>),
     /// Chaboche's combined hardening, for the implicit material point alone ([`crate::chaboche`]).
     Combined(Box<Chaboche>),
+    /// Gurson's porous metal, for the implicit material point alone ([`crate::porous`]).
+    Porous(Box<Porous>),
 }
 
 /// A hypoelastic, possibly plastic, isotropic material.
@@ -175,7 +178,7 @@ pub struct ConeReturn {
     pub normal: [f64; 6],
     /// Whether the return ended at the apex.
     pub apex: bool,
-    /// A foam's tangent: its factors of ℙ, n ⊗ n, I ⊗ I and n ⊗ I + I ⊗ n.
+    /// A foam's or a porous metal's tangent: its factors of ℙ, n ⊗ n, I ⊗ I and n ⊗ I + I ⊗ n.
     pub foam: Option<[f64; 4]>,
 }
 
@@ -210,6 +213,7 @@ impl Flow {
             Flow::Hill(ref hill) => table(hill.points(), e),
             Flow::Combined(ref c) => c.radius(e),
             Flow::Foam(ref foam) => table(foam.points(), e),
+            Flow::Porous(ref metal) => table(metal.points(), e),
             Flow::Pyramid(ref m) => (m.strength(), 0.0),
             Flow::Cone { y0, h, .. } => (y0 + h * e, h),
             Flow::JohnsonCook { a, b, n, c, m, rate0, room, melt } => {
@@ -296,6 +300,13 @@ impl J2 {
                 Plastic::CrushableFoam { points, plastic_poisson } => {
                     Flow::Foam(Foam::new(*plastic_poisson, points.iter().map(|p| (p.strain, p.stress)).collect()))
                 }
+                Plastic::Gurson { points, initial_porosity, q1, q2, q3 } => Flow::Porous(Box::new(Porous::new(
+                    *initial_porosity,
+                    *q1,
+                    *q2,
+                    q3.unwrap_or(q1 * q1),
+                    points.iter().map(|p| (p.strain, p.stress)).collect(),
+                ))),
                 Plastic::MohrCoulomb { cohesion, friction_angle, dilation_angle } => {
                     Flow::Pyramid(MohrCoulomb::new(*cohesion, *friction_angle, dilation_angle.unwrap_or(*friction_angle)))
                 }
@@ -322,15 +333,20 @@ impl J2 {
         matches!(self.flow, Some(Flow::JohnsonCook { .. }))
     }
 
-    /// Whether the yield stress depends on the pressure (Drucker–Prager, Mohr–Coulomb, a foam), so that the plastic flow
+    /// Whether the yield stress depends on the pressure (Drucker–Prager, Mohr–Coulomb, a foam, a porous metal), so that the plastic flow
     /// changes the volume and the response does not split into a deviator and a volume.
     pub fn is_pressure_dependent(&self) -> bool {
-        matches!(self.flow, Some(Flow::Cone { .. } | Flow::Pyramid(_) | Flow::Foam(_)))
+        matches!(self.flow, Some(Flow::Cone { .. } | Flow::Pyramid(_) | Flow::Foam(_) | Flow::Porous(_)))
     }
 
     /// A crushable foam's surface.
     pub fn foam(&self) -> Option<&Foam> {
         if let Some(Flow::Foam(f)) = &self.flow { Some(f) } else { None }
+    }
+
+    /// A porous metal's surface.
+    pub fn porous(&self) -> Option<&Porous> {
+        if let Some(Flow::Porous(p)) = &self.flow { Some(p) } else { None }
     }
 
     /// Mohr–Coulomb's surface.
@@ -559,7 +575,7 @@ impl J2 {
             // At no pressure; [`J2::cone_return`] is the cone's own return.
             Flow::Cone { h, .. } => (q - yield_now) / (g3 + h),
             // These have their own returns, and the hypoelastic update sees none of them here.
-            Flow::Hill(_) | Flow::Pyramid(_) | Flow::Foam(_) | Flow::Combined(_) => 0.0,
+            Flow::Hill(_) | Flow::Pyramid(_) | Flow::Foam(_) | Flow::Combined(_) | Flow::Porous(_) => 0.0,
             Flow::Table(points) => {
                 // Walk the segments from the current one: on a segment of slope h starting at
                 // (e_a, s_a), q − 3G Δ = s_a + h (e0 + Δ − e_a).

@@ -99,6 +99,7 @@ pub mod pipe;
 pub mod plane;
 pub mod plasticity;
 pub mod pml;
+pub mod porous;
 pub mod quadrature;
 pub mod rotation;
 pub mod shape;

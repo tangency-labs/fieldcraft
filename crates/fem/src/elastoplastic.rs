@@ -53,6 +53,9 @@
 //!
 //! **Crushable foam** ([`crate::foam`]) takes the cone's way with a return of its own.
 //!
+//! **Gurson's porous metal** ([`crate::porous`]) too: the porosity follows from the volume of the plastic flow, which Cₚ or εₚ
+//! holds, and the equivalent plastic strain is that of the metal between the pores.
+//!
 //! **Mohr–Coulomb** ([`crate::mohr`]) is the same with its own return in the principal values.
 //!
 //! **Hill** ([`crate::hill`]) returns in the material's axes. They stay with the undeformed body, so at
@@ -73,7 +76,7 @@ use fieldcraft_model::materials::MAX_BACK_STRESSES;
 
 use crate::chaboche::{Backs, Chaboche};
 use crate::constitutive::{Response, Tangent};
-use crate::dense::inverse3;
+use crate::dense::{det3, inverse3};
 use crate::foam::Measure;
 use crate::mohr::MohrCoulomb;
 use crate::plasticity::{ConeReturn, J2, PointState, Return};
@@ -229,7 +232,26 @@ fn finite_pyramid(j2: &J2, m: &MohrCoulomb, f: &Mat3, committed: &[f64], updated
     Ok(Response { stress, tangent: spatial(&d, &l, &q, &stress) })
 }
 
-/// Finite strain of a pressure-dependent material (Drucker–Prager, Mohr–Coulomb): the whole Kirchhoff stress and
+/// The return of a material whose flow changes the volume, from the trial deviator and mean stress; `volume` gives the
+/// plastic volume strain so far, which a porous metal's porosity follows from.
+fn volume_return(
+    j2: &J2,
+    state: &mut PointState,
+    measure: Measure,
+    volume: impl FnOnce() -> f64,
+    trial: &mut [f64; 6],
+    pressure: &mut f64,
+) -> Result<Option<ConeReturn>> {
+    let Some(metal) = j2.porous() else { return Ok(j2.cone_return(state, measure, trial, pressure)) };
+    let small = matches!(measure, Measure::Small);
+    let flow = metal.flow([j2.shear, j2.bulk], small, state.plastic_strain, volume(), trial, pressure)?;
+    Ok(flow.map(|(step, r)| {
+        state.plastic_strain += step;
+        r
+    }))
+}
+
+/// Finite strain of a pressure-dependent material (Drucker–Prager, Mohr–Coulomb, a porous metal): the whole Kirchhoff stress and
 /// its spatial tangent, as [`finite_isochoric`] with the volume in the return.
 pub fn finite_cone(j2: &J2, f: &Mat3, committed: &[f64], updated: &mut [f64]) -> Result<Response> {
     if let Some(m) = j2.mohr() {
@@ -240,7 +262,9 @@ pub fn finite_cone(j2: &J2, f: &Mat3, committed: &[f64], updated: &mut [f64]) ->
     let mut state = start(j2, committed, None);
     let mut trial = trial_deviator(j2, &[eps[0], eps[1], eps[2], 0.0, 0.0, 0.0]);
     let mut pressure = j2.bulk * (eps[0] + eps[1] + eps[2]);
-    let ret = j2.cone_return(&mut state, Measure::Original, &mut trial, &mut pressure);
+    // det Cₚ⁻¹ is the square of the plastic volume ratio's inverse.
+    let volume = || -0.5 * libm::log(det3(&plastic_stretch(committed)));
+    let ret = volume_return(j2, &mut state, Measure::Original, volume, &mut trial, &mut pressure)?;
     let global = ret.map(|r| ConeReturn { normal: voigt(&spectral(&q, [r.normal[0], r.normal[1], r.normal[2]])), ..r });
     let tau = voigt(&spectral(&q, [trial[0] + pressure, trial[1] + pressure, trial[2] + pressure]));
     let tangent = spatial(&j2.cone_tangent(global.as_ref()), &l, &q, &tau);
@@ -387,7 +411,8 @@ pub fn small(j2: &J2, strain: &[f64; 6], temperature: Option<f64>, committed: &[
             return Ok(Response { stress, tangent });
         }
         let mut pressure = j2.bulk * (elastic[0] + elastic[1] + elastic[2]);
-        let ret = j2.cone_return(&mut state, Measure::Small, &mut stress, &mut pressure);
+        let volume = || value(committed, 0) + value(committed, 1) + value(committed, 2);
+        let ret = volume_return(j2, &mut state, Measure::Small, volume, &mut stress, &mut pressure)?;
         if let Some(r) = &ret {
             let dg = (1.5f64).sqrt() * r.plastic_strain;
             for (k, slot) in updated.iter_mut().take(6).enumerate() {
@@ -632,6 +657,53 @@ mod tests {
                 for i in 0..6 {
                     let slope = (up[i] - down[i]) / 2e-7;
                     assert!((slope - c.tangent[i][k]).abs() < 1e-5 * E, "{i} {k}: {slope} vs {}", c.tangent[i][k]);
+                }
+            }
+            assert!(small(&m, &e, None, &[0.0; HISTORY], &mut third, false).is_err(), "it has no deviatoric part alone");
+        }
+    }
+
+    /// A porous metal's tangent against differences of the stress, at finite and at small strain, as its pores grow, close and
+    /// neither: the symmetric part of one that is nearly so.
+    #[test]
+    fn porous_tangents_are_consistent() {
+        let points = [(0.0, 250.0), (0.5, 600.0)].map(|(strain, stress)| HardeningPoint { strain, stress });
+        for initial_porosity in [0.01, 0.05] {
+            let m = j2(Plastic::Gurson { points: points.to_vec(), initial_porosity, q1: 1.5, q2: 1.0, q3: None });
+            let whole = |f: &Mat3, c: &[f64], u: &mut [f64]| finite_cone(&m, f, c, u).unwrap();
+            let mut prior = vec![0.0; HISTORY];
+            whole(&[[1.03, 0.02, 0.0], [0.0, 0.99, 0.01], [0.0, 0.0, 0.99]], &[0.0; HISTORY], &mut prior);
+            assert!(prior[PLASTIC_STRAIN] > 0.01);
+            for f in [
+                [[1.0001, 0.0002, 0.0], [0.0, 0.9999, 0.0], [0.0, 0.0, 1.0]],
+                [[1.04, 0.015, -0.005], [-0.01, 0.985, 0.02], [0.007, -0.012, 0.99]],
+                [[1.004, 0.001, 0.0], [0.0, 1.003, 0.002], [0.0, 0.0, 1.005]],
+                [[0.998, 0.004, 0.0], [0.0, 0.997, 0.002], [0.0, 0.0, 0.999]],
+            ] {
+                for committed in [&[0.0; HISTORY][..], &prior[..]] {
+                    let worst = tangent_error(&whole, &f, committed);
+                    assert!(worst < 0.03, "{f:?}: {worst}");
+                }
+            }
+            // The history keeps what the stress leaves: the same strain again changes nothing.
+            let f = [[1.04, 0.015, -0.005], [-0.01, 0.985, 0.02], [0.007, -0.012, 0.99]];
+            let (mut first, mut second) = (vec![0.0; HISTORY], vec![0.0; HISTORY]);
+            let a = whole(&f, &[0.0; HISTORY], &mut first);
+            let b = whole(&f, &first, &mut second);
+            let (e, mut third) = ([0.02, -0.008, -0.007, 0.01, -0.01, 0.006], [0.0; HISTORY]);
+            let c = small(&m, &e, None, &[0.0; HISTORY], &mut third, true).unwrap();
+            let d = small(&m, &e, None, &third, &mut [0.0; HISTORY], true).unwrap();
+            for k in 0..6 {
+                assert!((a.stress[k] - b.stress[k]).abs() < 1e-9 * E && (c.stress[k] - d.stress[k]).abs() < 1e-9 * E, "{k}");
+                let at = |h: f64| {
+                    let mut e = e;
+                    e[k] += h;
+                    small(&m, &e, None, &[0.0; HISTORY], &mut [0.0; HISTORY], true).unwrap().stress
+                };
+                let (up, down) = (at(1e-7), at(-1e-7));
+                for i in 0..6 {
+                    let slope = (up[i] - down[i]) / 2e-7;
+                    assert!((slope - c.tangent[i][k]).abs() < 0.03 * E, "{i} {k}: {slope} vs {}", c.tangent[i][k]);
                 }
             }
             assert!(small(&m, &e, None, &[0.0; HISTORY], &mut third, false).is_err(), "it has no deviatoric part alone");

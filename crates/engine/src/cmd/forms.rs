@@ -266,6 +266,17 @@ const PLASTIC: Field = variants(
             ],
         ),
         variant(
+            "gurson",
+            "Gurson (porous metal)",
+            &[
+                HARDENING_POINTS,
+                above("initial_porosity", "Initial porosity", D::None, 0.0, 1.0).help("The share of the volume that is pores before any strain, above 0. Rolled steel ≈ 0.0001–0.001, castings ≈ 0.01, sintered metal ≈ 0.05–0.2.").req(),
+                above("q1", "q1", D::None, 0.0, 10.0).help("How much the porosity weakens the metal: 1 is Gurson's own surface, 1.5 Tvergaard's.").def("1.5"),
+                above("q2", "q2", D::None, 0.0, 10.0).help("How much the mean stress adds to it.").def("1"),
+                range("q3", "q3", D::None, 0.0, 100.0).help("The factor of the porosity squared, up to q1 squared.").hint("q1 squared"),
+            ],
+        ),
+        variant(
             "hill",
             "Hill (rolled metal)",
             &[
@@ -283,7 +294,7 @@ const PLASTIC: Field = variants(
             ],
         ),
     ],
-).help("Permanent deformation once the stress passes the yield stress: bilinear, a table of points, Johnson–Cook, Drucker–Prager or Mohr–Coulomb for soil, rock and concrete, a crushable foam, Chaboche for a metal under cyclic loading, or Hill for a rolled metal that is stronger one way than another.");
+).help("Permanent deformation once the stress passes the yield stress: bilinear, a table of points, Johnson–Cook, Drucker–Prager or Mohr–Coulomb for soil, rock and concrete, a crushable foam, Chaboche for a metal under cyclic loading, Gurson for a metal whose pores grow, or Hill for a rolled metal that is stronger one way than another.");
 
 const DAMAGE: Field = variants(
     "damage",

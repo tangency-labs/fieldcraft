@@ -106,7 +106,12 @@ impl Quantities for Material {
                     f(Q::Pressure, modulus);
                 }
             }
-            Some(Plastic::Table { points } | Plastic::Hill { points, .. } | Plastic::CrushableFoam { points, plastic_poisson: _ }) => {
+            Some(
+                Plastic::Table { points }
+                | Plastic::Hill { points, .. }
+                | Plastic::CrushableFoam { points, plastic_poisson: _ }
+                | Plastic::Gurson { points, .. },
+            ) => {
                 for HardeningPoint { strain: _, stress } in points {
                     f(Q::Pressure, stress);
                 }

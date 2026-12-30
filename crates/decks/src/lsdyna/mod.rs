@@ -475,7 +475,8 @@ fn plan<'a>(model: &'a Model, r: &Resolved) -> Result<Plan<'a>> {
             | Plastic::MohrCoulomb { .. }
             | Plastic::CrushableFoam { .. }
             | Plastic::Hill { .. }
-            | Plastic::Chaboche { .. }),
+            | Plastic::Chaboche { .. }
+            | Plastic::Gurson { .. }),
         ) = &m.plastic
         {
             refused.insert(format!(
