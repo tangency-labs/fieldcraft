@@ -51,6 +51,8 @@
 //! [`small`] through [`J2::cone_return`], with the same principal frame, history and tangent map;
 //! det Cₚ then grows with the dilation. Its response does not split, so mixed elements refuse it.
 //!
+//! **Crushable foam** ([`crate::foam`]) takes the cone's way with a return of its own.
+//!
 //! **Mohr–Coulomb** ([`crate::mohr`]) is the same with its own return in the principal values.
 //!
 //! **Hill** ([`crate::hill`]) returns in the material's axes. They stay with the undeformed body, so at
@@ -66,6 +68,7 @@ use fieldcraft_model::linalg::symmetric_eigen;
 
 use crate::constitutive::{Response, Tangent};
 use crate::dense::inverse3;
+use crate::foam::Measure;
 use crate::mohr::MohrCoulomb;
 use crate::plasticity::{ConeReturn, J2, PointState, Return};
 use crate::rotation::{IDENTITY, Mat3, mul, tensor, transpose, voigt};
@@ -223,7 +226,7 @@ pub fn finite_cone(j2: &J2, f: &Mat3, committed: &[f64], updated: &mut [f64]) ->
     let mut state = start(j2, committed, None);
     let mut trial = trial_deviator(j2, &[eps[0], eps[1], eps[2], 0.0, 0.0, 0.0]);
     let mut pressure = j2.bulk * (eps[0] + eps[1] + eps[2]);
-    let ret = j2.cone_return(&mut state, &mut trial, &mut pressure);
+    let ret = j2.cone_return(&mut state, Measure::Original, &mut trial, &mut pressure);
     let global = ret.map(|r| ConeReturn { normal: voigt(&spectral(&q, [r.normal[0], r.normal[1], r.normal[2]])), ..r });
     let tau = voigt(&spectral(&q, [trial[0] + pressure, trial[1] + pressure, trial[2] + pressure]));
     let tangent = spatial(&j2.cone_tangent(global.as_ref()), &l, &q, &tau);
@@ -330,7 +333,7 @@ pub fn small(j2: &J2, strain: &[f64; 6], temperature: Option<f64>, committed: &[
             return Ok(Response { stress, tangent });
         }
         let mut pressure = j2.bulk * (elastic[0] + elastic[1] + elastic[2]);
-        let ret = j2.cone_return(&mut state, &mut stress, &mut pressure);
+        let ret = j2.cone_return(&mut state, Measure::Small, &mut stress, &mut pressure);
         if let Some(r) = &ret {
             let dg = (1.5f64).sqrt() * r.plastic_strain;
             for (k, slot) in updated.iter_mut().take(6).enumerate() {
@@ -403,6 +406,10 @@ mod tests {
     fn tangent_error(response: &dyn Fn(&Mat3, &[f64], &mut [f64]) -> Response, f: &Mat3, committed: &[f64]) -> f64 {
         let mut scratch = vec![0.0; HISTORY];
         let r = response(f, committed, &mut scratch);
+        // A non-finite stress or tangent agrees with nothing.
+        if !r.stress.iter().chain(r.tangent.iter().flatten()).all(|v| v.is_finite()) {
+            return f64::INFINITY;
+        }
         let (inv, _) = inverse3(f).unwrap();
         let t = push_forward(&inv);
         let back: Tangent =
@@ -426,7 +433,12 @@ mod tests {
             for a in 0..6 {
                 let numeric = (sp[a] - sm[a]) / (2.0 * h);
                 let analytic: f64 = (0..6).map(|b| back[a][b] * de[b]).sum();
-                worst = worst.max((numeric - analytic).abs() / scale);
+                let error = (numeric - analytic).abs() / scale;
+                // A NaN is not an error of zero: it is no agreement at all.
+                if !error.is_finite() {
+                    return f64::INFINITY;
+                }
+                worst = worst.max(error);
             }
         }
         worst
@@ -526,6 +538,48 @@ mod tests {
                 }
             }
             assert!((fourth[PLASTIC_STRAIN] - third[PLASTIC_STRAIN]).abs() < 1e-9 && third[PLASTIC_STRAIN] > 0.01);
+            assert!(small(&m, &e, None, &[0.0; HISTORY], &mut third, false).is_err(), "it has no deviatoric part alone");
+        }
+    }
+
+    /// A foam's tangent against differences of the stress, at finite and at small strain, from no history and from a
+    /// plastic one: associated flow, so it is consistent.
+    #[test]
+    fn foam_tangents_are_consistent() {
+        for plastic_poisson in [0.0, 0.3] {
+            let points = [(0.0, 250.0), (0.1, 300.0), (0.3, 900.0), (0.6, 9000.0)].map(|(strain, stress)| HardeningPoint { strain, stress });
+            let m = j2(Plastic::CrushableFoam { points: points.to_vec(), plastic_poisson });
+            let whole = |f: &Mat3, c: &[f64], u: &mut [f64]| finite_cone(&m, f, c, u).unwrap();
+            let mut prior = vec![0.0; HISTORY];
+            whole(&[[0.95, 0.02, 0.0], [0.0, 0.97, 0.01], [0.0, 0.0, 0.9]], &[0.0; HISTORY], &mut prior);
+            assert!(prior[PLASTIC_STRAIN] > 0.05);
+            for f in [
+                [[1.0001, 0.0002, 0.0], [0.0, 0.9999, 0.0], [0.0, 0.0, 1.0]],
+                [[0.7, 0.15, -0.05], [-0.1, 1.05, 0.2], [0.07, -0.12, 0.9]],
+                [[0.82, 0.0, 0.0], [0.0, 0.82, 0.0], [0.0, 0.0, 0.82]],
+                [[1.1, 0.02, 0.0], [0.01, 1.07, 0.005], [0.0, 0.0, 1.05]],
+            ] {
+                for committed in [&[0.0; HISTORY][..], &prior[..]] {
+                    let worst = tangent_error(&whole, &f, committed);
+                    assert!(worst < 1e-5, "{f:?}: {worst}");
+                }
+            }
+            let (e, mut third) = ([-0.12, -0.031, 0.004, 0.03, -0.01, 0.006], [0.0; HISTORY]);
+            let c = small(&m, &e, None, &[0.0; HISTORY], &mut third, true).unwrap();
+            let again = small(&m, &e, None, &third, &mut [0.0; HISTORY], true).unwrap();
+            for k in 0..6 {
+                assert!((c.stress[k] - again.stress[k]).abs() < 1e-9 * E, "{k}");
+                let at = |h: f64| {
+                    let mut e = e;
+                    e[k] += h;
+                    small(&m, &e, None, &[0.0; HISTORY], &mut [0.0; HISTORY], true).unwrap().stress
+                };
+                let (up, down) = (at(1e-7), at(-1e-7));
+                for i in 0..6 {
+                    let slope = (up[i] - down[i]) / 2e-7;
+                    assert!((slope - c.tangent[i][k]).abs() < 1e-5 * E, "{i} {k}: {slope} vs {}", c.tangent[i][k]);
+                }
+            }
             assert!(small(&m, &e, None, &[0.0; HISTORY], &mut third, false).is_err(), "it has no deviatoric part alone");
         }
     }

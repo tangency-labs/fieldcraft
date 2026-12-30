@@ -576,7 +576,9 @@ fn check_expressible(model: &Model) -> Result<()> {
         ));
     }
     for (name, m) in model.materials() {
-        if let Some(p @ (Plastic::DruckerPrager { .. } | Plastic::MohrCoulomb { .. } | Plastic::Hill { .. })) = &m.plastic {
+        if let Some(p @ (Plastic::DruckerPrager { .. } | Plastic::MohrCoulomb { .. } | Plastic::CrushableFoam { .. } | Plastic::Hill { .. })) =
+            &m.plastic
+        {
             bad.insert(format!("material `{name}`: {} (this writer writes von Mises plasticity so far)", p.name()));
         }
         if m.damage.is_some() || m.erosion.is_some() {
@@ -1523,7 +1525,7 @@ impl Deck {
                     self.numbers_line("", &[*taylor_quinney])?;
                 }
             }
-            Plastic::DruckerPrager { .. } | Plastic::MohrCoulomb { .. } | Plastic::Hill { .. } => {
+            Plastic::DruckerPrager { .. } | Plastic::MohrCoulomb { .. } | Plastic::CrushableFoam { .. } | Plastic::Hill { .. } => {
                 return Err(Error::Model(fieldcraft_model::Error::Invalid(format!("{} was not planned for the deck", p.name()))));
             }
         }

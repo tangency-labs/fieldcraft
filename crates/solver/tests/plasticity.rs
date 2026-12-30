@@ -1,7 +1,7 @@
 //! Implicit J2 plasticity in nonlinear static steps against closed forms: uniaxial tension at
 //! finite strain (Kirchhoff stress against the logarithmic strain) and at small strain in every
 //! element kind, the Bauschinger effect of linear kinematic hardening on a load path that comes
-//! back, Drucker–Prager's uniaxial curve and plane strain collapse, Mohr–Coulomb's uniaxial strengths and a thick cylinder's limit pressure, a rolled sheet pulled along each of its axes, Newton's quadratic rate with the consistent tangent, and what plastic steps refuse or
+//! back, Drucker–Prager's uniaxial curve and plane strain collapse, Mohr–Coulomb's uniaxial strengths and a thick cylinder's limit pressure, a crushed foam, a rolled sheet pulled along each of its axes, Newton's quadratic rate with the consistent tangent, and what plastic steps refuse or
 //! stop at. Run with `--nocapture` to see the residuals.
 
 mod common;
@@ -431,6 +431,67 @@ fn a_mohr_coulomb_cylinder_bears_its_limit_pressure() {
         };
         eprintln!("φ = {phi}, ψ = {dilation:?}: p = {pressure:.6} (closed form {want:.6}), {} iterations", r.nonlinear.as_ref().unwrap().iterations);
         assert!((pressure / want - 1.0).abs() < 1e-4, "φ = {phi}, ψ = {dilation:?}: {pressure} vs {want}");
+    }
+}
+
+/// A foam pressed and pulled follows its curve, the force over the current area against the logarithmic plastic strain, and
+/// its sides move by νₚ of it, at small and at finite strain. At finite strain the elastic part is Hencky's, of the
+/// Kirchhoff stress τ = Eεₑ = Y(ε̂) e^(−(1 − 2νₚ)ε̂).
+#[test]
+fn a_crushable_foam_follows_its_curve() {
+    let (young, nu) = (1000.0, 0.1);
+    let curve = [(0.0, 5.0), (0.3, 6.0), (0.6, 9.0), (0.8, 40.0)].map(|(strain, stress)| HardeningPoint { strain, stress });
+    let at = |e: f64| {
+        let w = curve.windows(2).find(|w| e < w[1].strain).unwrap();
+        w[0].stress + (w[1].stress - w[0].stress) * (e - w[0].strain) / (w[1].strain - w[0].strain)
+    };
+    for (plastic_poisson, kind, formulation, finite, strain) in [
+        (0.0, ElementKind::Hex8, full(), false, -0.5),
+        (0.3, ElementKind::Tet10, full(), false, 0.4),
+        (0.0, ElementKind::Hex20, reduced(), true, -0.7),
+        (0.25, ElementKind::Hex8, full(), true, -0.65),
+        (0.0, ElementKind::Hex8, full(), true, 0.2),
+    ] {
+        let mut g = grid([1, 1, 1], kind, |x| x);
+        g.define(iso(young, nu), None, formulation, Procedure::NonlinearStatic(close(finite)));
+        let plastic = Plastic::CrushableFoam { points: curve.to_vec(), plastic_poisson };
+        g.model.replace_material("Mat", Material { elastic: Some(iso(young, nu)), plastic: Some(plastic), ..Material::default() }).unwrap();
+        g.symmetry("x0", Symmetry::X, |x| near(x[0], 0.0));
+        g.symmetry("y0", Symmetry::Y, |x| near(x[1], 0.0));
+        g.symmetry("z0", Symmetry::Z, |x| near(x[2], 0.0));
+        g.node_set("x1", |x| near(x[0], 1.0));
+        let moved = |e: f64| if finite { e.exp_m1() } else { e };
+        let push = [Some(moved(strain)), None, None, None, None, None];
+        g.bc("push", BoundaryCondition::Displacement { target: Target::Set("x1".into()), values: push });
+        // The plastic strain that leaves its stress the elastic one: by halves.
+        let loss = if finite { 1.0 - 2.0 * plastic_poisson } else { 0.0 };
+        let stress = |e: f64| at(e) * (-loss * e).exp();
+        let (mut low, mut high) = (0.0, strain.abs());
+        for _ in 0..100 {
+            let e = 0.5 * (low + high);
+            if stress(e) / young + e < strain.abs() { low = e } else { high = e }
+        }
+        let sideways = -strain.signum() * (nu * stress(low) / young + plastic_poisson * low);
+        let volume = if finite { (strain + 2.0 * sideways).exp() } else { 1.0 };
+        let want = strain.signum() * stress(low) / volume;
+        // The volume that a pressed foam loses is the curve's own, but for the elastic part.
+        if strain < 0.0 {
+            assert!((want.abs() / at(low) - 1.0).abs() < 0.03, "{want} vs {}", at(low));
+        }
+        let r = solve(&g);
+        let what = format!("{kind:?}, νₚ = {plastic_poisson}, {strain}, finite {finite}");
+        assert!(!r.elements.is_empty(), "{what}");
+        for e in &r.elements {
+            assert!(!e.points.is_empty() && e.points.len() == e.plastic_strain.len(), "{what}: {} points", e.points.len());
+            for (p, got) in e.points.iter().zip(&e.plastic_strain) {
+                assert!((got / low - 1.0).abs() < 1e-6, "{what}: {got} vs {low}");
+                assert!((p.stress[0] / want - 1.0).abs() < 1e-6, "{what}: {} vs {want}", p.stress[0]);
+                assert!(p.stress[1..].iter().all(|s| s.abs() < 1e-6 * want.abs()), "{what}: {:?}", p.stress);
+            }
+        }
+        for (label, u) in r.nodes.iter().zip(&r.displacement) {
+            assert!((u[1] - moved(sideways) * g.param[label][1]).abs() < 1e-7, "{what}: {u:?}");
+        }
     }
 }
 

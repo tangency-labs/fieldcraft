@@ -3,7 +3,7 @@
 The constitutive models a material can carry and the procedures each acts in: linear elasticity
 (isotropic, or orthotropic by engineering constants), mass density, thermal properties, von
 Mises (J2) plasticity with bilinear, tabulated or Johnson–Cook hardening, Drucker–Prager
-and Mohr–Coulomb plasticity for soil, rock and concrete, Hill plasticity for rolled metal, Johnson–Cook damage
+and Mohr–Coulomb plasticity for soil, rock and concrete, crushable foam, Hill plasticity for rolled metal, Johnson–Cook damage
 with element erosion, hyperelasticity (neo-Hookean, Mooney–Rivlin, Yeoh), and the
 specific volume of a polymer against temperature and pressure (two-domain Tait PVT). One material
 record serves every solver: each takes the parts it can use, warns about the parts it leaves out,
@@ -101,6 +101,8 @@ At least one of `conductivity`, `specific_heat`, `expansion` is required.
 | `hardening_modulus` | ≥ 0 | 0 | H, the rise of the cohesion with the plastic shear strain |
 | `cone` | `compression`, `extension`, `plane_strain` | `compression` | the Mohr–Coulomb strength the cone is laid through ([Drucker–Prager](#druckerprager)) |
 | `type` | `mohr_coulomb` | — | for soil and rock ([Mohr–Coulomb](#mohrcoulomb-and-tresca)): `cohesion`, `friction_angle` and `dilation_angle` as for `drucker_prager`, without hardening; φ = 0 is Tresca |
+| `type` | `crushable_foam` | — | for metal and rigid polymer foam ([Crushable foam](#crushable-foam)): `points` as for `table`, the stresses never falling, of a pressed bar: its force over its current area against its logarithmic plastic strain |
+| `plastic_poisson` | 0 to below 0.5 | 0 | νₚ, the sideways plastic strain of a pressed bar over the axial one |
 | `type` | `hill` | — | for rolled and extruded metal ([Hill](#hill)): `points` as for `table`, the stresses never falling; along the rolling direction with `lankford`, or the reference curve with `yield_ratios` (the rolling-direction yield is then R₁₁ times it) |
 | `lankford` | [r₀, r₄₅, r₉₀], 0.01 to 100 | — | width strain over thickness strain of strips cut at 0°, 45° and 90° to the rolling direction |
 | `yield_ratios` | [R₁₁, R₂₂, R₃₃, R₁₂, R₁₃, R₂₃], 0.01 to 100 | — | in place of `lankford`: the yield stresses over the curve's, the shear ones over it divided by √3. The first three must define a closed yield surface, or the input is refused (for example [1, 1, 0.4, …]) |
@@ -274,6 +276,42 @@ plane, to an edge where two planes meet, or to the apex (de Souza Neto, Perić &
 It acts in nonlinear static steps, on solid, plane strain and axisymmetric elements. Refused: explicit
 dynamics, hybrid elements (the flow changes the volume), Johnson–Cook damage and the solver decks.
 
+### Crushable foam
+
+A foam's cells collapse under pressure as well as in shear. Deshpande and Fleck's (2000) self-similar surface is an ellipse
+in von Mises's stress q and the mean stress p:
+
+```text
+σ̂² = (q² + α² p²)/(1 + α²/9) ≤ Y(ε̂)²,   α² = 9 (½ − νₚ)/(1 + νₚ)
+```
+
+A pressed bar has σ̂ = σ, and the flow is associated, so ε̂ is that bar's plastic strain and νₚ the share of it by which
+the bar widens. With νₚ = 0, as in most foams, an even pressure of Y/√3 crushes it. The curve is therefore read off
+one compression test: a plateau, then the steep rise as the cells pack.
+
+Give the curve as the force over the **current** area against the **logarithmic** plastic strain, the area measured
+during the test: elastic lateral strain changes it even with νₚ = 0. The total strain is −ln(height/first height). The
+plastic strain ε̂ is that less the elastic part, which at large strain the two solvers take differently:
+
+- nonlinear static steps: Y(ε̂)·e^(−(1 − 2νₚ)ε̂)/E (for νₚ = 0, Y(ε̂)·e^(−ε̂)/E), from the stress over the first volume;
+- explicit dynamics: σ/E, from the stress σ over the current area.
+
+The difference is small while the stress is far below Young's modulus.
+
+- Where the curve ends the stress stays as it is. End it past the largest crushing you expect, or elements fold up.
+- Volume is lost, up to most of it. The curve is converted with the volume that a pressed bar loses, and nonlinear static
+  steps and explicit dynamics both give the test's curve back up to the elastic volume change, within 3 % in the
+  compression test. In other states of stress at large strain the two take the same rule.
+- The accepted stress depends on both Poisson's ratios, and a curve above its limit is refused. With both ratios at 0.49
+  the limit is about 50 E; with an elastic Poisson's ratio of −0.9 and νₚ = 0 it is about 0.36 E.
+- Explicit dynamics with nonlinear geometry also refuses a first yield stress above K·√(α²/(1 + α²/9))/e, with the bulk modulus
+  K = E/(3(1 − 2ν)): about 0.21 E with both Poisson's ratios at 0. Above it, pressure on all sides would never crush the foam:
+  the pressure −K ln J reaches the surface, which grows as 1/J, only while −J ln J, at most 1/e, is large enough.
+- Initial yield is alike in tension and compression. At finite strain the tensile stress over the current area is lower than the compression curve at the same plastic strain: for νₚ = 0 and plastic strain 0.4, about 45 % of it. A real foam tears early in tension; this model does not.
+
+It acts in nonlinear static steps and explicit dynamics, on solid, plane strain and axisymmetric elements. Refused: plane
+stress, hybrid elements, Johnson–Cook damage and the solver decks. The rise of the strength with the strain rate is not modelled.
+
 ### Hill
 
 Rolling gives a sheet a texture: it is stronger one way than another, and when it is pulled it thins less, or
@@ -392,7 +430,7 @@ temperature at or below 0 K.
 | Density | mass, gravity, centrifugal | capacity (transient) | gravity | required |
 | Conductivity, specific heat | — | yes (coupled steps: steady) | steady conduction of the step's thermal conditions | — |
 | Expansion | temperature loads, coupled steps; solids, 2D, trusses | — | yes (multiplicative at finite strain) | isotropic only, as a strain rate |
-| Plasticity | elastic constants only, with a warning | — | J2, Drucker–Prager, Mohr–Coulomb and Hill with consistent tangent; refused: the Johnson–Cook rate term (C ≠ 0), Drucker–Prager and Mohr–Coulomb in hybrid elements | J2 radial return, Drucker–Prager (not in plane stress); Mohr–Coulomb, Hill and trusses refused |
+| Plasticity | elastic constants only, with a warning | — | J2, Drucker–Prager, Mohr–Coulomb, crushable foam and Hill with consistent tangent; refused: the Johnson–Cook rate term (C ≠ 0), Drucker–Prager, Mohr–Coulomb and crushable foam in hybrid elements | J2 radial return, Drucker–Prager and crushable foam (not in plane stress); Mohr–Coulomb, Hill and trusses refused |
 | Johnson–Cook adiabatic heating | — | — | warning, not applied | yes |
 | Damage, erosion | warning, not applied | — | warning, not applied | yes |
 | Hyperelastic | the small-strain linear material | — | yes | yes, with nonlinear geometry and no thermal strain |
@@ -535,6 +573,9 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | Drucker–Prager confined compression, explicit | theory | — | 10⁻⁵ rel. | `drucker_prager_confined_compression_follows_its_closed_form` |
 | Mohr–Coulomb and Tresca, pressed and pulled, three dilations | theory: 2c cos φ/(1 ∓ sin φ) | stress; sideways strain | 10⁻⁶ rel.; sideways strain 10⁻⁵ of the imposed axial strain | `mohr_coulomb_follows_its_uniaxial_closed_form` |
 | Limit pressure of a thick Mohr–Coulomb cylinder, eight quad8, and Tresca's | theory: c cot φ [(b/a)^(2 sin φ/(1 + sin φ)) − 1]; 2c ln(b/a) | — | 10⁻⁴ rel. | `a_mohr_coulomb_cylinder_bears_its_limit_pressure` |
+| Crushable foam pressed and pulled, small and finite strain | theory: the curve corrected for elastic volume change; νₚ of it sideways | stress, plastic strain; displacement | 10⁻⁶ rel. | `a_crushable_foam_follows_its_curve` |
+| Crushable foam pressed, explicit | theory: the curve corrected for elastic volume change | stress | 10⁻³ rel. | `a_crushed_foam_follows_its_curve` |
+| Crushable foam under even pressure, explicit | theory: first yield where −K J ln J = Y/√3; none above the limit | volume at first yield | 0.01 | `a_foam_that_pressure_cannot_crush_is_refused` |
 | Mohr–Coulomb's planes, edges and apex | theory: on the surface; the most plastic work; tangent against differences | stress, flow | round-off; 10⁻⁵ of G | `crates/fem/src/mohr.rs` tests |
 | Hill's sheet pulled along each axis, small and finite strain, hybrid too | theory | stress, plastic strain, sideways strain | 10⁻⁵ rel. | `a_rolled_sheet_yields_and_thins_by_its_r_values` |
 | Hill with r-values of 1 | theory: von Mises, a bent cantilever | stress, plastic strain | 10⁻⁵ of the yield stress | `an_isotropic_sheet_bends_as_von_mises_says` |
@@ -546,7 +587,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 - Material axes are the global axes, but for Hill plasticity, whose two directions are one pair for the whole
   material: a sheet bent before the analysis needs a material for each flat part.
 - Plasticity is von Mises with isotropic, linear kinematic or Johnson–Cook hardening, or
-  Drucker–Prager with linear hardening, or Mohr–Coulomb without hardening, or Hill with isotropic hardening, on
+  Drucker–Prager with linear hardening, or Mohr–Coulomb without hardening, or a crushable foam or Hill with isotropic hardening, on
   elastically isotropic materials only; no cap or tension cut-off; kinematic hardening is linear (Prager) and bilinear only.
 - The Johnson–Cook rate term is refused in nonlinear
   static steps; damage, erosion and adiabatic heating act in explicit dynamics only.
@@ -570,6 +611,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | `crates/engine/src/cmd/define.rs` | `model.material.create/edit/delete`, `model.material.plasticity`, `model.material.damage`, `model.material.pvt`, `model.material.specific_volume` |
 | `crates/fem/src/material.rs` | `elasticity` (isotropic, orthotropic), `von_mises`, `principal` |
 | `crates/fem/src/plasticity.rs` | `J2::from_model`, `J2::radial_return`, `J2::update`, `J2::tangent`, Johnson–Cook flow and damage |
+| `crates/fem/src/foam.rs` | The crushable foam's surface, its return and tangent |
 | `crates/fem/src/mohr.rs` | Mohr–Coulomb's surface, its return and tangent |
 | `crates/fem/src/hill.rs` | Hill's surface, its return and tangent |
 | `crates/fem/src/elastoplastic.rs` | finite- and small-strain J2 material points with consistent tangents |
@@ -584,6 +626,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 - J. C. Simo, T. J. R. Hughes. *Computational Inelasticity.* Springer, 1998.
 - R. D. Krieg, D. B. Krieg. J. Press. Vessel Technol. 99(4):510–515, 1977. doi:[10.1115/1.3454568](https://doi.org/10.1115/1.3454568)
 - J. C. Simo. *Algorithms for static and dynamic multiplicative plasticity that preserve the classical return mapping schemes of the infinitesimal theory.* CMAME 99:61–112, 1992.
+- V. S. Deshpande, N. A. Fleck. *Isotropic constitutive models for metallic foams.* J. Mech. Phys. Solids 48:1253–1283, 2000.
 - D. C. Drucker, W. Prager. *Soil mechanics and plastic analysis or limit design.* Quart. Appl. Math. 10(2):157–165, 1952.
 - E. A. de Souza Neto, D. Perić, D. R. J. Owen. *Computational Methods for Plasticity: Theory and Applications.* Wiley, 2008.
 - J. Clausen, L. Damkilde, L. Andersen. *An efficient return algorithm for non-associated plasticity with linear yield criteria in principal stress space.* Comput. Struct. 85:1795–1807, 2007.

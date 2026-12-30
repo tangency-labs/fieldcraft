@@ -455,6 +455,17 @@ pub enum Plastic {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         dilation_angle: Option<f64>,
     },
+    /// A crushable foam (V. S. Deshpande, N. A. Fleck, J. Mech. Phys. Solids 48:1253–1283, 2000, the self-similar
+    /// model): it yields under pressure as well as in shear, and loses volume as it is crushed.
+    CrushableFoam {
+        /// The stress of a pressed bar, its force over its current area, against its logarithmic plastic strain; never
+        /// falling.
+        points: Vec<HardeningPoint>,
+        /// νₚ, the sideways plastic strain of a pressed bar over its axial one: 0 (most foams keep their width)
+        /// to below 0.5 (no loss of volume, von Mises).
+        #[serde(default)]
+        plastic_poisson: f64,
+    },
     /// Hill 1948: a rolled or extruded metal whose strength and flow differ by direction, with isotropic
     /// hardening. The anisotropy is given by one of `lankford` and `yield_ratios`.
     Hill {
@@ -506,6 +517,32 @@ fn check_points(points: &[HardeningPoint]) -> Result<()> {
         return Err(Error::Invalid("the plastic strains of a hardening table must increase".into()));
     }
     Ok(())
+}
+
+/// [`check_points`], of a curve that must not fall.
+fn check_rising(points: &[HardeningPoint], what: &str) -> Result<()> {
+    check_points(points)?;
+    if points.windows(2).any(|w| w.get(1).map(|b| b.stress) < w.first().map(|a| a.stress)) {
+        return Err(Error::Invalid(format!("the yield stress of {what} must not fall")));
+    }
+    Ok(())
+}
+
+/// Whether a foam of these elastic constants is stiff enough for its strength: with k = 1 − 2νₚ the logarithmic volume that a
+/// pressed bar loses with its plastic strain, k times the stress is below 3G/C and Kα²/C (α² = 9(½ − νₚ)/(1 + νₚ),
+/// C = 1 + α²/9), so that the return to the yield surface has one solution.
+fn check_foam(young: f64, poisson: f64, points: &[HardeningPoint], plastic_poisson: f64) -> Result<()> {
+    let shape = 9.0 * (0.5 - plastic_poisson) / (1.0 + plastic_poisson);
+    let loss = 1.0 - 2.0 * plastic_poisson;
+    let (shear, bulk) = (young / (2.0 * (1.0 + poisson)), young / (3.0 * (1.0 - 2.0 * poisson)));
+    let most = (3.0 * shear).min(bulk * shape) / (loss * (1.0 + shape / 9.0));
+    match points.last() {
+        Some(p) if !(p.stress < most) => Err(Error::Invalid(format!(
+            "the foam's stress of {:e} Pa is too large beside its Young's modulus of {young:e} Pa: at most {most:e} Pa; end the curve earlier or give the modulus of the solid it packs to",
+            p.stress
+        ))),
+        _ => Ok(()),
+    }
 }
 
 /// Hill's yield stresses along 11, 22, 33, 12, 13 and 23, as shares of the rolling direction's (the shear
@@ -569,6 +606,7 @@ impl Plastic {
             Plastic::JohnsonCook { .. } => "Johnson–Cook plasticity",
             Plastic::DruckerPrager { .. } => "Drucker–Prager plasticity",
             Plastic::MohrCoulomb { .. } => "Mohr–Coulomb plasticity",
+            Plastic::CrushableFoam { .. } => "crushable foam plasticity",
             Plastic::Hill { .. } => "Hill plasticity",
         }
     }
@@ -578,7 +616,9 @@ impl Plastic {
     pub fn initial_yield(&self) -> f64 {
         match self {
             Plastic::Bilinear { yield_stress, .. } => *yield_stress,
-            Plastic::Table { points } | Plastic::Hill { points, .. } => points.first().map_or(0.0, |p| p.stress),
+            Plastic::Table { points } | Plastic::Hill { points, .. } | Plastic::CrushableFoam { points, .. } => {
+                points.first().map_or(0.0, |p| p.stress)
+            }
             Plastic::JohnsonCook { a, .. } => *a,
             // q = σ and p = −σ/3.
             Plastic::DruckerPrager { cohesion, friction_angle, cone, .. } => {
@@ -637,11 +677,14 @@ impl Plastic {
                 positive("cohesion", *cohesion)?;
                 check_angles(*friction_angle, *dilation_angle)?;
             }
-            Plastic::Hill { points, lankford, yield_ratios, rolling, normal } => {
-                check_points(points)?;
-                if points.windows(2).any(|w| w.get(1).map(|b| b.stress) < w.first().map(|a| a.stress)) {
-                    return Err(Error::Invalid("the yield stress of a Hill material must not fall".into()));
+            Plastic::CrushableFoam { points, plastic_poisson } => {
+                check_rising(points, "a crushable foam")?;
+                if !(0.0..0.5).contains(plastic_poisson) {
+                    return Err(Error::Invalid(format!("the plastic Poisson's ratio is from 0 to below 0.5, got {plastic_poisson}")));
                 }
+            }
+            Plastic::Hill { points, lankford, yield_ratios, rolling, normal } => {
+                check_rising(points, "a Hill material")?;
                 if lankford.is_some() == yield_ratios.is_some() {
                     return Err(Error::Invalid("a Hill material needs its r-values (`lankford`) or its `yield_ratios`, and not both".into()));
                 }
@@ -1085,6 +1128,9 @@ impl Material {
                 return Err(Error::Invalid(format!("{} needs isotropic elastic constants", p.name())));
             }
             p.validate()?;
+            if let (Plastic::CrushableFoam { points, plastic_poisson }, Some(Elastic::Isotropic { young, poisson })) = (p, self.elastic) {
+                check_foam(young, poisson, points, *plastic_poisson)?;
+            }
         }
         if let Some(Damage::JohnsonCook { d1, d2, d3, d4, d5 }) = self.damage {
             for (what, v) in [("D1", d1), ("D2", d2), ("D3", d3), ("D4", d4), ("D5", d5)] {
@@ -1093,7 +1139,7 @@ impl Material {
             match &self.plastic {
                 None => return Err(Error::Invalid("damage needs plasticity (it accumulates with the plastic strain)".into())),
                 Some(Plastic::JohnsonCook { .. }) => {}
-                Some(p @ (Plastic::DruckerPrager { .. } | Plastic::MohrCoulomb { .. } | Plastic::Hill { .. })) => {
+                Some(p @ (Plastic::DruckerPrager { .. } | Plastic::MohrCoulomb { .. } | Plastic::CrushableFoam { .. } | Plastic::Hill { .. })) => {
                     return Err(Error::Invalid(format!("Johnson–Cook damage is for von Mises plasticity, not {}", p.name())));
                 }
                 Some(_) if d4 != 0.0 || d5 != 0.0 => {
@@ -1530,6 +1576,28 @@ mod tests {
         assert!(Material { plastic: Some(p(Cone::Compression, None)), damage: Some(damage), ..steel() }.validate().is_err());
         let read: Plastic = serde_json::from_str(r#"{"type":"drucker_prager","cohesion":10,"friction_angle":30}"#).unwrap();
         assert_eq!(read, p(Cone::Compression, None));
+    }
+
+    #[test]
+    fn a_crushable_foam_reads_and_has_limits() {
+        let read: Plastic =
+            serde_json::from_str(r#"{"type":"crushable_foam","points":[{"strain":0,"stress":5},{"strain":0.5,"stress":9}]}"#).unwrap();
+        let Plastic::CrushableFoam { points, plastic_poisson } = &read else { panic!("{read:?}") };
+        assert!(*plastic_poisson == 0.0 && read.initial_yield() == 5.0);
+        let foam = |stresses: [f64; 2], plastic_poisson| Material {
+            plastic: Some(Plastic::CrushableFoam {
+                points: points.iter().zip(stresses).map(|(p, stress)| HardeningPoint { stress, ..*p }).collect(),
+                plastic_poisson,
+            }),
+            ..steel()
+        };
+        for good in [foam([5.0, 9.0], 0.0), foam([5.0, 5.0], 0.3), foam([5.0, 9.0], 0.4999)] {
+            good.validate().unwrap();
+        }
+        // A stress that falls, ratios out of range, and a strength near the modulus.
+        for bad in [foam([5.0, 4.0], 0.0), foam([5.0, 9.0], 0.5), foam([5.0, 9.0], -0.1), foam([5.0, 9.0], f64::NAN), foam([5.0, 1e30], 0.0)] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
     }
 
     #[test]

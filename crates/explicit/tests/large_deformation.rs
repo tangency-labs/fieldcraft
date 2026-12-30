@@ -334,6 +334,64 @@ fn drucker_prager_confined_compression_follows_its_closed_form() {
     }
 }
 
+/// A foam that keeps its width as it is crushed, pressed with its sides held: without an elastic Poisson's ratio either it is a
+/// bar, whose stress σ is the curve's Y(ε̂), but for the volume that the elastic strain σ/E takes: Y(ε̂) e^(σ/E).
+#[test]
+fn a_crushed_foam_follows_its_curve() {
+    let (young, strain) = (1000.0, 0.55_f64);
+    let points = [(0.0, 5.0), (0.3, 6.0), (0.5, 40.0)].map(|(strain, stress)| HardeningPoint { strain, stress });
+    for kind in [ElementKind::Hex8, ElementKind::Tet4] {
+        let plastic = Plastic::CrushableFoam { points: points.to_vec(), plastic_poisson: 0.0 };
+        let mut m = block([1, 1, 1], [1.0; 3], kind);
+        define(&mut m, kind, Material { plastic: Some(plastic), ..elastic(young, 0.0, 2e-10) }, ExplicitDynamic::new(1.0));
+        let mut d = Driver::new(&m);
+        let count = 2000;
+        for k in 1..=count {
+            let e = strain * f64::from(k) / f64::from(count);
+            let s = d.go(|x| [(-e).exp() * x[0], x[1], x[2]], 1e-6);
+            if k % 400 != 0 {
+                continue;
+            }
+            for element in &d.state.elements {
+                let plastic = element.point.plastic_strain;
+                let w = points.windows(2).find(|w| plastic < w[1].strain);
+                let y = w.map_or(40.0, |w| w[0].stress + (w[1].stress - w[0].stress) * (plastic - w[0].strain) / (w[1].strain - w[0].strain));
+                assert!((plastic - s[0] / young - e).abs() < 1e-4, "{kind:?}: the strain {e} is {plastic} and {}", -s[0] / young);
+                assert!((s[0] / (-y * (-s[0] / young).exp()) - 1.0).abs() < 1e-3, "{kind:?}: {} vs {y}", s[0]);
+                assert!(s[1].abs() < 1e-3 * y && s[2].abs() < 1e-3 * y, "{kind:?}: {s:?}");
+            }
+        }
+    }
+}
+
+/// Pressure on all sides crushes a foam only where its first yield stress is at most K√(α²/(1 + α²/9))/e, K being the bulk
+/// modulus: 212 for a modulus of 1000 without Poisson's ratios. One that yields at 150 is crushed from a volume of 0.684 on, where
+/// −K J ln J = 150/√3; one that yields at 220 never would be, and is refused.
+#[test]
+fn a_foam_that_pressure_cannot_crush_is_refused() {
+    let model = |first: f64, nonlinear_geometry: bool| {
+        let points = vec![HardeningPoint { strain: 0.0, stress: first }, HardeningPoint { strain: 0.5, stress: first + 10.0 }];
+        let plastic = Plastic::CrushableFoam { points, plastic_poisson: 0.0 };
+        let mut m = block([1, 1, 1], [1.0; 3], ElementKind::Hex8);
+        let step = ExplicitDynamic { nonlinear_geometry, ..ExplicitDynamic::new(1e-6) };
+        define(&mut m, ElementKind::Hex8, Material { plastic: Some(plastic), ..elastic(1000.0, 0.0, 2e-10) }, step);
+        m
+    };
+    let run = |first, nonlinear_geometry| solve_explicit(&model(first, nonlinear_geometry), None, &Limits::default());
+    let refused = run(220.0, true).unwrap_err().to_string();
+    assert!(refused.contains("never crush it"), "{refused}");
+    run(220.0, false).unwrap();
+    run(150.0, true).unwrap();
+
+    let mut d = Driver::new(&model(150.0, true));
+    for k in 1..=400 {
+        let volume = 1.0 - 0.4 * f64::from(k) / 400.0;
+        d.go(|x| x.map(|x| x * volume.cbrt()), 1e-6);
+        let plastic = d.state.elements[0].point.plastic_strain;
+        assert!(if volume > 0.69 { plastic == 0.0 } else { volume > 0.68 || plastic > 0.0 }, "{volume}: {plastic}");
+    }
+}
+
 /// The Taylor bar: a copper-like bar of square section hits a rigid wall at 190 m/s (units mm,
 /// t, s, MPa) and mushrooms. Taylor's one-dimensional analysis of a rigid–perfectly plastic bar
 /// (Taylor 1948) relates the final length L₁ and the length X of the undeformed rear part to the

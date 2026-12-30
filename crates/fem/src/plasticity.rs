@@ -51,6 +51,9 @@
 //! quadratic to linear, slower the further apart a and ā are and the further plastic flow has
 //! spread, until it may not converge at all.
 //!
+//! **Crushable foam** ([`Flow::Foam`]) yields under pressure too; its return, [`crate::foam`], stands in for the cone's
+//! in both solvers.
+//!
 //! **Hill** ([`Flow::Hill`]) and **Mohr–Coulomb** ([`Flow::Pyramid`]) have returns of their own, [`crate::hill`]
 //! and [`crate::mohr`], for the implicit material point; the updates here do not take them.
 //!
@@ -62,6 +65,7 @@
 
 use fieldcraft_model::{Damage, Elastic, Hardening, Plastic};
 
+use crate::foam::{Foam, Measure};
 use crate::hill::Hill;
 use crate::material::von_mises;
 use crate::mohr::MohrCoulomb;
@@ -101,6 +105,8 @@ pub enum Flow {
         y0: f64,
         h: f64,
     },
+    /// Crushable foam ([`crate::foam`]).
+    Foam(Foam),
     /// Mohr–Coulomb's yield, for the implicit material point alone ([`crate::mohr`]).
     Pyramid(MohrCoulomb),
     /// Hill's anisotropic yield, for the implicit material point alone ([`crate::hill`]).
@@ -117,6 +123,8 @@ pub struct J2 {
     pub damage: Option<[f64; 5]>,
     /// χ / c_p: the temperature rise per plastic work per mass (0 without heating).
     pub heating: f64,
+    /// The density before any strain, by which [`J2::update`] knows how much volume is left (0 where that does not matter).
+    pub rest_density: f64,
 }
 
 /// The state of a material point.
@@ -150,7 +158,7 @@ pub struct Return {
     pub slope: f64,
 }
 
-/// What a return to the Drucker–Prager cone did.
+/// What a return to the Drucker–Prager cone, or to a foam's ellipse, did.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ConeReturn {
     /// The equivalent plastic shear strain increment Δε_p.
@@ -163,6 +171,8 @@ pub struct ConeReturn {
     pub normal: [f64; 6],
     /// Whether the return ended at the apex.
     pub apex: bool,
+    /// A foam's tangent: its factors of ℙ, n ⊗ n, I ⊗ I and n ⊗ I + I ⊗ n.
+    pub foam: Option<[f64; 4]>,
 }
 
 /// What one update did.
@@ -175,7 +185,7 @@ pub struct Increment {
 }
 
 /// ‖s‖² of a symmetric tensor's 6-vector (tensor components).
-fn norm2(s: &[f64; 6]) -> f64 {
+pub(crate) fn norm2(s: &[f64; 6]) -> f64 {
     s[0] * s[0] + s[1] * s[1] + s[2] * s[2] + 2.0 * (s[3] * s[3] + s[4] * s[4] + s[5] * s[5])
 }
 
@@ -194,6 +204,7 @@ impl Flow {
             }
             Flow::Table(ref points) => table(points, e),
             Flow::Hill(ref hill) => table(hill.points(), e),
+            Flow::Foam(ref foam) => table(foam.points(), e),
             Flow::Pyramid(ref m) => (m.strength(), 0.0),
             Flow::Cone { y0, h, .. } => (y0 + h * e, h),
             Flow::JohnsonCook { a, b, n, c, m, rate0, room, melt } => {
@@ -277,6 +288,9 @@ impl J2 {
                     let (dilation, _) = cone.constants(dilation_angle.unwrap_or(*friction_angle));
                     Flow::Cone { friction, dilation, y0: b * cohesion, h: b * hardening_modulus }
                 }
+                Plastic::CrushableFoam { points, plastic_poisson } => {
+                    Flow::Foam(Foam::new(*plastic_poisson, points.iter().map(|p| (p.strain, p.stress)).collect()))
+                }
                 Plastic::MohrCoulomb { cohesion, friction_angle, dilation_angle } => {
                     Flow::Pyramid(MohrCoulomb::new(*cohesion, *friction_angle, dilation_angle.unwrap_or(*friction_angle)))
                 }
@@ -292,7 +306,7 @@ impl J2 {
         if !(shear > 0.0 && bulk > 0.0 && shear.is_finite() && bulk.is_finite()) {
             return Err(Error::Invalid(format!("E = {young}, ν = {poisson} are not a stable material")));
         }
-        Ok(J2 { shear, bulk, flow, damage, heating })
+        Ok(J2 { shear, bulk, flow, damage, heating, rest_density: 0.0 })
     }
 
     /// Whether the flow stress depends on the temperature (Johnson–Cook softening).
@@ -300,10 +314,15 @@ impl J2 {
         matches!(self.flow, Some(Flow::JohnsonCook { .. }))
     }
 
-    /// Whether the yield stress depends on the pressure (Drucker–Prager, Mohr–Coulomb), so that the plastic flow
+    /// Whether the yield stress depends on the pressure (Drucker–Prager, Mohr–Coulomb, a foam), so that the plastic flow
     /// changes the volume and the response does not split into a deviator and a volume.
     pub fn is_pressure_dependent(&self) -> bool {
-        matches!(self.flow, Some(Flow::Cone { .. } | Flow::Pyramid(_)))
+        matches!(self.flow, Some(Flow::Cone { .. } | Flow::Pyramid(_) | Flow::Foam(_)))
+    }
+
+    /// A crushable foam's surface.
+    pub fn foam(&self) -> Option<&Foam> {
+        if let Some(Flow::Foam(f)) = &self.flow { Some(f) } else { None }
     }
 
     /// Mohr–Coulomb's surface.
@@ -327,7 +346,7 @@ impl J2 {
 
     /// Update `state` over an increment of length `dt` with the deviatoric strain increment
     /// `dev` (engineering shears; its trace is ignored) and the volumetric strain increment
-    /// `vol`, at the current density `density` (for heating).
+    /// `vol`, at the current density `density` (for heating, and for the volume a foam has left).
     pub fn update(&self, state: &mut PointState, dev: &[f64; 6], vol: f64, dt: f64, density: f64) -> Increment {
         let s = &mut state.stress;
         let mean = (s[0] + s[1] + s[2]) / 3.0;
@@ -341,9 +360,13 @@ impl J2 {
         let mut pressure = mean + self.bulk * vol;
         let mut out = Increment::default();
         if self.is_pressure_dependent() {
-            if let Some(r) = self.cone_return(state, &mut trial, &mut pressure) {
+            let measure = if self.rest_density > 0.0 && density > 0.0 { Measure::Current(self.rest_density / density) } else { Measure::Small };
+            let before = state.plastic_strain;
+            if let Some(r) = self.cone_return(state, measure, &mut trial, &mut pressure) {
                 let q = if r.apex { 0.0 } else { r.trial - 3.0 * self.shear * r.plastic_strain };
-                out = Increment { plastic_strain: r.plastic_strain, plastic_work: q * r.plastic_strain + pressure * r.volume };
+                // A foam advances the effective plastic strain by more than its shear part: report what was stored.
+                let advanced = if self.foam().is_some() { state.plastic_strain - before } else { r.plastic_strain };
+                out = Increment { plastic_strain: advanced, plastic_work: q * r.plastic_strain + pressure * r.volume };
             }
         } else if let Some(r) = self.radial_return(state, &mut trial, dt) {
             let q_new = r.trial - (3.0 * self.shear + r.kinematic) * r.plastic_strain;
@@ -373,8 +396,14 @@ impl J2 {
     /// The Drucker–Prager return (the module docs) of a trial deviator `trial` (tensor components)
     /// and mean stress `pressure` (tension positive): when they lie outside the cone they are moved
     /// back to it and the plastic strain of `state` is advanced; `None` when the point stays
-    /// elastic, or the material has no cone.
-    pub fn cone_return(&self, state: &mut PointState, trial: &mut [f64; 6], pressure: &mut f64) -> Option<ConeReturn> {
+    /// elastic, or the material has no cone. A crushable foam goes to its ellipse instead,
+    /// whose size depends on the volume that the stress is by.
+    pub fn cone_return(&self, state: &mut PointState, measure: Measure, trial: &mut [f64; 6], pressure: &mut f64) -> Option<ConeReturn> {
+        if let Some(foam) = self.foam() {
+            let (step, r) = foam.crush([self.shear, self.bulk], state.plastic_strain, measure, trial, pressure)?;
+            state.plastic_strain += step;
+            return Some(r);
+        }
         let Some(Flow::Cone { friction, dilation, y0, h }) = self.flow else { return None };
         let (g3, k) = (3.0 * self.shear, self.bulk);
         let norm = norm2(trial).sqrt();
@@ -403,7 +432,7 @@ impl J2 {
             (de, dilation * de)
         };
         state.plastic_strain += plastic_strain;
-        Some(ConeReturn { plastic_strain, volume, trial: q, normal, apex })
+        Some(ConeReturn { plastic_strain, volume, trial: q, normal, apex, foam: None })
     }
 
     /// The consistent tangent of [`J2::cone_return`], the volumetric part included (engineering-shear
@@ -421,6 +450,7 @@ impl J2 {
         // The factors of ℙ, n ⊗ n, I ⊗ I and the symmetric n ⊗ I + I ⊗ n.
         let (shear, along, volume, coupled, n) = match r {
             None => (2.0 * g, 0.0, k, 0.0, [0.0; 6]),
+            Some(ConeReturn { foam: Some([shear, along, volume, coupled]), normal, .. }) => (*shear, *along, *volume, *coupled, *normal),
             Some(r) if r.apex => (0.0, 0.0, 0.0, root6 * h / (6.0 * friction), r.normal),
             Some(r) => {
                 let stiff = 3.0 * g + k * friction * dilation + h;
@@ -515,8 +545,8 @@ impl J2 {
             Flow::Linear { h, kinematic, .. } => (q - yield_now) / (g3 + if *kinematic { hk } else { *h }),
             // At no pressure; [`J2::cone_return`] is the cone's own return.
             Flow::Cone { h, .. } => (q - yield_now) / (g3 + h),
-            // These have their own returns; the hypoelastic update never sees one (`explicit` refuses them).
-            Flow::Hill(_) | Flow::Pyramid(_) => 0.0,
+            // These have their own returns, and the hypoelastic update sees none of them here.
+            Flow::Hill(_) | Flow::Pyramid(_) | Flow::Foam(_) => 0.0,
             Flow::Table(points) => {
                 // Walk the segments from the current one: on a segment of slope h starting at
                 // (e_a, s_a), q − 3G Δ = s_a + h (e0 + Δ − e_a).

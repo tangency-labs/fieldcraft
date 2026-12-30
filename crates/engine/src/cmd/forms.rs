@@ -238,6 +238,14 @@ const PLASTIC: Field = variants(
             ],
         ),
         variant(
+            "crushable_foam",
+            "Crushable foam",
+            &[
+                HARDENING_POINTS,
+                range("plastic_poisson", "Plastic Poisson's ratio", D::None, 0.0, 0.5).help("How much a pressed bar widens as it is crushed, over how much it shortens, below 0.5. Most foams keep their width: 0.").def("0"),
+            ],
+        ),
+        variant(
             "hill",
             "Hill (rolled metal)",
             &[
@@ -255,7 +263,7 @@ const PLASTIC: Field = variants(
             ],
         ),
     ],
-).help("Permanent deformation once the stress passes the yield stress: bilinear, a table of points, Johnson–Cook, Drucker–Prager or Mohr–Coulomb for soil, rock and concrete, or Hill for a rolled metal that is stronger one way than another.");
+).help("Permanent deformation once the stress passes the yield stress: bilinear, a table of points, Johnson–Cook, Drucker–Prager or Mohr–Coulomb for soil, rock and concrete, a crushable foam, or Hill for a rolled metal that is stronger one way than another.");
 
 const DAMAGE: Field = variants(
     "damage",
