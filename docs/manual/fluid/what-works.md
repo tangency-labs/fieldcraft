@@ -28,6 +28,7 @@ the measured errors and what blocks them are in [RFC 0003](../../rfc/0003-lbm-le
 | | characteristic outlet, plane pulse in a 2048-cell duct (oracle `characteristic-outlet-reflection`) | Selle, Nicoud & Poinsot 2004 one-pole response | departure 2.28e-3 of the peak; tail rate 1.0005 of K/2 | departure 4e-3; rate 0.5 % | [Boundary conditions](boundary-conditions.md) |
 | Inlet ramp (`inlet_ramp`) | empty 192-cell tube | one-dimensional solution by characteristics | within 0.13 % (m = 1), 0.08 % (m = 2) | — | [Boundary conditions](boundary-conditions.md), "Raising the inlet" |
 | | 2-D cylinder Re 3900, 16 cells per D, far-field C_p rms | ideal tube × the run's measured decay | no ramp 20.19; ramps of 1, 2, 2.5 T₀: 7.020, 1.350, 0.049 (ideal tube × decay 7.008, 1.357, 0.058) | printed, not asserted | same |
+| Yield-stress fluids | Bingham and Herschel–Bulkley (n = 0.5) Poiseuille with a plug, 32 cells (test) | closed form with the solver's viscosity cap | 0.37 % and 0.86 % of the peak | 0.43 %, 0.99 % | `crates/lbm/tests/rheology.rs` |
 | Shear-dependent viscosity | power-law Poiseuille, n = 0.5 and 1.5 (oracle) | Bird, Armstrong & Hassager | within 2.5e-5 to 3.8e-4 m/s of 0.04–0.30 m/s | 3.3e-4, 6.0e-4 m/s | [Oracle results](../../oracle.md) |
 | Free surface | hydrostatic column; plug filling (oracle) | hydrostatics; volume conservation | 0.3 %; 0.11 %; mass to 1e-10 | 1.5 %; 0.5 %; 1e-10 | same |
 | | dam break (oracle `dam-break-martin-moyce`, experiment) | Martin & Moyce 1952 | front times +10 to +13 %; column height +0.5 % | 14–16 %; 5 % | same |

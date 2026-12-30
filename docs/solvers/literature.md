@@ -1060,9 +1060,16 @@ D3Q19 f32 ≈ 80 B/cell (with flags): 10⁸ cells ≈ 8 GB. These numbers decide
   *A finite-element/finite-difference simulation of the injection-molding filling process.* J. Non-Newtonian Fluid
   Mech. 7(1):1–32, 1980. DOI [10.1016/0377-0257(80)85012-9](https://doi.org/10.1016/0377-0257(80)85012-9), with the
   shift of M. L. Williams, R. F. Landel, J. D. Ferry, J. Am. Chem. Soc. 77(14):3701–3707, 1955.
-  DOI [10.1021/ja01619a008](https://doi.org/10.1021/ja01619a008). The closed form of power-law Poiseuille flow:
+  DOI [10.1021/ja01619a008](https://doi.org/10.1021/ja01619a008); Herschel–Bulkley, a yield stress with a power law
+  beyond it (W. H. Herschel, R. Bulkley, Kolloid-Zeitschrift 39:291–300, 1926), and Bingham's fluid, its n = 1
+  (E. C. Bingham, *Fluidity and Plasticity*, McGraw-Hill 1922). The closed form of power-law Poiseuille flow:
   R. B. Bird, R. C. Armstrong, O. Hassager, *Dynamics of Polymeric Liquids* vol. 1, 2nd ed., Wiley 1987, ch. 4.
-- **Verification.** Theory only so far: power-law Poiseuille flow against its closed form (n = 0.5 and 1.5,
+- **Yield stress.** The Herschel–Bulkley viscosity `τ_y / γ̇ + K γ̇^(n−1)` is used as it is: no regularisation
+  constant. The bound on τ caps it, so a plug creeps at the viscosity ν_max = (5 − ½) c_s² Δx²/Δt, the bi-viscous
+  form of the law: E. J. O'Donovan, R. I. Tanner. *Numerical study of the Bingham squeeze film problem.*
+  J. Non-Newtonian Fluid Mech. 15:75–83, 1984. ν_max grows as Δt falls on a grid.
+- **Verification.** Theory only so far: Bingham and Herschel–Bulkley Poiseuille flow with its plug against the closed
+  form (`crates/lbm/tests/rheology.rs`); power-law Poiseuille flow against its closed form (n = 0.5 and 1.5,
   `tests/oracle/power-law-poiseuille-*`), the Newtonian limits and Carreau–Yasuda's plateaus. A published benchmark
   or experiment with tabulated channel or pipe data is still open.
 

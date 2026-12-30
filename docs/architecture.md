@@ -718,7 +718,7 @@ pressure and temperature at points and wall force and heat histories). Papers ar
 module docs and in `docs/solvers/literature.md` (Part I).
 
 1. **Model.** A fluid material (density; a Newtonian viscosity or a shear-dependent one — power
-   law, Carreau–Yasuda, Cross, or Cross-WLF, which also follows the temperature — that each
+   law, Carreau–Yasuda, Cross, Herschel–Bulkley, or Cross-WLF, which also follows the temperature — that each
    cell relaxes with at its own shear rate, `rheology`; conductivity and specific heat for heat), a fluid domain (box, cubic cell spacing, a condition on each box face: wall,
    moving wall, slip, velocity inlet with a uniform or parabolic profile, pressure outlet,
    periodic pair; obstacle bodies and moving-wall conditions on their named faces; initial

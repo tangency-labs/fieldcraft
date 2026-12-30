@@ -53,7 +53,29 @@ properties.
 | `elastic.type` | `isotropic` | — | `young` E > 0, `poisson` −1 < ν < 0.5 |
 | `elastic.type` | `engineering_constants` | — | orthotropic: `young` [E1, E2, E3] > 0, `poisson` [ν12, ν13, ν23], `shear` [G12, G13, G23] > 0; ν_ij is the contraction in j under stress in i |
 | `density` | > 0 | none | mass per volume: needed by frequency steps, gravity, centrifugal loads, transient heat transfer and explicit dynamics |
-| `fluid` | `{"type": "newtonian", "viscosity"}` | none | dynamic viscosity, for fluid domains (needs a density; [Lattice Boltzmann flow](../fluid/lattice-boltzmann.md)) |
+| `fluid` | `{"type": "newtonian", "viscosity"}`, or a [shear-dependent fluid](#fluids) | none | dynamic viscosity, for fluid domains (needs a density; [Lattice Boltzmann flow](../fluid/lattice-boltzmann.md)) |
+
+### Fluids
+
+`fluid` is a constant dynamic viscosity or one that follows the local shear rate γ̇, on the CPU's lattice
+Boltzmann solver:
+
+| `type` | Viscosity η(γ̇) | Fields |
+|---|---|---|
+| `newtonian` | μ | `viscosity` |
+| `power_law` | K (γ̇/γ̇_ref)^(n−1) | `consistency` K, `index` n, `reference_shear_rate` (1/s) |
+| `herschel_bulkley` | τ_y/γ̇ + K (γ̇/γ̇_ref)^(n−1) | `yield_stress` τ_y, `consistency` K, `index` n (1: a Bingham fluid of plastic viscosity K), `reference_shear_rate` (1/s) |
+| `carreau_yasuda` | η∞ + (η₀ − η∞)(1 + (λγ̇)^a)^((n−1)/a) | `zero_shear_viscosity` η₀, `infinite_shear_viscosity` η∞ (0), `time_constant` λ, `a` (2), `index` n |
+| `cross` | η₀/(1 + (λγ̇)^(1−n)) | `zero_shear_viscosity` η₀, `time_constant` λ, `index` n |
+| `cross_wlf` | Cross with η₀ following the temperature | `d1`, `d2`, `a1`, `a2`, `critical_stress` τ*, `index` n |
+
+A Herschel–Bulkley fluid (muds, pastes, fresh concrete, toothpaste) flows only where the shear stress
+exceeds `yield_stress`:
+
+```json
+{"command": "model.material.create", "params": {"name": "Mud", "density": "1200 kg/m^3",
+  "fluid": {"type": "herschel_bulkley", "yield_stress": "10 Pa", "consistency": "0.5 Pa*s", "index": 0.8}}}
+```
 
 ### Strength for post-processing (`strength`)
 

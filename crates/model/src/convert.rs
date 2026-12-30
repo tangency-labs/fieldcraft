@@ -77,6 +77,13 @@ impl Quantities for Material {
                     f(Q::StrainRate, r);
                 }
             }
+            Some(Fluid::HerschelBulkley { yield_stress, consistency, index: _, reference_shear_rate }) => {
+                f(Q::Pressure, yield_stress);
+                f(Q::DynamicViscosity, consistency);
+                if let Some(r) = reference_shear_rate {
+                    f(Q::StrainRate, r);
+                }
+            }
             Some(Fluid::CarreauYasuda { zero_shear_viscosity, infinite_shear_viscosity, time_constant, a: _, index: _ }) => {
                 f(Q::DynamicViscosity, zero_shear_viscosity);
                 f(Q::DynamicViscosity, infinite_shear_viscosity);

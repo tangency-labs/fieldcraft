@@ -453,6 +453,20 @@ pub const MATERIAL: &[Field] = &[
                 ],
             ),
             variant(
+                "herschel_bulkley",
+                "Herschel–Bulkley (yield stress)",
+                &[
+                    positive("yield_stress", "Yield stress τ_y", D::Stress).help("The shear stress below which the fluid does not flow.").req(),
+                    positive("consistency", "Consistency K", D::Viscosity)
+                        .help("The viscosity the stress beyond the yield stress has at the reference shear rate; a Bingham fluid's plastic viscosity.")
+                        .req(),
+                    positive("index", "Index n", D::None).help("Flow behaviour index: 1 is a Bingham fluid, below 1 shear-thinning, above 1 shear-thickening.").hint("1"),
+                    positive("reference_shear_rate", "Reference shear rate", D::StrainRate)
+                        .help("The shear rate the consistency is the viscosity at.")
+                        .hint("1/s"),
+                ],
+            ),
+            variant(
                 "carreau_yasuda",
                 "Carreau–Yasuda",
                 &[

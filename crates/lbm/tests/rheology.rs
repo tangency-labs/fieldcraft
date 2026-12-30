@@ -1,5 +1,6 @@
 //! Shear-dependent viscosity (`fieldcraft_lbm::rheology`) against closed forms: plane Poiseuille
-//! flow of power-law fluids, shear-thinning and shear-thickening, with a resolution check; the
+//! flow of power-law fluids, shear-thinning and shear-thickening, with a resolution check; of
+//! Bingham and Herschel–Bulkley fluids, with their plug, and below the yield stress; the
 //! Newtonian limits of the power law (n = 1) and of Carreau–Yasuda (η₀ = η∞) against the
 //! Newtonian solver; Carreau–Yasuda's two plateaus; and Cross-WLF's temperature, against the
 //! Cross fluid of the same zero-shear viscosity.
@@ -129,6 +130,116 @@ fn power_law_poiseuille_converges_with_resolution() {
             assert!(errors[2] < 1e-3, "n = {n}: {errors:?}");
         }
     }
+}
+
+/// A Herschel–Bulkley fluid of index `n` whose plug fills half the channel (τ_y = G h / 2) and
+/// whose plane Poiseuille flow peaks at [`U_MAX`] under the acceleration it returns, with the
+/// apparent viscosity 1/6 at the walls: `(fluid, G)`.
+///
+/// Between plates at y = ±h with the plug |y| ≤ y₀ = τ_y / G the closed form is
+/// `u(y) = n/(n+1) (G/K)^(1/n) ((h − y₀)^((n+1)/n) − (|y| − y₀)₊^((n+1)/n))` (from the stress G |y|
+/// and the law; Bird, Armstrong & Hassager 1987, ch. 4, for n = 1).
+fn yielding(n: f64) -> (Fluid, f64) {
+    let h = H / 2.0;
+    let sheared = h / 2.0;
+    let ratio_root = U_MAX * (n + 1.0) / n / sheared.powf((n + 1.0) / n);
+    let wall_rate = ratio_root * sheared.powf(1.0 / n);
+    let g = wall_rate / 6.0 / h;
+    let k = g / ratio_root.powf(n);
+    (Fluid::HerschelBulkley { yield_stress: g * h / 2.0, consistency: k, index: n, reference_shear_rate: None }, g)
+}
+
+/// The profile of [`yielding`]'s fluid at `y` (from the lower plate): the closed form, and the
+/// flow of the fluid whose viscosity is capped at `nu_max`, by the midpoint rule over the shear
+/// rates `s / ν_max` where the law is more viscous than that at the stress `s`, and
+/// `((s − τ_y) / K)^(1/n)` elsewhere.
+fn yielding_profiles(fluid: &Fluid, g: f64, nu_max: f64, y: f64) -> [f64; 2] {
+    let Fluid::HerschelBulkley { yield_stress, consistency: k, index: n, .. } = *fluid else { return [f64::NAN; 2] };
+    let (h, from) = (H / 2.0, (y - H / 2.0).abs());
+    let (plug, e) = (yield_stress / g, (n + 1.0) / n);
+    let ideal = n / (n + 1.0) * (g / k).powf(1.0 / n) * ((h - plug).powf(e) - (from - plug).max(0.0).powf(e));
+    let points = 20_000;
+    let d = (h - from) / points as f64;
+    let capped = (0..points)
+        .map(|i| {
+            let s = g * (from + (i as f64 + 0.5) * d);
+            // The capped fluid's rate is the larger: its viscosity at a stress is the smaller.
+            (((s - yield_stress).max(0.0) / k).powf(1.0 / n)).max(s / nu_max) * d
+        })
+        .sum();
+    [ideal, capped]
+}
+
+/// The largest errors of a [`yielding`] channel over the peak, from the closed form and from the
+/// capped fluid's flow, with the time step `scale · Δx²` (the cap is ν = 1.5 / `scale`).
+fn yielding_errors(n: f64, cells: usize, scale: f64) -> [f64; 2] {
+    let (fluid, g) = yielding(n);
+    let dx = H / cells as f64;
+    let m = channel_model(fluid, None, g, cells, collide(10.0, scale * dx * dx, None, Collision::Trt)).unwrap();
+    let (setup, mut flow) = prepare(&m, &[]);
+    run_all(&setup, &mut flow);
+    let nu_max = (fieldcraft_lbm::rheology::MAX_TAU - 0.5) / 3.0 / scale;
+    let mut errors = [0.0f64; 2];
+    for (j, u) in profile(&setup, &flow).iter().enumerate() {
+        let expected = yielding_profiles(&fluid, g, nu_max, (j as f64 + 0.5) * dx);
+        errors = [0, 1].map(|i| errors[i].max((u - expected[i]).abs() / U_MAX));
+    }
+    let clamps = flow.viscosity_clamps().unwrap();
+    // The plug, half the channel, creeps at the cap.
+    assert!(clamps.last[1] as usize >= cells / 2 && clamps.last[0] == 0, "{clamps:?}");
+    errors
+}
+
+/// Bingham (n = 1) and Herschel–Bulkley (n = 0.5) Poiseuille flow at 32 cells, the plug half the
+/// channel: 3.72e-3 and 8.59e-3 of the peak from the flow of the fluid with the solver's cap (an
+/// independent D2Q9 program of the same scheme gives these), held within about 15 %. The cap's
+/// creep is 5.5 % and 11 % of the closed form here; with a quarter of the time step, whose cap is
+/// four times as viscous, 1.4 % and 2.1 %.
+#[test]
+fn yield_stress_poiseuille_matches_the_closed_form() {
+    for (n, bound, ideal_bound) in [(1.0, 4.3e-3, 1.6e-2), (0.5, 9.9e-3, 2.4e-2)] {
+        let [coarse, capped] = yielding_errors(n, 32, 1.0);
+        let [ideal, capped_short] = yielding_errors(n, 32, 0.25);
+        println!(
+            "Herschel–Bulkley n = {n}, 32 cells: {capped:.3e} and {capped_short:.3e} from the capped fluid, {coarse:.3e} and {ideal:.3e} from the ideal"
+        );
+        assert!(capped < bound && capped_short < bound, "n = {n}: {capped} {capped_short}");
+        assert!(ideal < ideal_bound && ideal < 0.5 * coarse, "n = {n}: {ideal} {coarse}");
+    }
+}
+
+/// Second order in the spacing: 1.39e-2, 3.7e-3 and 9.3e-4 for Bingham's fluid, 3.3e-2, 8.6e-3 and
+/// 2.2e-3 for n = 0.5, from the capped fluid's flow at 16, 32 and 64 cells.
+#[test]
+#[ignore = "heavy: cargo xtask test --heavy (monthly heavy run)"]
+fn yield_stress_poiseuille_converges_with_resolution() {
+    for n in [1.0, 0.5] {
+        let errors = [16, 32, 64].map(|cells| yielding_errors(n, cells, 1.0)[1]);
+        println!("Herschel–Bulkley n = {n}, 16 → 64 cells: errors {errors:?}");
+        assert!(errors[1] < errors[0] / 3.0 && errors[2] < errors[1] / 3.0, "n = {n}: {errors:?}");
+    }
+}
+
+/// Driven below its yield stress a Bingham fluid stands still; the solver's creeps as a Newtonian
+/// fluid of the capped viscosity, G h² / (2 ν_max) at the middle, and the solve says so.
+#[test]
+fn below_the_yield_stress_the_fluid_only_creeps() {
+    let (cells, h) = (16, H / 2.0);
+    let dx = H / cells as f64;
+    let g = 0.2;
+    let fluid = Fluid::HerschelBulkley { yield_stress: 1.2 * g * h, consistency: 0.1, index: 1.0, reference_shear_rate: None };
+    let (setup, flow) = channel(fluid, g, cells, 5.0, Collision::Trt);
+    assert!(setup.warnings.iter().any(|w| w.contains("yield stress") && w.contains("creep")), "{:?}", setup.warnings);
+    let nu_max = (fieldcraft_lbm::rheology::MAX_TAU - 0.5) / 3.0;
+    let peak = g * h * h / (2.0 * nu_max);
+    for (j, u) in profile(&setup, &flow).iter().enumerate() {
+        let from = ((j as f64 + 0.5) * dx - h) / h;
+        assert!((u - peak * (1.0 - from * from)).abs() < 1e-6 * peak, "cell {j}: {u}");
+    }
+    assert_eq!(flow.viscosity_clamps().unwrap().last, [0, cells as u64]);
+    let (driven, g) = yielding(1.0);
+    let (setup, _) = channel(driven, g, cells, 0.1, Collision::Trt);
+    assert!(!setup.warnings.iter().any(|w| w.contains("yield stress")), "{:?}", setup.warnings);
 }
 
 /// The regularized and multiple-relaxation-time collisions take each cell's own rate the same way:

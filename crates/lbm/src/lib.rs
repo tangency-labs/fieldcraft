@@ -20,8 +20,8 @@
 //! - [`solve`]: the time loop, output frames and force histories in model units.
 //! - [`health`]: samples of how near a run is to the scheme's limits, which warn or stop it.
 //! - [`steady`]: the steady-state monitor and stop rule of a run.
-//! - [`rheology`]: shear-dependent viscosity (power law, Carreau–Yasuda, Cross, Cross-WLF), each
-//!   cell relaxing with the viscosity at its own shear rate.
+//! - [`rheology`]: shear-dependent viscosity (power law, Carreau–Yasuda, Cross, Cross-WLF,
+//!   Herschel–Bulkley), each cell relaxing with the viscosity at its own shear rate.
 //! - [`surface`]: free-surface flow (volume of fluid with interface cells, Körner et al. 2005):
 //!   liquid filling, collapsing or sloshing through a gas, injected by velocity inlets.
 //!
