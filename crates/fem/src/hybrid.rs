@@ -66,7 +66,7 @@ pub fn split(d: &Elasticity) -> Result<(Elasticity, f64)> {
         && same(c44, 0.5 * (c11 - c12))
         && (0..6).all(|i| (0..6).all(|j| (i < 3 && j < 3) || i == j || d[i][j] == 0.0));
     if !isotropic {
-        return Err(Error::NotSupported("hybrid elements of orthotropic materials".into()));
+        return Err(Error::NotSupported("hybrid elements of orthotropic and anisotropic materials".into()));
     }
     let bulk = (c11 + 2.0 * c12) / 3.0;
     let mut dev = *d;

@@ -23,7 +23,7 @@
 //!   and erosion are reported, not written); a linear solution reads the elastic entry alone;
 //! - orthotropic engineering constants: `MAT9` (the stiffness matrix in the basic axes) for
 //!   solids and `MAT8` for shells lying in planes of constant Z, with the material X axis tied to
-//!   the basic X axis through a `CORD2R`;
+//!   the basic X axis through a `CORD2R`; anisotropic stiffnesses: `MAT9`, solids only;
 //! - boundary conditions: per step, one constraint set of `SPC1` (held degrees of freedom) and
 //!   `SPC` (prescribed values); in a modes step every constrained degree of freedom is held;
 //!   symmetry about a plane not normal to X, Y or Z: one `MPC` set per step, an equation per node
@@ -429,6 +429,12 @@ impl<'m> Deck<'m> {
                             .insert(format!("material `{name}`: orthotropic constants on beams or rods (their properties take isotropic materials)"));
                     }
                     MaterialIds { solid: take(u.solid), shell: take(u.shell), ..MaterialIds::default() }
+                }
+                Some(Elastic::Anisotropic { .. }) => {
+                    if u.line || u.shell {
+                        self.problems.insert(format!("material `{name}`: anisotropic elasticity on beams, rods or shells (`MAT9` is for solids)"));
+                    }
+                    MaterialIds { solid: take(u.solid), ..MaterialIds::default() }
                 }
                 None => MaterialIds::default(),
             };
@@ -1040,6 +1046,13 @@ impl<'m> Deck<'m> {
                     .reals([c11, c12, c13, 0.0, 0.0, 0.0, c22, c23, 0.0, 0.0, 0.0, c33, 0.0, 0.0, 0.0, g12, 0.0, 0.0, g23, 0.0, g13])
                     .opt(rho);
                 write_named(out, &format!("material {name}"), mid, card)?;
+            }
+            if let (Some(Elastic::Anisotropic { stiffness }), Some(mid)) = (m.elastic, ids.solid) {
+                // The upper triangle row by row, with MAT9's shears in the order xy, yz, zx.
+                let c = Elastic::matrix_of(&stiffness);
+                let order = [0, 1, 2, 3, 5, 4];
+                let upper = order.iter().enumerate().flat_map(|(i, &r)| order.iter().skip(i).map(move |&k| c[r][k]));
+                write_named(out, &format!("material {name}"), mid, Card::new("MAT9").int(mid).reals(upper).opt(rho))?;
             }
             if let (Some(Elastic::EngineeringConstants { young: [e1, e2, _], poisson: [nu12, ..], shear: [g12, g13, g23] }), Some(mid)) =
                 (m.elastic, ids.shell)

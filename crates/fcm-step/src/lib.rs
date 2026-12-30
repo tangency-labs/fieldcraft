@@ -184,8 +184,12 @@ pub fn material<'a>(model: &'a Model, body: &str, warnings: &mut Vec<String>) ->
     let found = model.material(&section.material).ok_or_else(|| Error::Params(format!("section `{}` names no material", short(name))))?;
     let (young, poisson) = match found.elastic {
         Some(Elastic::Isotropic { young, poisson }) => (young, poisson),
-        Some(Elastic::EngineeringConstants { .. }) => {
-            return Err(Error::Refused(format!("material `{}` is orthotropic: the grid solves isotropic elasticity only", short(&section.material))));
+        Some(other) => {
+            return Err(Error::Refused(format!(
+                "material `{}` is {}: the grid solves isotropic elasticity only",
+                short(&section.material),
+                other.name()
+            )));
         }
         None => return Err(Error::Params(format!("material `{}` has no elastic constants", short(&section.material)))),
     };

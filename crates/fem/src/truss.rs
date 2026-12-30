@@ -46,9 +46,10 @@ pub fn young_modulus(elastic: &Elastic) -> Result<f64> {
     match *elastic {
         Elastic::Isotropic { young, .. } if young > 0.0 && young.is_finite() => Ok(young),
         Elastic::Isotropic { young, .. } => Err(Error::Invalid(format!("Young's modulus must be positive, got {young}"))),
-        Elastic::EngineeringConstants { .. } => {
-            Err(Error::NotSupported("orthotropic materials on trusses (a truss takes one Young's modulus: use an isotropic material)".into()))
-        }
+        Elastic::EngineeringConstants { .. } | Elastic::Anisotropic { .. } => Err(Error::NotSupported(format!(
+            "{} materials on trusses (a truss takes one Young's modulus: use an isotropic material)",
+            elastic.name()
+        ))),
     }
 }
 

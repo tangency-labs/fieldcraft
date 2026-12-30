@@ -439,7 +439,7 @@ fn material(model: &Model, name: &str) -> Result<Material> {
         Elastic::Isotropic { .. } => {
             Some(J2::from_model(elastic, m.plastic.as_ref(), m.damage.as_ref()).map_err(|e| invalid(format!("material `{name}`: {e}")))?)
         }
-        Elastic::EngineeringConstants { .. } => None,
+        Elastic::EngineeringConstants { .. } | Elastic::Anisotropic { .. } => None,
     };
     let expansion = match m.thermal.and_then(|t| t.expansion.map(|a| (a.axes(), t.reference_temperature))) {
         None => None,
@@ -614,9 +614,17 @@ impl System {
                     )));
                 }
                 check_formulation(el.kind, name, &section.formulation)?;
+                if matches!(shape, SectionShape::Plane(_, _))
+                    && model.material(&section.material).and_then(|m| m.elastic).is_some_and(|e| !e.is_symmetric_about_xy())
+                {
+                    return Err(Error::NotSupported(format!(
+                        "a 2D section (`{name}`) of the anisotropic material `{}`, whose strains in the XY plane give shear stress out of it: use solid elements",
+                        section.material
+                    )));
+                }
                 if el.kind == ElementKind::Tet4 && materials.get(mi).is_some_and(|m| m.j2.is_none()) {
                     return Err(Error::NotSupported(format!(
-                        "nodal-pressure tet4 elements of the orthotropic material `{}` (section `{name}`)",
+                        "nodal-pressure tet4 elements of the orthotropic or anisotropic material `{}` (section `{name}`)",
                         section.material
                     )));
                 }

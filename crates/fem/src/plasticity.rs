@@ -198,7 +198,7 @@ impl J2 {
     /// The material of a model's isotropic elastic constants with its plasticity and damage.
     pub fn from_model(elastic: &Elastic, plastic: Option<&Plastic>, damage: Option<&Damage>) -> Result<J2> {
         let Elastic::Isotropic { young, poisson } = *elastic else {
-            return Err(Error::NotSupported("plasticity of an orthotropic material".into()));
+            return Err(Error::NotSupported(format!("plasticity of an {} material", elastic.name())));
         };
         let shear = young / (2.0 * (1.0 + poisson));
         let bulk = young / (3.0 * (1.0 - 2.0 * poisson));

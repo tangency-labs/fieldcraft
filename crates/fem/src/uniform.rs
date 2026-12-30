@@ -673,7 +673,9 @@ pub fn modulus_bound(elastic: &Elastic, d: &Elasticity) -> f64 {
             let mu = young / (2.0 * (1.0 + poisson));
             (3.0 * lambda + 2.0 * mu).max(2.0 * mu)
         }
-        Elastic::EngineeringConstants { .. } => 2.0 * d.iter().map(|row| row.iter().map(|v| v.abs()).sum::<f64>()).fold(0.0, f64::max),
+        Elastic::EngineeringConstants { .. } | Elastic::Anisotropic { .. } => {
+            2.0 * d.iter().map(|row| row.iter().map(|v| v.abs()).sum::<f64>()).fold(0.0, f64::max)
+        }
     }
 }
 
@@ -697,7 +699,7 @@ pub fn modulus_bound_2d(elastic: &Elastic, d2: &Elasticity2, plane_stress: bool)
                 (2.0 * lambda + 2.0 * mu).max(2.0 * mu)
             }
         }
-        Elastic::EngineeringConstants { .. } => {
+        Elastic::EngineeringConstants { .. } | Elastic::Anisotropic { .. } => {
             let idx = [0usize, 1, 3];
             2.0 * idx.iter().map(|&r| idx.iter().map(|&c| d2[r][c].abs()).sum::<f64>()).fold(0.0, f64::max)
         }

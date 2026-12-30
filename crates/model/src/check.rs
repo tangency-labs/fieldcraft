@@ -425,6 +425,12 @@ impl Model {
             let subject = format!("material `{name}`");
             match m.elastic {
                 Some(Elastic::Isotropic { young, .. }) => d.warning_if(&subject, modulus("Young's modulus", young)),
+                Some(Elastic::Anisotropic { stiffness }) => {
+                    let c = Elastic::matrix_of(&stiffness);
+                    for (k, n) in ["C1111", "C2222", "C3333", "C1212", "C1313", "C2323"].iter().enumerate() {
+                        d.warning_if(&subject, modulus(n, c[k][k]));
+                    }
+                }
                 Some(Elastic::EngineeringConstants { young, shear, .. }) => {
                     for (i, e) in young.iter().enumerate() {
                         d.warning_if(&subject, modulus(&format!("E{}", i + 1), *e));

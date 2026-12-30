@@ -646,7 +646,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Material",
         Materials,
         "Materials",
-        "Elastic (isotropic, orthotropic) material with density; hyperelasticity for nonlinear steps; temperature tables; Tait PVT behaviour; a fluid's viscosity, and latent heat where it melts and freezes",
+        "Elastic (isotropic, orthotropic, anisotropic) material with density; hyperelasticity for nonlinear steps; temperature tables; Tait PVT behaviour; a fluid's viscosity, and latent heat where it melts and freezes",
         &[
             "model.material.edit",
             "model.material.delete",

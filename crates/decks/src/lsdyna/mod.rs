@@ -462,6 +462,9 @@ fn plan<'a>(model: &'a Model, r: &Resolved) -> Result<Plan<'a>> {
     let mut curves = BTreeMap::new();
     for name in materials.keys() {
         let Some(m) = model.material(name) else { continue };
+        if matches!(m.elastic, Some(Elastic::Anisotropic { .. })) {
+            refused.insert(format!("material `{name}`: anisotropic elasticity (this writer writes isotropic and orthotropic elasticity so far)"));
+        }
         if m.density.is_none() {
             refused.insert(format!("material `{name}` has no density, and LS-DYNA requires a mass density on every material"));
         }
@@ -590,6 +593,7 @@ fn materials(d: &mut Deck, model: &Model, plan: &Plan) -> Result<()> {
                 d.header(&["v1", "v2", "v3", "d1", "d2", "d3"]);
                 d.card([Field::Blank, Field::Blank, Field::Blank, Field::from(0.0), Field::from(1.0), Field::from(0.0)]);
             }
+            Some(Elastic::Anisotropic { .. }) => return Err(broken(format!("anisotropic material `{name}`"))),
             None => return Err(broken(format!("material `{name}` has no elastic constants"))),
         }
     }

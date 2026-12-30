@@ -238,10 +238,13 @@ impl<'m> Sector<'m> {
         for section in model.sections().values() {
             let Some(m) = model.material(&section.material) else { continue };
             let expands = m.thermal.as_ref().and_then(|t| t.expansion);
-            if matches!(m.elastic, Some(Elastic::EngineeringConstants { .. })) || matches!(expands, Some(Directional::Orthotropic(_))) {
+            let directional = m.elastic.filter(|e| !matches!(e, Elastic::Isotropic { .. }));
+            if directional.is_some() || matches!(expands, Some(Directional::Orthotropic(_))) {
                 return Err(Error::NotSupported(format!(
-                    "cyclic symmetry `{}` with the orthotropic material `{}`: its axes are the global ones, which do not turn with the sectors",
-                    self.name, section.material
+                    "cyclic symmetry `{}` with the {} material `{}`: its axes are the global ones, which do not turn with the sectors",
+                    self.name,
+                    directional.map_or("orthotropic", |e| e.name()),
+                    section.material
                 )));
             }
         }
