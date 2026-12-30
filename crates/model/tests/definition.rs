@@ -1214,3 +1214,34 @@ fn a_set_of_labels_from_a_replaced_mesh_is_refused_while_used() {
 fn of_set_is_clean(m: &Model, name: &str) -> bool {
     m.check().iter().all(|d| d.subject != format!("set `{name}`"))
 }
+
+/// A mass or a spring on a face acts once per node of the mesh there, gravity on a set leaves the point masses out, and
+/// a contact between a surface and itself carries nothing: each is said, and the right setup is not.
+#[test]
+fn masses_springs_and_contacts_that_do_not_do_what_they_seem_to_are_said() {
+    let said = |m: &Model, what: &str| m.check().into_iter().filter(|d| d.severity == Severity::Warning && d.message.contains(what)).count();
+    let mut m = defined();
+    m.add_set("one", Set { nodes: vec![1], ..Set::default() }).unwrap();
+    let mass = |set: &str| PointMass { target: Target::Set(set.into()), mass: Some(Mass::Isotropic(2.0)), inertia: None };
+    let spring = |set: &str| Spring::Spring { stiffness: 1e3, first: Target::Set(set.into()), second: None, direction: Direction::Dof(1) };
+    m.add_mass("m", mass("one")).unwrap();
+    m.add_spring("k", spring("one")).unwrap();
+    assert_eq!(said(&m, "acts in full at each"), 0);
+    m.add_mass("face-mass", mass("end")).unwrap();
+    m.add_spring("face-spring", spring("end")).unwrap();
+    assert_eq!(said(&m, "acts in full at each of the 4 nodes of set `end`"), 2);
+
+    let gravity = |set: Option<&str>| Load::Gravity { acceleration: [0.0, 0.0, -9.81], set: set.map(Into::into) };
+    m.add_load("everything", gravity(None)).unwrap();
+    assert_eq!(said(&m, "not on point masses"), 0);
+    m.add_load("bar-only", gravity(Some("all"))).unwrap();
+    assert_eq!(said(&m, "acts on the elements of set `all` only, not on point masses `face-mass`, `m`;"), 1);
+
+    let pair = |main: &str, secondary: &str| Contact::new(ContactSurfaces::Pair { main: main.into(), secondary: secondary.into() });
+    m.add_contact("two-sides", pair("root", "end")).unwrap();
+    assert_eq!(said(&m, "a face cannot touch itself"), 0);
+    // One set named twice is refused at once; the same face in two sets is not seen until the check.
+    m.add_set("end-again", Set::of_geometry(vec![GeometryRef::face("Bar", "right").unwrap()])).unwrap();
+    m.add_contact("one-side", pair("end", "end-again")).unwrap();
+    assert_eq!(said(&m, "a face cannot touch itself"), 1);
+}

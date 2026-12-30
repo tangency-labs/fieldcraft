@@ -264,7 +264,10 @@ their free components (the mass-weighted projection onto the constraint).
 A spring with stiffness k and unit direction coefficients c on each end's six degrees of freedom
 adds k c cᵀ to each end and −k c cᵀ between them (Cook et al. 2002, §2.2): the elongation is
 cᵀ(u_second − u_first); a grounded spring adds k c cᵀ. A dashpot has the same form on velocities.
-Gravity acts on point masses when it acts on the whole model.
+Gravity acts on point masses when it acts on the whole model; with a `set` it leaves them out, and
+the model check says so. On a set of faces or a body every node there gets the full mass or
+stiffness, so many times in all, which the check says too: a mass or a spring that is meant once
+goes on a reference point coupled to the set.
 
 **Explicit.** Point masses add to the lumped mass of their node, per direction. Springs add the
 force k (cᵀ Δu) c and dashpots c_d (cᵀ Δv) c, with Δu, Δv the relative motion of the ends along c;

@@ -235,6 +235,21 @@ impl Model {
     }
 }
 
+/// How to give a mass or a stiffness once instead of at every node of a set.
+const ONCE: &str = "to give it once, put it on a reference point coupled to the set";
+
+/// What to say of gravity or a rotation (`turns`) on `set` in a model with point masses: only gravity
+/// on the whole model takes them.
+fn left_out_masses(set: &str, turns: bool, masses: &[crate::ResolvedMass]) -> Option<String> {
+    let mut names: Vec<&str> = masses.iter().filter(|m| m.mass.iter().any(|c| *c != 0.0)).map(|m| m.name.as_str()).collect();
+    names.dedup();
+    if names.is_empty() {
+        return None;
+    }
+    let advice = if turns { "rotation loads do not take them yet" } else { "leave its `set` out to load the whole model" };
+    Some(format!("acts on the elements of set `{set}` only, not on point masses {}; {advice}", crate::listed(names.into_iter())))
+}
+
 fn first_labels(labels: &[u32]) -> String {
     let shown: Vec<String> = labels.iter().take(LISTED).map(u32::to_string).collect();
     match labels.len().saturating_sub(LISTED) {
@@ -697,6 +712,23 @@ impl Model {
             }
         }
 
+        // A face shared by both surfaces of a pair has nothing but itself to meet there.
+        for (name, c) in &self.contacts {
+            let crate::ContactSurfaces::Pair { main, secondary } = &c.surfaces else { continue };
+            let faces: BTreeSet<_> = set_of(main).faces.iter().collect();
+            let edges: BTreeSet<_> = resolved.planar_edges(main).into_iter().collect();
+            let shared = set_of(secondary).faces.iter().filter(|f| faces.contains(f)).count()
+                + resolved.planar_edges(secondary).iter().filter(|e| edges.contains(e)).count();
+            if shared > 0 {
+                d.warning(
+                    format!("contact `{name}`"),
+                    format!(
+                        "both its surfaces, `{main}` and `{secondary}`, hold {shared} of the same faces: a face cannot touch itself, so unless another face meets it the contact carries nothing there; pick each surface on its own body"
+                    ),
+                );
+            }
+        }
+
         // Cyclic symmetries: only linear static steps tie a sector's cut faces so far.
         let mut symmetries = self.cyclic_symmetries.keys().map(|name| format!("cyclic symmetry `{name}`"));
         if let Some(subject) = symmetries.next() {
@@ -786,24 +818,19 @@ impl Model {
             let subject = format!("load `{name}`");
             match self.nodal_values(load, &resolved) {
                 Ok(Some(values)) => {
-                    // Nodes named one by one stay as many; those of a face or a body come with the mesh.
-                    if let Load::Force { target: Target::Set(set), distribution: Distribution::PerNode, .. }
-                    | Load::Moment { target: Target::Set(set), distribution: Distribution::PerNode, .. } = load
-                        && values.len() > 1
-                        && self.sets.get(set).is_some_and(|s| values.len() > s.nodes.len())
+                    if let Load::Force { target, distribution: Distribution::PerNode, .. }
+                    | Load::Moment { target, distribution: Distribution::PerNode, .. } = load
                     {
-                        d.warning(
-                            &subject,
-                            format!(
-                                "acts in full at each of the {0} nodes of set `{set}`, {0} times in all, and more often on a finer mesh; for a load that is given in total, set its `distribution` to `total`",
-                                values.len()
-                            ),
-                        );
+                        let advice = "for a load that is given in total, set its `distribution` to `total`";
+                        d.warning_if(&subject, self.repeated(target, values.len(), advice));
                     }
                     nodal_loads.insert(name.clone(), values);
                 }
                 Ok(None) => {}
                 Err(m) => d.error(&subject, m),
+            }
+            if let Load::Gravity { set: Some(set), .. } | Load::Centrifugal { set: Some(set), .. } = load {
+                d.warning_if(&subject, left_out_masses(set, matches!(load, Load::Centrifugal { .. }), &resolved.masses));
             }
             match load {
                 Load::Moment { target, .. } if !has_rotations(target) && !(resolved.twist && matches!(target, Target::Set(_))) => {
@@ -1216,6 +1243,16 @@ impl Model {
         (resolved, out)
     }
 
+    /// What to say of something given in full at each of the `nodes` nodes of `target`, when their
+    /// number comes from the mesh: nodes named one by one stay as many, those of a face or a body do
+    /// not.
+    fn repeated(&self, target: &Target, nodes: usize, advice: &str) -> Option<String> {
+        let Target::Set(set) = target else { return None };
+        (nodes > 1 && self.sets.get(set).is_some_and(|s| nodes > s.nodes.len())).then(|| {
+            format!("acts in full at each of the {nodes} nodes of set `{set}`, {nodes} times in all, and more often on a finer mesh; {advice}")
+        })
+    }
+
     /// Point masses, springs, dashpots and connectors expanded to their nodes, reporting what cannot
     /// be expanded.
     fn resolve_discrete(
@@ -1253,6 +1290,7 @@ impl Model {
             if !take(nodes.len()) {
                 break;
             }
+            d.warning_if(&subject, self.repeated(&m.target, nodes.len(), ONCE));
             let mass = m.mass.map_or([0.0; 3], crate::Mass::components);
             let inertia = m.inertia.unwrap_or_default();
             masses.extend(nodes.iter().map(|n| ResolvedMass { name: name.clone(), node: *n, mass, inertia }));
@@ -1283,7 +1321,10 @@ impl Model {
                 (len > 0.0 && len.is_finite()).then(|| v.map(|c| c / len))
             };
             let pairs: Vec<(u32, Option<u32>)> = match s.second() {
-                None => first.iter().map(|n| (*n, None)).collect(),
+                None => {
+                    d.warning_if(&subject, self.repeated(s.first(), first.len(), ONCE));
+                    first.iter().map(|n| (*n, None)).collect()
+                }
                 Some(t) => {
                     let second = resolved.target_nodes(t);
                     if first.len() != 1 || second.len() != 1 {
@@ -1383,7 +1424,13 @@ impl Model {
                 }
             }
             let pairs: Vec<(u32, Option<u32>)> = match &c.second {
-                None => first.iter().map(|n| (*n, None)).collect(),
+                None => {
+                    // A joint without stiffness holds each node as it would hold one.
+                    if stiffness.iter().chain(&damping).any(|v| *v > 0.0) {
+                        d.warning_if(&subject, self.repeated(&c.first, first.len(), ONCE));
+                    }
+                    first.iter().map(|n| (*n, None)).collect()
+                }
                 Some(t) => {
                     let second = resolved.target_nodes(t);
                     if first.len() != 1 || second.len() != 1 {
