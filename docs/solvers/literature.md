@@ -2298,3 +2298,16 @@ DOI [10.1080/14685248.2018.1540879](https://doi.org/10.1080/14685248.2018.154087
 interpolation is refused: in a lattice it adds a viscosity proportional to the spacing (X. He,
 *Error analysis for the interpolation-supplemented lattice-Boltzmann equation scheme*, Int. J. Mod. Phys. C
 8(4):737–745, 1997, DOI [10.1142/s012918319700062x](https://doi.org/10.1142/s012918319700062x)).
+
+---
+
+## Part V: Craig–Bampton component mode synthesis (M16, #1725), as implemented
+
+**V1. Fixed-interface component mode synthesis (`fieldcraft_solver::cms`, `solve.cms`).**
+- **Citations.**
+  - R. R. Craig & M. C. C. Bampton, *Coupling of Substructures for Dynamic Analyses*, 1968.
+  - R. J. Guyan, *Reduction of stiffness and mass matrices*, AIAA J. 3(2):380, 1965, DOI [10.2514/3.2874](https://doi.org/10.2514/3.2874).
+  - R. R. Craig & A. J. Kurdila, *Fundamentals of Structural Dynamics*, 2006.
+  - G. H. Golub & C. F. Van Loan, *Matrix Computations*, 4th ed., Johns Hopkins University Press, 2013 (Householder tridiagonalization and implicit symmetric QR with Wilkinson shifts, paired with diagonally pre-scaled dense Cholesky for `K_r z = λ M_r z`).
+- **Method.** Partition free structural DOFs into boundary (interface) DOFs `b` and interior DOFs `i` after exact constraint elimination (`Reduction`); factor `K_ii` once with supernodal sparse Cholesky; compute static constraint modes `Φ_c = −K_ii⁻¹ K_ib` in fixed batches and reuse the same factor at shift `σ = 0` in shift-invert block Lanczos for the lowest fixed-interface normal modes `(K_ii − ω² M_ii) φ = 0`; project onto the Craig–Bampton basis `Ψ = [I, 0; Φ_c, Φ_n]` to obtain symmetric reduced matrices `K_r` (with exact zero `K_bm`) and `M_r`, plus dimensionless coupling/orthogonality/symmetry diagnostics, optional reduced eigensolve, and optional static condensation recovery (`f_r = Ψᵀ f`). Setting `modes = 0` recovers exact Guyan static reduction.
+- **Verification.** `tests/oracle/cms-cantilever-beam` (exact `K_bb^s`, Guyan consistent `M_bb^s[0,0]`, clamped–clamped fixed-interface modes, clamped–free reduced modes, and static tip deflection against Euler–Bernoulli theory: Timoshenko, Young & Weaver 1974; Blevins 1979) and `crates/solver/tests/cms.rs` (two-substructure Craig–Bampton assembly, monotonic Rayleigh–Ritz convergence, free–free 3D solid with coupled reference-point interface, 2 µm vs 20 m scale invariance, and multi-thread bit-for-bit determinism).

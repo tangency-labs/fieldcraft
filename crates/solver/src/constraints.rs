@@ -778,6 +778,9 @@ pub struct Reduction {
     pub eq_dof: Vec<usize>,
     /// The free equation index of each degree of freedom (`usize::MAX` if not free).
     dof_to_eq: Vec<usize>,
+    /// Whether each degree of freedom was eliminated as a dependent (slave) unknown of a
+    /// constraint row (coupling, tie, support, symmetry or connector).
+    dependent: Vec<bool>,
     /// Whether `eq_dof` is strictly increasing (so sorted mesh columns map to sorted reduced
     /// columns without per-row sorting on the plain-selection fast path).
     eq_dof_sorted: bool,
@@ -1608,9 +1611,11 @@ impl Reduction {
             }
         }
         let eq_dof_sorted = eq_dof.windows(2).all(|w| w[0] < w[1]);
+        let dependent: Vec<bool> = state.iter().map(|s| matches!(s, State::Dependent(_))).collect();
         Ok(Reduction {
             eq_dof,
             dof_to_eq: eq,
+            dependent,
             eq_dof_sorted,
             active,
             free,
@@ -1633,6 +1638,16 @@ impl Reduction {
     /// Free equations.
     pub fn neq(&self) -> usize {
         self.eq_dof.len()
+    }
+
+    /// Free equation index of `dof`, or `None` when `dof` is prescribed, dependent or inactive.
+    pub(crate) fn equation_of(&self, dof: usize) -> Option<usize> {
+        self.dof_to_eq.get(dof).copied().filter(|&eq| eq != usize::MAX)
+    }
+
+    /// Whether `dof` was eliminated as a dependent (slave) unknown of a constraint row.
+    pub(crate) fn is_dependent(&self, dof: usize) -> bool {
+        self.dependent.get(dof).copied().unwrap_or(false)
     }
 
     /// T_fᵀ A T_f for each matrix, all over the mesh's degrees of freedom and on one pattern

@@ -1,0 +1,137 @@
+{
+ "title": "Craig–Bampton CMS reduction of an Euler–Bernoulli cantilever beam",
+ "kind": "theory",
+ "source": "R. R. Craig & M. C. C. Bampton, Coupling of Substructures for Dynamic Analyses, 1968; R. J. Guyan, Reduction of stiffness and mass matrices, AIAA J. 3(2):380, 1965; S. Timoshenko, D. H. Young & W. Weaver, Vibration Problems in Engineering, 1974; R. D. Blevins, Formulas for Natural Frequency and Mode Shape, 1979 (clamped–free cos(βL)cosh(βL) = −1, clamped–clamped cos(βL)cosh(βL) = 1)",
+ "quantities": [
+  {
+   "id": "k_bb_shear",
+   "quantity": "Condensed tip transverse stiffness K_bb^s[0,0] = 12 EI / L³ (N/m)",
+   "measure": {
+    "from": "cms",
+    "pointer": "/k_reduced/0/0"
+   },
+   "value": 336000.0,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "round-off only: static condensation of cubic Hermite Euler–Bernoulli elements recovers the exact beam stiffness 12 EI / L³"
+  },
+  {
+   "id": "k_bb_coupling",
+   "quantity": "Condensed tip shear–rotation stiffness K_bb^s[0,1] = −6 EI / L² (N)",
+   "measure": {
+    "from": "cms",
+    "pointer": "/k_reduced/0/1"
+   },
+   "value": -1680000.0,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "round-off only: exact Hermite static condensation coupling −6 EI / L²"
+  },
+  {
+   "id": "k_bb_moment",
+   "quantity": "Condensed tip rotational stiffness K_bb^s[1,1] = 4 EI / L (N·m/rad)",
+   "measure": {
+    "from": "cms",
+    "pointer": "/k_reduced/1/1"
+   },
+   "value": 11200000.0,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "round-off only: exact Hermite static condensation bending stiffness 4 EI / L"
+  },
+  {
+   "id": "m_bb_trans",
+   "quantity": "Guyan consistent tip translational mass M_bb^s[0,0] = 156 ρ A L / 420 (kg)",
+   "measure": {
+    "from": "cms",
+    "pointer": "/m_reduced/0/0"
+   },
+   "value": 1166.2857142857142,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "round-off only: the tip static constraint mode is the exact single-span cubic Hermite shape function, whose consistent mass entry is 156 ρ A L / 420"
+  },
+  {
+   "id": "fixed_f1",
+   "quantity": "First fixed-interface (clamped–clamped) natural frequency (Hz)",
+   "measure": {
+    "from": "cms",
+    "pointer": "/fixed_interface_modes/0/frequency"
+   },
+   "value": 10.633202552651936,
+   "tolerance": {
+    "relative": 0.0001
+   },
+   "reason": "16-element cubic Hermite discretization error for clamped–clamped mode 1 (β₁L = 4.730040744862704) is 5.3e-6 relative"
+  },
+  {
+   "id": "fixed_f2",
+   "quantity": "Second fixed-interface (clamped–clamped) natural frequency (Hz)",
+   "measure": {
+    "from": "cms",
+    "pointer": "/fixed_interface_modes/1/frequency"
+   },
+   "value": 29.31083229017867,
+   "tolerance": {
+    "relative": 0.0002
+   },
+   "reason": "16-element cubic Hermite discretization error for clamped–clamped mode 2 (β₂L = 7.853204624095838) is 4.0e-5 relative"
+  },
+  {
+   "id": "reduced_f1",
+   "quantity": "First Craig–Bampton reduced (clamped–free) natural frequency (Hz)",
+   "measure": {
+    "from": "cms",
+    "pointer": "/reduced_modes/0/frequency"
+   },
+   "value": 1.671033188888161,
+   "tolerance": {
+    "relative": 0.0001
+   },
+   "reason": "16-element Hermite + 4 fixed-interface mode CMS truncation error for clamped–free mode 1 (β₁L = 1.875104068711961) is 5.5e-6 relative"
+  },
+  {
+   "id": "reduced_f2",
+   "quantity": "Second Craig–Bampton reduced (clamped–free) natural frequency (Hz)",
+   "measure": {
+    "from": "cms",
+    "pointer": "/reduced_modes/1/frequency"
+   },
+   "value": 10.472186237274528,
+   "tolerance": {
+    "relative": 0.0005
+   },
+   "reason": "16-element Hermite + 4 fixed-interface mode CMS truncation error for clamped–free mode 2 (β₂L = 4.694091132974174) is 1.44e-4 relative"
+  },
+  {
+   "id": "reduced_f3",
+   "quantity": "Third Craig–Bampton reduced (clamped–free) natural frequency (Hz)",
+   "measure": {
+    "from": "cms",
+    "pointer": "/reduced_modes/2/frequency"
+   },
+   "value": 29.32242469782242,
+   "tolerance": {
+    "relative": 0.002
+   },
+   "reason": "16-element Hermite + 4 fixed-interface mode CMS truncation error for clamped–free mode 3 (β₃L = 7.854757438237613) is 7.42e-4 relative"
+  },
+  {
+   "id": "static_tip_deflection",
+   "quantity": "Static condensation tip deflection under 1000 N shear load, F L³ / (3 EI) (m)",
+   "measure": {
+    "from": "cms",
+    "pointer": "/static_recovery/max_displacement/value"
+   },
+   "value": 0.011904761904761904,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "round-off only: static condensation on the loaded tip boundary is exact for Euler–Bernoulli beams"
+  }
+ ]
+}

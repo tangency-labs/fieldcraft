@@ -976,6 +976,7 @@ pub static CATALOGUE: &[Capability] = &[
             "results.far_field",
             "solve.implicit_dynamic",
             "solve.magnetostatic",
+            "solve.cms",
         ],
     ),
     ready("model.check", "Check Model", Steps, "Run", "Name every missing or bad definition before writing or solving").short("Check"),

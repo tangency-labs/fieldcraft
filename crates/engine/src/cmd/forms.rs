@@ -4189,6 +4189,49 @@ pub const SOLVE_PSD: &[Field] = &[
     int("max_newton_iterations", "Max Newton iterations", 1, 500).help("Cap on Newton iterations.").hint("50"),
     int("max_result_values", "Max result values", 1, 50_000_000).help("Cap on the modal stress values held: modes × surfaces × nodes × 6.").hint("50000000"),
 ];
+const CMS_BOUNDARY_TARGET: Field =
+    target("", "Boundary target").help("A named set or coupled reference point whose free structural DOFs stay in the reduced interface.");
+const CMS_BOUNDARY_DOFS: Field = multi("boundary_dofs", "Boundary DOFs", &[("1", "UX"), ("2", "UY"), ("3", "UZ"), ("4", "URX"), ("5", "URY"), ("6", "URZ")])
+    .help("Optional subset of structural degrees of freedom (1–3 translations, 4–6 rotations) retained on every boundary target; all active DOFs when empty.")
+    .hint("all");
+pub const SOLVE_CMS: &[Field] = &[
+    list("boundary", "Boundary targets", &CMS_BOUNDARY_TARGET, super::cms::MAX_BOUNDARY_TARGETS)
+        .req()
+        .help("Named sets and/or coupled reference points defining the retained interface degrees of freedom b."),
+    CMS_BOUNDARY_DOFS,
+    int("modes", "Fixed-interface modes", 0, super::cms::MAX_CMS_MODES as i64)
+        .help("Number of lowest fixed-interface normal modes to retain (0 gives Guyan static condensation).")
+        .def("10"),
+    above_zero("max_hz", "Max frequency", D::Hertz).help("Optional upper frequency cutoff for fixed-interface normal modes."),
+    reference("step", "Step", C::Step)
+        .help("Optional linear structural step supplying active zero-held boundary conditions (and static loads when static); omit to supply `boundary_conditions`/`loads` directly.")
+        .hint("none"),
+    references("boundary_conditions", "Boundary conditions", C::BoundaryCondition)
+        .help("Explicit internal zero-held boundary conditions when `step` is omitted."),
+    references("loads", "Loads", C::Load)
+        .help("Explicit mechanical loads when `step` is omitted (computes reduced load projection and static recovery)."),
+    choice("mass", "Mass matrix", &[("consistent", "Consistent"), ("lumped", "Lumped")])
+        .help("Consistent is more accurate; lumped is cheaper.")
+        .def("\"consistent\""),
+    int("check_modes", "Check reduced modes", 0, fieldcraft_solver::MAX_DENSE_EIGEN_DOFS as i64)
+        .help("Number of lowest eigenmodes to compute from (K_r, M_r) as a modal verification check (0 skips).")
+        .def("0"),
+    flag("include_matrices", "Include matrices in reply")
+        .help("Embed reduced matrices `k_reduced` and `m_reduced` directly in the JSON reply (up to 128 reduced DOFs; use `export` for larger systems).")
+        .def("false"),
+    flag("include_recovery", "Include recovery basis in export")
+        .help("Include full interior constraint modes `phi_c`, normal modes `phi_n` and interior DOF metadata in the exported JSON file.")
+        .def("false"),
+    path("export", "Export JSON file", true)
+        .help("Optional JSON file path to write the reduced superelement (`fieldcraft.cms/1`) in the session's consistent unit preset."),
+    MAX_DOFS,
+    MAX_FACTOR,
+    int("max_iterations", "Max Lanczos vectors", 1, 3000).help("Cap on the Lanczos vectors for fixed-interface modes.").hint("3000"),
+    int("max_result_values", "Max result values", 1, 50_000_000)
+        .help("Cap on dense basis and reduced matrix values kept in memory.")
+        .hint("50000000"),
+    THREADS,
+];
 pub const SOLVE_CAVITY: &[Field] =
     &[STEP, MAX_DOFS, MAX_FACTOR, int("max_iterations", "Max Lanczos vectors", 1, 3000).help("Cap on the Lanczos vectors.").hint("3000"), THREADS];
 const FAR_FIELD: &[Field] = &[
