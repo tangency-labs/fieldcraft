@@ -3,7 +3,7 @@
 The constitutive models a material can carry and the procedures each acts in: linear elasticity
 (isotropic, or orthotropic by engineering constants), mass density, thermal properties, von
 Mises (J2) plasticity with bilinear, tabulated or Johnson–Cook hardening, Johnson–Cook damage
-with element erosion, hyperelasticity (neo-Hookean, Mooney–Rivlin, Yeoh, Gent, Arruda–Boyce, Holzapfel–Gasser–Ogden, Fung), and the
+with element erosion, hyperelasticity (neo-Hookean, Mooney–Rivlin, Yeoh, Gent, Arruda–Boyce, Holzapfel–Gasser–Ogden, Fung, swelling gels), and the
 specific volume of a polymer against temperature and pressure (two-domain Tait PVT). One material
 record serves every solver: each takes the parts it can use, warns about the parts it leaves out,
 and refuses by name what it cannot represent. The J2 return map is one implementation shared by
@@ -119,6 +119,7 @@ Damage and erosion need plasticity.
 | `type` | `arruda_boyce` | — | `locking_stretch` λ_m > 1 |
 | `type` | `holzapfel` | — | soft tissue: `k1` > 0 (stress), `k2` ≥ 0, `dispersion` κ_d from 0 (default) to 1/3, `fibre` and an optional `second_fibre`, directions before loading in the global axes; for muscle `active_stress` ≥ 0 (0 when left out) and `optimal_stretch` above 0 and at most 10 (1 when left out) |
 | `type` | `fung` | — | soft tissue: `c` > 0 (stress), `normal` [b₁₁, b₂₂, b₃₃], `coupling` [b₁₂, b₁₃, b₂₃] (0 when left out), `shear` [s₁₂, s₁₃, s₂₃], all with Q ≥ 0 at every strain; `axis_1` and `axis_2`, the tissue's axes before loading in the global axes: the component of `axis_2` along `axis_1` is removed, and axis 3 is the normal to the two (`axis_1` [1, 0, 0] with `axis_2` [1, 1, 0] gives the second axis [0, 1, 0]) |
+| `type` | `gel` | — | swelling gel: `swelling` J₀ above 1 and at most 10⁴, `chi` χ, `mixing_stress` kT/v > 0 (stress), `potential` μ/kT ≤ 0 (0 when left out); these limits are not enough alone: the constants must also give a stable gel as drawn |
 
 μ = E/(2(1 + ν)) and κ = E/(3(1 − 2ν)) come from the isotropic elastic constants, which a
 hyperelastic material needs.
@@ -274,8 +275,21 @@ its Lie derivative from the deformation gradient. With the isochoric–volumetri
   close to 0.5 (check that κ is far above c b). Exponents that would let Q fall below 0 are refused. In 2D models one
   axis is along the plane's normal: an axisymmetric artery has its hoop direction along `[0, 0, 1]` and its axis along
   `[0, 1, 0]`. The axes are the same in every element, there is no plane stress, and explicit steps and decks refuse it.
+- **Gel** (Hong, Liu & Suo 2009, with the free energy of Flory and Rehner): a polymer network that takes up
+  solvent and gives it off until it is in equilibrium, which makes it a hyperelastic solid whose volume is its
+  solvent's content. The Kirchhoff stress is
+  τ = μ b − μ J₀^(−2/3) I + J (kT/v) [ln(1 − 1/J_t) + 1/J_t + χ/J_t² − m] I with J_t = J₀J the volume over the dry one.
+  The shape as drawn has swollen freely to `swelling` J₀ and has no stress; a gel drawn dry (J₀ = 1) has no such state.
+  μ is its shear modulus as drawn, so NkT = μ J₀^(1/3). The step takes the solvent's potential m = μ/kT from
+  that state's to `potential` with its load factor, and a step that `continues_from` it ramps it from the value that the first
+  step's load path ends at to the target; it holds it there only when that path ends at the target. Swell
+  the gel in the first step and load it in the next. In water vapour m is the logarithm of the relative humidity. kT/v is
+  RT over the solvent's molar volume. κ is not used; a step warns when the elastic ν, which linear steps use, is not the
+  gel's own. The answer is the one after the solvent has moved: there is no diffusion and no time. A gel far from its
+  full swelling is nearly incompressible and hybrid elements do not take it, so use quadratic ones. No plane stress, arc
+  length, explicit steps or decks.
 
-Every isotropic hyperelastic law's small-strain limit is the linear isotropic material, which the linear
+Every isotropic rubber law's small-strain limit is the linear isotropic material, which the linear
 procedures use. The tissues are stiffer than that by their fibres or their exponential, which linear steps leave out:
 analyse them in nonlinear steps. Without a hyperelastic option an elastic material in a nonlinear step is
 St Venant–Kirchhoff, S = D E with E = ½(FᵀF − I), right for large rotations with small strains
@@ -451,6 +465,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | An artery's wall under pressure, helical fibres | theory (incompressible) | — | 0.2 % | `crates/solver/tests/tissue.rs` `an_artery_under_pressure` |
 | Fung tissue: uniaxial tension | theory | — | 10⁻⁶ rel. | `crates/solver/tests/tissue.rs` `a_strip_of_fung_tissue` |
 | Fung tissue: an artery's wall under pressure | theory (incompressible) | — | 0.2 % | `crates/solver/tests/tissue.rs` `a_fung_artery_under_pressure` |
+| Gel: free swelling, then a pull; swelling of a layer held in its plane | theory | — | 10⁻⁵ | `crates/solver/tests/gel.rs` |
 | Hybrid nearly incompressible stretch, ν = 0.4999 | theory | < 10⁻⁴ % | 10⁻⁶ rel. | `nl-hybrid-incompressible` |
 | Explicit quasi-static neo-Hookean pull against the implicit solver | theory (cross-check) | −0.092 %, 0.026 % | 0.5 % | `explicit-neo-hookean-implicit` |
 | Free thermal expansion with orthotropic α, every solid | theory | displacement < 10⁻¹², stress < 10⁻⁶ | exact | `free_thermal_expansion_is_stress_free` |
@@ -489,7 +504,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | `crates/fem/src/material.rs` | `elasticity` (isotropic, orthotropic), `von_mises`, `principal` |
 | `crates/fem/src/plasticity.rs` | `J2::from_model`, `J2::radial_return`, `J2::update`, `J2::tangent`, Johnson–Cook flow and damage |
 | `crates/fem/src/elastoplastic.rs` | finite- and small-strain J2 material points with consistent tangents |
-| `crates/fem/src/constitutive.rs` | `MaterialModel`: St Venant–Kirchhoff, neo-Hookean, polynomial (Mooney–Rivlin, Yeoh), Gent, Arruda–Boyce, Holzapfel–Gasser–Ogden, Fung, J2 |
+| `crates/fem/src/constitutive.rs` | `MaterialModel`: St Venant–Kirchhoff, neo-Hookean, polynomial (Mooney–Rivlin, Yeoh), Gent, Arruda–Boyce, Holzapfel–Gasser–Ogden, Fung, gel, J2 |
 | `crates/solver/src/system.rs` | `inelastic_warnings`; materials resolved per section |
 | `crates/explicit/src/system.rs` | the explicit solver's material and its refusals |
 
@@ -511,6 +526,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 - T. C. Gasser, R. W. Ogden, G. A. Holzapfel. *Hyperelastic modelling of arterial layers with distributed collagen fibre orientations.* Journal of the Royal Society Interface 3(6):15–35, 2006.
 - C. J. Chuong, Y. C. Fung. *Three-dimensional stress distribution in arteries.* Journal of Biomechanical Engineering 105:268–274, 1983.
 - J. M. Guccione, A. D. McCulloch, L. K. Waldman. *Passive material properties of intact ventricular myocardium determined from a cylindrical model.* Journal of Biomechanical Engineering 113:42–55, 1991.
+- W. Hong, Z. Liu, Z. Suo. *Inhomogeneous swelling of a gel in equilibrium with a solvent and mechanical load.* International Journal of Solids and Structures 46:3282–3289, 2009. doi:[10.1016/j.ijsolstr.2009.04.022](https://doi.org/10.1016/j.ijsolstr.2009.04.022)
 - S. S. Blemker, P. M. Pinsky, S. L. Delp. *A 3D model of muscle reveals the causes of nonuniform strains in the biceps brachii.* Journal of Biomechanics 38:657–665, 2005.
 - A. N. Gent. *A new constitutive relation for rubber.* Rubber Chem. Technol. 69(1):59–61, 1996.
 - E. M. Arruda, M. C. Boyce. *A three-dimensional constitutive model for the large stretch behavior of rubber elastic materials.* J. Mech. Phys. Solids 41(2):389–412, 1993.

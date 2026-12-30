@@ -500,7 +500,7 @@ impl Solid<'_> {
         check_displacements(u, self.ty.nodes)?;
         match self.formulation {
             Formulation::Hybrid { .. } if !m.is_decoupled() => Err(Error::NotSupported(format!(
-                "hybrid elements of a {} material in nonlinear steps (the mixed formulation needs a volumetric–isochoric split of the strain energy; give the material the neo-Hookean option)",
+                "hybrid elements of a {} material in nonlinear steps (the mixed formulation needs a volumetric–isochoric split of the strain energy, as the neo-Hookean option has)",
                 m.name()
             ))),
             _ => Ok(()),
@@ -857,7 +857,7 @@ impl Plane<'_> {
         check_displacements(u, self.ty.nodes)?;
         if matches!(self.formulation, Formulation::Hybrid { .. }) && !m.is_decoupled() {
             return Err(Error::NotSupported(format!(
-                "hybrid elements of a {} material in nonlinear steps (the mixed formulation needs a volumetric–isochoric split of the strain energy; give the material the neo-Hookean option)",
+                "hybrid elements of a {} material in nonlinear steps (the mixed formulation needs a volumetric–isochoric split of the strain energy, as the neo-Hookean option has)",
                 m.name()
             )));
         }

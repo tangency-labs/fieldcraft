@@ -64,6 +64,8 @@ impl Quantities for Material {
             }
             // The exponents and the axes are ratios.
             Some(Hyperelastic::Fung { c, .. }) => f(Q::Pressure, c),
+            // The swelling, χ and the potential over kT are ratios.
+            Some(Hyperelastic::Gel { mixing_stress, .. }) => f(Q::Pressure, mixing_stress),
             Some(Hyperelastic::Yeoh { c20, c30 }) => {
                 f(Q::Pressure, c20);
                 f(Q::Pressure, c30);

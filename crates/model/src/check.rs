@@ -988,14 +988,19 @@ impl Model {
                     }
                 }
                 Procedure::NonlinearStatic(n) => {
-                    // A muscle activates with the load factor: that drives the model without loads.
-                    // One that no section has pulls on nothing.
+                    // A muscle activates, and a gel swells, with the load factor: that drives the model without loads.
+                    // One that no section has does nothing.
                     let muscle = self
                         .sections
                         .values()
                         .filter_map(|s| self.materials.get(&s.material))
                         .any(|m| matches!(m.hyperelastic, Some(crate::Hyperelastic::Holzapfel { active_stress, .. }) if active_stress > 0.0));
-                    if s.loads.is_empty() && !prescribes_motion && n.continues_from.is_none() && !muscle {
+                    let gel = self
+                        .sections
+                        .values()
+                        .filter_map(|s| self.materials.get(&s.material))
+                        .any(|m| matches!(m.hyperelastic, Some(crate::Hyperelastic::Gel { .. })));
+                    if s.loads.is_empty() && !prescribes_motion && n.continues_from.is_none() && !muscle && !gel {
                         d.warning(&subject, "nothing loads the model in this step");
                     }
                     // A root step's activation is its load factor, which must stay in 0 to 1 (the solver refuses

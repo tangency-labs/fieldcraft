@@ -61,6 +61,11 @@
 //!   Chuong, Y. C. Fung, J. Biomech. Eng. 105:268–274, 1983). With A = B : Ē the exponential's second
 //!   Piola–Kirchhoff stress is c exp(Q) A and its material elasticity c exp(Q) (B + 2 A ⊗ A); F̄ = J^(−1/3) F
 //!   pushes both forward to the fictitious stress and elasticity.
+//! - **Gel**: a polymer network in equilibrium with its solvent (W. Hong, Z. Liu, Z. Suo, Int. J. Solids
+//!   Struct. 46:3282–3289, 2009), from the freely swollen shape as drawn, whose swelling is J₀:
+//!   τ = μ b + h(J) I with h = J s (g(J₀J) − m) − μ J₀^(−2/3), g the potential of mixing
+//!   ([`fieldcraft_model::mixing_potential`]) and m the solvent's. The Lie derivative of b is zero, so
+//!   c = J h′ I ⊗ I − 2h 𝕀. It has no isochoric–volumetric split.
 //! - **J2 plasticity** ([`crate::elastoplastic`]): Simo's multiplicative plasticity with the
 //!   exponential return map in the principal logarithmic strains (isotropic hardening),
 //!   Lagrangian logarithmic-strain return (finite kinematic hardening), or the
@@ -69,7 +74,7 @@
 
 use std::sync::Arc;
 
-use fieldcraft_model::{Elastic, Hyperelastic, muscle_force};
+use fieldcraft_model::{Elastic, Hyperelastic, mixing_potential, muscle_force};
 
 use crate::dense::det3;
 use crate::elastoplastic;
@@ -130,6 +135,11 @@ pub enum MaterialModel {
         tissue: Fung,
         bulk: f64,
     },
+    /// A swelling gel in a solvent.
+    Gel {
+        shear: f64,
+        gel: Gel,
+    },
     /// Von Mises plasticity (shared: one per material, whatever the element count).
     Plastic(Arc<J2>),
 }
@@ -162,6 +172,19 @@ pub struct Fung {
     pub shears: [f64; 3],
     /// The unit axes 1, 2, 3 before loading, a row each.
     pub axes: Mat3,
+}
+
+/// The solvent's part of a gel (the module docs).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gel {
+    /// J₀.
+    pub swelling: f64,
+    pub chi: f64,
+    /// kT/v.
+    pub mixing_stress: f64,
+    /// The solvent's potential over kT that leaves the gel as drawn, and by how much the present one is above it.
+    pub start: f64,
+    pub change: f64,
 }
 
 /// The 6 × 6 matrix of the symmetric fourth-order identity 𝕀 (engineering-shear columns).
@@ -242,6 +265,11 @@ impl MaterialModel {
                 let tissue = Fung { c: *c, normal: *normal, coupling: *coupling, shears: *shears, axes: h.axes().unwrap_or(IDENTITY) };
                 MaterialModel::Fung { shear, tissue, bulk }
             }
+            Hyperelastic::Gel { swelling, chi, mixing_stress, potential } => {
+                let start = h.gel_start(shear).map_or(0.0, |[start, _]| start);
+                let gel = Gel { swelling: *swelling, chi: *chi, mixing_stress: *mixing_stress, start, change: potential - start };
+                MaterialModel::Gel { shear, gel }
+            }
             Hyperelastic::MooneyRivlin { .. } | Hyperelastic::Yeoh { .. } => {
                 MaterialModel::Polynomial { name: h.name(), c: h.constants(shear), bulk }
             }
@@ -267,6 +295,7 @@ impl MaterialModel {
             MaterialModel::ArrudaBoyce { .. } => "Arruda–Boyce",
             MaterialModel::Holzapfel { .. } => "Holzapfel–Gasser–Ogden",
             MaterialModel::Fung { .. } => "Fung",
+            MaterialModel::Gel { .. } => "swelling gel",
             MaterialModel::Plastic(_) => "J2 plastic",
         }
     }
@@ -293,12 +322,14 @@ impl MaterialModel {
         }
     }
 
-    /// The material with its muscle activated to `share` of its stress; `None` when it has none.
+    /// The material with its muscle activated to `share` of its stress, or its solvent's potential that share of
+    /// the way from the gel's as drawn; `None` for another material.
     pub fn activated(&self, share: f64) -> Option<MaterialModel> {
         match self {
             MaterialModel::Holzapfel { shear, fibres, bulk } if fibres.active != 0.0 => {
                 Some(MaterialModel::Holzapfel { shear: *shear, fibres: Fibres { active: share * fibres.active, ..*fibres }, bulk: *bulk })
             }
+            MaterialModel::Gel { shear, gel } => Some(MaterialModel::Gel { shear: *shear, gel: Gel { change: share * gel.change, ..*gel } }),
             _ => None,
         }
     }
@@ -306,7 +337,7 @@ impl MaterialModel {
     /// Whether the strain energy splits into isochoric and volumetric parts (what mixed
     /// elements need).
     pub fn is_decoupled(&self) -> bool {
-        !matches!(self, MaterialModel::StVenantKirchhoff(_))
+        !matches!(self, MaterialModel::StVenantKirchhoff(_) | MaterialModel::Gel { .. })
     }
 
     /// The Kirchhoff stress and spatial tangent at deformation gradient `f` and (for
@@ -323,6 +354,7 @@ impl MaterialModel {
                 let t = push_forward(f);
                 Ok(Response { stress: std::array::from_fn(|a| (0..6).map(|b| t[a][b] * s[b]).sum()), tangent: sandwich(&t, d) })
             }
+            MaterialModel::Gel { shear, gel } => gel_response(f, j, *shear, gel),
             MaterialModel::NeoHookean { .. }
             | MaterialModel::Polynomial { .. }
             | MaterialModel::Gent { .. }
@@ -381,7 +413,7 @@ impl MaterialModel {
             }
             MaterialModel::Holzapfel { shear, fibres, .. } => return fibre_isochoric(f, *shear, fibres),
             MaterialModel::Fung { shear, tissue, .. } => return fung_isochoric(f, *shear, tissue),
-            MaterialModel::StVenantKirchhoff(_) => {
+            MaterialModel::StVenantKirchhoff(_) | MaterialModel::Gel { .. } => {
                 return Err(Error::NotSupported(format!("the isochoric–volumetric split of a {} material", self.name())));
             }
         };
@@ -417,7 +449,7 @@ impl MaterialModel {
             | MaterialModel::Holzapfel { bulk, .. }
             | MaterialModel::Fung { bulk, .. } => Some((bulk * (j - 1.0), *bulk)),
             MaterialModel::Plastic(j2) => elastoplastic::volumetric(j2, j, small),
-            MaterialModel::StVenantKirchhoff(_) => None,
+            MaterialModel::StVenantKirchhoff(_) | MaterialModel::Gel { .. } => None,
         }
     }
 
@@ -561,6 +593,20 @@ fn fung_isochoric(f: &Mat3, shear: f64, tissue: &Fung) -> Result<Response> {
     let matrix = voigt(&mul(&g, &transpose(&g)));
     let fict: [f64; 6] = std::array::from_fn(|i| shear * matrix[i] + growth * (0..6).map(|k| push[i][k] * a[k]).sum::<f64>());
     finite(decoupled(&fict, &sandwich(&push, &elasticity)), "the Fung tissue")
+}
+
+/// The response of a gel (the module docs) at dilatation `j` from the shape as drawn.
+fn gel_response(f: &Mat3, j: f64, shear: f64, gel: &Gel) -> Result<Response> {
+    let swelling = gel.swelling * j;
+    if !(swelling > 1.0) {
+        return Err(Error::Degenerate(format!("the gel is squeezed below its dry volume ({swelling:.4e} of it)")));
+    }
+    let [g, slope] = mixing_potential(swelling, gel.chi);
+    let osmotic = gel.mixing_stress * (g - gel.start - gel.change);
+    let h = j * osmotic - shear * libm::pow(gel.swelling, -2.0 / 3.0);
+    let network = Response { stress: voigt(&mul(f, &transpose(f))).map(|v| shear * v), tangent: [[0.0; 6]; 6] };
+    // h I is a pressure h/J, whose J² dp/dJ is J h′ − h.
+    Ok(add_pressure(&network, j, h / j, (j * j * gel.mixing_stress * gel.swelling * slope + j * osmotic - h) / j))
 }
 
 /// The isochoric stress and tangent of the fictitious stress τ̄ and elasticity c̄:
@@ -950,6 +996,35 @@ mod tests {
         let stiff = MaterialModel::Fung { shear: 300.0, tissue: Fung { normal: [1e6; 3], coupling: [0.0; 3], ..tissue }, bulk: 5000.0 };
         let e = stiff.response(&f, None, &[], &mut []).unwrap_err();
         assert!(matches!(&e, Error::Degenerate(m) if m.contains("Fung")), "{e}");
+    }
+
+    /// A gel as drawn has no stress, and its small-strain moduli are μ and the Poisson's ratio of
+    /// [`Hyperelastic::gel_start`]; its tangent is consistent as its solvent's potential changes, and no solvent is
+    /// left to squeeze out of a dry one.
+    #[test]
+    fn a_gel_starts_without_stress_and_swells() {
+        let option = Hyperelastic::Gel { swelling: 2.0, chi: 0.1, mixing_stress: 1000.0, potential: -0.005 };
+        let shear = 8.0;
+        option.validate(shear).unwrap();
+        let [_, poisson] = option.gel_start(shear).unwrap();
+        let m = MaterialModel::hyperelastic(&option, shear, 1.0);
+        let r = m.activated(0.0).unwrap().response(&IDENTITY, None, &[], &mut []).unwrap();
+        assert!(r.stress.iter().all(|s| s.abs() < 1e-10), "{:?}", r.stress);
+        let d = isotropic(2.0 * shear * (1.0 + poisson), poisson).unwrap();
+        assert!(r.tangent.iter().flatten().zip(d.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-9 * 1000.0), "{:?}", r.tangent);
+        for share in [0.0, 0.4, 1.0] {
+            let m = m.activated(share).unwrap();
+            check_tangent(&m, &deformation());
+            check_tangent(&m, &[[1.4, 0.1, 0.0], [0.0, 1.3, 0.2], [-0.1, 0.0, 1.5]]);
+        }
+        // More solvent pushes out: a pressure of kT/v times the change of its potential.
+        let pushed = m.response(&IDENTITY, None, &[], &mut []).unwrap();
+        let MaterialModel::Gel { gel, .. } = &m else { panic!("gel") };
+        assert!(gel.change > 0.0 && (0..3).all(|k| (pushed.stress[k] + 1000.0 * gel.change).abs() < 1e-9), "{pushed:?}");
+        assert!(!m.is_decoupled() && m.isochoric(&IDENTITY, None, &[], &mut []).is_err());
+        let half = [[0.5, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let e = m.response(&half, None, &[], &mut []).unwrap_err();
+        assert!(matches!(&e, Error::Degenerate(m) if m.contains("dry")), "{e}");
     }
 
     /// Gent's stress in uniaxial stretch grows as 1/(1 − (Ī₁ − 3)/J_m), and past the limit there is

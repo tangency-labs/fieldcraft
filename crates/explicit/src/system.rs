@@ -1245,6 +1245,12 @@ impl System {
                     m.name
                 )));
             }
+            if matches!(m.hyperelastic, Some(MaterialModel::Gel { .. })) {
+                return Err(Error::NotSupported(format!(
+                    "swelling gel `{}` (element {label}) in explicit dynamics: it is in equilibrium with its solvent, which waves leave no time for; use a nonlinear static step",
+                    m.name
+                )));
+            }
             if matches!(m.hyperelastic, Some(MaterialModel::Holzapfel { .. } | MaterialModel::Fung { .. })) {
                 return Err(Error::NotSupported(format!(
                     "anisotropic tissue `{}` (element {label}) in explicit dynamics, whose time step does not follow its stiffness yet; use a nonlinear static step",

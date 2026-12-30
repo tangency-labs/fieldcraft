@@ -1094,6 +1094,25 @@ fn plasticity_is_written_and_failure_reported() {
     assert!(what.contains("material `Steel`: damage and erosion"), "{what}");
 }
 
+/// Every material the format has no option for is named, not the first alone.
+#[test]
+fn every_gel_is_refused_by_name() {
+    use fieldcraft_model::{Hyperelastic, NonlinearStatic};
+    let mut m = cantilever();
+    m.replace_step(step("Bend", Procedure::NonlinearStatic(NonlinearStatic::default()), &["clamp"], &["end"])).unwrap();
+    let gel = |chi: f64| Material {
+        elastic: Some(Elastic::Isotropic { young: 10.0, poisson: 0.3 }),
+        hyperelastic: Some(Hyperelastic::Gel { swelling: 2.0, chi, mixing_stress: 1000.0, potential: 0.0 }),
+        ..Material::default()
+    };
+    m.replace_material("Steel", gel(0.1)).unwrap();
+    m.add_material("Lens", gel(0.2)).unwrap();
+    let why = unsupported(&m);
+    for name in ["Steel", "Lens"] {
+        assert!(why.contains(&format!("material `{name}`: a swelling gel and its solvent")), "{why}");
+    }
+}
+
 /// A nonlinear static step is a general step with NLGEOM, its increments and its line search; a
 /// neo-Hookean material is then `*HYPERELASTIC` and a linear static step beside it is refused.
 #[test]

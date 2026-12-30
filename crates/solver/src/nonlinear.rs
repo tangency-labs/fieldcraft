@@ -137,8 +137,8 @@ use fieldcraft_fem::quadrature::Rule;
 use fieldcraft_fem::{DofKind, DofLayout, DofSet, ElementType, PointStress, face, von_mises};
 use fieldcraft_model::fluid_zones::curve_value;
 use fieldcraft_model::{
-    ArcConstraint, ArcLength, BoundaryCondition, ContactSurfaces, Extent, Imperfection, Load, Model, NonlinearStatic, OutputVariable, Plastic,
-    Procedure, Resolved, SectionKind, Step,
+    ArcConstraint, ArcLength, BoundaryCondition, ContactSurfaces, Elastic, Extent, Hyperelastic, Imperfection, Load, Model, NonlinearStatic,
+    OutputVariable, Plastic, Procedure, Resolved, SectionKind, Step,
 };
 use fieldcraft_parallel as parallel;
 use serde::Serialize;
@@ -448,7 +448,7 @@ struct Problem<'a> {
     element_kinds: Vec<DofSet>,
     /// Each element's material model.
     materials: Vec<MaterialModel>,
-    /// How far muscle is activated at λ = 0 (all of it at λ = 1): as far as the predecessor's end, or not.
+    /// How far muscle is activated, or a gel's solvent changed, at λ = 0 (all of it at λ = 1): as far as the predecessor's end, or not.
     activation: f64,
     /// Predecessor's nodal temperature state `(weight_of_t_ref, offset)` at λ = 0, if any.
     prev_temps: Option<(Vec<f64>, Vec<f64>)>,
@@ -729,14 +729,17 @@ impl Problem<'_> {
         self.materials.get(e).and_then(|m| element_kinematics(self.finite, m))
     }
 
-    /// The material of element `e` at load factor λ, with its muscle as far activated as the loads are applied.
+    /// The material of element `e` at load factor λ, with its muscle as far activated, or its gel's solvent
+    /// as far changed, as the loads are applied.
     fn material(&self, e: usize, lambda: f64) -> Result<Cow<'_, MaterialModel>> {
         let material = self.materials.get(e).ok_or_else(|| Error::Internal("element material".into()))?;
         let share = (1.0 - lambda) * self.activation + lambda;
+        // Only a muscle's activation lies in 0 to 1; a gel's solvent potential may go past it (it dries below zero).
+        let muscle = matches!(material, MaterialModel::Holzapfel { fibres, .. } if fibres.active != 0.0);
         match material.activated(share) {
             Some(active) => {
                 // A muscle contracts for a share of its activation in 0 to 1: a load path that leaves that range is refused.
-                if !(0.0..=1.0).contains(&share) {
+                if muscle && !(0.0..=1.0).contains(&share) {
                     return Err(Error::Invalid(format!("the load factor {lambda} takes a muscle's activation to {share}, outside 0 to 1")));
                 }
                 Ok(Cow::Owned(active))
@@ -1616,6 +1619,9 @@ fn check_supported(
     Ok(())
 }
 
+/// How far a gel's elastic Poisson's ratio may be from its own without a warning: the digits one is given to.
+const SAME_POISSON: f64 = 0.005;
+
 /// Refuse the plasticity a static step cannot take, and warn about what it leaves out, for the
 /// materials of the solid and 2D sections.
 fn plasticity(model: &Model, step: &Step, warnings: &mut Vec<String>) -> Result<()> {
@@ -1639,6 +1645,14 @@ fn plasticity(model: &Model, step: &Step, warnings: &mut Vec<String>) -> Result<
                     "material `{name}`: a static step is isothermal, so plastic work does not heat it (adiabatic heating acts in explicit dynamics)"
                 ));
             }
+        }
+        if let (Some(h), Some(Elastic::Isotropic { young, poisson })) = (&m.hyperelastic, &m.elastic)
+            && let Some([_, own]) = h.gel_start(Hyperelastic::moduli(*young, *poisson).0)
+            && (own - poisson).abs() > SAME_POISSON
+        {
+            warnings.push(format!(
+                "material `{name}`: the gel's own Poisson's ratio as drawn is {own:.4}, from its swelling, chi and mixing stress; the elastic {poisson} sets only the shear modulus here, and is all that linear steps use"
+            ));
         }
         if m.plastic.is_some() && (m.damage.is_some() || m.erosion.is_some()) {
             warnings.push(format!("material `{name}`: damage and erosion act in explicit dynamics; this static step leaves them out"));
@@ -2127,7 +2141,7 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
             return Err(Error::NotSupported(format!("temperatures in arc-length steps (step `{}`)", step.name)));
         }
         if run.problem.materials.iter().any(|m| m.activated(1.0).is_some()) {
-            return Err(Error::NotSupported(format!("active muscle in arc-length steps (step `{}`)", step.name)));
+            return Err(Error::NotSupported(format!("active muscle or a swelling gel in arc-length steps (step `{}`)", step.name)));
         }
         arc_length(&mut run, arc, step, &mut history, &mut warnings, &mut recorder)?
     } else {

@@ -315,6 +315,24 @@ const HYPERELASTIC: Field = variants(
                     .def("[0, 1, 0]"),
             ],
         ),
+        variant(
+            "gel",
+            "Swelling gel",
+            &[
+                num("swelling", "Swelling as drawn", D::None)
+                    .help("The gel's volume as drawn over its volume without solvent, above 1. It is without stress there.")
+                    .req(),
+                num("chi", "Mixing constant χ", D::None)
+                    .help("Flory's constant: how little the polymer and the solvent like to mix; below 0.5 for a good solvent.")
+                    .req(),
+                above_zero("mixing_stress", "Mixing stress kT/v", D::Stress)
+                    .help("RT over the solvent's molar volume: about 137 MPa for water at 25 °C.")
+                    .req(),
+                num("potential", "Solvent potential μ/kT", D::None)
+                    .help("The solvent's at the end of the step: 0 in the liquid, the logarithm of the relative humidity in its vapour.")
+                    .def("0"),
+            ],
+        ),
     ],
 )
 .help("A large-strain rubber or soft-tissue model (nonlinear steps), built on the isotropic constants.")
@@ -5652,6 +5670,28 @@ mod tests {
         for made in hyperelastics(&base, &typed, &refused) {
             let Hyperelastic::Fung { c, coupling, .. } = made else { panic!("{made:?}") };
             assert!((c - 27e3).abs() < 1e-6 && coupling == [0.0; 3], "{c} {coupling:?}");
+        }
+    }
+
+    /// A gel is made by commands: its mixing stress typed in a unit or in the display's is stored in Pa,
+    /// the solvent is the liquid when no potential is given, and one that would collapse is refused.
+    #[test]
+    fn a_gel_is_made_by_commands() {
+        use fieldcraft_model::Hyperelastic;
+        let base = json!({"type": "gel", "swelling": 2, "chi": 0.1, "mixing_stress": "137 MPa"});
+        let typed = [("Typed", json!({})), ("Bare", json!({"mixing_stress": 137}))];
+        let refused = [
+            json!({"mixing_stress": 0}),
+            json!({"mixing_stress": "137 mm"}),
+            json!({"mixing_stress": null}),
+            json!({"swelling": 1}),
+            json!({"swelling": 1e300}),
+            json!({"potential": 0.1}),
+            json!({"swelling": 50, "chi": 2}),
+        ];
+        for made in hyperelastics(&base, &typed, &refused) {
+            let Hyperelastic::Gel { swelling, chi, mixing_stress, potential } = made else { panic!("{made:?}") };
+            assert!((mixing_stress - 137e6).abs() < 1e-3 && [swelling, chi, potential] == [2.0, 0.1, 0.0], "{made:?}");
         }
     }
 }

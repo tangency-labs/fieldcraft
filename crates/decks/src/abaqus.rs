@@ -1466,6 +1466,10 @@ impl Deck {
                             ));
                             continue;
                         }
+                        Hyperelastic::Gel { .. } => {
+                            refused.insert(format!("material `{name}`: a {} and its solvent in a nonlinear step", h.name()));
+                            continue;
+                        }
                         Hyperelastic::Holzapfel { .. } | Hyperelastic::Fung { .. } => {
                             refused.insert(format!("material `{name}`: {} hyperelasticity and its directions in a nonlinear step", h.name()));
                             continue;

@@ -173,6 +173,29 @@ pub enum Hyperelastic {
         /// Of axis 2, of which the part along axis 1 is left out; axis 3 is normal to both.
         axis_2: [f64; 3],
     },
+    /// A polymer gel in equilibrium with a solvent it can take up and give off (W. Hong, Z. Liu, Z. Suo,
+    /// *Inhomogeneous swelling of a gel in equilibrium with a solvent and mechanical load*, Int. J. Solids
+    /// Struct. 46:3282–3289, 2009, eqs. 17–19): the network's elasticity and the solvent's mixing of
+    /// Flory and Rehner, with the solvent's content given by the change of volume. Per volume of the dry
+    /// network, with J and Ī₁ = tr FᵀF from the dry state,
+    /// W = NkT/2 (I₁ − 3 − 2 ln J) + s [(J − 1) ln(1 − 1/J) − χ/J] − s m (J − 1).
+    ///
+    /// The shape as drawn is a gel that has swollen freely to J₀ times its dry volume and is without
+    /// stress. Its shear modulus is the elastic μ, so NkT = μ J₀^(1/3). A nonlinear step takes the
+    /// solvent's potential from the one of that state ([`Self::gel_start`]) to `potential` with its load
+    /// factor, and it stays there in the steps that continue from it.
+    Gel {
+        /// J₀ > 1.
+        swelling: f64,
+        /// χ, how little the polymer and the solvent like to mix.
+        chi: f64,
+        /// s = kT/v of a solvent molecule's volume v, or RT over the molar volume.
+        mixing_stress: f64,
+        /// m = μ/kT, the solvent's chemical potential at the end of the step: 0 in the liquid itself, the
+        /// logarithm of the relative humidity in its vapour.
+        #[serde(default)]
+        potential: f64,
+    },
 }
 
 fn is_zero(v: &f64) -> bool {
@@ -197,6 +220,16 @@ pub fn muscle_force(x: f64) -> [f64; 2] {
     } else {
         [0.0, 0.0]
     }
+}
+
+/// The largest swelling J₀ of a gel as drawn: beyond any gel, and its equilibrium keeps its digits.
+const MAX_SWELLING: f64 = 1e4;
+
+/// The solvent's potential that mixing alone gives a gel of `swelling` J > 1,
+/// ln(1 − 1/J) + 1/J + χ/J², and its slope (Flory and Huggins; Hong et al. 2009, eq. 18).
+pub fn mixing_potential(swelling: f64, chi: f64) -> [f64; 2] {
+    let share = 1.0 / swelling;
+    [libm::log1p(-share) + share + chi * share * share, share * share * (1.0 / (swelling - 1.0) - 2.0 * chi * share)]
 }
 
 /// `v` over its length; `None` when it is zero or not finite.
@@ -231,6 +264,7 @@ impl Hyperelastic {
             Hyperelastic::ArrudaBoyce { .. } => "Arruda–Boyce",
             Hyperelastic::Holzapfel { .. } => "Holzapfel–Gasser–Ogden",
             Hyperelastic::Fung { .. } => "Fung",
+            Hyperelastic::Gel { .. } => "swelling gel",
         }
     }
 
@@ -245,6 +279,19 @@ impl Hyperelastic {
         }
         let third = unit(normal)?;
         Some([first, unit(vector_product(third, first))?, third])
+    }
+
+    /// Of a gel with the shear modulus μ as drawn, the solvent's potential m₀ in that state and the
+    /// gel's Poisson's ratio when loads are slow enough for the solvent to move; `None` for another model.
+    ///
+    /// The Kirchhoff stress τ = μ b − μ J₀^(−2/3) I + J s (g(J₀J) − m) I ([`mixing_potential`] g) vanishes at
+    /// b = I for m₀, and its slope with J there is Lamé's λ = s J₀ g′(J₀) − μ (1 − J₀^(−2/3)).
+    pub fn gel_start(&self, shear: f64) -> Option<[f64; 2]> {
+        let Hyperelastic::Gel { swelling, chi, mixing_stress, .. } = *self else { return None };
+        let [g, slope] = mixing_potential(swelling, chi);
+        let held = shear * (1.0 - libm::pow(swelling, -2.0 / 3.0));
+        let lame = mixing_stress * swelling * slope - held;
+        Some([g + held / mixing_stress, lame / (2.0 * (lame + shear))])
     }
 
     /// Whether the material has directions of its own.
@@ -299,10 +346,12 @@ impl Hyperelastic {
 
     /// The polynomial constants (C₁₀, C₀₁, C₂₀, C₃₀) for the shear modulus μ: the whole energy of the
     /// neo-Hookean, Mooney–Rivlin and Yeoh models, and the expansion to third order in Ī₁ − 3 of the
-    /// Gent and Arruda–Boyce ones; the matrix's alone for the Holzapfel–Gasser–Ogden and Fung ones.
+    /// Gent and Arruda–Boyce ones; the matrix's alone for the Holzapfel–Gasser–Ogden and Fung ones; the network's shear alone for a gel.
     pub fn constants(&self, shear: f64) -> [f64; 4] {
         match *self {
-            Hyperelastic::NeoHookean {} | Hyperelastic::Holzapfel { .. } | Hyperelastic::Fung { .. } => [shear / 2.0, 0.0, 0.0, 0.0],
+            Hyperelastic::NeoHookean {} | Hyperelastic::Holzapfel { .. } | Hyperelastic::Fung { .. } | Hyperelastic::Gel { .. } => {
+                [shear / 2.0, 0.0, 0.0, 0.0]
+            }
             Hyperelastic::MooneyRivlin { c01 } => [shear / 2.0 - c01, c01, 0.0, 0.0],
             Hyperelastic::Yeoh { c20, c30 } => [shear / 2.0, 0.0, c20, c30],
             Hyperelastic::Gent { limit } => [shear / 2.0, 0.0, shear / (4.0 * limit), shear / (6.0 * limit * limit)],
@@ -402,6 +451,27 @@ impl Hyperelastic {
                     return Err(Error::Invalid(
                         "the Fung tissue's axis_1 and axis_2 must be finite vectors other than zero, not along one line".into(),
                     ));
+                }
+            }
+            Hyperelastic::Gel { swelling, chi, mixing_stress, potential } => {
+                if !(swelling > 1.0 && swelling <= MAX_SWELLING) {
+                    return Err(Error::Invalid(format!(
+                        "the gel's swelling {swelling}, its volume as drawn over its dry volume, must be above 1 and at most {MAX_SWELLING}"
+                    )));
+                }
+                finite("gel's chi", chi)?;
+                if !(mixing_stress > 0.0 && mixing_stress.is_finite()) {
+                    return Err(Error::Invalid(format!("the gel's mixing stress kT/v = {mixing_stress} must be a positive stress")));
+                }
+                if !(potential <= 0.0 && potential.is_finite()) {
+                    return Err(Error::Invalid(format!("the solvent's potential {potential} must be 0 (the liquid solvent) or below (its vapour)")));
+                }
+                // Stable is 3λ + 2μ > 0, a Poisson's ratio from −1 to ½; below λ + μ = 0 it comes out above ½.
+                let stable = self.gel_start(shear).is_some_and(|[start, poisson]| start.is_finite() && poisson > -1.0 && poisson < 0.5);
+                if !stable {
+                    return Err(Error::Invalid(format!(
+                        "a gel of swelling {swelling} with chi {chi} is not stable as drawn: it would give off its solvent and collapse; use a smaller chi or swelling, or a stiffer gel"
+                    )));
                 }
             }
             Hyperelastic::ArrudaBoyce { locking_stretch } => {
@@ -1682,6 +1752,40 @@ mod tests {
         }
         let text = r#"{"type": "fung", "c": 1, "normal": [1, 0, 0], "shear": [0, 0, 0], "axis_1": [1, 0, 0], "axis_2": [0, 1, 0]}"#;
         serde_json::from_str::<Hyperelastic>(text).unwrap().validate(1.0).unwrap();
+    }
+
+    /// A gel starts in equilibrium at its swelling (Hong et al. 2009, eq. 19), and one that would collapse
+    /// is refused.
+    #[test]
+    fn a_gel_starts_in_equilibrium() {
+        let gel = |swelling: f64, chi: f64, mixing_stress: f64, potential: f64| Hyperelastic::Gel { swelling, chi, mixing_stress, potential };
+        let (nv, stretch, chi, s) = (1e-2_f64, 1.5_f64, 0.1, 4e7);
+        let j = stretch.powi(3);
+        let shear = nv * s / stretch;
+        let [start, poisson] = gel(j, chi, s, 0.0).gel_start(shear).unwrap();
+        let want = nv * (1.0 / stretch - 1.0 / j) + (1.0 - 1.0 / j).ln() + 1.0 / j + chi / (j * j);
+        assert!((start / want - 1.0).abs() < 1e-12, "{start}, not {want}");
+        assert!((0.0..0.5).contains(&poisson), "{poisson}");
+        assert_eq!(Hyperelastic::NeoHookean {}.gel_start(shear), None);
+        for swelling in [1.01, 3.0, 1e4] {
+            let h = 1e-5 * (swelling - 1.0);
+            let slope = (mixing_potential(swelling + h, chi)[0] - mixing_potential(swelling - h, chi)[0]) / (2.0 * h);
+            assert!((slope / mixing_potential(swelling, chi)[1] - 1.0).abs() < 1e-4, "{swelling}");
+        }
+        gel(j, chi, s, -0.01).validate(shear).unwrap();
+        for bad in [
+            gel(1.0, chi, s, 0.0),
+            gel(f64::NAN, chi, s, 0.0),
+            gel(j, f64::INFINITY, s, 0.0),
+            gel(j, chi, 0.0, 0.0),
+            gel(j, chi, s, 0.1),
+            // A poor solvent parts from so swollen a network.
+            gel(50.0, 2.0, s, 0.0),
+        ] {
+            assert!(bad.validate(shear).is_err(), "{bad:?}");
+        }
+        let text = r#"{"type": "gel", "swelling": 2, "chi": 0.1, "mixing_stress": 1000}"#;
+        assert_eq!(serde_json::from_str::<Hyperelastic>(text).unwrap(), gel(2.0, 0.1, 1000.0, 0.0));
     }
 
     /// Fibres need a stiffness and a direction, and a 2D model their mirror images.
