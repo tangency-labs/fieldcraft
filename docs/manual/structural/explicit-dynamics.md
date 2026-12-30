@@ -72,7 +72,7 @@ isotropic or kinematic, `table`, `johnson_cook` with `a`, `b`, `n`, `c`, `m`,
 `taylor_quinney` (default 0.9), or `concrete` with the fields in [Materials](materials.md#concrete)); `damage: {"type": "johnson_cook", "d1", "d2", "d3", "d4", "d5"}` or
 `{"type": "lemaitre", "strength", "exponent", "threshold", "critical"}` or
 `{"type": "fracture_table", "points": [{"triaxiality", "strain"}, …], "cutoff", "shear": {"points": [{"ratio", "strain"}, …],
-"pressure_factor"}}`; `fracture_energy`;
+"pressure_factor"}}`; `fracture_energy`; `nonlocal_radius`;
 `erosion: {"plastic_strain"}`; `hyperelastic` as in [nonlinear static](nonlinear-static.md).
 
 ## Theory
@@ -277,6 +277,9 @@ D = 2 ([Materials](materials.md#fracture-energy)).
 
 **Lemaitre damage** (Lemaitre 1985) lowers the stress and the stiffness by 1 − D as it grows, and the point has failed at
 its critical damage ([Materials](materials.md#lemaitre-damage)).
+
+**With a `nonlocal_radius`** the damage of an increment is averaged over the elements within it
+([Materials](materials.md#averaged-damage)).
 
 **Concrete** (Lubliner et al. 1989; Lee & Fenves 1998) cracks and crushes by two softening curves that keep the energy of a
 crack at every element size, and carries again when its cracks close ([Materials](materials.md#concrete)).
@@ -489,6 +492,8 @@ Tests in `crates/explicit/tests/`:
 | `large_deformation.rs::a_crack_takes_the_same_energy_in_small_and_large_elements` | cubes of three sizes take G_f per section after D = 1 | 1 % |
 | `large_deformation.rs::a_fracture_table_fails_an_element_at_its_triaxiality` | failure at the table's strain at triaxiality 0, none below the cut-off | one increment |
 | `large_deformation.rs::shear_fracture_fails_a_sheared_element` | failure at the shear table's strain at θ = √3 | one increment |
+| `large_deformation.rs::averaged_damage_takes_the_same_energy_at_every_element_size` | a slipping layer takes σ_y D_c (1 − D_c/2)(S/Y) 16R/15 per area at three sizes | 1 % |
+| `large_deformation.rs::an_even_damage_is_its_own_average` | an even strain is damaged as without the average | 10⁻¹² |
 | `large_deformation.rs::an_element_of_concrete_follows_its_material_point` | cracked, closed and pressed, the stress of the material point; plane stress refused | 10⁻⁶ f_t |
 | `large_deformation.rs::lemaitres_damage_softens_an_element_until_it_breaks` | (1 − D) σ_y at no pressure, failure at D_c, no stress after | 10⁻⁵ |
 | `large_deformation.rs::damage_fails_an_element_at_its_fracture_strain` | failure at ε_p = D1, no stress after | 10⁻¹² |

@@ -1025,6 +1025,11 @@ pub struct Material {
     /// Res. 6(6):773–781, 1976; Z. P. Bažant, B. H. Oh, Mater. Struct. 16:155–177, 1983). Without it the point fails at once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fracture_energy: Option<f64>,
+    /// The radius within which the damage of an increment is averaged, so that the width of a band of damage does not follow
+    /// the element size (G. Pijaudier-Cabot, Z. P. Bažant, J. Eng. Mech. 113(10):1512–1533, 1987). Without it every element
+    /// is damaged by its own strain alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nonlocal_radius: Option<f64>,
     /// Erosion criteria (explicit dynamics).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub erosion: Option<Erosion>,
@@ -1177,6 +1182,17 @@ impl Material {
             // The crack's energy is q·Δε_p, which is the plastic work only while the stress norm tracks it: not under kinematic hardening on reversed loading.
             if matches!(self.plastic, Some(Plastic::Bilinear { hardening: Hardening::Kinematic, .. })) {
                 return Err(Error::Invalid("a fracture energy is not supported with kinematic hardening (the crack would absorb less than G_f on reversed loading): use isotropic hardening".into()));
+            }
+        }
+        if let Some(r) = self.nonlocal_radius {
+            positive("averaging radius", r)?;
+            if self.damage.is_none() {
+                return Err(Error::Invalid("an averaging radius needs a damage, which it averages".into()));
+            }
+            if self.fracture_energy.is_some() {
+                return Err(Error::Invalid(
+                    "a fracture energy spreads a crack over one element and an averaging radius over several: remove one of them".into(),
+                ));
             }
         }
         if let Some(e) = self.erosion {
@@ -1474,6 +1490,27 @@ mod tests {
         assert!(Material { damage: None, ..m.clone() }.validate().is_err());
         for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
             assert!(Material { fracture_energy: Some(bad), ..m.clone() }.validate().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_averaging_radius_needs_a_damage_and_no_fracture_energy() {
+        let m = Material {
+            elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }),
+            plastic: Some(Plastic::Bilinear { yield_stress: 2.5e8, hardening_modulus: 0.0, hardening: Hardening::Isotropic }),
+            damage: Some(Damage::Lemaitre { strength: 2e6, exponent: 1.0, threshold: 0.0, critical: 0.3 }),
+            nonlocal_radius: Some(2e-3),
+            ..Material::default()
+        };
+        m.validate().unwrap();
+        assert_eq!(serde_json::from_str::<Material>(&serde_json::to_string(&m).unwrap()).unwrap(), m);
+        assert!(Material { damage: None, ..m.clone() }.validate().is_err());
+        let johnson_cook = Damage::JohnsonCook { d1: 0.2, d2: 0.0, d3: 0.0, d4: 0.0, d5: 0.0 };
+        let cracks = Material { damage: Some(johnson_cook), fracture_energy: Some(2e4), ..m.clone() };
+        assert!(cracks.validate().is_err());
+        Material { nonlocal_radius: None, ..cracks }.validate().unwrap();
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(Material { nonlocal_radius: Some(bad), ..m.clone() }.validate().is_err(), "{bad}");
         }
     }
 

@@ -24,6 +24,7 @@ use fieldcraft_model::{
 use crate::contact::Interface;
 use crate::discrete::{Discrete, Rod};
 use crate::elements::{HexScales, add_at, axisym_frequency_bound, frequency_bound, hex_scales, quad_axisym_scales, quad_scales};
+use crate::nonlocal::Averages;
 use crate::{Error, Limits, Result};
 
 /// Most nodes whose histories a step records.
@@ -56,6 +57,8 @@ pub struct Material {
     pub hyperelastic: Option<MaterialModel>,
     /// The equivalent plastic strain at which elements erode.
     pub erosion: Option<f64>,
+    /// The radius its damage is averaged over ([`crate::nonlocal`]).
+    pub nonlocal_radius: Option<f64>,
     /// The (isotropic) expansion coefficient and reference temperature, when the material
     /// expands.
     pub expansion: Option<(f64, f64)>,
@@ -392,6 +395,8 @@ pub struct System {
     pub rot_planes: Vec<RotSymmetry>,
     /// The model's contacts ([`crate::contact`]).
     pub contacts: Vec<Interface>,
+    /// The elements that average their damage.
+    pub averages: Option<Averages>,
     /// Velocity per degree of freedom at the start (prescribed velocities included).
     pub initial_velocity: Vec<f64>,
     /// Constant external force per degree of freedom (of the loads that follow no amplitude).
@@ -444,7 +449,7 @@ fn material(model: &Model, name: &str) -> Result<Material> {
                 J2::from_model(elastic, None, None).map_err(wrong)?.with_concrete(Concrete::from_model(c).map_err(wrong)?)
             } else {
                 let j2 = J2::from_model(elastic, m.plastic.as_ref(), m.damage.as_ref()).map_err(wrong)?;
-                j2.with_overstress(overstress).with_fracture_energy(m.fracture_energy)
+                j2.with_overstress(overstress).with_fracture_energy(m.fracture_energy).with_nonlocal_damage(m.nonlocal_radius.is_some())
             })
         }
         Elastic::EngineeringConstants { .. } => None,
@@ -470,6 +475,7 @@ fn material(model: &Model, name: &str) -> Result<Material> {
         plane_strain_stiffest,
         j2,
         erosion: m.erosion.map(|e| e.plastic_strain),
+        nonlocal_radius: m.nonlocal_radius,
         hyperelastic: m
             .hyperelastic
             .as_ref()
@@ -731,6 +737,7 @@ impl System {
             planes: Vec::new(),
             rot_planes: Vec::new(),
             contacts: Vec::new(),
+            averages: None,
             initial_velocity: vec![0.0; dofs],
             external: vec![0.0; dofs],
             amplitudes: Vec::new(),
@@ -1052,6 +1059,9 @@ impl System {
         sys.temperatures(model, resolved, step, settings.end_time)?;
         sys.conditions(resolved, settings)?;
         sys.check_hyperelastic()?;
+        let mut warnings = Vec::new();
+        sys.averages = Averages::new(&sys, &mut warnings)?;
+        sys.warnings.extend(warnings);
         Ok(sys)
     }
 

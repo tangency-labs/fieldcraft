@@ -34,6 +34,7 @@ impl Quantities for Material {
             rate_dependence,
             damage,
             fracture_energy,
+            nonlocal_radius,
             erosion,
             thermal,
             pvt,
@@ -155,6 +156,9 @@ impl Quantities for Material {
         // An energy per area is a force per length.
         if let Some(g) = fracture_energy {
             f(Q::ForcePerLength, g);
+        }
+        if let Some(r) = nonlocal_radius {
+            f(Q::Length, r);
         }
         if let Some(Damage::Lemaitre { strength, exponent: _, threshold: _, critical: _ }) = damage {
             f(Q::Pressure, strength);

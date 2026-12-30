@@ -134,7 +134,7 @@ pub fn finite_isochoric(j2: &J2, f: &Mat3, temperature: Option<f64>, committed: 
     let eps = l.map(|x| 0.5 * libm::log(x));
     let mut state = start(j2, committed, temperature);
     let mut trial = trial_deviator(j2, &[eps[0], eps[1], eps[2], 0.0, 0.0, 0.0]);
-    let ret: Option<Return> = j2.radial_return(&mut state, &mut trial, 0.0);
+    let ret: Option<Return> = j2.radial_return(&mut state, &mut trial, 0.0)?;
     // Back to the global frame: τ = Σ τ_A q_A ⊗ q_A, n likewise.
     let spectral = |v: [f64; 3]| -> Mat3 { std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|a| v[a] * q[i][a] * q[j][a]).sum())) };
     let tau = voigt(&spectral([trial[0], trial[1], trial[2]]));
@@ -198,7 +198,7 @@ pub fn small(j2: &J2, strain: &[f64; 6], temperature: Option<f64>, committed: &[
     let elastic: [f64; 6] = std::array::from_fn(|k| strain[k] - value(committed, k));
     let mut state = start(j2, committed, temperature);
     let mut stress = trial_deviator(j2, &elastic);
-    let ret = j2.radial_return(&mut state, &mut stress, 0.0);
+    let ret = j2.radial_return(&mut state, &mut stress, 0.0)?;
     if bulk {
         let p = j2.bulk * (elastic[0] + elastic[1] + elastic[2]);
         for s in stress.iter_mut().take(3) {

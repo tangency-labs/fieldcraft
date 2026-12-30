@@ -130,6 +130,7 @@ rate term.
 | `strength`, `exponent` | S > 0; 0 < s ≤ 100 | —, 1 | the strength is a stress |
 | `threshold`, `critical` | p_D ≥ 0; 0 < D_c ≤ 0.99 | 0, — | the plastic strain at which D starts, and the D at which the metal breaks |
 | `fracture_energy` | G_f > 0 | none | energy per area of crack, with `johnson_cook` or `fracture_table` ([Fracture energy](#fracture-energy)) |
+| `nonlocal_radius` | R > 0 | none | the damage of an increment is averaged within R ([Averaged damage](#averaged-damage)); not with a fracture energy |
 | `erosion.plastic_strain` | > 0 | — | the equivalent plastic strain at which an element erodes |
 
 Damage and erosion need plasticity.
@@ -343,11 +344,36 @@ as above, then D from Y at its end.
   longer hardens has D = (σ̃²/2ES)^s (ε_p − p_D).
 - **Pressure.** Y does not tell compression from tension, so a metal pressed hard is damaged too, more than tests show.
 - **Mesh.** Where the damage outruns the hardening the strain gathers in one row of elements, and the energy of the break
-  depends on their size. Compare meshes, and fit S and D_c at the size used.
+  depends on their size. Give an averaging radius ([Averaged damage](#averaged-damage)), or fit S and D_c at the size used.
 - The hardening curve is taken against ε_p itself.
 
 It acts in explicit dynamics, with bilinear, tabulated or Johnson–Cook plasticity; static steps leave it out with a warning,
 and the solver decks report it.
+
+### Averaged damage
+
+A metal that softens gathers its strain in one row of elements, and the energy of the break falls with their size. A
+`nonlocal_radius` R gives the damage a width of its own (Pijaudier-Cabot and Bažant 1987): what an increment adds to it is
+averaged over the surroundings, as Tvergaard and Needleman (1995) average the growth of voids.
+
+```text
+ΔD(x) = Σ α(r) V ΔD_local / Σ α(r) V,   α(r) = (1 − r²/R²)²   for r < R
+```
+
+r is the undeformed distance between the centres of the elements and V their undeformed volume. The elements of one material
+average among themselves; eroded ones no longer count. The strain itself is not averaged, so it still gathers in one row,
+but the slip δ it adds up to damages the row by δ over a length ℓ: the sum of the bell over the body by its sum over the
+band's plane. That is 32R/35 for a flat band in a body at least R deep on all sides, 5πR/16 in a plate one element thick and
+16R/15 in a column one element wide (elements far smaller than R, in a plate or column far thinner than it). A shear band
+with Lemaitre damage (s = 1, no hardening) takes the energy σ_y D_c (1 − D_c/2)(S/Y) ℓ per area at every element size.
+
+- **Element size.** At most R/3 along the band's normal. A warning counts the elements with no neighbour within R.
+- **From tests.** R is a length of the metal, a few times the distance between its large inclusions. Fit S and D_c with it.
+- **Edges.** The weights are divided by their sum, so a free surface and a symmetry plane are treated alike.
+- It goes with `johnson_cook`, `fracture_table` and `lemaitre` damage, and not with a `fracture_energy`, which spreads a crack
+  over one element.
+- The stress takes the averaged damage one increment later. An increment is far shorter than the damage's growth.
+- At most 20 million pairs of elements.
 
 ### Concrete
 
@@ -587,6 +613,8 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | Lemaitre damage: a perfectly plastic point pulled and sheared | theory: closed form | damage, stress, unloading slope | 10⁻⁸ | `lemaitres_damage_follows_its_closed_form` |
 | Lemaitre damage in an element until it breaks | theory: closed form | stress, plastic strain at failure | 10⁻⁵ | `lemaitres_damage_softens_an_element_until_it_breaks` |
 | Damage with constant fracture strain D1 | theory | fails as ε_p reaches D1, then no stress | exact | `damage_fails_an_element_at_its_fracture_strain` |
+| Averaged damage: a layer that slips until it breaks, h = R/2, R/4, R/8 | theory: closed form | the bell's shape; energy per area | 10⁻⁹; 1 % | `averaged_damage_takes_the_same_energy_at_every_element_size` |
+| Averaged damage of an even strain, hex8 and tet4 | theory: its own average | the damage without averaging, up to the edges | 10⁻¹² | `an_even_damage_is_its_own_average` |
 | Concrete: a point pulled until it is cracked through, two sizes | theory: closed form | stress f_t e^(−L f_t ε_t/G_t); energy per area G_t and the part of the damage | 10⁻⁶; 1 % | `a_crack_follows_its_curve_and_takes_its_energy` |
 | Concrete: a point crushed past its peak | theory: closed form | the curve; f_c and the damage there | 10⁻⁶; 10⁻³ and 0.02 | `crushing_follows_its_curve` |
 | Concrete under two equal compressions and three equal tensions | theory: the yield surface | 1.16 f_c0; f_t | 1 %; 3 % | `stresses_from_several_sides` |
@@ -627,6 +655,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | `crates/engine/src/cmd/define.rs` | `model.material.create/edit/delete`, `model.material.plasticity`, `model.material.damage`, `model.material.pvt`, `model.material.specific_volume` |
 | `crates/fem/src/material.rs` | `elasticity` (isotropic, orthotropic), `von_mises`, `principal` |
 | `crates/fem/src/plasticity.rs` | `J2::from_model`, `J2::radial_return`, `J2::update`, `J2::tangent`, Johnson–Cook flow and damage |
+| `crates/explicit/src/nonlocal.rs` | averaged damage: neighbours, weights |
 | `crates/fem/src/concrete.rs` | the concrete point: yield surface, return, curves, damage |
 | `crates/fem/src/elastoplastic.rs` | finite- and small-strain J2 material points with consistent tangents |
 | `crates/fem/src/constitutive.rs` | `MaterialModel`: St Venant–Kirchhoff, neo-Hookean, polynomial (Mooney–Rivlin, Yeoh), J2 |
@@ -645,6 +674,9 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 - Y. Bao, T. Wierzbicki. *On the cut-off value of negative triaxiality for fracture.* Eng. Fract. Mech. 72(7):1049–1069, 2005.
 - A. Hillerborg, M. Modéer, P.-E. Petersson. *Analysis of crack formation and crack growth in concrete by means of fracture mechanics and finite elements.* Cem. Concr. Res. 6(6):773–781, 1976.
 - Z. P. Bažant, B. H. Oh. *Crack band theory for fracture of concrete.* Mater. Struct. 16:155–177, 1983.
+- G. Pijaudier-Cabot, Z. P. Bažant. *Nonlocal damage theory.* J. Eng. Mech. 113(10):1512–1533, 1987.
+- V. Tvergaard, A. Needleman. *Effects of nonlocal damage in porous plastic solids.* Int. J. Solids Struct. 32(8–9):1063–1077, 1995.
+- Z. P. Bažant, M. Jirásek. *Nonlocal integral formulations of plasticity and damage: survey of progress.* J. Eng. Mech. 128(11):1119–1149, 2002.
 - J. Lubliner, J. Oliver, S. Oller, E. Oñate. *A plastic-damage model for concrete.* Int. J. Solids Struct. 25(3):299–326, 1989.
 - J. Lee, G. L. Fenves. *Plastic-damage model for cyclic loading of concrete structures.* J. Eng. Mech. 124(8):892–900, 1998.
 - P. H. Feenstra, R. de Borst. *A composite plasticity model for concrete.* Int. J. Solids Struct. 33(5):707–730, 1996.

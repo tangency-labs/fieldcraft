@@ -41,6 +41,7 @@ pub mod contact;
 pub mod discrete;
 pub mod elements;
 pub mod integrate;
+pub mod nonlocal;
 pub mod result;
 pub mod system;
 

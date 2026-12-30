@@ -635,6 +635,100 @@ fn shear_fracture_fails_a_sheared_element() {
     assert!(before < 0.2 && end.point.plastic_strain > 0.2 * (1.0 - 1e-3), "{before} {}", end.point.plastic_strain);
 }
 
+/// A layer of a column that slips until it breaks, with Lemaitre's damage averaged over R. The plastic strain gathers in one
+/// layer of height h, and its damage grows by the slip δ over the length of the bell, ∫ α dr = 16R/15, whatever h is:
+/// D = 15 (Y/S) δ/(16 √3 R). The break at D_c therefore takes σ_y (1 − D_c/2) D_c (S/Y) 16R/15 per area at every size, where
+/// each layer on its own takes h in place of 16R/15.
+#[test]
+fn averaged_damage_takes_the_same_energy_at_every_element_size() {
+    let (young, poisson, yield_stress, radius, critical) = (200_000.0, 0.3, 250.0, 1.0, 0.9);
+    let release = yield_stress * yield_stress * (1.0 + poisson) / (3.0 * young);
+    let per_length = yield_stress * (1.0 - 0.5 * critical) * critical;
+    for nonlocal_radius in [Some(radius), None] {
+        for layers in [2usize, 4, 8] {
+            let height = radius / layers as f64;
+            let (count, slipping) = (4 * layers + 1, 2 * layers);
+            let mut m = block([1, count, 1], [height, count as f64 * height, height], ElementKind::Hex8);
+            let mut step = ExplicitDynamic::new(1.0);
+            step.nonlinear_geometry = false;
+            let material = Material {
+                plastic: Some(Plastic::Bilinear { yield_stress, hardening_modulus: 0.0, hardening: Hardening::Isotropic }),
+                damage: Some(Damage::Lemaitre { strength: release, exponent: 1.0, threshold: 0.0, critical }),
+                nonlocal_radius,
+                ..elastic(young, poisson, 7.8e-9)
+            };
+            define(&mut m, ElementKind::Hex8, material, step);
+            let mut d = Driver::new(&m);
+            let band = if nonlocal_radius.is_some() { 16.0 / 15.0 * radius } else { height };
+            let above = (slipping as f64 + 0.5) * height;
+            let steps = 2000;
+            for k in 1..=steps {
+                if d.state.elements[slipping].failed.is_some() {
+                    break;
+                }
+                let slip = 1.3 * 3f64.sqrt() * critical * band * f64::from(k) / f64::from(steps);
+                d.go(|x| [x[0] + if x[1] > above { slip } else { 0.0 }, x[1], x[2]], 1e-6);
+                if k == steps / 4 && nonlocal_radius.is_some() {
+                    // The damage around the layer has the shape of the bell.
+                    let most = d.state.elements[slipping].point.damage;
+                    for away in 1..=layers {
+                        let share = 1.0 - (away as f64 / layers as f64).powi(2);
+                        for at in [slipping - away, slipping + away] {
+                            let is = d.state.elements[at].point.damage;
+                            assert!((is - most * share * share).abs() < 1e-9, "{layers} layers, {away} away: {is} of {most}");
+                        }
+                    }
+                }
+            }
+            let layer = &d.state.elements[slipping];
+            let energy = layer.energy / (height * height);
+            eprintln!("{nonlocal_radius:?}, h = R/{layers}: {energy:.3} against {:.3}", per_length * band);
+            assert_eq!(layer.failed, Some(Failure::Damage));
+            assert!((energy / (per_length * band) - 1.0).abs() < 0.01, "{layers}: {energy}");
+            assert!(d.state.elements.iter().enumerate().all(|(i, e)| i == slipping || e.failed.is_none()));
+        }
+    }
+}
+
+/// An even strain is damaged evenly up to the edges, as without the average.
+#[test]
+fn an_even_damage_is_its_own_average() {
+    for kind in [ElementKind::Hex8, ElementKind::Tet4] {
+        let run = |nonlocal_radius| {
+            let mut m = block([3, 3, 3], [1.0, 1.2, 0.9], kind);
+            let material = Material {
+                plastic: Some(Plastic::Bilinear { yield_stress: 250.0, hardening_modulus: 500.0, hardening: Hardening::Isotropic }),
+                damage: Some(Damage::JohnsonCook { d1: 0.5, d2: 0.0, d3: 0.0, d4: 0.0, d5: 0.0 }),
+                nonlocal_radius,
+                ..elastic(200_000.0, 0.3, 7.8e-9)
+            };
+            define(&mut m, kind, material, ExplicitDynamic::new(1.0));
+            let mut d = Driver::new(&m);
+            for k in 1..=100 {
+                let shear = 5e-3 * f64::from(k);
+                d.go(|x| [x[0] + shear * x[1], x[1], x[2]], 1e-6);
+            }
+            (d.state.elements.iter().map(|e| e.point.damage).collect::<Vec<_>>(), d.sys.warnings.len())
+        };
+        let ((averaged, _), (own, _)) = (run(Some(0.7)), run(None));
+        assert!(own.iter().all(|d| *d > 0.4 && *d < 1.0), "{own:?}");
+        assert!(averaged.iter().zip(&own).all(|(a, b)| (a - b).abs() < 1e-12), "{averaged:?} against {own:?}");
+        // Elements with no neighbour in reach are told.
+        assert!(run(Some(1e-3)).1 > run(Some(0.7)).1);
+    }
+    // A radius too small to tell places apart is refused.
+    let mut m = block([1, 1, 1], [1.0; 3], ElementKind::Hex8);
+    let material = Material {
+        plastic: Some(Plastic::Bilinear { yield_stress: 250.0, hardening_modulus: 0.0, hardening: Hardening::Isotropic }),
+        damage: Some(Damage::JohnsonCook { d1: 0.5, d2: 0.0, d3: 0.0, d4: 0.0, d5: 0.0 }),
+        nonlocal_radius: Some(1e-20),
+        ..elastic(200_000.0, 0.3, 7.8e-9)
+    };
+    define(&mut m, ElementKind::Hex8, material, ExplicitDynamic::new(1.0));
+    let e = solve_explicit(&m, None, &Limits::default()).unwrap_err().to_string();
+    assert!(e.contains("averaging radius"), "{e}");
+}
+
 /// Concrete in an element, cracked, closed and pressed at no strain across, bears what the material point of its size does;
 /// the cracks do not fail it. Its own tests hold the point against the published curves.
 #[test]

@@ -156,6 +156,8 @@ pub struct J2 {
     pub concrete: Option<Concrete>,
     /// G_f: a point softens after its damage has reached 1 ([`J2::with_fracture_energy`]).
     pub fracture_energy: Option<f64>,
+    /// Whether the damage of an increment waits in [`PointState::pending`] for its surroundings' ([`J2::with_nonlocal_damage`]).
+    pub nonlocal: bool,
     /// χ / c_p: the temperature rise per plastic work per mass (0 without heating).
     pub heating: f64,
 }
@@ -171,13 +173,15 @@ pub struct PointState {
     /// The sums of a fracture strain table and of shear fracture beside it, whose larger one is the damage;
     /// or concrete's plastic strains in tension and in compression.
     pub sums: [f64; 2],
+    /// The damage the last increment adds, by the two sums, before it is averaged ([`J2::take_damage`]).
+    pub pending: [f64; 2],
     /// The size of the element the point stands for, which a crack's opening is spread over ([`J2::fracture_energy`]).
     pub size: f64,
 }
 
 impl PointState {
     pub fn new(temperature: f64) -> PointState {
-        PointState { stress: [0.0; 6], back: [0.0; 6], plastic_strain: 0.0, temperature, damage: 0.0, sums: [0.0; 2], size: 0.0 }
+        PointState { stress: [0.0; 6], back: [0.0; 6], plastic_strain: 0.0, temperature, damage: 0.0, sums: [0.0; 2], pending: [0.0; 2], size: 0.0 }
     }
 }
 
@@ -363,7 +367,7 @@ impl J2 {
         if !(shear > 0.0 && bulk > 0.0 && shear.is_finite() && bulk.is_finite()) {
             return Err(Error::Invalid(format!("E = {young}, ν = {poisson} are not a stable material")));
         }
-        Ok(J2 { shear, bulk, flow, overstress: None, damage, concrete: None, fracture_energy: None, heating })
+        Ok(J2 { shear, bulk, flow, overstress: None, damage, concrete: None, fracture_energy: None, nonlocal: false, heating })
     }
 
     /// The same material with a flow stress that rises with the plastic strain rate.
@@ -374,6 +378,30 @@ impl J2 {
     /// The same material whose cracks take the energy `energy` per area.
     pub fn with_fracture_energy(self, energy: Option<f64>) -> J2 {
         J2 { fracture_energy: energy, ..self }
+    }
+
+    /// The same material whose damage grows by the average of its surroundings: [`J2::update`] leaves the damage as it was and
+    /// what the increment adds in [`PointState::pending`]; the caller gives the average to [`J2::take_damage`].
+    pub fn with_nonlocal_damage(self, nonlocal: bool) -> J2 {
+        J2 { nonlocal, ..self }
+    }
+
+    /// Add the averaged damage `added` of an increment, and take the stress from the share the point bore to the one it bears
+    /// now, so the next increment finds the undamaged metal's stress in it.
+    pub fn take_damage(&self, state: &mut PointState, added: [f64; 2]) {
+        let bore = self.intact(state.damage);
+        match &self.damage {
+            Some(PointDamage::FractureTable(..)) => {
+                state.sums = std::array::from_fn(|k| state.sums[k] + added[k]);
+                state.damage = state.sums[0].max(state.sums[1]);
+            }
+            Some(PointDamage::Lemaitre { critical, .. }) => state.damage = (state.damage + added[0]).min(*critical),
+            _ => state.damage += added[0],
+        }
+        let bears = self.intact(state.damage);
+        if bears < bore {
+            state.stress = state.stress.map(|s| s * (bears / bore));
+        }
     }
 
     /// The same elastic constants of a concrete.
@@ -432,15 +460,17 @@ impl J2 {
     /// Update `state` over an increment of length `dt` with the deviatoric strain increment
     /// `dev` (engineering shears; its trace is ignored) and the volumetric strain increment
     /// `vol`, at the current density `density` (for heating).
-    pub fn update(&self, state: &mut PointState, dev: &[f64; 6], vol: f64, dt: f64, density: f64) -> Increment {
+    pub fn update(&self, state: &mut PointState, dev: &[f64; 6], vol: f64, dt: f64, density: f64) -> Result<Increment> {
         if let Some(c) = &self.concrete {
-            return c.update(self.shear, self.bulk, state, dev, vol);
+            return Ok(c.update(self.shear, self.bulk, state, dev, vol));
         }
+        let (damage, sums) = (state.damage, state.sums);
+        state.pending = [0.0; 2];
         // The undamaged metal's stress, which the return works on.
         let whole = self.intact(state.damage);
         if !(whole > 0.0) {
             state.stress = [0.0; 6];
-            return Increment::default();
+            return Ok(Increment::default());
         }
         if whole < 1.0 {
             state.stress = state.stress.map(|s| s / whole);
@@ -456,7 +486,7 @@ impl J2 {
         }
         let pressure = mean + self.bulk * vol;
         let mut out = Increment::default();
-        if let Some(r) = self.radial_return(state, &mut trial, dt) {
+        if let Some(r) = self.radial_return(state, &mut trial, dt)? {
             let q_new = r.trial - (3.0 * self.shear + r.kinematic) * r.plastic_strain;
             out = Increment { plastic_strain: r.plastic_strain, plastic_work: whole * q_new * r.plastic_strain };
             if self.heating > 0.0 && density > 0.0 {
@@ -506,33 +536,53 @@ impl J2 {
                     let flowed = out.plastic_strain.min(state.plastic_strain - threshold);
                     if flowed > 0.0 {
                         let release = q * q / (6.0 * self.shear) + pressure * pressure / (2.0 * self.bulk);
-                        state.damage = (state.damage + libm::pow(release / strength, exponent) * flowed).min(critical);
+                        let grown = state.damage + libm::pow(release / strength, exponent) * flowed;
+                        // The average decides when a metal with neighbours breaks.
+                        state.damage = if self.nonlocal { grown } else { grown.min(critical) };
                     }
                 }
             }
+        }
+        if self.nonlocal {
+            state.pending = if let Some(PointDamage::FractureTable(..)) = &self.damage {
+                [state.sums[0] - sums[0], state.sums[1] - sums[1]]
+            } else {
+                [state.damage - damage, 0.0]
+            };
+            (state.damage, state.sums) = (damage, sums);
         }
         let whole = self.intact(state.damage);
         if whole < 1.0 {
             state.stress = state.stress.map(|s| s * whole);
         }
-        out
+        Ok(out)
     }
 
     /// The radial return of a trial deviator `trial` (tensor components) from `state`: when the
     /// trial von Mises stress exceeds the yield stress, `trial` is moved back to the yield
     /// surface, the back stress and the equivalent plastic strain of `state` are advanced, and
-    /// what the consistent tangent needs is returned; `None` when the point stays elastic.
-    pub fn radial_return(&self, state: &mut PointState, trial: &mut [f64; 6], dt: f64) -> Option<Return> {
-        let flow = self.flow.as_ref()?;
+    /// what the consistent tangent needs is returned; `None` when the point stays elastic. An overstress whose
+    /// rate times the time step underflows is an error.
+    pub fn radial_return(&self, state: &mut PointState, trial: &mut [f64; 6], dt: f64) -> Result<Option<Return>> {
+        let Some(flow) = self.flow.as_ref() else { return Ok(None) };
         let xi: [f64; 6] = std::array::from_fn(|k| trial[k] - state.back[k]);
         let norm = norm2(&xi).sqrt();
         let q = (1.5f64).sqrt() * norm;
         let (yield_now, _) = flow.stress(state.plastic_strain, 0.0, state.temperature, dt);
         if !(q > yield_now && norm > 0.0) {
-            return None;
+            return Ok(None);
         }
         let hk = flow.kinematic();
         let overstress = self.overstress.filter(|_| dt > 0.0);
+        // A product that underflows to zero would make the rate-dependent root meaningless: refused, not solved as rate-independent.
+        if let Some(o) = &overstress
+            && !(o.reference * dt > 0.0)
+        {
+            return Err(Error::Invalid(format!(
+                "the reference strain rate {} times the time step {dt} underflows to zero: take a longer time step or a larger reference strain rate",
+                o.reference
+            )));
+        }
         let de = match &overstress {
             Some(o) => self.viscoplastic_increment(flow, o, state, q, hk, dt),
             None => self.plastic_increment(flow, state, q, yield_now, hk, dt),
@@ -558,7 +608,7 @@ impl J2 {
         }
         let fell = flow.falls(state.plastic_strain, state.plastic_strain + de, 3.0 * self.shear + hk);
         state.plastic_strain += de;
-        Some(Return { plastic_strain: de, trial: q, normal: n, kinematic: hk, slope, fell })
+        Ok(Some(Return { plastic_strain: de, trial: q, normal: n, kinematic: hk, slope, fell }))
     }
 
     /// The consistent (algorithmic) tangent of the return map, dσ/dε of the stress after the
@@ -732,7 +782,7 @@ mod tests {
             let run = |lateral: f64| {
                 let mut t = s;
                 let d = [*de, lateral * de, lateral * de, 0.0, 0.0, 0.0];
-                m.update(&mut t, &d, d[0] + d[1] + d[2], dt, 7.8e-9);
+                m.update(&mut t, &d, d[0] + d[1] + d[2], dt, 7.8e-9).unwrap();
                 t
             };
             let (mut a, mut b) = (-NU, -0.5);
@@ -873,7 +923,7 @@ mod tests {
             let m = material(Plastic::Bilinear { yield_stress: 250.0, hardening_modulus: 0.0, hardening: Hardening::Isotropic })
                 .with_overstress(Some(Overstress { reference, exponent: n }));
             let mut stress = [0.0, 0.0, 0.0, trial / 3.0_f64.sqrt(), 0.0, 0.0];
-            let r = m.radial_return(&mut PointState::new(0.0), &mut stress, dt).unwrap();
+            let r = m.radial_return(&mut PointState::new(0.0), &mut stress, dt).unwrap().unwrap();
             let left = r.trial - 3.0 * m.shear * r.plastic_strain;
             let want = 250.0 * (1.0 + libm::exp((libm::log(r.plastic_strain) - libm::log(reference) - libm::log(dt)) / n));
             assert!(left > 1e5 && (left / want - 1.0).abs() < 1e-9 && r.slope.is_finite(), "D = {reference:e}: {left} vs {want}, {r:?}");
@@ -904,13 +954,23 @@ mod tests {
         {
             let m = m.clone().with_overstress(Some(Overstress { reference, exponent: n }));
             let mut stress = [0.0, 0.0, 0.0, trial / 3.0_f64.sqrt(), 0.0, 0.0];
-            let r = m.radial_return(&mut PointState::new(0.0), &mut stress, dt).unwrap();
+            let r = m.radial_return(&mut PointState::new(0.0), &mut stress, dt).unwrap().unwrap();
             let left = r.trial - 3.0 * m.shear * r.plastic_strain;
             let over = libm::exp((libm::log(r.plastic_strain) - libm::log(reference) - libm::log(dt)) / n);
             assert!((left / (250.0 * (1.0 + over)) - 1.0).abs() < 1e-9, "D = {reference:e}: {left}, {r:?}");
             let slope = 250.0 * over / (n * r.plastic_strain);
             assert!((r.slope / slope - 1.0).abs() < 1e-9, "D = {reference:e}: {} vs {slope}", r.slope);
         }
+    }
+
+    /// A reference rate whose product with the time step underflows to zero is refused, not solved as rate-independent.
+    #[test]
+    fn an_overstress_whose_product_underflows_is_refused() {
+        let plastic = Plastic::Bilinear { yield_stress: 250.0, hardening_modulus: 0.0, hardening: Hardening::Isotropic };
+        let m = material(plastic).with_overstress(Some(Overstress { reference: 1e-320, exponent: 1.0 }));
+        let mut s = PointState::new(0.0);
+        // Past the yield stress: below it there is no rate to take.
+        assert!(m.update(&mut s, &[1e-2, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0, 1e-6, 1.0).is_err());
     }
 
     /// So fast a reference rate that the overstress itself is below the numbers leaves the slow curve's stress.
@@ -920,7 +980,7 @@ mod tests {
         for (dt, strain) in [(10.0, 2e-3), (1e20, 2e-3), (1e308, 2e-3), (1e308, 1e-3)] {
             let m = m.clone().with_overstress(Some(Overstress { reference: 1e308, exponent: 1.0 }));
             let mut s = PointState::new(0.0);
-            m.update(&mut s, &[2.0 * strain, -strain, -strain, 0.0, 0.0, 0.0], 0.0, dt, 0.0);
+            m.update(&mut s, &[2.0 * strain, -strain, -strain, 0.0, 0.0, 0.0], 0.0, dt, 0.0).unwrap();
             assert!((von_mises(&s.stress) / 250.0 - 1.0).abs() < 1e-9 && s.plastic_strain > 0.0, "{dt} {strain}: {s:?}");
         }
     }
@@ -935,7 +995,7 @@ mod tests {
         for m in [slow, fast] {
             let mut s = PointState::new(0.0);
             let mut trial = [0.0, 0.0, 0.0, 500.0 / 3f64.sqrt(), 0.0, 0.0];
-            let r = m.radial_return(&mut s, &mut trial, 1e-6).unwrap();
+            let r = m.radial_return(&mut s, &mut trial, 1e-6).unwrap().unwrap();
             assert!((s.plastic_strain / (300.0 / (3.0 * m.shear)) - 1.0).abs() < 1e-9, "{s:?}");
             assert!((von_mises(&trial) / 200.0 - 1.0).abs() < 1e-9, "{trial:?}");
             assert!(r.fell && m.tangent(Some(&r), true).is_none(), "no tangent joins the two stretches");
@@ -947,7 +1007,7 @@ mod tests {
     fn overstress_reports_its_slope() {
         let m = material(Plastic::Bilinear { yield_stress: 250.0, hardening_modulus: 2000.0, hardening: Hardening::Isotropic })
             .with_overstress(Some(Overstress { reference: 40.4, exponent: 5.0 }));
-        let back = |shear: f64| m.radial_return(&mut PointState::new(0.0), &mut [0.0, 0.0, 0.0, shear, 0.0, 0.0], 1e-6).unwrap();
+        let back = |shear: f64| m.radial_return(&mut PointState::new(0.0), &mut [0.0, 0.0, 0.0, shear, 0.0, 0.0], 1e-6).unwrap().unwrap();
         let (up, at, down) = (back(500.01), back(500.0), back(499.99));
         let by_trial = (up.plastic_strain - down.plastic_strain) / (up.trial - down.trial);
         assert!((by_trial * (3.0 * m.shear + at.slope) - 1.0).abs() < 1e-5, "{at:?}: {by_trial}");
@@ -977,7 +1037,7 @@ mod tests {
         // Constant fracture strain 0.5: D = ε_p / 0.5.
         let mut s = PointState::new(293.0);
         for _ in 0..300 {
-            cold.update(&mut s, &[1e-3, -5e-4, -5e-4, 0.0, 0.0, 0.0], 0.0, 1e-3, 7.8e-9);
+            cold.update(&mut s, &[1e-3, -5e-4, -5e-4, 0.0, 0.0, 0.0], 0.0, 1e-3, 7.8e-9).unwrap();
         }
         assert!((s.damage - s.plastic_strain / 0.5).abs() < 1e-12, "{} vs {}", s.damage, s.plastic_strain);
     }
@@ -997,10 +1057,10 @@ mod tests {
         // Bring the point to the pressure of a triaxiality, then shear it until its plastic strain has grown by `by`.
         let stretch = |m: &J2, s: &mut PointState, triaxiality: f64, by: f64| {
             let mean = (s.stress[0] + s.stress[1] + s.stress[2]) / 3.0;
-            m.update(s, &[0.0; 6], (triaxiality * yield_stress - mean) / m.bulk, 1.0, 1.0);
+            m.update(s, &[0.0; 6], (triaxiality * yield_stress - mean) / m.bulk, 1.0, 1.0).unwrap();
             let from = s.plastic_strain;
             while s.plastic_strain - from < by {
-                m.update(s, &[0.0, 0.0, 0.0, 0.002, 0.0, 0.0], 0.0, 1.0, 1.0);
+                m.update(s, &[0.0, 0.0, 0.0, 0.002, 0.0, 0.0], 0.0, 1.0, 1.0).unwrap();
             }
             s.plastic_strain - from
         };
@@ -1040,10 +1100,10 @@ mod tests {
         let (shear, bar) = ([0.0, 0.0, 0.0, 0.002, 0.0, 0.0], [0.002, -0.001, -0.001, 0.0, 0.0, 0.0]);
         let stretch = |s: &mut PointState, dev: &[f64; 6], triaxiality: f64, by: f64| {
             let mean = (s.stress[0] + s.stress[1] + s.stress[2]) / 3.0;
-            m.update(s, &[0.0; 6], (triaxiality * yield_stress - mean) / m.bulk, 1.0, 1.0);
+            m.update(s, &[0.0; 6], (triaxiality * yield_stress - mean) / m.bulk, 1.0, 1.0).unwrap();
             let from = s.plastic_strain;
             while s.plastic_strain - from < by {
-                m.update(s, dev, 0.0, 1.0, 1.0);
+                m.update(s, dev, 0.0, 1.0, 1.0).unwrap();
             }
             s.plastic_strain - from
         };
@@ -1070,7 +1130,7 @@ mod tests {
         let free = J2::from_model(&elastic, Some(&plastic), Some(&free)).unwrap();
         for vol in [0.0, -1e15] {
             let mut s = PointState::new(0.0);
-            free.update(&mut s, &[0.0, 0.0, 0.0, 0.01, 0.0, 0.0], vol, 1.0, 1.0);
+            free.update(&mut s, &[0.0, 0.0, 0.0, 0.01, 0.0, 0.0], vol, 1.0, 1.0).unwrap();
             assert!(s.plastic_strain > 0.0);
             close(s.sums[1], s.plastic_strain / at(3f64.sqrt()));
         }
@@ -1078,7 +1138,7 @@ mod tests {
         let m = m.clone().with_fracture_energy(Some(energy));
         let mut s = PointState { size, ..PointState::new(0.0) };
         while s.damage < m.critical_damage() {
-            m.update(&mut s, &shear, 0.0, 1.0, 1.0);
+            m.update(&mut s, &shear, 0.0, 1.0, 1.0).unwrap();
             assert!(s.plastic_strain < 1.0, "{s:?}");
         }
         let breaks = at(3f64.sqrt()) + 2.0 * energy / (yield_stress * size);
@@ -1090,7 +1150,7 @@ mod tests {
         }
         let cut = J2::from_model(&elastic, Some(&plastic), Some(&cut)).unwrap().with_fracture_energy(Some(energy));
         let mut s = PointState { size, damage: 1.0, sums: [1.0, 0.2], ..PointState::new(0.0) };
-        cut.update(&mut s, &[0.0, 0.0, 0.0, 0.01, 0.0, 0.0], 0.0, 1.0, 1.0);
+        cut.update(&mut s, &[0.0, 0.0, 0.0, 0.01, 0.0, 0.0], 0.0, 1.0, 1.0).unwrap();
         let opened = yield_stress * size * s.plastic_strain / (2.0 * energy);
         assert!(s.plastic_strain > 0.0 && (s.damage - 1.0 - opened).abs() < 1e-9, "{s:?}");
     }
@@ -1098,6 +1158,43 @@ mod tests {
     /// From the damage 1 to the break a sheared point takes the fracture energy per area, G_f = L ∫ σ_y dε_p of what it bears,
     /// whatever its size and hardening; a perfectly plastic one over the plastic strain 2 G_f/(σ_y L), its stress falling
     /// straight. Without a size it breaks at once.
+    /// A point that waits for its surroundings' damage and is given its own back follows the one that does not wait, stress and
+    /// all.
+    #[test]
+    fn damage_that_waits_is_the_same_when_it_is_its_own() {
+        let elastic = Elastic::Isotropic { young: E, poisson: NU };
+        let plastic = Plastic::Bilinear { yield_stress: 250.0, hardening_modulus: 0.0, hardening: Hardening::Isotropic };
+        let table = Damage::FractureTable {
+            points: vec![fieldcraft_model::FracturePoint { triaxiality: 0.0, strain: 0.5 }],
+            cutoff: None,
+            shear: Some(fieldcraft_model::ShearFracture {
+                points: vec![fieldcraft_model::ShearFracturePoint { ratio: 1.7, strain: 0.4 }],
+                pressure_factor: 0.0,
+            }),
+        };
+        let lemaitre = Damage::Lemaitre { strength: 0.05, exponent: 1.0, threshold: 0.01, critical: 0.5 };
+        for damage in [Damage::JohnsonCook { d1: 0.3, d2: 0.0, d3: 0.0, d4: 0.0, d5: 0.0 }, table, lemaitre] {
+            let m = J2::from_model(&elastic, Some(&plastic), Some(&damage)).unwrap();
+            let waiting = m.clone().with_nonlocal_damage(true);
+            let (mut a, mut b) = (PointState::new(0.0), PointState::new(0.0));
+            for _ in 0..100 {
+                let shear = [0.0, 0.0, 0.0, 0.005, 0.0, 0.0];
+                let before = b.damage;
+                m.update(&mut a, &shear, 0.0, 1.0, 1.0).unwrap();
+                waiting.update(&mut b, &shear, 0.0, 1.0, 1.0).unwrap();
+                assert_eq!(b.damage, before, "the damage waits");
+                if matches!(damage, Damage::Lemaitre { .. }) {
+                    assert!((von_mises(&b.stress) / (1.0 - before) - von_mises(&a.stress) / (1.0 - a.damage)).abs() < 1e-9 * 250.0);
+                }
+                let own = b.pending;
+                waiting.take_damage(&mut b, own);
+                assert!((a.damage - b.damage).abs() < 1e-12 && (a.sums[1] - b.sums[1]).abs() < 1e-12, "{damage:?}: {a:?} {b:?}");
+                assert!((von_mises(&a.stress) - von_mises(&b.stress)).abs() < 1e-9 * 250.0, "{damage:?}: {a:?} {b:?}");
+            }
+            assert!(b.damage > 0.4, "{damage:?}: {b:?}");
+        }
+    }
+
     #[test]
     fn a_crack_takes_the_fracture_energy_at_every_size() {
         let elastic = Elastic::Isotropic { young: 2.0e11, poisson: 0.3 };
@@ -1112,7 +1209,7 @@ mod tests {
                 let bears = von_mises(&s.stress);
                 before = s.plastic_strain;
                 let was = s.damage;
-                let inc = m.update(&mut s, &[0.0, 0.0, 0.0, 5e-5, 0.0, 0.0], 0.0, 1.0, 1.0);
+                let inc = m.update(&mut s, &[0.0, 0.0, 0.0, 5e-5, 0.0, 0.0], 0.0, 1.0, 1.0).unwrap();
                 if was >= 1.0 {
                     work += 0.5 * (bears + von_mises(&s.stress)) * inc.plastic_strain;
                     if hardening_modulus == 0.0 && s.damage < 2.0 {
@@ -1128,7 +1225,7 @@ mod tests {
                 let breaks = starts + 2.0 * energy / (yield_stress * size);
                 assert!(before < breaks && s.plastic_strain > breaks * (1.0 - 1e-6), "{size}: {before} {} vs {breaks}", s.plastic_strain);
             }
-            m.update(&mut s, &[0.0, 0.0, 0.0, 1e-3, 0.0, 0.0], 1e-3, 1.0, 1.0);
+            m.update(&mut s, &[0.0, 0.0, 0.0, 1e-3, 0.0, 0.0], 1e-3, 1.0, 1.0).unwrap();
             assert!(s.stress == [0.0; 6] && s.damage == 2.0, "{s:?}");
         }
         let plastic = Plastic::Bilinear { yield_stress, hardening_modulus: 0.0, hardening: Hardening::Isotropic };
@@ -1136,7 +1233,7 @@ mod tests {
         let mut s = PointState::new(0.0);
         while s.plastic_strain < starts {
             assert!(s.damage < 1.0);
-            m.update(&mut s, &[0.0, 0.0, 0.0, 1e-3, 0.0, 0.0], 0.0, 1.0, 1.0);
+            m.update(&mut s, &[0.0, 0.0, 0.0, 1e-3, 0.0, 0.0], 0.0, 1.0, 1.0).unwrap();
         }
         assert!(s.damage == 2.0, "{s:?}");
     }
@@ -1162,19 +1259,19 @@ mod tests {
         assert!((curve[199].1 - curve[200].1 - E * (1.0 - d) * 1e-4).abs() < 1e-6, "{:?} {:?}", curve[199], curve[200]);
         let mut s = PointState::new(0.0);
         for _ in 0..100 {
-            m.update(&mut s, &[0.0, 0.0, 0.0, 1e-3, 0.0, 0.0], 0.0, 1e-3, 0.0);
+            m.update(&mut s, &[0.0, 0.0, 0.0, 1e-3, 0.0, 0.0], 0.0, 1e-3, 0.0).unwrap();
         }
         let d = rate(2.0 / 3.0 * (1.0 + NU)) * (s.plastic_strain - threshold);
         assert!((s.damage - d).abs() < 1e-10 && (von_mises(&s.stress) - (1.0 - d) * yield_stress).abs() < 1e-8 * yield_stress, "{s:?} vs {d}");
         for _ in 0..300 {
-            m.update(&mut s, &[0.0, 0.0, 0.0, 1e-3, 0.0, 0.0], 0.0, 1e-3, 0.0);
+            m.update(&mut s, &[0.0, 0.0, 0.0, 1e-3, 0.0, 0.0], 0.0, 1e-3, 0.0).unwrap();
         }
         assert!(
             s.damage == critical && m.critical_damage() == critical && (von_mises(&s.stress) - 0.4 * yield_stress).abs() < 1e-8 * yield_stress,
             "{s:?}"
         );
         // Nothing hostile gets past D_c.
-        m.update(&mut s, &[1e100, -1e100, 0.0, 0.0, 0.0, 0.0], 0.0, 1e-3, 0.0);
+        m.update(&mut s, &[1e100, -1e100, 0.0, 0.0, 0.0, 0.0], 0.0, 1e-3, 0.0).unwrap();
         assert!(s.damage == critical, "{s:?}");
     }
 
@@ -1182,12 +1279,12 @@ mod tests {
     fn hostile_increments_stay_finite() {
         let m = material(Plastic::Bilinear { yield_stress: 250.0, hardening_modulus: 0.0, hardening: Hardening::Isotropic });
         let mut s = PointState::new(0.0);
-        m.update(&mut s, &[1e3, -1e3, 0.0, 5e2, 0.0, 0.0], 0.0, 0.0, 0.0);
+        m.update(&mut s, &[1e3, -1e3, 0.0, 5e2, 0.0, 0.0], 0.0, 0.0, 0.0).unwrap();
         assert!(s.stress.iter().all(|x| x.is_finite()) && (von_mises(&s.stress) - 250.0).abs() < 1e-9 * 250.0);
-        for (reference, exponent, dt) in [(1e-300, 1.0, 1e-300), (1e300, 100.0, 1e300), (40.0, 5.0, 1e-300), (1e-9, 100.0, 1e-9)] {
+        for (reference, exponent, dt) in [(1e-150, 1.0, 1e-150), (1e300, 100.0, 1e300), (40.0, 5.0, 1e-300), (1e-9, 100.0, 1e-9)] {
             let m = m.clone().with_overstress(Some(Overstress { reference, exponent }));
             let mut s = PointState::new(0.0);
-            m.update(&mut s, &[1e3, -1e3, 0.0, 5e2, 0.0, 0.0], 0.0, dt, 0.0);
+            m.update(&mut s, &[1e3, -1e3, 0.0, 5e2, 0.0, 0.0], 0.0, dt, 0.0).unwrap();
             assert!(
                 s.stress.iter().all(|x| x.is_finite()) && s.plastic_strain.is_finite() && s.plastic_strain >= 0.0,
                 "{reference} {exponent} {dt}: {s:?}"

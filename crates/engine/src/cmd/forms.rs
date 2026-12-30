@@ -309,6 +309,10 @@ const DAMAGE: Field = variants(
 const FRACTURE_ENERGY: Field = above_zero("fracture_energy", "Fracture energy", D::Of(Quantity::ForcePerLength))
     .help("The energy a crack takes per area, with Johnson–Cook or tabulated damage: past the damage 1 the strength falls over the opening that takes it, so the energy of a crack does not depend on the element size. Empty: the element breaks at once.")
     .hint("breaks at once").nullable();
+const NONLOCAL_RADIUS: Field = above_zero("nonlocal_radius", "Averaging radius", D::Length)
+    .help("Averages the damage of each increment over the elements within this distance, so that the band a softening metal breaks along does not get thinner with the elements. Use elements of a third of it or less, and no fracture energy. Empty: each element is damaged by its own strain alone.")
+    .hint("no averaging")
+    .nullable();
 const EROSION: Field = group(
     "erosion",
     "Erosion",
@@ -505,6 +509,7 @@ pub const MATERIAL: &[Field] = &[
     HYPERELASTIC.adds(BEHAVIOUR),
     DAMAGE.adds(BEHAVIOUR),
     FRACTURE_ENERGY,
+    NONLOCAL_RADIUS,
     EROSION.adds(BEHAVIOUR),
     THERMAL.adds(BEHAVIOUR),
     ELECTROMAGNETIC.adds(BEHAVIOUR),
@@ -648,6 +653,7 @@ pub const MATERIAL_DAMAGE: &[Field] = &[
     reference("name", "Material", C::Material).help("The material to change.").req(),
     DAMAGE.def(r#"{"type": "johnson_cook"}"#).hint("give damage, erosion or both"),
     FRACTURE_ENERGY,
+    NONLOCAL_RADIUS,
     EROSION,
 ];
 
