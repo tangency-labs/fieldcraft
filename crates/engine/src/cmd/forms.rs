@@ -292,6 +292,29 @@ const HYPERELASTIC: Field = variants(
                     .def("1"),
             ],
         ),
+        variant(
+            "fung",
+            "Fung (tissue)",
+            &[
+                above_zero("c", "Constant c", D::Stress).help("The stress that scales the exponential.").req(),
+                vector("normal", "b11, b22, b33", D::None, &["b11", "b22", "b33"])
+                    .help("The exponents of the strains along the tissue's axes 1, 2 and 3; zero or more.")
+                    .req(),
+                vector("coupling", "b12, b13, b23", D::None, &["b12", "b13", "b23"])
+                    .help("The exponents of the products of two strains, each counted twice in Q; 0 when empty."),
+                vector("shear", "s12, s13, s23", D::None, &["s12", "s13", "s23"])
+                    .help("The exponents of the shear strains in the planes of two axes, each times E12² + E21²; zero or more.")
+                    .req(),
+                xyz("axis_1", "Axis 1", D::None)
+                    .help("The tissue's first axis before loading, in the global axes, of any length.")
+                    .req()
+                    .def("[1, 0, 0]"),
+                xyz("axis_2", "Axis 2", D::None)
+                    .help("The second axis; what of it lies along the first is left out. The third is normal to both.")
+                    .req()
+                    .def("[0, 1, 0]"),
+            ],
+        ),
     ],
 )
 .help("A large-strain rubber or soft-tissue model (nonlinear steps), built on the isotropic constants.")
@@ -5583,6 +5606,52 @@ mod tests {
         for (name, hyper) in refused {
             assert!(s.execute("model.material.create", &json!({"name": name, "elastic": elastic, "hyperelastic": hyper})).is_err(), "{name}");
             assert!(s.model.material(name).is_none(), "{name}");
+        }
+    }
+
+    /// The law of each material made with `base` and the changes of `accepted`, after checking that
+    /// none of those in `refused` makes one.
+    fn hyperelastics(base: &Value, accepted: &[(&str, Value)], refused: &[Value]) -> Vec<fieldcraft_model::Hyperelastic> {
+        let mut s = Session::default();
+        let mut make = |name: &str, change: &Value| {
+            let mut hyper = base.clone();
+            hyper.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+            let elastic = json!({"type": "isotropic", "young": "1 MPa", "poisson": 0.3});
+            let made = s.execute("model.material.create", &json!({"name": name, "elastic": elastic, "hyperelastic": hyper}));
+            (made, s.model.material(name).and_then(|m| m.hyperelastic))
+        };
+        for change in refused {
+            let (made, kept) = make("Refused", change);
+            assert!(made.is_err() && kept.is_none(), "{change}");
+        }
+        let all = accepted.iter().map(|(name, change)| {
+            let (made, kept) = make(name, change);
+            made.unwrap();
+            kept.unwrap()
+        });
+        all.collect()
+    }
+
+    /// Fung's law is made by commands: its constant typed in a unit or in the display's is stored in
+    /// Pa, the coupling may be left out, and one without axes or with a falling exponent is refused.
+    #[test]
+    fn a_fung_tissue_is_made_by_commands() {
+        use fieldcraft_model::Hyperelastic;
+        let base = json!({"type": "fung", "c": "27 kPa", "normal": [1, 0.4, 0.1], "shear": [5, 0, 0], "axis_1": [1, 0, 0], "axis_2": [0, 1, 0]});
+        let typed = [("Typed", json!({})), ("Bare", json!({"c": 0.027}))];
+        let refused = [
+            json!({"c": "-27 kPa"}),
+            json!({"c": "27 mm"}),
+            json!({"c": null}),
+            json!({"normal": [1, -0.1, 1]}),
+            json!({"normal": [1, 1]}),
+            json!({"coupling": [1e300, 0, 0]}),
+            json!({"shear": [0, -1, 0]}),
+            json!({"axis_2": [-2, 0, 0]}),
+        ];
+        for made in hyperelastics(&base, &typed, &refused) {
+            let Hyperelastic::Fung { c, coupling, .. } = made else { panic!("{made:?}") };
+            assert!((c - 27e3).abs() < 1e-6 && coupling == [0.0; 3], "{c} {coupling:?}");
         }
     }
 }

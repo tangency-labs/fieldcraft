@@ -864,6 +864,9 @@ impl System {
                             mat.name
                         )));
                     }
+                    if source.hyperelastic.is_some() {
+                        return Err(Error::NotSupported(format!("hyperelastic materials on trusses (material `{}`, element {label})", mat.name)));
+                    }
                     if kind == ElementKind::Rod3 && settings.nonlinear_geometry {
                         return Err(Error::NotSupported(format!(
                             "three-node trusses with nonlinear geometry (element {label}); set the step's nonlinear_geometry to false"
@@ -1242,9 +1245,9 @@ impl System {
                     m.name
                 )));
             }
-            if matches!(m.hyperelastic, Some(MaterialModel::Holzapfel { .. })) {
+            if matches!(m.hyperelastic, Some(MaterialModel::Holzapfel { .. } | MaterialModel::Fung { .. })) {
                 return Err(Error::NotSupported(format!(
-                    "fibre-reinforced material `{}` (element {label}) in explicit dynamics, whose time step does not follow the fibres' stiffness yet; use a nonlinear static step",
+                    "anisotropic tissue `{}` (element {label}) in explicit dynamics, whose time step does not follow its stiffness yet; use a nonlinear static step",
                     m.name
                 )));
             }

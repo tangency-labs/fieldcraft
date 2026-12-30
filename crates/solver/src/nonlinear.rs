@@ -1563,13 +1563,17 @@ fn check_supported(
             return Err(at(format!("a hyperelastic material without nonlinear geometry (element {})", e.label)));
         }
         if let (Some(theory), Some(h)) = (&e.theory, &e.hyperelastic)
-            && h.fibres().iter().any(Option::is_some)
+            && h.is_anisotropic()
         {
             if matches!(theory, Theory::PlaneStress { .. }) {
-                return Err(at(format!("fibre-reinforced materials in plane stress (element {})", e.label)));
+                return Err(at(format!("the anisotropic {} material in plane stress (element {})", h.name(), e.label)));
             }
             if !h.mirrors_about_xy() {
-                return Err(at(format!("fibres that leave a 2D model's plane without a second family as their mirror image (element {})", e.label)));
+                let needs = match h.axes() {
+                    Some(_) => "a tissue without one of its axes along a 2D model's normal, whose motion the plane does not mirror",
+                    None => "fibres that leave a 2D model's plane without a second family as their mirror image",
+                };
+                return Err(at(format!("{needs} (element {})", e.label)));
             }
         }
     }

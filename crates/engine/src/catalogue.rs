@@ -669,7 +669,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Hyperelastic",
         Materials,
         "Materials",
-        "A rubber-like material for nonlinear steps: neo-Hookean, Mooney–Rivlin, Yeoh, Gent, Arruda–Boyce or fibre-reinforced tissue on the isotropic constants",
+        "A rubber-like material for nonlinear steps: neo-Hookean, Mooney–Rivlin, Yeoh, Gent, Arruda–Boyce, fibre-reinforced or Fung tissue on the isotropic constants",
         "model.material.create",
         r#"{"hyperelastic": {"type": "neo_hookean"}}"#,
     ),

@@ -56,6 +56,11 @@
 //!   Muscle along a direction adds T = λ̄ ∂W/∂λ̄ = σ f(λ̄/λ₀) λ̄/λ₀ with λ̄² = tr m̄ (S. S. Blemker, P. M.
 //!   Pinsky, S. L. Delp, J. Biomech. 38:657–665, 2005): T/λ̄² m̄ to the fictitious stress and, for
 //!   T as a function of λ̄, (T′/λ̄³ − 2T/λ̄⁴) m̄ ⊗ m̄ to the fictitious elasticity.
+//! - **Fung**: an orthotropic soft tissue in a neo-Hookean matrix, W̄ = μ/2 (Ī₁ − 3) + c/2 (exp Q − 1)
+//!   with Q = Ē : B : Ē of the isochoric Green–Lagrange strain Ē in the tissue's axes ([`Fung`]; C. J.
+//!   Chuong, Y. C. Fung, J. Biomech. Eng. 105:268–274, 1983). With A = B : Ē the exponential's second
+//!   Piola–Kirchhoff stress is c exp(Q) A and its material elasticity c exp(Q) (B + 2 A ⊗ A); F̄ = J^(−1/3) F
+//!   pushes both forward to the fictitious stress and elasticity.
 //! - **J2 plasticity** ([`crate::elastoplastic`]): Simo's multiplicative plasticity with the
 //!   exponential return map in the principal logarithmic strains (isotropic hardening),
 //!   Lagrangian logarithmic-strain return (finite kinematic hardening), or the
@@ -119,6 +124,12 @@ pub enum MaterialModel {
         fibres: Fibres,
         bulk: f64,
     },
+    /// Fung's exponential law in a neo-Hookean matrix.
+    Fung {
+        shear: f64,
+        tissue: Fung,
+        bulk: f64,
+    },
     /// Von Mises plasticity (shared: one per material, whatever the element count).
     Plastic(Arc<J2>),
 }
@@ -136,6 +147,21 @@ pub struct Fibres {
     /// activated, and that stretch.
     pub active: f64,
     pub optimal: f64,
+}
+
+/// The exponential part of a Fung material, c/2 (exp Q − 1) (the terms of Q are in
+/// [`Hyperelastic::Fung`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fung {
+    pub c: f64,
+    /// b₁₁, b₂₂, b₃₃.
+    pub normal: [f64; 3],
+    /// b₁₂, b₁₃, b₂₃.
+    pub coupling: [f64; 3],
+    /// s₁₂, s₁₃, s₂₃.
+    pub shears: [f64; 3],
+    /// The unit axes 1, 2, 3 before loading, a row each.
+    pub axes: Mat3,
 }
 
 /// The 6 × 6 matrix of the symmetric fourth-order identity 𝕀 (engineering-shear columns).
@@ -211,6 +237,11 @@ impl MaterialModel {
                     Fibres { k1: *k1, k2: *k2, dispersion: *dispersion, directions: h.fibres(), active: *active_stress, optimal: *optimal_stretch };
                 MaterialModel::Holzapfel { shear, fibres, bulk }
             }
+            Hyperelastic::Fung { c, normal, coupling, shear: shears, .. } => {
+                // A valid material has its axes.
+                let tissue = Fung { c: *c, normal: *normal, coupling: *coupling, shears: *shears, axes: h.axes().unwrap_or(IDENTITY) };
+                MaterialModel::Fung { shear, tissue, bulk }
+            }
             Hyperelastic::MooneyRivlin { .. } | Hyperelastic::Yeoh { .. } => {
                 MaterialModel::Polynomial { name: h.name(), c: h.constants(shear), bulk }
             }
@@ -235,6 +266,7 @@ impl MaterialModel {
             MaterialModel::Gent { .. } => "Gent",
             MaterialModel::ArrudaBoyce { .. } => "Arruda–Boyce",
             MaterialModel::Holzapfel { .. } => "Holzapfel–Gasser–Ogden",
+            MaterialModel::Fung { .. } => "Fung",
             MaterialModel::Plastic(_) => "J2 plastic",
         }
     }
@@ -296,6 +328,7 @@ impl MaterialModel {
             | MaterialModel::Gent { .. }
             | MaterialModel::ArrudaBoyce { .. }
             | MaterialModel::Holzapfel { .. }
+            | MaterialModel::Fung { .. }
             | MaterialModel::Plastic(_) => {
                 let iso = self.isochoric(f, temperature, committed, updated)?;
                 let (p, dp) = self.volumetric(j, false).ok_or_else(|| Error::Invalid("volumetric response".into()))?;
@@ -347,6 +380,7 @@ impl MaterialModel {
                 });
             }
             MaterialModel::Holzapfel { shear, fibres, .. } => return fibre_isochoric(f, *shear, fibres),
+            MaterialModel::Fung { shear, tissue, .. } => return fung_isochoric(f, *shear, tissue),
             MaterialModel::StVenantKirchhoff(_) => {
                 return Err(Error::NotSupported(format!("the isochoric–volumetric split of a {} material", self.name())));
             }
@@ -380,7 +414,8 @@ impl MaterialModel {
             | MaterialModel::Polynomial { bulk, .. }
             | MaterialModel::Gent { bulk, .. }
             | MaterialModel::ArrudaBoyce { bulk, .. }
-            | MaterialModel::Holzapfel { bulk, .. } => Some((bulk * (j - 1.0), *bulk)),
+            | MaterialModel::Holzapfel { bulk, .. }
+            | MaterialModel::Fung { bulk, .. } => Some((bulk * (j - 1.0), *bulk)),
             MaterialModel::Plastic(j2) => elastoplastic::volumetric(j2, j, small),
             MaterialModel::StVenantKirchhoff(_) => None,
         }
@@ -492,10 +527,40 @@ fn fibre_isochoric(f: &Mat3, shear: f64, fibres: &Fibres) -> Result<Response> {
             }
         }
     }
-    if !fict.iter().chain(cbar.iter().flatten()).all(|x| x.is_finite()) {
-        return Err(Error::Degenerate("the fibres are stiffer than any number a matrix holds at this stretch".into()));
+    finite(decoupled(&fict, &cbar), "the fibres")
+}
+
+/// The isochoric response of a Fung material (the module docs): the matrix's τ̄ = μ b̄ and the
+/// exponential's stress and elasticity, found in the tissue's axes.
+fn fung_isochoric(f: &Mat3, shear: f64, tissue: &Fung) -> Result<Response> {
+    let scale = libm::pow(jacobian(f)?, -1.0 / 3.0);
+    // F̄ from the tissue's axes to the global ones.
+    let g: Mat3 = std::array::from_fn(|i| {
+        std::array::from_fn(|k| scale * (f[i][0] * tissue.axes[k][0] + f[i][1] * tissue.axes[k][1] + f[i][2] * tissue.axes[k][2]))
+    });
+    let right = mul(&transpose(&g), &g);
+    let strain = [0.5 * (right[0][0] - 1.0), 0.5 * (right[1][1] - 1.0), 0.5 * (right[2][2] - 1.0), right[0][1], right[0][2], right[1][2]];
+    // B on engineering shears: s (E₁₂² + E₂₁²) = s γ₁₂²/2.
+    let ([b11, b22, b33], [b12, b13, b23], [s12, s13, s23]) = (tissue.normal, tissue.coupling, tissue.shears);
+    let exponents: Tangent = [
+        [b11, b12, b13, 0.0, 0.0, 0.0],
+        [b12, b22, b23, 0.0, 0.0, 0.0],
+        [b13, b23, b33, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 0.5 * s12, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 0.0, 0.5 * s13, 0.0],
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.5 * s23],
+    ];
+    let a = stress(&exponents, &strain);
+    let q: f64 = a.iter().zip(&strain).map(|(a, e)| a * e).sum();
+    let growth = tissue.c * libm::exp(q);
+    let elasticity: Tangent = std::array::from_fn(|i| std::array::from_fn(|k| growth * (exponents[i][k] + 2.0 * a[i] * a[k])));
+    if !elasticity.iter().flatten().all(|v| v.is_finite()) {
+        return Err(Error::Degenerate(format!("the Fung tissue is strained past any stress a number holds (Q = {q:.4e})")));
     }
-    finite(decoupled(&fict, &cbar), "the fibre-reinforced tissue")
+    let push = push_forward(&g);
+    let matrix = voigt(&mul(&g, &transpose(&g)));
+    let fict: [f64; 6] = std::array::from_fn(|i| shear * matrix[i] + growth * (0..6).map(|k| push[i][k] * a[k]).sum::<f64>());
+    finite(decoupled(&fict, &sandwich(&push, &elasticity)), "the Fung tissue")
 }
 
 /// The isochoric stress and tangent of the fictitious stress τ̄ and elasticity c̄:
@@ -829,6 +894,62 @@ mod tests {
         }
         let e = tissue(1e6, 0.0, [Some([1.0, 0.0, 0.0]), None]).response(&f, None, &[], &mut []).unwrap_err();
         assert!(matches!(&e, Error::Degenerate(m) if m.contains("fibres")), "{e}");
+    }
+
+    /// A Fung tissue's stress is its energy's slope, τ : (dF F⁻¹) = dW, along every dF, with axes that are not
+    /// the global ones; its tangent is consistent and symmetric.
+    #[test]
+    fn a_fung_tissue_has_the_stress_of_its_energy() {
+        let option = Hyperelastic::Fung {
+            c: 260.0,
+            normal: [4.0, 2.0, 1.0],
+            coupling: [0.8, 0.3, -0.4],
+            shear: [3.0, 1.5, 2.2],
+            axis_1: [1.0, 2.0, -0.5],
+            axis_2: [0.0, 1.0, 1.0],
+        };
+        option.validate(300.0).unwrap();
+        let axes = option.axes().unwrap();
+        let m = MaterialModel::hyperelastic(&option, 300.0, 5000.0);
+        let energy = |f: &Mat3| {
+            let j = det3(f);
+            let c = mul(&transpose(f), f).map(|row| row.map(|v| j.powf(-2.0 / 3.0) * v));
+            let e = |a: usize, b: usize| {
+                let along: f64 = (0..3).map(|i| (0..3).map(|k| axes[a][i] * c[i][k] * axes[b][k]).sum::<f64>()).sum();
+                0.5 * (along - if a == b { 1.0 } else { 0.0 })
+            };
+            let q = 4.0 * e(0, 0).powi(2)
+                + 2.0 * e(1, 1).powi(2)
+                + e(2, 2).powi(2)
+                + 2.0 * (0.8 * e(0, 0) * e(1, 1) + 0.3 * e(0, 0) * e(2, 2) - 0.4 * e(1, 1) * e(2, 2))
+                + 2.0 * (3.0 * e(0, 1).powi(2) + 1.5 * e(0, 2).powi(2) + 2.2 * e(1, 2).powi(2));
+            150.0 * (c[0][0] + c[1][1] + c[2][2] - 3.0) + 130.0 * (q.exp() - 1.0) + 2500.0 * (j - 1.0) * (j - 1.0)
+        };
+        let f = deformation();
+        let r = m.response(&f, None, &[], &mut []).unwrap();
+        let (inverse, _) = inverse3(&f).unwrap();
+        for k in 0..9 {
+            let h = 1e-5;
+            let at = |s: f64| {
+                let mut moved = f;
+                moved[k / 3][k % 3] += s;
+                energy(&moved)
+            };
+            let slope = (at(h) - at(-h)) / (2.0 * h);
+            // (dF F⁻¹)_ij = δ_ia F⁻¹_bj for a unit change of F_ab.
+            let work: f64 =
+                (0..3).map(|j| r.stress[PAIRS.iter().position(|p| *p == ((k / 3).min(j), (k / 3).max(j))).unwrap()] * inverse[k % 3][j]).sum();
+            assert!((slope - work).abs() < 1e-6 * 300.0, "{k}: {slope} vs {work}");
+        }
+        for f in [deformation(), IDENTITY] {
+            check_tangent(&m, &f);
+            let c = m.response(&f, None, &[], &mut []).unwrap().tangent;
+            assert!((0..36).all(|k| (c[k / 6][k % 6] - c[k % 6][k / 6]).abs() < 1e-9 * 5000.0), "symmetric");
+        }
+        let MaterialModel::Fung { tissue, .. } = m else { panic!("Fung") };
+        let stiff = MaterialModel::Fung { shear: 300.0, tissue: Fung { normal: [1e6; 3], coupling: [0.0; 3], ..tissue }, bulk: 5000.0 };
+        let e = stiff.response(&f, None, &[], &mut []).unwrap_err();
+        assert!(matches!(&e, Error::Degenerate(m) if m.contains("Fung")), "{e}");
     }
 
     /// Gent's stress in uniaxial stretch grows as 1/(1 − (Ī₁ − 3)/J_m), and past the limit there is

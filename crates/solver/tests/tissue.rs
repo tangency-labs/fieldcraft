@@ -1,6 +1,7 @@
-//! Holzapfel–Gasser–Ogden tissue in nonlinear static steps: a strip with two fibre families in
-//! uniaxial tension, muscle that shortens or is held, an artery's wall under pressure (G. A. Holzapfel, T. C. Gasser, R. W. Ogden,
-//! J. Elasticity 61:1–48, 2000, §3 and §5), and the 2D models whose fibres have no mirror image.
+//! Soft tissue in nonlinear static steps: a strip with two fibre families in uniaxial tension, muscle that
+//! shortens or is held, and an artery's wall under pressure (G. A. Holzapfel, T. C. Gasser, R. W. Ogden,
+//! J. Elasticity 61:1–48, 2000, §3 and §5); Fung's exponential law in the same strip and wall; and the 2D models
+//! that do not mirror their tissue.
 
 mod common;
 
@@ -34,22 +35,9 @@ fn bisect(mut lo: f64, mut hi: f64, positive: impl Fn(f64) -> bool) -> f64 {
     0.5 * (lo + hi)
 }
 
-/// Families at ±35° to the pull, with dispersion: the principal axes stay the global ones, so the
-/// two free stretches are those at which ∂W/∂λ vanishes, found on W itself.
-#[test]
-fn a_strip_with_two_fibre_families() {
-    let (poisson, dispersion, lam) = (0.49, 0.1, 1.4);
-    let (c, s) = (35f64.to_radians().cos(), 35f64.to_radians().sin());
-    let kappa = 2.0 * SHEAR * (1.0 + poisson) / (3.0 * (1.0 - 2.0 * poisson));
-    let energy = |l: [f64; 3]| {
-        let j = l[0] * l[1] * l[2];
-        let scale = j.powf(-2.0 / 3.0);
-        let i1 = scale * (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]);
-        let i4 = scale * (l[0] * l[0] * c * c + l[1] * l[1] * s * s);
-        let e = (dispersion * (i1 - 3.0) + (1.0 - 3.0 * dispersion) * (i4 - 1.0)).max(0.0);
-        // Two families, k₁/(2k₂) each.
-        0.5 * SHEAR * (i1 - 3.0) + K1 / K2 * ((K2 * e * e).exp() - 1.0) + 0.5 * kappa * (j - 1.0) * (j - 1.0)
-    };
+/// A strip of `material`, with the energy W of its principal stretches, pulled to the stretch `lam` along X: its
+/// principal axes stay the global ones, so the two free stretches are those at which ∂W/∂λ vanishes, found on W itself.
+fn check_strip(energy: impl Fn([f64; 3]) -> f64, material: Material, lam: f64) {
     let stress = |l: [f64; 3]| -> [f64; 3] {
         std::array::from_fn(|k| {
             let h = 1e-5;
@@ -65,25 +53,79 @@ fn a_strip_with_two_fibre_families() {
     let y = bisect(0.3, 1.5, |y| stress([lam, y, depth(y)])[1] > 0.0);
     let stretches = [lam, y, depth(y)];
     let want = stress(stretches)[0];
-    assert!((stretches[1] - stretches[2]).abs() > 0.01, "the fibres make it anisotropic: {stretches:?}");
+    assert!((stretches[1] - stretches[2]).abs() > 0.01, "the tissue is anisotropic: {stretches:?}");
 
     let mut g = grid([1, 1, 1], ElementKind::Hex20, |x| x);
     g.define(iso(1.0, 0.3), None, hybrid(), Procedure::NonlinearStatic(NonlinearStatic::default()));
-    g.model.replace_material("Mat", tissue(poisson, dispersion, [c, s, 0.0], Some([c, -s, 0.0]))).unwrap();
+    g.model.replace_material("Mat", material).unwrap();
     g.symmetry("x0", Symmetry::X, |x| near(x[0], 0.0));
     g.symmetry("y0", Symmetry::Y, |x| near(x[1], 0.0));
     g.symmetry("z0", Symmetry::Z, |x| near(x[2], 0.0));
     g.node_set("x1", |x| near(x[0], 1.0));
     g.bc("pull", BoundaryCondition::Displacement { target: Target::Set("x1".into()), values: [Some(lam - 1.0), None, None, None, None, None] });
     let r = solve_nonlinear(&g.model, Some("Step"), &Limits::default()).unwrap();
-    let corner = g.nodes_where(|x| near(x[0], 1.0) && near(x[1], 1.0) && near(x[2], 1.0))[0];
-    let u = r.displacement[r.nodes.binary_search(&corner).unwrap()];
+    let u = corner(&g, &r);
     for k in 0..3 {
         assert!((u[k] - (stretches[k] - 1.0)).abs() < 1e-6, "{u:?}, not {stretches:?}");
     }
     for s in &r.stress {
         assert!((s[0] - want).abs() < 1e-6 * want && s[1].abs() < 1e-6 * want && s[2].abs() < 1e-6 * want, "{s:?}, not {want}");
     }
+}
+
+fn bulk(poisson: f64) -> f64 {
+    2.0 * SHEAR * (1.0 + poisson) / (3.0 * (1.0 - 2.0 * poisson))
+}
+
+/// Families at ±35° to the pull, with dispersion.
+#[test]
+fn a_strip_with_two_fibre_families() {
+    let (poisson, dispersion) = (0.49, 0.1);
+    let (c, s) = (35f64.to_radians().cos(), 35f64.to_radians().sin());
+    let energy = |l: [f64; 3]| {
+        let j = l[0] * l[1] * l[2];
+        let scale = j.powf(-2.0 / 3.0);
+        let i1 = scale * (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]);
+        let i4 = scale * (l[0] * l[0] * c * c + l[1] * l[1] * s * s);
+        let e = (dispersion * (i1 - 3.0) + (1.0 - 3.0 * dispersion) * (i4 - 1.0)).max(0.0);
+        // Two families, k₁/(2k₂) each.
+        0.5 * SHEAR * (i1 - 3.0) + K1 / K2 * ((K2 * e * e).exp() - 1.0) + 0.5 * bulk(poisson) * (j - 1.0) * (j - 1.0)
+    };
+    check_strip(energy, tissue(poisson, dispersion, [c, s, 0.0], Some([c, -s, 0.0])), 1.4);
+}
+
+/// The constants of a rabbit's carotid artery (Chuong & Fung 1983, as tabulated by Holzapfel et al. 2000), c in kPa and
+/// the axes hoop, axial and radial.
+const FUNG: f64 = 26.95;
+const NORMAL: [f64; 3] = [0.9925, 0.4180, 0.0089];
+const COUPLING: [f64; 3] = [0.0749, 0.0193, 0.0295];
+
+fn fung(poisson: f64, axis_1: [f64; 3], axis_2: [f64; 3]) -> Material {
+    let law = Hyperelastic::Fung { c: FUNG, normal: NORMAL, coupling: COUPLING, shear: [5.0, 5.0, 5.0], axis_1, axis_2 };
+    Material { hyperelastic: Some(law), ..tissue(poisson, 0.0, [1.0, 0.0, 0.0], None) }
+}
+
+/// B : E of the strains along the three axes.
+fn fung_slope(e: [f64; 3]) -> [f64; 3] {
+    let ([b11, b22, b33], [b12, b13, b23]) = (NORMAL, COUPLING);
+    [b11 * e[0] + b12 * e[1] + b13 * e[2], b12 * e[0] + b22 * e[1] + b23 * e[2], b13 * e[0] + b23 * e[1] + b33 * e[2]]
+}
+
+fn exponent(e: [f64; 3]) -> f64 {
+    fung_slope(e).iter().zip(&e).map(|(a, e)| a * e).sum()
+}
+
+/// Fung's law pulled along its stiffest axis.
+#[test]
+fn a_strip_of_fung_tissue() {
+    let poisson = 0.49;
+    let energy = |l: [f64; 3]| {
+        let j = l[0] * l[1] * l[2];
+        let square = l.map(|l| j.powf(-2.0 / 3.0) * l * l);
+        let q = exponent(square.map(|s| 0.5 * (s - 1.0)));
+        0.5 * SHEAR * (square.iter().sum::<f64>() - 3.0) + 0.5 * FUNG * (q.exp() - 1.0) + 0.5 * bulk(poisson) * (j - 1.0) * (j - 1.0)
+    };
+    check_strip(energy, fung(poisson, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]), 1.4);
 }
 
 /// The stresses along and across a muscle of one family along X, at its stretches [along, across, across], from the energy
@@ -224,6 +266,42 @@ fn moved(m: &Model, r: &StaticResult, x: f64) -> f64 {
     r.displacement[r.nodes.binary_search(&node).unwrap()][0]
 }
 
+/// The pressure inside an incompressible wall from `inner` to `outer`, held at its length, that opens its bore to `bore`:
+/// ∫ λ Ŵ′(λ) dr/r with λ = r/R and r² = bore² + R² − inner², `slope` being λ Ŵ′(λ), by Simpson's rule.
+fn wall_pressure(slope: impl Fn(f64) -> f64, inner: f64, outer: f64, bore: f64) -> f64 {
+    let n = 400;
+    let h = (outer - inner) / f64::from(n);
+    let part = |i: i32| {
+        let big = inner + h * f64::from(i);
+        let r = (bore * bore + big * big - inner * inner).sqrt();
+        // dr/r = R dR/r².
+        slope(r / big) * big / (r * r)
+    };
+    let weight = |i: i32| if i == 0 || i == n { 1.0 } else { f64::from(2 + 2 * (i % 2)) };
+    (0..=n).map(|i| weight(i) * part(i)).sum::<f64>() * h / 3.0
+}
+
+/// The same wall of Fung tissue, its axes hoop, axial and radial: λ Ŵ′ = μ (λ² − λ⁻²) + c exp(Q) (A₁ λ² − A₃ λ⁻²)
+/// with A = B : E and E = ½ (λ² − 1, 0, λ⁻² − 1).
+#[test]
+fn a_fung_artery_under_pressure() {
+    let (pressure, inner, outer) = (4.0, 1.0_f64, 1.4_f64);
+    let slope = |l: f64| {
+        let e = [0.5 * (l * l - 1.0), 0.0, 0.5 * (l.powi(-2) - 1.0)];
+        let a = fung_slope(e);
+        SHEAR * (l * l - l.powi(-2)) + FUNG * exponent(e).exp() * (a[0] * l * l - a[2] * l.powi(-2))
+    };
+    let bore = bisect(1.0, 2.0, |r| wall_pressure(slope, inner, outer, r) > pressure);
+    assert!((1.35..1.42).contains(&bore), "{bore}");
+    let m = tube(SectionKind::Axisymmetric { twist: false }, fung(0.49995, [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]), 8, pressure);
+    let r = solve_nonlinear(&m, None, &Limits::default()).unwrap();
+    let outside = (bore * bore + outer * outer - inner * inner).sqrt();
+    for (at, want) in [(inner, bore - inner), (outer, outside - outer)] {
+        let got = moved(&m, &r, at);
+        assert!((got / want - 1.0).abs() < 2e-3, "the wall at {at} moves {got}, not {want}");
+    }
+}
+
 /// An artery's media, its two families helical at 29° to the hoop direction, held at its length
 /// and inflated. For an incompressible wall r² = r_i² + R² − R_i², and the pressure is
 /// ∫ λ Ŵ′(λ) dr/r over the wall with λ = r/R and Ŵ(λ) = μ/2 (λ² + λ⁻² − 2) + k₁/k₂ (exp(k₂E²) − 1),
@@ -234,34 +312,11 @@ fn an_artery_under_pressure() {
     let (pressure, angle) = (2.0, 29f64.to_radians());
     let (c, s) = (angle.cos(), angle.sin());
     let (inner, outer) = (1.0_f64, 1.4_f64);
-    let carried = |bore: f64| {
-        let part = |big: f64| {
-            let r = (bore * bore + big * big - inner * inner).sqrt();
-            let l = r / big;
-            let e = c * c * (l * l - 1.0);
-            let slope = SHEAR * (l * l - l.powi(-2)) + 4.0 * K1 * e * (K2 * e * e).exp() * c * c * l * l;
-            // dr/r = R dR/r².
-            slope * big / (r * r)
-        };
-        // Simpson's rule.
-        let n = 400;
-        let h = (outer - inner) / f64::from(n);
-        (0..=n)
-            .map(|i| {
-                part(inner + h * f64::from(i))
-                    * if i == 0 || i == n {
-                        1.0
-                    } else if i % 2 == 1 {
-                        4.0
-                    } else {
-                        2.0
-                    }
-            })
-            .sum::<f64>()
-            * h
-            / 3.0
+    let slope = |l: f64| {
+        let e = c * c * (l * l - 1.0);
+        SHEAR * (l * l - l.powi(-2)) + 4.0 * K1 * e * (K2 * e * e).exp() * c * c * l * l
     };
-    let bore = bisect(1.0, 2.0, |r| carried(r) > pressure);
+    let bore = bisect(1.0, 2.0, |r| wall_pressure(slope, inner, outer, r) > pressure);
     assert!((1.3..1.4).contains(&bore), "{bore}");
     let m = tube(SectionKind::Axisymmetric { twist: false }, tissue(0.49995, 0.0, [0.0, s, c], Some([0.0, -s, c])), 8, pressure);
     let r = solve_nonlinear(&m, None, &Limits::default()).unwrap();
@@ -293,6 +348,10 @@ fn fibres_a_2d_model_cannot_hold_are_refused() {
         if says == "plane stress" {
             assert!(matches!(e, Error::NotSupported(_)), "{e}");
         }
+    }
+    for (section, axis_1, says) in [(strain, [0.0, 1.0, 1.0], "axes"), (SectionKind::PlaneStress { thickness: 1.0 }, [0.0, 0.0, 1.0], "")] {
+        let e = solve_nonlinear(&tube(section, fung(0.45, axis_1, [1.0, 0.0, 0.0]), 2, 0.1), None, &Limits::default()).unwrap_err();
+        assert!(e.to_string().contains(says) && !matches!(e, Error::Internal(_)), "{section:?}: {e}");
     }
     // In the plane, or along its normal, one family is enough.
     for fibre in [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]] {

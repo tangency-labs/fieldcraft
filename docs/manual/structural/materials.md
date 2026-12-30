@@ -3,7 +3,7 @@
 The constitutive models a material can carry and the procedures each acts in: linear elasticity
 (isotropic, or orthotropic by engineering constants), mass density, thermal properties, von
 Mises (J2) plasticity with bilinear, tabulated or Johnson–Cook hardening, Johnson–Cook damage
-with element erosion, hyperelasticity (neo-Hookean, Mooney–Rivlin, Yeoh, Gent, Arruda–Boyce, Holzapfel–Gasser–Ogden), and the
+with element erosion, hyperelasticity (neo-Hookean, Mooney–Rivlin, Yeoh, Gent, Arruda–Boyce, Holzapfel–Gasser–Ogden, Fung), and the
 specific volume of a polymer against temperature and pressure (two-domain Tait PVT). One material
 record serves every solver: each takes the parts it can use, warns about the parts it leaves out,
 and refuses by name what it cannot represent. The J2 return map is one implementation shared by
@@ -118,6 +118,7 @@ Damage and erosion need plasticity.
 | `type` | `gent` | — | `limit` J_m > 0, the largest Ī₁ − 3 |
 | `type` | `arruda_boyce` | — | `locking_stretch` λ_m > 1 |
 | `type` | `holzapfel` | — | soft tissue: `k1` > 0 (stress), `k2` ≥ 0, `dispersion` κ_d from 0 (default) to 1/3, `fibre` and an optional `second_fibre`, directions before loading in the global axes; for muscle `active_stress` ≥ 0 (0 when left out) and `optimal_stretch` above 0 and at most 10 (1 when left out) |
+| `type` | `fung` | — | soft tissue: `c` > 0 (stress), `normal` [b₁₁, b₂₂, b₃₃], `coupling` [b₁₂, b₁₃, b₂₃] (0 when left out), `shear` [s₁₂, s₁₃, s₂₃], all with Q ≥ 0 at every strain; `axis_1` and `axis_2`, the tissue's axes before loading in the global axes: the component of `axis_2` along `axis_1` is removed, and axis 3 is the normal to the two (`axis_1` [1, 0, 0] with `axis_2` [1, 1, 0] gives the second axis [0, 1, 0]) |
 
 μ = E/(2(1 + ν)) and κ = E/(3(1 − 2ν)) come from the isotropic elastic constants, which a
 hyperelastic material needs.
@@ -244,7 +245,7 @@ its Lie derivative from the deformation gradient. With the isochoric–volumetri
   its series, with μ₀ such that the small-strain shear modulus is the elastic μ. Five terms stiffen
   towards the locking stretch but do not lock: near it, use Gent.
 - **Holzapfel–Gasser–Ogden** (2000, 2006): soft tissue, a neo-Hookean matrix (elastin) with one or
-  two families of collagen fibres, W̄ = μ/2 (Ī₁ − 3) + Σ k₁/(2k₂) (exp(k₂ ⟨Eᵢ⟩²) − 1), with the fibre
+  two families of collagen fibres, W̄ = μ/2 (Ī₁ − 3) + Σ k₁/(2k₂) (exp(k₂ ⟨Eᵢ⟩²) − 1), whose limit at k₂ = 0 is k₁⟨Eᵢ⟩²/2, with the fibre
   strain Eᵢ = κ_d (Ī₁ − 3) + (1 − 3κ_d)(Ī₄ᵢ − 1) and Ī₄ᵢ the square of the isochoric stretch along
   family i. Fibres carry tension only (⟨E⟩ = max(E, 0)); their tension adds stiffness even at small strain,
   and linear steps leave the fibres out, using the matrix alone. Nonlinear static steps only (an explicit step refuses it), in
@@ -264,9 +265,19 @@ its Lie derivative from the deformation gradient. With the isochoric–volumetri
   with active muscle. The passive
   fibres are the tissue's own (`k1`, `k2`), not the paper's curve. There is no force–velocity relation, since a static step has no
   speed, no arc-length step, and in a linear step the muscle does not pull.
+- **Fung** (Chuong & Fung 1983; Guccione, McCulloch & Waldman 1991): an orthotropic soft tissue,
+  W̄ = μ/2 (Ī₁ − 3) + c/2 (exp Q − 1), with the isochoric Green–Lagrange strain Ē in the tissue's axes 1, 2, 3 and
+  Q = b₁₁ Ē₁₁² + b₂₂ Ē₂₂² + b₃₃ Ē₃₃² + 2 b₁₂ Ē₁₁ Ē₂₂ + 2 b₁₃ Ē₁₁ Ē₃₃ + 2 b₂₃ Ē₂₂ Ē₃₃ +
+  s₁₂ (Ē₁₂² + Ē₂₁²) + s₁₃ (Ē₁₃² + Ē₃₁²) + s₂₃ (Ē₂₃² + Ē₃₂²). Papers number these constants in different orders, and
+  some write a shear term as one b Ē₁₂², for which `shear` here is b/2: match them by strain, not by number.
+  The papers have no matrix: give it a μ well below c b, and note that κ comes from the same E and ν, so ν must be
+  close to 0.5 (check that κ is far above c b). Exponents that would let Q fall below 0 are refused. In 2D models one
+  axis is along the plane's normal: an axisymmetric artery has its hoop direction along `[0, 0, 1]` and its axis along
+  `[0, 1, 0]`. The axes are the same in every element, there is no plane stress, and explicit steps and decks refuse it.
 
-Every hyperelastic law except Holzapfel's has the linear isotropic material as its small-strain
-limit, which the linear procedures use; for Holzapfel the linear procedures use the matrix alone. Without a hyperelastic option an elastic material in a nonlinear step is
+Every isotropic hyperelastic law's small-strain limit is the linear isotropic material, which the linear
+procedures use. The tissues are stiffer than that by their fibres or their exponential, which linear steps leave out:
+analyse them in nonlinear steps. Without a hyperelastic option an elastic material in a nonlinear step is
 St Venant–Kirchhoff, S = D E with E = ½(FᵀF − I), right for large rotations with small strains
 and softening without bound in large compression.
 
@@ -438,6 +449,8 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | Tissue with two fibre families, uniaxial tension | theory | — | 10⁻⁶ rel. | `crates/solver/tests/tissue.rs` `a_strip_with_two_fibre_families` |
 | Muscle: free shortening, held at its length, then stretched | theory | — | 10⁻⁵ | `crates/solver/tests/tissue.rs` `a_free_muscle_shortens`, `a_held_muscle_pulls_and_goes_on_pulling` |
 | An artery's wall under pressure, helical fibres | theory (incompressible) | — | 0.2 % | `crates/solver/tests/tissue.rs` `an_artery_under_pressure` |
+| Fung tissue: uniaxial tension | theory | — | 10⁻⁶ rel. | `crates/solver/tests/tissue.rs` `a_strip_of_fung_tissue` |
+| Fung tissue: an artery's wall under pressure | theory (incompressible) | — | 0.2 % | `crates/solver/tests/tissue.rs` `a_fung_artery_under_pressure` |
 | Hybrid nearly incompressible stretch, ν = 0.4999 | theory | < 10⁻⁴ % | 10⁻⁶ rel. | `nl-hybrid-incompressible` |
 | Explicit quasi-static neo-Hookean pull against the implicit solver | theory (cross-check) | −0.092 %, 0.026 % | 0.5 % | `explicit-neo-hookean-implicit` |
 | Free thermal expansion with orthotropic α, every solid | theory | displacement < 10⁻¹², stress < 10⁻⁶ | exact | `free_thermal_expansion_is_stress_free` |
@@ -476,7 +489,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | `crates/fem/src/material.rs` | `elasticity` (isotropic, orthotropic), `von_mises`, `principal` |
 | `crates/fem/src/plasticity.rs` | `J2::from_model`, `J2::radial_return`, `J2::update`, `J2::tangent`, Johnson–Cook flow and damage |
 | `crates/fem/src/elastoplastic.rs` | finite- and small-strain J2 material points with consistent tangents |
-| `crates/fem/src/constitutive.rs` | `MaterialModel`: St Venant–Kirchhoff, neo-Hookean, polynomial (Mooney–Rivlin, Yeoh), Gent, Arruda–Boyce, Holzapfel–Gasser–Ogden, J2 |
+| `crates/fem/src/constitutive.rs` | `MaterialModel`: St Venant–Kirchhoff, neo-Hookean, polynomial (Mooney–Rivlin, Yeoh), Gent, Arruda–Boyce, Holzapfel–Gasser–Ogden, Fung, J2 |
 | `crates/solver/src/system.rs` | `inelastic_warnings`; materials resolved per section |
 | `crates/explicit/src/system.rs` | the explicit solver's material and its refusals |
 
@@ -496,6 +509,8 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 - O. H. Yeoh. Rubber Chem. Technol. 66(5):754–771, 1993.
 - G. A. Holzapfel, T. C. Gasser, R. W. Ogden. *A new constitutive framework for arterial wall mechanics and a comparative study of material models.* Journal of Elasticity 61:1–48, 2000.
 - T. C. Gasser, R. W. Ogden, G. A. Holzapfel. *Hyperelastic modelling of arterial layers with distributed collagen fibre orientations.* Journal of the Royal Society Interface 3(6):15–35, 2006.
+- C. J. Chuong, Y. C. Fung. *Three-dimensional stress distribution in arteries.* Journal of Biomechanical Engineering 105:268–274, 1983.
+- J. M. Guccione, A. D. McCulloch, L. K. Waldman. *Passive material properties of intact ventricular myocardium determined from a cylindrical model.* Journal of Biomechanical Engineering 113:42–55, 1991.
 - S. S. Blemker, P. M. Pinsky, S. L. Delp. *A 3D model of muscle reveals the causes of nonuniform strains in the biceps brachii.* Journal of Biomechanics 38:657–665, 2005.
 - A. N. Gent. *A new constitutive relation for rubber.* Rubber Chem. Technol. 69(1):59–61, 1996.
 - E. M. Arruda, M. C. Boyce. *A three-dimensional constitutive model for the large stretch behavior of rubber elastic materials.* J. Mech. Phys. Solids 41(2):389–412, 1993.

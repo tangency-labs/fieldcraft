@@ -1466,8 +1466,8 @@ impl Deck {
                             ));
                             continue;
                         }
-                        Hyperelastic::Holzapfel { .. } => {
-                            refused.insert(format!("material `{name}`: {} hyperelasticity and its fibre directions in a nonlinear step", h.name()));
+                        Hyperelastic::Holzapfel { .. } | Hyperelastic::Fung { .. } => {
+                            refused.insert(format!("material `{name}`: {} hyperelasticity and its directions in a nonlinear step", h.name()));
                             continue;
                         }
                     };

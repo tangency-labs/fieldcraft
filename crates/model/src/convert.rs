@@ -62,6 +62,8 @@ impl Quantities for Material {
                 f(Q::Pressure, k1);
                 f(Q::Pressure, active_stress);
             }
+            // The exponents and the axes are ratios.
+            Some(Hyperelastic::Fung { c, .. }) => f(Q::Pressure, c),
             Some(Hyperelastic::Yeoh { c20, c30 }) => {
                 f(Q::Pressure, c20);
                 f(Q::Pressure, c30);
