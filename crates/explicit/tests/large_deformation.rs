@@ -334,6 +334,36 @@ fn drucker_prager_confined_compression_follows_its_closed_form() {
     }
 }
 
+/// A foam that keeps its width as it is crushed, pressed with its sides held: without an elastic Poisson's ratio either it is a
+/// bar, whose stress σ is the curve's Y(ε̂), but for the volume that the elastic strain σ/E takes: Y(ε̂) e^(σ/E).
+#[test]
+fn a_crushed_foam_follows_its_curve() {
+    let (young, strain) = (1000.0, 0.55_f64);
+    let points = [(0.0, 5.0), (0.3, 6.0), (0.5, 40.0)].map(|(strain, stress)| HardeningPoint { strain, stress });
+    for kind in [ElementKind::Hex8, ElementKind::Tet4] {
+        let plastic = Plastic::CrushableFoam { points: points.to_vec(), plastic_poisson: 0.0 };
+        let mut m = block([1, 1, 1], [1.0; 3], kind);
+        define(&mut m, kind, Material { plastic: Some(plastic), ..elastic(young, 0.0, 2e-10) }, ExplicitDynamic::new(1.0));
+        let mut d = Driver::new(&m);
+        let count = 2000;
+        for k in 1..=count {
+            let e = strain * f64::from(k) / f64::from(count);
+            let s = d.go(|x| [(-e).exp() * x[0], x[1], x[2]], 1e-6);
+            if k % 400 != 0 {
+                continue;
+            }
+            for element in &d.state.elements {
+                let plastic = element.point.plastic_strain;
+                let w = points.windows(2).find(|w| plastic < w[1].strain);
+                let y = w.map_or(40.0, |w| w[0].stress + (w[1].stress - w[0].stress) * (plastic - w[0].strain) / (w[1].strain - w[0].strain));
+                assert!((plastic - s[0] / young - e).abs() < 1e-4, "{kind:?}: the strain {e} is {plastic} and {}", -s[0] / young);
+                assert!((s[0] / (-y * (-s[0] / young).exp()) - 1.0).abs() < 1e-3, "{kind:?}: {} vs {y}", s[0]);
+                assert!(s[1].abs() < 1e-3 * y && s[2].abs() < 1e-3 * y, "{kind:?}: {s:?}");
+            }
+        }
+    }
+}
+
 /// The Taylor bar: a copper-like bar of square section hits a rigid wall at 190 m/s (units mm,
 /// t, s, MPa) and mushrooms. Taylor's one-dimensional analysis of a rigid–perfectly plastic bar
 /// (Taylor 1948) relates the final length L₁ and the length X of the undeformed rear part to the

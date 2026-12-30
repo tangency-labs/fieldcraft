@@ -174,6 +174,7 @@ impl MaterialModel {
             MaterialModel::NeoHookean { .. } => "neo-Hookean",
             MaterialModel::Polynomial { name, .. } => name,
             MaterialModel::Plastic(j2) if j2.mohr().is_some() => "Mohr–Coulomb plastic",
+            MaterialModel::Plastic(j2) if j2.foam().is_some() => "crushable foam",
             MaterialModel::Plastic(j2) if j2.is_pressure_dependent() => "Drucker–Prager plastic",
             MaterialModel::Plastic(j2) if j2.hill().is_some() => "Hill plastic",
             MaterialModel::Plastic(_) => "J2 plastic",

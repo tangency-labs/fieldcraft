@@ -437,7 +437,8 @@ fn material(model: &Model, name: &str) -> Result<Material> {
     // The model keeps plasticity, damage and erosion to isotropic materials.
     let j2 = match *elastic {
         Elastic::Isotropic { .. } => {
-            Some(J2::from_model(elastic, m.plastic.as_ref(), m.damage.as_ref()).map_err(|e| invalid(format!("material `{name}`: {e}")))?)
+            let j2 = J2::from_model(elastic, m.plastic.as_ref(), m.damage.as_ref()).map_err(|e| invalid(format!("material `{name}`: {e}")))?;
+            Some(J2 { rest_density: density, ..j2 })
         }
         Elastic::EngineeringConstants { .. } => None,
     };
@@ -593,7 +594,14 @@ impl System {
             let mi = match materials.iter().position(|m| m.name == section.material) {
                 Some(i) => i,
                 None => {
-                    materials.push(material(model, &section.material)?);
+                    let mut mat = material(model, &section.material)?;
+                    // The reference density is for finite deformation only: a small-displacement step keeps the small measure.
+                    if !settings.nonlinear_geometry
+                        && let Some(j2) = mat.j2.as_mut()
+                    {
+                        j2.rest_density = 0.0;
+                    }
+                    materials.push(mat);
                     materials.len() - 1
                 }
             };
@@ -624,7 +632,7 @@ impl System {
                     && materials.get(mi).and_then(|m| m.j2.as_ref()).is_some_and(|j| j.is_pressure_dependent())
                 {
                     return Err(Error::NotSupported(format!(
-                        "Drucker–Prager plasticity in plane stress (material `{}`, section `{name}`); it takes solid, plane strain and axisymmetric elements",
+                        "plasticity that depends on the pressure (Drucker–Prager, crushable foam) in plane stress (material `{}`, section `{name}`); it takes solid, plane strain and axisymmetric elements",
                         section.material
                     )));
                 }
