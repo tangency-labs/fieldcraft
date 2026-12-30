@@ -353,11 +353,14 @@ impl Requirement {
 
     /// Where the provider is on the toolbar: "Materials › Material".
     pub fn place(self) -> String {
-        let id = self.provider();
-        match catalogue::entry_of(id) {
-            Some(c) => format!("{} › {}", c.tab.label(), c.label),
-            None => id.to_string(),
-        }
+        command_place(self.provider())
+    }
+}
+
+pub(crate) fn command_place(id: &str) -> String {
+    match catalogue::entry_of(id) {
+        Some(c) => format!("{} › {}", c.tab.label(), c.label),
+        None => id.to_string(),
     }
 }
 

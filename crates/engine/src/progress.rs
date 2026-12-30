@@ -111,6 +111,9 @@ pub struct StageState {
     pub status: Status,
     /// The command that does it.
     pub command: &'static str,
+    /// Active Mesh Block steps the dock can edit in place.
+    #[serde(skip)]
+    pub block_steps: Vec<usize>,
     /// Where that command is on the toolbar ("Properties › Material").
     pub place: String,
     /// Why it is blocked: what its command misses, or the model check's first error.
@@ -150,7 +153,14 @@ impl Session {
                     Stage::Loads => modal_only || driven || dynamic_only,
                     _ => false,
                 };
-                let command = r.provider();
+                let block_steps = if stage == Stage::Mesh && done { self.active_blocks() } else { Vec::new() };
+                let command = if !block_steps.is_empty() {
+                    "mesh.block"
+                } else if stage == Stage::Mesh && done && self.design.is_none() && !m.elements().is_empty() {
+                    "mesh.quality"
+                } else {
+                    r.provider()
+                };
                 let blocked = match crate::find_command(command).map(|spec| self.availability(spec)) {
                     Some(Err(u)) => Some(u.lines()),
                     _ if stage == Stage::Solve => first_error.clone(),
@@ -172,13 +182,50 @@ impl Session {
                     next_given = true;
                     (Status::Next, None)
                 };
-                StageState { stage, label: stage.label(), status, command, place: r.place(), detail }
+                let place = crate::requirement::command_place(command);
+                StageState { stage, label: stage.label(), status, command, block_steps, place, detail }
             })
             .collect()
     }
 }
 
 impl Session {
+    /// Blocks add to a body. A later remesh or clear supersedes all earlier blocks on that body.
+    fn active_blocks(&self) -> Vec<usize> {
+        if !self.journal.iter().any(|(cmd, _)| cmd == "mesh.block") {
+            return Vec::new();
+        }
+        let tags = self.model.classification();
+        let mut bodies: std::collections::BTreeSet<_> =
+            tags.elements().values().filter_map(|t| tags.entity(t.region?)).map(|e| e.body.as_str()).collect();
+        let mut blocks = Vec::new();
+        for (index, (cmd, params)) in self.journal.iter().enumerate().rev() {
+            match cmd.as_str() {
+                "mesh.block" => {
+                    if params["body"].as_str().is_some_and(|body| bodies.contains(body)) {
+                        blocks.push(index);
+                    }
+                }
+                "mesh.clear" => {
+                    for body in params["bodies"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                        bodies.remove(body);
+                    }
+                }
+                _ => {
+                    if let Some((_, targets)) = crate::MESHERS.iter().find(|(id, _)| id == cmd)
+                        && let Ok(replaced) = targets(self, params)
+                    {
+                        for body in replaced {
+                            bodies.remove(body.as_str());
+                        }
+                    }
+                }
+            }
+        }
+        blocks.reverse();
+        blocks
+    }
+
     /// Why the mesh no longer matches what steers it: seeds, partitions or the datums they cut
     /// by changed after the last mesher ran (the journal says what ran when). `None` when it
     /// matches, or no mesher made it.
@@ -200,7 +247,7 @@ impl Session {
                 changed.push(what);
             }
         }
-        let place = crate::catalogue::entry_of(command).map_or_else(|| command.clone(), |e| format!("{} › {}", e.tab.label(), e.label));
+        let place = crate::requirement::command_place(command);
         let what = match changed.as_slice() {
             [] => return None,
             [one] => one.to_string(),
@@ -296,6 +343,23 @@ mod tests {
         s.execute("mesh.tet.generate", &json!({"body": "Body1"})).unwrap();
         s.execute("mesh.size.global", &json!({"size": 4})).unwrap();
         assert_eq!(status(&s, Stage::Mesh), Outdated);
+    }
+
+    #[test]
+    fn mesh_stage_ignores_cleared_and_replaced_blocks() {
+        let mut s = Session::default();
+        let corners = [[0, 0, 0], [2, 0, 0], [2, 1, 0], [0, 1, 0]];
+        let block = json!({"body": "Plate", "kind": "quad4", "corners": corners, "divisions": [2, 1]});
+        s.execute("mesh.block", &block).unwrap();
+        s.execute("mesh.clear", &json!({"bodies": ["Plate"]})).unwrap();
+        s.execute("mesh.block", &block).unwrap();
+        let mesh = |s: &Session| s.progress().into_iter().find(|st| st.stage == Stage::Mesh).unwrap();
+        let stage = mesh(&s);
+        assert_eq!((stage.status, stage.command, stage.block_steps), (Done, "mesh.block", vec![2]));
+        s.execute("mesh.planar", &json!({"polygon": [[0, 0], [2, 0], [2, 1], [0, 1]], "size": 0.5, "name": "Plate"})).unwrap();
+        let stage = mesh(&s);
+        assert_eq!((stage.status, stage.command), (Done, "mesh.quality"));
+        assert!(stage.block_steps.is_empty());
     }
 
     #[test]
