@@ -71,7 +71,7 @@ isotropic or kinematic, `table`, `johnson_cook` with `a`, `b`, `n`, `c`, `m`,
 `reference_strain_rate`, `room_temperature`, `melt_temperature`, `specific_heat`,
 `taylor_quinney` (default 0.9)); `damage: {"type": "johnson_cook", "d1", "d2", "d3", "d4", "d5"}` or
 `{"type": "lemaitre", "strength", "exponent", "threshold", "critical"}` or
-`{"type": "fracture_table", "points": [{"triaxiality", "strain"}, …], "cutoff"}`;
+`{"type": "fracture_table", "points": [{"triaxiality", "strain"}, …], "cutoff"}`; `fracture_energy`;
 `erosion: {"plastic_strain"}`; `hyperelastic` as in [nonlinear static](nonlinear-static.md).
 
 ## Theory
@@ -270,11 +270,14 @@ counts as 10⁻⁶. The point has failed at D ≥ 1.
 **A fracture strain table** gives ε_f by points of the triaxiality instead
 ([Materials](materials.md#fracture-strain-table)).
 
+**With a `fracture_energy`** a point does not fail at D = 1 but softens over the opening that takes this energy, and fails at
+D = 2 ([Materials](materials.md#fracture-energy)).
+
 **Lemaitre damage** (Lemaitre 1985) lowers the stress and the stiffness by 1 − D as it grows, and the point has failed at
 its critical damage ([Materials](materials.md#lemaitre-damage)).
 
 **Erosion** (Johnson & Stryk 1987; Belytschko & Lin 1987). An element whose material point fails
-(damage 1, or Lemaitre's critical damage) or reaches its material's `erosion.plastic_strain` is removed: it carries no stress
+(damage 1, 2 with a fracture energy, or Lemaitre's critical damage) or reaches its material's `erosion.plastic_strain` is removed: it carries no stress
 from then on, its nodes keep their mass and momentum, its internal energy at that moment is
 reported, and its faces leave contact.
 
@@ -478,6 +481,7 @@ Tests in `crates/explicit/tests/`:
 | `large_deformation.rs::a_steady_strain_rate_raises_the_yield_stress` | σ_y (1 + (ε̇/D)^(1/n)) at a steady rate; a bar that hits a wall is shortened less | 10⁻⁵ |
 | `large_deformation.rs::taylor_bar_recovers_its_yield_stress` | Taylor's estimate from the computed shape; energy balance | 25 %; 1 % |
 | `large_deformation.rs::johnson_cook_impact_erodes_elements` | erosion reported, heating, balance, bit-identical runs | balance 2 % |
+| `large_deformation.rs::a_crack_takes_the_same_energy_in_small_and_large_elements` | cubes of three sizes take G_f per section after D = 1 | 1 % |
 | `large_deformation.rs::a_fracture_table_fails_an_element_at_its_triaxiality` | failure at the table's strain at triaxiality 0, none below the cut-off | one increment |
 | `large_deformation.rs::lemaitres_damage_softens_an_element_until_it_breaks` | (1 − D) σ_y at no pressure, failure at D_c, no stress after | 10⁻⁵ |
 | `large_deformation.rs::damage_fails_an_element_at_its_fracture_strain` | failure at ε_p = D1, no stress after | 10⁻¹² |

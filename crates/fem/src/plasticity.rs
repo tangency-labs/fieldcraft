@@ -37,6 +37,15 @@
 //! D ← D + Δε_p / ε_f(σ*), with ε_f interpolated between points of the triaxiality σ* and held beyond the ends; at or below a
 //! cut-off triaxiality nothing is added (Bao & Wierzbicki, Eng. Fract. Mech. 72(7):1049–1069, 2005).
 //!
+//! **Fracture energy** (A. Hillerborg, M. Modéer, P.-E. Petersson, Cem. Concr. Res. 6(6):773–781, 1976; the crack band of
+//! Z. P. Bažant, B. H. Oh, Mater. Struct. 16:155–177, 1983). With G_f per area, a point whose damage (either of the two above)
+//! reaches 1 does not fail but softens: it bears (1 − d) of the stress the return map gives, and d grows by
+//! Δd = σ_y L Δε_p/(2 G_f), with σ_y the flow stress and L the size of the element, across which the crack runs. The energy
+//! per area from there to d = 1 is ∫ (1 − d) σ_y L dε_p = 2 G_f ∫₀¹ (1 − d) dd = G_f, whatever the size and the hardening.
+//! σ_y Δε_p is the plastic work where the flow is along the stress, which it always is with isotropic hardening. With kinematic
+//! hardening it is along the stress less the back stress: once the direction of the load turns, the work is less than
+//! σ_y Δε_p and the crack takes less than G_f. The state holds D = 1 + d, so the point has failed at D = 2.
+//!
 //! **Lemaitre's ductile damage** (J. Lemaitre, *A continuous damage mechanics model for ductile fracture*, J. Eng. Mater.
 //! Technol. 107(1):83–89, 1985; J. Lemaitre, R. Desmorat, *Engineering Damage Mechanics*, Springer 2005): the metal between the
 //! voids bears σ̃ = σ/(1 − D) and follows the law above (strain equivalence), so stress and stiffness fall with 1 − D. Past a
@@ -131,6 +140,8 @@ pub struct J2 {
     /// The rate dependence of a flow stress that has none of its own ([`J2::with_overstress`]).
     pub overstress: Option<Overstress>,
     pub damage: Option<PointDamage>,
+    /// G_f: a point softens after its damage has reached 1 ([`J2::with_fracture_energy`]).
+    pub fracture_energy: Option<f64>,
     /// χ / c_p: the temperature rise per plastic work per mass (0 without heating).
     pub heating: f64,
 }
@@ -143,11 +154,13 @@ pub struct PointState {
     pub plastic_strain: f64,
     pub temperature: f64,
     pub damage: f64,
+    /// The size of the element the point stands for, which a crack's opening is spread over ([`J2::fracture_energy`]).
+    pub size: f64,
 }
 
 impl PointState {
     pub fn new(temperature: f64) -> PointState {
-        PointState { stress: [0.0; 6], back: [0.0; 6], plastic_strain: 0.0, temperature, damage: 0.0 }
+        PointState { stress: [0.0; 6], back: [0.0; 6], plastic_strain: 0.0, temperature, damage: 0.0, size: 0.0 }
     }
 }
 
@@ -323,7 +336,7 @@ impl J2 {
         if !(shear > 0.0 && bulk > 0.0 && shear.is_finite() && bulk.is_finite()) {
             return Err(Error::Invalid(format!("E = {young}, ν = {poisson} are not a stable material")));
         }
-        Ok(J2 { shear, bulk, flow, overstress: None, damage, heating })
+        Ok(J2 { shear, bulk, flow, overstress: None, damage, fracture_energy: None, heating })
     }
 
     /// The same material with a flow stress that rises with the plastic strain rate.
@@ -331,12 +344,39 @@ impl J2 {
         J2 { overstress, ..self }
     }
 
+    /// The same material whose cracks take the energy `energy` per area.
+    pub fn with_fracture_energy(self, energy: Option<f64>) -> J2 {
+        J2 { fracture_energy: energy, ..self }
+    }
+
     /// The damage at which a point fails.
     pub fn critical_damage(&self) -> f64 {
-        match self.damage {
-            Some(PointDamage::Lemaitre { critical, .. }) => critical,
+        match (&self.damage, self.fracture_energy) {
+            (Some(PointDamage::Lemaitre { critical, .. }), _) => *critical,
+            (Some(_), Some(_)) => 2.0,
             _ => 1.0,
         }
+    }
+
+    /// The share of the return map's stress that a point of damage `damage` bears.
+    fn intact(&self, damage: f64) -> f64 {
+        match (&self.damage, self.fracture_energy) {
+            (Some(PointDamage::Lemaitre { .. }), _) => 1.0 - damage,
+            (Some(_), Some(_)) => (2.0 - damage).clamp(0.0, 1.0),
+            _ => 1.0,
+        }
+    }
+
+    /// The damage of a point after the plastic strain `strain` at the flow stress `stress`, which adds the share
+    /// `strain`/`fracture` up to 1 and opens a crack across an element of size `size` past it.
+    fn cracked(&self, damage: f64, strain: f64, fracture: f64, stress: f64, size: f64) -> f64 {
+        let reached = damage + strain / fracture;
+        let Some(energy) = self.fracture_energy.filter(|_| reached > 1.0) else { return reached };
+        // The strain left once the damage is 1.
+        let opening = strain.min((reached - 1.0) * fracture);
+        let grown = damage.max(1.0) + stress * size * opening / (2.0 * energy);
+        // A point of no size, or an energy too small for the arithmetic, breaks at once.
+        if size > 0.0 && grown <= 2.0 { grown } else { 2.0 }
     }
 
     /// Whether the flow stress depends on the temperature (Johnson–Cook softening).
@@ -357,10 +397,13 @@ impl J2 {
     /// `dev` (engineering shears; its trace is ignored) and the volumetric strain increment
     /// `vol`, at the current density `density` (for heating).
     pub fn update(&self, state: &mut PointState, dev: &[f64; 6], vol: f64, dt: f64, density: f64) -> Increment {
-        let lemaitre = matches!(self.damage, Some(PointDamage::Lemaitre { .. }));
         // The undamaged metal's stress, which the return works on.
-        let whole = if lemaitre { 1.0 - state.damage } else { 1.0 };
-        if lemaitre {
+        let whole = self.intact(state.damage);
+        if !(whole > 0.0) {
+            state.stress = [0.0; 6];
+            return Increment::default();
+        }
+        if whole < 1.0 {
             state.stress = state.stress.map(|s| s / whole);
         }
         let s = &mut state.stress;
@@ -396,12 +439,18 @@ impl J2 {
                     let rate = if dt > 0.0 { out.plastic_strain / dt / rate0 } else { 0.0 };
                     let log_rate = if rate > 1.0 { libm::log(rate) } else { 0.0 };
                     let fracture = (d[0] + d[1] * libm::exp(d[2] * triaxiality)) * (1.0 + d[3] * log_rate) * (1.0 + d[4] * homologous);
-                    state.damage += out.plastic_strain / fracture.max(MIN_FRACTURE_STRAIN);
+                    state.damage = self.cracked(state.damage, out.plastic_strain, fracture.max(MIN_FRACTURE_STRAIN), q, state.size);
                 }
                 PointDamage::FractureTable(points, cutoff) => {
                     if cutoff.is_none_or(|c| triaxiality > c) {
                         // The table's strain is validated positive: it is used as given (the floor is for the Johnson–Cook fit only).
-                        state.damage += out.plastic_strain / fracture_strain(points, triaxiality).max(f64::MIN_POSITIVE);
+                        state.damage = self.cracked(
+                            state.damage,
+                            out.plastic_strain,
+                            fracture_strain(points, triaxiality).max(f64::MIN_POSITIVE),
+                            q,
+                            state.size,
+                        );
                     }
                 }
                 &PointDamage::Lemaitre { strength, exponent, threshold, critical } => {
@@ -414,8 +463,9 @@ impl J2 {
                 }
             }
         }
-        if lemaitre {
-            state.stress = state.stress.map(|s| s * (1.0 - state.damage));
+        let whole = self.intact(state.damage);
+        if whole < 1.0 {
+            state.stress = state.stress.map(|s| s * whole);
         }
         out
     }
@@ -920,6 +970,52 @@ mod tests {
             let flowed = stretch(&cut, &mut s, triaxiality, 0.1);
             assert!((s.damage - flowed / fracture).abs() < 1e-9, "{triaxiality}: {}", s.damage);
         }
+    }
+
+    /// From the damage 1 to the break a sheared point takes the fracture energy per area, G_f = L ∫ σ_y dε_p of what it bears,
+    /// whatever its size and hardening; a perfectly plastic one over the plastic strain 2 G_f/(σ_y L), its stress falling
+    /// straight. Without a size it breaks at once.
+    #[test]
+    fn a_crack_takes_the_fracture_energy_at_every_size() {
+        let elastic = Elastic::Isotropic { young: 2.0e11, poisson: 0.3 };
+        let (yield_stress, starts, energy) = (4.0e8, 0.05, 4.0e4);
+        let damage = Damage::JohnsonCook { d1: starts, d2: 0.0, d3: 0.0, d4: 0.0, d5: 0.0 };
+        for (size, hardening_modulus) in [(5e-4, 0.0), (2e-3, 0.0), (4e-3, 0.0), (2e-3, 2.0e9)] {
+            let plastic = Plastic::Bilinear { yield_stress, hardening_modulus, hardening: Hardening::Isotropic };
+            let m = J2::from_model(&elastic, Some(&plastic), Some(&damage)).unwrap().with_fracture_energy(Some(energy));
+            let mut s = PointState { size, ..PointState::new(0.0) };
+            let (mut work, mut before, mut steps) = (0.0, 0.0, 0);
+            while s.damage < m.critical_damage() {
+                let bears = von_mises(&s.stress);
+                before = s.plastic_strain;
+                let was = s.damage;
+                let inc = m.update(&mut s, &[0.0, 0.0, 0.0, 5e-5, 0.0, 0.0], 0.0, 1.0, 1.0);
+                if was >= 1.0 {
+                    work += 0.5 * (bears + von_mises(&s.stress)) * inc.plastic_strain;
+                    if hardening_modulus == 0.0 && s.damage < 2.0 {
+                        let d = yield_stress * size * (s.plastic_strain - starts) / (2.0 * energy);
+                        assert!((von_mises(&s.stress) / yield_stress - (1.0 - d)).abs() < 1e-6, "{size}: {} at {d}", von_mises(&s.stress));
+                    }
+                }
+                steps += 1;
+                assert!(steps < 100_000);
+            }
+            assert!((work * size / energy - 1.0).abs() < 0.01, "{size}: {}", work * size);
+            if hardening_modulus == 0.0 {
+                let breaks = starts + 2.0 * energy / (yield_stress * size);
+                assert!(before < breaks && s.plastic_strain > breaks * (1.0 - 1e-6), "{size}: {before} {} vs {breaks}", s.plastic_strain);
+            }
+            m.update(&mut s, &[0.0, 0.0, 0.0, 1e-3, 0.0, 0.0], 1e-3, 1.0, 1.0);
+            assert!(s.stress == [0.0; 6] && s.damage == 2.0, "{s:?}");
+        }
+        let plastic = Plastic::Bilinear { yield_stress, hardening_modulus: 0.0, hardening: Hardening::Isotropic };
+        let m = J2::from_model(&elastic, Some(&plastic), Some(&damage)).unwrap().with_fracture_energy(Some(energy));
+        let mut s = PointState::new(0.0);
+        while s.plastic_strain < starts {
+            assert!(s.damage < 1.0);
+            m.update(&mut s, &[0.0, 0.0, 0.0, 1e-3, 0.0, 0.0], 0.0, 1.0, 1.0);
+        }
+        assert!(s.damage == 2.0, "{s:?}");
     }
 
     /// A perfectly plastic bar has R_ν = 1, so its damage grows evenly past the threshold, by (σ_y²/2ES)^s per plastic strain, its

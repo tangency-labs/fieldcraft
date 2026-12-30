@@ -33,6 +33,7 @@ impl Quantities for Material {
             plastic,
             rate_dependence,
             damage,
+            fracture_energy,
             erosion,
             thermal,
             pvt,
@@ -133,6 +134,10 @@ impl Quantities for Material {
         }
         // Johnson–Cook damage constants, a fracture strain table and the erosion strain are dimensionless.
         let _: &mut Option<Erosion> = erosion;
+        // An energy per area is a force per length.
+        if let Some(g) = fracture_energy {
+            f(Q::ForcePerLength, g);
+        }
         if let Some(Damage::Lemaitre { strength, exponent: _, threshold: _, critical: _ }) = damage {
             f(Q::Pressure, strength);
         }

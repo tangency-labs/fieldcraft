@@ -120,6 +120,7 @@ rate term.
 | `damage.type` | `lemaitre` | — | Ḋ = (Y/S)^s ε̇_p past a plastic strain ([Lemaitre damage](#lemaitre-damage)) |
 | `strength`, `exponent` | S > 0; 0 < s ≤ 100 | —, 1 | the strength is a stress |
 | `threshold`, `critical` | p_D ≥ 0; 0 < D_c ≤ 0.99 | 0, — | the plastic strain at which D starts, and the D at which the metal breaks |
+| `fracture_energy` | G_f > 0 | none | energy per area of crack, with `johnson_cook` or `fracture_table` ([Fracture energy](#fracture-energy)) |
 | `erosion.plastic_strain` | > 0 | — | the equivalent plastic strain at which an element erodes |
 
 Damage and erosion need plasticity.
@@ -260,10 +261,35 @@ D ← D + Δε_p / ε_f(σ*),   fracture at D = 1
 - **From tests.** Each specimen gives one point: its plastic strain at fracture, and its triaxiality averaged over that
   strain. Shear specimens give σ* near 0, a smooth bar 1/3, notched bars more.
 - The strain does not depend on the rate, the temperature or the Lode angle.
-- The metal keeps its full strength until it breaks, so the energy of a crack falls with the element size. Compare meshes.
+- The metal keeps its full strength until it breaks, so the energy of a crack falls with the element size. Give a
+  [fracture energy](#fracture-energy) to avoid that.
 
 It acts where Johnson–Cook damage does: in explicit dynamics, with bilinear, tabulated or Johnson–Cook plasticity. Static
 steps leave it out with a warning, and the solver decks report it.
+
+### Fracture energy
+
+A point that fails at once at D = 1 takes no energy to open the crack, and what was dissipated before is spread over one row of
+elements: the finer the mesh, the less a crack costs. With a `fracture_energy` G_f the point softens instead (Hillerborg,
+Modéer and Petersson 1976; the crack band of Bažant and Oh 1983). Past D = 1 it bears the share 1 − d of its stress:
+
+```text
+Δd = σ_y L Δε_p / (2 G_f),   D = 1 + d,   broken at D = 2
+```
+
+σ_y is the flow stress and L the size of the element: the cube root of its volume, or the square root of its area in 2D.
+The energy per area from D = 1 to the break is then ∫ (1 − d) σ_y L dε_p = G_f at every size and with any hardening. A
+perfectly plastic metal loses its strength in a straight line, over the opening 2 G_f/σ_y.
+
+- **Units.** An energy per area is a force per length: N/mm = mJ/mm² = kJ/m².
+- **Kinematic hardening.** The energy counts the von Mises stress times the plastic strain. That is the plastic work while the
+  load keeps its direction; with kinematic hardening and a load that turns or reverses after D = 1, the work is less and the
+  crack takes less than G_f. Use isotropic hardening where the energy matters under such a load.
+- **From tests.** For a small plastic zone, G_f is about K_c² (1 − ν²)/E.
+- **Element size.** An element holds the elastic energy L σ_y²/2E per area. Keep it well below G_f, so L below about
+  G_f E/σ_y²; a larger element gives back more than the crack takes, and the break is sudden again.
+- L is one number per element, right for cube-like ones. Long elements over- or underestimate the opening by their aspect ratio.
+- The plastic work before D = 1 still falls with the element size where the strain gathers in a neck.
 
 ### Lemaitre damage
 
@@ -476,6 +502,8 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | Free thermal expansion with orthotropic α, every solid | theory | displacement < 10⁻¹², stress < 10⁻⁶ | exact | `free_thermal_expansion_is_stress_free` |
 | Plastic material in a linear step | elastic solution bit for bit, with the warning | — | exact | `plastic_materials_solve_elastically_with_a_warning` |
 | Rate dependence at a constant strain rate, hex8 and tet4 | theory | q = Y (1 + (ε̇/D)^(1/n)) once the elastic strain is steady | 10⁻⁵ | `a_steady_strain_rate_raises_the_yield_stress` |
+| Fracture energy: a point sheared until it breaks, four sizes and hardenings | theory | energy per area G_f; stress falls straight to 2G_f/(σ_y L) | 1 %; 10⁻⁶ | `a_crack_takes_the_fracture_energy_at_every_size` |
+| Fracture energy: cubes of three sizes | theory | energy per section after D = 1 is G_f | 1 % | `a_crack_takes_the_same_energy_in_small_and_large_elements` |
 | Fracture strain table: a point sheared under a held pressure | theory: ε_p/ε_f(σ*) | damage at, between and beyond the points, below the cut-off, over a path of two triaxialities | 10⁻⁹ | `a_fracture_table_damages_by_the_triaxiality` |
 | Fracture strain table in a sheared element | theory | fails at the table's strain at σ* = 0 | one increment | `a_fracture_table_fails_an_element_at_its_triaxiality` |
 | Lemaitre damage: a perfectly plastic point pulled and sheared | theory: closed form | damage, stress, unloading slope | 10⁻⁸ | `lemaitres_damage_follows_its_closed_form` |
@@ -527,6 +555,8 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 - J. C. Simo. *Algorithms for static and dynamic multiplicative plasticity that preserve the classical return mapping schemes of the infinitesimal theory.* CMAME 99:61–112, 1992.
 - Y. Bao, T. Wierzbicki. *On fracture locus in the equivalent strain and stress triaxiality space.* Int. J. Mech. Sci. 46(1):81–98, 2004.
 - Y. Bao, T. Wierzbicki. *On the cut-off value of negative triaxiality for fracture.* Eng. Fract. Mech. 72(7):1049–1069, 2005.
+- A. Hillerborg, M. Modéer, P.-E. Petersson. *Analysis of crack formation and crack growth in concrete by means of fracture mechanics and finite elements.* Cem. Concr. Res. 6(6):773–781, 1976.
+- Z. P. Bažant, B. H. Oh. *Crack band theory for fracture of concrete.* Mater. Struct. 16:155–177, 1983.
 - J. Lemaitre. *A continuous damage mechanics model for ductile fracture.* J. Eng. Mater. Technol. 107(1):83–89, 1985.
 - J. Lemaitre, R. Desmorat. *Engineering Damage Mechanics.* Springer, 2005.
 - P. Perzyna. *Fundamental problems in viscoplasticity.* Adv. Appl. Mech. 9:243–377, 1966.

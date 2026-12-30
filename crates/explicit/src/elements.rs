@@ -181,6 +181,23 @@ pub struct State {
 
 impl State {
     pub fn new(sys: &System) -> State {
+        // The size a crack's opening is spread over: the edge of the cube, or in a plane the square, as large as the element.
+        let mut sizes = vec![0.0f64; sys.elements.len()];
+        let solids = sys.hexes.iter().map(|h| (h.index, h.kinematics.volume)).chain(sys.tets.iter().map(|t| (t.index, t.kinematics.volume)));
+        let section = |theory: Theory, thickness: f64, around: f64| if theory == Theory::Axisymmetric { around } else { thickness };
+        let quads = sys.quads.iter().map(|q| {
+            let k = &q.kinematics;
+            (q.index, k.volume / section(q.theory, q.thickness, k.axisym_effective_thickness()))
+        });
+        let tris = sys.tris.iter().map(|t| {
+            let k = &t.kinematics;
+            (t.index, k.volume / section(t.theory, t.thickness, k.axisym_effective_thickness()))
+        });
+        for (index, size) in solids.map(|(i, v)| (i, libm::cbrt(v))).chain(quads.chain(tris).map(|(i, a)| (i, a.sqrt()))) {
+            if let Some(slot) = sizes.get_mut(index) {
+                *slot = size;
+            }
+        }
         let mut info = vec![(usize::MAX, 1.0f64); sys.elements.len()];
         for (index, m, t) in sys
             .hexes
@@ -197,12 +214,13 @@ impl State {
         }
         let elements = info
             .into_iter()
-            .map(|(m, thickness)| {
+            .zip(sizes)
+            .map(|((m, thickness), size)| {
                 let j2 = sys.materials.get(m).and_then(|m| m.j2.as_ref());
                 let temperature = j2.map_or(0.0, |j| j.initial_temperature());
                 ElementState {
                     has_temperature: j2.is_some_and(|j| j.is_temperature_dependent()),
-                    point: PointState::new(temperature),
+                    point: PointState { size, ..PointState::new(temperature) },
                     strain: [0.0; 6],
                     polar: Polar::default(),
                     hourglass: [[0.0; 3]; 4],

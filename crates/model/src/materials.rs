@@ -898,6 +898,11 @@ pub struct Material {
     /// Damage to failure (explicit dynamics: a failed element erodes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage: Option<Damage>,
+    /// The energy a crack takes per area of its surface: a point whose damage reaches 1 then loses its strength over the
+    /// opening that takes this energy, whatever the element's size (A. Hillerborg, M. Modéer, P.-E. Petersson, Cem. Concr.
+    /// Res. 6(6):773–781, 1976; Z. P. Bažant, B. H. Oh, Mater. Struct. 16:155–177, 1983). Without it the point fails at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fracture_energy: Option<f64>,
     /// Erosion criteria (explicit dynamics).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub erosion: Option<Erosion>,
@@ -1016,6 +1021,24 @@ impl Material {
             }
             if self.plastic.is_none() {
                 return Err(Error::Invalid("damage needs plasticity (it accumulates with the plastic strain)".into()));
+            }
+        }
+        if let Some(g) = self.fracture_energy {
+            positive("fracture energy", g)?;
+            match self.damage {
+                Some(Damage::JohnsonCook { .. } | Damage::FractureTable { .. }) => {}
+                Some(Damage::Lemaitre { .. }) => {
+                    return Err(Error::Invalid(
+                        "Lemaitre damage softens the metal by itself; a fracture energy goes with Johnson–Cook or tabulated damage: remove one of them".into(),
+                    ));
+                }
+                None => {
+                    return Err(Error::Invalid("a fracture energy needs Johnson–Cook or tabulated damage, which says where the crack starts".into()));
+                }
+            }
+            // The crack's energy is q·Δε_p, which is the plastic work only while the stress norm tracks it: not under kinematic hardening on reversed loading.
+            if matches!(self.plastic, Some(Plastic::Bilinear { hardening: Hardening::Kinematic, .. })) {
+                return Err(Error::Invalid("a fracture energy is not supported with kinematic hardening (the crack would absorb less than G_f on reversed loading): use isotropic hardening".into()));
             }
         }
         if let Some(e) = self.erosion {
@@ -1266,6 +1289,35 @@ mod tests {
         ] {
             let bad = Material { damage: Some(Damage::FractureTable { points, cutoff }), ..m.clone() };
             assert!(bad.validate().is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_fracture_energy_needs_a_damage_that_starts_a_crack() {
+        let m = Material {
+            elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }),
+            plastic: Some(Plastic::Bilinear { yield_stress: 2.5e8, hardening_modulus: 0.0, hardening: Hardening::Isotropic }),
+            damage: Some(Damage::JohnsonCook { d1: 0.2, d2: 0.0, d3: 0.0, d4: 0.0, d5: 0.0 }),
+            fracture_energy: Some(2e4),
+            ..Material::default()
+        };
+        m.validate().unwrap();
+        assert!(
+            Material {
+                plastic: Some(Plastic::Bilinear { yield_stress: 2.5e8, hardening_modulus: 0.0, hardening: Hardening::Kinematic }),
+                ..m.clone()
+            }
+            .validate()
+            .is_err()
+        );
+        assert_eq!(serde_json::from_str::<Material>(&serde_json::to_string(&m).unwrap()).unwrap(), m);
+        let table = Damage::FractureTable { points: vec![FracturePoint { triaxiality: 0.0, strain: 0.3 }], cutoff: None };
+        assert!(Material { damage: Some(table), ..m.clone() }.validate().is_ok());
+        let lemaitre = Damage::Lemaitre { strength: 2e6, exponent: 1.0, threshold: 0.0, critical: 0.3 };
+        assert!(Material { damage: Some(lemaitre), ..m.clone() }.validate().is_err());
+        assert!(Material { damage: None, ..m.clone() }.validate().is_err());
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(Material { fracture_energy: Some(bad), ..m.clone() }.validate().is_err(), "{bad}");
         }
     }
 

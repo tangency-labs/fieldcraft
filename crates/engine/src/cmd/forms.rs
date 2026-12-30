@@ -271,6 +271,9 @@ const DAMAGE: Field = variants(
     )],
 )
 .help("When the material fails: Johnson–Cook failure strain built from D1–D5, a table of fracture strains against the triaxiality, or Lemaitre's ductile damage, which also softens it on the way.");
+const FRACTURE_ENERGY: Field = above_zero("fracture_energy", "Fracture energy", D::Of(Quantity::ForcePerLength))
+    .help("The energy a crack takes per area, with Johnson–Cook or tabulated damage: past the damage 1 the strength falls over the opening that takes it, so the energy of a crack does not depend on the element size. Empty: the element breaks at once.")
+    .hint("breaks at once").nullable();
 const EROSION: Field = group(
     "erosion",
     "Erosion",
@@ -466,6 +469,7 @@ pub const MATERIAL: &[Field] = &[
     RATE_DEPENDENCE.adds(BEHAVIOUR),
     HYPERELASTIC.adds(BEHAVIOUR),
     DAMAGE.adds(BEHAVIOUR),
+    FRACTURE_ENERGY,
     EROSION.adds(BEHAVIOUR),
     THERMAL.adds(BEHAVIOUR),
     ELECTROMAGNETIC.adds(BEHAVIOUR),
@@ -608,6 +612,7 @@ pub const FATIGUE_DELETE: &[Field] = &[reference("step", "Step", C::Step).help("
 pub const MATERIAL_DAMAGE: &[Field] = &[
     reference("name", "Material", C::Material).help("The material to change.").req(),
     DAMAGE.def(r#"{"type": "johnson_cook"}"#).hint("give damage, erosion or both"),
+    FRACTURE_ENERGY,
     EROSION,
 ];
 

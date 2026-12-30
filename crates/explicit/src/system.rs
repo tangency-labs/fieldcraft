@@ -439,7 +439,7 @@ fn material(model: &Model, name: &str) -> Result<Material> {
         Elastic::Isotropic { .. } => {
             let overstress = m.rate_dependence.map(|r| Overstress { reference: r.reference_strain_rate, exponent: r.exponent });
             let j2 = J2::from_model(elastic, m.plastic.as_ref(), m.damage.as_ref()).map_err(|e| invalid(format!("material `{name}`: {e}")))?;
-            Some(j2.with_overstress(overstress))
+            Some(j2.with_overstress(overstress).with_fracture_energy(m.fracture_energy))
         }
         Elastic::EngineeringConstants { .. } => None,
     };

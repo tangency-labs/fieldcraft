@@ -530,6 +530,40 @@ fn damage_fails_an_element_at_its_fracture_strain() {
     assert!(d.ws.stress_force.iter().all(|f| *f == 0.0));
 }
 
+/// The energy a stretched cube takes until it breaks is its volume times that of the flow up to the damage 1, and its section
+/// times the fracture energy, whatever its size.
+#[test]
+fn a_crack_takes_the_same_energy_in_small_and_large_elements() {
+    let (yield_stress, starts, energy) = (250.0, 0.05, 10.0);
+    // Elastic and plastic work per volume before the crack: q²/6G + q ε_f at one volume.
+    let before = yield_stress * yield_stress / (6.0 * 200_000.0 / 2.6) + yield_stress * starts;
+    for size in [0.5, 1.0, 2.0] {
+        let mut m = block([1, 1, 1], [size; 3], ElementKind::Hex8);
+        let plastic = Plastic::Bilinear { yield_stress, hardening_modulus: 0.0, hardening: Hardening::Isotropic };
+        let damage = Damage::JohnsonCook { d1: starts, d2: 0.0, d3: 0.0, d4: 0.0, d5: 0.0 };
+        define(
+            &mut m,
+            ElementKind::Hex8,
+            Material { plastic: Some(plastic), damage: Some(damage), fracture_energy: Some(energy), ..elastic(200_000.0, 0.3, 7.8e-9) },
+            ExplicitDynamic::new(1.0),
+        );
+        let mut d = Driver::new(&m);
+        let mut steps = 0;
+        while d.state.elements[0].failed.is_none() {
+            steps += 1;
+            assert!(steps < 5000, "{size}: {:?}", d.state.elements[0].point);
+            let e = 1e-4 * f64::from(steps);
+            let (a, l) = (e.exp(), (-0.5 * e).exp());
+            d.go(|x| [a * x[0], l * x[1], l * x[2]], 1e-6);
+        }
+        let end = &d.state.elements[0];
+        let crack = end.energy / (size * size) - size * before;
+        eprintln!("size {size}: broken at plastic strain {:.4}, crack energy {crack:.4} of {energy}", end.point.plastic_strain);
+        assert_eq!(end.failed, Some(Failure::Damage));
+        assert!((crack / energy - 1.0).abs() < 0.01, "{size}: {crack}");
+    }
+}
+
 /// A fracture strain table in an element: sheared at one volume (triaxiality 0) it fails at the strain between the two points
 /// around 0, and with the cut-off above 0 it does not fail at all.
 #[test]
