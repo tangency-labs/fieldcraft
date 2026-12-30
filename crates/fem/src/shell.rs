@@ -1032,8 +1032,9 @@ impl ExplicitShell {
         let n_dofs = NODE_DOFS * frame.nodes;
         let row_norm = |row: &Row| -> f64 { row.iter().take(n_dofs).enumerate().map(|(k, x)| x * x * inv_m(k)).sum() };
 
-        // Drilling bound (including warp rigid links for Quad4).
+        // Drilling bound (including warp rigid links for Quad4), and its part without the links.
         let mut omega_drill2 = 0.0;
+        let mut drill_flat2 = 0.0;
         for (w, drow) in &frame.drill {
             let mut r = *drow;
             if h_max > 0.0 {
@@ -1048,6 +1049,7 @@ impl ExplicitShell {
                 }
             }
             omega_drill2 += w * drill_k * row_norm(&r);
+            drill_flat2 += w * drill_k * row_norm(drow);
         }
 
         // Transverse shear bound.
@@ -1077,24 +1079,31 @@ impl ExplicitShell {
             HourglassKind::Viscous => (0.0, 0.0, 0.0, cm * (gram_t + h_max * h_max * gram_r), cw * gram_t, cb * gram_r),
         };
 
-        if h_max == 0.0 && self.effective_te == 0.0 {
-            // Flat, zero-offset shell: in-plane (u, v, θ_z) and out-of-plane (w, θ_x, θ_y) are
-            // strictly orthogonal subspaces.
-            let omega_mem2 = q_max * self.effective_t * a * g_norm / m_t_min;
-            let omega_bend2 = q_max * self.effective_it * a * g_norm / m_r_min;
-            let inplane = damped_omega2(omega_mem2 + omega_drill2 + omega_hg_mem2, damp_hg_mem);
-            let plate = damped_omega2(omega_bend2 + omega_shear2 + omega_hg_w2.max(omega_hg_b2), damp_hg_w.max(damp_hg_b));
-            inplane.max(plate)
-        } else {
-            let te_abs = self.effective_te.abs();
-            let s00 = self.effective_t / m_t_min;
-            let s01 = (self.effective_t * h_max + te_abs) / (m_t_min * m_r_min).sqrt();
-            let s11 = (self.effective_t * h_max * h_max + 2.0 * te_abs * h_max + self.effective_it) / m_r_min;
-            let omega_mb2 = q_max * a * g_norm * max_eig2(s00, s01, s11);
-            let undamped = omega_mb2 + omega_shear2 + omega_drill2 + omega_hg_mem2 + omega_hg_w2.max(omega_hg_b2);
-            let damp = damp_hg_mem + damp_hg_w.max(damp_hg_b);
-            damped_omega2(undamped, damp)
-        }
+        let te_abs = self.effective_te.abs();
+        let s00 = self.effective_t / m_t_min;
+        let s01 = (self.effective_t * h_max + te_abs) / (m_t_min * m_r_min).sqrt();
+        let s11 = (self.effective_t * h_max * h_max + 2.0 * te_abs * h_max + self.effective_it) / m_r_min;
+        let scale = q_max * a * g_norm;
+        // One bound adds up the largest frequencies of the parts.
+        let undamped = scale * max_eig2(s00, s01, s11) + omega_shear2 + omega_drill2 + omega_hg_mem2 + omega_hg_w2.max(omega_hg_b2);
+        let summed = damped_omega2(undamped, damp_hg_mem + damp_hg_w.max(damp_hg_b));
+        // The other keeps the in-plane motion (u, v, θ_z) and the plate motion (w, θ_x, θ_y) apart: warp and offset couple them
+        // by blocks of norm β in the stiffness and δ in the damping, and by Gershgorin's theorem for the 2 × 2 matrix of the
+        // blocks' norms (D. G. Feingold, R. S. Varga, Pacific J. Math. 12(4):1241–1250, 1962) each gains its row's β and δ.
+        // Flat and without an offset β = δ = 0 and the two are independent; a warp of round-off changes nothing.
+        let warp_mem = |c: f64| (c * gram_t, c * h_max * (gram_t * gram_r).sqrt(), c * h_max * h_max * gram_r);
+        let ((k_mem, k_mix, k_rot), (d_mem, d_mix, d_rot)) = match hourglass.kind {
+            HourglassKind::Stiffness => (warp_mem(cm), warp_mem(0.0)),
+            HourglassKind::Viscous => (warp_mem(0.0), warp_mem(cm)),
+        };
+        let drill_rot2 = (omega_drill2 - drill_flat2).max(0.0);
+        let beta = scale * s01 + (drill_flat2 * drill_rot2).sqrt() + k_mix;
+        let inplane = damped_omega2(scale * s00 + drill_flat2 + k_mem + beta, d_mem + d_mix);
+        let plate = damped_omega2(
+            scale * s11 + omega_shear2 + drill_rot2 + k_rot + omega_hg_w2.max(omega_hg_b2) + beta,
+            d_rot + d_mix + damp_hg_w.max(damp_hg_b),
+        );
+        summed.min(inplane.max(plate))
     }
 
     /// Small-displacement internal forces, hourglass forces, stresses, and critical increment from
@@ -1774,6 +1783,32 @@ mod tests {
         let f_scale = resp_def.global_forces.iter().fold(0.0f64, |m, v| m.max(v.abs()));
         assert!(sum_f.iter().all(|v| v.abs() < 1e-11 * f_scale), "force balance: {sum_f:?}");
         assert!(sum_m.iter().all(|v| v.abs() < 1e-11 * f_scale), "moment balance: {sum_m:?}");
+    }
+
+    /// A quad's bound does not jump when its corners leave their plane: a warp of round-off gives the flat one's, and a growing
+    /// warp a bound that grows with it.
+    #[test]
+    fn the_frequency_bound_is_continuous_in_the_warp() {
+        let section = ShellSection::new(0.05, 0.0, &STEEL).unwrap();
+        let rho = 7.85e-9;
+        for kind in [HourglassKind::Viscous, HourglassKind::Stiffness] {
+            let bound = |warp: f64| {
+                let quad = [[0.0, 0.0, warp], [1.0, 0.0, 0.0], [1.0, 1.0, warp], [0.0, 1.0, 0.0]];
+                let sh = ExplicitShell::new(ElementKind::Quad4, &quad, section, 5).unwrap();
+                let (mt, mr) = sh.shell().lumped_mass_components(rho).unwrap();
+                sh.critical_frequency_bound(&mt, &mr, rho, Hourglass { kind, coefficient: 0.1 }).unwrap()
+            };
+            let flat = bound(0.0);
+            for warp in [1e-17, 1e-12, 1e-8] {
+                assert!((bound(warp) / flat - 1.0).abs() < 1e-5, "{kind:?} {warp:e}: {} vs {flat}", bound(warp));
+            }
+            let mut before = flat;
+            for k in 1..=40 {
+                let now = bound(2.5e-4 * f64::from(k));
+                assert!(now >= before * (1.0 - 1e-6) && now < 1.2 * before, "{kind:?} {k}: {now} after {before}");
+                before = now;
+            }
+        }
     }
 
     /// A triangle's axes follow its first edge, which turns in the material as it stretches: the
