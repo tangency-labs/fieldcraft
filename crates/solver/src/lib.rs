@@ -52,6 +52,7 @@ pub mod ordering;
 pub mod psd;
 pub mod radiation;
 pub mod scalar;
+mod second_order;
 pub mod section;
 pub mod sparse;
 pub mod system;

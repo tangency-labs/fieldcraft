@@ -610,6 +610,20 @@ fn released_energy(mesh: &Mesh, u: &[f64]) -> Result<f64> {
     Ok(released)
 }
 
+/// The warning about linear tetrahedra that make the model too stiff: the bound of the module
+/// documentation with the edge bubbles of second-order ones as the additional freedom
+/// ([`crate::second_order`]).
+fn linear_stiffness(setup: &Setup<'_>, red: &Reduction, k: &Csr, f: &[f64], u: &[f64], driven: Driven) -> Result<Option<String>> {
+    let extra = crate::second_order::lost_part(setup, red, k, f, u)?;
+    if !(extra > TOO_STIFF) {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "the linear tetrahedra (tet4) make the model too stiff: {}. Mesh with quadratic ones (tet10), and for rubber and the like turn on hybrid as well",
+        driven.consequence("second-order tetrahedra", extra)
+    )))
+}
+
 /// Factor a free-dof matrix; a singular pivot is reported as the free-dof column it hit.
 pub(crate) fn factor_raw(a: &Csr, limits: &Limits) -> std::result::Result<Factor, FactorError> {
     Factor::new(&UpperColumns::from_symmetric(a), limits.max_factor_entries)
@@ -844,6 +858,7 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
     if field.is_none() && initial.stress.iter().all(Option::is_none) {
         let driven = Driven::of(red.largest_prescribed() > 0.0, f.iter().any(|x| *x != 0.0));
         warnings.extend(parasitic_stiffness(mesh, &k, &u, driven)?);
+        warnings.extend(linear_stiffness(setup, &red, &k, &f, &u, driven)?);
     }
     let (displacement, rotation, point_motion) = split(&u, mesh);
     let reactions = match sector {
