@@ -1664,18 +1664,43 @@ mod tests {
         assert_eq!(s.undo_depth(), (2, 1));
     }
 
+    fn orphan_mesh(x1: f64) -> String {
+        format!(
+            "$MeshFormat\n4.1 0 8\n$EndMeshFormat\n\
+                 $Nodes\n1 4 17 20\n3 1 0 4\n17\n18\n19\n20\n0 0 0\n{x1} 0 0\n0 1 0\n0 0 1\n$EndNodes\n\
+                 $Elements\n1 1 1 1\n3 1 4 1\n1 17 18 19 20\n$EndElements\n"
+        )
+    }
+
+    #[test]
+    fn undo_edit_restores_the_entire_redo_branch_without_the_import_file() {
+        let dir = crate::tests::TempDir::new();
+        let path = dir.path().join("a.msh");
+        std::fs::write(&path, orphan_mesh(1.0)).unwrap();
+        let mut s = Session::default();
+        s.execute("model.material.create", &json!({"name": "Mat", "elastic": {"type": "isotropic", "young": 200_000, "poisson": 0.3}})).unwrap();
+        s.execute("mesh.node.add", &json!({"label": 1, "xyz": [0, 0, 0]})).unwrap();
+        s.execute("mesh.import.orphan", &json!({"path": path})).unwrap();
+        let original = (s.model.clone(), s.journal.clone(), s.revision());
+        s.execute("edit.roll", &json!({"to": 1})).unwrap();
+        s.execute(
+            "edit.journal.step",
+            &json!({"index": 0, "params": {"name": "Mat", "elastic": {"type": "isotropic", "young": 210_000, "poisson": 0.3}}}),
+        )
+        .unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(s.execute("edit.undo", &json!({})).unwrap()["redo"], 2);
+        assert_eq!(s.execute("edit.redo", &json!({})).unwrap()["redone"], "edit.journal.step");
+        assert_eq!(s.execute("edit.undo", &json!({})).unwrap()["redo"], 2);
+        s.execute("edit.roll", &json!({"to": 3})).unwrap();
+        assert_eq!((s.model.clone(), s.journal.clone(), s.revision()), original);
+    }
+
     #[test]
     fn live_replay_refuses_changed_orphan_mesh_on_disk() {
         let dir = crate::tests::TempDir::new();
         let msh_path = dir.path().join("a.msh");
-        let make_msh = |x1: f64| {
-            format!(
-                "$MeshFormat\n4.1 0 8\n$EndMeshFormat\n\
-                 $Nodes\n1 4 17 20\n3 1 0 4\n17\n18\n19\n20\n0 0 0\n{x1} 0 0\n0 1 0\n0 0 1\n$EndNodes\n\
-                 $Elements\n1 1 1 1\n3 1 4 1\n1 17 18 19 20\n$EndElements\n"
-            )
-        };
-        std::fs::write(&msh_path, make_msh(1.0)).unwrap();
+        std::fs::write(&msh_path, orphan_mesh(1.0)).unwrap();
 
         let mut s = Session::default();
         s.execute("model.material.create", &json!({"name": "Mat", "elastic": {"type": "isotropic", "young": 200_000, "poisson": 0.3}})).unwrap();
@@ -1684,7 +1709,7 @@ mod tests {
         let before_model = s.model.clone();
         let before_rev = s.revision();
 
-        std::fs::write(&msh_path, make_msh(2.0)).unwrap();
+        std::fs::write(&msh_path, orphan_mesh(2.0)).unwrap();
         let err = s
             .execute(
                 "edit.journal.step",
