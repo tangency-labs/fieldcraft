@@ -283,6 +283,7 @@ pub const BACKGROUND: &[&str] = &[
     "geometry.partition",
     "model.mass",
     "results.path",
+    "solve.gas_flow",
 ];
 
 /// Most entries the recent-files list keeps, and the longest path it keeps.
@@ -1031,7 +1032,8 @@ enum Product {
     /// A read-only query leaves the model as it was: only the path plot and its
     /// search index come back, so the window keeps its session and its display.
     PathPlot(Option<Arc<fieldcraft_engine::path::Plot>>, fieldcraft_engine::path::Cache),
-    /// The display system of the worker's mass report, including any unit overrides.
+    /// A command that only replies (the mass report, the gas flow): the worker's display system, including any
+    /// unit overrides.
     Mass(fieldcraft_model::DisplaySystem),
     /// `results.contour` of a fatigue field: the window's session shares the fields the job evaluated
     /// ([`Session::field_values`]) and runs the command itself.
@@ -1081,7 +1083,7 @@ fn spawn(
             // not in a frame.
             let r = r.map(|v| match command {
                 "results.path" => (v, Product::PathPlot(s.path_plot.take(), std::mem::take(&mut s.path_index))),
-                "model.mass" => (v, Product::Mass(s.units().clone())),
+                "model.mass" | "solve.gas_flow" => (v, Product::Mass(s.units().clone())),
                 CONTOUR => (v, Product::Contour),
                 _ => {
                     // What the window draws of the new session is built here too, not in a frame. A fatigue field that

@@ -2142,6 +2142,22 @@ mod tests {
         assert_eq!(summary("model.mass", &missing), "mass 1.000e-4 t, not complete, -85.71 % from the expected mass");
     }
 
+    /// The gas flow is solved off the window thread, and its job brings back only the reply. Mach 2 at 1 bar between two
+    /// parallel walls stays so.
+    #[test]
+    fn a_gas_flow_is_solved_in_a_job() {
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        let params = json!({"upper": [[0, 50], [100, 50]], "cells_along": 8, "cells_across": 4,
+            "inlet": {"type": "stream", "mach": 2, "pressure": "1 bar", "temperature": "300 K"}});
+        app.run_or_start("solve.gas_flow", params);
+        assert_eq!(app.loading.as_ref().unwrap().command, "solve.gas_flow");
+        app.wait_loaded();
+        let reply = app.reply.as_ref().expect("the reply is open");
+        assert_eq!(reply.value["converged"], true, "{}", reply.value);
+        let mach = reply.value["stations"]["mach"][7].as_f64().unwrap();
+        assert!((mach - 2.0).abs() < 1e-6, "{mach}");
+    }
+
     /// Beside a design, Mass Properties names the bodies without a mesh in the summary. Its Details,
     /// closed at first, hold the rest of the reply: the principal axes, the volume and inertia of each
     /// section and point mass, and the design's bodies beside their meshes.
