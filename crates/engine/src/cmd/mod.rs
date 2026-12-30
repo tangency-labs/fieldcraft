@@ -21,6 +21,7 @@ mod geometry;
 mod hex;
 mod image;
 mod implicit_dynamic;
+mod impulse;
 mod initial;
 mod instances;
 mod line_mesh;
@@ -277,6 +278,7 @@ pub static ALL: &[CommandSpec] = &[
     define::AMPLITUDE_DELETE,
     define::AMPLITUDE_IMPORT_CSV,
     fluid_load::FROM_FLUID,
+    impulse::CHECK,
     initial::MAP,
     initial::DELETE,
     define::FLUID_DOMAIN_CREATE,

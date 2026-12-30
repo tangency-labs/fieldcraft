@@ -37,6 +37,7 @@ pub use fieldcraft_io::fs::write_output;
 pub use fieldcraft_io::{EXTENSION as MODEL_EXTENSION, MODEL_EXTENSIONS, is_model_path};
 pub use fieldcraft_io::{Item as ViewItem, ItemKind};
 pub mod history;
+pub mod impulse;
 pub mod linearise;
 pub mod path;
 pub mod progress;
@@ -589,7 +590,11 @@ impl Session {
         }));
         let result = match outcome {
             Ok(Err(EngineError::Param(p))) => Err(EngineError::Param(match spec.form {
-                Some(form) => schema::refine(form, params, p),
+                Some(form) => {
+                    // A value typed with its unit is a number to the form.
+                    let read = units::convert_params(form, params, &input, &input);
+                    schema::refine(form, read.as_ref().unwrap_or(params), p)
+                }
                 None => p,
             })),
             Ok(r) => r,

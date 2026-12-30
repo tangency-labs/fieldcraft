@@ -1309,6 +1309,90 @@ pub const AMPLITUDE_IMPORT_CSV: &[Field] = &[
     flag("replace", "Replace existing").help("Replace existing amplitudes of the same name instead of failing.").def("false"),
 ];
 
+const HISTORY_START: Field = num("start", "Start", D::Time).help("When the interval starts.").req();
+const HISTORY_END: Field = num("end", "End", D::Time).help("When it ends, after its start.").req();
+const HISTORY_FORCE: Field = xyz("force", "Force", D::Force).help("The force, along the model's X, Y and Z.").req();
+const HISTORY_MOMENT: Field = xyz("moment", "Couple", D::Moment).help("A free couple beside the force; empty is none.").hint("none");
+const ASSUME_UNIFORM: Field = flag("assume_uniform", "Assume a uniform force in each interval")
+    .help("Needed to split an interval at a grid boundary, and for the force's centroid: the interval's impulse is shared by duration.")
+    .def("false");
+const GRID_TIME: Field = num("", "Time", D::Time).help("A boundary between two intervals of the grid.");
+
+pub const LOAD_HISTORY_CHECK: &[Field] = &[
+    text("source", "Source").help("Where the history comes from: a file, a run, a test.").req(),
+    text("forces_on", "Forces act on").help("The body the history's forces act on.").req(),
+    text("reaction_on", "Reaction acts on").help("The other body of the contact.").req(),
+    text("report_on", "Report on")
+        .help("The body to report the impulse on: naming the other one reverses the signs.")
+        .hint("the body the forces act on"),
+    xyz("point", "Application point", D::Length).help("The fixed point the force acts at.").req(),
+    xyz("origin", "Origin", D::Length).help("The fixed point the angular impulse is about.").def("[0, 0, 0]"),
+    variants(
+        "history",
+        "History",
+        &[
+            variant(
+                "impulse",
+                "Impulse per interval",
+                &[
+                    rows_up_to(
+                        "intervals",
+                        "Intervals",
+                        &[
+                            HISTORY_START,
+                            HISTORY_END,
+                            xyz("impulse", "Impulse", D::Momentum).help("The linear impulse the interval delivers.").req(),
+                            xyz("angular_impulse", "Couple's impulse", D::Of(Quantity::AngularMomentum))
+                                .help("The impulse of a free couple beside the force; empty is none.")
+                                .hint("none"),
+                        ],
+                        crate::impulse::MAX_INTERVALS,
+                    )
+                    .help("The intervals in time order, without overlaps. Time between them is unknown.")
+                    .req()
+                    .non_empty(),
+                    ASSUME_UNIFORM,
+                ],
+            ),
+            variant(
+                "mean_force",
+                "Mean force per interval",
+                &[
+                    rows_up_to("intervals", "Intervals", &[HISTORY_START, HISTORY_END, HISTORY_FORCE, HISTORY_MOMENT], crate::impulse::MAX_INTERVALS)
+                        .help("The intervals in time order, without overlaps. Time between them is unknown.")
+                        .req()
+                        .non_empty(),
+                    ASSUME_UNIFORM,
+                ],
+            ),
+            variant(
+                "samples",
+                "Force at instants",
+                &[
+                    rows_up_to(
+                        "points",
+                        "Samples",
+                        &[num("time", "Time", D::Time).help("The instant; the times rise.").req(), HISTORY_FORCE, HISTORY_MOMENT],
+                        crate::impulse::MAX_INTERVALS + 1,
+                    )
+                    .help("The force at each instant, two or more.")
+                    .req()
+                    .non_empty(),
+                    choice("interpolation", "Between samples", &[("linear", "Straight lines"), ("hold", "Hold each to the next")])
+                        .help("How the force runs from one sample to the next.")
+                        .req(),
+                ],
+            ),
+        ],
+    )
+    .help("What the numbers are: an interval's impulse, its mean force, or the force at an instant.")
+    .req()
+    .def(r#"{"type": "impulse"}"#),
+    list("grid", "Time grid", &GRID_TIME, crate::impulse::MAX_INTERVALS + 1)
+        .help("Rising boundaries of the intervals to average the history on, such as an analysis's output times.")
+        .hint("none: the totals alone"),
+];
+
 const EMISSIVITY: Field = above("emissivity", "Emissivity", D::None, 0.0, 1.0)
     .help("Surface emissivity, above 0 and at most 1. Polished aluminium ≈ 0.05, anodised or painted ≈ 0.8–0.95.")
     .req();
@@ -2329,6 +2413,7 @@ const UNIT_OVERRIDES: &[Field] = &[
     text("volume_flow", "Volume flow").help("Shows and takes volume flow values in this unit.").hint("m³/s in SI"),
     text("mass_flow", "Mass flow").help("Shows and takes mass flow values in this unit.").hint("kg/s in SI"),
     text("momentum", "Momentum").help("Shows and takes momentum values in this unit.").hint("N·s in SI"),
+    text("angular_momentum", "Angular momentum").help("Shows and takes angular momentum values in this unit.").hint("N·m·s in SI"),
     text("force", "Force").help("Shows and takes force values in this unit.").hint("N in SI"),
     text("moment", "Moment").help("Shows and takes moment values in this unit.").hint("N·m in SI"),
     text("pressure", "Pressure").help("Shows and takes pressure values in this unit.").hint("Pa in SI"),

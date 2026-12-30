@@ -72,6 +72,7 @@ quantities! {
     VolumeFlow = "volume_flow", d(3, 0, -1, 0), "m³/s";
     MassFlow = "mass_flow", d(0, 1, -1, 0), "kg/s";
     Momentum = "momentum", d(1, 1, -1, 0), "N·s";
+    AngularMomentum = "angular_momentum", d(2, 1, -1, 0), "N·m·s";
     Force = "force", d(1, 1, -2, 0), "N";
     Moment = "moment", d(2, 1, -2, 0), "N·m";
     Pressure = "pressure", d(-1, 1, -2, 0), "Pa";
