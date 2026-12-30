@@ -376,6 +376,8 @@ pub struct Session {
     /// last one off; redo puts it back. Its parameters are as they were given: bare numbers in
     /// `journal_header.units`, others with their units.
     pub journal: Vec<(String, Value)>,
+    /// Bodies actually cleared at each journal step, for the Mesh stage.
+    pub(crate) mesh_replacements: Arc<BTreeMap<usize, Vec<String>>>,
     /// The unit system the journal's bare numbers are in (the input system of its first
     /// command), and, for a journal of a model that predates SI storage, the system the model was
     /// shown in before its first command.
@@ -616,6 +618,14 @@ impl Session {
                     Some(form) if input != *self.journal_reads(id) => units::with_units(form, params, &input),
                     _ => params.clone(),
                 };
+                if let Ok(reply) = &result
+                    && let Some(replaced) = reply["replaced"].as_array()
+                    && !replaced.is_empty()
+                    && self.journal.iter().any(|(cmd, _)| cmd == "mesh.block")
+                {
+                    let bodies = replaced.iter().filter_map(|r| r["body"].as_str().map(str::to_owned)).collect();
+                    Arc::make_mut(&mut self.mesh_replacements).insert(self.journal.len(), bodies);
+                }
                 self.journal.push((id.to_string(), entry));
                 self.revision = next_revision();
                 self.record_undo(before);

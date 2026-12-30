@@ -211,6 +211,13 @@ impl Session {
         let mut missing_plan = None;
         let mut warning = None;
         for (index, (cmd, params)) in self.journal.iter().enumerate().rev() {
+            if let Some(replaced) = self.mesh_replacements.get(&index) {
+                for body in replaced {
+                    bodies.remove(body.as_str());
+                }
+                continue;
+            }
+            // Older files lack the actual replacements. Infer them from the command where possible.
             match cmd.as_str() {
                 "mesh.import.orphan" => break,
                 "geometry.open" if params["model"] == "new" => break,
@@ -380,6 +387,48 @@ mod tests {
     }
 
     #[test]
+    fn mesh_stage_tracks_the_blocks_removed_by_partition_changes_and_implicit_clears() {
+        let commands = json!({"commands": [
+            {"command": "solid.box", "params": {"length": 10, "width": 10, "height": 10, "body_name": "Base"}}
+        ]});
+        let bytes = fieldcraft_geometry::script_design(&commands.to_string()).unwrap();
+        let (dir, path) = crate::tests::design_file(&bytes);
+        let mut s = Session::default();
+        let steps = |s: &Session| s.progress().into_iter().find(|st| st.stage == Stage::Mesh).unwrap().block_steps;
+        let block = |body: &str, x: i32| {
+            json!({
+                "body": body, "kind": "hex8", "divisions": [1,1,1],
+                "corners": [[x,0,0],[x+5,0,0],[x+5,10,0],[x,10,0],[x,0,10],[x+5,0,10],[x+5,10,10],[x,10,10]]
+            })
+        };
+        s.execute("geometry.open", &json!({"path": path})).unwrap();
+        s.execute("geometry.datum", &json!({"name": "X", "by": {"type": "offset", "plane": "yz", "offset": 5}})).unwrap();
+        let cut = json!({"name": "P", "datum": "X"});
+        s.execute("geometry.partition", &cut).unwrap();
+        s.execute("mesh.block", &block("Other", 20)).unwrap();
+        s.execute("mesh.block", &block("Base/a", 0)).unwrap();
+        s.execute("geometry.partition.delete", &json!({"name": "P"})).unwrap();
+        s.execute("geometry.partition", &cut).unwrap();
+        s.execute("mesh.block", &block("Base/a", 0)).unwrap();
+        assert_eq!(steps(&s), [3, 7]);
+        s.execute("edit.undo", &json!({"count": 3})).unwrap();
+        assert_eq!(steps(&s), [3, 4]);
+        s.execute("edit.redo", &json!({"count": 3})).unwrap();
+        assert_eq!(steps(&s), [3, 7]);
+
+        // A whole-body block left on a design that is already cut is stale.
+        s.execute("mesh.block", &block("Base", 30)).unwrap();
+        let reply = s.execute("mesh.clear", &json!({})).unwrap();
+        assert_eq!(reply["replaced"][0]["body"], "Base");
+        s.execute("mesh.block", &block("Base", 30)).unwrap();
+        assert_eq!(steps(&s), [3, 7, 10]);
+        let file = dir.path().join("blocks.fc");
+        s.execute("file.save_as", &json!({"path": file})).unwrap();
+        s.execute("file.open", &json!({"path": file})).unwrap();
+        assert_eq!(steps(&s), [3, 7, 10]);
+    }
+
+    #[test]
     fn mesh_stage_forgets_blocks_before_a_new_model_but_not_a_kept_model() {
         let (_dir, path) = crate::tests::sample_design_file(&fieldcraft_geometry::sample::Plate::default());
         let mut s = Session::default();
@@ -409,6 +458,9 @@ mod tests {
         s.execute("mesh.plan.apply", &json!({"plan": "Fine"})).unwrap();
         assert!(mesh(&s).block_steps.is_empty());
         s.execute("mesh.plan.delete", &json!({"name": "Fine"})).unwrap();
+        assert!(mesh(&s).block_steps.is_empty());
+        // A file saved before replacements were recorded can only warn about the missing plan.
+        s.mesh_replacements = Default::default();
         let stage = mesh(&s);
         assert_eq!(stage.status, Done);
         assert_eq!(stage.block_steps, [1]);

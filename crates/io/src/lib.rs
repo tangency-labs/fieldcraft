@@ -488,6 +488,8 @@ pub struct ModelFile {
     pub model: Model,
     pub geometry: Geometry,
     pub journal: Vec<JournalEntry>,
+    /// Bodies whose meshes were removed, keyed by zero-based journal index.
+    pub mesh_replacements: BTreeMap<usize, Vec<String>>,
     pub journal_header: JournalHeader,
     pub view: View,
     /// What migrating an older file changed in what it means (empty for a current file, and
@@ -519,6 +521,8 @@ struct Manifest {
     view: View,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     run: Run,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    mesh_replacements: BTreeMap<usize, Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     external_view: Option<Value>,
     parts: BTreeMap<String, Part>,
@@ -528,6 +532,8 @@ struct Manifest {
 /// when there is some.
 #[derive(Debug, Clone, Default)]
 pub struct Extras<'a> {
+    /// Bodies whose meshes were removed by each journal step.
+    pub mesh_replacements: BTreeMap<usize, Vec<String>>,
     /// Solved results to keep (packed under `results/`), by step name.
     pub results: Vec<(&'a str, results::StoredRef<'a>)>,
     /// Imported result series to embed.
@@ -712,6 +718,7 @@ fn write_with_text_cap(
         geometry,
         view: view.clone(),
         run: extras.run.clone(),
+        mesh_replacements: extras.mesh_replacements.clone(),
         external_view: extras.external_view.clone(),
         parts: listed,
     };
@@ -953,6 +960,7 @@ pub fn read_versioned(bytes: &[u8]) -> Result<(ModelFile, u32)> {
             external_view: manifest.external_view,
             embedded,
             run: manifest.run,
+            mesh_replacements: manifest.mesh_replacements,
         },
         format,
     ))

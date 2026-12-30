@@ -110,6 +110,7 @@ fn every_legacy_fixture_saves_as_format_7_with_its_results() {
         for (name, bytes) in fixture_files(encoding) {
             let file = read(&bytes).unwrap_or_else(|e| panic!("{encoding}/{name}: {e}"));
             let extras = Extras {
+                mesh_replacements: file.mesh_replacements.clone(),
                 results: file.results.iter().map(|s| (s.result.step(), StoredRef { definition: s.definition, result: s.result.as_ref() })).collect(),
                 external: file.external.as_ref(),
                 external_view: file.external_view.clone(),

@@ -310,6 +310,7 @@ impl Session {
             _ => None,
         };
         let extras = fieldcraft_io::Extras {
+            mesh_replacements: self.mesh_replacements.as_ref().clone(),
             results: if keep.results { self.stored_results() } else { Vec::new() },
             external,
             external_view,
@@ -463,6 +464,7 @@ impl Session {
             surfaces,
             sources: sources.clone(),
             journal: file.journal.clone(),
+            mesh_replacements: Arc::new(file.mesh_replacements),
             journal_header: file.journal_header,
             revision: next_revision(),
             saved_view: file.view.clone(),

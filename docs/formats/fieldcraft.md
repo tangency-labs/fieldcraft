@@ -29,6 +29,11 @@ add `*.fc diff=fieldcraft` (and `*.fieldcraft diff=fieldcraft`) to `.gitattribut
 `git config diff.fieldcraft.textconv "unzip -p"`; the definition and the journal show line by
 line, the mesh part as binary.
 
+The optional manifest field `mesh_replacements` maps zero-based journal indices to the names of
+bodies whose meshes those steps removed. The Mesh stage uses these names to skip superseded
+blocks when a later step reuses a body name. This preserves the original command parameters
+when a partition changes or `mesh.clear` selects stale cells implicitly.
+
 ## Geometry
 
 ```json

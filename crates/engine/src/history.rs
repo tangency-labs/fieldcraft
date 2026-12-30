@@ -16,7 +16,7 @@
 //! exceeded, the oldest undo steps go first, then the redo steps farthest from the current state.
 //! Designs and surfaces are shared ([`Arc`]), so a step only pays for those it alone keeps alive.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use fieldcraft_geometry::Design;
@@ -47,6 +47,7 @@ const DESIGN_BYTES: usize = 16 << 20;
 #[derive(Debug, Clone, Default)]
 pub(crate) struct State {
     model: Model,
+    mesh_replacements: Arc<BTreeMap<usize, Vec<String>>>,
     design: Option<Arc<Design>>,
     surfaces: Vec<Arc<TaggedSurface>>,
     sources: fieldcraft_io::Geometry,
@@ -350,6 +351,7 @@ impl Session {
     pub(crate) fn snapshot(&self) -> State {
         State {
             model: self.model.clone(),
+            mesh_replacements: self.mesh_replacements.clone(),
             design: self.design.clone(),
             surfaces: self.surfaces.clone(),
             sources: self.sources.clone(),
@@ -391,6 +393,7 @@ impl Session {
     pub(crate) fn restore(&mut self, state: State) -> State {
         State {
             model: std::mem::replace(&mut self.model, state.model),
+            mesh_replacements: std::mem::replace(&mut self.mesh_replacements, state.mesh_replacements),
             design: std::mem::replace(&mut self.design, state.design),
             surfaces: std::mem::replace(&mut self.surfaces, state.surfaces),
             sources: std::mem::replace(&mut self.sources, state.sources),
@@ -489,6 +492,7 @@ impl Session {
             (before.external_generation != self.external_generation || before.external_view != self.external_view).then(|| before.external_state());
         let pre_state = State {
             model: std::mem::take(&mut before.model),
+            mesh_replacements: std::mem::take(&mut before.mesh_replacements),
             design: before.design.take(),
             surfaces: std::mem::take(&mut before.surfaces),
             sources: std::mem::take(&mut before.sources),
