@@ -519,6 +519,7 @@ fn heat_result() -> fieldcraft_solver::HeatResult {
         warnings: vec!["a note".into()],
         table_ranges: Vec::new(),
         history: None,
+        iterative: None,
     }
 }
 
@@ -688,6 +689,7 @@ fn results_round_trip_and_hostile_results_are_refused() {
         stats: Default::default(),
         warnings: Vec::new(),
         table_ranges: Vec::new(),
+        iterative: None,
         temperature: None,
         nonlinear: None,
         contacts: Vec::new(),

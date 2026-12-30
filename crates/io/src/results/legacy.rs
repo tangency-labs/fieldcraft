@@ -235,6 +235,7 @@ impl Static {
             stats,
             warnings,
             table_ranges: Vec::new(),
+            iterative: None,
             temperature,
             nonlinear,
             contacts,

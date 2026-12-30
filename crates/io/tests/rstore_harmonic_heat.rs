@@ -102,6 +102,7 @@ fn heat() -> HeatResult {
         warnings: vec!["heat warning".into()],
         table_ranges: Vec::new(),
         history: None,
+        iterative: None,
     }
 }
 
@@ -122,6 +123,7 @@ fn heat_transient() -> HeatResult {
         warnings: Vec::new(),
         table_ranges: Vec::new(),
         history: None,
+        iterative: None,
     }
 }
 

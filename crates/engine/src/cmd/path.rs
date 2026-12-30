@@ -465,6 +465,7 @@ mod tests {
             warnings: vec![],
             table_ranges: vec![],
             history: None,
+            iterative: None,
         };
         s.store_result(StepResult::Implicit(fieldcraft_solver::StepResult::Heat(heat)));
         p["frame"] = json!(0);

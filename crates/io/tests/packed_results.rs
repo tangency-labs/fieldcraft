@@ -32,6 +32,7 @@ fn static_result(step: &str) -> Solved {
         stats: Stats { dofs: 9, equations: 8, factor_entries: 20, lanczos_vectors: 0 },
         warnings: Vec::new(),
         table_ranges: Vec::new(),
+        iterative: None,
         temperature: None,
         nonlinear: None,
         contacts: Vec::new(),

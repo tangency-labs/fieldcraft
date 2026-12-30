@@ -11,8 +11,9 @@ use fieldcraft_model::units::Quantity;
 use fieldcraft_model::{BoxFace, DisplaySystem, Model, Procedure, SectionKind};
 use fieldcraft_parallel as parallel;
 use fieldcraft_solver::{
-    FrequencyOptions, HarmonicOptions, Limits, Location, MassKind, StaticResult, StepResult as ImplicitResult, solve_buckle, solve_cavity,
-    solve_frequency, solve_harmonic, solve_heat, solve_magnetostatic, solve_nonlinear_chain, solve_static,
+    FrequencyOptions, HarmonicOptions, HeatOptions, IterativeOptions, Limits, LinearSolver, Location, MassKind, PreconditionerKind, StaticOptions,
+    StaticResult, StepResult as ImplicitResult, solve_buckle, solve_cavity, solve_frequency, solve_harmonic, solve_heat_with, solve_magnetostatic,
+    solve_nonlinear_chain, solve_static_with,
 };
 use serde_json::{Value, json};
 
@@ -34,7 +35,7 @@ pub const RUN: CommandSpec = CommandSpec {
 pub const STATIC: CommandSpec = CommandSpec {
     id: "solve.static",
     label: "Solve Static Step",
-    params: r#"{"step": "Load", "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — solves a linear static or coupled temperature–displacement step (the only one when `step` is left out) and keeps the result in the session; `max_dofs` may only be lowered; `max_factor_entries` defaults to 400000000 and may be deliberately raised up to 2000000000, or up to one entry per 16 bytes of the machine's physical memory where that is more (8 bytes per factor value, so the values take at most half the memory; indices and workspace are additional); `threads` (1 to 256, by default the session's: `FIELDCRAFT_THREADS` or the cores) changes only the time, never the result"#,
+    params: r#"{"step": "Load", "solver": "direct|iterative", "preconditioner": "block_jacobi", "tolerance": 1e-10, "max_solver_iterations": 10000, "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — solves a linear static or coupled temperature–displacement step (the only one when `step` is left out) and keeps the result in the session; `solver` defaults to `"direct"` (sparse Cholesky), or `"iterative"` for deterministic preconditioned conjugate gradient (PCG) with nodal `"block_jacobi"` preconditioning and true relative residual verification (`tolerance` 1e-14 to 1e-3, default 1e-10; `max_solver_iterations` 1 to 1000000, default 10000; `"auto"` and `"amg"` are not supported yet); `max_dofs` may only be lowered; `max_factor_entries` defaults to 400000000 and may be deliberately raised up to 2000000000, or up to one entry per 16 bytes of the machine's physical memory where that is more (8 bytes per factor value, so the values take at most half the memory; indices and workspace are additional); `threads` (1 to 256, by default the session's: `FIELDCRAFT_THREADS` or the cores) changes only the time, never the result"#,
     form: Some(super::forms::SOLVE_STATIC),
     kind: CommandKind::Model,
     requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
@@ -54,7 +55,7 @@ pub const NONLINEAR: CommandSpec = CommandSpec {
 pub const HEAT: CommandSpec = CommandSpec {
     id: "solve.heat",
     label: "Solve Heat Transfer Step",
-    params: r#"{"step": "Heat", "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — steady or transient heat conduction of a heat transfer step (the only one when `step` is left out): temperatures, heat flux and the heat flow at prescribed temperatures, kept in the session; a transient step also replies the `lowest_temperature` and `highest_temperature` over every increment ({node, value, time, increment, frame}; `frame` is null when that increment was not saved) and the `temperature_bounds` its initial, prescribed, sink and ambient temperatures set (`lower` null when a source or flux takes heat out, `upper` null when one puts heat in), with a warning when the temperatures passed them; `max_dofs` may only be lowered; `max_factor_entries` and `threads` as for solve.static"#,
+    params: r#"{"step": "Heat", "solver": "direct|iterative", "preconditioner": "block_jacobi", "tolerance": 1e-10, "max_solver_iterations": 10000, "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — steady or transient heat conduction of a heat transfer step (the only one when `step` is left out): temperatures, heat flux and the heat flow at prescribed temperatures, kept in the session; a transient step also replies the `lowest_temperature` and `highest_temperature` over every increment ({node, value, time, increment, frame}; `frame` is null when that increment was not saved) and the `temperature_bounds` its initial, prescribed, sink and ambient temperatures set (`lower` null when a source or flux takes heat out, `upper` null when one puts heat in), with a warning when the temperatures passed them; `max_dofs` may only be lowered; `solver`, `preconditioner`, `tolerance`, `max_solver_iterations`, `max_factor_entries` and `threads` as for solve.static (`solver` defaults to `"direct"`, `"iterative"` uses PCG with `"block_jacobi"`, `tolerance` 1e-14 to 1e-3 default 1e-10, `max_solver_iterations` 1 to 1000000 default 10000; `"auto"` and `"amg"` are not supported yet)"#,
     form: Some(super::forms::SOLVE_STATIC),
     kind: CommandKind::Model,
     requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
@@ -85,7 +86,7 @@ pub const MAGNETOSTATIC: CommandSpec = CommandSpec {
     id: "solve.magnetostatic",
     label: "Solve Magnetostatic Step",
     params: r#"{"step": "Motor", "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — linear 2D magnetostatics of a magnetostatic step (the only one when `step` is left out): nodal A_z, B and Maxwell-stress force and torque per unit depth on named element sets, kept in the session; `max_dofs` may only be lowered; `max_factor_entries` and `threads` as for solve.static"#,
-    form: Some(super::forms::SOLVE_STATIC),
+    form: Some(super::forms::SOLVE_MAGNETOSTATIC),
     kind: CommandKind::Model,
     requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
     run: run_magnetostatic,
@@ -392,14 +393,97 @@ fn smallest(values: impl Iterator<Item = (u32, f64)>) -> Value {
     extreme(values, |v, b| v < b)
 }
 
+/// Parse `"solver"`, `"preconditioner"`, `"tolerance"`, and `"max_solver_iterations"` for
+/// `solve.static` and `solve.heat`.
+fn linear_solver_options(p: &Value) -> Result<(LinearSolver, IterativeOptions)> {
+    let solver = match p.get("solver") {
+        None | Some(Value::Null) => LinearSolver::Direct,
+        Some(v) => match v.as_str() {
+            Some("direct") => LinearSolver::Direct,
+            Some("iterative") => LinearSolver::Iterative,
+            Some("auto") => LinearSolver::Auto,
+            _ => return Err(EngineError::invalid("solver", "must be \"direct\" or \"iterative\"")),
+        },
+    };
+    if solver == LinearSolver::Auto {
+        return Err(EngineError::Solver(fieldcraft_solver::Error::NotSupported(
+            "automatic iterative fallback (`solver: \"auto\"`) is not supported yet; use \"direct\" or \"iterative\"".into(),
+        )));
+    }
+    let has_precond = p.get("preconditioner").is_some_and(|v| !v.is_null());
+    let has_tol = p.get("tolerance").is_some_and(|v| !v.is_null());
+    let has_max_iter = p.get("max_solver_iterations").is_some_and(|v| !v.is_null());
+    if solver == LinearSolver::Direct && (has_precond || has_tol || has_max_iter) {
+        return Err(EngineError::Params(
+            "`preconditioner`, `tolerance` and `max_solver_iterations` apply only when `solver` is \"iterative\"".into(),
+        ));
+    }
+    let preconditioner = match p.get("preconditioner") {
+        None | Some(Value::Null) => PreconditionerKind::BlockJacobi,
+        Some(v) => match v.as_str() {
+            Some("block_jacobi") => PreconditionerKind::BlockJacobi,
+            Some("amg") => PreconditionerKind::Amg,
+            _ => return Err(EngineError::invalid("preconditioner", "must be \"block_jacobi\"")),
+        },
+    };
+    if preconditioner == PreconditionerKind::Amg {
+        return Err(EngineError::Solver(fieldcraft_solver::Error::NotSupported(
+            "algebraic multigrid preconditioner (`preconditioner: \"amg\"`) is not supported yet; use \"block_jacobi\"".into(),
+        )));
+    }
+    let tolerance = match p.get("tolerance") {
+        None | Some(Value::Null) => fieldcraft_solver::pcg::DEFAULT_TOLERANCE,
+        Some(v) => v
+            .as_f64()
+            .filter(|t| t.is_finite() && (fieldcraft_solver::pcg::MIN_TOLERANCE..=fieldcraft_solver::pcg::MAX_TOLERANCE).contains(t))
+            .ok_or_else(|| {
+                EngineError::invalid(
+                    "tolerance",
+                    format!(
+                        "must be a finite number between {:.0e} and {:.0e}",
+                        fieldcraft_solver::pcg::MIN_TOLERANCE,
+                        fieldcraft_solver::pcg::MAX_TOLERANCE
+                    ),
+                )
+            })?,
+    };
+    let max_iterations = match p.get("max_solver_iterations") {
+        None | Some(Value::Null) => fieldcraft_solver::pcg::DEFAULT_MAX_ITERATIONS,
+        Some(v) => whole(v)
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| (1..=fieldcraft_solver::pcg::MAX_ITERATIONS_CAP).contains(n))
+            .ok_or_else(|| {
+                EngineError::param(
+                    "max_solver_iterations",
+                    ProblemKind::NotAWholeNumber { min: 1, max: fieldcraft_solver::pcg::MAX_ITERATIONS_CAP as i64 },
+                )
+            })?,
+    };
+    Ok((solver, IterativeOptions { preconditioner, tolerance, max_iterations }))
+}
+
+fn attach_iterative(summary: &mut Value, iterative: Option<fieldcraft_solver::IterativeStats>) {
+    if let Some(it) = iterative
+        && let Some(obj) = summary.as_object_mut()
+    {
+        obj.insert("preconditioner".into(), json!(it.preconditioner.name()));
+        obj.insert("iterations".into(), json!(it.iterations));
+        obj.insert("residual".into(), json!(it.residual));
+        obj.insert("preconditioner_entries".into(), json!(it.preconditioner_entries));
+    }
+}
+
 fn run_static(s: &mut Session, p: &Value) -> Result<Value> {
     let limits = limits(s, p)?;
     let step = opt::<String>(p, "step")?;
+    let (solver, iterative) = linear_solver_options(p)?;
+    let options = StaticOptions { solver, iterative };
     let model = &s.model;
-    let r = with_threads(threads(s, p)?, || solve_static(model, step.as_deref(), &limits))?;
+    let r = with_threads(threads(s, p)?, || solve_static_with(model, step.as_deref(), &options, &limits))?;
 
-    let summary = json!({
+    let mut summary = json!({
         "step": r.step,
+        "solved_by": if r.iterative.is_some() { "iterative" } else { "direct" },
         "dofs": r.stats.dofs,
         "equations": r.stats.equations,
         "factor_entries": r.stats.factor_entries,
@@ -416,6 +500,7 @@ fn run_static(s: &mut Session, p: &Value) -> Result<Value> {
         "max_temperature": r.temperature.as_ref().map(|t| largest(r.nodes.iter().copied().zip(t.iter().copied()))),
         "warnings": warnings_with(&r.warnings, &r.table_ranges, s.units(), "the step's heat conduction: "),
     });
+    attach_iterative(&mut summary, r.iterative);
     s.store_result(StepResult::Implicit(ImplicitResult::Static(r)));
     Ok(summary)
 }
@@ -505,8 +590,10 @@ fn run_nonlinear(s: &mut Session, p: &Value) -> Result<Value> {
 fn run_heat(s: &mut Session, p: &Value) -> Result<Value> {
     let limits = limits(s, p)?;
     let step = opt::<String>(p, "step")?;
+    let (solver, iterative) = linear_solver_options(p)?;
+    let options = HeatOptions { solver, iterative };
     let model = &s.model;
-    let r = with_threads(threads(s, p)?, || solve_heat(model, step.as_deref(), &limits))?;
+    let r = with_threads(threads(s, p)?, || solve_heat_with(model, step.as_deref(), &options, &limits))?;
     let t = r.temperature();
     let mut warnings = warnings_with(&r.warnings, &r.table_ranges, s.units(), "");
     warnings.extend(r.history.as_ref().and_then(|h| {
@@ -515,8 +602,9 @@ fn run_heat(s: &mut Session, p: &Value) -> Result<Value> {
         h.message(|v| show(Quantity::Temperature, v, "K"), |v| show(Quantity::Time, v, "s"))
     }));
     let reached = |e: &fieldcraft_solver::heat::HeatExtreme| json!({"node": e.node, "value": e.value, "time": e.time, "increment": e.increment, "frame": e.frame});
-    let summary = json!({
+    let mut summary = json!({
         "step": r.step,
+        "solved_by": if r.iterative.is_some() { "iterative" } else { "direct" },
         "dofs": r.stats.dofs,
         "equations": r.stats.equations,
         "factor_entries": r.stats.factor_entries,
@@ -532,6 +620,7 @@ fn run_heat(s: &mut Session, p: &Value) -> Result<Value> {
         "heat_flows": crate::results::heat_flows(&r, crate::units::si()),
         "warnings": warnings,
     });
+    attach_iterative(&mut summary, r.iterative);
     s.store_result(StepResult::Implicit(ImplicitResult::Heat(r)));
     Ok(summary)
 }
@@ -6262,5 +6351,111 @@ pub(crate) mod tests {
                 Ok(reply) => panic!("{id} {p} was accepted: {reply}"),
             }
         }
+    }
+
+    #[test]
+    fn solve_static_and_heat_iterative_match_direct_and_report_diagnostics() {
+        let mut s = Session::default();
+        cantilever(&mut s);
+        s.run_script(&json!([
+            {"command": "model.material.edit", "params": {"name": "Mat", "elastic": {"type": "isotropic", "young": 1000, "poisson": 0}, "density": 1, "thermal": {"conductivity": 2}}},
+            {"command": "model.boundary_condition.create", "params": {"name": "cold", "type": "temperature", "target": {"set": "root"}, "value": 0}},
+            {"command": "model.boundary_condition.create", "params": {"name": "hot", "type": "temperature", "target": {"set": "tip"}, "value": 100}},
+            {"command": "model.step.create", "params": {"name": "Heat", "procedure": {"type": "heat_transfer"}, "boundary_conditions": ["cold", "hot"]}},
+        ]))
+        .unwrap();
+
+        // Linear static: direct default vs opt-in iterative PCG.
+        let s_dir = s.execute("solve.static", &json!({"step": "Bend"})).unwrap();
+        assert_eq!(s_dir["solved_by"], "direct");
+        assert!(s_dir["factor_entries"].as_u64().unwrap() > 0);
+        assert!(s_dir.get("iterations").is_none());
+
+        let s_it = s.execute("solve.static", &json!({"step": "Bend", "solver": "iterative"})).unwrap();
+        assert_eq!(s_it["solved_by"], "iterative");
+        assert_eq!(s_it["preconditioner"], "block_jacobi");
+        assert_eq!(s_it["factor_entries"], 0);
+        assert!(s_it["iterations"].as_u64().unwrap() > 0);
+        assert!(s_it["residual"].as_f64().unwrap() <= fieldcraft_solver::pcg::DEFAULT_TOLERANCE);
+        assert!(s_it["preconditioner_entries"].as_u64().unwrap() > 0);
+        let u_dir = s_dir["max_displacement"]["value"].as_f64().unwrap();
+        let u_it = s_it["max_displacement"]["value"].as_f64().unwrap();
+        assert!((u_it - u_dir).abs() <= 1e-7 * u_dir.abs().max(1.0), "u_it={u_it} vs u_dir={u_dir}");
+        for k in 0..3 {
+            let r_dir = s_dir["reaction_total"][k].as_f64().unwrap();
+            let r_it = s_it["reaction_total"][k].as_f64().unwrap();
+            assert!((r_it - r_dir).abs() <= 1e-7, "reaction[{k}]: {r_it} vs {r_dir}");
+        }
+
+        // Heat transfer: direct default vs opt-in iterative PCG.
+        let h_dir = s.execute("solve.heat", &json!({"step": "Heat"})).unwrap();
+        assert_eq!(h_dir["solved_by"], "direct");
+        assert!(h_dir["factor_entries"].as_u64().unwrap() > 0);
+        assert!(h_dir.get("iterations").is_none());
+
+        let h_it = s
+            .execute(
+                "solve.heat",
+                &json!({"step": "Heat", "solver": "iterative", "preconditioner": "block_jacobi", "tolerance": 1e-10, "max_solver_iterations": 5000}),
+            )
+            .unwrap();
+        assert_eq!(h_it["solved_by"], "iterative");
+        assert_eq!(h_it["preconditioner"], "block_jacobi");
+        assert_eq!(h_it["factor_entries"], 0);
+        assert!(h_it["iterations"].as_u64().unwrap() > 0);
+        assert!(h_it["residual"].as_f64().unwrap() <= 1e-10);
+        assert!(h_it["preconditioner_entries"].as_u64().unwrap() > 0);
+        let q_dir = h_dir["heat_supplied"].as_f64().unwrap();
+        let q_it = h_it["heat_supplied"].as_f64().unwrap();
+        assert!((q_it - q_dir).abs() <= 1e-7 * q_dir.abs().max(1.0), "q_it={q_it} vs q_dir={q_dir}");
+    }
+
+    #[test]
+    fn iterative_solver_refuses_deferred_and_hostile_params() {
+        let mut s = Session::default();
+        cantilever(&mut s);
+        s.run_script(&json!([
+            {"command": "model.material.edit", "params": {"name": "Mat", "elastic": {"type": "isotropic", "young": 1000, "poisson": 0}, "density": 1, "thermal": {"conductivity": 2}}},
+            {"command": "model.boundary_condition.create", "params": {"name": "cold", "type": "temperature", "target": {"set": "root"}, "value": 0}},
+            {"command": "model.boundary_condition.create", "params": {"name": "hot", "type": "temperature", "target": {"set": "tip"}, "value": 100}},
+            {"command": "model.step.create", "params": {"name": "Heat", "procedure": {"type": "heat_transfer"}, "boundary_conditions": ["cold", "hot"]}},
+        ]))
+        .unwrap();
+        s.execute("solve.static", &json!({"step": "Bend"})).unwrap();
+        let before = s.model.clone();
+        let results = s.solved_steps().count();
+
+        // Deferred options refused cleanly by name.
+        for (cmd, step) in [("solve.static", "Bend"), ("solve.heat", "Heat")] {
+            let e_auto = s.execute(cmd, &json!({"step": step, "solver": "auto"})).unwrap_err().to_string();
+            assert!(e_auto.contains("auto") && e_auto.contains("not supported yet"), "{cmd}: {e_auto}");
+            let e_amg = s.execute(cmd, &json!({"step": step, "solver": "iterative", "preconditioner": "amg"})).unwrap_err().to_string();
+            assert!(e_amg.contains("amg") && e_amg.contains("not supported yet"), "{cmd}: {e_amg}");
+        }
+
+        // Iterative-only params refused on direct, and hostile parameter values refused cleanly.
+        for bad in [
+            json!({"step": "Bend", "preconditioner": "block_jacobi"}),
+            json!({"step": "Bend", "tolerance": 1e-10}),
+            json!({"step": "Bend", "max_solver_iterations": 100}),
+            json!({"step": "Bend", "solver": "direct", "tolerance": 1e-10}),
+            json!({"step": "Bend", "solver": "bogus"}),
+            json!({"step": "Bend", "solver": "iterative", "preconditioner": "jacobi"}),
+            json!({"step": "Bend", "solver": "iterative", "tolerance": 0.0}),
+            json!({"step": "Bend", "solver": "iterative", "tolerance": 0.5}),
+            json!({"step": "Bend", "solver": "iterative", "max_solver_iterations": 0}),
+            json!({"step": "Bend", "solver": "iterative", "max_solver_iterations": -5}),
+            json!({"step": "Bend", "solver": "iterative", "max_solver_iterations": 2_000_000}),
+            json!({"step": "Bend", "solver": "iterative", "max_solver_iterations": 1}),
+        ] {
+            assert!(s.execute("solve.static", &bad).is_err(), "expected refusal for {bad}");
+        }
+        assert_eq!(s.model, before);
+        assert_eq!(s.solved_steps().count(), results);
+
+        // Magnetostatic does not accept iterative solver parameters.
+        let mut ms = Session::default();
+        magnetostatic_plate(&mut ms);
+        assert!(ms.execute("solve.magnetostatic", &json!({"solver": "iterative"})).is_err());
     }
 }

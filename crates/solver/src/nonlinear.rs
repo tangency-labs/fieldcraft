@@ -2440,6 +2440,7 @@ fn finish(
         stats: Stats { dofs: mesh.dofs(), equations: red.neq(), factor_entries, lanczos_vectors: 0 },
         warnings,
         table_ranges: Vec::new(),
+        iterative: None,
         temperature: None,
         nonlinear: Some(history),
         contacts,

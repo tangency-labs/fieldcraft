@@ -7,6 +7,7 @@
 use fieldcraft_fem::heat::PointFlux;
 use fieldcraft_solver::analysis::Stats;
 use fieldcraft_solver::heat::{ElementFlux, HeatResult, LoadFlow};
+use fieldcraft_solver::pcg::IterativeStats;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -34,6 +35,9 @@ const LOADS: &str = "loads";
 struct Head {
     step: String,
     stats: Stats,
+    /// Iterative PCG diagnostics when solved with `solver: "iterative"`; absent for direct solves and older files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    iterative: Option<IterativeStats>,
 }
 
 /// Checks the result, then writes it.
@@ -64,7 +68,7 @@ pub(super) fn write_unchecked<S: WriteStore + ?Sized>(
     write_summary(store, w, "applied_total", &[r.applied_total])?;
     write_summary(store, w, "reaction_total", &[r.reaction_total])?;
     write_loads(store, w, &r.loads)?;
-    let head = Head { step: r.step.clone(), stats: r.stats.clone() };
+    let head = Head { step: r.step.clone(), stats: r.stats.clone(), iterative: r.iterative };
     Ok((head_value(&head, "the heat head")?, frames))
 }
 
@@ -93,6 +97,7 @@ pub fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<HeatResult> 
         warnings: r.strings("warnings")?,
         table_ranges: Vec::new(),
         history: None,
+        iterative: head.iterative,
     })
 }
 
