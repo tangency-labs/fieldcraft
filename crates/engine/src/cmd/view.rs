@@ -165,7 +165,7 @@ fn section(s: &mut Session, p: &Value) -> Result<Value> {
         };
         let flip = o.get("flip").and_then(Value::as_bool).unwrap_or(false);
         let unit = [Vec3::X, Vec3::Y, Vec3::Z].get(axis).copied().unwrap_or(Vec3::Z);
-        let bounds = crate::view::section_bounds(&crate::view::display(s).0);
+        let bounds = crate::view::session_section_bounds(s);
         crate::view::axis_section(bounds, unit, at, flip)
     } else {
         let (Some(origin), Some(normal)) = (triple("origin")?, triple("normal")?) else {
