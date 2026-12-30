@@ -661,7 +661,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Plasticity",
         Materials,
         "Materials",
-        "Von Mises plasticity: bilinear, hardening table or Johnson–Cook; Norton creep over a step's duration",
+        "Von Mises plasticity: bilinear, hardening table or Johnson–Cook; Norton, hyperbolic sine or Anand creep over a step's duration",
         &["model.material.creep"],
     ),
     ready(

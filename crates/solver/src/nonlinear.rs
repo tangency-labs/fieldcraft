@@ -780,19 +780,25 @@ impl Problem<'_> {
 
     /// The temperatures of element `e` at load factor λ, interpolating from the predecessor's
     /// end temperatures (the reference temperature without one) to the step's field (J2
-    /// Johnson–Cook softening and thermal strain): the material's expansion and reference
-    /// temperature, or no expansion from the Johnson–Cook room temperature; `None` without a
+    /// Johnson–Cook softening, creep laws with an activation temperature and thermal strain): the
+    /// material's expansion and reference temperature, or no expansion from the Johnson–Cook room
+    /// temperature or the creep law's; `None` without a
     /// field (or predecessor temperatures) or for a material neither affects.
     fn temperature(&self, e: usize, lambda: f64) -> Option<Temperature> {
         if self.field.is_none() && self.prev_temps.is_none() {
             return None;
         }
         let el = self.mesh.elements.get(e)?;
-        let softens = el.plastic.as_ref().is_some_and(|j2| j2.is_temperature_dependent());
-        let (alpha, reference) = match el.expansion {
-            Some(x) => x,
-            None if softens => ([0.0; 3], el.plastic.as_ref().map_or(0.0, |j2| j2.initial_temperature())),
-            None => return None,
+        // The temperature the constants hold at, of a law that depends on it.
+        let own = match (&el.plastic, &el.creep) {
+            (Some(j2), _) => j2.is_temperature_dependent().then(|| j2.initial_temperature()),
+            (None, Some(law)) => law.temperature(),
+            (None, None) => None,
+        };
+        let (alpha, reference) = match (el.expansion, own) {
+            (Some(x), _) => x,
+            (None, Some(t)) => ([0.0; 3], t),
+            (None, None) => return None,
         };
         let nodal: Vec<f64> = el
             .nodes
@@ -806,7 +812,7 @@ impl Problem<'_> {
                 (1.0 - lambda) * start + lambda * end
             })
             .collect();
-        (softens || nodal.iter().any(|t| *t != reference)).then_some(Temperature { alpha, reference, nodal })
+        (own.is_some() || nodal.iter().any(|t| *t != reference)).then_some(Temperature { alpha, reference, nodal })
     }
 
     /// End-of-step nodal temperature representation `(weight_of_t_ref, offset)` at final `lambda`.
@@ -1713,7 +1719,7 @@ fn creep(model: &Model, step: &Step, settings: &NonlinearStatic, warnings: &mut 
                 "creep (material `{name}`) with nonlinear geometry (step `{}`): the creep law is integrated at small strain; set nonlinear_geometry to false",
                 step.name
             )));
-        } else if heated {
+        } else if heated && model.material(name).and_then(|m| m.creep).is_some_and(|c| !c.follows_temperature()) {
             warnings.push(format!("material `{name}`: its creep constants do not follow the temperatures of step `{}`", step.name));
         }
     }

@@ -44,7 +44,7 @@
 //!   Lagrangian logarithmic-strain return (finite kinematic hardening), or the
 //!   additive radial return (small strain, [`MaterialModel::small_strain`]); decoupled too, the
 //!   return deviatoric and the Hencky volume K/2 (ln J)².
-//! - **Creep** ([`crate::creep`]): Norton's law with the von Mises flow rule, by backward Euler over
+//! - **Creep** ([`crate::creep`]): Norton's, Garofalo's or Anand's law with the von Mises flow rule, by backward Euler over
 //!   the time increment the solver sets ([`MaterialModel::set_time_increment`]); small strain only.
 
 use std::sync::Arc;
@@ -90,7 +90,7 @@ pub enum MaterialModel {
     },
     /// Von Mises plasticity (shared: one per material, whatever the element count).
     Plastic(Arc<J2>),
-    /// Elastic with secondary creep over the time increment `dt` (0: elastic, the creep strain
+    /// Elastic with creep over the time increment `dt` (0: elastic, the creep strain
     /// stays), at small strain.
     Creep {
         law: Arc<Creep>,
@@ -307,7 +307,7 @@ impl MaterialModel {
         updated.iter_mut().zip(committed).for_each(|(u, c)| *u = *c);
         match self {
             MaterialModel::Plastic(j2) => elastoplastic::small(j2, strain, temperature, committed, updated, bulk),
-            MaterialModel::Creep { law, dt } => law.small(*dt, strain, committed, updated, bulk),
+            MaterialModel::Creep { law, dt } => law.small(*dt, strain, temperature, committed, updated, bulk),
             MaterialModel::StVenantKirchhoff(d) if bulk => Ok(Response { stress: stress(d, strain), tangent: **d }),
             _ => Err(Error::NotSupported(format!("the {} material at small strain{}", self.name(), if bulk { "" } else { " in mixed elements" }))),
         }

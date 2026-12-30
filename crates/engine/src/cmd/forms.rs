@@ -213,6 +213,13 @@ const PLASTIC: Field = variants(
     ],
 ).help("Permanent deformation once the stress passes the yield stress: bilinear, a table of points, or Johnson–Cook.");
 
+const ACTIVATION_TEMPERATURE: Field = positive("activation_temperature", "Activation temperature Q/R", D::TemperatureDifference)
+    .help("The activation energy over the gas constant 8.314 J/(mol K). 0 is a rate that does not depend on the temperature.")
+    .req();
+const CREEP_TEMPERATURE: Field = num("temperature", "Temperature", D::Temperature)
+    .help("The temperature of the material in a step that gives none; a step's own temperatures take its place.")
+    .req();
+
 const CREEP: Field = variants(
     "creep",
     "Creep",
@@ -230,9 +237,52 @@ const CREEP: Field = variants(
                 .help("1 is linear (diffusion) creep; metals in dislocation creep are often 3 to 8.")
                 .req(),
         ],
+    ),
+    variant(
+        "hyperbolic_sine",
+        "Hyperbolic sine (Garofalo)",
+        &[
+            above_zero("reference_stress", "Reference stress σ₀", D::Stress)
+                .help("Where the power law breaks down: well below it the rate grows as σⁿ, above it exponentially. It is 1/α in the form sinh(α σ)ⁿ.")
+                .req(),
+            positive("rate", "Rate factor A", D::StrainRate).help("The factor in front of the Arrhenius term e^(−Q/(R T)).").req(),
+            range("exponent", "Stress exponent n", D::None, 1.0, fieldcraft_model::Creep::MAX_EXPONENT)
+                .help("The exponent of the hyperbolic sine.")
+                .req(),
+            ACTIVATION_TEMPERATURE,
+            CREEP_TEMPERATURE,
+        ],
+    ),
+    variant(
+        "anand",
+        "Anand viscoplasticity",
+        &[
+            above_zero("initial_resistance", "Initial resistance s₀", D::Stress)
+                .help("The deformation resistance s before any flow. The rate depends on ξ σ/s.")
+                .req(),
+            positive("rate", "Rate factor A", D::StrainRate).help("The factor in front of the Arrhenius term e^(−Q/(R T)).").req(),
+            ACTIVATION_TEMPERATURE,
+            above_zero("stress_multiplier", "Stress multiplier ξ", D::None).help("Multiplies the stress in the hyperbolic sine.").req(),
+            range("rate_sensitivity", "Rate sensitivity m", D::None, 1.0 / fieldcraft_model::Creep::MAX_EXPONENT, 1.0)
+                .help("The rate is sinh(ξ σ/s) to the power 1/m.")
+                .req(),
+            positive("hardening_modulus", "Hardening modulus h₀", D::Stress)
+                .help("How fast the resistance moves towards its saturation, per unit of creep strain. 0 keeps it at s₀.")
+                .req(),
+            above_zero("saturation_resistance", "Saturation resistance ŝ", D::Stress)
+                .help("The resistance saturates at ŝ (ε̇ e^(Q/(R T))/A)ⁿ.")
+                .req(),
+            range("saturation_exponent", "Saturation exponent n", D::None, 0.0, 1.0)
+                .help("How the saturation resistance grows with the rate; n times a must be below 1.")
+                .req(),
+            range("hardening_exponent", "Hardening exponent a", D::None, 1.0, fieldcraft_model::Creep::MAX_HARDENING_EXPONENT)
+                .help("The hardening rate is h₀ (1 − s/s*) to the power a.")
+                .req(),
+            CREEP_TEMPERATURE,
+        ],
     )],
 )
-.help("Flow under a held load or displacement in a nonlinear static step with a duration, at small strain: the rate is ε̇₀ (σ/σ₀)ⁿ. Your own data, at one temperature: FieldCraft ships none.");
+.help("Flow under a held load or displacement in a nonlinear static step with a duration, at small strain. Your own data: FieldCraft ships none. Norton's law holds at one temperature; the other two follow the step's.");
 
 const DAMAGE: Field = variants(
     "damage",

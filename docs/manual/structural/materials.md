@@ -107,10 +107,37 @@ Plasticity needs isotropic elastic constants and cannot be combined with a hyper
 | `reference_rate` | ε̇₀ ≥ 0, a strain rate (1/s in SI) | — | the creep strain rate at σ₀; 0 is no creep |
 | `exponent` | n, 1 to 100 | — | the stress exponent |
 
-A law published as ε̇ = A σⁿ is entered by choosing any σ₀ and giving ε̇₀ = A σ₀ⁿ, with σ₀ and ε̇₀ in stress and time units consistent with A: A's units hold the stress and time powers
-(MPa⁻ⁿ s⁻¹ for the exponent n; here n = 1, so MPa⁻¹ s⁻¹), so σ₀ is in MPa and ε̇₀ in 1/s. With A = 10⁻⁷ MPa⁻¹ s⁻¹ and n = 1, σ₀ = 100 MPa has ε̇₀ = 10⁻⁵ 1/s. A rate per
-hour is divided by 3600. The constants hold at one temperature and are the user's: the material library
-has none. Creep needs isotropic elastic constants and cannot be combined with plasticity or a
+Two more laws follow the temperature T of the step through A′ = A e^(−Q/(R T)):
+
+| `type` `hyperbolic_sine` | Value | Meaning |
+|---|---|---|
+| `reference_stress` | σ₀ > 0, a stress | Garofalo's law ε̇ = A′ sinh(σ/σ₀)ⁿ: a power law well below σ₀, exponential above it; 1/α where the law is published with sinh(α σ) |
+| `rate` | A ≥ 0, a strain rate | the rate factor; 0 is no creep |
+| `exponent` | n, 1 to 100 | the exponent of the hyperbolic sine |
+| `activation_temperature` | Q/R ≥ 0, a temperature difference | the activation energy over the gas constant, 8.314 J/(mol K); 0 is a rate that does not depend on T |
+| `temperature` | T > 0, a temperature | T in a step without temperatures |
+
+| `type` `anand` | Value | Meaning |
+|---|---|---|
+| `initial_resistance` | s₀ > 0, a stress | the deformation resistance s before any flow, in ε̇ = A′ sinh(ξ σ/s)^(1/m) |
+| `rate`, `activation_temperature`, `temperature` | as above | A, Q/R and T |
+| `stress_multiplier` | ξ > 0 | multiplies the stress |
+| `rate_sensitivity` | m, 0.01 to 1 | the strain rate sensitivity |
+| `hardening_modulus` | h₀ ≥ 0, a stress | in ds/dt = h₀ sign(1 − s/s*) \|1 − s/s*\|ᵃ ε̇; 0 keeps s at s₀ |
+| `saturation_resistance` | ŝ > 0, a stress | in the saturation resistance s* = ŝ (ε̇/A′)ⁿ |
+| `saturation_exponent` | n ≥ 0, n a < 1 | the strain rate sensitivity of s* |
+| `hardening_exponent` | a, 1 to 10 | the exponent of the hardening |
+
+All of these are required. Anand's law has no yield stress: every stress flows, and the
+resistance hardens (s < s*) or recovers (s > s*) as it does. Constants published for a tensile
+test in shear stress, or with a temperature-dependent s₀ or h₀, have to be brought to this form
+first.
+
+A law published as ε̇ = A σⁿ is entered by choosing any σ₀ and giving ε̇₀ = A σ₀ⁿ, with σ₀ and ε̇₀ in stress and
+time units consistent with A: A's units hold the stress and time powers (MPa⁻ⁿ s⁻¹ for the exponent n; here n = 1, so
+MPa⁻¹ s⁻¹), so σ₀ is in MPa and ε̇₀ in 1/s. With A = 10⁻⁷ MPa⁻¹ s⁻¹ and n = 1, σ₀ = 100 MPa has ε̇₀ = 10⁻⁵ 1/s. A rate
+per hour is divided by 3600. Norton's constants hold at one temperature. All constants are the user's: the
+material library has none. Creep needs isotropic elastic constants and cannot be combined with plasticity or a
 hyperelastic option. It acts in nonlinear static steps with a `duration`, at small strain
 ([Nonlinear static](nonlinear-static.md#time-creep-and-stress-relaxation)).
 
@@ -437,7 +464,8 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
   isotropic materials only; kinematic hardening is linear (Prager) and bilinear only.
 - The Johnson–Cook rate term is refused in nonlinear
   static steps; damage, erosion and adiabatic heating act in explicit dynamics only.
-- Creep is Norton's secondary creep at one temperature and small strain, in nonlinear static steps.
+- Creep acts at small strain, in nonlinear static steps. Norton's law holds at one temperature; no
+  law has primary creep by time or strain hardening.
 - No hyperelastic plasticity; no hyperelastic thermal strain in explicit dynamics.
 - Thermal properties are constant in temperature.
 - Shells and beams take isotropic, linear elastic, homogeneous sections only.
@@ -459,7 +487,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | `crates/fem/src/material.rs` | `elasticity` (isotropic, orthotropic), `von_mises`, `principal` |
 | `crates/fem/src/plasticity.rs` | `J2::from_model`, `J2::radial_return`, `J2::update`, `J2::tangent`, Johnson–Cook flow and damage |
 | `crates/fem/src/elastoplastic.rs` | finite- and small-strain J2 material points with consistent tangents |
-| `crates/fem/src/creep.rs` | Norton creep at a small-strain material point |
+| `crates/fem/src/creep.rs` | Norton, hyperbolic sine and Anand creep at a small-strain material point |
 | `crates/fem/src/constitutive.rs` | `MaterialModel`: St Venant–Kirchhoff, neo-Hookean, polynomial (Mooney–Rivlin, Yeoh), J2 |
 | `crates/solver/src/system.rs` | `inelastic_warnings`; materials resolved per section |
 | `crates/explicit/src/system.rs` | the explicit solver's material and its refusals |

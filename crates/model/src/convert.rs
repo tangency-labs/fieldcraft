@@ -128,9 +128,37 @@ impl Quantities for Material {
             }
             None => {}
         }
-        if let Some(Creep::Norton { reference_stress, reference_rate, exponent: _ }) = creep {
-            f(Q::Pressure, reference_stress);
-            f(Q::StrainRate, reference_rate);
+        match creep {
+            Some(Creep::Norton { reference_stress, reference_rate, exponent: _ }) => {
+                f(Q::Pressure, reference_stress);
+                f(Q::StrainRate, reference_rate);
+            }
+            Some(Creep::HyperbolicSine { reference_stress, rate, exponent: _, activation_temperature, temperature }) => {
+                f(Q::Pressure, reference_stress);
+                f(Q::StrainRate, rate);
+                f(Q::TemperatureDifference, activation_temperature);
+                f(Q::Temperature, temperature);
+            }
+            Some(Creep::Anand {
+                initial_resistance,
+                rate,
+                activation_temperature,
+                stress_multiplier: _,
+                rate_sensitivity: _,
+                hardening_modulus,
+                saturation_resistance,
+                saturation_exponent: _,
+                hardening_exponent: _,
+                temperature,
+            }) => {
+                f(Q::Pressure, initial_resistance);
+                f(Q::StrainRate, rate);
+                f(Q::TemperatureDifference, activation_temperature);
+                f(Q::Pressure, hardening_modulus);
+                f(Q::Pressure, saturation_resistance);
+                f(Q::Temperature, temperature);
+            }
+            None => {}
         }
         // Johnson–Cook damage constants and the erosion strain are dimensionless.
         let _: (&mut Option<Damage>, &mut Option<Erosion>) = (damage, erosion);

@@ -792,8 +792,10 @@ impl Fatigue {
 }
 
 /// Secondary (steady) creep of an isotropic material: the equivalent creep strain rate as a
-/// function of the von Mises stress, with the von Mises flow rule. The constants hold at one
-/// temperature. The data is the user's: FieldCraft ships none.
+/// function of the von Mises stress, with the von Mises flow rule. Norton's constants hold at one
+/// temperature; the other laws follow the step's temperatures through an Arrhenius factor
+/// e^(−Q/(R T)), Q/R being their activation temperature, and take their own `temperature` in a
+/// step without any. The data is the user's: FieldCraft ships none.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Creep {
@@ -807,22 +809,111 @@ pub enum Creep {
         /// n, from 1 to [`Creep::MAX_EXPONENT`].
         exponent: f64,
     },
+    /// Garofalo's hyperbolic sine law ε̇ = A e^(−Q/(R T)) sinh(σ/σ₀)ⁿ: a power law at low stress
+    /// and exponential at high stress.
+    HyperbolicSine {
+        /// σ₀, the stress above which the power law breaks down.
+        reference_stress: f64,
+        /// A, a rate (0: no creep).
+        rate: f64,
+        /// n, from 1 to [`Creep::MAX_EXPONENT`].
+        exponent: f64,
+        /// Q/R in kelvins (0: the same rate at every temperature).
+        activation_temperature: f64,
+        /// The absolute temperature in a step without temperatures.
+        temperature: f64,
+    },
+    /// Anand's viscoplasticity, ε̇ = A e^(−Q/(R T)) sinh(ξ σ/s)^(1/m), whose deformation
+    /// resistance s hardens or recovers towards a saturation value that depends on the rate:
+    /// ds/dt = h₀ |1 − s/s*|ᵃ sign(1 − s/s*) ε̇ with s* = ŝ (ε̇ e^(Q/(R T))/A)ⁿ.
+    Anand {
+        /// s₀, the deformation resistance at the start.
+        initial_resistance: f64,
+        /// A, a rate (0: no creep).
+        rate: f64,
+        /// Q/R in kelvins (0: the same rate at every temperature).
+        activation_temperature: f64,
+        /// ξ, the multiplier of the stress.
+        stress_multiplier: f64,
+        /// m, the strain rate sensitivity, from 0.01 to 1.
+        rate_sensitivity: f64,
+        /// h₀, the hardening modulus.
+        hardening_modulus: f64,
+        /// ŝ, the coefficient of the saturation resistance.
+        saturation_resistance: f64,
+        /// n, the strain rate sensitivity of the saturation resistance; n a < 1.
+        saturation_exponent: f64,
+        /// a, the exponent of the hardening, from 1 to 10.
+        hardening_exponent: f64,
+        /// The absolute temperature in a step without temperatures.
+        temperature: f64,
+    },
 }
 
 impl Creep {
     /// The largest stress exponent.
     pub const MAX_EXPONENT: f64 = 100.0;
 
+    /// The largest hardening exponent a of [`Creep::Anand`].
+    pub const MAX_HARDENING_EXPONENT: f64 = 10.0;
+
     pub fn validate(&self) -> Result<()> {
-        let Creep::Norton { reference_stress, reference_rate, exponent } = *self;
-        positive("the reference stress of creep", reference_stress)?;
-        if !(reference_rate >= 0.0 && reference_rate.is_finite()) {
-            return Err(Error::Invalid(format!("the reference rate of creep is a finite number, 0 or more, got {reference_rate}")));
+        let not_negative = |what: &str, v: f64| {
+            if v >= 0.0 && v.is_finite() { Ok(()) } else { Err(Error::Invalid(format!("{what} of creep is a finite number, 0 or more, got {v}"))) }
+        };
+        let within = |what: &str, v: f64, low: f64, high: f64| {
+            if (low..=high).contains(&v) { Ok(()) } else { Err(Error::Invalid(format!("the {what} of creep is from {low} to {high}, got {v}"))) }
+        };
+        match *self {
+            Creep::Norton { reference_stress, reference_rate, exponent } => {
+                positive("the reference stress of creep", reference_stress)?;
+                not_negative("the reference rate", reference_rate)?;
+                within("stress exponent", exponent, 1.0, Self::MAX_EXPONENT)
+            }
+            Creep::HyperbolicSine { reference_stress, rate, exponent, activation_temperature, temperature } => {
+                positive("the reference stress of creep", reference_stress)?;
+                not_negative("the rate", rate)?;
+                within("stress exponent", exponent, 1.0, Self::MAX_EXPONENT)?;
+                not_negative("the activation temperature", activation_temperature)?;
+                positive("the absolute temperature of creep", temperature).map(|_| ())
+            }
+            Creep::Anand {
+                initial_resistance,
+                rate,
+                activation_temperature,
+                stress_multiplier,
+                rate_sensitivity,
+                hardening_modulus,
+                saturation_resistance,
+                saturation_exponent,
+                hardening_exponent,
+                temperature,
+            } => {
+                positive("the initial resistance of creep", initial_resistance)?;
+                not_negative("the rate", rate)?;
+                not_negative("the activation temperature", activation_temperature)?;
+                positive("the stress multiplier of creep", stress_multiplier)?;
+                within("rate sensitivity", rate_sensitivity, 1.0 / Self::MAX_EXPONENT, 1.0)?;
+                not_negative("the hardening modulus", hardening_modulus)?;
+                positive("the saturation resistance of creep", saturation_resistance)?;
+                not_negative("the saturation exponent", saturation_exponent)?;
+                within("hardening exponent", hardening_exponent, 1.0, Self::MAX_HARDENING_EXPONENT)?;
+                if saturation_exponent * hardening_exponent >= 1.0 {
+                    return Err(Error::Invalid(format!(
+                        "the saturation exponent of creep times its hardening exponent is below 1, got {saturation_exponent} × {hardening_exponent}: the resistance would recover without flowing"
+                    )));
+                }
+                positive("the absolute temperature of creep", temperature).map(|_| ())
+            }
         }
-        if !(1.0..=Self::MAX_EXPONENT).contains(&exponent) {
-            return Err(Error::Invalid(format!("the stress exponent of creep is from 1 to {}, got {exponent}", Self::MAX_EXPONENT)));
+    }
+
+    /// Whether the rate depends on the temperature.
+    pub fn follows_temperature(&self) -> bool {
+        match *self {
+            Creep::Norton { .. } => false,
+            Creep::HyperbolicSine { activation_temperature, .. } | Creep::Anand { activation_temperature, .. } => activation_temperature > 0.0,
         }
-        Ok(())
     }
 }
 
@@ -1087,6 +1178,38 @@ mod creep_tests {
         assert!(Material { plastic, ..good.clone() }.validate().is_err());
         assert!(Material { hyperelastic: Some(Hyperelastic::NeoHookean {}), ..good.clone() }.validate().is_err());
         assert!(Material { elastic: None, density: Some(1.0), ..good }.validate().is_err());
+    }
+
+    #[test]
+    fn the_laws_with_a_temperature_round_trip_and_refuse_hostile_constants() {
+        let anand = json!({"type": "anand", "initial_resistance": 1.2e7, "rate": 4.0e6, "activation_temperature": 9400.0, "stress_multiplier": 1.5,
+            "rate_sensitivity": 0.3, "hardening_modulus": 1.4e9, "saturation_resistance": 1.4e7, "saturation_exponent": 0.07,
+            "hardening_exponent": 1.3, "temperature": 298.0});
+        let sine = json!({"type": "hyperbolic_sine", "reference_stress": 5.0e7, "rate": 1.0e3, "exponent": 5.0, "activation_temperature": 9000.0,
+            "temperature": 298.0});
+        for good in [&anand, &sine] {
+            let m = alloy(good.clone());
+            m.validate().unwrap();
+            assert_eq!(serde_json::from_value::<Material>(serde_json::to_value(&m).unwrap()).unwrap(), m);
+            assert!(m.creep.unwrap().follows_temperature());
+            for key in good.as_object().unwrap().keys().filter(|k| *k != "type") {
+                let mut bad = good.clone();
+                bad[key] = json!(-1.0);
+                assert!(alloy(bad.clone()).validate().is_err(), "{bad}");
+                bad.as_object_mut().unwrap().remove(key);
+                assert!(serde_json::from_value::<Creep>(bad.clone()).is_err(), "{bad}");
+            }
+            for key in ["activation_temperature", "rate"] {
+                let mut zero = good.clone();
+                zero[key] = json!(0.0);
+                alloy(zero).validate().unwrap();
+            }
+        }
+        for (key, value) in [("saturation_exponent", 0.9), ("rate_sensitivity", 1e-3), ("hardening_exponent", 0.5), ("temperature", 0.0)] {
+            let mut bad = anand.clone();
+            bad[key] = json!(value);
+            assert!(alloy(bad.clone()).validate().is_err(), "{bad}");
+        }
     }
 
     #[test]

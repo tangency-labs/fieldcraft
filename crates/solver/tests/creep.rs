@@ -1,7 +1,8 @@
 //! Secondary creep and stress relaxation in nonlinear static steps (#1876) against the closed
 //! forms of a uniform bar: E = 100 000 MPa and dε_c/dt = A σ with A = 1e-7 MPa⁻¹ s⁻¹, loaded to
 //! 100 MPa at once and held by the next step. Under a held stress the creep strain is A σ t;
-//! under a held strain the stress is 100 exp(−E A t).
+//! under a held strain the stress is 100 exp(−E A t). The laws that follow the temperature are held
+//! to the closed forms of the same bar.
 
 mod common;
 
@@ -215,6 +216,90 @@ fn the_creep_tolerance_controls_the_increments() {
     let (tight, tight_error, _) = run(Some(1e-6));
     assert!(loose_cut && loose_error <= 1e-5 && tight_error <= 1e-6, "{loose_error} {tight_error}");
     assert!(tight < loose && loose < free, "{tight} {loose} {free}");
+}
+
+/// A for which the rate at σ is `rate` at `temperature`, with Q/R = 9000 K and σ₀ = 50 MPa.
+fn sine(rate: f64, exponent: f64, temperature: f64) -> Creep {
+    let activation_temperature = 9000.0;
+    let rate = rate * (activation_temperature / temperature).exp() / 2f64.sinh().powf(exponent);
+    Creep::HyperbolicSine { reference_stress: 0.5 * SIGMA, rate, exponent, activation_temperature, temperature }
+}
+
+/// Held stress: the hyperbolic sine law creeps at its constant rate A e^(−Q/(R T)) sinh(σ/σ₀)ⁿ, at
+/// the law's own temperature and at that of a temperature load, whether or not the material
+/// expands with it.
+#[test]
+fn the_hyperbolic_sine_follows_the_temperature_of_the_step() {
+    let own = 400.0;
+    let run = |heated: Option<f64>, expands: bool| {
+        let law = sine(RATE, 3.0, own);
+        let mut g = bar(ElementKind::Hex8, full(), Held::Stress, law, &[("Hold", hold(100.0, 4))]);
+        if expands {
+            let thermal =
+                Thermal { conductivity: None, specific_heat: None, expansion: Some(Directional::Isotropic(1e-5)), reference_temperature: own };
+            let material = Material { elastic: Some(iso(E, NU)), creep: Some(law), thermal: Some(thermal), ..Material::default() };
+            g.model.replace_material("Mat", material).unwrap();
+        }
+        if let Some(temperature) = heated {
+            g.node_set("heated", |_| true);
+            g.load("hot", Load::Temperature { target: Target::Set("heated".into()), value: temperature });
+            g.model.set_load_active("Hold", "hot", true).unwrap();
+        }
+        let r = solve(&g, "Hold");
+        assert!(!r.warnings.iter().any(|w| w.contains("do not follow")), "{:?}", r.warnings);
+        state(&r).1
+    };
+    assert!((run(None, false) - 100.0 * RATE).abs() < 1e-9);
+    for expands in [false, true] {
+        for t in [380.0f64, 420.0] {
+            let exact = 100.0 * RATE * (9000.0 / own - 9000.0 / t).exp();
+            let strain = run(Some(t), expands);
+            assert!((strain - exact).abs() < 1e-6 * exact, "{t} K: {strain} vs {exact}");
+        }
+    }
+}
+
+/// Held strain with n = 1: dσ/dt = −E A′ sinh(σ/σ₀) has tanh(σ/(2 σ₀)) = tanh(1) exp(−E A′ t/σ₀),
+/// 47.07 MPa at 100 s, to first order in time.
+#[test]
+fn the_hyperbolic_sine_relaxes_to_its_closed_form() {
+    let scale = 0.5 * SIGMA;
+    let factor = RATE / 2f64.sinh();
+    let exact = 2.0 * scale * (1f64.tanh() * (-E * factor * 100.0 / scale).exp()).atanh();
+    let errors: Vec<f64> = [40u32, 80]
+        .iter()
+        .map(|n| {
+            let g = bar(ElementKind::Hex8, full(), Held::Strain, sine(RATE, 1.0, 350.0), &[("Hold", hold(100.0, *n))]);
+            (state(&solve(&g, "Hold")).0 - exact).abs()
+        })
+        .collect();
+    assert!(errors[1] < 3e-3 * SIGMA && (1.8..2.2).contains(&(errors[0] / errors[1])), "{errors:?}");
+}
+
+/// Stretched at a constant rate, Anand's resistance saturates (here within 0.001 of strain) and
+/// the stress is (ŝ/ξ) yⁿ asinh(yᵐ), y = ε̇ e^(Q/(R T))/A: 3.357 MPa.
+#[test]
+fn anand_reaches_its_saturation_stress_at_a_constant_rate() {
+    let law = Creep::Anand {
+        initial_resistance: 2.0e7,
+        rate: 1.0e3,
+        activation_temperature: 5000.0,
+        stress_multiplier: 2.0,
+        rate_sensitivity: 0.25,
+        hardening_modulus: 5.0e11,
+        saturation_resistance: 4.0e7,
+        saturation_exponent: 0.05,
+        hardening_exponent: 1.0,
+        temperature: 400.0,
+    };
+    let y = 1.0e-5 * 12.5f64.exp() / 1.0e3;
+    let exact = 2.0e7 * y.powf(0.05) * y.powf(0.25).asinh();
+    let stretch = NonlinearStatic { continues_from: None, ..hold(100.0, 40) };
+    for (kind, formulation) in [(ElementKind::Hex8, full()), (ElementKind::Hex8, hybrid()), (ElementKind::Tet10, full())] {
+        let (stress, strain) = state(&solve(&bar(kind, formulation, Held::Strain, law, &[("Stretch", stretch.clone())]), "Stretch"));
+        assert!((stress - exact).abs() < 1e-4 * exact, "{kind:?}: {stress} vs {exact}");
+        assert!((strain - (SIGMA - exact) / E).abs() < 1e-8, "{kind:?}: {strain}");
+    }
 }
 
 #[test]
