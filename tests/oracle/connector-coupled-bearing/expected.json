@@ -1,0 +1,124 @@
+{
+ "title": "Coupled 6×6 bushing bearing in a rotated local frame",
+ "kind": "theory",
+ "source": "Linear elastic stiffness equilibrium K u = F and orthogonal frame transformation K_global = R K_local R^T; Cook, Malkus, Plesha and Witt, Concepts and Applications of Finite Element Analysis, 4th ed., Wiley 2002; Przemieniecki, Theory of Matrix Structural Analysis, McGraw-Hill 1968",
+ "quantities": [
+  {
+   "id": "ux",
+   "quantity": "global X displacement of the journal reference point (mm)",
+   "measure": {
+    "from": "solve",
+    "pointer": "/reference_points/1/displacement/0"
+   },
+   "value": 0.288,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact algebraic solution u_world = R K_local^-1 R^T F_world: round-off only"
+  },
+  {
+   "id": "uy",
+   "quantity": "global Y displacement of the journal reference point (mm)",
+   "measure": {
+    "from": "solve",
+    "pointer": "/reference_points/1/displacement/1"
+   },
+   "value": -0.384,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact algebraic solution u_world = R K_local^-1 R^T F_world: round-off only"
+  },
+  {
+   "id": "uz",
+   "quantity": "global Z displacement of the journal reference point (mm)",
+   "measure": {
+    "from": "solve",
+    "pointer": "/reference_points/1/displacement/2"
+   },
+   "value": 0.64,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact algebraic solution u_world = R K_local^-1 R^T F_world: round-off only"
+  },
+  {
+   "id": "theta_x",
+   "quantity": "cross-coupled tilt rotation about global X (rad)",
+   "measure": {
+    "from": "solve",
+    "pointer": "/reference_points/1/displacement/3"
+   },
+   "value": -0.0096,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "pure radial load induces cross-coupled tilting rotation through k_rt without applied moment: round-off only"
+  },
+  {
+   "id": "theta_y",
+   "quantity": "cross-coupled tilt rotation about global Y (rad)",
+   "measure": {
+    "from": "solve",
+    "pointer": "/reference_points/1/displacement/4"
+   },
+   "value": 0.0128,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "pure radial load induces cross-coupled tilting rotation through k_rt without applied moment: round-off only"
+  },
+  {
+   "id": "theta_z",
+   "quantity": "cross-coupled tilt rotation about global Z (rad)",
+   "measure": {
+    "from": "solve",
+    "pointer": "/reference_points/1/displacement/5"
+   },
+   "value": 0.012,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "pure radial load induces cross-coupled tilting rotation through k_rt without applied moment: round-off only"
+  },
+  {
+   "id": "reaction_x",
+   "quantity": "ground reaction force along global X at the fixed base (N)",
+   "measure": {
+    "from": "solve",
+    "pointer": "/reference_points/0/reaction/0"
+   },
+   "value": -432.0,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "static equilibrium R = -F at the fixed base reference point: round-off only"
+  },
+  {
+   "id": "reaction_y",
+   "quantity": "ground reaction force along global Y at the fixed base (N)",
+   "measure": {
+    "from": "solve",
+    "pointer": "/reference_points/0/reaction/1"
+   },
+   "value": 576.0,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "static equilibrium R = -F at the fixed base reference point: round-off only"
+  },
+  {
+   "id": "reaction_z",
+   "quantity": "ground reaction force along global Z at the fixed base (N)",
+   "measure": {
+    "from": "solve",
+    "pointer": "/reference_points/0/reaction/2"
+   },
+   "value": -960.0,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "static equilibrium R = -F at the fixed base reference point: round-off only"
+  }
+ ]
+}

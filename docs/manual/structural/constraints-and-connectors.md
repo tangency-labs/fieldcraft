@@ -16,7 +16,7 @@ remote displacements, built on the same constraints, have [a page of their own](
 | **Step procedure** | Couplings, ties: `"static"`, `"frequency"`, `"buckle"`, `"nonlinear_static"` (ties also `"heat_transfer"`, `"coupled_temperature_displacement"`). Symmetry, springs, point masses: the implicit structural steps and `"explicit_dynamic"` (translational only). Dashpots: `"explicit_dynamic"` |
 | **Solver** | `crates/solver` (`constraints`, `tie`, `discrete`), `crates/explicit` (`discrete`, `integrate`); CPU, f64 |
 | **Method** | Master–slave elimination by transformation (Cook, Malkus, Plesha & Witt 2002 §9.2; Abel & Shephard 1979); dual mortar ties (Wohlmuth 2000; Popp et al. 2012); interpolation constraints (Heirman & Desmet 2010) |
-| **Verified by** | `crates/solver/tests/{couplings,contact,quadratic_ties,inclined_symmetry,one_d}.rs`, `crates/explicit/tests/{one_d,inclined_symmetry}.rs`; oracle cases `tube-torsion-coupling`, `pure-bending-coupling`, `tie-patch`, `tie-patch-quadratic`, `tie-cantilever-tet10`, `tie-heat-series`, `tie-heat-series-quadratic` |
+| **Verified by** | `crates/solver/tests/{couplings,connectors,contact,quadratic_ties,inclined_symmetry,one_d}.rs`, `crates/explicit/tests/{one_d,inclined_symmetry}.rs`; oracle cases `tube-torsion-coupling`, `pure-bending-coupling`, `tie-patch`, `tie-patch-quadratic`, `tie-cantilever-tet10`, `tie-heat-series`, `tie-heat-series-quadratic`, `connector-coupled-bearing`, `connector-stops` |
 
 ## Synopsis
 
@@ -287,13 +287,18 @@ joint point at `second`; a locked rotation is eᵢ·(θ_second − θ_first) = 0
 holds eᵢ·u = 0 and eᵢ·θ = 0. These are linear constraint rows, eliminated like couplings, in the
 small-rotation form the other constraints use (rigid-body offset kinematics and local-triad joint
 constraints, as in Shabana's and in Géradin and Cardona's treatments of multibody kinematics, listed
-under References). A degree of freedom a connector leaves free may carry a stiffness kᵢ, as a
-spring does, and a viscous damping cᵢ, which acts in harmonic and implicit dynamic steps; static
-and frequency steps ignore it with a warning. A bushing acts on the endpoints' degrees of freedom
-without a lever arm, so its endpoints must coincide (within rounding of the model's coordinates).
-In a 2D model the check refuses a connector that locks or springs a component out of the XY plane;
-it also refuses a bushing with separated endpoints and a separated spherical connector whose first
-end has no rotations. Abaqus and Nastran decks carry connectors; an LS-DYNA export refuses them.
+under References). A degree of freedom a connector leaves free may carry a diagonal stiffness kᵢ
+(or, mutually exclusively, a symmetric positive-semidefinite 6 × 6 local `stiffness_matrix` with
+translational–rotational coupling in N/rad), as a spring does, and a viscous damping cᵢ, which acts
+in harmonic and implicit dynamic steps; static and frequency steps ignore it with a warning. A
+bushing acts on the endpoints' degrees of freedom without a lever arm, so its endpoints must
+coincide (within rounding of the model's coordinates). In a 2D model the check refuses a connector
+that locks or springs a component out of the XY plane; it also refuses a bushing with separated
+endpoints and a separated spherical connector whose first end has no rotations. Abaqus and Nastran decks carry diagonal connectors (including diagonal-only `stiffness_matrix`) and
+refuse coupled off-diagonal matrices and travel `stops`; an LS-DYNA export refuses connectors.
+Unconstrained local DOFs may also carry piecewise-linear travel `stops` (`min <= 0 <= max`,
+positive penalty `stiffness`), active in `nonlinear_static` steps (without arc-length control) and
+refused by name in linear, modal, harmonic and dynamic analyses.
 
 ## Algorithm
 
@@ -424,6 +429,8 @@ Oracle cases ([results](../../oracle.md)):
 | `tie-cantilever-tet10` | theory: pure bending (`w = -M L²/(2 E I)`, `σ_xx = ±M (h/2)/I`) | tip deflection; top and bottom interface bending stress | 0.00089 %; 0.054 % | 0.01 %; 0.5 % | pass |
 | `tie-heat-series` | theory: series conduction | temperatures at the tie and in both blocks; heat flux | < 10⁻⁶ | 10⁻⁹ rel. | pass |
 | `tie-heat-series-quadratic` | theory: series conduction (`tet10`/`hex20`) | interface temperature and heat flux | < 10⁻⁹ | 10⁻⁹ rel. | pass |
+| `connector-coupled-bearing` | theory: coupled stiffness equilibrium `u = R K_local⁻¹ Rᵀ F` | journal translations, cross-coupled tilt rotations, ground reactions | < 10⁻⁴ % | 10⁻⁹ rel. | pass |
+| `connector-stops` | theory: piecewise-linear bilateral clearance equilibrium | carriage displacements and ground reactions across open, upper-stop and lower-stop steps | < 10⁻⁴ % | 10⁻⁹ rel. | pass |
 
 
 Tests:
@@ -488,7 +495,8 @@ Tests:
   `quad8` face. Nastran refuses ties.
 - Dashpots and connector damping act in explicit, harmonic and implicit dynamic steps; static, nonlinear
   static and frequency steps ignore them with a warning.
-- Connector stops, locks and actuation, and nonstructural mass, are not implemented.
+- Connector locks and actuation, and nonstructural mass, are not implemented; travel stops act in
+  nonlinear static steps only.
 
 ## Implementation
 

@@ -188,7 +188,9 @@ mod tests {
                 axis: Some([1.0, 0.0, 0.0]),
                 axis2: None,
                 stiffness: Some([2500.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+                stiffness_matrix: None,
                 damping: None,
+                stops: Vec::new(),
             },
         )
         .unwrap();

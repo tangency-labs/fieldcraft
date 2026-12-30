@@ -1,0 +1,85 @@
+{
+ "title": "Asymmetric bilateral travel-clearance stops on a slider connector across three chained steps",
+ "kind": "theory",
+ "source": "Piecewise-linear unilateral contact and bilateral clearance equilibrium; Crisfield, Non-linear Finite Element Analysis of Solids and Structures, vol. 1, Wiley 1991; Bathe, Finite Element Procedures, 2nd ed., 2014",
+ "quantities": [
+  {
+   "id": "u_before",
+   "quantity": "slider displacement inside open clearance before stop contact (step BeforeStop, mm)",
+   "measure": {
+    "from": "before_stop",
+    "pointer": "/reference_points/1/displacement/0"
+   },
+   "value": 1.5,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact linear equilibrium u_1 = F_1 / k_0 inside [-1, 2] mm: round-off only"
+  },
+  {
+   "id": "reaction_before",
+   "quantity": "ground reaction force at the fixed base in step BeforeStop (N)",
+   "measure": {
+    "from": "before_stop",
+    "pointer": "/reference_points/0/reaction/0"
+   },
+   "value": -150.0,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "static equilibrium R_1 = -F_1 at the fixed base: round-off only"
+  },
+  {
+   "id": "u_upper",
+   "quantity": "slider displacement past upper stop b = 2 mm (step UpperStop, mm)",
+   "measure": {
+    "from": "upper_stop",
+    "pointer": "/reference_points/1/displacement/0"
+   },
+   "value": 2.1,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact piecewise-linear equilibrium u_2 = (F_2 + k_s b) / (k_0 + k_s): round-off only"
+  },
+  {
+   "id": "reaction_upper",
+   "quantity": "ground reaction force at the fixed base in step UpperStop (N)",
+   "measure": {
+    "from": "upper_stop",
+    "pointer": "/reference_points/0/reaction/0"
+   },
+   "value": -1200.0,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "static equilibrium R_2 = -F_2 at the fixed base: round-off only"
+  },
+  {
+   "id": "u_lower",
+   "quantity": "slider displacement reversed past lower stop a = -1 mm (step LowerStop, mm)",
+   "measure": {
+    "from": "lower_stop",
+    "pointer": "/reference_points/1/displacement/0"
+   },
+   "value": -1.1,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact piecewise-linear equilibrium u_3 = (F_3 + k_s a) / (k_0 + k_s): round-off only"
+  },
+  {
+   "id": "reaction_lower",
+   "quantity": "ground reaction force at the fixed base in step LowerStop (N)",
+   "measure": {
+    "from": "lower_stop",
+    "pointer": "/reference_points/0/reaction/0"
+   },
+   "value": 1100.0,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "static equilibrium R_3 = -F_3 at the fixed base: round-off only"
+  }
+ ]
+}

@@ -80,6 +80,7 @@ quantities! {
     Stiffness = "stiffness", d(0, 1, -2, 0), "N/m";
     ForcePerLength = "force_per_length", d(0, 1, -2, 0), "N/m";
     RotationalStiffness = "rotational_stiffness", d(2, 1, -2, 0), "N·m/rad";
+    CouplingStiffness = "coupling_stiffness", d(1, 1, -2, 0), "N/rad";
     Damping = "damping", d(0, 1, -1, 0), "N·s/m";
     RotationalDamping = "rotational_damping", d(2, 1, -1, 0), "N·m·s/rad";
     Energy = "energy", d(2, 1, -2, 0), "J";
@@ -142,7 +143,10 @@ impl Quantity {
     /// torsional spring): its units name the angle (`rad`, `deg`, `°`, `rpm`), and other
     /// quantities' units never do.
     pub fn is_angular(self) -> bool {
-        matches!(self, Quantity::Angle | Quantity::AngularVelocity | Quantity::RotationalStiffness | Quantity::RotationalDamping)
+        matches!(
+            self,
+            Quantity::Angle | Quantity::AngularVelocity | Quantity::RotationalStiffness | Quantity::CouplingStiffness | Quantity::RotationalDamping
+        )
     }
 
     fn check(self, unit: &Unit) -> Result<(), UnitError> {

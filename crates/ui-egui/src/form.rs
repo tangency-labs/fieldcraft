@@ -99,7 +99,7 @@ struct Form<'a> {
     /// The objects being drawn, outermost first: each one's fields, and its value as its drawing
     /// began. A topology name finds its body in the innermost one with its body field
     /// ([`Form::body_of`]), wherever the name itself is drawn (a list element, a row).
-    scopes: Vec<(&'static [Field], Map<String, Value>)>,
+    scopes: Vec<(&'static [Field], Value)>,
     /// The body field and the body a Pick took for a topology name whose form named none: the
     /// innermost object with that field writes it as its drawing ends ([`Form::fields`]).
     picked_body: Option<(&'static str, String)>,
@@ -293,7 +293,7 @@ impl Form<'_> {
         let mut slot: Map<String, Value> = value.map(|v| (String::new(), v.clone())).into_iter().collect();
         let before = self.out.changed;
         self.out.changed = false;
-        self.field(ui, &element, &mut slot, path, depth + 1);
+        self.field_in(ui, &element, &mut slot, path, depth + 1, false);
         let changed = self.out.changed;
         self.out.changed |= before;
         changed.then(|| slot.remove("").unwrap_or(Value::Null))
@@ -303,6 +303,20 @@ impl Form<'_> {
         self.names.entry(c.label()).or_insert_with(|| (self.cx.names)(c))
     }
 
+    fn sync_scope(&mut self, obj: &Map<String, Value>) {
+        if let Some((_, snap)) = self.scopes.last_mut() {
+            *snap = Value::Object(obj.clone());
+        }
+    }
+
+    fn parent(&self) -> Option<&Value> {
+        self.scopes.last().map(|(_, obj)| obj)
+    }
+
+    fn unit_at(&self, f: &Field, index: usize) -> Option<String> {
+        f.unit_label_at(self.cx.units, self.parent(), index)
+    }
+
     /// The fields of one object. `common` are the fields beside a flattened variant (kept when it
     /// switches). A body a Pick took for a topology name drawn within, whose body field is one of
     /// `fields`, is written once they are drawn.
@@ -310,7 +324,7 @@ impl Form<'_> {
         if depth > MAX_DEPTH {
             return;
         }
-        self.scopes.push((fields, obj.clone()));
+        self.scopes.push((fields, Value::Object(obj.clone())));
         self.each_field(ui, fields, common, obj, prefix, depth);
         self.scopes.pop();
         if let Some((key, body)) = self.picked_body.take_if(|(key, _)| fields.iter().any(|f| f.key == *key)) {
@@ -328,6 +342,7 @@ impl Form<'_> {
                 let path = join(prefix, tag);
                 if let Some(t) = self.variant_choice(ui, f, variants, current.as_deref(), &path) {
                     *obj = schema::switch_variant(f, common, obj, &t);
+                    self.sync_scope(obj);
                     self.touch(&path);
                 }
                 self.problem_note(ui, &path);
@@ -381,6 +396,7 @@ impl Form<'_> {
             }
             let kept = self.id(&path).with("one_of");
             ui.data_mut(|d| d.insert_temp(kept, picked.key.to_string()));
+            self.sync_scope(obj);
             self.touch(&join(prefix, picked.key));
         }
         let Some(shown) = members.get(clicked.unwrap_or(index)) else { return };
@@ -468,6 +484,10 @@ impl Form<'_> {
     }
 
     fn field(&mut self, ui: &mut Ui, f: &Field, obj: &mut Map<String, Value>, prefix: &str, depth: usize) {
+        self.field_in(ui, f, obj, prefix, depth, true);
+    }
+
+    fn field_in(&mut self, ui: &mut Ui, f: &Field, obj: &mut Map<String, Value>, prefix: &str, depth: usize, sync_scope: bool) {
         let path = join(prefix, f.key);
         match f.kind {
             Kind::Group(_) | Kind::Variants { .. } | Kind::Rows { .. } => self.section(ui, f, obj, &path, depth),
@@ -479,12 +499,19 @@ impl Form<'_> {
             Kind::Topology { entity, body_key } => self.topology(ui, f, entity, body_key, obj, &path),
             _ => {
                 let value = obj.get(f.key).cloned();
-                // The object holding a number whose quantity depends on its siblings (a
-                // rotational spring's stiffness, a rotational DOF's displacement): its unit and
-                // typed values follow them, as the engine reads them (`Dim::resolve`).
-                let parent = f.dim().filter(|d| d.quantity().is_none() && *d != schema::Dim::None).map(|_| Value::Object(obj.clone()));
+                // The enclosing scope snapshot mirrors `obj` when `sync_scope` is true (and holds
+                // the real owner when called from `slot` on a temporary `{"": value}` map), so a
+                // dependent dimension's unit and quantity are resolved by borrowing it without
+                // cloning `obj`.
+                let (help, unit, quantity) = {
+                    let parent = f.dim().filter(|d| d.quantity().is_none() && *d != schema::Dim::None).and_then(|_| self.parent());
+                    (
+                        f.help_text_in(self.cx.units, parent),
+                        f.dim().and_then(|d| d.unit_in(self.cx.units, parent)),
+                        f.dim().and_then(|d| d.resolve(parent, 0)),
+                    )
+                };
                 let style = self.style;
-                let help = f.help_text_in(self.cx.units, parent.as_ref());
                 let new = match self.choice_row(ui, f, value.as_ref(), &path) {
                     Some(picked) => picked,
                     None if stacked(ui, f, style.label_width) => {
@@ -493,10 +520,10 @@ impl Form<'_> {
                         if !help.is_empty() {
                             label.backing_on_hover_text(&help);
                         }
-                        self.scalar(ui, f, value.as_ref(), &path, parent.as_ref())
+                        self.scalar(ui, f, value.as_ref(), &path, unit.as_deref(), quantity)
                     }
                     None => fields::pictured_row(ui, &style, f.label, f.required, &help, f.picture, |ui| {
-                        self.scalar(ui, f, value.as_ref(), &path, parent.as_ref())
+                        self.scalar(ui, f, value.as_ref(), &path, unit.as_deref(), quantity)
                     }),
                 };
                 if let Some(new) = new {
@@ -504,6 +531,9 @@ impl Form<'_> {
                         Value::Null => obj.remove(f.key),
                         v => obj.insert(f.key.into(), v),
                     };
+                    if sync_scope {
+                        self.sync_scope(obj);
+                    }
                     self.touch(&path);
                 }
                 if is_name(f) && ui.data(|d| d.get_temp::<bool>(self.id(&path).with("spaced"))).unwrap_or(false) {
@@ -521,12 +551,12 @@ impl Form<'_> {
         self.problem_note(ui, &path);
     }
 
-    /// A one-row field; returns its new value (`Null` removes it). `parent` is the object holding
-    /// it, for a number whose quantity depends on its siblings.
-    fn scalar(&mut self, ui: &mut Ui, f: &Field, value: Option<&Value>, path: &str, parent: Option<&Value>) -> Option<Value> {
+    /// A one-row field; returns its new value (`Null` removes it). `unit` and `quantity` are
+    /// resolved from the enclosing object for a number whose dimension depends on its siblings.
+    fn scalar(&mut self, ui: &mut Ui, f: &Field, value: Option<&Value>, path: &str, unit: Option<&str>, quantity: Option<Quantity>) -> Option<Value> {
         let id = self.id(path);
         match f.kind {
-            Kind::Number { .. } => self.number_with_unit(ui, id, value, f, parent),
+            Kind::Number { .. } => self.number_with_unit(ui, id, value, f, unit, quantity),
             Kind::Integer { .. } => self.number(ui, id, value, f.hint, true, fill(ui), None),
             Kind::Text if override_quantity(path).is_some() => self.unit_override(ui, id, value, path),
             Kind::Text | Kind::Path { .. } | Kind::Topology { .. } => {
@@ -676,18 +706,24 @@ impl Form<'_> {
 
     /// A number field `f` of a quantity: shown with its unit, and taking a value typed with
     /// another unit of the quantity (`7850 kg/m³`, `0.3 in`), which is converted (#1592). The
-    /// quantity and unit of a dependent dimension come from `parent`, the object holding it.
-    fn number_with_unit(&mut self, ui: &mut Ui, id: Id, value: Option<&Value>, f: &Field, parent: Option<&Value>) -> Option<Value> {
-        let unit = f.dim().and_then(|d| d.unit_in(self.cx.units, parent));
+    /// `unit` and `quantity` of a dependent dimension are resolved from the enclosing object.
+    fn number_with_unit(
+        &mut self,
+        ui: &mut Ui,
+        id: Id,
+        value: Option<&Value>,
+        f: &Field,
+        unit: Option<&str>,
+        quantity: Option<Quantity>,
+    ) -> Option<Value> {
         let current = value.and_then(Value::as_f64);
         if let Some(v) = value.filter(|v| !v.is_null() && current.is_none()) {
             return self.unshown(ui, v);
         }
-        let quantity = f.dim().and_then(|d| d.resolve(parent, 0));
         let units = self.cx.units;
-        let shown_in = unit.as_deref().and_then(|u| Unit::parse(u).ok());
+        let shown_in = unit.and_then(|u| Unit::parse(u).ok());
         let typed = |text: &str| -> Option<f64> { typed_value(text, quantity?, shown_in.as_ref()?, units) };
-        match fields::number_typed(ui, id, current, f.hint, false, fill(ui), unit.as_deref(), &typed) {
+        match fields::number_typed(ui, id, current, f.hint, false, fill(ui), unit, &typed) {
             NumberEdit::Set(Some(x)) => Some(json!(x)),
             NumberEdit::Set(None) => Some(Value::Null),
             NumberEdit::Invalid => {
@@ -732,7 +768,10 @@ impl Form<'_> {
         };
         let mut next = current.clone();
         let mut changed = false;
-        let unit = f.unit_label(self.cx.units);
+        let units: Vec<Option<String>> = {
+            let parent = self.parent();
+            (0..labels.len()).map(|i| f.unit_label_at(self.cx.units, parent, i)).collect()
+        };
         // Up to three components share a line when each still shows a value such as -12000
         // whole; otherwise each takes a line of its own.
         let gap = 3.0;
@@ -759,7 +798,8 @@ impl Form<'_> {
                         }
                         let slot = current.get(i).cloned().unwrap_or(Value::Null);
                         let shown = (!slot.is_null()).then_some(&slot);
-                        if let Some(v) = self.number(ui, id.with(i), shown, "", false, width, unit.as_deref()) {
+                        let unit = units.get(i).and_then(Option::as_deref);
+                        if let Some(v) = self.number(ui, id.with(i), shown, "", false, width, unit) {
                             if let Some(n) = next.get_mut(i) {
                                 *n = v;
                             }
@@ -1547,7 +1587,7 @@ impl Form<'_> {
                 out = Some(if on { json!("auto") } else { json!(1.0) });
             }
             if !auto {
-                let unit = f.unit_label(self.cx.units);
+                let unit = self.unit_at(f, 0);
                 let width = fill(ui);
                 if let Some(v) = self.number(ui, id, value, f.hint, false, width, unit.as_deref()) {
                     out = Some(v);
@@ -1578,7 +1618,7 @@ impl Form<'_> {
                 }
             } else {
                 ui.horizontal(|ui| {
-                    let unit = f.unit_label(self.cx.units);
+                    let unit = self.unit_at(f, 0);
                     let width = fill(ui);
                     if let Some(v) = self.number(ui, id, value, f.hint, false, width, unit.as_deref()) {
                         out = Some(v);
@@ -3483,5 +3523,151 @@ pub(crate) mod tests {
         assert!(!changed_cap);
         assert_eq!(after_cap, json!({}));
         assert!(texts_cap.iter().any(|t| t == "Use selection (2 faces)"), "{texts_cap:?}");
+    }
+
+    /// Vector components and dependent stop fields show each component's own resolved unit.
+    #[test]
+    fn connector_matrix_damping_and_stops_show_per_component_units() {
+        let units = mm();
+        let matrix = vec![
+            vec![1000.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            vec![0.0, 2000.0, 0.0, 0.0, 0.0, 20000.0],
+            vec![0.0, 0.0, 2000.0, 0.0, -20000.0, 0.0],
+            vec![0.0, 0.0, 0.0, 500000.0, 0.0, 0.0],
+            vec![0.0, 0.0, -20000.0, 0.0, 800000.0, 0.0],
+            vec![0.0, 20000.0, 0.0, 0.0, 0.0, 800000.0],
+        ];
+        let known = ["N/mm", "N/rad", "N·mm/rad", "N·s/mm", "N·mm·s/rad", "mm", "rad"];
+        let slice_units = |text: &str, start: &str, end: &str| -> Vec<String> {
+            let lines: Vec<&str> = text.lines().collect();
+            let i0 = lines.iter().position(|l| *l == start).unwrap_or_else(|| panic!("missing `{start}` in:\n{text}"));
+            let i1 = lines[i0 + 1..].iter().position(|l| *l == end).map(|k| i0 + 1 + k).unwrap_or(lines.len());
+            lines[i0 + 1..i1].iter().filter(|l| known.contains(l)).map(|s| (*s).to_string()).collect()
+        };
+
+        let text = drawn(
+            "model.connector.create",
+            &units,
+            json!({
+                "name": "Bearing",
+                "kind": "bushing",
+                "stiffness_matrix": matrix,
+                "damping": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+                "stops": [{"component": 1, "min": -1.0, "max": 2.0, "stiffness": 9900.0}],
+            }),
+        );
+        assert_eq!(slice_units(&text, "Row u1", "Row u2"), ["N/mm", "N/mm", "N/mm", "N/rad", "N/rad", "N/rad"], "{text}");
+        assert_eq!(slice_units(&text, "Row ur1", "Row ur2"), ["N/rad", "N/rad", "N/rad", "N·mm/rad", "N·mm/rad", "N·mm/rad"], "{text}");
+        assert_eq!(slice_units(&text, "Damping", "Stops"), ["N·s/mm", "N·s/mm", "N·s/mm", "N·mm·s/rad", "N·mm·s/rad", "N·mm·s/rad"], "{text}");
+        assert_eq!(slice_units(&text, "Stops", "+ Add"), ["mm", "mm", "N/mm"], "{text}");
+
+        let rot_stop = drawn(
+            "model.connector.create",
+            &units,
+            json!({
+                "name": "Bearing",
+                "kind": "bushing",
+                "stops": [{"component": 4, "min": -0.1, "max": 0.2, "stiffness": 5000.0}],
+            }),
+        );
+        assert_eq!(slice_units(&rot_stop, "Stops", "+ Add"), ["rad", "rad", "N·mm/rad"], "{rot_stop}");
+    }
+
+    /// Editing a child value through `slot()` must not replace the enclosing object's scope
+    /// snapshot with `slot()`'s temporary `{"": value}` map, while a direct edit on the owning
+    /// object (`sync_scope: true`) keeps the snapshot current for sibling units.
+    #[test]
+    fn slot_edit_preserves_enclosing_scope_body() {
+        const ITEM: Field = schema::choice("mode", "Mode", &[("a", "Alpha"), ("b", "Beta")]);
+        const OWNER: &[Field] = &[
+            schema::reference("body", "Body", Collection::Body).req(),
+            schema::list("modes", "Modes", &ITEM, 8),
+            schema::topology("fixed", "Fixed faces", schema::Side3::Face, "body"),
+        ];
+        let ctx = egui::Context::default();
+        let names = |_: Collection| vec!["BodyA".to_string(), "BodyB".to_string()];
+        let touched = BTreeSet::new();
+        let mut sel = crate::selection::Selection::default();
+        sel.apply(
+            [crate::selection::Item::Geometry(fieldcraft_model::GeometryRef::face("BodyB", "F1:top").unwrap())],
+            crate::selection::Mode::Replace,
+        );
+        let units = mm();
+        let mut at = None;
+        let mut slot_edited = false;
+        let mut body_after_slot = None;
+        let mut rot_unit_after_sync = None;
+        let mut lin_unit_after_sync = None;
+        for frame in 0..3 {
+            let events = match (frame, at) {
+                (1, Some(p)) => vec![
+                    egui::Event::PointerMoved(p),
+                    egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() },
+                ],
+                (2, Some(p)) => {
+                    vec![egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }]
+                }
+                _ => Vec::new(),
+            };
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                let cx = Context {
+                    units: &units,
+                    names: &names,
+                    salt: Id::unique("slot_scope"),
+                    touched: &touched,
+                    attempted: false,
+                    refused: None,
+                    problems: &[],
+                    picked: Picked::default(),
+                    selection: Some(&sel),
+                    browse_path: None,
+                    allow_create: true,
+                    hidden: &[],
+                    chosen: &[],
+                };
+                let mut form = Form {
+                    cx: &cx,
+                    style: style(&Tokens::get(false), 120.0),
+                    problems: BTreeMap::new(),
+                    names: BTreeMap::new(),
+                    scopes: vec![(OWNER, json!({"body": "BodyA", "modes": ["a"]}))],
+                    picked_body: None,
+                    out: Outcome::default(),
+                };
+                if let Some(new) = form.slot(ui, &ITEM, Some(&json!("a")), "modes/0", 1) {
+                    assert_eq!(new, json!("b"));
+                    slot_edited = true;
+                    body_after_slot = match form.body_of("body") {
+                        Body::Named(b) => Some(b),
+                        _ => None,
+                    };
+                }
+                if frame == 2 {
+                    let mut owner: Map<String, Value> = json!({"component": 4}).as_object().cloned().unwrap_or_default();
+                    form.sync_scope(&owner);
+                    rot_unit_after_sync = schema::Dim::ConnectorStopMotion.unit_at(&units, form.parent(), 0);
+                    owner.insert("component".into(), json!(1));
+                    form.sync_scope(&owner);
+                    lin_unit_after_sync = schema::Dim::ConnectorStopMotion.unit_at(&units, form.parent(), 0);
+                }
+            });
+            out.textures_delta.clear();
+            if frame == 0 {
+                at = out.shapes.iter().find_map(|c| match &c.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "Beta" => Some(t.galley.rect.translate(t.pos.to_vec2()).center()),
+                    _ => None,
+                });
+            }
+        }
+        assert!(at.is_some(), "Beta option must be rendered");
+        assert!(slot_edited, "clicking Beta must commit an edit through slot()");
+        assert_eq!(body_after_slot.as_deref(), Some("BodyA"), "slot() must preserve enclosing body");
+        assert_eq!(rot_unit_after_sync.as_deref(), Some("rad"), "sync_scope() must update dependent unit immediately");
+        assert_eq!(lin_unit_after_sync.as_deref(), Some("mm"), "sync_scope() must update dependent unit immediately");
     }
 }
