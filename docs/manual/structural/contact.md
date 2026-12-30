@@ -185,6 +185,15 @@ surface; a node behind a face it lies over (within a fiftieth of the face's size
 depth limit and with its own faces facing it, is moved onto it before the elements are built, or
 the analysis is refused, as the contact says.
 
+**Erosion** (Belytschko & Lin 1987). The faces of an eroded element leave its surface, and the faces
+of the living solids behind it join, so what breaks through one layer meets the next. This holds
+for pairs and for general contact on a named surface as well: a surface follows the body inwards
+from the faces it was given. An element that failed inside the body stays out of a named surface
+until the surface reaches it; general contact without a surface takes the walls of such a cavity at
+once. Nodes that stay keep their friction state, and the penalty is worked out again for the
+faces and the time increment that are left. When erosion removes the element that set the increment, the increment grows and
+the penalty changes with it, which may lose or add a little energy where the contact is pressed at that moment.
+
 **Energy.** Contact forces enter the equations of motion like external forces; their work (the
 penalty energy stored plus what friction dissipates) is integrated by the trapezoidal rule into
 the energy balance, and friction dissipation in contact and on rigid walls is reported apart.
@@ -316,7 +325,7 @@ the node and the depth.
 
 1. Put each surface's faces in a bucket grid with their boxes grown by their depth limit; each
    secondary face takes the main faces in the cells its box overlaps. Faces of eroded elements
-   leave the contact.
+   leave the contact first, and the ones behind them join it.
 2. Integrate every facing pair's overlap with the penalty from the current stable increment, both
    ways at half the penalty; apply friction at the secondary nodes.
 3. Faces are integrated in parallel, each on its own, and their forces added face by face in a
@@ -505,6 +514,10 @@ Nonlinear static, oracle cases:
 | `nl-hertz-cylinder-hex20` / `-tet10` (curved quadratic faces, half the divisions) | theory: Hertz line contact | peak pressure p₀; contact force; gap at x = 0.42 (inside b); pressure and separation at x = 0.72 (outside b) | 0.14 % / 1.7 %; 0.024 % / 0.023 %; < 10⁻⁷; 0; 4.5 % / 21 % | 2 % / 3 %; 0.2 %; 10⁻⁵ abs.; 1 abs.; 10 % / 25 % |
 | `nl-friction-sliding-blocks` | theory: Coulomb slip | tangential over normal force (μ = 0.2); balance with the reaction; slipping nodes | −10⁻⁶; < 10⁻⁶; 9 of 9 | 0.1 %; 10⁻⁶ rel.; exact |
 
+Erosion, in `crates/explicit/tests/erosion_contact.rs`: a striker that erodes the top layer of a
+column lands on the layer below and bounces, as a pair and as general contact; a column whose
+middle layer erodes first closes on the walls of the cavity; energy balance within 2 %.
+
 Shells, in `crates/explicit/tests/shell_contact.rs`: equal plates with non-matching meshes and nodes
 at the middle, top or bottom of their sections touch within two increments of when their sides meet
 and exchange their velocities within 1 %; a plate slides to a stop on a solid at v₀²/(2μg) within
@@ -544,8 +557,8 @@ folds onto itself (heavy suite).
   heat) refuse contact by name.
 - The static friction tangent is symmetrised: convergence slows while nodes slip. A static step
   has no slip rate, so the exponential decay is not used there.
-- Explicit contact: faces exposed by eroded elements do not join the contact (eroding contact is
-  not implemented).
+- Explicit contact: the nodes left without an element after erosion keep their mass and fly on, but
+  touch nothing.
 - Explicit self contact is face against face: two edges that cross without either touching the
   inside of a face (edge-to-edge contact) are not caught, and a node that slides off the edge of a
   surface into a sharp re-entrant corner may be caught late. It acts on hex8 and tet4 faces and on
@@ -603,6 +616,7 @@ folds onto itself (heavy suite).
 - P. Wriggers. *Computational Contact Mechanics*, 2nd ed., Springer 2006.
 - R. L. Taylor, P. Papadopoulos. *On a patch test for contact problems in two dimensions*, 1991.
 - D. J. Benson, J. O. Hallquist. *A single surface contact algorithm for the post-buckling analysis of shell structures.* CMAME 78:141–163, 1990.
+- T. Belytschko, J. I. Lin. *A three-dimensional impact-penetration algorithm with erosion.* Int. J. Impact Eng. 5:111–127, 1987.
 - T. Belytschko, W. K. Liu, B. Moran, K. I. Elkhodary. *Nonlinear Finite Elements for Continua and Structures*, 2nd ed. Wiley, 2014: ch. 10 (contact-impact).
 - K. F. Graff. *Wave Motion in Elastic Solids.* Dover, 1991: §2.1–2.3 (colliding bars).
 - J. O. Hallquist, G. L. Goudreau, D. J. Benson. *Sliding interfaces with contact-impact in large-scale Lagrangian computations.* CMAME 51:107–137, 1985.

@@ -291,7 +291,7 @@ counts as 10⁻⁶. The point has failed at D ≥ 1.
 **Erosion** (Johnson & Stryk 1987; Belytschko & Lin 1987). An element whose material point fails
 (damage 1) or reaches its material's `erosion.plastic_strain` is removed: it carries no stress
 from then on, its nodes keep their mass and momentum, its internal energy at that moment is
-reported, and its faces leave contact.
+reported, and its faces leave contact while those behind them join it ([contact](contact.md)).
 
 **Hyperelastic materials** use the shared finite-strain material point (`fieldcraft_fem::constitutive`)
 in total form, objective by construction (no stress rate). The one-point hexahedron takes
@@ -555,7 +555,6 @@ transcribed.
   `I33` in 3D, or `I33` about Z on 2D planar beam nodes; off-diagonal inertia is refused), and
   rotational springs/dashpots require nodes with rotational degrees of freedom (`beam2` or `shell`).
 - Pressure loads act on the undeformed faces with constant magnitude.
-- The faces exposed by eroded elements do not join contact.
 - Every material needs a density.
 
 ## Implementation
