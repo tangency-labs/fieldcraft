@@ -1445,12 +1445,13 @@ impl Interface {
             let (f, corners) = (self.secondary.get(s)?, corner_index.get(s)?);
             let m = self.main.get(pairs.get(s)?.get(k)?.main)?;
             let (xs, xm) = (Interface::corners(mesh, u, f), Interface::corners(mesh, u, m));
-            let (rs, rm) = (Interface::corners(mesh, reference, f), Interface::corners(mesh, reference, m));
             let operator: Vec<[Vec<f64>; 3]> = match self.fixed.as_ref().and_then(|f| f.get(s)).and_then(|l| l.get(k)) {
                 Some(fixed) => (0..corners.len()).map(|a| fixed.slip_jacobian(a, xs.len(), xm.len())).collect(),
                 None => slip_operator(f.extent, &xs, &xm)?.into_iter().take(corners.len()).collect(),
             };
-            let delta: Vec<f64> = xs.iter().zip(&rs).chain(xm.iter().zip(&rm)).flat_map(|(x, r)| [0, 1, 2].map(|c| x[c] - r[c])).collect();
+            // From the displacements: positions would leave their own round-off in it.
+            let moved = |d: &Option<usize>| d.map_or(0.0, |d| u.get(d).copied().unwrap_or(0.0) - reference.get(d).copied().unwrap_or(0.0));
+            let delta: Vec<f64> = f.dofs.iter().chain(&m.dofs).flatten().map(moved).collect();
             let slips: Vec<(Vec3, [Vec<f64>; 3])> =
                 operator.into_iter().map(|b| ([0, 1, 2].map(|k| b[k].iter().zip(&delta).map(|(x, y)| x * y).sum()), b)).collect();
             let nodes: Vec<usize> = f.nodes.iter().chain(&m.nodes).copied().collect();
