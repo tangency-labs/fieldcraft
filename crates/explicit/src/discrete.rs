@@ -41,7 +41,7 @@ use fieldcraft_fem::truss::{Truss, uniaxial};
 use fieldcraft_fem::{DofKind, DofLayout, DofSet};
 use fieldcraft_model::{ElementKind, Resolved, ResolvedDirection};
 
-use crate::elements::{Failure, point_failure};
+use crate::elements::{Failure, point_failure, station_density};
 use crate::system::Material;
 use crate::{Error, Result};
 
@@ -70,6 +70,8 @@ pub struct Rod {
     /// The cross-sectional area at rest, and the rest length each integration point stands for.
     pub area: f64,
     pub point_lengths: Vec<f64>,
+    /// The thermal strain rate α ΔT / step time ([`crate::system::System`]'s temperature loads).
+    pub thermal_rate: f64,
 }
 
 /// The history of a truss whose material flows: one material point where the strain is uniform
@@ -80,7 +82,7 @@ pub struct RodHistory {
     pub points: Vec<PointState>,
     /// Per point, why it stopped carrying stress.
     pub failed: Vec<Option<Failure>>,
-    /// Per point, the axial strain it has taken.
+    /// Per point, the mechanical axial strain it has taken.
     pub strain: Vec<f64>,
     /// Work of the stress, and the plastic work, on the element.
     pub energy: f64,
@@ -89,7 +91,7 @@ pub struct RodHistory {
     softens: bool,
 }
 
-/// What a plastic truss reports: its mean stress and strain tensors, and its stable length.
+/// What a plastic truss reports: its mean stress and mechanical strain tensors, and its stable length.
 #[derive(Debug, Clone, Copy)]
 pub struct RodResponse {
     pub stress: [f64; 6],
@@ -133,9 +135,10 @@ impl RodHistory {
     }
 
     /// Bring point `k` to the axial strain `strain` and return its stress (0 once it failed).
-    /// `volume` is the volume it stands for at the stress it is given.
+    /// `volume` is the volume it stands for at the stress it is given; `thermal` the thermal strain when
+    /// that volume follows the strain (`None`: it is the undeformed one).
     #[allow(clippy::too_many_arguments)]
-    fn advance(&mut self, k: usize, mat: &Material, j2: &J2, strain: f64, dt: f64, finite: bool, volume: impl Fn(f64) -> f64) -> f64 {
+    fn advance(&mut self, k: usize, mat: &Material, j2: &J2, strain: f64, dt: f64, thermal: Option<f64>, volume: impl Fn(f64) -> f64) -> f64 {
         let (Some(point), Some(failed), Some(taken)) = (self.points.get_mut(k), self.failed.get_mut(k), self.strain.get_mut(k)) else {
             return 0.0;
         };
@@ -145,8 +148,8 @@ impl RodHistory {
         let de = strain - *taken;
         *taken = strain;
         let before = point.stress[0];
-        // Heating runs on the current density, ρ₀ exp(−σ/3K) for a truss, in the finite-strain branch only.
-        let density = if finite { mat.density * libm::exp(-before / (3.0 * j2.bulk)) } else { mat.density };
+        // Heating runs at the current density, in the finite-strain branch only.
+        let density = thermal.map_or(mat.density, |thermal| station_density(mat.density, j2.bulk, &point.stress, thermal));
         let inc = j2.update_uniaxial(point, de, dt, density);
         let after = point.stress[0];
         let volume = volume(after);
@@ -205,6 +208,7 @@ impl Rod {
             rest_length: t.length().map_err(at)?,
             area,
             point_lengths: t.point_lengths().map_err(at)?,
+            thermal_rate: 0.0,
         })
     }
 
@@ -234,14 +238,16 @@ impl Rod {
     ///
     /// With nonlinear geometry the strain is logarithmic, ε = ln(l/L), and the section follows
     /// it: plastic flow keeps the volume, so the volume strain is the elastic σ/3K alone and
-    /// a l = A L exp(σ/3K). The axial force is N = σ a, whose slope along the axis is at most
-    /// (E + |σ| max(1, |2ν|)) a/l, or (E + |σ| (1 + E/3K)) a/l when it softens ([`axial_slope`]), and across it σ a/l; the stable length follows that bound.
+    /// a l = A L exp(σ/3K), times exp(3 ε_th) with the thermal strain. The axial force is N = σ a, whose
+    /// slope along the axis is at most (E + |σ| max(1, |2ν|)) a/l, or (E + |σ| (1 + E/3K)) a/l when it
+    /// softens ([`axial_slope`]), and across it σ a/l; the stable length follows that bound.
     #[allow(clippy::too_many_arguments)]
     pub fn plastic_forces(
         &self,
         xyz: &[[f64; 3]],
         u: &[f64],
         nonlinear: bool,
+        thermal: f64,
         dt: f64,
         mat: &Material,
         history: &mut RodHistory,
@@ -253,9 +259,9 @@ impl Rod {
             if !(l > 0.0 && l.is_finite()) {
                 return Err(Error::Unstable(format!("element {}: the truss has no length left", self.label)));
             }
-            let e = libm::log(l / self.rest_length);
-            let volume = |s: f64| self.area * self.rest_length * libm::exp(s / (3.0 * j2.bulk));
-            let s = history.advance(0, mat, j2, e, dt, true, volume);
+            let e = libm::log(l / self.rest_length) - thermal;
+            let volume = |s: f64| self.area * self.rest_length * libm::exp(s / (3.0 * j2.bulk) + 3.0 * thermal);
+            let s = history.advance(0, mat, j2, e, dt, Some(thermal), volume);
             let area = volume(s) / l;
             chord.pull(s * area, force);
             let stiffening = axial_slope(self.young, j2.bulk, s, history.softens) * area / l / (self.axial / self.rest_length);
@@ -274,9 +280,9 @@ impl Rod {
         let count = history.points.len();
         for (k, ((row, t), part)) in self.strain.iter().zip(&self.point_lengths).take(count).enumerate() {
             let length = if count == 1 { self.rest_length } else { *part };
-            let e: f64 = row.iter().zip(&ue).map(|(a, b)| a * b).sum();
+            let e = row.iter().zip(&ue).map(|(a, b)| a * b).sum::<f64>() - thermal;
             let volume = self.area * length;
-            let s = history.advance(k, mat, j2, e, dt, false, |_| volume);
+            let s = history.advance(k, mat, j2, e, dt, None, |_| volume);
             for (b, d) in row.iter().zip(self.dofs()) {
                 if let Some(x) = force.get_mut(d) {
                     *x += s * volume * b;
@@ -298,10 +304,11 @@ impl Rod {
 
     /// Add its internal force into `force` and return the element's mean stress and strain
     /// tensors: corotational for a rod2 with nonlinear geometry (`xyz` the rest positions of the
-    /// system's nodes), K u otherwise.
-    pub fn forces(&self, xyz: &[[f64; 3]], u: &[f64], nonlinear: bool, force: &mut [f64]) -> ([f64; 6], [f64; 6]) {
+    /// system's nodes), K u otherwise. The thermal strain `thermal` is taken off the axial strain;
+    /// the strain returned is the mechanical one.
+    pub fn forces(&self, xyz: &[[f64; 3]], u: &[f64], nonlinear: bool, thermal: f64, force: &mut [f64]) -> ([f64; 6], [f64; 6]) {
         if nonlinear && let Some(chord) = self.chord(xyz, u) {
-            let e = (chord.length - self.rest_length) / self.rest_length;
+            let e = (chord.length - self.rest_length) / self.rest_length - thermal;
             chord.pull(self.axial * e, force);
             return (uniaxial(self.young * e, chord.axis, 1.0), uniaxial(e, chord.axis, 2.0));
         }
@@ -319,8 +326,14 @@ impl Rod {
         }
         let (mut stress, mut strain) = ([0.0; 6], [0.0; 6]);
         let share = 1.0 / self.strain.len().max(1) as f64;
-        for (row, t) in &self.strain {
-            let e: f64 = row.iter().zip(&ue).map(|(a, b)| a * b).sum();
+        for ((row, t), part) in self.strain.iter().zip(&self.point_lengths) {
+            // The equivalent nodal forces of the thermal strain, ∫ Bᵀ E A ε_th ds.
+            for (b, d) in row.iter().zip(self.dofs()) {
+                if let Some(x) = force.get_mut(d) {
+                    *x -= self.axial * thermal * part * b;
+                }
+            }
+            let e = row.iter().zip(&ue).map(|(a, b)| a * b).sum::<f64>() - thermal;
             for (k, (s, x)) in uniaxial(self.young * e, *t, 1.0).iter().zip(uniaxial(e, *t, 2.0)).enumerate() {
                 stress[k] += share * s;
                 strain[k] += share * x;
@@ -593,7 +606,7 @@ impl Discrete {
     }
 }
 
-/// A bound on the slope of the axial force N = σ A L exp(σ/3K)/l of a truss at the stress `s`, over
+/// A bound on the slope of the axial force N = σ A L exp(σ/3K)/l of a truss at the stress `s` and a fixed temperature, over
 /// a/l. With the tangent E_t = dσ/dε, 0 ≤ E_t ≤ E, the slope is E_t (1 + σ/3K) − σ: −σ when the truss
 /// flows perfectly and E − 2νσ when it is elastic (E/3K = 1 − 2ν), and in between for the others.
 /// One that `softens`, no faster than [`softens_too_fast`] allows, has −E ≤ E_t: the slope may

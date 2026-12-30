@@ -418,8 +418,14 @@ pub(crate) fn point_failure(mat: &Material, point: &PointState) -> Option<Failur
     }
 }
 
+/// The current density of a material point of reference density `density` under the stress `s` and
+/// the thermal strain `thermal`: its volume grows by exp(tr σ / 3K + 3 ε_th), plastic flow keeping it.
+pub(crate) fn station_density(density: f64, bulk: f64, s: &[f64; 6], thermal: f64) -> f64 {
+    density * libm::exp(-(s[0] + s[1] + s[2]) / (3.0 * bulk) - 3.0 * thermal)
+}
+
 /// The increment of one station of a plastic shell: the plane-stress update of its material point
-/// under the strain increment `d` (ε_x, ε_y, γ_xy), with its work on `volume` added to `energy`
+/// under the mechanical strain increment `d` (ε_x, ε_y, γ_xy) at the thermal strain `thermal`, with its work on `volume` added to `energy`
 /// and `plastic_work`. A station that fails carries no stress from then on. With nonlinear
 /// geometry its heating runs at the current density (the body says how).
 #[allow(clippy::too_many_arguments)]
@@ -433,6 +439,7 @@ fn shell_station(
     energy: &mut f64,
     plastic_work: &mut f64,
     nonlinear: bool,
+    thermal: f64,
     spin: [[f64; 3]; 3],
 ) -> Result<Station> {
     let gone = Station { stress: [0.0; 3], normal_strain: 0.0, intact: false };
@@ -451,14 +458,9 @@ fn shell_station(
         }
     }
     let before = point.stress;
-    // Heating runs at the current density: the station's elastic volume change exp(tr σ / 3K) of its reference
-    // volume (plastic flow is isochoric), taken from its stress before this increment. K = (C11 + 2 C12)/3 for isotropy.
-    let density = if nonlinear {
-        let bulk = (e[0][0] + 2.0 * e[0][1]) / 3.0;
-        mat.density * libm::exp(-(before[0] + before[1] + before[2]) / (3.0 * bulk))
-    } else {
-        mat.density
-    };
+    // Heating runs at the current density, from the stress and the thermal strain before this increment.
+    // K = (C11 + 2 C12)/3 for isotropy.
+    let density = if nonlinear { station_density(mat.density, (e[0][0] + 2.0 * e[0][1]) / 3.0, &before, thermal) } else { mat.density };
     let elastic = -(e[2][0] * d[0] + e[2][1] * d[1]) / e[2][2];
     let (normal_strain, inc) = j2_plane_stress(j2, point, d[0], d[1], d[2], elastic, e[2][2], dt, density)?;
     let s = point.stress;
@@ -485,11 +487,12 @@ fn with_stations(
 ) -> Result<ExplicitShellResponse> {
     let ShellHistory { section, points, failed, energy, plastic_work } = history;
     let mut stopped = None;
+    let thermal = section.thermal();
     let mut law = |k: usize, volume: f64, d: [f64; 3], spin: [[f64; 3]; 3]| {
         let (Some(point), Some(gone)) = (points.get_mut(k), failed.get_mut(k)) else {
             return Err(fieldcraft_fem::Error::Invalid(format!("a shell has no station {k}")));
         };
-        shell_station(mat, point, gone, d, dt, volume, energy, plastic_work, nonlinear, spin).map_err(|e| {
+        shell_station(mat, point, gone, d, dt, volume, energy, plastic_work, nonlinear, thermal, spin).map_err(|e| {
             let text = e.to_string();
             stopped = Some(e);
             fieldcraft_fem::Error::Invalid(text)
@@ -1697,7 +1700,7 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
                 continue;
             }
             let mat = sys.materials.get(r.material).ok_or_else(|| Error::Internal("truss material".into()))?;
-            let resp = r.plastic_forces(&sys.xyz, m.u, sys.nonlinear, m.dt, mat, history, &mut ws.stress_force)?;
+            let resp = r.plastic_forces(&sys.xyz, m.u, sys.nonlinear, r.thermal_rate * m.time, m.dt, mat, history, &mut ws.stress_force)?;
             if let Some(es) = state.elements.get_mut(r.index) {
                 es.point.stress = resp.stress;
                 es.strain = resp.strain;
@@ -1709,7 +1712,7 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
             critical = critical.min(resp.length / mat.wave_speed);
             continue;
         }
-        let (sigma, strain) = r.forces(&sys.xyz, m.u, sys.nonlinear, &mut ws.stress_force);
+        let (sigma, strain) = r.forces(&sys.xyz, m.u, sys.nonlinear, r.thermal_rate * m.time, &mut ws.stress_force);
         if let Some(es) = state.elements.get_mut(r.index) {
             es.point.stress = sigma;
             es.strain = strain;
@@ -1740,12 +1743,12 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
                         });
                         let r = b.nodes.map(|n| triads.get(n).copied().unwrap_or(IDENTITY));
                         b.beam
-                            .corotational_forces(x, r)
+                            .corotational_forces(x, r, b.thermal_rate * m.time)
                             .map_err(|e| Error::element(b.label, e))
                             .map(|resp| (resp, b.increment(resp.current_length, sys.planar)))
                     } else {
                         let u_el = std::array::from_fn(|d| m.u.get(b.dofs[d]).copied().unwrap_or(0.0));
-                        let resp = b.beam.small_forces(&u_el);
+                        let resp = b.beam.small_forces(&u_el, b.thermal_rate * m.time);
                         Ok((resp, crate::discrete::damped_increment(b.omega2 + b.link_omega2, b.link_damping)))
                     });
                 }
@@ -1788,6 +1791,7 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
                     let nc = s.node_count;
                     let Some(mat) = sys.materials.get(s.material) else { continue };
                     let rho = mat.density * s.mass_factor;
+                    let thermal = s.thermal_rate * m.time;
                     let history = histories.get_mut(k).and_then(Option::as_mut);
                     if history.as_ref().is_some_and(|h| h.failed.iter().all(Option::is_some)) {
                         // Eroded: no forces.
@@ -1814,9 +1818,12 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
                         let (mass, rotary) = (&s.mass[..nc], &s.rotary[..nc]);
                         match history {
                             Some(h) => with_stations(mat, h, s.label, m.dt, sys.nonlinear, |section, law| {
-                                s.shell.corotational_rate_forces(x, r, vt, vr, mass, rotary, rho, hourglass, section, law)
+                                s.shell.corotational_rate_forces(x, r, vt, vr, mass, rotary, rho, hourglass, thermal, section, law)
                             }),
-                            None => s.shell.corotational_forces(x, r, vt, vr, mass, rotary, rho, hourglass).map_err(|e| Error::element(s.label, e)),
+                            None => s
+                                .shell
+                                .corotational_forces(x, r, vt, vr, mass, rotary, rho, hourglass, thermal)
+                                .map_err(|e| Error::element(s.label, e)),
                         }
                     } else {
                         let u_el: [f64; 24] = std::array::from_fn(|d| if d < 6 * nc { m.u.get(s.dofs[d]).copied().unwrap_or(0.0) } else { 0.0 });
@@ -1825,9 +1832,9 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
                         let (mass, rotary) = (&s.mass[..nc], &s.rotary[..nc]);
                         match history {
                             Some(h) => with_stations(mat, h, s.label, m.dt, sys.nonlinear, |section, law| {
-                                s.shell.small_rate_forces(u_el, v_el, mass, rotary, rho, hourglass, section, law)
+                                s.shell.small_rate_forces(u_el, v_el, mass, rotary, rho, hourglass, thermal, section, law)
                             }),
-                            None => s.shell.small_forces(u_el, v_el, mass, rotary, rho, hourglass).map_err(|e| Error::element(s.label, e)),
+                            None => s.shell.small_forces(u_el, v_el, mass, rotary, rho, hourglass, thermal).map_err(|e| Error::element(s.label, e)),
                         }
                     });
                 }
@@ -1960,7 +1967,10 @@ impl<const N: usize> Element<'_, N> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Flow, PointState, State, j2_plane_stress, orthonormalize, shell_softens_too_fast, spring_displacements, update_rotational_triads};
+    use super::{
+        Flow, PointState, State, j2_plane_stress, orthonormalize, shell_softens_too_fast, shell_station, spring_displacements, station_density,
+        update_rotational_triads,
+    };
     use crate::Error;
     use crate::system::System;
     use fieldcraft_fem::plasticity::J2;
@@ -2007,6 +2017,61 @@ mod tests {
         assert!(orthonormalize(&collinear_diag).is_none());
         let nan_mat = [[f64::NAN, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         assert!(orthonormalize(&nan_mat).is_none());
+    }
+
+    /// Mass is kept: density times the volume ratio, elastic and thermal, is the reference density.
+    #[test]
+    fn a_shell_station_thins_out_with_its_elastic_and_thermal_volume() {
+        let (rho, bulk) = (7.8e-9, 1.5e5);
+        assert_eq!(station_density(rho, bulk, &[0.0; 6], 0.0), rho);
+        for (s, thermal) in [([300.0, 150.0, 0.0, 40.0, 0.0, 0.0], 0.0), ([0.0; 6], 0.02), ([-300.0, 90.0, 0.0, 0.0, 0.0, 0.0], 0.02)] {
+            let volume = libm::exp((s[0] + s[1] + s[2]) / (3.0 * bulk)) * libm::exp(thermal).powi(3);
+            let mass = station_density(rho, bulk, &s, thermal) * volume;
+            assert!((mass - rho).abs() < 1e-12 * rho, "{s:?}, {thermal}: {mass}");
+        }
+    }
+
+    /// The plastic work of a station heats the mass there is: χ W / (ρ c), at the density its thermal strain leaves under
+    /// nonlinear geometry, and at the reference density under linear geometry.
+    #[test]
+    fn a_warm_shell_station_heats_at_its_thinner_density() {
+        let (density, specific_heat, share) = (7.8e-9, 4.5e8, 0.9);
+        let mut m = Model::default();
+        for (label, xyz) in (1u32..).zip([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]]) {
+            m.set_node(label, xyz).unwrap();
+        }
+        m.set_element(1, ElementKind::Quad4, vec![1, 2, 3, 4]).unwrap();
+        m.add_set("all", Set { elements: vec![1], ..Set::default() }).unwrap();
+        let plastic = Plastic::JohnsonCook {
+            a: 250.0,
+            b: 500.0,
+            n: 0.3,
+            c: 0.0,
+            m: 1.0,
+            reference_strain_rate: 1.0,
+            room_temperature: 293.0,
+            melt_temperature: 1793.0,
+            specific_heat: Some(specific_heat),
+            taylor_quinney: share,
+        };
+        let elastic = Some(Elastic::Isotropic { young: 2.0e5, poisson: 0.3 });
+        m.add_material("Steel", Material { elastic, plastic: Some(plastic), density: Some(density), ..Material::default() }).unwrap();
+        let kind = SectionKind::Shell { thickness: 0.1, offset: 0.0, points: 3 };
+        let formulation = fieldcraft_model::Formulation { integration: fieldcraft_model::Integration::Reduced, ..Default::default() };
+        m.add_section("Skin", Section { set: "all".into(), material: "Steel".into(), kind, formulation, reference_point: None }).unwrap();
+        let ed = ExplicitDynamic::new(1.0e-4);
+        m.add_step(Step::new("Run", Procedure::ExplicitDynamic(ed.clone())), None).unwrap();
+        let sys = System::new(&m, &m.resolve().unwrap(), m.step("Run").unwrap(), &ed, &crate::Limits::default()).unwrap();
+        let thermal = 0.02;
+        for (nonlinear, thinner) in [(true, libm::exp(-3.0 * thermal)), (false, 1.0)] {
+            let mut point = PointState::new(293.0);
+            let (mut failed, mut energy, mut work) = (None, 0.0, 0.0);
+            let d = [0.01, 0.0, 0.0];
+            shell_station(&sys.materials[0], &mut point, &mut failed, d, 1e-3, 1.0, &mut energy, &mut work, nonlinear, thermal, [[0.0; 3]; 3])
+                .unwrap();
+            let want = share * work / (density * thinner * specific_heat);
+            assert!(work > 0.0 && ((point.temperature - 293.0) / want - 1.0).abs() < 1e-9, "{point:?} against {want}");
+        }
     }
 
     /// A yielding plane-stress point takes strain increments however small (a slow run on a fine

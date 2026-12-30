@@ -756,15 +756,31 @@ pub struct SectionHistory {
     turned: [[f64; 3]; 4],
     /// The thickness over the undeformed one (1 in small displacement).
     pub stretch: f64,
-    /// The accumulated strain ε_x, ε_y, γ_xy, ε_z of the last station (+e₃ side).
+    /// The accumulated mechanical strain ε_x, ε_y, γ_xy, ε_z of the last station (+e₃ side).
     strain: [f64; 4],
     /// The force and the strain of each part with a stiffness of its own: transverse shear, then drilling.
     elastic: [[f64; 2]; ELASTIC_PARTS],
+    /// The thermal strain at the last evaluation.
+    thermal: f64,
+}
+
+impl SectionHistory {
+    /// The thermal strain at the last evaluation.
+    pub fn thermal(&self) -> f64 {
+        self.thermal
+    }
 }
 
 impl Default for SectionHistory {
     fn default() -> SectionHistory {
-        SectionHistory { moved: [[0.0; 3]; 4], turned: [[0.0; 3]; 4], stretch: 1.0, strain: [0.0; 4], elastic: [[0.0; 2]; ELASTIC_PARTS] }
+        SectionHistory {
+            moved: [[0.0; 3]; 4],
+            turned: [[0.0; 3]; 4],
+            stretch: 1.0,
+            strain: [0.0; 4],
+            thermal: 0.0,
+            elastic: [[0.0; 2]; ELASTIC_PARTS],
+        }
     }
 }
 
@@ -1106,6 +1122,10 @@ impl ExplicitShell {
 
     /// Small-displacement internal forces, hourglass forces, stresses, and critical increment from
     /// global nodal displacements `u` and velocities `v` (6 DOFs per node).
+    ///
+    /// `thermal` is the thermal strain α ΔT, uniform over the element and through its thickness:
+    /// it is taken off the direct strains, and the strain returned is the mechanical one.
+    #[allow(clippy::too_many_arguments)]
     pub fn small_forces(
         &self,
         u: &[f64],
@@ -1114,8 +1134,9 @@ impl ExplicitShell {
         rotary: &[f64],
         density: f64,
         hourglass: Hourglass,
+        thermal: f64,
     ) -> Result<ExplicitShellResponse> {
-        self.small(u, v, mass, rotary, density, hourglass, None)
+        self.small(u, v, mass, rotary, density, hourglass, thermal, None)
     }
 
     /// [`ExplicitShell::small_forces`] with the stresses of the rate-form material `law`.
@@ -1128,10 +1149,11 @@ impl ExplicitShell {
         rotary: &[f64],
         density: f64,
         hourglass: Hourglass,
+        thermal: f64,
         history: &mut SectionHistory,
         law: &mut StationLaw<'_>,
     ) -> Result<ExplicitShellResponse> {
-        self.small(u, v, mass, rotary, density, hourglass, Some(RateSection { history, law, finite: false }))
+        self.small(u, v, mass, rotary, density, hourglass, thermal, Some(RateSection { history, law, finite: false }))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1143,6 +1165,7 @@ impl ExplicitShell {
         rotary: &[f64],
         density: f64,
         hourglass: Hourglass,
+        thermal: f64,
         section: Option<RateSection<'_, '_>>,
     ) -> Result<ExplicitShellResponse> {
         let nodes = self.shell.nodes;
@@ -1168,7 +1191,7 @@ impl ExplicitShell {
             vt_loc[i] = to_local(&self.shell.axes, [v_at(0), v_at(1), v_at(2)]);
             vr_loc[i] = to_local(&self.shell.axes, [v_at(3), v_at(4), v_at(5)]);
         }
-        self.eval_local(&self.rest, &u_loc, &t_loc, &vt_loc, &vr_loc, &mt, &mr, density, hourglass, section)
+        self.eval_local(&self.rest, &u_loc, &t_loc, &vt_loc, &vr_loc, &mt, &mr, density, hourglass, thermal, section)
     }
 
     /// Corotational finite-rotation internal forces, hourglass forces, stresses, and critical
@@ -1185,8 +1208,9 @@ impl ExplicitShell {
         rotary: &[f64],
         density: f64,
         hourglass: Hourglass,
+        thermal: f64,
     ) -> Result<ExplicitShellResponse> {
-        self.corotational(x, triads, v_trans, v_rot, mass, rotary, density, hourglass, None)
+        self.corotational(x, triads, v_trans, v_rot, mass, rotary, density, hourglass, thermal, None)
     }
 
     /// [`ExplicitShell::corotational_forces`] with the stresses of the rate-form material `law`,
@@ -1203,10 +1227,11 @@ impl ExplicitShell {
         rotary: &[f64],
         density: f64,
         hourglass: Hourglass,
+        thermal: f64,
         history: &mut SectionHistory,
         law: &mut StationLaw<'_>,
     ) -> Result<ExplicitShellResponse> {
-        self.corotational(x, triads, v_trans, v_rot, mass, rotary, density, hourglass, Some(RateSection { history, law, finite: true }))
+        self.corotational(x, triads, v_trans, v_rot, mass, rotary, density, hourglass, thermal, Some(RateSection { history, law, finite: true }))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1220,6 +1245,7 @@ impl ExplicitShell {
         rotary: &[f64],
         density: f64,
         hourglass: Hourglass,
+        thermal: f64,
         section: Option<RateSection<'_, '_>>,
     ) -> Result<ExplicitShellResponse> {
         let nodes = self.shell.nodes;
@@ -1248,7 +1274,7 @@ impl ExplicitShell {
             vt_loc[i] = to_local(&axes, vt);
             vr_loc[i] = to_local(&axes, vr);
         }
-        self.eval_local(&now, &u_loc, &t_loc, &vt_loc, &vr_loc, &mt, &mr, density, hourglass, section)
+        self.eval_local(&now, &u_loc, &t_loc, &vt_loc, &vr_loc, &mt, &mr, density, hourglass, thermal, section)
     }
 
     /// The membrane strain and curvature increments (ε_x, ε_y, γ_xy; κ_x, κ_y, κ_xy) since the
@@ -1307,6 +1333,7 @@ impl ExplicitShell {
         rotary: &[f64; 4],
         density: f64,
         hourglass: Hourglass,
+        thermal: f64,
         section: Option<RateSection<'_, '_>>,
     ) -> Result<ExplicitShellResponse> {
         let nodes = self.shell.nodes;
@@ -1344,6 +1371,8 @@ impl ExplicitShell {
             kappa[1] -= by * tx;
             kappa[2] += by * ty - bx * tx;
         }
+        eps_m[0] -= thermal;
+        eps_m[1] -= thermal;
 
         // Integrate through thickness Gauss–Legendre stations.
         let mut thickness_stresses = [[0.0; 3]; fieldcraft_model::sections::MAX_SHELL_POINTS as usize];
@@ -1353,9 +1382,13 @@ impl ExplicitShell {
         let mut rate: Option<(f64, [[f64; 3]; 3], [f64; 4])> = None;
         let mut kept: Option<&mut SectionHistory> = None;
         if let Some(RateSection { history, law, finite }) = section {
-            let (d_eps, d_kappa, spin) = self.strain_increment(history, u_loc, t_loc, finite)?;
+            let (mut d_eps, d_kappa, spin) = self.strain_increment(history, u_loc, t_loc, finite)?;
             // The stored stress turns with the element's spin only under finite strain, as a solid's does.
             let spin = if finite { spin } else { [[0.0; 3]; 3] };
+            let heating = thermal - history.thermal;
+            history.thermal = thermal;
+            d_eps[0] -= heating;
+            d_eps[1] -= heating;
             let before = history.stretch;
             let (mut thinning, mut carrying) = (0.0, 0.0);
             let mut last = [0.0; 4];
@@ -1380,7 +1413,7 @@ impl ExplicitShell {
                 *total += d;
             }
             if finite {
-                history.stretch *= libm::exp(thinning / self.effective_t);
+                history.stretch *= libm::exp(thinning / self.effective_t + heating);
             }
             let stretch = history.stretch;
             if !(stretch > 0.0 && stretch.is_finite()) {
@@ -1739,7 +1772,7 @@ mod tests {
         let u: Vec<f64> = (0..18).map(|i| 1e-4 * ((i as f64 * 1.3).sin())).collect();
         let v = vec![0.0; 18];
         let f_imp = k.mul_vec(&u);
-        let resp = exp.small_forces(&u, &v, &mass, &rotary, rho, hg).unwrap();
+        let resp = exp.small_forces(&u, &v, &mass, &rotary, rho, hg, 0.0).unwrap();
         let scale = f_imp.iter().fold(0.0f64, |m, x| m.max(x.abs()));
         for (a, b) in f_imp.iter().zip(&resp.global_forces[..18]) {
             assert!((a - b).abs() < 1e-9 * scale, "{a} vs {b}");
@@ -1769,7 +1802,7 @@ mod tests {
             let xc: [f64; 3] = [0, 1, 2].map(|c| x_rot.iter().map(|p| p[c]).sum::<f64>() / xyz.len() as f64);
             let vt: Vec<[f64; 3]> = x_rot.iter().map(|p| cross(omega, sub(*p, xc))).collect();
             let vr = vec![omega; xyz.len()];
-            let r = sh.corotational_forces(&x_rot, &triads, &vt, &vr, &mt, &mr, rho, hg).unwrap();
+            let r = sh.corotational_forces(&x_rot, &triads, &vt, &vr, &mt, &mr, rho, hg, 0.0).unwrap();
             assert!(r.global_forces[..6 * xyz.len()].iter().all(|f| f.abs() < 1e-7), "{kind:?}: {:?}", &r.global_forces[..6 * xyz.len()]);
             assert!(r.hourglass_forces[..6 * xyz.len()].iter().all(|f| f.abs() < 1e-7));
             assert!(r.top_stress.iter().all(|s| s.abs() < 1e-8));
@@ -1787,7 +1820,7 @@ mod tests {
             rotation::exp_so3([0.02, 0.03, -0.04]),
             rotation::exp_so3([-0.01, -0.02, 0.03]),
         ];
-        let resp_def = sh_q.corotational_forces(&x_def, &triads_def, &[[0.0; 3]; 4], &[[0.0; 3]; 4], &mt_q, &mr_q, rho, hg).unwrap();
+        let resp_def = sh_q.corotational_forces(&x_def, &triads_def, &[[0.0; 3]; 4], &[[0.0; 3]; 4], &mt_q, &mr_q, rho, hg, 0.0).unwrap();
         let mut sum_f = [0.0; 3];
         let mut sum_m = [0.0; 3];
         for i in 0..4 {
@@ -1823,7 +1856,7 @@ mod tests {
                 let x = xyz.map(|p| [stretch * p[0], p[1], p[2]]);
                 let (still, triads) = ([[0.0; 3]; 3], [rotation::IDENTITY; 3]);
                 strain = shell
-                    .corotational_rate_forces(&x, &triads, &still, &still, &mass, &rotary, 7.8e-9, Hourglass::default(), &mut history, &mut law)
+                    .corotational_rate_forces(&x, &triads, &still, &still, &mass, &rotary, 7.8e-9, Hourglass::default(), 0.0, &mut history, &mut law)
                     .unwrap()
                     .top_strain;
             }
@@ -1858,8 +1891,8 @@ mod tests {
         let hg_visc = Hourglass { kind: HourglassKind::Viscous, coefficient: 0.2 };
         let hg_stiff = Hourglass { kind: HourglassKind::Stiffness, coefficient: 0.2 };
         assert!(sh_thin.critical_frequency_bound(&mt[..2], &mr, rho, hg_visc).is_err());
-        assert!(sh_thin.small_forces(&[0.0; 12], &[0.0; 24], &mt, &mr, rho, hg_visc).is_err());
-        assert!(sh_thin.corotational_forces(&quad, &[rotation::IDENTITY; 2], &[[0.0; 3]; 4], &[[0.0; 3]; 4], &mt, &mr, rho, hg_visc).is_err());
+        assert!(sh_thin.small_forces(&[0.0; 12], &[0.0; 24], &mt, &mr, rho, hg_visc, 0.0).is_err());
+        assert!(sh_thin.corotational_forces(&quad, &[rotation::IDENTITY; 2], &[[0.0; 3]; 4], &[[0.0; 3]; 4], &mt, &mr, rho, hg_visc, 0.0).is_err());
 
         // Viscous hourglass lowers the critical increment via (2/ω)(√(1 + ξ²) − ξ), strictly below undamped.
         let w2_zero = sh_thin.critical_frequency_bound(&mt, &mr, rho, hg_zero).unwrap();
@@ -1869,8 +1902,8 @@ mod tests {
         assert!(w2_stiff > w2_zero, "stiffness hourglass must tighten stable increment: {w2_stiff} vs {w2_zero}");
 
         // Exact damped-bound check on unit square (membrane-controlled): dt_visc < dt_zero and matches eval_local.
-        let resp_zero = sh_thin.small_forces(&[0.0; 24], &[0.0; 24], &mt, &mr, rho, hg_zero).unwrap();
-        let resp_visc = sh_thin.small_forces(&[0.0; 24], &[0.0; 24], &mt, &mr, rho, hg_visc).unwrap();
+        let resp_zero = sh_thin.small_forces(&[0.0; 24], &[0.0; 24], &mt, &mr, rho, hg_zero, 0.0).unwrap();
+        let resp_visc = sh_thin.small_forces(&[0.0; 24], &[0.0; 24], &mt, &mr, rho, hg_visc, 0.0).unwrap();
         assert!((resp_visc.critical_increment - 2.0 / w2_visc.sqrt()).abs() < 1e-14 * resp_visc.critical_increment);
         assert!(resp_visc.critical_increment < resp_zero.critical_increment);
 

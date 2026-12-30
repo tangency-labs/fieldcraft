@@ -461,7 +461,10 @@ impl Beam {
     ///
     /// Evaluates `K_local u_local` directly from the closed-form axial, torsional, and
     /// interdependent Timoshenko / Euler–Bernoulli bending stiffnesses without allocating.
-    pub fn small_forces(&self, u: &[f64; 12]) -> CorotationalResponse {
+    ///
+    /// `thermal` is the thermal strain α ΔT, uniform over the element: it is taken off the axial
+    /// strain, and the strain returned is the mechanical one.
+    pub fn small_forces(&self, u: &[f64; 12], thermal: f64) -> CorotationalResponse {
         let mut u_local = [0.0; 12];
         for blk in 0..4 {
             let v = [u[3 * blk], u[3 * blk + 1], u[3 * blk + 2]];
@@ -472,7 +475,7 @@ impl Beam {
         }
         let (p, e, g, l) = (self.section.properties, self.section.young, self.section.shear_modulus, self.length);
         let mut f_local = [0.0; 12];
-        let n_force = (e * p.area / l) * (u_local[6] - u_local[0]);
+        let n_force = (e * p.area / l) * (u_local[6] - u_local[0] - thermal * l);
         f_local[0] = -n_force;
         f_local[6] = n_force;
         let torque = (g * p.torsion / l) * (u_local[9] - u_local[3]);
@@ -515,7 +518,7 @@ impl Beam {
         }
         let forces = BeamForces { axes: [self.axes; 2], ends: [std::array::from_fn(|c| -f_local[c]), std::array::from_fn(|c| f_local[6 + c])] };
         let (n, vy, vz) = (f_local[6], f_local[7], f_local[8]);
-        let eps_a = (u_local[6] - u_local[0]) / l;
+        let eps_a = (u_local[6] - u_local[0]) / l - thermal;
         let (stress, strain) = self.centroidal_stress_strain(&self.axes, n, vy, vz, eps_a);
         CorotationalResponse { global_forces, forces, stress, strain, current_length: l }
     }
@@ -534,7 +537,9 @@ impl Beam {
     /// axes: they are the work-conjugates of the local rotations to first order in them, so the
     /// energy of a closed cycle of finite local rotations is exact to second order in the local
     /// rotation only.
-    pub fn corotational_forces(&self, x: [[f64; 3]; 2], triads: [Mat3; 2]) -> Result<CorotationalResponse> {
+    ///
+    /// `thermal` as in [`Self::small_forces`].
+    pub fn corotational_forces(&self, x: [[f64; 3]; 2], triads: [Mat3; 2], thermal: f64) -> Result<CorotationalResponse> {
         let d = sub(x[1], x[0]);
         let l = norm(d);
         let e1 = unit(d).ok_or_else(|| Error::Degenerate("corotational beam element has collapsed to zero length".into()))?;
@@ -568,7 +573,7 @@ impl Beam {
         }
 
         let (p, e, g, l0) = (self.section.properties, self.section.young, self.section.shear_modulus, self.length);
-        let eps_a = (l - l0) / l0;
+        let eps_a = (l - l0) / l0 - thermal;
         let n = e * p.area * eps_a;
         let t = g * p.torsion / l0 * (tb[0] - ta[0]);
         let (shear_y, shear_z) = match self.section.theory {
@@ -822,7 +827,7 @@ mod tests {
             let q_rig = rotation::exp_so3([0.7, -1.1, 0.9]);
             let shift = [12.0, -5.0, 3.0];
             let x_rig = xyz.map(|p| add(shift, rotation::apply(&q_rig, &p)));
-            let r_rig = beam.corotational_forces(x_rig, [q_rig, q_rig]).unwrap();
+            let r_rig = beam.corotational_forces(x_rig, [q_rig, q_rig], 0.0).unwrap();
             assert!(r_rig.global_forces.iter().all(|v| v.abs() < 1e-8), "{theory:?}: {:?}", r_rig.global_forces);
             assert!(r_rig.stress.iter().all(|v| v.abs() < 1e-10));
             assert!(r_rig.strain.iter().all(|v| v.abs() < 1e-14));
@@ -831,10 +836,10 @@ mod tests {
             // local section forces are invariant.
             let x_def = [add(xyz[0], [0.05, -0.02, 0.03]), add(xyz[1], [-0.04, 0.08, -0.05])];
             let triads_def = [rotation::exp_so3([0.02, -0.03, 0.01]), rotation::exp_so3([-0.01, 0.04, -0.02])];
-            let r0 = beam.corotational_forces(x_def, triads_def).unwrap();
+            let r0 = beam.corotational_forces(x_def, triads_def, 0.0).unwrap();
             let x_rot = x_def.map(|p| add(shift, rotation::apply(&q_rig, &p)));
             let triads_rot = triads_def.map(|t| rotation::mul(&q_rig, &t));
-            let r1 = beam.corotational_forces(x_rot, triads_rot).unwrap();
+            let r1 = beam.corotational_forces(x_rot, triads_rot, 0.0).unwrap();
             for blk in 0..4 {
                 let want = rotation::apply(&q_rig, &[r0.global_forces[3 * blk], r0.global_forces[3 * blk + 1], r0.global_forces[3 * blk + 2]]);
                 for c in 0..3 {
@@ -850,8 +855,8 @@ mod tests {
             let u_small: [f64; 12] = [1e-6, -2e-6, 1.5e-6, 3e-6, -1e-6, 2e-6, -2e-6, 3e-6, -1e-6, -1e-6, 4e-6, -3e-6];
             let x_sm = [add(xyz[0], [u_small[0], u_small[1], u_small[2]]), add(xyz[1], [u_small[6], u_small[7], u_small[8]])];
             let t_sm = [rotation::exp_so3([u_small[3], u_small[4], u_small[5]]), rotation::exp_so3([u_small[9], u_small[10], u_small[11]])];
-            let r_nl = beam.corotational_forces(x_sm, t_sm).unwrap();
-            let r_lin = beam.small_forces(&u_small);
+            let r_nl = beam.corotational_forces(x_sm, t_sm, 0.0).unwrap();
+            let r_lin = beam.small_forces(&u_small, 0.0);
             let scale = r_lin.global_forces.iter().fold(0.0f64, |m, v| m.max(v.abs()));
             // Small-displacement `small_forces` matches `K u` directly without allocating.
             let k_u = beam.stiffness().mul_vec(&u_small);
@@ -921,7 +926,7 @@ mod tests {
         let beam = Beam::new(&xyz, [0.0, 1.0, 0.0], section).unwrap();
         // The frame follows the mean section direction, which stays near +y while end B turns about z:
         // end B's rotation relative to the frame is the whole turn.
-        let turned = |phi: f64| beam.corotational_forces(xyz, [rotation::IDENTITY, rotation::exp_so3([0.0, 0.0, phi])]);
+        let turned = |phi: f64| beam.corotational_forces(xyz, [rotation::IDENTITY, rotation::exp_so3([0.0, 0.0, phi])], 0.0);
         let ok = turned(1.0).unwrap();
         assert!(ok.global_forces.iter().all(|v| v.is_finite()));
         assert!(ok.global_forces[5].abs() > 0.0, "a turned end carries a moment: {:?}", ok.global_forces);

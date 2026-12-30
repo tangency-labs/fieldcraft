@@ -204,6 +204,8 @@ pub struct BeamElement {
     pub link_omega2: f64,
     /// The damping row sum of the dashpots on this beam's two nodes (zero without dashpots).
     pub link_damping: f64,
+    /// The thermal strain rate α ΔT / step time.
+    pub thermal_rate: f64,
 }
 
 impl BeamElement {
@@ -257,6 +259,8 @@ pub struct ShellElement {
     pub link_omega2: f64,
     /// The damping row sum of the dashpots on this shell's nodes (zero without dashpots).
     pub link_damping: f64,
+    /// The thermal strain rate α ΔT / step time, uniform through the thickness.
+    pub thermal_rate: f64,
 }
 
 impl ShellElement {
@@ -944,6 +948,7 @@ impl System {
                         omega2,
                         link_omega2: 0.0,
                         link_damping: 0.0,
+                        thermal_rate: 0.0,
                     });
                 }
                 (ElementKind::Tri3 | ElementKind::Quad4, SectionShape::Shell { thickness, offset, points }) => {
@@ -1016,6 +1021,7 @@ impl System {
                         omega2,
                         link_omega2: 0.0,
                         link_damping: 0.0,
+                        thermal_rate: 0.0,
                     });
                 }
                 (other, _) => return Err(Error::Internal(format!("{} element kind", other.name()))),
@@ -1593,16 +1599,6 @@ impl System {
                 *slot = Some(value);
             }
         }
-        if !self.rods.is_empty() {
-            self.warnings
-                .push("trusses take no thermal strain in explicit dynamics yet; the temperature loads strain the solid elements only".into());
-        }
-        if !self.beams.is_empty() {
-            self.warnings.push("beams take no thermal strain in explicit dynamics yet; the temperature loads strain the solid elements only".into());
-        }
-        if !self.shells.is_empty() {
-            self.warnings.push("shells take no thermal strain in explicit dynamics yet; the temperature loads strain the solid elements only".into());
-        }
         let materials = &self.materials;
         let rate = |nodes: &[usize], material: usize| -> f64 {
             let Some((alpha, reference)) = materials.get(material).and_then(|m| m.expansion) else { return 0.0 };
@@ -1621,6 +1617,15 @@ impl System {
         for t in &mut self.tris {
             t.thermal_rate = rate(&t.nodes, t.material);
         }
+        for r in &mut self.rods {
+            r.thermal_rate = rate(&r.nodes, r.material);
+        }
+        for b in &mut self.beams {
+            b.thermal_rate = rate(&b.nodes, b.material);
+        }
+        for s in &mut self.shells {
+            s.thermal_rate = rate(s.nodes.get(..s.node_count).unwrap_or_default(), s.material);
+        }
         if self
             .hexes
             .iter()
@@ -1628,6 +1633,9 @@ impl System {
             .chain(self.tets.iter().map(|t| t.thermal_rate))
             .chain(self.quads.iter().map(|q| q.thermal_rate))
             .chain(self.tris.iter().map(|t| t.thermal_rate))
+            .chain(self.rods.iter().map(|r| r.thermal_rate))
+            .chain(self.beams.iter().map(|b| b.thermal_rate))
+            .chain(self.shells.iter().map(|s| s.thermal_rate))
             .any(|r| !r.is_finite())
         {
             return Err(invalid("the thermal strain rate is not finite"));

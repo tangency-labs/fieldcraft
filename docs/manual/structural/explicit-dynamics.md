@@ -324,10 +324,12 @@ increment follows the tangent: each element's frequency bound is scaled by the r
 tangent's largest normal stiffness, plus the stress, to the small-strain one. Logarithmic strain is
 the strain output.
 
-**Thermal strain.** A step's temperature loads strain the solid and 2D elements: each element's mean nodal
+**Thermal strain.** A step's temperature loads strain every element: each element's mean nodal
 temperature change from its material's reference is reached linearly over the step, so the thermal
-strain α ΔT grows at the rate α ΔT / `end_time` (no thermal shock at the start). Trusses, beams,
-and shells take no thermal strain in explicit dynamics (a warning says so).
+strain α ΔT grows at the rate α ΔT / `end_time` (no thermal shock at the start). A truss or
+a beam takes it along its axis and a shell in its plane, the same through the section: a
+temperature difference through a shell or a beam does not bend it. The strain output is the
+mechanical one. Springs, dashpots and point masses take none.
 
 ### Mass scaling
 
@@ -520,6 +522,8 @@ Tests in `crates/explicit/tests/`:
 | `axisymmetric.rs` | `quad4` & `tri3` (`axisymmetric` without twist): rigid axial motion, patch & pressure equilibrium, Lamé thick cylinder + convergence, solid cylinder on `r = 0` (automatic `u_r = 0`, centrifugal, thermal, J2, Neo-Hookean, energy balance), axial wave & `O(Δt²)` convergence, mass scaling, determinism & refusals | 1.5–4 % (Lamé, wave, centrifugal); exact determinism |
 | `beams.rs` | `beam2` (`timoshenko`, `euler_bernoulli`): rigid translation & finite 3D `SO(3)` rotation objectivity, cantilever bending under tip force & moment, bending & torsional natural frequencies, full-circle large-rotation roll-up (`M = 2πEI/L`), planar mixed beam+`quad4` & 2D `I33` rotary inertia, rotational spring/dashpot & diagonal 3D rotary inertia, mass scaling, determinism & refusals | 2–3 % (deflection, frequency & roll-up); exact determinism |
 | `shells.rs` | `quad4` & `tri3` 3D shells: 135° SO(3) objectivity (flat & warped), membrane/bending patch tests (offset & thickness points), Navier simply-supported plate static deflection & frequency, Scordelis–Lo roof benchmark, moments/rotary inertia/rotational springs/mass scaling, mixed solid+shell & beam+shell triad-once determinism & refusals (`points < 2`) | < 3.5 % (Navier & Scordelis–Lo); exact determinism |
+| `thermal.rs::free_trusses_beams_and_shells_expand_without_stress` | tip moves by α ΔT L without stress, an offset shell without bending; small and large displacements | 2 % |
+| `thermal.rs::clamped_trusses_beams_and_shells_carry_minus_e_alpha_dt_up_to_yield` | σ = −E α ΔT; past yield the bilinear curve at the strain α ΔT | 2 %; ε_p 10 % |
 | `one_d.rs::a_yielding_truss_stops_a_mass` | rod2 and rod3: stopping stretch ½mv² = area under the bilinear curve, then the permanent stretch | 0.5 % |
 | `one_d.rs::a_plastic_truss_stretches_and_turns` | 25 % stretch during a 37° turn: σ = (σ_y + H ε)/(1 + H/E), ε = ln(l/L); plastic work | 10⁻⁵; work 1 % |
 | `one_d.rs::a_plastic_truss_tears` | erosion time and energy, energy balance | balance 2 % |

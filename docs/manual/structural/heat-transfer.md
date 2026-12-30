@@ -195,7 +195,7 @@ with nonlinear geometry the deformation gradient splits as F = F_m F_θ, F_θ = 
 **Explicit dynamics** takes a step's temperature loads as a thermal strain rate per element,
 α ΔT / end time (the change reached linearly over the step), subtracted from each increment's
 strain increment before the constitutive update, so it feeds J2 and Johnson–Cook plasticity
-alike; isotropic expansion only ([Explicit dynamics](explicit-dynamics.md)).
+alike; isotropic expansion only; solids, 2D elements, trusses and shells, and beams (elastic only: a beam takes no plasticity) ([Explicit dynamics](explicit-dynamics.md)).
 
 ![Coupled temperature–displacement step](../../media/manual/structural-heat-transfer-2.svg)
 
@@ -362,7 +362,7 @@ clamps the legend at 100 MPa (deformation scale 173).
 
 - Conduction in solid elements only: 2D, shell, beam and truss sections are refused in heat
   transfer and coupled steps.
-- Shells and beams take no thermal strain (a warning says so in static steps).
+- Shells and beams take thermal strain in explicit dynamics only (a warning says so in static steps).
 - Coupled steps are steady and one way; transient coupled analysis is not implemented.
 - Radiation goes to the surroundings only: faces do not exchange radiation with each other (no
   view factors, no enclosures), surfaces are gray and the emissivity is constant.
@@ -372,8 +372,8 @@ clamps the legend at 100 MPa (deformation scale 173).
 - Transient steps use fixed, equal increments (at most 100 000).
 - Ties in heat transfer take linear and quadratic solid faces (tet4, tet10, wedge6, hex8, hex20,
   including mixed pairs).
-- Explicit dynamics takes isotropic expansion only and no heat conduction; explicit trusses take
-  no thermal strain (a warning says so).
+- Explicit dynamics takes isotropic expansion only and no heat conduction; explicit beams and
+  shells take the mean temperature of their nodes, no difference through the section.
 - The deck writers refuse heat transfer and coupled temperature–displacement steps by name.
 
 ## Implementation

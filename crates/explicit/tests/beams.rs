@@ -663,15 +663,6 @@ fn refuses_unsupported_beam_features() {
     m_solid.add_step(st, None).unwrap();
     let err_mom = solve_explicit(&m_solid, Some("Dynamic"), &Limits::default()).expect_err("moment_on_solid");
     assert!(matches!(err_mom, Error::Model(_)) && err_mom.to_string().contains("no nodes with rotations"), "{err_mom:?}");
-
-    // 7. Temperature load on beams produces a warning cleanly.
-    let mut m_therm = beam_model(1, 0.2, BeamProfile::Circle { radius: 0.01 }, [0.0, 1.0, 0.0], BeamTheory::Timoshenko, ExplicitDynamic::new(1.0e-4));
-    m_therm.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
-    m_therm.set_boundary_condition_active("Dynamic", "clamp", true).unwrap();
-    m_therm.add_load("temp", Load::Temperature { target: Target::Set("all_nodes".into()), value: 100.0 }).unwrap();
-    m_therm.set_load_active("Dynamic", "temp", true).unwrap();
-    let res_t = solve_explicit(&m_therm, Some("Dynamic"), &Limits::default()).unwrap();
-    assert!(res_t.warnings.iter().any(|w| w.contains("beams take no thermal strain")), "{:?}", res_t.warnings);
 }
 
 #[test]

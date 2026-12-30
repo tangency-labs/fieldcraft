@@ -629,7 +629,8 @@ reference point too (the thermal axial force and moments, so a free prism expand
 stress), axisymmetric elements strain the hoop direction too. Trusses take the axial part Σ αₖ tₖ² ΔT along their tangent
 (`Truss::thermal_load`, `Truss::stresses_with`). Springs, dashpots and point masses have no
 thermal strain. Shells and beams take none yet: a static step with temperatures and shells or
-beams warns that only solid, 2D and truss elements are strained ([Heat transfer](heat-transfer.md)).
+beams warns that only solid, 2D and truss elements are strained ([Heat transfer](heat-transfer.md));
+explicit steps strain them ([Explicit dynamics](explicit-dynamics.md)).
 
 ### Availability by procedure
 
@@ -919,11 +920,12 @@ explicit, engine and io test suites hashed identically before and after.
   tied to their mean plane by rigid links; a twisted thick shell is soft by (t τ)² / (6 (1 − ν) γ/G),
   see Shells); isotropic,
   homogeneous sections; explicit dynamics supports isotropic elastic and J2 plastic shells, with
-  damage and erosion (hyperelasticity, orthotropic/composite layups, contact on shell faces, and
-  thermal strain are refused or warned as unsupported); buckling uses the initial-stress stiffness
-  of the membrane forces only, nonlinear static refuses shells, no heat conduction.
+  damage and erosion (hyperelasticity and orthotropic/composite layups are refused or warned as unsupported; thermal
+  strain is taken in explicit dynamics and warned about in static steps); buckling uses the initial-stress stiffness
+  of the membrane forces only, nonlinear static refuses shells, no heat conduction; contact on shell faces is refused (a named
+  surface that holds shell faces).
 - Beams: beam2 (Timoshenko or Euler–Bernoulli) and beam3 (Timoshenko; no pipe pressure, Abaqus decks only); isotropic material; no warping of open sections; refused in
-  buckling, nonlinear and heat transfer steps; no thermal strain.
+  buckling, nonlinear and heat transfer steps; thermal strain in explicit dynamics only (a warning says so in static steps).
 - Pipes under pressure: uniform pressures per load, closed ends only (an open end takes an opposite nodal force); corners are rigid joints with no elbow flexibility or Bourdon effect; no stiffening of a pressurised pipe against bending (second order); the fluid's mass is not added in frequency steps; Abaqus decks only.
 - Trusses: isotropic Young's modulus only; refused in nonlinear steps.
 - Reduced integration exists for hex20 and quad8 only in implicit analyses; reduced hex8 and quad4
