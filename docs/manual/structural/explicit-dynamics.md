@@ -236,7 +236,7 @@ the detonation speed D of the element's material, and
 F = max( (t − t₁)/(t₂ − t₁), (1 − V)/(1 − V_CJ) ), between 0 and 1
 ```
 
-with t₁ and t₂ the times it reaches the element's first and last node. The second term, burning by
+with t₁ and t₂ the times it reaches the element's first and last node (when they are equal, the front reaches the whole element at once and the swept part is 1). The second term, burning by
 compression, lets the front carry the pressure behind it; without it pressure piles up in the
 cells ahead and grows with refinement (Wilkins 1999 describes burning by time and by volume).
 
@@ -527,6 +527,8 @@ Tests in `crates/explicit/tests/`:
 | `equation_of_state.rs::a_tabulated_copper_shocks_like_its_equation` | the same shock from the equation's points 0.01 V₀ apart, hex8 | 2 % |
 | `equation_of_state.rs::a_shock_in_a_gas_meets_the_jump_conditions` | ideal gas piston at 1000 m/s from 1 bar | 3 % |
 | `equation_of_state.rs::sods_shock_tube_has_the_exact_star_state` | Sod 1978: p*, the densities either side of the contact and its travel, 200 hex8 | 2 % |
+| `blast_waves.rs::a_gas_falling_on_its_axis_stops_behind_nohs_shock` | Noh 1987, cylindrical, γ = 5/3, 400 axisymmetric quad4: ρ = 16, p = 16/3 and the shock at t/3 | 4 %, 3 %, 3 % |
+| `blast_waves.rs::a_line_blast_grows_as_sedovs` | Sedov 1959, cylindrical, γ = 1.4, 100 axisymmetric quad4: shock radius, pressure behind it and near the axis | 1.5 %, 8 %, 6 % |
 | `equation_of_state.rs::a_detonation_is_the_taylor_wave_behind_its_front` | detonation from a rigid end, γ = 3 (Taylor 1950): pressure of the products at rest and of the wave, 100 cells (hex8, tet4, plane strain quad4) | 4 % |
 | `equation_of_state.rs::a_slow_compression_of_a_gas_is_isentropic` | p Vᵞ constant to half the volume | 1 % |
 | `equation_of_state.rs::small_strain_takes_the_shear_modulus_and_the_bulk_modulus_of_the_equation` | σ_xx = (ρ₀c₀² + 4G/3) ε | 2 % |
@@ -622,6 +624,8 @@ transcribed.
 - D. P. Flanagan, L. M. Taylor. CMAME 62(3):305–320, 1987 (Green–Naghdi rate).
 - J. von Neumann, R. D. Richtmyer. J. Appl. Phys. 21(3):232–237, 1950.
 - M. L. Wilkins. *Computer Simulation of Dynamic Phenomena.* Springer, 1999.
+- W. F. Noh. *Errors for calculations of strong shocks using an artificial viscosity and an artificial heat flux.* J. Comput. Phys. 72(1):78–120, 1987. doi:[10.1016/0021-9991(87)90074-X](https://doi.org/10.1016/0021-9991(87)90074-X)
+- L. I. Sedov. *Similarity and Dimensional Methods in Mechanics.* Academic Press, 1959.
 - W. Fickett, W. C. Davis. *Detonation.* University of California Press, 1979.
 - G. I. Taylor. *The dynamics of the combustion products behind plane and spherical detonation fronts in explosives.* Proc. R. Soc. A 200:235–247, 1950. doi:[10.1098/rspa.1950.0014](https://doi.org/10.1098/rspa.1950.0014)
 - M. L. Wilkins. J. Comput. Phys. 36(3):281–303, 1980.
