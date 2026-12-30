@@ -4024,8 +4024,8 @@ pub const FEATURES: &[Field] = &[reference("body", "Body", C::Body).help("Only t
 pub const GEOMETRY_CHECK: &[Field] = &[
     reference("body", "Body", C::Body).help("The body to check; every body when empty.").hint("every body"),
     positive("size", "Element size", D::Length)
-        .help("The element size you intend to mesh with; features are small against it.")
-        .hint("1/20 of the diagonal"),
+        .help("The element size you intend to mesh with; features are small against it. Empty: a twentieth of the bounding-box diagonal of the smallest body checked.")
+        .hint("diagonal/20"),
     range("short_edge", "Short edge", D::None, 0.0, 10.0).help("Edges shorter than this fraction of the size are reported.").def("0.3"),
     range("small_face", "Small face", D::None, 0.0, 10.0).help("Faces with area below this fraction of size² are reported.").def("0.1"),
     range("sliver", "Sliver width", D::None, 0.0, 10.0).help("Faces narrower than this fraction of the size are reported.").def("0.3"),
