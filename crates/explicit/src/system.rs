@@ -7,6 +7,7 @@
 use fieldcraft_fem::beam::{Beam, BeamSection};
 use fieldcraft_fem::constitutive::MaterialModel;
 use fieldcraft_fem::dense::inverse3;
+use fieldcraft_fem::fibres::{Fibre, fibres};
 use fieldcraft_fem::material::Elasticity;
 use fieldcraft_fem::plane::Theory;
 use fieldcraft_fem::plasticity::J2;
@@ -188,6 +189,8 @@ pub struct BeamElement {
     pub dofs: [usize; 12],
     pub material: usize,
     pub beam: Beam,
+    /// The section's fibres when the material flows (empty for an elastic beam).
+    pub fibres: Vec<Fibre>,
     /// Lumped translational mass per node (½ ρ A L).
     pub mass: [f64; 2],
     /// Lumped local-axis rotary inertias `[i_x, i_y, i_z]` per node: half polar inertia about the
@@ -895,15 +898,6 @@ impl System {
                 }
                 (ElementKind::Beam2, SectionShape::Beam { profile, orientation, theory }) => {
                     let source = model.material(&mat.name).ok_or_else(|| Error::Internal("beam material".into()))?;
-                    if source.erosion.is_some() {
-                        return Err(Error::NotSupported(format!("element erosion on beams (material `{}`, element {label})", mat.name)));
-                    }
-                    if source.plastic.is_some() || source.damage.is_some() {
-                        return Err(Error::NotSupported(format!(
-                            "plastic or damaging materials on beams (material `{}`, element {label}): explicit beams are linear-elastic so far",
-                            mat.name
-                        )));
-                    }
                     if source.hyperelastic.is_some() {
                         return Err(Error::NotSupported(format!("hyperelastic materials on beams (material `{}`, element {label})", mat.name)));
                     }
@@ -912,6 +906,14 @@ impl System {
                         fieldcraft_fem::Error::NotSupported(m) => Error::NotSupported(format!("section `{section_name}`: {m}")),
                         other => invalid(format!("section `{section_name}`, material `{}`: {other}", mat.name)),
                     })?;
+                    let fibres = if mat.j2.as_ref().is_some_and(|j| j.flow.is_some()) {
+                        fibres(profile).map_err(|e| match e {
+                            fieldcraft_fem::Error::NotSupported(m) => Error::NotSupported(format!("section `{section_name}`: {m}")),
+                            other => invalid(format!("section `{section_name}`: {other}")),
+                        })?
+                    } else {
+                        Vec::new()
+                    };
                     let nodes: [usize; 2] = idx.try_into().map_err(|_| invalid(format!("element {label} does not have 2 nodes")))?;
                     let x = nodes.map(|i| sys.xyz.get(i).copied().unwrap_or_default());
                     let beam = Beam::new(&x, model.beam_orientation(label).unwrap_or(orientation), section).map_err(at)?;
@@ -941,6 +943,7 @@ impl System {
                         dofs,
                         material: mi,
                         beam,
+                        fibres,
                         mass: [m_t, m_t],
                         rotary: [m_r, m_r],
                         mass_factor: 1.0,

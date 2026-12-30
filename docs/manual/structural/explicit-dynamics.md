@@ -49,7 +49,7 @@ Step procedure (`model.step.create`, `"type": "explicit_dynamic"`):
 | `hourglass` | `{"type": "viscous" \| "stiffness", "coefficient"}` | viscous, 0.1 | Hourglass control of one-point hexahedra, 2D quadrilaterals, and 3D `quad4` shells; coefficient 0 to 0.25. |
 | `bulk_viscosity` | `{"linear", "quadratic"}` | 0.06, 1.5 | Artificial bulk viscosity coefficients, each 0 to 10. |
 | `nonlinear_geometry` | bool | `true` | Updated Lagrangian kinematics; `false` keeps the gradients of the undeformed mesh. |
-| `stress_rate` | `"jaumann"` \| `"green_naghdi"` | `"jaumann"` | The objective stress rate of large deformation; plastic shells take `"jaumann"` only. |
+| `stress_rate` | `"jaumann"` \| `"green_naghdi"` | `"jaumann"` | The objective stress rate of large deformation; with `nonlinear_geometry`, plastic shells refuse `"green_naghdi"`; their stress does not use the setting. |
 | `mass_scaling` | `{"target_increment", "set"}` | none | Opt-in mass scaling to a target increment (> 0, at most `end_time`), over a set or every element. |
 
 The lists of initial velocities and of rigid walls hold at most 10 000 entries each. `output` defaults
@@ -248,9 +248,9 @@ one per integration point for a rod3) in uniaxial stress: the radial return with
 place of 3G (Simo & Hughes 1998, §1.2), with the hardening, rate, heating and damage of the solids
 and the triaxiality ±1/3.
 
-- With `nonlinear_geometry` the strain is ε = ln(l/L) and the section thins with it. Plastic flow
-  keeps the volume, so a l = A L exp(σ/3K) with the elastic volume strain σ/3K, and the axial
-  force is σ a. The stress reported is the Cauchy stress. (An elastic truss keeps its area and
+- With `nonlinear_geometry` the strain that stresses it is ε = ln(l/L) − ε_th, with the thermal
+  strain ε_th, and the section thins with the stretch. Plastic flow keeps the volume, so
+  a l = A L exp(σ/3K + 3 ε_th) with the elastic volume strain σ/3K, and the axial force is σ a. The stress reported is the Cauchy stress. (An elastic truss keeps its area and
   reports (l − L)/L.)
 - The force σ a falls, at a fixed temperature, from (1 + σ/3K) dσ/dε = σ on; without the small
   elastic volume strain σ/3K that is Considère's dσ/dε = σ: from there a chain of trusses strains
@@ -259,8 +259,35 @@ and the triaxiality ±1/3.
   erodes once they all have. A plastic truss does not buckle: compressed, it shortens along its axis.
 - The stable increment follows the current length, area and stress.
 
+**Plastic beams.** A beam whose material has plasticity keeps its section at mid-length as fibres,
+each a material point in uniaxial stress like a truss's (Taylor, Filippou, Saritas & Auricchio 2003). A fibre at (y, z) strains by ε + z θ_y′ − y θ_z′, and the axial force and the bending moments
+are the sums of the fibres' stresses, so axial force and bending about both axes interact.
+
+- Rectangles, circles, pipes, I sections and boxes have fibres (64, or 32 for a pipe). Their area and second
+  moments are the profile's exactly, so in small displacement the beam is the elastic one until it
+  yields (with `nonlinear_geometry` its strain is logarithmic and its section thins, below). In pure
+  bending about one principal axis the plastic moment is exact for the shapes with straight sides and
+  within 0.7 % for the round ones; axial force or bending about both axes moves the neutral axis off
+  the fibres' boundaries, where neither figure holds. A
+  `general` profile gives no shape and is refused.
+- Transverse shear and torsion stay elastic and do not enter the yield condition: a short beam that
+  yields in shear, or a shaft that yields in torsion, is too strong.
+- The section yields at mid-length. The moment at an element's ends can exceed the plastic moment by
+  half the shear force times the element's length, so a cantilever of n elements loaded at its
+  tip carries its collapse load times 1/(1 − 1/2n): 5 % too much with ten elements (under a pure end
+  moment there is no shear force and no excess). Give a member several elements;
+  one element bent into an S has no moment at its middle and never yields.
+- With `nonlinear_geometry` the axial strain is ln(l/L) and the axial force falls with the section
+  that plastic flow thins (a l = A L); bending keeps the undeformed section.
+- A fibre that fails (damage 1, or the erosion strain) carries no stress and takes its share of the
+  shear and torsional stiffness with it; the element erodes once every fibre has failed, and the
+  internal energy reported then counts the work of its shear and twist too. It reports
+  the largest plastic strain, damage and temperature of its fibres and the mean axial stress.
+
 **Plastic shells.** A shell whose material has plasticity keeps one material point per station
-through the thickness (Belytschko, Lin & Tsay 1984). Each increment, station z takes the strain
+through the thickness (Belytschko, Lin & Tsay 1984). Its stress stays in the element's frame, so the
+stress rate setting does not change it: with `nonlinear_geometry` a step that asks for
+`"green_naghdi"` is refused, and in small displacement either setting is taken. Each increment, station z takes the strain
 increment Δε + z Δκ in the element's frame through the plane-stress J2 update (σ_z = 0, solved for
 the strain through the thickness), and the section forces are N = Σ w σ and M = Σ w z σ.
 
@@ -275,7 +302,8 @@ the strain through the thickness), and the section forces are N = Σ w σ and M 
 - The element reports the largest plastic strain, damage and temperature of its stations, the
   stress and strain of the last one (+e₃ side), and the first, middle and last stations as its
   bottom, middle and top stresses: Gauss points lie inside the surfaces (at 0.906 of the half
-  thickness with five).
+  thickness with five). With an even number of stations none lies in the middle: the middle stress
+  is the mean of the two beside it.
 - A table of the yield stress that falls faster than E/4(1 − ν) with plastic strain is refused: past
   that the plane-stress tangent in equal biaxial stress is larger than the elastic stiffness the
   stable increment is taken from.
@@ -526,6 +554,10 @@ Tests in `crates/explicit/tests/`:
 | `thermal.rs::clamped_trusses_beams_and_shells_carry_minus_e_alpha_dt_up_to_yield` | σ = −E α ΔT; past yield the bilinear curve at the strain α ΔT | 2 %; ε_p 10 % |
 | `one_d.rs::a_yielding_truss_stops_a_mass` | rod2 and rod3: stopping stretch ½mv² = area under the bilinear curve, then the permanent stretch | 0.5 % |
 | `one_d.rs::a_plastic_truss_stretches_and_turns` | 25 % stretch during a 37° turn: σ = (σ_y + H ε)/(1 + H/E), ε = ln(l/L); plastic work | 10⁻⁵; work 1 % |
+| `beams.rs::a_plastic_beam_bends_to_its_moment_curvature_curve` | M/M_e = 3/2 − ½ (κ_e/κ)² of an ideally plastic rectangle, elastic unloading | 3 %; 1 % at 5 κ_e |
+| `beams.rs::a_plastic_cantilever_carries_its_collapse_load` | M_p over the arm to the middle of the first of ten elements | 3 % |
+| `beams.rs::a_torn_beams_energy_counts_its_twist_and_shear` | a beam twisted, or both its ends turned alike, while it is stretched to its erosion strain: the energy reported is larger by ½ (G J/L) θ², or 6 E I/(L (1 + Φ)) φ² | 1 % |
+| `beams.rs::a_plastic_beam_stretches_thins_and_tears` | σ of the bilinear curve at ln(l/L) and N = σ A L/l at 25 % stretch; erosion time | 1e-5; 0.1 ms of 6.5 |
 | `one_d.rs::a_plastic_truss_tears` | erosion time and energy, energy balance | balance 2 % |
 | `shells.rs::a_plastic_shell_stretches_thins_and_turns` | 25 % equibiaxial stretch during a 90° turn, `quad4` and `tri3`: stress, thickness and plastic work of the bilinear curve | 10⁻⁵; work 1 % |
 | `shells.rs::a_plastic_shell_bends_to_its_moment_curvature_curve` | elastic–perfectly plastic section with 15 stations: M/M_e = 3/2 − ½ (κ_e/κ)² to 5 κ_e; elastic unloading | 0.8 %; 10⁻⁶ |
@@ -546,9 +578,8 @@ transcribed.
   hex8/quad4, reduced tet4/tri3/beam2, incompatible-mode beam2, `beam3`, hybrid sections,
   quadratic solids/2D elements (`tri6`, `quad8`), `generalized_plane_strain`, and `axisymmetric` with
   twist are refused. `rod3` is small-displacement only.
-- Beams require isotropic linear-elastic materials, shells and trusses isotropic elastic or J2 plastic ones
-  (plastic, damaging and eroding beam materials, orthotropic and hyperelastic beam or shell
-  materials, `pipe_pressure`, and single-point `points < 2` shell thickness integration are
+- Beams, shells and trusses require isotropic elastic or J2 plastic materials
+  (orthotropic and hyperelastic beam or shell materials, plastic beams with a `general` profile, `pipe_pressure`, and single-point `points < 2` shell thickness integration are
   refused); in 2D planar models, beam orientations must lie along Z
   (`Ux, Uy, Rz` active) and applied moments must act about Z. 2D plane/axisymmetric sections cannot
   be mixed with 3D shells, and beam and axisymmetric sections cannot be mixed in one model. A 2D
@@ -611,6 +642,7 @@ transcribed.
 
 - T. Belytschko, W. K. Liu, B. Moran, K. Elkhodary. *Nonlinear Finite Elements for Continua and Structures*, 2nd ed., Wiley 2014.
 - D. P. Flanagan, T. Belytschko. IJNME 17(5):679–706, 1981 (uniform strain hexahedron and hourglass control).
+- R. L. Taylor, F. C. Filippou, A. Saritas, F. Auricchio. *A mixed finite element method for beam and frame problems.* Comput. Mech. 31:192–203, 2003.
 - M. A. Crisfield. *A consistent co-rotational formulation for non-linear, three-dimensional, beam-elements.* CMAME 81(2):131–150, 1990.
 - A. Battini, C. Pacoste. *Co-rotational beam elements with warping effects in instability problems.* CMAME 191(17–18):1755–1789, 2002.
 - J. Bonet, A. J. Burton. *A simple average nodal pressure tetrahedral element for incompressible and nearly incompressible dynamic explicit applications.* Commun. Numer. Methods Eng. 14(5):437–449, 1998. doi:[10.1002/(SICI)1099-0887(199805)14:5<437::AID-CNM162>3.0.CO;2-W](https://doi.org/10.1002/(SICI)1099-0887(199805)14:5%3C437::AID-CNM162%3E3.0.CO;2-W)

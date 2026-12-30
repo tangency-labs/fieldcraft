@@ -263,10 +263,6 @@ fn clamped_trusses_beams_and_shells_carry_minus_e_alpha_dt_up_to_yield() {
                 assert!((s[0] - sigma).abs() < 0.02 * sigma.abs(), "{kind:?}, nonlinear {nonlinear}: {s:?}");
                 assert!(s[1].abs() < 0.02 * sigma.abs(), "free across: {kind:?}, nonlinear {nonlinear}: {s:?}");
             }
-            if kind == ElementKind::Beam2 {
-                // Explicit beams are elastic.
-                continue;
-            }
             // Hardening, so that the strain has one distribution along the strip.
             let (yield_stress, h) = (0.5 * sigma.abs(), 0.1 * YOUNG);
             let plastic = Plastic::Bilinear { yield_stress, hardening_modulus: h, hardening: Hardening::Isotropic };

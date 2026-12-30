@@ -195,7 +195,7 @@ with nonlinear geometry the deformation gradient splits as F = F_m F_θ, F_θ = 
 **Explicit dynamics** takes a step's temperature loads as a thermal strain rate per element,
 α ΔT / end time (the change reached linearly over the step), subtracted from each increment's
 strain increment before the constitutive update, so it feeds J2 and Johnson–Cook plasticity
-alike; isotropic expansion only; solids, 2D elements, trusses and shells, and beams (elastic only: a beam takes no plasticity) ([Explicit dynamics](explicit-dynamics.md)).
+alike; isotropic expansion only; solids, 2D elements, trusses, beams and shells ([Explicit dynamics](explicit-dynamics.md)).
 
 ![Coupled temperature–displacement step](../../media/manual/structural-heat-transfer-2.svg)
 

@@ -74,19 +74,22 @@ pub struct Rod {
     pub thermal_rate: f64,
 }
 
-/// The history of a truss whose material flows: one material point where the strain is uniform
-/// (rod2), one per integration point otherwise (rod3).
+/// The history of material points in uniaxial stress along an element whose material flows: a
+/// truss's one point where the strain is uniform (rod2) or one per integration point (rod3), or a
+/// beam's fibres.
 #[derive(Debug, Clone)]
-pub struct RodHistory {
+pub struct AxialHistory {
     /// Per point, its state (the axial stress first, along the current axis).
     pub points: Vec<PointState>,
     /// Per point, why it stopped carrying stress.
     pub failed: Vec<Option<Failure>>,
     /// Per point, the mechanical axial strain it has taken.
     pub strain: Vec<f64>,
-    /// Work of the stress, and the plastic work, on the element.
+    /// Work of the stress (a beam's shear and twist with it), and the plastic work, on the element.
     pub energy: f64,
     pub plastic_work: f64,
+    /// A beam's [`fieldcraft_fem::beam::CorotationalResponse::elastic`] at the last evaluation.
+    elastic: [[f64; 2]; 3],
     /// Whether its yield stress falls anywhere on the hardening curve.
     softens: bool,
 }
@@ -122,23 +125,45 @@ impl Chord {
     }
 }
 
-impl RodHistory {
-    fn new(j2: &J2, points: usize) -> RodHistory {
-        RodHistory {
+impl AxialHistory {
+    /// `None` when `material` does not flow.
+    pub(crate) fn of(material: &Material, points: usize) -> Option<AxialHistory> {
+        let j2 = material.j2.as_ref().filter(|j| j.flow.is_some())?;
+        Some(AxialHistory::new(j2, points))
+    }
+
+    fn new(j2: &J2, points: usize) -> AxialHistory {
+        AxialHistory {
             points: vec![PointState::new(j2.initial_temperature()); points],
             failed: vec![None; points],
             strain: vec![0.0; points],
             energy: 0.0,
             plastic_work: 0.0,
+            elastic: [[0.0; 2]; 3],
             softens: j2.flow.as_ref().is_some_and(|f| f.steepest_fall() > 0.0),
         }
+    }
+
+    /// Add the work of a beam's shear and twist since the last evaluation to its energy.
+    pub(crate) fn add_elastic_work(&mut self, now: [[f64; 2]; 3]) {
+        let before = std::mem::replace(&mut self.elastic, now);
+        self.energy += before.iter().zip(&now).map(|(a, b)| 0.5 * (a[0] + b[0]) * (b[1] - a[1])).sum::<f64>();
     }
 
     /// Bring point `k` to the axial strain `strain` and return its stress (0 once it failed).
     /// `volume` is the volume it stands for at the stress it is given; `thermal` the thermal strain when
     /// that volume follows the strain (`None`: it is the undeformed one).
     #[allow(clippy::too_many_arguments)]
-    fn advance(&mut self, k: usize, mat: &Material, j2: &J2, strain: f64, dt: f64, thermal: Option<f64>, volume: impl Fn(f64) -> f64) -> f64 {
+    pub(crate) fn advance(
+        &mut self,
+        k: usize,
+        mat: &Material,
+        j2: &J2,
+        strain: f64,
+        dt: f64,
+        thermal: Option<f64>,
+        volume: impl Fn(f64) -> f64,
+    ) -> f64 {
         let (Some(point), Some(failed), Some(taken)) = (self.points.get_mut(k), self.failed.get_mut(k), self.strain.get_mut(k)) else {
             return 0.0;
         };
@@ -213,9 +238,8 @@ impl Rod {
     }
 
     /// The history of a truss of `material` at rest: `None` when it does not flow.
-    pub fn history(&self, material: &Material) -> Option<RodHistory> {
-        let j2 = material.j2.as_ref().filter(|j| j.flow.is_some())?;
-        Some(RodHistory::new(j2, if self.nodes.len() == 2 { 1 } else { self.strain.len() }))
+    pub fn history(&self, material: &Material) -> Option<AxialHistory> {
+        AxialHistory::of(material, if self.nodes.len() == 2 { 1 } else { self.strain.len() })
     }
 
     /// The current axis of a rod2 (`None` for a rod3).
@@ -250,7 +274,7 @@ impl Rod {
         thermal: f64,
         dt: f64,
         mat: &Material,
-        history: &mut RodHistory,
+        history: &mut AxialHistory,
         force: &mut [f64],
     ) -> Result<RodResponse> {
         let j2 = mat.j2.as_ref().ok_or_else(|| Error::Internal("plastic truss material".into()))?;

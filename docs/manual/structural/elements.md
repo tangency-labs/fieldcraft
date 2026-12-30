@@ -628,9 +628,9 @@ elements have the same pair (`Plane::thermal_load`, `Plane::stresses_with`): pla
 reference point too (the thermal axial force and moments, so a free prism expands without
 stress), axisymmetric elements strain the hoop direction too. Trusses take the axial part Σ αₖ tₖ² ΔT along their tangent
 (`Truss::thermal_load`, `Truss::stresses_with`). Springs, dashpots and point masses have no
-thermal strain. Shells and beams take none yet: a static step with temperatures and shells or
-beams warns that only solid, 2D and truss elements are strained ([Heat transfer](heat-transfer.md));
-explicit steps strain them ([Explicit dynamics](explicit-dynamics.md)).
+thermal strain. Shells and beams take thermal strain in explicit dynamics only: a static step with temperatures
+warns that only solid, 2D and truss elements are strained there ([Heat transfer](heat-transfer.md));
+explicit steps strain shells and beams ([Explicit dynamics](explicit-dynamics.md)).
 
 ### Availability by procedure
 
@@ -645,7 +645,7 @@ explicit steps strain them ([Explicit dynamics](explicit-dynamics.md)).
 | generalized plane strain tri3, tri6, quad4 (full, incompatible), quad8 (full, reduced) | yes | refused | refused | yes (pressure and contact refused with nonlinear geometry) | refused |
 | shell tri3, quad4 | yes | refused | refused | refused | tri3 (MITC3, full integration) and quad4 (Belytschko–Lin–Tsay one-point reduced integration with hourglass control); isotropic elastic or J2 plastic |
 | axisymmetric shell beam2 | yes | refused | refused | refused | refused |
-| beam2, beam3 (also in plane stress and plane strain models) | yes | refused | refused | refused | beam2 (Timoshenko and Euler–Bernoulli, the latter in 3D models only: a 2D model's beam is Timoshenko; isotropic elastic, linear or corotational `SO(3)`); beam3, reduced integration and inelastic beam laws refused |
+| beam2, beam3 (also in plane stress and plane strain models) | yes | refused | refused | refused | beam2 (Timoshenko and Euler–Bernoulli, the latter in 3D models only: a 2D model's beam is Timoshenko; isotropic, elastic or J2 plastic in fibres, linear or corotational `SO(3)`); beam3 and reduced integration refused; plasticity in the fibres only, not with a `general` profile |
 | rod2, rod3 | yes | refused | refused | refused | rod2; rod3 with `nonlinear_geometry: false` only; isotropic elastic or J2 plastic |
 | point mass, spring, dashpot | yes (dashpots ignored) | yes (dashpots ignored) | — | springs, along their fixed directions | translational ones, plus diagonal rotary inertia (`I11`, `I22`, `I33`; off-diagonal refused) and rotational springs/dashpots on beam and shell nodes |
 

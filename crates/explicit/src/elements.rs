@@ -78,7 +78,7 @@
 //! reaches its material's erosion plastic strain is removed: it carries no stress from then on,
 //! its nodes keep their mass and momentum, and its internal energy at that moment is reported.
 
-use fieldcraft_fem::beam::BeamForces;
+use fieldcraft_fem::beam::{BeamForces, CorotationalResponse, SectionForces, SectionStrain};
 use fieldcraft_fem::constitutive::MaterialModel;
 use fieldcraft_fem::material::stress;
 use fieldcraft_fem::plane::Theory;
@@ -88,8 +88,8 @@ use fieldcraft_fem::shell::{ExplicitShellResponse, SectionHistory, ShellStress, 
 use fieldcraft_fem::uniform::{Hex8, Quad4, Tet4, Tri3, UniformStrain};
 use fieldcraft_model::{BulkViscosity, Hourglass, HourglassKind, StressRate};
 
-use crate::discrete::RodHistory;
-use crate::system::{Material, System};
+use crate::discrete::AxialHistory;
+use crate::system::{BeamElement, Material, System};
 use crate::{Error, Result};
 
 /// Scratch vectors of one evaluation.
@@ -196,7 +196,10 @@ pub struct State {
     /// for an elastic one (empty when they all are).
     pub shell_histories: Vec<Option<ShellHistory>>,
     /// The history of each truss, in [`System::rods`] order: `None` for an elastic one.
-    pub rod_histories: Vec<Option<RodHistory>>,
+    pub rod_histories: Vec<Option<AxialHistory>>,
+    /// The history of each beam's fibres, in [`System::beams`] order: `None` for an elastic one
+    /// (empty when they all are).
+    pub beam_histories: Vec<Option<AxialHistory>>,
 }
 
 impl State {
@@ -211,6 +214,7 @@ impl State {
             .chain(sys.tris.iter().map(|t| (t.index, t.material, t.thickness)))
             .chain(sys.shells.iter().map(|s| (s.index, s.material, s.shell.shell().section().thickness)))
             .chain(sys.rods.iter().map(|r| (r.index, r.material, 1.0)))
+            .chain(sys.beams.iter().map(|b| (b.index, b.material, 1.0)))
         {
             if let Some(slot) = info.get_mut(index) {
                 *slot = (m, t);
@@ -266,7 +270,12 @@ impl State {
             shell_histories = Vec::new();
         }
         let rod_histories = sys.rods.iter().map(|r| r.history(sys.materials.get(r.material)?)).collect();
-        State { elements, eroded: Vec::new(), triads, beams, shells, shell_histories, rod_histories }
+        let mut beam_histories: Vec<Option<AxialHistory>> =
+            sys.beams.iter().map(|b| AxialHistory::of(sys.materials.get(b.material)?, b.fibres.len())).collect();
+        if beam_histories.iter().all(Option::is_none) {
+            beam_histories = Vec::new();
+        }
+        State { elements, eroded: Vec::new(), triads, beams, shells, shell_histories, rod_histories, beam_histories }
     }
 }
 
@@ -468,6 +477,7 @@ fn shell_station(
     *plastic_work += volume * inc.plastic_work;
     *failed = point_failure(mat, point);
     if failed.is_some() {
+        // The station fails with its solved normal strain: the shell's thickness history takes it once.
         point.stress = [0.0; 6];
         // The increment that breaks it still strains it: the section's thickness and strain take it.
         return Ok(Station { normal_strain, ..gone });
@@ -507,7 +517,7 @@ fn with_stations(
 }
 
 /// What an element reports of its material points (a shell's stations, a truss's integration
-/// points): the largest plastic strain, damage and temperature, the work, and its erosion once
+/// points, a beam's fibres): the largest plastic strain, damage and temperature, the work, and its erosion once
 /// every point has failed. Returns that failure (the first point's) in the evaluation it happens.
 fn points_state(es: &mut ElementState, points: &[PointState], failed: &[Option<Failure>], energy: f64, plastic_work: f64) -> Option<Failure> {
     es.energy = energy;
@@ -521,6 +531,29 @@ fn points_state(es: &mut ElementState, points: &[PointState], failed: &[Option<F
     }
     es.failed = failed.first().copied().flatten();
     es.failed
+}
+
+/// The section of a yielding beam under the strain `e`: each fibre brought to its strain over an
+/// increment `dt`, and the forces of their stresses.
+fn fibre_forces(b: &BeamElement, mat: &Material, history: &mut AxialHistory, dt: f64, e: SectionStrain) -> SectionForces {
+    let mut out = SectionForces { axial: 0.0, moments: [0.0; 2], intact: 0.0 };
+    let Some(j2) = mat.j2.as_ref() else { return out };
+    let mut total = 0.0;
+    for (k, f) in b.fibres.iter().enumerate() {
+        let volume = f.area * b.length;
+        let force = f.area * history.advance(k, mat, j2, e.at(f.y, f.z), dt, None, |_| volume);
+        out.axial += force;
+        out.moments[0] += force * f.z;
+        out.moments[1] -= force * f.y;
+        total += f.area;
+        if history.failed.get(k).is_some_and(Option::is_none) {
+            out.intact += f.area;
+        }
+    }
+    if total > 0.0 {
+        out.intact /= total;
+    }
+    out
 }
 
 /// Rotate an element's state with `q`, then add the constitutive increment for the strain
@@ -1724,17 +1757,26 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
     if !sys.beams.is_empty() {
         let triads = &state.triads;
         let round_size = ROUND * BLOCK;
-        let mut results: Vec<Option<Result<(fieldcraft_fem::beam::CorotationalResponse, f64)>>> = Vec::with_capacity(sys.beams.len().min(round_size));
+        let mut results: Vec<Option<Result<(CorotationalResponse, f64)>>> = Vec::with_capacity(sys.beams.len().min(round_size));
         for round_start in (0..sys.beams.len()).step_by(round_size) {
             let round_end = (round_start + round_size).min(sys.beams.len());
             let round_len = round_end - round_start;
             results.clear();
             results.resize_with(round_len, || None);
-            let mut chunks: Vec<&mut [Option<Result<(fieldcraft_fem::beam::CorotationalResponse, f64)>>]> = results.chunks_mut(BLOCK).collect();
-            fieldcraft_parallel::for_each_mut(&mut chunks, |c, slots| {
+            // One history per beam, or none at all when every beam is elastic.
+            let mut histories = state.beam_histories.get_mut(round_start..round_end).unwrap_or_default().chunks_mut(BLOCK);
+            let mut chunks: Vec<_> = results.chunks_mut(BLOCK).map(|slots| (slots, histories.next().unwrap_or_default())).collect();
+            fieldcraft_parallel::for_each_mut(&mut chunks, |c, (slots, histories)| {
                 let start = round_start + c * BLOCK;
                 for (k, slot) in slots.iter_mut().enumerate() {
                     let Some(b) = sys.beams.get(start + k) else { continue };
+                    let Some(mat) = sys.materials.get(b.material) else { continue };
+                    let mut history = histories.get_mut(k).and_then(Option::as_mut);
+                    if history.as_ref().is_some_and(|h| h.failed.iter().all(Option::is_some)) {
+                        // Eroded: no forces.
+                        continue;
+                    }
+                    let thermal = b.thermal_rate * m.time;
                     *slot = Some(if sys.nonlinear {
                         let x = b.nodes.map(|n| {
                             let p = sys.xyz.get(n).copied().unwrap_or_default();
@@ -1742,30 +1784,59 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
                             [0, 1, 2].map(|d| p[d] + m.u.get(off + d).copied().unwrap_or(0.0))
                         });
                         let r = b.nodes.map(|n| triads.get(n).copied().unwrap_or(IDENTITY));
-                        b.beam
-                            .corotational_forces(x, r, b.thermal_rate * m.time)
-                            .map_err(|e| Error::element(b.label, e))
-                            .map(|resp| (resp, b.increment(resp.current_length, sys.planar)))
+                        let resp = match history.as_deref_mut() {
+                            Some(h) => b.beam.corotational_section_forces(x, r, thermal, &mut |e| fibre_forces(b, mat, h, m.dt, e)),
+                            None => b.beam.corotational_forces(x, r, thermal),
+                        };
+                        // The axial slope of N = σ A L/l is at most (E + |σ|) A L/l², against the
+                        // E A/min(l, L) of the bound.
+                        let most = history.map_or(0.0, |h| h.points.iter().map(|p| p.stress[0].abs()).fold(0.0, f64::max));
+                        let stiffening =
+                            |l: f64| if b.fibres.is_empty() { 1.0 } else { (1.0 + most / b.beam.section().young) * (b.length / l).max(1.0) };
+                        resp.map_err(|e| Error::element(b.label, e)).map(|resp| {
+                            let dt = b.increment(resp.current_length, sys.planar);
+                            (resp, dt / stiffening(resp.current_length).sqrt())
+                        })
                     } else {
                         let u_el = std::array::from_fn(|d| m.u.get(b.dofs[d]).copied().unwrap_or(0.0));
-                        let resp = b.beam.small_forces(&u_el, b.thermal_rate * m.time);
+                        let resp = match history {
+                            Some(h) => b.beam.small_section_forces(&u_el, thermal, &mut |e| fibre_forces(b, mat, h, m.dt, e)),
+                            None => b.beam.small_forces(&u_el, thermal),
+                        };
                         Ok((resp, crate::discrete::damped_increment(b.omega2 + b.link_omega2, b.link_damping)))
                     });
                 }
             });
             for (b, res) in sys.beams[round_start..round_end].iter().zip(results.drain(..)) {
-                let (resp, dt) = res.ok_or_else(|| Error::Internal("beam evaluation".into()))??;
-                for (d, f) in b.dofs.iter().zip(resp.global_forces) {
-                    if let Some(slot) = ws.stress_force.get_mut(*d) {
-                        *slot += f;
+                let Some(res) = res else {
+                    if state.elements.get(b.index).is_some_and(|e| e.failed.is_some()) {
+                        continue;
                     }
+                    return Err(Error::Internal("beam evaluation".into()));
+                };
+                let (resp, dt) = res?;
+                if let Some(slot) = state.beams.get_mut(b.beam_index) {
+                    *slot = resp.forces;
+                }
+                let mut history = state.beam_histories.get_mut(b.beam_index).and_then(Option::as_mut);
+                if let Some(h) = history.as_mut() {
+                    h.add_elastic_work(resp.elastic);
                 }
                 if let Some(es) = state.elements.get_mut(b.index) {
                     es.point.stress = resp.stress;
                     es.strain = resp.strain;
+                    if let Some(h) = history
+                        && let Some(failure) = points_state(es, &h.points, &h.failed, h.energy, h.plastic_work)
+                    {
+                        es.point.stress = [0.0; 6];
+                        state.eroded.push((b.index, failure));
+                        continue;
+                    }
                 }
-                if let Some(slot) = state.beams.get_mut(b.beam_index) {
-                    *slot = resp.forces;
+                for (d, f) in b.dofs.iter().zip(resp.global_forces) {
+                    if let Some(slot) = ws.stress_force.get_mut(*d) {
+                        *slot += f;
+                    }
                 }
                 critical = critical.min(dt);
             }
