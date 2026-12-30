@@ -359,6 +359,16 @@ impl MaterialModel {
     /// temperature-dependent plasticity) temperature `temperature`, from the history
     /// `committed` (written, updated, to `updated`).
     pub fn response(&self, f: &Mat3, temperature: Option<f64>, committed: &[f64], updated: &mut [f64]) -> Result<Response> {
+        let r = self.response_unchecked(f, temperature, committed, updated)?;
+        // The push-forward and the projections multiply after the inputs were checked: an overflow there is an error, not a NaN.
+        if r.stress.iter().chain(r.tangent.iter().flatten()).all(|x| x.is_finite()) {
+            Ok(r)
+        } else {
+            Err(Error::Degenerate("the material's stress or tangent leaves the range of numbers at this deformation: the strain is too large".into()))
+        }
+    }
+
+    fn response_unchecked(&self, f: &Mat3, temperature: Option<f64>, committed: &[f64], updated: &mut [f64]) -> Result<Response> {
         updated.iter_mut().zip(committed).for_each(|(u, c)| *u = *c);
         let j = jacobian(f)?;
         match self {
