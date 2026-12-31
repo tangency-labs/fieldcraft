@@ -307,6 +307,8 @@ pressures with their current faces.
    back to the cap before LDLᵀ). With `line_search`, s = 1 is taken when
    |G(1)| ≤ 0.8 |G(0)|, G(s) = δq · r(q + s δq); otherwise s moves to the root of the secant
    through (0, G(0)) and (s, G(s)), within [0.1, 1], at most five times (Crisfield 1991, §9.3).
+   With frictional contact every step is halved, at most five times, until the residual falls,
+   with or without `line_search` ([friction](contact.md)).
 4. **Converge.** An increment has converged when all three checks hold, or when the force
    residual is a thousandth of its tolerance (round-off):
 

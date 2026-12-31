@@ -757,6 +757,124 @@ fn coulomb_friction_sticks_below_the_cone_and_slips_on_it() {
     }
 }
 
+/// A block pressed on a larger one whose mesh does not match, where some nodes stick while others
+/// slip (#2018): for every coefficient the interface carries the whole load and no node more shear
+/// than μ times its pressure; pushed sideways too, it carries the push below the cone, whatever
+/// share of its nodes slips. Small sliding is proportional, so no increment size helps a solver
+/// that fails here.
+#[test]
+fn friction_settles_where_some_nodes_stick_and_others_slip() {
+    let pressed = |kind: ElementKind, mu: f64, push: f64, finite: bool| -> StaticResult {
+        let mut b = Blocks::default();
+        // Uneven cells, so that no node of one surface lies on the other's and nothing is symmetric.
+        let uneven = |x: f64| x + 0.08 * (std::f64::consts::PI * x).sin();
+        let low = b.block(kind, [7, 5, 2], |p| [-1.5 + 4.0 * p[0], -0.5 + 2.0 * p[1], 0.4 * p[2]]);
+        let up = b.block(kind, [4, 4, 3], |p| [uneven(p[0]), 1.0 - uneven(p[1]), 1.4 - p[2]]);
+        b.define(210_000.0, 0.3, NonlinearStatic { nonlinear_geometry: finite, ..NonlinearStatic::default() });
+        b.face_set("lower_top", &low, |x| near(x[2], 0.4));
+        b.face_set("upper_bottom", &up, |x| near(x[2], 0.4));
+        let mut c = Contact::new(ContactSurfaces::Pair { main: "lower_top".into(), secondary: "upper_bottom".into() });
+        c.friction = Friction::coulomb(mu);
+        b.model.add_contact("interface", c).unwrap();
+        b.bc("base", [Some(0.0); 3], |x| near(x[2], 0.0));
+        b.face_set("upper_top", &up, |x| near(x[2], 1.4));
+        let load = Load::Traction { set: "upper_top".into(), vector: [push, 0.0, -100.0] };
+        b.model.add_load("push", load).unwrap();
+        b.model.set_load_active("Step", "push", true).unwrap();
+        solve_nonlinear(&b.model, Some("Step"), &Limits::default()).unwrap_or_else(|e| panic!("{kind:?} μ {mu} push {push} finite {finite}: {e}"))
+    };
+    for (kind, finite) in [(ElementKind::Hex8, false), (ElementKind::Tet4, false), (ElementKind::Hex8, true)] {
+        for (mu, share) in [(0.1, 0.0), (0.3, 0.0), (0.1, 0.5), (0.3, 0.5), (0.3, 0.9)] {
+            let r = pressed(kind, mu, share * mu * 100.0, finite);
+            let c = &r.contacts[0];
+            let what = format!("{kind:?} μ {mu} share {share} finite {finite}: {:?}", c.force);
+            // Unit area: 100 down, and the push across, exactly.
+            assert!((c.force[2] - 100.0).abs() < 1e-3 && (c.force[0] + share * mu * 100.0).abs() < 1e-3 && c.force[1].abs() < 1e-3, "{what}");
+            let slipping = c.status.iter().filter(|s| **s == Status::Slip).count();
+            eprintln!("{what}, {slipping} of {} nodes slip", c.closed());
+            // At μ = 0.3 the middle of the pressed surface sticks while its edges slip.
+            assert!(mu < 0.3 || share > 0.5 || (slipping > 0 && slipping < c.closed()), "{what}: {slipping} of {} slip", c.closed());
+            // Exactly on the cone in small sliding. With large displacements the contact forces are not all
+            // along the node's mean normal, by which pressure and shear are told apart: 0.1 % here.
+            let over = if finite { 2e-3 } else { 1e-9 };
+            for (t, p) in c.shear.iter().zip(&c.pressure) {
+                let t = t.iter().map(|x| x * x).sum::<f64>().sqrt();
+                assert!(t <= (1.0 + over) * mu * p + 1e-9, "{what}: {t} on {p}");
+            }
+        }
+    }
+}
+
+/// Three blocks laid on each other, the lowest one fixed, the others held by friction alone.
+fn piled(mu: f64, gap: f64, push: f64, drag: Option<f64>) -> fieldcraft_solver::Result<StaticResult> {
+    let mut b = Blocks::default();
+    let low = b.block(ElementKind::Hex8, [7, 5, 2], |p| [-1.5 + 4.0 * p[0], -0.5 + 2.0 * p[1], 0.4 * p[2]]);
+    let mid = b.block(ElementKind::Hex8, [5, 5, 2], |p| [-0.3 + 1.6 * p[0], -0.3 + 1.6 * p[1], 0.4 + gap + 0.3 * p[2]]);
+    let up = b.block(ElementKind::Hex8, [4, 4, 3], |p| [p[0], p[1], 0.7 + gap + p[2]]);
+    b.define(210_000.0, 0.3, NonlinearStatic { nonlinear_geometry: false, ..NonlinearStatic::default() });
+    let mut pair = |name: &str, below: &[u32], above: &[u32], z: [f64; 2]| {
+        let (main, secondary) = (format!("{name}_main"), format!("{name}_secondary"));
+        b.face_set(&main, below, |x| near(x[2], z[0]));
+        b.face_set(&secondary, above, |x| near(x[2], z[1]));
+        let mut c = Contact::new(ContactSurfaces::Pair { main, secondary });
+        c.friction = Friction::coulomb(mu);
+        b.model.add_contact(name, c).unwrap();
+    };
+    pair("lower", &low, &mid, [0.4, 0.4 + gap]);
+    pair("upper", &mid, &up, [0.7 + gap, 0.7 + gap]);
+    b.bc("base", [Some(drag.unwrap_or(0.0)), Some(0.0), Some(0.0)], |x| near(x[2], 0.0));
+    if let Some(drag) = drag {
+        // Nodes of the contact's own surface, so its first state is a moved one.
+        b.bc("ends", [Some(drag), None, None], |x| near(x[0], -1.5) || near(x[0], 2.5));
+    }
+    b.face_set("top", &up, |x| near(x[2], 1.7 + gap));
+    b.model.add_load("press", Load::Traction { set: "top".into(), vector: [push, 0.0, -100.0] }).unwrap();
+    b.model.set_load_active("Step", "press", true).unwrap();
+    solve_nonlinear(&b.model, Some("Step"), &Limits::default())
+}
+
+/// Parts that lie flush on each other and that nothing but friction holds, meeting exactly or open
+/// by a billionth of their size, as imported parts are: every node that touches holds from the
+/// start. Both interfaces carry the load and the push.
+#[test]
+fn parts_held_by_friction_alone_hold_from_the_start() {
+    let mu = 0.3;
+    for (share, gap) in [(0.0, 0.0), (0.5, 0.0), (0.0, 1e-9), (0.5, 1e-9)] {
+        let r = piled(mu, gap, share * mu * 100.0, None).unwrap();
+        for c in &r.contacts {
+            eprintln!("share {share} gap {gap} {}: {:?}, {} closed", c.name, c.force, c.closed());
+            assert!((c.force[2] - 100.0).abs() < 1e-3 && (c.force[0] + share * mu * 100.0).abs() < 1e-3, "{}: {:?}", c.name, c.force);
+        }
+        report(&r);
+    }
+}
+
+/// The same pile with its base moved sideways, ends of the lower surface included: the prescribed
+/// motion is on the surface before the first iteration, and the parts that only touch are held all the same and go along.
+#[test]
+fn parts_held_by_friction_alone_go_along_with_a_moved_base() {
+    for gap in [-1e-9, 0.0, 1e-9] {
+        let r = piled(0.3, gap, 0.0, Some(0.02)).unwrap();
+        for c in &r.contacts {
+            eprintln!("gap {gap} {}: {:?}, {} closed", c.name, c.force, c.closed());
+            assert!((c.force[2] - 100.0).abs() < 1e-3 && c.force[0].abs() < 1e-3, "{}: {:?}", c.name, c.force);
+        }
+        report(&r);
+    }
+}
+
+/// A part that a contact alone could hold, but does not yet, or not that way: the error names the
+/// contact and what helps.
+#[test]
+fn a_free_part_s_error_names_its_contact() {
+    let error = |mu: f64, gap: f64| piled(mu, gap, 0.0, None).unwrap_err().to_string();
+    let open = error(0.3, 0.01);
+    assert!(open.contains("can move without straining") && open.contains("contact `lower` is open at the start"), "{open}");
+    assert!(!open.contains("`upper`"), "the pair that touches with friction is not at fault: {open}");
+    let smooth = error(0.0, 0.0);
+    assert!(smooth.contains("contact `lower` has no friction") && smooth.contains("contact `upper` has no friction"), "{smooth}");
+}
+
 /// Coulomb friction on quadratic faces: hex20 blocks slipping carry μ N, every secondary node
 /// (corners and mid-side nodes) slipping.
 #[test]

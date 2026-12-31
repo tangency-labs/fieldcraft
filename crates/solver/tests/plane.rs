@@ -1727,7 +1727,9 @@ fn plane_strain_next_to_generalized_plane_strain_allows_pressure_and_contact() {
     let tr = bx + by + bz;
     let sigma_xx = mu / j * (bx - tr / 3.0) + bulk * (j - 1.0);
     let sigma_yy = mu / j * (by - tr / 3.0) + bulk * (j - 1.0);
-    assert!(sigma_xx.abs() < 1e-6 * sigma_yy.abs(), "lateral stress {sigma_xx} vs {sigma_yy}");
+    // Free, to what the contact leaves: its gap is closed to 1e-5 of the blocks' height, a strain of
+    // that size against the one of 0.025 here (up to 4e-4 of the stress).
+    assert!(sigma_xx.abs() < 4e-4 * sigma_yy.abs(), "lateral stress {sigma_xx} vs {sigma_yy}");
     let want_pressure = -sigma_yy;
     let want_normal_force = want_pressure * lx * t_ps;
     let c = &r.contacts[0];
