@@ -168,18 +168,20 @@ pub(crate) enum Want {
     /// Steps solved on the model's mesh, for the command named, which reads a result through
     /// the mesh's nodes and elements: not a grid solve's ([`crate::StepResult::on_mesh`]).
     Mesh(&'static str),
+    /// The static ones among them.
+    Static(&'static str),
 }
 
 impl Want {
     fn fits(self, s: &Session, step: &str) -> bool {
         s.latest_result(step).is_some_and(|(r, _)| match (self, r.kind()) {
-            (Want::Mesh(_), _) => r.on_mesh("").is_ok(),
+            (Want::Mesh(_), _) | (Want::Static(_), Kind::Static(_)) => r.on_mesh("").is_ok(),
             (Want::Any, _) | (Want::Frames | Want::Fluid | Want::Flow, Kind::Fluid(_)) | (Want::Flow, Kind::FluidFv(_)) => true,
             (Want::Modes, Kind::Frequency(_) | Kind::Buckling(_) | Kind::Cavity(_)) => true,
             (Want::Frames, Kind::Explicit(_) | Kind::Harmonic(_) | Kind::FluidFv(_)) => true,
             (Want::Frames, Kind::Static(r)) => r.nonlinear.is_some(),
             (Want::Driven, Kind::Driven(_)) => true,
-            (Want::Modes | Want::Frames | Want::Fluid | Want::Flow | Want::Driven, _) => false,
+            (Want::Modes | Want::Frames | Want::Fluid | Want::Flow | Want::Driven | Want::Static(_), _) => false,
         })
     }
     fn name(self) -> &'static str {
@@ -190,6 +192,7 @@ impl Want {
             Want::Fluid | Want::Flow => "fluid",
             Want::Driven => "driven",
             Want::Mesh(_) => "mesh-solved",
+            Want::Static(_) => "static",
         }
     }
 }
@@ -202,7 +205,7 @@ pub(crate) fn step_for(s: &Session, p: &Value, want: Want) -> Result<String> {
             return Err(EngineError::Params(format!("step `{name}` has no result; {}", solved_list(s))));
         }
         if !want.fits(s, &name) {
-            if let (Want::Mesh(what), Some((r, _))) = (want, s.latest_result(&name)) {
+            if let (Want::Mesh(what) | Want::Static(what), Some((r, _))) = (want, s.latest_result(&name)) {
                 r.on_mesh(what)?;
             }
             return Err(EngineError::Params(format!("step `{name}` is not a {} step", want.name())));
@@ -224,7 +227,7 @@ pub(crate) fn step_for(s: &Session, p: &Value, want: Want) -> Result<String> {
 
 /// The view of `step`: the one shown, or the step's first look ([`ResultsView::for_result`])
 /// when another step (or none) is shown.
-fn view_of<'a>(s: &'a mut Session, step: &str) -> Result<&'a mut ResultsView> {
+pub(super) fn view_of<'a>(s: &'a mut Session, step: &str) -> Result<&'a mut ResultsView> {
     if s.results_view.as_ref().is_none_or(|v| v.step != step) {
         let fresh = s.latest_result(step).map(|(r, _)| ResultsView::for_result(r, &s.model)).ok_or_else(|| EngineError::Params(solved_list(s)))?;
         s.results_view = Some(fresh);
@@ -344,6 +347,10 @@ fn contour(s: &mut Session, p: &Value) -> Result<Value> {
         (v.range_min, v.range_max) = (None, None);
     }
     v.contour = field;
+    // One legend: a field takes the place of the beam diagrams.
+    if field.is_some() {
+        v.beams = None;
+    }
     if let Some(b) = bands {
         v.bands = b;
     }

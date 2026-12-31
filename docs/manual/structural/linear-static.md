@@ -10,7 +10,7 @@ of threads.
 
 | | |
 |---|---|
-| **Commands** | `solve.static` (and `solve.run`); `solve.probe`, `results.contour`, `results.reactions`, `results.export.vtu`, `results.export.csv` |
+| **Commands** | `solve.static` (and `solve.run`); `solve.probe`, `results.contour`, `results.reactions`, `results.beam.diagram`, `results.beam.show`, `results.export.vtu`, `results.export.csv` |
 | **Step procedure** | `{"type": "static"}`; `{"type": "coupled_temperature_displacement"}` is solved by the same command ([Heat transfer](heat-transfer.md)) |
 | **Solver** | `crates/solver` (CPU, f64) |
 | **Method** | isoparametric displacement elements (Zienkiewicz, Taylor & Zhu 2013; Hughes 2000); master–slave elimination of constraints (Cook et al. 2002, §9.2); nested dissection (George 1973); supernodal Cholesky (Ng & Peyton 1993) |
@@ -288,6 +288,62 @@ nodes to points `at`) with the principal stresses, and with `elements` per eleme
 and moments over sets about a point; `results.export.vtu` writes displacement, rotation, reaction,
 stress and von Mises for ParaView.
 
+### The deformed shape of beams
+
+The deformed shape draws a two-node beam as the solution bends it, not as a straight line between
+its moved nodes: the element's own interpolation, which is exact between loaded nodes, plus the
+deflection of the clamped element under its uniform load (gravity, a body force). A beam of one
+element on two simple supports therefore shows its midspan sag, 5 q L⁴/(384 E I), and one clamped at both
+ends q L⁴/(384 E I); with the Timoshenko theory q L²/(8 G A_s) more. The sections turn with the nodes, so members that meet at
+a rigid joint keep their angle; with shear flexible beams the axes leave a joint at slightly
+different angles, by the shear strain. Three-node beams follow their quadratic shape functions.
+Mode, buckling and harmonic shapes are drawn the same way, without the load's part. The automatic
+scale counts the sag between nodes too; the contours still read the nodes. Explicit steps, whose rotations can be large, draw
+straight beams.
+
+### Beam forces along a member
+
+`results.beam.diagram` gives the axial force N, the shears V_y and V_z, the torque T and the
+bending moments M_y and M_z along beams (`path` writes them as a CSV table).
+
+- **Members.** Beam elements join into a member where exactly two of the chosen ones (`elements`,
+  `set`, or every beam) meet at a node. A set of a column alone runs through the joints with its
+  girders. A member runs in the direction of its lowest-labelled element, whichever way the others
+  are numbered.
+- **Signs.** The values are the force and moment on the cut whose outward normal points along the
+  member (x), in the section's axes: y the profile's width direction, z = x × y its height
+  direction. N is positive in tension, and σ = N/A + M_y z/I_y − M_z y/I_z: a positive M_y pulls
+  on the +z side, a positive M_z on the −y side. With z up, a sagging beam has a negative M_y.
+  Along a straight member with one direction of its axes dM_y/dx = V_z and dM_z/dx = −V_y.
+- **Between nodes.** A two-node beam carries only a uniform load between its nodes (gravity, a
+  body force), so equilibrium gives the curve from the two end values exactly: straight lines for
+  the forces, parabolas for the bending moments (Timoshenko 1955, ch. III). The table has
+  `stations` points per element and one more where a bending moment peaks between them. A point
+  load at a node inside a member shows as two values at the same `s`, one of each element. Three-node beams
+  give their end values only, so a load at their middle node shows at their ends.
+- **Corners and bends.** Where the section's axes turn along a member (`axes_turn`), the values
+  are in each element's own axes at that point; a curved three-node beam has other axes at each end. The reply
+  gives the axes at the member's start (`axes`).
+
+`results.beam.show` draws them in place of a contour: `diagram` the curve along each member,
+`members` the members in the legend's colours (grey otherwise), `labels` each member's largest and
+smallest value. The legend states the sign convention.
+
+- Bending moments are drawn on the side they pull on, whatever their sign. The other quantities
+  are drawn towards the section's +z axis (V_y: +y) where they are positive.
+- The largest value is drawn a tenth of the model's size high; `size` changes that share.
+- Under a diagram the members are drawn as their axes, where the curves start, so that their
+  sections do not hide small values. A saved view keeps the diagrams.
+- The legend always includes 0, and its bands are cut exactly where the curve crosses them.
+- In the window the largest values are labelled first, each beside its point. Those with no room
+  are left out: zoom in to see them.
+
+The values are checked against statics: a cantilever with forces and a twist at its tip, simply
+supported and clamped beams under a line load (q L²/8, q L²/12 and q L²/24), a point load, two
+beams joined by a hinge, a joint of three beams and a quarter circle of three-node beams (tests in
+`crates/engine/src/cmd/beam_diagram.rs`). The drawn peaks are checked against the table in
+`crates/engine/src/beam_plot.rs`.
+
 ## Worked example
 
 The `bracket-hex` sample: the filleted steel L-bracket meshed all-hex in 30 mapped blocks,
@@ -425,5 +481,6 @@ probe at the foot's end lies within 0.13 % of the fine tet10 solution.
 - E. Ng, B. W. Peyton. *Block sparse Cholesky algorithms on advanced uniprocessor computers.* SIAM J. Sci. Comput. 14(5):1034–1056, 1993.
 - NAFEMS. *The Standard NAFEMS Benchmarks*, TNSB Rev. 3, October 1990.
 - R. H. MacNeal, R. L. Harder. *A proposed standard set of problems to test finite element accuracy.* Finite Elements in Analysis and Design 1(1):3–20, 1985.
+- S. P. Timoshenko. *Strength of Materials, Part I: Elementary Theory and Problems*, 3rd ed. Van Nostrand, 1955.
 - S. P. Timoshenko, J. N. Goodier. *Theory of Elasticity*, 3rd ed. McGraw-Hill, 1970.
 - D. L. Thomas. *Dynamics of rotationally periodic structures.* IJNME 14(1):81–102, 1979.

@@ -95,7 +95,7 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
 const BAR: Colors = Colors { background: Rgb(0x1e, 0x22, 0x28), text: Rgb(0xf2, 0xf4, 0xf7), dim: Rgb(0xb8, 0xbf, 0xc9) };
 
 /// A number of a legend or label: four significant figures, no trailing zeros.
-fn number(v: f64) -> String {
+pub(crate) fn number(v: f64) -> String {
     if !v.is_finite() {
         return "–".into();
     }
@@ -108,7 +108,7 @@ fn number(v: f64) -> String {
 /// The caption bar of a picture showing `report` (the results display's reply).
 fn bar(s: &Session, render: &Render, report: &Value) -> Bar {
     let display = s.units();
-    let legend = report.get("contour").filter(|_| render.legend).and_then(|c| {
+    let legend = report.get("contour").or_else(|| report.get("beams")).filter(|_| render.legend).and_then(|c| {
         let unit = c["unit"].as_str().map(|u| format!(" {u}")).unwrap_or_default();
         // The legend's clamp where it has one, else the field's range.
         let end = |k: &str| c["legend"][k].as_f64().or_else(|| c["range"][k]["value"].as_f64());

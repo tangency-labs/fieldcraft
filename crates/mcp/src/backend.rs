@@ -49,9 +49,10 @@ pub fn picture_report(r: &Renderer, shown: &Shown) -> Value {
         .contour
         .as_ref()
         .map(|(field, min, max)| json!({"field": field, "min": {"node": min.0, "value": min.1}, "max": {"node": max.0, "value": max.1}}));
+    let beams = shown.beams.as_ref().map(|(quantity, min, max, unit)| json!({"quantity": quantity, "min": min, "max": max, "unit": unit}));
     json!({
         "renderer": renderer,
-        "results": shown.step.as_ref().map(|step| json!({"step": step, "scale": shown.scale, "contour": contour})),
+        "results": shown.step.as_ref().map(|step| json!({"step": step, "scale": shown.scale, "contour": contour, "beams": beams})),
         "undrawn_bodies": shown.failed,
         "sampled_symbols": shown.sampled,
     })

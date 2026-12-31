@@ -1163,8 +1163,9 @@ impl ModelApp {
         // The results display commands reply with what is shown, which the viewport shows.
         // The reaction sums and the forces show in the results panel, not the context panel.
         let in_panel = matches!(id, "results.reactions" | "results.fluid.forces");
-        // The S-parameters are a query drawn as a chart in their reply's card, not a change of view.
-        let display = (id.starts_with("results.") && !in_panel && id != "results.sparameters") || id == "solve.run";
+        // The S-parameters and the beam forces are queries shown in their reply's card, not a change of view.
+        let query = matches!(id, "results.sparameters" | "results.beam.diagram");
+        let display = (id.starts_with("results.") && !in_panel && !query) || id == "solve.run";
         // A command of the Evaluate tab is asked for its values, which only its reply shows.
         let evaluates = catalogue::stage_tab(id) == Some(Tab::Evaluate);
         // The reaction sums show in the results panel, however they were asked for.
@@ -2877,6 +2878,9 @@ impl ModelApp {
             if let Some(f) = &p.flow {
                 bounds.union(f.bounds());
             }
+            if let Some(b) = &p.beams {
+                bounds.union(b.bounds(&p.display, p.size));
+            }
         }
         bounds.union(self.line_form_bounds());
         bounds
@@ -2890,6 +2894,9 @@ impl ModelApp {
         self.prepare_step_glyphs();
         let (drawn, show) = self.displayed_model();
         let mut bounds = show.extent(drawn);
+        if let Some((p, b)) = self.plot.1.as_ref().and_then(|p| Some((p, p.beams.as_ref()?))) {
+            bounds.union(b.bounds(&p.display, p.size));
+        }
         if let Some(glyphs) = self.visible_glyphs() {
             bounds.union(glyphs.anchor_bounds(drawn, show.glyphs(), bounds));
         }
