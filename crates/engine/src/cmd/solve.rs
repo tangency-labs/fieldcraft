@@ -206,7 +206,7 @@ pub const FLUID: CommandSpec = CommandSpec {
 pub const PROBE: CommandSpec = CommandSpec {
     id: "solve.probe",
     label: "Probe Results",
-    params: r#"{"step": "Load", "nodes": [1, 2] (or "set": "fillet", a set's nodes), "mode": 1, "frame": 0} — the stored result at nodes (with `max_von_mises`, the largest among them, for static steps): displacement, rotation, reaction, reaction moment, stress, principal stresses (the values, largest first, without their directions) and von Mises (static, with `fatigue` per node when the step has a fatigue assessment (model.fatigue.set): life, log10_life, damage, safety_factor, material, stress_amplitude, mean_stress, equivalent_amplitude, static_failure, above_yield, extrapolated; with `elements` each element's results: solid, 2D and truss nodal stresses (and, in a nonlinear step, the equivalent plastic strain at the integration points of a plastic element), shell section forces (N, M, Q per length in the element's axes) and bottom, middle and top stresses, beam end forces (`ends`: N, V_y, V_z, T, M_y, M_z at each end in that end's `axes`, which differ along a curved beam3; a pipe under a pipe pressure also gives `pipe`: the wall's `radial` and `hoop` stresses at the bore and at the outside, and its `axial` stress N/A at the two ends)), with a plastic material each node's equivalent plastic strain (`plastic_strain`, averaged over the plastic elements at the node), a nonlinear static step's frame `frame` (one per converged increment, from 0; the last, the final state, by default; the reply's `frame` and `load_factor`): its displacements, reactions and contact states, and its nodal stress and plastic strain when the step's `output` requests them (null otherwise), with `elements` each element's equivalent plastic strain at its integration points in that frame (element stresses are kept for the final state only, so a frame before it refuses `elements` without plastic strain), the shape of mode `mode` with its rotations (frequency, from 1), a harmonic step's response at frame `frame` (one per frequency of its sweep, from 0, the last by default; the reply's `frequency`): the real (`displacement`) and imaginary (`displacement_imag`) parts and each component's `amplitude` and `phase` (radians; u = amplitude cos(ωt + phase)), or displacement and velocity in field frame `frame` (explicit, from 0; the last by default) at `nodes` (or at the nodes nearest to points: "at": [[x, y, z], ...], lowest label on a tie, each entry then giving its `xyz` and `distance`) and, with `elements` (explicit), each element's stress, von Mises stress, strain, equivalent plastic strain, damage, temperature and whether it has eroded; a coupled reference point's label gives its six displacements (translations, rotations) and reactions (forces, moments). Heat transfer steps: `frame` selects temperature and heat_flux together (from 0, the last by default); reaction is included only in the last frame, including the sole frame of a steady step. Fluid steps: {"step": "Flow", "points": [[x, y, z]], "frame": 10 (default the last)} gives velocity, pressure and (with heat) temperature in the cells at the points; {"step": "Flow", "forces": ["x_min", "F2:top", "Body1/F2:top"]} gives those walls' force histories and {"step": "Flow", "heat": ["y_min"]} the heat into them over time (power, positive into the wall); {"step": "Flow", "line": {"from": [x, y, z], "to": [x, y, z], "count": 65 (default one point per cell spacing), "field": "velocity_x|velocity_y|velocity_z|speed|pressure|temperature|fill|wall_heat_flux", "face": "x_min" (wall_heat_flux: the box wall the line lies on)}, "frame": 10} gives the field at `count` points evenly along the line (`xyz`; trilinear between the cell centres, null outside the fluid; within half a cell of a box face the nearest cell centre's value, so a temperature line run onto a held wall reads the first cell, not the wall) and its `max` and `min` with their `xyz`, located between the samples by the parabola through the extreme sample and its neighbours; `wall_heat_flux` is the heat per area into a box wall (positive into the wall): at a held temperature from the second-order one-sided difference through the wall and the two cell layers beside it, at a flux face its flux, at an adiabatic face zero; `fill` is a free surface's fill level, 1 liquid to 0 gas; {"step": "Flow", "front": {"axis": "x", "end": "max", "at": [[x, y, z], …]}} gives a free surface's liquid front: the liquid's extent along the axis at every history time (the `max` (default) or `min` face of the cells at least half full) and its `volume`, and per point in `at` the time the extent first reached the point's coordinate along the axis, coming or going (`arrivals`; between two samples by linear interpolation; null when it never did); {"step": "Flow", "depth": {"axis": "z", "at": [[x, y, z], …]}, "frame": 10} gives, per point, the liquid in the column of cells through it along the axis in that frame (the fill levels summed times the spacing: a wave gauge's depth, a collapsing column's height at its wall). Grid steps (solve.static.grid): the result at the points it is sampled at on the body's surface, those nearest the points of `at` or those of `nodes` (labels its replies give), each with its `face`; `set` and `elements` are refused. Finite-volume steps: {"step": "Flow", "points": [[x, y, z]], "frame": 10 (default the last)} gives per point the cell with the nearest centre (the mean of its nodes) with its label, `xyz` and `distance`, and its velocity, speed, pressure and vorticity"#,
+    params: r#"{"step": "Load", "nodes": [1, 2] (or "set": "fillet", a set's nodes), "mode": 1, "frame": 0} — the stored result at nodes (with `max_von_mises`, the largest among them, for static steps): displacement, rotation, reaction, reaction moment, stress, principal stresses (the values, largest first, without their directions) and von Mises (static, with `fatigue` per node when the step has a fatigue assessment (model.fatigue.set): life, log10_life, damage, safety_factor, material, stress_amplitude, mean_stress, equivalent_amplitude, static_failure, above_yield, extrapolated; with `elements` each element's results: solid, 2D and truss nodal stresses (and, in a nonlinear step, the equivalent plastic strain at the integration points of a plastic element), shell section forces (N, M, Q per length in the element's axes) and bottom, middle and top stresses, beam end forces (`ends`: N, V_y, V_z, T, M_y, M_z at each end in that end's `axes`, which differ along a curved beam3; a pipe under a pipe pressure also gives `pipe`: the wall's `radial` and `hoop` stresses at the bore and at the outside, and its `axial` stress N/A at the two ends)), with a plastic material each node's equivalent plastic strain (`plastic_strain`, averaged over the plastic elements at the node), a nonlinear static step's frame `frame` (one per converged increment, from 0; the last, the final state, by default; the reply's `frame` and `load_factor`): its displacements, reactions and contact states, and its nodal stress and plastic strain when the step's `output` requests them (null otherwise), with `elements` each element's equivalent plastic strain at its integration points in that frame (element stresses are kept for the final state only, so a frame before it refuses `elements` without plastic strain), the shape of mode `mode` with its rotations (frequency, from 1), a harmonic step's response at frame `frame` (one per frequency of its sweep, from 0, the last by default; the reply's `frequency`): the real (`displacement`) and imaginary (`displacement_imag`) parts and each component's `amplitude` and `phase` (radians; u = amplitude cos(ωt + phase)), with `phase_defined` false for a component that is exactly zero: it has no phase, its `phase` reads 0 and is not to be compared (no threshold is applied to small values), or displacement and velocity in field frame `frame` (explicit, from 0; the last by default) at `nodes` (or at the nodes nearest to points: "at": [[x, y, z], ...], lowest label on a tie, each entry then giving its `xyz` and `distance`) and, with `elements` (explicit), each element's stress, von Mises stress, strain, equivalent plastic strain, damage, temperature and whether it has eroded; a coupled reference point's label gives its six displacements (translations, rotations) and reactions (forces, moments). Heat transfer steps: `frame` selects temperature and heat_flux together (from 0, the last by default); reaction is included only in the last frame, including the sole frame of a steady step. Fluid steps: {"step": "Flow", "points": [[x, y, z]], "frame": 10 (default the last)} gives velocity, pressure and (with heat) temperature in the cells at the points; {"step": "Flow", "forces": ["x_min", "F2:top", "Body1/F2:top"]} gives those walls' force histories and {"step": "Flow", "heat": ["y_min"]} the heat into them over time (power, positive into the wall); {"step": "Flow", "line": {"from": [x, y, z], "to": [x, y, z], "count": 65 (default one point per cell spacing), "field": "velocity_x|velocity_y|velocity_z|speed|pressure|temperature|fill|wall_heat_flux", "face": "x_min" (wall_heat_flux: the box wall the line lies on)}, "frame": 10} gives the field at `count` points evenly along the line (`xyz`; trilinear between the cell centres, null outside the fluid; within half a cell of a box face the nearest cell centre's value, so a temperature line run onto a held wall reads the first cell, not the wall) and its `max` and `min` with their `xyz`, located between the samples by the parabola through the extreme sample and its neighbours; `wall_heat_flux` is the heat per area into a box wall (positive into the wall): at a held temperature from the second-order one-sided difference through the wall and the two cell layers beside it, at a flux face its flux, at an adiabatic face zero; `fill` is a free surface's fill level, 1 liquid to 0 gas; {"step": "Flow", "front": {"axis": "x", "end": "max", "at": [[x, y, z], …]}} gives a free surface's liquid front: the liquid's extent along the axis at every history time (the `max` (default) or `min` face of the cells at least half full) and its `volume`, and per point in `at` the time the extent first reached the point's coordinate along the axis, coming or going (`arrivals`; between two samples by linear interpolation; null when it never did); {"step": "Flow", "depth": {"axis": "z", "at": [[x, y, z], …]}, "frame": 10} gives, per point, the liquid in the column of cells through it along the axis in that frame (the fill levels summed times the spacing: a wave gauge's depth, a collapsing column's height at its wall). Grid steps (solve.static.grid): the result at the points it is sampled at on the body's surface, those nearest the points of `at` or those of `nodes` (labels its replies give), each with its `face`; `set` and `elements` are refused. Finite-volume steps: {"step": "Flow", "points": [[x, y, z]], "frame": 10 (default the last)} gives per point the cell with the nearest centre (the mean of its nodes) with its label, `xyz` and `distance`, and its velocity, speed, pressure and vorticity"#,
     form: Some(super::forms::SOLVE_PROBE),
     kind: CommandKind::Model,
     requires: &[Requirement::Result],
@@ -2351,8 +2351,13 @@ fn probe_implicit(model: &fieldcraft_model::Model, result: &ImplicitResult, step
             }
             let pick = crate::results::Pick { mode: 1, frame: opt::<usize>(p, "frame")? };
             let f = crate::results::harmonic::frame(r, pick)?;
-            let phases = |re: &[f64], im: &[f64]| -> (Vec<f64>, Vec<f64>) {
-                re.iter().zip(im).map(|(a, b)| fieldcraft_solver::harmonic::amplitude_and_phase(*a, *b)).unzip()
+            // Each component's amplitude and phase, and whether it has a phase (a zero has none).
+            let phases = |v: &mut Value, re: &[f64], im: &[f64]| {
+                use fieldcraft_solver::harmonic::{amplitude_and_phase, phase_defined};
+                let (amplitude, phase): (Vec<f64>, Vec<f64>) = re.iter().zip(im).map(|(a, b)| amplitude_and_phase(*a, *b)).unzip();
+                v["amplitude"] = json!(amplitude);
+                v["phase"] = json!(phase);
+                v["phase_defined"] = json!(re.iter().zip(im).map(|(a, b)| phase_defined(*a, *b)).collect::<Vec<bool>>());
             };
             let out = nodes
                 .iter()
@@ -2360,13 +2365,14 @@ fn probe_implicit(model: &fieldcraft_model::Model, result: &ImplicitResult, step
                     Ok(match locate(l)? {
                         Location::Point(k) => {
                             let (re, im) = (f.point_motion.get(k), f.point_motion_imag.get(k));
-                            let (amplitude, phase) = phases(re.map_or(&[][..], |v| &v[..]), im.map_or(&[][..], |v| &v[..]));
-                            json!({"node": l, "reference_point": r.reference_points.get(k).map(|p| &p.0), "displacement": re, "displacement_imag": im, "amplitude": amplitude, "phase": phase})
+                            let mut v = json!({"node": l, "reference_point": r.reference_points.get(k).map(|p| &p.0), "displacement": re, "displacement_imag": im});
+                            phases(&mut v, re.map_or(&[][..], |v| &v[..]), im.map_or(&[][..], |v| &v[..]));
+                            v
                         }
                         Location::Node(i) => {
                             let (re, im) = (f.displacement.get(i), f.displacement_imag.get(i));
-                            let (amplitude, phase) = phases(re.map_or(&[][..], |v| &v[..]), im.map_or(&[][..], |v| &v[..]));
-                            let mut v = json!({"node": l, "displacement": re, "displacement_imag": im, "amplitude": amplitude, "phase": phase});
+                            let mut v = json!({"node": l, "displacement": re, "displacement_imag": im});
+                            phases(&mut v, re.map_or(&[][..], |v| &v[..]), im.map_or(&[][..], |v| &v[..]));
                             if let (Some(rot), Some(rot_im)) = (f.rotation.get(i), f.rotation_imag.get(i)) {
                                 v["rotation"] = json!(rot);
                                 v["rotation_imag"] = json!(rot_im);
@@ -2752,6 +2758,49 @@ pub(crate) mod tests {
 
     use super::*;
     use fieldcraft_model::{BoxFace, FluidBoundary, ThermalCondition};
+
+    /// A held component of a harmonic response has no phase, whichever way the load pushes (#2055);
+    /// the driven one's turns by half a cycle with the load: X = F/(k − mω² + icω) is ∓0.1i m at
+    /// ω = 20 rad/s for F = ±16 N, k = 800 N/m, m = 2 kg, c = 8 N s/m.
+    #[test]
+    fn a_zero_harmonic_component_has_no_phase() {
+        use std::f64::consts::{FRAC_PI_2, TAU};
+        for (force, phase) in [(16.0, -FRAC_PI_2), (-16.0, FRAC_PI_2)] {
+            let mut s = Session { default_units: crate::units::si().clone(), ..Session::default() };
+            for (id, p) in [
+                ("mesh.node.add", json!({"label": 1, "xyz": [0, 0, 0]})),
+                ("model.set.create", json!({"name": "n", "nodes": [1]})),
+                ("model.mass.create", json!({"name": "m", "target": {"set": "n"}, "mass": 2})),
+                ("model.spring.create", json!({"name": "k", "type": "spring", "first": {"set": "n"}, "direction": {"dof": 1}, "stiffness": 800})),
+                ("model.spring.create", json!({"name": "c", "type": "dashpot", "first": {"set": "n"}, "direction": {"dof": 1}, "coefficient": 8})),
+                (
+                    "model.boundary_condition.create",
+                    json!({"name": "yz", "type": "displacement", "target": {"set": "n"}, "values": [null, 0, 0, null, null, null]}),
+                ),
+                ("model.load.create", json!({"name": "F", "type": "force", "target": {"set": "n"}, "vector": [force, 0, 0]})),
+                (
+                    "model.step.create",
+                    json!({"name": "Shake", "procedure": {"type": "harmonic", "start_hz": 10.0 / TAU, "stop_hz": 30.0 / TAU, "points": 3},
+                        "boundary_conditions": ["yz"], "loads": ["F"]}),
+                ),
+                ("solve.harmonic", json!({"step": "Shake"})),
+            ] {
+                s.execute(id, &p).unwrap_or_else(|e| panic!("{id}: {e}"));
+            }
+            let probe = s.execute("solve.probe", &json!({"step": "Shake", "nodes": [1], "frame": 1})).unwrap();
+            let node = &probe["nodes"][0];
+            assert_eq!(node["phase_defined"], json!([true, false, false]), "{probe}");
+            let at = |key: &str, c: usize| node[key][c].as_f64().unwrap();
+            assert!((at("amplitude", 0) - 0.1).abs() < 1e-9 && (at("phase", 0) - phase).abs() < 1e-9, "{probe}");
+            assert_eq!([at("amplitude", 1), at("phase", 1), at("amplitude", 2), at("phase", 2)], [0.0; 4], "{probe}");
+            // The plots: a phase at every frequency along x, a gap at every one along y.
+            for (field, defined) in [("phase_x", true), ("phase_y", false), ("amplitude_y", true)] {
+                let xy = s.execute("results.xy", &json!({"step": "Shake", "y": {"field": field, "node": 1}})).unwrap();
+                let values = xy["y"]["values"].as_array().unwrap();
+                assert!(values.len() == 3 && values.iter().all(|v| v.is_number() == defined), "{field}: {xy}");
+            }
+        }
+    }
 
     /// A cantilever 10 × 1 × 1 of ten hex8 elements with incompatible modes, clamped at x = 0,
     /// a total force of 1 down on the free end; a static and a frequency step.

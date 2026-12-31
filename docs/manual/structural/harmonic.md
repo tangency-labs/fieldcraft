@@ -125,6 +125,10 @@ deformed shape at phase 0); the contour fields `amplitude`, `amplitude_x`/`y`/`z
 (radians) and `displacement_imag_x`/`y`/`z` show the rest. `results.frame` picks a frequency by
 `frame` (from 0); `results.xy` plots a node's field against frequency, a frequency response;
 `solve.probe` with `frame` gives X, Y, the amplitudes and phases at nodes and reference points.
+A component that is exactly zero (one a boundary condition holds, say) has no phase: `phase_defined`
+is false for it, its `phase` reads 0, and `results.xy` leaves a gap (null; an empty CSV cell). No
+threshold is applied, so a component that is only round-off still has a phase: read it against
+its amplitude.
 The result is saved with the model (results encoding MCRSLT10 and later). `results.export.vtu` refuses
 harmonic results for now.
 
@@ -133,6 +137,7 @@ harmonic results for now.
 | Case | Reference | Error | Tolerance | Test |
 |---|---|---|---|---|
 | Spring–mass–dashpot on the ground, log sweep 0.5 to 8 Hz | theory (Craig & Kurdila §3.4): amplitude F/√((k − mω²)² + (cω)²), phase −atan2(cω, k − mω²) | round-off | 10⁻¹⁰ | `grounded_oscillator_amplitude_and_phase` |
+| The same with a held y and z, F = ±16 N, at ω = 20 rad/s | theory: X = ∓0.1i, phase ∓π/2; y and z have none | round-off | 10⁻⁹ | `a_zero_harmonic_component_has_no_phase` |
 | Oracle case `harmonic-damped-oscillator`: m = 1, k = 100, c = 2, F₀ = 1 at ω = 5, 10, 15 rad/s | theory (Craig & Kurdila §3.4): \|X\| = 0.0132164, 0.05, 0.00777910; lag 0.132552, π/2, 2.906048 rad | round-off | 10⁻⁹ | `cargo xtask oracle --case harmonic-damped-oscillator` |
 | Spring–mass with η = 0.05 at its natural frequency | theory: F/(ηk), phase −π/2 | round-off | 10⁻¹² | `structural_damping_bounds_the_resonance` |
 | Two forces 8 N and 6 N, a quarter cycle apart | theory: (8 + 6i)/(k − mω² + icω) | round-off | 10⁻¹² | `phases_add_the_loads_as_complex_numbers` |
@@ -165,7 +170,7 @@ harmonic results for now.
 | File | Contents |
 |---|---|
 | `crates/model/src/steps.rs` | `Harmonic`, `Damping`, `Spacing`, `LoadPhase`, `MAX_HARMONIC_POINTS`, the sweep's frequencies |
-| `crates/solver/src/harmonic.rs` | `solve_harmonic`, `HarmonicOptions`, `HarmonicResult`, `HarmonicFrame`, `amplitude_and_phase` |
+| `crates/solver/src/harmonic.rs` | `solve_harmonic`, `HarmonicOptions`, `HarmonicResult`, `HarmonicFrame`, `amplitude_and_phase`, `phase_defined` |
 | `crates/solver/src/ldlt.rs` | the complex-symmetric LDLᵀ |
 | `crates/solver/src/discrete.rs` | `add_damping` (dashpots) |
 | `crates/engine/src/cmd/solve.rs` | `HARMONIC` spec, `run_harmonic` |
