@@ -58,6 +58,19 @@ fn driven_round_trips_bit_for_bit_with_every_array_read() {
     }
 }
 
+/// A driven result with a far field in `results.bin`, the encoding before format 7, opens as it was.
+#[test]
+fn a_legacy_far_field_opens_as_it_was() {
+    use fieldcraft_io::results::legacy::{Decoded, decode};
+    use fieldcraft_io::results::{Solved, StoredRef};
+    let step = StepResult::Driven(result());
+    let bytes = common::legacy::encode(&[(step.step(), StoredRef { definition: [7; 32], result: SolvedRef::Implicit(&step) })]).unwrap();
+    let Ok(Decoded::Results(stored)) = decode(&bytes) else { panic!("{:?}", decode(&bytes).err()) };
+    let [stored] = stored.as_slice() else { panic!("one result") };
+    let Solved::Implicit(read) = &stored.result else { panic!("an implicit result") };
+    assert_eq!(read, &step);
+}
+
 /// The result with port 2 a lumped one.
 fn with_lumped() -> DrivenResult {
     let mut r = result();

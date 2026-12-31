@@ -11,6 +11,7 @@ use fieldcraft_io::results::{MAX_STEPS, PART, SolvedRef, StoredRef};
 use fieldcraft_io::{Error, Result};
 use fieldcraft_solver::analysis::{BeamResult, ElementStress, PointResult, ShellResult, StaticResult};
 use fieldcraft_solver::contact::ContactResult;
+use fieldcraft_solver::driven::{DrivenPoint, DrivenResult, PatternPoint, PortMode};
 use fieldcraft_solver::nonlinear;
 use fieldcraft_solver::{Buckling, BucklingResult, FrequencyResult, Mode, Stats, StepResult};
 
@@ -44,7 +45,7 @@ fn payload(solved: SolvedRef<'_>, out: &mut Vec<u8>) -> std::result::Result<(), 
         SolvedRef::Implicit(StepResult::Harmonic(r)) => codec::encode_into(r, out),
         SolvedRef::Implicit(StepResult::Magnetostatic(r)) => codec::encode_into(r, out),
         SolvedRef::FluidFv(r) => codec::encode_into(r, out),
-        SolvedRef::Implicit(StepResult::Driven(r)) => codec::encode_into(r, out),
+        SolvedRef::Implicit(StepResult::Driven(r)) => codec::encode_into(&DrivenV16Ref::from(r), out),
     }
 }
 
@@ -186,6 +187,89 @@ impl<'a> ModalRef<'a> {
             center_of_mass: [0.0; 3],
             total_inertia: [0.0; 3],
             buckling: Some(&r.found),
+        }
+    }
+}
+
+/// Kind 9 as `MCRSLT16` holds it: before lumped ports (every port has a mode, so a missing cutoff or β is written NaN).
+#[derive(serde::Serialize)]
+struct DrivenV16Ref<'a> {
+    step: &'a str,
+    ports: Vec<PortModeV16Ref<'a>>,
+    points: Vec<DrivenPointV16Ref<'a>>,
+    order: u8,
+    stats: &'a Stats,
+    warnings: &'a [String],
+}
+
+#[derive(serde::Serialize)]
+struct PortModeV16Ref<'a> {
+    port: u32,
+    mode: &'a str,
+    width: f64,
+    height: f64,
+    cutoff: f64,
+    next_cutoff: f64,
+}
+
+#[derive(serde::Serialize)]
+struct DrivenPointV16Ref<'a> {
+    frequency: f64,
+    s: &'a [Vec<[f64; 2]>],
+    beta: Vec<[f64; 2]>,
+    absorbed: &'a [Option<f64>],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    far_field: Option<FarFieldPointV16Ref>,
+}
+
+#[derive(serde::Serialize)]
+struct FarFieldPointV16Ref {
+    power: f64,
+    pattern: Vec<PatternPointV16Ref>,
+}
+
+#[derive(serde::Serialize)]
+struct PatternPointV16Ref {
+    theta: f64,
+    phi: f64,
+    e_theta: [f64; 2],
+    e_phi: [f64; 2],
+    directivity: Option<f64>,
+    cross_section: Option<f64>,
+}
+
+impl<'a> From<&'a DrivenResult> for DrivenV16Ref<'a> {
+    fn from(r: &'a DrivenResult) -> Self {
+        let port = |p: &'a PortMode| PortModeV16Ref {
+            port: p.port,
+            mode: &p.mode,
+            width: p.width,
+            height: p.height,
+            cutoff: p.cutoff.unwrap_or(f64::NAN),
+            next_cutoff: p.next_cutoff.unwrap_or(f64::NAN),
+        };
+        let direction = |p: &PatternPoint| PatternPointV16Ref {
+            theta: p.theta,
+            phi: p.phi,
+            e_theta: p.e_theta,
+            e_phi: p.e_phi,
+            directivity: p.directivity,
+            cross_section: p.cross_section,
+        };
+        let point = |p: &'a DrivenPoint| DrivenPointV16Ref {
+            frequency: p.frequency,
+            s: &p.s,
+            beta: p.beta.iter().map(|b| b.unwrap_or([f64::NAN; 2])).collect(),
+            absorbed: &p.absorbed,
+            far_field: p.far_field.as_ref().map(|f| FarFieldPointV16Ref { power: f.power, pattern: f.pattern.iter().map(direction).collect() }),
+        };
+        Self {
+            step: &r.step,
+            ports: r.ports.iter().map(port).collect(),
+            points: r.points.iter().map(point).collect(),
+            order: r.order,
+            stats: &r.stats,
+            warnings: &r.warnings,
         }
     }
 }
