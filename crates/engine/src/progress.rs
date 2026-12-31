@@ -156,7 +156,12 @@ impl Session {
                     _ if stage == Stage::Solve => first_error.clone(),
                     _ => None,
                 };
-                let outdated = if done && stage == Stage::Mesh { self.mesh_outdated() } else { None };
+                let outdated = if done && stage == Stage::Mesh {
+                    let old = || (!self.model.old_meshes().is_empty()).then(|| "The design changed since this mesh was made".to_string());
+                    self.mesh_outdated().or_else(old)
+                } else {
+                    None
+                };
                 let (status, detail) = if let Some(why) = outdated {
                     (Status::Outdated, Some(why))
                 } else if done {
@@ -239,6 +244,7 @@ pub fn to_json(stages: &[StageState]) -> Value {
 mod tests {
     use super::*;
     use Status::*;
+    use fieldcraft_model::OldMesh;
 
     fn statuses(s: &Session) -> Vec<(Stage, Status)> {
         s.progress().into_iter().map(|st| (st.stage, st.status)).collect()
@@ -392,5 +398,166 @@ mod tests {
         let v = s.execute("model.check", &json!({})).unwrap();
         assert_eq!(v["progress"]["next"]["command"], "geometry.open");
         assert_eq!(v["progress"]["stages"].as_array().map(Vec::len), Some(Stage::ALL.len()));
+    }
+
+    /// A CAD file changed and opened again: the mesh stays, and a solve on it is of the old shape. The check
+    /// and every solve say so until the mesh is made again, also after the model was saved and opened
+    /// meanwhile; a body that is gone is named until its mesh is. Opening the same file unchanged, and a
+    /// block of its own beside the design, are nothing to say.
+    #[test]
+    fn a_mesh_of_an_earlier_design_is_said_until_it_is_made_again() {
+        let design = |length: f64, second: bool| {
+            let mut commands = vec![
+                json!({"command": "solid.box", "params": {"body_name": "Plate", "corner": [0, 0, 0], "length": length, "width": 20, "height": 10}}),
+            ];
+            if second {
+                commands.push(json!({"command": "solid.box", "params": {"body_name": "Block", "corner": [200, 0, 0], "length": 20, "width": 20, "height": 10, "operation": "new_body"}}));
+            }
+            fieldcraft_geometry::script_design(&json!({"commands": commands}).to_string()).unwrap()
+        };
+        let (dir, path) = crate::tests::design_file(&design(50.0, true));
+        let mut s = Session::default();
+        s.execute("model.units", &json!({"system": "mm-t-s-N-MPa"})).unwrap();
+        let open = |s: &mut Session| s.execute("geometry.open", &json!({"path": path})).unwrap();
+        let mesh = |s: &mut Session, body: &str| s.execute("mesh.tet.generate", &json!({"body": body, "size": 10})).unwrap();
+        open(&mut s);
+        mesh(&mut s, "Plate");
+        mesh(&mut s, "Block");
+        s.run_script(&json!([
+            {"command": "mesh.block", "params": {"body": "Own", "kind": "hex8", "corners": [[0, 0, 100], [10, 0, 100], [10, 10, 100], [0, 10, 100], [0, 0, 110], [10, 0, 110], [10, 10, 110], [0, 10, 110]], "divisions": [1, 1, 1]}},
+            {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Plate"}, {"body": "Block"}, {"body": "Own"}]}},
+            {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}, "density": 7.85e-9}},
+            {"command": "model.section.create", "params": {"name": "s", "set": "all", "material": "Steel", "kind": {"type": "solid"}}},
+            {"command": "model.spring.create", "params": {"name": "bed", "type": "spring", "stiffness": 1000, "first": {"set": "all"}, "direction": {"dof": 3}}},
+            {"command": "model.boundary_condition.create", "params": {"name": "fix", "type": "displacement", "target": {"set": "all"}, "values": [0, 0, null, null, null, null]}},
+            {"command": "model.load.create", "params": {"name": "g", "type": "gravity", "acceleration": [0, 0, -9810]}},
+            {"command": "model.step.create", "params": {"name": "S", "procedure": {"type": "static"}, "boundary_conditions": ["fix"], "loads": ["g"]}},
+        ]))
+        .unwrap();
+        // The bodies the check says have an old mesh, and those it says are gone; a solve says the same.
+        let said = |s: &mut Session| {
+            let check = s.execute("model.check", &json!({})).unwrap()["diagnostics"].to_string();
+            let solve = s.execute("solve.static", &json!({"step": "S"})).unwrap()["warnings"].to_string();
+            let run = s.execute("solve.run", &json!({})).unwrap().to_string();
+            assert!(!check.contains("`Own`"), "{check}");
+            let of = |text: &str, what: &str| {
+                let at = text.find(what).map_or("", |i| text[..i].rsplit("the mesh of ").next().unwrap());
+                ["Plate", "Block"].into_iter().filter(|b| at.contains(&format!("`{b}`"))).collect::<Vec<_>>().join(" ")
+            };
+            let old = |text: &str| of(text, " is of an earlier design") + of(text, " was made before the design's file changed").as_str();
+            let both = |text: &str| (old(text), of(text, " is of a body the open design no longer has"));
+            assert_eq!(both(&check), both(&solve), "{check} {solve}");
+            assert_eq!(both(&check), both(&run), "{check} {run}");
+            both(&check)
+        };
+        let is = |old: &str, gone: &str| (old.to_string(), gone.to_string());
+        assert_eq!(said(&mut s), is("", ""));
+        open(&mut s);
+        assert_eq!(said(&mut s), is("", ""), "the same file, unchanged");
+        // The plate longer, the block as it was: said of the plate until it is meshed again; undoing the
+        // opening takes it back.
+        std::fs::write(&path, design(60.0, true)).unwrap();
+        open(&mut s);
+        assert_eq!(said(&mut s), is("Plate", ""));
+        assert_eq!(
+            s.execute("model.check", &json!({})).unwrap()["progress"]["stages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|x| x["status"] == "outdated")
+                .count(),
+            1
+        );
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(said(&mut s), is("", ""));
+        s.execute("edit.redo", &json!({})).unwrap();
+        mesh(&mut s, "Plate");
+        assert_eq!(said(&mut s), is("", ""));
+        // Changed while the model was closed: which body did is not known, so it is said of both, kept with
+        // the model, and the model is one to save.
+        let file = dir.path().join("m.fc");
+        s.execute("file.save", &json!({"path": file})).unwrap();
+        std::fs::write(&path, design(70.0, true)).unwrap();
+        let mut t = Session::default();
+        t.execute("file.open", &json!({"path": file})).unwrap();
+        assert!(t.is_dirty(), "opening marked it");
+        assert_eq!(t.model.old_meshes(), [("Block", OldMesh::FileChanged), ("Plate", OldMesh::FileChanged)].into());
+        assert_eq!(said(&mut t), is("Plate Block", ""));
+        t.execute("file.save", &json!({"path": file})).unwrap();
+        let mut u = Session::default();
+        u.execute("file.open", &json!({"path": file})).unwrap();
+        assert_eq!(said(&mut u), is("Plate Block", ""), "saved and opened once more");
+        // Without the block: its mesh is named until it is removed, whatever else is meshed.
+        std::fs::write(&path, design(70.0, false)).unwrap();
+        open(&mut u);
+        assert_eq!(said(&mut u), is("Plate", "Block"));
+        mesh(&mut u, "Plate");
+        assert_eq!(said(&mut u), is("", "Block"));
+        // Its mirror image is of no body of the design either.
+        u.execute("mesh.mirror", &json!({"plane": {"point": [0, 0, 0], "normal": [1, 0, 0]}, "bodies": ["Block"]})).unwrap();
+        assert_eq!(u.model.old_meshes(), [("Block", OldMesh::Gone), ("Block/mirror", OldMesh::Gone)].into());
+        let check = u.execute("model.check", &json!({})).unwrap()["diagnostics"].to_string();
+        assert!(check.contains(r#"mesh.clear with \"bodies\": [\"Block\", \"Block/mirror\"]"#), "{check}");
+        u.execute("edit.undo", &json!({})).unwrap();
+        u.execute("model.set.edit", &json!({"name": "all", "geometry": [{"body": "Plate"}, {"body": "Own"}]})).unwrap();
+        u.execute("mesh.clear", &json!({"bodies": ["Block"]})).unwrap();
+        assert_eq!(said(&mut u), is("", ""));
+        // A mirror image of an old mesh is as old; a mesh read from a file is of no design.
+        std::fs::write(&path, design(80.0, false)).unwrap();
+        open(&mut u);
+        u.execute("mesh.mirror", &json!({"plane": {"point": [0, 0, 0], "normal": [1, 0, 0]}, "bodies": ["Plate"]})).unwrap();
+        let check = u.execute("model.check", &json!({})).unwrap()["diagnostics"].to_string();
+        let old = "the mesh of `Plate`, `Plate/mirror` is of an earlier design";
+        assert!(check.contains(old), "{check}");
+        std::fs::write(&path, design(85.0, false)).unwrap();
+        open(&mut u);
+        let check = u.execute("model.check", &json!({})).unwrap()["diagnostics"].to_string();
+        assert!(check.contains(old), "after one more change: {check}");
+        // The model opened without its design, which then comes back changed: the block of its own stays out.
+        u.execute("file.save", &json!({"path": file.with_extension("two.fc")})).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let mut w = Session::default();
+        w.execute("file.open", &json!({"path": file})).unwrap();
+        assert!(w.design.is_none());
+        std::fs::write(&path, design(90.0, false)).unwrap();
+        open(&mut w);
+        assert_eq!(said(&mut w), is("Plate", "Block"));
+        // Taken out while the model was closed: a mesher named it, so it was the design's.
+        let mut v = Session::default();
+        v.execute("file.open", &json!({"path": file})).unwrap();
+        assert_eq!(said(&mut v), is("Plate", "Block"));
+        // Its elements removed one by one: nothing is left to say of it.
+        for label in v.model.body_mesh("Block").elements {
+            v.execute("mesh.element.remove", &json!({"label": label})).unwrap();
+        }
+        assert_eq!(v.model.old_meshes(), [("Plate", OldMesh::FileChanged)].into());
+    }
+
+    /// What a saved model's journal shows of where a body came from.
+    #[test]
+    fn a_journal_shows_which_bodies_were_the_designs() {
+        let of = |journal: Value, body: &str| {
+            let journal: Vec<(String, Value)> = serde_json::from_value(journal).unwrap();
+            crate::cmd::replace::meshed_from_design(&journal, body)
+        };
+        assert!(of(json!([["mesh.tet.generate", {"body": "A"}]]), "A"));
+        assert!(!of(json!([["mesh.tet.generate", {"body": "A"}]]), "B"));
+        assert!(of(json!([["mesh.shell", {"size": 1}]]), "A"), "every body");
+        assert!(!of(json!([["mesh.shell", {"size": 1}], ["mesh.block", {"body": "A"}]]), "A"));
+        assert!(!of(json!([["mesh.hex.generate", {}], ["mesh.mirror", {"plane": "yz"}]]), "A mirror"));
+        assert!(of(json!([["mesh.import.orphan", {}], ["mesh.cells", {"bodies": ["A", "B"]}]]), "B"));
+        assert!(!of(json!([["mesh.size.set", {"name": "A"}], ["mesh.plan", {"body": "A"}]]), "A"));
+        assert!(!of(json!([]), "A"));
+        assert!(of(json!([["mesh.planar", {"body": "A", "face": "F1:+z"}]]), "A"));
+        assert!(!of(json!([["mesh.planar", {"body": "A", "polygon": [[0, 0], [1, 0], [0, 1]]}]]), "A"));
+        let again = json!([["mesh.tet.generate", {"body": "A"}], ["mesh.clear", {"bodies": ["A"]}], ["mesh.block", {"body": "A"}]]);
+        assert!(!of(again, "A"), "made anew by another command");
+        assert!(of(json!([["mesh.tet.generate", {"body": "A"}], ["mesh.mirror", {"bodies": ["A"]}]]), "A"), "what is copied stays");
+        assert!(!of(json!([["mesh.tet.generate", {"body": "A"}], ["mesh.mirror", {"bodies": ["B"], "as": {"B": "A"}}]]), "A"));
+        assert!(!of(json!([["mesh.block", {"body": "A"}], ["mesh.plan.apply", {"name": "A"}]]), "A"), "a plan's name");
+        let new =
+            |then: Value| json!([["mesh.tet.generate", {"body": "A"}], ["mesh.block", {"body": "B"}], ["geometry.open", {"model": "new"}], then]);
+        assert!(!of(new(json!(["mesh.seed.list", {}])), "A"), "of the model before");
+        assert!(of(new(json!(["mesh.tet.generate", {}])), "C"));
     }
 }

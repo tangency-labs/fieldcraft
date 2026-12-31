@@ -325,6 +325,9 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let shapes = bodies(s, p, &mut warnings)?;
     let model = &s.model;
     let step = fieldcraft_fcm_step::step(model, opt::<String>(p, "step")?.as_deref())?;
+    // The grid needs no mesh and so no model check, but it follows the faces the sets name.
+    let used = model.sets().iter().filter(|(n, _)| model.step_uses_set(step, n));
+    warnings.extend(used.filter_map(|(n, set)| Some(format!("set `{n}`: {}", set.doubt_message()?))));
     let mut setups = Vec::with_capacity(shapes.len());
     for shape in shapes {
         let (material, material_name) = fieldcraft_fcm_step::material(model, &shape.name, &mut warnings)?;

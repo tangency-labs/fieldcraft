@@ -101,7 +101,7 @@ pub use fluids::{
     GHOST_LAYERS, LiquidRegion, MAX_REFINEMENT_LEVELS, Outflow, Profile, REFINEMENT_MARGIN, Refinement, RefinementBox, SurfaceBoundary,
     SurfaceCondition, SurfaceThermalBoundary, ThermalCondition, ThermalContact, ThinWall,
 };
-pub use geometry::{BodyMesh, Classification, Entity, GeometryRef};
+pub use geometry::{BodyMesh, Classification, Entity, GeometryRef, OldMesh};
 pub use geometry_names::NameUse;
 pub use initial::InitialField;
 pub use instances::{PartInstance, check_rigid_transform};
@@ -259,6 +259,9 @@ pub struct Model {
     /// The sections a meshing command made, which it may replace or remove ([`Model::made_sections`]).
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     made_sections: BTreeSet<String>,
+    /// The bodies whose mesh is of an earlier design than the open one ([`Model::mark_mesh_old`]).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    old_meshes: BTreeMap<String, OldMesh>,
     /// Initial temperature and stress fields, by name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     initial_fields: BTreeMap<String, InitialField>,
@@ -366,6 +369,8 @@ struct ModelData {
     boundary_condition_amplitudes: BTreeMap<String, String>,
     #[serde(default)]
     made_sections: BTreeSet<String>,
+    #[serde(default)]
+    old_meshes: BTreeMap<String, OldMesh>,
     #[serde(default)]
     initial_fields: BTreeMap<String, InitialField>,
     #[serde(default)]
@@ -496,6 +501,7 @@ impl TryFrom<ModelData> for Model {
         for n in d.made_sections {
             m.record_made_section(&n)?;
         }
+        m.old_meshes = d.old_meshes;
         for (n, v) in d.initial_fields {
             m.set_initial_field(&n, v)?;
         }
@@ -689,6 +695,7 @@ impl Model {
             load_amplitudes: self.load_amplitudes.clone(),
             boundary_condition_amplitudes: self.boundary_condition_amplitudes.clone(),
             made_sections: self.made_sections.clone(),
+            old_meshes: self.old_meshes.clone(),
             initial_fields: self.initial_fields.clone(),
             fluid_domains: self.fluid_domains.clone(),
             fluid_regions: self.fluid_regions.clone(),
