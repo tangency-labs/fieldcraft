@@ -186,7 +186,7 @@ jobs:
     name: Install from the Flatpak repository
     needs: [flatpak, deploy]
     if: needs.flatpak.outputs.tag != '' && github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 30
     env:
       TAG: ${{ needs.flatpak.outputs.tag }}
@@ -195,8 +195,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends flatpak
-          # Ubuntu 24.04's AppArmor blocks the unprivileged user namespaces bubblewrap needs.
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # Ubuntu 24.04's AppArmor blocks the unprivileged user namespaces bubblewrap needs. Only where
+          # the kernel has the setting (Blacksmith's may not).
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
       - name: Install FieldCraft from the repository and run it
         run: |
           app=io.github.tangencylabs.fieldcraft

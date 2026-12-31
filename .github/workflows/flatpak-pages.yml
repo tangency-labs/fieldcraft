@@ -16,7 +16,7 @@ jobs:
   pages:
     name: Deploy Pages with the new release
     if: ${{ !github.event.release.prerelease }}
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}

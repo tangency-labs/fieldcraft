@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
 
 # Linux jobs run on Blacksmith (it sponsors the CI minutes); fallback: change the `blacksmith-*`
-# labels back to `ubuntu-24.04`.
+# labels back to `ubuntu-24.04` (`ubuntu-24.04-arm` for arm64).
 permissions:
   contents: read
 
@@ -28,7 +28,7 @@ env:
 jobs:
   arm64:
     name: Linux arm64 (native)
-    runs-on: ubuntu-24.04-arm
+    runs-on: blacksmith-4vcpu-ubuntu-2404-arm
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
