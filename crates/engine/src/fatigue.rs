@@ -10,8 +10,10 @@
 //! fields it evaluated last, until the model changes ([`Session::field_values`]).
 //!
 //! At each node the reference stress is the step's nodal stress (averaged over the elements
-//! around the node, as the step stores it). A node on the boundary of two materials with fatigue
-//! data takes the worse of the two (larger damage, smaller safety factor, which a static failure
+//! around the node, as the step stores it), and at shells the stress of each surface of each sheet of
+//! them, with the average where a solid shares the node. A sheet is judged by the materials of its own
+//! shells. Where one stress is an average over two materials with fatigue
+//! data the node takes the worse of the two (larger damage, smaller safety factor, which a static failure
 //! in either bounds by its strength factor); a node of no element
 //! whose material has fatigue data has no value.
 
@@ -26,7 +28,7 @@ use fieldcraft_solver::StaticResult;
 use crate::results::{Field, Kind, Pick};
 use crate::{EngineError, Result, Session, StepResult};
 
-/// The most node-cycle evaluations one assessment makes (nodes times materials times distinct cycles): a cap on
+/// The most node-cycle evaluations one assessment makes (nodes times the stresses read at each and their materials times distinct cycles): a cap on
 /// the work a hostile history can ask for.
 pub const MAX_WORK: usize = 500_000_000;
 
@@ -36,10 +38,16 @@ pub(crate) const CHECK_EVERY: usize = 2048;
 /// The fatigue at one node.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NodeFatigue {
-    /// The worst of the node's materials.
+    /// The worst of the node's materials and, at shells, of their two surfaces.
     pub point: method::Point,
     /// The material that point is of.
     pub material: String,
+    /// The surface of the shells that point is on (`top` or `bottom`, of the first shell of its
+    /// sheet at the node); `None` without shells, and where the average with a solid at the node
+    /// governs. The safety factor is the least of all, whichever surface it is of.
+    pub surface: Option<&'static str>,
+    /// The shell `surface` is of: the first (by label) of its sheet at the node.
+    pub shell: Option<u32>,
     /// The reference stress measure (the step's stress, before the load factors).
     pub reference: f64,
     /// The step's von Mises stress times the largest load factor exceeds the yield strength:
@@ -123,10 +131,11 @@ thread_local!(pub(crate) static ON_CHECK: std::cell::RefCell<Option<Box<dyn Fn(u
 
 /// The materials with fatigue data around each node of `model`'s mesh, by node label (each list
 /// sorted and without repeats), and the warnings about the sections they come from.
-fn node_materials(model: &Model) -> Result<(BTreeMap<u32, Vec<&str>>, Vec<String>)> {
+fn node_materials(model: &Model) -> Result<(BTreeMap<u32, Vec<&str>>, BTreeMap<u32, &str>, Vec<String>)> {
     #[cfg(test)]
     ELEMENT_WALKS.with(|c| c.set(c.get() + 1));
     let mut out: BTreeMap<u32, BTreeSet<&str>> = BTreeMap::new();
+    let mut of_shell = BTreeMap::new();
     let mut warnings = Vec::new();
     for (name, section) in model.sections() {
         let Some(material) = model.material(&section.material) else { continue };
@@ -134,9 +143,6 @@ fn node_materials(model: &Model) -> Result<(BTreeMap<u32, Vec<&str>>, Vec<String
             continue;
         }
         match section.kind {
-            SectionKind::Shell { .. } => {
-                warnings.push(format!("section `{name}` is a shell: its nodal stress is its top surface's, so the other surface is not assessed"))
-            }
             SectionKind::Beam { .. } | SectionKind::Rod { .. } => {
                 warnings.push(format!("section `{name}` is a beam or truss: its nodes carry no stress tensor, and are not assessed"));
                 continue;
@@ -145,18 +151,49 @@ fn node_materials(model: &Model) -> Result<(BTreeMap<u32, Vec<&str>>, Vec<String
         }
         let set = model.resolve_set(&section.set)?;
         for e in set.elements {
+            if matches!(section.kind, SectionKind::Shell { .. } | SectionKind::AxisymmetricShell { .. }) {
+                of_shell.insert(e, section.material.as_str());
+            }
             for n in model.element(e).map(|e| e.nodes.as_slice()).unwrap_or_default() {
                 out.entry(*n).or_default().insert(section.material.as_str());
             }
         }
     }
-    Ok((out.into_iter().map(|(n, m)| (n, m.into_iter().collect())).collect(), warnings))
+    Ok((out.into_iter().map(|(n, m)| (n, m.into_iter().collect())).collect(), of_shell, warnings))
 }
 
 /// Whether `a` is worse than `b`: a static failure is worse than any fatigue life, whatever the
 /// damage summed over the cycles; between two alike, the larger damage.
 pub(crate) fn worse(a: &method::Point, b: &method::Point) -> bool {
     (a.static_failure && !b.static_failure) || (a.static_failure == b.static_failure && a.damage > b.damage)
+}
+
+/// The one of two assessments at a node that governs, with the least safety factor of both.
+fn governing(a: NodeFatigue, b: NodeFatigue) -> NodeFatigue {
+    let least = |a: Option<f64>, b: Option<f64>| match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    let factor = least(a.point.safety_factor, b.point.safety_factor);
+    let strength = least(a.point.strength_factor, b.point.strength_factor);
+    let above_yield = a.above_yield || b.above_yield;
+    let mut keep = if worse(&b.point, &a.point) { b } else { a };
+    // A static failure in either bounds the node's safety factor, as it does a single material's
+    // ([`method::Point::safety_factor`]).
+    keep.point.safety_factor = factor.map(|f| strength.map_or(f, |n| f.min(n)));
+    keep.point.strength_factor = strength;
+    keep.above_yield = above_yield;
+    keep
+}
+
+/// The nodes of the shells (`surfaces`) that a solid or 2D continuum of the result shares: their nodal
+/// stress is an average of both.
+fn continuum_nodes(model: &Model, r: &StaticResult, surfaces: &BTreeMap<u32, Vec<crate::results::Sheet>>) -> BTreeSet<u32> {
+    if surfaces.is_empty() {
+        return BTreeSet::new();
+    }
+    let others = r.elements.iter().filter_map(|e| model.element(e.label)).filter(|e| e.kind.dimension() >= 2);
+    others.flat_map(|e| &e.nodes).copied().filter(|n| surfaces.contains_key(n)).collect()
 }
 
 /// The fatigue assessment of `r`'s step evaluated at its nodes (all of them, or those at the
@@ -236,7 +273,7 @@ pub(crate) fn evaluate_within(model: &Model, r: &StepResult, only: Option<&[usiz
     if s.stress.len() != s.nodes.len() {
         return Err(EngineError::Params(format!("step `{}` kept no nodal stresses to assess", s.step)));
     }
-    let (around, mut warnings) = node_materials(model)?;
+    let (around, of_shell, mut warnings) = node_materials(model)?;
     let used: BTreeSet<&str> = around.values().flatten().copied().collect();
     if used.is_empty() {
         return Err(EngineError::Params(NO_DATA.into()));
@@ -256,15 +293,40 @@ pub(crate) fn evaluate_within(model: &Model, r: &StepResult, only: Option<&[usiz
         Some(k) => k.to_vec(),
         None => (0..s.nodes.len()).collect(),
     };
-    // The work dispatched: every cycle once for each material with data at each node assessed.
+    // The stress read at a node: of shells both surfaces, the damage of one says nothing of the
+    // other's; where they meet solids, the average the step stores too.
+    let asked: Option<BTreeSet<u32>> = only.map(|_| wanted.iter().filter_map(|i| s.nodes.get(*i)).copied().collect());
+    let surfaces = crate::results::shell_surfaces(model, s, &|n| asked.as_ref().is_none_or(|a| a.contains(&n)))?;
+    let shared = continuum_nodes(model, s, &surfaces);
+    // Each stress read, with the shell and side it is of and the materials it is judged by.
+    type Read<'a> = (Option<(&'static str, u32)>, [f64; 6], Vec<&'a str>);
+    let reads = |label: u32, nodal: &[f64; 6]| -> Vec<Read<'_>> {
+        let every = || around.get(&label).cloned().unwrap_or_default();
+        let Some(sheets) = surfaces.get(&label) else { return vec![(None, *nodal, every())] };
+        let mut out: Vec<Read<'_>> = Vec::with_capacity(2 * sheets.len() + 1);
+        for sheet in sheets {
+            let Some(first) = sheet.shells.first() else { continue };
+            let own: BTreeSet<&str> = sheet.shells.iter().filter_map(|l| of_shell.get(l)).copied().collect();
+            for (side, stress) in ["top", "bottom"].into_iter().zip(sheet.surfaces) {
+                out.push((Some((side, *first)), stress, own.iter().copied().collect()));
+            }
+        }
+        if shared.contains(&label) {
+            out.push((None, *nodal, every()));
+        }
+        out
+    };
+    // The work dispatched: every cycle once for each stress read at each node assessed and each
+    // of its materials with data.
     let per_node = |i: usize| -> usize {
-        let materials = s.nodes.get(i).and_then(|l| around.get(l)).map_or(0, |m| m.iter().filter(|n| data.contains_key(*n)).count());
-        materials.saturating_mul(cycles.len().max(1))
+        let (Some(label), Some(t)) = (s.nodes.get(i), s.stress.get(i)) else { return 0 };
+        let assessed: usize = reads(*label, t).iter().map(|(_, _, m)| m.iter().filter(|n| data.contains_key(*n)).count()).sum();
+        assessed.saturating_mul(cycles.len().max(1))
     };
     let work = wanted.iter().fold(0usize, |w, i| w.saturating_add(per_node(*i)));
     if work > limit {
         return Err(EngineError::Params(format!(
-            "{} nodes with {} distinct cycles at each of their materials is {work} evaluations, more than {limit}: shorten the history or assess fewer nodes",
+            "{} nodes with {} distinct cycles are {work} evaluations (one for each material at a node, and at shells for each surface), more than {limit}: shorten the history or assess fewer nodes",
             wanted.len(),
             cycles.len()
         )));
@@ -287,39 +349,26 @@ pub(crate) fn evaluate_within(model: &Model, r: &StepResult, only: Option<&[usiz
     };
     for i in wanted {
         let (Some((label, slot)), Some(t)) = (nodes.get_mut(i).map(|(l, v)| (*l, v)), s.stress.get(i)) else { continue };
-        let Some(materials) = around.get(&label) else { continue };
-        if t.iter().any(|x| !x.is_finite()) {
-            continue;
-        }
-        let (m, tie) = (method::measure(a.measure, t), method::sign_tie(t));
-        let vm = fieldcraft_fem::von_mises(t) * peak * a.stress_factor;
         let mut worst: Option<NodeFatigue> = None;
-        for name in materials {
-            let Some(f) = data.get(name) else { continue };
-            spend(cycles.len().max(1), &mut done)?;
-            let p = method::assess(f, a.mean_stress, a.stress_factor, (m, tie), &cycles, extent)
-                .map_err(|e| EngineError::Params(format!("material `{name}`: {e}")))?;
-            let above_yield = f.yield_strength().is_some_and(|y| vm > y);
-            let node = NodeFatigue { point: p, material: name.to_string(), reference: m, above_yield };
-            worst = Some(match worst {
-                Some(w) => {
-                    let least = |a: Option<f64>, b: Option<f64>| match (a, b) {
-                        (Some(a), Some(b)) => Some(a.min(b)),
-                        (a, b) => a.or(b),
-                    };
-                    let sf = least(w.point.safety_factor, p.safety_factor);
-                    let strength = least(w.point.strength_factor, p.strength_factor);
-                    let above_yield = w.above_yield || above_yield;
-                    let mut keep = if worse(&p, &w.point) { node } else { w };
-                    // A static failure in either material bounds the node's safety factor, as it
-                    // does a single material's ([`method::Point::safety_factor`]).
-                    keep.point.safety_factor = sf.map(|f| strength.map_or(f, |n| f.min(n)));
-                    keep.point.strength_factor = strength;
-                    keep.above_yield = above_yield;
-                    keep
-                }
-                None => node,
-            });
+        for (surface, t, materials) in reads(label, t) {
+            if t.iter().any(|x| !x.is_finite()) {
+                continue;
+            }
+            let (m, tie) = (method::measure(a.measure, &t), method::sign_tie(&t));
+            let vm = fieldcraft_fem::von_mises(&t) * peak * a.stress_factor;
+            for name in materials {
+                let Some(f) = data.get(name) else { continue };
+                spend(cycles.len().max(1), &mut done)?;
+                let p = method::assess(f, a.mean_stress, a.stress_factor, (m, tie), &cycles, extent)
+                    .map_err(|e| EngineError::Params(format!("material `{name}`: {e}")))?;
+                let above_yield = f.yield_strength().is_some_and(|y| vm > y);
+                let (surface, shell) = surface.unzip();
+                let node = NodeFatigue { point: p, material: name.to_string(), surface, shell, reference: m, above_yield };
+                worst = Some(match worst {
+                    Some(w) => governing(w, node),
+                    None => node,
+                });
+            }
         }
         *slot = worst;
     }
@@ -432,7 +481,8 @@ impl Session {
     }
 
     /// Whether the fatigue fields of `step`'s current result are still to be evaluated and take long enough for a
-    /// background job. Quick to ask: it bounds the distinct cycles by the history's length.
+    /// background job. Quick to ask: it bounds the distinct cycles by the history's length, and the stresses read at
+    /// the nodes by one for each and two more for each corner of a shell, as many nodes as there are at most.
     pub fn fatigue_takes_long(&self, step: &str) -> bool {
         let Some((r, true)) = self.latest_result(step) else { return false };
         let (Ok(a), Ok(s)) = (assessment(&self.model, step), linear_static(r)) else { return false };
@@ -440,7 +490,8 @@ impl Session {
             Loading::History { factors, .. } => factors.len().max(1),
             _ => 1,
         };
-        s.nodes.len().saturating_mul(points) > LONG_WORK && self.kept_fatigue(r).is_none()
+        let corners = s.shells.len().saturating_mul(4).min(s.nodes.len());
+        s.nodes.len().saturating_add(2 * corners).saturating_mul(points) > LONG_WORK && self.kept_fatigue(r).is_none()
     }
 
     /// Whether `results.contour` with `params` would evaluate fatigue fields for long ([`Session::fatigue_takes_long`]).

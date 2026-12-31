@@ -1428,6 +1428,110 @@ fn nodal_average<const N: usize>(model: &Model, nodes: &[u32], elements: &[u32],
     sum.into_iter().zip(count).map(|(s, c)| if c == 0 { [f64::NAN; N] } else { s.map(|x| x / f64::from(c)) }).collect()
 }
 
+/// The stress `[top, bottom]` on the two surfaces of a sheet of shells.
+pub(crate) type Surfaces = [[f64; 6]; 2];
+
+/// A sheet of shells at a node.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Sheet {
+    /// Its shells there, in label order.
+    pub(crate) shells: Vec<u32>,
+    /// The stress on its two surfaces, `[top, bottom]` of its first shell.
+    pub(crate) surfaces: Surfaces,
+}
+
+/// The stress of shells on their two surfaces at each of their nodes that `wanted` accepts: per sheet of shells
+/// joined by their edges there ([`sheets`]) its shells and `[top, bottom]` as the first has them,
+/// averaged over them. The top of a shell wound the other way continues the first one's
+/// bottom and is averaged with it, so the two sides never cancel out.
+pub(crate) fn shell_surfaces(model: &Model, r: &StaticResult, wanted: &dyn Fn(u32) -> bool) -> Result<std::collections::BTreeMap<u32, Vec<Sheet>>> {
+    // Per node, the shells there with the place of the node in each.
+    let mut at: std::collections::BTreeMap<u32, Vec<(usize, usize)>> = std::collections::BTreeMap::new();
+    let nodes: Vec<&[u32]> = r.shells.iter().map(|s| model.element(s.label).map_or(&[][..], |e| e.nodes.as_slice())).collect();
+    for (k, list) in nodes.iter().enumerate() {
+        for (i, n) in list.iter().enumerate().filter(|(_, n)| wanted(**n)) {
+            at.entry(*n).or_default().push((k, i));
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    for (done, (n, shells)) in at.into_iter().enumerate() {
+        if done % crate::fatigue::CHECK_EVERY == 0 {
+            fieldcraft_model::progress::check()?;
+        }
+        let around: Vec<&[u32]> = shells.iter().map(|(k, _)| nodes.get(*k).copied().unwrap_or_default()).collect();
+        let mut here: Vec<Sheet> = Vec::new();
+        for ((k, i), (sheet, turned)) in shells.iter().zip(sheets(n, &around)) {
+            let Some((label, s)) = r.shells.get(*k).map(|s| (s.label, &s.stress)) else { continue };
+            let (Some(top), Some(bottom)) = (s.top.get(*i), s.bottom.get(*i)) else { continue };
+            if here.len() <= sheet {
+                here.resize(sheet + 1, Sheet { shells: Vec::new(), surfaces: [[0.0; 6]; 2] });
+            }
+            let Some(x) = here.get_mut(sheet) else { continue };
+            x.shells.push(label);
+            for (sum, side) in x.surfaces.iter_mut().zip(if turned { [bottom, top] } else { [top, bottom] }) {
+                sum.iter_mut().zip(side).for_each(|(a, b)| *a += b);
+            }
+        }
+        here.retain(|x| !x.shells.is_empty());
+        for x in &mut here {
+            let count = x.shells.len() as f64;
+            x.surfaces.iter_mut().flatten().for_each(|v| *v /= count);
+        }
+        out.insert(n, here);
+    }
+    Ok(out)
+}
+
+/// The sheets that the shells around node `n` (each its nodes) form there: per shell the number of
+/// its sheet, and whether its top is on the side of the bottom of the sheet's first shell. Two
+/// shells that share an edge are of one sheet, and have the same side on top when they run along
+/// it in opposite directions, however sharp the fold between them; the shells are followed from
+/// edge to edge. Shells that touch at the node alone are sheets of their own, and none is followed
+/// across an edge where three or more meet: the forces jump there from one plate to the next, and
+/// which of them continue each other would depend on their labels.
+fn sheets(n: u32, shells: &[&[u32]]) -> Vec<(usize, bool)> {
+    // The edges at `n` by their other node, each with its shells and whether they run along it away
+    // from `n`. Line elements (the meridian of a shell of revolution) have `n` alone in common.
+    let mut edges: std::collections::BTreeMap<u32, Vec<(usize, bool)>> = std::collections::BTreeMap::new();
+    let mut own: Vec<Vec<(u32, bool)>> = Vec::with_capacity(shells.len());
+    for (k, list) in shells.iter().enumerate() {
+        let mut mine = Vec::with_capacity(2);
+        if let Some(i) = list.iter().position(|x| *x == n) {
+            if list.len() < 3 {
+                mine.push((n, i == 0));
+            } else {
+                mine.extend(list.get((i + 1) % list.len()).map(|m| (*m, true)));
+                mine.extend(list.get((i + list.len() - 1) % list.len()).map(|m| (*m, false)));
+            }
+        }
+        for (m, away) in &mine {
+            edges.entry(*m).or_default().push((k, *away));
+        }
+        own.push(mine);
+    }
+    edges.retain(|_, shells| shells.len() == 2);
+    let mut placed: Vec<Option<(usize, bool)>> = vec![None; shells.len()];
+    let mut sheet = 0;
+    for start in 0..shells.len() {
+        if placed.get(start).is_none_or(Option::is_some) {
+            continue;
+        }
+        let mut queue = vec![(start, false)];
+        while let Some((k, turned)) = queue.pop() {
+            let Some(slot) = placed.get_mut(k).filter(|t| t.is_none()) else { continue };
+            *slot = Some((sheet, turned));
+            for (m, away) in own.get(k).into_iter().flatten() {
+                // Each edge once: all its shells are queued from it.
+                for (other, theirs) in edges.remove(m).unwrap_or_default() {
+                    queue.push((other, turned != (theirs == *away)));
+                }
+            }
+        }
+        sheet += 1;
+    }
+    placed.into_iter().map(Option::unwrap_or_default).collect()
+}
+
 /// The smallest and largest finite value, with the nodes they are at (`labels` in the same
 /// order as `values`).
 pub fn range(labels: &[u32], values: &[f64]) -> Option<((u32, f64), (u32, f64))> {
@@ -2175,6 +2279,29 @@ mod tests {
         let stiff = tip(&mut s);
         assert_eq!(chain(&s), vec![("Preload", true), ("Service", true)]);
         assert!(stiff != soft, "the chain was solved again with the new material: {soft} {stiff}");
+    }
+
+    /// The sides of shells around a node follow their winding, whatever the angle between them, and
+    /// shells that touch at the node alone are not averaged.
+    #[test]
+    fn the_sides_of_shells_follow_their_winding() {
+        // Shells 1-2-3-4 and 2-5-6-3 share the edge 2-3.
+        assert_eq!(sheets(2, &[&[1, 2, 3, 4], &[2, 5, 6, 3]]), [(0, false), (0, false)]);
+        assert_eq!(sheets(2, &[&[1, 2, 3, 4], &[3, 6, 5, 2]]), [(0, false), (0, true)]);
+        assert_eq!(sheets(3, &[&[1, 2, 3, 4], &[3, 6, 5, 2]]), [(0, false), (0, true)]);
+        // Triangles: the third shares its edge with the second only, and is reached through it.
+        assert_eq!(sheets(9, &[&[9, 1, 2], &[9, 3, 2], &[9, 3, 4]]), [(0, false), (0, true), (0, false)]);
+        // Touching at the node alone, either way round; a third shell joins the second's sheet.
+        assert_eq!(sheets(2, &[&[1, 2, 3, 4], &[2, 7, 8, 9]]), [(0, false), (1, false)]);
+        assert_eq!(sheets(2, &[&[1, 2, 3, 4], &[9, 8, 7, 2], &[7, 2, 6, 5]]), [(0, false), (1, false), (1, true)]);
+        // The meridian of a shell of revolution: 1-2 runs on in 2-3, against 3-2.
+        assert_eq!(sheets(2, &[&[1, 2], &[2, 3]]), [(0, false), (0, false)]);
+        assert_eq!(sheets(2, &[&[1, 2], &[3, 2]]), [(0, false), (0, true)]);
+        // Three at the edge 1-2 are sheets of their own, in any order; one of them runs on over its
+        // other edge.
+        assert_eq!(sheets(1, &[&[1, 2, 3], &[2, 1, 4], &[1, 2, 5]]), [(0, false), (1, false), (2, false)]);
+        assert_eq!(sheets(1, &[&[2, 1, 4], &[1, 2, 3], &[1, 2, 5], &[1, 5, 6]]), [(0, false), (1, false), (2, false), (2, false)]);
+        assert!(sheets(2, &[]).is_empty());
     }
 
     #[test]

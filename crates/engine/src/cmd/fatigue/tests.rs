@@ -892,3 +892,225 @@ fn the_overlay_stations_do_not_serialise_the_fatigue_inputs() {
     assess(&mut s, json!({"type": "stress_ratio", "ratio": -1, "scale": 0.5}), "none");
     assert!(plot.displayed_point(&s, 0, "Pull", pick, 0.0).is_none());
 }
+
+/// The strip of #2104: four shells, 40 × 10 × 1 mm, pulled to 30 MPa and bent to ±60 MPa by
+/// `moment` (100 N·mm: tension on +z), the shells in `turned` wound the other way.
+fn bent_strip(moment: f64, turned: &[u32], loading: Value, mean_stress: &str) -> Session {
+    let mut s = Session::default();
+    let mut script = vec![json!({"command": "model.units", "params": {"system": "mm-t-s-N-MPa"}})];
+    for i in 0..5 {
+        for j in 0..2 {
+            script.push(json!({"command": "mesh.node.add", "params": {"label": 1 + i + 5 * j, "xyz": [10 * i, 10 * j, 0]}}));
+        }
+    }
+    for i in 1..5 {
+        let nodes = if turned.contains(&i) { [i, i + 5, i + 6, i + 1] } else { [i, i + 1, i + 6, i + 5] };
+        script.push(json!({"command": "mesh.element.add", "params": {"label": i, "kind": "quad4", "nodes": nodes}}));
+    }
+    script.extend([
+        json!({"command": "model.set.create", "params": {"name": "strip", "elements": [1, 2, 3, 4]}}),
+        json!({"command": "model.set.create", "params": {"name": "root", "nodes": [1, 6]}}),
+        json!({"command": "model.set.create", "params": {"name": "end", "nodes": [5, 10]}}),
+        json!({"command": "model.material.create", "params": {"name": "Mat", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0}}}),
+        json!({"command": "model.material.strength", "params": {"name": "Mat", "yield": 235, "ultimate": 360}}),
+        json!({"command": "model.material.fatigue", "params": {"name": "Mat", "fatigue": {"curve": {"type": "basquin", "coefficient": 1000, "exponent": -0.1}, "endurance_limit": 20}}}),
+        json!({"command": "model.section.create", "params": {"name": "skin", "set": "strip", "material": "Mat", "kind": {"type": "shell", "thickness": 1}}}),
+        json!({"command": "model.boundary_condition.create", "params": {"name": "clamp", "type": "fixed", "target": {"set": "root"}}}),
+        json!({"command": "model.load.create", "params": {"name": "pull", "type": "force", "target": {"set": "end"}, "vector": [300, 0, 0]}}),
+        json!({"command": "model.load.create", "params": {"name": "bend", "type": "moment", "target": {"set": "end"}, "vector": [0, moment, 0]}}),
+        json!({"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": "static"}, "boundary_conditions": ["clamp"], "loads": ["pull", "bend"]}}),
+        json!({"command": "solve.static", "params": {"step": "Load"}}),
+        json!({"command": "model.fatigue.set", "params": {"step": "Load", "loading": loading, "measure": "signed_von_mises", "mean_stress": mean_stress}}),
+    ]);
+    s.run_script(&Value::Array(script)).unwrap();
+    s
+}
+
+/// A shell lives as long as the worse of its surfaces, whichever that is and whichever way its
+/// normals point: 90 MPa on one side, −30 on the other. Fully reversed N = ½ (90/1000)^(−10);
+/// from zero with Goodman's correction σ_a = σ_m = 45, σ_ar = 45/(1 − 45/360) = 360/7.
+#[test]
+fn a_shell_is_assessed_on_its_worse_surface() {
+    let life = |amplitude: f64| 0.5 * (amplitude / 1000.0).powi(-10);
+    let cases = [("none", -1, 90.0, 0.0, 90.0), ("goodman", 0, 45.0, 45.0, 360.0 / 7.0)];
+    for (mean_stress, min, amplitude, mean, equivalent) in cases {
+        for (moment, turned, surface) in [
+            (100.0, vec![], Some("top")),
+            (-100.0, vec![], Some("bottom")),
+            (100.0, vec![1, 2, 3, 4], Some("bottom")),
+            (-100.0, vec![1, 2, 3, 4], Some("top")),
+            // Shells 1 and 2 have opposed normals: which side is `top` changes along the strip.
+            (100.0, vec![2], None),
+            (-100.0, vec![2], None),
+        ] {
+            let what = format!("{mean_stress}, moment {moment}, turned {turned:?}");
+            let mut s = bent_strip(moment, &turned, json!({"type": "constant_amplitude", "max": 1, "min": min}), mean_stress);
+            let r = s.execute("results.fatigue", &json!({"step": "Load"})).unwrap();
+            let least = &r["min_life"];
+            let is =
+                |v: &Value, want: f64| assert!((v.as_f64().unwrap() - want).abs() <= 1e-6 * want.abs().max(1.0), "{what}: {v} against {want}: {r}");
+            is(&least["stress_amplitude"], amplitude);
+            is(&least["mean_stress"], mean);
+            is(&least["equivalent_amplitude"], equivalent);
+            is(&least["log10_life"], life(equivalent).log10());
+            assert!(surface.is_none_or(|side| least["surface"] == side), "{what}: {r}");
+            assert!(r["warnings"].as_array().unwrap().is_empty(), "{what}: {r}");
+            // Every node of the strip carries the same stresses: the contour's field and the probe
+            // give the same life everywhere, where the normals change too.
+            let result = s.result("Load").unwrap();
+            for v in field_values(&s.model, result, Field::FatigueLogLife, Pick::default()).unwrap() {
+                assert!((v - life(equivalent).log10()).abs() < 1e-6, "{what}: {v}");
+            }
+            let probe = s.execute("solve.probe", &json!({"step": "Load", "nodes": [2, 5]})).unwrap();
+            for n in probe["nodes"].as_array().unwrap() {
+                is(&n["fatigue"]["log10_life"], life(equivalent).log10());
+                assert!(matches!(n["fatigue"]["surface"].as_str(), Some("top" | "bottom")), "{what}: {probe}");
+            }
+            // 1/n = σ_a/S_e + σ_m/S_u on the worse surface.
+            let n = 1.0 / (amplitude / 20.0 + mean / 360.0);
+            is(&r["min_safety_factor"]["value"], n);
+        }
+    }
+}
+
+/// Shells that touch at a node alone are assessed apart, and the reply names the one that governs:
+/// its first shell, whose normal says which surface is the top.
+#[test]
+fn a_surface_is_named_with_its_shell() {
+    let mut s = bent_strip(100.0, &[], json!({"type": "constant_amplitude", "max": 1, "min": -1}), "none");
+    s.run_script(&json!([
+        {"command": "mesh.node.add", "params": {"label": 11, "xyz": [50, 10, 0]}},
+        {"command": "mesh.node.add", "params": {"label": 12, "xyz": [50, 20, 0]}},
+        {"command": "mesh.node.add", "params": {"label": 13, "xyz": [40, 20, 0]}},
+        {"command": "mesh.element.add", "params": {"label": 6, "kind": "quad4", "nodes": [10, 11, 12, 13]}},
+        {"command": "model.set.create", "params": {"name": "flag", "elements": [6]}},
+        {"command": "model.section.create", "params": {"name": "flag", "set": "flag", "material": "Mat", "kind": {"type": "shell", "thickness": 1}}},
+        {"command": "model.set.create", "params": {"name": "corner", "nodes": [12]}},
+        {"command": "model.load.create", "params": {"name": "tug", "type": "force", "target": {"set": "corner"}, "vector": [1500, 1500, 0]}},
+        {"command": "model.set.create", "params": {"name": "joint", "nodes": [10]}},
+        {"command": "model.load.create", "params": {"name": "back", "type": "force", "target": {"set": "joint"}, "vector": [-1500, -1500, 0]}},
+        {"command": "model.step.edit", "params": {"name": "Load", "loads": ["pull", "bend", "tug", "back"]}},
+        {"command": "solve.static", "params": {"step": "Load"}},
+    ]))
+    .unwrap();
+    let probe = s.execute("solve.probe", &json!({"step": "Load", "nodes": [2, 4, 10, 12]})).unwrap();
+    let shells: Vec<Option<u64>> = probe["nodes"].as_array().unwrap().iter().map(|n| n["fatigue"]["shell"].as_u64()).collect();
+    assert_eq!(shells, [Some(1), Some(3), Some(6), Some(6)], "{probe}");
+    let r = s.execute("results.fatigue", &json!({"step": "Load"})).unwrap();
+    assert!(r["min_life"]["surface"].is_string() && r["min_life"]["shell"].is_u64(), "{r}");
+}
+
+/// Plates of two materials that touch are each judged on their own stress: an idle flag of a weak material at the
+/// strip's corner does not fail by what the strip carries.
+#[test]
+fn a_sheet_is_judged_by_its_own_material() {
+    let mut s = bent_strip(100.0, &[], json!({"type": "constant_amplitude", "max": 1, "min": -1}), "none");
+    s.run_script(&json!([
+        {"command": "mesh.node.add", "params": {"label": 11, "xyz": [50, 10, 0]}},
+        {"command": "mesh.node.add", "params": {"label": 12, "xyz": [50, 20, 0]}},
+        {"command": "mesh.node.add", "params": {"label": 13, "xyz": [40, 20, 0]}},
+        {"command": "mesh.element.add", "params": {"label": 6, "kind": "quad4", "nodes": [10, 11, 12, 13]}},
+        {"command": "model.set.create", "params": {"name": "flag", "elements": [6]}},
+        {"command": "model.material.create", "params": {"name": "Weak", "elastic": {"type": "isotropic", "young": 200000, "poisson": 0}}},
+        {"command": "model.material.fatigue", "params": {"name": "Weak", "fatigue": {"curve": {"type": "basquin", "coefficient": 60, "exponent": -0.1}}}},
+        {"command": "model.material.strength", "params": {"name": "Weak", "yield": 50, "ultimate": 60}},
+        {"command": "model.section.create", "params": {"name": "flag", "set": "flag", "material": "Weak", "kind": {"type": "shell", "thickness": 1}}},
+        {"command": "solve.static", "params": {"step": "Load"}},
+    ]))
+    .unwrap();
+    let probe = s.execute("solve.probe", &json!({"step": "Load", "nodes": [2, 10, 12]})).unwrap();
+    let at = |k: usize| &probe["nodes"][k]["fatigue"];
+    assert!(at(1)["material"] == "Mat" && at(1)["static_failure"] == false, "{probe}");
+    assert!((at(1)["log10_life"].as_f64().unwrap() - at(0)["log10_life"].as_f64().unwrap()).abs() < 1e-6, "{probe}");
+    assert_eq!(at(2)["material"], "Weak", "{probe}");
+}
+
+/// Where a shell and a solid share nodes the averaged stress counts too, and a node of solids alone
+/// names no surface.
+#[test]
+fn a_surface_is_named_at_shells_only() {
+    let mut s = bent_strip(-100.0, &[], json!({"type": "constant_amplitude", "max": 1, "min": -1}), "none");
+    s.run_script(&json!([
+        {"command": "mesh.node.add", "params": {"label": 11, "xyz": [50, 0, 0]}},
+        {"command": "mesh.node.add", "params": {"label": 12, "xyz": [50, 10, 0]}},
+        {"command": "mesh.node.add", "params": {"label": 13, "xyz": [40, 0, 5]}},
+        {"command": "mesh.node.add", "params": {"label": 14, "xyz": [50, 0, 5]}},
+        {"command": "mesh.node.add", "params": {"label": 15, "xyz": [50, 10, 5]}},
+        {"command": "mesh.node.add", "params": {"label": 16, "xyz": [40, 10, 5]}},
+        {"command": "mesh.element.add", "params": {"label": 5, "kind": "hex8", "nodes": [5, 11, 12, 10, 13, 14, 15, 16]}},
+        {"command": "model.set.create", "params": {"name": "block", "elements": [5]}},
+        {"command": "model.section.create", "params": {"name": "solid", "set": "block", "material": "Mat", "kind": {"type": "solid"}}},
+        {"command": "model.set.create", "params": {"name": "far", "nodes": [14, 15]}},
+        {"command": "model.set.create", "params": {"name": "near", "nodes": [13, 16]}},
+        {"command": "model.boundary_condition.create", "params": {"name": "prop", "type": "displacement", "target": {"set": "far"}, "values": [null, null, 0, null, null, null]}},
+        {"command": "model.step.edit", "params": {"name": "Load", "boundary_conditions": ["clamp", "prop"]}},
+        {"command": "solve.static", "params": {"step": "Load"}},
+    ]))
+    .unwrap();
+    let probe = s.execute("solve.probe", &json!({"step": "Load", "nodes": [2, 14]})).unwrap();
+    assert_eq!(probe["nodes"][0]["fatigue"]["surface"], "bottom", "{probe}");
+    assert!(
+        probe["nodes"][1]["fatigue"].is_object() && ["surface", "shell"].iter().all(|k| probe["nodes"][1]["fatigue"].get(k).is_none()),
+        "{probe}"
+    );
+    // A shell's node on the solid takes the worst of the shell's two surfaces and the average with
+    // the solid, which governs once the solid is stretched by itself, and then no surface is named.
+    let own = |r: &Value| {
+        let vm = |side: &str| {
+            let t: [f64; 6] = serde_json::from_value(r["elements"][0][side][1].clone()).unwrap();
+            fieldcraft_fem::von_mises(&t)
+        };
+        vm("top").max(vm("bottom"))
+    };
+    for (pull, governs) in [(1, false), (20_000, true)] {
+        s.run_script(&json!([
+            {"command": "model.load.edit", "params": {"name": "bend", "type": "moment", "target": {"set": "end"}, "vector": [0, -100, 0]}},
+            {"command": "model.load.create", "params": {"name": format!("tug{pull}"), "type": "force", "target": {"set": "far"}, "vector": [pull, 0, 0]}},
+            {"command": "model.load.create", "params": {"name": format!("back{pull}"), "type": "force", "target": {"set": "near"}, "vector": [-pull, 0, 0]}},
+            {"command": "model.step.edit", "params": {"name": "Load", "loads": ["pull", "bend", format!("tug{pull}"), format!("back{pull}")]}},
+            {"command": "solve.static", "params": {"step": "Load"}},
+        ]))
+        .unwrap();
+        let r = s.execute("solve.probe", &json!({"step": "Load", "nodes": [5], "elements": [4]})).unwrap();
+        let (own, both) = (own(&r), r["nodes"][0]["von_mises"].as_f64().unwrap());
+        assert_eq!(both > own, governs, "{own} {both}");
+        let fatigue = &r["nodes"][0]["fatigue"];
+        assert!((fatigue["stress_amplitude"].as_f64().unwrap() - own.max(both)).abs() < 1e-6 * own.max(both), "{own} {both}: {fatigue}");
+        assert_eq!(fatigue.get("surface").is_none(), governs, "{fatigue}");
+    }
+}
+
+/// Where three plates meet along an edge each is assessed by itself, so the lives do not depend on
+/// which shell has the lowest label or on the way it is wound.
+#[test]
+fn a_junction_of_three_plates_has_one_life_whatever_the_labels() {
+    // A rib 10 mm high on the strip's nodes 3 and 8, pushed along the strip at its top; the strip's
+    // second shell takes the label `second` in the end, so that another shell comes first there.
+    let lives = |second: u32, turned: &[u32], rib: [u32; 4]| -> Vec<f64> {
+        let mut s = bent_strip(100.0, turned, json!({"type": "constant_amplitude", "max": 1, "min": -1}), "none");
+        let nodes = s.model.element(2).unwrap().nodes.clone();
+        s.run_script(&json!([
+            {"command": "mesh.node.add", "params": {"label": 11, "xyz": [20, 0, 10]}},
+            {"command": "mesh.node.add", "params": {"label": 12, "xyz": [20, 10, 10]}},
+            {"command": "mesh.element.add", "params": {"label": 5, "kind": "quad4", "nodes": rib}},
+            {"command": "mesh.element.remove", "params": {"label": 2}},
+            {"command": "mesh.element.add", "params": {"label": second, "kind": "quad4", "nodes": nodes}},
+            {"command": "model.set.edit", "params": {"name": "strip", "elements": [1, 3, 4, 5, second]}},
+            {"command": "model.set.create", "params": {"name": "top", "nodes": [11, 12]}},
+            {"command": "model.load.create", "params": {"name": "push", "type": "force", "target": {"set": "top"}, "vector": [15, 0, 0]}},
+            {"command": "model.step.edit", "params": {"name": "Load", "loads": ["pull", "bend", "push"]}},
+            {"command": "solve.static", "params": {"step": "Load"}},
+        ]))
+        .unwrap();
+        field_values(&s.model, s.result("Load").unwrap(), Field::FatigueLogLife, Pick::default()).unwrap()
+    };
+    let one = lives(2, &[], [3, 8, 12, 11]);
+    assert!(one.iter().all(|v| v.is_finite()), "{one:?}");
+    for (second, turned, rib) in [(7, vec![], [3, 8, 12, 11]), (2, vec![2], [3, 8, 12, 11]), (7, vec![3, 4], [8, 3, 11, 12])] {
+        let other = lives(second, &turned, rib);
+        assert_eq!(one.len(), other.len());
+        for (a, b) in one.iter().zip(&other) {
+            assert!((a - b).abs() < 1e-6, "{second} {turned:?} {rib:?}: {one:?} {other:?}");
+        }
+    }
+}
