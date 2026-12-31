@@ -997,7 +997,6 @@ pub static CATALOGUE: &[Capability] = &[
     ready("results.surface", "Flow on Surfaces", View, "Fringes", "Colour a fluid step's obstacles by a field"),
     soon("results.vectors", "Vectors", View, "Fringes", "M9", "Vector fields as arrows"),
     soon("results.isosurface", "Iso-surface", View, "Fringes", "M9", "Surfaces of constant value"),
-    soon("results.envelope", "Envelope", View, "Fringes", "M9", "The largest and smallest values over steps and frames"),
     ready_more(
         "results.streamlines",
         "Streamlines",
@@ -1025,6 +1024,13 @@ pub static CATALOGUE: &[Capability] = &[
         &[],
     ),
     ready_more("results.reactions", "Reactions", Evaluate, "Values", "Reaction force and moment sums per set", &[]),
+    ready(
+        "results.envelope",
+        "Envelope",
+        Evaluate,
+        "Values",
+        "The smallest and largest values of a nodal field over solved static steps, and the step that gives each",
+    ),
     soon("results.free_body", "Free Body", Evaluate, "Values", "M9", "Free-body forces across a cut"),
     ready("results.difference", "Difference", Evaluate, "Values", "A nodal field of one result less that of another, node by node: load cases or frames"),
     soon("results.extremes", "Max / Min", Evaluate, "Values", "M9", "The largest and smallest values of a field, located"),

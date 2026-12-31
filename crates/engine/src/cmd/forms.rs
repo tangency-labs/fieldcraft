@@ -4416,6 +4416,35 @@ const NODAL_FIELDS: &[(&str, &str)] = match CONTOUR_FIELDS.split_last() {
     Some((_, fields)) => fields,
     None => &[],
 };
+/// The nodal fields a static step on the mesh can supply (`cmd::envelope::is_static_field`, a test
+/// checks).
+const STATIC_NODAL_FIELDS: &[(&str, &str)] = &[
+    ("von_mises", "Von Mises stress"),
+    ("safety_factor", "Factor of safety (von Mises)"),
+    ("displacement", "Displacement"),
+    ("displacement_x", "Displacement X"),
+    ("displacement_y", "Displacement Y"),
+    ("displacement_z", "Displacement Z"),
+    ("temperature", "Temperature"),
+    ("max_principal", "Max principal"),
+    ("mid_principal", "Mid principal"),
+    ("min_principal", "Min principal"),
+    ("stress_xx", "Stress XX"),
+    ("stress_yy", "Stress YY"),
+    ("stress_zz", "Stress ZZ"),
+    ("stress_xy", "Stress XY"),
+    ("stress_xz", "Stress XZ"),
+    ("stress_yz", "Stress YZ"),
+    ("equivalent_plastic_strain", "Equivalent plastic strain"),
+    ("contact_pressure", "Contact pressure"),
+    ("contact_gap", "Contact gap"),
+    ("contact_status", "Contact status"),
+    ("contact_shear", "Contact shear"),
+    ("contact_slip", "Contact slip"),
+    ("fatigue_log_life", "Fatigue life (log₁₀)"),
+    ("fatigue_damage", "Fatigue damage"),
+    ("fatigue_safety_factor", "Fatigue safety factor"),
+];
 
 pub const CONTOUR: &[Field] = &[
     SOLVED,
@@ -4603,6 +4632,12 @@ pub const RESULTS_DIFFERENCE: &[Field] = &[
     int("minus_frame", "Minus frame", 0, 1_000_000_000).help("A stored field frame of the step to subtract.").hint("the final state"),
     labels("nodes", "Nodes", LabelOf::Node).help("Node labels to list, each with its own difference.").hint("none"),
     reference("set", "Set", C::Set).help("A set whose nodes to list, instead of node labels."),
+];
+pub const RESULTS_ENVELOPE: &[Field] = &[
+    references("steps", "Steps", C::SolvedStaticStep).help("The static steps to compare; every solved one when empty."),
+    choice("field", "Nodal field", STATIC_NODAL_FIELDS).help("The nodal field whose smallest and largest values are wanted.").def("\"von_mises\""),
+    labels("nodes", "Nodes", LabelOf::Node).help("Node labels to list, each with its own smallest and largest value.").hint("none"),
+    reference("set", "Set", C::Set).help("A set whose nodes to list, instead of `nodes`."),
 ];
 pub const RESULTS_LINEARIZE: &[Field] = &[
     SOLVED,
@@ -5107,6 +5142,14 @@ mod tests {
         listed.sort_unstable();
         assert_eq!(listed, ids);
         assert_eq!(CONTOUR_FIELDS.last().map(|(v, _)| *v), Some("none"));
+        let mut static_ids: Vec<&str> =
+            crate::results::Field::ALL.iter().copied().filter(|f| crate::cmd::envelope::is_static_field(*f)).map(crate::results::Field::id).collect();
+        let mut static_listed: Vec<&str> = STATIC_NODAL_FIELDS.iter().map(|(v, _)| *v).collect();
+        static_ids.sort_unstable();
+        static_listed.sort_unstable();
+        assert_eq!(static_listed, static_ids);
+        assert!(matches!(field_of("results.envelope", "field").kind, Kind::Choice(c) if c.len() == static_ids.len()));
+        assert!(matches!(field_of("results.envelope", "steps").kind, Kind::RefList(C::SolvedStaticStep)));
         assert!(matches!(field_of("results.path", "field").kind, Kind::Choice(c) if c.len() == ids.len()));
         assert!(!problems(RESULTS_PATH, &json!({"field": "nope", "points": [[0, 0, 0], [1, 0, 0]]})).is_empty());
         assert!(matches!(field_of("results.render.save", "step").kind, Kind::Ref(C::Step)));

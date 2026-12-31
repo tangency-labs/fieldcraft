@@ -5223,6 +5223,11 @@ mod tests {
         assert_eq!(reply.command, "results.linearize");
         assert!(reply.value["membrane"].is_array(), "{}", reply.value);
         app.reply = None;
+        app.start("results.envelope").unwrap();
+        app.run_dialog().unwrap();
+        let reply = app.reply.clone().expect("the envelope is shown");
+        assert_eq!((reply.command.as_str(), reply.value["max"]["step"].as_str()), ("results.envelope", Some("Load")), "{}", reply.value);
+        app.reply = None;
         app.run("results.contour", json!({"step": "Load", "field": "von_mises"})).unwrap();
         assert!(app.reply.is_none(), "the viewport shows it");
     }

@@ -299,6 +299,8 @@ pub enum Collection {
     Step,
     /// A solved step.
     SolvedStep,
+    /// A solved static step on the mesh.
+    SolvedStaticStep,
     /// A body of the open design.
     Body,
     /// A part instance placed from an assembly occurrence.
@@ -359,6 +361,7 @@ impl Collection {
             Collection::FluidRegion => "fluid region",
             Collection::Step => "step",
             Collection::SolvedStep => "solved step",
+            Collection::SolvedStaticStep => "solved static step",
             Collection::Body => "body",
             Collection::Instance => "instance",
             Collection::Datum => "datum",
@@ -405,6 +408,9 @@ impl Session {
             Collection::FluidRegion => Box::new(m.fluid_regions().keys().map(String::as_str)),
             Collection::Step => Box::new(m.steps().iter().map(|s| s.name.as_str())),
             Collection::SolvedStep => Box::new(self.solved_steps()),
+            Collection::SolvedStaticStep => {
+                Box::new(self.solved_steps().filter(|name| self.latest_result(name).is_some_and(|(r, _)| crate::cmd::envelope::is_static(r))))
+            }
             Collection::Body => Box::new(self.design.iter().flat_map(|d| d.bodies.iter().map(|b| b.name.as_str()))),
             Collection::Instance => {
                 let mut ids = std::collections::HashSet::<&str>::new();

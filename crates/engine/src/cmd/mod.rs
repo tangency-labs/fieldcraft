@@ -13,6 +13,7 @@ pub mod diagnostics;
 mod difference;
 pub(crate) mod edit;
 mod em_results;
+pub(crate) mod envelope;
 mod extrude;
 mod fatigue;
 pub(crate) mod file;
@@ -359,6 +360,7 @@ pub static ALL: &[CommandSpec] = &[
     linearize::LINEARIZE,
     difference::DIFFERENCE,
     fatigue::REPORT,
+    envelope::ENVELOPE,
     diagnostics::CRASH_REPORTS,
     diagnostics::CRASH_REPORT,
     diagnostics::CRASH_REPORTS_DELETE,
