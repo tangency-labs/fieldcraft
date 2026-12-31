@@ -46,8 +46,13 @@
 //!    (κ y₁ (1 − exp(−y₁⁺/A⁺)))² |∂ũ/∂y| at y₁ (κ = 0.384, A⁺ = 26), not Smagorinsky's.
 //!
 //! ũ is Musker's profile, as in the paper ([`musker`]). Where this differs from the paper: a
-//! moving wall is taken relative to its velocity (the paper's walls are still and flat). A wall
-//! cell whose second cell is not fluid inside the box keeps the bounce-back alone.
+//! moving wall is taken relative to its velocity (the paper's walls are still and flat); the
+//! sampling row `sample_row` defaults to `2` (`y_sample = 3 y₁ = 1.5 Δx`), and may be raised
+//! ([`Walls::set_sample_row`]) to match farther from the wall as in S. Kawai, J. Larsson,
+//! *Wall-modeling in large eddy simulation: length scales, grid resolution, and accuracy*, Phys.
+//! Fluids 24:015105, 2012 (doi:10.1063/1.3678331), where `y_sample = (2 * sample_row - 1) y₁`.
+//! A wall cell whose path to the sampling cell leaves the box or meets a non-fluid cell keeps
+//! the bounce-back alone.
 //!
 //! **Wall force.** The force reported on a modelled wall is the momentum the flow hands to it,
 //! the drag the simulation carries, not the stress ρ u_τ² the law infers at x₂. It has two
@@ -135,8 +140,9 @@ struct WallCell {
     removed: [f64; 3],
     /// The friction velocity at the last refresh (lattice units; with damping).
     friction: f64,
-    /// The wall model's second cell off the wall, one link further along the normal (`NONE`
-    /// when that is not a fluid cell inside the box).
+    /// The wall model's matching/sampling cell off the wall (`sample_row - 1` links further
+    /// along the inward normal from `cell`, `NONE` when that path leaves the box or hits a
+    /// non-fluid cell).
     second: u32,
     /// The wall model's velocity and relaxation rate of this cell, from the last sample.
     boundary: [f64; 3],
@@ -164,6 +170,10 @@ pub struct Walls {
     /// A⁺ with damping, and the fluid's kinematic viscosity (lattice units).
     a_plus: Option<f64>,
     nu: f64,
+    /// The 1-indexed cell row off the wall where the Musker wall model samples velocity
+    /// (default `2`, `3 y₁ = 1.5 Δx`, Malaspinas & Sagaut 2014; Kawai & Larsson 2012 motivate
+    /// sampling farther from the wall).
+    sample_row: usize,
     walls: Vec<WallCell>,
     /// Per cell: its index in `walls` (`NONE`: no wall reached, or not fluid). Without damping
     /// only the wall cells have one.
@@ -229,7 +239,7 @@ impl Walls {
             });
         }
         let distance = if a_plus.is_some() { spread(grid, fluid, &found, &mut wall_of)? } else { Vec::new() };
-        Ok(Walls { a_plus, nu, walls: found, wall_of, distance })
+        Ok(Walls { a_plus, nu, sample_row: 2, walls: found, wall_of, distance })
     }
 
     /// The wall cells of Han et al.'s on-node wall-function bounce, for Van Driest's damping: the
@@ -268,7 +278,7 @@ impl Walls {
             });
         }
         let distance = if a_plus.is_some() { spread(grid, fluid, &found, &mut wall_of)? } else { Vec::new() };
-        Ok(Walls { a_plus, nu, walls: found, wall_of, distance })
+        Ok(Walls { a_plus, nu, sample_row: 2, walls: found, wall_of, distance })
     }
 
     /// The restart state: every wall cell's friction velocity of the last refresh, which the
@@ -307,9 +317,70 @@ impl Walls {
 
     /// The wall cells, in cell order: each one's cell, the direction of its nearest wall link,
     /// its distance to its wall (lattice units), its wall's velocity (lattice units) and the wall
-    /// model's second cell, when there is one.
+    /// model's matching/sampling cell, when there is one.
     pub fn wall_cells(&self) -> impl Iterator<Item = (usize, usize, f64, [f64; 3], Option<usize>)> + '_ {
         self.walls.iter().map(|w| (w.cell as usize, usize::from(w.link), w.distance, w.velocity, (w.second != NONE).then_some(w.second as usize)))
+    }
+
+    /// The 1-indexed cell row off the wall where the Musker wall model samples velocity
+    /// (default `2`, `3 y₁ = 1.5 Δx`, Malaspinas & Sagaut 2014).
+    pub fn sample_row(&self) -> usize {
+        self.sample_row
+    }
+
+    /// Set the 1-indexed cell row off the wall where the Musker wall model samples velocity
+    /// (Malaspinas & Sagaut 2014 use `2`; Kawai & Larsson 2012 motivate sampling farther off the
+    /// wall). Row `1` samples `w.cell` itself; row `k` walks `k - 1` steps along `w.link`. Any
+    /// intermediate or final cell outside `grid.cells` or not fluid sets `second = NONE` so the
+    /// cell keeps bounce-back alone without jumping across a solid wall.
+    pub fn set_sample_row(&mut self, grid: &Grid, fluid: &[bool], sample_row: usize) -> Result<()> {
+        if sample_row == 0 {
+            return Err(crate::Error::Invalid("Musker sample row must be at least 1".into()));
+        }
+        if sample_row.checked_mul(2).is_none() || i64::try_from(sample_row - 1).is_err() {
+            return Err(crate::Error::Invalid(format!("Musker sample row {sample_row} is out of range")));
+        }
+        self.sample_row = sample_row;
+        let dims = grid.cells.map(|v| v as i64);
+        for w in &mut self.walls {
+            let cell = w.cell as usize;
+            if !fluid.get(cell).copied().unwrap_or(false) {
+                w.second = NONE;
+                continue;
+            }
+            let step = c(usize::from(w.link)).map(|v| v as i64);
+            if sample_row > 1 && step == [0, 0, 0] {
+                w.second = NONE;
+                continue;
+            }
+            let mut cur = grid.coords(cell).map(|v| v as i64);
+            let mut reached = true;
+            for _ in 1..sample_row {
+                let mut next = [0i64; 3];
+                for a in 0..3 {
+                    let Some(v) = cur[a].checked_add(step[a]) else {
+                        reached = false;
+                        break;
+                    };
+                    if v < 0 || v >= dims[a] {
+                        reached = false;
+                        break;
+                    }
+                    next[a] = v;
+                }
+                if !reached {
+                    break;
+                }
+                let idx = grid.index(next.map(|v| v as usize));
+                if !fluid.get(idx).copied().unwrap_or(false) {
+                    reached = false;
+                    break;
+                }
+                cur = next;
+            }
+            w.second = if reached { u32::try_from(grid.index(cur.map(|v| v as usize))).unwrap_or(NONE) } else { NONE };
+        }
+        Ok(())
     }
 
     /// Whether every fluid cell's wall distance is kept, for Van Driest's damping.
@@ -365,10 +436,12 @@ impl Walls {
     }
 
     /// The wall model's sample before a collision: from `velocity(cell)`, the fluid velocity of
-    /// each wall cell's second cell (lattice units, with the half force), every wall cell's
-    /// velocity and relaxation rate ([`wall_law`]), in parallel: each wall cell's is its own.
+    /// each wall cell's sampling cell (`sample_row`, lattice units, with the half force), every
+    /// wall cell's velocity and relaxation rate ([`wall_law`]), in parallel: each wall cell's is
+    /// its own.
     pub fn sample(&mut self, velocity: impl Fn(usize) -> [f64; 3] + Sync) {
         let nu = self.nu;
+        let factor = self.sample_row.saturating_mul(2).saturating_sub(1) as f64;
         parallel::for_each_mut(&mut self.walls, |_, w| {
             if w.second == NONE {
                 return;
@@ -378,7 +451,8 @@ impl Walls {
             let un = rel[0] * w.normal[0] + rel[1] * w.normal[1] + rel[2] * w.normal[2];
             let t = [0, 1, 2].map(|a| rel[a] - un * w.normal[a]);
             let speed = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
-            let (u1, nu_t) = wall_law(speed, w.distance, 3.0 * w.distance, nu);
+            let y_sample = factor * w.distance;
+            let (u1, nu_t) = wall_law(speed, w.distance, y_sample, nu);
             let scale = if speed > 0.0 && u1.is_finite() { u1 / speed } else { 0.0 };
             w.boundary = [0, 1, 2].map(|a| w.velocity[a] + scale * t[a]);
             w.rate = 1.0 / (3.0 * (nu + nu_t) + 0.5);

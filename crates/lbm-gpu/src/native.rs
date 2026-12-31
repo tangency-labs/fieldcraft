@@ -795,6 +795,11 @@ impl GpuFlow {
                 "radiation from conducting solids is not on the GPU backend yet: solve on the CPU (`backend: \"cpu\"`)".into(),
             ));
         }
+        if flow.wall_model()
+            && let Some(row) = flow.musker_sample_row().filter(|&r| r != 2)
+        {
+            return Err(Error::Invalid(format!("not supported yet: Musker sample row {row} on the GPU; solve on the CPU (`backend: \"cpu\"`)")));
+        }
         let sa_faces = match flow.spalart_allmaras() {
             None => None,
             Some(field) => {
@@ -2214,5 +2219,64 @@ mod tests {
             assert!(gy == 1 || gx == compute::MAX_GROUPS_X, "{count}: {gx} × {gy}");
             assert!((gx * gy * WG) as usize >= count, "{count}: {gx} × {gy}");
         }
+    }
+
+    #[test]
+    fn gpu_refuses_non_default_musker_sample_row_before_device_selection() {
+        use fieldcraft_model::{
+            BoxFace, Collision, FaceCondition, Fluid, FluidDomain, HrrSigma, Material, Model, Procedure, Step, Turbulence, WallModel,
+        };
+
+        let dx = 0.25;
+        let mut d = FluidDomain {
+            material: "Fluid".into(),
+            min: [0.0; 3],
+            max: [4.0 * dx, 8.0 * dx, 4.0 * dx],
+            spacing: dx,
+            faces: Default::default(),
+            obstacles: vec![],
+            surfaces: vec![],
+            initial_velocity: [0.1, 0.0, 0.0],
+            acceleration: [1e-4, 0.0, 0.0],
+            tolerance: None,
+            thermal: None,
+            porous: vec![],
+            fans: vec![],
+            actuator_disks: vec![],
+            baffles: vec![],
+            free_surface: None,
+            layers: Vec::new(),
+            refinement: Vec::new(),
+        };
+        for face in [BoxFace::XMin, BoxFace::XMax, BoxFace::ZMin, BoxFace::ZMax] {
+            *d.faces.get_mut(face) = FaceCondition::Periodic {};
+        }
+        let mut m = Model::default();
+        m.add_material("Fluid", Material { density: Some(1.0), fluid: Some(Fluid::Newtonian { viscosity: 0.05 }), ..Material::default() }).unwrap();
+        m.add_fluid_domain("Flow", d).unwrap();
+        let proc_ = Procedure::Fluid {
+            domain: "Flow".into(),
+            end_time: None,
+            steps: Some(2),
+            time_step: Some(0.05),
+            frames: 2,
+            magic: None,
+            sigma: Some(HrrSigma::Value(0.99)),
+            collision: Some(Collision::Hrr),
+            turbulence: Some(Turbulence::Smagorinsky { constant: 0.1, prandtl: 0.9, van_driest: None, wall_model: Some(WallModel::Musker) }),
+            steady: None,
+            walls: Default::default(),
+            inlet_ramp: None,
+            trace_bulk_one: false,
+        };
+        m.add_step(Step::new("Run", proc_), None).unwrap();
+        let setup = fieldcraft_lbm::Setup::new(&m, None, &[], &fieldcraft_lbm::Limits::default()).unwrap();
+        let mut flow = Flow::new(&setup, &[]).unwrap();
+        flow.set_musker_sample_row(3).unwrap();
+        let err = match GpuFlow::new(&flow, Policy::default()) {
+            Ok(_) => panic!("expected GpuFlow::new to refuse Musker sample row 3"),
+            Err(e) => e,
+        };
+        assert!(matches!(err, Error::Invalid(ref msg) if msg.contains("Musker sample row 3")), "unexpected error: {err:?}");
     }
 }
