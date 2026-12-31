@@ -14,7 +14,8 @@
 //!    of freedom; stresses at the integration points, extrapolated and averaged at the nodes, and
 //!    von Mises. Frequency analysis ([`eigen`]) runs shift-invert block Lanczos on the same
 //!    kind of factorization; implicit dynamic steps ([`implicit_dynamic`]) step through time on
-//!    one factorization of M + (1 + α) γ h C + (1 + α) β h² K. Indefinite matrices (tangents past
+//!    one factorization of (1 − α_m) M + (1 − α_f)(γ h C + β h² K) (HHT-α or generalised-α).
+//!    Indefinite matrices (tangents past
 //!    a limit point, strained mixed elements, shifted operators) are factored by the symmetric
 //!    indefinite LDLᵀ ([`ldlt`]) on the same symbolic factorization, which also counts their
 //!    negative eigenvalues.
@@ -70,7 +71,9 @@ pub use driven::{
 };
 pub use harmonic::{HarmonicFrame, HarmonicOptions, HarmonicResult, solve_harmonic};
 pub use heat::{HeatResult, solve_heat};
-pub use implicit_dynamic::{DynamicEnergy, DynamicFrame, DynamicHistory, DynamicResult, ImplicitDynamicOptions, solve_implicit_dynamic};
+pub use implicit_dynamic::{
+    DynamicEndState, DynamicEnergy, DynamicFrame, DynamicHistory, DynamicResult, ImplicitDynamicOptions, solve_implicit_dynamic,
+};
 pub use magnetostatic::{BodyForce, ElementB, MagnetostaticResult, solve_magnetostatic};
 pub use mass::{ElementGroup, MassBy, MissingMembers, ModelMass, PointMasses, Principal, RigidMass, model_mass};
 pub use nonlinear::{solve_nonlinear, solve_nonlinear_chain, solve_nonlinear_from};
