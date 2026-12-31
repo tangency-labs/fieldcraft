@@ -459,6 +459,9 @@ fn generate(s: &mut Session, p: &Value, default: HexMethod, allowed: &[HexMethod
     let mut report = Vec::with_capacity(meshes.len());
     for (b, m) in &meshes {
         add_hex(&mut model, b, m)?;
+        if let Some(shape) = s.design.as_deref().and_then(|d| d.body(&b.name)) {
+            super::edge_tags::tag_solid(&mut model, shape)?;
+        }
         report.push(json!({
             "body": b.name,
             "method": m.report.method.name(),

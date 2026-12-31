@@ -138,8 +138,22 @@ fn node_tags(model: &Model, nodes: &BTreeSet<u32>) -> NodeTags {
             }
         }
     }
+    // A shell's free corner has one face only, so its vertex tag holds it. On a solid the surfaces
+    // that meet at a node say whether it is a corner: the vertex a closed edge starts at is none.
+    // Every body's dimension in one pass over the elements (a body is solid when any of its elements is 3-D).
+    let mut dimension: BTreeMap<&str, u8> = BTreeMap::new();
+    for tags in c.elements().values() {
+        if let Some(g) = tags.region.and_then(|t| c.entity(t)) {
+            let d = g.entity.dimension();
+            let cur = dimension.entry(g.body.as_str()).or_insert(d);
+            *cur = (*cur).max(d);
+        }
+    }
     for (&n, &tag) in c.nodes() {
-        if nodes.contains(&n) && c.entity(tag).is_some_and(|g| matches!(g.entity, Entity::Vertex(_))) {
+        let Some(g) = c.entity(tag).filter(|g| nodes.contains(&n) && matches!(g.entity, Entity::Vertex(_))) else { continue };
+        // On a solid a vertex is a corner only where its faces say so: a node no face tags (a corner inside a joined mesh)
+        // keeps its vertex constraint, as the faces cannot establish its geometry.
+        if dimension.get(g.body.as_str()) != Some(&3) || !t.faces.contains_key(&n) {
             t.vertex.insert(n);
         }
     }
