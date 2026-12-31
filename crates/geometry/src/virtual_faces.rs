@@ -101,8 +101,8 @@ impl Design {
                 }
                 continue;
             }
-            let prefix = format!("{}/", m.body);
-            let cells: Vec<usize> = (0..self.bodies.len()).filter(|&i| self.bodies.get(i).is_some_and(|b| b.name.starts_with(&prefix))).collect();
+            let is_cell = |b: &Shape| fieldcraft_model::virtual_faces::cell_of(&b.name, &m.body);
+            let cells: Vec<usize> = (0..self.bodies.len()).filter(|&i| self.bodies.get(i).is_some_and(is_cell)).collect();
             if cells.is_empty() {
                 self.errors.push(fail(format!("no body `{}`", m.body)));
                 continue;

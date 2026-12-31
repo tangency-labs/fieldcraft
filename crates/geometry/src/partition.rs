@@ -69,7 +69,7 @@ pub struct CutReport {
     pub faces: usize,
 }
 
-fn vec3(p: [f64; 3]) -> Vec3 {
+pub(crate) fn vec3(p: [f64; 3]) -> Vec3 {
     Vec3 { x: p[0], y: p[1], z: p[2] }
 }
 
@@ -127,7 +127,7 @@ impl Design {
             fieldcraft_model::progress::check()?;
             let feature = format!("partition {}", cut.name);
             // A listed name is the body of that name, or the cells earlier partitions cut it into.
-            let names = |name: &str, b: &str| name == b || name.strip_prefix(b).is_some_and(|rest| rest.starts_with('/'));
+            let names = |name: &str, b: &str| name == b || fieldcraft_model::virtual_faces::cell_of(name, b);
             for b in &cut.bodies {
                 if !bodies.iter().any(|x| names(&x.name, b)) {
                     errors.push(FeatureError { feature: feature.clone(), message: format!("no body `{b}` to cut"), bodies: vec![b.clone()] });
@@ -206,6 +206,7 @@ impl Design {
             defeat: self.defeat.clone(),
             mids: Vec::new(),
             built: std::sync::Arc::clone(&self.built),
+            interiors: std::sync::Arc::clone(&self.interiors),
         })
     }
 }
@@ -581,6 +582,7 @@ mod tests {
             defeat: None,
             mids: Vec::new(),
             built: Default::default(),
+            interiors: Default::default(),
         }
     }
 

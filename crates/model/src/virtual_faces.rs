@@ -354,6 +354,12 @@ pub fn cell_like(name: &str) -> bool {
     name.strip_prefix(['a', 'b']).is_some_and(|rest| rest.bytes().all(|c| c.is_ascii_digit()))
 }
 
+/// Whether body `name` is a cell partitions cut from body `of` (`Base/a/b1` of `Base` or `Base/a`): an interior
+/// `Base/Air` is a body of its own.
+pub fn cell_of(name: &str, of: &str) -> bool {
+    name.strip_prefix(of).and_then(|rest| rest.strip_prefix('/')).is_some_and(|rest| rest.split('/').all(cell_like))
+}
+
 impl Model {
     /// The midsurfaces, in the order they were made.
     pub fn midsurfaces(&self) -> &[Midsurface] {

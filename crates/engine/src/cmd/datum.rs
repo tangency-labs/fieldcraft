@@ -481,7 +481,7 @@ fn cuts(model: &Model) -> Vec<Cut> {
         .collect()
 }
 
-/// `design` without the features `model` defeatures, cut by its partitions, its midsurfaces in the
+/// `design` without the features `model` defeatures, with the interiors of its bodies, cut by its partitions, its midsurfaces in the
 /// place of their solids, then with its face merges (after those of the features defeatured
 /// virtually) and its face splits (those along a suppressed datum left out; the design as opened
 /// when the model has none).
@@ -504,7 +504,7 @@ pub(crate) fn partitioned(design: &Design, model: &Model) -> Result<Design> {
             Some(fieldcraft_geometry::face_split::FaceSplit { name: s.name.clone(), body: s.body.clone(), face: s.face.clone(), point, normal })
         })
         .collect();
-    Ok(design.partitioned(&cuts(model))?.midsurfaced(model.midsurfaces())?.merged(&merges)?.split(&splits)?)
+    Ok(design.with_interiors(model.interiors())?.partitioned(&cuts(model))?.midsurfaced(model.midsurfaces())?.merged(&merges)?.split(&splits)?)
 }
 
 /// Cut the session's design by its model's partitions again (and merge its faces again). The bodies that are gone (cells
