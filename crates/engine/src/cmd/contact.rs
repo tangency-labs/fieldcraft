@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 
 use fieldcraft_fem::contact::{Grid, bounds, closest_point};
 use fieldcraft_model::{
-    Bond, Contact, ContactSurfaces, ElementFace, Friction, Grip, InitialPenetration, Model, Procedure, RigidWall, Set, Step, Tie,
+    Bond, Cohesive, Contact, ContactSurfaces, ElementFace, Friction, Grip, InitialPenetration, Model, Procedure, RigidWall, Set, Step, Tie,
 };
 use serde_json::{Value, json};
 
@@ -35,6 +35,7 @@ fn contact(p: &Value, surfaces: ContactSurfaces) -> Result<Contact> {
         friction: opt::<Friction>(p, "friction")?.unwrap_or(Friction::NONE),
         penalty_scale: opt::<f64>(p, "penalty_scale")?.unwrap_or(1.0),
         initial_penetration: opt::<InitialPenetration>(p, "initial_penetration")?.unwrap_or_default(),
+        cohesive: None,
     })
 }
 
@@ -170,7 +171,7 @@ pub const PAIR: CommandSpec = CommandSpec {
     label: "Contact Pair",
     params: concat!(
         r#"{"name": "impact", "main": "plate" (a set of element faces), "secondary": "ball" (another), "#,
-        r#""friction": {"static": 0.3, "kinetic": 0.2, "decay": 10} (Coulomb, μ = μk + (μs − μk) e^(−decay × slip rate); default frictionless), "penalty_scale": 1 (0 < scale ≤ 1: a factor on the penalty: explicit, the stiffest that leaves the time increment alone; nonlinear static, the augmented Lagrangian's), "initial_penetration": "adjust" (nodes that start inside: explicit moves them onto the surface, strain-free; nonlinear static takes the overlap out of their gap; both report them) | "refuse" (refuse the analysis, naming the first)"#,
+        r#""friction": {"static": 0.3, "kinetic": 0.2, "decay": 10} (Coulomb, μ = μk + (μs − μk) e^(−decay × slip rate); default frictionless), "penalty_scale": 1 (0 < scale ≤ 1: a factor on the penalty: explicit, the stiffest that leaves the time increment alone; nonlinear static, the augmented Lagrangian's), "initial_penetration": "adjust" (nodes that start inside: explicit moves them onto the surface, strain-free; nonlinear static takes the overlap out of their gap; both report them) | "refuse" (refuse the analysis, naming the first), "cohesive"?: {"type": "bilinear", "stiffness": 1000, "strength": 10, "fracture_energy": 0.5} (a bond that opens and fails under tension, in nonlinear static steps without nonlinear geometry: the traction rises with the stiffness (a stress per length) to the strength, then falls linearly to zero at the opening 2 fracture_energy/strength; the fracture energy (per area) is more than strength²/(2 stiffness); damage never heals; the bond carries no shear and takes no friction)"#,
         r#"} — contact between two surfaces: in explicit dynamics each one's nodes are kept out of the other's faces; in nonlinear static steps `secondary` is the mortar (non-mortar) side whose pressure field is enforced against `main` by an augmented Lagrangian, with Coulomb friction by a return map (static coefficient while a node sticks, kinetic once it slips) (fails if the name is taken)"#
     ),
     form: Some(super::forms::CONTACT_PAIR),
@@ -179,7 +180,8 @@ pub const PAIR: CommandSpec = CommandSpec {
     run: |s: &mut Session, p: &Value| {
         let n = name(p)?;
         let surfaces = ContactSurfaces::Pair { main: text(p, "main")?.to_string(), secondary: text(p, "secondary")?.to_string() };
-        s.model.add_contact(n, contact(p, surfaces)?)?;
+        let cohesive = opt::<Cohesive>(p, "cohesive")?;
+        s.model.add_contact(n, Contact { cohesive, ..contact(p, surfaces)? })?;
         Ok(json!({"name": n}))
     },
 };
@@ -209,7 +211,7 @@ pub const GENERAL: CommandSpec = CommandSpec {
 pub const EDIT: CommandSpec = CommandSpec {
     id: "interaction.contact.edit",
     label: "Edit Contact",
-    params: r#"{"name": "impact", "surfaces": {"type": "pair", "main": "plate", "secondary": "ball"} | {"type": "general", "surface": "skin" (optional)}, "friction": {…}, "penalty_scale": 1, "initial_penetration": "adjust|refuse"} — replaces the contact of that name (the model's form; see interaction.contact.pair)"#,
+    params: r#"{"name": "impact", "surfaces": {"type": "pair", "main": "plate", "secondary": "ball"} | {"type": "general", "surface": "skin" (optional)}, "friction": {…}, "penalty_scale": 1, "initial_penetration": "adjust|refuse", "cohesive"?: {…} (a pair's bond)} — replaces the contact of that name (the model's form; see interaction.contact.pair)"#,
     form: Some(super::forms::CONTACT_EDIT),
     kind: CommandKind::Model,
     requires: &[Requirement::Contact],

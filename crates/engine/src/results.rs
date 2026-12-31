@@ -1375,7 +1375,8 @@ fn node_yields(model: &Model, nodes: &[u32], stress: &[[f64; 6]]) -> Result<Vec<
 fn contact_values(nodes: &[u32], contacts: &[fieldcraft_solver::contact::ContactResult], field: Field) -> Vec<f64> {
     use fieldcraft_solver::contact::Status;
     let zero = matches!(field, Field::ContactPressure | Field::ContactShear);
-    let mut out = vec![if zero { 0.0 } else { f64::NAN }; nodes.len()];
+    // Every node starts unset, so a negative pressure (bond traction in tension) is not hidden by a zero start.
+    let mut out = vec![f64::NAN; nodes.len()];
     let larger = |v: &mut f64, x: f64| *v = if v.is_nan() { x } else { v.max(x) };
     for c in contacts {
         for (k, label) in c.nodes.iter().enumerate() {
@@ -1403,6 +1404,11 @@ fn contact_values(nodes: &[u32], contacts: &[fieldcraft_solver::contact::Contact
                 }
                 _ => {}
             }
+        }
+    }
+    if zero {
+        for v in out.iter_mut().filter(|v| v.is_nan()) {
+            *v = 0.0;
         }
     }
     out

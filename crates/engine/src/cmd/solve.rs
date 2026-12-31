@@ -484,6 +484,14 @@ fn run_nonlinear(s: &mut Session, p: &Value) -> Result<Value> {
                     "slipping_nodes": c.status.iter().filter(|s| **s == fieldcraft_solver::contact::Status::Slip).count(),
                     "penetration": c.penetration,
                     "augmentations": c.augmentations,
+                    "bond": c.cohesive.as_ref().map(|b| json!({
+                        "max_opening": largest(c.nodes.iter().copied().zip(b.opening.iter().copied())),
+                        "max_traction": largest(c.nodes.iter().copied().zip(b.traction.iter().copied())),
+                        "max_damage": largest(c.nodes.iter().copied().zip(b.damage.iter().copied())),
+                        "area": b.area.iter().sum::<f64>(),
+                        "failed_area": b.failed_area,
+                        "dissipated": b.dissipated,
+                    })),
                 })).collect::<Vec<_>>(),
                 "max_displacement": largest(r.nodes.iter().zip(&r.displacement).map(|(l, u)| (*l, crate::results::magnitude(*u)))),
                 "max_von_mises": largest(r.nodes.iter().zip(&r.von_mises).map(|(l, v)| (*l, *v))),
@@ -2089,7 +2097,7 @@ fn probe_quantity(r: &StepResult, display: &fieldcraft_model::DisplaySystem, key
         "displacement_imag" | "amplitude" => Q::Length,
         "rotation" if r.kind().modal().is_some() => return Some(Show::Factor(rotation)),
         "displacement" if len == 6 && index >= 3 => Q::Angle,
-        "displacement" | "xyz" | "distance" | "gap" | "slip" | "point" | "at" | "max_penetration" => Q::Length,
+        "displacement" | "xyz" | "distance" | "gap" | "slip" | "opening" | "point" | "at" | "max_penetration" => Q::Length,
         "rotation" => Q::Angle,
         "reaction" if heat => Q::Power,
         "reaction" if len == 6 && index >= 3 => Q::Moment,
@@ -2100,6 +2108,7 @@ fn probe_quantity(r: &StepResult, display: &fieldcraft_model::DisplaySystem, key
         | "von_mises"
         | "pressure"
         | "shear"
+        | "traction"
         | "nodal"
         | "bottom"
         | "middle"
@@ -2459,6 +2468,9 @@ fn contact_entries(contacts: &[fieldcraft_solver::contact::ContactResult], label
             if let (Some(shear), Some(slip)) = (c.shear.get(k), c.slip.get(k)) {
                 entry["shear"] = json!(shear);
                 entry["slip"] = json!(slip);
+            }
+            if let Some(b) = &c.cohesive {
+                entry["bond"] = json!({"opening": b.opening.get(k), "traction": b.traction.get(k), "damage": b.damage.get(k)});
             }
             Some(entry)
         })
@@ -5674,6 +5686,42 @@ pub(crate) mod tests {
         assert!(!check_after["diagnostics"].as_array().unwrap().iter().any(|d| d["subject"] == "step `Linear`"), "{check_after}");
         let solved_linear = s.execute("solve.nonlinear", &json!({"step": "Linear"})).unwrap();
         assert_eq!(solved_linear["increments"].as_array().unwrap().len(), 1, "{solved_linear}");
+    }
+
+    /// #1881: the blocks bonded and pulled apart by 0.02. Their 2 mm of E = 1000 stretch by
+    /// 0.002 t under the traction t = (0.1 − δ)/0.099 of a bond softening from 1 MPa at 0.001 mm
+    /// to nothing at 0.1 mm, so δ + 0.002 t = 0.02.
+    #[test]
+    fn solve_and_probe_a_cohesive_bond() {
+        let mut s = Session::default();
+        pressed_blocks(&mut s);
+        s.run_script(&json!([
+            {"command": "interaction.contact.delete", "params": {"name": "interface"}},
+            {"command": "interaction.contact.pair", "params": {"name": "interface", "main": "lower_top", "secondary": "upper_bottom", "cohesive": {"type": "bilinear", "stiffness": 1000, "strength": 1, "fracture_energy": 0.05}}},
+            {"command": "model.boundary_condition.edit", "params": {"name": "push", "type": "displacement", "target": {"set": "top"}, "values": [0, 0, 0.02, null, null, null]}},
+        ]))
+        .unwrap();
+        let r = s.execute("solve.nonlinear", &json!({"step": "Squeeze"})).unwrap();
+        let share = 0.002 / 0.099;
+        let opening = (0.02 - 0.1 * share) / (1.0 - share);
+        let traction = (0.1 - opening) / 0.099;
+        let damage = 1.0 - traction / (1000.0 * opening);
+        let bond = &r["contacts"][0]["bond"];
+        let near = |v: &Value, want: f64| (v.as_f64().unwrap() - want).abs() < 1e-5 * want.max(1e-3);
+        assert!(near(&bond["max_opening"]["value"], opening) && near(&bond["max_traction"]["value"], traction), "{r}");
+        assert!(near(&bond["max_damage"]["value"], damage) && near(&bond["area"], 1.0) && bond["failed_area"] == 0.0, "{r}");
+        assert!(near(&bond["dissipated"], 0.05 * (opening - 0.001) / 0.099), "{r}");
+        let third = 1.0 / 3.0;
+        let query = json!({"step": "Squeeze", "at": [[third, third, 1.0]]});
+        let probe = s.execute("solve.probe", &query).unwrap();
+        let node = &probe["nodes"][0]["contact"][0];
+        assert!(near(&node["bond"]["opening"], opening) && near(&node["bond"]["traction"], traction), "{probe}");
+        // The pressure is the net normal traction: a pull is negative.
+        assert!((node["pressure"].as_f64().unwrap() + traction).abs() < 1e-5, "{probe}");
+        // An edit keeps or drops the bond as it is given.
+        let edit = json!({"name": "interface", "surfaces": {"type": "pair", "main": "lower_top", "secondary": "upper_bottom"}});
+        s.execute("interaction.contact.edit", &edit).unwrap();
+        assert!(s.model.contact("interface").unwrap().cohesive.is_none());
     }
 
     #[test]

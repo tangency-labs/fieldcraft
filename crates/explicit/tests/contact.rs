@@ -478,6 +478,12 @@ fn initial_penetration_caps_and_tetrahedra() {
     assert!(s.peak_force < 1e-6, "{s:?}");
     let e = solve_explicit(&build(InitialPenetration::Refuse, 0.01).model, None, &Limits::default()).unwrap_err().to_string();
     assert!(e.contains("contact `stack`") && e.contains("starts 1.0000e-2 inside face 2 of element"), "{e}");
+    let mut bonded = build(InitialPenetration::Adjust, 0.0);
+    let bond = fieldcraft_model::Cohesive::Bilinear { stiffness: 1e3, strength: 1.0, fracture_energy: 0.01 };
+    let pair = bonded.model.contact("stack").unwrap().clone();
+    bonded.model.replace_contact("stack", Contact { cohesive: Some(bond), ..pair }).unwrap();
+    let e = solve_explicit(&bonded.model, None, &Limits::default()).unwrap_err().to_string();
+    assert!(e.contains("cohesive bond of contact `stack`"), "{e}");
     // Touching exactly is not a penetration.
     assert!(build(InitialPenetration::Refuse, 0.0).solve().contacts[0].adjusted.is_empty());
     let capped = Limits { max_contact_faces: 10, ..Limits::default() };

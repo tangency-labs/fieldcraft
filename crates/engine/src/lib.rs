@@ -1481,6 +1481,8 @@ mod tests {
             json!({"name": "C", "main": "x".repeat(10_000), "secondary": "root", "penalty_scale": 1e308}),
             json!({"name": "C", "surface": "root", "penalty_scale": 0, "initial_penetration": "ignore"}),
             json!({"name": "C", "surface": 3}),
+            json!({"name": "C", "main": "end", "secondary": "root", "cohesive": {"type": "bilinear", "stiffness": 1e308, "strength": 1e-308, "fracture_energy": 1e308}}),
+            json!({"name": "C", "main": "end", "secondary": "root", "cohesive": {"type": "bilinear", "stiffness": 0, "strength": -1}}),
             json!({"name": "C", "surfaces": {"type": "pair", "main": "end"}}),
             json!({"name": "C", "surfaces": {"type": "general", "surface": "nope"}, "friction": "sticky"}),
             json!({"tolerance": 1e300, "create": true, "friction": {"static": 0.1}}),

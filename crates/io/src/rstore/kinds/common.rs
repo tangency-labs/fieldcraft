@@ -60,8 +60,13 @@ pub(super) fn records<const K: usize>(values: &[f64]) -> Result<Vec<[f64; K]>> {
 /// The records of a ragged array, one list per row of the table (`count` rows).
 pub(super) fn ragged<S: ReadStore + ?Sized, const K: usize>(r: &StepReader<'_, S>, name: &str, count: usize) -> Result<Vec<Vec<[f64; K]>>> {
     let (offsets, values) = r.ragged_f64(name, K)?;
+    split_ragged::<K>(name, count, &offsets, &values)
+}
+
+/// The rows of an already decoded ragged array of `K`-component records (`count` rows).
+fn split_ragged<const K: usize>(name: &str, count: usize, offsets: &[u64], values: &[f64]) -> Result<Vec<Vec<[f64; K]>>> {
     check_count(name, offsets.len().saturating_sub(1), count, false)?;
-    let items = records::<K>(&values)?;
+    let items = records::<K>(values)?;
     offsets
         .windows(2)
         .map(|w| {
@@ -69,6 +74,14 @@ pub(super) fn ragged<S: ReadStore + ?Sized, const K: usize>(r: &StepReader<'_, S
             items.get(range).map(<[[f64; K]]>::to_vec).ok_or_else(|| Error::Invalid(format!("the items of `{name}` are out of range")))
         })
         .collect()
+}
+
+/// The scalars of a ragged array a newer writer added, one list per row of the table (`count` rows): empty lists
+/// where the array was not written.
+pub(super) fn added_scalars<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, name: &str, count: usize) -> Result<Vec<Vec<f64>>> {
+    // Decoded once: each decode spends the reader's budget.
+    let (offsets, values) = r.ragged_f64(name, 1)?;
+    if offsets.is_empty() { Ok(vec![Vec::new(); count]) } else { Ok(scalars(split_ragged::<1>(name, count, &offsets, &values)?)) }
 }
 
 /// The records of a ragged `u32` array, one list per row of the table (`count` rows).

@@ -906,6 +906,7 @@ fn explicit_shell_refusals_and_warnings() {
                 friction: Friction::NONE,
                 penalty_scale: 1.0,
                 initial_penetration: InitialPenetration::Adjust,
+                cohesive: None,
             },
         )
         .unwrap();

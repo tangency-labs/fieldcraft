@@ -38,12 +38,14 @@
 //! (`check_ref`, frozen here so a file that opened keeps opening; not
 //! [`crate::rstore::kinds::check_solved`], which adds to them).
 
+use std::collections::BTreeMap;
+
 use fieldcraft_explicit::{
     ContactSummary, ControllingElement, Energies, ErodedElement, ExplicitResult, Frame as ExplicitFrame, History as ExplicitHistory,
     MassScalingSummary,
 };
 use fieldcraft_solver::analysis::{BeamResult, ElementStress, PointResult, ShellResult, StaticResult};
-use fieldcraft_solver::contact::ContactResult;
+use fieldcraft_solver::contact;
 use fieldcraft_solver::nonlinear;
 use fieldcraft_solver::{Buckling, BucklingResult, FrequencyResult, Mode, Stats, StepResult};
 
@@ -146,7 +148,7 @@ struct Static {
     warnings: Vec<String>,
     temperature: Option<Vec<f64>>,
     nonlinear: Option<History>,
-    contacts: Vec<ContactResult>,
+    contacts: Vec<ContactV16>,
 }
 
 /// [`nonlinear::History`] as kind 0 holds it.
@@ -156,7 +158,86 @@ struct History {
     frames: Vec<Frame>,
     iterations: usize,
     critical_points: Vec<nonlinear::CriticalPoint>,
-    end_state: nonlinear::EndState,
+    end_state: EndState,
+}
+
+/// [`contact::ContactResult`] as kind 0 holds it, before cohesive bonds (#1881).
+#[derive(serde::Deserialize)]
+struct ContactV16 {
+    name: String,
+    nodes: Vec<u32>,
+    pressure: Vec<f64>,
+    multiplier: Vec<f64>,
+    #[serde(default)]
+    shear: Vec<[f64; 3]>,
+    #[serde(default)]
+    slip: Vec<[f64; 3]>,
+    gap: Vec<Option<f64>>,
+    status: Vec<contact::Status>,
+    force: [f64; 3],
+    normal_force: f64,
+    penetration: f64,
+    augmentations: usize,
+}
+
+impl ContactV16 {
+    fn into_result(self) -> contact::ContactResult {
+        contact::ContactResult {
+            name: self.name,
+            nodes: self.nodes,
+            pressure: self.pressure,
+            multiplier: self.multiplier,
+            shear: self.shear,
+            slip: self.slip,
+            gap: self.gap,
+            status: self.status,
+            force: self.force,
+            normal_force: self.normal_force,
+            penetration: self.penetration,
+            augmentations: self.augmentations,
+            cohesive: None,
+        }
+    }
+}
+
+/// [`contact::Committed`] as kind 0 holds it, before cohesive bonds.
+#[derive(serde::Deserialize)]
+struct CommittedV16 {
+    multipliers: Vec<f64>,
+    traction: Vec<[f64; 3]>,
+    slipping: Vec<bool>,
+}
+
+/// [`nonlinear::EndState`] as kind 0 holds it.
+#[derive(serde::Deserialize)]
+struct EndState {
+    u: Vec<f64>,
+    committed: Vec<Vec<f64>>,
+    contact: Vec<CommittedV16>,
+    external: Vec<f64>,
+    dead_external: Vec<f64>,
+    internal: Vec<f64>,
+    follower_mags: BTreeMap<String, f64>,
+    temperatures: Option<(Vec<f64>, Vec<f64>)>,
+}
+
+impl EndState {
+    fn into_state(self) -> nonlinear::EndState {
+        nonlinear::EndState {
+            u: self.u,
+            committed: self.committed,
+            contact: self
+                .contact
+                .into_iter()
+                .map(|c| contact::Committed { multipliers: c.multipliers, traction: c.traction, slipping: c.slipping, opening: Vec::new() })
+                .collect(),
+            external: self.external,
+            dead_external: self.dead_external,
+            internal: self.internal,
+            follower_mags: self.follower_mags,
+            temperatures: self.temperatures,
+        }
+    }
 }
 
 /// [`nonlinear::Frame`] as kind 0 holds it.
@@ -170,7 +251,7 @@ struct Frame {
     #[serde(default)]
     stress: Vec<[f64; 6]>,
     #[serde(default)]
-    contacts: Vec<ContactResult>,
+    contacts: Vec<ContactV16>,
 }
 
 impl Static {
@@ -208,14 +289,14 @@ impl Static {
                     reaction: f.reaction,
                     reference_points: f.reference_points,
                     stress: f.stress,
-                    contacts: f.contacts,
+                    contacts: f.contacts.into_iter().map(ContactV16::into_result).collect(),
                     plastic_strain: Vec::new(),
                     element_plastic_strain: Vec::new(),
                 })
                 .collect(),
             iterations: h.iterations,
             critical_points: h.critical_points,
-            end_state: h.end_state,
+            end_state: h.end_state.into_state(),
         });
         StaticResult {
             step,
@@ -237,7 +318,7 @@ impl Static {
             table_ranges: Vec::new(),
             temperature,
             nonlinear,
-            contacts,
+            contacts: contacts.into_iter().map(ContactV16::into_result).collect(),
             plastic_strain: Vec::new(),
         }
     }

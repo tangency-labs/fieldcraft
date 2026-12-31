@@ -6,8 +6,8 @@ mod common;
 use common::{abaqus, lsdyna, nastran};
 use fieldcraft_decks::Error;
 use fieldcraft_model::{
-    BoundaryCondition, Contact, ContactSurfaces, Elastic, ElementFace, ElementKind, Friction, InitialPenetration, Material, Model, Procedure,
-    Section, SectionKind, Set, Step, Target, Tie,
+    BoundaryCondition, Cohesive, Contact, ContactSurfaces, Elastic, ElementFace, ElementKind, Friction, InitialPenetration, Material, Model,
+    Procedure, Section, SectionKind, Set, Step, Target, Tie,
 };
 
 /// Two unit hex8 cubes, the second on top of the first (separate nodes), with face sets for the
@@ -91,6 +91,20 @@ fn lsdyna_writes_automatic_contacts_on_segment_sets() {
         assert!(deck.contains(&format!("*SET_SEGMENT_TITLE\n{set}\n")), "{set}\n{deck}");
     }
     assert_eq!(after("*CONTACT_TIED_SURFACE_TO_SURFACE"), ["4 3 0 0", "0.0 0.0 0.0", "1.0 1.0"], "{deck}");
+}
+
+#[test]
+fn a_cohesive_bond_is_refused_by_name() {
+    let mut m = model();
+    let bond = Cohesive::Bilinear { stiffness: 1000.0, strength: 10.0, fracture_energy: 0.5 };
+    let pair = Contact { cohesive: Some(bond), ..Contact::new(ContactSurfaces::Pair { main: "lower".into(), secondary: "upper".into() }) };
+    m.replace_contact("stack", pair).unwrap();
+    for e in [abaqus::write(&m).err(), lsdyna::write(&m).err()] {
+        match e {
+            Some(Error::Unsupported { what, .. }) => assert!(what.contains("contact `stack`: a cohesive bond"), "{what}"),
+            other => panic!("{other:?}"),
+        }
+    }
 }
 
 #[test]

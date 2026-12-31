@@ -372,8 +372,9 @@ pub const MAX_FRAME_VALUES: usize = 30_000_000;
 pub const MAX_FIELD_VALUES: usize = 30_000_000;
 
 /// The values a frame keeps per secondary node of a contact: pressure, multiplier, gap and
-/// status, and with friction the shear and slip vectors.
-const CONTACT_FRAME_VALUES: usize = 10;
+/// status, with friction the shear and slip vectors, and with a cohesive bond its opening, traction,
+/// damage and area.
+const CONTACT_FRAME_VALUES: usize = 14;
 
 /// Line search: accept a step whose residual work is at most this fraction of the first.
 const LINE_SEARCH_ACCEPT: f64 = 0.8;
@@ -1576,6 +1577,11 @@ fn check_supported(
         return Err(at(format!("contact (`{name}`) with arc-length control")));
     }
     if settings.nonlinear_geometry
+        && let Some((name, _)) = model.contacts().iter().find(|(_, c)| c.cohesive.is_some())
+    {
+        return Err(at(format!("the cohesive bond of contact `{name}` with nonlinear geometry (set nonlinear_geometry to false)")));
+    }
+    if settings.nonlinear_geometry
         && let Some(name) = model.connectors().keys().next()
     {
         warnings.push(format!("connector `{name}` and the others use linear small-rotation kinematics and stiffness in this nonlinear step"));
@@ -1868,16 +1874,19 @@ fn check_end_state_history(es: &EndState, mesh: &Mesh, materials: &[MaterialMode
         if cc.multipliers.len() != expected.multipliers.len()
             || cc.traction.len() != expected.traction.len()
             || cc.slipping.len() != expected.slipping.len()
+            || cc.opening.len() != expected.opening.len()
         {
             return Err(Error::Invalid(format!(
-                "predecessor step contact `{}` state lengths ({}, {}, {}) do not match current mesh ({}, {}, {})",
+                "predecessor step contact `{}` state lengths ({}, {}, {}, {}) do not match current mesh ({}, {}, {}, {})",
                 c.name,
                 cc.multipliers.len(),
                 cc.traction.len(),
                 cc.slipping.len(),
+                cc.opening.len(),
                 expected.multipliers.len(),
                 expected.traction.len(),
-                expected.slipping.len()
+                expected.slipping.len(),
+                expected.opening.len()
             )));
         }
     }

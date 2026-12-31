@@ -644,6 +644,177 @@ fn what_implicit_contact_refuses() {
     assert!(solve(&b.model).contains("arc-length"));
 }
 
+/// The bond of #1881: 1000 N/mm³, 10 MPa at 0.01 mm, zero at 0.10 mm, so 0.5 N/mm.
+const BOND: Cohesive = Cohesive::Bilinear { stiffness: 1000.0, strength: 10.0, fracture_energy: 0.5 };
+
+/// Two blocks 10 × 10 × 1 mm of modulus `young` (ν = 0) bonded over 100 mm² on non-matching
+/// meshes (`cells` × `cells` on `cells` + 1 squared), `apart` from each other at the start; the
+/// base held and the top moved up by `opening` times the load factor. The blocks are so much
+/// stiffer than the bond that the interface opens uniformly.
+fn bonded(kind: ElementKind, cells: usize, young: f64, apart: f64, opening: f64, settings: NonlinearStatic) -> Blocks {
+    let mut b = Blocks::default();
+    let low = b.block(kind, [cells + 1, cells + 1, 1], |p| [10.0 * p[0], 10.0 * p[1], p[2]]);
+    let up = b.block(kind, [cells, cells, 1], |p| [10.0 * p[0], 10.0 * p[1], 1.0 + apart + p[2]]);
+    b.define(young, 0.0, NonlinearStatic { nonlinear_geometry: false, ..settings });
+    b.face_set("lower_top", &low, |x| near(x[2], 1.0));
+    b.face_set("upper_bottom", &up, |x| near(x[2], 1.0 + apart));
+    let pair = Contact::new(ContactSurfaces::Pair { main: "lower_top".into(), secondary: "upper_bottom".into() });
+    b.model.add_contact("joint", Contact { cohesive: Some(BOND), ..pair }).unwrap();
+    b.bc("base", [Some(0.0); 3], |x| near(x[2], 0.0));
+    b.bc("pull", [Some(0.0), Some(0.0), Some(opening)], |x| near(x[2], 2.0 + apart));
+    b
+}
+
+/// Per frame: the load factor, the force that pulls the top, and the bond.
+fn joint(b: &Blocks, r: &StaticResult) -> Vec<(f64, f64, fieldcraft_solver::contact::CohesiveResult)> {
+    let top = b.model.set("pull").unwrap().nodes.clone();
+    let frames = &r.nonlinear.as_ref().unwrap().frames;
+    frames
+        .iter()
+        .map(|f| {
+            let force = top.iter().map(|l| f.reaction_at(r.nodes.binary_search(l).unwrap())[2]).sum();
+            (f.load_factor, force, f.contacts[0].cohesive.clone().unwrap())
+        })
+        .collect()
+}
+
+fn equal_increments(n: u32) -> NonlinearStatic {
+    let size = 1.0 / f64::from(n);
+    NonlinearStatic { initial_increment: size, max_increment: size, ..NonlinearStatic::default() }
+}
+
+/// Opened uniformly past 0.10 mm the joint peaks at 1000 N and spends 50 N·mm, whatever the mesh
+/// and the order of its faces; a gap between the meshes does not count as opening.
+#[test]
+fn a_bonded_joint_peaks_at_its_strength_and_spends_its_fracture_energy() {
+    for (kind, cells, apart) in [
+        (ElementKind::Hex8, 1, 0.0),
+        (ElementKind::Hex8, 4, 0.0),
+        (ElementKind::Hex8, 2, 0.05),
+        (ElementKind::Hex20, 1, 0.0),
+        (ElementKind::Tet10, 2, 0.0),
+    ] {
+        let name = format!("{} {cells} apart {apart}", kind.name());
+        // Increments end at the corners of the curve, 0.01 and 0.10 of 0.12 mm.
+        let b = bonded(kind, cells, 1e9, apart, 0.12, equal_increments(12));
+        let r = solve_nonlinear(&b.model, Some("Step"), &Limits::default()).unwrap();
+        assert_eq!(r.warnings.iter().any(|w| w.contains("start apart")), apart > 0.0, "{name}: {:?}", r.warnings);
+        let path = joint(&b, &r);
+        assert_eq!(path.len(), 13, "{name}");
+        let peak = path.iter().map(|p| p.1).fold(0.0, f64::max);
+        assert!((peak - 1000.0).abs() < 0.1, "{name}: {peak}");
+        let work: f64 = path.windows(2).map(|w| 0.5 * (w[0].1 + w[1].1) * 0.12 * (w[1].0 - w[0].0)).sum();
+        assert!((work - 50.0).abs() < 0.01, "{name}: {work}");
+        for w in path.windows(2) {
+            assert!(w[0].2.damage.iter().zip(&w[1].2.damage).all(|(a, b)| b >= a), "{name}: damage healed");
+            assert!(w[1].2.dissipated >= w[0].2.dissipated, "{name}");
+        }
+        // The traction is uniform at the peak, and the whole area has failed at the end.
+        let at_peak = &path[1].2;
+        assert!(at_peak.traction.iter().all(|t| (t - 10.0).abs() < 1e-3), "{name}: {:?}", at_peak.traction);
+        let end = &path[12].2;
+        assert!((end.dissipated - 50.0).abs() < 1e-6 && (end.failed_area - 100.0).abs() < 1e-6, "{name}: {end:?}");
+        assert!(path[12].1.abs() < 0.01, "{name}: {}", path[12].1);
+    }
+}
+
+/// Opened to 0.055 mm, closed and opened again: the joint unloads along the secant to the origin,
+/// reloads along it, and only softens past 0.055 mm.
+#[test]
+fn an_unloaded_bond_keeps_its_damage() {
+    let path = vec![[0.0, 0.0], [0.25, 0.55], [0.5, 0.0], [0.75, 0.55], [1.0, 1.0]];
+    let b = bonded(ElementKind::Hex8, 2, 1e9, 0.0, 0.1, NonlinearStatic { load_path: Some(path), ..equal_increments(8) });
+    let r = solve_nonlinear(&b.model, Some("Step"), &Limits::default()).unwrap();
+    // On the curve the force is 1000 (0.1 − δ)/0.09; at δ = 0.055 it is 500, and the energy spent
+    // is half of 50 N·mm.
+    let on_curve = |opening: f64| 1000.0 * (0.1 - opening) / 0.09;
+    let forces = [0.0, on_curve(0.0275), 500.0, 250.0, 0.0, 250.0, 500.0, on_curve(0.0775), 0.0];
+    let frames = joint(&b, &r);
+    assert_eq!(frames.len(), forces.len());
+    for ((lambda, force, _), want) in frames.iter().zip(forces) {
+        assert!((force - want).abs() < 0.1, "λ = {lambda}: {force} vs {want}");
+    }
+    let damage = 1.0 - 5.0 / 55.0;
+    for (_, _, bond) in &frames[2..=6] {
+        assert!(bond.damage.iter().all(|d| (d - damage).abs() < 1e-5), "{bond:?}");
+        assert!((bond.dissipated - 25.0).abs() < 1e-3, "{bond:?}");
+    }
+}
+
+/// Failed, the joint carries no tension but its surfaces still press on each other.
+#[test]
+fn a_failed_bond_still_takes_compression() {
+    let path = vec![[0.0, 0.0], [0.5, 1.0], [1.0, -0.5]];
+    let b = bonded(ElementKind::Hex8, 2, 1e5, 0.0, 0.12, NonlinearStatic { load_path: Some(path), ..equal_increments(20) });
+    let r = solve_nonlinear(&b.model, Some("Step"), &Limits::default()).unwrap();
+    let (_, force, bond) = joint(&b, &r).pop().unwrap();
+    // 0.06 mm over the 2 mm of the blocks: 3000 MPa on 100 mm².
+    assert!((force + 3e5).abs() < 1e-3 * 3e5, "{force}");
+    assert!(bond.damage.iter().all(|d| *d == 1.0) && bond.traction.iter().all(|t| *t == 0.0), "{bond:?}");
+    assert!((bond.dissipated - 50.0).abs() < 1e-6, "{bond:?}");
+    assert!(r.contacts[0].status.iter().all(|s| *s == Status::Closed), "{:?}", r.contacts[0]);
+}
+
+/// A joint that started 0.05 mm apart, opened past failure and closed back: once failed it carries
+/// nothing while the surfaces are apart, even when they are closer than the start gap (the bond
+/// counts its opening from the start, the contact from the physical gap), and presses only in overlap.
+#[test]
+fn a_failed_bond_closer_than_its_start_gap_carries_nothing_until_contact() {
+    let path = vec![[0.0, 0.0], [0.5, 1.0], [1.0, -0.5]];
+    let b = bonded(ElementKind::Hex8, 2, 1e5, 0.05, 0.12, NonlinearStatic { load_path: Some(path), ..equal_increments(20) });
+    let r = solve_nonlinear(&b.model, Some("Step"), &Limits::default()).unwrap();
+    let frames = joint(&b, &r);
+    let (mut failed, mut apart_after_failure, mut overlapped) = (false, 0, 0);
+    for (lambda, force, bond) in &frames {
+        failed |= bond.damage.iter().all(|d| *d == 1.0);
+        // The top moves 0.12 mm per unit of the load factor, from 0.05 mm apart.
+        let gap = 0.05 + 0.12 * lambda;
+        if !failed {
+            continue;
+        }
+        if gap > 1e-6 {
+            assert!(force.abs() < 0.1, "λ = {lambda}: {gap} mm apart carries {force} N");
+            apart_after_failure += 1;
+        } else if gap < -1e-6 {
+            assert!(*force < 0.0, "λ = {lambda}: {gap} mm overlapped presses with {force} N");
+            overlapped += 1;
+        }
+    }
+    assert!(apart_after_failure > 0 && overlapped > 0, "{apart_after_failure} apart, {overlapped} overlapped");
+}
+
+/// A step that continues from a damaged joint starts with its damage.
+#[test]
+fn a_continued_step_keeps_the_bond_s_damage() {
+    let mut b = bonded(ElementKind::Hex8, 2, 1e9, 0.0, 0.055, equal_increments(11));
+    b.bc("back", [Some(0.0), Some(0.0), Some(0.0275)], |x| near(x[2], 2.0));
+    b.model.set_boundary_condition_active("Step", "back", false).unwrap();
+    let first = b.model.step("Step").unwrap().clone();
+    let mut second = Step { name: "Back".into(), ..first };
+    second.boundary_conditions.remove("pull");
+    second.boundary_conditions.insert("back".into());
+    let settings = NonlinearStatic { nonlinear_geometry: false, continues_from: Some("Step".into()), ..equal_increments(2) };
+    second.procedure = Procedure::NonlinearStatic(settings);
+    b.model.add_step(second, None).unwrap();
+    let r = solve_nonlinear(&b.model, Some("Back"), &Limits::default()).unwrap();
+    let frames = joint(&b, &r);
+    assert!((frames[0].1 - 500.0).abs() < 0.1 && (frames.last().unwrap().1 - 250.0).abs() < 0.1, "{:?}", frames);
+    assert!((frames.last().unwrap().2.dissipated - 25.0).abs() < 1e-3, "{:?}", frames.last());
+}
+
+#[test]
+fn what_a_cohesive_bond_refuses() {
+    let solve = |m: &Model| solve_nonlinear(m, Some("Step"), &Limits::default()).unwrap_err().to_string();
+    let mut b = bonded(ElementKind::Hex8, 1, 1e9, 0.0, 0.1, NonlinearStatic::default());
+    let finite = Procedure::NonlinearStatic(NonlinearStatic::default());
+    b.model.replace_step(Step { procedure: finite, ..b.model.step("Step").unwrap().clone() }).unwrap();
+    let e = solve(&b.model);
+    assert!(e.contains("cohesive bond of contact `joint`") && e.contains("nonlinear geometry"), "{e}");
+    // Too far apart to be joined.
+    let e = solve(&bonded(ElementKind::Hex8, 1, 1e9, 5.0, 0.1, NonlinearStatic::default()).model);
+    assert!(e.contains("joins nothing"), "{e}");
+}
+
 /// Hertz's point contact (Johnson 1985, §4.2): a sphere of radius R on a flat of the same
 /// material under a load P has the contact radius a = (3 P R / (4 E*))^(1/3) and the peak
 /// pressure p₀ = 3 P / (2 π a²), E* = E / (2 (1 − ν²)). A quarter model, displacement controlled;

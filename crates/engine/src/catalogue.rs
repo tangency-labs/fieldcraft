@@ -782,7 +782,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Contact Pair",
         Interactions,
         "Contact",
-        "Contact between two surfaces: with friction in explicit dynamics, mortar contact with friction in nonlinear static steps",
+        "Contact between two surfaces: with friction in explicit dynamics, mortar contact with friction in nonlinear static steps, or a cohesive bond that fails under tension",
     ).short("Pair"),
     ready(
         "interaction.contact.find",
