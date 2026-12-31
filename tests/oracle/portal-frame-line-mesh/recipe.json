@@ -1,0 +1,141 @@
+[
+ {
+  "command": "mesh.line.generate",
+  "params": {
+   "sketch": "Portal",
+   "kind": "beam3",
+   "divisions": 4
+  }
+ },
+ {
+  "command": "model.material.create",
+  "params": {
+   "name": "Steel",
+   "elastic": {
+    "type": "isotropic",
+    "young": 200000.0,
+    "poisson": 0.3
+   }
+  }
+ },
+ {
+  "command": "model.set.create",
+  "params": {
+   "name": "all",
+   "geometry": [
+    {
+     "body": "Portal"
+    }
+   ]
+  }
+ },
+ {
+  "command": "model.section.create",
+  "params": {
+   "name": "bar",
+   "set": "all",
+   "material": "Steel",
+   "kind": {
+    "type": "beam",
+    "profile": {
+     "type": "rectangle",
+     "width": 20.0,
+     "height": 20.0
+    },
+    "orientation": [
+     0,
+     0,
+     1
+    ]
+   }
+  }
+ },
+ {
+  "command": "model.set.create",
+  "params": {
+   "name": "base",
+   "geometry": [
+    {
+     "body": "Portal",
+     "vertex": "l1.start"
+    },
+    {
+     "body": "Portal",
+     "vertex": "l3.end"
+    }
+   ]
+  }
+ },
+ {
+  "command": "model.set.create",
+  "params": {
+   "name": "top_left",
+   "geometry": [
+    {
+     "body": "Portal",
+     "vertex": "l1.end"
+    }
+   ]
+  }
+ },
+ {
+  "command": "model.boundary_condition.create",
+  "params": {
+   "name": "clamp",
+   "type": "fixed",
+   "target": {
+    "set": "base"
+   }
+  }
+ },
+ {
+  "command": "model.load.create",
+  "params": {
+   "name": "H",
+   "type": "force",
+   "target": {
+    "set": "top_left"
+   },
+   "vector": [
+    10,
+    0,
+    0
+   ]
+  }
+ },
+ {
+  "command": "model.step.create",
+  "params": {
+   "name": "Sway",
+   "procedure": {
+    "type": "static"
+   },
+   "boundary_conditions": [
+    "clamp"
+   ],
+   "loads": [
+    "H"
+   ]
+  }
+ },
+ {
+  "command": "solve.static",
+  "params": {
+   "step": "Sway"
+  }
+ },
+ {
+  "command": "solve.probe",
+  "params": {
+   "step": "Sway",
+   "at": [
+    [
+     0,
+     2000.0,
+     0
+    ]
+   ]
+  },
+  "id": "sway"
+ }
+]

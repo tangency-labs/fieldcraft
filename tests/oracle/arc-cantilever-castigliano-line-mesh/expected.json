@@ -1,0 +1,20 @@
+{
+ "title": "Quarter-circle cantilever under an out-of-plane tip load, sketch arc meshed by mesh.line.generate",
+ "kind": "theory",
+ "source": "Castigliano on a thin curved beam, derived in README.md; the same problem is in W. C. Young, R. G. Budynas, Roark's Formulas for Stress and Strain, 7th ed., McGraw-Hill 2002, Table 9.4, p. 350 (curved beams of compact cross-section loaded normal to the plane of curvature); torsion constant of a square: S. Timoshenko, J. N. Goodier, Theory of Elasticity, 2nd ed., McGraw-Hill 1951, Torsion of Rectangular Bars, p. 275; shear coefficient 5/6 of a rectangle (\u03bd = 0): G. R. Cowper, J. Appl. Mech. 33 (1966) 335\u2013340",
+ "quantities": [
+  {
+   "id": "tip_z",
+   "quantity": "tip displacement along the out-of-plane load, u_z at (0, 500, 0) mm",
+   "measure": {
+    "from": "tip_z",
+    "pointer": "/nodes/0/displacement/2"
+   },
+   "value": 6.258011,
+   "tolerance": {
+    "relative": 0.01
+   },
+   "reason": "Castigliano with bending about the radial axis, torsion about the tangent and shear: P R\u00b3[\u03c0/(4EI) + (3\u03c0/4 \u2212 2)/GJ] + P(\u03c0R/2)/(\u03baGA) for R = 500 mm, a 20 mm square, E = 200 GPa (200000 MPa), \u03bd = 0.3, in mm, N and MPa; the 1 % band covers the curvature coupling of order (depth/R)\u00b2 that the thin-curved-beam form neglects"
+  }
+ ]
+}

@@ -1,0 +1,5 @@
+{"commands": [
+  {"command": "sketch.create", "params": {"plane": "XY", "name": "Arc"}},
+  {"command": "sketch.arc.three_point", "params": {"start": [500, 0], "through": [353.5533905932738, 353.5533905932738], "end": [0, 500]}},
+  {"command": "sketch.finish", "params": {}}
+]}
