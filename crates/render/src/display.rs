@@ -273,6 +273,70 @@ pub(crate) fn centre(p: &[Vec3]) -> Vec3 {
     p.iter().fold(Vec3::ZERO, |s, q| s + *q) * (1.0 / p.len().max(1) as f64)
 }
 
+/// Everything [`DisplayMesh::from_model_view`] reads of a model and its view, and nothing
+/// else: [`DisplayMesh::from_view`] draws from these alone, so two equal inputs draw the same
+/// mesh, and [`ViewInputs::key`] (a hash of them all) says when a mesh drawn before is still
+/// the one these would draw.
+pub struct ViewInputs<'a> {
+    nodes: &'a std::collections::BTreeMap<u32, fieldcraft_model::Node>,
+    elements: &'a std::collections::BTreeMap<u32, fieldcraft_model::Element>,
+    classification: &'a fieldcraft_model::Classification,
+    /// Each beam section's profile, orientation and the elements its set resolves to, in the
+    /// order of the sections.
+    beams: Vec<(fieldcraft_model::BeamProfile, [f64; 3], Vec<u32>)>,
+    hidden: &'a std::collections::BTreeSet<u32>,
+    wire: &'a std::collections::BTreeSet<u32>,
+}
+
+impl<'a> ViewInputs<'a> {
+    /// What drawing `model` with the `hidden` and `wire` elements reads.
+    pub fn of(model: &'a Model, hidden: &'a std::collections::BTreeSet<u32>, wire: &'a std::collections::BTreeSet<u32>) -> ViewInputs<'a> {
+        let beams = model
+            .sections()
+            .values()
+            .filter_map(|section| match section.kind {
+                fieldcraft_model::SectionKind::Beam { profile, orientation } => {
+                    model.resolve_set(&section.set).ok().map(|r| (profile, orientation, r.elements))
+                }
+                _ => None,
+            })
+            .collect();
+        ViewInputs { nodes: model.nodes(), elements: model.elements(), classification: model.classification(), beams, hidden, wire }
+    }
+
+    /// A hash of every input: the nodes and their coordinates, the elements (kind, nodes, own
+    /// beam orientation), the geometry tags (entities, and each element's and node's), the beam
+    /// sections as resolved, and the hidden and wire elements. Equal keys are taken to mean the
+    /// same mesh; any change of an input changes the key but for a 64-bit hash collision.
+    pub fn key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        let bits = |x: &[f64; 3]| x.map(f64::to_bits);
+        self.nodes.len().hash(&mut h);
+        for (l, n) in self.nodes {
+            (l, bits(&n.xyz)).hash(&mut h);
+        }
+        self.elements.len().hash(&mut h);
+        for (l, e) in self.elements {
+            (l, e.kind, &e.nodes, e.beam_orientation.as_ref().map(bits)).hash(&mut h);
+        }
+        let c = self.classification;
+        c.entities().hash(&mut h);
+        c.elements().len().hash(&mut h);
+        for (l, t) in c.elements() {
+            (l, t.region, &t.faces, &t.edges).hash(&mut h);
+        }
+        c.nodes().hash(&mut h);
+        self.beams.len().hash(&mut h);
+        for (profile, orientation, elements) in &self.beams {
+            // A profile's numbers in full (Debug writes every f64 so it reads back the same).
+            (format!("{profile:?}"), bits(orientation), elements).hash(&mut h);
+        }
+        (self.hidden, self.wire).hash(&mut h);
+        h.finish()
+    }
+}
+
 impl DisplayMesh {
     /// Visible mesh, geometry and nodes. A node-only model can still be framed with nodes off.
     pub fn visible_bounds(&self, mesh: bool, geometry: bool, nodes: bool) -> Aabb3 {
@@ -323,28 +387,36 @@ impl DisplayMesh {
     /// element's boundary, so what lies behind them is seen and nothing beside them has a hole.
     /// Their nodes stay, so they are picked and framed.
     pub fn from_model_view(model: &Model, hidden: &std::collections::BTreeSet<u32>, wire: &std::collections::BTreeSet<u32>) -> DisplayMesh {
+        DisplayMesh::from_view(&ViewInputs::of(model, hidden, wire))
+    }
+
+    /// [`DisplayMesh::from_model_view`] of what it reads of the model ([`ViewInputs`]): it reads
+    /// nothing else, so equal inputs draw an equal mesh and [`ViewInputs::key`] tells when a
+    /// drawn mesh can be kept.
+    pub fn from_view(v: &ViewInputs) -> DisplayMesh {
+        let (hidden, wire) = (v.hidden, v.wire);
         let mut out = DisplayMesh::default();
-        let pos = |label: u32| model.node(label).map(|n| Vec3::from(n.xyz));
+        let pos = |label: u32| v.nodes.get(&label).map(|n| Vec3::from(n.xyz));
         let shown = |label: &u32| !hidden.contains(label);
         // With elements hidden, the nodes only they use go too.
         let hidden_nodes: std::collections::BTreeSet<u32> = if hidden.is_empty() {
             Default::default()
         } else {
             let used: std::collections::BTreeSet<u32> =
-                model.elements().iter().filter(|(l, _)| shown(l)).flat_map(|(_, e)| e.nodes.iter().copied()).collect();
-            hidden.iter().filter_map(|l| model.element(*l)).flat_map(|e| e.nodes.iter().copied()).filter(|n| !used.contains(n)).collect()
+                v.elements.iter().filter(|(l, _)| shown(l)).flat_map(|(_, e)| e.nodes.iter().copied()).collect();
+            hidden.iter().filter_map(|l| v.elements.get(l)).flat_map(|e| e.nodes.iter().copied()).filter(|n| !used.contains(n)).collect()
         };
-        for (&label, n) in model.nodes().iter().filter(|(l, _)| !hidden_nodes.contains(l)) {
+        for (&label, n) in v.nodes.iter().filter(|(l, _)| !hidden_nodes.contains(l)) {
             let p = Vec3::from(n.xyz);
             out.nodes.push(DisplayNode { label, p });
             out.bounds.add(p);
             out.node_bounds.add(p);
         }
         // Element edges on geometry edges (by their corner nodes): the mesh's feature lines.
-        let classification = model.classification();
+        let classification = v.classification;
         let mut features: Vec<(u32, u32)> = Vec::new();
         for (&element, tags) in classification.elements().iter().filter(|(l, _)| shown(l)) {
-            let Some(e) = model.element(element) else { continue };
+            let Some(e) = v.elements.get(&element) else { continue };
             for (&edge, &tag) in &tags.edges {
                 if classification.entity(tag).is_some_and(|g| g.entity.dimension() == 1)
                     && let Some(local) = e.kind.edges().get(usize::from(edge).wrapping_sub(1))
@@ -362,11 +434,8 @@ impl DisplayMesh {
             if drawn_wire && wire.is_empty() {
                 break;
             }
-            let elements = model
-                .elements()
-                .iter()
-                .filter(|(l, _)| shown(l) && wire.contains(l) == drawn_wire)
-                .map(|(&label, e)| (label, e.kind, e.nodes.as_slice()));
+            let elements =
+                v.elements.iter().filter(|(l, _)| shown(l) && wire.contains(l) == drawn_wire).map(|(&label, e)| (label, e.kind, e.nodes.as_slice()));
             let mut keys: Vec<[u32; 4]> = elements
                 .clone()
                 .filter(|(_, kind, _)| kind.dimension() == 3)
@@ -403,7 +472,7 @@ impl DisplayMesh {
                 }
             }
         }
-        out.add_beam_profiles(model, hidden);
+        out.add_beam_profiles(v);
         out
     }
 
@@ -568,24 +637,21 @@ impl DisplayMesh {
         self.update_mesh_bounds();
     }
 
-    fn add_beam_profiles(&mut self, model: &Model, hidden: &std::collections::BTreeSet<u32>) {
-        use fieldcraft_model::SectionKind;
-
-        for section in model.sections().values() {
-            let SectionKind::Beam { profile, orientation } = section.kind else { continue };
-            let Ok(resolved) = model.resolve_set(&section.set) else { continue };
-            for &elem_label in &resolved.elements {
-                if hidden.contains(&elem_label) {
+    fn add_beam_profiles(&mut self, v: &ViewInputs) {
+        for (profile, orientation, elements) in &v.beams {
+            let (profile, orientation) = (*profile, *orientation);
+            for &elem_label in elements {
+                if v.hidden.contains(&elem_label) {
                     continue;
                 }
-                let Some(el) = model.element(elem_label) else { continue };
+                let Some(el) = v.elements.get(&elem_label) else { continue };
                 if !el.kind.is_beam() {
                     continue;
                 }
                 let orientation = el.beam_orientation.unwrap_or(orientation);
                 for [i, j] in line_segments(el.kind) {
                     let (Some(&na), Some(&nb)) = (el.nodes.get(*i), el.nodes.get(*j)) else { continue };
-                    let (Some(a_node), Some(b_node)) = (model.node(na), model.node(nb)) else { continue };
+                    let (Some(a_node), Some(b_node)) = (v.nodes.get(&na), v.nodes.get(&nb)) else { continue };
                     let a = Vec3::from(a_node.xyz);
                     let b = Vec3::from(b_node.xyz);
                     extrude_beam_profile(a, b, orientation, &profile, elem_label, el.kind, [na, nb], &mut self.beam_tris, &mut self.beam_edges);
@@ -1270,6 +1336,78 @@ mod tests {
         let e1 = &m.element(1).unwrap().nodes;
         let top = [e1[4].min(e1[5]), e1[4].max(e1[5])];
         assert_eq!(feature, vec![top, top]);
+    }
+
+    /// The view's key follows every input the drawing reads (#2037's edit lag: an app keeps a
+    /// drawn mesh while its key holds): each change below changes the key, and each that the
+    /// picture shows changes the picture; a change the drawing does not read (a material) keeps
+    /// the key.
+    #[test]
+    fn the_view_key_follows_every_input() {
+        use fieldcraft_model::{BeamProfile, Elastic, Formulation, GeometryRef, Material, Section, SectionKind, Set};
+        let mut base = block(2, 1, 1);
+        base.set_element(10, ElementKind::Beam2, vec![1, 2]).unwrap();
+        base.add_set("beams", Set { elements: vec![10], ..Default::default() }).unwrap();
+        base.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }), ..Default::default() }).unwrap();
+        let section = |profile: BeamProfile, orientation: [f64; 3]| Section {
+            set: "beams".into(),
+            material: "Steel".into(),
+            kind: SectionKind::Beam { profile, orientation },
+            formulation: Formulation::default(),
+            reference_point: None,
+        };
+        let rect = BeamProfile::Rectangle { width: 0.2, height: 0.4 };
+        base.add_section("B", section(rect, [0.0, 1.0, 0.0])).unwrap();
+        let body = base.geometry_tag(&GeometryRef::body("Block").unwrap()).unwrap();
+        let edge = base.geometry_tag(&GeometryRef::new("Block", fieldcraft_model::Entity::Edge("E1".into())).unwrap()).unwrap();
+        let vertex = base.geometry_tag(&GeometryRef::new("Block", fieldcraft_model::Entity::Vertex("V1".into())).unwrap()).unwrap();
+        base.tag_element(1, body).unwrap();
+        let none = std::collections::BTreeSet::new();
+        let picture = |m: &Model, hidden: &std::collections::BTreeSet<u32>, wire: &std::collections::BTreeSet<u32>| {
+            let v = ViewInputs::of(m, hidden, wire);
+            (v.key(), DisplayMesh::from_view(&v))
+        };
+        let (key, drawn) = picture(&base, &none, &none);
+        assert_eq!(drawn, DisplayMesh::from_model(&base));
+        assert_eq!(picture(&base.clone(), &none, &none).0, key, "the same inputs, the same key");
+        type Change = Box<dyn Fn(&mut Model)>;
+        // (what changes, whether the picture shows it, the change)
+        let changes: Vec<(&str, bool, Change)> = vec![
+            ("a node moves", true, Box::new(|m| m.set_node(12, [2.0, 1.0, 1.5]).unwrap())),
+            ("a node is added", true, Box::new(|m| m.set_node(99, [5.0, 5.0, 5.0]).unwrap())),
+            ("an element is added", true, Box::new(|m| m.set_element(11, ElementKind::Beam2, vec![2, 3]).unwrap())),
+            ("an element's nodes change", true, Box::new(|m| m.set_element(10, ElementKind::Beam2, vec![1, 4]).unwrap())),
+            ("an element goes", true, Box::new(|m| m.remove_element(2).unwrap())),
+            ("a beam's own orientation", true, Box::new(|m| m.set_beam_orientation(10, [0.0, 0.0, 1.0]).unwrap())),
+            ("an element edge on a geometry edge", true, Box::new(move |m| m.tag_element_edge(1, 1, edge).unwrap())),
+            ("an element's region", false, Box::new(move |m| m.tag_element(2, body).unwrap())),
+            ("a node on a geometry vertex", false, Box::new(move |m| m.tag_node(5, vertex).unwrap())),
+            (
+                "a beam section's profile",
+                true,
+                Box::new(move |m| m.replace_section("B", section(BeamProfile::Rectangle { width: 0.3, height: 0.4 }, [0.0, 1.0, 0.0])).unwrap()),
+            ),
+            ("a beam section's orientation", true, Box::new(move |m| m.replace_section("B", section(rect, [0.0, 0.0, 1.0])).unwrap())),
+            ("a beam section's set", true, Box::new(|m| m.replace_set("beams", Set { elements: vec![1], ..Default::default() }).unwrap())),
+        ];
+        for (what, shown, change) in &changes {
+            let mut m = base.clone();
+            change(&mut m);
+            let (k, d) = picture(&m, &none, &none);
+            assert_ne!(k, key, "{what}: the key holds");
+            assert_eq!(d != drawn, *shown, "{what}");
+            assert_eq!(d, DisplayMesh::from_model(&m), "{what}");
+        }
+        // The view's own inputs.
+        let two: std::collections::BTreeSet<u32> = [2].into_iter().collect();
+        for (what, hidden, wire) in [("hidden", &two, &none), ("wire", &none, &two)] {
+            let (k, d) = picture(&base, hidden, wire);
+            assert!(k != key && d != drawn, "{what}");
+        }
+        // What the drawing does not read keeps the key.
+        let mut m = base.clone();
+        m.add_material("Alu", Material { elastic: Some(Elastic::Isotropic { young: 7e10, poisson: 0.33 }), ..Default::default() }).unwrap();
+        assert_eq!(picture(&m, &none, &none).0, key);
     }
 
     #[test]

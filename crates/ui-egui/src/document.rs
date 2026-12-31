@@ -95,6 +95,7 @@ impl ModelApp {
             // Caches keyed by the design, revision or step they were built for.
             bodies: _,
             prebuilt: _,
+            drawn: _,
             prepared: _,
             preview_cache: _,
             scene: _,

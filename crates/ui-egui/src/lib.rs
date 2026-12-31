@@ -692,6 +692,11 @@ pub struct ModelApp {
     /// Bumped whenever the model may have changed.
     revision: u64,
     display: (Option<u64>, DisplayMesh),
+    /// The model's elements as last drawn ([`draw`]) and the key of what they were drawn from
+    /// ([`fieldcraft_render::ViewInputs::key`]): kept while the key holds, so an edit the mesh
+    /// does not show (a load, a material, a step) does not draw it again. Any input that differs
+    /// draws it again.
+    drawn: Option<(u64, DisplayMesh)>,
     /// The analysis setup's symbols, built with the display data.
     glyphs: Glyphs,
     /// The results plot and what it was built for.
@@ -952,6 +957,7 @@ impl ModelApp {
             capturer: Ok(None),
             revision: 0,
             display: (None, DisplayMesh::default()),
+            drawn: None,
             glyphs: Glyphs::default(),
             plot: (None, None),
             probe: None,
@@ -1970,8 +1976,11 @@ impl ModelApp {
         if self.display.0 != Some(self.revision) {
             let prebuilt = self.prebuilt.take().filter(|p| p.revision == self.session.revision());
             let (mut d, prebodies) = match prebuilt {
-                Some(p) => (p.model, p.bodies),
-                None => (draw(&self.session), None),
+                Some(p) => {
+                    self.drawn = Some((p.key, p.model.clone()));
+                    (p.model, p.bodies)
+                }
+                None => (self.draw_model(), None),
             };
             let design = self.session.design.clone();
             if !same_design(&design, &self.bodies.0) {
@@ -2012,6 +2021,21 @@ impl ModelApp {
             }
         }
         &self.display.1
+    }
+
+    /// The model's elements as drawn ([`draw`]): the last drawing when what it was drawn from
+    /// is the same ([`fieldcraft_render::ViewInputs::key`]), else drawn again and kept.
+    #[allow(clippy::disallowed_methods, reason = "in the window after a change made there, and only when what the mesh is drawn from changed")]
+    fn draw_model(&mut self) -> DisplayMesh {
+        let (hidden, wire) = (self.session.hidden_elements(), self.session.wire_elements());
+        let inputs = fieldcraft_render::ViewInputs::of(&self.session.model, &hidden, &wire);
+        let key = inputs.key();
+        if let Some((_, d)) = self.drawn.as_ref().filter(|(k, _)| *k == key) {
+            return d.clone();
+        }
+        let d = DisplayMesh::from_view(&inputs);
+        self.drawn = Some((key, d.clone()));
+        d
     }
 
     /// Definitions whose symbols are a sample (`Clamp: 400 of 12000 nodes`), as drawn last.
@@ -4838,8 +4862,9 @@ fn edge_lengths(body: &fieldcraft_geometry::Shape, names: &[String]) -> Vec<f64>
 pub struct Prebuilt {
     /// The session revision it was built for.
     revision: u64,
-    /// The model's elements as drawn ([`draw`]).
+    /// The model's elements as drawn ([`draw`]), and the key of what they were drawn from.
     model: DisplayMesh,
+    key: u64,
     /// The design's bodies tessellated and why the others cannot be drawn; `None` when the
     /// window has drawn this design already.
     bodies: Option<(BodyMeshes, Vec<String>)>,
@@ -4850,14 +4875,18 @@ impl Prebuilt {
     /// is `drawn`, the one the window draws.
     pub fn of(session: &Session, drawn: &Option<Arc<fieldcraft_geometry::Design>>) -> Prebuilt {
         let bodies = (!same_design(&session.design, drawn)).then(|| session.design.as_deref().map(tessellate).unwrap_or_default());
-        Prebuilt { revision: session.revision(), model: draw(session), bodies }
+        let (key, model) = draw(session);
+        Prebuilt { revision: session.revision(), model, key, bodies }
     }
 }
 
-/// The model's elements as drawn, without the hidden bodies', the wireframe bodies' as edges.
-#[allow(clippy::disallowed_methods, reason = "on a job's worker (`Prebuilt`), or in the window after a change made there")]
-fn draw(session: &Session) -> DisplayMesh {
-    DisplayMesh::from_model_view(&session.model, &session.hidden_elements(), &session.wire_elements())
+/// The model's elements as drawn, without the hidden bodies', the wireframe bodies' as edges,
+/// and the key of what they were drawn from ([`fieldcraft_render::ViewInputs::key`]).
+#[allow(clippy::disallowed_methods, reason = "on a job's worker (`Prebuilt`)")]
+fn draw(session: &Session) -> (u64, DisplayMesh) {
+    let (hidden, wire) = (session.hidden_elements(), session.wire_elements());
+    let inputs = fieldcraft_render::ViewInputs::of(&session.model, &hidden, &wire);
+    (inputs.key(), DisplayMesh::from_view(&inputs))
 }
 
 /// Seconds a screenshot waits for a presented frame.
@@ -6436,6 +6465,38 @@ mod tests {
         assert_eq!(entry(&app, "model.material.plasticity")["enabled"], true);
         assert!(app.unavailable("solve.run").is_none());
         assert_eq!(entry(&app, "results.contour")["unavailable"]["reason"], "Needs a solved step — Steps › Solve");
+    }
+
+    /// The model's drawing is kept across an edit the mesh does not show and drawn again after
+    /// one it does (a node moved), each time the drawing the model and view now give; every
+    /// input the drawing reads is changed one by one in `fieldcraft_render`'s
+    /// `the_view_key_follows_every_input`.
+    #[test]
+    #[allow(clippy::disallowed_methods, reason = "the drawing the window must show, to compare with")]
+    fn the_drawing_is_kept_until_what_it_shows_changes() {
+        let mut app = ModelApp::new(Session::default());
+        app.run_script(&fieldcraft_engine::sample::script()).unwrap();
+        let fresh = |app: &ModelApp| DisplayMesh::from_model_view(&app.session.model, &app.session.hidden_elements(), &app.session.wire_elements());
+        let first = app.display().clone();
+        let key = app.drawn.as_ref().map(|(k, _)| *k).unwrap();
+        // A set is no part of the drawing: the same key, the same mesh.
+        let element = *app.session.model.elements().keys().next().unwrap();
+        app.run("model.set.create", json!({"name": "probe", "elements": [element]})).unwrap();
+        app.display();
+        assert_eq!(app.drawn.as_ref().map(|(k, _)| *k), Some(key));
+        assert_eq!(app.display().tris, first.tris);
+        // A node moved: drawn again, as the model now is.
+        let node = *app.session.model.nodes().keys().next().unwrap();
+        app.run("mesh.node.move", json!({"nodes": [node], "by": [0.0, 0.0, 0.001], "guard": "none", "on_geometry": false})).unwrap();
+        let moved = fresh(&app);
+        assert_ne!(moved.nodes, first.nodes);
+        assert_eq!(app.display().nodes, moved.nodes);
+        assert_ne!(app.drawn.as_ref().map(|(k, _)| *k), Some(key));
+        // And kept again after it, until the next change the drawing shows.
+        let moved_key = app.drawn.as_ref().map(|(k, _)| *k);
+        app.run("model.set.create", json!({"name": "probe2", "nodes": [node]})).unwrap();
+        assert_eq!(app.display().nodes, moved.nodes);
+        assert_eq!(app.drawn.as_ref().map(|(k, _)| *k), moved_key);
     }
 
     #[test]

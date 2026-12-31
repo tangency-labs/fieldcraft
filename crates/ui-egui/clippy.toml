@@ -16,6 +16,7 @@ disallowed-methods = [
     { path = "fieldcraft_geometry::Shape::tessellate_pieces", reason = "tessellating a body can take seconds: let the job that opens the design build it (`Prebuilt`)" },
     { path = "fieldcraft_render::DisplayMesh::from_model", reason = "drawing a large model takes long: let the job that brings it build it (`Prebuilt`)" },
     { path = "fieldcraft_render::DisplayMesh::from_model_hiding", reason = "drawing a large model takes long: let the job that brings it build it (`Prebuilt`)" },
+    { path = "fieldcraft_render::DisplayMesh::from_view", reason = "drawing a large model takes long: let the job that brings it build it (`Prebuilt`), or keep the last drawing while its key holds (`ModelApp::draw_model`)" },
     { path = "std::thread::sleep", reason = "the window thread never sleeps" },
     { path = "std::sync::mpsc::channel", reason = "the window receives on an `inbox::Inbox` (`inbox::channel`), which can only be polled" },
     { path = "std::sync::mpsc::sync_channel", reason = "the window receives on an `inbox::Inbox` (`inbox::channel`), which can only be polled" },
