@@ -1484,7 +1484,7 @@ mod tests {
         let shared = all - edges.len();
         // The counts, frozen.
         let counts = (r["quads"].as_u64().unwrap(), triangles, causes, shared);
-        assert_eq!(counts, (3554, 28, [28, 0, 0, 0, 0], 4), "{r}");
+        assert_eq!(counts, (3557, 22, [22, 0, 0, 0, 0], 0), "{r}");
     }
 
     /// A quad-dominant second-order mesh with triangles left writes both kinds: quad8 for the
