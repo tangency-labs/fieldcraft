@@ -15,7 +15,7 @@ use serde::Serialize;
 use fieldcraft_parallel as parallel;
 
 use crate::cholesky::{Factor, FactorError, UpperColumns};
-use crate::constraints::{Budget, Reduction, connector_rows, coupling_rows, support_rows, symmetry_rows};
+use crate::constraints::{Budget, Equations, Reduction, connector_rows, coupling_rows, support_rows, symmetry_rows};
 use crate::cyclic::Sector;
 use crate::eigen::{Operator, Wanted, lanczos};
 use crate::ldlt::{Kind, Symmetric};
@@ -624,26 +624,90 @@ pub(crate) fn budget(limits: &Limits, mesh: &Mesh, graph: &NodeGraph, matrices: 
 /// A model that is one sector of a cyclic part ([`fieldcraft_model::CyclicSymmetry`]) is solved as
 /// the whole part, in static steps only (`crate::cyclic`).
 pub fn solve_static(model: &Model, step: Option<&str>, limits: &Limits) -> Result<StaticResult> {
+    solve_static_with(model, step, limits, &mut StaticShared::default())
+}
+
+/// What the linear static steps of one model have in common, kept from one solve to the next
+/// ([`solve_static_with`]): the resolved model, its mesh and assembled stiffness, and the factor
+/// of the last step's equations. The factor is large; drop this when no such step follows.
+#[derive(Default)]
+pub struct StaticShared {
+    /// The caps it was made under.
+    limits: Option<Limits>,
+    resolved: Option<Resolved>,
+    mesh: Option<Mesh>,
+    matrices: Matrices,
+}
+
+impl StaticShared {
+    /// The factorizations done so far: one for steps in a row that hold the same degrees of
+    /// freedom.
+    pub fn factorizations(&self) -> usize {
+        self.matrices.factorizations
+    }
+}
+
+/// The matrices of a mesh's static steps.
+#[derive(Default)]
+pub(crate) struct Matrices {
+    /// The stiffness over every degree of freedom, which no step changes.
+    k: Option<Csr>,
+    /// The factor of the reduced stiffness, with the equations it was reduced to.
+    factor: Option<(Equations, Factor)>,
+    factorizations: usize,
+}
+
+/// What `slot` holds, made first when it is empty.
+fn kept<T>(slot: &mut Option<T>, make: impl FnOnce() -> Result<T>) -> Result<&T> {
+    if slot.is_none() {
+        *slot = Some(make()?);
+    }
+    slot.as_ref().ok_or_else(|| Error::Internal("a value just made is missing".into()))
+}
+
+/// [`solve_static`], several load vectors on one factorized stiffness (Cook, Malkus, Plesha &
+/// Witt, *Concepts and Applications of Finite Element Analysis*, 4th ed., Wiley, 2002): the steps
+/// solved in turn with one `shared` assemble the stiffness once, and factorize it again only when
+/// a step's equations are not those of the step before (it holds other degrees of freedom). The
+/// factor depends on nothing else, so every result is that of [`solve_static`] bit for bit;
+/// the prescribed values, loads and temperatures may differ from step to step.
+///
+/// `shared` belongs to one model: start a new one when the model changes.
+pub fn solve_static_with(model: &Model, step: Option<&str>, limits: &Limits, shared: &mut StaticShared) -> Result<StaticResult> {
     // A job cancelled before it starts stops here, before any setup work.
     fieldcraft_model::progress::check()?;
-    let resolved = model.resolve_sector()?;
+    if shared.limits != Some(*limits) {
+        *shared = StaticShared { limits: Some(*limits), ..StaticShared::default() };
+    }
+    let resolved = kept(&mut shared.resolved, || Ok(model.resolve_sector()?))?;
     let step = model.select_step(
         step,
         |p| matches!(p, Procedure::Static {} | Procedure::CoupledTemperatureDisplacement {}),
         "static or coupled temperature–displacement",
     )?;
     crate::system::refuse_contact_in_step(model, step, "linear static")?;
-    let mesh = Mesh::new(model, &resolved, limits.max_dofs)?;
-    let sector = Sector::new(model, &resolved, &mesh, step)?;
-    static_on(&Setup { model, resolved: &resolved, mesh: &mesh, step, sector: sector.as_ref() }, limits)
+    let mesh = kept(&mut shared.mesh, || Mesh::new(model, resolved, limits.max_dofs))?;
+    let sector = Sector::new(model, resolved, mesh, step)?;
+    static_on(&Setup { model, resolved, mesh, step, sector: sector.as_ref() }, limits, &mut shared.matrices)
 }
 
 /// Static equilibrium on an already validated step and mesh, also used for a buckling preload.
-pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResult> {
+/// `matrices` are the mesh's, empty for the first step on it.
+pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits, matrices: &mut Matrices) -> Result<StaticResult> {
     fieldcraft_model::progress::check()?;
     let (model, resolved, mesh, step, sector) = (setup.model, setup.resolved, setup.mesh, setup.step, setup.sector);
     let mut warnings: Vec<String> = resolved.warnings.iter().map(ToString::to_string).chain(mesh.warnings.iter().cloned()).collect();
     warnings.extend(inelastic_warnings(model));
+    // The reduction does not depend on the temperatures. A factor of other equations is freed before
+    // the heat solve builds its own, so the two are never held at once.
+    let graph = pattern(mesh);
+    ignored_dashpots(mesh, &mut warnings);
+    let red = reduction(setup, true, &graph, budget(limits, mesh, &graph, 1), &mut warnings)?;
+    let equations = red.equations();
+    // A factor of other equations is freed before the next one is made.
+    if matrices.factor.as_ref().is_some_and(|(of, _)| *of != equations) {
+        matrices.factor = None;
+    }
     // The temperature field: the coupled step's own heat solution, or the step's temperature
     // loads.
     let mut table_ranges = Vec::new();
@@ -662,22 +726,23 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
     if field.is_some() && !mesh.structural.is_empty() {
         warnings.push("shells and beams take no thermal strain yet; the temperatures strain the solid, 2D and truss elements only".into());
     }
-    let graph = pattern(mesh);
-    ignored_dashpots(mesh, &mut warnings);
-    let red = reduction(setup, true, &graph, budget(limits, mesh, &graph, 1), &mut warnings)?;
     let mut f = loads(model, resolved, mesh, step, &red.active)?;
     if let Some(field) = &field {
         add_thermal_loads(&mut f, mesh, field, &initial.temperature)?;
     }
     initial.add_stress_loads(&mut f, mesh)?;
-    let k = assemble(mesh, &graph, None)?.k;
+    let k = kept(&mut matrices.k, || Ok(assemble(mesh, &graph, None)?.k))?;
     if red.neq() == 0 {
         return Err(Error::Invalid("every degree of freedom is prescribed; there is nothing to solve".into()));
     }
-    let [kff] = red.reduce([&k])?;
-    let chol = factor_raw(&kff, limits).map_err(|e| factor_error(e, mesh, &red))?;
-    drop(kff);
-    let mut q = red.rhs(&f, &k);
+    let factorizations = &mut matrices.factorizations;
+    let (_, chol) = kept(&mut matrices.factor, || {
+        let [kff] = red.reduce([k])?;
+        let chol = factor_raw(&kff, limits).map_err(|e| factor_error(e, mesh, &red))?;
+        *factorizations += 1;
+        Ok((equations, chol))
+    })?;
+    let mut q = red.rhs(&f, k);
     chol.solve(&mut q)?;
     let u = red.expand(&q, true);
     if u.iter().any(|x| !x.is_finite()) {
@@ -685,8 +750,8 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
     }
     let (displacement, rotation, point_motion) = split(&u, mesh);
     let reactions = match sector {
-        None => red.reactions(&k, &u, &f),
-        Some(sector) => sector.reactions(mesh, &red, &k, &u, &f),
+        None => red.reactions(k, &u, &f),
+        Some(sector) => sector.reactions(mesh, &red, k, &u, &f),
     };
     let (reaction, reaction_moment, point_reaction) = split(&reactions, mesh);
     let (mut applied_total, mut reaction_total) = ([0.0; 3], [0.0; 3]);
@@ -1166,7 +1231,7 @@ mod tests {
         let resolved = model.resolve()?;
         let step = model.select_step(Some("Buckle"), |p| matches!(p, Procedure::Buckle { .. }), "buckling")?;
         let mesh = Mesh::new(model, &resolved, limits.max_dofs)?;
-        static_on(&Setup { model, resolved: &resolved, mesh: &mesh, step, sector: None }, limits)
+        static_on(&Setup { model, resolved: &resolved, mesh: &mesh, step, sector: None }, limits, &mut Matrices::default())
     }
 
     fn static_reference(model: &Model) -> StaticResult {

@@ -39,7 +39,8 @@ use fieldcraft_model::{Model, Procedure};
 use serde::Serialize;
 
 use crate::analysis::{
-    BLOCK, Mode, Setup, Stats, TOLERANCE, assemble, budget, factor_error, factor_symmetric, lanczos_basis, pattern, reduction, split, static_on,
+    BLOCK, Matrices, Mode, Setup, Stats, TOLERANCE, assemble, budget, factor_error, factor_symmetric, lanczos_basis, pattern, reduction, split,
+    static_on,
 };
 use crate::eigen::{Operator, Wanted, lanczos};
 use crate::ldlt::{Kind, Symmetric};
@@ -163,7 +164,7 @@ pub fn solve_buckle(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
     }
     // The preload: the step solved as a linear static step.
     let setup = Setup { model, resolved: &resolved, mesh: &mesh, step, sector: None };
-    let preload = static_on(&setup, limits)?;
+    let preload = static_on(&setup, limits, &mut Matrices::default())?;
     let mut warnings: Vec<String> = preload.warnings.clone();
     let stresses: BTreeMap<u32, Vec<[f64; 6]>> = preload.elements.iter().map(|e| (e.label, e.points.iter().map(|p| p.stress).collect())).collect();
 

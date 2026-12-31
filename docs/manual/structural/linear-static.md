@@ -262,6 +262,16 @@ arbitrary, are refused.
 Every step is bounded: the work is fixed by the model size, and the only caps are `max_dofs` and
 `max_factor_entries`.
 
+### Several steps on one factor
+
+`solve.run` solves linear static steps that follow each other on one stiffness: it is assembled
+once, and factored again only when a step holds other degrees of freedom than the step before
+(Cook et al. 2002: several load vectors on one factored matrix). Loads, temperatures and the
+values of prescribed displacements may differ. K_ff depends only on K and T_f, so a step whose
+T_f equals the last one's, coefficient bits included, has the same factor, and each result is
+that of `solve.static` on the step alone, bit for bit. The factor is freed before a step of
+another kind, so give the steps that share supports next to each other.
+
 ## Output
 
 The reply (in the display units):
@@ -370,6 +380,7 @@ probe at the foot's end lies within 0.13 % of the fine tet10 solution.
 | Uniform tension through a distributing coupling on the end face | theory | displacement and stress < 10⁻⁴ % | 10⁻⁸ rel. | `tension-coupling` |
 | Inclined symmetry plane against the axis-aligned image and the whole part | theory (frame indifference) | displacements < 10⁻⁹, stresses < 10⁻⁸; balance < 10⁻⁸ | as stated | `crates/solver/tests/inclined_symmetry.rs` |
 | Filleted bracket, peak fillet stress (mesh-converged reference) | theory (convergence study) | within 3 % (fine), 5 % (coarse); reaction exact | 3 %, 5 % | `filleted-bracket-fillet-stress`, `-coarse` |
+| Six steps solved in turn, three factors, against six separate solves; 1, 2 and 7 threads | determinism | bit for bit | exact | `steps_on_one_factor_give_the_bits_of_separate_solves` |
 | A buckling preload equals the static solution, 1 and 3 threads | determinism | bit for bit | exact | `buckling_preloads_match_static_with_loads_motion_and_temperature` |
 | Field transfer of uniform and linear fields, tet4, tet10, wedge6, pyramid5, hex8, hex20 | theory | < 10⁻¹² | exact | `crates/fem/src/transfer.rs` tests |
 | Initial stress held by the supports; linear residual stress and linear initial temperature released in a free beam (w″ = 2 s / (E H), w″ = α g) | theory (Timoshenko & Goodier §150) | < 10⁻⁸ | 10⁻⁸ | `crates/solver/tests/initial.rs`, `initial-temperature-beam`, `initial-stress-beam` |
@@ -405,8 +416,8 @@ probe at the foot's end lies within 0.13 % of the fine tet10 solution.
 
 | File | Contents |
 |---|---|
-| `crates/engine/src/cmd/solve.rs` | `STATIC` spec, `run_static`, `limits`, `FACTOR_ENTRY_CEILING`, `factor_ceiling`, `solve.probe` |
-| `crates/solver/src/analysis.rs` | `solve_static`, `static_on`, `assemble`, `pattern`, `reduction`, `factor_error`, `StaticResult` |
+| `crates/engine/src/cmd/solve.rs` | `STATIC` spec, `run_static`, `run_all`, `limits`, `FACTOR_ENTRY_CEILING`, `factor_ceiling`, `solve.probe` |
+| `crates/solver/src/analysis.rs` | `solve_static`, `solve_static_with`, `StaticShared`, `static_on`, `assemble`, `pattern`, `reduction`, `factor_error`, `StaticResult` |
 | `crates/solver/src/system.rs` | `Mesh::new`, `loads`, `prescribed`, `temperature_loads`, `add_thermal_loads`, `inelastic_warnings`, `BALANCE_TOLERANCE` |
 | `crates/solver/src/constraints.rs` | `Reduction`, `coupling_rows`, `symmetry_rows` |
 | `crates/solver/src/cyclic.rs` | a sector's cut ties, axis nodes, refusals, stresses and reactions at the cuts |

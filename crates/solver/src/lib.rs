@@ -59,8 +59,8 @@ mod tem;
 pub mod tie;
 
 pub use analysis::{
-    ElementStress, FrequencyOptions, FrequencyResult, Location, MassKind, Mode, PointResult, StaticResult, Stats, StepResult, solve_frequency,
-    solve_static,
+    ElementStress, FrequencyOptions, FrequencyResult, Location, MassKind, Mode, PointResult, StaticResult, StaticShared, Stats, StepResult,
+    solve_frequency, solve_static, solve_static_with,
 };
 pub use buckle::{Buckling, BucklingResult, solve_buckle};
 pub use cavity::{CavityMode, CavityResult, solve_cavity};

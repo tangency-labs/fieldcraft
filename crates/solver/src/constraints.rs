@@ -771,6 +771,19 @@ impl Dropped {
     }
 }
 
+/// The equations a step solves: T_f, with the bits of its coefficients, and the path
+/// [`Reduction::reduce`] takes. Two steps with equal ones have the same matrix T_fᵀ K T_f for the
+/// same K; their prescribed values and loads may differ.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Equations {
+    dofs: usize,
+    eq_dof: Vec<usize>,
+    ptr: Vec<usize>,
+    idx: Vec<usize>,
+    coefficients: Vec<u64>,
+    general: bool,
+}
+
 /// The map from the free equations and prescribed values to every degree of freedom.
 #[derive(Debug, Clone)]
 pub struct Reduction {
@@ -1628,6 +1641,19 @@ impl Reduction {
             transfer,
             budget,
         })
+    }
+
+    /// What [`Reduction::reduce`] reads of this reduction, to tell whether another one reduces
+    /// the same matrix to the same bits.
+    pub(crate) fn equations(&self) -> Equations {
+        Equations {
+            dofs: self.dof_to_eq.len(),
+            eq_dof: self.eq_dof.clone(),
+            ptr: self.free.ptr.clone(),
+            idx: self.free.idx.clone(),
+            coefficients: self.free.val.iter().map(|v| v.to_bits()).collect(),
+            general: self.has_dependents || self.kinematic.is_some(),
+        }
     }
 
     /// Free equations.
