@@ -656,7 +656,15 @@ impl Field {
         if self == Field::SafetyFactor && matches!(r.kind(), Kind::Static(s) if s.nonlinear.is_some()) {
             return "Factor of safety (von Mises, initial yield)".into();
         }
-        with_unit(self.label(), self.unit(r, display).as_deref())
+        with_unit(&self.label_in(r), self.unit(r, display).as_deref())
+    }
+
+    /// [`Field::label`], and what it leaves open in `r`: a harmonic step's displacement is that of one
+    /// moment, when the load at phase 0 is largest, and near resonance a small part of the amplitude.
+    pub fn label_in(self, r: &StepResult) -> String {
+        let moment = matches!(r.kind(), Kind::Harmonic(_))
+            && matches!(self, Field::Displacement | Field::DisplacementX | Field::DisplacementY | Field::DisplacementZ);
+        if moment { format!("{} at phase 0, not the amplitude", self.label()) } else { self.label().into() }
     }
 
     /// A value of this field over `r`, stored in SI, as `display` shows it (a mode shape
@@ -1184,6 +1192,14 @@ pub(crate) fn has_nodal_stress(r: &StaticResult) -> bool {
     !r.stress.is_empty() && !(r.elements.is_empty() && r.shells.is_empty())
 }
 
+/// What a contour of a stress, a factor of safety or a fatigue field says of the beams, whose stress no node has: how
+/// many there are. `None` for another field, and without beams.
+pub fn beams_left_out(r: &StepResult, field: Field) -> Option<String> {
+    let Kind::Static(r) = r.kind() else { return None };
+    let count = Some(r.beams.len()).filter(|n| *n > 0 && (field.is_stress() || field == Field::SafetyFactor || field.is_fatigue()))?;
+    Some(if count == 1 { "1 beam is not included".into() } else { format!("{count} beams are not included") })
+}
+
 /// The nodes (positions in the order of a result on a mesh) no element with a stress reaches, only beams or
 /// springs: the zero saved there is no value. The elements are the model's as it is now: a node
 /// whose saved stress is not zero had an element with stress when it was solved, whatever was
@@ -1611,7 +1627,10 @@ impl Session {
                         json!({"node": node, "value": value})
                     };
                     let ends = extrema.map(|(lo, hi)| json!({"min": endpoint(lo), "max": endpoint(hi)}));
-                    out["contour"] = json!({"field": f, "label": if f == Field::SafetyFactor { f.title(r, display) } else { f.label().into() }, "unit": f.unit(r, display), "range": ends});
+                    out["contour"] = json!({"field": f, "label": if f == Field::SafetyFactor { f.title(r, display) } else { f.label_in(r) }, "unit": f.unit(r, display), "range": ends});
+                    if let Some(left_out) = beams_left_out(r, f) {
+                        out["contour"]["left_out"] = json!(left_out);
+                    }
                     if let Kind::FluidFv(fv) = r.kind()
                         && let Some((multiple, bound)) = saved_vorticity(&self.model, fv)
                         && f == Field::Vorticity
