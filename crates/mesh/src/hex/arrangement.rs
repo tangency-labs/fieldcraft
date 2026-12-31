@@ -10,7 +10,7 @@
 //! use the exact `orient2d` predicate on the merged coordinates; the merge itself is a tolerance
 //! (the projected copies of one point differ by rounding).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::predicates::{Point2, Sign, orient2d, snap_to_domain};
 use crate::{Error, Result};
@@ -175,10 +175,9 @@ pub(crate) fn build(vertices: &[Q], polylines: &[(Vec<Q>, usize)], tol: f64, coi
             *x = true;
         }
     }
-    // Polylines as point ids, dropping repeats; then coincident duplicates.
-    let mut lines: Vec<(Vec<usize>, Vec<usize>)> = Vec::new();
-    let mut by_ends: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
-    for (pl, tag) in polylines {
+    // Polylines as point ids, dropping repeats, each with its tag and the input it came from.
+    let mut chains: Vec<(Vec<usize>, usize, usize)> = Vec::with_capacity(polylines.len());
+    for (source, (pl, tag)) in polylines.iter().enumerate() {
         let mut ids: Vec<usize> = Vec::with_capacity(pl.len());
         for &p in pl {
             let id = snap.add(p)?;
@@ -186,35 +185,50 @@ pub(crate) fn build(vertices: &[Q], polylines: &[(Vec<Q>, usize)], tol: f64, coi
                 ids.push(id);
             }
         }
-        if ids.len() < 2 {
-            continue;
+        if ids.len() >= 2 {
+            chains.push((ids, *tag, source));
         }
+    }
+    // Each polyline is cut at the curve ends that lie on it within `coincide`, so that a wall's
+    // outline from a level where a curve ends part way along it (a keyway's corner on a shaft's
+    // circle) has the same pieces as the outline from a level where it does not.
+    let ends: Vec<usize> = is_end.iter().enumerate().filter_map(|(i, &e)| e.then_some(i)).collect();
+    if coincide > tol && !ends.is_empty() {
+        chains = cut_at_ends(chains, &ends, &is_end, &snap.points, tol, coincide)?;
+    }
+    // Then coincident duplicates: copies from different inputs. Two pieces of one input (a thin
+    // outline cut at both its ends) are not copies of each other, however close they lie.
+    let mut lines: Vec<(Vec<usize>, Vec<usize>, BTreeSet<usize>)> = Vec::new();
+    let mut by_ends: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+    for (ids, tag, source) in &chains {
         let (a, b) = (ids.first().copied().unwrap_or(0), ids.last().copied().unwrap_or(0));
         let key = (a.min(b), a.max(b));
         let pts = &snap.points;
         let at = |i: usize| pts.get(i).copied().unwrap_or([0.0; 2]);
         let near = |p: Q, other: &[usize]| other.windows(2).any(|w| seg_dist2(p, at(w[0]), at(w[1])).0 <= coincide * coincide);
         let same = by_ends.get(&key).and_then(|cands| {
-            cands
-                .iter()
-                .copied()
-                .find(|&k| lines.get(k).is_some_and(|(other, _)| ids.iter().all(|&i| near(at(i), other)) && other.iter().all(|&i| near(at(i), &ids))))
+            cands.iter().copied().find(|&k| {
+                lines.get(k).is_some_and(|(other, _, sources)| {
+                    !sources.contains(source) && ids.iter().all(|&i| near(at(i), other)) && other.iter().all(|&i| near(at(i), ids))
+                })
+            })
         });
         match same {
             Some(k) => {
                 if let Some(l) = lines.get_mut(k) {
                     l.1.push(*tag);
+                    l.2.insert(*source);
                 }
             }
             None => {
                 by_ends.entry(key).or_default().push(lines.len());
-                lines.push((ids, vec![*tag]));
+                lines.push((ids.clone(), vec![*tag], BTreeSet::from([*source])));
             }
         }
     }
     // Segments, unique by end points.
     let mut segs: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
-    for (ids, tags) in &lines {
+    for (ids, tags, _) in &lines {
         for w in ids.windows(2) {
             let key = (w[0].min(w[1]), w[0].max(w[1]));
             segs.entry(key).or_default().extend(tags);
@@ -311,6 +325,170 @@ pub(crate) fn build(vertices: &[Q], polylines: &[(Vec<Q>, usize)], tol: f64, coi
         tags.dedup();
     }
     faces(snap.points, is_end, segs)
+}
+
+/// The turn above which a chain's vertex is a corner of the outline, not a point of a curve's
+/// polygon: the chords of a curve tessellated within any sane chordal tolerance turn by far less.
+const CURVE_TURN: f64 = std::f64::consts::FRAC_PI_4;
+
+/// Cut each chain at the curve ends (`ends`, point ids) that lie on it as a curve's end lies on
+/// another copy of that curve: within the bulge the chain's own polygon allows there, so a point
+/// on the true curve that its chords cut across (a keyway's corner on a shaft's circle, #2072),
+/// and never past `coincide`. A chain of straight segments has no bulge, so only an end within
+/// `tol` cuts it, as the splitting that follows would anyway: a gap between two outlines that
+/// are not one curve stays. The end is put into the chain where it lies, a neighbouring point of
+/// the chain within `coincide` of it gives way to it, and the chain is split there, as it is at
+/// a curve end it already passes through. A closed chain is a loop: its pieces run from cut to
+/// cut whichever point it started at. Ends within `coincide` of an open chain's own first or
+/// last point are left alone (two curve ends that close are not this chain's business).
+fn cut_at_ends(
+    chains: Vec<(Vec<usize>, usize, usize)>,
+    ends: &[usize],
+    is_end: &[bool],
+    pts: &[Q],
+    tol: f64,
+    coincide: f64,
+) -> Result<Vec<(Vec<usize>, usize, usize)>> {
+    let at = |i: usize| pts.get(i).copied().unwrap_or([0.0; 2]);
+    // Cells at the segments' mean length, so a short segment looks at the ends near it only; a
+    // segment whose box covers too many cells (a long one among many short) scans the ends
+    // instead, which are no more than the curves' ends.
+    let (mut total, mut count) = (0.0, 0usize);
+    for (ids, _, _) in &chains {
+        for w in ids.windows(2) {
+            total += d2(at(w[0]), at(w[1])).sqrt();
+            count += 1;
+        }
+    }
+    let cell = (total / count.max(1) as f64).max(coincide * 16.0).max(tol * 16.0);
+    let mut grid = BoxGrid { cell, cells: HashMap::new() };
+    for &e in ends {
+        grid.insert(e, at(e), at(e))?;
+    }
+    let c2 = coincide * coincide;
+    let mut out = Vec::with_capacity(chains.len());
+    for (ids, tag, source) in chains {
+        let n = ids.len();
+        let closed = n > 3 && ids.first() == ids.last();
+        let (first, last) = (ids.first().copied().unwrap_or(0), ids.last().copied().unwrap_or(0));
+        let near_own_end = |e: usize| !closed && (d2(at(e), at(first)) <= c2 || d2(at(e), at(last)) <= c2);
+        // The turn of the chain at its point `k` (0 at an open chain's ends and at a corner).
+        let turn = |k: usize| -> f64 {
+            let prev = if k > 0 {
+                ids.get(k - 1)
+            } else if closed {
+                ids.get(n - 2)
+            } else {
+                None
+            };
+            let next = if k + 1 < n {
+                ids.get(k + 1)
+            } else if closed {
+                ids.get(1)
+            } else {
+                None
+            };
+            let (Some(&p), Some(&q), Some(&v)) = (prev, next, ids.get(k)) else { return 0.0 };
+            let (u, w) = ([at(v)[0] - at(p)[0], at(v)[1] - at(p)[1]], [at(q)[0] - at(v)[0], at(q)[1] - at(v)[1]]);
+            let (lu, lw) = ((u[0] * u[0] + u[1] * u[1]).sqrt(), (w[0] * w[0] + w[1] * w[1]).sqrt());
+            if !(lu > 0.0 && lw > 0.0) {
+                return 0.0;
+            }
+            // From the cross and dot products: exactly 0 on a straight run (acos near 1 is not).
+            let a = libm::atan2((u[0] * w[1] - u[1] * w[0]).abs(), u[0] * w[0] + u[1] * w[1]);
+            if a < CURVE_TURN { a } else { 0.0 }
+        };
+        // The chain with the ends put in, as (point, is a cut); `put` holds the ends put in.
+        let mut with: Vec<(usize, bool)> = Vec::with_capacity(n);
+        let mut put: Vec<usize> = Vec::new();
+        // What `with` and `put` hold, so membership is not a scan of them.
+        let (mut in_with, mut in_put) = (BTreeSet::new(), BTreeSet::new());
+        let mut changed = false;
+        for (k, w) in ids.windows(2).enumerate() {
+            let (a, b) = (w[0], w[1]);
+            if k == 0 {
+                with.push((a, false));
+                in_with.insert(a);
+            }
+            // A circle's chord of length L between vertices turning by φ bulges L φ / 8 from
+            // the arc; twice that, for unequal neighbours, and never past `coincide`.
+            let length = d2(at(a), at(b)).sqrt();
+            let bulge = (tol + 0.25 * length * turn(k).max(turn(k + 1))).min(coincide);
+            let (lo, hi) = bbox(at(a), at(b), bulge);
+            let mut on: Vec<(f64, usize)> = Vec::new();
+            let near: Vec<usize> = match grid.query(lo, hi) {
+                Ok(near) => near,
+                Err(_) => ends.iter().copied().filter(|&e| (0..2).all(|k| at(e)[k] >= lo[k] && at(e)[k] <= hi[k])).collect(),
+            };
+            for e in near {
+                if e == a || e == b || near_own_end(e) {
+                    continue;
+                }
+                let (dd, t) = seg_dist2(at(e), at(a), at(b));
+                // Only an end whose foot is inside the segment: one past an end of it belongs to
+                // the segment beyond, or to none.
+                if dd <= bulge * bulge && t > 0.0 && t < 1.0 {
+                    on.push((t, e));
+                }
+            }
+            on.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+            for (_, e) in on {
+                if !in_with.insert(e) {
+                    continue;
+                }
+                with.push((e, true));
+                put.push(e);
+                in_put.insert(e);
+                changed = true;
+            }
+            let inner_end = (closed || k + 2 < n) && is_end.get(b).copied().unwrap_or(false);
+            changed |= inner_end;
+            with.push((b, inner_end));
+            in_with.insert(b);
+        }
+        if !changed {
+            out.push((ids, tag, source));
+            continue;
+        }
+        // A loop starts at its first cut, so its pieces do not depend on where it started.
+        if closed && let Some((_, seam_cut)) = with.pop() {
+            if let Some(start) = with.first_mut() {
+                start.1 |= seam_cut;
+            }
+            if let Some(c) = with.iter().position(|x| x.1) {
+                with.rotate_left(c);
+            }
+            if let Some(&start) = with.first() {
+                with.push(start);
+            }
+        }
+        // A point next to an end put in and within `coincide` of it gives way to it (no sliver of
+        // a segment beside the cut); curve ends, and an open chain's own ends, stay.
+        let m = with.len();
+        let keep = |i: usize| -> bool {
+            let Some(&(p, cut)) = with.get(i) else { return false };
+            if cut || i == 0 || i + 1 == m || is_end.get(p).copied().unwrap_or(false) {
+                return true;
+            }
+            let beside = |j: Option<usize>| j.and_then(|j| with.get(j)).is_some_and(|&(e, _)| in_put.contains(&e) && d2(at(e), at(p)) <= c2);
+            !(beside(i.checked_sub(1)) || beside(Some(i + 1)))
+        };
+        let kept: Vec<(usize, bool)> = (0..m).filter(|&i| keep(i)).filter_map(|i| with.get(i).copied()).collect();
+        let mut piece: Vec<usize> = Vec::new();
+        for (p, cut) in kept {
+            if piece.last() != Some(&p) {
+                piece.push(p);
+            }
+            if cut && piece.len() >= 2 {
+                out.push((std::mem::take(&mut piece), tag, source));
+                piece.push(p);
+            }
+        }
+        if piece.len() >= 2 {
+            out.push((piece, tag, source));
+        }
+    }
+    Ok(out)
 }
 
 /// The planar graph's curves and bounded faces.
@@ -615,6 +793,114 @@ mod tests {
         assert_eq!(a.regions.len(), 1);
         assert_eq!(a.curves.len(), 1);
         assert_eq!(a.curves[0].tags, vec![0, 1]);
+    }
+
+    /// A shaft's circle seen from levels with and without a keyway (#2072): the notched outline
+    /// ends at the keyway's corners, which lie on the circle but up to its sagitta off the full
+    /// circle's chords. The full circle is cut at the corners, so the two copies merge: the
+    /// section is the shaft less the keyway and the keyway, with no sliver between the copies.
+    #[test]
+    fn a_curve_end_on_a_coarser_copy_cuts_it() {
+        let r = 15.0_f64;
+        let on = |deg: f64| [r * deg.to_radians().cos(), r * deg.to_radians().sin()];
+        let circle: Vec<Q> = (0..=24).map(|k| on(15.0 * k as f64)).collect();
+        let (a, b) = ((2.5_f64 / r).acos().to_degrees(), 180.0 - (2.5_f64 / r).acos().to_degrees());
+        // The notched outline: from corner a down through 0 degrees round to corner b, then the
+        // keyway's three sides.
+        let mut notched: Vec<Q> = vec![on(a)];
+        notched.extend((1..).map(|k| a - 12.0 * k as f64).take_while(|&d| d > b - 360.0).map(on));
+        notched.extend([on(b), [-2.5, 11.0], [2.5, 11.0], on(a)]);
+        let verts = vec![on(0.0), on(a), on(b), [-2.5, 11.0], [2.5, 11.0]];
+        let polys = vec![(circle, 0), (notched, 1)];
+        let arr = build(&verts, &polys, 1e-9, 0.3).unwrap();
+        let mut areas: Vec<f64> = arr.regions.iter().map(|g| area(&arr, g).abs()).collect();
+        areas.sort_by(f64::total_cmp);
+        assert_eq!(areas.len(), 2, "{areas:?}");
+        // The keyway: the 5 x 3.79 box below the corners and, above it, part of the circular
+        // segment over the corners (0.69, less what the chords cut off).
+        let box_area = 5.0 * ((r * r - 6.25).sqrt() - 11.0);
+        assert!(areas[0] > box_area && areas[0] < box_area + 0.69, "{areas:?}");
+    }
+
+    /// A genuine gap thinner than `coincide` stays: a hole's corner 0.25 above a square's straight
+    /// edge does not cut it (straight chains bulge by nothing), so the hole is still a hole.
+    #[test]
+    fn a_gap_beside_a_straight_edge_stays() {
+        let hole = vec![[4.0, 0.25], [6.0, 0.25], [6.0, 2.25], [4.0, 2.25], [4.0, 0.25]];
+        let verts: Vec<Q> = square(0.0, 0.0, 10.0).into_iter().chain(hole.iter().copied()).collect();
+        let arr = build(&verts, &[(square(0.0, 0.0, 10.0), 0), (hole, 1)], 1e-9, 0.3).unwrap();
+        let mut areas: Vec<f64> = arr.regions.iter().map(|g| area(&arr, g).abs()).collect();
+        areas.sort_by(f64::total_cmp);
+        assert_eq!(areas.len(), 2, "{areas:?}");
+        assert!((areas[0] - 4.0).abs() < 1e-9 && (areas[1] - 96.0).abs() < 1e-9, "{areas:?}");
+    }
+
+    /// A cut takes only the points beside it: an end on one segment leaves a nearby corner of
+    /// another branch of the chain where it is.
+    #[test]
+    fn a_cut_keeps_the_corners_of_other_branches() {
+        let chain = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 3.0], [5.0, 3.0], [5.0, 0.2], [0.0, 0.2], [0.0, 0.0]];
+        let verts = vec![[0.0, 0.0], [5.0, 0.0]];
+        let arr = build(&verts, &[(chain, 0)], 1e-9, 0.3).unwrap();
+        let total: f64 = arr.regions.iter().map(|g| area(&arr, g).abs()).sum();
+        assert!((total - (30.0 - 5.0 * 2.8)).abs() < 1e-9, "{total}");
+    }
+
+    /// Two copies of a closed rim that start at different points give the same pieces: one region.
+    #[test]
+    fn a_closed_rims_pieces_do_not_depend_on_its_start() {
+        let r = 15.0_f64;
+        let on = |deg: f64| [r * deg.to_radians().cos(), r * deg.to_radians().sin()];
+        let mut angles: Vec<f64> = (0..24).map(|k| 15.0 * k as f64).collect();
+        angles.insert(1, 0.5);
+        let starting = |from: usize| -> Vec<Q> {
+            let mut a: Vec<Q> = (0..angles.len()).map(|k| on(angles[(from + k) % angles.len()])).collect();
+            a.push(a[0]);
+            a
+        };
+        let polys = vec![(starting(1), 0), (starting(12), 1)];
+        let arr = build(&[on(0.0)], &polys, 1e-9, 0.3).unwrap();
+        assert_eq!(arr.regions.len(), 1, "{:?}", arr.regions.iter().map(|g| area(&arr, g)).collect::<Vec<_>>());
+    }
+
+    /// A curve end just past a vertex is put in on the segment whose inside it projects to, not
+    /// on the one before it at its clamped end: two identical rims starting at different
+    /// vertices stay one region.
+    #[test]
+    fn an_end_past_a_vertex_goes_on_the_segment_beyond() {
+        let r = 15.0_f64;
+        let on = |deg: f64| [r * deg.to_radians().cos(), r * deg.to_radians().sin()];
+        let rim = |from: f64| -> Vec<Q> { (0..=24).map(|k| on(from + 15.0 * f64::from(k % 24))).collect() };
+        let polys = vec![(rim(15.0), 0), (rim(0.0), 1)];
+        let arr = build(&[on(0.0), on(0.1)], &polys, 1e-9, 0.3).unwrap();
+        assert_eq!(arr.regions.len(), 1, "{:?}", arr.regions.iter().map(|g| area(&arr, g)).collect::<Vec<_>>());
+    }
+
+    /// Many short copies of a rim do not shrink the search for curve ends on a long segment until
+    /// its box covers too many cells: a triangle's long diagonal and twenty copies of a small
+    /// closed rim build.
+    #[test]
+    fn many_copies_of_a_short_rim_leave_a_long_segment_searchable() {
+        let rim: Vec<Q> = (0..=64)
+            .map(|k| {
+                let a = std::f64::consts::TAU * f64::from(k % 64) / 64.0;
+                [100.0 + a.cos(), 800.0 + a.sin()]
+            })
+            .collect();
+        let mut polys = vec![(vec![[0.0, 0.0], [1000.0, 1000.0], [0.0, 1000.0], [0.0, 0.0]], 0)];
+        polys.extend((0..20).map(|k| (rim.clone(), k + 1)));
+        let arr = build(&[[0.0, 0.0], [1000.0, 1000.0], [0.0, 1000.0], rim[0]], &polys, 0.003, 0.012).unwrap();
+        assert_eq!(arr.regions.len(), 2);
+    }
+
+    /// Two pieces of one outline are not copies of each other: a thin closed outline cut at two
+    /// curve ends into pieces with the same ends, a tenth apart, stays a region.
+    #[test]
+    fn pieces_of_one_outline_do_not_merge_with_each_other() {
+        let chain = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 0.1], [0.0, 0.1], [0.0, 0.0]];
+        let arr = build(&[[0.0, 0.0], [10.0, 0.1]], &[(chain, 0)], 1e-9, 0.3).unwrap();
+        assert_eq!(arr.regions.len(), 1);
+        assert!((area(&arr, &arr.regions[0]).abs() - 1.0).abs() < 1e-9);
     }
 
     #[test]
