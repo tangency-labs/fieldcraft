@@ -1200,3 +1200,46 @@ fn a_set_of_labels_from_a_replaced_mesh_is_refused_while_used() {
 fn of_set_is_clean(m: &Model, name: &str) -> bool {
     m.check().iter().all(|d| d.subject != format!("set `{name}`"))
 }
+
+/// A total force on a picked edge is spread by its length, so it acts at the edge's middle whatever the
+/// elements' sizes: along elements 1 and 3 long the nodes take 1/8, 4/8 and 3/8. With a node picked off the
+/// edge every node takes the same, and off a face it takes nothing: both are said.
+#[test]
+fn a_total_force_on_an_edge_is_spread_by_length() {
+    let mut m = Model::default();
+    for (k, [x, y]) in [[0.0, 0.0], [5.0, 0.0], [0.0, 1.0], [5.0, 1.0], [0.0, 4.0], [5.0, 4.0]].into_iter().enumerate() {
+        m.set_node(k as u32 + 1, [x, y, 0.0]).unwrap();
+    }
+    m.set_element(1, ElementKind::Quad4, vec![1, 2, 4, 3]).unwrap();
+    m.set_element(2, ElementKind::Quad4, vec![3, 4, 6, 5]).unwrap();
+    m.add_set("all", Set { elements: vec![1, 2], ..Set::default() }).unwrap();
+    let elastic = Some(Elastic::Isotropic { young: 1.0, poisson: 0.0 });
+    m.add_material("Mat", Material { elastic, ..Material::default() }).unwrap();
+    let kind = SectionKind::Shell { thickness: 0.1, offset: 0.0, points: 5 };
+    let section = Section { set: "all".into(), material: "Mat".into(), kind, formulation: Formulation::default(), reference_point: None };
+    m.add_section("sheet", section).unwrap();
+    m.add_step(Step::new("Load", Procedure::Static {}), None).unwrap();
+    // The line x = 5, then with a node of it picked as well, then with node 1 beside it.
+    let edge = |element: u32| ElementEdge { element, edge: 2 };
+    let shares = |set: Set| {
+        let mut m = m.clone();
+        m.add_set("s", set).unwrap();
+        let load = Load::Force { target: Target::Set("s".into()), vector: [0.0, 0.0, 8.0], distribution: Distribution::Total };
+        m.add_load("push", load).unwrap();
+        m.set_load_active("Load", "push", true).unwrap();
+        let said: Vec<String> = m.check().into_iter().filter(|f| f.subject == "load `push`").map(|f| f.message).collect();
+        let values = m.resolve().unwrap().nodal_loads.remove("push").unwrap();
+        (values.into_iter().map(|(n, f)| (n, (f[2] * 1e9).round() / 1e9)).collect::<Vec<_>>(), said.join("; "))
+    };
+    let line = Set { edges: vec![edge(1), edge(2)], ..Set::default() };
+    let by_length = (vec![(2, 1.0), (4, 4.0), (6, 3.0)], String::new());
+    assert_eq!(shares(line.clone()), by_length);
+    assert_eq!(shares(Set { nodes: vec![2], ..line.clone() }), by_length);
+    let (values, said) = shares(Set { nodes: vec![1], ..line.clone() });
+    assert_eq!(values, [(1, 2.0), (2, 2.0), (4, 2.0), (6, 2.0)]);
+    assert!(said.contains("nodes off them (1), so every node takes the same share"), "{said}");
+    // The face of element 1 with the whole line: node 6 is on no face.
+    let (values, said) = shares(Set { faces: vec![ElementFace { element: 1, face: 1 }], ..line });
+    assert_eq!(values, [(1, 2.0), (2, 2.0), (3, 2.0), (4, 2.0)]);
+    assert!(said.contains("nodes off them (6) take none of it"), "{said}");
+}

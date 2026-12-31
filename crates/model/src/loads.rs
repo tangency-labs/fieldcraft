@@ -74,7 +74,8 @@ impl SurfaceRadiation {
 #[serde(rename_all = "snake_case")]
 pub enum Distribution {
     /// The vector is the total. On a set with element faces it is split by the faces' consistent
-    /// nodal weights (area-weighted, [`Model::surface_weights`]); on a set of nodes only, equally.
+    /// nodal weights (area-weighted, [`Model::surface_weights`]), on a set of element edges by their length
+    /// ([`Model::line_weights`]), and on a set of nodes only, equally.
     /// The total is the same on every mesh of the set. A torque in an axisymmetric model with twist
     /// is spread over element edges by the weights of a shear growing with the radius (Saint-Venant's distribution, F_i = T q_i / J with q_i = ∫ N_i r 2πr ds).
     #[default]
