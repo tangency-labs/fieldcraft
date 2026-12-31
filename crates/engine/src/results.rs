@@ -656,7 +656,15 @@ impl Field {
         if self == Field::SafetyFactor && matches!(r.kind(), Kind::Static(s) if s.nonlinear.is_some()) {
             return "Factor of safety (von Mises, initial yield)".into();
         }
-        with_unit(self.label(), self.unit(r, display).as_deref())
+        with_unit(&self.label_in(r), self.unit(r, display).as_deref())
+    }
+
+    /// [`Field::label`], and what it leaves open in `r`: a harmonic step's displacement is that of one
+    /// moment, when the load at phase 0 is largest, and near resonance a small part of the amplitude.
+    pub fn label_in(self, r: &StepResult) -> String {
+        let moment = matches!(r.kind(), Kind::Harmonic(_))
+            && matches!(self, Field::Displacement | Field::DisplacementX | Field::DisplacementY | Field::DisplacementZ);
+        if moment { format!("{} at phase 0, not the amplitude", self.label()) } else { self.label().into() }
     }
 
     /// A value of this field over `r`, stored in SI, as `display` shows it (a mode shape
@@ -786,7 +794,7 @@ impl Field {
             _ => false,
         };
         let (stress, velocity, temperature, flux) = match r.kind() {
-            Kind::Static(s) => (true, false, s.temperature.is_some(), false),
+            Kind::Static(s) => (r.grid().is_some() || has_nodal_stress(s), false, s.temperature.is_some(), false),
             Kind::Frequency(_) | Kind::Buckling(_) => (false, false, false, false),
             Kind::Explicit(e) => {
                 e.frames.last().map_or((false, false, false, false), |f| (!f.stress.is_empty(), !f.velocity.is_empty(), false, false))
@@ -824,7 +832,7 @@ impl Field {
             .filter(move |f| match f {
                 f if f.is_fatigue() => false,
                 Field::Velocity => velocity,
-                Field::SafetyFactor => matches!(r.kind(), Kind::Static(s) if !s.stress.is_empty()) && r.grid().is_none(),
+                Field::SafetyFactor => matches!(r.kind(), Kind::Static(s) if has_nodal_stress(s)) && r.grid().is_none(),
                 Field::Pressure => false,
                 f if f.is_finite_volume() => false,
                 Field::WallHeatFlux => false,
@@ -1177,7 +1185,46 @@ fn saved_frame(r: &StepResult, field: Field, pick: Pick) -> Result<Option<&field
     Ok(frame_fields)
 }
 
-/// The stress at every node of a static or explicit result, from `frame_fields` when given.
+/// Whether a static result on a mesh has stress anywhere: a model of beams and springs alone has
+/// section forces (per element, `solve.probe`), and its saved nodal stresses are zeros that say
+/// nothing. A grid solve's result has stress and no elements: ask [`StepResult::grid`] first.
+pub(crate) fn has_nodal_stress(r: &StaticResult) -> bool {
+    !r.stress.is_empty() && !(r.elements.is_empty() && r.shells.is_empty())
+}
+
+/// What a contour of a stress, a factor of safety or a fatigue field says of the beams, whose stress no node has: how
+/// many there are. `None` for another field, and without beams.
+pub fn beams_left_out(r: &StepResult, field: Field) -> Option<String> {
+    let Kind::Static(r) = r.kind() else { return None };
+    let count = Some(r.beams.len()).filter(|n| *n > 0 && (field.is_stress() || field == Field::SafetyFactor || field.is_fatigue()))?;
+    Some(if count == 1 { "1 beam is not included".into() } else { format!("{count} beams are not included") })
+}
+
+/// The nodes (positions in the order of a result on a mesh) no element with a stress reaches, only beams or
+/// springs: the zero saved there is no value. The elements are the model's as it is now: a node
+/// whose saved stress is not zero had an element with stress when it was solved, whatever was
+/// edited since, and is not one of them.
+pub(crate) fn nodes_without_stress(model: &Model, r: &StaticResult) -> std::collections::BTreeSet<usize> {
+    // Without beams and springs every node of the result has a stress, and nothing is looked for.
+    if r.beams.is_empty() && model.springs().is_empty() && model.connectors().is_empty() && model.masses().is_empty() {
+        return Default::default();
+    }
+    let zero = r.stress.iter().enumerate().filter(|(_, t)| t.iter().all(|v| *v == 0.0));
+    let mut without: std::collections::BTreeSet<usize> = zero.map(|(i, _)| i).collect();
+    if without.is_empty() {
+        return without;
+    }
+    let stressed = r.elements.iter().map(|e| e.label).chain(r.shells.iter().map(|e| e.label));
+    for n in stressed.filter_map(|l| model.element(l)).flat_map(|e| &e.nodes) {
+        if let Ok(i) = r.nodes.binary_search(n) {
+            without.remove(&i);
+        }
+    }
+    without
+}
+
+/// The stress at every node of a static or explicit result, from `frame_fields` when given;
+/// NaN at the nodes only beams or springs reach.
 fn nodal_stresses<'a>(
     model: &Model,
     r: &'a StepResult,
@@ -1187,7 +1234,16 @@ fn nodal_stresses<'a>(
 ) -> Result<std::borrow::Cow<'a, [[f64; 6]]>> {
     let unavailable = || EngineError::Params(format!("{} is not available for step `{}`", field.label(), r.step()));
     match r.kind() {
-        Kind::Static(s) => Ok(std::borrow::Cow::Borrowed(frame_fields.map_or(s.stress.as_slice(), |f| f.stress.as_slice()))),
+        Kind::Static(s) => {
+            let mut stress = std::borrow::Cow::Borrowed(frame_fields.map_or(s.stress.as_slice(), |f| f.stress.as_slice()));
+            let without = if r.grid().is_some() { Default::default() } else { nodes_without_stress(model, s) };
+            for i in without {
+                if let Some(t) = stress.to_mut().get_mut(i) {
+                    *t = [f64::NAN; 6];
+                }
+            }
+            Ok(stress)
+        }
         Kind::Frequency(_)
         | Kind::Buckling(_)
         | Kind::Fluid(_)
@@ -1571,7 +1627,10 @@ impl Session {
                         json!({"node": node, "value": value})
                     };
                     let ends = extrema.map(|(lo, hi)| json!({"min": endpoint(lo), "max": endpoint(hi)}));
-                    out["contour"] = json!({"field": f, "label": if f == Field::SafetyFactor { f.title(r, display) } else { f.label().into() }, "unit": f.unit(r, display), "range": ends});
+                    out["contour"] = json!({"field": f, "label": if f == Field::SafetyFactor { f.title(r, display) } else { f.label_in(r) }, "unit": f.unit(r, display), "range": ends});
+                    if let Some(left_out) = beams_left_out(r, f) {
+                        out["contour"]["left_out"] = json!(left_out);
+                    }
                     if let Kind::FluidFv(fv) = r.kind()
                         && let Some((multiple, bound)) = saved_vorticity(&self.model, fv)
                         && f == Field::Vorticity

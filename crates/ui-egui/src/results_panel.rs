@@ -274,6 +274,11 @@ fn legend_layout(plot: &Plot, painter: &egui::Painter, view: Rect, rect: Rect, a
         let scale = lo.abs().max(hi.abs());
         lines.push((format!("Wall layer beyond range: {} … {}", number_in(lo, scale), number_in(hi, scale)), t.text_dim));
     }
+    // Beside the largest value, which may be a beam's and is not.
+    if let Some(text) = plot.view.contour.filter(|_| plot.contour.is_some()).and_then(|f| fieldcraft_engine::results::beams_left_out(&plot.result, f))
+    {
+        lines.push((text, t.warm));
+    }
     if plot.stale {
         lines.push(("Stale: the model changed since this step was solved".into(), t.warm));
     }
@@ -1729,7 +1734,18 @@ fn reactions_table(ui: &mut egui::Ui, r: &Value, plot: &Plot) {
             let nodes = s["nodes"].as_u64().unwrap_or(0);
             (format!("{} ({} nodes)", s["set"].as_str().unwrap_or("?"), count(nodes)), vector(&s["force"]), vector(&s["moment"]))
         })
-        .chain(std::iter::once(("All nodes".to_string(), vector(&r["total"]["force"]), vector(&r["total"]["moment"]))))
+        .chain(
+            r["reference_points"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|p| (format!("{} (reference point)", p["name"].as_str().unwrap_or("?")), vector(&p["force"]), vector(&p["moment"]))),
+        )
+        .chain(r["ground"].as_array().into_iter().flatten().map(|g| {
+            let label = format!("{} ({} to the ground)", g["name"].as_str().unwrap_or("?"), g["kind"].as_str().unwrap_or("spring"));
+            (label, vector(&g["force"]), vector(&g["moment"]))
+        }))
+        .chain(std::iter::once(("All supports".to_string(), vector(&r["total"]["force"]), vector(&r["total"]["moment"]))))
         .collect();
     let applied = vector(&r["applied"]);
     let largest = |vs: &mut dyn Iterator<Item = [f64; 3]>| vs.flatten().map(f64::abs).filter(|x| x.is_finite()).fold(0.0, f64::max);
@@ -1737,7 +1753,13 @@ fn reactions_table(ui: &mut egui::Ui, r: &Value, plot: &Plot) {
     let moment_scale = largest(&mut rows.iter().filter_map(|r| r.2));
     let (force, moment) = (unit_of(Quantity::Force, &plot.units), unit_of(Quantity::Moment, &plot.units));
     let about = vector(&r["about"]).unwrap_or_default();
-    kit::status_line(ui, &format!("Moments about ({})", components(&about, 0.0)), kit::StatusTone::Dim);
+    let ring = r["axisymmetric"] == true;
+    let line = if ring {
+        "Round the whole circumference: X is the radial force of the ring, the moment its torque about Y".to_string()
+    } else {
+        format!("Moments about ({})", components(&about, 0.0))
+    };
+    kit::status_line(ui, &line, kit::StatusTone::Dim);
     let cells = |v: Option<[f64; 3]>, scale: f64| -> Vec<String> {
         (0..3).map(|k| v.and_then(|v| v.get(k).copied()).map_or("—".into(), |x| number_in(x, scale))).collect()
     };
@@ -1753,7 +1775,10 @@ fn reactions_table(ui: &mut egui::Ui, r: &Value, plot: &Plot) {
     }
     // Equilibrium: the reactions over the whole model balance the applied loads.
     if let (Some(total), Some(applied)) = (rows.last().and_then(|r| r.1), applied) {
-        let residual = (0..3).map(|k| (total[k] + applied[k]).abs()).fold(0.0, f64::max);
+        // The radial forces of a body of revolution do not balance as a sum, nor do its hoop
+        // forces: only those along the axis (Y).
+        let along = if ring { 1..2 } else { 0..3 };
+        let residual = along.map(|k| (total[k] + applied[k]).abs()).fold(0.0, f64::max);
         let balanced = residual <= fieldcraft_engine::results::BALANCE_TOLERANCE * force_scale.max(f64::MIN_POSITIVE);
         if balanced {
             kit::check_status_line(ui, "fc_results_reactions:balance", "Reactions balance the applied loads", kit::CheckStatus::Ok);
