@@ -818,6 +818,11 @@ fn quality_rows(v: &Value, units: &DisplaySystem) -> Vec<(&'static str, String, 
     if undetermined > 0 {
         rows.push(("Undetermined", count(undetermined), false));
     }
+    // Valid, but under Mark Bad Elements' limit: shown as a problem, so "all valid" does not read as good.
+    if let Some(poor) = v.pointer("/poor/count").and_then(Value::as_u64).filter(|n| *n > 0) {
+        let limit = v.pointer("/poor/limit").and_then(Value::as_f64).map_or(String::new(), |l| format!(" below {l}"));
+        rows.push(("Poor", format!("{}{limit}", count(poor)), true));
+    }
     let measure = |x: f64, q: Q| format!("{} {}", crate::describe::quantity(sig3(x)), units.symbol(q));
     if let Some(vol) = v.get("volume").and_then(Value::as_f64).filter(|x| *x > 0.0) {
         rows.push(("Volume", measure(vol, Q::Volume), false));
@@ -845,7 +850,11 @@ fn quality(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: &DisplaySystem, acts
     for (k, text, error) in quality_rows(v, units) {
         kit::row(ui, k, |ui| kit::text(ui, &text, kit::Text::Value("fc_quality_counts", error)));
     }
-    for (key, what) in [("invalid", "invalid"), ("undetermined", "undetermined")] {
+    for (i, text) in crate::message::other_warnings(v).into_iter().enumerate() {
+        ui.add_space(4.0);
+        kit::check_status_line(ui, &format!("fc_quality_warning:{i}"), text, kit::CheckStatus::Warning);
+    }
+    for (key, what) in [("invalid", "invalid"), ("undetermined", "undetermined"), ("poor", "poor")] {
         let l = labels(key);
         if !l.is_empty()
             && kit::button(ui, format!("Select the {} {what} elements", count(l.len() as u64)), kit::Button::Normal)
@@ -1876,6 +1885,16 @@ mod tests {
         let rows = quality_rows(&json!({"measured": 3125, "valid": 3125, "volume": 9552.3, "area": 0.0}), &units);
         let text: Vec<(&str, &str)> = rows.iter().map(|(k, v, _)| (*k, v.as_str())).collect();
         assert_eq!(text, [("Elements", "3,125"), ("Valid", "3,125"), ("Invalid", "0"), ("Volume", "9,550 mm³")]);
+    }
+
+    /// All valid but poor: a Poor row, shown as a problem, with the limit it was measured against.
+    #[test]
+    fn mesh_quality_shows_poor_elements_as_a_problem() {
+        let rows =
+            quality_rows(&json!({"measured": 40, "valid": 40, "poor": {"count": 3, "limit": 0.2, "labels": [7, 2, 9]}}), &DisplaySystem::default());
+        assert!(rows.contains(&("Poor", "3 below 0.2".to_string(), true)), "{rows:?}");
+        let fine = quality_rows(&json!({"measured": 40, "valid": 40}), &DisplaySystem::default());
+        assert!(fine.iter().all(|(k, _, _)| *k != "Poor"), "{fine:?}");
     }
 
     /// A3-5: a reply's key/value rows share one value column, sized to its longest key.

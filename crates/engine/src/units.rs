@@ -998,7 +998,7 @@ const GEOMETRY_REPLIES: &[(&str, Numbers)] = &[
             ("/uncovered/*/gap", Dim::Length),
         ],
     ),
-    ("mesh.quality", &[("/volume", Dim::Of(Quantity::Volume)), ("/area", Dim::Area)]),
+    ("mesh.quality", &[("/volume", Dim::Of(Quantity::Volume)), ("/area", Dim::Area), ("/poor/worst/at", Dim::Length)]),
     ("mesh.quality.mark", &[("/elements/*/at", Dim::Length)]),
     ("mesh.verify", &[("/volume", Dim::Of(Quantity::Volume)), ("/area", Dim::Area), ("/elements/*/at", Dim::Length)]),
     (
