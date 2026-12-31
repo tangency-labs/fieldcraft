@@ -204,6 +204,25 @@ impl Sampler {
         Self { every: total.div_ceil(MAX_INTERVALS).max(1), samples: Vec::new() }
     }
 
+    /// The samples a run of `total` steps leaves that reads its fields at `frames` + 1 frames and every `sample` steps
+    /// (its monitor): the first read of each interval and, with `last`, the final one that is always recorded.
+    pub fn planned(total: u64, frames: u64, sample: Option<u64>, last: bool) -> u64 {
+        let every = Self::new(total).every;
+        let mut read = std::collections::BTreeMap::new();
+        let mut see = |k: u64| {
+            let first: &mut u64 = read.entry(k / every).or_insert(k);
+            *first = k.min(*first);
+        };
+        // The frames' steps are the run's own (`crate::solve`).
+        (0..=frames).for_each(|j| see((j * total + frames / 2) / frames.max(1)));
+        if let Some(sample) = sample.filter(|s| *s > 0) {
+            // Only the monitor's first sample of each interval counts.
+            (0..=total / every).map(|i| (i * every).div_ceil(sample) * sample).filter(|k| *k <= total).for_each(see);
+        }
+        let ends = last && read.get(&(total / every)) != Some(&total);
+        read.len() as u64 + u64::from(ends)
+    }
+
     /// Measure `fields`, already read at `step`, unless this interval has a record (`last`
     /// records the run's final read regardless). `is_fluid` excludes solid cells.
     pub fn observe(&mut self, step: u64, fields: &Fields, is_fluid: &dyn Fn(usize) -> bool, last: bool) -> Result<()> {
@@ -234,6 +253,18 @@ impl Sampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validity_is_measured_once_an_interval_and_at_the_end() {
+        // Up to 256 steps every one is an interval of its own.
+        assert_eq!((Sampler::planned(100, 4, None, true), Sampler::planned(100, 4, Some(10), true)), (5, 13));
+        // Intervals of 40 steps: a frame at every step still gives one each, and the last.
+        assert_eq!(Sampler::planned(10_000, 10_000, None, true), 251);
+        // Intervals of 2 steps, the last begun by the step before the end: it counts twice.
+        assert_eq!(Sampler::planned(401, 401, None, true), 202);
+        // Before the run ends, its last record is not there yet.
+        assert_eq!(Sampler::planned(401, 401, None, false), 201);
+    }
 
     #[test]
     fn sampler_keeps_one_read_per_interval_and_the_last() {

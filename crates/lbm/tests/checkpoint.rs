@@ -2,8 +2,9 @@
 mod common;
 
 use common::*;
+use fieldcraft_lbm::calibrate::{Budget, calibrate};
 use fieldcraft_lbm::{
-    Error, Limits, Obstacle,
+    Choice, Error, Limits, Obstacle, StopReason,
     checkpoint::Store,
     solve::{Halt, solve_fluid_checkpointed, solve_fluid_checkpointed_until},
     solve_fluid,
@@ -53,6 +54,12 @@ fn parity_at(m: &fieldcraft_model::Model, obstacles: &[Obstacle], interval: u64)
     let normal = fieldcraft_parallel::with_threads(1, || solve_fluid(m, None, obstacles, &Limits::default())).unwrap();
     let mut uninterrupted = MemoryStore { interval, ..Default::default() };
     assert_eq!(solve_fluid_checkpointed(m, None, obstacles, &Limits::default(), &mut uninterrupted).unwrap(), normal);
+    if normal.steady.as_ref().is_none_or(|s| s.reason == StopReason::MaxTime) {
+        let budget = Budget { steps: 2, ..Budget::default() };
+        let c = calibrate(m, None, obstacles, &Limits::default(), Choice::Cpu, budget, true).unwrap();
+        assert_eq!(c.checkpoint_state_bytes, Some(uninterrupted.bytes.len() as u64), "the size known before the run");
+        assert_eq!(c.planned_steps, normal.stats.steps);
+    }
     let mut interrupted = MemoryStore { stop_after: 2, interval, ..Default::default() };
     assert!(
         solve_fluid_checkpointed(m, None, obstacles, &Limits::default(), &mut interrupted).unwrap_err().to_string().contains("test interruption")

@@ -85,6 +85,7 @@ Numbers are in the model's display units, here SI (set by `model.units`), or car
 | `max_frame_bytes` | whole number | 2 × 10⁹ | Cap on the memory the output frames take. May be raised up to the machine's bound. |
 | `threads` | whole number | as for `solve.static` | CPU threads. The result does not depend on it. |
 | `estimate` | bool | `false` | Return only the memory estimate, without solving. |
+| `calibrate` | whole number 1 to 1000 | none | With `estimate: true`: run this many steps, discard them, and project what the whole run takes ([Calibration](#calibration)). |
 | `health` | object | none | Sample the run and warn or stop it ([Health samples](#health-samples)). CPU only. |
 
 The machine's memory bound is half its physical memory. A run with a raised `max_cells` or
@@ -279,6 +280,7 @@ The reply of `solve.fluid`, in the display units (its `units` names them):
 | `zones` | Fans and porous zones ([Fans and vents](fans-and-vents.md)). |
 | `stop` | With a steady rule ([Steady state and averaging](steady-state-and-averaging.md)). |
 | `validity` | Sampled density and Mach extrema and force-spike indicators ([Sampled runtime validity](#sampled-runtime-validity)). |
+| `seconds`, `cell_updates_per_second` | The wall time of the solve, preparation included, and the fluid cells × the steps this call ran over it. |
 | `memory` | The run's estimate: `flow_bytes`, `frame_bytes` (about 16 bytes per cell per frame, 20 with heat), `total_bytes`, `bound_bytes`, `frames_that_fit`, each cap's `ceilings`, and on the GPU the population buffer against the device's limit per buffer. |
 | `backend_choice`, `notice` | What chose the backend, and a fallback notice. |
 | `provenance` | What made the result: the build (`version`, `commit`, `modified`, `target`, `profile`, `rustc`; `app.version` and `fieldcraft-cli --version --json` give the same), `backend`, the `gpu` it ran on or the CPU `threads`, and `checkpoint_identity`, which is the same for every run that may resume the checkpoint. A field the build or the backend did not record is null. |
@@ -312,6 +314,26 @@ A run stopped by `health` keeps its frames and adds one at the stop, replies `ex
 `health.stop` (the rule, the quantity, its value, limit, cell and step), and does not save that state: the last checkpoint
 stays. A checkpoint holds the samples so far, so a run resumes only with the same `health` and stops at the same step as the
 uninterrupted one. Not supported yet: the GPU backend, finite-volume steps, the relaxation time and the wall y⁺.
+
+### Calibration
+
+`{"estimate": true, "calibrate": 64}` prepares the flow on the chosen backend and threads, takes 4 steps to warm up, times
+the steps asked for (no further one starts after 20 s), times one of each read the run makes, and discards everything. The
+session, its model and its results are unchanged. The reply's `calibration` holds:
+
+| Field | Meaning |
+|---|---|
+| `cell_updates_per_second`, `step_seconds`, `steps` | The measured rate, the time of one step, and the steps measured. |
+| `projected_seconds` | The whole run: `prepare_seconds` + `planned_steps` × `step_seconds` + each read's count × seconds. |
+| `history_reads`, `frame_reads`, `density_reads`, `monitor_reads` | How often the run reads its histories (zones, heats, the free surface), frames, final density and monitors, and what one read took. |
+| `force_reads` | The same for the wall forces: two consecutive steps at every history and monitor sample, a step in two samples read once. |
+| `validity_samples` | The same for the density and Mach extrema of `validity`, measured on some of those reads (below). |
+| `checkpoint_bytes` | With `checkpoint`: the size of the file a run to its planned end leaves. |
+
+The projection takes the machine as it was during the calibration: another program, a throttling processor or a different
+thread count changes the real time. It leaves out the triangulation of the obstacles and the writing of checkpoints, and it
+is for the planned steps, which a steady rule may cut short. The GPU steps in chunks of up to 64, so fewer steps than that
+give it too low a rate. Finite-volume steps have no calibration yet.
 
 ### Sampled runtime validity
 
@@ -448,6 +470,7 @@ operators](collision.md)).
 | `crates/lbm/src/solve.rs` | `solve_fluid_on`, `run`: the time loop, frames and histories. |
 | `crates/lbm/src/memory.rs` | `Memory::estimate`, the caps' checks. |
 | `crates/lbm/src/health.rs` | `Health`, the samples and the growth rule. |
+| `crates/lbm/src/calibrate.rs` | `calibrate`: the timed steps and the projection. |
 | `crates/lbm/src/backend.rs` | The `Backend` trait, `register_backend`, `Choice`. |
 | `crates/engine/src/cmd/solve.rs` | `solve.fluid` (`run_fluid`, `fluid_summary`, `obstacles`), `solve.settings`. |
 | `crates/engine/src/cmd/define.rs` | `model.fluid_domain.*` commands. |

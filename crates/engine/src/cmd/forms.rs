@@ -4454,6 +4454,9 @@ pub const SOLVE_FLUID: &[Field] = &[
     text("stop_at", "Stop at").help("A time to stop at, with its zone: 2027-01-31T18:30:00Z, or +02:00 in place of Z.").hint("no limit"),
     path("stop_file", "Stop file", false).help("The run stops when a file is at this path (looked for once a second).").hint("none"),
     flag("estimate", "Estimate only").help("Return the run's memory estimate without solving."),
+    int("calibrate", "Calibration steps", 1, fieldcraft_lbm::calibrate::MAX_STEPS as i64)
+        .help("With Estimate only: run this many steps, discard them, and project the whole run's wall time and checkpoint size.")
+        .hint("no calibration"),
     group(
         "health",
         "Health",
