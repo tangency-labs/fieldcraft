@@ -115,7 +115,7 @@ fn abaqus_three_node_trusses_round_trip_in_abaqus_order() {
     let kind = SectionKind::Rod { area: 20.0 };
     m.add_section("bar", Section { set: "bar".into(), material: "Steel".into(), kind, formulation: Formulation::default(), reference_point: None })
         .unwrap();
-    m.add_step(Step::new("Load", Procedure::Static {}), None).unwrap();
+    m.add_step(Step::new("Load", Procedure::Static { inertia_relief: false }), None).unwrap();
     let deck = abaqus::write(&m).unwrap();
     assert!(deck.contains("*ELEMENT, TYPE=T3D3\n1, 1, 3, 2\n"), "{deck}");
     let read = abaqus::read_in(&deck, fieldcraft_model::units::Preset::MmTonneS).unwrap();
@@ -220,7 +220,7 @@ fn decks_handle_connectors_honestly() {
         },
     )
     .unwrap();
-    let mut step = Step::new("Modes", Procedure::Static {});
+    let mut step = Step::new("Modes", Procedure::Static { inertia_relief: false });
     step.boundary_conditions.insert("fix".into());
     m.add_step(step, None).unwrap();
 
@@ -254,7 +254,7 @@ fn decks_handle_connectors_honestly() {
         },
     )
     .unwrap();
-    let mut step = Step::new("Modes", Procedure::Static {});
+    let mut step = Step::new("Modes", Procedure::Static { inertia_relief: false });
     step.boundary_conditions.insert("fix".into());
     mc.add_step(step, None).unwrap();
     let abq_id = abaqus::write(&mc).unwrap();
@@ -335,7 +335,7 @@ fn decks_handle_connectors_honestly() {
     .unwrap();
     ms.add_boundary_condition("fix", BoundaryCondition::Fixed { target: Target::Set("fix_n".into()) }).unwrap();
     ms.add_connector("solid_bush", Connector::bushing(Target::Set("n1".into()), None, [100.0, 0.0, 0.0, 0.0, 0.0, 0.0], None)).unwrap();
-    let mut ss = Step::new("Static", Procedure::Static {});
+    let mut ss = Step::new("Static", Procedure::Static { inertia_relief: false });
     ss.boundary_conditions.insert("fix".into());
     ms.add_step(ss, None).unwrap();
     assert!(unsupported(abaqus::write(&ms)).contains("BUSHING"));
@@ -445,7 +445,7 @@ fn decks_handle_connectors_honestly() {
     mp.add_reference_point("RP", ReferencePoint { xyz: [100.0, 0.0, 0.0], label: 10 }).unwrap();
     mp.add_boundary_condition("fix", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
     mp.add_connector("c2d", Connector::rigid(Target::ReferencePoint("RP".into()), Some(Target::Set("n2".into())))).unwrap();
-    let mut sp = Step::new("Static", Procedure::Static {});
+    let mut sp = Step::new("Static", Procedure::Static { inertia_relief: false });
     sp.boundary_conditions.insert("fix".into());
     mp.add_step(sp, None).unwrap();
     let nas_2d = nastran::write(&mp).unwrap();
@@ -504,7 +504,7 @@ fn decks_handle_connectors_honestly() {
     cyc.add_connector("r1", Connector::rigid(Target::ReferencePoint("A".into()), Some(Target::ReferencePoint("B".into())))).unwrap();
     cyc.add_connector("r2", Connector::rigid(Target::ReferencePoint("B".into()), Some(Target::ReferencePoint("C".into())))).unwrap();
     cyc.add_connector("r3", Connector::rigid(Target::ReferencePoint("C".into()), Some(Target::ReferencePoint("A".into())))).unwrap();
-    cyc.add_step(Step::new("Static", Procedure::Static {}), None).unwrap();
+    cyc.add_step(Step::new("Static", Procedure::Static { inertia_relief: false }), None).unwrap();
     let cyc_msg = unsupported(nastran::write(&cyc));
     assert!(cyc_msg.contains("rigid-link cycle") && cyc_msg.contains("`r3`") && cyc_msg.contains("`r1`"), "{cyc_msg}");
 
@@ -545,7 +545,7 @@ fn decks_handle_connectors_honestly() {
         )
         .unwrap();
     rbe3_cyc.add_connector("rig", Connector::rigid(Target::ReferencePoint("RP".into()), Some(Target::Set("n1".into())))).unwrap();
-    rbe3_cyc.add_step(Step::new("Static", Procedure::Static {}), None).unwrap();
+    rbe3_cyc.add_step(Step::new("Static", Procedure::Static { inertia_relief: false }), None).unwrap();
     let rbe3_msg = unsupported(nastran::write(&rbe3_cyc));
     assert!(rbe3_msg.contains("rigid-link cycle") && rbe3_msg.contains("`dist`") && rbe3_msg.contains("`rig`"), "{rbe3_msg}");
 }
@@ -586,7 +586,7 @@ fn abaqus_bushing_rotational_support_couplings_chains_split_bcs_and_units() {
     )
     .unwrap();
     mc.add_connector("bush", Connector::bushing(Target::ReferencePoint("RP".into()), None, [100.0, 100.0, 100.0, 0.0, 0.0, 0.0], None)).unwrap();
-    let mut step = Step::new("Static", Procedure::Static {});
+    let mut step = Step::new("Static", Procedure::Static { inertia_relief: false });
     step.boundary_conditions.insert("fix".into());
     mc.add_step(step, None).unwrap();
     assert!(unsupported(abaqus::write(&mc)).contains("BUSHING"), "translation-only distributing coupling must not satisfy BUSHING rotations");
@@ -640,7 +640,7 @@ fn abaqus_bushing_rotational_support_couplings_chains_split_bcs_and_units() {
             },
         )
         .unwrap();
-    let mut s_chain = Step::new("Static", Procedure::Static {});
+    let mut s_chain = Step::new("Static", Procedure::Static { inertia_relief: false });
     s_chain.boundary_conditions.insert("fix".into());
     chain.add_step(s_chain, None).unwrap();
     assert!(abaqus::write(&chain).unwrap().contains("BUSHING"));
@@ -667,7 +667,7 @@ fn abaqus_bushing_rotational_support_couplings_chains_split_bcs_and_units() {
         },
     )
     .unwrap();
-    let mut s_tol = Step::new("Static", Procedure::Static {});
+    let mut s_tol = Step::new("Static", Procedure::Static { inertia_relief: false });
     s_tol.boundary_conditions.insert("fix".into());
     tol.add_step(s_tol, None).unwrap();
     assert!(fieldcraft_decks::abaqus::write(&tol, Preset::MKgS).unwrap().contains("BUSHING"));
@@ -696,10 +696,10 @@ fn abaqus_bushing_rotational_support_couplings_chains_split_bcs_and_units() {
             },
         )
         .unwrap();
-    let mut s1 = Step::new("S1", Procedure::Static {});
+    let mut s1 = Step::new("S1", Procedure::Static { inertia_relief: false });
     s1.boundary_conditions.insert("hold_r12".into());
     s1.loads.insert("f".into());
-    let mut s2 = Step::new("S2", Procedure::Static {});
+    let mut s2 = Step::new("S2", Procedure::Static { inertia_relief: false });
     s2.boundary_conditions.insert("hold_r12".into());
     s2.loads.insert("f".into());
     split.add_step(s1, None).unwrap();
@@ -744,7 +744,7 @@ fn bushing_coincidence_is_relative_to_the_model_size() {
             },
         )
         .unwrap();
-        let mut step = Step::new("Hold", Procedure::Static {});
+        let mut step = Step::new("Hold", Procedure::Static { inertia_relief: false });
         step.boundary_conditions.insert("fix".into());
         m.add_step(step, None).unwrap();
         m

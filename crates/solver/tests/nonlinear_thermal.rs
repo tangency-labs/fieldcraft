@@ -117,7 +117,7 @@ fn thermal_linear_limit_and_conducted_temperatures() {
         g
     };
     let small = Procedure::NonlinearStatic(NonlinearStatic { nonlinear_geometry: false, ..NonlinearStatic::default() });
-    let linear = solve_static(&build(Procedure::Static {}, None, false).model, None, &Limits::default()).unwrap();
+    let linear = solve_static(&build(Procedure::Static { inertia_relief: false }, None, false).model, None, &Limits::default()).unwrap();
     let r = solve(&build(small.clone(), None, false));
     let scale = linear.displacement.iter().flatten().fold(0.0f64, |m, v| m.max(v.abs()));
     for (a, b) in r.displacement.iter().zip(&linear.displacement) {

@@ -53,7 +53,7 @@ fn prescribed_reference_point_moves_the_block_rigidly() {
     ] {
         for coupling in [CouplingKind::Kinematic, CouplingKind::Distributing] {
             let mut g = grid([3, 2, 2], kind, |q| [3.0 * q[0], 1.2 * q[1], 0.8 * q[2]]);
-            g.define(iso(1000.0, 0.3), None, formulation, Procedure::Static {});
+            g.define(iso(1000.0, 0.3), None, formulation, Procedure::Static { inertia_relief: false });
             g.couple("RP", xr, coupling, &ALL, |q| near(q[0], 0.0));
             let values = motion.map(Some);
             g.bc("move", BoundaryCondition::Displacement { target: rp("RP"), values });
@@ -92,7 +92,8 @@ fn clamping_through_a_coupled_reference_point_is_clamping() {
         }
         g
     };
-    let (mut direct, mut coupled) = (build(false, Procedure::Static {}), build(true, Procedure::Static {}));
+    let (mut direct, mut coupled) =
+        (build(false, Procedure::Static { inertia_relief: false }), build(true, Procedure::Static { inertia_relief: false }));
     for g in [&mut direct, &mut coupled] {
         g.face_set("end", |q| near(q[0], 1.0));
         g.load("shear", Load::Traction { set: "end".into(), vector: [0.0, 0.0, -1.0] });
@@ -132,7 +133,7 @@ fn distributing_force_equals_the_equivalent_pressure_away_from_the_end() {
         let mut results = Vec::new();
         for coupled in [false, true] {
             let mut g = grid([20, 2, 2], kind, |q| [l * q[0], b * q[1], h * q[2]]);
-            g.define(iso(young, nu), None, formulation, Procedure::Static {});
+            g.define(iso(young, nu), None, formulation, Procedure::Static { inertia_relief: false });
             g.symmetry("x0", Symmetry::X, |q| near(q[0], 0.0));
             g.symmetry("y0", Symmetry::Y, |q| near(q[1], 0.0));
             g.symmetry("z0", Symmetry::Z, |q| near(q[2], 0.0));
@@ -181,7 +182,7 @@ fn bending_moment_through_a_distributing_coupling() {
     let (l, b, h, young, nu, m) = (10.0, 1.0, 2.0, 1000.0, 0.3, 3.0);
     let i = b * h * h * h / 12.0;
     let mut g = grid([10, 2, 4], ElementKind::Hex20, |q| [l * q[0], b * (q[1] - 0.5), h * (q[2] - 0.5)]);
-    g.define(iso(young, nu), None, full(), Procedure::Static {});
+    g.define(iso(young, nu), None, full(), Procedure::Static { inertia_relief: false });
     g.symmetry("x0", Symmetry::X, |q| near(q[0], 0.0));
     // The pure-bending field has u_y = −ν κ y z and u_z = κ (x² + ν (z² − y²)) / 2: zero u_y on
     // y = 0 at x = 0, and zero u_z at the origin.
@@ -219,7 +220,7 @@ fn tension_through_a_distributing_coupling_on_faces_is_uniform() {
     let (young, nu, total, area, l) = (1000.0, 0.3, 4.0, 1.0, 4.0);
     for (kind, formulation, name) in [(ElementKind::Hex20, full(), "hex20"), (ElementKind::Hex8, full(), "hex8")] {
         let mut g = grid([4, 2, 2], kind, |q| [l * q[0], q[1], q[2]]);
-        g.define(iso(young, nu), None, formulation, Procedure::Static {});
+        g.define(iso(young, nu), None, formulation, Procedure::Static { inertia_relief: false });
         g.symmetry("x0", Symmetry::X, |q| near(q[0], 0.0));
         g.symmetry("y0", Symmetry::Y, |q| near(q[1], 0.0));
         g.symmetry("z0", Symmetry::Z, |q| near(q[2], 0.0));
@@ -249,7 +250,7 @@ fn bending_through_a_distributing_coupling_on_faces_is_exact() {
     let (l, b, h, young, nu, m) = (10.0, 1.0, 2.0, 1000.0, 0.3, 3.0);
     let i = b * h * h * h / 12.0;
     let mut g = grid([10, 2, 4], ElementKind::Hex20, |q| [l * q[0], b * (q[1] - 0.5), h * (q[2] - 0.5)]);
-    g.define(iso(young, nu), None, full(), Procedure::Static {});
+    g.define(iso(young, nu), None, full(), Procedure::Static { inertia_relief: false });
     g.symmetry("x0", Symmetry::X, |q| near(q[0], 0.0));
     g.node_set("axis", |q| near(q[0], 0.0) && near(q[1], 0.5) && near(q[2], 0.5));
     g.bc("axis", BoundaryCondition::Displacement { target: Target::Set("axis".into()), values: [None, Some(0.0), Some(0.0), None, None, None] });
@@ -276,7 +277,7 @@ fn bending_through_a_distributing_coupling_on_faces_is_exact() {
 #[test]
 fn a_distributing_coupling_refuses_nodes_off_its_faces() {
     let mut g = grid([4, 2, 2], ElementKind::Hex8, |q| [4.0 * q[0], q[1], q[2]]);
-    g.define(iso(1000.0, 0.3), None, full(), Procedure::Static {});
+    g.define(iso(1000.0, 0.3), None, full(), Procedure::Static { inertia_relief: false });
     g.symmetry("x0", Symmetry::X, |q| near(q[0], 0.0));
     g.symmetry("y0", Symmetry::Y, |q| near(q[1], 0.0));
     g.symmetry("z0", Symmetry::Z, |q| near(q[2], 0.0));
@@ -328,7 +329,7 @@ fn torsion_of_a_tube_through_a_reference_point() {
     let shear = young / (2.0 * (1.0 + nu));
     let j = PI / 2.0 * (ro.powi(4) - ri.powi(4));
     let mut g = tube(2, 16, 4, ri, ro, length);
-    g.define(iso(young, nu), None, full(), Procedure::Static {});
+    g.define(iso(young, nu), None, full(), Procedure::Static { inertia_relief: false });
     g.fixed("root", |q| near(q[2], 0.0));
     g.couple("Tip", [0.0, 0.0, length], CouplingKind::Kinematic, &ALL, |q| near(q[2], 1.0));
     g.load("twist", moment(rp("Tip"), [0.0, 0.0, torque]));
@@ -362,7 +363,7 @@ fn torsion_of_a_tube_through_a_reference_point() {
 fn coupled_results_are_deterministic() {
     let build = || {
         let mut g = grid([4, 2, 2], ElementKind::Tet10, |q| [4.0 * q[0], q[1], q[2]]);
-        g.define(iso(1000.0, 0.3), None, full(), Procedure::Static {});
+        g.define(iso(1000.0, 0.3), None, full(), Procedure::Static { inertia_relief: false });
         g.couple("Root", [0.0, 0.5, 0.5], CouplingKind::Kinematic, &ALL, |q| near(q[0], 0.0));
         g.bc("clamp", BoundaryCondition::Fixed { target: rp("Root") });
         g.couple("Tip", [4.5, 0.5, 0.5], CouplingKind::Distributing, &ALL, |q| near(q[0], 1.0));
@@ -382,7 +383,7 @@ fn coupled_results_are_deterministic() {
 fn coupling_errors_name_the_problem() {
     let base = || {
         let mut g = grid([2, 1, 1], ElementKind::Hex8, |q| [2.0 * q[0], q[1], q[2]]);
-        g.define(iso(1000.0, 0.3), None, full(), Procedure::Static {});
+        g.define(iso(1000.0, 0.3), None, full(), Procedure::Static { inertia_relief: false });
         g.fixed("root", |q| near(q[0], 0.0));
         g
     };
@@ -416,7 +417,7 @@ fn coupling_errors_name_the_problem() {
 
     // A rigid face whose nodes boundary conditions pull apart.
     let mut g = grid([2, 1, 1], ElementKind::Hex8, |q| [2.0 * q[0], q[1], q[2]]);
-    g.define(iso(1000.0, 0.3), None, full(), Procedure::Static {});
+    g.define(iso(1000.0, 0.3), None, full(), Procedure::Static { inertia_relief: false });
     g.couple("Root", [0.0, 0.5, 0.5], CouplingKind::Kinematic, &ALL, |q| near(q[0], 0.0));
     for (name, y, v) in [("a", 0.0, 0.1), ("b", 1.0, 0.0)] {
         g.node_set(name, |q| near(q[0], 0.0) && near(q[1], y) && near(q[2], 0.0));
@@ -455,7 +456,7 @@ fn coupling_errors_name_the_problem() {
 #[test]
 fn oversized_reductions_are_refused_before_allocating() {
     let mut g = grid([110, 110, 1], ElementKind::Hex8, |q| [110.0 * q[0], 110.0 * q[1], q[2]]);
-    g.define(iso(1000.0, 0.3), None, full(), Procedure::Static {});
+    g.define(iso(1000.0, 0.3), None, full(), Procedure::Static { inertia_relief: false });
     g.couple("Base", [55.0, 55.0, 0.0], CouplingKind::Distributing, &ALL, |q| near(q[2], 0.0));
     g.bc("hold", BoundaryCondition::Fixed { target: rp("Base") });
     g.face_set("top", |q| near(q[2], 1.0));
@@ -467,7 +468,7 @@ fn oversized_reductions_are_refused_before_allocating() {
     assert!(e.contains("couples 12321 nodes") && e.contains("GB") && e.contains("kinematic coupling"), "{e}");
 
     let mut g = grid([2, 1, 1], ElementKind::Hex8, |q| [2.0 * q[0], q[1], q[2]]);
-    g.define(iso(1000.0, 0.3), None, full(), Procedure::Static {});
+    g.define(iso(1000.0, 0.3), None, full(), Procedure::Static { inertia_relief: false });
     g.couple("Root", [0.0, 0.5, 0.5], CouplingKind::Kinematic, &ALL, |q| near(q[0], 0.0));
     g.bc("clamp", BoundaryCondition::Fixed { target: rp("Root") });
     g.face_set("end", |q| near(q[0], 1.0));
@@ -492,7 +493,7 @@ fn a_distributing_coupling_takes_the_line_test_of_the_remote_load() {
             let moved = near(q[0], 1.0) && near(q[1], 0.5) && near(q[2], 0.0);
             [2.0 * q[0] + if moved { shift } else { 0.0 }, q[1], q[2]]
         });
-        g.define(iso(1000.0, 0.3), None, full(), Procedure::Static {});
+        g.define(iso(1000.0, 0.3), None, full(), Procedure::Static { inertia_relief: false });
         g.fixed("root", |q| near(q[0], 0.0));
         g.couple("Edge", [2.0, 0.5, 0.0], CouplingKind::Distributing, &ALL, |q| near(q[0], 1.0) && near(q[2], 0.0));
         g.load("f", force(rp("Edge"), [1.0, 0.0, 0.0]));
@@ -507,7 +508,7 @@ fn a_distributing_coupling_takes_the_line_test_of_the_remote_load() {
 #[test]
 fn implicit_solves_refuse_contact_by_name() {
     let mut g = grid([1, 1, 1], ElementKind::Hex8, |x| x);
-    g.define(iso(1000.0, 0.3), Some(1.0), full(), Procedure::Static {});
+    g.define(iso(1000.0, 0.3), Some(1.0), full(), Procedure::Static { inertia_relief: false });
     g.face_set("top", |x| near(x[2], 1.0));
     g.model.add_contact("touch", fieldcraft_model::Contact::new(fieldcraft_model::ContactSurfaces::General { surface: Some("top".into()) })).unwrap();
     let e = solve_static(&g.model, Some("Step"), &Limits::default()).unwrap_err().to_string();

@@ -22,7 +22,7 @@ fn model() -> Model {
     )
     .unwrap();
     m.add_boundary_condition("fix", BoundaryCondition::Fixed { target: Target::Set("base".into()) }).unwrap();
-    let mut step = Step::new("Release", Procedure::Static {});
+    let mut step = Step::new("Release", Procedure::Static { inertia_relief: false });
     step.boundary_conditions.insert("fix".into());
     m.add_step(step, None).unwrap();
     m.set_initial_field("Residual", InitialField::Stress { values: [(4, [1.0, 0.0, 0.0, 0.0, 0.0, 0.0])].into(), source: String::new() }).unwrap();

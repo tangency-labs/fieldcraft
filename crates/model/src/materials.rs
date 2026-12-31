@@ -1080,7 +1080,7 @@ mod fatigue_tests {
     fn fatigue_data_is_not_a_step_input() {
         let mut m = Model::default();
         m.add_material("Steel", steel(serde_json::Value::Null).unwrap()).unwrap();
-        m.add_step(crate::Step::new("Load", crate::Procedure::Static {}), None).unwrap();
+        m.add_step(crate::Step::new("Load", crate::Procedure::Static { inertia_relief: false }), None).unwrap();
         let before = serde_json::to_string(&m.step_inputs("Load").unwrap()).unwrap();
         let with = steel(json!({"curve": {"type": "basquin", "coefficient": 1.0e9, "exponent": -0.1}})).unwrap();
         m.replace_material("Steel", with).unwrap();

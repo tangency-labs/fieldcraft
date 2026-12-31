@@ -27,7 +27,7 @@ fn model(electromagnetic: Option<Electromagnetic>) -> Model {
     )
     .unwrap();
     m.add_boundary_condition("fix", BoundaryCondition::Fixed { target: Target::Set("base".into()) }).unwrap();
-    let mut step = Step::new("Load", Procedure::Static {});
+    let mut step = Step::new("Load", Procedure::Static { inertia_relief: false });
     step.boundary_conditions.insert("fix".into());
     m.add_step(step, None).unwrap();
     m

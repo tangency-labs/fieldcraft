@@ -246,7 +246,7 @@ fn elastic_bending_under_sequential_moments_reaches_the_exact_composed_rotation(
 fn small_rotation_limit_recovers_linear_coupling_solution() {
     let build = |nlgeom: Option<bool>| -> Grid {
         let proc = match nlgeom {
-            None => Procedure::Static {},
+            None => Procedure::Static { inertia_relief: false },
             Some(nonlinear_geometry) => {
                 Procedure::NonlinearStatic(NonlinearStatic { nonlinear_geometry, initial_increment: 1.0, ..NonlinearStatic::default() })
             }
@@ -542,7 +542,7 @@ fn hollow_tube_small_twist_torque_differs_from_linear_static_at_second_order() {
     });
     let difference = |twist: f64| -> f64 {
         let (finite, _) = twisted_tube(twist, proc.clone());
-        let (linear, _) = twisted_tube(twist, Procedure::Static {});
+        let (linear, _) = twisted_tube(twist, Procedure::Static { inertia_relief: false });
         let t_finite = rp_result(&solve_nl(&finite), "Tip").reaction[3];
         let t_linear = rp_result(&solve_static(&linear, Some("Step"), &Limits::default()).unwrap(), "Tip").reaction[3];
         assert!(t_linear > 0.0, "linear torque {t_linear}");

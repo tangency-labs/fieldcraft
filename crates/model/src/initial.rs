@@ -22,7 +22,7 @@ use crate::{Error, MAX_NODES, Model, Procedure, Result, Step, context, insert_ne
 /// Whether initial fields act in a step of this procedure: linear static and coupled
 /// temperature–displacement steps (other procedures leave them out and say so).
 pub fn acts_in(procedure: &Procedure) -> bool {
-    matches!(procedure, Procedure::Static {} | Procedure::CoupledTemperatureDisplacement {})
+    matches!(procedure, Procedure::Static { .. } | Procedure::CoupledTemperatureDisplacement {})
 }
 
 /// The warning for a step that leaves the model's initial fields out (every solver gives it,

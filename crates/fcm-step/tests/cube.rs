@@ -61,7 +61,7 @@ fn model_of(bodies: &[&str]) -> Model {
         .unwrap();
     model.add_boundary_condition("Clamp", BoundaryCondition::Fixed { target: Target::Set("bottom".into()) }).unwrap();
     model.add_load("Press", Load::Pressure { set: "top".into(), magnitude: PRESSURE }).unwrap();
-    let mut st = Step::new("Press", Procedure::Static {});
+    let mut st = Step::new("Press", Procedure::Static { inertia_relief: false });
     st.boundary_conditions.insert("Clamp".into());
     st.loads.insert("Press".into());
     model.add_step(st, None).unwrap();
@@ -206,6 +206,12 @@ fn what_the_grid_cannot_solve_is_refused() {
     let limits = fieldcraft_solver::Limits::default();
     let twice = Problem { model: &model, step, bodies: &[body(), body()], find_bonds: true, limits: &limits, at: &[] };
     assert!(matches!(solve(&twice, Vec::new()), Err(Error::Params(m)) if m.contains("given twice")));
+
+    let mut ir = self::model();
+    let mut step = ir.steps().first().unwrap().clone();
+    step.set_procedure(fieldcraft_model::Procedure::Static { inertia_relief: true });
+    ir.replace_step(step).unwrap();
+    assert!(matches!(solve_at(&ir, &[]), Err(Error::Refused(m)) if m.contains("inertia relief")));
 }
 
 /// A fallback of the solver is said in words; a solve that fell back on nothing says nothing.

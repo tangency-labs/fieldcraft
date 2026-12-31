@@ -69,7 +69,7 @@ fn quadratic_pyramids_converge_to_a_cubic_harmonic_elastic_solution() {
     let mut errors = Vec::new();
     for n in [2, 4, 8] {
         let mut g = pyramid_grid(n);
-        g.define(iso(1000.0, 0.25), None, full(), Procedure::Static {});
+        g.define(iso(1000.0, 0.25), None, full(), Procedure::Static { inertia_relief: false });
         let boundary = g.nodes_where(|p| p.iter().any(|v| *v == 0.0 || *v == 1.0));
         for label in boundary {
             let name = format!("boundary_{label}");

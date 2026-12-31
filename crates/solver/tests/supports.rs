@@ -56,7 +56,7 @@ fn frictionless_patch_test_on_flat_faces() {
         (ElementKind::Wedge6, "wedge6"),
     ] {
         let mut g = grid([2, 2, 2], kind, map);
-        g.define(iso(young, nu), None, full(), Procedure::Static {});
+        g.define(iso(young, nu), None, full(), Procedure::Static { inertia_relief: false });
         frictionless(&mut g, "x0", |q| near(q[0], 0.0));
         frictionless(&mut g, "y0", |q| near(q[1], 0.0));
         frictionless(&mut g, "base", |q| near(q[2], 0.0));
@@ -107,7 +107,7 @@ fn one_frictionless_support_over_three_orthogonal_faces_holds_each_of_them() {
         (ElementKind::Wedge6, "wedge6"),
     ] {
         let mut g = grid([2, 2, 2], kind, map);
-        g.define(iso(young, nu), None, full(), Procedure::Static {});
+        g.define(iso(young, nu), None, full(), Procedure::Static { inertia_relief: false });
         // Each plane's faces on their own (a face whose nodes all lie on some plane but not on
         // one is inside the block).
         let faces: Vec<_> = (0..3).flat_map(|k| g.faces_where(move |q| near(q[k], 0.0))).collect();
@@ -159,7 +159,7 @@ fn frictionless_patch_test_on_curved_faces() {
     let lateral = -p * nu / (1.0 - nu);
     for (kind, name) in [(ElementKind::Hex8, "hex8"), (ElementKind::Tet4, "tet4"), (ElementKind::Wedge6, "wedge6")] {
         let mut g = tube([2, 4, 2], kind, 1.0, 2.0, 1.0);
-        g.define(iso(young, nu), None, full(), Procedure::Static {});
+        g.define(iso(young, nu), None, full(), Procedure::Static { inertia_relief: false });
         frictionless(&mut g, "core", |q| near(q[0], 0.0));
         frictionless(&mut g, "sleeve", |q| near(q[0], 1.0));
         frictionless(&mut g, "y0", |q| near(q[1], 0.0));
@@ -203,7 +203,7 @@ fn lame_cylinder_held_at_its_ends_by_a_cylindrical_support() {
     let sigma = |r: f64| (c * (1.0 - b * b / (r * r)), c * (1.0 + b * b / (r * r)), 2.0 * nu * c);
     assert!((u_r(1.0) - 5.72 / 3000.0).abs() < 1e-15 && (u_r(2.0) - 3.64 / 3000.0).abs() < 1e-15);
     let mut g = tube([6, 6, 1], ElementKind::Hex20, a, b, 0.5);
-    g.define(iso(young, nu), None, full(), Procedure::Static {});
+    g.define(iso(young, nu), None, full(), Procedure::Static { inertia_relief: false });
     frictionless(&mut g, "y0", |q| near(q[1], 0.0));
     frictionless(&mut g, "x0", |q| near(q[1], 1.0));
     g.node_set("ends", |q| near(q[2], 0.0) || near(q[2], 1.0));
@@ -251,7 +251,7 @@ fn a_cylindrical_support_prescribes_a_radial_displacement() {
     let u_r = |r: f64| (1.0 - 2.0 * nu) * big_b / (b * b) * r + big_b / r;
     assert!((u_r(b) - 0.7 * delta / 1.1).abs() < 1e-15 && (u_r(a) - delta).abs() < 1e-15);
     let mut g = tube([4, 6, 1], ElementKind::Hex20, a, b, 0.5);
-    g.define(iso(young, nu), None, full(), Procedure::Static {});
+    g.define(iso(young, nu), None, full(), Procedure::Static { inertia_relief: false });
     frictionless(&mut g, "y0", |q| near(q[1], 0.0));
     frictionless(&mut g, "x0", |q| near(q[1], 1.0));
     // About the Z axis, given by another point on it and a direction of length 2.
@@ -314,7 +314,7 @@ fn a_frequency_step_holds_cylindrical_values_at_zero() {
 #[test]
 fn supports_refuse_what_they_cannot_hold_and_report_the_axis() {
     let mut g = grid([2, 2, 1], ElementKind::Hex8, |q| [q[0], q[1], q[2]]);
-    g.define(iso(1000.0, 0.3), None, full(), Procedure::Static {});
+    g.define(iso(1000.0, 0.3), None, full(), Procedure::Static { inertia_relief: false });
     g.node_set("points", |q| near(q[2], 0.0));
     g.bc("slide", BoundaryCondition::Frictionless { target: set("points") });
     let e = solve_static(&g.model, Some("Step"), &Limits::default()).err().map(|e| e.to_string()).unwrap_or_default();
@@ -323,7 +323,7 @@ fn supports_refuse_what_they_cannot_hold_and_report_the_axis() {
     // The base held by a cylindrical support about the vertical axis through its centre node
     // (0.5, 0.5, 0) in all three directions, plus the axial one alone at the centre.
     let mut g = grid([2, 2, 1], ElementKind::Hex8, |q| [q[0], q[1], q[2]]);
-    g.define(iso(1000.0, 0.3), None, full(), Procedure::Static {});
+    g.define(iso(1000.0, 0.3), None, full(), Procedure::Static { inertia_relief: false });
     g.node_set("base", |q| near(q[2], 0.0));
     let base = BoundaryCondition::Cylindrical {
         target: set("base"),
@@ -361,7 +361,7 @@ fn a_remote_point_balances_the_load_through_either_coupling() {
     let moment = [lever[1] * force[2] - lever[2] * force[1], lever[2] * force[0] - lever[0] * force[2], lever[0] * force[1] - lever[1] * force[0]];
     for kind in [CouplingKind::Kinematic, CouplingKind::Distributing] {
         let mut g = grid([3, 2, 2], ElementKind::Hex20, |q| [3.0 * q[0], 1.2 * q[1], 0.8 * q[2]]);
-        g.define(iso(1000.0, 0.3), None, full(), Procedure::Static {});
+        g.define(iso(1000.0, 0.3), None, full(), Procedure::Static { inertia_relief: false });
         // What model.boundary_condition.remote makes: a point, a coupling and a displacement.
         g.face_set("grip", |q| near(q[0], 1.0));
         g.model.add_reference_point("Remote", ReferencePoint { xyz: xr, label: 0 }).unwrap();
@@ -397,7 +397,7 @@ fn a_remote_point_balances_the_load_through_either_coupling() {
 fn a_remote_point_coupled_to_a_frictionless_base_reports_its_load_as_a_reaction() {
     let (force, p, xr) = ([2.0, -3.0, 5.0], 2.0, [0.5, 0.5, -1.0]);
     let mut g = grid([1, 1, 1], ElementKind::Hex8, |q| q);
-    g.define(iso(1000.0, 0.3), None, full(), Procedure::Static {});
+    g.define(iso(1000.0, 0.3), None, full(), Procedure::Static { inertia_relief: false });
     frictionless(&mut g, "x0", |q| near(q[0], 0.0));
     frictionless(&mut g, "y0", |q| near(q[1], 0.0));
     frictionless(&mut g, "base", |q| near(q[2], 0.0));

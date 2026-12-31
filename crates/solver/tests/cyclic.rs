@@ -57,7 +57,7 @@ fn blade(kind: ElementKind, n: u32) -> Grid {
         let theta = 0.2 + TAU / f64::from(n) * q[1] + 0.2 * (PI * q[0]).sin() + 0.1 * q[2];
         place(1.0 + q[0] + 0.15 * bump * q[0], theta, 0.6 * q[2] * (1.0 + 0.3 * q[0]) + 0.2 * bump * q[0])
     });
-    g.define(iso(1000.0, 0.3), Some(2.0), full(), Procedure::Static {});
+    g.define(iso(1000.0, 0.3), Some(2.0), full(), Procedure::Static { inertia_relief: false });
     g.node_set("low", |q| near(q[1], 0.0));
     g.node_set("high", |q| near(q[1], 1.0));
     g.model.add_cyclic_symmetry("cyc", symmetry(n)).unwrap();
@@ -353,7 +353,7 @@ fn disc(n: u32, shell: bool) -> Model {
     m.add_cyclic_symmetry("cyc", symmetry(n)).unwrap();
     m.add_boundary_condition("rim", BoundaryCondition::Fixed { target: set("rim") }).unwrap();
     m.add_load("press", Load::Pressure { set: "bottom".into(), magnitude: 0.1 }).unwrap();
-    let mut step = Step::new("Step", Procedure::Static {});
+    let mut step = Step::new("Step", Procedure::Static { inertia_relief: false });
     step.boundary_conditions.insert("rim".into());
     step.loads.insert("press".into());
     m.add_step(step, None).unwrap();
@@ -528,7 +528,7 @@ fn a_round_off_in_a_2d_axis_leaves_its_rotation_free() {
             tangential: Some(delta),
         };
         m.add_boundary_condition("turn", turn).unwrap();
-        let mut step = Step::new("Step", Procedure::Static {});
+        let mut step = Step::new("Step", Procedure::Static { inertia_relief: false });
         step.boundary_conditions.insert("turn".into());
         m.add_step(step, None).unwrap();
         let r = solve(&m).unwrap();

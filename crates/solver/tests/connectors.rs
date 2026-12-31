@@ -55,7 +55,7 @@ fn hinge_between_two_beams_transmits_shear_zero_bending_moment() {
     let iy = std::f64::consts::PI * r.powi(4) / 4.0;
     let nodes = [(1, [0.0, 0.0, 0.0]), (2, [l, 0.0, 0.0]), (3, [l, 0.0, 0.0]), (4, [1.5 * l, 0.0, 0.0]), (5, [2.0 * l, 0.0, 0.0])];
     let elems = [(1, [1, 2]), (2, [3, 4]), (3, [4, 5])];
-    let mut m = beam_model(&nodes, &elems, e, nu, r, Procedure::Static {});
+    let mut m = beam_model(&nodes, &elems, e, nu, r, Procedure::Static { inertia_relief: false });
     m.add_set("root", Set { nodes: vec![1], ..Set::default() }).unwrap();
     m.add_set("hinge_a", Set { nodes: vec![2], ..Set::default() }).unwrap();
     m.add_set("hinge_b", Set { nodes: vec![3], ..Set::default() }).unwrap();
@@ -116,7 +116,7 @@ fn offset_hinge_pivots_at_second_end_with_lever_arm_equilibrium() {
     let iy = std::f64::consts::PI * r.powi(4) / 4.0;
     let nodes = [(1, [0.0, 0.0, 0.0]), (2, [l, 0.0, 0.0]), (3, [2.0 * l, 0.0, 0.0]), (4, [2.5 * l, 0.0, 0.0]), (5, [3.0 * l, 0.0, 0.0])];
     let elems = [(1, [1, 2]), (2, [3, 4]), (3, [4, 5])];
-    let mut m = beam_model(&nodes, &elems, e, nu, r, Procedure::Static {});
+    let mut m = beam_model(&nodes, &elems, e, nu, r, Procedure::Static { inertia_relief: false });
     m.add_set("root", Set { nodes: vec![1], ..Set::default() }).unwrap();
     m.add_set("hinge_a", Set { nodes: vec![2], ..Set::default() }).unwrap();
     m.add_set("hinge_b", Set { nodes: vec![3], ..Set::default() }).unwrap();
@@ -192,7 +192,7 @@ fn slider_slides_freely_along_inclined_axis() {
     let f = [300.0, -150.0, 400.0];
     m.add_load("push", Load::Force { target: rp("carriage"), vector: f, distribution: Distribution::Total }).unwrap();
     m.add_load("twist", Load::Moment { target: rp("carriage"), vector: [10.0, 20.0, 30.0], distribution: Distribution::Total }).unwrap();
-    let mut step = Step::new("Step", Procedure::Static {});
+    let mut step = Step::new("Step", Procedure::Static { inertia_relief: false });
     step.boundary_conditions.insert("fix".into());
     step.loads.insert("push".into());
     step.loads.insert("twist".into());
@@ -218,7 +218,8 @@ fn slider_slides_freely_along_inclined_axis() {
 fn rigid_connector_transmits_lever_arm_moment() {
     let (e, nu, r_beam, l) = (2.0e11, 0.3, 0.025_f64, 1.5);
     let iy = std::f64::consts::PI * r_beam.powi(4) / 4.0;
-    let mut m = beam_model(&[(10, [l, 0.0, 0.0]), (11, [2.0 * l, 0.0, 0.0])], &[(1, [10, 11])], e, nu, r_beam, Procedure::Static {});
+    let mut m =
+        beam_model(&[(10, [l, 0.0, 0.0]), (11, [2.0 * l, 0.0, 0.0])], &[(1, [10, 11])], e, nu, r_beam, Procedure::Static { inertia_relief: false });
     m.add_reference_point("ground_rp", ReferencePoint { xyz: [0.0, 0.0, 0.0], label: 100 }).unwrap();
     m.add_set("b_root", Set { nodes: vec![10], ..Set::default() }).unwrap();
     m.add_set("b_tip", Set { nodes: vec![11], ..Set::default() }).unwrap();
@@ -282,7 +283,7 @@ fn cylindrical_spherical_and_planar_match_exact_dof_masks() {
         .unwrap();
         m.add_load("f", Load::Force { target: rp("b"), vector: load_f, distribution: Distribution::Total }).unwrap();
         m.add_load("m", Load::Moment { target: rp("b"), vector: load_m, distribution: Distribution::Total }).unwrap();
-        let mut step = Step::new("Step", Procedure::Static {});
+        let mut step = Step::new("Step", Procedure::Static { inertia_relief: false });
         step.boundary_conditions.insert("hold".into());
         step.loads.insert("f".into());
         step.loads.insert("m".into());
@@ -325,7 +326,7 @@ fn bushing_static_modal_nonlinear_and_thread_determinism() {
     m.add_load("f", Load::Force { target: rp("body"), vector: f_g, distribution: Distribution::Total }).unwrap();
     m.add_load("m", Load::Moment { target: rp("body"), vector: m_g, distribution: Distribution::Total }).unwrap();
 
-    let mut static_step = Step::new("Static", Procedure::Static {});
+    let mut static_step = Step::new("Static", Procedure::Static { inertia_relief: false });
     static_step.loads.insert("f".into());
     static_step.loads.insert("m".into());
     m.add_step(static_step, None).unwrap();
@@ -420,7 +421,7 @@ fn offset_spherical_pivots_at_second_end_on_first_rotations() {
         },
     )
     .unwrap();
-    let mut step = Step::new("Step", Procedure::Static {});
+    let mut step = Step::new("Step", Procedure::Static { inertia_relief: false });
     step.boundary_conditions.insert("fix_base".into());
     step.boundary_conditions.insert("spin_arm".into());
     m.add_step(step, None).unwrap();
@@ -460,7 +461,7 @@ fn offset_slider_spring_is_invariant_under_rigid_body_rotation() {
         BoundaryCondition::Displacement { target: rp("base"), values: [Some(0.0), Some(0.0), Some(0.0), Some(0.0), Some(0.0), Some(theta)] },
     )
     .unwrap();
-    let mut step = Step::new("Rotate", Procedure::Static {});
+    let mut step = Step::new("Rotate", Procedure::Static { inertia_relief: false });
     step.boundary_conditions.insert("spin_base".into());
     m.add_step(step, None).unwrap();
 
@@ -481,7 +482,14 @@ fn offset_slider_spring_is_invariant_under_rigid_body_rotation() {
 /// reaction force and lever-arm moment at `A` and zero reaction at the free endpoint `B`.
 #[test]
 fn grounded_connector_reports_reaction_at_grounded_endpoint() {
-    let mut m = beam_model(&[(10, [1.0, 0.0, 0.0]), (11, [2.0, 0.0, 0.0])], &[(1, [10, 11])], 2.0e11, 0.3, 0.025, Procedure::Static {});
+    let mut m = beam_model(
+        &[(10, [1.0, 0.0, 0.0]), (11, [2.0, 0.0, 0.0])],
+        &[(1, [10, 11])],
+        2.0e11,
+        0.3,
+        0.025,
+        Procedure::Static { inertia_relief: false },
+    );
     m.add_reference_point("A", ReferencePoint { xyz: [0.0, 0.0, 0.0], label: 100 }).unwrap();
     m.add_set("b_root", Set { nodes: vec![10], ..Set::default() }).unwrap();
     m.add_connector("ground_a", Connector::rigid(rp("A"), None)).unwrap();
@@ -523,7 +531,7 @@ fn grounded_inclined_planar_connector_recovers_full_normal_reaction_through_rigi
     .unwrap();
     m.add_connector("link_ab", Connector::rigid(rp("A"), Some(rp("B")))).unwrap();
     m.add_load("fn", Load::Force { target: rp("B"), vector: [100.0, 100.0, 0.0], distribution: Distribution::Total }).unwrap();
-    let mut step = Step::new("Step", Procedure::Static {});
+    let mut step = Step::new("Step", Procedure::Static { inertia_relief: false });
     step.loads.insert("fn".into());
     m.add_step(step, None).unwrap();
 
@@ -559,7 +567,7 @@ fn separated_two_point_bushing_is_refused() {
         },
     )
     .unwrap();
-    let mut step = Step::new("Step", Procedure::Static {});
+    let mut step = Step::new("Step", Procedure::Static { inertia_relief: false });
     step.boundary_conditions.insert("fix".into());
     m.add_step(step, None).unwrap();
 

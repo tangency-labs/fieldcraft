@@ -44,7 +44,7 @@ fn plate(kind: SectionKind, element: ElementKind, formulation: Formulation) -> M
     m.add_load("press", Load::Pressure { set: "right".into(), magnitude: 5.0 }).unwrap();
     let axis = if matches!(kind, SectionKind::Axisymmetric { .. }) { [0.0, 1.0, 0.0] } else { [0.0, 0.0, 1.0] };
     m.add_load("spin", Load::Centrifugal { angular_velocity: 100.0, point: [0.0; 3], axis, set: None }).unwrap();
-    let mut s = Step::new("Load", Procedure::Static {});
+    let mut s = Step::new("Load", Procedure::Static { inertia_relief: false });
     s.boundary_conditions.insert("hold".into());
     s.loads.extend(["press".to_string(), "spin".to_string()]);
     m.add_step(s, None).unwrap();
@@ -145,7 +145,7 @@ fn lsdyna_writes_one_point_plane_forms_and_refuses_the_rest() {
     let red = Formulation { integration: Integration::Reduced, ..Formulation::default() };
     let mut m = plate(SectionKind::PlaneStress { thickness: 2.0 }, ElementKind::Quad4, red);
     m.remove_step("Load").unwrap();
-    let mut s = Step::new("Load", Procedure::Static {});
+    let mut s = Step::new("Load", Procedure::Static { inertia_relief: false });
     s.boundary_conditions.insert("hold".into());
     s.loads.insert("press".into());
     m.add_step(s, None).unwrap();
@@ -215,7 +215,7 @@ fn cards<'a>(deck: &'a str, keyword: &str) -> Vec<Vec<&'a str>> {
 /// Replaces the plate's step with one that holds `hold` and carries the given loads.
 fn restep(m: &mut Model, loads: &[&str]) {
     m.remove_step("Load").unwrap();
-    let mut s = Step::new("Load", Procedure::Static {});
+    let mut s = Step::new("Load", Procedure::Static { inertia_relief: false });
     s.boundary_conditions.insert("hold".into());
     s.loads.extend(loads.iter().map(|l| l.to_string()));
     m.add_step(s, None).unwrap();
@@ -271,7 +271,7 @@ fn lsdyna_writes_axisymmetric_solids_as_form_15_with_loads_per_radian() {
     )
     .unwrap();
     m.remove_step("Load").unwrap();
-    let mut s = Step::new("Load", Procedure::Static {});
+    let mut s = Step::new("Load", Procedure::Static { inertia_relief: false });
     s.boundary_conditions.insert("floor".into());
     s.loads.insert("inner".into());
     m.add_step(s, None).unwrap();
@@ -359,7 +359,7 @@ fn stiffened(formulation: Formulation) -> Model {
     m.add_section("rib", Section { set: "rib".into(), material: "Steel".into(), kind, formulation: Formulation::default(), reference_point: None })
         .unwrap();
     m.remove_step("Load").unwrap();
-    let mut s = Step::new("Load", Procedure::Static {});
+    let mut s = Step::new("Load", Procedure::Static { inertia_relief: false });
     s.boundary_conditions.insert("hold".into());
     s.loads.insert("press".into());
     m.add_step(s, None).unwrap();
@@ -685,7 +685,7 @@ fn axisymmetric_shells_are_sax1_with_element_pressures() {
     .unwrap();
     m.add_boundary_condition("hold", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
     m.add_load("press", Load::Pressure { set: "press".into(), magnitude: 5.0 }).unwrap();
-    let mut s = Step::new("Load", Procedure::Static {});
+    let mut s = Step::new("Load", Procedure::Static { inertia_relief: false });
     s.boundary_conditions.insert("hold".into());
     s.loads.insert("press".into());
     m.add_step(s, None).unwrap();

@@ -136,8 +136,13 @@ impl FluidFv {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Procedure {
-    /// Linear static equilibrium under the active loads and boundary conditions.
-    Static {},
+    /// Linear static equilibrium under the active loads and boundary conditions. With
+    /// `inertia_relief`, an unsupported or partly supported connected structure is balanced by its
+    /// own rigid-body inertia (`(Rᵀ M R) a = Rᵀ f`, `K u = f − M R a`, Géradin & Rixen 2015).
+    Static {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        inertia_relief: bool,
+    },
     /// Natural frequencies and mode shapes: the lowest `modes` modes, optionally only those
     /// between `min_hz` and `max_hz` (cycles per time unit of the unit system).
     Frequency {
@@ -1651,7 +1656,7 @@ impl Procedure {
     /// The procedure's type, as the model file names it.
     pub fn name(&self) -> &'static str {
         match self {
-            Procedure::Static {} => "static",
+            Procedure::Static { .. } => "static",
             Procedure::Frequency { .. } => "frequency",
             Procedure::Buckle { .. } => "buckle",
             Procedure::ExplicitDynamic(_) => "explicit_dynamic",
@@ -1836,7 +1841,7 @@ impl Procedure {
     /// The output a step of this procedure requests unless told otherwise.
     pub fn default_output(&self) -> BTreeSet<OutputVariable> {
         match self {
-            Procedure::Static {} | Procedure::NonlinearStatic(_) => OutputVariable::ALL.into_iter().collect(),
+            Procedure::Static { .. } | Procedure::NonlinearStatic(_) => OutputVariable::ALL.into_iter().collect(),
             Procedure::Frequency { .. } | Procedure::Buckle { .. } | Procedure::Harmonic(_) => [OutputVariable::Displacement].into_iter().collect(),
             Procedure::ExplicitDynamic(_) => [OutputVariable::Displacement, OutputVariable::Stress].into_iter().collect(),
             // Velocity, pressure and wall forces, always.
@@ -2324,7 +2329,7 @@ impl Model {
         }
         // A fatigue assessment reads a linear static step's stress: a procedure that is not
         // linear static would leave a model that cannot be opened again.
-        if self.fatigue.contains_key(&step.name) && !matches!(step.procedure, Procedure::Static {}) {
+        if self.fatigue.contains_key(&step.name) && !matches!(step.procedure, Procedure::Static { .. }) {
             return Err(Error::Invalid(format!(
                 "step `{}` has a fatigue assessment, which needs a linear static step: delete the assessment (model.fatigue.delete) before changing the procedure to {}",
                 step.name,
@@ -2522,11 +2527,11 @@ mod tests {
         let mut m = Model::default();
         m.add_set("base", Set { nodes: vec![1], ..Set::default() }).unwrap();
         m.add_boundary_condition("fix", BoundaryCondition::Fixed { target: Target::Set("base".into()) }).unwrap();
-        m.add_step(Step::new("Load", Procedure::Static {}), None).unwrap();
+        m.add_step(Step::new("Load", Procedure::Static { inertia_relief: false }), None).unwrap();
         m.add_step(Step::new("Modes", Procedure::Frequency { modes: 10, min_hz: None, max_hz: None }), Some("Load")).unwrap();
         assert_eq!(m.steps().iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Modes", "Load"]);
-        assert!(m.add_step(Step::new("Load", Procedure::Static {}), None).is_err());
-        assert!(m.add_step(Step::new("X", Procedure::Static {}), Some("Nope")).is_err());
+        assert!(m.add_step(Step::new("Load", Procedure::Static { inertia_relief: false }), None).is_err());
+        assert!(m.add_step(Step::new("X", Procedure::Static { inertia_relief: false }), Some("Nope")).is_err());
         assert!(m.add_step(Step::new("Y", Procedure::Frequency { modes: 0, min_hz: None, max_hz: None }), None).is_err());
         assert!(m.add_step(Step::new("Y", Procedure::Frequency { modes: 5, min_hz: Some(10.0), max_hz: Some(1.0) }), None).is_err());
         assert!(serde_json::from_value::<Procedure>(serde_json::json!({"type": "static", "modes": 3})).is_err(), "typos are errors");
@@ -2610,7 +2615,13 @@ mod tests {
         assert_eq!(p, Procedure::NonlinearStatic(NonlinearStatic::default()));
         assert_eq!(p.name(), "nonlinear_static");
         assert!(p.validate().is_ok() && p.is_structural() && !p.is_dynamic());
-        assert_eq!(p.default_output(), Procedure::Static {}.default_output());
+        assert_eq!(p.default_output(), Procedure::Static { inertia_relief: false }.default_output());
+        let plain_static: Procedure = serde_json::from_value(serde_json::json!({"type": "static"})).unwrap();
+        assert_eq!(plain_static, Procedure::Static { inertia_relief: false });
+        assert_eq!(serde_json::to_value(&plain_static).unwrap(), serde_json::json!({"type": "static"}));
+        let ir_static: Procedure = serde_json::from_value(serde_json::json!({"type": "static", "inertia_relief": true})).unwrap();
+        assert_eq!(ir_static, Procedure::Static { inertia_relief: true });
+        assert_eq!(serde_json::to_value(&ir_static).unwrap(), serde_json::json!({"type": "static", "inertia_relief": true}));
         let p: Procedure = serde_json::from_value(serde_json::json!({
             "type": "nonlinear_static", "nonlinear_geometry": false, "initial_increment": 0.5, "min_increment": 0.01,
             "max_increments": 20, "max_iterations": 8, "tolerances": {"force": 1e-4}, "line_search": true
@@ -2704,7 +2715,7 @@ mod tests {
             let mut m = Model::default();
             m.add_set("s", Set { nodes: vec![1], ..Set::default() }).unwrap();
             m.add_load("g", g([0.0, 0.0, -9.81])).unwrap();
-            let mut step = Step::new("Static", Procedure::Static {});
+            let mut step = Step::new("Static", Procedure::Static { inertia_relief: false });
             if let Some(w) = water {
                 m.add_load("water", w).unwrap();
                 step.loads.insert("water".into());
@@ -2721,7 +2732,7 @@ mod tests {
         assert!(!changes(None), "no hydrostatic pressure");
         // Without the case, the serialized inputs name no model gravity.
         let mut m = Model::default();
-        m.add_step(Step::new("Static", Procedure::Static {}), None).unwrap();
+        m.add_step(Step::new("Static", Procedure::Static { inertia_relief: false }), None).unwrap();
         assert!(!inputs(&m).contains("model_gravity"));
     }
 
@@ -2970,7 +2981,7 @@ mod tests {
         m.add_set("s", Set { nodes: vec![1], ..Set::default() }).unwrap();
         m.add_load("p", crate::Load::Pressure { set: "s".into(), magnitude: 1.0 }).unwrap();
         m.add_load("q", crate::Load::Pressure { set: "s".into(), magnitude: 2.0 }).unwrap();
-        m.add_step(Step::new("Lin", Procedure::Static {}), None).unwrap();
+        m.add_step(Step::new("Lin", Procedure::Static { inertia_relief: false }), None).unwrap();
         let mut s1 = Step::new("Preload", Procedure::NonlinearStatic(NonlinearStatic { nonlinear_geometry: false, ..NonlinearStatic::default() }));
         s1.loads.insert("p".into());
         m.add_step(s1, None).unwrap();
