@@ -449,7 +449,20 @@ fn generate(s: &mut Session, p: &Value, default: HexMethod, allowed: &[HexMethod
     }
     let mut meshes: Vec<(Input, HexMesh)> = Vec::with_capacity(bodies.len());
     for b in bodies {
-        let mesh = hex_body(p, &b, method, quadratic, size, &sizing)?;
+        let mesh = match hex_body(p, &b, method, quadratic, size, &sizing) {
+            Ok(mesh) => mesh,
+            Err(e) if super::hex_decompose::eligible(&e, method, &b) => {
+                let shape = s.design.as_deref().and_then(|d| d.body(&b.name));
+                match shape {
+                    Some(shape) => match super::hex_decompose::try_decompose_by_cuts(p, shape, &b, quadratic, size, &sizing)? {
+                        Some(mesh) => mesh,
+                        None => return Err(e),
+                    },
+                    None => return Err(e),
+                }
+            }
+            Err(e) => return Err(e),
+        };
         meshes.push((b, mesh));
     }
     // Replace the bodies' meshes (replace.rs); other bodies and the definitions stay.

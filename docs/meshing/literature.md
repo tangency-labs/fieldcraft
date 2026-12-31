@@ -1360,6 +1360,16 @@ faces, so a region need not be sweepable between two parallel faces.
   to a free mesher, as in T. D. Blacker, *The Cooper Tool*, Proc. 5th International Meshing
   Roundtable, 13–29, 1996 (B4, B8); here the remainder is the box round the features the
   provenance plan does not map.
+- **Concave-edge and fillet-axis volume decomposition** (`fieldcraft-mesh::hex::decompose_cuts`,
+  `mesh.hex.generate`): proposing planar cuts along concave dihedral edges between planar faces
+  and through the axes of concave cylindrical fillets (classified with Shewchuk's exact `orient3d`,
+  A0.1) to split a body into sweepable or mappable sub-volumes: Y. Lu, R. Gadh, T. J. Tautges,
+  *Feature based hex meshing methodology: feature recognition and volume decomposition*,
+  Computer-Aided Design 33(3):221–232, 2001 ([DOI](https://doi.org/10.1016/S0010-4485(00)00073-7)).
+  Runs as an automatic fallback under both `HexMethod::Auto` and `HexMethod::Decompose` when
+  single-body structured hex meshing refuses a body with no caller-held sweep constraints or edge
+  seeds, transiently partitioning the body and scoring candidate cut subsets by certified minimum
+  scaled Jacobian (`>= DEFAULT_MIN_QUALITY`, 0.2; ties broken by fewer cuts).
 
 ### B12. Shell meshing of surfaces (implemented in `fieldcraft-mesh::shell`, `mesh.shell`)
 

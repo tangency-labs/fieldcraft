@@ -50,6 +50,7 @@ mod brep;
 mod cells;
 mod decompose_3d;
 mod decompose_common;
+mod decompose_cuts;
 mod extrude_to;
 pub(crate) mod geom;
 mod interval;
@@ -69,6 +70,7 @@ mod tests;
 use std::collections::HashMap;
 
 pub use cells::{Cell, CellsMesh, GROWTH, MAX_CELLS, hex_mesh_cells, hex_mesh_swept_cells};
+pub use decompose_cuts::{CutPlane, MAX_CANDIDATE_CUTS, MAX_EXHAUSTIVE_CUTS, propose_cut_planes};
 pub use extrude_to::{
     ExtrudeBoundary, ExtrudeLayers, ExtrudePath, ExtrudePlan, ExtrudeRole, ExtrudeSpec, Extruded, MAX_BIAS, MAX_LAYERS, extrude_plan,
     extrude_to_surface,
@@ -1254,6 +1256,147 @@ impl Measured {
     }
 }
 
+/// Run the certified validity gate, enclosed-volume tiling check, and CAD-fidelity body-volume
+/// conservation check on an all-hexahedral mesh (matching [`hex_mesh`]'s final verification).
+/// Returns `(per_element_scaled_jacobians, gate_report)`.
+pub fn verify_hex_mesh(
+    nodes: &[P],
+    connectivity: &[u32],
+    kind: ElementKind,
+    boundary: &[BoundaryFace],
+    surface_volume: f64,
+    slack: f64,
+) -> Result<(Vec<f64>, GateReport)> {
+    if !matches!(kind, ElementKind::Hex8 | ElementKind::Hex20) {
+        return Err(Error::Failed(format!("verify_hex_mesh takes hexahedra, not {kind:?}")));
+    }
+    let stride = kind.node_count();
+    if stride == 0 || !connectivity.len().is_multiple_of(stride) {
+        return Err(Error::Failed(format!("connectivity length {} is not a multiple of {kind:?} node count {stride}", connectivity.len())));
+    }
+    if !surface_volume.is_finite() || !slack.is_finite() || slack < 0.0 {
+        return Err(Error::Failed("non-finite surface volume or invalid volume slack".into()));
+    }
+    if boundary.is_empty() {
+        return Err(Error::Failed("verify_hex_mesh requires a non-empty closed boundary".into()));
+    }
+    let elem_count = connectivity.len() / stride;
+    let faces = kind.faces();
+    let mut face_uses: std::collections::BTreeMap<[u32; 4], (usize, Vec<u32>)> = std::collections::BTreeMap::new();
+    for ids in connectivity.chunks_exact(stride) {
+        for &local in faces {
+            let corners = [
+                *local.first().and_then(|&i| ids.get(i)).ok_or_else(|| Error::Failed("element face corner out of range".into()))?,
+                *local.get(1).and_then(|&i| ids.get(i)).ok_or_else(|| Error::Failed("element face corner out of range".into()))?,
+                *local.get(2).and_then(|&i| ids.get(i)).ok_or_else(|| Error::Failed("element face corner out of range".into()))?,
+                *local.get(3).and_then(|&i| ids.get(i)).ok_or_else(|| Error::Failed("element face corner out of range".into()))?,
+            ];
+            let mut corner_key = corners;
+            corner_key.sort_unstable();
+            let cycle: Vec<u32> = if kind == ElementKind::Hex20 {
+                let mids = [
+                    *local.get(4).and_then(|&i| ids.get(i)).ok_or_else(|| Error::Failed("element face midside out of range".into()))?,
+                    *local.get(5).and_then(|&i| ids.get(i)).ok_or_else(|| Error::Failed("element face midside out of range".into()))?,
+                    *local.get(6).and_then(|&i| ids.get(i)).ok_or_else(|| Error::Failed("element face midside out of range".into()))?,
+                    *local.get(7).and_then(|&i| ids.get(i)).ok_or_else(|| Error::Failed("element face midside out of range".into()))?,
+                ];
+                vec![corners[0], mids[0], corners[1], mids[1], corners[2], mids[2], corners[3], mids[3]]
+            } else {
+                corners.to_vec()
+            };
+            match face_uses.entry(corner_key) {
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert((1, cycle));
+                }
+                std::collections::btree_map::Entry::Occupied(mut slot) => {
+                    let (count, prev_cycle) = slot.get_mut();
+                    if *count >= 2 {
+                        return Err(Error::Failed("non-manifold interior face shared by more than two hexahedra".into()));
+                    }
+                    if !is_reversed_cycle(prev_cycle, &cycle) {
+                        return Err(Error::Failed("shared interior face has inconsistent winding or mismatched midside nodes".into()));
+                    }
+                    *count += 1;
+                }
+            }
+        }
+    }
+    let mut directed_edges: std::collections::BTreeSet<(u32, u32)> = std::collections::BTreeSet::new();
+    let mut vertex_links: std::collections::BTreeMap<u32, std::collections::BTreeMap<u32, u32>> = std::collections::BTreeMap::new();
+    let mut seen_boundary: std::collections::BTreeSet<[u32; 4]> = std::collections::BTreeSet::new();
+    for b in boundary {
+        let elem_idx = b.element as usize;
+        if elem_idx >= elem_count {
+            return Err(Error::Failed("boundary face without an element".into()));
+        }
+        let face_idx = usize::from(b.face).checked_sub(1).ok_or_else(|| Error::Failed("boundary face index 0 is out of range (1-based)".into()))?;
+        let local = faces.get(face_idx).copied().ok_or_else(|| Error::Failed(format!("boundary face {} out of range for {kind:?}", b.face)))?;
+        let Some(ids) = connectivity.get(elem_idx * stride..(elem_idx + 1) * stride) else {
+            return Err(Error::Failed("boundary face without an element".into()));
+        };
+        let corners = [
+            *local.first().and_then(|&i| ids.get(i)).ok_or_else(|| Error::Failed("boundary face corner out of range".into()))?,
+            *local.get(1).and_then(|&i| ids.get(i)).ok_or_else(|| Error::Failed("boundary face corner out of range".into()))?,
+            *local.get(2).and_then(|&i| ids.get(i)).ok_or_else(|| Error::Failed("boundary face corner out of range".into()))?,
+            *local.get(3).and_then(|&i| ids.get(i)).ok_or_else(|| Error::Failed("boundary face corner out of range".into()))?,
+        ];
+        let mut corner_key = corners;
+        corner_key.sort_unstable();
+        if !seen_boundary.insert(corner_key) {
+            return Err(Error::Failed("duplicate boundary face in boundary list".into()));
+        }
+        if face_uses.get(&corner_key).map(|(c, _)| *c) != Some(1) {
+            return Err(Error::Failed("boundary face does not match a single-use exterior element face".into()));
+        }
+        for i in 0..4 {
+            let prev = corners[(i + 3) % 4];
+            let curr = corners[i];
+            let next = corners[(i + 1) % 4];
+            if curr == next {
+                return Err(Error::Failed("boundary face has a degenerate self-edge".into()));
+            }
+            if !directed_edges.insert((curr, next)) {
+                return Err(Error::Failed("boundary surface has a duplicate directed edge".into()));
+            }
+            if vertex_links.entry(curr).or_default().insert(prev, next).is_some() {
+                return Err(Error::Failed("boundary surface is non-manifold at a vertex".into()));
+            }
+        }
+    }
+    let single_use_faces = face_uses.values().filter(|(c, _)| *c == 1).count();
+    if seen_boundary.len() != single_use_faces || directed_edges.iter().any(|&(u, v)| !directed_edges.contains(&(v, u))) {
+        return Err(Error::Failed("boundary surface is open or non-manifold".into()));
+    }
+    for link in vertex_links.values() {
+        let Some((&start, _)) = link.iter().next() else {
+            return Err(Error::Failed("boundary vertex has an empty link".into()));
+        };
+        let mut steps = 0usize;
+        let mut walker = start;
+        while let Some(&next) = link.get(&walker) {
+            walker = next;
+            steps += 1;
+            if walker == start || steps > link.len() {
+                break;
+            }
+        }
+        if walker != start || steps != link.len() {
+            return Err(Error::Failed("boundary vertex link is pinched or non-manifold".into()));
+        }
+    }
+    let measured = measure_mesh(nodes, connectivity, kind, &[], boundary, surface_volume, slack)?;
+    Ok((measured.scores, measured.gate))
+}
+
+/// True when `b` is a cyclic rotation of `a` reversed (opposite face winding around the same cycle).
+fn is_reversed_cycle(a: &[u32], b: &[u32]) -> bool {
+    let n = a.len();
+    if n == 0 || b.len() != n {
+        return false;
+    }
+    (0..n).any(|shift| (0..n).all(|i| b.get((shift + i) % n) == a.get(n - 1 - i)))
+}
+
 /// The same certified validity, tiling and volume checks before and after relaxation.
 fn measure_mesh(
     nodes: &[P],
@@ -1281,7 +1424,8 @@ fn measure_mesh(
     let mut enclosed = 0.0;
     for b in boundary {
         let &(k, ids) = elements.get(b.element as usize).ok_or_else(|| Error::Failed("boundary face without an element".into()))?;
-        let local = k.faces().get(b.face as usize - 1).copied().unwrap_or(&[]);
+        let face_idx = usize::from(b.face).checked_sub(1).ok_or_else(|| Error::Failed("boundary face index 0 is out of range (1-based)".into()))?;
+        let local = k.faces().get(face_idx).copied().ok_or_else(|| Error::Failed(format!("boundary face {} out of range for {k:?}", b.face)))?;
         let face = coords(&local.iter().filter_map(|&i| ids.get(i).copied()).collect::<Vec<_>>())?;
         enclosed += face_flux(&face);
     }
@@ -1516,4 +1660,179 @@ fn mid_edge_nodes(
     }
     fieldcraft_model::check_coordinates(nodes.as_flattened())?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod verify_tests {
+    use super::*;
+
+    #[test]
+    fn verify_hex_mesh_rejects_hostile_inputs() {
+        let nodes: Vec<P> = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ];
+        let conn: Vec<u32> = (0..8).collect();
+        let boundary: Vec<BoundaryFace> = (1..=6).map(|face| BoundaryFace { element: 0, face, brep_face: 0 }).collect();
+
+        // Sanity baseline: valid unit cube passes.
+        assert!(verify_hex_mesh(&nodes, &conn, ElementKind::Hex8, &boundary, 1.0, 1e-6).is_ok());
+
+        // 1. Trailing / incomplete element connectivity is rejected.
+        let mut trailing = conn.clone();
+        trailing.push(0);
+        assert!(verify_hex_mesh(&nodes, &trailing, ElementKind::Hex8, &boundary, 1.0, 1e-6).is_err());
+
+        // 2. Non-finite surface volume, non-finite slack, or negative slack are rejected.
+        assert!(verify_hex_mesh(&nodes, &conn, ElementKind::Hex8, &boundary, f64::NAN, 1e-6).is_err());
+        assert!(verify_hex_mesh(&nodes, &conn, ElementKind::Hex8, &boundary, f64::INFINITY, 1e-6).is_err());
+        assert!(verify_hex_mesh(&nodes, &conn, ElementKind::Hex8, &boundary, 1.0, f64::NAN).is_err());
+        assert!(verify_hex_mesh(&nodes, &conn, ElementKind::Hex8, &boundary, 1.0, -1e-6).is_err());
+
+        // 3. Invalid boundary face indices (face == 0 underflow, face > 6, element out of range)
+        //    are rejected without panicking.
+        let face_zero = vec![BoundaryFace { element: 0, face: 0, brep_face: 0 }];
+        assert!(verify_hex_mesh(&nodes, &conn, ElementKind::Hex8, &face_zero, 1.0, 1e-6).is_err());
+
+        let face_oob = vec![BoundaryFace { element: 0, face: 7, brep_face: 0 }];
+        assert!(verify_hex_mesh(&nodes, &conn, ElementKind::Hex8, &face_oob, 1.0, 1e-6).is_err());
+
+        let elem_oob = vec![BoundaryFace { element: 99, face: 1, brep_face: 0 }];
+        assert!(verify_hex_mesh(&nodes, &conn, ElementKind::Hex8, &elem_oob, 1.0, 1e-6).is_err());
+
+        // 4. Non-hexahedral ElementKind is rejected.
+        assert!(verify_hex_mesh(&nodes, &[0, 1, 2, 4], ElementKind::Tet4, &boundary, 1.0, 1e-6).is_err());
+
+        // 5. Open boundary (5-face cube missing the z = 1 top face, whose normal has zero x-flux)
+        //    and empty boundary are rejected.
+        assert!(verify_hex_mesh(&nodes, &conn, ElementKind::Hex8, &[], 1.0, 1e-6).is_err());
+        let open_without_top: Vec<BoundaryFace> = boundary
+            .iter()
+            .copied()
+            .filter(|b| {
+                let face = ElementKind::Hex8.faces()[usize::from(b.face) - 1];
+                !face.iter().all(|&i| (nodes[i][2] - 1.0).abs() < 1e-12)
+            })
+            .collect();
+        assert_eq!(open_without_top.len(), 5);
+        assert!(verify_hex_mesh(&nodes, &conn, ElementKind::Hex8, &open_without_top, 1.0, 1e-6).is_err());
+
+        // 6. Non-manifold interior face shared by 3 Hex8 elements is rejected.
+        let mut three_nodes = nodes.clone();
+        three_nodes.extend_from_slice(&[
+            [2.0, 0.0, 0.0],
+            [2.0, 1.0, 0.0],
+            [2.0, 0.0, 1.0],
+            [2.0, 1.0, 1.0],
+            [3.0, 0.0, 0.0],
+            [3.0, 1.0, 0.0],
+            [3.0, 0.0, 1.0],
+            [3.0, 1.0, 1.0],
+        ]);
+        let mut three_conn = conn.clone();
+        // Second and third elements both attach to the x = 1 face [1, 2, 6, 5].
+        three_conn.extend_from_slice(&[1, 8, 9, 2, 5, 10, 11, 6]);
+        three_conn.extend_from_slice(&[1, 12, 13, 2, 5, 14, 15, 6]);
+        assert!(verify_hex_mesh(&three_nodes, &three_conn, ElementKind::Hex8, &boundary, 3.0, 1e-6).is_err());
+
+        // 7. Hex20 shared interior face with mismatched midside node IDs is rejected.
+        let mut hex20_nodes = nodes.clone();
+        hex20_nodes.extend_from_slice(&[[2.0, 0.0, 0.0], [2.0, 1.0, 0.0], [2.0, 0.0, 1.0], [2.0, 1.0, 1.0]]);
+        let two_hex8: [[u32; 8]; 2] = [[0, 1, 2, 3, 4, 5, 6, 7], [1, 8, 9, 2, 5, 10, 11, 6]];
+        let edges = ElementKind::Hex20.edges();
+        let mut mid_map: std::collections::BTreeMap<(u32, u32), u32> = std::collections::BTreeMap::new();
+        let mut hex20_conn: Vec<u32> = Vec::with_capacity(40);
+        for h in two_hex8 {
+            hex20_conn.extend_from_slice(&h);
+            for e in edges {
+                let (a, b) = (h[e[0]], h[e[1]]);
+                let key = (a.min(b), a.max(b));
+                let mid_id = *mid_map.entry(key).or_insert_with(|| {
+                    let pa = hex20_nodes[a as usize];
+                    let pb = hex20_nodes[b as usize];
+                    let id = hex20_nodes.len() as u32;
+                    hex20_nodes.push([0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1]), 0.5 * (pa[2] + pb[2])]);
+                    id
+                });
+                hex20_conn.push(mid_id);
+            }
+        }
+        // Build the 10 exterior boundary faces of the two-element Hex20 block.
+        let shared_corners = [1u32, 2, 5, 6];
+        let mut hex20_boundary: Vec<BoundaryFace> = Vec::new();
+        for (ei, h) in two_hex8.iter().enumerate() {
+            for (fi, local) in ElementKind::Hex20.faces().iter().enumerate() {
+                let mut ck = [h[local[0]], h[local[1]], h[local[2]], h[local[3]]];
+                ck.sort_unstable();
+                if ck != shared_corners {
+                    hex20_boundary.push(BoundaryFace { element: ei as u32, face: (fi + 1) as u8, brep_face: 0 });
+                }
+            }
+        }
+        assert_eq!(hex20_boundary.len(), 10);
+        assert!(verify_hex_mesh(&hex20_nodes, &hex20_conn, ElementKind::Hex20, &hex20_boundary, 2.0, 1e-6).is_ok());
+
+        // Duplicate a midside node on the shared face (edge 1-2) and swap it in element 1 only.
+        let shared_mid = mid_map[&(1, 2)];
+        let dup_mid = hex20_nodes.len() as u32;
+        hex20_nodes.push(hex20_nodes[shared_mid as usize]);
+        let mut mismatched_conn = hex20_conn;
+        for slot in &mut mismatched_conn[28..40] {
+            if *slot == shared_mid {
+                *slot = dup_mid;
+            }
+        }
+        assert!(verify_hex_mesh(&hex20_nodes, &mismatched_conn, ElementKind::Hex20, &hex20_boundary, 2.0, 1e-6).is_err());
+
+        // 8. Valid face-sharing Hex8 pair passes.
+        let two_hex8_conn: Vec<u32> = two_hex8.iter().flatten().copied().collect();
+        assert!(verify_hex_mesh(&hex20_nodes[..12], &two_hex8_conn, ElementKind::Hex8, &hex20_boundary, 2.0, 1e-6).is_ok());
+
+        // 9. Overlapping same-side Hex8 pair ([0,1]^3 and [0,1]x[0,1]x[0,2] sharing the z = 0
+        //    bottom face with identical outward winding) is rejected.
+        let mut overlap_nodes = nodes.clone();
+        overlap_nodes.extend_from_slice(&[[0.0, 0.0, 2.0], [1.0, 0.0, 2.0], [1.0, 1.0, 2.0], [0.0, 1.0, 2.0]]);
+        let overlap_hex8: [[u32; 8]; 2] = [[0, 1, 2, 3, 4, 5, 6, 7], [0, 1, 2, 3, 8, 9, 10, 11]];
+        let overlap_conn: Vec<u32> = overlap_hex8.iter().flatten().copied().collect();
+        let bottom_corners = [0u32, 1, 2, 3];
+        let mut overlap_boundary: Vec<BoundaryFace> = Vec::new();
+        for (ei, h) in overlap_hex8.iter().enumerate() {
+            for (fi, local) in ElementKind::Hex8.faces().iter().enumerate() {
+                let mut ck = [h[local[0]], h[local[1]], h[local[2]], h[local[3]]];
+                ck.sort_unstable();
+                if ck != bottom_corners {
+                    overlap_boundary.push(BoundaryFace { element: ei as u32, face: (fi + 1) as u8, brep_face: 0 });
+                }
+            }
+        }
+        assert!(verify_hex_mesh(&overlap_nodes, &overlap_conn, ElementKind::Hex8, &overlap_boundary, 3.0, 1e-6).is_err());
+
+        // 10. Pinched vertex-only-touching Hex8 pair ([0,1]^3 and [1,2]^3 sharing only corner
+        //     (1,1,1) = node 6) is rejected because the shared vertex link has two disjoint cycles.
+        let mut pinched_nodes = nodes.clone();
+        pinched_nodes.extend_from_slice(&[
+            [2.0, 1.0, 1.0],
+            [2.0, 2.0, 1.0],
+            [1.0, 2.0, 1.0],
+            [1.0, 1.0, 2.0],
+            [2.0, 1.0, 2.0],
+            [2.0, 2.0, 2.0],
+            [1.0, 2.0, 2.0],
+        ]);
+        let mut pinched_conn = conn.clone();
+        pinched_conn.extend_from_slice(&[6, 8, 9, 10, 11, 12, 13, 14]);
+        let mut pinched_boundary: Vec<BoundaryFace> = Vec::with_capacity(12);
+        for element in 0..2u32 {
+            for face in 1..=6u8 {
+                pinched_boundary.push(BoundaryFace { element, face, brep_face: 0 });
+            }
+        }
+        assert!(verify_hex_mesh(&pinched_nodes, &pinched_conn, ElementKind::Hex8, &pinched_boundary, 2.0, 1e-6).is_err());
+    }
 }
