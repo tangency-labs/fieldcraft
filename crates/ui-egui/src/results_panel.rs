@@ -274,6 +274,11 @@ fn legend_layout(plot: &Plot, painter: &egui::Painter, view: Rect, rect: Rect, a
         let scale = lo.abs().max(hi.abs());
         lines.push((format!("Wall layer beyond range: {} … {}", number_in(lo, scale), number_in(hi, scale)), t.text_dim));
     }
+    // Beside the largest value, which may be a beam's and is not.
+    if let Some(text) = plot.view.contour.filter(|_| plot.contour.is_some()).and_then(|f| fieldcraft_engine::results::beams_left_out(&plot.result, f))
+    {
+        lines.push((text, t.warm));
+    }
     if plot.stale {
         lines.push(("Stale: the model changed since this step was solved".into(), t.warm));
     }
