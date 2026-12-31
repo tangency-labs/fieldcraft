@@ -81,6 +81,37 @@ pub fn touching(surfaces: &[&BoundarySurface], tolerance: impl Fn(usize, usize) 
     touching_within(surfaces, tolerance, chordal, MAX_TOUCH_LOOKS)
 }
 
+/// What several searches of [`touching_shared`] may still take between them: looks and pairs of
+/// faces, spent as each search takes them, so a command that searches body pair by body pair
+/// is held to the limits of one search of all its bodies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TouchBudget {
+    /// Looks left ([`MAX_TOUCH_LOOKS`] for a fresh budget).
+    pub looks: usize,
+    /// Pairs of faces left to report ([`MAX_TOUCHES`] for a fresh budget).
+    pub touches: usize,
+}
+
+impl Default for TouchBudget {
+    fn default() -> Self {
+        TouchBudget { looks: MAX_TOUCH_LOOKS, touches: MAX_TOUCHES }
+    }
+}
+
+/// [`touching`] spending `budget`: the looks it takes and the pairs it reports come off it, and
+/// a search past what is left is refused with [`Error::Limit`] as one past the limits is.
+pub fn touching_shared(
+    surfaces: &[&BoundarySurface],
+    tolerance: impl Fn(usize, usize) -> f64,
+    chordal: impl Fn(usize) -> f64,
+    budget: &mut TouchBudget,
+) -> Result<Vec<Touch>> {
+    Error::check()?;
+    let found = search(surfaces, tolerance, chordal, budget);
+    Error::check()?;
+    found
+}
+
 /// [`touching`] with at most `looks` looks.
 pub(super) fn touching_within(
     surfaces: &[&BoundarySurface],
@@ -92,7 +123,7 @@ pub(super) fn touching_within(
     // at the end: a command cancelled since the last check is said to be, whatever was found
     // and whether or not it was refused.
     Error::check()?;
-    let found = search(surfaces, tolerance, chordal, looks);
+    let found = search(surfaces, tolerance, chordal, &mut TouchBudget { looks, touches: MAX_TOUCHES });
     Error::check()?;
     found
 }
@@ -102,7 +133,7 @@ fn search(
     surfaces: &[&BoundarySurface],
     tolerance: impl Fn(usize, usize) -> f64,
     chordal: impl Fn(usize) -> f64,
-    looks: usize,
+    budget: &mut TouchBudget,
 ) -> Result<Vec<Touch>> {
     if surfaces.len() > MAX_PARTS {
         return Err(Error::Limit(format!("faces that touch are found among {MAX_PARTS} bodies at most, not {}", surfaces.len())));
@@ -118,14 +149,31 @@ fn search(
             }
         })
         .collect::<Result<Vec<f64>>>()?;
-    let mut looks = Looks::new(looks);
+    let mut looks = Looks::new(budget.looks);
+    let found = search_with(surfaces, &tolerance, &bands, &mut looks, budget.touches);
+    // What this search took comes off the budget, whether or not it was refused.
+    budget.looks = looks.left;
+    let areas = found?;
+    budget.touches = budget.touches.saturating_sub(areas.len());
+    Ok(areas.into_iter().map(|((first, second), area)| Touch { first, second, area }).collect())
+}
+
+/// The pairs of faces of [`search`] and their areas, within `looks` and at most `touches` pairs.
+#[allow(clippy::type_complexity, reason = "the search's own map, returned whole")]
+fn search_with(
+    surfaces: &[&BoundarySurface],
+    tolerance: &impl Fn(usize, usize) -> f64,
+    bands: &[f64],
+    looks: &mut Looks,
+    touches: usize,
+) -> Result<BTreeMap<((usize, u32), (usize, u32)), f64>> {
     let bodies: Vec<Vec<Facet>> = surfaces.iter().map(|s| facets(s)).collect();
     // How far each surface reaches: a pair's cuts are rounded by the farther of its two, as
     // the solve rounds them, and no other body changes that.
     let reaches: Vec<f64> = surfaces.iter().map(|s| s.points().iter().flatten().fold(0.0f64, |most, x| most.max(x.abs()))).collect();
     let mut areas: BTreeMap<((usize, u32), (usize, u32)), f64> = BTreeMap::new();
     for (second, theirs) in bodies.iter().enumerate() {
-        let Some(grid) = Boxes::of(theirs, &mut looks)? else { continue };
+        let Some(grid) = Boxes::of(theirs, looks)? else { continue };
         for (first, ours) in bodies.iter().enumerate().take(second) {
             let tolerance = tolerance(first, second);
             let reach = [first, second].map(|body| reaches.get(body).copied().unwrap_or(0.0)).iter().fold(0.0f64, |a, b| a.max(*b));
@@ -137,7 +185,7 @@ fn search(
             }
             for facet in ours {
                 let (lo, hi) = reach_of(&facet.corners, tolerance);
-                let mut near = grid.near(lo, hi, &mut looks)?;
+                let mut near = grid.near(lo, hi, looks)?;
                 near.sort_unstable();
                 near.dedup();
                 for index in near {
@@ -149,7 +197,7 @@ fn search(
                     let doubled = shared(facet, other, tolerance, reach);
                     if doubled > 0.0 && !edge_on(facet.normal, &other.corners, their) && !edge_on(other.normal, &facet.corners, own) {
                         let key = ((first, facet.face), (second, other.face));
-                        if !areas.contains_key(&key) && areas.len() >= MAX_TOUCHES {
+                        if !areas.contains_key(&key) && areas.len() >= touches {
                             return Err(Error::Limit(format!("more than {MAX_TOUCHES} pairs of faces touch")));
                         }
                         *areas.entry(key).or_insert(0.0) += 0.5 * doubled;
@@ -158,7 +206,7 @@ fn search(
             }
         }
     }
-    Ok(areas.into_iter().map(|((first, second), area)| Touch { first, second, area }).collect())
+    Ok(areas)
 }
 
 /// The looks a search may take, counted as it takes them: a box at a time, a pair of triangles
@@ -540,6 +588,26 @@ mod tests {
         assert!(matches!(touching(&many, |_, _| 1e-9, |_| 0.0), Err(Error::Limit(_))));
         assert!(matches!(touching_within(&[&one, &two], |_, _| 1e-9, |_| 0.0, 20), Err(Error::Limit(_))));
         assert_eq!(touching_within(&[&one, &two], |_, _| 1e-9, |_| 0.0, 10_000).map(|t| t.len()).ok(), Some(1));
+    }
+
+    /// Searches sharing a budget spend it between them: the looks and pairs one takes are not
+    /// there for the next, which is refused once they run out, as one search of every body is.
+    #[test]
+    fn a_shared_budget_is_spent_across_searches() {
+        let one = blocks(&[([0.0; 3], [1.0; 3])]);
+        let two = blocks(&[([0.0, 0.0, 1.0], [1.0; 3])]);
+        let mut fresh = TouchBudget::default();
+        assert_eq!(touching_shared(&[&one, &two], |_, _| 1e-9, |_| 0.0, &mut fresh).map(|t| t.len()).ok(), Some(1));
+        let used = MAX_TOUCH_LOOKS - fresh.looks;
+        assert!(used > 0 && fresh.touches == MAX_TOUCHES - 1, "{fresh:?}");
+        // A budget for about one and a half searches: the first passes, the second is refused.
+        let mut budget = TouchBudget { looks: used + used / 2, touches: MAX_TOUCHES };
+        assert!(touching_shared(&[&one, &two], |_, _| 1e-9, |_| 0.0, &mut budget).is_ok());
+        assert!(matches!(touching_shared(&[&one, &two], |_, _| 1e-9, |_| 0.0, &mut budget), Err(Error::Limit(_))));
+        // And the face pairs: one left is taken by the first search, none by the second.
+        let mut budget = TouchBudget { looks: MAX_TOUCH_LOOKS, touches: 1 };
+        assert!(touching_shared(&[&one, &two], |_, _| 1e-9, |_| 0.0, &mut budget).is_ok());
+        assert!(matches!(touching_shared(&[&one, &two], |_, _| 1e-9, |_| 0.0, &mut budget), Err(Error::Limit(_))));
     }
 
     /// Every box, every triangle of a box and every pair compared is a look.
