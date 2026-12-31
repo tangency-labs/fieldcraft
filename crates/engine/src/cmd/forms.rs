@@ -4851,7 +4851,7 @@ pub const RESULTS_LINEARIZE: &[Field] = &[
 pub const IMPORT_VTU: &[Field] = &[
     path("path", "Results file", false)
         .req()
-        .help("A VTU grid, a single-piece PVTU, or a PVD time series. Importing replaces the previous external result series."),
+        .help("A VTU grid, a PVTU index beside its pieces, or a PVD time series. Importing replaces the previous external result series."),
     text("unit", "Length unit")
         .hint("m")
         .help("VTU carries no units. Enter the unit of the coordinates and displacement vectors, such as mm, m, or in. The default is meters."),

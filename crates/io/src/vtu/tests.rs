@@ -4,7 +4,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use flate2::{Compression, write::ZlibEncoder};
 
-use super::{collection, read, single_piece};
+use super::{collection, pieces, read};
 
 const POINTS: &str = r#"<DataArray type="Float64" NumberOfComponents="3" format="ascii">0 0 0 1 0 0 0 1 0 0 0 0</DataArray>"#;
 const POINT_FIELD: &str = r#"<DataArray type="Float32" Name="E" NumberOfComponents="2" format="ascii">0 1 2 3 4 5 6 7</DataArray>"#;
@@ -254,15 +254,88 @@ fn topology_indices_preserve_binary_byte_order_and_integer_checks() {
 }
 
 #[test]
-fn a_pvtu_indexes_exactly_one_relative_serial_piece() {
+fn a_pvtu_indexes_relative_serial_pieces() {
     let doc = r#"<VTKFile type="PUnstructuredGrid"><PUnstructuredGrid GhostLevel="0"><PPoints><PDataArray type="Float64" NumberOfComponents="3"/></PPoints><Piece Source="step/grid.VTU"/></PUnstructuredGrid></VTKFile>"#;
-    assert_eq!(single_piece(doc.as_bytes()).unwrap(), "step/grid.VTU");
+    assert_eq!(pieces::index(doc.as_bytes()).unwrap().files, ["step/grid.VTU"]);
     for name in ["../escape.vtu", "/outside.vtu", r"C:\temp\x.vtu", "nested.pvtu", "index.pvd"] {
-        assert!(single_piece(doc.replace("step/grid.VTU", name).as_bytes()).is_err());
+        assert!(pieces::index(doc.replace("step/grid.VTU", name).as_bytes()).is_err());
     }
     let extra = doc.replace("</PUnstructuredGrid>", r#"<Piece Source="part1.vtu"/></PUnstructuredGrid>"#);
-    assert!(single_piece(extra.as_bytes()).unwrap_err().to_string().contains("multi-piece"));
-    assert!(single_piece(doc.replace(r#"<Piece Source="step/grid.VTU"/>"#, "").as_bytes()).is_err());
+    assert_eq!(pieces::index(extra.as_bytes()).unwrap().files, ["step/grid.VTU", "part1.vtu"]);
+    assert!(pieces::index(extra.replace("part1.vtu", "step/grid.VTU").as_bytes()).unwrap_err().to_string().contains("twice"));
+    assert!(pieces::index(doc.replace(r#"<Piece Source="step/grid.VTU"/>"#, "").as_bytes()).is_err());
+}
+
+/// Triangles of a strip, each `(first point's x, ghost mark, value)`, as one piece with its own points.
+fn strip(triangles: &[(f64, u32, f64)], extra: &str) -> String {
+    let n = triangles.len();
+    let each = |f: &dyn Fn(usize, &(f64, u32, f64)) -> String| triangles.iter().enumerate().map(|(i, t)| f(i, t)).collect::<Vec<_>>().join(" ");
+    format!(
+        r#"<VTKFile type="UnstructuredGrid"><UnstructuredGrid><Piece NumberOfPoints="{}" NumberOfCells="{n}">
+        <Points><DataArray type="Float64" NumberOfComponents="3">{}</DataArray></Points><Cells><DataArray type="Int32" Name="connectivity">{}</DataArray>
+        <DataArray type="Int32" Name="offsets">{}</DataArray><DataArray type="UInt8" Name="types">{}</DataArray></Cells>
+        <PointData><DataArray type="Float64" Name="T">{}</DataArray></PointData>
+        <CellData><DataArray type="Float64" Name="p">{}</DataArray><DataArray type="UInt8" Name="vtkGhostType">{}</DataArray>{extra}</CellData>
+        </Piece></UnstructuredGrid></VTKFile>"#,
+        3 * n,
+        each(&|_, t| format!("{} 0 0 {} 0 0 {} 1 0", t.0, t.0 + 1.0, t.0)),
+        // Each triangle's points in reverse, so that numbering is checked.
+        each(&|i, _| format!("{} {} {}", 3 * i + 2, 3 * i + 1, 3 * i)),
+        each(&|i, _| (3 * i + 3).to_string()),
+        each(&|_, _| "5".into()),
+        each(&|_, t| format!("{} {} {}", t.2, t.2 + 1.0, t.2 + 2.0)),
+        each(&|_, t| t.2.to_string()),
+        each(&|_, t| t.1.to_string()),
+    )
+}
+
+fn join(ghost_level: u32, parts: &[&str]) -> crate::Result<(crate::external::Frame, usize)> {
+    let list: String = (0..parts.len()).map(|i| format!(r#"<Piece Source="{i}.vtu"/>"#)).collect();
+    let doc = format!(r#"<VTKFile type="PUnstructuredGrid"><PUnstructuredGrid GhostLevel="{ghost_level}">{list}</PUnstructuredGrid></VTKFile>"#);
+    let index = pieces::index(doc.as_bytes())?;
+    let mut joiner = pieces::Joiner::new(&index, 0.5, crate::external::MAX_FRAME_BYTES, None)?;
+    for (file, part) in index.files.iter().zip(parts) {
+        joiner.add(file, part.as_bytes())?;
+    }
+    joiner.finish()
+}
+
+#[test]
+fn ghost_cells_and_the_points_only_they_use_are_left_out() {
+    let empty = r#"<VTKFile type="UnstructuredGrid"><UnstructuredGrid><Piece NumberOfPoints="0" NumberOfCells="0"/></UnstructuredGrid></VTKFile>"#;
+    let (first, second) = (strip(&[(0.0, 0, 10.0), (1.0, 1, 30.0)], ""), strip(&[(0.0, 1, 10.0), (1.0, 0, 30.0)], ""));
+    let (frame, ghosts) = join(1, &[&first, empty, &second]).unwrap();
+    assert_eq!((ghosts, frame.time), (2, 0.5));
+    assert_eq!(frame.grid.points, [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [1., 0., 0.], [2., 0., 0.], [1., 1., 0.]]);
+    assert_eq!(frame.grid.cells.iter().map(|c| c.points.clone()).collect::<Vec<_>>(), [[2, 1, 0], [5, 4, 3]]);
+    // The point the two triangles share keeps the value of each.
+    assert_eq!(frame.point_data["T"].values, [10., 11., 12., 30., 31., 32.]);
+    assert_eq!(frame.cell_data["p"].values, [10., 30.]);
+    assert!(!frame.cell_data.contains_key("vtkGhostType"));
+}
+
+#[test]
+fn a_ghost_cell_without_an_owner_is_refused() {
+    let owned = strip(&[(0.0, 0, 10.0)], "");
+    let orphan = strip(&[(5.0, 1, 30.0)], "");
+    let e = join(1, &[&owned, &orphan]).unwrap_err().to_string();
+    assert!(e.contains("no owner"), "{e}");
+}
+
+#[test]
+fn pieces_that_do_not_agree_are_refused() {
+    let owned = strip(&[(0.0, 0, 10.0)], "");
+    let refused = |level: u32, second: &str, part: &str| {
+        let e = join(level, &[&owned, second]).unwrap_err().to_string();
+        assert!(e.contains(part), "`{part}` is not in: {e}");
+    };
+    refused(1, &owned, "ambiguous");
+    refused(0, &strip(&[(1.0, 32, 30.0)], ""), "vtkGhostType 32");
+    let other = strip(&[(1.0, 0, 30.0)], "");
+    assert!(join(1, &[&owned, &other]).is_ok());
+    refused(1, &other.replace("vtkGhostType", "q"), "no vtkGhostType");
+    refused(0, &strip(&[(1.0, 0, 30.0)], r#"<DataArray type="Float64" Name="q">1</DataArray>"#), "`q`");
+    refused(0, &other.replace(r#"Name="p""#, r#"Name="r""#), "is missing");
 }
 
 #[test]

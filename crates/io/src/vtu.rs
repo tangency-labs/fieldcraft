@@ -4,6 +4,7 @@
 //! In a PVD collection every frame owns its grid, including the coordinates at that time.
 
 mod array;
+pub mod pieces;
 #[cfg(test)]
 mod tests;
 
@@ -261,13 +262,25 @@ pub fn read_with_unit(bytes: &[u8], time: f64, remaining: usize, unit: Option<&U
     if !time.is_finite() {
         return Err(bad("frame time must be finite"));
     }
+    document_frame(bytes, |vtk, payload| decode_piece(vtk, payload, time, remaining, MAX_FRAME_BYTES, unit))
+}
+
+/// What `decode` makes of the VTU document in `bytes` and its appended data.
+fn document_frame<T>(bytes: &[u8], decode: impl FnOnce(Node<'_, '_>, Option<&[u8]>) -> Result<T>) -> Result<T> {
     let (xml, payload) = metadata(bytes)?;
     let doc = document(&xml)?;
-    let vtk = root(&doc, "UnstructuredGrid")?;
-    decode_piece(vtk, payload, time, remaining, MAX_FRAME_BYTES, unit)
+    decode(root(&doc, "UnstructuredGrid")?, payload)
 }
 
 fn decode_piece(vtk: Node<'_, '_>, payload: Option<&[u8]>, time: f64, remaining: usize, frame_limit: usize, unit: Option<&Unit>) -> Result<Frame> {
+    let frame = decode(vtk, payload, time, remaining, frame_limit, unit)?.ok_or_else(|| bad("the grid is empty"))?;
+    frame.check()?;
+    Ok(frame)
+}
+
+/// The grid and arrays of a document's one piece, before [`Frame::check`]; `None` for a piece
+/// without points and cells.
+fn decode(vtk: Node<'_, '_>, payload: Option<&[u8]>, time: f64, remaining: usize, frame_limit: usize, unit: Option<&Unit>) -> Result<Option<Frame>> {
     let mut budget = remaining.min(frame_limit);
     if let Some(unit) = unit {
         Quantity::Length.to_si(0.0, unit).map_err(bad)?;
@@ -277,6 +290,9 @@ fn decode_piece(vtk: Node<'_, '_>, payload: Option<&[u8]>, time: f64, remaining:
     let piece = one(one(vtk, "UnstructuredGrid")?, "Piece")?;
     let np = count(piece, "NumberOfPoints", MAX_POINTS)?;
     let nc = count(piece, "NumberOfCells", MAX_CELLS)?;
+    if np == 0 && nc == 0 {
+        return Ok(None);
+    }
     let mut grid = geometry(&decoder, piece, np, nc, &mut budget)?;
     if let Some(unit) = unit {
         for coordinate in grid.points.iter_mut().flatten() {
@@ -285,9 +301,7 @@ fn decode_piece(vtk: Node<'_, '_>, payload: Option<&[u8]>, time: f64, remaining:
     }
     let point_data = fields(&decoder, piece, "PointData", np, MAX_FIELDS, &mut budget)?;
     let cell_data = fields(&decoder, piece, "CellData", nc, MAX_FIELDS - point_data.len(), &mut budget)?;
-    let frame = Frame { time, displacement_unit: unit.cloned(), grid, point_data, cell_data };
-    frame.check()?;
-    Ok(frame)
+    Ok(Some(Frame { time, displacement_unit: unit.cloned(), grid, point_data, cell_data }))
 }
 
 /// Indexes only hold metadata and paths; numeric arrays belong to the VTU piece.
@@ -315,20 +329,7 @@ fn reference(node: Node<'_, '_>, attribute: &str, extensions: &[&str]) -> Result
     Ok(path)
 }
 
-/// Resolve the one serial VTU piece in a PUnstructuredGrid index. The caller confines the
-/// returned path to the index directory and reads the actual topology and arrays from the VTU.
-pub fn single_piece(bytes: &[u8]) -> Result<String> {
-    let doc = index_document(bytes)?;
-    let grid = one(root(&doc, "PUnstructuredGrid")?, "PUnstructuredGrid")?;
-    let mut pieces = grid.children().filter(|n| n.has_tag_name("Piece"));
-    let piece = pieces.next().ok_or_else(|| bad("PVTU has no Piece"))?;
-    if pieces.next().is_some() {
-        return Err(bad("multi-piece PVTU is not supported; export one serial grid per time step"));
-    }
-    reference(piece, "Source", &["vtu"])
-}
-
-/// Read a serial PVD time collection. Members are grids or single-piece indexes.
+/// Read a serial PVD time collection. Members are grids or PVTU indexes.
 pub fn collection(bytes: &[u8]) -> Result<Vec<(f64, String)>> {
     let doc = index_document(bytes)?;
     let vtk = root(&doc, "Collection")?;
