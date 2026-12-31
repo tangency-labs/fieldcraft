@@ -22,8 +22,9 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Reference | Partition — Cut bodies into cells by a datum plane; the two faces of each cut are paired by name | ready | `geometry.partition`, (`geometry.partition.delete`), (`geometry.partition.suppress`) |
 | Clean up | Merge Faces — Mesh adjacent faces as one (virtual topology): a fillet in pieces, a face split by an imprint; the B-rep is unchanged | ready | `geometry.faces.merge`, (`geometry.faces.merge.delete`) |
 | Clean up | Absorb Faces — Absorb tiny and sliver faces into a neighbour for meshing, one picked or every one Check Geometry found | ready | `geometry.face.absorb` |
+| Clean up | Collapse Edges — Take short edges between smoothly meeting faces out of the mesh: the two faces mesh as one, one picked or every one Check Geometry found | ready | `geometry.edge.collapse` |
 | Clean up | Split Face — Split a face along a datum plane for meshing only: two faces on its surface, the cut an edge between them | ready | `geometry.face.split`, (`geometry.face.split.delete`) |
-| Clean up | Defeature — Take small holes, fillets, chamfers and bosses out for meshing, from a proposal list with each one on or off | ready | `geometry.defeature`, `geometry.defeature.propose`, (`geometry.defeature.delete`) |
+| Clean up | Defeature — Take small holes, fillets, chamfers and bosses out for meshing, from a proposal list with each one on or off | ready | `geometry.defeature`, `geometry.defeature.propose`, `geometry.defeature.recognise`, (`geometry.defeature.delete`) |
 | Clean up | Stitch — Close an imported surface's gaps under a tolerance: open points welded, T-junctions split | ready | `geometry.stitch`, (`geometry.stitch.delete`) |
 | Clean up | Midsurface — Turn a thin-walled solid into surfaces halfway through its walls for shell meshes, each with its thickness | ready | `geometry.midsurface`, `geometry.midsurface.propose`, (`geometry.midsurface.delete`) |
 | Parts | Instances — Part instances placed from SolidCraft occurrences | ready | `assembly.instance`, (`assembly.instance.rename`) |

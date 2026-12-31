@@ -33,6 +33,7 @@ pub mod instances;
 pub mod midsurface;
 pub mod partition;
 pub mod places;
+pub mod recognise;
 pub mod sample;
 #[cfg(feature = "scripts")]
 mod script;
@@ -43,7 +44,7 @@ pub mod virtual_faces;
 
 pub use curves::{Piece, SketchCurve, SketchCurves};
 pub use design::{DESIGN_FORMAT, Design, FeatureError, MAX_DESIGN_BYTES, design_file_limit, is_exchange_file, open_design, open_geometry};
-pub use edges::{EDGE_TOLERANCE, Edge, Vertex};
+pub use edges::{EDGE_TOLERANCE, Edge, EdgeTurn, Vertex};
 pub use features::{BodyFeatures, Curve, FeatureNode, ProfileGeometry, SketchGeometry};
 pub use fieldcraft_model::{Midsurface, PartInstance};
 pub use frames::{FrameMember, FrameMembers, MemberSection};

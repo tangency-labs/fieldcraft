@@ -1,6 +1,7 @@
-//! Virtual topology: faces merged for meshing only (`geometry.faces.merge`), and tiny or sliver
+//! Virtual topology: faces merged for meshing only (`geometry.faces.merge`), tiny or sliver
 //! faces absorbed into a neighbour (`geometry.face.absorb`, a merge that keeps the neighbour's
-//! name).
+//! name), and short edges between smoothly meeting faces collapsed (`geometry.edge.collapse`, a
+//! merge of the edge's two faces that keeps the larger one's name).
 //!
 //! A face merge is part of the model (`fieldcraft_model::virtual_faces`); the geometry layer
 //! applies it to the open design's bodies (`fieldcraft_geometry::virtual_faces`), after the
@@ -43,6 +44,16 @@ pub const FACE_ABSORB: CommandSpec = CommandSpec {
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
     run: absorb,
+};
+
+pub const EDGE_COLLAPSE: CommandSpec = CommandSpec {
+    id: "geometry.edge.collapse",
+    label: "Collapse Edges",
+    params: r#"{"name": "Short", "edge": {"body": "Base", "edge": "F2|F5"}} | {"name"?: "Collapse", "from_check": true} — takes a short edge out of what the meshers see, for meshing only (virtual topology, as geometry.faces.merge): where its two faces meet smoothly along it (their exact surfaces' normals within 1° all along it, facing the same side) they become one face that keeps the larger one's name, so the edge, and the vertices it leaves between edges along a neighbour, hold no nodes. A short edge where its faces meet at a sharper angle is refused with that angle (collapsing it needs its vertices merged, which is not supported yet; a sliver face beside it is absorbed with geometry.face.absorb). The B-rep is not changed. `from_check`: every short edge the last geometry.check found (and marked) on the open design, as `<name>-1`, `<name>-2`, … in the check's order; one that cannot be collapsed, or is gone with an earlier one, is `skipped` with why. Kept in the model as a face merge and applied again by persistent names whenever the design is opened (delete one with geometry.faces.merge.delete); the bodies lose their meshes (`replaced`); sets naming the smaller face are `stale_sets`. Replies `collapsed` ([{name, body, edge, faces, into, turn}], `turn` in degrees) and `skipped`. One undo step"#,
+    form: Some(super::forms::EDGE_COLLAPSE),
+    kind: CommandKind::Model,
+    requires: &[Requirement::Design],
+    run: collapse,
 };
 
 pub const FACE_SPLIT: CommandSpec = CommandSpec {
@@ -233,6 +244,105 @@ fn absorb(s: &mut Session, p: &Value) -> Result<Value> {
     reapply(s, &features, &bodies, json!({"absorbed": absorbed, "skipped": skipped}))
 }
 
+/// Most the exact surfaces of an edge's two faces may turn across it for `geometry.edge.collapse`
+/// to take them as one: 1°, the angle within which the hex mesher already joins smoothly meeting
+/// faces into one composite face (virtual topology: Sheffer, Blacker, Bercovier, *Virtual topology
+/// operators for meshing*, IJCGA 10(3), 2000).
+const SMOOTH_TURN_DEGREES: f64 = 1.0;
+
+/// The edges to collapse, by body and name: the one named, or the short edges of the last
+/// geometry.check.
+fn to_collapse(s: &Session, p: &Value) -> Result<Vec<(String, String)>> {
+    let from_check: bool = super::opt(p, "from_check")?.unwrap_or(false);
+    match (p.get("edge"), from_check) {
+        (Some(_), false) => {
+            let r: GeometryRef = super::req(p, "edge")?;
+            match r.entity {
+                Entity::Edge(e) => Ok(vec![(r.body, e)]),
+                _ => Err(EngineError::invalid("edge", "give {\"body\", \"edge\"}")),
+            }
+        }
+        (None, true) => {
+            let marks = crate::view::geometry_marks(s)
+                .ok_or_else(|| EngineError::Params("`from_check`: run geometry.check (with marks) on the open design first".into()))?;
+            let mut edges: Vec<(String, String)> = Vec::new();
+            for e in marks.marks.iter().filter_map(|m| m.short.clone()) {
+                if !edges.contains(&e) {
+                    edges.push(e);
+                }
+            }
+            if edges.is_empty() {
+                return Err(EngineError::Params("`from_check`: the last geometry.check found no short edge".into()));
+            }
+            Ok(edges)
+        }
+        _ => Err(EngineError::Params("give either `edge` or `from_check: true`".into())),
+    }
+}
+
+/// Where edge `edge` of `shape` is collapsed: its two faces, the one that keeps its name (the
+/// larger), and the turn across it in degrees; an error naming why it cannot be.
+fn collapse_plan(shape: &fieldcraft_geometry::Shape, edge: &str) -> std::result::Result<(Vec<String>, String, f64), String> {
+    let turn = shape.edge_turn(edge).map_err(|e| e.to_string())?;
+    let degrees = turn.turn.to_degrees();
+    if !(degrees <= SMOOTH_TURN_DEGREES) {
+        return Err(format!(
+            "its faces `{}` and `{}` meet at {degrees:.1}° (more than {SMOOTH_TURN_DEGREES}°): collapsing it needs its vertices merged, which is not supported yet; absorb a sliver face beside it with geometry.face.absorb",
+            turn.faces[0], turn.faces[1]
+        ));
+    }
+    let areas = shape.face_areas().map_err(|e| e.to_string())?;
+    let area = |f: &str| shape.faces_named(f).iter().map(|&i| areas.get(i as usize).copied().unwrap_or(0.0)).sum::<f64>();
+    let [a, b] = turn.faces;
+    let into = if area(&b) > area(&a) { b.clone() } else { a.clone() };
+    Ok((vec![a, b], into, degrees))
+}
+
+fn collapse(s: &mut Session, p: &Value) -> Result<Value> {
+    let edges = to_collapse(s, p)?;
+    let one = edges.len() == 1 && p.get("edge").is_some();
+    let name = match p.get("name") {
+        None if !one => "Collapse".to_string(),
+        _ => super::name(p)?.to_string(),
+    };
+    let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
+    // The bodies as each collapse leaves them, so the next one sees the faces merged before it.
+    let mut shapes: Vec<fieldcraft_geometry::Shape> = Vec::new();
+    let (mut collapsed, mut skipped, mut merges) = (Vec::new(), Vec::new(), Vec::new());
+    for (k, (body, edge)) in edges.into_iter().enumerate() {
+        if !shapes.iter().any(|b| b.name == body) {
+            let shape = design
+                .body(&body)
+                .ok_or_else(|| EngineError::Params(format!("the open design has no body `{}`", body.chars().take(200).collect::<String>())))?;
+            shapes.push(shape.clone());
+        }
+        let Some(shape) = shapes.iter_mut().find(|b| b.name == body) else { continue };
+        let planned = collapse_plan(shape, &edge).and_then(|(faces, into, turn)| {
+            let next = shape.merge_faces(&into, &faces).map_err(|e| e.to_string())?;
+            Ok((faces, into, turn, next))
+        });
+        let (faces, into, turn, next) = match planned {
+            Ok(x) => x,
+            Err(why) if !one => {
+                skipped.push(json!({"body": body, "edge": edge, "reason": why}));
+                continue;
+            }
+            Err(why) => return Err(EngineError::Params(format!("edge `{edge}` of body `{body}` cannot be collapsed: {why}"))),
+        };
+        *shape = next;
+        let merge = if one { name.clone() } else { format!("{name}-{}", k + 1) };
+        s.model.add_face_merge(FaceMerge { name: merge.clone(), body: body.clone(), faces: faces.clone(), into: Some(into.clone()) })?;
+        collapsed.push(json!({"name": merge, "body": body, "edge": edge, "faces": faces, "into": into, "turn": turn}));
+        merges.push(merge);
+    }
+    if merges.is_empty() {
+        return Err(EngineError::Params(format!("no edge could be collapsed: {}", json!(skipped))));
+    }
+    let bodies: Vec<String> = shapes.into_iter().map(|b| b.name).collect();
+    let features: Vec<String> = merges.iter().map(|m| format!("merge {m}")).collect();
+    reapply(s, &features, &bodies, json!({"collapsed": collapsed, "skipped": skipped}))
+}
+
 fn split(s: &mut Session, p: &Value) -> Result<Value> {
     let name = super::name(p)?.to_string();
     let r: GeometryRef = super::req(p, "face")?;
@@ -295,6 +405,65 @@ mod tests {
 
     fn faces(s: &Session) -> Vec<String> {
         s.design.as_ref().unwrap().bodies[0].faces().iter().map(|f| f.name.clone()).collect()
+    }
+
+    /// The edges of the plate's body between its two hole halves (the seams of the half
+    /// cylinders), and one edge where the hole meets the plate's top.
+    fn seam_and_rim(s: &Session) -> (Vec<String>, String) {
+        let b = &s.design.as_ref().unwrap().bodies[0];
+        let surfaces = b.face_surfaces().unwrap();
+        let cylinder = |f: u32| matches!(surfaces.get(f as usize), Some(Some(FaceSurface::Cylinder { .. })));
+        let edges = b.edges().unwrap();
+        let seams = edges.iter().filter(|e| e.faces.len() == 2 && e.faces.iter().all(|&f| cylinder(f))).map(|e| e.name.clone()).collect();
+        let rim = edges.iter().find(|e| e.faces.len() == 2 && e.faces.iter().filter(|&&f| cylinder(f)).count() == 1).unwrap().name.clone();
+        (seams, rim)
+    }
+
+    /// Collapsing an edge between the hole's halves makes them one face, which keeps one half's
+    /// name; the edge where the hole meets the plate is refused with its 90°; undo takes it out.
+    #[test]
+    fn an_edge_between_smooth_faces_collapses_and_a_sharp_one_is_refused() {
+        let (mut s, dir) = halved_plate();
+        let body = s.design.as_ref().unwrap().bodies[0].name.clone();
+        let before = faces(&s);
+        let (seams, rim) = seam_and_rim(&s);
+        assert_eq!(seams.len(), 2, "{seams:?}");
+        let r = s.execute("geometry.edge.collapse", &json!({"name": "Seam", "edge": {"body": body, "edge": seams[0]}})).unwrap();
+        let c = &r["collapsed"][0];
+        assert!(c["turn"].as_f64().unwrap() < 1e-6, "{r}");
+        let into = c["into"].as_str().unwrap().to_string();
+        assert!(halves(&s).len() == 1 && halves(&s)[0] == into, "{r}");
+        assert_eq!(faces(&s).len(), before.len() - 1);
+        // Both seams are gone with the merge.
+        let (left, _) = seam_and_rim(&s);
+        assert!(left.is_empty(), "{left:?}");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(faces(&s), before);
+        let e = s.execute("geometry.edge.collapse", &json!({"name": "Rim", "edge": {"body": body, "edge": rim}})).unwrap_err().to_string();
+        assert!(e.contains("90.0°") && e.contains("geometry.face.absorb"), "{e}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// From the check: at a size of 40 mm the plate's 10 mm edges are short. The first seam
+    /// between the hole's halves collapses (and takes the second with it); the plate's square
+    /// corners are skipped with their angle.
+    #[test]
+    fn short_edges_from_the_check_collapse_where_their_faces_meet_smoothly() {
+        let (mut s, dir) = halved_plate();
+        let before = faces(&s);
+        s.execute("geometry.check", &json!({"size": 40})).unwrap();
+        let r = s.execute("geometry.edge.collapse", &json!({"from_check": true})).unwrap();
+        assert_eq!(r["collapsed"].as_array().unwrap().len(), 1, "{r}");
+        assert_eq!(r["collapsed"][0]["name"].as_str().map(|n| n.starts_with("Collapse-")), Some(true), "{r}");
+        let skipped = r["skipped"].as_array().unwrap();
+        assert!(!skipped.is_empty() && skipped.iter().all(|x| x["reason"].as_str().is_some()), "{r}");
+        assert!(skipped.iter().any(|x| x["reason"].as_str().unwrap().contains("90.0°")), "{r}");
+        assert_eq!(faces(&s).len(), before.len() - 1);
+        // Without a check first it says so.
+        let mut t = halved_plate().0;
+        let e = t.execute("geometry.edge.collapse", &json!({"from_check": true})).unwrap_err().to_string();
+        assert!(e.contains("geometry.check"), "{e}");
+        std::fs::remove_dir_all(dir).ok();
     }
 
     /// A merge makes the hole one face of the design; undo and redo take it out and put it back;

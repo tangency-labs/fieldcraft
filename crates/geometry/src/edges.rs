@@ -15,7 +15,7 @@
 //!
 //! A shape built in code has no face names; its edges are named after the face indices.
 
-use crate::{Result, Shape, SurfaceMesh};
+use crate::{Error, FaceSurface, Result, Shape, SurfaceMesh};
 
 /// The grid points are matched on, relative to their spread.
 const GRID: f64 = 1e-6; // unit-factors: relative to the spread
@@ -236,6 +236,77 @@ impl Shape {
 
     /// The edges of `mesh` (a tessellation of this shape) with their persistent names, measured
     /// along their polylines.
+    /// The two faces of edge `name` (by name) and the most their surfaces turn across it: the
+    /// largest angle between their normals at the points of its polyline, measured on their exact
+    /// surfaces ([`Shape::face_surfaces`]), with the faces' triangles beside it facing the same
+    /// side (a face folding back over the other turns by π). An error for an edge the body lacks,
+    /// a seam or an open edge (one face), or a face without an exact surface: smoothness is
+    /// judged on exact normals only.
+    pub fn edge_turn(&self, name: &str) -> Result<EdgeTurn> {
+        let (mesh, edges) = self.measured_edges()?;
+        let Some(i) = edges.iter().position(|e| e.name == name) else {
+            return Err(Error::Invalid(format!("body `{}` has no edge `{name}`", self.name)));
+        };
+        self.turn_of(&mesh, &edges, &self.face_surfaces()?, i)
+    }
+
+    /// The edges with [`Shape::edge_turn`] of each (an error where it has none), from one
+    /// tessellation.
+    pub(crate) fn edge_turns(&self) -> Result<Vec<(Edge, Result<EdgeTurn>)>> {
+        let (mesh, edges) = self.measured_edges()?;
+        let surfaces = self.face_surfaces()?;
+        let turns: Vec<Result<EdgeTurn>> = (0..edges.len()).map(|i| self.turn_of(&mesh, &edges, &surfaces, i)).collect();
+        Ok(edges.into_iter().zip(turns).collect())
+    }
+
+    /// [`Shape::edge_turn`] of edge `i` of `edges`, placed on `mesh`.
+    fn turn_of(&self, mesh: &SurfaceMesh, edges: &[Edge], surfaces: &[Option<FaceSurface>], i: usize) -> Result<EdgeTurn> {
+        let Some(edge) = edges.get(i) else { return Err(Error::Invalid(format!("body `{}` has no edge {i}", self.name))) };
+        let name = edge.name.as_str();
+        let (a, b) = match edge.faces.as_slice() {
+            [a, b] if a != b => (*a, *b),
+            _ => return Err(Error::Invalid(format!("edge `{name}` of body `{}` bounds one face only (a seam or an open edge)", self.name))),
+        };
+        let exact = |f: u32| surfaces.get(f as usize).copied().flatten();
+        let (Some(sa), Some(sb)) = (exact(a), exact(b)) else {
+            return Err(Error::Invalid(format!(
+                "edge `{name}` of body `{}`: a face beside it has no exact surface, so how smoothly they meet is not known",
+                self.name
+            )));
+        };
+        let mut turn: f64 = 0.0;
+        for p in &edge.points {
+            let (Some(na), Some(nb)) = (surface_normal(&sa, *p), surface_normal(&sb, *p)) else {
+                return Err(Error::Invalid(format!("edge `{name}` of body `{}` lies where a face's normal is not defined", self.name)));
+            };
+            let c = (na[0] * nb[0] + na[1] * nb[1] + na[2] * nb[2]).abs().min(1.0);
+            turn = turn.max(libm::acos(c));
+        }
+        // The surfaces' normals are known up to sign: the faces' own triangles beside the edge
+        // say whether one folds back over the other (π less the angle between them).
+        if !same_side(mesh, i, a, b) {
+            turn = std::f64::consts::PI - turn;
+        }
+        Ok(EdgeTurn { faces: [self.face_label(a), self.face_label(b)], turn })
+    }
+
+    /// Each face's area (mm², by face index), measured on a tessellation fine enough to place
+    /// the edges ([`EDGE_TOLERANCE`]).
+    pub fn face_areas(&self) -> Result<Vec<f64>> {
+        let mesh = self.tessellate((self.size()? * EDGE_TOLERANCE).max(1e-4))?;
+        let mut areas = vec![0.0; self.faces.len()];
+        let at = |v: u32| mesh.positions.get(v as usize).copied().unwrap_or([0.0; 3]);
+        for (t, &f) in mesh.triangles.iter().zip(&mesh.tri_face) {
+            let [a, b, c] = t.map(at);
+            let (u, v) = ([0, 1, 2].map(|k| b[k] - a[k]), [0, 1, 2].map(|k| c[k] - a[k]));
+            let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+            if let Some(x) = areas.get_mut(f as usize) {
+                *x += 0.5 * (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            }
+        }
+        Ok(areas)
+    }
+
     pub(crate) fn edges_of(&self, mesh: &SurfaceMesh) -> Vec<Edge> {
         let names = self.edge_names(mesh);
         names
@@ -253,6 +324,73 @@ impl Shape {
     }
 }
 
+/// The faces of an edge and the most their surfaces turn across it ([`Shape::edge_turn`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EdgeTurn {
+    /// The two faces, by name.
+    pub faces: [String; 2],
+    /// Radians: 0 where they meet tangentially, π where one folds back over the other.
+    pub turn: f64,
+}
+
+/// The unit normal of `s` at its point nearest `p`, up to sign; `None` where it is not unique (on
+/// an axis, at a centre).
+fn surface_normal(s: &FaceSurface, p: [f64; 3]) -> Option<[f64; 3]> {
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let unit = |a: [f64; 3]| {
+        let n = dot(a, a).sqrt();
+        (n > 0.0 && n.is_finite()).then(|| a.map(|x| x / n))
+    };
+    let radial = |origin: [f64; 3], axis: [f64; 3]| {
+        let w = sub(p, origin);
+        let h = dot(w, axis);
+        unit(sub(w, axis.map(|x| x * h)))
+    };
+    match *s {
+        FaceSurface::Plane { normal, .. } => unit(normal),
+        FaceSurface::Cylinder { origin, axis, .. } => radial(origin, axis),
+        FaceSurface::Cone { apex, axis, half_angle } => {
+            let r = radial(apex, axis)?;
+            let (c, sn) = (libm::cos(half_angle), libm::sin(half_angle));
+            unit([0, 1, 2].map(|k| r[k] * c - axis[k] * sn))
+        }
+        FaceSurface::Sphere { center, .. } => unit(sub(p, center)),
+        FaceSurface::Torus { center, axis, major, .. } => {
+            let r = radial(center, axis)?;
+            let ring = [0, 1, 2].map(|k| center[k] + r[k] * major);
+            unit(sub(p, ring))
+        }
+    }
+}
+
+/// Coordinates this close, relative to their size, are one point beyond the mesh's weld distance
+/// (round-off in a tessellation welded exactly).
+const SAME_POINT: f64 = 1e-12; // unit-factors: relative to the coordinates' size
+
+/// Whether the triangles of faces `a` and `b` on the first segment of edge `edge` of `mesh` face
+/// the same side (their normals less than a right angle apart): two faces meeting smoothly do,
+/// one folded back over the other does not (at a right angle either answer gives π/2).
+fn same_side(mesh: &SurfaceMesh, edge: usize, a: u32, b: u32) -> bool {
+    let Some([p, q]) = mesh.edges.get(edge).and_then(|pts| pts.get(0..2)).map(|w| [w[0], w[1]]) else { return false };
+    let at = |v: u32| mesh.positions.get(v as usize).copied().unwrap_or([f64::NAN; 3]);
+    let close = |x: [f64; 3], y: [f64; 3]| (0..3).all(|k| (x[k] - y[k]).abs() <= mesh.weld_distance.max(0.0) + SAME_POINT * (1.0 + x[k].abs()));
+    let normal = |face: u32| {
+        mesh.triangles.iter().zip(&mesh.tri_face).filter(|(_, f)| **f == face).find_map(|(t, _)| {
+            let c = t.map(at);
+            let on = |x: [f64; 3]| c.iter().any(|y| close(*y, x));
+            (on(p) && on(q)).then(|| {
+                let (u, v) = ([0, 1, 2].map(|k| c[1][k] - c[0][k]), [0, 1, 2].map(|k| c[2][k] - c[0][k]));
+                [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+            })
+        })
+    };
+    match (normal(a), normal(b)) {
+        (Some(x), Some(y)) => x[0] * y[0] + x[1] * y[1] + x[2] * y[2] > 0.0,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::sample::{self, Plate};
@@ -262,6 +400,34 @@ mod tests {
         let mut n: Vec<String> = edges.iter().map(|e| e.name.clone()).collect();
         n.sort();
         n
+    }
+
+    /// How much the surfaces turn across an edge: nothing between the two halves of a hole cut as
+    /// half cylinders (one cylinder), a right angle at the hole's rim and the plate's corners; a
+    /// seam (one face) and an unknown edge are errors.
+    #[test]
+    fn the_turn_across_an_edge_is_measured_on_the_exact_surfaces() {
+        use std::f64::consts::FRAC_PI_2;
+        let d = open_design(&sample::plate_design(&Plate { hole_halves: true, ..Plate::default() }).unwrap()).unwrap();
+        let body = &d.bodies[0];
+        let surfaces = body.face_surfaces().unwrap();
+        let cylinder = |f: u32| matches!(surfaces.get(f as usize), Some(Some(crate::FaceSurface::Cylinder { .. })));
+        let (mut tangent, mut square) = (0, 0);
+        for e in body.edges().unwrap() {
+            let turn = body.edge_turn(&e.name).unwrap().turn;
+            match e.faces.as_slice() {
+                [a, b] if cylinder(*a) && cylinder(*b) => {
+                    assert!(turn < 1e-9, "{}: {turn}", e.name);
+                    tangent += 1;
+                }
+                _ => {
+                    assert!((turn - FRAC_PI_2).abs() < 1e-9, "{}: {turn}", e.name);
+                    square += 1;
+                }
+            }
+        }
+        assert_eq!((tangent, square), (2, 16));
+        assert!(body.edge_turn("no such edge").is_err());
     }
 
     #[test]
