@@ -1727,6 +1727,15 @@ impl ModelApp {
             .as_ref()
             .and_then(|d| d.spent_picks.as_ref())
             .is_some_and(|(set, seen, members)| *seen == generation && selection::set_holds(&self.session.model, set, members));
+        // A new set took the picks (not a History edit of one): the next form starts with none, so
+        // a section or a support opened next, or the form the set was made from, does not show them
+        // beside the set it is given. Before going back to that form, which takes up its own picks.
+        // Quietly: the status keeps saying the set was added.
+        let made_set = self.dialog.as_ref().is_some_and(|d| d.command == "model.set.create" && d.edit_index.is_none());
+        if made_set && !self.pick.selection.is_empty() {
+            self.pick.selection.clear();
+            self.pick.generation = self.pick.generation.wrapping_add(1);
+        }
         self.dialog_done();
         // The picks a load, boundary condition, section or coupling took are spent: the next
         // command starts with nothing picked (#1590). Only when its set came from these picks,

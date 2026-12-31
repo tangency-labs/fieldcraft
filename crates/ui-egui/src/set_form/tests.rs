@@ -343,6 +343,35 @@ fn a_support_form_chooses_what_picks_catch() {
     assert_eq!(app.pick.filter, Filter::Faces);
 }
 
+/// A set made from picks takes them: the next form starts with nothing picked.
+#[test]
+fn a_new_set_takes_its_picks() {
+    let ctx = egui::Context::default();
+    let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+    app.run("file.sample", json!({"name": "ibeam"})).unwrap();
+    app.start("model.set.create").unwrap();
+    for _ in 0..3 {
+        run(&mut app, &ctx, vec![]);
+    }
+    let body = app.pick.names.first().map(|n| n.name.clone()).expect("a body");
+    app.select([Item::Geometry(fieldcraft_model::GeometryRef { body, entity: fieldcraft_model::geometry::Entity::Body })], Mode::Replace);
+    set_name(&mut app, "Beam");
+    run(&mut app, &ctx, vec![]);
+    click_target(&mut app, &ctx, "dialog:ok");
+    assert!(app.session.model.set("Beam").is_some(), "the set is made");
+    assert!(app.pick.selection.is_empty(), "its picks went into it");
+    assert!(app.status.as_ref().is_some_and(|s| s.text.contains("Beam")), "the status names the set: {:?}", app.status.as_ref().map(|s| &s.text));
+
+    // Through the control channel's submit too: the same success path.
+    app.start("model.set.create").unwrap();
+    run(&mut app, &ctx, vec![]);
+    let body = app.pick.names.first().map(|n| n.name.clone()).expect("a body");
+    app.select([Item::Geometry(fieldcraft_model::GeometryRef { body, entity: fieldcraft_model::geometry::Entity::Body })], Mode::Replace);
+    set_name(&mut app, "Again");
+    app.submit_dialog();
+    assert!(app.session.model.set("Again").is_some() && app.pick.selection.is_empty(), "submitted directly, its picks went into it too");
+}
+
 /// One frame with the workspace's keys handled first, as the window does.
 fn run_keys(app: &mut ModelApp, ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<String> {
     let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW)), events, ..Default::default() };
