@@ -1750,16 +1750,34 @@ impl Model {
         xy_count == 2 && z_rot_ok && z_tr_ok
     }
 
-    /// Whether every structural component (elements, masses, springs, connectors, couplings, ties)
-    /// is connected via full rigid restraint to at least one fully grounded connector.
+    /// The directions that the grounded connectors and springs hold: the node each acts on, and its
+    /// coefficients on that node's translations and rotations. A dashpot holds nothing at rest.
+    fn grounded_directions(resolved: &Resolved) -> Vec<(u32, [f64; 3], [f64; 3])> {
+        let mut out = Vec::new();
+        for c in resolved.connectors.iter().filter(|c| c.second.is_none()) {
+            let held = c.kind.locked_dofs().into_iter().zip(c.stiffness).map(|(locked, k)| locked || k > 0.0);
+            for (held, (axis, turns)) in held.zip(c.frame.iter().map(|a| (a, false)).chain(c.frame.iter().map(|a| (a, true)))) {
+                if held {
+                    out.push(if turns { (c.first, [0.0; 3], *axis) } else { (c.first, *axis, [0.0; 3]) });
+                }
+            }
+        }
+        for s in resolved.springs.iter().filter(|s| s.second.is_none() && !s.dashpot && s.value > 0.0) {
+            let [x, y, z, rx, ry, rz] = s.direction.coefficients();
+            out.push((s.first, [x, y, z], [rx, ry, rz]));
+        }
+        out
+    }
+
+    /// Whether the grounded springs and connectors on every structural component (elements, masses,
+    /// springs, connectors, couplings and ties that join nodes) together hold all its rigid motions:
+    /// one full bushing does, and so do three supports that only push up, sideways and along.
     fn all_components_grounded(&self, resolved: &Resolved) -> bool {
+        /// What is left of a unit direction the others already give is round-off, of the order of
+        /// f64's precision ε; half its digits (√ε) lie between that and a real support.
+        const INDEPENDENT: f64 = 1.490_116_119_384_765_6e-8;
         let (planar, twist) = (resolved.is_planar(), resolved.twist);
-        let grounded: Vec<u32> = resolved
-            .connectors
-            .iter()
-            .filter(|c| c.second.is_none() && Self::connector_restrains_all_dofs(c, planar, twist))
-            .map(|c| c.first)
-            .collect();
+        let grounded = Self::grounded_directions(resolved);
         if grounded.is_empty() {
             return false;
         }
@@ -1848,8 +1866,55 @@ impl Model {
         if parent.is_empty() {
             return false;
         }
-        let grounded_roots: BTreeSet<usize> = grounded.into_iter().filter_map(|l| ids.get(&l).copied()).map(|i| find(&mut parent, i)).collect();
-        (0..parent.len()).all(|i| grounded_roots.contains(&find(&mut parent, i)))
+        // Per component, a point of it and its largest distance from there along an axis (and from
+        // the axis of revolution), which lever arms are measured by.
+        let mut at: BTreeMap<u32, [f64; 3]> = self.nodes.iter().map(|(l, n)| (*l, n.xyz)).collect();
+        at.extend(resolved.reference_point_nodes.iter().filter_map(|(n, l)| self.reference_points.get(n).map(|r| (*l, r.xyz))));
+        let mut size: BTreeMap<usize, ([f64; 3], f64, f64)> = BTreeMap::new();
+        for (label, i) in &ids {
+            let Some(p) = at.get(label) else { continue };
+            let (origin, reach, radius) = size.entry(find(&mut parent, *i)).or_insert((*p, 0.0, 0.0));
+            *reach = p.iter().zip(origin.iter()).map(|(a, b)| (a - b).abs()).fold(*reach, f64::max);
+            *radius = radius.max(p[0].abs());
+        }
+        let revolved = resolved.extent() == Some(Extent::Revolved);
+        // The rigid motions: along and about the three axes; in a plane, along two and about the
+        // third; of a body of revolution, along its axis and, with twist, about it (u_θ = ω r).
+        let motions = match (planar, revolved, twist) {
+            (false, ..) => 6,
+            (_, false, _) => 3,
+            (_, _, false) => 1,
+            (_, _, true) => 2,
+        };
+        // Per component, an orthonormal basis of the motions held.
+        let mut held: BTreeMap<usize, Vec<Vec<f64>>> = BTreeMap::new();
+        for (label, a, b) in grounded {
+            let (Some(&i), Some(p)) = (ids.get(&label), at.get(&label)) else { continue };
+            let root = find(&mut parent, i);
+            let Some((origin, reach, radius)) = size.get(&root).copied() else { continue };
+            let over = |length: f64| if length > 0.0 { length } else { 1.0 };
+            let [x, y, z]: [f64; 3] = std::array::from_fn(|k| (p[k] - origin[k]) / over(reach));
+            // `a · u + b · r` with u = t + r × p: the translation a, and p × a + b about `origin`.
+            let turn = [y * a[2] - z * a[1] + b[0], z * a[0] - x * a[2] + b[1], x * a[1] - y * a[0] + b[2]];
+            let mut rest = match (planar, revolved, twist) {
+                (false, ..) => vec![a[0], a[1], a[2], turn[0], turn[1], turn[2]],
+                (_, false, _) => vec![a[0], a[1], turn[2]],
+                (_, _, false) => vec![a[1]],
+                (_, _, true) => vec![a[1], a[2] * p[0] / over(radius)],
+            };
+            let basis = held.entry(root).or_default();
+            // Twice, for round-off.
+            for q in basis.iter().chain(basis.iter()) {
+                let along: f64 = q.iter().zip(&rest).map(|(a, b)| a * b).sum();
+                rest.iter_mut().zip(q).for_each(|(r, a)| *r -= along * a);
+            }
+            let length = rest.iter().map(|r| r * r).sum::<f64>().sqrt();
+            if length > INDEPENDENT {
+                rest.iter_mut().for_each(|r| *r /= length);
+                basis.push(rest);
+            }
+        }
+        (0..parent.len()).all(|i| held.get(&find(&mut parent, i)).is_some_and(|b| b.len() == motions))
     }
 
     /// What [`check_line_axis`](crate::check_line_axis) finds wrong with a line element's axis and
