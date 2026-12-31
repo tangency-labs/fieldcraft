@@ -275,12 +275,14 @@ fn line_mesh(v: &Value) -> Option<String> {
 pub(crate) fn keeps_report(command: &str, v: &Value) -> bool {
     let some = |x: &Value| x.as_u64().is_some_and(|n| n > 0);
     let beams = v["kind"].as_str().is_some_and(|k| k.starts_with("beam"));
-    command == "mesh.line.generate"
-        && (some(&v["crossings"]["count"])
-            || some(&v["unjoined"]["count"])
-            || v["checked"] == Value::Bool(false)
-            || v["skipped"].as_array().is_some_and(|a| !a.is_empty())
-            || (beams && v["frame"].is_string() && some(&v["unsectioned"])))
+    // An OP2 import's report (its source, unmatched nodes and skipped records) stays for the user to read.
+    command == "results.import.nastran"
+        || (command == "mesh.line.generate"
+            && (some(&v["crossings"]["count"])
+                || some(&v["unjoined"]["count"])
+                || v["checked"] == Value::Bool(false)
+                || v["skipped"].as_array().is_some_and(|a| !a.is_empty())
+                || (beams && v["frame"].is_string() && some(&v["unsectioned"]))))
 }
 
 /// Engine text as a sentence for a person: each name in backticks in the words `word` gives it

@@ -68,7 +68,7 @@ products are run, no documentation text is copied). Status: **done**, **started*
 | Solve | Own explicit dynamics solver (central differences, one-point hex8 with hourglass control, nodal-pressure tet4, bulk viscosity, energy balance), verified against analytic wave and impact solutions | M10 | yes | started (X1 core and X2: large deformation, objective rates, J2 and Johnson–Cook plasticity, damage, erosion; X3: deformable contact and friction, verified by bar collision, sliding blocks, the contact patch test and Hertz; hyperelastic materials on the shared material point; opt-in mass scaling) |
 | Results | Deformed shape, contours, mode shapes, probes, reaction sums | M4 | | done (`results.*` commands: deformed shape to scale, banded contours of displacement, von Mises, principal and component stresses with a legend, mode shapes with their frequencies and animation, probing a node by clicking it, reaction force and moment sums per set, stale results marked after an edit; `solve.probe`) |
 | Results | XY and path plots, cuts, display groups, free-body forces, animation | M9 | | started ([solid-field path plots](path-plots.md): typed polyline query, genuine surface picking, reference/deformed overlay, gaps and CSV; remaining postprocessing scope is separate) |
-| Results | Readers for public result formats (Nastran OP2, LS-DYNA d3plot, Abaqus `.fil`) | M9 | | planned |
+| Results | Readers for public result formats (Nastran OP2, LS-DYNA d3plot, Abaqus `.fil`) | M9 | | started ([OP2 nodal displacements](formats/op2-results.md)) |
 | Results | Mesh convergence studies | M9 | | planned |
 | App | Desktop viewport, model tree, commands, control channel | continuous | | done |
 | App | Undo/redo on the command journal, autosave, `.fc` file | M3 | | done |

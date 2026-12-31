@@ -70,6 +70,7 @@
 - [Control protocol](control-protocol.md)
 - [The model file (.fc)](formats/fieldcraft.md)
 - [Import external solver results](formats/vtk-results.md)
+- [Import Nastran OP2 displacements](formats/op2-results.md)
 - [Face-tagged meshes](formats/tagged-mesh.md)
 - [Features](features.md)
 - [Units inventory](units-inventory.md)

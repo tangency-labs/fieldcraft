@@ -1099,8 +1099,8 @@ pub static CATALOGUE: &[Capability] = &[
         "Import VTU",
         Export,
         "Files",
-        "Open an external result grid or PVD time series and keep it with the model",
-        &["results.external.view"],
+        "Open an external result grid or PVD time series and keep it with the model; Nastran OP2 nodal displacements on the current mesh",
+        &["results.import.nastran", "results.external.view"],
     ),
     ready("view.image.save", "Save Image", Export, "Media", "Write the view as a PNG image"),
     ready_more(

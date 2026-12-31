@@ -4,12 +4,14 @@
 use std::path::{Path, PathBuf};
 
 use fieldcraft_io::external::{Frame, MAX_BYTES, MAX_FRAME_BYTES, Series};
+use fieldcraft_io::op2;
 use fieldcraft_io::roots::Access;
 use fieldcraft_model::units::{Quantity, Unit};
 use serde_json::{Value, json};
 
 use crate::external_view::{Association, Component, ExternalView};
 use crate::requirement::Requirement;
+use crate::schema::ProblemKind;
 use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 
 pub const IMPORT: CommandSpec = CommandSpec {
@@ -20,6 +22,16 @@ pub const IMPORT: CommandSpec = CommandSpec {
     kind: CommandKind::Session,
     requires: &[],
     run: import,
+};
+
+pub const IMPORT_OP2: CommandSpec = CommandSpec {
+    id: "results.import.nastran",
+    label: "Import OP2 Displacements",
+    params: r#"{"path":"run.op2","unit":"mm","frame"?:"basic"|"axes","axis"?:[1,0,0],"axis2"?:[0,1,0],"subcase"?:1,"table"?:"OUGV1"|"BOUGV1"|"OUG1"} — replace the imported results with the real nodal displacements of a Nastran OP2 file, matched to the current mesh by node label. An OP2 file states neither its unit nor its output axes: unit is the length unit of the displacements; frame says whether the components are along the basic system or along one rectangular system (axis is its first axis, axis2 a vector in its 1-2 plane), and can be left out only for BOUGV1, which is basic by definition. subcase and table are asked for when the file has several. Every node of the mesh needs a displacement in every frame. The reply lists the file's grid points that the mesh lacks and what was not read."#,
+    form: Some(super::forms::IMPORT_OP2),
+    kind: CommandKind::Session,
+    requires: &[Requirement::Mesh],
+    run: import_op2,
 };
 
 pub const VIEW: CommandSpec = CommandSpec {
@@ -53,6 +65,87 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let initial = ExternalView::initial(&series);
     let result = describe(&series, &initial)?;
     s.set_external_results(series)?;
+    Ok(result)
+}
+
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum OutputFrame {
+    Basic,
+    Axes,
+}
+
+fn import_op2(s: &mut Session, p: &Value) -> Result<Value> {
+    let path = super::file_param(s, p, "path", Access::Read)?;
+    let symbol = super::req::<String>(p, "unit")?;
+    let frame = super::opt::<OutputFrame>(p, "frame")?;
+    let (axis, axis2) = (super::opt::<[f64; 3]>(p, "axis")?, super::opt::<[f64; 3]>(p, "axis2")?);
+    let subcase = super::opt::<i64>(p, "subcase")?;
+    let table = super::opt::<String>(p, "table")?;
+    let bytes = super::file::read_file(&path, MAX_BYTES as u64)?;
+    let unit = Unit::parse(&symbol).map_err(|e| EngineError::invalid("unit", e.to_string()))?;
+    Quantity::Length.to_si(0.0, &unit).map_err(|e| EngineError::invalid("unit", e.to_string()))?;
+
+    let file = op2::read(&bytes)?;
+    let choice = file.choose(table.as_deref(), subcase).map_err(|e| match e {
+        op2::Ambiguous::None(m) => EngineError::invalid("path", m),
+        op2::Ambiguous::Table(m) => EngineError::invalid("table", m),
+        op2::Ambiguous::Subcase(m) => EngineError::invalid("subcase", m),
+    })?;
+    if !matches!(frame, Some(OutputFrame::Axes)) && (axis.is_some() || axis2.is_some()) {
+        return Err(EngineError::invalid("frame", "axes are given: set the output frame to axes, or leave them out"));
+    }
+    let basis = match (frame, choice.is_basic()) {
+        (Some(OutputFrame::Axes), true) => {
+            return Err(EngineError::invalid("frame", format!("the table {} holds components in the basic system", choice.table)));
+        }
+        (Some(OutputFrame::Axes), false) => {
+            let axis = axis.ok_or_else(|| EngineError::param("axis", ProblemKind::Required))?;
+            let axis2 = axis2.ok_or_else(|| EngineError::param("axis2", ProblemKind::Required))?;
+            op2::Basis::Axes(
+                fieldcraft_model::connector::orthonormal_frame(Some(axis), Some(axis2)).map_err(|e| EngineError::invalid("axis2", e.to_string()))?,
+            )
+        }
+        (Some(OutputFrame::Basic), _) | (None, true) => op2::Basis::Basic,
+        (None, false) => {
+            return Err(EngineError::invalid(
+                "frame",
+                format!("the table {} does not say which axes its components are along: give basic or axes", choice.table),
+            ));
+        }
+    };
+    let (series, unmatched) = op2::series(&file, &choice, &s.model, basis, &unit)?;
+
+    let mut initial = ExternalView::initial(&series);
+    initial.displacement = Some(op2::DISPLACEMENT.to_string());
+    // Deformation at scale 1 only when every deformed node is in range: otherwise the view could not be saved.
+    if initial.validate(&series).is_err() {
+        initial.displacement = None;
+    }
+    let mut result = describe(&series, &initial)?;
+    if let Some(reply) = result.as_object_mut() {
+        let skipped: Vec<Value> =
+            file.skipped.iter().map(|(k, n)| json!({"table": k.table, "subcase": k.subcase, "reason": k.reason, "records": n})).collect();
+        reply.insert(
+            "source".into(),
+            json!({
+                "table": choice.table,
+                "subcase": choice.subcase,
+                "analysis": choice.approach.id(),
+                "frame": if matches!(basis, op2::Basis::Basic) { "basic" } else { "axes" },
+                "precision": if file.word == 8 { "double" } else { "single" },
+                "byte_order": if file.little_endian { "little" } else { "big" },
+                "unit": unit.symbol(),
+            }),
+        );
+        reply.insert("unmatched_nodes".into(), super::listed(&unmatched));
+        reply.insert("skipped".into(), json!(skipped));
+        reply.insert("other_tables".into(), json!(file.other_tables));
+        // The entries past the listed ones are counted here, so the list is never mistaken for a complete inventory.
+        reply.insert("omitted".into(), json!(file.omitted));
+    }
+    s.set_external_results(series)?;
+    s.external_view = Some(initial);
     Ok(result)
 }
 
@@ -124,7 +217,7 @@ fn read_collection(s: &Session, source: &Path, remaining_input: &mut usize, unit
 }
 
 fn view(s: &mut Session, p: &Value) -> Result<Value> {
-    let series = s.external_results().ok_or_else(|| EngineError::Params("import a VTU or PVD result first".into()))?;
+    let series = s.external_results().ok_or_else(|| EngineError::Params("import external results first".into()))?;
     let mut selected = s.external_view.clone().unwrap_or_else(|| ExternalView::initial(series));
     let frame = super::opt(p, "frame")?.unwrap_or(selected.frame);
     let data = series.frames.get(frame).ok_or_else(|| EngineError::invalid("frame", "outside the imported time series"))?;
@@ -210,6 +303,119 @@ mod tests {
             r#"<VTKFile type="Collection" version="1.0" byte_order="LittleEndian"><Collection>
 <DataSet timestep="0" file="start.vtu"/><DataSet timestep="0.2" file="{second}"/></Collection></VTKFile>"#
         )
+    }
+
+    /// A single-precision, little-endian OP2 file with one displacement table: a frame of
+    /// `(subcase, time, points)` per record pair.
+    fn op2_file(table: &str, frames: &[(i32, f32, &[(i32, [f32; 3])])]) -> Vec<u8> {
+        fn block(out: &mut Vec<u8>, data: &[u8]) {
+            let n = (data.len() as u32).to_le_bytes();
+            out.extend(n);
+            out.extend(data);
+            out.extend(n);
+        }
+        fn keys(out: &mut Vec<u8>, keys: &[i32]) {
+            keys.iter().for_each(|k| block(out, &k.to_le_bytes()));
+        }
+        let name = format!("{table:<8}");
+        let mut out = Vec::new();
+        keys(&mut out, &[2]);
+        block(&mut out, name.as_bytes());
+        keys(&mut out, &[-1, 7]);
+        block(&mut out, &[0; 28]);
+        keys(&mut out, &[-2, 1, 0, 2]);
+        block(&mut out, name.as_bytes());
+        keys(&mut out, &[-3]);
+        let mut end = -4;
+        for (subcase, time, points) in frames {
+            let mut head = [0i32; 146];
+            (head[0], head[1], head[3], head[4], head[8], head[9]) = (62, 1, *subcase, time.to_bits() as i32, 1, 8);
+            let rows = points.iter().flat_map(|(id, u)| {
+                let u = u.map(|v| v.to_bits() as i32);
+                [id * 10 + 2, 1, u[0], u[1], u[2], 0, 0, 0]
+            });
+            for record in [head.to_vec(), rows.collect()] {
+                keys(&mut out, &[1, 0, record.len() as i32]);
+                let data: Vec<u8> = record.iter().flat_map(|w| w.to_le_bytes()).collect();
+                block(&mut out, &data);
+                keys(&mut out, &[end]);
+                end -= 1;
+            }
+        }
+        keys(&mut out, &[1, 0, 0, 0]);
+        out
+    }
+
+    /// OP2 displacements land on the mesh by node label, turned into the basic system, and stay
+    /// with the project; what the file leaves open is asked for, and a refused import leaves the
+    /// results before it alone.
+    #[test]
+    fn op2_displacements_match_nodes_by_label_and_survive_reopening() {
+        let dir = std::env::temp_dir().join(format!("fieldcraft-op2-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (path, project) = (dir.join("run.op2"), dir.join("run.fc"));
+        let still: &[(i32, [f32; 3])] = &[(10, [0.0; 3]), (40, [0.0; 3])];
+        let moved: &[(i32, [f32; 3])] = &[(40, [0.0; 3]), (77, [9.0; 3]), (10, [3.0, 4.0, 0.0])];
+        fs::write(&path, op2_file("OUGV1", &[(1, 0.0, still), (1, 0.5, moved), (2, 0.5, still)])).unwrap();
+        let mut s = Session::default();
+        s.run_script(&json!([
+            {"command": "model.units", "params": {"system": "mm-t-s-N-MPa"}},
+            {"command": "mesh.node.add", "params": {"label": 10, "xyz": [0, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 40, "xyz": [1000, 0, 0]}},
+            {"command": "mesh.element.add", "params": {"label": 1, "kind": "rod2", "nodes": [10, 40]}},
+        ]))
+        .unwrap();
+        let revision = s.revision();
+        let asked = |s: &mut Session, p: Value| match s.execute(IMPORT_OP2.id, &p) {
+            Err(EngineError::Param(e)) => e.path,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(asked(&mut s, json!({"path": path})), "unit");
+        assert_eq!(asked(&mut s, json!({"path": path, "unit": "s"})), "unit");
+        assert_eq!(asked(&mut s, json!({"path": path, "unit": "mm"})), "subcase");
+        assert_eq!(asked(&mut s, json!({"path": path, "unit": "mm", "subcase": 1})), "frame");
+        assert_eq!(asked(&mut s, json!({"path": path, "unit": "mm", "subcase": 1, "frame": "axes"})), "axis");
+        assert_eq!(asked(&mut s, json!({"path": path, "unit": "mm", "subcase": 1, "frame": "basic", "axis": [1, 0, 0]})), "frame");
+        assert_eq!(asked(&mut s, json!({"path": path, "unit": "mm", "subcase": 7, "frame": "basic"})), "path");
+        assert!(s.external_results().is_none());
+
+        let turned = json!({"path": path, "unit": "mm", "subcase": 1, "frame": "axes", "axis": [0, 1, 0], "axis2": [-1, 0, 0]});
+        let reply = s.execute(IMPORT_OP2.id, &turned).unwrap();
+        assert_eq!(reply["frames"], 2);
+        assert_eq!(reply["source"]["table"], "OUGV1");
+        assert_eq!(reply["source"]["analysis"], "transient");
+        assert_eq!(reply["source"]["precision"], "single");
+        assert_eq!(reply["unmatched_nodes"], json!({"count": 1, "labels": [77]}));
+        assert_eq!(s.revision(), revision, "the model is untouched");
+        let shown = |s: &Session| {
+            let f = &s.external_results().unwrap().frames[1];
+            (f.time, f.displacement_unit.clone().unwrap().symbol().to_string(), f.point_data["displacement"].values.clone())
+        };
+        let expected = (0.5, "mm".to_string(), vec![-4.0, 3.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(shown(&s), expected);
+        s.execute(VIEW.id, &json!({"frame": 1})).unwrap();
+        let view = s.external_view.clone();
+        assert_eq!(view.as_ref().unwrap().displacement.as_deref(), Some("displacement"));
+
+        // A cut file and one that misses a node leave the import before them in place.
+        let bytes = fs::read(&path).unwrap();
+        fs::write(&path, &bytes[..bytes.len() - 40]).unwrap();
+        assert!(s.execute(IMPORT_OP2.id, &turned).is_err());
+        fs::write(&path, op2_file("BOUGV1", &[(1, 0.0, &still[..1])])).unwrap();
+        let e = s.execute(IMPORT_OP2.id, &json!({"path": path, "unit": "mm"})).unwrap_err().to_string();
+        assert!(e.contains("no displacement for 1 of the mesh's 2 nodes: 40"), "{e}");
+        assert_eq!((shown(&s), &s.external_view), (expected.clone(), &view));
+
+        s.execute("file.save_as", &json!({"path": project})).unwrap();
+        // BOUGV1 is basic by definition, so nothing is asked; axes contradict it.
+        fs::write(&path, op2_file("BOUGV1", &[(1, 0.0, still)])).unwrap();
+        assert_eq!(asked(&mut s, turned), "frame");
+        let reply = s.execute(IMPORT_OP2.id, &json!({"path": path, "unit": "mm"})).unwrap();
+        assert_eq!(reply["source"]["frame"], "basic");
+        let mut reopened = Session::default();
+        reopened.execute("file.open", &json!({"path": project})).unwrap();
+        assert_eq!((shown(&reopened), &reopened.external_view), (expected, &view));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
