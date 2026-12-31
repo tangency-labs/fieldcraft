@@ -669,8 +669,10 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
                 if kit::checkbox(ui, "Auto", &mut auto).backing_on_hover_text(tip).changed() {
                     run.push(("results.contour", legend_params(plot, key, if auto { json!("auto") } else { json!(value) })));
                 }
-                // The clamp is stored in SI; the legend shows the display units.
-                let mut v = set.map_or(value, |v| l.field.shown(&plot.result, v, &plot.units));
+                // The clamp is stored in SI; the legend shows the display units. Following the
+                // field, the end reads as the legend writes it (4.000, not 4.0001).
+                let scale = l.max.1.abs().max(l.min.1.abs());
+                let mut v = set.map_or_else(|| as_written(value, scale), |v| l.field.shown(&plot.result, v, &plot.units));
                 let speed = (l.max.1 - l.min.1).abs().max(MIN_DRAG_SPAN) * 0.005;
                 if ui.add_enabled_ui(set.is_some(), |ui| column_number_field(ui, &mut v, f64::MIN..=f64::MAX, speed, &unit)).inner.changed() {
                     run.push(("results.contour", legend_params(plot, key, json!(v))));
@@ -894,6 +896,12 @@ fn views_row(app: &ModelApp, ui: &mut egui::Ui, run: &mut Vec<(&'static str, Val
 
 /// A kit number field as wide as what is left of its row's control column, so the rows' fields
 /// and drop-downs end at one right edge.
+/// `v` rounded as the legend writes it ([`number_in`]): the digits a reader sees, no more.
+fn as_written(v: f64, scale: f64) -> f64 {
+    // The legend groups thousands ("1,235"), which a number does not parse with.
+    number_in(v, scale).replace(',', "").parse().unwrap_or(v)
+}
+
 fn column_number_field(ui: &mut egui::Ui, value: &mut f64, range: std::ops::RangeInclusive<f64>, speed: f64, suffix: &str) -> egui::Response {
     ui.spacing_mut().interact_size.x = ui.available_width();
     kit::number_field(ui, value, range, speed, suffix)
@@ -2120,6 +2128,47 @@ mod tests {
             assert!((edge - step).abs() <= 1.0, "{row} ends at {edge}, the Step drop-down at {step}");
         }
         assert!(right("Deformed").is_some(), "the deformed shape has its own toggle");
+    }
+
+    /// Following the field, the legend's ends read in the Results rows as the legend writes them:
+    /// a crane beam's 4.000 mm read 4.0001 there.
+    #[test]
+    fn auto_legend_ends_read_as_the_legend_writes_them() {
+        assert_eq!(as_written(4.000_12, 4.000_12), 4.0);
+        assert_eq!(as_written(13.132_9, 13.132_9), 13.13);
+        // Grouped thousands, either sign.
+        assert_eq!(as_written(1234.567, 1234.567), 1235.0);
+        assert_eq!(as_written(-1234.567, 1234.567), -1235.0);
+        assert_eq!(as_written(-0.002_345_6, 0.002_345_6), -0.002_346);
+        // Round-off beside the largest value reads as 0, as on the legend.
+        assert_eq!(as_written(3e-16, 594.5), 0.0);
+        assert!(as_written(f64::NAN, 1.0).is_nan());
+
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        app.run("file.sample", json!({"name": "cantilever"})).unwrap();
+        app.run("solve.run", json!({})).unwrap();
+        app.run("results.contour", json!({"field": "von_mises"})).unwrap();
+        let plot = app.plot().unwrap();
+        let l = plot.contour.as_ref().unwrap();
+        let scale = l.max.1.abs().max(l.min.1.abs());
+        let written = number_in(l.bands.max, scale);
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, true);
+        let t = Tokens::get(true);
+        let mut seen = Vec::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                ui.allocate_ui(vec2(320.0, 2000.0), |ui| controls(&mut app, &plot, ui, &t));
+            });
+            out.textures_delta.clear();
+            seen = crate::components::test_support::texts(&out.shapes.into_iter().map(|c| c.shape).collect::<Vec<_>>());
+        }
+        let numbers: Vec<f64> = seen.iter().filter_map(|t| t.split_whitespace().next()?.replace(',', "").parse().ok()).collect();
+        let shown: f64 = written.replace(',', "").parse().unwrap();
+        assert!(numbers.contains(&shown), "Legend max reads {written}: {seen:?}");
+        if shown != l.bands.max {
+            assert!(!numbers.contains(&l.bands.max), "no unrounded {}: {seen:?}", l.bands.max);
+        }
     }
 
     /// The Loads switch shows only while the model has loads or boundary conditions to mark:
