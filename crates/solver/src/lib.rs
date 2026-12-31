@@ -29,6 +29,7 @@
 // Matrix kernels read as the textbook formulas with index loops.
 #![allow(clippy::needless_range_loop)]
 
+pub mod acoustic;
 pub mod analysis;
 pub mod buckle;
 pub mod cavity;
@@ -58,6 +59,7 @@ pub mod system;
 mod tem;
 pub mod tie;
 
+pub use acoustic::{AcousticInput, AcousticMode, AcousticResult, solve_acoustic_modes};
 pub use analysis::{
     ElementStress, FrequencyOptions, FrequencyResult, Location, MassKind, Mode, PointResult, StaticResult, Stats, StepResult, solve_frequency,
     solve_static,

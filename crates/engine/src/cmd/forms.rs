@@ -4323,6 +4323,19 @@ pub const SOLVE_FREQUENCY: &[Field] = &[
     int("max_iterations", "Max Lanczos vectors", 1, 3000).help("Cap on the Lanczos vectors.").hint("3000"),
     THREADS,
 ];
+pub const SOLVE_ACOUSTIC_MODES: &[Field] = &[
+    above_zero("sound_speed", "Speed of sound", D::Velocity)
+        .help("In the fluid at its temperature: air at 20 °C 343 m/s, water at 20 °C 1482 m/s.")
+        .req(),
+    int("modes", "Modes", 1, fieldcraft_solver::acoustic::MAX_MODES as i64).help("Modes to find, lowest first.").def("6"),
+    reference("set", "Fluid", C::Set).help("The solid elements that are the fluid; every solid element when empty.").hint("every solid element"),
+    references("open", "Open faces", C::Set).help("Sets of faces open to the outside, where the pressure is zero; every other face is a rigid wall."),
+    labels("nodes", "Nodes", LabelOf::Node).help("Nodes whose pressure in each mode the reply gives."),
+    MAX_DOFS,
+    MAX_FACTOR,
+    int("max_iterations", "Max Lanczos vectors", 1, 3000).help("Cap on the Lanczos vectors.").hint("3000"),
+    THREADS,
+];
 pub const SOLVE_HARMONIC: &[Field] = &[
     STEP,
     choice("mass", "Mass matrix", &[("consistent", "Consistent"), ("lumped", "Lumped")])

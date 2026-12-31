@@ -44,6 +44,7 @@ pub use plan::untagged_faces;
 pub use relax::{Preview as RelaxPreview, preview as relax_preview, sphere as relax_sphere};
 pub use sizes::automatic_size;
 pub use solve::{FluidEstimate, fluid_estimate};
+mod acoustic;
 mod external;
 mod fluid_exchanger;
 mod fluid_forces;
@@ -322,6 +323,7 @@ pub static ALL: &[CommandSpec] = &[
     static_grid::STATIC_GRID,
     solve::NONLINEAR,
     solve::FREQUENCY,
+    acoustic::ACOUSTIC_MODES,
     solve::HARMONIC,
     psd::PSD,
     solve::CAVITY,
