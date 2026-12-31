@@ -144,6 +144,8 @@ whose forces are read back (a submission's last). The temperature lattice is two
 6. **Readback**: populations stay on the device; frames (density, velocity, temperature), force and
    heat histories, monitor samples and the stability check come back. The time loop, frames,
    histories and stop rule are the CPU's `run`, driven through the `Backend` trait.
+   If the shared device is lost during readback, the solve fails rather than returning a partial
+   frame. A new solve opens a replacement device; it does not resume the interrupted solve.
 
 ## Output
 
