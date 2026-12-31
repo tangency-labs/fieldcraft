@@ -559,6 +559,9 @@ pub const FATIGUE_SET: &[Field] = &[
         .help("Multiplies the whole stress history, amplitude and mean alike (the result is linear in the load): a stress concentration the mesh does not hold, or 1/k for a surface or size factor k. One number for both; a fatigue notch factor is usually applied to the amplitude and, where the notch does not yield, the mean too. 1 leaves the stresses as solved.")
         .def("1"),
 ];
+pub const CHECK_CHANNEL: &[Field] = &[reference("step", "Step", C::Step)
+    .help("The lattice fluid step of the channel. The flow is predicted at the cell centres of its domain.")
+    .req()];
 pub const FATIGUE_DELETE: &[Field] = &[reference("step", "Step", C::Step).help("The step whose fatigue assessment is removed.").req()];
 pub const MATERIAL_DAMAGE: &[Field] = &[
     reference("name", "Material", C::Material).help("The material to change.").req(),

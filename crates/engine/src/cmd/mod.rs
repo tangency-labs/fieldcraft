@@ -65,6 +65,7 @@ mod path;
 pub(crate) mod plan;
 mod project;
 mod psd;
+mod reference_channel;
 pub(crate) mod relax;
 mod render;
 pub mod replace;
@@ -209,6 +210,7 @@ pub static ALL: &[CommandSpec] = &[
     model::UNITS,
     model::CHECK,
     mass::MASS,
+    reference_channel::CHANNEL,
     model::SET_RESOLVE,
     define::SET_CREATE,
     define::SET_EDIT,
