@@ -16,7 +16,9 @@ modal problems with its own solver. AI agents can drive it over MCP (`fieldcraft
   command-line tool). With Flatpak: `flatpak install --user
   https://tangency-labs.github.io/fieldcraft/flatpak/fieldcraft.flatpakref` (updates with
   `flatpak update`), or install `fieldcraft-{version}-linux-x86_64.flatpak` directly.
-- **Windows 10+** (x64): unzip `fieldcraft-{version}-windows-x64.zip` and run `fieldcraft.exe`
+- **Windows 10+** (x64): run the installer `fieldcraft-{version}-windows-x64.msi` (for you, or
+  for everyone with an administrator; adds FieldCraft to the Start menu and `fieldcraft-cli` to the `PATH`). Without
+  installing: unzip `fieldcraft-{version}-windows-x64.zip` and run `fieldcraft.exe`
   (`fieldcraft-cli.exe` is the command-line tool).
 - `SHA256SUMS.txt`: `sha256sum -c SHA256SUMS.txt --ignore-missing` (macOS:
   `shasum -a 256 -c SHA256SUMS.txt --ignore-missing`).

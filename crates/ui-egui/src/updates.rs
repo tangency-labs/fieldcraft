@@ -440,7 +440,7 @@ pub fn show(app: &mut ModelApp, ctx: &egui::Context) {
             Finish::Package { file, command } => {
                 message(ui, &format!("FieldCraft {} is downloaded and verified:", staged.version));
                 kit::text(ui, &file.display().to_string(), kit::Text::MonoNote("fc_update_package"));
-                message(ui, "Install it with your system's package manager:");
+                message(ui, "Open it with the system's installer, or run:");
                 kit::read_only_text(ui, command);
             }
         });

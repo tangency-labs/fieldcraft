@@ -7,6 +7,7 @@
 //! | macOS `FieldCraft.app` (Apple silicon) | `fieldcraft-V-macos-aarch64.dmg` | the bundle, then `open -n` it |
 //! | macOS `fieldcraft-cli` (Apple silicon) | `fieldcraft-cli-V-macos-aarch64.zip` | the binary |
 //! | Windows folder | `fieldcraft-V-windows-x64.zip` | each file (a running `.exe` can be renamed, not overwritten) |
+//! | Windows MSI | `fieldcraft-V-windows-x64.msi` | none: Windows Installer installs it |
 //! | Linux AppImage | `fieldcraft-V-linux-x86_64.AppImage` | the file |
 //! | Linux tar.gz folder | `fieldcraft-V-linux-x86_64.tar.gz` | the folder |
 //! | `.deb` / `.rpm` (`/usr/bin`) | `fieldcraft_V_amd64.deb` / `fieldcraft-V.x86_64.rpm` | none: the system's package manager installs it |
@@ -30,6 +31,9 @@ pub const ACCEPTED_BUNDLE_IDS: [&str; 2] = [BUNDLE_ID, "io.github.jyviko.fieldcr
 /// The prefix of a staging folder, beside what it replaces (`.fieldcraft-update-0.5.9`).
 pub const STAGE_PREFIX: &str = ".fieldcraft-update-";
 
+/// The file only the MSI installs, beside the programs (packaging/windows/fieldcraft.wxs).
+pub const MSI_MARKER: &str = "installed-by-msi.txt";
+
 /// How this copy of FieldCraft is installed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Install {
@@ -39,6 +43,8 @@ pub enum Install {
     MacCli { exe: PathBuf },
     /// The folder the Windows zip was unpacked into (`fieldcraft.exe`, `fieldcraft-cli.exe`, …).
     Windows { dir: PathBuf },
+    /// Installed by the MSI: Windows Installer owns the files, so they are never swapped.
+    Msi,
     /// A Linux AppImage file.
     AppImage { file: PathBuf },
     /// The folder the Linux tar.gz was unpacked into (`bin/`, `share/`).
@@ -95,7 +101,11 @@ pub fn detect(f: &Facts) -> Install {
         }
         "windows" => {
             let packaged = ["fieldcraft.exe", "fieldcraft-cli.exe", "THIRD-PARTY-LICENSES.txt"].iter().all(|n| (f.exists)(&dir.join(n)));
-            if packaged { Install::Windows { dir: dir.to_path_buf() } } else { unmanaged() }
+            match packaged {
+                true if (f.exists)(&dir.join(MSI_MARKER)) => Install::Msi,
+                true => Install::Windows { dir: dir.to_path_buf() },
+                false => unmanaged(),
+            }
         }
         "linux" => {
             // The Flatpak sandbox (packaging/linux/flatpak): /app is read-only, and the Flatpak
@@ -138,6 +148,7 @@ impl Install {
             Install::MacCli { .. } if arm64 => format!("fieldcraft-cli-{v}-macos-aarch64.zip"),
             // 64-bit Arm Windows runs the x64 build.
             Install::Windows { .. } => format!("fieldcraft-{v}-windows-x64.zip"),
+            Install::Msi => format!("fieldcraft-{v}-windows-x64.msi"),
             Install::AppImage { .. } if x64 => format!("fieldcraft-{v}-linux-x86_64.AppImage"),
             Install::TarGz { .. } if x64 => format!("fieldcraft-{v}-linux-x86_64.tar.gz"),
             Install::Deb if x64 => format!("fieldcraft_{v}_amd64.deb"),
@@ -154,7 +165,7 @@ impl Install {
             Install::Windows { dir } => Some(dir),
             Install::AppImage { file } => Some(file),
             Install::TarGz { root } => Some(root),
-            Install::Deb | Install::Rpm | Install::Flatpak | Install::Unmanaged(_) => None,
+            Install::Msi | Install::Deb | Install::Rpm | Install::Flatpak | Install::Unmanaged(_) => None,
         }
     }
 
@@ -162,7 +173,7 @@ impl Install {
     /// is a rename); `downloads` for a system package.
     pub fn stage_dir(&self, v: &Version, downloads: &Path) -> Option<PathBuf> {
         match self {
-            Install::Deb | Install::Rpm => Some(downloads.to_path_buf()),
+            Install::Msi | Install::Deb | Install::Rpm => Some(downloads.to_path_buf()),
             other => other.target().and_then(Path::parent).map(|p| p.join(format!("{STAGE_PREFIX}{v}"))),
         }
     }
@@ -184,6 +195,7 @@ impl Install {
             Install::Windows { dir } => format!("the folder {}", dir.display()),
             Install::AppImage { file } => format!("the AppImage {}", file.display()),
             Install::TarGz { root } => format!("the folder {}", root.display()),
+            Install::Msi => "the Windows installer package".into(),
             Install::Deb => "the Debian package".into(),
             Install::Rpm => "the RPM package".into(),
             Install::Flatpak => "the Flatpak".into(),
@@ -259,6 +271,8 @@ pub fn plan(s: &Staged, relaunch: bool) -> Result<Finish> {
                 s.entries.iter().map(|n| Replace { target: dir.join(n), new: s.payload.join(n), backup: s.dir.join("previous").join(n) }).collect();
             Finish::Swap(Plan { replace, launch: relaunch.then(|| (dir.join("fieldcraft.exe"), Vec::new())), cleanup: s.dir.clone() })
         }
+        // A Windows path holds no quotes, so quoting it is enough for cmd and PowerShell.
+        Install::Msi => Finish::Package { file: s.payload.clone(), command: format!("msiexec /i \"{}\"", s.payload.display()) },
         Install::Deb => Finish::Package { file: s.payload.clone(), command: format!("sudo apt install {}", shell_quote(&s.payload)) },
         Install::Rpm => Finish::Package { file: s.payload.clone(), command: format!("sudo dnf install {}", shell_quote(&s.payload)) },
         Install::Flatpak | Install::Unmanaged(_) => return Err(Error::NotSupported(s.install.unsupported().unwrap_or_default())),
@@ -296,6 +310,10 @@ mod tests {
 
         let win = ["C:/FieldCraft/fieldcraft.exe", "C:/FieldCraft/fieldcraft-cli.exe", "C:/FieldCraft/THIRD-PARTY-LICENSES.txt"];
         assert_eq!(detect_with("windows", "C:/FieldCraft/fieldcraft.exe", None, &win), Install::Windows { dir: "C:/FieldCraft".into() });
+        let msi = [win[0], win[1], win[2], "C:/FieldCraft/installed-by-msi.txt"];
+        assert_eq!(detect_with("windows", "C:/FieldCraft/fieldcraft.exe", None, &msi), Install::Msi);
+        // The marker the MSI installs is the one looked for here.
+        assert!(include_str!("../../../packaging/windows/fieldcraft.wxs").contains(&format!("Name=\"{MSI_MARKER}\"")));
         assert!(matches!(detect_with("windows", "C:/src/target/release/fieldcraft.exe", None, &[]), Install::Unmanaged(_)));
 
         assert_eq!(
@@ -327,6 +345,8 @@ mod tests {
             (Install::MacCli { exe: "/b/fieldcraft-cli".into() }, "x86_64", None),
             (Install::Windows { dir: "C:/F".into() }, "x86_64", Some("fieldcraft-0.5.9-windows-x64.zip")),
             (Install::Windows { dir: "C:/F".into() }, "aarch64", Some("fieldcraft-0.5.9-windows-x64.zip")),
+            (Install::Msi, "x86_64", Some("fieldcraft-0.5.9-windows-x64.msi")),
+            (Install::Msi, "aarch64", Some("fieldcraft-0.5.9-windows-x64.msi")),
             (Install::AppImage { file: "/a.AppImage".into() }, "x86_64", Some("fieldcraft-0.5.9-linux-x86_64.AppImage")),
             (Install::AppImage { file: "/a.AppImage".into() }, "aarch64", None),
             (Install::TarGz { root: "/opt/fc".into() }, "x86_64", Some("fieldcraft-0.5.9-linux-x86_64.tar.gz")),
@@ -347,6 +367,7 @@ mod tests {
             "fieldcraft_${VERSION}_amd64.deb",
             "fieldcraft-$VERSION.x86_64.rpm",
             "fieldcraft-$VERSION-windows-x64.zip",
+            "fieldcraft-$VERSION-windows-x64.msi",
         ] {
             assert!(workflow.contains(name), "{name}");
         }
@@ -420,6 +441,10 @@ mod tests {
         let rpm = staged(Install::Rpm, "/home/a b/fieldcraft-0.5.9.x86_64.rpm", &[]);
         let Finish::Package { command, .. } = plan(&rpm, true).unwrap() else { panic!() };
         assert_eq!(command, "sudo dnf install '/home/a b/fieldcraft-0.5.9.x86_64.rpm'");
+        let msi = staged(Install::Msi, "C:/Users/a b/updates/fieldcraft-0.5.9-windows-x64.msi", &[]);
+        assert_eq!(msi.dir, PathBuf::from("/dl"), "downloaded, not staged beside the install");
+        let Finish::Package { command, .. } = plan(&msi, true).unwrap() else { panic!() };
+        assert_eq!(command, "msiexec /i \"C:/Users/a b/updates/fieldcraft-0.5.9-windows-x64.msi\"");
         let dev = Staged {
             install: Install::Unmanaged("dev".into()),
             version: Version::parse("1.0.0").unwrap(),
