@@ -1020,6 +1020,7 @@ pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOpt
             rotation_effective_mass: rotation_participation.map(|g| g * g),
         });
     }
+    warnings.extend(artificial_modes(&mesh, options.mass, &out)?);
     if out.len() < wanted.count && max_hz.is_none() {
         warnings.push(format!("found {} of the {modes} modes asked for", out.len()));
     }
@@ -1035,6 +1036,77 @@ pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOpt
         center_of_mass,
         total_inertia,
     })
+}
+
+/// The part of a mode's kinetic energy in the shell nodes' own spin about the normal
+/// ([`Shell::drilling_spin`](fieldcraft_fem::shell::Shell::drilling_spin)) above which the mode is
+/// that spin and not a vibration of the part: more than half. In a real in-plane mode of wave
+/// number κ the whole rotation about the normal, ½ κ u, carries (κ t)²/48 of the energy, and the
+/// spin less, so the two kinds are far apart wherever shell theory holds (κ t well below 1).
+const ARTIFICIAL: f64 = 0.5;
+
+/// The warning about the modes that are the shell nodes' own spin about the normal. Shell theory
+/// gives that rotation no inertia; the elements give it some to keep the mass matrix positive
+/// definite, and in thick shells its frequencies come down among the part's own.
+fn artificial_modes(mesh: &Mesh, mass: MassKind, modes: &[Mode]) -> Result<Option<String>> {
+    let shells: Vec<_> = mesh.structural.iter().filter(|s| matches!(s.section, crate::system::Section::Shell(_))).collect();
+    if shells.is_empty() || modes.is_empty() {
+        return Ok(None);
+    }
+    // Each mode's shapes are normalised to φᵀ M φ = 1, so the sums are fractions of its energy.
+    let mut spin = vec![0.0; modes.len()];
+    for round in parallel::blocks(shells.len(), ROUND) {
+        fieldcraft_model::progress::check()?;
+        let round = shells.get(round).unwrap_or_default();
+        let parts = parallel::map_grained(round.len(), GRAIN, |i| -> Result<Vec<f64>> {
+            let Some(s) = round.get(i) else { return Err(Error::Internal("element index".into())) };
+            let kernel = s.kernel()?;
+            let crate::system::StructuralKernel::Shell(shell) = &kernel else { return Ok(Vec::new()) };
+            let at = |err| Error::element(s.label, err);
+            let m = kernel.mass(s.density.unwrap_or(0.0), mass).map_err(at)?;
+            let mut u = Vec::with_capacity(6 * s.nodes.len());
+            modes
+                .iter()
+                .map(|mode| {
+                    u.clear();
+                    for n in &s.nodes {
+                        u.extend(mode.shape.get(*n).copied().unwrap_or_default());
+                        u.extend(mode.rotation.get(*n).copied().unwrap_or_default());
+                    }
+                    let v = shell.drilling_spin(&u).map_err(at)?;
+                    Ok(m.mul_vec(&v).iter().zip(&v).map(|(a, b)| a * b).sum())
+                })
+                .collect()
+        });
+        for part in parts {
+            for (sum, e) in spin.iter_mut().zip(part?) {
+                *sum += e;
+            }
+        }
+    }
+    let found: Vec<usize> = spin.iter().enumerate().filter(|(_, e)| **e > ARTIFICIAL).map(|(i, _)| i + 1).collect();
+    let Some(first) = found.first() else { return Ok(None) };
+    let hz = modes.get(first - 1).map_or(0.0, |m| m.frequency);
+    let which = match found.len() {
+        1 => format!("mode {first} ({hz:.1} Hz) is not a vibration"),
+        n => format!("{n} of the {} modes ({}; the first at {hz:.1} Hz) are not vibrations", modes.len(), ranges(&found)),
+    };
+    Ok(Some(format!(
+        "{which} of the part: only the shell nodes turn about the shell's normal, which happens where a shell is thick for its size. They take the place of real modes, so results built from these modes (random vibration, effective mass) can be far too small. Use solid elements where the shell is this thick, or ask for more modes, so that the real ones are among them; these have next to no mass and add nothing"
+    )))
+}
+
+/// Ascending numbers with runs drawn together: `2, 5 to 9, 12`.
+fn ranges(numbers: &[usize]) -> String {
+    numbers
+        .chunk_by(|a, b| a + 1 == *b)
+        .filter_map(|run| match run {
+            [] => None,
+            [one] => Some(one.to_string()),
+            [first, .., last] => Some(format!("{first} to {last}")),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Where a label's result is in a [`StepResult`].

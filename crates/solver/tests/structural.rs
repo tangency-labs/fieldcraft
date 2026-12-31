@@ -1363,3 +1363,76 @@ fn structural_models_that_cannot_be_solved_are_errors() {
     let err = solve_static(&b.model, None, &Limits::default()).unwrap_err();
     assert!(err.to_string().contains("rotations"), "{err}");
 }
+
+/// The modes the warning about artificial modes names, from its text.
+fn artificial(warnings: &[String]) -> Vec<usize> {
+    let Some(w) = warnings.iter().find(|w| w.contains("only the shell nodes turn about the shell's normal")) else { return Vec::new() };
+    if let Some(one) = w.strip_prefix("mode ") {
+        return vec![one.split(' ').next().unwrap().parse().unwrap()];
+    }
+    let list = w.split('(').nth(1).unwrap().split(';').next().unwrap();
+    let named: Vec<usize> = list
+        .split(", ")
+        .flat_map(|run| {
+            let (a, b) = run.split_once(" to ").unwrap_or((run, run));
+            a.parse::<usize>().unwrap()..=b.parse::<usize>().unwrap()
+        })
+        .collect();
+    assert_eq!(named.len(), w.split(' ').next().unwrap().parse::<usize>().unwrap(), "{w}");
+    named
+}
+
+#[test]
+fn artificial_modes_of_thick_shells_are_named() {
+    // The rotation about the normal rides on its penalty stiffness G/100 · t with the inertia
+    // ρ t³/12, so where the part itself stays still it swings at √(12 G / (100 ρ)) / t.
+    let (e, nu, rho, t) = (1e7, 0.3, 1.0, 0.2);
+    let shear: f64 = e / (2.0 * (1.0 + nu));
+    let own = (12.0 * shear / 100.0 / rho).sqrt() / t / (2.0 * std::f64::consts::PI);
+    let modes = Procedure::Frequency { modes: 20, min_hz: None, max_hz: None };
+    let solve = |b: &Build, mass| solve_frequency(&b.model, None, &FrequencyOptions { mass, shift: None }, &Limits::default()).unwrap();
+    for kind in [ElementKind::Quad4, ElementKind::Tri3] {
+        for mass in [MassKind::Consistent, MassKind::Lumped] {
+            let mut b = plate(kind, 8, modes.clone());
+            let thin = solve(&b, mass);
+            assert!(artificial(&thin.warnings).is_empty(), "{kind:?} {mass:?}: {:?}", thin.warnings);
+            let mut section = b.model.section("plate").unwrap().clone();
+            section.kind = SectionKind::Shell { thickness: t, offset: 0.0, points: 5 };
+            b.model.replace_section("plate", section).unwrap();
+            let thick = solve(&b, mass);
+            let named = artificial(&thick.warnings);
+            eprintln!("{kind:?} {mass:?}: artificial modes {named:?}; the rotation alone {own:.1} Hz");
+            assert!(!named.is_empty(), "{kind:?} {mass:?}: {:?}", thick.warnings);
+            // They move no mass, and with the consistent mass the first has the rotation's own
+            // frequency.
+            for n in &named {
+                let mode = &thick.modes[n - 1];
+                assert!(mode.effective_mass.iter().sum::<f64>() < 1e-3 * thick.total_mass, "mode {n}: {:?}", mode.effective_mass);
+            }
+            if mass == MassKind::Consistent {
+                assert!(named[0] > 1, "the first bending mode is real");
+                let first = thick.modes[named[0] - 1].frequency;
+                assert!(rel(first, own) < 0.05, "{first} against {own}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_free_thin_tube_has_no_artificial_modes() {
+    // Rigid turns about every axis, and walls whose normals point every way.
+    let (r, l, t) = (0.1, 0.3, 0.004);
+    for kind in [ElementKind::Quad4, ElementKind::Tri3] {
+        let mut b = Build::new(Elastic::Isotropic { young: 1e7, poisson: 0.3 }, 1.0, Procedure::Frequency { modes: 30, min_hz: None, max_hz: None });
+        // Three quarters round, so no seam has to be joined.
+        let elements = b.surface([18, 8], kind, 1, |u, v| {
+            let a = 1.5 * std::f64::consts::PI * u;
+            [r * a.cos(), r * a.sin(), l * v]
+        });
+        b.section("tube", elements, SectionKind::Shell { thickness: t, offset: 0.0, points: 5 });
+        for mass in [MassKind::Consistent, MassKind::Lumped] {
+            let f = solve_frequency(&b.model, None, &FrequencyOptions { mass, shift: None }, &Limits::default()).unwrap();
+            assert!(artificial(&f.warnings).is_empty(), "{kind:?} {mass:?}: {:?}", f.warnings);
+        }
+    }
+}
