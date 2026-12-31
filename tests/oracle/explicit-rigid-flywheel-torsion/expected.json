@@ -1,0 +1,47 @@
+{
+ "title": "Torsional oscillation of a deformable shaft with a meshed rigid flywheel (explicit)",
+ "kind": "theory",
+ "source": "Torsional vibration of a clamped circular shaft carrying a rigid end flywheel, β₁ tan β₁ = I_shaft / I_fly with finite SO(3) rigid-body kinematics; Timoshenko, Young & Weaver, Vibration Problems in Engineering, 4th ed., Wiley 1974; Benson & Hallquist, A simple rigid body algorithm for structural dynamics programs, 1986",
+ "quantities": [
+  {
+   "id": "twist",
+   "quantity": "flywheel peak twist θ_x at t = T₁/₂ against continuum modal sum (≈ 1.0 rad)",
+   "measure": {"from": "solve", "pointer": "/reference_points/0/displacement/3"},
+   "value": 0.9999999389,
+   "tolerance": {"relative": 0.002},
+   "reason": "row-sum mass lumping of the 1 × 16 × 16 hex8 flywheel raises I_fly by 2/16² = 0.78%, shifting ω₁ by 0.39% and changing cos(π − ε) at the stationary peak by under 0.01%; central-difference dispersion over ~2100 steps is < 1e-4"
+  },
+  {
+   "id": "corner_uy",
+   "quantity": "flywheel rim inward displacement u_y = r(cos θ − 1) at (1.0, 0.2, 0.0)",
+   "measure": {"command": "solve.probe", "params": {"step": "Torsion", "at": [[1.0, 0.2, 0.0]]}, "pointer": "/nodes/0/displacement/1"},
+   "value": -0.0919395285,
+   "tolerance": {"relative": 0.005},
+   "reason": "exact SO(3) rigid-body kinematics at 1 rad (~57.3°); small-rotation coupling would give 0, while the 0.004% peak-twist shift shifts u_y by < 0.01%"
+  },
+  {
+   "id": "corner_uz",
+   "quantity": "flywheel rim tangential displacement u_z = r sin θ at (1.0, 0.2, 0.0)",
+   "measure": {"command": "solve.probe", "params": {"step": "Torsion", "at": [[1.0, 0.2, 0.0]]}, "pointer": "/nodes/0/displacement/2"},
+   "value": 0.1682941904,
+   "tolerance": {"relative": 0.005},
+   "reason": "exact SO(3) rigid-body kinematics at 1 rad (~57.3°); small-rotation coupling would overshoot to 0.200 m (+19%), while the discrete FE error is < 0.01%"
+  },
+  {
+   "id": "flywheel_stress",
+   "quantity": "von Mises stress in rigid flywheel hex8 element 1",
+   "measure": {"command": "solve.probe", "params": {"step": "Torsion", "elements": [1]}, "pointer": "/elements/0/von_mises"},
+   "value": 0.0,
+   "tolerance": {"absolute": 1e-12},
+   "reason": "wholly rigid flywheel elements are excluded from internal stress evaluation and critical time-step bounds"
+  },
+  {
+   "id": "energy_balance",
+   "quantity": "relative energy balance error at t = T₁/₂",
+   "measure": {"from": "solve", "pointer": "/energy_balance"},
+   "value": 0.0,
+   "tolerance": {"absolute": 0.002},
+   "reason": "central-difference work accounting over ~2100 increments of undamped finite-rotation shaft–flywheel torsion"
+  }
+ ]
+}

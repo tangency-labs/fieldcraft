@@ -316,6 +316,7 @@ impl ExplicitV16 {
                     angular_velocity: Vec::new(),
                     beams: Vec::new(),
                     shells: Vec::new(),
+                    reference_points: Vec::new(),
                 })
                 .collect(),
             history: ExplicitHistory {
@@ -331,6 +332,7 @@ impl ExplicitV16 {
                 constraint_moment: Vec::new(),
                 rotation: Vec::new(),
                 angular_velocity: Vec::new(),
+                reference_points: Vec::new(),
             },
             controlling: self.controlling,
             initial_increment: self.initial_increment,
@@ -343,6 +345,7 @@ impl ExplicitV16 {
             eroded: self.eroded,
             contacts: self.contacts,
             mass_scaling: self.mass_scaling,
+            reference_points: Vec::new(),
             warnings: self.warnings,
         }
     }

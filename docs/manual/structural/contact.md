@@ -12,7 +12,7 @@ test on non-matching meshes. Planar rigid walls stop a set's nodes in explicit d
 | **Step procedure** | `"explicit_dynamic"` (pairs, general contact, rigid walls), `"nonlinear_static"` (pairs, general contact) |
 | **Solver** | `crates/explicit` (penalty), `crates/solver` (mortar, augmented Lagrangian); geometry in `crates/fem` (`contact`, `mortar`, `dual`); CPU, f64 |
 | **Method** | Explicit: mortar segmentation with the penalty at the integration points (Puso & Laursen 2004; Fischer & Wriggers 2005). Static: mortar contact (Puso & Laursen 2004) by augmented Lagrangian (Simo & Laursen 1992; Alart & Curnier 1991) |
-| **Verified by** | `crates/explicit/tests/contact.rs`, `crates/explicit/tests/self_contact.rs`, `crates/solver/tests/contact.rs`; oracle cases `explicit-bars-collision`, `explicit-contact-patch`, `explicit-sliding-block-*`, `bar-rigid-wall-impact`, `nl-contact-patch*`, `nl-hertz-cylinder*`, `nl-friction-sliding-blocks` |
+| **Verified by** | `crates/explicit/tests/{contact,self_contact,rigid_contact}.rs`, `crates/solver/tests/contact.rs`; oracle cases `explicit-bars-collision`, `explicit-contact-patch`, `explicit-rigid-wall-impact`, `explicit-sliding-block-*`, `bar-rigid-wall-impact`, `nl-contact-patch*`, `nl-hertz-cylinder*`, `nl-friction-sliding-blocks` |
 
 ## Synopsis
 
@@ -188,6 +188,19 @@ the analysis is refused, as the contact says.
 **Energy.** Contact forces enter the equations of motion like external forces; their work (the
 penalty energy stored plus what friction dissipates) is integrated by the trapezoidal rule into
 the energy balance, and friction dissipation in contact and on rigid walls is reported apart.
+
+**Rigid bodies.** Surfaces of kinematically coupled rigid bodies (`hex8`/`tet4` faces) participate
+in deformable-to-rigid pairs (in either `main` or `secondary` role) and general contact with
+Coulomb friction. Contact forces on rigid slave nodes reduce into the owning rigid body's resultant
+force and torque about its current centre of mass while equal-and-opposite reactions act on the
+deformable surface. To keep explicit integration stable independently of dummy slave nodal masses,
+each rigid body enters the penalty mass-per-area bound via its orientation-independent translational
+and rotational compliance `C_B = Σ (A_f / count_f) c_B(n)` (zero when all active DOFs of the rigid
+body are fixed/prescribed), faces of the same rigid body never contact each other, initial
+penetration adjustment moves only deformable nodes (refusing unadjustable rigid overlaps), and
+tangential friction stiffness uses each node's active overlap area share. Pure rigid-to-rigid
+contacts (with no deformable surface nodes) and kinematic `rigid_walls` touching rigid slave nodes
+are refused by name.
 
 ### Nonlinear static: mortar, augmented Lagrangian
 
@@ -451,6 +464,7 @@ Explicit dynamics, oracle cases ([results](../../oracle.md)):
 | Case | Reference | Quantity | Error | Tolerance |
 |---|---|---|---|---|
 | `explicit-bars-collision` | theory: 1D impact of equal bars | last contact against 2L/c; peak interface force against ρcAv₀/2; struck bar's far-end velocity; kinetic energy kept; contact energy after separation | 1.21 %; 2.94 %; 3.4 %; −0.0047 %; −7.7·10⁻⁵ | 2 %; 4 %; 5 %; 1 %; ± 10⁻³ |
+| `explicit-rigid-wall-impact` | theory: 1D bar impacting a meshed fixed rigid wall | last contact against 2L/c; peak force against ρcA|v₀|; end displacements; rebound KE; residual contact energy; rigid wall stress & RP displacement; energy balance | see oracle results | 2 %; 4 %; 3 %; 1 %; ± 10⁻³; ± 10⁻¹²; ± 0.002 |
 | `explicit-contact-patch` | theory: contact patch test on non-matching meshes | σ_zz ratios across the interface; interface force over σ_zz A; σ_xx/σ_zz | ≤ 0.056 %; 0.26 %; −3.6·10⁻⁴ | 0.5 %; 1 %; ± 0.005 |
 | `explicit-sliding-block-wall` | theory: v₀²/(2μg) on a rigid wall | distance; friction dissipation over ½mv₀² | −0.0053 %; 0.12 % | 1 % |
 | `explicit-sliding-block-contact` | theory: decaying friction on a deformable plate, ∫ v dv / (g μ(v)) | distance | −0.17 % | 1 % |

@@ -23,6 +23,7 @@ use fieldcraft_model::{
 use crate::contact::Interface;
 use crate::discrete::{Discrete, Rod};
 use crate::elements::{HexScales, add_at, axisym_frequency_bound, frequency_bound, hex_scales, quad_axisym_scales, quad_scales};
+use crate::rigid::{MassTransfer, RigidSystem};
 use crate::{Error, Limits, Result};
 
 /// Most nodes whose histories a step records.
@@ -107,6 +108,8 @@ pub struct Hex {
     pub thermal_rate: f64,
     /// Its density's factor from mass scaling (1 without).
     pub mass_factor: f64,
+    /// Whether every node belongs to a single rigid body (skipped from internal forces and Δt).
+    pub rigid: bool,
 }
 
 /// A nodal-pressure tetrahedron.
@@ -125,6 +128,8 @@ pub struct Tet {
     pub thermal_rate: f64,
     /// Its density's factor from mass scaling (1 without).
     pub mass_factor: f64,
+    /// Whether every node belongs to a single rigid body (skipped from internal forces and Δt).
+    pub rigid: bool,
 }
 
 /// A one-point 2D quadrilateral (plane stress or plane strain).
@@ -150,6 +155,8 @@ pub struct Quad {
     pub thermal_rate: f64,
     /// Its density's factor from mass scaling (1 without).
     pub mass_factor: f64,
+    /// Whether every node belongs to a single rigid body (skipped from internal forces and Δt).
+    pub rigid: bool,
 }
 
 /// A constant-strain 2D triangle (plane stress or plane strain).
@@ -171,6 +178,8 @@ pub struct Tri {
     pub thermal_rate: f64,
     /// Its density's factor from mass scaling (1 without).
     pub mass_factor: f64,
+    /// Whether every node belongs to a single rigid body (skipped from internal forces and Δt).
+    pub rigid: bool,
 }
 
 /// A two-node structural beam element (3 translations and 3 rotations per node).
@@ -202,6 +211,8 @@ pub struct BeamElement {
     pub link_omega2: f64,
     /// The damping row sum of the dashpots on this beam's two nodes (zero without dashpots).
     pub link_damping: f64,
+    /// Whether both nodes (including rotations) belong to a single rigid body.
+    pub rigid: bool,
 }
 
 impl BeamElement {
@@ -255,6 +266,8 @@ pub struct ShellElement {
     pub link_omega2: f64,
     /// The damping row sum of the dashpots on this shell's nodes (zero without dashpots).
     pub link_damping: f64,
+    /// Whether every node (including rotations) belongs to a single rigid body.
+    pub rigid: bool,
 }
 
 impl ShellElement {
@@ -374,6 +387,8 @@ pub struct System {
     pub rotary_inertia: Vec<Mat3>,
     /// Point masses, springs and dashpots.
     pub discrete: Discrete,
+    /// Rigid bodies and kinematic couplings ([`crate::rigid`]).
+    pub rigid: RigidSystem,
     /// The springs' and dashpots' stable increment on the lumped mass, and a link that sets it,
     /// when there are any.
     pub discrete_increment: Option<(f64, String)>,
@@ -515,9 +530,6 @@ enum SectionShape<'a> {
 impl System {
     pub fn new(model: &Model, resolved: &Resolved, step: &Step, settings: &ExplicitDynamic, limits: &Limits) -> Result<System> {
         let max_dofs = limits.max_dofs;
-        if let Some(name) = model.couplings().keys().next() {
-            return Err(Error::NotSupported(format!("couplings (coupling `{name}`) in explicit dynamics")));
-        }
         if let Some(name) = model.ties().keys().next() {
             return Err(Error::NotSupported(format!("ties (tie `{name}`) in explicit dynamics")));
         }
@@ -646,8 +658,13 @@ impl System {
         }
         chosen.sort_by_key(|e| e.0);
         let mut labels: Vec<u32> = chosen.iter().flat_map(|e| e.2.iter().copied()).collect();
-        // Mesh nodes only discrete elements use (reference points are refused by Discrete::new).
+        // Mesh nodes only discrete elements or kinematic couplings use (uncoupled reference points are refused).
         labels.extend(resolved.discrete_labels().filter(|l| model.node(*l).is_some()));
+        for c in model.couplings().values() {
+            if let Some(set) = resolved.sets.get(&c.set) {
+                labels.extend(set.nodes.iter().copied().filter(|l| model.node(*l).is_some()));
+            }
+        }
         labels.sort_unstable();
         labels.dedup();
         let layout = if rotational_nodes.is_empty() {
@@ -662,7 +679,34 @@ impl System {
         };
         let node_offset: Vec<usize> = (0..labels.len()).map(|i| layout.range(i).start).collect();
         let has_rotations: Vec<bool> = (0..labels.len()).map(|i| layout.kinds(i).includes(DofSet::ROTATIONS)).collect();
-        let active_dofs = if planar { has_rotations.iter().map(|&rot| if rot { 3 } else { 2 }).sum() } else { layout.dofs() };
+        let rigid = RigidSystem::validate(model, resolved, &labels, &layout, planar, axisymmetric)?;
+        let active_dofs = if rigid.is_empty() {
+            if planar { has_rotations.iter().map(|&rot| if rot { 3 } else { 2 }).sum() } else { layout.dofs() }
+        } else {
+            let mesh_free: usize = (0..labels.len())
+                .map(|node| {
+                    let rot = has_rotations.get(node).copied().unwrap_or(false);
+                    match rigid.slave_body(node) {
+                        None => match (planar, rot) {
+                            (true, true) => 3,
+                            (true, false) => 2,
+                            (false, true) => 6,
+                            (false, false) => 3,
+                        },
+                        Some((_, false)) if rot => {
+                            if planar {
+                                1
+                            } else {
+                                3
+                            }
+                        }
+                        Some(_) => 0,
+                    }
+                })
+                .sum();
+            let rigid_dofs = rigid.bodies.len() * if planar { 3 } else { 6 };
+            mesh_free + rigid_dofs
+        };
         if active_dofs > max_dofs {
             return Err(Error::Limit(format!("the model has {active_dofs} degrees of freedom; the limit is {max_dofs}")));
         }
@@ -708,6 +752,7 @@ impl System {
             added_rot_inertia: Vec::new(),
             mass_scaling: None,
             discrete: Discrete::default(),
+            rigid,
             discrete_increment: None,
             prescribed: vec![None; dofs],
             walls: Vec::new(),
@@ -729,8 +774,8 @@ impl System {
             xyz,
         };
         // Contact first: nodes that start inside a surface are moved before the elements are
-        // built on the coordinates.
-        sys.contacts = crate::contact::interfaces(model, resolved, &mut sys.xyz, &sys.labels, &sys.elements, limits.max_contact_faces)?;
+        // built on the coordinates (rigid-body slave nodes are kept undistorted).
+        sys.contacts = crate::contact::interfaces(model, resolved, &mut sys.xyz, &sys.labels, &sys.elements, &sys.rigid, limits.max_contact_faces)?;
         for c in &sys.contacts {
             if let Some(deepest) = c.adjusted.iter().max_by(|a, b| a.depth.total_cmp(&b.depth)) {
                 sys.warnings.push(format!(
@@ -757,6 +802,7 @@ impl System {
                     let rest = hex_scales(&k, &gamma, &mass, mat, rho, settings.hourglass);
                     sys.lump(&nodes, &mass);
                     let length = 2.0 * c / rest.omega2.sqrt();
+                    let rigid = sys.rigid.element_is_rigid(&nodes, false);
                     sys.hexes.push(Hex {
                         label,
                         index,
@@ -769,6 +815,7 @@ impl System {
                         length,
                         thermal_rate: 0.0,
                         mass_factor: 1.0,
+                        rigid,
                     });
                 }
                 (ElementKind::Tet4, SectionShape::Solid) => {
@@ -778,6 +825,7 @@ impl System {
                     let mass = k.nodal_volume.map(|v| rho * v);
                     let omega2 = frequency_bound(&k, k.gradient_norm(), mat.modulus, &mass);
                     sys.lump(&nodes, &mass);
+                    let rigid = sys.rigid.element_is_rigid(&nodes, false);
                     sys.tets.push(Tet {
                         label,
                         index,
@@ -789,6 +837,7 @@ impl System {
                         length: 2.0 * c / omega2.sqrt(),
                         thermal_rate: 0.0,
                         mass_factor: 1.0,
+                        rigid,
                     });
                 }
                 (ElementKind::Quad4, SectionShape::Plane(theory, thickness)) => {
@@ -809,6 +858,7 @@ impl System {
                     };
                     let length = 2.0 * mat.plane_wave_speed(theory) / rest.omega2.sqrt();
                     sys.lump(&nodes, &mass);
+                    let rigid = sys.rigid.element_is_rigid(&nodes, false);
                     sys.quads.push(Quad {
                         label,
                         index,
@@ -823,6 +873,7 @@ impl System {
                         length,
                         thermal_rate: 0.0,
                         mass_factor: 1.0,
+                        rigid,
                     });
                 }
                 (ElementKind::Tri3, SectionShape::Plane(theory, thickness)) => {
@@ -841,6 +892,7 @@ impl System {
                     };
                     let length = 2.0 * mat.plane_wave_speed(theory) / omega2.sqrt();
                     sys.lump(&nodes, &mass);
+                    let rigid = sys.rigid.element_is_rigid(&nodes, false);
                     sys.tris.push(Tri {
                         label,
                         index,
@@ -854,6 +906,7 @@ impl System {
                         length,
                         thermal_rate: 0.0,
                         mass_factor: 1.0,
+                        rigid,
                     });
                 }
                 (ElementKind::Rod2 | ElementKind::Rod3, SectionShape::Rod(area)) => {
@@ -873,7 +926,7 @@ impl System {
                         fieldcraft_fem::truss::young_modulus(source.elastic.as_ref().ok_or_else(|| Error::Internal("truss material".into()))?)
                             .map_err(|e| invalid(format!("material `{}` of element {label}: {e}", mat.name)))?;
                     let x: Vec<[f64; 3]> = idx.iter().map(|i| sys.xyz.get(*i).copied().unwrap_or_default()).collect();
-                    let rod = Rod::new(
+                    let mut rod = Rod::new(
                         label,
                         index,
                         kind,
@@ -883,6 +936,7 @@ impl System {
                         mi,
                         crate::discrete::RodSection { young, density: rho, area },
                     )?;
+                    rod.rigid = sys.rigid.element_is_rigid(&idx, false);
                     let mass: Vec<f64> = rod.nodal_volume.iter().map(|v| rho * v).collect();
                     sys.lump(&idx, &mass);
                     sys.rods.push(rod);
@@ -927,6 +981,7 @@ impl System {
                         beam.critical_frequency_bound(m_t, m_r, length)
                     };
                     let beam_index = sys.beams.len();
+                    let rigid = sys.rigid.element_is_rigid(&nodes, true);
                     sys.beams.push(BeamElement {
                         label,
                         index,
@@ -942,6 +997,7 @@ impl System {
                         omega2,
                         link_omega2: 0.0,
                         link_damping: 0.0,
+                        rigid,
                     });
                 }
                 (ElementKind::Tri3 | ElementKind::Quad4, SectionShape::Shell { thickness, offset, points }) => {
@@ -964,6 +1020,12 @@ impl System {
                         other => invalid(format!("section `{section_name}`, material `{}`: {other}", mat.name)),
                     })?;
                     let node_count = idx.len();
+                    let rigid = sys.rigid.element_is_rigid(&idx, true);
+                    if rigid && section.eccentricity != 0.0 {
+                        return Err(Error::NotSupported(format!(
+                            "wholly rigid offset shell element {label} (section `{section_name}`): set shell offset to 0 on rigid shells"
+                        )));
+                    }
                     let x: Vec<[f64; 3]> = idx.iter().map(|i| sys.xyz.get(*i).copied().unwrap_or_default()).collect();
                     let shell = ExplicitShell::new(kind, &x, section, points).map_err(at)?;
                     let areas = shell.shell().nodal_areas().map_err(at)?;
@@ -1008,6 +1070,7 @@ impl System {
                         omega2,
                         link_omega2: 0.0,
                         link_damping: 0.0,
+                        rigid,
                     });
                 }
                 (other, _) => return Err(Error::Internal(format!("{} element kind", other.name()))),
@@ -1016,21 +1079,33 @@ impl System {
         if let Some(scaling) = &settings.mass_scaling {
             sys.scale_mass(model, resolved, scaling, settings)?;
         }
-        sys.discrete = Discrete::new(resolved, &sys.layout, &sys.node_offset, &sys.xyz, sys.planar, |l| sys.node(l))?;
+        sys.discrete = Discrete::new(resolved, &sys.layout, &sys.node_offset, &sys.xyz, &sys.rigid, sys.planar, |l| sys.node(l))?;
+        sys.rigid.finalize_mass(MassTransfer {
+            node_mass: &sys.mass,
+            discrete_mass: &sys.discrete.mass,
+            node_offset: &sys.node_offset,
+            node_rotary: &sys.rotary_inertia,
+            has_rotations: &sys.has_rotations,
+            added_mass: &mut sys.added_mass,
+            added_rot_inertia: &mut sys.added_rot_inertia,
+            rp_masses: &sys.discrete.rp_masses,
+            xyz: &sys.xyz,
+        })?;
+        sys.prescribe(model, resolved, step, settings.end_time)?;
+        sys.rigid.finalize_constraints(sys.planar, sys.nonlinear)?;
         let link_mass = sys.link_mass();
-        sys.discrete_increment = sys.discrete.critical_increment(&link_mass, sys.nonlinear);
+        sys.discrete_increment = sys.discrete.critical_increment(&link_mass, &sys.layout, &sys.rigid, sys.nonlinear, sys.planar);
         if !sys.beams.is_empty() || !sys.shells.is_empty() {
-            let (stiff, damp) = sys.discrete.link_rows(&link_mass, sys.nonlinear);
-            for b in &mut sys.beams {
+            let (stiff, damp) = sys.discrete.link_rows(&link_mass, &sys.layout, &sys.rigid, sys.nonlinear, sys.planar);
+            for b in sys.beams.iter_mut().filter(|b| !b.rigid) {
                 b.link_omega2 = b.dofs.iter().filter_map(|d| stiff.get(*d)).fold(0.0_f64, |most, w| most.max(*w));
                 b.link_damping = b.dofs.iter().filter_map(|d| damp.get(*d)).fold(0.0_f64, |most, w| most.max(*w));
             }
-            for s in &mut sys.shells {
+            for s in sys.shells.iter_mut().filter(|s| !s.rigid) {
                 s.link_omega2 = s.dofs.iter().take(6 * s.node_count).filter_map(|d| stiff.get(*d)).fold(0.0_f64, |most, w| most.max(*w));
                 s.link_damping = s.dofs.iter().take(6 * s.node_count).filter_map(|d| damp.get(*d)).fold(0.0_f64, |most, w| most.max(*w));
             }
         }
-        sys.prescribe(model, resolved, step, settings.end_time)?;
         sys.load(model, resolved, step)?;
         sys.temperatures(model, resolved, step, settings.end_time)?;
         sys.conditions(resolved, settings)?;
@@ -1056,7 +1131,7 @@ impl System {
         let mut added = vec![0.0; self.labels.len()];
         let mut added_rot = if self.rotary_inertia.is_empty() { Vec::new() } else { vec![[[0.0; 3]; 3]; self.labels.len()] };
         let mut by_element: Vec<(u32, f64)> = Vec::new();
-        for h in self.hexes.iter_mut().filter(|h| wanted(h.label)) {
+        for h in self.hexes.iter_mut().filter(|h| !h.rigid && wanted(h.label)) {
             let c = self.materials.get(h.material).map_or(f64::INFINITY, |m| m.wave_speed);
             let f = factor(h.length, c);
             if f == 1.0 {
@@ -1075,7 +1150,7 @@ impl System {
             }
             by_element.push((h.label, extra.iter().sum()));
         }
-        for t in self.tets.iter_mut().filter(|t| wanted(t.label)) {
+        for t in self.tets.iter_mut().filter(|t| !t.rigid && wanted(t.label)) {
             let c = self.materials.get(t.material).map_or(f64::INFINITY, |m| m.wave_speed);
             let f = factor(t.length, c);
             if f == 1.0 {
@@ -1092,7 +1167,7 @@ impl System {
             t.mass_factor = f;
             by_element.push((t.label, extra.iter().sum()));
         }
-        for q in self.quads.iter_mut().filter(|q| wanted(q.label)) {
+        for q in self.quads.iter_mut().filter(|q| !q.rigid && wanted(q.label)) {
             let c = self.materials.get(q.material).map_or(f64::INFINITY, |m| m.plane_wave_speed(q.theory));
             let f = factor(q.length, c);
             if f == 1.0 {
@@ -1115,7 +1190,7 @@ impl System {
             }
             by_element.push((q.label, extra.iter().sum()));
         }
-        for t in self.tris.iter_mut().filter(|t| wanted(t.label)) {
+        for t in self.tris.iter_mut().filter(|t| !t.rigid && wanted(t.label)) {
             let c = self.materials.get(t.material).map_or(f64::INFINITY, |m| m.plane_wave_speed(t.theory));
             let f = factor(t.length, c);
             if f == 1.0 {
@@ -1132,7 +1207,7 @@ impl System {
             t.mass_factor = f;
             by_element.push((t.label, extra.iter().sum()));
         }
-        for b in self.beams.iter_mut().filter(|b| wanted(b.label)) {
+        for b in self.beams.iter_mut().filter(|b| !b.rigid && wanted(b.label)) {
             let dt = settings.dt_scale * (2.0 / b.omega2.sqrt());
             let f = if dt > 0.0 && dt < scaling.target_increment { (scaling.target_increment / dt).powi(2) } else { 1.0 };
             if f == 1.0 {
@@ -1154,7 +1229,7 @@ impl System {
             b.mass_factor = f;
             by_element.push((b.label, extra_t.iter().sum()));
         }
-        for s in self.shells.iter_mut().filter(|s| wanted(s.label)) {
+        for s in self.shells.iter_mut().filter(|s| !s.rigid && wanted(s.label)) {
             let dt = settings.dt_scale * (2.0 / s.omega2.sqrt());
             let f = if dt > 0.0 && dt < scaling.target_increment { (scaling.target_increment / dt).powi(2) } else { 1.0 };
             if f == 1.0 {
@@ -1221,10 +1296,11 @@ impl System {
         let continuum = self
             .hexes
             .iter()
+            .filter(|h| !h.rigid)
             .map(|h| (h.label, h.material, h.thermal_rate))
-            .chain(self.tets.iter().map(|t| (t.label, t.material, t.thermal_rate)))
-            .chain(self.quads.iter().map(|q| (q.label, q.material, q.thermal_rate)))
-            .chain(self.tris.iter().map(|t| (t.label, t.material, t.thermal_rate)));
+            .chain(self.tets.iter().filter(|t| !t.rigid).map(|t| (t.label, t.material, t.thermal_rate)))
+            .chain(self.quads.iter().filter(|q| !q.rigid).map(|q| (q.label, q.material, q.thermal_rate)))
+            .chain(self.tris.iter().filter(|t| !t.rigid).map(|t| (t.label, t.material, t.thermal_rate)));
         for (label, material, thermal) in continuum {
             let Some(m) = self.materials.get(material).filter(|m| m.hyperelastic.is_some()) else { continue };
             if !self.nonlinear {
@@ -1368,7 +1444,85 @@ impl System {
             let bc = model.boundary_condition(name).ok_or_else(|| invalid(format!("boundary condition `{name}` is missing")))?;
             let amplitude = self.amplitude_slot(model, model.boundary_condition_amplitude(name));
             if let Target::ReferencePoint(rp) = bc.target() {
-                return Err(Error::NotSupported(format!("boundary conditions on reference points (`{name}` on `{rp}`)")));
+                match bc {
+                    BoundaryCondition::Temperature { .. } => {
+                        return Err(Error::NotSupported(format!("temperature boundary conditions (`{name}`) in explicit dynamics")));
+                    }
+                    BoundaryCondition::Frictionless { .. } | BoundaryCondition::Cylindrical { .. } => {
+                        return Err(Error::NotSupported(format!("support boundary conditions on reference points (`{name}` on `{rp}`)")));
+                    }
+                    BoundaryCondition::MagneticPotential { .. }
+                    | BoundaryCondition::PerfectConductor { .. }
+                    | BoundaryCondition::Conductor { .. }
+                    | BoundaryCondition::WaveguidePort { .. }
+                    | BoundaryCondition::Absorbing { .. }
+                    | BoundaryCondition::MatchedLayer { .. } => {
+                        return Err(Error::NotSupported(format!(
+                            "electromagnetic boundary conditions on reference points (`{name}` on `{rp}`) in explicit dynamics"
+                        )));
+                    }
+                    BoundaryCondition::Fixed { .. } | BoundaryCondition::Displacement { .. } | BoundaryCondition::Symmetry { .. } => {}
+                }
+                let Some(bi) = self.rigid.body_by_name(rp) else {
+                    return Err(Error::NotSupported(format!("boundary conditions on uncoupled reference point `{rp}` (`{name}`)")));
+                };
+                if let BoundaryCondition::Symmetry { plane, .. } = bc
+                    && let Some(normal) = plane.inclined()
+                {
+                    if self.planar && normal[2] != 0.0 {
+                        return Err(invalid(format!(
+                            "boundary condition `{name}`: a symmetry plane in a 2D plane model must be perpendicular to the XY plane"
+                        )));
+                    }
+                    let body = self.rigid.bodies.get_mut(bi).ok_or_else(|| Error::Internal(format!("rigid body index {bi}")))?;
+                    body.sym_trans.push(normal);
+                    if let Some([t1, t2]) = plane.in_plane() {
+                        body.sym_rot.push(t1);
+                        body.sym_rot.push(t2);
+                    }
+                    continue;
+                }
+                if self.planar
+                    && let BoundaryCondition::Displacement { values, .. } = bc
+                {
+                    if values[2].is_some_and(|v| v != 0.0) {
+                        return Err(invalid(format!("boundary condition `{name}`: a 2D plane model has no out-of-plane translation Z")));
+                    }
+                    if values[3].is_some_and(|v| v != 0.0) || values[4].is_some_and(|v| v != 0.0) {
+                        return Err(invalid(format!("boundary condition `{name}`: a 2D plane model has no out-of-plane rotations Rx, Ry")));
+                    }
+                }
+                let body = self.rigid.bodies.get_mut(bi).ok_or_else(|| Error::Internal(format!("rigid body index {bi}")))?;
+                for dof in 1u8..=6 {
+                    let local = (dof - 1) as usize;
+                    if self.planar && matches!(local, 2..=4) {
+                        continue;
+                    }
+                    let Some(value) = bc.value(dof) else { continue };
+                    let has_scaled = body.scaled_prescribed.iter().any(|&(d, _, _)| d == local);
+                    if has_scaled || (amplitude.is_some() && body.prescribed[local].is_some()) {
+                        return Err(invalid(format!(
+                            "reference point `{rp}` direction {dof} is prescribed by boundary condition `{name}` and another, one of them following an amplitude"
+                        )));
+                    }
+                    if let Some(k) = amplitude {
+                        body.scaled_prescribed.push((local, k, value));
+                        continue;
+                    }
+                    let velocity = value / end_time;
+                    if !velocity.is_finite() {
+                        return Err(invalid(format!("boundary condition `{name}`: the velocity {value} / {end_time} is not finite")));
+                    }
+                    match body.prescribed[local] {
+                        Some(old) if old != velocity => {
+                            return Err(invalid(format!(
+                                "reference point `{rp}` direction {dof} moves at both {old} and {velocity} (boundary condition `{name}` and another)"
+                            )));
+                        }
+                        _ => body.prescribed[local] = Some(velocity),
+                    }
+                }
+                continue;
             }
             if bc.is_thermal() {
                 return Err(Error::NotSupported(format!("temperature boundary conditions (`{name}`) in explicit dynamics")));
@@ -1383,6 +1537,15 @@ impl System {
                 }
                 let in_plane = plane.in_plane();
                 for node in resolved.target_nodes(bc.target()).iter().filter_map(|l| self.node(*l)) {
+                    if let Some((bi, _)) = self.rigid.slave_body(node)
+                        && let Some(body) = self.rigid.bodies.get(bi)
+                    {
+                        let label = self.labels.get(node).copied().unwrap_or(0);
+                        return Err(Error::NotSupported(format!(
+                            "boundary condition `{name}` acts on node {label}, which is kinematically coupled by `{}`; constrain reference point `{}` instead",
+                            body.coupling_name, body.name
+                        )));
+                    }
                     normals.entry(node).or_default().push(normal);
                     if self.rot_offset(node).is_some()
                         && let Some([t1, t2]) = in_plane
@@ -1421,6 +1584,14 @@ impl System {
                 }
                 for h in &held.held {
                     if let Some(node) = self.node(h.node) {
+                        if let Some((bi, _)) = self.rigid.slave_body(node)
+                            && let Some(body) = self.rigid.bodies.get(bi)
+                        {
+                            return Err(Error::NotSupported(format!(
+                                "boundary condition `{name}` acts on node {}, which is kinematically coupled by `{}`; constrain reference point `{}` instead",
+                                h.node, body.coupling_name, body.name
+                            )));
+                        }
                         normals.entry(node).or_default().push(h.direction);
                     }
                 }
@@ -1428,11 +1599,21 @@ impl System {
             }
             for &label in resolved.target_nodes(bc.target()) {
                 let Some(node) = self.node(label) else { continue };
+                let slave_info = self.rigid.slave_body(node);
                 for kind in self.layout.kinds(node).iter() {
                     if self.planar && matches!(kind, DofKind::Uz | DofKind::Rx | DofKind::Ry) {
                         continue;
                     }
                     let Some((dof, value)) = kind.number().and_then(|dof| Some((dof, bc.value(dof)?))) else { continue };
+                    if let Some((bi, rot_coupled)) = slave_info
+                        && (dof <= 3 || rot_coupled)
+                        && let Some(body) = self.rigid.bodies.get(bi)
+                    {
+                        return Err(Error::NotSupported(format!(
+                            "boundary condition `{name}` acts on node {label}, which is kinematically coupled by `{}`; constrain reference point `{}` instead",
+                            body.coupling_name, body.name
+                        )));
+                    }
                     let index = self.layout.dof(node, kind).ok_or_else(|| Error::Internal("dof index".into()))?;
                     let slot = self.prescribed.get_mut(index).ok_or_else(|| Error::Internal("dof index".into()))?;
                     // A degree of freedom following an amplitude is prescribed by that condition alone.
@@ -1463,12 +1644,16 @@ impl System {
         }
         if self.planar {
             for node in 0..self.labels.len() {
-                if let Some(slot) = self.trans_dof(node, 2).and_then(|d| self.prescribed.get_mut(d)) {
+                if !self.rigid.is_slave_trans(node)
+                    && let Some(slot) = self.trans_dof(node, 2).and_then(|d| self.prescribed.get_mut(d))
+                {
                     *slot = Some(0.0);
                 }
-                for axis in [0, 1] {
-                    if let Some(slot) = self.rot_dof(node, axis).and_then(|d| self.prescribed.get_mut(d)) {
-                        *slot = Some(0.0);
+                if !self.rigid.is_slave_rot(node) {
+                    for axis in [0, 1] {
+                        if let Some(slot) = self.rot_dof(node, axis).and_then(|d| self.prescribed.get_mut(d)) {
+                            *slot = Some(0.0);
+                        }
                     }
                 }
             }
@@ -1497,7 +1682,9 @@ impl System {
         }
         for (k, (name, a)) in self.amplitudes.iter().enumerate() {
             let start = a.value(0.0);
-            if start != 0.0 && self.scaled_prescribed.iter().any(|p| p.1 == k) {
+            let used =
+                self.scaled_prescribed.iter().any(|p| p.1 == k) || self.rigid.bodies.iter().any(|b| b.scaled_prescribed.iter().any(|p| p.1 == k));
+            if start != 0.0 && used {
                 self.warnings.push(format!(
                     "amplitude `{name}` is {start} at the start of the step, which starts undeformed: the displacements that follow it move by their value times a(t) − a(0)"
                 ));
@@ -1601,17 +1788,41 @@ impl System {
             let dt: f64 = nodes.iter().map(|n| field.get(*n).copied().flatten().map_or(0.0, |t| t - reference)).sum::<f64>() / nodes.len() as f64;
             alpha * dt / end_time
         };
+        let mut rigid_thermal_skipped = false;
         for h in &mut self.hexes {
-            h.thermal_rate = rate(&h.nodes, h.material);
+            let r = rate(&h.nodes, h.material);
+            if h.rigid {
+                rigid_thermal_skipped |= r != 0.0;
+            } else {
+                h.thermal_rate = r;
+            }
         }
         for t in &mut self.tets {
-            t.thermal_rate = rate(&t.nodes, t.material);
+            let r = rate(&t.nodes, t.material);
+            if t.rigid {
+                rigid_thermal_skipped |= r != 0.0;
+            } else {
+                t.thermal_rate = r;
+            }
         }
         for q in &mut self.quads {
-            q.thermal_rate = rate(&q.nodes, q.material);
+            let r = rate(&q.nodes, q.material);
+            if q.rigid {
+                rigid_thermal_skipped |= r != 0.0;
+            } else {
+                q.thermal_rate = r;
+            }
         }
         for t in &mut self.tris {
-            t.thermal_rate = rate(&t.nodes, t.material);
+            let r = rate(&t.nodes, t.material);
+            if t.rigid {
+                rigid_thermal_skipped |= r != 0.0;
+            } else {
+                t.thermal_rate = r;
+            }
+        }
+        if rigid_thermal_skipped {
+            self.warnings.push("wholly rigid elements take no thermal strain in explicit dynamics".into());
         }
         if self
             .hexes
@@ -1642,7 +1853,48 @@ impl System {
             let off_mesh = |l: u32| invalid(format!("load `{name}`: node {l} belongs to no element"));
             match load {
                 Load::Force { target: Target::ReferencePoint(rp), .. } | Load::Moment { target: Target::ReferencePoint(rp), .. } => {
-                    return Err(Error::NotSupported(format!("loads on reference points (`{name}` on `{rp}`)")));
+                    let Some(bi) = self.rigid.body_by_name(rp) else {
+                        return Err(Error::NotSupported(format!("loads on uncoupled reference point `{rp}` (`{name}`)")));
+                    };
+                    let rotation = matches!(load, Load::Moment { .. });
+                    let mut add6 = [0.0; 6];
+                    for (_, v) in resolved.nodal_loads.get(name).map(Vec::as_slice).unwrap_or_default() {
+                        if rotation {
+                            if self.planar && (v[0] != 0.0 || v[1] != 0.0) {
+                                return Err(invalid(format!(
+                                    "load `{name}`: reference point `{rp}` of a 2D model takes forces in the XY plane and moments about Z"
+                                )));
+                            }
+                            for k in 0..3 {
+                                add6[3 + k] += v[k];
+                            }
+                        } else {
+                            if self.planar && v[2] != 0.0 {
+                                return Err(invalid(format!(
+                                    "load `{name}`: reference point `{rp}` of a 2D model takes forces in the XY plane and moments about Z"
+                                )));
+                            }
+                            for k in 0..3 {
+                                add6[k] += v[k];
+                            }
+                        }
+                    }
+                    let body = self.rigid.bodies.get_mut(bi).ok_or_else(|| Error::Internal(format!("rigid body index {bi}")))?;
+                    match amplitude {
+                        Some(k) => match body.rp_scaled_external.iter_mut().find(|(i, _)| *i == k) {
+                            Some((_, g)) => {
+                                for j in 0..6 {
+                                    g[j] += add6[j];
+                                }
+                            }
+                            None => body.rp_scaled_external.push((k, add6)),
+                        },
+                        None => {
+                            for j in 0..6 {
+                                body.rp_external[j] += add6[j];
+                            }
+                        }
+                    }
                 }
                 Load::SurfaceFlux { .. }
                 | Load::Convection { .. }
@@ -1741,6 +1993,33 @@ impl System {
                             for (k, a) in acceleration.iter().enumerate() {
                                 if let (Some(x), Some(m)) = (f.get_mut(off + k), self.discrete.mass.get(off + k)) {
                                     *x += m * a;
+                                }
+                            }
+                        }
+                        for body in &mut self.rigid.bodies {
+                            if body.rp_point_mass > 0.0 {
+                                let g6 = [
+                                    body.rp_point_mass * acceleration[0],
+                                    body.rp_point_mass * acceleration[1],
+                                    body.rp_point_mass * acceleration[2],
+                                    0.0,
+                                    0.0,
+                                    0.0,
+                                ];
+                                match amplitude {
+                                    Some(k) => match body.rp_scaled_external.iter_mut().find(|(i, _)| *i == k) {
+                                        Some((_, slot)) => {
+                                            for j in 0..6 {
+                                                slot[j] += g6[j];
+                                            }
+                                        }
+                                        None => body.rp_scaled_external.push((k, g6)),
+                                    },
+                                    None => {
+                                        for j in 0..6 {
+                                            body.rp_external[j] += g6[j];
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1886,6 +2165,10 @@ impl System {
 
     /// Initial velocities, rigid walls and history nodes of the step.
     fn conditions(&mut self, resolved: &Resolved, settings: &ExplicitDynamic) -> Result<()> {
+        let labels = &self.labels;
+        let lookup = |l: u32| labels.binary_search(&l).ok();
+        self.rigid.check_initial_velocities(resolved, settings, lookup)?;
+        self.rigid.check_rigid_walls(resolved, settings, lookup)?;
         for iv in &settings.initial_velocities {
             if self.planar && iv.velocity[2] != 0.0 {
                 return Err(invalid(format!("initial velocity on set `{}` has a Z component in a 2D plane model", iv.set)));

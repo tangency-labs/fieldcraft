@@ -291,6 +291,7 @@ fn implicit_dynamic_results_are_named_from_the_model() {
         eroded: Vec::new(),
         contacts: Vec::new(),
         mass_scaling: None,
+        reference_points: Vec::new(),
         warnings: Vec::new(),
     };
     let solved = Solved::Explicit(result);

@@ -1,0 +1,41 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "contact_energy": {
+      "band": 0.001,
+      "value": -0.000025554201172068403
+    },
+    "duration": {
+      "band": 2.0215951429549424e-10,
+      "value": 0.20215951429549422
+    },
+    "energy_balance": {
+      "band": 0.002,
+      "value": 0.000032565086123798154
+    },
+    "ke": {
+      "band": 1e-9,
+      "value": 0.9995811193240361
+    },
+    "peak_force": {
+      "band": 1.0041546050810302e-10,
+      "value": 0.10041546050810302
+    },
+    "u_back": {
+      "band": 2.0000000000000002e-11,
+      "value": 0.019725920827080645
+    },
+    "u_front": {
+      "band": 2.0000000000000002e-11,
+      "value": 0.01973669448382745
+    },
+    "wall_rp_ux": {
+      "band": 1e-12,
+      "value": 0.0
+    },
+    "wall_stress": {
+      "band": 1e-12,
+      "value": 0.0
+    }
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "corner_uy": {
+      "band": 9.193952850000002e-11,
+      "value": -0.09193327591497849
+    },
+    "corner_uz": {
+      "band": 1.682941904e-10,
+      "value": 0.1682901754278361
+    },
+    "energy_balance": {
+      "band": 0.002,
+      "value": 1.7354430697046855e-10
+    },
+    "flywheel_stress": {
+      "band": 1e-12,
+      "value": 0.0
+    },
+    "twist": {
+      "band": 9.999999389000001e-10,
+      "value": 0.9999627854891278
+    }
+  }
+}

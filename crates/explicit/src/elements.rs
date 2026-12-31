@@ -88,6 +88,7 @@ use fieldcraft_fem::shell::{ExplicitShellResponse, ShellStress};
 use fieldcraft_fem::uniform::{Hex8, Quad4, Tet4, Tri3, UniformStrain};
 use fieldcraft_model::{BulkViscosity, Hourglass, HourglassKind, StressRate};
 
+use crate::rigid::{RigidBodyState, rp_displacement, rp_velocity};
 use crate::system::{Material, System};
 use crate::{Error, Result};
 
@@ -100,6 +101,10 @@ pub struct Workspace {
     pub viscous_force: Vec<f64>,
     /// Contact forces on the model per degree of freedom (empty without contact).
     pub contact_force: Vec<f64>,
+    /// Spring internal force/moment `[fx, fy, fz, mx, my, mz]` per coupled rigid body.
+    pub rigid_stress_force: Vec<[f64; 6]>,
+    /// Dashpot viscous force/moment `[fx, fy, fz, mx, my, mz]` per coupled rigid body.
+    pub rigid_viscous_force: Vec<[f64; 6]>,
     /// Per node: the volume-weighted volumetric strain increments of its tetrahedra, and their
     /// volume.
     theta: Vec<f64>,
@@ -122,6 +127,8 @@ impl Workspace {
             hourglass_force: vec![0.0; dofs],
             viscous_force: vec![0.0; dofs],
             contact_force: if sys.contacts.is_empty() { Vec::new() } else { vec![0.0; dofs] },
+            rigid_stress_force: vec![[0.0; 6]; sys.rigid.bodies.len()],
+            rigid_viscous_force: vec![[0.0; 6]; sys.rigid.bodies.len()],
             theta: vec![0.0; n],
             tet_volume: vec![0.0; n],
             tet_ratio: if hyper_tets { vec![1.0; n] } else { Vec::new() },
@@ -177,6 +184,8 @@ pub struct State {
     pub beams: Vec<BeamForces>,
     /// Section forces and surface stresses of each shell element, in [`System::shells`] order.
     pub shells: Vec<ShellStress>,
+    /// Runtime kinematic states of all coupled rigid bodies, in [`crate::rigid::RigidSystem::bodies`] order.
+    pub rigid: Vec<RigidBodyState>,
 }
 
 impl State {
@@ -226,7 +235,8 @@ impl State {
                 top: vec![[0.0; 6]; s.node_count],
             })
             .collect();
-        State { elements, eroded: Vec::new(), triads, beams, shells }
+        let rigid = vec![RigidBodyState::default(); sys.rigid.bodies.len()];
+        State { elements, eroded: Vec::new(), triads, beams, shells, rigid }
     }
 }
 
@@ -945,6 +955,9 @@ fn add_into<const N: usize>([stress, hourglass, viscous]: [&mut [f64]; 3], node_
 
 /// One hexahedron's update and forces.
 fn hexahedron(sys: &System, h: &crate::system::Hex, m: &Motion, es: &mut ElementState) -> Result<Outcome<8>> {
+    if h.rigid {
+        return Ok(Outcome::Skipped);
+    }
     let Some(mat) = sys.materials.get(h.material) else { return Ok(Outcome::Skipped) };
     if es.failed.is_some() {
         return Ok(Outcome::Skipped);
@@ -1026,7 +1039,7 @@ fn hexahedron(sys: &System, h: &crate::system::Hex, m: &Motion, es: &mut Element
 
 /// A tetrahedron's first pass: its increment (none when it has eroded).
 fn tetrahedron_increment(sys: &System, t: &crate::system::Tet, m: &Motion, state: &State) -> Result<Option<TetIncrement>> {
-    if state.elements.get(t.index).is_none_or(|e| e.failed.is_some()) {
+    if t.rigid || state.elements.get(t.index).is_none_or(|e| e.failed.is_some()) {
         return Ok(None);
     }
     let e = Nodal::gather(sys, &t.nodes, m);
@@ -1203,6 +1216,9 @@ fn plane_step<const N: usize>(
 
 /// One 2D 4-node quadrilateral's update and forces (1-point reduced integration + hourglass control).
 fn quadrilateral(sys: &System, q: &crate::system::Quad, m: &Motion, es: &mut ElementState) -> Result<Outcome<4>> {
+    if q.rigid {
+        return Ok(Outcome::Skipped);
+    }
     let axisym = q.theory == Theory::Axisymmetric;
     let params = PlaneParams {
         label: q.label,
@@ -1268,6 +1284,9 @@ fn quadrilateral(sys: &System, q: &crate::system::Quad, m: &Motion, es: &mut Ele
 
 /// One 2D 3-node constant-strain triangle's update and forces.
 fn triangle(sys: &System, t: &crate::system::Tri, m: &Motion, es: &mut ElementState) -> Result<Outcome<3>> {
+    if t.rigid {
+        return Ok(Outcome::Skipped);
+    }
     let axisym = t.theory == Theory::Axisymmetric;
     let params = PlaneParams {
         label: t.label,
@@ -1344,6 +1363,9 @@ pub fn update_rotational_triads(sys: &System, du: &[f64], state: &mut State) -> 
         return Ok(());
     }
     for (node, triad) in state.triads.iter_mut().enumerate() {
+        if sys.rigid.is_slave_rot(node) {
+            continue;
+        }
         if let Some(roff) = sys.rot_offset(node) {
             let dtheta = [0, 1, 2].map(|k| du.get(roff + k).copied().unwrap_or(0.0));
             if !dtheta.iter().all(|c| c.is_finite()) {
@@ -1378,6 +1400,8 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
     for f in [&mut ws.stress_force, &mut ws.hourglass_force, &mut ws.viscous_force] {
         f.fill(0.0);
     }
+    ws.rigid_stress_force.fill([0.0; 6]);
+    ws.rigid_viscous_force.fill([0.0; 6]);
     state.eroded.clear();
     let mut critical = f64::INFINITY;
     let elements = &mut state.elements;
@@ -1531,6 +1555,9 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
         )?;
     }
     for r in &sys.rods {
+        if r.rigid {
+            continue;
+        }
         let (sigma, strain) = r.forces(&sys.xyz, m.u, sys.nonlinear, &mut ws.stress_force);
         if let Some(es) = state.elements.get_mut(r.index) {
             es.point.stress = sigma;
@@ -1543,17 +1570,23 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
     if !sys.beams.is_empty() {
         let triads = &state.triads;
         let round_size = ROUND * BLOCK;
-        let mut results: Vec<Option<Result<(fieldcraft_fem::beam::CorotationalResponse, f64)>>> = Vec::with_capacity(sys.beams.len().min(round_size));
+        let mut results: Vec<Option<Result<Option<(fieldcraft_fem::beam::CorotationalResponse, f64)>>>> =
+            Vec::with_capacity(sys.beams.len().min(round_size));
         for round_start in (0..sys.beams.len()).step_by(round_size) {
             let round_end = (round_start + round_size).min(sys.beams.len());
             let round_len = round_end - round_start;
             results.clear();
             results.resize_with(round_len, || None);
-            let mut chunks: Vec<&mut [Option<Result<(fieldcraft_fem::beam::CorotationalResponse, f64)>>]> = results.chunks_mut(BLOCK).collect();
+            let mut chunks: Vec<&mut [Option<Result<Option<(fieldcraft_fem::beam::CorotationalResponse, f64)>>>]> =
+                results.chunks_mut(BLOCK).collect();
             fieldcraft_parallel::for_each_mut(&mut chunks, |c, slots| {
                 let start = round_start + c * BLOCK;
                 for (k, slot) in slots.iter_mut().enumerate() {
                     let Some(b) = sys.beams.get(start + k) else { continue };
+                    if b.rigid {
+                        *slot = Some(Ok(None));
+                        continue;
+                    }
                     *slot = Some(if sys.nonlinear {
                         let x = b.nodes.map(|n| {
                             let p = sys.xyz.get(n).copied().unwrap_or_default();
@@ -1564,16 +1597,18 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
                         b.beam
                             .corotational_forces(x, r)
                             .map_err(|e| Error::element(b.label, e))
-                            .map(|resp| (resp, b.increment(resp.current_length, sys.planar)))
+                            .map(|resp| Some((resp, b.increment(resp.current_length, sys.planar))))
                     } else {
                         let u_el = std::array::from_fn(|d| m.u.get(b.dofs[d]).copied().unwrap_or(0.0));
                         let resp = b.beam.small_forces(&u_el);
-                        Ok((resp, crate::discrete::damped_increment(b.omega2 + b.link_omega2, b.link_damping)))
+                        Ok(Some((resp, crate::discrete::damped_increment(b.omega2 + b.link_omega2, b.link_damping))))
                     });
                 }
             });
             for (b, res) in sys.beams[round_start..round_end].iter().zip(results.drain(..)) {
-                let (resp, dt) = res.ok_or_else(|| Error::Internal("beam evaluation".into()))??;
+                let Some((resp, dt)) = res.ok_or_else(|| Error::Internal("beam evaluation".into()))?? else {
+                    continue;
+                };
                 for (d, f) in b.dofs.iter().zip(resp.global_forces) {
                     if let Some(slot) = ws.stress_force.get_mut(*d) {
                         *slot += f;
@@ -1594,17 +1629,21 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
         let triads = &state.triads;
         let hourglass = Hourglass { kind: sys.hourglass, coefficient: sys.hourglass_coefficient };
         let round_size = ROUND * BLOCK;
-        let mut results: Vec<Option<Result<ExplicitShellResponse>>> = Vec::with_capacity(sys.shells.len().min(round_size));
+        let mut results: Vec<Option<Result<Option<ExplicitShellResponse>>>> = Vec::with_capacity(sys.shells.len().min(round_size));
         for round_start in (0..sys.shells.len()).step_by(round_size) {
             let round_end = (round_start + round_size).min(sys.shells.len());
             let round_len = round_end - round_start;
             results.clear();
             results.resize_with(round_len, || None);
-            let mut chunks: Vec<&mut [Option<Result<ExplicitShellResponse>>]> = results.chunks_mut(BLOCK).collect();
+            let mut chunks: Vec<&mut [Option<Result<Option<ExplicitShellResponse>>>]> = results.chunks_mut(BLOCK).collect();
             fieldcraft_parallel::for_each_mut(&mut chunks, |c, slots| {
                 let start = round_start + c * BLOCK;
                 for (k, slot) in slots.iter_mut().enumerate() {
                     let Some(s) = sys.shells.get(start + k) else { continue };
+                    if s.rigid {
+                        *slot = Some(Ok(None));
+                        continue;
+                    }
                     let nc = s.node_count;
                     let rho = sys.materials.get(s.material).map_or(0.0, |mat| mat.density) * s.mass_factor;
                     *slot = Some(if sys.nonlinear {
@@ -1627,17 +1666,21 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
                         s.shell
                             .corotational_forces(&x[..nc], &r[..nc], &vt[..nc], &vr[..nc], &s.mass[..nc], &s.rotary[..nc], rho, hourglass)
                             .map_err(|e| Error::element(s.label, e))
+                            .map(Some)
                     } else {
                         let u_el: [f64; 24] = std::array::from_fn(|d| if d < 6 * nc { m.u.get(s.dofs[d]).copied().unwrap_or(0.0) } else { 0.0 });
                         let v_el: [f64; 24] = std::array::from_fn(|d| if d < 6 * nc { m.v.get(s.dofs[d]).copied().unwrap_or(0.0) } else { 0.0 });
                         s.shell
                             .small_forces(&u_el[..6 * nc], &v_el[..6 * nc], &s.mass[..nc], &s.rotary[..nc], rho, hourglass)
                             .map_err(|e| Error::element(s.label, e))
+                            .map(Some)
                     });
                 }
             });
             for (s, res) in sys.shells[round_start..round_end].iter().zip(results.drain(..)) {
-                let resp = res.ok_or_else(|| Error::Internal("shell evaluation".into()))??;
+                let Some(resp) = res.ok_or_else(|| Error::Internal("shell evaluation".into()))?? else {
+                    continue;
+                };
                 let ndofs = 6 * s.node_count;
                 for (d, f) in s.dofs.iter().zip(resp.global_forces).take(ndofs) {
                     if let Some(slot) = ws.stress_force.get_mut(*d) {
@@ -1661,8 +1704,44 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
         }
     }
     let spring_u = spring_displacements(sys, state, m.u)?;
+    let (rigid_u, rigid_v) = if sys.discrete.links.is_empty() || sys.rigid.is_empty() {
+        (Vec::new(), Vec::new())
+    } else {
+        let mut ru = Vec::with_capacity(sys.rigid.bodies.len());
+        let mut rv = Vec::with_capacity(sys.rigid.bodies.len());
+        for (bi, (body, st)) in sys.rigid.bodies.iter().zip(&state.rigid).enumerate() {
+            let disp = rp_displacement(st, sys.nonlinear, sys.planar);
+            if sys.nonlinear && !sys.planar && sys.discrete.rotational_spring_bodies.binary_search(&bi).is_ok() {
+                let angle = (disp[3] * disp[3] + disp[4] * disp[4] + disp[5] * disp[5]).sqrt();
+                if !(angle <= MAX_SPRING_ROTATION) {
+                    return Err(Error::Unstable(format!(
+                        "reference point `{}` has a rotational spring and turned {:.0} degrees from its reference orientation: a spring reads the orientation only below {:.0} degrees",
+                        body.name,
+                        angle.to_degrees(),
+                        MAX_SPRING_ROTATION.to_degrees()
+                    )));
+                }
+            }
+            let vr = rp_velocity(body, st, sys.nonlinear, false);
+            ru.push(disp);
+            rv.push([vr[0], vr[1], vr[2], st.w_half[0], st.w_half[1], st.w_half[2]]);
+        }
+        (ru, rv)
+    };
     for l in &sys.discrete.links {
-        l.forces(&sys.xyz, &spring_u, m.v, sys.nonlinear, &mut ws.stress_force, &mut ws.viscous_force);
+        l.forces(
+            &sys.xyz,
+            &sys.rigid,
+            &spring_u,
+            m.v,
+            &rigid_u,
+            &rigid_v,
+            sys.nonlinear,
+            &mut ws.stress_force,
+            &mut ws.viscous_force,
+            &mut ws.rigid_stress_force,
+            &mut ws.rigid_viscous_force,
+        );
     }
     if let Some((dt, _)) = &sys.discrete_increment {
         critical = critical.min(*dt);
