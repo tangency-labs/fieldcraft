@@ -523,6 +523,8 @@ jobs:
         working-directory: artifacts
         run: |
           cp -- "fieldcraft-$VERSION-windows-x64.zip" fieldcraft-windows-x64.zip
+          # The same zip under the name ArtCraft Launcher looks for.
+          cp -- "fieldcraft-$VERSION-windows-x64.zip" "fieldcraft-$VERSION-windows-x64-portable.zip"
           cp -- "fieldcraft-$VERSION-macos-aarch64.dmg" fieldcraft-macos-aarch64.dmg
           cp -- "fieldcraft-$VERSION-linux-x86_64.AppImage" fieldcraft-linux-x86_64.AppImage
           cp -- "fieldcraft-$VERSION-linux-x86_64.tar.gz" fieldcraft-linux-x86_64.tar.gz
@@ -535,7 +537,8 @@ jobs:
             "fieldcraft-$VERSION-linux-x86_64.tar.gz" "fieldcraft-$VERSION-linux-x86_64.AppImage" \
             "fieldcraft_${VERSION}_amd64.deb" "fieldcraft-$VERSION.x86_64.rpm" \
             "fieldcraft-$VERSION-linux-x86_64.flatpak" \
-            "fieldcraft-$VERSION-windows-x64.zip" THIRD-PARTY-LICENSES.txt; do
+            "fieldcraft-$VERSION-windows-x64.zip" "fieldcraft-$VERSION-windows-x64-portable.zip" \
+            THIRD-PARTY-LICENSES.txt; do
             test -s "artifacts/$f" || { echo "::error::missing $f"; exit 1; }
           done
           (cd artifacts && sha256sum -- * | tee SHA256SUMS.txt)

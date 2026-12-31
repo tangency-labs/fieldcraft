@@ -51,6 +51,8 @@ $Bin = Join-Path $TargetDir "$Target\release"
 $Check = Join-Path $PSScriptRoot 'check-exe.ps1'
 & $Check -Path (Join-Path $Bin 'fieldcraft.exe') -Subsystem 2 -Icon
 & $Check -Path (Join-Path $Bin 'fieldcraft-cli.exe') -Subsystem 3
+$Embedded = (Get-Item (Join-Path $Bin 'fieldcraft.exe')).VersionInfo.ProductVersion
+if ($Embedded -ne $Version) { throw "fieldcraft.exe carries version '$Embedded', not '$Version'" }
 
 # ---- zip ---------------------------------------------------------------------------------------
 $Name = "fieldcraft-$Version-windows-$Arch"
