@@ -36,6 +36,11 @@ const MESHERS: &[(&str, &str, &str)] = &[
         "mesh.hex.project",
         "projection blocking: a block topology (grid with carve, butterfly or 7-block sphere template, O-grids, extruded and connected faces) projected onto the body and elliptically smoothed {body, template, operations, size}",
     ),
+    (
+        "flow",
+        "mesh.flow",
+        "one hex deep for two-dimensional flow: a wall layer on side faces, free quadrilaterals elsewhere {faces, first, growth, layers, wall_size, size}",
+    ),
     ("planar", "mesh.planar", "2D elements of a polygon or a planar face"),
 ];
 

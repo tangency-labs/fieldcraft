@@ -139,6 +139,7 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     ("deck.openfoam", "web", ACCENT),
     ("mesh.export.stl", "print_face", ACCENT),
     ("mesh.export.vol", "folder", ACCENT),
+    ("mesh.flow", "offset", ACCENT),
     ("results.read", "import", ACCENT),
     ("results.openfoam", "import_tray", ACCENT),
     ("results.import.vtu", "insert_mesh", ACCENT),

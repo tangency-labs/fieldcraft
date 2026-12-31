@@ -212,6 +212,29 @@ fn hostile_parameters_never_panic() {
     assert!(s.execute("mesh.node.relax.apply", &json!({})).is_err());
 }
 
+/// A flow section's reply measures the mesh its kept fields left, not the one they were applied to.
+#[test]
+fn a_flow_section_reports_the_quality_after_its_fields() {
+    let design = r#"{"commands": [{"command": "solid.box", "params": {"length": 20, "width": 10, "height": 2, "body_name": "Duct"}}]}"#;
+    let (_dir, path) = crate::tests::design_file(&fieldcraft_geometry::script_design(design).unwrap());
+    let mut s = Session::default();
+    s.execute("geometry.open", &json!({"path": path})).unwrap();
+    let duct = s.design.as_deref().unwrap().body("Duct").unwrap();
+    let surfaces = duct.face_surfaces().unwrap();
+    let side =
+        duct.faces().iter().zip(surfaces).find(|(_, f)| matches!(f, Some(fieldcraft_geometry::FaceSurface::Plane { normal, .. }) if normal[1] > 0.9));
+    let side = side.unwrap().0.name.clone();
+    s.execute("mesh.flow", &json!({"faces": [{"body": "Duct", "face": side}], "first": 0.1, "layers": 3, "size": 1.0})).unwrap();
+    s.model.set_relaxation("Kept", Relaxation { bodies: Vec::new(), cells: Vec::new(), reapply: true }).unwrap();
+    // A field of another body is not applied: its mesh was not replaced.
+    s.model.set_relaxation("Other", Relaxation { bodies: vec!["Plate".into()], cells: Vec::new(), reapply: true }).unwrap();
+    let r = after_remesh(&mut s, "mesh.flow", json!({"body": "Duct", "quality": {"min_scaled_jacobian": -5.0}})).unwrap();
+    let applied: Vec<&Value> = r["relaxations_applied"].as_array().unwrap().iter().map(|f| &f["field"]).collect();
+    assert_eq!(applied, ["Kept"], "{r}");
+    let measured = s.execute("mesh.quality", &json!({})).unwrap()["metrics"]["scaled_jacobian"]["min"].as_f64().unwrap();
+    assert!((r["quality"]["min_scaled_jacobian"].as_f64().unwrap() - measured).abs() < 1e-12, "{r} vs {measured}");
+}
+
 /// A kept field is deleted by name, in one undo step, and the nodes stay; a name the model does
 /// not have, or a hostile one, is refused and changes nothing.
 #[test]

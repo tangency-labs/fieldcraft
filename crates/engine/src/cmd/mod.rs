@@ -16,6 +16,7 @@ mod em_results;
 mod extrude;
 mod fatigue;
 pub(crate) mod file;
+mod flow;
 pub(crate) mod forms;
 mod geometry;
 mod hex;
@@ -181,6 +182,7 @@ pub static ALL: &[CommandSpec] = &[
     hex::HEX_BLOCKS,
     project::HEX_PROJECT,
     extrude::HEX_EXTRUDE,
+    flow::FLOW,
     cells::CELLS,
     plan::PLAN,
     plan::APPLY,
