@@ -150,7 +150,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Steps | Magnetostatic — Linear 2D magnetostatics: nodal A_z, coil current, magnetization, B and Maxwell-stress force | ready | `model.step.create {"procedure":{"type":"magnetostatic"}}` |
 | Studies | Parameter Study — Run a model over a range of parameters | coming soon (M22) |  |
 | Studies | Optimise — Optimise parameters against a goal | coming soon (M22) |  |
-| Run | Solve — Solve every step in order and show the results; the drop-down lists every solver, each opening its form | ready | `solve.run`, `solve.static`, `solve.nonlinear`, `solve.buckle`, `solve.heat`, `solve.static.grid`, `solve.frequency`, `solve.harmonic`, `solve.explicit`, `solve.fluid`, `solve.settings`, `solve.outlet_reflection`, `solve.psd`, `solve.cavity`, `solve.driven`, `results.sparameters`, `results.port_modes`, `results.far_field`, `solve.implicit_dynamic`, `solve.magnetostatic` |
+| Run | Solve — Solve every step in order and show the results; the drop-down lists every solver, each opening its form | ready | `solve.run`, `solve.static`, `solve.nonlinear`, `solve.buckle`, `solve.heat`, `solve.static.grid`, `solve.frequency`, `solve.harmonic`, `solve.explicit`, `solve.fluid`, `solve.settings`, `solve.outlet_reflection`, `solve.psd`, `solve.spectrum`, `solve.cavity`, `solve.driven`, `results.sparameters`, `results.port_modes`, `results.far_field`, `solve.implicit_dynamic`, `solve.magnetostatic` |
 | Run | Check Model — Name every missing or bad definition before writing or solving | ready | `model.check`, `model.mass` |
 | Run | Blast & Impact — EOS-driven fluids with fluid–structure contact (ALE or SPH) | coming soon (M14) |  |
 | Run | Fluid–Structure — Coupled fluid and structure solve | coming soon (M13) |  |
@@ -181,7 +181,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Plots | Result Histories — Time histories of a solved explicit step: energies, momentum, constraint and contact forces | ready | `solve.history` |
 | Frequency | Frequency Response — Response against frequency | coming soon (M16) |  |
 | Frequency | Spectrum — The frequency content of a response | coming soon (M16) |  |
-| Frequency | PSD Response — Random vibration response over frequency | coming soon (M16) |  |
+| Frequency | PSD Response — A node's acceleration spectrum over frequency under a random base motion, with its root mean square and peak | ready | `results.psd_response` |
 | Frequency | S-Parameters — Scattering parameters over frequency | coming soon (M19) |  |
 | Studies | Convergence — Mesh convergence studies | coming soon (M9) |  |
 | Studies | Mode Participation — How much each mode contributes to a response | coming soon (M16) |  |

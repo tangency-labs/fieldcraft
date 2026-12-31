@@ -50,10 +50,12 @@ pub mod mass;
 pub mod nonlinear;
 pub mod ordering;
 pub mod psd;
+pub mod psd_response;
 pub mod radiation;
 pub mod scalar;
 pub mod section;
 pub mod sparse;
+pub mod spectrum;
 pub mod system;
 mod tem;
 pub mod tie;
@@ -75,6 +77,8 @@ pub use magnetostatic::{BodyForce, ElementB, MagnetostaticResult, solve_magnetos
 pub use mass::{ElementGroup, MassBy, MissingMembers, ModelMass, PointMasses, Principal, RigidMass, model_mass};
 pub use nonlinear::{solve_nonlinear, solve_nonlinear_chain, solve_nonlinear_from};
 pub use psd::{PsdDamping, PsdInput, PsdInterpolation, PsdResult, solve_psd};
+pub use psd_response::{PsdResponse, psd_response};
+pub use spectrum::{Combination, SpectrumInput, SpectrumMode, SpectrumResult, solve_spectrum};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum Error {

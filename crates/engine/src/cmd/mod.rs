@@ -65,6 +65,7 @@ mod path;
 pub(crate) mod plan;
 mod project;
 mod psd;
+mod psd_response;
 pub(crate) mod relax;
 mod render;
 pub mod replace;
@@ -76,6 +77,7 @@ pub(crate) mod solve;
 mod solve_stop;
 mod spacemouse;
 pub mod spacemouse_driver;
+mod spectrum;
 mod static_grid;
 pub(crate) mod stitch;
 mod supports;
@@ -324,6 +326,8 @@ pub static ALL: &[CommandSpec] = &[
     solve::FREQUENCY,
     solve::HARMONIC,
     psd::PSD,
+    psd_response::PSD_RESPONSE,
+    spectrum::SPECTRUM,
     solve::CAVITY,
     solve::DRIVEN,
     solve::MAGNETOSTATIC,

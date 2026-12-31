@@ -1,0 +1,85 @@
+{
+ "title": "Two-storey shear building under a flat response spectrum (solve.spectrum)",
+ "kind": "theory",
+ "source": "Modal response spectrum analysis: A. K. Chopra, Dynamics of Structures, 5th ed., Pearson 2017, §13.7–13.8; the correlation of two modes with equal damping, A. Der Kiureghian, A response spectrum method for random vibration analysis of MDF systems, Earthquake Engineering & Structural Dynamics 9(5):419–435, 1981",
+ "quantities": [
+  {
+   "id": "first_floor_srss",
+   "quantity": "peak displacement of the first floor by SRSS (m)",
+   "measure": {
+    "from": "srss",
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": 0.0002529822128134703,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "a closed form of a model with two degrees of freedom: only the eigensolver's and the sums' rounding is left"
+  },
+  {
+   "id": "second_floor_srss",
+   "quantity": "peak displacement of the second floor by SRSS (m)",
+   "measure": {
+    "from": "srss",
+    "pointer": "/nodes/1/displacement/0"
+   },
+   "value": 0.0004087922591134905,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "a closed form of a model with two degrees of freedom: only the eigensolver's and the sums' rounding is left"
+  },
+  {
+   "id": "base_shear_srss",
+   "quantity": "peak base shear by SRSS (N)",
+   "measure": {
+    "from": "srss",
+    "pointer": "/base_force"
+   },
+   "value": 22.768399153212332,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "a closed form of a model with two degrees of freedom: only the eigensolver's and the sums' rounding is left"
+  },
+  {
+   "id": "first_floor_cqc",
+   "quantity": "peak displacement of the first floor by CQC (m)",
+   "measure": {
+    "from": "cqc",
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": 0.00025310664545136614,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "a closed form of a model with two degrees of freedom: only the eigensolver's and the sums' rounding is left"
+  },
+  {
+   "id": "second_floor_cqc",
+   "quantity": "peak displacement of the second floor by CQC (m)",
+   "measure": {
+    "from": "cqc",
+    "pointer": "/nodes/1/displacement/0"
+   },
+   "value": 0.0004087152274377205,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "a closed form of a model with two degrees of freedom: only the eigensolver's and the sums' rounding is left"
+  },
+  {
+   "id": "base_shear_cqc",
+   "quantity": "peak base shear by CQC (N)",
+   "measure": {
+    "from": "cqc",
+    "pointer": "/base_force"
+   },
+   "value": 22.77959809062295,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "a closed form of a model with two degrees of freedom: only the eigensolver's and the sums' rounding is left"
+  }
+ ]
+}

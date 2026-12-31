@@ -8,7 +8,10 @@
 //!   cantilever first bending mode effective modal mass = 0.6131015 M).
 
 use fieldcraft_model::*;
-use fieldcraft_solver::{FrequencyOptions, Limits, MassKind, PsdDamping, PsdInput, PsdInterpolation, solve_frequency, solve_psd};
+use fieldcraft_solver::{
+    Combination, FrequencyOptions, Limits, MassKind, PsdDamping, PsdInput, PsdInterpolation, SpectrumInput, solve_frequency, solve_psd,
+    solve_spectrum,
+};
 
 /// Build a regular hex8 grid over `[x0, x0+a] × [y0, y0+b] × [z0, z0+c]`.
 fn hex_box(model: &mut Model, origin: [f64; 3], size: [f64; 3], divs: [u32; 3]) {
@@ -277,11 +280,9 @@ fn sdof_white_noise_psd_matches_miles_equation() {
     assert!((psd_g.displacement_1sigma[idx][0] - x1).abs() < 1e-12 * x1);
 }
 
-/// Uniaxial solid hex8 bar with a dominant tip mass (effectively SDOF along X):
-/// 1σ RMS axial and von Mises stress match E * x_rms / L from Miles' equation.
-#[test]
-fn solid_bar_tip_mass_psd_stress_matches_miles() {
-    let (l, h, e_mod, tip_mass, zeta, s0) = (2.0, 0.2, 1.0e8, 100.0, 0.02, 2.0);
+/// A hex8 bar of length `l`, side `h` and modulus `young`, clamped at x = 0, with the mass `tip` at its end guided
+/// along X: one degree of freedom, with a uniform strain. The frequency step is `Modes`.
+fn tip_mass_bar(l: f64, h: f64, young: f64, tip: f64) -> Model {
     let mut model = Model::default();
     hex_box(&mut model, [0.0, 0.0, 0.0], [l, h, h], [1, 1, 1]);
     let elems: Vec<u32> = model.elements().keys().copied().collect();
@@ -292,10 +293,7 @@ fn solid_bar_tip_mass_psd_stress_matches_miles() {
     model.add_set("tip", Set { nodes: tip_nodes, ..Set::default() }).unwrap();
     // Negligible bar density so tip mass dominates (pure axial SDOF with uniform strain).
     model
-        .add_material(
-            "Mat",
-            Material { elastic: Some(Elastic::Isotropic { young: e_mod, poisson: 0.0 }), density: Some(1e-3), ..Material::default() },
-        )
+        .add_material("Mat", Material { elastic: Some(Elastic::Isotropic { young, poisson: 0.0 }), density: Some(1e-3), ..Material::default() })
         .unwrap();
     model
         .add_section(
@@ -309,7 +307,7 @@ fn solid_bar_tip_mass_psd_stress_matches_miles() {
             },
         )
         .unwrap();
-    model.add_mass("tip_m", PointMass { target: Target::Set("tip".into()), mass: Some(Mass::Isotropic(tip_mass / 4.0)), inertia: None }).unwrap();
+    model.add_mass("tip_m", PointMass { target: Target::Set("tip".into()), mass: Some(Mass::Isotropic(tip / 4.0)), inertia: None }).unwrap();
     model.add_step(Step::new("Modes", Procedure::Frequency { modes: 1, min_hz: None, max_hz: None }), None).unwrap();
     model.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
     model
@@ -320,7 +318,15 @@ fn solid_bar_tip_mass_psd_stress_matches_miles() {
         .unwrap();
     model.set_boundary_condition_active("Modes", "clamp", true).unwrap();
     model.set_boundary_condition_active("Modes", "guide", true).unwrap();
+    model
+}
 
+/// Uniaxial solid hex8 bar with a dominant tip mass (effectively SDOF along X):
+/// 1σ RMS axial and von Mises stress match E * x_rms / L from Miles' equation.
+#[test]
+fn solid_bar_tip_mass_psd_stress_matches_miles() {
+    let (l, h, e_mod, tip_mass, zeta, s0) = (2.0, 0.2, 1.0e8, 100.0, 0.02, 2.0);
+    let model = tip_mass_bar(l, h, e_mod, tip_mass);
     let freq = solve_frequency(&model, Some("Modes"), &FrequencyOptions { mass: MassKind::Lumped, shift: None }, &Limits::default()).unwrap();
     let fn_hz = freq.modes[0].frequency;
     let omega_n = 2.0 * std::f64::consts::PI * fn_hz;
@@ -345,4 +351,108 @@ fn solid_bar_tip_mass_psd_stress_matches_miles() {
     let rel = (vm1 - miles_sigma).abs() / miles_sigma;
     assert!(rel < 2e-3, "von Mises 1σ error {rel:.4e}: ours {vm1:.4e} vs Miles {miles_sigma:.4e}");
     assert!((vm3 - 3.0 * vm1).abs() < 1e-12 * vm3);
+}
+
+fn spectrum(combination: Combination, zeta: f64, table: Vec<[f64; 2]>) -> SpectrumInput {
+    SpectrumInput {
+        direction: [1.0, 0.0, 0.0],
+        damping: PsdDamping::Uniform(zeta),
+        table,
+        interpolation: PsdInterpolation::LogLog,
+        combination,
+        max_modes: None,
+    }
+}
+
+/// A two-storey shear building, equal masses m on equal springs k from the base, under a flat
+/// spectrum S_a. Its modes are known in closed form: ω² = (3 ∓ √5)/2 k/m, with the shapes (1, g) and (1, −1/g), g
+/// the golden ratio (Chopra 2017, §13.8 for the method). The peak displacements and the base shear are the SRSS and the
+/// CQC of the modes', and all of the mass moves.
+#[test]
+fn a_shear_building_answers_a_flat_spectrum_as_its_closed_form() {
+    let (m, k, sa, zeta) = (4.0f64, 9.0e4f64, 3.0f64, 0.05f64);
+    let mut model = Model::default();
+    model.add_step(Step::new("Modes", Procedure::Frequency { modes: 2, min_hz: None, max_hz: None }), None).unwrap();
+    for (label, name) in [(1, "base"), (2, "first"), (3, "second")] {
+        model.set_node(label, [f64::from(label), 0.0, 0.0]).unwrap();
+        model.add_set(name, Set { nodes: vec![label], ..Set::default() }).unwrap();
+    }
+    model.add_boundary_condition("fix", BoundaryCondition::Fixed { target: Target::Set("base".into()) }).unwrap();
+    model.set_boundary_condition_active("Modes", "fix", true).unwrap();
+    for (below, floor) in [("base", "first"), ("first", "second")] {
+        let target = || Target::Set(floor.into());
+        model.add_mass(floor, PointMass { target: target(), mass: Some(Mass::Isotropic(m)), inertia: None }).unwrap();
+        let spring = Spring::Spring { first: Target::Set(below.into()), second: Some(target()), direction: Direction::Dof(1), stiffness: k };
+        model.add_spring(floor, spring).unwrap();
+        let guide = BoundaryCondition::Displacement { target: target(), values: [None, Some(0.0), Some(0.0), None, None, None] };
+        model.add_boundary_condition(floor, guide).unwrap();
+        model.set_boundary_condition_active("Modes", floor, true).unwrap();
+    }
+    let freq = solve_frequency(&model, Some("Modes"), &FrequencyOptions::default(), &Limits::default()).unwrap();
+
+    let golden = 0.5 * (1.0 + 5.0f64.sqrt());
+    // Per mode: ω², and the displacements of the floors and the base shear at its peak.
+    let mode = |square: f64, g: f64| {
+        let w2 = square * k / m;
+        let top = (1.0 + g) / (1.0 + g * g) * sa / w2;
+        (w2, [top, g * top, m * (1.0 + g) * (1.0 + g) / (1.0 + g * g) * sa])
+    };
+    let (w1, one) = mode(0.5 * (3.0 - 5.0f64.sqrt()), golden);
+    let (w2, two) = mode(0.5 * (3.0 + 5.0f64.sqrt()), -1.0 / golden);
+    let q = (w2 / w1).sqrt();
+    // Equal damping: Der Kiureghian 1981, eq. 22.
+    let rho = 8.0 * zeta * zeta * (1.0 + q) * q.powf(1.5) / ((1.0 - q * q).powi(2) + 4.0 * zeta * zeta * q * (1.0 + q) * (1.0 + q));
+    for (combination, rho) in [(Combination::Srss, 0.0), (Combination::Cqc, rho)] {
+        let r = solve_spectrum(&model, &freq, &spectrum(combination, zeta, vec![[0.1, sa], [1000.0, sa]]), &Limits::default()).unwrap();
+        let at = |label: u32| r.displacement[r.nodes.binary_search(&label).unwrap()][0];
+        let got = [at(2), at(3), r.base_force];
+        for ((got, a), b) in got.into_iter().zip(one).zip(two) {
+            let want = (a * a + b * b + 2.0 * rho * a * b).sqrt();
+            assert!((got - want).abs() < 1e-8 * want, "{combination:?}: {got} for {want}");
+        }
+        assert!((r.mass_fraction - 1.0).abs() < 1e-8 && r.warnings.is_empty(), "{r:?}");
+        // The base stays with the ground.
+        assert_eq!(at(1), 0.0);
+    }
+
+    // One mode moves (1 + g)²/(1 + g²)/2 = 94.7 % of the mass; along Y nothing does, and both beyond the table.
+    let few = SpectrumInput { max_modes: Some(1), ..spectrum(Combination::Cqc, zeta, vec![[0.1, sa], [1000.0, sa]]) };
+    let r = solve_spectrum(&model, &freq, &few, &Limits::default()).unwrap();
+    assert!(r.modes.len() == 1 && (r.mass_fraction - 0.5 * (1.0 + golden).powi(2) / (1.0 + golden * golden)).abs() < 1e-8, "{r:?}");
+    let across = SpectrumInput { direction: [0.0, 1.0, 0.0], ..spectrum(Combination::Cqc, zeta, vec![[0.1, sa], [0.2, sa]]) };
+    let r = solve_spectrum(&model, &freq, &across, &Limits::default()).unwrap();
+    assert!(r.warnings.len() == 2 && r.mass_fraction < 1e-12, "{r:?}");
+}
+
+/// The bar with a tip mass is one oscillator: its strain is S_a/ω² over its length, with a spectrum read between
+/// its points on a log–log line.
+#[test]
+fn a_tip_mass_bar_takes_the_spectrum_as_a_static_strain() {
+    let (l, h, young) = (2.0, 0.2, 1.0e8);
+    let model = tip_mass_bar(l, h, young, 100.0);
+    let freq = solve_frequency(&model, Some("Modes"), &FrequencyOptions { mass: MassKind::Lumped, shift: None }, &Limits::default()).unwrap();
+    let hz = freq.modes[0].frequency;
+    let omega = 2.0 * std::f64::consts::PI * hz;
+    // S_a = 2 f between the points: a straight line on both scales.
+    let table = vec![[0.5 * hz, hz], [3.0 * hz, 6.0 * hz]];
+    let r = solve_spectrum(&model, &freq, &spectrum(Combination::Cqc, 0.02, table.clone()), &Limits::default()).unwrap();
+    let want = young * 2.0 * hz / (omega * omega) / l;
+    let (stress, von_mises) = (r.stress.unwrap(), r.von_mises.unwrap());
+    for (s, v) in stress.iter().zip(&von_mises) {
+        assert!((v - want).abs() < 1e-3 * want && (s[0] - want).abs() < 1e-3 * want, "{v}, {s:?} for {want}");
+    }
+
+    // Unusable inputs are refused.
+    let good = spectrum(Combination::Cqc, 0.02, table);
+    for bad in [
+        SpectrumInput { direction: [0.0; 3], ..good.clone() },
+        SpectrumInput { damping: PsdDamping::Uniform(0.0), ..good.clone() },
+        SpectrumInput { damping: PsdDamping::PerMode(Vec::new()), ..good.clone() },
+        SpectrumInput { table: vec![[1.0, 1.0]], ..good.clone() },
+        SpectrumInput { table: vec![[1.0, -1.0], [2.0, 1.0]], ..good.clone() },
+        SpectrumInput { table: vec![[1.0, 1e308], [2.0, 1e308]], ..good.clone() },
+        SpectrumInput { max_modes: Some(0), ..good.clone() },
+    ] {
+        assert!(solve_spectrum(&model, &freq, &bad, &Limits::default()).is_err(), "{bad:?}");
+    }
 }
