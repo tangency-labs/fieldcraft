@@ -68,6 +68,10 @@ pub const MAX_MOVE_TRIES: usize = 1 << 16;
 /// A new pair: its triangles and their quadrilateral.
 type Pair = (u32, u32, [u32; 4]);
 
+/// Whether a new pair's quadrilateral is taken, besides its quality: the matched method refuses the corners its
+/// matching does ([`Work::flat_ear`]).
+pub(super) type Takes<'a> = &'a dyn Fn(&Work<'_>, [u32; 4]) -> bool;
+
 /// A pairing of the triangles: each triangle's partner (or [`NONE`]), and each pair's
 /// quadrilateral, kept at its first triangle.
 pub(super) struct Pairing {
@@ -85,6 +89,16 @@ pub struct Repaired {
 }
 
 impl Pairing {
+    /// The pairing `pairs` make of `n` triangles; those `skip` accepts stand as paired with
+    /// themselves, so nothing pairs them.
+    pub(super) fn of(n: usize, pairs: impl Iterator<Item = (u32, u32, [u32; 4])>, skip: impl Fn(u32) -> bool) -> Pairing {
+        let mut pairing = Pairing { partner: (0..n as u32).map(|t| if skip(t) { t } else { NONE }).collect(), quad: vec![None; n] };
+        for p in pairs {
+            pairing.set(p);
+        }
+        pairing
+    }
+
     fn set(&mut self, (t1, t2, quad): Pair) {
         for (t, u) in [(t1, t2), (t2, t1)] {
             if let Some(s) = self.partner.get_mut(t as usize) {
@@ -208,7 +222,7 @@ impl Work<'_> {
 
     /// Pair the triangles `pairing` leaves along augmenting paths, flipping the diagonal between
     /// two left side by side where that opens one, every new pair of quality `floor` at least
-    /// (the module's method). What it did, and each triangle's neighbours as they end up (none
+    /// and one `takes` accepts (the module's method). What it did, and each triangle's neighbours as they end up (none
     /// when no triangle was left).
     pub(super) fn repair_pairing(
         &mut self,
@@ -216,6 +230,7 @@ impl Work<'_> {
         edges: &[(u32, u32, u32)],
         groups: &[(u32, u32, Range<usize>)],
         floor: f64,
+        takes: Takes<'_>,
     ) -> Result<(Repaired, Vec<[u32; 3]>)> {
         let mut done = Repaired::default();
         if !pairing.partner.contains(&NONE) {
@@ -232,7 +247,7 @@ impl Work<'_> {
                 if !pairing.free(s) {
                     continue;
                 }
-                if let Some(path) = self.augmenting_path(s, pairing, &nbr, floor)? {
+                if let Some(path) = self.augmenting_path(s, pairing, &nbr, floor, takes)? {
                     apply(pairing, &path);
                     done.pairs += 1;
                     continue;
@@ -244,9 +259,9 @@ impl Work<'_> {
                         continue;
                     }
                     let Some(undo) = self.flip_diagonal(s, k, &mut nbr, &made)? else { continue };
-                    let path = match self.augmenting_path(s, pairing, &nbr, floor)? {
+                    let path = match self.augmenting_path(s, pairing, &nbr, floor, takes)? {
                         Some(p) => Some(p),
-                        None => self.augmenting_path(u, pairing, &nbr, floor)?,
+                        None => self.augmenting_path(u, pairing, &nbr, floor, takes)?,
                     };
                     match path {
                         Some(p) => {
@@ -271,7 +286,7 @@ impl Work<'_> {
     /// A shortest-first augmenting path from the free triangle `s`, at most [`MAX_TRIES`] pairs
     /// tried: its new pairs (`s`–`a1`, `b1`–`a2`, …, `bk`–`f`, each `ai` paired with `bi` now and
     /// `f` free), every one a good quadrilateral.
-    fn augmenting_path(&self, s: u32, pairing: &Pairing, nbr: &[[u32; 3]], floor: f64) -> Result<Option<Vec<Pair>>> {
+    fn augmenting_path(&self, s: u32, pairing: &Pairing, nbr: &[[u32; 3]], floor: f64, takes: Takes<'_>) -> Result<Option<Vec<Pair>>> {
         let mut tries = MAX_TRIES;
         let mut path = Vec::with_capacity(2 * MAX_PATH_QUADS + 2);
         let mut pairs = Vec::with_capacity(MAX_PATH_QUADS + 1);
@@ -280,7 +295,7 @@ impl Work<'_> {
             path.clear();
             path.push(s);
             pairs.clear();
-            if self.extend(&mut path, &mut pairs, depth, pairing, nbr, floor, &mut tries)? {
+            if self.extend(&mut path, &mut pairs, depth, pairing, nbr, floor, takes, &mut tries)? {
                 return Ok(Some(pairs));
             }
             if tries == 0 {
@@ -300,6 +315,7 @@ impl Work<'_> {
         pairing: &Pairing,
         nbr: &[[u32; 3]],
         floor: f64,
+        takes: Takes<'_>,
         tries: &mut usize,
     ) -> Result<bool> {
         let Some(&x) = path.last() else { return Ok(false) };
@@ -315,12 +331,15 @@ impl Work<'_> {
             }
             *tries -= 1;
             let Some((_, quad)) = self.quad_of(x, y, tri[k], tri[(k + 1) % 3], &|q| q >= floor)? else { continue };
+            if !takes(self, quad) {
+                continue;
+            }
             pairs.push((x, y, quad));
             if z == NONE {
                 return Ok(true);
             }
             path.extend([y, z]);
-            if self.extend(path, pairs, depth - 1, pairing, nbr, floor, tries)? {
+            if self.extend(path, pairs, depth - 1, pairing, nbr, floor, takes, tries)? {
                 return Ok(true);
             }
             pairs.pop();

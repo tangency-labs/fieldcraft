@@ -638,7 +638,7 @@ impl Work<'_> {
         let edges = edge_list(&self.tris);
         let groups = edge_groups(&edges);
         let (mut pairing, floor) = self.greedy_pairing(&edges, &groups, MIN_QUAD_QUALITY)?;
-        let (repaired, nbr) = self.repair_pairing(&mut pairing, &edges, &groups, floor)?;
+        let (repaired, nbr) = self.repair_pairing(&mut pairing, &edges, &groups, floor, &|_, _| true)?;
         (report.repaired, report.flips, report.repair_stopped) = (repaired.pairs, repaired.flips, repaired.stopped);
         (report.moved, report.move_stopped) = self.pair_by_moving(&mut pairing, &nbr, MIN_QUAD_QUALITY, super::repair::MAX_MOVE_TRIES)?;
         let (pairs, used) = (pairing.pairs(), pairing.used());
