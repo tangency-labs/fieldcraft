@@ -149,7 +149,8 @@ pub struct LatticeReport {
 
 /// The triangles left in a field-aligned mesh, each counted once, under the first cause in this
 /// order that it has. The first three are the steps that can leave one (#1486); the fourth is a
-/// pair the pairing turned down.
+/// pair the pairing turned down. Of faces that touch all over only the one meshed counts: the
+/// others' triangles are copies of its ([`super::twins`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Leftover {
     /// In or next to a singularity of the orientation or position field: within [`NEXT_TO`] of

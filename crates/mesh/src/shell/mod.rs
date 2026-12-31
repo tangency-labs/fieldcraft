@@ -87,6 +87,7 @@
 
 pub mod blocks;
 mod cleanup;
+mod conform;
 mod corners;
 mod exact;
 pub mod field;
@@ -99,8 +100,10 @@ pub mod overlap;
 mod quad;
 mod repair;
 mod segments;
+mod strips;
 #[cfg(test)]
 mod tests;
+mod twins;
 
 pub use cleanup::CleanupReport;
 pub use imprint::Imprinted;
@@ -157,6 +160,16 @@ pub const POOR_ANGLE: f64 = 20.0; // degrees
 /// Two angles facing an edge must add up to this much more than 180° (degrees) for a Delaunay
 /// flip, so round-off cannot flip an edge back and forth.
 const DELAUNAY_SLACK: f64 = 1e-6; // unit-factors: an angle in degrees
+
+/// How near two bodies' edges or flat faces are to touch, relative to the element size: far above
+/// the rounding of their coordinates, far below any detail a mesh of that size shows.
+const TOUCH: f64 = 1e-6; // unit-factors: relative to the element size
+
+/// Two sides differing in length by less than this share are as long as each other. Chords of angle
+/// θ are shorter than their arc by θ²/24 of it (sin x ≈ x − x³/6, x = θ/2), so two meshes of one arc
+/// agree to this while neither has a chord over √(24 · 0.01) = 28°, thirteen round a circle.
+const SAME_ARC: f64 = 0.01;
+
 /// A triangle's area below which it has none, over the target length h times h + m, m its largest
 /// coordinate. The cross product of two edges of at most h has components with rounding error below
 /// 4ε·h² (each a difference of two products), so a normal below √3 of that (under 8ε·h²) has no
@@ -337,6 +350,23 @@ pub struct Curve {
 
 /// A curve edge of the triangles: its length, its ends and its range of the edge list.
 type CurveEdge = (f64, u32, u32, std::ops::Range<usize>);
+
+/// How many edges [`Work::collapse_once`] may collapse in each group of curve edges.
+#[derive(Default)]
+struct Quota {
+    /// Each edge's group, by its ends (the smaller first).
+    group: std::collections::BTreeMap<(u32, u32), usize>,
+    /// The collapses left to each group.
+    left: Vec<usize>,
+}
+
+impl Quota {
+    /// A group of `edges` that may lose `extra` of them.
+    fn add(&mut self, edges: impl Iterator<Item = (u32, u32)>, extra: usize) {
+        self.group.extend(edges.map(|(a, b)| ((a.min(b), a.max(b)), self.left.len())));
+        self.left.push(extra);
+    }
+}
 
 /// What [`shell_mesh`] did.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -759,7 +789,20 @@ pub fn shell_mesh_on(input: &ShellInput, options: &ShellOptions, exact: Option<&
         )));
     }
     let mut points = welded.points;
+    // Bodies that touch, and the narrow strips seams leave, first: the faces and curves are then the part's own.
+    let touch = input.imprint_distance.min(TOUCH * size);
+    // A held curve's nodes are looked up on the faces as given, so they stay as they are.
+    let whole = options.held.is_empty();
+    if whole {
+        conform::conform(&points, &mut tris, &mut tface, touch, options.max_elements)?;
+    }
     let imprinted = imprint::imprint(&mut points, &mut tris, &mut tface, input.imprint_distance, options.max_elements)?;
+    let twins = if whole { twins::take(&points, &mut tris, &mut tface, touch) } else { Vec::new() };
+    let strips = if whole && options.kind != ShellKind::Tri3 {
+        strips::join(&points, &tris, &mut tface, input.analytic, remesh, touch)
+    } else {
+        strips::Strips::default()
+    };
     let pts = &points;
     let pt = |v: u32| pts.get(v as usize).copied().unwrap_or([0.0; 3]);
     // The estimated element count, from the area.
@@ -854,7 +897,14 @@ pub fn shell_mesh_on(input: &ShellInput, options: &ShellOptions, exact: Option<&
         let quads_only = options.kind != ShellKind::Tri3 && options.method == QuadMethod::Fast;
         corners::project_corners(&mut mesh, exact, size, quads_only)?;
     }
-    if options.order == 2 { order::second_order(mesh, &target, exact, options.project_midside) } else { Ok(mesh) }
+    if options.order == 2 {
+        mesh = order::second_order(mesh, &target, exact, options.project_midside)?;
+    }
+    strips.give_back(&mut mesh)?;
+    let mesh = twins::give(mesh, &twins, options.max_elements)?;
+    // Restoring the strips and the twins is after the last pass: a cancel during it counts.
+    fieldcraft_model::progress::check()?;
+    Ok(mesh)
 }
 
 /// The report's corner angles of `elements` (corners each, triangles or quadrilaterals) on `points`:
@@ -956,6 +1006,15 @@ impl Work<'_> {
     /// The target length of edge `a`–`b`: the field's at its midpoint.
     fn edge_length(&self, a: u32, b: u32) -> f64 {
         self.lengths.size(mid(self.pt(a), self.pt(b))).min(self.size)
+    }
+
+    /// The whole number of edges nearest the length field's own count along chain `nodes`, none
+    /// longer than the remesher keeps.
+    fn goal_edges(&self, nodes: &[u32]) -> usize {
+        let field: f64 = nodes.windows(2).map(|w| dist(self.pt(w[0]), self.pt(w[1])) / self.edge_length(w[0], w[1])).sum();
+        // A closed run keeps three edges.
+        let least = if nodes.first() == nodes.last() { 3 } else { self.least_edges(nodes) };
+        (field.round() as usize).max(least)
     }
 
     /// The most edges chain `nodes` may be split into beside a freely meshed face: as many as
@@ -1383,14 +1442,14 @@ impl Work<'_> {
 
     /// One sub-pass of collapses: each of `candidates` (length, ends and its range of `edges`),
     /// shortest first, where that is safe, makes no edge longer than `long` (by default 4/3 of
-    /// its target length) and touches no vertex near one already made. With `quota`, only edges on its curves, at most its number
-    /// on each. How many were made.
+    /// its target length) and touches no vertex near one already made. With `quota`, only edges of
+    /// its groups, at most its number in each. How many were made.
     fn collapse_once(
         &mut self,
         edges: &[(u32, u32, u32)],
         mut candidates: Vec<(f64, u32, u32, std::ops::Range<usize>)>,
         long: Option<f64>,
-        mut quota: Option<std::collections::BTreeMap<u32, usize>>,
+        mut quota: Option<Quota>,
     ) -> usize {
         candidates.sort_by(|x, y| x.0.total_cmp(&y.0).then((x.1, x.2).cmp(&(y.1, y.2))));
         let around = self.vertex_tris();
@@ -1409,9 +1468,9 @@ impl Work<'_> {
             }
             let curve_edge = self.is_curve_edge(group);
             let edge_tris: Vec<u32> = group.iter().map(|e| e.2).collect();
-            let curve = if quota.is_some() && curve_edge { self.edge_curve(a, b) } else { None };
+            let place = quota.as_ref().and_then(|q| q.group.get(&(a.min(b), a.max(b))).copied());
             if let Some(q) = &quota
-                && curve.and_then(|c| q.get(&c)).is_none_or(|left| *left == 0)
+                && place.and_then(|g| q.left.get(g)).is_none_or(|left| *left == 0)
             {
                 continue;
             }
@@ -1484,7 +1543,7 @@ impl Work<'_> {
                     *l = true;
                 }
             }
-            if let Some(left) = quota.as_mut().zip(curve).and_then(|(q, c)| q.get_mut(&c)) {
+            if let Some(left) = quota.as_mut().zip(place).and_then(|(q, g)| q.left.get_mut(g)) {
                 *left = left.saturating_sub(1);
             }
             remap.push(pair);
@@ -1597,11 +1656,11 @@ impl Work<'_> {
             }
 
             let edges = edge_list(&self.tris);
-            let (mut quota, mut candidates) = (std::collections::BTreeMap::new(), Vec::new());
+            let (mut quota, mut candidates) = (Quota::default(), Vec::new());
             for (c, list) in self.curve_segments(&edges) {
                 let extra = list.len().saturating_sub(wanted(c, list.len()));
                 if extra > 0 {
-                    quota.insert(c, extra);
+                    quota.add(list.iter().map(|e| (e.1, e.2)), extra);
                     candidates.extend(list);
                 }
             }
