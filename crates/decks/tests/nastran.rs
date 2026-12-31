@@ -312,7 +312,7 @@ fn general_frame(girder: BeamProfile) -> Model {
 
 /// The frame's I profile.
 fn frame_i() -> BeamProfile {
-    BeamProfile::I { height: 100.0, width: 50.0, web: 5.0, flange: 8.0 }
+    BeamProfile::I { height: 100.0, width: 50.0, web: 5.0, flange: 8.0, root_radius: 0.0 }
 }
 
 /// A general profile with the section properties of `shape` (in steel, ν 0.3).
@@ -614,7 +614,7 @@ fn beams_rods_orthotropy_couplings_and_prescribed_motion() {
     m.add_set("beam", Set { elements: vec![10], ..Set::default() }).unwrap();
     m.add_set("rod", Set { elements: vec![11], ..Set::default() }).unwrap();
     m.add_set("web", Set { elements: vec![12], ..Set::default() }).unwrap();
-    let i = BeamProfile::I { height: 10.0, width: 6.0, web: 1.0, flange: 1.5 };
+    let i = BeamProfile::I { height: 10.0, width: 6.0, web: 1.0, flange: 1.5, root_radius: 0.0 };
     m.add_section(
         "beam",
         Section {
@@ -721,7 +721,7 @@ fn euler_bernoulli_beams_are_bars_without_shear_flexibility() {
     m.set_node(50, [5.0, 0.0, 0.0]).unwrap();
     m.set_element(10, ElementKind::Beam2, vec![13, 50]).unwrap();
     m.add_set("beam", Set { elements: vec![10], ..Set::default() }).unwrap();
-    let profile = BeamProfile::I { height: 10.0, width: 6.0, web: 1.0, flange: 1.5 };
+    let profile = BeamProfile::I { height: 10.0, width: 6.0, web: 1.0, flange: 1.5, root_radius: 0.0 };
     m.add_section(
         "beam",
         Section {
@@ -997,4 +997,15 @@ fn a_rotation_s_speed_does_not_depend_on_the_axis_length() {
         let along = r.iter().zip(axis).all(|(x, y)| (x - y / length).abs() < 1e-9);
         assert!(along, "{axis:?}: {r:?}");
     }
+}
+
+/// The deck's I shape has no root radius, so an I with one is written by its section properties
+/// and loses none of them; without one it stays the shape.
+#[test]
+fn an_i_profile_with_a_root_radius_is_written_by_its_section_properties() {
+    let i = |root_radius| BeamProfile::I { height: 100.0, width: 50.0, web: 5.0, flange: 8.0, root_radius };
+    let deck = |girder| nastran::write(&general_frame(girder)).unwrap();
+    assert_eq!(deck(i(10.0)), deck(general_of(i(10.0))));
+    assert_ne!(deck(i(10.0)), deck(general_of(i(0.0))));
+    assert_ne!(deck(i(0.0)), deck(general_of(i(0.0))));
 }

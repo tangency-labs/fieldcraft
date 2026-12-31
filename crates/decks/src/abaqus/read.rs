@@ -1049,7 +1049,7 @@ fn section_kind(raw: &SectionRecord, typ: Type, units: &DisplaySystem) -> Result
                 if v.first().copied().unwrap_or_default() != v.get(1).copied().unwrap_or_default() / 2.0 || at(2) != at(3) || at(4) != at(5) {
                     return Err(error(line, "only centred doubly symmetric I profiles are supported"));
                 }
-                BeamProfile::I { height: at(1), width: at(2), flange: at(4), web: at(6) }
+                BeamProfile::I { height: at(1), width: at(2), flange: at(4), web: at(6), root_radius: 0.0 }
             }
             _ => {
                 if dims.iter().skip(3).any(|x| *x != at(2)) {

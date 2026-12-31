@@ -443,6 +443,22 @@ pub(crate) fn coupling_weights(model: &Model, r: &Resolved, name: &str, c: &Coup
     Ok(Some(out))
 }
 
+/// A beam profile as the decks' section cards can state it: their I shapes have no root radius,
+/// so an I with one becomes the general profile of its section properties (which do not depend on
+/// Poisson's ratio).
+pub(crate) fn written_profile(p: fieldcraft_model::BeamProfile) -> fieldcraft_model::BeamProfile {
+    match p {
+        fieldcraft_model::BeamProfile::I { root_radius, .. } if root_radius > 0.0 => p.general(0.0),
+        p => p,
+    }
+}
+
+/// Whether a section is a beam's given to the decks by its section properties, not as a shape.
+pub(crate) fn written_by_properties(kind: &fieldcraft_model::SectionKind) -> bool {
+    matches!(kind, fieldcraft_model::SectionKind::Beam { profile, .. }
+        if matches!(written_profile(*profile), fieldcraft_model::BeamProfile::General { .. }))
+}
+
 /// `base`, or `base-2`, `base-3`, … : the first that is not in `taken` (compared without case),
 /// which it is then added to.
 pub(crate) fn unique_name(base: &str, taken: &mut BTreeSet<String>) -> String {

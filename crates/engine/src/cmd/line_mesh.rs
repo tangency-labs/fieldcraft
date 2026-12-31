@@ -732,7 +732,7 @@ fn beam_profile(section: MemberSection) -> fieldcraft_model::BeamProfile {
         MemberSection::Rectangle { width, height } => B::Rectangle { width, height },
         MemberSection::Circle { radius } => B::Circle { radius },
         MemberSection::Pipe { radius, thickness } => B::Pipe { radius, thickness },
-        MemberSection::I { height, width, web, flange } => B::I { height, width, web, flange },
+        MemberSection::I { height, width, web, flange } => B::I { height, width, web, flange, root_radius: 0.0 },
         MemberSection::Box { width, height, thickness } => B::Box { width, height, thickness },
     }
 }

@@ -351,7 +351,7 @@ fn cantilever(n: usize, length: f64, profile: BeamProfile, procedure: Procedure)
 #[test]
 fn cantilever_beam_deflection_is_exact() {
     // A stocky I beam, so shear deformation matters: δ = P L³/(3 E I) + P L/(G A_s) in each plane.
-    let profile = BeamProfile::I { height: 200.0, width: 100.0, web: 6.0, flange: 10.0 };
+    let profile = BeamProfile::I { height: 200.0, width: 100.0, web: 6.0, flange: 10.0, root_radius: 0.0 };
     let length: f64 = 1000.0;
     let p = profile.properties(0.3);
     let (e, g) = (210e3, 210e3 / 2.6);
@@ -385,7 +385,7 @@ fn cantilever_beam_deflection_is_exact() {
 /// section forces and natural frequencies as the I itself, bit for bit.
 #[test]
 fn a_general_profile_solves_like_the_shape_it_describes() {
-    let shape = BeamProfile::I { height: 200.0, width: 100.0, web: 6.0, flange: 10.0 };
+    let shape = BeamProfile::I { height: 200.0, width: 100.0, web: 6.0, flange: 10.0, root_radius: 0.0 };
     let p = shape.properties(0.3);
     let general = BeamProfile::General { area: p.area, iy: p.iy, iz: p.iz, torsion: p.torsion, shear_y: p.shear_y, shear_z: p.shear_z };
     let statics = |profile| {
@@ -500,7 +500,7 @@ fn portal_frame_matches_the_slope_deflection_solution() {
 fn euler_bernoulli_cantilever_deflection_is_exact() {
     // The stocky I beam of `cantilever_beam_deflection_is_exact` with a shear-rigid section:
     // δ = P L³/(3 E I) in each plane, at any number of elements (Przemieniecki 1968, §5.6 with Φ = 0).
-    let profile = BeamProfile::I { height: 200.0, width: 100.0, web: 6.0, flange: 10.0 };
+    let profile = BeamProfile::I { height: 200.0, width: 100.0, web: 6.0, flange: 10.0, root_radius: 0.0 };
     let length: f64 = 1000.0;
     let p = profile.properties(0.3);
     let (e, g) = (210e3, 210e3 / 2.6);
@@ -812,7 +812,7 @@ fn planar_cantilever_beam_is_exact() {
     // beam node, the profile's height in the plane (orientation along Z), so the plane bends
     // with I_y and the shear area along z. Tip shear: δ = P L³/(3 E I) + P L/(G A_s); tip
     // tension: P L/(E A); tip moment: θ = M L/(E I), δ = M L²/(2 E I).
-    let profile = BeamProfile::I { height: 200.0, width: 100.0, web: 6.0, flange: 10.0 };
+    let profile = BeamProfile::I { height: 200.0, width: 100.0, web: 6.0, flange: 10.0, root_radius: 0.0 };
     let (length, load): (f64, f64) = (1000.0, 1000.0);
     let p = profile.properties(0.3);
     let (e, g) = (210e3, 210e3 / 2.6);

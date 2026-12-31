@@ -59,7 +59,7 @@ Timoshenko beam and an Euler–Bernoulli beam:
 | `offset` | −0.5 to 0.5 | 0 | shell reference surface offset from the mid-surface, as a fraction of the thickness (0.5: on the side the normal points to) |
 | `points` | 1 to 15 | 5 | shell integration points through the thickness |
 | `type` | `beam` | — | two-node beam (beam2): Timoshenko, or Euler–Bernoulli by the formulation; three-node beam (beam3), straight or curved: Timoshenko |
-| `profile` | `rectangle {width, height}`, `circle {radius}`, `pipe {radius, thickness}`, `i {height, width, web, flange}`, `box {width, height, thickness}`, `general {area, iy, iz, torsion, shear_y, shear_z}` | — | the cross-section; `width` along local y, `height` along local z; a general profile gives the section properties directly in the principal local axes (iy = ∫ z² dA, iz = ∫ y² dA), refused when no section could have them: a shear area above the area, a torsion constant above iy + iz, or iy + iz below A²/2π (a disc's) |
+| `profile` | `rectangle {width, height}`, `circle {radius}`, `pipe {radius, thickness}`, `i {height, width, web, flange, root_radius}`, `box {width, height, thickness}`, `general {area, iy, iz, torsion, shear_y, shear_z}` | — | the cross-section; `width` along local y, `height` along local z; `root_radius` (default 0) is the radius of the fillets between the web and flanges of a rolled I or H section, at most twice the flange thickness and with a web no thicker than the flange; a general profile gives the section properties directly in the principal local axes (iy = ∫ z² dA, iz = ∫ y² dA), refused when no section could have them: a shear area above the area, a torsion constant above iy + iz, or iy + iz below A²/2π (a disc's) |
 | `orientation` | `[x, y, z]`, nonzero, not along the beam | — | the profile's local y direction, projected normal to each beam's axis (to the tangent at each point of a beam3, which it may not be along anywhere); in a 2D model along Z (`[0, 0, 1]`): the width out of the plane, the height in it |
 | `type` | `rod` | — | truss (rod2, rod3) |
 | `area` | > 0 | — | truss cross-sectional area |
@@ -446,7 +446,13 @@ z = x × y (its `height` direction).
   for radius ratio m, 6(1 + ν)(1 + m²)² / ((7 + 6ν)(1 + m²)² + (20 + 12ν) m²) (Cowper 1966). I and
   box (thin-walled): J = Σ b t³/3 (open I) and Bredt's 4 A_m² t / p (closed box); shear areas the
   walls parallel to the shear (the web for shear along z, 5/6 of the flanges along y) (Pilkey
-  2002, ch. 6).
+  2002, ch. 6). An I with a root radius r (a rolled section): the four fillets' area (4 − π) r² and
+  second moments exactly; J = (2 b t_f³ + (h − 2 t_f) t_w³)/3 + 2 α D⁴ − 0.42 t_f⁴ with
+  D = ((t_f + r)² + (r + t_w/4) t_w)/(2r + t_f) and α = −0.042 + 0.2204 t_w/t_f + 0.1355 r/t_f −
+  0.0865 r t_w/t_f² − 0.0725 t_w²/t_f² (El Darwish & Johnston 1965); shear areas as without r. Against
+  Saint-Venant's problem solved on the outline (`model.section.compute`) J is within 3 % for rolled
+  sections and 9 % at r = 2 t_f. Without a root radius an IPE or HE section is 3 to 5 % low in area and
+  I_y and 19 to 29 % low in J.
 - **2D models.** A beam in the XY plane of a 2D model keeps the rows and columns Ux, Uy, Rz of these matrices: the
   plane frame element (Przemieniecki 1968, §5.6), axial EA/L and bending with I_y and the shear area along z, the
   profile's `height` in the plane. The orientation is along Z, so Z is a principal axis of the profile and the block
@@ -671,7 +677,8 @@ Belytschko–Schwer resultant beam (ELEMENT_BEAM_ORIENTATION) given the profile'
 moments, torsion constant and shear area, the numbers this element uses (isotropic elastic
 materials only; I, box and general profiles whose shear areas differ by direction have no LS-DYNA
 counterpart, its resultant beams taking one shear area); beams in a 2D model have no LS-DYNA counterpart;
-a general profile (its section properties given directly) to B31 with a BEAM GENERAL SECTION and its
+a general profile (its section properties given directly) or an I with a root radius, whose radius the
+decks' I shapes do not have, to B31 with a BEAM GENERAL SECTION and its
 TRANSVERSE SHEAR STIFFNESS (B21 in a 2D model, its first section axis (0, 0, −1)), CBEAM with a uniform
 PBEAM, and the same resultant beam (its stress and strain output in Abaqus are the section forces SF and
 section strains SE, a general section having no section points to give S and E at);
@@ -1006,6 +1013,9 @@ explicit, engine and io test suites hashed identically before and after.
 - H. Stolarski, T. Belytschko. *Membrane locking and reduced integration for curved elements.* J. Appl. Mech. 49(1):172–176, 1982.
 - G. Prathap, G. R. Bhashyam. *Reduced integration and the shear-flexible beam element.* IJNME 18(2):195–210, 1982.
 - S. P. Timoshenko. *On the correction for shear of the differential equation for transverse vibrations of prismatic bars.* Philosophical Magazine 41(245):744–746, 1921.
+- I. A. El Darwish, B. G. Johnston. *Torsion of Structural Shapes.* J. Struct. Div. ASCE 91(ST1), 1965; errata
+  92(ST1):471, 1966. The formula as printed in ArcelorMittal's Orange Book, explanatory notes, §3.2.6
+  ([online](https://orangebook.arcelormittal.com/explanatory-notes/long-products/section-properties)).
 - G. R. Cowper. *The shear coefficient in Timoshenko's beam theory.* J. Appl. Mech. 33(2):335–340, 1966.
 - S. P. Timoshenko, J. N. Goodier. *Theory of Elasticity*, 3rd ed. McGraw-Hill, 1970.
 - S. Li, S.-H. Lim. *Variational principles for generalized plane strain problems and their applications.* Composites Part A 36(3):353–365, 2005.

@@ -313,3 +313,36 @@ fn a_far_off_sections_moments_are_its_own() {
     assert_eq!((far.area, far.iy, far.iz, far.iyz), (here.area, here.iy, here.iz, here.iyz));
     assert!((here.iz - 64.0 / 9.0).abs() < 1e-14 && (here.iyz + 32.0 / 9.0).abs() < 1e-14, "{here:?}");
 }
+
+/// An I profile with a root radius against this solver on its outline (the fillets as 48-sided
+/// polygons): the area and second moments are exact, and El Darwish and Johnston's torsion
+/// constant is within 3 % for rolled sections (0.7 to 1.8 flange thicknesses of radius) and
+/// within 9 % at the largest radius the profile takes, 2.
+#[test]
+fn a_root_radius_gives_the_properties_of_the_rounded_outline() {
+    let outline = |h: f64, b: f64, w: f64, f: f64, r: f64| -> Vec<[f64; 2]> {
+        let fillet = (0..=24).map(|k| {
+            let a = std::f64::consts::FRAC_PI_2 * f64::from(k) / 24.0;
+            [w / 2.0 + r * (1.0 - a.sin()), f - h / 2.0 + r * (1.0 - a.cos())]
+        });
+        let quarter: Vec<[f64; 2]> = [[b / 2.0, -h / 2.0], [b / 2.0, f - h / 2.0]].into_iter().chain(fillet).collect();
+        let right: Vec<[f64; 2]> = quarter.iter().copied().chain(quarter.iter().rev().map(|p| [p[0], -p[1]])).collect();
+        let left = right.iter().map(|p| [-p[0], -p[1]]);
+        right.iter().copied().chain(left).collect()
+    };
+    for (name, [height, width, web, flange, root_radius], within) in [
+        ("IPE 200", [200.0, 100.0, 5.6, 8.5, 12.0], 0.03),
+        ("HE 200 A", [190.0, 200.0, 6.5, 10.0, 18.0], 0.03),
+        ("HE 300 M", [340.0, 310.0, 21.0, 39.0, 27.0], 0.03),
+        ("r = 2 t", [200.0, 120.0, 5.0, 10.0, 20.0], 0.09),
+    ] {
+        let profile = BeamProfile::I { height, width, web, flange, root_radius };
+        profile.validate().unwrap();
+        let p = profile.properties(0.3);
+        let s = solve(&[outline(height, width, web, flange, root_radius)], web.min(flange) / 2.0);
+        for (what, got, want) in [("A", p.area, s.geometric.area), ("I_y", p.iy, s.geometric.iy), ("I_z", p.iz, s.geometric.iz)] {
+            assert!(relative(got, want).abs() < 3e-4, "{name} {what}: {got} for {want}");
+        }
+        assert!(relative(p.torsion, s.fine.torsion).abs() < within, "{name} J: {} for {}", p.torsion, s.fine.torsion);
+    }
+}

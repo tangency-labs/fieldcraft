@@ -149,7 +149,11 @@ fn all_writer_beam_profiles_and_engineering_elasticity_retain_their_dimensions()
         ("RECT", "40,60", BeamProfile::Rectangle { width: length("40 mm"), height: length("60 mm") }),
         ("CIRC", "20", BeamProfile::Circle { radius: length("20 mm") }),
         ("PIPE", "20,2", BeamProfile::Pipe { radius: length("20 mm"), thickness: length("2 mm") }),
-        ("I", "50,100,50,50,8,8,5", BeamProfile::I { height: length("100 mm"), width: length("50 mm"), web: length("5 mm"), flange: length("8 mm") }),
+        (
+            "I",
+            "50,100,50,50,8,8,5",
+            BeamProfile::I { height: length("100 mm"), width: length("50 mm"), web: length("5 mm"), flange: length("8 mm"), root_radius: 0.0 },
+        ),
         ("BOX", "40,60,2,2,2,2", BeamProfile::Box { width: length("40 mm"), height: length("60 mm"), thickness: length("2 mm") }),
     ];
     for (shape, data, profile) in cases {
