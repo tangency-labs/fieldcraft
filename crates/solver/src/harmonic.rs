@@ -30,6 +30,24 @@
 //! [`REPORTED_BACKWARD_ERROR`] (far above round-off) the result warns of the worst one of the
 //! sweep. A sound solve is at round-off (about 1e-16) and warns of nothing.
 //!
+//! A sweep whose points lie on both sides of a resonance can step over its peak. The result
+//! warns of it, from the driving response c = Fᴴ U of the points on both sides. Near one mode, of
+//! natural frequency ω_r and damping ratios ζ (viscous) and η (structural),
+//!
+//! ```text
+//! c = A / (ω_r² − ω² + i (η ω_r² + 2 ζ ω_r ω))
+//! ```
+//!
+//! with a real A > 0, the square of the mode's share of the load (Craig & Kurdila, §11.2; D. J.
+//! Ewins, *Modal Testing: Theory, Practice and Application*, 2nd ed., 2000, §2.7). So Re 1/c is
+//! linear in ω² and Im 1/c in ω, and two points give all of it: A = (ω₂² − ω₁²) / Re(1/c₁ − 1/c₂),
+//! ω_r² = ω₁² + A Re 1/c₁, and the damping term between the points. |c| of that mode between the
+//! points is then known. An antiresonance has A < 0, and a damping too heavy for a peak has none.
+//! What the other modes add to c spoils the fit. It shows when the damping term is negative at
+//! ω = 0 or falls with ω, which no η or ζ gives; without damping nothing shows it. The warning then
+//! names the interval only. A mode whose own response at rest is smaller than what the others add
+//! can go unnoticed.
+//!
 //! The boundary conditions hold their degrees of freedom at zero; a nonzero prescribed motion
 //! (base excitation) is refused as not supported yet. Every number is computed in an order fixed
 //! by the model (assembly in label order, the factor's fixed operation order), so the result is
@@ -137,6 +155,97 @@ fn phased_loads(model: &Model, resolved: &Resolved, mesh: &Mesh, step: &Step, ha
 /// The warning of a model with no damping at all.
 pub const UNDAMPED: &str = "undamped: the step has no alpha, beta or structural damping and the model no dashpots, so the response near a natural frequency is unbounded (only a frequency within round-off of one is refused); add damping for a finite peak";
 
+/// How much higher than both points beside it a resonance between them must be to be worth a
+/// warning. A choice: a peak lower than that is within what a sweep of ordinary spacing rounds off.
+const MISSED: f64 = 1.05;
+
+/// The resonances a warning lists.
+const LISTED: usize = 5;
+
+/// Newton steps to the peak of one mode's response, from its natural frequency.
+const PEAK_STEPS: usize = 20;
+
+/// A resonance between two neighbouring points of a sweep.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Missed {
+    /// The frequencies of the two points, the lower first.
+    between: [f64; 2],
+    /// Its frequency and how many times the larger response beside it. `None` when the two points do
+    /// not fit one mode, or have no damping to tell.
+    peak: Option<(f64, f64)>,
+}
+
+/// The resonances between neighbouring points of a sweep, from its angular frequencies and driving
+/// responses Fᴴ U (see the module documentation).
+fn missed_resonances(points: &[(f64, Complex64)]) -> Vec<Missed> {
+    points
+        .windows(2)
+        .filter_map(|pair| {
+            let [mut p, mut q] = *pair else { return None };
+            if p.0 > q.0 {
+                std::mem::swap(&mut p, &mut q);
+            }
+            let ((w1, c1), (w2, c2)) = (p, q);
+            // Scaled first, so that no size of the load over- or underflows.
+            let scale = c1.l1_norm().max(c2.l1_norm());
+            let (y1, y2) = ((c1 / scale).inv(), (c2 / scale).inv());
+            let share = (w2 * w2 - w1 * w1) / (y1.re - y2.re);
+            let natural = w1 * w1 + share * y1.re;
+            if !(share > 0.0 && natural > 0.0) {
+                return None;
+            }
+            // The damping term a + b ω, and |A / c|² = (ω_r² − ω²)² + (a + b ω)², least at the peak.
+            let b = share * (y2.im - y1.im) / (w2 - w1);
+            let a = share * y1.im - b * w1;
+            let size = |w: f64| (natural - w * w).powi(2) + (a + b * w).powi(2);
+            // Damping moves the peak below the natural frequency, which may lie past the points.
+            let mut peak = natural.sqrt().clamp(w1, w2);
+            for _ in 0..PEAK_STEPS {
+                let slope = -4.0 * peak * (natural - peak * peak) + 2.0 * b * (a + b * peak);
+                let bend = 12.0 * peak * peak - 4.0 * natural + 2.0 * b * b;
+                let next = (peak - slope / bend).clamp(w1, w2);
+                if !(size(next) < size(peak)) {
+                    break;
+                }
+                peak = next;
+            }
+            let factor = (size(w1).min(size(w2)) / size(peak)).sqrt();
+            let two_pi = 2.0 * std::f64::consts::PI;
+            // Damping that is negative at rest or falls with ω, beyond the accuracy asked for, is
+            // not one mode's.
+            let least = -(MISSED - 1.0) * (a + b * w1).abs().max((a + b * w2).abs());
+            let one_mode = least < 0.0 && a >= least && b * w2 >= least;
+            (peak > w1 && peak < w2 && factor > MISSED)
+                .then(|| Missed { between: [w1 / two_pi, w2 / two_pi], peak: one_mode.then_some((peak / two_pi, factor)) })
+        })
+        .collect()
+}
+
+/// The warning about the resonances a sweep steps over.
+fn missed_warning(missed: &[Missed]) -> Option<String> {
+    let (first, rest) = missed.split_first()?;
+    // Four digits: the frequency is an estimate.
+    let hz = |f: f64| {
+        let digits = (3.0 - libm::log10(f.max(f64::MIN_POSITIVE)).floor()).clamp(0.0, 12.0) as usize;
+        if (1e-3..1e9).contains(&f) { format!("{f:.digits$} Hz") } else { format!("{f:.3e} Hz") } // unit-factors: where digits read better than a power of ten
+    };
+    let one = |m: &Missed| match m.peak {
+        Some((f, factor)) => format!("near {} (about {factor:.1} times the response at the points beside it)", hz(f)),
+        None => format!("between {} and {}", hz(m.between[0]), hz(m.between[1])),
+    };
+    let mut near = one(first);
+    for m in rest.iter().take(LISTED - 1) {
+        near.push_str(", ");
+        near.push_str(&one(m));
+    }
+    if missed.len() > LISTED {
+        near.push_str(&format!(" and {} more", missed.len() - LISTED));
+    }
+    Some(format!(
+        "the sweep steps over a resonance {near}: the response there is higher than at the points on both sides, so that peak is not in the results, and the largest response reported may be too low. Use more points, or a second step over a narrow range around it"
+    ))
+}
+
 /// A singular factor at frequency `f`: the degree of freedom it stopped at and what to do.
 fn resonance(f: f64, column: usize, mesh: &Mesh, red: &Reduction) -> Error {
     let at = red.eq_dof.get(column).map_or_else(|| "an unknown degree of freedom".to_string(), |d| mesh.describe_dof(*d));
@@ -226,7 +335,8 @@ pub fn solve_harmonic(model: &Model, step: Option<&str>, options: &HarmonicOptio
     let (ku, mu, cu) = (UpperColumns::from_symmetric(&kff), UpperColumns::from_symmetric(&mff), UpperColumns::from_symmetric(&cff));
     // Without damping the response grows without bound towards each natural frequency; only a
     // frequency within round-off of one makes the matrix singular and is refused.
-    if harmonic.damping.is_undamped() && cu.val.iter().all(|v| *v == 0.0) {
+    let undamped = harmonic.damping.is_undamped() && cu.val.iter().all(|v| *v == 0.0);
+    if undamped {
         warnings.push(UNDAMPED.to_string());
     }
     // One symbolic factorization for the sweep; a complex entry is two values, so it counts
@@ -244,6 +354,7 @@ pub fn solve_harmonic(model: &Model, step: Option<&str>, options: &HarmonicOptio
     let d = harmonic.damping;
     fieldcraft_model::progress::stage("Frequency", Some(frequencies.len() as f64), "");
     let mut frames = Vec::with_capacity(frequencies.len());
+    let mut driving = Vec::with_capacity(frequencies.len());
     for (i, &f) in frequencies.iter().enumerate() {
         fieldcraft_model::progress::check()?;
         let omega = 2.0 * std::f64::consts::PI * f;
@@ -270,6 +381,7 @@ pub fn solve_harmonic(model: &Model, step: Option<&str>, options: &HarmonicOptio
         }
         check_refined(f, refined.backward_error)?;
         worst = worst.max(refined.backward_error);
+        driving.push((omega, rhs.iter().zip(&u).map(|(f, u)| f.conj() * u).sum::<Complex64>()));
         let re: Vec<f64> = u.iter().map(|x| x.re).collect();
         let im: Vec<f64> = u.iter().map(|x| x.im).collect();
         let (displacement, rotation, point_motion) = split(&red.expand(&re, false), &mesh);
@@ -279,6 +391,7 @@ pub fn solve_harmonic(model: &Model, step: Option<&str>, options: &HarmonicOptio
         fieldcraft_model::progress::count((i + 1) as f64);
     }
     warnings.extend(refined_warning(worst));
+    warnings.extend(missed_warning(&missed_resonances(&driving)));
     Ok(HarmonicResult {
         step: step.name.clone(),
         nodes: mesh.labels.clone(),
@@ -304,6 +417,53 @@ mod tests {
         assert_eq!(a, 2.0);
         assert!((p + std::f64::consts::FRAC_PI_2).abs() < 1e-15, "{p}");
         assert_eq!(amplitude_and_phase(0.0, 0.0), (0.0, 0.0));
+    }
+
+    /// One mode at 10 rad/s with a constant beside it, what modes far above or (negative) far below add.
+    /// Wherever the two points lie, a warning comes only where the response between them is higher
+    /// than at both. With up to three quarters of the mode's own at rest it is never lost where that is twice as high; beside
+    /// one several times as large it can be, as the module documentation says.
+    #[test]
+    fn the_rest_of_the_modes_make_no_resonance_of_their_own() {
+        let c = |w: f64, rest: f64| Complex64::new(100.0 - w * w, 0.4 * w).inv() + rest;
+        let (mut quiet, mut peaks) = (0, 0);
+        for step in -40..=40 {
+            let rest = 0.0025 * f64::from(step);
+            for from in 1..30 {
+                for width in 1..12 {
+                    let (w1, w2) = (0.7 * f64::from(from), 0.7 * f64::from(from) + 0.45 * f64::from(width));
+                    let ends = c(w1, rest).norm().max(c(w2, rest).norm());
+                    let inside = (1..400).map(|k| c(w1 + (w2 - w1) * f64::from(k) / 400.0, rest).norm()).fold(0.0, f64::max);
+                    let said = !missed_resonances(&[(w1, c(w1, rest)), (w2, c(w2, rest))]).is_empty();
+                    if inside <= ends {
+                        quiet += 1;
+                        assert!(!said, "{w1} to {w2} with {rest}: no peak between them");
+                    } else if inside > 2.0 * ends && rest.abs() < 0.0076 {
+                        peaks += 1;
+                        assert!(said, "{w1} to {w2} with {rest}: {} times higher between them", inside / ends);
+                    }
+                }
+            }
+        }
+        assert!(quiet > 10_000 && peaks > 200, "{quiet} {peaks}");
+    }
+
+    /// One mode with a stiff spring of its own beside it, c = 1/(100 − ω² + 0.1 i ω) + 0.003: the
+    /// resonance is at 10 rad/s, but the two points do not fit one mode, so no frequency is named.
+    /// Without the spring they do: 1/c has the peak at √(100 − 0.1²/2) rad/s.
+    #[test]
+    fn a_resonance_that_other_modes_blur_is_named_by_its_interval() {
+        let two_pi = 2.0 * std::f64::consts::PI;
+        let points = |rest: f64| [2.0, 20.0].map(|w: f64| (w, Complex64::new(100.0 - w * w, 0.1 * w).inv() + rest));
+        let found = missed_resonances(&points(0.003));
+        assert_eq!(found, [Missed { between: [2.0 / two_pi, 20.0 / two_pi], peak: None }]);
+        let w = missed_warning(&found).unwrap_or_default();
+        assert!(w.contains("a resonance between 0.3183 Hz and 3.183 Hz:") && !w.contains("times"), "{w}");
+        let undamped = [2.0, 20.0].map(|w: f64| (w, Complex64::new(100.0 - w * w, 0.0).inv() + 0.003));
+        assert_eq!(missed_resonances(&undamped), found);
+        let alone = missed_resonances(&points(0.0));
+        let (f, _) = alone[0].peak.unwrap();
+        assert!((f * two_pi - 99.995_f64.sqrt()).abs() < 1e-9, "{f}");
     }
 
     /// A solution is accepted up to the backward error [`MAX_BACKWARD_ERROR`]; above it, or NaN,
