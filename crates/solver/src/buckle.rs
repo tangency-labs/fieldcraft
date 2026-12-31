@@ -35,7 +35,7 @@
 use std::collections::BTreeMap;
 
 use fieldcraft_fem::DofSet;
-use fieldcraft_model::{Model, Procedure};
+use fieldcraft_model::{ElementKind, Model, Procedure};
 use serde::Serialize;
 
 use crate::analysis::{
@@ -158,6 +158,13 @@ pub fn solve_buckle(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
         let what = if matches!(s.section, Section::AxiShell(_)) { "axisymmetric shells" } else { "beams" };
         return Err(Error::NotSupported(format!(
             "{what} in buckling steps (element {}): their initial-stress stiffness is not implemented",
+            s.label
+        )));
+    }
+    if let Some(s) = mesh.structural.iter().find(|s| matches!(s.kind, ElementKind::Quad8 | ElementKind::Tri6)) {
+        return Err(Error::NotSupported(format!(
+            "{} shells in buckling steps (element {}): their initial-stress stiffness is not implemented (quad4 and tri3 shells have one)",
+            s.kind.name(),
             s.label
         )));
     }

@@ -40,6 +40,7 @@ fn full() -> StaticResult {
         stress: ShellStress {
             axes: axes(1.5),
             forces: vec![[1.0; 8], [2.0, -2.0, 0.0, 0.0, 0.5, 0.25, -1.0, 7.0]],
+            node_axes: vec![axes(2.5), axes(-0.5)],
             bottom: vec![[0.1; 6], [0.2; 6]],
             middle: vec![[0.3; 6], [0.4; 6]],
             top: vec![[0.5; 6], [0.6; 6]],
@@ -194,6 +195,8 @@ const ARRAYS: &[&str] = &[
     "tables/shells/axes",
     "tables/shells/forces_offsets",
     "tables/shells/forces_values",
+    "tables/shells/node_axes_offsets",
+    "tables/shells/node_axes_values",
     "tables/shells/bottom_offsets",
     "tables/shells/bottom_values",
     "tables/shells/middle_offsets",
@@ -224,6 +227,19 @@ fn invalid<T: std::fmt::Debug>(result: &Result<T, Error>) -> bool {
 fn round_trip_full() -> Result<(), Error> {
     let r = full();
     assert_eq!(round_trip(&r)?, r);
+    Ok(())
+}
+
+/// A flat shell has no axes at its nodes: the array is absent, as in a store written before it, and reads back empty.
+#[test]
+fn a_flat_shell_stores_no_node_axes() -> Result<(), Error> {
+    let mut r = full();
+    r.shells[0].stress.node_axes.clear();
+    let store = stored(&r, Encoding::LOSSLESS)?;
+    let budget = ReadBudget::new(BUDGET);
+    let reader = StepReader::open(&store, key(STEP)?, &budget)?;
+    assert_eq!(reader.ragged_f64("tables/shells/node_axes", 9)?, (vec![], vec![]));
+    assert_eq!(static_::read(&reader)?, r);
     Ok(())
 }
 

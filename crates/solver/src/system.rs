@@ -15,6 +15,7 @@ use fieldcraft_fem::axishell::AxiShell;
 use fieldcraft_fem::beam::{Beam, BeamSection};
 use fieldcraft_fem::beam3::Beam3;
 use fieldcraft_fem::constitutive::MaterialModel;
+use fieldcraft_fem::curved_shell::CurvedShell;
 use fieldcraft_fem::dense::Matrix;
 use fieldcraft_fem::element::{Formulation, Solid, ThermalStrain};
 use fieldcraft_fem::finite::{Kinematics, Temperature};
@@ -448,6 +449,8 @@ pub enum StructuralKernel {
     AxiShell(AxiShell),
     /// Boxed: its geometry at five points outweighs the other kernels.
     Beam3(Box<Beam3>),
+    /// The quad8 and tri6 shells, boxed for their nodes and directors.
+    CurvedShell(Box<CurvedShell>),
 }
 
 impl Structural {
@@ -459,6 +462,9 @@ impl Structural {
 impl StructuralKernel {
     pub fn new(kind: ElementKind, xyz: &[[f64; 3]], section: &Section) -> fieldcraft_fem::Result<StructuralKernel> {
         match *section {
+            Section::Shell(s) if matches!(kind, ElementKind::Quad8 | ElementKind::Tri6) => {
+                CurvedShell::new(kind, xyz, s).map(|c| StructuralKernel::CurvedShell(Box::new(c)))
+            }
             Section::Shell(s) => Shell::new(kind, xyz, s).map(StructuralKernel::Shell),
             Section::Beam { section, orientation } if kind == ElementKind::Beam3 => {
                 Beam3::new(xyz, orientation, section).map(|b| StructuralKernel::Beam3(Box::new(b)))
@@ -474,6 +480,7 @@ impl StructuralKernel {
             StructuralKernel::Beam(b) => Ok(b.stiffness()),
             StructuralKernel::AxiShell(a) => a.stiffness(),
             StructuralKernel::Beam3(b) => Ok(b.stiffness()),
+            StructuralKernel::CurvedShell(s) => s.stiffness(),
         }
     }
 
@@ -488,6 +495,8 @@ impl StructuralKernel {
             (StructuralKernel::AxiShell(a), MassKind::Lumped) => diagonal(&a.lumped_mass(density)?),
             (StructuralKernel::Beam3(b), MassKind::Consistent) => b.mass(density),
             (StructuralKernel::Beam3(b), MassKind::Lumped) => b.lumped_mass(density)?,
+            (StructuralKernel::CurvedShell(s), MassKind::Consistent) => s.mass(density)?,
+            (StructuralKernel::CurvedShell(s), MassKind::Lumped) => diagonal(&s.lumped_mass(density)?),
         })
     }
 
@@ -498,6 +507,7 @@ impl StructuralKernel {
             StructuralKernel::Beam(beam) => Ok(beam.body_force(b)),
             StructuralKernel::AxiShell(a) => a.body_force(b),
             StructuralKernel::Beam3(beam) => Ok(beam.body_force(b)),
+            StructuralKernel::CurvedShell(s) => s.body_force(b),
         }
     }
 }

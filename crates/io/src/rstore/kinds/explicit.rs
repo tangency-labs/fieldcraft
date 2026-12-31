@@ -346,6 +346,8 @@ fn read_frame_shells<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, count: usize)
                 stress: ShellStress {
                     axes: axes_of(&a),
                     forces: next_of(&mut forces, "frame_shells")?,
+                    // The dynamic solvers have flat shells only, whose axes hold at every node.
+                    node_axes: Vec::new(),
                     bottom: next_of(&mut bottom, "frame_shells")?,
                     middle: next_of(&mut middle, "frame_shells")?,
                     top: next_of(&mut top, "frame_shells")?,
@@ -379,7 +381,7 @@ fn beam_ends(e: &[f64; 12]) -> Result<[[f64; 6]; 2]> {
     records::<6>(e)?.try_into().map_err(|_| Error::Invalid("the beam ends are not two rows".into()))
 }
 
-fn read_optional_ragged_f64<S: ReadStore + ?Sized, const K: usize>(
+pub(super) fn read_optional_ragged_f64<S: ReadStore + ?Sized, const K: usize>(
     r: &StepReader<'_, S>,
     name: &str,
     count: usize,

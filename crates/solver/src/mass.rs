@@ -327,25 +327,34 @@ fn element(kind: ElementKind, xyz: &[Vec3], body: &Body, mass: MassKind) -> fiel
                     let normal = shell.axes()[2];
                     revolved(on_axis, m, first[1], second[0][0] + rotary * normal[0] * normal[0], second[1][1] + rotary * normal[1] * normal[1])
                 }
-                StructuralKernel::Shell(shell) => six_dof(&matrix, at, &from(at), Some(shell.axes()[2])),
-                StructuralKernel::Beam(_) | StructuralKernel::Beam3(_) => six_dof(&matrix, at, &from(at), None),
+                _ => six_dof(&matrix, at, &from(at), &normals(&kernel)),
             }
         }
     })
 }
 
+/// A shell's unit normal at each of its nodes; none for other elements.
+fn normals(kernel: &StructuralKernel) -> Vec<Vec3> {
+    match kernel {
+        StructuralKernel::Shell(shell) => vec![shell.axes()[2]; shell.nodes_count()],
+        StructuralKernel::CurvedShell(shell) => shell.directors().to_vec(),
+        StructuralKernel::Beam(_) | StructuralKernel::Beam3(_) | StructuralKernel::AxiShell(_) => Vec::new(),
+    }
+}
+
 /// G = Rᵀ M R of a mass matrix over three translations and three rotations per node, the nodes at
-/// `x` from `at`. `normal`: a shell's, whose drilling rotation carries no mass of the body.
-fn six_dof(m: &Matrix, at: Vec3, x: &[Vec3], normal: Option<Vec3>) -> RigidMass {
+/// `x` from `at`. `normals`: a shell's at its nodes, whose drilling rotation carries no mass of the body.
+fn six_dof(m: &Matrix, at: Vec3, x: &[Vec3], normals: &[Vec3]) -> RigidMass {
     let mut g = [[0.0; 6]; 6];
     let motions: [Vec<f64>; 6] = std::array::from_fn(|k| {
         x.iter()
-            .flat_map(|x| {
+            .enumerate()
+            .flat_map(|(i, x)| {
                 let (translation, rotation) = match AXES.get(k) {
                     Some(e) => (*e, [0.0; 3]),
                     None => {
                         let e = AXES[k % 3];
-                        (cross(e, *x), normal.map_or(e, |n| sub(e, drilling_part(e, n))))
+                        (cross(e, *x), normals.get(i).map_or(e, |n| sub(e, drilling_part(e, *n))))
                     }
                 };
                 translation.into_iter().chain(rotation)
@@ -420,12 +429,10 @@ pub(crate) fn drilling_products(mesh: &Mesh, mass: MassKind) -> Result<Option<[V
     let forces = |i: usize| -> Result<[Vec<f64>; 3]> {
         let s = shells.get(i).ok_or_else(index)?;
         let kernel = s.kernel()?;
-        let StructuralKernel::Shell(shell) = &kernel else { return Ok(Default::default()) };
+        let normals = normals(&kernel);
         let matrix = kernel.mass(density(s.label, s.density)?, mass).map_err(|err| Error::element(s.label, err))?;
-        let normal = shell.axes()[2];
         Ok(AXES.map(|e| {
-            let turned = drilling_part(e, normal);
-            let motion: Vec<f64> = s.nodes.iter().flat_map(|_| [0.0; 3].into_iter().chain(turned)).collect();
+            let motion: Vec<f64> = normals.iter().flat_map(|n| [0.0; 3].into_iter().chain(drilling_part(e, *n))).collect();
             matrix.mul_vec(&motion)
         }))
     };

@@ -17,7 +17,9 @@
 //!   weights only ([`Rule::TetConical`] to 4 points, [`tet_conical`] to [`MAX_LEGENDRE`]).
 //! - On the reference triangle {ξ, η ≥ 0, ξ + η ≤ 1}: the same collapsed product in two
 //!   dimensions (Jacobian 1 − u), exact for degree 2n − 2.
-//!   Also the centroid rule (degree 1) and the symmetric three-point rule (degree 2).
+//!   Also the centroid rule (degree 1), the symmetric three-point rule (degree 2) and the symmetric
+//!   seven-point rule (degree 5; J. Radon, *Zur mechanischen Kubatur*, Monatshefte für Mathematik
+//!   52:286–300, 1948).
 //! - On the reference square [−1, 1]²: tensor Gauss–Legendre.
 //! - On the reference wedge (triangle × [−1, 1]): the symmetric three-point triangle rule
 //!   (points at area coordinates (⅔, ⅙, ⅙) and permutations, degree 2; Zienkiewicz, Taylor &
@@ -160,6 +162,8 @@ pub enum Rule {
     /// Three symmetric points on the triangle at area coordinates (⅔, ⅙, ⅙) and permutations,
     /// weight 1/6 each (degree 2); point k sits near corner k.
     Tri3,
+    /// Seven symmetric points on the triangle (degree 5).
+    Tri7,
     /// Three triangle points times two Gauss points in ζ on the reference wedge: point k of each
     /// layer sits near corner k, the lower layer first.
     Wedge,
@@ -208,6 +212,16 @@ impl Rule {
             Rule::Tri3 => {
                 let (a, b) = (2.0 / 3.0, 1.0 / 6.0);
                 [[b, b, 0.0], [a, b, 0.0], [b, a, 0.0]].into_iter().map(|xi| Point { xi, weight: 1.0 / 6.0 }).collect()
+            }
+            Rule::Tri7 => {
+                // The seven-point rule of degree 5: the centroid, and three points each at (6 ∓ √15)/21.
+                let mut out = vec![Point { xi: [1.0 / 3.0, 1.0 / 3.0, 0.0], weight: 9.0 / 80.0 }];
+                let near = [(0.101_286_507_323_456_34, 0.062_969_590_272_413_58), (0.470_142_064_105_115_1, 0.066_197_076_394_253_1)];
+                for (a, weight) in near {
+                    let b = 1.0 - 2.0 * a;
+                    out.extend([[a, a, 0.0], [b, a, 0.0], [a, b, 0.0]].map(|xi| Point { xi, weight }));
+                }
+                out
             }
             Rule::Wedge => {
                 let (a, b) = (2.0 / 3.0, 1.0 / 6.0);
@@ -337,7 +351,7 @@ mod tests {
         }
         assert!((integrate(Rule::Pyramid(2), 0, 0, 0) - 4.0 / 3.0).abs() < 1e-15);
         // Triangle: ∫ ξ^a η^b = a! b! / (a + b + 2)!.
-        for (rule, degree) in [(Rule::TriConical(3), 4), (Rule::TriConical(4), 6), (Rule::TriCentroid, 1), (Rule::Tri3, 2)] {
+        for (rule, degree) in [(Rule::TriConical(3), 4), (Rule::TriConical(4), 6), (Rule::TriCentroid, 1), (Rule::Tri3, 2), (Rule::Tri7, 5)] {
             for a in 0..=degree {
                 for b in 0..=degree - a {
                     let got = integrate(rule, a, b, 0);
