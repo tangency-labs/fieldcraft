@@ -727,7 +727,14 @@ impl Mesh {
                 material.elastic.as_ref().ok_or_else(|| Error::Invalid(format!("material `{}` has no elastic constants", section.material)))?;
             if section.formulation.hybrid && !matches!(elastic, Elastic::Isotropic { .. }) {
                 return Err(Error::NotSupported(format!(
-                    "hybrid elements of the orthotropic material `{}` (section `{name}`): the pressure split needs isotropic elasticity",
+                    "hybrid elements of the {} material `{}` (section `{name}`): the pressure split needs isotropic elasticity",
+                    elastic.name(),
+                    section.material
+                )));
+            }
+            if theory.is_some() && !elastic.is_symmetric_about_xy() {
+                return Err(Error::NotSupported(format!(
+                    "a 2D section (`{name}`) of the anisotropic material `{}`, whose strains in the XY plane give shear stress out of it: use solid elements",
                     section.material
                 )));
             }

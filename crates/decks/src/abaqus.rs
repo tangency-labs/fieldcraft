@@ -180,7 +180,7 @@
 //! energy, and likewise `MOONEY-RIVLIN` (C₁₀, C₀₁, D₁) and `YEOH` (C₁₀, C₂₀, C₃₀, D₁, the higher
 //! volumetric terms zero); a linear static step is then refused, since Abaqus's general static step would apply
 //! the hyperelastic law), engineering constants
-//! `TYPE=ENGINEERING CONSTANTS`, density `*DENSITY`. Von Mises plasticity is `*PLASTIC`: a
+//! `TYPE=ENGINEERING CONSTANTS`, the 21 stiffnesses of an anisotropic material `TYPE=ANISOTROPIC`, density `*DENSITY`. Von Mises plasticity is `*PLASTIC`: a
 //! hardening table as its (yield stress, plastic strain) lines; bilinear isotropic hardening as
 //! two lines, the second at a plastic strain of [`BILINEAR_REACH`] (Abaqus holds the last yield
 //! stress beyond a table's end, so the line is written out further than any analysis strains);
@@ -483,10 +483,13 @@ fn check_expressible(model: &Model) -> Result<()> {
         }
     }
     for (name, section) in model.sections() {
-        let ortho = matches!(model.material(&section.material).and_then(|m| m.elastic), Some(Elastic::EngineeringConstants { .. }));
-        if ortho && !section.kind.is_continuum() {
+        let directional = model.material(&section.material).and_then(|m| m.elastic).filter(|e| !matches!(e, Elastic::Isotropic { .. }));
+        if let Some(elastic) = directional
+            && !section.kind.is_continuum()
+        {
             bad.insert(format!(
-                "section `{name}`: orthotropic material `{}` in a {} section (its material axes need an orientation, not supported yet)",
+                "section `{name}`: {} material `{}` in a {} section (its material axes need an orientation, not supported yet)",
+                elastic.name(),
                 section.material,
                 section.kind.name()
             ));
@@ -1469,6 +1472,13 @@ impl Deck {
                     let [g12, g13, g23] = shear;
                     self.numbers_line("", &[young[0], young[1], young[2], poisson[0], poisson[1], poisson[2], g12, g13])?;
                     self.numbers_line("", &[g23])?;
+                }
+                Some(Elastic::Anisotropic { stiffness }) => {
+                    // The model's order is Abaqus's, eight values a line.
+                    self.line("*ELASTIC, TYPE=ANISOTROPIC");
+                    for values in stiffness.chunks(8) {
+                        self.numbers_line("", values)?;
+                    }
                 }
                 None => {}
             }

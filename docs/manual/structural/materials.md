@@ -1,7 +1,7 @@
 # Materials
 
 The constitutive models a material can carry and the procedures each acts in: linear elasticity
-(isotropic, or orthotropic by engineering constants), mass density, thermal properties, von
+(isotropic, orthotropic by engineering constants, or anisotropic by its stiffnesses), mass density, thermal properties, von
 Mises (J2) plasticity with bilinear, tabulated or Johnson–Cook hardening, Johnson–Cook damage
 with element erosion, hyperelasticity (neo-Hookean, Mooney–Rivlin, Yeoh), and the
 specific volume of a polymer against temperature and pressure (two-domain Tait PVT). One material
@@ -52,6 +52,7 @@ properties.
 |---|---|---|---|
 | `elastic.type` | `isotropic` | — | `young` E > 0, `poisson` −1 < ν < 0.5 |
 | `elastic.type` | `engineering_constants` | — | orthotropic: `young` [E1, E2, E3] > 0, `poisson` [ν12, ν13, ν23], `shear` [G12, G13, G23] > 0; ν_ij is the contraction in j under stress in i |
+| `elastic.type` | `anisotropic` | — | `stiffness`: the 21 C_ijkl of σ_ij = C_ijkl ε_kl in the global axes, in the order 1111, 1122, 2222, 1133, 2233, 3333, 1112, 2212, 3312, 1212, 1113, 2213, 3313, 1213, 1313, 1123, 2223, 3323, 1223, 1323, 2323 |
 | `density` | > 0 | none | mass per volume: needed by frequency steps, gravity, centrifugal loads, transient heat transfer and explicit dynamics |
 | `fluid` | `{"type": "newtonian", "viscosity"}` | none | dynamic viscosity, for fluid domains (needs a density; [Lattice Boltzmann flow](../fluid/lattice-boltzmann.md)) |
 
@@ -161,6 +162,14 @@ The orthotropic stiffness is the inverse of the compliance written with engineer
 constants are checked for a stable material: |ν_ij| < √(E_i/E_j) for each pair and
 1 − ν₁₂ν₂₁ − ν₂₃ν₃₂ − ν₃₁ν₁₃ − 2ν₂₁ν₃₂ν₁₃ > 0. Material axes are the global X, Y, Z.
 
+An **anisotropic** material (a crystal, or a layered or fibrous solid whose axes are not the global ones) gives its
+stiffnesses themselves: the upper triangle of D, column by column, in the order xx, yy, zz, xy, xz, yz. Published
+tables mostly number the shears the other way round (Voigt's 4 = yz, 5 = xz, 6 = xy), so go by the four indices:
+C₄₄ there is `2323` here. A stiffness known in the crystal's own axes is turned first,
+C_ijkl = r_ia r_jb r_kc r_ld C_abcd, r_ia the cosine between the global axis i and the crystal's a. The matrix must be
+positive definite. A 2D section takes one only if it is symmetric about the XY plane (all of 1113 to 3313, 1213, 1123 to 3323 and
+1223 zero): any other would shear out of the plane.
+
 ### Von Mises plasticity: the radial return
 
 The update of `fieldcraft_fem::plasticity::J2` (Simo & Hughes 1998, §3.3, Boxes 3.1–3.2; Krieg &
@@ -241,7 +250,7 @@ and softening without bound in large compression.
 ### Hybrid formulations and the material
 
 A hybrid (mixed u–p) section needs isotropic elasticity: the condensation splits
-D = D_dev + K m mᵀ, which an orthotropic material does not have. In nonlinear steps the hybrid
+D = D_dev + K m mᵀ, which an orthotropic or anisotropic material does not have. In nonlinear steps the hybrid
 solids take the material's isochoric part and its volumetric energy separately, so they need a
 law with that split: a hyperelastic option or plasticity (St Venant–Kirchhoff is refused). The
 elements are described in [Element library](elements.md#solid-continuum-elements).
@@ -268,6 +277,7 @@ temperature at or below 0 K.
 |---|---|---|---|---|
 | Isotropic elastic | yes | — | St Venant–Kirchhoff (or the hyperelastic option) | hypoelastic, objective stress rate |
 | Orthotropic elastic | solids, 2D | — | St Venant–Kirchhoff | one-point hex8; nodal-pressure tet4, trusses refused |
+| Anisotropic elastic | solids; 2D when symmetric about XY | — | St Venant–Kirchhoff | as orthotropic |
 | Shells, beams, trusses | isotropic only | — | refused (elements) | trusses: isotropic, elastic |
 | Density | mass, gravity, centrifugal | capacity (transient) | gravity | required |
 | Conductivity, specific heat | — | yes (coupled steps: steady) | steady conduction of the step's thermal conditions | — |
@@ -409,6 +419,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | Damage with constant fracture strain D1 | theory | fails as ε_p reaches D1, then no stress | exact | `damage_fails_an_element_at_its_fracture_strain` |
 | Johnson–Cook impact: heating, damage, erosion | consistency | eroded elements reported, energy balance < 2 %, bit-identical runs | as stated | `johnson_cook_impact_erodes_elements` |
 | Material point | theory | consistent tangents against central differences (finite and small strain, from a plastic history); bilinear, table and Johnson–Cook flow curves; heating and damage; hostile increments stay finite | round-off | `crates/fem/src/{plasticity,elastoplastic,constitutive}.rs` tests |
+| A silicon bar cut along [100], [110], [111] and [1 −2 4], the last with all 21 stiffnesses | theory: Young's modulus of the direction (Nye 1957) | stress, stretch, volume | 10⁻⁹ rel. | `a_crystal_bar_stretches_by_the_modulus_of_its_direction` |
 | Orthotropic elasticity | theory | isotropic constants give the isotropic D; uniaxial response | round-off | `orthotropic_with_isotropic_constants_is_isotropic`, `orthotropic_uniaxial_response` |
 | Two-domain Tait PVT | theory only, on a constructed coefficient set (the equation written out term by term; zero-pressure limit; monotonic in T and p within a domain; branches meeting at the transition; densities in the handbook range of unfilled PP); not checked against measured PVT data (see [Limitations](#limitations)) | round-off | 10⁻¹⁴ rel. | `crates/model/src/pvt.rs` tests |
 
@@ -437,7 +448,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | `crates/model/src/materials.rs` | `Material`, `Elastic`, `Plastic`, `Hardening`, `Damage`, `Erosion`, `Hyperelastic`, `Thermal`, their validation |
 | `crates/model/src/pvt.rs` | `Pvt` (the two-domain Tait equation), `TaitDomain`, `Pvt::evaluate` |
 | `crates/engine/src/cmd/define.rs` | `model.material.create/edit/delete`, `model.material.plasticity`, `model.material.damage`, `model.material.pvt`, `model.material.specific_volume` |
-| `crates/fem/src/material.rs` | `elasticity` (isotropic, orthotropic), `von_mises`, `principal` |
+| `crates/fem/src/material.rs` | `elasticity` (isotropic, orthotropic, anisotropic), `von_mises`, `principal` |
 | `crates/fem/src/plasticity.rs` | `J2::from_model`, `J2::radial_return`, `J2::update`, `J2::tangent`, Johnson–Cook flow and damage |
 | `crates/fem/src/elastoplastic.rs` | finite- and small-strain J2 material points with consistent tangents |
 | `crates/fem/src/constitutive.rs` | `MaterialModel`: St Venant–Kirchhoff, neo-Hookean, polynomial (Mooney–Rivlin, Yeoh), J2 |
@@ -448,6 +459,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 
 - C. Miehe, N. Apel, M. Lambrecht. *Anisotropic additive plasticity in the logarithmic strain space: modular kinematic formulation and implementation based on incremental minimization principles for standard materials.* CMAME 191:5383–5425, 2002. doi:10.1016/S0045-7825(02)00438-3.
 - R. M. Jones. *Mechanics of Composite Materials*, 2nd ed. Taylor & Francis, 1999.
+- J. F. Nye. *Physical Properties of Crystals.* Oxford University Press, 1957.
 - J. C. Simo, T. J. R. Hughes. *Computational Inelasticity.* Springer, 1998.
 - R. D. Krieg, D. B. Krieg. J. Press. Vessel Technol. 99(4):510–515, 1977. doi:[10.1115/1.3454568](https://doi.org/10.1115/1.3454568)
 - J. C. Simo. *Algorithms for static and dynamic multiplicative plasticity that preserve the classical return mapping schemes of the infinitesimal theory.* CMAME 99:61–112, 1992.

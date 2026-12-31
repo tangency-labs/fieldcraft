@@ -673,6 +673,25 @@ fn beams_rods_orthotropy_couplings_and_prescribed_motion() {
     assert!(close(&mat9[1], c[0][0]) && close(&mat9[7], c[1][0]) && close(&mat9[12], c[1][2]));
     assert_eq!((real(&mat9[16]), real(&mat9[19]), real(&mat9[21])), (5e3, 3.8e3, 4.5e3));
     assert_eq!(real(&mat9[22]), 1.6e-9);
+    // An anisotropic solid's own, its shears in the order xy, yz, zx; a shell takes none.
+    let stiffness = [100., 40., 110., 35., 45., 120., 1., 2., 3., 30., 4., 5., 6., 7., 32., 8., 9., 10., 11., 12., 34.];
+    let with = |sections: &dyn Fn(&SectionKind) -> bool| {
+        let mut m = m.clone();
+        m.add_material("Crystal", Material { elastic: Some(Elastic::Anisotropic { stiffness }), density: Some(1.6e-9), ..Material::default() })
+            .unwrap();
+        let chosen: Vec<_> = m.sections().iter().filter(|(_, s)| sections(&s.kind)).map(|(n, s)| (n.clone(), s.clone())).collect();
+        assert!(!chosen.is_empty());
+        for (name, s) in chosen {
+            m.replace_section(&name, Section { material: "Crystal".into(), ..s }).unwrap();
+        }
+        nastran::write(&m)
+    };
+    let deck = with(&|k| matches!(k, SectionKind::Solid {})).unwrap();
+    let r9 = read(&deck);
+    let mat9 = r9.cards("MAT9").next().unwrap();
+    let upper: Vec<f64> = mat9[1..22].iter().map(|s| real(s)).collect();
+    assert_eq!(upper, [100., 40., 35., 1., 8., 4., 110., 45., 2., 9., 5., 120., 3., 10., 6., 30., 11., 7., 34., 12., 32.]);
+    assert!(with(&|k| matches!(k, SectionKind::Shell { .. })).unwrap_err().to_string().contains("anisotropic"));
     let mat8 = r.cards("MAT8").next().unwrap();
     assert_eq!(mat8[1..7].iter().map(|s| real(s)).collect::<Vec<_>>(), vec![140e3, 10e3, 0.3, 5e3, 4.5e3, 3.8e3]);
     // The shell's material axes are the basic ones, and its offset puts the mid-surface below the nodes.

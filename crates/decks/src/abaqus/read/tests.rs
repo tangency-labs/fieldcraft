@@ -174,6 +174,14 @@ fn all_writer_beam_profiles_and_engineering_elasticity_retain_their_dimensions()
         } else {
             panic!("engineering elasticity missing");
         }
+        let stiffness = "100000,40000,110000,35000,45000,120000,1000,2000\n3000,30000,4000,5000,6000,7000,32000,8000\n9000,10000,11000,12000,34000";
+        let constants = "TYPE=ENGINEERING CONSTANTS\n140000,10000,10000,0.3,0.3,0.4,5000,5000\n3800";
+        let crystal = read_in(&source.replace(constants, &format!("TYPE=ANISOTROPIC\n{stiffness}")), Preset::MmTonneS).unwrap();
+        let Some(Elastic::Anisotropic { stiffness }) = crystal.model.material("Steel").unwrap().elastic else {
+            panic!("anisotropic elasticity missing")
+        };
+        assert_eq!(stiffness[0], Quantity::Pressure.parse("100 GPa", &si).unwrap());
+        assert_eq!(stiffness[20], Quantity::Pressure.parse("34 GPa", &si).unwrap());
         // Orthotropic beam export is deliberately refused by the existing writer; use its
         // supported isotropic material to check geometric roundtrip independently.
         got.model

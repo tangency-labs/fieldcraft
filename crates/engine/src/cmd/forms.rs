@@ -164,9 +164,16 @@ const ELASTIC: Field = variants(
                 vector("shear", "G12, G13, G23", D::Stress, &["G12", "G13", "G23"]).help("Shear moduli in the three material planes.").req(),
             ],
         ),
+        variant(
+            "anisotropic",
+            "Anisotropic",
+            &[vector("stiffness", "Stiffness C", D::Stress, &fieldcraft_model::materials::STIFFNESS_LABELS)
+                .help("The 21 stiffnesses in the global axes, each named by the stress and the strain it joins: 1112 is σ11 from γ12. 1, 2 and 3 are X, Y and Z. For a crystal whose axes are turned, enter the turned stiffnesses.")
+                .req()],
+        ),
     ],
 )
-.help("How the material deforms elastically: the same in every direction (isotropic) or per material axis (orthotropic).")
+.help("How the material deforms elastically: the same in every direction (isotropic), per material axis (orthotropic), or any other way by its 21 stiffnesses (anisotropic).")
 .def(r#"{"type": "isotropic"}"#);
 
 const HARDENING: &[(&str, &str)] = &[("isotropic", "Isotropic"), ("kinematic", "Kinematic")];

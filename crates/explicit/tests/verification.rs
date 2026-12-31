@@ -346,6 +346,21 @@ fn caps_and_unsupported_models_are_errors() {
     let constants = Elastic::EngineeringConstants { young: [YOUNG; 3], poisson: [0.0; 3], shear: [YOUNG / 2.0; 3] };
     ortho.model.replace_material("Mat", Material { elastic: Some(constants), density: Some(DENSITY), ..Material::default() }).unwrap();
     assert!(solve_explicit(&ortho.model, None, &Limits::default()).unwrap_err().to_string().contains("orthotropic"));
+    // One-point hex8 take them, and the same stiffnesses given one by one, to the same end.
+    let run = |elastic| {
+        let mut bar = Bar::new(ElementKind::Hex8, 4, ExplicitDynamic::new(end));
+        bar.model.replace_material("Mat", Material { elastic: Some(elastic), density: Some(DENSITY), ..Material::default() }).unwrap();
+        // Set in motion at the far end, so the strain energy is what the stiffness makes of it, not zero.
+        let mut step = ExplicitDynamic::new(end);
+        step.initial_velocities = vec![InitialVelocity { set: "end".into(), velocity: [1.0, 0.0, 0.0] }];
+        bar.model.replace_step(Step::new("Dynamic", Procedure::ExplicitDynamic(step))).unwrap();
+        solve_explicit(&bar.model, None, &Limits::default()).unwrap()
+    };
+    let d = fieldcraft_fem::elasticity(&constants).unwrap();
+    let mut upper = (0..6).flat_map(|column| (0..=column).map(move |row| d[row][column]));
+    let stiffness: [f64; 21] = std::array::from_fn(|_| upper.next().unwrap());
+    let (named, listed) = (run(constants), run(Elastic::Anisotropic { stiffness }));
+    assert!(named.increments == listed.increments && named.energy == listed.energy, "{:?} vs {:?}", named.energy, listed.energy);
     let mut light = Bar::new(ElementKind::Tet4, 4, ExplicitDynamic::new(end));
     light
         .model

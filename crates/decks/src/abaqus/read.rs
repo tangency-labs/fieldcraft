@@ -626,6 +626,13 @@ fn parse(text: &str, preset: Preset, limits: Limits) -> Result<Read> {
                             }
                             Elastic::EngineeringConstants { young, poisson, shear }
                         }
+                        "ANISOTROPIC" if v.len() == 21 => {
+                            let mut stiffness = [0.; 21];
+                            for (x, value) in stiffness.iter_mut().zip(&v) {
+                                *x = quantity(&units, Quantity::Pressure, *value, line)?;
+                            }
+                            Elastic::Anisotropic { stiffness }
+                        }
                         _ => return Err(error(line, format!("unsupported or incomplete constant *ELASTIC TYPE={typ}"))),
                     });
                 }

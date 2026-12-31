@@ -857,6 +857,14 @@ fn orthotropic_solids_beams_and_rods_are_written() {
     m.replace_material("Steel", Material { elastic: Some(carbon), density: None, ..Material::default() }).unwrap();
     let deck = abaqus::write(&m).unwrap();
     assert!(deck.contains("*ELASTIC, TYPE=ENGINEERING CONSTANTS\n140000.0, 10000.0, 10000.0, 0.3, 0.3, 0.4, 5000.0, 5000.0\n3800.0\n"), "{deck}");
+    // Any linear elastic solid: its 21 stiffnesses, eight a line, read back as they were.
+    let stiffness = [100., 40., 110., 35., 45., 120., 1., 2., 3., 30., 4., 5., 6., 7., 32., 8., 9., 10., 11., 12., 34.];
+    let crystal = Elastic::Anisotropic { stiffness };
+    let mut c = cantilever();
+    c.replace_material("Steel", Material { elastic: Some(crystal), density: None, ..Material::default() }).unwrap();
+    let deck = abaqus::write(&c).unwrap();
+    let lines = "*ELASTIC, TYPE=ANISOTROPIC\n100.0, 40.0, 110.0, 35.0, 45.0, 120.0, 1.0, 2.0\n3.0, 30.0, 4.0, 5.0, 6.0, 7.0, 32.0, 8.0\n9.0, 10.0, 11.0, 12.0, 34.0\n";
+    assert!(deck.contains(lines), "{deck}");
 
     // A frame of one beam and one rod.
     let mut f = Model::default();

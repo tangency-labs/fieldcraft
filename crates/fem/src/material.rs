@@ -8,7 +8,7 @@
 //! Orthotropic stiffness is the inverse of the compliance written with engineering constants
 //! (R. M. Jones, *Mechanics of Composite Materials*, 2nd ed., Taylor & Francis 1999, §2.4):
 //! S₁₁ = 1/E₁, S₁₂ = −ν₁₂/E₁, S₁₃ = −ν₁₃/E₁, S₂₃ = −ν₂₃/E₂ (ν_ji/E_j = ν_ij/E_i), and
-//! 1/G on the shear diagonal.
+//! 1/G on the shear diagonal. An anisotropic material gives its 21 stiffnesses themselves.
 
 use fieldcraft_model::Elastic;
 
@@ -30,7 +30,7 @@ fn check_isotropic(young: f64, poisson: f64) -> Result<()> {
 /// rods) that need one; `what` names the section kind in the error for other materials.
 pub fn isotropic_constants(elastic: &Elastic, what: &str) -> Result<(f64, f64)> {
     let Elastic::Isotropic { young, poisson } = *elastic else {
-        return Err(Error::NotSupported(format!("orthotropic {what} sections (they need material orientations)")));
+        return Err(Error::NotSupported(format!("{} {what} sections (they need material orientations)", elastic.name())));
     };
     check_isotropic(young, poisson)?;
     Ok((young, poisson))
@@ -81,6 +81,10 @@ pub fn elasticity(e: &Elastic) -> Result<Elasticity> {
     match *e {
         Elastic::Isotropic { young, poisson } => isotropic(young, poisson),
         Elastic::EngineeringConstants { young, poisson, shear } => orthotropic(young, poisson, shear),
+        Elastic::Anisotropic { ref stiffness } => {
+            e.validate().map_err(|e| Error::Invalid(e.to_string()))?;
+            Ok(Elastic::matrix_of(stiffness))
+        }
     }
 }
 
@@ -140,6 +144,22 @@ mod tests {
         }
         assert!(isotropic(1.0, 0.5).is_err());
         assert!(orthotropic([1.0; 3], [0.9; 3], [1.0; 3]).is_err());
+    }
+
+    /// An orthotropic material given by its stiffnesses is the same material.
+    #[test]
+    fn anisotropic_takes_the_stiffness_as_it_is() {
+        let constants = Elastic::EngineeringConstants { young: [140e3, 10e3, 12e3], poisson: [0.3, 0.25, 0.4], shear: [5e3, 4e3, 3.8e3] };
+        let d = elasticity(&constants).unwrap();
+        let mut upper = (0..6).flat_map(|column| (0..=column).map(move |row| d[row][column]));
+        let stiffness: [f64; 21] = std::array::from_fn(|_| upper.next().unwrap());
+        let again = elasticity(&Elastic::Anisotropic { stiffness }).unwrap();
+        for i in 0..6 {
+            for j in 0..6 {
+                assert!((again[i][j] - d[i][j]).abs() < 1e-9 * d[0][0], "{i} {j}: {} vs {}", again[i][j], d[i][j]);
+            }
+        }
+        assert!(elasticity(&Elastic::Anisotropic { stiffness: [1.0; 21] }).is_err(), "singular");
     }
 
     #[test]

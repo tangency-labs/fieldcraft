@@ -34,10 +34,56 @@ pub enum Elastic {
     /// `[ν12, ν13, ν23]` (ν_ij is the contraction in j under stress in i) and shear moduli
     /// `[G12, G13, G23]`.
     EngineeringConstants { young: [f64; 3], poisson: [f64; 3], shear: [f64; 3] },
+    /// Any linear elastic material, by its 21 stiffnesses σ_ij = C_ijkl ε_kl in the global axes: the upper triangle
+    /// column by column, the components in the order 11, 22, 33, 12, 13, 23 ([`Elastic::matrix_of`],
+    /// [`STIFFNESS_LABELS`]).
+    Anisotropic { stiffness: [f64; 21] },
 }
 
+/// The components C_ijkl of an anisotropic stiffness, in order.
+pub const STIFFNESS_LABELS: [&str; 21] = [
+    "1111", "1122", "2222", "1133", "2233", "3333", "1112", "2212", "3312", "1212", "1113", "2213", "3313", "1213", "1313", "1123", "2223", "3323",
+    "1223", "1323", "2323",
+];
+
+/// A stiffness, of its components scaled by its diagonal, whose Cholesky pivot falls below this is not positive
+/// definite, or as good as singular.
+const SINGULAR_STIFFNESS: f64 = 1e-12; // unit-factors: relative to the diagonal
+
+/// The share of its largest stiffness below which a coupling is none (what is left of turning a tensor).
+const NO_COUPLING: f64 = 1e-9; // unit-factors: relative to the largest stiffness
+
 impl Elastic {
+    /// The name of the behaviour, for messages.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Elastic::Isotropic { .. } => "isotropic",
+            Elastic::EngineeringConstants { .. } => "orthotropic",
+            Elastic::Anisotropic { .. } => "anisotropic",
+        }
+    }
+
+    /// The symmetric 6 × 6 matrix of an anisotropic material's 21 stiffnesses, in the order xx, yy, zz, xy, xz, yz and
+    /// for engineering shear strains.
+    pub fn matrix_of(stiffness: &[f64; 21]) -> [[f64; 6]; 6] {
+        std::array::from_fn(|i| {
+            std::array::from_fn(|j| {
+                let (row, column) = if i <= j { (i, j) } else { (j, i) };
+                stiffness.get(column * (column + 1) / 2 + row).copied().unwrap_or(0.0)
+            })
+        })
+    }
+
+    /// Whether strain in the XY plane, and through it, gives no shear stress out of it: what a 2D section needs.
+    pub fn is_symmetric_about_xy(&self) -> bool {
+        let Elastic::Anisotropic { stiffness } = self else { return true };
+        let c = Self::matrix_of(stiffness);
+        // Each coupling is measured against its own row and column, so a soft direction's coupling is not hidden by a stiff one.
+        (0..4).all(|i| (4..6).all(|j| c[i][j].abs() <= NO_COUPLING * (c[i][i] * c[j][j]).sqrt()))
+    }
+
     /// Check the constants describe a stable material (positive-definite stiffness).
+    #[allow(clippy::needless_range_loop)]
     pub fn validate(&self) -> Result<()> {
         match *self {
             Elastic::Isotropic { young, poisson } => {
@@ -69,6 +115,32 @@ impl Elastic {
                 let det = 1.0 - n12 * n21 - n23 * n32 - n31 * n13 - 2.0 * n21 * n32 * n13;
                 if !(det > 0.0) {
                     return Err(Error::Invalid("the Poisson's ratios make the material unstable (stiffness not positive definite)".into()));
+                }
+            }
+            Elastic::Anisotropic { ref stiffness } => {
+                for (label, v) in STIFFNESS_LABELS.iter().zip(stiffness) {
+                    finite(&format!("C{label}"), *v)?;
+                }
+                let c = Self::matrix_of(stiffness);
+                let mut scale = [0.0; 6];
+                for (k, (s, label)) in scale.iter_mut().zip(["1111", "2222", "3333", "1212", "1313", "2323"]).enumerate() {
+                    *s = positive(&format!("C{label}"), c[k][k])?.sqrt();
+                }
+                // Cholesky of the matrix with a unit diagonal.
+                let mut l = [[0.0f64; 6]; 6];
+                for i in 0..6 {
+                    for j in 0..=i {
+                        let left = c[i][j] / scale[i] / scale[j] - (0..j).map(|k| l[i][k] * l[j][k]).sum::<f64>();
+                        if i != j {
+                            l[i][j] = left / l[j][j];
+                        } else if left > SINGULAR_STIFFNESS {
+                            l[i][i] = left.sqrt();
+                        } else {
+                            return Err(Error::Invalid(
+                                "the stiffnesses do not make a stable material (their matrix is not positive definite): check their order, 1111, 1122, 2222, 1133, 2233, 3333, 1112, …".into(),
+                            ));
+                        }
+                    }
                 }
             }
         }
@@ -1262,6 +1334,40 @@ mod tests {
         assert!(ortho([0.3, f64::NAN, 0.4]).validate().is_err());
         let zero_shear = Elastic::EngineeringConstants { young: [1.0; 3], poisson: [0.0; 3], shear: [1.0, 0.0, 1.0] };
         assert!(zero_shear.validate().unwrap_err().to_string().contains("G13"));
+    }
+
+    #[test]
+    #[allow(clippy::needless_range_loop)]
+    fn anisotropic_stiffness_is_symmetric_and_stable() {
+        // Silicon in its cube axes.
+        let mut c = [0.0; 21];
+        for (k, v) in [(0, 165.7), (1, 63.9), (2, 165.7), (3, 63.9), (4, 63.9), (5, 165.7), (9, 79.6), (14, 79.6), (20, 79.6)] {
+            c[k] = v;
+        }
+        let of = |change: &[(usize, f64)]| {
+            let mut c = c;
+            for &(k, v) in change {
+                c[k] = v;
+            }
+            Elastic::Anisotropic { stiffness: c }
+        };
+        of(&[]).validate().unwrap();
+        let read: Elastic = serde_json::from_str(&serde_json::to_string(&of(&[])).unwrap()).unwrap();
+        assert_eq!(read, of(&[]));
+        let labelled: [f64; 21] = std::array::from_fn(|k| k as f64);
+        let m = Elastic::matrix_of(&labelled);
+        for i in 0..6 {
+            for j in 0..6 {
+                assert_eq!(m[i][j], m[j][i]);
+                let pair = ["11", "22", "33", "12", "13", "23"];
+                assert_eq!(STIFFNESS_LABELS[m[i][j] as usize], format!("{}{}", pair[i.min(j)], pair[i.max(j)]));
+            }
+        }
+        // C1112 couples within the plane, C1113 out of it.
+        assert!(of(&[(6, 5.0)]).is_symmetric_about_xy() && !of(&[(10, 5.0)]).is_symmetric_about_xy());
+        for bad in [&[(9, 0.0)][..], &[(1, 170.0)], &[(6, f64::NAN)], &[(1, -100.0), (3, -100.0), (4, -100.0)], &[(0, 1e300), (2, -1e300)]] {
+            assert!(of(bad).validate().is_err(), "{bad:?}");
+        }
     }
 
     fn steel() -> Material {

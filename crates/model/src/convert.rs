@@ -41,6 +41,7 @@ impl Quantities for Material {
         } = self;
         match elastic {
             Some(Elastic::Isotropic { young, poisson: _ }) => f(Q::Pressure, young),
+            Some(Elastic::Anisotropic { stiffness }) => each(stiffness, Q::Pressure, f),
             Some(Elastic::EngineeringConstants { young, poisson: _, shear }) => {
                 each(young, Q::Pressure, f);
                 each(shear, Q::Pressure, f);
