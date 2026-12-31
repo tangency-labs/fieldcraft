@@ -15,7 +15,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const IMPORT: CommandSpec = CommandSpec {
     id: "results.import.vtu",
     label: "Import VTU Results",
-    params: r#"{"path":"solution.vtu" | "solution.pvtu" | "series.pvd","unit"?:"m"} — replace the imported results with a visualization grid or time series. VTU carries no units. Set the length unit of coordinates and displacement vectors (default: meters). The editable model and its solved steps are kept. Saving the project embeds the imported frames by default."#,
+    params: r#"{"path":"solution.vtu" | "solution.pvtu" | "series.pvd","unit"?:"m"} — replace the imported results with a visualization grid or time series. `unit` is the length unit of coordinates and displacement vectors. Left out, it is the one the file states: results.export.vtu writes it, the VTU format has no place for it, and a file without one is read in meters. The reply's `unit` is the one used. The times of a series are in seconds, or in the unit such a file states. The editable model and its solved steps are kept. Saving the project embeds the imported frames by default."#,
     form: Some(super::forms::IMPORT_VTU),
     kind: CommandKind::Session,
     requires: &[],
@@ -38,7 +38,7 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(unit) = &unit {
         Quantity::Length.to_si(0.0, unit).map_err(|e| EngineError::invalid("unit", e.to_string()))?;
     }
-    let unit = unit.as_ref().filter(|u| u.symbol() != "m");
+    let unit = unit.as_ref();
     let path = super::file_param(s, p, "path", Access::Read)?;
     let source = Path::new(&path);
     let mut remaining_input = MAX_BYTES;
@@ -102,6 +102,13 @@ fn read_grid(
         source
     };
     let bytes = read_bytes(source, MAX_FRAME_BYTES, remaining_input)?;
+    // A file of our own says its length unit; another is in meters unless told.
+    let stated = match unit {
+        None => fieldcraft_io::vtk::stated_unit(&bytes, "Points").filter(|u| Quantity::Length.to_si(0.0, u).is_ok()),
+        Some(_) => None,
+    };
+    let unit = unit.or(stated.as_ref()).filter(|u| u.symbol() != "m");
+    let time = fieldcraft_io::vtk::stated_unit(&bytes, "time").and_then(|u| Quantity::Time.to_si(time, &u).ok()).unwrap_or(time);
     Ok(fieldcraft_io::vtu::read_with_unit(&bytes, time, remaining_decoded, unit)?)
 }
 
@@ -253,6 +260,63 @@ mod tests {
         reopened.execute("file.open", &json!({"path":project})).unwrap();
         assert_eq!(displayed(&reopened), expected);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A result exported in any unit system comes back at its size without naming a unit; a unit given
+    /// is taken instead, and a file that states none is in meters.
+    #[test]
+    fn an_exported_result_is_read_back_in_its_own_unit() {
+        let dir = std::env::temp_dir().join(format!("fieldcraft-vtu-own-unit-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut s = Session::default();
+        s.run_script(&json!([
+            {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 2, "xyz": [250, 0, 0]}},
+            {"command": "mesh.element.add", "params": {"label": 1, "kind": "rod2", "nodes": [1, 2]}},
+            {"command": "model.set.create", "params": {"name": "bar", "elements": [1]}},
+            {"command": "model.set.create", "params": {"name": "root", "nodes": [1]}},
+            {"command": "model.set.create", "params": {"name": "end", "nodes": [2]}},
+            {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 200000, "poisson": 0.3}}},
+            {"command": "model.section.create", "params": {"name": "Bar", "set": "bar", "material": "Steel", "kind": {"type": "rod", "area": 10}}},
+            {"command": "model.boundary_condition.create", "params": {"name": "hold", "type": "displacement", "target": {"set": "root"}, "values": [0, 0, 0, null, null, null]}},
+            {"command": "model.boundary_condition.create", "params": {"name": "line", "type": "displacement", "target": {"set": "end"}, "values": [null, 0, 0, null, null, null]}},
+            {"command": "model.load.create", "params": {"name": "pull", "type": "force", "target": {"set": "end"}, "vector": [4000, 0, 0]}},
+            {"command": "model.step.create", "params": {"name": "Pull", "procedure": {"type": "static"}, "boundary_conditions": ["hold", "line"], "loads": ["pull"]}},
+            {"command": "solve.static", "params": {"step": "Pull"}},
+        ]))
+        .unwrap();
+        // 4000 N over 10 mm²: 400 MPa, 0.5 mm in 250 mm.
+        for (system, unit) in [("mm-t-s-N-MPa", "mm"), ("in-lbf-s-psi", "in"), ("m-kg-s-N-Pa", "m")] {
+            s.execute("model.units", &json!({"system": system})).unwrap();
+            for name in ["own.vtu", "own.pvd"] {
+                let path = dir.join(name);
+                s.execute("results.export.vtu", &json!({"step": "Pull", "path": path})).unwrap();
+                let reply = s.execute(IMPORT.id, &json!({"path": path})).unwrap();
+                assert_eq!(reply["unit"], unit, "{system}, {name}: {reply}");
+                let frame = &s.external_results().unwrap().frames[0];
+                assert!((frame.grid.points[1][0] - 0.25).abs() < 1e-12, "{system}, {name}: {:?}", frame.grid.points);
+            }
+            let reply = s.execute(IMPORT.id, &json!({"path": dir.join("own.vtu"), "unit": "m"})).unwrap();
+            assert_eq!(reply["unit"], "m", "a unit given is taken: {reply}");
+        }
+        // The times of an exported series come back in seconds.
+        s.run_script(&json!([
+            {"command": "model.units", "params": {"system": "mm-kg-ms-kN-GPa"}},
+            {"command": "model.material.edit", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 200, "poisson": 0.3}, "density": 7.85e-6}},
+            {"command": "model.step.create", "params": {"name": "Hit", "procedure": {"type": "explicit_dynamic", "end_time": 0.02}, "boundary_conditions": ["hold", "line"], "loads": ["pull"]}},
+            {"command": "solve.explicit", "params": {"step": "Hit"}},
+            {"command": "results.export.vtu", "params": {"step": "Hit", "path": dir.join("hit.pvd")}},
+            {"command": "results.import.vtu", "params": {"path": dir.join("hit.pvd")}},
+        ]))
+        .unwrap();
+        let last = s.external_results().unwrap().frames.last().unwrap();
+        assert!((last.time - 2e-5).abs() < 1e-15 && (last.grid.points[1][0] - 0.25).abs() < 1e-12, "{}", last.time);
+        // Not a length, not a unit, not stated.
+        for head in ["<!-- units: Points MPa -->", "<!-- units: Points parsec -->", "<!-- units: displacement mm -->", ""] {
+            fs::write(dir.join("odd.vtu"), format!("{head}{}", grid(0.0))).unwrap();
+            assert_eq!(s.execute(IMPORT.id, &json!({"path": dir.join("odd.vtu")})).unwrap()["unit"], "m", "{head}");
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(unix)]
