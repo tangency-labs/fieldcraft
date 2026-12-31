@@ -1123,16 +1123,33 @@ impl FluidDomain {
     /// what enters, a source of heat, a way out for the heat. Each can be meant (a flow left to
     /// come to rest), so they are warnings, not errors.
     pub fn setup_warnings(&self) -> Vec<String> {
+        let mut out = self.flow_warnings();
+        out.extend(self.heat_warnings());
+        out
+    }
+
+    /// Whether a face lets fluid out: one with a pressure, or a velocity out of the box.
+    fn open(&self) -> bool {
+        BoxFace::ALL.into_iter().any(|face| match self.faces.get(face) {
+            FaceCondition::Velocity { velocity, .. } => {
+                velocity.get(face.axis()).copied().unwrap_or(0.0) * if face.is_max() { -1.0 } else { 1.0 } < 0.0
+            }
+            FaceCondition::Pressure { .. } => true,
+            _ => false,
+        })
+    }
+
+    /// [`Self::setup_warnings`] about the flow: anything to drive it, a way out for what enters.
+    pub fn flow_warnings(&self) -> Vec<String> {
         let mut out = Vec::new();
         let moves = |v: &[f64; 3]| v.iter().any(|c| *c != 0.0);
-        let (mut enters, mut leaves, mut driven) = (Vec::new(), false, false);
+        let (mut enters, mut driven) = (Vec::new(), false);
         let mut pressures: Vec<f64> = Vec::new();
         for face in BoxFace::ALL {
             match self.faces.get(face) {
                 FaceCondition::Velocity { velocity, .. } => {
                     let into = velocity.get(face.axis()).copied().unwrap_or(0.0) * if face.is_max() { -1.0 } else { 1.0 };
                     driven |= moves(velocity);
-                    leaves |= into < 0.0;
                     if into > 0.0 {
                         enters.push(face.name());
                     }
@@ -1157,37 +1174,77 @@ impl FluidDomain {
                     .into(),
             );
         }
-        let open = leaves || !pressures.is_empty();
-        if !enters.is_empty() && !open && self.free_surface.is_none() {
+        if !enters.is_empty() && !self.open() && self.free_surface.is_none() {
             out.push(format!(
                 "fluid enters through {} and can't leave: give another face a pressure, or a velocity out of the box",
                 enters.join(", ")
             ));
         }
-        let Some(t) = heat else { return out };
-        let mut power: f64 = t.solids.iter().map(|s| s.power).filter(|p| *p > 0.0).sum();
-        // An inlet or other velocity face holds the initial temperature.
-        let mut held = BoxFace::ALL.into_iter().any(|f| matches!(self.faces.get(f), FaceCondition::Velocity { .. }));
-        for c in self.heat_conditions() {
-            match *c {
-                ThermalCondition::Adiabatic {} => {}
-                ThermalCondition::Temperature { .. } => held = true,
-                ThermalCondition::Flux { value } => {
-                    held |= value < 0.0;
-                    power += value.max(0.0);
+        out
+    }
+
+    /// The box faces with a heat flux that the fluid passes: the solver takes none there.
+    pub fn misplaced_fluxes(&self) -> impl Iterator<Item = BoxFace> + '_ {
+        let through =
+            |f: BoxFace| matches!(self.faces.get(f), FaceCondition::Velocity { .. } | FaceCondition::Pressure { .. } | FaceCondition::Periodic {});
+        let flux = move |f: BoxFace| self.thermal.as_ref().is_some_and(|t| matches!(t.faces.get(f), ThermalCondition::Flux { .. }));
+        BoxFace::ALL.into_iter().filter(move |&f| through(f) && flux(f))
+    }
+
+    /// [`Self::setup_warnings`] about the heat of a domain with heat: a source of it, a way out for it, and
+    /// a heat flux on a face the solver takes none on.
+    pub fn heat_warnings(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let Some(t) = self.thermal.as_ref() else { return out };
+        for face in self.misplaced_fluxes() {
+            out.push(format!("box face {}: a heat flux goes on a wall, not on an inlet, outlet or periodic face", face.name()));
+        }
+        // The least heat put in less the most taken out, and whether more may go in than that counts: some areas and shares
+        // only the solver knows.
+        let (mut least, mut more) = (0.0, false);
+        // Each symmetry plane that cuts a solid leaves half of it, and of its power, in the box; one it does not reach, all.
+        let kept = 0.5_f64.powi(i32::try_from(self.symmetry_planes().count()).unwrap_or(i32::MAX));
+        for solid in &t.solids {
+            least += if solid.power > 0.0 { solid.power * kept } else { solid.power };
+        }
+        // An obstacle that conducts no heat may cover any part of a wall, whose flux does not go in there.
+        let covered = self.obstacles.iter().any(|o| !t.solids.iter().any(|s| s.body == *o));
+        for face in BoxFace::ALL {
+            // (a periodic face holds none of its own)
+            if let ThermalCondition::Flux { value } = *t.faces.get(face)
+                && !matches!(self.faces.get(face), FaceCondition::Periodic {})
+            {
+                let side = |k: usize| self.max.get(k).zip(self.min.get(k)).map_or(0.0, |(hi, lo)| hi - lo);
+                if covered && value > 0.0 {
+                    more = true;
+                } else {
+                    least += value * side((face.axis() + 1) % 3) * side((face.axis() + 2) % 3);
                 }
             }
         }
-        // Radiation reaches its surroundings; a solid that takes heat in is a way out too.
-        held |= t.solids.iter().any(|s| s.radiation.is_some() || s.power < 0.0);
+        // A body's face has an area only the solver knows.
+        for surface in &t.surfaces {
+            if let ThermalCondition::Flux { value } = surface.condition {
+                more |= value > 0.0;
+                least = if value < 0.0 { f64::NEG_INFINITY } else { least };
+            }
+        }
+        // An inlet or other velocity face holds the initial temperature.
+        let mut held = BoxFace::ALL.into_iter().any(|f| matches!(self.faces.get(f), FaceCondition::Velocity { .. }));
+        held |= self.heat_conditions().any(|c| matches!(c, ThermalCondition::Temperature { .. }));
+        // Radiation reaches its surroundings.
+        held |= t.solids.iter().any(|s| s.radiation.is_some());
         if !self.temperature_changes() {
             out.push(
                 "nothing heats or cools the model: no power, heat flux or temperature other than the initial one, so its temperature stays the same"
                     .into(),
             );
         }
-        if power > 0.0 && !held && !open {
-            out.push("heat goes in and can't get out (no open face, held temperature or radiation), so the temperature rises without end".into());
+        let gains = least > 0.0 || more && least >= 0.0;
+        if gains && !held && !self.open() {
+            out.push(
+                "more heat goes in than is taken out (no open face, held temperature or radiation), so the temperature rises without end".into(),
+            );
         }
         out
     }
@@ -1576,17 +1633,27 @@ impl Model {
 
     /// Set (or, with `None`, clear) the temperature limit of one of a domain's conducting solids.
     pub fn set_component_limit(&mut self, name: &str, body: &str, limit: Option<f64>) -> Result<()> {
+        self.change_solid(name, body, "temperature to limit", |solid| solid.limit = limit)
+    }
+
+    /// Set the heat one of a domain's conducting solids generates (W; negative draws heat out).
+    pub fn set_component_power(&mut self, name: &str, body: &str, power: f64) -> Result<()> {
+        self.change_solid(name, body, "power to set", |solid| solid.power = power)
+    }
+
+    /// Change one of a domain's conducting solids; `what` is what a body that is not one lacks.
+    fn change_solid(&mut self, name: &str, body: &str, what: &str, change: impl FnOnce(&mut ConductingSolid)) -> Result<()> {
         let mut d = self.fluid_domains.get(name).cloned().ok_or_else(|| Error::NotFound(format!("fluid domain `{name}`")))?;
         let solid = d.thermal.as_mut().and_then(|t| t.solids.iter_mut().find(|c| c.body == body)).ok_or_else(|| {
             context(
                 "fluid domain",
                 name,
                 Error::Invalid(format!(
-                    "`{body}` is not a conducting solid of the domain, so it has no temperature to limit (list it in the thermal settings' `solids`)"
+                    "`{body}` is not a conducting solid of the domain, so it has no {what} (list it in the thermal settings' `solids`)"
                 )),
             )
         })?;
-        solid.limit = limit;
+        change(solid);
         self.replace_fluid_domain(name, d)
     }
 
@@ -1874,6 +1941,13 @@ mod tests {
         assert!(e.contains("`Nope` is not a conducting solid"), "{e}");
         assert!(m.set_component_limit("Flow", "Sink", Some(-1.0)).is_err());
         assert!(m.set_component_limit("Nope", "Sink", Some(358.15)).is_err());
+        m.set_component_power("Flow", "Sink", 12.5).unwrap();
+        let power = |m: &Model| m.fluid_domain("Flow").and_then(|d| d.solids().find(|c| c.body == "Sink")).map(|c| c.power);
+        assert_eq!(power(&m), Some(12.5));
+        assert!(m.set_component_power("Flow", "Sink", f64::NAN).is_err());
+        let e = m.set_component_power("Flow", "Nope", 1.0).unwrap_err().to_string();
+        assert!(e.contains("`Nope` is not a conducting solid of the domain, so it has no power to set"), "{e}");
+        assert_eq!(power(&m), Some(12.5));
     }
 
     #[test]
@@ -2523,8 +2597,52 @@ mod tests {
         };
         says(&hot(faces(velocity(1.0), outlet), 5.0), &[]);
         says(&hot(faces(velocity(1.0), outlet), 0.0), &["nothing heats or cools"]);
+        // The solver refuses a flux where the fluid passes, whatever it is.
+        for value in [0.0, 100.0] {
+            let mut through = hot(faces(velocity(1.0), outlet), 5.0);
+            if let Some(t) = &mut through.thermal {
+                (t.faces.x_min, t.faces.x_max) = (ThermalCondition::Flux { value }, ThermalCondition::Flux { value });
+            }
+            says(&through, &["box face x_min: a heat flux goes on a wall", "box face x_max"]);
+        }
         let mut closed = hot(faces(still, still), 5.0);
-        says(&closed, &["heat goes in and can't get out"]);
+        says(&closed, &["more heat goes in than is taken out"]);
+        // A constant sink takes out what it takes, and no more.
+        for (sink, kept) in [(-1.0, true), (-5.0, false), (-6.0, false)] {
+            let mut cooled = closed.clone();
+            if let Some(t) = &mut cooled.thermal {
+                t.solids.push(ConductingSolid { body: "Plate".into(), ..solid(sink) });
+            }
+            says(&cooled, if kept { &["more heat goes in than is taken out"] } else { &[] });
+        }
+        // Half of a solid on a symmetry plane gives half its power: 2.5 W at the least.
+        let mut half = closed.clone();
+        half.faces.y_min = FaceCondition::Symmetry {};
+        says(&half, &["more heat goes in than is taken out"]);
+        if let Some(t) = &mut half.thermal {
+            t.faces.y_max = ThermalCondition::Flux { value: -1e-3 };
+        }
+        says(&half, &["more heat goes in than is taken out"]);
+        if let Some(t) = &mut half.thermal {
+            t.faces.y_max = ThermalCondition::Flux { value: -1e3 };
+        }
+        says(&half, &[]);
+        // A periodic face's flux takes none of the solid's heat out.
+        let mut round = closed.clone();
+        (round.faces.z_min, round.faces.z_max) = (FaceCondition::Periodic {}, FaceCondition::Periodic {});
+        if let Some(t) = &mut round.thermal {
+            t.faces.z_min = ThermalCondition::Flux { value: -1e3 };
+        }
+        assert!(round.heat_warnings().iter().any(|w| w.contains("more heat goes in than is taken out")), "{:?}", round.heat_warnings());
+        // An obstacle may cover the wall the heat goes in through, so it may be less than what the other takes out.
+        let mut walls = closed.clone();
+        if let Some(t) = &mut walls.thermal {
+            t.solids.clear();
+            (t.faces.y_min, t.faces.y_max) = (ThermalCondition::Flux { value: 10.0 }, ThermalCondition::Flux { value: -6.0 });
+        }
+        says(&walls, &["more heat goes in than is taken out"]);
+        walls.obstacles.push("Post".into());
+        says(&walls, &[]);
         if let Some(t) = &mut closed.thermal {
             t.faces.x_max = ThermalCondition::Temperature { value: t.initial_temperature };
         }
