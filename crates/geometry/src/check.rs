@@ -220,7 +220,9 @@ struct Tri {
 
 /// Pairs of nearly parallel faces closer than the gap but farther apart than `touch` (faces
 /// within it are the same surface tessellated twice, such as the shared face of two cells),
-/// measured from points on each triangle to their perpendicular foot on the other face.
+/// measured from points on each triangle to their perpendicular foot on the other face. Both faces
+/// of a pair are sampled: the points of a large one can all miss a small one over it, whose own
+/// points find the gap (#2028).
 fn near_faces(bodies: &[&Shape], tris: &[Tri], adjacent: &BTreeSet<(usize, u32, u32)>, touch: f64, o: &CheckOptions) -> Result<Vec<Finding>> {
     let gap = o.gap * o.size;
     if gap <= touch || tris.is_empty() {
@@ -250,7 +252,7 @@ fn near_faces(bodies: &[&Shape], tris: &[Tri], adjacent: &BTreeSet<(usize, u32, 
         }
     }
     let parallel = o.parallel_angle.cos();
-    // Per face pair (the lower first): the smallest distance and where.
+    // Per face pair (the lower first): the smallest distance and where, on the lower face.
     let mut pairs: BTreeMap<((usize, u32), (usize, u32)), (f64, [f64; 3])> = BTreeMap::new();
     for a in tris {
         let [p, q, r] = a.corners;
@@ -263,7 +265,8 @@ fn near_faces(bodies: &[&Shape], tris: &[Tri], adjacent: &BTreeSet<(usize, u32, 
                     for z in lo[2]..=hi[2] {
                         for &j in grid.get(&[x, y, z]).into_iter().flatten() {
                             let Some(b) = tris.get(j) else { continue };
-                            if !seen.insert(j) || (a.body, a.face) >= (b.body, b.face) {
+                            let (from, to) = ((a.body, a.face), (b.body, b.face));
+                            if !seen.insert(j) || from == to {
                                 continue;
                             }
                             if a.body == b.body && adjacent.contains(&(a.body, a.face.min(b.face), a.face.max(b.face))) {
@@ -278,9 +281,10 @@ fn near_faces(bodies: &[&Shape], tris: &[Tri], adjacent: &BTreeSet<(usize, u32, 
                             if d <= touch || d >= gap || dot(sub(s, foot), b.normal).abs() < 0.999 * d {
                                 continue;
                             }
-                            let slot = pairs.entry(((a.body, a.face), (b.body, b.face))).or_insert((d, s));
+                            let (pair, at) = if from < to { ((from, to), s) } else { ((to, from), foot) };
+                            let slot = pairs.entry(pair).or_insert((d, at));
                             if d < slot.0 {
-                                *slot = (d, s);
+                                *slot = (d, at);
                             }
                         }
                     }
@@ -419,5 +423,26 @@ mod tests {
         assert!((near[0].value - 0.1).abs() < 1e-9 && (near[0].at[2] - 10.0).abs() < 1e-9, "{:?}", near[0]);
         let c = crate::block([0.0, 0.0, 10.0], [10.0, 10.0, 20.0]).unwrap();
         assert!(check(&[&a, &c], &CheckOptions::new(2.0)).unwrap().is_empty());
+    }
+
+    /// A small block 0.1 above a large one is over none of the points the large face is sampled
+    /// at; whichever comes first, the pair is found once, the point on the first body (#2028).
+    #[test]
+    fn a_small_face_over_a_large_one_is_found_in_either_order() {
+        let large = crate::block([0.0; 3], [10.0; 3]).unwrap();
+        let small = |z: f64| crate::block([0.1, 0.1, z], [0.35, 0.35, z + 2.0]).unwrap();
+        let o = CheckOptions::new(0.4);
+        let over = small(10.1);
+        for (bodies, z) in [([&large, &over], 10.0), ([&over, &large], 10.1)] {
+            let f = check(&bodies, &o).unwrap();
+            assert_eq!(f.iter().map(|f| f.kind).collect::<Vec<_>>(), [Kind::NearFaces], "{f:?}");
+            assert!((f[0].value - 0.1).abs() < 1e-9 && (f[0].limit - 0.12).abs() < 1e-12, "{:?}", f[0]);
+            assert!((f[0].at[2] - z).abs() < 1e-9, "on the first body's face: {:?}", f[0]);
+        }
+        // Touching it, or farther than the limit, is no finding.
+        for z in [10.0, 10.13] {
+            let other = small(z);
+            assert!(check(&[&large, &other], &o).unwrap().is_empty() && check(&[&other, &large], &o).unwrap().is_empty(), "{z}");
+        }
     }
 }
