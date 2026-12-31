@@ -17,7 +17,7 @@ const CPU_BYTES_PER_CELL: f64 = 3e3;
 pub const FLUID_REGION_BOUNDARY: CommandSpec = CommandSpec {
     id: "model.fluid_region.boundary",
     label: "Region Boundary",
-    params: r#"{"region": "Wake", "faces": [{"body": "Wake", "face": "left"}], "condition": {"type": "inflow", "velocity": [u, v, w], "gust": 0.05 (optional)} | {"type": "outflow", "pressure": 0} | {"type": "wall"} | {"type": "moving_wall", "velocity": [u, v, w]} | {"type": "rotating_wall", "spin": [x, y, z], "about": [x, y, z]}} — gives those faces the condition; they leave the rows that named them (a row left empty is dropped)"#,
+    params: r#"{"region": "Wake", "faces": [{"body": "Wake", "face": "left"}], "condition": {"type": "inflow", "velocity": [u, v, w], "gust": 0.05 (optional)} | {"type": "outflow", "pressure": 0} | {"type": "wall"} | {"type": "moving_wall", "velocity": [u, v, w]} | {"type": "rotating_wall", "spin": [x, y, z], "about": [x, y, z]} | {"type": "slip"} (a frictionless wall or a plane of symmetry)} — gives those faces the condition; they leave the rows that named them (a row left empty is dropped)"#,
     form: Some(super::forms::FLUID_REGION_BOUNDARY),
     kind: CommandKind::Model,
     requires: &[Requirement::FluidRegion],

@@ -31,6 +31,9 @@ pub enum Condition {
     /// No slip on a wall in rigid motion: at a point x it moves at velocity + spin × (x − about)
     /// (all zero for a fixed wall; a velocity for a sliding lid; a spin for a rotating cylinder).
     Wall { velocity: [f64; 3], spin: [f64; 3], about: [f64; 3] },
+    /// A frictionless wall at rest, or a plane of symmetry: nothing flows through it and it exerts no tangential
+    /// traction. Its faces carry their cell's velocity without its part normal to the face.
+    Slip,
     /// The velocity `velocity(x)` at a face centre, through its start-up when it has one ([`Start`]; none: steady
     /// from t = 0); the density is extrapolated from the cell.
     Inflow { velocity: Box<dyn Fn([f64; 3]) -> [f64; 3] + Send + Sync>, start: Option<Start> },
@@ -52,7 +55,7 @@ impl Condition {
     }
 
     /// The velocity a face of this condition imposes at time `t`: a wall's, or the inflow's at the face centre.
-    /// None where the velocity is not given (an outflow, a port).
+    /// None where the velocity is not given (a slip wall, an outflow, a port).
     pub fn velocity(&self, centre: [f64; 3], t: f64) -> Option<[f64; 3]> {
         match self {
             Condition::Wall { velocity, spin, about } => Some(add(*velocity, cross(*spin, sub(centre, *about)))),
@@ -66,8 +69,22 @@ impl Condition {
                     }
                 })
             }
-            Condition::Outflow { .. } | Condition::Port => None,
+            Condition::Slip | Condition::Outflow { .. } | Condition::Port => None,
         }
+    }
+
+    /// The velocity whose normal part gives a face's prescribed mass flux at time `t`: the imposed one, and zero on a slip
+    /// wall. None where the flux is not prescribed.
+    pub fn flux_velocity(&self, centre: [f64; 3], t: f64) -> Option<[f64; 3]> {
+        match self {
+            Condition::Slip => Some([0.0; 3]),
+            c => c.velocity(centre, t),
+        }
+    }
+
+    /// Whether the fluid has a viscous stress at a face of this condition (a wall, slip or not, and an inflow).
+    pub fn carries_stress(&self) -> bool {
+        self.prescribes_flux()
     }
 
     /// An inflow's profile value at a face centre and its start-up; None for the other conditions.
@@ -86,9 +103,9 @@ impl Condition {
         }
     }
 
-    /// Whether the face's mass flux is prescribed by its velocity (a wall, an inflow) rather than computed.
+    /// Whether the face's mass flux is prescribed by its velocity (a wall, slip or not, an inflow) rather than computed.
     pub fn prescribes_flux(&self) -> bool {
-        matches!(self, Condition::Wall { .. } | Condition::Inflow { .. })
+        matches!(self, Condition::Wall { .. } | Condition::Slip | Condition::Inflow { .. })
     }
 }
 
@@ -176,14 +193,22 @@ impl Boundaries {
         self.conditions.iter().map(|c| c.as_ref().and_then(Condition::pressure).is_some()).collect()
     }
 
-    /// Per patch: whether a face of it carries a velocity value for the gradients (Wall, Inflow, Port).
+    /// Per patch: whether a face of it carries a velocity value for the gradients (Wall, Slip, Inflow, Port).
     pub fn velocity_given(&self) -> Vec<bool> {
-        self.conditions.iter().map(|c| matches!(c, Some(Condition::Wall { .. } | Condition::Inflow { .. } | Condition::Port))).collect()
+        self.conditions
+            .iter()
+            .map(|c| matches!(c, Some(Condition::Wall { .. } | Condition::Slip | Condition::Inflow { .. } | Condition::Port)))
+            .collect()
     }
 
-    /// Per patch: whether it is a wall (`Condition::Wall`).
+    /// Per patch: whether it is a wall, slip or not (`Condition::Wall`, `Condition::Slip`).
     pub fn walls(&self) -> Vec<bool> {
-        self.conditions.iter().map(|c| matches!(c, Some(Condition::Wall { .. }))).collect()
+        self.conditions.iter().map(|c| matches!(c, Some(Condition::Wall { .. } | Condition::Slip))).collect()
+    }
+
+    /// Per patch: whether it is a slip wall (`Condition::Slip`).
+    pub fn slips(&self) -> Vec<bool> {
+        self.conditions.iter().map(|c| matches!(c, Some(Condition::Slip))).collect()
     }
 
     /// The patches with a Port condition, ascending.

@@ -180,6 +180,18 @@ fn a_port_is_not_supported_yet() {
     }
 }
 
+/// A slip wall is refused with "not supported yet", by name, before any device is opened.
+#[test]
+fn a_slip_wall_is_not_supported_yet() {
+    let mesh = box_mesh(ElementKind::Hex8, [1.0; 3], [4, 4, 4], Wrap { x: true, y: false, z: true }, 0.0);
+    let boundaries = Boundaries::new(&mesh, vec![(Y0, Condition::wall([0.0; 3])), (Y1, Condition::Slip)]).expect("boundaries");
+    let result = GpuZone::new(&mesh, &boundaries, fluid(2.0, 0.02), 1e-3, &|_| (1.0, [0.0; 3]), &Limits::default(), Policy::Auto, Options::default());
+    match result {
+        Err(error) => assert!(error.to_string().starts_with("not supported yet: a slip wall on patch"), "slip: {error}"),
+        Ok(_) => panic!("slip: the zone was built"),
+    }
+}
+
 /// Started inflows of different start-up times are refused with "not supported yet": one clock serves a zone.
 #[test]
 fn inflows_of_different_start_up_times_are_refused() {
