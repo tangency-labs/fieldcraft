@@ -69,6 +69,7 @@ pub(crate) mod relax;
 mod render;
 pub mod replace;
 pub(crate) mod results;
+mod section_measure;
 pub(crate) mod seeds;
 mod shell;
 pub(crate) mod sizes;
@@ -123,6 +124,7 @@ pub static ALL: &[CommandSpec] = &[
     view::ISOLATE,
     view::SHOW_ALL,
     view::SECTION,
+    section_measure::MEASURE,
     view::STYLE,
     view::WIREFRAME,
     views::SAVE,

@@ -3735,6 +3735,20 @@ pub const VIEW_SECTION: &[Field] = &[
     vector("normal", "Normal", D::None, &["X", "Y", "Z"]).help("The direction of the side taken away."),
     flag("off", "Off").help("Draw the model whole again."),
 ];
+const MEASURE_BODY: Field = text("", "Body").help("A body by name.").req();
+pub const SECTION_MEASURE: &[Field] = &[
+    choice("of", "Measure", &[("mesh", "The mesh"), ("geometry", "The design's bodies")])
+        .help("What is measured where the section cuts it: the undeformed mesh, or the open design.")
+        .hint("the mesh, if there is one"),
+    list("bodies", "Bodies", &MEASURE_BODY, 256)
+        .help("The bodies measured, by name: design bodies, or mesh bodies (from mesh.block and the mesh commands) when there is no design.")
+        .hint("every body shown"),
+    xyz("at", "At", D::Length).help("A point: only the region it is in is measured.").hint("every region"),
+    above_zero("tolerance", "Tolerance", D::Length)
+        .help("How far a design body's triangles may lie from its curved faces: smaller is closer and slower.")
+        .hint("a thousandth of the body's size"),
+    flag("contours", "Contours").help("Give the points of each loop in order too."),
+];
 pub const VIEW_STYLE: &[Field] =
     &[choice("style", "Style", &[("shaded_edges", "Shaded with edges"), ("shaded", "Shaded"), ("wireframe", "Wireframe")])
         .help("How pictures draw the model.")
@@ -5097,6 +5111,7 @@ mod tests {
         "no saved view",
         "cannot be subtracted",
         "no render",
+        "there is no section to measure",
     ];
 
     /// Fill top-level required names (a fresh one) and references (the first existing item).
