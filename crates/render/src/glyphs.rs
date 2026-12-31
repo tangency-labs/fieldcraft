@@ -51,6 +51,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use fieldcraft_model::{BoundaryCondition, ContactSurfaces, ElementFace, Load, Model, Procedure, ResolvedSet, Target};
 
 use crate::display::{centre, polygon_normal};
+use crate::section::{Plane, clip_segment};
 use crate::{Aabb3, DisplayMesh, Rgb, Scene, SceneFill, SceneLabel, SceneLine, ScenePoint, SceneTri, Vec3};
 
 /// The symbol unit drawn when the caller gives none: a fraction of the model's bounding box
@@ -180,6 +181,9 @@ pub struct GlyphView<'a> {
     pub extent: Aabb3,
     /// The definition selected in the browser.
     pub highlight: Option<(Definition, &'a str)>,
+    /// The section the model is cut by: the symbols of what it takes away are left out, but for
+    /// the highlighted definition's and the marks that stand for the whole model.
+    pub section: Option<Plane>,
 }
 
 /// What [`Glyphs::draw`] drew.
@@ -245,6 +249,15 @@ struct Face {
     corners: [u32; 4],
     count: usize,
     outward: Vec3,
+}
+
+impl Face {
+    /// The mean of its corners at `pos`, `None` when one of them is not drawn.
+    fn centre(&self, pos: &impl Fn(u32) -> Option<Vec3>) -> Option<Vec3> {
+        let corners = self.corners.get(..self.count).filter(|c| !c.is_empty())?;
+        let sum = corners.iter().try_fold(Vec3::ZERO, |sum, &n| Some(sum + pos(n)?))?;
+        Some(sum * (1.0 / self.count as f64))
+    }
 }
 
 /// A place a node symbol may go: its anchor, where it is on the undeformed model (for
@@ -929,6 +942,11 @@ impl Glyphs {
         let mut drawn = 0usize;
         // Whether an owner is the highlighted definition.
         let selected = |owner: usize| view.highlight.is_some_and(|(def, name)| self.owners.get(owner).is_some_and(|(d, n)| *d == def && n == name));
+        // What lies on the plane is kept, whichever way its coordinates were rounded: to half the
+        // digits of the model's size.
+        let on_plane = if extent.is_empty() { 0.0 } else { f64::EPSILON.sqrt() * extent.diagonal() };
+        let section = view.section.map(|s| Plane { origin: s.origin + s.normal * on_plane, ..s });
+        let gone = |p: Vec3| section.is_some_and(|s| s.away(p));
         for g in &self.groups {
             if !view.show.allows(g.shape == Shape::Surface) {
                 continue;
@@ -942,8 +960,10 @@ impl Glyphs {
             d.style(color, selected(g.owner), colors.highlight);
             let room = MAX_SYMBOLS.saturating_sub(drawn).min(MAX_PER_DEFINITION);
             let cell = g.cell * u;
+            let whole = section.is_none() || selected(g.owner);
             let kept = if g.faces.is_empty() {
-                let spots = thin(g.nodes.iter().map(|s| (*s, s.p)), cell, room);
+                let stays = |s: &&Spot| whole || at(s.at).is_some_and(|p| !gone(p));
+                let spots = thin(g.nodes.iter().filter(stays).map(|s| (*s, s.p)), cell, room);
                 d.on_top = g.on_top;
                 for s in &spots {
                     let Some(p) = at(s.at) else { continue };
@@ -952,7 +972,8 @@ impl Glyphs {
                 d.on_top = false;
                 spots.len()
             } else {
-                let faces = thin(g.faces.iter().copied(), cell, room);
+                let stays = |f: &&(Face, Vec3)| whole || f.0.centre(&pos).is_some_and(|c| !gone(c));
+                let faces = thin(g.faces.iter().filter(stays).copied(), cell, room);
                 for f in &faces {
                     d.face_symbol(g.shape, f, &pos, u);
                 }
@@ -969,13 +990,21 @@ impl Glyphs {
             if !view.show.allows(m.interaction()) || drawn >= MAX_SYMBOLS {
                 continue;
             }
+            let picked = selected(*owner);
+            let hidden = match m {
+                Mark::Source { at, .. } => gone(*at),
+                Mark::ReferencePoint { at: a, .. } => at(*a).is_some_and(gone),
+                _ => false,
+            };
+            if hidden && !picked {
+                continue;
+            }
             drawn += 1;
             let color = match m {
                 Mark::Wall { .. } => colors.constraint,
                 Mark::ReferencePoint { .. } | Mark::CouplingLine { .. } => colors.interaction,
                 _ => colors.load,
             };
-            let picked = selected(*owner);
             d.style(color, picked, colors.highlight);
             match m {
                 Mark::Free { slot, dir } => {
@@ -1012,7 +1041,9 @@ impl Glyphs {
                     d.scene.labels.push(SceneLabel { p, text: name.clone(), color: label });
                 }
                 Mark::CouplingLine { from, to } => {
-                    if let (Some(a), Some(b)) = (at(*from), pos(*to)) {
+                    let ends = at(*from).zip(pos(*to));
+                    let kept = |(a, b)| section.as_ref().filter(|_| !picked).map_or(Some((a, b)), |s| clip_segment(s, a, b));
+                    if let Some((a, b)) = ends.and_then(kept) {
                         if !picked {
                             d.width = COUPLING_WIDTH;
                         }
@@ -1433,7 +1464,7 @@ mod tests {
     }
 
     fn view(show: GlyphShow, unit: f64) -> GlyphView<'static> {
-        GlyphView { show, colors: &COLORS, unit, extent: Aabb3::EMPTY, highlight: None }
+        GlyphView { show, colors: &COLORS, unit, extent: Aabb3::EMPTY, highlight: None, section: None }
     }
 
     fn drawn_at(g: &Glyphs, m: &Model, v: &GlyphView) -> (Scene, Drawn) {
@@ -1747,6 +1778,53 @@ mod tests {
         let pointing = (end - back).normalized().unwrap();
         let want = Vec3::X.cross(end - c).normalized().unwrap();
         assert!(pointing.dist(want) < 1e-9, "{pointing:?} vs {want:?}");
+    }
+
+    /// A section takes away the symbols of what it takes away; those on the plane stay, however
+    /// their coordinates were rounded, and so do the highlighted definition's and gravity's.
+    #[test]
+    fn a_section_leaves_out_the_symbols_of_the_side_taken_away() {
+        let mut m = bar(4);
+        m.add_set("lid", Set { faces: (1..=4).map(|element| ElementFace { element, face: 2 }).collect(), ..Set::default() }).unwrap();
+        m.add_reference_point("RP-1", ReferencePoint { xyz: [6.0, 0.5, 0.5], label: 0 }).unwrap();
+        m.add_coupling("Tie", Coupling { reference_point: "RP-1".into(), set: "tip".into(), kind: CouplingKind::Kinematic, dofs: Dofs::all() })
+            .unwrap();
+        m.add_load("g", Load::Gravity { acceleration: [0.0, 0.0, -9810.0], set: None }).unwrap();
+        m.add_load("press", Load::Pressure { set: "lid".into(), magnitude: 1.0 }).unwrap();
+        let g = Glyphs::from_model(&m);
+        let at = |x: f64, normal: Vec3, highlight| {
+            let v = GlyphView { section: Plane::new(Vec3::new(x, 0.0, 0.0), normal), highlight, ..view(GlyphShow::ALL, 0.02) };
+            drawn_at(&g, &m, &v).0
+        };
+        let count = |s: &Scene, color: Rgb| s.lines.iter().chain(&s.on_top).filter(|l| l.color == color).count();
+        let full = drawn_at(&g, &m, &view(GlyphShow::ALL, 0.02)).0;
+        // Four pressure arrows on the bar's elements and gravity's, five lines each.
+        assert_eq!(count(&full, COLORS.load), 5 * 5);
+        // Cut at 2, the first two elements stay: two arrows and gravity; the point is gone with
+        // its coupling lines.
+        let s = at(2.0, Vec3::X, None);
+        assert_eq!((count(&s, COLORS.load), count(&s, COLORS.interaction), s.labels.len()), (3 * 5, 0, 0));
+        // The other side: the point and its lines stay whole.
+        let s = at(2.0, -Vec3::X, None);
+        assert_eq!((count(&s, COLORS.load), count(&s, COLORS.interaction), s.labels.len()), (3 * 5, count(&full, COLORS.interaction), 1));
+        // Cut between the tip and the point: its lines reach to the plane.
+        let s = at(5.0, Vec3::X, None);
+        let ends: Vec<f64> = s.lines.iter().filter(|l| l.color == COLORS.interaction).map(|l| l.a.x.max(l.b.x)).collect();
+        assert!(ends.len() == 4 && ends.iter().all(|x| (x - 5.0).abs() < 1e-6) && s.labels.is_empty(), "{ends:?}");
+        // Highlighted, the pressure is drawn whole.
+        let s = at(2.0, Vec3::X, Some((Definition::Load, "press")));
+        assert_eq!(count(&s, COLORS.highlight), 4 * 5);
+
+        // A clamp in the plane itself, which a rounding puts just beyond it.
+        let mut m = bar(4);
+        m.add_boundary_condition("Clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
+        let g = Glyphs::from_model(&m);
+        let cut = |x: f64| {
+            let v = GlyphView { section: Plane::new(Vec3::new(x, 0.0, 0.0), Vec3::X), ..view(GlyphShow::ALL, 0.02) };
+            drawn_at(&g, &m, &v).0.lines.len()
+        };
+        assert!(cut(-1e-15) > 0 && cut(-1e-15) == cut(1.0));
+        assert_eq!(cut(-0.01), 0);
     }
 
     #[test]

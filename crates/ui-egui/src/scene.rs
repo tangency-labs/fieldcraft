@@ -16,7 +16,8 @@ pub use fieldcraft_engine::view::{Show, Style};
 
 /// Draw the analysis setup's symbols into `s` at the nodes' positions `pos` and symbol unit
 /// `unit` (model length, [`fieldcraft_render::glyphs::symbol_unit`]), muted over a results plot,
-/// the `highlight`ed definition's in the selection colour.
+/// the `highlight`ed definition's in the selection colour; those of what `section` takes away are
+/// left out.
 #[allow(clippy::too_many_arguments)]
 pub fn symbols(
     s: &mut Scene,
@@ -27,11 +28,12 @@ pub fn symbols(
     unit: f64,
     extent: Aabb3,
     highlight: Option<(Definition, &str)>,
+    section: Option<fieldcraft_render::section::Plane>,
     t: &Tokens,
 ) -> Drawn {
     let colors = t.glyph_colors();
     let colors = if results { colors.over_results(rgb(t.viewport_bottom)) } else { colors };
-    let view = GlyphView { show: show.glyphs(), colors: &colors, unit, extent, highlight };
+    let view = GlyphView { show: show.glyphs(), colors: &colors, unit, extent, highlight, section };
     glyphs.draw(|n| display.node_position(n), &view, s)
 }
 

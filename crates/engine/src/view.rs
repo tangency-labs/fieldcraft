@@ -597,6 +597,8 @@ struct Picture {
     shown: Shown,
     glyphs: Glyphs,
     colors: GlyphColors,
+    /// The section the scene is cut by.
+    section: Option<Plane>,
     /// The box around the datums drawn: inside the clipping radius, never framed (#295).
     datums: Aabb3,
     /// The bodies drawn, in the order of their surfaces.
@@ -608,7 +610,8 @@ impl Picture {
     /// own; notes the definitions drawn with a sample. Returns the box around them.
     fn symbols(&mut self, unit: f64, into: &mut Scene) -> Aabb3 {
         let drawn = &self.drawn;
-        let view = GlyphView { show: Show::DEFAULT.glyphs(), colors: &self.colors, unit, extent: self.extent, highlight: None };
+        let view =
+            GlyphView { show: Show::DEFAULT.glyphs(), colors: &self.colors, unit, extent: self.extent, highlight: None, section: self.section };
         let d = self.glyphs.draw(|label| drawn.node_position(label), &view, into);
         self.shown.sampled = d.notes;
         d.bounds
@@ -665,6 +668,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
             glyphs: Glyphs::default(),
             colors: p.glyphs,
             datums: Aabb3::EMPTY,
+            section: None,
             bodies: Vec::new(),
         };
     }
@@ -696,7 +700,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         }
         let shows = |n: &str| s.shows(fieldcraft_io::ItemKind::Datum, n);
         let datums = fieldcraft_render::glyphs::datums(&s.model, &extent, &shows, None, &p.glyphs, &mut scene);
-        return Picture { scene, drawn: base, bounds, extent, framing_bounds, shown, glyphs, colors: p.glyphs, datums, bodies };
+        return Picture { scene, drawn: base, bounds, extent, framing_bounds, shown, glyphs, colors: p.glyphs, section: plane, datums, bodies };
     };
     shown.step = Some(view.step.clone());
     let colors = p.glyphs.over_results(p.background.1);
@@ -716,7 +720,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
             bounds.union(fp.bounds());
             framing_bounds.union(fp.bounds());
         }
-        return Picture { scene, drawn: base, bounds, extent, framing_bounds, shown, glyphs, colors, datums: Aabb3::EMPTY, bodies };
+        return Picture { scene, drawn: base, bounds, extent, framing_bounds, shown, glyphs, colors, section: None, datums: Aabb3::EMPTY, bodies };
     }
     // A grid solve's result is drawn on the surface it was sampled on, not on the model's mesh.
     let names: Vec<&str> = bodies.iter().map(String::as_str).collect();
@@ -823,7 +827,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         bounds.union(f.bounds());
         framing_bounds.union(f.bounds());
     }
-    Picture { scene, drawn, bounds, extent, framing_bounds, shown, glyphs, colors, datums: Aabb3::EMPTY, bodies }
+    Picture { scene, drawn, bounds, extent, framing_bounds, shown, glyphs, colors, section: plane, datums: Aabb3::EMPTY, bodies }
 }
 
 /// The scene of the session (the model, or the results view's plot) with the setup's symbols
@@ -2036,6 +2040,28 @@ mod tests {
         assert_eq!(s.style, Style::Shaded);
         assert!(s.execute("view.style", &json!({"style": "glossy"})).is_err());
         assert_eq!(s.style, Style::Shaded);
+    }
+
+    /// The clamp's symbols go with the half a section takes away, the session's or the picture's
+    /// own, on the model and over its result.
+    #[test]
+    fn a_section_leaves_out_the_symbols_of_the_side_taken_away() {
+        let mut s = Session::default();
+        s.run_script(&crate::sample::cantilever_mesh()).unwrap();
+        for results in [false, true] {
+            if results {
+                s.execute("solve.static", &json!({})).unwrap();
+            }
+            let clamp = if results { Palette::LIGHT.glyphs.over_results(Palette::LIGHT.background.1) } else { Palette::LIGHT.glyphs }.constraint;
+            let mut count = |section: Value| {
+                s.execute("view.section", &section).unwrap();
+                super::scene(&s, &Palette::LIGHT).0.lines.iter().filter(|l| l.color == clamp).count()
+            };
+            let whole = count(json!({"off": true}));
+            assert!(whole > 0, "{results}");
+            assert_eq!(count(json!({"plane": "x"})), whole, "{results}");
+            assert_eq!(count(json!({"plane": "x", "flip": true})), 0, "{results}");
+        }
     }
 
     /// A marked element of a wireframe body leaves the scene's colours alone: `mark` pairs the
