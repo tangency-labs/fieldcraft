@@ -1100,7 +1100,7 @@ pub static CATALOGUE: &[Capability] = &[
         Export,
         "Files",
         "Open an external result grid or PVD time series and keep it with the model",
-        &["results.external.view"],
+        &["results.external.view", "results.external.compare"],
     ),
     ready("view.image.save", "Save Image", Export, "Media", "Write the view as a PNG image"),
     ready_more(
