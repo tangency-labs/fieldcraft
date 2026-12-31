@@ -272,7 +272,8 @@ The reply (in the display units):
 |---|---|
 | `step`, `dofs`, `equations`, `factor_entries` | the step, its unknowns, the free ones solved for, the factor's entries |
 | `max_displacement` | `{node, value}`: the largest displacement magnitude |
-| `max_von_mises` | `{node, value}`: the largest nodal von Mises stress; null in a model of beams alone, which have section forces and no stress at their nodes. Beside other elements a warning says that the beams are left out |
+| `max_von_mises` | `{node, value}`: the largest nodal von Mises stress; null in a model of beams alone, whose stress is not at their nodes: see `max_beam_von_mises`. Beside other elements a warning says that the beams are not in it |
+| `max_beam_von_mises` | `{element, value}`: the largest von Mises stress in the beams' sections ([below](#stress-in-beam-sections)); null without beams |
 | `applied_total`, `reaction_total` | force sums along X, Y, Z (moments excluded); a component below 10⁻⁹ of the sum of the terms' magnitudes is set to 0 |
 | `reference_points` | per coupled reference point: `name`, `label`, `displacement` (3 translations, 3 rotations), `reaction` (forces, moments) |
 | `max_temperature` | coupled steps: `{node, value}` |
@@ -347,36 +348,62 @@ beams joined by a hinge, a joint of three beams and a quarter circle of three-no
 `crates/engine/src/cmd/beam_diagram.rs`). The drawn peaks are checked against the table in
 `crates/engine/src/beam_plot.rs`.
 
-### Normal stress in beam sections
+### Stress in beam sections
 
-`results.beam.stress` gives the normal stress from axial force and both bending moments,
-σ = N/A + M_y z/I_y − M_z y/I_z: the most tensile and the most compressive value of each member and
-of all, with the element, the distance along the member and the point of the section. `path` writes
-it as a CSV table. `results.beam.show` with `quantity` `stress` colours the sections' surfaces by
-it.
+After a static solve of beams alone the first picture is von Mises' stress on their sections: every
+point of the drawn profile in the colour of its own stress. `results.contour` with `von_mises` shows
+it again. In a model that also has shells or solids, the beams' sections and the other elements share
+one legend. `results.beam.show` chooses the quantity: `von_mises`, `stress` (the normal stress alone)
+or `utilisation` (von Mises over the yield strength, 1 at yield).
 
-**This is not a full check.** The shear stresses of shear force and torsion are left out, and so
-are restrained warping, buckling and what a joint, a hole or a concentrated load does near itself.
-Replies and the legend say that shear and torsion are not included, and where they are large: from a third
-of the largest normal stress on, where they would change a von Mises stress by 5 %, judged by V/A and
-T r/J, times √3.
+`results.beam.stress` gives the numbers for each member and for all: the largest von Mises stress,
+the most tensile and the most compressive normal stress, and the least safety factor, each with the
+element, the distance along the member and the point of the section. `path` writes them as a CSV
+table. `solve.static` replies the largest von Mises stress as `max_beam_von_mises`.
 
-- **Sections.** Rectangle, I and box: at a corner of the section. Circle and pipe: at
-  N/A ± R √(M_y² + M_z²)/I. A `general` profile has properties and no outline, so it has no stress;
-  its beams are counted in `warnings` and drawn grey.
-- **Along the member** the largest value is found exactly on two-node beams, between their nodes
-  too. Three-node beams are looked at at their ends.
-- **Safety factor.** The yield strength (`model.material.strength`) over the larger magnitude of
-  the two stresses, taking yield in compression as in tension. The picture `utilisation` shows its
-  inverse, which reaches 1 at yield. Beams of a material without a yield strength have none, nor
-  have pipes under pressure, whose hoop stress is not part of this stress.
-- The nodes of beams still have no stress of their own: it differs from one side of the section to
-  the other, and a node has one value. The von Mises contour and its factor of safety do not show
-  beams.
+The stress comes from all six section forces:
 
-Each section type is checked against its hand formula, and a rectangular cantilever against a
-solid model of the same bar (tests in `crates/engine/src/cmd/beam_stress.rs` and
-`crates/fem/src/beam_stress.rs`).
+- **Normal stress** of the axial force and both bending moments, σ = N/A + M_y z/I_y − M_z y/I_z.
+- **Shear stress** of both shear forces and the torque:
+
+| Profile | Shear force | Torque |
+|---|---|---|
+| Rectangle | exact for the material's Poisson's ratio (Timoshenko, Goodier) | Saint-Venant's series |
+| Circle, pipe | exact for the material's Poisson's ratio (Love) | T r/J |
+| I | shear flow V Q/(I t) through flanges and web | T t/J at the walls' faces, with the joint's thickness where web and flange meet |
+| Box | shear flow V Q/(I t) round the closed wall | Bredt's T/(2 A_m t) and the walls' own twist, largest at the outer face |
+
+- **Von Mises** √(σ² + 3 τ²) at each point.
+
+**What is not in it.** The normal stress of restrained warping, which matters where an open section
+such as an I is twisted and held at its end; buckling; and what a joint, a hole or a concentrated
+load raises near itself. Replies and the legend say so.
+
+- **Sections.** A `general` profile has properties and no outline, so it has no stress; its beams are
+  counted in `warnings` and drawn grey.
+- **An I with a thick web**, wider than half its flanges, has a normal stress and no von Mises stress or safety
+  factor: it behaves as a solid bar, and the shear flow of thin walls would read too low. Not supported yet;
+  counted in `warnings`.
+- **Along the member** the normal stress' peaks between the nodes of two-node beams are found exactly,
+  and von Mises is looked at there, at the ends and between. Over the section it is looked for at
+  points along the walls' faces, which can miss a peak between two of them by about 0.3 %.
+  Three-node beams are looked at at their ends.
+- **A rectangle wider than it is deep** along the shear force has more at the middle of its sides than the
+  3 V/2 A of the mean: 1.15 times that for a square, 2.1 times for a strip four times as wide as deep (ν = 0.3).
+- **The torsion stress of an I** takes its J with the strips' free ends and joints counted (SCI P385,
+  app. B.2). The beam's stiffness takes the sum of b t³/3, which is 2 to 10 % higher.
+- **Safety factor.** The yield strength (`model.material.strength`) over the von Mises stress. Beams
+  of a material without a yield strength have none. Pipes under pressure have neither, as their hoop
+  stress is not part of this stress.
+- The nodes of beams have no stress of their own: it differs over the section, and a node has one
+  value. `max_von_mises` and the contour of the safety factor are of the other elements.
+
+The shear stresses are checked to add up to their forces, to cross no free surface, and against
+textbook peaks; for rectangles, boxes and I sections, slender and stocky, the largest one of each
+force is at most 3 % below a numerical solution of the section, away from its re-entrant corners, and the
+largest von Mises stress of all six together at most 3 % in ordinary sections and 8 % in an I whose web is 0.3 to 0.5 of
+its flanges' width (36 such sections, 100 high, 30 to 300 wide, flanges of 3 to 35, ν = 0.3). The
+normal stress is checked against each section's hand formula and a solid model of the same bar (tests in `crates/fem/src/beam_stress.rs` and `crates/engine/src/cmd/beam_stress.rs`).
 
 ## Worked example
 

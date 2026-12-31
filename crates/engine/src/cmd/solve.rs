@@ -408,6 +408,14 @@ fn largest_stress(model: &fieldcraft_model::Model, r: &StaticResult) -> Value {
     largest(r.nodes.iter().zip(&r.von_mises).enumerate().filter(|(i, _)| !without.contains(i)).map(|(_, (l, v))| (*l, *v)))
 }
 
+/// The largest von Mises stress in the beams' sections and its element; null without beams or their outlines. A
+/// failure to find it is not the solve's: `results.beam.stress` says what is wrong.
+fn largest_in_beams(model: &fieldcraft_model::Model, r: &StaticResult) -> Value {
+    let beams: Vec<_> = r.beams.iter().collect();
+    let found = if beams.is_empty() { None } else { super::beam_stress::largest(model, &beams).ok().flatten() };
+    found.map_or(Value::Null, |(value, element)| json!({"element": element, "value": value}))
+}
+
 /// The largest von Mises stress of a shell or solid that a node shared with another section hides. The
 /// stress there jumps, and the nodal stress is the average of both sides. Said when it is over the
 /// largest nodal stress by more than 5 %: a choice of when it is worth a line, no property of the method.
@@ -478,7 +486,7 @@ fn run_static(s: &mut Session, p: &Value) -> Result<Value> {
         let count = r.beams.len();
         let beams = if count == 1 { "1 beam element is".to_string() } else { format!("{count} beam elements are") };
         r.warnings.push(format!(
-            "{beams} not in the largest stress, the stress contours or the factor of safety: a beam has forces and moments, no stress at its nodes, and may be the most stressed part. Check it by its section forces (solve.probe with `elements`)"
+            "{beams} not in the largest stress of the nodes or the contour of the factor of safety: a beam's stress differs over its section and is found from its section forces (results.beam.stress)"
         ));
     }
 
@@ -491,6 +499,7 @@ fn run_static(s: &mut Session, p: &Value) -> Result<Value> {
         "factor_entries": r.stats.factor_entries,
         "max_displacement": largest(r.nodes.iter().zip(&r.displacement).map(|(l, u)| (*l, crate::results::magnitude(*u)))),
         "max_von_mises": largest_stress(&s.model, &r),
+        "max_beam_von_mises": largest_in_beams(&s.model, &r),
         "applied_total": settled(r.applied_total, &r.reaction),
         "reaction_total": settled(r.reaction_total, &r.reaction),
         "reference_points": r.reference_points.iter().map(|p| json!({

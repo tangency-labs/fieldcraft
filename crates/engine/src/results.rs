@@ -1060,6 +1060,8 @@ impl ResultsView {
             Field::Displacement
         };
         let true_scale = true_scale(r);
+        // Beams alone show von Mises too, on their sections.
+        let beams = (!true_scale && beams_alone(r, model)).then(crate::beam_plot::BeamView::von_mises);
         // A signed field's bands are symmetric about zero, over the nodes off the wall layer when there are any (the wall's
         // shear would flatten the wake).
         let largest = match r.kind() {
@@ -1075,7 +1077,7 @@ impl ResultsView {
             deformed: true_scale || r.kind().modal().is_some() || harmonic,
             scale: true_scale.then_some(1.0),
             // None for a result without the field (a driven step has no nodal field at all).
-            contour: Field::available(r).any(|f| f == contour).then_some(contour),
+            contour: Field::available(r).any(|f| f == contour).then_some(contour).filter(|_| beams.is_none()),
             bands: DEFAULT_BANDS,
             range_min: largest.map(|m| -m),
             range_max: largest,
@@ -1083,7 +1085,7 @@ impl ResultsView {
             frame: None,
             animate: false,
             flow,
-            beams: None,
+            beams,
         }
     }
 
@@ -1217,11 +1219,20 @@ pub(crate) fn has_nodal_stress(r: &StaticResult) -> bool {
     !r.stress.is_empty() && !(r.elements.is_empty() && r.shells.is_empty())
 }
 
+/// Whether a static result is of beams with sections to draw a stress on, and of nothing with a stress at its nodes.
+pub(crate) fn beams_alone(r: &StepResult, model: &Model) -> bool {
+    let Kind::Static(s) = r.kind() else { return false };
+    let drawn = |k: &fieldcraft_model::SectionKind| matches!(k, fieldcraft_model::SectionKind::Beam { profile, .. } if !matches!(profile, fieldcraft_model::BeamProfile::General { .. }));
+    r.grid().is_none() && !s.beams.is_empty() && !has_nodal_stress(s) && model.sections().values().any(|x| drawn(&x.kind))
+}
+
 /// What a contour of a stress, a factor of safety or a fatigue field says of the beams, whose stress no node has: how
-/// many there are. `None` for another field, and without beams.
+/// many there are. `None` for another field, for the von Mises stress, which the beams' sections are drawn with
+/// ([`crate::beam_plot::BeamPlot::beside`]), and without beams.
 pub fn beams_left_out(r: &StepResult, field: Field) -> Option<String> {
     let Kind::Static(r) = r.kind() else { return None };
-    let count = Some(r.beams.len()).filter(|n| *n > 0 && (field.is_stress() || field == Field::SafetyFactor || field.is_fatigue()))?;
+    let count = Some(r.beams.len())
+        .filter(|n| *n > 0 && field != Field::VonMises && (field.is_stress() || field == Field::SafetyFactor || field.is_fatigue()))?;
     Some(if count == 1 { "1 beam is not included".into() } else { format!("{count} beams are not included") })
 }
 
@@ -1653,6 +1664,12 @@ impl Session {
                     };
                     let ends = extrema.map(|(lo, hi)| json!({"min": endpoint(lo), "max": endpoint(hi)}));
                     out["contour"] = json!({"field": f, "label": if f == Field::SafetyFactor { f.title(r, display) } else { f.label_in(r) }, "unit": f.unit(r, display), "range": ends});
+                    // The beams' own largest, beside the nodes'.
+                    if let (Field::VonMises, Kind::Static(solved)) = (f, r.kind())
+                        && let Some(plot) = crate::beam_plot::BeamPlot::beside(&self.model, solved, v.bands, display)
+                    {
+                        out["contour"]["beams"] = json!({"max": {"value": plot.max.value, "element": plot.max.element}, "notes": plot.notes});
+                    }
                     if let Some(left_out) = beams_left_out(r, f) {
                         out["contour"]["left_out"] = json!(left_out);
                     }

@@ -169,6 +169,8 @@ fn fluid_frame_line(playing: bool, k: usize, n: usize) -> String {
 /// What the legend's swatches read: the contour's bands and range, or the beam diagrams'.
 fn legend_scale(plot: &Plot) -> Option<(&fieldcraft_render::contour::Bands, f64, f64)> {
     let field = plot.contour.as_ref().map(|c| (&c.bands, c.min.1, c.max.1));
+    // Beside a contour the beams share its bands, and may have its largest value.
+    let field = field.map(|(bands, min, max)| (bands, min, plot.beams.as_ref().map_or(max, |b| b.max.value.max(max))));
     field.or_else(|| plot.beams.as_ref().map(|b| (&b.bands, b.min.value, b.max.value)))
 }
 
@@ -225,7 +227,11 @@ fn extreme_lines(plot: &Plot) -> Option<[(String, u32); 2]> {
         None => format!("at node {node}"),
     };
     let line = |what: &str, (node, v): (u32, f64)| (format!("{what} {} {}", with_unit(number_in(v, scale), unit.as_deref()), at(node)), node);
-    Some([line("Max", l.max), line("Min", l.min)])
+    let most = match plot.beams.as_ref().filter(|b| b.max.value > l.max.1) {
+        Some(b) => (format!("Max {} in element {}", with_unit(number_in(b.max.value, b.max.value), unit.as_deref()), b.max.element), b.max.node),
+        None => line("Max", l.max),
+    };
+    Some([most, line("Min", l.min)])
 }
 
 /// The legend's frame of `n`, `k` counted from 0 like the slider and `results.frame`: a time
@@ -286,14 +292,14 @@ fn legend_layout(plot: &Plot, painter: &egui::Painter, view: Rect, rect: Rect, a
     if let Some(b) = plot.beams.as_ref().filter(|_| plot.contour.is_none()) {
         lines.extend(b.view.quantity.convention(b.view.diagram).into_iter().map(|text| (text.to_string(), t.overlay_text)));
     }
-    if let Some(b) = plot.beams.as_ref().filter(|_| plot.contour.is_none()) {
+    if let Some(b) = plot.beams.as_ref() {
         lines.extend(b.notes.iter().map(|note| (note.clone(), t.warm)));
         if let Some(factor) = b.safety_factor {
-            lines.push((format!("Least safety factor {} (normal stress only)", number(factor)), t.overlay_text));
+            lines.push((format!("Least safety factor {}", number(factor)), t.overlay_text));
         }
     }
     if let Some(error) = &plot.beams_error {
-        lines.push((format!("Diagrams not drawn: {error}"), t.warm));
+        lines.push((format!("Beams not drawn: {error}"), t.warm));
     }
     if let Some(error) = &plot.flow_error {
         lines.push((format!("Flow not drawn: {error}"), t.warm));
@@ -2195,7 +2201,7 @@ mod tests {
         // A stress says what it leaves out, in the warning colour, and the factor it gives.
         app.run("model.material.strength", json!({"name": "Steel", "yield": 235})).unwrap();
         app.run("solve.static", json!({})).unwrap();
-        for (quantity, name) in [("stress", "Normal stress (MPa)"), ("utilisation", "Normal stress / yield")] {
+        for (quantity, name) in [("stress", "Normal stress (MPa)"), ("utilisation", "Von Mises stress / yield")] {
             app.run("results.beam.show", json!({"quantity": quantity})).unwrap();
             let plot = app.plot().unwrap();
             assert_eq!(title(&plot), name);
@@ -2204,13 +2210,14 @@ mod tests {
                 let view = Rect::from_min_size(Pos2::ZERO, vec2(900.0, 700.0));
                 lines = legend_layout(&plot, ui.painter(), view, view, &[], LegendAnchor::default(), &Tokens::dark()).lines;
             });
-            assert!(lines.iter().any(|(text, color)| text == "Shear and torsion are not included" && *color == Tokens::dark().warm), "{lines:?}");
+            let left_out = if quantity == "stress" {
+                "Shear and torsion are not included"
+            } else {
+                "Restrained warping and local stress at joints are not included"
+            };
+            assert!(lines.iter().any(|(text, color)| text == left_out && *color == Tokens::dark().warm), "{lines:?}");
             // 500 000 over 20 · 40²/6 is 93.75 MPa.
-            assert_eq!(
-                lines.iter().any(|(text, _)| text == "Least safety factor 2.507 (normal stress only)"),
-                quantity == "utilisation",
-                "{lines:?}"
-            );
+            assert_eq!(lines.iter().any(|(text, _)| text == "Least safety factor 2.507"), quantity == "utilisation", "{lines:?}");
         }
     }
 

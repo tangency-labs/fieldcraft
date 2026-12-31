@@ -4836,12 +4836,10 @@ pub const RESULTS_BEAM_DIAGRAM: &[Field] = &[
 ];
 pub const RESULTS_BEAM_STRESS: &[Field] = &[
     SOLVED,
-    reference("set", "Set", C::Set)
-        .help("Only this set's beams. Normal stress from axial force and bending: shear and torsion are not included.")
-        .hint("every beam"),
+    reference("set", "Set", C::Set).help("Only this set's beams. Von Mises and normal stress from all six section forces.").hint("every beam"),
     labels("elements", "Elements", LabelOf::Element).help("Beam element labels, instead of a set."),
     path("path", "CSV file", true)
-        .help("Optional table in display units, a row per point: member,element,s,x,y,z,stress_max,stress_min,safety_factor."),
+        .help("Optional table in display units, a row per point: member,element,s,x,y,z,stress_max,stress_min,von_mises,safety_factor."),
 ];
 pub const RESULTS_BEAM_SHOW: &[Field] = &[
     SOLVED,
@@ -4849,14 +4847,15 @@ pub const RESULTS_BEAM_SHOW: &[Field] = &[
         "quantity",
         "Quantity",
         &[
+            ("von_mises", "Von Mises stress"),
+            ("stress", "Normal stress (no shear or torsion)"),
+            ("utilisation", "Von Mises stress / yield"),
             ("N", "Axial force N"),
             ("V_y", "Shear force V_y"),
             ("V_z", "Shear force V_z"),
             ("T", "Torque T"),
             ("M_y", "Bending moment M_y"),
             ("M_z", "Bending moment M_z"),
-            ("stress", "Normal stress (no shear or torsion)"),
-            ("utilisation", "Normal stress / yield (no shear or torsion)"),
             ("none", "None"),
         ],
     )

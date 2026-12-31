@@ -387,6 +387,11 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
     let units = session.units();
     let mut unavailable = false;
     let waiting = view.contour.is_some_and(Field::is_fatigue) && session.fatigue_takes_long(&view.step);
+    // The beams' own von Mises stress, on their sections, beside the contour of the other elements'.
+    let beside = match (view.contour, result.kind()) {
+        (Some(Field::VonMises), Kind::Static(r)) => BeamPlot::beside(&session.model, r, view.bands, units).map(Arc::new),
+        _ => None,
+    };
     let contour = view.contour.filter(|_| !waiting).and_then(|field| {
         if field.needs_current_solve() && !current {
             unavailable = true;
@@ -423,6 +428,7 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
         } else {
             (min.1, max.1)
         };
+        let hi = beside.as_ref().map_or(hi, |b| hi.max(b.max.value));
         // A finite-volume step's automatic range leaves out its wall layer, whose shear dwarfs the wake.
         let wall_nodes = match result.kind() {
             Kind::FluidFv(f) => fieldcraft_engine::fv::fields::wall_nodes(&session.model, f),
@@ -462,7 +468,7 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
         (Some(v), Kind::Static(r)) => {
             Some(BeamPlot::new(&session.model, r, v, view.bands, units).map(Arc::new).map_err(|e| Arc::from(e.to_string())))
         }
-        _ => None,
+        _ => beside.filter(|_| contour.is_some()).map(Ok),
     };
     Some(Prepared { scale: scale(session, view, result, pick, base), contour, flow, unavailable, waiting, flow_error, beams })
 }
@@ -593,7 +599,7 @@ pub fn scene(plot: &Plot, style: Style, show: crate::scene::Show, t: &Tokens, se
         _ if plot.contour.is_some() || plot.beams.is_some() => Lighting::Contour,
         _ => Lighting::Lit,
     };
-    if let Some(beams) = &plot.beams {
+    if let Some(beams) = plot.beams.as_ref().filter(|_| plot.contour.is_none()) {
         let stops = t.contour_stops();
         let color = |band: Option<u32>| band.map_or(rgb(t.no_result), |k| bands_color(&stops, rgb(t.contour_over), &beams.bands, k));
         beams.draw(&mut s, &plot.display, style, plot.size, &color, t.palette().mesh_edge);
@@ -637,7 +643,7 @@ fn contour_scene(s: &mut Scene, plot: &Plot, style: Style, show: crate::scene::S
     for tri in &plot.display.tris {
         banded(tri.p, tri.nodes.map(|l| c.drawn_at(nodes, l)), tri.normal, &c.bands, &color, &mut s.tris);
     }
-    fieldcraft_engine::view::contour_line_elements(s, &plot.display, c.field, &|l| c.drawn_at(nodes, l), &c.bands, &color);
+    fieldcraft_engine::view::contour_line_elements(s, &plot.display, c.field, &|l| c.drawn_at(nodes, l), &c.bands, &color, plot.beams.as_deref());
     s.tris.extend(fieldcraft_engine::view::context_tris(&plot.display, &palette));
     slice(s);
     if let Some((x, plane)) = &section {

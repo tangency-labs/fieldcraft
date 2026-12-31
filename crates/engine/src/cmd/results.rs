@@ -276,6 +276,22 @@ fn contour(s: &mut Session, p: &Value) -> Result<Value> {
                 .ok_or_else(|| EngineError::Params(format!("`bands` must be a whole number from {MIN_BANDS} to {MAX_BANDS}")))?,
         ),
     };
+    // Beams alone have these on their sections, not at their nodes.
+    let on_sections = match field {
+        Some(Field::VonMises) => Some("von_mises"),
+        Some(Field::SafetyFactor) => Some("utilisation"),
+        _ => None,
+    };
+    if let Some(quantity) = on_sections.filter(|_| s.latest_result(&step).is_some_and(|(r, _)| crate::results::beams_alone(r, &s.model))) {
+        if p.get("range").is_some_and(|r| !r.is_null() && r != "auto") {
+            return Err(EngineError::invalid("range", "not supported yet for a stress on beam sections: its legend follows the values"));
+        }
+        let mut show = json!({"step": step, "quantity": quantity, "set": null});
+        if let Some(bands) = bands {
+            show["bands"] = json!(bands);
+        }
+        return super::beam_diagram::show(s, &show);
+    }
     if let (Some(f), Some((r, _))) = (field, s.latest_result(&step))
         && !crate::results::available_in(&s.model, r).contains(&f)
     {
@@ -300,7 +316,7 @@ fn contour(s: &mut Session, p: &Value) -> Result<Value> {
             Kind::Frequency(_) | Kind::Buckling(_) if f.is_stress() => format!("{} is not available (mode shapes have no stress scale)", f.label()),
             Kind::Static(r) if (f.is_stress() || f == Field::SafetyFactor) && !r.beams.is_empty() && !crate::results::has_nodal_stress(r) => {
                 format!(
-                    "step `{step}` has no {}: beams have section forces, not a stress at their nodes (solve.probe with `elements`)",
+                    "step `{step}` has no {}: beams have section forces, not a stress at their nodes (von_mises and safety_factor are drawn on their sections; results.beam.stress)",
                     f.label().to_lowercase()
                 )
             }
@@ -2474,8 +2490,16 @@ mod tests {
             let r = s.execute("results.reactions", &json!({"step": "Bend", "about": about})).unwrap();
             assert!(near(&r["sets"][0]["moment"], want) && near(&r["total"]["moment"], want), "{r}");
         }
-        assert_eq!(s.results_view.as_ref().and_then(|v| v.contour), Some(Field::Displacement), "the first look shows what there is");
-        for field in ["von_mises", "max_principal", "stress_xx", "safety_factor"] {
+        let beam = solved["max_beam_von_mises"]["value"].as_f64().unwrap();
+        assert!(beam > 1.0 && solved["max_beam_von_mises"]["element"] == 1, "{solved}");
+        // The first look is von Mises on the section, as is its contour; of the safety factor its inverse.
+        for (field, quantity) in [("", "von_mises"), ("von_mises", "von_mises"), ("safety_factor", "utilisation")] {
+            if !field.is_empty() {
+                s.execute("results.contour", &json!({"step": "Bend", "field": field})).unwrap();
+            }
+            assert_eq!(s.results_report()["beams"]["quantity"], quantity);
+        }
+        for field in ["max_principal", "stress_xx"] {
             let e = s.execute("results.contour", &json!({"step": "Bend", "field": field})).unwrap_err().to_string();
             assert!(e.contains("beams have section forces"), "{field}: {e}");
         }
@@ -2503,8 +2527,12 @@ mod tests {
         assert!(kept.warnings.iter().any(|w| w.contains("section forces")));
         let r = s.execute("results.contour", &json!({"step": "Bend", "field": "von_mises"})).unwrap();
         assert!(r["contour"]["range"]["min"]["value"].as_f64().unwrap() > 1.0, "the root's missing stress is not a minimum of 0: {r}");
-        // Beside the numbers it says that the beam's stress is not among them; a displacement is everybody's.
-        assert_eq!(r["contour"]["left_out"], "1 beam is not included", "{r}");
+        // Beside the nodes' numbers is the beam's own; of another stress it says that the beam's is not among them. A
+        // displacement is everybody's.
+        let own = r["contour"]["beams"]["max"]["value"].as_f64().unwrap();
+        assert!(r["contour"].get("left_out").is_none() && (own / solved["max_beam_von_mises"]["value"].as_f64().unwrap() - 1.0).abs() < 1e-9, "{r}");
+        let other = s.execute("results.contour", &json!({"step": "Bend", "field": "max_principal"})).unwrap();
+        assert_eq!(other["contour"]["left_out"], "1 beam is not included", "{other}");
         let moved = s.execute("results.contour", &json!({"step": "Bend", "field": "displacement"})).unwrap();
         assert!(moved["contour"].get("left_out").is_none(), "{moved}");
         s.execute("results.contour", &json!({"step": "Bend", "field": "von_mises"})).unwrap();

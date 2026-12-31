@@ -23,7 +23,7 @@ use fieldcraft_solver::{BeamResult, StaticResult};
 use serde::{Deserialize, Serialize};
 
 use crate::cmd::beam_diagram::{Part, members};
-use crate::cmd::beam_stress::{Assessed, LEFT_OUT, assessed, notes, shear_note};
+use crate::cmd::beam_stress::{Assessed, BEYOND, LEFT_OUT, assessed, notes, shear_note};
 use crate::{EngineError, Result};
 
 /// The largest value's height as a share of the model's size: the automatic deformation scale's.
@@ -36,6 +36,8 @@ const CURVE: usize = 16;
 /// often a triangle is split into four for it.
 const STRAIGHT: f64 = 1.0 / 16.0;
 const SPLITS: u32 = 5;
+/// Most pieces the coloured sections are split into altogether, about: past it each side is split less often.
+const PIECES: usize = 2_000_000;
 /// Most elements drawn: more is a picture of nothing, and slow.
 pub const MAX_BEAMS: usize = 20_000;
 /// Most labels drawn, those of the largest values.
@@ -66,19 +68,26 @@ pub enum BeamQuantity {
     /// The normal stress from N, M_y and M_z on the sections' surfaces ([`crate::cmd::beam_stress`]).
     #[serde(rename = "stress")]
     Stress,
-    /// Its largest magnitude in each section over the yield strength: one over the safety factor.
+    /// Von Mises' stress from all six section forces, on the sections' surfaces.
+    #[serde(rename = "von_mises")]
+    VonMises,
+    /// Von Mises' stress over the yield strength: at its largest, one over the safety factor.
     #[serde(rename = "utilisation")]
     Utilisation,
 }
 
 impl BeamQuantity {
-    /// The section forces in the order of [`fieldcraft_fem::beam::BeamForces::ends`], then what
-    /// follows from them.
-    pub const ALL: [BeamQuantity; 8] = [Self::N, Self::Vy, Self::Vz, Self::T, Self::My, Self::Mz, Self::Stress, Self::Utilisation];
+    /// The stresses, then the section forces they come from.
+    pub const ALL: [BeamQuantity; 9] = [Self::VonMises, Self::Stress, Self::Utilisation, Self::N, Self::Vy, Self::Vz, Self::T, Self::My, Self::Mz];
 
     /// Whether it is a stress of the sections, drawn on the members only, and not a section force.
     pub fn is_stress(self) -> bool {
-        matches!(self, Self::Stress | Self::Utilisation)
+        matches!(self, Self::Stress | Self::VonMises | Self::Utilisation)
+    }
+
+    /// Whether it is von Mises' stress, or follows from it: never negative, with shear and torsion in it.
+    pub fn is_equivalent(self) -> bool {
+        matches!(self, Self::VonMises | Self::Utilisation)
     }
 
     pub fn id(self) -> &'static str {
@@ -90,6 +99,7 @@ impl BeamQuantity {
             Self::My => "M_y",
             Self::Mz => "M_z",
             Self::Stress => "stress",
+            Self::VonMises => "von_mises",
             Self::Utilisation => "utilisation",
         }
     }
@@ -107,7 +117,8 @@ impl BeamQuantity {
             Self::My => "Bending moment M_y",
             Self::Mz => "Bending moment M_z",
             Self::Stress => "Normal stress",
-            Self::Utilisation => "Normal stress / yield",
+            Self::VonMises => "Von Mises stress",
+            Self::Utilisation => "Von Mises stress / yield",
         }
     }
 
@@ -121,7 +132,8 @@ impl BeamQuantity {
             Self::My => &["Positive: pulls on the section's +z side"],
             Self::Mz => &["Positive: pulls on the section's -y side"],
             Self::Stress => &["From axial force and bending", "Positive: tension"],
-            Self::Utilisation => &["From axial force and bending", "Yield is reached at 1"],
+            Self::VonMises => &["From axial force, bending, shear and torsion"],
+            Self::Utilisation => &["From axial force, bending, shear and torsion", "Yield is reached at 1"],
         };
         let drawn = match self {
             Self::My | Self::Mz => "Drawn on the tension side",
@@ -140,7 +152,7 @@ impl BeamQuantity {
         match self {
             Self::N | Self::Vy | Self::Vz => Some(Quantity::Force),
             Self::T | Self::My | Self::Mz => Some(Quantity::Moment),
-            Self::Stress => Some(Quantity::Pressure),
+            Self::Stress | Self::VonMises => Some(Quantity::Pressure),
             Self::Utilisation => None,
         }
     }
@@ -177,6 +189,13 @@ pub struct BeamView {
     pub size: f64,
 }
 
+impl BeamView {
+    /// Von Mises' stress on every beam's section: a stress's first look.
+    pub fn von_mises() -> BeamView {
+        BeamView { quantity: BeamQuantity::VonMises, set: None, diagram: true, members: false, labels: true, size: DEFAULT_SIZE }
+    }
+}
+
 /// One element's part of a diagram, read along its member.
 #[derive(Clone, Debug, PartialEq)]
 struct Curve {
@@ -197,7 +216,9 @@ struct Surface {
     fibres: Fibres,
     forces: BeamForces,
     length: f64,
-    /// Shown units per Pa, times the animated load.
+    /// Von Mises' stress, not the normal one.
+    equivalent: bool,
+    /// Shown units per Pa (over the yield strength, for a utilisation), times the animated load.
     unit: f64,
     /// At each sample: the smallest value, and where the largest and the smallest are from the
     /// axis.
@@ -209,7 +230,9 @@ impl Surface {
     /// The shown stress at the fraction `t` and the offset `from` the axis.
     fn at(&self, t: f64, from: Vec3) -> f64 {
         let [_, y, z] = self.forces.axes[0].map(Vec3::from);
-        self.unit * self.fibres.at(self.forces.along(self.length, t), from.dot(y), from.dot(z))
+        let forces = self.forces.along(self.length, t);
+        let at = if self.equivalent { Fibres::von_mises } else { Fibres::at };
+        self.unit * at(&self.fibres, forces, from.dot(y), from.dot(z))
     }
 }
 
@@ -237,7 +260,7 @@ pub struct BeamPlot {
     pub peaks: Vec<Peak>,
     /// What a stress leaves out: said wherever it is shown.
     pub notes: Vec<String>,
-    /// The least yield strength over a normal stress.
+    /// The least yield strength over a von Mises stress.
     pub safety_factor: Option<f64>,
     curves: Vec<Curve>,
 }
@@ -257,7 +280,8 @@ impl BeamPlot {
         }
         let stress = view.quantity.is_stress();
         let sections = if stress { assessed(model)? } else { Default::default() };
-        let mut notes = if stress { notes(&beams, &sections, view.quantity == BeamQuantity::Utilisation) } else { Vec::new() };
+        let mut notes =
+            if stress { notes(&beams, &sections, view.quantity.is_equivalent(), view.quantity == BeamQuantity::Utilisation) } else { Vec::new() };
         let (mut curves, mut peaks) = (Vec::new(), Vec::new());
         let (mut min, mut max): (Option<Peak>, Option<Peak>) = (None, None);
         for member in members(model, &beams)? {
@@ -277,8 +301,8 @@ impl BeamPlot {
             if max.is_none_or(|m| hi.value > m.value) {
                 max = Some(hi);
             }
-            // Of a utilisation only the largest matters.
-            let lo = if view.quantity == BeamQuantity::Utilisation { hi } else { lo };
+            // Of a von Mises stress only the largest matters.
+            let lo = if view.quantity.is_equivalent() { hi } else { lo };
             peaks.extend(labelled(lo, hi, curves.get(first..).unwrap_or_default(), first));
         }
         let (Some(min), Some(max)) = (min, max) else {
@@ -305,10 +329,20 @@ impl BeamPlot {
         let bands = Bands::new(min.value.min(0.0), max.value.max(0.0), bands);
         let unit = view.quantity.quantity().map_or(String::new(), |q| units.symbol(q).to_string());
         let safety_factor = (view.quantity == BeamQuantity::Utilisation).then(|| 1.0 / max.value);
-        if stress {
+        if view.quantity.is_equivalent() {
+            notes.insert(0, BEYOND.to_string());
+        } else if stress {
             notes.splice(0..0, std::iter::once(LEFT_OUT.to_string()).chain(shear_note(model, &beams, &sections)?));
         }
         Ok(BeamPlot { view: view.clone(), unit, bands, min, max, peaks: said, notes, safety_factor, curves })
+    }
+
+    /// The von Mises stress of a result's beams beside a contour of the other elements'; `None` when no beam has one.
+    pub fn beside(model: &Model, r: &StaticResult, bands: u32, units: &DisplaySystem) -> Option<BeamPlot> {
+        if r.beams.is_empty() {
+            return None;
+        }
+        BeamPlot::new(model, r, &BeamView::von_mises(), bands, units).ok()
     }
 
     /// The same diagrams times `factor`, in the same bands (a proportional load, animated).
@@ -454,8 +488,26 @@ impl BeamPlot {
     /// triangles start with the drawn element faces, then the beams' sections; its lines end
     /// with the line elements.
     fn color_members(&self, scene: &mut Scene, drawn: &DisplayMesh, color: &impl Fn(Option<u32>) -> Rgb) {
+        let faces = drawn.tris.iter().filter(|t| !t.wire).count();
+        let end = faces + drawn.beam_tris.len();
+        let sections = !self.diagram() && scene.tris.len() >= end && !drawn.beam_tris.is_empty();
+        if sections {
+            scene.tris.splice(faces..end, self.sections(drawn, &self.bands, color));
+        }
+        let Some(first) = scene.lines.len().checked_sub(drawn.lines.len()) else { return };
+        let own = scene.lines.split_off(first);
+        self.axes(drawn, |i| own.get(i).copied(), sections, &self.bands, color, &mut scene.lines);
+    }
+
+    /// The curves of the members to colour, by element.
+    fn colored(&self) -> std::collections::HashMap<u32, &Curve> {
         let colored = if self.view.members || self.view.quantity.is_stress() { self.curves.as_slice() } else { &[] };
-        let at: std::collections::HashMap<u32, &Curve> = colored.iter().map(|c| (c.element, c)).collect();
+        colored.iter().map(|c| (c.element, c)).collect()
+    }
+
+    /// The members' extruded sections as `drawn`, in the colours of `bands`, or grey.
+    pub(crate) fn sections(&self, drawn: &DisplayMesh, bands: &Bands, color: &impl Fn(Option<u32>) -> Rgb) -> Vec<SceneTri> {
+        let at = self.colored();
         let fraction = |c: &Curve, n: u32| {
             let k = c.nodes.iter().position(|m| *m == n)?;
             Some(k as f64 / (c.nodes.len().max(2) - 1) as f64)
@@ -466,12 +518,10 @@ impl BeamPlot {
             let (first, _) = bent?.axes.get(&c.element)?;
             Some(if c.nodes.first() == Some(first) { own } else { 1.0 - own })
         };
-        let faces = drawn.tris.iter().filter(|t| !t.wire).count();
-        let end = faces + drawn.beam_tris.len();
-        if !self.diagram() && scene.tris.len() >= end && !drawn.beam_tris.is_empty() {
-            let own: Vec<SceneTri> = scene.tris.get(faces..end).unwrap_or_default().to_vec();
-            let mut out = Vec::with_capacity(own.len());
-            for (i, (tri, own)) in drawn.beam_tris.iter().zip(own).enumerate() {
+        let splits = splits(drawn.beam_tris.len());
+        let mut out = Vec::with_capacity(drawn.beam_tris.len());
+        {
+            for (i, tri) in drawn.beam_tris.iter().enumerate() {
                 let on = bent.and_then(|b| b.tris.get(i));
                 let corners = at.get(&tri.element).and_then(|c| {
                     if let Some([a, b, d]) = on.map(|on| on.map(|(own, _)| along(c, own))) {
@@ -481,11 +531,11 @@ impl BeamPlot {
                     Some((*c, [a?, b?, d?]))
                 });
                 let Some((c, t)) = corners else {
-                    out.push(SceneTri { color: color(None), ..own });
+                    out.push(SceneTri::flat(tri.p, tri.normal, color(None)));
                     continue;
                 };
                 // A stress varies along the member and round the section.
-                if let Some(s) = c.stress.as_ref().filter(|_| self.view.quantity == BeamQuantity::Stress) {
+                if let Some(s) = &c.stress {
                     // Where a corner is in the undeformed section.
                     let from = |k: usize| match on {
                         Some(on) => on[k].1,
@@ -493,8 +543,8 @@ impl BeamPlot {
                     };
                     let corners = [0, 1, 2].map(|k| Corner { p: tri.p[k], t: t[k], from: from(k) });
                     let value = |c: &Corner| s.at(c.t, c.from);
-                    split(corners, &value, self.bands.level(1) - self.bands.level(0), SPLITS, &mut |corners| {
-                        banded(corners.map(|c| c.p), corners.map(|c| value(&c)), tri.normal, &self.bands, color, &mut out);
+                    split(corners, &value, bands.level(1) - bands.level(0), splits, &mut |corners| {
+                        banded(corners.map(|c| c.p), corners.map(|c| value(&c)), tri.normal, bands, color, &mut out);
                     });
                     continue;
                 }
@@ -505,23 +555,49 @@ impl BeamPlot {
                     let value = |t: f64| v0 + (v1 - v0) * (t - t0) / (t1 - t0);
                     for k in 1..piece.len().saturating_sub(1) {
                         if let (Some(&(a, ta)), Some(&(b, tb)), Some(&(d, td))) = (piece.first(), piece.get(k), piece.get(k + 1)) {
-                            banded([a, b, d], [value(ta), value(tb), value(td)], tri.normal, &self.bands, color, &mut out);
+                            banded([a, b, d], [value(ta), value(tb), value(td)], tri.normal, bands, color, &mut out);
                         }
                     }
                 }
             }
-            scene.tris.splice(faces..end, out);
         }
-        let Some(first) = scene.lines.len().checked_sub(drawn.lines.len()) else { return };
-        let own = scene.lines.split_off(first);
-        for (i, (line, own)) in drawn.lines.iter().zip(own).enumerate() {
+        out
+    }
+
+    /// The members' axes among the line elements `drawn`, in the colours of `bands`, or grey. `own` is how each line
+    /// is drawn without them, as the other line elements stay; `None` leaves it out. With the `sections` drawn, a
+    /// member whose section carries its stress has no line: the line's colour is the largest of the section, and
+    /// it would show through a web whose stress is another.
+    pub(crate) fn axes(
+        &self,
+        drawn: &DisplayMesh,
+        own: impl Fn(usize) -> Option<SceneLine>,
+        sections: bool,
+        bands: &Bands,
+        color: &impl Fn(Option<u32>) -> Rgb,
+        out: &mut Vec<SceneLine>,
+    ) {
+        let at = self.colored();
+        let fraction = |c: &Curve, n: u32| {
+            let k = c.nodes.iter().position(|m| *m == n)?;
+            Some(k as f64 / (c.nodes.len().max(2) - 1) as f64)
+        };
+        let bent = drawn.bent.as_ref();
+        let along = |c: &Curve, own: f64| {
+            let (first, _) = bent?.axes.get(&c.element)?;
+            Some(if c.nodes.first() == Some(first) { own } else { 1.0 - own })
+        };
+        let profiled: std::collections::HashSet<u32> =
+            drawn.beam_tris.iter().filter(|_| sections).map(|t| t.element).filter(|e| at.get(e).is_some_and(|c| c.stress.is_some())).collect();
+        for (i, line) in drawn.lines.iter().enumerate() {
+            let Some(own) = own(i).filter(|_| !profiled.contains(&line.element)) else { continue };
             let ends = at.get(&line.element).and_then(|c| match bent.and_then(|b| b.lines.get(i)) {
                 Some(&[from, to]) => Some((*c, along(c, from)?, along(c, to)?)),
                 None => Some((*c, fraction(c, line.nodes[0])?, fraction(c, line.nodes[1])?)),
             });
             let Some((c, from, to)) = ends.filter(|(_, from, to)| from != to) else {
                 let color = if line.kind.is_beam() { color(None) } else { own.color };
-                scene.lines.push(SceneLine { color, ..own });
+                out.push(SceneLine { color, ..own });
                 continue;
             };
             let place = |t: f64| line.a + (line.b - line.a) * ((t - from) / (to - from));
@@ -541,13 +617,13 @@ impl BeamPlot {
                 // Where the value crosses a band's boundary.
                 let mut cuts = vec![a, b];
                 if v0 != v1 {
-                    cuts.extend((1..self.bands.count).map(|k| t0 + (self.bands.level(k) - v0) / (v1 - v0) * (t1 - t0)).filter(|t| a < *t && *t < b));
+                    cuts.extend((1..bands.count).map(|k| t0 + (bands.level(k) - v0) / (v1 - v0) * (t1 - t0)).filter(|t| a < *t && *t < b));
                     cuts.sort_by(f64::total_cmp);
                 }
                 for w in cuts.windows(2) {
                     let [a, b] = *w else { continue };
-                    let band = self.bands.band(value(0.5 * (a + b)));
-                    scene.lines.push(SceneLine { a: place(a), b: place(b), color: color(band), width: MEMBER });
+                    let band = bands.band(value(0.5 * (a + b)));
+                    out.push(SceneLine { a: place(a), b: place(b), color: color(band), width: MEMBER });
                 }
             }
         }
@@ -563,13 +639,22 @@ struct Corner {
     from: Vec3,
 }
 
+/// How often each of `sides` triangles may be split into four within [`PIECES`].
+fn splits(sides: usize) -> u32 {
+    (1..=SPLITS).rev().find(|n| sides.saturating_mul(4usize.saturating_pow(*n)) <= PIECES).unwrap_or(1)
+}
+
 /// Split a triangle of points at fractions along a member until `value` is linear over each piece
-/// to a share [`STRAIGHT`] of a colour band (checked at the middles of its edges), at most `left`
+/// to a share [`STRAIGHT`] of a colour band (checked at the quarters of its edges), at most `left`
 /// times into four.
 fn split(corners: [Corner; 3], value: &impl Fn(&Corner) -> f64, band: f64, left: u32, out: &mut impl FnMut([Corner; 3])) {
     let [a, b, c] = corners;
     let middle = |p: Corner, q: Corner| Corner { p: (p.p + q.p) * 0.5, t: 0.5 * (p.t + q.t), from: (p.from + q.from) * 0.5 };
-    let straight = |p, q| (value(&middle(p, q)) - 0.5 * (value(&p) + value(&q))).abs() <= STRAIGHT * band;
+    let straight = |p: Corner, q: Corner| {
+        let m = middle(p, q);
+        let (from, to) = (value(&p), value(&q));
+        [(m, 0.5), (middle(p, m), 0.25), (middle(m, q), 0.75)].iter().all(|(c, t)| (value(c) - from - (to - from) * t).abs() <= STRAIGHT * band)
+    };
     if left == 0 || (straight(a, b) && straight(b, c) && straight(c, a)) {
         return out(corners);
     }
@@ -626,7 +711,7 @@ fn stress_curve(
     units: &DisplaySystem,
 ) -> Result<Option<Curve>> {
     let label = part.beam.label;
-    let Some((own, fibres)) = sections.get(&label).and_then(|a| Some((a, a.fibres?))) else { return Ok(None) };
+    let Some((own, fibres)) = sections.get(&label).and_then(|a| Some((a, a.fibres.clone()?))) else { return Ok(None) };
     let samples = own.along(model, part, CURVE + 1)?;
     let [a, b] = part.ends;
     let nodes = match model.element(label).and_then(|e| e.nodes.get(2)) {
@@ -637,20 +722,29 @@ fn stress_curve(
     let [_, y, z] = forces.axes[0].map(Vec3::from);
     let place = |f: &Fibre| y * f.y + z * f.z;
     let side = quantity.side(forces.axes[0]);
-    if quantity == BeamQuantity::Utilisation {
+    // What a pascal shows as.
+    let unit = if quantity == BeamQuantity::Utilisation {
         let Some(strength) = own.strength(part.beam) else { return Ok(None) };
-        let samples = samples.iter().map(|s| (s.t, s.max.stress.abs().max(s.min.stress.abs()) / strength)).collect();
-        return Ok(Some(Curve { element: label, nodes, side, samples, stress: None }));
-    }
+        1.0 / strength
+    } else {
+        quantity.shown(1.0, units)?
+    };
+    // The largest and the smallest value in each section.
+    let ends = samples
+        .iter()
+        .map(|s| if quantity.is_equivalent() { s.von_mises } else { Some([s.max, s.min]) }.map(|ends| (s.t, ends)))
+        .collect::<Option<Vec<_>>>();
+    let Some(ends) = ends else { return Ok(None) };
     let surface = Surface {
         fibres,
         forces,
         length: part.length(model)?,
-        unit: quantity.shown(1.0, units)?,
-        low: samples.iter().map(|s| quantity.shown(s.min.stress, units)).collect::<Result<_>>()?,
-        places: samples.iter().map(|s| [place(&s.max), place(&s.min)]).collect(),
+        equivalent: quantity.is_equivalent(),
+        unit,
+        low: ends.iter().map(|(_, [_, least])| unit * least.stress).collect(),
+        places: ends.iter().map(|(_, [most, least])| [place(most), place(least)]).collect(),
     };
-    let samples = samples.iter().map(|s| Ok((s.t, quantity.shown(s.max.stress, units)?))).collect::<Result<_>>()?;
+    let samples = ends.iter().map(|(t, [most, _])| (*t, unit * most.stress)).collect();
     Ok(Some(Curve { element: label, nodes, side, samples, stress: Some(surface) }))
 }
 
@@ -860,7 +954,7 @@ mod tests {
         s.run_script(&Value::Array(script)).unwrap();
         s.execute("solve.static", &json!({})).unwrap();
         for size in [DEFAULT_SIZE, 2.0 * DEFAULT_SIZE] {
-            s.execute("results.beam.show", &json!({"size": size, "members": true})).unwrap();
+            s.execute("results.beam.show", &json!({"quantity": "M_y", "size": size, "members": true})).unwrap();
             let p = plot(&s);
             let (mesh, extent, scene) = drawn(&s, &p);
             let [peak] = p.peaks.as_slice() else { panic!("{:?}", p.peaks) };
@@ -948,7 +1042,7 @@ mod tests {
         let r = s.execute("results.beam.show", &json!({"quantity": "utilisation"})).unwrap();
         let factor = number(&table["safety_factor"]["value"]);
         assert!(near(number(&r["beams"]["safety_factor"]), factor) && near(plot(&s).max.value, 1.0 / factor), "{r}");
-        assert_eq!(r["beams"]["notes"], json!([LEFT_OUT]));
+        assert_eq!(r["beams"]["notes"], json!([BEYOND]));
         assert_eq!(plot(&s).max.element, table["safety_factor"]["element"]);
         // One label a member, its largest.
         let least = |m: &Value| 1.0 / number(&m["safety_factor"]["value"]);
@@ -956,11 +1050,81 @@ mod tests {
         assert!(plot(&s).peaks.len() <= members.len() && plot(&s).peaks.iter().all(|q| members.iter().any(|m| near(q.value, least(m)))));
     }
 
+    /// Von Mises' stress is drawn at every point of the profile, not once a cross-section: each piece of an I's
+    /// surface has the band of its own value, the flanges of a bent beam others than its web, and the largest is the
+    /// table's.
+    #[test]
+    fn von_mises_is_drawn_over_the_profile() {
+        let mut s = Session::default();
+        s.run_script(&json!([
+            {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 2, "xyz": [1000, 0, 0]}},
+            {"command": "mesh.element.add", "params": {"label": 7, "kind": "beam2", "nodes": [1, 2]}},
+            {"command": "model.set.create", "params": {"name": "beam", "elements": [7]}},
+            {"command": "model.set.create", "params": {"name": "root", "nodes": [1]}},
+            {"command": "model.set.create", "params": {"name": "tip", "nodes": [2]}},
+            {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}}},
+            {"command": "model.section.create", "params": {"name": "beam", "set": "beam", "material": "Steel", "kind": {"type": "beam", "profile": {"type": "i", "height": 200, "width": 100, "web": 6, "flange": 10}, "orientation": [0, 1, 0]}}},
+            {"command": "model.boundary_condition.create", "params": {"name": "clamp", "type": "fixed", "target": {"set": "root"}}},
+            {"command": "model.load.create", "params": {"name": "push", "type": "force", "target": {"set": "tip"}, "vector": [0, 0, -9000]}},
+            {"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": "static"}, "boundary_conditions": ["clamp"], "loads": ["push"]}}
+        ]))
+        .unwrap();
+        let solved = s.execute("solve.static", &json!({})).unwrap();
+        let table = s.execute("results.beam.stress", &json!({})).unwrap();
+        let p = plot(&s);
+        assert_eq!(p.view.quantity, BeamQuantity::VonMises);
+        let most = table["von_mises"]["value"].as_f64().unwrap();
+        assert!((p.max.value / most - 1.0).abs() < 1e-9 && p.max.element == 7, "{:?}, not {most}", p.max);
+        assert!((solved["max_beam_von_mises"]["value"].as_f64().unwrap() / most - 1.0).abs() < 1e-9, "{solved}");
+        let (_, _, scene) = drawn(&s, &p);
+        // By hand at a cut x: bending 9 x' z/I_y with the shear flow of 9 kN, in MPa.
+        let inertia = (100.0 * 8.0e6 - 94.0 * 5_832_000.0) / 12.0;
+        let by_hand = |x: f64, y: f64, z: f64| {
+            let bending = 9000.0 * (1000.0 - x) * z / inertia;
+            let shear = if z.abs() > 90.0 + 1e-6 {
+                9000.0 * 95.0 * (50.0 - y.abs()) / inertia
+            } else {
+                9000.0 * (100.0 * 10.0 * 95.0 + 3.0 * (8100.0 - z * z)) / (inertia * 6.0)
+            };
+            (bending * bending + 3.0 * shear * shear).sqrt()
+        };
+        let band = p.bands.level(1) - p.bands.level(0);
+        let (mut flange, mut web) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+        for t in scene.tris.iter().filter(|t| t.color.1 == 200) {
+            let m = (t.p[0] + t.p[1] + t.p[2]) * (1000.0 / 3.0);
+            let on_web = m.z.abs() < 89.0;
+            // The joint of web and flange and the undersides beside it are the taper's.
+            if m.z.abs() < 99.9 && !on_web || (!on_web && m.y.abs() < 3.0) {
+                continue;
+            }
+            let want = by_hand(m.x, m.y, m.z);
+            let slack = 2.0 * STRAIGHT * band;
+            let bands = [want - slack, want, want + slack].map(|v| p.bands.band(v).unwrap());
+            assert!(bands.contains(&u32::from(t.color.0)), "{m:?}: band {}, not {bands:?} for {want}", t.color.0);
+            if m.x < 100.0 {
+                if on_web {
+                    web.insert(t.color.0)
+                } else {
+                    flange.insert(t.color.0)
+                };
+            }
+        }
+        assert!(web.len() >= 4 && flange.iter().max() > web.iter().min(), "flange {flange:?}, web {web:?}");
+        // The axis has one value a cut: over the section it would show a stress the web hasn't. Without it, it stays.
+        let axis = |scene: &Scene| scene.lines.iter().filter(|l| l.color.1 == 200).count();
+        assert_eq!(axis(&scene), 0);
+        s.style = crate::view::Style::Wireframe;
+        let (_, _, scene) = drawn(&s, &p);
+        assert!(axis(&scene) > 0);
+    }
+
     /// A saved view keeps the diagrams as they were set, and one saved without them shows none.
     #[test]
     fn a_saved_view_keeps_the_diagrams() {
         let mut s = frame();
         let camera = json!({"yaw": 30, "pitch": 20});
+        s.execute("results.contour", &json!({"field": "displacement"})).unwrap();
         s.execute("view.save", &json!({"name": "Plain", "camera": camera})).unwrap();
         s.execute("results.beam.show", &json!({"quantity": "V_z", "set": "girders", "size": 0.25, "labels": false, "bands": 8})).unwrap();
         s.execute("view.save", &json!({"name": "Shear", "camera": camera})).unwrap();
@@ -999,7 +1163,18 @@ mod tests {
     #[test]
     fn a_contour_and_the_diagrams_take_turns() {
         let mut s = frame();
+        // Beams alone show von Mises on their sections first, and again when a contour of it is asked for.
+        let first = s.results_report();
+        assert_eq!(
+            (&first["beams"]["quantity"], &first["beams"]["unit"], &first["view"]["contour"]),
+            (&json!("von_mises"), &json!("MPa"), &Value::Null)
+        );
+        s.execute("results.contour", &json!({"field": "displacement"})).unwrap();
         assert!(s.results_report().get("beams").is_none() && s.results_report()["view"].get("beams").is_none());
+        assert_eq!(s.execute("results.contour", &json!({"field": "von_mises"})).unwrap(), first);
+        assert!(
+            s.execute("results.contour", &json!({"field": "von_mises", "range": {"max": 10}})).unwrap_err().to_string().contains("not supported yet")
+        );
         let r = s.execute("results.beam.show", &json!({"quantity": "V_z"})).unwrap();
         assert!(r["view"]["contour"].is_null() && r["beams"]["quantity"] == "V_z" && r["beams"]["unit"] == "N", "{r}");
         // What is left out stays.

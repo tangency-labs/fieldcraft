@@ -48,7 +48,7 @@ pub const DIAGRAM: CommandSpec = CommandSpec {
 pub const SHOW: CommandSpec = CommandSpec {
     id: "results.beam.show",
     label: "Beam Diagrams",
-    params: r#"{"step": "Load", "quantity": "M_y" (N, V_y, V_z, T, M_y, M_z, stress, utilisation, or "none" to stop), "set": "girders" (default every beam; null for every beam again), "diagram": true, "members": false, "labels": true, "size": 0.1, "bands": 12} — draws a static step's section forces on its beams, in place of a contour: `diagram` the curve along each member, `members` the members themselves in the legend's colours (grey without it), `labels` each member's largest and smallest value (in the window the largest first, as far as there is room: zoom in for more). Values and signs are results.beam.diagram's. Bending moments are drawn on the side they pull on (M_y > 0 towards the section's +z, M_z > 0 towards −y), the others towards +z (V_y: +y) where positive. `stress` colours the sections' surfaces by the normal stress from axial force and bending, `utilisation` the members by its largest magnitude in the section over the yield strength, one over results.beam.stress's safety factor; both leave out shear and torsion, which the legend says, and have no diagram. `size` is the height of the largest value as a share of the model's size (0.01 to 1, default 0.1). What is left out stays as shown. results.contour shows a field again"#,
+    params: r#"{"step": "Load", "quantity": "M_y" (N, V_y, V_z, T, M_y, M_z, von_mises, stress, utilisation, or "none" to stop), "set": "girders" (default every beam; null for every beam again), "diagram": true, "members": false, "labels": true, "size": 0.1, "bands": 12} — draws a static step's section forces on its beams, in place of a contour: `diagram` the curve along each member, `members` the members themselves in the legend's colours (grey without it), `labels` each member's largest and smallest value (in the window the largest first, as far as there is room: zoom in for more). Values and signs are results.beam.diagram's. Bending moments are drawn on the side they pull on (M_y > 0 towards the section's +z, M_z > 0 towards −y), the others towards +z (V_y: +y) where positive. `von_mises` colours the sections' surfaces by von Mises' stress from all six section forces, each point of the profile by its own value, `utilisation` by it over the yield strength (at its largest one over results.beam.stress's safety factor) and `stress` by the normal stress from axial force and bending alone, which the legend says; they have no diagram. `size` is the height of the largest value as a share of the model's size (0.01 to 1, default 0.1). What is left out stays as shown. results.contour shows a field again"#,
     form: Some(super::forms::RESULTS_BEAM_SHOW),
     kind: CommandKind::Session,
     requires: &[crate::requirement::Requirement::Result],
@@ -251,7 +251,7 @@ fn axes_turn(member: &[Part<'_>]) -> bool {
 }
 
 /// `results.beam.show`: the beam diagrams of the results display.
-fn show(s: &mut Session, p: &Value) -> Result<Value> {
+pub(crate) fn show(s: &mut Session, p: &Value) -> Result<Value> {
     use crate::beam_plot::{BeamPlot, BeamQuantity, BeamView, DEFAULT_SIZE, SIZES};
     use crate::results::{MAX_BANDS, MIN_BANDS};
     let step = step_for(s, p, Want::Static("results.beam.show"))?;
@@ -269,8 +269,8 @@ fn show(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let mut view = shown.unwrap_or(BeamView { quantity, set: None, diagram: true, members: false, labels: true, size: DEFAULT_SIZE });
     view.quantity = quantity;
-    if p.get("set").is_some() {
-        view.set = super::opt::<String>(p, "set")?;
+    if let Some(set) = super::opt::<Option<String>>(p, "set")? {
+        view.set = set;
     }
     for (key, on) in [("diagram", &mut view.diagram), ("members", &mut view.members), ("labels", &mut view.labels)] {
         if let Some(v) = super::opt::<bool>(p, key)? {

@@ -1143,6 +1143,7 @@ fn solve_line(v: &Value, units: Option<&DisplaySystem>) -> String {
     for (key, what, q) in [
         ("max_displacement", "max |U|", Quantity::Length),
         ("max_von_mises", "max Mises", Quantity::Pressure),
+        ("max_beam_von_mises", "max Mises in beams", Quantity::Pressure),
         ("max_temperature", "max T", Quantity::Temperature),
     ] {
         if let Some(x) = peak(key) {
@@ -1187,12 +1188,13 @@ fn solve_summary(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: Option<&Displa
         let word = face(body, name);
         if several { format!("{word} of {body}") } else { word }
     };
-    let rows: [(&str, &str, Row); 31] = [
+    let rows: [(&str, &str, Row); 32] = [
         ("step", "Step", Row::Text),
         ("body", "Body", Row::Text),
         ("material", "Material", Row::Text),
         ("max_displacement", "Max |U|", Row::Peak(Quantity::Length)),
         ("max_von_mises", "Max Mises", Row::Peak(Quantity::Pressure)),
+        ("max_beam_von_mises", "Max Mises in beams", Row::Peak(Quantity::Pressure)),
         ("max_temperature", "Max T", Row::Peak(Quantity::Temperature)),
         ("min_temperature", "Min T", Row::Peak(Quantity::Temperature)),
         ("highest_temperature", "Highest T reached", Row::Peak(Quantity::Temperature)),
@@ -1234,7 +1236,8 @@ fn solve_summary(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: Option<&Displa
             let text = match row {
                 Row::Number(q) => x.as_f64().map(|f| with_unit(number(f), unit(*q, units).as_deref())),
                 Row::Peak(q) => x["value"].as_f64().map(|f| {
-                    let at = x["node"].as_u64().map_or_else(String::new, |n| format!(" at node {n}"));
+                    let at = x["node"].as_u64().map(|n| format!(" at node {n}"));
+                    let at = at.or_else(|| x["element"].as_u64().map(|e| format!(" in element {e}"))).unwrap_or_default();
                     format!("{}{at}", with_unit(number(f), unit(*q, units).as_deref()))
                 }),
                 Row::Vector(q) => {

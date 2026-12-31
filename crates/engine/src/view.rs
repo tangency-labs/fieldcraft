@@ -300,7 +300,7 @@ fn surface_scene_tris<'a>(display: &'a DisplayMesh, mesh_faces: bool, p: &'a Pal
 /// [`build`] made it of `display`, its lines ending with the line elements and its triangles
 /// replaced by the bands. The beams' sections, which went with the triangles, come back in the
 /// bands too. A beam without the field ([`Field::on_beams`]) takes the colour of a missing value,
-/// not its own, which could be read as one of the legend's.
+/// not its own, which could be read as one of the legend's, unless `stress` has it on the beam's section.
 pub fn contour_line_elements(
     scene: &mut Scene,
     display: &DisplayMesh,
@@ -308,14 +308,25 @@ pub fn contour_line_elements(
     at: &dyn Fn(u32) -> f64,
     bands: &Bands,
     color: &impl Fn(Option<u32>) -> Rgb,
+    stress: Option<&crate::beam_plot::BeamPlot>,
 ) {
     let value = |kind: ElementKind, node: u32| if kind.is_beam() && !field.on_beams() { f64::NAN } else { at(node) };
-    for tri in &display.beam_tris {
-        banded(tri.p, tri.nodes.map(|n| value(tri.kind, n)), tri.normal, bands, color, &mut scene.tris);
+    match stress {
+        Some(plot) => scene.tris.extend(plot.sections(display, bands, color)),
+        None => {
+            for tri in &display.beam_tris {
+                banded(tri.p, tri.nodes.map(|n| value(tri.kind, n)), tri.normal, bands, color, &mut scene.tris);
+            }
+        }
     }
     let Some(first) = scene.lines.len().checked_sub(display.lines.len()) else { return };
     scene.lines.truncate(first);
-    for line in &display.lines {
+    if let Some(plot) = stress {
+        let own = |i: usize| display.lines.get(i).filter(|l| l.kind.is_beam());
+        let own = |i: usize| own(i).map(|l| SceneLine { a: l.a, b: l.b, color: color(None), width: LINE_ELEMENT_WIDTH });
+        plot.axes(display, own, true, bands, color, &mut scene.lines);
+    }
+    for line in display.lines.iter().filter(|l| stress.is_none() || !l.kind.is_beam()) {
         let ends = line.nodes.map(|n| Some(value(line.kind, n)).filter(|v| !v.is_nan()));
         crate::external_view::split_line(line, ends, bands, |a, b, band| {
             scene.lines.push(SceneLine { a, b, color: color(band), width: LINE_ELEMENT_WIDTH });
@@ -870,14 +881,31 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         };
         shown.contour = Some((field.id().to_string(), extrema.0, extrema.1));
         // The automatic range of a finite-volume step leaves out its wall layer, whose shear dwarfs the flow off it.
+        // The beams' von Mises stress, on their sections and in the same bands.
+        let stress = match (field, result.kind()) {
+            (crate::results::Field::VonMises, Kind::Static(solved)) => crate::beam_plot::BeamPlot::beside(
+                &s.model,
+                solved,
+                view.bands,
+                &fieldcraft_model::DisplaySystem::new(fieldcraft_model::units::Preset::MKgS),
+            ),
+            _ => None,
+        };
+        let largest = stress.as_ref().map_or(max.1, |b| b.max.value.max(max.1));
+        if let (Some(b), Some((_, _, most))) = (stress.as_ref().filter(|b| b.max.value > max.1), &mut shown.contour) {
+            *most = (b.max.node, b.max.value);
+        }
         let mut bands = match fv.map(|f| crate::fv::fields::wall_nodes(&s.model, f)).filter(|w| !w.is_empty()) {
             Some(wall) => {
                 let (lo, hi) = fieldcraft_render::contour::layer_range(nodes, &values, &wall, field.is_signed()).range;
                 view.bands(lo, hi)
             }
-            None => view.bands(min.1, max.1),
+            None => view.bands(min.1, largest),
         };
-        shown.contour_shown = Some(([extrema.0.1, extrema.1.1].map(|v| field.shown(result, v, s.units())), field.unit(result, s.units())));
+        shown.contour_shown = Some((
+            [extrema.0.1, extrema.1.1.max(if stress.is_some() { largest } else { f64::NEG_INFINITY })].map(|v| field.shown(result, v, s.units())),
+            field.unit(result, s.units()),
+        ));
         if field == crate::results::Field::SafetyFactor {
             crate::results::safety_factor_plot_values(&mut values, &mut bands);
         } else if field.is_fatigue() {
@@ -891,7 +919,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         for tri in &drawn.tris {
             banded(tri.p, tri.nodes.map(at), tri.normal, &bands, &color, &mut scene.tris);
         }
-        contour_line_elements(&mut scene, &drawn, field, &at, &bands, &color);
+        contour_line_elements(&mut scene, &drawn, field, &at, &bands, &color, stress.as_ref());
         scene.tris.extend(context_tris(&drawn, p));
         if let Some(cut) = cut {
             crate::flow::draw_cut(cut, &at, &bands, &color, &mut scene);
@@ -2134,7 +2162,7 @@ mod tests {
     }
 
     /// Beams and trusses take the colours of a contour, as the faces do: a displacement along
-    /// both, a stress on the truss alone, where the beam is grey. Neither keeps its own colour,
+    /// both, von Mises on the beam's section, another stress on the truss alone, where the beam is grey. Neither keeps its own colour,
     /// which is also one of the legend's.
     #[test]
     fn a_contour_colours_the_line_elements() {
@@ -2155,7 +2183,7 @@ mod tests {
             {"command": "model.section.create", "params": {"name": "rod", "set": "rod", "material": "Steel", "kind": {"type": "rod", "area": 10}}},
             {"command": "model.boundary_condition.create", "params": {"name": "clamp", "type": "fixed", "target": {"set": "root"}}},
             {"command": "model.boundary_condition.create", "params": {"name": "hang", "type": "displacement", "target": {"set": "hook"}, "values": [0, 0, 0, null, null, null]}},
-            {"command": "model.load.create", "params": {"name": "push", "type": "force", "target": {"set": "joint"}, "vector": [0, 0, -500]}},
+            {"command": "model.load.create", "params": {"name": "push", "type": "force", "target": {"set": "joint"}, "vector": [0, 500, -500]}},
             {"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": "static"}, "boundary_conditions": ["clamp", "hang"], "loads": ["push"]}}
         ]))
         .unwrap();
@@ -2164,7 +2192,7 @@ mod tests {
         let bands = Bands::new(0.0, 1.0, 12);
         let band = |k: u32| bands_color(&p.contour, p.contour_over, &bands, k);
         let own = [ElementKind::Beam2, ElementKind::Rod2].map(|k| p.element(k));
-        for (field, on_beam) in [("displacement", true), ("displacement_z", true), ("von_mises", false), ("stress_zz", false)] {
+        for (field, on_beam) in [("displacement", true), ("displacement_z", true), ("stress_zz", false)] {
             s.execute("results.contour", &json!({"field": field})).unwrap();
             let scene = super::scene(&s, &p).0;
             let lines: Vec<_> = scene.lines.iter().filter(|l| l.width == LINE_ELEMENT_WIDTH).collect();
@@ -2187,6 +2215,14 @@ mod tests {
             let section: Vec<_> = scene.tris.iter().map(|t| t.color).collect();
             assert!(!section.is_empty() && section.iter().all(|c| (*c != p.no_result) == on_beam && !own.contains(c)), "{field}");
         }
+        // The beam bends: its section shows many bands, up to the largest: the sideways push bends it more than the truss is pulled.
+        let r = s.execute("results.contour", &json!({"field": "von_mises"})).unwrap();
+        let (scene, _, shown) = super::scene(&s, &p);
+        let section: std::collections::BTreeSet<_> = scene.tris.iter().map(|t| (t.color.0, t.color.1, t.color.2)).collect();
+        assert!(section.len() > 6 && scene.tris.iter().all(|t| t.color != p.no_result), "{} colours", section.len());
+        let most = r["contour"]["beams"]["max"]["value"].as_f64().unwrap();
+        let ([_, high], unit) = shown.contour_shown.unwrap();
+        assert!((high / most - 1.0).abs() < 1e-9 && unit.as_deref() == Some("MPa"), "{high}, not {most}");
     }
 
     #[test]

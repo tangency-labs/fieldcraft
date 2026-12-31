@@ -1,15 +1,15 @@
-//! `results.beam.stress`: the normal stress in beam sections from axial force and bending
-//! ([`fieldcraft_fem::beam_stress`]) along the members they make, and the factor of safety of the
-//! material's yield strength against it.
+//! `results.beam.stress`: the stress in beam sections from all six section forces
+//! ([`fieldcraft_fem::beam_stress`]) along the members they make, normal and von Mises, and the factor of
+//! safety of the material's yield strength against von Mises' stress.
 //!
-//! Not a full check: the shear stresses of shear force and torsion are left out, and every reply
-//! and picture says so ([`LEFT_OUT`]).
+//! What no beam theory gives without a model of the joint is left out, and every reply and picture says so
+//! ([`BEYOND`]); a picture of the normal stress alone says that shear is ([`LEFT_OUT`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use fieldcraft_fem::beam_stress::{Fibre, Fibres};
 use fieldcraft_model::units::Quantity as Q;
-use fieldcraft_model::{Model, SectionKind};
+use fieldcraft_model::{Elastic, Model, SectionKind};
 use fieldcraft_render::Vec3;
 use fieldcraft_solver::BeamResult;
 use serde_json::{Value, json};
@@ -18,7 +18,9 @@ use super::beam_diagram::{Part, chosen, members, static_step};
 use super::results::{Cell, Table};
 use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 
-/// What the stress leaves out, as replies and pictures say it.
+/// What the von Mises stress leaves out, as replies and pictures say it.
+pub(crate) const BEYOND: &str = "Restrained warping and local stress at joints are not included";
+/// What the normal stress alone leaves out.
 pub(crate) const LEFT_OUT: &str = "Shear and torsion are not included";
 /// Stations per two-node element, besides the peaks between them.
 const STATIONS: usize = 5;
@@ -28,7 +30,7 @@ const MAX_BEAMS: usize = 20_000;
 pub const STRESS: CommandSpec = CommandSpec {
     id: "results.beam.stress",
     label: "Beam Stress",
-    params: r#"{"step": "Load", "elements": [1, 2, 3] | "set": "girder" (default every beam), "path": "stress.csv"} — the normal stress in the beams' sections from axial force and both bending moments, σ = N/A + M_y z/I_y − M_z y/I_z, along the members results.beam.diagram gives (static steps). NOT A FULL CHECK: the shear stresses of shear force and torsion are left out, as `left_out` repeats. `max` and `min` are the most tensile and the most compressive stress: value, element, `s` along the member, `y` and `z` in the section's axes and the point `xyz`; exact along two-node elements, their peaks between nodes included. `safety_factor` is the least yield strength (model.material.strength) over the magnitude of that stress, with where; "infinity" without stress. Each member gives the same and, per point, `s`, `element`, `stress_max` and `stress_min`. Rectangle, circle, pipe, I and box profiles have it; `warnings` counts the beams left out of it (a `general` profile has no outline) and those without a safety factor (no yield strength; a pipe under pressure, whose hoop stress is not in it), and say when the shear and torsion left out are over a third of the largest normal stress, by V/A and T r/J. `path` also writes a CSV file: member,element,s,x,y,z,stress_max,stress_min,safety_factor"#,
+    params: r#"{"step": "Load", "elements": [1, 2, 3] | "set": "girder" (default every beam), "path": "stress.csv"} — the stress in the beams' sections from all six section forces, along the members results.beam.diagram gives (static steps): the normal stress σ = N/A + M_y z/I_y − M_z y/I_z, and von Mises' √(σ² + 3τ²) with τ the shear stress of V_y, V_z and T over the section. `von_mises` is the largest of it, `max` and `min` the most tensile and the most compressive normal stress: value, element, `s` along the member, `y` and `z` in the section's axes and the point `xyz`; on two-node elements the peaks of the normal stress between nodes are included. `safety_factor` is the least yield strength (model.material.strength) over the von Mises stress, with where; "infinity" without stress. Each member gives the same and, per point, `s`, `element`, `stress_max`, `stress_min` and `von_mises_max` (null where it is not assessed). Not included, as `left_out` repeats: the normal stress of restrained warping and what a joint, a hole or a load raises near itself. Rectangle, circle, pipe, I and box profiles have it; `warnings` counts the beams left out of it (a `general` profile has no outline), those without von Mises and safety factor (a pipe under pressure, whose hoop stress is not in it, and an I with a web wider than half its flanges, whose shear is not supported yet) and those without a yield strength. `path` also writes a CSV file: member,element,s,x,y,z,stress_max,stress_min,von_mises,safety_factor"#,
     form: Some(super::forms::RESULTS_BEAM_STRESS),
     kind: CommandKind::Session,
     requires: &[crate::requirement::Requirement::Result],
@@ -51,7 +53,11 @@ pub(crate) fn assessed(model: &Model) -> Result<BTreeMap<u32, Assessed>> {
     for section in model.sections().values() {
         let SectionKind::Beam { profile, .. } = &section.kind else { continue };
         let own = Assessed {
-            fibres: Fibres::new(profile),
+            // The solver takes beams of isotropic material only.
+            fibres: match model.material(&section.material).and_then(|m| m.elastic) {
+                Some(Elastic::Isotropic { poisson, .. }) => Fibres::new(profile, poisson),
+                _ => None,
+            },
             material: section.material.clone(),
             yield_strength: model.material(&section.material).and_then(|m| m.strength).map(|s| s.yield_strength),
         };
@@ -70,38 +76,49 @@ pub(crate) struct Sample {
     pub(crate) t: f64,
     pub(crate) max: Fibre,
     pub(crate) min: Fibre,
-    /// Yield strength over the larger magnitude; `None` where it is not assessed.
+    /// The largest and the smallest von Mises stress in the section; `None` without one ([`Assessed::equivalent`]).
+    pub(crate) von_mises: Option<[Fibre; 2]>,
+    /// Yield strength over the largest von Mises stress; `None` where it is not assessed.
     pub(crate) factor: Option<f64>,
 }
 
 impl Assessed {
-    /// The yield strength `beam` is held against: none for a pipe under pressure, whose hoop and
-    /// radial stresses are not in the normal stress.
+    /// Whether `beam` has a von Mises stress: not a pipe under pressure, whose hoop and radial stresses are not in
+    /// its section forces, nor an I with a web too thick for its shear stresses to be known.
+    pub(crate) fn equivalent(&self, beam: &BeamResult) -> bool {
+        beam.pipe.is_none() && self.fibres.as_ref().is_some_and(Fibres::has_shear)
+    }
+
+    /// The yield strength `beam` is held against: none without a von Mises stress.
     pub(crate) fn strength(&self, beam: &BeamResult) -> Option<f64> {
-        self.yield_strength.filter(|_| beam.pipe.is_none())
+        self.yield_strength.filter(|_| self.equivalent(beam))
     }
 
     /// The stress along `part`, at `stations` points and the peaks between them.
     pub(crate) fn along(&self, model: &Model, part: &Part<'_>, stations: usize) -> Result<Vec<Sample>> {
         let Some(fibres) = &self.fibres else { return Ok(Vec::new()) };
-        let (forces, long, strength) = (part.forces(), part.length(model)?, self.strength(part.beam));
+        let (forces, long, strength, equivalent) = (part.forces(), part.length(model)?, self.strength(part.beam), self.equivalent(part.beam));
         let sample = |t: f64| {
-            let [max, min] = fibres.extremes(forces.along(long, t));
-            Sample { t, max, min, factor: strength.map(|s| s / max.stress.abs().max(min.stress.abs())) }
+            let forces = forces.along(long, t);
+            let [max, min] = fibres.extremes(forces);
+            let von_mises = equivalent.then(|| fibres.equivalents(forces));
+            Sample { t, max, min, von_mises, factor: von_mises.and_then(|[most, _]| Some(strength? / most.stress)) }
         };
         Ok(part.fractions(model, stations, |f, long| fibres.peaks(f, long))?.into_iter().map(sample).collect())
     }
 }
 
-/// The beams without a stress and, with `factor`, those without a safety factor, in words.
-pub(crate) fn notes(beams: &[&BeamResult], sections: &BTreeMap<u32, Assessed>, factor: bool) -> Vec<String> {
-    let (mut shapeless, mut pressed) = (0usize, 0usize);
+/// The beams without a stress, with `equivalent` those without von Mises' and with `factor` those without a safety
+/// factor, in words.
+pub(crate) fn notes(beams: &[&BeamResult], sections: &BTreeMap<u32, Assessed>, equivalent: bool, factor: bool) -> Vec<String> {
+    let (mut shapeless, mut pressed, mut thick) = (0usize, 0usize, 0usize);
     let (mut weak, mut materials) = (0usize, BTreeSet::new());
     for b in beams {
         match sections.get(&b.label) {
             None => shapeless += 1,
             Some(a) if a.fibres.is_none() => shapeless += 1,
             Some(_) if b.pipe.is_some() => pressed += 1,
+            Some(a) if !a.equivalent(b) => thick += 1,
             Some(a) if a.yield_strength.is_none() => {
                 weak += 1;
                 materials.insert(a.material.as_str());
@@ -114,8 +131,14 @@ pub(crate) fn notes(beams: &[&BeamResult], sections: &BTreeMap<u32, Assessed>, f
     if shapeless > 0 {
         out.push(format!("{} left out: a general profile has no outline to find a stress on", count(shapeless)));
     }
-    if factor && pressed > 0 {
-        out.push(format!("{} without a safety factor: a pipe under pressure also has a hoop stress", count(pressed)));
+    if equivalent && pressed > 0 {
+        out.push(format!("{} without a von Mises stress: a pipe under pressure also has a hoop stress", count(pressed)));
+    }
+    if equivalent && thick > 0 {
+        out.push(format!(
+            "{} without a von Mises stress: not supported yet for an I whose web is wider than half its flanges, where it would read low",
+            count(thick)
+        ));
     }
     if factor && weak > 0 {
         let names: Vec<&str> = materials.into_iter().collect();
@@ -141,6 +164,21 @@ pub(crate) fn shear_note(model: &Model, beams: &[&BeamResult], sections: &BTreeM
         }
     }
     Ok(shear.filter(|(v, _)| *v > normal / 3.0).map(|(_, beam)| format!("Shear or torsion is large here, most in beam {beam}")))
+}
+
+/// The largest von Mises stress in the sections of `beams` and its element.
+pub(crate) fn largest(model: &Model, beams: &[&BeamResult]) -> Result<Option<(f64, u32)>> {
+    let sections = assessed(model)?;
+    let mut out: Option<(f64, u32)> = None;
+    for part in members(model, beams)?.iter().flatten() {
+        let Some(own) = sections.get(&part.beam.label) else { continue };
+        for [most, _] in own.along(model, part, STATIONS)?.iter().filter_map(|s| s.von_mises) {
+            if out.is_none_or(|(v, _)| most.stress > v) {
+                out = Some((most.stress, part.beam.label));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// A place along a member, and the best of several by value.
@@ -174,9 +212,10 @@ fn keep(best: &mut Option<Found>, found: Found, better: fn(f64, f64) -> bool) {
     }
 }
 
-/// The largest stress, the smallest and the least safety factor.
+/// The largest normal stress, the smallest, the largest von Mises stress and the least safety factor.
 #[derive(Clone, Copy, Default)]
 struct Worst {
+    von_mises: Option<Found>,
     max: Option<Found>,
     min: Option<Found>,
     factor: Option<Found>,
@@ -187,6 +226,7 @@ impl Worst {
         for (best, found, better) in [
             (&mut self.max, other.max, (|a, b| a > b) as fn(f64, f64) -> bool),
             (&mut self.min, other.min, |a, b| a < b),
+            (&mut self.von_mises, other.von_mises, |a, b| a > b),
             (&mut self.factor, other.factor, |a, b| a < b),
         ] {
             if let Some(found) = found {
@@ -198,6 +238,7 @@ impl Worst {
     fn write(&self, out: &mut Value) {
         out["max"] = json!(self.max.map(|f| f.json()));
         out["min"] = json!(self.min.map(|f| f.json()));
+        out["von_mises"] = json!(self.von_mises.map(|f| f.json()));
         out["safety_factor"] = json!(self.factor.map(|f| f.factor()));
     }
 }
@@ -209,15 +250,14 @@ fn stress(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::invalid("set", format!("{} beams are more than {MAX_BEAMS} at once: name a set", beams.len())));
     }
     let sections = assessed(&s.model)?;
-    let mut warnings = notes(&beams, &sections, true);
-    warnings.extend(shear_note(&s.model, &beams, &sections)?);
+    let warnings = notes(&beams, &sections, true, true);
     let path = p.get("path").filter(|v| !v.is_null()).map(|_| super::file_param(s, p, "path", fieldcraft_io::roots::Access::Write)).transpose()?;
     let shown = |q, v: f64| s.units().express(q, v).map(Cell::Number).map_err(|e| EngineError::Params(e.to_string()));
     let (mut overall, mut list, mut rows) = (Worst::default(), Vec::new(), Vec::new());
     for (m, member) in members(&s.model, &beams)?.iter().enumerate() {
         fieldcraft_model::progress::check()?;
         let (mut worst, mut start) = (Worst::default(), 0.0);
-        let (mut at, mut element, mut max, mut min) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut at, mut element, mut max, mut min, mut equivalent) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for part in member {
             let (label, long) = (part.beam.label, part.length(&s.model)?);
             let samples = sections.get(&label).map(|a| a.along(&s.model, part, STATIONS)).transpose()?.unwrap_or_default();
@@ -228,22 +268,25 @@ fn stress(s: &mut Session, p: &Value) -> Result<Value> {
                 let axis = ends[0] + (ends[1] - ends[0]) * q.t;
                 let place =
                     |value: f64, f: Fibre| Found { value, element: label, s: start + q.t * long, fibre: f, xyz: point(axis + y * f.y + z * f.z) };
-                let governing = if q.max.stress.abs() >= q.min.stress.abs() { q.max } else { q.min };
+                let most = q.von_mises.map(|[most, _]| most);
                 worst.take(&Worst {
                     max: Some(place(q.max.stress, q.max)),
                     min: Some(place(q.min.stress, q.min)),
-                    factor: q.factor.map(|f| place(f, governing)),
+                    von_mises: most.map(|f| place(f.stress, f)),
+                    factor: q.factor.zip(most).map(|(v, f)| place(v, f)),
                 });
                 at.push(start + q.t * long);
                 element.push(label);
                 max.push(q.max.stress);
                 min.push(q.min.stress);
+                equivalent.push(most.map(|f| f.stress));
                 if path.is_some() {
                     let mut row = vec![Cell::Number((m + 1) as f64), Cell::Number(f64::from(label)), shown(Q::Length, start + q.t * long)?];
                     for v in [axis.x, axis.y, axis.z] {
                         row.push(shown(Q::Length, v)?);
                     }
                     row.extend([shown(Q::Pressure, q.max.stress)?, shown(Q::Pressure, q.min.stress)?]);
+                    row.push(most.map_or(Ok(Cell::Empty), |f| shown(Q::Pressure, f.stress))?);
                     row.push(match q.factor {
                         Some(f) if f.is_finite() => Cell::Number(f),
                         Some(_) => Cell::Text("infinity".into()),
@@ -258,16 +301,15 @@ fn stress(s: &mut Session, p: &Value) -> Result<Value> {
         let mut row = json!({
             "elements": member.iter().map(|p| p.beam.label).collect::<Vec<_>>(),
             "nodes": [member.first().map(|p| p.ends[0]), member.last().map(|p| p.ends[1])],
-            "length": start, "s": at, "element": element, "stress_max": max, "stress_min": min,
+            "length": start, "s": at, "element": element, "stress_max": max, "stress_min": min, "von_mises_max": equivalent,
         });
         worst.write(&mut row);
         list.push(row);
     }
-    let mut reply =
-        json!({"step": step, "stress": "normal stress from axial force and bending", "left_out": LEFT_OUT, "members": list, "warnings": warnings});
+    let mut reply = json!({"step": step, "stress": "von Mises and normal stress from all six section forces", "left_out": BEYOND, "members": list, "warnings": warnings});
     overall.write(&mut reply);
     if let Some(path) = path {
-        let header = ["member", "element", "s", "x", "y", "z", "stress_max", "stress_min", "safety_factor"].map(str::to_owned).to_vec();
+        let header = ["member", "element", "s", "x", "y", "z", "stress_max", "stress_min", "von_mises", "safety_factor"].map(str::to_owned).to_vec();
         let table = Table { header, rows };
         fieldcraft_io::fs::write_output(std::path::Path::new(&path), table.csv().as_bytes())?;
         reply["path"] = json!(path);
@@ -333,13 +375,16 @@ mod tests {
             let bending = my / wy + mz / wz;
             close(&r["max"]["value"], n / area + bending);
             close(&r["min"]["value"], n / area - bending);
-            close(&r["safety_factor"]["value"], 235.0 / (n / area + bending));
+            // Von Mises is at least the normal stress, and here little more: the shear is small.
+            let equivalent = r["von_mises"]["value"].as_f64().unwrap();
+            assert!((1.0 - 1e-9..1.02).contains(&(equivalent / (n / area + bending))), "{r}");
+            close(&r["safety_factor"]["value"], 235.0 / equivalent);
             for (k, want) in [0.0, -y, z].into_iter().enumerate() {
                 close(&r["max"]["xyz"][k], want);
             }
             assert_eq!(
                 (&r["max"]["element"], r["left_out"].as_str(), r["warnings"].as_array().map(Vec::len)),
-                (&json!(1), Some(LEFT_OUT), Some(0)),
+                (&json!(1), Some(BEYOND), Some(0)),
                 "{r}"
             );
         }
@@ -388,25 +433,28 @@ mod tests {
         }
     }
 
-    /// A shaft that twists has no normal stress, and a stub shears more than it bends: the table and the picture say
-    /// that what they leave out is large. A slender beam says nothing.
+    /// A shaft that twists has no normal stress, and a stub shears more than it bends: the picture of the normal stress
+    /// says that what it leaves out is large. A slender beam says nothing.
     #[test]
     fn a_shaft_that_twists_is_said() {
-        let said = |s: &mut Session| -> Vec<bool> {
-            let table = s.execute("results.beam.stress", &json!({})).unwrap()["warnings"].to_string();
+        let said = |s: &mut Session| {
             let picture = s.execute("results.beam.show", &json!({"quantity": "stress"})).unwrap()["beams"]["notes"].to_string();
-            [table, picture].map(|t| t.contains("Shear or torsion is large here, most in beam ")).to_vec()
+            picture.contains("Shear or torsion is large here, most in beam ")
         };
         let round = json!({"type": "circle", "radius": 40});
         let mut s = cantilever(round.clone(), [0.0, 0.0, -800.0]);
-        assert_eq!(said(&mut s), [false, false]);
+        assert!(!said(&mut s));
         s.execute("model.load.create", &json!({"name": "T", "type": "moment", "target": {"set": "tip"}, "vector": [2.0e6, 0, 0]})).unwrap();
         s.execute("model.step.activate", &json!({"step": "Load", "loads": ["T"]})).unwrap();
         s.execute("solve.static", &json!({})).unwrap();
-        assert_eq!(said(&mut s), [true, true]);
+        assert!(said(&mut s));
+        // Its von Mises stress has the torsion: √(σ² + 3 τ²) with 32 M/(π d³) and 16 T/(π d³).
+        let r = s.execute("results.beam.stress", &json!({})).unwrap();
+        let w = 16_000.0 * std::f64::consts::PI;
+        close(&r["von_mises"]["value"], libm::hypot(1.6e6 / w, 3f64.sqrt() * 2.0e6 / (2.0 * w)));
         // Eccentric by enough to bend it as well: 2000 long, 700 thick.
         let mut stub = cantilever(json!({"type": "rectangle", "width": 700, "height": 2500}), [0.0, 0.0, -800.0]);
-        assert_eq!(said(&mut stub), [true, true]);
+        assert!(said(&mut stub));
     }
 
     /// The largest stress of a beam under a line load lies between its nodes, where the table
@@ -450,12 +498,20 @@ mod tests {
         assert!(r["safety_factor"].is_null() && warning(&r).contains("no yield strength for Iron"), "{r}");
         let text = std::fs::read_to_string(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(text.lines().next(), Some("member,element,s,x,y,z,stress_max,stress_min,safety_factor"));
+        assert_eq!(text.lines().next(), Some("member,element,s,x,y,z,stress_max,stress_min,von_mises,safety_factor"));
         assert_eq!(text.lines().count(), 1 + r["members"][0]["s"].as_array().unwrap().len());
 
         let general = json!({"type": "general", "area": 5400, "iy": 3645000, "iz": 1620000, "torsion": 3000000, "shear_y": 4000, "shear_z": 4000});
         let r = model(general, Value::Null).execute("results.beam.stress", &json!({})).unwrap();
         assert!(r["max"].is_null() && r["safety_factor"].is_null() && warning(&r).contains("general profile"), "{r}");
+
+        // An I with a thick web keeps its normal stress, and has no shear to make a von Mises stress of.
+        let mut s = model(json!({"type": "i", "height": 90, "width": 60, "web": 40, "flange": 10}), Value::Null);
+        s.execute("model.material.strength", &json!({"name": "Iron", "yield": 235})).unwrap();
+        s.execute("solve.static", &json!({})).unwrap();
+        let r = s.execute("results.beam.stress", &json!({})).unwrap();
+        assert!(r["max"]["value"].as_f64().unwrap() > 0.0 && r["von_mises"].is_null() && r["safety_factor"].is_null(), "{r}");
+        assert!(warning(&r).contains("web is wider than half"), "{r}");
 
         let pressure =
             json!({"command": "model.load.create", "params": {"name": "p", "type": "pipe_pressure", "set": "beam", "internal": 10, "external": 0}});
