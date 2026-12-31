@@ -1,0 +1,165 @@
+[
+ {
+  "command": "model.units",
+  "params": {
+   "system": "m-kg-s-N-Pa",
+   "temperature": "°C"
+  }
+ },
+ {
+  "command": "model.material.create",
+  "params": {
+   "name": "Fluid",
+   "density": 1.0,
+   "fluid": {
+    "type": "newtonian",
+    "viscosity": 0.015625
+   },
+   "thermal": {
+    "conductivity": 0.125,
+    "specific_heat": 1.0
+   }
+  }
+ },
+ {
+  "command": "model.fluid_domain.create",
+  "params": {
+   "name": "Exchanger",
+   "material": "Fluid",
+   "min": [
+    0,
+    0,
+    0
+   ],
+   "max": [
+    16.0,
+    2.0,
+    0.125
+   ],
+   "spacing": 0.125,
+   "faces": {
+    "z_min": {
+     "type": "periodic"
+    },
+    "z_max": {
+     "type": "periodic"
+    }
+   },
+   "baffles": [
+    {
+     "name": "Sheet",
+     "axis": "y",
+     "position": 1.0,
+     "conductance": 0.0125
+    }
+   ],
+   "openings": [
+    {
+     "name": "Hot in",
+     "face": "x_min",
+     "min": [
+      0,
+      0,
+      0
+     ],
+     "max": [
+      0,
+      1.0,
+      0.125
+     ],
+     "condition": {
+      "type": "velocity",
+      "velocity": [
+       1.0,
+       0,
+       0
+      ]
+     },
+     "temperature": 0.5
+    },
+    {
+     "name": "Hot out",
+     "face": "x_max",
+     "min": [
+      16.0,
+      0,
+      0
+     ],
+     "max": [
+      16.0,
+      1.0,
+      0.125
+     ],
+     "condition": {
+      "type": "pressure",
+      "pressure": 0
+     }
+    },
+    {
+     "name": "Cold in",
+     "face": "x_max",
+     "min": [
+      16.0,
+      1.0,
+      0
+     ],
+     "max": [
+      16.0,
+      2.0,
+      0.125
+     ],
+     "condition": {
+      "type": "velocity",
+      "velocity": [
+       -1.0,
+       0,
+       0
+      ]
+     },
+     "temperature": -0.5
+    },
+    {
+     "name": "Cold out",
+     "face": "x_min",
+     "min": [
+      0,
+      1.0,
+      0
+     ],
+     "max": [
+      0,
+      2.0,
+      0.125
+     ],
+     "condition": {
+      "type": "pressure",
+      "pressure": 0
+     }
+    }
+   ],
+   "thermal": {
+    "initial_temperature": 0.0
+   }
+  }
+ },
+ {
+  "command": "model.step.create",
+  "params": {
+   "name": "Run",
+   "procedure": {
+    "type": "fluid",
+    "domain": "Exchanger",
+    "end_time": 35.0,
+    "time_step": 0.0025,
+    "frames": 1
+   }
+  }
+ },
+ {
+  "command": "solve.fluid",
+  "params": {
+   "step": "Run"
+  },
+  "id": "solve"
+ }
+]

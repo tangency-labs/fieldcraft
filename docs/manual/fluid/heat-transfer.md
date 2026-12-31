@@ -15,7 +15,7 @@ against its limit.
 | **Step procedure** | `"fluid"` on a domain with `thermal` settings |
 | **Solver** | `crates/lbm` (CPU, f64); `crates/lbm-gpu` (GPU, f32), conducting solids and contacts included |
 | **Method** | D3Q7 passive scalar with two relaxation times (Krüger et al. 2017; Ginzburg 2005); cell-centred finite-volume conduction in solids (Patankar 1980) coupled through anti-bounce-back links (Li, Mei & Klausner 2013) |
-| **Verified by** | oracle `de-vahl-davis-ra1e3` … `ra1e6`, `conjugate-cavity-centred-body`, `radiation-slab-lattice`, `stefan-two-phase`, `frozen-channel-poiseuille`, `thin-wall-series-conduction`; `crates/lbm/tests/thermal.rs`, `crates/lbm/tests/conjugate.rs`, `crates/lbm/tests/solidification.rs` |
+| **Verified by** | oracle `de-vahl-davis-ra1e3` … `ra1e6`, `conjugate-cavity-centred-body`, `radiation-slab-lattice`, `stefan-two-phase`, `frozen-channel-poiseuille`, `thin-wall-series-conduction`, `counterflow-exchanger-thin-wall`; `crates/lbm/tests/thermal.rs`, `crates/lbm/tests/conjugate.rs`, `crates/lbm/tests/solidification.rs` |
 
 ## Synopsis
 
@@ -95,9 +95,11 @@ through the thickness as a conductance per area. Without `thermal` it is a no-sl
 | `min`, `max` | [x, y, z] each, both or neither | The sheet is the part of its plane inside this box: a partition with an opening, a deflector. The sides along the sheet lie on lattice faces, and `position` is between the two. Left out, the whole plane. |
 
 Sheets in one domain are parallel and do not overlap; two on the same lattice face can leave a slit
-between them. For now the domain takes closed boxes
-(walls, moving walls and slip faces; periodic faces only along the sheet), sheets clear of
-obstacles, laminar flow without phase change or a free surface, on the CPU; anything else is
+between them. A sheet reaches an inlet or outlet face, which parts it into separate passages (under
+the same condition, or each with its own through [openings](boundary-conditions.md)), or stays at least 4 cells from it, past the cells the face is worked out from.
+It never closes the whole box in front of one: a splitter plate or a deflector in a duct takes
+`min` and `max`. For now periodic faces go only along the sheet, and
+sheets are clear of obstacles, with laminar flow without phase change or a free surface, on the CPU; anything else is
 refused. Where a sheet meets a moving box wall, the links through its edge take the wall's
 motion and give it their force, as at an edge of the box. The solve reports, per sheet, its
 `area` and, with heat, the mean `temperature` of its low and high sides and the `heat_flux` into
@@ -452,6 +454,10 @@ heavy).
 | A sheet in an isothermal flow driven by a moving wall across its edge | each passage the half box with a resting wall in the sheet's place, every cell at every step; the moving wall's force twice the half box's | 1e-13; 1e-12 | `sheet_divides_an_isothermal_flow_driven_by_a_moving_wall_across_its_edge` |
 | Heat through a slit: an insulating sheet over half of a channel between held plates, 8 and 16 cells across | the constriction resistance of an isothermal strip on a flux channel, k R = (1/π) ln(1 / sin(π a / 2b)) on each side of the whole channel, twice that in the half channel solved (Yovanovich, Muzychka & Culham 1999, eq. 27) | the sheet's edge within half a cell of its place, abs(K′) Δx/2 on both grids; what Richardson's extrapolation leaves, abs(K″) (Δx/2)²/2 | `heat_through_a_slit_meets_its_constriction_resistance` |
 | A sheet over part of a periodic channel, moved across the seam | the same flow, moved; total mass | 1e-13, 1e-11 | `a_partial_sheet_lets_the_flow_round_it_wherever_the_seam_is` |
+| Balanced counterflow exchanger: two equal laminar streams either side of a sheet, 4 cells each (8 in the heavy test and the oracle) | the two-stream solution, each stream changing by ΔT N/(1 + N) with 1/U = 1/G + 4 H/(Nu k), Nu = 140/26 | what it leaves out: 1.2 % and conduction along the stream, k/(ρ c u L) (4.4 % and 2 %); one stream's loss against the other's gain 1 % | `a_counterflow_exchanger_matches_the_two_stream_solution`, `a_finer_counterflow_exchanger_matches_the_two_stream_solution` (heavy), oracle `counterflow-exchanger-thin-wall` |
+| Two streams in counterflow either side of an insulating sheet, each with its own openings and temperature | the same two ducts, each in a box of its own, at every cell | 1e-12 (lattice units and kelvin) | `openings_give_each_passage_its_own_stream` |
+| A sheet from the inlet to the outlet, passages of 6 and 10 cells | the same two ducts, each in a box of its own, at every cell | 1e-12 (lattice units) | `a_sheet_from_inlet_to_outlet_makes_two_separate_ducts` |
+| A splitter plate in a duct with an inlet and an outlet, 8 cells per passage | plane Poiseuille flow in each passage: the parabola, a pressure gradient of 12 μ U / h², half the flow each; the same mass through every section | 1 %, 1.5 %, 1 %; 1e-3 | `a_splitter_plate_in_a_duct_gives_two_poiseuille_flows` |
 | Moving fluid either side, G 0, 0.05, 10¹² | each passage's mass; total heat; G = 0 passes none | 1e-11 | `baffle_conserves_heat_and_each_passages_mass` |
 | A thin wall through commands | units in and out; side difference = flux / G; refusals | 1e-9 | `a_thin_wall_reports_both_sides` (engine) |
 | Powered die and lid, contact | solids gain power less what leaves, every step | 1e-9 | `heat_crosses_a_contact_conserved_and_a_contact_must_touch` |
@@ -508,8 +514,8 @@ conductor filling the box and a low-capacity solid, temperature and heat within 
   error of first order for insulating inclusions.
 - There is no contact resistance between a solid and the fluid.
 - Thin walls are planar and grid-aligned, without in-plane conduction or heat
-  capacity; inlets and outlets, obstacles touching a sheet, turbulence, phase change, free
-  surfaces, checkpoints and the GPU refuse them for now.
+  capacity; obstacles touching a sheet, sheets that end 1 to 3 cells from an inlet or outlet, turbulence, phase change, free
+  surfaces and the GPU refuse them for now.
 - Radiation goes from conducting solids to the surroundings only: no exchange between surfaces
   (no view factors), no radiation from non-conducting obstacles or box walls, a transparent
   fluid, a gray surface with a constant emissivity; the solid radiates at its cell-centre

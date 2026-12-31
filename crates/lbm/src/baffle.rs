@@ -27,7 +27,8 @@ pub struct BaffleResult {
     /// Surface temperatures, low side then high side, in kelvin (with heat only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature: Option<[f64; 2]>,
-    /// Heat flux into the sheet from each fluid side, W/m²; equal and opposite (with heat only).
+    /// Heat flux into the sheet from each fluid side, W/m²; (with heat only). Like the temperatures, a mean over the
+    /// faces whose cell on that side is not an inlet's or outlet's: equal and opposite where the sides have the same ones.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heat_flux: Option<[f64; 2]>,
 }
@@ -38,6 +39,46 @@ struct Exchange {
     mix: f64,
     zero: f64,
     scale: f64,
+}
+
+/// What a sheet's two sides exchange with it in one step, low side first, over the faces whose cell on that side keeps it.
+#[derive(Debug, Default)]
+struct Tally {
+    faces: usize,
+    kept: [usize; 2],
+    temperature: [f64; 2],
+    heat: [f64; 2],
+}
+
+impl Tally {
+    /// Adds a face: the cells either side of it, what leaves them towards the sheet and the heat they give it.
+    fn add(&mut self, cells: [usize; 2], out: [f64; 2], given: [f64; 2], reset: &[u32]) {
+        self.faces += 1;
+        let sides = self.kept.iter_mut().zip(&mut self.temperature).zip(&mut self.heat);
+        for (((kept, temperature), heat), (cell, (out, given))) in sides.zip(cells.into_iter().zip(out.into_iter().zip(given))) {
+            if u32::try_from(cell).is_ok_and(|c| reset.binary_search(&c).is_ok()) {
+                continue;
+            }
+            *kept += 1;
+            *temperature += 8.0 * out - 4.0 * given;
+            *heat += given;
+        }
+    }
+
+    /// Writes the sides' means to `result` and their heat to `heat`. A side with no face to report keeps its last means.
+    fn report(&self, result: &mut BaffleResult, zero: f64, scale: f64, heat: &mut [f64]) {
+        let (temperature, flux) = (result.temperature.unwrap_or_default(), result.heat_flux.unwrap_or_default());
+        let mean = |side: usize, sum: [f64; 2], last: f64, to: &dyn Fn(f64) -> f64| match self.kept[side] {
+            0 => last,
+            kept => to(sum[side] / kept as f64),
+        };
+        let face = result.area / self.faces.max(1) as f64;
+        result.temperature = Some(std::array::from_fn(|side| mean(side, self.temperature, temperature[side], &|t| t + zero)));
+        result.heat_flux = Some(std::array::from_fn(|side| mean(side, self.heat, flux[side], &|h| h * scale / face)));
+        for (to, value) in heat.iter_mut().zip(self.heat) {
+            *to = value;
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -54,6 +95,23 @@ pub(crate) struct Baffle {
 }
 
 impl Baffle {
+    /// Saves or restores what the sheet carries between steps: the temperatures and heat flux of the last one, which a
+    /// result reports. The rest is fixed by the setup.
+    pub fn checkpoint(&mut self, a: &mut dyn crate::checkpoint::Archive) -> Result<()> {
+        for pair in [&mut self.result.temperature, &mut self.result.heat_flux] {
+            let mut known = pair.is_some();
+            crate::checkpoint::boolean(a, &mut known)?;
+            let mut values = pair.unwrap_or_default();
+            if known {
+                for v in &mut values {
+                    crate::checkpoint::f64(a, v)?;
+                }
+            }
+            *pair = known.then_some(values);
+        }
+        Ok(())
+    }
+
     pub fn prepare(setup: &Setup, groups: &mut Vec<Group>) -> Result<Vec<Self>> {
         let mut out = Vec::new();
         for b in &setup.domain.baffles {
@@ -98,6 +156,14 @@ impl Baffle {
             });
         }
         Ok(out)
+    }
+
+    /// Whether the sheet lies between the cells `a` and `b`, side by side along one axis.
+    pub fn separates(&self, a: [usize; 3], b: [usize; 3]) -> bool {
+        let (lo, hi) = (a[self.axis].min(b[self.axis]), a[self.axis].max(b[self.axis]));
+        lo + 1 == self.layer
+            && hi == self.layer
+            && self.span.iter().enumerate().all(|(k, &[from, to])| (from..to).contains(&a[(self.axis + 1 + k) % 3]))
     }
 
     /// The source coordinate is unwrapped: crossing a tangential periodic seam
@@ -167,12 +233,12 @@ impl Baffle {
         (low, grid.index(p))
     }
 
-    /// The conductive exchange across the sheet, after the thermal streaming.
-    pub fn stream(&mut self, grid: &Grid, stride: usize, g: &[f64], next: &mut [f64], heat: &mut [f64]) {
+    /// The conductive exchange across the sheet, after the thermal streaming. The cells of `reset` (in order) are an
+    /// inlet's or outlet's, set anew after this: what they get from the sheet reaches no fluid, so it is not reported.
+    pub fn stream(&mut self, grid: &Grid, stride: usize, g: &[f64], next: &mut [f64], heat: &mut [f64], reset: &[u32]) {
         let Some(Exchange { mix, zero, scale }) = self.exchange else { return };
         let q = 1 + 2 * self.axis;
-        let mut sum = [0.0; 2];
-        let mut total = 0.0;
+        let mut tally = Tally::default();
         self.each_face(grid, self.span, |cell, other| {
             let a = g.get(q * stride + cell).copied().unwrap_or(0.0);
             let b = g.get((q + 1) * stride + other).copied().unwrap_or(0.0);
@@ -183,18 +249,57 @@ impl Baffle {
             if let Some(v) = next.get_mut(q * stride + other) {
                 *v = b + h;
             }
-            sum[0] += 8.0 * a - 4.0 * h;
-            sum[1] += 8.0 * b + 4.0 * h;
-            total += h;
+            tally.add([cell, other], [a, b], [h, -h], reset);
         });
-        let faces = self.span.iter().map(|[lo, hi]| hi.saturating_sub(*lo)).product::<usize>() as f64;
-        self.result.temperature = Some(sum.map(|s| s / faces + zero));
-        let flux = total * scale / self.result.area;
-        self.result.heat_flux = Some([flux, -flux]);
-        for (side, value) in [total, -total].into_iter().enumerate() {
-            if let Some(v) = heat.get_mut(self.group as usize + side) {
-                *v = value;
-            }
+        tally.report(&mut self.result, zero, scale, heat.get_mut(self.group as usize..).unwrap_or_default());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sheet over four columns whose ends are an inlet's and an outlet's cells: all four exchange heat, and what is
+    /// reported is that of the two between them.
+    #[test]
+    fn heat_at_an_inlet_or_outlet_is_not_reported() {
+        let grid = Grid { origin: [0.0; 3], spacing: 1.0, cells: [4, 2, 1] };
+        let (mix, scale) = (0.25, 10.0);
+        let mut sheet = Baffle {
+            axis: 1,
+            layer: 1,
+            // The two axes after y are z and x.
+            span: [[0, 1], [0, 4]],
+            wrap: [None; 2],
+            group: 0,
+            exchange: Some(Exchange { mix, zero: 0.0, scale }),
+            result: BaffleResult { name: "sheet".into(), area: 4.0, temperature: Some([0.0; 2]), heat_flux: Some([0.0; 2]) },
+        };
+        let near = |got: Option<[f64; 2]>, want: [f64; 2]| {
+            assert!(got.is_some_and(|got| got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-12 * w.abs())), "{got:?} vs {want:?}");
+        };
+        let n = grid.len();
+        // What leaves upwards (q = 3) from the low cells 0 to 3 and downwards (q = 4) from the high ones 4 to 7.
+        let mut g = vec![0.0; 7 * n];
+        for (i, out) in [100.0, 1.0, 2.0, 100.0].into_iter().enumerate() {
+            g[3 * n + i] = out;
         }
+        let run = |sheet: &mut Baffle, reset: &[u32]| {
+            let (mut next, mut heat) = (vec![0.0; 7 * n], vec![0.0; 2]);
+            sheet.stream(&grid, n, &g, &mut next, &mut heat, reset);
+            (next, heat)
+        };
+        let (all, heat) = run(&mut sheet, &[]);
+        assert_eq!(heat, [203.0 * mix, -203.0 * mix]);
+        near(sheet.result.heat_flux, [203.0 * mix * scale / 4.0, -203.0 * mix * scale / 4.0]);
+        let (next, heat) = run(&mut sheet, &[0, 3, 4, 7]);
+        assert_eq!(next, all, "every face still exchanges");
+        assert_eq!(heat, [3.0 * mix, -3.0 * mix]);
+        near(sheet.result.heat_flux, [3.0 * mix * scale / 2.0, -3.0 * mix * scale / 2.0]);
+        near(sheet.result.temperature, [(8.0 * 3.0 - 4.0 * 3.0 * mix) / 2.0, 4.0 * 3.0 * mix / 2.0]);
+        // An inlet on the low side alone: the high side keeps the heat of its four faces.
+        let (_, heat) = run(&mut sheet, &[0, 1, 2, 3]);
+        assert_eq!(heat, [0.0, -203.0 * mix]);
+        near(sheet.result.heat_flux, [3.0 * mix * scale / 2.0, -203.0 * mix * scale / 4.0]);
     }
 }
