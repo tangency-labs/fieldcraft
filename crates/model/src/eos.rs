@@ -17,16 +17,33 @@
 //! - **JWL** for detonation products:
 //!   p = A (1 − ω/(R₁V)) e^(−R₁V) + B (1 − ω/(R₂V)) e^(−R₂V) + ωE/V. E. L. Lee, H. C. Hornig, J. W. Kury, *Adiabatic Expansion of High Explosive
 //!   Detonation Products*, UCRL-50422, 1968, doi:10.2172/4783904.
+//! - **Table**: f and g at given volume ratios, linear in V between them. At a point the side of
+//!   the smaller volume gives the slopes (the stiffer one of a material that stiffens under
+//!   pressure). The table has no pressure outside its volumes.
 //!
 //! The isentropic bulk modulus ρc² = V (p g − f′ − g′E) follows from dE = −p dV.
 
 use serde::{Deserialize, Serialize};
 
+use crate::materials::MAX_TABLE_POINTS;
 use crate::{Error, Result, finite, nonnegative, positive};
+
+/// One point of a tabulated equation of state.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EosPoint {
+    /// The volume ratio V = ρ₀/ρ.
+    pub volume: f64,
+    /// f, the pressure without energy (Pa).
+    pub pressure: f64,
+    /// g, the pressure per energy per reference volume: the Grüneisen coefficient times ρ/ρ₀.
+    #[serde(default)]
+    pub energy_factor: f64,
+}
 
 /// A material's equation of state. It gives the pressure in explicit dynamics; the shear
 /// response stays the elastic constants' (and plasticity's), or none without them (a fluid).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Eos {
     /// Mie–Grüneisen on the Hugoniot U_s = c₀ + s u_p.
@@ -80,6 +97,17 @@ pub enum Eos {
         /// Energy per reference volume released (Pa).
         initial_energy: f64,
     },
+    /// p = f(V) + g(V) E by points, linear between them.
+    Table {
+        /// The volume ratios rise, from below 1 to above it.
+        points: Vec<EosPoint>,
+        /// Internal energy per reference volume at the start (Pa).
+        #[serde(default)]
+        initial_energy: f64,
+        /// The largest tensile pressure the material carries (Pa; none: no limit).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tension_limit: Option<f64>,
+    },
 }
 
 /// p = `cold` + `thermal` E at one volume, with the derivatives to V/V₀.
@@ -111,6 +139,7 @@ impl Eos {
             Eos::Polynomial { .. } => "polynomial",
             Eos::IdealGas { .. } => "ideal gas",
             Eos::Jwl { .. } => "JWL",
+            Eos::Table { .. } => "tabulated",
         }
     }
 
@@ -118,7 +147,7 @@ impl Eos {
     pub fn initial_energy(&self) -> f64 {
         match *self {
             Eos::MieGruneisen { .. } => 0.0,
-            Eos::Polynomial { initial_energy, .. } | Eos::Jwl { initial_energy, .. } => initial_energy,
+            Eos::Polynomial { initial_energy, .. } | Eos::Jwl { initial_energy, .. } | Eos::Table { initial_energy, .. } => initial_energy,
             Eos::IdealGas { gamma, initial_pressure } => initial_pressure / (gamma - 1.0),
         }
     }
@@ -126,14 +155,14 @@ impl Eos {
     /// The largest tensile pressure carried, when there is a limit.
     pub fn tension_limit(&self) -> Option<f64> {
         match *self {
-            Eos::MieGruneisen { tension_limit, .. } | Eos::Polynomial { tension_limit, .. } => tension_limit,
+            Eos::MieGruneisen { tension_limit, .. } | Eos::Polynomial { tension_limit, .. } | Eos::Table { tension_limit, .. } => tension_limit,
             Eos::IdealGas { .. } | Eos::Jwl { .. } => None,
         }
     }
 
     /// The pressure's terms at volume ratio `v` = V/V₀ of a material of reference density
-    /// `density`; `None` where the equation has none (no volume left, or a Mie–Grüneisen
-    /// material compressed to the limit η = 1/s of its Hugoniot).
+    /// `density`; `None` where the equation has none (no volume left, a Mie–Grüneisen material
+    /// compressed to the limit η = 1/s of its Hugoniot, or a volume outside a table).
     pub fn terms(&self, density: f64, v: f64) -> Option<EosTerms> {
         if !(v > 0.0 && v.is_finite()) {
             return None;
@@ -174,6 +203,17 @@ impl Eos {
                 };
                 let ((pa, da), (pb, db)) = (part(a, r1), part(b, r2));
                 (pa + pb, omega / v, da + db, -omega / (v * v))
+            }
+            Eos::Table { ref points, .. } => {
+                let i = points.partition_point(|p| p.volume < v).max(1);
+                let (a, b) = (points.get(i - 1)?, points.get(i)?);
+                if v < a.volume {
+                    return None;
+                }
+                let (width, along) = (b.volume - a.volume, v - a.volume);
+                let slope = (b.pressure - a.pressure) / width;
+                let thermal_slope = (b.energy_factor - a.energy_factor) / width;
+                (a.pressure + slope * along, a.energy_factor + thermal_slope * along, slope, thermal_slope)
             }
         };
         let all = [cold, thermal, cold_slope, thermal_slope];
@@ -220,6 +260,37 @@ impl Eos {
                 positive("ω", omega)?;
                 positive("initial energy", initial_energy)?;
             }
+            Eos::Table { ref points, initial_energy, .. } => {
+                if points.len() < 2 || points.len() > MAX_TABLE_POINTS {
+                    return Err(Error::Invalid(format!("a tabulated equation of state has 2 to {MAX_TABLE_POINTS} points, got {}", points.len())));
+                }
+                for p in points {
+                    positive("volume ratio", p.volume)?;
+                    finite("pressure", p.pressure)?;
+                    nonnegative("energy factor", p.energy_factor)?;
+                }
+                for w in points.windows(2) {
+                    let [a, b] = w else { continue };
+                    if b.volume <= a.volume {
+                        return Err(Error::Invalid(format!(
+                            "the volume ratios of a tabulated equation of state must rise, got {} after {}",
+                            b.volume, a.volume
+                        )));
+                    }
+                    if b.pressure > a.pressure {
+                        return Err(Error::Invalid(format!(
+                            "the pressure of a tabulated equation of state must not rise with the volume, but it does from the volume ratio {} to {}",
+                            a.volume, b.volume
+                        )));
+                    }
+                }
+                if points.first().is_none_or(|p| p.volume >= 1.0) || points.last().is_none_or(|p| p.volume <= 1.0) {
+                    return Err(Error::Invalid(
+                        "a tabulated equation of state needs points below and above the volume ratio 1, where the material starts".into(),
+                    ));
+                }
+                nonnegative("initial energy", initial_energy)?;
+            }
         }
         if let Some(limit) = self.tension_limit() {
             nonnegative("tension limit", limit)?;
@@ -241,7 +312,12 @@ mod tests {
     const COPPER: Eos = Eos::MieGruneisen { sound_speed: 3940.0, slope: 1.489, gruneisen: 2.0, tension_limit: None };
     const RHO: f64 = 8930.0;
 
-    fn all() -> [(Eos, f64); 4] {
+    fn table(points: &[(f64, f64, f64)]) -> Eos {
+        let points = points.iter().map(|&(volume, pressure, energy_factor)| EosPoint { volume, pressure, energy_factor }).collect();
+        Eos::Table { points, initial_energy: 0.0, tension_limit: None }
+    }
+
+    fn all() -> [(Eos, f64); 5] {
         [
             (COPPER, RHO),
             (
@@ -250,6 +326,7 @@ mod tests {
             ),
             (Eos::IdealGas { gamma: 1.4, initial_pressure: 1e5 }, 1.2),
             (Eos::Jwl { a: 4e11, b: 4e9, r1: 4.5, r2: 1.1, omega: 0.3, initial_energy: 7e9 }, 1600.0),
+            (table(&[(0.5, 9e9, 0.9), (0.8, 2e9, 0.6), (1.0, 0.0, 0.5), (1.2, -1e9, 0.4), (2.0, -1.2e9, 0.1)]), 1000.0),
         ]
     }
 
@@ -300,6 +377,21 @@ mod tests {
         }
     }
 
+    /// A table takes its points' values, the line between them, and nothing outside them.
+    #[test]
+    fn a_table_is_linear_between_its_points() {
+        let eos = table(&[(0.8, 2e9, 0.6), (1.0, 0.0, 0.5), (1.25, -5e8, 0.5)]);
+        let at = |v: f64| eos.terms(1000.0, v).unwrap();
+        for (v, cold, thermal) in [(0.8, 2e9, 0.6), (0.9, 1e9, 0.55), (1.0, 0.0, 0.5), (1.125, -2.5e8, 0.5), (1.25, -5e8, 0.5)] {
+            let t = at(v);
+            assert!((t.cold - cold).abs() < 1.0 && (t.thermal - thermal).abs() < 1e-12, "{v}: {t:?}");
+        }
+        // The start is at a point: the compressed side gives the bulk modulus, 2 GPa over 0.2.
+        let (p, k) = eos.initial_state(1000.0).unwrap();
+        assert!(p.abs() < 1.0 && (k / 1e10 - 1.0).abs() < 1e-9, "{p} {k}");
+        assert!(eos.terms(1000.0, 0.79).is_none() && eos.terms(1000.0, 1.26).is_none());
+    }
+
     #[test]
     fn bad_constants_are_refused() {
         for (eos, rho) in all() {
@@ -316,5 +408,12 @@ mod tests {
         refused(Eos::Jwl { a: 1e11, b: 1e9, r1: 0.0, r2: 1.0, omega: 0.3, initial_energy: 1e9 }, "R1");
         let soft = Eos::Polynomial { c0: 0.0, c1: -1e9, c2: 0.0, c3: 0.0, c4: 0.0, c5: 0.0, c6: 0.0, initial_energy: 0.0, tension_limit: None };
         refused(soft, "bulk modulus");
+        refused(table(&[(1.0, 0.0, 0.0)]), "2 to 1000 points");
+        refused(table(&[(0.8, 1e9, 0.0), (0.8, 0.0, 0.0), (1.2, -1e9, 0.0)]), "must rise");
+        refused(table(&[(0.8, 1e9, 0.0), (1.0, 2e9, 0.0), (1.2, -1e9, 0.0)]), "must not rise with the volume");
+        refused(table(&[(0.5, 1e9, 0.0), (0.9, 0.0, 0.0)]), "below and above");
+        refused(table(&[(0.8, f64::NAN, 0.0), (1.2, 0.0, 0.0)]), "pressure");
+        refused(table(&[(0.8, 1e9, -1.0), (1.2, 0.0, 0.0)]), "energy factor");
+        refused(table(&[(0.8, 1e9, 0.0), (1.2, 1e9, 0.0)]), "bulk modulus");
     }
 }

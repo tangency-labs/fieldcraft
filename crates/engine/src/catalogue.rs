@@ -688,7 +688,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Equation of State",
         Materials,
         "Materials",
-        "Mie–Grüneisen, polynomial, ideal gas and JWL equations of state: shocks, gases and detonation products in explicit dynamics",
+        "Mie–Grüneisen, polynomial, ideal gas, JWL and tabulated equations of state: shocks, gases and detonation products in explicit dynamics",
     ).short("EOS"),
     variant(
         "model.material.electromagnetic",

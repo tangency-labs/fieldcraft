@@ -131,7 +131,8 @@ reference volume, in place of the elastic bulk modulus
 | `type` | `polynomial` | — | p = C₀ + C₁μ + C₂μ² + C₃μ³ + (C₄ + C₅μ + C₆μ²)E with μ = 1/V − 1. `c1` is required, the others default to 0; `initial_energy` ≥ 0, default 0 |
 | `type` | `ideal_gas` | — | p = (γ − 1)E/V. `gamma` > 1, `initial_pressure` > 0 at the reference density |
 | `type` | `jwl` | — | p = A(1 − ω/(R₁V))e^(−R₁V) + B(1 − ω/(R₂V))e^(−R₂V) + ωE/V. `a`, `b`, `r1`, `r2`, `omega`, `initial_energy` |
-| `tension_limit` | ≥ 0 | none | `mie_gruneisen`, `polynomial`: the largest tensile pressure carried |
+| `type` | `table` | — | p = f(V) + g(V)E, linear between `points` of `volume` V, `pressure` f and `energy_factor` g (≥ 0, default 0; Γρ/ρ₀): 2 to 1000 points, V rising from below 1 to above it, f not rising. `initial_energy` ≥ 0, default 0. A volume outside the points stops the run |
+| `tension_limit` | ≥ 0 | none | `mie_gruneisen`, `polynomial`, `table`: the largest tensile pressure carried |
 
 The shear modulus is the elastic constants' and plasticity, damage and erosion act as without the
 equation; a material without elastic constants is a fluid with no shear stiffness. An energy per
@@ -440,8 +441,8 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 - The Johnson–Cook rate term is refused in nonlinear
   static steps; damage, erosion and adiabatic heating act in explicit dynamics only.
 - No hyperelastic plasticity; no hyperelastic thermal strain in explicit dynamics.
-- Equations of state: no tables, and JWL products are fully burnt from the start (no programmed
-  burn). They act in explicit dynamics only, which no deck writer writes yet.
+- Equations of state: a table is linear in the energy, p = f(V) + g(V)E, not a full p(V, E) grid,
+  and JWL products are fully burnt from the start (no programmed burn). They act in explicit dynamics only, which no deck writer writes yet.
 - Thermal properties are constant in temperature.
 - Shells and beams take isotropic, linear elastic, homogeneous sections only.
 - Orthotropic thermal expansion is refused in explicit dynamics.

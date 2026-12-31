@@ -86,6 +86,15 @@ impl Quantities for Material {
                     f(Q::Pressure, p);
                 }
             }
+            Some(Eos::Table { points, initial_energy, tension_limit }) => {
+                for EosPoint { volume: _, pressure, energy_factor: _ } in points {
+                    f(Q::Pressure, pressure);
+                }
+                f(Q::Pressure, initial_energy);
+                if let Some(t) = tension_limit {
+                    f(Q::Pressure, t);
+                }
+            }
             None => {}
         }
         if let Some(em) = electromagnetic {

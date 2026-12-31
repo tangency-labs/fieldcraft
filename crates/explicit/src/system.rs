@@ -430,7 +430,7 @@ fn material(model: &Model, name: &str) -> Result<Material> {
         .density
         .filter(|d| *d > 0.0 && d.is_finite())
         .ok_or_else(|| invalid(format!("material `{name}` has no density, and explicit dynamics needs one")))?;
-    if let Some(eos) = m.eos {
+    if let Some(eos) = &m.eos {
         return material_with_eos(m, name, eos, density);
     }
     let elastic = m.elastic.as_ref().ok_or_else(|| invalid(format!("material `{name}` has no elastic constants")))?;
@@ -480,7 +480,7 @@ fn material(model: &Model, name: &str) -> Result<Material> {
 
 /// A material whose pressure comes from an equation of state: the shear modulus of its elastic
 /// constants (none for a fluid) with the bulk modulus ρc² the equation starts with.
-fn material_with_eos(m: &fieldcraft_model::Material, name: &str, eos: Eos, density: f64) -> Result<Material> {
+fn material_with_eos(m: &fieldcraft_model::Material, name: &str, eos: &Eos, density: f64) -> Result<Material> {
     let (_, bulk) = eos
         .initial_state(density)
         .filter(|(_, k)| *k > 0.0 && k.is_finite())
@@ -532,7 +532,7 @@ fn material_with_eos(m: &fieldcraft_model::Material, name: &str, eos: Eos, densi
         plane_strain_stiffest: stiffest,
         j2: Some(j2),
         hyperelastic: None,
-        eos: Some(eos),
+        eos: Some(eos.clone()),
         erosion: m.erosion.map(|e| e.plastic_strain),
         expansion: None,
     })

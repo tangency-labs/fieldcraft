@@ -146,7 +146,7 @@ fn stretch(m: &Model, r: &ExplicitResult, from: f64, to: f64) -> f64 {
 /// A piston at `speed` until the shock is 0.6 along, against the jump conditions.
 fn shock(shape: Shape, cells: usize, (eos, density): (Eos, f64), speed: f64, start: f64, shock_speed: f64, tolerance: f64) {
     let end = 0.6 / shock_speed;
-    let m = column(shape, cells, material(eos, density), speed * end, end);
+    let m = column(shape, cells, material(eos.clone(), density), speed * end, end);
     let r = solve(&m);
     let (pressure, volume) = (start + density * shock_speed * speed, 1.0 - speed / shock_speed);
     let s = mean_stress(&r, 0.2, 0.4);
@@ -169,6 +169,41 @@ fn a_shock_in_copper_is_on_its_hugoniot() {
     for shape in [Shape::Hex, Shape::Tet, Shape::PlaneStrain] {
         shock(shape, 100, (COPPER, COPPER_DENSITY), speed, 0.0, 3940.0 + 1.489 * speed, 0.02);
     }
+}
+
+/// The copper of [`COPPER`] by points one hundredth of the volume apart: f and g of its equation.
+/// The straight lines between them are within 0.1 % of the shock's pressure.
+#[test]
+fn a_tabulated_copper_shocks_like_its_equation() {
+    let points = (70..=120)
+        .map(|i| {
+            let volume = f64::from(i) / 100.0;
+            let t = COPPER.terms(COPPER_DENSITY, volume).unwrap();
+            EosPoint { volume, pressure: t.cold, energy_factor: t.thermal }
+        })
+        .collect();
+    let eos = Eos::Table { points, initial_energy: 0.0, tension_limit: None };
+    let speed: f64 = 500.0;
+    shock(Shape::Hex, 100, (eos, COPPER_DENSITY), speed, 0.0, 3940.0 + 1.489 * speed, 0.02);
+}
+
+/// An element squeezed past the table's smallest volume stops the run, named.
+#[test]
+fn leaving_the_table_is_reported() {
+    let point = |volume: f64, pressure: f64| EosPoint { volume, pressure, energy_factor: 0.0 };
+    let eos = Eos::Table { points: vec![point(0.9, 1.4e10), point(1.0, 0.0), point(1.1, -1.4e10)], initial_energy: 0.0, tension_limit: None };
+    let m = column(Shape::Hex, 2, material(eos, COPPER_DENSITY), 0.2, 0.01);
+    let e = solve_explicit(&m, None, &Limits::default()).unwrap_err().to_string();
+    assert!(e.contains("beyond its equation of state") && e.contains("Stuff"), "{e}");
+}
+
+/// A flat stretch of a table has no bulk modulus: what expands into it goes on, without a pressure.
+#[test]
+fn a_table_may_have_a_plateau() {
+    let point = |volume: f64, pressure: f64| EosPoint { volume, pressure, energy_factor: 0.0 };
+    let eos = Eos::Table { points: vec![point(0.9, 1.4e10), point(1.0, 0.0), point(1.5, 0.0)], initial_energy: 0.0, tension_limit: None };
+    let r = solve(&column(Shape::Hex, 1, material(eos, COPPER_DENSITY), -0.02, 1e-4));
+    assert!(mean_stress(&r, 0.0, 1.0).iter().all(|s| s.abs() < 1e-6), "{:?}", r.frames.last().unwrap().stress);
 }
 
 /// Shock heating: without the work of the bulk viscosity the gas would follow its isentrope.

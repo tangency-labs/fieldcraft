@@ -227,7 +227,7 @@ impl State {
                 let temperature = j2.map_or(0.0, |j| j.initial_temperature());
                 let mut point = PointState::new(temperature);
                 // It starts under the pressure of its reference density and starting energy.
-                let eos = material.and_then(|m| m.eos.map(|e| (e, m.density)));
+                let eos = material.and_then(|m| m.eos.as_ref().map(|e| (e, m.density)));
                 if let Some((p, _)) = eos.and_then(|(e, density)| e.initial_state(density)) {
                     for s in point.stress.iter_mut().take(3) {
                         *s = -p;

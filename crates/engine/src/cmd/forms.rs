@@ -320,6 +320,27 @@ const EOS: Field = variants(
                     .req(),
             ],
         ),
+        variant(
+            "table",
+            "Table",
+            &[
+                rows(
+                    "points",
+                    "Points",
+                    &[
+                        above_zero("volume", "Volume ratio ρ₀/ρ", D::None).help("The volume over the reference volume: below 1 in compression.").req(),
+                        num("pressure", "Pressure", D::Stress).help("The pressure at that volume without energy; negative in tension.").req(),
+                        positive("energy_factor", "Energy factor", D::None)
+                            .help("The pressure per energy per reference volume at that volume: the Grüneisen coefficient times ρ/ρ₀.")
+                            .def("0"),
+                    ],
+                )
+                .help("2 to 1000 points joined by straight lines, the volume rising from below 1 to above it and the pressure not rising. The run stops when an element leaves the table.")
+                .req(),
+                positive("initial_energy", "Initial energy", D::Stress).help("Internal energy per reference volume at the start (energy per volume is a pressure).").def("0"),
+                TENSION_LIMIT,
+            ],
+        ),
     ],
 )
 .help("The pressure from the volume and the internal energy, for shocks, gases and detonation products in explicit dynamics. It replaces the elastic bulk modulus; a material without elastic constants is a fluid. Needs a density.")

@@ -94,7 +94,7 @@ pub use curves::{TableRange, TemperatureDependent, TemperatureTable};
 pub use cyclic::CyclicSymmetry;
 pub use datums::{Datum, Partition};
 pub use discrete::{Direction, Mass, PointMass, ResolvedDirection, ResolvedMass, ResolvedSpring, Spring};
-pub use eos::{Eos, EosTerms};
+pub use eos::{Eos, EosPoint, EosTerms};
 pub use fatigue::{Counting, FatigueAssessment, Loading, MeanStress, StressMeasure};
 pub use fluid_regions::{Depth, FluidRegion, PeriodicPair, RegionBoundary, RegionCondition};
 pub use fluid_zones::{ActuatorDisk, Axis, Fan, FanDirection, PorousZone, Resistance};

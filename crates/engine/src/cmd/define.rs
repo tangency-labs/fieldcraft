@@ -269,7 +269,7 @@ pub const MATERIAL_PLASTICITY: CommandSpec = CommandSpec {
 pub const MATERIAL_EOS: CommandSpec = CommandSpec {
     id: "model.material.eos",
     label: "Equation of State",
-    params: r#"{"name": "Copper", "eos": {"type": "mie_gruneisen", "sound_speed": 3940000, "slope": 1.489, "gruneisen": 1.99, "tension_limit"?: 1200} (p = p_H (1 − Γ₀η/2) + Γ₀E on the Hugoniot U_s = c₀ + s u_p, p_H = ρ₀c₀²η/(1 − sη)², η = 1 − ρ₀/ρ) | {"type": "polynomial", "c0"?: 0, "c1": 2200, "c2"?: 0, "c3"?: 0, "c4"?: 0, "c5"?: 0, "c6"?: 0, "initial_energy"?: 0, "tension_limit"?: 0} (p = C₀ + C₁μ + C₂μ² + C₃μ³ + (C₄ + C₅μ + C₆μ²)E, μ = ρ/ρ₀ − 1) | {"type": "ideal_gas", "gamma": 1.4, "initial_pressure": 0.1} (p = (γ − 1)E ρ/ρ₀) | {"type": "jwl", "a": 371200, "b": 3231, "r1": 4.15, "r2": 0.95, "omega": 0.3, "initial_energy": 7000} (detonation products, fully burnt from the start) | null} — the pressure of the material in explicit dynamics from its volume and its internal energy E per reference volume (null removes it), in place of the elastic bulk modulus; the elastic constants keep the shear response, and a material without them is a fluid. Needs a density (ρ₀). `tension_limit` is the largest tensile pressure it carries (none when left out). Solid, plane strain and axisymmetric elements with nonlinear geometry; other procedures use the elastic constants alone"#,
+    params: r#"{"name": "Copper", "eos": {"type": "mie_gruneisen", "sound_speed": 3940000, "slope": 1.489, "gruneisen": 1.99, "tension_limit"?: 1200} (p = p_H (1 − Γ₀η/2) + Γ₀E on the Hugoniot U_s = c₀ + s u_p, p_H = ρ₀c₀²η/(1 − sη)², η = 1 − ρ₀/ρ) | {"type": "polynomial", "c0"?: 0, "c1": 2200, "c2"?: 0, "c3"?: 0, "c4"?: 0, "c5"?: 0, "c6"?: 0, "initial_energy"?: 0, "tension_limit"?: 0} (p = C₀ + C₁μ + C₂μ² + C₃μ³ + (C₄ + C₅μ + C₆μ²)E, μ = ρ/ρ₀ − 1) | {"type": "ideal_gas", "gamma": 1.4, "initial_pressure": 0.1} (p = (γ − 1)E ρ/ρ₀) | {"type": "jwl", "a": 371200, "b": 3231, "r1": 4.15, "r2": 0.95, "omega": 0.3, "initial_energy": 7000} (detonation products, fully burnt from the start) | {"type": "table", "points": [{"volume": 0.8, "pressure": 40000, "energy_factor"?: 0}, …], "initial_energy"?: 0, "tension_limit"?: 1200} (p = f(V) + g(V)E with V = ρ₀/ρ `volume`, f `pressure` and g `energy_factor`, linear between the points: 2 to 1000 of them, the volumes rising from below 1 to above it, the pressures not rising; no pressure outside them) | null} — the pressure of the material in explicit dynamics from its volume and its internal energy E per reference volume (null removes it), in place of the elastic bulk modulus; the elastic constants keep the shear response, and a material without them is a fluid. Needs a density (ρ₀). `tension_limit` is the largest tensile pressure it carries (none when left out). Solid, plane strain and axisymmetric elements with nonlinear geometry; other procedures use the elastic constants alone"#,
     form: Some(super::forms::MATERIAL_EOS),
     kind: CommandKind::Model,
     requires: &[Requirement::Material],
@@ -1721,10 +1721,15 @@ pub(crate) mod tests {
             json!({"name": "Water", "eos": {"type": "ideal_gas", "gamma": 1, "initial_pressure": 0.1}}),
             json!({"name": "Water", "eos": {"type": "polynomial", "c1": -5}}),
             json!({"name": "Water", "eos": {"type": "jwl", "a": 1}}),
+            json!({"name": "Water", "eos": {"type": "table", "points": [{"volume": 1, "pressure": 0}]}}),
         ] {
             assert!(s.execute("model.material.eos", &bad).is_err(), "{bad}");
         }
         assert_eq!(s.model.material("Water").unwrap(), &before);
+        let points = json!([{"volume": 0.8, "pressure": "1 GPa", "energy_factor": 0.1}, {"volume": 1.2, "pressure": -100}]);
+        s.execute("model.material.eos", &json!({"name": "Water", "eos": {"type": "table", "points": points}})).unwrap();
+        let Some(fieldcraft_model::Eos::Table { points, .. }) = &s.model.material("Water").unwrap().eos else { panic!("no table") };
+        assert!(points.len() == 2 && (points[0].pressure / 1e9 - 1.0).abs() < 1e-12 && points[1].energy_factor == 0.0, "{points:?}");
         s.execute("model.material.eos", &json!({"name": "Water", "eos": null})).unwrap();
         assert!(s.model.material("Water").unwrap().eos.is_none());
     }

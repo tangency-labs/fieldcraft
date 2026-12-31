@@ -221,7 +221,7 @@ gas pushes on what holds it from t = 0.
 The isentropic bulk modulus ρc² = V (p g − f′ − g′E) sets the wave speed and the stable increment
 where it is above the one at the start; where it falls below, the starting one is kept, which only
 shortens the increment. An element brought to where the equation has no pressure (η = 1/s of a
-Mie–Grüneisen material) stops the run naming it. A fluid has no shear stiffness, so its mesh
+Mie–Grüneisen material, or a volume outside a table) stops the run naming it. A fluid has no shear stiffness, so its mesh
 tangles under strong shearing flow: this is a Lagrangian method.
 
 ### Stable time increment
@@ -499,6 +499,7 @@ Tests in `crates/explicit/tests/`:
 | `large_deformation.rs::damage_fails_an_element_at_its_fracture_strain` | failure at ε_p = D1, no stress after | 10⁻¹² |
 | `hyperelastic.rs::hyperelastic_uniaxial_strain_matches_the_material_point` | three laws, hex8 and tet4, λ = 1.5 | 1 % |
 | `equation_of_state.rs::a_shock_in_copper_is_on_its_hugoniot` | piston at 500 m/s: p = ρ₀U_s u_p, V = 1 − u_p/U_s (hex8, tet4, plane strain quad4) | 2 % |
+| `equation_of_state.rs::a_tabulated_copper_shocks_like_its_equation` | the same shock from the equation's points 0.01 V₀ apart, hex8 | 2 % |
 | `equation_of_state.rs::a_shock_in_a_gas_meets_the_jump_conditions` | ideal gas piston at 1000 m/s from 1 bar | 3 % |
 | `equation_of_state.rs::sods_shock_tube_has_the_exact_star_state` | Sod 1978: p*, the densities either side of the contact and its travel, 200 hex8 | 2 % |
 | `equation_of_state.rs::a_slow_compression_of_a_gas_is_isentropic` | p Vᵞ constant to half the volume | 1 % |
