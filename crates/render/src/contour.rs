@@ -214,13 +214,13 @@ pub fn split_triangle(p: [Vec3; 3], v: [f64; 3], bands: &Bands, out: &mut impl F
 }
 
 /// [`split_triangle`] with each piece fanned into scene triangles of `normal`, coloured by `color`
-/// of its band (`None`: a value that is not a number).
+/// of its band (`None`: a value that is not a number, whose piece carries no result and is lit like the model).
 pub fn banded(p: [Vec3; 3], v: [f64; 3], normal: Vec3, bands: &Bands, color: &impl Fn(Option<u32>) -> Rgb, out: &mut Vec<SceneTri>) {
     split_triangle(p, v, bands, &mut |piece, band| {
-        let color = color(band);
+        let (color, plain) = (color(band), band.is_none());
         for k in 1..piece.len().saturating_sub(1) {
             if let (Some(&a), Some(&b), Some(&c)) = (piece.first(), piece.get(k), piece.get(k + 1)) {
-                out.push(SceneTri::flat([a, b, c], normal, color));
+                out.push(SceneTri { plain, ..SceneTri::flat([a, b, c], normal, color) });
             }
         }
     });
@@ -532,6 +532,11 @@ mod tests {
         // Fanned into scene triangles, keeping the area and the bands.
         let mut tris = Vec::new();
         banded(p, [0.0, 10.0, 0.0], Vec3::Z, &b, &|k| Rgb(k.map_or(0, |k| k as u8), 0, 0), &mut tris);
+        assert!(tris.iter().all(|t| !t.plain));
+        // A corner without a value: the whole face carries no result.
+        let mut none = Vec::new();
+        banded(p, [0.0, f64::NAN, 0.0], Vec3::Z, &b, &|k| Rgb(k.map_or(0, |k| k as u8), 0, 0), &mut none);
+        assert!(none.len() == 1 && none.iter().all(|t| t.plain), "{none:?}");
         assert!((tris.iter().map(|t| area(&t.p)).sum::<f64>() - 50.0).abs() < 1e-9);
         assert_eq!(tris.iter().map(|t| t.color.0).max(), Some(4));
         assert!(tris.iter().all(|t| t.normal == Vec3::Z));
