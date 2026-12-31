@@ -1467,6 +1467,14 @@ again in the module docs):
   and period 2π/ω_d.
 - Rigid walls as kinematic velocity constraints: T. J. R. Hughes, R. L. Taylor, J. L. Sackman,
   A. Curnier, W. Kanoknukulchai, CMAME 8(3):249–276, 1976.
+- Nodal rigid bodies and kinematic couplings: D. J. Benson, J. O. Hallquist, *A simple rigid body
+  algorithm for structural dynamics programs*, Int. J. Numer. Meth. Eng. 22(3):723–749, 1986;
+  J. O. Hallquist, *LS-DYNA Theory Manual*, LSTC, March 2006 (lumped mass and Steiner
+  parallel-axis inertia aggregation, spatial force reduction to the centre of mass, body-frame RK2
+  Euler rotational update on `SO(3)` after J. C. Simo, K. K. F. Wong, *Int. J. Numer. Meth. Eng.*
+  31(1):19–52, 1991 and E. Hairer, C. Lubich, G. Wanner, *Geometric Numerical Integration*, 2nd ed.,
+  Springer, 2006, and exclusion of wholly rigid elements from element stress and critical
+  time-increment bounds).
 - Verification: d'Alembert's solution of the 1D wave equation (front at c t, σ = ρ c v), the
   elastic bar impact on a rigid wall (contact 2L/c, rebound at the impact speed; Hughes et al.
   1976), Euler–Bernoulli and the implicit modal solver for the cantilever period. The one-point

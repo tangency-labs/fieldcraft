@@ -130,6 +130,7 @@ fn as_explicit(r: DynamicResult) -> ExplicitResult {
         eroded: Vec::new(),
         contacts: Vec::new(),
         mass_scaling: None,
+        reference_points: Vec::new(),
         warnings: r.warnings,
     }
 }

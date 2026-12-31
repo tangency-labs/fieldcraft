@@ -6,7 +6,7 @@ mod common;
 use fieldcraft_explicit::contact::Adjustment;
 use fieldcraft_explicit::{
     BeamForces, BeamFrame, ContactSummary, ControllingElement, Energies, ErodedElement, ExplicitResult, Failure, Frame, History, MassScalingSummary,
-    ShellFrame, ShellStress,
+    ReferencePointFrame, ReferencePointResult, ShellFrame, ShellStress,
 };
 use fieldcraft_io::Error;
 use fieldcraft_io::rstore::ReadBudget;
@@ -55,6 +55,7 @@ fn frame(time: f64, s: f64, stress: bool, failed: [bool; 2]) -> Frame {
         angular_velocity: Vec::new(),
         beams: Vec::new(),
         shells: Vec::new(),
+        reference_points: Vec::new(),
     }
 }
 
@@ -81,6 +82,7 @@ fn base() -> ExplicitResult {
             constraint_moment: Vec::new(),
             rotation: Vec::new(),
             angular_velocity: Vec::new(),
+            reference_points: Vec::new(),
         },
         controlling: vec![ControllingElement { label: 2, increment: 1e-3 }, ControllingElement { label: 3, increment: 8e-4 }],
         initial_increment: 1e-6,
@@ -114,6 +116,7 @@ fn base() -> ExplicitResult {
             fraction: 0.001,
             sections: vec![("steel".into(), 0.02), ("rubber".into(), 0.0)],
         }),
+        reference_points: Vec::new(),
         warnings: vec!["a warning".into()],
     }
 }
@@ -137,6 +140,7 @@ fn empty() -> ExplicitResult {
         eroded: Vec::new(),
         contacts: Vec::new(),
         mass_scaling: None,
+        reference_points: Vec::new(),
         warnings: Vec::new(),
     }
 }
@@ -414,11 +418,128 @@ fn a_run_stored_without_beams_has_none_of_their_arrays_and_reads_with_them_empty
     Ok(())
 }
 
+/// A run with coupled reference points: summary, per-frame and history reference-point states.
+fn with_reference_points() -> ExplicitResult {
+    let mut r = with_shells();
+    let frame_rp = |s: f64| {
+        vec![
+            ReferencePointFrame {
+                displacement: [0.1 * s, -0.2 * s, 0.3 * s, 0.01 * s, -0.02 * s, 0.4 * s],
+                velocity: [1.0 * s, -0.5 * s, 0.25 * s],
+                angular_velocity: [0.0, 0.0, 2.5 * s],
+                reaction: [10.0 * s, -20.0 * s, 5.0 * s, 1.0 * s, 2.0 * s, -3.0 * s],
+            },
+            ReferencePointFrame {
+                displacement: [0.0, 0.0, 0.0, 0.5 * s, 0.0, 0.0],
+                velocity: [0.0; 3],
+                angular_velocity: [3.0 * s, 0.0, 0.0],
+                reaction: [-10.0 * s, 0.0, 0.0, -4.0 * s, 0.0, 0.0],
+            },
+        ]
+    };
+    for (k, f) in r.frames.iter_mut().enumerate() {
+        f.reference_points = frame_rp((k + 1) as f64);
+    }
+    let samples = r.history.time.len();
+    r.history.reference_points = (0..samples).map(|i| frame_rp(0.5 * (i + 1) as f64)).collect();
+    let end = frame_rp(3.0);
+    r.reference_points = vec![
+        ReferencePointResult {
+            name: "Flywheel".into(),
+            label: 99_999_998,
+            mass: 16.0,
+            center_of_mass: [1.05, 0.0, 0.0],
+            displacement: end[0].displacement,
+            velocity: end[0].velocity,
+            angular_velocity: end[0].angular_velocity,
+            reaction: end[0].reaction,
+        },
+        ReferencePointResult {
+            name: "Pivot".into(),
+            label: 99_999_999,
+            mass: 4.5,
+            center_of_mass: [0.5, -0.2, 0.0],
+            displacement: end[1].displacement,
+            velocity: end[1].velocity,
+            angular_velocity: end[1].angular_velocity,
+            reaction: end[1].reaction,
+        },
+    ];
+    r
+}
+
+#[test]
+fn reference_point_fields_are_validated_and_optional() -> Result<(), Error> {
+    // Runs without reference points write none of the optional RP arrays and keep SCHEMA == 1.
+    let paths = [
+        "tables/reference_points/label",
+        "tables/reference_points/name_offsets",
+        "tables/reference_points/name_values",
+        "tables/reference_points/mass",
+        "tables/reference_points/center_of_mass",
+        "tables/reference_points/displacement",
+        "tables/reference_points/velocity",
+        "tables/reference_points/angular_velocity",
+        "tables/reference_points/reaction",
+        "tables/frames/rp_displacement_offsets",
+        "tables/frames/rp_displacement_values",
+        "tables/frames/rp_velocity_offsets",
+        "tables/frames/rp_velocity_values",
+        "tables/frames/rp_angular_velocity_offsets",
+        "tables/frames/rp_angular_velocity_values",
+        "tables/frames/rp_reaction_offsets",
+        "tables/frames/rp_reaction_values",
+        "tables/history/rp_displacement_offsets",
+        "tables/history/rp_displacement_values",
+        "tables/history/rp_velocity_offsets",
+        "tables/history/rp_velocity_values",
+        "tables/history/rp_angular_velocity_offsets",
+        "tables/history/rp_angular_velocity_values",
+        "tables/history/rp_reaction_offsets",
+        "tables/history/rp_reaction_values",
+    ];
+    let (old, new) = (stored(&base(), Encoding::LOSSLESS)?, stored(&with_reference_points(), Encoding::LOSSLESS)?);
+    for path in paths {
+        let at = key(STEP)?.join(path)?;
+        assert!(Array::open(&old, &at).is_err(), "`{path}` in a run without reference points");
+        assert!(Array::open(&new, &at).is_ok(), "`{path}` in a run with reference points");
+    }
+    let back = read_back(&old)?;
+    assert!(back.reference_points.is_empty());
+    assert!(back.frames.iter().all(|f| f.reference_points.is_empty()));
+    assert!(back.history.reference_points.is_empty());
+    assert_eq!(back, base());
+    assert_eq!(explicit::SCHEMA, 1);
+
+    // Duplicate RP name or label is refused.
+    let mut dup_name = with_reference_points();
+    dup_name.reference_points[1].name = dup_name.reference_points[0].name.clone();
+    assert!(invalid(&stored(&dup_name, Encoding::LOSSLESS)));
+
+    let mut dup_label = with_reference_points();
+    dup_label.reference_points[1].label = dup_label.reference_points[0].label;
+    assert!(invalid(&stored(&dup_label, Encoding::LOSSLESS)));
+
+    // Frame and history RP counts must match summary RP count.
+    let mut short_frame = with_reference_points();
+    short_frame.frames[0].reference_points.pop();
+    assert!(invalid(&stored(&short_frame, Encoding::LOSSLESS)));
+
+    let mut short_hist = with_reference_points();
+    short_hist.history.reference_points[0].pop();
+    assert!(invalid(&stored(&short_hist, Encoding::LOSSLESS)));
+
+    let mut short_hist_len = with_reference_points();
+    short_hist_len.history.reference_points.pop();
+    assert!(invalid(&stored(&short_hist_len, Encoding::LOSSLESS)));
+    Ok(())
+}
+
 /// Every fixture reads back bit for bit with every array it wrote read, optional members absent or present.
 #[test]
 fn every_fixture_reads_back_with_every_array_read() {
     use fieldcraft_io::results::SolvedRef;
-    for r in [base(), empty(), with_beams(), with_shells()] {
+    for r in [base(), empty(), with_beams(), with_shells(), with_reference_points()] {
         common::assert_bit_exact(SolvedRef::Explicit(&r));
     }
 }

@@ -15,7 +15,7 @@ shells are isotropic linear-elastic so far.
 | **Step procedure** | `"explicit_dynamic"` |
 | **Solver** | `crates/explicit` (CPU, f64) |
 | **Method** | Central differences with variable increments (Belytschko, Liu, Moran & Elkhodary 2014, Box 6.1); Flanagan–Belytschko one-point hexahedron and 2D quadrilateral; constant-strain 2D triangle; Belytschko–Lin–Tsay one-point `quad4` shell and MITC3 `tri3` shell with `SO(3)` nodal triads; Bonet–Burton average nodal pressure tetrahedron; Belytschko–Schwer / Crisfield corotational 2-node Timoshenko & Euler–Bernoulli beams (`SO(3)` nodal triads) |
-| **Verified by** | `crates/explicit/tests/*.rs`; oracle cases `bar-pressure-wave`, `bar-rigid-wall-impact`, `j2-uniaxial-explicit`, `explicit-neo-hookean-implicit`, `explicit-*` (contact) |
+| **Verified by** | `crates/explicit/tests/*.rs`; oracle cases `bar-pressure-wave`, `bar-rigid-wall-impact`, `j2-uniaxial-explicit`, `explicit-neo-hookean-implicit`, `explicit-rigid-flywheel-torsion`, `explicit-*` (contact) |
 
 ## Synopsis
 
@@ -124,6 +124,13 @@ of the undeformed mesh: small-strain elasticity and plasticity.
 | beam2 (`timoshenko`, `euler_bernoulli`) | Two-node structural beam (6 DOFs/node in 3D, `Ux, Uy, Rz` active in 2D planar models) with 3 × 3 lumped rotary inertia (half polar inertia about the beam axis, HRZ-scaled bending rotary inertia about the transverse axes) and Belytschko–Schwer / Crisfield corotational `SO(3)` nodal triads under nonlinear geometry |
 
 **Rotational time integration.** For beam and other rotational nodes under nonlinear geometry, the body-frame Euler equations `J₀ Ω̇ = Rᵀ M − Ω × (J₀ Ω)` are advanced with a two-stage explicit midpoint (RK2) step on the staggered angular velocity and nodal triads are updated on `SO(3)` via `R ← exp(Δθ) R` (Belytschko, Liu, Moran & Elkhodary 2014, §6.2 and §9.4; Simo & Wong, *Int. J. Numer. Meth. Eng.* 31(1):19–52, 1991; Hairer, Lubich & Wanner, *Geometric Numerical Integration*, 2nd ed., Springer 2006, §IV.8). For small displacements, constant `J₀ ω̇ = M` is integrated directly.
+
+**Kinematic couplings and nodal rigid bodies.** A kinematic coupling (`model.coupling.create`, `"kind": "kinematic"`) ties a set of mesh nodes rigidly to a reference point as a nodal rigid body (Benson & Hallquist 1986; Hallquist 2006):
+
+- **Mass and Steiner inertia.** Each rigid body aggregates the lumped translational masses and (when rotations are coupled) nodal rotary inertias of its slave nodes together with any isotropic point mass and full symmetric 3 × 3 rotary inertia `[I11, I22, I33, I12, I13, I23]` attached to its reference point. The total mass `M`, initial centre of mass `X_c`, and constant body-frame inertia tensor `J₀` about `X_c` (via the parallel-axis theorem) are computed once at setup.
+- **Force reduction and Newton–Euler integration.** Each increment reduces all internal, hourglass, viscous, external, and reference-point spring/dashpot forces and moments acting on the body to its centre of mass (`F_tot`, `M_c`) in the current spatial configuration (`r_i = Q R_i` under `nonlinear_geometry: true`, or constant `R_i` under `nonlinear_geometry: false`), advances translational velocity `v_c^{n+½}` and body-frame angular velocity via the RK2 Euler step, and updates `Q ∈ SO(3)` by `Q ← exp(Δt ω) Q`.
+- **Constraints and slave kinematics.** Prescribed reference-point translations, rotations (including amplitudes), and symmetry planes are enforced via an exact fixed-pivot formulation about `X_r` (when all translations of `X_r` are held or constant-velocity, avoiding pivot drift) or a mass-weighted 6 × 6 constraint projection with position-closure targeting. Slave-node displacements `u_i = u_c + (Q − I) R_i` (or `u_c + θ × R_i` when linear), velocities, and coupled nodal triads are enforced directly each increment.
+- **Rigid-element exclusion.** Any element whose nodes all belong to the same rigid body (including coupled rotations for beams and shells) carries zero internal stress and is excluded from element force evaluation, mass scaling, and the critical time-increment bound. Coupled reference-point springs and dashpots contribute an orientation-independent spectral stability bound to the step's critical increment, and spinning rigid bodies observe the nonlinear spin-rate increment cap.
 
 **Hourglass control.** With the hourglass shape vectors γ_α of the current configuration and the
 rates q̇_iα = Σ_I v_iI γ_αI, the generalized forces are Q_iα = C q̇_iα (viscous) or accumulate as
@@ -364,11 +371,13 @@ The reply of `solve.explicit`:
 | `eroded` | Per eroded element: `label`, `time`, `failure` (damage or plastic strain), `internal_energy` |
 | `contacts` | Per contact: nodes adjusted at the start, `peak_force` and `peak_time`, `first_contact`, `last_contact`, `max_penetration`, `friction` |
 | `mass_scaling` | `target_increment`, `elements`, `added_mass`, `fraction` of the model's mass, added mass per section |
+| `reference_points` | Per coupled reference point (in name order): `name`, `label`, `mass`, `center_of_mass`, final `displacement` (6), `velocity` (3), `angular_velocity` (3), `reaction` (6) |
 | `warnings` | As listed under Algorithm |
 
 Field frames (`solve.probe` with `frame`, `results.frame`): per node displacement and velocity
 (plus rotation vector and angular velocity when beams or shells are present; all of them need
-`"displacement"` in the step's output); per element (one value each) the stress and, with `"strain"`
+`"displacement"` in the step's output); coupled reference points can also be probed by label in
+`solve.probe` (`displacement`, `velocity`, `angular_velocity`, `reaction`); per element (one value each) the stress and, with `"strain"`
 output, the accumulated strain (small strain: the strain; large deformation: the integral of the
 rate of deformation, rotated with the material; hyperelastic: logarithmic), plus local beam end
 section forces and moments (`N, V_y, V_z, T, M_y, M_z`; kept whatever the step's output, so a beam
@@ -380,9 +389,11 @@ plasticity the equivalent plastic strain, damage, temperature (NaN where the mat
 whether the element has eroded.
 
 Histories (`solve.history`): time, increment, the energy account, total momentum, the sum of the
-forces (and `constraint_moment` when rotational DOFs are active) of the boundary conditions and
-rigid walls, the normal force across each contact, and the history nodes' displacement and velocity
-(plus `rotation` and `angular_velocity` on beam and shell models).
+forces (and `constraint_moment` when rotational DOFs or kinematic couplings are active) of the
+boundary conditions and rigid walls, the normal force across each contact, the history nodes'
+displacement and velocity (plus `rotation` and `angular_velocity` on beam and shell models), and
+`reference_points` (`displacement`, `velocity`, `angular_velocity`, `reaction` time series per
+coupled reference point).
 
 ## Worked example
 
@@ -448,6 +459,7 @@ Oracle cases ([results](../../oracle.md)):
 | `bar-rigid-wall-impact` | theory: contact for 2L/c, rebound at v₀ | struck-end and far-end displacement; kinetic energy after the rebound | −0.46 %, −0.51 %; −0.54 % | 3 %; 2 % |
 | `j2-uniaxial-explicit` | theory: logarithmic strain 0.2 | axial Cauchy stress; plastic strain | 0.00017 %; < 10⁻⁶ | 1 % |
 | `explicit-neo-hookean-implicit` | the implicit nonlinear solver, quasi-static pull | lateral corner displacement; σ_xx | −0.092 %; 0.026 % | 0.5 % |
+| `explicit-rigid-flywheel-torsion` | theory: clamped circular shaft + rigid end flywheel, β₁ tan β₁ = I_shaft / I_fly and SO(3) rim kinematics | peak twist; rim u_y, u_z; rigid flywheel stress; energy balance | see oracle results | 0.2 %; 0.5 %; ± 10⁻¹²; ± 0.002 |
 
 Contact cases (`explicit-bars-collision`, `explicit-contact-patch`, `explicit-sliding-block-*`)
 are on the [contact](contact.md) page.
@@ -477,6 +489,7 @@ Tests in `crates/explicit/tests/`:
 | `axisymmetric.rs` | `quad4` & `tri3` (`axisymmetric` without twist): rigid axial motion, patch & pressure equilibrium, Lamé thick cylinder + convergence, solid cylinder on `r = 0` (automatic `u_r = 0`, centrifugal, thermal, J2, Neo-Hookean, energy balance), axial wave & `O(Δt²)` convergence, mass scaling, determinism & refusals | 1.5–4 % (Lamé, wave, centrifugal); exact determinism |
 | `beams.rs` | `beam2` (`timoshenko`, `euler_bernoulli`): rigid translation & finite 3D `SO(3)` rotation objectivity, cantilever bending under tip force & moment, bending & torsional natural frequencies, full-circle large-rotation roll-up (`M = 2πEI/L`), planar mixed beam+`quad4` & 2D `I33` rotary inertia, rotational spring/dashpot & diagonal 3D rotary inertia, mass scaling, determinism & refusals | 2–3 % (deflection, frequency & roll-up); exact determinism |
 | `shells.rs` | `quad4` & `tri3` 3D shells: 135° SO(3) objectivity (flat & warped), membrane/bending patch tests (offset & thickness points), Navier simply-supported plate static deflection & frequency, Scordelis–Lo roof benchmark, moments/rotary inertia/rotational springs/mass scaling, mixed solid+shell & beam+shell triad-once determinism & refusals (`points < 2`) | < 3.5 % (Navier & Scordelis–Lo); exact determinism |
+| `rigid_couplings.rs` | kinematic couplings & nodal rigid bodies: off-CoM pinned rigid `hex8` compound pendulum (90° swing, peak ω, exact release & BDC pivot reactions, zero rigid-element stress & `E = 10¹¹` excluded from `Δt`), torque-free 3D asymmetric Euler precession (KE & `‖H‖` conservation), deformable solid bar with rigid end cap & amplitude loads, 2D planar `quad4` nonlinear vs linear coupling, beam pin vs full coupling, translational & rotational RP springs/dashpots, exhaustive refusals & determinism | < 0.5–1 % (analytical dynamics); exact determinism |
 | `verification.rs::runs_are_bit_identical`, `caps_and_unsupported_models_are_errors` | determinism; caps and refusals | exact |
 
 Pending: `taylor-bar` (copper, Wilkins & Guinan 1973) waits for the measured shapes to be
@@ -525,10 +538,20 @@ transcribed.
   damage or erosion; orthotropic thermal expansion is refused.
 - Hyperelastic materials need nonlinear geometry and take no thermal strain (both refused by
   name).
-- Couplings, ties, boundary conditions and loads on reference points, temperature boundary
-  conditions, and heat loads are refused. Applied moments, rotary inertia (diagonal `I11`, `I22`,
-  `I33` in 3D, or `I33` about Z on 2D planar beam nodes; off-diagonal inertia is refused), and
-  rotational springs/dashpots require nodes with rotational degrees of freedom (`beam2` or `shell`).
+- Ties, connectors, distributing couplings, couplings on axisymmetric models, temperature boundary
+  conditions, and heat loads are refused. Explicit kinematic couplings require all active
+  translations (`[1, 2, 3]` in 3D, `[1, 2]` in 2D) and either all or no rotations on rotational
+  nodes (`beam2`/`shell`), and refuse: a slave node shared across multiple reference points;
+  boundary conditions applied directly to a coupled slave node; contact pairs, general contact, or
+  rigid walls touching coupled slave nodes; boundary conditions, loads, point masses, or
+  springs/dashpots on uncoupled reference points; anisotropic translational point masses on coupled
+  reference points or slave nodes; wholly rigid offset shells; conflicting initial velocities
+  across slave nodes of one rigid body; and partial non-zero prescribed rotations on a coupled
+  reference point under 3D nonlinear geometry. On uncoupled mesh nodes, applied moments, rotary
+  inertia (diagonal `I11`, `I22`, `I33` in 3D, or `I33` about Z on 2D planar beam nodes;
+  off-diagonal inertia is refused), and rotational springs/dashpots require rotational degrees of
+  freedom (`beam2` or `shell`); coupled reference points accept full symmetric 3 × 3 rotary inertia
+  `[I11, I22, I33, I12, I13, I23]`.
 - Pressure loads act on the undeformed faces with constant magnitude.
 - The faces exposed by eroded elements do not join contact.
 - Every material needs a density.
@@ -543,8 +566,9 @@ transcribed.
 - `crates/explicit/src/system.rs`: the explicit system from the model (`DofLayout`), materials, refusals, mass
   scaling, loads, temperatures, prescribed velocities.
 - `crates/explicit/src/discrete.rs`: trusses, point masses, isotropic rotary inertia, springs and dashpots.
+- `crates/explicit/src/rigid.rs`: nodal rigid bodies and kinematic couplings (Steiner inertia, force reduction, RK2 body-frame Euler integration, fixed-pivot & 6 × 6 constraint projection, `SO(3)` slave kinematics).
 - `crates/explicit/src/contact.rs`: penalty contact ([contact](contact.md)).
-- `crates/explicit/src/result.rs`: `ExplicitResult`, `Energies`, `Frame`, `History`, `ShellFrame`.
+- `crates/explicit/src/result.rs`: `ExplicitResult`, `Energies`, `Frame`, `History`, `BeamFrame`, `ShellFrame`, `ReferencePointFrame`, `ReferencePointResult`.
 - `crates/fem/src/shell.rs`: `ExplicitShell` kernels, thickness quadrature, corotational kinematics, frequency bounds.
 - `crates/fem/src/plasticity.rs`: `J2::radial_return`, Johnson–Cook flow and damage.
 - `crates/fem/src/rotation.rs`, `crates/fem/src/uniform.rs`: objective rotations, frequency
@@ -575,3 +599,8 @@ transcribed.
 - T. J. R. Hughes, M. Cohen, M. Haroun. *Reduced and selective integration techniques in the finite element analysis of plates.* Nucl. Eng. Des. 46(1):203–222, 1978.
 - T. J. R. Hughes, F. Brezzi. *On drilling degrees of freedom.* CMAME 72(1):105–121, 1989.
 - P.-S. Lee, K.-J. Bathe. *Development of MITC isotropic triangular shell finite elements.* Comput. Struct. 82(11–13):945–962, 2004.
+- D. J. Benson, J. O. Hallquist. *A simple rigid body algorithm for structural dynamics programs.* Int. J. Numer. Meth. Eng., 1986.
+- J. O. Hallquist. *LS-DYNA Theory Manual.* Livermore Software Technology Corporation, 2006.
+- J. C. Simo, K. K. Wong. *Unconditionally stable algorithms for rigid body dynamics that exactly preserve energy and momentum.* IJNME 31(1):19–52, 1991.
+- E. Hairer, C. Lubich, G. Wanner. *Geometric Numerical Integration*, 2nd ed., Springer 2006.
+- S. Timoshenko, D. H. Young, W. Weaver Jr. *Vibration Problems in Engineering*, 4th ed., Wiley 1974.

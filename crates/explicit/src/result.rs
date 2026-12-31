@@ -72,6 +72,39 @@ pub struct ShellFrame {
     pub stress: fieldcraft_fem::shell::ShellStress,
 }
 
+/// Motion and constraint reaction of one coupled reference point at one frame or history sample.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, serde::Deserialize)]
+pub struct ReferencePointFrame {
+    /// `[ux, uy, uz, rx, ry, rz]`: translation at the reference point and rotation vector
+    /// (`log_so3(Q)` in 3D nonlinear mode, accumulated rotation otherwise).
+    pub displacement: [f64; 6],
+    /// Translational velocity `[vx, vy, vz]` of the reference point.
+    pub velocity: [f64; 3],
+    /// Spatial angular velocity `[wx, wy, wz]` of the rigid body.
+    pub angular_velocity: [f64; 3],
+    /// Constraint reaction `[Rx, Ry, Rz, Mx, My, Mz]` reduced to the reference point.
+    pub reaction: [f64; 6],
+}
+
+/// Final summary of one coupled reference point in an explicit dynamic step.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, serde::Deserialize)]
+pub struct ReferencePointResult {
+    pub name: String,
+    pub label: u32,
+    /// Total mass of the coupled rigid body (coupled nodes and RP point mass).
+    pub mass: f64,
+    /// Initial centre of mass `[x, y, z]` of the coupled rigid body.
+    pub center_of_mass: [f64; 3],
+    /// Final `[ux, uy, uz, rx, ry, rz]` at the reference point.
+    pub displacement: [f64; 6],
+    /// Final translational velocity `[vx, vy, vz]` at the reference point.
+    pub velocity: [f64; 3],
+    /// Final spatial angular velocity `[wx, wy, wz]` of the rigid body.
+    pub angular_velocity: [f64; 3],
+    /// Final constraint reaction `[Rx, Ry, Rz, Mx, My, Mz]` reduced to the reference point.
+    pub reaction: [f64; 6],
+}
+
 /// The fields at one time. Vectors that the step's output does not request are empty.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Frame {
@@ -109,6 +142,10 @@ pub struct Frame {
     /// or stress output).
     #[serde(default)]
     pub shells: Vec<ShellFrame>,
+    /// Coupled reference-point motion and reactions in [`ExplicitResult::reference_points`] order
+    /// (empty without kinematic couplings).
+    #[serde(default)]
+    pub reference_points: Vec<ReferencePointFrame>,
 }
 
 /// An element removed from the analysis.
@@ -148,6 +185,10 @@ pub struct History {
     pub rotation: Vec<Vec<[f64; 3]>>,
     #[serde(default)]
     pub angular_velocity: Vec<Vec<[f64; 3]>>,
+    /// Coupled reference-point states per sample in [`ExplicitResult::reference_points`] order
+    /// (empty without kinematic couplings).
+    #[serde(default)]
+    pub reference_points: Vec<Vec<ReferencePointFrame>>,
 }
 
 /// What mass scaling added to a run.
@@ -217,5 +258,8 @@ pub struct ExplicitResult {
     pub contacts: Vec<ContactSummary>,
     /// What mass scaling added, when the step asks for it.
     pub mass_scaling: Option<MassScalingSummary>,
+    /// Coupled reference points, in name order (empty without kinematic couplings).
+    #[serde(default)]
+    pub reference_points: Vec<ReferencePointResult>,
     pub warnings: Vec<String>,
 }

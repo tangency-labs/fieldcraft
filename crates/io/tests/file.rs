@@ -665,6 +665,7 @@ fn results_round_trip_and_hostile_results_are_refused() {
         eroded: Vec::new(),
         contacts: Vec::new(),
         mass_scaling: None,
+        reference_points: Vec::new(),
         warnings: Vec::new(),
     };
     assert_encode_refused("Explicit", SolvedRef::Explicit(&explicit), "node or element labels do not ascend");
@@ -1334,6 +1335,7 @@ fn explicit_beam_results_round_trip_and_v14_compat() {
                 forces: BeamForces { axes: [axes; 2], ends: [[100.0, 10.0, 0.0, 5.0, 0.0, -40.0], [100.0, 10.0, 0.0, 5.0, 0.0, 0.0]] },
             }],
             shells: Vec::new(),
+            reference_points: Vec::new(),
         }],
         history: History {
             time: vec![0.0, 1.0e-3],
@@ -1348,6 +1350,7 @@ fn explicit_beam_results_round_trip_and_v14_compat() {
             constraint_moment: vec![[0.0; 3], [-5.0, 0.0, -40.0]],
             rotation: vec![vec![[0.0; 3]], vec![[0.01, -0.02, 0.15]]],
             angular_velocity: vec![vec![[0.0; 3]], vec![[1.5, -2.5, 12.0]]],
+            reference_points: Vec::new(),
         },
         controlling: Vec::new(),
         initial_increment: 1.0e-6,
@@ -1360,6 +1363,7 @@ fn explicit_beam_results_round_trip_and_v14_compat() {
         eroded: Vec::new(),
         contacts: Vec::new(),
         mass_scaling: None,
+        reference_points: Vec::new(),
         warnings: Vec::new(),
     };
     let f = sample();
