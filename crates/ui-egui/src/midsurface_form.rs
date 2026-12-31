@@ -132,6 +132,7 @@ fn why(reason: &str, gap: Option<f64>, units: &DisplaySystem) -> String {
         ("not_plane_or_cylinder", _) => "not flat or cylindrical".into(),
         ("unchecked", _) => "not looked at".into(),
         ("rim", _) => "the rim of a wall left out".into(),
+        ("root_fillet", _) => "a root fillet the walls beside it cover".into(),
         ("wall_not_chosen", _) => "its wall is left out".into(),
         (other, _) => other.replace('_', " "),
     }

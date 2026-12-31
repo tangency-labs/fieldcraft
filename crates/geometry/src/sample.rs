@@ -77,6 +77,8 @@ fn extrude(sketch: u64, distance: &str, operation: Operation) -> FeatureKind {
             extend_to_face: false,
             to_snapped_face: false,
             to_next: false,
+            profile_offset: None,
+            to_guessed_end: false,
         },
         operation,
         targets: vec![],
