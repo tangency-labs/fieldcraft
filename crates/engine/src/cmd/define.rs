@@ -188,7 +188,7 @@ definition_commands!(
     Material,
     "material",
     "Material",
-    r#"{"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3} | {"type": "engineering_constants", "young": [E1, E2, E3], "poisson": [ν12, ν13, ν23], "shear": [G12, G13, G23]}, "density": 7.85e-9, "fluid": {"type": "newtonian", "viscosity": 1.0e-9} (dynamic viscosity) | {"type": "power_law", "consistency": K, "index": n, "reference_shear_rate"?: 1 (default 1/s)} (η = K (γ̇/γ̇_ref)^(n−1): K is the viscosity at the reference rate) | {"type": "carreau_yasuda", "zero_shear_viscosity": η₀, "infinite_shear_viscosity"?: η∞ (default 0, at most η₀), "time_constant": λ, "a"?: 2, "index": n} (η = η∞ + (η₀ − η∞) (1 + (λγ̇)^a)^((n−1)/a)) | {"type": "cross", "zero_shear_viscosity": η₀, "time_constant": λ, "index": n (0 < n < 1)} (η = η₀ / (1 + (λγ̇)^(1−n))) | {"type": "cross_wlf", "d1", "d2" (temperature), "a1", "a2" (temperature difference), "critical_stress": τ*, "index": n (0 < n < 1)} (η = η₀ / (1 + (η₀ γ̇/τ*)^(1−n)), η₀ = D1 exp(−A1 (T − D2) / (A2 + T − D2)); needs heat in the fluid domain) (γ̇ the local shear rate; n from 0 to 5; a fluid needs a density), "plastic": {…} (see model.material.plasticity), "damage": {…}, "erosion": {…} (see model.material.damage), "hyperelastic": {"type": "neo_hookean"} | {"type": "mooney_rivlin", "c01": 0.1} (C10 = μ/2 − C01) | {"type": "yeoh", "c20": -0.01, "c30": 0.001} (C10 = μ/2) (large strain in nonlinear steps, from the isotropic constants: μ = E/(2(1 + ν)), κ = E/(3(1 − 2ν)); without it an elastic material is St Venant–Kirchhoff there), "thermal": {"conductivity": 0.05 | [kx, ky, kz], "specific_heat": 4.6e8, "expansion": 1.2e-5 | [αx, αy, αz], "reference_temperature": 20 (zero thermal strain; default 0 °C)} (heat transfer and thermal strain; each key optional), "electromagnetic": {"permittivity": 1, "permeability": 1} (relative εᵣ and μᵣ, for cavity steps; each defaults to 1), "pvt": {…} (see model.material.pvt), "phase_change": {…} (see model.material.phase_change), "fatigue": {…} (stress-life data, see model.material.fatigue), "temperature_dependent": {"conductivity": [[20, 0.05], [200, 0.045]], "specific_heat": [[T, c], …], "density": [[T, ρ], …], "viscosity": [[T, μ], …]} (each optional, 2 to 256 rows of rising temperature, linear between them; each needs its constant, which the solvers that do not follow the table use)} — numbers in the display units (model.units), or with their unit ("210 GPa")"#,
+    r#"{"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3} | {"type": "engineering_constants", "young": [E1, E2, E3], "poisson": [ν12, ν13, ν23], "shear": [G12, G13, G23]}, "density": 7.85e-9, "fluid": {"type": "newtonian", "viscosity": 1.0e-9} (dynamic viscosity) | {"type": "power_law", "consistency": K, "index": n, "reference_shear_rate"?: 1 (default 1/s)} (η = K (γ̇/γ̇_ref)^(n−1): K is the viscosity at the reference rate) | {"type": "herschel_bulkley", "yield_stress": τ_y, "consistency": K, "index"?: n (default 1: Bingham), "reference_shear_rate"?: 1 (default 1/s)} (η = τ_y/γ̇ + K (γ̇/γ̇_ref)^(n−1): it flows only above the yield stress) | {"type": "carreau_yasuda", "zero_shear_viscosity": η₀, "infinite_shear_viscosity"?: η∞ (default 0, at most η₀), "time_constant": λ, "a"?: 2, "index": n} (η = η∞ + (η₀ − η∞) (1 + (λγ̇)^a)^((n−1)/a)) | {"type": "cross", "zero_shear_viscosity": η₀, "time_constant": λ, "index": n (0 < n < 1)} (η = η₀ / (1 + (λγ̇)^(1−n))) | {"type": "cross_wlf", "d1", "d2" (temperature), "a1", "a2" (temperature difference), "critical_stress": τ*, "index": n (0 < n < 1)} (η = η₀ / (1 + (η₀ γ̇/τ*)^(1−n)), η₀ = D1 exp(−A1 (T − D2) / (A2 + T − D2)); needs heat in the fluid domain) (γ̇ the local shear rate; n from 0 to 5; a fluid needs a density), "plastic": {…} (see model.material.plasticity), "damage": {…}, "erosion": {…} (see model.material.damage), "hyperelastic": {"type": "neo_hookean"} | {"type": "mooney_rivlin", "c01": 0.1} (C10 = μ/2 − C01) | {"type": "yeoh", "c20": -0.01, "c30": 0.001} (C10 = μ/2) (large strain in nonlinear steps, from the isotropic constants: μ = E/(2(1 + ν)), κ = E/(3(1 − 2ν)); without it an elastic material is St Venant–Kirchhoff there), "thermal": {"conductivity": 0.05 | [kx, ky, kz], "specific_heat": 4.6e8, "expansion": 1.2e-5 | [αx, αy, αz], "reference_temperature": 20 (zero thermal strain; default 0 °C)} (heat transfer and thermal strain; each key optional), "electromagnetic": {"permittivity": 1, "permeability": 1} (relative εᵣ and μᵣ, for cavity steps; each defaults to 1), "pvt": {…} (see model.material.pvt), "phase_change": {…} (see model.material.phase_change), "fatigue": {…} (stress-life data, see model.material.fatigue), "temperature_dependent": {"conductivity": [[20, 0.05], [200, 0.045]], "specific_heat": [[T, c], …], "density": [[T, ρ], …], "viscosity": [[T, μ], …]} (each optional, 2 to 256 rows of rising temperature, linear between them; each needs its constant, which the solvers that do not follow the table use)} — numbers in the display units (model.units), or with their unit ("210 GPa")"#,
     super::forms::MATERIAL,
     super::forms::MATERIAL_DELETE,
     add_material,
@@ -1490,12 +1490,22 @@ pub(crate) mod tests {
             "Blood",
             json!({"type": "carreau_yasuda", "zero_shear_viscosity": 5.6e-8, "infinite_shear_viscosity": "3.45e-3 Pa*s", "time_constant": 3313, "index": 0.3568}),
         );
+        create(
+            &mut s,
+            "Mud",
+            json!({"type": "herschel_bulkley", "yield_stress": 2e-9, "consistency": "0.5 Pa*s", "index": 0.8, "reference_shear_rate": 3}),
+        );
         create(&mut s, "Melt", json!({"type": "cross", "zero_shear_viscosity": "1000 Pa*s", "time_constant": "0.2 s", "index": 0.3}));
         s.execute("model.units", &json!({"system": "m-kg-s-N-Pa"})).unwrap();
         let Some(Fluid::PowerLaw { consistency, index, reference_shear_rate: Some(rate) }) = fluid(&s, "Paint") else {
             panic!("{:?}", fluid(&s, "Paint"))
         };
         assert!(close(consistency, 12.0) && index == 0.4 && close(rate, 2000.0));
+        // GPa is 1e9 Pa.
+        let Some(Fluid::HerschelBulkley { yield_stress, consistency, index, reference_shear_rate: Some(rate) }) = fluid(&s, "Mud") else {
+            panic!("{:?}", fluid(&s, "Mud"))
+        };
+        assert!(close(yield_stress, 2.0) && close(consistency, 0.5) && index == 0.8 && close(rate, 3000.0));
         let Some(Fluid::CarreauYasuda { zero_shear_viscosity, infinite_shear_viscosity, time_constant, a, .. }) = fluid(&s, "Blood") else {
             panic!()
         };
@@ -1515,6 +1525,7 @@ pub(crate) mod tests {
         // Constants out of range are refused by name.
         for (bad, says) in [
             (json!({"type": "power_law", "consistency": 1, "index": 6}), "index"),
+            (json!({"type": "herschel_bulkley", "yield_stress": 0, "consistency": 1}), "yield stress"),
             (
                 json!({"type": "carreau_yasuda", "zero_shear_viscosity": 1, "infinite_shear_viscosity": 2, "time_constant": 1, "index": 0.5}),
                 "infinite-shear",

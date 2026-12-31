@@ -1377,12 +1377,20 @@ impl Setup {
             u_char = u_char.max((2.0 * a * large).sqrt());
         } else if a > 0.0 {
             let large = extents.iter().copied().fold(0.0, f64::max);
+            let wall_stress = density * a * gap / 2.0;
+            if fluid.yield_stress() >= wall_stress {
+                warnings.push(format!(
+                    "the {} fluid's yield stress {:.4e} Pa is not below {wall_stress:.4e} Pa, the wall stress the acceleration gives a plane channel as wide as the domain's narrowest gap: such a flow stands still, and the speeds computed are the creep of the capped viscosity",
+                    fluid.name(),
+                    fluid.yield_stress()
+                ));
+            }
             // The thinnest viscosity flows fastest, so the Mach check holds in every cell.
             let viscous = match thinnest {
                 Some(viscosity) => a * small * small / (8.0 * viscosity),
                 // A plane channel's wall stress ρ a H / 2 holds for any fluid; at its wall shear
                 // rate γ̇_w the Newtonian peak speed is γ̇_w H / 4.
-                None => shear_rate_at_stress(&fluid, density * a * gap / 2.0, initial_kelvin).map_or(f64::INFINITY, |g| g * gap / 4.0),
+                None => shear_rate_at_stress(&fluid, wall_stress, initial_kelvin).map_or(f64::INFINITY, |g| g * gap / 4.0),
             };
             u_char = u_char.max(viscous.min((2.0 * a * large).sqrt()));
         }
@@ -1481,6 +1489,20 @@ impl Setup {
         // A shear-dependent fluid in lattice units; its temperatures count from the scalar
         // lattice's zero.
         let viscosity_scale = dt / (density * h * h);
+        // A Bingham fluid's plastic viscosity is its lowest: where the relaxation-time cap takes it, every cell is capped, and the flow
+        // is not the model's.
+        if let fieldcraft_model::Fluid::HerschelBulkley { consistency, index, .. } = &fluid
+            && *index == 1.0
+            && table.is_none()
+        {
+            let plastic = 3.0 * *consistency * viscosity_scale + 0.5;
+            if plastic > crate::rheology::MAX_TAU {
+                return Err(Error::Invalid(format!(
+                    "the Bingham plastic viscosity {consistency:e} gives a relaxation time τ = {plastic:.3} at this time step {dt} and spacing {h}, above the cap {}: every cell would be capped, so the flow would not follow the fluid's model; take a shorter time step",
+                    crate::rheology::MAX_TAU
+                )));
+            }
+        }
         // A viscosity table's τ range, from its thinnest to its most viscous point: a cell's
         // temperature never takes it outside, so no cell is clamped.
         let table_tau = table.as_ref().map(|t| t.range().map(|mu| 0.5 + 3.0 * mu * viscosity_scale));

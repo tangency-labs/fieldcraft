@@ -43,7 +43,7 @@ Numbers are in the model's display units, here SI (set by `model.units`), or car
 | Field | Value | Default | Meaning |
 |---|---|---|---|
 | `name` | string | required | The domain's name; a fluid step refers to it. |
-| `material` | material name | required | A material with a `density` and `fluid: {"type": "newtonian", "viscosity": μ}` (dynamic viscosity). The kinematic viscosity is ν = μ/ρ₀. |
+| `material` | material name | required | A material with a `density` and `fluid: {"type": "newtonian", "viscosity": μ}` (dynamic viscosity), or a [shear-dependent fluid](../structural/materials.md#fluids). The kinematic viscosity is ν = μ/ρ₀. |
 | `min`, `max` | `[x, y, z]` | required | The box's lower and upper corners. |
 | `spacing` | length | required | The side Δx of the cubic cells. Every extent of the box must be a whole number of spacings (to 10⁻⁶ of a spacing), 1 to 2²⁰ cells per side. |
 | `faces` | `{"x_min": {…}, …}` | every face a wall | The condition of each box face ([Boundary conditions](boundary-conditions.md)). |
@@ -429,7 +429,12 @@ operators](collision.md)).
   staircase and curved walls are first order in position; `walls: "interpolated"` makes them
   second order but is not mass conservative ([Boundary conditions](boundary-conditions.md)).
 - Weakly compressible: the pressure is tied to the density, and the error grows as Ma².
-- Newtonian fluids only.
+- Shear-dependent fluids (power law, Carreau–Yasuda, Cross, Cross-WLF, Herschel–Bulkley) run on the CPU
+  only, without a turbulence model, porous zones or a free surface.
+- A yield-stress fluid's unyielded regions creep instead of standing still: their viscosity is capped at
+  ν = 1.5 Δx²/Δt, which the solve's warnings count. A shorter time step raises the cap. In a channel whose plug
+  is half its width, with a wall viscosity of 1/6 Δx²/Δt, the creep is 5.5 % of the peak speed for a Bingham
+  fluid; a quarter of that time step leaves 1.4 %.
 - Obstacles do not move; a moving-wall condition gives a face a tangential velocity, the body stays
   where it is.
 - A uniform pressure outlet distorts the last cell layer where an unrecovered wake reaches it;

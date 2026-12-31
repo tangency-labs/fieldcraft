@@ -1,5 +1,5 @@
 //! Shear-dependent (generalised Newtonian) viscosity in the flow collision: power law,
-//! Carreau–Yasuda, Cross and Cross-WLF ([`fieldcraft_model::Fluid`]).
+//! Carreau–Yasuda, Cross, Cross-WLF and Herschel–Bulkley ([`fieldcraft_model::Fluid`]).
 //!
 //! # Local shear rate
 //! The lattice Boltzmann method carries the strain rate in each cell's populations: the
@@ -24,6 +24,14 @@
 //! counted ([`Clamp`]) and reported by the solve: a shear-thinning fluid at rest (the middle of
 //! a channel) reaches τ_max, a shear-thickening one τ_min, where the stress is small and the
 //! viscosity matters little.
+//!
+//! # Yield stress
+//! A Herschel–Bulkley fluid's viscosity `τ_y / γ̇ + K γ̇^(n−1)` has no bound at rest, so no
+//! regularisation constant is needed: the cap at τ_max is one. Where the stress is below the yield
+//! stress (the plug in a channel's middle) the cells take `ν_max = (τ_max − ½) c_s² Δx²/Δt` and
+//! creep at the rate `stress / (ρ ν_max)` instead of standing still: the bi-viscous form of the
+//! law (E. J. O'Donovan, R. I. Tanner, *Numerical study of the Bingham squeeze film problem*,
+//! J. Non-Newtonian Fluid Mech. 15:75–83, 1984). The plug stiffens as Δt falls on a grid.
 //!
 //! The root is found by regula falsi with the Illinois modification (M. Dowell, P. Jarratt,
 //! *A modified regula falsi method for computing the root of an equation*, BIT 11:168–174, 1971)
@@ -97,7 +105,7 @@ impl Clamps {
         let updates = (fluid_cells as f64) * (self.collisions as f64);
         let share = |n: u64| if updates > 0.0 { 100.0 * n as f64 / updates } else { 0.0 };
         Some(format!(
-            "the shear-dependent viscosity left the lattice's stable range of relaxation times [{}, {}] and was held at its ends: capped (τ = {}) in {:.2}% and floored (τ = {}) in {:.2}% of the fluid cell updates, {} and {} of the {fluid_cells} fluid cells in the last step; a shear-thinning fluid at rest (a channel's middle) reaches the cap by nature, a shear-thickening one the floor, where the stress and so the viscosity's effect are small; a longer time step raises every τ, a shorter one lowers it",
+            "the shear-dependent viscosity left the lattice's stable range of relaxation times [{}, {}] and was held at its ends: capped (τ = {}) in {:.2}% and floored (τ = {}) in {:.2}% of the fluid cell updates, {} and {} of the {fluid_cells} fluid cells in the last step; a shear-thinning or yield-stress fluid at rest (a channel's middle) reaches the cap by nature, a shear-thickening one the floor, where the stress and so the viscosity's effect are small; a longer time step raises every τ, a shorter one lowers it",
             tau[0],
             tau[1],
             tau[1],
@@ -182,8 +190,9 @@ impl Rheology {
     }
 
     /// The unbounded τ⁺ of the fluid's largest viscosity at `kelvin` over every shear rate: at
-    /// rest or at an unbounded rate, since every model here is monotone in γ̇ (infinite where it
-    /// has no bound: a power law with n ≠ 1, a shear-thickening Carreau–Yasuda fluid).
+    /// rest or at an unbounded rate, since every model here is monotone in γ̇ or, with a yield
+    /// stress, unbounded at rest (infinite where it has no bound: a power law with n ≠ 1, a
+    /// shear-thickening Carreau–Yasuda fluid, a Herschel–Bulkley fluid).
     pub fn largest_tau(&self, kelvin: f64) -> f64 {
         if let Some(t) = &self.table {
             // At any temperature: a gas is more viscous hot, a liquid cold.
@@ -260,11 +269,12 @@ impl Rheology {
 
 /// The shear rate (model units) at which `fluid` at `kelvin` carries the shear stress `stress`:
 /// the root of `η(γ̇) γ̇ = stress`, which grows with γ̇. Bisection on log γ̇ after bracketing by
-/// decades; `None` when there is none in 10⁻³⁰⁰ to 10³⁰⁰.
+/// decades; `None` when there is none in 10⁻³⁰⁰ to 10³⁰⁰, or the stress does not exceed the fluid's
+/// yield stress (it does not flow).
 pub fn shear_rate_at_stress(fluid: &Fluid, stress: f64, kelvin: f64) -> Option<f64> {
     const DECADES: i32 = 300;
     const BISECTIONS: usize = 200;
-    if !(stress > 0.0 && stress.is_finite()) {
+    if !(stress > fluid.yield_stress() && stress.is_finite()) {
         return None;
     }
     let excess = |log_rate: f64| {
@@ -327,6 +337,9 @@ mod tests {
             Fluid::PowerLaw { consistency: 0.1, index: 1.5, reference_shear_rate: None },
             Fluid::CarreauYasuda { zero_shear_viscosity: 0.5, infinite_shear_viscosity: 0.01, time_constant: 100.0, a: 2.0, index: 0.4 },
             Fluid::Cross { zero_shear_viscosity: 0.4, time_constant: 50.0, index: 0.3 },
+            Fluid::HerschelBulkley { yield_stress: 1e-3, consistency: 0.1, index: 1.0, reference_shear_rate: None },
+            Fluid::HerschelBulkley { yield_stress: 1e-3, consistency: 0.1, index: 0.5, reference_shear_rate: None },
+            Fluid::HerschelBulkley { yield_stress: 1e-3, consistency: 0.1, index: 1.5, reference_shear_rate: None },
         ];
         for fluid in fluids {
             let r = rheology(fluid);
@@ -366,6 +379,15 @@ mod tests {
         assert_eq!(thinning.relax(&shear(1e7, 0.6, 1.0), 1.0, 0.0), (0.505, Clamp::Low));
         let thickening = rheology(Fluid::PowerLaw { consistency: 0.1, index: 1.5, reference_shear_rate: None });
         assert_eq!(thickening.relax(&[0.0; 6], 1.0, 0.0), (0.505, Clamp::Low), "no viscosity at rest");
+        // Below the yield stress no shear rate carries the stress: as viscous as allowed, for a
+        // shear-thickening fluid too. The flux of simple shear at rate γ̇ and τ carries the stress
+        // τ γ̇ / 3.
+        for index in [0.5, 1.0, 1.5] {
+            let yielding = rheology(Fluid::HerschelBulkley { yield_stress: 1e-2, consistency: 0.1, index, reference_shear_rate: None });
+            assert_eq!(yielding.relax(&[0.0; 6], 1.0, 0.0), (MAX_TAU, Clamp::High), "n = {index} at rest");
+            assert_eq!(yielding.relax(&shear(2e-2, 1.0, 1.0), 1.0, 0.0), (MAX_TAU, Clamp::High), "n = {index} below the yield stress");
+            assert_eq!(yielding.largest_tau(0.0), f64::INFINITY);
+        }
         // A frozen melt (below D2 − A2) is as viscous as allowed.
         let melt =
             Rheology { zero: 300.0, ..rheology(Fluid::CrossWlf { d1: 1e12, d2: 373.0, a1: 28.0, a2: 51.6, critical_stress: 3e4, index: 0.3 }) };
@@ -387,6 +409,12 @@ mod tests {
         let newtonian = Fluid::Newtonian { viscosity: 1e-3 };
         assert!((shear_rate_at_stress(&newtonian, 2.0, 0.0).unwrap() - 2000.0).abs() < 1e-8);
         assert_eq!(shear_rate_at_stress(&fluid, 0.0, 0.0), None);
+        // τ_y + K γ̇ⁿ = 3 + 8 at γ̇ = 16; nothing flows up to the yield stress.
+        let yielding = Fluid::HerschelBulkley { yield_stress: 3.0, consistency: 2.0, index: 0.5, reference_shear_rate: None };
+        let rate = shear_rate_at_stress(&yielding, 11.0, 0.0).unwrap();
+        assert!((rate - 16.0).abs() < 1e-9, "{rate}");
+        assert_eq!(shear_rate_at_stress(&yielding, 3.0, 0.0), None);
+        assert_eq!(shear_rate_at_stress(&yielding, 2.9, 0.0), None);
         assert_eq!(shear_rate_at_stress(&fluid, f64::NAN, 0.0), None);
     }
 

@@ -172,6 +172,10 @@ const POWER_LAW_REFERENCE_RATE: f64 = 1.0;
 ///   shift of M. L. Williams, R. F. Landel, J. D. Ferry, J. Am. Chem. Soc. 77:3701–3707, 1955):
 ///   η = η₀(T) / (1 + (η₀(T) γ̇ / τ*)^(1−n)), η₀(T) = D₁ exp(−A₁ (T − D₂) / (A₂ + T − D₂)), and
 ///   η₀ unbounded (the melt frozen) at and below T = D₂ − A₂.
+/// - Herschel–Bulkley (W. H. Herschel, R. Bulkley, Kolloid-Z. 39:291–300, 1926), a fluid with a
+///   yield stress: η = τ_y / γ̇ + K (γ̇/γ̇_ref)^(n−1), unbounded at rest: below the stress τ_y it
+///   does not flow. n = 1 is Bingham's plastic (E. C. Bingham, *Fluidity and Plasticity*,
+///   McGraw-Hill 1922), whose plastic viscosity is K.
 ///
 /// Bird, Armstrong and Hassager, *Dynamics of Polymeric Liquids* vol. 1 (2nd ed., Wiley 1987),
 /// ch. 4, collect these models.
@@ -210,6 +214,17 @@ pub enum Fluid {
     /// temperature difference), `critical_stress` τ* where shear-thinning sets in, and the index
     /// n (0 < n < 1). It needs the fluid's temperature: a fluid domain with heat.
     CrossWlf { d1: f64, d2: f64, a1: f64, a2: f64, critical_stress: f64, index: f64 },
+    /// Herschel–Bulkley: a fluid that flows only above the shear stress `yield_stress` τ_y, with
+    /// the power law's `consistency` K, `index` n (1 when left out: a Bingham fluid of plastic
+    /// viscosity K) and `reference_shear_rate` for the stress beyond it.
+    HerschelBulkley {
+        yield_stress: f64,
+        consistency: f64,
+        #[serde(default = "one")]
+        index: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reference_shear_rate: Option<f64>,
+    },
 }
 
 fn two() -> f64 {
@@ -225,6 +240,7 @@ impl Fluid {
             Fluid::CarreauYasuda { .. } => "Carreau–Yasuda",
             Fluid::Cross { .. } => "Cross",
             Fluid::CrossWlf { .. } => "Cross-WLF",
+            Fluid::HerschelBulkley { .. } => "Herschel–Bulkley",
         }
     }
 
@@ -236,6 +252,14 @@ impl Fluid {
         }
     }
 
+    /// The shear stress below which the fluid does not flow (0 for a fluid without one).
+    pub fn yield_stress(&self) -> f64 {
+        match *self {
+            Fluid::HerschelBulkley { yield_stress, .. } => yield_stress,
+            _ => 0.0,
+        }
+    }
+
     /// Whether the viscosity depends on the temperature (the solve needs the fluid's heat).
     pub fn needs_temperature(&self) -> bool {
         matches!(self, Fluid::CrossWlf { .. })
@@ -243,14 +267,15 @@ impl Fluid {
 
     /// The dynamic viscosity at shear rate `shear_rate` (≥ 0) and absolute temperature
     /// `temperature` (kelvin; only Cross-WLF reads it). It may be infinite (a shear-thinning
-    /// power law at rest, a frozen Cross-WLF melt) or zero (a shear-thickening power law at
+    /// power law or a yield-stress fluid at rest, a frozen Cross-WLF melt) or zero (a shear-thickening power law at
     /// rest); a solver bounds it.
     pub fn viscosity(&self, shear_rate: f64, temperature: f64) -> f64 {
         let rate = shear_rate.max(0.0);
         match *self {
             Fluid::Newtonian { viscosity } => viscosity,
-            Fluid::PowerLaw { consistency, index, reference_shear_rate } => {
-                consistency * libm::pow(rate / reference_shear_rate.unwrap_or(POWER_LAW_REFERENCE_RATE), index - 1.0)
+            Fluid::PowerLaw { consistency, index, reference_shear_rate } => power_law_viscosity(consistency, index, reference_shear_rate, rate),
+            Fluid::HerschelBulkley { yield_stress, consistency, index, reference_shear_rate } => {
+                yield_stress / rate + power_law_viscosity(consistency, index, reference_shear_rate, rate)
             }
             Fluid::CarreauYasuda { zero_shear_viscosity, infinite_shear_viscosity, time_constant, a, index } => {
                 let shape = libm::pow(1.0 + libm::pow(time_constant * rate, a), (index - 1.0) / a);
@@ -288,6 +313,14 @@ impl Fluid {
                     positive("reference shear rate", r)?;
                 }
             }
+            Fluid::HerschelBulkley { yield_stress, consistency, index: n, reference_shear_rate } => {
+                positive("yield stress", yield_stress)?;
+                positive("consistency", consistency)?;
+                index(n, MAX_FLOW_INDEX, true)?;
+                if let Some(r) = reference_shear_rate {
+                    positive("reference shear rate", r)?;
+                }
+            }
             Fluid::CarreauYasuda { zero_shear_viscosity, infinite_shear_viscosity, time_constant, a, index: n } => {
                 positive("zero-shear viscosity", zero_shear_viscosity)?;
                 if !(infinite_shear_viscosity >= 0.0 && infinite_shear_viscosity <= zero_shear_viscosity) {
@@ -317,6 +350,11 @@ impl Fluid {
         }
         Ok(())
     }
+}
+
+/// The power law's `K (γ̇/γ̇_ref)^(n−1)` at the shear rate `rate`.
+fn power_law_viscosity(consistency: f64, index: f64, reference_shear_rate: Option<f64>, rate: f64) -> f64 {
+    consistency * libm::pow(rate / reference_shear_rate.unwrap_or(POWER_LAW_REFERENCE_RATE), index - 1.0)
 }
 
 /// Cross's `η₀ / (1 + x^(1−n))` at `x` = λγ̇.
@@ -1171,6 +1209,18 @@ mod tests {
         assert!(close(shifted.viscosity(4.0, 0.0), 2.0) && close(shifted.viscosity(16.0, 0.0), 1.0));
         assert_eq!(power_law(2.0, 0.5).viscosity(0.0, 0.0), f64::INFINITY, "shear-thinning at rest");
         assert_eq!(power_law(2.0, 1.5).viscosity(0.0, 0.0), 0.0, "shear-thickening at rest");
+        // Herschel–Bulkley: the yield stress over the rate beside the power law; the stress starts
+        // at τ_y, whatever the index.
+        for n in [0.5, 1.0, 1.5] {
+            let f = yielding(3.0, 2.0, n);
+            assert!(close(f.viscosity(4.0, 0.0), 0.75 + power_law(2.0, n).viscosity(4.0, 0.0)), "n = {n}");
+            assert_eq!(f.viscosity(0.0, 0.0), f64::INFINITY, "n = {n} at rest");
+            assert!((f.viscosity(1e-20, 0.0) * 1e-20 - 3.0).abs() < 1e-9, "n = {n}");
+            assert_eq!(f.yield_stress(), 3.0);
+        }
+        assert_eq!(power_law(2.0, 0.5).yield_stress(), 0.0);
+        let bingham: Fluid = serde_json::from_str(r#"{"type": "herschel_bulkley", "yield_stress": 3, "consistency": 2}"#).unwrap();
+        assert_eq!(bingham, yielding(3.0, 2.0, 1.0), "Bingham when the index is left out");
         // Carreau–Yasuda: the plateaus at both ends, the power law between.
         for a in [0.5, 2.0, 5.0] {
             let f = carreau(a, 0.4);
@@ -1205,7 +1255,8 @@ mod tests {
     #[test]
     fn shear_dependent_fluids_validate_and_name_the_bad_constant() {
         let ok = |f: Fluid| Material { density: Some(1.0), fluid: Some(f), ..Material::default() }.validate();
-        for good in [power_law(1.0, 0.3), power_law(1.0, MAX_FLOW_INDEX), carreau(2.0, 0.3), carreau(2.0, 1.4), cross_wlf()] {
+        for good in [power_law(1.0, 0.3), power_law(1.0, MAX_FLOW_INDEX), carreau(2.0, 0.3), carreau(2.0, 1.4), cross_wlf(), yielding(1.0, 1.0, 0.4)]
+        {
             ok(good).unwrap();
         }
         ok(Fluid::Cross { zero_shear_viscosity: 1.0, time_constant: 1.0, index: 0.5 }).unwrap();
@@ -1215,6 +1266,11 @@ mod tests {
             (power_law(1.0, MAX_FLOW_INDEX * 1.01), "index"),
             (power_law(1.0, f64::NAN), "index"),
             (Fluid::PowerLaw { consistency: 1.0, index: 0.5, reference_shear_rate: Some(-1.0) }, "reference shear rate"),
+            (yielding(0.0, 1.0, 0.5), "yield stress"),
+            (yielding(f64::NAN, 1.0, 0.5), "yield stress"),
+            (yielding(1.0, -1.0, 0.5), "consistency"),
+            (yielding(1.0, 1.0, 0.0), "index"),
+            (Fluid::HerschelBulkley { yield_stress: 1.0, consistency: 1.0, index: 0.5, reference_shear_rate: Some(0.0) }, "reference shear rate"),
             (carreau(0.0, 0.5), "Yasuda"),
             (carreau(f64::INFINITY, 0.5), "Yasuda"),
             (
@@ -1239,6 +1295,10 @@ mod tests {
             let e = ok(bad).unwrap_err().to_string();
             assert!(e.contains(says), "{bad:?}: {e}");
         }
+    }
+
+    fn yielding(yield_stress: f64, consistency: f64, index: f64) -> Fluid {
+        Fluid::HerschelBulkley { yield_stress, consistency, index, reference_shear_rate: None }
     }
 
     /// [`cross_wlf`] with its constants `[d1, d2, a1, a2, τ*, n]` changed.
