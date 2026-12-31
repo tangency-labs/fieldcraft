@@ -360,8 +360,11 @@ impl Model {
         if self.elements.is_empty() && !fluid_only && self.masses.is_empty() && self.springs.is_empty() && self.connectors.is_empty() {
             d.error("model", "the mesh has no elements");
         }
-        // Sets.
+        // Sets, resolved together (one pass over the mesh for all of them).
+        let definitions: Vec<&crate::Set> = self.sets.values().collect();
+        let mut resolutions = self.resolve_definitions(&definitions).into_iter();
         for (name, set) in &self.sets {
+            let (r, missing) = resolutions.next().unwrap_or_default();
             // Labels of a mesh a remesh replaced name other elements now, or none (#1599).
             if let Some(why) = &set.stale {
                 let mut listed = Vec::new();
@@ -385,7 +388,6 @@ impl Model {
                     d.error(format!("set `{name}`"), message);
                 }
             }
-            let (r, missing) = self.resolve_definition(set);
             for m in missing {
                 d.error(format!("set `{name}`"), m);
             }

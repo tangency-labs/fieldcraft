@@ -812,8 +812,14 @@ impl Glyphs {
     fn build(model: &Model, display: &DisplayMesh) -> Glyphs {
         let extent = display.visible_bounds(true, true, false);
         let unit = model_unit(&extent);
-        let mut b =
-            Builder { model, sets: BTreeMap::new(), rotating: None, display, owners: Vec::new(), groups: Vec::new(), marks: Vec::new(), free: 0 };
+        // The sets a symbol can be drawn for (used by a definition other than a section) resolved
+        // at once: one pass over the mesh, not one per set. Any other set a symbol asks for is
+        // resolved when it does ([`Builder::set`]).
+        let wanted: Vec<(&String, &fieldcraft_model::Set)> = model.sets().iter().filter(|(name, _)| model.set_used_beyond_sections(name)).collect();
+        let definitions: Vec<&fieldcraft_model::Set> = wanted.iter().map(|(_, s)| *s).collect();
+        let sets: BTreeMap<String, ResolvedSet> =
+            wanted.iter().map(|(n, _)| (*n).clone()).zip(model.resolve_definitions(&definitions).into_iter().map(|(r, _)| r)).collect();
+        let mut b = Builder { model, sets, rotating: None, display, owners: Vec::new(), groups: Vec::new(), marks: Vec::new(), free: 0 };
         for (name, bc) in model.boundary_conditions() {
             b.boundary_condition(name, bc);
         }

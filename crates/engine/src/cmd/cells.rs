@@ -667,6 +667,47 @@ mod tests {
     use super::*;
     use fieldcraft_model::ElementFace;
 
+    /// Sets resolved together give what each gives alone: geometry faces, a body, a vertex,
+    /// explicit labels and a missing face, in any mix.
+    #[test]
+    fn sets_resolved_together_match_one_by_one() {
+        let (_dir, mut s) = cut_plate();
+        s.execute("mesh.cells", &json!({"size": 2.5, "default": "tet"})).unwrap();
+        let b = s.design.as_ref().unwrap().body("Body1/a").unwrap();
+        let face = b.faces().first().unwrap().name.clone();
+        let vertex = b.vertices().unwrap().first().unwrap().name.clone();
+        let sets = [
+            json!({"name": "face", "geometry": [{"body": "Body1/a", "face": face}]}),
+            json!({"name": "body", "geometry": [{"body": "Body1/b"}]}),
+            json!({"name": "vertex", "geometry": [{"body": "Body1/a", "vertex": vertex}]}),
+            json!({"name": "labels", "elements": [1, 2, 3], "nodes": [5]}),
+            json!({"name": "mixed", "geometry": [{"body": "Body1/a"}, {"body": "Body1/a", "face": face}], "elements": [4]}),
+        ];
+        for p in &sets {
+            s.execute("model.set.create", p).unwrap();
+        }
+        let m = &s.model;
+        let mut definitions: Vec<fieldcraft_model::Set> = m.sets().values().cloned().collect();
+        definitions.push(fieldcraft_model::Set::of_geometry(vec![fieldcraft_model::GeometryRef::face("Body1/a", "no such face").unwrap()]));
+        let refs: Vec<&fieldcraft_model::Set> = definitions.iter().collect();
+        let together = m.resolve_definitions(&refs);
+        assert_eq!(together.len(), refs.len());
+        for (set, got) in refs.iter().zip(&together) {
+            let alone = m.resolve_definition(set);
+            assert_eq!(*got, alone, "{set:?}");
+        }
+        assert!(together.iter().take(5).all(|(r, _)| !r.is_empty()));
+        assert!(!together.last().unwrap().1.is_empty(), "the missing face is named");
+        // Nothing to resolve is nothing; label-only sets need no geometry tables and resolve the same.
+        assert!(m.resolve_definitions(&[]).is_empty());
+        let labels = m.sets().get("labels").unwrap();
+        assert_eq!(m.resolve_definitions(&[labels]).pop().unwrap(), m.resolve_definition(labels));
+        // No load, support or interaction uses these sets, so a picture of them resolves none.
+        assert!(["face", "body", "vertex", "labels", "mixed"].iter().all(|n| !m.set_used_beyond_sections(n)));
+        // The sample model's own definitions use a set of theirs.
+        assert!(m.sets().keys().any(|n| m.set_used_beyond_sections(n)), "{:?}", m.sets().keys().collect::<Vec<_>>());
+    }
+
     /// The sample plate (40 × 30 × 10, a Ø10 hole at (15, 15)) open and cut at x = 30, right of
     /// the hole: `Body1/a` holds the hole, `Body1/b` is a 10 × 30 × 10 block.
     fn cut_plate() -> (crate::tests::TempDir, Session) {
