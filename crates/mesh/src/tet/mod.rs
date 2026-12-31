@@ -67,6 +67,8 @@ use refine::{Context, RefineOptions, RefineStats};
 
 /// A node is on a seeded edge within this, relative to the size.
 const ON_EDGE: f64 = 1e-6; // unit-factors: relative to the size
+/// Most seeds the refusal of a mesh that does not hold them lists.
+const MAX_LISTED_SEEDS: usize = 5;
 /// A tetrahedron of quality below this is a sliver.
 const SLIVER: f64 = 1e-6; // unit-factors: a normalized quality
 
@@ -342,6 +344,46 @@ fn seed_order(seeds: &[crate::seeds::EdgeSeed]) -> Vec<&crate::seeds::EdgeSeed> 
     out
 }
 
+/// Whether the seed's edge is closed (a hole's rim): its ends are one point, the seam.
+fn is_closed(seed: &crate::seeds::EdgeSeed) -> bool {
+    let length: f64 = seed.points.windows(2).map(|w| measure::dist(w[0], w[1])).sum();
+    seed.points.first().zip(seed.points.last()).is_some_and(|(&a, &b)| length > 0.0 && measure::dist(a, b) <= ON_EDGE * length)
+}
+
+/// The feature curve that is the seed's whole edge: its edges along the seed make one chain from
+/// the seed's start to its end (round to the seam on a closed one), free to be divided as the
+/// seed asks. `None` for a seed on another body's edge that this body has only a part of or cuts
+/// at a corner, and for a curve on a frozen face, whose nodes are given: their counts are not
+/// the seed's to set.
+fn whole_curve(cx: &TetComplex, seed: &crate::seeds::EdgeSeed, global: f64) -> Result<Option<u32>> {
+    let (Some(&start), Some(&end)) = (seed.points.first(), seed.points.last()) else { return Ok(None) };
+    let tol = 2.0 * seed.tolerance + ON_EDGE * global;
+    let mut curves: std::collections::BTreeMap<u32, std::collections::BTreeMap<u32, usize>> = std::collections::BTreeMap::new();
+    for ((a, b), c) in edges_on(cx, &|x| crate::seeds::distance_to(&seed.points, x) <= tol)? {
+        let uses = curves.entry(c).or_default();
+        *uses.entry(a).or_default() += 1;
+        *uses.entry(b).or_default() += 1;
+    }
+    let closed = is_closed(seed);
+    let loose = if closed { 0 } else { 2 };
+    'curves: for (c, uses) in curves {
+        let mut ends = 0;
+        for (v, n) in uses {
+            let x = cx.xyz(v)?;
+            let at_end = measure::dist(x, start) <= tol || measure::dist(x, end) <= tol;
+            match n {
+                1 if at_end && !closed => ends += 1,
+                2 if at_end || cx.kind(v) == VertexKind::Curve(c) => {}
+                _ => continue 'curves,
+            }
+        }
+        if ends == loose {
+            return Ok(Some(c));
+        }
+    }
+    Ok(None)
+}
+
 /// Put the seeds' nodes on their feature curves, pinned (corner vertices, which neither
 /// smoothing nor coarsening moves), so the curve is divided where the seed says
 /// ([`place_seed_node`]). An `exact` seed's curve then keeps only its nodes and is locked
@@ -356,7 +398,10 @@ fn seed_curves(cx: &mut TetComplex, ctx: &Context, seeds: &[&crate::seeds::EdgeS
         // The curve edges along the seed, kept up to date as nodes split them.
         let mut along = edges_on(cx, &on)?;
         let mut missed = 0;
-        for &p in nodes.iter().skip(1).take(nodes.len().saturating_sub(2)) {
+        // An open edge's ends are corners of the part. A closed one's is the seam, a vertex like
+        // any other of its curve: a node to place too, or it is not kept (#2026).
+        let first = usize::from(!is_closed(seed));
+        for &p in nodes.iter().take(nodes.len().saturating_sub(1)).skip(first) {
             missed += usize::from(!place_seed_node(cx, ctx, p, &mut along, global)?);
         }
         if missed > 0 {
@@ -389,8 +434,13 @@ fn place_seed_node(cx: &mut TetComplex, ctx: &Context, p: [f64; 3], along: &mut 
     let near = [a, b].into_iter().map(|v| Ok((measure::dist(cx.xyz(v)?, p), v))).collect::<Result<Vec<_>>>()?;
     if let Some(&(_, v)) = near.iter().filter(|x| x.0 <= gap).min_by(|x, y| x.0.total_cmp(&y.0)) {
         if cx.kind(v) != VertexKind::Corner {
-            if let Some(q) = ctx.place(cx.kind(v), p) {
-                cx.try_move(v, q)?;
+            // A refused move leaves the vertex off the node: it is not pinned there, and the node is not placed.
+            let moved = match ctx.place(cx.kind(v), p) {
+                Some(q) => cx.point(v)?.coords() == q.coords() || cx.try_move(v, q)?,
+                None => false,
+            };
+            if !moved {
+                return Ok(false);
             }
             cx.set_kind(v, VertexKind::Corner);
         }
@@ -428,19 +478,67 @@ fn hold_exact(cx: &mut TetComplex, on: &impl Fn([f64; 3]) -> bool, along: &[((u3
     extra.sort_unstable();
     extra.dedup();
     let mut collapsed = false;
-    for v in extra {
-        // `neighbours` is sorted, so the choice is deterministic.
-        for u in cx.neighbours(v)? {
-            if cx.curve(v, u).is_some() && ops::collapse(cx, v, u, f64::INFINITY, SLIVER)? {
-                collapsed = true;
-                break;
+    // One collapse can make room for another that was refused before it: passes until none goes.
+    loop {
+        let mut left = Vec::new();
+        for &v in &extra {
+            // `neighbours` is sorted, so the choice is deterministic.
+            let mut gone = false;
+            for u in cx.neighbours(v)? {
+                if cx.curve(v, u).is_some() && ops::collapse(cx, v, u, f64::INFINITY, SLIVER)? {
+                    gone = true;
+                    break;
+                }
             }
+            if !gone {
+                left.push(v);
+            }
+        }
+        let quiet = left.len() == extra.len();
+        collapsed |= !quiet;
+        extra = left;
+        if quiet || extra.is_empty() {
+            break;
         }
     }
     // A collapse changes the curve's edges: find them again.
     let edges: Vec<(u32, u32)> = if collapsed { edges_on(cx, on)? } else { along.to_vec() }.into_iter().map(|(e, _)| e).collect();
     cx.lock_curve_edges(&edges);
     Ok(())
+}
+
+/// Set each seed's count in `counts` to the divisions of its whole curve (`whole`, from
+/// [`whole_curve`]) where it has one, and refuse the mesh when an exact seed's is another than it
+/// asks for: exact holds or the mesher refuses ([`SeedConstraint::Exact`]).
+fn check_exact(
+    points: &[[f64; 3]],
+    curves: &[((u32, u32), u32)],
+    seeds: &[crate::seeds::EdgeSeed],
+    whole: &[Option<u32>],
+    counts: &mut [(String, usize, usize)],
+) -> Result<()> {
+    let (lo, hi) = bounds(points);
+    let eps = ON_EDGE * measure::dist(lo, hi);
+    let mut broken = Vec::new();
+    for ((seed, curve), count) in seeds.iter().zip(whole).zip(counts) {
+        let Some(curve) = curve else { continue };
+        let tol = 2.0 * seed.tolerance + eps;
+        let on = |v: u32| points.get(v as usize).is_some_and(|&p| crate::seeds::distance_to(&seed.points, p) <= tol);
+        count.2 = curves.iter().filter(|((a, b), c)| c == curve && on(*a) && on(*b)).count();
+        if seed.constraint == SeedConstraint::Exact && count.2 != seed.count {
+            broken.push(format!("{} has {}", seed.describe(), count.2));
+        }
+    }
+    if broken.is_empty() {
+        return Ok(());
+    }
+    let more = broken.len().saturating_sub(MAX_LISTED_SEEDS);
+    broken.truncate(MAX_LISTED_SEEDS);
+    let more = if more > 0 { format!(", and {more} more") } else { String::new() };
+    Err(Error::Failed(format!(
+        "the mesh does not have the divisions its exact edge seeds ask for: {}{more}. Ask for another count, or make the seeds min or free",
+        broken.join(", ")
+    )))
 }
 
 /// How many boundary edges of a mesh lie along each seed's edge: both ends on its polyline, and
@@ -746,6 +844,7 @@ fn quality_mesh_with_sources(
     cx.index_skin(global)?;
     // Coarsen what the boundary recovery made denser than the size field asks for.
     report.collapsed = refine::coarsen(&mut cx, &ctx, 0.6, 1.4, 0.05, 6)?;
+    let whole = o.seeds.iter().map(|seed| whole_curve(&cx, seed, global)).collect::<Result<Vec<_>>>()?;
     report.stopped.extend(seed_curves(&mut cx, &ctx, &seed_order(&o.seeds), global)?);
     let ropt = RefineOptions { radius_edge: o.radius_edge, ..RefineOptions::default() };
     progress::stage("Refinement round", Some(o.rounds as f64), "");
@@ -784,6 +883,7 @@ fn quality_mesh_with_sources(
     let boundary: Vec<TaggedFace> = c.boundary.iter().map(|&(tet, k, face)| TaggedFace { tet, opposite: k as u8, face }).collect();
     report.output = tet_quality_stats(&c.points, &c.tets)?;
     report.seeds = seed_counts(&c.points, &c.tets, &boundary, &o.seeds);
+    check_exact(&c.points, &c.curves, &o.seeds, &whole, &mut report.seeds)?;
     report.boundary_volume = boundary_volume(&c.points, &c.tets, &boundary)?;
     let gate = linear_gate(&c.points, &c.tets, &boundary, report.boundary_volume)?;
     report.volume = gate.volume;
