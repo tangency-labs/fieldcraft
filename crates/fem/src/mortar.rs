@@ -103,6 +103,10 @@ fn cross2<T: Real>(a: Flat<T>, b: Flat<T>) -> T {
     a[0] * b[1] - a[1] * b[0]
 }
 
+fn dot2<T: Real>(a: Flat<T>, b: Flat<T>) -> T {
+    a[0] * b[0] + a[1] * b[1]
+}
+
 fn sub2<T: Real>(a: Flat<T>, b: Flat<T>) -> Flat<T> {
     [a[0] - b[0], a[1] - b[1]]
 }
@@ -157,19 +161,39 @@ fn counter_clockwise<T: Real>(t: &[usize; 3], points: &[Flat<T>]) -> Vec<Flat<T>
     out
 }
 
-/// A vertex this close to a clip edge, relative to the edge's length, is on it.
+/// A vertex this close to a clip edge's line, relative to the edge's length, is on it.
 const ON_EDGE: f64 = 1e-8;
+
+/// An edge from a vertex on a clip edge's line that leads this far off the line, relative to the
+/// clip edge's length, crosses the line at that vertex; one that stays nearer runs along the line,
+/// and where the two meet says nothing. The root of [`ON_EDGE`]: a crossing moves the vertex by no
+/// more than this fraction of the edge, and an edge taken to run along the line is off by no more.
+const CROSSES: f64 = 1e-4;
 
 /// A quadratic term below this fraction of the linear one is round-off: the equation is linear.
 /// A span below it, along an edge of unit length, is no overlap.
 const NEGLIGIBLE: f64 = 1e-12; // unit-factors: relative to the linear term, or to the edge's length
 
+/// Whether a line along an edge of one of two convex counter-clockwise polygons has the other one
+/// beyond it: they do not overlap (the separating axis theorem).
+fn apart<T: Real>(a: &[Flat<T>], b: &[Flat<T>]) -> bool {
+    let beyond = |a: &[Flat<T>], b: &[Flat<T>]| {
+        a.iter().zip(a.iter().cycle().skip(1)).any(|(p, q)| {
+            let edge = [q[0].val() - p[0].val(), q[1].val() - p[1].val()];
+            b.iter().all(|c| cross2(edge, [c[0].val() - p[0].val(), c[1].val() - p[1].val()]) <= 0.0)
+        })
+    };
+    beyond(a, b) || beyond(b, a)
+}
+
 /// `subject` clipped by the convex counter-clockwise polygon `clip` (Sutherland–Hodgman), the
-/// sides decided on the values. A vertex within [`ON_EDGE`] of a clip edge's line counts as on
-/// it (kept, and never cut): the intersection of two nearly coincident edges is ill-conditioned,
-/// its position and above all its derivatives swamped by round-off, while the vertex itself is
-/// as good a corner of the overlap to that precision. Edges are cut only between a vertex
-/// clearly inside and one clearly outside, where the intersection is well conditioned.
+/// sides decided on the values. An edge of the subject with both ends within [`ON_EDGE`] of a clip
+/// edge's line runs along it and is not cut: the intersection of two nearly coincident edges is
+/// ill-conditioned, its position and above all its derivatives swamped by round-off. The overlap
+/// ends at the line there, so its corners are where the subject's next edges from the inside meet
+/// the line ([`CROSSES`]), and move with it. The edge's own ends are as good corners but move with
+/// the subject: the derivatives of the overlaps on the two sides of a line that two faces share
+/// would then add up to another motion than when the lines are apart.
 fn clip<T: Real>(subject: &[Flat<T>], clip: &[Flat<T>]) -> Vec<Flat<T>> {
     let mut out: Vec<Flat<T>> = subject.to_vec();
     for (i, a) in clip.iter().enumerate() {
@@ -178,15 +202,36 @@ fn clip<T: Real>(subject: &[Flat<T>], clip: &[Flat<T>]) -> Vec<Flat<T>> {
         let edge = sub2(b, *a);
         let eps = ON_EDGE * (edge[0].val() * edge[0].val() + edge[1].val() * edge[1].val());
         let side = |p: Flat<T>| cross2(edge, sub2(p, *a));
+        let sides: Vec<T> = input.iter().map(|p| side(*p)).collect();
+        let n = input.len();
+        let at = |i: usize| sides.get(i % n).map_or(0.0, |s| s.val());
+        let on = |i: usize| at(i).abs() <= eps;
+        // A subject no wider than the tolerance has all its edges there: it is clipped as it is.
+        let thin = subject.iter().all(|p| side(*p).val().abs() <= eps);
+        // Whether an edge at vertex i runs along the line.
+        let along = |i: usize| !thin && on(i) && (on(i + 1) || on(i + n - 1));
+        // Where the line through vertices i and j meets the clip edge's.
+        let cut = |i: usize, j: usize| -> Option<Flat<T>> {
+            let (p, q, sp, sq) = (input.get(i % n)?, input.get(j % n)?, *sides.get(i % n)?, *sides.get(j % n)?);
+            let t = sp / (sp - sq);
+            Some([p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])])
+        };
         for (j, p) in input.iter().enumerate() {
-            let Some(q) = input.get((j + 1) % input.len()).copied() else { break };
-            let (sp, sq) = (side(*p), side(q));
-            if sp.val() >= -eps {
+            if along(j) {
+                let crosses = |i: usize| at(i) > CROSSES / ON_EDGE * eps;
+                let corner = [j + n - 1, j + 1].into_iter().find(|i| crosses(*i)).and_then(|i| cut(j, i));
+                out.push(corner.unwrap_or_else(|| {
+                    // Nothing leads away from the line: the nearest point of it.
+                    let t = side(*p) / dot2(edge, edge);
+                    [p[0] + t * edge[1], p[1] - t * edge[0]]
+                }));
+                continue;
+            }
+            if at(j) >= 0.0 {
                 out.push(*p);
             }
-            if (sp.val() > eps && sq.val() < -eps) || (sp.val() < -eps && sq.val() > eps) {
-                let t = sp / (sp - sq);
-                out.push([p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])]);
+            if !along(j + 1) && at(j) * at(j + 1) < 0.0 {
+                out.extend(cut(j, j + 1));
             }
         }
         if out.is_empty() {
@@ -324,6 +369,10 @@ pub fn integrate<T: Real>(secondary: &[Point<T>], main: &[Point<T>], mut f: impl
     let (own_pieces, their_pieces) = (pieces(&own), pieces(&theirs));
     for s in &own_pieces {
         for m in &their_pieces {
+            // Corners moved along a shared line must not reach a face the other one ends before.
+            if apart(m, s) {
+                continue;
+            }
             let overlap = clip(m, s);
             let Some(o) = overlap.first().copied() else { continue };
             for w in overlap.windows(2).skip(1) {
@@ -797,6 +846,79 @@ mod tests {
         let mut g = T::cst(0.0);
         integrate(&s, &m, |p| g = g + p.weight * p.secondary[a] * p.gap()).unwrap();
         g
+    }
+
+    /// Two main faces that meet along a line near the edge of secondary face 1, whose neighbour
+    /// lies beyond: what the weighted gap of the face gains per unit motion is the same however
+    /// far apart the lines are, on either side of round-off and of the tolerance.
+    #[test]
+    fn the_derivatives_do_not_jump_where_a_main_line_lies_on_a_secondary_edge() {
+        let sum = |offset: f64, tilt: f64| -> [f64; VARS + 12] {
+            let line = |x: f64| 1.0 + offset + tilt * x;
+            let s = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+            // Facing down, 0.1 above: below the line and beyond it.
+            let below = [[-0.4, -0.5, 0.1], [-0.4, line(-0.4), 0.1], [1.3, line(1.3), 0.1], [1.3, -0.5, 0.1]];
+            let beyond = [[-0.4, line(-0.4), 0.1], [-0.4, 2.0, 0.1], [1.3, 2.0, 0.1], [1.3, line(1.3), 0.1]];
+            // The secondary's 12 coordinates, then the 8 main nodes', the shared ones summed.
+            let mut out = [0.0; VARS + 12];
+            for (k, m) in [below, beyond].iter().enumerate() {
+                let x: Vec<f64> = s.iter().chain(m).flatten().copied().collect();
+                let g = weighted_gap(&std::array::from_fn::<Dual, VARS, _>(|i| Dual::var(x[i], i)), 2).g;
+                (0..12).for_each(|i| out[i] += g[i]);
+                (0..12).for_each(|i| out[12 + 12 * k + i] += g[12 + i]);
+            }
+            let shared = [(1, 0), (2, 3)];
+            for (a, b) in shared {
+                for c in 0..3 {
+                    out[12 + 3 * a + c] += std::mem::take(&mut out[24 + 3 * b + c]);
+                }
+            }
+            out
+        };
+        for tilt in [0.0, 1e-9, 3e-8] {
+            let apart = sum(1e-5, tilt);
+            assert!(apart[7].abs() > 0.005, "the face's own edge moves: {apart:?}");
+            for offset in [-1e-5, -3e-8, -9e-9, -1e-12, 0.0, 1e-12, 9e-9, 3e-8] {
+                let near = sum(offset, tilt);
+                for (i, (a, b)) in near.iter().zip(&apart).enumerate() {
+                    assert!((a - b).abs() < 1e-4, "offset {offset} tilt {tilt}, derivative {i}: {a} {b}");
+                }
+            }
+        }
+    }
+
+    /// A face thinner than the tolerance still covers its area.
+    #[test]
+    fn a_face_thinner_than_the_tolerance_keeps_its_area() {
+        let s = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 5e-9, 0.0], [0.0, 5e-9, 0.0]];
+        let m: Vec<[f64; 3]> = s.iter().rev().map(|x| [x[0], x[1], 0.1]).collect();
+        let (_, _, area) = integrals(&s, &m);
+        assert!((area / 5e-9 - 1.0).abs() < 1e-6, "{area}");
+    }
+
+    /// A main face beyond the end of a secondary face, with an edge that runs along the secondary
+    /// edge's line a hair inside and outside the tolerance, does not overlap it.
+    #[test]
+    fn a_face_beyond_the_end_of_a_flush_line_does_not_overlap() {
+        let s = square(0.0, 0.0, 1.0, 0.0, true);
+        for near in [-1.2e-8, -0.99e-8, 0.0, 0.99e-8, 1.01e-8, 1.2e-8] {
+            for far in [-1.2e-8, -0.99e-8, 0.0, 0.99e-8, 1.01e-8, 1.2e-8] {
+                let m = [[1.4, near, 0.1], [1.4, 1.0, 0.1], [2.4, 1.0, 0.1], [2.4, far, 0.1]];
+                let (_, _, area) = integrals(&s, &m);
+                assert_eq!(area, 0.0, "ends {near} and {far} from the line");
+            }
+        }
+        // Nor where its nearest corner, moved along the line, would reach the face.
+        let mut points = 0;
+        for up in [false, true] {
+            let mut m = [[-2.0, 0.9998, 0.0], [-0.00001, 0.999999995, 0.0], [-0.5, 0.999999995, 0.0]];
+            if up {
+                m.reverse();
+            }
+            integrate(&s, &m, |_| points += 1).unwrap();
+            integrate(&m, &s, |_| points += 1).unwrap();
+        }
+        assert_eq!(points, 0);
     }
 
     #[test]

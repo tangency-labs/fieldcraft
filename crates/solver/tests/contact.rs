@@ -1424,3 +1424,30 @@ fn continued_contact_step_carries_frictional_preload_and_slips() {
     assert!(start.status.contains(&Status::Slip));
     assert_eq!((start.normal_force, start.force), (c2.normal_force, c2.force));
 }
+
+/// Two blocks of tet10 that do not match, flush at their sides, pressed together by a strain of
+/// 7 · 10⁻⁴ (mm, N): lines of the two meshes lie on each other and drift apart by the last digits
+/// of the solution, where the contact force must not jump. The force is that of uniform uniaxial
+/// stress, E ε A, to the order of the strain.
+#[test]
+fn flush_blocks_of_tet10_that_do_not_match_reach_full_load() {
+    let mut b = Blocks::default();
+    let low = b.block(ElementKind::Tet10, [1, 1, 1], |p| [20.0 * p[0], 20.0 * p[1], 10.0 * p[2]]);
+    let up = b.block(ElementKind::Tet10, [2, 2, 1], |p| [20.0 * p[0], 20.0 * p[1], 10.0 + 5.0 * p[2]]);
+    b.define(200_000.0, 0.3, NonlinearStatic { max_increment: 0.1, ..NonlinearStatic::default() });
+    b.face_set("lower_top", &low, |x| near(x[2], 10.0));
+    b.face_set("upper_bottom", &up, |x| near(x[2], 10.0));
+    b.pair("interface", "lower_top", "upper_bottom");
+    b.bc("x0", [Some(0.0), None, None], |x| near(x[0], 0.0));
+    b.bc("y0", [None, Some(0.0), None], |x| near(x[1], 0.0));
+    b.bc("z0", [None, None, Some(0.0)], |x| near(x[2], 0.0));
+    b.bc("push", [None, None, Some(-0.01)], |x| near(x[2], 15.0));
+    let r = solve_nonlinear(&b.model, Some("Step"), &Limits::default()).unwrap();
+    report(&r);
+    let force = r.contacts[0].force[2].abs();
+    let linear = 200_000.0 * 0.01 / 15.0 * 400.0;
+    eprintln!("contact force {force}, small strain {linear}");
+    // The gap a closed node may keep, 1e-5 of the thinner block, is 0.5 % of the compression; the
+    // current area and length add about the strain.
+    assert!((force / linear - 1.0).abs() < 6e-3, "{force} vs {linear}");
+}
