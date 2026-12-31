@@ -297,10 +297,10 @@ impl Shell {
             return Err(Error::Invalid(format!("a {} element has {nodes} nodes, got {}", kind.name(), xyz.len())));
         }
         fieldcraft_model::check_coordinates(xyz.as_flattened()).map_err(|e| Error::Invalid(e.to_string()))?;
-        let (axes, local, offsets, size) = frame_geometry(kind, nodes, xyz)?;
+        let (axes, local, offsets, _) = frame_geometry(kind, nodes, xyz)?;
         let warp = offsets[0].abs();
-        // A strongly warped quadrilateral is not a facet.
-        if warp > 0.1 * size {
+        // A strongly warped quadrilateral is not a facet: the rule mesh.shell and model.check apply too.
+        if <[[f64; 3]; 4]>::try_from(xyz).is_ok_and(|q| fieldcraft_model::quad_too_warped(&q)) {
             return Err(Error::Degenerate(format!(
                 "a quad4 shell element is warped by {warp:.3e} out of its plane (more than a tenth of its size); split it into triangles"
             )));
