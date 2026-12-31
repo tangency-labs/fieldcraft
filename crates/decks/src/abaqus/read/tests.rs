@@ -340,6 +340,19 @@ fn named_refusals_cover_unsupported_model_data_and_missing_references() {
         .replace("*ELEMENT,TYPE=C3D4", "*NODE\n5,1,1,0\n6,1,0,1\n7,0,1,1\n8,1,1,1\n*ELEMENT,TYPE=C3D4")
         .replace("*NSET,NSET=Root", "*ELEMENT,TYPE=C3D8R,ELSET=All\n11,1,2,3,4,5,6,7,8\n*NSET,NSET=Root");
     assert!(read(&mixed).unwrap_err().to_string().contains("mixes element types/formulations"));
+    // Tetrahedra beside hexahedra with incompatible modes are one section, in either order; beside
+    // fully integrated and incompatible hexahedra at once they are not.
+    let hex = |kind: &str, label: u32| format!("*ELEMENT,TYPE={kind},ELSET=All\n{label},1,2,3,4,5,6,7,8\n");
+    let with = |before: &str, after: &str| {
+        TET.replace("*ELEMENT,TYPE=C3D4", &format!("*NODE\n5,1,1,0\n6,1,0,1\n7,0,1,1\n8,1,1,1\n{before}*ELEMENT,TYPE=C3D4"))
+            .replace("*NSET,NSET=Root", &format!("{after}*NSET,NSET=Root"))
+    };
+    for deck in [with(&hex("C3D8I", 11), ""), with("", &hex("C3D8I", 11)), with(&hex("C3D8I", 3), &hex("C3D8I", 11))] {
+        let got = read(&deck).unwrap();
+        assert!(got.model.sections().values().all(|s| s.formulation.incompatible_modes), "{deck}");
+    }
+    let both = with(&hex("C3D8", 3), &hex("C3D8I", 11));
+    assert!(read(&both).unwrap_err().to_string().contains("mixes element types/formulations"));
 }
 
 #[test]

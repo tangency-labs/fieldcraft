@@ -22,7 +22,9 @@ mod types;
 use crate::Result;
 use fieldcraft_model::progress;
 use fieldcraft_model::units::{Preset, Quantity};
-use fieldcraft_model::{BeamProfile, DisplaySystem, Elastic, ElementEdge, ElementFace, Material, Model, ReferencePoint, Section, SectionKind, Set};
+use fieldcraft_model::{
+    BeamProfile, DisplaySystem, Elastic, ElementEdge, ElementFace, INCOMPATIBLE_KINDS, Material, Model, ReferencePoint, Section, SectionKind, Set,
+};
 use lex::{Block, canonical, error, fields, unquote};
 use std::collections::{BTreeMap, BTreeSet};
 use types::{Family, Type};
@@ -856,17 +858,25 @@ fn parse(text: &str, preset: Preset, limits: Limits) -> Result<Read> {
             .get(&section.set)
             .filter(|l| !l.is_empty())
             .ok_or_else(|| error(line, format!("section names missing/empty element set `{}`", section.set)))?;
-        let mut typ = None;
+        let mut typ: Option<Type> = None;
+        // Element kinds of the section without incompatible modes, which take the formulation of
+        // those that have them (C3D6 beside C3D8I), as the writer writes such a section.
+        let mut plain = true;
         for (index, label) in labels.iter().enumerate() {
             check_work(index)?;
             if let Some(previous) = assigned.insert(*label, line) {
                 return Err(error(line, format!("element {label} has overlapping section assignments (previous line {previous})")));
             }
             let (current, _) = types.get(label).ok_or_else(|| error(line, format!("section names missing element {label}")))?;
-            if typ.is_some_and(|old: Type| old.family != current.family || old.formulation != current.formulation) {
-                return Err(error(line, format!("section on `{}` mixes element types/formulations", section.set)));
-            }
-            typ = Some(*current);
+            let without = !INCOMPATIBLE_KINDS.contains(&current.kind);
+            typ = Some(match typ {
+                None => *current,
+                Some(old) if old.family == current.family && old.formulation == current.formulation => old,
+                Some(old) if old.family == current.family && without && old.formulation.for_kind(current.kind) == current.formulation => old,
+                Some(old) if old.family == current.family && plain && current.formulation.for_kind(old.kind) == old.formulation => *current,
+                Some(_) => return Err(error(line, format!("section on `{}` mixes element types/formulations", section.set))),
+            });
+            plain &= without;
         }
         let typ = typ.ok_or_else(|| error(line, "section has no elements"))?;
         if matches!(typ.family, Family::Stress | Family::Strain | Family::GeneralizedStrain | Family::Axis | Family::AxisymmetricShell) {

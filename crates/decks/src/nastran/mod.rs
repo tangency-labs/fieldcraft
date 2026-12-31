@@ -152,7 +152,7 @@ pub fn solid_rule(kind: ElementKind, f: Formulation) -> std::result::Result<(Opt
         return Err("the hybrid (displacement–pressure) formulation".into());
     }
     let quadratic = kind.is_quadratic();
-    match (kind, f.incompatible_modes, f.integration) {
+    match (kind, f.for_kind(kind).incompatible_modes, f.integration) {
         (ElementKind::Hex8, true, _) => Ok((Some("BUBBLE"), None)),
         (_, true, _) => Err(format!("incompatible modes on {} elements", kind.name())),
         (ElementKind::Hex20, false, Integration::Reduced) => Ok((Some("TWO"), Some("FULL"))),

@@ -264,9 +264,9 @@ pub fn write_resolved(model: &Model, r: &Resolved, units: Preset) -> Result<Stri
 pub fn element_type(kind: ElementKind, section: &Section) -> std::result::Result<String, String> {
     use ElementKind as K;
     use SectionKind as S;
-    let f = section.formulation;
+    let f = section.formulation.for_kind(kind);
     let reduced = f.integration == Integration::Reduced;
-    if (f.hybrid && section.kind.dimension() != 3) || (f.incompatible_modes && !section.kind.is_continuum()) {
+    if (f.hybrid && section.kind.dimension() != 3) || (section.formulation.incompatible_modes && !section.kind.is_continuum()) {
         return Err(format!("hybrid or incompatible-mode {} sections", section.kind.name()));
     }
     if let Some(prefix) = match section.kind {
@@ -283,7 +283,7 @@ pub fn element_type(kind: ElementKind, section: &Section) -> std::result::Result
         let suffix = match (kind, reduced, f.incompatible_modes) {
             (K::Quad4, false, true) => "4I",
             (_, true, true) => return Err("incompatible modes with reduced integration".into()),
-            (_, _, true) => return Err(format!("incompatible modes on {} elements (quad4 only)", kind.name())),
+            (_, _, true) => return Err(format!("incompatible modes on {} elements in a {} section", kind.name(), section.kind.name())),
             (K::Tri3, ..) => "3",
             (K::Tri6, true, _) => return Err("reduced integration of tri6 elements (Abaqus has no reduced-integration variant)".into()),
             (K::Tri6, ..) => "6",
@@ -296,7 +296,7 @@ pub fn element_type(kind: ElementKind, section: &Section) -> std::result::Result
     let plain = match (&section.kind, kind, reduced, f.incompatible_modes) {
         (S::Solid {}, K::Hex8, false, true) => "C3D8I",
         (S::Solid {}, _, true, true) => return Err("incompatible modes with reduced integration".into()),
-        (S::Solid {}, _, _, true) => return Err(format!("incompatible modes on {} elements (hex8 only)", kind.name())),
+        (S::Solid {}, _, _, true) => return Err(format!("incompatible modes on {} elements in a solid section", kind.name())),
         (S::Solid {}, K::Tet4, ..) => "C3D4",
         (S::Solid {}, K::Tet10 | K::Wedge6 | K::Pyramid5, true, _) => {
             return Err(format!("reduced integration of {} elements (Abaqus has no reduced-integration variant)", kind.name()));

@@ -75,7 +75,7 @@ Ux (radial), Uy (axial) and Rz.
 | Field | Value | Default | Meaning |
 |---|---|---|---|
 | `integration` | `full`, `reduced` | `full` | `reduced` exists for hex20 (2 × 2 × 2) and quad8 (2 × 2), and for hex8, 2D plane stress / plane strain quad4, and 3D quad4 shells in explicit dynamics (one point with hourglass control); elsewhere it is refused |
-| `incompatible_modes` | `true`, `false` | `false` | enhanced bending modes: hex8 (solid sections) and quad4 (2D sections) only; needs full integration |
+| `incompatible_modes` | `true`, `false` | `false` | enhanced bending modes on the section's hex8 (solid sections) or quad4 (2D sections), its other elements staying as they are; refused when it has none; needs full integration |
 | `hybrid` | `true`, `false` | `false` | mixed displacement–pressure: solid, plane strain and axisymmetric sections only; isotropic materials only |
 | `beam_theory` | `timoshenko`, `euler_bernoulli` | `timoshenko` | beam sections only; Euler–Bernoulli is the shear-rigid Hermite cubic element without rotary inertia in bending (beam2 only: the check refuses it on beam3) |
 

@@ -828,6 +828,18 @@ fn what_nastran_cannot_express_is_named() {
     m.replace_section("bar", solid(Formulation { incompatible_modes: true, ..Formulation::default() })).unwrap();
     let r = read(&nastran::write(&m).unwrap());
     assert_eq!(r.cards("PSOLID").next().unwrap()[3], "BUBBLE");
+    // A tetrahedron in the same section has no such modes and is written as it is.
+    let nodes = m.element(3).unwrap().nodes.clone();
+    m.set_node(99, [4.0, 0.5, 0.5]).unwrap();
+    m.set_element(4, ElementKind::Tet4, vec![nodes[1], nodes[2], nodes[5], 99]).unwrap();
+    m.replace_set("all", Set { elements: vec![1, 2, 3, 4], ..Set::default() }).unwrap();
+    let r = read(&nastran::write(&m).unwrap());
+    let network = |card: &str| -> Vec<&str> {
+        let ids: Vec<u32> = r.cards(card).map(|f| int(&f[1])).collect();
+        assert!(!ids.is_empty(), "{card}");
+        ids.iter().map(|id| r.cards("PSOLID").find(|f| int(&f[0]) == *id).unwrap()[3].as_str()).collect()
+    };
+    assert!(network("CHEXA").iter().all(|n| *n == "BUBBLE") && network("CTETRA").iter().all(|n| *n == "TWO"));
 
     // Several problems are reported together.
     let mut m = cantilever();

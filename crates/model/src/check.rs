@@ -463,7 +463,7 @@ impl Model {
             // The linear element with an incompatible-modes formulation for this kind of section.
             let incompatible_kind = if sec.kind.is_continuum_2d() { ElementKind::Quad4 } else { ElementKind::Hex8 };
             let mut wrong = Vec::new();
-            let mut not_hex8 = Vec::new();
+            let mut incompatible = false;
             let mut along = Vec::new();
             let mut shear_rigid_beam3 = Vec::new();
             let mut folded = Vec::new();
@@ -473,9 +473,7 @@ impl Model {
                 if !fits(el.kind) {
                     wrong.push(e);
                 }
-                if sec.formulation.incompatible_modes && el.kind != incompatible_kind {
-                    not_hex8.push(e);
-                }
+                incompatible |= el.kind == incompatible_kind;
                 if let SectionKind::Beam { orientation, .. } = sec.kind {
                     let orient = self.beam_orientation(e).unwrap_or(orientation);
                     match self.axis_problem(&el.nodes, orient) {
@@ -497,15 +495,11 @@ impl Model {
             if !wrong.is_empty() {
                 d.error(&subject, format!("a {} section cannot hold elements {}", sec.kind.name(), first_labels(&wrong)));
             }
-            if !not_hex8.is_empty() {
+            // Beside such elements others are left as they are; with none the setting does nothing.
+            if sec.formulation.incompatible_modes && !incompatible && !r.elements.is_empty() {
                 d.error(
                     &subject,
-                    format!(
-                        "incompatible modes apply to {} elements only, not elements {} (in a {} section)",
-                        incompatible_kind.name(),
-                        first_labels(&not_hex8),
-                        sec.kind.name()
-                    ),
+                    format!("incompatible modes apply to {} elements, and this {} section has none", incompatible_kind.name(), sec.kind.name()),
                 );
             }
 

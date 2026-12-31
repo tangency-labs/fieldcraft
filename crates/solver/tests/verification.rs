@@ -127,6 +127,47 @@ fn hex_pyramid_tet_transition_passes_the_patch_test() {
     assert!(worst < 1e-11 && s_err < 1e-9, "{worst} {s_err}");
 }
 
+/// Incompatible modes on the hexahedra of a mixed section, its pyramids and tetrahedra as they are:
+/// the patch test still passes, and the half of a cantilever in hex8 bends as it does alone, so the
+/// whole gives more than with full integration.
+#[test]
+fn incompatible_modes_act_on_the_hexahedra_of_a_mixed_section() {
+    let bent = |formulation| {
+        let mut g = transition_grid([10, 2, 2], |q| [10.0 * q[0], q[1], q[2]]);
+        g.define(iso(1000.0, 0.0), None, formulation, Procedure::Static {});
+        g.fixed("root", |q| near(q[0], 0.0));
+        g.face_set("end", |q| near(q[0], 1.0));
+        g.load("shear", Load::Traction { set: "end".into(), vector: [0.0, 0.0, -1.0] });
+        let r = static_solve(&g);
+        let end = g.nodes_where(|q| near(q[0], 1.0));
+        -end.iter().map(|l| r.displacement[at(&r, *l)][2]).sum::<f64>() / end.len() as f64
+    };
+    let (full_all, mixed) = (bent(full()), bent(incompatible()));
+    eprintln!("hex8, pyramid5 and tet4 cantilever: {full_all:.4} full, {mixed:.4} with incompatible modes, {:.4} exact", timoshenko());
+    // The hexahedra hold the root half, 7/8 of the bending energy, and give a third of it away in
+    // full integration.
+    assert!(mixed > 1.25 * full_all && mixed < timoshenko(), "{full_all} {mixed}");
+    assert!((full_all / 2.551 - 1.0).abs() < 1e-3 && (mixed / 3.716 - 1.0).abs() < 1e-3, "moved: {full_all} {mixed}");
+    let field = |x: [f64; 3]| [1e-3 * x[0] + 2e-4 * x[1], 5e-4 * x[0] - 2e-3 * x[1], 7e-4 * x[2]];
+    let mut g = transition_grid([4, 2, 2], |p| {
+        let b = (PI * p[0]).sin() * (PI * p[1]).sin() * (PI * p[2]).sin();
+        [p[0] + 0.08 * b, p[1] - 0.06 * b, p[2] + 0.07 * b]
+    });
+    g.define(iso(1000.0, 0.25), None, incompatible(), Procedure::Static {});
+    for (i, label) in g.nodes_where(|p| p.iter().any(|c| near(*c, 0.0) || near(*c, 1.0))).into_iter().enumerate() {
+        let u = field(g.model.node(label).unwrap().xyz);
+        let set = format!("b{i}");
+        g.model.add_set(&set, fieldcraft_model::Set { nodes: vec![label], ..Default::default() }).unwrap();
+        let values = [Some(u[0]), Some(u[1]), Some(u[2]), None, None, None];
+        g.bc(&set, BoundaryCondition::Displacement { target: Target::Set(set.clone()), values });
+    }
+    let r = static_solve(&g);
+    for (label, u) in r.nodes.iter().zip(&r.displacement) {
+        let want = field(g.model.node(*label).unwrap().xyz);
+        assert!((0..3).all(|k| (u[k] - want[k]).abs() < 1e-12), "node {label}: {u:?} against {want:?}");
+    }
+}
+
 /// Uniaxial tension by a consistent surface load on a distorted block with symmetry planes:
 /// σxx = p exactly, ux = p L / E, the lateral contraction −ν p y / E, and the reactions balance
 /// the load (the force form of the patch test, and a check of pressure loads).

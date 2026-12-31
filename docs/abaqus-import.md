@@ -118,7 +118,8 @@ The reader inverts the writer's supported solid, shell, planar, beam and truss e
 tet4/tet10/wedge6/pyramid5/hex8/hex20; tri3/quad4/quad8 shells; plane stress, plane strain,
 generalized plane strain and axisymmetric triangles/quadrilaterals; SAX1 axisymmetric shells; B31 and B33 beams, the planar B21 (Timoshenko) and two-/three-node trusses. Encoded reduced,
 incompatible-mode and hybrid formulations are assigned to sections. A section mixing full and
-reduced hex elements is refused by name instead of being guessed or split.
+reduced hex elements is refused by name instead of being guessed or split; elements without
+incompatible modes beside C3D8I (or the 2D types ending in 4I) are one section with them.
 
 Names are matched case-insensitively and retain their original spelling. Definitions differing
 only in case are refused. An `NSET`, `ELSET` and element `SURFACE` with the same exact
