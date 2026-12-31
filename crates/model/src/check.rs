@@ -276,25 +276,6 @@ impl Model {
         self.elements.keys().filter(|e| !covered.contains(e)).copied().collect()
     }
 
-    /// A finite-volume region's cells are its grid: they need no section (no solid behaviour
-    /// applies to them).
-    fn fluid_cells(&self) -> std::collections::BTreeSet<u32> {
-        self.fluid_regions
-            .values()
-            .flat_map(|r| {
-                if r.bodies.is_empty() {
-                    self.elements
-                        .iter()
-                        .filter(|(_, e)| matches!(e.kind, ElementKind::Hex8 | ElementKind::Wedge6))
-                        .map(|(l, _)| *l)
-                        .collect::<Vec<u32>>()
-                } else {
-                    r.bodies.iter().flat_map(|b| self.body_elements(b)).collect()
-                }
-            })
-            .collect()
-    }
-
     /// Everything that keeps the model from being analysed or looks wrong, errors first, each
     /// naming its item.
     pub fn check(&self) -> Vec<Diagnostic> {
