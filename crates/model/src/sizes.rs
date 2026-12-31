@@ -44,6 +44,9 @@ pub struct SizeControl {
     /// model's ([`Model::size_growth`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub growth: Option<f64>,
+    /// Set by a run of `mesh.size.adapt`, which a later run replaces; `false` for the user's own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adapted: bool,
 }
 
 impl SizeControl {
@@ -165,12 +168,25 @@ mod tests {
     #[test]
     fn controls_are_checked_replaced_and_round_trip() {
         let mut m = Model::default();
-        m.set_size_control("Hole", SizeControl { region: SizeRegion::Geometry(vec![face("F3")]), size: 0.5, growth: None }).unwrap();
-        m.set_size_control("Zone", SizeControl { region: SizeRegion::Box { min: [0.0; 3], max: [1.0, 2.0, 3.0] }, size: 1.0, growth: None }).unwrap();
-        m.set_size_control("Zone", SizeControl { region: SizeRegion::Sphere { center: [0.0; 3], radius: 2.0 }, size: 0.8, growth: None }).unwrap();
+        m.set_size_control("Hole", SizeControl { region: SizeRegion::Geometry(vec![face("F3")]), size: 0.5, growth: None, adapted: false }).unwrap();
+        m.set_size_control(
+            "Zone",
+            SizeControl { region: SizeRegion::Box { min: [0.0; 3], max: [1.0, 2.0, 3.0] }, size: 1.0, growth: None, adapted: false },
+        )
+        .unwrap();
+        m.set_size_control(
+            "Zone",
+            SizeControl { region: SizeRegion::Sphere { center: [0.0; 3], radius: 2.0 }, size: 0.8, growth: None, adapted: false },
+        )
+        .unwrap();
         m.set_size_control(
             "Whole",
-            SizeControl { region: SizeRegion::Geometry(vec![GeometryRef::new("Body1", Entity::Body).unwrap()]), size: 3.0, growth: None },
+            SizeControl {
+                region: SizeRegion::Geometry(vec![GeometryRef::new("Body1", Entity::Body).unwrap()]),
+                size: 3.0,
+                growth: None,
+                adapted: false,
+            },
         )
         .unwrap();
         m.set_size_growth(Some(0.5)).unwrap();
@@ -188,7 +204,8 @@ mod tests {
     #[test]
     fn hostile_controls_are_refused() {
         let mut m = Model::default();
-        let ball = |radius: f64, size: f64| SizeControl { region: SizeRegion::Sphere { center: [0.0; 3], radius }, size, growth: None };
+        let ball =
+            |radius: f64, size: f64| SizeControl { region: SizeRegion::Sphere { center: [0.0; 3], radius }, size, growth: None, adapted: false };
         for c in [
             ball(1.0, 0.0),
             ball(1.0, -1.0),
@@ -196,13 +213,18 @@ mod tests {
             ball(1.0, 1e300),
             ball(0.0, 1.0),
             ball(f64::INFINITY, 1.0),
-            SizeControl { region: SizeRegion::Box { min: [1.0, 0.0, 0.0], max: [0.0, 1.0, 1.0] }, size: 1.0, growth: None },
-            SizeControl { region: SizeRegion::Box { min: [f64::NAN, 0.0, 0.0], max: [1.0; 3] }, size: 1.0, growth: None },
-            SizeControl { region: SizeRegion::Geometry(vec![]), size: 1.0, growth: None },
+            SizeControl { region: SizeRegion::Box { min: [1.0, 0.0, 0.0], max: [0.0, 1.0, 1.0] }, size: 1.0, growth: None, adapted: false },
+            SizeControl { region: SizeRegion::Box { min: [f64::NAN, 0.0, 0.0], max: [1.0; 3] }, size: 1.0, growth: None, adapted: false },
+            SizeControl { region: SizeRegion::Geometry(vec![]), size: 1.0, growth: None, adapted: false },
             SizeControl { growth: Some(0.0), ..ball(1.0, 1.0) },
             SizeControl { growth: Some(5.0), ..ball(1.0, 1.0) },
             SizeControl { growth: Some(f64::NAN), ..ball(1.0, 1.0) },
-            SizeControl { region: SizeRegion::Geometry(vec![GeometryRef::new("Body1", Entity::Edge("E".into())).unwrap()]), size: 1.0, growth: None },
+            SizeControl {
+                region: SizeRegion::Geometry(vec![GeometryRef::new("Body1", Entity::Edge("E".into())).unwrap()]),
+                size: 1.0,
+                growth: None,
+                adapted: false,
+            },
         ] {
             assert!(m.set_size_control("Bad", c.clone()).is_err(), "{c:?}");
         }

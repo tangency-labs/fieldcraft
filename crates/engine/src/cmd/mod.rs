@@ -192,6 +192,7 @@ pub static ALL: &[CommandSpec] = &[
     sizes::SIZE_GLOBAL,
     sizes::SIZE_GLOBAL_CLEAR,
     sizes::SIZE_SET,
+    sizes::SIZE_ADAPT,
     sizes::SIZE_GROWTH,
     sizes::SIZE_CLEAR,
     sizes::SIZE_LIST,

@@ -47,6 +47,15 @@ pub(crate) fn own(command: &str, v: &Value) -> Option<String> {
             let size = length(v, v.get("size")?.as_f64()?);
             Some(format!("Local size {} {size} on {}", v.get("name")?.as_str()?, list(&on)))
         }
+        "mesh.size.adapt" => {
+            let refined = v.get("refined")?.as_u64()?;
+            let (Some(first), Some(last)) = (v.pointer("/controls/0/size"), v["controls"].as_array()?.last().map(|c| &c["size"])) else {
+                return Some(format!("No face asks for elements finer than {}", length(v, v.get("size")?.as_f64()?)));
+            };
+            let (finest, coarsest) = (length(v, first.as_f64()?), length(v, last.as_f64()?));
+            let sizes = if finest == coarsest { finest } else { format!("{finest} to {coarsest}") };
+            Some(format!("Local sizes on {refined} of {} faces: {sizes}", v.get("faces")?.as_u64()?))
+        }
         "mesh.size.growth" => Some(format!("Size growth {}", quantity(v.get("growth")?.as_f64()?))),
         "geometry.open" => {
             let as_new = if v["model"] == "new" { " as a new model" } else { "" };
@@ -499,6 +508,10 @@ mod tests {
         assert_eq!(line("mesh.check.duplicates", clean), "No coincident nodes, duplicate elements, crack faces or free edges");
         let cracked = json!({"counts": {"coincident": 2348, "cracks": 3612, "duplicate_elements": 0, "free_edges": 0}});
         assert_eq!(line("mesh.check.duplicates", cracked), "2,348 coincident nodes, 3,612 crack faces");
+        let adapted = json!({"size": 8.0, "faces": 7, "refined": 6, "controls": [{"size": 2.0}, {"size": 5.0}], "units": {"length": "mm"}});
+        assert_eq!(line("mesh.size.adapt", adapted), "Local sizes on 6 of 7 faces: 2 mm to 5 mm");
+        let none = json!({"size": 8.0, "faces": 7, "refined": 0, "controls": [], "units": {"length": "mm"}});
+        assert_eq!(line("mesh.size.adapt", none), "No face asks for elements finer than 8 mm");
         assert_eq!(line("mesh.size.global", json!({"size": 5.0, "units": {"length": "mm"}})), "Global size 5 mm");
         let cells = json!({"cells": [{"kind": "hex8", "method": "extrude"}, {"kind": "hex8", "method": "mapped"}, {"kind": "tet4", "method": "tet"}],
             "interfaces": [{"joined": "merged"}, {"joined": "merged"}, {"joined": "tied"}], "elements": 900});

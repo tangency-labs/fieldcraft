@@ -1064,6 +1064,7 @@ const GEOMETRY_REPLIES: &[(&str, Numbers)] = &[
     ("mesh.seed.list", &[("/*/size", Dim::Length), ("/*/on/*/length", Dim::Length)]),
     ("mesh.size.global", &[("/size", Dim::Length)]),
     ("mesh.size.set", SIZE_CONTROL),
+    ("mesh.size.adapt", &[("/size", Dim::Length), ("/min_size", Dim::Length), ("/controls/*/size", Dim::Length)]),
     ("mesh.size.list", SIZE_CONTROL),
     ("mesh.plan", MESH_PLAN),
     (

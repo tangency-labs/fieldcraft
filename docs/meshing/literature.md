@@ -1213,6 +1213,10 @@ record or the publisher; the others are cited by venue only.
   bodies) assign the edges on the faces they touch together first (`hex::shared`): coinciding edges
   are one variable, and an edge tiled by equal edges of other bodies has `x_e = Σ x_i`, `x_i = x_j`;
   the counts go to each body's mesher as free seeds.
+- **Faces.** `face_needs` measures the same map over a B-rep face (`h = θ ρ`), and the wall behind it
+  (S. J. Owen, S. Saigal, *Surface mesh sizing control*, IJNME 47:497–511, 2000), for the size controls
+  `mesh.size.adapt` sets. A face takes the radius and the thickness that all but 5 % of its area exceeds
+  (our own choice: a cone's radius and a wedge's thickness go to zero at one end).
 
 **B8.6 Whiteley, White, Benzley, Blacker 1996, submapping.** **Verdict: BUILD ON (vertex classification).**
 - **Citation.** M. Whiteley, D. White, S. Benzley, T. Blacker. *Two and three-quarter dimensional meshing
