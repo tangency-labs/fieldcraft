@@ -795,10 +795,14 @@ pub(crate) fn layout(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<L
     {
         heights.push(hi);
     }
-    // Element budget.
+    // Element budget: a quadrilateral with one corner on a revolution's axis makes two
+    // pyramids a segment ([`closing_quad`]).
+    let tol = ctx.tol;
+    let on_axis = |n2: u32| matches!(frame, Frame::Rotate { .. }) && nodes2.get(n2 as usize).is_some_and(|q| q[1] <= tol);
     let mut count = 0usize;
     for (r, quads) in region_quads.iter().enumerate() {
-        let elements = quads.len() + region_tris.get(r).map_or(0, Vec::len);
+        let split = quads.iter().filter(|q| q.iter().filter(|&&v| on_axis(v)).count() == 1).count();
+        let elements = quads.len() + split + region_tris.get(r).map_or(0, Vec::len);
         for (k, f) in filled.get(r).map(Vec::as_slice).unwrap_or(&[]).iter().enumerate() {
             if f.is_some() {
                 count = count.saturating_add(elements.saturating_mul(layers.get(k).copied().unwrap_or(0)));
@@ -1024,6 +1028,13 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
                             other_cells.push(cell);
                             closed += 1;
                         }
+                        Closing::Split(halves) => {
+                            for (kind, ids) in halves {
+                                others.push((kind, ids));
+                                other_cells.push(cell);
+                                closed += 1;
+                            }
+                        }
                         Closing::Corner(k) => {
                             let at = q.get(k).and_then(|&v| nodes2.get(v as usize)).copied().unwrap_or([0.0; 2]);
                             return Err(Error::Unsupported(format!(
@@ -1083,10 +1094,12 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
 }
 
 /// A section element revolved through one segment: a hexahedron, or the element it closes into
-/// on the axis, or the corner where it touches the axis at one node only (no element closes so).
+/// on the axis, or the two it is split into where it touches the axis at one corner only, or the
+/// corner of one that touches it otherwise (three corners: no element closes so).
 enum Closing {
     Hex([u32; 8]),
     Other(ElementKind, Vec<u32>),
+    Split([(ElementKind, Vec<u32>); 2]),
     Corner(usize),
 }
 
@@ -1102,6 +1115,16 @@ fn closing_quad(axis: [bool; 4], b: [u32; 4], t: [u32; 4]) -> Closing {
             let Some(k) = (0..4).find(|&k| axis[k] && axis[(k + 1) % 4]) else { return Closing::Corner(0) };
             let at = |i: usize| (k + i) % 4;
             Closing::Other(ElementKind::Wedge6, vec![b[at(0)], b[at(3)], t[at(3)], b[at(1)], b[at(2)], t[at(2)]])
+        }
+        1 => {
+            // One corner a on the axis: its revolution would collapse one edge of a hexahedron.
+            // Split along the diagonal from a into triangles a b c and a c d, each closing on the
+            // axis into a pyramid with its apex at a: the two share the sweep of a c, and each
+            // keeps the sweep of its other edges, so the neighbours' faces are matched.
+            let Some(a) = axis.iter().position(|&x| x) else { return Closing::Corner(0) };
+            let (p, c, d) = ((a + 1) % 4, (a + 2) % 4, (a + 3) % 4);
+            let tri = |i: usize, j: usize| closing_triangle([true, false, false], [b[a], b[i], b[j]], [t[a], t[i], t[j]]);
+            Closing::Split([tri(p, c), tri(c, d)])
         }
         _ => Closing::Corner(axis.iter().position(|&a| a).unwrap_or(0)),
     }
@@ -1454,5 +1477,27 @@ mod seed_tests {
         assert!(parts.is_none());
         let parts = split_over(&[0.0, 0.9, 0.95, 1.0], &[0.0, 0.1, 0.2, 1.0]).unwrap();
         assert_eq!(parts.iter().map(|p| p.len() - 1).collect::<Vec<_>>(), vec![1, 1, 1]);
+    }
+}
+
+#[cfg(test)]
+mod closing_tests {
+    use super::{Closing, closing_quad};
+    use fieldcraft_model::ElementKind;
+
+    /// A quadrilateral with one corner on the axis is split into two pyramids with their apex
+    /// there, sharing the sweep of the diagonal from it; none, one edge and three corners keep
+    /// their elements (a hexahedron, a wedge) or their refusal.
+    #[test]
+    fn a_quadrilateral_with_one_corner_on_the_axis_closes_into_two_pyramids() {
+        let (b, t) = ([0, 1, 2, 3], [0, 5, 6, 7]);
+        let Closing::Split([(k1, p1), (k2, p2)]) = closing_quad([true, false, false, false], b, t) else { panic!("not split") };
+        assert_eq!((k1, k2), (ElementKind::Pyramid5, ElementKind::Pyramid5));
+        // Each pyramid's base is a swept edge (b c, then c d) and its apex the axis corner.
+        assert_eq!(p1, vec![1, 5, 6, 2, 0]);
+        assert_eq!(p2, vec![2, 6, 7, 3, 0]);
+        assert!(matches!(closing_quad([false; 4], b, t), Closing::Hex(_)));
+        assert!(matches!(closing_quad([true, true, false, false], b, t), Closing::Other(ElementKind::Wedge6, _)));
+        assert!(matches!(closing_quad([true, true, true, false], b, t), Closing::Corner(_)));
     }
 }
