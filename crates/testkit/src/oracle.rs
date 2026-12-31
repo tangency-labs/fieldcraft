@@ -520,6 +520,7 @@ pub fn run(root: &Path, options: &Options) -> Result<(), String> {
         std::fs::write(&path, report(&cases, &page_rows)).map_err(|e| format!("{}: {e}", path.display()))?;
         eprintln!("oracle: wrote docs/oracle.md");
     }
+    eprintln!("oracle: {}", totals(&cases, &page_rows));
     if !skipped.is_empty() {
         eprintln!("oracle: skipped slow cases: {}", skipped.join(", "));
     }
@@ -739,13 +740,31 @@ fn cell(s: &str) -> String {
     s.replace('|', "\\|").replace('\n', " ")
 }
 
-/// docs/oracle.md.
-pub fn report(cases: &[(String, Expected)], rows: &[Row]) -> String {
+/// The run's totals: quantities passing, known failures, active cases by kind and pending cases.
+pub fn totals(cases: &[(String, Expected)], rows: &[Row]) -> String {
     let active: Vec<&(String, Expected)> = cases.iter().filter(|(_, e)| e.pending.is_none()).collect();
     let count = |kind: &str| active.iter().filter(|(_, e)| e.kind == kind).count();
     let quantities = rows.iter().filter(|r| r.verdict != Verdict::Pending).count();
     let passing = rows.iter().filter(|r| r.verdict == Verdict::Pass).count();
     let known = rows.iter().filter(|r| r.verdict == Verdict::Known).count();
+    format!(
+        "{passing} of {quantities} quantities pass ({known} known failure(s)) in {} active cases: {} theory, {} published \
+benchmark, {} experiment; {} pending cases wait for capabilities still being built",
+        active.len(),
+        count("theory"),
+        count("benchmark"),
+        count("experiment"),
+        cases.len() - active.len(),
+    )
+}
+
+/// docs/oracle.md.
+///
+/// The page holds no totals: every added case would change one shared line, and so put every open
+/// pull request that adds a case in conflict with every other. `cargo xtask oracle` prints them
+/// ([`totals`]).
+pub fn report(cases: &[(String, Expected)], rows: &[Row]) -> String {
+    let active: Vec<&(String, Expected)> = cases.iter().filter(|(_, e)| e.pending.is_none()).collect();
     let mut md = String::new();
     let _ = write!(
         md,
@@ -755,14 +774,7 @@ Every case is our own model, built with FieldCraft commands from the problem's p
 the reference value its `expected.json` cites, within the stated tolerance and for the stated reason. Accepted results are \
 frozen in each case's `fixture.json`: a later change that moves one beyond its band (10⁻⁹ of its size) fails CI even while \
 the reference still passes. Errors are rounded to 100 bands and an error under 1000 bands \
-(rounded up to a power of ten) is shown as that bound: digits at the band's scale are rounding noise. No reference value was produced with a commercial product.\n\n\
-**{passing} of {quantities} quantities pass** ({known} known failure(s)) in {} active cases: {} theory, {} published \
-benchmark, {} experiment; {} pending cases wait for capabilities still being built.\n\n",
-        active.len(),
-        count("theory"),
-        count("benchmark"),
-        count("experiment"),
-        cases.len() - active.len(),
+(rounded up to a power of ten) is shown as that bound: digits at the band's scale are rounding noise. No reference value was produced with a commercial product.\n\n"
     );
     for kind in KINDS {
         let in_kind: Vec<&&(String, Expected)> = active.iter().filter(|(_, e)| e.kind == kind).collect();

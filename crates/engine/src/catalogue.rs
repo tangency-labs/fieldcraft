@@ -1254,16 +1254,14 @@ pub fn panels(tab: Tab) -> impl Iterator<Item = &'static [Capability]> {
 
 /// `docs/features.md`: every capability by tab and panel, ready or coming soon.
 pub fn features_page() -> String {
-    let ready = CATALOGUE.iter().filter(|c| c.command().is_some()).count();
     let mut md = String::from(
         "# Features\n\n\
          Generated from the capability catalogue (`crates/engine/src/catalogue.rs`) by\n\
          `cargo run -p fieldcraft-cli -- features > docs/features.md`; a test fails when it is out of date.\n\
          Every entry is a toolbar button. **Ready** entries run their command; **coming soon** entries are\n\
          shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,\n\
-         the control channel and AI agents over MCP (docs/mcp.md) run the same commands.\n\n",
+         the control channel and AI agents over MCP (docs/mcp.md) run the same commands.\n",
     );
-    let _ = writeln!(md, "{ready} ready, {} coming soon.", CATALOGUE.len() - ready);
     for tab in Tab::ALL {
         let _ = write!(md, "\n## {}\n\n| Panel | Capability | Status | Command |\n|---|---|---|---|\n", tab.label());
         for c in tab_entries(tab) {
