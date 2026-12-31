@@ -65,7 +65,7 @@ pub const CENTRE: CommandSpec = CommandSpec {
 pub const CHECK: CommandSpec = CommandSpec {
     id: "geometry.check",
     label: "Check Geometry",
-    params: r#"{"body"?: "Body1" (default: every body of the open design), "size"?: length (the target element size; default a twentieth of the smallest checked body's bounding-box diagonal), "short_edge": 0.3, "small_face": 0.1, "sliver": 0.3, "gap": 0.3 (fractions of the size, 0..=10), "parallel_angle": 10 (degrees, 0..=60)} — before meshing, finds what is small against the size (read-only): `short_edge` edges shorter than short_edge × size, `small_face` faces with area below small_face × size², `sliver_face` faces narrower (2 × area / perimeter) than sliver × size, and `near_faces` pairs of faces within parallel_angle of parallel that are closer than gap × size without touching (a gap between bodies or cells, an overlap, or a wall thinner than the gap; faces within twice the tessellation tolerance touch). Replies `size`, `counts` per kind, `summary`, and `findings` (by kind, worst first, at most 1000; `truncated` says when more were found), each with `kind`, `body`, `edge`, `faces` (persistent names; near faces: the second on `other_body`), `value` (a length; an area for `small_face`), `limit` and `at` (a point on it). `mark` (default true): the viewport and pictures mark the findings in the marker colour (their faces, short edges as lines, and a dot at each `at`) until the design changes or a check with `mark: false` or nothing found"#,
+    params: r#"{"body"?: "Body1" (default: every body of the open design), "size"?: length (the target element size; default a twentieth of the smallest checked body's bounding-box diagonal), "short_edge": 0.3, "small_face": 0.1, "sliver": 0.3, "gap": 0.3 (fractions of the size, 0..=10), "parallel_angle": 10 (degrees, 0..=60)} — before meshing, finds what is small against the size (read-only): `short_edge` edges shorter than short_edge × size (not a seam, where a closed face meets itself: its narrow face is a sliver), `small_face` faces with area below small_face × size², `sliver_face` faces narrower (2 × area / perimeter) than sliver × size, and `near_faces` pairs of faces within parallel_angle of parallel that are closer than gap × size without touching (a gap between bodies or cells, an overlap, or a wall thinner than the gap; faces within twice the tessellation tolerance touch). Replies `size`, `counts` per kind, `summary`, and `findings` (by kind, worst first, at most 1000; `truncated` says when more were found), each with `kind`, `body`, `edge`, `faces` (persistent names; near faces: the second on `other_body`), `value` (a length; an area for `small_face`), `limit` and `at` (a point on it). `mark` (default true): the viewport and pictures mark the findings in the marker colour (their faces, short edges as lines, and a dot at each `at`) until the design changes or a check with `mark: false` or nothing found"#,
     form: Some(super::forms::GEOMETRY_CHECK),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -584,7 +584,8 @@ fn check(s: &mut Session, p: &Value) -> Result<Value> {
                 };
                 let small =
                     matches!(f.kind, Kind::SmallFace | Kind::SliverFace).then(|| f.faces.first().map(|n| (f.body.clone(), n.clone()))).flatten();
-                crate::view::GeometryMark { faces, path: f.path.clone(), at: f.at, small }
+                let short = (f.kind == Kind::ShortEdge).then(|| f.edge.clone().map(|e| (f.body.clone(), e))).flatten();
+                crate::view::GeometryMark { faces, path: f.path.clone(), at: f.at, small, short }
             })
             .collect();
         Arc::new(crate::view::GeometryMarks { design: Arc::downgrade(design), marks })
@@ -973,6 +974,24 @@ END-ISO-10303-21;
         // The size is what makes the step small: at 1 mm it is a feature like any other.
         let fine = s.execute("geometry.check", &json!({"size": 1})).unwrap();
         assert!(kinds(&fine).is_empty(), "{fine}");
+    }
+
+    /// A 0.6 mm groove round a hole is a sliver ring; the ring's seam (an edge joining the face to
+    /// itself, as long as the ring is wide) is not reported as a short edge of its own, since
+    /// nothing can collapse it (#1903).
+    #[test]
+    fn a_seam_is_not_a_short_edge() {
+        let (_dir, mut s) = design(json!([
+            {"command": "solid.box", "params": {"length": 40, "width": 20, "height": 10, "body_name": "Base"}},
+            {"command": "solid.cylinder", "params": {"base": [20, 10, -1], "radius": 4, "height": 12, "operation": "cut", "targets": ["Base"]}},
+            {"command": "solid.cylinder", "params": {"base": [20, 10, 4], "radius": 4.6, "height": 0.6, "operation": "cut", "targets": ["Base"]}},
+        ]));
+        let r = s.execute("geometry.check", &json!({"size": 3, "mark": false})).unwrap();
+        let findings = r["findings"].as_array().unwrap();
+        assert!(findings.iter().any(|f| f["kind"] == "sliver_face"), "the groove is narrow: {r}");
+        for f in findings.iter().filter(|f| f["kind"] == "short_edge") {
+            assert_eq!(f["faces"].as_array().unwrap().len(), 2, "a short edge between two faces, not a seam: {f}");
+        }
     }
 
     /// The findings are drawn in the picture: the sliver riser's faces in the marker colour, the

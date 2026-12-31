@@ -3926,6 +3926,16 @@ pub const FACE_ABSORB: &[Field] = &[
         .hint("the neighbour sharing the longest edges"),
     flag("from_check", "From check").help("Absorb every small and sliver face the last Check Geometry found, each into its best neighbour."),
 ];
+/// An edge by body and persistent name.
+const EDGE_ROW: &[Field] = &[
+    reference("body", "Body", C::Body).help("A body of the open design.").req(),
+    topology("edge", "Edge", Side3::Edge, "body").help("A persistent edge name of the body (geometry.bodies lists them).").req(),
+];
+pub const EDGE_COLLAPSE: &[Field] = &[
+    text("name", "Name").help("The collapse's name (with From check: the prefix of each one's, Name-1, Name-2, …).").hint("Collapse"),
+    group("edge", "Edge", EDGE_ROW).help("The short edge to collapse; leave empty with From check."),
+    flag("from_check", "From check").help("Collapse every short edge the last Check Geometry found whose faces meet smoothly."),
+];
 pub const STITCH: &[Field] = &[
     NAME,
     text("surface", "Surface").help("The imported surface to stitch, by name.").req(),
