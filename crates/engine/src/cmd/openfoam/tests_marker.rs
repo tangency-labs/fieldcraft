@@ -28,4 +28,5 @@ fn the_frozen_1129_marker_still_reads() {
     read.check().unwrap();
     assert_eq!((read.step.as_str(), read.solver.as_str(), read.time_precision), ("Flow", "pimpleFoam", 9));
     assert!(read.gas.is_none(), "a #1129 marker records no gas");
+    assert!(read.processes.is_none(), "nor how many processors the case was written for");
 }

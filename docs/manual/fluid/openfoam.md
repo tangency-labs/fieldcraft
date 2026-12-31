@@ -68,7 +68,11 @@ used to judge FieldCraft's own.
 - The cell centres come from `0/C`, which `Allrun` writes. The fields must be ASCII, as the case is
   written.
 - A case that was not reconstructed (only `processor0` … `processorN`) is read from its processor
-  directories, each rank's centres and fields joined in rank order.
+  directories, each rank's centres and fields joined in rank order. The reply's `partitions` says how
+  many were read, and whether that is known to be all of them: a case written before the number was
+  recorded in `fieldcraft.json` reads with a warning, because a missing rank would not be noticed.
+- A case that has both is read reconstructed. A warning names a time that only the processor
+  directories have.
 - Fewer frames: `from` and `to` (the written times in this range, input units, inclusive) and
   `every` (every n-th of them, always with the last).
 
@@ -78,6 +82,12 @@ What is refused, rather than read as something else:
 - a fluid lattice cell with no OpenFOAM cell near it, which would otherwise show as zero flow. "Near"
   is bounded by the case's largest cell: the background cell's diagonal, plus the distance
   snappyHexMesh may move points onto a surface;
+- a decomposed case with fewer or more processor directories than it was written for. If it was run on
+  another number, reconstruct it;
+- processor directories with different written times (a copy cut short, or a run stopped while it
+  wrote). `from` and `to` can leave the incomplete times out;
+- a mesh that changed after the start: a time directory with its own `polyMesh`, or with a `C` that is
+  not `0/C`, since every time is sampled on the cells of `0/C`;
 - a field whose count differs from its mesh's cells, binary files, and counts beyond the memory the
   fluid results may take.
 

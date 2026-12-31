@@ -186,6 +186,7 @@ fn an_incompressible_marker_has_no_gas_and_a_mismatch_is_refused() {
         spacing: 0.005,
         time_precision: 6,
         gas,
+        processes: None,
     };
     assert!(marker("rhoCentralFoam", Some(gas())).check().is_ok());
     assert!(marker("rhoCentralFoam", None).check().is_err(), "a compressible solver without its gas");
