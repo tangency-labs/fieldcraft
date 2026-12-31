@@ -351,7 +351,7 @@ fn rebuild_with(builds: Vec<Result<Attempt>>) -> std::result::Result<(f64, usize
 fn a_rebuild_is_kept_only_while_it_raises_the_worst_element() {
     let done = |sj: f64| Ok(Attempt::Done(mesh_with(sj), Vec::new()));
     let poor = |sj: f64| Ok(Attempt::Done(mesh_with(sj), vec![[0.0; 3]]));
-    let retry = || Ok(Attempt::Retry(Retry { at: vec![[0.0; 3]], why: message!["2 elements stay inverted"] }));
+    let retry = || Ok(Attempt::Retry(Retry::at(vec![[0.0; 3]], message!["2 elements stay inverted"])));
     let failed = || Err(Error::Failed("the pad layer folds".into()));
     let limit = || Err(Error::Limit("the grid needs 99 cells".into()));
     let cancelled = || Err(Error::Model(fieldcraft_model::Error::Cancelled));
@@ -394,7 +394,7 @@ fn a_rebuild_is_kept_only_while_it_raises_the_worst_element() {
     // Retries that fail as often as the one before stop: refining there does not cure it.
     let e = rebuild_with(vec![retry(), retry(), retry(), retry()]).unwrap_err().to_string();
     assert!(e.contains("2 elements stay inverted after 2 tries (1, 1 failing in turn, refining") && e.matches("inverted").count() == 1, "{e}");
-    let fewer = |n: usize| Ok(Attempt::Retry(Retry { at: vec![[0.0; 3]; n], why: message![format!("{n} elements stay inverted")] }));
+    let fewer = |n: usize| Ok(Attempt::Retry(Retry::at(vec![[0.0; 3]; n], message![format!("{n} elements stay inverted")])));
     let e = rebuild_with(vec![fewer(4), fewer(3), fewer(2), fewer(1)]).unwrap_err().to_string();
     assert!(e.contains("1 elements stay inverted after 4 tries (4, 3, 2, 1 failing in turn)"), "{e}");
 }
@@ -476,11 +476,31 @@ fn a_quad_takes_the_patch_that_blocks_its_column() {
     let patch = |face: u32| (0..g.tri_patch.len()).find(|&t| s.tri_face()[t] == face).map(|t| g.tri_patch[t]).unwrap();
     let up = |x: f64, y: f64| [[x, y, 9.0], [x + 2.0, y, 9.0], [x + 2.0, y + 2.0, 9.0], [x, y + 2.0, 9.0]];
     // 0.5 from the side y = 20 (under the offset 0.6); the slope is 8 above its centre.
-    assert_eq!(map::quad_patch(&g, up(22.0, 17.5), 2.0, o.core_offset), patch(8));
+    let own = |_: [f64; 3]| 2.0;
+    assert_eq!(map::quad_patch(&g, up(22.0, 17.5), 2.0, o.core_offset, &own), patch(8));
     // Under the slope's foot, which cuts the cell above.
-    assert_eq!(map::quad_patch(&g, up(27.5, 13.0), 2.0, o.core_offset), patch(9));
+    assert_eq!(map::quad_patch(&g, up(27.5, 13.0), 2.0, o.core_offset, &own), patch(9));
     // Under the open top.
-    assert_eq!(map::quad_patch(&g, up(34.0, 4.0), 2.0, o.core_offset), patch(1));
+    assert_eq!(map::quad_patch(&g, up(34.0, 4.0), 2.0, o.core_offset, &own), patch(1));
+}
+
+/// A riser where the core changes level (stepped-block, #1175): the finer core reaches nearer
+/// the bottom than the coarser one beside it, so a quad facing −x stands 0.12 above the bottom.
+/// The cell just outside it is a coarse one, kept out of the core at a third of its 1.05: the
+/// quad maps to the bottom it stands on. Measured at its own fine cell (0.35), the first step
+/// misses the bottom and the column runs on to the face across the part.
+#[test]
+fn a_riser_between_core_levels_takes_the_face_it_stands_on() {
+    let s = crate::octree::geom::tests::box_surface([0.0; 3], [10.0; 3]);
+    let o = OctreeOptions::default();
+    let g = Geometry::new(&s, o.sharp_angle, o.blade_angle).unwrap();
+    let patch_at = |p: [f64; 3]| g.nearest(p, |_| true).map(|x| g.tri_patch[x.0 as usize]).unwrap();
+    let (bottom, far_side) = (patch_at([5.0, 5.0, 0.0]), patch_at([0.0, 5.0, 5.0]));
+    let riser = [[5.0, 4.0, 0.12], [5.0, 4.0, 0.47], [5.0, 5.0, 0.47], [5.0, 5.0, 0.12]];
+    let n = crate::vec3::cross(crate::vec3::sub(riser[2], riser[0]), crate::vec3::sub(riser[3], riser[1]));
+    assert!(n[0] < 0.0, "the quad faces −x");
+    assert_eq!(map::quad_patch(&g, riser, 0.35, o.core_offset, &|_| 1.05), bottom);
+    assert_eq!(map::quad_patch(&g, riser, 0.35, o.core_offset, &|_| 0.35), far_side);
 }
 
 /// The ramp on a plate meshes with all ten faces, every element proven valid (the corner where the slope's foot meets the ramp's side and the plate).
