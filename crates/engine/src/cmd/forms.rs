@@ -411,6 +411,30 @@ const TEMPERATURE_DEPENDENT: Field = group(
 )
 .help("Properties that follow the temperature, linear between rows of rising temperature. Heat transfer follows the conductivity, specific heat and density, a fluid step with heat the viscosity; the other solvers use the constants.");
 
+const STRAIN_LIFE: Field = group(
+    "strain_life",
+    "Strain life (ε-N)",
+    &[
+        above_zero("young", "Modulus E", D::Stress)
+            .help("Young's modulus the curve was fitted with. It is the curve's own: the elastic constants do not set it.")
+            .req(),
+        above_zero("strength_coefficient", "Fatigue strength coefficient σf′", D::Stress)
+            .help("σf′ of the elastic part (σf′/E) (2N)^b: a stress amplitude at one reversal.")
+            .req(),
+        between("strength_exponent", "Fatigue strength exponent b", D::None, -1.0, 0.0).help("b of the elastic part, between -1 and 0.").req(),
+        above_zero("ductility_coefficient", "Fatigue ductility coefficient εf′", D::None)
+            .help("εf′ of the plastic part εf′ (2N)^c: a plastic strain amplitude at one reversal, as a plain ratio (0.4, not 40).")
+            .req(),
+        between("ductility_exponent", "Fatigue ductility exponent c", D::None, -1.0, 0.0).help("c of the plastic part, between -1 and 0.").req(),
+        vector("calibrated_cycles", "Calibrated lives", D::None, &["from", "to"])
+            .help("The shortest and longest life of the tests behind the curve, in cycles (not reversals). A life outside it is flagged as an extrapolation.")
+            .hint("not stated"),
+        text("source", "Data source").help("Where the data comes from: a report, a standard, a test series.").hint("not stated"),
+    ],
+)
+.help("Coffin–Manson–Basquin strain-life data from fully reversed, strain-controlled tests, in strain amplitude against reversals 2N. Read by model.material.initiation_life. Your own data: FieldCraft ships none.")
+.hint("fatigue life at a local strain only");
+
 /// What a material's optional groups are called in its form.
 const BEHAVIOUR: &str = "behaviour";
 
@@ -430,6 +454,7 @@ pub const MATERIAL: &[Field] = &[
     PHASE_CHANGE.adds(BEHAVIOUR),
     FATIGUE.adds(BEHAVIOUR),
     TEMPERATURE_DEPENDENT.adds(BEHAVIOUR),
+    STRAIN_LIFE.adds(BEHAVIOUR),
     variants(
         "fluid",
         "Fluid",
@@ -505,6 +530,19 @@ pub const MATERIAL_SPECIFIC_VOLUME: &[Field] = &[
 
 pub const MATERIAL_PHASE_CHANGE: &[Field] = &[reference("name", "Material", C::Material).help("The material to change.").req(), PHASE_CHANGE.req()];
 pub const MATERIAL_FATIGUE: &[Field] = &[reference("name", "Material", C::Material).help("The material to change.").req(), FATIGUE.req()];
+pub const MATERIAL_STRAIN_LIFE: &[Field] = &[reference("name", "Material", C::Material).help("The material to change.").req(), STRAIN_LIFE.req()];
+pub const MATERIAL_INITIATION_LIFE: &[Field] = &[
+    reference("name", "Material", C::Material).help("The material, with strain-life data.").req(),
+    above_zero("strain", "Total strain", D::Of(Quantity::Dimensionless))
+        .help("The local total strain, elastic plus plastic, measured or from an elastic-plastic analysis: not an elastic stress divided by E. Type 0.6 % or 6000 µε to give it in another unit than a plain ratio.")
+        .req(),
+    choice("convention", "The strain is", &[("amplitude", "An amplitude (half the range)"), ("range", "A range (largest less smallest)")])
+        .help("Never assumed: the two differ by a factor of two in strain, and by far more in life.")
+        .req(),
+    num("mean_strain", "Mean strain", D::Of(Quantity::Dimensionless))
+        .help("The middle of the strain cycle. Only a fully reversed cycle (0) is supported.")
+        .def("0"),
+];
 
 const LOAD_FACTOR: Field = num("", "Load factor", D::None).help("A multiple of the step's load.");
 const COUNTING: &[(&str, &str)] = &[("repeated", "Repeated block"), ("once", "Once")];
@@ -5129,7 +5167,8 @@ mod tests {
                 if f.help.trim().is_empty() {
                     missing.push(format!("{id}: {} ({}) has no help", f.label, f.key));
                 }
-                if f.dim().is_some_and(|d| d != D::None) {
+                // A ratio has no unit to show, though it may be typed with one (0.6 %).
+                if f.dim().is_some_and(|d| d != D::None && d != D::Of(Quantity::Dimensionless)) {
                     for preset in Preset::ALL {
                         // Angles are radians: a unit of their own, not a ratio's.
                         if f.unit_label(&DisplaySystem::new(preset)).is_none_or(|u| u.is_empty()) {

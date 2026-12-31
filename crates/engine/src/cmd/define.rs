@@ -188,7 +188,7 @@ definition_commands!(
     Material,
     "material",
     "Material",
-    r#"{"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3} | {"type": "engineering_constants", "young": [E1, E2, E3], "poisson": [ν12, ν13, ν23], "shear": [G12, G13, G23]}, "density": 7.85e-9, "fluid": {"type": "newtonian", "viscosity": 1.0e-9} (dynamic viscosity) | {"type": "power_law", "consistency": K, "index": n, "reference_shear_rate"?: 1 (default 1/s)} (η = K (γ̇/γ̇_ref)^(n−1): K is the viscosity at the reference rate) | {"type": "carreau_yasuda", "zero_shear_viscosity": η₀, "infinite_shear_viscosity"?: η∞ (default 0, at most η₀), "time_constant": λ, "a"?: 2, "index": n} (η = η∞ + (η₀ − η∞) (1 + (λγ̇)^a)^((n−1)/a)) | {"type": "cross", "zero_shear_viscosity": η₀, "time_constant": λ, "index": n (0 < n < 1)} (η = η₀ / (1 + (λγ̇)^(1−n))) | {"type": "cross_wlf", "d1", "d2" (temperature), "a1", "a2" (temperature difference), "critical_stress": τ*, "index": n (0 < n < 1)} (η = η₀ / (1 + (η₀ γ̇/τ*)^(1−n)), η₀ = D1 exp(−A1 (T − D2) / (A2 + T − D2)); needs heat in the fluid domain) (γ̇ the local shear rate; n from 0 to 5; a fluid needs a density), "plastic": {…} (see model.material.plasticity), "damage": {…}, "erosion": {…} (see model.material.damage), "hyperelastic": {"type": "neo_hookean"} | {"type": "mooney_rivlin", "c01": 0.1} (C10 = μ/2 − C01) | {"type": "yeoh", "c20": -0.01, "c30": 0.001} (C10 = μ/2) (large strain in nonlinear steps, from the isotropic constants: μ = E/(2(1 + ν)), κ = E/(3(1 − 2ν)); without it an elastic material is St Venant–Kirchhoff there), "thermal": {"conductivity": 0.05 | [kx, ky, kz], "specific_heat": 4.6e8, "expansion": 1.2e-5 | [αx, αy, αz], "reference_temperature": 20 (zero thermal strain; default 0 °C)} (heat transfer and thermal strain; each key optional), "electromagnetic": {"permittivity": 1, "permeability": 1} (relative εᵣ and μᵣ, for cavity steps; each defaults to 1), "pvt": {…} (see model.material.pvt), "phase_change": {…} (see model.material.phase_change), "fatigue": {…} (stress-life data, see model.material.fatigue), "temperature_dependent": {"conductivity": [[20, 0.05], [200, 0.045]], "specific_heat": [[T, c], …], "density": [[T, ρ], …], "viscosity": [[T, μ], …]} (each optional, 2 to 256 rows of rising temperature, linear between them; each needs its constant, which the solvers that do not follow the table use)} — numbers in the display units (model.units), or with their unit ("210 GPa")"#,
+    r#"{"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3} | {"type": "engineering_constants", "young": [E1, E2, E3], "poisson": [ν12, ν13, ν23], "shear": [G12, G13, G23]}, "density": 7.85e-9, "fluid": {"type": "newtonian", "viscosity": 1.0e-9} (dynamic viscosity) | {"type": "power_law", "consistency": K, "index": n, "reference_shear_rate"?: 1 (default 1/s)} (η = K (γ̇/γ̇_ref)^(n−1): K is the viscosity at the reference rate) | {"type": "carreau_yasuda", "zero_shear_viscosity": η₀, "infinite_shear_viscosity"?: η∞ (default 0, at most η₀), "time_constant": λ, "a"?: 2, "index": n} (η = η∞ + (η₀ − η∞) (1 + (λγ̇)^a)^((n−1)/a)) | {"type": "cross", "zero_shear_viscosity": η₀, "time_constant": λ, "index": n (0 < n < 1)} (η = η₀ / (1 + (λγ̇)^(1−n))) | {"type": "cross_wlf", "d1", "d2" (temperature), "a1", "a2" (temperature difference), "critical_stress": τ*, "index": n (0 < n < 1)} (η = η₀ / (1 + (η₀ γ̇/τ*)^(1−n)), η₀ = D1 exp(−A1 (T − D2) / (A2 + T − D2)); needs heat in the fluid domain) (γ̇ the local shear rate; n from 0 to 5; a fluid needs a density), "plastic": {…} (see model.material.plasticity), "damage": {…}, "erosion": {…} (see model.material.damage), "hyperelastic": {"type": "neo_hookean"} | {"type": "mooney_rivlin", "c01": 0.1} (C10 = μ/2 − C01) | {"type": "yeoh", "c20": -0.01, "c30": 0.001} (C10 = μ/2) (large strain in nonlinear steps, from the isotropic constants: μ = E/(2(1 + ν)), κ = E/(3(1 − 2ν)); without it an elastic material is St Venant–Kirchhoff there), "thermal": {"conductivity": 0.05 | [kx, ky, kz], "specific_heat": 4.6e8, "expansion": 1.2e-5 | [αx, αy, αz], "reference_temperature": 20 (zero thermal strain; default 0 °C)} (heat transfer and thermal strain; each key optional), "electromagnetic": {"permittivity": 1, "permeability": 1} (relative εᵣ and μᵣ, for cavity steps; each defaults to 1), "pvt": {…} (see model.material.pvt), "phase_change": {…} (see model.material.phase_change), "fatigue": {…} (stress-life data, see model.material.fatigue), "strain_life": {…} (strain-life data, see model.material.strain_life), "temperature_dependent": {"conductivity": [[20, 0.05], [200, 0.045]], "specific_heat": [[T, c], …], "density": [[T, ρ], …], "viscosity": [[T, μ], …]} (each optional, 2 to 256 rows of rising temperature, linear between them; each needs its constant, which the solvers that do not follow the table use)} — numbers in the display units (model.units), or with their unit ("210 GPa")"#,
     super::forms::MATERIAL,
     super::forms::MATERIAL_DELETE,
     add_material,
@@ -250,6 +250,84 @@ pub const MATERIAL_FATIGUE: CommandSpec = CommandSpec {
         })
     },
 };
+
+pub const MATERIAL_STRAIN_LIFE: CommandSpec = CommandSpec {
+    id: "model.material.strain_life",
+    label: "Strain-Life Data",
+    params: r#"{"name": "Steel", "strain_life": {"young": E, "strength_coefficient": σf′, "strength_exponent": b, "ductility_coefficient": εf′, "ductility_exponent": c, "calibrated_cycles"?: [1e2, 1e6], "source"?: "where the data comes from"} | null} — the strain-life (ε-N) data of a material (null removes it): the Coffin–Manson–Basquin curve ε_a = (σf′/E) (2N)^b + εf′ (2N)^c of fully reversed, uniaxial, strain-controlled tests, in total strain amplitude (half the range) against reversals 2N, N in cycles; -1 < b < 0 and -1 < c < 0. E is the curve's own modulus, not the elastic constants'; εf′ is a plain ratio; `calibrated_cycles` are the shortest and longest life tested, in cycles. Read only by model.material.initiation_life, so results stay current. The data is the user's: FieldCraft ships none. Stresses in the display units"#,
+    form: Some(super::forms::MATERIAL_STRAIN_LIFE),
+    kind: CommandKind::Model,
+    requires: &[Requirement::Material],
+    run: |s: &mut Session, p: &Value| {
+        change_material(s, p, |m, p| {
+            m.strain_life = req(p, "strain_life")?;
+            Ok(())
+        })
+    },
+};
+
+pub const MATERIAL_INITIATION_LIFE: CommandSpec = CommandSpec {
+    id: "model.material.initiation_life",
+    label: "Initiation Life",
+    params: r#"{"name": "Steel", "strain": 0.006 | "0.6 %" | "6000 µε", "convention": "amplitude" | "range", "mean_strain"?: 0} — the cycles to crack initiation at a local, uniaxial, fully reversed total strain, by the material's strain-life data (model.material.strain_life). `strain` is elastic plus plastic, measured or from an elastic-plastic analysis: it is not an elastic stress divided by E, which misses the plastic part where a notch yields. `convention` says whether it is an amplitude or a range (twice the amplitude) and is never assumed. Replies `cycles` and `reversals` (two in a cycle), the strain amplitude and range, its `elastic_amplitude` and `plastic_amplitude`, the curve's `calibrated_cycles` and `source`, whether the life is `extrapolated` beyond them (null when the data states no interval) and `warnings`; the life is never clamped. Refused: a mean strain other than 0 (no mean correction is supported yet), and a strain the curve gives no life for. A query: not journalled"#,
+    form: Some(super::forms::MATERIAL_INITIATION_LIFE),
+    kind: CommandKind::Session,
+    requires: &[Requirement::Material],
+    run: initiation_life,
+};
+
+fn initiation_life(s: &mut Session, p: &Value) -> Result<Value> {
+    let n = name(p)?;
+    let strain: f64 = req(p, "strain")?;
+    let convention: String = req(p, "convention")?;
+    let amplitude = match convention.as_str() {
+        "amplitude" => strain,
+        "range" => 0.5 * strain,
+        other => {
+            return Err(EngineError::Params(format!(
+                "`convention` must be \"amplitude\" or \"range\", got `{}`",
+                other.chars().take(40).collect::<String>()
+            )));
+        }
+    };
+    let mean: f64 = opt(p, "mean_strain")?.unwrap_or(0.0);
+    if mean != 0.0 {
+        return Err(EngineError::Params(format!(
+            "not supported yet: a mean strain of {mean}; the strain-life data is for fully reversed cycles (`mean_strain` 0)"
+        )));
+    }
+    let curve = material(s, n)?
+        .strain_life
+        .as_ref()
+        .ok_or_else(|| EngineError::Params(format!("material `{n}` has no strain-life data: give it a curve with model.material.strain_life")))?;
+    let life = fieldcraft_fem::strain_life::initiation(curve, amplitude).map_err(|e| EngineError::Params(format!("material `{n}`: {e}")))?;
+    let mut warnings = Vec::new();
+    match (life.extrapolated, curve.calibrated_cycles) {
+        (Some(true), Some([shortest, longest])) => warnings.push(format!(
+            "the life of {:.4e} cycles is outside the {shortest:e} to {longest:e} cycles the curve was calibrated over: it is an extrapolation",
+            life.cycles
+        )),
+        (None, _) => warnings.push("the strain-life data states no calibrated interval, so an extrapolation cannot be told".to_string()),
+        _ => {}
+    }
+    let range = 2.0 * amplitude;
+    if !range.is_finite() {
+        return Err(EngineError::Params(format!("the strain range of an amplitude of {amplitude:e} overflows")));
+    }
+    Ok(json!({
+        "name": n,
+        "strain_amplitude": amplitude,
+        "strain_range": range,
+        "cycles": life.cycles,
+        "reversals": 2.0 * life.cycles,
+        "elastic_amplitude": life.elastic,
+        "plastic_amplitude": life.plastic,
+        "calibrated_cycles": curve.calibrated_cycles,
+        "extrapolated": life.extrapolated,
+        "source": curve.source,
+        "warnings": warnings,
+    }))
+}
 
 pub const MATERIAL_PLASTICITY: CommandSpec = CommandSpec {
     id: "model.material.plasticity",
@@ -1726,6 +1804,125 @@ pub(crate) mod tests {
                "melt": {"b1": 1.23e9, "b2": 9.0e5, "b3": 80, "b4": 4.5e-3},
                "solid": {"b1": "1.14e-3 m³/kg", "b2": 4.0e5, "b3": "150 MPa", "b4": 3.5e-3},
                "b5": 126.85, "b6": 0.25, "b7": 5.0e7, "b8": 0.1, "b9": 0.04})
+    }
+
+    /// Synthetic constants in round numbers (not a real material's): E = 200 GPa, σf′ = 1000 MPa,
+    /// b = −0.1, εf′ = 0.4, c = −0.5. At 10 000 reversals the amplitude is 0.00599053585.
+    fn strain_life(calibrated: serde_json::Value) -> serde_json::Value {
+        json!({"young": 200000, "strength_coefficient": 1000, "strength_exponent": -0.1, "ductility_coefficient": 0.4,
+               "ductility_exponent": -0.5, "calibrated_cycles": calibrated, "source": "synthetic"})
+    }
+
+    fn strain_life_session(calibrated: serde_json::Value) -> Session {
+        let mut s = Session::default();
+        s.execute("model.units", &json!({"system": "mm-t-s-N-MPa"})).unwrap();
+        // The elastic modulus is not the curve's: the life must not read it.
+        s.execute("model.material.create", &json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 70000, "poisson": 0.3}})).unwrap();
+        s.execute("model.material.strain_life", &json!({"name": "Steel", "strain_life": strain_life(calibrated)})).unwrap();
+        s
+    }
+
+    #[test]
+    fn a_local_strain_gives_its_cycles_to_initiation_in_every_convention_and_unit() {
+        let mut s = strain_life_session(json!([1e2, 1e6]));
+        let stored = s.model.material("Steel").and_then(|m| m.strain_life.clone()).unwrap();
+        assert_eq!((stored.young, stored.strength_coefficient, stored.ductility_coefficient), (2e11, 1e9, 0.4));
+        let close = |v: &serde_json::Value, b: f64| (v.as_f64().unwrap() - b).abs() <= 1e-8 * b;
+        let journal = s.journal.len();
+        for (strain, convention) in [
+            (json!(0.00599053585), "amplitude"),
+            (json!(0.0119810717), "range"),
+            (json!("0.599053585 %"), "amplitude"),
+            (json!("5990.53585 µε"), "amplitude"),
+            (json!("11981.0717 µε"), "range"),
+        ] {
+            let r = s.execute("model.material.initiation_life", &json!({"name": "Steel", "strain": strain, "convention": convention})).unwrap();
+            assert!(close(&r["cycles"], 5000.0) && close(&r["reversals"], 10000.0), "{strain} {convention}: {r}");
+            assert!(close(&r["strain_amplitude"], 0.00599053585) && close(&r["strain_range"], 0.0119810717), "{r}");
+            assert!(close(&r["elastic_amplitude"], 0.001990535853) && close(&r["plastic_amplitude"], 0.004), "{r}");
+            assert_eq!((&r["extrapolated"], &r["source"], &r["warnings"]), (&json!(false), &json!("synthetic"), &json!([])), "{r}");
+        }
+        assert_eq!(s.journal.len(), journal, "a query is not journalled");
+        // The same data typed with its units in another system.
+        s.execute("model.units", &json!({"system": "m-kg-s-N-Pa"})).unwrap();
+        let mut typed = strain_life(json!(null));
+        typed["young"] = json!("200 GPa");
+        typed["strength_coefficient"] = json!(1e9);
+        s.execute("model.material.strain_life", &json!({"name": "Steel", "strain_life": typed})).unwrap();
+        let r = s.execute("model.material.initiation_life", &json!({"name": "Steel", "strain": 0.00599053585, "convention": "amplitude"})).unwrap();
+        assert!(close(&r["cycles"], 5000.0), "{r}");
+        assert!(r["extrapolated"].is_null() && r["warnings"][0].as_str().unwrap().contains("no calibrated interval"), "{r}");
+    }
+
+    #[test]
+    fn a_life_outside_the_calibrated_interval_is_flagged_and_not_clamped() {
+        let mut s = strain_life_session(json!([6000, 20000]));
+        let r = s.execute("model.material.initiation_life", &json!({"name": "Steel", "strain": 0.00599053585, "convention": "amplitude"})).unwrap();
+        assert!((r["cycles"].as_f64().unwrap() - 5000.0).abs() < 1e-4, "{r}");
+        assert_eq!((&r["extrapolated"], &r["calibrated_cycles"]), (&json!(true), &json!([6000.0, 20000.0])), "{r}");
+        assert!(r["warnings"][0].as_str().unwrap().contains("extrapolation"), "{r}");
+    }
+
+    #[test]
+    fn hostile_strain_life_input_is_refused_and_changes_nothing() {
+        let mut s = strain_life_session(json!([1e2, 1e6]));
+        s.execute("model.material.create", &json!({"name": "Bare", "elastic": {"type": "isotropic", "young": 70000, "poisson": 0.3}})).unwrap();
+        let (journal, before) = (s.journal.len(), s.model.clone());
+        for (key, bad) in [
+            ("young", json!(0)),
+            ("young", json!(-1)),
+            ("young", json!(null)),
+            ("young", json!("200 mm")),
+            ("strength_coefficient", json!(0)),
+            ("strength_exponent", json!(0)),
+            ("strength_exponent", json!(0.1)),
+            ("ductility_coefficient", json!("nan")),
+            ("ductility_exponent", json!(-1)),
+            ("calibrated_cycles", json!([1e6, 1e2])),
+            ("calibrated_cycles", json!([1e2])),
+            ("source", json!("x".repeat(2000))),
+            ("endurance_limit", json!(100)),
+        ] {
+            let mut data = strain_life(json!([1e2, 1e6]));
+            data[key] = bad.clone();
+            assert!(s.execute("model.material.strain_life", &json!({"name": "Steel", "strain_life": data})).is_err(), "{key}: {bad}");
+        }
+        // Both exponents zero: every life has the same strain, so none can be found from it.
+        let mut flat = strain_life(json!(null));
+        flat["strength_exponent"] = json!(0);
+        flat["ductility_exponent"] = json!(0);
+        assert!(s.execute("model.material.strain_life", &json!({"name": "Steel", "strain_life": flat})).is_err());
+        for (bad, says) in [
+            (json!({"name": "Steel", "strain": 0.006}), "convention"),
+            (json!({"name": "Steel", "strain": 0.006, "convention": "peak"}), "convention"),
+            (json!({"name": "Steel", "strain": 0, "convention": "amplitude"}), "strain"),
+            (json!({"name": "Steel", "strain": -0.006, "convention": "amplitude"}), "strain"),
+            (json!({"name": "Steel", "strain": "300 MPa", "convention": "amplitude"}), "strain"),
+            (json!({"name": "Steel", "strain": 0.9, "convention": "amplitude"}), "one reversal"),
+            (json!({"name": "Steel", "strain": 1e-12, "convention": "amplitude"}), "beyond"),
+            (json!({"name": "Steel", "strain": 0.006, "convention": "amplitude", "mean_strain": 0.001}), "mean strain"),
+            (json!({"name": "Bare", "strain": 0.006, "convention": "amplitude"}), "model.material.strain_life"),
+            (json!({"name": "Nope", "strain": 0.006, "convention": "amplitude"}), "Nope"),
+        ] {
+            let e = s.execute("model.material.initiation_life", &bad).unwrap_err().to_string();
+            assert!(e.contains(says), "{bad}: {e}");
+        }
+        assert_eq!((s.journal.len(), &s.model), (journal, &before));
+        s.execute("model.material.strain_life", &json!({"name": "Steel", "strain_life": null})).unwrap();
+        assert!(s.model.material("Steel").unwrap().strain_life.is_none());
+    }
+
+    #[test]
+    fn strain_life_data_survives_save_and_open() {
+        let mut s = strain_life_session(json!([1e2, 1e6]));
+        let dir = std::env::temp_dir().join(format!("fieldcraft-strain-life-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("steel.fieldcraft");
+        s.execute("file.save_as", &json!({"path": path})).unwrap();
+        let mut t = Session::default();
+        t.execute("file.open", &json!({"path": path})).unwrap();
+        assert_eq!(t.model.material("Steel"), s.model.material("Steel"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

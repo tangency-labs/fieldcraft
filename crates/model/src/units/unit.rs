@@ -150,6 +150,8 @@ const ATOMS: &[Atom] = &[
     // Revolutions per minute: an angular velocity.
     angle(&["rpm"], FREQUENCY, std::f64::consts::TAU / 60.0),
     ten(&["%"], ONE, -2),
+    // Microstrain, with either micro sign.
+    ten(&["µε", "με", "ustrain"], ONE, -6),
 ];
 
 /// Longest accepted unit or quantity text; longer input is refused unparsed.

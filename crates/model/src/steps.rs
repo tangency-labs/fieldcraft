@@ -2109,8 +2109,10 @@ impl Model {
             elements: &self.elements,
             classification: &self.classification,
             sets: own.sets,
-            materials: if self.materials.values().any(|m| m.fatigue.is_some()) {
-                std::borrow::Cow::Owned(self.materials.iter().map(|(n, m)| (n.clone(), crate::Material { fatigue: None, ..m.clone() })).collect())
+            materials: if self.materials.values().any(|m| m.fatigue.is_some() || m.strain_life.is_some()) {
+                std::borrow::Cow::Owned(
+                    self.materials.iter().map(|(n, m)| (n.clone(), crate::Material { fatigue: None, strain_life: None, ..m.clone() })).collect(),
+                )
             } else {
                 std::borrow::Cow::Borrowed(&self.materials)
             },

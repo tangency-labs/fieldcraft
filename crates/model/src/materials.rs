@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::curves::TemperatureDependent;
 use crate::pvt::Pvt;
+use crate::strain_life::StrainLife;
 use crate::{Error, Model, Result, context, finite, insert_new, nonnegative, not_in_use, positive, remove_existing, replace_existing};
 
 /// Names of the engineering constants' shear moduli, in order.
@@ -838,6 +839,10 @@ pub struct Material {
     /// so it is left out of what a step's result depends on: [`Model::step_inputs`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fatigue: Option<Fatigue>,
+    /// Strain-life fatigue data, read only by `model.material.initiation_life` (no solver reads
+    /// it, so it is left out of [`Model::step_inputs`] as `fatigue` is).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strain_life: Option<StrainLife>,
 }
 
 impl Material {
@@ -928,6 +933,12 @@ impl Material {
         if let Some(f) = &self.fatigue {
             f.validate().map_err(|e| match e {
                 Error::Invalid(m) => Error::Invalid(format!("fatigue: {m}")),
+                e => e,
+            })?;
+        }
+        if let Some(c) = &self.strain_life {
+            c.validate().map_err(|e| match e {
+                Error::Invalid(m) => Error::Invalid(format!("strain_life: {m}")),
                 e => e,
             })?;
         }

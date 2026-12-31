@@ -69,6 +69,10 @@ fn hand_values() {
     // 90 deg = π/2 rad; 5 % = 0.05.
     assert!(close(si(Q::Angle, "90 deg"), std::f64::consts::FRAC_PI_2));
     assert!(close(si(Q::Dimensionless, "5 %"), 0.05));
+    // Microstrain, with the micro sign U+00B5, the Greek mu U+03BC and in ASCII.
+    for text in ["2500 \u{b5}ε", "2500 \u{3bc}ε", "2500 ustrain"] {
+        assert!(close(si(Q::Dimensionless, text), 0.0025), "{text}");
+    }
 }
 
 #[test]
