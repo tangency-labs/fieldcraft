@@ -373,6 +373,7 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
             "results.sparameters" => crate::sparameters::show(ui, t, &reply.value, app.session.units()),
             "model.fluid_region.check" => fluid_check(ui, t, &reply.value),
             "geometry.defeature.propose" => defeature_list(ui, t, &reply.value, app.session.units(), &mut acts),
+            "geometry.check" => check_findings(ui, t, &reply.value, app.session.units(), &mut acts),
             "geometry.features" => {
                 let hovered = feature_graph(ui, t, &reply.value, &app.features_open, &mut acts);
                 app.set_feature_hover(hovered);
@@ -613,6 +614,64 @@ fn defeature_list(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: &DisplaySyste
         }
     });
     more_than(ui, t, candidates.len(), MAX_ENTITIES);
+}
+
+/// Check Geometry's findings: what each is in words (a button that picks its edge or face in the
+/// viewport, its persistent name on hover) and its size (the limit it fell below on hover), worst
+/// first as the check lists them. The generic table squeezed eight raw columns into the panel (#2008).
+fn check_findings(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: &DisplaySystem, acts: &mut Vec<Act>) {
+    use fieldcraft_model::units::Quantity as Q;
+    let findings = v["findings"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if findings.is_empty() {
+        return;
+    }
+    // Two columns fit the side panel; the limit a finding fell below is on its size's hover.
+    let columns = [kit::Column::new("Finding", 1.3).flex(), kit::Column::new("Size", 1.0).flex()];
+    kit::table_custom(ui, "fc_check_findings", &columns, "", |ui, table| {
+        table.headers(ui, |_, _| false);
+        for (i, f) in findings.iter().take(MAX_ENTITIES).enumerate() {
+            let kind = f["kind"].as_str().unwrap_or_default();
+            let body = f["body"].as_str().unwrap_or_default();
+            let faces: Vec<&str> = f["faces"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let (label, quantity) = match kind {
+                "short_edge" => ("Short edge", Q::Length),
+                "small_face" => ("Small face", Q::Area),
+                "sliver_face" => ("Sliver face", Q::Length),
+                "near_faces" => ("Faces nearly touching", Q::Length),
+                other => (other, Q::Length),
+            };
+            // What a click picks: the edge of a short edge, else the (first) face.
+            let entity = match (kind, f["edge"].as_str(), faces.first()) {
+                ("short_edge", Some(edge), _) => Some(fieldcraft_model::Entity::Edge(edge.to_string())),
+                (_, _, Some(face)) => Some(fieldcraft_model::Entity::Face(face.to_string())),
+                _ => None,
+            };
+            let named = match (f["edge"].as_str(), f["other_body"].as_str()) {
+                (Some(edge), _) => format!("edge {edge} of {body}"),
+                (None, Some(other)) => format!("{} of {body} and {} of {other}", faces.first().unwrap_or(&""), faces.get(1).unwrap_or(&"")),
+                (None, None) => format!("face {} of {body}", faces.first().unwrap_or(&"")),
+            };
+            let measure = |x: &Value| {
+                x.as_f64().map(|x| format!("{} {}", crate::describe::quantity(sig3(x)), geometry_unit(units, quantity))).unwrap_or_default()
+            };
+            table.row(ui, &format!("finding{i}"), false, |row| {
+                row.cell(|ui| match entity.clone() {
+                    Some(entity) => {
+                        if kit::text_button(ui, label, true).backing_on_hover_text(format!("Pick {named} in the viewport")).clicked() {
+                            acts.push(Act::Pick(fieldcraft_model::GeometryRef { body: body.to_string(), entity }));
+                        }
+                    }
+                    None => {
+                        kit::text(ui, label, kit::Text::Cell);
+                    }
+                });
+                row.cell(|ui| {
+                    kit::text(ui, &measure(&f["value"]), kit::Text::Cell).on_hover_text(format!("below the limit of {}", measure(&f["limit"])));
+                });
+            });
+        }
+    });
+    more_than(ui, t, findings.len(), MAX_ENTITIES);
 }
 
 /// The faces of `body` named `faces`, as selection items.
@@ -1722,6 +1781,28 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// #2008: Check Geometry's reply draws as its own list (each finding in words with its size),
+    /// not the generic table, and the window around it still draws.
+    #[test]
+    fn check_geometry_lists_its_findings_in_words() {
+        let recipe = r#"{"commands": [
+            {"command": "solid.box", "params": {"length": 40, "width": 20, "height": 10, "body_name": "Base"}},
+            {"command": "solid.box", "params": {"length": 20, "width": 20, "height": 10.4, "operation": "join", "targets": ["Base"]}}
+        ]}"#;
+        let dir = std::env::temp_dir().join(format!("fieldcraft-ui-check-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("step.solidcraft");
+        std::fs::write(&path, fieldcraft_geometry::script_design(recipe).unwrap()).unwrap();
+        let mut app = crate::ModelApp::new(fieldcraft_engine::Session::default());
+        app.run("geometry.open", json!({"path": path.to_str().unwrap()})).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let r = app.run("geometry.check", json!({"size": 5})).unwrap();
+        assert_eq!(r["summary"], "2 short edges, 1 sliver face against size 5 mm", "{r}");
+        assert_eq!(app.reply.as_ref().map(|r| r.command.as_str()), Some("geometry.check"));
+        let image = app.capture(crate::capture::CaptureSize { width: 1200.0, height: 800.0, scale: 1.0 }).unwrap();
+        assert_eq!(image.resolution(), [1200, 800]);
+    }
 
     /// A check's rows list the errors first, each with its tone, and a dimensional value in the reply's unit.
     /// The forces toast says from when the average runs and on how many walls, in the reply's time unit.

@@ -599,7 +599,10 @@ fn check(s: &mut Session, p: &Value) -> Result<Value> {
             .iter()
             .filter_map(|k| {
                 let n = findings.iter().filter(|f| f.kind == *k).count();
-                (n > 0).then(|| format!("{n} {}", k.name().replace('_', " ")))
+                // One short edge, two short edges; near faces are always a pair.
+                let words = k.name().replace('_', " ");
+                let words = if n == 1 || *k == Kind::NearFaces { words } else { format!("{words}s") };
+                (n > 0).then(|| format!("{n} {words}"))
             })
             .collect();
         format!("{} against size {shown}", parts.join(", "))
@@ -955,6 +958,7 @@ END-ISO-10303-21;
         assert_eq!(r["counts"]["sliver_face"], 1, "{r}");
         assert_eq!(r["counts"]["small_face"], 0, "{r}");
         assert_eq!(r["counts"]["near_faces"], 0, "{r}");
+        assert_eq!(r["summary"], "2 short edges, 1 sliver face against size 5 mm", "{r}");
         let names: Vec<String> = s.execute("geometry.bodies", &json!({})).unwrap()[0]["faces"]
             .as_array()
             .unwrap()
