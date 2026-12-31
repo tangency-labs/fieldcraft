@@ -473,6 +473,7 @@ mod tests {
             component: component.into(),
             parent: parent.map(str::to_string),
             transform: PartInstance::IDENTITY_TRANSFORM,
+            initial_transform: None,
             bodies: bodies.iter().map(|b| b.to_string()).collect(),
             visible: true,
             suppressed: false,

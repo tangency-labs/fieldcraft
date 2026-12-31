@@ -376,6 +376,11 @@ impl Form<'_> {
                     self.touch(&join(prefix, m.key));
                 }
             }
+            for &key in picked.clears {
+                if obj.remove(key).is_some() {
+                    self.touch(&join(prefix, key));
+                }
+            }
             if matches!(picked.kind, Kind::Bool) {
                 obj.insert(picked.key.into(), json!(true));
             }
@@ -3406,6 +3411,16 @@ pub(crate) mod tests {
         let (after, texts) = drive(set, json!({"name": "S", "component": "Bolt"}), &["Instance"]);
         assert_eq!(after, json!({"name": "S"}));
         assert!(count(&texts, "Instance") == 2 && count(&texts, "Component") == 1, "{texts:?}");
+
+        let mv = form("assembly.instance.move");
+        let (after, _) = drive(
+            mv,
+            json!({"instance": "A:1", "translate": [1, 0, 0], "origin": [0, 0, 0], "axis": [0, 0, 1], "angle": 90, "from": "initial"}),
+            &["Translate", "Reset to initial"],
+        );
+        assert_eq!(after, json!({"instance": "A:1", "reset": true}));
+        let (after, _) = drive(mv, json!({"instance": "A:1", "angle": 45, "from": "initial"}), &["Translate", "Transform matrix"]);
+        assert_eq!(after, json!({"instance": "A:1"}));
 
         let extrude = form("mesh.hex.extrude");
         let (_, texts) = drive(extrude, json!({}), &[]);

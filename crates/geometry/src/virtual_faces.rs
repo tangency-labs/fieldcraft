@@ -626,7 +626,7 @@ mod tests {
         let d = plate();
         let body = d.bodies[0].name.clone();
         let hole = halves(&d);
-        let cut = crate::partition::Cut { name: "Mid".into(), point: [0.0, 0.0, 5.0], normal: [0.0, 0.0, 1.0], bodies: Vec::new() };
+        let cut = crate::partition::Cut { name: "Mid".into(), point: [0.0, 0.0, 5.0], normal: [0.0, 0.0, 1.0], bodies: Vec::new(), optional: false };
         let absorb = Merge { name: "A".into(), body: body.clone(), faces: hole.clone(), into: Some(hole[1].clone()) };
         let d = d.partitioned(&[cut]).unwrap().merged(&[absorb]).unwrap();
         assert!(d.errors.is_empty(), "{:?}", d.errors);
@@ -640,7 +640,7 @@ mod tests {
         assert_eq!(opened.merged_faces().len(), 1);
         // A merge whose faces touch in no cell is listed.
         let names: Vec<String> = plate().bodies[0].faces().iter().map(|f| f.name.clone()).collect();
-        let cut = crate::partition::Cut { name: "Mid".into(), point: [0.0, 0.0, 5.0], normal: [0.0, 0.0, 1.0], bodies: Vec::new() };
+        let cut = crate::partition::Cut { name: "Mid".into(), point: [0.0, 0.0, 5.0], normal: [0.0, 0.0, 1.0], bodies: Vec::new(), optional: false };
         let s = plate().bodies[0].face_surfaces().unwrap();
         let caps: Vec<String> = names
             .iter()

@@ -468,17 +468,110 @@ fn datum_delete(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(cleared.report_if_any(s, reply))
 }
 
-/// The model's partitions as cuts of the geometry.
-fn cuts(model: &Model) -> Vec<Cut> {
-    model
-        .partitions()
-        .iter()
-        .filter(|p| model.partition_cuts(p))
-        .filter_map(|p| {
-            let (point, normal) = model.datum(&p.datum)?.plane()?;
-            Some(Cut { name: p.name.clone(), point, normal, bodies: p.bodies.clone() })
-        })
-        .collect()
+/// Inverse placement delta mapping a moved instance body (or cell under it) from world
+/// coordinates back to the unmoved base frame `partitioned` cuts in.
+pub(super) fn instance_base_delta(design: &Design, model: &Model, body: &str) -> Option<[f64; 16]> {
+    let src = design.cell_source(body).unwrap_or_else(|| fieldcraft_geometry::partition::base_name(body));
+    let inst = model.instances().iter().find(|i| {
+        i.bodies.iter().any(|b| b == body || b == src || design.cell_source(b).unwrap_or_else(|| fieldcraft_geometry::partition::base_name(b)) == src)
+    })?;
+    let init = inst.initial_transform?;
+    (init != inst.transform).then(|| fieldcraft_model::rigid_delta(&init, &inst.transform))
+}
+
+/// Capture the current moved-instance inverse deltas for a partition being created now so later
+/// instance moves or resets (and save/reopen) still replay the cut in its creation frame.
+pub(super) fn capture_partition_transforms(
+    design: Option<&Design>,
+    model: &Model,
+    bodies: &[String],
+) -> std::collections::BTreeMap<String, [f64; 16]> {
+    let mut out = std::collections::BTreeMap::new();
+    let Some(design) = design else { return out };
+    let candidates: Vec<String> = if bodies.is_empty() { design.source_names() } else { bodies.to_vec() };
+    for name in candidates {
+        let src = design.cell_source(&name).unwrap_or_else(|| fieldcraft_geometry::partition::base_name(&name)).to_string();
+        if let Some(delta) = instance_base_delta(design, model, &name) {
+            out.entry(src).or_insert(delta);
+        }
+    }
+    out
+}
+
+fn partition_body_delta(design: &Design, p: &Partition, body: &str) -> Option<[f64; 16]> {
+    if p.body_transforms.is_empty() {
+        return None;
+    }
+    if let Some(&t) = p.body_transforms.get(body) {
+        return Some(t);
+    }
+    let src = design.cell_source(body).unwrap_or_else(|| fieldcraft_geometry::partition::base_name(body));
+    p.body_transforms.get(src).copied()
+}
+
+fn same_delta(a: Option<&[f64; 16]>, b: Option<&[f64; 16]>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => x == y || x.iter().zip(y).all(|(u, v)| (u - v).abs() <= 1e-10 * u.abs().max(v.abs()).max(1.0)),
+        _ => false,
+    }
+}
+
+/// The model's partitions as cuts of the geometry, transformed into each owning instance's base
+/// frame using the placement captured when each partition was created.
+fn cuts(design: &Design, model: &Model) -> Result<Vec<Cut>> {
+    let source_bodies: Vec<String> = design.source_names();
+    let mut out = Vec::new();
+    for p in model.partitions().iter().filter(|p| model.partition_cuts(p)) {
+        let Some((point, normal)) = model.datum(&p.datum).and_then(|d| d.plane()) else { continue };
+        if p.body_transforms.is_empty() {
+            out.push(Cut { name: p.name.clone(), point, normal, bodies: p.bodies.clone(), optional: false });
+            continue;
+        }
+        if !p.bodies.is_empty() {
+            let first = partition_body_delta(design, p, &p.bodies[0]);
+            for b in p.bodies.iter().skip(1) {
+                if !same_delta(first.as_ref(), partition_body_delta(design, p, b).as_ref()) {
+                    return Err(EngineError::Params(format!(
+                        "partition `{}` targets bodies with different instance placements; partition them separately",
+                        p.name
+                    )));
+                }
+            }
+            let (pt, nrm) = match first {
+                Some(inv) => (fieldcraft_model::transform_point_with(&inv, point), fieldcraft_model::transform_vector_with(&inv, normal)),
+                None => (point, normal),
+            };
+            out.push(Cut { name: p.name.clone(), point: pt, normal: nrm, bodies: p.bodies.clone(), optional: false });
+            continue;
+        }
+        let mut groups: Vec<(Option<[f64; 16]>, Vec<String>)> = Vec::new();
+        for name in &source_bodies {
+            let d = partition_body_delta(design, p, name);
+            if let Some((_, list)) = groups.iter_mut().find(|(gd, _)| same_delta(gd.as_ref(), d.as_ref())) {
+                list.push(name.clone());
+            } else {
+                groups.push((d, vec![name.clone()]));
+            }
+        }
+        if groups.len() <= 1 {
+            let inv = groups.first().and_then(|g| g.0);
+            let (pt, nrm) = match inv {
+                Some(inv) => (fieldcraft_model::transform_point_with(&inv, point), fieldcraft_model::transform_vector_with(&inv, normal)),
+                None => (point, normal),
+            };
+            out.push(Cut { name: p.name.clone(), point: pt, normal: nrm, bodies: Vec::new(), optional: false });
+        } else {
+            for (inv, bodies) in groups {
+                let (pt, nrm) = match inv {
+                    Some(inv) => (fieldcraft_model::transform_point_with(&inv, point), fieldcraft_model::transform_vector_with(&inv, normal)),
+                    None => (point, normal),
+                };
+                out.push(Cut { name: p.name.clone(), point: pt, normal: nrm, bodies, optional: true });
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// `design` without the features `model` defeatures, cut by its partitions, its midsurfaces in the
@@ -501,10 +594,15 @@ pub(crate) fn partitioned(design: &Design, model: &Model) -> Result<Design> {
         .filter(|s| !model.datum_suppressed(&s.datum))
         .filter_map(|s| {
             let (point, normal) = model.datum(&s.datum)?.plane()?;
+            let (point, normal) = match s.base_transform {
+                Some(inv) => (fieldcraft_model::transform_point_with(&inv, point), fieldcraft_model::transform_vector_with(&inv, normal)),
+                None => (point, normal),
+            };
             Some(fieldcraft_geometry::face_split::FaceSplit { name: s.name.clone(), body: s.body.clone(), face: s.face.clone(), point, normal })
         })
         .collect();
-    Ok(design.partitioned(&cuts(model))?.midsurfaced(model.midsurfaces())?.merged(&merges)?.split(&splits)?)
+    let cut_list = cuts(&design, model)?;
+    Ok(design.partitioned(&cut_list)?.midsurfaced(model.midsurfaces())?.merged(&merges)?.split(&splits)?)
 }
 
 /// Cut the session's design by its model's partitions again (and merge its faces again). The bodies that are gone (cells
@@ -512,9 +610,9 @@ pub(crate) fn partitioned(design: &Design, model: &Model) -> Result<Design> {
 /// went is in the returned [`super::replace::Cleared`], which the command reports.
 pub(super) fn recut(s: &mut Session) -> Result<super::replace::Cleared> {
     let Some(d) = &s.design else { return Ok(super::replace::Cleared::default()) };
-    let cut = partitioned(d, &s.model)?;
+    let mut cut = partitioned(d, &s.model)?;
     let gone: Vec<String> = d.bodies.iter().filter(|b| cut.body(&b.name).is_none()).map(|b| b.name.clone()).collect();
-    super::instances::sync_model_instances(&mut s.model, &cut, true)?;
+    super::instances::reconcile_instances_and_design(&mut s.model, &mut cut, true)?;
     s.design = Some(Arc::new(cut));
     Ok(super::replace::clear(&mut s.model, gone.iter().map(String::as_str)))
 }
@@ -578,7 +676,8 @@ fn partition(s: &mut Session, p: &Value) -> Result<Value> {
     let datum: String = super::req(p, "datum")?;
     let bodies: Vec<String> = super::opt(p, "bodies")?.unwrap_or_default();
     datum_plane_of(&s.model, &datum)?;
-    s.model.add_partition(Partition { name: name.clone(), datum: datum.clone(), bodies, suppressed: false })?;
+    let body_transforms = capture_partition_transforms(s.design.as_deref(), &s.model, &bodies);
+    s.model.add_partition(Partition { name: name.clone(), datum: datum.clone(), bodies, suppressed: false, body_transforms })?;
     let cleared = recut(s)?;
     let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
     let feature = format!("partition {name}");
@@ -586,13 +685,17 @@ fn partition(s: &mut Session, p: &Value) -> Result<Value> {
     if !errors.is_empty() {
         return Err(EngineError::Params(format!("partition `{name}`: {}", errors.join("; "))));
     }
-    let report = design.cuts.iter().find(|c| c.name == name);
-    let split = report.map(|r| r.split.clone()).unwrap_or_default();
+    let mut split = Vec::new();
+    let mut faces = 0usize;
+    for r in design.cuts.iter().filter(|c| c.name == name) {
+        split.extend(r.split.iter().cloned());
+        faces += r.faces;
+    }
     if split.is_empty() {
         return Err(EngineError::Params(format!("partition `{name}`: the plane divides no body of the design")));
     }
     let cells: Vec<String> = design.bodies.iter().map(|b| b.name.clone()).filter(|b| split.iter().any(|x| b.starts_with(&format!("{x}/")))).collect();
-    let (faces, bodies): (usize, Vec<String>) = (report.map_or(0, |r| r.faces), design.bodies.iter().map(|b| b.name.clone()).collect());
+    let bodies: Vec<String> = design.bodies.iter().map(|b| b.name.clone()).collect();
     let mut warnings: Vec<String> = Vec::new();
     if let Some((point, normal)) = s.model.datum(&datum).and_then(|d| d.plane()) {
         warnings.extend(thin_walls(s, design, &name, &cells, point, normal)?);

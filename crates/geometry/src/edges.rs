@@ -345,7 +345,7 @@ mod tests {
     #[test]
     fn partition_cut_edges_are_named_after_the_cut_faces() {
         let d = open_design(&sample::plate_design(&Plate::default()).unwrap()).unwrap();
-        let cut = Cut { name: "Mid".into(), point: [5.0, 15.0, 0.0], normal: [1.0, 0.0, 0.0], bodies: Vec::new() };
+        let cut = Cut { name: "Mid".into(), point: [5.0, 15.0, 0.0], normal: [1.0, 0.0, 0.0], bodies: Vec::new(), optional: false };
         let p = d.partitioned(&[cut]).unwrap();
         for (cell, side) in p.bodies.iter().zip(["a", "b"]) {
             let edges = cell.edges().unwrap();

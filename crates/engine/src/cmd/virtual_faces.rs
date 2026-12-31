@@ -239,7 +239,8 @@ fn split(s: &mut Session, p: &Value) -> Result<Value> {
     let Entity::Face(face) = r.entity else { return Err(EngineError::invalid("face", "give {\"body\", \"face\"}")) };
     let datum: String = super::req(p, "datum")?;
     super::datum::datum_plane_of(&s.model, &datum)?;
-    s.model.add_face_split(fieldcraft_model::FaceSplit { name: name.clone(), body: r.body.clone(), face: face.clone(), datum })?;
+    let base_transform = s.design.as_deref().and_then(|d| super::datum::instance_base_delta(d, &s.model, &r.body));
+    s.model.add_face_split(fieldcraft_model::FaceSplit { name: name.clone(), body: r.body.clone(), face: face.clone(), datum, base_transform })?;
     let feature = format!("split:{name}");
     let faces = [format!("{feature}:a"), format!("{feature}:b")];
     let reply = json!({"name": name, "body": r.body, "faces": faces});

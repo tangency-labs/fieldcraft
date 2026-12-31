@@ -1835,8 +1835,14 @@ pub(crate) mod tests {
         };
         m.add_face_merge(merge("Fillet", ["F3:blend#0", "F3:blend#1"], None)).unwrap();
         m.add_face_merge(merge("Sliver", ["F4:side#2", "F1:+z"], Some("F1:+z"))).unwrap();
-        m.add_face_split(fieldcraft_model::FaceSplit { name: "Band".into(), body: "Base".into(), face: "F1:+z".into(), datum: "Mid".into() })
-            .unwrap();
+        m.add_face_split(fieldcraft_model::FaceSplit {
+            name: "Band".into(),
+            body: "Base".into(),
+            face: "F1:+z".into(),
+            datum: "Mid".into(),
+            base_transform: None,
+        })
+        .unwrap();
         m.add_stitch(fieldcraft_model::Stitch { name: "Gaps".into(), surface: "Mesh1".into(), tolerance: 0.05 }).unwrap();
         m.set_defeature(fieldcraft_model::Defeature { name: "Small".into(), features: vec![3, 7] }).unwrap();
         let walls = vec![["F1:+z".to_string(), "F1:-z".to_string()]];
@@ -2376,6 +2382,7 @@ pub(crate) mod tests {
             component: component.into(),
             parent: parent.map(str::to_string),
             transform: fieldcraft_model::PartInstance::IDENTITY_TRANSFORM,
+            initial_transform: None,
             bodies: if body.is_empty() { Vec::new() } else { vec![body.to_string()] },
             visible: true,
             suppressed: false,
@@ -2413,6 +2420,7 @@ pub(crate) mod tests {
             component: component.into(),
             parent: None,
             transform: fieldcraft_model::PartInstance::IDENTITY_TRANSFORM,
+            initial_transform: None,
             bodies: bodies.iter().map(|b| b.to_string()).collect(),
             visible: true,
             suppressed: false,

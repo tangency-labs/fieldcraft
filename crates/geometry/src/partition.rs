@@ -57,6 +57,9 @@ pub struct Cut {
     /// partitions included); a body earlier partitions cut stands for its cells (`B` for `B/a`,
     /// `B/b/a`, …); empty: every body the plane divides.
     pub bodies: Vec<String>,
+    /// When `true`, `bodies` only scopes which bodies this cut tries (e.g. a placement group of a
+    /// default-target partition) and a body the plane misses is not an error.
+    pub optional: bool,
 }
 
 /// What a partition did.
@@ -177,15 +180,17 @@ impl Design {
                     return Err(Error::Invalid(format!("the partitions make at most {MAX_CELLS} cells")));
                 }
             }
-            for (b, divided) in cut.bodies.iter().zip(divided) {
-                // A body that is not there is reported above; one that is, and that the plane
-                // misses (all of its cells), is an error: the cut would do nothing to it.
-                if !divided && next.iter().any(|x| names(&x.name, b)) {
-                    errors.push(FeatureError {
-                        feature: feature.clone(),
-                        message: format!("the plane does not divide `{b}`"),
-                        bodies: vec![b.clone()],
-                    });
+            if !cut.optional {
+                for (b, divided) in cut.bodies.iter().zip(divided) {
+                    // A body that is not there is reported above; one that is, and that the plane
+                    // misses (all of its cells), is an error: the cut would do nothing to it.
+                    if !divided && next.iter().any(|x| names(&x.name, b)) {
+                        errors.push(FeatureError {
+                            feature: feature.clone(),
+                            message: format!("the plane does not divide `{b}`"),
+                            bodies: vec![b.clone()],
+                        });
+                    }
                 }
             }
             bodies = next;
@@ -202,6 +207,8 @@ impl Design {
             source: std::sync::Arc::clone(&self.source),
             opened: std::sync::Arc::clone(&self.source),
             source_instances: std::sync::Arc::clone(&self.source_instances),
+            base_bodies: None,
+            base_instances: None,
             history: self.history.clone(),
             defeat: self.defeat.clone(),
             mids: Vec::new(),
@@ -575,6 +582,8 @@ mod tests {
             errors: Vec::new(),
             cuts: Vec::new(),
             source_instances: std::sync::Arc::new(Vec::new()),
+            base_bodies: None,
+            base_instances: None,
             instances: Vec::new(),
             instance_warnings: Vec::new(),
             history: None,
@@ -585,7 +594,7 @@ mod tests {
     }
 
     fn cut(name: &str, point: [f64; 3], normal: [f64; 3]) -> Cut {
-        Cut { name: name.into(), point, normal, bodies: Vec::new() }
+        Cut { name: name.into(), point, normal, bodies: Vec::new(), optional: false }
     }
 
     fn names(b: &Shape) -> Vec<&str> {
