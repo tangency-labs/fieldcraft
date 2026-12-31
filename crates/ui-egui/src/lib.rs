@@ -1585,23 +1585,34 @@ impl ModelApp {
     /// its kind (every datum's name is its own); a midsurface is `Mid`, then `Mid-2`.
     fn default_name(&self, id: &str) -> Option<String> {
         use fieldcraft_engine::schema::Collection;
-        let (base, collection) = match id {
-            "geometry.datum" => ("Plane", Collection::Datum),
-            "geometry.datum.axis" => ("Axis", Collection::Datum),
-            "geometry.datum.point" => ("Point", Collection::Datum),
-            "geometry.partition" => ("Partition", Collection::Partition),
-            "geometry.faces.merge" => ("Merge", Collection::FaceMerge),
+        let (base, collection, also): (&str, Collection, &[Collection]) = match id {
+            "geometry.datum" => ("Plane", Collection::Datum, &[]),
+            "geometry.datum.axis" => ("Axis", Collection::Datum, &[]),
+            "geometry.datum.point" => ("Point", Collection::Datum, &[]),
+            "geometry.partition" => ("Partition", Collection::Partition, &[]),
+            "geometry.faces.merge" => ("Merge", Collection::FaceMerge, &[]),
             // An absorption is a face merge.
-            "geometry.face.absorb" => ("Absorb", Collection::FaceMerge),
-            "geometry.face.split" => ("Split", Collection::FaceSplit),
-            "geometry.stitch" => ("Stitch", Collection::Stitch),
-            "geometry.defeature" => ("Defeature", Collection::Defeature),
-            "model.reference_point.create" => ("RP", Collection::ReferencePoint),
-            "mesh.size.set" => ("Size", Collection::SizeControl),
-            midsurface_form::COMMAND => ("Mid", Collection::Midsurface),
+            "geometry.face.absorb" => ("Absorb", Collection::FaceMerge, &[]),
+            "geometry.face.split" => ("Split", Collection::FaceSplit, &[]),
+            "geometry.stitch" => ("Stitch", Collection::Stitch, &[]),
+            "geometry.defeature" => ("Defeature", Collection::Defeature, &[]),
+            "model.reference_point.create" => ("RP", Collection::ReferencePoint, &[]),
+            "mesh.size.set" => ("Size", Collection::SizeControl, &[]),
+            // The definitions a newcomer makes in order: an empty Name was one more box to fill.
+            "model.section.create" => ("Section", Collection::Section, &[]),
+            "model.boundary_condition.create" => ("Support", Collection::BoundaryCondition, &[]),
+            "model.load.create" => ("Load", Collection::Load, &[]),
+            "model.step.create" => ("Step", Collection::Step, &[]),
+            // The plane's name names its set too; a remote displacement's names its point and coupling.
+            "model.boundary_condition.symmetry" => ("Symmetry", Collection::BoundaryCondition, &[Collection::Set]),
+            "model.boundary_condition.remote" => ("Remote", Collection::BoundaryCondition, &[Collection::ReferencePoint, Collection::Coupling]),
+            midsurface_form::COMMAND => ("Mid", Collection::Midsurface, &[]),
             _ => return None,
         };
-        let taken = self.session.names(collection);
+        let mut taken = self.session.names(collection);
+        for c in also {
+            taken.extend(self.session.names(*c));
+        }
         let bare = collection == Collection::Midsurface;
         (1..=fieldcraft_engine::schema::MAX_NAMES)
             .map(|n| if bare && n == 1 { base.to_string() } else { format!("{base}-{n}") })
@@ -5749,11 +5760,23 @@ mod tests {
             ("geometry.face.split", "Split-1"),
             ("model.reference_point.create", "RP-1"),
             ("geometry.midsurface", "Mid"),
+            ("model.section.create", "Section-1"),
+            ("model.boundary_condition.create", "Support-1"),
+            ("model.load.create", "Load-1"),
+            ("model.step.create", "Step-1"),
+            ("model.boundary_condition.symmetry", "Symmetry-1"),
+            ("model.boundary_condition.remote", "Remote-1"),
         ] {
             assert_eq!(app.default_name(id).as_deref(), Some(name), "{id}");
         }
         app.run("model.reference_point.create", json!({"name": "RP-1", "xyz": [0, 0, 0]})).unwrap();
         assert_eq!(app.default_name("model.reference_point.create").as_deref(), Some("RP-2"));
+        // A symmetry plane's name is its set's too; a remote displacement's its point's.
+        app.session.model.set_node(1, [0.0; 3]).unwrap();
+        app.session.model.add_set("Symmetry-1", fieldcraft_model::Set { nodes: vec![1], ..Default::default() }).unwrap();
+        assert_eq!(app.default_name("model.boundary_condition.symmetry").as_deref(), Some("Symmetry-2"));
+        app.run("model.reference_point.create", json!({"name": "Remote-1", "xyz": [0, 0, 0]})).unwrap();
+        assert_eq!(app.default_name("model.boundary_condition.remote").as_deref(), Some("Remote-2"));
     }
 
     /// Sweep Hex opens the Hex form on Sweep, as Revolve Hex opens it on Revolve.
