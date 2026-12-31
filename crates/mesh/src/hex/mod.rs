@@ -73,7 +73,7 @@ pub use extrude_to::{
     ExtrudeBoundary, ExtrudeLayers, ExtrudePath, ExtrudePlan, ExtrudeRole, ExtrudeSpec, Extruded, MAX_BIAS, MAX_LAYERS, extrude_plan,
     extrude_to_surface,
 };
-pub use geom::Surface;
+pub use geom::{Surface, closest_on_triangle};
 pub use shared::{SharedEdge, shared_counts, shared_seed};
 
 use crate::seeds::EdgeSeed;
