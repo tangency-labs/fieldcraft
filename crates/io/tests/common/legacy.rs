@@ -191,7 +191,8 @@ impl<'a> ModalRef<'a> {
     }
 }
 
-/// Kind 9 as `MCRSLT16` holds it: before lumped ports (every port has a mode, so a missing cutoff or β is written NaN).
+/// Kind 9 as `MCRSLT16` holds it: before lumped ports (every port has a mode, so a missing cutoff or β is written NaN)
+/// and before the far fields and gains of a port-driven step.
 #[derive(serde::Serialize)]
 struct DrivenV16Ref<'a> {
     step: &'a str,

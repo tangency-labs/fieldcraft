@@ -304,7 +304,7 @@ struct PortModeV16 {
     next_cutoff: f64,
 }
 
-/// A direction of a far field as encoding 16 holds it.
+/// A direction of a far field as encoding 16 holds it: before the gains of a port-driven one.
 #[derive(serde::Deserialize)]
 struct PatternPointV16 {
     theta: f64,
@@ -331,6 +331,8 @@ impl FarFieldPointV16 {
             e_phi: p.e_phi,
             directivity: p.directivity,
             cross_section: p.cross_section,
+            gain: None,
+            realized_gain: None,
         };
         fieldcraft_solver::FarFieldPoint { power: self.power, pattern: self.pattern.into_iter().map(direction).collect() }
     }
@@ -375,6 +377,7 @@ impl DrivenV16 {
             beta: p.beta.into_iter().map(Some).collect(),
             absorbed: p.absorbed,
             far_field: p.far_field.map(FarFieldPointV16::into_result),
+            port_far_fields: None,
         };
         fieldcraft_solver::DrivenResult {
             step: self.step,

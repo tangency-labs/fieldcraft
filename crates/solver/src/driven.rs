@@ -157,6 +157,11 @@ pub struct DrivenPoint {
     /// ([`FarFieldRequest`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub far_field: Option<FarFieldPoint>,
+    /// The far fields of a step driven by its ports, in [`DrivenResult::ports`] order.
+    /// `None` means that no far field was requested; an entry with no far field is a port below
+    /// cutoff, which brings in no power.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port_far_fields: Option<Vec<PortFarField>>,
 }
 
 /// Where a far field is wanted: a box round the sources and scatterers, inside the model and
@@ -210,6 +215,22 @@ pub struct PatternPoint {
     pub directivity: Option<f64>,
     /// With a single plane wave, the bistatic radar cross-section 4π |r E_s|² / |E₀|², m².
     pub cross_section: Option<f64>,
+    /// Gain (IEEE Std 145), 4πU / accepted power, for a port-driven far field; `None` when the port
+    /// accepts no power.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gain: Option<f64>,
+    /// Realized gain (IEEE Std 145), 4πU / incident power, for a port-driven far field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub realized_gain: Option<f64>,
+}
+
+/// One driven port's far field at a frequency. The field is absent below cutoff.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PortFarField {
+    /// The port number, as in [`DrivenResult::ports`].
+    pub port: u32,
+    /// The field when this port alone is driven with 1 W incident power.
+    pub far_field: Option<FarFieldPoint>,
 }
 
 /// An S-parameter (real, imaginary) as its magnitude and angle (radians), with the portable
@@ -839,8 +860,8 @@ impl Sampling {
                 )));
             }
         }
-        // Each pattern point is held as 8-byte entries of the cap.
-        let pattern = frequencies.saturating_mul(request.angles.len()).saturating_mul(std::mem::size_of::<PatternPoint>().div_ceil(8));
+        // Each pattern point of a source-driven step is held as ten 8-byte entries of the cap (it has no gains).
+        let pattern = frequencies.saturating_mul(request.angles.len()).saturating_mul(10);
         if pattern > limits.max_factor_entries {
             return Err(Error::Limit(format!(
                 "the far field's patterns ({frequencies} frequencies × {} directions) exceed the factor's limit of {}",
@@ -927,6 +948,8 @@ impl Sampling {
                     e_phi: [f.e_phi.re, f.e_phi.im],
                     directivity: if radiates { Some(huygens.directivity_of(&f)?) } else { None },
                     cross_section: incident.map(|e0| cross_section(&f, e0)).transpose()?,
+                    gain: None,
+                    realized_gain: None,
                 })
             })
             .collect::<Result<_>>()?;
@@ -1410,7 +1433,7 @@ fn sweep(
                 (Some(sampling), Some(solution)) => Some(sampling.far_field(f, solution, incident)?),
                 _ => None,
             };
-            out.push(DrivenPoint { frequency: f, s: Vec::new(), beta: Vec::new(), absorbed: Vec::new(), far_field });
+            out.push(DrivenPoint { frequency: f, s: Vec::new(), beta: Vec::new(), absorbed: Vec::new(), far_field, port_far_fields: None });
             if let Some(solution) = solution.filter(|_| keep_fields) {
                 fields.push(DrivenField { frequency: f, fields: vec![solution] });
             }
@@ -1473,7 +1496,14 @@ fn sweep(
                 })
             })
             .collect();
-        out.push(DrivenPoint { frequency: f, s, beta: waves.iter().map(|w| w.beta().map(|b| [b.re, b.im])).collect(), absorbed, far_field: None });
+        out.push(DrivenPoint {
+            frequency: f,
+            s,
+            beta: waves.iter().map(|w| w.beta().map(|b| [b.re, b.im])).collect(),
+            absorbed,
+            far_field: None,
+            port_far_fields: None,
+        });
         if keep_fields {
             fields.push(DrivenField { frequency: f, fields: rhs.iter().map(|x| whole(x)).collect() });
         }

@@ -247,6 +247,8 @@ mod tests {
             e_phi: [0.0, 0.0],
             directivity: Some(directivity),
             cross_section: None,
+            gain: None,
+            realized_gain: None,
         };
         r.points[0].far_field =
             Some(fieldcraft_solver::FarFieldPoint { power: 2.0, pattern: vec![direction(45.0, 0.75), direction(90.0, 1.5), direction(135.0, 1.5)] });
