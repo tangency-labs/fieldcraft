@@ -11,7 +11,7 @@ use common::*;
 use fieldcraft_model::*;
 use fieldcraft_solver::analysis::TOLERANCE;
 use fieldcraft_solver::cavity::{SPEED_OF_LIGHT, VACUUM_PERMEABILITY};
-use fieldcraft_solver::{DrivenResult, Limits, solve_driven};
+use fieldcraft_solver::{DrivenAsked, DrivenResult, Limits, solve_driven, solve_driven_asking};
 use num_complex::Complex64;
 
 /// The radii of the inner and the outer conductor and the line's length (metres), its axis z.
@@ -195,6 +195,28 @@ fn lossy_conductors_absorb_what_the_lines_resistance_gives() {
     frozen(fine, 1.448_496_369_231_278e-3);
     within(fine, exact, 0.049);
     assert!(e2.abs() < e1.abs() / 3.6, "{e1:e} → {e2:e}");
+}
+
+/// The TEM mode's H falls as 1/r, so the loss per length ½ R_s |H|² 2πr falls as 1/r too: of one
+/// metal, the inner conductor takes b/a times the outer's power (Pozar §2.2, the two terms of the
+/// line's R = R_s (1/a + 1/b) / 2π). Swapping the two would keep the total and fail here. The
+/// two add up to what the S-matrix leaves, from either port.
+#[test]
+fn the_inner_conductor_takes_more_of_the_loss_by_the_radii() {
+    let g = line([2, 16, 6], 2, vacuum, Some(1.0e4), (test_frequency(), test_frequency(), 1));
+    let r = solve_driven_asking(&g.model, None, &Limits::default(), DrivenAsked { wall_losses: true, ..DrivenAsked::default() }).unwrap();
+    let walls = r.walls.as_ref().unwrap();
+    assert_eq!(walls.conductors, ["inner", "outer"]);
+    for (port, losses) in r.points[0].wall_losses.iter().enumerate() {
+        let losses = losses.as_ref().unwrap();
+        assert_eq!((losses.faces.len(), losses.radiated), (walls.faces.len(), 0.0));
+        let of = |c: u32| walls.faces.iter().zip(&losses.faces).filter(|(f, _)| f.conductor == c).map(|(_, x)| x).sum::<f64>();
+        let (inner, outer) = (of(0), of(1));
+        let absorbed = r.points[0].absorbed[port].unwrap();
+        assert!((inner + outer - absorbed).abs() <= TOLERANCE, "{inner:e} + {outer:e} against {absorbed:e}");
+        // The mesh's error on the total is 4.9 % at most here (above); the split's is of its order.
+        assert!((inner / outer / (B / A) - 1.0).abs() < 0.1, "port {port}: {}", inner / outer);
+    }
 }
 
 /// A dielectric bead over the line's middle third: a section of impedance Z₀ / √εᵣ and

@@ -8,9 +8,15 @@
 //! port, the far field's flag and power, and its pattern as ragged records (θ, φ, E_θ re, im, E_φ re, im, directivity, cross-section). An absent absorbed share, directivity,
 //! cross-section, power or resistance is NaN, as are a lumped port's cutoffs and β: the check holds every present one
 //! finite, so NaN stands for absent alone.
+//!
+//! A step solved with its wall losses says so in the head, and adds the text `wall_conductors/name`, the table
+//! `walls` (element, face, conductor by its place among the names, area: one row per conductor face) and, per
+//! frequency, ragged `radiated` (a share per port, NaN for a port below cutoff) and `wall_share` (the faces' shares,
+//! port by port, a port below cutoff left out).
 
 use fieldcraft_solver::analysis::Stats;
 use fieldcraft_solver::driven::{DrivenPoint, DrivenResult, FarFieldPoint, LUMPED, PatternPoint, PortMode};
+use fieldcraft_solver::wall_loss::{LossyWalls, PortLosses, WallFace};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -39,6 +45,8 @@ struct Head {
     step: String,
     order: u8,
     stats: Stats,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    wall_losses: bool,
 }
 
 /// Checks the result, then writes it.
@@ -60,16 +68,20 @@ pub(super) fn write_unchecked<S: WriteStore + ?Sized>(
     if !r.points.is_empty() {
         write_points(store, w, &r.points)?;
     }
+    if let Some(walls) = &r.walls {
+        write_walls(store, w, walls, &r.points)?;
+    }
     w.strings(store, "warnings", &r.warnings)?;
-    let head = Head { step: r.step.clone(), order: r.order, stats: r.stats.clone() };
+    let head = Head { step: r.step.clone(), order: r.order, stats: r.stats.clone(), wall_losses: r.walls.is_some() };
     Ok((head_value(&head, "the driven head")?, Vec::new()))
 }
 
 pub fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<DrivenResult> {
     let head: Head = read_head(r, "the driven head")?;
     let ports = read_ports(r)?;
-    let points = read_points(r)?;
-    Ok(DrivenResult { step: head.step, ports, points, order: head.order, stats: head.stats, warnings: r.strings("warnings")? })
+    let mut points = read_points(r)?;
+    let walls = if head.wall_losses { Some(read_walls(r, &mut points)?) } else { None };
+    Ok(DrivenResult { step: head.step, ports, points, order: head.order, stats: head.stats, warnings: r.strings("warnings")?, walls })
 }
 
 fn write_ports<S: WriteStore + ?Sized>(store: &mut S, w: &mut StepWriter, ports: &[PortMode]) -> Result<()> {
@@ -167,9 +179,60 @@ fn read_points<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<Vec<Drive
                 return Err(Error::Invalid("a frequency without a far field has a pattern".into()));
             };
             let beta = next_of(&mut beta, "points")?.into_iter().map(|b| (!b.iter().all(|x| x.is_nan())).then_some(b)).collect();
-            Ok(DrivenPoint { frequency, s, beta, absorbed, far_field })
+            Ok(DrivenPoint { frequency, s, beta, absorbed, far_field, wall_losses: Vec::new() })
         })
         .collect()
+}
+
+fn write_walls<S: WriteStore + ?Sized>(store: &mut S, w: &mut StepWriter, walls: &LossyWalls, points: &[DrivenPoint]) -> Result<()> {
+    // A guide without good conductors has no faces: its losses are none, not unknown.
+    if !walls.faces.is_empty() {
+        w.strings(store, "tables/wall_conductors/name", &walls.conductors)?;
+        w.column_u32(store, "walls", "element", &walls.faces.iter().map(|f| f.element).collect::<Vec<_>>())?;
+        w.column_u32(store, "walls", "face", &walls.faces.iter().map(|f| u32::from(f.face)).collect::<Vec<_>>())?;
+        w.column_u32(store, "walls", "conductor", &walls.faces.iter().map(|f| f.conductor).collect::<Vec<_>>())?;
+        w.column_f64(store, "walls", "area", 1, &walls.faces.iter().map(|f| f.area).collect::<Vec<_>>())?;
+    }
+    if points.is_empty() {
+        return Ok(());
+    }
+    let radiated_at = ragged_offsets(points.iter().map(|p| p.wall_losses.len()))?;
+    let radiated: Vec<f64> = points.iter().flat_map(|p| p.wall_losses.iter().map(|l| l.as_ref().map_or(f64::NAN, |l| l.radiated))).collect();
+    w.ragged_f64(store, "tables/points/radiated", 1, &radiated_at, &radiated)?;
+    let share_at = ragged_offsets(points.iter().map(|p| p.wall_losses.iter().flatten().map(|l| l.faces.len()).sum::<usize>()))?;
+    let share: Vec<f64> = points.iter().flat_map(|p| p.wall_losses.iter().flatten().flat_map(|l| l.faces.iter().copied())).collect();
+    w.ragged_f64(store, "tables/points/wall_share", 1, &share_at, &share)
+}
+
+/// The conductors' faces, and their shares into `points`.
+fn read_walls<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, points: &mut [DrivenPoint]) -> Result<LossyWalls> {
+    let elements = r.column_u32("walls", "element")?;
+    let n = elements.len();
+    let (faces, conductor, area) = (r.column_u32("walls", "face")?, r.column_u32("walls", "conductor")?, r.column_f64("walls", "area", 1)?);
+    check_count("the walls' faces", faces.len(), n, false)?;
+    check_count("the walls' conductors", conductor.len(), n, false)?;
+    check_count("the walls' areas", area.len(), n, false)?;
+    let faces = elements
+        .into_iter()
+        .zip(faces)
+        .zip(conductor.into_iter().zip(area))
+        .map(|((element, face), (conductor, area))| {
+            let face = u8::try_from(face).map_err(|_| Error::Invalid(format!("a conductor's face is number {face} of its element")))?;
+            Ok(WallFace { element, face, conductor, area })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let radiated = scalars(ragged::<_, 1>(r, "tables/points/radiated", points.len())?);
+    let share = scalars(ragged::<_, 1>(r, "tables/points/wall_share", points.len())?);
+    for ((p, radiated), share) in points.iter_mut().zip(radiated).zip(share) {
+        let present = radiated.iter().filter(|x| !x.is_nan()).count();
+        check_count("the wall losses of a frequency", share.len(), present.saturating_mul(n), false)?;
+        let mut share = share.into_iter();
+        p.wall_losses = radiated
+            .into_iter()
+            .map(|radiated| (!radiated.is_nan()).then(|| PortLosses { faces: share.by_ref().take(n).collect(), radiated }))
+            .collect();
+    }
+    Ok(LossyWalls { conductors: r.strings("tables/wall_conductors/name")?, faces })
 }
 
 /// The S-matrix of one frequency from its records row by row: a square count of them, split into its rows.
@@ -204,7 +267,7 @@ fn pattern_of(v: [f64; PATTERN]) -> PatternPoint {
 
 /// A driven result is checked for what its readers index: ascending ports with finite sides and cutoffs; per
 /// frequency (positive, ascending) an S-matrix of ports × ports, a β and an absorbed share per port, and far fields
-/// that all hold the same directions, each value finite.
+/// that all hold the same directions, each value finite; and wall losses per port on every conductor face, or none.
 pub fn check(d: &DrivenResult) -> Result<()> {
     let n = d.ports.len();
     if !ascending(&d.ports.iter().map(|m| m.port).collect::<Vec<_>>()) {
@@ -253,6 +316,37 @@ pub fn check(d: &DrivenResult) -> Result<()> {
             match directions {
                 Some(k) if k != f.pattern.len() => return Err(Error::Invalid(format!("a far field has {} directions for {k}", f.pattern.len()))),
                 _ => directions = Some(f.pattern.len()),
+            }
+        }
+    }
+    check_walls(d)
+}
+
+/// The wall losses, checked for what their readers index: each face on a conductor of the list with an area, and per
+/// frequency an entry per port with a finite share per face, none without the walls themselves.
+fn check_walls(d: &DrivenResult) -> Result<()> {
+    let Some(walls) = &d.walls else {
+        return match d.points.iter().all(|p| p.wall_losses.is_empty()) {
+            true => Ok(()),
+            false => Err(Error::Invalid("wall losses without the walls they are on".into())),
+        };
+    };
+    if walls.faces.is_empty() && !walls.conductors.is_empty() {
+        return Err(Error::Invalid("conductors without a face".into()));
+    }
+    if walls.faces.iter().any(|f| f.conductor as usize >= walls.conductors.len() || !(f.area.is_finite() && f.area > 0.0)) {
+        return Err(Error::Invalid("a conductor's face has no conductor or no area".into()));
+    }
+    // A listed conductor with no face has no area to report its flux over.
+    if (0..walls.conductors.len()).any(|i| !walls.faces.iter().any(|f| f.conductor as usize == i)) {
+        return Err(Error::Invalid("a listed conductor has no face".into()));
+    }
+    for p in &d.points {
+        check_count("the wall losses", p.wall_losses.len(), d.ports.len(), false)?;
+        for l in p.wall_losses.iter().flatten() {
+            check_count("a port's wall losses", l.faces.len(), walls.faces.len(), false)?;
+            if !(l.radiated.is_finite() && l.faces.iter().all(|x| x.is_finite())) {
+                return Err(Error::Invalid(format!("a wall loss at {} Hz is not a finite number", p.frequency)));
             }
         }
     }

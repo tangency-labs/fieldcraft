@@ -354,6 +354,7 @@ pub static ALL: &[CommandSpec] = &[
     em_results::SPARAMETERS,
     em_results::PORT_MODES,
     em_results::FAR_FIELD,
+    em_results::WALL_LOSSES,
     external::IMPORT,
     external::VIEW,
     render::SAVE,

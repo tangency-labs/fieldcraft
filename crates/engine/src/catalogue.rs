@@ -974,6 +974,7 @@ pub static CATALOGUE: &[Capability] = &[
             "results.sparameters",
             "results.port_modes",
             "results.far_field",
+            "results.wall_losses",
             "solve.implicit_dynamic",
             "solve.magnetostatic",
         ],

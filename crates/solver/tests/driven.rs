@@ -11,7 +11,7 @@ use common::*;
 use fieldcraft_model::*;
 use fieldcraft_solver::analysis::TOLERANCE;
 use fieldcraft_solver::cavity::{SPEED_OF_LIGHT, VACUUM_PERMEABILITY};
-use fieldcraft_solver::{DrivenResult, Limits, solve_driven, solve_driven_fields};
+use fieldcraft_solver::{DrivenAsked, DrivenResult, Limits, solve_driven, solve_driven_asking, solve_driven_fields};
 use num_complex::Complex64;
 
 /// The guide: broad side a along x, narrow side b along y, length along z (metres).
@@ -240,6 +240,53 @@ fn the_fields_come_with_the_s_matrix() {
     assert!(solve_driven(&g.model, None, &limits).is_ok());
     let refused = solve_driven_fields(&g.model, None, &limits).unwrap_err().to_string();
     assert!(refused.contains("fields"), "{refused}");
+}
+
+fn solve_losses(g: &Grid) -> DrivenResult {
+    solve_driven_asking(&g.model, None, &Limits::default(), DrivenAsked { wall_losses: true, ..DrivenAsked::default() }).unwrap()
+}
+
+/// The faces' shares add up to what the S-matrix leaves, at every frequency and from either port,
+/// and asking for them changes nothing else.
+#[test]
+fn the_wall_losses_add_up_to_the_absorbed_share() {
+    let g = guide([3, 1, 6], 2, vacuum, metal(POOR_METAL), (F, 1.2 * F, 2));
+    let (plain, r) = (solve(&g), solve_losses(&g));
+    assert_eq!(plain.points.iter().map(|p| &p.s).collect::<Vec<_>>(), r.points.iter().map(|p| &p.s).collect::<Vec<_>>());
+    assert!(plain.walls.is_none() && plain.points.iter().all(|p| p.wall_losses.is_empty()));
+    let walls = r.walls.as_ref().unwrap();
+    let area: f64 = walls.faces.iter().map(|f| f.area).sum();
+    assert!((area / (2.0 * (SIDES[0] + SIDES[1]) * SIDES[2]) - 1.0).abs() <= TOLERANCE, "{area}");
+    for p in &r.points {
+        for (losses, absorbed) in p.wall_losses.iter().zip(&p.absorbed) {
+            let taken: f64 = losses.as_ref().unwrap().faces.iter().sum();
+            assert!((taken - absorbed.unwrap()).abs() <= TOLERANCE, "{taken:e} against {absorbed:?}");
+        }
+    }
+}
+
+/// Perfect walls take nothing, a verified zero; a mode below cutoff brings nothing in, which is no
+/// zero but no answer.
+#[test]
+fn no_loss_is_not_no_answer() {
+    let r = solve_losses(&guide([3, 1, 6], 1, vacuum, pec(), (F, F, 1)));
+    assert!(r.walls.as_ref().is_some_and(|w| w.faces.is_empty() && w.conductors.is_empty()));
+    assert!(r.points[0].wall_losses.iter().all(|l| l.as_ref().is_some_and(|l| l.faces.is_empty() && l.radiated == 0.0)));
+    let r = solve_losses(&guide([3, 1, 6], 1, vacuum, metal(POOR_METAL), (0.5 * F, 0.5 * F, 1)));
+    assert_eq!(r.points[0].wall_losses, vec![None, None]);
+}
+
+/// A guide that ends in an absorbing face instead of a port: what it lets out is told from what
+/// the walls take, and the two close the balance.
+#[test]
+fn radiated_power_is_not_wall_loss() {
+    let mut g = guide([3, 1, 6], 2, vacuum, metal(POOR_METAL), (F, F, 1));
+    g.model.replace_boundary_condition("port2", BoundaryCondition::Absorbing { target: Target::Set("port2".into()) }).unwrap();
+    let r = solve_driven_asking(&g.model, Some("Step"), &Limits::default(), DrivenAsked { wall_losses: true, ..DrivenAsked::default() }).unwrap();
+    let losses = r.points[0].wall_losses[0].as_ref().unwrap();
+    let walls: f64 = losses.faces.iter().sum();
+    assert!(walls > 0.0 && losses.radiated > 0.5, "{walls:e} {}", losses.radiated);
+    assert!((s(&r, 0, 0, 0).norm_sqr() + walls + losses.radiated - 1.0).abs() <= TOLERANCE, "{walls:e} {}", losses.radiated);
 }
 
 #[test]

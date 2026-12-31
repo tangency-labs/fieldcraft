@@ -56,6 +56,26 @@ carries is |a|² / (2 Z_TE), Z_TE = ω μ₀ μᵣ / β (Pozar eq. 3.86), so
 the waves normalised to unit power. Below cutoff Z_TE is imaginary and S has no meaning as a
 power ratio; the step warns for every frequency where a port mode is evanescent.
 
+### 1.4 Wall losses
+
+A conductor's face takes ½ Re(1/Z_s) ∮ |E_t|² dS, the time average for peak phasors, and a mode
+of amplitude 1 brings in β ν / (2 ω μ₀) (Pozar eq. 3.86), so each face has a share of the incident
+power (`crates/solver/src/wall_loss.rs`). With `"wall_losses": true`, `solve.driven` integrates and
+stores the shares; `results.wall_losses {"power": "10 W"}` gives the incident, reflected,
+transmitted, radiated and wall power, the heat of each conductor and, with `"faces": true`, of each
+face. The shares add up to 1 − Σ |S_qp|² over the propagating ports q (an undriven port below cutoff can
+have a nonzero S, which the balance leaves out; the shares include the radiated power), on any mesh, by the matrix's own identity: a residual
+shows a wrong integral or solve, not a coarse mesh. The exception is a lumped port, whose sheet also absorbs what
+of the field is not uniform over it: that part is left in the residual. A port below cutoff brings no power in, so its
+powers are null rather than zero. A step with a matched layer is refused, because what the layer
+absorbs is not integrated.
+
+The solid that is heated is not in the electromagnetic model, whose every section is a medium for
+the field. Until the losses can be mapped onto another model's faces, a conductor's `mean_flux` is
+the value for a `surface_flux` load there. The value must carry the unit the reply names for it
+(its `units` map), or be converted to the target model's display system before it is entered: a
+bare number is read in the target's own display system.
+
 ## 2. Model and commands
 
 | Piece | Proposal | In this slice |

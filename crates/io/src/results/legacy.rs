@@ -343,6 +343,7 @@ impl DrivenV16 {
             beta: p.beta.into_iter().map(Some).collect(),
             absorbed: p.absorbed,
             far_field: p.far_field,
+            wall_losses: Vec::new(),
         };
         fieldcraft_solver::DrivenResult {
             step: self.step,
@@ -351,6 +352,7 @@ impl DrivenV16 {
             order: self.order,
             stats: self.stats,
             warnings: self.warnings,
+            walls: None,
         }
     }
 }

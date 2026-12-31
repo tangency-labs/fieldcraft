@@ -9,6 +9,7 @@ use fieldcraft_io::rstore::kinds::{check_solved, driven, kind_of};
 use fieldcraft_solver::StepResult;
 use fieldcraft_solver::analysis::Stats;
 use fieldcraft_solver::driven::{DrivenPoint, DrivenResult, FarFieldPoint, LUMPED, PatternPoint, PortMode};
+use fieldcraft_solver::wall_loss::{LossyWalls, PortLosses, WallFace};
 
 fn port(port: u32) -> PortMode {
     PortMode { port, mode: "TE10".into(), width: 0.02286, height: 0.01016, cutoff: Some(6.557e9), next_cutoff: Some(1.3114e10), resistance: None }
@@ -27,6 +28,7 @@ fn result() -> DrivenResult {
         beta: vec![Some([150.0, 0.0]), Some([0.0, -3.5])],
         absorbed,
         far_field,
+        wall_losses: Vec::new(),
     };
     let far_field = FarFieldPoint { power: 1e-3, pattern: vec![direction(0.5, Some(1.5)), direction(1.0, None)] };
     DrivenResult {
@@ -40,7 +42,30 @@ fn result() -> DrivenResult {
         order: 2,
         stats: Stats { dofs: 120, equations: 100, factor_entries: 900, lanczos_vectors: 0 },
         warnings: vec!["a warning".into()],
+        walls: None,
     }
+}
+
+/// [`result`] with its wall losses on two conductors' three faces, the port below cutoff without any.
+fn with_walls() -> DrivenResult {
+    let mut r = result();
+    let face = |element: u32, face: u8, conductor: u32| WallFace { element, face, conductor, area: 0.5 };
+    r.walls = Some(LossyWalls { conductors: vec!["inner".into(), "outer".into()], faces: vec![face(3, 1, 0), face(3, 4, 1), face(9, 2, 1)] });
+    for (i, p) in r.points.iter_mut().enumerate() {
+        let losses = |scale: f64| Some(PortLosses { faces: vec![scale, 0.0, 3.0 * scale], radiated: 0.25 * scale });
+        p.wall_losses = vec![losses(1e-4), if i == 1 { None } else { losses(2e-4) }];
+    }
+    r
+}
+
+/// Without a good conductor the losses are none, which is not the same as not asked for.
+fn without_conductors() -> DrivenResult {
+    let mut r = result();
+    r.walls = Some(LossyWalls::default());
+    for p in &mut r.points {
+        p.wall_losses = vec![Some(PortLosses::default()), None];
+    }
+    r
 }
 
 #[test]
@@ -48,13 +73,18 @@ fn driven_round_trips_bit_for_bit_with_every_array_read() {
     let empty = DrivenResult { ports: Vec::new(), points: Vec::new(), warnings: Vec::new(), ..result() };
     let unported = DrivenResult {
         ports: Vec::new(),
-        points: vec![DrivenPoint { frequency: 1e9, s: Vec::new(), beta: Vec::new(), absorbed: Vec::new(), far_field: None }],
+        points: vec![DrivenPoint { frequency: 1e9, s: Vec::new(), beta: Vec::new(), absorbed: Vec::new(), far_field: None, wall_losses: Vec::new() }],
         ..result()
     };
-    for r in [result(), empty, unported] {
+    for r in [result(), empty, unported, with_walls(), without_conductors()] {
         let step = StepResult::Driven(r);
         assert_eq!(kind_of(SolvedRef::Implicit(&step)), driven::KIND);
         common::assert_bit_exact(SolvedRef::Implicit(&step));
+        // The codec the bits are compared in leaves the wall losses out: compared whole.
+        let fieldcraft_io::results::Solved::Implicit(back) = common::round_trip(SolvedRef::Implicit(&step)).unwrap() else {
+            panic!("a driven result reads back as another")
+        };
+        assert_eq!(back, step);
     }
 }
 
@@ -133,6 +163,19 @@ fn a_driven_result_readers_could_not_index_is_refused() {
     refused("a far-field E_θ that is not a number", &far_field(|p| p.pattern[0].e_theta = [0.0, f64::NAN]));
     refused("a directivity that is not a number", &far_field(|p| p.pattern[1].directivity = Some(f64::NAN)));
     refused("a far-field power that is not a number", &far_field(|p| p.power = f64::NAN));
+    let walls = |f: fn(&mut DrivenResult)| {
+        move |r: &mut DrivenResult| {
+            *r = with_walls();
+            f(r);
+        }
+    };
+    refused("wall losses without their walls", &walls(|r| r.walls = None));
+    refused("walls without their losses", &walls(|r| r.points[1].wall_losses.clear()));
+    refused("a wall loss short", &walls(|r| r.points[0].wall_losses[0].as_mut().unwrap().faces.truncate(2)));
+    refused("a wall loss that is not a number", &walls(|r| r.points[0].wall_losses[0].as_mut().unwrap().faces[1] = f64::NAN));
+    refused("an infinite radiated share", &walls(|r| r.points[0].wall_losses[1].as_mut().unwrap().radiated = f64::INFINITY));
+    refused("a face on no conductor", &walls(|r| r.walls.as_mut().unwrap().faces[0].conductor = 2));
+    refused("a face without an area", &walls(|r| r.walls.as_mut().unwrap().faces[0].area = 0.0));
     refused("far fields with different directions", &|r| {
         r.points[0].far_field = Some(FarFieldPoint { power: 1.0, pattern: vec![direction(0.5, None)] });
     });

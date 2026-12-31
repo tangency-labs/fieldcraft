@@ -111,6 +111,9 @@
 //! [`locate`], [`evaluate`]) in the elements outside the layer and transforms it ([`Huygens`]): the
 //! power out, and per direction r e^{jkr} (E_θ, E_φ), the directivity and, for one plane wave,
 //! the bistatic cross-section 4π |r E_s|² / |E₀|².
+//!
+//! **Wall losses.** [`solve_driven_asking`] also gives the share of each driven port's power that
+//! each face of the conductors takes ([`crate::wall_loss`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -129,6 +132,7 @@ use crate::ldlt::LdltFactor;
 use crate::radiation::{FieldElement, Huygens, SurfacePoint, box_surface, evaluate, locate, surface_points};
 use crate::sparse::{Csr, add_entry};
 use crate::tem::{TemMode, Triangle};
+use crate::wall_loss::{LossyWalls, PortLosses, WallIntegrals};
 use crate::{Error, Limits, Result};
 
 /// One frequency of the sweep.
@@ -150,6 +154,12 @@ pub struct DrivenPoint {
     /// ([`FarFieldRequest`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub far_field: Option<FarFieldPoint>,
+    /// For each driven port, where the power it brings in goes among the conductors' faces, when
+    /// asked for ([`DrivenAsked::wall_losses`]; empty otherwise); `None` for a port whose own mode
+    /// is below cutoff. Left out of the serde forms: the encoding of older files follows them, and
+    /// a list per face is read by a command of its own.
+    #[serde(skip)]
+    pub wall_losses: Vec<Option<PortLosses>>,
 }
 
 /// Where a far field is wanted: a box round the sources and scatterers, inside the model and
@@ -273,6 +283,19 @@ pub struct DrivenResult {
     pub order: u8,
     pub stats: Stats,
     pub warnings: Vec<String>,
+    /// The conductors' faces the points' [`DrivenPoint::wall_losses`] are given on, when asked for.
+    /// Left out of the serde forms as those are.
+    #[serde(skip)]
+    pub walls: Option<LossyWalls>,
+}
+
+/// What a driven step computes beside its S-matrix.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DrivenAsked<'a> {
+    /// The far field of a step its sources drive.
+    pub far_field: Option<&'a FarFieldRequest>,
+    /// The power each face of the conductors takes, for each port of a step its ports drive.
+    pub wall_losses: bool,
 }
 
 /// What a port's dense entry weighs against the factor's cap, which counts entries of 8 bytes.
@@ -979,7 +1002,13 @@ pub fn solve_driven(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
 /// sweep when `far` asks for it. Sampling the box tests elements against its points, each test one unit of work,
 /// capped by [`Limits::max_factor_entries`] like the factor's own work.
 pub fn solve_driven_with(model: &Model, step: Option<&str>, limits: &Limits, far: Option<&FarFieldRequest>) -> Result<DrivenResult> {
-    sweep(model, step, limits, false, far).map(|(r, _)| r)
+    solve_driven_asking(model, step, limits, DrivenAsked { far_field: far, ..DrivenAsked::default() })
+}
+
+/// [`solve_driven`] with what `asked` adds to it. The wall losses are a value per frequency, port
+/// and conductor face; together they count against the factor's cap.
+pub fn solve_driven_asking(model: &Model, step: Option<&str>, limits: &Limits, asked: DrivenAsked<'_>) -> Result<DrivenResult> {
+    sweep(model, step, limits, false, asked).map(|(r, _)| r)
 }
 
 /// [`solve_driven`] with the field of every frequency (for what samples E and H from the edge
@@ -987,16 +1016,11 @@ pub fn solve_driven_with(model: &Model, step: Option<&str>, limits: &Limits, far
 /// complex values per frequency; together they count against the factor's cap, two entries a
 /// value, and a sweep beyond it is refused.
 pub fn solve_driven_fields(model: &Model, step: Option<&str>, limits: &Limits) -> Result<(DrivenResult, Vec<DrivenField>)> {
-    sweep(model, step, limits, true, None)
+    sweep(model, step, limits, true, DrivenAsked::default())
 }
 
-fn sweep(
-    model: &Model,
-    step: Option<&str>,
-    limits: &Limits,
-    keep_fields: bool,
-    far: Option<&FarFieldRequest>,
-) -> Result<(DrivenResult, Vec<DrivenField>)> {
+fn sweep(model: &Model, step: Option<&str>, limits: &Limits, keep_fields: bool, asked: DrivenAsked<'_>) -> Result<(DrivenResult, Vec<DrivenField>)> {
+    let far = asked.far_field;
     fieldcraft_model::progress::check()?;
     let resolved = model.resolve()?;
     let step = model.select_step(step, |p| matches!(p, Procedure::Driven { .. }), "driven")?;
@@ -1083,6 +1107,7 @@ fn sweep(
         }
     }
     let mut open: BTreeSet<[u32; 3]> = BTreeSet::new();
+    let mut open_faces: Vec<(Face, Impedance)> = Vec::new();
     let mut layer: Option<Layer> = None;
     for name in &step.boundary_conditions {
         match model.boundary_condition(name) {
@@ -1101,7 +1126,9 @@ fn sweep(
                     }
                     let t = tets.get(face.tet).ok_or_else(|| Error::Internal("an absorbing face's element out of range".into()))?;
                     if open.insert(key) {
-                        system.add_face(&mut faces, Impedance::Open { nu: t.nu, eps: t.eps }, &face, &elements)?;
+                        let impedance = Impedance::Open { nu: t.nu, eps: t.eps };
+                        system.add_face(&mut faces, impedance, &face, &elements)?;
+                        open_faces.push((face, impedance));
                     }
                 }
             }
@@ -1158,6 +1185,34 @@ fn sweep(
         }
         _ => {}
     }
+    let integrals = if asked.wall_losses {
+        if ports.is_empty() {
+            return Err(Error::Invalid(format!(
+                "step `{}` is driven by its sources: wall losses are shares of the power a port brings in, and it has no port",
+                step.name
+            )));
+        }
+        if layer.is_some() {
+            return Err(Error::NotSupported(format!(
+                "wall losses of step `{}` with a matched layer: what the layer absorbs is not integrated, so the power would not balance",
+                step.name
+            )));
+        }
+        let integrals = WallIntegrals::new(&system, &elements, open_faces)?;
+        let values = (points as usize).saturating_mul(ports.len()).saturating_mul(integrals.walls.faces.len());
+        if values > limits.max_factor_entries {
+            return Err(Error::Limit(format!(
+                "the wall losses ({} frequencies × {} ports × {} conductor faces) exceed the factor's limit of {}",
+                points as usize,
+                ports.len(),
+                integrals.walls.faces.len(),
+                limits.max_factor_entries
+            )));
+        }
+        Some(integrals)
+    } else {
+        None
+    };
     let outside: Vec<usize> = (0..tets.len()).filter(|i| !in_layer(*i)).collect();
     // The far field's sampling, before any matrix is built.
     let sampling = far.map(|request| Sampling::new(request, &system, &elements, &outside, &sources, points as usize, limits)).transpose()?;
@@ -1288,6 +1343,15 @@ fn sweep(
             limits.max_factor_entries
         )));
     }
+    // The wall losses collect each frequency's drive fields over the whole layout at once, held
+    // unknowns too; nothing else does here (kept fields have their own check).
+    if integrals.is_some() && drives.saturating_mul(layout.dofs()).saturating_mul(2) > limits.max_factor_entries {
+        return Err(Error::Limit(format!(
+            "{drives} drive fields over {} unknowns exceed the factor's limit of {}",
+            layout.dofs(),
+            limits.max_factor_entries
+        )));
+    }
     let (kf, mf) = system.volume(&elements, &graph, &free, |i| !in_layer(i))?;
     let faces = faces.restricted(&row_of);
     // A single plane wave's |E₀|, for the radar cross-section: its parts scaled by the largest
@@ -1395,7 +1459,7 @@ fn sweep(
                 (Some(sampling), Some(solution)) => Some(sampling.far_field(f, solution, incident)?),
                 _ => None,
             };
-            out.push(DrivenPoint { frequency: f, s: Vec::new(), beta: Vec::new(), absorbed: Vec::new(), far_field });
+            out.push(DrivenPoint { frequency: f, s: Vec::new(), beta: Vec::new(), absorbed: Vec::new(), far_field, wall_losses: Vec::new() });
             if let Some(solution) = solution.filter(|_| keep_fields) {
                 fields.push(DrivenField { frequency: f, fields: vec![solution] });
             }
@@ -1458,7 +1522,32 @@ fn sweep(
                 })
             })
             .collect();
-        out.push(DrivenPoint { frequency: f, s, beta: waves.iter().map(|w| w.beta().map(|b| [b.re, b.im])).collect(), absorbed, far_field: None });
+        let wall_losses = match &integrals {
+            Some(integrals) => {
+                // What each port that brings power in divides its shares by, β ν of a mode, with
+                // the field it drives. A lumped port's wave carries |a|² / (2 Z_s), a mode's
+                // |a|² β ν / (2 ω μ₀), so ω μ₀ / Z_s, its own term's coefficient, is its β ν.
+                let drives: Vec<Option<(f64, Vec<Complex64>)>> = ports
+                    .iter()
+                    .zip(&waves)
+                    .zip(&rhs)
+                    .map(|((p, wave), x)| match *wave {
+                        PortWave::Mode(beta) => (beta.im == 0.0).then(|| (beta.re * p.nu, whole(x))),
+                        PortWave::Sheet(resistance) => Some((Impedance::Sheet { resistance }.coefficient(omega).im, whole(x))),
+                    })
+                    .collect();
+                integrals.losses(&system, &elements, omega, &drives)?
+            }
+            None => Vec::new(),
+        };
+        out.push(DrivenPoint {
+            frequency: f,
+            s,
+            beta: waves.iter().map(|w| w.beta().map(|b| [b.re, b.im])).collect(),
+            absorbed,
+            far_field: None,
+            wall_losses,
+        });
         if keep_fields {
             fields.push(DrivenField { frequency: f, fields: rhs.iter().map(|x| whole(x)).collect() });
         }
@@ -1492,7 +1581,10 @@ fn sweep(
         })
         .collect();
     let stats = Stats { dofs: layout.dofs(), equations: free.len(), factor_entries, lanczos_vectors: 0 };
-    Ok((DrivenResult { step: step.name.clone(), ports: modes, points: out, order: degree, stats, warnings }, fields))
+    Ok((
+        DrivenResult { step: step.name.clone(), ports: modes, points: out, order: degree, stats, warnings, walls: integrals.map(|i| i.walls) },
+        fields,
+    ))
 }
 
 #[cfg(test)]
