@@ -243,6 +243,43 @@ worse of them: a static failure before any fatigue life, then the larger damage.
 is the smaller of theirs and, where either fails statically, at most its strength factor. It is
 above the yield strength if it is above either material's.
 
+### Crack growth
+
+`results.crack_growth` gives the life of a part that already has a crack: the cycles it takes to
+grow from a first size to fracture under a remote stress of constant range. It reads no model.
+
+```json
+{"command": "results.crack_growth", "params": {
+  "shape": {"type": "surface", "half_length": 2, "thickness": 20}, "size": 1,
+  "stress_range": 120, "ratio": 0.1,
+  "growth": {"rate": 1e-5, "at": 10, "exponent": 3, "threshold": 5}, "toughness": 60}}
+```
+
+The example's numbers are in the display system `mm-t-s-N-MPa`: lengths in mm, stresses in MPa, the
+rate in mm per cycle.
+
+The growth per cycle is Paris's law, da/dN = `rate` · (ΔK / `at`)^`exponent` (Paris & Erdogan 1963),
+with nothing below `threshold`. Stress intensities are in MPa·√m in every unit system. With `at` 1 the
+rate is the usual coefficient C, in the display length per cycle. Of a cycle that goes into
+compression only the tensile part counts (ASTM E647). A positive ratio R reads the law at
+ΔK/(1 − R)^(1−γ), γ = `walker` (Walker 1970); 1 is no effect.
+
+| `shape` | `size` | Stress intensity |
+|---|---|---|
+| `centre`, `width`? | half the length | Tada, Paris & Irwin 2000, §2.1 |
+| `edge`, `width`? | depth | Tada, Paris & Irwin 2000, §2.11 (the strip is free to bend) |
+| `embedded` | radius | 2σ√(a/π) (Sneddon 1946) |
+| `surface`, `half_length`?, `thickness`, `width`? | depth | Newman & Raju 1981, 1983, at the deepest point and at the surface, so the shape changes as it grows |
+
+The growth ends at the `toughness` (K at the top of the cycle), at the size `until`, at the plate's
+far face (`through`), or where the equation ends (`range`: a centre crack's full length reaches 0.95
+of a strip's width, an edge crack's depth does, and a surface crack reaches half the plate's width).
+A surface crack outside the equation's depth and aspect-ratio limits is refused before that. The life after `through` or `range` is not counted. Not included: bending
+across the crack, weld or notch magnification, plastic collapse of what is left of the section,
+overload retardation, and varying amplitudes. Closed-form lives (constant geometry factor), the
+fracture size, the ratio's effect and the equations' limits are checked in
+`crates/fem/src/crack_growth.rs`.
+
 ## Output
 
 | Field | Meaning | Where it has no value |
@@ -323,8 +360,8 @@ them: they assess the load as the assessment gives it, not the illustrative defo
   (Findley, Dang Van, Fatemi–Socie) are not provided.
 - **Linear damage.** Palmgren–Miner sums damage without regard to the order of the cycles; real
   sequences (high then low, low then high) can fail at sums well away from 1.
-- **No welds**, no welded-joint detail categories or hot-spot stresses, no crack growth (Paris),
-  no fracture mechanics.
+- **No welds**, no welded-joint detail categories or hot-spot stresses. A crack's growth is a
+  [calculation of its own](#crack-growth), on handbook shapes; no crack in the mesh.
 - **Cost and cancelling.** The fatigue fields are computed from the result over all nodes and
   distinct cycles, all three at once, and kept until the model changes: contours and path plots
   reuse them, probes and `results.fatigue` compute their own. The work is capped at 5·10⁸
@@ -356,9 +393,16 @@ them: they assess the load as the assessment gives it, not the illustrative defo
 | `crates/engine/src/fatigue.rs` | `evaluate` over a result, the nodes' materials, the fields |
 | `crates/engine/src/cmd/fatigue.rs` | `model.fatigue.set`, `model.fatigue.delete`, `results.fatigue`; the probe entries |
 | `crates/engine/src/cmd/define.rs` | `model.material.fatigue` |
+| `crates/fem/src/crack_growth.rs`, `crates/engine/src/cmd/crack_growth.rs` | `results.crack_growth` |
 
 ## References
 
+- P. C. Paris, F. Erdogan. *A critical analysis of crack propagation laws.* J. Basic Eng. 85(4):528–533, 1963.
+- H. Tada, P. C. Paris, G. R. Irwin. *The Stress Analysis of Cracks Handbook*, 3rd ed. ASME, 2000.
+- J. C. Newman, I. S. Raju. *An empirical stress-intensity factor equation for the surface crack.* Eng. Fract. Mech. 15:185–192, 1981; *Stress-intensity factor equations for cracks in three-dimensional finite bodies.* ASTM STP 791:I-238–I-265, 1983.
+- I. N. Sneddon. *The distribution of stress in the neighbourhood of a crack in an elastic solid.* Proc. R. Soc. A 187:229–260, 1946.
+- K. Walker. *The effect of stress ratio during crack propagation and fatigue for 2024-T3 and 7075-T6 aluminum.* ASTM STP 462:1–14, 1970.
+- ASTM E647. *Standard Test Method for Measurement of Fatigue Crack Growth Rates.* ASTM International.
 - O. H. Basquin. *The exponential law of endurance tests.* Proc. ASTM 10:625–630, 1910.
 - M. A. Miner. *Cumulative damage in fatigue.* J. Appl. Mech. 12:A159–A164, 1945.
 - W. Gerber. *Bestimmung der zulässigen Spannungen in Eisenconstructionen.* Z. Bayer. Architekten- u. Ingenieur-Vereins 6:101–110, 1874.

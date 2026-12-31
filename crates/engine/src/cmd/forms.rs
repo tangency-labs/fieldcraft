@@ -559,6 +559,56 @@ pub const FATIGUE_SET: &[Field] = &[
         .help("Multiplies the whole stress history, amplitude and mean alike (the result is linear in the load): a stress concentration the mesh does not hold, or 1/k for a surface or size factor k. One number for both; a fatigue notch factor is usually applied to the amplitude and, where the notch does not yield, the mean too. 1 leaves the stresses as solved.")
         .def("1"),
 ];
+const CRACK_WIDTH: Field = above_zero("width", "Width", D::Length).help("The width of the body across the crack; without one it has no edges.");
+pub const CRACK_GROWTH: &[Field] = &[
+    variants(
+        "shape",
+        "Crack",
+        &[
+            variant(
+                "surface",
+                "Surface crack in a plate",
+                &[
+                    above_zero("half_length", "Half length", D::Length)
+                        .help("Half the crack's length along the surface; the depth, a half circle, when empty.")
+                        .hint("a half circle"),
+                    above_zero("thickness", "Thickness", D::Length).help("The plate's thickness, which the crack grows through.").req(),
+                    CRACK_WIDTH,
+                ],
+            ),
+            variant("edge", "Edge crack through a strip", &[CRACK_WIDTH]),
+            variant("centre", "Centre crack through a strip", &[CRACK_WIDTH]),
+            variant("embedded", "Circular crack inside", &[]),
+        ],
+    )
+    .help("The crack's shape and the body it is in; the stress pulls straight across it.")
+    .req(),
+    above_zero("size", "First size", D::Length)
+        .help("The depth of a surface or edge crack, half the length of a centre crack, the radius of an embedded one.")
+        .req(),
+    above_zero("stress_range", "Stress range", D::Stress).help("The largest less the smallest remote stress of the cycle.").req(),
+    num("ratio", "Stress ratio R", D::None).help("Smallest over largest stress, below 1; the compressed part of a cycle does not count.").def("0"),
+    group(
+        "growth",
+        "Growth law",
+        &[
+            above_zero("rate", "Growth per cycle", D::Length).help("How far the crack grows in one cycle at the reference range.").req(),
+            above_zero("at", "Reference range (MPa·√m)", D::None)
+                .help("The stress intensity range, in MPa·√m, the growth per cycle is given at; at 1 it is Paris's coefficient C.")
+                .def("1"),
+            above_zero("exponent", "Exponent m", D::None).help("The slope of the growth rate on log-log axes: 2 to 4 for metals.").req(),
+            above_zero("threshold", "Threshold (MPa·√m)", D::None).help("The stress intensity range at and below which the crack does not grow."),
+            range("walker", "Walker's γ", D::None, 0.0, 1.0)
+                .help("The effect of a positive stress ratio on the growth: 1 for none, about 0.5 for many metals.")
+                .def("1"),
+        ],
+    )
+    .help("Paris's law, from tests of the material.")
+    .req(),
+    above_zero("toughness", "Toughness (MPa·√m)", D::None).help("The stress intensity the material fractures at."),
+    above_zero("until", "Stop at size", D::Length).help("The size at which to stop, such as the largest an inspection tolerates."),
+    int("points", "Rows", 2, super::crack_growth::MAX_POINTS as i64).help("Rows of the growth history in the reply.").def("21"),
+];
 pub const FATIGUE_DELETE: &[Field] = &[reference("step", "Step", C::Step).help("The step whose fatigue assessment is removed.").req()];
 pub const MATERIAL_DAMAGE: &[Field] = &[
     reference("name", "Material", C::Material).help("The material to change.").req(),

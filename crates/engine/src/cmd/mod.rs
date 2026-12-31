@@ -4,6 +4,7 @@ mod block;
 pub(crate) mod bond_find;
 mod cells;
 mod contact;
+mod crack_growth;
 mod cyclic;
 pub(crate) mod datum;
 pub(crate) mod deck;
@@ -366,6 +367,7 @@ pub static ALL: &[CommandSpec] = &[
     linearize::LINEARIZE,
     difference::DIFFERENCE,
     fatigue::REPORT,
+    crack_growth::CRACK_GROWTH,
     diagnostics::CRASH_REPORTS,
     diagnostics::CRASH_REPORT,
     diagnostics::CRASH_REPORTS_DELETE,

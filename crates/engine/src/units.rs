@@ -734,6 +734,10 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     (
+        "results.crack_growth",
+        &[("/size", Dim::Length), ("/half_length", Dim::Length), ("/history/*/size", Dim::Length), ("/history/*/half_length", Dim::Length)],
+    ),
+    (
         "solve.psd",
         &[
             ("/input_rms_acceleration", Dim::Acceleration),
