@@ -674,8 +674,11 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
     let mut shown = Shown { failed, ..Shown::default() };
     // A result with nothing to draw (a grid solve's result on a hidden body) leaves the model.
     let plot = s.results_view.as_ref().and_then(|v| s.latest_result(&v.step).map(|(r, _)| (v, r))).filter(|(_, r)| r.drawn_in(s));
-    // Over a results plot, the symbols of what its step used.
-    let glyphs = s.glyphs(&base, plot.map(|(v, _)| v.step.as_str()));
+    // Over a results plot, the symbols of what its step used, on the mesh only: a symbol placed
+    // on a body's geometry stays where the undeformed geometry is, off a deformed result (as
+    // the window draws them).
+    let names: Vec<&str> = if plot.is_some() { Vec::new() } else { bodies.iter().map(String::as_str).collect() };
+    let glyphs = s.glyphs(&base, plot.map(|(v, _)| v.step.as_str()), &names);
     let anchors = |display, extent| glyphs.anchor_bounds(display, Show::DEFAULT.glyphs(), extent);
     let Some((view, result)) = plot else {
         let mut scene = model_scene(s, &base, p);
@@ -1418,6 +1421,161 @@ mod tests {
     use fieldcraft_render::StandardView;
     use serde_json::json;
 
+    /// Before meshing, a support and a load on a box's faces, edges and corner are drawn where
+    /// they act: on the geometry. Without them the picture has no symbols; with them it has some
+    /// on each kind of reference, and after meshing they are still drawn.
+    #[test]
+    fn supports_and_loads_are_drawn_on_the_geometry_before_meshing() {
+        let (_d, mut s) = crate::cmd::datum::tests::scripted(json!([
+            {"command": "solid.box", "params": {"corner": [0, 0, 0], "length": 100, "width": 40, "height": 20, "body_name": "Block"}},
+        ]));
+        let shape = s.design.as_ref().and_then(|d| d.body("Block")).cloned().unwrap();
+        let surfaces = shape.face_surfaces().unwrap();
+        let face = |want: fn([f64; 3]) -> bool| -> String {
+            shape
+                .faces()
+                .iter()
+                .zip(&surfaces)
+                .find(|(_, x)| matches!(x, Some(fieldcraft_geometry::FaceSurface::Plane { normal, .. }) if want(*normal)))
+                .map(|(f, _)| f.name.clone())
+                .unwrap()
+        };
+        let (end, top) = (face(|n| n[0] < -0.9), face(|n| n[2] > 0.9));
+        let edge = shape.edges().unwrap()[0].name.clone();
+        let corner = shape.vertices().unwrap()[0].name.clone();
+        let lines = |s: &Session| super::scene(s, &Palette::LIGHT).0.lines.len();
+        let bare = lines(&s);
+        let mut drawn = Vec::new();
+        for (name, member) in [
+            ("end", json!({"body": "Block", "face": end})),
+            ("rim", json!({"body": "Block", "edge": edge})),
+            ("tip", json!({"body": "Block", "vertex": corner})),
+        ] {
+            s.execute("model.set.create", &json!({"name": name, "geometry": [member]})).unwrap();
+            let before = lines(&s);
+            s.execute("model.boundary_condition.create", &json!({"name": format!("held_{name}"), "type": "fixed", "target": {"set": name}})).unwrap();
+            drawn.push((name, lines(&s) - before));
+        }
+        s.execute("model.set.create", &json!({"name": "top", "geometry": [{"body": "Block", "face": top}]})).unwrap();
+        let before = lines(&s);
+        s.execute("model.load.create", &json!({"name": "push", "type": "force", "target": {"set": "top"}, "vector": [0, 0, -100]})).unwrap();
+        drawn.push(("top", lines(&s) - before));
+        assert!(drawn.iter().all(|(_, n)| *n > 0), "{bare} {drawn:?}");
+        s.execute("mesh.tet.generate", &json!({"size": 10})).unwrap();
+        // Meshed, the symbols are on the mesh nodes: the supports and the load each still draw.
+        let colored = |s: &Session, c: fieldcraft_render::Rgb| super::scene(s, &Palette::LIGHT).0.lines.iter().filter(|l| l.color == c).count();
+        let glyphs = Palette::LIGHT.glyphs;
+        assert!(colored(&s, glyphs.constraint) > 0 && colored(&s, glyphs.load) > 0, "meshed, still drawn");
+    }
+
+    /// A grid solve's deformed result is drawn without the symbols placed on the undeformed
+    /// geometry, which would float off it; the model's picture keeps them.
+    #[test]
+    fn results_pictures_leave_out_symbols_placed_on_geometry() {
+        let (_d, mut s) = crate::cmd::datum::tests::scripted(json!([
+            {"command": "solid.box", "params": {"corner": [0, 0, 0], "length": 40, "width": 10, "height": 10, "body_name": "Block"}},
+        ]));
+        let shape = s.design.as_ref().and_then(|d| d.body("Block")).cloned().unwrap();
+        let surfaces = shape.face_surfaces().unwrap();
+        let face = |want: fn([f64; 3]) -> bool| -> String {
+            shape
+                .faces()
+                .iter()
+                .zip(&surfaces)
+                .find(|(_, x)| matches!(x, Some(fieldcraft_geometry::FaceSurface::Plane { normal, .. }) if want(*normal)))
+                .map(|(f, _)| f.name.clone())
+                .unwrap()
+        };
+        let (root, end) = (face(|n| n[0] < -0.9), face(|n| n[0] > 0.9));
+        s.run_script(&json!([
+            {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}}},
+            {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Block"}]}},
+            {"command": "model.section.create", "params": {"name": "Solid", "set": "all", "material": "Steel", "kind": {"type": "solid"}}},
+            {"command": "model.set.create", "params": {"name": "root", "geometry": [{"body": "Block", "face": root}]}},
+            {"command": "model.set.create", "params": {"name": "end", "geometry": [{"body": "Block", "face": end}]}},
+            {"command": "model.boundary_condition.create", "params": {"name": "Clamp", "type": "fixed", "target": {"set": "root"}}},
+            {"command": "model.load.create", "params": {"name": "Push", "type": "force", "target": {"set": "end"}, "vector": [0, 0, -500]}},
+            {"command": "model.step.create", "params": {"name": "Bend", "procedure": {"type": "static"}, "boundary_conditions": ["Clamp"], "loads": ["Push"]}},
+        ]))
+        .unwrap();
+        let anchored = |s: &Session| {
+            let pic = picture(s, &Palette::LIGHT, None, Vec3::Z);
+            !pic.glyphs.anchor_bounds(&pic.drawn, Show::DEFAULT.glyphs(), pic.extent).is_empty()
+        };
+        assert!(anchored(&s), "the model's picture draws the support and the load on the geometry");
+        s.execute("solve.static.grid", &json!({"cell_size": 5, "degree": 2})).unwrap();
+        s.execute("results.deformed", &json!({"step": "Bend", "show": true, "scale": "auto"})).unwrap();
+        assert!(!anchored(&s), "the deformed result's picture leaves the geometry's symbols out");
+    }
+
+    /// A body whose last element was removed is off the mesh again, whatever nodes it left: its
+    /// support is drawn on its geometry. A pressure on faces whose shell side is chosen waits for
+    /// the mesh, which alone knows which way they point, rather than point the wrong way.
+    #[test]
+    fn geometry_symbols_after_elements_go_and_on_a_chosen_side() {
+        let (_d, mut s) = crate::cmd::datum::tests::scripted(json!([
+            {"command": "solid.box", "params": {"corner": [0, 0, 0], "length": 100, "width": 40, "height": 20, "body_name": "A"}},
+        ]));
+        let glyphs = Palette::LIGHT.glyphs;
+        let colored = |s: &Session, c: fieldcraft_render::Rgb| super::scene(s, &Palette::LIGHT).0.lines.iter().filter(|l| l.color == c).count();
+        s.execute("model.set.create", &json!({"name": "all", "geometry": [{"body": "A"}]})).unwrap();
+        s.execute("model.boundary_condition.create", &json!({"name": "Fix", "type": "fixed", "target": {"set": "all"}})).unwrap();
+        let before = colored(&s, glyphs.constraint);
+        assert!(before > 0);
+        s.execute("mesh.tet.generate", &json!({"body": "A", "size": 40})).unwrap();
+        let labels: Vec<u32> = s.model.elements().keys().copied().collect();
+        for l in labels {
+            s.execute("mesh.element.remove", &json!({"label": l})).unwrap();
+        }
+        assert!(s.model.elements().is_empty() && !s.model.nodes().is_empty(), "its nodes stay");
+        assert!(colored(&s, glyphs.constraint) > 0, "drawn on its geometry again");
+        let face = s.design.as_ref().and_then(|d| d.body("A")).map(|b| b.faces()[0].name.clone()).unwrap();
+        let side = json!({"type": "towards", "point": [50, 20, -100]});
+        s.execute("model.set.create", &json!({"name": "skin", "geometry": [{"body": "A", "face": face}], "side": side})).unwrap();
+        let loads = colored(&s, glyphs.load);
+        s.execute("model.load.create", &json!({"name": "p", "type": "pressure", "set": "skin", "magnitude": 1})).unwrap();
+        assert_eq!(colored(&s, glyphs.load), loads, "no pressure arrow before the mesh says which way the side faces");
+    }
+
+    /// Before meshing, a body with a shell section shows a support that holds rotations only (its
+    /// nodes will rotate), a solid body does not; in a set across two bodies, the body not meshed
+    /// yet keeps its symbols on its geometry beside the meshed one's on its nodes.
+    #[test]
+    fn geometry_symbols_know_rotation_and_mixed_sets() {
+        let (_d, mut s) = crate::cmd::datum::tests::scripted(json!([
+            {"command": "solid.box", "params": {"corner": [0, 0, 0], "length": 100, "width": 40, "height": 20, "body_name": "A"}},
+            {"command": "solid.box", "params": {"corner": [200, 0, 0], "length": 100, "width": 40, "height": 20, "body_name": "B"}},
+        ]));
+        let glyphs = Palette::LIGHT.glyphs;
+        let held = |s: &Session| super::scene(s, &Palette::LIGHT).0.lines.iter().filter(|l| l.color == glyphs.constraint).count();
+        let face = |body: &str| s.design.as_ref().and_then(|d| d.body(body)).map(|b| b.faces()[0].name.clone()).unwrap();
+        let (fa, fb) = (face("A"), face("B"));
+        s.execute("model.set.create", &json!({"name": "ends", "geometry": [{"body": "A", "face": fa}, {"body": "B", "face": fb}]})).unwrap();
+        s.execute(
+            "model.boundary_condition.create",
+            &json!({"name": "Turn", "type": "displacement", "target": {"set": "ends"}, "values": [null, null, null, 0, null, null]}),
+        )
+        .unwrap();
+        assert_eq!(held(&s), 0, "solid bodies: no rotation to hold");
+        s.execute("model.material.create", &json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 2.1e11, "poisson": 0.3}})).unwrap();
+        s.execute("model.set.create", &json!({"name": "skin", "geometry": [{"body": "B"}]})).unwrap();
+        s.execute(
+            "model.section.create",
+            &json!({"name": "Skin", "set": "skin", "material": "Steel", "kind": {"type": "shell", "thickness": 0.002}}),
+        )
+        .unwrap();
+        assert!(held(&s) > 0, "a shell body's rotation is held");
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.execute("model.set.create", &json!({"name": "a_end", "geometry": [{"body": "A", "face": fa}]})).unwrap();
+        s.execute("mesh.tet.generate", &json!({"body": "A", "size": 10})).unwrap();
+        s.execute("model.boundary_condition.create", &json!({"name": "FixA", "type": "fixed", "target": {"set": "a_end"}})).unwrap();
+        let a_only = held(&s);
+        s.execute("model.boundary_condition.create", &json!({"name": "Fix", "type": "fixed", "target": {"set": "ends"}})).unwrap();
+        let with_b = held(&s);
+        // Fix draws A's face (on its nodes) and B's (on the geometry): more than A's twice.
+        assert!(a_only > 0 && with_b > 2 * a_only, "{a_only} {with_b}");
+    }
+
     use super::*;
 
     #[test]
@@ -1441,7 +1599,7 @@ mod tests {
         let direct = |s: &Session| super::aim(s, &explicit, Camera::default(), 1.6).unwrap();
         let clean_direct = direct(&s);
         let clean_symbols = super::scene(&s, &Palette::LIGHT).0.lines;
-        let clean_unit = s.glyphs(&display(&s).0, None).model_unit();
+        let clean_unit = s.glyphs(&display(&s).0, None, &[]).model_unit();
         // Older planar meshes could save the triangulator's super-triangle as unused nodes.
         for (label, xyz) in [(4, [-195., -95., 0.]), (5, [205., -95., 0.]), (6, [5., 205., 0.])] {
             s.model.set_node(label, xyz).unwrap();
@@ -1457,7 +1615,7 @@ mod tests {
         let legacy_direct = direct(&s);
         assert_eq!((legacy_direct.target, legacy_direct.distance), (clean_direct.target, clean_direct.distance));
         assert_eq!(super::scene(&s, &Palette::LIGHT).0.lines, clean_symbols);
-        assert_eq!(s.glyphs(&display(&s).0, None).model_unit(), clean_unit);
+        assert_eq!(s.glyphs(&display(&s).0, None, &[]).model_unit(), clean_unit);
         let plane = section_plane(&s, Some(Section { axis: 1, at: None }), &display(&s).0, Vec3::Y).unwrap();
         assert_eq!(plane.origin.y, 5.0);
         s.execute("view.section", &json!({"plane": "y"})).unwrap();
