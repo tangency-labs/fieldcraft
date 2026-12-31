@@ -93,6 +93,8 @@ pub struct Plot {
     /// the assessment or of a material's fatigue data keeps the result current but changes the
     /// field. `None` for every other field.
     pub fatigue: Option<String>,
+    /// Whether the build direction of a stress across layers was given, not the one shown or the design's own.
+    pub direction_given: bool,
 }
 
 impl Plot {
@@ -461,6 +463,7 @@ impl Index {
             xyz,
             result: Arc::downgrade(result),
             fatigue: field.is_fatigue().then(|| crate::fatigue::inputs(model, result.step())),
+            direction_given: false,
         };
         let nodes = result.nodes();
         let sampled = self.locate_all(model, &plot.xyz, |label, len, location| match &safety {
