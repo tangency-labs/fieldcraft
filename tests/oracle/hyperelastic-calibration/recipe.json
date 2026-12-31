@@ -1,0 +1,5 @@
+[
+ {"command": "model.material.calibrate", "params": {"model": "neo_hookean", "poisson": 0.499, "deformation": "stretch", "uniaxial": [[2, 4], [0.5, -6]]}, "id": "neo"},
+ {"command": "model.material.calibrate", "params": {"model": "mooney_rivlin", "poisson": 0.499, "deformation": "stretch", "uniaxial": [[2, 1.925]], "equibiaxial": [[2, 3.54375]], "planar": [[2, 2.25]]}, "id": "mooney"},
+ {"command": "model.material.calibrate", "params": {"model": "yeoh", "poisson": 0.499, "deformation": "stretch", "uniaxial": [[0.5, -3.390625], [2, 1.694], [3, 3.6592592592592594]]}, "id": "yeoh"}
+]
