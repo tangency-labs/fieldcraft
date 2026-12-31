@@ -1231,6 +1231,17 @@ fn masses_springs_and_contacts_that_do_not_do_what_they_seem_to_are_said() {
     m.add_spring("face-spring", spring("end")).unwrap();
     assert_eq!(said(&m, "acts in full at each of the 4 nodes of set `end`"), 2);
 
+    // Machine feet on corners of the part: as many on every mesh, and meant one each.
+    let corners = ["a", "b", "c", "d"].map(|v| GeometryRef::new("Bar", fieldcraft_model::Entity::Vertex(v.into())).unwrap());
+    for (n, corner) in [1, 2, 3, 4].into_iter().zip(&corners) {
+        let tag = m.geometry_tag(corner).unwrap();
+        m.tag_node(n, tag).unwrap();
+    }
+    m.add_set("feet", Set::of_geometry(corners.to_vec())).unwrap();
+    m.add_mass("machine", mass("feet")).unwrap();
+    assert_eq!(said(&m, "acts in full at each"), 2);
+    m.remove_mass("machine").unwrap();
+
     let gravity = |set: Option<&str>| Load::Gravity { acceleration: [0.0, 0.0, -9.81], set: set.map(Into::into) };
     m.add_load("everything", gravity(None)).unwrap();
     assert_eq!(said(&m, "not on point masses"), 0);
@@ -1244,4 +1255,113 @@ fn masses_springs_and_contacts_that_do_not_do_what_they_seem_to_are_said() {
     m.add_set("end-again", Set::of_geometry(vec![GeometryRef::face("Bar", "right").unwrap()])).unwrap();
     m.add_contact("one-side", pair("end", "end-again")).unwrap();
     assert_eq!(said(&m, "a face cannot touch itself"), 1);
+}
+
+/// A total force on the picked nodes of a bar's end is shared equally: over one layer, or two of the same
+/// height, that is through the centre; over layers 1 and 9 high it acts at a third of (0 + 1 + 10), 1.33 below
+/// the middle. Said for a pull, not for a push along the height, nor when the set is the face.
+#[test]
+fn a_total_force_on_nodes_that_acts_off_the_faces_centre_is_said() {
+    let said = |layers: &[f64], vector: [f64; 3], faces: bool| {
+        let mut m = Model::default();
+        for (k, z) in layers.iter().enumerate() {
+            for (i, [x, y]) in [[0.0, 0.0], [50.0, 0.0], [50.0, 20.0], [0.0, 20.0]].into_iter().enumerate() {
+                m.set_node((4 * k + i + 1) as u32, [x, y, *z]).unwrap();
+            }
+        }
+        let count = layers.len() as u32 - 1;
+        for k in 0..count {
+            m.set_element(k + 1, ElementKind::Hex8, (1..=8).map(|n| 4 * k + n).collect()).unwrap();
+        }
+        let end = if faces {
+            Set { faces: (1..=count).map(|element| ElementFace { element, face: 4 }).collect(), ..Set::default() }
+        } else {
+            Set { nodes: (0..=count).flat_map(|k| [4 * k + 2, 4 * k + 3]).collect(), ..Set::default() }
+        };
+        m.add_set("end", end).unwrap();
+        m.add_load("pull", Load::Force { target: Target::Set("end".into()), vector, distribution: Distribution::Total }).unwrap();
+        m.check().iter().map(ToString::to_string).filter(|t| t.contains("off the faces' centre")).collect::<Vec<_>>()
+    };
+    let pull = [100.0, 0.0, 0.0];
+    for layers in [&[0.0, 10.0][..], &[0.0, 5.0, 10.0]] {
+        assert_eq!(said(layers, pull, false), Vec::<String>::new());
+    }
+    let uneven = [0.0, 1.0, 10.0];
+    let one = said(&uneven, pull, false);
+    assert!(one.len() == 1 && one[0].contains("by the 6 nodes of set `end`") && one[0].contains("acts 1333.33 mm off"), "{one:?}");
+    assert_eq!(said(&uneven, pull, true), Vec::<String>::new());
+    // Along the face it does not bend: up its height, or across it.
+    for along in [[0.0, 0.0, 100.0], [0.0, 100.0, 0.0]] {
+        assert_eq!(said(&uneven, along, false), Vec::<String>::new());
+    }
+    // Pulled askew, the pull is still off the centre.
+    assert_eq!(said(&uneven, [100.0, 100.0, 0.0], false).len(), 1);
+    // A piece of the volume, whose faces are no place to put it.
+    let mut m = Model::default();
+    for (i, [x, y, z]) in (0..12).map(|i| (i, [[0.0, 1.0, 1.0, 0.0][i % 4], [0.0, 0.0, 1.0, 1.0][i % 4], [0.0, 1.0, 9.0][i / 4]])) {
+        m.set_node(i as u32 + 1, [x, y, z]).unwrap();
+    }
+    for k in 0..2 {
+        m.set_element(k + 1, ElementKind::Hex8, (1..=8).map(|n| 4 * k + n).collect()).unwrap();
+    }
+    m.add_set("core", Set { nodes: (1..=12).collect(), ..Set::default() }).unwrap();
+    m.add_load("push", Load::Force { target: Target::Set("core".into()), vector: pull, distribution: Distribution::Total }).unwrap();
+    assert!(m.check().iter().all(|d| !d.message.contains("off the faces' centre")));
+}
+
+/// The same on the nodes of a 2D model's edge: over elements 1 and 9 high the force acts at a third of
+/// (0 + 1 + 10), 1.33 below the middle; of a section that revolves about Y the outer node stands for more
+/// than the inner one, so even elements 1 wide from radius 0 to 2 put it at 1 where 4/3 is the middle.
+#[test]
+fn a_total_force_on_the_nodes_of_a_2d_edge_that_acts_off_its_centre_is_said() {
+    let said = |heights: &[f64], kind: SectionKind, vector: [f64; 3], quadratic: bool| {
+        let revolved = matches!(kind, SectionKind::Axisymmetric { .. });
+        // Along the edge, then across it: up for a sheet pulled along X, outwards for a body of revolution.
+        let at = |along: f64, across: f64| if revolved { [along, -across, 0.0] } else { [across, along, 0.0] };
+        let mut m = Model::default();
+        let mut label = 0;
+        let mut node = |m: &mut Model, xyz: [f64; 3]| {
+            label += 1;
+            m.set_node(label, xyz).unwrap();
+            label
+        };
+        let rows: Vec<[u32; 2]> = heights.iter().map(|h| [0.0, 5.0].map(|x| node(&mut m, at(*h, x)))).collect();
+        let mut end: Vec<u32> = rows.iter().map(|r| r[1]).collect();
+        for (k, pair) in rows.windows(2).enumerate() {
+            let ([a, b], [d, c], mid) = (pair[0], pair[1], 0.5 * (heights[k] + heights[k + 1]));
+            let mut nodes = if revolved { vec![b, c, d, a] } else { vec![a, b, c, d] };
+            if quadratic {
+                let sides: Vec<[f64; 3]> = (0..4)
+                    .map(|i| {
+                        let [p, q] = [nodes[i], nodes[(i + 1) % 4]].map(|n| m.node(n).unwrap().xyz);
+                        std::array::from_fn(|k| 0.5 * (p[k] + q[k]))
+                    })
+                    .collect();
+                for xyz in sides {
+                    nodes.push(node(&mut m, xyz));
+                }
+                end.extend(nodes[4..].iter().filter(|n| m.node(**n).unwrap().xyz == at(mid, 5.0)));
+            }
+            m.set_element(k as u32 + 1, if quadratic { ElementKind::Quad8 } else { ElementKind::Quad4 }, nodes).unwrap();
+        }
+        end.sort_unstable();
+        m.add_set("all", Set { elements: (1..heights.len() as u32).collect(), ..Set::default() }).unwrap();
+        m.add_set("end", Set { nodes: end, ..Set::default() }).unwrap();
+        m.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 210e9, poisson: 0.3 }), ..Material::default() }).unwrap();
+        m.add_section("s", Section { set: "all".into(), material: "Steel".into(), kind, formulation: Formulation::default(), reference_point: None })
+            .unwrap();
+        m.add_load("pull", Load::Force { target: Target::Set("end".into()), vector, distribution: Distribution::Total }).unwrap();
+        m.check().iter().map(ToString::to_string).filter(|t| t.contains("off the edges' centre")).collect::<Vec<_>>()
+    };
+    let sheet = || SectionKind::PlaneStress { thickness: 1.0 };
+    let pull = [100.0, 0.0, 0.0];
+    for quadratic in [false, true] {
+        assert_eq!(said(&[0.0, 5.0, 10.0], sheet(), pull, quadratic), Vec::<String>::new());
+        assert_eq!(said(&[0.0, 1.0, 10.0], sheet(), pull, quadratic).len(), 1);
+        assert_eq!(said(&[0.0, 1.0, 10.0], sheet(), [0.0, 100.0, 0.0], quadratic), Vec::<String>::new(), "along the edge");
+    }
+    let one = said(&[0.0, 1.0, 10.0], sheet(), pull, false);
+    assert!(one[0].contains("by the 3 nodes of set `end`") && one[0].contains("acts 1333.33 mm off"), "{one:?}");
+    let turned = said(&[0.0, 1.0, 2.0], SectionKind::Axisymmetric { twist: false }, [0.0, -100.0, 0.0], false);
+    assert!(turned.len() == 1 && turned[0].contains("acts 333.333 mm off"), "{turned:?}");
 }
