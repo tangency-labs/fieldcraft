@@ -4336,6 +4336,68 @@ pub const SOLVE_HARMONIC: &[Field] = &[
     THREADS,
 ];
 const DAMPING_ITEM: Field = range("", "ζ", D::None, MIN_MODAL_DAMPING, 0.999_999);
+/// A place in the plane of a splash.
+const PLANE: &[&str] = &["x", "y"];
+
+pub const SOLVE_SPLASH: &[Field] = &[
+    vector("tank", "Tank", D::Length, &["width", "height"]).help("The tank's inside; its lower left corner is the origin.").req(),
+    flag("lid", "Lid").help("Close the tank above. What goes over the walls of an open one is left out from there on.").def("false"),
+    rows_up_to(
+        "liquid",
+        "Liquid",
+        &[
+            vector("low", "Lower left corner", D::Length, PLANE).help("Where the body of liquid starts.").req(),
+            vector("high", "Upper right corner", D::Length, PLANE).help("Where it ends; at least 4 spacings from the lower left one each way.").req(),
+            choice("shape", "Shape", &[("rectangle", "Rectangle"), ("ellipse", "Ellipse")])
+                .help("The rectangle between the corners, or the ellipse in it.")
+                .def("\"rectangle\""),
+            vector("velocity", "Velocity", D::Velocity, PLANE).help("How it moves at the start.").def("[0, 0]"),
+        ],
+        fieldcraft_solver::splash::MAX_BLOCKS,
+    )
+    .help("The bodies of liquid at the start. One that stands still on the floor starts with the pressure of its depth.")
+    .req()
+    .non_empty(),
+    rows_up_to(
+        "boxes",
+        "Solid boxes",
+        &[
+            vector("low", "Lower left corner", D::Length, PLANE).help("Where the box starts.").req(),
+            vector("high", "Upper right corner", D::Length, PLANE).help("Where it ends; at least 4 spacings from the lower left one each way.").req(),
+        ],
+        fieldcraft_solver::splash::MAX_BOXES,
+    )
+    .help("What stands in the tank: a column, a step, a baffle."),
+    above_zero("density", "Density", D::Density).help("The liquid's density.").hint("1000 kg/m³"),
+    positive("viscosity", "Viscosity", D::Viscosity).help("The liquid's dynamic viscosity; water has 1 mPa·s.").def("0"),
+    flag("no_slip", "Walls hold the liquid").help("The liquid at the walls stands still; otherwise it slides along them.").def("false"),
+    positive("gravity", "Gravity", D::Acceleration).help("Downwards.").hint("9.81 m/s²"),
+    group(
+        "shake",
+        "Shaking",
+        &[
+            above_zero("amplitude", "Amplitude", D::Length).help("The tank moves from 0 to twice this and back.").req(),
+            above_zero("frequency", "Frequency", D::Hertz).help("How often it does.").req(),
+        ],
+    )
+    .help("The tank moves along x by amplitude·(1 − cos 2πft). Places in the reply are in the tank."),
+    above_zero("sound_speed", "Speed of sound", D::Velocity)
+        .help("Of the calculation: the density changes by about 1 % when it is ten times the liquid's highest speed.")
+        .hint("ten times the highest speed"),
+    above_zero("spacing", "Particle spacing", D::Length).help("Halving it takes about 8 times as long.").req(),
+    above_zero("time", "Time", D::Time).help("How long to follow the liquid.").req(),
+    rows_up_to(
+        "gauges",
+        "Pressure gauges",
+        &[vector("at", "Place", D::Length, PLANE).help("On a wall or in the liquid.").req()],
+        fieldcraft_solver::splash::MAX_GAUGES,
+    )
+    .help("Places whose pressure the reply gives over time, with its peak."),
+    int("rows", "Times listed", 1, 5000).help("Even times that the reply lists after the start.").hint("100"),
+    int("pictures", "Pictures", 0, 50).help("Even times at which the reply lists every particle; none by default.").hint("0"),
+    THREADS,
+];
+
 pub const SOLVE_PSD: &[Field] = &[
     SOLVED,
     xyz("direction", "Base direction", D::None).req().help("Base-excitation direction vector (normalized internally)."),

@@ -76,6 +76,7 @@ pub(crate) mod solve;
 mod solve_stop;
 mod spacemouse;
 pub mod spacemouse_driver;
+mod splash;
 mod static_grid;
 pub(crate) mod stitch;
 mod supports;
@@ -331,6 +332,7 @@ pub static ALL: &[CommandSpec] = &[
     solve::HEAT,
     solve::EXPLICIT,
     implicit_dynamic::IMPLICIT_DYNAMIC,
+    splash::SPLASH,
     solve::HISTORY,
     solve::SETTINGS,
     solve::FLUID,
