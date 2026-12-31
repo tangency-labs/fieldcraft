@@ -264,7 +264,7 @@ fn rebuild_without(base: &Design, ids: &BTreeSet<u64>) -> Result<std::result::Re
             f.suppressed = true;
         }
     }
-    let design = crate::design::rebuild(&doc)?;
+    let mut design = crate::design::rebuild(&doc)?;
     let failed: Vec<String> = design
         .errors
         .iter()
@@ -278,6 +278,7 @@ fn rebuild_without(base: &Design, ids: &BTreeSet<u64>) -> Result<std::result::Re
     if !lost.is_empty() {
         return Ok(Err(format!("body {} would be gone", lost.join(", "))));
     }
+    design.newer_warnings = base.newer_warnings.clone();
     Ok(Ok(design))
 }
 

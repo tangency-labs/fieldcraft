@@ -4,7 +4,7 @@
 # design tests open them beside the committed fixtures, checking the same bodies, volumes and face
 # names (a design saved again keeps each name on its face); the frozen names of a split body
 # (tests/design_names.rs) are checked against the pinned SolidCraft. A SolidCraft release whose designs this FieldCraft can't
-# open (a newer design format than the pinned SolidCraft reads; docs/architecture.md, "SolidCraft
+# open or builds differently (a newer number alone opens, #967; docs/architecture.md, "SolidCraft
 # pin") turns this red before a person finds out. Kept cheap: the released Linux CLI is
 # downloaded and its checksum verified, not built, and only fieldcraft-geometry's design tests
 # build and run.
