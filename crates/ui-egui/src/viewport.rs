@@ -130,6 +130,7 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui) {
         painter.rect(r, 0.0, t.pick_selected.gamma_multiply(0.12), Stroke::new(1.0, t.pick_selected), egui::StrokeKind::Inside);
     }
     crate::results_panel::show(app, ui, rect, &t);
+    crate::section_key::show(app, &painter, beside_card(app, rect), &t);
     if !external {
         crate::path_panel::overlay(app, &painter, rect, &t);
     }
@@ -262,6 +263,9 @@ fn overlays(app: &mut ModelApp, ui: &egui::Ui, rect: Rect, content: Rect, t: &To
     if let Some(legend) = crate::monitor::legend_rect(app, &ui.painter_at(rect), content) {
         app.place("legend", legend);
         out.push(legend);
+    }
+    if let Some(key) = crate::section_key::rect(app, &ui.painter_at(rect), beside_card(app, rect), t) {
+        out.push(key);
     }
     out.extend(selection_bar_rect(ui.ctx()));
     out

@@ -45,6 +45,7 @@ pub mod requirement;
 pub mod results;
 pub mod sample;
 pub mod schema;
+pub mod section_colors;
 mod solver_diagnostic;
 pub mod units;
 pub mod usage;
@@ -440,6 +441,9 @@ pub struct Session {
     pub section: Option<fieldcraft_render::section::Plane>,
     /// How pictures draw the model (`view.style`): shaded with element edges by default.
     pub style: view::Style,
+    /// What the element faces are coloured by (`view.color`): their type by default, or their
+    /// section. View state like the style: not saved, no edit.
+    pub color_by: section_colors::ColorBy,
     /// The bodies whose mesh is drawn as wireframe, its element edges only (`view.wireframe`),
     /// while the others are shaded. View state like the style: not saved, no edit.
     pub wireframe: std::collections::BTreeSet<String>,

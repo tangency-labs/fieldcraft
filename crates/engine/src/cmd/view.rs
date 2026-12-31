@@ -116,6 +116,26 @@ pub const SECTION: CommandSpec = CommandSpec {
     run: section,
 };
 
+pub const COLOR: CommandSpec = CommandSpec {
+    id: "view.color",
+    label: "Colour By",
+    params: r#"{"by": "type" | "section"} — what the element faces are coloured by, in the viewport and in pictures: their element type (the default), or their section, each section in a colour of its own with a key naming it and what it is (shell 3 mm), and the elements no section covers in the warning colour. View state: not saved, no edit. Replies {by, sections: [{name, what, elements}], without_section}"#,
+    form: Some(super::forms::VIEW_COLOR),
+    kind: CommandKind::Session,
+    requires: &[],
+    run: |s, p| {
+        if let Some(k) = p.as_object().and_then(|o| o.keys().find(|k| k.as_str() != "by")) {
+            return Err(EngineError::Params(format!("unknown field `{}` (by)", k.chars().take(40).collect::<String>())));
+        }
+        let by: crate::section_colors::ColorBy = super::req(p, "by")?;
+        s.color_by = by;
+        let c = crate::section_colors::section_colors(s, &crate::view::Palette::LIGHT);
+        let rows: Vec<serde_json::Value> =
+            c.rows.iter().map(|r| serde_json::json!({"name": r.name, "what": r.what, "elements": r.elements})).collect();
+        Ok(serde_json::json!({ "by": by, "sections": rows, "without_section": c.missing }))
+    },
+};
+
 pub const STYLE: CommandSpec = CommandSpec {
     id: "view.style",
     label: "Display Style",

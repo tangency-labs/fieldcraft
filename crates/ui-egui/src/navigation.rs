@@ -217,11 +217,19 @@ fn display_menu(app: &mut ModelApp, ui: &mut egui::Ui) {
     let (elements, nodes) = (model.elements().len(), model.nodes().len());
     let bodies = app.session.design.as_ref().map_or(0, |d| d.bodies.len()) + app.session.surfaces.len();
     let (loads, interactions) = (crate::browser::group_len(model, "loads"), crate::browser::group_len(model, "interactions"));
+    let sections = model.sections().len();
     let mut rows = Vec::new();
     if elements > 0 {
         rows.push(show_row(ui, "Mesh", &count_note(elements, "element", "elements"), &mut app.ui.show_mesh).rect);
     }
     style_segments(app, ui);
+    if elements > 0 {
+        use fieldcraft_engine::section_colors::ColorBy;
+        let mut by_section = app.session.color_by == ColorBy::Section;
+        let note = if sections == 0 { "none yet".to_string() } else { count_note(sections, "section", "sections") };
+        rows.push(show_row(ui, "Colour by section", &note, &mut by_section).rect);
+        app.session.color_by = if by_section { ColorBy::Section } else { ColorBy::Type };
+    }
     crate::frame::menu_separator(ui);
     if bodies > 0 {
         rows.push(show_row(ui, "Geometry", &count_note(bodies, "body", "bodies"), &mut app.ui.show_geometry).rect);

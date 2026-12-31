@@ -559,6 +559,11 @@ pub fn draw_legend(app: &ModelApp, painter: &egui::Painter, content: Rect, t: &T
     Some((frame, natural_h))
 }
 
+/// Whether the viewport shows a live preview's field in place of the model.
+pub fn preview_active(app: &ModelApp) -> bool {
+    derived(app).is_some()
+}
+
 /// The viewport's scene for the live preview: the model's elements banded by the preview's value at their nodes, over
 /// the model's display data. `None` with no preview, or when the scene shows no field (wireframe, mesh hidden).
 pub fn preview_scene(app: &ModelApp, style: Style, show: Show, t: &Tokens) -> Option<Scene> {
