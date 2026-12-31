@@ -4323,6 +4323,40 @@ pub const SOLVE_FREQUENCY: &[Field] = &[
     int("max_iterations", "Max Lanczos vectors", 1, 3000).help("Cap on the Lanczos vectors.").hint("3000"),
     THREADS,
 ];
+pub const SOLVE_MHD_DUCT: &[Field] = &[
+    reference("material", "Liquid", C::Material)
+        .help("The liquid: a material with a Newtonian viscosity, and a density for the Reynolds number.")
+        .req(),
+    above_zero("conductivity", "Conductivity", D::Of(Quantity::ElectricalConductivity)).help("The liquid's electrical conductivity.").req(),
+    vector("field", "Magnetic field", D::Of(Quantity::MagneticFluxDensity), &["x", "y"])
+        .help("The field across the duct, whose section is in the XY plane.")
+        .req(),
+    num("pressure_gradient", "Pressure gradient", D::ForcePerVolume)
+        .help("The pressure's fall per length along the duct; or give the flow rate.")
+        .hint("from the flow rate"),
+    num("flow_rate", "Flow rate", D::VolumeFlow)
+        .help("The volume that flows through the meshed section; or give the pressure gradient.")
+        .hint("from the pressure gradient"),
+    rows(
+        "walls",
+        "Conducting walls",
+        &[
+            reference("set", "Edges", C::Set).help("A set of edges of the section.").req(),
+            above_zero("conductivity", "Conductivity", D::Of(Quantity::ElectricalConductivity))
+                .help("The wall's electrical conductivity; a perfect conductor when empty, with the thickness.")
+                .hint("perfect"),
+            above_zero("thickness", "Thickness", D::Length).help("The wall's thickness, small beside the duct.").hint("perfect"),
+        ],
+    )
+    .help("Walls that let the currents through; every other is an insulator.")
+    .hint("none"),
+    references("symmetry", "Symmetry planes", C::Set).help("Straight sets of edges that the field lies in or crosses at right angles."),
+    reference("set", "Section", C::Set).help("The 2D elements of the duct's section; every one when empty.").hint("every 2D element"),
+    labels("nodes", "Nodes", LabelOf::Node).help("Nodes whose velocity the reply gives."),
+    MAX_DOFS,
+    MAX_FACTOR,
+    THREADS,
+];
 pub const SOLVE_HARMONIC: &[Field] = &[
     STEP,
     choice("mass", "Mass matrix", &[("consistent", "Consistent"), ("lumped", "Lumped")])

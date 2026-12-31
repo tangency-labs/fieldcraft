@@ -734,6 +734,18 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     (
+        "solve.mhd_duct",
+        &[
+            ("/pressure_gradient", Dim::ForcePerVolume),
+            ("/flow_rate", Dim::VolumeFlow),
+            ("/area", Dim::Area),
+            ("/mean_velocity", Dim::Velocity),
+            ("/max_velocity/value", Dim::Velocity),
+            ("/max_current", Dim::Of(Quantity::ElectricCurrentDensity)),
+            ("/nodes/*/velocity", Dim::Velocity),
+        ],
+    ),
+    (
         "solve.psd",
         &[
             ("/input_rms_acceleration", Dim::Acceleration),
