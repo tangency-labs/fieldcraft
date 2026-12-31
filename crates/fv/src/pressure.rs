@@ -171,8 +171,9 @@ impl LineSolve {
 
         let mut blocks = Vec::new();
         let mut start = 0;
+        let mut end = 0;
         for k in 0..lines.count() {
-            let end = start + lines.line(k).len();
+            end += lines.line(k).len();
             if end - start >= SLOTS_PER_TASK {
                 blocks.push(start..end);
                 start = end;
@@ -589,6 +590,67 @@ mod tests {
         let scale = exact.iter().fold(0.0, |m: f64, v| m.max(v.abs()));
         let worst = err.iter().fold(0.0, |m: f64, v| m.max(v.abs())) / scale;
         (rho, k, energy(&a, &err) / energy(&a, &exact), worst)
+    }
+
+    #[test]
+    fn two_columns_preserve_a_constant_field() {
+        let mesh = box_mesh(ElementKind::Hex8, [20.0, 1.0, 1024.0], [2, 1, 1024], &[]);
+        let mass = vec![10.0; mesh.cells()];
+        let tau = 1e-8;
+        for (left, expected) in [(false, [1024, 512]), (true, [512, 1024])] {
+            let excluded: Vec<_> = mesh.centres().iter().map(|p| (p[0] < 10.0) == left && p[2] > 512.0).collect();
+            let lines = Lines::new(&mesh, &flags(&[0]), &excluded, Limits::MAX_LINE_CELLS).expect("lines");
+            let lengths: Vec<_> = (0..lines.count()).map(|k| lines.line(k).len()).collect();
+            assert_eq!(lengths, expected);
+            let solve = LineSolve::new(&mesh, &lines, &mass, &[false; 6], tau, Limits::MAX_SOLVE_ITERATIONS).expect("solve set-up");
+
+            // A constant cancels the active neighbour differences. Faces against excluded cells retain their diagonal.
+            let (cells, a) = assemble(&mesh, &excluded, &[false; 6], &mass);
+            let (rows, _) = product(&a, &vec![1.0; a.n]);
+            let mut rhs = vec![0.0; mesh.cells()];
+            for (&c, b) in cells.iter().zip(rows) {
+                rhs[c] = b;
+            }
+            let mut x = vec![0.0; mesh.cells()];
+            fieldcraft_parallel::with_threads(1, || solve.solve(&rhs, &mut x, &mut SolveWork::new(&solve))).expect("solve");
+            let error = cells.iter().map(|&c| (x[c] - 1.0).abs()).fold(0.0, f64::max);
+            eprintln!("lines {lengths:?}, blocks {:?}, max absolute error {error:e}", solve.blocks);
+            assert!(error < tau, "constant field lost for line lengths {lengths:?}");
+            if left {
+                assert_eq!(solve.blocks.len(), 1);
+                assert_eq!(solve.blocks[0], 0..1536);
+            } else {
+                assert_eq!(solve.blocks, [0..1024, 1024..1536]);
+            }
+        }
+    }
+
+    #[test]
+    fn singleton_lines_fill_tasks_and_a_partial_tail() {
+        let mesh = box_mesh(ElementKind::Hex8, [1.0, 1.0, 1.0], [200, 200, 1], &[]);
+        let mass = mass_of(&mesh, 0.25);
+        let build = |excluded| {
+            let lines = Lines::new(&mesh, &[false; 6], &vec![excluded; mesh.cells()], Limits::MAX_LINE_CELLS).expect("lines");
+            LineSolve::new(&mesh, &lines, &mass, &[false; 6], 1e-8, Limits::MAX_SOLVE_ITERATIONS).expect("solve set-up")
+        };
+        assert!(build(true).blocks.is_empty());
+        let solve = build(false);
+        let expected: Vec<_> = (0..mesh.cells()).step_by(1024).map(|start| start..(start + 1024).min(mesh.cells())).collect();
+        assert_eq!(solve.blocks, expected);
+        eprintln!("{} tasks, last {:?}", solve.blocks.len(), solve.blocks.last());
+
+        let rhs = lcg_rhs(mesh.cells());
+        let run = |threads| {
+            let mut x = vec![0.0; mesh.cells()];
+            fieldcraft_parallel::with_threads(threads, || solve.solve(&rhs, &mut x, &mut SolveWork::new(&solve))).expect("solve");
+            x
+        };
+        let one = run(1);
+        for threads in [4, 16] {
+            for (c, (p, q)) in one.iter().zip(run(threads)).enumerate() {
+                assert_eq!(p.to_bits(), q.to_bits(), "cell {c} differs between 1 and {threads} threads");
+            }
+        }
     }
 
     #[test]
