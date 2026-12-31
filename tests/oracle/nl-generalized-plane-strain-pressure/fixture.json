@@ -1,0 +1,21 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "lateral": {
+      "band": 6.394295591020372e-10,
+      "value": -0.6394295591015617
+    },
+    "lateral_y": {
+      "band": 3.197147795510186e-10,
+      "value": -0.31971477955078037
+    },
+    "opening": {
+      "band": 9.997048792879695e-11,
+      "value": 0.09997048792879695
+    },
+    "sigma": {
+      "band": 1e-9,
+      "value": -0.9999999999986342
+    }
+  }
+}
