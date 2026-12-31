@@ -197,6 +197,11 @@ fn role(brep: &Brep, face: &Face, frame: &Frame, tol: f64) -> std::result::Resul
             match face.surface {
                 Some(Surface::Cylinder { axis, .. }) if parallel(axis, d) => Ok(Role::Wall),
                 Some(Surface::Cylinder { .. }) => Err(format!("cylindrical face {name} is not parallel to the direction")),
+                // A countersink, a chamfered or rounded rim, a shoulder fillet: round the
+                // direction, so the section narrows from level to level.
+                Some(Surface::Cone { axis, .. } | Surface::Torus { axis, .. }) if parallel(axis, d) => {
+                    Err(format!("face {name} turns around the direction (a countersink, chamfer or fillet), so the section narrows along it"))
+                }
                 Some(_) => Err(format!("face {name} is curved across the direction")),
                 None => {
                     // A free-form face is a wall when every triangle is parallel to the direction.

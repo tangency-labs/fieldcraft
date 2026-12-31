@@ -1033,6 +1033,24 @@ pub(in crate::cmd) mod tests {
             assert!(sj > 0.99, "{sj}: {text}");
         }
     }
+    /// A hollow shaft with a cross hole fits no structured method: automatic meshing falls back
+    /// to tetrahedra and says why in one plain sentence first, with each method's reason after.
+    #[test]
+    fn a_cross_drilled_shaft_says_plainly_why_it_is_not_hex() {
+        let script = json!([
+            {"command": "solid.cylinder", "params": {"base": [0, 0, 0], "radius": 15, "height": 100, "body_name": "Shaft"}},
+            {"command": "solid.cylinder", "params": {"base": [0, 0, -1], "radius": 10, "height": 102, "operation": "cut", "targets": ["Shaft"]}},
+            {"command": "solid.cylinder", "params": {"base": [-16, 0, 50], "radius": 4, "height": 32, "axis": "X", "operation": "cut", "targets": ["Shaft"]}}
+        ]);
+        let bytes = fieldcraft_geometry::script_design(&script.to_string()).unwrap();
+        let (_dir, path) = crate::tests::design_file(&bytes);
+        let mut s = Session::default();
+        s.execute("geometry.open", &json!({"path": path})).unwrap();
+        let e = s.execute("mesh.hex.generate", &json!({"body": "Shaft", "size": 4})).unwrap_err().to_string();
+        let (first, details) = e.split_once("(details:").unwrap_or_else(|| panic!("no details: {e}"));
+        assert!(first.contains("holes, branches or curved faces running in more than one direction") && first.contains("geometry.partition"), "{e}");
+        assert!(details.contains("extrude:") && details.contains("sweep:"), "the details stay, after the sentence: {e}");
+    }
 
     /// p2's extrusion through levels: every region of its section structured, no wedges.
     #[test]
