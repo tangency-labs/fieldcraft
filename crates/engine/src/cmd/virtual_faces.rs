@@ -297,6 +297,46 @@ mod tests {
         s.design.as_ref().unwrap().bodies[0].faces().iter().map(|f| f.name.clone()).collect()
     }
 
+    /// The tet10 count of the open design's one body at `size`.
+    fn tets(s: &mut Session, size: f64) -> u64 {
+        let body = s.design.as_ref().unwrap().bodies[0].name.clone();
+        let r = s.execute("mesh.tet.generate", &json!({"body": body, "size": size, "order": "quadratic"})).unwrap();
+        r["elements"].as_u64().unwrap()
+    }
+
+    /// A merged face is sized by its pieces' own surfaces: a chamfer absorbed into its neighbour
+    /// leaves a crease inside the merged face, which is no curvature (it once refined the mesh
+    /// there by 40 %), while the hole's halves merged keep the curvature refinement of their
+    /// cylinder.
+    #[test]
+    fn a_merged_face_is_sized_by_its_pieces() {
+        let (_dir, mut s) = super::super::datum::tests::scripted(json!([
+            {"command": "sketch.create", "params": {"plane": "XY", "name": "Profile"}},
+            {"command": "sketch.line", "params": {"points": [[0, 0], [60, 0], [60, 40], [0, 40]], "closed": true}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "solid.extrude", "params": {"distance": 20, "body_name": "Block"}},
+            {"command": "solid.chamfer", "params": {"edges": [[60, 20, 20]], "distance": 1}}
+        ]));
+        let before = tets(&mut s, 5.0);
+        let chamfer = s.design.as_ref().unwrap().bodies[0]
+            .faces()
+            .iter()
+            .zip(s.design.as_ref().unwrap().bodies[0].face_surfaces().unwrap())
+            .find(|(_, x)| matches!(x, Some(FaceSurface::Plane { normal, .. }) if normal[0].abs() > 0.1 && normal[2].abs() > 0.1))
+            .map(|(f, _)| f.name.clone())
+            .unwrap();
+        s.execute("geometry.face.absorb", &json!({"name": "Chamfer", "face": {"body": "Block", "face": chamfer}})).unwrap();
+        let after = tets(&mut s, 5.0);
+        assert!((after as f64) < 1.1 * before as f64, "{before} tets before, {after} with the chamfer absorbed");
+
+        let (mut s, dir) = halved_plate();
+        let before = tets(&mut s, 8.0);
+        merge_hole(&mut s);
+        let after = tets(&mut s, 8.0);
+        assert!((after as f64) > 0.9 * before as f64 && (after as f64) < 1.1 * before as f64, "{before} tets before, {after} with the hole merged");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
     /// A merge makes the hole one face of the design; undo and redo take it out and put it back;
     /// it is saved with the model and applied again when the model and its design are opened.
     #[test]

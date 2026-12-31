@@ -132,6 +132,11 @@ pub struct QualityOptions {
     /// transition shares with the tetrahedra ([`crate::transition`]) are frozen, so the two
     /// meshes stay conforming.
     pub frozen_faces: Vec<u32>,
+    /// The B-rep pieces of merged faces (virtual topology), by triangle of the boundary surface:
+    /// a merged face on no one surface is sized by each piece's own curvature and projected onto
+    /// each piece's own surface ([`geometry::Tessellation::with_pieces`]); empty when no face is
+    /// merged.
+    pub pieces: geometry::Pieces,
 }
 
 impl Default for QualityOptions {
@@ -154,6 +159,7 @@ impl Default for QualityOptions {
             seeds: Vec::new(),
             locals: Vec::new(),
             frozen_faces: Vec::new(),
+            pieces: geometry::Pieces::default(),
         }
     }
 }
@@ -719,7 +725,7 @@ fn quality_mesh_with_sources(
     let tags: std::collections::BTreeSet<u32> = surface.tri_face().iter().copied().collect();
     report.exact_faces_missing =
         tags.into_iter().filter(|&f| analytic.get(f as usize).is_none_or(Option::is_none) && !freeform.as_ref().is_some_and(|s| s.has(f))).count();
-    let geometry = Tessellation::new(surface, analytic).with_exact_faces(freeform);
+    let geometry = Tessellation::new(surface, analytic).with_exact_faces(freeform).with_pieces(surface, o.pieces.clone());
     let size = size_field(surface, &geometry, global, o);
     let plain = Tessellation::new(surface, Vec::new());
     let refining = refinement_geometry(&plain, &geometry);
