@@ -219,14 +219,12 @@ fn shape_at<T: Real>(p: &[Flat<T>], y: Flat<T>) -> Option<[T; 4]> {
             let k2 = cross2(b, d);
             let k1 = cross2(b, c) - cross2(h, d);
             let k0 = -cross2(h, c);
-            let u = if k2.val().abs() <= NEGLIGIBLE * k1.val().abs() {
-                if !(k1.val().abs() > 0.0) {
-                    return None;
-                }
-                -k0 / k1
-            } else {
-                // The roots of k2 u² + k1 u + k0, computed without cancellation; the one in [0, 1]
-                // (the nearer when round-off puts both outside).
+            // The roots of k2 u² + k1 u + k0, computed without cancellation; the one in [0, 1] (the
+            // nearer when round-off puts both outside). On a parallelogram k2 is zero, or round-off,
+            // and the root is k0/q = −k0/k1. That is no case of its own: u still moves with k2, as
+            // −u²/k1, and a formula without k2 would lose that derivative there, which every regular
+            // mesh is on.
+            let u = {
                 let disc = k1 * k1 - k2 * k0 * 4.0;
                 let root = if disc.val() > 0.0 { disc.sqrt() } else { T::cst(0.0) };
                 let q = if k1.val() >= 0.0 { -(k1 + root) * 0.5 } else { (root - k1) * 0.5 };
@@ -801,10 +799,24 @@ mod tests {
 
     #[test]
     fn the_automatic_derivatives_are_those_of_the_integral() {
-        let base: [f64; VARS] = [
+        derivatives([
             0.0, 0.0, 0.0, 1.0, 0.05, 0.02, 1.1, 0.9, -0.03, -0.05, 1.0, 0.01, // secondary
             -0.2, -0.3, 0.12, -0.25, 1.15, 0.08, 1.2, 1.1, 0.1, 0.9, -0.2, 0.15, // main, facing down
-        ];
+        ]);
+    }
+
+    /// Faces that are parallelograms, as all are in a regular mesh, where the inverse of the bilinear map
+    /// loses its quadratic term but not that term's derivative.
+    #[test]
+    fn the_automatic_derivatives_of_parallelograms_are_those_of_the_integral() {
+        derivatives([
+            0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, // secondary
+            -0.2, -0.3, 0.1, -0.2, 1.2, 0.1, 1.3, 1.2, 0.1, 1.3, -0.3, 0.1, // main, facing down
+        ]);
+    }
+
+    /// The gradient and Hessian of a weighted gap against differences.
+    fn derivatives(base: [f64; VARS]) {
         let a = 2;
         let duals: [Dual; VARS] = std::array::from_fn(|k| Dual::var(base[k], k));
         let hypers: [Hyper; VARS] = std::array::from_fn(|k| Hyper::var(base[k], k));

@@ -757,6 +757,277 @@ fn coulomb_friction_sticks_below_the_cone_and_slips_on_it() {
     }
 }
 
+/// A block pressed on a larger one whose mesh does not match, where some nodes stick while others
+/// slip (#2018): for every coefficient the interface carries the whole load and no node more shear
+/// than μ times its pressure; pushed sideways too, it carries the push below the cone, whatever
+/// share of its nodes slips. Small sliding is proportional, so no increment size helps a solver
+/// that fails here.
+#[test]
+fn friction_settles_where_some_nodes_stick_and_others_slip() {
+    let pressed = |kind: ElementKind, mu: f64, push: f64, finite: bool| -> StaticResult {
+        let mut b = Blocks::default();
+        // Uneven cells, so that no node of one surface lies on the other's and nothing is symmetric.
+        let uneven = |x: f64| x + 0.08 * (std::f64::consts::PI * x).sin();
+        let low = b.block(kind, [7, 5, 2], |p| [-1.5 + 4.0 * p[0], -0.5 + 2.0 * p[1], 0.4 * p[2]]);
+        let up = b.block(kind, [4, 4, 3], |p| [uneven(p[0]), 1.0 - uneven(p[1]), 1.4 - p[2]]);
+        b.define(210_000.0, 0.3, NonlinearStatic { nonlinear_geometry: finite, ..NonlinearStatic::default() });
+        b.face_set("lower_top", &low, |x| near(x[2], 0.4));
+        b.face_set("upper_bottom", &up, |x| near(x[2], 0.4));
+        let mut c = Contact::new(ContactSurfaces::Pair { main: "lower_top".into(), secondary: "upper_bottom".into() });
+        c.friction = Friction::coulomb(mu);
+        b.model.add_contact("interface", c).unwrap();
+        b.bc("base", [Some(0.0); 3], |x| near(x[2], 0.0));
+        b.face_set("upper_top", &up, |x| near(x[2], 1.4));
+        let load = Load::Traction { set: "upper_top".into(), vector: [push, 0.0, -100.0] };
+        b.model.add_load("push", load).unwrap();
+        b.model.set_load_active("Step", "push", true).unwrap();
+        solve_nonlinear(&b.model, Some("Step"), &Limits::default()).unwrap_or_else(|e| panic!("{kind:?} μ {mu} push {push} finite {finite}: {e}"))
+    };
+    for (kind, finite) in [(ElementKind::Hex8, false), (ElementKind::Tet4, false), (ElementKind::Hex8, true)] {
+        for (mu, share) in [(0.1, 0.0), (0.3, 0.0), (0.1, 0.5), (0.3, 0.5), (0.3, 0.9)] {
+            let r = pressed(kind, mu, share * mu * 100.0, finite);
+            let c = &r.contacts[0];
+            let what = format!("{kind:?} μ {mu} share {share} finite {finite}: {:?}", c.force);
+            // Unit area: 100 down, and the push across, exactly.
+            assert!((c.force[2] - 100.0).abs() < 1e-3 && (c.force[0] + share * mu * 100.0).abs() < 1e-3 && c.force[1].abs() < 1e-3, "{what}");
+            let slipping = c.status.iter().filter(|s| **s == Status::Slip).count();
+            eprintln!("{what}, {slipping} of {} nodes slip", c.closed());
+            // At μ = 0.3 the middle of the pressed surface sticks while its edges slip.
+            assert!(mu < 0.3 || share > 0.5 || (slipping > 0 && slipping < c.closed()), "{what}: {slipping} of {} slip", c.closed());
+            // Exactly on the cone in small sliding. With large displacements the contact forces are not all
+            // along the node's mean normal, by which pressure and shear are told apart: 0.1 % here.
+            let over = if finite { 2e-3 } else { 1e-9 };
+            for (t, p) in c.shear.iter().zip(&c.pressure) {
+                let t = t.iter().map(|x| x * x).sum::<f64>().sqrt();
+                assert!(t <= (1.0 + over) * mu * p + 1e-9, "{what}: {t} on {p}");
+            }
+        }
+    }
+}
+
+/// Regular meshes, whose contact faces are parallelograms and whose lines may lie on each other, pressed
+/// together with friction and large displacements (#2168): a block on a larger one with other cells,
+/// and on one with the same. The interface carries the whole load, in a few increments.
+#[test]
+fn regular_meshes_press_with_friction_and_large_displacements() {
+    for (below, above, side) in
+        [([3, 3, 1], [1, 1, 1], 20.0), ([3, 3, 1], [2, 2, 1], 20.0), ([4, 4, 2], [3, 3, 2], 20.0), ([3, 3, 1], [3, 3, 1], 30.0)]
+    {
+        for mu in [0.05, 0.3, 1.0] {
+            let mut b = Blocks::default();
+            let low = b.block(ElementKind::Hex8, below, |p| [30.0 * p[0], 30.0 * p[1], 10.0 * p[2]]);
+            let edge = 0.5 * (30.0 - side);
+            let up = b.block(ElementKind::Hex8, above, |p| [edge + side * p[0], edge + side * p[1], 10.0 + 10.0 * p[2]]);
+            b.define(210_000.0, 0.3, NonlinearStatic::default());
+            b.face_set("lower_top", &low, |x| near(x[2], 10.0));
+            b.face_set("upper_bottom", &up, |x| near(x[2], 10.0));
+            let mut c = Contact::new(ContactSurfaces::Pair { main: "lower_top".into(), secondary: "upper_bottom".into() });
+            c.friction = Friction::coulomb(mu);
+            b.model.add_contact("interface", c).unwrap();
+            b.bc("base", [Some(0.0); 3], |x| near(x[2], 0.0));
+            b.face_set("upper_top", &up, |x| near(x[2], 20.0));
+            b.model.add_load("press", Load::Traction { set: "upper_top".into(), vector: [0.0, 0.0, -50.0] }).unwrap();
+            b.model.set_load_active("Step", "press", true).unwrap();
+            let what = format!("{below:?} {above:?} μ {mu}");
+            let r = solve_nonlinear(&b.model, Some("Step"), &Limits::default()).unwrap_or_else(|e| panic!("{what}: {e}"));
+            let (c, load) = (&r.contacts[0], 50.0 * side * side);
+            assert!((c.force[2] / load - 1.0).abs() < 1e-5 && c.force[0].abs() + c.force[1].abs() < 1e-4 * load, "{what}: {:?}", c.force);
+            let increments = r.nonlinear.as_ref().unwrap().increments.len();
+            assert!(increments < 10, "{what}: {increments} increments");
+        }
+    }
+}
+
+/// A block on a base that turns under it, its weight growing with the angle: it goes along, pressing
+/// with W cos α and held by W sin α, and lets go where tan α = μ (16.70° at μ = 0.3).
+#[test]
+#[ignore = "heavy: cargo xtask test --heavy (monthly heavy run)"]
+fn a_block_on_a_turning_base_lets_go_at_the_friction_angle() {
+    let turned = |degrees: f64| {
+        let mut b = Blocks::default();
+        let base = b.block(ElementKind::Hex8, [6, 3, 1], |p| [60.0 * p[0], 30.0 * p[1], -5.0 * (1.0 - p[2])]);
+        let block = b.block(ElementKind::Hex8, [3, 2, 2], |p| [20.0 + 20.0 * p[0], 5.0 + 20.0 * p[1], 10.0 * p[2]]);
+        b.define(210_000.0, 0.3, NonlinearStatic { max_iterations: 40, max_increments: 500, ..NonlinearStatic::default() });
+        let mut section = b.model.section("solid").unwrap().clone();
+        section.formulation.incompatible_modes = true;
+        b.model.replace_section("solid", section).unwrap();
+        b.face_set("base_top", &base, |x| near(x[2], 0.0));
+        b.face_set("block_bottom", &block, |x| near(x[2], 0.0));
+        let mut c = Contact::new(ContactSurfaces::Pair { main: "base_top".into(), secondary: "block_bottom".into() });
+        c.friction = Friction::coulomb(0.3);
+        b.model.add_contact("interface", c).unwrap();
+        b.node_set("under", |x| near(x[2], -5.0));
+        b.model.add_reference_point("axis", ReferencePoint { xyz: [0.0, 0.0, -5.0], label: 0 }).unwrap();
+        let coupling = Coupling { reference_point: "axis".into(), set: "under".into(), kind: CouplingKind::Kinematic, dofs: Dofs::all() };
+        b.model.add_coupling("hinge", coupling).unwrap();
+        let zero = Some(0.0);
+        let values = [zero, zero, zero, zero, Some(-f64::to_radians(degrees)), zero];
+        b.model.add_boundary_condition("turn", BoundaryCondition::Displacement { target: Target::ReferencePoint("axis".into()), values }).unwrap();
+        b.model.set_boundary_condition_active("Step", "turn", true).unwrap();
+        b.model.add_set("block", Set { elements: block, ..Set::default() }).unwrap();
+        // W = 40 over 4000 of volume.
+        b.model.add_load("weight", Load::BodyForce { set: "block".into(), vector: [0.0, 0.0, -0.01] }).unwrap();
+        b.model.set_load_active("Step", "weight", true).unwrap();
+        solve_nonlinear(&b.model, Some("Step"), &Limits::default())
+    };
+    let r = turned(15.0).unwrap();
+    let (force, (sin, cos)) = (r.contacts[0].force, f64::to_radians(15.0).sin_cos());
+    let (pressing, holding) = (force[2] * cos - force[0] * sin, force[0] * cos + force[2] * sin);
+    assert!((pressing - 40.0 * cos).abs() < 1e-3 && (holding.abs() - 40.0 * sin).abs() < 1e-3, "{force:?}: {pressing} {holding}");
+    let e = turned(20.0).unwrap_err().to_string();
+    let at: f64 = e.split_once("load factor ").and_then(|(_, r)| r.split_once(' ')).unwrap().0.parse().unwrap();
+    assert!((20.0 * at - 0.3f64.atan().to_degrees()).abs() < 0.01, "{e}");
+}
+
+/// A belt round a fixed drum, pulled along at one end against a force at the other (plane strain):
+/// the pull is the force times e^(μφ) (L. Euler 1769, J. A. Eytelwein 1808). The friction acts at the
+/// drum's radius R and the pull in the belt's middle, R + t/2, so the exponent is μφ R/(R + t/2).
+#[test]
+#[ignore = "heavy: cargo xtask test --heavy (monthly heavy run)"]
+fn a_belt_slides_round_a_drum_with_eulers_force() {
+    let (radius, thick, mu, wrap, force) = (50.0, 2.0, 0.3, std::f64::consts::FRAC_PI_2, 10.0);
+    let mut b = Blocks::default();
+    let polar = |r: f64, a: f64| [r * a.cos(), r * a.sin(), 0.0];
+    let mut strip = |cells: [u32; 2], r: [f64; 2], a: [f64; 2]| -> Vec<u32> {
+        let first = b.next_node + 1;
+        for j in 0..=cells[1] {
+            for i in 0..=cells[0] {
+                let part = |k: u32, n: u32, x: [f64; 2]| x[0] + (x[1] - x[0]) * f64::from(k) / f64::from(n);
+                b.add_node(polar(part(i, cells[0], r), part(j, cells[1], a)));
+            }
+        }
+        let row = cells[0] + 1;
+        let mut labels = Vec::new();
+        for j in 0..cells[1] {
+            for i in 0..cells[0] {
+                let n = first + i + row * j;
+                b.next_element += 1;
+                b.model.set_element(b.next_element, ElementKind::Quad4, vec![n, n + 1, n + 1 + row, n + row]).unwrap();
+                labels.push(b.next_element);
+            }
+        }
+        labels
+    };
+    let slack = std::f64::consts::PI / 18.0;
+    let drum = strip([2, 55], [radius - 10.0, radius], [-slack, wrap + slack]);
+    let belt = strip([1, 45], [radius, radius + thick], [0.0, wrap]);
+    let settings = NonlinearStatic { max_iterations: 30, max_increments: 1000, ..NonlinearStatic::default() };
+    b.model.add_step(Step::new("Load", Procedure::NonlinearStatic(settings.clone())), None).unwrap();
+    b.model
+        .add_step(Step::new("Slide", Procedure::NonlinearStatic(NonlinearStatic { continues_from: Some("Load".into()), ..settings })), None)
+        .unwrap();
+    for (name, elements, young, incompatible_modes) in [("drum", drum.clone(), 210_000.0, false), ("belt", belt.clone(), 2_000.0, true)] {
+        b.model.add_set(name, Set { elements, ..Set::default() }).unwrap();
+        b.model.add_material(name, Material { elastic: Some(Elastic::Isotropic { young, poisson: 0.3 }), ..Material::default() }).unwrap();
+        let formulation = Formulation { incompatible_modes, ..Formulation::default() };
+        let kind = SectionKind::PlaneStrain { thickness: 1.0 };
+        b.model.add_section(name, Section { set: name.into(), material: name.into(), kind, formulation, reference_point: None }).unwrap();
+    }
+    // Quad4 edges 1-2, 2-3, 3-4, 4-1: the drum's outer edges are the second, the belt's inner ones the fourth.
+    let outer = drum.iter().skip(1).step_by(2).map(|&element| ElementEdge { element, edge: 2 }).collect();
+    b.model.add_set("outer", Set { edges: outer, ..Set::default() }).unwrap();
+    b.model.add_set("inner", Set { edges: belt.iter().map(|&element| ElementEdge { element, edge: 4 }).collect(), ..Set::default() }).unwrap();
+    b.model.add_set("far", Set { edges: vec![ElementEdge { element: belt[44], edge: 3 }], ..Set::default() }).unwrap();
+    let mut c = Contact::new(ContactSurfaces::Pair { main: "outer".into(), secondary: "inner".into() });
+    c.friction = Friction::coulomb(mu);
+    b.model.add_contact("wrap", c).unwrap();
+    b.node_set("bore", |x| near(x[0].hypot(x[1]), radius - 10.0));
+    let ends: Vec<u32> = belt.first().and_then(|e| b.model.element(*e)).map(|e| e.nodes[..2].to_vec()).unwrap();
+    b.model.add_set("near", Set { nodes: ends.clone(), ..Set::default() }).unwrap();
+    let mut held = |name: &str, set: &str, values: [Option<f64>; 2], steps: &[&str]| {
+        let values = [values[0], values[1], None, None, None, None];
+        b.model.add_boundary_condition(name, BoundaryCondition::Displacement { target: Target::Set(set.into()), values }).unwrap();
+        for s in steps {
+            b.model.set_boundary_condition_active(s, name, true).unwrap();
+        }
+    };
+    held("bore", "bore", [Some(0.0); 2], &["Load", "Slide"]);
+    held("stay", "near", [None, Some(0.0)], &["Load"]);
+    held("go", "near", [None, Some(-2.0)], &["Slide"]);
+    let load = Load::Force { target: Target::Set("far".into()), vector: [-force, 0.0, 0.0], distribution: Distribution::Total };
+    b.model.add_load("force", load).unwrap();
+    for s in ["Load", "Slide"] {
+        b.model.set_load_active(s, "force", true).unwrap();
+    }
+    // The step it continues from is solved first.
+    let r = solve_nonlinear(&b.model, Some("Slide"), &Limits::default()).unwrap();
+    let pull: f64 = ends.iter().map(|n| r.reaction[r.nodes.binary_search(n).unwrap()][1]).sum();
+    let exact = force * (mu * wrap * radius / (radius + 0.5 * thick)).exp();
+    let c = &r.contacts[0];
+    assert!(c.status.iter().all(|s| *s != Status::Stick), "{:?}", c.status);
+    assert!((pull.abs() / exact - 1.0).abs() < 0.015, "{pull} vs {exact}");
+}
+
+/// Three blocks laid on each other, the lowest one fixed, the others held by friction alone.
+fn piled(mu: f64, gap: f64, push: f64, drag: Option<f64>) -> fieldcraft_solver::Result<StaticResult> {
+    let mut b = Blocks::default();
+    let low = b.block(ElementKind::Hex8, [7, 5, 2], |p| [-1.5 + 4.0 * p[0], -0.5 + 2.0 * p[1], 0.4 * p[2]]);
+    let mid = b.block(ElementKind::Hex8, [5, 5, 2], |p| [-0.3 + 1.6 * p[0], -0.3 + 1.6 * p[1], 0.4 + gap + 0.3 * p[2]]);
+    let up = b.block(ElementKind::Hex8, [4, 4, 3], |p| [p[0], p[1], 0.7 + gap + p[2]]);
+    b.define(210_000.0, 0.3, NonlinearStatic { nonlinear_geometry: false, ..NonlinearStatic::default() });
+    let mut pair = |name: &str, below: &[u32], above: &[u32], z: [f64; 2]| {
+        let (main, secondary) = (format!("{name}_main"), format!("{name}_secondary"));
+        b.face_set(&main, below, |x| near(x[2], z[0]));
+        b.face_set(&secondary, above, |x| near(x[2], z[1]));
+        let mut c = Contact::new(ContactSurfaces::Pair { main, secondary });
+        c.friction = Friction::coulomb(mu);
+        b.model.add_contact(name, c).unwrap();
+    };
+    pair("lower", &low, &mid, [0.4, 0.4 + gap]);
+    pair("upper", &mid, &up, [0.7 + gap, 0.7 + gap]);
+    b.bc("base", [Some(drag.unwrap_or(0.0)), Some(0.0), Some(0.0)], |x| near(x[2], 0.0));
+    if let Some(drag) = drag {
+        // Nodes of the contact's own surface, so its first state is a moved one.
+        b.bc("ends", [Some(drag), None, None], |x| near(x[0], -1.5) || near(x[0], 2.5));
+    }
+    b.face_set("top", &up, |x| near(x[2], 1.7 + gap));
+    b.model.add_load("press", Load::Traction { set: "top".into(), vector: [push, 0.0, -100.0] }).unwrap();
+    b.model.set_load_active("Step", "press", true).unwrap();
+    solve_nonlinear(&b.model, Some("Step"), &Limits::default())
+}
+
+/// Parts that lie flush on each other and that nothing but friction holds, meeting exactly or open
+/// by a billionth of their size, as imported parts are: every node that touches holds from the
+/// start. Both interfaces carry the load and the push.
+#[test]
+fn parts_held_by_friction_alone_hold_from_the_start() {
+    let mu = 0.3;
+    for (share, gap) in [(0.0, 0.0), (0.5, 0.0), (0.0, 1e-9), (0.5, 1e-9)] {
+        let r = piled(mu, gap, share * mu * 100.0, None).unwrap();
+        for c in &r.contacts {
+            eprintln!("share {share} gap {gap} {}: {:?}, {} closed", c.name, c.force, c.closed());
+            assert!((c.force[2] - 100.0).abs() < 1e-3 && (c.force[0] + share * mu * 100.0).abs() < 1e-3, "{}: {:?}", c.name, c.force);
+        }
+        report(&r);
+    }
+}
+
+/// The same pile with its base moved sideways, ends of the lower surface included: the prescribed
+/// motion is on the surface before the first iteration, and the parts that only touch are held all the same and go along.
+#[test]
+fn parts_held_by_friction_alone_go_along_with_a_moved_base() {
+    for gap in [-1e-9, 0.0, 1e-9] {
+        let r = piled(0.3, gap, 0.0, Some(0.02)).unwrap();
+        for c in &r.contacts {
+            eprintln!("gap {gap} {}: {:?}, {} closed", c.name, c.force, c.closed());
+            assert!((c.force[2] - 100.0).abs() < 1e-3 && c.force[0].abs() < 1e-3, "{}: {:?}", c.name, c.force);
+        }
+        report(&r);
+    }
+}
+
+/// A part that a contact alone could hold, but does not yet, or not that way: the error names the
+/// contact and what helps.
+#[test]
+fn a_free_part_s_error_names_its_contact() {
+    let error = |mu: f64, gap: f64| piled(mu, gap, 0.0, None).unwrap_err().to_string();
+    let open = error(0.3, 0.01);
+    assert!(open.contains("can move without straining") && open.contains("contact `lower` is open at the start"), "{open}");
+    assert!(!open.contains("`upper`"), "the pair that touches with friction is not at fault: {open}");
+    let smooth = error(0.0, 0.0);
+    assert!(smooth.contains("contact `lower` has no friction") && smooth.contains("contact `upper` has no friction"), "{smooth}");
+}
+
 /// Coulomb friction on quadratic faces: hex20 blocks slipping carry μ N, every secondary node
 /// (corners and mid-side nodes) slipping.
 #[test]
@@ -1423,4 +1694,84 @@ fn continued_contact_step_carries_frictional_preload_and_slips() {
     assert_eq!(start.status, c2.status);
     assert!(start.status.contains(&Status::Slip));
     assert_eq!((start.normal_force, start.force), (c2.normal_force, c2.force));
+}
+
+/// A square bolt with a head and a nut through square holes in two plates (mm, N), clamped by
+/// cooling its shank: friction under head and nut (meshes that do not match) and between the plates.
+fn bolted(max_iterations: u32) -> fieldcraft_solver::Result<StaticResult> {
+    let mut b = Blocks::default();
+    // One part of hex8 boxes that share the nodes where they meet.
+    let mut part = |boxes: &[([f64; 3], [f64; 3], [usize; 3])]| -> Vec<u32> {
+        let mut labels: BTreeMap<[i64; 3], u32> = BTreeMap::new();
+        let mut out = Vec::new();
+        for (from, to, n) in boxes {
+            for cell in 0..n[0] * n[1] * n[2] {
+                let at = [cell % n[0], cell / n[0] % n[1], cell / (n[0] * n[1])];
+                let nodes = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]].map(|d: [usize; 3]| {
+                    let x: [f64; 3] = std::array::from_fn(|k| from[k] + (to[k] - from[k]) * (at[k] + d[k]) as f64 / n[k] as f64);
+                    *labels.entry(x.map(|v| (v * 1e6).round() as i64)).or_insert_with(|| b.add_node(x))
+                });
+                b.next_element += 1;
+                b.model.set_element(b.next_element, ElementKind::Hex8, nodes.to_vec()).unwrap();
+                out.push(b.next_element);
+            }
+        }
+        out
+    };
+    // The nine boxes of a square with lines at ±`inner` and ±`outer`, without the middle one or with it.
+    let ring = |inner: f64, outer: f64, z: [f64; 2], n: [usize; 3], middle: bool| -> Vec<([f64; 3], [f64; 3], [usize; 3])> {
+        let cuts = [(-outer, -inner), (-inner, inner), (inner, outer)];
+        let boxes = (0..9).filter(|i| middle || *i != 4);
+        boxes.map(|i| (cuts[i % 3], cuts[i / 3])).map(|(x, y)| ([x.0, y.0, z[0]], [x.1, y.1, z[1]], n)).collect()
+    };
+    let low = part(&ring(5.5, 20.0, [0.0, 10.0], [3, 3, 2], false));
+    let up = part(&ring(5.5, 20.0, [10.0, 20.0], [3, 3, 2], false));
+    let mut boxes = vec![([-4.0, -4.0, 0.0], [4.0, 4.0, 20.0], [2, 2, 2])];
+    boxes.extend(ring(4.0, 9.0, [-5.0, 0.0], [2, 2, 2], true));
+    boxes.extend(ring(4.0, 9.0, [20.0, 25.0], [2, 2, 2], true));
+    let bolt = part(&boxes);
+    let settings =
+        NonlinearStatic { nonlinear_geometry: false, initial_increment: 1.0, min_increment: 0.5, max_iterations, ..NonlinearStatic::default() };
+    b.model.add_step(Step::new("Step", Procedure::NonlinearStatic(settings)), None).unwrap();
+    let thermal = Thermal { expansion: Some(Directional::Isotropic(1.2e-5)), reference_temperature: 0.0, ..Thermal::default() };
+    for (name, elements, thermal) in [("plates", [low.clone(), up.clone()].concat(), None), ("bolt", bolt.clone(), Some(thermal))] {
+        b.model.add_set(name, Set { elements, ..Set::default() }).unwrap();
+        let elastic = Some(Elastic::Isotropic { young: 210_000.0, poisson: 0.3 });
+        b.model.add_material(name, Material { elastic, thermal, ..Material::default() }).unwrap();
+        let formulation = Formulation { incompatible_modes: true, ..Formulation::default() };
+        let section = Section { set: name.into(), material: name.into(), kind: SectionKind::Solid {}, formulation, reference_point: None };
+        b.model.add_section(name, section).unwrap();
+    }
+    b.model.add_set("shank", Set { elements: bolt[..8].to_vec(), ..Set::default() }).unwrap();
+    b.model.add_load("cool", Load::Temperature { target: Target::Set("shank".into()), value: -150.0 }).unwrap();
+    b.model.set_load_active("Step", "cool", true).unwrap();
+    for (name, main, secondary, z) in [("plates", &low, &up, 10.0), ("head", &up, &bolt, 20.0), ("nut", &low, &bolt, 0.0)] {
+        let sides = [format!("{name}_main"), format!("{name}_secondary")];
+        b.face_set(&sides[0], main, |x| near(x[2], z));
+        b.face_set(&sides[1], secondary, |x| near(x[2], z));
+        let [main, secondary] = sides;
+        let mut c = Contact::new(ContactSurfaces::Pair { main, secondary });
+        c.friction = Friction::coulomb(0.15);
+        b.model.add_contact(name, c).unwrap();
+    }
+    b.bc("end", [Some(0.0); 3], |x| near(x[0], -20.0) && x[2] < 9.0);
+    solve_nonlinear(&b.model, Some("Step"), &Limits::default())
+}
+
+/// A bolt preloaded by its own shrinking clamps two plates that nothing else holds together. Nodes
+/// open, close, stick and slip on the way to the solution at every load, which it scales with, so
+/// no smaller increment helps: the step has to go on while its residual falls. All three contacts
+/// carry the bolt's force, less than that of a shank held at its full length, E A α ΔT. Stopped
+/// on the way, the step says that more iterations would do.
+#[test]
+fn a_preloaded_bolted_joint_converges() {
+    let r = bolted(16).unwrap();
+    report(&r);
+    let force: Vec<f64> = r.contacts.iter().map(|c| c.force[2].abs()).collect();
+    let held = 210_000.0 * 64.0 * 1.2e-5 * 150.0;
+    eprintln!("clamped with {force:?}, held at its length {held}");
+    assert!(force.iter().all(|f| (f / force[0] - 1.0).abs() < 1e-6), "{force:?}");
+    assert!((0.5..0.9).contains(&(force[0] / held)), "{} of {held}", force[0]);
+    let stopped = bolted(4).unwrap_err().to_string();
+    assert!(stopped.contains("raise `max_iterations`"), "{stopped}");
 }

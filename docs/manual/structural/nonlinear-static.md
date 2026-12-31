@@ -307,6 +307,8 @@ pressures with their current faces.
    back to the cap before LDLᵀ). With `line_search`, s = 1 is taken when
    |G(1)| ≤ 0.8 |G(0)|, G(s) = δq · r(q + s δq); otherwise s moves to the root of the secant
    through (0, G(0)) and (s, G(s)), within [0.1, 1], at most five times (Crisfield 1991, §9.3).
+   With frictional contact every step is halved, at most five times, until the residual falls,
+   with or without `line_search` ([friction](contact.md)).
 4. **Converge.** An increment has converged when all three checks hold, or when the force
    residual is a thousandth of its tolerance (round-off):
 
@@ -329,7 +331,8 @@ pressures with their current faces.
    by half (up to `max_increment`); one that needs more than eight shrinks the next to three
    quarters. An increment is cut back to a quarter of its size when an element inverts, the
    residual is not finite, the residual grows in two successive iterations, the tangent is
-   singular, the contact active set chatters, or it does not converge in `max_iterations`.
+   singular, the contact active set chatters, or it does not converge in `max_iterations`. With
+   frictional contact, growth and chattering count only while the residual as a whole does not fall.
 6. **Commit.** A converged increment commits the material history, contact tractions and slip
    states, stores a displacement frame and, with contact, runs the augmentations
    ([contact](contact.md)). With arc length, the tangent at the converged state is factored for

@@ -16,7 +16,10 @@
 //! converges in fewer iterations), a line search on the work of the residual along δq, G(s) = δq · r(q + s δq): s = 1 is taken when
 //! |G(1)| ≤ 0.8 |G(0)| (always near the solution, so quadratic convergence is kept), otherwise
 //! s is moved to the root of the line through (0, G(0)) and (s, G(s)), within [0.1, 1], at most
-//! five times (Crisfield 1991, §9.3). An increment has converged when, at once,
+//! five times (Crisfield 1991, §9.3). With frictional contact the tangent is not symmetric (its
+//! unsymmetric part is applied around the symmetric factor, module `slip`) and every step is
+//! searched on the size of the residual instead: halved, at most five times, until it falls
+//! ([`Run::residual_search`]). An increment has converged when, at once,
 //! - **force**: the largest residual force is at most `force` times the force scale, the largest
 //!   force the step has seen (applied, internal, reaction), never less than a round-off floor of
 //!   10⁻⁸ of a typical diagonal stiffness times the model's size; and the largest residual
@@ -51,7 +54,8 @@
 //! increments in a row that converge in at most four iterations let the next grow by half (up
 //! to `max_increment`), one that needs more than eight shrinks it by a quarter. An increment is
 //! cut back to a quarter of its size when it fails: an element inverts, the residual is not
-//! finite, the residual grows in two successive iterations, the tangent is singular, or it does
+//! finite, the residual grows in two successive iterations (with frictional contact: while its
+//! size, which every step is chosen to reduce, does not fall), the tangent is singular, or it does
 //! not converge in `max_iterations`. The
 //! step fails cleanly, naming the load factor and the last reason, when an increment falls below
 //! `min_increment`, when it has taken `max_increments` increments, or when the Newton iterations
@@ -158,6 +162,7 @@ use crate::{Error, Limits, Result};
 #[cfg(test)]
 mod band_tests;
 mod coupling;
+mod slip;
 
 use coupling::{CouplingState, FiniteCouplings, TangentPrep};
 
@@ -380,6 +385,12 @@ const LINE_SEARCH_ACCEPT: f64 = 0.8;
 /// Line search: most trial steps, and the range of the step.
 const LINE_SEARCH_TRIALS: usize = 5;
 const LINE_SEARCH_MIN: f64 = 0.1;
+/// With frictional contact: the part of a step s by which the residual must fall for it to be taken,
+/// |r(s)| ≤ (1 − α s) |r(0)| (C. T. Kelley, *Solving Nonlinear Equations with Newton's Method*, SIAM
+/// 2003, §1.6, α = 10⁻⁴).
+const SUFFICIENT_DECREASE: f64 = 1e-4;
+/// With frictional contact: the most times a step is halved.
+const HALVINGS: usize = 5;
 /// Cutback factor of a failed increment, growth after fast ones and shrinking after slow ones.
 const CUTBACK: f64 = 0.25;
 const GROWTH: f64 = 1.5;
@@ -844,7 +855,8 @@ impl Problem<'_> {
     /// load stiffness included) when `tangent`.
     /// `contact` is each contact's state at the last converged increment (augmented Lagrange
     /// multipliers, friction tractions; none: zero) and `reference` the displacements there (the
-    /// start of the friction's slip increment; none: zero).
+    /// start of the friction's slip increment; none: zero). `starts`: an increment starts there, and
+    /// contact nodes that touch hold.
     fn evaluate(
         &self,
         u: &[f64],
@@ -854,6 +866,7 @@ impl Problem<'_> {
         contact: &[contact::Committed],
         reference: &[f64],
         band: f64,
+        starts: bool,
     ) -> Result<Evaluation> {
         let layout = &self.mesh.layout;
         let n = u.len();
@@ -863,7 +876,7 @@ impl Problem<'_> {
         let mut states = Vec::with_capacity(self.contacts.len());
         for (i, c) in self.contacts.iter().enumerate() {
             let empty = contact::Committed::default();
-            states.push(c.evaluate(self.mesh, u, reference, contact.get(i).unwrap_or(&empty), band, tangent, &mut internal, &mut blocks)?);
+            states.push(c.evaluate(self.mesh, u, reference, contact.get(i).unwrap_or(&empty), band, starts, tangent, &mut internal, &mut blocks)?);
         }
         let linear_k_seeded = blocks.is_empty() && self.mesh_tangent.linear().is_some();
         let mut k = tangent.then(|| {
@@ -1060,12 +1073,20 @@ struct Run<'a> {
     /// The band of the engaged contact nodes ([`contact::ENGAGED_BAND`] once an increment's
     /// active set has chattered, through that increment's retries and augmentations; else 0).
     band: f64,
+    /// The state being evaluated is where an increment starts: the last converged one, with the
+    /// increment's prescribed motion on it.
+    starts: bool,
     augmentations: usize,
     /// The augmentation being solved in the current increment.
     augmentation: usize,
     /// The largest force and moment of the converged states (contact's scales,
     /// [`Run::residual`]).
     converged_scale: f64,
+    /// Corrections with slipping contact nodes whose linear solve stopped before its tolerance.
+    inexact: usize,
+    /// What the contacts leave free at the start ([`Interface::loose`]), for the error of a model
+    /// that can move freely.
+    loose: Vec<String>,
     converged_moment: f64,
 }
 
@@ -1181,7 +1202,7 @@ impl Run<'_> {
     fn state(&mut self, state: &NonlinearState, lambda: f64, tangent: bool) -> std::result::Result<Evaluation, Failure> {
         self.problem.couplings.sync_reduction(&state.couplings, &mut self.problem.red);
         let u = self.problem.expand_state(state, lambda);
-        Ok(self.problem.evaluate(&u, lambda, tangent, &self.committed, &self.contact, &self.reference, self.band)?)
+        Ok(self.problem.evaluate(&u, lambda, tangent, &self.committed, &self.contact, &self.reference, self.band, self.starts)?)
     }
 
     /// How the tangent of the undeformed, unloaded model factors (Cholesky): a first tangent
@@ -1194,7 +1215,7 @@ impl Run<'_> {
         let identity = CouplingState::identity(self.problem.couplings.items.len());
         self.problem.couplings.sync_reduction(&identity, &mut self.problem.red);
         let start = self.problem.start_displacement();
-        let mut e = self.problem.evaluate(&start, 0.0, true, &self.problem.committed0, &self.problem.contact0, &start, 0.0)?;
+        let mut e = self.problem.evaluate(&start, 0.0, true, &self.problem.committed0, &self.problem.contact0, &start, 0.0, true)?;
         let k = e.tangent.take().ok_or_else(|| Failure::Fatal(Error::Internal("tangent".into())))?;
         let [kff] = self.problem.red.reduce([&k])?;
         // A state inherited from an earlier step is an equilibrium, possibly past a limit point:
@@ -1205,6 +1226,7 @@ impl Run<'_> {
             factor_symmetric(&kff, self.limits, Kind::Auto).map(|_| ())
         };
         self.undeformed = Some(u.clone());
+        self.loose = self.problem.contacts.iter().zip(&e.contact).filter_map(|(c, s)| c.loose(s)).collect();
         Ok(u)
     }
 
@@ -1220,7 +1242,13 @@ impl Run<'_> {
             }
             Ok(match run.undeformed()? {
                 Err(e @ (FactorError::NotPositiveDefinite { .. } | FactorError::Singular { .. })) => {
-                    Some(factor_error(e, run.problem.mesh, &run.problem.red))
+                    // The part may be held by its contacts alone: say what they leave free in that case.
+                    Some(match factor_error(e, run.problem.mesh, &run.problem.red) {
+                        Error::Singular(m) if !run.loose.is_empty() => {
+                            Error::Singular(format!("{m}; if only a contact holds that part: {}", run.loose.join("; ")))
+                        }
+                        e => e,
+                    })
                 }
                 _ => None,
             })
@@ -1275,7 +1303,7 @@ impl Run<'_> {
     fn tangent_predictor(&mut self, state0: &NonlinearState, from: f64, to: f64) -> std::result::Result<Option<(NonlinearState, f64)>, Failure> {
         self.problem.couplings.sync_reduction(&state0.couplings, &mut self.problem.red);
         let u0 = self.problem.expand_state(state0, from);
-        let mut e = self.problem.evaluate(&u0, to, true, &self.committed, &self.contact, &self.reference, self.band)?;
+        let mut e = self.problem.evaluate(&u0, to, true, &self.committed, &self.contact, &self.reference, self.band, true)?;
         let k = e.tangent.take().ok_or_else(|| Failure::Fatal(Error::Internal("tangent".into())))?;
         let rf: Vec<f64> =
             self.problem.free_residual_at(&e, to).iter().zip(prescribed_force(&self.problem.red, &k, to - from)).map(|(a, b)| a - b).collect();
@@ -1317,7 +1345,12 @@ impl Run<'_> {
         let (mut current, mut eval, used_predictor) = match start {
             Some(Ok(s)) => s,
             Some(Err(Failure::Fatal(e))) => return Err(Failure::Fatal(e)),
-            Some(Err(Failure::Cutback(_))) | None => (base_state.clone(), self.state(&base_state, lambda, true)?, false),
+            Some(Err(Failure::Cutback(_))) | None => {
+                self.starts = true;
+                let evaluated = self.state(&base_state, lambda, true);
+                self.starts = false;
+                (base_state.clone(), evaluated?, false)
+            }
         };
         let mut r = self.residual(&eval, lambda);
         // An increment that starts within the force tolerance (a predictor that already solved it)
@@ -1332,6 +1365,8 @@ impl Run<'_> {
         // before the last (chattering).
         let mut sets = (None, active_sets(&eval));
         let mut flips = 0usize;
+        // Whether the last iteration still brought a frictional contact's residual down.
+        let mut falling = false;
         let max_iterations = usize::try_from(self.settings.max_iterations).unwrap_or(usize::MAX);
         for _ in 0..max_iterations {
             fieldcraft_model::progress::check().map_err(Error::from)?;
@@ -1349,17 +1384,27 @@ impl Run<'_> {
             let first = self.force_floor.is_none();
             let (factor, prep) = self.assemble_and_factor(&current, &mut eval, first)?;
             let mut dq = r.clone();
-            prep.solve(&factor, &mut dq)?;
+            let slipping: Vec<&contact::PressureCoupling> = eval.contact.iter().flat_map(|c| &c.coupling).collect();
+            // The factorization may have looked at the undeformed model.
+            self.problem.couplings.sync_reduction(&current.couplings, &mut self.problem.red);
+            if !slip::solve(&self.problem.red, &factor, &prep, &slipping, self.problem.mesh.dofs(), &mut dq)? {
+                self.inexact += 1;
+            }
             if dq.iter().any(|v| !v.is_finite()) {
                 return Err(Failure::Cutback("the Newton correction is not finite".into()));
             }
             let g0 = dot(&dq, &r);
-            let (s, next) = self.line_search(&current, &dq, lambda, g0)?;
+            let searched = self.problem.contacts.iter().any(Interface::has_friction);
+            let (s, next) = if searched { self.residual_search(&current, &dq, lambda, &r)? } else { self.line_search(&current, &dq, lambda, g0)? };
             current = self.problem.advance_state(&current, &dq, s, lambda);
             eval = next;
+            let r_old = std::mem::replace(&mut r, self.residual(&eval, lambda));
+            // Steps chosen for a smaller residual neither cycle nor diverge while it falls, though
+            // nodes open and close on the way and the largest residual force moves between them.
+            falling = searched && self.residual_size(&r) < self.residual_size(&r_old);
             if !self.problem.contacts.is_empty() {
                 let set = active_sets(&eval);
-                if sets.0 == Some(set) && set != sets.1 {
+                if sets.0 == Some(set) && set != sets.1 && !falling {
                     flips += 1;
                     if flips >= contact::CHATTER_LIMIT {
                         // Through this increment's retries/augmentations the nodes about to
@@ -1370,7 +1415,6 @@ impl Run<'_> {
                 }
                 sets = (Some(sets.1), set);
             }
-            let r_old = std::mem::replace(&mut r, self.residual(&eval, lambda));
             let energy = (s * dot(&dq, &r_old)).abs();
             let first = *first_energy.get_or_insert(energy);
             let moved = self.problem.diff_state(state0, &current);
@@ -1396,11 +1440,13 @@ impl Run<'_> {
             if let [.., a, b, c] = history[..]
                 && c > b
                 && b > a
+                && !falling
             {
                 return Err(Failure::Cutback(format!("the residual grows ({a:.2e}, {b:.2e}, {c:.2e} of the force scale)")));
             }
         }
-        Err(Failure::Cutback(format!("no convergence in {} iterations", self.settings.max_iterations)))
+        let advice = if falling { ", though the residual was still falling: raise `max_iterations`" } else { "" };
+        Err(Failure::Cutback(format!("no convergence in {} iterations{advice}", self.settings.max_iterations)))
     }
 
     /// The augmented Lagrangian loop of a converged increment (Uzawa: the contacts' multipliers
@@ -1451,6 +1497,71 @@ impl Run<'_> {
             let start = c.state.clone();
             c = self.increment(state0, Some(&start), c.energy, lambda, size, iterations)?;
         }
+    }
+
+    /// The size of a residual over the free equations, moments taken as forces at the model's length.
+    fn residual_size(&self, r: &[f64]) -> f64 {
+        let squares = r.iter().enumerate().map(|(i, x)| {
+            let x = if self.rotation_eq.get(i).copied().unwrap_or(false) { x / self.length } else { *x };
+            x * x
+        });
+        squares.sum::<f64>().sqrt()
+    }
+
+    /// The step along `dq` from `state` with frictional contact, and the state there (with the
+    /// tangent): the first of 1, ½, ¼, … whose residual is smaller than the one before it, `r`,
+    /// by [`SUFFICIENT_DECREASE`] of the step, else the one with the smallest residual.
+    ///
+    /// The residual has kinks where a node starts to slip or its slip turns round. A slipping
+    /// node resists no further slip along its direction, so a full step can take it over its
+    /// whole stick range to slip the other way, and the next one back, for ever; no smaller
+    /// increment helps, as proportional Coulomb loading from rest scales with the load. The size
+    /// of the residual says when a step went too far (T. De Luca, F. Facchinei, C. Kanzow, *A
+    /// semismooth equation approach to the solution of nonlinear complementarity problems*, Math.
+    /// Programming 75:407–439, 1996); its work along `dq`, which [`Run::line_search`] uses, does
+    /// not, the tangent being unsymmetric.
+    fn residual_search(&mut self, state: &NonlinearState, dq: &[f64], lambda: f64, r: &[f64]) -> std::result::Result<(f64, Evaluation), Failure> {
+        let before = self.residual_size(r);
+        let full_state = self.problem.advance_state(state, dq, 1.0, lambda);
+        let full = self.state(&full_state, lambda, true);
+        let mut best: Option<(f64, f64)> = None;
+        match &full {
+            Ok(e) => {
+                let size = self.residual_size(&self.problem.free_residual_at(e, lambda));
+                if size <= (1.0 - SUFFICIENT_DECREASE) * before {
+                    return full.map(|e| (1.0, e));
+                }
+                best = Some((1.0, size));
+            }
+            Err(Failure::Cutback(_)) => {}
+            Err(Failure::Fatal(_)) => return full.map(|e| (1.0, e)),
+        }
+        let mut s = 1.0;
+        for _ in 0..HALVINGS {
+            s *= 0.5;
+            let trial = self.problem.advance_state(state, dq, s, lambda);
+            let size = match self.state(&trial, lambda, false) {
+                Ok(e) => self.residual_size(&self.problem.free_residual_at(&e, lambda)),
+                Err(Failure::Cutback(_)) => continue,
+                Err(f) => return Err(f),
+            };
+            let falls = size <= (1.0 - SUFFICIENT_DECREASE * s) * before;
+            if falls || best.is_none_or(|(_, b)| size < b) {
+                best = Some((s, size));
+            }
+            if falls {
+                break;
+            }
+        }
+        let Some((s, _)) = best else {
+            return Err(Failure::Cutback("every step along the Newton correction inverts an element".into()));
+        };
+        if s == 1.0 {
+            self.problem.couplings.sync_reduction(&full_state.couplings, &mut self.problem.red);
+            return full.map(|e| (1.0, e));
+        }
+        let chosen = self.problem.advance_state(state, dq, s, lambda);
+        self.state(&chosen, lambda, true).map(|e| (s, e))
     }
 
     /// The line search along `dq` from `state`: the accepted step and the state there (with the
@@ -2014,7 +2125,7 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
     // The starting state first: an element that is bad before the step moves is an error in
     // the model, not a reason to cut increments back.
     let start_u = problem.start_displacement();
-    let undeformed = problem.evaluate(&start_u, 0.0, false, &committed0, &contact0, &start_u, 0.0)?;
+    let undeformed = problem.evaluate(&start_u, 0.0, false, &committed0, &contact0, &start_u, 0.0, false)?;
     let path_dependent = problem.materials.iter().any(MaterialModel::is_path_dependent);
     // Rotations (radians, their forces moments) are measured apart from translations.
     let rotation: Vec<bool> = (0..mesh.dofs()).map(|d| matches!(mesh.layout.locate(d), Some((_, DofKind::Rx | DofKind::Ry | DofKind::Rz)))).collect();
@@ -2074,9 +2185,12 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
         contact: contact0,
         reference: start_u.clone(),
         band: 0.0,
+        starts: false,
         augmentations: 0,
         augmentation: 0,
         converged_scale: init_scale,
+        inexact: 0,
+        loose: Vec::new(),
         converged_moment: init_moment,
     };
 
@@ -2199,11 +2313,18 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
         (state, lambda, last)
     };
     history.iterations = run.iterations;
+    if run.inexact > 0 {
+        warnings.push(format!(
+            "contact: {} Newton correction(s) with slipping nodes were solved less exactly than asked (at most {} iterations each); the solution is exact, Newton may converge more slowly",
+            run.inexact,
+            slip::MAX_ITERATIONS
+        ));
+    }
     run.problem.couplings.sync_reduction(&state.couplings, &mut run.problem.red);
     let u = run.problem.expand_state(&state, lambda);
     let evaluation = match last {
         Some(e) => e,
-        None => run.problem.evaluate(&u, lambda, false, &run.committed, &run.contact, &run.reference, 0.0)?,
+        None => run.problem.evaluate(&u, lambda, false, &run.committed, &run.contact, &run.reference, 0.0, false)?,
     };
     if let Some((at, negative)) = history
         .increments
@@ -3035,9 +3156,12 @@ mod tests {
             contact: Vec::new(),
             reference: vec![0.0; mesh.dofs()],
             band: 0.0,
+            starts: false,
             augmentations: 0,
             augmentation: 0,
             converged_scale: 0.0,
+            inexact: 0,
+            loose: Vec::new(),
             converged_moment: 0.0,
         };
         f(&mut run)
@@ -3488,6 +3612,7 @@ mod tests {
         contact: &[contact::Committed],
         reference: &[f64],
         band: f64,
+        starts: bool,
     ) -> Evaluation {
         let layout = &problem.mesh.layout;
         let n = u.len();
@@ -3496,7 +3621,9 @@ mod tests {
         let mut states = Vec::with_capacity(problem.contacts.len());
         for (i, c) in problem.contacts.iter().enumerate() {
             let empty = contact::Committed::default();
-            states.push(c.evaluate(problem.mesh, u, reference, contact.get(i).unwrap_or(&empty), band, tangent, &mut internal, &mut blocks).unwrap());
+            states.push(
+                c.evaluate(problem.mesh, u, reference, contact.get(i).unwrap_or(&empty), band, starts, tangent, &mut internal, &mut blocks).unwrap(),
+            );
         }
         let mut k = tangent.then(|| {
             if blocks.is_empty() {
@@ -3563,7 +3690,7 @@ mod tests {
         for (i, c) in cached.contacts.iter().enumerate() {
             let empty = contact::Committed::default();
             let _ = c
-                .evaluate(cached.mesh, &end.u, &zero_ref, end.contact.get(i).unwrap_or(&empty), 0.0, true, &mut contact_f, &mut contact_blocks)
+                .evaluate(cached.mesh, &end.u, &zero_ref, end.contact.get(i).unwrap_or(&empty), 0.0, false, true, &mut contact_f, &mut contact_blocks)
                 .unwrap();
         }
         for i in 0..n {
@@ -3597,8 +3724,8 @@ mod tests {
         }
 
         for with_tangent in [true, false] {
-            let ec = cached.evaluate(&end.u, lambda, with_tangent, &end.committed, &end.contact, &zero_ref, 0.0).unwrap();
-            let eu = evaluate_uncached_reference(&cached, &end.u, lambda, with_tangent, &end.committed, &end.contact, &zero_ref, 0.0);
+            let ec = cached.evaluate(&end.u, lambda, with_tangent, &end.committed, &end.contact, &zero_ref, 0.0, false).unwrap();
+            let eu = evaluate_uncached_reference(&cached, &end.u, lambda, with_tangent, &end.committed, &end.contact, &zero_ref, 0.0, false);
             for i in 0..n {
                 let v = lin_valence[i];
                 let w = nl_valence[i];
@@ -3770,7 +3897,7 @@ mod tests {
         let t1 = std::time::Instant::now();
         let mut f_checksum = 0.0f64;
         for tangent in [true, false].into_iter().cycle().take(40) {
-            let ev = problem.evaluate(&end.u, 1.0, tangent, &end.committed, &end.contact, &zero_ref, 0.0).unwrap();
+            let ev = problem.evaluate(&end.u, 1.0, tangent, &end.committed, &end.contact, &zero_ref, 0.0, false).unwrap();
             f_checksum += ev.internal.iter().map(|x| x * x).sum::<f64>().sqrt();
         }
         let eval_ms = t1.elapsed().as_secs_f64() * 1e3;

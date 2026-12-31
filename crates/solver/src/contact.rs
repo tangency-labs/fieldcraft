@@ -70,8 +70,9 @@
 //! in parallel and summed in face order, so results do not depend on the thread count.
 //!
 //! **Initial overclosure.** Before the step, nodes whose gap starts negative are reported:
-//! `adjust` (the default) takes the initial overclosure out of their gap (an offset of the
-//! weighted gap: strain-free, the nodes are not moved), `refuse` refuses the step naming the
+//! `adjust` (the default) takes the initial overclosure out of their gap (an offset over the
+//! area in contact, so it goes with it as the surfaces slide: strain-free, the nodes are not
+//! moved), `refuse` refuses the step naming the
 //! first node and its depth.
 //!
 //! **Node normal.** A secondary node's normal is the sum of its overlaps' projection normals
@@ -208,7 +209,8 @@ pub struct Interface {
     penalty_scale: f64,
     /// The scales over every secondary face, used only to release multipliers at unpaired nodes.
     all_faces: Normalization,
-    /// Offset taken out of the weighted gap (initial overclosure).
+    /// Per node the gap it starts with that is taken out (initial overclosure, and gaps of
+    /// round-off), over the area it has in contact at the time.
     offset: Vec<f64>,
     /// Small sliding (steps without nonlinear geometry): the face pairs and their integrals,
     /// fixed in the reference configuration; `None`: finite sliding, searched and integrated
@@ -283,6 +285,18 @@ pub struct State {
     pub traction: Vec<Vec3>,
     pub slip: Vec<Vec3>,
     pub slipping: Vec<bool>,
+    /// With the tangent, per slipping node.
+    pub coupling: Vec<PressureCoupling>,
+}
+
+/// How a slipping node's friction force follows its pressure: the term `force ⊗ pressure` of the
+/// tangent, by degree of freedom. It is not symmetric, so it is kept beside the tangent's blocks.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PressureCoupling {
+    /// μ B_Aᵀ t̂: the internal force per unit pressure, turned round.
+    pub force: Vec<(usize, f64)>,
+    /// (ε_A / A_A) ∂g̃_A/∂x: the pressure's fall with the displacements.
+    pub pressure: Vec<(usize, f64)>,
 }
 
 /// Reference scales summed over the secondary faces that currently have main-face pairs.
@@ -316,7 +330,24 @@ impl Normalization {
     }
 }
 
+/// Whether a weighted gap is within [`GAP_TOLERANCE`] over the area `support` in contact, which may
+/// be a sliver of the node's own `area` (by which the contact law normalises it).
+fn within(weighted: f64, support: Option<f64>, area: f64, thickness: f64) -> bool {
+    weighted / covered(support, area) <= GAP_TOLERANCE * thickness
+}
+
+/// The part of a node's `area` that is in contact, all of it when `support` does not say.
+fn covered(support: Option<f64>, area: f64) -> f64 {
+    support.filter(|s| *s > 0.0).unwrap_or(area)
+}
+
 impl State {
+    /// Whether any secondary node touches the main surface (within [`GAP_TOLERANCE`]) or is closed.
+    pub fn touches(&self) -> bool {
+        let near = |i: usize, g: f64| self.normalization.at(i).is_some_and(|(a, _, h)| within(g * a, self.support.get(i).copied(), a, h));
+        self.pressure.iter().any(|p| *p > 0.0) || self.gap.iter().enumerate().any(|(i, g)| g.is_some_and(|g| near(i, g)))
+    }
+
     /// A hash of which nodes are closed (for the chattering check).
     pub fn active_set(&self) -> u64 {
         // FNV-1a over the closed nodes' indices: deterministic on every platform.
@@ -644,12 +675,12 @@ fn normals(pairs: &[Vec<Found>], corner_index: &[Vec<usize>], support: &[f64]) -
 
 /// The weighted gaps g̃_a of one linear face pair (corners `xs`, `xm`) over any scalar (quadratic
 /// pairs: [`quadratic_terms`]).
-fn weighted_gaps<T: Real>(extent: Option<Extent>, xs: &[[T; 3]], xm: &[[T; 3]]) -> Option<[T; 4]> {
+fn weighted_gaps<T: Real>(extent: Option<Extent>, xs: &[[T; 3]], xm: &[[T; 3]], offset: &[f64; FACE_NODES]) -> Option<[T; 4]> {
     let mut g = [T::cst(0.0); 4];
     overlap(extent, xs, xm, |p| {
-        let w = p.weight * p.gap();
+        let gap = p.gap();
         for a in 0..4 {
-            g[a] = g[a] + w * p.secondary[a];
+            g[a] = g[a] + p.weight * (gap - T::cst(offset[a])) * p.secondary[a];
         }
     })?;
     Some(g)
@@ -702,8 +733,8 @@ enum Pass<'a> {
 /// (the facets' vertices, in `vs`, `vm`, are the variables): per secondary node a the weighted gap
 /// G_a = ∫ Φ_a (x_m − x_s) · n with x = Σ N_i x_i, and the direct derivatives of the G_a with
 /// respect to the nodes, ∂G_a/∂x_i = ∓∫ Φ_a N_i n (values, nodes `xs` then `xm`); with the
-/// pressures p, T_i = Σ_a p_a ∂G_a/∂x_i, or Ψ = Σ_a p_a G_a alone ([`Pass`]). `any`: whether the
-/// facets overlap.
+/// pressures p, T_i = Σ_a p_a ∂G_a/∂x_i, or Ψ = Σ_a p_a G_a alone ([`Pass`]). The gap of node a is
+/// taken less its `offset`. `any`: whether the facets overlap.
 struct FacetTerms<T> {
     gaps: [T; FACE_NODES],
     direct: Vec<Vec<f64>>,
@@ -716,6 +747,7 @@ fn facet_terms<T: Real>(
     (ns, fs, xs, vs): (usize, usize, &[Vec3], &[[T; 3]]),
     (nm, fm, xm, vm): (usize, usize, &[Vec3], &[[T; 3]]),
     pass: Pass,
+    offset: &[f64; FACE_NODES],
 ) -> Option<FacetTerms<T>> {
     let zero = T::cst(0.0);
     let width = 3 * (ns + nm);
@@ -732,11 +764,14 @@ fn facet_terms<T: Real>(
         let shapes = || p.secondary.iter().take(ns).map(|n| -*n).chain(p.main.iter().take(nm).copied());
         let pressure_weight = |pressure: &[f64]| p.weight * p.multiplier.iter().zip(pressure).fold(zero, |s, (m, pa)| s + *m * *pa);
         match pass {
-            Pass::Psi(pressure) => out.psi = out.psi + pressure_weight(pressure) * gap,
+            Pass::Psi(pressure) => {
+                let shifted = p.multiplier.iter().zip(pressure).zip(offset).fold(zero, |s, ((m, pa), o)| s + *m * *pa * (gap - T::cst(*o)));
+                out.psi = out.psi + p.weight * shifted;
+            }
             Pass::Gaps | Pass::GapsAndT(_) => {
-                for ((g, direct), phi) in out.gaps.iter_mut().zip(out.direct.iter_mut()).zip(p.multiplier) {
+                for (((g, direct), phi), o) in out.gaps.iter_mut().zip(out.direct.iter_mut()).zip(p.multiplier).zip(offset) {
                     let wa = p.weight * phi;
-                    *g = *g + wa * gap;
+                    *g = *g + wa * (gap - T::cst(*o));
                     for (c, n) in shapes().enumerate() {
                         let v = wa.val() * n.val();
                         for k in 0..3 {
@@ -775,7 +810,7 @@ fn facet_terms<T: Real>(
 ///
 /// exact, at a few times a linear pair's cost per facet pair.
 #[allow(clippy::type_complexity)]
-fn quadratic_terms(xs: &[Vec3], xm: &[Vec3], pressure: Option<&[f64]>) -> Option<(Vec<Vec<f64>>, Option<Vec<f64>>)> {
+fn quadratic_terms(xs: &[Vec3], xm: &[Vec3], offset: &[f64; FACE_NODES], pressure: Option<&[f64]>) -> Option<(Vec<Vec<f64>>, Option<Vec<f64>>)> {
     let (ns, nm) = (xs.len(), xm.len());
     let width = 3 * (ns + nm);
     let (ps, pm) = (facet_points(xs)?, facet_points(xm)?);
@@ -809,7 +844,7 @@ fn quadratic_terms(xs: &[Vec3], xm: &[Vec3], pressure: Option<&[f64]>) -> Option
             };
             let (a, b) = variables(&vs, vm, Dual::var);
             let pass = pressed.map_or(Pass::Gaps, Pass::GapsAndT);
-            let terms = facet_terms((ns, i, xs, &a), (nm, j, xm, &b), pass)?;
+            let terms = facet_terms((ns, i, xs, &a), (nm, j, xm, &b), pass, offset)?;
             if !terms.any {
                 continue;
             }
@@ -833,7 +868,7 @@ fn quadratic_terms(xs: &[Vec3], xm: &[Vec3], pressure: Option<&[f64]>) -> Option
             }
             // −Wᵀ Ψ_VV W.
             let (a, b) = variables(&vs, vm, Hyper::var);
-            let psi = facet_terms((ns, i, xs, &a), (nm, j, xm, &b), Pass::Psi(p))?.psi;
+            let psi = facet_terms((ns, i, xs, &a), (nm, j, xm, &b), Pass::Psi(p), offset)?.psi;
             for &(f1, w1, o1) in &slots {
                 for &(f2, w2, o2) in &slots {
                     for k1 in 0..3 {
@@ -966,17 +1001,25 @@ impl Interface {
     fn overclosure(mut self, mesh: &Mesh, mode: InitialPenetration, warnings: &mut Vec<String>) -> Result<Interface> {
         let zero = vec![0.0; mesh.dofs()];
         let pairs = self.pairs(mesh, &zero)?;
-        let (gaps, _, corner_index) = self.sums(&pairs);
+        let (gaps, support, corner_index) = self.sums(&pairs);
         let normalization = self.normalization(&pairs, &corner_index);
         // The model's extent (relative, so the test reads the same in any unit of length).
         let scale = mesh.xyz.iter().flatten().fold(0.0f64, |m, c| m.max(c.abs()));
         let (mut count, mut deepest) = (0usize, (0.0f64, 0u32));
         for (i, g) in gaps.iter().enumerate() {
-            let (Some(g), Some((a, _, _))) = (g, normalization.at(i)) else { continue };
-            let depth = -g / a;
+            let (Some(g), Some((a, _, h))) = (g, normalization.at(i)) else { continue };
+            // Over the area in contact, which may be a sliver of the node's own.
+            let covered = covered(support.get(i).copied(), a);
+            let depth = -g / covered;
             // Coordinates are exact to a few units in the last place: a node a hair behind a
-            // face it was meshed on is touching.
-            if depth <= ROUND_OFF * scale {
+            // face it was meshed on is touching, and one a hair before it, by less than the
+            // gap a closed node may keep. Either starts with no gap at all.
+            if depth <= (ROUND_OFF * scale).min(GAP_TOLERANCE * h) {
+                if -depth <= GAP_TOLERANCE * h
+                    && let Some(o) = self.offset.get_mut(i)
+                {
+                    *o = -depth;
+                }
                 continue;
             }
             let label = self.nodes.get(i).and_then(|n| mesh.labels.get(*n)).copied().unwrap_or(0);
@@ -987,7 +1030,7 @@ impl Interface {
                 )));
             }
             if let Some(o) = self.offset.get_mut(i) {
-                *o = *g;
+                *o = -depth;
             }
             count += 1;
             if depth > deepest.0 {
@@ -1140,12 +1183,34 @@ impl Interface {
             }
             index.push(corners);
         }
-        for (g, o) in gap.iter_mut().zip(&self.offset) {
+        for ((g, o), area) in gap.iter_mut().zip(&self.offset).zip(&support) {
             if let Some(g) = g {
-                *g -= o;
+                *g -= o * area;
             }
         }
         (gap, support, index)
+    }
+
+    /// What the pair leaves free at the start of a step whose state is `s`, and the remedy; `None`
+    /// when it touches with friction.
+    pub fn loose(&self, s: &State) -> Option<String> {
+        if !s.touches() {
+            return Some(format!(
+                "contact `{}` is open at the start, and holds nothing until it closes: close the gap, hold the part with a support or a soft spring until it touches, or bring it there with a prescribed displacement",
+                self.name
+            ));
+        }
+        (!self.has_friction()).then(|| {
+            format!(
+                "contact `{}` has no friction and holds nothing along its faces: hold the part that way with a support, or give the contact friction",
+                self.name
+            )
+        })
+    }
+
+    /// Whether the pair has Coulomb friction.
+    pub fn has_friction(&self) -> bool {
+        self.friction.is_some()
     }
 
     /// The state a step starts from: no multipliers, no friction traction.
@@ -1162,7 +1227,10 @@ impl Interface {
     /// The contact's forces at displacements `u` (added to `internal`), its tangent blocks when
     /// `tangent`, and its state, from the last converged increment's state `committed` and
     /// displacements `reference`; nodes open by less than `band` of their element's thickness
-    /// keep their penalty in the tangent ([`ENGAGED_BAND`]; 0: only closed nodes).
+    /// keep their penalty in the tangent ([`ENGAGED_BAND`]; 0: only closed nodes). Where an
+    /// increment starts from the last converged state (`starts`), nodes that touch without
+    /// pressure count as closed in the tangent ([`GAP_TOLERANCE`]), and with friction as sticking:
+    /// they hold a part that nothing else holds.
     #[allow(clippy::too_many_arguments)]
     pub fn evaluate(
         &self,
@@ -1171,6 +1239,7 @@ impl Interface {
         reference: &[f64],
         committed: &Committed,
         band: f64,
+        starts: bool,
         tangent: bool,
         internal: &mut [f64],
         blocks: &mut Blocks,
@@ -1190,10 +1259,12 @@ impl Interface {
             traction: Vec::new(),
             slip: Vec::new(),
             slipping: Vec::new(),
+            coupling: Vec::new(),
         };
         // Nodes closed, or open by less than `band` of their element's thickness: their penalty
         // stays in the tangent.
         let mut engaged = vec![false; n];
+        let mut touching = vec![false; n];
         for i in 0..self.nodes.len() {
             let (Some(Some(g)), Some((a, e, h))) = (weighted.get(i), state.normalization.at(i)) else { continue };
             let gap = g / a;
@@ -1201,7 +1272,8 @@ impl Interface {
             if let (Some(slot), Some(p)) = (state.gap.get_mut(i), state.pressure.get_mut(i)) {
                 *slot = Some(gap);
                 *p = (lambda - e * gap).max(0.0);
-                engaged[i] = lambda - e * gap > -e * band * h;
+                touching[i] = tangent && starts && *p <= 0.0 && within(*g, state.support.get(i).copied(), a, h);
+                engaged[i] = touching[i] || lambda - e * gap > -e * band * h;
             }
         }
         // The pairs with a closed secondary corner, linearised.
@@ -1220,17 +1292,18 @@ impl Interface {
             let Some(m) = self.main.get(found.main) else { return Ok(None) };
             let (xs, xm) = (Interface::corners(mesh, u, f), Interface::corners(mesh, u, m));
             let pressure: Vec<f64> = corners.iter().map(|i| state.pressure.get(*i).copied().unwrap_or(0.0)).collect();
+            let offset: [f64; FACE_NODES] = std::array::from_fn(|a| corners.get(a).and_then(|i| self.offset.get(*i)).copied().unwrap_or(0.0));
             let fixed = self.fixed.as_ref().and_then(|f| f.get(s)).and_then(|l| l.get(k));
             let (ns, count) = (corners.len(), xs.len() + xm.len());
             let (gradient, hessian) = if let Some(fixed) = fixed {
                 // Small sliding: linear in the positions.
                 ((0..ns).map(|a| fixed.gradient(a, ns, xm.len())).collect(), None)
             } else if xs.len() > 4 || xm.len() > 4 {
-                let Some(terms) = quadratic_terms(&xs, &xm, tangent.then_some(pressure.as_slice())) else { return Ok(None) };
+                let Some(terms) = quadratic_terms(&xs, &xm, &offset, tangent.then_some(pressure.as_slice())) else { return Ok(None) };
                 terms
             } else if tangent {
                 let (vs, vm) = variables(&xs, &xm, Hyper::var);
-                let Some(g) = weighted_gaps(f.extent, &vs, &vm) else { return Ok(None) };
+                let Some(g) = weighted_gaps(f.extent, &vs, &vm, &offset) else { return Ok(None) };
                 let mut h = vec![0.0; PACKED];
                 for (ga, p) in g.iter().zip(&pressure) {
                     h.iter_mut().zip(&ga.h).for_each(|(x, y)| *x += p * y);
@@ -1253,7 +1326,7 @@ impl Interface {
                 (g.iter().take(ns).map(|ga| by_node(&ga.g, ns, count)).collect::<Vec<_>>(), Some(data))
             } else {
                 let (vs, vm) = variables(&xs, &xm, Dual::var);
-                let Some(g) = weighted_gaps(f.extent, &vs, &vm) else { return Ok(None) };
+                let Some(g) = weighted_gaps(f.extent, &vs, &vm, &offset) else { return Ok(None) };
                 (g.iter().take(ns).map(|ga| by_node(&ga.g, ns, count)).collect(), None)
             };
             let nodes = f.nodes.iter().chain(&m.nodes).copied().collect();
@@ -1294,7 +1367,7 @@ impl Interface {
             }
         }
         // (ε_A / A_A) ∂g̃_A ⊗ ∂g̃_A per closed node.
-        for (i, gradient) in node_gradients {
+        for (&i, gradient) in &node_gradients {
             let Some((a, e, _)) = state.normalization.at(i) else { continue };
             let c = e / a;
             let nodes: Vec<usize> = gradient.keys().copied().collect();
@@ -1311,7 +1384,18 @@ impl Interface {
             blocks.push((nodes, data));
         }
         if let Some(law) = self.friction {
-            self.friction(mesh, u, reference, committed, (&pairs, &corner_index, &active), law, tangent, &mut state, internal, blocks)?;
+            self.friction(
+                mesh,
+                u,
+                reference,
+                committed,
+                (&pairs, &corner_index, &active, &node_gradients, &touching),
+                law,
+                tangent,
+                &mut state,
+                internal,
+                blocks,
+            )?;
         }
         Ok(state)
     }
@@ -1326,10 +1410,11 @@ impl Interface {
     /// one that slipped. The traction does the virtual work t · B_A δx, so the forces −B_Aᵀ t enter
     /// the internal forces (B_A at the current configuration: the friction force is exactly μ
     /// times the normal one where nodes slip). The tangent keeps the symmetric stick/slip
-    /// stiffness (ε_A/A_A) Bᵀ B, or (ε_A μ p_A/(A_A |t*|)) Bᵀ (I − t̂ t̂) B for slip, and leaves out
-    /// the coupling to the pressure (μ t̂ ⊗ ∂p_A/∂x, not symmetric) and the change of B with the
-    /// geometry: the factorization stays symmetric and the residual exact, so only the rate of
-    /// convergence can suffer while nodes slip.
+    /// stiffness (ε_A/A_A) Bᵀ B, or (ε_A μ p_A/(A_A |t*|)) Bᵀ (I − t̂ t̂) B for slip, so the
+    /// factorization stays symmetric; the coupling of a slipping node to its pressure, −μ Bᵀ t̂ ⊗ ∂p_A/∂x,
+    /// is not symmetric and goes to [`State::coupling`], which the Newton correction takes in
+    /// (`nonlinear/slip.rs`). The change of B with the geometry is left out: the residual is
+    /// exact, so only the rate of convergence can suffer.
     #[allow(clippy::too_many_arguments)]
     fn friction(
         &self,
@@ -1337,7 +1422,13 @@ impl Interface {
         u: &[f64],
         reference: &[f64],
         committed: &Committed,
-        (pairs, corner_index, active): (&[Vec<Found>], &[Vec<usize>], &[(usize, usize)]),
+        (pairs, corner_index, active, gradients, touching): (
+            &[Vec<Found>],
+            &[Vec<usize>],
+            &[(usize, usize)],
+            &BTreeMap<usize, BTreeMap<usize, Vec3>>,
+            &[bool],
+        ),
         law: Friction,
         tangent: bool,
         state: &mut State,
@@ -1354,12 +1445,13 @@ impl Interface {
             let (f, corners) = (self.secondary.get(s)?, corner_index.get(s)?);
             let m = self.main.get(pairs.get(s)?.get(k)?.main)?;
             let (xs, xm) = (Interface::corners(mesh, u, f), Interface::corners(mesh, u, m));
-            let (rs, rm) = (Interface::corners(mesh, reference, f), Interface::corners(mesh, reference, m));
             let operator: Vec<[Vec<f64>; 3]> = match self.fixed.as_ref().and_then(|f| f.get(s)).and_then(|l| l.get(k)) {
                 Some(fixed) => (0..corners.len()).map(|a| fixed.slip_jacobian(a, xs.len(), xm.len())).collect(),
                 None => slip_operator(f.extent, &xs, &xm)?.into_iter().take(corners.len()).collect(),
             };
-            let delta: Vec<f64> = xs.iter().zip(&rs).chain(xm.iter().zip(&rm)).flat_map(|(x, r)| [0, 1, 2].map(|c| x[c] - r[c])).collect();
+            // From the displacements: positions would leave their own round-off in it.
+            let moved = |d: &Option<usize>| d.map_or(0.0, |d| u.get(d).copied().unwrap_or(0.0) - reference.get(d).copied().unwrap_or(0.0));
+            let delta: Vec<f64> = f.dofs.iter().chain(&m.dofs).flatten().map(moved).collect();
             let slips: Vec<(Vec3, [Vec<f64>; 3])> =
                 operator.into_iter().map(|b| ([0, 1, 2].map(|k| b[k].iter().zip(&delta).map(|(x, y)| x * y).sum()), b)).collect();
             let nodes: Vec<usize> = f.nodes.iter().chain(&m.nodes).copied().collect();
@@ -1374,7 +1466,7 @@ impl Interface {
             for (a, i) in corners.iter().enumerate() {
                 let (Some((w, jac)), Some(sum)) = (slips.get(a), total.get_mut(*i)) else { continue };
                 (0..3).for_each(|k| sum[k] += w[k]);
-                if tangent && state.pressure.get(*i).is_some_and(|p| *p > 0.0) {
+                if tangent && (state.pressure.get(*i).is_some_and(|p| *p > 0.0) || touching.get(*i).copied().unwrap_or(false)) {
                     for (c, node) in nodes.iter().enumerate() {
                         let block = jacobians.entry(*i).or_default().entry(*node).or_insert([[0.0; 3]; 3]);
                         for k in 0..3 {
@@ -1388,11 +1480,18 @@ impl Interface {
         }
         // The return map, and per node the tangent's middle matrix.
         let mut middle: Vec<Option<[[f64; 3]; 3]>> = vec![None; n];
+        // Per slipping node μ t̂, what its traction gains per unit pressure.
+        let mut sliding: BTreeMap<usize, Vec3> = BTreeMap::new();
         for i in 0..n {
             let (Some(&p), Some((area, eps, _)), Some(&normal)) = (state.pressure.get(i), state.normalization.at(i), state.normal.get(i)) else {
                 continue;
             };
             if !(p > 0.0) {
+                if touching.get(i).copied().unwrap_or(false)
+                    && let Some(m) = middle.get_mut(i)
+                {
+                    *m = Some(std::array::from_fn(|k| std::array::from_fn(|l| if k == l { eps / area } else { 0.0 })));
+                }
                 continue;
             }
             let old = committed.traction.get(i).copied().unwrap_or_default();
@@ -1406,6 +1505,7 @@ impl Interface {
             } else {
                 let dir = trial.map(|c| c / size);
                 let c = eps * limit / (size * area);
+                sliding.insert(i, dir.map(|d| mu * d));
                 (
                     dir.map(|d| limit * d),
                     true,
@@ -1436,6 +1536,25 @@ impl Interface {
                         (0..3).for_each(|l| own[l] += on[l]);
                     }
                 }
+            }
+        }
+        // Per slipping node the coupling of its friction to its pressure ([`PressureCoupling`]).
+        if tangent {
+            let mut of_node: BTreeMap<usize, [Option<usize>; 3]> = BTreeMap::new();
+            for (nodes, dofs, _, _) in &terms {
+                of_node.extend(nodes.iter().copied().zip(dofs.iter().copied()));
+            }
+            let by_dof = |values: Vec<(usize, Vec3)>| -> Vec<(usize, f64)> {
+                let dofs = |node: usize| of_node.get(&node).copied().unwrap_or_default();
+                values.into_iter().flat_map(|(node, v)| (0..3).filter_map(move |k| Some((dofs(node)[k]?, v[k]))).collect::<Vec<_>>()).collect()
+            };
+            for (i, direction) in &sliding {
+                let (Some(reach), Some(gradient), Some((area, eps, _))) = (jacobians.get(i), gradients.get(i), state.normalization.at(*i)) else {
+                    continue;
+                };
+                let force = reach.iter().map(|(node, j)| (*node, std::array::from_fn(|l| (0..3).map(|k| direction[k] * j[k][l]).sum()))).collect();
+                let pressure = gradient.iter().map(|(node, g)| (*node, g.map(|x| x * eps / area))).collect();
+                state.coupling.push(PressureCoupling { force: by_dof(force), pressure: by_dof(pressure) });
             }
         }
         // Jᵀ M J per closed node.
@@ -1560,12 +1679,15 @@ mod normal_tests;
 mod tests {
     use super::*;
 
-    /// The weighted gaps of a pair of any order, by value.
+    /// What the nodes' gaps start with, taken out of the weighted gaps.
+    const OFFSET: [f64; FACE_NODES] = [0.01, -0.02, 0.0, 0.03, 0.01, 0.0, -0.01, 0.02];
+
+    /// The weighted gaps of a pair of any order less [`OFFSET`], by value.
     fn gaps(xs: &[Vec3], xm: &[Vec3]) -> [f64; FACE_NODES] {
         let mut g = [0.0; FACE_NODES];
         integrate_faces(xs, xm, |p| {
-            for (g, phi) in g.iter_mut().zip(p.multiplier) {
-                *g += p.weight * p.gap() * phi;
+            for ((g, phi), o) in g.iter_mut().zip(p.multiplier).zip(OFFSET) {
+                *g += p.weight * (p.gap() - o) * phi;
             }
         })
         .unwrap();
@@ -1599,8 +1721,8 @@ mod tests {
         ] {
             let (ns, nm) = (xs.len(), xm.len());
             let p: Vec<f64> = (0..ns).map(|a| 1.0 + 0.1 * a as f64).collect();
-            let (gradient, hessian) = quadratic_terms(xs, &xm, Some(&p)).unwrap();
-            let (plain, none) = quadratic_terms(xs, &xm, None).unwrap();
+            let (gradient, hessian) = quadratic_terms(xs, &xm, &OFFSET, Some(&p)).unwrap();
+            let (plain, none) = quadratic_terms(xs, &xm, &OFFSET, None).unwrap();
             assert!(none.is_none() && plain.iter().flatten().zip(gradient.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-14));
             let hessian = hessian.unwrap();
             let width = 3 * (ns + nm);
@@ -1623,8 +1745,8 @@ mod tests {
                     assert!((gradient[a][v] - fd).abs() < 1e-7, "{ns}/{nm}: ∂g_{a}/∂x_{v}: {} vs {fd}", gradient[a][v]);
                 }
                 // The Hessian's row v against differences of the gradient.
-                let (up, _) = quadratic_terms(&sp, &mp, None).unwrap();
-                let (dn, _) = quadratic_terms(&sm, &mm, None).unwrap();
+                let (up, _) = quadratic_terms(&sp, &mp, &OFFSET, None).unwrap();
+                let (dn, _) = quadratic_terms(&sm, &mm, &OFFSET, None).unwrap();
                 for w in 0..width {
                     let fd: f64 = (0..ns).map(|a| p[a] * (up[a][w] - dn[a][w]) / (2.0 * h)).sum();
                     assert!((hessian[v * width + w] + fd).abs() < 1e-6, "{ns}/{nm}: H({v}, {w}): {} vs {}", -hessian[v * width + w], fd);

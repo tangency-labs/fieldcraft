@@ -1,12 +1,13 @@
 use super::*;
 use fieldcraft_model::{Elastic, Formulation, Material, NonlinearStatic, Procedure, Section, SectionKind, Set, Step};
 
-fn cubes(finite: bool, friction: Friction) -> (Mesh, Interface) {
+/// Two unit cubes, the upper one `gap` above the lower one and `aside` along x.
+fn apart(gap: f64, aside: f64, finite: bool, friction: Friction) -> (Mesh, Interface) {
     let mut model = Model::default();
     let cube = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.], [0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.]];
     for block in 0..2 {
         for (i, x) in cube.iter().enumerate() {
-            model.set_node(8 * block + i as u32 + 1, [x[0], x[1], x[2] + f64::from(block)]).unwrap();
+            model.set_node(8 * block + i as u32 + 1, [x[0] + f64::from(block) * aside, x[1], x[2] + f64::from(block) * (1.0 + gap)]).unwrap();
         }
         model.set_element(block + 1, ElementKind::Hex8, (1..=8).map(|i| i + 8 * block).collect()).unwrap();
     }
@@ -35,8 +36,12 @@ fn cubes(finite: bool, friction: Friction) -> (Mesh, Interface) {
     let mesh = Mesh::new(&model, &resolved, crate::Limits::default().max_dofs).unwrap();
     let mut warnings = Vec::new();
     let interface = Interface::all(&model, &resolved, &mesh, finite, &mut warnings).unwrap().remove(0);
-    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(gap < 0.0 || warnings.is_empty(), "{warnings:?}");
     (mesh, interface)
+}
+
+fn cubes(finite: bool, friction: Friction) -> (Mesh, Interface) {
+    apart(0.0, 0.0, finite, friction)
 }
 
 fn tilted(mesh: &Mesh) -> Vec<f64> {
@@ -56,7 +61,7 @@ fn small_sliding_nodes_take_the_reference_pair_normal() {
     let reference = vec![0.0; mesh.dofs()];
     let mut internal = reference.clone();
     let mut blocks = Vec::new();
-    let state = interface.evaluate(&mesh, &u, &reference, &interface.committed(), 0.0, true, &mut internal, &mut blocks).unwrap();
+    let state = interface.evaluate(&mesh, &u, &reference, &interface.committed(), 0.0, false, true, &mut internal, &mut blocks).unwrap();
     let result = interface.result(&mesh, &state, 0);
     assert!(result.normal_force > 0.0 && !blocks.is_empty());
     assert_eq!(result.normal_force, result.force[2]);
@@ -77,7 +82,7 @@ fn finite_sliding_nodes_take_the_current_overlap_normal() {
     let u = tilted(&mesh);
     let reference = vec![0.0; mesh.dofs()];
     let mut internal = reference.clone();
-    let state = interface.evaluate(&mesh, &u, &reference, &interface.committed(), 0.0, false, &mut internal, &mut Vec::new()).unwrap();
+    let state = interface.evaluate(&mesh, &u, &reference, &interface.committed(), 0.0, false, false, &mut internal, &mut Vec::new()).unwrap();
     let direction = unit([0.005, 0.0, -1.0]).unwrap();
     for (i, support) in state.support.iter().enumerate().filter(|(_, a)| **a > 0.0) {
         assert!(support.is_finite());
@@ -137,7 +142,7 @@ fn finite_sliding_normalization_follows_later_contact_and_separation() {
         let u = moved(side, height);
         let mut internal = reference.clone();
         let mut blocks = Vec::new();
-        let state = interface.evaluate(&mesh, &u, &reference, &committed, 0.0, true, &mut internal, &mut blocks).unwrap();
+        let state = interface.evaluate(&mesh, &u, &reference, &committed, 0.0, false, true, &mut internal, &mut blocks).unwrap();
         assert!(internal.iter().all(|f| f.is_finite()));
         assert!(blocks.iter().flat_map(|(_, data)| data).all(|v| v.is_finite()));
         assert!(interface.augmentation_error(&committed.multipliers, &state).is_finite());
@@ -180,7 +185,7 @@ fn supports_weight_the_normal_and_missing_or_cancelling_supports_have_no_directi
     let u = tilted(&mesh);
     let reference = vec![0.0; mesh.dofs()];
     let mut internal = reference.clone();
-    let mut state = interface.evaluate(&mesh, &u, &reference, &interface.committed(), 0.0, true, &mut internal, &mut Vec::new()).unwrap();
+    let mut state = interface.evaluate(&mesh, &u, &reference, &interface.committed(), 0.0, false, true, &mut internal, &mut Vec::new()).unwrap();
     // A cancelling support sum has no direction. Preserve the full physical force
     // as finite shear rather than manufacturing a normal or dividing by zero.
     state.normal.fill([0.0; 3]);
@@ -189,4 +194,73 @@ fn supports_weight_the_normal_and_missing_or_cancelling_supports_have_no_directi
     assert!(result.pressure.iter().all(|p| *p == 0.0));
     assert!(result.shear.iter().flatten().all(|v| v.is_finite()));
     assert!(result.force.iter().any(|f| *f != 0.0));
+}
+
+/// A start gap of round-off is taken out over the area in contact: a face that slides half off
+/// its main face still only touches, everywhere it is covered.
+#[test]
+fn a_start_gap_taken_out_scales_with_the_overlap() {
+    let (mesh, interface) = apart(1e-6, 0.0, true, Friction::NONE);
+    let reference = vec![0.0; mesh.dofs()];
+    let moved = |x: f64, z: f64| {
+        let mut u = reference.clone();
+        for i in (0..mesh.xyz.len()).filter(|i| mesh.labels[*i] >= 9) {
+            let dofs = translations(&mesh, i).unwrap();
+            u[dofs[0]] = x;
+            u[dofs[2]] = z;
+        }
+        interface.evaluate(&mesh, &u, &reference, &interface.committed(), 0.0, false, false, &mut reference.clone(), &mut Vec::new()).unwrap()
+    };
+    for x in [0.0, 0.5] {
+        let (touching, pressed) = (moved(x, 0.0), moved(x, -1e-3));
+        assert!(touching.gap.iter().flatten().count() >= 4);
+        assert!(touching.gap.iter().flatten().all(|g| g.abs() < 1e-12), "slid by {x}: {:?}", touching.gap);
+        assert!(pressed.nodal_force.iter().map(|f| f[2]).sum::<f64>().abs() > 0.0);
+    }
+}
+
+/// A gap too large to be round-off stays one where the faces hardly overlap, though the weighted
+/// gap there is small over the faces' whole area.
+#[test]
+fn a_real_gap_over_a_sliver_of_overlap_is_kept() {
+    let (mesh, mut interface) = apart(1e-3, 0.9999, true, Friction::NONE);
+    assert!(interface.offset.iter().all(|o| *o == 0.0), "{:?}", interface.offset);
+    let (gaps, support, _) = interface.sums(&interface.pairs(&mesh, &vec![0.0; mesh.dofs()]).unwrap());
+    let open: Vec<f64> = gaps.iter().zip(&support).filter_map(|(g, a)| Some((*g)? / a)).collect();
+    assert!(!open.is_empty() && open.iter().all(|g| (g - 1e-3).abs() < 1e-9), "{open:?}");
+    // Nor does it hold the block where an increment starts, and the error names the contact.
+    let zero = vec![0.0; mesh.dofs()];
+    let mut blocks = Blocks::new();
+    let state = interface.evaluate(&mesh, &zero, &zero, &interface.committed(), 0.0, true, true, &mut zero.clone(), &mut blocks).unwrap();
+    assert!(blocks.is_empty() && !state.touches() && interface.loose(&state).is_some_and(|m| m.contains("open at the start")));
+    // As deep an overlap over the sliver is one too: adjusted with a warning, or refused.
+    let sunk: Vec<f64> = (0..mesh.xyz.len()).map(|i| if mesh.labels[i] >= 9 { mesh.xyz[i][2] - 2e-3 } else { mesh.xyz[i][2] }).collect();
+    let mut mesh = mesh;
+    mesh.xyz.iter_mut().zip(sunk).for_each(|(x, z)| x[2] = z);
+    let mut warnings = Vec::new();
+    interface = interface.overclosure(&mesh, InitialPenetration::Adjust, &mut warnings).unwrap();
+    assert!(warnings.iter().any(|w| w.contains("start inside the main surface")), "{warnings:?}");
+    interface.offset.fill(0.0);
+    assert!(interface.overclosure(&mesh, InitialPenetration::Refuse, &mut warnings).is_err());
+}
+
+/// Far from the origin, where coordinates are coarse, an overlap that matters for the elements'
+/// size is still adjusted with a warning or refused. A node that carries pressure touches, whatever
+/// gap the augmentation has left it.
+#[test]
+fn an_overlap_far_from_the_origin_is_not_round_off() {
+    let (mut mesh, mut interface) = apart(-5e-4, 0.0, true, Friction::NONE);
+    mesh.xyz.iter_mut().for_each(|x| x[0] += 1e6);
+    interface.offset.fill(0.0);
+    let zero = vec![0.0; mesh.dofs()];
+    let mut state =
+        interface.evaluate(&mesh, &zero, &zero, &interface.committed(), 0.0, false, false, &mut zero.clone(), &mut Blocks::new()).unwrap();
+    assert!(state.pressure.iter().any(|p| *p > 0.0));
+    state.gap.iter_mut().flatten().for_each(|g| *g = 1.0);
+    assert!(state.touches());
+    let mut warnings = Vec::new();
+    interface = interface.overclosure(&mesh, InitialPenetration::Adjust, &mut warnings).unwrap();
+    assert!(warnings.iter().any(|w| w.contains("start inside the main surface")), "{warnings:?}");
+    interface.offset.fill(0.0);
+    assert!(interface.overclosure(&mesh, InitialPenetration::Refuse, &mut warnings).is_err());
 }
