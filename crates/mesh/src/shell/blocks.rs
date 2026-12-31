@@ -9,6 +9,16 @@
 //! where the face lies on both sides (submapping's virtual edges: Whiteley, White, Benzley and
 //! Blacker, *Two and three-quarter dimensional meshing facilitators*, Engineering with Computers
 //! 12:144–154, 1996). Each piece is then four-sided.
+//!
+//! **The whole layout.** Where every frame cut runs from one side of the outline to the opposite
+//! one ([`Frame::across`]), `mesh.shell` takes each through the whole face: a layout of up to
+//! 3 × 3 blocks that meet corner to corner. Every row and column of blocks is then one chain of
+//! opposite sides, which interval assignment gives one count over the whole layout (Tam and
+//! Armstrong, *Finite element mesh control by integer programming*, IJNME 36:2581–2605, 1993;
+//! Mitchell, *High fidelity interval assignment*, 6th International Meshing Roundtable, 1997), so
+//! the grid lines run straight from edge to edge and meet the frame's nodes. A cut that stopped at
+//! the frame would leave a block beside it with one side in three pieces, each spaced on its own,
+//! facing a side spaced as one, and its grid lines would lean.
 
 use crate::vec3::{add, cross, dot, norm, scale, sub};
 
@@ -121,6 +131,7 @@ pub fn frame_cuts(f: &FaceLoops, n: P, size: f64) -> Option<Frame> {
     }
     let (c0, u, v) = outline_frame(f, n)?;
     let mut cuts = Vec::new();
+    let mut across = None;
     let mut middle = [0.0; 2];
     let mut radius = 0.0f64;
     for (k, d) in [u, v].into_iter().enumerate() {
@@ -130,6 +141,9 @@ pub fn frame_cuts(f: &FaceLoops, n: P, size: f64) -> Option<Frame> {
             *m = centre;
         }
         radius = radius.max(r);
+        if k == 1 {
+            across = Some(cuts.len());
+        }
         for (t, positive) in [(centre - FRAME_RADII * r, true), (centre + FRAME_RADII * r, false)] {
             if t - o0 > size && o1 - t > size {
                 cuts.push(([0, 1, 2].map(|k| c0[k] + t * d[k]), d, positive));
@@ -140,15 +154,45 @@ pub fn frame_cuts(f: &FaceLoops, n: P, size: f64) -> Option<Frame> {
     // A whole frame is a square centred on the hole: its corners lie on the diagonals.
     let diagonals = (cuts.len() == 4).then(|| [unit([0, 1, 2].map(|k| u[k] + v[k])), unit([0, 1, 2].map(|k| u[k] - v[k]))]);
     let diagonals = diagonals.and_then(|[a, b]| Some([a?, b?]));
-    (!cuts.is_empty()).then_some(Frame { cuts, centre, radius, normal: unit(n)?, diagonals })
+    let across = across.filter(|&first| cuts.iter().enumerate().all(|(k, &(point, d, _))| runs_through(f, point, d, k >= first, size)));
+    (!cuts.is_empty()).then_some(Frame { cuts, across, centre, radius, normal: unit(n)?, diagonals })
+}
+
+/// Whether the plane through `point` of unit normal `d` crosses the four-cornered outline of `f`
+/// from one side to the opposite one, its first and third sides (its second and fourth when
+/// `across`): each of them once, at no less than [`super::POOR_ANGLE`], neither of the others, and
+/// every corner further than `size` from the plane. The face on either side of it is then
+/// four-sided, with an element's room along each side.
+pub(super) fn runs_through(f: &FaceLoops, point: P, d: P, across: bool, size: f64) -> bool {
+    let (Some(outline), Some(corners)) = (f.loops.first(), f.corner_at.first()) else { return false };
+    let n = outline.len();
+    let from_plane = |i: usize| outline.get(i % n.max(1)).map_or(0.0, |&p| dot(sub(p, point), d));
+    corners.len() == 4
+        && corners.iter().all(|&c| from_plane(c).abs() > size)
+        && corners.iter().enumerate().all(|(side, &start)| {
+            let end = corners.get((side + 1) % 4).copied().unwrap_or(start);
+            // The angle to the plane of each edge of the side that crosses it.
+            let crossings: Vec<f64> = (start..start + (end + n - start) % n)
+                .filter(|&i| (from_plane(i) > 0.0) != (from_plane(i + 1) > 0.0))
+                .filter_map(|i| Some(90.0 - crate::vec3::angle_deg(sub(*outline.get((i + 1) % n)?, *outline.get(i % n)?), d)))
+                .collect();
+            match crossings.as_slice() {
+                [] => (side % 2 == 0) == across,
+                [angle] => (side % 2 == 0) != across && angle.abs() >= super::POOR_ANGLE,
+                _ => false,
+            }
+        })
 }
 
 /// A round hole's O-grid frame ([`frame_cuts`]): the cuts (a point, the plane's normal, and
-/// whether the hole lies on its positive side), the hole's centre, radius and axis (the face's
+/// whether the hole lies on its positive side; those across the outline's first side before those
+/// along it), the index of the first cut along it when every cut runs from one side of the outline
+/// to the opposite one, so each may split the whole face (`across`), the hole's centre, radius and axis (the face's
 /// normal), and the frame's diagonals when it is whole.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Frame {
     pub cuts: Vec<(P, P, bool)>,
+    pub across: Option<usize>,
     pub centre: P,
     pub radius: f64,
     pub normal: P,
@@ -496,6 +540,26 @@ mod tests {
         let c = ends(&cuts(&f, N, 4.0, TOL));
         assert_eq!(c.len(), 1, "{c:?}");
         assert!(close(c[0], [[54.0, 0.0], [54.0, 60.0]]), "{c:?}");
+    }
+
+    #[test]
+    fn a_bore_s_frame_runs_through_a_rectangle() {
+        let frame = frame_cuts(&face(&[rect(0.0, 0.0, 100.0, 60.0), bore()]), N, 4.0).unwrap();
+        assert_eq!((frame.cuts.len(), frame.across), (4, Some(2)), "{frame:?}");
+        // The bore an element's room from the right-hand side: its frame has three sides cut.
+        let frame = frame_cuts(&face(&[rect(0.0, 0.0, 88.0, 60.0), bore()]), N, 4.0).unwrap();
+        assert_eq!((frame.cuts.len(), frame.across), (3, Some(1)), "{frame:?}");
+        // A gentle taper is still crossed from side to side.
+        let frame = frame_cuts(&face(&[vec![[0.0, 0.0], [110.0, 0.0], [105.0, 60.0], [5.0, 60.0]], bore()]), N, 4.0).unwrap();
+        assert_eq!((frame.cuts.len(), frame.across), (4, Some(2)), "{frame:?}");
+    }
+
+    /// A taper that the frame's left-hand cut would leave through: cut through, the outline would
+    /// have a three-cornered piece and a five-cornered one.
+    #[test]
+    fn a_frame_does_not_run_through_a_steep_taper() {
+        let frame = frame_cuts(&face(&[vec![[0.0, 0.0], [100.0, 0.0], [100.0, 60.0], [58.0, 60.0]], bore()]), N, 4.0).unwrap();
+        assert_eq!(frame.across, None, "{frame:?}");
     }
 
     #[test]
