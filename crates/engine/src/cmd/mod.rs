@@ -54,6 +54,7 @@ mod library;
 mod mass;
 mod midsurface;
 mod mirror;
+mod modal_transient;
 mod model;
 pub(crate) mod names;
 pub(crate) mod node_move;
@@ -324,6 +325,7 @@ pub static ALL: &[CommandSpec] = &[
     solve::FREQUENCY,
     solve::HARMONIC,
     psd::PSD,
+    modal_transient::MODAL_TRANSIENT,
     solve::CAVITY,
     solve::DRIVEN,
     solve::MAGNETOSTATIC,
