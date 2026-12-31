@@ -4390,6 +4390,103 @@ pub const SOLVE_EXPLICIT: &[Field] = &[
     int("max_contact_faces", "Max contact faces", 1, 10_000_000).help("Cap on the faces in contact search.").hint("10000000"),
     THREADS,
 ];
+const WAVE_MATERIAL: Variant = variant(
+    "material",
+    "Material",
+    &[reference("material", "Material", C::Material).help("A material with isotropic elasticity and a density.").req()],
+);
+const WAVE_SPEEDS: Variant = variant(
+    "speeds",
+    "Wave speeds",
+    &[
+        above_zero("density", "Density", D::Density).help("The medium's density.").req(),
+        above_zero("longitudinal", "Longitudinal speed", D::Velocity).help("The speed of longitudinal waves: 1480 m/s in water.").req(),
+        positive("shear", "Shear speed", D::Velocity).help("The speed of shear waves; 0 in a liquid.").def("0"),
+    ],
+);
+const WAVE_SHAPE: &[Variant] = &[
+    variant(
+        "rectangle",
+        "Rectangle",
+        &[
+            vector("corner", "Lower left corner", D::Length, &["x", "y"]).help("The rectangle's corner of least x and y.").req(),
+            vector("size", "Size", D::Length, &["x", "y"]).help("Its width and height.").req(),
+        ],
+    ),
+    variant(
+        "ellipse",
+        "Ellipse",
+        &[
+            vector("center", "Centre", D::Length, &["x", "y"]).help("The ellipse's centre.").req(),
+            vector("radii", "Radii", D::Length, &["first", "second"]).help("The two radii; the same for a circle.").req(),
+            num("angle", "Angle", D::Degree).help("From x to the first radius.").def("0"),
+        ],
+    ),
+];
+const WAVE_SIDE: &[(&str, &str)] = &[("free", "Free"), ("absorbing", "Absorbing"), ("symmetry", "Symmetry")];
+const WAVE_SOURCE: &[Variant] = &[
+    variant(
+        "pressure",
+        "Pressure on a side",
+        &[
+            choice("side", "Side", &[("top", "Top"), ("bottom", "Bottom"), ("left", "Left"), ("right", "Right")])
+                .help("A free side of the section.")
+                .req(),
+            positive("from", "From", D::Length).help("Along the side from its lower or left end.").req(),
+            above_zero("to", "To", D::Length).help("Along the side from its lower or left end.").req(),
+            num("pressure", "Pressure", D::Stress).help("The burst's largest pressure.").req(),
+        ],
+    ),
+    variant(
+        "force",
+        "Force at a point",
+        &[
+            vector("at", "Point", D::Length, &["x", "y"]).help("Where the force acts.").req(),
+            vector("force", "Force per length", D::Of(Quantity::ForcePerLength), &["x", "y"])
+                .help("The burst's largest force, per length across the section.")
+                .req(),
+        ],
+    ),
+];
+pub const SOLVE_ULTRASOUND: &[Field] = &[
+    vector("size", "Size", D::Length, &["x", "y"]).help("The section's width and height; its lower left corner is at 0.").req(),
+    variants("medium", "Medium", &[WAVE_MATERIAL, WAVE_SPEEDS]).help("What the section is made of.").req(),
+    rows_up_to(
+        "regions",
+        "Regions",
+        &[
+            variants("shape", "Shape", WAVE_SHAPE).help("The region's outline.").req(),
+            variants("medium", "Medium", &[WAVE_MATERIAL, WAVE_SPEEDS, variant("hole", "Hole", &[])]).help("What the region is made of.").req(),
+        ],
+        fieldcraft_solver::ultrasound::MAX_REGIONS,
+    )
+    .help("Parts of another medium, and holes; later ones cover earlier ones.")
+    .hint("none"),
+    group(
+        "sides",
+        "Sides",
+        &[
+            choice("left", "Left", WAVE_SIDE).help("The left side.").def("\"absorbing\""),
+            choice("right", "Right", WAVE_SIDE).help("The right side.").def("\"absorbing\""),
+            choice("bottom", "Bottom", WAVE_SIDE).help("The bottom.").def("\"free\""),
+            choice("top", "Top", WAVE_SIDE).help("The top.").def("\"free\""),
+        ],
+    )
+    .help("Free, going on without end, or a plane of symmetry."),
+    variants("source", "Source", WAVE_SOURCE).help("Where the burst enters.").req(),
+    above_zero("frequency", "Frequency", D::Hertz).help("The burst's frequency.").req(),
+    range("cycles", "Cycles", D::None, 1.0, fieldcraft_solver::ultrasound::MAX_CYCLES).help("The burst's cycles, in a Hann window.").def("3"),
+    above_zero("duration", "Duration", D::Time).help("The time to follow the waves for.").req(),
+    table("sensors", "Sensors", D::Length, &["x", "y"], fieldcraft_solver::ultrasound::MAX_SENSORS)
+        .help("Points whose velocity, and pressure in a liquid, the reply gives over time.")
+        .hint("none"),
+    int("history_points", "Sensor readings", 2, 20_000).help("Most readings of each sensor, evenly spread.").def("1000"),
+    int("field", "Field points", 0, 500).help("Most points each way of the final speeds in the reply; none at 0.").def("0"),
+    int("cells_per_wavelength", "Cells in a wavelength", 5, 200)
+        .help("Of the shortest wave. The waves' speed error falls with its square.")
+        .def("20"),
+    THREADS,
+];
 pub const SOLVE_IMPLICIT_DYNAMIC: &[Field] = &[
     STEP,
     choice("mass", "Mass matrix", &[("consistent", "Consistent"), ("lumped", "Lumped")])

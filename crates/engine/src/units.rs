@@ -774,6 +774,22 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     (
+        "solve.ultrasound",
+        &[
+            ("/time", Dim::Time),
+            ("/sensors/*/position", Dim::Length),
+            ("/sensors/*/velocity", Dim::Velocity),
+            ("/sensors/*/pressure", Dim::Stress),
+            ("/sensors/*/peak/speed", Dim::Velocity),
+            ("/sensors/*/peak/time", Dim::Time),
+            ("/wavelength", Dim::Length),
+            ("/cell", Dim::Length),
+            ("/field/x", Dim::Length),
+            ("/field/y", Dim::Length),
+            ("/field/speed", Dim::Velocity),
+        ],
+    ),
+    (
         "solve.implicit_dynamic",
         &[
             ("/increment", Dim::Time),

@@ -84,6 +84,7 @@ mod tags;
 pub use tags::mesh_on_geometry;
 mod tet_join;
 pub(crate) mod typed_path;
+mod ultrasound;
 pub mod update;
 pub(crate) mod view;
 pub(crate) mod views;
@@ -331,6 +332,7 @@ pub static ALL: &[CommandSpec] = &[
     solve::HEAT,
     solve::EXPLICIT,
     implicit_dynamic::IMPLICIT_DYNAMIC,
+    ultrasound::ULTRASOUND,
     solve::HISTORY,
     solve::SETTINGS,
     solve::FLUID,
