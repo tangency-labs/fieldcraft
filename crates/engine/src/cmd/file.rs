@@ -721,7 +721,7 @@ fn recovery_discard(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeSet;
 
     use fieldcraft_geometry::sample::{Plate, plate_design};
