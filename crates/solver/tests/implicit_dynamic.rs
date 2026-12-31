@@ -17,6 +17,8 @@
 //! - The constraint force: a load on a held reference point is in it, and with α < 0 a frictionless
 //!   inclined plane takes no tangential force (the reactions come from the HHT-α equilibrium).
 //! - Shells and beams keep no stresses in the frames, with a warning.
+//! - A bent bar one element thick shows a small part of its stress, since a frame keeps an element's
+//!   mean: the run says how small, measured against the static step the damped motion settles to.
 //! - The same bits on 1 and 4 threads; every refusal and limit.
 #![allow(clippy::needless_range_loop)]
 
@@ -561,6 +563,96 @@ fn shells_and_beams_keep_no_stress_and_say_so() {
     model.replace_step(quiet).unwrap();
     let r = solve(&model);
     assert!(!r.warnings.iter().any(|w| w.contains("shell and beam")), "{:?}", r.warnings);
+}
+
+/// A cantilever 10 × 1 × 1 of hex20, `layers` thick, its end pushed sideways or pulled, damped so
+/// that it settles without overshoot: the last frame is the static state.
+fn settled(layers: usize, traction: [f64; 3]) -> (f64, f64, Vec<String>) {
+    let mut g = grid([10, 1, layers], ElementKind::Hex20, |q| [10.0 * q[0], q[1], q[2]]);
+    // Three times critical for the first mode, ω₁ = 0.321 (Craig & Kurdila §12.4), over ten of its periods;
+    // HHT-α for the modes the increment does not resolve.
+    let step = ImplicitDynamic { hht_alpha: -0.3, damping: Damping { alpha: 2.0, beta: 0.0, structural: 0.0 }, ..ImplicitDynamic::new(200.0, 0.5) };
+    g.define(iso(1000.0, 0.0), Some(1.0), full(), Procedure::ImplicitDynamic(step));
+    g.fixed("root", |q| near(q[0], 0.0));
+    g.face_set("end", |q| near(q[0], 1.0));
+    g.load("push", Load::Traction { set: "end".into(), vector: traction });
+    let r = solve_implicit_dynamic(&g.model, Some("Step"), &ImplicitDynamicOptions::default(), &Limits::default()).unwrap();
+    // What the means show at the nodes, as a contour draws them.
+    let mut at = std::collections::BTreeMap::<u32, ([f64; 6], f64)>::new();
+    for (label, s) in r.elements.iter().zip(&r.frames.last().unwrap().stress) {
+        for n in &g.model.element(*label).unwrap().nodes {
+            let (sum, count) = at.entry(*n).or_default();
+            sum.iter_mut().zip(s).for_each(|(a, b)| *a += b);
+            *count += 1.0;
+        }
+    }
+    let shown = at.values().map(|(s, n)| fieldcraft_fem::material::von_mises(&s.map(|x| x / n))).fold(0.0, f64::max);
+    let mut still = g.model.step("Step").cloned().unwrap();
+    still.name = "Still".into();
+    still.procedure = Procedure::Static {};
+    g.model.add_step(still, None).unwrap();
+    let truth = solve_static(&g.model, Some("Still"), &Limits::default()).unwrap().von_mises.into_iter().fold(0.0, f64::max);
+    (shown, truth, r.warnings)
+}
+
+#[test]
+fn a_bent_part_says_how_much_of_its_stress_the_means_hide() {
+    let said = |warnings: &[String]| -> Option<f64> {
+        let w = warnings.iter().find(|w| w.contains("the stresses of this step are too low"))?;
+        w.split(" times the largest one shown").next()?.rsplit(' ').next()?.parse().ok()
+    };
+    for (layers, least) in [(1, 5.0), (2, 1.8)] {
+        let (shown, truth, warnings) = settled(layers, [0.0, 0.0, -1.0]);
+        let times = said(&warnings).unwrap_or_else(|| panic!("{layers} layers: {warnings:?}"));
+        eprintln!("{layers} layers: shown {shown:.2}, static {truth:.2}, said {times}");
+        assert!(times > least && (times * shown / truth - 1.0).abs() < 1e-2, "{layers} layers: {times} × {shown} for {truth}");
+        // It is highest at the root.
+        let node: u32 = warnings.iter().find_map(|w| w.split("at node ").nth(1)?.split('.').next()?.parse().ok()).unwrap();
+        assert!(near(grid([10, 1, layers], ElementKind::Hex20, |q| q).model.node(node).unwrap().xyz[0], 0.0), "{node}: {warnings:?}");
+    }
+    // Stress that does not vary inside an element is not hidden.
+    let (shown, truth, warnings) = settled(1, [1.0, 0.0, 0.0]);
+    assert!((shown / truth - 1.0).abs() < 1e-2 && !warnings.iter().any(|w| w.contains("too low")), "{shown} for {truth}: {warnings:?}");
+}
+
+/// A free part thrown as a whole has no stress to hide; the round-off of its strains is not taken
+/// for some. Distorted, since a cube's strains cancel to the last digit.
+#[test]
+fn a_part_that_flies_freely_hides_no_stress() {
+    for i in 0..20 {
+        let s = 0.02 * f64::from(i);
+        let mut g = grid([3, 2, 1], ElementKind::Hex8, |q| [3.0 * q[0] + s * q[1] * q[2], q[1] + 0.7 * s * q[0], q[2] + 1.3 * s * q[0] * q[1]]);
+        g.node_set("body", |_| true);
+        let step = ImplicitDynamic {
+            initial_velocities: vec![InitialVelocity { set: "body".into(), velocity: [1.0, 0.3 + s, -2.0] }],
+            ..ImplicitDynamic::new(1.0, 0.05)
+        };
+        g.define(iso(1000.0, 0.3), Some(1.0), full(), Procedure::ImplicitDynamic(step));
+        let r = solve_implicit_dynamic(&g.model, Some("Step"), &ImplicitDynamicOptions::default(), &Limits::default()).unwrap();
+        assert!(r.frames.last().unwrap().displacement.iter().all(|u| (u[0] - 1.0).abs() < 1e-9), "it moves by one");
+        assert!(!r.warnings.iter().any(|w| w.contains("too low")), "{s}: {:?}", r.warnings);
+    }
+    // It does not hide the stress of another part, which bends where it is.
+    let mut g = grid([10, 1, 1], ElementKind::Hex20, |q| [10.0 * q[0], q[1], q[2]]);
+    let (n, e) = (*g.model.nodes().keys().last().unwrap(), *g.model.elements().keys().last().unwrap());
+    let flier = grid([1, 1, 1], ElementKind::Hex8, |q| [q[0], 5.0 + q[1], q[2]]);
+    for (l, x) in flier.model.nodes() {
+        g.model.set_node(l + n, x.xyz).unwrap();
+    }
+    for (l, x) in flier.model.elements() {
+        g.model.set_element(l + e, x.kind, x.nodes.iter().map(|k| k + n).collect()).unwrap();
+    }
+    g.model.add_set("thrown", Set { nodes: flier.model.nodes().keys().map(|l| l + n).collect(), ..Set::default() }).unwrap();
+    let step = ImplicitDynamic {
+        initial_velocities: vec![InitialVelocity { set: "thrown".into(), velocity: [0.0, 1e12, 0.0] }],
+        ..ImplicitDynamic::new(20.0, 0.5)
+    };
+    g.define(iso(1000.0, 0.0), Some(1.0), full(), Procedure::ImplicitDynamic(step));
+    g.fixed("root", |q| near(q[0], 0.0));
+    g.model.add_load("weight", Load::Gravity { acceleration: [0.0, 0.0, -0.01], set: None }).unwrap();
+    g.model.set_load_active("Step", "weight", true).unwrap();
+    let r = solve_implicit_dynamic(&g.model, Some("Step"), &ImplicitDynamicOptions::default(), &Limits::default()).unwrap();
+    assert!(r.warnings.iter().any(|w| w.contains("too low")), "{:?}", r.warnings);
 }
 
 /// A model large enough for every parallel path (element rounds, row blocks of the products, the

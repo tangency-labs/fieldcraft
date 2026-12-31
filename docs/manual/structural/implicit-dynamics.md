@@ -174,7 +174,7 @@ first sample is the starting equilibrium M a₀ + C v₀ + K u₀ = F.
 | `energy_balance` | \|balance\| relative to the largest energy |
 | `frames`, `history_samples` | the counts stored |
 | `max_displacement` | `{node, value}`: the largest displacement over the frames |
-| `warnings` | left-out initial velocities, shell and beam stresses not kept, and the model's warnings |
+| `warnings` | left-out initial velocities, shell and beam stresses not kept, stresses hidden by the elements' means (see [Limitations](#limitations)), and the model's warnings |
 
 The result is stored as an explicit step's is (field frames and histories), so `solve.history`,
 `solve.probe` (`frame`), `results.frame`, `results.xy` against time and the saved file read it
@@ -195,6 +195,7 @@ the same way. The acceleration is not stored.
 | Point mass on springs k_x = 300, k_y = 100, sliding on the plane normal to (1, 1, 0), α = −0.1, F = (6, 0, 0) | theory: the HHT-α equilibrium; tangential reaction 0, normal (1 + α) 100 sₙ₊₁ − α 100 sₙ − 6/√2 | round-off | 10⁻¹⁰ F | `hht_reactions_leave_no_tangential_force_on_a_frictionless_inclined_plane` |
 | Point mass m = 2 on the plane normal to (1, 1, 0), X coupled to a free reference point at the same place, +1 on the node and −1 on the point; and without the coupling | theory: nothing moves, the plane's multiplier is 0; without the coupling a = (¼, −¼, 0) and the reaction M a − F = (−½, −½, 0) | constraint force (0, 0, 0) exactly; (−½, −½, 0) to round-off | exact, 10⁻¹² | `a_coupling_s_force_is_not_an_inclined_plane_s_reaction` |
 | Beam2 cantilever with stress and strain asked for | shells and beams keep no stresses | frames without stresses, a warning | exact | `shells_and_beams_keep_no_stress_and_say_so` |
+| Hex20 cantilever, 1 and 2 elements thick, damped until it stands still; the same pulled along its axis | theory: the static step it settles to | the ratio in the warning × the stress shown = the static stress; no warning when pulled | 1 % | `a_bent_part_says_how_much_of_its_stress_the_means_hide` |
 | Hex8 block, HHT-α and Rayleigh damping, 1 and 4 threads | determinism | identical | exact | `the_result_does_not_depend_on_the_thread_count` |
 | Prescribed motion, temperature load, massless unknown, plastic material, output and size caps, wrong step | refusals | — | — | `refusals_and_limits` |
 | The spring–mass without its mass, unloaded, from v₀ = 1.5 or at rest; with its mass, at rest | refusal with the loaded case's message; at rest nothing moves | message identical; u = v = 0 | exact | `a_massless_free_unknown_is_refused_without_a_load` |
@@ -205,6 +206,11 @@ the same way. The acceleration is not stored.
 - Linear: small displacements and elastic materials; no contact, no temperature loads.
 - The frames keep no stress or strain for shells and beams (a warning says so); a static step
   reports the shells' stresses and the beams' section forces.
+- A frame keeps one stress per solid, 2D or truss element, the mean of its integration points, and
+  contours and probes show that. What varies inside an element is lost: a bent plate of n elements
+  through its thickness shows 1 − 1/n of its stress, and next to none with one. The solve also takes
+  the stress to the nodes as a static step does and warns, with the ratio, when that is more than
+  1.12 times what is shown. Displacements, velocities and the constraint force are not affected.
 - Loads are step loads, constant over the step: no amplitudes (time functions) yet.
 - The boundary conditions hold at zero: no prescribed motion or base excitation yet.
 - Constant increments; no initial displacement.
