@@ -1510,4 +1510,57 @@ mod tests {
             }
         }
     }
+
+    /// A pipe tee as SolidCraft builds it: a run of radius 15 mm and 100 mm long, a branch of
+    /// radius `branch` mm at its middle, both bored to 3 mm walls.
+    fn tee(branch: f64) -> serde_json::Value {
+        json!([
+            {"command": "solid.cylinder", "params": {"base": [0, 0, -50], "radius": 15, "height": 100, "body_name": "Run"}},
+            {"command": "solid.cylinder", "params": {"base": [0, 0, 0], "radius": branch, "height": 50, "body_name": "Branch"}},
+            {"command": "solid.move", "params": {"bodies": ["Branch"], "axis": [0, 1, 0], "angle": "90 deg"}},
+            {"command": "solid.combine", "params": {"target": "Run", "tools": ["Branch"], "operation": "join"}},
+            {"command": "solid.cylinder", "params": {"base": [0, 0, -51], "radius": 12, "height": 102, "body_name": "Bore"}},
+            {"command": "solid.cylinder", "params": {"base": [0, 0, 0], "radius": branch - 3.0, "height": 52, "body_name": "BranchBore"}},
+            {"command": "solid.move", "params": {"bodies": ["BranchBore"], "axis": [0, 1, 0], "angle": "90 deg"}},
+            {"command": "solid.combine", "params": {"target": "Run", "tools": ["Bore", "BranchBore"], "operation": "cut"}}
+        ])
+    }
+
+    /// The pipe tee through STEP, as an imported part comes (its faces split as the file has them).
+    fn imported_tee(branch: f64) -> crate::Session {
+        let (dir, mut native) = super::super::datum::tests::scripted(tee(branch));
+        let step = dir.path().join("tee.step");
+        native.execute("geometry.export.step", &json!({"path": step.to_str().unwrap()})).unwrap();
+        let mut s = crate::Session::default();
+        s.execute("geometry.open", &json!({"path": step.to_str().unwrap()})).unwrap();
+        s
+    }
+
+    /// #1950: the imported tee's tri3 skin at 3 mm turned a sliver over against the run's outer
+    /// face, each smoothing sweep tilting it a little further; no remesh step may turn a triangle
+    /// against its face now.
+    #[test]
+    fn an_imported_pipe_tee_meshes_at_3_mm() {
+        let mut s = imported_tee(12.0);
+        s.execute("mesh.shell", &json!({"size": 3.0})).unwrap();
+    }
+
+    /// The imported tee meshes with tri3 at every size from 2 to 6 mm and every branch radius of
+    /// the sweep (#1950).
+    #[test]
+    #[ignore = "heavy: cargo xtask test --heavy (monthly heavy run)"]
+    fn pipe_tee_sweep() {
+        let mut failed = Vec::new();
+        for branch in [6.0, 9.0, 12.0, 14.0] {
+            let mut s = imported_tee(branch);
+            for k in 0..=16 {
+                let size = 2.0 + 0.25 * f64::from(k);
+                if let Err(e) = s.execute("mesh.shell", &json!({"size": size})) {
+                    eprintln!("branch {branch} size {size}: {e}");
+                    failed.push((branch, size));
+                }
+            }
+        }
+        assert!(failed.is_empty(), "{failed:?}");
+    }
 }
