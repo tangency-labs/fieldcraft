@@ -40,7 +40,7 @@ pub(crate) const GRID_SOLVE: &str = "solve.static.grid";
 pub const NO_RERUN: [&str; 1] = ["mesh.clear"];
 
 /// Replies that only read the model, refreshed when it changes; any other reply closes then.
-pub const LIVE: [&str; 4] = ["model.check", "model.activity", "geometry.defeature.propose", "results.sparameters"];
+pub const LIVE: [&str; 5] = ["model.check", "model.activity", "geometry.defeature.propose", "results.sparameters", "results.far_field"];
 
 /// The status line's text (after the command's label) is cut to this many characters.
 const MAX_LINE: usize = 120;
@@ -372,6 +372,12 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
             "mesh.check.duplicates" => duplicates(ui, t, &reply.value),
             "results.sparameters" => crate::sparameters::show(ui, t, &reply.value, app.session.units()),
             "model.fluid_region.check" => fluid_check(ui, t, &reply.value),
+            crate::far_field::COMMAND => {
+                let surface = crate::far_field::show(ui, t, &reply.value, app.session.units(), &mut app.far_field_view);
+                if app.set_far_field(surface) {
+                    ui.ctx().request_repaint();
+                }
+            }
             "geometry.defeature.propose" => defeature_list(ui, t, &reply.value, app.session.units(), &mut acts),
             "geometry.features" => {
                 let hovered = feature_graph(ui, t, &reply.value, &app.features_open, &mut acts);
@@ -1974,6 +1980,40 @@ mod tests {
         assert_eq!(app.reply.as_ref().unwrap().params["step"], "Sweep", "a picker left blank");
         let texts = shown_texts(&mut app);
         assert!(texts.iter().any(|x| x == "Sweep") && texts.iter().any(|x| x.contains("S21")), "{texts:?}");
+    }
+
+    /// `results.far_field` run in the app opens the polar cuts' card, on the step it read.
+    #[test]
+    fn a_far_field_asked_for_opens_its_card() {
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        // A dipole at a wavelength of 1 m in a box of 1.5 m, open all round.
+        let (h, f) = (0.75, 2.997_924_58e8);
+        let corners = json!([[-h, -h, -h], [h, -h, -h], [h, h, -h], [-h, h, -h], [-h, -h, h], [h, -h, h], [h, h, h], [-h, h, h]]);
+        let faces = json!({"1": "z0", "2": "z1", "3": "y0", "4": "x1", "5": "y1", "6": "x0"});
+        let outside: Vec<Value> = ["x0", "x1", "y0", "y1", "z0", "z1"].iter().map(|f| json!({"body": "Box", "face": f})).collect();
+        let far = json!({"min": [-0.5, -0.5, -0.5], "max": [0.5, 0.5, 0.5], "angles": [[30, 0], [60, 0], [90, 0], [120, 0]]});
+        for (id, params) in [
+            ("model.units", json!({"system": "m-kg-s-N-Pa"})),
+            ("mesh.block", json!({"body": "Box", "kind": "tet4", "corners": corners, "divisions": [4, 4, 4], "faces": faces})),
+            ("model.set.create", json!({"name": "all", "geometry": [{"body": "Box"}]})),
+            ("model.set.create", json!({"name": "outside", "geometry": outside})),
+            ("model.material.create", json!({"name": "Air", "electromagnetic": {}})),
+            ("model.section.create", json!({"name": "air", "set": "all", "material": "Air", "kind": {"type": "solid"}})),
+            ("model.boundary_condition.create", json!({"name": "open", "type": "absorbing", "target": {"set": "outside"}})),
+            ("model.load.create", json!({"name": "feed", "type": "dipole", "point": [0.011, 0.007, 0.013], "moment": [0, 0, 1e-3]})),
+            (
+                "model.step.create",
+                json!({"name": "Radiate", "procedure": {"type": "driven", "start_hz": f, "stop_hz": f}, "boundary_conditions": ["open"], "loads": ["feed"]}),
+            ),
+            ("solve.driven", json!({"far_field": far})),
+            ("results.far_field", json!({})),
+        ] {
+            app.run(id, params).unwrap_or_else(|e| panic!("{id}: {e}"));
+        }
+        let reply = app.reply.as_ref().expect("the reply's card");
+        assert_eq!((reply.command.as_str(), &reply.params["step"]), ("results.far_field", &json!("Radiate")));
+        let texts = shown_texts(&mut app);
+        assert!(texts.iter().any(|x| x.contains("φ = 0°")) && texts.iter().any(|x| x.contains("Directivity")), "{texts:?}");
     }
 
     /// A3-18: "Run again" is the kit's ordinary button, as tall and as rounded as the others,
