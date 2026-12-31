@@ -1,0 +1,245 @@
+{
+ "title": "Shaft pressed into a hub, axisymmetric: Lamé's pressure and stresses, and the force it slides at (interference fit)",
+ "kind": "theory",
+ "source": "Lamé's thick-walled cylinders pressed together, plane strain: S. P. Timoshenko, J. N. Goodier, Theory of Elasticity, 3rd ed., McGraw-Hill 1970, §28 (the built-up cylinder); with a = 10, b = 30, c = 60 and the radial interference δ = 0.03, p = E/(1 − ν²) δ (b² − a²)(c² − b²) / (2 b³ (c² − a²)); Coulomb friction for the force",
+ "quantities": [
+  {
+   "id": "length_pressure",
+   "quantity": "contact pressure, interference given as a length",
+   "measure": {
+    "from": "press",
+    "pointer": "/contacts/0/max_pressure/value"
+   },
+   "value": 79.12087912087912,
+   "tolerance": {
+    "relative": 0.001
+   },
+   "reason": "120 linear elements over the shaft's thickness and 180 over the hub's resolve the parts' stiffness to 10⁻⁵ (the README's refinement); what is left of the interference is at most 10⁻⁶ of it"
+  },
+  {
+   "id": "length_hub_hoop_b",
+   "quantity": "hoop stress σ_θ in the hub at the joint, interference given as a length",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Press",
+     "nodes": [
+      1149
+     ]
+    },
+    "pointer": "/nodes/0/stress/2"
+   },
+   "value": 131.86813186813185,
+   "tolerance": {
+    "relative": 0.01
+   },
+   "reason": "averaged at a surface node of linear elements it lags by half an element of its gradient, first order in the element size: 0.8 % at the shaft's bore, 0.4 % in the hub and 0.1 % in the shaft at the joint (the README's refinement)"
+  },
+  {
+   "id": "length_shaft_hoop_a",
+   "quantity": "hoop stress σ_θ in the shaft at its bore, interference given as a length",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Press",
+     "nodes": [
+      243
+     ]
+    },
+    "pointer": "/nodes/0/stress/2"
+   },
+   "value": -178.02197802197804,
+   "tolerance": {
+    "relative": 0.01
+   },
+   "reason": "averaged at a surface node of linear elements it lags by half an element of its gradient, first order in the element size: 0.8 % at the shaft's bore, 0.4 % in the hub and 0.1 % in the shaft at the joint (the README's refinement)"
+  },
+  {
+   "id": "length_shaft_hoop_b",
+   "quantity": "hoop stress σ_θ in the shaft at the joint, interference given as a length",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Press",
+     "nodes": [
+      363
+     ]
+    },
+    "pointer": "/nodes/0/stress/2"
+   },
+   "value": -98.9010989010989,
+   "tolerance": {
+    "relative": 0.01
+   },
+   "reason": "averaged at a surface node of linear elements it lags by half an element of its gradient, first order in the element size: 0.8 % at the shaft's bore, 0.4 % in the hub and 0.1 % in the shaft at the joint (the README's refinement)"
+  },
+  {
+   "id": "length_u_c",
+   "quantity": "radial displacement of the hub's outside, interference given as a length",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Press",
+     "at": [
+      [
+       60.0,
+       5.0,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": 0.013714285714285715,
+   "tolerance": {
+    "relative": 0.001
+   },
+   "reason": "120 linear elements over the shaft's thickness and 180 over the hub's resolve the parts' stiffness to 10⁻⁵ (the README's refinement); what is left of the interference is at most 10⁻⁶ of it"
+  },
+  {
+   "id": "length_interference",
+   "quantity": "interference applied, interference given as a length",
+   "measure": {
+    "from": "press",
+    "pointer": "/contacts/0/interference"
+   },
+   "value": 0.03,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "the whole interference is applied at the end of the step"
+  },
+  {
+   "id": "mesh_pressure",
+   "quantity": "contact pressure, interference drawn in the mesh",
+   "measure": {
+    "from": "press",
+    "pointer": "/contacts/1/max_pressure/value"
+   },
+   "value": 79.12087912087912,
+   "tolerance": {
+    "relative": 0.002
+   },
+   "reason": "as for the length, but the parts are drawn δ/2 beyond the joint, which moves the radii of their stiffness and of the area the pressure acts on by δ/2b = 0.05 % each"
+  },
+  {
+   "id": "mesh_hub_hoop_b",
+   "quantity": "hoop stress σ_θ in the hub at the joint, interference drawn in the mesh",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Press",
+     "nodes": [
+      3021
+     ]
+    },
+    "pointer": "/nodes/0/stress/2"
+   },
+   "value": 131.86813186813185,
+   "tolerance": {
+    "relative": 0.01
+   },
+   "reason": "averaged at a surface node of linear elements it lags by half an element of its gradient, first order in the element size: 0.8 % at the shaft's bore, 0.4 % in the hub and 0.1 % in the shaft at the joint (the README's refinement)"
+  },
+  {
+   "id": "mesh_shaft_hoop_a",
+   "quantity": "hoop stress σ_θ in the shaft at its bore, interference drawn in the mesh",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Press",
+     "nodes": [
+      2115
+     ]
+    },
+    "pointer": "/nodes/0/stress/2"
+   },
+   "value": -178.02197802197804,
+   "tolerance": {
+    "relative": 0.01
+   },
+   "reason": "averaged at a surface node of linear elements it lags by half an element of its gradient, first order in the element size: 0.8 % at the shaft's bore, 0.4 % in the hub and 0.1 % in the shaft at the joint (the README's refinement)"
+  },
+  {
+   "id": "mesh_shaft_hoop_b",
+   "quantity": "hoop stress σ_θ in the shaft at the joint, interference drawn in the mesh",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Press",
+     "nodes": [
+      2235
+     ]
+    },
+    "pointer": "/nodes/0/stress/2"
+   },
+   "value": -98.9010989010989,
+   "tolerance": {
+    "relative": 0.01
+   },
+   "reason": "averaged at a surface node of linear elements it lags by half an element of its gradient, first order in the element size: 0.8 % at the shaft's bore, 0.4 % in the hub and 0.1 % in the shaft at the joint (the README's refinement)"
+  },
+  {
+   "id": "mesh_u_c",
+   "quantity": "radial displacement of the hub's outside, interference drawn in the mesh",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Press",
+     "at": [
+      [
+       60.0,
+       25.0,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": 0.013714285714285715,
+   "tolerance": {
+    "relative": 0.002
+   },
+   "reason": "as for the length, but the parts are drawn δ/2 beyond the joint, which moves the radii of their stiffness and of the area the pressure acts on by δ/2b = 0.05 % each"
+  },
+  {
+   "id": "mesh_interference",
+   "quantity": "interference applied, interference drawn in the mesh",
+   "measure": {
+    "from": "press",
+    "pointer": "/contacts/1/interference"
+   },
+   "value": 0.03,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "the whole interference is applied at the end of the step"
+  },
+  {
+   "id": "closed_area",
+   "quantity": "closed area of the fit, 2πbL",
+   "measure": {
+    "from": "press",
+    "pointer": "/contacts/0/closed_area"
+   },
+   "value": 1884.9555921538758,
+   "tolerance": {
+    "relative": 0.002
+   },
+   "reason": "the whole joint is closed; small sliding measures it on the hub's bore as drawn"
+  },
+  {
+   "id": "pull_out",
+   "quantity": "axial force the pressed shaft slides at, 2πbLμp",
+   "measure": {
+    "from": "pull",
+    "pointer": "/contacts/0/force/1"
+   },
+   "value": 22370.901533254793,
+   "tolerance": {
+    "relative": 0.002
+   },
+   "reason": "Coulomb's law over the whole joint; the shear of the last elements moves the pressure of the fit by μ times a strain, of the order of 0.1 %"
+  }
+ ]
+}

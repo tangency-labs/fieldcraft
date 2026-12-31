@@ -45,6 +45,9 @@ pub(crate) fn write<S: WriteStore + ?Sized>(
     w.column_f64(store, table, "normal_force", 1, &normal)?;
     let penetration: Vec<f64> = contacts.iter().map(|(_, c)| c.penetration).collect();
     w.column_f64(store, table, "penetration", 1, &penetration)?;
+    // Columns of their own only where a contact has them: a result without them reads as before.
+    optional(store, w, table, "closed_area", contacts.iter().map(|(_, c)| c.closed_area))?;
+    optional(store, w, table, "interference", contacts.iter().map(|(_, c)| c.interference))?;
     let augmentations = contacts
         .iter()
         .map(|(_, c)| u32::try_from(c.augmentations).map_err(|_| Error::Limit(format!("the augmentations of `{}`", c.name))))
@@ -83,6 +86,27 @@ pub(crate) fn write<S: WriteStore + ?Sized>(
     Ok(())
 }
 
+/// Writes a member some contacts have as the column `name`, NaN where a contact has none; no column when none has it.
+fn optional<S: WriteStore + ?Sized>(
+    store: &mut S,
+    w: &mut StepWriter,
+    table: &str,
+    name: &str,
+    values: impl Iterator<Item = Option<f64>> + Clone,
+) -> Result<()> {
+    if values.clone().all(|v| v.is_none()) {
+        return Ok(());
+    }
+    w.column_f64(store, table, name, 1, &values.map(|v| v.unwrap_or(f64::NAN)).collect::<Vec<_>>())
+}
+
+/// Reads a column [`optional`] wrote back: `None` for each of the `count` contacts that has none.
+fn read_optional<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, table: &str, name: &str, count: usize) -> Result<Vec<Option<f64>>> {
+    let values = r.column_f64(table, name, 1)?;
+    check_count(&format!("the column `{name}` of `{table}`"), values.len(), count, true)?;
+    Ok(if values.is_empty() { vec![None; count] } else { values.into_iter().map(|v| (!v.is_nan()).then_some(v)).collect() })
+}
+
 /// Reads the contacts of `tables/<table>` back, each with its frame (`None` for an unframed table).
 pub(crate) fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, table: &str, names: &[String]) -> Result<Vec<(Option<u32>, ContactResult)>> {
     let column = |name: &str| format!("tables/{table}/{name}");
@@ -96,6 +120,8 @@ pub(crate) fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, table: &str, na
     check_count(&format!("the normal forces of `{table}`"), normal.len(), count, false)?;
     let penetration = r.column_f64(table, "penetration", 1)?;
     check_count(&format!("the penetrations of `{table}`"), penetration.len(), count, false)?;
+    let closed_area = read_optional(r, table, "closed_area", count)?;
+    let interference = read_optional(r, table, "interference", count)?;
     let augmentations = r.column_u32(table, "augmentations")?;
     check_count(&format!("the augmentations of `{table}`"), augmentations.len(), count, false)?;
     let nodes = ragged_u32(r, &column("nodes"), count)?;
@@ -114,6 +140,8 @@ pub(crate) fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, table: &str, na
     let mut force = force.into_iter();
     let mut normal = normal.into_iter();
     let mut penetration = penetration.into_iter();
+    let mut closed_area = closed_area.into_iter();
+    let mut interference = interference.into_iter();
     let mut augmentations = augmentations.into_iter();
     let mut nodes = nodes.into_iter();
     let mut pressure = pressure.into_iter();
@@ -152,6 +180,8 @@ pub(crate) fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, table: &str, na
             status,
             force: next_of(&mut force, table)?,
             normal_force: next_of(&mut normal, table)?,
+            closed_area: next_of(&mut closed_area, table)?,
+            interference: next_of(&mut interference, table)?,
             penetration: next_of(&mut penetration, table)?,
             augmentations: usize::try_from(augmentations).map_err(|_| Error::Invalid(format!("the augmentations of `{table}` are out of range")))?,
         };

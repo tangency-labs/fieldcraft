@@ -30,7 +30,7 @@ Conversion goes at the command/file boundary; storage becomes SI.
 | `loads.rs` | force, moment, traction, pressure, gravity, body force, centrifugal ω/point, surface flux, film, sink, heat source power, temperature | force, moment, pressure, acceleration, force/volume, angular velocity, heat flux, HTC, temperature, heat generation |
 | `bcs.rs` | displacement `[Option<f64>; 6]` (3 lengths + 3 rotations rad), temperature, conductor `conductivity` (#1190) | length, angle, temperature, **electrical conductivity** (S/m; S/m in every preset, so bare numbers keep their meaning) |
 | `steps.rs` | frequency min/max_hz, buckle shift, end_time/increments/intervals, initial velocity, rigid wall point, hourglass/bulk viscosity coefs, heat theta/initial_temperature, imperfection scale, displacement control | frequency, time, velocity, length, temperature (coefs dimensionless) |
-| `contact.rs` | μ static/kinetic, penalty_scale; **decay (time per length)** | dimensionless; s/m |
+| `contact.rs` | μ static/kinetic, penalty_scale; **decay (time per length)**; interference (#1780) | dimensionless; s/m; length |
 | `discrete.rs` | point mass, inertia, spring stiffness, dashpot coefficient | mass, mass·length², stiffness, damping |
 | `fluids.rs` | wall/inlet velocity, pressure, thermal temperature/flux, initial temperature, gravity, β, domain min/max/spacing/tolerance, a conducting solid's power, a thermal contact's resistance or layer thickness and conductivity | velocity, pressure, temperature, heat flux, acceleration, expansion, length, power, thermal contact resistance, thermal conductivity |
 

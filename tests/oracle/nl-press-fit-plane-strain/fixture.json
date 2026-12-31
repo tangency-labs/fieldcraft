@@ -1,0 +1,37 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "hub_mid_hoop": {
+      "band": 7.327073693823638e-8,
+      "value": 73.27073693823637
+    },
+    "hub_mid_radial": {
+      "band": 2.0518886056133962e-8,
+      "value": -20.51888605613396
+    },
+    "pressure": {
+      "band": 7.913495114814755e-8,
+      "value": 79.13495114814755
+    },
+    "resultant_x": {
+      "band": 2.3745032454527142e-6,
+      "value": 2374.503245452714
+    },
+    "shaft_hoop_a": {
+      "band": 1.816627022105741e-7,
+      "value": -181.66270221057408
+    },
+    "shaft_mid_hoop": {
+      "band": 1.1127492521233335e-7,
+      "value": -111.27492521233334
+    },
+    "shaft_mid_radial": {
+      "band": 6.677297916990095e-8,
+      "value": -66.77297916990095
+    },
+    "u_c": {
+      "band": 1.3714285714285715e-11,
+      "value": 0.013708050664571352
+    }
+  }
+}

@@ -44,7 +44,7 @@ pub const STATIC: CommandSpec = CommandSpec {
 pub const NONLINEAR: CommandSpec = CommandSpec {
     id: "solve.nonlinear",
     label: "Solve Nonlinear Static Step",
-    params: r#"{"step": "Inflate", "max_dofs": 6000000, "max_factor_entries": 400000000, "max_newton_iterations": 100000, "threads": 8} — solves a nonlinear static step (the only one when `step` is left out) in load increments with Newton–Raphson iterations and keeps the result in the session: the final displacements, reactions, Cauchy stresses and logarithmic strains (small strains without nonlinear geometry), the equivalent plastic strain of plastic materials (the largest in the summary), every increment's load factor, iterations and residuals (force, displacement and energy, relative to their tolerances' scales), and a frame per converged increment (its displacements, reactions and contact states, its nodal stresses when the step's `output` requests stress, and with a plastic material its equivalent plastic strain at the nodes and the integration points when the output requests plastic_strain, for results.frame and solve.probe), and with contact pairs (interaction.contact.pair: mortar contact by augmented Lagrangian, Coulomb friction by a return map) each contact's force, normal force, largest pressure, closed and slipping nodes, deepest penetration and augmentations (solve.probe gives each secondary node's pressure, gap and status, and with friction its shear traction and slip); `max_dofs` and `max_newton_iterations` may only be lowered (the latter over the whole step); `max_factor_entries` and `threads` as for solve.static"#,
+    params: r#"{"step": "Inflate", "max_dofs": 6000000, "max_factor_entries": 400000000, "max_newton_iterations": 100000, "threads": 8} — solves a nonlinear static step (the only one when `step` is left out) in load increments with Newton–Raphson iterations and keeps the result in the session: the final displacements, reactions, Cauchy stresses and logarithmic strains (small strains without nonlinear geometry), the equivalent plastic strain of plastic materials (the largest in the summary), every increment's load factor, iterations and residuals (force, displacement and energy, relative to their tolerances' scales), and a frame per converged increment (its displacements, reactions and contact states, its nodal stresses when the step's `output` requests stress, and with a plastic material its equivalent plastic strain at the nodes and the integration points when the output requests plastic_strain, for results.frame and solve.probe), and with contact pairs (interaction.contact.pair: mortar contact by augmented Lagrangian, Coulomb friction by a return map) each contact's force, normal force, largest pressure, closed area, closed and slipping nodes, deepest penetration, augmentations and, for an interference fit, the interference reached (solve.probe gives each secondary node's pressure, gap and status, and with friction its shear traction and slip); `max_dofs` and `max_newton_iterations` may only be lowered (the latter over the whole step); `max_factor_entries` and `threads` as for solve.static"#,
     form: Some(super::forms::SOLVE_NONLINEAR),
     kind: CommandKind::Model,
     requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
@@ -434,15 +434,21 @@ fn run_nonlinear(s: &mut Session, p: &Value) -> Result<Value> {
     let mut visited = 0usize;
     let mut cursor = Some(chosen.as_str());
     let mut predecessor: Option<std::sync::Arc<StepResult>> = None;
+    let mut cached_fits = Vec::new();
     while let Some(name) = cursor {
         let Some(st) = s.model.step(name) else { break };
         let Procedure::NonlinearStatic(ns) = &st.procedure else { break };
         if visited > 0
             && let Some(cached) = s.result(name)
-            && matches!(cached.as_ref(), StepResult::Implicit(ImplicitResult::Static(_)))
+            && let StepResult::Implicit(ImplicitResult::Static(r)) = cached.as_ref()
         {
-            predecessor = Some(cached.clone());
-            break;
+            predecessor.get_or_insert_with(|| cached.clone());
+            // The nearest result starts the solve, but a fit may have reached the augmentation
+            // limit further back. A cached result keeps its own warnings only.
+            if !r.contacts.iter().any(|c| c.interference.is_some()) {
+                break;
+            }
+            cached_fits.push(r);
         }
         visited += 1;
         if visited > s.model.steps().len() {
@@ -457,13 +463,26 @@ fn run_nonlinear(s: &mut Session, p: &Value) -> Result<Value> {
     let model = &s.model;
     let solved = with_threads(threads(s, p)?, || solve_nonlinear_chain(model, Some(chosen.as_str()), &limits, first_pred))?;
     drop(predecessor);
+    let mut earlier = Vec::new();
+    for r in cached_fits.into_iter().rev() {
+        let warnings = warnings_with(&r.warnings, &r.table_ranges, s.units(), "the step's heat conduction: ");
+        earlier.extend(warnings.into_iter().map(|w| (r.step.clone(), w)));
+    }
     // The results view, when none is shown yet, follows the step asked for, not the first
     // ancestor stored.
     let view_was_empty = s.results_view.is_none();
     let total = solved.len();
     let mut summary = Value::Null;
     for (idx, r) in solved.into_iter().enumerate() {
-        if idx + 1 == total {
+        let own = warnings_with(&r.warnings, &r.table_ranges, s.units(), "the step's heat conduction: ");
+        if idx + 1 < total {
+            earlier.extend(own.into_iter().map(|w| (r.step.clone(), w)));
+        } else {
+            // The same warning in two steps of a fit still matters for each step separately.
+            let fit = r.contacts.iter().any(|c| c.interference.is_some());
+            let mut warnings: Vec<String> =
+                earlier.iter().filter(|(_, w)| fit || !own.contains(w)).map(|(step, w)| format!("step `{step}`: {w}")).collect();
+            warnings.extend(own);
             let history = r.nonlinear.as_ref();
             summary = json!({
                 "step": r.step,
@@ -481,6 +500,8 @@ fn run_nonlinear(s: &mut Session, p: &Value) -> Result<Value> {
                     "force": c.force,
                     "max_pressure": largest(c.nodes.iter().copied().zip(c.pressure.iter().copied())),
                     "closed_nodes": c.closed(),
+                    "closed_area": c.closed_area,
+                    "interference": c.interference,
                     "slipping_nodes": c.status.iter().filter(|s| **s == fieldcraft_solver::contact::Status::Slip).count(),
                     "penetration": c.penetration,
                     "augmentations": c.augmentations,
@@ -496,7 +517,7 @@ fn run_nonlinear(s: &mut Session, p: &Value) -> Result<Value> {
                     "displacement": p.displacement,
                     "reaction": p.reaction,
                 })).collect::<Vec<_>>(),
-                "warnings": warnings_with(&r.warnings, &r.table_ranges, s.units(), "the step's heat conduction: "),
+                "warnings": warnings,
             });
         }
         s.store_result(StepResult::Implicit(ImplicitResult::Static(r)));
@@ -5465,6 +5486,29 @@ pub(crate) mod tests {
         assert!((rx_sum + 209.744).abs() < 1e-2, "{rx_sum}");
     }
 
+    /// A step that solves the ones it continues from first passes their warnings on, by the step's
+    /// name: no other reply has them. Solved from a result that is there, whose own solve replied
+    /// with them, it gives its own only.
+    #[test]
+    fn a_continued_step_passes_on_the_warnings_of_the_steps_solved_for_it() {
+        let mut s = Session::default();
+        chained_bar(&mut s);
+        // Nonlinear steps leave an initial field out, and each says so of itself.
+        let field = fieldcraft_model::InitialField::Temperature { values: [(1, 300.0)].into(), source: String::new() };
+        s.model.set_initial_field("Warm", field).unwrap();
+        let warned = |s: &mut Session| -> Vec<String> {
+            let r = s.execute("solve.nonlinear", &json!({"step": "Service"})).unwrap();
+            r["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_string()).collect()
+        };
+        let both = warned(&mut s);
+        let of = |step: &str| format!("step `{step}` starts without them");
+        assert!(both.iter().any(|w| w.starts_with("step `Preload`: the initial fields") && w.contains(&of("Preload"))), "{both:?}");
+        assert!(both.iter().any(|w| w.starts_with("the initial fields") && w.contains(&of("Service"))), "{both:?}");
+        assert!(s.result("Preload").is_some());
+        let one = warned(&mut s);
+        assert!(one.iter().any(|w| w.contains(&of("Service"))) && !one.iter().any(|w| w.contains("Preload")), "{one:?}");
+    }
+
     /// #1305: a plastic bar pulled out and pushed back in one step (the `#1304` bar on a load path)
     /// keeps the equivalent plastic strain of every frame. Uniaxial stress, E = 200 000,
     /// σ_y = 200, isotropic hardening H = 2000, the end pulled to a strain of 0.005 at fraction 0.5,
@@ -5618,6 +5662,69 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_continued_fit_reports_the_same_warnings_from_cached_steps() {
+        let mut s = Session::default();
+        pressed_blocks(&mut s);
+        let surfaces = json!({"type": "pair", "main": "lower_top", "secondary": "upper_bottom"});
+        let pair = json!({"name": "interface", "surfaces": surfaces, "initial_penetration": {"interference": "mesh"}});
+        s.execute("interaction.contact.edit", &pair).unwrap();
+        for (name, previous) in [("Hold", "Squeeze"), ("Service", "Hold")] {
+            let procedure = json!({"type": "nonlinear_static", "nonlinear_geometry": false, "continues_from": previous});
+            let step = json!({"name": name, "procedure": procedure, "boundary_conditions": ["base", "push"], "loads": []});
+            s.execute("model.step.create", &step).unwrap();
+        }
+        let solve = |s: &mut Session| s.execute("solve.nonlinear", &json!({"step": "Service"})).unwrap()["warnings"].clone();
+        let fresh = solve(&mut s);
+        assert!(
+            fresh
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w.as_str().unwrap().starts_with("step `Squeeze`: contact `interface`: the meshes do not overlap")),
+            "{fresh}"
+        );
+        assert!(s.result("Hold").is_some());
+        assert_eq!(solve(&mut s), fresh);
+    }
+
+    /// Two blocks of height 1 between fixed plates, pressed apart by an interference of 0.02: each
+    /// gives half of it, 1 % of its height, and both carry σ = E ε = 10 (ν = 0). The reply says what
+    /// was reached, in the units of the display; the other analyses and the decks refuse it by name.
+    #[test]
+    fn solve_an_interference_fit() {
+        let mut s = Session::default();
+        pressed_blocks(&mut s);
+        let fit = |s: &mut Session, interference: Value| {
+            let surfaces = json!({"type": "pair", "main": "lower_top", "secondary": "upper_bottom"});
+            let contact = json!({"name": "interface", "surfaces": surfaces, "initial_penetration": {"interference": interference}});
+            s.execute("interaction.contact.edit", &contact).unwrap();
+        };
+        fit(&mut s, json!(0.02));
+        s.execute("model.boundary_condition.edit", &json!({"name": "push", "type": "fixed", "target": {"set": "top"}})).unwrap();
+        let r = s.execute("solve.nonlinear", &json!({"step": "Squeeze"})).unwrap();
+        let near = |v: &Value, want: f64| v.as_f64().is_some_and(|v| (v - want).abs() < 1e-5 * want);
+        let c = &r["contacts"][0];
+        assert!(near(&c["interference"], 0.02) && near(&c["closed_area"], 1.0) && c["closed_nodes"] == 16, "{r}");
+        assert!(near(&c["normal_force"], 10.0) && near(&c["max_pressure"]["value"], 10.0), "{r}");
+        s.execute("model.units", &json!({"system": "SI"})).unwrap();
+        let r = s.execute("solve.nonlinear", &json!({"step": "Squeeze"})).unwrap();
+        let c = &r["contacts"][0];
+        assert!(near(&c["interference"], 2e-5) && near(&c["closed_area"], 1e-6) && near(&c["max_pressure"]["value"], 1e7), "{r}");
+        // The blocks are drawn touching: their mesh has no overlap, and the step says so.
+        fit(&mut s, json!("mesh"));
+        let r = s.execute("solve.nonlinear", &json!({"step": "Squeeze"})).unwrap();
+        assert!(r["warnings"].to_string().contains("contact `interface`: the meshes do not overlap"), "{r}");
+        // More than the elements at the joint are thick: refused, naming the contact.
+        fit(&mut s, json!(0.0015));
+        let e = s.execute("solve.nonlinear", &json!({"step": "Squeeze"})).unwrap_err().to_string();
+        assert!(e.contains("contact `interface`: the interference is 1.5000e-3 m"), "{e}");
+        for format in ["abaqus", "lsdyna"] {
+            let e = s.execute("deck.write", &json!({"format": format, "path": "/nonexistent/fit"})).unwrap_err().to_string();
+            assert!(e.contains("interference") && e.contains("interface"), "{format}: {e}");
+        }
+    }
+
+    #[test]
     fn solve_and_probe_a_contact() {
         let mut s = Session::default();
         pressed_blocks(&mut s);
@@ -5628,6 +5735,7 @@ pub(crate) mod tests {
         let force = c["normal_force"].as_f64().unwrap();
         assert!((force - 10.0).abs() < 2e-3, "{r}");
         assert_eq!(c["closed_nodes"], 16, "{r}");
+        assert!((c["closed_area"].as_f64().unwrap() - 1.0).abs() < 1e-12 && c["interference"].is_null(), "{r}");
         // A secondary node gives its contact pressure, gap and status; a main one gives none.
         let third = 1.0 / 3.0;
         let probe = s.execute("solve.probe", &json!({"step": "Squeeze", "at": [[third, third, 1.0], [0.5, 0.5, 1.0]]})).unwrap();

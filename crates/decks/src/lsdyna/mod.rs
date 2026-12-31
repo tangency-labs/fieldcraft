@@ -40,7 +40,8 @@
 //!   set or on every part (`surfatyp` 5); the static and kinetic coefficients and the decay
 //!   coefficient (`fs`, `fd`, `dc`: the same exponential decay law) and the penalty scale on both
 //!   sides (`sfsa`, `sfsb`, a factor on LS-DYNA's own default stiffness). LS-DYNA moves nodes
-//!   that start inside the other surface out, as `adjust` does; a refusal is noted in a comment;
+//!   that start inside the other surface out, as `adjust` does; a refusal is noted in a comment
+//!   and an interference fit is refused;
 //! - per step: `*CONTROL_IMPLICIT_GENERAL`, `*CONTROL_IMPLICIT_SOLUTION` (linear) or
 //!   `*CONTROL_IMPLICIT_EIGENVALUE`, `*CONTROL_TERMINATION` (a static step is one implicit step
 //!   from time 0 to 1 with every load ramped by one curve, `*DEFINE_CURVE`); a nonlinear static
@@ -264,6 +265,7 @@ fn plan<'a>(model: &'a Model, r: &Resolved) -> Result<Plan<'a>> {
     // Everything LS-DYNA cannot express, reported at once.
     let mut refused = crate::thermal_items(model);
     refused.extend(crate::amplitude_items(model));
+    refused.extend(crate::interference_items(model));
     let mut parts = Vec::new();
     let mut hourglasses: BTreeMap<Hourglass, u32> = BTreeMap::new();
     for (name, sec) in model.sections() {
