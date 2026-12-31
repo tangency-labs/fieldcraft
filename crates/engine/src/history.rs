@@ -16,7 +16,7 @@
 //! exceeded, the oldest undo steps go first, then the redo steps farthest from the current state.
 //! Designs and surfaces are shared ([`Arc`]), so a step only pays for those it alone keeps alive.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use fieldcraft_geometry::Design;
@@ -47,6 +47,7 @@ const DESIGN_BYTES: usize = 16 << 20;
 #[derive(Debug, Clone, Default)]
 pub(crate) struct State {
     model: Model,
+    mesh_replacements: Arc<BTreeMap<usize, Vec<String>>>,
     design: Option<Arc<Design>>,
     surfaces: Vec<Arc<TaggedSurface>>,
     sources: fieldcraft_io::Geometry,
@@ -314,6 +315,19 @@ fn journal_bytes(journal: &[(String, Value)]) -> usize {
     })
 }
 
+fn mesh_replacement_bytes(state: &State, current: &Session) -> usize {
+    if Arc::ptr_eq(&state.mesh_replacements, &current.mesh_replacements) {
+        return 0;
+    }
+    // Allow a second entry's worth of space for tree nodes and unused slots.
+    let entry_bytes = 2 * std::mem::size_of::<(usize, Vec<String>)>();
+    state.mesh_replacements.values().fold(0usize, |bytes, bodies| {
+        let strings = bodies.capacity().saturating_mul(std::mem::size_of::<String>());
+        let names = bodies.iter().map(String::capacity).fold(0usize, usize::saturating_add);
+        bytes.saturating_add(entry_bytes).saturating_add(strings).saturating_add(names)
+    })
+}
+
 fn model_bytes(m: &Model) -> usize {
     let elements: usize = m.elements().values().map(|e| ELEMENT_BYTES + 4 * e.nodes.len()).sum();
     let c = m.classification();
@@ -350,6 +364,7 @@ impl Session {
     pub(crate) fn snapshot(&self) -> State {
         State {
             model: self.model.clone(),
+            mesh_replacements: self.mesh_replacements.clone(),
             design: self.design.clone(),
             surfaces: self.surfaces.clone(),
             sources: self.sources.clone(),
@@ -391,6 +406,7 @@ impl Session {
     pub(crate) fn restore(&mut self, state: State) -> State {
         State {
             model: std::mem::replace(&mut self.model, state.model),
+            mesh_replacements: std::mem::replace(&mut self.mesh_replacements, state.mesh_replacements),
             design: std::mem::replace(&mut self.design, state.design),
             surfaces: std::mem::replace(&mut self.surfaces, state.surfaces),
             sources: std::mem::replace(&mut self.sources, state.sources),
@@ -444,6 +460,7 @@ impl Session {
             .map_or(0, |data| data.frames.iter().map(fieldcraft_io::external::Frame::storage_bytes).sum::<usize>());
         model_bytes(&state.model)
             .saturating_add(amplitude_bytes(&state.model, &self.model))
+            .saturating_add(mesh_replacement_bytes(state, self))
             .saturating_add(design)
             .saturating_add(surfaces)
             .saturating_add(external)
@@ -489,6 +506,7 @@ impl Session {
             (before.external_generation != self.external_generation || before.external_view != self.external_view).then(|| before.external_state());
         let pre_state = State {
             model: std::mem::take(&mut before.model),
+            mesh_replacements: std::mem::take(&mut before.mesh_replacements),
             design: before.design.take(),
             surfaces: std::mem::take(&mut before.surfaces),
             sources: std::mem::take(&mut before.sources),
@@ -961,6 +979,25 @@ mod tests {
         s.set_undo_memory(0);
         assert_eq!(s.undo_depth(), (0, 0));
         assert_eq!(s.history.bytes, 0);
+    }
+
+    #[test]
+    fn undo_budget_counts_unshared_mesh_replacements() {
+        let mut s = Session::default();
+        let body = "Plate".repeat(50);
+        let block = json!({"body": body, "kind": "quad4", "corners": [[0,0,0],[1,0,0],[1,1,0],[0,1,0]], "divisions": [1,1]});
+        s.set_undo_memory(64 * 1024);
+        for _ in 0..32 {
+            s.execute("mesh.block", &block).unwrap();
+            s.execute("mesh.clear", &json!({"bodies": [body]})).unwrap();
+        }
+        assert_eq!(s.mesh_replacements.len(), 32);
+        assert!(s.undo_depth().0 < s.journal.len(), "old replacement maps should exhaust the budget");
+        assert!(s.history_bytes() <= s.undo_limit());
+        let before = s.snapshot();
+        assert_eq!(s.kept_bytes(&before), 0, "the current map is shared");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.mesh_replacements.len(), 31);
     }
 
     #[test]

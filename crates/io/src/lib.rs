@@ -471,6 +471,15 @@ fn check_run(run: &Run) -> Result<()> {
 /// One journal entry: a command id and its parameters.
 pub type JournalEntry = (String, Value);
 
+fn check_mesh_replacements(replacements: &BTreeMap<usize, Vec<String>>, journal_len: usize) -> Result<()> {
+    if let Some((&index, _)) = replacements.last_key_value()
+        && index >= journal_len
+    {
+        return invalid(format!("{MANIFEST}: mesh_replacements index {index} is outside the journal of {journal_len} entries"));
+    }
+    Ok(())
+}
+
 /// What a journal's numbers mean: the unit system its bare numbers were typed in, and, for a
 /// journal of a model that predates SI storage (format 2 or older), the system the model was
 /// shown in before its first command. Replaying the journal reads every bare number in `units`.
@@ -488,6 +497,8 @@ pub struct ModelFile {
     pub model: Model,
     pub geometry: Geometry,
     pub journal: Vec<JournalEntry>,
+    /// Bodies whose meshes were removed, keyed by zero-based journal index.
+    pub mesh_replacements: BTreeMap<usize, Vec<String>>,
     pub journal_header: JournalHeader,
     pub view: View,
     /// What migrating an older file changed in what it means (empty for a current file, and
@@ -519,6 +530,8 @@ struct Manifest {
     view: View,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     run: Run,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    mesh_replacements: BTreeMap<usize, Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     external_view: Option<Value>,
     parts: BTreeMap<String, Part>,
@@ -528,6 +541,8 @@ struct Manifest {
 /// when there is some.
 #[derive(Debug, Clone, Default)]
 pub struct Extras<'a> {
+    /// Bodies whose meshes were removed by each journal step.
+    pub mesh_replacements: BTreeMap<usize, Vec<String>>,
     /// Solved results to keep (packed under `results/`), by step name.
     pub results: Vec<(&'a str, results::StoredRef<'a>)>,
     /// Imported result series to embed.
@@ -651,6 +666,7 @@ fn write_with_text_cap(
     view.check()?;
     external::check_view(extras.external_view.as_ref(), extras.external.is_some())?;
     check_run(&extras.run)?;
+    check_mesh_replacements(&extras.mesh_replacements, journal.len())?;
     let mut model_json = serde_json::to_vec_pretty(&model.without_mesh()).map_err(|e| json_error(MODEL, e))?;
     model_json.push(b'\n');
     check_text_part_limit(MODEL, model_json.len(), text_part_cap, "reduce large tabular amplitudes or definitions")?;
@@ -712,6 +728,7 @@ fn write_with_text_cap(
         geometry,
         view: view.clone(),
         run: extras.run.clone(),
+        mesh_replacements: extras.mesh_replacements.clone(),
         external_view: extras.external_view.clone(),
         parts: listed,
     };
@@ -939,6 +956,7 @@ pub fn read_versioned(bytes: &[u8]) -> Result<(ModelFile, u32)> {
     drop(mesh_bin);
     let journal_header = JournalHeader { units: journal.units, model_units: journal.model_units };
     let journal = read_journal(journal.commands)?;
+    check_mesh_replacements(&manifest.mesh_replacements, journal.len())?;
     Ok((
         ModelFile {
             model,
@@ -953,6 +971,7 @@ pub fn read_versioned(bytes: &[u8]) -> Result<(ModelFile, u32)> {
             external_view: manifest.external_view,
             embedded,
             run: manifest.run,
+            mesh_replacements: manifest.mesh_replacements,
         },
         format,
     ))

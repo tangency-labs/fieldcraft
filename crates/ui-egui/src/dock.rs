@@ -48,6 +48,22 @@ fn name(s: &StageState) -> &'static str {
     if s.stage == Stage::BoundaryConditions { "Supports" } else { s.label }
 }
 
+fn stage_tip(s: &StageState, session: &fieldcraft_engine::Session) -> String {
+    let action = match s.block_steps.as_slice() {
+        [] => s.place.clone(),
+        [index] => session.journal.get(*index).and_then(|(_, p)| p["body"].as_str()).map_or_else(|| s.place.clone(), |body| format!("Edit {body}")),
+        _ => "Choose a block to edit".into(),
+    };
+    let mut tip = format!("{} · {action}", name(s));
+    if s.stage == Stage::Mesh
+        && let Some(detail) = &s.detail
+    {
+        tip.push('\n');
+        tip.push_str(detail);
+    }
+    tip
+}
+
 /// A lane's heading at `x` on the line `y` (12 pt semibold); returns its right edge.
 pub(crate) fn heading(p: &egui::Painter, x: f32, y: f32, text: &str, t: &Tokens) -> f32 {
     let k = solidcraft_theme::Tokens::get();
@@ -125,14 +141,34 @@ fn stages_lane(app: &mut ModelApp, ui: &mut egui::Ui, lane: Rect, pill: bool) ->
     for s in shown(&all) {
         let at = Rect::from_min_size(pos2(x, y - STAGE_CHIP / 2.0), Vec2::splat(STAGE_CHIP));
         let icon = fieldcraft_engine::catalogue::entry_of(s.command).map_or(FALLBACK_ICON, |c| c.id);
-        let tip = format!("{} · {}", name(s), s.place);
+        let tip = stage_tip(s, &app.session);
         let mut chip = left.new_child(egui::UiBuilder::new().id_salt(("fc_dock_stage", s.label)).max_rect(at));
         let r = crate::components::stage_chip(&mut chip, icon, s.status, &tip);
         solidcraft_ui_registry::publish_handle(&format!("dock:stage:{}", s.label), r.rect.center());
-        if r.clicked() {
+        x = at.right() + k.space_6;
+        if let [index] = s.block_steps.as_slice() {
+            if r.clicked() {
+                app.open_journal_step_edit(*index);
+            }
+        } else if !s.block_steps.is_empty() {
+            if !r.clicked() && !kit::Menu::response_is_open(&r) {
+                continue;
+            }
+            let items: Vec<_> = s
+                .block_steps
+                .iter()
+                .filter_map(|&index| {
+                    let (_, params) = app.session.journal.get(index)?;
+                    let body = params["body"].as_str()?;
+                    Some(kit::Item::action(&index.to_string(), &format!("Edit {body} · Step {}", index + 1), ""))
+                })
+                .collect();
+            if let Some(index) = kit::Menu::button_items(&r, &items).and_then(|item| item.id.parse().ok()) {
+                app.open_journal_step_edit(index);
+            }
+        } else if r.clicked() {
             start = Some(s.command);
         }
-        x = at.right() + k.space_6;
     }
     let next = shown(&all).find(|s| s.status == Status::Next).map_or_else(|| "All stages done".to_string(), |s| format!("Next: {}", name(s)));
     lp.text(pos2(x - k.space_6 + k.space_10, y), Align2::LEFT_CENTER, next, kit::type_face::semibold(k.font_body), t.accent_ink);
@@ -356,6 +392,66 @@ mod tests {
         let opened = app.dialog.as_ref().is_some_and(|d| d.command == first.command);
         let ran = app.setup_stages().iter().any(|s| s.stage == first.stage && s.status == Status::Done);
         assert!(opened || ran, "a click starts {}: {:?}", first.command, app.status.as_ref().map(|s| s.text.clone()));
+    }
+
+    #[test]
+    fn mesh_stage_tip_shows_the_block_action_and_why_the_mesh_is_outdated() {
+        let mut app = ModelApp::new(Session::default());
+        app.open_sample("cantilever");
+        app.wait_loaded();
+        let corners = [[200, 0, 0], [204, 0, 0], [204, 2, 0], [200, 2, 0]];
+        app.run("mesh.block", json!({"body": "Plate", "kind": "quad4", "corners": corners, "divisions": [4, 2]})).unwrap();
+        app.run("mesh.size.global", json!({"size": 4})).unwrap();
+        let stages = app.setup_stages();
+        let mesh = stages.iter().find(|s| s.stage == Stage::Mesh).unwrap();
+        assert_eq!(mesh.status, Status::Outdated);
+        let tip = super::stage_tip(mesh, &app.session);
+        assert!(tip.starts_with("Mesh · Edit Plate\n"), "{tip}");
+        assert!(tip.ends_with(&app.session.mesh_outdated().unwrap()), "{tip}");
+    }
+
+    #[test]
+    fn mesh_stage_edits_the_existing_plate() {
+        let mut app = ModelApp::new(Session::default());
+        let corners = [[0., 0., 0.], [4., 0., 0.], [4., 2., 0.], [0., 2., 0.]];
+        let plate = json!({"body": "Plate", "kind": "quad4", "corners": corners, "divisions": [4, 2]});
+        app.run("mesh.block", plate.clone()).unwrap();
+        let ctx = egui::Context::default();
+        settle(&ctx, &mut app);
+        let at = solidcraft_ui_registry::handle_at("dock:stage:Mesh").unwrap();
+        click(&ctx, &mut app, at);
+        let dialog = app.dialog.as_ref().unwrap_or_else(|| panic!("Mesh click: {:?}", app.status.as_ref().map(|s| &s.text)));
+        assert_eq!(dialog.command, "mesh.block");
+        assert_eq!(dialog.edit_index, Some(0));
+        let shown: serde_json::Value = serde_json::from_str(&dialog.text).unwrap();
+        for key in ["corners", "kind", "divisions"] {
+            assert_eq!(shown[key], plate[key]);
+        }
+        let mut edited = shown;
+        edited["divisions"] = json!([6, 2]);
+        app.dialog.as_mut().unwrap().text = edited.to_string();
+        app.run_dialog().unwrap();
+        if app.loading.is_some() {
+            app.wait_loaded();
+        }
+        assert_eq!(app.session.journal.len(), 1);
+        assert_eq!(app.session.model.elements().len(), 12);
+    }
+
+    #[test]
+    fn mesh_stage_lets_the_user_choose_a_block() {
+        let mut app = ModelApp::new(Session::default());
+        for (body, x) in [("Left", 0), ("Right", 1)] {
+            let corners = [[x, 0, 0], [x + 1, 0, 0], [x + 1, 1, 0], [x, 1, 0]];
+            app.run("mesh.block", json!({"body": body, "kind": "quad4", "corners": corners, "divisions": [1, 1]})).unwrap();
+        }
+        let ctx = egui::Context::default();
+        settle(&ctx, &mut app);
+        click(&ctx, &mut app, solidcraft_ui_registry::handle_at("dock:stage:Mesh").unwrap());
+        let texts = settle(&ctx, &mut app);
+        let (_, row) = texts.iter().find(|(text, _)| text.contains("Edit Left")).expect("block choice");
+        click(&ctx, &mut app, row.center());
+        assert_eq!(app.dialog.as_ref().unwrap().edit_index, Some(0));
     }
 
     /// The History lane's chips are icons only: no chip draws its command's name, and a run still

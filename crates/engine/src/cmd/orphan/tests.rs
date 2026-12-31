@@ -126,6 +126,18 @@ fn writer(m: &Model, units: &DisplaySystem, boundaries: bool) -> String {
 }
 
 #[test]
+fn mesh_stage_forgets_blocks_before_an_orphan_import() {
+    let input = Input::new("block-reset", TET.as_bytes());
+    let mut s = Session::default();
+    let block = json!({"body": "Plate", "kind": "quad4", "corners": [[2,0,0],[4,0,0],[4,1,0],[2,1,0]], "divisions": [2,1]});
+    s.execute("mesh.block", &block).unwrap();
+    s.execute("mesh.import.orphan", &json!({"path": input.path})).unwrap();
+    s.execute("mesh.block", &block).unwrap();
+    let mesh = s.progress().into_iter().find(|st| st.stage == crate::progress::Stage::Mesh).unwrap();
+    assert_eq!(mesh.block_steps, [2]);
+}
+
+#[test]
 fn orphan_import_replaces_atomically_preserves_definitions_and_undoes() {
     let input = Input::new("replace", TET.as_bytes());
     let mut s = Session::default();
