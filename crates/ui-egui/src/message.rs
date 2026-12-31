@@ -25,7 +25,17 @@ pub(crate) fn own(command: &str, v: &Value) -> Option<String> {
             let merged = n("on_plane")?;
             Some(format!("Mirrored: {}, {} merged on the plane", count(n("elements")?, "element"), count(merged, "node")))
         }
-        "mesh.clear" => Some(format!("Cleared {} and {}", count(n("elements")?, "element"), count(n("nodes")?, "node"))),
+        // The reply's counts are what is left; what went is in `replaced`, body by body.
+        "mesh.clear" => {
+            let replaced = v.get("replaced").and_then(Value::as_array).cloned().unwrap_or_default();
+            let gone = |key: &str| replaced.iter().filter_map(|b| b.get(key).and_then(Value::as_u64)).sum::<u64>();
+            Some(format!(
+                "Cleared {} and {}; {} left",
+                count(gone("elements"), "element"),
+                count(gone("nodes"), "node"),
+                count(n("elements")?, "element")
+            ))
+        }
         "mesh.check.duplicates" => {
             let counts = v.get("counts")?;
             let found: Vec<String> = [
@@ -467,6 +477,9 @@ mod tests {
         assert_eq!(line("mesh.shell", shell), "994 tri3 elements, smallest angle 31.7°");
         let octree = json!({"elements": 154710, "bodies": [{"kind": "hex8", "quality": {"min_scaled_jacobian": 0.3812}, "grid": {"levels": 4, "thinnest_wall": 2.0}}]});
         assert_eq!(line("mesh.hex.octree", octree), "154,710 hex8 elements, min scaled Jacobian 0.38, 4 octree levels (thinnest wall 2 mm)");
+        // Clear Mesh says what went, not what is left (a clip of 18 elements, not the model's 2,944).
+        let cleared = json!({"replaced": [{"body": "Clip", "elements": 18, "nodes": 148}], "elements": 2944, "nodes": 17442});
+        assert_eq!(line("mesh.clear", cleared), "Cleared 18 elements and 148 nodes; 2,944 elements left");
 
         let closed = json!({"valid": true, "shells": [{"genus": 0}], "faces": 6, "feature_corners": 8});
         assert_eq!(line("mesh.surface.check", closed), "Closed: 0 open edges, 1 shell");

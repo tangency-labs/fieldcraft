@@ -124,6 +124,31 @@ impl Shape {
     }
 }
 
+/// The faces face `face` is in after `cuts`: itself, or the pieces of it whose side of each
+/// plane the box `lo`–`hi` reaches (a cut keeps the negative side as `a`, the other as `b`).
+pub(crate) fn pieces(cuts: &[Cut], face: u32, lo: [f64; 3], hi: [f64; 3]) -> Vec<u32> {
+    let mut out = vec![face];
+    for c in cuts {
+        if !out.contains(&c.a) {
+            continue;
+        }
+        let corners = (0..8).map(|k| [0, 1, 2].map(|d| if k >> d & 1 == 0 { lo[d] } else { hi[d] }));
+        let (mut neg, mut pos) = (false, false);
+        for p in corners {
+            let s = signed(c, p);
+            neg |= s <= 0.0;
+            pos |= s >= 0.0;
+        }
+        if !neg {
+            out.retain(|&f| f != c.a);
+        }
+        if pos {
+            out.push(c.b);
+        }
+    }
+    out
+}
+
 /// `mesh` with each of `cuts` applied in order (see the module docs).
 pub(crate) fn apply(mesh: &mut SurfaceMesh, cuts: &[Cut]) {
     for c in cuts {
