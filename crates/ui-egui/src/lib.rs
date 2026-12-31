@@ -725,6 +725,9 @@ pub struct ModelApp {
     shape_shown: Option<(String, usize)>,
     /// The framing the viewport does when it next draws ([`framing::Reframe`]).
     reframe: Option<framing::Reframe>,
+    /// What was drawn before the model last grew past it: framed again if it was all in view
+    /// and the grown model is not (a mesh built by hand, node by node and member by member).
+    grown_from: Option<fieldcraft_render::Aabb3>,
     /// Where the open Line Mesh form's sketch curves are drawn, and the selection they were drawn
     /// for ([`line_selection`], hashed): framed with the model while the form is open, so a design
     /// of sketches alone can be fitted before it is meshed.
@@ -970,6 +973,7 @@ impl ModelApp {
             external_display_error: None,
             shape_shown: None,
             reframe: None,
+            grown_from: None,
             line_preview: (0, Aabb3::EMPTY),
             camera_seen: 0,
             framed_document: None,
@@ -2004,11 +2008,21 @@ impl ModelApp {
             // The design's bodies without elements are drawn beside the mesh, in their colours.
             let names: Vec<&str> = self.pick.names.iter().map(|n| n.name.as_str()).collect();
             (d.meshed, d.colors) = fieldcraft_engine::view::body_context(&self.session, &names);
-            let was_empty = self.display.1.bounds.is_empty();
+            // The first drawing is framed, and so is the first with a size after one that was a
+            // single point (a mesh built by hand starts as one node). A drawing that grows past
+            // the last one is framed again if the last one was all in view (`apply_reframe`).
+            let before = self.display.1.bounds;
+            // What framing frames: the visible part of the drawing (free nodes hidden beside elements).
+            let show = self.ui.show();
+            let seen_before = show.extent(&self.display.1);
             self.display = (Some(self.revision), d);
             self.glyphs = self.session.glyphs(&self.display.1, None);
-            if was_empty && !self.display.1.bounds.is_empty() {
+            let now = self.display.1.bounds;
+            if (before.is_empty() && !now.is_empty()) || (before.diagonal() <= 0.0 && now.diagonal() > 0.0) {
                 self.reframe = framing::Reframe::merge(self.reframe, framing::Reframe::Fit);
+            } else if !seen_before.is_empty() && !contains(&seen_before, &show.extent(&self.display.1)) {
+                // The oldest drawing still waiting: growing twice before a draw keeps the first.
+                self.grown_from = self.grown_from.or(Some(seen_before));
             }
         }
         &self.display.1
@@ -3765,6 +3779,7 @@ impl ModelApp {
     pub fn fit_view(&mut self) {
         // A view asked for replaces one still waiting to be done.
         self.reframe = None;
+        self.grown_from = None;
         self.forget_centred();
         self.scene();
         let b = self.framing_bounds();
@@ -3824,6 +3839,7 @@ impl ModelApp {
             return;
         }
         self.reframe = None;
+        self.grown_from = None;
         self.forget_centred();
         self.scene();
         // At least an eighth of the model across.
@@ -3847,12 +3863,18 @@ impl ModelApp {
 
     /// Whether every corner of what is drawn shows in the free part of the viewport.
     fn framed(&mut self) -> bool {
-        let Some(r) = self.viewport.rect.filter(|r| r.width() > 1.0 && r.height() > 1.0) else { return true };
         self.scene();
         let b = self.framing_bounds();
+        self.in_view(&b)
+    }
+
+    /// Whether every corner of `b` shows in the free part of the viewport (an empty box does).
+    fn in_view(&mut self, b: &fieldcraft_render::Aabb3) -> bool {
+        let Some(r) = self.viewport.rect.filter(|r| r.width() > 1.0 && r.height() > 1.0) else { return true };
         if b.is_empty() {
             return true;
         }
+        self.scene();
         let [x0, y0, x1, y1] = framing::free_part(r, &self.viewport.overlays);
         let (w, h) = (f64::from(r.width()), f64::from(r.height()));
         let p = fieldcraft_render::pick::Projector::new(&self.cam, w, h, self.scene.1.radius);
@@ -3919,6 +3941,7 @@ impl ModelApp {
             self.line_preview = (0, self.line_form_bounds());
         }
         self.reframe = None;
+        self.grown_from = None;
         self.forget_centred();
         self.viewport.recheck = 0;
         Ok(())
@@ -3941,6 +3964,13 @@ impl ModelApp {
     /// Do the framing asked for ([`framing::Reframe`]) once there is something to frame; the
     /// viewport calls it when it knows its size and its overlays, before drawing.
     pub(crate) fn apply_reframe(&mut self) {
+        if let Some(before) = self.grown_from.take()
+            && self.reframe.is_none()
+            && self.in_view(&before)
+            && !self.in_view(&self.ui.show().extent(&self.display.1))
+        {
+            self.fit_view();
+        }
         let Some(r) = self.reframe else { return };
         if self.external_drawn().is_none() && self.drawn_bounds().is_empty() {
             return;
@@ -4785,6 +4815,17 @@ impl ModelApp {
 /// Each drawn body: its names, its display tessellation (in metres) and the surface's unit
 /// normal at each of its positions (empty: drawn flat).
 type BodyMeshes = Vec<(selection::BodyNames, fieldcraft_geometry::SurfaceMesh, Vec<[f64; 3]>)>;
+
+/// Whether box `outer` holds all of `inner` (an empty `inner` is held by any box).
+fn contains(outer: &fieldcraft_render::Aabb3, inner: &fieldcraft_render::Aabb3) -> bool {
+    inner.is_empty()
+        || (outer.min.x <= inner.min.x
+            && outer.min.y <= inner.min.y
+            && outer.min.z <= inner.min.z
+            && inner.max.x <= outer.max.x
+            && inner.max.y <= outer.max.y
+            && inner.max.z <= outer.max.z)
+}
 
 /// Whether `a` and `b` are the same open design (or both none).
 fn same_design(a: &Option<Arc<fieldcraft_geometry::Design>>, b: &Option<Arc<fieldcraft_geometry::Design>>) -> bool {
@@ -6732,6 +6773,71 @@ mod tests {
     fn is_iso(cam: &Camera) -> bool {
         let (yaw, pitch) = StandardView::Iso.angles();
         (cam.yaw - yaw).abs() < 1e-9 && (cam.pitch - pitch).abs() < 1e-9
+    }
+
+    /// A beam built by hand from nodes and members is framed as it grows: the first node alone
+    /// is only a point, so the view frames again once the drawing has a size (it showed a dot
+    /// until Frame was pressed).
+    #[test]
+    fn a_mesh_built_from_one_node_is_framed_when_it_grows() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, true);
+        let frame = |app: &mut ModelApp| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1500.0, 940.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| app.ui(ui));
+            out.textures_delta.clear();
+        };
+        let mut app = ModelApp::new(Session::default());
+        (0..2).for_each(|_| frame(&mut app));
+        app.run("mesh.node.add", json!({"label": 1, "xyz": [0, 0, 0]})).unwrap();
+        (0..2).for_each(|_| frame(&mut app));
+        for (label, x) in [(2, 3000), (3, 6000)] {
+            app.run("mesh.node.add", json!({"label": label, "xyz": [x, 0, 0]})).unwrap();
+            (0..2).for_each(|_| frame(&mut app));
+        }
+        for (start, end) in [(1, 2), (2, 3)] {
+            app.run("mesh.member.create", json!({"start": start, "end": end, "divisions": 10, "kind": "beam2"})).unwrap();
+            (0..2).for_each(|_| frame(&mut app));
+        }
+        let ends = [1, 3].map(|n| app.session.model.node(n).map(|p| Vec3::from(p.xyz)).unwrap());
+        let length = ends[0].dist(ends[1]);
+        assert!(app.framed(), "the whole beam is in view: {:?}", app.cam);
+        assert!(app.cam.distance > 0.2 * length && app.cam.distance < 10.0 * length, "the beam fills the view: {} for {length}", app.cam.distance);
+
+        // Growing past the view frames it again while the whole model was in view ...
+        app.run("mesh.node.add", json!({"label": 4, "xyz": [12000, 0, 0]})).unwrap();
+        (0..2).for_each(|_| frame(&mut app));
+        assert!(app.framed(), "the new node is in view too: {:?}", app.cam);
+
+        // Grown twice before the window draws (the control channel's renders), it is framed once
+        // it draws: the drawing it grew from first is the one that was in view.
+        for (label, x) in [(6, 15000), (7, 18000)] {
+            app.run("mesh.node.add", json!({"label": label, "xyz": [x, 0, 0]})).unwrap();
+            app.display();
+        }
+        (0..2).for_each(|_| frame(&mut app));
+        assert!(app.framed(), "both new nodes are in view: {:?}", app.cam);
+
+        // A camera asked for after the growth wins over it.
+        // (the view that shows the beam so far, asked for again: it leaves the new node out)
+        let aim = fieldcraft_engine::view::aim_of(&app.cam, &app.session);
+        app.run("mesh.node.add", json!({"label": 8, "xyz": [60000, 0, 0]})).unwrap();
+        app.display();
+        app.aim_camera(&aim).unwrap();
+        let asked = app.cam;
+        (0..2).for_each(|_| frame(&mut app));
+        assert_eq!(app.cam.distance, asked.distance, "the camera asked for stays");
+        assert!(!app.framed(), "it leaves the new node out, as asked");
+
+        // ... but not once the user looks closer at a part of it.
+        app.cam.distance *= 0.05;
+        let cam = app.cam;
+        app.run("mesh.node.add", json!({"label": 9, "xyz": [120000, 0, 0]})).unwrap();
+        (0..2).for_each(|_| frame(&mut app));
+        assert_eq!(app.cam, cam);
     }
 
     #[test]

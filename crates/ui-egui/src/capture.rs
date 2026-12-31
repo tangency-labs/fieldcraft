@@ -76,11 +76,13 @@ impl ModelApp {
     /// The viewport alone (the model and the results legend), with no cards, bars or toasts: a sample's thumbnail.
     pub fn capture_clean(&mut self, size: CaptureSize) -> Result<ColorImage, String> {
         // The picture frames the model over the whole image; the window's own view is kept.
-        let (cam, clean, reframe) = (self.cam, self.clean, self.reframe);
+        // A drawing still to be prepared is prepared first, so a growth it makes waits for the window.
+        self.display();
+        let (cam, clean, reframe, grown) = (self.cam, self.clean, self.reframe, self.grown_from);
         self.clean = true;
         self.reframe = Some(crate::framing::Reframe::Fit);
         let image = self.capture(size);
-        (self.cam, self.clean, self.reframe) = (cam, clean, reframe);
+        (self.cam, self.clean, self.reframe, self.grown_from) = (cam, clean, reframe, grown);
         image
     }
 
