@@ -140,6 +140,22 @@ The result is a buckling result (`BucklingResult`): its modes' eigenvalues are l
 display like frequency modes. `results.export.vtu` writes `mode_shape` with the mode and its
 `load_factor`, dimensionless (no unit conversion, no `frequency` or `eigenvalue`).
 
+`results.buckling_factors` lists the load factors of a solved step again, names the critical one
+(the lowest positive factor) and, with `required`, gives its reserve against the factor the design
+must reach:
+
+```json
+{"command": "results.buckling_factors", "params": {"step": "Buckle", "required": 3}}
+```
+
+A factor multiplies the whole preload: the step's `loads` and its `prescribed` motions (boundary
+conditions with a displacement that is not zero), both listed in the reply.
+
+`critical` is null, with `why`, where the lowest positive factor is not known: load factors lie
+below the shift, the shift is negative, or no positive factor was found. The negative factors are
+in `reversed`: the reversed loads buckle the model at their size. The factors are those of the
+perfect, linear elastic shape; imperfections and yielding lower the load a real structure carries.
+
 A buckling mode can seed a geometric imperfection of a nonlinear static step:
 `"imperfection": {"step": "Buckle", "mode": 1, "scale": 0.01}` solves this step first and adds
 the mode, scaled to a largest translation of `scale`, to the node coordinates; the step is solved

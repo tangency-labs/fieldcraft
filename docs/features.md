@@ -199,7 +199,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Assess | Safety Factor — Safety factor against an allowable | coming soon (M9) |  |
 | Assess | Fatigue — Stress-life fatigue of a linear static step: life, damage and safety factor under a cycled load or a rainflow-counted history | ready | `results.fatigue`, `model.fatigue.set`, `model.fatigue.delete` |
 | Assess | Failure Criteria — Failure indices of composite layups | coming soon (M18) |  |
-| Assess | Buckling Factors — Buckling load factors of a buckling step | coming soon (M9) |  |
+| Assess | Buckling Factors — A buckling step's load factors, the critical one, and its reserve against a required factor | ready | `results.buckling_factors` |
 | Flow | Fluid Measurements — Saved-frame face averages, flow, heat rates and pressure drop, with CSV | ready | `results.fluid.measure` |
 | Flow | Heat Balance — Heat in, out, into the walls and stored over a time window, with what is left over | ready | `results.fluid.energy` |
 | Flow | Heat Exchanger — A hot and a cold stream's duty, effectiveness, log-mean temperature difference and transfer units | ready | `results.fluid.exchanger` |
