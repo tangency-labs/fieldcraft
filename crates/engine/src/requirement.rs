@@ -30,6 +30,8 @@ pub enum Requirement {
     DatumPlane,
     DatumAxis,
     DatumPoint,
+    /// A design requirement (`model.requirement.create`).
+    DesignRequirement,
     /// A partition of the design.
     Partition,
     /// A face merge.
@@ -158,6 +160,7 @@ impl Requirement {
             Requirement::DatumPlane => m.datums().values().any(|d| d.plane().is_some()),
             Requirement::DatumAxis => m.datums().values().any(|d| d.axis().is_some()),
             Requirement::DatumPoint => m.datums().values().any(|d| d.point().is_some()),
+            Requirement::DesignRequirement => !m.design_requirements().is_empty(),
             Requirement::Partition => !m.partitions().is_empty(),
             Requirement::FaceMerge => !m.face_merges().is_empty(),
             Requirement::Stitch => !m.stitches().is_empty(),
@@ -232,6 +235,7 @@ impl Requirement {
             Requirement::DatumPlane => "a datum plane",
             Requirement::DatumAxis => "a datum axis",
             Requirement::DatumPoint => "a datum point",
+            Requirement::DesignRequirement => "a requirement",
             Requirement::Partition => "a partition",
             Requirement::FaceMerge => "a face merge",
             Requirement::Stitch => "a stitch",
@@ -303,6 +307,7 @@ impl Requirement {
             Requirement::Datum | Requirement::DatumPlane => "geometry.datum",
             Requirement::DatumAxis => "geometry.datum.axis",
             Requirement::DatumPoint => "geometry.datum.point",
+            Requirement::DesignRequirement => "model.requirement.create",
             Requirement::Partition => "geometry.partition",
             Requirement::FaceMerge => "geometry.faces.merge",
             Requirement::Stitch => "geometry.stitch",
@@ -390,6 +395,7 @@ impl crate::schema::Collection {
             C::DatumPlane => Requirement::DatumPlane,
             C::DatumAxis => Requirement::DatumAxis,
             C::DatumPoint => Requirement::DatumPoint,
+            C::DesignRequirement => Requirement::DesignRequirement,
             C::Partition => Requirement::Partition,
             C::FaceMerge => Requirement::FaceMerge,
             C::Stitch => Requirement::Stitch,
@@ -634,6 +640,7 @@ mod tests {
             C::DatumPlane,
             C::DatumAxis,
             C::DatumPoint,
+            C::DesignRequirement,
             C::Partition,
             C::FaceMerge,
             C::Stitch,
