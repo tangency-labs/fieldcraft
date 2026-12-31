@@ -27,6 +27,10 @@ pub const MAX_OBSTACLES: usize = 1000;
 
 /// Most thin walls in one domain.
 pub const MAX_BAFFLES: usize = 64;
+/// The fewest cells between a baffle and an inlet or outlet face it does not reach. The face's own layer takes its density and stress from
+/// the two layers inside it (`lbm::inlet`, 2 x₁ − x₂), so these three stay whole, and one more keeps the first sheet's
+/// links, which change the populations of the cell on either side, off the last of them.
+pub const BAFFLE_CLEARANCE: u64 = 4;
 
 /// Most surface conditions in one domain.
 pub const MAX_SURFACE_CONDITIONS: usize = 10_000;
@@ -218,6 +222,11 @@ impl FaceCondition {
             FaceCondition::Pressure { .. } => "pressure",
             FaceCondition::Periodic {} => "periodic",
         }
+    }
+
+    /// Whether it is an inlet or an outlet.
+    pub fn is_open(&self) -> bool {
+        matches!(self, FaceCondition::Velocity { .. } | FaceCondition::Pressure { .. })
     }
 
     /// Whether the flow slips along the face without crossing it: a slip face or a symmetry
@@ -1044,6 +1053,43 @@ impl FluidDomain {
         Ok(cells)
     }
 
+    /// Refuses a sheet with these `cells` that, with those `before` it on its plane, closes the whole box between inlet and
+    /// outlet, as one sheet across it would. Sheets do not overlap, so their areas add.
+    fn check_sheets_together(&self, normal: usize, cells: &[[u64; 2]; 3], before: &[(crate::Axis, [[u64; 2]; 3])]) -> Result<()> {
+        if !BoxFace::ALL.into_iter().any(|f| f.axis() == normal && self.faces.get(f).is_open()) {
+            return Ok(());
+        }
+        let area =
+            |c: &[[u64; 2]; 3]| c.iter().enumerate().filter(|(a, _)| *a != normal).map(|(_, [lo, hi])| hi.saturating_sub(*lo)).product::<u64>();
+        let layer = cells.get(normal);
+        let covered = area(cells) + before.iter().filter(|(_, o)| o.get(normal) == layer).map(|(_, o)| area(o)).sum::<u64>();
+        let whole = self.cells()?.iter().enumerate().filter(|(a, _)| *a != normal).map(|(_, n)| *n).product::<u64>();
+        if covered >= whole {
+            return Err(Error::Invalid("with the other sheets on its plane it closes the whole box between the inlet and outlet faces".into()));
+        }
+        Ok(())
+    }
+
+    /// Refuses a sheet with these `cells` ([`Self::sheet_cells`]) close to an inlet or outlet face it does not reach.
+    fn check_sheet_clearance(&self, cells: &[[u64; 2]; 3]) -> Result<()> {
+        let box_cells = self.cells()?;
+        for face in BoxFace::ALL {
+            if !self.faces.get(face).is_open() {
+                continue;
+            }
+            let a = face.axis();
+            let ([lo, hi], n) = (cells.get(a).copied().unwrap_or_default(), box_cells.get(a).copied().unwrap_or(0));
+            let gap = if face.is_max() { n.saturating_sub(hi) } else { lo };
+            if (1..BAFFLE_CLEARANCE).contains(&gap) {
+                return Err(Error::Invalid(format!(
+                    "it is {gap} cells from the inlet or outlet face {}: a sheet reaches it or stays at least {BAFFLE_CLEARANCE} away (set its `min` and `max`)",
+                    face.name()
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// The number of cells along each axis, checked to be whole and within
     /// [`MAX_CELLS_PER_SIDE`].
     pub fn cells(&self) -> Result<[u64; 3]> {
@@ -1345,15 +1391,12 @@ impl FluidDomain {
                 if sheets.iter().any(|(axis, other)| *axis != b.axis || overlaps(other)) {
                     return Err(Error::Invalid("sheets in one domain must be parallel and may not overlap".into()));
                 }
+                self.check_sheet_clearance(&cells)?;
+                self.check_sheets_together(b.axis.index(), &cells, &sheets)?;
                 Ok((b.axis, cells))
             };
             let sheet = check().map_err(|e| context("baffle", &b.name, e))?;
             sheets.push(sheet);
-        }
-        if self.has_baffles()
-            && BoxFace::ALL.iter().any(|f| matches!(self.faces.get(*f), FaceCondition::Velocity { .. } | FaceCondition::Pressure { .. }))
-        {
-            return Err(Error::Invalid("baffles do not yet support inlet or outlet faces".into()));
         }
         if self.surfaces.len() > MAX_SURFACE_CONDITIONS {
             return Err(Error::Limit(format!("a fluid domain holds at most {MAX_SURFACE_CONDITIONS} surface conditions")));

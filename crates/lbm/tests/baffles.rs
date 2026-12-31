@@ -335,3 +335,129 @@ fn a_partial_sheet_lets_the_flow_round_it_wherever_the_seam_is() {
     }
     assert!(through > 1e-6, "nothing goes through the opening: {through}");
 }
+
+/// A splitter plate along a channel from a uniform inlet to a pressure outlet: half the flow takes each passage, and
+/// between its ends each is plane Poiseuille flow, u ∝ y (h − y) with the pressure falling by 12 μ U / h².
+/// The mass through every section is the same.
+#[test]
+fn a_splitter_plate_in_a_duct_gives_two_poiseuille_flows() {
+    let (nu, dx, speed) = (0.1, 1.0 / 32.0, 0.02);
+    let h = 0.25;
+    let mut d = domain([0.0; 3], [2.0, 2.0 * h, dx], dx);
+    d.faces.x_min = FaceCondition::Velocity { velocity: [speed, 0.0, 0.0], profile: Default::default() };
+    d.faces.x_max = FaceCondition::Pressure { pressure: 0.0, outflow: Default::default(), sigma: None };
+    d.faces.z_min = FaceCondition::Periodic {};
+    d.faces.z_max = FaceCondition::Periodic {};
+    let plate = ThinWall { min: Some([0.375, h, 0.0]), max: Some([1.625, h, dx]), position: h, ..wall(Axis::Y, 0.0) };
+    d.baffles = vec![plate.clone()];
+    let dt = dx * dx / (6.0 * nu);
+    let (setup, mut flow) = prepare(&model(1.0, nu, d.clone(), step(8000.0 * dt, dt, None)), &[]);
+    run_all(&setup, &mut flow);
+    let grid = *flow.grid();
+    let at = |i: usize, j: usize| {
+        let (rho, u) = flow.moments(grid.index([i, j, 0])).unwrap();
+        (rho, u[0] * dx / dt)
+    };
+    let through = |i: usize| (0..16).map(|j| at(i, j)).map(|(rho, u)| rho * u).sum::<f64>();
+    let [upstream, middle, downstream] = [8, 32, 56].map(through);
+    assert!((upstream / middle - 1.0).abs() < 1e-3 && (downstream / middle - 1.0).abs() < 1e-3, "{upstream} {middle} {downstream}");
+    for side in [0, 8] {
+        let mean = (0..8).map(|j| at(32, side + j).1).sum::<f64>() / 8.0;
+        assert!((mean / speed - 1.0).abs() < 0.01, "half the flow on each side: {mean}");
+        let shape = |j: usize| (j as f64 + 0.5) * (7.5 - j as f64);
+        let total = (0..8).map(shape).sum::<f64>() / 8.0;
+        for j in 0..8 {
+            let (got, want) = (at(32, side + j).1 / mean, shape(j) / total);
+            assert!((got - want).abs() < 0.01, "{j}: {got} vs {want}");
+        }
+        let pressure = |i: usize| (0..8).map(|j| setup.gauge_pressure(at(i, side + j).0)).sum::<f64>() / 8.0;
+        let fall = (pressure(28) - pressure(36)) / (8.0 * dx);
+        // the mean of a parabola over 8 cell centres is above its integral's by 1 / 128
+        let exact = 12.0 * nu * mean / (1.0 + 1.0 / 128.0) / (h * h);
+        println!("passage {side}: mean {mean:.6}, pressure gradient {fall:.6} against {exact:.6}");
+        assert!((fall / exact - 1.0).abs() < 0.015, "{fall} vs {exact}");
+    }
+    // Too near an open face, or right across the box, it is refused.
+    for (min, max) in [([0.0625, h, 0.0], [1.0, h, dx]), ([1.0, h, 0.0], [1.96875, h, dx])] {
+        let mut near = d.clone();
+        near.baffles = vec![ThinWall { min: Some(min), max: Some(max), ..plate.clone() }];
+        assert!(refused(near).contains("from the inlet or outlet face"));
+    }
+    let mut across = d;
+    across.baffles = vec![ThinWall { position: 1.0, ..wall(Axis::X, 0.0) }];
+    assert!(refused(across).contains("closes the whole box"));
+}
+
+/// Why a model refuses the domain.
+fn refused(d: fieldcraft_model::FluidDomain) -> String {
+    let mut m = fieldcraft_model::Model::default();
+    m.add_material("Fluid", hot_fluid(1.0, 0.1, 0.05)).unwrap();
+    m.add_fluid_domain("Flow", d).unwrap_err().to_string()
+}
+
+/// A sheet from the inlet to the outlet parts the box into two ducts that know nothing of each other: at every step each is
+/// the flow in a box of its own with a wall where the sheet is, down to round-off. The passages are 6 and 10 cells high, so
+/// that they differ, and the walls across them make the inlet's filter turn at the sheet in both its passes.
+#[test]
+fn a_sheet_from_inlet_to_outlet_makes_two_separate_ducts() {
+    let (nu, dx) = (0.1, 1.0 / 16.0);
+    let duct = |lo: f64, hi: f64| {
+        let mut d = domain([0.0, lo, 0.0], [1.5, hi, 6.0 * dx], dx);
+        d.faces.x_min = FaceCondition::Velocity { velocity: [0.05, 0.0, 0.0], profile: Default::default() };
+        d.faces.x_max = FaceCondition::Pressure { pressure: 0.0, outflow: Default::default(), sigma: None };
+        d
+    };
+    let dt = dx * dx / (6.0 * nu);
+    let run = |d: fieldcraft_model::FluidDomain| {
+        let (setup, mut flow) = prepare(&model(1.0, nu, d, step(300.0 * dt, dt, None)), &[]);
+        run_all(&setup, &mut flow);
+        flow
+    };
+    let split = 6.0 * dx;
+    let mut whole = duct(0.0, 1.0);
+    whole.baffles = vec![ThinWall { position: split, ..wall(Axis::Y, 0.0) }];
+    let whole = run(whole);
+    for (part, from) in [(run(duct(0.0, split)), 0), (run(duct(split, 1.0)), 6)] {
+        let cells = part.grid().cells;
+        let mut fastest = 0.0f64;
+        for cell in 0..part.grid().len() {
+            let [i, j, k] = part.grid().coords(cell);
+            let (rho, u) = part.moments(cell).unwrap();
+            let (rho2, u2) = whole.moments(whole.grid().index([i, j + from, k])).unwrap();
+            let off = (0..3).map(|a| (u[a] - u2[a]).abs()).fold((rho - rho2).abs(), f64::max);
+            assert!(off < 1e-12, "{cells:?} at {i} {j} {k}: {off}");
+            fastest = fastest.max(u[0]);
+        }
+        assert!(fastest > 0.0);
+    }
+}
+
+/// A conducting sheet from the inlet to the outlet of two passages with inlets at one temperature, the lower heated by a
+/// flux q over its floor: at rest in time all that heat is carried out, so the sheet passes less than the floor gives, and
+/// what it reports as a flux over its faces between the open ends is the power it reports.
+#[test]
+fn a_conducting_sheet_from_inlet_to_outlet_reports_the_heat_the_fluid_keeps() {
+    let (nu, dx, q) = (0.1, 0.125, 1.0);
+    let mut d = domain([0.0; 3], [2.0, 1.0, dx], dx);
+    d.faces.x_min = FaceCondition::Velocity { velocity: [0.2, 0.0, 0.0], profile: Default::default() };
+    d.faces.x_max = FaceCondition::Pressure { pressure: 0.0, outflow: Default::default(), sigma: None };
+    d.faces.z_min = FaceCondition::Periodic {};
+    d.faces.z_max = FaceCondition::Periodic {};
+    d.baffles = vec![wall(Axis::Y, 1.0)];
+    let mut t = FluidThermal::default();
+    t.faces.x_min = ThermalCondition::Temperature { value: kelvin(0.0) };
+    t.faces.y_min = ThermalCondition::Flux { value: q };
+    d.thermal = Some(t);
+    let dt = dx * dx / (6.0 * nu);
+    let (setup, mut flow) = prepare(&hot_model(1.0, nu, nu, d, step(60.0, dt, None)), &[]);
+    run_all(&setup, &mut flow);
+    let scale = setup.thermal.as_ref().unwrap().heat_scale;
+    let side = |name: &str| flow.groups().iter().position(|g| g.name.ends_with(name)).map(|i| flow.heat()[i] * scale).unwrap();
+    let (low, high) = (side("/low"), side("/high"));
+    let [flux, back] = flow.baffles()[0].heat_flux.unwrap();
+    // Of 16 columns the first is the inlet's and the last the outlet's.
+    let area = 14.0 * dx * dx;
+    assert!((low + high).abs() < 1e-14 && (flux + back).abs() < 1e-14);
+    assert!((flux * area - low).abs() < 1e-12, "{} of {low}", flux * area);
+    assert!(low > 0.0 && low < q * area, "{low} of {}", q * area);
+}
