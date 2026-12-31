@@ -1404,6 +1404,9 @@ impl System {
                     return Err(invalid(format!("boundary condition `{name}`: a 2D plane model has no out-of-plane rotations Rx, Ry")));
                 }
             }
+            if bc.is_one_sided() {
+                return Err(Error::NotSupported(fieldcraft_model::one_sided_refusal(name, "explicit_dynamic")));
+            }
             // A frictionless or cylindrical support holds each node along directions of its own,
             // as an inclined symmetry plane holds its normal; only at zero here.
             if bc.holds_directions() {

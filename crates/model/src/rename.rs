@@ -185,6 +185,7 @@ impl Model {
                     | B::LumpedPort { target, .. }
                     | B::Frictionless { target }
                     | B::Cylindrical { target, .. }
+                    | B::OneSided { target, .. }
                     | B::Absorbing { target }
                     | B::MatchedLayer { target, .. }) = b;
                     swap_target(target, kind, from, to);
