@@ -516,32 +516,158 @@ fn relaxing_a_sample_is_stable_under_round_off() {
     }
 }
 
-/// A shell mesh is refused in plain words, naming its surface body, not its tessellation's
-/// open edges (#1598); mesh.node.move on it is not.
+/// The design SolidCraft's `commands` build, opened.
+fn sheet(commands: Value) -> (crate::tests::TempDir, Session) {
+    let bytes = fieldcraft_geometry::script_design(&commands.to_string()).unwrap();
+    let (dir, path) = crate::tests::design_file(&bytes);
+    let mut s = Session::default();
+    s.execute("geometry.open", &json!({"path": path})).unwrap();
+    (dir, s)
+}
+
+/// The node nearest `at` (millimetres).
+fn nearest(s: &Session, at: [f64; 3]) -> u32 {
+    let d2 = |p: [f64; 3]| (0..3).map(|i| (p[i] - at[i]).powi(2)).sum::<f64>();
+    *mm(&s.model).nodes().iter().min_by(|a, b| d2(a.1.xyz).total_cmp(&d2(b.1.xyz))).unwrap().0
+}
+
+/// Move a node anywhere, as a bad mesh would have it.
+fn displace(s: &mut Session, node: u32, by: [f64; 3]) {
+    s.execute("mesh.node.move", &json!({"nodes": [node], "by": by, "on_geometry": false, "guard": "none"})).unwrap();
+}
+
+fn min_quality(r: &Value, when: &str) -> f64 {
+    r[when]["min_scaled_jacobian"].as_f64().unwrap()
+}
+
+/// A 100 × 60 sheet relaxed in both modes and both element kinds: the elements round a displaced
+/// node get better, the corners stay, the outline's nodes stay on their sides (sliding along
+/// them), and every node stays in the sheet's plane.
 #[test]
-fn a_shell_mesh_is_refused_as_not_supported_yet() {
-    let commands = serde_json::json!([
+fn a_shell_mesh_relaxes_inside_its_outline() {
+    let (_dir, mut s) = sheet(json!([
         {"command": "sketch.create", "params": {"plane": "XY"}},
         {"command": "sketch.rectangle.two_point", "params": {"p0": [0, 0], "p1": [100, 60]}},
         {"command": "sketch.finish", "params": {}},
         {"command": "surface.patch", "params": {}},
-    ]);
-    let bytes = fieldcraft_geometry::script_design(&commands.to_string()).unwrap();
-    let (_dir, path) = crate::tests::design_file(&bytes);
-    let mut s = Session::default();
-    s.execute("geometry.open", &serde_json::json!({"path": path})).unwrap();
-    s.execute("mesh.shell", &serde_json::json!({"size": 20})).unwrap();
-    let element = *s.model.elements().keys().next().unwrap();
-    let journal = s.journal.len();
-    for p in [serde_json::json!({"around_element": element}), serde_json::json!({"around_element": element, "mode": "strong"})] {
-        let e = s.execute("mesh.node.relax", &p).unwrap_err().to_string();
-        assert!(e.contains("not supported yet") && e.contains("shell mesh") && e.contains("surface body"), "{e}");
-        assert!(!e.contains("open edge"), "{e}");
+    ]));
+    let sides = |p: [f64; 3]| [p[0].abs() < 1e-6, (p[0] - 100.0).abs() < 1e-6, p[1].abs() < 1e-6, (p[1] - 60.0).abs() < 1e-6];
+    for kind in ["tri3", "quad4"] {
+        for mode in ["guarded", "strong"] {
+            s.execute("mesh.shell", &json!({"size": 10, "kind": kind})).unwrap();
+            let (inner, rim) = (nearest(&s, [50.0, 30.0, 0.0]), nearest(&s, [50.0, 0.0, 0.0]));
+            displace(&mut s, inner, [5.0, 3.0, 0.0]);
+            displace(&mut s, rim, [4.0, 0.0, 0.0]);
+            let before = mm(&s.model);
+            let r = s.execute("mesh.node.relax", &json!({"center": [50, 20, 0], "radius": 45, "iterations": 10, "mode": mode})).unwrap();
+            assert!(min_quality(&r, "after") > min_quality(&r, "before") + 0.02, "{kind} {mode}: {r}");
+            assert_eq!(r["after"]["invalid"], 0, "{kind} {mode}: {r}");
+            let after = mm(&s.model);
+            for (n, p) in after.nodes() {
+                let old = before.node(*n).unwrap().xyz;
+                assert!(p.xyz[2].abs() < 1e-9, "{kind} {mode}: node {n} left the plane");
+                assert_eq!(sides(p.xyz), sides(old), "{kind} {mode}: node {n} left its side: {old:?} to {:?}", p.xyz);
+                if sides(old).iter().filter(|on| **on).count() == 2 {
+                    assert_eq!(p.xyz, old, "{kind} {mode}: corner {n} moved");
+                }
+            }
+            // The strong mode holds nodes on edges; the guarded one slides them.
+            assert_eq!(after.node(rim).unwrap().xyz != before.node(rim).unwrap().xyz, mode == "guarded", "{kind} {mode}");
+            assert_ne!(after.node(inner).unwrap().xyz, before.node(inner).unwrap().xyz, "{kind} {mode}");
+        }
     }
-    assert_eq!(s.journal.len(), journal);
-    // Moving a node shares the geometry loading but is no relaxation: it is not refused so.
-    let node = *s.model.nodes().keys().next().unwrap();
-    if let Err(e) = s.execute("mesh.node.move", &serde_json::json!({"nodes": [node], "by": [1, 0, 0]})) {
-        assert!(!e.to_string().contains("relaxing a shell mesh"), "{e}");
+}
+
+/// A tube standing on a plate, two surface bodies: the rim they share is a junction inside the
+/// plate's face. Its nodes stay on the circle and in the plate, the wall's on the cylinder, and
+/// the tube's free rim keeps its height.
+#[test]
+fn a_shell_junction_and_a_free_rim_stay_on_their_curves() {
+    let (_dir, mut s) = sheet(json!([
+        {"command": "sketch.create", "params": {"plane": "XY"}},
+        {"command": "sketch.circle.center", "params": {"center": [0, 0], "radius": 100}},
+        {"command": "sketch.finish", "params": {}},
+        {"command": "surface.extrude", "params": {"distance": "100 mm"}},
+        {"command": "sketch.create", "params": {"plane": "XY"}},
+        {"command": "sketch.rectangle.two_point", "params": {"p0": [-150, -150], "p1": [150, 150]}},
+        {"command": "sketch.finish", "params": {}},
+        {"command": "surface.patch", "params": {}},
+    ]));
+    s.execute("mesh.shell", &json!({"size": 30})).unwrap();
+    let before = mm(&s.model);
+    let r = s.execute("mesh.node.relax", &json!({"center": [100, 0, 0], "radius": 400, "falloff": "none", "iterations": 3})).unwrap();
+    assert!(r["moved"].as_u64().unwrap() > 0 && no_worse(&r), "{r}");
+    let radius = |p: [f64; 3]| (p[0] * p[0] + p[1] * p[1]).sqrt();
+    let (mut rim, mut wall) = (0, 0);
+    for (n, p) in mm(&s.model).nodes() {
+        let (old, p) = (before.node(*n).unwrap().xyz, p.xyz);
+        // The mesher's own nodes are within its tolerance of the circle.
+        let on_tube = (radius(old) - 100.0).abs() < 0.5;
+        if on_tube && (old[2] < 1e-6 || old[2] > 100.0 - 1e-6) {
+            rim += 1;
+            assert!((radius(p) - 100.0).abs() < 0.5 && (p[2] - old[2]).abs() < 1e-6, "node {n} left its rim: {old:?} to {p:?}");
+        } else if old[2] > 1e-6 {
+            wall += 1;
+            assert!((radius(p) - 100.0).abs() < 0.5, "node {n} left the wall: {old:?} to {p:?}");
+        } else {
+            assert!(p[2].abs() < 1e-6, "node {n} left the plate: {old:?} to {p:?}");
+        }
     }
+    assert!(rim > 20 && wall > 10, "{rim} rim nodes, {wall} on the wall");
+}
+
+/// Meshing one surface body again applies a kept field to that body only, whatever the field covers.
+#[test]
+fn a_kept_field_moves_only_the_shell_meshed_again() {
+    let patch = |x: i32| {
+        json!([
+            {"command": "sketch.create", "params": {"plane": "XY"}},
+            {"command": "sketch.rectangle.two_point", "params": {"p0": [x, 0], "p1": [x + 60, 60]}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "surface.patch", "params": {}},
+        ])
+    };
+    let both: Vec<Value> = [patch(0), patch(200)].iter().flat_map(|p| p.as_array().unwrap().clone()).collect();
+    let (_dir, mut s) = sheet(Value::Array(both));
+    let r = s.execute("mesh.shell", &json!({"size": 10})).unwrap();
+    let bodies: Vec<String> = r["bodies"].as_array().unwrap().iter().map(|b| b["body"].as_str().unwrap().to_string()).collect();
+    assert_eq!(bodies.len(), 2, "{r}");
+    for x in [30.0, 230.0] {
+        let node = nearest(&s, [x, 30.0, 0.0]);
+        displace(&mut s, node, [5.0, 3.0, 0.0]);
+    }
+    s.execute("mesh.node.relax", &json!({"center": [130, 30, 0], "radius": 400, "falloff": "none", "field": "Both", "reapply": true})).unwrap();
+    // The nodes of the sheet that is not meshed again.
+    let left =
+        |s: &Session| -> Vec<(u32, [f64; 3])> { mm(&s.model).nodes().iter().filter(|(_, n)| n.xyz[0] < 100.0).map(|(l, n)| (*l, n.xyz)).collect() };
+    let of_left = |s: &Session, body: &str| {
+        let mut own = s.clone();
+        own.execute("mesh.shell", &json!({"body": body, "size": 10})).unwrap();
+        left(&own) == left(s)
+    };
+    assert_eq!(bodies.iter().filter(|b| of_left(&s, b)).count(), 1, "one of the two is the right sheet, and leaves the left one alone");
+}
+
+/// A shell's relaxation is kept as a field and applied again after `mesh.shell`; moving a shell
+/// node on the geometry keeps it on its face.
+#[test]
+fn a_shell_relaxation_is_applied_again_and_a_move_stays_on_the_face() {
+    let (_dir, mut s) = sheet(json!([
+        {"command": "sketch.create", "params": {"plane": "XY"}},
+        {"command": "sketch.rectangle.two_point", "params": {"p0": [0, 0], "p1": [100, 60]}},
+        {"command": "sketch.finish", "params": {}},
+        {"command": "surface.patch", "params": {}},
+    ]));
+    s.execute("mesh.shell", &json!({"size": 10})).unwrap();
+    let inner = nearest(&s, [50.0, 30.0, 0.0]);
+    displace(&mut s, inner, [5.0, 3.0, 0.0]);
+    let r = s.execute("mesh.node.relax", &json!({"center": [50, 30, 0], "radius": 30, "field": "Sheet", "reapply": true})).unwrap();
+    assert_eq!(r["field"], "Sheet", "{r}");
+    let r = s.execute("mesh.shell", &json!({"size": 10})).unwrap();
+    assert_eq!(r["relaxations_applied"][0]["field"], "Sheet", "{r}");
+    let node = nearest(&s, [30.0, 30.0, 0.0]);
+    let old = mm(&s.model).node(node).unwrap().xyz;
+    s.execute("mesh.node.move", &json!({"nodes": [node], "by": [1, 1, 5]})).unwrap();
+    let new = mm(&s.model).node(node).unwrap().xyz;
+    assert!(new[2].abs() < 1e-9 && (new[0] - old[0] - 1.0).abs() < 1e-6 && (new[1] - old[1] - 1.0).abs() < 1e-6, "{old:?} to {new:?}");
 }
