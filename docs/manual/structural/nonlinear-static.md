@@ -358,7 +358,7 @@ The reply of `solve.nonlinear`:
 | `frames`, `load_factor` | The load factor of every frame (from 0) and the last one |
 | `critical_points` | Arc length: `kind` (limit or bifurcation), `increment`, `load_factor`, `negative_before`, `negative_after` |
 | `contacts` | Per contact: `normal_force`, `force`, `max_pressure`, `closed_nodes`, `slipping_nodes`, `penetration`, `augmentations` |
-| `max_displacement`, `max_von_mises`, `max_plastic_strain` | The largest values and where |
+| `max_displacement`, `max_von_mises`, `max_plastic_strain` | The largest values and where: a node, or for the plastic strain (at the integration points) an element |
 | `applied_total`, `reaction_total` | Load and reaction resultants |
 | `reference_points` | Each coupled point's six displacements and reactions |
 | `warnings` | Including an unstable equilibrium kept by a converged state (negative eigenvalues), the follower-pressure skew part, and what acts in explicit dynamics only |

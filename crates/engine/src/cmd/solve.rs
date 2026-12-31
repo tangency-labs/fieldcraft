@@ -394,6 +394,12 @@ fn largest(values: impl Iterator<Item = (u32, f64)>) -> Value {
     extreme(values, |v, b| v > b)
 }
 
+/// [`largest`] of values by element label: `{element, value}`.
+fn largest_element(values: impl Iterator<Item = (u32, f64)>) -> Value {
+    let peak = largest(values);
+    if peak.is_null() { peak } else { json!({"element": peak["node"], "value": peak["value"]}) }
+}
+
 fn smallest(values: impl Iterator<Item = (u32, f64)>) -> Value {
     extreme(values, |v, b| v < b)
 }
@@ -487,7 +493,7 @@ fn run_nonlinear(s: &mut Session, p: &Value) -> Result<Value> {
                 })).collect::<Vec<_>>(),
                 "max_displacement": largest(r.nodes.iter().zip(&r.displacement).map(|(l, u)| (*l, crate::results::magnitude(*u)))),
                 "max_von_mises": largest(r.nodes.iter().zip(&r.von_mises).map(|(l, v)| (*l, *v))),
-                "max_plastic_strain": largest(r.elements.iter().flat_map(|e| e.plastic_strain.iter().map(|v| (e.label, *v)))),
+                "max_plastic_strain": largest_element(r.elements.iter().flat_map(|e| e.plastic_strain.iter().map(|v| (e.label, *v)))),
                 "applied_total": settled(r.applied_total, &r.reaction),
                 "reaction_total": settled(r.reaction_total, &r.reaction),
                 "reference_points": r.reference_points.iter().map(|p| json!({
@@ -5460,6 +5466,11 @@ pub(crate) mod tests {
         let ep2 = r2["max_plastic_strain"]["value"].as_f64().unwrap();
         assert!((ep1 - 0.0039604).abs() < 1e-6, "{ep1}");
         assert!((ep2 - 0.0048721).abs() < 1e-6, "{ep2}");
+        // It is an integration point's, so its place is an element, not a node.
+        let at = &r2["max_plastic_strain"];
+        assert!(at["node"].is_null(), "{at}");
+        let there = s.execute("solve.probe", &json!({"step": "Service", "elements": [at["element"]]})).unwrap();
+        assert!(there["elements"][0]["plastic_strain"].as_array().unwrap().iter().any(|v| *v == at["value"]), "{there}");
         let hist = s.execute("solve.history", &json!({"step": "Service", "sets": ["x10"]})).unwrap();
         let rx_sum = hist["sets"][0]["reaction"].as_array().unwrap().last().unwrap()[0].as_f64().unwrap();
         assert!((rx_sum + 209.744).abs() < 1e-2, "{rx_sum}");
