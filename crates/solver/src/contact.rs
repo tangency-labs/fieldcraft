@@ -283,6 +283,18 @@ pub struct State {
     pub traction: Vec<Vec3>,
     pub slip: Vec<Vec3>,
     pub slipping: Vec<bool>,
+    /// With the tangent, per slipping node.
+    pub coupling: Vec<PressureCoupling>,
+}
+
+/// How a slipping node's friction force follows its pressure: the term `force ⊗ pressure` of the
+/// tangent, by degree of freedom. It is not symmetric, so it is kept beside the tangent's blocks.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PressureCoupling {
+    /// μ B_Aᵀ t̂: the internal force per unit pressure, turned round.
+    pub force: Vec<(usize, f64)>,
+    /// (ε_A / A_A) ∂g̃_A/∂x: the pressure's fall with the displacements.
+    pub pressure: Vec<(usize, f64)>,
 }
 
 /// Reference scales summed over the secondary faces that currently have main-face pairs.
@@ -1148,6 +1160,11 @@ impl Interface {
         (gap, support, index)
     }
 
+    /// Whether the pair has Coulomb friction.
+    pub fn has_friction(&self) -> bool {
+        self.friction.is_some()
+    }
+
     /// The state a step starts from: no multipliers, no friction traction.
     pub fn committed(&self) -> Committed {
         let n = self.nodes.len();
@@ -1190,6 +1207,7 @@ impl Interface {
             traction: Vec::new(),
             slip: Vec::new(),
             slipping: Vec::new(),
+            coupling: Vec::new(),
         };
         // Nodes closed, or open by less than `band` of their element's thickness: their penalty
         // stays in the tangent.
@@ -1294,7 +1312,7 @@ impl Interface {
             }
         }
         // (ε_A / A_A) ∂g̃_A ⊗ ∂g̃_A per closed node.
-        for (i, gradient) in node_gradients {
+        for (&i, gradient) in &node_gradients {
             let Some((a, e, _)) = state.normalization.at(i) else { continue };
             let c = e / a;
             let nodes: Vec<usize> = gradient.keys().copied().collect();
@@ -1311,7 +1329,18 @@ impl Interface {
             blocks.push((nodes, data));
         }
         if let Some(law) = self.friction {
-            self.friction(mesh, u, reference, committed, (&pairs, &corner_index, &active), law, tangent, &mut state, internal, blocks)?;
+            self.friction(
+                mesh,
+                u,
+                reference,
+                committed,
+                (&pairs, &corner_index, &active, &node_gradients),
+                law,
+                tangent,
+                &mut state,
+                internal,
+                blocks,
+            )?;
         }
         Ok(state)
     }
@@ -1326,10 +1355,11 @@ impl Interface {
     /// one that slipped. The traction does the virtual work t · B_A δx, so the forces −B_Aᵀ t enter
     /// the internal forces (B_A at the current configuration: the friction force is exactly μ
     /// times the normal one where nodes slip). The tangent keeps the symmetric stick/slip
-    /// stiffness (ε_A/A_A) Bᵀ B, or (ε_A μ p_A/(A_A |t*|)) Bᵀ (I − t̂ t̂) B for slip, and leaves out
-    /// the coupling to the pressure (μ t̂ ⊗ ∂p_A/∂x, not symmetric) and the change of B with the
-    /// geometry: the factorization stays symmetric and the residual exact, so only the rate of
-    /// convergence can suffer while nodes slip.
+    /// stiffness (ε_A/A_A) Bᵀ B, or (ε_A μ p_A/(A_A |t*|)) Bᵀ (I − t̂ t̂) B for slip, so the
+    /// factorization stays symmetric; the coupling of a slipping node to its pressure, −μ Bᵀ t̂ ⊗ ∂p_A/∂x,
+    /// is not symmetric and goes to [`State::coupling`], which the Newton correction takes in
+    /// (`nonlinear/slip.rs`). The change of B with the geometry is left out: the residual is
+    /// exact, so only the rate of convergence can suffer.
     #[allow(clippy::too_many_arguments)]
     fn friction(
         &self,
@@ -1337,7 +1367,7 @@ impl Interface {
         u: &[f64],
         reference: &[f64],
         committed: &Committed,
-        (pairs, corner_index, active): (&[Vec<Found>], &[Vec<usize>], &[(usize, usize)]),
+        (pairs, corner_index, active, gradients): (&[Vec<Found>], &[Vec<usize>], &[(usize, usize)], &BTreeMap<usize, BTreeMap<usize, Vec3>>),
         law: Friction,
         tangent: bool,
         state: &mut State,
@@ -1388,6 +1418,8 @@ impl Interface {
         }
         // The return map, and per node the tangent's middle matrix.
         let mut middle: Vec<Option<[[f64; 3]; 3]>> = vec![None; n];
+        // Per slipping node μ t̂, what its traction gains per unit pressure.
+        let mut sliding: BTreeMap<usize, Vec3> = BTreeMap::new();
         for i in 0..n {
             let (Some(&p), Some((area, eps, _)), Some(&normal)) = (state.pressure.get(i), state.normalization.at(i), state.normal.get(i)) else {
                 continue;
@@ -1406,6 +1438,7 @@ impl Interface {
             } else {
                 let dir = trial.map(|c| c / size);
                 let c = eps * limit / (size * area);
+                sliding.insert(i, dir.map(|d| mu * d));
                 (
                     dir.map(|d| limit * d),
                     true,
@@ -1436,6 +1469,25 @@ impl Interface {
                         (0..3).for_each(|l| own[l] += on[l]);
                     }
                 }
+            }
+        }
+        // Per slipping node the coupling of its friction to its pressure ([`PressureCoupling`]).
+        if tangent {
+            let mut of_node: BTreeMap<usize, [Option<usize>; 3]> = BTreeMap::new();
+            for (nodes, dofs, _, _) in &terms {
+                of_node.extend(nodes.iter().copied().zip(dofs.iter().copied()));
+            }
+            let by_dof = |values: Vec<(usize, Vec3)>| -> Vec<(usize, f64)> {
+                let dofs = |node: usize| of_node.get(&node).copied().unwrap_or_default();
+                values.into_iter().flat_map(|(node, v)| (0..3).filter_map(move |k| Some((dofs(node)[k]?, v[k]))).collect::<Vec<_>>()).collect()
+            };
+            for (i, direction) in &sliding {
+                let (Some(reach), Some(gradient), Some((area, eps, _))) = (jacobians.get(i), gradients.get(i), state.normalization.at(*i)) else {
+                    continue;
+                };
+                let force = reach.iter().map(|(node, j)| (*node, std::array::from_fn(|l| (0..3).map(|k| direction[k] * j[k][l]).sum()))).collect();
+                let pressure = gradient.iter().map(|(node, g)| (*node, g.map(|x| x * eps / area))).collect();
+                state.coupling.push(PressureCoupling { force: by_dof(force), pressure: by_dof(pressure) });
             }
         }
         // Jᵀ M J per closed node.
