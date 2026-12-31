@@ -107,6 +107,14 @@ pub(crate) fn section_stiffness(section: &BeamSection) -> ([f64; 3], [f64; 3]) {
     ([e * p.area, g * p.shear_y, g * p.shear_z], [g * p.torsion, e * p.iy, e * p.iz])
 }
 
+/// The shape functions of a bending plane's rotation at ξ = x/L (Friedman & Kosmatka 1993), over
+/// its deflection and rotation at node 1, then at node 2.
+fn rotation_shape(phi: f64, l: f64, xi: f64) -> [f64; 4] {
+    let mu = 1.0 / (1.0 + phi);
+    let x2 = xi * xi;
+    [mu * 6.0 / l * (x2 - xi), mu * (3.0 * x2 - (4.0 + phi) * xi + 1.0 + phi), -mu * 6.0 / l * (x2 - xi), mu * (3.0 * x2 - (2.0 - phi) * xi)]
+}
+
 /// One bending plane's stiffness and mass (deflection, rotation at node 1, then node 2), with
 /// θ = dw/dx in the plane's own convention.
 fn bending_plane(ei: f64, shear: Option<f64>, rho_a: f64, rho_i: f64, l: f64) -> ([[f64; 4]; 4], [[f64; 4]; 4]) {
@@ -127,8 +135,7 @@ fn bending_plane(ei: f64, shear: Option<f64>, rho_a: f64, rho_i: f64, l: f64) ->
             -mu * (2.0 * x3 - 3.0 * x2 - phi * xi),
             mu * l * (x3 - (1.0 - phi / 2.0) * x2 - phi / 2.0 * xi),
         ];
-        let nt =
-            [mu * 6.0 / l * (x2 - xi), mu * (3.0 * x2 - (4.0 + phi) * xi + 1.0 + phi), -mu * 6.0 / l * (x2 - xi), mu * (3.0 * x2 - (2.0 - phi) * xi)];
+        let nt = rotation_shape(phi, l, xi);
         // θ' and γ = w' − θ.
         let dt = [
             mu * 6.0 / (l * l) * (2.0 * xi - 1.0),
@@ -286,6 +293,33 @@ impl Beam {
             }
         }
         (k, m)
+    }
+
+    /// The section's rotation (global components) at the consistent mass's Gauss points, each with
+    /// its length of the axis, for the end displacements `u` (global: translations, then rotations
+    /// per node): the field whose rotary inertia the mass integrates.
+    pub fn section_rotations(&self, u: &[f64; 12]) -> [(f64, Vec3); 4] {
+        let (p, l, [ex, ey, ez]) = (self.section.properties, self.length, self.axes);
+        let phi = |i: f64, shear: f64| match self.section.theory {
+            BeamTheory::Timoshenko => 12.0 * self.section.young * i / (self.section.shear_modulus * shear * l * l),
+            BeamTheory::EulerBernoulli => 0.0,
+        };
+        let (phi_y, phi_z) = (phi(p.iz, p.shear_y), phi(p.iy, p.shear_z));
+        let part = |k: usize, e: Vec3| dot([u[k], u[k + 1], u[k + 2]], e);
+        // x–y plane: v and θ_z = dv/dx; x–z plane: w and −θ_y = dw/dx, as `local`.
+        let along_z = [part(0, ey), part(3, ez), part(6, ey), part(9, ez)];
+        let along_y = [part(0, ez), -part(3, ey), part(6, ez), -part(9, ey)];
+        let twist = [part(3, ex), part(9, ex)];
+        let sum = |n: [f64; 4], q: [f64; 4]| n.iter().zip(q).map(|(a, b)| a * b).sum::<f64>();
+        let mut out = [(0.0, [0.0; 3]); 4];
+        for (o, &(x, w)) in out.iter_mut().zip(gauss_legendre(4)) {
+            let xi = 0.5 * (x + 1.0);
+            let tx = (1.0 - xi) * twist[0] + xi * twist[1];
+            let ty = -sum(rotation_shape(phi_z, l, xi), along_y);
+            let tz = sum(rotation_shape(phi_y, l, xi), along_z);
+            *o = (0.5 * w * l, std::array::from_fn(|c| tx * ex[c] + ty * ey[c] + tz * ez[c]));
+        }
+        out
     }
 
     pub fn stiffness(&self) -> Matrix {
@@ -615,6 +649,35 @@ impl Beam {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The rotary part of the consistent mass is the integral of the section rotations: over an
+    /// element with (almost) no area and no twist, ½ uᵀMu = ½ ∫ ρI |θ|² ds, in a skew position.
+    #[test]
+    fn section_rotations_carry_the_rotary_inertia() {
+        let elastic = Elastic::Isotropic { young: 210e9, poisson: 0.3 };
+        let section = BeamSection::new(&BeamProfile::Circle { radius: 0.05 }, &elastic, BeamTheory::Timoshenko).unwrap();
+        let beam = Beam::new(&[[0.1, 0.2, 0.3], [0.4, 0.6, 0.35]], [0.0, 0.0, 1.0], section).unwrap();
+        let mut thin = beam;
+        thin.section.properties.area = 0.0;
+        let mut u = [0.0; 12];
+        for (i, v) in u.iter_mut().enumerate() {
+            *v = ((i * 7 + 3) % 11) as f64 - 5.0;
+        }
+        let rho = 7850.0;
+        let mv = thin.mass(rho).mul_vec(&u);
+        let energy: f64 = mv.iter().zip(&u).map(|(a, b)| a * b).sum();
+        let p = section.properties;
+        let ex = beam.axes()[0];
+        let field: f64 = beam
+            .section_rotations(&u)
+            .iter()
+            .map(|(ds, t)| {
+                let along = dot(*t, ex);
+                rho * ds * (p.iy * (dot(*t, *t) - along * along) + (p.iy + p.iz) * along * along)
+            })
+            .sum();
+        assert!((energy / field - 1.0).abs() < 1e-12, "{energy} vs {field}");
+    }
     use crate::frame::add;
 
     const STEEL: Elastic = Elastic::Isotropic { young: 210e3, poisson: 0.3 };

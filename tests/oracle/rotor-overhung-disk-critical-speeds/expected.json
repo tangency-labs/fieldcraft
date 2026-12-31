@@ -1,0 +1,46 @@
+{
+ "title": "Overhung disk: critical speeds",
+ "kind": "theory",
+ "source": "The synchronous roots (ω = Ω) of a rigid disk's equations on the end stiffness of a massless clamped shaft, (k₁₁ − m ω²)(k₂₂ − I_d ω² ± I_p Ω ω) = k₁₂²: the elementary cantilever flexibilities with shear, and Euler's equations of a spinning disk; κ of a circle 6(1 + ν)/(7 + 6ν), G. R. Cowper, J. Appl. Mech. 33:335–340, 1966",
+ "quantities": [
+  {
+   "id": "critical_1",
+   "quantity": "critical speed 1, backward whirl (rad/s)",
+   "measure": {
+    "from": "rotor",
+    "pointer": "/critical_speeds/0/speed"
+   },
+   "value": 251.13244702851352,
+   "tolerance": {
+    "relative": 1e-05
+   },
+   "reason": "the shaft's mass is 2e-5 of the disk's and its stiffness is exact at the nodes, so what is left is that mass: under 1e-5 (crates/solver/tests/rotor.rs)"
+  },
+  {
+   "id": "critical_2",
+   "quantity": "critical speed 2, forward whirl (rad/s)",
+   "measure": {
+    "from": "rotor",
+    "pointer": "/critical_speeds/1/speed"
+   },
+   "value": 325.9034041763201,
+   "tolerance": {
+    "relative": 1e-05
+   },
+   "reason": "the shaft's mass is 2e-5 of the disk's and its stiffness is exact at the nodes, so what is left is that mass: under 1e-5 (crates/solver/tests/rotor.rs)"
+  },
+  {
+   "id": "critical_3",
+   "quantity": "critical speed 3, backward whirl (rad/s)",
+   "measure": {
+    "from": "rotor",
+    "pointer": "/critical_speeds/2/speed"
+   },
+   "value": 973.6996208573685,
+   "tolerance": {
+    "relative": 1e-05
+   },
+   "reason": "the shaft's mass is 2e-5 of the disk's and its stiffness is exact at the nodes, so what is left is that mass: under 1e-5 (crates/solver/tests/rotor.rs)"
+  }
+ ]
+}
