@@ -1,0 +1,13 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "u_tip": {
+      "band": 3.289912242803146e-10,
+      "value": -0.3289912242803146
+    },
+    "w_tip": {
+      "band": 6.700441699328473e-10,
+      "value": 0.6700441699328472
+    }
+  }
+}

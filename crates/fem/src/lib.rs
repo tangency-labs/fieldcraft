@@ -29,6 +29,8 @@
 //!   degrees of freedom per node;
 //! - [`beam`]: two-node Timoshenko and Euler–Bernoulli beams with profile section properties;
 //! - [`beam3`]: the three-node Timoshenko beam, straight or curved, with assumed strains;
+//! - [`finite_axishell`]: the two-node axisymmetric shell at finite rotations;
+//! - [`finite_beam`]: geometrically exact two- and three-node beams (finite rotations);
 //! - [`pipe`]: pressure inside and around a pipe: Lamé's wall stresses and the loads on its beam;
 //! - [`frame`]: local axes of shells and beams and the rotation of their matrices;
 //! - [`face`]: consistent nodal forces of pressure on element faces;
@@ -82,6 +84,9 @@ pub mod element;
 pub mod face;
 pub mod fatigue;
 pub mod finite;
+pub mod finite_axishell;
+pub mod finite_beam;
+pub mod finite_shell;
 pub mod frame;
 pub mod heat;
 pub mod hybrid;

@@ -66,6 +66,19 @@
 //! vanishes at equilibrium when no external spatial moment acts on `r`, and is non-zero when an
 //! external spatial moment is carried) is applied exactly via Sherman–Morrison–Woodbury without
 //! sacrificing the symmetric sparse factorization.
+//!
+//! **Shell and beam nodes.** The rotation of every node of a finite-rotation shell or beam
+//! ([`fieldcraft_fem::finite_shell`], [`fieldcraft_fem::finite_beam`]) is held the same way, as an item without coupled nodes: the
+//! same spatial spins, multiplicative updates, commits and cutbacks. The elements return the
+//! symmetric part of their tangent. The skew part of a node's rotational block is −½ [m]×, with m
+//! the node's internal moment: it vanishes at equilibrium on a node without an external moment, and
+//! is applied through Woodbury like a reference point's on the nodes that carry one. It matters
+//! there: a strip rolled into a circle by an end moment converges in at most seven iterations an
+//! increment with it, and not at all past three quarters of the circle without it on a 32 × 1 triangle
+//! mesh. Where the nodes that carry one are too many for the correction's budget
+//! ([`check_workspace`]), as when an offset shell's weight puts a moment on every node, those with
+//! the largest moments keep theirs and the step warns of the others: a state Newton converges to is
+//! the same, but it may take smaller increments or stall.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -101,17 +114,18 @@ pub(crate) struct CoupledNode {
     pub(crate) lever: [f64; 3],
 }
 
-/// One reference point with finite-rotation kinematic coupling(s) attached to it.
+/// One reference point with finite-rotation kinematic coupling(s) attached to it, or one shell or beam node
+/// (without coupled nodes).
 #[derive(Debug, Clone)]
 pub(crate) struct FiniteCoupling {
-    /// Global DOF indices `[ux, uy, uz, rx, ry, rz]` of the reference point.
+    /// Global DOF indices `[ux, uy, uz, rx, ry, rz]` of the reference point or node.
     pub(crate) rp_dofs: [usize; 6],
     pub(crate) mode: RotationMode,
     pub(crate) nodes: Vec<CoupledNode>,
 }
 
-/// All finite-rotation kinematic couplings of a nonlinear step (empty when `nonlinear_geometry`
-/// is false or the model has no couplings).
+/// All finite rotations of a nonlinear step: its kinematic couplings' reference points, then its
+/// shell and beam nodes (empty when `nonlinear_geometry` is false or the model has neither).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct FiniteCouplings {
     pub(crate) items: Vec<FiniteCoupling>,
@@ -131,6 +145,9 @@ pub(crate) struct CouplingState {
 pub(crate) struct SkewBlock {
     pub(crate) eqs: [usize; 3],
     pub(crate) delta: Mat3,
+    /// Left out rather than refused when the correction would exceed its budget: a shell node's.
+    /// The state Newton converges to is the same without it, but Newton may stall.
+    pub(crate) optional: bool,
 }
 
 /// Pre-solved Woodbury correction data for `(K_sym + E Δ Eᵀ) x = b` where `K_sym` is factored as
@@ -145,6 +162,8 @@ pub(crate) struct TangentPrep {
     deltas: Vec<Mat3>,
     /// Dense `k × k` inverse `(I + Δ (Eᵀ Y))⁻¹`.
     m_inv: Vec<f64>,
+    /// The optional blocks left out, over the correction's budget.
+    pub(crate) left_out: usize,
 }
 
 impl CouplingState {
@@ -260,7 +279,7 @@ impl FiniteCouplings {
                 }
             }
 
-            let mode = classify_rotation_mode(&rp_name, &step.name, &rp_dofs, red)?;
+            let mode = classify_rotation_mode(&format!("coupled reference point `{rp_name}`"), &step.name, &rp_dofs, red)?;
 
             let mut nodes = Vec::with_capacity(labels.len());
             for label in labels {
@@ -276,13 +295,42 @@ impl FiniteCouplings {
         Ok(FiniteCouplings { items })
     }
 
+    /// Hold the rotation of every node in `slots` (layout slots of shell and beam nodes, ascending) in
+    /// `SO(3)`.
+    pub(crate) fn add_structural_nodes(&mut self, slots: &[usize], mesh: &Mesh, step: &Step, red: &Reduction) -> Result<()> {
+        self.items.reserve(slots.len());
+        let mut sprung = BTreeMap::new();
+        for s in mesh.discrete.springs.iter().filter(|s| !s.dashpot) {
+            for (d, _) in &s.terms {
+                sprung.entry(*d).or_insert(s.name.as_str());
+            }
+        }
+        for &slot in slots {
+            let mut dofs = [0usize; 6];
+            for (c, out) in dofs.iter_mut().enumerate() {
+                let kind = DofKind::from_direction(c).ok_or_else(|| Error::Internal("direction".into()))?;
+                *out = mesh.dof(slot, kind)?;
+            }
+            let label = mesh.labels.get(slot).copied().unwrap_or_default();
+            if let Some(name) = dofs[3..6].iter().find_map(|d| sprung.get(d)) {
+                return Err(Error::NotSupported(format!(
+                    "rotational spring `{name}` on node {label} of a shell or beam with nonlinear geometry in step `{}`",
+                    step.name
+                )));
+            }
+            let mode = classify_rotation_mode(&format!("node {label} of a shell or beam"), &step.name, &dofs, red)?;
+            self.items.push(FiniteCoupling { rp_dofs: dofs, mode, nodes: Vec::new() });
+        }
+        Ok(())
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
 
     /// Install the coupled rows' pattern in `red` on first use and set the spatial lever arms.
     pub(crate) fn sync_reduction(&self, state: &CouplingState, red: &mut Reduction) {
-        if self.is_empty() {
+        if self.items.iter().all(|c| c.nodes.is_empty()) {
             return;
         }
         if !red.kinematic_installed() {
@@ -428,19 +476,41 @@ impl FiniteCouplings {
     /// Symmetric coupling geometric stiffness entries (projected to free equations) and any
     /// rank-3 skew blocks `Δ = −½ [m_nodal]×` for `Free3` reference points.
     ///
-    /// `out_of_balance` is `f_int − f_ext` over all degrees of freedom.
+    /// `out_of_balance` is `f_int − f_ext` over all degrees of freedom and `external` is `f_ext`.
     pub(crate) fn geometric_stiffness(
         &self,
         state: &CouplingState,
         red: &Reduction,
         out_of_balance: &[f64],
+        external: &[f64],
     ) -> (Vec<(usize, usize, f64)>, Vec<SkewBlock>) {
         if self.is_empty() {
             return (Vec::new(), Vec::new());
         }
         let mut sym_entries = Vec::new();
         let mut skew_blocks = Vec::new();
+        let mut node_blocks = Vec::new();
+        let moment = |v: &[f64], c: &FiniteCoupling| [3, 4, 5].map(|a| v.get(c.rp_dofs[a]).copied().unwrap_or(0.0));
+        // Distributed loads leave the round-off of the moments that cancel between elements. A part of the tangent left
+        // out that is √ε of the rest slows Newton only below half of the digits, which its last iteration doubles.
+        let largest = self.items.iter().filter(|c| c.nodes.is_empty()).flat_map(|c| moment(external, c)).fold(0.0f64, |m, v| m.max(v.abs()));
+        let negligible = f64::EPSILON.sqrt() * largest;
         for (i, c) in self.items.iter().enumerate() {
+            if c.nodes.is_empty() {
+                let applied = moment(external, c);
+                if matches!(c.mode, RotationMode::Free3) && applied.iter().any(|v| v.abs() > negligible) {
+                    // The internal moment: what is out of balance plus what is applied.
+                    let g = moment(out_of_balance, c);
+                    let half = [0, 1, 2].map(|a| -0.5 * (g[a] + applied[a]));
+                    let eqs = [3, 4, 5].map(|a| red.free_row(c.rp_dofs[a]).next().map(|t| t.0));
+                    if half.iter().any(|v| *v != 0.0)
+                        && let [Some(e0), Some(e1), Some(e2)] = eqs
+                    {
+                        node_blocks.push(SkewBlock { eqs: [e0, e1, e2], delta: skew(&half), optional: true });
+                    }
+                }
+                continue;
+            }
             let Some(rot) = state.rots.get(i) else { continue };
             let mut kg = [[0.0; 3]; 3];
             let mut m_nodal = [0.0; 3];
@@ -487,10 +557,11 @@ impl FiniteCouplings {
                 let eq2 = red.free_row(c.rp_dofs[5]).next().map(|t| t.0);
                 if let (Some(e0), Some(e1), Some(e2)) = (eq0, eq1, eq2) {
                     let half_m = m_nodal.map(|v| -0.5 * v);
-                    skew_blocks.push(SkewBlock { eqs: [e0, e1, e2], delta: skew(&half_m) });
+                    skew_blocks.push(SkewBlock { eqs: [e0, e1, e2], delta: skew(&half_m), optional: false });
                 }
             }
         }
+        skew_blocks.append(&mut node_blocks);
         (sym_entries, skew_blocks)
     }
 
@@ -538,9 +609,9 @@ impl FiniteCouplings {
     }
 }
 
-/// Determine how a coupled reference point's rotational DOFs are constrained, rejecting ambiguous
+/// Determine how the rotational DOFs of a coupled reference point or a shell's or beam's node (`owner`) are constrained, rejecting ambiguous
 /// partial rotational boundary conditions in finite-rotation mode.
-fn classify_rotation_mode(rp_name: &str, step_name: &str, rp_dofs: &[usize; 6], red: &Reduction) -> Result<RotationMode> {
+fn classify_rotation_mode(owner: &str, step_name: &str, rp_dofs: &[usize; 6], red: &Reduction) -> Result<RotationMode> {
     let free_eqs: [Vec<(usize, f64)>; 3] = std::array::from_fn(|a| red.free_row(rp_dofs[3 + a]).collect());
     let no_free = [0, 1, 2].map(|a| free_eqs[a].is_empty());
     let vals = [0, 1, 2].map(|a| red.prescribed_motion(rp_dofs[3 + a]));
@@ -561,8 +632,9 @@ fn classify_rotation_mode(rp_name: &str, step_name: &str, rp_dofs: &[usize; 6], 
     }
 
     // Single-axis free rotation (axis-aligned or inclined symmetry plane where 0, 1, or 2
-    // components of the normal vanish, provided any eliminated component is held at zero).
-    let fixed_zero = (0..3).all(|a| !no_free[a] || vals[a] == 0.0);
+    // components of the normal vanish, provided nothing is prescribed about it: a rotation tied to
+    // the free one with an offset would start off the axis the free one turns about.
+    let fixed_zero = vals.iter().all(|v| *v == 0.0);
     if fixed_zero && eqs.len() == 1 {
         let fixed_count = no_free.iter().filter(|f| **f).count();
         if fixed_count == 2
@@ -576,7 +648,7 @@ fn classify_rotation_mode(rp_name: &str, step_name: &str, rp_dofs: &[usize; 6], 
     }
 
     Err(Error::NotSupported(format!(
-        "partial rotational constraint on coupled reference point `{rp_name}` with nonlinear geometry in step `{step_name}` (rotations must be all free, all prescribed, or constrained to a single fixed axis)"
+        "partial rotational constraint on {owner} with nonlinear geometry in step `{step_name}` (rotations must be all free, all prescribed, or constrained to a single fixed axis)"
     )))
 }
 
@@ -611,10 +683,22 @@ impl TangentPrep {
     /// Prepare Woodbury skew correction for `(K_sym + E Δ Eᵀ) x = b` from the factored symmetric
     /// matrix `factor` and any rank-3 skew blocks `skew_blocks`. Returns `None` if
     /// `I + Δ (Eᵀ K_sym⁻¹ E)` is singular (caller should treat as a singular-tangent cutback),
-    /// or `Error::Limit` if the dense workspace exceeds `max_bytes`.
+    /// or `Error::Limit` if the dense workspace exceeds `max_bytes`; of the optional
+    /// blocks the largest that fit are kept.
     pub(crate) fn new(factor: &Symmetric, neq: usize, skew_blocks: &[SkewBlock], max_bytes: usize) -> Result<Option<TangentPrep>> {
+        let required = skew_blocks.iter().filter(|b| !b.optional).count();
+        let fits = |m: &usize| check_workspace(m.saturating_mul(3), neq, factor.entries(), max_bytes).is_ok();
+        let kept = (required..=skew_blocks.len()).rev().find(fits).unwrap_or(required);
+        let left_out = skew_blocks.len() - kept;
+        // The required blocks, then the largest of the others (the first of equal ones).
+        let size = |b: &SkewBlock| if b.optional { b.delta.iter().flatten().fold(0.0f64, |m, v| m.max(v.abs())) } else { f64::INFINITY };
+        let mut skew_blocks: Vec<&SkewBlock> = skew_blocks.iter().collect();
+        if left_out > 0 {
+            skew_blocks.sort_by(|a, b| size(b).total_cmp(&size(a)));
+            skew_blocks.truncate(kept);
+        }
         if skew_blocks.is_empty() {
-            return Ok(Some(TangentPrep { cols_eq: Vec::new(), y_cols: Vec::new(), deltas: Vec::new(), m_inv: Vec::new() }));
+            return Ok(Some(TangentPrep { cols_eq: Vec::new(), y_cols: Vec::new(), deltas: Vec::new(), m_inv: Vec::new(), left_out }));
         }
         let m = skew_blocks.len();
         let k = 3 * m;
@@ -667,7 +751,7 @@ impl TangentPrep {
         let Some(m_inv) = invert_dense(&mat, k)? else {
             return Ok(None);
         };
-        Ok(Some(TangentPrep { cols_eq, y_cols, deltas, m_inv }))
+        Ok(Some(TangentPrep { cols_eq, y_cols, deltas, m_inv, left_out }))
     }
 
     /// Solve `(K_sym + E Δ Eᵀ) x = b` in place.
@@ -862,7 +946,7 @@ mod tests {
     fn tangent_prep_enforces_workspace_limit_and_setup_refuses_slave_rotations() {
         let csr = Csr { n: 3, ptr: vec![0, 1, 2, 3], idx: vec![0, 1, 2], val: vec![1.0, 1.0, 1.0] };
         let sym = Symmetric::new(&UpperColumns::from_symmetric(&csr), 100, Kind::Definite).unwrap();
-        let sb = SkewBlock { eqs: [0, 1, 2], delta: IDENTITY };
+        let sb = SkewBlock { eqs: [0, 1, 2], delta: IDENTITY, optional: false };
         let err = TangentPrep::new(&sym, 10, &[sb], 32).err().unwrap();
         assert!(matches!(err, Error::Limit(_)), "expected Error::Limit, got {err:?}");
         let message = |r: Result<()>| match r {
@@ -880,6 +964,19 @@ mod tests {
         assert!(message(check_workspace(6, 6, 6, usize::MAX)).contains("dense inversion"));
         assert!(check_workspace(6, 6, 18, usize::MAX).is_ok());
         assert!(TangentPrep::new(&sym, 3, &[sb], usize::MAX).is_err(), "k² = 9 > 2·3 entries");
+        // A shell node's block is left out instead, and never spares a reference point's its check.
+        let node = SkewBlock { optional: true, ..sb };
+        let without = TangentPrep::new(&sym, 3, &[node, node], usize::MAX).unwrap().unwrap();
+        assert!(without.cols_eq.is_empty() && without.left_out == 2);
+        assert!(TangentPrep::new(&sym, 3, &[sb, node], usize::MAX).is_err());
+        // Room for one block (k² = 9 ≤ 2·9 < 36): the reference point's before any node's, else the larger node's.
+        let csr = Csr { n: 9, ptr: (0..=9).collect(), idx: (0..9).collect(), val: vec![1.0; 9] };
+        let nine = Symmetric::new(&UpperColumns::from_symmetric(&csr), 100, Kind::Definite).unwrap();
+        let of = |first: usize, size: f64, optional| SkewBlock { eqs: [first, first + 1, first + 2], delta: skew(&[size, 0.0, 0.0]), optional };
+        for (blocks, kept) in [([of(0, 1.0, true), of(3, 2.0, true)], [3, 4, 5]), ([of(0, 9.0, true), of(6, 1.0, false)], [6, 7, 8])] {
+            let prep = TangentPrep::new(&nine, 9, &blocks, usize::MAX).unwrap().unwrap();
+            assert_eq!((prep.cols_eq, prep.left_out), (kept.to_vec(), 1));
+        }
 
         // Shell node carries rotational DOFs: coupling DOFs 4..=6 under nonlinear_geometry is refused explicitly.
         let mut model = Model::default();
