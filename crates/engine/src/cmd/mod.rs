@@ -71,6 +71,7 @@ pub mod replace;
 pub(crate) mod results;
 pub(crate) mod seeds;
 mod shell;
+mod shell_normals;
 pub(crate) mod sizes;
 pub(crate) mod solve;
 mod solve_stop;
@@ -199,6 +200,8 @@ pub static ALL: &[CommandSpec] = &[
     nodes::MERGE,
     nodes::DUPLICATES,
     nodes::RENUMBER,
+    shell_normals::ORIENT,
+    shell_normals::FLIP,
     relax::RELAX,
     relax::APPLY,
     relax::DELETE,

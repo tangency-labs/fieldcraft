@@ -182,6 +182,8 @@ pub fn frame(id: &str) -> Frame {
         "mesh.member.extrude",
         "mesh.clear",
         "mesh.renumber",
+        "mesh.shell.orient",
+        "mesh.shell.flip",
         "mesh.tag",
         "mesh.tag.clear",
     ];
