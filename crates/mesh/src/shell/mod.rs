@@ -2104,12 +2104,20 @@ impl Work<'_> {
     /// triangle's centroid, from the input tessellation (oriented as its nearest input triangle)
     /// or the exact surface, decided exactly ([`exact::facing`]).
     fn check_facing(&self) -> Result<()> {
+        self.check_facing_except(&std::collections::BTreeSet::new())
+    }
+
+    /// [`Work::check_facing`] for the triangles on faces other than `skip`.
+    fn check_facing_except(&self, skip: &std::collections::BTreeSet<u32>) -> Result<()> {
         let this = self;
         // Per triangle, what is wrong with it (`None`: no normal) and where.
         let check = |t: usize| {
             let Some(tri) = this.tris.get(t) else { return Some((None, [0.0; 3])) };
             let x = tri.map(|v| this.pt(v));
             let f = this.face.get(t).copied().unwrap_or(u32::MAX);
+            if skip.contains(&f) {
+                return None;
+            }
             match this.facing_face(x, f) {
                 Some(Sign::Positive) => None,
                 sign => Some((sign, exact::centroid(x))),

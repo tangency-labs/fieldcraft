@@ -403,6 +403,12 @@ impl Work<'_> {
         }
         let o_grids = grids.len() - four_sided - submapped;
         let mapped: BTreeSet<u32> = grids.iter().map(|g| g.0).collect();
+        // The triangles left to pair and split must face their faces, as a triangle mesh's must:
+        // a turned-over or flat one gives turned-over quadrilaterals, which smoothing cannot
+        // repair in bulk. Refused here, a doomed attempt costs milliseconds; refused after the
+        // smoothing had tried, half a minute (#1509's shelled box, hex20: 15510 of its 17091
+        // quadrilaterals turned over). A gridded face's triangles are not used.
+        self.check_facing_except(&mapped)?;
 
         let (elements, recombined) = self.recombine(&edges, &groups, &mapped, &curve_of)?;
         self.report.free_elements = elements.len();
