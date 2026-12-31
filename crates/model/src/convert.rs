@@ -410,6 +410,7 @@ impl Quantities for FluidDomain {
             fans,
             actuator_disks,
             baffles,
+            openings,
             free_surface,
             layers,
             refinement,
@@ -448,6 +449,14 @@ impl Quantities for FluidDomain {
                 each(corner, Q::Length, f);
             }
             f(Q::HeatTransferCoefficient, conductance);
+        }
+        for FluidOpening { name: _, face: _, min, max, condition, temperature } in openings {
+            each(min, Q::Length, f);
+            each(max, Q::Length, f);
+            face_condition(condition, f);
+            if let Some(t) = temperature {
+                f(Q::Temperature, t);
+            }
         }
         if let Some(FluidThermal { initial_temperature, gravity, expansion, faces, surfaces, solids, contacts, temperature_zero }) = thermal {
             f(Q::Temperature, initial_temperature);
