@@ -3839,6 +3839,24 @@ pub const SPACEMOUSE_BUTTON_SET: &[Field] = &[
 const RENDER_ALL_FRAMES: Field = choice("", "All frames", &[("all", "All frames")]);
 const RENDER_FRAME_RANGE: Field = tuple_from("", "Range", &["From", "To"], 2, true, 0.0);
 
+const RENDER_PLAYBACK: &[Variant] = &[
+    variant("frames", "Recorded frames, one after the other", &[]),
+    variant(
+        "cycle",
+        "Illustrative cycle",
+        &[int("samples", "Pictures", 3, 1_000)
+            .help("Pictures over one cycle; the first and the last are the same. 5 shows a load of 0, 0.5, 1, 0.5 and 0.")
+            .req()],
+    ),
+    variant(
+        "timed",
+        "Recorded frames at their times",
+        &[int("samples", "Clip frames", 2, 100_000)
+            .help("Clip frames the recorded time is spread over; over the frame rate, the clip's length.")
+            .req()],
+    ),
+];
+
 pub const RENDER_SAVE: &[Field] = &[
     text("name", "Name").help("The render's name; a render of that name is replaced.").req(),
     reference("view", "View", C::SavedView).help("The saved view the clip shows (view.save keeps one).").req(),
@@ -3846,6 +3864,9 @@ pub const RENDER_SAVE: &[Field] = &[
     name_or_value("frames", "Frames", &RENDER_ALL_FRAMES, &RENDER_FRAME_RANGE)
         .help("Every frame, or a range from one frame to another (from 0, inclusive).")
         .hint("all"),
+    variants("playback", "Playback", RENDER_PLAYBACK)
+        .help("What plays: the step's recorded frames, each for as long or at their own times, or the cycle Animate shows of a linear static step, a mode or a harmonic response (an illustration, not a time history).")
+        .hint("recorded frames"),
     int("fps", "Frames per second", 1, 120).help("The clip's frame rate.").def("12"),
     group(
         "hold",

@@ -13,7 +13,7 @@
 use std::sync::Arc;
 
 use fieldcraft_engine::flow::FlowPlot;
-use fieldcraft_engine::results::{Field, Kind, Pick, ResultsView, displacements, field_values, range};
+use fieldcraft_engine::results::{Field, Kind, Pick, ResultsView, displacements, field_values, playback, range};
 use fieldcraft_engine::{Session, StepResult};
 use fieldcraft_render::contour::{Bands, banded, bands_color, layer_range};
 use fieldcraft_render::{DisplayMesh, Scene, Vec3};
@@ -247,38 +247,19 @@ pub fn frame(view: &ResultsView, result: &StepResult, now: f64) -> Option<u64> {
     (view.animate && plays && now.is_finite()).then(|| ((now.max(0.0) / PERIOD * FRAMES as f64).floor() as u64) % FRAMES)
 }
 
-/// The deformation multiplier of an animation frame: a mode swings through ±1, a static step
-/// grows from 0 to 1 and back; an explicit step's frames are drawn as they are. A harmonic
-/// step's real part X is drawn times cos ωt (its imaginary part Y times −sin ωt, [`cycle`]).
-pub fn swing(result: &StepResult, frame: Option<u64>) -> f64 {
-    let Some(k) = frame else { return 1.0 };
-    let a = std::f64::consts::TAU * k as f64 / FRAMES as f64;
-    match result.kind() {
-        Kind::Harmonic(_) => a.cos(),
-        Kind::Frequency(_) | Kind::Buckling(_) => a.sin(),
-        // A nonlinear step plays its increments' frames.
-        Kind::Static(r) if r.nonlinear.is_some() => 1.0,
-        Kind::Static(_) => 0.5 * (1.0 - a.cos()),
-        Kind::Explicit(_) | Kind::Fluid(_) | Kind::FluidFv(_) | Kind::Heat(_) | Kind::Cavity(_) | Kind::Magnetostatic(_) | Kind::Driven(_) => 1.0,
-    }
+/// The point of the illustrative cycle at animation `frame` ([`playback`]), in radians.
+fn angle(frame: Option<u64>) -> Option<f64> {
+    frame.map(|k| std::f64::consts::TAU * k as f64 / FRAMES as f64)
 }
 
-/// Only linear static and modal plots interpolate a solved field. Other procedures draw
-/// their recorded frames, without an extra load multiplier; a harmonic step's contours (its
-/// amplitudes, phases and parts) stay as solved while its shape goes round the cycle.
-fn amplitude(result: &StepResult, frame: Option<u64>) -> Option<f64> {
-    frame?;
-    match result.kind() {
-        Kind::Static(r) if r.nonlinear.is_none() => Some(swing(result, frame)),
-        Kind::Frequency(_) | Kind::Buckling(_) => Some(swing(result, frame)),
-        _ => None,
-    }
+/// The deformation multiplier of an animation frame ([`playback::swing`]).
+pub fn swing(result: &StepResult, frame: Option<u64>) -> f64 {
+    playback::swing(result, angle(frame))
 }
 
 /// A harmonic step's angle ωt (radians) at animation `frame`, while it plays.
 pub fn cycle(result: &StepResult, frame: Option<u64>) -> Option<f64> {
-    let k = frame?;
-    matches!(result.kind(), Kind::Harmonic(_)).then(|| std::f64::consts::TAU * k as f64 / FRAMES as f64)
+    angle(frame).filter(|_| playback::cycle(result) == Some(playback::Cycle::Phase))
 }
 
 /// What is drawn at animation `frame`: the view's mode and field frame, an animated explicit
@@ -399,18 +380,9 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
         }
         let (min, max) = fieldcraft_engine::results::plot_range(field, result.nodes(), &values)?;
         let shown = |v: Option<f64>| v.map(|v| field.shown(result, v, units));
-        // Keep one colour scale throughout a proportional animation. Rescaling each frame
-        // to its current extremes would make a growing stress field look constant again.
-        let (lo, hi) = if view.animate && follows_the_swing(field) && amplitude(result, Some(0)).is_some() {
-            if result.kind().modal().is_some() && !matches!(field, Field::Displacement | Field::VonMises) {
-                let peak = min.1.abs().max(max.1.abs());
-                (-peak, peak)
-            } else {
-                (min.1.min(0.0), max.1.max(0.0))
-            }
-        } else {
-            (min.1, max.1)
-        };
+        // One colour scale throughout a proportional animation.
+        let fixed = playback::legend(result, field, min.1, max.1).filter(|_| view.animate);
+        let (lo, hi) = fixed.unwrap_or((min.1, max.1));
         // A finite-volume step's automatic range leaves out its wall layer, whose shear dwarfs the wake.
         let wall_nodes = match result.kind() {
             Kind::FluidFv(f) => fieldcraft_engine::fv::fields::wall_nodes(&session.model, f),
@@ -449,14 +421,6 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
     Some(Prepared { scale: scale(view, result, pick, base, units), contour, flow, unavailable, waiting, flow_error })
 }
 
-/// Whether an animation's swing multiplies `field`'s values, as it does the load: not a
-/// temperature, and not a safety factor or a fatigue field, which assess the solved load (and
-/// its assessed history), not the illustrative deformation swing (a safety factor of 1.5 would
-/// read 0.75 halfway).
-fn follows_the_swing(field: Field) -> bool {
-    !field.is_thermal() && field != Field::SafetyFactor && !field.is_fatigue()
-}
-
 /// The plot of the session's results view on the model's display data at animation `frame`,
 /// with its [`prepare`]d part.
 pub fn plot(session: &Session, base: &DisplayMesh, bodies: &[&str], frame: Option<u64>, prepared: &Prepared) -> Option<Plot> {
@@ -466,11 +430,10 @@ pub fn plot(session: &Session, base: &DisplayMesh, bodies: &[&str], frame: Optio
     let base = own.as_ref().unwrap_or(base);
     let nodes = result.nodes();
     let pick = pick(view, result, frame);
-    let amplitude = amplitude(result, frame);
+    let angle = angle(frame);
+    let amplitude = playback::amplitude(result, angle);
     let contour = prepared.contour.as_ref().map(|c| {
-        let Some(factor) = amplitude.filter(|_| follows_the_swing(c.field)) else { return c.clone() };
-        // A magnitude remains nonnegative when a mode swings through its negative shape.
-        let factor = if matches!(c.field, Field::Displacement | Field::VonMises) { factor.abs() } else { factor };
+        let Some(factor) = playback::multiplier(result, c.field, angle) else { return c.clone() };
         if factor == 1.0 {
             return c.clone();
         }
@@ -485,17 +448,12 @@ pub fn plot(session: &Session, base: &DisplayMesh, bodies: &[&str], frame: Optio
     });
     // The shown scale multiplies the shape as the display units show it.
     let unit = fieldcraft_engine::results::deformation_unit(result, session.units());
-    let factor = if view.deformed { prepared.scale * unit * swing(result, frame) } else { 0.0 };
+    let scale = if view.deformed { prepared.scale * unit } else { 0.0 };
+    let factor = scale * playback::swing(result, angle);
     let u = displacements(result, pick).unwrap_or(&[]);
-    // A harmonic step moves as X cos ωt − Y sin ωt: its imaginary part Y, times −sin ωt.
-    let cycle = cycle(result, frame);
-    let (imag, lag): (&[[f64; 3]], f64) = match (result.kind(), cycle) {
-        (Kind::Harmonic(h), Some(a)) if view.deformed => (
-            fieldcraft_engine::results::harmonic::frame(h, pick).map(|f| f.displacement_imag.as_slice()).unwrap_or(&[]),
-            -prepared.scale * unit * a.sin(),
-        ),
-        _ => (&[], 0.0),
-    };
+    // A harmonic step moves as X cos ωt − Y sin ωt.
+    let (imag, lag) = playback::lagging(result, pick, angle);
+    let lag = scale * lag;
     // A fluid step does not move the part: it stays drawn as it is, geometry included.
     // A finite-volume step's slice takes the faces of its cells away, which would hide it.
     let cut = prepared.flow.as_ref().is_some_and(|f| f.cut.is_some());
@@ -531,7 +489,7 @@ pub fn plot(session: &Session, base: &DisplayMesh, bodies: &[&str], frame: Optio
         waiting: prepared.waiting,
         flow_error: prepared.flow_error.clone(),
         units: session.units().clone(),
-        cycle,
+        cycle: cycle(result, frame),
     })
 }
 

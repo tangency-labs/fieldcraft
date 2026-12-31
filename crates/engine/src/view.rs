@@ -19,7 +19,7 @@ use fieldcraft_render::section::{Plane, clip_scene, mesh_caps, surface_caps};
 use fieldcraft_render::{Aabb3, Camera, DisplayMesh, Orientation, Rgb, Scene, SceneLine, ScenePoint, SceneTri, SurfaceTri, Vec3};
 use serde_json::Value;
 
-use crate::results::{Kind, deformation_unit, displacements, shown_scale};
+use crate::results::{Kind, deformation_unit, displacements, playback, shown_scale};
 use crate::{EngineError, Result, Session};
 
 /// The colours of a picture.
@@ -652,6 +652,12 @@ impl Session {
 }
 
 fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> Picture {
+    picture_at(s, p, section, toward, None)
+}
+
+/// [`picture`] at `angle` of a results plot's illustrative cycle ([`playback`]), as solved when
+/// `None`.
+fn picture_at(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3, angle: Option<f64>) -> Picture {
     if let Some((frame, view)) = crate::external_view::visible(s) {
         let cut = section.map(|c| (Section { at: c.at.map(|x| length_si(s, x)), ..c }, toward));
         let (scene, drawn, shown) = crate::external_view::scene(frame, view, Style::ShadedEdges, Show::DEFAULT, p, s.external_bands(), cut);
@@ -727,10 +733,17 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
     let u = displacements(result, pick).unwrap_or(&[]);
     let scale = if !view.deformed { 0.0 } else { shown_scale(view, result, pick, Show::DEFAULT.extent(base).diagonal(), s.units()) };
     shown.scale = scale;
-    let factor = scale * deformation_unit(result, s.units());
+    let unit = scale * deformation_unit(result, s.units());
+    let factor = unit * playback::swing(result, angle);
+    let (imag, lag) = playback::lagging(result, pick, angle);
+    let lag = unit * lag;
     let mut drawn = base.displaced(|label| {
         let i = nodes.binary_search(&label).ok()?;
-        u.get(i).map(|d| Vec3::from(*d) * factor)
+        let d = u.get(i)?;
+        Some(match imag.get(i) {
+            Some(y) => Vec3::from([0, 1, 2].map(|c| d[c] * factor + y[c] * lag)),
+            None => Vec3::from(*d) * factor,
+        })
     });
     // The sampled surfaces are their bodies' too, for a camera target that names a body: as
     // the faces of a mesh, they are not drawn again as geometry (their bodies are no context
@@ -768,14 +781,23 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
                 *v = f64::NAN;
             }
         }
-        let (min, max) = crate::results::plot_range(field, nodes, &values)?;
-        Some((field, min, max, values))
+        let (mut min, mut max) = crate::results::plot_range(field, nodes, &values)?;
+        let mut legend = (min.1, max.1);
+        // A proportional field follows the cycle under one colour scale.
+        if let Some(k) = playback::multiplier(result, field, angle) {
+            legend = playback::legend(result, field, min.1, max.1).unwrap_or(legend);
+            for v in &mut values {
+                *v *= k;
+            }
+            (min, max) = crate::results::range(nodes, &values)?;
+        }
+        Some((field, min, max, legend, values))
     });
     // Before the section, which cuts the streamlines too.
     if let Some(f) = &flow {
         crate::flow::draw(f, &mut scene, &crate::flow::FlowColors { stops: &p.contour, over: p.contour_over, plain: p.streamline });
     }
-    if let Some((field, min, max, mut values)) = contour {
+    if let Some((field, min, max, legend, mut values)) = contour {
         let extrema = if field == crate::results::Field::SafetyFactor {
             crate::results::safety_factor_extrema(nodes, &values).unwrap_or((min, max))
         } else if field.is_fatigue() {
@@ -790,7 +812,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
                 let (lo, hi) = fieldcraft_render::contour::layer_range(nodes, &values, &wall, field.is_signed()).range;
                 view.bands(lo, hi)
             }
-            None => view.bands(min.1, max.1),
+            None => view.bands(legend.0, legend.1),
         };
         if field == crate::results::Field::SafetyFactor {
             crate::results::safety_factor_plot_values(&mut values, &mut bands);
@@ -1194,6 +1216,17 @@ pub fn aim(s: &Session, request: &Aim, cam: Camera, aspect: f64) -> Result<Camer
 }
 
 impl Picture {
+    /// The picture seen by `cam`, `h` pixels high, its symbols at their default size on screen.
+    fn framed(mut self, cam: Camera, h: usize) -> Framed {
+        let mut symbols = Scene::default();
+        let mut bounds = self.bounds;
+        bounds.union(self.symbols(glyphs::unit_for(&cam, h as f64, glyphs::DEFAULT_SIZE, 1.0).unwrap_or(f64::NAN), &mut symbols));
+        bounds.union(self.datums);
+        self.scene.radius =
+            if bounds.is_empty() { 1.0 } else { (cam.target.dist(bounds.center()) + bounds.diagonal() * 0.5).max(fieldcraft_render::MIN_SIZE) };
+        Framed { scene: self.scene, symbols, cam, shown: self.shown }
+    }
+
     fn aim(&self, aim: &Aim, cam: Camera, aspect: f64) -> Result<Camera> {
         aimed(aim, cam, aspect, self.framing_bounds, |target| {
             if target.bodies().is_some() {
@@ -1312,15 +1345,58 @@ pub fn frame_at(s: &Session, aim: &Aim, w: usize, h: usize, p: &Palette, section
     let aim = Aim { target: Some(aim.target.clone().unwrap_or(Target::MODEL)), ..aim };
     let mut cam = Camera::default();
     cam.orient(&aim.at);
-    let mut pic = picture(s, p, section, cam.back());
+    let pic = picture(s, p, section, cam.back());
     let cam = pic.aim(&aim, Camera { fov: 0.0, ..cam }, w as f64 / h.max(1) as f64)?;
-    let mut symbols = Scene::default();
-    let mut bounds = pic.bounds;
-    bounds.union(pic.symbols(glyphs::unit_for(&cam, h as f64, glyphs::DEFAULT_SIZE, 1.0).unwrap_or(f64::NAN), &mut symbols));
-    bounds.union(pic.datums);
-    pic.scene.radius =
-        if bounds.is_empty() { 1.0 } else { (cam.target.dist(bounds.center()) + bounds.diagonal() * 0.5).max(fieldcraft_render::MIN_SIZE) };
-    Ok(Framed { scene: pic.scene, symbols, cam, shown: pic.shown })
+    Ok(pic.framed(cam, h))
+}
+
+/// The one camera of a cycle's pictures ([`frame_cycle`]): `aim` as [`frame_at`] resolves it on
+/// the shape as solved, a fitted one holding the shape at both ends of its swing and at every
+/// angle in `pictures` (the ones an export draws, which can lie beyond the extremes).
+pub fn cycle_camera(s: &Session, aim: &Aim, w: usize, h: usize, p: &Palette, pictures: &[f64]) -> Result<Camera> {
+    let aim = aim_si(s, aim);
+    let aim = Aim { target: Some(aim.target.clone().unwrap_or(Target::MODEL)), ..aim };
+    let mut cam = Camera::default();
+    cam.orient(&aim.at);
+    let mut pic = picture(s, p, None, cam.back());
+    let result = s.results_view.as_ref().and_then(|v| s.latest_result(&v.step)).map(|(r, _)| r);
+    let angles: Vec<f64> = result
+        .and_then(|r| playback::cycle(r))
+        .map(playback::Cycle::extremes)
+        .unwrap_or_default()
+        .iter()
+        .copied()
+        .chain(pictures.iter().copied())
+        .collect();
+    // A named body is framed on its extent at every angle, not only at the shape as solved.
+    let named = aim.target.as_ref().filter(|t| t.bodies().is_some());
+    let mut swing = Aabb3::EMPTY;
+    for angle in angles {
+        let q = picture_at(s, p, None, cam.back(), Some(angle));
+        pic.framing_bounds.union(q.framing_bounds);
+        if let Some(target) = named {
+            let names: Vec<&str> = q.bodies.iter().map(String::as_str).collect();
+            let (_, b) = named_target(target, &names, q.drawn.surface_tris.iter().map(|t| (t.body as usize, &t.p)), q.extent)?;
+            swing.union(b);
+        }
+    }
+    let aspect = w as f64 / h.max(1) as f64;
+    let cam = Camera { fov: 0.0, ..cam };
+    if named.is_some() {
+        let names: Vec<&str> = pic.bodies.iter().map(String::as_str).collect();
+        return aimed(&aim, cam, aspect, pic.framing_bounds, |target| {
+            let (point, _) = named_target(target, &names, pic.drawn.surface_tris.iter().map(|t| (t.body as usize, &t.p)), pic.extent)?;
+            Ok((point, swing))
+        });
+    }
+    pic.aim(&aim, cam, aspect)
+}
+
+/// The results plot at `angle` of its illustrative cycle ([`playback`]) in a picture `h` pixels
+/// high seen by `cam` ([`cycle_camera`]): the shape and the proportional contours follow the cycle
+/// under one colour scale.
+pub fn frame_cycle(s: &Session, cam: Camera, h: usize, p: &Palette, angle: f64) -> Framed {
+    picture_at(s, p, None, cam.back(), Some(angle)).framed(cam, h)
 }
 
 /// A length given in the session's display units, in metres (NaN when it cannot be one).
@@ -1419,6 +1495,48 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// #1970: over a cycle of five pictures a linear static plot deforms by 0, ½, 1, ½ and 0 of
+    /// the solved shape under one colour scale and one camera; a mode swings both ways.
+    #[test]
+    fn a_cycle_scales_the_shape_and_keeps_the_camera_and_the_colours() {
+        use std::f64::consts::{FRAC_PI_2, PI};
+        let mut s = Session::default();
+        crate::cmd::solve::tests::cantilever(&mut s);
+        s.execute("solve.static", &json!({})).unwrap();
+        s.execute("solve.frequency", &json!({})).unwrap();
+        s.execute("results.contour", &json!({"step": "Bend", "field": "displacement"})).unwrap();
+        s.execute("results.deformed", &json!({"step": "Bend"})).unwrap();
+        let at = |s: &Session, angle: Option<f64>| picture_at(s, &Palette::LIGHT, None, Vec3::Z, angle);
+        let base = display(&s).0;
+        let labels: Vec<u32> = s.model.nodes().keys().copied().collect();
+        // The largest distance of a node from where it was meshed.
+        let peak = |pic: &Picture| labels.iter().filter_map(|&l| Some(pic.drawn.node_position(l)?.dist(base.node_position(l)?))).fold(0.0, f64::max);
+        let full = peak(&at(&s, None));
+        assert!(full > 0.0);
+        let top = |pic: &Picture| pic.shown.contour.as_ref().unwrap().2.1;
+        for (angle, factor) in [(0.0, 0.0), (FRAC_PI_2, 0.5), (PI, 1.0), (3.0 * FRAC_PI_2, 0.5)] {
+            let pic = at(&s, Some(angle));
+            assert!((peak(&pic) - factor * full).abs() < 1e-9 * full, "{angle}");
+            assert!((top(&pic) - factor * top(&at(&s, None))).abs() < 1e-9 * top(&at(&s, None)), "{angle}");
+        }
+        assert_eq!(at(&s, Some(PI)).scene.tris, at(&s, None).scene.tris, "the full load is the solution as solved");
+        let aim = camera(&json!({"yaw": 45, "pitch": 30, "fit": true})).unwrap();
+        let cam = cycle_camera(&s, &aim, 160, 100, &Palette::LIGHT, &[]).unwrap();
+        for angle in [0.0, FRAC_PI_2, PI] {
+            assert_eq!(frame_cycle(&s, cam, 100, &Palette::LIGHT, angle).cam, cam);
+        }
+
+        s.execute("results.modes", &json!({"step": "Modes", "mode": 1})).unwrap();
+        let (up, down) = (at(&s, Some(FRAC_PI_2)), at(&s, Some(3.0 * FRAC_PI_2)));
+        let mut moved = false;
+        for &l in &labels {
+            let (Some(o), Some(a), Some(b)) = (base.node_position(l), up.drawn.node_position(l), down.drawn.node_position(l)) else { continue };
+            moved |= a.dist(o) > 0.0;
+            assert!((a - o + (b - o)).dist(Vec3::default()) <= 1e-9 * peak(&up), "node {l} swings by the same amount both ways");
+        }
+        assert!(moved);
+    }
 
     #[test]
     fn snapshots_frame_legacy_planar_elements_without_orphan_nodes() {

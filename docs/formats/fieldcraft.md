@@ -106,11 +106,24 @@ is `"all"` or `[from, to]` (from 0, inclusive); each picture shows for `hold.eac
 clip and the last for `hold.last`, at `fps` (1 to 120); `size` is the picture in pixels (16 to
 4096 a side), with a caption bar under it when there is a `caption`, a `legend` or a
 `time_label`. Left out, a field takes these defaults: all frames, 12 fps, holds of 1, 1280 × 720,
-legend and time label on. `results.export.animation {"render", "path"}` draws it offscreen, picture
+legend and time label on. `playback` says what plays, and is left out for the recorded frames one
+after the other: `{"type": "cycle", "samples": 5}` is one illustrative cycle of the state the view
+shows, as the app's Animate draws it, in 3 to 1000 pictures with the first and the last the same.
+A linear static step's load factor goes 0, 0.5, 1, 0.5, 0 over five; a mode's amplitude swings
+through 1 and −1; a harmonic step goes through 360° of phase. The pictures share one camera and one
+legend, fields that do not follow the load (temperature, safety factor, fatigue) stay as solved,
+and the label names the load, amplitude or phase, not a time. A step with recorded frames has no
+cycle: the states between its frames are not known. `{"type": "timed", "samples": 48}` plays the
+recorded frames of an explicit or fluid step at their own times, over 2 to 100 000 clip frames:
+each shows the last frame recorded by then under its own time label, so frames recorded far apart
+repeat and frames closer than a clip frame drop (the export's reply counts both); `hold.each` is
+then 1. Both are new in format 8. `results.export.animation {"render", "path"}` draws it offscreen, picture
 by picture, with the host's GPU pipeline (the CPU rasterizer without one), and writes the pictures
 beside `path` as `<stem>_00000.png`, `<stem>_00001.png`, … (each repeated for its hold); the only
 `format` is `png-sequence`: FieldCraft bundles no video encoder, and the reply's `ffmpeg` is the
-command line that encodes the sequence as `path` (an `.mp4` or `.gif`). At most 1000 renders, each
+command line that encodes the sequence as `path`: H.264 in an `.mp4`, `.mov` or `.mkv`, VP9 in a
+`.webm`, or a `.gif`; another extension becomes `.mp4`. It encodes the number of pictures this export
+wrote (`clip.frames` in the reply), so pictures left beside them by a longer clip stay out of it. At most 1000 renders, each
 starting from a saved view (a view a render uses is not deleted).
 
 `run` keeps each step's preferred run settings (`solve.settings`), a preference outside the
@@ -301,7 +314,7 @@ format.
 | `fieldcraft/5` | FieldCraft with VTU result import | Optional imported frames in `external.bin` and display settings in `external_view`. Format 4 projects open with no imported frames. Step 4 → 5 changes only the tag. Before its first release it also gained three `Load` variants in `model.json` (#981): `hydrostatic_pressure`, `bearing_load` and `remote_load`, each absent in a file without it (so every format 5 file written before them reads as it did). |
 | `fieldcraft/6` | FieldCraft with assembly instances | Optional assembly `instances` metadata on `model.json` (`PartInstance` placements, parent hierarchy, mapped body names, visibility and suppression). Format 5 projects open with empty `instances`. Step 5 → 6 changes only the tag. All new saves use format 6. Older readers report the required format and ask the user to update. |
 | `fieldcraft/7` | FieldCraft with packed results | The results move from `results.bin` into the `results/` entries of a results store, with the aggregate in the manifest's `results/` part (`entries`, `bytes`, `sha256`). Step 6 → 7 changes only the tag. A format 6 file keeps its `results.bin` and reads as it did. A format 7 or later file listing `results.bin`, or a `results/` part in a file of an earlier format, is refused. |
-| `fieldcraft/8` | FieldCraft after 0.11.0 | Two optional fields in `model.json` for stress-life fatigue (#1033): `fatigue` in a material (its S-N data) and `fatigue` in the model (fatigue assessments by step name). A format 7 file has neither. Format 7 was released (0.11.0), so the fields come with a new format: FieldCraft 0.11 refuses a file that may carry them with its "update FieldCraft" message rather than an unknown-field error. Neither is a step input, so saved results stay current. A size control may also carry its own `growth` rate (#1595); one without it uses the mesh's. `mesh.bin` becomes `MCMESH03`, which adds the beams that have their own orientation (#1536): step 7 → 8 inserts a zero count of them into the `MCMESH02` part, and a format 8 file still holding an `MCMESH02` part reads as one without them. An orientation is a step input, as the mesh is. Before its first release it also gained a boundary condition variant in `model.json`, `lumped_port` (#1795), absent in a file without it (so every format 8 file written before it reads as it did). All new saves use format 8. |
+| `fieldcraft/8` | FieldCraft after 0.11.0 | Two optional fields in `model.json` for stress-life fatigue (#1033): `fatigue` in a material (its S-N data) and `fatigue` in the model (fatigue assessments by step name). A format 7 file has neither. Format 7 was released (0.11.0), so the fields come with a new format: FieldCraft 0.11 refuses a file that may carry them with its "update FieldCraft" message rather than an unknown-field error. Neither is a step input, so saved results stay current. A size control may also carry its own `growth` rate (#1595); one without it uses the mesh's. A saved render may carry a `playback` (#1970); one without it plays the recorded frames. `mesh.bin` becomes `MCMESH03`, which adds the beams that have their own orientation (#1536): step 7 → 8 inserts a zero count of them into the `MCMESH02` part, and a format 8 file still holding an `MCMESH02` part reads as one without them. An orientation is a step input, as the mesh is. Before its first release it also gained a boundary condition variant in `model.json`, `lumped_port` (#1795), absent in a file without it (so every format 8 file written before it reads as it did). All new saves use format 8. |
 
 The optional parts of format 3 were added before its first release. Earlier format 3
 projects open with the same content they had when saved.
