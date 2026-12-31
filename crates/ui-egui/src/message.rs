@@ -173,7 +173,8 @@ pub(crate) fn general(v: &Value, units: &DisplaySystem) -> Option<String> {
 }
 
 /// A mesher's reply: "320 hex8 elements, min scaled Jacobian 1.00", with the worst element's measure, named, and,
-/// for the octree mesher, how deep it refined. `None` without an element count and one kind.
+/// for the octree mesher, how deep it refined; a shell mesh of both kinds names each: "3,552 quad4
+/// and 22 tri3 elements". `None` without an element count and one kind.
 fn elements(v: &Value, units: &DisplaySystem) -> Option<String> {
     let n = v.get("elements")?.as_u64()?;
     let bodies: Vec<&Value> = v.get("bodies").and_then(Value::as_array).map(|b| b.iter().collect()).unwrap_or_default();
@@ -199,10 +200,18 @@ fn elements(v: &Value, units: &DisplaySystem) -> Option<String> {
             wall.map(|w| format!(" (thinnest wall {} {})", quantity(crate::describe::sig3(w)), units.symbol(Quantity::Length))).unwrap_or_default();
         format!(", {levels} octree levels{wall}")
     });
-    let n = fieldcraft_engine::thousands(usize::try_from(n).unwrap_or(usize::MAX));
+    let thousands = |n: u64| fieldcraft_engine::thousands(usize::try_from(n).unwrap_or(usize::MAX));
+    let of = |key: &str| v.get(key).and_then(Value::as_u64).filter(|n| *n > 0);
+    let what = match (of("quads"), of("triangles")) {
+        (Some(quads), Some(triangles)) => {
+            let (quad, tri) = if of("order") == Some(2) { ("quad8", "tri6") } else { ("quad4", "tri3") };
+            format!("{} {quad} and {} {tri}", thousands(quads), thousands(triangles))
+        }
+        _ => format!("{} {kind}", thousands(n)),
+    };
     let stopped = if stopped(v, 0) { "; a pass stopped at its cap (mesh again with more passes)" } else { "" };
     let stopped = if stopped.is_empty() && field_stopped(v) { "; a pass of the field method stopped at its cap" } else { stopped };
-    Some(format!("{n} {kind} elements{quality}{}{stopped}", octree.unwrap_or_default()))
+    Some(format!("{what} elements{quality}{}{stopped}", octree.unwrap_or_default()))
 }
 
 /// Line Mesh's reply: the elements, then what was not joined, so a crossing or an end between a
@@ -465,6 +474,12 @@ mod tests {
         assert_eq!(line("mesh.tet.generate", tet), "3,125 tet4 elements, smallest dihedral angle 36.5°");
         let shell = json!({"kind": "tri3", "elements": 994, "min_angle": 31.67, "quality": {"scaled_jacobian": null}});
         assert_eq!(line("mesh.shell", shell), "994 tri3 elements, smallest angle 31.7°");
+        let quads = json!({"kind": "quad4", "elements": 3552, "quads": 3552, "triangles": 0, "min_angle": 45.0});
+        assert_eq!(line("mesh.shell", quads), "3,552 quad4 elements, smallest angle 45.0°");
+        let mixed = json!({"kind": "quad4", "elements": 3574, "quads": 3552, "triangles": 22, "min_angle": 45.0});
+        assert_eq!(line("mesh.shell", mixed), "3,552 quad4 and 22 tri3 elements, smallest angle 45.0°");
+        let second = json!({"kind": "quad4", "order": 2, "elements": 3574, "quads": 3552, "triangles": 22, "min_angle": 45.0});
+        assert_eq!(line("mesh.shell", second), "3,552 quad8 and 22 tri6 elements, smallest angle 45.0°");
         let octree = json!({"elements": 154710, "bodies": [{"kind": "hex8", "quality": {"min_scaled_jacobian": 0.3812}, "grid": {"levels": 4, "thinnest_wall": 2.0}}]});
         assert_eq!(line("mesh.hex.octree", octree), "154,710 hex8 elements, min scaled Jacobian 0.38, 4 octree levels (thinnest wall 2 mm)");
 

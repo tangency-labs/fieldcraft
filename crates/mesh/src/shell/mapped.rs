@@ -558,7 +558,7 @@ impl Work<'_> {
             return Ok(None);
         }
         let on: Vec<usize> = self.tris.iter().enumerate().filter(|(_, t)| t.contains(&a) && t.contains(&b)).map(|(t, _)| t).collect();
-        if on.is_empty() || !on.iter().all(|&t| self.tris.get(t).is_some_and(|tri| self.splits_cleanly(tri, a, b, p))) {
+        if on.is_empty() || !on.iter().all(|&t| self.tris.get(t).is_some_and(|tri| self.splits_cleanly(tri, self.face_of(t as u32), a, b, p))) {
             return Ok(None);
         }
         if self.tris.len() + on.len() > self.max_elements {
