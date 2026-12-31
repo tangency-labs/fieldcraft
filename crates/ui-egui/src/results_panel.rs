@@ -464,12 +464,14 @@ fn markers(app: &ModelApp, plot: &Plot, painter: &egui::Painter, rect: Rect, leg
 }
 
 /// `results.contour`'s parameters that change one end of the legend's range (`key` `min` or
-/// `max`), keeping the field and the other end.
+/// `max`; `value` in the display units), keeping the field and the other end: the view holds that
+/// in SI and the command takes both as shown.
 fn legend_params(plot: &Plot, key: &str, value: Value) -> Value {
-    let field = plot.view.contour.map_or("none", Field::id);
-    let mut range = json!({"min": plot.view.range_min, "max": plot.view.range_max});
+    let field = plot.view.contour;
+    let shown = |end: Option<f64>| end.map(|v| field.map_or(v, |f| f.shown(&plot.result, v, &plot.units)));
+    let mut range = json!({"min": shown(plot.view.range_min), "max": shown(plot.view.range_max)});
     range[key] = value;
-    json!({"step": plot.view.step, "field": field, "range": range})
+    json!({"step": plot.view.step, "field": field.map_or("none", Field::id), "range": range})
 }
 
 /// The probed node: a marker on it, and where its card goes beside it, inside the viewport and
@@ -1818,6 +1820,54 @@ mod tests {
         assert!(offered(json!({"history": "c_l", "wall": "cylinder"})));
         assert!(offered(json!({"probe": 0, "field": "speed"})));
         assert!(!offered(json!({"probe": 1, "field": "speed"})));
+    }
+
+    /// Setting one end of the legend leaves the other where it is, in every unit system and with
+    /// a temperature's offset, however often it is edited; an automatic end stays automatic (#1917).
+    #[test]
+    fn one_legend_limit_changes_without_the_other() {
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        app.run("file.sample", json!({"name": "cantilever"})).unwrap();
+        app.run_script(&json!([
+            {"command": "model.material.edit", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3},
+                "density": 7.85e-9, "thermal": {"conductivity": 2, "specific_heat": 3}}},
+            {"command": "model.boundary_condition.create", "params": {"name": "Cold", "type": "temperature", "target": {"set": "root"}, "value": 0}},
+            {"command": "model.boundary_condition.create", "params": {"name": "Hot", "type": "temperature", "target": {"set": "tip"}, "value": 100}},
+            {"command": "model.step.create", "params": {"name": "Heat", "procedure": {"type": "heat_transfer"}, "boundary_conditions": ["Cold", "Hot"]}},
+        ]))
+        .unwrap();
+        // The panel's edit of one end, and the ends shown after it.
+        fn set(app: &mut ModelApp, key: &str, value: Value) -> [f64; 2] {
+            let params = legend_params(&app.plot().unwrap(), key, value);
+            app.run("results.contour", params).unwrap();
+            let plot = app.plot().unwrap();
+            let bands = &plot.contour.as_ref().unwrap().bands;
+            [bands.min, bands.max]
+        }
+        let close = |got: [f64; 2], expected: [f64; 2]| {
+            let size = expected[1] - expected[0];
+            assert!((0..2).all(|i| (got[i] - expected[i]).abs() < 1e-9 * size), "{got:?}, not {expected:?}");
+        };
+        for (system, temperature, step, field, [low, high], [lower, higher]) in [
+            ("mm-t-s-N-MPa", "°C", "Load", "displacement_z", [-0.3, 0.1], [-0.2, 0.2]),
+            ("m-kg-s-N-Pa", "K", "Load", "displacement_z", [-3e-4, 1e-4], [-2e-4, 2e-4]),
+            ("mm-t-s-N-MPa", "°C", "Heat", "temperature", [10.0, 60.0], [20.0, 80.0]),
+        ] {
+            app.run("model.units", json!({"system": system, "temperature": temperature})).unwrap();
+            app.run(if step == "Heat" { "solve.heat" } else { "solve.static" }, json!({"step": step})).unwrap();
+            app.run("results.contour", json!({"step": step, "field": field, "range": {"min": low, "max": high}})).unwrap();
+            for _ in 0..3 {
+                close(set(&mut app, "min", json!(lower)), [lower, high]);
+                close(set(&mut app, "max", json!(higher)), [lower, higher]);
+                close(set(&mut app, "min", json!(low)), [low, higher]);
+                close(set(&mut app, "max", json!(high)), [low, high]);
+            }
+            // One end following the field: the other stays, and so does the automatic one.
+            assert!((set(&mut app, "max", json!("auto"))[0] - low).abs() < 1e-9 * (high - low));
+            assert!((set(&mut app, "min", json!(lower))[0] - lower).abs() < 1e-9 * (high - low));
+            let view = app.session.results_view.as_ref().unwrap();
+            assert!(view.range_min.is_some() && view.range_max.is_none(), "{view:?}");
+        }
     }
 
     /// #205: nonlinear playback colours each increment by its own stress; a frame without
