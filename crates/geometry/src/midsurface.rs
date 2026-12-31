@@ -76,7 +76,8 @@ pub struct Wall {
 pub struct Uncovered {
     pub face: String,
     /// Why: `not_plane_or_cylinder`, `out_of_range`, `too_thin`, `no_overlap`, `too_steep`,
-    /// `unchecked`, `no_facing_face`, `rim` (of a wall not built) or `wall_not_chosen`.
+    /// `unchecked`, `no_facing_face`, `rim` (of a wall not built), `root_fillet` (a fillet at the root of
+    /// two walls, which their joined surfaces cover) or `wall_not_chosen`.
     pub reason: &'static str,
     /// The distance to the face that looks back at it, when one does.
     pub gap: Option<f64>,
@@ -185,6 +186,7 @@ fn reason(r: &mid::Reason) -> (&'static str, Option<f64>) {
         mid::Reason::Unchecked { .. } => ("unchecked", None),
         mid::Reason::NoFacingFace => ("no_facing_face", None),
         mid::Reason::Rim { .. } => ("rim", None),
+        mid::Reason::RootFillet { .. } => ("root_fillet", None),
     }
 }
 

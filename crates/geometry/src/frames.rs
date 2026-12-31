@@ -557,6 +557,14 @@ fn section_of(
                 None,
             );
         }
+        MemberProfile::Custom { label, .. } => {
+            return (
+                None,
+                format!("a custom profile ({label})"),
+                Some("an imported custom profile needs the section solver's shear areas (#1306)".into()),
+                None,
+            );
+        }
     };
     let p = match spec.resolve(|_, e, k| Document::eval_in(vals, e, k)) {
         Ok(p) => p,
