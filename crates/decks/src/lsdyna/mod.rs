@@ -89,7 +89,7 @@
 //! shear areas differ by direction, beams of plastic or orthotropic materials and Euler–Bernoulli
 //! beam sections (the resultant beam always takes a shear area), body forces per
 //! volume, kinematic couplings of some degrees of freedom only, boundary
-//! conditions on a coupled reference point, gravity on different sets, hybrid formulations other
+//! conditions on a coupled reference point, a second coupling of a distributing one's point, gravity on different sets, hybrid formulations other
 //! than on tet4, reduced integration of quadratic elements, materials without a density, more
 //! than 10 shell integration points.
 
@@ -316,6 +316,20 @@ fn plan<'a>(model: &'a Model, r: &Resolved) -> Result<Plan<'a>> {
 
     // Which sets are written, and what the steps need that LS-DYNA may not express.
     let coupled: BTreeSet<&str> = model.couplings().values().map(|c| c.reference_point.as_str()).collect();
+    // An interpolation's dependent node cannot be a rigid body's node too (a bolt's reference
+    // points are both), so a distributing coupling has its reference point to itself.
+    let mut sharing: BTreeMap<&str, (bool, Vec<&str>)> = BTreeMap::new();
+    for (name, c) in model.couplings() {
+        let (distributing, names) = sharing.entry(c.reference_point.as_str()).or_default();
+        *distributing |= c.kind == CouplingKind::Distributing;
+        names.push(name);
+    }
+    for (point, (_, names)) in sharing.iter().filter(|(_, (distributing, names))| *distributing && names.len() > 1) {
+        refused.insert(format!(
+            "couplings `{}` of reference point `{point}`: LS-DYNA takes no second constraint on the dependent node of an interpolation",
+            names.join("`, `")
+        ));
+    }
     let mut node_sets = BTreeSet::new();
     let mut segment_sets = BTreeSet::new();
     let mut uniform = BTreeMap::new();
