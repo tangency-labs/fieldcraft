@@ -353,8 +353,21 @@ pub const FIND: CommandSpec = CommandSpec {
 /// Most touching part pairs `find` reports.
 pub const MAX_FOUND: usize = fieldcraft_model::contact::MAX_CONTACTS;
 
-/// Most point–face checks `find` makes.
-pub const MAX_CHECKS: usize = 200_000_000;
+/// The fewest point–face checks `find` may make, whatever the model: its budget is never below
+/// this.
+pub const MAX_CHECKS: u64 = 200_000_000;
+
+/// The point–face checks `find`'s budget grows by per point looked from: the faces within the
+/// tolerance of a point are a few dozen in a mesh, so this bounds the work of a tolerance that
+/// reaches across many faces, not the size of the model (#2037).
+pub const CHECKS_PER_POINT: u64 = 1024;
+
+/// The checks `find` may make looking from `points` points: [`CHECKS_PER_POINT`] each, and at
+/// least [`MAX_CHECKS`] (a large assembly's faces are many, each with a few faces near it).
+/// Counted in 64 bits, so the budget is the same on 32-bit targets (wasm).
+pub fn check_budget(points: usize) -> u64 {
+    (points as u64).saturating_mul(CHECKS_PER_POINT).max(MAX_CHECKS)
+}
 
 /// The connected parts of the solid elements: per element label, its part (numbered from 0 in
 /// the order of their lowest element label).
@@ -447,15 +460,25 @@ fn find(s: &mut Session, p: &Value) -> Result<Value> {
     // centroid or a corner is within the tolerance of a face of the other part facing it
     // (normals more than 60° apart from parallel).
     let mut touching: BTreeMap<(usize, usize), [std::collections::BTreeSet<usize>; 2]> = BTreeMap::new();
-    let mut checks = 0usize;
+    let mut checks = 0u64;
+    // Each face the search looks from (one of a part, with a normal) is looked from its corners
+    // and its centroid.
+    let budget = check_budget(
+        face_xyz
+            .iter()
+            .enumerate()
+            .filter(|(c, _)| part(*c).is_some() && normals.get(*c).copied().flatten().is_some())
+            .map(|(_, x)| x.len() + 1)
+            .sum(),
+    );
     for (c, xyz) in face_xyz.iter().enumerate() {
         let (Some(k), Some(normal)) = (part(c), normals.get(c).copied().flatten()) else { continue };
         for point in xyz.iter().copied().chain(std::iter::once(centroid(xyz))) {
             let candidates = grid.candidates(point);
-            checks += candidates.len();
-            if checks > MAX_CHECKS {
+            checks = checks.saturating_add(candidates.len() as u64);
+            if checks > budget {
                 return Err(EngineError::Params(format!(
-                    "the tolerance {tolerance:e} puts too many faces near each other (more than {MAX_CHECKS} checks); lower it"
+                    "the tolerance {tolerance:e} puts too many faces near each other (more than {budget} checks: {CHECKS_PER_POINT} per point looked from, and at least {MAX_CHECKS}); lower it"
                 )));
             }
             for &d in candidates {
@@ -728,5 +751,18 @@ mod tests {
         }
         let empty = s.execute("interaction.contact.find", &json!({"tolerance": 0})).unwrap();
         assert_eq!(empty["touching"].as_array().map(Vec::len), Some(1), "touching faces are at distance 0: {empty}");
+    }
+
+    /// The work budget grows with the faces looked from, so a large assembly is searched, while
+    /// a tolerance reaching across many faces still stops at a bounded cost per point (#2037).
+    #[test]
+    fn the_check_budget_follows_the_faces() {
+        assert_eq!(check_budget(0), MAX_CHECKS);
+        assert_eq!(check_budget(1000), MAX_CHECKS);
+        // 450k faces of a 500-body assembly, looked from 4 points each.
+        assert_eq!(check_budget(1_800_000), 1_800_000 * CHECKS_PER_POINT);
+        // Counted in 64 bits: no target saturates it before its points run out.
+        assert_eq!(check_budget(usize::MAX), (usize::MAX as u64).saturating_mul(CHECKS_PER_POINT));
+        assert!(check_budget(u32::MAX as usize) < u64::MAX);
     }
 }
