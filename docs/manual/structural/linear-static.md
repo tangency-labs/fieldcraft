@@ -270,7 +270,7 @@ The reply (in the display units):
 |---|---|
 | `step`, `dofs`, `equations`, `factor_entries` | the step, its unknowns, the free ones solved for, the factor's entries |
 | `max_displacement` | `{node, value}`: the largest displacement magnitude |
-| `max_von_mises` | `{node, value}`: the largest nodal von Mises stress |
+| `max_von_mises` | `{node, value}`: the largest nodal von Mises stress. At shells also `surface` (`top`, `middle` or `bottom`): every surface is looked at, averaged over the shells at the node, and a warning says when it is not the top one, which contours, nodal probes and exports read |
 | `applied_total`, `reaction_total` | force sums along X, Y, Z (moments excluded); a component below 10⁻⁹ of the sum of the terms' magnitudes is set to 0 |
 | `reference_points` | per coupled reference point: `name`, `label`, `displacement` (3 translations, 3 rotations), `reaction` (forces, moments) |
 | `max_temperature` | coupled steps: `{node, value}` |

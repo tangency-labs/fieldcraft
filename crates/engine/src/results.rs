@@ -1428,6 +1428,58 @@ fn nodal_average<const N: usize>(model: &Model, nodes: &[u32], elements: &[u32],
     sum.into_iter().zip(count).map(|(s, c)| if c == 0 { [f64::NAN; N] } else { s.map(|x| x / f64::from(c)) }).collect()
 }
 
+/// The largest von Mises stress of a static step, its node and, when a shell's stress there is
+/// what gives it, the surface it is on (`top`, `middle` or `bottom`, of the first shell at the
+/// node). The nodal stress ([`StaticResult::von_mises`]) reads a shell at its top surface only,
+/// so the peak of a shell bent the other way is not in it. Here each surface is averaged over
+/// the shells at a node, a shell whose normal opposes the first one's with its top and bottom
+/// exchanged (its top continues the other's bottom). Another surface counts when it exceeds the
+/// nodal peak by more than round-off. With consistent normals the average of the tops is the
+/// nodal stress.
+pub(crate) fn static_peak(model: &Model, r: &StaticResult) -> Option<(u32, f64, Option<&'static str>)> {
+    /// Relative: pure bending carries the same stress on both sides, to round-off.
+    const ROUND_OFF: f64 = 1e-9; // unit-factors: relative to the largest stress
+    const SURFACES: [&str; 3] = ["top", "middle", "bottom"];
+    #[derive(Default)]
+    struct Shells {
+        normal: [f64; 3],
+        sum: [[f64; 6]; 3],
+        count: u32,
+    }
+    let mut at: std::collections::BTreeMap<u32, Shells> = std::collections::BTreeMap::new();
+    for shell in &r.shells {
+        let Some(e) = model.element(shell.label) else { continue };
+        let s = &shell.stress;
+        let normal = s.axes[2];
+        for (n, ((top, middle), bottom)) in e.nodes.iter().zip(s.top.iter().zip(&s.middle).zip(&s.bottom)) {
+            let node = at.entry(*n).or_default();
+            if node.count == 0 {
+                node.normal = normal;
+            }
+            let opposed = node.normal.iter().zip(&normal).map(|(a, b)| a * b).sum::<f64>() < 0.0;
+            let surfaces = if opposed { [bottom, middle, top] } else { [top, middle, bottom] };
+            for (sum, stress) in node.sum.iter_mut().zip(surfaces) {
+                sum.iter_mut().zip(stress).for_each(|(a, b)| *a += b);
+            }
+            node.count += 1;
+        }
+    }
+    let nodal = range(&r.nodes, &r.von_mises).map(|(_, (n, v))| (n, v));
+    let (mut peak, threshold) = match nodal {
+        Some((n, v)) => (Some((n, v, at.contains_key(&n).then_some(SURFACES[0]))), v * (1.0 + ROUND_OFF)),
+        None => (None, f64::NEG_INFINITY),
+    };
+    for (n, shells) in &at {
+        for (name, sum) in SURFACES.iter().zip(&shells.sum) {
+            let v = fieldcraft_fem::von_mises(&sum.map(|x| x / f64::from(shells.count)));
+            if v.is_finite() && v > threshold && peak.is_none_or(|(_, best, _)| v > best) {
+                peak = Some((*n, v, Some(*name)));
+            }
+        }
+    }
+    peak
+}
+
 /// The smallest and largest finite value, with the nodes they are at (`labels` in the same
 /// order as `values`).
 pub fn range(labels: &[u32], values: &[f64]) -> Option<((u32, f64), (u32, f64))> {
