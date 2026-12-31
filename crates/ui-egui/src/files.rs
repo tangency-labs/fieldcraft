@@ -2251,6 +2251,19 @@ fn fluid_summary(app: &ModelApp) -> Option<String> {
     })
 }
 
+/// The loading overlay's contents while the fraction is known: the job's whole line, then the
+/// meter and Cancel under it; whether Cancel was clicked. The overlay is as wide as what is in it,
+/// so on one row with the meter the line had no room and was cut to its first letters.
+fn job_progress(ui: &mut egui::Ui, line: &str, fraction: f32) -> bool {
+    let k = solidcraft_theme::Tokens::get();
+    let natural = ui.painter().layout_no_wrap(line.to_owned(), egui::FontId::proportional(k.font_label), k.form_ink).size().x.ceil();
+    // A line longer than the window is cut at the window's edge (its tooltip has the rest).
+    let room = (ui.ctx().content_rect().width() - 4.0 * k.space_16).max(0.0);
+    ui.set_width(natural.max(k.space_24 * 10.0).min(room));
+    kit::text(ui, line, kit::Text::Inline);
+    crate::monitor::meter_and_cancel(ui, "fc_loading", fraction)
+}
+
 /// The prompts (unsaved changes, recover), the loading overlay and the drop hint.
 pub fn show(app: &mut ModelApp, ctx: &egui::Context) {
     let t = crate::theme::Tokens::get(app.ui.dark);
@@ -2302,7 +2315,7 @@ pub fn show(app: &mut ModelApp, ctx: &egui::Context) {
                 let frame =
                     host.frame(ctx, k.panel, kit::frame::Side::Left).inner_margin(egui::Margin::symmetric(k.space_16 as i8, k.space_12 as i8));
                 host.show_frame(ui, frame, ctx.content_rect(), |ui| match fraction.filter(|_| loading) {
-                    Some(f) => cancel = kit::progress_action(ui, "fc_loading", &text, "", f as f32, "Cancel").clicked(),
+                    Some(f) => cancel = job_progress(ui, &text, f as f32),
                     None => {
                         ui.horizontal(|ui| {
                             if loading {
@@ -3962,6 +3975,47 @@ pub(crate) mod tests {
         let mut empty = ModelApp::new(Session::default());
         empty.solve_all();
         assert!(empty.busy().is_none() && empty.status.as_ref().is_some_and(|s| s.error));
+    }
+
+    /// The overlay of a job whose fraction is known shows its whole line (step, load factor and
+    /// time), not only its first letters beside the meter.
+    #[test]
+    fn a_solve_with_a_known_fraction_shows_its_whole_line() {
+        use fieldcraft_model::progress;
+        let mut app = ModelApp::new(Session::default());
+        app.open_sample("cantilever");
+        // Where a nonlinear solve is, whatever the job behind the overlay does.
+        let at = Progress::new();
+        let job = app.loading.as_mut().unwrap();
+        job.title = "Solving".into();
+        job.progress = at.clone();
+        let ctx = egui::Context::default();
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0)));
+        let mut lines = Vec::new();
+        for frame in 0..8 {
+            // The solve starts without a fraction: the overlay is then as wide as that shorter
+            // line, and keeps its size into the first frame with the meter.
+            if frame == 4 {
+                progress::scoped(Some(at.clone()), || {
+                    progress::stage("Load factor", Some(1.0), "");
+                    progress::count(0.05);
+                });
+            }
+            let input = egui::RawInput { time: Some(f64::from(frame)), screen_rect, ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| show(&mut app, ui.ctx()));
+            output.textures_delta.clear();
+            lines = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text().starts_with("Solving") => Some((t.galley.text().to_owned(), t.galley.elided)),
+                    _ => None,
+                })
+                .collect();
+        }
+        let [(line, cut)] = lines.as_slice() else { panic!("one line: {lines:?}") };
+        assert!(line.contains("Load factor 0.05") && !cut, "{line:?} is cut: {cut}");
+        assert!(solidcraft_ui_registry::rect_of("dialog:progress:fc_loading").is_some_and(|r| r.width() > 48.0), "the meter is drawn");
     }
 
     /// A cancelled or refused solve leaves the window in the workspace it was in, and a job

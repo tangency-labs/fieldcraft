@@ -320,6 +320,11 @@ pub fn header(ui: &mut egui::Ui, live: &Live, units: &DisplaySystem) -> bool {
     let (name, status) = header_text(live, units);
     let fraction = if live.end_time > 0.0 { (live.time / live.end_time).clamp(0.0, 1.0) } else { 0.0 };
     kit::status_line(ui, &format!("{name} · {status}"), kit::StatusTone::Dim);
+    meter_and_cancel(ui, "fc_monitor", fraction as f32)
+}
+
+/// A progress meter with Cancel at its end, across the width of `ui`; whether Cancel was clicked.
+pub fn meter_and_cancel(ui: &mut egui::Ui, key: &str, fraction: f32) -> bool {
     ui.horizontal(|ui| {
         // Cancel keeps its whole label; the meter takes what is left.
         let k = solidcraft_theme::Tokens::get();
@@ -327,7 +332,7 @@ pub fn header(ui: &mut egui::Ui, live: &Live, units: &DisplaySystem) -> bool {
             + 2.0 * ui.spacing().button_padding.x;
         let meter = (ui.available_width() - cancel_width - ui.spacing().item_spacing.x).max(0.0);
         ui.allocate_ui_with_layout(vec2(meter, k.control_height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            kit::progress(ui, "fc_monitor", fraction as f32)
+            kit::progress(ui, key, fraction)
         });
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
         kit::button(ui, "Cancel", kit::Button::Normal).clicked()
