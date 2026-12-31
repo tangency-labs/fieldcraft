@@ -48,6 +48,26 @@ fn name(s: &StageState) -> &'static str {
     if s.stage == Stage::BoundaryConditions { "Supports" } else { s.label }
 }
 
+/// What the dock says is next: the first shown stage still to do, also when it cannot run yet
+/// (a Solve the model check stops: then it says so and where to look), "All stages done" only
+/// when none is left.
+/// The stage the dock shows as next: the first shown one still to do, blocked or not. When the
+/// next one is a stage the dock hides (Sets, made on the way to a section), the first shown one
+/// still to do after it.
+pub(crate) fn next_stage(all: &[StageState]) -> Option<&StageState> {
+    let hidden_next = all.iter().any(|s| s.status == Status::Next && HIDDEN.contains(&s.stage));
+    shown(all).find(|s| matches!(s.status, Status::Next | Status::Blocked) || (hidden_next && s.status == Status::Todo))
+}
+
+fn next_line(all: &[StageState]) -> String {
+    match next_stage(all) {
+        Some(s) if s.status == Status::Blocked && s.stage == Stage::Solve => format!("Next: {}, not ready yet (see Checks)", name(s)),
+        Some(s) if s.status == Status::Blocked => format!("Next: {}, not ready yet", name(s)),
+        Some(s) => format!("Next: {}", name(s)),
+        None => "All stages done".to_string(),
+    }
+}
+
 /// A lane's heading at `x` on the line `y` (12 pt semibold); returns its right edge.
 pub(crate) fn heading(p: &egui::Painter, x: f32, y: f32, text: &str, t: &Tokens) -> f32 {
     let k = solidcraft_theme::Tokens::get();
@@ -134,7 +154,7 @@ fn stages_lane(app: &mut ModelApp, ui: &mut egui::Ui, lane: Rect, pill: bool) ->
         }
         x = at.right() + k.space_6;
     }
-    let next = shown(&all).find(|s| s.status == Status::Next).map_or_else(|| "All stages done".to_string(), |s| format!("Next: {}", name(s)));
+    let next = next_line(&all);
     lp.text(pos2(x - k.space_6 + k.space_10, y), Align2::LEFT_CENTER, next, kit::type_face::semibold(k.font_body), t.accent_ink);
     if let Some(command) = start
         && let Err(e) = app.start(command)
@@ -300,6 +320,34 @@ mod tests {
 
     fn region(app: &ModelApp, key: &str) -> Rect {
         app.layout.get(key).copied().unwrap_or_else(|| panic!("`{key}` is drawn"))
+    }
+
+    /// A Solve the model check stops is still next, said to be not ready, never "All stages done".
+    #[test]
+    fn a_blocked_stage_is_next_not_all_done() {
+        use fieldcraft_engine::progress::StageState;
+        let stage =
+            |stage: Stage, status: Status| StageState { stage, label: stage.label(), status, command: "x", place: String::new(), detail: None };
+        let all = [
+            stage(Stage::Mesh, Status::Done),
+            stage(Stage::Step, Status::Done),
+            stage(Stage::Solve, Status::Blocked),
+            stage(Stage::Results, Status::Todo),
+        ];
+        assert_eq!(super::next_line(&all), "Next: Solve, not ready yet (see Checks)");
+        let all = [stage(Stage::Step, Status::Done), stage(Stage::Solve, Status::Next), stage(Stage::Results, Status::Todo)];
+        assert_eq!(super::next_line(&all), "Next: Solve");
+        let all = [stage(Stage::Solve, Status::Done), stage(Stage::Results, Status::Done)];
+        assert_eq!(super::next_line(&all), "All stages done");
+        // A hidden stage next (Sets): the first shown one after it, and the card offers the same.
+        let all = [
+            stage(Stage::Material, Status::Done),
+            stage(Stage::Sets, Status::Next),
+            stage(Stage::Section, Status::Todo),
+            stage(Stage::Solve, Status::Todo),
+        ];
+        assert_eq!(super::next_line(&all), "Next: Section");
+        assert_eq!(super::next_stage(&all).map(|s| s.stage), Some(Stage::Section));
     }
 
     /// A fresh app draws the dock one lane high with History folded into a pill; the pill opens

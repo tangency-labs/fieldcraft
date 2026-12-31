@@ -108,6 +108,9 @@ impl Next {
     }
 }
 
+/// The model check, the next step when the next stage cannot run yet.
+const CHECK: &str = "model.check";
+
 /// The latest command's next action ([`Follow`]).
 fn next(app: &mut ModelApp) -> Option<Next> {
     let follow = app.feed.newest().next()?.follow;
@@ -122,7 +125,18 @@ fn next(app: &mut ModelApp) -> Option<Next> {
             if outdated && app.session.last_mesher().is_some() {
                 return Some(Next::Remesh);
             }
-            stages.iter().find(|s| s.status == Status::Next).map(|s| Next::Start { command: s.command, label: s.label })
+            // A stage that cannot run yet (a Solve the model check stops) leads to the check, which
+            // says what to fix, rather than to nothing.
+            // The stage the Stages bar shows as next (a hidden one, Sets, is not), so the card and
+            // the bar agree.
+            match crate::dock::next_stage(&stages) {
+                Some(s) if s.status != Status::Blocked => Some(Next::Start { command: s.command, label: s.label }),
+                Some(s) if s.stage == Stage::Solve => Some(Next::Start { command: CHECK, label: crate::command_label(CHECK) }),
+                // Another stage shown blocked (a Section with no set yet): the hidden stage that can
+                // run now (Sets) is what unblocks it.
+                Some(_) => stages.iter().find(|s| s.status == Status::Next).map(|s| Next::Start { command: s.command, label: s.label }),
+                None => None,
+            }
         }
     }
 }
@@ -495,6 +509,21 @@ mod tests {
                 _ => assert!(texts_seen.iter().any(|t| t == "Mesh") && texts_seen.iter().any(|t| t == "done"), "{texts_seen:?}"),
             }
         }
+    }
+
+    /// Elements and a material but no set: the Section the bar shows is blocked, and the card offers
+    /// the set it needs.
+    #[test]
+    fn a_section_waiting_for_a_set_offers_the_set() {
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        for (label, xyz) in [(1, [0, 0, 0]), (2, [1, 0, 0]), (3, [0, 1, 0]), (4, [0, 0, 1])] {
+            app.run("mesh.node.add", json!({"label": label, "xyz": xyz})).unwrap();
+        }
+        app.run("mesh.element.add", json!({"label": 1, "kind": "tet4", "nodes": [1, 2, 3, 4]})).unwrap();
+        app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}})).unwrap();
+        let stages = app.setup_stages();
+        assert!(crate::dock::next_stage(&stages).is_some_and(|s| s.status == Status::Blocked), "{stages:?}");
+        assert!(matches!(next(&mut app), Some(Next::Start { command: "model.set.create", .. })), "{:?}", next(&mut app));
     }
 
     /// Next follows what happened: Remesh after a size change with a mesh present, which runs the
