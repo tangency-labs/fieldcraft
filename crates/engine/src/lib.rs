@@ -48,6 +48,7 @@ pub mod schema;
 mod solver_diagnostic;
 pub mod units;
 pub mod usage;
+pub mod vectors;
 pub mod view;
 
 use std::collections::BTreeMap;
