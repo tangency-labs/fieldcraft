@@ -606,8 +606,8 @@ pub static CATALOGUE: &[Capability] = &[
         "Improve",
         "Drag nodes of the mesh, the nodes round them following by a falloff or harmonically, on the geometry; the original drawn as a ghost and the elements coloured by how their quality changes",
     ).short("Move"),
-    soon("mesh.smooth", "Smooth", Mesh, "Improve", "M6", "Smooth node positions, keeping every element valid"),
-    soon("mesh.untangle", "Untangle", Mesh, "Improve", "M6", "Repair inverted elements"),
+    ready("mesh.smooth", "Smooth", Mesh, "Improve", "Smooth the whole mesh or some bodies, keeping every element valid"),
+    ready("mesh.untangle", "Untangle", Mesh, "Improve", "Repair inverted solid elements by moving the nodes round them"),
     soon("mesh.layers", "Layers", Mesh, "Improve", "M6", "Boundary padding and layers through thin walls"),
     ready_more("mesh.node.add", "Node", Mesh, "Edit", "Add a node", &["mesh.node.remove"]).short("Add Node"),
     ready_more(
