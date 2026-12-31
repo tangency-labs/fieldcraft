@@ -62,9 +62,25 @@ pub struct Set {
     /// contributes its face on that side. The faces of solid elements are not affected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side: Option<ShellSide>,
+    /// Why a face it names may be another than the one it was picked for: the design was opened again
+    /// changed, and gives the name to another face ([`Model::mark_sets_in_doubt`]). Defining the set again
+    /// clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doubt: Option<String>,
 }
 
 impl Set {
+    /// The set as a solve reads it: without its [`Set::doubt`], so looking at the face and keeping it
+    /// leaves results current.
+    pub(crate) fn undoubted(&self) -> std::borrow::Cow<'_, Set> {
+        if self.doubt.is_none() { std::borrow::Cow::Borrowed(self) } else { std::borrow::Cow::Owned(Set { doubt: None, ..self.clone() }) }
+    }
+
+    /// What the check says of a set in doubt.
+    pub fn doubt_message(&self) -> Option<String> {
+        self.doubt.as_ref().map(|why| format!("{why}: look where it is now, and define it again, with the same face or the right one"))
+    }
+
     /// A set of geometry entities.
     pub fn of_geometry(geometry: Vec<GeometryRef>) -> Set {
         Set { geometry, ..Set::default() }
@@ -159,6 +175,14 @@ impl Model {
         }
     }
 
+    /// Mark the sets that name face `face` for `why` it may be another face now: the check warns of them
+    /// until they are defined again.
+    pub fn mark_sets_in_doubt(&mut self, face: &GeometryRef, why: &str) {
+        for s in self.sets.values_mut().filter(|s| s.geometry.iter().any(|g| g.entity.kind() == face.entity.kind() && g.selects(face))) {
+            s.doubt = Some(why.to_string());
+        }
+    }
+
     pub fn remove_set(&mut self, name: &str) -> Result<()> {
         not_in_use("set", name, self.set_users(name))?;
         remove_existing(&mut self.sets, "set", name).map(|_| ())
@@ -191,7 +215,7 @@ impl Model {
 
     /// Whether solving `step` reads set `set`: a definition acting in every step refers to it,
     /// or one of the step's own boundary conditions and loads, or its procedure.
-    pub(crate) fn step_uses_set(&self, step: &crate::Step, set: &str) -> bool {
+    pub fn step_uses_set(&self, step: &crate::Step, set: &str) -> bool {
         !self.set_model_users(set).is_empty()
             || step.boundary_conditions.iter().any(|n| self.boundary_conditions.get(n).is_some_and(|b| b.target().set() == Some(set)))
             || step.loads.iter().any(|n| self.loads.get(n).is_some_and(|l| l.set() == Some(set)))

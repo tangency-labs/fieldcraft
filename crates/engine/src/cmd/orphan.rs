@@ -61,6 +61,7 @@ pub(super) fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let replaced = json!({"nodes": s.model.nodes().len(), "elements": s.model.elements().len()});
     let results: Vec<String> = s.solved_steps().map(str::to_string).collect();
     let mut model = s.model.without_mesh();
+    model.forget_old_meshes();
     for (&label, node) in imported.model.nodes() {
         model.set_node(label, node.xyz)?;
     }

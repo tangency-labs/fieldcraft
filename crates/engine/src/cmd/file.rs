@@ -392,9 +392,11 @@ impl Session {
                 copy(stored),
                 &mut warnings,
             );
+            let changed = source.sha256() != stored.sha256();
             design = opened.and_then(|(d, notes)| {
                 import_notes = notes;
-                match super::datum::partitioned(&d, &framed).and_then(|cut| super::names::reconcile(&mut model, Some(&mut framed), &d, cut)) {
+                match super::datum::partitioned(&d, &framed).and_then(|cut| super::names::reconcile(&mut model, Some(&mut framed), &d, cut, changed))
+                {
                     Ok((cut, report)) => {
                         names = report;
                         Some(Arc::new(cut))
@@ -412,6 +414,11 @@ impl Session {
                     warnings.push(format!("the design's instances could not be synced ({e})"));
                 }
                 names.instances_changed = stored != model.instances();
+                if changed {
+                    names.marked |= super::replace::mark_old(&mut model, d, None, |b| {
+                        d.body(b).is_some() || super::replace::meshed_from_design(&file.journal, b)
+                    });
+                }
                 warnings.extend(
                     d.errors
                         .iter()
@@ -420,7 +427,9 @@ impl Session {
                 );
             }
             warnings.extend(names.warnings());
-            sources.design = Some(source.without_embedded());
+            // A changed design that could not be applied is still to be compared with the one meshed.
+            let kept = if changed && design.is_none() { stored.with_path(source.path()).unwrap_or(source) } else { source };
+            sources.design = Some(kept.without_embedded());
         }
         let mut surfaces = Vec::new();
         for stored in &file.geometry.meshes {

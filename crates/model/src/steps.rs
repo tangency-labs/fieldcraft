@@ -2002,7 +2002,8 @@ pub struct StepInputs<'a> {
     nodes: &'a BTreeMap<u32, crate::Node>,
     elements: &'a BTreeMap<u32, crate::Element>,
     classification: &'a crate::Classification,
-    sets: BTreeMap<&'a str, &'a crate::Set>,
+    /// Without their `doubt`, which only the check reads.
+    sets: BTreeMap<&'a str, std::borrow::Cow<'a, crate::Set>>,
     /// Without their fatigue data, which no solver reads: adding or changing it keeps results
     /// current (a material without it serializes as before, so older results' hashes hold).
     materials: std::borrow::Cow<'a, BTreeMap<String, crate::Material>>,
@@ -2050,7 +2051,7 @@ pub struct StepInputs<'a> {
 /// What one step reads that is its own: the sets, boundary conditions and loads it uses.
 #[derive(Debug, Serialize)]
 struct StepOwn<'a> {
-    sets: BTreeMap<&'a str, &'a crate::Set>,
+    sets: BTreeMap<&'a str, std::borrow::Cow<'a, crate::Set>>,
     boundary_conditions: BTreeMap<&'a str, &'a crate::BoundaryCondition>,
     loads: BTreeMap<&'a str, &'a crate::Load>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -2145,7 +2146,7 @@ impl Model {
             .filter(|(n, _)| step.loads.contains(*n))
             .any(|(_, l)| matches!(l, crate::Load::HydrostaticPressure { gravity, up, .. } if gravity.is_none() || up.is_none()));
         StepOwn {
-            sets: self.sets.iter().filter(|(n, _)| self.step_uses_set(step, n)).map(|(n, s)| (n.as_str(), s)).collect(),
+            sets: self.sets.iter().filter(|(n, _)| self.step_uses_set(step, n)).map(|(n, s)| (n.as_str(), s.undoubted())).collect(),
             boundary_conditions: self
                 .boundary_conditions
                 .iter()

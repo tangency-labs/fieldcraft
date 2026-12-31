@@ -843,6 +843,7 @@ impl Model {
             load_amplitudes: _,
             boundary_condition_amplitudes: _,
             made_sections: _,
+            old_meshes: _,
             initial_fields,
             fluid_domains,
             steps,

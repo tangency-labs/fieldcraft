@@ -436,8 +436,9 @@ impl Def {
         if self == Def::Set
             && let Some(o) = params.as_object_mut()
         {
-            // The mark a remesh leaves, not a parameter: defining the set again clears it.
+            // The marks a remesh and a changed design leave, not parameters: defining the set again clears it.
             o.remove("stale");
+            o.remove("doubt");
         }
         // The model is in SI, the form in the display units: an edit that changes nothing must
         // give back the same values.

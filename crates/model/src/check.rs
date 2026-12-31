@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::connector::axis_zero;
 use crate::loads::Distribution;
-use crate::{BoundaryCondition, Elastic, ElementKind, Error, Extent, Load, Model, Procedure, Result, SectionKind, Target};
+use crate::{BoundaryCondition, Elastic, ElementKind, Error, Extent, Load, Model, OldMesh, Procedure, Result, SectionKind, Target};
 
 /// Phrase starting the warning and refusal for contact in a linear static step, matched by UI
 /// quick-fixes to offer switching the step to nonlinear static.
@@ -360,6 +360,25 @@ impl Model {
         if self.elements.is_empty() && !fluid_only && self.masses.is_empty() && self.springs.is_empty() && self.connectors.is_empty() {
             d.error("model", "the mesh has no elements");
         }
+        // Meshes of an earlier design: they are solved, and nothing else shows it.
+        let old_meshes = self.old_meshes();
+        for (why, text) in [
+            (OldMesh::Changed, "is of an earlier design, so what is solved has the old shape: mesh it again"),
+            (
+                OldMesh::FileChanged,
+                "was made before the design's file changed, and whether the body did too is not known: mesh it again, or what is solved may have an old shape",
+            ),
+            (OldMesh::Gone, "is of a body the open design no longer has, and is solved with the rest: remove it"),
+        ] {
+            let bodies: Vec<&str> = old_meshes.iter().filter(|(_, w)| **w == why).map(|(b, _)| *b).collect();
+            if !bodies.is_empty() {
+                let list = |quote: char| bodies.iter().take(5).map(|b| format!("{quote}{b}{quote}")).collect::<Vec<_>>().join(", ");
+                let listed = list('`');
+                let more = if bodies.len() > 5 { format!(" and {} more", bodies.len() - 5) } else { String::new() };
+                let how = if why == OldMesh::Gone { format!(" (mesh.clear with \"bodies\": [{}])", list('"')) } else { String::new() };
+                d.warning("mesh", format!("the mesh of {listed}{more} {text}{how}"));
+            }
+        }
         // Sets.
         for (name, set) in &self.sets {
             // Labels of a mesh a remesh replaced name other elements now, or none (#1599).
@@ -384,6 +403,9 @@ impl Model {
                 } else {
                     d.error(format!("set `{name}`"), message);
                 }
+            }
+            if let Some(message) = set.doubt_message() {
+                d.warning(format!("set `{name}`"), message);
             }
             let (r, missing) = self.resolve_definition(set);
             for m in missing {

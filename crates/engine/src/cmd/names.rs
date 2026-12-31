@@ -322,6 +322,11 @@ struct Located {
 }
 
 impl Located {
+    /// Whether the whole body lies in the plane Z = 0.
+    fn at_zero(&self) -> bool {
+        self.triangles.iter().flat_map(|(t, _)| t).all(|p| p[2].abs() <= self.tolerance)
+    }
+
     fn new(shape: &Shape) -> Option<Located> {
         let size = shape.size().ok().filter(|s| s.is_finite() && *s > 0.0)?;
         let tolerance = (size * fieldcraft_geometry::EDGE_TOLERANCE).max(1e-4);
@@ -405,8 +410,12 @@ fn facet_area(f: &[[f64; 3]]) -> f64 {
     }
 }
 
-/// The mesh's boundary facets per face tag (their corners), in one pass over the elements.
-fn facets_by_tag(model: &Model) -> BTreeMap<u32, Vec<Vec<[f64; 3]>>> {
+/// Facets by face tag: their corners.
+type Facets = BTreeMap<u32, Vec<Vec<[f64; 3]>>>;
+
+/// The mesh's boundary facets per face tag, in one pass over the elements: the faces of solids, and apart
+/// from them the shells that mesh a face. With them the bodies whose shells all lie at Z = 0.
+fn facets_by_tag(model: &Model) -> (Facets, Facets, BTreeSet<&str>) {
     let faces: BTreeSet<u32> = model
         .classification()
         .entities()
@@ -415,22 +424,38 @@ fn facets_by_tag(model: &Model) -> BTreeMap<u32, Vec<Vec<[f64; 3]>>> {
         .filter(|(_, e)| matches!(e.entity, Entity::Face(_)))
         .filter_map(|(i, _)| u32::try_from(i).ok())
         .collect();
-    let mut out: BTreeMap<u32, Vec<Vec<[f64; 3]>>> = BTreeMap::new();
-    for (&element, tags) in model.classification().elements() {
-        for (&face, &t) in &tags.faces {
-            if !faces.contains(&t) {
-                continue;
-            }
-            let nodes = model.face_nodes(ElementFace { element, face }).unwrap_or_default();
+    let c = model.classification();
+    let shell = |element: u32, region: Option<u32>| {
+        let t = region.filter(|t| faces.contains(t))?;
+        let e = model.element(element).filter(|e| e.kind.dimension() == 2)?;
+        Some((t, e.nodes.clone()))
+    };
+    let body = |t: u32| c.entity(t).map(|e| e.body.as_str());
+    let off_plane = |nodes: &[u32]| nodes.iter().any(|&n| model.node(n).is_some_and(|n| n.xyz[2] != 0.0));
+    let (mut flat, mut placed) = (BTreeSet::new(), BTreeSet::new());
+    for (t, nodes) in c.elements().iter().filter_map(|(&e, tags)| shell(e, tags.region)) {
+        if let Some(b) = body(t) {
+            if off_plane(&nodes) { &mut placed } else { &mut flat }.insert(b);
+        }
+    }
+    flat.retain(|b| !placed.contains(b));
+    let (mut solids, mut shells) = (Facets::new(), Facets::new());
+    for (&element, tags) in c.elements() {
+        let solid = tags
+            .faces
+            .iter()
+            .filter(|(_, t)| faces.contains(*t))
+            .map(|(&face, &t)| (t, model.face_nodes(ElementFace { element, face }).unwrap_or_default(), true));
+        for (t, nodes, solid) in solid.chain(shell(element, tags.region).map(|(t, nodes)| (t, nodes, false))) {
             // The corners: the first three of a triangle (tri3, tri6), four of a quadrilateral.
             let corners = if matches!(nodes.len(), 3 | 6) { 3 } else { 4 };
             let pts: Vec<[f64; 3]> = nodes.iter().take(corners).filter_map(|&n| model.node(n).map(|n| n.xyz)).filter(|p| finite(*p)).collect();
             if pts.len() == corners {
-                out.entry(t).or_default().push(pts);
+                if solid { &mut solids } else { &mut shells }.entry(t).or_default().push(pts);
             }
         }
     }
-    out
+    (solids, shells, flat)
 }
 
 /// A face tag of the mesh that lies on another face of the design than the one its name
@@ -440,6 +465,11 @@ pub(crate) struct Mismatch {
     pub(crate) reference: GeometryRef,
     /// The faces of the design its mesh lies on.
     pub(crate) lies_on: Vec<String>,
+    /// Whether at least half of the mesh lies on them: the face is still where it was, under another name.
+    /// Else it moved, and only the mesh's border touches them. Half, as for the mismatch itself: the
+    /// name is judged by where most of the mesh is, and which half decides matters only for a face that
+    /// both moved and gave its name away.
+    pub(crate) in_place: bool,
 }
 
 impl Mismatch {
@@ -456,13 +486,15 @@ impl Mismatch {
 struct Footprints {
     /// Tag → (design face → facets landing there).
     by_tag: BTreeMap<u32, BTreeMap<u32, usize>>,
+    /// Tag → facets looked at.
+    looked: BTreeMap<u32, usize>,
 }
 
 impl Footprints {
     /// `every`: sample every facet (a body with a stale face), else at most [`CHECKED_FACETS`]
     /// per tag, evenly spread.
     fn of(tags: &[u32], facets: &BTreeMap<u32, Vec<Vec<[f64; 3]>>>, at: &Located, every: bool) -> Footprints {
-        let mut by_tag = BTreeMap::new();
+        let (mut by_tag, mut looked) = (BTreeMap::new(), BTreeMap::new());
         for &t in tags {
             let list = facets.get(&t).map(Vec::as_slice).unwrap_or_default();
             let step = if every { 1 } else { list.len().div_ceil(CHECKED_FACETS).max(1) };
@@ -476,8 +508,9 @@ impl Footprints {
                 }
             }
             by_tag.insert(t, landed);
+            looked.insert(t, list.iter().step_by(step).count());
         }
-        Footprints { by_tag }
+        Footprints { by_tag, looked }
     }
 
     /// The other tags whose mesh lies on design face `g`.
@@ -513,7 +546,7 @@ pub(crate) fn rename_stale(model: &mut Model, framed: Option<&Model>, design: &D
     }
     let entities: Vec<GeometryRef> = model.classification().entities().to_vec();
     let tag_of = |r: &GeometryRef| entities.iter().position(|e| e == r).and_then(|i| u32::try_from(i).ok());
-    let facets = facets_by_tag(framed.unwrap_or(model));
+    let (facets, shells, flat) = facets_by_tag(framed.unwrap_or(model));
     // Per body with face tags: where each face tag's mesh lies.
     let mut found: Vec<(GeometryRef, GeometryRef)> = Vec::new();
     let mut mismatched = Vec::new();
@@ -532,9 +565,15 @@ pub(crate) fn rename_stale(model: &mut Model, framed: Option<&Model>, design: &D
             continue;
         };
         let prints = Footprints::of(&tags, &facets, &at, !stale_here.is_empty());
+        // Shells tell whether their face still has its name; no name is moved by them. A planar mesh lies
+        // at Z = 0 wherever its face is, so where it lies says nothing, unless the body itself is a
+        // sheet there.
+        let on_shells: Vec<u32> = tags.iter().copied().filter(|t| shells.contains_key(t) && !facets.contains_key(t)).collect();
+        let shell_prints = (!flat.contains(body) || at.at_zero()).then(|| Footprints::of(&on_shells, &shells, &at, false));
         // Tags that still resolve: their mesh should lie on the face of that name.
         for &t in &tags {
             let Some(r) = entities.get(t as usize) else { continue };
+            let prints = shell_prints.as_ref().filter(|p| p.by_tag.contains_key(&t)).unwrap_or(&prints);
             let Some(landed) = prints.by_tag.get(&t) else { continue };
             if stale.contains(r) || landed.is_empty() {
                 continue;
@@ -542,7 +581,12 @@ pub(crate) fn rename_stale(model: &mut Model, framed: Option<&Model>, design: &D
             let total: usize = landed.values().sum();
             let own: usize = landed.iter().filter(|(g, _)| selects(r, &at.name(**g))).map(|(_, n)| *n).sum();
             if 2 * own < total {
-                mismatched.push(Mismatch { reference: r.clone(), lies_on: landed.keys().map(|g| at.name(*g)).collect() });
+                let looked = prints.looked.get(&t).copied().unwrap_or(0);
+                mismatched.push(Mismatch {
+                    reference: r.clone(),
+                    lies_on: landed.keys().map(|g| at.name(*g)).collect(),
+                    in_place: 2 * (total - own) >= looked,
+                });
             }
         }
         for r in stale_here {
@@ -692,6 +736,8 @@ pub(crate) struct Report {
     pub(crate) mismatched: Vec<Mismatch>,
     /// Opening the design replaced the instances the file stored.
     pub(crate) instances_changed: bool,
+    /// Sets were marked in doubt or meshes as old, which the model keeps.
+    pub(crate) marked: bool,
 }
 
 impl Report {
@@ -724,7 +770,7 @@ impl Report {
     }
 
     pub(crate) fn changed_model(&self) -> bool {
-        !self.renamed.is_empty() || self.instances_changed
+        !self.renamed.is_empty() || self.instances_changed || self.marked
     }
 }
 
@@ -735,8 +781,14 @@ impl Report {
 /// `model` is the stored model (SI) and `framed` the same in millimetres, as the geometry is: the
 /// mesh is located and the design cut by `framed`, the names move in `model`, and `framed` is
 /// made from it again after a rename. `None`: `model` is in millimetres itself (a command run in
-/// the geometry's frame).
-pub(crate) fn reconcile(model: &mut Model, framed: Option<&mut Model>, raw: &Design, design: Design) -> crate::Result<(Design, Report)> {
+/// the geometry's frame). `changed`: the design's file is not what the model was last open with.
+pub(crate) fn reconcile(
+    model: &mut Model,
+    framed: Option<&mut Model>,
+    raw: &Design,
+    design: Design,
+    changed: bool,
+) -> crate::Result<(Design, Report)> {
     let (renamed, refused, mismatched) = rename_stale(model, framed.as_deref(), &design);
     let design = if renamed.is_empty() {
         design
@@ -746,8 +798,18 @@ pub(crate) fn reconcile(model: &mut Model, framed: Option<&mut Model>, raw: &Des
     } else {
         super::datum::partitioned(raw, model)?
     };
+    // A face that is where it was under another name: what names it means another face now, and a new
+    // mesh would follow the name without a word. Said of a design that changed, not again of one that was
+    // looked at.
+    let doubted: Vec<&Mismatch> = mismatched.iter().filter(|m| changed && m.in_place).collect();
+    for m in &doubted {
+        let on = m.lies_on.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>().join(", ");
+        let why = format!("the design was opened again changed, and what was the {} is {on} now, so the name is another face's", m.reference);
+        model.mark_sets_in_doubt(&m.reference, &why);
+    }
+    let marked = !doubted.is_empty();
     let stale = stale_uses(model, &design);
-    Ok((design, Report { renamed, refused, stale, mismatched, instances_changed: false }))
+    Ok((design, Report { renamed, refused, stale, mismatched, instances_changed: false, marked }))
 }
 
 #[cfg(test)]
@@ -772,6 +834,200 @@ mod tests {
     fn renamed(r: &Value) -> Vec<(String, String)> {
         let name = |v: &Value| ["face", "edge", "vertex"].iter().find_map(|k| v[*k].as_str()).unwrap_or_default().to_string();
         r["renamed"].as_array().unwrap().iter().map(|x| (name(&x["from"]), name(&x["to"]))).collect()
+    }
+
+    /// The faces of a STEP body are numbered, and a notch numbers them anew: the end a plate was held at
+    /// is now the name of the loaded one. A new mesh follows the names, so the sets on them are in doubt until
+    /// they are defined again, also after a save. A plate that only got longer keeps its names, and
+    /// none is.
+    #[test]
+    fn sets_on_faces_a_changed_step_file_numbers_anew_are_in_doubt() {
+        let plate = |length: f64, notch: bool| {
+            let mut commands = vec![
+                json!({"command": "solid.box", "params": {"body_name": "Plate", "corner": [0, 0, 0], "length": length, "width": 40, "height": 10}}),
+            ];
+            if notch {
+                commands.push(json!({"command": "solid.box", "params": {"corner": [0, 15, 0], "length": 10, "width": 10, "height": 10, "operation": "cut", "targets": ["Plate"]}}));
+            }
+            fieldcraft_geometry::script_design(&json!({"commands": commands}).to_string()).unwrap()
+        };
+        let dir = crate::tests::TempDir::new();
+        let step = dir.path().join("plate.step");
+        let write = |design: Vec<u8>| {
+            let (_d, path) = crate::tests::design_file(&design);
+            let mut s = Session::default();
+            s.execute("geometry.open", &json!({"path": path})).unwrap();
+            let _ = std::fs::remove_file(&step);
+            s.execute("geometry.export.step", &json!({"path": step})).unwrap();
+        };
+        let faces = ["F1:face:0", "F1:face:1", "F1:face:2", "F1:face:3", "F1:face:4", "F1:face:5"];
+        let doubted = |s: &mut Session| -> Vec<String> {
+            let r = s.execute("model.check", &json!({})).unwrap();
+            let all = r["diagnostics"].as_array().unwrap().iter().filter(|d| d["message"].as_str().unwrap().contains("the name is another face's"));
+            all.map(|d| d["subject"].as_str().unwrap().to_string()).collect()
+        };
+        let meshed = || {
+            write(plate(100.0, false));
+            let mut s = Session::default();
+            s.execute("geometry.open", &json!({"path": step})).unwrap();
+            s.execute("mesh.tet.generate", &json!({"size": 10})).unwrap();
+            for f in faces {
+                s.execute("model.set.create", &json!({"name": f.replace(':', "_"), "geometry": [{"body": "Plate", "face": f}]})).unwrap();
+            }
+            s
+        };
+        let mut s = meshed();
+        write(plate(120.0, false));
+        s.execute("geometry.open", &json!({"path": step})).unwrap();
+        assert_eq!(doubted(&mut s), Vec::<String>::new(), "longer: every face has its name");
+
+        let mut s = meshed();
+        write(plate(100.0, true));
+        let r = s.execute("geometry.open", &json!({"path": step})).unwrap();
+        assert!(!r["mismatched"].as_array().unwrap().is_empty(), "or this STEP writer keeps the numbers and the test shows nothing: {r}");
+        s.execute("mesh.tet.generate", &json!({"size": 10})).unwrap();
+        let first = doubted(&mut s);
+        assert_eq!(first.len(), r["mismatched"].as_array().unwrap().len(), "{first:?} {r}");
+        let file = dir.path().join("m.fc");
+        s.execute("file.save", &json!({"path": file})).unwrap();
+        let mut t = Session::default();
+        t.execute("file.open", &json!({"path": file})).unwrap();
+        assert_eq!(doubted(&mut t), first, "after a save");
+        t.execute("mesh.clear", &json!({"bodies": ["Plate"]})).unwrap();
+        assert_eq!(doubted(&mut t), first, "whatever is meshed");
+        // A planar mesh lies at Z = 0, also of the top at Z = 10, where the bottom is: nothing to say.
+        write(plate(100.0, false));
+        let mut planar = Session::default();
+        planar.execute("geometry.open", &json!({"path": step})).unwrap();
+        planar.execute("mesh.planar", &json!({"body": "Plate", "face": "F1:face:0", "size": 10})).unwrap();
+        planar.execute("model.set.create", &json!({"name": "top", "geometry": [{"body": "Plate", "face": "F1:face:0"}]})).unwrap();
+        write(plate(120.0, false));
+        planar.execute("geometry.open", &json!({"path": step})).unwrap();
+        assert_eq!(doubted(&mut planar), Vec::<String>::new(), "planar");
+        // A plate of shells carries its faces otherwise, and is told the same.
+        write(plate(100.0, false));
+        let mut shells = Session::default();
+        shells.execute("geometry.open", &json!({"path": step})).unwrap();
+        shells.execute("mesh.shell", &json!({"size": 10})).unwrap();
+        for f in faces {
+            shells.execute("model.set.create", &json!({"name": f.replace(':', "_"), "geometry": [{"body": "Plate", "face": f}]})).unwrap();
+        }
+        write(plate(100.0, true));
+        shells.execute("geometry.open", &json!({"path": step})).unwrap();
+        assert_eq!(doubted(&mut shells), first, "shells");
+        // Defined again, with the same face: it was looked at.
+        let name = first[0].trim_start_matches("set `").trim_end_matches('`').to_string();
+        t.execute("model.set.edit", &json!({"name": name, "geometry": [{"body": "Plate", "face": name.replace('_', ":")}]})).unwrap();
+        assert_eq!(doubted(&mut t), first[1..]);
+    }
+
+    /// A set in doubt that was looked at stays so: the same file opened again, or the model saved and opened,
+    /// does not ask again, and a result solved before it was is still current. A solve on a grid, which
+    /// needs no mesh, says the doubt too.
+    #[test]
+    fn a_set_looked_at_is_not_in_doubt_again() {
+        let design = |notch: bool| {
+            let mut commands = vec![
+                json!({"command": "solid.box", "params": {"body_name": "Plate", "corner": [0, 0, 0], "length": 100, "width": 40, "height": 10}}),
+            ];
+            if notch {
+                commands.push(json!({"command": "solid.box", "params": {"corner": [0, 15, 0], "length": 10, "width": 10, "height": 10, "operation": "cut", "targets": ["Plate"]}}));
+            }
+            fieldcraft_geometry::script_design(&json!({"commands": commands}).to_string()).unwrap()
+        };
+        let dir = crate::tests::TempDir::new();
+        let step = dir.path().join("plate.step");
+        let write = |notch: bool| {
+            let (_d, path) = crate::tests::design_file(&design(notch));
+            let mut s = Session::default();
+            s.execute("geometry.open", &json!({"path": path})).unwrap();
+            let _ = std::fs::remove_file(&step);
+            s.execute("geometry.export.step", &json!({"path": step})).unwrap();
+        };
+        write(false);
+        let mut s = Session::default();
+        let on = |face: &str| json!([{"body": "Plate", "face": face}]);
+        s.run_script(&json!([
+            {"command": "model.units", "params": {"system": "mm-t-s-N-MPa"}},
+            {"command": "geometry.open", "params": {"path": step}},
+            {"command": "mesh.tet.generate", "params": {"size": 10}},
+            {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Plate"}]}},
+            {"command": "model.set.create", "params": {"name": "held", "geometry": on("F1:face:2")}},
+            {"command": "model.set.create", "params": {"name": "end", "geometry": on("F1:face:4")}},
+            {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}}},
+            {"command": "model.section.create", "params": {"name": "s", "set": "all", "material": "Steel", "kind": {"type": "solid"}}},
+            {"command": "model.boundary_condition.create", "params": {"name": "fix", "type": "fixed", "target": {"set": "held"}}},
+            {"command": "model.load.create", "params": {"name": "F", "type": "force", "target": {"set": "end"}, "vector": [0, 0, -200]}},
+            {"command": "model.step.create", "params": {"name": "S", "procedure": {"type": "static"}, "boundary_conditions": ["fix"], "loads": ["F"]}},
+        ]))
+        .unwrap();
+        // Written again with another time in its header, the plate is the same.
+        let text = std::fs::read_to_string(&step).unwrap();
+        std::fs::write(&step, text.replacen("HEADER;", "HEADER;\n/* again */", 1)).unwrap();
+        let sha = s.sources.design.as_ref().unwrap().sha256().to_string();
+        s.execute("geometry.open", &json!({"path": step})).unwrap();
+        assert!(s.sources.design.as_ref().unwrap().sha256() != sha && s.model.old_meshes().is_empty());
+        write(true);
+        s.execute("geometry.open", &json!({"path": step})).unwrap();
+        assert_eq!(s.model.old_meshes(), [("Plate", fieldcraft_model::OldMesh::Changed)].into());
+        let doubted = |s: &Session| s.model.sets().iter().filter(|(_, x)| x.doubt.is_some()).map(|(n, _)| n.clone()).collect::<Vec<_>>();
+        assert_eq!(doubted(&s), ["end", "held"]);
+        let grid = s.execute("solve.static.grid", &json!({"step": "S", "cell_size": 10, "degree": 2})).unwrap()["warnings"].to_string();
+        assert!(grid.contains("set `held`: the design was opened again changed") && !grid.contains("earlier design"), "{grid}");
+        s.execute("solve.static", &json!({"step": "S"})).unwrap();
+        s.execute("model.set.edit", &json!({"name": "held", "geometry": on("F1:face:2")})).unwrap();
+        s.execute("model.set.edit", &json!({"name": "end", "geometry": on("F1:face:4")})).unwrap();
+        assert_eq!(s.execute("results.reactions", &json!({"step": "S"})).unwrap()["stale"], json!(false), "the result is of the same sets");
+        s.execute("geometry.open", &json!({"path": step})).unwrap();
+        assert_eq!(doubted(&s), Vec::<String>::new(), "the same file");
+        let file = dir.path().join("m.fc");
+        s.execute("file.save", &json!({"path": file})).unwrap();
+        let mut t = Session::default();
+        t.execute("file.open", &json!({"path": file})).unwrap();
+        assert_eq!(doubted(&t), Vec::<String>::new(), "saved and opened");
+        assert!(!t.is_dirty(), "opening changed nothing");
+    }
+
+    /// Shells at Z = 0 are a planar mesh, which says nothing of where its face is, or a sheet drawn there,
+    /// which does lie there: the body tells which.
+    #[test]
+    fn a_sheet_drawn_at_zero_is_no_planar_mesh() {
+        let square = |plane: &str| {
+            let commands = json!({"commands": [
+                {"command": "sketch.create", "params": {"plane": plane}},
+                {"command": "sketch.rectangle.two_point", "params": {"p0": [-50, -20], "p1": [50, 20]}},
+                {"command": "sketch.finish", "params": {}},
+                {"command": "surface.patch", "params": {}},
+            ]});
+            fieldcraft_geometry::script_design(&commands.to_string()).unwrap()
+        };
+        for (plane, zero) in [("XY", true), ("XZ", false)] {
+            let (_d, path) = crate::tests::design_file(&square(plane));
+            let mut s = Session::default();
+            s.execute("geometry.open", &json!({"path": path})).unwrap();
+            s.execute("mesh.shell", &json!({"size": 10})).unwrap();
+            let shape = &s.design.as_deref().unwrap().bodies[0];
+            let framed = super::super::file::frame_geometry(&s.model).unwrap();
+            let (_, facets, flat) = facets_by_tag(&framed);
+            assert_eq!(flat.contains(shape.name.as_str()), zero, "{plane}");
+            let at = Located::new(shape).unwrap();
+            assert_eq!(at.at_zero(), zero, "{plane}");
+            assert!(facets.values().all(|f| locate_face(f, &at) == Ok(0)), "{plane}: the mesh is found on its face");
+        }
+    }
+
+    /// A set may name a face the kernel split by its plain name: it is in doubt with its pieces.
+    #[test]
+    fn a_set_on_a_split_face_is_in_doubt_with_its_piece() {
+        let mut m = Model::default();
+        let set = |f: &str| fieldcraft_model::Set { geometry: vec![GeometryRef::face("B", f).unwrap()], ..Default::default() };
+        m.add_set("plain", set("F2:side")).unwrap();
+        m.add_set("piece", set("F2:side#0")).unwrap();
+        m.add_set("other", set("F2:side#1")).unwrap();
+        m.add_set("body", fieldcraft_model::Set { geometry: vec![GeometryRef::body("B").unwrap()], ..Default::default() }).unwrap();
+        m.mark_sets_in_doubt(&GeometryRef::face("B", "F2:side#0").unwrap(), "why");
+        let doubted: Vec<&str> = m.sets().iter().filter(|(_, s)| s.doubt.is_some()).map(|(n, _)| n.as_str()).collect();
+        assert_eq!(doubted, ["piece", "plain"]);
     }
 
     #[test]

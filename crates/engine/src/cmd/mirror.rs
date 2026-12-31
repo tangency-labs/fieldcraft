@@ -183,6 +183,12 @@ fn mirror_mesh(s: &mut Session, p: &Value) -> Result<Value> {
     let model = &mut s.model;
     let cleared = super::replace::clear(model, image.values().map(|(name, _)| name.as_str()));
     let before = model.clone();
+    // The copy of an old mesh is as old.
+    for (body, (target, _)) in &image {
+        if let Some(why) = before.old_meshes().get(body.as_str()) {
+            model.mark_mesh_old(target, *why);
+        }
+    }
     let r = mirror(model, &region, point, n, ON_PLANE * diagonal)?;
     tag_image(model, &before, &r, &image, design.as_deref(), point, n, diagonal)?;
     let added_nodes = model.nodes().len() - before.nodes().len();
