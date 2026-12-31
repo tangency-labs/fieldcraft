@@ -54,6 +54,7 @@ pub mod fluid_zones;
 pub mod fluids;
 pub mod geometry;
 pub mod geometry_names;
+pub mod hardening;
 pub mod initial;
 pub mod instances;
 pub mod library;

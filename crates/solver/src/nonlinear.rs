@@ -2259,7 +2259,12 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
         contacts,
         warnings,
     )?;
-    Ok(StaticResult { table_ranges, ..result })
+    let strains = || result.elements.iter().flat_map(|e| e.plastic_strain.iter().map(|v| (e.label, *v)));
+    let past = fieldcraft_model::hardening::past_curves(model, &resolved, strains());
+    let shown = result.nodes.iter().copied().zip(result.von_mises.iter().copied()).filter(|(_, v)| v.is_finite());
+    let above = fieldcraft_model::hardening::above_curve(model, &resolved, shown, strains());
+    let warnings = result.warnings.iter().cloned().chain(past).chain(above).collect();
+    Ok(StaticResult { table_ranges, warnings, ..result })
 }
 
 /// Records converged frames into `History` up to `MAX_FRAME_VALUES` and `MAX_FIELD_VALUES`.
