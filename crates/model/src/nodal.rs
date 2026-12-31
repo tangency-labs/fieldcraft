@@ -99,17 +99,33 @@ fn rule(corners: usize) -> Vec<(f64, f64, f64)> {
 /// function values and the weighted normal (∂x/∂ξ × ∂x/∂η) w, whose length is the point's share of
 /// the area and whose direction is the face's right-hand normal. Every surface load (pressure,
 /// traction, heat flux, convection) integrates with it, so they share one rule.
-pub fn integrate_face(xyz: &[[f64; 3]], mut visit: impl FnMut(&[f64], [f64; 3])) -> Result<()> {
+pub fn integrate_face(xyz: &[[f64; 3]], visit: impl FnMut(&[f64], [f64; 3])) -> Result<()> {
+    let corners = check_face(xyz)?;
+    visit_face(xyz, corners, &rule(corners), visit);
+    Ok(())
+}
+
+/// The corners of a face with finite node coordinates `xyz`.
+fn check_face(xyz: &[[f64; 3]]) -> Result<usize> {
     if xyz.iter().flatten().any(|c| !c.is_finite()) {
         return Err(Error::Invalid("face coordinates must be finite".into()));
     }
-    let (corners, shape): (usize, fn(usize, f64, f64) -> Shape) = match xyz.len() {
-        3 | 6 => (3, triangle),
-        4 | 8 => (4, quadrilateral),
-        n => return Err(Error::Invalid(format!("a face has 3, 4, 6 or 8 nodes, not {n}"))),
-    };
-    for (xi, eta, w) in rule(corners) {
-        let s = shape(xyz.len(), xi, eta);
+    match xyz.len() {
+        3 | 6 => Ok(3),
+        4 | 8 => Ok(4),
+        n => Err(Error::Invalid(format!("a face has 3, 4, 6 or 8 nodes, not {n}"))),
+    }
+}
+
+/// The shape functions of a face of `nodes` nodes and `corners` corners at (ξ, η).
+fn shape_of(corners: usize, nodes: usize, xi: f64, eta: f64) -> Shape {
+    if corners == 3 { triangle(nodes, xi, eta) } else { quadrilateral(nodes, xi, eta) }
+}
+
+/// Visit the points `(ξ, η, weight)` of a face ([`integrate_face`]).
+fn visit_face(xyz: &[[f64; 3]], corners: usize, points: &[(f64, f64, f64)], mut visit: impl FnMut(&[f64], [f64; 3])) {
+    for &(xi, eta, w) in points {
+        let s = shape_of(corners, xyz.len(), xi, eta);
         let mut tx = [0.0; 3];
         let mut te = [0.0; 3];
         for ((p, dx), de) in xyz.iter().zip(&s.dxi).zip(&s.deta) {
@@ -121,6 +137,108 @@ pub fn integrate_face(xyz: &[[f64; 3]], mut visit: impl FnMut(&[f64], [f64; 3]))
         let c = [tx[1] * te[2] - tx[2] * te[1], tx[2] * te[0] - tx[0] * te[2], tx[0] * te[1] - tx[1] * te[0]];
         visit(&s.n, c.map(|v| v * w));
     }
+}
+
+/// How finely a face whose map is not affine is divided along each side before it is cut
+/// ([`integrate_face_above`]); cells the cut may cross are refined from there. A choice: enough that a face curved
+/// over 30° or a trapezium needs hardly any refining, few enough that the start costs little.
+const CUT_DIVISIONS: usize = 8;
+
+/// The accuracy asked of the cut: a cell it may cross is refined until the height differs from
+/// its linear interpolant by no more than this fraction of the largest height on the face. The
+/// load's intensity, zero on the cut, is then wrong by no more than that fraction of its largest
+/// value, in a strip along the cut alone: a choice, and an error in the resultant well below 1 %, as the strip is
+/// a part of the wet face (measured in the tests).
+const CUT_ACCURACY: f64 = 1e-2;
+
+/// Refining also stops where the height is linear to this fraction of its range over the face, however shallow
+/// the wet part: a face that is dry but for a node or an edge exactly on the cut would be refined to the end for a load that is
+/// not there. A strip this shallow carries, in either part of the load, at most the square root of its
+/// share's cube of the load of the face under a depth of its own height: 3 · 10⁻⁸.
+const CUT_FLOOR: f64 = 1e-5;
+
+/// The most cells a face is refined into; past it the cut is taken as straight in the cells left. [`CUT_FLOOR`] stops
+/// before that on every face of the tests; a distorted one that gets there has the accuracy of its last
+/// cells, each a few hundredths of the face across, and is not refused.
+const MAX_CUT_CELLS: usize = 16_384;
+
+/// A height within this fraction of its range over the face counts as on the cut: what lies past
+/// it is a strip whose load, growing with the square of its width, is below round-off.
+const ON_THE_CUT: f64 = 1e-9; // unit-factors: relative to the range of the height
+
+/// Two points of a face this fraction of its size apart are one: far above the round-off of coordinates, far below
+/// what moves a cut.
+const SAME_PLACE: f64 = 1e-9; // unit-factors: relative to the size of the face
+
+/// [`integrate_face`] for a load that acts only where `height` (linear in the position) is
+/// positive and grows from zero there, such as the pressure of a liquid below its surface. Such a
+/// load has a kink across the face, which the face's rule, exact for polynomials, integrates
+/// wrongly: a strip between the points and the edge carries nothing. A face that `height`
+/// changes sign on is cut along the line where it is zero, and only its positive part is
+/// integrated, in triangles with the degree-4 rule. On a face that is an affine image of the
+/// reference (every flat triangle and every flat parallelogram with straight, evenly divided
+/// sides) the line is straight in ξ and η, so a load linear in the position is integrated exactly
+/// on linear and quadratic faces. Any other face is first divided into cells, those the line may
+/// cross are refined until the height is linear in them to [`CUT_ACCURACY`], and the line is
+/// taken as straight in each. How far the height may lie from its linear interpolant follows from
+/// its second derivatives ([`cut_deviation`]). A face wholly on one side takes the ordinary rule.
+pub fn integrate_face_above(xyz: &[[f64; 3]], height: impl Fn([f64; 3]) -> f64, visit: impl FnMut(&[f64], [f64; 3])) -> Result<()> {
+    let corners = check_face(xyz)?;
+    let at = |[xi, eta]: [f64; 2]| height(position(&shape_of(corners, xyz.len(), xi, eta).n, xyz));
+    let heights: Vec<f64> = xyz.iter().map(|x| height(*x)).collect();
+    // Of the whole face: how far the height may lie from the corners' interpolant, and its range
+    // (a face without mid-side nodes stays between its corners).
+    let whole = cut_deviation(&heights);
+    let beyond = if xyz.len() == corners { 0.0 } else { whole };
+    let vertices = || heights.iter().take(corners);
+    let low = vertices().copied().fold(f64::INFINITY, f64::min) - beyond;
+    let high = vertices().copied().fold(f64::NEG_INFINITY, f64::max) + beyond;
+    let slack = ON_THE_CUT * (high - low);
+    if low >= -slack || high <= slack {
+        visit_face(xyz, corners, &rule(corners), visit);
+        return Ok(());
+    }
+    let divisions = if is_affine(xyz, corners) { 1 } else { CUT_DIVISIONS };
+    let mut deviation = whole / (divisions * divisions) as f64;
+    let mut cells: Vec<_> = reference_triangles(corners, divisions).into_iter().map(|c| (c, c.map(at))).collect();
+    let deepest = |cells: &[([[f64; 2]; 3], [f64; 3])], so_far: f64| cells.iter().flat_map(|(_, h)| h).fold(so_far, |m, v| m.max(*v));
+    let mut depth = deepest(&cells, 0.0);
+    let mut count = cells.len();
+    let mut points = Vec::new();
+    // Whether the refined cells reach either side at all: the bounds above may straddle the cut
+    // where the face does not.
+    let (mut above, mut below) = (false, false);
+    while !cells.is_empty() {
+        let fine = deviation <= (CUT_FLOOR * (high - low)).max(CUT_ACCURACY * depth);
+        let mut finer = Vec::new();
+        for (cell, h) in cells {
+            let crossed = h.iter().any(|v| *v < deviation) && h.iter().any(|v| *v > -deviation);
+            if crossed && !fine && count + 3 <= MAX_CUT_CELLS {
+                count += 3;
+                let mid = |i: usize, j: usize| [0, 1].map(|k| 0.5 * (cell[i][k] + cell[j][k]));
+                let (ab, bc, ca) = (mid(0, 1), mid(1, 2), mid(2, 0));
+                let (hab, hbc, hca) = (at(ab), at(bc), at(ca));
+                finer.extend([
+                    ([cell[0], ab, ca], [h[0], hab, hca]),
+                    ([ab, cell[1], bc], [hab, h[1], hbc]),
+                    ([ca, bc, cell[2]], [hca, hbc, h[2]]),
+                    ([bc, ca, ab], [hbc, hca, hab]),
+                ]);
+            } else {
+                above |= h.iter().any(|v| *v > 0.0);
+                below |= h.iter().any(|v| *v < -slack);
+                positive_part(&cell, &h, &mut points);
+            }
+        }
+        depth = deepest(&finer, depth);
+        // A quarter of it in triangles half the size.
+        deviation /= 4.0;
+        cells = finer;
+    }
+    if !(above && below) {
+        points = rule(corners);
+    }
+    visit_face(xyz, corners, &points, visit);
     Ok(())
 }
 
@@ -132,6 +250,91 @@ pub fn face_shape(nodes: usize, xi: f64, eta: f64) -> Result<Vec<f64>> {
         4 | 8 => Ok(quadrilateral(nodes, xi, eta).n),
         n => Err(Error::Invalid(format!("a face has 3, 4, 6 or 8 nodes, not {n}"))),
     }
+}
+
+/// How far a face's height, given at its nodes, may lie from its linear interpolant in the
+/// triangles that halve the reference face (or the reference triangle itself): ½ R² max ‖∇²h‖,
+/// with R the circumradius (S. Waldron, *The error in linear interpolation at the vertices of a
+/// simplex*, SIAM J. Numer. Anal. 35(3):1191–1200, 1998), which is ¼ s² max ‖∇²h‖ for right
+/// triangles with two sides s. The second derivatives are constant on a six-node face and linear
+/// on the others, so the nodal values bound them.
+fn cut_deviation(h: &[f64]) -> f64 {
+    let hessian = |xx: f64, yy: f64, xy: f64| xx.abs().max(yy.abs()) + xy.abs();
+    match *h {
+        [a, b, c, ab, bc, ca] => hessian(4.0 * (a - 2.0 * ab + b), 4.0 * (a - 2.0 * ca + c), 4.0 * (a - ab - ca + bc)) / 4.0,
+        // Sides of length 2: ¼ s² = 1.
+        [a, b, c, d] => hessian(0.0, 0.0, (a - b + c - d) / 4.0),
+        [a, b, c, d, ab, bc, cd, da] => {
+            let (xx0, xx1) = (a - 2.0 * ab + b, d - 2.0 * cd + c);
+            let (yy0, yy1) = (a - 2.0 * da + d, b - 2.0 * bc + c);
+            let xy = (a - b + c - d).abs() / 4.0 + (xx1 - xx0).abs() / 2.0 + (yy1 - yy0).abs() / 2.0;
+            hessian(xx0.abs().max(xx1.abs()), yy0.abs().max(yy1.abs()), xy)
+        }
+        _ => 0.0,
+    }
+}
+
+/// Add the quadrature points `(ξ, η, weight)` of the part of a cell where the height, linear
+/// between its values `h` at the corners, is positive: a triangle or a quadrilateral.
+fn positive_part(cell: &[[f64; 2]; 3], h: &[f64; 3], points: &mut Vec<(f64, f64, f64)>) {
+    let mut part: Vec<[f64; 2]> = Vec::with_capacity(4);
+    for k in 0..3 {
+        let (a, b, ha, hb) = (cell[k], cell[(k + 1) % 3], h[k], h[(k + 1) % 3]);
+        if ha >= 0.0 {
+            part.push(a);
+        }
+        if (ha > 0.0 && hb < 0.0) || (ha < 0.0 && hb > 0.0) {
+            let s = ha / (ha - hb);
+            part.push([a[0] + s * (b[0] - a[0]), a[1] + s * (b[1] - a[1])]);
+        }
+    }
+    for pair in part.windows(2).skip(1) {
+        let (Some(&a), &[b, c]) = (part.first(), pair) else { continue };
+        // Twice the triangle's area: the reference triangle's rule sums to one half.
+        let double = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+        points.extend(rule(3).into_iter().map(|(r, s, w)| {
+            let q = [0, 1].map(|k| a[k] + r * (b[k] - a[k]) + s * (c[k] - a[k]));
+            (q[0], q[1], w * double)
+        }));
+    }
+}
+
+/// Σ Nᵢ xᵢ.
+pub(crate) fn position(n: &[f64], xyz: &[[f64; 3]]) -> [f64; 3] {
+    n.iter().zip(xyz).fold([0.0; 3], |s, (n, x)| [0, 1, 2].map(|k| s[k] + n * x[k]))
+}
+
+/// Whether the face is an affine image of the reference face, to round-off.
+fn is_affine(xyz: &[[f64; 3]], corners: usize) -> bool {
+    let Some(c) = xyz.get(..corners) else { return false };
+    let size = c.iter().flat_map(|p| [0, 1, 2].map(|k| (p[k] - c[0][k]).abs())).fold(0.0, f64::max);
+    let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|k| (a[k] - b[k]).abs() <= SAME_PLACE * size);
+    let parallelogram = corners == 3 || near([0, 1, 2].map(|k| c[0][k] + c[2][k]), [0, 1, 2].map(|k| c[1][k] + c[3][k]));
+    let mut middles = xyz.iter().skip(corners).enumerate();
+    parallelogram && middles.all(|(i, m)| near(*m, [0, 1, 2].map(|k| 0.5 * (c[i][k] + c[(i + 1) % corners][k]))))
+}
+
+/// The reference face divided `n` times along each side, in counter-clockwise triangles.
+fn reference_triangles(corners: usize, n: usize) -> Vec<[[f64; 2]; 3]> {
+    let d = n as f64;
+    let mut out = Vec::new();
+    for j in 0..n {
+        for i in 0..n {
+            let at = |i: usize, j: usize| {
+                let (x, y) = (i as f64 / d, j as f64 / d);
+                if corners == 3 { [x, y] } else { [2.0 * x - 1.0, 2.0 * y - 1.0] }
+            };
+            let (a, b, c, e) = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
+            // The triangle's cells lie below its slanted side ξ + η = 1.
+            if corners == 4 || i + j < n {
+                out.push([a, b, e]);
+            }
+            if corners == 4 || i + j + 1 < n {
+                out.push([b, c, e]);
+            }
+        }
+    }
+    out
 }
 
 /// A quadrature point of a reference face or edge: the shape function values, their
@@ -484,5 +687,161 @@ mod tests {
         let n = edge_normal_weights(&[p[0], p[1], p[4]], Extent::Thickness(1.0)).unwrap();
         assert!(close(&n.iter().map(|v| v[1]).collect::<Vec<_>>(), &[-1.0 / 3.0, -1.0 / 3.0, -4.0 / 3.0]) && n.iter().all(|v| v[0] == 0.0), "{n:?}");
         assert!(edge_normal_weights(&[p[0]], Extent::Revolved).is_err());
+    }
+
+    /// ∫ max(0, height) (1, y, z) dA over a face in the plane x = 0 by [`integrate_face_above`], and the
+    /// sum of its nodal shares, which must be the first of them.
+    fn above(xyz: &[[f64; 3]], height: impl Fn([f64; 3]) -> f64 + Copy) -> [f64; 3] {
+        let (mut out, mut nodal) = ([0.0; 3], 0.0);
+        integrate_face_above(xyz, height, |n, nda| {
+            let x = position(n, xyz);
+            let load = height(x).max(0.0) * nda.iter().map(|c| c * c).sum::<f64>().sqrt();
+            out = [out[0] + load, out[1] + load * x[1], out[2] + load * x[2]];
+            nodal += n.iter().map(|n| n * load).sum::<f64>();
+        })
+        .unwrap();
+        assert!((nodal - out[0]).abs() < 1e-12 * out[0].abs().max(1e-12));
+        out
+    }
+
+    /// The face with its mid-side nodes at the middles of its sides.
+    fn with_middles(corners: &[[f64; 3]]) -> Vec<[f64; 3]> {
+        let n = corners.len();
+        let middles = (0..n).map(|i| [0, 1, 2].map(|k| 0.5 * (corners[i][k] + corners[(i + 1) % n][k])));
+        corners.iter().copied().chain(middles).collect()
+    }
+
+    /// A load that starts at a line across the face, on every kind of face, against its integrals
+    /// by hand: exact on flat triangles and parallelograms, linear and quadratic, with the line
+    /// anywhere; close on a trapezium cut askew and on a quarter cylinder.
+    #[test]
+    fn a_load_that_starts_across_a_face_is_integrated_over_its_part() {
+        let square = [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.0, 1.0], [0.0, 0.0, 1.0]];
+        let triangle = [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let near = |a: [f64; 3], b: [f64; 3], tol: f64| (0..3).all(|k| (a[k] - b[k]).abs() <= tol * b[0]);
+        for h in [1e-3f64, 0.05, 0.2, 0.5, 0.77, 0.99] {
+            let up = |x: [f64; 3]| h - x[2];
+            let on_square = [h * h / 2.0, h * h / 4.0, h * h * h / 6.0];
+            // The triangle's width at z is 1 − z: ∫ (h − z)(1 − z), its half square, and with z.
+            let on_triangle =
+                [h * h / 2.0 - h.powi(3) / 6.0, 0.5 * (h * h / 2.0 - h.powi(3) / 3.0 + h.powi(4) / 12.0), h.powi(3) / 6.0 - h.powi(4) / 12.0];
+            for (xyz, want) in [
+                (square.to_vec(), on_square),
+                (with_middles(&square), on_square),
+                (triangle.to_vec(), on_triangle),
+                (with_middles(&triangle), on_triangle),
+            ] {
+                assert!(near(above(&xyz, up), want, 1e-12), "{} nodes, h {h}: {:?} vs {want:?}", xyz.len(), above(&xyz, up));
+                // Started from any corner, and seen from the other side.
+                let c = xyz.len() / if xyz.len() > 4 { 2 } else { 1 };
+                let turned: Vec<_> = xyz[1..c].iter().chain(&xyz[..1]).copied().collect();
+                let back: Vec<_> = xyz[..c].iter().rev().copied().collect();
+                for corners in [turned, back] {
+                    let face = if xyz.len() > 4 { with_middles(&corners) } else { corners };
+                    assert!(near(above(&face, up), want, 1e-12), "{} nodes, h {h}", xyz.len());
+                }
+            }
+        }
+        // Corners (0, 0), (1, 0), (2, 1), (0, 1) in (y, z), cut by y + z < 0.6 (a corner triangle).
+        let trapezium = [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 2.0, 1.0], [0.0, 0.0, 1.0]];
+        let c = 0.6f64;
+        let want = [c.powi(3) / 6.0, c.powi(4) / 24.0, c.powi(4) / 24.0];
+        for xyz in [trapezium.to_vec(), with_middles(&trapezium)] {
+            let got = above(&xyz, |x| c - x[1] - x[2]);
+            assert!(near(got, want, 1e-3), "{got:?} vs {want:?}");
+        }
+        // One quad8 over 30° of a unit cylinder about Y, the angle from the horizontal, wet up to
+        // z = sin 20°: ∫ (sin 20° − sin θ) dθ from 0 to 20°, to the accuracy of the quadratic arc.
+        let at = |deg: f64, y: f64| [deg.to_radians().cos(), y, deg.to_radians().sin()];
+        let arc = [at(0.0, 0.0), at(30.0, 0.0), at(30.0, 1.0), at(0.0, 1.0), at(15.0, 0.0), at(30.0, 0.5), at(15.0, 1.0), at(0.0, 0.5)];
+        let a = 20f64.to_radians();
+        let want = a * a.sin() - (1.0 - a.cos());
+        let got = above(&arc, |x| a.sin() - x[2])[0];
+        assert!((got - want).abs() < 1e-3 * want, "{got} vs {want}");
+        // A parabolic trough z = x², −1 ≤ x ≤ 1, wet to a small depth h: ∫ (h − x²) dx = 4/3 h^1.5
+        // upwards, however narrow the wet strip is against the face.
+        let trough = [
+            [-1.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [-1.0, 1.0, 1.0],
+            [0.0, 0.0, 0.0],
+            [1.0, 0.5, 1.0],
+            [0.0, 1.0, 0.0],
+            [-1.0, 0.5, 1.0],
+        ];
+        for h in [1e-4f64, 1e-3, 0.01, 0.1, 0.5] {
+            let mut up = 0.0;
+            integrate_face_above(&trough, |x| h - x[2], |n, nda| up += (h - position(n, &trough)[2]).max(0.0) * nda[2]).unwrap();
+            let want = 4.0 / 3.0 * h.powf(1.5);
+            assert!((up - want).abs() < 1e-2 * want, "h {h}: {up} vs {want}");
+        }
+        // Shallower still, refining stops at the floor: what is missed is nothing beside the
+        // load of the whole face under a depth of its own height, 4/3. A trough that only touches the cut is
+        // not refined to the end.
+        for h in [1e-5f64, 1e-6, 1e-7, 3e-9, 1e-12] {
+            let (mut up, mut points) = (0.0, 0);
+            let visit = |n: &[f64], nda: [f64; 3]| {
+                up += (h - position(n, &trough)[2]).max(0.0) * nda[2];
+                points += 1;
+            };
+            integrate_face_above(&trough, |x| h - x[2], visit).unwrap();
+            assert!((up - 4.0 / 3.0 * h.powf(1.5)).abs() < CUT_FLOOR.powf(1.5) * 4.0 / 3.0, "h {h}: {up}");
+            assert!(points < MAX_CUT_CELLS, "h {h}: {points} points");
+        }
+        // A trapezium wholly wet though its height is not linear in ξ and η: the plain rule.
+        let points = |cut: bool| {
+            let mut out = Vec::new();
+            let visit = |n: &[f64], nda: [f64; 3]| out.push((n.to_vec(), nda));
+            if cut {
+                integrate_face_above(&trapezium, |x| 0.1 + x[1], visit).unwrap()
+            } else {
+                integrate_face(&trapezium, visit).unwrap()
+            }
+            out
+        };
+        assert_eq!(points(true), points(false));
+        // Wholly wet, though the bounds from the nodes cannot tell: the plain rule.
+        let (mut cut, mut plain) = (Vec::new(), Vec::new());
+        integrate_face_above(&trough, |x| 1.1 - x[2], |n, nda| cut.push((n.to_vec(), nda))).unwrap();
+        integrate_face(&trough, |n, nda| plain.push((n.to_vec(), nda))).unwrap();
+        assert_eq!(cut, plain);
+        // The bound on the height's distance from its linear interpolant holds on every cell size.
+        let bumpy = |x: f64, y: f64| 0.3 + x - 2.0 * y + 0.7 * x * x - 0.4 * x * y + 1.1 * y * y;
+        let quad = |x: f64, y: f64| bumpy(x, y) + 0.6 * x * x * y - 0.9 * x * y * y;
+        let tri6 = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [0.5, 0.0], [0.5, 0.5], [0.0, 0.5]].map(|[x, y]| bumpy(x, y));
+        let quad8 = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0], [0.0, -1.0], [1.0, 0.0], [0.0, 1.0], [-1.0, 0.0]].map(|[x, y]| quad(x, y));
+        for (corners, h, f) in [(3, &tri6[..], &bumpy as &dyn Fn(f64, f64) -> f64), (4, &quad8[..], &quad)] {
+            for n in [1usize, 2, 8] {
+                let bound = cut_deviation(h) / (n * n) as f64;
+                let mut largest = 0.0f64;
+                for [a, b, c] in reference_triangles(corners, n) {
+                    for (r, s) in (0..=10).flat_map(|i| (0..=10 - i).map(move |j| (i as f64 / 10.0, j as f64 / 10.0))) {
+                        let q = [0, 1].map(|k| a[k] + r * (b[k] - a[k]) + s * (c[k] - a[k]));
+                        let linear = f(a[0], a[1]) * (1.0 - r - s) + f(b[0], b[1]) * r + f(c[0], c[1]) * s;
+                        largest = largest.max((f(q[0], q[1]) - linear).abs());
+                    }
+                }
+                assert!(largest <= bound && largest > 0.2 * bound, "{corners} corners, {n}: {largest} against {bound}");
+            }
+        }
+        // Wholly above, wholly below and touching take the plain rule, bit for bit.
+        for level in [2.0, 1.0, 0.0, -1.0] {
+            let plain = |cut: bool| {
+                let mut points = Vec::new();
+                let visit = |n: &[f64], nda: [f64; 3]| points.push((n.to_vec(), nda));
+                if cut {
+                    integrate_face_above(&square, |x| level - x[2], visit).unwrap()
+                } else {
+                    integrate_face(&square, visit).unwrap()
+                }
+                points
+            };
+            assert_eq!(plain(true), plain(false));
+        }
+        assert!(
+            integrate_face_above(&[[f64::NAN; 3]; 3], |x| x[2], |_, _| {}).is_err()
+                && integrate_face_above(&[[0.0; 3]; 5], |x| x[2], |_, _| {}).is_err()
+        );
     }
 }

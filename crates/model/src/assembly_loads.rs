@@ -6,8 +6,9 @@
 //!   into the elements. Node i takes fᵢ = −∫ p Nᵢ n dA, integrated with the model's face rule
 //!   ([`crate::nodal::integrate_face`]: the degree-4 Dunavant rule on triangles, 3 × 3
 //!   Gauss–Legendre on quadrilaterals), which is exact for a pressure linear in x on flat linear
-//!   and quadratic faces. A face that crosses the free surface is integrated through the kink of
-//!   the max(0, …) at its Gauss points: only approximately, converging as the mesh is refined.
+//!   and quadratic faces. A face that crosses the free surface is cut along it and integrated over
+//!   its wet part only ([`crate::nodal::integrate_face_above`]): exact too on flat triangles and
+//!   parallelograms whose sides are straight and evenly divided.
 //! - **Bearing load**: the contact pressure of a shaft in a bore (or a bore on a pin) as the
 //!   cosine distribution of the classical model of a pin in a close-fitting hole (W. C. Young,
 //!   R. G. Budynas, A. M. Sadegh, *Roark's Formulas for Stress and Strain*, 8th ed., McGraw-Hill,
@@ -49,7 +50,7 @@ use std::collections::BTreeMap;
 
 use crate::check::{Resolved, ResolvedSet};
 use crate::linalg::{Rank, spread_rank};
-use crate::nodal::integrate_face;
+use crate::nodal::{integrate_face, integrate_face_above, position};
 use crate::{ElementFace, Load, Model};
 
 /// Nodal forces by node label, sorted.
@@ -121,17 +122,6 @@ pub(crate) fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
     Some(s.map(|c| c / n))
 }
 
-/// The point at shape function values `n` of a face with nodes at `xyz`.
-fn position(n: &[f64], xyz: &[[f64; 3]]) -> [f64; 3] {
-    let mut x = [0.0; 3];
-    for (ni, p) in n.iter().zip(xyz) {
-        for (xk, pk) in x.iter_mut().zip(p) {
-            *xk += ni * pk;
-        }
-    }
-    x
-}
-
 /// Sorted, summed nodal forces, every one finite.
 fn finish(name: &str, out: BTreeMap<u32, [f64; 3]>) -> Outcome {
     if let Some((n, _)) = out.iter().find(|(_, v)| v.iter().any(|c| !c.is_finite())) {
@@ -156,21 +146,27 @@ impl Model {
     }
 
     /// Integrate `traction(x, n dA)` (a force per area at x, given the weighted outward normal)
-    /// over a set's faces into consistent nodal forces ∫ Nᵢ t dA.
+    /// over a set's faces into consistent nodal forces ∫ Nᵢ t dA: over all of each, or only the part of it where `above`
+    /// is positive ([`integrate_face_above`]).
     fn integrate_faces(
         &self,
         faces: &[ElementFace],
+        above: Option<&dyn Fn([f64; 3]) -> f64>,
         mut traction: impl FnMut([f64; 3], [f64; 3]) -> [f64; 3],
     ) -> std::result::Result<BTreeMap<u32, [f64; 3]>, String> {
         let mut out = BTreeMap::new();
         for f in faces {
             let (labels, xyz) = self.face_geometry(*f)?;
-            integrate_face(&xyz, |n, nda| {
+            let visit = |n: &[f64], nda: [f64; 3]| {
                 let t = traction(position(n, &xyz), nda);
                 for (label, ni) in labels.iter().zip(n) {
                     accumulate(&mut out, *label, scaled(t, *ni));
                 }
-            })
+            };
+            match above {
+                Some(height) => integrate_face_above(&xyz, height, visit),
+                None => integrate_face(&xyz, visit),
+            }
             .map_err(|e| format!("element {} face {}: {e}", f.element, f.face))?;
         }
         Ok(out)
@@ -217,10 +213,8 @@ impl Model {
         if faces.is_empty() {
             return Err(format!("set `{set}` has no element faces to press on"));
         }
-        let out = self.integrate_faces(faces, |x, nda| {
-            let p = rho_g * (level - dot(x, up)).max(0.0);
-            scaled(nda, -p)
-        })?;
+        let depth = |x: [f64; 3]| level - dot(x, up);
+        let out = self.integrate_faces(faces, Some(&depth), |x, nda| scaled(nda, -rho_g * depth(x).max(0.0)))?;
         finish("hydrostatic pressure", out)
     }
 
@@ -328,7 +322,7 @@ impl Model {
                 }
             }
         }
-        let skew = self.integrate_faces(faces, |x, nda| match angle(x, nda) {
+        let skew = self.integrate_faces(faces, None, |x, nda| match angle(x, nda) {
             Some((c, s)) if c > 0.0 => scaled(nda, -c * s),
             _ => [0.0; 3],
         })?;
@@ -573,6 +567,33 @@ mod tests {
         assert_eq!(m.hydrostatic_values("wall", 1000.0, 3.0, Some(9.81), Some([0.0, 0.0, 1.0]), &r).unwrap(), given, "given ones win");
         assert!(m.hydrostatic_values("none", 1000.0, 3.0, Some(9.81), Some([0.0, 0.0, 1.0]), &r).is_err(), "no faces");
         assert!(m.hydrostatic_values("wall", 1e300, 3.0, Some(1e300), Some([0.0, 0.0, 1.0]), &r).is_err(), "ρ g overflows");
+    }
+
+    /// The free surface through the middle of faces (#1931): the wall x = 0, 1 × 1, ρ g = 10⁴, in
+    /// one or three faces over its height, for water of any depth h. The
+    /// resultant is ½ ρ g h² and its moment about the base ρ g h³ / 6, to round-off, where the plain
+    /// rule gave nothing for h = 0.1 on one face; and the nodes of dry faces carry nothing, as before. With up
+    /// along (0, 1, 1)/√2 the surface cuts the wall's corner y + z < c off: ρ g c³ / (6 √2).
+    #[test]
+    fn hydrostatic_pressure_is_exact_where_the_surface_crosses_faces() {
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        for n in [1, 3] {
+            let (m, _) = hexes([1, 1, n], false, |q| q);
+            let r = resolved("wall", ResolvedSet { faces: faces_where(&m, |x| x[0] == 0.0), ..ResolvedSet::default() });
+            for h in [1e-3, 0.1, 0.3, 0.5, 0.9, 0.999] {
+                let given = m.hydrostatic_values("wall", 1000.0, h, Some(10.0), Some([0.0, 0.0, 1.0]), &r).unwrap();
+                let (f, mo) = resultants(&m, &given, [0.0; 3]);
+                let (force, moment) = (5e3 * h * h, 1e4 * h * h * h / 6.0);
+                assert!(close(f[0], force, force) && close(mo[1], moment, moment), "{n} faces, h {h}: {f:?} {mo:?}");
+                let wet = (h * n as f64).ceil() / n as f64;
+                assert!(given.iter().all(|(l, v)| m.node(*l).unwrap().xyz[2] < wet + 1e-9 || *v == [0.0; 3]));
+            }
+            let c = 0.7;
+            let given = m.hydrostatic_values("wall", 1000.0, c * half, Some(10.0), Some([0.0, 1.0, 1.0]), &r).unwrap();
+            let (f, _) = resultants(&m, &given, [0.0; 3]);
+            let force = 1e4 * half * c * c * c / 6.0;
+            assert!(close(f[0], force, force), "{} vs {force}", f[0]);
+        }
     }
 
     /// A bore of radius R = 1 and length L = 1 in a ring of 16 segments (outer radius 2) about the
