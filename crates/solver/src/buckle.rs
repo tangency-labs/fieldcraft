@@ -23,11 +23,14 @@
 //!   passes the first load factor and is factored by LDLᵀ ([`crate::ldlt`]), whose inertia counts
 //!   the load factors between 0 and σ (Sylvester's law), reported so none is missed silently.
 //!
-//! **Trusses and shells** add their own initial-stress stiffness: a member's string matrix
+//! **Trusses, shells and axisymmetric shells** add their own initial-stress stiffness: a member's string matrix
 //! under its axial force ([`fieldcraft_fem::truss::Truss::geometric_stiffness`]) and a flat
 //! shell's membrane forces acting on the slopes of its translations
-//! ([`fieldcraft_fem::shell::Shell::geometric_stiffness`]), from the preload's section forces.
-//! Beams and axisymmetric shells have none yet and are refused by name.
+//! ([`fieldcraft_fem::shell::Shell::geometric_stiffness`]), from the preload's section forces; and an
+//! axisymmetric shell's section forces acting on the second-order part of its strains
+//! ([`fieldcraft_fem::axishell::AxiShell::geometric_stiffness`]). Beams have none yet and are refused by name.
+//! An axisymmetric model has axisymmetric modes only: a shell of revolution can buckle into waves round its
+//! circumference at a lower load, which a warning says.
 //!
 //! Modes are scaled to a largest translation of 1 (positive; the largest rotation when a mode
 //! has no translation).
@@ -154,17 +157,18 @@ pub fn solve_buckle(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
             "axisymmetric elements with twist in buckling steps: their initial-stress stiffness is not implemented".into(),
         ));
     }
-    if let Some(s) = mesh.structural.iter().find(|s| !matches!(s.section, Section::Shell(_))) {
-        let what = if matches!(s.section, Section::AxiShell(_)) { "axisymmetric shells" } else { "beams" };
-        return Err(Error::NotSupported(format!(
-            "{what} in buckling steps (element {}): their initial-stress stiffness is not implemented",
-            s.label
-        )));
+    if let Some(s) = mesh.structural.iter().find(|s| matches!(s.section, Section::Beam { .. })) {
+        return Err(Error::NotSupported(format!("beams in buckling steps (element {}): their initial-stress stiffness is not implemented", s.label)));
     }
     // The preload: the step solved as a linear static step.
     let setup = Setup { model, resolved: &resolved, mesh: &mesh, step, sector: None };
     let preload = static_on(&setup, limits)?;
     let mut warnings: Vec<String> = preload.warnings.clone();
+    if mesh.structural.iter().any(|s| matches!(s.section, Section::AxiShell(_))) {
+        warnings.push(
+            "the modes are axisymmetric, as the model is: axisymmetric shells can buckle into waves round the circumference at a lower load, which only a 3D shell model finds".into(),
+        );
+    }
     let stresses: BTreeMap<u32, Vec<[f64; 6]>> = preload.elements.iter().map(|e| (e.label, e.points.iter().map(|p| p.stress).collect())).collect();
 
     let graph = pattern(&mesh);
@@ -217,13 +221,16 @@ pub fn solve_buckle(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
         let forces = preload.shells.get(round).unwrap_or_default();
         let computed: Vec<Vec<f64>> = fieldcraft_parallel::map_grained(shells.len(), crate::analysis::GRAIN, |i| -> Result<_> {
             let (s, r) = shells.get(i).zip(forces.get(i)).ok_or_else(|| Error::Internal("element index".into()))?;
-            let StructuralKernel::Shell(shell) = s.kernel()? else {
-                return Err(Error::Internal(format!("element {} is not a shell", s.label)));
-            };
             if r.label != s.label {
                 return Err(Error::Internal(format!("element {} has no preload section forces", s.label)));
             }
-            let data = shell.geometric_stiffness(&r.stress.forces).map_err(|err| Error::element(s.label, err))?.data;
+            let data = match s.kernel()? {
+                StructuralKernel::Shell(shell) => shell.geometric_stiffness(&r.stress.forces),
+                StructuralKernel::AxiShell(shell) => shell.geometric_stiffness(&r.stress.forces),
+                StructuralKernel::Beam(_) | StructuralKernel::Beam3(_) => return Err(Error::Internal(format!("element {} is not a shell", s.label))),
+            }
+            .map_err(|err| Error::element(s.label, err))?
+            .data;
             Ok(kind_block(&data, s.nodes.len(), DofSet::STRUCTURAL, structural))
         })
         .into_iter()
