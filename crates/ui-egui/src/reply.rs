@@ -384,8 +384,8 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
                     app.open_model(path);
                 }
             }
-            Act::Rerun if reply.command == "geometry.open" => {
-                if let Err(e) = app.start_job("geometry.open", reply.params.clone()) {
+            Act::Rerun if reply.command == "geometry.open" || app.takes_job(&reply.command, &reply.params) => {
+                if let Err(e) = app.start_job(&reply.command, reply.params.clone()) {
                     app.set_status(e, true);
                 }
             }

@@ -4604,6 +4604,39 @@ pub const RESULTS_DIFFERENCE: &[Field] = &[
     labels("nodes", "Nodes", LabelOf::Node).help("Node labels to list, each with its own difference.").hint("none"),
     reference("set", "Set", C::Set).help("A set whose nodes to list, instead of node labels."),
 ];
+
+const CONVERGENCE_QUANTITIES: &[(&str, &str)] = &[
+    ("von_mises", "Von Mises stress"),
+    ("displacement", "Displacement magnitude"),
+    ("max_principal", "Max. principal stress"),
+    ("stress_xx", "Stress XX"),
+    ("stress_yy", "Stress YY"),
+    ("stress_zz", "Stress ZZ"),
+    ("stress_xy", "Stress XY"),
+    ("stress_xz", "Stress XZ"),
+    ("stress_yz", "Stress YZ"),
+];
+
+pub const RESULTS_CONVERGENCE: &[Field] = &[
+    SOLVED,
+    choice("quantity", "Quantity", CONVERGENCE_QUANTITIES).help("The peak nodal scalar tracked across mesh sizes.").def("\"von_mises\""),
+    reference("set", "Set", C::Set).help("Geometry set where the peak is evaluated; the whole model when empty.").hint("whole model"),
+    list("sizes", "Mesh sizes", &above_zero("", "Size", D::Length), crate::convergence::MAX_SIZES)
+        .help("Explicit sequence of 3 to 16 mesh sizes to solve; overrides Levels and Ratio when given."),
+    int("levels", "Refinement levels", super::convergence::MIN_LEVELS as i64, super::convergence::MAX_LEVELS as i64)
+        .help("Number of meshes to solve when Sizes is empty.")
+        .def("3"),
+    range("ratio", "Refinement ratio", D::None, super::convergence::MIN_RATIO, super::convergence::MAX_RATIO)
+        .help("Factor by which each successive mesh size shrinks when Sizes is empty.")
+        .def("1.5"),
+    range("tolerance", "Tolerance", D::None, super::convergence::MIN_TOLERANCE, super::convergence::MAX_TOLERANCE)
+        .help("Target relative GCI error below which the study reports converged.")
+        .def("0.05"),
+    num("reference", "Reference value", D::ConvergenceValue).help("Optional known analytical or benchmark value to compare against."),
+    MAX_DOFS,
+    MAX_FACTOR,
+    THREADS,
+];
 pub const RESULTS_LINEARIZE: &[Field] = &[
     SOLVED,
     xyz("from", "From", D::Length)
@@ -4841,6 +4874,7 @@ mod tests {
         "no saved view",
         "cannot be subtracted",
         "no render",
+        "no parametric meshing step",
     ];
 
     /// Fill top-level required names (a fresh one) and references (the first existing item).
