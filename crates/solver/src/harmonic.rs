@@ -113,7 +113,7 @@ impl HarmonicResult {
 
 /// The amplitude |U| and phase atan2(Y, X) (radians, in (−π, π]) of one complex component.
 pub fn amplitude_and_phase(re: f64, im: f64) -> (f64, f64) {
-    ((re * re + im * im).sqrt(), libm::atan2(im, re))
+    (libm::hypot(re, im), libm::atan2(im, re))
 }
 
 /// The step's load vector as the real and imaginary parts of Σ F e^{iφ}: each load's own vector
