@@ -1370,6 +1370,11 @@ impl ModelApp {
         Ok(())
     }
 
+    pub(crate) fn journal_edit_params(&self, index: usize, params: Value) -> Value {
+        let discard_redo = self.dialog.as_ref().is_some_and(|d| d.discard_redo);
+        json!({"index": index, "params": params, "discard_redo": discard_redo})
+    }
+
     fn submit_journal_edit(&mut self, index: usize) {
         if self.check_journal_edit_fresh(index).is_err() {
             return;
@@ -1382,11 +1387,13 @@ impl ModelApp {
         let replay_start = if index < oldest_undo { 0 } else { index };
         // Baseline verification + edited replay execute two passes against the per-frame
         // synchronous command budget (`crate::PER_FRAME`).
-        let replay_steps = self.session.journal.len().saturating_sub(replay_start) + self.session.undo_depth().1;
+        let edit_params = self.journal_edit_params(index, params);
+        let replay_redo = !self.dialog.as_ref().is_some_and(|d| d.discard_redo);
+        let redo_steps = if replay_redo { self.session.undo_depth().1 } else { 0 };
+        let replay_steps = self.session.journal.len().saturating_sub(replay_start) + redo_steps;
         let tail_is_long = replay_steps.saturating_mul(2) > crate::PER_FRAME
             || self.session.journal.get(replay_start..).is_some_and(|slice| slice.iter().any(|(c, _)| is_long(c)))
-            || self.session.redo_entries().any(|(c, _)| is_long(c));
-        let edit_params = json!({"index": index, "params": params});
+            || (replay_redo && self.session.redo_entries().any(|(c, _)| is_long(c)));
         if !tail_is_long {
             match self.run_command("edit.journal.step", edit_params, crate::Invocation::Form) {
                 Ok(_) => self.form_done(),

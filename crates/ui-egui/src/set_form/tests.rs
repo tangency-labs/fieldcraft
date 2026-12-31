@@ -51,6 +51,37 @@ fn set_name(app: &mut ModelApp, name: &str) {
     app.dialog.as_mut().unwrap().text = p.to_string();
 }
 
+#[test]
+fn set_history_edit_can_discard_a_redo_that_would_change_nothing() {
+    let ctx = egui::Context::default();
+    let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+    app.run("mesh.node.add", json!({"label": 1, "xyz": [0, 0, 0]})).unwrap();
+    app.run("mesh.node.add", json!({"label": 2, "xyz": [1, 0, 0]})).unwrap();
+    app.run("model.set.create", json!({"name": "S", "nodes": [1]})).unwrap();
+    app.run("model.set.edit", json!({"name": "S", "nodes": [2]})).unwrap();
+    app.roll_to(3);
+
+    app.open_form("model.set.edit", json!({"name": "S", "nodes": [1]}));
+    let texts = run(&mut app, &ctx, vec![]);
+    assert!(!texts.iter().any(|(text, _)| text.contains("Discard 1 undone step")));
+    app.close_dialog();
+
+    assert!(app.open_journal_step_edit(2));
+    run(&mut app, &ctx, vec![]);
+    app.select(vec![selection::Item::Node(2)], Mode::Replace);
+    click_target(&mut app, &ctx, "dialog:ok");
+    let error = app.dialog.as_ref().unwrap().error.as_deref().unwrap();
+    assert!(error.contains("redo step no longer changes"), "{error}");
+    assert_eq!(app.session.undo_depth(), (3, 1));
+
+    click_target(&mut app, &ctx, "history:discard_redo");
+    assert!(app.dialog.as_ref().unwrap().discard_redo);
+    click_target(&mut app, &ctx, "dialog:ok");
+    assert!(app.dialog.is_none());
+    assert_eq!(app.session.undo_depth(), (3, 0));
+    assert_eq!(app.session.journal[2].1["nodes"], json!([2]));
+}
+
 /// The form draws the selector, method, filters, picked box and name, each under its small label;
 /// the generic schema's controls (body drop-down, Open Design, per-row Face/Edge/Vertex fields,
 /// Nodes/Elements drop-downs, Use selection) and the section headings are gone.

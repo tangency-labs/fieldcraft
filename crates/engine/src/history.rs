@@ -133,7 +133,8 @@ struct EditSnapshot {
     non_journalled_base: bool,
     edit_index: usize,
     undo_len: usize,
-    redo_entries: Vec<(String, Value)>,
+    /// Keep the original states so restoring the branch never reruns commands or rereads files.
+    redo: Vec<RedoStep>,
     external: Option<ExternalState>,
     /// The session's external-results generation when the snapshot's edit is current; results
     /// imported afterwards are newer than `external` and stay when the edit is undone or redone.
@@ -308,10 +309,12 @@ fn json_bytes(v: &Value) -> usize {
     }
 }
 
+fn entry_bytes((cmd, params): &(String, Value)) -> usize {
+    std::mem::size_of::<(String, Value)>().saturating_add(cmd.capacity()).saturating_add(json_bytes(params))
+}
+
 fn journal_bytes(journal: &[(String, Value)]) -> usize {
-    journal.iter().fold(0usize, |acc, (cmd, params)| {
-        acc.saturating_add(std::mem::size_of::<(String, Value)>()).saturating_add(cmd.capacity()).saturating_add(json_bytes(params))
-    })
+    journal.iter().fold(0usize, |acc, entry| acc.saturating_add(entry_bytes(entry)))
 }
 
 fn model_bytes(m: &Model) -> usize {
@@ -449,18 +452,14 @@ impl Session {
             .saturating_add(external)
     }
 
-    fn edit_snapshot_bytes(
-        &self,
-        state: &State,
-        journal: &[(String, Value)],
-        redo_entries: &[(String, Value)],
-        external: Option<&ExternalState>,
-    ) -> usize {
+    fn edit_snapshot_bytes(&self, state: &State, journal: &[(String, Value)], redo: &[RedoStep], external: Option<&ExternalState>) -> usize {
         let ext_bytes = external
             .filter(|ext| ext.external_generation != self.external_generation)
             .and_then(|ext| ext.external.as_ref())
             .map_or(0, |data| data.frames.iter().map(fieldcraft_io::external::Frame::storage_bytes).sum::<usize>());
-        self.kept_bytes(state).saturating_add(journal_bytes(journal)).saturating_add(journal_bytes(redo_entries)).saturating_add(ext_bytes)
+        let redo_bytes =
+            redo.iter().fold(0usize, |acc, step| acc.saturating_add(self.kept_bytes(&step.state)).saturating_add(entry_bytes(&step.entry)));
+        self.kept_bytes(state).saturating_add(journal_bytes(journal)).saturating_add(redo_bytes).saturating_add(ext_bytes)
     }
 
     pub(crate) fn undo_state_at(&self, index: usize) -> Option<State> {
@@ -483,8 +482,8 @@ impl Session {
     /// record a lean pre-edit snapshot, and prune unreachable or excess snapshots.
     pub(crate) fn commit_edit_history(&mut self, before: &mut Session, from_start: bool, index: usize, oldest_undo: usize, replayed: usize) {
         let pre_undo_len = before.history.undo.len();
-        let pre_redo_entries: Vec<(String, Value)> = before.redo_entries().cloned().collect();
         let is_last_step_no_redo = !from_start && index + 1 == before.journal.len() && before.history.redo.is_empty();
+        let pre_redo = std::mem::take(&mut before.history.redo);
         let pre_external =
             (before.external_generation != self.external_generation || before.external_view != self.external_view).then(|| before.external_state());
         let pre_state = State {
@@ -510,7 +509,7 @@ impl Session {
             combined.append(&mut self.history.undo);
             self.history.undo = combined;
         }
-        let bytes = self.edit_snapshot_bytes(&pre_state, &pre_journal, &pre_redo_entries, pre_external.as_ref());
+        let bytes = self.edit_snapshot_bytes(&pre_state, &pre_journal, &pre_redo, pre_external.as_ref());
         self.history.edit_undo = prior_edit_undo;
         self.history.edit_redo.clear();
         self.history.edit_undo.push(EditSnapshot {
@@ -521,7 +520,7 @@ impl Session {
             non_journalled_base: pre_non_journalled,
             edit_index: index,
             undo_len: pre_undo_len,
-            redo_entries: pre_redo_entries,
+            redo: pre_redo,
             external: pre_external,
             after_external_generation: self.external_generation,
             bytes,
@@ -677,9 +676,8 @@ impl Session {
         let cur_done = self.journal.len();
         let cur_undo_len = self.history.undo.len();
         let cur_oldest = cur_done.saturating_sub(cur_undo_len);
-        let cur_redo_entries: Vec<(String, Value)> = self.redo_entries().cloned().collect();
+        let cur_redo = std::mem::replace(&mut self.history.redo, snap.redo);
         let mut old_undo = std::mem::take(&mut self.history.undo);
-        self.history.clear_redo();
 
         let restore_external = self.external_generation == snap.after_external_generation;
         let prev_external = snap.external.filter(|_| restore_external).map(|ext| self.swap_external_state(ext));
@@ -688,7 +686,7 @@ impl Session {
         let prev_header = std::mem::replace(&mut self.journal_header, snap.journal_header);
         let prev_non_journalled = std::mem::replace(&mut self.non_journalled_base, snap.non_journalled_base);
 
-        let opp_bytes = self.edit_snapshot_bytes(&prev_state, &prev_journal, &cur_redo_entries, prev_external.as_ref());
+        let opp_bytes = self.edit_snapshot_bytes(&prev_state, &prev_journal, &cur_redo, prev_external.as_ref());
         let opp = EditSnapshot {
             after_revision: self.revision,
             state: prev_state,
@@ -697,7 +695,7 @@ impl Session {
             non_journalled_base: prev_non_journalled,
             edit_index: snap.edit_index,
             undo_len: cur_undo_len,
-            redo_entries: cur_redo_entries,
+            redo: cur_redo,
             external: prev_external,
             after_external_generation: self.external_generation,
             bytes: opp_bytes,
@@ -706,7 +704,7 @@ impl Session {
         let target_done = self.journal.len();
         let target_undo_len = snap.undo_len;
         let target_oldest = target_done.saturating_sub(target_undo_len);
-        if target_undo_len == 0 && snap.redo_entries.is_empty() {
+        if target_undo_len == 0 {
             drop(old_undo);
             return opp;
         }
@@ -777,33 +775,6 @@ impl Session {
                     self.history.undo = replay.history.undo;
                 }
             }
-        }
-
-        if !snap.redo_entries.is_empty() {
-            let mut replay = crate::cmd::edit::prepare_within_history_replay(self, target_done, self.snapshot(), None);
-            let mut steps = Vec::with_capacity(snap.redo_entries.len());
-            for (cmd, params) in snap.redo_entries {
-                let single = [(cmd.clone(), params.clone())];
-                let Some(script) = build_replay_script(&self.journal_header, &single) else {
-                    break;
-                };
-                let prev_doc = replay.document();
-                let prev_len = replay.journal.len();
-                let Ok(run) = replay.run_script_kept(&script, |_| ()) else {
-                    break;
-                };
-                if run.failure.is_some() || replay.journal.len() == prev_len {
-                    break;
-                }
-                let mut post_state = replay.snapshot();
-                if !prev_doc.matches(&replay) {
-                    post_state.document = Some(replay.document());
-                }
-                let bytes = self.kept_bytes(&post_state);
-                steps.push(RedoStep { state: post_state, entry: (cmd, params), bytes });
-            }
-            steps.reverse();
-            self.history.redo = steps;
         }
 
         opp
@@ -961,6 +932,25 @@ mod tests {
         s.set_undo_memory(0);
         assert_eq!(s.undo_depth(), (0, 0));
         assert_eq!(s.history.bytes, 0);
+    }
+
+    #[test]
+    fn edit_snapshot_budget_includes_the_whole_redo_branch() {
+        let mut s = Session::default();
+        for label in 1..=3 {
+            add_node(&mut s, label);
+        }
+        s.execute("edit.roll", &json!({"to": 1})).unwrap();
+        s.execute("edit.journal.step", &json!({"index": 0, "params": {"label": 1, "xyz": [4, 0, 0]}})).unwrap();
+        let snap = s.history.edit_undo.last().unwrap();
+        assert_eq!(snap.redo.len(), 2);
+        let commands = journal_bytes(&snap.journal) + snap.redo.iter().map(|step| entry_bytes(&step.entry)).sum::<usize>();
+        // The active snapshot and both redo states hold one, two and three nodes respectively.
+        let limit = commands + 6 * NODE_BYTES;
+        assert_eq!(snap.bytes, limit);
+        s.set_undo_memory(limit - 1);
+        assert_eq!(s.edit_undo_len(), 0);
+        assert_eq!(s.undo_depth(), (3, 0));
     }
 
     #[test]
