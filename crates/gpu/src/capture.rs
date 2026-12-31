@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use fieldcraft_render::{Camera, Rgb, Scene};
 
 use crate::select::{self, Policy};
-use crate::view::{Frame, GpuScene, GpuTarget, Layer, Pipelines};
+use crate::view::{Fills, Frame, GpuScene, GpuTarget, Layer, Pipelines};
 use crate::{GpuError, Result};
 use crate::{Renderer, Tier};
 
@@ -133,15 +133,22 @@ impl Capturer {
     /// the overlay) seen by `cam`, over the scene's background. Widths are taken as pixels.
     pub fn rgba(&self, scene: &Scene, layers: &[&Scene], cam: &Camera, w: u32, h: u32) -> Result<Vec<u8>> {
         let (d, q) = (&self.device, &self.queue);
+        let mut arranged: Result<()> = Ok(());
         let drawn = self.offscreen(w, h, |pass| {
             let mut uploaded = [Layer::default(), Layer::default(), Layer::default()];
             for (layer, s) in uploaded.iter_mut().zip(std::iter::once(scene).chain(layers.iter().copied())) {
                 layer.upload(d, q, &GpuScene::from_scene(s, 1.0));
             }
-            self.pipelines.write_frame(q, &Frame::of(cam, w as f32, h as f32, scene.radius));
+            let frame = Frame::of(cam, w as f32, h as f32, scene.radius);
+            self.pipelines.write_frame(q, &frame);
             let [s, y, o] = &uploaded;
-            self.pipelines.paint(pass, s, y, o);
+            let mut fills = Fills::default();
+            match fills.arrange(d, q, [s, y, o], &frame) {
+                Ok(()) => self.pipelines.paint(pass, s, y, o, &fills),
+                Err(e) => arranged = Err(e),
+            }
         })?;
+        arranged?;
         finish(&drawn, scene, layers, cam, w, h)
     }
 
@@ -425,6 +432,35 @@ mod tests {
                 });
             }
         });
+    }
+
+    /// Overlapping translucent faces are blended from back to front on the GPU too, whatever order
+    /// and layer they are stored in: the nearer colour prevails, from either side (#2013).
+    #[test]
+    fn translucent_faces_blend_back_to_front() {
+        let cap = match Capturer::open(Policy::from_env().unwrap()) {
+            Ok(Some(c)) => c,
+            Ok(None) if crate::select::gpu_required() => panic!("FIELDCRAFT_REQUIRE_GPU=1 but no GPU adapter"),
+            Err(e) if crate::select::gpu_required() => panic!("FIELDCRAFT_REQUIRE_GPU=1 but no GPU device: {e}"),
+            Ok(None) => return eprintln!("no GPU adapter: skipped"),
+            Err(e) => return eprintln!("no GPU device ({e}): skipped"),
+        };
+        let (scene, front) = triangle();
+        let fill = |y: f64, color: Rgb| fieldcraft_render::SceneFill {
+            tri: SceneTri { p: scene.tris[0].p.map(|p| Vec3::new(p.x, y, p.z)), color, ..scene.tris[0] },
+            alpha: 0.5,
+        };
+        let of = |fills: Vec<fieldcraft_render::SceneFill>| Scene { fills, radius: 4.0, ..Default::default() };
+        let (green, blue) = (fill(-0.5, Rgb(0, 255, 0)), fill(0.5, Rgb(0, 0, 255)));
+        let mut behind = front;
+        behind.set_view(fieldcraft_render::StandardView::Back);
+        for (cam, near, far) in [(front, 1, 2), (behind, 2, 1)] {
+            let one = cap.rgba(&of(vec![green, blue]), &[], &cam, 64, 64).unwrap();
+            assert!(one == cap.rgba(&of(vec![blue, green]), &[], &cam, 64, 64).unwrap(), "the stored order shows");
+            assert!(one == cap.rgba(&of(vec![green]), &[&of(vec![blue])], &cam, 64, 64).unwrap(), "the layers' order shows");
+            let px = &one[(32 * 64 + 32) * 4..(32 * 64 + 32) * 4 + 3];
+            assert!(px[near] > px[far] + 20, "{px:?}");
+        }
     }
 
     /// A picture drawn from inside another's `paint` on the same capturer returns: the thread
