@@ -612,6 +612,61 @@ fn initial_overclosure_is_adjusted_or_refused() {
     assert!(e.contains("starts") && e.contains("inside"), "{e}");
 }
 
+/// A hot quarter disc (radii 0.2 to 1) of `pin` divisions in a cold ring (1 + `clearance` to 2)
+/// of `ring`, free along Z; the interface's normal force and the facet-gap warning.
+fn shrink_fit(kind: ElementKind, ring: usize, pin: usize, clearance: f64) -> (f64, Option<String>) {
+    let mut b = Blocks::default();
+    let sector = |r0: f64, r1: f64| {
+        move |p: [f64; 3]| {
+            let (r, t) = (r0 + (r1 - r0) * p[0], 0.5 * std::f64::consts::PI * p[1]);
+            [r * t.cos(), r * t.sin(), 0.1 * p[2]]
+        }
+    };
+    let outer = b.quadratic_block(kind, [3, ring, 1], true, sector(1.0 + clearance, 2.0));
+    let inner = b.quadratic_block(kind, [3, pin, 1], true, sector(0.2, 1.0));
+    b.define(200e3, 0.3, NonlinearStatic { nonlinear_geometry: false, initial_increment: 1.0, ..NonlinearStatic::default() });
+    let mut hot = b.model.material("Mat").unwrap().clone();
+    hot.thermal = Some(Thermal { expansion: Some(Directional::Isotropic(1.2e-5)), reference_temperature: 300.0, ..Thermal::default() });
+    b.model.replace_material("Mat", hot).unwrap();
+    let radius = |x: [f64; 3]| x[0].hypot(x[1]);
+    b.face_set("bore", &outer, |x| near(radius(x), 1.0 + clearance));
+    b.face_set("shaft", &inner, |x| near(radius(x), 1.0));
+    b.pair("fit", "bore", "shaft");
+    b.bc("x0", [Some(0.0), None, None], |x| near(x[0], 0.0));
+    b.bc("y0", [None, Some(0.0), None], |x| near(x[1], 0.0));
+    b.bc("z0", [None, None, Some(0.0)], |x| near(x[2], 0.0));
+    let nodes: std::collections::BTreeSet<u32> = inner.iter().flat_map(|l| b.model.element(*l).unwrap().nodes.clone()).collect();
+    b.model.add_set("hot", Set { nodes: nodes.into_iter().collect(), ..Set::default() }).unwrap();
+    b.model.add_load("heat", Load::Temperature { target: Target::Set("hot".into()), value: 400.0 }).unwrap();
+    b.model.set_load_active("Step", "heat", true).unwrap();
+    let r = solve_nonlinear(&b.model, Some("Step"), &Limits::default()).unwrap();
+    (r.contacts[0].normal_force, r.warnings.iter().find(|w| w.contains("depth of the facets")).cloned())
+}
+
+/// The facets of a pin meshed coarser than its bore start apart from it by R (θ² − θ'²)/12 on
+/// average (θ and θ' the facets' angles), which a shrink fit loses: warned about, and only there.
+#[test]
+fn a_gap_between_the_facets_of_a_fit_is_warned_about() {
+    let hex8 = ElementKind::Hex8;
+    let (matching, quiet) = shrink_fit(hex8, 8, 8, 0.0);
+    assert!(matching > 0.0 && quiet.is_none(), "{quiet:?}");
+    for kind in [hex8, ElementKind::Tet4] {
+        // The gap, 1.8e-3, is more than the heat closes (1.2e-3).
+        let (lost, warning) = shrink_fit(kind, 12, 8, 0.0);
+        let text = warning.unwrap();
+        assert!(lost.abs() < 1e-6 * matching && text.contains("quadratic elements"), "{lost} {text}");
+    }
+    // 37 % of the fit is lost, and warned about.
+    let (part, warning) = shrink_fit(hex8, 24, 16, 0.0);
+    assert!((0.55..0.7).contains(&(part / matching)) && warning.is_some(), "{} {warning:?}", part / matching);
+    // The finer mesh inside overlaps instead; quadratic faces follow the circle; and a clearance
+    // drawn wider than the facets are deep is no doubt meant.
+    for (kind, ring, pin, clearance) in [(hex8, 8, 12, 0.0), (ElementKind::Hex20, 12, 8, 0.0), (hex8, 12, 8, 0.02)] {
+        let (_, warning) = shrink_fit(kind, ring, pin, clearance);
+        assert_eq!(warning, None, "{kind:?} {ring} {pin} {clearance}");
+    }
+}
+
 #[test]
 fn contact_results_do_not_depend_on_the_thread_count() {
     let b = stacked(0.0, InitialPenetration::Adjust);
