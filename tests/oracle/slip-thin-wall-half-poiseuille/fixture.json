@@ -1,0 +1,21 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "u_high": {
+      "band": 2.8076171875e-10,
+      "value": 0.28076171875
+    },
+    "u_low": {
+      "band": 3.0761718750000004e-11,
+      "value": 0.03076171875
+    },
+    "u_mid": {
+      "band": 2.2216796875000002e-10,
+      "value": 0.22216796875
+    },
+    "w_high": {
+      "band": 1.40380859375e-10,
+      "value": -0.140380859375
+    }
+  }
+}

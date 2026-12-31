@@ -13,7 +13,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session, StepResult, 
 pub const MEASURE: CommandSpec = CommandSpec {
     id: "results.fluid.measure",
     label: "Fluid Measurements",
-    params: r#"{"step": "Flow", "frame": 10, "from": "x_min", "to": "x_max"} — read-only measurements of one saved fluid frame (default the last): every open box face's fluid area, area-mean static gauge pressure, temperature and velocity, separate inflow/outflow volume and mass rates (at the reference density; a result with per-cell densities: each cell's own), mass-flow-weighted temperatures and advective sensible heat relative to the mixed inflow temperature; every recorded box/obstacle wall's heat rate, positive into the wall, interpolated at the frame time without extrapolation. Optional `from` and `to` give their area-mean static pressure difference. Returns `rows` with face/body, quantity, value and unit, and the same table as `csv` including step/frame/time. Null means unavailable; a blocked face has no mean. Instantaneous saved-frame measurements, not time averages or a validation verdict; no port conduction, arbitrary surfaces, exchanger effectiveness or complete energy balance yet. Stale results are refused"#,
+    params: r#"{"step": "Flow", "frame": 10, "from": "x_min", "to": "x_max"} — read-only measurements of one saved fluid frame (default the last): every open box face's and opening's fluid area, area-mean static gauge pressure, temperature and velocity, separate inflow/outflow volume and mass rates (at the reference density; a result with per-cell densities: each cell's own), mass-flow-weighted temperatures and advective sensible heat relative to the mixed inflow temperature; every recorded box/obstacle wall's heat rate, positive into the wall, interpolated at the frame time without extrapolation. Optional `from` and `to` (box faces or openings, by name) give their area-mean static pressure difference. Returns `rows` with face/body, quantity, value and unit, and the same table as `csv` including step/frame/time. Null means unavailable; a blocked face has no mean. Instantaneous saved-frame measurements, not time averages or a validation verdict; no port conduction, arbitrary surfaces, exchanger effectiveness or complete energy balance yet. Stale results are refused"#,
     form: Some(super::forms::FLUID_MEASURE),
     kind: CommandKind::Session,
     requires: &[Requirement::Result, Requirement::FluidResult],
@@ -36,13 +36,12 @@ fn measure(s: &mut Session, p: &Value) -> Result<Value> {
     let pressure_drop = match (super::opt::<String>(p, "from")?, super::opt::<String>(p, "to")?) {
         (Some(from), Some(to)) => {
             let pressure = |key: &str, name: &str| {
-                let face = BoxFace::ALL
-                    .into_iter()
-                    .find(|f| f.name() == name)
-                    .ok_or_else(|| EngineError::invalid(key, "use x_min, x_max, y_min, y_max, z_min or z_max"))?;
+                if !(BoxFace::ALL.iter().any(|f| f.name() == name) || r.openings.iter().any(|o| o.name == name)) {
+                    return Err(EngineError::invalid(key, "use x_min, x_max, y_min, y_max, z_min, z_max or an opening's name"));
+                }
                 ports
                     .iter()
-                    .find(|port| port.face == face)
+                    .find(|port| port.name() == name)
                     .and_then(|port| port.mean)
                     .map(|m| m.pressure)
                     .ok_or_else(|| EngineError::invalid(key, format!("face `{name}` has no open fluid area to measure")))
@@ -78,7 +77,7 @@ fn measure(s: &mut Session, p: &Value) -> Result<Value> {
         ]);
     };
     for port in &ports {
-        let face = port.face.name();
+        let face = port.name();
         let mean = port.mean;
         add(None, face, "area", Q::Area, Some(port.area));
         add(None, face, "area_mean_pressure", Q::Pressure, mean.map(|m| m.pressure));

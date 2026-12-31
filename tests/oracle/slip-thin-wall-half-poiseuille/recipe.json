@@ -1,0 +1,86 @@
+[
+ {
+  "command": "model.units",
+  "params": {
+   "system": "m-kg-s-N-Pa",
+   "temperature": "°C"
+  }
+ },
+ {
+  "command": "model.material.create",
+  "params": {
+   "name": "Fluid",
+   "density": 1.0,
+   "fluid": {
+    "type": "newtonian",
+    "viscosity": 0.1
+   }
+  }
+ },
+ {
+  "command": "model.fluid_domain.create",
+  "params": {
+   "name": "Channel",
+   "material": "Fluid",
+   "min": [
+    0,
+    0,
+    0
+   ],
+   "max": [
+    0.125,
+    1.0,
+    0.125
+   ],
+   "spacing": 0.0625,
+   "acceleration": [
+    0.1,
+    0,
+    -0.05
+   ],
+   "faces": {
+    "x_min": {
+     "type": "periodic"
+    },
+    "x_max": {
+     "type": "periodic"
+    },
+    "z_min": {
+     "type": "periodic"
+    },
+    "z_max": {
+     "type": "periodic"
+    }
+   },
+   "baffles": [
+    {
+     "name": "Sheet",
+     "axis": "y",
+     "position": 0.25,
+     "conductance": 0,
+     "slip": true
+    }
+   ]
+  }
+ },
+ {
+  "command": "model.step.create",
+  "params": {
+   "name": "Run",
+   "procedure": {
+    "type": "fluid",
+    "domain": "Channel",
+    "end_time": 58.59374999999999,
+    "time_step": 0.006510416666666666,
+    "frames": 1
+   }
+  }
+ },
+ {
+  "command": "solve.fluid",
+  "params": {
+   "step": "Run"
+  },
+  "id": "solve"
+ }
+]

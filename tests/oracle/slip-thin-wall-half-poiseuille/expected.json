@@ -1,0 +1,99 @@
+{
+ "title": "Flow either side of a slip thin wall: each side half a plane Poiseuille flow, fastest at the sheet",
+ "kind": "theory",
+ "source": "Plane Poiseuille flow, u = g y (H − y)/(2ν) between plates H apart (G. K. Batchelor, An Introduction to Fluid Dynamics, §4.2): its mid-plane bears no shear, so with a frictionless sheet a distance h from a plate the flow between is half of that for H = 2h",
+ "quantities": [
+  {
+   "id": "u_low",
+   "quantity": "u beside the sheet on its lower side, y = 0.21875 m, h = 0.25 m",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Run",
+     "points": [
+      [
+       0.03125,
+       0.21875,
+       0.03125
+      ]
+     ]
+    },
+    "pointer": "/points/0/velocity/0"
+   },
+   "value": 0.03076171875,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "the lattice carries a parabola between halfway walls exactly at the default Λ = 3/16, and the last of the start-up has fallen by e^(−π² ν t/4h²) = e^(−25.7); what is left is rounding in the saved fields (single precision, 6e-8)"
+  },
+  {
+   "id": "u_high",
+   "quantity": "u beside the sheet on its upper side, y = 0.28125 m (0.71875 m from the upper plate, h = 0.75 m)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Run",
+     "points": [
+      [
+       0.03125,
+       0.28125,
+       0.03125
+      ]
+     ]
+    },
+    "pointer": "/points/0/velocity/0"
+   },
+   "value": 0.28076171875,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "the lattice carries a parabola between halfway walls exactly at the default Λ = 3/16, and the last of the start-up has fallen by e^(−π² ν t/4h²) = e^(−25.7); what is left is rounding in the saved fields (single precision, 6e-8)"
+  },
+  {
+   "id": "w_high",
+   "quantity": "w there, driven by the acceleration's component along z",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Run",
+     "points": [
+      [
+       0.03125,
+       0.28125,
+       0.03125
+      ]
+     ]
+    },
+    "pointer": "/points/0/velocity/2"
+   },
+   "value": -0.140380859375,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "the lattice carries a parabola between halfway walls exactly at the default Λ = 3/16, and the last of the start-up has fallen by e^(−π² ν t/4h²) = e^(−25.7); what is left is rounding in the saved fields (single precision, 6e-8)"
+  },
+  {
+   "id": "u_mid",
+   "quantity": "u at y = 0.59375 m (0.40625 m from the upper plate)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Run",
+     "points": [
+      [
+       0.03125,
+       0.59375,
+       0.03125
+      ]
+     ]
+    },
+    "pointer": "/points/0/velocity/0"
+   },
+   "value": 0.22216796875,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "the lattice carries a parabola between halfway walls exactly at the default Λ = 3/16, and the last of the start-up has fallen by e^(−π² ν t/4h²) = e^(−25.7); what is left is rounding in the saved fields (single precision, 6e-8)"
+  }
+ ]
+}

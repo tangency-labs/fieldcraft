@@ -208,6 +208,7 @@ fn probe_series(sigma: Option<f64>) -> Result<Vec<f64>> {
         fans: vec![],
         actuator_disks: vec![],
         baffles: vec![],
+        openings: vec![],
         free_surface: None,
         layers: Vec::new(),
         refinement: Vec::new(),
