@@ -462,6 +462,50 @@ mod pipeline {
         }
     }
 
+    /// A refined region that asks for straight edges keeps its tet10 mid-edge nodes on their
+    /// chords; away from it they stay on the sphere, and the corners are the same.
+    #[test]
+    fn a_midside_rule_keeps_the_nodes_near_its_region_on_their_chords() {
+        use super::super::measure;
+        use crate::size::{MidsideRule, MidsideRules, Region};
+        let (p, t) = uv_sphere(10, 20);
+        let p: Vec<[f64; 3]> = p.iter().map(|c| c.map(|x| 5.0 * x)).collect();
+        let s = surface(&p, &t, [0.0; 3]);
+        let faces = vec![0u32; s.triangles().len()];
+        let s = BoundarySurface::new(s.points(), s.triangles(), &faces, &SurfaceOptions::default()).unwrap();
+        let cdt = tetrahedralize(&s, &CdtOptions::default()).unwrap();
+        let sphere = || vec![Some(AnalyticSurface::Sphere { center: [0.0; 3], radius: 5.0 })];
+        let o = QualityOptions { size: Some(1.5), order: Order::Quadratic, ..QualityOptions::default() };
+        let projected = quality_mesh(&s, &cdt, sphere(), &o).unwrap();
+        let upper = Region::Box { lo: [-6.0, -6.0, 0.0], hi: [6.0; 3] };
+        let reach = 1e-3;
+        let midside = MidsideRules::new(vec![MidsideRule { region: upper, size: reach, project: false }]);
+        let m = quality_mesh(&s, &cdt, sphere(), &QualityOptions { midside, ..o }).unwrap();
+        assert_eq!(m.elements, projected.elements);
+        let (mut straight, mut curved) = (0, 0);
+        for b in &m.boundary {
+            let e = &m.elements[b.tet as usize];
+            let k = b.opposite as usize;
+            for (n, (i, j)) in [(0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3)].into_iter().enumerate() {
+                if i == k || j == k {
+                    continue;
+                }
+                let at = |v: usize| m.points[e[v] as usize];
+                let chord = measure::mid(at(i), at(j));
+                let q = at(4 + n);
+                if chord[2] >= -reach {
+                    assert!(measure::dist(q, chord) < 1e-12, "{q:?} off its chord {chord:?}");
+                    straight += 1;
+                } else {
+                    assert_eq!(q, projected.points[e[4 + n] as usize]);
+                    assert!((measure::dist(q, [0.0; 3]) - 5.0).abs() < 1e-9, "{q:?}");
+                    curved += 1;
+                }
+            }
+        }
+        assert!(straight > 20 && curved > 20, "{straight} straight, {curved} curved");
+    }
+
     /// Refined far below its tessellation's facets (8 facets round, sag 0.23, elements 0.5), a
     /// cylinder's boundary nodes lie on the exact cylinder and caps, mid-side nodes included:
     /// A sphere's boundary vertices are cospherical, so every tetrahedron of its constrained

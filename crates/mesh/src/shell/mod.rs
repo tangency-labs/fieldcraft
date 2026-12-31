@@ -216,6 +216,9 @@ pub struct ShellOptions {
     /// Quadrilateral kinds: refill small cavities round irregular vertices with more regular
     /// patterns, where the worst quality around does not drop ([`cleanup`]). Off by default.
     pub cleanup: bool,
+    /// Second order: where the mid-side nodes near a refined region lie, in place of
+    /// `project_midside`.
+    pub midside: crate::size::MidsideRules,
 }
 
 /// A curve [`shell_mesh`] keeps as given ([`ShellOptions::held`]).
@@ -285,6 +288,7 @@ impl Default for ShellOptions {
             project_midside: false,
             project_corners: false,
             cleanup: false,
+            midside: crate::size::MidsideRules::default(),
         }
     }
 }
@@ -854,7 +858,7 @@ pub fn shell_mesh_on(input: &ShellInput, options: &ShellOptions, exact: Option<&
         let quads_only = options.kind != ShellKind::Tri3 && options.method == QuadMethod::Fast;
         corners::project_corners(&mut mesh, exact, size, quads_only)?;
     }
-    if options.order == 2 { order::second_order(mesh, &target, exact, options.project_midside) } else { Ok(mesh) }
+    if options.order == 2 { order::second_order(mesh, &target, exact, options.project_midside, &options.midside) } else { Ok(mesh) }
 }
 
 /// The report's corner angles of `elements` (corners each, triangles or quadrilaterals) on `points`:

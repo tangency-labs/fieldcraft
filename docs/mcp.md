@@ -235,12 +235,20 @@ edges of partition cells matching counts. Seed a face to seed every edge around 
 Ask for a local element size where the answer is decided (a fillet, a hole's wall, a contact
 patch) instead of making the whole part fine.
 
-1. `execute` `mesh.size.set {name, size, faces: [{body, face}] | bodies: [...] | box: {min, max} |
-   sphere: {center, radius}}` adds the control (or replaces the one of that name). Faces are
-   named as `inspect_model` lists them.
+1. `execute` `mesh.size.set {name, size, vertices: [{body, vertex}] | edges: [{body, edge}] |
+   faces: [{body, face}] | bodies: [...] | box: {min, max} | sphere: {center, radius}}` adds the
+   control (or replaces the one of that name). Faces are named as `inspect_model` lists them,
+   edges and vertices as `geometry.bodies` does. `growth` gives the control a rate of its own.
+   `project_midside` says whether second-order elements have their mid-side nodes on the geometry
+   (`true`) or on the chords of their edges (`false`), for the element edges whose middle lies
+   within the control's `size` of the region, however large the elements there are;
+   `mesh.tet.generate` and `mesh.shell` take it, and without it they place them as elsewhere.
+   With `true` two kinds of node still are not on the geometry: a tetrahedron's edges inside the
+   body stay straight, and a node that would fold its element is moved back towards its chord.
 2. `mesh.size.growth {rate}` sets how fast the size grows away from a control (the largest
    change of element size per unit length; 0.3 by default, 0.05 to 2).
-3. Mesh: every mesher honours the controls. The size at a point is the smallest of the mesh
+3. Mesh: every mesher but `mesh.shell`, `mesh.planar`, `mesh.block` (which takes `divisions`) and
+   `mesh.hex.extrude` honours the controls' sizes. The size at a point is the smallest of the mesh
    command's `size` and, over the controls, a control's size plus the growth rate times the
    distance to it. The tet mesher refines to that field; the structured hex meshers, the block
    projection and mesh plans divide their edges by it (a structured mesh carries a count across
@@ -248,7 +256,7 @@ patch) instead of making the whole part fine.
    size that needs more levels than `max_depth` is refused before meshing). A control on whole
    bodies is their size in place of the command's.
 4. `mesh.size.list` lists the controls, what each covers in the open design (`stale` when the
-   design no longer has a face it names) and the growth rate; `mesh.size.clear {names?}` removes
+   design no longer has geometry it names) and the growth rate; `mesh.size.clear {names?}` removes
    them. Controls are saved with the model.
 
 ## Meshing from the feature graph
