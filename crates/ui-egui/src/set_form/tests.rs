@@ -391,3 +391,109 @@ fn a_form_slims_the_bar_only_when_it_picks() {
     run(&mut app, &ctx, vec![]);
     assert_eq!(crate::viewport::picking_line(&app), None, "a material picks nothing");
 }
+
+/// Two tri3 shells in the plane z = 0, element 1's normal up and element 2's down.
+fn app_with_plate() -> ModelApp {
+    with_plate(fieldcraft_engine::Session::default())
+}
+
+/// The plate of [`app_with_plate`] in `session`.
+fn with_plate(mut session: fieldcraft_engine::Session) -> ModelApp {
+    let m = &mut session.model;
+    for (label, xyz) in [(1, [0.0, 0.0, 0.0]), (2, [1.0, 0.0, 0.0]), (3, [0.0, 1.0, 0.0]), (4, [1.0, 1.0, 0.0])] {
+        m.set_node(label, xyz).unwrap();
+    }
+    m.set_element(1, fieldcraft_model::ElementKind::Tri3, vec![1, 2, 3]).unwrap();
+    m.set_element(2, fieldcraft_model::ElementKind::Tri3, vec![2, 3, 4]).unwrap();
+    ModelApp::new(session)
+}
+
+/// The lines of the view's overlay drawn in the colour of load symbols: the shell side arrows
+/// (five lines each).
+fn side_lines(app: &mut ModelApp) -> usize {
+    let load = crate::theme::Tokens::get(app.ui.dark).glyph_colors().load;
+    app.overlay().1.lines.iter().filter(|l| l.color == load).count()
+}
+
+/// The set form shows the Shell side row; with a side, it says what the side loads and the view
+/// marks each picked shell's side with an arrow before OK; a side the shells cannot take is
+/// refused in the form, with no arrows (#1358).
+#[test]
+fn a_shell_side_is_previewed_before_ok() {
+    let ctx = egui::Context::default();
+    let mut app = app_with_plate();
+    app.open_form("model.set.create", json!({"name": "Wall", "elements": [1, 2], "side": {"type": "positive"}}));
+    // The first frame sizes the form without drawing it.
+    run(&mut app, &ctx, vec![]);
+    let texts = run(&mut app, &ctx, vec![]);
+    assert!(texts.iter().any(|(t, _)| t.contains("Shell side")), "{texts:?}");
+    assert!(texts.iter().any(|(t, _)| t.starts_with("Loads 2 shell faces")), "{texts:?}");
+    assert_eq!(app.set_side_preview().unwrap().unwrap().len(), 2);
+    assert_eq!(side_lines(&mut app), 10);
+    // The plate is flat: it encloses nothing, so it has no inside.
+    let mut p = params(&app);
+    p["side"] = json!({"type": "inside"});
+    app.dialog.as_mut().unwrap().text = p.to_string();
+    assert!(app.set_side_preview().unwrap().is_err());
+    let texts = run(&mut app, &ctx, vec![]);
+    assert!(texts.iter().any(|(t, _)| t.contains("encloses no volume")), "{texts:?}");
+    assert_eq!(side_lines(&mut app), 0);
+}
+
+/// A load selected in the browser marks the loaded side of its set's shells.
+#[test]
+fn a_selected_pressure_marks_its_side() {
+    let mut app = app_with_plate();
+    app.run("model.set.create", json!({"name": "Wall", "elements": [1, 2], "side": {"type": "negative"}})).unwrap();
+    app.run("model.load.create", json!({"name": "P", "type": "pressure", "set": "Wall", "magnitude": 1})).unwrap();
+    app.selected = None;
+    assert_eq!(side_lines(&mut app), 0, "nothing selected");
+    app.selected = Some((crate::browser::Def::Load, "P".into()));
+    assert_eq!(side_lines(&mut app), 10);
+    // A force form names its set as its target.
+    app.selected = None;
+    app.open_form("model.load.create", json!({"name": "F", "type": "force", "target": {"set": "Wall"}, "vector": [0, 0, 1]}));
+    assert_eq!(side_lines(&mut app), 10, "the force form's target set");
+}
+
+/// A load form marks the shell faces it picked before OK makes their set, follows a new pick
+/// under the same name, and leaves out the shells of a hidden body, whose mesh is not drawn.
+#[test]
+fn a_picked_pressure_marks_its_side_before_ok_and_hidden_shells_draw_none() {
+    let mut app = app_with_plate();
+    app.open_form("model.load.create", json!({"name": "P", "type": "pressure", "set": "P-set", "magnitude": 1}));
+    assert_eq!(side_lines(&mut app), 0, "no such set yet");
+    app.dialog.as_mut().unwrap().pending_set = Some(json!({"name": "P-set", "faces": [{"element": 1, "face": 1}, {"element": 2, "face": 2}]}));
+    assert_eq!(side_lines(&mut app), 10);
+    app.dialog.as_mut().unwrap().pending_set = Some(json!({"name": "P-set", "faces": [{"element": 1, "face": 2}]}));
+    assert_eq!(side_lines(&mut app), 5, "the new pick");
+    app.close_dialog();
+
+    // Element 1 lies on a face of the design's body, element 2 on none.
+    let mut app = with_plate(crate::results::tests::hanging_block());
+    app.run("mesh.tag", json!({"geometry": {"body": "Block", "face": "side"}, "elements": [1]})).unwrap();
+    app.run("model.set.create", json!({"name": "Wall", "elements": [1, 2], "side": {"type": "positive"}})).unwrap();
+    app.selected = Some((crate::browser::Def::Set, "Wall".into()));
+    assert_eq!(side_lines(&mut app), 10);
+    app.run("view.hide", json!({"items": [{"kind": "body", "name": "Block"}]})).unwrap();
+    assert_eq!(side_lines(&mut app), 5, "element 1 is hidden");
+}
+
+/// The preview reads the form's point in the input units, also when they change with the form
+/// open: 500 is below a plate at 1 m in millimetres and above it in metres.
+#[test]
+fn a_shell_side_preview_follows_the_input_units() {
+    use fieldcraft_model::units::{DisplaySystem, Preset};
+    let mut session = fieldcraft_engine::Session::default();
+    for (label, xyz) in [(1, [0.0, 0.0, 1.0]), (2, [1.0, 0.0, 1.0]), (3, [0.0, 1.0, 1.0])] {
+        session.model.set_node(label, xyz).unwrap();
+    }
+    session.model.set_element(1, fieldcraft_model::ElementKind::Tri3, vec![1, 2, 3]).unwrap();
+    let mut app = ModelApp::new(session);
+    app.session.default_units = DisplaySystem::new(Preset::MmTonneS);
+    app.open_form("model.set.create", json!({"name": "Plate", "elements": [1], "side": {"type": "towards", "point": [0, 0, 500]}}));
+    let face = |app: &ModelApp| app.set_side_preview().unwrap().unwrap().first().map(|f| f.face);
+    assert_eq!(face(&app), Some(2), "500 mm is below the plate: the side its normal points away from");
+    app.session.default_units = DisplaySystem::new(Preset::MKgS);
+    assert_eq!(face(&app), Some(1), "500 m is above it");
+}
