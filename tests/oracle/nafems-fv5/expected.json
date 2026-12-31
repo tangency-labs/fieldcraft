@@ -1,0 +1,124 @@
+{
+ "title": "NAFEMS FV5 deep simply supported beam, free vibration (three-node Timoshenko beams)",
+ "kind": "benchmark",
+ "source": "F. Abbassian, D. J. Dawswell, N. C. Knowles, Free Vibration Benchmarks, NAFEMS, 1987, test 5 (42.650, 42.650, 71.200, 125.00, 148.15, 148.15, 213.61, 283.47, 283.47 Hz); as reproduced in the Ansys LS-DYNA verification manual, VM-LSDYNA-SOLVE-064, 'Deep Simply-Supported Beam'",
+ "quantities": [
+  {
+   "id": "f1",
+   "quantity": "frequency of mode 1 (Hz)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/0/frequency"
+   },
+   "value": 42.65,
+   "tolerance": {
+    "relative": 0.002
+   },
+   "reason": "targets published to five figures; ten quadratic beams are within 0.11 % at modes 8 and 9 and 0.03 % at the others, and twenty within 0.02 % at all nine"
+  },
+  {
+   "id": "f2",
+   "quantity": "frequency of mode 2 (Hz)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/1/frequency"
+   },
+   "value": 42.65,
+   "tolerance": {
+    "relative": 0.002
+   },
+   "reason": "targets published to five figures; ten quadratic beams are within 0.11 % at modes 8 and 9 and 0.03 % at the others, and twenty within 0.02 % at all nine"
+  },
+  {
+   "id": "f3",
+   "quantity": "frequency of mode 3 (Hz)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/2/frequency"
+   },
+   "value": 71.2,
+   "tolerance": {
+    "relative": 0.002
+   },
+   "reason": "targets published to five figures; ten quadratic beams are within 0.11 % at modes 8 and 9 and 0.03 % at the others, and twenty within 0.02 % at all nine"
+  },
+  {
+   "id": "f4",
+   "quantity": "frequency of mode 4 (Hz)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/3/frequency"
+   },
+   "value": 125.0,
+   "tolerance": {
+    "relative": 0.002
+   },
+   "reason": "targets published to five figures; ten quadratic beams are within 0.11 % at modes 8 and 9 and 0.03 % at the others, and twenty within 0.02 % at all nine"
+  },
+  {
+   "id": "f5",
+   "quantity": "frequency of mode 5 (Hz)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/4/frequency"
+   },
+   "value": 148.15,
+   "tolerance": {
+    "relative": 0.002
+   },
+   "reason": "targets published to five figures; ten quadratic beams are within 0.11 % at modes 8 and 9 and 0.03 % at the others, and twenty within 0.02 % at all nine"
+  },
+  {
+   "id": "f6",
+   "quantity": "frequency of mode 6 (Hz)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/5/frequency"
+   },
+   "value": 148.15,
+   "tolerance": {
+    "relative": 0.002
+   },
+   "reason": "targets published to five figures; ten quadratic beams are within 0.11 % at modes 8 and 9 and 0.03 % at the others, and twenty within 0.02 % at all nine"
+  },
+  {
+   "id": "f7",
+   "quantity": "frequency of mode 7 (Hz)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/6/frequency"
+   },
+   "value": 213.61,
+   "tolerance": {
+    "relative": 0.002
+   },
+   "reason": "targets published to five figures; ten quadratic beams are within 0.11 % at modes 8 and 9 and 0.03 % at the others, and twenty within 0.02 % at all nine"
+  },
+  {
+   "id": "f8",
+   "quantity": "frequency of mode 8 (Hz)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/7/frequency"
+   },
+   "value": 283.47,
+   "tolerance": {
+    "relative": 0.002
+   },
+   "reason": "targets published to five figures; ten quadratic beams are within 0.11 % at modes 8 and 9 and 0.03 % at the others, and twenty within 0.02 % at all nine"
+  },
+  {
+   "id": "f9",
+   "quantity": "frequency of mode 9 (Hz)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/8/frequency"
+   },
+   "value": 283.47,
+   "tolerance": {
+    "relative": 0.002
+   },
+   "reason": "targets published to five figures; ten quadratic beams are within 0.11 % at modes 8 and 9 and 0.03 % at the others, and twenty within 0.02 % at all nine"
+  }
+ ]
+}

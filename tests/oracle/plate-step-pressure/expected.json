@@ -1,0 +1,31 @@
+{
+ "title": "Simply supported thin plate under a sudden pressure with 2% Rayleigh damping (MITC4 shells; the problem of NAFEMS R0016 Test 13T)",
+ "kind": "theory",
+ "source": "Navier's series for the simply supported thin plate, each term a damped oscillator (S. P. Timoshenko, S. Woinowsky-Krieger, Theory of Plates and Shells, 2nd ed., 1959, §28; A. W. Leissa, Vibration of Plates, NASA SP-160, 1969, §4.1). The problem is NAFEMS R0016, Test 13T",
+ "quantities": [
+  {
+   "id": "uz",
+   "quantity": "deflection at the centre at t = 0.21 s, the first peak (m)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Hit",
+     "at": [
+      [
+       5,
+       5,
+       0
+      ]
+     ],
+     "frame": 1
+    },
+    "pointer": "/nodes/0/displacement/2"
+   },
+   "value": 0.00345986,
+   "tolerance": {
+    "relative": 0.002
+   },
+   "reason": "8 × 8 shells on a quarter with 1 ms increments (some 420 per period) are 0.03 % below the series; at its peak the deflection hardly depends on a small shift in time"
+  }
+ ]
+}

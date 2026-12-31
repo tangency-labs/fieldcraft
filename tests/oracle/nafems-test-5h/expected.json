@@ -1,0 +1,46 @@
+{
+ "title": "NAFEMS R0016 Test 5H: deep simply supported square beam under a harmonic load with 2% Rayleigh damping",
+ "kind": "benchmark",
+ "source": "J. Maguire, D. J. Dawswell, L. Gould, Selected Benchmarks for Forced Vibration, NAFEMS R0016, Test 5H: uniform load 1 MN/m · sin ωt, Rayleigh damping α = 5.36 s⁻¹, β = 7.46 × 10⁻⁵ s; peak mid-span displacement 13.45 mm at 42.65 Hz; as reproduced in the Altair OptiStruct verification manual, OS-V: 0300. The exact value is the Navier series of the damped Timoshenko beam (S. P. Timoshenko, Phil. Mag. 41:744–746, 1921)",
+ "quantities": [
+  {
+   "id": "amplitude",
+   "quantity": "largest amplitude of the mid-span displacement in the sweep (m)",
+   "measure": {
+    "from": "sweep",
+    "pointer": "/peak/amplitude"
+   },
+   "value": 0.01345,
+   "tolerance": {
+    "relative": 0.005
+   },
+   "reason": "target published to four figures; the exact Timoshenko solution under this Rayleigh damping peaks at 13.492 mm (0.31 % above it) and the mesh is converged to 0.003 %"
+  },
+  {
+   "id": "frequency",
+   "quantity": "frequency of the largest amplitude (Hz)",
+   "measure": {
+    "from": "sweep",
+    "pointer": "/peak/frequency"
+   },
+   "value": 42.65,
+   "tolerance": {
+    "absolute": 0.05
+   },
+   "reason": "the sweep's step, 0.05 Hz: the exact solution peaks at 42.628 Hz"
+  },
+  {
+   "id": "amplitude_exact",
+   "quantity": "the same amplitude against the exact damped Timoshenko beam at 42.65 Hz (m)",
+   "measure": {
+    "from": "sweep",
+    "pointer": "/peak/amplitude"
+   },
+   "value": 0.01348731,
+   "tolerance": {
+    "relative": 0.0005
+   },
+   "reason": "ten quadratic beams against the series with the same shear factor κ = 10(1 + ν)/(12 + 11ν); twenty change the amplitude by 0.002 %"
+  }
+ ]
+}
