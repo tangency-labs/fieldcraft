@@ -367,3 +367,24 @@ fn errors_name_the_problem() {
         assert!(matches!(solve_harmonic(&m, Some("Shake"), &options, &Limits::default()), Err(Error::Model(fieldcraft_model::Error::Cancelled))));
     });
 }
+
+/// Rayleigh damping on the bar's material gives the response the same damping on the step does.
+#[test]
+fn a_material_s_damping_is_the_step_s() {
+    let f1 = 1.0;
+    let damping = Damping { alpha: 0.2, beta: 0.01, structural: 0.0 };
+    let step = solve(&bar(Harmonic { damping, ..Harmonic::new(f1, 2.0 * f1, 3) }), "Shake");
+    let mut model = bar(Harmonic::new(f1, 2.0 * f1, 3));
+    let name = model.materials().keys().next().cloned().unwrap();
+    let mut m = model.material(&name).cloned().unwrap();
+    m.damping = Some(damping);
+    model.replace_material(&name, m).unwrap();
+    let own = solve(&model, "Shake");
+    assert!(!own.warnings.iter().any(|w| w.starts_with("undamped")), "{:?}", own.warnings);
+    let parts = |r: &HarmonicResult| -> Vec<f64> {
+        r.frames.iter().flat_map(|f| f.displacement.iter().chain(&f.displacement_imag).flatten().copied()).collect()
+    };
+    let (a, b) = (parts(&step), parts(&own));
+    let most = a.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    assert!(most > 0.0 && a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 1e-9 * most));
+}
