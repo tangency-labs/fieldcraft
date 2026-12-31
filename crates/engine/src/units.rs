@@ -541,6 +541,7 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
     ),
     ("deck.openfoam", &[("/location", Dim::Length)]),
     ("results.streamlines", &[("/traced/lines/*/points", Dim::Length), ("/traced/lines/*/speed", Dim::Velocity)]),
+    ("model.connector.import", &[("/connectors/*/pivot", Dim::Length)]),
     ("results.view.save", &[("/bound", Dim::Of(Quantity::StrainRate))]),
     (
         "results.fluid.forces",

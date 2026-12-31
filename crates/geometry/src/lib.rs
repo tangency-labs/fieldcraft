@@ -30,6 +30,7 @@ pub mod formats;
 pub mod frames;
 pub mod import_notes;
 pub mod instances;
+pub mod joints;
 pub mod midsurface;
 pub mod partition;
 pub mod places;
@@ -48,10 +49,14 @@ pub use features::{BodyFeatures, Curve, FeatureNode, ProfileGeometry, SketchGeom
 pub use fieldcraft_model::{Midsurface, PartInstance};
 pub use frames::{FrameMember, FrameMembers, MemberSection};
 pub use import_notes::{ImportNotes, Level as ImportLevel, Note as ImportNote};
+pub use joints::{AssemblyJoint, AssemblyJointKind, AssemblyJointReport, AssemblyJointSide};
 pub use partition::{Cut, CutReport};
 pub use virtual_faces::Merge;
 pub mod tagged_mesh;
 pub mod triangles;
+#[cfg(feature = "scripts")]
+#[doc(hidden)]
+pub use joints::mutate_doc_for_tests;
 #[cfg(feature = "scripts")]
 pub use script::{MAX_SCRIPT_BYTES, script_design};
 use solidcraft_kernel::{Body, KernelError, guard};

@@ -23,6 +23,7 @@ mod image;
 mod implicit_dynamic;
 mod initial;
 mod instances;
+mod joints;
 mod line_mesh;
 mod linearize;
 pub(crate) mod mesh;
@@ -262,6 +263,7 @@ pub static ALL: &[CommandSpec] = &[
     define::CONNECTOR_CREATE,
     define::CONNECTOR_EDIT,
     define::CONNECTOR_DELETE,
+    joints::CONNECTOR_IMPORT,
     define::BOUNDARY_CONDITION_CREATE,
     define::BOUNDARY_CONDITION_EDIT,
     define::BOUNDARY_CONDITION_DELETE,
