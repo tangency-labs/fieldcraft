@@ -138,6 +138,7 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
         s.surfaces.clear();
         s.sources.meshes.clear();
         s.results_view = None;
+        s.display_group = None;
         // A new model is untitled: saving asks for a file instead of overwriting the old model's
         // (undo brings the old file back with the old model).
         s.set_document(Default::default());
@@ -898,8 +899,9 @@ END-ISO-10303-21;
         s.execute("file.sample", &json!({"name": "cantilever"})).unwrap();
         let sample = s.sample;
         assert!(sample.is_some());
+        s.execute("results.display_group", &json!({"elements": [1]})).unwrap();
         s.execute("geometry.open", &json!({"path": path, "model": "new"})).unwrap();
-        assert_eq!(s.sample, None);
+        assert_eq!((s.sample, s.display_group.is_none()), (None, true), "nor is the sample's display group kept");
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(s.sample, sample);
         s.execute("edit.redo", &json!({})).unwrap();

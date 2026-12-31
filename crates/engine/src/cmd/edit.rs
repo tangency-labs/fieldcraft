@@ -200,6 +200,8 @@ fn edit_journal_step(s: &mut Session, p: &Value) -> Result<Value> {
     work.opened = s.opened;
     work.view = s.view.clone();
     super::view::forget_missing(&mut work);
+    // A replayed opening of a new model dropped it.
+    work.display_group = s.display_group.clone();
     work.path = s.path.clone();
     work.migrated_from = s.migrated_from;
     work.migration_notes = s.migration_notes.clone();
@@ -268,6 +270,7 @@ fn prepare_replay_session(s: &Session, undo_budget: Option<usize>) -> Session {
         saved_external_view: s.saved_external_view.clone(),
         results_view: s.results_view.clone(),
         section: s.section,
+        display_group: s.display_group.clone(),
         style: s.style,
         limits: s.limits,
         file_access: s.file_access.clone(),
@@ -1319,7 +1322,10 @@ mod tests {
 
         let mut s = Session::default();
         s.execute("model.material.create", &json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 200_000, "poisson": 0.3}})).unwrap();
-        s.execute("geometry.open", &json!({"path": design_path.to_str().unwrap()})).unwrap();
+        s.execute("geometry.open", &json!({"path": design_path.to_str().unwrap(), "model": "new"})).unwrap();
+        s.execute("mesh.node.add", &json!({"label": 1, "xyz": [0, 0, 0]})).unwrap();
+        s.execute("mesh.node.add", &json!({"label": 2, "xyz": [1, 0, 0]})).unwrap();
+        s.execute("mesh.element.add", &json!({"label": 1, "kind": "rod2", "nodes": [1, 2]})).unwrap();
         s.execute("view.hide", &json!({"items": [{"kind": "body", "name": "Base"}]})).unwrap();
         let saved_hidden = s.view.hidden.clone();
         assert!(!saved_hidden.is_empty());
@@ -1330,6 +1336,7 @@ mod tests {
         let mut reopened = Session::default();
         reopened.execute("file.open", &json!({"path": path.to_str().unwrap()})).unwrap();
         assert_eq!(reopened.view.hidden, saved_hidden);
+        reopened.execute("results.display_group", &json!({"elements": [1]})).unwrap();
 
         reopened
             .execute(
@@ -1338,6 +1345,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(reopened.view.hidden, saved_hidden, "hidden body must remain hidden after full replay");
+        assert!(reopened.display_group.is_some(), "and the display group as it was");
     }
 
     #[test]
