@@ -181,6 +181,19 @@ pub struct ContactSummary {
     pub friction: f64,
 }
 
+/// What a rigid wall of the step gave the model.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, serde::Deserialize)]
+pub struct WallSummary {
+    /// The set whose nodes it stops.
+    pub set: String,
+    /// The momentum it gave them over the run, friction included, in world axes: Σ m Δv of its corrections, so it holds
+    /// what happened between two history samples.
+    pub impulse: [f64; 3],
+    /// Its nodes that another wall, a support or an inclined symmetry plane also holds against it. The order of the
+    /// constraints decides how these nodes' momentum is shared between them.
+    pub shared_nodes: usize,
+}
+
 /// An element that limits the stable time increment.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, serde::Deserialize)]
 pub struct ControllingElement {
@@ -215,6 +228,8 @@ pub struct ExplicitResult {
     pub eroded: Vec<ErodedElement>,
     /// Per contact of the model, in name order.
     pub contacts: Vec<ContactSummary>,
+    /// Per rigid wall, in the step's order; `None` in a result solved before they were recorded.
+    pub rigid_walls: Option<Vec<WallSummary>>,
     /// What mass scaling added, when the step asks for it.
     pub mass_scaling: Option<MassScalingSummary>,
     pub warnings: Vec<String>,

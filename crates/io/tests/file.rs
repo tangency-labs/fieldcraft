@@ -664,6 +664,7 @@ fn results_round_trip_and_hostile_results_are_refused() {
         initial_kinetic: 0.0,
         eroded: Vec::new(),
         contacts: Vec::new(),
+        rigid_walls: None,
         mass_scaling: None,
         warnings: Vec::new(),
     };
@@ -1359,6 +1360,7 @@ fn explicit_beam_results_round_trip_and_v14_compat() {
         initial_kinetic: 0.0,
         eroded: Vec::new(),
         contacts: Vec::new(),
+        rigid_walls: None,
         mass_scaling: None,
         warnings: Vec::new(),
     };

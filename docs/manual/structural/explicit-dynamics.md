@@ -384,6 +384,19 @@ forces (and `constraint_moment` when rotational DOFs are active) of the boundary
 rigid walls, the normal force across each contact, and the history nodes' displacement and velocity
 (plus `rotation` and `angular_velocity` on beam and shell models).
 
+**Impulse of each rigid wall.** The reply of `solve.explicit`, and `solve.history` once the result is kept or opened again,
+lists in `rigid_walls` for each wall, in the step's order, its `set` and its `impulse`: the momentum it gave the model over the
+run, friction included, in world axes. It is the sum of m Δv over every correction of the wall, the first one at the start of
+the step included, so an impact between two samples is counted and the intervals do not change it. Supports, contacts and
+springs are not in it.
+
+- A run that stopped early (`completed` false) has the impulse up to its `time`.
+- `shared_nodes` counts the wall's nodes that another wall, a support or an inclined symmetry plane also holds against it. The
+  order of the constraints then decides how their momentum is shared: read the sum of the constraints, not one of them.
+- `rigid_walls` is null in a result solved before the impulses were recorded.
+- In an axisymmetric model the entry along Y is the axial impulse of the whole ring; the radial one adds up around the axis and
+  is no net impulse.
+
 ## Worked example
 
 The `drop-test` sample: an aluminium L-bracket dropped 2 m onto a rigid floor tilted 15°, so the
@@ -458,6 +471,8 @@ Tests in `crates/explicit/tests/`:
 |---|---|---|
 | `verification.rs::pressure_wave_in_a_hex_bar` | front at L − c t, σ = −p, σ = ρ c v; work of the load | front within 2 elements; 1 %; 0.5 % |
 | `verification.rs::velocity_wave_in_a_tet_bar` | nodal-pressure tet4: front at c t, σ = −ρ c v | 3 elements; 2 % |
+| `one_d.rs::each_wall_reports_the_impulse_it_gives` | 2 kg stopped at 3 m/s by two opposite walls: ±6 N·s at every interval; −1.2 N·s of friction at μ = 0.2 | 10⁻¹² |
+| `one_d.rs::an_impact_between_samples_is_kept` | landing between samples, on one wall and in a corner of two | 10⁻¹² |
 | `verification.rs::bar_rebounds_from_a_rigid_wall` | hex8 and tet4: contact for 2L/c, rebound at v₀, kinetic energy kept, wall force | 1 %; 1 %; > 0.99; 3 % |
 | `one_d.rs::spring_mass_oscillation` | period 2π/ω, second-order phase error, energy | 10⁻⁴; 2·10⁻³ of amplitude; 10⁻³ |
 | `one_d.rs::damped_decay_rate` | dashpot decay rate ξω and period | 1 %; 10⁻³ |

@@ -48,7 +48,9 @@ use fieldcraft_model::{ExplicitDynamic, Model, OutputVariable, Procedure, Step};
 
 use crate::contact::{Evaluation, Interface};
 use crate::elements::{Motion, State, Workspace, internal_forces, update_rotational_triads};
-use crate::result::{BeamFrame, ContactSummary, ControllingElement, Energies, ErodedElement, ExplicitResult, Frame, History, ShellFrame};
+use crate::result::{
+    BeamFrame, ContactSummary, ControllingElement, Energies, ErodedElement, ExplicitResult, Frame, History, ShellFrame, WallSummary,
+};
 use crate::system::{RotSymmetry, System};
 use crate::{Error, Limits, Result};
 
@@ -411,9 +413,19 @@ fn rot_kinetic_quad(rot_inertias: &[RotNode], triads: &[Mat3], nonlinear: bool, 
 /// projected onto each node's free degrees of freedom when dt > 0, then inclined translational and
 /// rotational symmetry planes); returns the kinetic energy the walls' friction took (`mass` per
 /// degree of freedom; `rates` each amplitude's mean rate over the increment,
-/// [`System::amplitude_rates`]).
+/// [`System::amplitude_rates`]). The momentum each wall gives its nodes is added to its entry of `wall_impulses`.
 #[allow(clippy::too_many_arguments)]
-fn constrain(sys: &System, u: &[f64], v: &mut [f64], dt: f64, mass: &[f64], rates: &[f64], rot_inertias: &[RotNode], triads: &[Mat3]) -> Result<f64> {
+fn constrain(
+    sys: &System,
+    u: &[f64],
+    v: &mut [f64],
+    dt: f64,
+    mass: &[f64],
+    rates: &[f64],
+    rot_inertias: &[RotNode],
+    triads: &[Mat3],
+    wall_impulses: &mut [[f64; 3]],
+) -> Result<f64> {
     project_held_rotations(sys, v, rates, rot_inertias, triads);
     for (c, p) in v.iter_mut().zip(&sys.prescribed) {
         if let Some(p) = p {
@@ -431,7 +443,7 @@ fn constrain(sys: &System, u: &[f64], v: &mut [f64], dt: f64, mass: &[f64], rate
             sys.prescribed.get(dof).is_some_and(Option::is_some)
                 || (!sys.scaled_prescribed.is_empty() && sys.scaled_prescribed.iter().any(|&(d, _, _)| d == dof))
         };
-        for w in &sys.walls {
+        for (w, given) in sys.walls.iter().zip(wall_impulses.iter_mut()) {
             for &node in &w.nodes {
                 let x = sys.xyz.get(node).copied().unwrap_or_default();
                 let off = sys.trans_offset(node);
@@ -446,6 +458,7 @@ fn constrain(sys: &System, u: &[f64], v: &mut [f64], dt: f64, mass: &[f64], rate
                         continue;
                     }
                     let impulse = (-gap / dt - normal) / denom;
+                    let before = [0, 1, 2].map(|k| v.get(at(k)).copied().unwrap_or(0.0));
                     for k in 0..3 {
                         if !held[k]
                             && let Some(c) = v.get_mut(at(k))
@@ -455,6 +468,9 @@ fn constrain(sys: &System, u: &[f64], v: &mut [f64], dt: f64, mass: &[f64], rate
                     }
                     if !w.friction.is_frictionless() {
                         dissipated += wall_friction(v, off, w, &held, &n_free, denom, impulse, mass.get(at(0)).copied().unwrap_or(0.0));
+                    }
+                    for k in 0..3 {
+                        given[k] += mass.get(at(k)).copied().unwrap_or(0.0) * (v.get(at(k)).copied().unwrap_or(0.0) - before[k]);
                     }
                 }
             }
@@ -891,7 +907,8 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
     let mut v_half = vec![0.0; n];
     accelerate(&force, &ws, &mass, &v0, 0.5 * dt_half, &rot_inertias, &state.triads, sys.nonlinear, &held, &mut v_half);
     let mut free = v_half.clone();
-    let wall_friction = constrain(&sys, &u, &mut v_half, dt_half, &mass, &rates, &rot_inertias, &state.triads)?;
+    let mut wall_impulses = vec![[0.0; 3]; sys.walls.len()];
+    let wall_friction = constrain(&sys, &u, &mut v_half, dt_half, &mass, &rates, &rot_inertias, &state.triads, &mut wall_impulses)?;
     let mut reaction = vec![0.0; n];
     impulses(&mass, &free, &v_half, 0.5 * dt_half, &rot_inertias, &state.triads, sys.nonlinear, &mut reaction);
     // The constraints' work is that of their impulses on the mean of the velocities before
@@ -1048,7 +1065,7 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
         }
         accelerate(&force, &ws, &mass, &v_half, dt_n, &rot_inertias, &state.triads, sys.nonlinear, &held, &mut v_new);
         free.clone_from(&v_new);
-        energy.friction += constrain(&sys, &u, &mut v_new, dt_next, &mass, &rates, &rot_inertias, &state.triads)?;
+        energy.friction += constrain(&sys, &u, &mut v_new, dt_next, &mass, &rates, &rot_inertias, &state.triads, &mut wall_impulses)?;
         impulses(&mass, &free, &v_new, dt_n, &rot_inertias, &state.triads, sys.nonlinear, &mut reaction);
         // One pass over the degrees of freedom: v^n = v^{n−½} + ½Δt^{n−½} a^n with the constrained
         // a^n = (v^{n+½} − v^{n−½}) / Δt^n, and the works (trapezoidal over the displacement for
@@ -1151,6 +1168,9 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
         initial_kinetic,
         eroded,
         contacts: summaries,
+        rigid_walls: Some(
+            sys.walls.iter().zip(wall_impulses).map(|(w, impulse)| WallSummary { set: w.set.clone(), impulse, shared_nodes: w.shared }).collect(),
+        ),
         mass_scaling: sys.mass_scaling.clone(),
         warnings,
     })

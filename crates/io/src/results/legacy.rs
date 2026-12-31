@@ -404,6 +404,7 @@ impl ExplicitV16 {
             initial_kinetic: self.initial_kinetic,
             eroded: self.eroded,
             contacts: self.contacts,
+            rigid_walls: None,
             mass_scaling: self.mass_scaling,
             warnings: self.warnings,
         }

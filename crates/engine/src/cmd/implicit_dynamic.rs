@@ -129,6 +129,7 @@ fn as_explicit(r: DynamicResult) -> ExplicitResult {
         initial_kinetic: r.initial_kinetic,
         eroded: Vec::new(),
         contacts: Vec::new(),
+        rigid_walls: Some(Vec::new()),
         mass_scaling: None,
         warnings: r.warnings,
     }

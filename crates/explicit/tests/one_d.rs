@@ -5,6 +5,7 @@
 //! - The same with a dashpot: the amplitude decays as e^{−ξωt}, the period is 2π/ω_d with
 //!   ω_d = ω√(1 − ξ²); a mass on a dashpot alone slows as v₀ e^{−ct/m}.
 //! - Two masses on a two-point spring along its line: ω² = k(1/m₁ + 1/m₂), momentum conserved.
+//! - Masses that hit rigid walls: the impulse of each wall is the momentum its mass loses.
 //! - A truss bar driven at one end: a wave front at c t with stress −ρ c v behind it.
 
 use std::f64::consts::PI;
@@ -86,6 +87,84 @@ fn oscillator(k: f64, m: f64, damping: Option<f64>, periods: f64, scale: f64) ->
     model.add_mass("m", PointMass { target: n.clone(), mass: Some(Mass::Isotropic(m)), inertia: None }).unwrap();
     hold(&mut model, "yz", n, [None, Some(0.0), Some(0.0), None, None, None]);
     solve(&mut model)
+}
+
+/// Two masses of 2 kg that start on the faces of two walls, moving into them at 3 m/s, each on a relaxed spring of 800 N/m:
+/// the first correction stops both, so the walls give +6 and −6 N·s, whatever is sampled. With friction a mass that also
+/// slides at 1 m/s loses 0.2 × 3 m/s of it.
+fn two_stops(first: [f64; 3], friction: Friction, samples: f64) -> ExplicitResult {
+    let end = 0.5;
+    let mut s = ExplicitDynamic::new(end);
+    s.history_interval = Some(end / samples);
+    s.output_interval = Some(end / samples);
+    s.initial_velocities = vec![InitialVelocity { set: "a".into(), velocity: first }, InitialVelocity { set: "b".into(), velocity: [3.0, 0.0, 0.0] }];
+    s.rigid_walls = vec![
+        RigidWall { set: "a".into(), point: [0.0; 3], normal: [1.0, 0.0, 0.0], friction },
+        RigidWall { set: "b".into(), point: [10.0, 0.0, 0.0], normal: [-1.0, 0.0, 0.0], friction: Friction::NONE },
+    ];
+    let mut m = model(s);
+    m.set_node(1, [0.0; 3]).unwrap();
+    m.set_node(2, [10.0, 0.0, 0.0]).unwrap();
+    for (name, node) in [("a", 1), ("b", 2)] {
+        let n = set(&mut m, name, &[node]);
+        m.add_spring(name, Spring::Spring { first: n.clone(), second: None, direction: Direction::Dof(1), stiffness: 800.0 }).unwrap();
+        m.add_mass(name, PointMass { target: n, mass: Some(Mass::Isotropic(2.0)), inertia: None }).unwrap();
+    }
+    solve(&mut m)
+}
+
+fn assert_near(is: [f64; 3], want: [f64; 3]) {
+    assert!(is.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-12), "{is:?} against {want:?}");
+}
+
+#[test]
+fn each_wall_reports_the_impulse_it_gives() {
+    for samples in [1.0, 7.0, 100.0] {
+        let r = two_stops([-3.0, 0.0, 0.0], Friction::NONE, samples);
+        let walls = r.rigid_walls.unwrap();
+        assert_eq!(walls.iter().map(|w| (w.set.as_str(), w.shared_nodes)).collect::<Vec<_>>(), [("a", 0), ("b", 0)]);
+        assert_near(walls[0].impulse, [6.0, 0.0, 0.0]);
+        assert_near(walls[1].impulse, [-6.0, 0.0, 0.0]);
+        assert_near(r.history.momentum.last().copied().unwrap(), [0.0; 3]);
+    }
+    let r = two_stops([-3.0, 1.0, 0.0], Friction::coulomb(0.2), 1.0);
+    let walls = r.rigid_walls.unwrap();
+    assert_near(walls[0].impulse, [6.0, -1.2, 0.0]);
+    assert_near(r.history.momentum.last().copied().unwrap(), [0.0, 0.8, 0.0]);
+}
+
+/// A mass that lands between the two samples of a run, on its wall and, in a corner, on two at once: the impulses are the
+/// momentum it loses, and the corner's node is told as shared.
+#[test]
+fn an_impact_between_samples_is_kept() {
+    for corner in [false, true] {
+        let mut s = ExplicitDynamic::new(1.0);
+        s.history_interval = Some(1.0);
+        s.output_interval = Some(1.0);
+        s.initial_velocities = vec![InitialVelocity { set: "a".into(), velocity: [-3.0, if corner { -3.0 } else { 0.0 }, 0.0] }];
+        let wall = |normal| RigidWall { set: "a".into(), point: [0.0; 3], normal, friction: Friction::NONE };
+        s.rigid_walls = vec![wall([1.0, 0.0, 0.0])];
+        if corner {
+            s.rigid_walls.push(wall([0.0, 1.0, 0.0]));
+        }
+        let mut m = model(s);
+        m.set_node(1, [1.0, 1.0, 0.0]).unwrap();
+        m.set_node(2, [10.0, 0.0, 0.0]).unwrap();
+        // The mass flies free; another one at rest on a spring sets the increment.
+        let (a, b) = (set(&mut m, "a", &[1]), set(&mut m, "b", &[2]));
+        m.add_spring("k", Spring::Spring { first: b.clone(), second: None, direction: Direction::Dof(1), stiffness: 800.0 }).unwrap();
+        m.add_mass("a", PointMass { target: a, mass: Some(Mass::Isotropic(2.0)), inertia: None }).unwrap();
+        m.add_mass("b", PointMass { target: b, mass: Some(Mass::Isotropic(2.0)), inertia: None }).unwrap();
+        let r = solve(&mut m);
+        assert_eq!(r.history.time.len(), 2);
+        assert!(r.history.constraint_force.iter().all(|f| *f == [0.0; 3]), "{:?}", r.history.constraint_force);
+        let walls = r.rigid_walls.unwrap();
+        assert_near(walls[0].impulse, [6.0, 0.0, 0.0]);
+        if corner {
+            assert_near(walls[1].impulse, [0.0, 6.0, 0.0]);
+        }
+        assert!(walls.iter().all(|w| w.shared_nodes == usize::from(corner)), "{walls:?}");
+    }
 }
 
 #[test]
