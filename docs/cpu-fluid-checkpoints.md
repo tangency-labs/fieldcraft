@@ -77,7 +77,7 @@ transient.
 A domain with a characteristic outflow (`outflow: "characteristic"`) has no restart layout yet: a
 checkpoint path with one is refused before the solve starts.
 
-Numbers are stored as little-endian IEEE bits. The versioned `FCLBM001` container includes the
+Numbers are stored as little-endian IEEE bits. The versioned `FCLBM002` container includes the
 input/settings identity and a SHA-256 of the streamed state; lengths, finite values and
 expected shapes are validated, and truncation, a bad checksum or trailing bytes are refused.
 Its solver-state version is `FCRST8` (since a steady rule's stop adds its own history sample); older

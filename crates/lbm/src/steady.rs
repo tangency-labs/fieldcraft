@@ -21,12 +21,18 @@
 //! root mean square speed for the velocity field) from the averaging start on: its relative
 //! spread over a window counts only for a window that begins at or after the start, so the
 //! start-up never enters a decision. The report adds each quantity's mean, its fluctuation (the
-//! root mean square about the mean) and its extremes over the samples averaged.
+//! root mean square about the mean) and its extremes over the samples averaged, and how well the
+//! mean is known ([`Precision`]). A running mean over many samples changes little per window
+//! whether or not it is right, so a rule with a target error decides on that instead: a window
+//! counts as steady when every mean's 95 % interval is within the target fraction of the mean,
+//! the blocks behind it are independent, and its two halves agree. A mean temperature is taken
+//! from the initial temperature here too.
 
 use fieldcraft_model::{BoxFace, FlowMonitor, FluidBoundary, GeometryRef, Steady};
 
 use crate::backend::{Backend, Fields};
 use crate::setup::Setup;
+use crate::statistics::{Batches, MIN_BLOCKS, Precision};
 use crate::{Error, Result};
 
 /// Why a run to steady state stopped.
@@ -92,6 +98,17 @@ impl SteadySetup {
         let window = sample * (window / sample);
         let min_steps = rule.min_time.map_or(0, |t| ((t / dt).ceil().max(0.0) as u64).min(steps));
         let average_from = rule.averaging.map(|a| ((a.start / dt).ceil().max(0.0) as u64).min(steps));
+        if let (Some(from), Some(target)) = (average_from, rule.averaging.and_then(|a| a.target_error)) {
+            // The samples averaged at the end of the last window but one, where the first of the two windows must pass.
+            let decided = (steps / window).saturating_sub(u64::from(STEADY_WINDOWS) - 1).saturating_mul(window);
+            let samples = (decided / sample + 1).saturating_sub(from.div_ceil(sample));
+            if samples < MIN_BLOCKS as u64 {
+                return Err(Error::Invalid(format!(
+                    "a target error of {target} can never be met: the step averages {samples} samples before its last window, and the error of a mean needs {MIN_BLOCKS} ({} time steps from the averaging start): lengthen the step, shorten the window or start averaging earlier",
+                    sample.saturating_mul(MIN_BLOCKS as u64)
+                )));
+            }
+        }
         Ok(SteadySetup { rule: rule.clone(), window, sample, min_steps, average_from })
     }
 }
@@ -137,6 +154,9 @@ pub struct Average {
     pub rms: Vec<f64>,
     pub min: Vec<f64>,
     pub max: Vec<f64>,
+    /// How well the mean is known.
+    #[serde(default)]
+    pub precision: Precision,
 }
 
 #[derive(Debug, Clone)]
@@ -163,6 +183,34 @@ struct Quantity {
     least: Vec<f64>,
     most: Vec<f64>,
     count: u64,
+    /// The block means of each component averaged.
+    batches: Vec<Batches>,
+    /// What the size of the mean counts from: the initial temperature for a mean temperature.
+    origin: f64,
+    /// The most numbers one sample is summed from.
+    added: u64,
+}
+
+impl Quantity {
+    fn mean(&self) -> Vec<f64> {
+        let n = self.count.max(1) as f64;
+        self.sum.iter().map(|s| s / n).collect()
+    }
+
+    fn precision(&self) -> Precision {
+        Precision::of(&self.batches, norm(&self.mean()), self.added)
+    }
+
+    /// Whether the mean is known to within the fraction `target` of itself.
+    fn known_within(&self, target: f64) -> bool {
+        let mean = self.mean();
+        let from_origin: Vec<f64> = mean.iter().map(|m| m - self.origin).collect();
+        let from_blocks: Vec<f64> = mean.iter().zip(&self.batches).map(|(m, b)| m - b.mean()).collect();
+        // A value that never leaves its origin differs from it, and from its blocks' mean, by the sums' round-off only.
+        let round_off = crate::statistics::round_off(norm(&mean), self.added.saturating_add(self.count));
+        let size = |v: &[f64]| Some(norm(v)).filter(|n| *n > round_off || n.is_nan()).unwrap_or(0.0);
+        self.precision().within(target, size(&from_origin), size(&from_blocks))
+    }
 }
 
 /// The monitor of a run: its quantities and their history.
@@ -229,7 +277,7 @@ impl Monitor {
         let averaged = self.setup.average_from.map_or(0, |from| (last_sample + 1).saturating_sub(from.div_ceil(self.setup.sample)));
         for q in &mut self.quantities {
             // Every field named: a new one does not compile until it is saved here.
-            let Quantity { kind, low, high, peak, sum, squares, least, most, count: samples } = q;
+            let Quantity { kind, low, high, peak, sum, squares, least, most, count: samples, batches, origin: _, added: _ } = q;
             let components = if matches!(kind, Kind::Force(_)) { 3 } else { 1 };
             // An averaged field's decision uses its reported scalar, rather than the whole
             // instantaneous field. Its saved window changes shape at the first averaged sample.
@@ -246,6 +294,10 @@ impl Monitor {
             doubles(a, squares, n)?;
             doubles(a, least, n)?;
             doubles(a, most, n)?;
+            resize(batches, n)?;
+            for b in batches {
+                b.checkpoint(a, averaged)?;
+            }
         }
         let samples = count(a, self.report.samples.len(), (setup.steps / self.setup.window + 1) as usize)?;
         if samples != (step / self.setup.window + 1) as usize {
@@ -305,10 +357,14 @@ impl Monitor {
             labels.push(m.label());
             kinds.push(kind);
         }
+        let start_temperature = setup.thermal.as_ref().map_or(0.0, |t| fieldcraft_model::units::kelvin_from(t.initial_temperature, t.zero));
+        // A field's average sums its cells; a wall's force or heat at most every link of them.
+        let added = (setup.grid.len() as u64).saturating_mul(crate::lattice::Q as u64);
         Ok(Some(Monitor {
             quantities: kinds
                 .into_iter()
                 .map(|kind| Quantity {
+                    origin: if matches!(kind, Kind::MeanTemperature) { start_temperature } else { 0.0 },
                     kind,
                     low: Vec::new(),
                     high: Vec::new(),
@@ -318,6 +374,8 @@ impl Monitor {
                     least: Vec::new(),
                     most: Vec::new(),
                     count: 0,
+                    batches: Vec::new(),
+                    added,
                 })
                 .collect(),
             report: SteadyReport {
@@ -434,6 +492,10 @@ impl Monitor {
                         q.squares = vec![0.0; value.len()];
                         q.least.clone_from(&value);
                         q.most.clone_from(&value);
+                        q.batches = vec![Batches::default(); value.len()];
+                    }
+                    for (b, x) in q.batches.iter_mut().zip(&value) {
+                        b.push(*x);
                     }
                     for (i, x) in value.iter().enumerate() {
                         if let (Some(s), Some(s2), Some(lo), Some(hi)) =
@@ -446,8 +508,7 @@ impl Monitor {
                         }
                     }
                     q.count += 1;
-                    let n = q.count as f64;
-                    let mean: Vec<f64> = q.sum.iter().map(|s| s / n).collect();
+                    let mean = q.mean();
                     let started = k.saturating_sub(self.setup.window) >= from;
                     // An instantaneous value that is not a number still ends the run.
                     let mean = if value.iter().any(|x| !x.is_finite()) { vec![f64::NAN; mean.len()] } else { mean };
@@ -497,6 +558,11 @@ impl Monitor {
         let rule = &self.setup.rule;
         let late = k >= self.setup.min_steps;
         let mut decision = None;
+        let target = rule.averaging.and_then(|a| a.target_error);
+        let settled = match target {
+            Some(target) => self.quantities.iter().all(|q| q.known_within(target)),
+            None => changes.iter().all(|c| c.is_some_and(|c| c < rule.tolerance)),
+        };
         if let Some((i, c)) = changes.iter().enumerate().find_map(|(i, c)| c.filter(|c| !c.is_finite()).map(|c| (i, c))) {
             decision = Some(StopReason::Diverged);
             self.report.message = Some(format!("the {} changed by {c} over the window", self.label(i)));
@@ -505,7 +571,7 @@ impl Monitor {
         {
             decision = Some(StopReason::Diverged);
             self.report.message = Some(format!("the {} changed by {c:.3e} over the window, above the divergence limit {limit:e}", self.label(i)));
-        } else if changes.iter().all(|c| c.is_some_and(|c| c < rule.tolerance)) {
+        } else if settled {
             self.steady_windows += 1;
             if late && self.steady_windows >= STEADY_WINDOWS {
                 decision = Some(StopReason::Steady);
@@ -539,9 +605,9 @@ impl Monitor {
                 .filter(|q| q.count > 0)
                 .map(|q| {
                     let n = q.count as f64;
-                    let mean: Vec<f64> = q.sum.iter().map(|s| s / n).collect();
+                    let mean = q.mean();
                     let rms = q.squares.iter().zip(&mean).map(|(s2, m)| (s2 / n - m * m).max(0.0).sqrt()).collect();
-                    Average { from: start, samples: q.count, mean, rms, min: q.least.clone(), max: q.most.clone() }
+                    Average { from: start, samples: q.count, mean, rms, min: q.least.clone(), max: q.most.clone(), precision: q.precision() }
                 })
                 .collect();
         }
@@ -691,9 +757,13 @@ mod tests {
         assert_eq!(stop_with(s, |_| 0.05), (StopReason::MaxTime, 2000));
     }
     fn averaged(start: f64, tolerance: f64) -> Setup {
+        averaged_to(start, tolerance, None)
+    }
+
+    fn averaged_to(start: f64, tolerance: f64, target_error: Option<f64>) -> Setup {
         let mut s = setup();
         let rule = s.steady.as_ref().unwrap().rule.clone();
-        let rule = Steady { averaging: Some(fieldcraft_model::Averaging { start }), tolerance, ..rule };
+        let rule = Steady { averaging: Some(fieldcraft_model::Averaging { start, target_error }), tolerance, ..rule };
         s.steady = Some(SteadySetup::new(&rule, 2000, 1.0).unwrap());
         s
     }
@@ -720,6 +790,88 @@ mod tests {
         assert!(a.min[0] >= 0.03 * v - 1e-9 && a.max[0] <= 0.07 * v + 1e-9, "{a:?}");
         // Without averaging the fluctuation alone never stops.
         assert_eq!(stop(|k| 0.05 + 0.02 * (2.0 * PI * k as f64 / 48.0).sin()).0, StopReason::MaxTime);
+    }
+
+    /// Uniform noise about 0.05, a number of the step alone.
+    fn noise(k: u64) -> f64 {
+        let mut x = k.wrapping_add(1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        0.05 + 0.02 * (((x ^ (x >> 31)) >> 11) as f64 / (1_u64 << 53) as f64 - 0.5)
+    }
+
+    #[test]
+    fn a_target_error_stops_the_run_when_the_mean_is_known_that_well() {
+        let run_to = |target: Option<f64>, u: fn(u64) -> f64| {
+            let s = averaged_to(200.0, 0.5, target);
+            let mut b = Scripted { k: 0, cells: s.grid.len(), u };
+            let r = run(&s, &mut b, &Limits::default()).unwrap();
+            (r.steady.unwrap(), r.stats.steps)
+        };
+        // The loose tolerance alone stops at once, long before there is an error to give.
+        let (report, steps) = run_to(None, noise);
+        assert_eq!((report.reason, steps), (StopReason::Steady, 336));
+        let p = &report.averages[0].precision;
+        assert!(p.standard_error.is_empty() && p.problem().is_some(), "{p:?}");
+        // With a target it runs until the mean is known: at least 40 samples of 6 steps after 200.
+        let (target, last) = (0.05, 2000);
+        let (report, steps) = run_to(Some(target), noise);
+        let a = &report.averages[0];
+        assert_eq!(report.reason, StopReason::Steady, "{a:?}");
+        assert!((200 + 40 * 6..last).contains(&steps), "{steps}");
+        assert_eq!((a.precision.problem(), a.precision.stationary()), (None, Some(true)), "{a:?}");
+        assert!(a.precision.half_width[0] <= target * a.mean[0], "{a:?}");
+        // A mean that keeps drifting is never known, however small its change per window.
+        let (report, steps) = run_to(Some(target), |k| noise(k) + 1e-4 * k as f64);
+        assert_eq!((report.reason, steps), (StopReason::MaxTime, last));
+        assert_eq!(report.averages[0].precision.stationary(), Some(false));
+    }
+
+    /// A mean temperature that never leaves the initial one is known, whatever its sums round to.
+    #[test]
+    fn a_constant_temperature_is_known_at_any_number_of_samples() {
+        let initial = 293.15;
+        let mut q = Quantity {
+            kind: Kind::MeanTemperature,
+            low: vec![],
+            high: vec![],
+            peak: 0.0,
+            sum: vec![0.0],
+            squares: vec![0.0],
+            least: vec![initial],
+            most: vec![initial],
+            count: 0,
+            batches: vec![Batches::default()],
+            origin: initial,
+            added: 1,
+        };
+        let mut rounded = 0;
+        for k in 1..=100_000 {
+            q.sum[0] += initial;
+            q.count += 1;
+            q.batches[0].push(initial);
+            rounded += usize::from(q.mean()[0] != initial);
+            // Every count up to 1000, then the first window of a long least time.
+            assert!(k < 40 || (k > 1000 && k % 10_000 != 0) || q.known_within(0.01), "{k} samples: {:?}", q.precision());
+        }
+        assert!(rounded > 0, "the sums round");
+    }
+
+    #[test]
+    fn a_target_error_that_can_never_be_met_is_refused() {
+        let rule = averaged(200.0, 1e-2).steady.unwrap().rule;
+        let with = |target: f64, start: f64| {
+            let averaging = Some(fieldcraft_model::Averaging { start, target_error: Some(target) });
+            SteadySetup::new(&Steady { averaging, ..rule.clone() }, 2000, 1.0)
+        };
+        assert!(with(0.01, 200.0).is_ok());
+        for bad in [0.0, -0.1, 1.0, f64::NAN, f64::INFINITY] {
+            assert!(with(bad, 200.0).is_err(), "{bad}");
+        }
+        // The last window but one ends at step 1920: 40 samples of 6 steps need a start by 1686.
+        assert!(with(0.01, 1686.0).is_ok());
+        let e = with(0.01, 1687.0).unwrap_err().to_string();
+        assert!(e.contains("39 samples"), "{e}");
     }
 
     #[test]

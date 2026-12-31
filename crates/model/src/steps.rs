@@ -728,8 +728,8 @@ fn default_steady_tolerance() -> f64 {
 /// `averaging`, each quantity's running mean from `averaging.start` on is what must settle
 /// instead: its spread over a window, relative to the largest mean it has had, below `tolerance`
 /// for two consecutive windows that both begin at or after the start. The report then gives each
-/// quantity's mean, its fluctuation (the root mean square about the mean) and its extremes over
-/// the averaging period.
+/// quantity's mean, how well it is known, its fluctuation (the root mean square about the mean) and
+/// its extremes over the averaging period.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Steady {
@@ -755,6 +755,10 @@ pub struct Steady {
 pub struct Averaging {
     /// Flow time discarded as start-up before the running means begin.
     pub start: f64,
+    /// Stop once every mean is known to within this fraction of itself (the half-width of its 95 % interval), in
+    /// place of the running means' change per window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_error: Option<f64>,
 }
 
 impl Steady {
@@ -779,6 +783,11 @@ impl Steady {
             && !(a.start >= 0.0 && a.start.is_finite())
         {
             return Err(Error::Invalid(format!("the averaging start is a flow time, not negative, got {}", a.start)));
+        }
+        if let Some(e) = self.averaging.and_then(|a| a.target_error)
+            && !(e > 0.0 && e < 1.0)
+        {
+            return Err(Error::Invalid(format!("the target error of the means is a fraction above 0 and below 1, got {e}")));
         }
         if self.monitors.len() > MAX_FLOW_MONITORS {
             return Err(Error::Invalid(format!("a steady-state rule monitors at most {MAX_FLOW_MONITORS} quantities, got {}", self.monitors.len())));
