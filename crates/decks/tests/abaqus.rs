@@ -1290,6 +1290,57 @@ fn a_distributing_coupling_writes_nodal_weights_on_faces() {
     assert!(err.contains("on none of the set's element faces"), "{err}");
 }
 
+/// Line loads on two beams, one flat and one at 60°: per length, `PZ` on the set; with a
+/// projected one beside it, the sum per beam (cos 60° of it on the steep one). Nastran takes a
+/// `PLOAD1` over each beam, both forces of the load per component. A truss in the set is refused by
+/// both, and any line load by LS-DYNA.
+#[test]
+fn line_loads_on_beams_are_forces_per_length() {
+    use fieldcraft_model::LineMeasure;
+    let mut m = Model::default();
+    for (label, xyz) in [(1, [0.0, 0.0, 0.0]), (2, [100.0, 0.0, 0.0]), (3, [150.0, 0.0, 50.0 * 3f64.sqrt()])] {
+        m.set_node(label, xyz).unwrap();
+    }
+    m.add_material("Steel", steel()).unwrap();
+    m.set_element(1, ElementKind::Beam2, vec![1, 2]).unwrap();
+    m.set_element(2, ElementKind::Beam2, vec![2, 3]).unwrap();
+    m.add_set("roof", elements([1, 2])).unwrap();
+    m.add_set("base", Set { nodes: vec![1], ..Set::default() }).unwrap();
+    let kind = SectionKind::Beam { profile: BeamProfile::Rectangle { width: 10.0, height: 20.0 }, orientation: [0.0, 1.0, 0.0] };
+    let section =
+        |set: &str, kind| Section { set: set.into(), material: "Steel".into(), kind, formulation: Formulation::default(), reference_point: None };
+    m.add_section("roof", section("roof", kind)).unwrap();
+    m.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("base".into()) }).unwrap();
+    m.add_load("tiles", Load::LineLoad { set: "roof".into(), vector: [0.0, 0.0, -2.0], per: LineMeasure::Length }).unwrap();
+    m.add_load("snow", Load::LineLoad { set: "roof".into(), vector: [0.0, 0.0, -4.0], per: LineMeasure::Projected }).unwrap();
+    m.add_step(step("Dead", Procedure::Static {}, &["clamp"], &["tiles"]), None).unwrap();
+    let deck = abaqus::write(&m).unwrap();
+    assert!(deck.contains("\nroof, PZ, -2.0\n"), "{deck}");
+    m.set_load_active("Dead", "snow", true).unwrap();
+    let deck = abaqus::write(&m).unwrap();
+    let on = |label: &str| -> f64 {
+        let line = deck.lines().find_map(|l| l.strip_prefix(label)).unwrap_or_else(|| panic!("{label}: {deck}"));
+        line.trim().parse().unwrap()
+    };
+    assert!((on("1, PZ,") + 6.0).abs() < 1e-12 && (on("2, PZ,") + 4.0).abs() < 1e-9, "{deck}");
+    assert!(!deck.contains("PX") && !deck.contains("PY"), "{deck}");
+    let nastran_deck = nastran::write(&m).unwrap();
+    let cards: Vec<&str> = nastran_deck.lines().filter(|l| l.starts_with("PLOAD1")).collect();
+    assert_eq!(cards.len(), 4, "{nastran_deck}");
+    assert!(cards.iter().all(|c| c.contains("FZ") && c.contains("FR")), "{cards:?}");
+    let refused = |r: std::result::Result<String, Error>, wanted: &str| match r {
+        Err(Error::Unsupported { what, .. }) => assert!(what.contains(wanted), "{what}"),
+        other => panic!("expected {wanted}, got {other:?}"),
+    };
+    refused(lsdyna::write(&m).map(|w| w.text), "load `tiles`: a line load");
+    m.set_element(3, ElementKind::Rod2, vec![1, 3]).unwrap();
+    m.add_set("tie", elements([3])).unwrap();
+    m.add_section("tie", section("tie", SectionKind::Rod { area: 3.0 })).unwrap();
+    m.replace_load("tiles", Load::LineLoad { set: "tie".into(), vector: [0.0, 0.0, -2.0], per: LineMeasure::Length }).unwrap();
+    refused(abaqus::write(&m), "a line load on trusses (elements 3;");
+    refused(nastran::write(&m), "a line load on trusses (elements 3;");
+}
+
 /// A curved three-node beam: B32 in Abaqus's node order (end, middle, end), read back as beam3
 /// in the model's; an Euler–Bernoulli beam3 and the Nastran and LS-DYNA decks, whose beams have two nodes,
 /// are refused by name.

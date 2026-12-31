@@ -150,6 +150,16 @@ pub(crate) fn unsupported(format: &'static str, items: BTreeSet<String>) -> Resu
     if items.is_empty() { Ok(()) } else { Err(Error::Unsupported { format, what: items.into_iter().collect::<Vec<_>>().join("; ") }) }
 }
 
+/// The trusses of a line load's set, in words: decks give a force per length on beams only.
+pub(crate) fn trusses_of(model: &Model, r: &fieldcraft_model::Resolved, set: &str) -> Option<String> {
+    const SHOWN: usize = 8;
+    let of =
+        |e: &&u32| model.element(**e).is_some_and(|e| matches!(e.kind, fieldcraft_model::ElementKind::Rod2 | fieldcraft_model::ElementKind::Rod3));
+    let trusses: Vec<String> = r.sets.get(set)?.elements.iter().filter(of).map(u32::to_string).collect();
+    let more = if trusses.len() > SHOWN { ", …" } else { "" };
+    (!trusses.is_empty()).then(|| format!("{}{more}", trusses.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ")))
+}
+
 /// Heat transfer in a model, which no writer expresses yet: heat transfer and coupled
 /// temperature–displacement steps, temperature boundary conditions, heat loads, temperature
 /// fields and initial (temperature or stress) fields. Thermal material properties alone are left out of the decks (nothing uses them).

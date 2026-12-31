@@ -198,6 +198,7 @@ impl Model {
                         L::Traction { set: s, .. }
                         | L::Pressure { set: s, .. }
                         | L::BodyForce { set: s, .. }
+                        | L::LineLoad { set: s, .. }
                         | L::SurfaceFlux { set: s, .. }
                         | L::Convection { set: s, .. }
                         | L::Radiation { set: s, .. }

@@ -84,6 +84,18 @@ pub enum Distribution {
     PerNode,
 }
 
+/// What length a line load's force per length counts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineMeasure {
+    /// The member's own length: what it carries along itself, such as cladding or a cable.
+    #[default]
+    Length,
+    /// The member's length seen along the load, projected onto the plane normal to it: what falls
+    /// on it from outside, such as snow given per metre of plan. A member along the load gets none.
+    Projected,
+}
+
 /// A load.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -118,6 +130,14 @@ pub enum Load {
     },
     /// A force per volume on the set's elements.
     BodyForce { set: String, vector: [f64; 3] },
+    /// A force per length on the set's beams and trusses, in the global axes, uniform along each
+    /// ([`Model::line_force`]).
+    LineLoad {
+        set: String,
+        vector: [f64; 3],
+        #[serde(default)]
+        per: LineMeasure,
+    },
     /// The centrifugal load of a steady rotation at `angular_velocity` (radians per time unit)
     /// about the axis through `point` along `axis`: a force per volume ρ ω² r on the mass of the
     /// set's elements (or the whole model), r the distance from the axis, pointing away from it.
@@ -336,7 +356,7 @@ pub fn centrifugal_acceleration(angular_velocity: f64, point: [f64; 3], axis: [f
 
 impl Load {
     /// The `type` it is written with: `force`, `moment`, `traction`, `pressure`, `gravity`,
-    /// `body_force`, `centrifugal`, the heat loads, `temperature`, `pipe_pressure`,
+    /// `body_force`, `line_load`, `centrifugal`, the heat loads, `temperature`, `pipe_pressure`,
     /// `hydrostatic_pressure`, `bearing_load`, `remote_load` or `nodal_forces`.
     pub fn kind(&self) -> &'static str {
         match self {
@@ -346,6 +366,7 @@ impl Load {
             Load::Pressure { .. } => "pressure",
             Load::Gravity { .. } => "gravity",
             Load::BodyForce { .. } => "body_force",
+            Load::LineLoad { .. } => "line_load",
             Load::Centrifugal { .. } => "centrifugal",
             Load::SurfaceFlux { .. } => "surface_flux",
             Load::Convection { .. } => "convection",
@@ -394,6 +415,7 @@ impl Load {
             }
             Load::Pressure { set, .. }
             | Load::BodyForce { set, .. }
+            | Load::LineLoad { set, .. }
             | Load::Traction { set, .. }
             | Load::SurfaceFlux { set, .. }
             | Load::Convection { set, .. }
@@ -422,7 +444,11 @@ impl Load {
 
     pub fn validate(&self) -> Result<()> {
         let vector = match self {
-            Load::Force { vector, .. } | Load::Moment { vector, .. } | Load::BodyForce { vector, .. } | Load::Traction { vector, .. } => vector,
+            Load::Force { vector, .. }
+            | Load::Moment { vector, .. }
+            | Load::BodyForce { vector, .. }
+            | Load::LineLoad { vector, .. }
+            | Load::Traction { vector, .. } => vector,
             Load::Gravity { acceleration, .. } => acceleration,
             Load::Pressure { magnitude, .. } => {
                 finite("pressure", *magnitude)?;
@@ -627,6 +653,48 @@ impl Model {
     }
 }
 
+impl Model {
+    /// The force per length of element `label`'s own axis that a line load `vector` puts on it: the
+    /// vector itself, or with [`LineMeasure::Projected`] the vector times sin θ, θ the angle between
+    /// the member and the load. A curved member has no one angle, so it takes no projected load.
+    pub fn line_force(&self, label: u32, vector: [f64; 3], per: LineMeasure) -> Result<[f64; 3]> {
+        /// Half of f64's digits (√ε): a middle node this far off the straight line, over the length,
+        /// is round-off of its coordinates and not a curve.
+        const STRAIGHT: f64 = 1.490_116_119_384_765_6e-8;
+        if per == LineMeasure::Length {
+            return Ok(vector);
+        }
+        let xyz: Vec<[f64; 3]> = self
+            .element(label)
+            .map(|e| e.nodes.iter().filter_map(|n| self.node(*n).map(|n| n.xyz)).collect())
+            .ok_or_else(|| Error::NotFound(format!("element {label}")))?;
+        let (Some(a), Some(b)) = (xyz.first(), xyz.get(1)) else { return Err(Error::Invalid(format!("element {label} has no two ends"))) };
+        let minus = |p: &[f64; 3], q: &[f64; 3]| [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+        let cross = |u: [f64; 3], v: [f64; 3]| [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+        let norm = |v: [f64; 3]| v.iter().fold(0.0f64, |m, c| libm::hypot(m, *c));
+        let axis = minus(b, a);
+        let length = norm(axis);
+        let force = norm(vector);
+        if !(length > 0.0 && length.is_finite()) {
+            return Err(Error::Invalid(format!("element {label} has no length")));
+        }
+        if force == 0.0 {
+            return Ok(vector);
+        }
+        if !force.is_finite() {
+            return Err(Error::Invalid("a line load's magnitude must be finite".into()));
+        }
+        let along = axis.map(|c| c / length);
+        if xyz.iter().skip(2).any(|m| norm(cross(minus(m, a), along)) > STRAIGHT * length) {
+            return Err(Error::Invalid(format!(
+                "not supported yet: a line load per projected length on a curved member (element {label}); give it per length of the member"
+            )));
+        }
+        let seen = norm(cross(along, vector.map(|c| c / force)));
+        Ok(vector.map(|c| seen * c))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -787,5 +855,34 @@ mod tests {
         assert!(serde_json::from_value::<Load>(twice).is_err());
         assert!(wind.validate().is_ok() && load(&[]).validate().is_err());
         assert!(load(&[(1, [0.0; 3])]).validate().is_ok() && load(&[(1, [f64::NAN, 0.0, 0.0])]).validate().is_err());
+    }
+
+    /// A force per projected length on a member at 30° to the horizontal: cos 30° of it per length
+    /// of the member for a vertical load, nothing along the load, all of it across. A curved member
+    /// is refused, a straight one with a middle node is not.
+    #[test]
+    fn a_projected_line_load_counts_the_length_seen() {
+        use crate::ElementKind;
+        let mut m = Model::default();
+        let (c, s) = (0.75f64.sqrt(), 0.5);
+        for (l, xyz) in [(1, [0.0; 3]), (2, [2.0 * c, 0.0, 2.0 * s]), (3, [c, 0.0, s]), (4, [c, 0.1, s])] {
+            m.set_node(l, xyz).unwrap();
+        }
+        m.set_element(1, ElementKind::Beam2, vec![1, 2]).unwrap();
+        m.set_element(2, ElementKind::Beam3, vec![1, 2, 3]).unwrap();
+        m.set_element(3, ElementKind::Beam3, vec![1, 2, 4]).unwrap();
+        let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-12);
+        for e in [1, 2] {
+            let on = |v| m.line_force(e, v, LineMeasure::Projected).unwrap();
+            assert!(near(on([0.0, 0.0, -4.0]), [0.0, 0.0, -4.0 * c]));
+            assert!(near(on([0.0, 3.0, 0.0]), [0.0, 3.0, 0.0]));
+            assert!(near(on([c, 0.0, s]), [0.0; 3]));
+            assert_eq!(on([0.0; 3]), [0.0; 3]);
+            assert_eq!(m.line_force(e, [1.0, 2.0, 3.0], LineMeasure::Length).unwrap(), [1.0, 2.0, 3.0]);
+        }
+        assert!(m.line_force(3, [0.0, 0.0, -4.0], LineMeasure::Projected).unwrap_err().to_string().contains("curved"));
+        assert!(m.line_force(3, [0.0, 0.0, -4.0], LineMeasure::Length).is_ok());
+        assert!(m.line_force(9, [0.0, 0.0, -4.0], LineMeasure::Projected).is_err());
+        assert!(m.line_force(1, [f64::MAX, f64::MAX, 0.0], LineMeasure::Projected).is_err());
     }
 }

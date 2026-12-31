@@ -11,8 +11,8 @@
 use std::collections::BTreeMap;
 
 use fieldcraft_model::{
-    BeamProfile, BeamTheory, BoundaryCondition, Direction, Distribution, Elastic, ElementFace, ElementKind, Formulation, Load, Material, Model,
-    PointMass, Procedure, Section, SectionKind, Set, Spring, Step, Target,
+    BeamProfile, BeamTheory, BoundaryCondition, Direction, Distribution, Elastic, ElementFace, ElementKind, Formulation, LineMeasure, Load, Material,
+    Model, PointMass, Procedure, Section, SectionKind, Set, Spring, Step, Target,
 };
 use fieldcraft_solver::{FrequencyOptions, Limits, MassKind, StaticResult, solve_buckle, solve_frequency, solve_static};
 
@@ -379,6 +379,87 @@ fn cantilever_beam_deflection_is_exact() {
             assert!(rel(shear.abs(), 1000.0) < 1e-9 && rel(moment.abs(), 1000.0 * length) < 1e-9, "{root:?}");
         }
     }
+}
+
+/// A line load on a beam clamped at both ends, along a skew direction: end moments q L² / 12,
+/// reactions q L / 2 and the middle's deflection q L⁴ / (384 E I) + q L² / (8 G A_s), exact on two
+/// elements; a beam of twice the area carries the same load.
+#[test]
+fn a_line_load_on_a_clamped_beam_is_exact() {
+    let length: f64 = 1000.0;
+    for scale in [1.0, 2.0] {
+        let profile = BeamProfile::I { height: 200.0, width: 100.0 * scale, web: 6.0 * scale, flange: 10.0 };
+        let p = profile.properties(0.3);
+        let (mut b, _, z) = cantilever(2, length, profile, Procedure::Static {});
+        b.hold_nodes("far", [Some(0.0); 6], vec![3]);
+        b.load("cladding", Load::LineLoad { set: "beam".into(), vector: z.map(|c| 4.0 * c), per: LineMeasure::Length });
+        let r = b.solve();
+        let along = |v: [f64; 3]| v[0] * z[0] + v[1] * z[1] + v[2] * z[2];
+        let got = along(r.displacement[at(&r, 2)]);
+        let want = 4.0 * length.powi(4) / (384.0 * 210e3 * p.iy) + 4.0 * length * length / (8.0 * (210e3 / 2.6) * p.shear_z);
+        assert!(rel(got, want) < 1e-9, "{got} {want}");
+        for (end, node) in [(0, 1), (1, 3)] {
+            assert!(rel(along(r.reaction[at(&r, node)]), -4.0 * length / 2.0) < 1e-9);
+            let force = r.beams[end].forces.ends[end];
+            assert!(rel(force[2].abs(), 4.0 * length / 2.0) < 1e-9, "{force:?}");
+            assert!(rel(force[4].abs(), 4.0 * length * length / 12.0) < 1e-9, "{force:?}");
+        }
+        // The middle: no shear, and the moment q L² / 24.
+        let middle = r.beams[0].forces.ends[1];
+        assert!(middle[2].abs() < 1e-6 && rel(middle[4].abs(), 4.0 * length * length / 24.0) < 1e-9, "{middle:?}");
+    }
+}
+
+/// A rafter at 30° on a pin and a roller, under snow given per metre of plan: the reactions carry
+/// q times the plan length and the middle's moment is q (L cos 30°)² / 8, on beam2 and beam3 alike.
+/// The same number per metre of rafter weighs 1 / cos 30° more. A truss beside it, under a load
+/// along itself, hangs by q L; the projected load along it is nothing.
+#[test]
+fn a_projected_line_load_is_per_length_of_plan() {
+    let (length, q, cos): (f64, f64, f64) = (6000.0, 3.0, 0.75f64.sqrt());
+    for kind in [ElementKind::Beam2, ElementKind::Beam3] {
+        for (per, load) in [(LineMeasure::Projected, q * length * cos), (LineMeasure::Length, q * length)] {
+            let mut b = Build::new(Elastic::Isotropic { young: 210e3, poisson: 0.3 }, 7.85e-9, Procedure::Static {});
+            for i in 0..=8u32 {
+                let s = length * f64::from(i) / 8.0;
+                b.node(i + 1, [s * cos, 0.0, s * 0.5]);
+            }
+            let rafter: Vec<u32> = match kind {
+                ElementKind::Beam2 => (1..=8).map(|i| b.element(kind, vec![i, i + 1])).collect(),
+                _ => (0..4).map(|i| b.element(kind, vec![2 * i + 1, 2 * i + 3, 2 * i + 2])).collect(),
+            };
+            let half = rafter.len() / 2;
+            let profile = BeamProfile::Rectangle { width: 100.0, height: 200.0 };
+            b.section("rafter", rafter, SectionKind::Beam { profile, orientation: [0.0, 1.0, 0.0] });
+            b.hold_nodes("pin", [Some(0.0), Some(0.0), Some(0.0), Some(0.0), FREE, Some(0.0)], vec![1]);
+            b.hold_nodes("roller", [FREE, Some(0.0), Some(0.0), FREE, FREE, FREE], vec![9]);
+            b.load("snow", Load::LineLoad { set: "rafter".into(), vector: [0.0, 0.0, -q], per });
+            let r = b.solve();
+            for node in [1, 9] {
+                let f = r.reaction[at(&r, node)];
+                assert!(rel(f[2], load / 2.0) < 1e-9 && f[0].abs() < 1e-6 * load, "{kind:?} {per:?} {f:?}");
+            }
+            let m = r.beams[half - 1].forces.ends[1];
+            assert!(rel(m[4].abs(), load * length * cos / 8.0) < 1e-9, "{kind:?} {per:?} {m:?}");
+        }
+    }
+
+    let hanging = |per| {
+        let mut b = Build::new(Elastic::Isotropic { young: 210e3, poisson: 0.3 }, 7.85e-9, Procedure::Static {});
+        b.node(1, [0.0; 3]);
+        b.node(2, [0.0, 0.0, -length]);
+        let rod = b.element(ElementKind::Rod2, vec![1, 2]);
+        b.section("cable", vec![rod], SectionKind::Rod { area: 50.0 });
+        b.hold_nodes("top", [Some(0.0), Some(0.0), Some(0.0), FREE, FREE, FREE], vec![1]);
+        b.hold_nodes("guide", [Some(0.0), Some(0.0), FREE, FREE, FREE, FREE], vec![2]);
+        b.load("ice", Load::LineLoad { set: "cable".into(), vector: [0.0, 0.0, -q], per });
+        b.solve()
+    };
+    let r = hanging(LineMeasure::Length);
+    assert!(rel(r.reaction[at(&r, 1)][2], q * length) < 1e-12);
+    assert!(rel(r.displacement[at(&r, 2)][2], -q * length * length / (2.0 * 210e3 * 50.0)) < 1e-12);
+    let r = hanging(LineMeasure::Projected);
+    assert!(r.reaction[at(&r, 1)][2].abs() < 1e-9);
 }
 
 /// A general profile given the I's section properties solves to the same tip deflection, root

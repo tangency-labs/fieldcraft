@@ -810,6 +810,22 @@ impl Model {
                     d.error(&subject, format!("set `{set}` has no elements to carry the current"))
                 }
                 Load::BodyForce { set, .. } if set_of(set).elements.is_empty() => d.error(&subject, format!("set `{set}` has no elements")),
+                Load::LineLoad { set, vector, per } => {
+                    let elements = &set_of(set).elements;
+                    if elements.is_empty() {
+                        d.error(&subject, format!("set `{set}` has no elements"));
+                    }
+                    let line = |e: &u32| {
+                        let section = owner.get(e).and_then(|s| self.sections.get(*s));
+                        section.is_none_or(|s| matches!(s.kind, SectionKind::Beam { .. } | SectionKind::Rod { .. }))
+                    };
+                    let other: Vec<u32> = elements.iter().copied().filter(|e| !line(e)).collect();
+                    if !other.is_empty() {
+                        d.error(&subject, format!("elements {} are not beams or trusses; a line load acts on those only", first_labels(&other)));
+                    } else if let Some(Err(e)) = elements.iter().map(|e| self.line_force(*e, *vector, *per)).find(std::result::Result::is_err) {
+                        d.error(&subject, e.to_string());
+                    }
+                }
                 Load::Gravity { acceleration, set } => {
                     let g = acceleration.iter().map(|c| c * c).sum::<f64>().sqrt();
                     let check =
@@ -1674,7 +1690,7 @@ impl Model {
         let in_plane = match load {
             // With twist the Z component is the hoop one: a ring force or a hoop shear traction.
             Load::Force { vector, .. } | Load::Traction { vector, .. } => twist || vector[2] == 0.0,
-            Load::BodyForce { vector, .. } => vector[2] == 0.0,
+            Load::BodyForce { vector, .. } | Load::LineLoad { vector, .. } => vector[2] == 0.0,
             Load::Gravity { acceleration, .. } => acceleration[2] == 0.0,
             Load::Moment { vector, .. } => {
                 if twist {

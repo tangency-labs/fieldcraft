@@ -324,6 +324,7 @@ impl Quantities for Load {
             Load::Pressure { set: _, magnitude } => f(Q::Pressure, magnitude),
             Load::Gravity { acceleration, set: _ } => each(acceleration, Q::Acceleration, f),
             Load::BodyForce { set: _, vector } => each(vector, Q::ForcePerVolume, f),
+            Load::LineLoad { set: _, vector, per: _ } => each(vector, Q::ForcePerLength, f),
             Load::Centrifugal { angular_velocity, point, axis: _, set: _ } => {
                 f(Q::AngularVelocity, angular_velocity);
                 each(point, Q::Length, f);

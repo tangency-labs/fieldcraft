@@ -227,6 +227,42 @@ fn the_check_names_what_is_missing() {
     assert!(m.check().iter().any(|d| d.subject == "section `beam`" && d.message.contains("parallel to elements 30")));
 }
 
+/// A line load acts on beams and trusses: on a solid, or on a set without elements, the check says
+/// so. It follows a renamed set and is written with its measure.
+#[test]
+fn a_line_load_needs_beams_or_trusses() {
+    let mut m = Model::default();
+    for (l, xyz) in [(1, [0.0, 0.0, 0.0]), (2, [1.0, 0.0, 0.0]), (3, [0.0, 1.0, 0.0]), (4, [0.0, 0.0, 1.0])] {
+        m.set_node(l, xyz).unwrap();
+    }
+    m.set_element(1, ElementKind::Tet4, vec![1, 2, 3, 4]).unwrap();
+    m.set_element(2, ElementKind::Beam2, vec![1, 2]).unwrap();
+    m.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 210e9, poisson: 0.3 }), ..Material::default() }).unwrap();
+    for (name, element, kind) in [
+        ("block", 1, SectionKind::Solid {}),
+        ("bar", 2, SectionKind::Beam { profile: BeamProfile::Circle { radius: 0.02 }, orientation: [0.0, 0.0, 1.0] }),
+    ] {
+        m.add_set(name, Set { elements: vec![element], ..Set::default() }).unwrap();
+        let formulation = Formulation::default();
+        m.add_section(name, Section { set: name.into(), material: "Steel".into(), kind, formulation, reference_point: None }).unwrap();
+    }
+    m.add_set("none", Set { nodes: vec![1], ..Set::default() }).unwrap();
+    let on = |set: &str| Load::LineLoad { set: set.into(), vector: [0.0, 0.0, -5.0], per: fieldcraft_model::LineMeasure::Projected };
+    let said = |m: &Model, what: &str| m.check().iter().any(|d| d.subject == "load `snow`" && d.message.contains(what));
+    m.add_load("snow", on("block")).unwrap();
+    assert!(said(&m, "elements 1 are not beams or trusses"), "{:?}", m.check());
+    m.replace_load("snow", on("none")).unwrap();
+    assert!(said(&m, "set `none` has no elements"));
+    m.replace_load("snow", on("bar")).unwrap();
+    assert!(!m.check().iter().any(|d| d.subject == "load `snow`" && d.severity == Severity::Error), "{:?}", m.check());
+    m.rename(rename::Kind::Set, "bar", "rafter").unwrap();
+    assert_eq!(m.load("snow").and_then(Load::set), Some("rafter"));
+    let bad = Load::LineLoad { set: "rafter".into(), vector: [f64::NAN, 0.0, 0.0], per: fieldcraft_model::LineMeasure::Length };
+    assert!(m.add_load("bad", bad).is_err());
+    let text = serde_json::to_value(m.load("snow").unwrap()).unwrap();
+    assert_eq!(text, serde_json::json!({"type": "line_load", "set": "rafter", "vector": [0.0, 0.0, -5.0], "per": "projected"}));
+}
+
 #[test]
 fn a_pipe_pressure_needs_pipes_with_a_bore() {
     let mut m = Model::default();

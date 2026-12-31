@@ -412,6 +412,9 @@ fn plan<'a>(model: &'a Model, r: &Resolved) -> Result<Plan<'a>> {
                 Load::BodyForce { .. } => {
                     refused.insert(format!("load `{l}`: a body force per unit volume (LS-DYNA's body loads are accelerations; use gravity)"));
                 }
+                Load::LineLoad { .. } => {
+                    refused.insert(format!("load `{l}`: a line load on beams (not written to LS-DYNA decks yet)"));
+                }
                 Load::PipePressure { .. } => {
                     refused.insert(format!(
                         "load `{l}`: a pipe pressure (the resultant beam this writer writes, ELFORM 2, takes no pressure inside or around it)"
@@ -1191,6 +1194,7 @@ fn write_step(d: &mut Deck, model: &Model, r: &Resolved, plan: &Plan, step: &Ste
                 }
                 Load::BodyForce { .. } => return Err(broken(format!("load `{name}`: a body force"))),
                 Load::Centrifugal { .. } => return Err(broken(format!("load `{name}`: a centrifugal load"))),
+                Load::LineLoad { .. } => return Err(broken(format!("load `{name}`: a line load"))),
                 Load::PipePressure { .. } => return Err(broken(format!("load `{name}`: a pipe pressure"))),
                 Load::Dipole { .. } | Load::PlaneWave { .. } => return Err(broken(format!("load `{name}`: an electromagnetic source"))),
                 Load::SurfaceFlux { .. }
