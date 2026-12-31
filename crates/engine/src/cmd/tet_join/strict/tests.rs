@@ -43,6 +43,22 @@ fn together(faces: &[GeometryRef; 2]) -> Value {
     json!({"size":1.0, "meshing":{"type":"together","interfaces":[{"name":"Bond","a":faces[0],"b":faces[1]}]}})
 }
 
+#[test]
+fn raw_interface_sizing_invalidates_and_replays_the_pair() {
+    let (_dir, mut s, faces) = blocks(2.0);
+    let mut p = together(&faces);
+    p["quality"] = json!(false);
+    s.execute("mesh.tet.generate", &p).unwrap();
+    s.execute("mesh.size.set", &json!({"name":"Fine","size":0.5,"bodies":[faces[0].body]})).unwrap();
+    assert_eq!(s.outdated_meshes().len(), 2);
+    let (cmd, params) = s.remesh_for(Some(&faces[1].body)).unwrap();
+    assert_eq!(params["meshing"], p["meshing"]);
+    assert_eq!(params["quality"], false);
+    let reply = s.execute(&cmd, &params).unwrap();
+    assert_eq!(reply["interfaces"][0]["joined"], "merged");
+    assert!(s.outdated_meshes().is_empty());
+}
+
 fn assign_materials(s: &mut Session, faces: &[GeometryRef; 2]) {
     for (face, material) in faces.iter().zip(["Matrix", "Insert"]) {
         s.execute("model.set.create", &json!({"name":material,"geometry":[{"body":face.body}]})).unwrap();
@@ -205,6 +221,134 @@ fn failed_joint_pair_keeps_both_old_meshes_and_the_journal() {
     }
     assert_eq!(s.model, before);
     assert_eq!(s.journal.len(), entries);
+}
+
+#[test]
+fn joint_rim_face_seed_change_invalidates_both_raw_meshes() {
+    check_rim_seed(false);
+}
+
+#[test]
+fn joint_rim_face_seed_change_invalidates_both_refined_meshes() {
+    check_rim_seed(true);
+}
+
+fn seed_rim_edges(s: &mut Session, face: &GeometryRef, count: usize, constraint: &str) {
+    let edges: Vec<_> =
+        seeds::seeded_edges(s.design.as_ref().unwrap(), face).unwrap().iter().map(|e| json!({"body":face.body,"edge":e.name})).collect();
+    assert_eq!(edges.len(), 4);
+    s.execute("mesh.seed.edge", &json!({"edges":edges,"count":count,"constraint":constraint})).unwrap();
+}
+
+fn seed_rim_face(s: &mut Session, face: &GeometryRef, count: usize, constraint: &str) {
+    s.execute("mesh.seed.face", &json!({"faces":[face],"count":count,"constraint":constraint})).unwrap();
+}
+
+#[test]
+fn joint_rim_coarser_face_still_sets_a_minimum() {
+    let (_dir, mut s, faces) = blocks(2.0);
+    // The finer free seed wins for volume sizing but imposes no minimum on the rim.
+    seed_rim_face(&mut s, &faces[1], 5, "free");
+    seed_rim_face(&mut s, &faces[0], 2, "min");
+    let volume = seeds::edge_seeds(&s).unwrap();
+    s.execute("mesh.tet.generate", &together(&faces)).unwrap();
+    assert!(s.outdated_meshes().is_empty());
+    seed_rim_face(&mut s, &faces[0], 4, "min");
+    assert_eq!(seeds::edge_seeds(&s).unwrap(), volume);
+    assert_eq!(s.outdated_meshes().len(), 2);
+}
+
+#[test]
+fn joint_rim_conflicting_exact_counts_leave_both_meshes_stale() {
+    let (_dir, mut s) = three_boxes(4);
+    let faces = ["A", "B"].map(|body| face_at_x(&s, body, 1.0));
+    seed_rim_edges(&mut s, &faces[1], 3, "exact");
+    seed_rim_face(&mut s, &faces[0], 3, "exact");
+    let volume = seeds::edge_seeds(&s).unwrap();
+    let mut params = together(&faces);
+    params["bodies"] = json!(["A", "B"]);
+    // At this tolerance the unit cube has trim vertices at thirds.
+    params["tolerance"] = json!(0.1);
+    params["quality"] = json!(false);
+    s.execute("mesh.tet.generate", &params).unwrap();
+    assert!(s.outdated_meshes().is_empty());
+    seed_rim_face(&mut s, &faces[0], 6, "exact");
+    assert_eq!(seeds::edge_seeds(&s).unwrap(), volume);
+    let stale = s.outdated_meshes().len();
+    let before = s.model.clone();
+    let error = s.execute("mesh.tet.generate", &params).unwrap_err().to_string();
+    assert!(error.contains("conflicting exact edge divisions"), "{error}");
+    assert_eq!(s.model, before);
+    assert_eq!(stale, 2);
+    assert_eq!(s.outdated_meshes().len(), 2);
+}
+
+#[test]
+fn joint_rim_overridden_free_face_is_inert() {
+    let (_dir, mut s, faces) = blocks(2.0);
+    seed_rim_edges(&mut s, &faces[1], 2, "min");
+    seed_rim_face(&mut s, &faces[0], 2, "free");
+    s.execute("mesh.tet.generate", &together(&faces)).unwrap();
+    seed_rim_face(&mut s, &faces[0], 8, "free");
+    assert!(s.outdated_meshes().is_empty());
+}
+
+#[test]
+fn joint_rim_same_body_edges_override_the_face() {
+    let (_dir, mut s, faces) = blocks(2.0);
+    seed_rim_edges(&mut s, &faces[0], 2, "min");
+    seed_rim_face(&mut s, &faces[0], 2, "min");
+    s.execute("mesh.tet.generate", &together(&faces)).unwrap();
+    seed_rim_face(&mut s, &faces[0], 8, "min");
+    assert!(s.outdated_meshes().is_empty());
+}
+
+#[test]
+fn joint_rim_reverting_or_remeshing_clears_staleness() {
+    let (_dir, mut s, faces) = blocks(2.0);
+    seed_rim_edges(&mut s, &faces[1], 2, "min");
+    seed_rim_face(&mut s, &faces[0], 2, "min");
+    s.execute("mesh.tet.generate", &together(&faces)).unwrap();
+    seed_rim_face(&mut s, &faces[0], 8, "min");
+    assert_eq!(s.outdated_meshes().len(), 2);
+    seed_rim_face(&mut s, &faces[0], 2, "min");
+    assert!(s.outdated_meshes().is_empty());
+    seed_rim_face(&mut s, &faces[0], 8, "min");
+    assert_eq!(s.outdated_meshes().len(), 2);
+    let (cmd, params) = s.remesh_for(Some(&faces[1].body)).unwrap();
+    s.execute(&cmd, &params).unwrap();
+    assert!(s.outdated_meshes().is_empty());
+}
+
+fn check_rim_seed(quality: bool) {
+    let (_dir, mut s, faces) = blocks(2.0);
+    // Cover the whole rim from the other body. These edge seeds win in the
+    // volume list, but joint recovery also consumes the first body's face seed.
+    seed_rim_edges(&mut s, &faces[1], 2, "min");
+    seed_rim_face(&mut s, &faces[0], 2, "min");
+    let volume_seeds = seeds::edge_seeds(&s).unwrap();
+    assert_eq!(volume_seeds.len(), 4);
+    let mut params = together(&faces);
+    params["quality"] = json!(quality);
+    let shared_nodes = |s: &Session| used(s, &faces[0]).intersection(&used(s, &faces[1])).count();
+    s.execute("mesh.tet.generate", &params).unwrap();
+    let before = shared_nodes(&s);
+    assert!(before > 0 && s.outdated_meshes().is_empty());
+
+    seed_rim_face(&mut s, &faces[0], 8, "min");
+    assert_eq!(seeds::edge_seeds(&s).unwrap(), volume_seeds);
+    let stale: BTreeSet<_> = s.outdated_meshes().iter().map(|d| d.body.clone()).collect();
+    let check = s.execute("model.check", &json!({})).unwrap();
+    // Regenerate explicitly to prove the edited input changes the shared mesh.
+    s.execute("mesh.tet.generate", &params).unwrap();
+    let after = shared_nodes(&s);
+    assert!(after > before, "shared nodes: {before} -> {after}");
+    assert!(s.outdated_meshes().is_empty());
+    assert_eq!(stale, faces.each_ref().map(|f| f.body.clone()).into_iter().collect(), "shared nodes: {before} -> {after}");
+    for face in faces {
+        let subject = format!("body `{}`", face.body);
+        assert!(check["diagnostics"].as_array().unwrap().iter().any(|d| d["severity"] == "warning" && d["subject"] == subject));
+    }
 }
 
 #[test]

@@ -328,7 +328,7 @@ pub fn grouped(digits: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use fieldcraft_model::Element;
 
     use super::*;
@@ -345,7 +345,7 @@ mod tests {
     }
 
     /// A 20 × 10 × 10 box split at x = 10, opened as `Box.1` (x < 10) and `Box.2`.
-    fn two_boxes() -> (crate::tests::TempDir, Session) {
+    pub(in crate::cmd) fn two_boxes() -> (crate::tests::TempDir, Session) {
         let commands = json!({"commands": [
             {"command": "solid.box", "params": {"length": 20, "width": 10, "height": 10, "body_name": "Box"}},
             {"command": "solid.split_body", "params": {"body": "Box", "plane": {"origin": [10, 0, 0], "normal": [1, 0, 0]}}},
@@ -355,6 +355,29 @@ mod tests {
         let mut s = Session::default();
         s.execute("geometry.open", &json!({"path": path})).unwrap();
         (dir, s)
+    }
+
+    #[test]
+    fn remeshing_another_body_keeps_the_local_size_warning() {
+        let (_dir, mut s) = two_boxes();
+        let hex = json!({"body": "Box.1", "size": 5});
+        s.execute("mesh.hex.generate", &hex).unwrap();
+        s.execute("mesh.tet.generate", &json!({"body": "Box.2", "size": 5})).unwrap();
+        s.execute("mesh.size.set", &json!({"name": "Fine", "size": 2.5, "bodies": ["Box.1"]})).unwrap();
+        assert!(s.mesh_outdated().is_some());
+
+        // Change the size so the remesh changes the model and goes into the journal.
+        s.execute("mesh.tet.generate", &json!({"body": "Box.2", "size": 4})).unwrap();
+        assert_eq!(s.journal.last().unwrap().0, "mesh.tet.generate");
+        let check = s.execute("model.check", &json!({})).unwrap();
+        let diagnostics: Vec<fieldcraft_model::Diagnostic> = serde_json::from_value(check["diagnostics"].clone()).unwrap();
+        assert!(
+            diagnostics.iter().any(|d| d.severity == fieldcraft_model::Severity::Warning && d.to_string().contains("Box.1")),
+            "Box.1 still needs remeshing: {diagnostics:?}"
+        );
+
+        s.execute("mesh.hex.generate", &hex).unwrap();
+        assert!(s.mesh_outdated().is_none());
     }
 
     /// A surface mesh over a body's volume mesh asks in those words; over a surface mesh, as any

@@ -1184,8 +1184,8 @@ fn layout_of(design: &Design, plan: &MeshPlan, show: Show) -> Result<Option<std:
     Ok(Some(blocks::layout(&input).or_else(|why| pillow::layout(&input).map_err(|other| format!("{why}; ring and pillow: {other}")))))
 }
 
-fn plan(s: &mut Session, p: &Value) -> Result<Value> {
-    let p = &super::sizes::sized(s, p);
+/// Build the plan from a request with its inherited size already resolved.
+pub(super) fn build_requested(s: &Session, p: &Value) -> Result<(String, MeshPlan)> {
     let body: String = super::req(p, "body")?;
     let size: Option<f64> = super::opt(p, "size")?;
     if size.is_some_and(|v| !(v.is_finite() && v > 0.0)) {
@@ -1203,6 +1203,12 @@ fn plan(s: &mut Session, p: &Value) -> Result<Value> {
     let show = show_for(s);
     let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
     let plan = build(design, &body, size, layers, max_elements, &show)?;
+    Ok((name, plan))
+}
+
+fn plan(s: &mut Session, p: &Value) -> Result<Value> {
+    let (name, plan) = build_requested(s, &super::sizes::sized(s, p))?;
+    let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
     s.model.set_mesh_plan(&name, plan.clone())?;
     let decomposition = decompose::proposal(design, &plan)?;
     let mut reply = serde_json::to_value(&plan).map_err(|e| EngineError::Params(e.to_string()))?;
@@ -1222,28 +1228,36 @@ fn plan(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(reply)
 }
 
-/// The partitions (and their datums) an earlier apply of plan `name` made.
-fn plan_cut_names(s: &Session, name: &str) -> Vec<String> {
+/// The executor currently identifies old cuts by name alone (#1986).
+fn plan_cuts<'a>(s: &'a Session, name: &str) -> impl Iterator<Item = &'a Partition> {
     let prefix = format!("{name}-cut");
-    s.model
-        .partitions()
-        .iter()
-        .map(|p| p.name.clone())
-        .filter(|n| n.strip_prefix(&prefix).is_some_and(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit())))
-        .collect()
+    s.model.partitions().iter().filter(move |p| p.name.strip_prefix(&prefix).is_some_and(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit())))
 }
 
-fn apply(s: &mut Session, p: &Value) -> Result<Value> {
-    let (name, plan) = match p.get("plan") {
+fn named_plan(s: &Session, p: &Value) -> Result<(String, MeshPlan)> {
+    Ok(match p.get("plan") {
         Some(Value::String(n)) => (n.clone(), s.model.mesh_plan(n).cloned().ok_or_else(|| EngineError::Params(format!("no mesh plan `{n}`")))?),
         Some(v @ Value::Object(_)) => {
             let plan: MeshPlan = serde_json::from_value(v.clone()).map_err(|e| EngineError::Params(format!("`plan`: {e}")))?;
             let name: String = super::opt(p, "name")?.unwrap_or_else(|| MeshPlan::default_name(&plan.body));
-            s.model.set_mesh_plan(&name, plan.clone())?;
             (name, plan)
         }
         _ => return Err(EngineError::Params("`plan` must be a saved plan's name or a plan object".into())),
-    };
+    })
+}
+
+/// Each plan, including a generated copy plan, only creates single-body cuts.
+pub(super) fn replay_cuts_are_local(s: &Session, p: &Value) -> Result<bool> {
+    let (name, plan) = named_plan(s, p)?;
+    let local = |name: &str, body: &str| plan_cuts(s, name).all(|cut| cut.bodies == [body]);
+    Ok(local(&name, &plan.body) && plan.copies.iter().all(|copy| local(&MeshPlan::default_name(copy), copy)))
+}
+
+fn apply(s: &mut Session, p: &Value) -> Result<Value> {
+    let (name, plan) = named_plan(s, p)?;
+    if p["plan"].is_object() {
+        s.model.set_mesh_plan(&name, plan.clone())?;
+    }
     let replaced = |b: &&String| s.design.as_deref().is_some_and(|d| d.midsurface_stands_for(b));
     if let Some(body) = std::iter::once(&plan.body).chain(&plan.copies).find(replaced) {
         return Err(EngineError::Params(format!(
@@ -1328,11 +1342,7 @@ pub fn untagged_faces(s: &Session, bodies: &[String]) -> Vec<Value> {
 /// The bodies `mesh.plan.apply` fills (replace.rs): the cells of the plan's body and of its
 /// copies, as the design has them now (the body itself when it is not cut).
 pub(crate) fn plan_bodies(s: &Session, p: &Value) -> Result<Vec<String>> {
-    let plan = match p.get("plan") {
-        Some(Value::String(n)) => s.model.mesh_plan(n).cloned().ok_or_else(|| EngineError::Params(format!("no mesh plan `{n}`")))?,
-        Some(v @ Value::Object(_)) => serde_json::from_value(v.clone()).map_err(|e| EngineError::Params(format!("`plan`: {e}")))?,
-        _ => return Err(EngineError::Params("`plan` must be a saved plan's name or a plan object".into())),
-    };
+    let (_, plan) = named_plan(s, p)?;
     let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
     let sources: Vec<&str> = std::iter::once(plan.body.as_str()).chain(plan.copies.iter().map(String::as_str)).collect();
     Ok(design.bodies.iter().filter(|b| design.cell_source(&b.name).is_some_and(|x| sources.contains(&x))).map(|b| b.name.clone()).collect())
@@ -1523,7 +1533,7 @@ fn apply_symmetric(s: &mut Session, name: &str, plan: &MeshPlan, corners: bool) 
     let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
     let (Some(shape), Some(d)) = (design.source_body(&plan.body), plan.direction) else { return Ok(None) };
     // A body other partitions have cut already is its cells (the whole body's plan is refused).
-    if plan_cut_names(s, name).is_empty() && design.body(&plan.body).is_none() {
+    if plan_cuts(s, name).next().is_none() && design.body(&plan.body).is_none() {
         return Ok(None);
     }
     let planes = symmetry_planes(shape, d, &plan.rings)?;
@@ -2080,7 +2090,8 @@ fn cut(
     tolerance: f64,
 ) -> Result<(super::replace::Cleared, Vec<String>, Vec<(String, String)>)> {
     let display = s.units().clone();
-    for old in plan_cut_names(s, name) {
+    let old_cuts: Vec<_> = plan_cuts(s, name).map(|cut| cut.name.clone()).collect();
+    for old in old_cuts {
         s.model.remove_partition(&old)?;
         if s.model.datum_users(&old).is_empty() && s.model.datum(&old).is_some() {
             s.model.remove_datum(&old)?;
