@@ -240,6 +240,289 @@ fn cantilever_tip_deflection_and_convergence() {
     assert!(hex8[3] < 0.04 && tet4[3] < 0.12 && wedge6[3] < 0.04, "{hex8:?} {tet4:?} {wedge6:?}");
 }
 
+/// The percentage of lost deflection a static solve's warning names, if it warns.
+fn too_stiff(r: &StaticResult) -> Option<f64> {
+    let w = r.warnings.iter().find(|w| w.contains("make the model too stiff"))?;
+    w.split("at least ").nth(1)?.split(' ').next()?.parse().ok()
+}
+
+#[test]
+fn first_order_hexahedra_that_lose_deflection_say_how_much() {
+    // The cantilever above, turned in space so that nothing lines up with the axes; the mean
+    // end deflection along the load is the load's work, which the warning bounds.
+    let solve = |formulation, n: [usize; 3], nu: f64, load: [f64; 3], drive: Option<f64>| {
+        let mut g = grid(n, ElementKind::Hex8, |q| {
+            let (x, y, z) = (10.0 * q[0], q[1], q[2]);
+            [0.6 * x - 0.8 * z, y, 0.8 * x + 0.6 * z]
+        });
+        g.define(iso(1000.0, nu), None, formulation, Procedure::Static {});
+        g.fixed("root", |q| near(q[0], 0.0));
+        g.face_set("end", |q| near(q[0], 1.0));
+        match drive {
+            None => g.load("push", Load::Traction { set: "end".into(), vector: load }),
+            Some(u) => {
+                g.node_set("tip", |q| near(q[0], 1.0));
+                let values = [Some(u * load[0]), Some(u * load[1]), Some(u * load[2]), None, None, None];
+                g.bc("move", BoundaryCondition::Displacement { target: Target::Set("tip".into()), values });
+            }
+        }
+        let r = static_solve(&g);
+        let end = g.nodes_where(|q| near(q[0], 1.0));
+        let work: f64 = end.iter().map(|l| (0..3).map(|k| load[k] * r.displacement[at(&r, *l)][k]).sum::<f64>()).sum::<f64>() / end.len() as f64;
+        (r, work)
+    };
+    let (across, along) = ([-0.8, 0.0, 0.6], [0.6, 0.0, 0.8]);
+    for (n, nu) in [([5, 1, 1], 0.0), ([10, 2, 2], 0.0), ([10, 1, 3], 0.3), ([20, 2, 4], 0.3)] {
+        let (stiff, w) = solve(full(), n, nu, across, None);
+        let (soft, w_soft) = solve(incompatible(), n, nu, across, None);
+        let named = too_stiff(&stiff).unwrap_or_else(|| panic!("{n:?}: {:?}", stiff.warnings));
+        let lost = 100.0 * (w_soft / w - 1.0);
+        eprintln!("hex8 {n:?} ν {nu}: at least {named} % named, {lost:.1} % lost");
+        // Never more than the loss (within its rounding and the end's mean for the work), and near it.
+        assert!(named < 1.01 * lost + 0.5 && named > 0.75 * lost, "{n:?}: {named} against {lost}");
+        assert_eq!(too_stiff(&soft), None);
+    }
+    // Pulled along itself the same coarse bar is right, and nothing is said.
+    assert_eq!(too_stiff(&solve(full(), [5, 1, 1], 0.0, along, None).0), None);
+    // An end moved sideways instead of loaded needs too large a reaction, by at least the share named.
+    let (stiff, _) = solve(full(), [10, 2, 2], 0.0, across, Some(0.1));
+    let (soft, _) = solve(incompatible(), [10, 2, 2], 0.0, across, Some(0.1));
+    let named = too_stiff(&stiff).unwrap();
+    assert!(stiff.warnings.iter().any(|w| w.contains("the reactions are at least")), "{:?}", stiff.warnings);
+    // The work of the reactions over the prescribed motion, `across` at every node of the end.
+    let push = |r: &StaticResult| -> f64 { r.reaction.iter().zip(&r.displacement).map(|(f, u)| (0..3).map(|k| f[k] * u[k]).sum::<f64>()).sum() };
+    let excess = 100.0 * (push(&stiff) / push(&soft) - 1.0);
+    eprintln!("hex8 moved: at least {named} % named, {excess:.1} % too large");
+    assert!(named < excess + 0.5 && named > 0.75 * excess, "{named} against {excess}");
+    assert_eq!(too_stiff(&soft), None);
+}
+
+/// A rubber pad between plates it cannot slide on: nothing bends it, yet nearly incompressible it is many
+/// times too stiff, and the way out named is the hybrid formulation, which cures it.
+#[test]
+fn a_nearly_incompressible_pad_is_too_stiff_and_hybrid_is_named() {
+    let solve = |nu: f64, formulation| {
+        let mut g = grid([6, 6, 2], ElementKind::Hex8, |q| [50.0 * q[0], 50.0 * q[1], 10.0 * q[2]]);
+        g.define(iso(3.0, nu), None, formulation, Procedure::Static {});
+        g.fixed("floor", |q| near(q[2], 0.0));
+        g.node_set("top", |q| near(q[2], 1.0));
+        let values = [Some(0.0), Some(0.0), Some(-0.1), None, None, None];
+        g.bc("press", BoundaryCondition::Displacement { target: Target::Set("top".into()), values });
+        static_solve(&g)
+    };
+    let hybrid = || fieldcraft_model::Formulation { hybrid: true, ..full() };
+    let r = solve(0.4999, full());
+    assert!(too_stiff(&r).is_some_and(|p| p > 100.0), "{:?}", r.warnings);
+    assert!(r.warnings.iter().any(|w| w.contains("nearly incompressible") && w.contains("turn on hybrid")), "{:?}", r.warnings);
+    assert_eq!(too_stiff(&solve(0.4999, hybrid())), None);
+    assert_eq!(too_stiff(&solve(0.3, full())), None);
+}
+
+#[test]
+fn the_stiffness_estimate_never_fails_a_solve() {
+    // A bar so long for its thickness that its incompatible modes' stiffness has no usable pivot,
+    // held but for one node's motion across it.
+    let solve = |formulation| {
+        let mut g = grid([1, 1, 1], ElementKind::Hex8, |q| [1e7 * q[0], q[1], q[2]]);
+        g.define(iso(1000.0, 0.0), None, formulation, Procedure::Static {});
+        let corner = |q: [f64; 3]| q.iter().all(|c| near(*c, 1.0));
+        g.fixed("rest", |q| !corner(q));
+        g.node_set("corner", corner);
+        let values = [Some(0.0), Some(0.0), None, None, None, None];
+        g.bc("guide", BoundaryCondition::Displacement { target: Target::Set("corner".into()), values });
+        let load = Load::Force { target: Target::Set("corner".into()), vector: [0.0, 0.0, 1.0], distribution: fieldcraft_model::Distribution::Total };
+        g.load("push", load);
+        solve_static(&g.model, Some("Step"), &Limits::default())
+    };
+    assert!(solve(incompatible()).is_err(), "the modes cannot be condensed, or this tests nothing");
+    solve(full()).unwrap();
+}
+
+fn turned([x, y, z]: [f64; 3]) -> [f64; 3] {
+    [0.6 * x - 0.8 * z, y, 0.8 * x + 0.6 * z]
+}
+
+/// A load of the tetrahedral bar below.
+#[derive(Debug, Clone, Copy)]
+enum Push {
+    /// A force shared by the corner nodes of the end.
+    Corners([f64; 3]),
+    /// A traction on the end.
+    End([f64; 3]),
+    /// A pressure on the top.
+    Top(f64),
+    /// A force per volume.
+    Body([f64; 3]),
+    /// The same as the weight of the bar.
+    Weight([f64; 3]),
+    /// A spin about an axis along Y through (−1000, 0, 0) at 0.1 per time unit: nearly 10 per unit
+    /// mass along X on the bar.
+    Spin,
+}
+
+/// A bar 10 × 1 × 1 in tetrahedra, linear or quadratic, turned in space; the result and the work of
+/// its loads.
+fn tet_bar(kind: ElementKind, n: [usize; 3], nu: f64, push: Push, hold: impl Fn(&mut Grid)) -> (StaticResult, f64) {
+    let mut g = grid(n, kind, |q| turned([10.0 * q[0], q[1], q[2]]));
+    g.define(iso(1000.0, nu), Some(2.0), full(), Procedure::Static {});
+    hold(&mut g);
+    let whole = |p: f64, n: usize| near((p * n as f64).round(), p * n as f64);
+    g.node_set("corners", |q| near(q[0], 1.0) && whole(q[1], n[1]) && whole(q[2], n[2]));
+    g.face_set("end", |q| near(q[0], 1.0));
+    g.face_set("top", |q| near(q[2], 1.0));
+    g.load(
+        "push",
+        match push {
+            Push::Corners(vector) => {
+                Load::Force { target: Target::Set("corners".into()), vector, distribution: fieldcraft_model::Distribution::Total }
+            }
+            Push::End(vector) => Load::Traction { set: "end".into(), vector },
+            Push::Top(magnitude) => Load::Pressure { set: "top".into(), magnitude },
+            Push::Body(vector) => Load::BodyForce { set: "all".into(), vector },
+            Push::Weight(vector) => Load::Gravity { acceleration: vector.map(|v| v / 2.0), set: None },
+            Push::Spin => Load::Centrifugal { angular_velocity: 0.1, point: [-1000.0, 0.0, 0.0], axis: [0.0, 1.0, 0.0], set: None },
+        },
+    );
+    let r = static_solve(&g);
+    let u = |label: &u32| r.displacement[at(&r, *label)];
+    let along = |v: [f64; 3], u: [f64; 3]| (0..3).map(|k| v[k] * u[k]).sum::<f64>();
+    // ∫ u over a flat triangle is its area times the mean of the corners (linear) or of the
+    // mid-side nodes (quadratic); over a tetrahedron the weights are 1/4, or −1/20 and 1/5.
+    let quadratic = kind == ElementKind::Tet10;
+    let faces = |name: &str, v: [f64; 3], area: f64| -> f64 {
+        let faces = g.model.set(name).unwrap().faces.clone();
+        let each = area / faces.len() as f64;
+        faces
+            .iter()
+            .map(|f| {
+                let nodes = g.model.face_nodes(*f).unwrap();
+                nodes.iter().skip(if quadratic { 3 } else { 0 }).take(3).map(|l| along(v, u(l))).sum::<f64>() * each / 3.0
+            })
+            .sum()
+    };
+    let work = match push {
+        Push::Corners(f) => {
+            let end = &g.model.set("corners").unwrap().nodes;
+            end.iter().map(|l| along(f, u(l))).sum::<f64>() / end.len() as f64
+        }
+        Push::End(t) => faces("end", t, 1.0),
+        Push::Top(p) => faces("top", turned([0.0, 0.0, -p]), 10.0),
+        Push::Body(b) | Push::Weight(b) => {
+            let elements = g.model.elements();
+            let volume = |e: &fieldcraft_model::Element| {
+                let p: Vec<[f64; 3]> = e.nodes.iter().take(4).map(|n| g.model.node(*n).unwrap().xyz).collect();
+                let d = |i: usize| [0, 1, 2].map(|k| p[i][k] - p[0][k]);
+                let (a, b, c) = (d(1), d(2), d(3));
+                (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])).abs() / 6.0
+            };
+            elements
+                .values()
+                .map(|e| {
+                    let weight = |i: usize| {
+                        if !quadratic {
+                            0.25
+                        } else if i < 4 {
+                            -0.05
+                        } else {
+                            0.2
+                        }
+                    };
+                    volume(e) * e.nodes.iter().enumerate().map(|(i, l)| weight(i) * along(b, u(l))).sum::<f64>()
+                })
+                .sum()
+        }
+        Push::Spin => f64::NAN,
+    };
+    (r, work)
+}
+
+#[test]
+fn linear_tetrahedra_that_lose_deflection_never_overstate_it() {
+    let (across, sideways) = (turned([0.0, 0.0, 1.0]), [0.3, 0.8, 0.5]);
+    let root = |g: &mut Grid| g.fixed("root", |q| near(q[0], 0.0));
+    // Supports whose edges must not bulge: a plane in no axis direction, and an end that turns
+    // rigidly about a reference point.
+    let sliding = |g: &mut Grid| {
+        root(g);
+        g.symmetry("base", Symmetry::Normal(turned([0.0, 0.0, 1.0])), |q| near(q[2], 0.0));
+    };
+    let gripped = |g: &mut Grid| {
+        root(g);
+        g.couple("Grip", turned([10.0, 0.5, 0.5]), fieldcraft_model::CouplingKind::Kinematic, &[1, 2, 3, 4, 5, 6], |q| near(q[0], 1.0));
+    };
+    // The least share of the real loss named: on the plane the edges lying in it count for
+    // nothing, and under the pressure those on top.
+    type Case<'a> = (&'a str, &'a dyn Fn(&mut Grid), Push, f64);
+    let cases: [Case<'_>; 9] = [
+        ("root", &root, Push::Corners(across), 0.75),
+        ("root, askew", &root, Push::Corners(sideways), 0.7),
+        ("on a plane", &sliding, Push::Corners(sideways), 0.15),
+        ("gripped", &gripped, Push::Corners(across), 0.6),
+        ("traction", &root, Push::End(across), 0.6),
+        ("pressure", &root, Push::Top(1.0), 0.1),
+        ("body force", &root, Push::Body(across), 0.7),
+        ("weight", &root, Push::Weight(across), 0.7),
+        ("weight, askew, on a plane", &sliding, Push::Weight(sideways), 0.15),
+    ];
+    for (name, hold, push, least) in cases {
+        for (n, nu) in [([5, 1, 1], 0.3), ([10, 2, 2], 0.3), ([10, 2, 2], 0.499)] {
+            let (linear, w) = tet_bar(ElementKind::Tet4, n, nu, push, hold);
+            let (_, w_quadratic) = tet_bar(ElementKind::Tet10, n, nu, push, hold);
+            let named = too_stiff(&linear).unwrap_or(0.0);
+            let lost = 100.0 * (w_quadratic / w - 1.0);
+            eprintln!("tet4 {name} {n:?} ν {nu}: at least {named} % named, {lost:.1} % lost");
+            assert!(named < lost + 0.5, "{name} {n:?}: {named} against {lost}");
+            // Near incompressibility the bubbles alone cannot follow, and the bound is only low.
+            assert!(nu > 0.4 || named > least * lost, "{name} {n:?}: {named} against {lost}");
+        }
+    }
+    // Quadratic elements say nothing.
+    assert_eq!(too_stiff(&tet_bar(ElementKind::Tet10, [10, 2, 2], 0.3, Push::Corners(across), root).0), None);
+    // Spinning about a far axis is nearly a uniform body force, 20 per volume along X.
+    let spin = too_stiff(&tet_bar(ElementKind::Tet4, [10, 2, 2], 0.3, Push::Spin, root).0).unwrap();
+    let body = too_stiff(&tet_bar(ElementKind::Tet4, [10, 2, 2], 0.3, Push::Body([20.0, 0.0, 0.0]), root).0).unwrap();
+    assert!((spin - body).abs() < 0.03 * body, "{spin} against {body}");
+    // The end moved instead of loaded: the reactions are too large, by more than is named.
+    let moved = |kind: ElementKind| {
+        let mut g = grid([10, 2, 2], kind, |q| [10.0 * q[0], q[1], q[2]]);
+        g.define(iso(1000.0, 0.3), None, full(), Procedure::Static {});
+        root(&mut g);
+        g.node_set("end", |q| near(q[0], 1.0));
+        g.bc("end", BoundaryCondition::Displacement { target: Target::Set("end".into()), values: [None, None, Some(0.1), None, None, None] });
+        let r = static_solve(&g);
+        let force: f64 = g.nodes_where(|q| near(q[0], 1.0)).iter().map(|l| r.reaction[at(&r, *l)][2]).sum();
+        (r, force)
+    };
+    let ((linear, stiff), (_, right)) = (moved(ElementKind::Tet4), moved(ElementKind::Tet10));
+    let (named, really) = (too_stiff(&linear).unwrap(), 100.0 * (stiff / right - 1.0));
+    eprintln!("tet4 moved: at least {named} % named, {really:.1} % too large");
+    assert!(linear.warnings.iter().any(|w| w.contains("the reactions are at least")), "{:?}", linear.warnings);
+    assert!(named < really + 0.5 && named > 0.6 * really, "{named} against {really}");
+}
+
+/// Uniform tension is exact in linear tetrahedra, however few, under every way of loading it that
+/// keeps it uniform: nothing is said.
+#[test]
+fn tetrahedra_in_uniform_tension_are_not_blamed() {
+    for (n, size) in [([1, 1, 1], [1.0, 1.0, 1.0]), ([2, 1, 3], [1.0, 1.0, 1.0]), ([5, 1, 1], [10.0, 1.0, 1.0])] {
+        for nu in [0.0, 0.3] {
+            for push in [Load::Traction { set: "end".into(), vector: turned([1.0, 0.0, 0.0]) }, Load::Pressure { set: "end".into(), magnitude: -1.0 }]
+            {
+                let mut g = grid(n, ElementKind::Tet4, |q| turned([0, 1, 2].map(|k| size[k] * q[k])));
+                g.define(iso(1000.0, nu), None, full(), Procedure::Static {});
+                g.symmetry("root", Symmetry::Normal(turned([1.0, 0.0, 0.0])), |q| near(q[0], 0.0));
+                g.symmetry("base", Symmetry::Normal(turned([0.0, 0.0, 1.0])), |q| near(q[2], 0.0));
+                g.symmetry("side", Symmetry::Y, |q| near(q[1], 0.0));
+                g.face_set("end", |q| near(q[0], 1.0));
+                g.load("pull", push);
+                let r = static_solve(&g);
+                assert_eq!(too_stiff(&r), None, "{n:?} ν {nu}: {:?}", r.warnings);
+                assert!(r.von_mises.iter().all(|v| (v - 1.0).abs() < 1e-9), "{:?}", r.von_mises);
+            }
+        }
+    }
+}
+
 /// Lamé's thick cylinder under internal pressure, plane strain (u_z = 0 on both ends), quarter
 /// model: σ_r = A − B/r², σ_θ = A + B/r², A = p a²/(b² − a²), B = p a² b²/(b² − a²),
 /// u_r = (1 + ν)/E ((1 − 2ν) A r + B / r).
@@ -369,6 +652,64 @@ fn cantilever_natural_frequencies() {
             assert!((got - want).abs() / want < tol, "{name}: {got} vs {want}");
         }
         assert!((r.total_mass - 20.0).abs() < 1e-9);
+    }
+}
+
+/// The first bending frequency of the same beam, clamped or free, in first-order hexahedra is too
+/// high, by at least what the warning names; with incompatible modes nothing is said.
+#[test]
+fn first_order_hexahedra_that_raise_a_frequency_say_how_much() {
+    let solve = |formulation, n: [usize; 3], clamped: bool, min_hz: Option<f64>| {
+        let mut g = grid(n, ElementKind::Hex8, |q| [20.0 * q[0], q[1], q[2]]);
+        g.define(iso(1000.0, 0.0), Some(1.0), formulation, Procedure::Frequency { modes: 8, min_hz, max_hz: None });
+        if clamped {
+            g.fixed("root", |q| near(q[0], 0.0));
+        }
+        let r = solve_frequency(&g.model, Some("Step"), &FrequencyOptions::default(), &Limits::default()).unwrap();
+        let named = r.warnings.iter().find(|w| w.contains("make the model too stiff")).map(|w| {
+            let number = |after: &str| w.split(after).nth(1).unwrap().split(' ').next().unwrap().parse::<f64>().unwrap();
+            (number("frequency of mode ") as usize, number("at least "))
+        });
+        (r.modes.iter().map(|m| m.frequency).collect::<Vec<_>>(), named)
+    };
+    for (n, clamped) in [([10, 1, 1], true), ([20, 2, 2], true), ([20, 1, 1], false)] {
+        let (stiff, named) = solve(full(), n, clamped, None);
+        let (soft, none) = solve(incompatible(), n, clamped, None);
+        let (mode, percent) = named.unwrap_or_else(|| panic!("{n:?}: nothing named"));
+        assert_eq!((mode, none), (if clamped { 1 } else { 7 }, None));
+        let high = 100.0 * (stiff[mode - 1] / soft[mode - 1] - 1.0);
+        eprintln!("hex8 {n:?} clamped {clamped}: mode {mode} at least {percent} % named, {high:.1} % too high");
+        assert!(percent < high + 0.5 && percent > 0.75 * high, "{percent} against {high}");
+    }
+    // A lower limit may leave the lowest mode out, so nothing is claimed of it.
+    assert_eq!(solve(full(), [10, 1, 1], true, Some(0.05)).1, None);
+}
+
+/// A part that only moves as a whole has no stiffness to be wrong, and round-off is not taken for some: moved
+/// by its supports, or free, with its elastic modes left out. Sixty parts of any shape and place, as round-off
+/// comes out otherwise in each.
+#[test]
+fn a_part_that_only_moves_is_not_too_stiff() {
+    // Even, but in no order (the golden ratio's multiples).
+    let part = |i: usize, k: usize| ((7 * i + k + 1) as f64 * 0.618_033_988_749_895).fract();
+    for i in 0..60 {
+        let (a, b, c, place) = (part(i, 0), part(i, 1), part(i, 2), 100.0 * part(i, 3));
+        let (n, long) = ([2 + i % 6, 1 + i % 3, 1 + i % 2], 1.0 + 20.0 * part(i, 4));
+        let shape = |q: [f64; 3]| [place + long * q[0] + a * q[1], b * q[0] + q[1] + 0.2 * q[2], c * q[0] + 0.7 * q[2] - place];
+        for kind in [ElementKind::Hex8, ElementKind::Tet4] {
+            let mut g = grid(n, kind, shape);
+            g.define(iso(210_000.0, 0.3), None, full(), Procedure::Static {});
+            g.node_set("held", |q| near(q[0], 0.0) || near(q[0], 1.0));
+            let values = [Some(a), Some(b), Some(c), None, None, None];
+            g.bc("move", BoundaryCondition::Displacement { target: Target::Set("held".into()), values });
+            let r = static_solve(&g);
+            assert_eq!(too_stiff(&r), None, "part {i}: {:?}", r.warnings);
+        }
+        let mut g = grid(n, ElementKind::Hex8, shape);
+        let modes = u32::try_from(1 + i % 6).unwrap();
+        g.define(iso(1000.0, 0.3), Some(1.0), full(), Procedure::Frequency { modes, min_hz: None, max_hz: None });
+        let r = solve_frequency(&g.model, Some("Step"), &FrequencyOptions::default(), &Limits::default()).unwrap();
+        assert!(!r.warnings.iter().any(|w| w.contains("make the model too stiff")), "part {i}, {modes} modes: {:?}", r.warnings);
     }
 }
 

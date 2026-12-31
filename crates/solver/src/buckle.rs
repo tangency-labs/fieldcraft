@@ -39,7 +39,8 @@ use fieldcraft_model::{Model, Procedure};
 use serde::Serialize;
 
 use crate::analysis::{
-    BLOCK, Mode, Setup, Stats, TOLERANCE, assemble, budget, factor_error, factor_symmetric, lanczos_basis, pattern, reduction, split, static_on,
+    BLOCK, Mode, PARASITIC, Setup, Stats, TOLERANCE, assemble, budget, factor_error, factor_symmetric, lanczos_basis, parasitic_buckling, pattern,
+    reduction, split, static_on,
 };
 use crate::eigen::{Operator, Wanted, lanczos};
 use crate::ldlt::{Kind, Symmetric};
@@ -266,6 +267,15 @@ pub fn solve_buckle(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
     };
     if let Some(first) = found.negative.first() {
         warnings.push(format!("the reversed load buckles too: negative load factor {first:.6e} (and {} more found)", found.negative.len() - 1));
+    }
+    // Without a shift the first is the lowest of all, which the warning is about.
+    if let Some(phi) = pairs.vectors.first().filter(|_| shift.is_none_or(|s| s == 0.0)) {
+        let said = parasitic_buckling(&mesh, &kff, phi, &red.expand(phi, false))?;
+        // The advice is the same as the preload's, and is given once.
+        if said.is_some() {
+            warnings.retain(|w| !w.starts_with(PARASITIC));
+        }
+        warnings.extend(said);
     }
     let mut out = Vec::with_capacity(pairs.values.len());
     for (lambda, phi) in pairs.values.iter().zip(&pairs.vectors) {
