@@ -206,6 +206,7 @@ impl Design {
             defeat: self.defeat.clone(),
             mids: Vec::new(),
             built: std::sync::Arc::clone(&self.built),
+            patterns: Vec::new(),
         })
     }
 }
@@ -581,6 +582,7 @@ mod tests {
             defeat: None,
             mids: Vec::new(),
             built: Default::default(),
+            patterns: Vec::new(),
         }
     }
 

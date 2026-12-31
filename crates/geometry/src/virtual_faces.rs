@@ -57,10 +57,11 @@ pub fn merged_face_name(name: &str) -> String {
     format!("merge:{name}")
 }
 
-/// Whether a feature error comes from the model's partitions, midsurfaces or virtual topology
-/// (applied again from the design as opened) rather than from the design's own timeline.
+/// Whether a feature error comes from the model's partitions, midsurfaces, virtual topology or
+/// instance patterns (applied again from the design as opened) rather than from the design's own
+/// timeline.
 pub fn derived(feature: &str) -> bool {
-    ["partition ", "midsurface ", "merge ", "split "].iter().any(|kind| feature.starts_with(kind))
+    ["partition ", "midsurface ", "merge ", "split ", "pattern "].iter().any(|kind| feature.starts_with(kind))
 }
 
 impl Design {

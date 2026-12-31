@@ -32,6 +32,7 @@ pub mod import_notes;
 pub mod instances;
 pub mod midsurface;
 pub mod partition;
+pub mod patterns;
 pub mod places;
 pub mod sample;
 #[cfg(feature = "scripts")]
