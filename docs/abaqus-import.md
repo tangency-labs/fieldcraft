@@ -32,7 +32,7 @@ model. Save it as a new `.fc` project. The command reply reports the counts of n
 elements by kind, sets, materials, sections, steps, boundary conditions and loads alongside the
 unit preset, unread keywords and warnings.
 
-In the desktop app, open **Read Abaqus Deck** from the command search or File commands,
+In the desktop app, open **Read Solver Deck** from the command search or File commands,
 choose the path and consistent units, then confirm. The reader runs as a cancellable background
 job. Replacing unsaved work asks Save / Don't Save / Cancel; an untouched imported model also
 needs saving even though its old command history has been cleared. The reply panel lists the
@@ -56,7 +56,7 @@ fieldcraft-cli run /absolute/path/to/Fieldcraft/tools/abaqus-import/beam.json
 Outputs `abaqus-beam.inp` and `abaqus-imported.fc` are relative to that work directory;
 change their `path` fields to choose other locations. Neither generated output is source data.
 The same command list can be replayed through the app's normal command interface. For an
-interactive demonstration, pause before `deck.read`, submit its path/units in Read Abaqus Deck,
+interactive demonstration, pause before `deck.read`, submit its path/units in Read Solver Deck,
 review the unread-history report, then continue the remaining commands. The recipe replaces
 the current document; save existing work before running it in a session you are using.
 

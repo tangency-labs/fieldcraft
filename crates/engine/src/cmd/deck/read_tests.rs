@@ -164,6 +164,7 @@ fn every_read_error_keeps_model_results_path_undo_and_unsaved_work() {
     for params in [
         json!({"format":"abaqus","path":path}),
         json!({"format":"nastran","path":path}),
+        json!({"format":"lsdyna","path":path}),
         json!({"format":"abaqus"}),
         json!({"format":"abaqus","path":dir}),
         json!({"format":"abaqus","path":"/dev/zero"}),
@@ -429,4 +430,25 @@ fn generalized_plane_strain_rows_on_a_set_with_the_reference_node_solve_to_theor
     let expected = force * thickness / (constrained * area);
     let uz = reply["reference_points"][0]["displacement"][2].as_f64().unwrap();
     assert!(close(uz, expected, expected), "Uz {uz} vs {expected}");
+}
+
+#[test]
+fn a_nastran_deck_with_entries_that_matter_needs_consent() {
+    let dir = folder();
+    let path = dir.join("part.bdf");
+    let deck = "SOL 101\nCEND\nSPC = 1\nLOAD = 2\nBEGIN BULK\nGRID,1,,0.,0.,0.\nGRID,2,,1.,0.,0.\nGRID,3,,0.,1.,0.\nGRID,4,,0.,0.,1.\nCTETRA,1,5,1,2,3,4\nPSOLID,5,7\nMAT1,7,2.1+11,,.3\nSPC1,1,123,1,2,3\nFORCE,2,4,,2.,0.,0.,-3.\n";
+    std::fs::write(&path, format!("{deck}MPC,3,1,1,1.,2,1,-1.\nENDDATA\n")).unwrap();
+    let mut s = bar();
+    let nodes = s.model.nodes().len();
+    let e = s.execute("deck.read", &json!({"format":"nastran","path":path,"units":"m-kg-s-N-Pa"})).unwrap_err().to_string();
+    assert!(e.contains("MPC (line 15)"), "{e}");
+    assert_eq!(s.model.nodes().len(), nodes);
+    let r = s.execute("deck.read", &json!({"format":"nastran","path":path,"units":"m-kg-s-N-Pa","incomplete":true})).unwrap();
+    assert_eq!((r["nodes"].as_u64(), r["steps"].as_u64(), r["incomplete"].as_bool()), (Some(4), Some(1), Some(true)));
+    assert_eq!(r["unknown"][0]["keyword"], "MPC");
+    assert!(s.is_dirty());
+    std::fs::write(&path, format!("{deck}ENDDATA\n")).unwrap();
+    let r = s.execute("deck.read", &json!({"format":"nastran","path":path,"units":"m-kg-s-N-Pa"})).unwrap();
+    assert_eq!(r["incomplete"], false);
+    let _ = std::fs::remove_dir_all(dir);
 }
