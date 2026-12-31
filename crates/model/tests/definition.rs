@@ -777,7 +777,7 @@ fn meridian(points: &[[f64; 2]], kind: SectionKind) -> Model {
 }
 
 #[test]
-fn axisymmetric_shell_sections_sit_on_beam2_meridians() {
+fn axisymmetric_shell_sections_sit_on_line_meridians() {
     let shell = SectionKind::AxisymmetricShell { thickness: 0.01 };
     assert_eq!(serde_json::to_value(shell).unwrap(), serde_json::json!({"type": "axisymmetric_shell", "thickness": 0.01}));
     assert_eq!(serde_json::from_value::<SectionKind>(serde_json::json!({"type": "axisymmetric_shell", "thickness": 0.01})).unwrap(), shell);
@@ -832,7 +832,22 @@ fn axisymmetric_shell_sections_sit_on_beam2_meridians() {
     m.add_load("bent", Load::Moment { target: Target::Set("ends".into()), vector: [1.0, 0.0, 0.0], distribution: Distribution::Total }).unwrap();
     m.add_load("side", Load::Force { target: Target::Set("ends".into()), vector: [0.0, 0.0, 1.0], distribution: Distribution::Total }).unwrap();
     assert!(has(&m, "about the Z axis") && has(&m, "Z component"));
-    // The section holds beam2 only.
+    // A three-node meridian, its middle node on or off the chord; what its parabola must not do.
+    let quadratic = |ends: [[f64; 2]; 2], middle: [f64; 2]| {
+        let mut m = meridian(&ends, shell);
+        m.set_node(3, [middle[0], middle[1], 0.0]).unwrap();
+        m.set_element(1, ElementKind::Beam3, vec![1, 2, 3]).unwrap();
+        m
+    };
+    for (ends, middle) in [([[2.0, 0.0], [2.0, 1.0]], [2.0, 0.5]), ([[1.0, 0.0], [0.0, 1.0]], [0.7, 0.7]), ([[0.0, -1.0], [0.0, 1.0]], [1.0, 0.0])] {
+        let m = quadratic(ends, middle);
+        assert!(errors(&m).is_empty(), "{:#?}", errors(&m));
+        assert_eq!(m.rotating_nodes().into_iter().collect::<Vec<_>>(), vec![1, 2, 3]);
+    }
+    assert!(has(&quadratic([[0.0, 0.0], [0.0, 1.0]], [0.0, 0.5]), "on the axis"));
+    assert!(has(&quadratic([[2.0, 0.0], [2.0, 1.0]], [2.0, 0.9]), "fold back"));
+    assert!(has(&quadratic([[0.0, 0.0], [1.0, 1.0]], [0.2, 0.5]), "between their nodes"));
+    // The section holds line elements whose nodes rotate, not trusses.
     let mut m = meridian(&[[2.0, 0.0], [2.0, 1.0]], shell);
     m.set_element(1, ElementKind::Rod2, vec![1, 2]).unwrap();
     assert!(has(&m, "axisymmetric_shell section cannot hold elements 1"));
