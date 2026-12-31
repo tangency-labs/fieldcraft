@@ -314,6 +314,21 @@ impl Leaf for Annotate<'_> {
     }
 }
 
+/// Walk a command's parameters by its form, and a region given inline in them (`region`, at the
+/// top or in `target`), which the forms do not list, by the set's form it is written in.
+fn walk_params(form: &[Field], obj: &mut Map<String, Value>, leaf: &mut dyn Leaf) -> Result<()> {
+    walk(form, obj, "", leaf, 0)?;
+    if !form.iter().any(|f| f.key == "region")
+        && let Some(Value::Object(region)) = obj.get_mut("region")
+    {
+        walk(crate::cmd::forms::SET, region, "region", leaf, 1)?;
+    }
+    if let Some(Value::Object(region)) = obj.get_mut("target").and_then(|t| t.get_mut("region")) {
+        walk(crate::cmd::forms::SET, region, "target/region", leaf, 2)?;
+    }
+    Ok(())
+}
+
 /// Walk `params` by `fields`, calling `leaf` on every number.
 fn walk(fields: &[Field], obj: &mut Map<String, Value>, prefix: &str, leaf: &mut dyn Leaf, depth: usize) -> Result<()> {
     if depth > MAX_DEPTH {
@@ -498,7 +513,7 @@ fn each_number(v: &mut Value, dim: Dim, parent: Option<&Value>, index: usize, pa
 pub fn convert_params(form: &[Field], params: &Value, input: &DisplaySystem, target: &DisplaySystem) -> Result<Value> {
     let mut out = params.clone();
     if let Value::Object(o) = &mut out {
-        walk(form, o, "", &mut ToTarget { input, target }, 0)?;
+        walk_params(form, o, &mut ToTarget { input, target })?;
     }
     Ok(out)
 }
@@ -520,7 +535,7 @@ pub fn with_units(form: &[Field], params: &Value, input: &DisplaySystem) -> Valu
     let mut out = params.clone();
     if let Value::Object(o) = &mut out {
         // Annotating never fails.
-        let _ = walk(form, o, "", &mut Annotate { input }, 0);
+        let _ = walk_params(form, o, &mut Annotate { input });
     }
     out
 }
