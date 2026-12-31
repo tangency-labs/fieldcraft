@@ -152,7 +152,9 @@ connectors](constraints-and-connectors.md).
 extrapolates to its nodes with its linear corner functions fitted by least squares (mid-side
 nodes take the mean of their edge's corners; Hinton & Campbell 1974). The nodal stress is the
 plain average over the elements sharing the node; a shell contributes its top surface (the side
-its normal points to). The von Mises stress is that of the averaged tensor.
+its normal points to). The von Mises stress is that of the averaged tensor. Where two materials or
+thicknesses meet the stress jumps and the average belongs to neither side: the solve warns when an
+element there has over 5 % more than the largest nodal stress.
 
 ![The linear static pipeline](../../media/manual/linear-static-1.svg)
 
