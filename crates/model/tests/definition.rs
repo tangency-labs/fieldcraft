@@ -1200,3 +1200,77 @@ fn a_set_of_labels_from_a_replaced_mesh_is_refused_while_used() {
 fn of_set_is_clean(m: &Model, name: &str) -> bool {
     m.check().iter().all(|d| d.subject != format!("set `{name}`"))
 }
+
+/// First-order solids that yield in a nonlinear static step are warned about once, with only the ways out they can take.
+#[test]
+fn first_order_solids_that_lock_in_plastic_flow_are_warned_about() {
+    let locks = |m: &Model| -> Vec<String> {
+        let found = m.check().into_iter().filter(|d| d.message.contains("can lock"));
+        found
+            .map(|d| {
+                assert_eq!((d.severity, d.subject.as_str()), (Severity::Warning, "section `bar`"));
+                d.message
+            })
+            .collect()
+    };
+    let mut m = defined();
+    let step = |name: &str| {
+        let mut s = Step::new(name, Procedure::NonlinearStatic(fieldcraft_model::NonlinearStatic::default()));
+        s.boundary_conditions.insert("clamp".into());
+        s.loads.insert("press".into());
+        s
+    };
+    m.add_step(step("Pull"), None).unwrap();
+    assert!(locks(&m).is_empty(), "an elastic material");
+    let plastic = fieldcraft_model::Plastic::Bilinear { yield_stress: 2.5e8, hardening_modulus: 0.0, hardening: Default::default() };
+    let steel = Material { plastic: Some(plastic), ..m.material("Steel").unwrap().clone() };
+    m.replace_material("Steel", steel.clone()).unwrap();
+    m.add_step(step("Again"), None).unwrap();
+    let found = locks(&m);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("its 2 hex8 elements") && found[0].contains("`Steel`") && found[0].contains("`Pull`"), "{found:?}");
+    assert!(found[0].contains("\"hybrid\": true") && found[0].contains("second-order"), "{found:?}");
+
+    // The formulation it names clears it, and so do incompatible modes, which the user chose for these elements.
+    let section = m.sections()["bar"].clone();
+    for formulation in [Formulation { hybrid: true, ..Formulation::default() }, Formulation { incompatible_modes: true, ..Formulation::default() }] {
+        m.replace_section("bar", Section { formulation, ..section.clone() }).unwrap();
+        assert!(locks(&m).is_empty(), "{formulation:?}");
+    }
+    // No nonlinear step takes a twisted axisymmetric section, whatever its formulation.
+    let mut ring = Model::default();
+    for (label, [r, z]) in (1..).zip([[1.0, 0.0], [2.0, 0.0], [2.0, 1.0], [1.0, 1.0]]) {
+        ring.set_node(label, [r, z, 0.0]).unwrap();
+    }
+    ring.set_element(1, ElementKind::Quad4, vec![1, 2, 3, 4]).unwrap();
+    ring.add_set("ring", Set { elements: vec![1], ..Set::default() }).unwrap();
+    ring.add_material("Steel", steel.clone()).unwrap();
+    let axisymmetric = |twist| Section { set: "ring".into(), kind: fieldcraft_model::SectionKind::Axisymmetric { twist }, ..section.clone() };
+    ring.add_section("bar", axisymmetric(false)).unwrap();
+    ring.add_step(Step::new("Pull", Procedure::NonlinearStatic(fieldcraft_model::NonlinearStatic::default())), None).unwrap();
+    assert_eq!(locks(&ring).len(), 1, "quad4 without twist");
+    ring.replace_section("bar", axisymmetric(true)).unwrap();
+    assert!(locks(&ring).is_empty());
+
+    // One element in the section that has no hybrid formulation, and it is not advised.
+    let mut mixed = m.clone();
+    let (hex, corners) = mixed.elements().iter().next().map(|(label, e)| (*label, e.nodes.clone())).unwrap();
+    // A second-order pyramid on five of the hexahedron's corners: not among the elements that lock, but in their section.
+    let mut pyramid: Vec<u32> = corners.iter().take(5).copied().collect();
+    for (label, [a, b]) in (900..).zip([[0, 1], [1, 2], [2, 3], [3, 0], [0, 4], [1, 4], [2, 4], [3, 4]]) {
+        let [p, q] = [a, b].map(|i: usize| mixed.node(pyramid[i]).unwrap().xyz);
+        mixed.set_node(label, [0, 1, 2].map(|k| 0.5 * (p[k] + q[k]))).unwrap();
+        pyramid.push(label);
+    }
+    mixed.set_element(900, ElementKind::Pyramid13, pyramid).unwrap();
+    mixed.add_set("mixed", Set { elements: vec![hex, 900], ..Set::default() }).unwrap();
+    mixed.replace_section("bar", Section { set: "mixed".into(), ..section }).unwrap();
+    let found = locks(&mixed);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("its 1 hex8 elements") && !found[0].contains("hybrid"), "{found:?}");
+
+    // The same material in a linear static step only.
+    let mut linear = defined();
+    linear.replace_material("Steel", steel).unwrap();
+    assert!(locks(&linear).is_empty());
+}
