@@ -6214,6 +6214,56 @@ pub(crate) mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// The oracle's half-wave dipole through the commands, at order 1: `solve.driven` echoes the directions in degrees and
+    /// gives the power in the session's unit, `results.far_field` reads the same field of the chosen port, and it is
+    /// read again after a save and an open; a box beside the port is refused, by the port's number.
+    #[test]
+    fn a_port_fed_dipole_radiates_through_the_commands() {
+        let recipe: Vec<Value> = serde_json::from_str(include_str!("../../../../tests/oracle/em-half-wave-dipole/recipe.json")).unwrap();
+        let mut s = Session::default();
+        let mut solved = Value::Null;
+        for step in &recipe {
+            let command = step["command"].as_str().unwrap();
+            let mut params = step["params"].clone();
+            if command == "model.step.create" {
+                params["procedure"]["order"] = json!(1);
+            }
+            let reply = s.execute(command, &params).unwrap_or_else(|e| panic!("{command}: {e}"));
+            if command == "solve.driven" {
+                solved = reply;
+            }
+        }
+        let point = &solved["points"][0];
+        assert!(point.get("far_field").is_none(), "no far field of sources: {point}");
+        let fields = point["port_far_fields"].as_array().unwrap();
+        assert_eq!((fields.len(), &fields[0]["port"]), (1, &json!(1)));
+        let field = &fields[0]["far_field"];
+        // 1 W incident is 1000 mW, the session's unit; no more is radiated.
+        let power = field["power"].as_f64().unwrap();
+        assert!(power > 100.0 && power < 1000.0, "{power}");
+        let angles: Vec<_> = field["pattern"].as_array().unwrap().iter().map(|p| (p["theta"].as_f64(), p["phi"].as_f64())).collect();
+        let requested = [[90.0, 0.0], [45.0, 0.0], [0.0, 0.0], [90.0, 135.0], [45.0, 135.0], [90.0, 270.0], [45.0, 270.0]];
+        assert_eq!(angles, requested.map(|[theta, phi]| (Some(theta), Some(phi))));
+
+        let read = s.execute("results.far_field", &json!({"step": "Radiate", "port": 1})).unwrap();
+        for key in ["directivity", "gain", "realized_gain"] {
+            assert_eq!(read["points"][0]["pattern"][0][key], field["pattern"][0][key], "{key}");
+        }
+        assert!((read["points"][0]["power"].as_f64().unwrap() / power - 1.0).abs() < 1e-12, "{read}");
+        assert_eq!(read["points"][0]["peak"]["theta"].as_f64().map(f64::round), Some(90.0), "{read}");
+
+        let path = std::env::temp_dir().join(format!("fieldcraft-port-dipole-{}.fieldcraft", std::process::id()));
+        s.execute("file.save_as", &json!({"path": path.to_string_lossy()})).unwrap();
+        let mut opened = Session::default();
+        opened.execute("file.open", &json!({"path": path.to_string_lossy()})).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(opened.execute("results.far_field", &json!({"step": "Radiate", "port": 1})).unwrap(), read);
+
+        let beside = json!({"min": [100, -100, -100], "max": [300, 100, 100], "angles": [[90, 0]]});
+        let e = s.execute("solve.driven", &json!({"far_field": beside})).unwrap_err().to_string();
+        assert!(e.contains("every face of port 1"), "{e}");
+    }
+
     /// A straight guide through the commands: a block of tetrahedra, copper on its sides, a
     /// waveguide port on each end and a driven step `Sweep` at 1.5 times the cutoff.
     pub(crate) fn copper_guide(s: &mut Session) {

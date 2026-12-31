@@ -8,6 +8,8 @@
 // - Thin centre-fed dipole with a sinusoidal current: its input impedance by the induced-EMF
 //   method (Balanis eqs. 8-60a and 8-60b at the current's maximum, moved to the feed by
 //   1/sin²(kl/2)) and the half-wave dipole's directivity (Balanis §4.6, eqs. 4-84 to 4-91).
+// - Centre-fed dipole of finite radius: its current from Hallén's integral equation (Balanis §8.3.2)
+//   with the exact kernel of a tube, and the directivity that current gives.
 // - Mie series: a plane wave scattered by a sphere of size parameter x = ka, of real relative
 //   refractive index m (μr = 1) or perfectly conducting, by Bohren and Huffman's algorithm (C. F.
 //   Bohren, D. R. Huffman, *Absorption and Scattering of Light by Small Particles*, Wiley 1983,
@@ -93,6 +95,75 @@ pub fn halfwave_directivity(theta: f64) -> f64 {
         return 0.0;
     }
     4.0 / cin(2.0 * PI) * ((PI / 2.0 * theta.cos()).cos() / s).powi(2)
+}
+
+/// Directivity at each polar angle of `thetas` of a centre-fed, perfectly conducting tube `length`
+/// long and `radius` thick at wavenumber `k`, from Hallén's integral equation (Balanis §8.3.2) for
+/// its current,
+///
+///   ∫ I(z') K(z − z') dz' ∝ C cos kz + sin k|z|,
+///   K(z) = (1/π) ∫₀^π e^{−jkR}/R dφ, R² = z² + 4 a² sin²(φ/2),
+///
+/// matched at the middles of `segments` equal pieces of constant current; C is fixed by the
+/// current's fall to zero at the ends, as the root of the distance to them (a tube's edge). The
+/// pattern is U ∝ sin²θ |∫ I e^{jkz cos θ} dz|².
+pub fn tube_dipole_directivity(length: f64, radius: f64, k: f64, segments: usize, thetas: &[f64]) -> Vec<f64> {
+    const AROUND: usize = 48;
+    const ALONG: usize = 16;
+    let h = length / segments as f64;
+    let z: Vec<f64> = (0..segments).map(|i| (i as f64 + 0.5) * h - 0.5 * length).collect();
+    // ∫ K over a piece whose middle is d pieces away: 1/R in closed form, the smooth rest by midpoints.
+    let kernel = |d: usize| -> Complex64 {
+        let (from, to) = ((d as f64 - 0.5) * h, (d as f64 + 0.5) * h);
+        let around = (0..AROUND).map(|p| {
+            let c = 2.0 * radius * ((p as f64 + 0.5) * PI / (2 * AROUND) as f64).sin();
+            let singular = (to / c).asinh() - (from / c).asinh();
+            let step = h / ALONG as f64;
+            let rest: Complex64 = (0..ALONG)
+                .map(|q| (from + (q as f64 + 0.5) * step).hypot(c))
+                .map(|r| (Complex64::from_polar(1.0, -k * r) - 1.0) / r * step)
+                .sum();
+            rest + singular
+        });
+        around.sum::<Complex64>() / AROUND as f64
+    };
+    let kernels: Vec<Complex64> = (0..segments).map(kernel).collect();
+    // The unknowns are the currents and C; the last row is I₀ √3 = I₁, the root's ratio at h/2 and 3h/2.
+    let n = segments + 1;
+    let mut rows: Vec<Vec<Complex64>> = (0..segments)
+        .map(|m| {
+            let mut row: Vec<Complex64> = (0..segments).map(|i| kernels[m.abs_diff(i)]).collect();
+            row.extend([-(k * z[m]).cos(), (k * z[m].abs()).sin()].map(Complex64::from));
+            row
+        })
+        .collect();
+    let mut end = vec![Complex64::ZERO; n + 1];
+    end[0] = 3f64.sqrt().into();
+    end[1] = (-1.0).into();
+    rows.push(end);
+    for c in 0..n {
+        let pivot = (c..n).max_by(|a, b| rows[*a][c].norm().total_cmp(&rows[*b][c].norm())).unwrap();
+        rows.swap(c, pivot);
+        let (top, below) = rows.split_at_mut(c + 1);
+        for row in below {
+            let factor = row[c] / top[c][c];
+            for (x, t) in row[c..].iter_mut().zip(&top[c][c..]) {
+                *x -= factor * t;
+            }
+        }
+    }
+    let mut current = vec![Complex64::ZERO; n];
+    for r in (0..n).rev() {
+        let known: Complex64 = (r + 1..n).map(|i| rows[r][i] * current[i]).sum();
+        current[r] = (rows[r][n] - known) / rows[r][r];
+    }
+    let intensity = |theta: f64| {
+        let sum: Complex64 = z.iter().zip(&current).map(|(z, i)| i * Complex64::from_polar(1.0, k * z * theta.cos())).sum();
+        (theta.sin() * sum.norm()).powi(2)
+    };
+    let steps = 400;
+    let mean = (0..steps).map(|i| (i as f64 + 0.5) * PI / steps as f64).map(|t| intensity(t) * t.sin()).sum::<f64>() * PI / (2 * steps) as f64;
+    thetas.iter().map(|t| intensity(*t) / mean).collect()
 }
 
 /// The Mie coefficients aₙ, bₙ, n = 1 … nstop, of a sphere of size parameter `x` and real
