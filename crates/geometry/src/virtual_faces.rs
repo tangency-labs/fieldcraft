@@ -281,6 +281,49 @@ impl Shape {
         Ok(Shape { name: self.name.clone(), body: self.body.clone(), faces: kept, face_map, cuts: Vec::new(), color: self.color })
     }
 
+    /// The faces of the body that lie on one analytic surface and touch along edges, in groups of
+    /// two or more (by name, each group in face order, the groups by their first face): a plane
+    /// an exporter cut into strips, a cylinder in two halves. Faces without an exact surface are
+    /// never grouped: whether two of them are one surface is not known.
+    pub fn same_surface_groups(&self) -> Result<Vec<Vec<String>>> {
+        let tol = (self.size()? * SAME_SURFACE).max(fieldcraft_model::units::min_geometry_length());
+        let surfaces = self.face_surfaces()?;
+        let surface = |f: u32| surfaces.get(f as usize).copied().flatten();
+        let mut parent: Vec<usize> = (0..self.faces.len()).collect();
+        fn root(parent: &[usize], mut x: usize) -> usize {
+            // Each step goes to a smaller index, so this ends.
+            while let Some(&p) = parent.get(x) {
+                if p == x {
+                    break;
+                }
+                x = p;
+            }
+            x
+        }
+        for e in self.edges()? {
+            let [a, b] = match e.faces.as_slice() {
+                [a, b] if a != b => [*a, *b],
+                _ => continue,
+            };
+            let (Some(sa), Some(sb)) = (surface(a), surface(b)) else { continue };
+            if crate::partition::same_surface(Some(sa), Some(sb), tol) {
+                let (ra, rb) = (root(&parent, a as usize), root(&parent, b as usize));
+                if ra != rb
+                    && let Some(slot) = parent.get_mut(ra.max(rb))
+                {
+                    *slot = ra.min(rb);
+                }
+            }
+        }
+        let mut groups: std::collections::BTreeMap<usize, Vec<String>> = std::collections::BTreeMap::new();
+        for f in 0..self.faces.len() {
+            if let Ok(i) = u32::try_from(f) {
+                groups.entry(root(&parent, f)).or_default().push(self.face_label(i));
+            }
+        }
+        Ok(groups.into_values().filter(|g| g.len() >= 2).collect())
+    }
+
     /// The neighbour face `face` shares the longest edges with (by name): where a tiny or sliver
     /// face is best absorbed. An error for a face the body lacks or one with no neighbour.
     pub fn absorbing_neighbour(&self, face: &str) -> Result<String> {
@@ -518,6 +561,23 @@ mod tests {
     /// Merging the hole's halves makes one cylindrical face: one tag on its triangles, its seams
     /// gone from the edges, the rim arcs joined into one circle each, and the edge and face names
     /// follow; the B-rep keeps its faces.
+    /// The plate's hole cut as two half cylinders is its one group of faces on one surface: its
+    /// planes are each their own, and once merged the hole has no group left.
+    #[test]
+    fn the_hole_halves_are_the_one_group_on_one_surface() {
+        let d = plate();
+        let body = &d.bodies[0];
+        let mut groups = body.same_surface_groups().unwrap();
+        let mut want = halves(&d);
+        want.sort();
+        for g in &mut groups {
+            g.sort();
+        }
+        assert_eq!(groups, vec![want.clone()]);
+        let merged = body.merge_faces(&want[0], &want).unwrap();
+        assert!(merged.same_surface_groups().unwrap().is_empty());
+    }
+
     #[test]
     fn merged_halves_are_one_face_without_seams() {
         let d = plate();
