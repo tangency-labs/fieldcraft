@@ -130,7 +130,14 @@ fn filled<T: Clone>(len: usize, value: T) -> Result<Vec<T>> {
 }
 
 impl Inlets {
-    pub(crate) fn new(grid: &Grid, open: &[OpenCell], periodic: [bool; 3], fluid: &[bool]) -> Result<Self> {
+    /// `blocked` says whether a sheet separates two cells side by side: the filter mirrors at it, as at a wall.
+    pub(crate) fn new(
+        grid: &Grid,
+        open: &[OpenCell],
+        periodic: [bool; 3],
+        fluid: &[bool],
+        blocked: &dyn Fn([usize; 3], [usize; 3]) -> bool,
+    ) -> Result<Self> {
         let mut stencils = filled(open.len(), Stencil { inner: [MISSING; 2], neighbours: [[0; 5]; 2] })?;
         let mut lookup = Vec::new();
         lookup.try_reserve_exact(open.len()).map_err(|_| Error::Limit("not enough memory for inlet lookup".into()))?;
@@ -166,17 +173,29 @@ impl Inlets {
             let xyz = grid.coords(oc.cell as usize);
             for (pass, neighbours) in stencil.neighbours.iter_mut().enumerate() {
                 let axis = (oc.axis + pass + 1) % 3;
-                let len = grid.cells[axis] as i64;
+                let len = grid.cells[axis];
                 for (j, neighbour) in neighbours.iter_mut().enumerate() {
-                    let coordinate = xyz[axis] as i64 + j as i64 - 2;
-                    let coordinate = if periodic[axis] {
-                        coordinate.rem_euclid(len)
-                    } else {
-                        let reflected = coordinate.rem_euclid(2 * len);
-                        if reflected >= len { 2 * len - 1 - reflected } else { reflected }
-                    };
-                    let mut adjacent = xyz;
-                    adjacent[axis] = coordinate as usize;
+                    // Step by step, turning back at a wall's or a sheet's side without leaving the cell: its mirror image.
+                    let (mut adjacent, mut up) = (xyz, j > 2);
+                    for _ in 0..j.abs_diff(2) {
+                        let at = adjacent[axis];
+                        let next = match (up, periodic[axis]) {
+                            (true, _) if at + 1 < len => Some(at + 1),
+                            (false, _) if at > 0 => Some(at - 1),
+                            (true, true) => Some(0),
+                            (false, true) => len.checked_sub(1),
+                            _ => None,
+                        };
+                        let mut beside = adjacent;
+                        if let Some(next) = next {
+                            beside[axis] = next;
+                        }
+                        if next.is_none() || blocked(adjacent, beside) {
+                            up = !up;
+                        } else {
+                            adjacent = beside;
+                        }
+                    }
                     let cell = u32::try_from(grid.index(adjacent)).map_err(|_| Error::Limit("inlet cell cannot be addressed".into()))?;
                     if let Ok(found) = lookup.binary_search_by_key(&cell, |entry| entry.0)
                         && let Some(&(_, row)) = lookup.get(found)
@@ -283,11 +302,11 @@ mod tests {
             let mut fluid = vec![true; grid.len()];
             for speed in [0.05, -0.05] {
                 let open = [OpenCell { cell: 0, axis: 0, inward: 1.0, target: Target::Velocity([speed, 0.0, 0.0]) }];
-                let inlet = Inlets::new(&grid, &open, [false; 3], &fluid).unwrap();
+                let inlet = Inlets::new(&grid, &open, [false; 3], &fluid, &|_, _| false).unwrap();
                 assert_eq!(inlet.stencils[0].active(), nx == 3 && speed > 0.0);
                 if nx == 3 {
                     fluid[2] = false;
-                    let blocked = Inlets::new(&grid, &open, [false; 3], &fluid).unwrap();
+                    let blocked = Inlets::new(&grid, &open, [false; 3], &fluid, &|_, _| false).unwrap();
                     assert!(!blocked.stencils[0].active());
                     fluid[2] = true;
                 }
@@ -334,12 +353,18 @@ mod tests {
             .map(|xyz| OpenCell { cell: grid.index(xyz) as u32, axis: 0, inward: 1.0, target: Target::Velocity([0.05, 0.0, 0.0]) })
             .collect();
         for periodic in [[false; 3], [false, true, false], [false, true, true]] {
-            let mut inlets = Inlets::new(&grid, &open, periodic, &fluid).unwrap();
-            inlets.stage(&open, &pop);
-            let largest = inlets.correction.iter().map(|c| c[0].abs()).fold(0.0, f64::max);
-            let sum: f64 = inlets.correction.iter().map(|c| c[0]).sum();
-            assert!(largest > 1e-5, "{periodic:?}: the residual must not vanish ({largest})");
-            assert!(sum.abs() < 1e-15, "{periodic:?}: {sum}");
+            // Without a sheet, and with one between y = 2 and 3: then neither side's sum leaks to the other.
+            for sheet in [false, true] {
+                let mut inlets = Inlets::new(&grid, &open, periodic, &fluid, &|a, b| sheet && a[1].min(b[1]) == 2 && a[1].max(b[1]) == 3).unwrap();
+                inlets.stage(&open, &pop);
+                let largest = inlets.correction.iter().map(|c| c[0].abs()).fold(0.0, f64::max);
+                let sum = |rows: std::ops::Range<usize>| -> f64 { inlets.correction[rows.start * 5..rows.end * 5].iter().map(|c| c[0]).sum() };
+                assert!(largest > 1e-5, "{periodic:?}: the residual must not vanish ({largest})");
+                assert!(sum(0..7).abs() < 1e-15, "{periodic:?}: {}", sum(0..7));
+                if sheet && !periodic[1] {
+                    assert!(sum(0..3).abs() < 1e-15 && sum(3..7).abs() < 1e-15, "{} {}", sum(0..3), sum(3..7));
+                }
+            }
         }
     }
 
