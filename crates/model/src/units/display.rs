@@ -67,6 +67,7 @@ const TABLE: &[Row] = {
         (Q::VolumeFlow, ["m³/s", "mm³/s", "mm³/ms", "mm³/ms", "in³/s"]),
         (Q::MassFlow, ["kg/s", "t/s", "kg/ms", "g/ms", "lbf·s/in"]),
         (Q::Momentum, ["N·s", "N·s", "kN·ms", "N·ms", "lbf·s"]),
+        (Q::AngularMomentum, ["N·m·s", "N·mm·s", "kN·mm·ms", "N·mm·ms", "lbf·in·s"]),
         (Q::Force, ["N", "N", "kN", "N", "lbf"]),
         (Q::Moment, ["N·m", "N·mm", "kN·mm", "N·mm", "lbf·in"]),
         (Q::Pressure, ["Pa", "MPa", "GPa", "MPa", "psi"]),
