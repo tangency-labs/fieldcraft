@@ -5,7 +5,8 @@
 //! An assessment belongs to one step, by the step's name: the step's stress field is the response
 //! to one reference load, and every stress of the repeated load is that field times a load
 //! factor (proportional loading). The loading is a constant amplitude cycle between two factors,
-//! a stress ratio, or a history of factors counted by rainflow. Nothing here is read by a solver:
+//! a stress ratio, a history of factors counted by rainflow, or a table of cycles already
+//! counted. Nothing here is read by a solver:
 //! an assessment is left out of what a step's result depends on ([`Model::step_inputs`]), so
 //! defining or changing one keeps the step's result current.
 
@@ -20,6 +21,22 @@ pub const MAX_HISTORY: usize = 100_000;
 
 /// The largest load factor (in magnitude) an assessment takes: a cap on hostile input.
 pub const MAX_FACTOR: f64 = 1e9; // unit-factors: a cap on a load factor, not a conversion
+
+/// The most cycles one row of a counted table stands for: a cap on hostile input.
+pub const MAX_COUNT: f64 = 1e15;
+
+/// The most characters the note on where a counted table comes from holds.
+pub const MAX_SOURCE: usize = 1000;
+
+/// One row of a table of counted cycles: `count` cycles between two load factors.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CountedCycles {
+    pub min: f64,
+    pub max: f64,
+    /// How many cycles: 1 for a full one, ½ for a half cycle.
+    pub count: f64,
+}
 
 /// How a history of load factors is counted.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +70,18 @@ pub enum Loading {
         #[serde(default, skip_serializing_if = "is_repeated")]
         counting: Counting,
     },
+    /// Cycles counted beforehand, as a test department delivers them without the signal: they
+    /// are read as they are, never counted again. The order of the rows means nothing.
+    Counted {
+        cycles: Vec<CountedCycles>,
+        /// The table is one block of a loading that repeats, so it has a life in blocks; else it is
+        /// all the part sees, and has damage only.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        repeats: bool,
+        /// Where the table comes from (a file, a test, a counting method), kept with it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+    },
 }
 
 fn one() -> f64 {
@@ -68,7 +97,18 @@ fn is_repeated(c: &Counting) -> bool {
 }
 
 impl Loading {
-    /// The load factors of a constant amplitude cycle, (max, min); `None` for a history.
+    /// Whether the loading repeats, so that it has a life (in cycles, or in blocks): not a
+    /// history counted once, nor a table of counted cycles that is no repeating block.
+    pub fn repeats(&self) -> bool {
+        match self {
+            Loading::ConstantAmplitude { .. } | Loading::StressRatio { .. } => true,
+            Loading::History { counting, .. } => *counting == Counting::Repeated,
+            Loading::Counted { repeats, .. } => *repeats,
+        }
+    }
+
+    /// The load factors of a constant amplitude cycle, (max, min); `None` for a history or a
+    /// table of counted cycles.
     pub fn constant(&self) -> Option<(f64, f64)> {
         match *self {
             Loading::ConstantAmplitude { max, min } => Some((max, min)),
@@ -76,7 +116,7 @@ impl Loading {
                 let (a, b) = (scale, ratio * scale);
                 Some((a.max(b), a.min(b)))
             }
-            Loading::History { .. } => None,
+            Loading::History { .. } | Loading::Counted { .. } => None,
         }
     }
 
@@ -84,6 +124,7 @@ impl Loading {
     pub fn extent(&self) -> (f64, f64) {
         match self {
             Loading::History { factors, .. } => factors.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), f| (lo.min(*f), hi.max(*f))),
+            Loading::Counted { cycles, .. } => cycles.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), c| (lo.min(c.min), hi.max(c.max))),
             _ => self.constant().map_or((0.0, 0.0), |(max, min)| (min, max)),
         }
     }
@@ -92,6 +133,7 @@ impl Loading {
     pub fn peak(&self) -> f64 {
         match self {
             Loading::History { factors, .. } => factors.iter().fold(0.0, |m: f64, f| m.max(f.abs())),
+            Loading::Counted { cycles, .. } => cycles.iter().fold(0.0, |m: f64, c| m.max(c.min.abs()).max(c.max.abs())),
             _ => self.constant().map_or(0.0, |(a, b)| a.abs().max(b.abs())),
         }
     }
@@ -131,6 +173,29 @@ impl Loading {
                 }
                 for (i, f) in factors.iter().enumerate() {
                     factor(&format!("load factor {}", i + 1), *f)?;
+                }
+            }
+            Loading::Counted { cycles, source, .. } => {
+                if cycles.is_empty() {
+                    return Err(Error::Invalid("a table of counted cycles needs at least one row".into()));
+                }
+                if cycles.len() > MAX_HISTORY {
+                    return Err(Error::Invalid(format!("{} rows; a table of counted cycles holds at most {MAX_HISTORY}", cycles.len())));
+                }
+                for (i, c) in cycles.iter().enumerate() {
+                    let row = i + 1;
+                    factor(&format!("row {row}: the largest load factor `max`"), c.max)?;
+                    factor(&format!("row {row}: the smallest load factor `min`"), c.min)?;
+                    if c.max <= c.min {
+                        return Err(Error::Invalid(format!("row {row}: `max` ({}) is not above `min` ({}): a cycle has a range", c.max, c.min)));
+                    }
+                    positive(&format!("row {row}: the number of cycles `count`"), c.count)?;
+                    if c.count > MAX_COUNT {
+                        return Err(Error::Invalid(format!("row {row}: {} cycles is more than {MAX_COUNT:e}", c.count)));
+                    }
+                }
+                if source.as_ref().is_some_and(|s| s.chars().count() > MAX_SOURCE) {
+                    return Err(Error::Invalid(format!("the `source` note is longer than {MAX_SOURCE} characters")));
                 }
             }
         }
@@ -323,6 +388,20 @@ mod tests {
     }
 
     #[test]
+    fn a_table_of_counted_cycles_is_kept_as_given() {
+        let table = json!({"type": "counted", "cycles": [{"min": -1.0, "max": 1.0, "count": 100.5}, {"min": 0.0, "max": 3.0, "count": 2.0}], "source": "rig 4"});
+        let a = assessment(table.clone()).unwrap();
+        a.validate().unwrap();
+        assert_eq!((a.loading.extent(), a.loading.peak(), a.loading.constant(), a.loading.repeats()), ((-1.0, 3.0), 3.0, None, false));
+        assert_eq!(serde_json::to_value(&a.loading).unwrap(), table);
+        let mut block = table;
+        block["repeats"] = json!(true);
+        let a = assessment(block.clone()).unwrap();
+        assert!(a.loading.repeats());
+        assert_eq!(serde_json::to_value(&a.loading).unwrap(), block);
+    }
+
+    #[test]
     fn hostile_assessments_are_refused() {
         let mut m = model();
         let before = m.clone();
@@ -335,6 +414,15 @@ mod tests {
             json!({"type": "history", "factors": [1]}),
             json!({"type": "history", "factors": []}),
             json!({"type": "history", "factors": vec![0.5; MAX_HISTORY + 1]}),
+            json!({"type": "counted", "cycles": []}),
+            json!({"type": "counted", "cycles": [{"min": -1, "max": 1, "count": -1}]}),
+            json!({"type": "counted", "cycles": [{"min": -1, "max": 1, "count": 0}]}),
+            json!({"type": "counted", "cycles": [{"min": -1, "max": 1, "count": 1e300}]}),
+            json!({"type": "counted", "cycles": [{"min": 1, "max": 1, "count": 1}]}),
+            json!({"type": "counted", "cycles": [{"min": -1, "max": 1, "count": 1}, {"min": 1, "max": -1, "count": 1}]}),
+            json!({"type": "counted", "cycles": [{"min": 0, "max": 1e300, "count": 1}]}),
+            json!({"type": "counted", "cycles": vec![json!({"min": 0, "max": 1, "count": 1}); MAX_HISTORY + 1]}),
+            json!({"type": "counted", "cycles": [{"min": 0, "max": 1, "count": 1}], "source": "x".repeat(MAX_SOURCE + 1)}),
         ] {
             let a = assessment(bad.clone()).unwrap();
             assert!(m.set_fatigue("Load", a).is_err(), "{bad}");
@@ -345,6 +433,9 @@ mod tests {
             json!({"type": "constant_amplitude", "max": 1, "mni": 0}),
             json!({"type": "history", "factors": [0, 1], "counting": "twice"}),
             json!({"type": "spectrum"}),
+            // A range alone has no mean: it is not guessed.
+            json!({"type": "counted", "cycles": [{"range": 2, "count": 1}]}),
+            json!({"type": "counted", "cycles": [{"min": 0, "max": 1}]}),
         ] {
             assert!(assessment(bad.clone()).is_err(), "{bad}");
         }

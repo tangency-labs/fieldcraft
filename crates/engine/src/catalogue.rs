@@ -1049,7 +1049,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Fatigue",
         Evaluate,
         "Assess",
-        "Stress-life fatigue of a linear static step: life, damage and safety factor under a cycled load or a rainflow-counted history",
+        "Stress-life fatigue of a linear static step: life, damage and safety factor under a cycled load, a rainflow-counted history or a table of counted cycles",
         &["model.fatigue.set", "model.fatigue.delete"],
     ),
     soon("results.failure_criteria", "Failure Criteria", Evaluate, "Assess", "M18", "Failure indices of composite layups"),

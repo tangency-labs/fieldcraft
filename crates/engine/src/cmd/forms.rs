@@ -545,6 +545,28 @@ pub const FATIGUE_SET: &[Field] = &[
                         .def("\"repeated\""),
                 ],
             ),
+            variant(
+                "counted",
+                "Counted cycles",
+                &[
+                    rows_up_to(
+                        "cycles",
+                        "Cycles",
+                        &[
+                            num("min", "Smallest load factor", D::None).help("The bottom of these cycles, as a multiple of the step's load.").req(),
+                            num("max", "Largest load factor", D::None).help("The top of these cycles, as a multiple of the step's load; above the smallest.").req(),
+                            above_zero("count", "Cycles", D::None).help("How many full cycles, half cycles counting 0.5.").req(),
+                        ],
+                        fieldcraft_model::fatigue::MAX_HISTORY,
+                    )
+                    .help("Cycles counted beforehand, read as they are and not counted again; the order of the rows does not matter.")
+                    .req(),
+                    flag("repeats", "Repeating block")
+                        .help("The table is one block of a loading that repeats: the life is given in blocks. Otherwise only the damage of the table is given.")
+                        .def("false"),
+                    text("source", "Source").help("Where the table comes from (a file, a test, how it was counted); kept with it."),
+                ],
+            ),
         ],
     )
     .help("How the step's load repeats: proportional loading, every stress component following the same factor.")
