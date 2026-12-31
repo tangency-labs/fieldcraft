@@ -28,7 +28,7 @@ pub const MAX_HZ: f64 = 1e76;
 /// Most time increments an explicit dynamic step may ask for.
 pub const MAX_INCREMENTS: u64 = 1_000_000_000;
 
-/// Most field frames an explicit dynamic step writes (end time over output interval).
+/// Most field frames an explicit dynamic step or a transient coupled step writes (not counting the initial `t = 0` frame).
 pub const MAX_FRAMES: f64 = 10_000.0;
 
 /// Most history samples an explicit dynamic step records (end time over history interval).
@@ -242,9 +242,17 @@ pub enum Procedure {
         #[serde(default = "second_order")]
         order: u8,
     },
-    /// Steady heat conduction and the static equilibrium of the thermal strains it causes,
-    /// together: every boundary condition and load of the step acts.
-    CoupledTemperatureDisplacement {},
+    /// Heat conduction and the static equilibrium of the thermal strains it causes, together:
+    /// every boundary condition and load of the step acts. Without `transient`, steady heat
+    /// conduction followed by one linear static solve; with `transient`, linear staggered
+    /// quasi-static transient thermo-mechanical analysis over the thermal history, keeping a
+    /// frame every `output_interval` (every thermal increment when left out).
+    CoupledTemperatureDisplacement {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transient: Option<Transient>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_interval: Option<f64>,
+    },
     /// Static equilibrium followed in load increments with Newton–Raphson iterations: large
     /// displacements, rotations and strains (`nonlinear_geometry`), hyperelastic and plastic
     /// materials and follower pressure. Loads and prescribed displacements are the step's load
@@ -1152,6 +1160,27 @@ impl Transient {
         (self.end_time / self.increment - INCREMENT_ROUND_OFF).ceil().max(1.0) as usize
     }
 
+    /// The increments between saved frames for an optional `output_interval`, at least 1
+    /// (every increment when `output_interval` is `None`).
+    pub fn output_stride(&self, output_interval: Option<f64>) -> usize {
+        let steps = self.increments();
+        let Some(interval) = output_interval else { return 1 };
+        if interval >= self.end_time {
+            return steps;
+        }
+        let dt = self.end_time / steps as f64;
+        let k = (interval / dt).round();
+        if k >= 1.0 { (k as usize).min(steps) } else { 1 }
+    }
+
+    /// The number of frames saved (the initial state at `t = 0`, every `output_stride`-th
+    /// increment, and the final state at `end_time`).
+    pub fn frame_count(&self, output_interval: Option<f64>) -> usize {
+        let steps = self.increments();
+        let stride = self.output_stride(output_interval);
+        (steps / stride) + 1 + usize::from(!steps.is_multiple_of(stride))
+    }
+
     pub fn validate(&self) -> Result<()> {
         let end = positive("end time", self.end_time)?;
         let dt = positive("time increment", self.increment)?;
@@ -1657,7 +1686,7 @@ impl Procedure {
             Procedure::ExplicitDynamic(_) => "explicit_dynamic",
             Procedure::ImplicitDynamic(_) => "implicit_dynamic",
             Procedure::HeatTransfer { .. } => "heat_transfer",
-            Procedure::CoupledTemperatureDisplacement {} => "coupled_temperature_displacement",
+            Procedure::CoupledTemperatureDisplacement { .. } => "coupled_temperature_displacement",
             Procedure::Fluid { .. } => "fluid",
             Procedure::NonlinearStatic(_) => "nonlinear_static",
             Procedure::Cavity { .. } => "cavity",
@@ -1716,7 +1745,7 @@ impl Procedure {
 
     /// Whether the procedure solves for temperatures.
     pub fn is_thermal(&self) -> bool {
-        matches!(self, Procedure::HeatTransfer { .. } | Procedure::CoupledTemperatureDisplacement {})
+        matches!(self, Procedure::HeatTransfer { .. } | Procedure::CoupledTemperatureDisplacement { .. })
     }
 
     /// Whether the procedure is transient dynamics (it needs mass; a free body is legitimate).
@@ -1786,6 +1815,35 @@ impl Procedure {
         if let Procedure::HeatTransfer { transient: Some(t) } = self {
             return t.validate();
         }
+        if let Procedure::CoupledTemperatureDisplacement { transient, output_interval } = self {
+            match (transient, output_interval) {
+                (Some(t), interval) => {
+                    t.validate()?;
+                    if let Some(i) = *interval {
+                        positive("output interval", i)?;
+                    }
+                    let frames = t.frame_count(*interval);
+                    if frames as f64 > MAX_FRAMES + 1.0 {
+                        return Err(Error::Invalid(match interval {
+                            Some(i) => {
+                                format!("the output interval {i} gives {frames} frames over the step (at most {} including t = 0)", MAX_FRAMES + 1.0)
+                            }
+                            None => format!(
+                                "saving every increment gives {frames} frames over the step (at most {} including t = 0; set `output_interval`)",
+                                MAX_FRAMES + 1.0
+                            ),
+                        }));
+                    }
+                    return Ok(());
+                }
+                (None, Some(_)) => {
+                    return Err(Error::Invalid(
+                        "a steady coupled temperature–displacement step has no time: `output_interval` requires `transient`".into(),
+                    ));
+                }
+                (None, None) => return Ok(()),
+            }
+        }
         if let Procedure::Buckle { modes, shift } = *self {
             if !(1..=MAX_MODES).contains(&modes) {
                 return Err(Error::Invalid(format!("a buckling step extracts 1 to {MAX_MODES} modes, got {modes}")));
@@ -1846,7 +1904,7 @@ impl Procedure {
             Procedure::ImplicitDynamic(_) => [OutputVariable::Displacement, OutputVariable::Stress].into_iter().collect(),
             Procedure::Cavity { .. } | Procedure::Driven { .. } => [OutputVariable::ElectricField].into_iter().collect(),
             Procedure::Magnetostatic {} => [OutputVariable::MagneticPotential, OutputVariable::MagneticField].into_iter().collect(),
-            Procedure::CoupledTemperatureDisplacement {} => {
+            Procedure::CoupledTemperatureDisplacement { .. } => {
                 OutputVariable::ALL.into_iter().chain([OutputVariable::Temperature, OutputVariable::HeatFlux]).collect()
             }
         }
@@ -3098,5 +3156,144 @@ mod tests {
             assert!(e.contains("rises from 0 to 1"), "{e}");
         }
         assert!(step(&rising, Some("A")).validate().is_ok());
+    }
+
+    #[test]
+    fn coupled_temperature_displacement_serde_validation_and_units() {
+        // Legacy steady JSON deserializes and re-serializes byte-for-byte identically.
+        let legacy = r#"{"type":"coupled_temperature_displacement"}"#;
+        let steady: Procedure = serde_json::from_str(legacy).unwrap();
+        assert_eq!(steady, Procedure::CoupledTemperatureDisplacement { transient: None, output_interval: None });
+        assert_eq!(serde_json::to_string(&steady).unwrap(), legacy);
+        assert!(steady.validate().is_ok());
+
+        // Transient round-trips with and without output_interval.
+        let tr = Transient { end_time: 10.0, increment: 0.5, theta: 0.5, initial_temperature: 300.0 };
+        assert_eq!(tr.increments(), 20);
+        assert_eq!(tr.output_stride(None), 1);
+        assert_eq!(tr.frame_count(None), 21);
+        assert_eq!(tr.output_stride(Some(2.0)), 4);
+        assert_eq!(tr.frame_count(Some(2.0)), 6);
+        assert_eq!(tr.output_stride(Some(1.5)), 3);
+        assert_eq!(tr.frame_count(Some(1.5)), 8); // 0, 3, 6, 9, 12, 15, 18, 20
+
+        let with_interval = Procedure::CoupledTemperatureDisplacement { transient: Some(tr), output_interval: Some(2.0) };
+        assert!(with_interval.validate().is_ok());
+        let json = serde_json::to_string(&with_interval).unwrap();
+        assert_eq!(serde_json::from_str::<Procedure>(&json).unwrap(), with_interval);
+
+        let no_interval = Procedure::CoupledTemperatureDisplacement { transient: Some(tr), output_interval: None };
+        let json_no_interval = serde_json::to_string(&no_interval).unwrap();
+        assert!(!json_no_interval.contains("output_interval"), "{json_no_interval}");
+        assert_eq!(serde_json::from_str::<Procedure>(&json_no_interval).unwrap(), no_interval);
+
+        // Validation refusals.
+        let bad_steady = Procedure::CoupledTemperatureDisplacement { transient: None, output_interval: Some(1.0) };
+        assert!(bad_steady.validate().unwrap_err().to_string().contains("output_interval"));
+        let bad_nonpos = Procedure::CoupledTemperatureDisplacement { transient: Some(tr), output_interval: Some(0.0) };
+        assert!(bad_nonpos.validate().is_err());
+        // Huge finite interval clamps to stride == increments (2 saved frames: t = 0 and end_time).
+        let huge_tr = Transient::new(0.001, 0.0001);
+        assert_eq!(huge_tr.output_stride(Some(1e308)), huge_tr.increments());
+        assert_eq!(huge_tr.frame_count(Some(1e308)), 2);
+        // Frame cap applies to actual saved frames for both default and explicit cadences.
+        let bad_default_many = Procedure::CoupledTemperatureDisplacement { transient: Some(Transient::new(10_001.0, 1.0)), output_interval: None };
+        assert!(bad_default_many.validate().unwrap_err().to_string().contains("frames"));
+        let ok_default_cap = Procedure::CoupledTemperatureDisplacement { transient: Some(Transient::new(10_000.0, 1.0)), output_interval: None };
+        assert!(ok_default_cap.validate().is_ok());
+        let bad_many =
+            Procedure::CoupledTemperatureDisplacement { transient: Some(Transient::new(1.0, 1.0 / 24_000.0)), output_interval: Some(0.0001) };
+        assert!(bad_many.validate().unwrap_err().to_string().contains("frames"));
+        let bad_theta = Procedure::CoupledTemperatureDisplacement { transient: Some(Transient { theta: 0.25, ..tr }), output_interval: None };
+        assert!(bad_theta.validate().is_err());
+
+        // Unit conversion scales transient time/temperature and output_interval.
+        let mut model = Model::default();
+        model.add_step(Step::new("Shock", with_interval), None).unwrap();
+        let display = crate::units::DisplaySystem::new(crate::units::Preset::MmTonneS).with_override(crate::units::Quantity::Time, "ms").unwrap();
+        let shown = model.converted(&|q, v| display.express(q, v).ok()).unwrap();
+        let Procedure::CoupledTemperatureDisplacement { transient: Some(ct), output_interval: Some(ci) } = shown.step("Shock").unwrap().procedure
+        else {
+            panic!("expected transient coupled step");
+        };
+        assert!((ct.end_time - 10_000.0).abs() < 1e-9, "{ct:?}");
+        assert!((ct.increment - 500.0).abs() < 1e-9, "{ct:?}");
+        assert!((ct.initial_temperature - (300.0 - crate::units::CELSIUS_ZERO)).abs() < 1e-9, "{ct:?}");
+        assert!((ci - 2_000.0).abs() < 1e-9, "{ci}");
+    }
+
+    #[test]
+    fn model_check_validates_transient_coupled_requirements_and_amplitudes() {
+        use crate::{
+            Amplitude, AmplitudePoint, BoundaryCondition, Directional, Elastic, ElementKind, Formulation, Load, Material, Section, SectionKind,
+            Target, Thermal,
+        };
+        let mut m = Model::default();
+        let xyz = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.], [0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.]];
+        for (i, p) in xyz.into_iter().enumerate() {
+            m.set_node(i as u32 + 1, p).unwrap();
+        }
+        m.set_element(1, ElementKind::Hex8, (1..=8).collect()).unwrap();
+        m.add_set("all", Set { elements: vec![1], nodes: (1..=8).collect(), ..Set::default() }).unwrap();
+        m.add_set("base", Set { nodes: vec![1, 2, 3, 4], ..Set::default() }).unwrap();
+        m.add_material(
+            "NoCap",
+            Material {
+                elastic: Some(Elastic::Isotropic { young: 2e11, poisson: 0.3 }),
+                thermal: Some(Thermal { conductivity: Some(Directional::Isotropic(45.0)), ..Thermal::default() }),
+                ..Material::default()
+            },
+        )
+        .unwrap();
+        m.add_section(
+            "s",
+            Section {
+                set: "all".into(),
+                material: "NoCap".into(),
+                kind: SectionKind::Solid {},
+                formulation: Formulation::default(),
+                reference_point: None,
+            },
+        )
+        .unwrap();
+        m.add_boundary_condition("fix", BoundaryCondition::Fixed { target: Target::Set("base".into()) }).unwrap();
+        m.add_boundary_condition("hot", BoundaryCondition::Temperature { target: Target::Set("base".into()), value: 400.0 }).unwrap();
+        m.add_amplitude(
+            "ramp",
+            Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: 1.0, value: 1.0 }].into() },
+        )
+        .unwrap();
+        m.add_load("src", Load::HeatSource { set: "all".into(), power: 10.0 }).unwrap();
+        m.set_load_amplitude("src", Some("ramp")).unwrap();
+
+        let tr = Transient::new(1.0, 0.1);
+        let mut step = Step::new("Transient", Procedure::CoupledTemperatureDisplacement { transient: Some(tr), output_interval: None });
+        step.boundary_conditions.insert("fix".into());
+        step.boundary_conditions.insert("hot".into());
+        step.loads.insert("src".into());
+        m.add_step(step, None).unwrap();
+
+        let diags = m.check();
+        let errors: Vec<String> = diags.iter().filter(|d| d.severity == crate::Severity::Error).map(|d| d.to_string()).collect();
+        assert!(errors.iter().any(|e| e.contains("no density") && e.contains("Transient")), "{errors:#?}");
+        assert!(errors.iter().any(|e| e.contains("no specific heat") && e.contains("Transient")), "{errors:#?}");
+        assert!(!errors.iter().any(|e| e.contains("amplitude")), "transient coupled steps accept amplitudes: {errors:#?}");
+
+        // Adding density and specific_heat clears the transient coupled errors.
+        let mut mat = m.material("NoCap").unwrap().clone();
+        mat.density = Some(7800.0);
+        mat.thermal.as_mut().unwrap().specific_heat = Some(460.0);
+        m.replace_material("NoCap", mat).unwrap();
+        let diags = m.check();
+        let errors: Vec<String> = diags.iter().filter(|d| d.severity == crate::Severity::Error).map(|d| d.to_string()).collect();
+        assert!(errors.is_empty(), "{errors:#?}");
+
+        // Switching to steady coupled refuses the amplitude.
+        let mut steady = m.step("Transient").unwrap().clone();
+        steady.procedure = Procedure::CoupledTemperatureDisplacement { transient: None, output_interval: None };
+        m.replace_step(steady).unwrap();
+        let diags = m.check();
+        let errors: Vec<String> = diags.iter().filter(|d| d.severity == crate::Severity::Error).map(|d| d.to_string()).collect();
+        assert!(errors.iter().any(|e| e.contains("follows amplitude `ramp`")), "{errors:#?}");
     }
 }

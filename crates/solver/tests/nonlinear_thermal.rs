@@ -131,7 +131,12 @@ fn thermal_linear_limit_and_conducted_temperatures() {
     // material that stays below yield gives that step's solution.
     let plastic = Plastic::Bilinear { yield_stress: 250.0, hardening_modulus: 0.0, hardening: Hardening::Isotropic };
     let r = solve(&build(small, Some(plastic), true));
-    let coupled = solve_static(&build(Procedure::CoupledTemperatureDisplacement {}, None, true).model, None, &Limits::default()).unwrap();
+    let coupled = solve_static(
+        &build(Procedure::CoupledTemperatureDisplacement { transient: None, output_interval: None }, None, true).model,
+        None,
+        &Limits::default(),
+    )
+    .unwrap();
     let largest = coupled.von_mises.iter().fold(0.0f64, |m, v| m.max(*v));
     assert!(largest < 250.0 && largest > 1.0, "{largest}");
     let scale = coupled.displacement.iter().flatten().fold(0.0f64, |m, v| m.max(v.abs()));

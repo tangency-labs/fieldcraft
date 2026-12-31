@@ -309,7 +309,7 @@ fn coupled_step_matches_heat_then_static() {
         thermal(&mut g, iso(2e5, 0.3), None, t);
         g
     };
-    let mut c = build(Procedure::CoupledTemperatureDisplacement {});
+    let mut c = build(Procedure::CoupledTemperatureDisplacement { transient: None, output_interval: None });
     hold(&mut c, "cold", 20.0, |p| near(p[0], 0.0));
     hold(&mut c, "hot", 100.0, |p| near(p[0], 1.0));
     c.symmetry("x0", Symmetry::X, |p| near(p[0], 0.0));

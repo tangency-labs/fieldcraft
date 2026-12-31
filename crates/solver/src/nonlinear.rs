@@ -2444,6 +2444,7 @@ fn finish(
         nonlinear: Some(history),
         contacts,
         plastic_strain,
+        transient_coupled: None,
     })
 }
 

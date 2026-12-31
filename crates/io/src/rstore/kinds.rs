@@ -94,7 +94,7 @@ pub fn write_solved<S: WriteStore + ?Sized>(store: &mut S, prefix: Key, solved: 
 /// The kind and schema `solved` is written as under `kind`; `Invalid` when `kind` does not name its type.
 fn written_as(solved: SolvedRef<'_>, kind: &str) -> Result<Written> {
     let (kind, schema) = match (solved, kind) {
-        (SolvedRef::Implicit(StepResult::Static(_)), static_::KIND) => (static_::KIND, static_::SCHEMA),
+        (SolvedRef::Implicit(StepResult::Static(r)), static_::KIND) => (static_::KIND, static_::schema_for(r)),
         (SolvedRef::Implicit(StepResult::Frequency(_)), modal::FREQUENCY) => (modal::FREQUENCY, modal::SCHEMA),
         (SolvedRef::Implicit(StepResult::Buckling(_)), modal::BUCKLING) => (modal::BUCKLING, modal::SCHEMA),
         (SolvedRef::Implicit(StepResult::Heat(_)), heat::KIND) => (heat::KIND, heat::SCHEMA),

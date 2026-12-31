@@ -95,6 +95,7 @@ fn full() -> StaticResult {
         nonlinear: None,
         contacts: Vec::new(),
         plastic_strain: vec![0.0, 1.5e-3, 2.25e-3],
+        transient_coupled: None,
     }
 }
 
@@ -122,6 +123,7 @@ fn bare() -> StaticResult {
         nonlinear: None,
         contacts: Vec::new(),
         plastic_strain: Vec::new(),
+        transient_coupled: None,
     }
 }
 

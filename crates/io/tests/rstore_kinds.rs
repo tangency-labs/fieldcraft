@@ -40,6 +40,7 @@ fn static_result() -> StaticResult {
         nonlinear: None,
         contacts: Vec::new(),
         plastic_strain: Vec::new(),
+        transient_coupled: None,
     }
 }
 
@@ -50,6 +51,38 @@ fn static_round_trips_by_its_kind() -> Result<(), Error> {
     let kind = kind_of(solved.as_ref());
     assert_eq!(kind, static_::KIND);
     let written = write_solved(&mut store, key()?, solved.as_ref(), kind, Encoding::LOSSLESS)?;
+    assert_eq!((written.kind, written.schema), (static_::KIND, static_::BASE_SCHEMA));
+    assert_eq!(read_solved(&store, key()?, written.kind, written.schema, &ReadBudget::new(BUDGET))?, solved);
+    Ok(())
+}
+
+#[test]
+fn transient_coupled_writes_schema_two_and_round_trips() -> Result<(), Error> {
+    let mut r = static_result();
+    r.temperature = Some(vec![300.0, 310.0, 320.0]);
+    r.transient_coupled = Some(fieldcraft_solver::TransientCoupledHistory {
+        frames: vec![
+            fieldcraft_solver::TransientCoupledFrame {
+                time: 0.0,
+                displacement: vec![[0.0; 3]; 3],
+                reaction: Vec::new(),
+                reference_points: Vec::new(),
+                temperature: vec![300.0, 300.0, 300.0],
+                stress: Vec::new(),
+            },
+            fieldcraft_solver::TransientCoupledFrame {
+                time: 1.0,
+                displacement: r.displacement.clone(),
+                reaction: vec![(0, [1.0, -2.0, 3.0])],
+                reference_points: Vec::new(),
+                temperature: vec![300.0, 310.0, 320.0],
+                stress: Vec::new(),
+            },
+        ],
+    });
+    let solved = Solved::Implicit(StepResult::Static(r));
+    let mut store = MemoryStore::new(BUDGET);
+    let written = write_solved(&mut store, key()?, solved.as_ref(), static_::KIND, Encoding::LOSSLESS)?;
     assert_eq!((written.kind, written.schema), (static_::KIND, static_::SCHEMA));
     assert_eq!(read_solved(&store, key()?, written.kind, written.schema, &ReadBudget::new(BUDGET))?, solved);
     Ok(())

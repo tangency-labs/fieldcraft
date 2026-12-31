@@ -64,18 +64,24 @@ pub(super) fn pick(model: &fieldcraft_model::Model, result: &StepResult, field: 
                 return Err(EngineError::invalid("mode", "only frequency and cavity results have modes"));
             }
             if let Some(k) = frame {
-                let history = s.nonlinear.as_ref().ok_or_else(|| {
-                    EngineError::invalid("frame", "linear static results have no stored frames; leave frame empty for the final state")
-                })?;
-                history.frames.get(k).ok_or_else(|| EngineError::invalid("frame", "no such nonlinear frame"))?;
-                // A frame keeps its own stress, plastic strain and contact state when the step saved them
-                // (field_values refuses a frame that did not); temperatures are kept for the final
-                // state only, and a repeated load factor does not identify it.
-                if !(displacement || field.is_stress() || field.is_contact() || field == Field::PlasticStrain) {
-                    return Err(EngineError::invalid(
-                        "field",
-                        "nonlinear frames keep displacements, stresses, plastic strains and contact fields; temperature requires the final state (frame null)",
-                    ));
+                if let Some(history) = &s.nonlinear {
+                    history.frames.get(k).ok_or_else(|| EngineError::invalid("frame", "no such nonlinear frame"))?;
+                    // A frame keeps its own stress, plastic strain and contact state when the step saved them
+                    // (field_values refuses a frame that did not); temperatures are kept for the final
+                    // state only, and a repeated load factor does not identify it.
+                    if !(displacement || field.is_stress() || field.is_contact() || field == Field::PlasticStrain) {
+                        return Err(EngineError::invalid(
+                            "field",
+                            "nonlinear frames keep displacements, stresses, plastic strains and contact fields; temperature requires the final state (frame null)",
+                        ));
+                    }
+                } else if let Some(tc) = &s.transient_coupled {
+                    tc.frames.get(k).ok_or_else(|| EngineError::invalid("frame", "no such transient coupled frame"))?;
+                    if !(displacement || field.is_stress() || field == Field::Temperature) {
+                        return Err(EngineError::invalid("field", "transient coupled frames keep displacements, temperatures and stresses"));
+                    }
+                } else {
+                    return Err(EngineError::invalid("frame", "linear static results have no stored frames; leave frame empty for the final state"));
                 }
             }
         }

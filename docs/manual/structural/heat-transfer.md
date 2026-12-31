@@ -2,19 +2,20 @@
 
 `solve.heat` computes steady or transient heat conduction in solid elements: temperatures, heat
 flux and the heat flow at prescribed temperatures, under surface fluxes, convection, radiation to
-the surroundings and internal heat sources. A coupled temperature–displacement step solves the steady conduction and then the
-static equilibrium of the thermal strains it causes; a static step can also take temperatures
-directly as loads. Conduction uses the Galerkin form with the solid elements' shape functions and
+the surroundings and internal heat sources. A coupled temperature–displacement step solves either
+steady conduction followed by static equilibrium or—when `transient` is given—a transient thermal
+history followed by linear quasi-static mechanical equilibrium at each saved frame using a single
+stiffness factorization; a static step can also take temperatures directly as loads. Conduction uses the Galerkin form with the solid elements' shape functions and
 the generalized trapezoidal method in time; thermal strain enters every solid, 2D and truss
 element as an equivalent load.
 
 | | |
 |---|---|
-| **Commands** | `solve.heat` (heat transfer steps), `solve.static` (coupled steps and temperature loads), `solve.run`; `solve.probe`, `results.contour` (`temperature`), `results.frame`, `results.export.vtu` |
-| **Step procedure** | `{"type": "heat_transfer", "transient"}`; `{"type": "coupled_temperature_displacement"}`; temperature loads in `static`, `buckle`, `nonlinear_static` and `explicit_dynamic` steps |
+| **Commands** | `solve.heat` (heat transfer steps), `solve.static` (steady and transient coupled steps and temperature loads), `solve.run`; `solve.probe`, `results.contour` (`temperature`, `von_mises`, `stress_*`), `results.frame`, `results.animate`, `results.xy`, `results.reactions`, `results.export.vtu` |
+| **Step procedure** | `{"type": "heat_transfer", "transient"}`; `{"type": "coupled_temperature_displacement", "transient", "output_interval"}`; temperature loads in `static`, `buckle`, `nonlinear_static` and `explicit_dynamic` steps |
 | **Solver** | `crates/solver` (CPU, f64), sparse Cholesky |
-| **Method** | Galerkin conduction (Zienkiewicz, Taylor & Zhu 2013, §3.2 and ch. 7; Hughes 2000, ch. 1, §8.1); generalized trapezoidal integration (Hughes 2000, §8.2); radiation by Newton's method (Incropera et al. 2011, §1.2.3 and §12.6 for the gray surface to large surroundings) |
-| **Verified by** | `tie-heat-series`, `tie-heat-series-quadratic`, `radiation-plate`, `radiation-lumped-cube`, `j2-heated-bar`, `nl-thermal-expansion`; `crates/solver/tests/thermal.rs`, `quadratic_ties.rs`, `radiation.rs`, `plane.rs` (thermal), `hybrid.rs` (thermal); `nafems-le11` pending |
+| **Method** | Galerkin conduction (Zienkiewicz, Taylor & Zhu 2013, §3.2 and ch. 7; Hughes 2000, ch. 1, §8.1); generalized trapezoidal integration (Hughes 2000, §8.2); radiation by Newton's method (Incropera et al. 2011, §1.2.3 and §12.6 for the gray surface to large surroundings); linear staggered quasi-static thermoelasticity (Boley & Weiner 1960) |
+| **Verified by** | `tie-heat-series`, `tie-heat-series-quadratic`, `radiation-plate`, `radiation-lumped-cube`, `coupled-transient-thermal-shock`, `j2-heated-bar`, `nl-thermal-expansion`; `crates/solver/tests/thermal.rs`, `coupled_transient.rs`, `quadratic_ties.rs`, `radiation.rs`, `plane.rs` (thermal), `hybrid.rs` (thermal); `nafems-le11` pending |
 
 ## Synopsis
 
@@ -32,7 +33,17 @@ element as an equivalent load.
 ```
 
 Without `transient` the step is steady. For thermal stress, a `coupled_temperature_displacement`
-step lists the thermal and the mechanical conditions together and is solved by `solve.static`.
+step lists the thermal and the mechanical conditions together and is solved by `solve.static`
+(steady without `transient`; linear staggered quasi-static transient with `transient` and optional
+`output_interval` to subsample saved frames).
+
+```json
+{"command": "model.step.create", "params": {"name": "Shock",
+  "procedure": {"type": "coupled_temperature_displacement",
+    "transient": {"end_time": 20, "increment": 0.025, "theta": 0.5, "initial_temperature": 100},
+    "output_interval": 0.5},
+  "boundary_conditions": ["symx", "symy", "symz"], "loads": ["quench"]}}
+```
 
 ## Parameters
 
@@ -53,6 +64,7 @@ step lists the thermal and the mechanical conditions together and is solved by `
 | `increment` | > 0, at most 100 000 increments over the step | — | Δt; the step takes n = ⌈end_time / increment⌉ equal increments of end_time / n |
 | `theta` | 0.5 to 1 | 1 | θ: 1 backward Euler, ½ Crank–Nicolson; unconditionally stable over the range |
 | `initial_temperature` | finite | 0 °C | the uniform temperature at the start |
+| `output_interval` | > 0 (`coupled_temperature_displacement` only, with `transient`) | every increment | time between saved coupled frames; frame 0 and `end_time` are always kept (at most 10 000 frames) |
 
 ### Thermal conditions
 
@@ -181,11 +193,23 @@ trusses take the axial part Σ αₖ tₖ² ΔT along their tangent. Hybrid elem
 incompressible solid carries its bulk stress −3KαΔT. A node that no temperature reaches stays at
 its material's reference temperature.
 
-**Coupled temperature–displacement.** The steady temperatures of the step's thermal conditions
-are solved first, then the equilibrium with their thermal strains. The coupling is one way
-(temperature strains the solid; deformation does not heat it), which is the whole of linear
-quasi-static thermoelasticity without thermoelastic dissipation, so solving the two in turn is the
-monolithic solution.
+**Coupled temperature–displacement.** Without `transient`, the steady temperatures of the step's
+thermal conditions are solved first, then the static equilibrium with their thermal strains. With
+`transient`, the transient heat conduction history T(t₀), …, T(t_N) is solved first using the
+θ-method (supporting convection, surface flux, heat sources, ambient radiation, temperature-dependent
+thermal properties, thermal mortar ties, and named time amplitudes). The linear reduced structural
+stiffness matrix K_ff is assembled and Cholesky-factored once; for each saved output frame t_k,
+the right-hand side combines the amplitude-scaled mechanical loads f_mech(t_k), prescribed
+displacements, and thermal equivalent loads f_th(T(t_k)), followed by back-substitution, sparse
+reaction recovery, and nodal stress recovery (when the step's `output` includes `stress`). The
+coupling is one way (temperature strains the solid; deformation does not heat it) and quasi-static
+(no structural inertia), which captures transient thermal-shock peaks that vanish at steady state
+(Boley & Weiner 1960).
+
+Transient coupled steps require linear elastic solid sections with density, thermal conductivity,
+and specific heat; contact pairs, cyclic symmetry, plasticity, damage, erosion, and hyperelastic
+materials are refused by name. Before factoring, `solve.static` verifies that the total frame
+values fit within `max_result_values` (default 50 000 000, lowerable).
 
 **Nonlinear static steps** take temperature loads, or the steady conduction of their thermal
 conditions solved first, ramped with the load factor from each material's reference temperature;
@@ -230,8 +254,11 @@ alike; isotropic expansion only ([Explicit dynamics](explicit-dynamics.md)).
    step; reactions; the heat each load carries in; for a steady step, a warning when the heat
    supplied and removed differ by more than 10⁻⁶ of the gross heat flows.
 
-A coupled step runs steps 2–6 (steady) inside `solve.static` and then the
-[linear static](linear-static.md#algorithm) solve with the thermal loads.
+A steady coupled step runs steps 2–6 (steady) inside `solve.static` and then the
+[linear static](linear-static.md#algorithm) solve with the thermal loads. A transient coupled step
+checks the `max_result_values` budget upfront, runs transient heat conduction to collect the
+sampled temperatures T(t_k), factors the reduced structural stiffness matrix once, and solves
+quasi-static equilibrium at each frame t_k while checking cancellation between frames.
 
 ## Output
 
@@ -264,8 +291,15 @@ The stored result has per frame the nodal temperatures and times, and at the end
 integration-point heat flux and the nodal reactions. `solve.probe` gives `temperature`,
 `heat_flux` and `reaction` (heat per time) at nodes, at the end or at `frame`, with the frame's
 `time`; `results.contour` draws `temperature`; `results.export.vtu` writes the temperature per
-frame and the heat flux on the last. A coupled step's static result adds the nodal temperatures
-(`max_temperature` in the reply, `temperature` in probes).
+frame and the heat flux on the last. A steady coupled step's static result adds the nodal temperatures (`max_temperature` in the reply,
+`temperature` in probes). A transient coupled step also returns `frames`, `end_time`,
+`min_temperature`, and `peak_von_mises` (`{frame, time, node, value}`, the governing peak across
+all saved frames, or `null` with `peak_von_mises_unavailable` when stress output is omitted from any
+frame) in `solve.static`, and exposes every frame to `results.frame` (by index or
+physical `time`), `results.animate`, `results.contour` (`temperature`, `von_mises`, `stress_*`,
+`displacement*`), `solve.probe` (`frame`), `results.reactions` (`frame`), `results.xy` (against
+`time`), `results.path` (`frame`), and `results.export.vtu` (`.pvd` with physical timestamps).
+Frames persist in `.fieldcraft` format 8 without changing the container format version.
 
 ## Worked example
 
@@ -341,6 +375,8 @@ clamps the legend at 100 MPa (deformation scale 173).
 | Bar held at both ends | theory: σ = −E α ΔT for any ν | 10⁻⁸ relative | exact | `constrained_bar_carries_minus_e_alpha_dt` |
 | Bimetal strip, hex20 | theory: κ = 3 Δα ΔT / (2h) (Timoshenko 1925) | tip within 2 % | 2 % | `bimetal_strip_bends_as_timoshenko_says` |
 | Coupled step against a heat step then a static step | consistency | temperatures identical; displacements to 10⁻¹² | exact | `coupled_step_matches_heat_then_static` |
+| Uniformly heated free and axially clamped bars (transient coupled, 11 frames) | theory: T(t) = T₀ + (Q/ρc)t, u_x = α L ΔT (free), σ_xx = −EαΔT and R_x = ±E A α ΔT (clamped) | < 10⁻¹¹ relative at every frame | exact | `uniformly_heated_free_and_clamped_bar_matches_closed_form` |
+| Symmetric convective thermal shock of a free slab, Bi = 2, 16 hex20, θ = ½ (and 8 hex20 BE/CN convergence) | theory: Carslaw & Jaeger 1959; Boley & Weiner 1960: σ_yy = [Eα/(1−ν)](T_mean − T), σ = 0 at t = 0 and decaying ~8× by Fo = 2 | T and u_x < 2·10⁻⁶ rel.; nodal σ_yy < 1.7·10⁻³ rel.; BE order 1.0, CN order 2.0 on Gauss-point stress | 10⁻⁵ (T, u_x); 2·10⁻³–3·10⁻³ (nodal σ_yy) | `coupled-transient-thermal-shock`, `thermal_shock_quenching_slab_matches_boley_weiner_and_converges` |
 | Thermal expansion in plane stress, plane strain, axisymmetric; plate held on every edge | theory: σzz = −EαΔT in plane strain; σ = −EαΔT/(1 − ν) biaxial | 10⁻⁹ displacement; 10⁻⁸ stress | exact | `thermal_expansion_in_every_theory`, `a_plate_held_on_every_edge_carries_the_biaxial_thermal_stress` |
 | Trusses heated along their axis (rod2, rod3) | theory | 10⁻⁹ | exact | `trusses_take_thermal_strain_along_their_axis` |
 | Confined heated hybrid block | theory: σ = −3KαΔT | 10⁻⁶ | exact | `heated_confined_block_carries_the_bulk_thermal_stress` |
@@ -363,7 +399,10 @@ clamps the legend at 100 MPa (deformation scale 173).
 - Conduction in solid elements only: 2D, shell, beam and truss sections are refused in heat
   transfer and coupled steps.
 - Shells and beams take no thermal strain (a warning says so in static steps).
-- Coupled steps are steady and one way; transient coupled analysis is not implemented.
+- Coupled temperature–displacement steps are one way (temperature strains the solid without
+  deformation heating) and quasi-static (no structural inertia); transient coupled steps support
+  linear elastic solid sections only (plasticity, damage, erosion, hyperelasticity, contact pairs,
+  and cyclic symmetry are refused).
 - Radiation goes to the surroundings only: faces do not exchange radiation with each other (no
   view factors, no enclosures), surfaces are gray and the emissivity is constant.
 - Properties are constant in temperature unless the material has `temperature_dependent` tables
@@ -383,7 +422,8 @@ clamps the legend at 100 MPa (deformation scale 173).
 | `crates/engine/src/cmd/solve.rs` | `HEAT` spec, `run_heat`; `run_static` for coupled steps |
 | `crates/solver/src/heat.rs` | `HeatMesh`, `solve_heat`, `run` (steady and θ-method), `temperatures_at`, `fluxes`, `load_flows`, `MAX_TEMPERATURE_VALUES` |
 | `crates/fem/src/heat.rs` | `Conduction` (conductivity, capacity, source, flux), `face_weights`, `face_film`, `HEAT_DOFS` |
-| `crates/solver/src/analysis.rs` | `static_on`: the coupled step's temperatures and thermal loads |
+| `crates/solver/src/analysis.rs` | `static_on`: steady coupled temperatures and thermal loads; dispatch of transient coupled steps |
+| `crates/solver/src/coupled.rs` | `solve_transient_coupled`, `TransientCoupledHistory`, `TransientCoupledFrame`: single-factor staggered transient thermo-mechanical solve |
 | `crates/solver/src/system.rs` | `temperature_loads`, `add_thermal_loads` |
 | `crates/fem/src/element.rs`, `plane.rs`, `truss.rs`, `hybrid.rs` | `thermal_load`, `stresses_with` |
 | `crates/model/src/steps.rs` | `Transient` and its validation, `MAX_HEAT_INCREMENTS` |
@@ -399,4 +439,5 @@ clamps the legend at 100 MPa (deformation scale 173).
 - S. Timoshenko. *Analysis of bi-metal thermostats.* J. Opt. Soc. Am. 11(3):233–255, 1925.
 - F. P. Incropera, D. P. DeWitt, T. L. Bergman, A. S. Lavine. *Fundamentals of Heat and Mass Transfer*, 7th ed. Wiley, 2011.
 - H. S. Carslaw, J. C. Jaeger. *Conduction of Heat in Solids*, 2nd ed. Oxford, 1959.
+- B. A. Boley, J. H. Weiner. *Theory of Thermal Stresses*. Wiley, 1960.
 - NAFEMS. *The Standard NAFEMS Benchmarks*, TNSB Rev. 3, October 1990.

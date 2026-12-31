@@ -898,10 +898,22 @@ fn tie_rows<'m>(model: &'m Model, resolved: &Resolved, mesh: &HeatMesh, warnings
 /// The prescribed temperatures and the ties are eliminated by transformation
 /// ([`crate::constraints::Reduction`]): T = T_f q + T_p T̄ (T̄ the prescribed values), with the free temperatures q numbered
 /// by nested dissection. Without ties it is the plain elimination of the prescribed values.
-fn run(model: &Model, resolved: &Resolved, step: &Step, limits: &Limits) -> Result<Solution> {
-    let transient = match step.procedure {
-        Procedure::HeatTransfer { transient } => transient,
-        _ => None,
+fn run(model: &Model, resolved: &Resolved, step: &Step, limits: &Limits, output_interval: Option<f64>) -> Result<Solution> {
+    let (transient, coupled) = match step.procedure {
+        Procedure::HeatTransfer { transient } => (transient, false),
+        Procedure::CoupledTemperatureDisplacement { transient, .. } => (transient, true),
+        Procedure::Static {}
+        | Procedure::Frequency { .. }
+        | Procedure::Buckle { .. }
+        | Procedure::ExplicitDynamic(_)
+        | Procedure::ImplicitDynamic(_)
+        | Procedure::Fluid { .. }
+        | Procedure::FluidFv(_)
+        | Procedure::Cavity { .. }
+        | Procedure::Driven { .. }
+        | Procedure::NonlinearStatic(_)
+        | Procedure::Harmonic(_)
+        | Procedure::Magnetostatic {} => (None, false),
     };
     let mut mesh = HeatMesh::new(model, resolved, limits.max_dofs)?;
     let graph = NodeGraph::new(mesh.labels.len(), mesh.elements.iter().map(|e| e.nodes.as_slice()));
@@ -912,8 +924,22 @@ fn run(model: &Model, resolved: &Resolved, step: &Step, limits: &Limits) -> Resu
     // The prescribed values, rescaled at every increment when some follow an amplitude.
     let mut values: Vec<f64> = if followed.is_empty() { Vec::new() } else { fixed.iter().map(|v| v.unwrap_or(0.0)).collect() };
     let held = fixed.iter().flatten().fold(0.0_f64, |m, v| m.max(*v));
+    // Scale amplitude-driven prescriptions at the first solved increment before checking tie
+    // consistency; later increments re-check via `p.eqs.set_values`.
+    let initial_fixed = if let (Some(tr), false) = (transient, followed.is_empty()) {
+        let t1 = tr.end_time / tr.increments() as f64;
+        let mut scaled = fixed;
+        for &(d, a, v) in &followed {
+            if let Some(slot) = scaled.get_mut(d) {
+                *slot = Some(v * a.value(t1));
+            }
+        }
+        scaled
+    } else {
+        fixed
+    };
     let budget = Budget { max_bytes: limits.max_store_entries().saturating_mul(8), pattern_entries: graph.entries(&mesh.layout), matrices: 1 };
-    let eqs = Reduction::ordered(&mesh.layout, std::iter::empty(), &graph, &mesh.xyz, &rows, |_| Ok(fixed), budget)?;
+    let eqs = Reduction::ordered(&mesh.layout, std::iter::empty(), &graph, &mesh.xyz, &rows, |_| Ok(initial_fixed), budget)?;
     if eqs.neq() == 0 {
         return Err(Error::Invalid("every temperature is prescribed; there is nothing to solve".into()));
     }
@@ -939,7 +965,8 @@ fn run(model: &Model, resolved: &Resolved, step: &Step, limits: &Limits) -> Resu
         Some(tr) => {
             let steps = tr.increments();
             let dt = tr.end_time / steps as f64;
-            let every = (steps.saturating_mul(n) / MAX_TEMPERATURE_VALUES.max(1)).saturating_add(1);
+            let every =
+                if coupled { tr.output_stride(output_interval) } else { (steps.saturating_mul(n) / MAX_TEMPERATURE_VALUES.max(1)).saturating_add(1) };
             let mut t = vec![tr.initial_temperature; n];
             let mut radiated = radiate(&p.radiation, &p.mesh.layout, &t, None)?.0;
             let mut previous = t.clone();
@@ -1184,7 +1211,7 @@ impl Problem<'_> {
             let (out, terms) = (self.eqs.restrict(&out), self.eqs.restrict(&terms));
             residual = out.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
             balanced = out.iter().zip(&terms).all(|(r, size)| r.abs() <= RADIATION_TOLERANCE * flows + ROUND_OFF * size.abs());
-            if balanced && steady {
+            if solved && balanced && steady {
                 return Ok((t, lost, true));
             }
             if k == cap {
@@ -1203,6 +1230,35 @@ impl Problem<'_> {
     }
 }
 
+/// Sampled temperature history from a transient thermal solve, consumed by transient coupled
+/// thermo-mechanical steps ([`crate::coupled`]).
+pub(crate) struct ThermalHistory {
+    pub(crate) nodes: Vec<u32>,
+    pub(crate) times: Vec<f64>,
+    pub(crate) frames: Vec<Vec<f64>>,
+    pub(crate) warnings: Vec<String>,
+    pub(crate) table_ranges: Vec<TableRange>,
+}
+
+/// Solve the transient temperature history of `step` with optional `output_interval` frame
+/// thinning, returning the sampled `(times, frames)` and thermal diagnostics.
+pub(crate) fn solve_history(
+    model: &Model,
+    resolved: &Resolved,
+    step: &Step,
+    limits: &Limits,
+    output_interval: Option<f64>,
+) -> Result<ThermalHistory> {
+    let s = run(model, resolved, step, limits, output_interval)?;
+    Ok(ThermalHistory {
+        nodes: s.mesh.labels,
+        times: s.times,
+        frames: s.frames,
+        warnings: s.warnings.into_iter().map(|w| format!("the step's heat conduction: {w}")).collect(),
+        table_ranges: s.ranges,
+    })
+}
+
 /// The steady temperatures of a step's thermal conditions at the nodes `labels` (sorted), `None`
 /// at the nodes conduction does not reach; the heat solution's own warnings (properties that did
 /// not settle) go to `warnings`, the tables it read beyond their ranges to `ranges`.
@@ -1215,7 +1271,7 @@ pub(crate) fn temperatures_at(
     warnings: &mut Vec<String>,
     ranges: &mut Vec<TableRange>,
 ) -> Result<Vec<Option<f64>>> {
-    let mut s = run(model, resolved, step, limits)?;
+    let mut s = run(model, resolved, step, limits, None)?;
     warnings.extend(s.warnings.into_iter().map(|w| format!("the step's heat conduction: {w}")));
     ranges.append(&mut s.ranges);
     let t = s.frames.pop().unwrap_or_default();
@@ -1230,7 +1286,7 @@ pub fn solve_heat(model: &Model, step: Option<&str>, limits: &Limits) -> Result<
     let step = model.select_step(step, |p| matches!(p, Procedure::HeatTransfer { .. }), "heat transfer")?;
     let mut warnings: Vec<String> = resolved.warnings.iter().map(ToString::to_string).collect();
     warnings.extend(fieldcraft_model::initial::left_out(model, step));
-    let mut s = run(model, &resolved, step, limits)?;
+    let mut s = run(model, &resolved, step, limits, None)?;
     warnings.append(&mut s.warnings);
     let t = s.temperature();
     // Reactions: the heat each prescribed node supplies, T_pᵀ (K T + r + C Ṫ − f) (a tied node

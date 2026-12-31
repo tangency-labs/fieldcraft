@@ -1,0 +1,49 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "peak_von_mises_time": {
+      "band": 1.500001e-9,
+      "value": 1.5
+    },
+    "peak_von_mises_value": {
+      "band": 0.108354657569419,
+      "value": 108246878.258665
+    },
+    "syy_core_fo015": {
+      "band": 0.04949077102749905,
+      "value": -49490771.02749904
+    },
+    "syy_core_fo020": {
+      "band": 0.052061624928952874,
+      "value": -52061624.92895287
+    },
+    "syy_skin_fo015": {
+      "band": 0.108354657569419,
+      "value": 108265540.09645782
+    },
+    "syy_skin_fo200": {
+      "band": 0.013650283672776,
+      "value": 13644032.194330221
+    },
+    "syy_skin_t0": {
+      "band": 1.0,
+      "value": 0.0
+    },
+    "t_core_fo015": {
+      "band": 3.689622958395202e-7,
+      "value": 368.96229583952015
+    },
+    "t_skin_fo015": {
+      "band": 3.2294391394009075e-7,
+      "value": 322.94391394009074
+    },
+    "t_skin_fo200": {
+      "band": 2.7864416833057906e-7,
+      "value": 278.6441594595113
+    },
+    "ux_skin_fo200": {
+      "band": 1.0862941722008856e-14,
+      "value": -0.000010862941722008856
+    }
+  }
+}

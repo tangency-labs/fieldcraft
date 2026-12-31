@@ -19,20 +19,24 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Error, MAX_NODES, Model, Procedure, Result, Step, context, insert_new, remove_existing};
 
-/// Whether initial fields act in a step of this procedure: linear static and coupled
+/// Whether initial fields act in a step of this procedure: linear static and steady coupled
 /// temperature–displacement steps (other procedures leave them out and say so).
 pub fn acts_in(procedure: &Procedure) -> bool {
-    matches!(procedure, Procedure::Static {} | Procedure::CoupledTemperatureDisplacement {})
+    matches!(procedure, Procedure::Static {} | Procedure::CoupledTemperatureDisplacement { transient: None, .. })
 }
 
 /// The warning for a step that leaves the model's initial fields out (every solver gives it,
 /// the explicit one included); `None` when the step takes them or there are none.
 pub fn left_out(model: &Model, step: &Step) -> Option<String> {
-    (!model.initial_fields().is_empty() && !acts_in(&step.procedure)).then(|| {
-        format!(
-            "the initial fields act in static and coupled temperature–displacement steps only; step `{}` starts without them (at rest, at the reference temperature)",
+    (!model.initial_fields().is_empty() && !acts_in(&step.procedure)).then(|| match &step.procedure {
+        Procedure::CoupledTemperatureDisplacement { transient: Some(tr), .. } => format!(
+            "the initial fields act in static and steady coupled temperature–displacement steps only; step `{}` starts without them (at rest, at its transient initial temperature {})",
+            step.name, tr.initial_temperature
+        ),
+        _ => format!(
+            "the initial fields act in static and steady coupled temperature–displacement steps only; step `{}` starts without them (at rest, at the reference temperature)",
             step.name
-        )
+        ),
     })
 }
 

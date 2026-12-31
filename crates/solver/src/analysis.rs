@@ -133,6 +133,10 @@ pub struct StaticResult {
     /// plastic.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plastic_strain: Vec<f64>,
+    /// Time history of a transient coupled temperature–displacement step (`None` for steady
+    /// coupled, linear static and nonlinear static steps).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transient_coupled: Option<crate::coupled::TransientCoupledHistory>,
 }
 
 /// One natural mode.
@@ -555,6 +559,22 @@ pub(crate) fn reduction_from(
     u0: Option<&[f64]>,
     warnings: &mut Vec<String>,
 ) -> Result<Reduction> {
+    reduction_with(s, values, graph, budget, u0, warnings, |active, warnings| {
+        prescribed(s.model, s.resolved, s.mesh, s.step, values, active, warnings)
+    })
+}
+
+/// [`reduction_from`] with a caller-supplied prescription callback (used by transient coupled
+/// steps to evaluate amplitude-driven boundary conditions before checking tie consistency).
+pub(crate) fn reduction_with(
+    s: &Setup,
+    values: bool,
+    graph: &NodeGraph,
+    budget: Budget,
+    u0: Option<&[f64]>,
+    warnings: &mut Vec<String>,
+    prescribe: impl FnOnce(&[bool], &mut Vec<String>) -> Result<Vec<Option<f64>>>,
+) -> Result<Reduction> {
     let mut rows = coupling_rows(s.model, s.resolved, s.mesh)?;
     let (grounded_conn, linked_conn): (Vec<_>, Vec<_>) = connector_rows(s.model, s.resolved, s.mesh)?
         .into_iter()
@@ -592,7 +612,7 @@ pub(crate) fn reduction_from(
         &s.mesh.xyz,
         &rows,
         |active| {
-            let mut p = prescribed(s.model, s.resolved, s.mesh, s.step, values, active, warnings)?;
+            let mut p = prescribe(active, warnings)?;
             if let Some(u0) = u0 {
                 for (v, &x0) in p.iter_mut().zip(u0) {
                     if let Some(val) = v {
@@ -627,13 +647,33 @@ pub fn solve_static(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
     let resolved = model.resolve_sector()?;
     let step = model.select_step(
         step,
-        |p| matches!(p, Procedure::Static {} | Procedure::CoupledTemperatureDisplacement {}),
+        |p| matches!(p, Procedure::Static {} | Procedure::CoupledTemperatureDisplacement { .. }),
         "static or coupled temperature–displacement",
     )?;
-    crate::system::refuse_contact_in_step(model, step, "linear static")?;
+    let analysis = match step.procedure {
+        Procedure::CoupledTemperatureDisplacement { transient: Some(_), .. } => "transient coupled temperature–displacement",
+        Procedure::Static {} | Procedure::CoupledTemperatureDisplacement { transient: None, .. } => "linear static",
+        Procedure::Frequency { .. }
+        | Procedure::Buckle { .. }
+        | Procedure::ExplicitDynamic(_)
+        | Procedure::ImplicitDynamic(_)
+        | Procedure::Fluid { .. }
+        | Procedure::FluidFv(_)
+        | Procedure::HeatTransfer { .. }
+        | Procedure::Cavity { .. }
+        | Procedure::Driven { .. }
+        | Procedure::NonlinearStatic(_)
+        | Procedure::Harmonic(_)
+        | Procedure::Magnetostatic {} => return Err(Error::Internal("static step".into())),
+    };
+    crate::system::refuse_contact_in_step(model, step, analysis)?;
     let mesh = Mesh::new(model, &resolved, limits.max_dofs)?;
     let sector = Sector::new(model, &resolved, &mesh, step)?;
-    static_on(&Setup { model, resolved: &resolved, mesh: &mesh, step, sector: sector.as_ref() }, limits)
+    let setup = Setup { model, resolved: &resolved, mesh: &mesh, step, sector: sector.as_ref() };
+    if let Procedure::CoupledTemperatureDisplacement { transient: Some(tr), output_interval } = step.procedure {
+        return crate::coupled::solve_transient_coupled(&setup, tr, output_interval, limits);
+    }
+    static_on(&setup, limits)
 }
 
 /// Static equilibrium on an already validated step and mesh, also used for a buckling preload.
@@ -646,7 +686,10 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
     // loads.
     let mut table_ranges = Vec::new();
     let (field, temperature) = match step.procedure {
-        Procedure::CoupledTemperatureDisplacement {} => {
+        Procedure::CoupledTemperatureDisplacement { transient: Some(_), .. } => {
+            return Err(Error::Internal("transient coupled step routed to steady static solver".into()));
+        }
+        Procedure::CoupledTemperatureDisplacement { transient: None, .. } => {
             let field = crate::heat::temperatures_at(model, resolved, step, limits, &mesh.labels, &mut warnings, &mut table_ranges)?;
             let temperature = field.iter().map(|t| t.unwrap_or(0.0)).collect();
             (Some(field), Some(temperature))
@@ -853,6 +896,7 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
         nonlinear: None,
         contacts: Vec::new(),
         plastic_strain: Vec::new(),
+        transient_coupled: None,
     })
 }
 

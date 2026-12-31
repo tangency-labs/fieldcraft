@@ -1045,7 +1045,14 @@ fn transient_heat_through_a_tie_is_the_single_body_s() {
 /// no stress.
 #[test]
 fn a_tied_body_expands_freely_under_a_uniform_temperature() {
-    let mut b = tied_conductor(ElementKind::Hex8, [3, 3, 2], true, ElementKind::Tet4, [10.0, 40.0], Procedure::CoupledTemperatureDisplacement {});
+    let mut b = tied_conductor(
+        ElementKind::Hex8,
+        [3, 3, 2],
+        true,
+        ElementKind::Tet4,
+        [10.0, 40.0],
+        Procedure::CoupledTemperatureDisplacement { transient: None, output_interval: None },
+    );
     hold_temperature(&mut b, "cold", 100.0, |x| near(x[2], 0.0));
     hold_temperature(&mut b, "hot", 100.0, |x| near(x[2], 2.0));
     // Statically determinate supports: the origin fixed, (1, 0, 0) held in y and z, (0, 1, 0) in z.

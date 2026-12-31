@@ -550,7 +550,17 @@ impl Quantities for Step {
     fn quantities(&mut self, f: &mut dyn FnMut(Q, &mut f64)) {
         let Step { name: _, procedure, output: _, boundary_conditions: _, loads: _ } = self;
         match procedure {
-            Procedure::Static {} | Procedure::CoupledTemperatureDisplacement {} | Procedure::Magnetostatic {} => {}
+            Procedure::Static {} | Procedure::Magnetostatic {} => {}
+            Procedure::CoupledTemperatureDisplacement { transient, output_interval } => {
+                if let Some(Transient { end_time, increment, theta: _, initial_temperature }) = transient {
+                    f(Q::Time, end_time);
+                    f(Q::Time, increment);
+                    f(Q::Temperature, initial_temperature);
+                }
+                if let Some(interval) = output_interval {
+                    f(Q::Time, interval);
+                }
+            }
             Procedure::Frequency { modes: _, min_hz, max_hz } | Procedure::Cavity { modes: _, min_hz, max_hz, order: _ } => {
                 for v in [min_hz, max_hz].into_iter().flatten() {
                     f(Q::Frequency, v);

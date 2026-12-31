@@ -34,7 +34,7 @@ pub const RUN: CommandSpec = CommandSpec {
 pub const STATIC: CommandSpec = CommandSpec {
     id: "solve.static",
     label: "Solve Static Step",
-    params: r#"{"step": "Load", "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — solves a linear static or coupled temperature–displacement step (the only one when `step` is left out) and keeps the result in the session; `max_dofs` may only be lowered; `max_factor_entries` defaults to 400000000 and may be deliberately raised up to 2000000000, or up to one entry per 16 bytes of the machine's physical memory where that is more (8 bytes per factor value, so the values take at most half the memory; indices and workspace are additional); `threads` (1 to 256, by default the session's: `FIELDCRAFT_THREADS` or the cores) changes only the time, never the result"#,
+    params: r#"{"step": "Load", "max_dofs": 6000000, "max_factor_entries": 400000000, "max_result_values": 50000000, "threads": 8} — solves a linear static or steady/transient coupled temperature–displacement step (the only one when `step` is left out) and keeps the result in the session; transient coupled steps solve the transient heat conduction history and linear quasi-static mechanical equilibrium at each saved frame using a single stiffness factorization, adding `frames`, `end_time`, `min_temperature` and `peak_von_mises` (frame, time, node and value over all frames, or `null` with `peak_von_mises_unavailable` when any frame lacks saved stress) to the summary; `max_dofs` and `max_result_values` (total saved-frame transient coupled output budget) may only be lowered; `max_factor_entries` defaults to 400000000 and may be deliberately raised up to 2000000000, or up to one entry per 16 bytes of the machine's physical memory where that is more (8 bytes per factor value, so the values take at most half the memory; indices and workspace are additional); `threads` (1 to 256, by default the session's: `FIELDCRAFT_THREADS` or the cores) changes only the time, never the result"#,
     form: Some(super::forms::SOLVE_STATIC),
     kind: CommandKind::Model,
     requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
@@ -55,7 +55,7 @@ pub const HEAT: CommandSpec = CommandSpec {
     id: "solve.heat",
     label: "Solve Heat Transfer Step",
     params: r#"{"step": "Heat", "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — steady or transient heat conduction of a heat transfer step (the only one when `step` is left out): temperatures, heat flux and the heat flow at prescribed temperatures, kept in the session; a transient step also replies the `lowest_temperature` and `highest_temperature` over every increment ({node, value, time, increment, frame}; `frame` is null when that increment was not saved) and the `temperature_bounds` its initial, prescribed, sink and ambient temperatures set (`lower` null when a source or flux takes heat out, `upper` null when one puts heat in), with a warning when the temperatures passed them; `max_dofs` may only be lowered; `max_factor_entries` and `threads` as for solve.static"#,
-    form: Some(super::forms::SOLVE_STATIC),
+    form: Some(super::forms::SOLVE_HEAT),
     kind: CommandKind::Model,
     requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
     run: run_heat,
@@ -85,7 +85,7 @@ pub const MAGNETOSTATIC: CommandSpec = CommandSpec {
     id: "solve.magnetostatic",
     label: "Solve Magnetostatic Step",
     params: r#"{"step": "Motor", "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — linear 2D magnetostatics of a magnetostatic step (the only one when `step` is left out): nodal A_z, B and Maxwell-stress force and torque per unit depth on named element sets, kept in the session; `max_dofs` may only be lowered; `max_factor_entries` and `threads` as for solve.static"#,
-    form: Some(super::forms::SOLVE_STATIC),
+    form: Some(super::forms::SOLVE_HEAT),
     kind: CommandKind::Model,
     requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
     run: run_magnetostatic,
@@ -325,7 +325,7 @@ fn run_all(s: &mut Session, _: &Value) -> Result<Value> {
         .iter()
         .map(|st| {
             let (solve, id): (Solve, &str) = match st.procedure {
-                Procedure::Static {} | Procedure::CoupledTemperatureDisplacement {} => (run_static, "solve.static"),
+                Procedure::Static {} | Procedure::CoupledTemperatureDisplacement { .. } => (run_static, "solve.static"),
                 Procedure::HeatTransfer { .. } => (run_heat, "solve.heat"),
                 Procedure::Frequency { .. } => (run_frequency, "solve.frequency"),
                 Procedure::Harmonic(_) => (run_harmonic, "solve.harmonic"),
@@ -392,13 +392,43 @@ fn smallest(values: impl Iterator<Item = (u32, f64)>) -> Value {
     extreme(values, |v, b| v < b)
 }
 
+/// Peak nodal von Mises stress over every frame of a transient coupled thermo-mechanical step,
+/// breaking ties by earliest frame then lowest node label. Returns `Null` with a reason when any
+/// frame lacks saved stress, so final-state stress is never reported as the all-frame peak.
+fn peak_transient_von_mises(r: &StaticResult, tc: &fieldcraft_solver::TransientCoupledHistory) -> (Value, Option<String>) {
+    if let Some(missing) =
+        tc.frames.iter().enumerate().find_map(|(k, f)| (!(f.has_stress() || (tc.is_final_frame(k) && !r.stress.is_empty()))).then_some(k))
+    {
+        return (
+            Value::Null,
+            Some(format!(
+                "peak_von_mises is unavailable: stress was not saved at frame {missing} (request `stress` in the step's output to compute the peak over all frames)"
+            )),
+        );
+    }
+    let mut best: Option<(usize, f64, u32, f64)> = None;
+    for (k, f) in tc.frames.iter().enumerate() {
+        let stresses = if f.has_stress() { f.stress.as_slice() } else { r.stress.as_slice() };
+        for (&node, s) in r.nodes.iter().zip(stresses) {
+            let vm = fieldcraft_fem::von_mises(s);
+            if vm.is_finite() && best.is_none_or(|(_, _, _, v)| vm > v) {
+                best = Some((k, f.time, node, vm));
+            }
+        }
+    }
+    match best {
+        Some((frame, time, node, value)) => (json!({"frame": frame, "time": time, "node": node, "value": value}), None),
+        None => (Value::Null, Some("peak_von_mises is unavailable: no finite nodal stress values were found".into())),
+    }
+}
+
 fn run_static(s: &mut Session, p: &Value) -> Result<Value> {
     let limits = limits(s, p)?;
     let step = opt::<String>(p, "step")?;
     let model = &s.model;
     let r = with_threads(threads(s, p)?, || solve_static(model, step.as_deref(), &limits))?;
 
-    let summary = json!({
+    let mut summary = json!({
         "step": r.step,
         "dofs": r.stats.dofs,
         "equations": r.stats.equations,
@@ -416,6 +446,18 @@ fn run_static(s: &mut Session, p: &Value) -> Result<Value> {
         "max_temperature": r.temperature.as_ref().map(|t| largest(r.nodes.iter().copied().zip(t.iter().copied()))),
         "warnings": warnings_with(&r.warnings, &r.table_ranges, s.units(), "the step's heat conduction: "),
     });
+    if let Some(tc) = &r.transient_coupled {
+        let (peak_vm, reason) = peak_transient_von_mises(&r, tc);
+        if let Some(obj) = summary.as_object_mut() {
+            obj.insert("frames".into(), json!(tc.frames.len()));
+            obj.insert("end_time".into(), json!(tc.frames.last().map(|f| f.time)));
+            obj.insert("min_temperature".into(), json!(r.temperature.as_ref().map(|t| smallest(r.nodes.iter().copied().zip(t.iter().copied())))));
+            obj.insert("peak_von_mises".into(), peak_vm);
+            if let Some(why) = reason {
+                obj.insert("peak_von_mises_unavailable".into(), json!(why));
+            }
+        }
+    }
     s.store_result(StepResult::Implicit(ImplicitResult::Static(r)));
     Ok(summary)
 }
@@ -2182,6 +2224,12 @@ fn probe_implicit(model: &fieldcraft_model::Model, result: &ImplicitResult, step
     {
         return probe_nonlinear_frame(r, step, k, f, nodes, &elements, locate);
     }
+    // A frame of a transient coupled thermo-mechanical step before its final state.
+    if let ImplicitResult::Static(r) = result
+        && let Some((k, f)) = transient_coupled_frame(r, step, opt::<usize>(p, "frame")?)?
+    {
+        return probe_transient_coupled_frame(r, step, k, f, nodes, &elements, locate);
+    }
     let out: Vec<Value> = match result {
         ImplicitResult::Static(r) => nodes
             .iter()
@@ -2343,6 +2391,12 @@ fn probe_implicit(model: &fieldcraft_model::Model, result: &ImplicitResult, step
         }
         response["load_factor"] = json!(h.increments.iter().rev().find(|i| i.converged).map_or(0.0, |i| i.load_factor));
     }
+    if let ImplicitResult::Static(StaticResult { transient_coupled: Some(tc), .. }) = result
+        && let Some((last, f)) = tc.frames.len().checked_sub(1).and_then(|k| tc.frames.get(k).map(|f| (k, f)))
+    {
+        response["frame"] = json!(last);
+        response["time"] = json!(f.time);
+    }
     if let ImplicitResult::Static(r) = result
         && !elements.is_empty()
     {
@@ -2446,6 +2500,64 @@ fn probe_nonlinear_frame(
         response["elements"] = Value::Array(found);
     }
     Ok(response)
+}
+
+/// The frame `frame` of transient coupled result `r` when it is not its final state; `None`
+/// without `frame`, for a non-transient step, and for the final frame (the result's own fields
+/// hold it). A frame past the last is refused.
+fn transient_coupled_frame<'r>(
+    r: &'r StaticResult,
+    step: &str,
+    frame: Option<usize>,
+) -> Result<Option<(usize, &'r fieldcraft_solver::TransientCoupledFrame)>> {
+    let (Some(k), Some(tc)) = (frame, &r.transient_coupled) else { return Ok(None) };
+    let f = tc
+        .frames
+        .get(k)
+        .ok_or_else(|| EngineError::Params(format!("`frame` must be from 0 to {} for step `{step}`", tc.frames.len().saturating_sub(1))))?;
+    Ok(if tc.is_final_frame(k) { None } else { Some((k, f)) })
+}
+
+/// [`probe`] of frame `k` of a transient coupled step before its final state: displacements,
+/// sparse reactions, temperatures and (when requested by the step's output) nodal stresses.
+fn probe_transient_coupled_frame(
+    r: &StaticResult,
+    step: &str,
+    k: usize,
+    f: &fieldcraft_solver::TransientCoupledFrame,
+    nodes: &[u32],
+    elements: &[u32],
+    locate: impl Fn(u32) -> Result<Location>,
+) -> Result<Value> {
+    if !elements.is_empty() {
+        return Err(EngineError::Params(format!(
+            "step `{step}` kept element stresses for the final state only (leave out `frame` or select the final frame, or probe `nodes` for frame {k}'s nodal stress)"
+        )));
+    }
+    let out: Vec<Value> = nodes
+        .iter()
+        .map(|&l| {
+            Ok(match locate(l)? {
+                Location::Point(p) => {
+                    let at = f.reference_points.get(p);
+                    json!({"node": l, "reference_point": r.reference_points.get(p).map(|p| &p.name), "displacement": at.map(|p| p.displacement), "reaction": at.map(|p| p.reaction)})
+                }
+                Location::Node(i) => {
+                    let stress = f.stress.get(i);
+                    json!({
+                        "node": l,
+                        "displacement": f.displacement.get(i),
+                        "reaction": f.reaction_at(i),
+                        "temperature": f.temperature.get(i),
+                        "stress": stress,
+                        "principal": stress.map(fieldcraft_fem::principal),
+                        "von_mises": stress.map(fieldcraft_fem::von_mises),
+                    })
+                }
+            })
+        })
+        .collect::<Result<_>>()?;
+    Ok(json!({"step": step, "frame": k, "time": f.time, "nodes": out}))
 }
 
 /// The entry of a label-sorted result list.

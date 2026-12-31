@@ -36,6 +36,7 @@ fn static_result(step: &str) -> Solved {
         nonlinear: None,
         contacts: Vec::new(),
         plastic_strain: Vec::new(),
+        transient_coupled: None,
     }))
 }
 

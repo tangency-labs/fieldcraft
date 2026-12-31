@@ -496,6 +496,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         nonlinear: None,
         contacts: Vec::new(),
         plastic_strain: Vec::new(),
+        transient_coupled: None,
     };
     let faces: Vec<GridFace> = solved
         .faces

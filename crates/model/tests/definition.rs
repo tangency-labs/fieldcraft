@@ -316,7 +316,7 @@ fn the_check_names_output_a_step_will_not_write() {
     let mut heat = Step::new("Heat", Procedure::HeatTransfer { transient: None });
     heat.output.insert(OutputVariable::Stress);
     m.add_step(heat, None).unwrap();
-    m.add_step(Step::new("Coupled", Procedure::CoupledTemperatureDisplacement {}), None).unwrap();
+    m.add_step(Step::new("Coupled", Procedure::CoupledTemperatureDisplacement { transient: None, output_interval: None }), None).unwrap();
     let t = text(&m);
     assert!(t.iter().any(|t| t.contains("step `Heat`: requests stress, which a heat_transfer step does not compute")), "{t:#?}");
     assert!(!t.iter().any(|t| t.contains("step `Coupled`: requests")), "{t:#?}");

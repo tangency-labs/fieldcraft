@@ -539,6 +539,7 @@ impl Model {
                     Procedure::Harmonic(_) => "is a harmonic response",
                     Procedure::ExplicitDynamic(_) => "is dynamic",
                     Procedure::HeatTransfer { transient: Some(_) } => "is transient heat transfer",
+                    Procedure::CoupledTemperatureDisplacement { transient: Some(_), .. } => "is transient coupled temperature–displacement",
                     Procedure::ImplicitDynamic(_) => "is implicit dynamic",
                     Procedure::Static {}
                     | Procedure::Buckle { .. }
@@ -546,7 +547,7 @@ impl Model {
                     | Procedure::Fluid { .. }
                     | Procedure::FluidFv(_)
                     | Procedure::HeatTransfer { transient: None }
-                    | Procedure::CoupledTemperatureDisplacement {}
+                    | Procedure::CoupledTemperatureDisplacement { transient: None, .. }
                     | Procedure::Cavity { .. }
                     | Procedure::Driven { .. }
                     | Procedure::Magnetostatic {} => {
@@ -628,13 +629,20 @@ impl Model {
                 if t.and_then(|t| t.conductivity).is_none() {
                     d.error(format!("material `{m}`"), format!("has no conductivity, and step `{}` conducts heat", s.name));
                 }
-                if matches!(s.procedure, Procedure::HeatTransfer { transient: Some(_) }) && t.and_then(|t| t.specific_heat).is_none() {
-                    d.error(format!("material `{m}`"), format!("has no specific heat, and step `{}` is transient heat transfer", s.name));
+                let transient_kind = match s.procedure {
+                    Procedure::HeatTransfer { transient: Some(_) } => Some("transient heat transfer"),
+                    Procedure::CoupledTemperatureDisplacement { transient: Some(_), .. } => Some("transient coupled temperature–displacement"),
+                    _ => None,
+                };
+                if let Some(kind) = transient_kind
+                    && t.and_then(|t| t.specific_heat).is_none()
+                {
+                    d.error(format!("material `{m}`"), format!("has no specific heat, and step `{}` is {kind}", s.name));
                 }
             }
         }
         let strains_thermally = self.steps.iter().any(|s| {
-            matches!(s.procedure, Procedure::CoupledTemperatureDisplacement {})
+            matches!(s.procedure, Procedure::CoupledTemperatureDisplacement { .. })
                 || s.loads.iter().any(|l| self.loads.get(l).is_some_and(Load::is_temperature))
         });
         if strains_thermally {
@@ -1055,15 +1063,26 @@ impl Model {
                     }
                     continue;
                 }
-                Procedure::HeatTransfer { .. } | Procedure::CoupledTemperatureDisplacement {} => {
+                Procedure::HeatTransfer { .. } | Procedure::CoupledTemperatureDisplacement { .. } => {
                     let bcs = s.boundary_conditions.iter().filter_map(|b| self.boundary_conditions.get(b));
                     let loads: Vec<&Load> = s.loads.iter().filter_map(|l| self.loads.get(l)).collect();
                     let held = bcs.clone().any(BoundaryCondition::is_thermal)
                         || loads.iter().any(|l| matches!(l, Load::Convection { .. } | Load::Radiation { .. }));
-                    if !held && matches!(s.procedure, Procedure::HeatTransfer { transient: None } | Procedure::CoupledTemperatureDisplacement {}) {
+                    if !held
+                        && matches!(
+                            s.procedure,
+                            Procedure::HeatTransfer { transient: None } | Procedure::CoupledTemperatureDisplacement { transient: None, .. }
+                        )
+                    {
                         d.warning(
                             &subject,
                             "no temperature boundary condition, convection or radiation is active, so the temperature level is undetermined",
+                        );
+                    }
+                    if matches!(s.procedure, Procedure::CoupledTemperatureDisplacement { .. }) && !self.contacts.is_empty() {
+                        d.warning(
+                            &subject,
+                            "this model has contacts, which linear coupled temperature–displacement steps do not carry: solve a nonlinear static or explicit dynamic step, or remove the contacts",
                         );
                     }
                 }
@@ -1096,11 +1115,12 @@ impl Model {
                 | Procedure::ImplicitDynamic(_)
                 | Procedure::Buckle { .. }
                 | Procedure::HeatTransfer { transient: None }
-                | Procedure::CoupledTemperatureDisplacement {}
+                | Procedure::CoupledTemperatureDisplacement { transient: None, .. }
                 | Procedure::Magnetostatic {} => true,
                 // Timed, or loads and prescribed values do not act.
                 Procedure::ExplicitDynamic(_)
                 | Procedure::HeatTransfer { transient: Some(_) }
+                | Procedure::CoupledTemperatureDisplacement { transient: Some(_), .. }
                 | Procedure::Frequency { .. }
                 | Procedure::Cavity { .. }
                 | Procedure::Driven { .. }
@@ -1110,14 +1130,18 @@ impl Model {
             if !timeless {
                 continue;
             }
-            let kind = if matches!(s.procedure, Procedure::HeatTransfer { .. }) { "steady heat_transfer" } else { s.procedure.name() };
+            let kind = match s.procedure {
+                Procedure::HeatTransfer { .. } => "steady heat_transfer",
+                Procedure::CoupledTemperatureDisplacement { .. } => "steady coupled_temperature_displacement",
+                _ => s.procedure.name(),
+            };
             let loads = s.loads.iter().filter_map(|l| self.load_amplitude(l).map(|a| ("load", l, a)));
             let bcs = s.boundary_conditions.iter().filter_map(|b| self.boundary_condition_amplitude(b).map(|a| ("boundary condition", b, a)));
             for (what, name, amplitude) in loads.chain(bcs) {
                 d.error(
                     format!("step `{}`", s.name),
                     format!(
-                        "{what} `{name}` follows amplitude `{amplitude}`, but a {kind} step has no time to evaluate it at: amplitudes act in explicit dynamic and transient heat transfer steps (leave the amplitude out here, or give a nonlinear step a load path)"
+                        "{what} `{name}` follows amplitude `{amplitude}`, but a {kind} step has no time to evaluate it at: amplitudes act in explicit dynamic, transient heat transfer and transient coupled temperature–displacement steps (leave the amplitude out here, or give a nonlinear step a load path)"
                     ),
                 );
             }

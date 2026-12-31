@@ -794,6 +794,7 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         "results.reactions",
         &[
             ("/about", Dim::Length),
+            ("/time", Dim::Time),
             ("/sets/*/force", Dim::Force),
             ("/sets/*/moment", Dim::Moment),
             ("/total/force", Dim::Force),
@@ -1025,6 +1026,10 @@ const STATIC: &[(&str, Dim)] = &[
     ("/reference_points/*/displacement", Dim::Motion),
     ("/reference_points/*/reaction", Dim::Reaction),
     ("/max_temperature/value", Dim::Temperature),
+    ("/min_temperature/value", Dim::Temperature),
+    ("/end_time", Dim::Time),
+    ("/peak_von_mises/time", Dim::Time),
+    ("/peak_von_mises/value", Dim::Stress),
 ];
 
 /// The summary of a static step solved on a grid.

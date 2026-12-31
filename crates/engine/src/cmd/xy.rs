@@ -148,6 +148,15 @@ pub fn plottable(r: &StepResult) -> Vec<Field> {
             };
             shapes.into_iter().chain(Field::available(r).filter(kept)).collect()
         }
+        Kind::Static(StaticResult { transient_coupled: Some(tc), .. }) => {
+            let stress = tc.frames.iter().all(fieldcraft_solver::TransientCoupledFrame::has_stress);
+            let kept = |f: &Field| match f {
+                Field::Temperature => true,
+                f if f.is_stress() => stress,
+                _ => false,
+            };
+            shapes.into_iter().chain(Field::available(r).filter(kept)).collect()
+        }
         Kind::Static(_) | Kind::Frequency(_) | Kind::Buckling(_) => shapes.to_vec(),
         Kind::Explicit(_) => Field::available(r).collect(),
         Kind::Heat(_) => vec![Field::Temperature],
@@ -223,10 +232,15 @@ fn series<'a>(s: &'a Session, units: &'a DisplaySystem, step: &str, r: &'a StepR
         let y_label = format!("{} at node {label}", field.title(r, units));
         let (len, frames, x): (usize, bool, Box<dyn Fn(usize) -> f64 + 'a>) = match r.kind() {
             Kind::Static(st) => {
-                let h = st.nonlinear.as_ref().ok_or_else(|| {
-                    y_error(format!("step `{step}` is a linear static step: one state, nothing to plot against (a nonlinear static step keeps a frame per increment)"))
-                })?;
-                (h.frames.len(), true, Box::new(move |i| h.frames.get(i).map_or(f64::NAN, |f| f.load_factor)))
+                if let Some(h) = &st.nonlinear {
+                    (h.frames.len(), true, Box::new(move |i| h.frames.get(i).map_or(f64::NAN, |f| f.load_factor)))
+                } else if let Some(tc) = &st.transient_coupled {
+                    (tc.frames.len(), true, Box::new(move |i| tc.frames.get(i).map_or(f64::NAN, |f| f.time)))
+                } else {
+                    return Err(y_error(format!(
+                        "step `{step}` is a linear static step: one state, nothing to plot against (a nonlinear static or transient coupled step keeps frames)"
+                    )));
+                }
             }
             Kind::Explicit(e) => (e.frames.len(), true, Box::new(move |i| e.frames.get(i).map_or(f64::NAN, |f| f.time))),
             Kind::Heat(h) => (h.frames.len(), true, Box::new(move |i| h.times.get(i).copied().unwrap_or(f64::NAN))),
@@ -257,21 +271,21 @@ fn series<'a>(s: &'a Session, units: &'a DisplaySystem, step: &str, r: &'a StepR
         });
     }
     if let Some(set) = y.get("reaction") {
-        let frames = nonlinear_frames(step, r).map_err(y_error)?;
+        let frames = static_frames(step, r).map_err(y_error)?;
         let set = set.as_str().ok_or_else(|| y_error("`reaction` must be a set name"))?;
         let (suffix, title) = vector_component(y).map_err(y_error)?;
         let at = set_indices(s, r, set)?;
         let point = move |i: usize| -> Result<(f64, f64)> {
-            let Some(f) = frames.get(i) else { return Ok((f64::NAN, f64::NAN)) };
-            let sum = at.iter().map(|k| f.reaction_at(*k)).fold([0.0; 3], |a, v| std::array::from_fn(|c| a[c] + v[c]));
-            Ok((f.load_factor, component(&sum, suffix).unwrap_or(f64::NAN)))
+            let Some(x) = frames.axis(i) else { return Ok((f64::NAN, f64::NAN)) };
+            let sum = at.iter().map(|k| frames.reaction_at(i, *k)).fold([0.0; 3], |a, v| std::array::from_fn(|c| a[c] + v[c]));
+            Ok((x, component(&sum, suffix).unwrap_or(f64::NAN)))
         };
         return Ok(Series {
             x_label,
             y_label: format!("{} on {set}", with_unit(&format!("Reaction {title}"), unit(Quantity::Force).as_deref())),
             len: frames.len(),
             point: Box::new(point),
-            x_shown: plain(),
+            x_shown: x_shown(),
             y_shown: shown_as(units, Quantity::Force),
             frames: true,
         });
@@ -379,14 +393,59 @@ fn series<'a>(s: &'a Session, units: &'a DisplaySystem, step: &str, r: &'a StepR
     Err(y_error("must have one of `field` (with `node`), `reaction`, `energy`, `history` or `history_node` (with `quantity`)"))
 }
 
-/// The frames of a nonlinear static step.
-fn nonlinear_frames<'a>(step: &str, r: &'a StepResult) -> std::result::Result<&'a [fieldcraft_solver::nonlinear::Frame], String> {
+/// Frames of a nonlinear static or transient coupled step (for per-frame reactions and travel).
+#[derive(Clone, Copy)]
+enum StaticFrames<'a> {
+    Nonlinear(&'a [fieldcraft_solver::nonlinear::Frame]),
+    TransientCoupled(&'a [fieldcraft_solver::TransientCoupledFrame]),
+}
+
+impl<'a> StaticFrames<'a> {
+    fn len(self) -> usize {
+        match self {
+            StaticFrames::Nonlinear(f) => f.len(),
+            StaticFrames::TransientCoupled(f) => f.len(),
+        }
+    }
+
+    fn axis(self, i: usize) -> Option<f64> {
+        match self {
+            StaticFrames::Nonlinear(f) => f.get(i).map(|f| f.load_factor),
+            StaticFrames::TransientCoupled(f) => f.get(i).map(|f| f.time),
+        }
+    }
+
+    fn displacement(self, i: usize) -> Option<&'a [[f64; 3]]> {
+        match self {
+            StaticFrames::Nonlinear(f) => f.get(i).map(|f| f.displacement.as_slice()),
+            StaticFrames::TransientCoupled(f) => f.get(i).map(|f| f.displacement.as_slice()),
+        }
+    }
+
+    fn reaction_at(self, i: usize, node: usize) -> [f64; 3] {
+        match self {
+            StaticFrames::Nonlinear(f) => f.get(i).map_or([0.0; 3], |f| f.reaction_at(node)),
+            StaticFrames::TransientCoupled(f) => f.get(i).map_or([0.0; 3], |f| f.reaction_at(node)),
+        }
+    }
+}
+
+/// The frames of a nonlinear static or transient coupled step.
+fn static_frames<'a>(step: &str, r: &'a StepResult) -> std::result::Result<StaticFrames<'a>, String> {
     match r.kind() {
-        Kind::Static(st) => st.nonlinear.as_ref().map(|h| h.frames.as_slice()).ok_or_else(|| {
-            format!("step `{step}` is a linear static step: one state (a nonlinear static step keeps its reactions and displacements per increment)")
-        }),
+        Kind::Static(st) => {
+            if let Some(h) = &st.nonlinear {
+                Ok(StaticFrames::Nonlinear(&h.frames))
+            } else if let Some(tc) = &st.transient_coupled {
+                Ok(StaticFrames::TransientCoupled(&tc.frames))
+            } else {
+                Err(format!(
+                    "step `{step}` is a linear static step: one state (a nonlinear static or transient coupled step keeps reactions and displacements per frame)"
+                ))
+            }
+        }
         _ => Err(format!(
-            "step `{step}` is not a nonlinear static step: reactions and set displacements per frame are kept for nonlinear static steps"
+            "step `{step}` is not a nonlinear static or transient coupled step: reactions and set displacements per frame are kept for framed static steps"
         )),
     }
 }
@@ -417,7 +476,7 @@ fn set_indices(s: &Session, r: &StepResult, set: &str) -> Result<Vec<usize>> {
 /// or {"displacement_node": label}, and a component. Its label and value per frame.
 fn travel<'a>(s: &'a Session, step: &str, r: &'a StepResult, x: &Value) -> Result<(String, Box<dyn Fn(usize) -> f64 + 'a>)> {
     let x_error = |why: String| EngineError::invalid("x", why);
-    let frames = nonlinear_frames(step, r).map_err(x_error)?;
+    let frames = static_frames(step, r).map_err(x_error)?;
     let (suffix, title) = vector_component(x).map_err(x_error)?;
     let (at, of) = match (x.get("displacement"), x.get("displacement_node")) {
         (Some(set), None) => {
@@ -435,8 +494,8 @@ fn travel<'a>(s: &'a Session, step: &str, r: &'a StepResult, x: &Value) -> Resul
     let label = format!("{} {of}", with_unit(&format!("Displacement {title}"), crate::results::unit_of(Quantity::Length, s.units()).as_deref()));
     let n = at.len() as f64;
     let value = move |i: usize| -> f64 {
-        let Some(f) = frames.get(i) else { return f64::NAN };
-        let sum = at.iter().map(|k| f.displacement.get(*k).copied().unwrap_or_default()).fold([0.0; 3], |a, v| std::array::from_fn(|c| a[c] + v[c]));
+        let Some(disp) = frames.displacement(i) else { return f64::NAN };
+        let sum = at.iter().map(|k| disp.get(*k).copied().unwrap_or_default()).fold([0.0; 3], |a, v| std::array::from_fn(|c| a[c] + v[c]));
         component(&sum.map(|c| c / n), suffix).unwrap_or(f64::NAN)
     };
     Ok((label, Box::new(value)))
@@ -446,6 +505,7 @@ fn travel<'a>(s: &'a Session, step: &str, r: &'a StepResult, x: &Value) -> Resul
 fn natural(step: &str, r: &StepResult) -> Result<Axis> {
     match r.kind() {
         Kind::Static(st) if st.nonlinear.is_some() => Ok(Axis::LoadFactor),
+        Kind::Static(st) if st.transient_coupled.is_some() => Ok(Axis::Time),
         Kind::Static(_) => Err(EngineError::Params(format!(
             "step `{step}` is a linear static step: one state, nothing to plot against (a nonlinear static step keeps a frame per increment)"
         ))),

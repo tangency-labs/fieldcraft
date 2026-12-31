@@ -235,7 +235,7 @@ fn legend_layout(plot: &Plot, painter: &egui::Painter, view: Rect, rect: Rect, a
             step = fluid_step_text(&plot.view.step, at, time_unit.as_deref());
             frame_line = Some(fluid_frame_line(plot.view.animate, k, n));
         } else {
-            let increments = matches!(plot.result.kind(), Kind::Static(_));
+            let increments = matches!(plot.result.kind(), Kind::Static(r) if r.nonlinear.is_some());
             step.push_str(&frame_text(increments, k, n, at, time_unit.as_deref()));
         }
     }
@@ -730,7 +730,7 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
             component_limits(ui, f, &plot.units);
             port_transport(ui, f, plot.pick, &plot.units);
         }
-    } else if let Some((k, factor, n)) = plot.frame().filter(|_| matches!(plot.result.kind(), Kind::Static(_))) {
+    } else if let Some((k, factor, n)) = plot.frame().filter(|_| matches!(plot.result.kind(), Kind::Static(r) if r.nonlinear.is_some())) {
         // A nonlinear static step: its increments, the deformed shape following the slider.
         kit::divider(ui, "fc_results_increments");
         kit::row(ui, "Increment", |ui| {
@@ -747,6 +747,23 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
             }
         });
         kit::status_line(ui, &format!("load factor {}", number(factor)), kit::StatusTone::Dim);
+    } else if let Some((k, at, n)) = plot.frame().filter(|_| matches!(plot.result.kind(), Kind::Static(r) if r.transient_coupled.is_some())) {
+        // A transient coupled thermo-mechanical step: its time frames.
+        kit::divider(ui, "fc_results_transient_coupled");
+        kit::row(ui, "Frame", |ui| {
+            let mut frame = k;
+            if kit::slider(
+                ui,
+                &mut frame,
+                0..=n.saturating_sub(1),
+                kit::Slider { integer: true, format: |v| format!("{v:.0}"), ..Default::default() },
+            )
+            .changed()
+            {
+                run.push(("results.frame", json!({"frame": frame})));
+            }
+        });
+        kit::status_line(ui, &format!("t = {}", with_unit(number(at), unit_of(Quantity::Time, &plot.units).as_deref())), kit::StatusTone::Dim);
     } else if let Some(modal) = plot.result.kind().modal() {
         let labels = modal.modes.iter().map(|m| crate::results::mode_value(modal.buckling, m.eigenvalue, m.frequency, &plot.units));
         modes(ui, plot, labels, &mut run);
@@ -1337,11 +1354,11 @@ pub fn xy_options(s: &fieldcraft_engine::Session, r: &fieldcraft_engine::StepRes
             );
         }
     }
-    let linear = matches!(r.kind(), Kind::Static(st) if st.nonlinear.is_none());
+    let linear = matches!(r.kind(), Kind::Static(st) if st.nonlinear.is_none() && st.transient_coupled.is_none());
     if !linear {
         out.extend(xy::plottable(r).into_iter().map(|f| (format!("{} at a node", f.label()), json!({"field": f.id()}), None)));
     }
-    if matches!(r.kind(), Kind::Static(st) if st.nonlinear.is_some()) {
+    if matches!(r.kind(), Kind::Static(st) if st.nonlinear.is_some() || st.transient_coupled.is_some()) {
         let mut sets: Vec<&str> = s
             .model
             .step(r.step())

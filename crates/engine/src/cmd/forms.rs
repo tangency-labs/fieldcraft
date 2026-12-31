@@ -1904,7 +1904,30 @@ const PROCEDURE: Field = variants(
             .help("Solve over time instead of for the steady state.")
             .hint("steady state when off")],
         ),
-        variant("coupled_temperature_displacement", "Coupled temperature–displacement", &[]),
+        variant(
+            "coupled_temperature_displacement",
+            "Coupled temperature–displacement",
+            &[
+                group(
+                    "transient",
+                    "Transient",
+                    &[
+                        positive("end_time", "End time", D::Time).help("Duration of the transient.").req(),
+                        positive("increment", "Increment", D::Time).help("Time step of the transient.").req(),
+                        range("theta", "θ", D::None, 0.5, 1.0)
+                            .help("Time integration: 0.5 Crank–Nicolson, 1 backward Euler (default, most stable)."),
+                        num("initial_temperature", "Initial temperature", D::Temperature)
+                            .help("Temperature at the start of the transient.")
+                            .hint("0 °C"),
+                    ],
+                )
+                .help("Solve a transient thermal history and linear quasi-static mechanical equilibrium at each saved frame instead of steady state.")
+                .hint("steady state when off"),
+                positive("output_interval", "Output interval", D::Time)
+                    .help("Time between saved transient frames (transient coupled steps only; every thermal increment when empty).")
+                    .hint("every increment"),
+            ],
+        ),
         variant("magnetostatic", "Magnetostatic (2D)", &[]),
         variant(
             "cavity",
@@ -4087,7 +4110,12 @@ const MAX_FACTOR_DRIVEN: Field = int("max_factor_entries", "Max factor entries",
     .hint("400000000");
 const THREADS: Field = int("threads", "Threads", 1, 256).help("Threads to use; the session's setting when empty.").hint("the session's");
 
-pub const SOLVE_STATIC: &[Field] = &[STEP, MAX_DOFS, MAX_FACTOR, THREADS];
+const MAX_RESULT_VALUES: Field = int("max_result_values", "Max result values", 1, fieldcraft_solver::Limits::MAX_RESULT_VALUES as i64)
+    .help("Cap on the frame result values kept for transient coupled steps.")
+    .hint("50000000");
+
+pub const SOLVE_STATIC: &[Field] = &[STEP, MAX_DOFS, MAX_FACTOR, MAX_RESULT_VALUES, THREADS];
+pub const SOLVE_HEAT: &[Field] = &[STEP, MAX_DOFS, MAX_FACTOR, THREADS];
 /// The degrees and the levels of refinement the finite cell solver takes.
 const GRID_DEGREES: i64 = fieldcraft_fcm::MAX_DEGREE as i64;
 const GRID_LEVELS: i64 = fieldcraft_fcm::MAX_REFINE as i64;
