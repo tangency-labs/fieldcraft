@@ -1,0 +1,21 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "lift": {
+      "band": 4.920634920634921e-13,
+      "value": 0.0004920634920634917
+    },
+    "throat_stress": {
+      "band": 3.333333333333334e-9,
+      "value": 3.3333333333333326
+    },
+    "toe_stress": {
+      "band": 2e-8,
+      "value": 19.999999999997943
+    },
+    "turn": {
+      "band": 1.44973544973545e-12,
+      "value": 0.0014497354497353648
+    }
+  }
+}

@@ -1,0 +1,79 @@
+{
+ "title": "Web on a rigid flange by a seam weld (interaction.weld.seam)",
+ "kind": "theory",
+ "source": "Strength of materials, a plate and a weld in series: tension F L/(E A) and bending M L/(E I) of each (S. P. Timoshenko, Strength of Materials, part I, 3rd ed., Van Nostrand 1955); the structural stress at the toe σ_m + σ_b = f/t + 6 m/t²: P. Dong, A structural stress definition and numerical implementation for fatigue analysis of welded joints, International Journal of Fatigue 23(10):865–876, 2001",
+ "quantities": [
+  {
+   "id": "lift",
+   "quantity": "displacement of the web's top along the pull, F/(E w) (h/t + g/a)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Load",
+     "nodes": [
+      29
+     ]
+    },
+    "pointer": "/nodes/0/displacement/2"
+   },
+   "value": 0.0004920634920634921,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "with ν = 0 both parts are in uniform states that the shells hold exactly; what is left is the solver's round-off"
+  },
+  {
+   "id": "turn",
+   "quantity": "rotation of the web's top about the seam, 12 M/(E w) (h/t³ + g/a³)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Load",
+     "nodes": [
+      29
+     ]
+    },
+    "pointer": "/nodes/0/rotation/0"
+   },
+   "value": 0.00144973544973545,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "with ν = 0 both parts are in uniform states that the shells hold exactly; what is left is the solver's round-off"
+  },
+  {
+   "id": "toe_stress",
+   "quantity": "structural stress at the weld's toe in the web, F/(w t) + 6 M/(w t²)",
+   "measure": {
+    "command": "results.seam_stress",
+    "params": {
+     "step": "Load",
+     "name": "S"
+    },
+    "pointer": "/largest/structural/stress"
+   },
+   "value": 20.0,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "equilibrium: the weld is all that holds the web, and the line force is uniform along it"
+  },
+  {
+   "id": "throat_stress",
+   "quantity": "stress on the weld's throat, F/(w a)",
+   "measure": {
+    "command": "results.seam_stress",
+    "params": {
+     "step": "Load",
+     "name": "S"
+    },
+    "pointer": "/largest/throat/stress"
+   },
+   "value": 3.3333333333333335,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "equilibrium: the weld is all that holds the web, and the line force is uniform along it"
+  }
+ ]
+}

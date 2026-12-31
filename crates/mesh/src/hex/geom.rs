@@ -141,7 +141,7 @@ impl Surface {
 }
 
 /// The closest point to `p` on triangle `abc`.
-pub(crate) fn closest_on_triangle(p: P, a: P, b: P, c: P) -> P {
+pub fn closest_on_triangle(p: P, a: P, b: P, c: P) -> P {
     let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
     let (d1, d2) = (dot(ab, ap), dot(ac, ap));
     if d1 <= 0.0 && d2 <= 0.0 {
