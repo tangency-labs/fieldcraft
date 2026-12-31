@@ -375,6 +375,19 @@ struct Failure {
     refused: Option<(String, String)>,
 }
 
+impl Failure {
+    /// `e` for a form that names a refused parameter by its label (`form`), or for a caller that knows its key.
+    fn of(e: EngineError, form: bool) -> Failure {
+        match e {
+            EngineError::Param(p) => {
+                let shown = p.for_form();
+                Failure { message: if form { shown.clone() } else { p.for_agents() }, refused: Some((p.path, shown)) }
+            }
+            e => Failure { message: e.to_string(), refused: None },
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Invocation {
     Direct,
@@ -1130,14 +1143,7 @@ impl ModelApp {
         let wireframe = self.session.wireframe.clone();
         let spec = fieldcraft_engine::find_command(id);
         let label = spec.map_or(id, |c| c.label);
-        let r = self.session.execute(id, &params).map_err(|e| match e {
-            EngineError::Param(p) => {
-                let message = if invocation == Invocation::Form { p.for_form() } else { p.for_agents() };
-                let shown = p.for_form();
-                Failure { refused: Some((p.path, shown)), message }
-            }
-            e => Failure { message: e.to_string(), refused: None },
-        });
+        let r = self.session.execute(id, &params).map_err(|e| Failure::of(e, invocation == Invocation::Form));
         if r.is_ok() && matches!(id, "results.animate" | "results.import.vtu") {
             self.external_clock = None;
         }
@@ -1214,7 +1220,9 @@ impl ModelApp {
         if r.is_ok() && (changed || display) {
             self.follow_stage(id);
         }
-        self.open_solved(id, result);
+        if r.is_ok() || id != files::READ_CASE {
+            self.open_solved(id, result);
+        }
         match &r {
             Ok(v) => {
                 // A rich reply of a query shows whole in the context panel (the reaction sums have
@@ -2060,10 +2068,13 @@ impl ModelApp {
         results::shown(&self.session).map(|(_, result, _)| Arc::as_ptr(result) as usize)
     }
 
-    /// A solve that put a new result on show opens the Results workspace, Study on its Results tab.
+    /// A solve that put a new result on show, or a case read back from OpenFOAM, opens the Results workspace, Study on its
+    /// Results tab.
     pub(crate) fn open_solved(&mut self, command: &str, before: Option<usize>) {
         let after = self.result_on_show();
-        if command.starts_with("solve.") && after.is_some() && after != before {
+        // A case read back is of the step its marker names, which need not be the one on show.
+        let new = command == files::READ_CASE || (command.starts_with("solve.") && after != before);
+        if new && after.is_some() {
             self.ui.select_workspace(Workspace::Results);
         }
     }

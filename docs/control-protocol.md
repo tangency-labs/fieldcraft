@@ -149,7 +149,8 @@ the command's result when it ends, however long that takes; with `"wait": false`
 or `job.cancel`) interrupts the running command: every solver and mesher checks for it at its
 natural points (increments and Newton iterations, time steps, fluid steps, Lanczos blocks, the
 factorization's supernodes, the tet mesher's refinement and improvement passes, the hex meshers'
-attempts) and stops with `cancelled`, leaving the model unchanged. One job runs at a
+attempts) and stops with `cancelled`, leaving the model unchanged. An OpenFOAM case that was whole on the
+disk before the Cancel reached its writer is replied as written instead. One job runs at a
 time; another long command meanwhile is refused, naming the job. The MCP server's `solve` and
 `mesh` tools wait for the reply.
 
