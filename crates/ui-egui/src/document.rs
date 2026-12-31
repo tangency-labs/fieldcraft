@@ -86,6 +86,8 @@ impl ModelApp {
             shape_shown,
             // The framing the new document asks for ([`ModelApp::frame_new_document`]).
             reframe: _,
+            // The old document's drawing, which the new one does not grow from.
+            grown_from,
             // The old document's Line Mesh preview.
             line_preview,
             // The hosts count camera requests across documents.
@@ -189,6 +191,7 @@ impl ModelApp {
         *auto_size = Default::default();
         ui.document_replaced(tab);
         *dialog = None;
+        *grown_from = None;
         *feed = Default::default();
         *study_checks = Default::default();
         *preview = Default::default();
