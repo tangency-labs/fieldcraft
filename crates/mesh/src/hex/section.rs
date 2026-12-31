@@ -388,6 +388,21 @@ pub(crate) struct Side {
     pub geometry: Vec<Q>,
 }
 
+/// Of a cross-section region's spacing, the shortest side it takes ([`shell_region`]): far below
+/// what any seed's grading gives (a bias of 1024 over six divisions leaves 0.4 % of the spacing),
+/// and far above a sliver's (0.0002 %).
+const SLIVER_SIDE: f64 = 1e-4;
+
+/// The shortest side of `loops` when it is a sliver against the spacing `size` ([`SLIVER_SIDE`]).
+fn sliver_side(loops: &[Vec<Q>], size: f64) -> Option<f64> {
+    let shortest = loops
+        .iter()
+        .flat_map(|l| (0..l.len()).filter_map(move |i| Some((*l.get(i)?, *l.get((i + 1) % l.len())?))))
+        .map(|(a, b)| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt())
+        .fold(f64::INFINITY, f64::min);
+    (size > 0.0 && shortest < SLIVER_SIDE * size).then_some(shortest)
+}
+
 /// The planar region inside `loops` (each a loop's sides; the outer one counterclockwise, the
 /// holes clockwise) meshed by the shell mesher ([`crate::shell`]) on the sides as held curves
 /// (their nodes as given, their geometry measuring the corners, which turn by more than
@@ -432,6 +447,14 @@ pub(crate) fn shell_region(sides: &[Vec<Side>], all_quad: bool, opts: &QuadOptio
     }
     // The elements' size: the loops' spacing, which the interval assignment set.
     let size = if edges > 0 { spacing / edges as f64 } else { 0.0 };
+    // A side ten thousand times shorter than the spacing (two loop points all but on top of each
+    // other) is a sliver of the outlines' arrangement: no seed grades a curve that far, no element
+    // can take it, and the shell mesher would grind on it for minutes before failing. Refused at once.
+    if let Some(shortest) = sliver_side(&loops, size) {
+        return Err(Error::Failed(format!(
+            "a cross-section region has a side of {shortest:e}, far below its spacing of {size:e}: a sliver where outlines nearly meet"
+        )));
+    }
     let coarse: Vec<Vec<Q>> = loops.iter().map(|l| l.iter().copied().step_by(step).collect()).collect();
     let soup = crate::quad::free_tri_mesh(&coarse, &crate::size::UniformSize(size * step as f64), opts)?;
     // The soup's boundary is the loops' points, and no free point of it lies on a held edge
@@ -540,6 +563,42 @@ fn region_error(r: usize, e: Error) -> Error {
 
 #[cfg(test)]
 mod tests {
+    /// A square region whose bottom side has a sliver 1e-7 long at a corner is refused at once,
+    /// naming the sliver, where the shell mesher would grind on it.
+    #[test]
+    fn a_sliver_side_is_refused_at_once() {
+        let side = |pts: &[[f64; 2]]| super::Side { nodes: pts.to_vec(), geometry: pts.to_vec() };
+        let loops = vec![vec![
+            side(&[[0.0, 0.0], [1e-7, 0.0], [3.0, 0.0], [6.0, 0.0]]),
+            side(&[[6.0, 0.0], [6.0, 3.0], [6.0, 6.0]]),
+            side(&[[6.0, 6.0], [3.0, 6.0], [0.0, 6.0]]),
+            side(&[[0.0, 6.0], [0.0, 3.0], [0.0, 0.0]]),
+        ]];
+        let e = super::shell_region(&loops, false, &crate::quad::QuadOptions::default()).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(e.contains("sliver where outlines nearly meet"), "{e}");
+    }
+
+    /// A side graded short on purpose (a bias of 1024 over six divisions of a 4 × 2 rectangle) is
+    /// no sliver; a side 1e-7 long is.
+    #[test]
+    fn grading_is_no_sliver() {
+        let ratio = 1024f64.powf(0.2);
+        let first = 4.0 * (ratio - 1.0) / (ratio.powi(6) - 1.0);
+        let mut xs = vec![0.0];
+        let mut step = first;
+        for _ in 0..6 {
+            let next = xs.last().copied().unwrap_or(0.0) + step;
+            xs.push(next);
+            step *= ratio;
+        }
+        let mut graded: Vec<[f64; 2]> = xs.iter().map(|&x| [x, 0.0]).collect();
+        graded.extend([[4.0, 1.0], [4.0, 2.0], [0.0, 2.0], [0.0, 1.0]]);
+        let spacing = 12.0 / graded.len() as f64;
+        assert_eq!(super::sliver_side(&[graded], spacing), None);
+        let sliver = vec![[0.0, 0.0], [1e-7, 0.0], [6.0, 0.0], [6.0, 6.0], [0.0, 6.0]];
+        assert!(super::sliver_side(&[sliver], 3.0).is_some());
+    }
+
     /// A cut ending 0.59 mm from a loop vertex at size 3 ends on the vertex.
     #[test]
     fn a_cut_end_near_a_loop_vertex_takes_it() {
