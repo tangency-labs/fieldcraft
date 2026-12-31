@@ -136,12 +136,15 @@ use std::ops::Range;
 
 use fieldcraft_fem::{DofLayout, DofSet};
 use fieldcraft_mesh::surface::BoundarySurface;
+#[cfg(test)]
+use fieldcraft_model::triangle_overlap::SLIVER;
+use fieldcraft_model::triangle_overlap::{cut_roundoff, doubled_area, projected_overlap};
 use fieldcraft_solver::Limits;
 use fieldcraft_solver::sparse::{Csr, add_block};
 
 use crate::cell::{self, Curved, Grip, Hold, Lame, Way};
 use crate::gauss::gauss_legendre;
-use crate::grid::{Piece, SNAP, cross, dot, sub};
+use crate::grid::{Piece, SNAP, dot};
 use crate::islands::Sets;
 use crate::solve::{self, BLOCK_BYTES, Body, ISLAND_NUMBERS, Load, MOST_BLOCK, Marker, Material, Options, Round, Solution, Support};
 use crate::{Error, Result};
@@ -165,31 +168,6 @@ const MOST_PATCHES: usize = 1 << 22;
 /// piece that is then held against a piece. Cells of the one body far larger than the
 /// other's would search many of them for each.
 const MOST_MEETINGS: usize = 1 << 30;
-/// What the cuts of a polygon are rounded by, as a part of the size S of its two pieces: the
-/// largest coordinate of their corners from the first corner of the first ([`least_height`]).
-/// It is counted from the operations of [`meet`], each right to half of ε of its result, to
-/// first order, as how far a corner may come to lie beyond a side of the first piece. Seen
-/// along the normal, a corner of the second piece has coordinates of (1 + √3) S at most, its
-/// own and its distance from the plane, and so has every corner that is cut between two.
-/// - 4.1 ε S, a corner of the second piece in the plane of the first: its coordinates from
-///   the first corner (a rounding of S), less the normal times its distance (a rounding of
-///   √3 S at most for the product, and one of (1 + √3) S for the difference), over the three
-///   coordinates: (3 + 3√3) / 2.
-/// - 0.9 ε S, the corner of the first piece that a side starts at: a rounding of S in each
-///   coordinate, √3 / 2.
-/// - 26.1 ε S, the side of a side that a corner is on: the triple product of the side, the
-///   corner from the side's start and the normal is six products of three numbers, each with
-///   seven roundings (the side, the corner, their product, the difference of two products,
-///   the product with the normal, two sums). They sum to at most twice the length of the
-///   side times the largest coordinate of the corner from the start, (2 + √3) S, which over
-///   the length of the side is a height of 7 (2 + √3).
-/// - 21.3 ε S for each of the five cuts a corner may go through (the three sides, the two
-///   of the tolerance): the corner between two, `from + t (to − from)`, has four roundings
-///   of the step (two of `t`, the difference, the product), which is 2 (1 + √3) S at most,
-///   and one of itself, over the three coordinates: 9 (3 + √3) / 2.
-///
-/// The sum is 137.6.
-const SLIVER: f64 = 138.0 * f64::EPSILON;
 /// What the corners of the pieces themselves are rounded by, as a part of the largest
 /// coordinate R of the surfaces of the two bodies ([`Body::reach`]): counted as above from
 /// the cut of a triangle by the planes of a cell ([`crate::grid`]). The corner where the
@@ -464,24 +442,6 @@ impl Joints {
     }
 }
 
-/// The part of a convex polygon where `value`, which is linear over it, is not negative. A
-/// corner carries a fourth number that is cut with it.
-fn kept(polygon: &[[f64; 4]], value: impl Fn(&[f64; 4]) -> f64) -> Vec<[f64; 4]> {
-    let mut out = Vec::with_capacity(polygon.len() + 1);
-    for (at, from) in polygon.iter().enumerate() {
-        let Some(to) = polygon.get((at + 1) % polygon.len()) else { continue };
-        let (here, there) = (value(from), value(to));
-        if here >= 0.0 {
-            out.push(*from);
-        }
-        if (here >= 0.0) != (there >= 0.0) {
-            let t = here / (here - there);
-            out.push([0, 1, 2, 3].map(|i| from[i] + t * (to[i] - from[i])));
-        }
-    }
-    out
-}
-
 /// Where the piece `first` of a body's surface, with the unit normal `normal`, meets the piece
 /// `second` of another's: the part of `first` that `second` covers when it is seen along the
 /// normal and that `second` is within `tolerance` of, along the normal on either side. A convex
@@ -492,43 +452,13 @@ fn kept(polygon: &[[f64; 4]], value: impl Fn(&[f64; 4]) -> f64) -> Vec<[f64; 4]>
 /// the two pieces and not by how far they are from the origin: two bodies moved together meet
 /// in the same polygon.
 fn meet(first: &[[f64; 3]; 3], normal: [f64; 3], second: &[[f64; 3]; 3], tolerance: f64) -> Vec<[f64; 3]> {
-    let origin = first[0];
-    let (a, b, c) = ([0.0; 3], sub(first[1], origin), sub(first[2], origin));
-    // The corners of `first` may run either way about its normal.
-    let turn = dot(cross(b, c), normal);
-    if !(turn != 0.0 && turn.is_finite()) {
-        return Vec::new();
-    }
-    let turn = turn.signum();
-    // `second` in the plane of `first`, each corner with how far it was from it.
-    let mut polygon: Vec<[f64; 4]> = (second.iter())
-        .map(|corner| {
-            let corner = sub(*corner, origin);
-            let apart = dot(corner, normal);
-            [corner[0] - apart * normal[0], corner[1] - apart * normal[1], corner[2] - apart * normal[2], apart]
-        })
-        .collect();
-    // The three sides of `first`, then the two sides of the tolerance.
-    for cut in 0..5 {
-        polygon = match [(a, b), (b, c), (c, a)].get(cut) {
-            Some(&(from, to)) => {
-                let edge = sub(to, from);
-                kept(&polygon, |corner| turn * dot(cross(edge, sub([corner[0], corner[1], corner[2]], from)), normal))
-            }
-            None if cut == 3 => kept(&polygon, |corner| tolerance - corner[3]),
-            None => kept(&polygon, |corner| tolerance + corner[3]),
-        };
-        if polygon.len() < 3 {
-            return Vec::new();
-        }
-    }
-    polygon.into_iter().map(|corner| [corner[0], corner[1], corner[2]]).collect()
+    projected_overlap(first, normal, second, tolerance).into_iter().map(|corner| [corner[0], corner[1], corner[2]]).collect()
 }
 
 /// The height below which a triangle of the polygon in which the pieces `first` and `second`
 /// meet is none. Three things can leave two pieces that share an edge and no area with a strip
 /// in common, and it is the sum of them:
-/// - what the cuts of the polygon are rounded by, [`SLIVER`] of the size of the two pieces
+/// - what the cuts of the polygon are rounded by, [`cut_roundoff`] of the size of the two pieces
 ///   from the first corner of `first`;
 /// - what the corners of the pieces are rounded by themselves, [`CUT`] of `reach`, the
 ///   largest coordinate of the surfaces of the two bodies, whose triangles they are cut from;
@@ -537,8 +467,7 @@ fn meet(first: &[[f64; 3]; 3], normal: [f64; 3], second: &[[f64; 3]; 3], toleran
 ///
 /// What it leaves out of a polygon that is one is as little: a strip of that height.
 fn least_height(first: &[[f64; 3]; 3], second: &[[f64; 3]; 3], moved: f64, reach: f64) -> f64 {
-    let size = first.iter().chain(second).flat_map(|corner| sub(*corner, first[0])).fold(0.0f64, |most, x| most.max(x.abs()));
-    moved + SLIVER * size + CUT * reach
+    moved + cut_roundoff(first, second) + CUT * reach
 }
 
 /// Where the piece `first` of a body's surface, with the unit normal `normal`, meets the piece
@@ -572,14 +501,7 @@ fn fan(polygon: &[[f64; 3]], least: f64) -> Vec<([[f64; 3]; 3], f64)> {
     let Some((&apex, rest)) = polygon.split_first() else { return Vec::new() };
     let triangles = rest.windows(2).filter_map(|pair| {
         let corners = [apex, pair[0], pair[1]];
-        let doubled = cross(sub(corners[1], corners[0]), sub(corners[2], corners[0]));
-        let doubled = dot(doubled, doubled).sqrt();
-        // Twice the area is the longest side times the height on it.
-        let longest = [(0, 1), (1, 2), (2, 0)]
-            .map(|(from, to)| sub(corners[to], corners[from]))
-            .iter()
-            .fold(0.0f64, |most, side| most.max(dot(*side, *side).sqrt()));
-        (doubled > least * longest && doubled.is_finite()).then_some((corners, doubled))
+        doubled_area(&corners, least).map(|doubled| (corners, doubled))
     });
     triangles.collect()
 }
@@ -1082,6 +1004,7 @@ mod tests {
     use fieldcraft_mesh::surface::SurfaceOptions;
 
     use super::*;
+    use crate::grid::{cross, sub};
     use crate::solve::tests::blocks;
 
     /// A box from `lo` to `hi`: the face at the lower end of axis a has the tag 2a, the one at

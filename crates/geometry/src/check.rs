@@ -15,6 +15,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use fieldcraft_model::triangle_overlap::{cut_roundoff, doubled_area, projected_overlap};
+
 use crate::edges::EDGE_TOLERANCE;
 use crate::{Error, Result, Shape};
 
@@ -23,7 +25,9 @@ pub const MAX_TRIANGLES: usize = 1_000_000;
 
 /// Most grid-cell insertions of the near-face search (a triangle goes into every cell its box
 /// covers).
-const MAX_CELL_ENTRIES: usize = 20_000_000;
+const MAX_CELL_ENTRIES: u64 = 20_000_000;
+/// Grid cells and candidate entries visited, including repeated visits to the same triangle.
+const MAX_LOOKS: usize = 1 << 30;
 
 /// The thresholds of a check, as fractions of the target element size.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -218,11 +222,52 @@ struct Tri {
     normal: [f64; 3],
 }
 
-/// Pairs of nearly parallel faces closer than the gap but farther apart than `touch` (faces
-/// within it are the same surface tessellated twice, such as the shared face of two cells),
-/// measured from points on each triangle to their perpendicular foot on the other face.
+/// A qualifying separation and its endpoints, first on `a`, then on `b`.
+/// The signed height is affine over the overlap, so its extremes are at vertices.
+fn clearance(a: &Tri, b: &Tri, touch: f64, gap: f64) -> Option<(f64, [f64; 3], [f64; 3])> {
+    let polygon = projected_overlap(&a.corners, a.normal, &b.corners, gap);
+    let (&first, rest) = polygon.split_first()?;
+    let point = |p: [f64; 4]| [p[0], p[1], p[2]];
+    // A shared edge can leave repeated corners or a strip as thin as the rounding of the cuts.
+    let least = cut_roundoff(&a.corners, &b.corners);
+    if !rest.windows(2).any(|pair| doubled_area(&[point(first), point(pair[0]), point(pair[1])], least).is_some()) {
+        return None;
+    }
+
+    let inside = |p: &[f64; 4]| touch < p[3].abs() && p[3].abs() < gap;
+    let corner = polygon.iter().copied().filter(inside).min_by(|p, q| p[3].abs().total_cmp(&q[3].abs()));
+    let p = if let Some(p) = corner {
+        p
+    } else {
+        // The overlap can span the entire open band without a vertex in it. Keep the
+        // existing local touch test and take a point between the two limits.
+        let low = polygon.iter().min_by(|p, q| p[3].total_cmp(&q[3]))?;
+        let high = polygon.iter().max_by(|p, q| p[3].total_cmp(&q[3]))?;
+        let level = if low[3] <= touch && high[3] >= gap {
+            touch.midpoint(gap)
+        } else if low[3] <= -gap && high[3] >= -touch {
+            -touch.midpoint(gap)
+        } else {
+            return None;
+        };
+        let t = (level - low[3]) / (high[3] - low[3]);
+        let p = [0, 1, 2, 3].map(|i| low[i] + t * (high[i] - low[i]));
+        if !inside(&p) {
+            return None;
+        }
+        p
+    };
+    let on_a = add(a.corners[0], point(p));
+    Some((p[3].abs(), on_a, add(on_a, scale(a.normal, p[3]))))
+}
+
+/// Search both normal directions for each pair of nearly parallel triangles, then keep
+/// one finding per face pair. A qualifying separation is strictly between `touch` and `gap`.
 fn near_faces(bodies: &[&Shape], tris: &[Tri], adjacent: &BTreeSet<(usize, u32, u32)>, touch: f64, o: &CheckOptions) -> Result<Vec<Finding>> {
     let gap = o.gap * o.size;
+    if !gap.is_finite() {
+        return Err(Error::Invalid("the near-face gap is too large".into()));
+    }
     if gap <= touch || tris.is_empty() {
         return Ok(Vec::new());
     }
@@ -232,12 +277,11 @@ fn near_faces(bodies: &[&Shape], tris: &[Tri], adjacent: &BTreeSet<(usize, u32, 
     let cell = extents.get(extents.len() / 2).copied().unwrap_or(gap).max(gap);
     let key = |p: [f64; 3]| p.map(|x| (x / cell).floor() as i64);
     let mut grid: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
-    let mut entries = 0usize;
+    let mut entries = 0u64;
     for (i, t) in tris.iter().enumerate() {
         let (lo, hi) = bbox(t);
         let (lo, hi) = (key(lo), key(hi));
-        let count = (0..3).map(|k| (hi[k] - lo[k] + 1).max(1) as usize).product::<usize>();
-        entries = entries.saturating_add(count);
+        entries = entries.saturating_add(grid_cell_count(lo, hi));
         if entries > MAX_CELL_ENTRIES {
             return Err(Error::Invalid("the near-face search is too large for these bodies; check them one at a time".into()));
         }
@@ -252,35 +296,40 @@ fn near_faces(bodies: &[&Shape], tris: &[Tri], adjacent: &BTreeSet<(usize, u32, 
     let parallel = o.parallel_angle.cos();
     // Per face pair (the lower first): the smallest distance and where.
     let mut pairs: BTreeMap<((usize, u32), (usize, u32)), (f64, [f64; 3])> = BTreeMap::new();
+    let mut looks = MAX_LOOKS;
     for a in tris {
-        let [p, q, r] = a.corners;
-        let c = [0, 1, 2].map(|k| (p[k] + q[k] + r[k]) / 3.0);
-        for s in [c, mid(c, p), mid(c, q), mid(c, r)] {
-            let (lo, hi) = (key(s.map(|x| x - gap)), key(s.map(|x| x + gap)));
-            let mut seen = BTreeSet::new();
-            for x in lo[0]..=hi[0] {
-                for y in lo[1]..=hi[1] {
-                    for z in lo[2]..=hi[2] {
-                        for &j in grid.get(&[x, y, z]).into_iter().flatten() {
-                            let Some(b) = tris.get(j) else { continue };
-                            if !seen.insert(j) || (a.body, a.face) >= (b.body, b.face) {
-                                continue;
-                            }
-                            if a.body == b.body && adjacent.contains(&(a.body, a.face.min(b.face), a.face.max(b.face))) {
-                                continue;
-                            }
-                            if dot(a.normal, b.normal).abs() < parallel {
-                                continue;
-                            }
-                            let foot = closest_on_triangle(s, b.corners);
-                            let d = norm(sub(s, foot));
-                            // Only a perpendicular foot: a point beside the other face is not over it.
-                            if d <= touch || d >= gap || dot(sub(s, foot), b.normal).abs() < 0.999 * d {
-                                continue;
-                            }
-                            let slot = pairs.entry(((a.body, a.face), (b.body, b.face))).or_insert((d, s));
+        let (lo, hi) = bbox(a);
+        let (lo, hi) = (lo.map(|x| x - gap), hi.map(|x| x + gap));
+        let mut seen = BTreeSet::new();
+        let (start, end) = (key(lo), key(hi));
+        for x in start[0]..=end[0] {
+            for y in start[1]..=end[1] {
+                for z in start[2]..=end[2] {
+                    let candidates = grid.get(&[x, y, z]).map_or(&[][..], Vec::as_slice);
+                    looks = looks.checked_sub(1 + candidates.len()).ok_or_else(|| {
+                        Error::Invalid("the near-face search has too many triangle pairs; check fewer bodies or use a smaller gap".into())
+                    })?;
+                    for &j in candidates {
+                        let Some(b) = tris.get(j) else { continue };
+                        if (a.body, a.face) >= (b.body, b.face) || !seen.insert(j) {
+                            continue;
+                        }
+                        if a.body == b.body && adjacent.contains(&(a.body, a.face, b.face)) {
+                            continue;
+                        }
+                        if dot(a.normal, b.normal).abs() < parallel {
+                            continue;
+                        }
+                        let (b_lo, b_hi) = bbox(b);
+                        if (0..3).any(|k| b_lo[k] > hi[k] || b_hi[k] < lo[k]) {
+                            continue;
+                        }
+                        let forward = clearance(a, b, touch, gap).map(|(d, on_a, _)| (d, on_a));
+                        let reverse = clearance(b, a, touch, gap).map(|(d, _, on_a)| (d, on_a));
+                        for (d, at) in forward.into_iter().chain(reverse) {
+                            let slot = pairs.entry(((a.body, a.face), (b.body, b.face))).or_insert((d, at));
                             if d < slot.0 {
-                                *slot = (d, s);
+                                *slot = (d, at);
                             }
                         }
                     }
@@ -307,46 +356,15 @@ fn near_faces(bodies: &[&Shape], tris: &[Tri], adjacent: &BTreeSet<(usize, u32, 
     Ok(out)
 }
 
+/// Count the inclusive grid box before iterating it. Its i64 bounds can span more
+/// cells than fit in a usize on wasm32.
+fn grid_cell_count(lo: [i64; 3], hi: [i64; 3]) -> u64 {
+    (0..3).fold(1u64, |n, k| n.saturating_mul(hi[k].abs_diff(lo[k]).saturating_add(1)))
+}
+
 fn bbox(t: &Tri) -> ([f64; 3], [f64; 3]) {
     let [p, q, r] = t.corners;
     ([0, 1, 2].map(|k| p[k].min(q[k]).min(r[k])), [0, 1, 2].map(|k| p[k].max(q[k]).max(r[k])))
-}
-
-/// The point of triangle `abc` closest to `p` (by its Voronoi regions: Ericson, *Real-Time
-/// Collision Detection*, 2005, §5.1.5).
-fn closest_on_triangle(p: [f64; 3], [a, b, c]: [[f64; 3]; 3]) -> [f64; 3] {
-    let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
-    let (d1, d2) = (dot(ab, ap), dot(ac, ap));
-    if d1 <= 0.0 && d2 <= 0.0 {
-        return a;
-    }
-    let bp = sub(p, b);
-    let (d3, d4) = (dot(ab, bp), dot(ac, bp));
-    if d3 >= 0.0 && d4 <= d3 {
-        return b;
-    }
-    let vc = d1 * d4 - d3 * d2;
-    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
-        return add(a, scale(ab, d1 / (d1 - d3)));
-    }
-    let cp = sub(p, c);
-    let (d5, d6) = (dot(ab, cp), dot(ac, cp));
-    if d6 >= 0.0 && d5 <= d6 {
-        return c;
-    }
-    let vb = d5 * d2 - d1 * d6;
-    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
-        return add(a, scale(ac, d2 / (d2 - d6)));
-    }
-    let va = d3 * d6 - d5 * d4;
-    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
-        return add(b, scale(sub(c, b), (d4 - d3) / ((d4 - d3) + (d5 - d6))));
-    }
-    let denom = va + vb + vc;
-    if !(denom.abs() > 0.0) {
-        return a;
-    }
-    add(a, add(scale(ab, vb / denom), scale(ac, vc / denom)))
 }
 
 fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -357,9 +375,6 @@ fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 }
 fn scale(a: [f64; 3], k: f64) -> [f64; 3] {
     a.map(|x| x * k)
-}
-fn mid(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    scale(add(a, b), 0.5)
 }
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -376,13 +391,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn closest_point_regions() {
-        let t = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
-        let near = |p, q: [f64; 3]| norm(sub(closest_on_triangle(p, t), q)) < 1e-12;
-        assert!(near([0.2, 0.2, 3.0], [0.2, 0.2, 0.0]));
-        assert!(near([-1.0, -1.0, 0.0], [0.0, 0.0, 0.0]));
-        assert!(near([0.5, -2.0, 0.0], [0.5, 0.0, 0.0]));
-        assert!(near([2.0, 2.0, 0.0], [0.5, 0.5, 0.0]));
+    fn grid_cell_count_preserves_wide_spans_and_saturates() {
+        assert_eq!(grid_cell_count([0; 3], [1 << 32, 0, 0]), (1 << 32) + 1);
+        assert_eq!(grid_cell_count([i64::MIN; 3], [i64::MAX; 3]), u64::MAX);
+        assert_eq!(grid_cell_count([0; 3], [1 << 32, 1 << 32, 0]), u64::MAX);
     }
 
     #[test]
@@ -406,6 +418,63 @@ mod tests {
         let f = check(&[&body], &CheckOptions::new(10.0)).unwrap();
         assert_eq!(f.iter().filter(|f| f.kind == Kind::ShortEdge).count(), 12);
         assert_eq!(f.iter().filter(|f| f.kind == Kind::SmallFace).count(), 6);
+    }
+
+    // Two triangulated squares. Reverse the diagonal on either square independently.
+    fn square(body: usize, x: f64, z: f64, rise: f64, flip: bool) -> [Tri; 2] {
+        let a = [x, x, z];
+        let b = [x + 10.0, x, z + rise];
+        let c = [x + 10.0, x + 10.0, z + rise];
+        let d = [x, x + 10.0, z];
+        let normal = [-rise, 0.0, 10.0];
+        let normal = scale(normal, 1.0 / norm(normal));
+        let triangles = if flip { [[a, b, d], [b, c, d]] } else { [[a, b, c], [a, c, d]] };
+        triangles.map(|corners| Tri { body, face: 0, corners, normal })
+    }
+
+    fn check_squares(offset: f64, rise: f64) {
+        let block = crate::block([0.0; 3], [10.0; 3]).unwrap();
+        let bodies = [&block, &block];
+        for flip_a in [false, true] {
+            for flip_b in [false, true] {
+                for first in [0, 1] {
+                    let a = square(first, 0.0, 0.0, 0.0, flip_a);
+                    let b = square(1 - first, offset, 0.1, rise, flip_b);
+                    let tris: Vec<_> = a.into_iter().chain(b).collect();
+                    let near = near_faces(&bodies, &tris, &BTreeSet::new(), 0.01, &CheckOptions::new(0.4)).unwrap();
+                    assert_eq!(near.len(), 1, "first={first}, flips={flip_a},{flip_b}: {near:?}");
+                    assert!((near[0].value - 0.1).abs() < 1e-9, "{near:?}");
+                    let [x, y, z] = near[0].at;
+                    assert!(x >= offset - 1e-9 && x <= 10.0 + 1e-9 && y >= offset - 1e-9 && y <= 10.0 + 1e-9, "{near:?}");
+                    let height = if first == 0 { 0.0 } else { 0.1 + rise * (x - offset) / 10.0 };
+                    assert!((z - height).abs() < 1e-9, "{near:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn near_faces_at_a_small_corner_overlap() {
+        check_squares(9.9, 0.0);
+    }
+
+    #[test]
+    fn near_faces_at_the_low_end_of_a_tilted_gap() {
+        check_squares(0.0, 0.3);
+    }
+
+    #[test]
+    fn near_faces_excludes_the_limits_and_gaps_above_them() {
+        let block = crate::block([0.0; 3], [10.0; 3]).unwrap();
+        let bodies = [&block, &block];
+        let options = CheckOptions { gap: 0.125, ..CheckOptions::new(1.0) };
+        for z in [0.0, 0.01, 0.125, 0.25] {
+            let a = square(0, 0.0, 0.0, 0.0, false);
+            let b = square(1, 0.0, z, 0.0, true);
+            let tris: Vec<_> = a.into_iter().chain(b).collect();
+            let near = near_faces(&bodies, &tris, &BTreeSet::new(), 0.01, &options).unwrap();
+            assert!(near.is_empty(), "z={z}: {near:?}");
+        }
     }
 
     /// Two blocks 0.1 apart face each other across the gap; a block on the other's face touches it.

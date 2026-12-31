@@ -75,6 +75,7 @@ pub mod shell_side;
 pub mod sizes;
 pub mod steps;
 pub mod tie;
+pub mod triangle_overlap;
 pub mod units;
 pub mod virtual_faces;
 
