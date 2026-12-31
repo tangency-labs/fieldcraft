@@ -6,8 +6,6 @@ Every entry is a toolbar button. **Ready** entries run their command; **coming s
 shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,
 the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
-138 ready, 46 coming soon.
-
 ## Geometry
 
 | Panel | Capability | Status | Command |
