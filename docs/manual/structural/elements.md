@@ -321,8 +321,10 @@ current positions. This is the ring-sector reading of Rivlin's flexure (Rivlin 1
 §5.2.4). Its tangent is symmetric for a hyperelastic material. The materials of the 2D path are accepted (the
 hyperelastic laws are the ones verified here), and quad4 incompatible modes are supported; hybrid is refused. The point is a point of space: a force on
 it acts where the section now is, so for pure tension hold the section at the point (symmetry planes
-through it, or a pin there) or hold Rx and Ry. With nonlinear geometry, pressure and contact on the
-section are refused (#1282).
+through it, or a pin there) or hold Rx and Ry. A pressure on the section follows the deformed edge and the
+fibres' length t λz there; it does not load the reference point, so put the force of a pressure on
+closed ends there yourself. A contact with finite sliding presses on the current length of the fibres too
+([Contact](contact.md)).
 
 **Axisymmetric with twist** (`crate::twist`): with `"twist": true` each node carries a third
 unknown, the hoop displacement u_θ on the model's Z (degree of freedom 3). The element strains are
@@ -641,7 +643,7 @@ beams warns that only solid, 2D and truss elements are strained ([Heat transfer]
 | plane strain tri3, tri6, quad4, quad8 (and hybrid quad4, quad8, tri6) | yes | yes | refused | yes | tri3 (full integration) and quad4 (one-point reduced integration with hourglass control); hybrid refused |
 | axisymmetric tri3, tri6, quad4, quad8 (and hybrid quad4, quad8, tri6) | yes | yes | refused | yes | tri3 (full integration) and quad4 (one-point reduced integration with hourglass control); hybrid refused |
 | axisymmetric with twist tri3, tri6, quad4, quad8 | yes | refused | refused | refused | refused |
-| generalized plane strain tri3, tri6, quad4 (full, incompatible), quad8 (full, reduced) | yes | refused | refused | yes (pressure and contact refused with nonlinear geometry) | refused |
+| generalized plane strain tri3, tri6, quad4 (full, incompatible), quad8 (full, reduced) | yes | refused | refused | yes | refused |
 | shell tri3, quad4 | yes | refused | refused | refused | tri3 (MITC3, full integration) and quad4 (Belytschko–Lin–Tsay one-point reduced integration with hourglass control); isotropic linear elastic |
 | axisymmetric shell beam2 | yes | refused | refused | refused | refused |
 | beam2, beam3 (also in plane stress and plane strain models) | yes | refused | refused | refused | beam2 (Timoshenko and Euler–Bernoulli, the latter in 3D models only: a 2D model's beam is Timoshenko; isotropic elastic, linear or corotational `SO(3)`); beam3, reduced integration and inelastic beam laws refused |
@@ -897,6 +899,8 @@ four: equilibrium does not depend on the formulation.
 | Generalized plane strain with the reference point held is plane strain (static and the first four frequencies); freed, every frequency drops (2–8 % here) | theory | displacements 10⁻¹², frequencies 10⁻⁹ | exact | `a_held_reference_point_is_plane_strain`, `generalized_plane_strain_held_at_its_reference_is_plane_strain` |
 | Generalized plane strain, nonlinear: free prism under stretch (neo-Hookean, Mooney–Rivlin, λ = 2 and 1.5), each element | theory: Holzapfel 2000 §6.4–6.5, compressible closed form in uniaxial stress | axial force, σzz, lateral displacement | 10⁻⁶ rel. (oracle); see the solver test | `a_prism_in_generalized_plane_strain_stretches_as_the_closed_form`, `nl-generalized-plane-strain-uniaxial` and `nl-generalized-plane-strain-mooney-rivlin` (oracle) |
 | Generalized plane strain, nonlinear: finite bending of a strip into a ring sector, quad8, ny 8 and 16 through the thickness | theory: Rivlin 1949, Ogden 1997 §5.2.4, integrated for the compressible law | moment and axial displacement; Rivlin's closed form at K/μ = 10⁴ | oracle: 10⁻⁵ rel. | `a_strip_in_generalized_plane_strain_bends_as_a_ring_sector`, `nl-generalized-plane-strain-bending` (oracle) |
+| Generalized plane strain, nonlinear: a neo-Hookean prism under a lateral follower pressure, its ends free to move apart, every element | theory: closed form of the uniform state (−p, −p, 0) | axial motion, lateral displacement, stresses | 10⁻⁶ rel. | `a_prism_under_lateral_pressure_lengthens_as_the_closed_form` |
+| Generalized plane strain, nonlinear: a sector with a follower pressure on its inner face | theory: radial equilibrium N θ = R + p b t λz | axial force against reaction and pressure | 10⁻⁶ rel. | `a_bent_strip_under_pressure_balances` |
 | Generalized plane strain, nonlinear: the reference point held is plane strain, same iterations and identical displacements and stresses | theory | `==` on displacements and nodal stresses | exact | `a_held_reference_point_is_plane_strain_in_a_nonlinear_step` |
 | Solid circular shaft in torsion, axisymmetric with twist (Saint-Venant), quad4 2 × 4 | theory (Timoshenko & Goodier 1970, ch. 10) | u_θ and τ_zθ to the round-off of the solve (τ_rθ −1.4·10⁻¹³ at 80 MPa) | round-off | `shaft-torsion-axisymmetric` (oracle) |
 | Hollow circular shaft in torsion, axisymmetric with twist, quad8 2 × 5 | theory (Timoshenko & Goodier 1970, ch. 10) | u_θ and τ_zθ to round-off | round-off | `shaft-torsion-hollow-axisymmetric` (oracle) |
@@ -937,7 +941,7 @@ explicit, engine and io test suites hashed identically before and after.
 - Axisymmetric twist: linear static and frequency steps only; hoop body forces are refused.
   Nastran decks take no axisymmetric section; LS-DYNA decks take those without twist (tri3, fully integrated quad4); the Abaqus deck writes CGAX
   elements and refuses a non-zero prescribed hoop displacement and incompatible modes.
-- Generalized plane strain: linear static, frequency and nonlinear static steps; no hybrid or buckling form; with nonlinear geometry, pressure and contact on the section are refused by name (the loaded area follows the out-of-plane stretch, #1282); the reference point has no mass, so its motion has no inertia in frequency steps; Abaqus decks only, and the Abaqus reader does
+- Generalized plane strain: linear static, frequency and nonlinear static steps; no hybrid or buckling form; a contact with small sliding keeps the section's thickness; the reference point has no mass, so its motion has no inertia in frequency steps; Abaqus decks only, and the Abaqus reader does
   not read CPEG elements.
 - Axisymmetric shells: two-node, isotropic, homogeneous, mid-surface at the nodes (no offset);
   linear static and frequency steps only; no twist, thermal strain, centrifugal load or heat

@@ -71,14 +71,16 @@
 //! tangent (the symmetric part is kept), so the factorization stays the supernodal Cholesky of the
 //! linear solver. The residual is always exact, so the converged solution is unchanged; only the
 //! rate of convergence can drop where the skew part matters. Over a closed surface, or one whose
-//! boundary is held, the skew parts of neighbouring faces cancel and nothing is left out; the
+//! boundary is held, the skew parts of neighbouring faces cancel and nothing is left out (except between the
+//! moving bounding planes of generalized plane strain, whose own unknowns the pressure does not load); the
 //! result reports the skew part's size relative to the load stiffness when it is not small.
 //!
 //! **Elements.** Solids (tet4, tet10, wedge6, hex8, hex20 full and reduced, hybrid hex8, hex20
 //! and tet10, incompatible-mode hex8) and 2D plane strain, generalized plane strain and axisymmetric
 //! elements (quad4 with incompatible modes too), total Lagrangian ([`fieldcraft_fem::finite`]),
 //! a generalized plane strain section's reference point (w, θx, θy) being unknowns of the Newton
-//! system; pressure and contact on such a section are refused with nonlinear geometry; without nonlinear
+//! system (a pressure on the section acts on its stretched fibres and depends on them too, as does a
+//! contact with finite sliding); without nonlinear
 //! geometry an element of a plastic material takes the same loops with small strain, and an
 //! elastic one its linear stiffness (K u). Incompatible-mode elements keep their enhanced modes
 //! after the material history and solve them element by element at every evaluation, so the
@@ -131,13 +133,13 @@ use fieldcraft_fem::constitutive::MaterialModel;
 use fieldcraft_fem::dense::Matrix;
 use fieldcraft_fem::element::{Extrapolation, ThermalStrain, extrapolation};
 use fieldcraft_fem::finite::{Kinematics, Temperature};
-use fieldcraft_fem::plane::GENERALIZED_DOFS;
+use fieldcraft_fem::plane::{GENERALIZED_DOFS, Theory};
 use fieldcraft_fem::quadrature::Rule;
 use fieldcraft_fem::{DofKind, DofLayout, DofSet, ElementType, PointStress, face, von_mises};
 use fieldcraft_model::fluid_zones::curve_value;
 use fieldcraft_model::{
-    ArcConstraint, ArcLength, BoundaryCondition, ContactSurfaces, Extent, Imperfection, Load, Model, NonlinearStatic, OutputVariable, Plastic,
-    Procedure, Resolved, SectionKind, Step,
+    ArcConstraint, ArcLength, BoundaryCondition, Extent, Imperfection, Load, Model, NonlinearStatic, OutputVariable, Plastic, Procedure, SectionKind,
+    Step,
 };
 use fieldcraft_parallel as parallel;
 use serde::Serialize;
@@ -405,10 +407,33 @@ struct Follower {
     xyz: Vec<[f64; 3]>,
     start_magnitude: f64,
     end_magnitude: f64,
-    /// The out-of-plane extent of a 2D edge; `None` for a solid face.
-    extent: Option<Extent>,
-    /// The translations of its nodes (x, y, z, or x, y per node).
+    face: LoadedFace,
+    /// The translations of its nodes (x, y, z, or x, y per node), then the reference point's unknowns between bounding
+    /// planes.
     dofs: Vec<usize>,
+}
+
+/// What a follower pressure acts on.
+enum LoadedFace {
+    Solid,
+    /// A 2D element's edge and how it extends out of the plane.
+    Edge(Extent),
+    /// An edge of a generalized plane strain element, whose bounding planes, `thickness` apart, move with the reference
+    /// point at `reference`.
+    BetweenPlanes {
+        thickness: f64,
+        reference: [f64; 2],
+    },
+}
+
+impl Follower {
+    /// Add `data`, a matrix over [`Follower::dofs`], into `k`.
+    fn add(&self, k: &mut Csr, mesh: &Mesh, data: &[f64]) -> Result<()> {
+        match self.face {
+            LoadedFace::BetweenPlanes { .. } => add_dofs(k, &self.dofs, data),
+            LoadedFace::Solid | LoadedFace::Edge(_) => add_block(k, &mesh.layout, &self.nodes, mesh.translation_kinds(), data),
+        }
+    }
 }
 
 /// Everything an evaluation of the out-of-balance forces needs.
@@ -800,18 +825,24 @@ impl Problem<'_> {
         Ok((r.force, r.tangent, updated))
     }
 
-    /// The forces of a follower pressure at pressure `p` (on [`Follower::dofs`]) and its load
-    /// stiffness (full, not symmetric).
+    /// The forces of a follower pressure at pressure `p` (on [`Follower::dofs`]; none on a reference point's unknowns,
+    /// which come last) and its load stiffness (full, not symmetric).
     fn follower_at(&self, f: &Follower, u: &[f64], p: f64) -> Result<(Vec<f64>, Vec<f64>)> {
         let at = |err| Error::element(f.element, err);
         let ue: Vec<f64> = f.dofs.iter().map(|d| u.get(*d).copied().unwrap_or(0.0)).collect();
-        let (force, k) = match f.extent {
-            None => {
+        let (force, k) = match f.face {
+            LoadedFace::Solid => {
                 let (force, k) = face::follower_pressure(&f.xyz, ue.as_chunks::<3>().0, p).map_err(at)?;
                 (force.into_iter().flatten().collect(), k)
             }
-            Some(extent) => {
+            LoadedFace::Edge(extent) => {
                 let (force, k) = face::follower_edge_pressure(&f.xyz, ue.as_chunks::<2>().0, extent, p).map_err(at)?;
+                (force.into_iter().flatten().collect(), k)
+            }
+            LoadedFace::BetweenPlanes { thickness, reference } => {
+                let (nodal, q) = ue.split_last_chunk::<GENERALIZED_DOFS>().ok_or_else(|| Error::Internal("reference point unknowns".into()))?;
+                let (force, k) =
+                    face::follower_edge_pressure_between_planes(&f.xyz, nodal.as_chunks::<2>().0, thickness, reference, *q, p).map_err(at)?;
                 (force.into_iter().flatten().collect(), k)
             }
         };
@@ -877,7 +908,12 @@ impl Problem<'_> {
             // Contact blocks are over X, Y and Z per node; a 2D model keeps the in-plane rows.
             let kinds = self.mesh.translation_kinds();
             for (nodes, data) in &blocks {
-                add_block(k, layout, nodes, kinds, &translation_block(data, nodes.len(), kinds))?;
+                if nodes.iter().any(|n| *n >= self.mesh.labels.len()) {
+                    let (dofs, data) = contact::over_unknowns(self.mesh, nodes, data)?;
+                    add_dofs(k, &dofs, &data)?;
+                } else {
+                    add_block(k, layout, nodes, kinds, &translation_block(data, nodes.len(), kinds))?;
+                }
             }
         }
         let mut history: Vec<Vec<f64>> = if self.mesh_tangent.linear().is_some() {
@@ -961,7 +997,7 @@ impl Problem<'_> {
                 }
             }
             if let Some(k) = k.as_mut() {
-                add_block(k, layout, &f.nodes, self.mesh.translation_kinds(), &half(&kl, f.dofs.len(), 1.0))?;
+                f.add(k, self.mesh, &half(&kl, f.dofs.len(), 1.0))?;
             }
         }
         if internal.iter().chain(&external).any(|v| !v.is_finite()) {
@@ -995,8 +1031,8 @@ impl Problem<'_> {
         let (mut skew, mut whole) = (base.clone(), base);
         for f in &self.followers {
             let (_, kl) = self.follower(f, u, lambda)?;
-            add_block(&mut skew, layout, &f.nodes, self.mesh.translation_kinds(), &half(&kl, f.dofs.len(), -1.0))?;
-            add_block(&mut whole, layout, &f.nodes, self.mesh.translation_kinds(), &kl)?;
+            f.add(&mut skew, self.mesh, &half(&kl, f.dofs.len(), -1.0))?;
+            f.add(&mut whole, self.mesh, &kl)?;
         }
         let mut free = vec![false; skew.n];
         for d in &self.red.eq_dof {
@@ -1521,14 +1557,7 @@ fn split_reference<'u>(el: &Elem, ue: &'u [f64]) -> (&'u [f64], &'u [f64]) {
 }
 
 /// Refuse what nonlinear steps cannot take yet, and warn about what they simplify.
-fn check_supported(
-    model: &Model,
-    resolved: &Resolved,
-    mesh: &Mesh,
-    step: &Step,
-    settings: &NonlinearStatic,
-    warnings: &mut Vec<String>,
-) -> Result<()> {
+fn check_supported(model: &Model, mesh: &Mesh, step: &Step, settings: &NonlinearStatic, warnings: &mut Vec<String>) -> Result<()> {
     let at = |what: String| Error::NotSupported(format!("{what} in nonlinear steps (step `{}`)", step.name));
     if mesh.twist {
         return Err(at("axisymmetric elements with twist".into()));
@@ -1548,28 +1577,6 @@ fn check_supported(
         return Err(at(format!("centrifugal loads (load `{name}`), which depend on the deformed position")));
     }
     plasticity(model, step, warnings)?;
-    if settings.nonlinear_geometry && !mesh.generalized.is_empty() {
-        let is_gps = |element: u32| mesh.element(element).is_some_and(|e| e.reference.is_some());
-        if let Some(name) = step.loads.iter().find(|n| match model.load(n) {
-            Some(Load::Pressure { set, .. }) => resolved.planar_edges(set).iter().any(|g| is_gps(g.element)),
-            _ => false,
-        }) {
-            return Err(at(format!(
-                "pressure on generalized plane strain sections with nonlinear geometry, whose loaded area follows the out-of-plane stretch (load `{name}`)"
-            )));
-        }
-        if let Some((name, _)) = model.contacts().iter().find(|(_, c)| match &c.surfaces {
-            ContactSurfaces::Pair { main, secondary } => {
-                [main, secondary].into_iter().any(|s| resolved.sets.get(s).is_some_and(|set| set.edges.iter().any(|e| is_gps(e.element))))
-            }
-            ContactSurfaces::General { surface: Some(s) } => resolved.sets.get(s).is_some_and(|set| set.edges.iter().any(|e| is_gps(e.element))),
-            ContactSurfaces::General { surface: None } => model.exterior_edges().iter().any(|e| is_gps(e.element)),
-        }) {
-            return Err(at(format!(
-                "contact on generalized plane strain sections with nonlinear geometry, whose contact area follows the out-of-plane stretch (`{name}`)"
-            )));
-        }
-    }
     if let Some(name) = model.contacts().keys().next()
         && settings.arc_length.is_some()
     {
@@ -1716,8 +1723,16 @@ fn followers(
                     .ok_or_else(|| Error::Invalid(format!("load `{name}`: element {} is missing", g.element)))?;
                 let labels =
                     model.edge_nodes(g).ok_or_else(|| Error::Invalid(format!("load `{name}`: element {} edge {} is missing", g.element, g.edge)))?;
-                let (nodes, xyz, dofs) = slots(labels)?;
-                out.push(Follower { name: name.clone(), element: g.element, nodes, xyz, start_magnitude, end_magnitude, extent: Some(extent), dofs });
+                let (nodes, xyz, mut dofs) = slots(labels)?;
+                let loaded = mesh.element(g.element);
+                let face = match loaded.and_then(|e| e.theory) {
+                    Some(Theory::GeneralizedPlaneStrain { thickness, reference }) => LoadedFace::BetweenPlanes { thickness, reference },
+                    _ => LoadedFace::Edge(extent),
+                };
+                if let (LoadedFace::BetweenPlanes { .. }, Some(e)) = (&face, loaded) {
+                    dofs.extend(e.reference_dofs(&mesh.layout)?.into_iter().flatten());
+                }
+                out.push(Follower { name: name.clone(), element: g.element, nodes, xyz, start_magnitude, end_magnitude, face, dofs });
             }
         } else {
             for fc in resolved.sets.get(set).map(|s| s.faces.as_slice()).unwrap_or_default() {
@@ -1725,7 +1740,16 @@ fn followers(
                     .face_nodes(*fc)
                     .ok_or_else(|| Error::Invalid(format!("load `{name}`: element {} face {} is missing", fc.element, fc.face)))?;
                 let (nodes, xyz, dofs) = slots(labels)?;
-                out.push(Follower { name: name.clone(), element: fc.element, nodes, xyz, start_magnitude, end_magnitude, extent: None, dofs });
+                out.push(Follower {
+                    name: name.clone(),
+                    element: fc.element,
+                    nodes,
+                    xyz,
+                    start_magnitude,
+                    end_magnitude,
+                    face: LoadedFace::Solid,
+                    dofs,
+                });
             }
         }
     }
@@ -1901,7 +1925,7 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
     let mesh = Mesh::new(model, &resolved, limits.max_dofs)?;
     let mut warnings: Vec<String> =
         notes.into_iter().chain(resolved.warnings.iter().map(ToString::to_string)).chain(mesh.warnings.iter().cloned()).collect();
-    check_supported(model, &resolved, &mesh, step, settings, &mut warnings)?;
+    check_supported(model, &mesh, step, settings, &mut warnings)?;
     warnings.extend(fieldcraft_model::initial::left_out(model, step));
     let graph = pattern(&mesh);
     ignored_dashpots(&mesh, &mut warnings);
