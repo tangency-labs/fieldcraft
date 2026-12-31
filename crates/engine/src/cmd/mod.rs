@@ -69,6 +69,7 @@ pub(crate) mod relax;
 mod render;
 pub mod replace;
 pub(crate) mod results;
+mod scan_material;
 pub(crate) mod seeds;
 mod shell;
 pub(crate) mod sizes;
@@ -103,6 +104,7 @@ pub static ALL: &[CommandSpec] = &[
     model::INFO,
     library::LIST,
     library::ADD,
+    scan_material::MATERIAL_SCAN,
     geometry::OPEN,
     step::EXPORT,
     geometry::BODIES,

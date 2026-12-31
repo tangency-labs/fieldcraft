@@ -9,7 +9,8 @@ record serves every solver: each takes the parts it can use, warns about the par
 and refuses by name what it cannot represent. The J2 return map is one implementation shared by
 the implicit and explicit solvers.
 Structural metals and dry air can be added from a small [cited library](material-library.md) of
-constant and temperature-dependent properties, each value with its source.
+constant and temperature-dependent properties, each value with its source. Bone can take its
+stiffness, element by element, [from a CT scan](scan-material.md).
 
 | | |
 |---|---|

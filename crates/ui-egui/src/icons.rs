@@ -32,6 +32,7 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     ("model.material.fatigue", "equation_curve", ""),
     ("results.fatigue", "break", ""),
     ("model.material.library.add", "library", ""),
+    ("model.material.scan", "canvas", ""),
     ("solve.history", "timeline_1d", ""),
     ("mesh.seed.face", "surface", ""),
     ("mesh.size.growth", "measure", ""),

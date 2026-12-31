@@ -44,6 +44,7 @@ pub mod gmsh;
 pub mod memory;
 pub mod mesh;
 pub mod migrate;
+pub mod nifti;
 mod packed;
 pub mod recovery;
 pub mod results;

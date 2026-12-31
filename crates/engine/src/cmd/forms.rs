@@ -42,6 +42,33 @@ pub const MATERIAL_LIBRARY: &[Field] = &[
     num("reference_temperature", "Stress-free temperature", D::Temperature).hint("20 degC").help("Your modelling choice: temperature of zero thermal strain. Defaults to 20 degrees Celsius, regardless of display units."),
     num("temperature", "Property temperature", D::Temperature).hint("20 degC").help("Where temperature-dependent properties give their constants (the material keeps the whole curves: heat transfer follows them). Defaults to 20 degrees Celsius, regardless of display units."),
 ];
+pub const MATERIAL_SCAN: &[Field] = &[
+    path("path", "Scan", false)
+        .req()
+        .help("A CT scan as a NIfTI-1 image (.nii or .nii.gz), in the model's coordinates. Export DICOM series to it first."),
+    reference("set", "Set", C::Set).req().help("The solid elements that take their stiffness from the scan. Their solid section is replaced."),
+    num("density_per_unit", "Density per unit", D::Density)
+        .req()
+        .help("Calibration slope: the density one unit of the scan's value adds, from a phantom scanned with the bone."),
+    num("density_at_zero", "Density at zero", D::Density).help("Calibration intercept: the density at a scan value of 0.").def("0"),
+    above_zero("modulus", "Modulus", D::Stress)
+        .req()
+        .help("Young's modulus at the reference density: the factor of the published law for this bone and kind of density."),
+    above_zero("exponent", "Exponent", D::None).req().help("The power of the density in the same law."),
+    above_zero("reference_density", "Reference density", D::Density)
+        .hint("1 g/cm³")
+        .help("The density the modulus is given at; most laws take densities in g/cm³, so 1 g/cm³."),
+    range("poisson", "Poisson's ratio", D::None, -1.0, 0.5).req().help("Poisson's ratio of every element."),
+    positive("min_modulus", "Lowest modulus", D::Stress)
+        .help("The least modulus a point of the scan gives, for marrow, fat and air, which the law leaves with little or none."),
+    range("tolerance", "Tolerance", D::None, super::scan_material::MIN_TOLERANCE, super::scan_material::MAX_TOLERANCE)
+        .help("How far an element's modulus may be from its material's, as a fraction: a smaller one makes more materials.")
+        .def("0.02"),
+    choice("axes", "Model axes", &[("ras", "x right, y front (NIfTI)"), ("lps", "x left, y back (DICOM)")])
+        .help("Which way the model's x and y run in the patient; z runs to the head. Surfaces segmented in DICOM coordinates use the second.")
+        .def("\"ras\""),
+    text("name", "Name").help("What the materials, sets and sections are called, numbered from the softest.").def("\"Bone\""),
+];
 pub const SECTION_DELETE: &[Field] = existing!("Section", C::Section);
 pub const REFERENCE_POINT_DELETE: &[Field] = existing!("Reference point", C::ReferencePoint);
 pub const COUPLING_DELETE: &[Field] = existing!("Coupling", C::Coupling);
