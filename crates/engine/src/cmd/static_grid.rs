@@ -505,6 +505,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         point_face: solved.point_faces,
         faces,
         reactions: face_reactions,
+        forces: solved.forces,
     };
     s.store_result(StepResult::Grid(Box::new(grid)));
     Ok(reply)

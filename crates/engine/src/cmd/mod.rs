@@ -3,6 +3,7 @@
 mod block;
 pub(crate) mod bond_find;
 mod cells;
+mod compare;
 mod contact;
 mod cyclic;
 pub(crate) mod datum;
@@ -365,6 +366,7 @@ pub static ALL: &[CommandSpec] = &[
     path::PATH,
     linearize::LINEARIZE,
     difference::DIFFERENCE,
+    compare::COMPARE,
     fatigue::REPORT,
     diagnostics::CRASH_REPORTS,
     diagnostics::CRASH_REPORT,

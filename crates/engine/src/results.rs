@@ -328,6 +328,9 @@ pub struct GridResult {
     pub faces: Vec<GridFace>,
     /// The reaction of every supported face.
     pub reactions: Vec<FaceReaction>,
+    /// The magnitudes of all the forces of the step, applied and carried: what the round-off of
+    /// its force sums is told by.
+    pub forces: f64,
 }
 
 impl GridResult {

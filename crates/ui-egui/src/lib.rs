@@ -1163,8 +1163,10 @@ impl ModelApp {
         // The results display commands reply with what is shown, which the viewport shows.
         // The reaction sums and the forces show in the results panel, not the context panel.
         let in_panel = matches!(id, "results.reactions" | "results.fluid.forces");
-        // The S-parameters are a query drawn as a chart in their reply's card, not a change of view.
-        let display = (id.starts_with("results.") && !in_panel && id != "results.sparameters") || id == "solve.run";
+        // The S-parameters are a query drawn as a chart in their reply's card, and two steps compared are nowhere but in
+        // the reply: not a change of view.
+        let query = matches!(id, "results.sparameters" | "results.compare");
+        let display = (id.starts_with("results.") && !in_panel && !query) || id == "solve.run";
         // A command of the Evaluate tab is asked for its values, which only its reply shows.
         let evaluates = catalogue::stage_tab(id) == Some(Tab::Evaluate);
         // The reaction sums show in the results panel, however they were asked for.
@@ -6859,6 +6861,19 @@ mod tests {
         app.aim_camera(&aim).unwrap();
         assert_eq!(app.cam.target, with_mesh.target);
         assert!(app.cam.distance < with_mesh.distance * 0.1);
+    }
+
+    /// The rows of two steps compared are only in the reply, so the reply panel shows it; the results commands that
+    /// change what the view draws stay quiet.
+    #[test]
+    fn compared_steps_open_the_reply_panel() {
+        let mut app = ModelApp::new(results::tests::solved_cantilever());
+        app.run("results.deformed", json!({"step": "Load", "show": true})).unwrap();
+        assert!(app.reply.is_none());
+        app.run("results.compare", json!({"step": "Load", "with": "Modes"})).unwrap();
+        let reply = app.reply.as_ref().expect("the reply panel");
+        assert_eq!(reply.command, "results.compare");
+        assert!(reply.value["rows"].as_array().is_some_and(|r| !r.is_empty()), "{}", reply.value);
     }
 
     #[test]
