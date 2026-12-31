@@ -846,6 +846,9 @@ pub enum Prompt {
     /// Delete a definition (the item menu's Delete…, the Delete key): what uses it is listed, and
     /// the deletion refused or (a datum's partitions) done with it.
     Delete(crate::menu::DeleteAsk),
+    /// Delete the definitions selected in the browser, several at once: refused when something else
+    /// uses one of them.
+    DeleteMany(crate::menu::DeleteManyAsk),
     /// The first run asks once whether to share anonymous usage ([`crate::privacy`]).
     Consent,
     /// An update is downloaded and verified: restart to finish it, or later ([`crate::updates`]).
@@ -2384,6 +2387,21 @@ pub fn show(app: &mut ModelApp, ctx: &egui::Context) {
                 Some(true) if !allowed => app.answer_deactivate(),
                 Some(delete) => app.answer_delete(delete),
                 None => {}
+            }
+        }
+        Some(Prompt::DeleteMany(ask)) => {
+            let allowed = ask.allowed();
+            let (closed, action) = kit::Confirm::new(egui::Id::unique("fc_delete_many"), DELETE_ICON, "Delete")
+                .tone(kit::Tone::Danger)
+                .actions(if allowed { "Delete" } else { "" }, if allowed { "Cancel" } else { "Close" }, None)
+                .show(ctx, allowed, |ui| {
+                    message(ui, &ask.question());
+                    if allowed {
+                        note(ui, "Undo brings them back one at a time.");
+                    }
+                });
+            if let Some(delete) = answer(closed, action, true, false, false) {
+                app.answer_delete_many(delete);
             }
         }
         Some(Prompt::ReplaceMesh(r, _)) => {

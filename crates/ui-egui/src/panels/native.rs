@@ -902,6 +902,7 @@ fn mutation_epoch(app: &ModelApp, had_drained_commands: bool) -> u64 {
     app.session.units().label().hash(&mut h);
     app.prefs.language.hash(&mut h);
     app.selected.as_ref().map(|(k, n)| (*k as u8, n.as_str())).hash(&mut h);
+    app.selected_definitions().len().hash(&mut h);
     app.selected_seed.is_some().hash(&mut h);
     app.selected_mesh.hash(&mut h);
     app.reply.as_ref().map(|r| r.command.as_str()).hash(&mut h);

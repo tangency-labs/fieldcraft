@@ -151,6 +151,7 @@ impl ModelApp {
             last_timeline_roll,
             timeline_menu,
             selected,
+            also_selected,
             selected_seed,
             selected_mesh,
             pick,
@@ -221,7 +222,7 @@ impl ModelApp {
         *refused = None;
         // A question about the old document (its unsaved changes, what a deletion or a remesh
         // of its items would do, a design over its model) has nothing left to answer for.
-        if matches!(prompt, Some(Prompt::Unsaved(_) | Prompt::ReplaceMesh(..) | Prompt::Delete(_) | Prompt::Design(_))) {
+        if matches!(prompt, Some(Prompt::Unsaved(_) | Prompt::ReplaceMesh(..) | Prompt::Delete(_) | Prompt::DeleteMany(_) | Prompt::Design(_))) {
             *prompt = None;
             *held = None;
         }
@@ -232,6 +233,7 @@ impl ModelApp {
         *timeline = None;
         *mesh_rows = Default::default();
         *selected = None;
+        *also_selected = None;
         *selected_seed = None;
         *selected_mesh = false;
         pick.document_replaced();
