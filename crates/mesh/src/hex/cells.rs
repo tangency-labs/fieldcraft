@@ -123,7 +123,8 @@ pub fn hex_mesh_cells(cells: &[Cell], field: &dyn SizeField, opts: &HexOptions) 
     super::check_estimate(&surfaces, field, opts)?;
     let breps: Vec<Brep> = cells.iter().map(|c| Brep::composite(c.surface, c.faces)).collect::<Result<_>>()?;
     let trees: Vec<TriangleTree> = cells.iter().map(|c| TriangleTree::new(c.surface)).collect::<Result<_>>()?;
-    let ctxs: Vec<Ctx> = breps.iter().zip(&trees).map(|(brep, tree)| Ctx::new(brep, tree, field, opts)).collect::<Result<_>>()?;
+    let ctxs: Vec<Ctx> =
+        breps.iter().zip(&trees).enumerate().map(|(i, (brep, tree))| Ok(Ctx::new(brep, tree, field, opts)?.for_cell(i))).collect::<Result<_>>()?;
     let names: Vec<&str> = cells.iter().map(|c| c.name).collect();
     let cubes: Vec<Cube> = breps
         .iter()
@@ -188,7 +189,12 @@ pub fn hex_mesh_swept_cells(cells: &[Cell], field: &dyn SizeField, opts: &HexOpt
     if !(tol > 0.0 && tol.is_finite()) {
         return Err(Error::Invalid("the cells have no extent".into()));
     }
-    let ctxs: Vec<Ctx> = breps.iter().zip(&trees).map(|(brep, tree)| Ctx::with_tolerance(brep, tree, field, opts, tol)).collect::<Result<_>>()?;
+    let ctxs: Vec<Ctx> = breps
+        .iter()
+        .zip(&trees)
+        .enumerate()
+        .map(|(i, (brep, tree))| Ok(Ctx::with_tolerance(brep, tree, field, opts, tol)?.for_cell(i)))
+        .collect::<Result<_>>()?;
     let names: Vec<&str> = cells.iter().map(|c| c.name).collect();
     let mut reasons: Vec<String> = Vec::new();
     for &method in methods {
