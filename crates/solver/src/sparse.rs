@@ -79,6 +79,18 @@ impl<T: Scalar> Csr<T> {
             .collect()
     }
 
+    /// The matrix with every diagonal entry raised by its own `share`, and one of zero set to `empty`.
+    pub fn raise_diagonal(mut self, share: T, empty: T) -> Csr<T> {
+        for r in 0..self.n {
+            let Some((from, to)) = self.ptr.get(r).copied().zip(self.ptr.get(r + 1).copied()) else { break };
+            let at = self.idx.get(from..to).and_then(|cols| cols.binary_search(&r).ok());
+            if let Some(v) = at.and_then(|i| self.val.get_mut(from + i)) {
+                *v = if v.modulus() == 0.0 { empty } else { *v + share * *v };
+            }
+        }
+        self
+    }
+
     /// Make the matrix exactly symmetric by copying the lower triangle (what the factorization
     /// reads) onto the upper one; the pattern must be structurally symmetric.
     pub fn mirror_lower(&mut self) {

@@ -14,7 +14,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const PSD: CommandSpec = CommandSpec {
     id: "solve.psd",
     label: "Random Vibration (PSD)",
-    params: r#"{"step": "Modes", "direction": [1, 0, 0], "damping": 0.02, "psd": [[1.0, 1.0], [100.0, 1.0]], "interpolation": "log_log", "max_modes": 10, "nodes": [2], "max_result_values": 50000000} — computes 1σ and 3σ RMS relative displacement and von Mises stress of a solved frequency step under a one-sided base-acceleration PSD by modal superposition with cross-modal correlation (Miles 1954; Crandall & Mark 1963; Segalman et al. 2000). `direction` is the base-excitation vector (normalized); `damping` is the uniform critical damping ratio ζ ∈ (0, 1) (or `modal_damping` array per mode); `psd` is ascending `[frequency, spectral_density]` pairs in the session's display units or with explicit units (e.g. `"0.04 G²/Hz"`); `interpolation` is `"log_log"` (default) or `"linear"`; optional `nodes` returns per-node 1σ/3σ displacements and stresses (a shell node reports the surface, top or bottom, with the larger RMS von Mises stress; with beam elements in the model, every stress of the reply is null, at the other elements' nodes too, and a warning says why); `max_result_values` caps the modal stresses held (modes × surfaces × nodes × 6). A query: not journalled"#,
+    params: r#"{"step": "Modes", "direction": [1, 0, 0], "damping": 0.02, "psd": [[1.0, 1.0], [100.0, 1.0]], "interpolation": "log_log", "max_modes": 10, "nodes": [2], "max_result_values": 50000000} — computes 1σ and 3σ RMS relative displacement and von Mises stress of a solved frequency step under a one-sided base-acceleration PSD by modal superposition with cross-modal correlation (Miles 1954; Crandall & Mark 1963; Segalman et al. 2000). `direction` is the base-excitation vector (normalized); `damping` is the uniform critical damping ratio ζ ∈ (0, 1) (or `modal_damping` array per mode); `psd` is ascending `[frequency, spectral_density]` pairs in the session's display units or with explicit units (e.g. `"0.04 G²/Hz"`), zero outside its frequencies (a warning says when it starts above a mode that counts, or is too weak to be felt, as without its unit); `input_rms_acceleration` and, in g, `input_rms_g` are its RMS; `interpolation` is `"log_log"` (default) or `"linear"`; optional `nodes` returns per-node 1σ/3σ displacements and stresses (a shell node reports the surface, top or bottom, with the larger RMS von Mises stress; with beam elements in the model, every stress of the reply is null, at the other elements' nodes too, and a warning says why); `max_result_values` caps the modal stresses held (modes × surfaces × nodes × 6). A query: not journalled"#,
     form: Some(super::forms::SOLVE_PSD),
     kind: CommandKind::Session,
     requires: &[Requirement::Result],
@@ -88,6 +88,7 @@ fn run_psd(s: &mut Session, p: &Value) -> Result<Value> {
         "direction": out.direction,
         "modes_used": out.modes_used,
         "input_rms_acceleration": out.input_rms_acceleration,
+        "input_rms_g": out.input_rms_acceleration / fieldcraft_model::units::STANDARD_GRAVITY,
         "max_displacement_1sigma": largest_node(&out.nodes, &out.displacement_mag_1sigma),
         "max_displacement_3sigma": largest_node(&out.nodes, &out.displacement_mag_3sigma),
         "max_von_mises_1sigma": largest_node(&out.nodes, &out.von_mises_1sigma),
@@ -159,6 +160,8 @@ mod tests {
 
         // Same PSD passed in G²/Hz via the unit system must match identically.
         let g0 = fieldcraft_model::units::STANDARD_GRAVITY;
+        assert!((r["input_rms_g"].as_f64().unwrap() * g0 / r["input_rms_acceleration"].as_f64().unwrap() - 1.0).abs() < 1e-14);
+        assert_eq!(r["warnings"], json!([]));
         let g_str = format!("{} G²/Hz", s0 / (g0 * g0));
         let rg = s
             .execute(
@@ -174,6 +177,27 @@ mod tests {
             .unwrap();
         let xg = rg["max_displacement_1sigma"]["value"].as_f64().unwrap();
         assert!((xg - x1).abs() < 1e-12 * x1, "G²/Hz {xg} vs SI {x1}");
+    }
+
+    /// In millimetres a table typed without its unit, and one that starts above the only mode
+    /// (10.07 Hz), give far too little and say so.
+    #[test]
+    fn a_table_read_far_too_small_is_said() {
+        let mut s = sdof_session();
+        s.execute("model.units", &json!({"system": "mm-t-s-N-MPa"})).unwrap();
+        let mut solve = |table: Value| {
+            let r = s.execute("solve.psd", &json!({"step": "Modes", "direction": [1, 0, 0], "damping": 0.02, "psd": table})).unwrap();
+            (r["max_displacement_1sigma"]["value"].as_f64().unwrap(), r["warnings"].clone())
+        };
+        let (right, none) = solve(json!([[5, "0.04 G²/Hz"], [500, "0.04 G²/Hz"]]));
+        assert_eq!(none, json!([]));
+        let (bare, said) = solve(json!([[5, 0.04], [500, 0.04]]));
+        assert!(bare < 2e-4 * right && said.as_array().unwrap().len() == 1 && said.to_string().contains("give them that unit"), "{said}");
+        let (high, said) = solve(json!([[20, "0.04 G²/Hz"], [500, "0.04 G²/Hz"]]));
+        assert!(
+            high < 0.1 * right && said.as_array().unwrap().len() == 1 && said.to_string().contains("starts at 20.000 Hz"),
+            "{high} {right} {said}"
+        );
     }
 
     /// A massless Euler–Bernoulli cantilever with a mass `m` at its tip is one degree of freedom
