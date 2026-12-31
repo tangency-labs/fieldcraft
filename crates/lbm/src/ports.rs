@@ -45,9 +45,20 @@ pub struct Stream {
     pub sensible_heat: Option<f64>,
 }
 
+/// An opening of a solved domain ([`fieldcraft_model::FluidOpening`]): its box face and the cells of the face's layer it covers.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct OpeningCells {
+    pub name: String,
+    pub face: BoxFace,
+    /// Half-open per axis; along the face's normal, the box's.
+    pub cells: [[usize; 2]; 3],
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Port {
     pub face: BoxFace,
+    /// The opening's name, for a port on part of the face.
+    pub opening: Option<String>,
     /// Fluid area only, excluding obstacle cells, square metres.
     pub area: f64,
     /// Area means over the fluid cells of the saved boundary layer, stagnant ones included;
@@ -55,6 +66,13 @@ pub struct Port {
     pub mean: Option<FaceMean>,
     pub inflow: Stream,
     pub outflow: Stream,
+}
+
+impl Port {
+    /// The opening's name, or the box face's.
+    pub fn name(&self) -> &str {
+        self.opening.as_deref().unwrap_or(self.face.name())
+    }
 }
 
 /// Area-weighted means over an open face's fluid cells: `Σ value Δx² / Σ Δx²`.
@@ -113,7 +131,7 @@ pub fn inlet_temperature(ports: &[Port]) -> Option<f64> {
 }
 
 impl FluidResult {
-    /// Integrate the open faces of one saved frame. Uses fixed face/cell order on every backend
+    /// Integrate the open faces of one saved frame, then its openings. Uses fixed face/cell order on every backend
     /// and can be recomputed after reopening without rerunning the flow. Results without
     /// material properties still give volume transport and mixed temperatures.
     pub fn ports(&self, frame: usize) -> Result<Vec<Port>> {
@@ -139,13 +157,22 @@ impl FluidResult {
         {
             return Err(Error::Invalid("invalid saved port properties or cell spacing".into()));
         }
+        // Each opening is integrated in turn, so their number is bounded.
+        if self.openings.len() > fieldcraft_model::fluids::MAX_OPENINGS {
+            return Err(Error::Invalid("too many saved openings".into()));
+        }
         let cell_area = self.grid.spacing.powi(2);
         let mut faces = Vec::new();
-        for (face, open) in BoxFace::ALL.into_iter().zip(self.open_faces) {
-            if !open {
-                continue;
+        let whole = self.grid.cells.map(|n| [0, n]);
+        let open = BoxFace::ALL.into_iter().zip(self.open_faces).filter(|(_, open)| *open).map(|(face, _)| (face, None, whole));
+        for (face, opening, cells) in open.chain(self.openings.iter().map(|o| (o.face, Some(o.name.clone()), o.cells))) {
+            if cells.iter().zip(self.grid.cells).any(|([lo, hi], n)| lo >= hi || *hi > n) {
+                return Err(Error::Invalid(format!("an opening outside the grid on {}", face.name())));
             }
             let axis = face.axis();
+            if cells.get(axis) != self.grid.cells.get(axis).map(|&n| [0, n]).as_ref() {
+                return Err(Error::Invalid(format!("an opening that does not span the box along the normal of {}", face.name())));
+            }
             let layer = if face.is_max() { self.grid.cells[axis] - 1 } else { 0 };
             let sign = if face.is_max() { 1.0 } else { -1.0 };
             let (mut incoming, mut outgoing) = (Integral::default(), Integral::default());
@@ -154,8 +181,8 @@ impl FluidResult {
             // Visit only the face, not the volume: this is also used by the results panel.
             let a = (axis + 1) % 3;
             let b = (axis + 2) % 3;
-            for j in 0..self.grid.cells[b] {
-                for i in 0..self.grid.cells[a] {
+            for j in cells[b][0]..cells[b][1] {
+                for i in cells[a][0]..cells[a][1] {
                     let mut ijk = [0; 3];
                     ijk[axis] = layer;
                     ijk[a] = i;
@@ -200,13 +227,13 @@ impl FluidResult {
             if mean.is_some_and(|m| m.temperature.into_iter().chain(m.velocity).chain([m.pressure]).any(|v| !v.is_finite())) {
                 return Err(Error::Invalid(format!("port average overflow on {}", face.name())));
             }
-            faces.push((face, area, mean, incoming, outgoing));
+            faces.push((face, opening, area, mean, incoming, outgoing));
         }
         // The mixed inflow temperature over every open face, above the reference.
-        let (w_in, t_in) = faces.iter().fold((0.0, 0.0), |(w, t), (_, _, _, i, _)| (w + i.weight, t + i.temperature));
+        let (w_in, t_in) = faces.iter().fold((0.0, 0.0), |(w, t), (_, _, _, _, i, _)| (w + i.weight, t + i.temperature));
         let inlet = (thermal && w_in > 0.0).then(|| t_in / w_in);
         let mut ports = Vec::with_capacity(faces.len());
-        for (face, area, mean, incoming, outgoing) in faces {
+        for (face, opening, area, mean, incoming, outgoing) in faces {
             let inflow = incoming.stream(self.port_properties, self.temperature_reference, thermal, inlet, compressible);
             let outflow = outgoing.stream(self.port_properties, self.temperature_reference, thermal, inlet, compressible);
             if ![area, inflow.volume_flow, outflow.volume_flow].iter().all(|v| v.is_finite())
@@ -216,7 +243,7 @@ impl FluidResult {
             {
                 return Err(Error::Invalid(format!("port integration overflow on {}", face.name())));
             }
-            ports.push(Port { face, area, mean, inflow, outflow });
+            ports.push(Port { face, opening, area, mean, inflow, outflow });
         }
         Ok(ports)
     }

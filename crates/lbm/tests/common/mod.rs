@@ -54,6 +54,7 @@ pub fn domain(min: [f64; 3], max: [f64; 3], spacing: f64) -> FluidDomain {
         fans: vec![],
         actuator_disks: vec![],
         baffles: vec![],
+        openings: vec![],
         free_surface: None,
         layers: Vec::new(),
         refinement: Vec::new(),

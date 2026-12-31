@@ -1,0 +1,46 @@
+{
+ "title": "A balanced counterflow heat exchanger: two equal laminar streams entering at 0.5 and −0.5 °C either side of a conducting thin wall, each through openings of its own",
+ "kind": "theory",
+ "source": "Effectiveness of the balanced counterflow exchanger, ε = N/(1 + N), N = U A/C (F. P. Incropera, D. P. DeWitt, T. L. Bergman, A. S. Lavine, Fundamentals of Heat and Mass Transfer, 7th ed., §11.4, C_r = 1); laminar flow between plates with a uniform flux through one, Nu = 140/26 on the hydraulic diameter 2H (R. K. Shah, A. L. London, Laminar Flow Forced Convection in Ducts, 1978, ch. 6)",
+ "quantities": [
+  {
+   "id": "t_hot_out",
+   "quantity": "mixed temperature of the hot stream leaving, T_hot − ΔT N/(1 + N)",
+   "measure": {
+    "from": "solve",
+    "pointer": "/ports/faces/1/outflow/temperature"
+   },
+   "value": 0.343049,
+   "tolerance": {
+    "absolute": 0.00518
+   },
+   "reason": "3.3 % of the change, the sum of what the two-stream solution leaves out: conduction along the streams, k/(ρ c u L) = 0.8 %; the thinner films near the inlets, at most 0.8 % (the films are 7 % of the resistance and at most 13 % thinner on average); the fluid's thinning with the pressure, 0.4 %; and the column of cells at each end, which the inlets and outlets set, so that the sheet acts over L − 2Δx, 2Δx/(L (1 + N)) = 1.3 %"
+  },
+  {
+   "id": "t_cold_out",
+   "quantity": "mixed temperature of the cold stream leaving, T_cold + ΔT N/(1 + N)",
+   "measure": {
+    "from": "solve",
+    "pointer": "/ports/faces/3/outflow/temperature"
+   },
+   "value": -0.343049,
+   "tolerance": {
+    "absolute": 0.00518
+   },
+   "reason": "3.3 % of the change, the sum of what the two-stream solution leaves out: conduction along the streams, k/(ρ c u L) = 0.8 %; the thinner films near the inlets, at most 0.8 % (the films are 7 % of the resistance and at most 13 % thinner on average); the fluid's thinning with the pressure, 0.4 %; and the column of cells at each end, which the inlets and outlets set, so that the sheet acts over L − 2Δx, 2Δx/(L (1 + N)) = 1.3 %"
+  },
+  {
+   "id": "q",
+   "quantity": "mean heat flux through the sheet, U ΔT/(1 + N)",
+   "measure": {
+    "from": "solve",
+    "pointer": "/baffles/0/heat_flux/0"
+   },
+   "value": 0.00980942,
+   "tolerance": {
+    "relative": 0.033
+   },
+   "reason": "3.3 % of the change, the sum of what the two-stream solution leaves out: conduction along the streams, k/(ρ c u L) = 0.8 %; the thinner films near the inlets, at most 0.8 % (the films are 7 % of the resistance and at most 13 % thinner on average); the fluid's thinning with the pressure, 0.4 %; and the column of cells at each end, which the inlets and outlets set, so that the sheet acts over L − 2Δx, 2Δx/(L (1 + N)) = 1.3 %"
+  }
+ ]
+}

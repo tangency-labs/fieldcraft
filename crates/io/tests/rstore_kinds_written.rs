@@ -80,6 +80,7 @@ fn lattice_result(step: u64, baffles: Vec<BaffleResult>) -> FluidResult {
         grid: grid(),
         solid: vec![false; CELLS],
         open_faces: [false; 6],
+        openings: Vec::new(),
         frames: vec![frame(step)],
         history_times: Vec::new(),
         forces: Vec::new(),
