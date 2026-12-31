@@ -413,6 +413,8 @@ pub struct Session {
     /// The definition each solved step was solved from ([`fieldcraft_io::results::definition_hash`]): an edit
     /// that leaves it the same keeps the step's result current. Files keep it with the result.
     result_inputs: BTreeMap<String, [u8; 32]>,
+    /// The step each fluid result was solved with, across a shared wall (`solve.fluid.coupled`); not in files.
+    solved_with: BTreeMap<String, String>,
     /// Counts the results stored (a solve, or a file opened): a result solved since the last save
     /// is unsaved too, since files keep results.
     results_stored: u64,
@@ -970,6 +972,33 @@ impl Session {
             self.results_stored = self.results_stored.wrapping_add(1);
         }
         cmd::views::show_pending(self, &step);
+    }
+
+    /// Keep the results of two flows solved together. The result of a step solved with one of them before goes stale: the
+    /// flow it exchanged heat with is no longer the one kept.
+    pub(crate) fn store_pair(&mut self, results: [StepResult; 2]) {
+        let pair = [0, 1].map(|i: usize| results[i].step().to_string());
+        let mut stale = Vec::new();
+        for st in self.model.steps().iter().filter(|st| !pair.contains(&st.name) && self.results.contains_key(&st.name)) {
+            let partners = self.model.shared_wall_steps(st);
+            // From a file, or renamed since: any step it could have been solved with.
+            let known = self.solved_with.get(&st.name).filter(|w| partners.iter().any(|p| p.name == **w));
+            if partners.iter().any(|p| pair.contains(&p.name) && known.is_none_or(|w| *w == p.name)) {
+                stale.push(st.name.clone());
+            }
+        }
+        for name in stale {
+            if let Some((revision, _)) = self.results.get_mut(&name) {
+                *revision = next_revision();
+            }
+            self.result_inputs.remove(&name);
+        }
+        let [a, b] = &pair;
+        self.solved_with.insert(a.clone(), b.clone());
+        self.solved_with.insert(b.clone(), a.clone());
+        for r in results {
+            self.store_result(r);
+        }
     }
 
     fn invalidate_continued_after(&mut self, root: &str) {

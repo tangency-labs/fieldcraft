@@ -2,7 +2,12 @@
 
 This is the proposed minimum for [#700](https://github.com/tangency-labs/Fieldcraft/issues/700),
 under [release acceptance #697](https://github.com/tangency-labs/Fieldcraft/issues/697).
-It specifies work still to implement. The existing `cooling-aio` is an air-side study with a held
+The first part is in: `model.fluid_domain.shared_wall` joins two domains and `solve.fluid.coupled`
+steps both fluids together with a conservative exchange, a plate owned by one of them if it is
+resolved ([Heat transfer](../manual/fluid/heat-transfer.md)). Still to implement: the benchmark
+case below at its three spacings, stop rules on the outlet temperatures and the energy budget,
+one stored result for the pair, and choosing the circuit shown.
+It specifies the whole. The existing `cooling-aio` is an air-side study with a held
 radiator temperature. Two domain definitions and two independent solves do not exchange heat.
 
 ## First coupled case

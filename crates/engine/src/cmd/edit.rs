@@ -256,6 +256,7 @@ fn prepare_replay_session(s: &Session, undo_budget: Option<usize>) -> Session {
         saved_revision: s.saved_revision,
         results: s.results.clone(),
         result_inputs: s.result_inputs.clone(),
+        solved_with: s.solved_with.clone(),
         results_stored: s.results_stored,
         saved_results: s.saved_results,
         kept_results: s.kept_results,
