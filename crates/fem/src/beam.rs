@@ -100,6 +100,51 @@ pub struct BeamForces {
     pub ends: [[f64; 6]; 2],
 }
 
+impl BeamForces {
+    /// The section forces at the fraction `t` (0 at node 1, 1 at node 2) of a straight element
+    /// of length `length` that carries nothing between its nodes but a uniform load. The load per
+    /// length is the difference of the end forces, so it need not be known: with
+    /// F′ + q = 0 and M′ + e₁ × F = 0 along the axis (S. P. Timoshenko, *Strength of Materials,
+    /// Part I*, 3rd ed., Van Nostrand 1955, ch. III), M_y′ = V_z and M_z′ = −V_y, the forces are
+    /// linear and the bending moments are the line between their end values plus
+    /// ±½ q L² t (1 − t).
+    pub fn along(&self, length: f64, t: f64) -> [f64; 6] {
+        let [a, b] = &self.ends;
+        let mut out = [0.0; 6];
+        for ((v, a), b) in out.iter_mut().zip(a).zip(b) {
+            *v = a * (1.0 - t) + b * t;
+        }
+        let bulge = 0.5 * length * t * (1.0 - t);
+        out[4] += (a[2] - b[2]) * bulge;
+        out[5] -= (a[1] - b[1]) * bulge;
+        out
+    }
+
+    /// Where a bending moment peaks between the nodes of that element: the fractions at which
+    /// V_z (for M_y) and V_y (for M_z) pass through zero. A shear that is round-off beside its own
+    /// plane's shear and moment, or in the last digits of the axial force, passes through none.
+    pub fn moment_peaks(&self, length: f64) -> [Option<f64>; 2] {
+        let largest = |c: usize| self.ends.iter().filter_map(|e| e.get(c)).fold(0.0f64, |m, v| m.max(v.abs()));
+        // Each shear with the moment it bends.
+        [(2, 4), (1, 5)].map(|(c, moment)| {
+            // Half the digits: what is left of a shear that cancels in its own plane; and what a large axial
+            // force leaves of itself on turned axes.
+            let noise = f64::EPSILON.sqrt() * largest(c).max(largest(moment) / length) + 1e3 * f64::EPSILON * largest(0); // unit-factors: a multiple of round-off
+            let [a, b] = self.ends.map(|e| e.get(c).copied().unwrap_or(0.0));
+            (a * b < 0.0 && a.abs() > noise && b.abs() > noise).then(|| a / (a - b))
+        })
+    }
+
+    /// The same forces read from node 2 to node 1: the axes with x and z turned about, and with
+    /// them the signs of V_y and M_y.
+    pub fn reversed(&self) -> BeamForces {
+        let [a, b] = self.ends;
+        let turn = |[n, vy, vz, t, my, mz]: [f64; 6]| [n, -vy, vz, t, -my, mz];
+        let axes = |[x, y, z]: Axes| [x.map(|v| -v), y, z.map(|v| -v)];
+        BeamForces { axes: [axes(self.axes[1]), axes(self.axes[0])], ends: [turn(b), turn(a)] }
+    }
+}
+
 /// The section stiffnesses: E A, G A_sy, G A_sz (axial strain, shear strains along y and z),
 /// then G J, E I_y, E I_z (twist, curvatures about y and z).
 pub(crate) fn section_stiffness(section: &BeamSection) -> ([f64; 3], [f64; 3]) {
@@ -640,6 +685,20 @@ mod tests {
                     .collect()
             })
             .collect()
+    }
+
+    /// A small moment peaks between the nodes also beside a large axial force; a shear that is only what is left of
+    /// one gives no peak.
+    #[test]
+    fn a_large_axial_force_hides_no_moment_peak() {
+        let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        for n in [0.0, 1e9] {
+            let forces = BeamForces { axes: [axes; 2], ends: [[n, 0.0, -1.0, 0.0, 0.0, 0.0], [n, 0.0, 1.0, 0.0, 0.0, 0.0]] };
+            assert_eq!(forces.moment_peaks(10.0), [Some(0.5), None], "{n}");
+            assert_eq!(forces.along(10.0, 0.5)[4], -2.5);
+        }
+        let left = BeamForces { axes: [axes; 2], ends: [[1e9, 1e-9, -1e-9, 0.0, 50.0, 0.0], [1e9, -1e-9, 1e-9, 0.0, 50.0, 0.0]] };
+        assert_eq!(left.moment_peaks(10.0), [None, None]);
     }
 
     #[test]

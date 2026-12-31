@@ -1,0 +1,610 @@
+//! `results.beam.diagram`: the section forces of beams along the members they make.
+//!
+//! **Members.** The chosen beam elements are joined into members wherever exactly two of them meet
+//! at a node; a member ends where one, or three or more, do. A member runs in the direction
+//! (node 1 to node 2) of its lowest-labelled element, and elements numbered the other way are
+//! read from their other end, so a diagram does not change sign with the mesh.
+//!
+//! **Signs.** As the beam elements' ([`fieldcraft_fem::beam`]): the forces and moments that act on
+//! the cut whose outward normal points along the member, in the section's axes: N positive in
+//! tension; V_y, V_z along y and z; T, M_y, M_z about x, y and z by the right-hand rule. So
+//! σ = N/A + M_y z/I_y − M_z y/I_z, M_y′ = V_z and M_z′ = −V_y.
+//!
+//! **Between the nodes** of a two-node beam the diagrams follow from equilibrium under its uniform
+//! load ([`fieldcraft_fem::beam::BeamForces::along`]): exact, not interpolated. Three-node beams
+//! give their end values.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use fieldcraft_fem::beam::BeamForces;
+use fieldcraft_model::Model;
+use fieldcraft_solver::BeamResult;
+use serde_json::{Value, json};
+
+use super::results::{Cell, Table, Want, step_for};
+use crate::results::Kind;
+use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
+
+/// Most points a reply holds, over all members.
+const MAX_POINTS: usize = 200_000;
+/// Stations per element: at least its ends.
+const STATIONS: std::ops::RangeInclusive<usize> = 2..=101;
+const DEFAULT_STATIONS: usize = 5;
+/// Most element labels `elements` lists.
+const MAX_ELEMENTS: usize = 10_000;
+/// The six section forces, in the order of [`BeamForces::ends`].
+const NAMES: [&str; 6] = ["N", "V_y", "V_z", "T", "M_y", "M_z"];
+
+pub const DIAGRAM: CommandSpec = CommandSpec {
+    id: "results.beam.diagram",
+    label: "Beam Forces",
+    params: r#"{"step": "Load", "elements": [1, 2, 3] | "set": "girder" (default every beam), "stations": 5, "path": "girder.csv"} — axial force N, shears V_y and V_z, torque T and bending moments M_y and M_z along the members the beam elements make (static steps). Elements join into a member where exactly two of the chosen ones meet at a node; it runs in the direction of its lowest-labelled element. Signs: the forces on the cut whose outward normal points along the member, in the section's axes `axes` (x along it, y the profile's width direction, z its height direction): N positive in tension, σ = N/A + M_y z/I_y − M_z y/I_z, and on a straight member with one direction of its axes dM_y/dx = V_z, dM_z/dx = −V_y. Each member lists its `elements`, the labels of its two end nodes, `length`, and per point `s` (the distance along it), `element` and the six forces: at `stations` points per element (2 to 101, both ends included, so a point load's jump shows as two values at one `s`), and where a bending moment peaks between them. `extremes` gives each force's `min` and `max` with `s` and `element`. Between nodes the values follow from equilibrium under the element's uniform load, exactly; three-node beams give their ends only. `axes_turn` says that the axes change along the member (a bend or a turned section): the forces are in each element's own at that point, and `axes` are those at the start. `path` also writes a CSV file, a row per point: member,element,s,x,y,z,N,V_y,V_z,T,M_y,M_z"#,
+    form: Some(super::forms::RESULTS_BEAM_DIAGRAM),
+    kind: CommandKind::Session,
+    requires: &[crate::requirement::Requirement::Result],
+    run: diagram,
+};
+
+/// One element of a member, read in the member's direction.
+struct Part<'a> {
+    beam: &'a BeamResult,
+    /// Its end nodes, first the one the member meets first.
+    ends: [u32; 2],
+    reversed: bool,
+}
+
+/// A point of a member's diagram.
+struct Point {
+    element: u32,
+    s: f64,
+    xyz: [f64; 3],
+    forces: [f64; 6],
+}
+
+/// The end nodes of a beam element of the model.
+fn end_nodes(model: &Model, label: u32) -> Result<[u32; 2]> {
+    // Every line element lists its two ends first.
+    match model.element(label).map(|e| e.nodes.as_slice()) {
+        Some(&[a, b, ..]) => Ok([a, b]),
+        _ => Err(EngineError::Params(format!("beam element {label} is no longer in the model: solve the step again"))),
+    }
+}
+
+/// `beams` (sorted by label) joined into members.
+fn members<'a>(model: &Model, beams: &[&'a BeamResult]) -> Result<Vec<Vec<Part<'a>>>> {
+    let ends = beams.iter().map(|b| end_nodes(model, b.label)).collect::<Result<Vec<_>>>()?;
+    let mut at: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+    for (i, pair) in ends.iter().enumerate() {
+        for n in pair {
+            at.entry(*n).or_default().push(i);
+        }
+    }
+    let mut left: BTreeSet<usize> = (0..beams.len()).collect();
+    // The chain from element `i`'s end `node` on, taking its elements from `left`.
+    let walk = |mut node: u32, left: &mut BTreeSet<usize>| {
+        let mut chain = Vec::new();
+        while let Some([a, b]) = at.get(&node).and_then(|v| <[usize; 2]>::try_from(v.as_slice()).ok()) {
+            let Some(next) = [a, b].into_iter().find(|i| left.remove(i)) else { break };
+            let Some(&[first, second]) = ends.get(next) else { break };
+            let far = if first == node { second } else { first };
+            chain.push((next, [node, far]));
+            node = far;
+        }
+        chain
+    };
+    let mut out = Vec::new();
+    while let Some(first) = left.pop_first() {
+        let Some(&[a, b]) = ends.get(first) else { continue };
+        let ahead = walk(b, &mut left);
+        // Walked away from the member's start: turned round.
+        let mut chain: Vec<(usize, [u32; 2])> = walk(a, &mut left).into_iter().rev().map(|(i, [near, far])| (i, [far, near])).collect();
+        chain.push((first, [a, b]));
+        chain.extend(ahead);
+        let part = |(i, pair): (usize, [u32; 2])| {
+            let (beam, own) = (*beams.get(i)?, *ends.get(i)?);
+            Some(Part { beam, ends: pair, reversed: own != pair })
+        };
+        out.push(chain.into_iter().filter_map(part).collect());
+    }
+    Ok(out)
+}
+
+/// The length of a line element's axis: the chord of two nodes, the arc through a third.
+fn length(xyz: &[[f64; 3]]) -> f64 {
+    let norm = |v: [f64; 3]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    match *xyz {
+        [a, b] => norm([0, 1, 2].map(|k| b[k] - a[k])),
+        // x′(ξ) of the quadratic axis with the three points of the element's own rule.
+        [a, b, c] => fieldcraft_fem::quadrature::gauss_legendre(3)
+            .iter()
+            .map(|&(xi, w)| w * norm([0, 1, 2].map(|k| a[k] * (xi - 0.5) + b[k] * (xi + 0.5) - 2.0 * xi * c[k])))
+            .sum(),
+        _ => f64::NAN,
+    }
+}
+
+/// The points of one member: `stations` per two-node element and its moments' peaks.
+fn points(model: &Model, member: &[Part<'_>], stations: usize) -> Result<(Vec<Point>, f64)> {
+    let mut out = Vec::new();
+    let mut start = 0.0;
+    for part in member {
+        let label = part.beam.label;
+        let gone = || EngineError::Params(format!("beam element {label} has lost its nodes: solve the step again"));
+        let nodes = &model.element(label).ok_or_else(gone)?.nodes;
+        let xyz = nodes.iter().map(|n| model.node(*n).map(|n| n.xyz)).collect::<Option<Vec<_>>>().ok_or_else(gone)?;
+        let long = length(&xyz);
+        if !(long.is_finite() && long > 0.0) {
+            return Err(EngineError::Params(format!("beam element {label} has no length")));
+        }
+        let at = |n: u32| model.node(n).map(|n| n.xyz).ok_or_else(gone);
+        let [from, to] = [at(part.ends[0])?, at(part.ends[1])?];
+        let forces: BeamForces = if part.reversed { part.beam.forces.reversed() } else { part.beam.forces };
+        let mut ts: Vec<f64> = if nodes.len() == 2 {
+            (0..stations).map(|k| k as f64 / (stations - 1) as f64).chain(forces.moment_peaks(long).into_iter().flatten()).collect()
+        } else {
+            vec![0.0, 1.0]
+        };
+        ts.sort_by(f64::total_cmp);
+        ts.dedup();
+        for t in ts {
+            let xyz = [0, 1, 2].map(|k| from[k] * (1.0 - t) + to[k] * t);
+            out.push(Point { element: label, s: start + t * long, xyz, forces: forces.along(long, t) });
+        }
+        start += long;
+    }
+    Ok((out, start))
+}
+
+/// The smallest and largest value of force `c` over `points`, the first of equal ones.
+fn extremes(points: &[Point], c: usize) -> Value {
+    let pick = |better: fn(f64, f64) -> bool| {
+        let mut best: Option<(&Point, f64)> = None;
+        for p in points {
+            let v = p.forces.get(c).copied().unwrap_or(f64::NAN);
+            if v.is_finite() && best.is_none_or(|(_, b)| better(v, b)) {
+                best = Some((p, v));
+            }
+        }
+        best.map(|(p, v)| json!({"value": v, "s": p.s, "element": p.element}))
+    };
+    json!({"min": pick(|a, b| a < b), "max": pick(|a, b| a > b)})
+}
+
+/// Whether the section's axes change along the member, by more than round-off.
+fn axes_turn(member: &[Part<'_>]) -> bool {
+    let axes = |p: &Part<'_>| if p.reversed { p.beam.forces.reversed().axes } else { p.beam.forces.axes };
+    let Some(first) = member.first().map(|p| axes(p)[0]) else { return false };
+    let differs = |a: &[[f64; 3]; 3]| a.as_flattened().iter().zip(first.as_flattened()).any(|(a, b)| (a - b).abs() > f64::EPSILON.sqrt());
+    member.iter().flat_map(axes).any(|a| differs(&a))
+}
+
+fn diagram(s: &mut Session, p: &Value) -> Result<Value> {
+    let step = step_for(s, p, Want::Static("results.beam.diagram"))?;
+    let (result, current) = s.latest_result(&step).ok_or_else(|| EngineError::Params(format!("step `{step}` has no result")))?;
+    let Kind::Static(r) = result.kind() else {
+        return Err(EngineError::Params(format!("step `{step}` is not a static step: beam forces along a member are read from static steps")));
+    };
+    if !current {
+        return Err(EngineError::Params(format!("the result of step `{step}` is stale (the model changed since it was solved); solve it again")));
+    }
+    let stations = super::opt::<usize>(p, "stations")?.unwrap_or(DEFAULT_STATIONS);
+    if !STATIONS.contains(&stations) {
+        return Err(EngineError::invalid("stations", format!("must be from {} to {}", STATIONS.start(), STATIONS.end())));
+    }
+    let listed = p.get("elements").is_some_and(|v| !v.is_null());
+    let set = super::opt::<String>(p, "set")?;
+    let beams: Vec<&BeamResult> = match (listed, &set) {
+        (true, Some(_)) => return Err(EngineError::invalid("set", "give `elements` or `set`, not both")),
+        (true, None) => {
+            let wanted: BTreeSet<u32> = super::labels(p, "elements", MAX_ELEMENTS)?.into_iter().collect();
+            let found: Vec<_> = r.beams.iter().filter(|b| wanted.contains(&b.label)).collect();
+            if let Some(other) = wanted.iter().find(|l| !found.iter().any(|b| b.label == **l)) {
+                return Err(EngineError::invalid("elements", format!("element {other} is not a beam solved in step `{step}`")));
+            }
+            found
+        }
+        (false, Some(name)) => {
+            let within: BTreeSet<u32> = s.model.resolve_set(name)?.elements.into_iter().collect();
+            r.beams.iter().filter(|b| within.contains(&b.label)).collect()
+        }
+        (false, None) => r.beams.iter().collect(),
+    };
+    if beams.is_empty() {
+        let of = set.map_or_else(|| format!("step `{step}`"), |n| format!("set `{n}`"));
+        return Err(EngineError::Params(format!(
+            "{of} has no beam elements with section forces (trusses have a stress, solids and shells none of these)"
+        )));
+    }
+    // Two more per element for the peaks.
+    if beams.len().saturating_mul(stations + 2) > MAX_POINTS {
+        return Err(EngineError::invalid(
+            "stations",
+            format!("{} beams with {stations} stations each are more than {MAX_POINTS} points: choose fewer stations or a set", beams.len()),
+        ));
+    }
+    let path = p.get("path").filter(|v| !v.is_null()).map(|_| super::file_param(s, p, "path", fieldcraft_io::roots::Access::Write)).transpose()?;
+    let mut rows = Vec::new();
+    let mut list = Vec::new();
+    for (m, member) in members(&s.model, &beams)?.iter().enumerate() {
+        fieldcraft_model::progress::check()?;
+        let (points, long) = points(&s.model, member, stations)?;
+        let axes = member.first().map(|p| if p.reversed { p.beam.forces.reversed().axes[0] } else { p.beam.forces.axes[0] });
+        let mut row = json!({
+            "elements": member.iter().map(|p| p.beam.label).collect::<Vec<_>>(),
+            "nodes": [member.first().map(|p| p.ends[0]), member.last().map(|p| p.ends[1])],
+            "length": long,
+            "axes": axes,
+            "axes_turn": axes_turn(member),
+            "s": points.iter().map(|p| p.s).collect::<Vec<_>>(),
+            "element": points.iter().map(|p| p.element).collect::<Vec<_>>(),
+        });
+        let mut ends = serde_json::Map::new();
+        for (c, name) in NAMES.iter().enumerate() {
+            row[*name] = points.iter().map(|p| json!(p.forces.get(c))).collect();
+            ends.insert((*name).into(), extremes(&points, c));
+        }
+        row["extremes"] = Value::Object(ends);
+        list.push(row);
+        if path.is_some() {
+            rows.extend(points.into_iter().map(|p| (m + 1, p)));
+        }
+    }
+    let mut reply = json!({"step": step, "stations": stations, "members": list});
+    if let Some(path) = path {
+        use fieldcraft_model::units::Quantity as Q;
+        let shown = |q, v| s.units().express(q, v).map(Cell::Number).map_err(|e| EngineError::Params(e.to_string()));
+        let rows = rows
+            .into_iter()
+            .map(|(m, p)| {
+                let mut row = vec![Cell::Number(m as f64), Cell::Number(f64::from(p.element)), shown(Q::Length, p.s)?];
+                for x in p.xyz {
+                    row.push(shown(Q::Length, x)?);
+                }
+                for (c, v) in p.forces.into_iter().enumerate() {
+                    row.push(shown(if c < 3 { Q::Force } else { Q::Moment }, v)?);
+                }
+                Ok(row)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let header = ["member", "element", "s", "x", "y", "z"].iter().chain(&NAMES).map(|h| (*h).to_owned()).collect();
+        let table = Table { header, rows };
+        fieldcraft_io::fs::write_output(std::path::Path::new(&path), table.csv().as_bytes())?;
+        reply["path"] = json!(path);
+        reply["rows"] = json!(table.rows.len());
+    }
+    Ok(reply)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Beams of steel in a 20 × 40 section (y along Y, z the height along Z for a beam along X),
+    /// by the Euler–Bernoulli theory the hand formulas are of, in mm, N and MPa.
+    fn frame(nodes: &[(u32, [f64; 3])], beams: &[(u32, [u32; 2])], rest: Value) -> Session {
+        let mut s = Session::default();
+        let mut script: Vec<Value> = nodes.iter().map(|(n, xyz)| json!({"command": "mesh.node.add", "params": {"label": n, "xyz": xyz}})).collect();
+        script.extend(beams.iter().map(|(e, n)| json!({"command": "mesh.element.add", "params": {"label": e, "kind": "beam2", "nodes": n}})));
+        script.extend(nodes.iter().map(|(n, _)| json!({"command": "model.set.create", "params": {"name": format!("n{n}"), "nodes": [n]}})));
+        let labels: Vec<u32> = beams.iter().map(|(e, _)| *e).collect();
+        script.extend([
+            json!({"command": "model.set.create", "params": {"name": "beams", "elements": labels}}),
+            json!({"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}}}),
+            json!({"command": "model.section.create", "params": {"name": "beam", "set": "beams", "material": "Steel", "kind": {"type": "beam", "profile": {"type": "rectangle", "width": 20, "height": 40}, "orientation": [0, 1, 0]}, "formulation": {"beam_theory": "euler_bernoulli"}}}),
+        ]);
+        script.extend(rest.as_array().unwrap().iter().cloned());
+        s.run_script(&Value::Array(script)).unwrap();
+        s.execute("solve.static", &json!({"step": "Load"})).unwrap();
+        s
+    }
+
+    fn support(node: u32, values: Value) -> Value {
+        json!({"command": "model.boundary_condition.create", "params": {"name": format!("s{node}"), "type": "displacement", "target": {"set": format!("n{node}")}, "values": values}})
+    }
+
+    fn load(name: &str, kind: &str, node: u32, vector: [f64; 3]) -> Value {
+        json!({"command": "model.load.create", "params": {"name": name, "type": kind, "target": {"set": format!("n{node}")}, "vector": vector}})
+    }
+
+    /// A force `q` per length on every beam: a body force on the 800 mm² section.
+    fn line_load(q: [f64; 3]) -> Value {
+        json!({"command": "model.load.create", "params": {"name": "q", "type": "body_force", "set": "beams", "vector": q.map(|v| v / 800.0)}})
+    }
+
+    fn step(supports: &[&str], loads: &[&str]) -> Value {
+        json!({"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": "static"}, "boundary_conditions": supports, "loads": loads}})
+    }
+
+    const FIXED: [f64; 6] = [0.0; 6];
+
+    fn numbers(v: &Value) -> Vec<f64> {
+        v.as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect()
+    }
+
+    /// Every point of `member` against the six forces `exact(s)`, within 1e-9 of `size`
+    /// (forces) and of `size` times the member's length (moments).
+    fn check(member: &Value, size: f64, exact: impl Fn(f64) -> [f64; 6]) {
+        let s = numbers(&member["s"]);
+        let long = member["length"].as_f64().unwrap();
+        for (c, name) in NAMES.iter().enumerate() {
+            let scale = if c < 3 { size } else { size * long };
+            for (s, v) in s.iter().zip(numbers(&member[*name])) {
+                let want = exact(*s)[c];
+                assert!((v - want).abs() < 1e-9 * scale, "{name} at {s}: {v}, not {want}");
+            }
+        }
+    }
+
+    fn extreme(member: &Value, name: &str, side: &str) -> (f64, f64) {
+        let e = &member["extremes"][name][side];
+        (e["s"].as_f64().unwrap(), e["value"].as_f64().unwrap())
+    }
+
+    /// A cantilever along X, clamped at 0, with a force (P_x, P_y, P_z) and a twist at its tip
+    /// L: N = P_x, V = (P_y, P_z), T, M_y = −P_z (L − s), M_z = P_y (L − s). Its elements are
+    /// numbered both ways, and a chain read from the other end changes only V_y and M_y's sign.
+    #[test]
+    fn a_cantilever_matches_statics_whichever_way_its_elements_run() {
+        let nodes = [(1, [0.0, 0.0, 0.0]), (2, [300.0, 0.0, 0.0]), (3, [500.0, 0.0, 0.0]), (4, [900.0, 0.0, 0.0])];
+        let rest = || {
+            json!([
+                support(1, json!(FIXED)),
+                load("P", "force", 4, [700.0, 50.0, -200.0]),
+                load("T", "moment", 4, [3000.0, 0.0, 0.0]),
+                step(&["s1"], &["P", "T"])
+            ])
+        };
+        let exact = |s: f64| [700.0, 50.0, -200.0, 3000.0, 200.0 * (900.0 - s), 50.0 * (900.0 - s)];
+        let mut s = frame(&nodes, &[(1, [1, 2]), (2, [3, 2]), (3, [3, 4])], rest());
+        let r = s.execute("results.beam.diagram", &json!({"step": "Load"})).unwrap();
+        assert_eq!(r["members"].as_array().unwrap().len(), 1, "{r}");
+        let m = &r["members"][0];
+        assert_eq!((&m["elements"], &m["nodes"], &m["axes_turn"]), (&json!([1, 2, 3]), &json!([1, 4]), &json!(false)), "{m}");
+        check(m, 700.0, exact);
+        // The lowest-labelled element runs the other way: so does the member, from the tip.
+        let mut s = frame(&nodes, &[(1, [2, 1]), (2, [3, 2]), (3, [3, 4])], rest());
+        let r = s.execute("results.beam.diagram", &json!({})).unwrap();
+        let m = &r["members"][0];
+        assert_eq!((&m["elements"], &m["nodes"]), (&json!([3, 2, 1]), &json!([4, 1])), "{m}");
+        check(m, 700.0, |s| {
+            let [n, vy, vz, t, my, mz] = exact(900.0 - s);
+            [n, -vy, vz, t, -my, mz]
+        });
+    }
+
+    /// The signs of a bending moment are those of σ = M_y z/I_y − M_z y/I_z, against what is
+    /// plain to see: a cantilever pushed up at its tip is compressed on top (σ < 0 at z > 0).
+    #[test]
+    fn positive_moments_pull_on_plus_z_and_on_minus_y() {
+        let mut s = frame(
+            &[(1, [0.0; 3]), (2, [400.0, 0.0, 0.0])],
+            &[(1, [1, 2])],
+            // Pushed up and towards +y at the tip: the clamp's underside and −y side are pulled.
+            json!([support(1, json!(FIXED)), load("P", "force", 2, [0.0, 10.0, 30.0]), step(&["s1"], &["P"])]),
+        );
+        let r = s.execute("results.beam.diagram", &json!({})).unwrap();
+        let m = &r["members"][0];
+        let axes = &m["axes"];
+        assert_eq!((numbers(&axes[1]), numbers(&axes[2])), (vec![0.0, 1.0, 0.0], vec![0.0, 0.0, 1.0]));
+        assert!(m["M_y"][0].as_f64().unwrap() < 0.0 && m["M_z"][0].as_f64().unwrap() > 0.0, "{m}");
+    }
+
+    /// A simply supported beam of span L under a load q per length: V_z = q L/2 − q s, up on the
+    /// cut's far side as −, M_y = −q s (L − s)/2, its largest q L²/8 at midspan, found inside a
+    /// single element and beside the stations.
+    #[test]
+    fn a_line_load_gives_a_parabola_and_its_peak() {
+        let (long, q) = (1200.0, 1.5);
+        let exact = |s: f64| [0.0, 0.0, -(q * long / 2.0 - q * s), 0.0, -q * s * (long - s) / 2.0, 0.0];
+        let ends = |far: u32| {
+            json!([
+                support(1, json!([0, 0, 0, 0, null, 0])),
+                support(far, json!([null, 0, 0, null, null, null])),
+                line_load([0.0, 0.0, -q]),
+                step(&["s1", &format!("s{far}")], &["q"])
+            ])
+        };
+        let mut one = frame(&[(1, [0.0; 3]), (2, [long, 0.0, 0.0])], &[(1, [1, 2])], ends(2));
+        let nodes = [(1, [0.0; 3]), (2, [250.0, 0.0, 0.0]), (3, [900.0, 0.0, 0.0]), (4, [long, 0.0, 0.0])];
+        let mut three = frame(&nodes, &[(1, [1, 2]), (2, [2, 3]), (3, [3, 4])], ends(4));
+        for (single, stations) in [(true, 2), (false, 2), (false, 7)] {
+            let s = if single { &mut one } else { &mut three };
+            let r = s.execute("results.beam.diagram", &json!({"stations": stations})).unwrap();
+            let m = &r["members"][0];
+            check(m, q * long, exact);
+            let (at, peak) = extreme(m, "M_y", "min");
+            assert!((at - long / 2.0).abs() < 1e-6 && (peak + q * long * long / 8.0).abs() < 1e-6 * q * long, "{at}: {peak}");
+        }
+    }
+
+    /// Clamped at both ends (indeterminate) under q per length along −y: M_z = ∓q L²/12 at the
+    /// clamps and ±q L²/24 at midspan (Timoshenko, Strength of Materials, Part I).
+    #[test]
+    fn a_clamped_beam_under_a_line_load() {
+        let (long, q) = (1000.0, 2.0);
+        let rest = json!([support(1, json!(FIXED)), support(3, json!(FIXED)), line_load([0.0, -q, 0.0]), step(&["s1", "s3"], &["q"])]);
+        let mut s = frame(&[(1, [0.0; 3]), (2, [300.0, 0.0, 0.0]), (3, [long, 0.0, 0.0])], &[(1, [1, 2]), (2, [2, 3])], rest);
+        let r = s.execute("results.beam.diagram", &json!({})).unwrap();
+        // M_z′ = −V_y, V_y′ = q.
+        check(&r["members"][0], q * long, |s| [0.0, -(q * long / 2.0 - q * s), 0.0, 0.0, 0.0, -q * long * long / 12.0 + q * s * (long - s) / 2.0]);
+        let (at, peak) = extreme(&r["members"][0], "M_z", "max");
+        assert!((at - 500.0).abs() < 1e-6 && (peak - q * long * long / 24.0).abs() < 1e-3, "{at}: {peak}");
+    }
+
+    /// A point load P at a of a simply supported span: the shear jumps by P there, with both
+    /// values in the table, and the moment is P a b/L.
+    #[test]
+    fn a_point_load_makes_the_shear_jump() {
+        let (long, a, p) = (1000.0, 350.0, 80.0);
+        let rest = json!([
+            support(1, json!([0, 0, 0, 0, null, 0])),
+            support(3, json!([null, 0, 0, null, null, null])),
+            load("P", "force", 2, [0.0, 0.0, -p]),
+            step(&["s1", "s3"], &["P"])
+        ]);
+        let mut s = frame(&[(1, [0.0; 3]), (2, [a, 0.0, 0.0]), (3, [long, 0.0, 0.0])], &[(1, [1, 2]), (2, [2, 3])], rest);
+        let r = s.execute("results.beam.diagram", &json!({"stations": 2})).unwrap();
+        let m = &r["members"][0];
+        assert_eq!((numbers(&m["s"]), &m["element"]), (vec![0.0, a, a, long], &json!([1, 1, 2, 2])));
+        let (left, right) = (p * (long - a) / long, p * a / long);
+        for (v, want) in numbers(&m["V_z"]).iter().zip([-left, -left, right, right]) {
+            assert!((v - want).abs() < 1e-9 * p, "{m}");
+        }
+        assert!((extreme(m, "M_y", "min").1 + p * a * (long - a) / long).abs() < 1e-6, "{m}");
+    }
+
+    /// An end release: a beam clamped at A runs a to a hinge that carries a second beam, b long
+    /// and held up at its far end, all under q per length. Statics alone gives the hinge's force
+    /// q b/2, no moment there, and −(q b/2 a + q a²/2) at the clamp.
+    #[test]
+    fn a_hinge_between_two_beams_carries_shear_and_no_moment() {
+        let (a, b, q) = (600.0, 800.0, 1.25);
+        let nodes = [(1, [0.0; 3]), (2, [a, 0.0, 0.0]), (3, [a, 0.0, 0.0]), (4, [a + b, 0.0, 0.0])];
+        let rest = json!([
+            {"command": "model.connector.create", "params": {"name": "hinge", "kind": "hinge", "first": {"set": "n2"}, "second": {"set": "n3"}, "axis": [0, 1, 0]}},
+            support(1, json!(FIXED)),
+            support(4, json!([null, null, 0, null, null, null])),
+            line_load([0.0, 0.0, -q]),
+            step(&["s1", "s4"], &["q"])
+        ]);
+        let mut s = frame(&nodes, &[(1, [1, 2]), (2, [3, 4])], rest);
+        let r = s.execute("results.beam.diagram", &json!({})).unwrap();
+        let members = r["members"].as_array().unwrap();
+        assert_eq!(members.len(), 2, "{r}");
+        let size = q * (a + b);
+        // From the hinge towards the clamp: V grows by q, sagging is negative and hogging positive.
+        check(&members[0], size, |s| {
+            let x = a - s;
+            [0.0, 0.0, -(q * b / 2.0 + q * x), 0.0, q * b / 2.0 * x + q * x * x / 2.0, 0.0]
+        });
+        check(&members[1], size, |s| [0.0, 0.0, -(q * b / 2.0 - q * s), 0.0, -q * s * (b - s) / 2.0, 0.0]);
+    }
+
+    /// A post with a bracket: three beams at one node are three members; a set of the post alone
+    /// is one, and its moment jumps by the bracket's.
+    #[test]
+    fn a_joint_of_three_ends_the_members_and_a_set_runs_through() {
+        let nodes = [(1, [0.0; 3]), (2, [0.0, 0.0, 500.0]), (3, [0.0, 0.0, 900.0]), (4, [300.0, 0.0, 500.0])];
+        let rest = json!([
+            support(1, json!(FIXED)),
+            load("P", "force", 4, [0.0, 0.0, -100.0]),
+            {"command": "model.set.create", "params": {"name": "post", "elements": [1, 2]}},
+            step(&["s1"], &["P"])
+        ]);
+        let mut s = frame(&nodes, &[(1, [1, 2]), (2, [2, 3]), (3, [2, 4])], rest);
+        let all = s.execute("results.beam.diagram", &json!({})).unwrap();
+        assert_eq!(all["members"].as_array().unwrap().len(), 3, "{all}");
+        let r = s.execute("results.beam.diagram", &json!({"set": "post", "stations": 2})).unwrap();
+        assert_eq!(r["members"].as_array().unwrap().len(), 1, "{r}");
+        let m = &r["members"][0];
+        for (name, want) in [("N", [-100.0, -100.0, 0.0, 0.0]), ("M_y", [30000.0, 30000.0, 0.0, 0.0])] {
+            assert!(numbers(&m[name]).iter().zip(want).all(|(v, w)| (v - w).abs() < 1e-6), "{name}: {m}");
+        }
+        // With the bracket, a corner: the axes turn there.
+        let r = s.execute("results.beam.diagram", &json!({"elements": [1, 3]})).unwrap();
+        assert_eq!((r["members"].as_array().unwrap().len(), &r["members"][0]["axes_turn"]), (1, &json!(true)), "{r}");
+    }
+
+    /// Three-node beams round a quarter circle of radius R from a clamp, a force P up at the tip:
+    /// their end values only, along the arc, and the moment P times the lever at every node.
+    #[test]
+    fn a_curved_member_gives_the_ends_of_its_three_node_beams() {
+        let (radius, p) = (400.0, 60.0);
+        let at = |k: u32| {
+            let angle = f64::from(k) * std::f64::consts::FRAC_PI_2 / 8.0;
+            [radius * angle.sin(), 0.0, radius * (1.0 - angle.cos())]
+        };
+        let nodes: Vec<(u32, [f64; 3])> = (0..=8).map(|k| (k + 1, at(k))).collect();
+        let mut script: Vec<Value> = nodes.iter().map(|(n, xyz)| json!({"command": "mesh.node.add", "params": {"label": n, "xyz": xyz}})).collect();
+        for e in 0..4u32 {
+            let first = 2 * e + 1;
+            script.push(json!({"command": "mesh.element.add", "params": {"label": e + 1, "kind": "beam3", "nodes": [first, first + 2, first + 1]}}));
+        }
+        script.extend([
+            json!({"command": "model.set.create", "params": {"name": "beams", "elements": [1, 2, 3, 4]}}),
+            json!({"command": "model.set.create", "params": {"name": "n1", "nodes": [1]}}),
+            json!({"command": "model.set.create", "params": {"name": "n9", "nodes": [9]}}),
+            json!({"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}}}),
+            json!({"command": "model.section.create", "params": {"name": "beam", "set": "beams", "material": "Steel", "kind": {"type": "beam", "profile": {"type": "rectangle", "width": 20, "height": 40}, "orientation": [0, 1, 0]}}}),
+            support(1, json!(FIXED)),
+            load("P", "force", 9, [0.0, 0.0, p]),
+            step(&["s1"], &["P"]),
+        ]);
+        let mut s = Session::default();
+        s.run_script(&Value::Array(script)).unwrap();
+        s.execute("solve.static", &json!({"step": "Load"})).unwrap();
+        let r = s.execute("results.beam.diagram", &json!({})).unwrap();
+        let m = &r["members"][0];
+        assert_eq!((&m["elements"], &m["element"], &m["axes_turn"]), (&json!([1, 2, 3, 4]), &json!([1, 1, 2, 2, 3, 3, 4, 4]), &json!(true)));
+        let arc = std::f64::consts::FRAC_PI_2 * radius;
+        assert!((m["length"].as_f64().unwrap() / arc - 1.0).abs() < 1e-4, "{m}");
+        for (k, v) in numbers(&m["M_y"]).iter().enumerate() {
+            let node = 2 * k.div_ceil(2) as u32;
+            // As on the straight cantilever: −P_z times what is left to the tip.
+            assert!((v + p * (radius - at(node)[0])).abs() < 1e-9 * p * radius, "{k}: {m}");
+        }
+    }
+
+    /// A closed ring has no end: one member, from its lowest element round to it again.
+    #[test]
+    fn a_closed_ring_is_one_member() {
+        let nodes = [(1, [0.0; 3]), (2, [100.0, 0.0, 0.0]), (3, [100.0, 0.0, 100.0]), (4, [0.0, 0.0, 100.0])];
+        let rest = json!([support(1, json!(FIXED)), load("P", "force", 3, [0.0, 0.0, 5.0]), step(&["s1"], &["P"])]);
+        let mut s = frame(&nodes, &[(1, [1, 2]), (2, [3, 2]), (3, [3, 4]), (4, [1, 4])], rest);
+        let r = s.execute("results.beam.diagram", &json!({"stations": 2})).unwrap();
+        assert_eq!((r["members"].as_array().unwrap().len(), &r["members"][0]["elements"]), (1, &json!([1, 2, 3, 4])), "{r}");
+        assert_eq!(r["members"][0]["nodes"], json!([1, 1]));
+    }
+
+    /// The table has the reply's numbers in the display units, a row per point.
+    #[test]
+    fn the_table_is_in_the_display_units() {
+        let rest = json!([support(1, json!(FIXED)), load("P", "force", 2, [0.0, 0.0, -2000.0]), step(&["s1"], &["P"])]);
+        let mut s = frame(&[(1, [0.0; 3]), (2, [1000.0, 0.0, 0.0])], &[(1, [1, 2])], rest);
+        s.execute("model.units", &json!({"system": "SI"})).unwrap();
+        let path = std::env::temp_dir().join(format!("fieldcraft-beam-{}.csv", std::process::id()));
+        let r = s.execute("results.beam.diagram", &json!({"stations": 3, "path": path})).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!((lines.len(), lines[0], &r["rows"]), (4, "member,element,s,x,y,z,N,V_y,V_z,T,M_y,M_z", &json!(3)));
+        let first: Vec<f64> = lines[1].split(',').map(|v| v.parse().unwrap()).collect();
+        let m = &r["members"][0];
+        assert!((first[8] + 2000.0).abs() < 1e-6 && (first[10] - 2000.0).abs() < 1e-6, "{text}");
+        assert!((m["M_y"][0].as_f64().unwrap() - first[10]).abs() < 1e-9 && (m["length"].as_f64().unwrap() - 1.0).abs() < 1e-12, "{m}");
+    }
+
+    #[test]
+    fn what_has_no_beam_forces_is_refused() {
+        let rest = json!([support(1, json!(FIXED)), load("P", "force", 2, [0.0, 0.0, -1.0]), step(&["s1"], &["P"])]);
+        let mut s = frame(&[(1, [0.0; 3]), (2, [10.0, 0.0, 0.0])], &[(1, [1, 2])], rest);
+        for bad in [
+            json!({"stations": 1}),
+            json!({"stations": 102}),
+            json!({"elements": [2]}),
+            json!({"elements": [1], "set": "beams"}),
+            json!({"set": "n1"}),
+            json!({"set": "none"}),
+            json!({"step": "none"}),
+        ] {
+            assert!(s.execute("results.beam.diagram", &bad).is_err(), "{bad}");
+        }
+        // Beside a frequency step, which is shown, the static one is meant.
+        s.execute(
+            "model.material.edit",
+            &json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}, "density": 7.85e-9}),
+        )
+        .unwrap();
+        s.execute("model.step.create", &json!({"name": "A_mode", "procedure": {"type": "frequency", "modes": 1}, "boundary_conditions": ["s1"]}))
+            .unwrap();
+        s.execute("solve.static", &json!({"step": "Load"})).unwrap();
+        s.execute("solve.frequency", &json!({"step": "A_mode"})).unwrap();
+        s.execute("results.modes", &json!({"step": "A_mode", "mode": 1})).unwrap();
+        assert_eq!(s.execute("results.beam.diagram", &json!({})).unwrap()["step"], "Load");
+        let e = s.execute("results.beam.diagram", &json!({"step": "A_mode"})).unwrap_err().to_string();
+        assert!(e.contains("not a static step"), "{e}");
+        s.execute("mesh.node.add", &json!({"label": 9, "xyz": [0, 0, 5]})).unwrap();
+        let e = s.execute("results.beam.diagram", &json!({})).unwrap_err().to_string();
+        assert!(e.contains("stale"), "{e}");
+    }
+}

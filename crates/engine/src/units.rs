@@ -863,6 +863,26 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     (
+        "results.beam.diagram",
+        &[
+            ("/members/*/length", Dim::Length),
+            ("/members/*/s", Dim::Length),
+            ("/members/*/N", Dim::Force),
+            ("/members/*/V_y", Dim::Force),
+            ("/members/*/V_z", Dim::Force),
+            ("/members/*/T", Dim::Moment),
+            ("/members/*/M_y", Dim::Moment),
+            ("/members/*/M_z", Dim::Moment),
+            ("/members/*/extremes/*/*/s", Dim::Length),
+            ("/members/*/extremes/N/*/value", Dim::Force),
+            ("/members/*/extremes/V_y/*/value", Dim::Force),
+            ("/members/*/extremes/V_z/*/value", Dim::Force),
+            ("/members/*/extremes/T/*/value", Dim::Moment),
+            ("/members/*/extremes/M_y/*/value", Dim::Moment),
+            ("/members/*/extremes/M_z/*/value", Dim::Moment),
+        ],
+    ),
+    (
         "results.linearize",
         &[
             ("/from", Dim::Length),
