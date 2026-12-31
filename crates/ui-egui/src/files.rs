@@ -282,6 +282,7 @@ pub const BACKGROUND: &[&str] = &[
     "geometry.export.step",
     "geometry.partition",
     "results.path",
+    "results.convergence",
 ];
 
 /// Most entries the recent-files list keeps, and the longest path it keeps.
@@ -1257,9 +1258,10 @@ impl ModelApp {
         // with the same work caps and file access, as the engine keeps them when a command
         // replaces the session, and the window's count of camera requests.
         self.freeze_deck_units(command, &mut params);
+        let rerun_params = if command == "results.convergence" { self.session.params_with_units(command, &params) } else { params.clone() };
         let base = if fresh(command) { self.session.empty_like() } else { self.session.clone() };
         let progress = Progress::new();
-        let (rx, pending) = spawn(base, command, params.clone(), progress.clone(), self.bodies.0.clone());
+        let (rx, pending) = spawn(base, command, params, progress.clone(), self.bodies.0.clone());
         self.set_status(format!("{title}…"), false);
         let started = web_time::Instant::now();
         self.loading = Some(Loading {
@@ -1271,7 +1273,7 @@ impl ModelApp {
             pending,
             shown: false,
             command,
-            params,
+            params: rerun_params,
             automatic: false,
             progress,
             started,
@@ -1887,14 +1889,14 @@ impl ModelApp {
         }
         // A reply that needs the user's attention (Line Mesh's crossings, unjoined ends, skipped
         // curves) shows whole in the context panel, as when it runs on the window's thread.
-        if crate::message::keeps_report(o.command, &o.reply) {
+        if crate::message::keeps_report(o.command, &o.reply) || o.command == "results.convergence" {
             crate::context::opened(self, crate::context::Opened::Reply);
             self.reply = Some(crate::reply::Reply {
                 command: o.command.into(),
                 label: crate::command_label(o.command).into(),
-                params: json!({}),
+                params: if o.command == "results.convergence" { o.params.clone() } else { json!({}) },
                 value: o.reply.clone(),
-                can_rerun: false,
+                can_rerun: o.command == "results.convergence",
             });
         }
         if o.command == "file.sample" && !self.session.model.steps().is_empty() {
