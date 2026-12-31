@@ -439,6 +439,7 @@ pub static CATALOGUE: &[Capability] = &[
         &[
             "model.fluid_domain.edit",
             "model.fluid_domain.delete",
+            "model.fluid_domain.solid",
             "model.fluid_domain.refine",
             "model.fluid_region.create",
             "model.fluid_region.edit",
@@ -856,10 +857,12 @@ pub static CATALOGUE: &[Capability] = &[
         "Inlet & Outlet",
         Loads,
         "Flow",
-        "Velocity inlets, pressure outlets, walls, moving and slip walls, symmetry planes, periodic faces; held temperatures, heat fluxes and adiabatic faces; conducting solids' temperature limits",
+        "Velocity inlets, pressure outlets, walls, moving and slip walls, symmetry planes, periodic faces; held temperatures, heat fluxes and adiabatic faces; conducting solids' powers and temperature limits",
         &[
+            "model.fluid_domain.flow_rate",
             "model.fluid_domain.thermal_boundary",
             "model.fluid_domain.limit",
+            "model.fluid_domain.power",
             "model.fluid_domain.absorbing_layer",
             "model.fluid_domain.actuator_disk",
             "model.fluid_region.boundary",
