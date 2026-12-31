@@ -1883,6 +1883,8 @@ mod tests {
         assert!(reply["buckling"]["negative"].is_array(), "{reply}");
         assert!(matches!(s.latest_result("Buckle").map(|(r, _)| r.kind()), Some(Kind::Buckling(_))));
         let modes = s.execute("results.modes", &json!({"step": "Buckle", "mode": 1})).unwrap();
+        // Listed by their load factors as solved: a buckling mode has no frequency.
+        assert_eq!(modes["modes"], reply["modes"], "{modes}");
         let xy = s.execute("results.xy", &json!({"step": "Buckle", "y": "load_factor"})).unwrap();
         assert_eq!(xy["y"]["values"][0], first["load_factor"], "{xy}");
         assert!(s.execute("results.xy", &json!({"step": "Buckle", "y": "frequency"})).is_err());

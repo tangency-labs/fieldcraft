@@ -57,7 +57,11 @@ impl Contour {
     /// [`Contour::at`].
     pub fn drawn_at(&self, nodes: &[u32], label: u32) -> f64 {
         let value = self.at(nodes, label);
-        if self.field.is_fatigue() { fieldcraft_engine::results::fatigue_plot_value(value, &self.bands) } else { value }
+        if self.field == Field::SafetyFactor || self.field.is_fatigue() {
+            fieldcraft_engine::results::fatigue_plot_value(value, &self.bands)
+        } else {
+            value
+        }
     }
 }
 
@@ -430,7 +434,8 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
         let mut bands = if field.is_signed() { bands.centred() } else { bands };
         let (min, max) = if field == Field::SafetyFactor {
             let extrema = fieldcraft_engine::results::safety_factor_extrema(result.nodes(), &values).unwrap_or((min, max));
-            fieldcraft_engine::results::safety_factor_plot_values(&mut values, &mut bands);
+            // An infinite factor is drawn in the over band ([`Contour::drawn_at`]); its value stays for the probe.
+            bands.over |= values.contains(&f64::INFINITY);
             extrema
         } else if field.is_fatigue() {
             fieldcraft_engine::results::fatigue_extrema(result.nodes(), &values).unwrap_or((min, max))

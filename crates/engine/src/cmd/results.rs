@@ -34,7 +34,7 @@ pub const CONTOUR: CommandSpec = CommandSpec {
 pub const MODES: CommandSpec = CommandSpec {
     id: "results.modes",
     label: "Mode Shapes",
-    params: r#"{"step": "Modes", "mode": 1} — shows a mode shape of a solved frequency step (from 1) and lists every mode's frequency"#,
+    params: r#"{"step": "Modes", "mode": 1} — shows a mode shape of a solved frequency or buckling step (from 1) and lists every mode's frequency (a buckling step's: its `load_factor`)"#,
     form: Some(super::forms::MODES),
     kind: CommandKind::Session,
     requires: &[Requirement::Result, Requirement::ModalResult],
