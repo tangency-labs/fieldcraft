@@ -635,6 +635,36 @@ pub fn number_in(v: f64, scale: f64) -> String {
     number(clean(v, scale))
 }
 
+/// A number of a legend or a marker on a plot whose largest magnitude is `scale`: as many
+/// decimals as [`number`] gives `scale` itself, for every value, so a column of them lines up and a
+/// value near zero reads 0 rather than `4.911e-4` among `594.5`, `545.0` … (scientific
+/// notation stays for a `scale` that needs it).
+pub fn legend_number(v: f64, scale: f64) -> String {
+    legend_number_spaced(v, scale, 0.0)
+}
+
+/// [`legend_number`] for levels `spacing` apart: with at least the decimals that keep two
+/// neighbouring levels apart (a legend clamped to 9.99 … 10 in five bands reads 9.9900, 9.9920 …).
+pub fn legend_number_spaced(v: f64, scale: f64, spacing: f64) -> String {
+    let s = scale.abs();
+    if !v.is_finite() || !s.is_finite() || !PLAIN.contains(&s) {
+        return number_in(v, scale);
+    }
+    let by_spacing = if spacing.is_finite() && spacing > 0.0 { 1 - spacing.log10().floor() as i32 } else { 0 };
+    let decimals = (DIGITS - 1 - s.log10().floor() as i32).max(by_spacing).clamp(0, 6) as usize;
+    let text = format!("{v:.decimals$}");
+    if text.trim_start_matches('-').chars().all(|c| c == '0' || c == '.') {
+        return "0".into();
+    }
+    let (sign, digits) = text.strip_prefix('-').map_or(("", text.as_str()), |d| ("-", d));
+    let (whole, fraction) = digits.split_once('.').map_or((digits, None), |(w, f)| (w, Some(f)));
+    let grouped = fieldcraft_engine::grouped(whole);
+    match fraction {
+        Some(f) => format!("{sign}{grouped}.{f}"),
+        None => format!("{sign}{grouped}"),
+    }
+}
+
 /// A count with thousands separators: `221,850,309`.
 pub fn count(n: u64) -> String {
     fieldcraft_engine::grouped(&n.to_string())
@@ -1321,6 +1351,16 @@ pub(crate) mod tests {
         assert_eq!(number_in(-3.16e-11, 1000.0), "0");
         assert_eq!(number_in(4.34e-9, 1e5), "0");
         assert_eq!(number_in(0.5, 1000.0), "0.5000");
+        // A legend's column: the decimals of its largest value, a value near zero 0.
+        assert_eq!(legend_number(4.911e-4, 594.5), "0");
+        assert_eq!(legend_number(49.54, 594.5), "49.5");
+        assert_eq!(legend_number(594.53, 594.53), "594.5");
+        assert_eq!(legend_number(0.08077, 0.9693), "0.0808");
+        assert_eq!(legend_number(-12_345.6, 20_000.0), "-12,346");
+        assert_eq!(legend_number(3.0e7, 3.0e8), number(3.0e7));
+        // Levels close together keep apart.
+        let close: Vec<String> = (0..=5).map(|k| legend_number_spaced(9.99 + 0.002 * f64::from(k), 10.0, 0.002)).collect();
+        assert_eq!(close, ["9.9900", "9.9920", "9.9940", "9.9960", "9.9980", "10.0000"]);
         assert_eq!(components(&[9.497e-17, -3.463e-14, -0.2415], 0.0), "0, 0, -0.2415");
         assert_eq!(with_unit(number(0.1048), Some("mm")), "0.1048 mm");
     }
