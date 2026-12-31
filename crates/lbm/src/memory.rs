@@ -209,7 +209,7 @@ impl Shape {
                 + domain.fans.iter().map(|f| 2 * f.curve.len() as u64 + 2 + DEVICE_FAN_PADDING).sum::<u64>())
                 * F32,
             conducting: thermal.is_some_and(|t| !t.solids.is_empty()),
-            open_faces: fieldcraft_model::BoxFace::ALL.map(|f| is_open(domain.faces.get(f))),
+            open_faces: fieldcraft_model::BoxFace::ALL.map(|f| domain.faces.get(f).is_open()),
             inlets: trt
                 && domain.free_surface.is_none()
                 && fieldcraft_model::BoxFace::ALL.iter().any(|face| matches!(domain.faces.get(*face), FaceCondition::Velocity { .. })),
@@ -483,9 +483,4 @@ fn fewer_frames(fit: u64) -> String {
 pub fn megabytes(bytes: u64) -> String {
     let b = bytes as f64;
     if b < 10.0 * GIGABYTE { format!("{:.0} MB", b / MEGABYTE) } else { format!("{:.1} GB", b / GIGABYTE) }
-}
-
-/// Whether a box face is an inlet or an outlet.
-pub(crate) fn is_open(face: &FaceCondition) -> bool {
-    matches!(face, FaceCondition::Velocity { .. } | FaceCondition::Pressure { .. })
 }
