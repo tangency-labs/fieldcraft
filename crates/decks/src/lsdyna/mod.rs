@@ -193,6 +193,12 @@ pub(crate) fn write_resolved(model: &Model, r: &Resolved, units: Preset) -> Resu
     write_with(model, r, units).map(|w| w.text)
 }
 
+/// The sets a deck names: those that its supports, loads, couplings and contacts act on.
+pub(crate) fn written_sets(model: &Model, r: &Resolved) -> Result<BTreeSet<String>> {
+    let plan = plan(model, r)?;
+    Ok(plan.node_sets.iter().chain(&plan.segment_sets).filter(|name| r.sets.contains_key(**name)).map(ToString::to_string).collect())
+}
+
 /// `*CONTROL_UNITS`' length, time, mass and temperature words for a preset.
 fn control_units(units: Preset) -> [&'static str; 4] {
     match units {

@@ -315,6 +315,7 @@ pub static ALL: &[CommandSpec] = &[
     edit::JOURNAL_STEP,
     deck::WRITE,
     deck::READ,
+    deck::CHECK,
     openfoam::WRITE,
     openfoam::read::READ,
     solve::RUN,

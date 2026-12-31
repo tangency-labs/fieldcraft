@@ -1430,9 +1430,27 @@ fn rebuild_unknown(read: &mut Read, consumed: &BTreeSet<usize>) {
     read.unknown_all = remaining;
 }
 
+/// The steps of the deck by their lines, none of them read yet. One without an end reaches the deck's.
+fn source_steps(blocks: &[lex::Block<'_>]) -> Vec<super::SourceStep> {
+    let mut out = Vec::new();
+    let mut open: Option<super::SourceStep> = None;
+    for block in blocks {
+        if block.keyword == "STEP" && open.is_none() {
+            let name = value(block, "NAME", "").and_then(|name| lex::unquote(name, block.line)).unwrap_or_default();
+            let name = if name.is_empty() { format!("the unnamed step at line {}", block.line) } else { name };
+            open = Some(super::SourceStep { name, read: false, generated: false, line: block.line, end: usize::MAX });
+        } else if block.keyword == "ENDSTEP" {
+            out.extend(open.take().map(|step| super::SourceStep { end: block.line, ..step }));
+        }
+    }
+    out.extend(open);
+    out
+}
+
 /// Import the supported linear history blocks and remove only those blocks from the unread report.
 pub(super) fn import(text: &str, read: &mut Read, preset: Preset, limits: Limits) -> Result<()> {
     let blocks = lex::blocks(text, super::MAX_RECORDS)?;
+    read.steps = source_steps(&blocks);
     let input_sets: InputSets = read.model.sets().keys().map(|name| (name.to_ascii_uppercase(), name.clone())).collect();
     let references = read.reference_sets.clone();
     let unresolved_transform_line = read.transforms.iter().find(|transform| transform.target.is_none()).map(|transform| transform.line);
@@ -1570,7 +1588,8 @@ pub(super) fn import(text: &str, read: &mut Read, preset: Preset, limits: Limits
                 break;
             }
         };
-        let step_name = if explicit_name.is_empty() {
+        let generated = explicit_name.is_empty();
+        let step_name = if generated {
             loop {
                 let candidate = format!("ImportedStep{generated_step_sequence}");
                 generated_step_sequence = generated_step_sequence.saturating_add(1);
@@ -1609,7 +1628,7 @@ pub(super) fn import(text: &str, read: &mut Read, preset: Preset, limits: Limits
             )?;
             break;
         }
-        let mut step = Step::new(step_name, procedure.clone());
+        let mut step = Step::new(step_name.clone(), procedure.clone());
         let visible = if matches!(procedure, Procedure::Frequency { .. }) { next.boundary_only() } else { next.clone() };
         history_members = history_members.saturating_add(visible.members);
         if history_members > limits.members {
@@ -1660,6 +1679,11 @@ pub(super) fn import(text: &str, read: &mut Read, preset: Preset, limits: Limits
         consumed.insert(block.line);
         if let Some(end_block) = blocks.get(end) {
             consumed.insert(end_block.line);
+            if let Ok(at) = read.steps.binary_search_by_key(&block.line, |s| s.line)
+                && let Some(step) = read.steps.get_mut(at)
+            {
+                (step.name, step.generated, step.read) = (step_name, generated, true);
+            }
         }
         consumed.extend(
             body.iter()
@@ -1669,6 +1693,7 @@ pub(super) fn import(text: &str, read: &mut Read, preset: Preset, limits: Limits
         index = end.saturating_add(1);
     }
     rebuild_unknown(read, &consumed);
+    read.generated_sets = read.model.sets().keys().filter(|name| !input_sets.contains_key(&name.to_ascii_uppercase())).cloned().collect();
     Ok(())
 }
 

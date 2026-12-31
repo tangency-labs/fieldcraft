@@ -39,6 +39,9 @@ are refused, because they are another element.
 Included files, parameters, several cases (`*CASE`), other materials, contact, segment sets,
 pressure, gravity, moments, prescribed motion, couplings, shells and beams are not read.
 
+To see what a deck becomes without replacing the model, use `deck.check`
+([guide](abaqus-import.md#check-a-deck-before-reading-it)).
+
 ## Loads
 
 The case is linear, so the result at the end time follows from the loads at that time. Each force

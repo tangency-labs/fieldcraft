@@ -32,6 +32,7 @@ use fieldcraft_model::{
 use super::elements::{self, Hourglass};
 use crate::Result;
 pub use crate::abaqus::read::{Limits, MAX_INPUT_BYTES};
+use crate::abaqus::read::{SourceStep, Unknown};
 use lex::{Block, Card, Cards, error};
 
 /// What a deck's own number for something became.
@@ -43,11 +44,29 @@ pub struct Named {
     pub name: String,
 }
 
+/// A name made from a card (a load, a condition or a node set made for it, or a step), with the card's line.
+#[derive(Debug, Clone)]
+pub struct Generated {
+    /// `boundary_condition`, `load`, `node_set` or `step`.
+    pub kind: &'static str,
+    pub name: String,
+    pub line: usize,
+}
+
 /// A deck read into a new model, in SI.
 #[derive(Debug, Clone)]
 pub struct Read {
     pub model: Model,
     pub names: Vec<Named>,
+    /// The names the reader made from the cards that have no id of their own: a condition, a load
+    /// and the sets they hold, and the step where the deck's title is not its name as it stands.
+    pub generated: Vec<Generated>,
+    /// The output requests, which are checked and left out.
+    pub unread: Vec<Unknown>,
+    /// The deck's one step: its title, or without one its end time, to its last block.
+    pub step: SourceStep,
+    /// Whether the deck states its units (`*CONTROL_UNITS`, checked against the ones asked for).
+    pub units_declared: bool,
     pub warnings: Vec<String>,
 }
 
@@ -111,9 +130,11 @@ struct Curve {
 /// Everything the deck defines, before its references are followed (records come in any order).
 #[derive(Default)]
 struct Deck<'a> {
-    title: Option<&'a str>,
+    /// The title and the line of its keyword.
+    title: Option<(&'a str, usize)>,
     units_declared: Option<()>,
-    nodes: BTreeMap<u32, [f64; 3]>,
+    /// Each node's place and its line.
+    nodes: BTreeMap<u32, ([f64; 3], usize)>,
     elements: Vec<ElementRecord>,
     parts: BTreeMap<u32, PartRecord<'a>>,
     sections: BTreeMap<u32, (i32, usize)>,
@@ -125,9 +146,13 @@ struct Deck<'a> {
     forces: Vec<Force>,
     first_increment: Option<f64>,
     linear: Option<()>,
-    end_time: Option<f64>,
+    /// The end time and its line.
+    end_time: Option<(f64, usize)>,
     /// Members of node sets, over all of them.
     members: usize,
+    outputs: Vec<Unknown>,
+    /// The line of the last block.
+    last_line: usize,
 }
 
 /// Read a deck whose numbers are in the consistent system `units`. A `*CONTROL_UNITS` that says
@@ -165,6 +190,7 @@ fn scale(v: f64) -> f64 {
 impl<'a> Deck<'a> {
     fn block(&mut self, index: usize, block: &Block<'a>, units: Preset, limits: Limits) -> Result<()> {
         let mut cards = block.cards();
+        self.last_line = block.line;
         // `_TITLE` puts a title card before each definition.
         let (keyword, titled) = match block.keyword.strip_suffix("_TITLE") {
             Some(k) => (k, true),
@@ -173,7 +199,7 @@ impl<'a> Deck<'a> {
         match keyword {
             "*TITLE" if !titled => {
                 let title = cards.text("the title")?;
-                once(&mut self.title, title, block)?;
+                once(&mut self.title, (title, block.line), block)?;
             }
             "*CONTROL_UNITS" if !titled => {
                 control_units(cards.card("the units")?, units)?;
@@ -186,7 +212,7 @@ impl<'a> Deck<'a> {
                     }
                     let id = c.id(0, "node")?;
                     c.only(4)?;
-                    define(&mut self.nodes, "node", id, [c.real(1)?, c.real(2)?, c.real(3)?], c.line)?;
+                    define(&mut self.nodes, "node", id, ([c.real(1)?, c.real(2)?, c.real(3)?], c.line), c.line)?;
                 }
             }
             "*ELEMENT_SOLID" | "*ELEMENT_SOLID_H20" if !titled => self.solids(&mut cards, keyword == "*ELEMENT_SOLID_H20", limits)?,
@@ -327,18 +353,20 @@ impl<'a> Deck<'a> {
                 if end <= 0.0 {
                     return Err(error(c.line, "the end time (ENDTIM) must be positive"));
                 }
-                once(&mut self.end_time, end, block)?;
+                once(&mut self.end_time, (end, c.line), block)?;
             }
             "*DATABASE_BINARY_D3PLOT" | "*DATABASE_SPCFORC" if !titled => {
                 let c = cards.card("the output interval")?;
                 c.real(0)?;
                 c.only(1)?;
+                self.output(block);
             }
             "*DATABASE_EXTENT_BINARY" if !titled => {
                 let c = cards.card("the output extent")?;
                 c.zero(0, 3)?;
                 c.int(3)?;
                 c.only(4)?;
+                self.output(block);
             }
             k if k.starts_with("*INCLUDE") => {
                 return Err(error(block.line, format!("{k}: included files are not followed; put their records in the deck")));
@@ -406,6 +434,11 @@ impl<'a> Deck<'a> {
         define(&mut self.curves, "curve", c.id(0, "curve")?, Curve { points, line: c.line }, c.line)
     }
 
+    /// Note an output request, which is left out.
+    fn output(&mut self, block: &Block<'_>) {
+        self.outputs.push(Unknown { keyword: block.keyword.trim_start_matches('*').to_string(), line: block.line });
+    }
+
     /// Follow the references and make the model.
     fn build(self, units: &DisplaySystem, limits: Limits) -> Result<Read> {
         // The generated node sets count against the same member budget as the deck's own.
@@ -420,7 +453,7 @@ impl<'a> Deck<'a> {
         let missing = |what: &str| crate::Error::Read { format: super::FORMAT, message: format!("the deck has no {what}") };
         let first = self.first_increment.ok_or_else(|| missing("*CONTROL_IMPLICIT_GENERAL, so it is an explicit analysis"))?;
         self.linear.ok_or_else(|| missing("*CONTROL_IMPLICIT_SOLUTION, whose default is a nonlinear solution"))?;
-        let end = self.end_time.ok_or_else(|| missing("*CONTROL_TERMINATION"))?;
+        let (end, end_line) = self.end_time.ok_or_else(|| missing("*CONTROL_TERMINATION"))?;
         if self.elements.is_empty() {
             return Err(missing("solid elements"));
         }
@@ -434,17 +467,17 @@ impl<'a> Deck<'a> {
         let si = |q: Quantity, v: f64, line: usize| units.to_si(q, v).map_err(|e| error(line, e.to_string()));
 
         let mut model = Model::default();
-        for (&label, xyz) in &self.nodes {
+        model.set_display_units(Some(units.clone()));
+        for (&label, (xyz, line)) in &self.nodes {
             let mut p = *xyz;
             for x in &mut p {
-                *x = units
-                    .to_si(Quantity::Length, *x)
-                    .map_err(|e| crate::Error::Read { format: super::FORMAT, message: format!("node {label}: {e}") })?;
+                *x = si(Quantity::Length, *x, *line)?;
             }
-            model.set_node(label, p)?;
+            model.set_node(label, p).map_err(|e| error(*line, e))?;
         }
 
         let mut names = Vec::new();
+        let mut generated = Vec::new();
         let mut taken = Names::default();
         let mut material_names = BTreeMap::new();
         for (&id, m) in &self.materials {
@@ -548,8 +581,14 @@ impl<'a> Deck<'a> {
             On::Node(n) => Err(error(line, format!("node {n} is used here, and the deck does not define it"))),
         };
 
-        let title = self.title.unwrap_or_default();
+        // A deck without a title has its step at the end time.
+        let (title, title_line) = self.title.unwrap_or(("", end_line));
         let mut step = Step::new(Names::default().unique(title, "Static", 1), Procedure::Static {});
+        let source =
+            SourceStep { name: step.name.clone(), read: true, generated: step.name != title, line: title_line, end: self.last_line.max(title_line) };
+        if source.generated {
+            generated.push(Generated { kind: "step", name: step.name.clone(), line: title_line });
+        }
 
         // Supports on nodes that hold the same directions under one heading are one condition.
         let mut supports = Vec::<(Option<String>, &str, [bool; 6], Vec<u32>, usize)>::new();
@@ -584,6 +623,7 @@ impl<'a> Deck<'a> {
                 None => {
                     charge(nodes.len(), line)?;
                     let set = taken.unique(&name, "Nodes", index);
+                    generated.push(Generated { kind: "node_set", name: set.clone(), line });
                     model.add_set(&set, Set { nodes, ..Set::default() }).map_err(|e| error(line, e))?;
                     set
                 }
@@ -595,6 +635,7 @@ impl<'a> Deck<'a> {
                 BoundaryCondition::Displacement { target, values: held.map(|h| h.then_some(0.0)) }
             };
             model.add_boundary_condition(&name, condition).map_err(|e| error(line, e))?;
+            generated.push(Generated { kind: "boundary_condition", name: name.clone(), line });
             step.boundary_conditions.insert(name);
         }
 
@@ -654,12 +695,14 @@ impl<'a> Deck<'a> {
                 None => {
                     charge(nodes.len(), line)?;
                     let set = taken.unique("", "ForceNodes", index);
+                    generated.push(Generated { kind: "node_set", name: set.clone(), line });
                     model.add_set(&set, Set { nodes, ..Set::default() }).map_err(|e| error(line, e))?;
                     set
                 }
             };
             let load = Load::Force { target: Target::Set(set), vector, distribution: Distribution::PerNode };
             model.add_load(&name, load).map_err(|e| error(line, e))?;
+            generated.push(Generated { kind: "load", name: name.clone(), line });
             step.loads.insert(name);
         }
         if let Some((line, count)) = zero_forces {
@@ -667,7 +710,7 @@ impl<'a> Deck<'a> {
             warnings.push(format!("the nodal force at line {line}{more} is zero at the end time and was left out"));
         }
         model.add_step(step, None)?;
-        Ok(Read { model, names, warnings })
+        Ok(Read { model, names, generated, unread: self.outputs, step: source, units_declared: self.units_declared.is_some(), warnings })
     }
 }
 

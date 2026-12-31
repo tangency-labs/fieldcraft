@@ -103,6 +103,11 @@ pub fn write_resolved(model: &Model, r: &Resolved, units: Preset) -> Result<Stri
     deck.emit(units)
 }
 
+/// The sets a deck names: none. Its entries list their grids and elements by number.
+pub(crate) fn written_sets(_: &Model, _: &Resolved) -> Result<BTreeSet<String>> {
+    Ok(BTreeSet::new())
+}
+
 /// The Nastran grid order of an element's nodes (model order in, Nastran order out).
 pub fn grids(kind: ElementKind, nodes: &[u32]) -> impl Iterator<Item = u32> + '_ {
     order(kind).iter().filter_map(|&i| nodes.get(i).copied())

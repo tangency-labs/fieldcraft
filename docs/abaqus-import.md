@@ -38,6 +38,43 @@ job. Replacing unsaved work asks Save / Don't Save / Cancel; an untouched import
 needs saving even though its old command history has been cleared. The reply panel lists the
 unread keywords and their lines. A programmatic command never opens a dialog.
 
+## Check a deck before reading it
+
+`deck.check` shows what a deck becomes. It changes nothing in the session and writes no file:
+
+```json
+{"command":"deck.check","params":{"format":"abaqus","path":"part.inp","units":"mm-t-s-N-MPa",
+                                  "to":"nastran","to_units":"m-kg-s-N-Pa","steps":["Bend"]}}
+```
+
+It uses the reader of `deck.read` and the model check. With `to` it also runs the checks and the
+writer of `deck.write`, in memory. `to_units` defaults to the input's units, and `steps` names
+steps of the deck. The reply gives:
+
+- `source`: the units and who chose them (`units_from`: the `units` parameter, the display system,
+  or the deck itself when an LS-DYNA deck has `*CONTROL_UNITS`).
+- `data`: each kind of data with its count and a status. `retained` is as in the deck, `converted`
+  has new numbers in other units, `derived` has names the reader made, `unsupported` was not read or
+  is not written, and `unverified` cannot be confirmed from the deck, such as units it does not state.
+  With `to`, `sets left out` counts the sets that the converted deck does not name: a Nastran deck
+  names none, and an LS-DYNA deck only those that its supports, loads, couplings and contacts use.
+- `names`: the names the reader made, and where each comes from.
+- `steps` and `unread`: each step and unread keyword with its line. Every unread keyword has a
+  `kind`, so a lost `output_request` is told from a lost `support`, `constraint` or `load`.
+  `only_output_lost` is true when nothing else was left out. An LS-DYNA deck is one step, at the line
+  of its title (without one, of its end time), and its `*DATABASE_` cards are output requests.
+- `quantities`: the mesh's extents, moduli, densities and forces in both unit systems, with their
+  units. This is where a factor of 1000 shows.
+- `findings`: the model check's errors and warnings, such as a step without supports or a modulus
+  that is implausible in the chosen units.
+- `conversion`: whether the writer takes the model, and if not, why.
+
+A report holds for one deck, choice of units, target and steps: `fingerprint` changes with any of
+them. Give its `source.fingerprint` to `deck.read` as `checked`, and the read is refused if the
+file or the units are no longer the ones checked.
+
+The report is about FieldCraft's reader and writer. No other solver reads either deck.
+
 ## Reproduce an original import and solve
 
 The reusable [beam recipe](../tools/abaqus-import/beam.json) starts a new document, constructs

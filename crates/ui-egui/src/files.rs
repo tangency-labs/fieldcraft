@@ -266,6 +266,7 @@ pub const BACKGROUND: &[&str] = &[
     "results.import.vtu",
     "mesh.import.orphan",
     "deck.read",
+    "deck.check",
     "mesh.tet.generate",
     "mesh.hex.generate",
     "mesh.hex.sweep",
@@ -1036,6 +1037,8 @@ enum Product {
     /// `results.contour` of a fatigue field: the window's session shares the fields the job evaluated
     /// ([`Session::field_values`]) and runs the command itself.
     Contour,
+    /// A read-only check (`deck.check`): its report comes back, and the model stays as it was.
+    Report,
 }
 
 /// The contour command, a job when its fatigue field takes long ([`ModelApp::takes_job`]).
@@ -1083,6 +1086,7 @@ fn spawn(
                 "results.path" => (v, Product::PathPlot(s.path_plot.take(), std::mem::take(&mut s.path_index))),
                 "model.mass" => (v, Product::Mass(s.units().clone())),
                 CONTOUR => (v, Product::Contour),
+                "deck.check" => (v, Product::Report),
                 _ => {
                     // What the window draws of the new session is built here too, not in a frame. A fatigue field that
                     // cannot be is said by the plot.
@@ -1784,13 +1788,17 @@ impl ModelApp {
                 self.set_status(done.clone(), false);
                 self.record(l.command, crate::command_label(l.command), done, crate::components::Tone::Ok, crate::study::Follow::Nothing);
             }
-            Some(Ok((value, Product::Mass(_)))) => {
+            Some(Ok((value, Product::Mass(_) | Product::Report))) => {
                 if self.dialog.as_ref().is_some_and(|d| l.form == Some((d.command, d.opening))) {
                     self.form_done();
                 }
                 let label = crate::command_label(l.command);
                 let tone = crate::message::tone(l.command, &value);
-                let params = l.params;
+                let mut params = l.params;
+                // Run again reads the deck in the units this report did, whatever the display's are by then.
+                if l.command == "deck.check" && params.get("units").is_none_or(Value::is_null) {
+                    params["units"] = value["source"]["units"].clone();
+                }
                 crate::context::opened(self, crate::context::Opened::Reply);
                 self.reply = Some(crate::reply::Reply { command: l.command.into(), label: label.into(), params, value, can_rerun: true });
                 if tone == crate::components::Tone::Warning {
@@ -3721,6 +3729,28 @@ pub(crate) mod tests {
         app.start_job("solve.run", serde_json::json!({})).unwrap();
         app.wait_loaded();
         assert_eq!((app.ui.workspace, crate::study::shown_tab(&app)), (Workspace::Results, crate::study::Tab::Results));
+    }
+
+    /// A deck read in the display's units is read again in the same ones after the display's change.
+    #[test]
+    fn a_deck_check_runs_again_in_the_units_of_its_report() {
+        use fieldcraft_model::units::Preset;
+        let dir = temp("deck-check-again");
+        let path = dir.join("bar.inp").to_string_lossy().to_string();
+        let mut app = ModelApp::new(Session::default());
+        app.open_sample("cantilever");
+        app.wait_loaded();
+        app.run("deck.write", json!({"format": "abaqus", "path": path})).unwrap();
+        app.run_or_start("deck.check", json!({"format": "abaqus", "path": path}));
+        assert_eq!(app.loading.as_ref().unwrap().command, "deck.check");
+        app.wait_loaded();
+        let first = app.reply.clone().unwrap();
+        assert_eq!((&first.params["units"], &first.value["source"]["units_from"]), (&first.value["source"]["units"], &json!("display")));
+        app.set_default_units(fieldcraft_model::DisplaySystem::new(Preset::MKgS));
+        app.run_or_start("deck.check", first.params);
+        app.wait_loaded();
+        assert_eq!(app.reply.as_ref().unwrap().value["source"]["units"], first.value["source"]["units"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A CAD file's import notes open the reply panel, and Run again opens the file the way it

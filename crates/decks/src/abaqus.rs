@@ -260,6 +260,11 @@ pub fn write_resolved(model: &Model, r: &Resolved, units: Preset) -> Result<Stri
     Ok(d.out)
 }
 
+/// The sets a deck names: every one with something in it.
+pub(crate) fn written_sets(_: &Model, r: &Resolved) -> Result<BTreeSet<String>> {
+    Ok(r.sets.iter().filter(|(_, s)| !s.is_empty()).map(|(name, _)| name.clone()).collect())
+}
+
 /// The Abaqus element type of an element of `kind` in `section`, or why there is none.
 pub fn element_type(kind: ElementKind, section: &Section) -> std::result::Result<String, String> {
     use ElementKind as K;

@@ -4165,6 +4165,46 @@ pub const DECK_READ: &[Field] = &[
     )
     .help("A deck has no intrinsic units. Choose its consistent preset; default is the current display preset, ignoring overrides.")
     .hint("current display preset"),
+    text("checked", "Checked deck").help("The source fingerprint of a deck.check report: a deck or units other than the ones checked is refused."),
+];
+
+const DECK_STEP: Field = text("", "Step").help("A step of the deck, by its name.").req();
+pub const DECK_CHECK: &[Field] = &[
+    choice("format", "Format", &[("abaqus", "Abaqus input (.inp)"), ("lsdyna", "LS-DYNA keyword (.k)")])
+        .help("The deck's format, one that deck.read reads.")
+        .req()
+        .def("\"abaqus\""),
+    path("path", "Input deck", false).help("The deck to check; nothing is changed or written.").req(),
+    choice(
+        "units",
+        "Input units",
+        &[
+            ("mm-t-s-N-MPa", "mm, t, s, N, MPa"),
+            ("m-kg-s-N-Pa", "m, kg, s, N, Pa"),
+            ("mm-kg-ms-kN-GPa", "mm, kg, ms, kN, GPa"),
+            ("mm-g-ms-N-MPa", "mm, g, ms, N, MPa"),
+            ("in-lbf-s-psi", "in, lbf·s²/in, s, lbf, psi"),
+        ],
+    )
+    .help("The consistent units the deck's numbers are in.")
+    .hint("current display preset"),
+    choice("to", "Convert to", &[("abaqus", "Abaqus input (.inp)"), ("nastran", "Nastran bulk data (.bdf)"), ("lsdyna", "LS-DYNA keyword (.k)")])
+        .help("The format deck.write would write the result in; without it only the reading is checked.")
+        .hint("reading only"),
+    choice(
+        "to_units",
+        "Output units",
+        &[
+            ("mm-t-s-N-MPa", "mm, t, s, N, MPa"),
+            ("m-kg-s-N-Pa", "m, kg, s, N, Pa"),
+            ("mm-kg-ms-kN-GPa", "mm, kg, ms, kN, GPa"),
+            ("mm-g-ms-N-MPa", "mm, g, ms, N, MPa"),
+            ("in-lbf-s-psi", "in, lbf·s²/in, s, lbf, psi"),
+        ],
+    )
+    .help("The consistent units of the converted deck.")
+    .hint("the input's"),
+    list("steps", "Steps", &DECK_STEP, fieldcraft_model::MAX_DEFINITIONS).help("The deck's steps to convert; all when empty.").hint("all"),
 ];
 
 pub const DECK_OPENFOAM: &[Field] = &[

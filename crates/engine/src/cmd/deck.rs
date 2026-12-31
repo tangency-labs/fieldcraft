@@ -2,12 +2,18 @@
 
 use std::path::Path;
 
+use fieldcraft_decks::abaqus::read::{SourceStep, Unknown};
+use fieldcraft_decks::lsdyna::read::Named;
 use fieldcraft_io::roots::Access;
+use fieldcraft_model::units::Preset;
 use serde_json::{Value, json};
 
 use super::{opt, req};
 use crate::requirement::Requirement;
 use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
+
+mod check;
+pub use check::CHECK;
 
 pub const WRITE: CommandSpec = CommandSpec {
     id: "deck.write",
@@ -22,23 +28,75 @@ pub const WRITE: CommandSpec = CommandSpec {
 pub const READ: CommandSpec = CommandSpec {
     id: "deck.read",
     label: "Read Solver Deck",
-    params: r#"{"format":"abaqus|lsdyna","path":"part.inp","units"?:"mm-t-s-N-MPa|m-kg-s-N-Pa|mm-kg-ms-kN-GPa|mm-g-ms-N-MPa|in-lbf-s-psi"} — replaces the model with a deck's. LS-DYNA: one implicit linear static case in long format (*KEYWORD long=y), as this app writes it for a solid model with nodal forces: nodes, solid elements, parts, *MAT_ELASTIC, node sets, *BOUNDARY_SPC and *LOAD_NODE rows times their curve at the end time; node and element ids are kept and `names` pairs part, material and node set ids with their names; any other keyword or field value, a missing reference, a missing *END and a *CONTROL_UNITS that differs from `units` is refused with its line. Abaqus: a flat deck's mesh, sets, element surfaces, materials (elastic, density and rate-independent plasticity), sections and the linear history written by the current writer (static, frequency and buckling steps, boundary conditions and concentrated loads); input numbers use this consistent preset (default: the current display preset, ignoring overrides), then store SI; the reply states counts for nodes, elements by kind, sets, materials, sections, steps, boundary conditions and loads, plus units, unread keywords with original lines (first 100 and total count), and warnings. Unsupported history remains reported and is not stored; INCLUDE/parts/assemblies and unsupported physical variants are refused. Empty supported data is refused. Success clears old results/design/path/undo and is unsaved; errors leave the whole session intact."#,
+    params: r#"{"format":"abaqus|lsdyna","path":"part.inp","units"?:"mm-t-s-N-MPa|m-kg-s-N-Pa|mm-kg-ms-kN-GPa|mm-g-ms-N-MPa|in-lbf-s-psi","checked"?:"a deck.check reply's source.fingerprint"} — replaces the model with a deck's (deck.check shows first what survives; with `checked` a deck or units other than the ones checked is refused). LS-DYNA: one implicit linear static case in long format (*KEYWORD long=y), as this app writes it for a solid model with nodal forces: nodes, solid elements, parts, *MAT_ELASTIC, node sets, *BOUNDARY_SPC and *LOAD_NODE rows times their curve at the end time; node and element ids are kept and `names` pairs part, material and node set ids with their names; any other keyword or field value, a missing reference, a missing *END and a *CONTROL_UNITS that differs from `units` is refused with its line. Abaqus: a flat deck's mesh, sets, element surfaces, materials (elastic, density and rate-independent plasticity), sections and the linear history written by the current writer (static, frequency and buckling steps, boundary conditions and concentrated loads); input numbers use this consistent preset (default: the current display preset, ignoring overrides), then store SI; the reply states counts for nodes, elements by kind, sets, materials, sections, steps, boundary conditions and loads, plus units, unread keywords with original lines (first 100 and total count), and warnings. Unsupported history remains reported and is not stored; INCLUDE/parts/assemblies and unsupported physical variants are refused. Empty supported data is refused. Success clears old results/design/path/undo and is unsaved; errors leave the whole session intact."#,
     form: Some(super::forms::DECK_READ),
     kind: CommandKind::Session,
     requires: &[],
     run: read,
 };
 
-fn read(s: &mut Session, p: &Value) -> Result<Value> {
+/// A deck read into a model of its own, before any session holds it.
+struct Parsed {
+    model: fieldcraft_model::Model,
+    source: Source,
+    units: Preset,
+    /// Who chose `units`: `parameter`, `deck` (it states them) or `display`.
+    units_from: &'static str,
+    path: String,
+    /// SHA-256 of the deck's bytes with its format and units: what the model came from.
+    fingerprint: String,
+    warnings: Vec<String>,
+}
+
+/// What each format's reader says about the deck.
+enum Source {
+    Abaqus { unread: Vec<Unknown>, steps: Vec<SourceStep>, generated_sets: Vec<String> },
+    Lsdyna { names: Vec<Named>, generated: Vec<fieldcraft_decks::lsdyna::read::Generated>, unread: Vec<Unknown>, step: SourceStep },
+}
+
+impl Source {
+    /// The keywords the reader left out.
+    fn unread(&self) -> &[Unknown] {
+        match self {
+            Source::Abaqus { unread, .. } | Source::Lsdyna { unread, .. } => unread,
+        }
+    }
+
+    /// The steps of the deck, read or not, in its order.
+    fn steps(&self) -> &[SourceStep] {
+        match self {
+            Source::Abaqus { steps, .. } => steps,
+            Source::Lsdyna { step, .. } => std::slice::from_ref(step),
+        }
+    }
+
+    /// The step of the deck, read or not, that a line of it is in. An LS-DYNA deck is one step, whichever way round its
+    /// keywords go.
+    fn step_at(&self, line: usize) -> Option<&SourceStep> {
+        match self {
+            Source::Abaqus { steps, .. } => {
+                let after = steps.partition_point(|s| s.line <= line);
+                steps.get(after.checked_sub(1)?).filter(|s| line <= s.end)
+            }
+            Source::Lsdyna { step, .. } => Some(step),
+        }
+    }
+}
+
+fn units_param(p: &Value, key: &str) -> Result<Option<Preset>> {
+    let Some(label) = opt::<String>(p, key)? else { return Ok(None) };
+    let known = || Preset::ALL.iter().map(|u| u.label()).collect::<Vec<_>>().join(", ");
+    Preset::from_label(&label).map(Some).ok_or_else(|| EngineError::invalid(key, format!("must be one of {}", known())))
+}
+
+/// Read the deck `p` names; the session gives the units, the caps and the folders it may read.
+fn parse(s: &Session, p: &Value) -> Result<Parsed> {
     let format: &str = req(p, "format")?;
     if !matches!(format, "abaqus" | "lsdyna") {
-        return Err(EngineError::invalid("format", "deck.read reads abaqus and lsdyna"));
+        return Err(EngineError::invalid("format", "the deck readers read abaqus and lsdyna"));
     }
-    let units = match opt::<String>(p, "units")? {
-        Some(label) => fieldcraft_model::units::Preset::from_label(&label)
-            .ok_or_else(|| EngineError::invalid("units", "choose a known consistent unit preset"))?,
-        None => s.units().preset(),
-    };
+    let given = units_param(p, "units")?;
+    let units = given.unwrap_or_else(|| s.units().preset());
     let path = super::file_param(s, p, "path", Access::Read)?;
     let bytes = super::file::read_file(&path, fieldcraft_decks::abaqus::read::MAX_INPUT_BYTES as u64)?;
     let text = std::str::from_utf8(&bytes).map_err(|_| EngineError::invalid("path", "the input deck is not UTF-8 text"))?;
@@ -47,11 +105,23 @@ fn read(s: &mut Session, p: &Value) -> Result<Value> {
         elements: s.limits.max_import_elements,
         members: s.limits.max_import_members,
     };
+    let fingerprint = fieldcraft_io::sha256_hex(format!("{format} {} {}", units.label(), fieldcraft_io::sha256_hex(&bytes)).as_bytes());
+    let units_from = if given.is_some() { "parameter" } else { "display" };
     if format == "lsdyna" {
-        return read_lsdyna(s, text, &path, units, limits);
+        let r = fieldcraft_decks::lsdyna::read::read_limited(text, units, limits)?;
+        let units_from = if r.units_declared { "deck" } else { units_from };
+        return Ok(Parsed {
+            model: r.model,
+            source: Source::Lsdyna { names: r.names, generated: r.generated, unread: r.unread, step: r.step },
+            units,
+            units_from,
+            path,
+            fingerprint,
+            warnings: r.warnings,
+        });
     }
-    let imported = fieldcraft_decks::abaqus::read_analysis_limited(text, units, limits)?;
-    let model = &imported.model;
+    let r = fieldcraft_decks::abaqus::read_analysis_limited(text, units, limits)?;
+    let model = &r.model;
     if model.nodes().is_empty()
         && model.elements().is_empty()
         && model.sets().values().all(fieldcraft_model::Set::is_empty)
@@ -60,25 +130,65 @@ fn read(s: &mut Session, p: &Value) -> Result<Value> {
     {
         return Err(EngineError::invalid(
             "path",
-            format!("the deck contains no supported model data ({} unread keywords); the current model is unchanged", imported.unknown_count),
+            format!("the deck contains no supported model data ({} unread keywords); the current model is unchanged", r.unknown_count),
         ));
     }
-    let kinds = element_kinds(model);
-    let unknown: Vec<Value> = imported.unknown.iter().map(|u| json!({"keyword":u.keyword,"line":u.line})).collect();
-    let reply = json!({"format":"abaqus","path":path,"units":units.label(),"nodes":model.nodes().len(),"elements":kinds,
-        "sets":model.sets().len(),"materials":model.materials().len(),"sections":model.sections().len(),
-        "steps":model.steps().len(),"boundary_conditions":model.boundary_conditions().len(),"loads":model.loads().len(),"unknown":unknown,
-        "unknown_count":imported.unknown_count,"warnings":imported.warnings,"history_imported":!model.steps().is_empty()});
-    replace_model(s, imported.model);
-    Ok(reply)
+    let source = Source::Abaqus { unread: r.unread().to_vec(), steps: r.steps, generated_sets: r.generated_sets };
+    Ok(Parsed { model: r.model, source, units, units_from, path, fingerprint, warnings: r.warnings })
 }
 
-fn element_kinds(model: &fieldcraft_model::Model) -> std::collections::BTreeMap<&'static str, usize> {
-    let mut kinds = std::collections::BTreeMap::new();
-    for element in model.elements().values() {
-        *kinds.entry(element.kind.name()).or_default() += 1;
+impl Parsed {
+    fn format(&self) -> &'static str {
+        match self.source {
+            Source::Abaqus { .. } => "abaqus",
+            Source::Lsdyna { .. } => "lsdyna",
+        }
     }
-    kinds
+
+    /// How many of each thing the deck gave the model.
+    fn counts(&self) -> Value {
+        let m = &self.model;
+        let mut kinds = std::collections::BTreeMap::<&str, usize>::new();
+        for element in m.elements().values() {
+            *kinds.entry(element.kind.name()).or_default() += 1;
+        }
+        json!({
+            "nodes": m.nodes().len(), "elements": kinds, "sets": m.sets().len(), "materials": m.materials().len(),
+            "sections": m.sections().len(), "steps": m.steps().len(), "boundary_conditions": m.boundary_conditions().len(),
+            "loads": m.loads().len(),
+        })
+    }
+}
+
+fn read(s: &mut Session, p: &Value) -> Result<Value> {
+    let parsed = parse(s, p)?;
+    if let Some(checked) = opt::<String>(p, "checked")?
+        && checked != parsed.fingerprint
+    {
+        return Err(EngineError::invalid("checked", "the deck, its format or its units are not the ones checked; run deck.check again"));
+    }
+    let mut reply = parsed.counts();
+    reply["format"] = json!(parsed.format());
+    reply["path"] = json!(parsed.path);
+    reply["units"] = json!(parsed.units.label());
+    reply["warnings"] = json!(parsed.warnings);
+    reply["history_imported"] = json!(!parsed.model.steps().is_empty());
+    let unread = match &parsed.source {
+        Source::Abaqus { unread, .. } => unread.as_slice(),
+        // Nothing but output requests is left unread, which deck.check lists: what the reader does not know is refused.
+        Source::Lsdyna { names, generated, .. } => {
+            let listed = names.iter().map(|n| json!({"kind": n.kind, "id": n.id, "name": n.name}));
+            let made = generated.iter().map(|g| json!({"kind": g.kind, "line": g.line, "name": g.name}));
+            reply["names"] = listed.chain(made).take(super::LISTED).collect();
+            reply["names_count"] = json!(names.len() + generated.len());
+            &[]
+        }
+    };
+    reply["unknown"] =
+        unread.iter().take(fieldcraft_decks::abaqus::read::MAX_UNKNOWN_SHOWN).map(|u| json!({"keyword": u.keyword, "line": u.line})).collect();
+    reply["unknown_count"] = json!(unread.len());
+    replace_model(s, parsed.model);
+    Ok(reply)
 }
 
 /// The new, unsaved document has no journal, but still needs its own dirty revision.
@@ -87,42 +197,23 @@ fn replace_model(s: &mut Session, model: fieldcraft_model::Model) {
     s.replace_with(opened);
 }
 
-fn read_lsdyna(
-    s: &mut Session,
-    text: &str,
-    path: &str,
-    units: fieldcraft_model::units::Preset,
-    limits: fieldcraft_decks::abaqus::Limits,
-) -> Result<Value> {
-    let r = fieldcraft_decks::lsdyna::read::read_limited(text, units, limits)?;
-    let model = &r.model;
-    let names: Vec<Value> = r.names.iter().take(super::LISTED).map(|n| json!({"kind": n.kind, "id": n.id, "name": n.name})).collect();
-    let reply = json!({
-        "format": "lsdyna", "path": path, "units": units.label(), "nodes": model.nodes().len(), "elements": element_kinds(model),
-        "sets": model.sets().len(), "materials": model.materials().len(), "sections": model.sections().len(),
-        "steps": model.steps().len(), "boundary_conditions": model.boundary_conditions().len(), "loads": model.loads().len(),
-        // Nothing is left unread: what the reader does not know is refused.
-        "names": names, "names_count": r.names.len(), "unknown": [], "unknown_count": 0, "warnings": r.warnings, "history_imported": true,
-    });
-    replace_model(s, r.model);
-    Ok(reply)
+/// The writer called `name`.
+fn writer(name: &str) -> Result<&'static fieldcraft_decks::Format> {
+    fieldcraft_decks::format(name).ok_or_else(|| {
+        let shown: String = name.chars().take(32).collect();
+        let known: Vec<&str> = fieldcraft_decks::FORMATS.iter().map(|f| f.name).collect();
+        EngineError::Params(format!("unknown deck format `{shown}`; known: {}", known.join(", ")))
+    })
 }
 
 fn write(s: &mut Session, p: &Value) -> Result<Value> {
     let name: &str = req(p, "format")?;
-    let format = fieldcraft_decks::format(name).ok_or_else(|| {
-        let shown: String = name.chars().take(32).collect();
-        let known: Vec<&str> = fieldcraft_decks::FORMATS.iter().map(|f| f.name).collect();
-        EngineError::Params(format!("unknown deck format `{shown}`; known: {}", known.join(", ")))
-    })?;
+    let format = writer(name)?;
     let path = super::file_param(s, p, "path", Access::Write)?;
     let steps: Option<Vec<String>> = super::opt(p, "steps")?;
-    let units = match p.get("units").and_then(Value::as_str) {
+    let units = match p.get("units").filter(|v| !v.is_null()) {
         None => s.units().preset(),
-        Some(label) => fieldcraft_model::units::Preset::from_label(label).ok_or_else(|| {
-            let known: Vec<&str> = fieldcraft_model::units::Preset::ALL.iter().map(|u| u.label()).collect();
-            EngineError::invalid("units", format!("must be one of {}", known.join(", ")))
-        })?,
+        Some(_) => units_param(p, "units")?.unwrap_or_else(|| s.units().preset()),
     };
     let deck = format.write_steps(&s.model, steps.as_deref(), units)?;
     fieldcraft_io::fs::write_output(Path::new(&path), deck.text.as_bytes())?;
