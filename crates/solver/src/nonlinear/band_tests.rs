@@ -82,6 +82,9 @@ fn with_run<T>(model: &Model, f: impl FnOnce(&mut Run<'_>) -> T) -> T {
         scheduled: Vec::new(),
         followers: Vec::new(),
         springs: None,
+        structural: Vec::new(),
+        structural_dofs: Vec::new(),
+        body_loads: Vec::new(),
         mesh_tangent,
         nonlinear_elements,
         finite: false,
@@ -116,6 +119,7 @@ fn with_run<T>(model: &Model, f: impl FnOnce(&mut Run<'_>) -> T) -> T {
         augmentation: 0,
         converged_scale: 0.,
         converged_moment: 0.,
+        moments_left_out: 0,
     };
     run.contact = run.problem.contacts.iter().map(Interface::committed).collect();
     f(&mut run)

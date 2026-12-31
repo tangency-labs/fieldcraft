@@ -1,0 +1,87 @@
+{
+ "title": "Clamped bar rolled into a circle (geometrically exact beams)",
+ "kind": "theory",
+ "source": "Pure bending of an elastic rod, κ = M/(E I): under M = 2πEI/L the bar closes into a circle, u = −L and w = 0 (J. C. Simo, L. Vu-Quoc, A three-dimensional finite-strain rod model, part II, Computer Methods in Applied Mechanics and Engineering 58(1):79–116, 1986, the clamped rod under an end moment)",
+ "quantities": [
+  {
+   "id": "u_beam2",
+   "quantity": "tip displacement u/L, beam2",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Bend",
+     "nodes": [
+      7
+     ]
+    },
+    "pointer": "/nodes/0/displacement/0",
+    "scale": 0.08333333333333333
+   },
+   "value": -1.0,
+   "tolerance": {
+    "absolute": 1e-05
+   },
+   "reason": "constant curvature in every element and chords of one length: the polygon closes on any mesh; the tolerance admits rounding and the Newton tolerance"
+  },
+  {
+   "id": "w_beam2",
+   "quantity": "tip displacement w/L, beam2",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Bend",
+     "nodes": [
+      7
+     ]
+    },
+    "pointer": "/nodes/0/displacement/2",
+    "scale": 0.08333333333333333
+   },
+   "value": 0.0,
+   "tolerance": {
+    "absolute": 1e-05
+   },
+   "reason": "constant curvature in every element and chords of one length: the polygon closes on any mesh; the tolerance admits rounding and the Newton tolerance"
+  },
+  {
+   "id": "u_beam3",
+   "quantity": "tip displacement u/L, beam3",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Bend",
+     "nodes": [
+      20
+     ]
+    },
+    "pointer": "/nodes/0/displacement/0",
+    "scale": 0.08333333333333333
+   },
+   "value": -1.0,
+   "tolerance": {
+    "absolute": 1e-05
+   },
+   "reason": "constant curvature in every element and chords of one length: the polygon closes on any mesh; the tolerance admits rounding and the Newton tolerance"
+  },
+  {
+   "id": "w_beam3",
+   "quantity": "tip displacement w/L, beam3",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Bend",
+     "nodes": [
+      20
+     ]
+    },
+    "pointer": "/nodes/0/displacement/2",
+    "scale": 0.08333333333333333
+   },
+   "value": 0.0,
+   "tolerance": {
+    "absolute": 1e-05
+   },
+   "reason": "constant curvature in every element and chords of one length: the polygon closes on any mesh; the tolerance admits rounding and the Newton tolerance"
+  }
+ ]
+}

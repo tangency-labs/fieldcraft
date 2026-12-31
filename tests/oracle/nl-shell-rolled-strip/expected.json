@@ -1,0 +1,47 @@
+{
+ "title": "Clamped strip rolled into a circle by an end moment (finite-rotation shells)",
+ "kind": "benchmark",
+ "source": "K. Y. Sze, X. H. Liu, S. H. Lo, Popular benchmark problems for geometric nonlinear analysis of shells, Finite Elements in Analysis and Design 40(11):1551–1569, 2004, cantilever subjected to an end moment; the exact solution is pure bending to the radius E I/M, so M = 2πEI/L closes the strip into a circle: u = −L, w = 0",
+ "quantities": [
+  {
+   "id": "u_tip",
+   "quantity": "tip displacement along the strip, u/L",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Bend",
+     "nodes": [
+      65
+     ]
+    },
+    "pointer": "/nodes/0/displacement/0",
+    "scale": 0.08333333333333333
+   },
+   "value": -1.0,
+   "tolerance": {
+    "relative": 0.01
+   },
+   "reason": "exact: the tip comes back to the root. Flat elements carry the arc by its chords, an error of second order in their angle, 2π/64 here"
+  },
+  {
+   "id": "w_tip",
+   "quantity": "tip displacement across the strip, w/L",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Bend",
+     "nodes": [
+      65
+     ]
+    },
+    "pointer": "/nodes/0/displacement/2",
+    "scale": 0.08333333333333333
+   },
+   "value": 0.0,
+   "tolerance": {
+    "absolute": 0.01
+   },
+   "reason": "exact, with u's tolerance of the length"
+  }
+ ]
+}
