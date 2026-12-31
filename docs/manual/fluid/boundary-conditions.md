@@ -674,11 +674,12 @@ this resolution: c_D 3.4 % above).
 
 ## Limitations
 
-- Halfway walls (the default) are staircase. Interpolated walls are linear interpolation only
-  (no quadratic variant), not mass conservative, their position moves with τ (keep τ⁺ ≤ 1),
-  links with q < ½ and no second fluid cell keep halfway bounce-back, and they are refused with a
-  wall model or a free surface. They apply to any collision, on the CPU and the GPU; the
-  verification cases run the two-relaxation-time one.
+- Halfway walls (the default) are staircase. Neither linear nor quadratic interpolation conserves
+  mass. The linear rule's wall position moves with τ (keep τ⁺ ≤ 1). The quadratic rule needs more
+  fluid neighbours and is not always more accurate: see the [2D-2 cylinder comparison](../../verification.md#changing-only-the-cylinder-wall-interpolation).
+  See [interpolated bounce-back](#obstacle-walls-interpolated-bounce-back) for which links fall
+  back to linear or halfway. Both rules are available on the CPU and GPU, but not with a wall
+  model or a free surface.
 - The temperature lattice and conducting solids keep halfway walls with either setting.
 - Obstacles do not move: a moving wall is tangential motion of a fixed surface.
 - Slip faces and symmetry planes are box faces only; obstacle faces take walls and moving walls.

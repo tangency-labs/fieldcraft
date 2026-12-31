@@ -220,6 +220,30 @@ band, but the next partial cycle reaches 3.24049 at 7.860 s, just above it. Usin
 lift crossings instead of upward ones includes that peak. The lift maximum also misses its
 band. A quieter start does not establish convergence.
 
+### Changing only the cylinder wall interpolation
+
+Does the [quadratic wall rule](manual/fluid/boundary-conditions.md#obstacle-walls-interpolated-bounce-back)
+bring both force peaks into their bands? Repeat the three ramped runs at τ⁺ = 0.51 above
+(from rest, T = 2.5 T₀, u = 0.5/N), changing only `walls` from `"interpolated"` to
+`"interpolated_quadratic"`. Same `78e74b97` executable and cylinder. All 180, 356 and 532
+obstacle links respectively used the quadratic rule; none fell back to linear or halfway.
+
+The first three force and frequency columns use complete cycles between upward lift crossings
+(8, 9 and 8 cycles). The last two include the partial cycles at both ends of the same 4.8–8 s
+window. All peaks are sampled, not fitted.
+
+| N | Max Mach | C_D peaks | C_L,max | St | Full C_D,max | Full C_L,max |
+|---|---|---|---|---|---|---|
+| 10 | 0.12217 | 3.42577–3.45423 | 0.69167 | 0.29435 | 3.45568 | 0.69215 |
+| 20 | 0.06437 | 3.31994–3.32402 | 1.01065 | 0.29979 | 3.32402 | 1.01065 |
+| 30 | 0.04298 | 3.23885–3.24434 | 0.98974 | 0.30159 | 3.24496 | 0.99023 |
+
+At N = 30 the first four quadratic drag peaks are in the band and the last four are above it,
+against eight in the band with the linear rule. The largest positive lift moves closer to 0.99
+but reaches it only in a partial cycle (0.99023 at 7.856 s). Taking downward crossings includes
+that peak too. Neither choice puts both maxima in their bands. This compares wall rules in a
+short window, not their orders of convergence.
+
 ## Fluid capabilities at a glance
 
 The fluid capabilities verified against theory, benchmarks or experiment, with their numbers and proposed
