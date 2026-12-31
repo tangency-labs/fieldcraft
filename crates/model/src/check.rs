@@ -786,6 +786,16 @@ impl Model {
             let subject = format!("load `{name}`");
             match self.nodal_values(load, &resolved) {
                 Ok(Some(values)) => {
+                    if let Load::Force { target: Target::Set(s), distribution: Distribution::Total, .. }
+                    | Load::Moment { target: Target::Set(s), distribution: Distribution::Total, .. } = load
+                    {
+                        let set = set_of(s);
+                        let on_edges = set.edges.iter().filter_map(|e| self.edge_nodes(*e)).flatten().collect();
+                        let planar_edges = !resolved.planar_edges(s).is_empty();
+                        if let Some(m) = Self::unevenly_shared(s, set, planar_edges, &on_edges, &values) {
+                            d.warning(&subject, m);
+                        }
+                    }
                     nodal_loads.insert(name.clone(), values);
                 }
                 Ok(None) => {}
@@ -1491,6 +1501,10 @@ impl Model {
         Ok(Some(match distribution {
             Distribution::PerNode => set.nodes.iter().map(|n| (*n, vector)).collect(),
             Distribution::Total if set.faces.is_empty() && edges.is_empty() => {
+                // A line of elements' edges carries it by length, as faces do by area.
+                if let Some(w) = self.along_edges(name, set)? {
+                    return Ok(Some(w.into_iter().map(|(n, w)| (n, scale(vector, w))).collect()));
+                }
                 let share = 1.0 / set.nodes.len() as f64;
                 set.nodes.iter().map(|n| (*n, scale(vector, share))).collect()
             }
@@ -1504,6 +1518,46 @@ impl Model {
                 w.into_iter().map(|(n, a)| (n, scale(vector, a / area))).collect()
             }
         }))
+    }
+
+    /// Each node's share of a load spread by length along the element edges of set `name`; `None` for a set
+    /// without edges, or with nodes off them, which share it equally ([`Self::unevenly_shared`] says so).
+    fn along_edges(&self, name: &str, set: &ResolvedSet) -> std::result::Result<Option<BTreeMap<u32, f64>>, String> {
+        if set.edges.is_empty() {
+            return Ok(None);
+        }
+        let mut weights = self.line_weights(&set.edges).map_err(|e| e.to_string())?;
+        if !set.nodes.iter().all(|n| weights.contains_key(n)) {
+            return Ok(None);
+        }
+        let length: f64 = weights.values().sum();
+        if !(length > 0.0 && length.is_finite()) {
+            return Err(format!("the edges of set `{name}` have no length to share the load by"));
+        }
+        weights.values_mut().for_each(|w| *w /= length);
+        Ok(Some(weights))
+    }
+
+    /// What to say of a total force or moment on set `name`, shared out as `values`, whose nodes do not all
+    /// lie on what spreads it: beside faces (2D: loaded edges) the other nodes take nothing, and beside edges
+    /// they make every node take the same, however long the elements are.
+    fn unevenly_shared(name: &str, set: &ResolvedSet, planar_edges: bool, on_edges: &BTreeSet<u32>, values: &[(u32, [f64; 3])]) -> Option<String> {
+        if !set.faces.is_empty() || planar_edges {
+            let loaded: BTreeSet<u32> = values.iter().map(|(n, _)| *n).collect();
+            let without: Vec<u32> = set.nodes.iter().copied().filter(|n| !loaded.contains(n)).collect();
+            let on = if set.faces.is_empty() { "edges" } else { "faces" };
+            return (!without.is_empty()).then(|| {
+                format!("it is spread over the {on} of set `{name}` only: the set's nodes off them ({}) take none of it", first_labels(&without))
+            });
+        }
+        let off: Vec<u32> = set.nodes.iter().copied().filter(|n| !on_edges.contains(n)).collect();
+        (!on_edges.is_empty() && !off.is_empty()).then(|| {
+            format!(
+                "set `{name}` has edges and nodes off them ({}), so every node takes the same share, however long the elements \
+                 beside it are; give the edges a set of their own to spread the load along their length",
+                first_labels(&off)
+            )
+        })
     }
 
     /// A torque about the axis of an axisymmetric model with twist as nodal ring torques

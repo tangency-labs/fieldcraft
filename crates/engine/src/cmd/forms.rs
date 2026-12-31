@@ -1021,7 +1021,7 @@ pub const REMOTE: &[Field] = &[
 ];
 
 const DISTRIBUTION: Field = choice("distribution", "Distribution", &[("total", "Total"), ("per_node", "Per node")])
-    .help("Total: the value is split over the target's nodes. Per node: every node gets the full value.")
+    .help("Total: the value is split over the region, by area on faces, by length along edges, equally over picked nodes. Per node: every node gets the full value.")
     .def("\"total\"");
 const LOAD_SET: Field = reference("set", "Region", C::Set).help("The faces or elements the load acts on.").req();
 

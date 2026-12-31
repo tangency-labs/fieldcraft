@@ -279,7 +279,7 @@ element names, cards and keywords):
   as nodal values. It fails when the check finds an error.
 - **Loads that keep their meaning on any mesh.** A force or moment on a set is a total by
   default: split by the consistent nodal weights `∫ N_i dA` of the set's faces (Gauss quadrature
-  on each face's own linear or quadratic geometry), or equally over a set of nodes only. Applying
+  on each face's own linear or quadratic geometry), by length along a set's element edges, or equally over a set of nodes only. Applying
   it at every node is an explicit, mesh-dependent opt-in (`per_node`). A traction is force per
   area on faces. The expansion lives in `resolve`, so the deck writers and the solver share it.
 - **Reference point labels** are stored with the point: chosen from the top of the label range
