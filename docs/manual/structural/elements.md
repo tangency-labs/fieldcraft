@@ -376,8 +376,12 @@ generators and the circumference are exactly flat.
   size are refused.
 - **Mass.** Consistent: ρ t on the translations, ρ (t³/12 + t e²) on the rotations, ρ t e
   coupling translations and bending rotations when the reference surface is offset; the drilling
-  rotation takes the bending rotary inertia, which keeps the mass matrix positive definite.
+  rotation takes the bending rotary inertia about the mid-surface, ρ t³/12, which keeps the mass
+  matrix positive definite.
   Lumped: the diagonal scaled to the element's mass, the rotary inertia isotropic about the node.
+  With an offset the implicit solvers' lumped mass also couples each node's translation and
+  rotation, since the node's mass lies on the mid-surface; explicit dynamics keeps the diagonal
+  ([what that costs](explicit-dynamics.md#limitations)).
 - **Stresses.** Section forces and the stresses at the bottom, middle and top of the section at
   the integration points, extrapolated bilinearly to the nodes (quadrilateral) or taken at the
   nodes (triangle). Transverse shear stress is reported at the mid-surface as 3/2 Q/t.

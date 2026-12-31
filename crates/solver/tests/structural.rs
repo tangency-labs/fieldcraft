@@ -323,6 +323,36 @@ fn simply_supported_plate_deflection_and_frequency() {
     }
 }
 
+/// A free strip vibrates alike wherever its nodes lie in the thickness (#1932): the first five
+/// frequencies of a 10 × 1 × 0.5 strip (bending, in its plane too) with its reference surface on
+/// the mid-surface and on either face agree, with the consistent and the lumped mass, for quad4
+/// and tri3.
+#[test]
+fn an_offset_leaves_the_frequencies_alone() {
+    for kind in [ElementKind::Quad4, ElementKind::Tri3] {
+        for mass in [MassKind::Consistent, MassKind::Lumped] {
+            let modes = |offset: f64| {
+                let mut b =
+                    Build::new(Elastic::Isotropic { young: 1e6, poisson: 0.0 }, 1.0, Procedure::Frequency { modes: 11, min_hz: None, max_hz: None });
+                let elements = b.surface([20, 2], kind, 1, |u, v| [10.0 * u, v, 0.0]);
+                b.section("strip", elements, SectionKind::Shell { thickness: 0.5, offset, points: 5 });
+                let r = solve_frequency(&b.model, None, &FrequencyOptions { mass, shift: None }, &Limits::default()).unwrap();
+                // Past the six rigid motions.
+                r.modes.iter().skip(6).map(|m| m.frequency).collect::<Vec<_>>()
+            };
+            let middle = modes(0.0);
+            assert_eq!(middle.len(), 5, "{kind:?} {mass:?}");
+            for offset in [0.5, -0.5] {
+                let shifted = modes(offset);
+                assert_eq!(shifted.len(), 5, "{kind:?} {mass:?} {offset}");
+                eprintln!("{kind:?} {mass:?} offset {offset}: {shifted:.6?} vs {middle:.6?}");
+                // Twist is discretised a little differently off the mid-surface.
+                assert!(shifted.iter().zip(&middle).all(|(a, b)| rel(*a, *b) < 1e-4), "{kind:?} {mass:?} {offset}: {shifted:?} vs {middle:?}");
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Beams
 // ---------------------------------------------------------------------------------------------

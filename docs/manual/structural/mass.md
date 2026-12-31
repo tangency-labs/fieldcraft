@@ -80,8 +80,8 @@ Kraige, app. B). The values are therefore those of the mass matrices the solvers
 element's own quadrature. [`solve.frequency`](frequency.md) takes its total mass, centre and inertia,
 and [`solve.implicit_dynamic`](implicit-dynamics.md) its total mass, from this calculation, so they
 agree to the last digit. With `"mass": "lumped"` they are
-those of the lumped matrices, whose mass is at the nodes: the same mass, usually with more inertia,
-and an offset shell with its centre at the nodes.
+those of the lumped matrices, whose mass is at the nodes: the same mass, usually with more inertia.
+An offset shell keeps its centre on the mid-surface.
 
 The drilling rotation of a shell, about its normal, has an inertia in the element's mass matrix that
 keeps the matrix positive definite. It is not part of the body and is left out.

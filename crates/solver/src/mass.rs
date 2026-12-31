@@ -32,7 +32,7 @@
 //! - Point masses: their mass and inertia at every node of their target.
 //!
 //! Lumped matrices give the lumped model's values: the same mass, all of it at the nodes (an offset
-//! shell's too, which has its centre off them only in the consistent matrix).
+//! shell's on the mid-surface, along the normal from them, as in the consistent matrix).
 
 use std::collections::{BTreeMap, BTreeSet};
 
