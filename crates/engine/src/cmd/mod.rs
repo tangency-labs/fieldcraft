@@ -213,6 +213,7 @@ pub static ALL: &[CommandSpec] = &[
     define::SET_CREATE,
     define::SET_EDIT,
     define::SET_DELETE,
+    define::SET_FROM_REGION,
     instances::LIST,
     instances::SET,
     instances::RENAME,

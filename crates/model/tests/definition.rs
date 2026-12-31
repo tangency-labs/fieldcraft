@@ -1200,3 +1200,130 @@ fn a_set_of_labels_from_a_replaced_mesh_is_refused_while_used() {
 fn of_set_is_clean(m: &Model, name: &str) -> bool {
     m.check().iter().all(|d| d.subject != format!("set `{name}`"))
 }
+
+#[test]
+fn a_union_of_sets_resolves_to_every_member_once_and_follows_renames() {
+    let mut m = defined();
+    m.add_set("ends", Set::of_sets(vec!["root".into(), "end".into()])).unwrap();
+    let r = m.resolve_set("ends").unwrap();
+    assert_eq!(r.faces, vec![ElementFace { element: 1, face: 6 }, ElementFace { element: 2, face: 4 }]);
+    assert_eq!(r.nodes, vec![1, 2, 3, 4, 9, 10, 11, 12]);
+    // A node in two included sets is listed once.
+    m.add_set("twice", Set::of_sets(vec!["all".into(), "end".into()])).unwrap();
+    assert_eq!(m.resolve_set("twice").unwrap().nodes.len(), 12);
+
+    // One level only, no self-inclusion, no missing sets.
+    assert!(m.add_set("deep", Set::of_sets(vec!["ends".into()])).is_err());
+    assert!(m.replace_set("root", Set::of_sets(vec!["end".into()])).is_err(), "an included set cannot include others");
+    assert!(m.add_set("self", Set::of_sets(vec!["self".into()])).is_err());
+    assert!(m.add_set("ghost", Set::of_sets(vec!["nope".into()])).is_err());
+
+    // A region a remesh left with old labels is refused as its definition's own, and one a used union includes too.
+    let mut old = m.clone();
+    old.add_load("p", Load::Pressure { set: "ends".into(), magnitude: 1.0 }).unwrap();
+    old.mark_sets_stale(&["end".to_string()], "a remesh replaced the mesh they were on");
+    assert!(
+        old.check().iter().any(|d| d.severity == Severity::Error && d.subject == "set `end`" && d.message.contains("remesh")),
+        "{:?}",
+        old.check()
+    );
+    let region = Set { nodes: vec![1], owner: Some(Owner::BoundaryCondition("hold".into())), ..Set::default() };
+    old.add_set("hold-region", region).unwrap();
+    old.mark_sets_stale(&["hold-region".to_string()], "a remesh replaced the mesh they were on");
+    let found = old.check();
+    assert!(found.iter().any(|d| d.subject == "the region of boundary condition `hold`" && d.message.contains("remesh")), "{found:?}");
+
+    // An included set is in use; a rename reaches the union.
+    assert!(m.remove_set("end").is_err());
+    m.rename(fieldcraft_model::rename::Kind::Set, "end", "tip-face").unwrap();
+    assert_eq!(m.set("ends").unwrap().sets, vec!["root".to_string(), "tip-face".to_string()]);
+    assert_eq!(m.resolve_set("ends").unwrap().nodes.len(), 8);
+
+    // The union survives a remesh with other labels.
+    bar(&mut m, 4, 100);
+    assert_eq!(m.resolve_set("ends").unwrap().faces, vec![ElementFace { element: 101, face: 6 }, ElementFace { element: 104, face: 4 }]);
+    let json = serde_json::to_string(&m).unwrap();
+    assert_eq!(serde_json::from_str::<Model>(&json).unwrap(), m);
+}
+
+#[test]
+fn a_union_reports_as_many_missing_members_as_its_sets() {
+    let mut m = defined();
+    m.add_set("gone", Set { elements: (501..=530).collect(), ..Set::default() }).unwrap();
+    m.add_set("with-gone", Set::of_sets(vec!["gone".into(), "end".into()])).unwrap();
+    // 30 missing elements: 20 named, then the other 10 counted, directly and through the union.
+    let direct = m.resolve_set("gone").unwrap_err().to_string();
+    let union = m.resolve_set("with-gone").unwrap_err().to_string();
+    assert!(direct.ends_with("and 10 more"), "{direct}");
+    assert!(union.ends_with("and 10 more"), "{union}");
+    assert_eq!(union.matches("is not in the mesh").count(), 20, "{union}");
+}
+
+#[test]
+fn a_set_owned_by_a_definition_goes_with_it() {
+    let mut m = defined();
+    let region = Set { owner: Some(Owner::BoundaryCondition("hold".into())), ..Set::of_geometry(vec![GeometryRef::face("Bar", "right").unwrap()]) };
+    m.add_set("hold-region", region).unwrap();
+    m.add_boundary_condition("hold", BoundaryCondition::Fixed { target: Target::Set("hold-region".into()) }).unwrap();
+    assert_eq!(m.owned_set(&Owner::BoundaryCondition("hold".into())), Some("hold-region"));
+    assert_eq!(m.set_subject("hold-region"), "the region of boundary condition `hold`");
+    assert_eq!(m.set_subject("end"), "set `end`");
+    assert!(m.add_set("both", Set::of_sets(vec!["hold-region".into()])).is_err(), "a region is saved as a set before it is included");
+
+    // The region follows a rename of its owner, and is deleted with it.
+    m.rename(fieldcraft_model::rename::Kind::BoundaryCondition, "hold", "grip").unwrap();
+    assert_eq!(m.owned_set(&Owner::BoundaryCondition("grip".into())), Some("hold-region"));
+    m.remove_boundary_condition("grip").unwrap();
+    assert!(m.set("hold-region").is_none());
+
+    // A region still used by another definition is given up, not deleted.
+    let owned = Set { owner: Some(Owner::Load("p".into())), ..Set::of_geometry(vec![GeometryRef::face("Bar", "right").unwrap()]) };
+    m.add_set("p-region", owned).unwrap();
+    m.add_load("p", Load::Pressure { set: "p-region".into(), magnitude: 1.0 }).unwrap();
+    m.add_load("q", Load::Pressure { set: "p-region".into(), magnitude: 2.0 }).unwrap();
+    m.remove_load("p").unwrap();
+    assert!(m.set("p-region").is_some_and(|s| !s.is_owned()));
+    assert_eq!(m.free_set_name("p-region").unwrap(), "p-region-2");
+    assert_eq!(m.free_set_name("fresh").unwrap(), "fresh");
+}
+
+#[test]
+fn a_region_saved_as_a_set_is_a_named_set_of_its_own() {
+    let mut m = defined();
+    let owner = Owner::Load("p".into());
+    let region = Set { owner: Some(owner.clone()), ..Set::of_geometry(vec![GeometryRef::face("Bar", "right").unwrap()]) };
+    m.add_set("p-region", region).unwrap();
+    m.add_load("p", Load::Pressure { set: "p-region".into(), magnitude: 1.0 }).unwrap();
+    assert!(m.save_region_as_set(&owner, "root").is_err(), "a name in use is refused");
+    m.save_region_as_set(&owner, "outlet").unwrap();
+    assert!(m.set("p-region").is_none());
+    assert!(m.set("outlet").is_some_and(|s| !s.is_owned()));
+    assert_eq!(m.load("p"), Some(&Load::Pressure { set: "outlet".into(), magnitude: 1.0 }));
+    assert!(m.save_region_as_set(&owner, "again").is_err(), "nothing is owned any more");
+    m.remove_load("p").unwrap();
+    assert!(m.set("outlet").is_some(), "a named set stays");
+
+    // An edit to another target prunes the region nothing uses.
+    m.add_set("q-region", Set { owner: Some(Owner::Load("q".into())), ..Set::of_sets(vec!["end".into()]) }).unwrap();
+    m.add_load("q", Load::Pressure { set: "q-region".into(), magnitude: 1.0 }).unwrap();
+    m.prune_owned_sets(&Owner::Load("q".into()));
+    assert!(m.set("q-region").is_some(), "still used");
+    m.replace_load("q", Load::Pressure { set: "end".into(), magnitude: 1.0 }).unwrap();
+    m.prune_owned_sets(&Owner::Load("q".into()));
+    assert!(m.set("q-region").is_none());
+
+    // A region its owner no longer targets, but another definition still names, becomes a named set.
+    m.add_set("r-region", Set { owner: Some(Owner::Load("r".into())), ..Set::of_sets(vec!["end".into()]) }).unwrap();
+    m.add_load("r", Load::Pressure { set: "r-region".into(), magnitude: 1.0 }).unwrap();
+    m.add_load("other", Load::Pressure { set: "r-region".into(), magnitude: 1.0 }).unwrap();
+    m.replace_load("r", Load::Pressure { set: "end".into(), magnitude: 1.0 }).unwrap();
+    m.prune_owned_sets(&Owner::Load("r".into()));
+    assert!(m.set("r-region").is_some_and(|s| !s.is_owned()));
+    assert_eq!(m.owned_set(&Owner::Load("r".into())), None);
+
+    // A union's members, flattened for readers of members (a grid solve), are its sets' own.
+    m.add_set("ends", Set::of_sets(vec!["root".into(), "end".into()])).unwrap();
+    let flat = m.flat_set("ends").unwrap();
+    assert!(flat.sets.is_empty());
+    assert_eq!(flat.geometry, vec![GeometryRef::face("Bar", "left").unwrap(), GeometryRef::face("Bar", "right").unwrap()]);
+}

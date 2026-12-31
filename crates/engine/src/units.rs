@@ -492,13 +492,30 @@ fn each_number(v: &mut Value, dim: Dim, parent: Option<&Value>, index: usize, pa
     }
 }
 
+/// Call `leaf` on the numbers of a set given inline in place of one's name (`region`, or in `target`: #1583), which its
+/// command's form does not list: the point its shell side faces. A form with a `region` of its own reads that itself.
+fn inline_regions(form: &[Field], obj: &mut Map<String, Value>, leaf: &mut dyn Leaf) -> Result<()> {
+    if form.iter().any(|f| f.key == "region") {
+        return Ok(());
+    }
+    if let Some(Value::Object(region)) = obj.get_mut("region") {
+        walk(crate::cmd::forms::SET, region, "region", leaf, 1)?;
+    }
+    if let Some(Value::Object(region)) = obj.get_mut("target").and_then(|t| t.get_mut("region")) {
+        walk(crate::cmd::forms::SET, region, "target.region", leaf, 1)?;
+    }
+    Ok(())
+}
+
 /// `params` with every number its form describes converted into `target`: bare numbers are in
 /// `input` (or their field's fixed unit), others carry their unit. A value of the wrong
 /// dimension, an unknown unit or a number out of range is refused, naming the field.
 pub fn convert_params(form: &[Field], params: &Value, input: &DisplaySystem, target: &DisplaySystem) -> Result<Value> {
     let mut out = params.clone();
     if let Value::Object(o) = &mut out {
-        walk(form, o, "", &mut ToTarget { input, target }, 0)?;
+        let leaf = &mut ToTarget { input, target };
+        walk(form, o, "", leaf, 0)?;
+        inline_regions(form, o, leaf)?;
     }
     Ok(out)
 }
@@ -520,7 +537,8 @@ pub fn with_units(form: &[Field], params: &Value, input: &DisplaySystem) -> Valu
     let mut out = params.clone();
     if let Value::Object(o) = &mut out {
         // Annotating never fails.
-        let _ = walk(form, o, "", &mut Annotate { input }, 0);
+        let leaf = &mut Annotate { input };
+        let _ = walk(form, o, "", leaf, 0).and_then(|()| inline_regions(form, o, leaf));
     }
     out
 }
