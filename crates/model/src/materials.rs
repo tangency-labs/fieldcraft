@@ -565,6 +565,81 @@ pub struct Erosion {
     pub plastic_strain: f64,
 }
 
+/// Growth or shrinkage of a tissue (or a swelling gel, a curing resin): the stretches a small
+/// piece cut free of its surroundings would take by itself along three perpendicular directions,
+/// F_g = Σ gₐ aₐ ⊗ aₐ (E. K. Rodriguez, A. Hoger, A. D. McCulloch, *Stress-dependent finite growth
+/// in soft elastic tissues*, J. Biomech. 27:455–467, 1994). It acts in nonlinear static steps
+/// with large displacements, where the material sees F F_g⁻¹ and what the surroundings hold back
+/// becomes stress.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Growth {
+    /// The stretch ratios along direction 1, direction 2 and their cross product: above 1 grows,
+    /// below 1 shrinks, 1 leaves the length alone.
+    pub stretches: [f64; 3],
+    /// Direction 1 (any length), X by default.
+    #[serde(default = "x_axis")]
+    pub axis_1: [f64; 3],
+    /// Direction 2, at right angles to direction 1, Y by default.
+    #[serde(default = "y_axis")]
+    pub axis_2: [f64; 3],
+}
+
+fn x_axis() -> [f64; 3] {
+    [1.0, 0.0, 0.0]
+}
+
+fn y_axis() -> [f64; 3] {
+    [0.0, 1.0, 0.0]
+}
+
+/// The largest cosine between the two growth directions taken as a right angle (the rounding of
+/// typed components; direction 2 is then squared up exactly).
+const RIGHT_ANGLE: f64 = 1e-5;
+
+impl Growth {
+    /// The growth stretches are ratios within this range.
+    pub const RANGE: [f64; 2] = [0.1, 10.0];
+
+    /// The three unit directions.
+    fn directions(&self) -> Result<[[f64; 3]; 3]> {
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let unit = |what: &str, v: [f64; 3]| {
+            let largest = v.iter().fold(0.0f64, |m, c| m.max(c.abs()));
+            if !(largest > 0.0 && v.iter().all(|c| c.is_finite())) {
+                return Err(Error::Invalid(format!("growth {what} needs finite components that are not all zero")));
+            }
+            let v = v.map(|c| c / largest);
+            let length = dot(v, v).sqrt();
+            Ok(v.map(|c| c / length))
+        };
+        let a = unit("axis_1", self.axis_1)?;
+        let b = unit("axis_2", self.axis_2)?;
+        let cosine = dot(a, b);
+        if cosine.abs() > RIGHT_ANGLE {
+            return Err(Error::Invalid("growth axis_2 must be at right angles to axis_1".into()));
+        }
+        let b = unit("axis_2", [b[0] - cosine * a[0], b[1] - cosine * a[1], b[2] - cosine * a[2]])?;
+        Ok([a, b, [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]])
+    }
+
+    /// The growth tensor F_g in global axes (symmetric).
+    pub fn tensor(&self) -> Result<[[f64; 3]; 3]> {
+        let [low, high] = Self::RANGE;
+        for g in self.stretches {
+            if !(low..=high).contains(&g) {
+                return Err(Error::Invalid(format!("growth stretches are ratios between {low} and {high}, got {g}")));
+            }
+        }
+        let axes = self.directions()?;
+        Ok(std::array::from_fn(|i| std::array::from_fn(|j| self.stretches.iter().zip(&axes).map(|(g, a)| g * a[i] * a[j]).sum())))
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        self.tensor().map(|_| ())
+    }
+}
+
 /// Melting and freezing: the latent heat released between the liquidus and the solidus, over
 /// which the liquid fraction falls from 1 to 0 (linearly in temperature; an equal solidus and
 /// liquidus is a pure substance's isothermal front). A fluid domain of the material stops
@@ -831,6 +906,9 @@ pub struct Material {
     /// Latent heat of melting and freezing (needs a specific heat).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phase_change: Option<PhaseChange>,
+    /// Growth or shrinkage, acting in nonlinear static steps with large displacements.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub growth: Option<Growth>,
     /// Properties that follow the temperature ([`crate::curves`]); each table needs its constant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature_dependent: Option<TemperatureDependent>,
@@ -920,6 +998,12 @@ impl Material {
             p.validate()?;
             if self.thermal.and_then(|t| t.specific_heat).is_none() {
                 return Err(Error::Invalid("a phase change needs the material's specific heat".into()));
+            }
+        }
+        if let Some(g) = &self.growth {
+            g.validate()?;
+            if self.elastic.is_none() {
+                return Err(Error::Invalid("growth needs the material's elastic constants".into()));
             }
         }
         if let Some(d) = &self.temperature_dependent {
@@ -1468,6 +1552,33 @@ mod tests {
         let back = out.converted(&|q, v| mm.to_si(q, v).ok()).unwrap();
         let again = back.material("Water").unwrap().temperature_dependent.as_ref().unwrap();
         assert!((again.viscosity.as_ref().unwrap().0[1][1] - 0.85e-3).abs() < 1e-15);
+    }
+
+    #[test]
+    fn growth_is_a_symmetric_stretch_along_its_axes() {
+        let m: Material = serde_json::from_value(serde_json::json!({
+            "elastic": {"type": "isotropic", "young": 1e4, "poisson": 0.45}, "growth": {"stretches": [1.2, 1.0, 0.9]}
+        }))
+        .unwrap();
+        m.validate().unwrap();
+        assert_eq!(serde_json::from_value::<Material>(serde_json::to_value(&m).unwrap()).unwrap(), m);
+        assert_eq!(m.growth.unwrap().tensor().unwrap(), [[1.2, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.9]]);
+        // Along (3, 4, 0)/5 and (−4, 3, 0)/5, whatever the axes' lengths.
+        let g = Growth { stretches: [1.5, 1.0, 2.0], axis_1: [3.0, 4.0, 0.0], axis_2: [-0.8, 0.6, 0.0] };
+        let want = [[1.0 + 0.5 * 0.36, 0.5 * 0.48, 0.0], [0.5 * 0.48, 1.0 + 0.5 * 0.64, 0.0], [0.0, 0.0, 2.0]];
+        let t = g.tensor().unwrap();
+        assert!(t.iter().flatten().zip(want.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-14), "{t:?}");
+        for bad in [
+            Growth { stretches: [0.0, 1.0, 1.0], ..g },
+            Growth { stretches: [f64::NAN, 1.0, 1.0], ..g },
+            Growth { stretches: [11.0, 1.0, 1.0], ..g },
+            Growth { axis_1: [0.0; 3], ..g },
+            Growth { axis_2: [f64::INFINITY, 0.0, 0.0], ..g },
+            Growth { axis_2: [1.0, 1.0, 0.0], ..g },
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
+        assert!(Material { elastic: None, density: Some(1000.0), ..m }.validate().is_err());
     }
 
     #[test]

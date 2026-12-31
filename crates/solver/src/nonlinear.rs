@@ -449,6 +449,8 @@ struct Problem<'a> {
     materials: Vec<MaterialModel>,
     /// Predecessor's nodal temperature state `(weight_of_t_ref, offset)` at λ = 0, if any.
     prev_temps: Option<(Vec<f64>, Vec<f64>)>,
+    /// The share of the materials' growth reached before this step (0 for a step of its own).
+    grown: f64,
     /// The step's temperature field at λ = 1, per mesh node (`None` where the field leaves a
     /// node at its material's reference temperature); `None` without one.
     field: Option<Vec<Option<f64>>>,
@@ -730,8 +732,31 @@ impl Problem<'_> {
     /// end temperatures (the reference temperature without one) to the step's field (J2
     /// Johnson–Cook softening and thermal strain): the material's expansion and reference
     /// temperature, or no expansion from the Johnson–Cook room temperature; `None` without a
-    /// field (or predecessor temperatures) or for a material neither affects.
+    /// field (or predecessor temperatures) or for a material neither affects. A material that
+    /// grows carries its growth tensor at λ too, I + f (F_g − I) with f from the predecessor's
+    /// share to 1, whether or not it has temperatures.
     fn temperature(&self, e: usize, lambda: f64) -> Option<Temperature> {
+        let thermal = self.thermal(e, lambda);
+        let el = self.mesh.elements.get(e)?;
+        let Some(full) = &el.growth else { return thermal };
+        let share = self.grown + (1.0 - self.grown) * lambda;
+        let growth = Some(std::array::from_fn(|i| {
+            std::array::from_fn(|j| {
+                let one = if i == j { 1.0 } else { 0.0 };
+                full.get(i).and_then(|r| r.get(j)).map_or(one, |g| one + share * (g - one))
+            })
+        }));
+        Some(match thermal {
+            Some(t) => Temperature { growth, ..t },
+            None => {
+                let still = el.plastic.as_ref().filter(|j2| j2.is_temperature_dependent()).map_or(0.0, |j2| j2.initial_temperature());
+                Temperature { alpha: [0.0; 3], reference: still, nodal: vec![still; el.nodes.len()], growth }
+            }
+        })
+    }
+
+    /// The thermal part of [`Problem::temperature`].
+    fn thermal(&self, e: usize, lambda: f64) -> Option<Temperature> {
         if self.field.is_none() && self.prev_temps.is_none() {
             return None;
         }
@@ -754,7 +779,7 @@ impl Problem<'_> {
                 (1.0 - lambda) * start + lambda * end
             })
             .collect();
-        (softens || nodal.iter().any(|t| *t != reference)).then_some(Temperature { alpha, reference, nodal })
+        (softens || nodal.iter().any(|t| *t != reference)).then_some(Temperature { alpha, reference, nodal, growth: None })
     }
 
     /// End-of-step nodal temperature representation `(weight_of_t_ref, offset)` at final `lambda`.
@@ -1520,6 +1545,25 @@ fn split_reference<'u>(el: &Elem, ue: &'u [f64]) -> (&'u [f64], &'u [f64]) {
     ue.split_at(ue.len().saturating_sub(count))
 }
 
+/// The largest out-of-plane shear of a 2D section's growth tensor taken as rounding.
+const OUT_OF_PLANE_GROWTH: f64 = 1e-10;
+
+/// The share of the materials' growth reached at the end of the steps `settings` continues
+/// from: each takes it from where its predecessor left it towards 1 by its load factor.
+fn grown_before(model: &Model, settings: &NonlinearStatic) -> f64 {
+    let mut factors = Vec::new();
+    let mut cursor = settings.continues_from.as_deref();
+    while let Some(name) = cursor {
+        let Some(Procedure::NonlinearStatic(n)) = model.step(name).map(|s| &s.procedure) else { break };
+        factors.push(n.load_factor(1.0));
+        if factors.len() >= model.steps().len() {
+            break;
+        }
+        cursor = n.continues_from.as_deref();
+    }
+    factors.iter().rev().fold(0.0, |share, factor| share + (1.0 - share) * factor)
+}
+
 /// Refuse what nonlinear steps cannot take yet, and warn about what they simplify.
 fn check_supported(
     model: &Model,
@@ -1542,6 +1586,18 @@ fn check_supported(
     for e in &mesh.elements {
         if !settings.nonlinear_geometry && e.hyperelastic.is_some() {
             return Err(at(format!("a hyperelastic material without nonlinear geometry (element {})", e.label)));
+        }
+        if let Some(g) = &e.growth {
+            if !settings.nonlinear_geometry {
+                return Err(at(format!("growth without nonlinear geometry (element {})", e.label)));
+            }
+            if settings.arc_length.is_some() {
+                return Err(at(format!("growth with arc-length control (element {})", e.label)));
+            }
+            // A 2D section has no shear out of its plane.
+            if e.theory.is_some() && (g[0][2].abs() > OUT_OF_PLANE_GROWTH || g[1][2].abs() > OUT_OF_PLANE_GROWTH) {
+                return Err(at(format!("growth of a 2D section along directions oblique to its plane (element {})", e.label)));
+            }
         }
     }
     if let Some(name) = step.loads.iter().find(|n| matches!(model.load(n), Some(Load::Centrifugal { .. }))) {
@@ -2003,6 +2059,7 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
         element_kinds,
         materials,
         prev_temps,
+        grown: grown_before(model, settings),
         field,
         graph,
         contacts,
@@ -3005,6 +3062,7 @@ mod tests {
             element_kinds,
             materials,
             prev_temps: None,
+            grown: 0.0,
             field: None,
             graph,
             contacts: Vec::new(),
@@ -3463,6 +3521,7 @@ mod tests {
             element_kinds,
             materials,
             prev_temps: None,
+            grown: 0.0,
             field,
             graph,
             contacts,

@@ -89,6 +89,7 @@ fn with_run<T>(model: &Model, f: impl FnOnce(&mut Run<'_>) -> T) -> T {
         element_kinds: kinds,
         materials,
         prev_temps: None,
+        grown: 0.0,
         field: None,
         graph,
         contacts: Interface::all(model, &resolved, &mesh, false, &mut warnings).unwrap(),

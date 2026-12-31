@@ -1661,6 +1661,8 @@ update are written from (cited again in the module docs):
 - Thermal strain by the multiplicative split F = F_m F_θ: V. A. Lubarda, *Constitutive
   theories based on the multiplicative decomposition of deformation gradient: thermoelasticity,
   elastoplasticity, and biomechanics*, Appl. Mech. Rev. 57(2):95–108, 2004.
+- Growth by the multiplicative split F = F_e F_g: E. K. Rodriguez, A. Hoger, A. D. McCulloch,
+  *Stress-dependent finite growth in soft elastic tissues*, J. Biomech. 27(4):455–467, 1994.
 
 ## Part P: Symmetric indefinite factorization, linear buckling and arc-length, as implemented
 

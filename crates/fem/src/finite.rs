@@ -40,6 +40,11 @@
 //! 1 + α ΔT is the engineering definition of α, so a free body grows by exactly α ΔT. At small
 //! strain the split is additive, ε_m = ε − α ΔT. Reported strains are the total ones.
 //!
+//! **Growth** ([`Temperature::growth`]) enters the same way: F = F_m F_θ F_g with a given growth
+//! tensor F_g (E. K. Rodriguez, A. Hoger, A. D. McCulloch, *Stress-dependent finite growth in soft
+//! elastic tissues*, J. Biomech. 27:455–467, 1994; Lubarda 2004), so the material sees
+//! F_m = F F_g⁻¹ F_θ⁻¹ and the loops run on the grown volume J_θ det F_g dV₀.
+//!
 //! **Small strain** ([`Kinematics::Small`], a step without nonlinear geometry with an inelastic
 //! material): the same loops on the linear kinematics, ε = sym ∇u with the reference gradients,
 //! f = ∫ Bᵀ σ dV₀ and K = ∫ Bᵀ 𝔻 B dV₀ with the material's consistent tangent 𝔻, and no
@@ -101,7 +106,7 @@ use crate::dense::{Cholesky, Matrix, inverse3};
 use crate::element::{Formulation, PointStress, Solid, accumulate_symmetric, b_block};
 use crate::hybrid::pressure_basis;
 use crate::plane::{Column, GENERALIZED_DOFS, Plane, Theory, sub_block};
-use crate::rotation::{IDENTITY, Mat3};
+use crate::rotation::{IDENTITY, Mat3, mul};
 use crate::{Error, Result};
 
 /// Internal forces (element degrees of freedom, node by node) and, when asked for, the tangent.
@@ -123,12 +128,14 @@ pub enum Kinematics {
 
 /// The temperatures of an element in a nonlinear step: the linear expansion coefficients along
 /// X, Y, Z (zero for a material that does not expand), the reference temperature at which the
-/// thermal strain is zero, and the temperature at each node.
+/// thermal strain is zero, and the temperature at each node; with the growth tensor F_g of a
+/// material that grows, the other stretch that carries no stress.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Temperature {
     pub alpha: [f64; 3],
     pub reference: f64,
     pub nodal: Vec<f64>,
+    pub growth: Option<Mat3>,
 }
 
 impl Temperature {
@@ -139,51 +146,89 @@ impl Temperature {
         if self.alpha.iter().chain(&self.nodal).chain([&self.reference]).any(|v| !v.is_finite()) {
             return Err(Error::Invalid("temperatures and expansion coefficients must be finite".into()));
         }
+        if self.growth.iter().flatten().flatten().any(|v| !v.is_finite()) {
+            return Err(Error::Invalid("the growth tensor must be finite".into()));
+        }
         Ok(())
     }
 }
 
-/// The temperature at a point and its thermal stretches ϑᵢ = 1 + αᵢ (T − T_ref).
+/// A growth tensor F_g as the kinematics use it.
+#[derive(Debug, Clone, Copy)]
+struct Grown {
+    inverse: Mat3,
+    /// det F_g.
+    volume: f64,
+    /// F_g − I as a small strain (engineering shears).
+    strain: [f64; 6],
+}
+
+/// The temperature at a point and its thermal stretches ϑᵢ = 1 + αᵢ (T − T_ref), and the
+/// material's growth.
 #[derive(Debug, Clone, Copy)]
 struct Heat {
     temperature: Option<f64>,
     stretch: [f64; 3],
+    grown: Option<Grown>,
 }
 
 impl Heat {
     /// At a point of shape function values `n`.
     fn at(t: Option<&Temperature>, n: &[f64]) -> Result<Heat> {
-        let Some(t) = t else { return Ok(Heat { temperature: None, stretch: [1.0; 3] }) };
+        let Some(t) = t else { return Ok(Heat { temperature: None, stretch: [1.0; 3], grown: None }) };
         let temperature: f64 = t.nodal.iter().zip(n).map(|(a, b)| a * b).sum();
         let stretch = t.alpha.map(|a| 1.0 + a * (temperature - t.reference));
         if !stretch.iter().all(|v| *v > 0.0 && v.is_finite()) {
             return Err(Error::Degenerate(format!("the thermal stretches {stretch:?} at T = {temperature} are not positive")));
         }
-        Ok(Heat { temperature: Some(temperature), stretch })
+        let grown = match &t.growth {
+            // The tensor is symmetric; positive leading minors (Sylvester) make it a stretch with positive
+            // directions, so an interpolated tensor that flips a direction is refused, not taken as a rotation.
+            Some(g) => match inverse3(g) {
+                Some((inverse, volume)) if g[0][0] > 0.0 && g[0][0] * g[1][1] - g[0][1] * g[1][0] > 0.0 && volume > 0.0 => {
+                    Some(Grown { inverse, volume, strain: small_strain(g) })
+                }
+                _ => return Err(Error::Degenerate(format!("the growth tensor {g:?} is not a stretch with positive directions"))),
+            },
+            None => None,
+        };
+        Ok(Heat { temperature: Some(temperature), stretch, grown })
     }
 
-    /// J_θ = ϑ₁ ϑ₂ ϑ₃.
+    /// J_θ = ϑ₁ ϑ₂ ϑ₃, times det F_g with growth.
     fn volume(&self) -> f64 {
-        self.stretch.iter().product()
+        let thermal: f64 = self.stretch.iter().product();
+        match &self.grown {
+            Some(g) => thermal * g.volume,
+            None => thermal,
+        }
     }
 
-    /// The mechanical part F_m = F F_θ⁻¹ of a deformation gradient.
+    /// The mechanical part F_m = F F_g⁻¹ F_θ⁻¹ of a deformation gradient.
     fn mechanical(&self, f: &Mat3) -> Mat3 {
+        let f = match &self.grown {
+            Some(g) => mul(f, &g.inverse),
+            None => *f,
+        };
         std::array::from_fn(|i| std::array::from_fn(|j| f[i][j] / self.stretch[j]))
     }
 
-    /// The mechanical part ε − α (T − T_ref) of a small strain.
+    /// The mechanical part ε − α (T − T_ref) − (F_g − I) of a small strain.
     fn mechanical_strain(&self, e: &[f64; 6]) -> [f64; 6] {
-        std::array::from_fn(|k| if k < 3 { e[k] - (self.stretch[k] - 1.0) } else { e[k] })
+        let thermal: [f64; 6] = std::array::from_fn(|k| if k < 3 { e[k] - (self.stretch[k] - 1.0) } else { e[k] });
+        match &self.grown {
+            Some(g) => std::array::from_fn(|k| thermal[k] - g.strain[k]),
+            None => thermal,
+        }
     }
 }
 
 /// What one integration point gives the element.
 struct PointKinematics {
-    /// The point's share of the reference volume (of the thermally expanded volume J_θ dV₀ at
+    /// The point's share of the reference volume (of the thermally expanded and grown volume at
     /// finite strain).
     weight: f64,
-    /// The deformation gradient, and its mechanical part F_m = F F_θ⁻¹ the material sees.
+    /// The deformation gradient, and its mechanical part F_m = F F_g⁻¹ F_θ⁻¹ the material sees.
     total: Mat3,
     f: Mat3,
     /// det F_m, or the dilatation 1 + tr ε_m of small strain (what a mixed element projects).
@@ -1604,12 +1649,20 @@ mod tests {
             alpha: [1e-3, 2e-3, 1.5e-3],
             reference: 20.0,
             nodal: (0..n).map(|i| 20.0 + 40.0 * (i as f64 * 0.37).sin()).collect(),
+            growth: None,
         };
+        let grown = Some([[1.1, 0.05, 0.0], [0.05, 0.95, 0.02], [0.0, 0.02, 1.05]]);
         for f in [Formulation::Full, Formulation::Hybrid { pressures: 4 }] {
             let solid = Solid::new(ElementKind::Hex20, &x20, f).unwrap();
             let points = solid.rule().points().len();
-            let t = field(20);
-            for (m, kin, len) in [(&neo, Kinematics::Finite, 0), (&plastic, Kinematics::Finite, HISTORY), (&plastic, Kinematics::Small, HISTORY)] {
+            for (m, kin, len, growth) in [
+                (&neo, Kinematics::Finite, 0, None),
+                (&plastic, Kinematics::Finite, HISTORY, None),
+                (&plastic, Kinematics::Small, HISTORY, None),
+                (&neo, Kinematics::Finite, 0, grown),
+                (&plastic, Kinematics::Small, HISTORY, grown),
+            ] {
+                let t = Temperature { growth, ..field(20) };
                 let u = displacement(20, 0.03);
                 let committed = vec![0.0; points * len];
                 let k = solid.nonlinear(m, &u, kin, Some(&t), &committed, &mut committed.clone(), true).unwrap().tangent.unwrap();
@@ -1629,7 +1682,7 @@ mod tests {
                 }
             }
             // Free expansion by a uniform 150 degrees: no force, no stress.
-            let uniform = Temperature { alpha: [1e-3, 2e-3, 1.5e-3], reference: 20.0, nodal: vec![170.0; 20] };
+            let uniform = Temperature { alpha: [1e-3, 2e-3, 1.5e-3], reference: 20.0, nodal: vec![170.0; 20], growth: None };
             let stretch = uniform.alpha.map(|a| 1.0 + 150.0 * a);
             let u: Vec<[f64; 3]> = x20.iter().map(|x| std::array::from_fn(|k| (stretch[k] - 1.0) * x[k])).collect();
             let r = solid.nonlinear(&neo, &u, Kinematics::Finite, Some(&uniform), &[], &mut [], false).unwrap();
@@ -1895,7 +1948,7 @@ mod tests {
             Plane::new(ElementKind::Quad8, &quad8, Formulation::Full, Theory::GeneralizedPlaneStrain { thickness: 0.7, reference: [0.0, 0.0] })
                 .unwrap();
         let affine: Vec<[f64; 2]> = quad8.iter().map(|p| [0.2 * p[0], 0.2 * p[1]]).collect();
-        let heat = Temperature { alpha: [0.1; 3], reference: 0.0, nodal: vec![2.0; 8] };
+        let heat = Temperature { alpha: [0.1; 3], reference: 0.0, nodal: vec![2.0; 8], growth: None };
         let f = grown.nonlinear_with_reference(&neo, &affine, &[0.2 * 0.7, 0.0, 0.0], Kinematics::Finite, Some(&heat), &[], &mut [], false).unwrap();
         assert!(f.force.iter().all(|v| v.abs() < 1e-9 * 300.0), "{:?}", f.force);
     }

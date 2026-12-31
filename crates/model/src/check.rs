@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::connector::axis_zero;
 use crate::loads::Distribution;
-use crate::{BoundaryCondition, Elastic, ElementKind, Error, Extent, Load, Model, Procedure, Result, SectionKind, Target};
+use crate::{BoundaryCondition, Elastic, ElementKind, Error, Extent, Load, Model, NonlinearStatic, Procedure, Result, SectionKind, Target};
 
 /// Phrase starting the warning and refusal for contact in a linear static step, matched by UI
 /// quick-fixes to offer switching the step to nonlinear static.
@@ -287,12 +287,24 @@ impl Model {
     /// so it cannot be solved. A frequency step may be free-free; a dynamic one may fly free.
     pub fn idle_steps(&self) -> impl Iterator<Item = &crate::Step> {
         let defined = !self.boundary_conditions.is_empty() || !self.loads.is_empty();
+        // Growth drives a nonlinear step by itself, with no load or condition of its own, once a grounded connector
+        // holds the model: growth does not restrain rigid motion, so without one the step keeps its diagnostic.
+        let grounded = self.connectors.values().any(|c| c.second.is_none());
         self.steps.iter().filter(move |s| {
             defined
                 && s.boundary_conditions.is_empty()
                 && s.loads.is_empty()
                 && matches!(s.procedure, Procedure::Static {} | Procedure::NonlinearStatic(_) | Procedure::Buckle { .. })
+                && !(grounded && matches!(&s.procedure, Procedure::NonlinearStatic(n) if self.growth_drives(n)))
         })
+    }
+
+    /// Whether the model's growth changes in a nonlinear static step: some material grows (not by the identity), and
+    /// the step's load path moves it (a path whose factors are all zero leaves it alone; no path ramps it from 0 to 1).
+    fn growth_drives(&self, n: &NonlinearStatic) -> bool {
+        let grows = self.sections.values().any(|s| self.material(&s.material).is_some_and(|m| m.growth.is_some_and(|g| g.stretches != [1.0; 3])));
+        let moves = n.load_path.as_ref().is_none_or(|path| path.iter().any(|p| p[1] != 0.0));
+        grows && moves
     }
 
     /// Resolve the model for writing or solving. Fails with every error the check finds, and on a
@@ -988,7 +1000,7 @@ impl Model {
                     }
                 }
                 Procedure::NonlinearStatic(n) => {
-                    if s.loads.is_empty() && !prescribes_motion && n.continues_from.is_none() {
+                    if s.loads.is_empty() && !prescribes_motion && !self.growth_drives(n) && n.continues_from.is_none() {
                         d.warning(&subject, "nothing loads the model in this step");
                     }
                 }

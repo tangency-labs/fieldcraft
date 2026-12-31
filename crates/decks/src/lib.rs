@@ -158,6 +158,9 @@ pub(crate) fn unsupported(format: &'static str, items: BTreeSet<String>) -> Resu
 /// materials with electromagnetic properties.
 pub(crate) fn thermal_items(model: &Model) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
+    for (name, _) in model.materials().iter().filter(|(_, m)| m.growth.is_some()) {
+        out.insert(format!("material `{name}`: growth (not written to decks; FieldCraft's own nonlinear static steps take it)"));
+    }
     for step in model.steps().iter().filter(|s| s.procedure.is_thermal()) {
         out.insert(format!("step `{}`: {} steps (not written to decks yet)", step.name, step.procedure.name()));
     }

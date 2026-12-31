@@ -192,6 +192,9 @@ pub fn material<'a>(model: &'a Model, body: &str, warnings: &mut Vec<String>) ->
     if found.plastic.is_some() || found.hyperelastic.is_some() || found.temperature_dependent.is_some() {
         warnings.push(format!("material `{}`: a linear solve uses its elastic constants alone", short(&section.material)));
     }
+    if found.growth.is_some() {
+        warnings.push(format!("material `{}`: a linear solve leaves its growth out", short(&section.material)));
+    }
     Ok((GridMaterial { young, poisson, density: found.density.unwrap_or(0.0) }, section.material.as_str()))
 }
 

@@ -421,10 +421,15 @@ pub fn solve_implicit_dynamic(model: &Model, step: Option<&str>, options: &Impli
 }
 
 /// Refuse what a linear step cannot represent: a material in use with plasticity, damage,
-/// erosion or a hyperelastic law.
+/// erosion, a hyperelastic law or growth.
 fn refuse_inelastic(model: &Model) -> Result<()> {
     let used: BTreeSet<&str> = model.sections().values().map(|s| s.material.as_str()).collect();
     for name in used {
+        if model.material(name).is_some_and(|m| m.growth.is_some()) {
+            return Err(Error::NotSupported(format!(
+                "material `{name}` grows: an implicit dynamic step is linear; growth acts in nonlinear static steps with large displacements"
+            )));
+        }
         if let Some(m) = model.material(name)
             && (m.plastic.is_some() || m.damage.is_some() || m.erosion.is_some() || m.hyperelastic.is_some())
         {

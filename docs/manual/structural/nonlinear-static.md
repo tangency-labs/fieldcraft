@@ -263,6 +263,10 @@ the split is additive, ε_m = ε − α ΔT, and elastic elements on their linea
 equivalent nodal forces as a dead load. A Johnson–Cook material softens at the point's
 temperature. The expansion coefficient is constant in temperature.
 
+A material's [growth](materials.md#kinematic-growth) joins the same split, F = F_m F_θ F_g, and
+follows the load factor from none to all of it. A step that continues from another one starts at
+the growth its predecessor reached. It needs nonlinear geometry.
+
 ### Arc length
 
 `arc_length` makes the load factor an unknown (Riks 1979, Crisfield 1981). Each increment keeps
@@ -571,7 +575,7 @@ Tests:
   warning.
 - The follower-pressure tangent omits the skew part: convergence may be linear on open loaded
   surfaces.
-- Arc-length steps refuse a load path, temperatures and contact.
+- Arc-length steps refuse a load path, temperatures, growth and contact.
 - The thermal expansion coefficient is constant in temperature.
 
 ## Implementation
