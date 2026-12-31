@@ -473,6 +473,7 @@ fn read(s: &mut Session, p: &Value) -> Result<Value> {
         grid,
         solid,
         open_faces: BoxFace::ALL.map(open),
+        openings: Vec::new(),
         frames,
         history_times,
         forces: Vec::new(),

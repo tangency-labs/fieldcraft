@@ -253,6 +253,10 @@ pub struct FluidResult {
     pub solid: Vec<bool>,
     /// Per box face (in [`fieldcraft_model::BoxFace::ALL`] order): an inlet or outlet.
     pub open_faces: [bool; 6],
+    /// The inlets and outlets on part of a box face, saved with the results by format 7 (the
+    /// encodings before it read this struct field by field, so it is no part of them).
+    #[serde(skip)]
+    pub openings: Vec<crate::OpeningCells>,
     /// The initial field and `frames` more, evenly spaced to the end.
     pub frames: Vec<Frame>,
     pub history_times: Vec<f64>,
@@ -291,6 +295,10 @@ impl FluidResult {
         fieldcraft_model::BoxFace::ALL.iter().zip(self.open_faces).any(|(f, open)| {
             let a = f.axis();
             open && ijk[a] == if f.is_max() { self.grid.cells[a].saturating_sub(1) } else { 0 }
+        }) || self.openings.iter().any(|o| {
+            let a = o.face.axis();
+            ijk[a] == if o.face.is_max() { self.grid.cells[a].saturating_sub(1) } else { 0 }
+                && o.cells.iter().zip(ijk).all(|([lo, hi], c)| (*lo..*hi).contains(&c))
         })
     }
 
@@ -1005,6 +1013,20 @@ fn run_checkpointed(
     let open_faces = fieldcraft_model::BoxFace::ALL.map(|f| {
         matches!(setup.domain.faces.get(f), fieldcraft_model::FaceCondition::Velocity { .. } | fieldcraft_model::FaceCondition::Pressure { .. })
     });
+    let regions = setup.domain.open_regions()?;
+    let openings = setup
+        .domain
+        .openings
+        .iter()
+        .zip(regions.iter().filter(|r| r.opening.is_some()))
+        .map(|(o, r)| {
+            let mut cells = [[0; 2]; 3];
+            for (to, from) in cells.iter_mut().flatten().zip(r.cells.iter().flatten()) {
+                *to = usize::try_from(*from).map_err(|_| Error::Limit(format!("opening `{}` lies past the cells that can be addressed", o.name)))?;
+            }
+            Ok(crate::OpeningCells { name: o.name.clone(), face: r.face, cells })
+        })
+        .collect::<Result<Vec<_>>>()?;
     let solids = setup
         .thermal
         .iter()
@@ -1060,6 +1082,7 @@ fn run_checkpointed(
         grid: setup.grid,
         solid,
         open_faces,
+        openings,
         frames: out_frames,
         history_times,
         forces,
