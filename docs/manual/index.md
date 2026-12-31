@@ -40,6 +40,7 @@ operators](fluid/collision.md), [boundary conditions](fluid/boundary-conditions.
 transfer](fluid/heat-transfer.md), [fans and vents](fluid/fans-and-vents.md), [free
 surface](fluid/free-surface.md), [steady state and averaging](fluid/steady-state-and-averaging.md), [the GPU backend](fluid/gpu.md), [finite-volume flow](fluid/finite-volume.md) (the wall zone's solver) and its [fluid analysis in the app](fluid/finite-volume-analysis.md) and [fluid
 results](fluid/fluid-results.md).
+Whether preloaded bolts hold under given loads is a check by hand formulas: [Bolted joints](structural/bolted-joints.md).
 
 ## Conventions
 
