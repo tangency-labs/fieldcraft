@@ -118,6 +118,23 @@
 //! [`locate`], [`evaluate`]) in the elements outside the layer and transforms it ([`Huygens`]): the
 //! power out, and per direction r e^{jkr} (E_θ, E_φ), the directivity and, for one plane wave,
 //! the bistatic cross-section 4π |r E_s|² / |E₀|².
+//!
+//! A step driven by its ports has one far field per port, that port alone driven and the others
+//! matched, its field scaled to 1 W of incident power: a wave a = 1 carries 1 / (2 Z) with Z the
+//! port's wave impedance (or a lumped port's Z_s), so the scale is √(2 Z). Beside the directivity
+//! 4πU / P_rad a direction has the gain 4πU / P_acc, P_acc = 1 − |S_pp|² the power the port accepts,
+//! and the realized gain 4πU / P_inc (IEEE Std 145; C. A. Balanis, Antenna Theory, 4th ed., Wiley
+//! 2016, ch. 2), so realized gain = (1 − |S_pp|²) gain.
+//!
+//! P_acc is exact for the discrete problem, not only in the limit of a fine mesh. With port p driven
+//! by a = 1 the system is A x = 2 j g c, c its projection, g = β ν (k₀ η₀ / Z_s for a lumped port) and
+//! cᵀ x = 1 + S_pp. A is symmetric with the imaginary part g c cᵀ + L, L what every other term loses
+//! (the absorbing faces, the metal, the other ports, the matched layer, a lumped port's non-uniform
+//! field). The imaginary part of xᴴ A x = 2 j g xᴴ c is therefore g |1 + S_pp|² + xᴴ L x =
+//! 2 g (1 + Re S_pp), and so 1 − |S_pp|² = xᴴ L x / g. A computed x leaves a residual r = 2 j g c − A x,
+//! which adds Im(xᴴ r) / g to the right side: rounding alone, up to Σ |xᵢ| |rᵢ| / g. Forming S_pp = cᵀ x − 1
+//! and its square rounds too. An accepted power within the bound on both ([`accepted_rounding`]) cannot be
+//! told from none, and has no gain.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -803,13 +820,14 @@ impl Sampling {
     /// `frequencies`: a box reaching into the layer is refused as a point in no element. Only
     /// the elements it meets are kept. The directions and the box are checked before any matrix
     /// is built:
-    /// - the box encloses every dipole of `sources`, every element of a material other than
-    ///   vacuum and every conductor face outside the layer, strictly inside it, so it lies in the
-    ///   vacuum the free-space transformation assumes outside it (a box through a material or a
-    ///   metal sheet, or beside one, is refused; a conductor behind the layer is no scatterer);
-    /// - the transformation's work, a unit per surface point, direction and frequency, and the
-    ///   patterns the sweep keeps, against the factor's cap like the factor's own work and size,
-    ///   counted before the surface is laid out;
+    /// - the box encloses every dipole of `sources`, every face of `ports`, every element of a
+    ///   material other than vacuum and every conductor face outside the layer, strictly inside
+    ///   it, so it lies in the vacuum the free-space transformation assumes outside it (a box
+    ///   through a material or a metal sheet, or beside one, is refused; a conductor behind the
+    ///   layer is no scatterer);
+    /// - the transformation's work, a unit per surface point, direction, frequency and port drive,
+    ///   and the patterns the sweep keeps, against the factor's cap like the factor's own work and
+    ///   size, counted before the surface is laid out;
     /// - the whole box, not only its points, lies in the elements outside the layer: no face on
     ///   the edge of that region (the model's boundary, the layer's inner side, a hole of a
     ///   scatterer) crosses it, so a corner the mesh cuts off between two points is refused
@@ -820,6 +838,7 @@ impl Sampling {
         elements: &[EdgeTet],
         outside: &[usize],
         sources: &[Source],
+        ports: &[Port],
         frequencies: usize,
         limits: &Limits,
     ) -> Result<Sampling> {
@@ -841,6 +860,17 @@ impl Sampling {
                 )));
             }
         }
+        for port in ports {
+            for face in &port.faces {
+                let points = system.face_points(face.tet, &system.key(face)?)?;
+                if !points.iter().all(inside) {
+                    return Err(Error::Invalid(format!(
+                        "the far field's box from {:?} to {:?} m does not strictly enclose every face of port {}; it must enclose every driven port",
+                        request.min, request.max, port.number
+                    )));
+                }
+            }
+        }
         // Every element of a material inside the box: its corners, so its whole (convex) self.
         for i in outside {
             let (Some(t), Some(e)) = (system.tets.get(*i), elements.get(*i)) else {
@@ -860,20 +890,24 @@ impl Sampling {
                 )));
             }
         }
-        // Each pattern point of a source-driven step is held as ten 8-byte entries of the cap (it has no gains).
-        let pattern = frequencies.saturating_mul(request.angles.len()).saturating_mul(10);
+        // Each pattern point is held as 8-byte entries of the cap. A source-driven pattern keeps the
+        // ten-entry count it had before gain and realized gain joined `PatternPoint`; port-driven
+        // patterns add those two entries and are counted per frequency and port drive.
+        let drives = ports.len().max(1);
+        let pattern_entries = if ports.is_empty() { 10 } else { std::mem::size_of::<PatternPoint>().div_ceil(8) };
+        let pattern = frequencies.saturating_mul(drives).saturating_mul(request.angles.len()).saturating_mul(pattern_entries);
         if pattern > limits.max_factor_entries {
             return Err(Error::Limit(format!(
-                "the far field's patterns ({frequencies} frequencies × {} directions) exceed the factor's limit of {}",
+                "the far field's patterns ({frequencies} frequencies × {drives} drives × {} directions) exceed the factor's limit of {}",
                 request.angles.len(),
                 limits.max_factor_entries
             )));
         }
         let count = surface_points(request.panels, request.points)?;
-        let work = count.saturating_mul(request.angles.len().max(1)).saturating_mul(frequencies);
+        let work = count.saturating_mul(request.angles.len().max(1)).saturating_mul(frequencies).saturating_mul(drives);
         if work > limits.max_factor_entries {
             return Err(Error::Limit(format!(
-                "the far field's transformation ({count} surface points × {} directions × {frequencies} frequencies) exceeds the factor's limit of {}",
+                "the far field's transformation ({count} surface points × {} directions × {frequencies} frequencies × {drives} drives) exceeds the factor's limit of {}",
                 request.angles.len(),
                 limits.max_factor_entries
             )));
@@ -921,8 +955,16 @@ impl Sampling {
     }
 
     /// The far field of one frequency's solution (every unknown of the layout) in each of the
-    /// request's directions; `incident` is a single plane wave's |E₀|, for the cross-section.
-    fn far_field(&self, frequency: f64, solution: &[Complex64], incident: Option<f64>) -> Result<FarFieldPoint> {
+    /// request's directions; `incident_field` is a single plane wave's |E₀|, for the cross-section,
+    /// `accepted_power` and `incident_power` a driven port's, W, for the gain and realized gain.
+    fn far_field(
+        &self,
+        frequency: f64,
+        solution: &[Complex64],
+        incident_field: Option<f64>,
+        accepted_power: Option<f64>,
+        incident_power: Option<f64>,
+    ) -> Result<FarFieldPoint> {
         let samples = evaluate(&self.field, &self.located, solution, frequency, &self.surface)?;
         let huygens = Huygens::new(frequency, self.centre, &samples)?;
         let power = huygens.power();
@@ -947,14 +989,55 @@ impl Sampling {
                     e_theta: [f.e_theta.re, f.e_theta.im],
                     e_phi: [f.e_phi.re, f.e_phi.im],
                     directivity: if radiates { Some(huygens.directivity_of(&f)?) } else { None },
-                    cross_section: incident.map(|e0| cross_section(&f, e0)).transpose()?,
-                    gain: None,
-                    realized_gain: None,
+                    cross_section: incident_field.map(|e0| cross_section(&f, e0)).transpose()?,
+                    gain: accepted_power.map(|power| huygens.gain_of(&f, power)).transpose()?,
+                    realized_gain: incident_power.map(|power| huygens.gain_of(&f, power)).transpose()?,
                 })
             })
             .collect::<Result<_>>()?;
         Ok(FarFieldPoint { power, pattern })
     }
+}
+
+/// The right-hand side of `n` rows of a port driven by `source` times its projection `c`.
+fn drive(n: usize, c: &[(usize, f64)], source: Complex64) -> Vec<Complex64> {
+    let mut b = vec![Complex64::new(0.0, 0.0); n];
+    for (r, v) in c {
+        if let Some(b) = b.get_mut(*r) {
+            *b = source * v;
+        }
+    }
+    b
+}
+
+/// A bound on the rounding in the accepted power 1 − |S_pp|² of a port driven by `source` = 2 j g times
+/// its projection `c`, from the computed solution `x` of A x = 2 j g c and |S_pp| = `reflection` (N. J.
+/// Higham, *Accuracy and Stability of Numerical Algorithms*, 2nd ed., SIAM 2002, §3.1, §3.6; ε = 2u):
+///
+/// - of the solve, Σ |xᵢ| |rᵢ| / g (the module docs, "Far field"), with |rᵢ| at most the computed residual
+///   and its own rounding, (m + 4) ε (|A| |x| + |b|)ᵢ for rows of at most m entries, ε leaving the factor
+///   √2 of complex products;
+/// - of S_pp = cᵀ x − 1: n u Σ |cᵢ| |xᵢ| for the n products and their sum, then at most 6 u |S_pp| for the
+///   subtraction, the product with √Z and the quotient by it (both real), each doubled in |S_pp|² by its
+///   factor 2 |S_pp|;
+/// - of |S_pp|² itself, 2 u |S_pp|². 1 − |S_pp|² is then exact for |S_pp|² from ½ to 2 (Sterbenz, §2.5),
+///   which holds wherever little power is accepted.
+///
+/// The last two come to ε |S_pp| (n Σ |cᵢ| |xᵢ| + 7 |S_pp|); 8 in place of 7 covers the terms in u².
+fn accepted_rounding(a: &Csr<Complex64>, c: &[(usize, f64)], source: Complex64, x: &[Complex64], reflection: f64) -> f64 {
+    let b = drive(a.n, c, source);
+    let mut bound = 0.0;
+    for (row, (b, xr)) in b.iter().zip(x).enumerate() {
+        let (columns, values) = a.row(row);
+        let (mut residual, mut size) = (*b, b.norm());
+        for (v, x) in values.iter().zip(columns).filter_map(|(v, k)| Some((v, x.get(*k)?))) {
+            residual -= v * x;
+            size += v.norm() * x.norm();
+        }
+        bound += xr.norm() * (residual.norm() + (columns.len() + 4) as f64 * f64::EPSILON * size);
+    }
+    let projected: f64 = c.iter().filter_map(|(r, v)| Some(v.abs() * x.get(*r)?.norm())).sum();
+    bound / (0.5 * source.norm()) + f64::EPSILON * reflection * (c.len() as f64 * projected + 8.0 * reflection)
 }
 
 /// The bistatic cross-section 4π |F|² / |E₀|² of far field `f` under a plane wave of amplitude
@@ -1010,9 +1093,10 @@ pub fn solve_driven(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
     solve_driven_with(model, step, limits, None)
 }
 
-/// [`solve_driven`], with the far field of a step its sources drive at every frequency of its
-/// sweep when `far` asks for it. Sampling the box tests elements against its points, each test one unit of work,
-/// capped by [`Limits::max_factor_entries`] like the factor's own work.
+/// [`solve_driven`], with the far field at every frequency of the sweep when `far` asks for it: that of the
+/// sources that drive the step ([`DrivenPoint::far_field`]), or one for each port that does
+/// ([`DrivenPoint::port_far_fields`]). Sampling the box tests elements against its points, each test one unit
+/// of work, capped by [`Limits::max_factor_entries`] like the factor's own work.
 pub fn solve_driven_with(model: &Model, step: Option<&str>, limits: &Limits, far: Option<&FarFieldRequest>) -> Result<DrivenResult> {
     sweep(model, step, limits, false, far).map(|(r, _)| r)
 }
@@ -1191,14 +1275,11 @@ fn sweep(
         (false, false) => {
             return Err(Error::NotSupported(format!("step `{}` is driven by its ports and by sources; one or the other, for now", step.name)));
         }
-        (false, true) if far.is_some() => {
-            return Err(Error::Invalid(format!("step `{}` is driven by its ports: a far field needs sources", step.name)));
-        }
         _ => {}
     }
     let outside: Vec<usize> = (0..tets.len()).filter(|i| !in_layer(*i)).collect();
     // The far field's sampling, before any matrix is built.
-    let sampling = far.map(|request| Sampling::new(request, &system, &elements, &outside, &sources, points as usize, limits)).transpose()?;
+    let sampling = far.map(|request| Sampling::new(request, &system, &elements, &outside, &sources, &ports, points as usize, limits)).transpose()?;
     // A plane wave's scattered field: a wall of a scatterer would hold E_s × n = −E_inc × n, not
     // zero, and its load assumes vacuum wherever the layer stretches space. A wall behind the
     // layer, where the scattered field has decayed, holds zero as it should: a face of the
@@ -1430,7 +1511,7 @@ fn sweep(
             }
             let solution = (sampling.is_some() || keep_fields).then(|| whole(&b));
             let far_field = match (&sampling, &solution) {
-                (Some(sampling), Some(solution)) => Some(sampling.far_field(f, solution, incident)?),
+                (Some(sampling), Some(solution)) => Some(sampling.far_field(f, solution, incident, None, None)?),
                 _ => None,
             };
             out.push(DrivenPoint { frequency: f, s: Vec::new(), beta: Vec::new(), absorbed: Vec::new(), far_field, port_far_fields: None });
@@ -1439,25 +1520,16 @@ fn sweep(
             }
             continue;
         }
-        // Each port driven with a = 1.
-        let mut rhs: Vec<Vec<Complex64>> = ports
+        // Each port driven with a = 1: 2 j g times its projection.
+        let sources_of: Vec<Complex64> = ports
             .iter()
-            .zip(&projections)
             .zip(&waves)
-            .map(|((p, c), wave)| {
-                let mut b = vec![Complex64::new(0.0, 0.0); a.n];
-                let source = match *wave {
-                    PortWave::Mode(beta) => 2.0 * j * beta * p.nu,
-                    PortWave::Sheet(resistance) => 2.0 * Impedance::Sheet { resistance }.coefficient(omega),
-                };
-                for (r, cr) in c {
-                    if let Some(x) = b.get_mut(*r) {
-                        *x = source * cr;
-                    }
-                }
-                b
+            .map(|(p, wave)| match *wave {
+                PortWave::Mode(beta) => 2.0 * j * beta * p.nu,
+                PortWave::Sheet(resistance) => 2.0 * Impedance::Sheet { resistance }.coefficient(omega),
             })
             .collect();
+        let mut rhs: Vec<Vec<Complex64>> = projections.iter().zip(&sources_of).map(|(c, source)| drive(a.n, c, *source)).collect();
         {
             let mut views: Vec<&mut [Complex64]> = rhs.iter_mut().map(Vec::as_mut_slice).collect();
             factor.solve_many(&mut views)?;
@@ -1496,13 +1568,53 @@ fn sweep(
                 })
             })
             .collect();
+        let port_far_fields = sampling
+            .as_ref()
+            .map(|sampling| {
+                ports
+                    .iter()
+                    .enumerate()
+                    .map(|(pi, port)| {
+                        let propagates = propagating.get(pi).copied().unwrap_or(false);
+                        let far_field = if propagates {
+                            let z = impedance
+                                .get(pi)
+                                .map(|z| z.re)
+                                .ok_or_else(|| Error::Internal(format!("port {} has no incident impedance", port.number)))?;
+                            if !(z.is_finite() && z > 0.0) {
+                                return Err(Error::Invalid(format!("port {} has no positive finite incident impedance at {f} Hz", port.number)));
+                            }
+                            let scale = std::f64::consts::SQRT_2 * z.sqrt();
+                            let reflection = s
+                                .get(pi)
+                                .and_then(|row| row.get(pi))
+                                .ok_or_else(|| Error::Internal(format!("port {} has no reflection coefficient", port.number)))?;
+                            let accepted = 1.0 - (reflection[0] * reflection[0] + reflection[1] * reflection[1]);
+                            if !accepted.is_finite() {
+                                return Err(Error::Invalid(format!("port {}'s accepted power at {f} Hz is not finite", port.number)));
+                            }
+                            let (Some(source), Some(c), Some(x)) = (sources_of.get(pi), projections.get(pi), rhs.get(pi)) else {
+                                return Err(Error::Internal(format!("port {} has no drive", port.number)));
+                            };
+                            let rounding = accepted_rounding(&a, c, *source, x, libm::hypot(reflection[0], reflection[1]));
+                            let mut field = whole(x);
+                            field.iter_mut().for_each(|v| *v *= scale);
+                            Some(sampling.far_field(f, &field, None, (accepted > rounding).then_some(accepted), Some(1.0))?)
+                        } else {
+                            None
+                        };
+                        Ok(PortFarField { port: port.number, far_field })
+                    })
+                    .collect::<Result<Vec<_>>>()
+            })
+            .transpose()?;
         out.push(DrivenPoint {
             frequency: f,
             s,
             beta: waves.iter().map(|w| w.beta().map(|b| [b.re, b.im])).collect(),
             absorbed,
             far_field: None,
-            port_far_fields: None,
+            port_far_fields,
         });
         if keep_fields {
             fields.push(DrivenField { frequency: f, fields: rhs.iter().map(|x| whole(x)).collect() });
@@ -1597,5 +1709,20 @@ mod tests {
         let far = FarField { theta: 0.0, phi: 0.0, e_theta: c(1e300), e_phi: c(0.0) };
         assert!(cross_section(&far, 1e-300).is_err());
         assert!(cross_section(&far, 0.0).is_err());
+    }
+
+    /// One unknown, A = k + j with g = c = 1, loses nothing: A's imaginary part is the port's own, so |S| = 1. What
+    /// rounding leaves of 1 − |S|² stays within the bound, which stays far below a loss of 1e-12.
+    #[test]
+    fn rounding_in_a_lossless_ports_reflection_is_no_accepted_power() {
+        let (source, c) = (Complex64::new(0.0, 2.0), [(0, 1.0)]);
+        for k in -2000..=2000 {
+            let a = Csr { n: 1, ptr: vec![0, 1], idx: vec![0], val: vec![Complex64::new(f64::from(k), 1.0)] };
+            let x = [source / a.val[0]];
+            let s = x[0] - 1.0;
+            let accepted = 1.0 - (s.re * s.re + s.im * s.im);
+            let bound = accepted_rounding(&a, &c, source, &x, s.norm());
+            assert!(accepted <= bound && bound < 1e-13, "{k}: {accepted:e} {bound:e}");
+        }
     }
 }

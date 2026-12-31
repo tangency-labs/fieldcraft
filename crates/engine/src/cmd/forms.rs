@@ -4361,7 +4361,7 @@ pub const SOLVE_CAVITY: &[Field] =
     &[STEP, MAX_DOFS, MAX_FACTOR, int("max_iterations", "Max Lanczos vectors", 1, 3000).help("Cap on the Lanczos vectors.").hint("3000"), THREADS];
 const FAR_FIELD: &[Field] = &[
     xyz("min", "Box from", D::Length)
-        .help("A corner of the Huygens box: round the sources and scatterers, inside the model and clear of its matched layer.")
+        .help("A corner of the Huygens box: round the sources, scatterers and every driven port, inside the model and clear of its matched layer.")
         .req(),
     xyz("max", "Box to", D::Length).help("The opposite corner of the box.").req(),
     // Whole numbers, so that a count edited in the form reaches the solver as one.
@@ -4375,7 +4375,7 @@ const FAR_FIELD: &[Field] = &[
 ];
 pub const SOLVE_DRIVEN: &[Field] = &[
     STEP,
-    group("far_field", "Far field", FAR_FIELD).help("For a step driven by sources: the far field from a box round them, in the given directions."),
+    group("far_field", "Far field", FAR_FIELD).help("For source-driven steps, the far field round their sources and scatterers; for port-driven steps, the fields of every port normalized to 1 W incident, with other ports matched."),
     MAX_DOFS,
     MAX_FACTOR_DRIVEN,
     THREADS,
@@ -4926,7 +4926,10 @@ const DRIVEN_STEP: Field =
     reference("step", "Step", C::SolvedStep).help("The solved driven step; the driven step shown when empty.").hint("the step shown");
 pub const RESULTS_SPARAMETERS: &[Field] = &[DRIVEN_STEP];
 pub const RESULTS_PORT_MODES: &[Field] = &[DRIVEN_STEP];
-pub const RESULTS_FAR_FIELD: &[Field] = &[DRIVEN_STEP];
+pub const RESULTS_FAR_FIELD: &[Field] = &[
+    DRIVEN_STEP,
+    int("port", "Port", 1, 64).help("The port whose radiated field to read; required for a port-driven step. Below-cutoff fields are null."),
+];
 pub const REACTIONS: &[Field] = &[
     SOLVED,
     references("sets", "Sets", C::Set)
