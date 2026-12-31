@@ -119,10 +119,25 @@ if has appimage; then
   cp "$ICONSET/icon_256x256.png" "$APPDIR/$APP_ID.png"
   ln -s "$APP_ID.png" "$APPDIR/.DirIcon"
   OUT="$DIST/$BASENAME.AppImage"
-  rm -f "$OUT"
+  rm -f "$OUT" "$OUT.zsync"
+  # Update information (AppImageSpec, "GitHub Releases"), read by AppImage updaters such as Gear
+  # Lever from the .upd_info section. Gear Lever only recognises it when it names a .zsync file, and
+  # the .zsync that appimagetool writes beside the AppImage is that file, uploaded with the release.
+  # A nightly offers the nightlies as well (latest-all), a stable release offers stable releases only
+  # (latest): the rule of the app (docs/updates.md).
+  case "$VERSION" in
+    *-nightly.*) UPDATE_SCOPE=latest-all ;;
+    *) UPDATE_SCOPE=latest ;;
+  esac
+  UPDATE_INFO="gh-releases-zsync|tangency-labs|fieldcraft|$UPDATE_SCOPE|fieldcraft-*-linux-$ARCH.AppImage.zsync"
   # Extract-and-run: appimagetool is itself an AppImage, and CI runners have no FUSE.
-  ARCH="$ARCH" APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL" --no-appstream --runtime-file "$RUNTIME" "$APPDIR" "$OUT"
-  echo "wrote $OUT"
+  ARCH="$ARCH" APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL" --no-appstream --runtime-file "$RUNTIME" \
+    --updateinformation "$UPDATE_INFO" "$APPDIR" "$OUT"
+  # Both must exist: without the information Gear Lever has no update source, and without the .zsync
+  # the information points at nothing (appimagetool skips the .zsync when zsyncmake is missing).
+  grep -aqF "$UPDATE_INFO" "$OUT" || { echo "error: $OUT does not carry its update information" >&2; exit 1; }
+  test -s "$OUT.zsync" || { echo "error: $OUT.zsync was not written (is zsyncmake installed?)" >&2; exit 1; }
+  echo "wrote $OUT and $OUT.zsync"
 fi
 
 # Both binaries report the version they were packaged as (a nightly's suffix included).

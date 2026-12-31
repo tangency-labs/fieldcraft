@@ -90,6 +90,14 @@ behind is removed at the next start.
 | `.deb` / `.rpm` | `fieldcraft_<v>_amd64.deb` / `fieldcraft-<v>.x86_64.rpm` | never replaced by the app: the verified package is downloaded to the app's data folder (`updates/`), and the app offers **Open with Installer** and the `sudo apt install …` / `sudo dnf install …` command |
 | Flatpak | none | never replaced by the app: `flatpak update` installs new releases from the [Flatpak repository](releasing.md#flatpak-repository) |
 
+The AppImage also carries its update information (AppImageSpec's GitHub Releases entry, in its
+`.upd_info` section, naming `fieldcraft-*-linux-x86_64.AppImage.zsync`), so AppImage updaters such
+as Gear Lever find the GitHub source without being set up by hand. Each release uploads that
+`.zsync` beside the AppImage. A stable AppImage's entry offers stable releases, a nightly's offers
+the nightlies too, the same rule as the app's. Gear Lever only recognises the information when it
+names a `.zsync`, so an AppImage built before this carries none and needs its update source set in
+Gear Lever once (GitHub, `tangency-labs/fieldcraft`, file `fieldcraft-*-linux-x86_64.AppImage`).
+
 **Help › Reinstall FieldCraft…** downloads and verifies the running version again and swaps it
 in the same way, to repair a damaged install.
 
