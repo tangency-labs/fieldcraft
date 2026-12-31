@@ -161,6 +161,7 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
         let _ = s.model.set_instances(Vec::new());
         warnings.push(format!("the design's instances could not be synced ({e})"));
     }
+    warnings.extend(super::coordinate_system::follow_design(&mut s.model, &design, true));
     let out = json!({
         "name": design.name,
         "bodies": design.bodies.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(),
@@ -184,6 +185,22 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
     s.design = Some(Arc::new(design));
     s.sources.design = Some(source);
     Ok(out)
+}
+
+/// The point of the axis through `origin` along the unit vector `d` at the mid-depth of face `face`
+/// of `mesh`: halfway between the face's extremes along the axis, which its rims' nodes (on the
+/// exact edges) reach whatever the triangulation. The area centroid's foot is mid-depth only for
+/// a symmetric triangulation. `None` for a face without triangles.
+pub(super) fn mid_depth(mesh: &fieldcraft_geometry::SurfaceMesh, face: u32, origin: [f64; 3], d: [f64; 3]) -> Option<[f64; 3]> {
+    let (lo, hi) = mesh
+        .triangles
+        .iter()
+        .zip(&mesh.tri_face)
+        .filter(|(_, t)| **t == face)
+        .flat_map(|(t, _)| t.iter().filter_map(|&v| mesh.positions.get(v as usize)))
+        .map(|p| dot3(sub3(*p, origin), d))
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), t| (lo.min(t), hi.max(t)));
+    (lo <= hi).then(|| add3(origin, scale3(d, 0.5 * (lo + hi))))
 }
 
 /// What opening a surface body means for meshing: it is open by design, not broken.
@@ -443,20 +460,7 @@ fn centre(s: &mut Session, p: &Value) -> Result<Value> {
                     Some(fieldcraft_geometry::FaceSurface::Cylinder { origin, axis: d, .. }) => {
                         let len = dot3(d, d).sqrt();
                         let d = scale3(d, 1.0 / len.max(1e-300));
-                        // The axis point at the face's mid-depth: halfway between its extremes
-                        // along the axis, which its rims' nodes (on the exact edges) reach
-                        // whatever the triangulation. The area centroid's foot is mid-depth only
-                        // for a symmetric triangulation.
-                        let along = mesh
-                            .triangles
-                            .iter()
-                            .zip(&mesh.tri_face)
-                            .filter(|(_, t)| **t == i)
-                            .flat_map(|(t, _)| t.iter().filter_map(|&v| mesh.positions.get(v as usize)))
-                            .map(|p| dot3(sub3(*p, origin), d))
-                            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), t| (lo.min(t), hi.max(t)));
-                        let mid = if along.0 <= along.1 { 0.5 * (along.0 + along.1) } else { dot3(sub3(c, origin), d) };
-                        let foot = add3(origin, scale3(d, mid));
+                        let foot = mid_depth(&mesh, i, origin, d).unwrap_or_else(|| add3(origin, scale3(d, dot3(sub3(c, origin), d))));
                         let same = axis.is_none_or(|(o, a)| {
                             let off = sub3(foot, o);
                             let across = sub3(off, scale3(a, dot3(off, a)));
