@@ -333,6 +333,7 @@ clamps the legend at 100 MPa (deformation scale 173).
 |---|---|---|---|---|
 | Steady conduction through a slab, every solid and formulation | theory: linear T, q = −k ΔT / L | T < 10⁻⁹, flux < 10⁻⁸, heat balance < 10⁻⁸ | exact | `slab_steady_conduction_is_linear_with_the_fourier_flux` |
 | Slab with a uniform source and a convecting end (and with a surface flux), hex20 and tet10 | theory: quadratic T, exact at the nodes | 10⁻⁹ relative; heat balance 10⁻⁹ | exact | `slab_with_a_heat_source_and_convection` |
+| Slab with a uniform source between two equal temperatures, 2 to 16 hex8 | theory: the manufactured field T = 20 + 80 ξ(1 − ξ) °C, exact at the nodes of linear elements | temperature error between the nodes 80/(√30 N²) K, wall flux −40(1 − 1/N) mW/mm² (exact: −40), end reactions −8 W: all to 10⁻⁹ | as stated | `a_manufactured_field_shows_the_error_between_nodes_and_at_the_wall` |
 | Hollow cylinder, radial conduction | theory: T = T₁(1 − ln r / ln 2) and the heat flow | hex20 6 × 6: < 2·10⁻⁴ of ΔT; hex8 16 × 16: < 2·10⁻³; heat flow within 10 times that | as stated | `thick_cylinder_radial_conduction` |
 | Semi-infinite solid with a step temperature, 100 hex8 | theory: erfc(x / 2√(κt)) (Carslaw & Jaeger 1959, §2.4) | < 5·10⁻³ for θ = ½ (200 increments) and θ = 1 (800) | as stated | `transient_conduction_into_a_semi_infinite_solid` |
 | Two blocks of k = 10 and 40, non-matching meshes tied, ends at 20 and 100 | theory: series resistances (Incropera & DeWitt, §3.1) | interface 84, T and flux −640 to < 10⁻⁴ % | 10⁻⁹ rel. | `tie-heat-series` |
