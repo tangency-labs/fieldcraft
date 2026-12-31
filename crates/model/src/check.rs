@@ -86,6 +86,8 @@ pub struct Resolved {
     pub connectors: Vec<crate::ResolvedConnector>,
     /// The check's warnings (a resolved model has no errors).
     pub warnings: Vec<Diagnostic>,
+    /// By magnetostatic step, the diagnostic for its first part without a potential reference.
+    pub magnetic_reference_errors: BTreeMap<String, String>,
     /// How each element of a 2D section (plane stress, plane strain, axisymmetric, and the line
     /// elements of an axisymmetric shell) extends out of its plane; empty for a model without 2D
     /// sections. A model is 2D or not as a whole.
@@ -591,11 +593,11 @@ impl Model {
         }
         if let Some(s) = self.steps.iter().find(|s| s.procedure.is_magnetostatic()) {
             for (name, section) in self.sections() {
-                if !matches!(section.kind, SectionKind::PlaneStress { .. } | SectionKind::PlaneStrain { .. }) {
+                if !matches!(section.kind, SectionKind::PlaneStress { .. } | SectionKind::PlaneStrain { .. } | SectionKind::Axisymmetric { .. }) {
                     d.error(
                         format!("section `{name}`"),
                         format!(
-                            "magnetostatic steps use plane stress or plane strain sections (docs/rfc/0004-magnetostatics.md); step `{}` is magnetostatic",
+                            "magnetostatic steps use plane stress, plane strain or axisymmetric continuum sections (docs/rfc/0004-magnetostatics.md); step `{}` is magnetostatic",
                             s.name
                         ),
                     );
@@ -1041,8 +1043,22 @@ impl Model {
                 }
                 Procedure::Magnetostatic {} => {
                     let bcs = s.boundary_conditions.iter().filter_map(|b| self.boundary_conditions.get(b));
-                    if !bcs.clone().any(BoundaryCondition::is_magnetostatic) {
-                        d.warning(&subject, "no magnetic-potential boundary condition is active, so the magnetic potential is undetermined");
+                    if resolved.extent() == Some(Extent::Revolved) {
+                        for bc in bcs.clone().filter(|b| b.is_magnetostatic() && b.drives()) {
+                            if let Some(label) =
+                                resolved.target_nodes(bc.target()).iter().find(|l| self.nodes.get(l).is_some_and(|n| n.xyz[0] == 0.0))
+                            {
+                                d.error(&subject, format!("magnetic potential A_phi must be zero on the axis (node {label})"));
+                            }
+                        }
+                    }
+                    if let Some(label) = self.unreferenced_magnetic_node(&resolved, bcs.clone()) {
+                        let axis = if resolved.extent() == Some(Extent::Revolved) { " or axis node" } else { "" };
+                        let message = format!(
+                            "the magnetic potential is undetermined at node {label}: its part has no magnetic-potential boundary condition{axis}"
+                        );
+                        d.warning(&subject, message.clone());
+                        resolved.magnetic_reference_errors.insert(s.name.clone(), message);
                     }
                     for b in s
                         .boundary_conditions
@@ -1748,6 +1764,36 @@ impl Model {
             }
         }
         xy_count == 2 && z_rot_ok && z_tr_ok
+    }
+
+    /// A planar part can add a constant to A_z, a revolved part away from the axis
+    /// can add C/r to A_phi. Polynomial elements can hide the latter null mode.
+    fn unreferenced_magnetic_node<'a>(&self, resolved: &Resolved, bcs: impl Iterator<Item = &'a BoundaryCondition>) -> Option<u32> {
+        let held: BTreeSet<_> = bcs.filter(|bc| bc.is_magnetostatic()).flat_map(|bc| resolved.target_nodes(bc.target())).copied().collect();
+        let revolved = resolved.extent() == Some(Extent::Revolved);
+        // Linking each element's nodes to its first gives the same components as the full node graph.
+        let mut links = BTreeMap::<u32, Vec<u32>>::new();
+        for el in resolved.planar.keys().filter_map(|label| self.elements.get(label)) {
+            let Some((&first, rest)) = el.nodes.split_first() else { continue };
+            links.entry(first).or_default().extend_from_slice(rest);
+            for &node in rest {
+                links.entry(node).or_default().push(first);
+            }
+        }
+        // Remove each node once, starting each part at its smallest label.
+        while let Some(&first) = links.keys().next() {
+            let mut pending = vec![first];
+            let mut referenced = false;
+            while let Some(node) = pending.pop() {
+                let Some(neighbours) = links.remove(&node) else { continue };
+                referenced |= held.contains(&node) || (revolved && self.nodes.get(&node).is_some_and(|n| n.xyz[0] == 0.0));
+                pending.extend(neighbours);
+            }
+            if !referenced {
+                return Some(first);
+            }
+        }
+        None
     }
 
     /// Whether every structural component (elements, masses, springs, connectors, couplings, ties)

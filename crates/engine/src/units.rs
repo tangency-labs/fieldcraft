@@ -716,6 +716,7 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         &[
             ("/max_b/value", Dim::Of(Quantity::MagneticFluxDensity)),
             ("/bodies/*/force", Dim::Of(Quantity::ForcePerLength)),
+            ("/bodies/*/axial_force", Dim::Of(Quantity::Force)),
             ("/bodies/*/torque", Dim::Of(Quantity::Force)),
         ],
     ),

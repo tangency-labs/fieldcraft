@@ -607,7 +607,7 @@ pub struct Electromagnetic {
     pub permittivity: f64,
     #[serde(default = "one")]
     pub permeability: f64,
-    /// Remnant magnetization in the XY plane (A/m). Magnetostatic steps use it as a piecewise-constant
+    /// Remanent magnetization (A/m), XY or radial and axial for revolved sections. Magnetostatic steps use it as a piecewise-constant
     /// \(\mathbf{M}\) per material; high-frequency steps ignore it.
     #[serde(default, skip_serializing_if = "magnetization_is_zero")]
     pub magnetization: [f64; 2],
