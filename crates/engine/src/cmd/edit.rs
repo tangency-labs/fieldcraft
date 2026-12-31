@@ -318,6 +318,7 @@ pub(crate) fn prepare_within_history_replay(s: &Session, index: usize, pre_state
     replay.restore(pre_state);
     replay.journal = s.journal.get(..index).unwrap_or_default().to_vec();
     replay.journal_header = s.journal_header.clone();
+    replay.journal_header.mesh_targets.retain(|&i, _| i < index);
     replay
 }
 

@@ -313,6 +313,19 @@ fn axis_datum(m: &Model, by: AxisBy) -> Result<Datum> {
 /// Most mesh nodes a vertex is looked for among.
 const MAX_VERTEX_NODES: usize = 10_000_000;
 
+fn mesh_vertex(m: &Model, body: &str, vertex: &str) -> Result<[f64; 3]> {
+    let at = fieldcraft_model::GeometryRef::new(body, fieldcraft_model::Entity::Vertex(vertex.into()))?;
+    let tags = m.classification().tags_selected_by(&at);
+    m.classification()
+        .nodes()
+        .iter()
+        .take(MAX_VERTEX_NODES)
+        .find(|(_, t)| tags.contains(t))
+        .and_then(|(n, _)| m.node(*n))
+        .map(|node| node.xyz)
+        .ok_or_else(|| EngineError::Params(format!("body `{body}` has no vertex `{vertex}` (geometry.bodies lists its vertices)")))
+}
+
 fn point_datum(s: &Session, by: PointBy) -> Result<Datum> {
     let shape = |body: &str| -> Result<&fieldcraft_geometry::Shape> {
         let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
@@ -328,20 +341,7 @@ fn point_datum(s: &Session, by: PointBy) -> Result<Datum> {
             };
             match design_vertex {
                 Some(point) => point,
-                None => {
-                    let m = &s.model;
-                    let at = fieldcraft_model::GeometryRef::new(body.clone(), fieldcraft_model::Entity::Vertex(vertex.clone()))?;
-                    let tags = m.classification().tags_selected_by(&at);
-                    let node = m
-                        .classification()
-                        .nodes()
-                        .iter()
-                        .take(MAX_VERTEX_NODES)
-                        .find(|(_, t)| tags.contains(t))
-                        .and_then(|(n, _)| m.node(*n))
-                        .ok_or_else(|| EngineError::Params(format!("body `{body}` has no vertex `{vertex}` (geometry.bodies lists its vertices)")))?;
-                    node.xyz
-                }
+                None => mesh_vertex(&s.model, &body, &vertex)?,
             }
         }
         PointBy::Edge { body, edge, fraction } => {

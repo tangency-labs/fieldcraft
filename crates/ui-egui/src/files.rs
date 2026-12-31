@@ -1474,11 +1474,14 @@ impl ModelApp {
         }
     }
 
-    /// Run the last mesher again as it ran (the Activity card's Remesh), in the background when
-    /// its form runs it there.
-    pub(crate) fn remesh(&mut self) -> Result<(), String> {
-        let (command, params) = self.session.last_mesher().ok_or_else(|| "no mesher has run yet".to_string())?;
-        let spec = fieldcraft_engine::find_command(&command).ok_or_else(|| format!("unknown command `{command}`"))?;
+    /// Repeat a warning's operation, or the next outstanding operation for Activity.
+    pub(crate) fn remesh(&mut self, body: Option<&str>) -> Result<(), String> {
+        let (command, params) = self.session.remesh_for(body).map_err(|e| e.to_string())?;
+        self.run_mesher(&command, params)
+    }
+
+    pub(crate) fn run_mesher(&mut self, command: &str, params: Value) -> Result<(), String> {
+        let spec = fieldcraft_engine::find_command(command).ok_or_else(|| format!("unknown command `{command}`"))?;
         if BACKGROUND.contains(&spec.id) {
             self.submit_background(spec.id, params);
             Ok(())

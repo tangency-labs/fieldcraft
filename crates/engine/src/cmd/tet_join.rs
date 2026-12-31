@@ -135,6 +135,17 @@ struct SeedRefs {
     rim: Vec<(usize, usize, GeometryRef, EdgeSeed)>,
 }
 
+pub(super) fn strict_faces(p: &Value) -> Result<Vec<GeometryRef>> {
+    match selection::mode(p)? {
+        Mode::Together(pairs) => Ok(pairs.into_iter().flat_map(|pair| [pair.a, pair.b]).collect()),
+        _ => Ok(Vec::new()),
+    }
+}
+
+pub(super) fn rim_faces(constraint: SeedConstraint, adjacent: &[GeometryRef]) -> &[GeometryRef] {
+    if constraint == SeedConstraint::Free { &[] } else { adjacent }
+}
+
 fn resolved_seeds(s: &Session, pairs: &[Interface]) -> Result<(Vec<EdgeSeed>, SeedRefs)> {
     let mut faces = BTreeMap::new();
     for (i, pair) in pairs.iter().enumerate() {
@@ -142,15 +153,13 @@ fn resolved_seeds(s: &Session, pairs: &[Interface]) -> Result<(Vec<EdgeSeed>, Se
         faces.insert(&pair.b, (i, 1));
     }
     let mut refs = SeedRefs::default();
-    let seeds = seeds::edge_seeds_with_refs(s, |seed, edge, adjacent| {
+    let seeds = seeds::edge_seeds_with_refs(s, |seed, edge, adjacent, _| {
         if faces.is_empty() {
             return;
         }
-        if seed.constraint != SeedConstraint::Free {
-            for face in adjacent {
-                if let Some(&(pair, side)) = faces.get(face) {
-                    refs.rim.push((pair, side, edge.clone(), seed.clone()));
-                }
+        for face in rim_faces(seed.constraint, adjacent) {
+            if let Some(&(pair, side)) = faces.get(face) {
+                refs.rim.push((pair, side, edge.clone(), seed.clone()));
             }
         }
         refs.edges.insert(seed.name.clone(), edge);

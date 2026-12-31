@@ -104,13 +104,37 @@ struct Plan<'d> {
     image: BTreeMap<String, (String, Option<&'d Shape>)>,
 }
 
-fn plan<'d>(s: &Session, design: Option<&'d fieldcraft_geometry::Design>, p: &Value) -> Result<Plan<'d>> {
+fn unit_plane(s: &Session, p: &Value) -> Result<([f64; 3], [f64; 3])> {
     let (point, normal) = plane(s, p)?;
     let len = normal.iter().map(|x| x * x).sum::<f64>().sqrt();
     if !(len > MIN_NORMAL && len.is_finite() && point.iter().all(|x| x.is_finite())) {
         return Err(EngineError::Params("the plane needs a finite point and a non-zero normal".into()));
     }
     let n = normal.map(|x| x / len);
+    Ok((point, n))
+}
+
+/// Match live cells as the mirror did. If a later partition removed a whole
+/// source body, its original shape can still identify the superseded image.
+pub(super) fn legacy_images(s: &Session, p: &Value) -> Result<Vec<String>> {
+    let Some(design) = &s.design else { return Ok(Vec::new()) };
+    let (point, n) = unit_plane(s, p)?;
+    let named: BTreeMap<String, String> = super::opt(p, "as")?.unwrap_or_default();
+    let mut images = Vec::new();
+    for body in p["bodies"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        if let Some(name) = named.get(body) {
+            images.push(name.clone());
+        } else if let Some(source) = design.body(body).or_else(|| design.source_body(body))
+            && let Some(image) = image_body(&design.bodies, source, point, n)?
+        {
+            images.push(image.name.clone());
+        }
+    }
+    Ok(images)
+}
+
+fn plan<'d>(s: &Session, design: Option<&'d fieldcraft_geometry::Design>, p: &Value) -> Result<Plan<'d>> {
+    let (point, n) = unit_plane(s, p)?;
     let c = s.model.classification();
     // The bodies the mesh is tagged with, by tag.
     let tagged: BTreeMap<u32, String> = c

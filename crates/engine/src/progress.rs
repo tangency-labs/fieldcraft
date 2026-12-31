@@ -178,53 +178,6 @@ impl Session {
     }
 }
 
-impl Session {
-    /// Why the mesh no longer matches what steers it: seeds, partitions or the datums they cut
-    /// by changed after the last mesher ran (the journal says what ran when). `None` when it
-    /// matches, or no mesher made it.
-    pub fn mesh_outdated(&self) -> Option<String> {
-        let mesher = self.last_mesher_index()?;
-        let (command, _) = self.journal.get(mesher)?;
-        let mut changed = Vec::new();
-        for (c, _) in self.journal.get(mesher + 1..).unwrap_or_default() {
-            let what = match c.as_str() {
-                "mesh.seed.edge" | "mesh.seed.face" | "mesh.seed.clear" => "Seeds",
-                "mesh.size.global" | "mesh.size.global.clear" => "The global size",
-                "mesh.size.set" | "mesh.size.clear" => "Local sizes",
-                "mesh.size.growth" => "The size growth",
-                "geometry.partition" | "geometry.partition.delete" | "geometry.partition.suppress" => "Partitions",
-                "geometry.datum.edit" | "geometry.datum.suppress" => "Datum planes",
-                _ => continue,
-            };
-            if !changed.contains(&what) {
-                changed.push(what);
-            }
-        }
-        let place = crate::catalogue::entry_of(command).map_or_else(|| command.clone(), |e| format!("{} › {}", e.tab.label(), e.label));
-        let what = match changed.as_slice() {
-            [] => return None,
-            [one] => one.to_string(),
-            [first @ .., last] => format!("{} and {}", first.join(", "), last.to_lowercase()),
-        };
-        Some(format!("{what} changed since this mesh was made — {place} to remesh"))
-    }
-
-    /// The last mesher run, as its journal entry with every bare number given the unit the
-    /// journal reads it in, so running it again now means the same; `None` when no mesher ran.
-    pub fn last_mesher(&self) -> Option<(String, Value)> {
-        let (command, params) = self.journal.get(self.last_mesher_index()?)?;
-        let params = match crate::find_command(command).and_then(|spec| spec.form) {
-            Some(form) => crate::units::with_units(form, params, self.journal_reads(command)),
-            None => params.clone(),
-        };
-        Some((command.clone(), params))
-    }
-
-    fn last_mesher_index(&self) -> Option<usize> {
-        self.journal.iter().rposition(|(c, _)| crate::MESHERS.iter().any(|(m, _)| m == c))
-    }
-}
-
 /// The checklist as JSON, with the next stage's command first for agents:
 /// `{"next": {"stage", "command"} | null, "stages": [...]}`.
 pub fn to_json(stages: &[StageState]) -> Value {
@@ -379,7 +332,7 @@ mod tests {
         assert!(s.mesh_outdated().is_none());
         s.execute("mesh.size.set", &json!({"name": "Fine", "size": 2.5, "bodies": ["Beam"]})).unwrap();
         let why = s.mesh_outdated().unwrap();
-        assert!(why.starts_with("Local sizes changed since this mesh was made"), "{why}");
+        assert!(why.contains("Fine") && why.contains("Beam"), "{why}");
         let (command, params) = s.last_mesher().unwrap();
         assert_eq!(command, "mesh.hex.sweep");
         s.execute(&command, &params).unwrap();

@@ -480,6 +480,10 @@ pub struct JournalHeader {
     pub units: DisplaySystem,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_units: Option<DisplaySystem>,
+    /// Body names resolved at execution for implicit mesh generation and removal targets.
+    /// Indexed by zero-based command number. Scripts resolve these again when replayed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mesh_targets: BTreeMap<usize, Vec<String>>,
 }
 
 /// What a `.fieldcraft` file holds.
@@ -558,6 +562,8 @@ struct JournalFile {
     units: DisplaySystem,
     #[serde(default)]
     model_units: Option<DisplaySystem>,
+    #[serde(default)]
+    mesh_targets: BTreeMap<usize, Vec<String>>,
     commands: Vec<JournalLine>,
 }
 
@@ -937,7 +943,7 @@ pub fn read_versioned(bytes: &[u8]) -> Result<(ModelFile, u32)> {
     }
     mesh::decode_into(&mut model, &mesh_bin)?;
     drop(mesh_bin);
-    let journal_header = JournalHeader { units: journal.units, model_units: journal.model_units };
+    let journal_header = JournalHeader { units: journal.units, model_units: journal.model_units, mesh_targets: journal.mesh_targets };
     let journal = read_journal(journal.commands)?;
     Ok((
         ModelFile {
@@ -995,6 +1001,17 @@ mod tests {
     use fieldcraft_model::{Amplitude, AmplitudePoint};
 
     use super::*;
+
+    #[test]
+    fn implicit_mesh_targets_survive_without_changing_commands() {
+        let mut header = JournalHeader::default();
+        let journal = vec![("mesh.hex.generate".into(), serde_json::json!({"size": 5}))];
+        assert!(!serde_json::to_value(&header).unwrap().as_object().unwrap().contains_key("mesh_targets"));
+        header.mesh_targets.insert(0, vec!["Box.1".into(), "Box.2".into()]);
+        let bytes = write(&Model::default(), &Geometry::default(), &journal, &header, &View::default()).unwrap();
+        let file = read(&bytes).unwrap();
+        assert_eq!((file.journal_header, file.journal), (header, journal));
+    }
 
     #[test]
     fn write_refuses_text_parts_over_limit_before_writing() {
