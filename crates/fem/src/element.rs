@@ -32,12 +32,14 @@
 //! discontinuous finite element functions using a least squares method*, IJNME 8(3):461–480,
 //! 1974); mid-side nodes take the mean of their edge's corners.
 
-use fieldcraft_model::ElementKind;
+use std::sync::Arc;
+
+use fieldcraft_model::{ElementKind, MeanExpansion};
 
 use crate::basis::Basis;
 use crate::dense::{Cholesky, Matrix, positive_inverse};
 use crate::dof::{DofSet, ElementDofs, Internal};
-use crate::material::{Elasticity, stress};
+use crate::material::{AtPoints, Elasticity, interpolate, stress};
 use crate::quadrature::{Point, Rule};
 use crate::shape::{self, MAX_NODES, Shape};
 use crate::{Error, Result};
@@ -237,11 +239,22 @@ pub(crate) struct Gradients {
 }
 
 /// A thermal strain field over an element: the expansion coefficients along X, Y, Z and the
-/// nodal temperature changes T − T_ref.
+/// nodal temperature changes T − T_i from the initial temperatures.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ThermalStrain {
     pub alpha: [f64; 3],
     pub delta: Vec<f64>,
+    /// An expansion that follows the temperature, in place of `alpha`.
+    pub mean: Option<MeanStrain>,
+}
+
+/// A mean expansion coefficient α(T) over an element, evaluated at the temperature of each
+/// integration point (not averaged from the nodes' strains).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeanStrain {
+    pub expansion: Arc<MeanExpansion>,
+    /// The nodal initial temperatures T_i, in kelvin.
+    pub start: Vec<f64>,
 }
 
 impl ThermalStrain {
@@ -252,7 +265,19 @@ impl ThermalStrain {
         if self.alpha.iter().chain(&self.delta).any(|v| !v.is_finite()) {
             return Err(Error::Invalid("temperatures and expansion coefficients must be finite".into()));
         }
+        if self.mean.as_ref().is_some_and(|m| m.start.len() != nodes || m.start.iter().any(|v| !v.is_finite())) {
+            return Err(Error::Invalid(format!("the initial temperatures of a {nodes}-node element must be {nodes} finite numbers")));
+        }
         Ok(())
+    }
+
+    /// The strain along X, Y and Z at a point with shape values `n`.
+    pub(crate) fn at(&self, n: &[f64]) -> [f64; 3] {
+        let dt = interpolate(n, &self.delta);
+        match &self.mean {
+            Some(m) => [m.expansion.strain(interpolate(n, &m.start), dt); 3],
+            None => self.alpha.map(|a| a * dt),
+        }
     }
 }
 
@@ -310,6 +335,11 @@ impl<'a> Solid<'a> {
     /// The stiffness integration points (where stresses are reported).
     pub fn integration_points(&self) -> Vec<Point> {
         self.rule().points()
+    }
+
+    /// Nodal values at the stiffness integration points.
+    pub fn at_points(&self, nodal: &[f64]) -> Vec<f64> {
+        self.rule().points().iter().map(|p| interpolate((self.ty.shape)(p.xi).values(), nodal)).collect()
     }
 
     /// The Jacobian matrix J[a][b] = ∂x_b/∂ξ_a.
@@ -388,13 +418,14 @@ impl<'a> Solid<'a> {
 
     /// The parts of the stiffness with the incompatible modes: K_uu (when `with_uu`), K_ua
     /// (3n × 9), K_aa, and the centre Jacobian they were built with.
-    fn incompatible_parts(&self, d: &Elasticity, with_uu: bool) -> Result<IncompatibleParts> {
+    fn incompatible_parts(&self, d: &AtPoints<'_, Elasticity>, with_uu: bool) -> Result<IncompatibleParts> {
         let n = 3 * self.ty.nodes;
         let j0 = self.centre_jacobian()?;
         let mut kuu = Matrix::zeros(if with_uu { n } else { 0 });
         let mut kua = vec![0.0; n * INCOMPATIBLE_DOFS];
         let mut kaa = Matrix::zeros(INCOMPATIBLE_DOFS);
-        for p in self.rule().points() {
+        for (i, p) in self.rule().points().iter().enumerate() {
+            let d = d.at(i)?;
             let g = self.gradients(p.xi)?;
             let w = g.det * p.weight;
             let ga = self.incompatible_gradients(p.xi, g.det, &j0);
@@ -409,7 +440,8 @@ impl<'a> Solid<'a> {
     }
 
     /// The stiffness matrix, 3n × 3n, degrees of freedom ordered node by node (x, y, z).
-    pub fn stiffness(&self, d: &Elasticity) -> Result<Matrix> {
+    pub fn stiffness<'d>(&self, d: impl Into<AtPoints<'d, Elasticity>>) -> Result<Matrix> {
+        let d = &d.into();
         if let Formulation::Hybrid { .. } = self.formulation {
             return self.hybrid_stiffness(d);
         }
@@ -431,10 +463,10 @@ impl<'a> Solid<'a> {
             return Ok(k);
         }
         let mut k = Matrix::zeros(n);
-        for p in self.rule().points() {
+        for (i, p) in self.rule().points().iter().enumerate() {
             let g = self.gradients(p.xi)?;
             let gu = g.dx.get(..self.ty.nodes).unwrap_or_default();
-            accumulate_symmetric(&mut k.data, gu, d, g.det * p.weight);
+            accumulate_symmetric(&mut k.data, gu, d.at(i)?, g.det * p.weight);
         }
         Ok(k)
     }
@@ -494,24 +526,25 @@ impl<'a> Solid<'a> {
 
     /// The thermal strain α ΔT at a point with shape values `n` (xx, yy, zz; no shear).
     pub(crate) fn thermal_strain(thermal: &ThermalStrain, n: &[f64]) -> [f64; 6] {
-        let dt: f64 = n.iter().zip(&thermal.delta).map(|(a, b)| a * b).sum();
-        [thermal.alpha[0] * dt, thermal.alpha[1] * dt, thermal.alpha[2] * dt, 0.0, 0.0, 0.0]
+        let [x, y, z] = thermal.at(n);
+        [x, y, z, 0.0, 0.0, 0.0]
     }
 
     /// The equivalent nodal forces of a thermal strain, ∫ Bᵀ D ε_th dV, with the stiffness rule
     /// (the initial-strain load of Zienkiewicz, Taylor & Zhu 2013, §6.2.3); incompatible modes
     /// are condensed out as in the stiffness, f = f_u − K_ua K_aa⁻¹ f_a.
-    pub fn thermal_load(&self, d: &Elasticity, thermal: &ThermalStrain) -> Result<Vec<[f64; 3]>> {
+    pub fn thermal_load<'d>(&self, d: impl Into<AtPoints<'d, Elasticity>>, thermal: &ThermalStrain) -> Result<Vec<[f64; 3]>> {
+        let d = &d.into();
         thermal.check(self.ty.nodes)?;
         if let Formulation::Hybrid { .. } = self.formulation {
             return self.hybrid_thermal_load(d, thermal);
         }
-        self.eigen_load(d, |n| stress(d, &Self::thermal_strain(thermal, n)))
+        self.eigen_load(d, |i, n| Ok(stress(d.at(i)?, &Self::thermal_strain(thermal, n))))
     }
 
-    /// ∫ Bᵀ σ* dV with the stiffness rule for a stress σ*(N) given by the shape values, with
+    /// ∫ Bᵀ σ* dV with the stiffness rule for a stress σ*(i, N) at point i with shape values N, with
     /// incompatible modes condensed out as in the stiffness, f = f_u − K_ua K_aa⁻¹ f_a.
-    fn eigen_load(&self, d: &Elasticity, sig: impl Fn(&[f64]) -> [f64; 6]) -> Result<Vec<[f64; 3]>> {
+    fn eigen_load(&self, d: &AtPoints<'_, Elasticity>, sig: impl Fn(usize, &[f64]) -> Result<[f64; 6]>) -> Result<Vec<[f64; 3]>> {
         if self.formulation != Formulation::IncompatibleModes {
             return Ok(self.eigen_forces(None, sig)?.0);
         }
@@ -525,8 +558,12 @@ impl<'a> Solid<'a> {
     }
 
     /// ∫ Bᵀ σ* dV on the nodes and, with the centre Jacobian `j0`, on the incompatible modes, for
-    /// a stress σ*(N) given at each stiffness point by its shape values.
-    fn eigen_forces(&self, j0: Option<&([[f64; 3]; 3], f64)>, sig: impl Fn(&[f64]) -> [f64; 6]) -> Result<(Vec<[f64; 3]>, [f64; INCOMPATIBLE_DOFS])> {
+    /// a stress σ*(i, N) given at each stiffness point by its number and shape values.
+    fn eigen_forces(
+        &self,
+        j0: Option<&([[f64; 3]; 3], f64)>,
+        sig: impl Fn(usize, &[f64]) -> Result<[f64; 6]>,
+    ) -> Result<(Vec<[f64; 3]>, [f64; INCOMPATIBLE_DOFS])> {
         let mut f = vec![[0.0; 3]; self.ty.nodes];
         let mut fa = [0.0; INCOMPATIBLE_DOFS];
         let add = |out: &mut [f64], g: &[f64; 3], sig: &[f64; 6], w: f64| {
@@ -535,10 +572,10 @@ impl<'a> Solid<'a> {
                 *o += w * (0..6).map(|s| b[s][c] * sig[s]).sum::<f64>();
             }
         };
-        for p in self.rule().points() {
+        for (i, p) in self.rule().points().iter().enumerate() {
             let g = self.gradients(p.xi)?;
             let w = g.det * p.weight;
-            let sig = sig(g.shape.values());
+            let sig = sig(i, g.shape.values())?;
             for (fi, gi) in f.iter_mut().zip(g.dx.get(..self.ty.nodes).unwrap_or_default()) {
                 add(fi, gi, &sig, w);
             }
@@ -581,31 +618,37 @@ impl<'a> Solid<'a> {
     /// Zienkiewicz, Taylor & Zhu 2013, §6.2.3, so that K u = f − ∫ Bᵀ σ₀ dV and the stress is
     /// σ = D (ε − ε_th) + σ₀. A self-equilibrated σ₀ (∇·σ₀ = 0, no traction on a free surface)
     /// gives no load. Incompatible modes are condensed out as in [`Self::thermal_load`].
-    pub fn initial_stress_load(&self, d: &Elasticity, initial: &[[f64; 6]]) -> Result<Vec<[f64; 3]>> {
+    pub fn initial_stress_load<'d>(&self, d: impl Into<AtPoints<'d, Elasticity>>, initial: &[[f64; 6]]) -> Result<Vec<[f64; 3]>> {
         self.check_initial(initial)?;
-        self.eigen_load(d, |n| Self::initial_stress_at(initial, n).map(|v| -v))
+        self.eigen_load(&d.into(), |_, n| Ok(Self::initial_stress_at(initial, n).map(|v| -v)))
     }
 
     /// Strain and stress at every integration point for the nodal displacements `u`.
-    pub fn stresses(&self, d: &Elasticity, u: &[[f64; 3]]) -> Result<Vec<PointStress>> {
+    pub fn stresses<'d>(&self, d: impl Into<AtPoints<'d, Elasticity>>, u: &[[f64; 3]]) -> Result<Vec<PointStress>> {
         self.stresses_with(d, u, None)
     }
 
     /// Strain and stress at every integration point for the nodal displacements `u` and, if
     /// given, a thermal strain: the stress is D (ε − ε_th), the strain reported the total ε.
-    pub fn stresses_with(&self, d: &Elasticity, u: &[[f64; 3]], thermal: Option<&ThermalStrain>) -> Result<Vec<PointStress>> {
+    pub fn stresses_with<'d>(
+        &self,
+        d: impl Into<AtPoints<'d, Elasticity>>,
+        u: &[[f64; 3]],
+        thermal: Option<&ThermalStrain>,
+    ) -> Result<Vec<PointStress>> {
         self.stresses_from(d, u, thermal, None)
     }
 
     /// As [`Self::stresses_with`], from an initial stress σ₀ given at the nodes when there is
     /// one: the stress is D (ε − ε_th) + σ₀ (the strain is still the one since the start).
-    pub fn stresses_from(
+    pub fn stresses_from<'d>(
         &self,
-        d: &Elasticity,
+        d: impl Into<AtPoints<'d, Elasticity>>,
         u: &[[f64; 3]],
         thermal: Option<&ThermalStrain>,
         initial: Option<&[[f64; 6]]>,
     ) -> Result<Vec<PointStress>> {
+        let d = &d.into();
         if let Some(i) = initial {
             self.check_initial(i)?;
         }
@@ -625,10 +668,11 @@ impl<'a> Solid<'a> {
             let mut rhs = match (thermal, initial) {
                 (None, None) => [0.0; INCOMPATIBLE_DOFS],
                 _ => {
-                    self.eigen_forces(Some(&j0), |n| {
+                    self.eigen_forces(Some(&j0), |i, n| {
+                        let d = d.at(i)?;
                         let th = thermal.map_or([0.0; 6], |t| stress(d, &Self::thermal_strain(t, n)));
                         let s0 = initial.map_or([0.0; 6], |i| Self::initial_stress_at(i, n));
-                        [0, 1, 2, 3, 4, 5].map(|k| th[k] - s0[k])
+                        Ok([0, 1, 2, 3, 4, 5].map(|k| th[k] - s0[k]))
                     })?
                     .1
                 }
@@ -644,7 +688,7 @@ impl<'a> Solid<'a> {
             None
         };
         let mut out = Vec::new();
-        for p in self.rule().points() {
+        for (point, p) in self.rule().points().iter().enumerate() {
             let g = self.gradients(p.xi)?;
             let mut grad = [[0.0; 3]; 3]; // ∂u_c/∂x_b
             for (dn, ui) in g.dx.iter().zip(u) {
@@ -675,8 +719,8 @@ impl<'a> Solid<'a> {
                 None => strain,
             };
             let mut sigma = match &hybrid {
-                Some(h) => h.stress(&mechanical, xyz),
-                None => stress(d, &mechanical),
+                Some(h) => h.stress(point, &mechanical, xyz)?,
+                None => stress(d.at(point)?, &mechanical),
             };
             if let Some(i) = initial {
                 let s0 = Self::initial_stress_at(i, g.shape.values());

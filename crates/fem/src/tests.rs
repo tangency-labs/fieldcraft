@@ -235,7 +235,7 @@ fn uniform_thermal_strain_is_free_expansion_and_its_load_balances_it() {
         let d = if matches!(f, Formulation::Hybrid { .. }) { iso } else { ortho };
         let xyz = distorted(kind, true);
         let solid = Solid::new(kind, &xyz, f).unwrap();
-        let th = crate::ThermalStrain { alpha, delta: vec![80.0; xyz.len()] };
+        let th = crate::ThermalStrain { alpha, delta: vec![80.0; xyz.len()], mean: None };
         let u: Vec<[f64; 3]> = xyz.iter().map(|x| [0, 1, 2].map(|k| alpha[k] * 80.0 * x[k])).collect();
         for p in solid.stresses_with(&d, &u, Some(&th)).unwrap() {
             assert!(p.stress.iter().all(|s| s.abs() < 1e-9), "{kind:?} {f:?}: {:?}", p.stress);
@@ -251,8 +251,8 @@ fn uniform_thermal_strain_is_free_expansion_and_its_load_balances_it() {
         }
         // Without a thermal strain the two stress paths agree bit for bit.
         assert_eq!(solid.stresses_with(&d, &u, None).unwrap(), solid.stresses(&d, &u).unwrap());
-        assert!(solid.thermal_load(&d, &crate::ThermalStrain { alpha, delta: vec![1.0; 2] }).is_err());
-        assert!(solid.thermal_load(&d, &crate::ThermalStrain { alpha: [f64::NAN; 3], delta: vec![1.0; xyz.len()] }).is_err());
+        assert!(solid.thermal_load(&d, &crate::ThermalStrain { alpha, delta: vec![1.0; 2], mean: None }).is_err());
+        assert!(solid.thermal_load(&d, &crate::ThermalStrain { alpha: [f64::NAN; 3], delta: vec![1.0; xyz.len()], mean: None }).is_err());
     }
 }
 
@@ -298,5 +298,45 @@ fn a_uniform_initial_stress_is_released_by_the_matching_uniform_strain() {
         assert_eq!(solid.stresses_from(&d, &u, None, None).unwrap(), solid.stresses(&d, &u).unwrap());
         assert!(solid.initial_stress_load(&d, &sigma0[1..]).is_err());
         assert!(solid.initial_stress_load(&d, &vec![[f64::NAN; 6]; xyz.len()]).is_err());
+    }
+}
+
+/// Elastic constants given per integration point: equal ones reproduce the uniform matrices bit
+/// for bit in every element, formulation and 2D theory, and different ones need one per point.
+#[test]
+fn constants_given_per_point_reproduce_uniform_ones_exactly() {
+    use crate::element::Formulation;
+    use crate::material::AtPoints;
+    use crate::plane::{Plane, Theory};
+    use crate::twist::Twisted;
+    let d = isotropic(2.1e11, 0.3).unwrap();
+    let per = |n: usize| AtPoints::from(vec![d; n]);
+    let quad: Vec<[f64; 3]> = vec![[1.0, 0.1, 0.0], [3.0, 0.0, 0.0], [2.7, 2.2, 0.0], [1.2, 1.6, 0.0]];
+    let u: Vec<[f64; 2]> = quad.iter().map(|p| [1e-3 * p[0] * p[1], -2e-3 * p[0]]).collect();
+    let thermal = crate::ThermalStrain { alpha: [1.2e-5; 3], delta: vec![10.0, 40.0, 25.0, 60.0], mean: None };
+    let theories = [
+        Theory::PlaneStress { thickness: 0.7 },
+        Theory::PlaneStrain { thickness: 0.7 },
+        Theory::Axisymmetric,
+        Theory::GeneralizedPlaneStrain { thickness: 0.7, reference: [0.5, 0.2] },
+    ];
+    for theory in theories {
+        for f in [Formulation::Full, Formulation::IncompatibleModes, Formulation::Hybrid { pressures: 1 }] {
+            // Hybrid plane stress does not exist, nor some of the others' combinations.
+            let Ok(e) = Plane::new(ElementKind::Quad4, &quad, f, theory) else { continue };
+            let n = e.rule().points().len();
+            let motion = vec![1e-4; theory.generalized_dofs()];
+            assert_eq!(e.stiffness(&d).unwrap().data, e.stiffness(per(n)).unwrap().data, "{theory:?} {f:?}");
+            assert_eq!(e.thermal_load(&d, &thermal).unwrap(), e.thermal_load(per(n), &thermal).unwrap(), "{theory:?} {f:?}");
+            assert_eq!(
+                e.stresses_with_reference(&d, &u, &motion, Some(&thermal)).unwrap(),
+                e.stresses_with_reference(per(n), &u, &motion, Some(&thermal)).unwrap(),
+                "{theory:?} {f:?}"
+            );
+            assert!(e.stiffness(per(n - 1)).is_err());
+            if let Ok(t) = Twisted::new(e) {
+                assert_eq!(t.stiffness(&d).unwrap().data, t.stiffness(per(n)).unwrap().data, "twist {f:?}");
+            }
+        }
     }
 }

@@ -899,7 +899,8 @@ fn zones(domain: &FluidDomain, grid: &Grid, viscosity: f64, dt: f64, density: f6
 /// The conductivity, specific heat and density tables of `d` the fluid solver does not follow
 /// yet, as the end of a warning: "conductivity, density at their constants (…)".
 fn held_tables(d: &TemperatureDependent) -> Option<String> {
-    let held: Vec<&str> = d.tables().map(|(what, _)| what).filter(|what| *what != "viscosity").collect();
+    let heat = d.heat();
+    let held: Vec<&str> = heat.tables().map(|(what, _)| what).collect();
     let its = if held.len() == 1 { "its" } else { "their" };
     (!held.is_empty())
         .then(|| format!("{} at {its} constant (the values the material keeps), not following {its} temperature table yet", held.join(", ")))

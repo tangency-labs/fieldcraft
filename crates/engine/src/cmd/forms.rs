@@ -407,9 +407,26 @@ const TEMPERATURE_DEPENDENT: Field = group(
         against_temperature("density", "Density", Quantity::Density).help("Density against temperature, at least 2 rows. Needs a density."),
         against_temperature("viscosity", "Viscosity", Quantity::DynamicViscosity)
             .help("Dynamic viscosity against temperature, at least 2 rows. Needs a Newtonian fluid."),
+        against_temperature("young", "Young's modulus", Quantity::Pressure)
+            .help("Young's modulus over the temperature, at least 2 rows. Needs isotropic elastic constants."),
+        against_temperature("poisson", "Poisson's ratio", Quantity::Dimensionless)
+            .help("Poisson's ratio over the temperature, at least 2 rows. Needs isotropic elastic constants."),
+        group(
+            "expansion",
+            "Expansion",
+            &[
+                against_temperature("table", "Mean coefficient", Quantity::ThermalExpansion)
+                    .help("The mean expansion coefficient from the reference temperature to each row's, as data sheets give it, at least 2 rows. Needs an isotropic expansion under Thermal.")
+                    .req(),
+                num("reference_temperature", "Measured from", D::Temperature)
+                    .help("The temperature the mean coefficients are measured from, often 20 °C on the data sheet. Not the stress-free temperature.")
+                    .req(),
+            ],
+        )
+        .help("Thermal expansion that follows the temperature."),
     ],
 )
-.help("Properties that follow the temperature, linear between rows of rising temperature. Heat transfer follows the conductivity, specific heat and density, a fluid step with heat the viscosity; the other solvers use the constants.");
+.help("Properties that follow the temperature, linear between rows of rising temperature and the end value outside them. Heat transfer follows the conductivity, specific heat and density, a fluid step with heat the viscosity. Linear static and coupled steps follow the elastic constants and the expansion in solid, 2D and truss elements; other steps, shells, beams and the decks refuse a material with those two.");
 
 /// What a material's optional groups are called in its form.
 const BEHAVIOUR: &str = "behaviour";

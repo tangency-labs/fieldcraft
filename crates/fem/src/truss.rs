@@ -30,6 +30,7 @@ use crate::basis::Basis;
 use crate::dense::Matrix;
 use crate::dof::{DofSet, ElementDofs};
 use crate::element::{PointStress, ThermalStrain};
+use crate::material::{AtPoints, interpolate};
 use crate::quadrature::gauss_legendre;
 use crate::{Error, Result};
 
@@ -126,10 +127,12 @@ impl<'a> Truss<'a> {
 
     /// The stiffness (3n × 3n, translations node by node) for Young's modulus `young` and
     /// cross-sectional area `area`.
-    pub fn stiffness(&self, young: f64, area: f64) -> Result<Matrix> {
+    pub fn stiffness<'d>(&self, young: impl Into<AtPoints<'d, f64>>, area: f64) -> Result<Matrix> {
+        let young = young.into();
         let n = self.nodes();
         let mut k = Matrix::zeros(3 * n);
-        for p in self.points()? {
+        for (i, p) in self.points()?.iter().enumerate() {
+            let young = young.at(i)?;
             let b: Vec<f64> = (0..3 * n).map(|a| p.ds[a / 3] * p.tangent[a % 3]).collect();
             let factor = young * area * p.weight * p.jacobian;
             for (i, bi) in b.iter().enumerate() {
@@ -233,7 +236,7 @@ impl<'a> Truss<'a> {
     }
 
     /// Strain and stress at the integration points as global tensors (see the module docs).
-    pub fn stresses(&self, young: f64, u: &[[f64; 3]]) -> Result<Vec<PointStress>> {
+    pub fn stresses<'d>(&self, young: impl Into<AtPoints<'d, f64>>, u: &[[f64; 3]]) -> Result<Vec<PointStress>> {
         self.stresses_with(young, u, None)
     }
 
@@ -245,6 +248,10 @@ impl<'a> Truss<'a> {
             .points()?
             .iter()
             .map(|p| {
+                if let Some(m) = &thermal.mean {
+                    // An isotropic expansion strains every direction alike.
+                    return m.expansion.strain(interpolate(&p.n, &m.start), interpolate(&p.n, &thermal.delta));
+                }
                 let dt: f64 = p.n.iter().zip(&thermal.delta).map(|(a, b)| a * b).sum();
                 (0..3).map(|k| thermal.alpha[k] * p.tangent[k] * p.tangent[k]).sum::<f64>() * dt
             })
@@ -252,10 +259,12 @@ impl<'a> Truss<'a> {
     }
 
     /// The equivalent nodal forces of a thermal strain, ∫ Bᵀ E A ε_th ds.
-    pub fn thermal_load(&self, young: f64, area: f64, thermal: &ThermalStrain) -> Result<Vec<[f64; 3]>> {
+    pub fn thermal_load<'d>(&self, young: impl Into<AtPoints<'d, f64>>, area: f64, thermal: &ThermalStrain) -> Result<Vec<[f64; 3]>> {
+        let young = young.into();
         let strains = self.thermal_strains(thermal)?;
         let mut f = vec![[0.0; 3]; self.nodes()];
-        for (p, e) in self.points()?.iter().zip(strains) {
+        for (i, (p, e)) in self.points()?.iter().zip(strains).enumerate() {
+            let young = young.at(i)?;
             let force = young * area * e * p.weight * p.jacobian;
             for (fi, ds) in f.iter_mut().zip(p.ds) {
                 for k in 0..3 {
@@ -268,18 +277,27 @@ impl<'a> Truss<'a> {
 
     /// Strain and stress at the integration points with an optional thermal strain: the
     /// stress is E (ε − ε_th), the strain reported the total.
-    pub fn stresses_with(&self, young: f64, u: &[[f64; 3]], thermal: Option<&ThermalStrain>) -> Result<Vec<PointStress>> {
+    pub fn stresses_with<'d>(
+        &self,
+        young: impl Into<AtPoints<'d, f64>>,
+        u: &[[f64; 3]],
+        thermal: Option<&ThermalStrain>,
+    ) -> Result<Vec<PointStress>> {
+        let young = young.into();
         let strains = self.axial_strains(u)?;
         let thermal = match thermal {
             Some(t) => self.thermal_strains(t)?,
             None => vec![0.0; strains.len()],
         };
-        Ok(self
-            .points()?
+        self.points()?
             .iter()
             .zip(strains.into_iter().zip(thermal))
-            .map(|(p, (e, th))| PointStress { xyz: p.xyz, strain: uniaxial(e, p.tangent, 2.0), stress: uniaxial(young * (e - th), p.tangent, 1.0) })
-            .collect())
+            .enumerate()
+            .map(|(i, (p, (e, th)))| {
+                let stress = uniaxial(young.at(i)? * (e - th), p.tangent, 1.0);
+                Ok(PointStress { xyz: p.xyz, strain: uniaxial(e, p.tangent, 2.0), stress })
+            })
+            .collect()
     }
 
     /// Integration-point values extrapolated to the nodes (the polynomial through the points,
@@ -300,6 +318,11 @@ impl<'a> Truss<'a> {
             out
         };
         Ok([-1.0, 1.0, 0.0].into_iter().take(self.nodes()).map(at).collect())
+    }
+
+    /// Nodal values at the integration points.
+    pub fn at_points(&self, nodal: &[f64]) -> Vec<f64> {
+        self.rule.iter().map(|p| interpolate(&p.n, nodal)).collect()
     }
 
     /// The tangent at each integration point.
@@ -526,7 +549,7 @@ mod tests {
         let xyz = [[0.0; 3], t.map(|c| 3.0 * c), t.map(|c| 1.5 * c)];
         let truss = Truss::new(ElementKind::Rod3, &xyz).unwrap();
         let alpha = [1.0e-5, 2.0e-5, 3.0e-5];
-        let th = ThermalStrain { alpha, delta: vec![40.0; 3] };
+        let th = ThermalStrain { alpha, delta: vec![40.0; 3], mean: None };
         let eps: f64 = (0..3).map(|k| alpha[k] * t[k] * t[k]).sum::<f64>() * 40.0;
         let u: Vec<[f64; 3]> = xyz.iter().map(|x| x.map(|c| eps * c)).collect();
         for p in truss.stresses_with(2e5, &u, Some(&th)).unwrap() {
@@ -537,6 +560,6 @@ mod tests {
         for (a, b) in f.iter().flatten().zip(&ku) {
             assert!((a - b).abs() < 1e-9 * 2e5 * 2.0 * eps, "{a} vs {b}");
         }
-        assert!(truss.thermal_load(2e5, 2.0, &ThermalStrain { alpha, delta: vec![1.0] }).is_err());
+        assert!(truss.thermal_load(2e5, 2.0, &ThermalStrain { alpha, delta: vec![1.0], mean: None }).is_err());
     }
 }
