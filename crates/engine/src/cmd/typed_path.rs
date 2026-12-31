@@ -28,6 +28,12 @@ pub(crate) fn resolve(text: &str) -> String {
     clean(text, home().as_deref())
 }
 
+/// Whether `resolved` (from [`resolve`]) still names the home folder: no home folder is known, so
+/// it would be read as a folder called `~`. `~name/…` is a path like any other.
+pub(crate) fn needs_home(resolved: &str) -> bool {
+    resolved.strip_prefix('~').is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
+}
+
 /// `error` of a read of `path`, with a hint when `path` is relative and was not found: the
 /// folder it was read from, and to give the full path. Other errors and absolute paths are
 /// returned as they are.

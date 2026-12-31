@@ -38,7 +38,12 @@ a normal one with the result so far: `execution` is `stopped`, and `stop` gives 
 path (the GPU has none yet) the result is the same and `resumable` is false.
 
 Resuming a run that had finished steps no further, and the reply's `already_complete` is true.
-Cancelling a run still keeps only the last periodic save.
+
+On Linux and macOS, SIGTERM and Ctrl-C (SIGINT) to `fieldcraft-cli run` do the same: the fluid run saves and
+ends as above, with `stop` giving `reason` `cancelled` and `by` `interrupt`, and the script goes no
+further. The result is in the reply (`--results`) and the restart file. Any other command is
+cancelled. A second signal ends the process at once. Cancelling a job in the app still keeps only
+the last periodic save.
 
 ## Resuming
 

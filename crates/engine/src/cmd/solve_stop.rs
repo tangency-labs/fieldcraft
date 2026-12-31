@@ -12,6 +12,9 @@ use crate::{EngineError, Result, Session};
 /// The parameters that ask for an early stop.
 pub(super) const KEYS: [&str; 3] = ["max_seconds", "stop_at", "stop_file"];
 
+/// What ended a run that was interrupted, in place of a parameter's name.
+pub(super) const INTERRUPT: &str = "interrupt";
+
 /// What ends the run, asked between chunks of steps ([`fieldcraft_lbm::solve::Halt`]).
 pub(super) struct StopRule {
     started: Instant,
@@ -50,7 +53,14 @@ impl StopRule {
         let stop_file = match opt::<String>(p, "stop_file")? {
             None => None,
             Some(path) if path.trim().is_empty() => return Err(EngineError::Params("stop_file must name a file to look for".into())),
-            Some(path) => Some(PathBuf::from(s.checked_path(&typed_path::resolve(&path), fieldcraft_io::roots::Access::Read)?)),
+            Some(path) => {
+                let path = typed_path::resolve(&path);
+                // A run would watch a folder called `~` and never see the file.
+                if typed_path::needs_home(&path) {
+                    return Err(EngineError::Params("stop_file: the home folder `~` stands for is unknown; give the full path".into()));
+                }
+                Some(PathBuf::from(s.checked_path(&path, fieldcraft_io::roots::Access::Read)?))
+            }
         };
         let any = max_seconds.is_some() || stop_at.is_some() || stop_file.is_some();
         Ok(any.then_some(StopRule { started, max_seconds, stop_at, stop_file, looked: None }))
@@ -173,10 +183,11 @@ mod tests {
         let s = Session::default();
         let file = |text: &str| StopRule::read(&s, &serde_json::json!({"stop_file": text})).unwrap().unwrap().stop_file.unwrap();
         assert_eq!(file(" \"/tmp/STOP\" "), PathBuf::from("/tmp/STOP"));
-        assert_eq!(file("~/STOP"), PathBuf::from(typed_path::resolve("~/STOP")));
         if std::env::var_os("HOME").is_some_and(|h| !h.is_empty()) {
             assert!(!file("~/STOP").starts_with("~"));
         }
+        assert!(typed_path::needs_home("~") && typed_path::needs_home("~/STOP") && typed_path::needs_home("~\\STOP"));
+        assert!(!typed_path::needs_home("~name/STOP") && !typed_path::needs_home("/home/a/STOP"));
     }
 
     #[test]
