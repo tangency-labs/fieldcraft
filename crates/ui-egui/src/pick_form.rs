@@ -210,7 +210,9 @@ pub(crate) fn waits(id: &str, target: Option<Target>, params: &Map<String, Value
         }
         ("geometry.face.split", _) if empty("face") => Some("Click the face to split in the view."),
         ("geometry.face.absorb", Some(Target::Face)) if empty("face") => Some("Click the face to absorb in the view, or choose From check."),
-        (_, Some(Target::Set)) if empty("set") => Some("Click the region in the view, or choose a set."),
+        (_, Some(Target::Set)) if empty("set") && !crate::selection::optional(id, &Value::Object(params.clone()), "set") => {
+            Some("Click the region in the view, or choose a set.")
+        }
         (_, Some(Target::TargetSet)) if params.get("target").is_none_or(Value::is_null) => Some("Click the region in the view, or choose a target."),
         _ => None,
     };
@@ -292,6 +294,105 @@ mod tests {
         assert_eq!(picked_at(&at), GeometryRef::face("Plate", "F3:top").ok());
         assert!(hidden("geometry.datum.point", Some(Target::DatumPoint), &at).contains(&"by"));
         assert_eq!(picked_at(&p(json!({"by": {"type": "coordinates", "point": [0, 0, 0]}}))), None);
+    }
+
+    /// New Load waits for a region only while the chosen type has one to give and lacks it: a
+    /// gravity or centrifugal load with none acts on the whole model, a dipole or a plane wave has
+    /// none, and a temperature field keeps it in its target.
+    #[test]
+    fn a_load_waits_only_for_a_region_its_type_needs() {
+        use fieldcraft_engine::schema::Kind;
+        let id = "model.load.create";
+        let form = fieldcraft_engine::find_command(id).and_then(|c| c.form).unwrap();
+        let types = form.iter().find_map(|f| if let Kind::Variants { variants, .. } = f.kind { Some(variants) } else { None }).unwrap();
+        let waiting = |p: &Value| waits(id, crate::selection::target(id, p), p.as_object().unwrap(), false).is_some();
+        let mut free = Vec::new();
+        for v in types {
+            let mut p = json!({"name": "L", "type": v.tag});
+            if !waiting(&p) {
+                free.push(v.tag);
+                continue;
+            }
+            // The one field it asks for is the one the type has, and filling it is enough.
+            let key = if v.fields.iter().any(|f| f.key == "target") { "target" } else { "set" };
+            p[key] = if key == "set" { json!("A") } else { json!({"set": "A"}) };
+            assert!(!waiting(&p), "{p}");
+        }
+        free.sort_unstable();
+        assert_eq!(free, ["centrifugal", "dipole", "gravity", "plane_wave"]);
+    }
+
+    /// `fields`' values in `params` that the engine needs: the required ones, and the first
+    /// alternative of each exactly-one-of row.
+    fn only_needed(fields: &[Field], params: &mut Map<String, Value>) {
+        let mut rows = Vec::new();
+        for f in fields {
+            if let (Kind::Variants { tag, .. }, "") = (f.kind, f.key) {
+                if let Some(v) = params.get(tag).and_then(Value::as_str).and_then(|t| f.kind.variant(t)) {
+                    only_needed(v.fields, params);
+                }
+                continue;
+            }
+            let first = !f.one_of.is_empty() && !rows.contains(&f.one_of);
+            rows.push(f.one_of);
+            if !f.required && !first {
+                params.remove(f.key);
+                continue;
+            }
+            match (f.kind, params.get_mut(f.key)) {
+                (Kind::Group(inner) | Kind::NameOr { fields: inner, .. }, Some(Value::Object(o))) => only_needed(inner, o),
+                (Kind::Rows { fields: inner, .. }, Some(Value::Array(rows))) => {
+                    rows.iter_mut().filter_map(Value::as_object_mut).for_each(|o| only_needed(inner, o));
+                }
+                (Kind::Variants { tag, .. }, Some(Value::Object(o))) => {
+                    if let Some(v) = o.get(tag).and_then(Value::as_str).and_then(|t| f.kind.variant(t)) {
+                        only_needed(v.fields, o);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Create is ready once a form holds what the engine needs, for every variant of every command:
+    /// a form cannot wait for a region, a pick or a value its command runs without. The three that
+    /// do ask for more take one of several fields, or two faces, which no field can say.
+    #[test]
+    fn no_form_waits_for_what_its_command_does_not_need() {
+        let ctx = egui::Context::default();
+        let (mut waiting, mut checked) = (std::collections::BTreeSet::new(), 0);
+        for c in fieldcraft_engine::commands() {
+            let Some(form) = c.form else { continue };
+            for full in crate::form::tests::examples(form) {
+                let mut needed = full.clone();
+                only_needed(form, &mut needed);
+                for params in [full, needed] {
+                    checked += 1;
+                    let given = Value::Object(params.clone());
+                    let problems = crate::form::messages(form, &params);
+                    assert!(problems.is_empty(), "{} {given}: {problems:?}", c.id);
+                    let salt = egui::Id::unique(c.id);
+                    let mut line = None;
+                    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                        line = waits(c.id, crate::selection::target(c.id, &given), &params, by_size(ui, salt, form, &params))
+                            .or_else(|| crate::material_form::waits(c.id, &params))
+                            .map(str::to_string)
+                            .or_else(|| crate::form::one_of_waits(ui, salt, form, &params));
+                    });
+                    out.textures_delta.clear();
+                    if let Some(line) = line {
+                        waiting.insert(format!("{}: {line}", c.id));
+                    }
+                }
+            }
+        }
+        assert!(checked > 500, "{checked} forms");
+        let expected = [
+            "geometry.face.absorb: Click the face to absorb in the view, or choose From check.",
+            "geometry.faces.merge: Click two or more faces of one body to merge in the view.",
+            "mesh.size.set: Click the faces to refine in the view.",
+        ];
+        assert!(waiting.iter().eq(expected.iter()), "{waiting:#?}");
     }
 
     #[test]
