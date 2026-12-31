@@ -1133,6 +1133,9 @@ fn words(v: &Value, depth: usize) -> String {
         Value::String(s) => s.clone(),
         Value::Array(a) if a.is_empty() => "none".into(),
         Value::Array(a) if depth >= DEPTH || a.iter().any(Value::is_object) => count(a.len(), "item"),
+        // A table (a list of rows) nested too deep to word its rows: its row count, not a "2
+        // items" for every row (a material's temperature table in a panel).
+        Value::Array(a) if depth + 1 >= DEPTH && a.iter().all(Value::is_array) => format!("a table of {}", count(a.len(), "row")),
         Value::Array(a) => {
             let first: Vec<String> = a.iter().take(LIST).map(nested).collect();
             if a.len() > LIST { format!("{} items: {}, …", a.len(), first.join(", ")) } else { first.join(", ") }
@@ -1180,6 +1183,15 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// A temperature table inside an object reads as its row count, not "2 items" per row.
+    #[test]
+    fn a_nested_table_reads_as_its_rows() {
+        let v = serde_json::json!({"conductivity": [[20, 53.3], [100, 51.1], [200, 48.9]], "specific_heat": [[20, 440]]});
+        assert_eq!(value_text(&v), "Conductivity a table of 3 rows; specific heat a table of 1 row");
+        // A table at the top still lists its rows.
+        assert_eq!(value_text(&serde_json::json!([[1, 2], [3, 4]])), "(1, 2), (3, 4)");
+    }
 
     /// The load and boundary condition forms offer an amplitude only when a step they act in takes one (#1587).
     #[test]
