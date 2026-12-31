@@ -64,6 +64,8 @@ impl Contour {
 /// A results plot ready to draw.
 #[derive(Clone, Debug)]
 pub struct Plot {
+    /// Step energy in SI, when the magnetic result includes element energies.
+    pub magnetic_energy: Option<f64>,
     pub view: ResultsView,
     pub result: Arc<StepResult>,
     /// Whether the model changed since the step was solved.
@@ -97,6 +99,8 @@ pub struct Plot {
 /// The part of a plot that does not change with the animation frame.
 #[derive(Clone, Debug, Default)]
 pub struct Prepared {
+    /// Sum once per prepared result, outside the panel's repaint loop.
+    pub magnetic_energy: Option<f64>,
     pub scale: f64,
     pub contour: Option<Arc<Contour>>,
     pub flow: Option<Arc<FlowPlot>>,
@@ -370,7 +374,15 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
             let bands = Bands { min: c.field.shown(result, c.bands.min, units), max: c.field.shown(result, c.bands.max, units), ..c.bands };
             Arc::new(Contour { field: c.field, bands, min: cell(c.field, c.min), max: cell(c.field, c.max), values: Vec::new(), wall: None })
         });
-        return Some(Prepared { scale: 0.0, contour, flow: flow.map(Arc::new), unavailable: false, waiting: false, flow_error });
+        return Some(Prepared {
+            scale: 0.0,
+            contour,
+            flow: flow.map(Arc::new),
+            unavailable: false,
+            waiting: false,
+            flow_error,
+            magnetic_energy: None,
+        });
     }
     let units = session.units();
     let mut unavailable = false;
@@ -446,7 +458,11 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
         Some(Err(error)) => (None, Some(error)),
         None => (None, None),
     };
-    Some(Prepared { scale: scale(view, result, pick, base, units), contour, flow, unavailable, waiting, flow_error })
+    let magnetic_energy = match result.kind() {
+        Kind::Magnetostatic(m) => m.magnetic_energy(),
+        _ => None,
+    };
+    Some(Prepared { scale: scale(view, result, pick, base, units), contour, flow, unavailable, waiting, flow_error, magnetic_energy })
 }
 
 /// Whether an animation's swing multiplies `field`'s values, as it does the load: not a
@@ -518,6 +534,7 @@ pub fn plot(session: &Session, base: &DisplayMesh, bodies: &[&str], frame: Optio
         t.wire = false;
     }
     Some(Plot {
+        magnetic_energy: prepared.magnetic_energy,
         view: view.clone(),
         result: result.clone(),
         stale: !current,
@@ -668,6 +685,21 @@ pub(crate) mod tests {
         let (view, result, _) = shown(s)?;
         let bodies: Vec<&str> = s.design.iter().flat_map(|d| &d.bodies).map(|b| b.name.as_str()).collect();
         plot(s, base, &bodies, frame, &prepare(s, base, pick(view, result, frame), &bodies)?)
+    }
+
+    #[test]
+    fn plot_energy_is_the_step_total_even_when_probing_one_region() {
+        let mut s = Session::default();
+        let recipe: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../tests/oracle/mag-energy-solenoid/recipe.json")).unwrap();
+        for command in recipe.iter().take_while(|c| c["command"] != "solve.probe") {
+            s.execute(command["command"].as_str().unwrap(), &command["params"]).unwrap();
+        }
+        let probe = s.execute("solve.probe", &json!({"step":"Field","energy_sets":["Core"]})).unwrap();
+        s.execute("results.contour", &json!({"step":"Field","field":"magnetic_field_z"})).unwrap();
+        let p = plot_at(&s, &DisplayMesh::from_model(&s.model), None).unwrap();
+        let total = p.magnetic_energy.unwrap();
+        assert_eq!(total, probe["magnetic_energy"].as_f64().unwrap());
+        assert!(total > probe["energy_sets"][0]["magnetic_energy"].as_f64().unwrap());
     }
 
     /// The sample cantilever, solved (static step `Load`, frequency step `Modes`).

@@ -519,6 +519,8 @@ pub enum Dim {
     Participation,
     /// A geometry check finding's `value` or `limit`: an area for a `small_face`, else a length.
     Finding,
+    /// Per depth for planar magnetostatics, total for a surface of revolution.
+    MagneticEnergy,
     /// Any other quantity.
     Of(Quantity),
 }
@@ -540,6 +542,7 @@ impl Dim {
             | Dim::PsdCurve
             | Dim::AgainstTemperature(_)
             | Dim::Participation
+            | Dim::MagneticEnergy
             | Dim::Finding => {
                 return None;
             }
@@ -607,6 +610,11 @@ impl Dim {
             Dim::FanCurve => Some(if index == 0 { Q::VolumeFlow } else { Q::Pressure }),
             Dim::PsdCurve => Some(if index == 0 { Q::Frequency } else { Q::AccelerationPsd }),
             Dim::AgainstTemperature(q) => Some(if index == 0 { Q::Temperature } else { q }),
+            Dim::MagneticEnergy => Some(if parent.and_then(|p| p.get("formulation")).and_then(Value::as_str) == Some("axisymmetric") {
+                Q::Energy
+            } else {
+                Q::EnergyPerLength
+            }),
             Dim::Finding => Some(if parent.and_then(|p| p.get("kind")).and_then(Value::as_str) == Some("small_face") { Q::Area } else { Q::Length }),
             d => d.quantity(),
         }
@@ -627,6 +635,7 @@ impl Dim {
             Dim::PsdCurve => "frequency and acceleration PSD",
             Dim::AgainstTemperature(_) => "temperature and property",
             Dim::Participation => "participation factor",
+            Dim::MagneticEnergy => "magnetic energy",
             Dim::Finding => "length",
             d => d.quantity().map(Quantity::name)?,
         })

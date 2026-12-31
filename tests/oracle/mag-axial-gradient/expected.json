@@ -1,0 +1,15 @@
+{
+ "title": "Axial force on a uniformly magnetized cylinder in a linear gradient",
+ "kind": "theory",
+ "source": "D. J. Griffiths, Introduction to Electrodynamics, 4th ed., 2013, §6.1.2 (force on a magnetic dipole) and §8.2.2 (Maxwell stress). Integrate dFz = M G dV over radius 1 m and length 2 m with M = 1024 A/m, relative permeability 1 and G = 1/1024 T/m. The outer trace Aφ = G r z / 2 imposes the gradient. Reflection symmetry cancels the magnet's self-force.",
+ "quantities": [
+  {
+   "id": "axial_force",
+   "quantity": "total axial force on the magnet (N)",
+   "measure": {"from": "solve", "pointer": "/bodies/0/axial_force"},
+   "value": 6.283185307179586,
+   "tolerance": {"relative": 0.005},
+   "reason": "The 2, 4 and 8 cells per radius study gives signed force errors +3.3670%, +1.0589% and +0.3115% (observed order 1.6267). The extrapolated error is -0.0465%. Roache’s three-grid allowance on the fine mesh, |e_inf| + 1.25 |e_8 - e_inf|, is 0.49395%, rounded up to 0.50% (README.md)."
+  }
+ ]
+}

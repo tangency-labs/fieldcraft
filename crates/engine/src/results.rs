@@ -9,10 +9,11 @@
 //! earlier revision is still shown, marked stale ([`Session::latest_result`]).
 
 use fieldcraft_explicit::{ExplicitResult, Frame};
-use fieldcraft_model::Model;
 use fieldcraft_model::units::DisplaySystem;
 pub use fieldcraft_model::units::Quantity;
+use fieldcraft_model::{MagnetostaticFormulation, Model};
 use fieldcraft_render::DisplayMesh;
+pub use fieldcraft_solver::magnetostatic::MagneticBodyForce;
 use fieldcraft_solver::{
     BucklingResult, CavityResult, DrivenResult, FrequencyResult, HarmonicResult, HeatResult, MagnetostaticResult, Mode, StaticResult,
 };
@@ -456,7 +457,7 @@ pub enum Field {
 }
 
 impl Field {
-    pub const ALL: [Field; 52] = [
+    pub const ALL: [Field; 53] = [
         Field::Displacement,
         Field::DisplacementX,
         Field::DisplacementY,
@@ -503,6 +504,7 @@ impl Field {
         Field::Harmonic(HarmonicField::ImaginaryZ),
         Field::Magnetic(MagneticField::Potential),
         Field::Magnetic(MagneticField::Magnitude),
+        Field::Magnetic(MagneticField::R),
         Field::Magnetic(MagneticField::X),
         Field::Magnetic(MagneticField::Y),
         Field::Magnetic(MagneticField::Z),
@@ -606,16 +608,16 @@ impl Field {
             Field::Pressure => Quantity::Pressure,
             Field::Temperature => Quantity::Temperature,
             Field::HeatFlux | Field::WallHeatFlux => Quantity::HeatFlux,
-            // A status code; a ratio; a strain; the fatigue fields are pure numbers; a cavity mode's
-            // field, normalised; magnetostatic A_z and B in SI (the units system has no current dimension).
+            // A status code, ratio, strain, fatigue field or normalised cavity field.
             Field::ContactStatus
             | Field::SafetyFactor
             | Field::PlasticStrain
             | Field::Electric(_)
-            | Field::Magnetic(_)
             | Field::FatigueLogLife
             | Field::FatigueDamage
             | Field::FatigueSafetyFactor => return None,
+            Field::Magnetic(MagneticField::Potential) => Quantity::MagneticVectorPotential,
+            Field::Magnetic(_) => Quantity::MagneticFluxDensity,
             Field::Harmonic(h) => h.quantity(),
             Field::ContactPressure
             | Field::ContactShear
@@ -642,6 +644,17 @@ impl Field {
         if self.is_mode_shape(r) { None } else { self.quantity().and_then(|q| unit_of(q, display)) }
     }
 
+    pub fn label_for(self, r: &StepResult) -> &'static str {
+        if matches!(r.kind(), Kind::Magnetostatic(m) if m.formulation == MagnetostaticFormulation::AxisymmetricAphi) {
+            match self {
+                Field::Magnetic(MagneticField::Potential) => return "Magnetic potential A_phi",
+                Field::Magnetic(MagneticField::Z) => return "Axial magnetic field Bz",
+                _ => {}
+            }
+        }
+        self.label()
+    }
+
     /// Its title over result `r`: the label with its unit (`Von Mises stress [MPa]`), or, for
     /// a mode shape, saying it is normalised.
     pub fn title(self, r: &StepResult, display: &DisplaySystem) -> String {
@@ -656,7 +669,7 @@ impl Field {
         if self == Field::SafetyFactor && matches!(r.kind(), Kind::Static(s) if s.nonlinear.is_some()) {
             return "Factor of safety (von Mises, initial yield)".into();
         }
-        with_unit(self.label(), self.unit(r, display).as_deref())
+        with_unit(self.label_for(r), self.unit(r, display).as_deref())
     }
 
     /// A value of this field over `r`, stored in SI, as `display` shows it (a mode shape
@@ -814,8 +827,18 @@ impl Field {
                 let real = [Field::Displacement, Field::DisplacementX, Field::DisplacementY, Field::DisplacementZ];
                 return real.into_iter().chain(Field::ALL.into_iter().filter(|f| f.is_harmonic())).collect::<Vec<_>>().into_iter();
             }
-            Kind::Magnetostatic(_) => {
-                return Field::ALL.into_iter().filter(|f| matches!(f, Field::Magnetic(_))).collect::<Vec<_>>().into_iter();
+            Kind::Magnetostatic(m) => {
+                let axis = m.formulation == MagnetostaticFormulation::AxisymmetricAphi;
+                return Field::ALL
+                    .into_iter()
+                    .filter(|f| match f {
+                        Field::Magnetic(MagneticField::R) => axis,
+                        Field::Magnetic(MagneticField::X | MagneticField::Y) => !axis,
+                        Field::Magnetic(_) => true,
+                        _ => false,
+                    })
+                    .collect::<Vec<_>>()
+                    .into_iter();
             }
             Kind::Driven(_) => return Vec::new().into_iter(),
         };
@@ -867,6 +890,33 @@ pub fn available_in(model: &Model, r: &StepResult) -> Vec<Field> {
         }
     }
     fields
+}
+
+/// Energy per depth for a planar section, total energy for a revolved one.
+pub fn magnetic_energy_quantity(formulation: MagnetostaticFormulation) -> Quantity {
+    match formulation {
+        MagnetostaticFormulation::PlanarAz => Quantity::EnergyPerLength,
+        MagnetostaticFormulation::AxisymmetricAphi => Quantity::Energy,
+    }
+}
+
+pub(crate) fn magnetic_summary(out: &mut Value, m: &MagnetostaticResult, display: &DisplaySystem) {
+    out["formulation"] = json!(m.formulation);
+    if let Some(total) = m.magnetic_energy() {
+        let q = magnetic_energy_quantity(m.formulation);
+        out["magnetic_energy"] = json!(shown(q, total, display));
+    }
+    out["bodies"] = Value::Array(
+        m.bodies
+            .iter()
+            .map(|b| match b.load {
+                MagneticBodyForce::Planar { force, torque } => {
+                    json!({"name":b.name,"force":shown_all(Quantity::ForcePerLength,force,display),"torque":shown(Quantity::Force,torque,display)})
+                }
+                MagneticBodyForce::Axisymmetric { axial_force } => json!({"name":b.name,"axial_force":shown(Quantity::Force,axial_force,display)}),
+            })
+            .collect(),
+    );
 }
 
 /// The unit of `q` in `display`: `None` for a number without one.
@@ -1571,7 +1621,7 @@ impl Session {
                         json!({"node": node, "value": value})
                     };
                     let ends = extrema.map(|(lo, hi)| json!({"min": endpoint(lo), "max": endpoint(hi)}));
-                    out["contour"] = json!({"field": f, "label": if f == Field::SafetyFactor { f.title(r, display) } else { f.label().into() }, "unit": f.unit(r, display), "range": ends});
+                    out["contour"] = json!({"field": f, "label": if f == Field::SafetyFactor { f.title(r, display) } else { f.label_for(r).into() }, "unit": f.unit(r, display), "range": ends});
                     if let Kind::FluidFv(fv) = r.kind()
                         && let Some((multiple, bound)) = saved_vorticity(&self.model, fv)
                         && f == Field::Vorticity
@@ -1670,18 +1720,16 @@ impl Session {
                 }
             }
             Kind::Magnetostatic(m) => {
-                out["bodies"] = serde_json::Value::Array(
-                    m.bodies
-                        .iter()
-                        .map(|b| {
-                            json!({
-                                "name": b.name,
-                                "force": shown_all(Quantity::ForcePerLength, b.force, display),
-                                "torque": shown(Quantity::Force, b.torque, display),
-                            })
-                        })
-                        .collect(),
-                );
+                magnetic_summary(&mut out, m, display);
+                out["units"] = match m.formulation {
+                    MagnetostaticFormulation::PlanarAz => {
+                        json!({"force": display.symbol(Quantity::ForcePerLength), "torque": display.symbol(Quantity::Force)})
+                    }
+                    MagnetostaticFormulation::AxisymmetricAphi => json!({"axial_force": display.symbol(Quantity::Force)}),
+                };
+                if out.get("magnetic_energy").is_some() {
+                    out["units"]["magnetic_energy"] = json!(display.symbol(magnetic_energy_quantity(m.formulation)));
+                }
             }
             Kind::Static(s) => {
                 if let Some(h) = &s.nonlinear {
@@ -2062,7 +2110,7 @@ mod tests {
         assert_eq!(Field::available(modes).count(), 4);
         assert_eq!(
             Field::available(bend).count(),
-            Field::ALL.len() - 37,
+            Field::ALL.len() - 38,
             "all but velocity, pressure, the thermal, the contact, the electromagnetic, the harmonic, the finite-volume and the fatigue fields"
         );
         assert!(field_values(&s.model, modes, Field::VonMises, Pick { mode: 1, frame: None }).is_err());

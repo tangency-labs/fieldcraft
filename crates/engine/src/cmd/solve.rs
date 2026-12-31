@@ -84,7 +84,7 @@ pub const HARMONIC: CommandSpec = CommandSpec {
 pub const MAGNETOSTATIC: CommandSpec = CommandSpec {
     id: "solve.magnetostatic",
     label: "Solve Magnetostatic Step",
-    params: r#"{"step": "Motor", "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — linear 2D magnetostatics of a magnetostatic step (the only one when `step` is left out): nodal A_z, B and Maxwell-stress force and torque per unit depth on named element sets, kept in the session; `max_dofs` may only be lowered; `max_factor_entries` and `threads` as for solve.static"#,
+    params: r#"{"step": "Motor", "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — linear 2D magnetostatics of a magnetostatic step (the only one when `step` is left out): planar A_z with force and torque per depth or axisymmetric A_phi with total axial_force on named sets, B in model coordinates (Br, Bz, 0 for axisymmetry), quadratic `magnetic_energy` (J/m planar, J axisymmetric), kept in the session; `max_dofs` may only be lowered; `max_factor_entries` and `threads` as for solve.static"#,
     form: Some(super::forms::SOLVE_STATIC),
     kind: CommandKind::Model,
     requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
@@ -206,7 +206,7 @@ pub const FLUID: CommandSpec = CommandSpec {
 pub const PROBE: CommandSpec = CommandSpec {
     id: "solve.probe",
     label: "Probe Results",
-    params: r#"{"step": "Load", "nodes": [1, 2] (or "set": "fillet", a set's nodes), "mode": 1, "frame": 0} — the stored result at nodes (with `max_von_mises`, the largest among them, for static steps): displacement, rotation, reaction, reaction moment, stress, principal stresses (the values, largest first, without their directions) and von Mises (static, with `fatigue` per node when the step has a fatigue assessment (model.fatigue.set): life, log10_life, damage, safety_factor, material, stress_amplitude, mean_stress, equivalent_amplitude, static_failure, above_yield, extrapolated; with `elements` each element's results: solid, 2D and truss nodal stresses (and, in a nonlinear step, the equivalent plastic strain at the integration points of a plastic element), shell section forces (N, M, Q per length in the element's axes) and bottom, middle and top stresses, beam end forces (`ends`: N, V_y, V_z, T, M_y, M_z at each end in that end's `axes`, which differ along a curved beam3; a pipe under a pipe pressure also gives `pipe`: the wall's `radial` and `hoop` stresses at the bore and at the outside, and its `axial` stress N/A at the two ends)), with a plastic material each node's equivalent plastic strain (`plastic_strain`, averaged over the plastic elements at the node), a nonlinear static step's frame `frame` (one per converged increment, from 0; the last, the final state, by default; the reply's `frame` and `load_factor`): its displacements, reactions and contact states, and its nodal stress and plastic strain when the step's `output` requests them (null otherwise), with `elements` each element's equivalent plastic strain at its integration points in that frame (element stresses are kept for the final state only, so a frame before it refuses `elements` without plastic strain), the shape of mode `mode` with its rotations (frequency, from 1), a harmonic step's response at frame `frame` (one per frequency of its sweep, from 0, the last by default; the reply's `frequency`): the real (`displacement`) and imaginary (`displacement_imag`) parts and each component's `amplitude` and `phase` (radians; u = amplitude cos(ωt + phase)), or displacement and velocity in field frame `frame` (explicit, from 0; the last by default) at `nodes` (or at the nodes nearest to points: "at": [[x, y, z], ...], lowest label on a tie, each entry then giving its `xyz` and `distance`) and, with `elements` (explicit), each element's stress, von Mises stress, strain, equivalent plastic strain, damage, temperature and whether it has eroded; a coupled reference point's label gives its six displacements (translations, rotations) and reactions (forces, moments). Heat transfer steps: `frame` selects temperature and heat_flux together (from 0, the last by default); reaction is included only in the last frame, including the sole frame of a steady step. Fluid steps: {"step": "Flow", "points": [[x, y, z]], "frame": 10 (default the last)} gives velocity, pressure and (with heat) temperature in the cells at the points; {"step": "Flow", "forces": ["x_min", "F2:top", "Body1/F2:top"]} gives those walls' force histories and {"step": "Flow", "heat": ["y_min"]} the heat into them over time (power, positive into the wall); {"step": "Flow", "line": {"from": [x, y, z], "to": [x, y, z], "count": 65 (default one point per cell spacing), "field": "velocity_x|velocity_y|velocity_z|speed|pressure|temperature|fill|wall_heat_flux", "face": "x_min" (wall_heat_flux: the box wall the line lies on)}, "frame": 10} gives the field at `count` points evenly along the line (`xyz`; trilinear between the cell centres, null outside the fluid; within half a cell of a box face the nearest cell centre's value, so a temperature line run onto a held wall reads the first cell, not the wall) and its `max` and `min` with their `xyz`, located between the samples by the parabola through the extreme sample and its neighbours; `wall_heat_flux` is the heat per area into a box wall (positive into the wall): at a held temperature from the second-order one-sided difference through the wall and the two cell layers beside it, at a flux face its flux, at an adiabatic face zero; `fill` is a free surface's fill level, 1 liquid to 0 gas; {"step": "Flow", "front": {"axis": "x", "end": "max", "at": [[x, y, z], …]}} gives a free surface's liquid front: the liquid's extent along the axis at every history time (the `max` (default) or `min` face of the cells at least half full) and its `volume`, and per point in `at` the time the extent first reached the point's coordinate along the axis, coming or going (`arrivals`; between two samples by linear interpolation; null when it never did); {"step": "Flow", "depth": {"axis": "z", "at": [[x, y, z], …]}, "frame": 10} gives, per point, the liquid in the column of cells through it along the axis in that frame (the fill levels summed times the spacing: a wave gauge's depth, a collapsing column's height at its wall). Grid steps (solve.static.grid): the result at the points it is sampled at on the body's surface, those nearest the points of `at` or those of `nodes` (labels its replies give), each with its `face`; `set` and `elements` are refused. Finite-volume steps: {"step": "Flow", "points": [[x, y, z]], "frame": 10 (default the last)} gives per point the cell with the nearest centre (the mean of its nodes) with its label, `xyz` and `distance`, and its velocity, speed, pressure and vorticity"#,
+    params: r#"{"step": "Load", "nodes": [1, 2] (or "set": "fillet", a set's nodes), "mode": 1, "frame": 0} — the stored result at nodes (with `max_von_mises`, the largest among them, for static steps): displacement, rotation, reaction, reaction moment, stress, principal stresses (the values, largest first, without their directions) and von Mises (static, with `fatigue` per node when the step has a fatigue assessment (model.fatigue.set): life, log10_life, damage, safety_factor, material, stress_amplitude, mean_stress, equivalent_amplitude, static_failure, above_yield, extrapolated; with `elements` each element's results: solid, 2D and truss nodal stresses (and, in a nonlinear step, the equivalent plastic strain at the integration points of a plastic element), shell section forces (N, M, Q per length in the element's axes) and bottom, middle and top stresses, beam end forces (`ends`: N, V_y, V_z, T, M_y, M_z at each end in that end's `axes`, which differ along a curved beam3; a pipe under a pipe pressure also gives `pipe`: the wall's `radial` and `hoop` stresses at the bore and at the outside, and its `axial` stress N/A at the two ends)), with a plastic material each node's equivalent plastic strain (`plastic_strain`, averaged over the plastic elements at the node), a nonlinear static step's frame `frame` (one per converged increment, from 0; the last, the final state, by default; the reply's `frame` and `load_factor`): its displacements, reactions and contact states, and its nodal stress and plastic strain when the step's `output` requests them (null otherwise), with `elements` each element's equivalent plastic strain at its integration points in that frame (element stresses are kept for the final state only, so a frame before it refuses `elements` without plastic strain), the shape of mode `mode` with its rotations (frequency, from 1), a harmonic step's response at frame `frame` (one per frequency of its sweep, from 0, the last by default; the reply's `frequency`): the real (`displacement`) and imaginary (`displacement_imag`) parts and each component's `amplitude` and `phase` (radians; u = amplitude cos(ωt + phase)), or displacement and velocity in field frame `frame` (explicit, from 0; the last by default) at `nodes` (or at the nodes nearest to points: "at": [[x, y, z], ...], lowest label on a tie, each entry then giving its `xyz` and `distance`) and, with `elements` (explicit), each element's stress, von Mises stress, strain, equivalent plastic strain, damage, temperature and whether it has eroded; a coupled reference point's label gives its six displacements (translations, rotations) and reactions (forces, moments). Heat transfer steps: `frame` selects temperature and heat_flux together (from 0, the last by default); reaction is included only in the last frame, including the sole frame of a steady step. Fluid steps: {"step": "Flow", "points": [[x, y, z]], "frame": 10 (default the last)} gives velocity, pressure and (with heat) temperature in the cells at the points; {"step": "Flow", "forces": ["x_min", "F2:top", "Body1/F2:top"]} gives those walls' force histories and {"step": "Flow", "heat": ["y_min"]} the heat into them over time (power, positive into the wall); {"step": "Flow", "line": {"from": [x, y, z], "to": [x, y, z], "count": 65 (default one point per cell spacing), "field": "velocity_x|velocity_y|velocity_z|speed|pressure|temperature|fill|wall_heat_flux", "face": "x_min" (wall_heat_flux: the box wall the line lies on)}, "frame": 10} gives the field at `count` points evenly along the line (`xyz`; trilinear between the cell centres, null outside the fluid; within half a cell of a box face the nearest cell centre's value, so a temperature line run onto a held wall reads the first cell, not the wall) and its `max` and `min` with their `xyz`, located between the samples by the parabola through the extreme sample and its neighbours; `wall_heat_flux` is the heat per area into a box wall (positive into the wall): at a held temperature from the second-order one-sided difference through the wall and the two cell layers beside it, at a flux face its flux, at an adiabatic face zero; `fill` is a free surface's fill level, 1 liquid to 0 gas; {"step": "Flow", "front": {"axis": "x", "end": "max", "at": [[x, y, z], …]}} gives a free surface's liquid front: the liquid's extent along the axis at every history time (the `max` (default) or `min` face of the cells at least half full) and its `volume`, and per point in `at` the time the extent first reached the point's coordinate along the axis, coming or going (`arrivals`; between two samples by linear interpolation; null when it never did); {"step": "Flow", "depth": {"axis": "z", "at": [[x, y, z], …]}, "frame": 10} gives, per point, the liquid in the column of cells through it along the axis in that frame (the fill levels summed times the spacing: a wave gauge's depth, a collapsing column's height at its wall). Grid steps (solve.static.grid): the result at the points it is sampled at on the body's surface, those nearest the points of `at` or those of `nodes` (labels its replies give), each with its `face`; `set` and `elements` are refused. Finite-volume steps: {"step": "Flow", "points": [[x, y, z]], "frame": 10 (default the last)} gives per point the cell with the nearest centre (the mean of its nodes) with its label, `xyz` and `distance`, and its velocity, speed, pressure and vorticity. Magnetostatic steps: total `magnetic_energy` (J/m planar, J axisymmetric), `elements` include energy and mean `magnetic_energy_density` (J/m³), `energy_sets`: ["Core","Air"] integrates named element sets without requiring nodes"#,
     form: Some(super::forms::SOLVE_PROBE),
     kind: CommandKind::Model,
     requires: &[Requirement::Result],
@@ -220,8 +220,8 @@ pub(super) const FACTOR_ENTRY_CEILING: usize = 2_000_000_000;
 /// Most nodes one probe lists.
 const MAX_PROBE: usize = 10_000;
 
-/// Most force histories one fluid probe lists.
-const MAX_PROBE_FORCES: usize = 100;
+/// Most named regions in one probe (wall histories or magnetic energy sums).
+pub(super) const MAX_PROBE_REGIONS: usize = 100;
 
 /// Most history samples one `solve.history` returns.
 const MAX_HISTORY_SAMPLES: usize = 10_000;
@@ -642,19 +642,15 @@ fn run_magnetostatic(s: &mut Session, p: &Value) -> Result<Value> {
     let model = &s.model;
     let r = with_threads(threads(s, p)?, || solve_magnetostatic(model, step.as_deref(), &limits))?;
     let b_mag = r.b.iter().map(|b| crate::results::magnitude(*b));
-    let summary = json!({
+    let mut summary = json!({
         "step": r.step,
         "dofs": r.stats.dofs,
         "equations": r.stats.equations,
         "factor_entries": r.stats.factor_entries,
         "max_b": largest(r.nodes.iter().copied().zip(b_mag)),
-        "bodies": r.bodies.iter().map(|b| json!({
-            "name": b.name,
-            "force": b.force,
-            "torque": b.torque,
-        })).collect::<Vec<_>>(),
         "warnings": r.warnings,
     });
+    crate::results::magnetic_summary(&mut summary, &r, crate::units::si());
     s.store_result(StepResult::Implicit(ImplicitResult::Magnetostatic(r)));
     Ok(summary)
 }
@@ -1789,8 +1785,8 @@ fn steady_summary(s: &fieldcraft_lbm::SteadyReport, stats: &fieldcraft_lbm::Flui
 
 fn probe_fluid(model: &fieldcraft_model::Model, r: &FluidResult, p: &Value) -> Result<Value> {
     if let Some(names) = opt::<Vec<String>>(p, "forces")? {
-        if names.len() > MAX_PROBE_FORCES {
-            return Err(EngineError::Params(format!("`forces` lists at most {MAX_PROBE_FORCES} walls")));
+        if names.len() > MAX_PROBE_REGIONS {
+            return Err(EngineError::Params(format!("`forces` lists at most {MAX_PROBE_REGIONS} walls")));
         }
         let out: Vec<Value> = names
             .iter()
@@ -1805,8 +1801,8 @@ fn probe_fluid(model: &fieldcraft_model::Model, r: &FluidResult, p: &Value) -> R
         return Ok(json!({"step": r.step, "times": r.history_times, "forces": out}));
     }
     if let Some(names) = opt::<Vec<String>>(p, "heat")? {
-        if names.len() > MAX_PROBE_FORCES {
-            return Err(EngineError::Params(format!("`heat` lists at most {MAX_PROBE_FORCES} walls")));
+        if names.len() > MAX_PROBE_REGIONS {
+            return Err(EngineError::Params(format!("`heat` lists at most {MAX_PROBE_REGIONS} walls")));
         }
         if r.heat.is_empty() {
             return Err(EngineError::Params(format!("step `{}` carries no heat: give its domain `thermal` settings", r.step)));
@@ -1991,7 +1987,9 @@ fn probe_targets(model: &fieldcraft_model::Model, result: &StepResult, p: &Value
             let found = nearest_nodes(model, result.nodes(), &at)?;
             Ok((found.iter().map(|(l, _, _)| *l).collect(), Some(found)))
         }
-        (None, None) if matches!(result, StepResult::Explicit(_)) || p.get("elements").is_some() => Ok((Vec::new(), None)),
+        (None, None) if matches!(result, StepResult::Explicit(_)) || p.get("elements").is_some() || p.get("energy_sets").is_some() => {
+            Ok((Vec::new(), None))
+        }
         _ => Err(EngineError::Params("give one of `nodes`, `at` or `set`".into())),
     }
 }
@@ -2005,6 +2003,9 @@ pub(crate) fn probe(s: &mut Session, p: &Value) -> Result<Value> {
             format!("step `{step}` has no result; solve it first")
         })
     })?;
+    if p.get("energy_sets").is_some() && !matches!(result.kind(), crate::results::Kind::Magnetostatic(_)) {
+        return Err(EngineError::invalid("energy_sets", "requires a magnetostatic result"));
+    }
     if let crate::results::Kind::Driven(_) = result.kind() {
         return Err(crate::results::no_nodal_field(&step));
     }
@@ -2062,7 +2063,7 @@ pub(crate) fn probe(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let display = s.units().clone();
-    show_probe(&mut out, result, &display);
+    show_probe(&mut out, result, &display)?;
     Ok(out)
 }
 
@@ -2077,7 +2078,12 @@ fn probe_quantity(r: &StepResult, display: &fieldcraft_model::DisplaySystem, key
     let q = match key {
         // A magnetostatic step's body forces are per unit depth, its torques about the origin per unit depth.
         "force" if magnetostatic => Q::ForcePerLength,
-        "torque" if magnetostatic => Q::Force,
+        "axial_force" | "torque" if magnetostatic => Q::Force,
+        "magnetic_energy" => {
+            let crate::results::Kind::Magnetostatic(m) = r.kind() else { return None };
+            crate::results::magnetic_energy_quantity(m.formulation)
+        }
+        "magnetic_energy_density" if magnetostatic => Q::EnergyDensity,
         "potential" if magnetostatic => Q::MagneticVectorPotential,
         "magnetic_field" | "b" if magnetostatic => Q::MagneticFluxDensity,
         // A natural mode, mass-normalised: translations (and a reference point's rotations).
@@ -2142,9 +2148,9 @@ fn probe_quantity(r: &StepResult, display: &fieldcraft_model::DisplaySystem, key
 }
 
 /// A probe reply (SI) as `display` shows it, with `units`: the unit of each key that has one.
-fn show_probe(out: &mut Value, r: &StepResult, display: &fieldcraft_model::DisplaySystem) {
+fn show_probe(out: &mut Value, r: &StepResult, display: &fieldcraft_model::DisplaySystem) -> Result<()> {
     let mut units = serde_json::Map::new();
-    crate::units::show_by_key(out, display, &|key, len, index| probe_quantity(r, display, key, len, index), &mut units);
+    crate::units::show_by_key(out, display, &|key, len, index| probe_quantity(r, display, key, len, index), &mut units)?;
     // A beam end holds forces then moments: both units, not the first's.
     if let Some(unit) = units.get_mut("ends") {
         use fieldcraft_model::units::Quantity as Q;
@@ -2160,6 +2166,7 @@ fn show_probe(out: &mut Value, r: &StepResult, display: &fieldcraft_model::Displ
     if let Some(o) = out.as_object_mut() {
         o.insert("units".into(), Value::Object(units));
     }
+    Ok(())
 }
 
 /// [`probe`] of a grid solve's result, at the sampled points: those nearest the points of `at`
@@ -2408,7 +2415,34 @@ fn probe_implicit(model: &fieldcraft_model::Model, result: &ImplicitResult, step
                     Ok(json!({"node": l, "potential": r.potential.get(i), "magnetic_field": r.b.get(i)}))
                 })
                 .collect::<Result<Vec<Value>>>()?;
-            let mut response = json!({"step": step, "nodes": out, "bodies": r.bodies});
+            let mut response = json!({"step": step, "nodes": out});
+            crate::results::magnetic_summary(&mut response, r, crate::units::si());
+            if let Some(raw) = p.get("energy_sets") {
+                let names = raw.as_array().filter(|a| (1..=MAX_PROBE_REGIONS).contains(&a.len()))
+                    .ok_or_else(|| EngineError::invalid("energy_sets", format!("list 1 to {MAX_PROBE_REGIONS} element sets")))?;
+                if r.energies.is_empty() {
+                    return Err(EngineError::Params(format!("step `{step}` has no saved magnetic energy; solve it again")));
+                }
+                let mut sets = Vec::with_capacity(names.len());
+                for item in names {
+                    let name = item.as_str().ok_or_else(|| EngineError::invalid("energy_sets", "expected element set names"))?;
+                    // Resolved members are sorted and unique, even for overlapping geometry selectors.
+                    let set = model.resolve_set(name)?;
+                    if set.elements.is_empty() {
+                        return Err(EngineError::invalid("energy_sets", format!("set `{name}` has no elements")));
+                    }
+                    let mut total = 0.0;
+                    for label in set.elements {
+                        let row = r.element_energy(label).ok_or_else(|| EngineError::Params(format!("element {label} in set `{name}` has no result in step `{step}`")))?;
+                        total += row.energy;
+                    }
+                    sets.push(json!({"name":name, "magnetic_energy":total}));
+                }
+                response["energy_sets"] = Value::Array(sets);
+            }
+            if r.formulation == fieldcraft_model::MagnetostaticFormulation::AxisymmetricAphi {
+                response["magnetic_field_components"] = json!(["Br","Bz","Bphi"]);
+            }
             if !elements.is_empty() {
                 let found: Vec<Value> = elements
                     .iter()
@@ -2416,7 +2450,14 @@ fn probe_implicit(model: &fieldcraft_model::Model, result: &ImplicitResult, step
                         r.elements
                             .iter()
                             .find(|e| e.label == l)
-                            .map(|e| json!({"element": l, "kind": e.kind.name(), "b": e.points.iter().map(|p| p.b).collect::<Vec<_>>()}))
+                            .map(|e| {
+                                let mut entry = json!({"element": l, "kind": e.kind.name(), "b": e.points.iter().map(|p| p.b).collect::<Vec<_>>()});
+                                if let Some(row) = r.element_energy(l) {
+                                    entry["magnetic_energy"] = json!(row.energy);
+                                    entry["magnetic_energy_density"] = json!(row.density);
+                                }
+                                entry
+                            })
                             .ok_or_else(|| EngineError::Params(format!("element {l} has no result in step `{step}`")))
                     })
                     .collect::<Result<_>>()?;
@@ -6470,6 +6511,89 @@ pub(crate) mod tests {
         assert!(s.execute("results.contour", &json!({"field": "von_mises"})).is_err());
         let all = s.execute("solve.run", &json!({})).unwrap();
         assert_eq!(all["steps"][0]["procedure"], "magnetostatic", "{all}");
+    }
+
+    #[test]
+    fn magnetic_energy_probes_count_overlapping_sets_independently() {
+        let mut s = Session::default();
+        s.execute("model.units", &json!({"system":"m-kg-s-N-Pa"})).unwrap();
+        magnetostatic_plate(&mut s);
+        for (name, members) in [("pair", vec![2, 1]), ("one", vec![1])] {
+            s.execute("model.set.create", &json!({"name":name,"elements":members})).unwrap();
+        }
+        let solve = s.execute("solve.magnetostatic", &json!({"threads":1})).unwrap();
+        let total = &solve["magnetic_energy"];
+        assert_eq!(solve["units"]["energy_per_length"], "J/m");
+        assert!(total.as_f64().unwrap() > 0.0);
+        let probe = s.execute("solve.probe", &json!({"step":"Motor","energy_sets":["pair","one","all"]})).unwrap();
+        assert_eq!(probe["magnetic_energy"], *total);
+        assert_eq!(probe["energy_sets"][2]["magnetic_energy"], *total);
+        let elements = s.execute("solve.probe", &json!({"step":"Motor","elements":[1,2]})).unwrap();
+        assert_eq!(elements["units"]["magnetic_energy"], "J/m");
+        assert_eq!(elements["units"]["magnetic_energy_density"], "J/m³");
+        let first = elements["elements"][0]["magnetic_energy"].as_f64().unwrap();
+        let second = elements["elements"][1]["magnetic_energy"].as_f64().unwrap();
+        assert_eq!(probe["energy_sets"][0]["name"], "pair");
+        assert_eq!(probe["energy_sets"][0]["magnetic_energy"], first + second);
+        assert_eq!(probe["energy_sets"][1]["magnetic_energy"], first);
+        let density = elements["elements"][0]["magnetic_energy_density"].as_f64().unwrap();
+        assert!(density > 0.0);
+        assert_eq!(s.execute("solve.magnetostatic", &json!({"threads":2})).unwrap()["magnetic_energy"], *total);
+        assert_eq!(s.execute("solve.run", &json!({})).unwrap()["steps"][0]["summary"]["magnetic_energy"], *total);
+        for bad in [json!([]), json!(["missing"]), json!(["outer"]), json!([1]), json!(vec!["all"; MAX_PROBE_REGIONS + 1])] {
+            assert!(s.execute("solve.probe", &json!({"step":"Motor","energy_sets":bad})).is_err());
+        }
+        s.execute("model.units", &json!({"system":"in-lbf-s-psi"})).unwrap();
+        let imperial = s.execute("solve.probe", &json!({"step":"Motor","elements":[1],"energy_sets":["one"]})).unwrap();
+        use fieldcraft_model::units::Quantity;
+        let shown = s.units().express(Quantity::EnergyPerLength, first).unwrap();
+        assert_eq!(imperial["energy_sets"][0]["magnetic_energy"], shown);
+        assert_eq!(imperial["elements"][0]["magnetic_energy"], shown);
+        assert_eq!(imperial["elements"][0]["magnetic_energy_density"], s.units().express(Quantity::EnergyDensity, density).unwrap());
+    }
+
+    #[test]
+    fn magnetic_probes_reject_display_overflow() {
+        let mut s = Session::default();
+        magnetostatic_plate(&mut s);
+        let mut r = solve_magnetostatic(&s.model, Some("Motor"), &Limits::default()).unwrap();
+        r.formulation = fieldcraft_model::MagnetostaticFormulation::AxisymmetricAphi;
+        s.execute("model.units", &json!({"system":"in-lbf-s-psi"})).unwrap();
+        let params = json!({"step":"Motor","elements":[1],"energy_sets":["all"]});
+        r.energies[0].energy = 1e307;
+        s.store_result(StepResult::Implicit(ImplicitResult::Magnetostatic(r.clone())));
+        let probe = s.execute("solve.probe", &params).unwrap();
+        assert_eq!(probe["magnetic_energy"], s.units().express(fieldcraft_model::units::Quantity::Energy, 1e307).unwrap());
+
+        r.energies[0].energy = 1e308;
+        s.store_result(StepResult::Implicit(ImplicitResult::Magnetostatic(r.clone())));
+        let error = s.execute("solve.probe", &params).unwrap_err().to_string();
+        assert!(error.contains("magnetic_energy [in·lbf]"), "{error}");
+
+        s.execute("model.units", &json!({"system":"m-kg-s-N-Pa","overrides":{"energy_density":"mJ/m³"}})).unwrap();
+        r.energies[0].energy = 1e307;
+        r.energies[0].density = 1e308;
+        s.store_result(StepResult::Implicit(ImplicitResult::Magnetostatic(r)));
+        let error = s.execute("solve.probe", &params).unwrap_err().to_string();
+        assert!(error.contains("magnetic_energy_density"), "{error}");
+    }
+
+    #[test]
+    fn magnetic_probes_distinguish_unavailable_energy_from_zero() {
+        let mut s = Session::default();
+        magnetostatic_plate(&mut s);
+        let mut r = solve_magnetostatic(&s.model, Some("Motor"), &Limits::default()).unwrap();
+        let sets = json!({"energy_sets":["all"]});
+        r.energies.pop();
+        let probe = |r, params: &Value| probe_implicit(&s.model, &ImplicitResult::Magnetostatic(r), "Motor", &[], params);
+        assert!(probe(r.clone(), &sets).unwrap_err().to_string().contains("no result"));
+        r.energies.clear();
+        let fields = probe(r.clone(), &json!({"elements":[1]})).unwrap();
+        assert!(fields.get("magnetic_energy").is_none());
+        assert!(fields["elements"][0].get("magnetic_energy").is_none());
+        assert!(fields["elements"][0].get("magnetic_energy_density").is_none());
+        assert!(fields["elements"][0]["b"].is_array());
+        assert!(probe(r, &sets).unwrap_err().to_string().contains("solve it again"));
     }
 
     #[test]

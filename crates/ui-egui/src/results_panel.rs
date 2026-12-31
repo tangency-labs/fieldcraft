@@ -633,7 +633,7 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
             }
         })
     });
-    let shown = plot.view.contour.map_or("None", Field::label);
+    let shown = plot.view.contour.map_or("None", |f| f.label_for(&plot.result));
     kit::row(ui, "Contours", |ui| {
         kit::bounded_dropdown_menu(ui, "fc_results_field", shown, ui.available_width(), |ui| {
             if ui.selectable_label(plot.view.contour.is_none(), "None").clicked() {
@@ -641,7 +641,7 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
             }
             // The fields results.contour takes: the fatigue fields of an assessed step too.
             for f in fieldcraft_engine::results::available_in(&app.session.model, &plot.result) {
-                if ui.selectable_label(plot.view.contour == Some(f), f.label()).clicked() {
+                if ui.selectable_label(plot.view.contour == Some(f), f.label_for(&plot.result)).clicked() {
                     run.push(("results.contour", json!({"field": f.id()})));
                 }
             }
@@ -785,10 +785,27 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
         heat_flows(ui, &fieldcraft_engine::results::heat_flows(h, &plot.units), &plot.units);
     } else if let Kind::Magnetostatic(m) = plot.result.kind() {
         kit::divider(ui, "fc_results_magnetostatic");
+        if let Some(energy) = plot.magnetic_energy {
+            let q = fieldcraft_engine::results::magnetic_energy_quantity(m.formulation);
+            let value = with_unit(number(shown_in(q, energy, &plot.units)), unit_of(q, &plot.units).as_deref());
+            kit::row(ui, "Magnetic energy", |ui| {
+                kit::copy_cell(ui, &value, &format!("Magnetic energy: {value}"), false, "Copy the step's magnetic energy")
+            });
+        }
         for b in &m.bodies {
-            let fx = shown_in(Quantity::ForcePerLength, b.force[0], &plot.units);
-            let fy = shown_in(Quantity::ForcePerLength, b.force[1], &plot.units);
-            let torque = shown_in(Quantity::Force, b.torque, &plot.units);
+            use fieldcraft_engine::results::MagneticBodyForce;
+            let (force, t) = match b.load {
+                MagneticBodyForce::Axisymmetric { axial_force } => {
+                    let f = shown_in(Quantity::Force, axial_force, &plot.units);
+                    let unit = unit_of(Quantity::Force, &plot.units);
+                    kit::status_line(ui, &format!("{} axial force Fz {}", b.name, with_unit(number(f), unit.as_deref())), kit::StatusTone::Dim);
+                    continue;
+                }
+                MagneticBodyForce::Planar { force, torque } => (force, torque),
+            };
+            let fx = shown_in(Quantity::ForcePerLength, force[0], &plot.units);
+            let fy = shown_in(Quantity::ForcePerLength, force[1], &plot.units);
+            let torque = shown_in(Quantity::Force, t, &plot.units);
             let force_unit = unit_of(Quantity::ForcePerLength, &plot.units);
             let torque_unit = unit_of(Quantity::Force, &plot.units);
             let text = format!(

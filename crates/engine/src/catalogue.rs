@@ -943,7 +943,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Magnetostatic",
         Steps,
         "Steps",
-        "Linear 2D magnetostatics: nodal A_z, coil current, magnetization, B and Maxwell-stress force",
+        "Linear magnetostatics with planar A_z or axisymmetric A_phi, coil current, magnetization, B, magnetic energy and Maxwell-stress force",
         "model.step.create",
         r#"{"procedure": {"type": "magnetostatic"}}"#,
     )
@@ -1029,7 +1029,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Probe",
         Evaluate,
         "Values",
-        "Displacement, rotation, reaction and stress at nodes, element section forces, a mode shape, or an explicit field frame (or click the model)",
+        "Displacement, rotation, reaction and stress at nodes, element section forces, magnetic energy by element or set, a mode shape, or an explicit field frame (or click the model)",
         &[],
     ),
     ready_more("results.reactions", "Reactions", Evaluate, "Values", "Reaction force and moment sums per set", &[]),

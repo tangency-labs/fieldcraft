@@ -285,8 +285,9 @@ const ELECTROMAGNETIC: Field = group(
     &[
         positive("permittivity", "Relative permittivity", D::None).help("1 in vacuum and nearly so in air; PTFE ≈ 2.1, FR-4 ≈ 4.4.").hint("1"),
         positive("permeability", "Relative permeability", D::None).help("1 for almost every material but a magnetic one.").hint("1"),
-        vector("magnetization", "Magnetization", D::Of(Quantity::Magnetization), &["x", "y"])
-            .help("Remnant magnetization in the XY plane (A/m), for magnetostatic steps; zero when empty."),
+        vector("magnetization", "Magnetization (Mx, My or Mr, Mz)", D::Of(Quantity::Magnetization), &["x", "y"]).help(
+            "Remanent magnetization (A/m). Enter Mx, My for planar sections or Mr, Mz for axisymmetric sections (x = r, y = z). Empty means zero.",
+        ),
     ],
 )
 .help("How the material acts on electric and magnetic fields, for cavity and magnetostatic steps.");
@@ -710,7 +711,7 @@ pub const SECTION: &[Field] = &[
             ),
             variant(
                 "axisymmetric",
-                "Axisymmetric",
+                "Axisymmetric (x = r, y = z)",
                 &[flag("twist", "Twist")
                     .help("A third unknown per node, the hoop displacement, so the body can be twisted about its axis (torque loads).")
                     .def("false")],
@@ -900,8 +901,8 @@ pub const BOUNDARY_CONDITION: &[Field] = &[
                 "Magnetic potential",
                 &[
                     TARGET,
-                    num("value", "Az", D::Of(Quantity::MagneticVectorPotential))
-                        .help("The prescribed out-of-plane magnetic vector potential A_z (T·m). The far-field box of a magnetostatic step is usually 0.")
+                    num("value", "Az or Aφ", D::Of(Quantity::MagneticVectorPotential))
+                        .help("Prescribed magnetic potential (T·m). Axisymmetric sections use Aφ with Aφ = 0 automatically on x = r = 0. Usually zero at the far boundary.")
                         .req(),
                 ],
             ),
@@ -1171,8 +1172,8 @@ pub const LOAD: &[Field] = &[
                 "Current density",
                 &[
                     LOAD_SET,
-                    num("density", "Jz", D::Of(Quantity::ElectricCurrentDensity))
-                        .help("Uniform out-of-plane current density J_z (A/m²) in the set's plane elements, for magnetostatic steps.")
+                    num("density", "Jz or Jφ", D::Of(Quantity::ElectricCurrentDensity))
+                        .help("Uniform current density (A/m²), out of plane for planar sections or azimuthal about the y axis for axisymmetric sections.")
                         .req(),
                 ],
             ),
@@ -2059,7 +2060,7 @@ const PROCEDURE: Field = variants(
             .hint("steady state when off")],
         ),
         variant("coupled_temperature_displacement", "Coupled temperature–displacement", &[]),
-        variant("magnetostatic", "Magnetostatic (2D)", &[]),
+        variant("magnetostatic", "Magnetostatic (planar or axisymmetric)", &[]),
         variant(
             "cavity",
             "Electromagnetic cavity",
@@ -2370,6 +2371,8 @@ const UNIT_OVERRIDES: &[Field] = &[
     text("magnetic_vector_potential", "Magnetic vector potential")
         .help("Shows and takes magnetic vector potential values in this unit.")
         .hint("T·m in SI"),
+    text("energy_per_length", "Energy per length").help("Planar magnetic energy per unit depth.").hint("J/m in SI"),
+    text("energy_density", "Energy density").help("Mean magnetic energy per volume.").hint("J/m³ in SI"),
 ];
 
 pub const UNITS: &[Field] = &[
@@ -4482,8 +4485,7 @@ pub const SOLVE_FLUID: &[Field] = &[
 ];
 /// A fluid wall a probe reads: a box face, an obstacle face's name, or body/face.
 const PROBE_WALL: Field = text("", "Wall").help("A box face (x_min … z_max), an obstacle face by name (F2:top), or body/face.").req();
-/// Most walls a probe reads (`solve.probe` refuses more).
-const PROBE_WALLS: usize = 100;
+const PROBE_ENERGY_SET: Field = reference("", "Element set", C::Set).req();
 
 pub const SOLVE_PROBE: &[Field] = &[
     SOLVED.req(),
@@ -4492,10 +4494,13 @@ pub const SOLVE_PROBE: &[Field] = &[
     points("at", "Points", D::Length, 10_000).help("Points to read at the nearest nodes."),
     int("mode", "Mode", 1, 1_000_000).help("The mode to read, for frequency and buckling steps."),
     int("frame", "Frame", 0, 1_000_000_000).help("The frame to read, for explicit and transient steps."),
-    flag("elements", "Element results").help("Also read element results (stresses) around the nodes."),
+    labels("elements", "Elements", LabelOf::Element)
+        .help("Element labels to read, including magnetic energy and mean density for a magnetostatic step."),
+    list("energy_sets", "Magnetic energy", &PROBE_ENERGY_SET, super::solve::MAX_PROBE_REGIONS)
+        .help("Integrate magnetic energy over each named element set."),
     points("points", "Fluid points", D::Length, 10_000).help("Points in the fluid to read."),
-    list("forces", "Fluid walls", &PROBE_WALL, PROBE_WALLS).help("Walls whose fluid force histories to read."),
-    list("heat", "Fluid walls (heat)", &PROBE_WALL, PROBE_WALLS).help("Walls whose heat histories to read."),
+    list("forces", "Fluid walls", &PROBE_WALL, super::solve::MAX_PROBE_REGIONS).help("Walls whose fluid force histories to read."),
+    list("heat", "Fluid walls (heat)", &PROBE_WALL, super::solve::MAX_PROBE_REGIONS).help("Walls whose heat histories to read."),
     group(
         "line",
         "Fluid line",
@@ -4600,7 +4605,8 @@ const CONTOUR_FIELDS: &[(&str, &str)] = &[
     ("displacement_imag_x", "Imaginary displacement X"),
     ("displacement_imag_y", "Imaginary displacement Y"),
     ("displacement_imag_z", "Imaginary displacement Z"),
-    ("magnetic_potential", "Magnetic potential Az"),
+    ("magnetic_potential", "Magnetic potential Az or Aφ"),
+    ("magnetic_field_r", "Radial magnetic field Br"),
     ("magnetic_field", "Magnetic field magnitude"),
     ("magnetic_field_x", "Magnetic field X"),
     ("magnetic_field_y", "Magnetic field Y"),
@@ -5427,6 +5433,7 @@ mod tests {
     fn lists_and_frames_are_typed() {
         assert!(problems(PLANAR, &json!({"size": 1, "polygon": [[0, 0], [9, 0], [9, 9]], "holes": [[[1, 1], [2, 1], [2, 2]]]})).is_empty());
         assert!(!problems(PLANAR, &json!({"size": 1, "holes": [[[1, 1, 1]]]})).is_empty());
+        assert!(problems(SOLVE_PROBE, &json!({"step": "Field", "elements": [1, 2], "energy_sets": ["Core", "Gap"]})).is_empty());
         assert!(problems(SOLVE_PROBE, &json!({"step": "Flow", "forces": ["x_min", "F2:top"]})).is_empty());
         assert!(!problems(SOLVE_PROBE, &json!({"step": "Flow", "forces": ["x_min", 3]})).is_empty());
         let monitors = json!([{"type": "mass_flow", "face": "x_max"}, {"type": "force", "faces": ["x_min", {"body": "Ball", "face": "F3"}]}, {"type": "mean_temperature"}]);

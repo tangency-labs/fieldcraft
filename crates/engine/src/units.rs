@@ -715,7 +715,9 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         "solve.magnetostatic",
         &[
             ("/max_b/value", Dim::Of(Quantity::MagneticFluxDensity)),
+            ("/magnetic_energy", Dim::MagneticEnergy),
             ("/bodies/*/force", Dim::Of(Quantity::ForcePerLength)),
+            ("/bodies/*/axial_force", Dim::Of(Quantity::Force)),
             ("/bodies/*/torque", Dim::Of(Quantity::Force)),
         ],
     ),
@@ -1260,17 +1262,22 @@ pub enum Show {
 /// Show every number of `v` (SI) in `display` by the key it is under: `rule(key, len, index)`
 /// for entry `index` of a vector of `len` (a lone number is entry 0 of 1; a list of vectors, such
 /// as a history, takes its vectors' length). Records each key's unit in `units`.
-pub fn show_by_key(v: &mut Value, display: &DisplaySystem, rule: &dyn Fn(&str, usize, usize) -> Option<Show>, units: &mut Map<String, Value>) {
-    fn number(x: &mut Value, show: Show, display: &DisplaySystem) {
+/// Returns an error if a value cannot be represented in the display unit.
+pub fn show_by_key(
+    v: &mut Value,
+    display: &DisplaySystem,
+    rule: &dyn Fn(&str, usize, usize) -> Option<Show>,
+    units: &mut Map<String, Value>,
+) -> Result<()> {
+    fn number(key: &str, x: &mut Value, show: Show, display: &DisplaySystem) -> Result<()> {
         if let Some(n) = x.as_f64() {
             let y = match show {
-                Show::Quantity(q) => display.express(q, n).unwrap_or(f64::NAN),
+                Show::Quantity(q) => display.express(q, n).map_err(|e| EngineError::Params(format!("{key} [{}]: {e}", display.symbol(q))))?,
                 Show::Factor(k) => n * k,
             };
-            if let Some(y) = serde_json::Number::from_f64(y) {
-                *x = Value::Number(y);
-            }
+            *x = Value::Number(serde_json::Number::from_f64(y).ok_or_else(|| EngineError::Params(format!("{key} is out of range")))?);
         }
+        Ok(())
     }
     fn values(
         key: &str,
@@ -1279,15 +1286,15 @@ pub fn show_by_key(v: &mut Value, display: &DisplaySystem, rule: &dyn Fn(&str, u
         rule: &dyn Fn(&str, usize, usize) -> Option<Show>,
         units: &mut Map<String, Value>,
         depth: usize,
-    ) {
+    ) -> Result<()> {
         if depth > 2 * MAX_DEPTH {
-            return;
+            return Ok(());
         }
         match x {
             Value::Number(_) => {
                 if let Some(show) = rule(key, 1, 0) {
                     note(key, show, display, units);
-                    number(x, show, display);
+                    number(key, x, show, display)?;
                 }
             }
             Value::Array(items) if items.iter().all(|i| i.is_number() || i.is_null()) => {
@@ -1295,22 +1302,23 @@ pub fn show_by_key(v: &mut Value, display: &DisplaySystem, rule: &dyn Fn(&str, u
                 for (i, item) in items.iter_mut().enumerate() {
                     if let Some(show) = rule(key, len, i) {
                         note(key, show, display, units);
-                        number(item, show, display);
+                        number(key, item, show, display)?;
                     }
                 }
             }
             Value::Array(items) => {
                 for item in items {
                     if item.is_object() {
-                        walk_keys(item, display, rule, units, depth + 1);
+                        walk_keys(item, display, rule, units, depth + 1)?;
                     } else {
-                        values(key, item, display, rule, units, depth + 1);
+                        values(key, item, display, rule, units, depth + 1)?;
                     }
                 }
             }
-            Value::Object(_) => walk_keys(x, display, rule, units, depth + 1),
+            Value::Object(_) => walk_keys(x, display, rule, units, depth + 1)?,
             _ => {}
         }
+        Ok(())
     }
     fn note(key: &str, show: Show, display: &DisplaySystem, units: &mut Map<String, Value>) {
         let unit = match show {
@@ -1325,14 +1333,15 @@ pub fn show_by_key(v: &mut Value, display: &DisplaySystem, rule: &dyn Fn(&str, u
         rule: &dyn Fn(&str, usize, usize) -> Option<Show>,
         units: &mut Map<String, Value>,
         depth: usize,
-    ) {
+    ) -> Result<()> {
         if let Value::Object(o) = v {
             for (k, x) in o.iter_mut() {
-                values(k, x, display, rule, units, depth);
+                values(k, x, display, rule, units, depth)?;
             }
         }
+        Ok(())
     }
-    walk_keys(v, display, rule, units, 0);
+    walk_keys(v, display, rule, units, 0)
 }
 
 #[cfg(test)]

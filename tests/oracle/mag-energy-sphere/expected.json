@@ -1,0 +1,55 @@
+{
+ "title": "Axially magnetized sphere in a finite air domain",
+ "kind": "theory",
+ "source": "J. D. Jackson, Classical Electrodynamics, 3rd ed., §5.10. M. Zahn, Electromagnetic Field Theory, §5-7-2(iii), Eq. (19). Integrate B²/(2μ₀) to the prescribed outer radius.",
+ "quantities": [
+  {
+   "id": "case1_magnet", "quantity": "Magnet (J), b/R = 2",
+   "measure": {"from":"case1","pointer":"/energy_sets/0/magnetic_energy","scale":2},
+   "value": 0.6000000000000001, "tolerance": {"relative":2.0e-6},
+   "reason": "The 4, 8, 16 fit with Roache’s safety factor gives A = 1.951768e-4%, rounded up to 2.0e-4% for n = 16 (README.md)."
+  },
+  {
+   "id": "case1_air", "quantity": "Air (J), b/R = 2",
+   "measure": {"from":"case1","pointer":"/energy_sets/1/magnetic_energy","scale":2},
+   "value": 0.26250000000000007, "tolerance": {"relative":5.6e-7},
+   "reason": "The 4, 8, 16 fit with Roache’s safety factor gives A = 5.514851e-5%, rounded up to 5.6e-5% for n = 16 (README.md)."
+  },
+  {
+   "id": "case1_total", "quantity": "Total (J), b/R = 2",
+   "measure": {"from":"case1","pointer":"/magnetic_energy","scale":2},
+   "value": 0.8625000000000002, "tolerance": {"relative":1.2e-6},
+   "reason": "The 4, 8, 16 fit with Roache’s safety factor gives A = 1.191861e-4%, rounded up to 1.2e-4% for n = 16 (README.md)."
+  },
+  {
+   "id": "case1_bz", "quantity": "Bz (T), b/R = 2",
+   "measure": {"from":"case1","pointer":"/nodes/0/magnetic_field/1","scale":1},
+   "value": 0.6, "tolerance": {"relative":8.2e-7},
+   "reason": "The 4, 8, 16 fit with Roache’s safety factor gives A = 8.195952e-5%, rounded up to 8.2e-5% for n = 16 (README.md)."
+  },
+  {
+   "id": "case2_magnet", "quantity": "Magnet (J), b/R = 1.5",
+   "measure": {"from":"case2","pointer":"/energy_sets/0/magnetic_energy","scale":2},
+   "value": 0.6000000000000001, "tolerance": {"relative":4.6e-7},
+   "reason": "The 4, 8, 16 fit with Roache’s safety factor gives A = 4.508391e-5%, rounded up to 4.6e-5% for n = 16 (README.md)."
+  },
+  {
+   "id": "case2_air", "quantity": "Air (J), b/R = 1.5",
+   "measure": {"from":"case2","pointer":"/energy_sets/1/magnetic_energy","scale":2},
+   "value": 0.21111111111111114, "tolerance": {"relative":3.1e-7},
+   "reason": "The 4, 8, 16 fit with Roache’s safety factor gives A = 3.047322e-5%, rounded up to 3.1e-5% for n = 16 (README.md)."
+  },
+  {
+   "id": "case2_total", "quantity": "Total (J), b/R = 1.5",
+   "measure": {"from":"case2","pointer":"/magnetic_energy","scale":2},
+   "value": 0.8111111111111112, "tolerance": {"relative":4.2e-7},
+   "reason": "The 4, 8, 16 fit with Roache’s safety factor gives A = 4.128108e-5%, rounded up to 4.2e-5% for n = 16 (README.md)."
+  },
+  {
+   "id": "case2_bz", "quantity": "Bz (T), b/R = 1.5",
+   "measure": {"from":"case2","pointer":"/nodes/0/magnetic_field/1","scale":1},
+   "value": 0.6, "tolerance": {"relative":4.5e-8},
+   "reason": "The 4, 8, 16 fit with Roache’s safety factor gives A = 4.414172e-6%, rounded up to 4.5e-6% for n = 16 (README.md)."
+  }
+ ]
+}

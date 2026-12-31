@@ -113,6 +113,27 @@ confirmation.
   meshers run in millimetres inside the geometry frame (above). 3MF files are read in their declared unit
   through the table.
 
+### Magnetic energy
+
+`solve.magnetostatic`, the corresponding `solve.run` summary and `solve.probe` report
+`magnetic_energy` over the modeled domain. Each contribution is $W_e=\tfrac12 a_e^T K_e a_e$
+with the prescribed potentials included. The same quadratic $\nu B^2/2$ convention
+applies inside permanent magnets. Demagnetization energy is a separate quantity.
+
+| Formulation | Energy quantity | Element-average `magnetic_energy_density` |
+|---|---|---|
+| Planar | `energy_per_length` (J/m), independent of section thickness | $W_e$ divided by area (J/m³) |
+| Axisymmetric | `energy` (J), including the full revolution | $W_e$ divided by revolved volume (J/m³) |
+
+Request `elements` for individual energies and densities. Use `energy_sets` for sums
+over named element sets in request order. Each set counts its members once. Only a
+disjoint cover is guaranteed to add up to the step total. The `set` parameter still
+selects nodes.
+
+```json
+{"command":"solve.probe","params":{"step":"Solenoid","energy_sets":["Core","Gap","Winding"]}}
+```
+
 ### Fluid solver summaries
 
 `solve.fluid.max_speed` is the maximum across stored frames; `final_max_speed` is the last
