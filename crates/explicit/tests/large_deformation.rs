@@ -500,3 +500,36 @@ fn plastic_strain_output_does_not_need_stress() {
     assert_eq!(a.plastic_strain, b.plastic_strain);
     assert!(a.plastic_strain.iter().any(|p| *p > 0.0));
 }
+
+/// A run stopped by its increment cap keeps the plastic work done up to its last increment in its
+/// last history sample too, the value its energies report (#1739).
+#[test]
+fn a_capped_run_samples_the_plastic_work_it_reports() {
+    let run = |max_increments: Option<u64>| {
+        let mut m = block([1, 1, 1], [1.0; 3], ElementKind::Hex8);
+        // Slow against the wave speed of 1, and one history interval: only the first and the last sample.
+        let mut step = ExplicitDynamic::new(100.0);
+        step.history_interval = Some(100.0);
+        if let Some(cap) = max_increments {
+            step.max_increments = cap;
+        }
+        let plastic = Plastic::Bilinear { yield_stress: 0.01, hardening_modulus: 0.1, hardening: Hardening::Isotropic };
+        define(&mut m, ElementKind::Hex8, Material { plastic: Some(plastic), ..elastic(1.0, 0.3, 1.0) }, step);
+        node_set(&mut m, "top", |x| x[2] == 1.0);
+        node_set(&mut m, "bottom", |x| x[2] == 0.0);
+        bc(&mut m, "hold", BoundaryCondition::Fixed { target: Target::Set("bottom".into()) });
+        let values = [Some(0.0), Some(0.0), Some(-0.5), None, None, None];
+        bc(&mut m, "crush", BoundaryCondition::Displacement { target: Target::Set("top".into()), values });
+        solve_explicit(&m, None, &Limits::default()).unwrap()
+    };
+    let whole = run(None);
+    assert!(whole.completed);
+    // The block thins as it is crushed, so the run takes more increments than its first one
+    // promises: a cap just below what it takes stops it on the way.
+    let capped = run(Some(whole.increments - 1));
+    assert!(!capped.completed && capped.time < 100.0);
+    let (time, last) = (capped.history.time.last().unwrap(), capped.history.energies.last().unwrap());
+    assert_eq!(*time, capped.time);
+    assert!(last.plastic > 0.0, "{last:?}");
+    assert_eq!(last.plastic, capped.energy.plastic);
+}

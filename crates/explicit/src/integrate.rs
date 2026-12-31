@@ -1105,6 +1105,7 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
             break;
         }
     }
+    energy.plastic = plastic(&state);
     if !completed {
         if history.time.last() != Some(&t) {
             sample(&mut history, t, dt_half, energy, &u, &v_now, &reaction, &state, &found);
@@ -1113,7 +1114,6 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
             out_frames.push(frame(t, &u, &v_now, &state));
         }
     }
-    energy.plastic = plastic(&state);
     if !eroded.is_empty() {
         warnings.push(format!(
             "{} elements eroded (their material failed); their internal energy at erosion was {:.4e}",
