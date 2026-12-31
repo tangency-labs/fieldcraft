@@ -530,6 +530,21 @@ impl Monitor {
         self.report.message = Some(message);
     }
 
+    /// The flow this one shares a wall with diverged, which ends both.
+    pub(crate) fn partner_diverged(&mut self) {
+        if self.report.reason != StopReason::Diverged {
+            self.report.reason = StopReason::Diverged;
+            self.report.message = Some("the flow it shares a wall with diverged".into());
+        }
+    }
+
+    /// A run shared with a flow that is not steady ends at its last step.
+    pub(crate) fn not_steady(&mut self) {
+        if self.report.reason == StopReason::Steady {
+            self.report.reason = StopReason::MaxTime;
+        }
+    }
+
     pub fn report(mut self) -> SteadyReport {
         if let Some(from) = self.setup.average_from {
             let start = self.setup.rule.averaging.map_or(from as f64, |a| a.start);

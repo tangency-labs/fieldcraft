@@ -1061,7 +1061,7 @@ impl Setup {
     /// Convert a fluid step, checking it against the stability limits and `limits`. A refined domain is refused
     /// until the fluid solve runs its levels; [`Setup::levels`] builds them.
     pub fn new(model: &Model, step: Option<&str>, obstacles: &[Obstacle], limits: &Limits) -> Result<Setup> {
-        let setup = Setup::build(model, step, obstacles, limits)?;
+        let setup = Setup::build(model, step, obstacles, limits, &mut None)?;
         if !setup.domain.refinement.is_empty() {
             return Err(Error::Invalid(
                 "not supported yet: a refined fluid domain (`refinement`) in the fluid solve; remove its refinement boxes (model.fluid_domain.refine with remove) to solve".into(),
@@ -1073,7 +1073,7 @@ impl Setup {
     /// The setups of a fluid step on each level of its refined domain, level 0 first. A domain without refinement
     /// gives one setup, with no `level`, the same as [`Setup::new`] (which refuses a refined domain).
     pub fn levels(model: &Model, step: Option<&str>, obstacles: &[Obstacle], limits: &Limits) -> Result<Vec<Setup>> {
-        let base = Setup::build(model, step, obstacles, limits)?;
+        let base = Setup::build(model, step, obstacles, limits, &mut None)?;
         let boxes = base.domain.refinement_boxes()?;
         if boxes.is_empty() {
             return Ok(vec![base]);
@@ -1092,7 +1092,19 @@ impl Setup {
         Ok(levels)
     }
 
-    fn build(model: &Model, step: Option<&str>, obstacles: &[Obstacle], limits: &Limits) -> Result<Setup> {
+    /// The time step [`Setup::new`] takes, also where the checks that follow its choice refuse it: a run of two flows takes
+    /// the shorter of theirs, which may pass them ([`crate::shared`]).
+    pub(crate) fn own_time_step(model: &Model, step: &str, obstacles: &[Obstacle], limits: &Limits) -> Result<f64> {
+        let mut chosen = None;
+        let built = Setup::build(model, Some(step), obstacles, limits, &mut chosen);
+        match chosen {
+            Some(dt) => Ok(dt),
+            None => built.map(|s| s.time_step),
+        }
+    }
+
+    /// `chosen` takes the time step as soon as it is known.
+    fn build(model: &Model, step: Option<&str>, obstacles: &[Obstacle], limits: &Limits, chosen: &mut Option<f64>) -> Result<Setup> {
         // The model checked the domain and its material when they were defined.
         let (s, domain) = fluid_step(model, step)?;
         let Procedure::Fluid {
@@ -1433,6 +1445,7 @@ impl Setup {
         if !(dt > 0.0 && dt.is_finite()) {
             return Err(Error::Invalid(format!("the time step {dt} is not a positive number")));
         }
+        *chosen = Some(dt);
         let inlet_ramp_steps = match *inlet_ramp {
             None => 0,
             // The model checked the time is positive and finite (`Procedure::validate`).
