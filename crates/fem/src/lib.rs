@@ -27,6 +27,7 @@
 //!   bodies of revolution);
 //! - [`shell`]: flat MITC4 quadrilateral and MITC3 triangle shells with a drilling rotation, six
 //!   degrees of freedom per node;
+//! - [`curved_shell`]: the curved eight-node MITC8 shell on the surface through its nodes;
 //! - [`beam`]: two-node Timoshenko and Euler–Bernoulli beams with profile section properties;
 //! - [`beam3`]: the three-node Timoshenko beam, straight or curved, with assumed strains;
 //! - [`pipe`]: pressure inside and around a pipe: Lamé's wall stresses and the loads on its beam;
@@ -74,6 +75,7 @@ pub mod beam;
 pub mod beam3;
 pub mod constitutive;
 pub mod contact;
+pub mod curved_shell;
 pub mod dense;
 pub mod dof;
 pub mod dual;
