@@ -204,6 +204,41 @@ fn the_device_sub_steps_within_the_bound_as_the_cpu_does() {
     }
 }
 
+/// Adapting the sub-step slots (`adapt_sa_slots`) gives the full encoding's ν̃ and velocity bit for bit, in both
+/// layouts: adapting from the first chunk, and with the slots forced to one before every chunk. Every chunk of this duct
+/// needs two sub-steps or more in some step (checked), so each forced chunk stops, is restored to its start and runs
+/// again; the two-buffer layout also restores which buffer is current.
+#[test]
+fn adapted_sub_step_slots_give_the_full_encoding_bit_for_bit() {
+    let (_, mut cpu) = prepare(&inflow_duct(128.0, 20.0), &[]);
+    cpu.set_sa_model(false);
+    cpu.set_sa_nu_tilde(&vec![0.0; cpu.grid().len()]).unwrap();
+    for streaming in [Streaming::InPlace, Streaming::TwoBuffers] {
+        let run = |adapt: bool, force_one: bool| -> Option<Vec<u64>> {
+            let mut g = gpu(&cpu, streaming)?;
+            g.set_sa_model(false).unwrap();
+            if adapt {
+                g.adapt_sa_slots(true).unwrap();
+            }
+            for chunk in 0..4 {
+                if force_one {
+                    g.set_sa_slots(1).unwrap();
+                }
+                g.advance(32).unwrap();
+                if force_one {
+                    let most = g.sa_substeps().unwrap();
+                    assert!(most >= 2, "{streaming:?}, chunk {chunk}: at most {most} sub-step, so it never ran again");
+                }
+            }
+            let fields = g.fields().unwrap();
+            Some(g.nu_tilde().unwrap().unwrap().iter().chain(fields.velocity.iter().flatten()).map(|v| v.to_bits()).collect())
+        };
+        let (Some(full), Some(adapted), Some(forced)) = (run(false, false), run(true, false), run(true, true)) else { return };
+        println!("SA duct, {streaming:?}, adapted slots: bit for bit {}, forced to one and run again {}", full == adapted, full == forced);
+        assert!(full == adapted && full == forced, "{streaming:?}");
+    }
+}
+
 /// SA-neg: a negative ν̃ patch in a periodic box at rest decays towards 0 on both backends and
 /// never crosses it; the smallest ν̃ agrees within the f32 bar (400 · 5 · γ₂₆ · 2 ν) after 200 steps.
 #[test]

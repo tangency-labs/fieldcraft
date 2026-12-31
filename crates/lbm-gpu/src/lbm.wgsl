@@ -1364,6 +1364,9 @@ const SA_GATE_UPDATE: u32 = 3u;
 const SA_STOP_COEFFICIENTS: u32 = 1u;
 const SA_STOP_SUBSTEPS: u32 = 2u;
 const SA_STOP_FIXED: u32 = 3u;
+// The lattice step needs more sub-steps than the slots the host encoded (`params.sa.z >> 16`): the host restores the
+// chunk's start and runs it again with every slot.
+const SA_STOP_BUDGET: u32 = 4u;
 
 fn sa_cw1() -> f32 {
     return SA_CB1 / (SA_KAPPA * SA_KAPPA) + (1.0 + SA_CB2) / SA_SIGMA;
@@ -1497,7 +1500,8 @@ fn sa_plan() {
     atomicMax(&stats[SA_MOST], bits);
     let most = bitcast<f32>(bits);
     let count = atomicLoad(&stats[SA_COUNT]);
-    let fixed = params.sa.z;
+    let fixed = params.sa.z & 0xffffu;
+    let budget = params.sa.z >> 16u;
     var stop = 0u;
     var parts = 1.0;
     // On the bit pattern: +inf is 0x7f800000, a NaN is above it (`sa_rate`), and a sum is never
@@ -1519,6 +1523,7 @@ fn sa_plan() {
     }
     // The CPU refuses when time is left after SA_MAX_SUBSTEPS sub-steps: this would be the last.
     if stop == 0u && parts > 1.0 && count + 1u >= SA_MAX_SUBSTEPS { stop = SA_STOP_SUBSTEPS; }
+    if stop == 0u && parts > 1.0 && budget != 0u && count + 1u >= budget { stop = SA_STOP_BUDGET; }
     if stop != 0u {
         atomicStore(&stats[SA_STOPPED], stop);
         sa_set_gate(SA_GATE_RATE, false);
