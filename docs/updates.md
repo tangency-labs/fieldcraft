@@ -85,6 +85,7 @@ behind is removed at the next start.
 | `FieldCraft.app` (macOS, Apple silicon) | `fieldcraft-<v>-macos-aarch64.dmg` | the bundle is replaced, then opened |
 | `fieldcraft-cli` (macOS, Apple silicon) | `fieldcraft-cli-<v>-macos-aarch64.zip` | the binary is replaced |
 | A Windows folder | `fieldcraft-<v>-windows-x64.zip` | each file is replaced (a running `.exe` is renamed away, never overwritten); the app restarts |
+| The Windows installer (`.msi`) | `fieldcraft-<v>-windows-x64.msi` | never replaced by the app, since Windows Installer owns the files (the MSI installs `installed-by-msi.txt`, which marks the folder): the verified package is downloaded to the app's data folder (`updates/`), and the app offers **Open with Installer** and the `msiexec /i …` command |
 | An AppImage | `fieldcraft-<v>-linux-x86_64.AppImage` | the file is replaced and started |
 | A tar.gz folder | `fieldcraft-<v>-linux-x86_64.tar.gz` | the folder is replaced; when its parent is not writable the app says so and links the download |
 | `.deb` / `.rpm` | `fieldcraft_<v>_amd64.deb` / `fieldcraft-<v>.x86_64.rpm` | never replaced by the app: the verified package is downloaded to the app's data folder (`updates/`), and the app offers **Open with Installer** and the `sudo apt install …` / `sudo dnf install …` command |
@@ -95,7 +96,7 @@ in the same way, to repair a damaged install.
 
 `fieldcraft-cli update --install` does the same from the command line for the install the CLI
 belongs to (the tar.gz folder or Windows folder it is in, or the macOS CLI binary), without
-restarting anything; for `.deb`/`.rpm` it prints the package manager command.
+restarting anything; for `.deb`/`.rpm` and the `.msi` it prints the command that installs the package.
 
 ## The web app
 

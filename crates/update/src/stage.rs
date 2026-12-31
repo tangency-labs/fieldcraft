@@ -25,7 +25,7 @@ const MAX_UNPACKED: u64 = 4 * 1024 * 1024 * 1024;
 pub struct Options<'a> {
     /// The release key's public half (minisign base64): [`crate::PUBLIC_KEY`], or a test key.
     pub key: &'a str,
-    /// Where a system package (`.deb`, `.rpm`) is downloaded to.
+    /// Where a system package (`.msi`, `.deb`, `.rpm`) is downloaded to.
     pub downloads: &'a Path,
     /// `std::env::consts::ARCH`.
     pub arch: &'a str,
@@ -59,7 +59,7 @@ pub fn stage(client: &Client, release: &Release, install: &Install, o: &Options)
     }
 
     let dir = install.stage_dir(v, o.downloads).ok_or_else(|| Error::Install(format!("no folder to stage {name} in")))?;
-    let package = matches!(install, Install::Deb | Install::Rpm);
+    let package = matches!(install, Install::Msi | Install::Deb | Install::Rpm);
     if !package && dir.exists() {
         fs::remove_dir_all(&dir).map_err(io(&dir))?;
     }
@@ -129,7 +129,7 @@ fn unpack(install: &Install, file: &Path, dir: &Path) -> Result<(PathBuf, Vec<St
             executable(file)?;
             Ok((file.to_path_buf(), Vec::new()))
         }
-        Install::Deb | Install::Rpm => Ok((file.to_path_buf(), Vec::new())),
+        Install::Msi | Install::Deb | Install::Rpm => Ok((file.to_path_buf(), Vec::new())),
         Install::Flatpak | Install::Unmanaged(_) => Err(Error::NotSupported(install.unsupported().unwrap_or_default())),
     }
 }

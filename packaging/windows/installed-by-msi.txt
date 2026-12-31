@@ -1,0 +1,3 @@
+FieldCraft was installed here by its MSI package, so Windows Installer owns these files.
+FieldCraft reads this file's presence to update itself with the next MSI instead of replacing files.
+Remove FieldCraft in Settings > Apps, not by deleting this folder.
