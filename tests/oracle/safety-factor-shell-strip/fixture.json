@@ -1,0 +1,13 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "factor": {
+      "band": 1.5000000000000002e-9,
+      "value": 1.4999999999999944
+    },
+    "von_mises": {
+      "band": 1.600000000000006e-7,
+      "value": 160.0000000000006
+    }
+  }
+}

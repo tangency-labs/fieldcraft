@@ -4838,6 +4838,15 @@ pub const RESULTS_DIFFERENCE: &[Field] = &[
     labels("nodes", "Nodes", LabelOf::Node).help("Node labels to list, each with its own difference.").hint("none"),
     reference("set", "Set", C::Set).help("A set whose nodes to list, instead of node labels."),
 ];
+
+pub const RESULTS_SAFETY_FACTOR: &[Field] = &[
+    SOLVED,
+    reference("set", "Set", C::Set).help("Assess this set's nodes only (to leave out a support's singular stress, say).").hint("every node"),
+    above_zero("required", "Required factor", D::None)
+        .help("The factor the design must reach; the reply says whether the least one does.")
+        .hint("none"),
+    int("frame", "Frame", 0, 1_000_000_000).help("The frame of an explicit or nonlinear step.").hint("the last"),
+];
 pub const RESULTS_LINEARIZE: &[Field] = &[
     SOLVED,
     xyz("from", "From", D::Length)
@@ -5096,6 +5105,9 @@ mod tests {
         "no relaxation field",
         "no saved view",
         "cannot be subtracted",
+        "has no stress to assess",
+        "factor of safety requires",
+        "Factor of safety (von Mises) is not available",
         "no render",
     ];
 
