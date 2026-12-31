@@ -248,7 +248,7 @@ fn set<T>(values: &mut [T], index: usize, value: T) -> Result<()> {
     Ok(())
 }
 
-/// Receiver ports are not on the device yet: refused, not approximated.
+/// Receiver ports and absorbing layers are not on the device yet: refused, not approximated.
 fn refuse_unsupported(mesh: &Mesh, boundaries: &Boundaries) -> Result<()> {
     let not_supported =
         |what: String| Error::Fv(FvError::NotSupported(format!("{what}: the GPU zone takes periodic pairs, walls, inflows and pressure outflows")));
@@ -257,6 +257,9 @@ fn refuse_unsupported(mesh: &Mesh, boundaries: &Boundaries) -> Result<()> {
         if let Some(Condition::Port) = boundaries.condition(patch) {
             return Err(not_supported(format!("a receiver port on patch {patch}")));
         }
+    }
+    if !boundaries.layers().layers.is_empty() {
+        return Err(not_supported("an absorbing layer".into()));
     }
     Ok(())
 }

@@ -8,7 +8,7 @@
 //! Each operator has an `_into` form that writes into the caller's slice; the plain name allocates and calls it.
 //! Cell sums are cell-major: a cell evaluates its own faces' terms in face order.
 
-use crate::geometry::{CELLS_PER_TASK, FACES_PER_TASK, NO_CELL, cell_sum, fill};
+use crate::geometry::{CELLS_PER_TASK, FACES_PER_TASK, NO_CELL, cell_sum, fill, map_in_place};
 use crate::gradient::{DifferenceFit, LeastSquares};
 use crate::mesh::Mesh;
 use crate::vec3::{V3, add, dot, scale, sub};
@@ -276,6 +276,8 @@ impl FilterScratch {
 /// a_f (I − P)^order r_f per face: the part of each face's pressure difference r_f (p_N − p_P between cells,
 /// p_b − p_P on a boundary face the fit carries, with p_b = boundary_p(f); 0 elsewhere) that the two cells'
 /// fit P does not explain, times the two-point coefficient. One pass r ← (I − P) r refits the differences.
+/// With `gain` (a factor g_f per face, of a zone with absorbing layers) it is a_f (I − P) g (I − P) r_f, the gain after the
+/// first pass: a(I − P) is symmetric, so with two passes the operator stays symmetric and positive semi-definite.
 pub fn filtered_difference_flux(
     mesh: &Mesh,
     fit: &DifferenceFit,
@@ -285,17 +287,19 @@ pub fn filtered_difference_flux(
 ) -> Result<Vec<f64>> {
     let mut scratch = FilterScratch::new(mesh);
     let mut out = vec![0.0; mesh.faces().len()];
-    filtered_difference_flux_into(mesh, fit, p, boundary_p, order, &mut scratch, &mut out)?;
+    filtered_difference_flux_into(mesh, fit, p, boundary_p, order, None, &mut scratch, &mut out)?;
     Ok(out)
 }
 
 /// [`filtered_difference_flux`] into `out`, one entry per face, with the work arrays in `scratch`.
+#[allow(clippy::too_many_arguments)]
 pub fn filtered_difference_flux_into(
     mesh: &Mesh,
     fit: &DifferenceFit,
     p: &[f64],
     boundary_p: &(dyn Fn(usize) -> f64 + Sync),
     order: usize,
+    gain: Option<&[f64]>,
     scratch: &mut FilterScratch,
     out: &mut [f64],
 ) -> Result<()> {
@@ -315,7 +319,10 @@ pub fn filtered_difference_flux_into(
             n => p[n as usize] - p[o],
         }
     });
-    for _ in 0..order {
+    if let Some(gain) = gain {
+        check_len("filter gain", gain.len(), mesh.faces().len())?;
+    }
+    for pass in 0..order {
         fit.gradient_into(mesh, r.as_slice(), grad.as_mut_slice())?;
         let (rv, gv) = (r.as_slice(), grad.as_slice());
         fill(next, FACES_PER_TASK, |f| {
@@ -329,6 +336,9 @@ pub fn filtered_difference_flux_into(
             }
         });
         std::mem::swap(r, next);
+        if let Some(gain) = gain.filter(|_| pass == 0) {
+            map_in_place(r, FACES_PER_TASK, |f, x| x * gain[f]);
+        }
     }
     let rv = r.as_slice();
     fill(out, FACES_PER_TASK, |f| g.coeff[f] * rv[f]);

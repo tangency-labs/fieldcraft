@@ -3,7 +3,7 @@
 
 use fieldcraft_fv::Limits;
 use fieldcraft_fv::step::{Solver, VISCOUS_NUMBER_LIMIT};
-use fieldcraft_model::{GeometryRef, Model, RegionCondition};
+use fieldcraft_model::{GeometryRef, Model, RegionCondition, RegionLayer};
 use serde_json::{Map, Value, json};
 
 use super::{opt, req};
@@ -31,6 +31,34 @@ fn fluid_region_boundary(s: &mut Session, p: &Value) -> Result<Value> {
     s.model.set_fluid_region_boundary(region, faces, condition)?;
     let boundaries = s.model.fluid_region(region).map_or(0, |r| r.boundaries.len());
     Ok(json!({"region": region, "boundaries": boundaries}))
+}
+
+pub const FLUID_REGION_LAYER: CommandSpec = CommandSpec {
+    id: "model.fluid_region.absorbing_layer",
+    label: "Region Absorbing Layer",
+    params: r#"{"region": "Wake", "face": {"body": "Wake", "face": "right"} (a flat inflow or outflow face), "width": 50 (how far it reaches from the face into the region; about the wavelength of the sound to absorb, for sound that meets it at an angle), "reflection": 0.01 (the fraction of a sound wave's amplitude it may send back, above 0 and below 1), "reference_velocity": [u, v, w] (outflow faces only: the far-field velocity it pulls toward), "remove": true (clears the face's layer; the other keys are then left out)} — an absorbing layer: within its width the flow is pulled toward the far field, so sound leaves instead of ringing between the boundaries (Israeli & Orszag 1981). The cells inside it are not physical flow: keep walls, probes and the wake you measure out of it. The CPU solves it; the GPU backend does not take it yet"#,
+    form: Some(super::forms::FLUID_REGION_LAYER),
+    kind: CommandKind::Model,
+    requires: &[Requirement::FluidRegion],
+    run: fluid_region_layer,
+};
+
+fn fluid_region_layer(s: &mut Session, p: &Value) -> Result<Value> {
+    let region: &str = req(p, "region")?;
+    let face: GeometryRef = req(p, "face")?;
+    let layer = if opt::<bool>(p, "remove")? == Some(true) {
+        None
+    } else {
+        Some(RegionLayer {
+            face: face.clone(),
+            width: req(p, "width")?,
+            reflection: req(p, "reflection")?,
+            reference_velocity: opt(p, "reference_velocity")?,
+        })
+    };
+    s.model.set_fluid_region_layer(region, &face, layer)?;
+    let layers = s.model.fluid_region(region).map_or(0, |r| r.layers.len());
+    Ok(json!({"region": region, "layers": layers}))
 }
 
 pub const FLUID_REGION_CHECK: CommandSpec = CommandSpec {
@@ -134,6 +162,11 @@ fn numbers(c: &FvCase, mach: f64, limits: &Limits) -> Report {
     for (i, patch) in c.patches.iter().enumerate() {
         let note = if i == last && patch.kind == PatchKind::Wall { "faces no row names are walls at rest" } else { "" };
         r.row("patch", format!("{}: {} faces", patch.name, patch.faces), Shown::Nothing, OK, note);
+    }
+
+    if !c.boundaries.layers().layers.is_empty() {
+        let count = c.boundaries.layers().layers.len();
+        r.row("absorbing_layers", "Absorbing layers", Shown::Number(count as f64), OK, "solved on the CPU; their cells are not physical flow");
     }
 
     match &c.two_dimensional {
@@ -283,6 +316,43 @@ mod tests {
 
     fn row<'a>(reply: &'a Value, id: &str) -> &'a Value {
         reply["rows"].as_array().unwrap().iter().find(|r| r["id"] == id).unwrap()
+    }
+
+    /// A layer is set in the display units, checked, solved by the CPU, and removed; a wall takes none.
+    #[test]
+    fn a_region_takes_absorbing_layers() {
+        let mm = CORNERS.map(|c| c.map(|x| 1000.0 * x));
+        let mut s = channel(wake("mm-t-s-N-MPa", mm, [8, 4, 1]), 1000.0);
+        let set = json!({"region": "Wake", "face": face("right"), "width": 1000, "reflection": 0.01, "reference_velocity": [1000, 0, 0]});
+        assert_eq!(s.execute("model.fluid_region.absorbing_layer", &set).unwrap(), json!({"region": "Wake", "layers": 1}));
+        let layer = s.model.fluid_region("Wake").unwrap().layers[0].clone();
+        assert!((layer.width - 1.0).abs() < 1e-12 && (layer.reference_velocity.unwrap()[0] - 1.0).abs() < 1e-12, "{layer:?}");
+        let wall = json!({"region": "Wake", "face": face("top"), "width": 100, "reflection": 0.01});
+        assert!(s.execute("model.fluid_region.absorbing_layer", &wall).is_err());
+        let check = s.execute("model.fluid_region.check", &json!({"step": "Flow"})).unwrap();
+        assert_eq!(check["ok"], true, "{check}");
+        assert_eq!(row(&check, "absorbing_layers")["value"], 1.0);
+        let solved = s.execute("solve.fluid", &json!({"step": "Flow", "backend": "cpu"})).unwrap();
+        assert_eq!(solved["backend"], "cpu", "{solved}");
+        s.execute("model.fluid_region.absorbing_layer", &json!({"region": "Wake", "face": face("right"), "remove": true})).unwrap();
+        assert!(s.model.fluid_region("Wake").unwrap().layers.is_empty());
+    }
+
+    /// One face on `right` with a corner off its plane: its centre and its mean normal say nothing, its corners do.
+    #[test]
+    fn a_layer_on_a_warped_face_is_refused() {
+        let mut s = channel(wake("m-kg-s-N-Pa", CORNERS, [8, 4, 2]), 1.0);
+        let set = json!({"region": "Wake", "face": face("right"), "width": 1, "reflection": 0.01, "reference_velocity": [1, 0, 0]});
+        s.execute("model.fluid_region.absorbing_layer", &set).unwrap();
+        let check = |s: &mut Session| s.execute("model.fluid_region.check", &json!({"step": "Flow"})).unwrap();
+        let flat = check(&mut s);
+        assert_eq!(flat["ok"], true, "{flat}");
+        let corner = CORNERS[6];
+        let near = |x: [f64; 3]| (0..3).all(|k| (x[k] - corner[k]).abs() < 1e-9);
+        let label = s.model.nodes().iter().find(|(_, n)| near(n.xyz)).map(|(l, _)| *l).unwrap();
+        s.model.set_node(label, [corner[0] + 0.05, corner[1], corner[2]]).unwrap();
+        let warped = check(&mut s);
+        assert!(warped["ok"] == false && warped.to_string().contains("needs a flat face"), "{warped}");
     }
 
     #[test]
