@@ -245,8 +245,11 @@ impl Model {
                 }
             }
             Kind::Material => {
-                for s in self.sections.values_mut() {
-                    swap(&mut s.material, from, to);
+                for (sec_name, s) in &mut self.sections {
+                    if s.material == from {
+                        s.material = to.to_string();
+                        self.design_sections.remove(sec_name);
+                    }
                 }
                 for d in self.fluid_domains.values_mut() {
                     swap(&mut d.material, from, to);
@@ -310,7 +313,10 @@ impl Model {
                     self.suppressed_datums.insert(to.to_string());
                 }
             }
-            Kind::Section | Kind::Coupling | Kind::Contact | Kind::Tie | Kind::Bond | Kind::PointMass | Kind::Spring | Kind::Connector => {}
+            Kind::Section => {
+                self.design_sections.remove(from);
+            }
+            Kind::Coupling | Kind::Contact | Kind::Tie | Kind::Bond | Kind::PointMass | Kind::Spring | Kind::Connector => {}
         }
     }
 

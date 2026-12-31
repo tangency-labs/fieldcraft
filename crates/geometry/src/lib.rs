@@ -42,7 +42,9 @@ pub mod stitch;
 pub mod virtual_faces;
 
 pub use curves::{Piece, SketchCurve, SketchCurves};
-pub use design::{DESIGN_FORMAT, Design, FeatureError, MAX_DESIGN_BYTES, design_file_limit, is_exchange_file, open_design, open_geometry};
+pub use design::{
+    DESIGN_FORMAT, Design, DesignMaterial, FeatureError, MAX_DESIGN_BYTES, design_file_limit, is_exchange_file, open_design, open_geometry,
+};
 pub use edges::{EDGE_TOLERANCE, Edge, Vertex};
 pub use features::{BodyFeatures, Curve, FeatureNode, ProfileGeometry, SketchGeometry};
 pub use fieldcraft_model::{Midsurface, PartInstance};
@@ -572,6 +574,12 @@ impl Shape {
     /// Whether some face is made of several B-rep faces ([`virtual_faces`]).
     pub fn has_merged_faces(&self) -> bool {
         !self.face_map.is_empty()
+    }
+
+    /// Whether this body is an open or zero-volume surface body rather than a closed solid
+    /// (topology check only; does not tessellate).
+    pub fn is_surface(&self) -> bool {
+        self.body.is_surface()
     }
 }
 
