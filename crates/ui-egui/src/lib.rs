@@ -3381,7 +3381,13 @@ impl ModelApp {
         if self.pick.selected_overlay.0 != Some(selected) {
             self.hex_marks.clear();
             let sel = std::mem::take(&mut self.pick.selection);
-            let mut s = self.with_picker(|p| p.overlay(&sel, None, theme::rgb(t.pick_selected), theme::rgb(t.pick_hover)));
+            // Nothing selected draws nothing: the picker, and under a section view its cut of the
+            // whole mesh (a second on a million nodes), is left for the first pick or hover.
+            let mut s = if sel.is_empty() {
+                Scene::default()
+            } else {
+                self.with_picker(|p| p.overlay(&sel, None, theme::rgb(t.pick_selected), theme::rgb(t.pick_hover)))
+            };
             self.pick.selection = sel;
             if !fill {
                 s.tris.clear();
@@ -7201,6 +7207,21 @@ mod tests {
     /// A section view's caps are cut once per scene, not on every pick: hovering over a cut model
     /// picks on each pointer move. Moving the plane, or hiding the mesh, cuts them again, and the
     /// point under the cursor is the one a fresh cut gives.
+    /// With nothing selected, the overlay draws nothing and leaves the picker (and its cut of the
+    /// mesh under a section view) for the first pick or hover.
+    #[test]
+    fn an_empty_selection_draws_its_overlay_without_cutting_the_mesh() {
+        let mut app = solved_app();
+        app.run("view.section", json!({"plane": "x"})).unwrap();
+        app.pick.selection = selection::Selection::default();
+        let (_, overlay) = app.overlay();
+        assert!(overlay.tris.is_empty() && overlay.lines.is_empty());
+        assert!(app.pick.caps.0.is_none(), "the mesh was not cut for an empty overlay");
+        // The first pick cuts it.
+        let n = app.with_picker(|p| p.caps.len());
+        assert!(n > 0 && app.pick.caps.0.is_some());
+    }
+
     #[test]
     fn a_section_view_cuts_its_caps_once_per_scene() {
         let mut app = solved_app();
