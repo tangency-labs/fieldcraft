@@ -123,7 +123,15 @@ the scale; a mode with no translation at all is scaled by its largest rotation.
    converged negative θ the reversed-load factors; with a positive shift the load factors returned
    are those above σ.
 6. **Modes.** Each expanded to every node and scaled to a largest translation of 1. Fewer than
-   `modes` found: "found k of the N buckling modes asked for". A negative load factor found:
+   `modes` found: "found k of the N buckling modes asked for". In a first mode
+   with fewer than four linear, or two quadratic, elements in a half wave the motion bends too much from
+   node to node: "the first mode is too short for the mesh", as the load factor is then too high. The bend
+   is what is left of the neighbours' motion after the linear field that fits it best, and the limit is that of
+   a sine at three and a half steps in a half wave, 1 − cos(π/3.5) of the largest translation. A section
+   that turns as it is, as in a thin-walled member that twists, is linear and does not count. A mode
+   that swings to one side only, as between two clamped ends, is found with fewer elements, and one with no
+   node inside its half wave is not found, so no warning does not prove the mesh fine enough. With a shift
+   nothing is said. A negative load factor found:
    "the reversed load buckles too: negative load factor λ (and k more found)".
 
 ## Output

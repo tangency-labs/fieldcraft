@@ -223,7 +223,10 @@ mid-side node m between corners c1, c2 satisfies u_m = α(u_c1 + u_c2) + (1 − 
 The rows go to the elimination like a coupling's, the secondary node the intended dependent, in
 linear static, frequency, buckling and nonlinear steps (small-displacement constraints). Where a
 secondary face is wholly covered, Σ_K M_AK = ∫ Φ_A, the plain mortar condition; dividing by the sum
-keeps rigid motions exact at a surface's edge where a face is only partly covered. A uniform stress
+keeps rigid translations exact at a surface's edge where a face is only partly covered, but not
+rigid rotations: where the main surface ends inside secondary faces, the moment carried across the
+tie comes out too low (#1843), and the run warns (faces more than 2 % uncovered). Making the smaller
+surface the secondary one keeps every secondary face covered. A uniform stress
 crosses a tie on flat faces exactly, because the dual mortar conditions are satisfied by the linear
 field on both sides.
 
@@ -264,7 +267,10 @@ their free components (the mass-weighted projection onto the constraint).
 A spring with stiffness k and unit direction coefficients c on each end's six degrees of freedom
 adds k c cᵀ to each end and −k c cᵀ between them (Cook et al. 2002, §2.2): the elongation is
 cᵀ(u_second − u_first); a grounded spring adds k c cᵀ. A dashpot has the same form on velocities.
-Gravity acts on point masses when it acts on the whole model.
+Gravity acts on point masses when it acts on the whole model; with a `set` it leaves them out, and
+the model check says so. On a set of faces or a body every node there gets the full mass or
+stiffness, so many times in all, which the check says too: a mass or a spring that is meant once
+goes on a reference point coupled to the set.
 
 **Explicit.** Point masses add to the lumped mass of their node, per direction. Springs add the
 force k (cᵀ Δu) c and dashpots c_d (cᵀ Δv) c, with Δu, Δv the relative motion of the ends along c;
@@ -314,7 +320,8 @@ end has no rotations. Abaqus and Nastran decks carry connectors; an LS-DYNA expo
 Static and nonlinear replies list each coupled reference point (`reference_points`: name, label,
 six displacements, six reactions); `solve.probe` with a reference point's label gives the same.
 Frequency results give the reference point's mode shape (`point_shape`); point masses count in the
-total mass and the effective masses. Ties report uncovered secondary nodes as warnings. Explicit
+total mass and the effective masses. Ties report uncovered secondary nodes, and secondary faces the
+main surface ends inside, as warnings. Explicit
 results count point masses in `total_mass` (with their mean over the three directions) and spring
 and dashpot work in the internal and viscous energies.
 
@@ -486,6 +493,8 @@ Tests:
   `wedge6`, `hex8`, `hex20`, including mixed linear/quadratic pairs) in 3D models, for heat as for
   displacement; a secondary surface may not share a mid-side node between a `tri6` face and a
   `quad8` face. Nastran refuses ties.
+- A tie whose main surface ends inside secondary faces carries the force across exactly, but too
+  little of the moment (#1843): the run warns; make the smaller surface the secondary one.
 - Dashpots and connector damping act in explicit, harmonic and implicit dynamic steps; static, nonlinear
   static and frequency steps ignore them with a warning.
 - Connector stops, locks and actuation, and nonstructural mass, are not implemented.

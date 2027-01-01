@@ -235,6 +235,21 @@ impl Model {
     }
 }
 
+/// How to give a mass or a stiffness once instead of at every node of a set.
+const ONCE: &str = "to give it once, put it on a reference point coupled to the set (a distributing coupling leaves the set free to deform)";
+
+/// What to say of gravity or a rotation (`turns`) on `set` in a model with point masses: only gravity
+/// on the whole model takes them.
+fn left_out_masses(set: &str, turns: bool, masses: &[crate::ResolvedMass]) -> Option<String> {
+    let mut names: Vec<&str> = masses.iter().filter(|m| m.mass.iter().any(|c| *c != 0.0)).map(|m| m.name.as_str()).collect();
+    names.dedup();
+    if names.is_empty() {
+        return None;
+    }
+    let advice = if turns { "rotation loads do not take them yet" } else { "leave its `set` out to load the whole model" };
+    Some(format!("acts on the elements of set `{set}` only, not on point masses {}; {advice}", crate::listed(names.into_iter())))
+}
+
 fn first_labels(labels: &[u32]) -> String {
     let shown: Vec<String> = labels.iter().take(LISTED).map(u32::to_string).collect();
     match labels.len().saturating_sub(LISTED) {
@@ -697,6 +712,23 @@ impl Model {
             }
         }
 
+        // A face shared by both surfaces of a pair has nothing but itself to meet there.
+        for (name, c) in &self.contacts {
+            let crate::ContactSurfaces::Pair { main, secondary } = &c.surfaces else { continue };
+            let faces: BTreeSet<_> = set_of(main).faces.iter().collect();
+            let edges: BTreeSet<_> = resolved.planar_edges(main).into_iter().collect();
+            let shared = set_of(secondary).faces.iter().filter(|f| faces.contains(f)).count()
+                + resolved.planar_edges(secondary).iter().filter(|e| edges.contains(e)).count();
+            if shared > 0 {
+                d.warning(
+                    format!("contact `{name}`"),
+                    format!(
+                        "both its surfaces, `{main}` and `{secondary}`, hold {shared} of the same faces: a face cannot touch itself, so unless another face meets it the contact carries nothing there; pick each surface on its own body"
+                    ),
+                );
+            }
+        }
+
         // Cyclic symmetries: only linear static steps tie a sector's cut faces so far.
         let mut symmetries = self.cyclic_symmetries.keys().map(|name| format!("cyclic symmetry `{name}`"));
         if let Some(subject) = symmetries.next() {
@@ -786,10 +818,22 @@ impl Model {
             let subject = format!("load `{name}`");
             match self.nodal_values(load, &resolved) {
                 Ok(Some(values)) => {
+                    if let Load::Force { target, distribution: Distribution::PerNode, .. }
+                    | Load::Moment { target, distribution: Distribution::PerNode, .. } = load
+                    {
+                        let advice = "for a load that is given in total, set its `distribution` to `total`";
+                        d.warning_if(&subject, self.repeated(target, values.len(), advice));
+                    }
+                    if let Load::Force { target: Target::Set(set), distribution: Distribution::Total, vector } = load {
+                        d.warning_if(&subject, self.off_centre(set, set_of(set), &resolved.planar, vector, &shown));
+                    }
                     nodal_loads.insert(name.clone(), values);
                 }
                 Ok(None) => {}
                 Err(m) => d.error(&subject, m),
+            }
+            if let Load::Gravity { set: Some(set), .. } | Load::Centrifugal { set: Some(set), .. } = load {
+                d.warning_if(&subject, left_out_masses(set, matches!(load, Load::Centrifugal { .. }), &resolved.masses));
             }
             match load {
                 Load::Moment { target, .. } if !has_rotations(target) && !(resolved.twist && matches!(target, Target::Set(_))) => {
@@ -1202,6 +1246,152 @@ impl Model {
         (resolved, out)
     }
 
+    /// What to say of a force shared equally by the picked nodes of whole faces of solids, or of whole
+    /// edges of a 2D model. The nodes of a face do not all stand for as much of it, so equal shares may act off its centre and turn
+    /// the part. For a rectangular face of height h a pull at a distance e from its centre adds 6 e / h
+    /// of its even stress at the edge (S. P. Timoshenko, *Strength of Materials*, Part I, eccentric
+    /// tension and compression of a short strut); it is said from 5 % on, a choice of when it is worth a line. For
+    /// a face of another shape the same number is a measure of the size of the effect, not its value. Only of
+    /// a flat face, and of the part of the force that pulls or presses on it.
+    fn off_centre(
+        &self,
+        name: &str,
+        set: &ResolvedSet,
+        planar: &BTreeMap<u32, Extent>,
+        vector: &[f64; 3],
+        shown: &crate::units::DisplaySystem,
+    ) -> Option<String> {
+        const NOTED: f64 = 0.05;
+        // Far above the round-off of a sum of coordinates in double precision (1e-16 of the largest, times
+        // their number), far below any distance that matters.
+        const ROUND_OFF: f64 = 1e-9; // unit-factors: relative to the coordinates
+        // The vector areas of a flat face add up to its area.
+        const FLAT: f64 = 0.999;
+        if !set.faces.is_empty() || set.nodes.len() < 3 {
+            return None;
+        }
+        let (weights, normal) = if planar.is_empty() { self.picked_faces(set, FLAT)? } else { self.picked_edges(set, planar, FLAT)? };
+        let what = if planar.is_empty() { "faces" } else { "edges" };
+        let area: f64 = weights.values().sum();
+        if weights.len() != set.nodes.len() || !(area > 0.0 && area.is_finite()) {
+            return None;
+        }
+        let share = 1.0 / set.nodes.len() as f64;
+        let mut off = [0.0; 3];
+        for (n, w) in &weights {
+            let xyz = self.nodes.get(n)?.xyz;
+            off.iter_mut().zip(xyz).for_each(|(o, x)| *o += (share - w / area) * x);
+        }
+        let dot = |a: &[f64; 3], b: &[f64; 3]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+        // Along the face it shears, and off the centre twists a little; across it, it bends.
+        let vector = &normal.map(|x| x * dot(vector, &normal));
+        let force = dot(vector, vector);
+        if !(force > 0.0) {
+            return None;
+        }
+        // A distance that is round-off has no direction of its own.
+        let largest = weights.keys().filter_map(|n| self.nodes.get(n)).flat_map(|p| p.xyz).fold(0.0f64, |m, x| m.max(x.abs()));
+        let along = dot(&off, vector) / force;
+        off.iter_mut().zip(vector).for_each(|(o, v)| *o -= along * v);
+        let distance = dot(&off, &off).sqrt();
+        let (low, high) = weights
+            .keys()
+            .filter_map(|n| self.nodes.get(n))
+            .map(|p| dot(&p.xyz, &off) / distance)
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| (a.min(x), b.max(x)));
+        (distance > ROUND_OFF * largest && 6.0 * distance > NOTED * (high - low)).then(|| {
+            let how_far = crate::units::Quantity::Length.format(distance, shown).unwrap_or_else(|_| format!("{} m", crate::units::format_number(distance)));
+            format!(
+                "is shared equally by the {} nodes of set `{name}`, which do not all stand for as much of their {what}, so it acts {how_far} off the {what}' centre and turns the part. Make the set from the {what} themselves, and the force is spread evenly over them",
+                set.nodes.len()
+            )
+        })
+    }
+
+    /// The nodal weights and the normal of the flat face whose nodes `set` picks, all of them.
+    fn picked_faces(&self, set: &ResolvedSet, flat: f64) -> Option<(BTreeMap<u32, f64>, [f64; 3])> {
+        let picked = |n: &u32| set.nodes.binary_search(n).is_ok();
+        // The faces with every node picked, but for those between two elements.
+        let mut faces: BTreeMap<Vec<u32>, Option<crate::ElementFace>> = BTreeMap::new();
+        for (label, e) in self.elements.iter().filter(|(_, e)| e.kind.dimension() == 3 && e.nodes.iter().filter(|n| picked(n)).count() > 2) {
+            // A whole element is a part of the volume, not its skin, or spans a curved face.
+            if e.nodes.iter().all(picked) {
+                continue;
+            }
+            for (k, corners) in e.kind.faces().iter().enumerate() {
+                let nodes: Option<Vec<u32>> = corners.iter().map(|i| e.nodes.get(*i).copied().filter(|n| picked(n))).collect();
+                let (Some(mut nodes), Ok(face)) = (nodes, u8::try_from(k + 1)) else { continue };
+                nodes.sort_unstable();
+                faces.entry(nodes).and_modify(|f| *f = None).or_insert(Some(crate::ElementFace { element: *label, face }));
+            }
+        }
+        let faces: Vec<crate::ElementFace> = faces.into_values().flatten().collect();
+        let weights = self.surface_weights(&faces).ok()?;
+        let dot = |a: &[f64; 3], b: &[f64; 3]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+        // What the face as a whole looks along: the sum of its elements' corner triangles.
+        let mut whole = [0.0; 3];
+        let mut parts = 0.0;
+        for f in &faces {
+            let nodes = self.face_nodes(*f)?;
+            let corners = if matches!(nodes.len(), 3 | 6) { 3 } else { 4 };
+            let xyz: Vec<[f64; 3]> = nodes.iter().take(corners).filter_map(|n| self.nodes.get(n)).map(|n| n.xyz).collect();
+            for k in 1..corners - 1 {
+                let (a, b, c) = (xyz.first()?, xyz.get(k)?, xyz.get(k + 1)?);
+                let (u, v): ([f64; 3], [f64; 3]) = (std::array::from_fn(|i| b[i] - a[i]), std::array::from_fn(|i| c[i] - a[i]));
+                let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+                whole.iter_mut().zip(n).for_each(|(w, x)| *w += x);
+                parts += dot(&n, &n).sqrt();
+            }
+        }
+        let length = dot(&whole, &whole).sqrt();
+        (length > flat * parts).then(|| (weights, whole.map(|x| x / length)))
+    }
+
+    /// The same of the straight edge of a 2D model's elements whose nodes `set` picks, each node by the
+    /// area it stands for.
+    fn picked_edges(&self, set: &ResolvedSet, planar: &BTreeMap<u32, Extent>, flat: f64) -> Option<(BTreeMap<u32, f64>, [f64; 3])> {
+        let picked = |n: &u32| set.nodes.binary_search(n).is_ok();
+        // The edges with every node picked, but for those between two elements.
+        let mut edges: BTreeMap<Vec<u32>, Option<crate::ElementEdge>> = BTreeMap::new();
+        for (label, e) in planar.keys().filter_map(|label| Some((*label, self.elements.get(label)?))) {
+            if e.nodes.iter().all(picked) || !e.nodes.iter().any(picked) {
+                continue;
+            }
+            for k in 1..=e.kind.edges().len() {
+                let edge = crate::ElementEdge { element: label, edge: u8::try_from(k).ok()? };
+                let Some(mut nodes) = self.edge_nodes(edge).filter(|nodes| nodes.iter().all(picked)) else { continue };
+                nodes.sort_unstable();
+                edges.entry(nodes).and_modify(|e| *e = None).or_insert(Some(edge));
+            }
+        }
+        let edges: Vec<crate::ElementEdge> = edges.into_values().flatten().collect();
+        let weights = self.edge_weights(&edges, planar).ok()?;
+        let (mut whole, mut parts) = ([0.0; 2], 0.0);
+        for edge in &edges {
+            let nodes = self.edge_nodes(*edge)?;
+            let [a, b] = [nodes.first()?, nodes.get(1)?].map(|n| self.nodes.get(n).map(|n| n.xyz));
+            let along = [b?[0] - a?[0], b?[1] - a?[1]];
+            whole.iter_mut().zip(along).for_each(|(w, x)| *w += x);
+            parts += libm::hypot(along[0], along[1]);
+        }
+        let length = libm::hypot(whole[0], whole[1]);
+        (length > flat * parts).then(|| (weights, [whole[1] / length, -whole[0] / length, 0.0]))
+    }
+
+    /// What to say of something given in full at each of the `nodes` nodes of `target`, when their
+    /// number comes from the mesh: nodes named one by one stay as many, those of a face or a body do
+    /// not.
+    fn repeated(&self, target: &Target, nodes: usize, advice: &str) -> Option<String> {
+        let Target::Set(set) = target else { return None };
+        let s = self.sets.get(set)?;
+        // Corners of the geometry are as many on every mesh, as nodes are.
+        let grows = s.geometry.iter().any(|g| !matches!(g.entity, crate::Entity::Vertex(_)));
+        let listed = !(s.elements.is_empty() && s.faces.is_empty() && s.edges.is_empty());
+        let finer = if grows { ", and more often on a finer mesh" } else { "" };
+        (nodes > 1 && nodes > s.nodes.len() && (grows || listed))
+            .then(|| format!("acts in full at each of the {nodes} nodes of set `{set}`, {nodes} times in all{finer}; {advice}"))
+    }
+
     /// Point masses, springs, dashpots and connectors expanded to their nodes, reporting what cannot
     /// be expanded.
     fn resolve_discrete(
@@ -1239,6 +1429,7 @@ impl Model {
             if !take(nodes.len()) {
                 break;
             }
+            d.warning_if(&subject, self.repeated(&m.target, nodes.len(), ONCE));
             let mass = m.mass.map_or([0.0; 3], crate::Mass::components);
             let inertia = m.inertia.unwrap_or_default();
             masses.extend(nodes.iter().map(|n| ResolvedMass { name: name.clone(), node: *n, mass, inertia }));
@@ -1269,7 +1460,10 @@ impl Model {
                 (len > 0.0 && len.is_finite()).then(|| v.map(|c| c / len))
             };
             let pairs: Vec<(u32, Option<u32>)> = match s.second() {
-                None => first.iter().map(|n| (*n, None)).collect(),
+                None => {
+                    d.warning_if(&subject, self.repeated(s.first(), first.len(), ONCE));
+                    first.iter().map(|n| (*n, None)).collect()
+                }
                 Some(t) => {
                     let second = resolved.target_nodes(t);
                     if first.len() != 1 || second.len() != 1 {
@@ -1369,7 +1563,13 @@ impl Model {
                 }
             }
             let pairs: Vec<(u32, Option<u32>)> = match &c.second {
-                None => first.iter().map(|n| (*n, None)).collect(),
+                None => {
+                    // A joint without stiffness holds each node as it would hold one.
+                    if stiffness.iter().chain(&damping).any(|v| *v > 0.0) {
+                        d.warning_if(&subject, self.repeated(&c.first, first.len(), ONCE));
+                    }
+                    first.iter().map(|n| (*n, None)).collect()
+                }
                 Some(t) => {
                     let second = resolved.target_nodes(t);
                     if first.len() != 1 || second.len() != 1 {

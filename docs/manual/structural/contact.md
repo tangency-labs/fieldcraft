@@ -49,7 +49,7 @@ contact and offer a one-click button to perform this conversion.
 | Field | Value | Default | Meaning |
 |---|---|---|---|
 | `name` | text | required | Unique; at most 1000 contacts per model. |
-| `main`, `secondary` | face sets | required (pair) | Two different surfaces. In nonlinear static steps `secondary` is the non-mortar side. |
+| `main`, `secondary` | face sets | required (pair) | Two different surfaces (the model check says when they share faces: a face cannot touch itself). In nonlinear static steps `secondary` is the non-mortar side. |
 | `surface` | face set | every exterior face of the solids (2D: every exterior edge) | General contact: every face against every other face of the surface (self contact). |
 | `friction.static` | 0 to 10 | 0 (frictionless) | Static coefficient μ_s. |
 | `friction.kinetic` | 0 to 10 | the static one | Kinetic coefficient μ_k; a different value needs a decay. |

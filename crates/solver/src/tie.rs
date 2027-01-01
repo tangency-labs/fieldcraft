@@ -76,6 +76,17 @@ const GRID_CELLS_PER_FACE: usize = 4;
 /// A secondary coefficient below this fraction of its node's total is round-off.
 const NEGLIGIBLE: f64 = 1e-12; // unit-factors: relative to the node's total
 
+/// A secondary face whose covered area falls short of its own by more than this fraction is only
+/// partly over the main surface: faceted curved surfaces that lie on one another miss by far less.
+const PARTLY_COVERED: f64 = 0.02;
+
+/// The area of a face of 3, 4, 6 or 8 nodes (0 when it has none).
+fn face_area(x: &[Vec3]) -> f64 {
+    let mut area = 0.0;
+    integrate_faces(x, &reversed(x), |p| area += p.weight);
+    area
+}
+
 /// x = M⁻¹ b for a small symmetric positive definite M (Gauss–Jordan with partial pivoting);
 /// `None` when it is singular.
 fn solve(m: &[[f64; FACE_NODES]; FACE_NODES], n: usize, b: [f64; FACE_NODES]) -> Option<[f64; FACE_NODES]> {
@@ -174,6 +185,9 @@ where
     // Per secondary quadratic mid-side node (slot): its two corner slots (sorted) and face node
     // count (6 for tri6, 8 for quad8), which fixes the basis transformation parameter α.
     let mut mid_sides: BTreeMap<usize, (usize, usize, usize)> = BTreeMap::new();
+    // Per tie: the secondary faces the main surface ends inside (covered in part only), the first
+    // face's first node, their area and the part of it over no main face.
+    let mut partly: BTreeMap<&'m str, (usize, u32, f64, f64)> = BTreeMap::new();
     let corners = |f: &TieFace| -> Vec<Vec3> { f.nodes.iter().map(|n| nodes.xyz.get(*n).copied().unwrap_or_default()).collect() };
     let label = |n: usize| nodes.labels.get(n).copied().unwrap_or(0);
     for (name, tie) in model.ties() {
@@ -217,6 +231,7 @@ where
                 }
             }
             grid.candidates_in(&bounds(&xs, 0.0), &mut candidates);
+            let mut covered = 0.0;
             for &c in &candidates {
                 let (Some(m), Some(xm)) = (main.get(c as usize), main_x.get(c as usize)) else { continue };
                 if m.nodes.iter().any(|n| f.nodes.contains(n)) {
@@ -238,12 +253,24 @@ where
                 if !(area > 0.0) || gap / area > reach(m) {
                     continue;
                 }
+                covered += area;
                 for (a, s) in f.nodes.iter().enumerate() {
                     let (_, row) = held.entry(*s).or_default();
                     for (j, mn) in m.nodes.iter().enumerate() {
                         *row.entry(*mn).or_insert(0.0) += local[a][j];
                     }
                 }
+            }
+            // The weights are normalised per node, which keeps a rigid translation exact where the
+            // main surface ends inside a secondary face, but not a rotation: the moment carried
+            // across such a face comes out too low (#1843). A face under no main face at all
+            // leaves its nodes free and is warned about below.
+            let own = face_area(&xs);
+            if covered > 0.0 && own > 0.0 && covered < (1.0 - PARTLY_COVERED) * own {
+                let entry = partly.entry(name.as_str()).or_insert((0, first, 0.0, 0.0));
+                entry.0 += 1;
+                entry.2 += own;
+                entry.3 += own - covered;
             }
         }
     }
@@ -319,6 +346,15 @@ where
             list.len(),
             list.first().copied().unwrap_or(0)
         ));
+    }
+    // Temperatures have no moment to lose: only displacement ties are warned about.
+    if kinds.len() > 1 {
+        for (name, (count, first, area, uncovered)) in &partly {
+            warnings.push(format!(
+                "tie `{name}`: the main surface ends inside {count} secondary face(s) (node {first} first; {:.0} % of their area lies over no main face): the force crosses the tie exactly, but the moment carried across it can come out too low (#1843); make the smaller surface the secondary one, or split the faces where the other surface ends",
+                100.0 * uncovered / area
+            ));
+        }
     }
     for (ties, list) in &shared {
         let names: Vec<String> = ties.iter().map(|t| format!("`{t}`")).collect();
