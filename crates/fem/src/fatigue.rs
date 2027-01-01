@@ -19,6 +19,11 @@
 //!   A tabulated curve is a straight line between its points on log-log axes (Basquin's relation
 //!   piece by piece); beyond its ends the end segments are extended. Below the endurance limit the
 //!   life is infinite (the knee of a steel's curve).
+//! - **Below the knee** ([`Knee`]) an assessment may instead go on along the slope k₁ the curve has
+//!   above it, or along a second branch N = N_k (σ_k/σ)^k₂ from the knee, for small cycles that do
+//!   damage once larger ones have started it (E. Haibach, *Modifizierte lineare
+//!   Schadensakkumulations-Hypothese*, LBF Technische Mitteilung 50/70, Darmstadt, 1970, who takes
+//!   k₂ = 2k₁ − 1; E. Haibach, *Betriebsfestigkeit*, 3rd ed., Springer, 2006).
 //! - **Mean stress.** The equivalent fully reversed amplitude σ_ar a cycle of amplitude σ_a and
 //!   mean σ_m > 0 is read at (Dowling, chapter 9; J. A. Bannantine, J. J. Comer, J. L. Handrock,
 //!   *Fundamentals of Metal Fatigue Analysis*, Prentice Hall, 1990, chapter 2): Goodman
@@ -51,7 +56,7 @@
 //! - **Damage.** The Palmgren–Miner linear rule, D = Σ nᵢ/Nᵢ, failure at D = 1: M. A. Miner,
 //!   *Cumulative damage in fatigue*, J. Appl. Mech. 12 (1945) A159–A164.
 
-use fieldcraft_model::{Fatigue, MeanStress, SnCurve, Strength, StressMeasure};
+use fieldcraft_model::{BelowKnee, Fatigue, MeanStress, SnCurve, Strength, StressMeasure};
 
 use crate::{Error, Result, principal, von_mises};
 
@@ -124,12 +129,61 @@ pub fn sign_tie(t: &[f64; 6]) -> bool {
 /// The peaks and valleys of `series`, in order: a point between two others on a monotonic run
 /// is dropped, and repeated values are kept once. The first and last points are kept.
 pub fn reversals(series: &[f64]) -> Vec<f64> {
-    let mut out: Vec<f64> = Vec::with_capacity(series.len());
+    turning(&samples(series)).iter().map(|p| p.value).collect()
+}
+
+/// A value of a load history and its place in it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sample {
+    /// The position in the history, from 0.
+    pub index: usize,
+    pub value: f64,
+}
+
+/// How a rainflow count came to a cycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Closure {
+    /// A full cycle: the history came back past its start.
+    Closed,
+    /// Half a cycle that holds the history's starting point (ASTM E1049's rule for it).
+    Start,
+    /// Half a cycle left open at the end of the history.
+    Residual,
+}
+
+/// One cycle of a rainflow count, before equal ones are combined.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Occurrence {
+    pub cycle: Cycle,
+    /// The two samples its range is between, in the order the load passes them (of a run of
+    /// equal values, the first).
+    pub from: Sample,
+    pub to: Sample,
+    pub closure: Closure,
+    /// In a block that repeats: the range, or the one that closes it, runs from the end of one
+    /// block into the next.
+    pub across_join: bool,
+}
+
+impl Occurrence {
+    fn new(from: Sample, to: Sample, closure: Closure) -> Occurrence {
+        let count = if closure == Closure::Closed { 1.0 } else { 0.5 };
+        Occurrence { cycle: Cycle::between(from.value, to.value, count), from, to, closure, across_join: false }
+    }
+}
+
+fn samples(series: &[f64]) -> Vec<Sample> {
+    series.iter().enumerate().map(|(index, value)| Sample { index, value: *value }).collect()
+}
+
+/// [`reversals`], each with its place.
+fn turning(series: &[Sample]) -> Vec<Sample> {
+    let mut out: Vec<Sample> = Vec::with_capacity(series.len());
     for &x in series {
         match out.as_mut_slice() {
-            [.., last] if *last == x => {}
+            [.., last] if last.value == x.value => {}
             // Compared, not multiplied: the product of two tiny steps rounds to 0.
-            [.., a, b] if (*a < *b && *b < x) || (*a > *b && *b > x) => *b = x,
+            [.., a, b] if (a.value < b.value && b.value < x.value) || (a.value > b.value && b.value > x.value) => *b = x,
             _ => out.push(x),
         }
     }
@@ -137,66 +191,73 @@ pub fn reversals(series: &[f64]) -> Vec<f64> {
 }
 
 /// Ranges counted by the three-point rule: each point of `points` is pushed and, while the most
-/// recent range X is at least the one before it, Y, Y is counted and removed. `half_at_start`
-/// applies ASTM E1049's starting-point rule (a Y holding the history's first point is counted as
-/// half a cycle and only that point is removed); without it every Y is a full cycle. Returns
-/// the cycles and the points left over.
-fn three_point(points: &[f64], half_at_start: bool) -> (Vec<Cycle>, Vec<f64>) {
+/// recent range X is at least the one before it, Y, Y is counted and removed. `once` applies ASTM
+/// E1049's starting-point rule (a Y holding the history's first point is counted as half a cycle
+/// and only that point is removed); without it every Y is a full cycle of a block that repeats.
+/// The ranges left over are half cycles.
+fn three_point(points: &[Sample], once: bool) -> Vec<Occurrence> {
     let mut cycles = Vec::new();
-    let mut stack: Vec<f64> = Vec::with_capacity(points.len());
+    let mut stack: Vec<Sample> = Vec::with_capacity(points.len());
     for &p in points {
         stack.push(p);
         while let [.., a, b, c] = stack.as_slice() {
-            let (x, y) = ((c - b).abs(), (b - a).abs());
+            let (x, y) = ((c.value - b.value).abs(), (b.value - a.value).abs());
             if x < y {
                 break;
             }
             let (a, b, c) = (*a, *b, *c);
             let n = stack.len();
-            if half_at_start && n == 3 {
-                cycles.push(Cycle::between(a, b, 0.5));
+            if once && n == 3 {
+                cycles.push(Occurrence::new(a, b, Closure::Start));
                 stack.remove(0);
             } else {
-                cycles.push(Cycle::between(a, b, 1.0));
+                // The points are in the order the load passes them, so an earlier place after a
+                // later one is in the next block.
+                let across_join = !once && (b.index <= a.index || c.index <= b.index);
+                cycles.push(Occurrence { across_join, ..Occurrence::new(a, b, Closure::Closed) });
                 stack.truncate(n - 3);
                 stack.push(c);
             }
         }
     }
-    (cycles, stack)
+    cycles.extend(stack.windows(2).filter_map(|w| match w {
+        [a, b] => Some(Occurrence::new(*a, *b, Closure::Residual)),
+        _ => None,
+    }));
+    cycles
+}
+
+/// The cycles of [`rainflow`] one by one, in the order they are counted.
+pub fn rainflow_occurrences(series: &[f64]) -> Vec<Occurrence> {
+    three_point(&turning(&samples(series)), true)
 }
 
 /// Rainflow cycles of a history that happens once (the three-point procedure of ASTM E1049-85): full cycles where
 /// they close, the ranges left at the end as half cycles. Equal cycles are combined
 /// ([`combine`]).
 pub fn rainflow(series: &[f64]) -> Vec<Cycle> {
-    let (mut cycles, rest) = three_point(&reversals(series), true);
-    cycles.extend(rest.windows(2).filter_map(|w| match w {
-        [a, b] => Some(Cycle::between(*a, *b, 0.5)),
-        _ => None,
-    }));
-    combine(cycles)
+    combine(rainflow_occurrences(series).iter().map(|o| o.cycle).collect())
+}
+
+/// The cycles of [`rainflow_repeated`] one by one, in the order they are counted.
+pub fn rainflow_repeated_occurrences(series: &[f64]) -> Vec<Occurrence> {
+    let points = turning(&samples(series));
+    let start = points.iter().enumerate().fold(None, |best: Option<(usize, f64)>, (i, p)| match best {
+        Some((_, b)) if p.value.abs() <= b => best,
+        _ => Some((i, p.value.abs())),
+    });
+    let Some((k, _)) = start else { return Vec::new() };
+    let (head, tail) = points.split_at(k);
+    let closed: Vec<Sample> = tail.iter().chain(head).chain(tail.first()).copied().collect();
+    // Nothing is left but the starting point; anything else would be counted as a half cycle.
+    three_point(&turning(&closed), false)
 }
 
 /// Rainflow cycles of one block of a history that repeats (Downing & Socie's method for a repeating history): the
 /// block is rotated to start at its value of largest magnitude and closed back to it, so every
 /// cycle is a full one, the block's join included. Equal cycles are combined.
 pub fn rainflow_repeated(series: &[f64]) -> Vec<Cycle> {
-    let points = reversals(series);
-    let start = points.iter().enumerate().fold(None, |best: Option<(usize, f64)>, (i, v)| match best {
-        Some((_, b)) if v.abs() <= b => best,
-        _ => Some((i, v.abs())),
-    });
-    let Some((k, _)) = start else { return Vec::new() };
-    let (head, tail) = points.split_at(k);
-    let closed: Vec<f64> = tail.iter().chain(head).chain(tail.first()).copied().collect();
-    let (mut cycles, rest) = three_point(&reversals(&closed), false);
-    // Nothing is left but the starting point; anything else would be counted as a half cycle.
-    cycles.extend(rest.windows(2).filter_map(|w| match w {
-        [a, b] => Some(Cycle::between(*a, *b, 0.5)),
-        _ => None,
-    }));
-    combine(cycles)
+    combine(rainflow_repeated_occurrences(series).iter().map(|o| o.cycle).collect())
 }
 
 /// The cycles with every set of equal ones (the same range and mean) made one with their counts
@@ -204,7 +265,9 @@ pub fn rainflow_repeated(series: &[f64]) -> Vec<Cycle> {
 /// distinct cycle.
 pub fn combine(mut cycles: Vec<Cycle>) -> Vec<Cycle> {
     cycles.retain(|c| c.range > 0.0);
-    cycles.sort_by(|a, b| b.range.total_cmp(&a.range).then(a.mean.total_cmp(&b.mean)));
+    // The counts are summed smallest first, so the total does not depend on the order of the rows
+    // (a large count would otherwise absorb small ones that follow it).
+    cycles.sort_by(|a, b| b.range.total_cmp(&a.range).then(a.mean.total_cmp(&b.mean)).then(a.count.total_cmp(&b.count)));
     let mut out: Vec<Cycle> = Vec::with_capacity(cycles.len());
     for c in cycles {
         match out.last_mut() {
@@ -274,9 +337,95 @@ pub fn life(f: &Fatigue, amplitude: f64) -> Life {
 pub struct Properties {
     pub fatigue: Fatigue,
     pub strength: Option<Strength>,
+    /// How the life is read below the curve's knee, where the assessment says so.
+    pub knee: Option<Knee>,
 }
 
+/// The knee of an S-N curve and how the life goes on below it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Knee {
+    /// The fully reversed stress amplitude of the knee, and the curve's life there.
+    pub amplitude: f64,
+    pub cycles: f64,
+    /// The inverse slope exponent k₁ of the curve just above the knee: N ∝ σ^(−k₁).
+    pub above: f64,
+    /// The exponent at and below the knee, N = `cycles` (`amplitude`/σ)^`below`; `None`: no damage.
+    pub below: Option<f64>,
+    /// The amplitude at and below which there is no damage after all.
+    pub cutoff: Option<f64>,
+}
+
+/// A knee stated by the assessment is the material's endurance limit when it is within this
+/// fraction of it (the same number typed in two units).
+const SAME_KNEE: f64 = 1e-9; // unit-factors: relative to the endurance limit
+
 impl Properties {
+    /// A material's data, read below the knee by `rule`; the error says why the rule does not
+    /// fit the data.
+    pub fn with_rule(fatigue: &Fatigue, strength: Option<Strength>, rule: &BelowKnee) -> std::result::Result<Properties, String> {
+        let amplitude = match (rule.knee(), fatigue.endurance_limit) {
+            (Some(k), Some(e)) if (k - e).abs() > SAME_KNEE * e => {
+                return Err("the assessment's `knee` is not the material's endurance limit: leave `knee` out to use the material's".into());
+            }
+            (_, Some(e)) => e,
+            (Some(k), None) => k,
+            (None, None) => return Err("it has no endurance limit to take as the knee: give the assessment's rule below the knee a `knee`".into()),
+        };
+        let at_knee = Fatigue { endurance_limit: Some(amplitude), ..fatigue.clone() };
+        at_knee.validate().map_err(|_| {
+            "the `knee` is not on its S-N curve: it lies below the curve's amplitude at the short-life end and, for a table, not above the last point".to_string()
+        })?;
+        if rule.cutoff().is_some_and(|c| c >= amplitude) {
+            return Err("the `cutoff` is not below the knee".into());
+        }
+        let open = Fatigue { endurance_limit: None, ..fatigue.clone() };
+        let above = match &fatigue.curve {
+            SnCurve::Basquin { exponent, .. } => -1.0 / exponent,
+            SnCurve::Table { points } => match points.as_slice() {
+                [.., a, b] => libm::log(b.cycles / a.cycles) / log_ratio(a.amplitude, b.amplitude),
+                _ => f64::NAN,
+            },
+        };
+        let cycles = life(&open, amplitude).cycles;
+        if !(cycles.is_finite() && cycles > MIN_LIFE && above.is_finite() && above > 0.0) {
+            return Err("its S-N curve gives no finite fatigue life at the knee".into());
+        }
+        let below = match rule {
+            BelowKnee::Cutoff { .. } => None,
+            BelowKnee::Continue { .. } => Some(above),
+            BelowKnee::SecondSlope { exponent, .. } => Some(*exponent),
+        };
+        // A stress below the knee does damage now, so the material has no endurance limit.
+        let fatigue = if below.is_some() { open } else { at_knee };
+        Ok(Properties { fatigue, strength, knee: Some(Knee { amplitude, cycles, above, below, cutoff: rule.cutoff() }) })
+    }
+
+    /// The life at the equivalent fully reversed amplitude `amplitude` (≥ 0): the curve's
+    /// ([`life`]), or at and below the knee what its rule gives.
+    pub fn life(&self, amplitude: f64) -> Life {
+        match self.knee {
+            Some(k) if amplitude <= k.amplitude => {
+                let cycles = match k.below {
+                    Some(exponent) if amplitude > 0.0 && k.cutoff.is_none_or(|c| amplitude > c) => {
+                        if amplitude == k.amplitude {
+                            k.cycles
+                        } else {
+                            // In logarithms: the ratio of a tiny amplitude to the knee can overflow
+                            // before the exponent is taken. Nearby amplitudes take `log_ratio`'s
+                            // log1p, which keeps the digits the difference of two logarithms loses.
+                            let near = k.amplitude < 2.0 * amplitude && amplitude < 2.0 * k.amplitude;
+                            let log_knee = if near { log_ratio(k.amplitude, amplitude) } else { libm::log(k.amplitude) - libm::log(amplitude) };
+                            libm::exp(libm::log(k.cycles) + exponent * log_knee)
+                        }
+                    }
+                    _ => f64::INFINITY,
+                };
+                Life { cycles, static_failure: false, extrapolated: false }
+            }
+            _ => life(&self.fatigue, amplitude),
+        }
+    }
+
     /// The ultimate tensile strength S_u, where the material states one.
     pub fn ultimate(&self) -> Option<f64> {
         self.strength.and_then(|s| s.ultimate)
@@ -382,6 +531,9 @@ pub struct Point {
     pub static_failure: bool,
     /// Some cycle was read on an extended end segment of a tabulated curve.
     pub extrapolated: bool,
+    /// The cycles' damage above the knee, and at and below it, where the assessment states a rule
+    /// there ([`Knee`]); their sum is `damage`, save where a static failure raises that.
+    pub branches: Option<[f64; 2]>,
 }
 
 impl Point {
@@ -391,6 +543,30 @@ impl Point {
     pub fn log10_life(&self) -> f64 {
         libm::log10(if self.static_failure { MIN_LIFE } else { self.life })
     }
+}
+
+/// What one load factor cycle does at a point.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CycleStress {
+    /// The stress amplitude and mean, stress factor included.
+    pub amplitude: f64,
+    pub mean: f64,
+    /// The equivalent fully reversed amplitude the curve is read at; infinite where the mean
+    /// reaches the strength of the correction.
+    pub equivalent: f64,
+    pub life: Life,
+}
+
+/// The stress and life of the load factor cycle `c` at a point whose reference stress measure is
+/// `m`, at the tie of its sign or not ([`sign_tie`]).
+pub fn cycle_stress(f: &Properties, correction: MeanStress, stress_factor: f64, (m, tie): (f64, bool), c: &Cycle) -> Result<CycleStress> {
+    let amplitude = stress_factor * 0.5 * c.range * m.abs();
+    let mean = stress_factor * if tie { (c.mean * m).abs() } else { c.mean * m };
+    let (equivalent, life) = match equivalent_amplitude(f, correction, amplitude, mean)? {
+        Some(e) => (e, f.life(e)),
+        None => (f64::INFINITY, Life { cycles: MIN_LIFE, static_failure: true, extrapolated: false }),
+    };
+    Ok(CycleStress { amplitude, mean, equivalent, life })
 }
 
 /// The fatigue at a point whose reference stress measure is `m`, under the load factor
@@ -430,18 +606,17 @@ pub fn assess(
         equivalent: -1.0,
         static_failure: false,
         extrapolated: false,
+        branches: f.knee.map(|_| [0.0; 2]),
     };
     // A steady load: one cycle of no range at its load factor, counted no times (no damage).
     let steady = [Cycle { range: 0.0, mean: 0.5 * (extent.0 + extent.1), count: 0.0 }];
     let cycles = if cycles.is_empty() { &steady[..] } else { cycles };
     for c in cycles {
-        let amplitude = stress_factor * 0.5 * c.range * m.abs();
-        let mean = stress_factor * if tie { (c.mean * m).abs() } else { c.mean * m };
-        let (equivalent, life) = match equivalent_amplitude(f, correction, amplitude, mean)? {
-            Some(e) => (e, life(&f.fatigue, e)),
-            None => (f64::INFINITY, Life { cycles: MIN_LIFE, static_failure: true, extrapolated: false }),
-        };
+        let CycleStress { amplitude, mean, equivalent, life } = cycle_stress(f, correction, stress_factor, (m, tie), c)?;
         out.damage += c.count / life.cycles;
+        if let (Some([above, below]), Some(k)) = (out.branches.as_mut(), f.knee) {
+            *(if equivalent <= k.amplitude { below } else { above }) += c.count / life.cycles;
+        }
         out.static_failure |= life.static_failure;
         out.extrapolated |= life.extrapolated;
         if let (Some(n), Some(worst)) = (safety_factor(f, correction, amplitude, mean)?, out.safety_factor.as_mut()) {
@@ -493,6 +668,111 @@ mod tests {
         Properties {
             fatigue: Fatigue { curve: SnCurve::Basquin { coefficient: 1000.0, exponent: -0.1 }, endurance_limit: endurance },
             strength: Some(STRENGTH),
+            knee: None,
+        }
+    }
+
+    /// #1900's second check: 0, 1, −1, 0 happens once as three half cycles, and repeated as one full
+    /// cycle between the peak and the valley; each says which samples it is between.
+    #[test]
+    fn occurrences_name_their_samples() {
+        let short = |o: &[Occurrence]| o.iter().map(|o| (o.from.index, o.to.index, o.cycle.count, o.closure, o.across_join)).collect::<Vec<_>>();
+        let series = [0.0, 1.0, -1.0, 0.0];
+        let (start, residual, closed) = (Closure::Start, Closure::Residual, Closure::Closed);
+        assert_eq!(short(&rainflow_occurrences(&series)), [(0, 1, 0.5, start, false), (1, 2, 0.5, residual, false), (2, 3, 0.5, residual, false)]);
+        // From the peak (sample 1) to the valley (2), closed by the peak of the next block.
+        assert_eq!(short(&rainflow_repeated_occurrences(&series)), [(1, 2, 1.0, closed, true)]);
+        // A small cycle inside the block, its plateau and the point on the way left out.
+        let series = [0.0, 3.0, 1.0, 1.0, 2.0, 0.5, -3.0];
+        assert_eq!(short(&rainflow_repeated_occurrences(&series)), [(2, 4, 1.0, closed, false), (1, 6, 1.0, closed, true)]);
+        // Combined, they are the count.
+        for series in [&[0.0, 5.0, 1.0, 4.0, 1.0, 4.0, -2.0, 3.0, 0.0][..], &[1.0], &[], &[2.0, 2.0]] {
+            for (all, combined) in
+                [(rainflow_occurrences(series), rainflow(series)), (rainflow_repeated_occurrences(series), rainflow_repeated(series))]
+            {
+                assert_eq!(combine(all.iter().map(|o| o.cycle).collect()), combined);
+                for o in all {
+                    assert_eq!((series[o.from.index], series[o.to.index]), (o.from.value, o.to.value));
+                }
+            }
+        }
+    }
+
+    /// #1901's synthetic knee: 100 MPa at 10⁶ cycles with an inverse slope of 3 above it (a table
+    /// from 1000 MPa at 10³), and 10⁵ fully reversed cycles at 50 MPa. By hand: no damage with a
+    /// cutoff; N = 8·10⁶ and D = 0.0125 on the same slope; N = 32·10⁶ and D = 0.003125 on a
+    /// second branch of slope 5. At the knee both give 10⁶ cycles, the cutoff none.
+    #[test]
+    fn the_rule_below_the_knee_gives_the_damage_by_hand() {
+        let points = vec![SnPoint { cycles: 1e3, amplitude: 1000.0 }, SnPoint { cycles: 1e6, amplitude: 100.0 }];
+        let table = Fatigue { curve: SnCurve::Table { points: points.clone() }, endurance_limit: Some(100.0) };
+        // The same curve in reversals: b = −1/3, σ_f′ = 100 (2·10⁶)^(1/3).
+        let basquin = SnCurve::Basquin { coefficient: 100.0 * 2e6f64.cbrt(), exponent: -1.0 / 3.0 };
+        let line = Fatigue { curve: basquin, endurance_limit: None };
+        let (knee, source) = (Some(100.0), None);
+        let rules = [
+            (BelowKnee::Cutoff { knee, source: source.clone() }, 0.0, f64::INFINITY),
+            (BelowKnee::Continue { knee, cutoff: None, source: source.clone() }, 0.0125, 1e6),
+            (BelowKnee::SecondSlope { exponent: 5.0, knee, cutoff: None, source: source.clone() }, 0.003125, 1e6),
+        ];
+        for data in [&table, &line] {
+            for (rule, damage, at_knee) in &rules {
+                let f = Properties::with_rule(data, None, rule).unwrap();
+                let k = f.knee.unwrap();
+                assert!(close(k.above, 3.0, 1e-12) && close(k.cycles, 1e6, 1e-12), "{k:?}");
+                let cycles = [Cycle { range: 2.0, mean: 0.0, count: 1e5 }];
+                let p = assess(&f, MeanStress::Uncorrected, 1.0, (50.0, false), &cycles, (-1.0, 1.0)).unwrap();
+                assert!(close(p.damage, *damage, 1e-12), "{rule:?}: {}", p.damage);
+                assert_eq!(p.branches, Some([0.0, p.damage]));
+                assert_eq!(p.safety_factor.is_some(), *damage == 0.0, "an endurance safety factor only with a cutoff");
+                let n = f.life(100.0).cycles;
+                assert!(n == *at_knee || close(n, *at_knee, 1e-12), "{rule:?} at the knee: {n}");
+                // Above the knee the curve is as it was.
+                assert!(close(f.life(200.0).cycles, 1.25e5, 1e-12));
+            }
+        }
+        // A tiny amplitude whose ratio to the knee overflows: 10⁶ · (10³¹²)^0.001 ≈ 2.051·10⁶.
+        let slow = BelowKnee::SecondSlope { exponent: 0.001, knee, cutoff: None, source: None };
+        let f = Properties::with_rule(&table, None, &slow).unwrap();
+        assert!(close(f.life(1e-310).cycles, 2.0512e6, 1e-3), "{}", f.life(1e-310).cycles);
+        // A close amplitude on a steep slope: the points 10³ and 10⁶ cycles at 100(1 + 10⁻⁸) and 100 give
+        // m = ln 10³ / ln(1 + 10⁻⁸) ≈ 6.9·10⁸. At a = 100 − 10⁻⁹ the life is 10⁶·exp(m·ln(100/a)); a
+        // difference of the two logarithms would be off by about 10⁻⁷ relative there, log1p is not.
+        let steep_amplitude: f64 = 100.0 * (1.0 + 1e-8);
+        let steep = vec![SnPoint { cycles: 1e3, amplitude: steep_amplitude }, SnPoint { cycles: 1e6, amplitude: 100.0 }];
+        let steep = Fatigue { curve: SnCurve::Table { points: steep }, endurance_limit: Some(100.0) };
+        let continuing = BelowKnee::Continue { knee, cutoff: None, source: None };
+        let f = Properties::with_rule(&steep, None, &continuing).unwrap();
+        let a: f64 = 100.0 - 1e-9;
+        let m = 1000f64.ln() / ((steep_amplitude - 100.0) / 100.0).ln_1p();
+        let expected = 1e6 * (m * ((100.0 - a) / a).ln_1p()).exp();
+        assert!(close(f.life(a).cycles, expected, 1e-9), "{} vs {expected}", f.life(a).cycles);
+        // The second branch is the curve with the branch's points added to the table.
+        let second = Properties::with_rule(&table, None, &rules[2].0).unwrap();
+        let mut long = points;
+        long.push(SnPoint { cycles: 1e11, amplitude: 10.0 });
+        let long = Fatigue { curve: SnCurve::Table { points: long }, endurance_limit: None };
+        for s in [99.0, 80.0, 50.0, 20.0, 10.0, 300.0] {
+            assert!(close(second.life(s).cycles, life(&long, s).cycles, 1e-12), "{s}");
+        }
+        // A cutoff below the knee ends the branch, itself included.
+        let ended = BelowKnee::SecondSlope { exponent: 5.0, knee: None, cutoff: Some(50.0), source: None };
+        let ended = Properties::with_rule(&table, None, &ended).unwrap();
+        assert_eq!(ended.life(50.0).cycles, f64::INFINITY);
+        assert!(ended.life(50.1).cycles.is_finite() && ended.life(0.0).cycles == f64::INFINITY);
+        // The rule reads the corrected amplitude: 90 MPa with a mean of 400 is 180 by Goodman.
+        let f = Properties::with_rule(&table, Some(STRENGTH), &rules[2].0).unwrap();
+        let cycles = [Cycle { range: 180.0, mean: 400.0, count: 1.0 }];
+        let p = assess(&f, MeanStress::Goodman, 1.0, (1.0, false), &cycles, (310.0, 490.0)).unwrap();
+        assert!(close(p.equivalent, 180.0, 1e-12) && p.branches == Some([p.damage, 0.0]) && p.damage > 0.0, "{p:?}");
+        // Rules that do not fit the data.
+        for (data, rule) in [
+            (&line, BelowKnee::Continue { knee: None, cutoff: None, source: None }),
+            (&table, BelowKnee::Continue { knee: Some(90.0), cutoff: None, source: None }),
+            (&table, BelowKnee::Continue { knee: None, cutoff: Some(100.0), source: None }),
+            (&line, BelowKnee::Cutoff { knee: Some(1e6), source: None }),
+        ] {
+            assert!(Properties::with_rule(data, None, &rule).is_err(), "{rule:?}");
         }
     }
 
@@ -926,8 +1206,11 @@ mod tests {
     /// of a static failure (−0.301).
     #[test]
     fn a_life_below_half_a_block_is_shown_as_it_is() {
-        let f =
-            Properties { fatigue: Fatigue { curve: SnCurve::Basquin { coefficient: 110.0, exponent: -0.5 }, endurance_limit: None }, strength: None };
+        let f = Properties {
+            fatigue: Fatigue { curve: SnCurve::Basquin { coefficient: 110.0, exponent: -0.5 }, endurance_limit: None },
+            strength: None,
+            knee: None,
+        };
         let cycles = rainflow_repeated(&[-1.0, 1.0, -1.0, 1.0, -1.0, 1.0]);
         assert_eq!(cycles, [Cycle { range: 2.0, mean: 0.0, count: 3.0 }]);
         let p = assess(&f, MeanStress::Uncorrected, 1.0, (100.0, false), &cycles, (-1.0, 1.0)).unwrap();
@@ -956,5 +1239,21 @@ mod tests {
         assert!(assess(&basquin(None), MeanStress::Soderberg, 1.0, (1.0, false), &[], (-1.0, 1.0)).is_ok());
         let bare = Properties { strength: None, ..basquin(None) };
         assert!(assess(&bare, MeanStress::Soderberg, 1.0, (1.0, false), &[], (-1.0, 1.0)).is_err(), "checked even without cycles");
+    }
+
+    /// Rows alike are added up the same whatever their order: a large count put first no longer
+    /// absorbs the half cycles that follow it (1e15 + 0.5 × 99 990 gave 1e16 in input order).
+    #[test]
+    fn combine_sums_equal_rows_independently_of_their_order() {
+        let row = |count: f64| Cycle { range: 2.0, mean: 0.0, count };
+        let mut big_first: Vec<Cycle> = (0..10).map(|_| row(1e15)).collect();
+        big_first.extend((0..99_990).map(|_| row(0.5)));
+        let mut small_first = big_first.clone();
+        small_first.reverse();
+        let total = |cycles: Vec<Cycle>| combine(cycles).iter().map(|c| c.count).sum::<f64>();
+        // The half cycles are kept: the total is the ten large counts plus 49 995, rounded to the
+        // doubles near 1e16 (two units apart there), the same in either order.
+        assert_eq!(total(big_first), 1.0000000000049996e16);
+        assert_eq!(total(small_first), 1.0000000000049996e16);
     }
 }

@@ -2,8 +2,8 @@
 
 Stress-life (S-N) fatigue is post-processing of a solved linear static step. The step's stress
 field is the response to one reference load; a fatigue assessment says how that load repeats (a
-constant amplitude cycle, a stress ratio, or a history of load factors counted by rainflow), and
-each material's S-N data says how many cycles it survives. At every node FieldCraft reads a
+constant amplitude cycle, a stress ratio, a history of load factors counted by rainflow, or a
+table of cycles counted beforehand), and each material's S-N data says how many cycles it survives. At every node FieldCraft reads a
 signed scalar stress, corrects each cycle for its mean stress, reads the life off the S-N curve,
 and sums the damage with the Palmgren–Miner rule: the result is the life (cycles, or blocks of a
 history), the damage per cycle or block, and the safety factor against the endurance limit, as
@@ -11,7 +11,7 @@ fields for contours, probes and path plots, and a summary of where the life is l
 
 | | |
 |---|---|
-| **Commands** | `model.material.fatigue` (S-N data), `model.material.strength` (the strengths it reads), `model.fatigue.set` and `model.fatigue.delete` (the loading), `results.fatigue` (summary); fields `fatigue_log_life`, `fatigue_damage`, `fatigue_safety_factor` in `results.contour`, `solve.probe` and `results.path` |
+| **Commands** | `model.material.fatigue` (S-N data), `model.material.strength` (the strengths it reads), `model.fatigue.set` and `model.fatigue.delete` (the loading), `results.fatigue` (summary), `results.fatigue.trace` ([one node's damage by cycle](#tracing-the-damage-at-a-node)); fields `fatigue_log_life`, `fatigue_damage`, `fatigue_safety_factor` in `results.contour`, `solve.probe` and `results.path` |
 | **Step procedure** | `static` (linear) |
 | **Solver** | post-processing in `crates/fem/src/fatigue.rs` (the method) and `crates/engine/src/fatigue.rs` (the fields), from the step's stored nodal stresses |
 | **Method** | Basquin's S-N relation (Basquin 1910; Dowling 2013, ch. 9); Goodman (1899), Gerber (1874), Soderberg (1930) and Smith–Watson–Topper (1970) mean stress corrections (Dowling 2013, ch. 9; Shigley); rainflow counting (Matsuishi & Endo 1968; ASTM E1049-85; Downing & Socie 1982); Palmgren–Miner damage (Miner 1945) |
@@ -74,9 +74,11 @@ S = A N^b converts by σf′ = A / 2^b, with the same b.
 | `loading` | `{"type": "constant_amplitude", "max", "min"}` | — | one cycle repeated, from `min` to `max` times the step's load (`max` ≥ `min`) |
 | | `{"type": "stress_ratio", "ratio": R, "scale"?: 1}` | — | one cycle from `scale` to R · `scale` times the step's load, −1 ≤ R ≤ 1 |
 | | `{"type": "history", "factors": […], "counting"?: "repeated"}` | — | one block of 2 to 100 000 load factors, rainflow counted: `repeated` (the block repeats; every cycle closes) or `once` (the history happens once; ranges left at the end count as half cycles) |
+| | `{"type": "counted", "cycles": [{"min", "max", "count"}, …], "repeats"?: false, "source"?: "…"}` | — | 1 to 100 000 rows of cycles counted beforehand ([Counted cycles](#counted-cycles)): `count` cycles (above 0; 0.5 for a half cycle) between the load factors `min` and `max`; `repeats`: the table is a block that repeats; `source`: a note of where it comes from |
 | `measure` | `signed_von_mises`, `max_abs_principal` | — | the scalar stress read at each node ([Stress measures](#stress-measures)) |
 | `mean_stress` | `none`, `goodman`, `gerber`, `soderberg`, `swt` | — | the mean stress correction ([Mean stress](#mean-stress)) |
 | `stress_factor` | above 0, at most 100 | 1 | multiplies the whole stress history, amplitude and mean, before the curve and the strengths (the ultimate-strength check and the `above_yield` flag) are read |
+| `below_knee` | `{"type": "cutoff"}`, `{"type": "continue"}` or `{"type": "second_slope", "exponent": k₂}`, each with `knee`?, `source`? and (but `cutoff`) `cutoff`? | each material as it is | how damage is read at and below the knee, for this assessment only ([Below the knee](#below-the-knee)) |
 
 Load factors are at most 10⁹ in magnitude. The method and the correction have no default: they
 are the engineer's choice.
@@ -96,6 +98,7 @@ resolves already has its stress concentration in the solved stress: do not count
 |---|---|---|---|
 | `step` | a solved step with an assessment | the step shown | |
 | `set` | set name | every node | summarise over the set's nodes only, for example to leave out the singular stress at a point support |
+| `below_knee` | as in `model.fatigue.set` | the assessment's | read the step under this rule instead, to compare rules on one solved step; nothing is changed |
 
 ## Theory
 
@@ -154,6 +157,19 @@ its peaks and valleys:
 - `repeated`: Downing and Socie's method (1982) for a history that repeats: the block is
   rotated to start at its value of largest magnitude and closed back to it, so the same three-point
   rule closes every cycle, the one across the join of two blocks included.
+
+#### Counted cycles
+
+A `counted` table holds cycles that were counted elsewhere, for a duty cycle delivered without its
+signal. Each row is nᵢ cycles between two load factors, so it states its range and its mean like
+any counted cycle; it is read as it is and never counted again, rows alike are added up, and
+neither the order of the rows nor how one is split changes the damage. A half cycle is a count of
+0.5. A histogram of ranges alone does not say the means, which every correction but `none`
+needs: it is refused rather than given a mean of zero. If a range and mean are known, min = mean −
+range/2 and max = mean + range/2. A table no longer holds the order of the cycles or the phase
+between loads, so neither can be recovered from it.
+
+#### Reading them at a node
 
 Counting looks only at ranges, so the cycles of m λ(t) are those of λ(t) with ranges times |m|
 and means times m: the history is counted once, and each node reads its own m. At a node the
@@ -232,11 +248,38 @@ and failure is predicted at D = 1. What the life means depends on the loading:
 - a constant amplitude loading: the block is one cycle, D = 1/N, and the life is N cycles;
 - a history counted `repeated`: the block repeats with every cycle closed, and the life is 1/D
   blocks (how many times the history can be applied);
+- a table of `counted` cycles: D is the damage of the table, and the reply gives no life unless
+  `repeats` says that the table is a block of a loading that repeats; its life is then 1/D blocks;
 - a history counted `once`: the ranges left at the end are half cycles, so D is the damage of one
   pass, but 1/D is not a number of repeats (a block applied again would close those half cycles
   into full ones; for [0, 1, −1, 0] the once damage is about half the repeated damage). The
   reply gives the damage and no life (`life_unit` is `none`, the node entries have a null
   `life`), and `fatigue_log_life` is refused; use `fatigue_damage`, or `repeated` for a life.
+
+#### Below the knee
+
+A material's endurance limit ends its curve: a cycle whose equivalent amplitude is at or below it
+does no damage (Miner's original rule). Under a load of varying amplitude that can be
+unconservative, since the larger cycles start damage that the smaller ones then carry on. An
+assessment can state another rule, without a change to the material. With the knee at the
+amplitude σ_k and the life N_k the curve gives there, a cycle of equivalent amplitude σ ≤ σ_k (after
+the mean stress correction) has the life
+
+| `type` | Life at σ ≤ σ_k |
+|---|---|
+| `cutoff` | infinite |
+| `continue` | N_k (σ_k/σ)^k₁, k₁ the inverse slope of the curve above the knee (Basquin −1/b; a table's last segment) |
+| `second_slope` | N_k (σ_k/σ)^k₂, k₂ the `exponent` given; Haibach (1970) takes k₂ = 2k₁ − 1 |
+
+The knee is each material's endurance limit. `knee` states it for materials that have none; it is
+refused when it differs from an endurance limit a material does state, or when it is not on the curve
+(for a table: above its last point). `cutoff` is an amplitude below the knee at and below which there
+is no damage after all. The reply gives the rule, its `source` and each material's knee and
+exponents, and splits a node's damage into `damage_above_knee` and `damage_below_knee`. Under
+`continue` and `second_slope` no amplitude is safe for ever, so there is no safety factor against an
+endurance limit, and `fatigue_safety_factor` is refused.
+
+#### Where materials meet
 
 A node on the boundary of two materials with fatigue data takes the
 worse of them: a static failure before any fatigue life, then the larger damage. Its safety factor
@@ -278,6 +321,25 @@ with changes (the result itself stays current). In the desktop app the contour m
 editor list the fatigue fields of an assessed step, and an animation of the step does not scale
 them: they assess the load as the assessment gives it, not the illustrative deformation swing.
 
+### Tracing the damage at a node
+
+`results.fatigue.trace {step, node}` breaks one node's damage down by load cycle, in its worst material
+or the `material` named. Each distinct cycle has a number (1 is the largest range), its load factor
+range and mean, its count, its stress range, amplitude, mean and equivalent amplitude, its life and its
+damage n/N with the share of the sum. The rows come in pages (`offset`, `limit` up to 1000; `next` is
+the next page's offset), most damage first or as `sort` says. `damage_sum` is over every cycle, not over
+the page. The cycle of largest amplitude and the one of most damage are given apart: a moderate cycle
+repeated often can do more than the largest one.
+
+With `cycle` the page lists where that cycle occurs: the two samples of the history it is between (from
+1), whether it is `closed` or one of the half cycles of a history counted once (`start`, holding the
+first sample; `residual`, left open at the end), and whether it or the range that closes it runs
+across the join of a repeated block. For a table of counted cycles it lists the rows.
+
+The reply's `trace` names the assessment, material data and stress the page was read from. Give it back
+with the following pages: once any of them has changed, the page is refused. A cancelled trace gives
+an error and no partial page.
+
 ## Verification
 
 | Case | Reference | Result | Tolerance | Test |
@@ -293,6 +355,9 @@ them: they assess the load as the assessment gives it, not the illustrative defo
 | Display: a fatigue path plot goes stale with its assessment or data; an all-infinite or mixed field is drawn in the top band with finite geometry; a stale solve withholds the contour; the animation does not scale the fields; the desktop lists offer them | — | — | — | `a_fatigue_path_plot_goes_stale_when_its_assessment_or_data_change`, `an_infinite_fatigue_field_is_drawn_in_the_top_band`, `a_mixed_finite_and_infinite_fatigue_field_is_drawn_with_finite_geometry`, `a_fatigue_contour_is_withheld_while_the_solve_is_stale`, `the_contour_form_offers_the_fatigue_fields`, `the_overlay_stations_do_not_serialise_the_fatigue_inputs`, `fatigue_fields_do_not_change_with_deformation_animation`, `the_field_list_offers_the_fatigue_fields_of_an_assessed_step` |
 | Static overload: a mean of 1000 against S_u = 800 with no cycle gives life 0 and n = 0.8; a peak of 1000 past S_u is a failure under every correction; just under S_u is not; the stress factor scales the mean (σ_ar = 200/0.75) | by hand | exact | 10⁻¹⁵ | `a_static_overload_and_a_peak_at_the_strength_are_failures`, `a_static_overload_is_reported_not_called_safe`, `the_stress_factor_scales_the_mean_too` |
 | A history counted once and repeated: [0, 1, −1, 0] gives N(200) blocks repeated; once gives damage ½/N(200) + 1/N(100) and no life | by hand | exact | 10⁻⁹ | `a_history_counted_once_has_damage_and_no_life` |
+| A table of counted cycles: 100 cycles between ±1 and 200 between ±0.5 at 100 MPa, on a curve through (10⁴, 100 MPa) and (10⁵, 50 MPa), do 0.012 of damage, 0.01205 with a half cycle more, in any order and split; a life only when the table repeats | by hand | exact | 10⁻⁹ | `a_table_of_counted_cycles_gives_miners_sum` |
+| Below a knee of 100 MPa at 10⁶ cycles, slope 3 above it, 10⁵ cycles at 50 MPa: damage 0 with a cutoff, 0.0125 on the same slope, 0.003125 on a second slope of 5, from a table and from Basquin's relation; both slopes give 10⁶ at the knee; the second is the table with its branch added; the material and the assessment are unchanged by a comparison | by hand | exact | 10⁻¹² (10⁻⁹ on the bar) | `the_rule_below_the_knee_gives_the_damage_by_hand`, `rules_below_the_knee_compare_on_one_solved_step` |
+| The trace of 0, 1, 0, 2, …, 201, 0 at 0.1 MPa (σf′ = 1000, b = −0.5): 201 cycles of damage 2 (0.05 j/1000)², sum 0.013635505; 0, 1, −1, 0 as three half cycles or one across the join, with their samples; two counted rows of equal damage 0.5 | by hand | exact | 10⁻⁹ | `every_cycle_of_a_long_history_is_on_a_page`, `a_trace_tells_half_cycles_from_a_closed_one`, `counted_rows_keep_their_place_at_equal_damage`, `occurrences_name_their_samples` |
 | Editing an assessed step to a procedure that is not linear static is refused; every accepted command leaves a file that opens | — | refusal; round trip | — | `an_assessed_step_cannot_become_a_step_fatigue_cannot_read`, `an_assessment_round_trips_and_belongs_to_a_static_step` |
 | A path through nodes of infinite life marks them | — | `infinite_life` true | — | `a_path_marks_where_the_life_is_infinite` |
 | Rainflow of ASTM E1049-85's example history −2, 1, −3, 5, −1, 3, −4, 4, −2: ½ cycle of range 3, 1½ of 4, ½ of 6, 1 of 8, ½ of 9, each mean by hand | the example history as widely reproduced from ASTM E1049-85 (the standard itself was not read; the count redone by hand with the three-point procedure) | exact | exact | `rainflow_counts_the_astm_e1049_example` |
@@ -312,7 +377,7 @@ them: they assess the load as the assessment gives it, not the illustrative defo
   amplitude is at or below it does no damage, in a counted history as well as at constant
   amplitude (Miner's original rule). For a spectrum with many small cycles near the limit that is
   unconservative: design practice often continues the curve below the knee (Haibach's modified
-  Miner rule). Leave the endurance limit out to keep the curve falling at every life.
+  Miner rule): choose it with [`below_knee`](#below-the-knee). This stays the default.
 - **Stress-life only.** No strain-life (ε-N, Coffin–Manson, Morrow, and the strain form of
   Smith–Watson–Topper; the `swt` correction here is its stress-life form) and no
   Neuber or Glinka notch plasticity: where the peak stress yields, the elastic stress the method
@@ -355,12 +420,15 @@ them: they assess the load as the assessment gives it, not the illustrative defo
 | `crates/fem/src/fatigue.rs` | `Properties` (a material's S-N data and its `strength`), `measure`, `reversals`, `rainflow`, `rainflow_repeated`, `life`, `equivalent_amplitude`, `safety_factor`, `assess` |
 | `crates/engine/src/fatigue.rs` | `evaluate` over a result, the nodes' materials, the fields |
 | `crates/engine/src/cmd/fatigue.rs` | `model.fatigue.set`, `model.fatigue.delete`, `results.fatigue`; the probe entries |
+| `crates/engine/src/cmd/fatigue_trace.rs` | `results.fatigue.trace` |
 | `crates/engine/src/cmd/define.rs` | `model.material.fatigue` |
 
 ## References
 
 - O. H. Basquin. *The exponential law of endurance tests.* Proc. ASTM 10:625–630, 1910.
 - M. A. Miner. *Cumulative damage in fatigue.* J. Appl. Mech. 12:A159–A164, 1945.
+- E. Haibach. *Modifizierte lineare Schadensakkumulations-Hypothese zur Berücksichtigung des Dauerfestigkeitsabfalls mit fortschreitender Schädigung.* LBF Technische Mitteilung 50/70, Darmstadt, 1970.
+- E. Haibach. *Betriebsfestigkeit*, 3rd ed. Springer, 2006.
 - W. Gerber. *Bestimmung der zulässigen Spannungen in Eisenconstructionen.* Z. Bayer. Architekten- u. Ingenieur-Vereins 6:101–110, 1874.
 - J. Goodman. *Mechanics Applied to Engineering.* Longmans, Green, London, 1899.
 - C. R. Soderberg. *Factor of safety and working stress.* Trans. ASME 52 (APM-52-2):13–28, 1930.

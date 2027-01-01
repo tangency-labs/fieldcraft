@@ -15,6 +15,7 @@ pub(crate) mod edit;
 mod em_results;
 mod extrude;
 mod fatigue;
+mod fatigue_trace;
 pub(crate) mod file;
 pub(crate) mod forms;
 mod geometry;
@@ -366,6 +367,7 @@ pub static ALL: &[CommandSpec] = &[
     linearize::LINEARIZE,
     difference::DIFFERENCE,
     fatigue::REPORT,
+    fatigue_trace::TRACE,
     diagnostics::CRASH_REPORTS,
     diagnostics::CRASH_REPORT,
     diagnostics::CRASH_REPORTS_DELETE,
