@@ -883,6 +883,61 @@ fn a_tie_passes_the_patch_test() {
     assert!(r.elements.iter().flat_map(|e| &e.nodal).all(|s| (0..6).all(|k| (s[k] - first[k]).abs() < 1e-8)));
 }
 
+/// A lower block (the unit square, 3 × 3 cells, hex20) and an upper one over it (`half` the
+/// upper block's half-width about the square's centre, 2 × 2 cells), tied where they touch at
+/// `z = 1 + bend x (1 − x)`; `upper_secondary` makes the upper block's bottom the secondary
+/// surface. The lower block's bottom is held and the upper one pushed sideways: the warnings.
+fn tie_warnings(half: f64, bend: f64, upper_secondary: bool) -> Vec<String> {
+    let mut b = Blocks::default();
+    let surface = move |x: f64| 1.0 + bend * x * (1.0 - x);
+    let low = b.quadratic_block(ElementKind::Hex20, [3, 3, 2], true, |p| [p[0], p[1], p[2] * surface(p[0])]);
+    let up = b.quadratic_block(ElementKind::Hex20, [2, 2, 2], true, |p| {
+        let x = 0.5 + half * (2.0 * p[0] - 1.0);
+        [x, 0.5 + half * (2.0 * p[1] - 1.0), surface(x.clamp(0.0, 1.0)) + p[2]]
+    });
+    let all: Vec<u32> = b.model.elements().keys().copied().collect();
+    b.model.add_set("all", Set { elements: all, ..Set::default() }).unwrap();
+    b.model.add_material("Mat", Material { elastic: Some(Elastic::Isotropic { young: 1000.0, poisson: 0.3 }), ..Material::default() }).unwrap();
+    let section = Section {
+        set: "all".into(),
+        material: "Mat".into(),
+        kind: SectionKind::Solid {},
+        formulation: Formulation::default(),
+        reference_point: None,
+    };
+    b.model.add_section("solid", section).unwrap();
+    b.model.add_step(Step::new("Step", Procedure::Static {}), None).unwrap();
+    b.face_set("lower_top", &low, |x| near(x[2], surface(x[0])) && x[2] > 0.5);
+    b.face_set("upper_bottom", &up, |x| near(x[2], surface(x[0].clamp(0.0, 1.0))));
+    let tie = if upper_secondary { Tie::new("lower_top", "upper_bottom") } else { Tie::new("upper_bottom", "lower_top") };
+    b.model.add_tie("glue", tie).unwrap();
+    let floor = b.nodes(|x| near(x[2], 0.0));
+    b.model.add_set("floor", Set { nodes: floor, ..Set::default() }).unwrap();
+    let held = BoundaryCondition::Displacement { target: Target::Set("floor".into()), values: [Some(0.0), Some(0.0), Some(0.0), None, None, None] };
+    b.model.add_boundary_condition("held", held).unwrap();
+    b.model.set_boundary_condition_active("Step", "held", true).unwrap();
+    let r = fieldcraft_solver::solve_static(&b.model, Some("Step"), &Limits::default()).unwrap();
+    r.warnings
+}
+
+/// Where the main surface ends inside secondary faces the tie keeps the force but not the
+/// moment (#1843), and says so; a flush tie, a curved one whose facets differ on the two sides,
+/// and the same overhang with the smaller surface secondary stay quiet.
+#[test]
+fn a_tie_whose_main_surface_ends_inside_secondary_faces_is_said() {
+    let said = |w: &[String]| w.iter().any(|w| w.contains("ends inside") && w.contains("moment"));
+    // Each upper face is 0.6 wide and lies 0.5 over the lower block: 0.11 of its 0.36 is uncovered.
+    let overhang = tie_warnings(0.6, 0.0, true);
+    assert!(said(&overhang), "{overhang:?}");
+    assert!(overhang.iter().any(|w| w.contains("tie `glue`") && w.contains("4 secondary face(s)") && w.contains("31 %")), "{overhang:?}");
+    for (half, bend, upper_secondary, case) in
+        [(0.5, 0.0, true, "flush"), (0.5, 0.3, true, "curved, flush"), (0.6, 0.0, false, "smaller surface secondary")]
+    {
+        let w = tie_warnings(half, bend, upper_secondary);
+        assert!(!said(&w), "{case}: {w:?}");
+    }
+}
+
 #[test]
 fn what_ties_refuse() {
     let (mut b, _) = tied(ElementKind::Hex8, ElementKind::Hex8, false, Procedure::Static {});
