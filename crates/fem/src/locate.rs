@@ -36,7 +36,10 @@ pub const INSIDE: f64 = 256.0 * f64::EPSILON;
 const ITERATIONS: usize = 32;
 const LINE_SEARCH: usize = 12;
 const EXCLUSION_BOXES: usize = 2048;
-const EXCLUSION_DEPTH: usize = 24;
+/// Halvings of a box, 24 along each axis. The Krawczyk image of a box of side h is wider than the
+/// box's Newton step by O(h²), so a point a distance d beside a face is settled at h ~ √d: 24
+/// reach d ~ 1e-14, the round-off band of [`INSIDE`]. Only boxes at the point go that deep.
+const EXCLUSION_DEPTH: usize = 72;
 
 /// Shared across every candidate and station of a query. A unit is one basis evaluation
 /// or one interval enclosure (at most 27 nodes); callers also cap index traversal/memory.

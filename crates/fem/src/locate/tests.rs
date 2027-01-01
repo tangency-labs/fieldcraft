@@ -96,12 +96,16 @@ fn outside_requires_reference_exclusion_and_exhaustion_is_an_error() {
     ] {
         assert!(locate(kind, Basis::of(kind).nodes(), point, &mut Work::new(10_000)).unwrap().is_none(), "{kind:?}");
     }
-    // Subdivision can conservatively refuse a point arbitrarily near a curved boundary.
-    // Its finite cap is explicit and cannot turn an unresolved point into an outside gap.
+    // A point 1e-12 off a curved boundary is settled.
     let kind = ElementKind::Hex20;
-    let xyz: Vec<_> = Basis::of(kind).nodes().iter().map(|[r, s, t]| [*r, s + r - (1.0 - r * r), *t]).collect();
-    let point = [-0.5, -2.250000000001, 0.0];
-    let result = locate(kind, &xyz, point, &mut Work::new(10_000));
+    let curved = |map: fn(f64, f64, f64) -> [f64; 3]| -> Vec<[f64; 3]> { Basis::of(kind).nodes().iter().map(|[r, s, t]| map(*r, *s, *t)).collect() };
+    let bent = curved(|r, s, t| [r, s + r - (1.0 - r * r), t]);
+    assert!(locate(kind, &bent, [-0.5, -2.250000000001, 0.0], &mut Work::new(10_000)).unwrap().is_none());
+    // Subdivision can conservatively refuse a point near an edge where the element is squeezed
+    // flat. Its finite cap is explicit and cannot turn an unresolved point into an outside gap.
+    let flat = curved(|r, s, t| [r + 0.5 * r * r + 0.1 * t, s + 0.5 * s * s + 0.3 * r + 0.2 * t, t]);
+    let [x, y, z] = mapped(kind, &flat, [-1.0, -1.0, 0.37]);
+    let result = locate(kind, &flat, [x, y - 1e-6, z], &mut Work::new(10_000));
     assert!(result.is_err(), "near-boundary search must disclose uncertainty: {result:?}");
     assert!(result.unwrap_err().to_string().contains("unresolved"));
 }
@@ -323,6 +327,22 @@ fn a_point_beside_a_13_node_pyramid_is_proved_outside() {
                 assert!(pos[k].lo <= p[k] - origin[k] && p[k] - origin[k] <= pos[k].hi, "{bulge} {cell:?} position {k}");
                 assert!((0..3).all(|a| jac[a][k].lo <= exact[a] && exact[a] <= jac[a][k].hi), "{bulge} {cell:?} derivative {k}");
             }
+        }
+    }
+}
+
+#[test]
+fn a_point_typed_next_to_a_face_of_a_bent_element_is_settled() {
+    // A face shared by two elements, a point on it rounded to 3 to 9 digits: whichever side it
+    // falls on, the element it is not in must be proved not to hold it.
+    for kind in [ElementKind::Hex8, ElementKind::Wedge6, ElementKind::Pyramid5, ElementKind::Hex20, ElementKind::Pyramid13] {
+        let bend = |[r, s, t]: [f64; 3]| [20.0 * r + 1.7 * s * t, 13.0 * s + 2.1 * r * t, 9.0 * t + 1.1 * r + 0.6 * r * s];
+        let xyz: Vec<_> = Basis::of(kind).nodes().iter().copied().map(bend).collect();
+        let base = if matches!(kind, ElementKind::Pyramid5 | ElementKind::Pyramid13) { 0.0 } else { -1.0 };
+        let on = mapped(kind, &xyz, [0.31, 0.17, base]);
+        for gap in [1e-3, 1e-5, 1e-7, 1e-9] {
+            let found = |z: f64| locate(kind, &xyz, [on[0], on[1], on[2] + z], &mut Work::new(100_000)).unwrap();
+            assert!(found(-gap).is_none() && found(gap).is_some(), "{kind:?} {gap}");
         }
     }
 }
