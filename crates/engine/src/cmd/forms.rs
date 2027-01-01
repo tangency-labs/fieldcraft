@@ -4042,11 +4042,22 @@ pub const IMPORT_MESH: &[Field] = &[
 ];
 pub const IMPORT_ORPHAN: &[Field] = &[
     path("path", "MSH file", false)
-        .help("ASCII Gmsh MSH 4.1. Unitless coordinates use the current length unit. Replaces the mesh; remove existing mesh selections first, or import into a new model.")
+        .help("Gmsh MSH 4.1, ASCII or binary. Unitless coordinates use the current length unit. Replaces the mesh; remove existing mesh selections first, or import into a new model.")
         .req(),
     choice("unmatched", "Unmatched surfaces", &[("refuse", "Refuse"), ("shell", "Keep intentional shells")])
         .help("Boundary surfaces select existing volume faces. Keep shells only for intentional surface elements that match no volume face.")
         .def("\"refuse\""),
+    rows(
+        "aliases",
+        "Set names",
+        &[
+            int("dimension", "Dimension", 0, 3).help("The physical group's dimension: 0 point, 1 curve, 2 surface, 3 volume.").req(),
+            int("tag", "Tag", 1, fieldcraft_model::MAX_LABEL as i64).help("The physical group's tag in the file.").req(),
+            text("name", "Set name").help("The name its set gets here.").req(),
+        ],
+    )
+    .help("Name a physical group's set yourself, for a file in which a surface and a volume group share a name.")
+    .hint("the file's names"),
 ];
 pub const FILE_OPEN: &[Field] = &[path("path", "Model", false).help("The FieldCraft model file to open.").req()];
 const SAVE_RESULTS: Field = flag("results", "Keep results")
@@ -4240,6 +4251,19 @@ pub const EXPORT_VOL: &[Field] = &[
     references("boundaries", "Boundary sets", C::Set)
         .help("Edge sets for 2D meshes or face sets for 3D meshes, including interior interfaces.")
         .hint("CAD boundary names"),
+];
+
+pub const EXPORT_MSH: &[Field] = &[
+    path("path", "File", true).help("Where to write the mesh. A missing .msh extension is added.").req(),
+    references("volumes", "Volume sets", C::Set)
+        .help("Element sets to write as physical volumes. They may overlap and need not cover the mesh.")
+        .hint("none"),
+    references("surfaces", "Surface sets", C::Set)
+        .help("Face sets to write as physical surfaces. A set on an interior interface must hold the faces of both sides.")
+        .hint("none"),
+    choice("unit", "Unit", &[("µm", "Micrometres"), ("mm", "Millimetres"), ("cm", "Centimetres"), ("m", "Metres"), ("in", "Inches"), ("ft", "Feet")])
+        .help("The length unit of the coordinates. The file cannot state it, so the reader must be told.")
+        .hint("the current length unit"),
 ];
 
 // ---- Solving ----

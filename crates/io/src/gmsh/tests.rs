@@ -47,6 +47,143 @@ fn tet() -> String {
     file(&[(10, [0., 0., 0.]), (20, [1., 0., 0.]), (30, [0., 1., 0.]), (40, [0., 0., 1.])], &[(3, 1, 4, vec![(77, vec![10, 20, 30, 40])])], "")
 }
 
+/// The binary form of an ASCII fixture, written from the manual's record layout: `int` tags of
+/// entities and groups, `size_t` counts and tags of nodes and elements, `double` coordinates.
+fn binary(text: &str, big: bool, size: usize) -> Vec<u8> {
+    let int = |out: &mut Vec<u8>, word: &str| {
+        let v: i32 = word.parse().unwrap();
+        out.extend(if big { v.to_be_bytes() } else { v.to_le_bytes() });
+    };
+    let wide = |out: &mut Vec<u8>, word: &str| {
+        let v: u64 = word.parse().unwrap();
+        let (most_first, least_first) = (v.to_be_bytes(), v.to_le_bytes());
+        out.extend(if big { &most_first[8 - size..] } else { &least_first[..size] });
+    };
+    let real = |out: &mut Vec<u8>, word: &str| {
+        let v: f64 = word.parse().unwrap();
+        out.extend(if big { v.to_be_bytes() } else { v.to_le_bytes() });
+    };
+    let mut out = Vec::new();
+    for part in text.split('$').filter(|p| !p.is_empty()) {
+        let (name, body) = part.split_once('\n').unwrap();
+        if name.starts_with("End") {
+            // After the text of the names there is a line end already.
+            out.extend(format!("{}${name}\n", if name == "EndPhysicalNames" { "" } else { "\n" }).bytes());
+            continue;
+        }
+        out.extend(format!("${name}\n").bytes());
+        let mut lines = body.lines().map(|l| l.split_whitespace().collect::<Vec<_>>());
+        match name {
+            "MeshFormat" => {
+                out.extend(format!("4.1 1 {size}\n").bytes());
+                int(&mut out, "1");
+            }
+            "Entities" => {
+                let counts = lines.next().unwrap();
+                counts.iter().for_each(|w| wide(&mut out, w));
+                for line in lines {
+                    // A point has its coordinates, the others a box and their bounding entities.
+                    let point = line.len() < 8;
+                    let reals = if point { 3 } else { 6 };
+                    int(&mut out, line[0]);
+                    line[1..=reals].iter().for_each(|w| real(&mut out, w));
+                    let mut rest = &line[reals + 1..];
+                    for _ in 0..if point { 1 } else { 2 } {
+                        let n: usize = rest[0].parse().unwrap();
+                        wide(&mut out, rest[0]);
+                        rest[1..=n].iter().for_each(|w| int(&mut out, w));
+                        rest = &rest[n + 1..];
+                    }
+                }
+            }
+            "Nodes" | "Elements" => {
+                lines.next().unwrap().iter().for_each(|w| wide(&mut out, w));
+                while let Some(block) = lines.next() {
+                    block[..3].iter().for_each(|w| int(&mut out, w));
+                    wide(&mut out, block[3]);
+                    let n: usize = block[3].parse().unwrap();
+                    lines.by_ref().take(n).flatten().for_each(|w| wide(&mut out, w));
+                    if name == "Nodes" {
+                        lines.by_ref().take(n).flatten().for_each(|w| real(&mut out, w));
+                    }
+                }
+            }
+            _ => out.extend(body.bytes()),
+        }
+    }
+    out
+}
+
+fn read_binary_file(text: &str, big: bool, size: usize) -> Imported {
+    read_msh(binary(text, big, size), Limits { nodes: 1000, elements: 1000, members: 10000 }, Unmatched::Refuse).unwrap()
+}
+
+/// #1976: the same mesh in text and in every binary form gives the same model.
+#[test]
+fn binary_files_read_as_their_text_does() {
+    let prefix = "$PhysicalNames\n2\n3 1 \"pair\"\n2 2 \"interface\"\n$EndPhysicalNames\n$Entities\n0 0 1 1\n1 0 0 0 1 1 0 1 2 1 -7\n1 0 0 -1 1 1 1 1 1 1 1\n$EndEntities\n";
+    let nodes = [(11, [0., 0., 0.]), (71, [0.1, 0., 0.]), (97, [0., 0.1, 0.]), (503, [0., 0., 0.1]), (904, [0., 0., -0.1])];
+    let blocks = [(3, 1, 4, vec![(310, vec![11, 71, 97, 503]), (620, vec![11, 97, 71, 904])]), (2, 1, 2, vec![(9, vec![11, 71, 97])])];
+    let two = file(&nodes, &blocks, prefix);
+    let model = read(&two).model;
+    assert_eq!(model.set("pair").unwrap().elements, [310, 620]);
+    assert_eq!(model.set("interface").unwrap().faces, [ElementFace { element: 310, face: 1 }, ElementFace { element: 620, face: 1 }]);
+    assert_eq!(model.node(503).unwrap().xyz, [0., 0., 0.1]);
+    for text in [two, physical_tet()] {
+        let expected = read(&text).model;
+        for (big, size) in [(false, 8), (true, 8), (false, 4), (true, 4)] {
+            assert_eq!(read_binary_file(&text, big, size).model, expected, "big-endian {big}, size_t of {size}");
+        }
+    }
+}
+
+#[test]
+fn hostile_binary_files_are_refused() {
+    let limits = Limits { nodes: 1000, elements: 1000, members: 10000 };
+    let good = binary(&physical_tet(), false, 8);
+    let complete = good.len() - 1;
+    for end in 0..complete {
+        assert!(read_msh(&good[..end], limits, Unmatched::Refuse).is_err(), "byte {end}");
+    }
+    // Damaged anywhere, a file gives a mesh or an error.
+    for at in 0..good.len() {
+        for byte in [0, 1, 0x7f, 0xff] {
+            let mut bad = good.clone();
+            bad[at] = byte;
+            let _ = read_msh(&bad, limits, Unmatched::Refuse);
+        }
+    }
+    let refused = |bytes: &[u8], message: &str| {
+        let e = read_msh(bytes, limits, Unmatched::Refuse).unwrap_err().to_string();
+        assert!(e.contains(message), "`{message}` is not in: {e}");
+    };
+    let find = |bytes: &[u8], what: &[u8]| bytes.windows(what.len()).position(|w| w == what).unwrap() + what.len();
+    let with = |after: &[u8], value: &[u8]| {
+        let mut bytes = good.clone();
+        let at = find(&bytes, after);
+        bytes[at..at + value.len()].copy_from_slice(value);
+        bytes
+    };
+    refused(&with(b"4.1 1 8\n", &2i32.to_le_bytes()), "byte-order marker");
+    refused(&with(b"$MeshFormat\n", b"2.2"), "version 2.2");
+    refused(&with(b"4.1 1 ", b"2"), "data size must be 4 or 8");
+    // The first block of nodes: counts and tags beyond any limit.
+    refused(&with(b"$Nodes\n", &u64::MAX.to_le_bytes()), "node block count");
+    let first_tag = [1u64.to_le_bytes(), 4u64.to_le_bytes(), 1u64.to_le_bytes(), 4u64.to_le_bytes()].concat();
+    let block = [3i32.to_le_bytes(), 1i32.to_le_bytes(), 0i32.to_le_bytes()].concat();
+    let before = [first_tag, block, 4u64.to_le_bytes().to_vec()].concat();
+    refused(&with(&before, &(1u64 << 32).to_le_bytes()), "node tag");
+    // The length of an unknown section is not known.
+    let mut more = good.clone();
+    more.extend(b"$Periodic\n\0\0\0\0\n$EndPeriodic\n");
+    refused(&more, "$Periodic is not read");
+    let mut partitioned = good.clone();
+    partitioned.extend(b"$PartitionedEntities\n");
+    refused(&partitioned, "partitioned");
+    // A text body under a binary header.
+    refused(tet().replace("4.1 0 8", "4.1 1 8").as_bytes(), "byte-order marker");
+}
+
 #[test]
 fn sparse_labels_and_ignored_sections_survive() {
     let text = tet().replace("$Nodes", "$Comments\noriginal handwritten fixture\n$EndComments\n$Nodes");
@@ -84,7 +221,9 @@ fn all_supported_kinds_preserve_the_reference_midpoint_edges() {
             xyz.push(std::array::from_fn(|i| (xyz[a][i] + xyz[b][i]) / 2.));
         }
         let nodes: Vec<_> = xyz.iter().enumerate().map(|(i, &p)| (100 + 3 * i as u32, p)).collect();
-        let out = read(&file(&nodes, &[(kind.dimension(), 1, code, vec![(900, nodes.iter().map(|n| n.0).collect())])], ""));
+        let text = file(&nodes, &[(kind.dimension(), 1, code, vec![(900, nodes.iter().map(|n| n.0).collect())])], "");
+        let out = read(&text);
+        assert_eq!(read_binary_file(&text, true, 8).model, out.model, "{kind:?} in binary");
         let e = out.model.element(900).unwrap();
         assert_eq!(e.kind, kind);
         assert_eq!(&e.nodes[..corners], &nodes[..corners].iter().map(|n| n.0).collect::<Vec<_>>());
@@ -192,7 +331,6 @@ fn hostile_and_truncated_files_never_panic() {
     }
     for (from, to, message) in [
         ("4.1 0 8", "2.2 0 8", "version 2.2"),
-        ("4.1 0 8", "4.1 1 8", "binary MSH not supported yet"),
         ("1 4 10 40", "1 1000000000000000000 10 40", "node count"),
         ("1 4 10 40", "1 -4 10 40", "node count"),
         ("10\n20\n", "0\n20\n", "node tag"),
@@ -202,12 +340,12 @@ fn hostile_and_truncated_files_never_panic() {
         ("10\n20\n", "20\n20\n", "duplicate node"),
         ("77 10 20 30 40", "77 10 20 30 99", "missing node 99"),
     ] {
-        let e = read_msh(&tet().replace(from, to), Limits::default(), Unmatched::Refuse).unwrap_err().to_string();
+        let e = read_msh(tet().replace(from, to), Limits::default(), Unmatched::Refuse).unwrap_err().to_string();
         assert!(e.contains(message) && e.contains("line"), "{message}: {e}");
     }
     let text = tet().replace("$Nodes", &format!("$Comments\n{}\n$EndComments\n$Nodes", "x".repeat(10 << 20)));
     assert!(read_msh(&text, Limits::default(), Unmatched::Refuse).unwrap_err().to_string().contains("line exceeds"));
-    assert!(read_msh(&tet(), Limits { nodes: 3, ..Limits::default() }, Unmatched::Refuse).is_err());
+    assert!(read_msh(tet(), Limits { nodes: 3, ..Limits::default() }, Unmatched::Refuse).is_err());
     assert!(read_msh(&good, Limits { members: 1, ..Limits::default() }, Unmatched::Refuse).is_err());
 }
 
@@ -231,4 +369,48 @@ fn unsupported_types_and_unsafe_boundaries_are_named() {
     assert_eq!(out.model.set("wall").unwrap().elements, [20]);
     let text = file(&[(1, [0., 0., 0.]), (2, [1., 0., 0.])], &[(1, 1, 1, vec![(1, vec![1, 2])]), (0, 1, 15, vec![(2, vec![1])])], "");
     assert!(read_msh(&text, Limits::default(), Unmatched::Refuse).unwrap_err().to_string().contains("0-dimensional physical group"));
+}
+
+/// A file past what the reader takes is refused before it replaces anything; one just within it reads back.
+#[test]
+fn an_export_stays_within_what_the_reader_takes() {
+    use super::write::{Caps, write_within};
+    let model = read(&physical_tet()).model;
+    /// A folder of this test's own, removed even when it fails.
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("fieldcraft-msh-caps-{}-{started}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let dir = Scratch(dir);
+    let path = dir.0.join("tet.msh");
+    let unit = fieldcraft_model::units::Unit::parse("m").unwrap();
+    let export = |groups, members, bytes| write_within(&path, &model, &["solid".into()], &["wall".into()], &unit, &Caps { groups, members, bytes });
+    // Two entities with a tag each, one element in the volume and one face in the wall.
+    export(2, 4, MAX_BYTES).unwrap();
+    let written = std::fs::read(&path).unwrap();
+    let size = written.len() as u64;
+    export(2, 4, size).unwrap();
+    for (groups, members, bytes, why) in [(1, 4, size, "up to 1 physical groups"), (2, 3, size, "the 3 memberships"), (2, 4, size - 1, "larger than")]
+    {
+        let e = export(groups, members, bytes).unwrap_err().to_string();
+        assert!(e.contains(why), "{why}: {e}");
+        assert_eq!(std::fs::read(&path).unwrap(), written, "{why}");
+    }
+    read_msh(String::from_utf8(written).unwrap(), Limits { members: 4, ..Limits::default() }, Unmatched::Refuse).unwrap();
+
+    // Many sets over the same face: refused at the first past the limit, before the later ones are looked up.
+    let mut many = model.clone();
+    let wall = many.sets().get("wall").unwrap().clone();
+    let names: Vec<String> = (0..100).map(|i| format!("wall{i}")).collect();
+    for name in &names[..50] {
+        many.add_set(name, wall.clone()).unwrap();
+    }
+    let caps = Caps { groups: 100, members: 20, bytes: MAX_BYTES };
+    let e = write_within(&path, &many, &[], &names, &unit, &caps).unwrap_err().to_string();
+    assert!(e.contains("the 20 memberships"), "{e}");
 }

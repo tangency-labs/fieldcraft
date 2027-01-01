@@ -2,7 +2,7 @@ use super::tet_join;
 
 use crate::schema::ProblemKind;
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use fieldcraft_geometry::SurfaceMesh;
 use fieldcraft_mesh::cdt::{CdtOptions, tetrahedralize};
@@ -23,7 +23,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const IMPORT_ORPHAN: CommandSpec = CommandSpec {
     id: "mesh.import.orphan",
     label: "Import Orphan Mesh",
-    params: r#"{"path": "part.msh", "unmatched": "refuse" | "shell" (default refuse)} — imports ASCII Gmsh MSH 4.1, preserving node/element tags; the file has no unit declaration, so its coordinates use the current input length unit (`coordinate_unit` in the reply). Replaces the whole mesh and its geometry tags while keeping geometry and model definitions; refuses existing geometry/label sets, node-specific step limits, reference-point label collisions and physical-set name collisions rather than silently retargeting them (import into a new model or remove those selections first). Physical volumes become element sets, surfaces matching volume faces become face sets (an internal surface selects both adjacent element faces), curves become edge sets and physical points become node sets. Surface-only meshes keep their surface elements. Unmatched volume-boundary surfaces refuse unless `unmatched: shell` explicitly keeps intentional shells; unmatched curves still refuse. Supports rod2/rod3, tri3/tri6, quad4/quad8, tet4/tet10, wedge6, hex8/hex20. Refuses binary, partitioned, unsupported types and invalid physical names. Replies nodes, elements by kind, sets with membership counts, skipped_sections, replaced mesh counts, and results made stale. One undo step"#,
+    params: r#"{"path": "part.msh", "unmatched": "refuse" | "shell" (default refuse), "aliases"?: [{"dimension": 2, "tag": 8, "name": "PairFace"}]} — imports Gmsh MSH 4.1, ASCII or binary (a binary file with sections beside the mesh, its entities and its physical names is refused), preserving node/element tags; the file has no unit declaration, so its coordinates use the current input length unit (`coordinate_unit` in the reply). Replaces the whole mesh and its geometry tags while keeping geometry and model definitions; refuses existing geometry/label sets, node-specific step limits, reference-point label collisions and physical-set name collisions rather than silently retargeting them (import into a new model or remove those selections first). Physical volumes become element sets, surfaces matching volume faces become face sets (an internal surface selects both adjacent element faces), curves become edge sets and physical points become node sets. A physical tag is unique only within its dimension, and two groups of different dimensions may share a name: `aliases` names the set of a group by its dimension and tag instead of by its name in the file. Surface-only meshes keep their surface elements. Unmatched volume-boundary surfaces refuse unless `unmatched: shell` explicitly keeps intentional shells; unmatched curves still refuse. Supports rod2/rod3, tri3/tri6, quad4/quad8, tet4/tet10, wedge6, hex8/hex20. Refuses partitioned meshes, unsupported types and invalid physical names. Replies nodes, elements by kind, sets with their group's dimension, tag and file_name and with membership counts, skipped_sections, replaced mesh counts, and results made stale. One undo step"#,
     form: Some(super::forms::IMPORT_ORPHAN),
     kind: CommandKind::Model,
     requires: &[],
@@ -158,6 +158,16 @@ pub const EXPORT_VOL: CommandSpec = CommandSpec {
     kind: CommandKind::Session,
     requires: &[Requirement::Mesh],
     run: export_vol,
+};
+
+pub const EXPORT_MSH: CommandSpec = CommandSpec {
+    id: "mesh.export.msh",
+    label: "Export Gmsh Mesh",
+    params: r#"{"path": "part.msh", "volumes"?: ["core"], "surfaces"?: ["inlet", "joint"], "unit"?: "mm"} — writes a tet4/wedge6/hex8 volume mesh as ASCII Gmsh MSH 4.1 with its own node and element labels as tags. A path without an extension receives .msh. The file has no unit field: coordinates are in `unit`, the current length unit when absent (`coordinate_unit` in the reply). Each element set in `volumes` becomes a physical volume and each face set in `surfaces` a physical surface, numbered from 1 in the order given within each dimension; sets may overlap, and a set in both lists is written as both. An interior face is one surface element that stands for the two element faces it separates; a set with only one of them is refused. Shells, members, pyramids, quadratic elements and mesh ties are refused. Any refusal leaves an existing file as it was. Replies {path, nodes, elements, coordinate_unit, groups: [{dimension, tag, name, elements}], boundary: {count, first: [{tag, sides: [{element, face}]}]}, sets_not_written: {count, labels}}: `boundary` maps the surface elements made for the file (tags after the largest element label) to element faces, the first 100 of them; the file lists them all."#,
+    form: Some(super::forms::EXPORT_MSH),
+    kind: CommandKind::Session,
+    requires: &[Requirement::Mesh],
+    run: export_msh,
 };
 
 pub const DELAUNAY_POINTS: CommandSpec = CommandSpec {
@@ -1081,21 +1091,44 @@ fn export_stl(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"path": path, "triangles": triangles, "bytes": bytes.len(), "units": {"length": length}}))
 }
 
-fn export_vol(s: &mut Session, p: &Value) -> Result<Value> {
+/// The `path` parameter of a mesh export, checked for writing; a missing extension is `extension`.
+fn mesh_file_param(s: &Session, p: &Value, extension: &str) -> Result<String> {
     let requested = super::path_param(p, "path")?;
     let name = std::path::Path::new(requested);
     if matches!(requested.rsplit(std::path::is_separator).next(), None | Some("" | "." | "..")) {
         return Err(EngineError::invalid("path", "choose a file name"));
     }
     let destination = match name.extension() {
-        None => format!("{requested}.vol"),
-        Some(ext) if ext.eq_ignore_ascii_case("vol") => requested.to_owned(),
-        _ => return Err(EngineError::invalid("path", "choose a .vol file")),
+        None => format!("{requested}.{extension}"),
+        Some(ext) if ext.eq_ignore_ascii_case(extension) => requested.to_owned(),
+        _ => return Err(EngineError::invalid("path", format!("choose a .{extension} file"))),
     };
     if destination.len() > fieldcraft_io::MAX_PATH_LEN {
         return Err(EngineError::invalid("path", "the output path is too long"));
     }
-    let path = s.checked_path(&destination, fieldcraft_io::roots::Access::Write)?;
+    s.checked_path(&destination, fieldcraft_io::roots::Access::Write)
+}
+
+fn export_msh(s: &mut Session, p: &Value) -> Result<Value> {
+    use fieldcraft_model::units::{Quantity, Unit};
+    let path = mesh_file_param(s, p, "msh")?;
+    let volumes: Vec<String> = super::opt(p, "volumes")?.unwrap_or_default();
+    let surfaces: Vec<String> = super::opt(p, "surfaces")?.unwrap_or_default();
+    let symbol = super::opt::<String>(p, "unit")?.unwrap_or_else(|| s.input_units().symbol(Quantity::Length).to_string());
+    let unit = Unit::parse(&symbol).map_err(|e| EngineError::invalid("unit", e.to_string()))?;
+    Quantity::Length.express(0.0, &unit).map_err(|e| EngineError::invalid("unit", e.to_string()))?;
+    let summary = fieldcraft_io::gmsh::write::write(std::path::Path::new(&path), &s.model, &volumes, &surfaces, &unit)?;
+    let written: BTreeSet<&str> = summary.groups.iter().map(|g| g.name.as_str()).collect();
+    let left: Vec<&str> = s.model.sets().keys().map(String::as_str).filter(|name| !written.contains(name)).collect();
+    let first: Vec<Value> = summary.boundary.iter().take(super::LISTED).map(|b| json!({"tag": b.tag, "sides": b.sides})).collect();
+    Ok(json!({
+        "path": path, "nodes": summary.nodes, "elements": summary.elements, "coordinate_unit": symbol, "groups": summary.groups,
+        "boundary": {"count": summary.boundary.len(), "first": first}, "sets_not_written": listed(&left),
+    }))
+}
+
+fn export_vol(s: &mut Session, p: &Value) -> Result<Value> {
+    let path = mesh_file_param(s, p, "vol")?;
     let file = std::path::Path::new(&path);
     let materials: Vec<String> = super::opt(p, "materials")?.unwrap_or_default();
     let boundaries: Vec<String> = super::opt(p, "boundaries")?.unwrap_or_default();

@@ -236,7 +236,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | File | OpenFOAM Case — Write a fluid step as an OpenFOAM case directory, for running it in OpenFOAM (snappyHexMesh, pimpleFoam or, for a gas, rhoCentralFoam, an Allrun script) | ready | `deck.openfoam` |
 | File | Read Deck — Read an Abaqus input deck's model data and the current writer's linear history: mesh, sets, materials, sections, static/frequency/buckling steps, boundary conditions and concentrated loads; unread keywords are listed, not kept | ready | `deck.read` |
 | File | Export STL — Write the mesh's outer surface (or a set's faces) as binary STL | ready | `mesh.export.stl` |
-| File | Export Netgen Mesh — Write a linear 2D or 3D mesh with named regions and boundaries as Netgen VOL | ready | `mesh.export.vol` |
+| File | Export Netgen Mesh — Write a linear 2D or 3D mesh with named regions and boundaries as Netgen VOL | ready | `mesh.export.vol`, `mesh.export.msh` |
 | File | Units — The units the model is shown and typed in | ready | `model.units` |
 | View | Show All — Show every item hidden in the viewport (hide, show and isolate items, or draw a body's mesh as wireframe, from the browser) | ready | `view.show_all`, `view.save`, `view.restore`, `view.delete`, `view.list`, `view.spacemouse.settings`, `view.spacemouse.set`, `view.spacemouse.button.set`, `view.spacemouse.driver.status`, (`view.hide`), (`view.show`), (`view.isolate`), (`view.wireframe`) |
 | View | Section View — Cut the model by a plane and close the cut: the mesh sliced with its field on the plane, the design's bodies capped in their colours | ready | `view.section`, `view.style` |

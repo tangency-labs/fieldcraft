@@ -71,6 +71,7 @@
 - [The model file (.fc)](formats/fieldcraft.md)
 - [Import external solver results](formats/vtk-results.md)
 - [Face-tagged meshes](formats/tagged-mesh.md)
+- [Gmsh MSH meshes](formats/msh.md)
 - [Features](features.md)
 - [Units inventory](units-inventory.md)
 - [Releasing](releasing.md)

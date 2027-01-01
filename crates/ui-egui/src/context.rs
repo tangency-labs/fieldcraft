@@ -507,7 +507,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     let spec_id = spec.id;
     let browse_path = match spec_id {
         "deck.read" => Some(can_open),
-        "mesh.export.vol" => Some(can_save),
+        "mesh.export.vol" | "mesh.export.msh" => Some(can_save),
         _ => None,
     };
     // The form's widgets are its own, keyed by this opening: the keyboard focus and typed text of
@@ -939,7 +939,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
         let _ = app.make_step_nonlinear(&step);
     } else if browse {
         match spec_id {
-            "mesh.export.vol" => app.browse_vol_path(),
+            "mesh.export.vol" | "mesh.export.msh" => app.browse_vol_path(),
             "deck.read" => app.browse_deck_path(),
             _ => {}
         }

@@ -189,7 +189,7 @@ fn orphan_refusals_preserve_model_and_journal_even_when_labels_match() {
     s.model.add_reference_point("RP", ReferencePoint { xyz: [0.; 3], label: 2 }).unwrap();
     assert!(s.execute("mesh.import.orphan", &json!({"path":input.path})).unwrap_err().to_string().contains("reference point `RP`"));
     input.write(b"$MeshFormat\n4.1 1 8\n\xff");
-    assert!(s.execute("mesh.import.orphan", &json!({"path":input.path})).unwrap_err().to_string().contains("binary MSH not supported yet"));
+    assert!(s.execute("mesh.import.orphan", &json!({"path":input.path})).unwrap_err().to_string().contains("truncated section"));
     input.write(TET);
     let mut capped = Session { limits: crate::Limits { max_import_nodes: 3, ..crate::Limits::default() }, ..Session::default() };
     assert!(capped.execute("mesh.import.orphan", &json!({"path":input.path})).unwrap_err().to_string().contains("node count"));
@@ -248,4 +248,152 @@ fn orphan_hex20_physical_faces_solve_the_analytical_cantilever() {
     let accepted: Value = serde_json::from_str(include_str!("../../../../../tests/oracle/cantilever-hex20/fixture.json")).unwrap();
     let fixture = accepted["values"]["tip_uz"]["value"].as_f64().unwrap();
     assert!((tip - fixture).abs() < 1e-8, "{tip} vs accepted {fixture}");
+}
+
+/// Two opposite tets on a common triangle of 50 mm², each 10 mm high, with sparse labels.
+fn pair() -> Session {
+    let mut s = Session::default();
+    for (label, xyz) in [(71, [0, 0, 0]), (97, [10, 0, 0]), (503, [0, 10, 0]), (904, [0, 0, 10]), (11, [0, 0, -10])] {
+        s.execute("mesh.node.add", &json!({"label":label,"xyz":xyz})).unwrap();
+    }
+    s.execute("mesh.element.add", &json!({"label":310,"kind":"tet4","nodes":[71,97,503,904]})).unwrap();
+    s.execute("mesh.element.add", &json!({"label":620,"kind":"tet4","nodes":[71,503,97,11]})).unwrap();
+    let joint: Vec<_> = sides(&s.model).into_iter().filter(|&f| sorted(&s.model, f) == [71, 97, 503]).collect();
+    assert_eq!(joint.len(), 2);
+    let end: Vec<_> = sides(&s.model).into_iter().filter(|&f| sorted(&s.model, f) == [71, 97, 904]).collect();
+    s.model.add_set("Pair", Set { elements: vec![310, 620], faces: joint, ..Set::default() }).unwrap();
+    s.model.add_set("Upper", Set { elements: vec![310], ..Set::default() }).unwrap();
+    s.model.add_set("End", Set { faces: end, ..Set::default() }).unwrap();
+    s
+}
+
+fn sides(m: &Model) -> Vec<fieldcraft_model::ElementFace> {
+    let faces = |(&element, e): (&u32, &fieldcraft_model::Element)| {
+        (1..=e.kind.faces().len() as u8).map(move |face| fieldcraft_model::ElementFace { element, face })
+    };
+    m.elements().iter().flat_map(faces).collect()
+}
+
+fn sorted(m: &Model, face: fieldcraft_model::ElementFace) -> Vec<u32> {
+    let mut nodes = m.face_nodes(face).unwrap();
+    nodes.sort_unstable();
+    nodes
+}
+
+/// Six times the signed volume, from the corners alone.
+fn six_volumes(m: &Model, label: u32) -> f64 {
+    let p: Vec<_> = m.element(label).unwrap().nodes.iter().map(|&n| m.node(n).unwrap().xyz).collect();
+    let [a, b, c] = [1, 2, 3].map(|i| [0, 1, 2].map(|k| p[i][k] - p[0][k]));
+    a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])
+}
+
+#[test]
+fn msh_export_round_trips_sparse_tags_overlapping_volumes_and_an_interior_face() {
+    let file = Input::new("export", b"");
+    for (unit, preset, scale) in [(None, Preset::MmTonneS, 1e3), (Some("m"), Preset::MKgS, 1.0)] {
+        let mut s = pair();
+        let journal = s.journal.len();
+        let mut params = json!({"path":file.path,"volumes":["Pair","Upper"],"surfaces":["End","Pair"]});
+        if let Some(unit) = unit {
+            params["unit"] = json!(unit);
+        }
+        let out = s.execute("mesh.export.msh", &params).unwrap();
+        assert_eq!(s.journal.len(), journal);
+        assert_eq!((&out["nodes"], &out["elements"], &out["coordinate_unit"]), (&json!(5), &json!(2), &json!(unit.unwrap_or("mm"))));
+        assert_eq!(
+            out["groups"],
+            json!([
+                {"dimension":3,"tag":1,"name":"Pair","elements":2}, {"dimension":3,"tag":2,"name":"Upper","elements":1},
+                {"dimension":2,"tag":1,"name":"End","elements":1}, {"dimension":2,"tag":2,"name":"Pair","elements":1},
+            ])
+        );
+        // The two made elements follow tag 620; the interior one stands for both sides.
+        assert_eq!(out["boundary"]["count"], 2);
+        let made = out["boundary"]["first"].as_array().unwrap();
+        assert_eq!(made.iter().map(|b| b["tag"].as_u64().unwrap()).collect::<Vec<_>>(), [621, 622]);
+        let mut elements: Vec<Vec<u64>> =
+            made.iter().map(|b| b["sides"].as_array().unwrap().iter().map(|f| f["element"].as_u64().unwrap()).collect()).collect();
+        elements.sort();
+        assert_eq!(elements, [vec![310], vec![310, 620]]);
+        let text = std::fs::read_to_string(&file.path).unwrap();
+        s.execute("mesh.export.msh", &params).unwrap();
+        assert_eq!(std::fs::read_to_string(&file.path).unwrap(), text, "the same file every time");
+
+        // Two groups named Pair: only an alias, by dimension and tag, tells them apart.
+        let mut back = Session { default_units: DisplaySystem::new(preset), ..Session::default() };
+        let refused = back.execute("mesh.import.orphan", &json!({"path":file.path})).unwrap_err().to_string();
+        assert!(refused.contains("(2, 2) and (3, 1)") && refused.contains("alias"), "{refused}");
+        let absent = json!({"path":file.path,"aliases":[{"dimension":2,"tag":9,"name":"PairFace"}]});
+        assert!(back.execute("mesh.import.orphan", &absent).unwrap_err().to_string().contains("(2, 9)"));
+        let out = back.execute("mesh.import.orphan", &json!({"path":file.path,"aliases":[{"dimension":2,"tag":2,"name":"PairFace"}]})).unwrap();
+        let named = out["sets"].as_array().unwrap().iter().find(|g| g["name"] == "PairFace").unwrap();
+        assert_eq!((&named["dimension"], &named["tag"], &named["file_name"]), (&json!(2), &json!(2), &json!("Pair")));
+
+        assert_eq!(back.model.nodes().keys().copied().collect::<Vec<_>>(), [11, 71, 97, 503, 904]);
+        assert_eq!(back.model.elements(), s.model.elements());
+        for (&label, node) in s.model.nodes() {
+            for (x, y) in node.xyz.iter().zip(back.model.node(label).unwrap().xyz) {
+                assert!((x - y).abs() <= 1e-15, "node {label}: {x} and {y}");
+            }
+        }
+        // 1000/3 mm³ from the read coordinates, and from the file's own numbers in its unit.
+        let volume = (six_volumes(&back.model, 310) + six_volumes(&back.model, 620)) / 6.0;
+        assert!((volume * 1e9 - 1000.0 / 3.0).abs() < 1e-9, "{volume}");
+        let apex = 0.01 * scale;
+        assert!(text.contains(&format!("0e0 0e0 {apex:e}\n")), "{text}");
+
+        let resolve = |name: &str| back.model.resolve_set(name).unwrap();
+        assert_eq!((resolve("Pair").elements, resolve("Upper").elements), (vec![310, 620], vec![310]));
+        assert!(resolve("Pair").faces.is_empty());
+        assert_eq!(resolve("End").faces, s.model.resolve_set("End").unwrap().faces);
+        let faces = resolve("PairFace").faces;
+        assert_eq!(faces, s.model.resolve_set("Pair").unwrap().faces);
+        // The same three nodes, listed the opposite way round by the two elements.
+        let [a, b] = [0, 1].map(|i| back.model.face_nodes(faces[i]).unwrap());
+        let start = b.iter().position(|n| *n == a[0]).unwrap();
+        assert_eq!([b[start], b[(start + 2) % 3], b[(start + 1) % 3]], a[..]);
+    }
+}
+
+#[test]
+fn msh_export_refusals_leave_the_target_file() {
+    let file = Input::new("export-refuse", b"mine");
+    let mut s = pair();
+    s.model.add_set("Loose", Set { nodes: vec![71], ..Set::default() }).unwrap();
+    let one_side = s.model.resolve_set("Pair").unwrap().faces[..1].to_vec();
+    s.model.add_set("OneSide", Set { faces: one_side, ..Set::default() }).unwrap();
+    for (params, reason) in [
+        (json!({"surfaces":["Loose"]}), "no element faces"),
+        (json!({"surfaces":["Missing"]}), "Missing"),
+        (json!({"surfaces":["OneSide"]}), "one side of the interior face"),
+        (json!({"volumes":["End"]}), "no elements"),
+        (json!({"volumes":["Upper", "Upper"]}), "twice"),
+        (json!({"unit":"kg"}), "unit"),
+    ] {
+        let mut params = params;
+        params["path"] = json!(file.path);
+        let e = s.execute("mesh.export.msh", &params).unwrap_err().to_string();
+        assert!(e.contains(reason), "{e}");
+        assert_eq!(std::fs::read(&file.path).unwrap(), b"mine");
+    }
+    let mut quadratic = beam("tet10", [1, 1, 1]);
+    let e = quadratic.execute("mesh.export.msh", &json!({"path":file.path})).unwrap_err().to_string();
+    assert!(e.contains("tet10"), "{e}");
+    assert_eq!(std::fs::read(&file.path).unwrap(), b"mine");
+}
+
+#[test]
+fn msh_export_keeps_hexes_and_wedges_with_their_end_faces() {
+    let file = Input::new("export-kinds", b"");
+    for kind in ["tet4", "wedge6", "hex8"] {
+        let mut s = beam(kind, [2, 1, 1]);
+        s.execute("mesh.export.msh", &json!({"path":file.path,"volumes":["all"],"surfaces":["root","tip"]})).unwrap();
+        let mut back = Session::default();
+        back.execute("mesh.import.orphan", &json!({"path":file.path})).unwrap();
+        assert_eq!(back.model.elements(), s.model.elements(), "{kind}");
+        for name in ["root", "tip"] {
+            assert_eq!(back.model.resolve_set(name).unwrap().faces, s.model.resolve_set(name).unwrap().faces, "{kind} {name}");
+        }
+        assert_eq!(back.model.resolve_set("all").unwrap().elements, s.model.resolve_set("all").unwrap().elements, "{kind}");
+    }
 }
