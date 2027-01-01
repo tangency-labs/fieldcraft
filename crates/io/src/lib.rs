@@ -41,6 +41,7 @@ pub mod csv;
 pub mod external;
 pub mod fs;
 pub mod gmsh;
+pub mod legacy_vtk;
 pub mod memory;
 pub mod mesh;
 pub mod migrate;

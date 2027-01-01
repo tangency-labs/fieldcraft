@@ -52,7 +52,7 @@ impl OpenFileKind {
         match ext.as_str() {
             model if fieldcraft_io::is_model_extension(model) => Some(OpenFileKind::Model),
             "msh" => Some(OpenFileKind::Orphan),
-            "vtu" | "pvtu" | "pvd" => Some(OpenFileKind::Results),
+            "vtu" | "pvtu" | "pvd" | "vtk" => Some(OpenFileKind::Results),
             _ => None,
         }
     }
@@ -802,6 +802,7 @@ mod tests {
         assert!(reopened.external_results().is_none() && reopened.external_view.is_none());
         assert_eq!(OpenFileKind::of("step.PvTu"), Some(OpenFileKind::Results));
         assert_eq!(OpenFileKind::of("run.PvD"), Some(OpenFileKind::Results));
+        assert_eq!(OpenFileKind::of("run.vtk"), Some(OpenFileKind::Results));
         assert_eq!(OpenFileKind::of("run.VtU").unwrap().command(), "results.import.vtu");
     }
 

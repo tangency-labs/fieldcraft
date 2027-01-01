@@ -163,7 +163,7 @@ fn per_format() -> Vec<Filter> {
 }
 
 fn external_results() -> Filter {
-    Filter::cased("VTK results and time series", &["vtu", "pvtu", "pvd"])
+    Filter::cased("VTK results and time series", &["vtu", "pvtu", "pvd", "vtk"])
 }
 
 fn triangles() -> Filter {
@@ -174,7 +174,7 @@ fn triangles() -> Filter {
 fn any() -> Filter {
     let mut exts = MODEL_EXTENSIONS.to_vec();
     exts.extend(formats::formats().iter().flat_map(|f| f.extensions.iter().copied()));
-    exts.extend(["msh", "vtu", "pvtu", "pvd"]);
+    exts.extend(["msh", "vtu", "pvtu", "pvd", "vtk"]);
     Filter::cased("Models, designs, meshes and results", &exts)
 }
 
@@ -1540,7 +1540,7 @@ impl ModelApp {
         let Some(kind) = Kind::of(path) else {
             self.set_status(
                 format!(
-                    "{path}: FieldCraft opens .fc (and .fieldcraft) models, .sc/.solidcraft designs, STEP/IGES geometry, .3mf tagged meshes, .msh orphan meshes, and .vtu/.pvtu/.pvd results"
+                    "{path}: FieldCraft opens .fc (and .fieldcraft) models, .sc/.solidcraft designs, STEP/IGES geometry, .3mf tagged meshes, .msh orphan meshes, and .vtu/.pvtu/.pvd/.vtk results"
                 ),
                 true,
             );
@@ -1919,8 +1919,11 @@ impl ModelApp {
                 can_rerun: true,
             });
         }
+        if let Some(omitted) = o.reply.get("omitted").and_then(Value::as_array).filter(|a| !a.is_empty()) {
+            done = format!("{done} — {} of the file left out (listed in the panel)", crate::reply::plural(omitted.len() as u64, "item"));
+        }
         // A reply that needs the user's attention (Line Mesh's crossings, unjoined ends, skipped
-        // curves) shows whole in the context panel, as when it runs on the window's thread.
+        // curves, what an import left out) shows whole in the context panel, as when it runs on the window's thread.
         if crate::message::keeps_report(o.command, &o.reply) {
             crate::context::opened(self, crate::context::Opened::Reply);
             self.reply = Some(crate::reply::Reply {
@@ -3335,7 +3338,7 @@ pub(crate) mod tests {
         assert_eq!(Kind::of("part.3MF").map(Kind::command), Some("geometry.import.mesh"));
         assert_eq!(Kind::of("part.MSH").map(Kind::command), Some("mesh.import.orphan"));
         assert!(is_long("mesh.import.orphan"));
-        for path in ["solution.VTU", "partitioned.pvtu", "series.pvd"] {
+        for path in ["solution.VTU", "partitioned.pvtu", "series.pvd", "old.vtk"] {
             assert_eq!(Kind::of(path).map(Kind::command), Some("results.import.vtu"));
         }
         for path in ["part.step", "part.StP", "part.IGES", "part.igs"] {
@@ -3382,6 +3385,7 @@ pub(crate) mod tests {
             "vtu",
             "pvtu",
             "pvd",
+            "vtk",
         ] {
             assert!(any.extensions.iter().any(|x| x == e), "{e}");
         }
@@ -3762,6 +3766,29 @@ pub(crate) mod tests {
             let reply = app.reply.clone().expect("the reopened design's notes open the panel");
             assert_eq!((reply.command.as_str(), reply.params["path"].as_str()), ("file.open", Some(backup.as_str())));
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What an opened results file holds beside its grid and arrays is named in the panel.
+    #[test]
+    fn a_dropped_results_file_says_what_it_left_out() {
+        let dir = temp("legacy-vtk");
+        let path = dir.join("flow.vtk").to_string_lossy().to_string();
+        let grid = "DATASET UNSTRUCTURED_GRID\nPOINTS 4 double\n0 0 0 1 0 0 0 1 0 0 0 1\nCELLS 1 5\n4 0 1 2 3\nCELL_TYPES 1\n10\n\
+                    POINT_DATA 4\nSCALARS warmth double 1\nLOOKUP_TABLE default\n1 2 3 4\n";
+        let text = |fields: &str| format!("# vtk DataFile Version 3.0\nflow\nASCII\n{}", grid.replacen('\n', &format!("\n{fields}"), 1));
+        let mut app = ModelApp::new(Session::default());
+        std::fs::write(&path, text("")).unwrap();
+        app.open_path(&path);
+        app.wait_loaded();
+        assert!(app.session.external_results().is_some() && app.reply.is_none(), "{:?}", app.status.as_ref().map(|s| &s.text));
+        std::fs::write(&path, text("FIELD FieldData 1\nTIME 1 1 double\n0.5\n")).unwrap();
+        app.open_path(&path);
+        app.wait_loaded();
+        let reply = app.reply.clone().expect("what was left out opens the panel");
+        assert_eq!((reply.command.as_str(), &reply.value["omitted"]), ("results.import.vtu", &json!(["data set field TIME"])));
+        let status = app.status.as_ref().map(|s| s.text.clone()).unwrap_or_default();
+        assert!(status.ends_with("1 item of the file left out (listed in the panel)"), "{status}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
