@@ -2087,6 +2087,42 @@ mod tests {
         assert!(!app.pick.selection.is_empty(), "the box selected the nodes in it");
     }
 
+    /// A right-click opens the view's menu, also when the pointer creeps a little; a right drag
+    /// moves the view and opens none, and neither does one that ends where it began.
+    #[test]
+    fn a_right_drag_moves_the_view_and_opens_no_menu() {
+        let (near, far) = (egui::vec2(0.0, -0.1), egui::vec2(60.0, 30.0));
+        for preset in ["fieldcraft", "fusion"] {
+            for (path, opens) in [(vec![], true), (vec![near], true), (vec![far * 0.5, far], false), (vec![far, egui::Vec2::ZERO], false)] {
+                let ctx = egui::Context::default();
+                let (mut app, view) = drawn_sample(&ctx);
+                set(&mut app, &ctx, json!({"nav_preset": preset}));
+                let at = view.center() + egui::vec2(view.width() * 0.25, 0.0);
+                let press = |pos, pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                frame_with(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+                frame_with(&mut app, &ctx, vec![press(at, true)]);
+                let before = app.cam;
+                for by in &path {
+                    frame_with(&mut app, &ctx, vec![egui::Event::PointerMoved(at + *by)]);
+                }
+                let end = at + path.last().copied().unwrap_or_default();
+                let moved = app.cam != before;
+                frame_with(&mut app, &ctx, vec![press(end, false)]);
+                frame_with(&mut app, &ctx, vec![]);
+                let open = solidcraft_ui_registry::rect_of("menu:selection.clear").is_some();
+                assert_eq!(open, opens, "{preset}: {path:?}");
+                if path.last() == Some(&far) {
+                    assert!(moved, "{preset}: the drag moves the view");
+                }
+            }
+        }
+    }
+
     /// NX: a middle drag with the right button held pans, whichever went down first, and no orbit
     /// point is marked while it pans; a middle drag alone orbits about a marked point.
     #[test]
