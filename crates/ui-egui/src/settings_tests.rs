@@ -292,6 +292,67 @@ fn no_page_shows_json_or_ids() {
     assert!(bad.is_empty(), "{bad:?}");
 }
 
+/// Each mouse button's drag and the key held with it are boxes side by side, inside the page and
+/// in line with the other rows'; a button without a drag of its own has no key to choose.
+#[test]
+fn the_mouse_button_rows_fit_the_navigation_page() {
+    use crate::navigation::{NavButton, NavChoice};
+    let prefs = Temp::new("nav-buttons");
+    let mut app = app(&prefs);
+    for b in [NavButton::Left, NavButton::Right] {
+        app.ui.navigation.set_choice(b, NavChoice::parse("orbit"));
+    }
+    let ctx = egui::Context::default();
+    app.open_settings();
+    frames(&mut app, &ctx, 3);
+    click(&mut app, &ctx, "prefs:page:Navigation");
+    frames(&mut app, &ctx, 3);
+    let page = app.layout.get("settings").copied().expect("Settings is drawn");
+    let rect = |kind: &str, b: NavButton| registry::rect_of(&format!("settings:nav_{kind}_{}", b.id()));
+    let first = rect("button", NavButton::Left).expect("the action's box is drawn");
+    for b in NavButton::ALL {
+        let button = rect("button", b).expect("the action's box is drawn");
+        assert!((button.left() - first.left()).abs() < 1.0 && (button.width() - first.width()).abs() < 1.0, "{}: {button:?} {first:?}", b.id());
+        let Some(key) = rect("key", b) else {
+            assert!(app.ui.navigation.choice(b).is_none(), "{}: its key can be chosen", b.id());
+            continue;
+        };
+        assert!(app.ui.navigation.choice(b).is_some(), "{}: no key to choose", b.id());
+        assert!(button.right() < key.left() && key.right() < page.right() && key.width() > 60.0, "{}: {button:?} {key:?} in {page:?}", b.id());
+    }
+}
+
+/// A search of the settings finds a mouse button's row by its name, and draws only the rows found.
+#[test]
+fn the_search_finds_a_mouse_buttons_row() {
+    let prefs = Temp::new("nav-buttons-search");
+    let mut app = app(&prefs);
+    let ctx = egui::Context::default();
+    app.open_settings();
+    frames(&mut app, &ctx, 3);
+    app.settings.filter = "Side button (back)".into();
+    frames(&mut app, &ctx, 4);
+    assert_eq!(kit::settings_search::nav(&ctx).2.len(), 1, "one row is found");
+    assert!(registry::handle_at("settings:nav_button_extra1").is_some(), "its action can be chosen");
+    assert!(registry::handle_at("settings:nav_button_middle").is_none(), "the other rows are hidden");
+}
+
+/// A search that finds none of the mouse buttons' rows draws no empty table either.
+#[test]
+fn a_search_without_a_mouse_button_draws_no_table() {
+    let prefs = Temp::new("nav-buttons-no-hit");
+    let mut app = app(&prefs);
+    let ctx = egui::Context::default();
+    app.open_settings();
+    frames(&mut app, &ctx, 3);
+    for (filter, drawn) in [("Side button (back)", true), ("Mark the orbit point", false), ("Side button (back)", true)] {
+        app.settings.filter = filter.into();
+        frames(&mut app, &ctx, 4);
+        assert_eq!(registry::handle_at("settings:nav_buttons").is_some(), drawn, "{filter}");
+        assert_eq!(kit::settings_search::nav(&ctx).2.len(), 1, "{filter}: one result");
+    }
+}
+
 /// The window's gear and every page's icon have artwork in FieldCraft's set.
 #[test]
 fn the_window_and_its_pages_have_icons() {

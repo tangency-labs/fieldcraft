@@ -448,8 +448,8 @@ fn buttons_section(ui: &mut egui::Ui, rows: &[ButtonRow], map: &mut ButtonMap) {
                 let mut selected = ButtonAction::ALL.iter().position(|a| *a == row.action).unwrap_or(0);
                 let hint = solidcraft_ui_text::format("settings.mouse3d_button_hint", &[("default", tr(action_label(row.default)))]);
                 let changed = kit::row(ui, name, |ui| {
-                    let r =
-                        kit::dropdown(ui, &format!("fc_settings_mouse3d_button_{}", row.number), &mut selected, &labels).backing_on_hover_text(hint);
+                    let r = crate::settings::dropdown(ui, &format!("fc_settings_mouse3d_button_{}", row.number), &mut selected, &labels)
+                        .backing_on_hover_text(hint);
                     if row.held {
                         kit::settings_state_badge(ui, tr("settings.mouse3d_button_held"), kit::SettingsBadgeTone::Success);
                     }
@@ -606,7 +606,8 @@ pub(crate) fn page(ui: &mut egui::Ui, app: &mut ModelApp) {
             let labels = [tr("settings.mouse3d_mapping_physical"), tr("settings.mouse3d_mapping_tilt")];
             let mut selected = MAPPINGS.iter().position(|m| *m == p.motion.mapping).unwrap_or(0);
             kit::row(ui, tr("settings.mouse3d_mapping"), |ui| {
-                kit::dropdown(ui, "fc_settings_mouse3d_mapping", &mut selected, &labels).backing_on_hover_text(tr("settings.mouse3d_mapping_hint"))
+                crate::settings::dropdown(ui, "fc_settings_mouse3d_mapping", &mut selected, &labels)
+                    .backing_on_hover_text(tr("settings.mouse3d_mapping_hint"))
             });
             p.motion.mapping = MAPPINGS.get(selected).copied().unwrap_or_default();
         });
