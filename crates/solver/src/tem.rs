@@ -216,7 +216,6 @@ fn part_of<K: Copy + Ord>(links: impl IntoIterator<Item = (K, K)>) -> BTreeMap<K
 /// `axis`, from the edges on conductors (`on_conductor`, by an edge's sorted labels); `None` when
 /// fewer than two conductors lie inside the outermost one. Conductors that touch are one. More
 /// than two strips, a rim off the conductors and faces in separate parts are refused.
-#[cfg_attr(not(test), expect(dead_code, reason = "the port condition takes one mode a port, until its two-mode form lands (#2353)"))]
 pub(crate) fn find_coupled(
     name: &str,
     triangles: &[Triangle],
@@ -332,7 +331,6 @@ pub(crate) fn solve(triangles: &[Triangle], ring: &Ring, degree: u8, limits: &Li
 /// The two TEM modes of `coupled`, on the faces `triangles`, on Lagrange triangles of `degree` 1 or
 /// 2. First the strips at equal voltages, its field pointing away from them, then the mode from the
 /// first strip to the second: the even and the odd mode of identical strips.
-#[cfg_attr(not(test), expect(dead_code, reason = "the port condition takes one mode a port, until its two-mode form lands (#2353)"))]
 pub(crate) fn solve_coupled(triangles: &[Triangle], coupled: &CoupledStrips, degree: u8, limits: &Limits) -> Result<TemModes<2>> {
     let system = SectionSystem::new(triangles, degree)?;
     let [first, second] = &coupled.strips;

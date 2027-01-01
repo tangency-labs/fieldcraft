@@ -30,6 +30,13 @@
 //! ∂E_t/∂ζ, the port's terms and, with Z = ω μ₀ μᵣ / β = η₀ √(μᵣ/εᵣ), the S-parameters hold as
 //! they stand.
 //!
+//! **Coupled strips.** A port on two strips in a shield carries two TEM modes, e₁ and e₂ with
+//! ∫ eᵢ · eⱼ dS = δᵢⱼ, both with the β and Z above: the strips at equal voltages (even) and what is
+//! orthogonal to that (odd on identical strips). Its field is Σ (aᵢ + bᵢ) eᵢ, so n × curl E =
+//! −jβ Σ (aᵢ − bᵢ) eᵢ with bᵢ = cᵢᵀ x − aᵢ: one matrix term and one source a mode, as if the port
+//! were two. S has a row and a column for each, the even mode's first. Two modes of one β are
+//! absorbed alike whichever orthonormal pair stands for them, as Σ cᵢ cᵢᵀ is the same for all.
+//!
 //! **Conductors.** A good conductor's face holds E_t = Z_s (H × n), n into the metal,
 //! Z_s = (1 + j) R_s, R_s = √(ω μ₀ μ_c / (2σ)) (Pozar eq. 1.131). With H = j curl E / (ω μ₀ μᵣ)
 //! the same boundary term is j k₀ η₀ / Z_s ∮ E_t · W dS, η₀ = μ₀ c₀. Its faces are left free (the
@@ -53,11 +60,12 @@
 //!
 //! **Ports in this step.** The faces of a port lie in one plane normal to a coordinate axis,
 //! fill the rectangle of their extent or a ring between two conductors, and have one medium
-//! behind them and no conductor inside the rectangle or between the rims. The geometric tests
-//! take the solver's [`TOLERANCE`] relative to the port's size: a node off the plane by δ tilts
-//! the mode's field, and so its projection c_p, by δ / size, and a sum of face areas carries the
-//! rounding of each, far below it for any face count a factor can hold; a face missing from the
-//! rectangle changes the area by its own share, far above it.
+//! behind them and no conductor inside the rectangle or between the rims, but for the two strips
+//! of a coupled line, in a shield of any shape. The geometric tests take the solver's
+//! [`TOLERANCE`] relative to the port's size: a node off the plane by δ tilts the mode's field,
+//! and so its projection c_p, by δ / size, and a sum of face areas carries the rounding of each,
+//! far below it for any face count a factor can hold; a face missing from the rectangle changes
+//! the area by its own share, far above it.
 //!
 //! **One mode.** The condition holds TE₁₀ alone. Above the next mode's cutoff (TE₂₀ at
 //! k_c = 2π/a, TE₀₁ at π/b when b > a/2) a second mode would carry power through the port
@@ -65,7 +73,7 @@
 //! refused. At the cutoff itself β = 0: the port term vanishes and Z_TE is infinite, so a
 //! frequency whose β² is within [`TOLERANCE`] of k_c² is refused. A TEM port likewise warns above
 //! the cutoff of its section's next mode, found from above ([`crate::tem`]): near it, no warning is
-//! no proof of one mode.
+//! no proof of one mode. So does a port on two strips, above the mode after its two.
 //!
 //! **Lumped ports.** A lumped port is a flat rectangle between two conductors, l long along the gap
 //! and w wide across it: a uniform resistive sheet of Z_s = R w / l, which between its ends is a
@@ -91,7 +99,7 @@
 //! is sin(k d / 2) / (k d / 2) ≈ 1 − (k d)² / 24 of the wave: the step warns where that loses more
 //! than [`LUMPED_LOSS`], the port being no lumped element there.
 //!
-//! **Size.** Each waveguide port adds the dense block c_p c_pᵀ over its unknowns to the matrix. Its
+//! **Size.** Each waveguide port adds the dense block c_p c_pᵀ to the matrix, those of its modes on the same entries. Its
 //! entries count against the factor's cap ([`Limits::max_factor_entries`]): a port face too
 //! large for it is refused, not left to grow the factor without bound.
 //!
@@ -162,7 +170,7 @@ pub struct DrivenPoint {
     /// Frequency, Hz.
     pub frequency: f64,
     /// S\[q\]\[p\]: the wave leaving port q when port p is driven, as (real, imaginary); ports in
-    /// [`DrivenResult::ports`]' order.
+    /// [`DrivenResult::ports`]' order, a port of two modes counting as two.
     pub s: Vec<Vec<[f64; 2]>>,
     /// Each port mode's propagation constant β, 1/m, as (real, imaginary): real above cutoff,
     /// negative imaginary below it; `None` for a lumped port, which has no mode.
@@ -283,7 +291,8 @@ pub struct PortMode {
     /// The port's number (its boundary condition's `port`).
     pub port: u32,
     /// The mode's name: `TE10` of a rectangle, `TEM` of a ring between two conductors, or
-    /// [`LUMPED`] for a lumped port.
+    /// [`LUMPED`] for a lumped port. A port on two strips in a shield has two entries of its
+    /// number, [`TEM_EVEN`] and then [`TEM_ODD`].
     pub mode: String,
     /// The broad and the narrow side of the port's rectangle, or of a ring's extent, m; a
     /// lumped port's width across the gap and the gap's length.
@@ -300,6 +309,11 @@ pub struct PortMode {
     pub resistance: Option<f64>,
 }
 
+/// The names in [`PortMode::mode`] of the two TEM modes of a port on two strips: the strips at
+/// equal voltages, and the mode orthogonal to it.
+pub const TEM_EVEN: &str = "TEM even";
+pub const TEM_ODD: &str = "TEM odd";
+
 /// A lumped port's name in [`PortMode::mode`].
 pub const LUMPED: &str = "lumped";
 
@@ -311,7 +325,7 @@ const LUMPED_LOSS: f64 = 0.01;
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DrivenResult {
     pub step: String,
-    /// The ports, by ascending number.
+    /// The ports' modes, by ascending port number: one a port, two for a port on two strips.
     pub ports: Vec<PortMode>,
     /// The sweep, by ascending frequency.
     pub points: Vec<DrivenPoint>,
@@ -322,14 +336,15 @@ pub struct DrivenResult {
 }
 
 /// What a port's dense entry weighs against the factor's cap, which counts entries of 8 bytes.
-/// A port couples every unknown on the slots its mode reaches (all of a slot's, two an edge at
+/// A port couples every unknown on the slots its modes reach (all of a slot's, two an edge at
 /// order 2), and each such entry is held four times before the factor checks its own size: in K
 /// and M (a column index and a real value, 16 bytes each), and in the sweep's complex matrix and
 /// its upper columns (a column index and a complex value, 24 bytes each), 80 bytes in all. The
 /// pattern keeps each pair of those slots for the whole sweep too (an index, one unit).
 const DENSE_WEIGHT: usize = 10;
 
-/// A port: its faces and its mode.
+/// A port: its faces and its mode. A port on two strips is two of them, of one number and the
+/// same faces.
 struct Port {
     number: u32,
     faces: Vec<Face>,
@@ -349,8 +364,9 @@ enum Mode {
     /// TE₁₀ of a rectangle: the axis across the broad side, the axis of the field, and the broad
     /// side's lower edge.
     Te10 { across: usize, along: usize, start: f64 },
-    /// A ring's TEM mode, its field by the place of the port's faces.
-    Tem { field: Vec<[Vec3; 3]>, next_cutoff2: f64 },
+    /// A ring's TEM mode or one of the two of two strips in a shield: its name in a result and its
+    /// field by the place of the port's faces.
+    Tem { name: &'static str, field: Vec<[Vec3; 3]>, next_cutoff2: f64 },
     /// A lumped port: the axis of the gap, which way along it the voltage counts (±1), and R.
     Lumped { along: usize, sign: f64, resistance: f64 },
 }
@@ -408,7 +424,7 @@ impl Port {
     fn result_name(&self) -> &'static str {
         match self.mode {
             Mode::Te10 { .. } => "TE10",
-            Mode::Tem { .. } => "TEM",
+            Mode::Tem { name, .. } => name,
             Mode::Lumped { .. } => LUMPED,
         }
     }
@@ -417,7 +433,7 @@ impl Port {
     fn display_name(&self) -> &'static str {
         match self.mode {
             Mode::Te10 { .. } => "TE₁₀",
-            Mode::Tem { .. } => "TEM",
+            Mode::Tem { name, .. } => name,
             Mode::Lumped { .. } => LUMPED,
         }
     }
@@ -476,8 +492,8 @@ impl Port {
     }
 }
 
-/// A port's shape, mode and medium from its faces.
-fn port(request: Request, name: &str, faces: Vec<Face>, system: &EdgeSystem, elements: &[EdgeTet], degree: u8, limits: &Limits) -> Result<Port> {
+/// A port's shape, mode and medium from its faces: one [`Port`] a mode.
+fn port(request: Request, name: &str, faces: Vec<Face>, system: &EdgeSystem, elements: &[EdgeTet], degree: u8, limits: &Limits) -> Result<Vec<Port>> {
     let Request { number, lumped } = request;
     let tets = &system.tets;
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
@@ -526,7 +542,8 @@ fn port(request: Request, name: &str, faces: Vec<Face>, system: &EdgeSystem, ele
     let others: Vec<usize> = (0..3).filter(|d| *d != axis).collect();
     let [u, v] = others[..] else { return Err(Error::Internal("axes".into())) };
     let (eu, ev) = (extent.get(u).copied().unwrap_or(0.0), extent.get(v).copied().unwrap_or(0.0));
-    // A ring between two conductors is a line's port; anything else has to be a rectangle.
+    // Two strips in a shield and a ring between two conductors are a line's port; anything else
+    // has to be a rectangle.
     let triangles = triangles(&faces, tets, elements)?;
     if let Some((resistance, direction)) = lumped {
         let edges = rectangle(name, &triangles, area, (lo, hi), [u, v], "a lumped port is a flat rectangle")?;
@@ -562,12 +579,19 @@ fn port(request: Request, name: &str, faces: Vec<Face>, system: &EdgeSystem, ele
         }
         let (across, gap) = if along == u { (ev, eu) } else { (eu, ev) };
         let mode = Mode::Lumped { along, sign: part(along).signum(), resistance };
-        return Port { number, faces, width: across, height: gap, mode, nu, eps, behind }.finite(name);
+        return Ok(vec![Port { number, faces, width: across, height: gap, mode, nu, eps, behind }.finite(name)?]);
+    }
+    let line = |mode_name: &'static str, field: Vec<[Vec3; 3]>, next_cutoff2: f64| {
+        let mode = Mode::Tem { name: mode_name, field, next_cutoff2 };
+        Port { number, faces: faces.clone(), width: eu.max(ev), height: eu.min(ev), mode, nu, eps, behind: behind.clone() }.finite(name)
+    };
+    if let Some(strips) = crate::tem::find_coupled(name, &triangles, axis, |e| system.conductor_edge(&e))? {
+        let TemModes { fields: [even, odd], next_cutoff2, .. } = crate::tem::solve_coupled(&triangles, &strips, degree, limits)?;
+        return Ok(vec![line(TEM_EVEN, even, next_cutoff2)?, line(TEM_ODD, odd, next_cutoff2)?]);
     }
     if let Some(ring) = crate::tem::find_ring(name, &triangles, axis, |e| system.conductor_edge(&e))? {
         let TemModes { fields: [field], next_cutoff2, .. } = crate::tem::solve(&triangles, &ring, degree, limits)?;
-        let mode = Mode::Tem { field, next_cutoff2 };
-        return Port { number, faces, width: eu.max(ev), height: eu.min(ev), mode, nu, eps, behind }.finite(name);
+        return Ok(vec![line("TEM", field, next_cutoff2)?]);
     }
     let edges =
         rectangle(name, &triangles, area, (lo, hi), [u, v], "nor a ring between two conductors (rectangular and two-conductor ports only, for now)")?;
@@ -585,7 +609,7 @@ fn port(request: Request, name: &str, faces: Vec<Face>, system: &EdgeSystem, ele
     // TE₁₀: the field along the narrow side, varying across the broad one.
     let (across, along, width, height) = if eu >= ev { (u, v, eu, ev) } else { (v, u, ev, eu) };
     let start = lo.get(across).copied().unwrap_or(0.0);
-    Port { number, faces, width, height, mode: Mode::Te10 { across, along, start }, nu, eps, behind }.finite(name)
+    Ok(vec![Port { number, faces, width, height, mode: Mode::Te10 { across, along, start }, nu, eps, behind }.finite(name)?])
 }
 
 /// The edges of a port's faces, each by its sorted labels: how many faces hold it and its ends.
@@ -1196,7 +1220,7 @@ fn sweep(
                     return Err(Error::Invalid(format!("ports {other} and {number} share a face (boundary condition `{name}`)")));
                 }
             }
-            ports.push(port(request, name, faces.into_values().collect(), &system, &elements, degree, limits)?);
+            ports.extend(port(request, name, faces.into_values().collect(), &system, &elements, degree, limits)?);
         }
     }
     ports.sort_by_key(|p| p.number);
@@ -1358,9 +1382,12 @@ fn sweep(
     for c in &mut projections {
         c.retain(|d, _| slot_of.get(*d).is_some_and(|s| !system.held(*s)));
     }
-    let modal = || ports.iter().zip(&projections).filter(|(p, _)| p.sheet().is_none()).map(|(_, c)| c);
-    let couplings: Vec<Vec<usize>> =
-        modal().map(|c| c.keys().filter_map(|d| slot_of.get(*d).copied()).collect::<BTreeSet<usize>>().into_iter().collect()).collect();
+    // One block a port: its modes lie on the same faces, and so on the same entries.
+    let mut reached: BTreeMap<u32, BTreeSet<usize>> = BTreeMap::new();
+    for (p, c) in ports.iter().zip(&projections).filter(|(p, _)| p.sheet().is_none()) {
+        reached.entry(p.number).or_default().extend(c.keys().filter_map(|d| slot_of.get(*d).copied()));
+    }
+    let couplings: Vec<Vec<usize>> = reached.into_values().map(|slots| slots.into_iter().collect()).collect();
     for (p, c) in ports.iter().zip(&projections) {
         if c.is_empty() {
             return Err(Error::Invalid(format!("port {}: its mode reaches no free unknown (are its faces on a perfect conductor?)", p.number)));
@@ -1378,7 +1405,7 @@ fn sweep(
         )));
     }
     // The ports' dense blocks against the factor's cap ([`DENSE_WEIGHT`]), before the pattern or
-    // any matrix holds them: every pair of unknowns on the slots a mode reaches, and of the slots.
+    // any matrix holds them: every pair of unknowns on the slots a port's modes reach, and of the slots.
     let (mut slot_pairs, mut dof_pairs) = (0usize, 0usize);
     for c in &couplings {
         let dofs = c.iter().map(|s| layout.range(*s).len()).fold(0, usize::saturating_add);
@@ -1453,7 +1480,7 @@ fn sweep(
     let mut fields: Vec<DrivenField> = Vec::new();
     let mut out = Vec::with_capacity(frequencies.len());
     let mut factor_entries = 0;
-    let (mut evanescent, mut multimode): (BTreeSet<u32>, BTreeMap<u32, &str>) = (BTreeSet::new(), BTreeMap::new());
+    let (mut evanescent, mut multimode): (BTreeSet<u32>, BTreeSet<u32>) = (BTreeSet::new(), BTreeSet::new());
     let mut long: BTreeSet<u32> = BTreeSet::new();
     for f in frequencies {
         fieldcraft_model::progress::check()?;
@@ -1486,7 +1513,7 @@ fn sweep(
                 )));
             }
             if k2 > p.next_cutoff2() {
-                multimode.insert(p.number, p.display_name());
+                multimode.insert(p.number);
             }
         }
         let waves: Vec<PortWave> = ports.iter().map(|p| p.wave(k0)).collect();
@@ -1560,7 +1587,12 @@ fn sweep(
                 let (Some(zp), Some(zq)) = (impedance.get(pi), impedance.get(qi)) else { continue };
                 let sqp = b * zp.sqrt() / zq.sqrt();
                 if !(sqp.re.is_finite() && sqp.im.is_finite()) {
-                    return Err(Error::Singular(format!("S{}{} at {f} Hz is not finite: the model resonates without loss there", qi + 1, pi + 1)));
+                    let of = |row: usize| ports.get(row).map_or_else(String::new, |p| format!("port {} ({})", p.number, p.display_name()));
+                    return Err(Error::Singular(format!(
+                        "S at {f} Hz from {} to {} is not finite: the model resonates without loss there",
+                        of(pi),
+                        of(qi)
+                    )));
                 }
                 if let Some(cell) = s.get_mut(qi).and_then(|row| row.get_mut(pi)) {
                     *cell = [sqp.re, sqp.im];
@@ -1632,7 +1664,8 @@ fn sweep(
     for number in evanescent {
         warnings.push(format!("port {number}'s mode is below cutoff at some frequencies of the sweep; S there is no power ratio"));
     }
-    for (number, mode) in multimode {
+    for number in multimode {
+        let mode = ports.iter().filter(|p| p.number == number).map(Port::display_name).collect::<Vec<_>>().join(" and ");
         warnings.push(format!(
             "port {number} carries more than {mode} above its next mode's cutoff, at some frequencies of the sweep; the port absorbs {mode} alone, so S there is wrong"
         ));

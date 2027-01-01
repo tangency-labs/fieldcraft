@@ -674,6 +674,13 @@ fn run_driven(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let model = &s.model;
     let r = with_threads(threads(s, p)?, || fieldcraft_solver::solve_driven_with(model, step.as_deref(), &limits, far.as_ref()))?;
+    // The results file and the readers of a result name a port by its number alone.
+    if let Some((first, _)) = r.ports.iter().zip(r.ports.iter().skip(1)).find(|(a, b)| a.port == b.port) {
+        return Err(EngineError::Params(format!(
+            "not supported yet: port {} is on two strips and carries two TEM modes, and a result holds one mode a port, for now",
+            first.port
+        )));
+    }
     // The stored result keeps its directions in radians (SI); the reply gives them as they came.
     let points = if degrees.is_empty() {
         json!(r.points)
@@ -6075,6 +6082,73 @@ pub(crate) mod tests {
         assert_eq!(modes["ports"], reply["ports"]);
         assert_eq!((&modes["points"][0]["beta"], &modes["points"][0]["guide_wavelength"]), (&json!([null, null]), &json!([null, null])));
         assert_eq!(s.execute("results.sparameters", &json!({"step": "Sweep"})).unwrap()["modes"], json!(["lumped", "lumped"]));
+    }
+
+    /// Ports on two strips in a shield: two modes each, which no stored result holds yet, so the
+    /// command refuses them and the step is left without a result.
+    #[test]
+    fn a_port_of_two_modes_is_refused_until_a_result_holds_them() {
+        let mut s = Session::default();
+        // In the session's millimetres: a shield 5 mm by 2 mm, strips midway up from x = 1 to 2 and 3 to 4.
+        let corners = json!([[0, 0, 0], [5, 0, 0], [5, 2, 0], [0, 2, 0], [0, 0, 4], [5, 0, 4], [5, 2, 4], [0, 2, 4]]);
+        let faces = json!({"1": "z0", "2": "z1", "3": "y0", "4": "x1", "5": "y1", "6": "x0"});
+        let side = |face: &str| json!({"body": "Box", "face": face});
+        let run = |s: &mut Session, steps: Vec<(&str, Value)>| {
+            for (cmd, params) in steps {
+                s.execute(cmd, &params).unwrap_or_else(|e| panic!("{cmd}: {e}"));
+            }
+        };
+        run(
+            &mut s,
+            vec![
+                ("mesh.block", json!({"body": "Box", "kind": "tet4", "corners": corners, "divisions": [5, 2, 2], "faces": faces})),
+                ("model.set.create", json!({"name": "all", "geometry": [{"body": "Box"}]})),
+                ("model.set.create", json!({"name": "shield", "geometry": [side("x0"), side("x1"), side("y0"), side("y1")]})),
+                ("model.set.create", json!({"name": "in", "geometry": [side("z0")]})),
+                ("model.set.create", json!({"name": "out", "geometry": [side("z1")]})),
+                ("model.material.create", json!({"name": "Air", "electromagnetic": {}})),
+                ("model.section.create", json!({"name": "air", "set": "all", "material": "Air", "kind": {"type": "solid"}})),
+            ],
+        );
+        let strips: Vec<fieldcraft_model::ElementFace> = [(1e-3, 2e-3), (3e-3, 4e-3)]
+            .into_iter()
+            .flat_map(|(from, to)| {
+                let on = |n: &u32| {
+                    let p = s.model.nodes()[n].xyz;
+                    (p[1] - 1e-3).abs() < 1e-9 && p[0] > from - 1e-9 && p[0] < to + 1e-9
+                };
+                let faces = s.model.elements().iter().flat_map(|(label, e)| e.kind.faces().iter().enumerate().map(move |(i, f)| (*label, e, i, f)));
+                faces
+                    .filter(|(_, e, _, f)| f.iter().all(|k| on(&e.nodes[*k])))
+                    .map(|(element, _, i, _)| fieldcraft_model::ElementFace { element, face: i as u8 + 1 })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert!(!strips.is_empty());
+        s.model.add_set("strips", fieldcraft_model::Set { faces: strips, ..Default::default() }).unwrap();
+        let bc = |name: &str, kind: &str, port: Option<u32>| {
+            let mut v = json!({"name": name, "type": kind, "target": {"set": name}});
+            if let Some(port) = port {
+                v["port"] = json!(port);
+            }
+            ("model.boundary_condition.create", v)
+        };
+        run(
+            &mut s,
+            vec![
+                bc("shield", "perfect_conductor", None),
+                bc("strips", "perfect_conductor", None),
+                bc("in", "waveguide_port", Some(1)),
+                bc("out", "waveguide_port", Some(2)),
+                (
+                    "model.step.create",
+                    json!({"name": "Sweep", "procedure": {"type": "driven", "start_hz": 5e9, "stop_hz": 5e9}, "boundary_conditions": ["shield", "strips", "in", "out"]}),
+                ),
+            ],
+        );
+        let e = s.execute("solve.driven", &json!({})).unwrap_err().to_string();
+        assert!(e.contains("not supported yet: port 1") && e.contains("two TEM modes"), "{e}");
+        assert!(s.latest_result("Sweep").is_none());
     }
 
     /// Open boundaries and sources through the commands: an absorbing boundary, a matched layer,
