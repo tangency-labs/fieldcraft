@@ -83,6 +83,10 @@ const CURVATURE_SAMPLES: usize = 32;
 /// takes its divisions from the mean of its lengths.
 const MAX_STRETCH: f64 = 2.0;
 
+/// Fraction of the target element size within which an interior block face is captured onto a
+/// user-specified plane in [`ProjectOptions::planes`].
+pub(crate) const PLANE_CAPTURE_FRACTION: f64 = 0.1;
+
 /// How to project.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectOptions {
@@ -502,8 +506,11 @@ fn project_ordered_with_field(
                 continue;
             }
             let on = opts.planes.iter().position(|(p, n)| {
-                key.iter()
-                    .all(|&v| t.vertices.get(v as usize).is_some_and(|x| crate::vec3::dot(crate::vec3::sub(*x, *p), *n).abs() <= 0.1 * opts.size))
+                key.iter().all(|&v| {
+                    t.vertices
+                        .get(v as usize)
+                        .is_some_and(|x| crate::vec3::dot(crate::vec3::sub(*x, *p), *n).abs() <= PLANE_CAPTURE_FRACTION * opts.size)
+                })
             });
             if let Some(k) = on {
                 let tg = target_of(vec![face_count as u32 + k as u32]);

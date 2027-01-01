@@ -50,6 +50,7 @@ mod brep;
 mod cells;
 mod decompose_3d;
 mod decompose_common;
+mod decompose_fillets;
 mod extrude_to;
 pub(crate) mod geom;
 mod interval;
@@ -142,7 +143,7 @@ pub enum HexMethod {
     Sweep,
     Revolve,
     Mapped,
-    /// Automatic 3D multi-block decomposition for recognised crossing and boolean bodies.
+    /// Automatic 3D multi-block decomposition for recognised crossing, boolean, and filleted bodies.
     Decompose,
 }
 
@@ -310,8 +311,8 @@ pub struct MethodPlan {
     pub found: std::result::Result<Found, Message>,
 }
 
-/// What each structured method (extrude, sweep, revolve, mapped, in the order Automatic tries
-/// them) would use on the body, held to `opts.hints`, without meshing: the recognition each
+/// What each structured method (extrude, sweep, revolve, mapped, decompose, in the order Automatic
+/// tries them) would use on the body, held to `opts.hints`, without meshing: the recognition each
 /// method runs before it places nodes.
 pub fn hex_plan(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dyn SizeField, opts: &HexOptions) -> Result<Vec<MethodPlan>> {
     if surface.shells().len() != 1 {
@@ -323,8 +324,10 @@ pub fn hex_plan(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
     let brep = Brep::new(surface, faces)?;
     let tree = TriangleTree::new(surface)?;
     let ctx = Ctx::new(&brep, &tree, field, opts)?;
-    let mut out = Vec::with_capacity(4);
-    for method in [HexMethod::Extrude, HexMethod::Sweep, HexMethod::Revolve, HexMethod::Mapped] {
+    let decompose_hints_held =
+        opts.hints.source.is_some() || opts.hints.target.is_some() || opts.hints.direction.is_some() || opts.hints.axis.is_some();
+    let mut out = Vec::with_capacity(5);
+    for method in [HexMethod::Extrude, HexMethod::Sweep, HexMethod::Revolve, HexMethod::Mapped, HexMethod::Decompose] {
         fieldcraft_model::progress::check()?;
         let found = match method {
             HexMethod::Extrude | HexMethod::Revolve => candidate_setups(std::slice::from_ref(&ctx), method)
@@ -342,6 +345,13 @@ pub fn hex_plan(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
                     Err(e) => Err(plain(&e)),
                 }
             }
+            HexMethod::Decompose if decompose_hints_held => Err(message!["it takes no held face, direction or axis"]),
+            HexMethod::Decompose => match decompose_fillets::recognizes(&ctx) {
+                Ok(true) => Ok(Found::default()),
+                Ok(false) => Err(message!["no automatic 3D decomposition fits this body"]),
+                Err(e @ Error::Model(fieldcraft_model::Error::Cancelled)) => return Err(e),
+                Err(e) => Err(plain(&e)),
+            },
             _ if sphere::recognizes(&ctx) => Ok(Found { sphere: true, ..Found::default() }),
             _ => mapped::recognize(&brep)
                 .map(|cube| Found { sides: cube.faces.iter().flatten().map(|&f| brep.face_tag(f)).collect(), ..Found::default() })
@@ -747,18 +757,30 @@ pub fn hex_mesh(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
                     Err(e) => last = Some(e),
                 }
             }
-            HexMethod::Decompose => match decompose_3d::mesh(&ctx).and_then(|raw| finish(&Cells::one(&ctx), raw, method)) {
-                Ok(mesh) if mesh.report.min_scaled_jacobian >= crate::project::DEFAULT_MIN_QUALITY => return Ok(mesh),
-                Ok(mesh) => {
-                    last = Some(Error::Unsupported(format!(
-                        "final mesh minimum scaled Jacobian {:.3} is below {:.1}",
-                        mesh.report.min_scaled_jacobian,
-                        crate::project::DEFAULT_MIN_QUALITY
-                    )));
+            HexMethod::Decompose => {
+                let raw = match decompose_3d::mesh(&ctx) {
+                    Ok(raw) => Ok(raw),
+                    Err(e) if stops_dispatch(&e) => return Err(e),
+                    Err(e3d) => match decompose_fillets::mesh(&ctx) {
+                        Ok(Some(raw)) => Ok(raw),
+                        Ok(None) => Err(e3d),
+                        Err(e) if stops_dispatch(&e) => return Err(e),
+                        Err(e) => Err(e),
+                    },
+                };
+                match raw.and_then(|raw| finish(&Cells::one(&ctx), raw, method)) {
+                    Ok(mesh) if mesh.report.min_scaled_jacobian >= crate::project::DEFAULT_MIN_QUALITY => return Ok(mesh),
+                    Ok(mesh) => {
+                        last = Some(Error::Unsupported(format!(
+                            "final mesh minimum scaled Jacobian {:.3} is below {:.1}",
+                            mesh.report.min_scaled_jacobian,
+                            crate::project::DEFAULT_MIN_QUALITY
+                        )));
+                    }
+                    Err(e) if stops_dispatch(&e) => return Err(e),
+                    Err(e) => last = Some(e),
                 }
-                Err(e) if stops_dispatch(&e) => return Err(e),
-                Err(e) => last = Some(e),
-            },
+            }
             _ => match (if sphere::recognizes(&ctx) { sphere::mesh(&ctx) } else { mapped::mesh(&ctx) })
                 .and_then(|raw| finish(&Cells::one(&ctx), raw, method))
             {
@@ -771,6 +793,28 @@ pub fn hex_mesh(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
             reasons.push((method, plain(&e)));
         }
     }
+    let mut fillets_reason = None;
+    let decompose_hints_held = faces_held || opts.hints.direction.is_some() || opts.hints.axis.is_some();
+    if opts.method == HexMethod::Auto && !decompose_hints_held {
+        fieldcraft_model::progress::check()?;
+        match decompose_fillets::mesh(&ctx) {
+            Ok(None) => {}
+            Ok(Some(raw)) => match finish(&Cells::one(&ctx), raw, HexMethod::Auto) {
+                Ok(mesh) if mesh.report.min_scaled_jacobian >= crate::project::DEFAULT_MIN_QUALITY => return Ok(mesh),
+                Ok(mesh) => {
+                    fillets_reason = Some(message![format!(
+                        "decompose: final mesh minimum scaled Jacobian {:.3} is below {:.1}",
+                        mesh.report.min_scaled_jacobian,
+                        crate::project::DEFAULT_MIN_QUALITY
+                    )]);
+                }
+                Err(e) if stops_dispatch(&e) => return Err(e),
+                Err(e) => fillets_reason = Some(message!["decompose: "].then(plain(&e))),
+            },
+            Err(e) if stops_dispatch(&e) => return Err(e),
+            Err(e) => fillets_reason = Some(message!["decompose: "].then(plain(&e))),
+        }
+    }
     // A method chosen alone says its own reason; several, each one's.
     let why = match reasons.as_slice() {
         [(method, why)] if methods.len() == 1 => {
@@ -779,7 +823,7 @@ pub fn hex_mesh(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
             message![format!("{title}: ")].then(why.clone())
         }
         _ => {
-            let each = reasons.into_iter().map(|(method, why)| message![format!("{}: ", method.name())].then(why));
+            let each = reasons.into_iter().map(|(method, why)| message![format!("{}: ", method.name())].then(why)).chain(fillets_reason);
             message!["no structured hex method fits this body ("].then(Message::join(each, "; ")).then(message![")"])
         }
     };
