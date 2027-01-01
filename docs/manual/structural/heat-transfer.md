@@ -249,6 +249,16 @@ A coupled step runs steps 2–6 (steady) inside `solve.static` and then the
 | `heat_flows` | `loads` (per heat load: `name`, `type`, `heat` into the body, negative out), `reactions`, `imbalance` |
 | `warnings` | |
 
+**Checking a slab by hand.** `model.check.slab {"step", "root", "end"}` gives the closed-form answer
+of steady conduction through a straight slab before you solve: T(x) = T₀ + (T₁ − T₀) x/L between its
+two held faces, the flux q = k (T₀ − T₁)/L from the root to the end, and the heat rate each end
+supplies (positive where it heats the slab): the root q A, the end −q A. After the solve it puts the computed flux and the
+summed reaction of each end beside them. The balance alone cannot tell the direction: swapping the
+two temperatures keeps the middle temperature and the balance and reverses the heat. The check
+needs a steady step of one solid slab with a constant rectangular section, one constant isotropic
+conductivity, one temperature on each whole end face, and nothing else bringing heat in or out;
+otherwise `applies` is false and `reasons` says why.
+
 **Temperatures outside their bounds.** Without a heat source or flux, a body's temperature stays
 between the smallest and the largest of its initial, prescribed, sink and ambient temperatures (the
 maximum principle of the heat equation; Protter & Weinberger 1967). Heat that only enters leaves

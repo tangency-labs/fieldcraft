@@ -65,6 +65,9 @@ mod path;
 pub(crate) mod plan;
 mod project;
 mod psd;
+mod reference_bar;
+mod reference_cantilever;
+mod reference_slab;
 pub(crate) mod relax;
 mod render;
 pub mod replace;
@@ -209,6 +212,9 @@ pub static ALL: &[CommandSpec] = &[
     model::UNITS,
     model::CHECK,
     mass::MASS,
+    reference_bar::BAR,
+    reference_slab::SLAB,
+    reference_cantilever::CANTILEVER,
     model::SET_RESOLVE,
     define::SET_CREATE,
     define::SET_EDIT,

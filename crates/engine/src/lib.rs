@@ -39,6 +39,7 @@ pub use fieldcraft_io::{Item as ViewItem, ItemKind};
 pub mod history;
 pub mod linearise;
 pub mod path;
+mod prism;
 pub mod progress;
 pub mod provenance;
 pub mod requirement;
