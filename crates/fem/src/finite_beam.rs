@@ -32,15 +32,39 @@
 //!   symmetric tangent have the meaning they have in [`crate::finite_shell`], the −½ [m]× of a node
 //!   under an external moment included. The tangent at a stressed state is material plus initial-stress
 //!   stiffness: the second derivatives times the section forces.
+//! - **Released ends** ([`FiniteBeam::with_releases`], two nodes). The element's own end is a section beside the node's:
+//!   its rotation is Q exp([w]×) and it stands at the node moved by Q exp([w]×) b, where w and b have a component along
+//!   each of the section's axes whose moment or force is released, and none along the others. One released moment is a
+//!   hinge about that axis; both bendings are a joint that turns any way and passes the torque on, its axis halfway
+//!   between the two sides. These own motions are unknowns of the element alone, found from Π being stationary in them
+//!   (so the forces conjugate to them are zero at any rotation) by Newton's method, and condensed out of the tangent,
+//!   K − K_np K_pp⁻¹ K_pn: the nonlinear form of what [`crate::beam`] does at rest (W. McGuire, R. H. Gallagher, R. D.
+//!   Ziemian, *Matrix Structural Analysis*, 2nd ed., Wiley 2000, ch. 13).
+//! - **Loads between released ends.** A load along the element bends it between its nodes, and with an end released that
+//!   turns the end. So the potential Π = strain energy − W has the load's work on the own ends: for a force q per length,
+//!   on the axis of the cubic (Hermite) interpolation, W = q·(L/2 (x₁ + x₂) + L²/12 (t₁ − t₂)), t the ends' unit
+//!   tangents, whose derivatives at rest are the linear element's consistent loads qL/2 and ± qL²/12 (J. S. Przemieniecki,
+//!   *Theory of Matrix Structural Analysis*, McGraw-Hill 1968, ch. 5). The halves qL/2 at the nodes are theirs, as any
+//!   dead load ([`FiniteBeam::half_load`]); the rest is in the element's forces.
+//! - **Bending between released ends.** An element with a released end is often a whole member, so the slope of its axis
+//!   between its nodes counts in its length: to the axial strain comes the mean of ½ v′² − ½ γ² over the interdependent
+//!   (cubic) interpolation, v′ the slope from the chord and γ the shear angle, less what Γ has of it at the middle (M. A.
+//!   Crisfield, *Non-linear Finite Element Analysis of Solids and Structures*, vol. 1, Wiley 1991, ch. 7: the averaged
+//!   membrane strain of a shallow beam). With a the sections' mean turn from the chord, which is −Γ_y or −Γ_z to first
+//!   order, and Φ = 12 E I/(G A_s L²), that is ½ (6/5 + 2Φ)/(1 + Φ)² a² and L²/24 K² in each plane. The axial force N then
+//!   stiffens and softens the ends' turning as the beam's geometric stiffness does (Przemieniecki, ch. 15): a tie is
+//!   stable at any tension, where Γ at the middle alone would have both its ends turn aside above 12 E I/L², and a strut
+//!   pinned at both ends buckles at 12 E I/L², 22 % above Euler's π² E I/L²; two elements come within 1 %.
 //! - **Limit.** The logarithm is singular at half a turn between a node and Q_r. An element whose
 //!   nodes have turned a third of a turn against each other is refused ([`Error::Degenerate`],
-//!   which cuts the increment back): it stands for far more than its interpolation can.
+//!   which cuts the increment back): it stands for far more than its interpolation can. So is a released end that has
+//!   swung that far from its node.
 
-use fieldcraft_model::ElementKind;
+use fieldcraft_model::{BeamReleases, ElementKind};
 
 use crate::beam::{Beam, BeamForces, BeamSection, section_stiffness};
 use crate::beam3::{Beam3, Station};
-use crate::dense::Matrix;
+use crate::dense::{Cholesky, Matrix};
 use crate::dual::{Dual, Hyper, Real};
 use crate::finite_shell::FiniteResponse;
 use crate::frame::{Axes, Vec3, to_local};
@@ -51,6 +75,14 @@ use crate::{Error, Result};
 const PER_NODE: usize = 6;
 /// The most nodes.
 const NODES: usize = 3;
+/// Newton's iterations for the released motions: from a guess along the chord a few are enough.
+const SETTLING: usize = 30;
+/// The longest step of those (radians, or shares of the length).
+const STRIDE: f64 = 0.5;
+/// A step this short was the last one: the error after it is of its square's order, round-off.
+const SETTLED: f64 = 1e-9; // unit-factors: a tolerance in radians, or a share of the length
+/// The square of the most a released end swings from its node: a third of a turn, as far as [`trigonometric`] sums.
+const SWING: f64 = 4.0 * std::f64::consts::PI * std::f64::consts::PI / 9.0;
 
 type Vector<T> = [T; 3];
 type Tensor<T> = [[T; 3]; 3];
@@ -77,6 +109,23 @@ pub struct FiniteBeam {
     stiffness: [f64; 6],
     /// The section's reference axes at the two ends.
     ends: [Axes; 2],
+    /// The released section forces, each by its end and its place in N, V_y, V_z, T, M_y, M_z.
+    released: Vec<(usize, usize)>,
+    /// What the bending between the nodes of an element with a released end adds to its axial strain, per Γ_y², Γ_z², K_y²
+    /// and K_z².
+    bowing: Option<[f64; 4]>,
+    /// The section's area and the element's length.
+    area: f64,
+    length: f64,
+}
+
+/// Where the element's own sections at its nodes are.
+struct Motion<T> {
+    /// From the first node.
+    x: Vec<Vector<T>>,
+    turned: Vec<Tensor<T>>,
+    /// How far each end has moved from its node in its released directions.
+    slid: [Vector<T>; 2],
 }
 
 fn dot<T: Real>(a: &Vector<T>, b: &Vector<T>) -> T {
@@ -90,6 +139,16 @@ fn cross<T: Real>(a: &Vector<T>, b: &Vector<T>) -> Vector<T> {
 /// aᵀ b.
 fn transposed_product<T: Real>(a: &Tensor<T>, b: &Tensor<T>) -> Tensor<T> {
     std::array::from_fn(|i| std::array::from_fn(|j| a[0][i] * b[0][j] + a[1][i] * b[1][j] + a[2][i] * b[2][j]))
+}
+
+/// a b.
+fn product<T: Real>(a: &Tensor<T>, b: &Tensor<T>) -> Tensor<T> {
+    std::array::from_fn(|i| std::array::from_fn(|j| a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j]))
+}
+
+/// a v.
+fn applied<T: Real>(a: &Tensor<T>, v: &Vector<T>) -> Vector<T> {
+    std::array::from_fn(|i| a[i][0] * v[0] + a[i][1] * v[1] + a[i][2] * v[2])
 }
 
 /// aᵀ v.
@@ -233,7 +292,42 @@ impl FiniteBeam {
         if stiffness.iter().any(|v| !v.is_finite() || *v <= 0.0) {
             return Err(Error::Invalid("a geometrically exact beam needs positive section stiffnesses".into()));
         }
-        Ok(FiniteBeam { nodes, xyz: at, points, tying, stiffness, ends })
+        let length = points.iter().map(|p| p.length).sum();
+        Ok(FiniteBeam { nodes, xyz: at, points, tying, stiffness, ends, released: Vec::new(), bowing: None, area: section.properties.area, length })
+    }
+
+    /// The same element with released ends; refused for three nodes, and when it could then move without straining.
+    pub fn with_releases(self, releases: BeamReleases) -> Result<FiniteBeam> {
+        if releases.is_none() {
+            return Ok(self);
+        }
+        if self.nodes != 2 {
+            return Err(Error::NotSupported("released ends of three-node beams".into()));
+        }
+        releases.check().map_err(|e| Error::Invalid(e.to_string()))?;
+        let mut released = Vec::new();
+        for (end, forces) in releases.0.iter().enumerate() {
+            released.extend(forces.iter().enumerate().filter(|(_, r)| **r).map(|(which, _)| (end, which)));
+        }
+        // ½ (6/5 + 2Φ)/(1 + Φ)² in s = 1/(1 + Φ), the share of the turn from the chord that is bending.
+        let l2 = self.length * self.length;
+        let [_, shear_y, shear_z, _, bending_y, bending_z] = self.stiffness;
+        let turned = |shear: f64, bending: f64| {
+            let s = shear * l2 / (12.0 * bending);
+            s - 0.4 * s * s
+        };
+        let bowing = [turned(shear_y, bending_z), turned(shear_z, bending_y), l2 / 24.0, l2 / 24.0];
+        Ok(FiniteBeam { released, bowing: Some(bowing), ..self })
+    }
+
+    /// Whether an end is released. Its loads between the nodes then go to [`FiniteBeam::response_under`].
+    pub fn is_released(&self) -> bool {
+        !self.released.is_empty()
+    }
+
+    /// The dead load at each node under the force per volume `body`.
+    pub fn half_load(&self, body: Vec3) -> Vec3 {
+        body.map(|b| 0.5 * b * self.area * self.length)
     }
 
     fn check(&self, u: &[Vec3], q: &[Mat3]) -> Result<()> {
@@ -246,15 +340,44 @@ impl FiniteBeam {
         Ok(())
     }
 
-    /// The strains Γ₁–Γ₃ and curvatures K₁–K₃ at every point. `var(v, k)` is degree of freedom `k` of
-    /// the element at value `v`.
-    fn strains<T: Real>(&self, u: &[Vec3], q: &[Mat3], var: impl Fn(f64, usize) -> T) -> Result<Vec<[T; 6]>> {
+    /// Where the element's sections are, for its nodes' motion and that of its released ends `own`. `var(v, k)` is
+    /// degree of freedom `k` of the element at value `v`, the released ones after the nodes'.
+    fn motion<T: Real>(&self, u: &[Vec3], q: &[Mat3], own: &[f64], var: impl Fn(f64, usize) -> T) -> Result<Motion<T>> {
         // From the first node, as the coordinates are, so an element moved far loses no digits: the slopes of the
         // interpolation functions sum to zero.
         let u0 = u.first().copied().unwrap_or_default();
-        let x: Vec<Vector<T>> =
+        let mut x: Vec<Vector<T>> =
             u.iter().zip(&self.xyz).enumerate().map(|(i, (u, x))| std::array::from_fn(|c| var(x[c] + (u[c] - u0[c]), PER_NODE * i + c))).collect();
-        let turned: Vec<Tensor<T>> = q.iter().enumerate().map(|(i, q)| spun(q, &std::array::from_fn(|c| var(0.0, PER_NODE * i + 3 + c)))).collect();
+        let mut turned: Vec<Tensor<T>> =
+            q.iter().enumerate().map(|(i, q)| spun(q, &std::array::from_fn(|c| var(0.0, PER_NODE * i + 3 + c)))).collect();
+        let mut slid = [[T::cst(0.0); 3]; 2];
+        for (end, (((x, turned), slid), axes)) in x.iter_mut().zip(&mut turned).zip(&mut slid).zip(&self.ends).enumerate() {
+            if !self.released.iter().any(|(e, _)| *e == end) {
+                continue;
+            }
+            // Its slide and its swing, along the section's reference axes.
+            let mut own_motion = [[T::cst(0.0); 3]; 2];
+            for (j, ((_, which), v)) in self.released.iter().zip(own).enumerate().filter(|(_, ((e, _), _))| *e == end) {
+                let v = var(*v, PER_NODE * self.nodes + j);
+                if let (Some(motion), Some(axis)) = (own_motion.get_mut(which / 3), axes.get(which % 3)) {
+                    *motion = std::array::from_fn(|c| motion[c] + v * axis[c]);
+                }
+            }
+            let [slide, swing] = own_motion;
+            let angle2 = dot(&swing, &swing).val();
+            if angle2.is_nan() || angle2 >= SWING {
+                return Err(Error::Degenerate("a released beam end has swung from its node by a third of a turn or more".into()));
+            }
+            *turned = product(turned, &exponential(&swing));
+            *slid = applied(turned, &slide);
+            *x = std::array::from_fn(|c| x[c] + slid[c]);
+        }
+        Ok(Motion { x, turned, slid })
+    }
+
+    /// The strains Γ₁–Γ₃ and curvatures K₁–K₃ at every point.
+    fn strains<T: Real>(&self, motion: &Motion<T>) -> Result<Vec<[T; 6]>> {
+        let Motion { x, turned, .. } = motion;
         // The reference rotation, and the rotation vector of every other node from it.
         let reference = if self.nodes == NODES { 2 } else { 0 };
         let Some(base) = turned.get(reference) else { return Err(Error::Invalid("a beam without its reference node".into())) };
@@ -287,20 +410,36 @@ impl FiniteBeam {
             .map(|p| {
                 let g: Vector<T> = std::array::from_fn(|k| tied[0][k] * p.tied[0] + tied[1][k] * p.tied[1]);
                 let k = curvature(&p.station);
-                [g[0], g[1], g[2], k[0], k[1], k[2]]
+                let axial = self.bowing.map_or(g[0], |c| [g[1], g[2], k[1], k[2]].into_iter().zip(c).fold(g[0], |sum, (v, c)| sum + v * v * c));
+                [axial, g[1], g[2], k[0], k[1], k[2]]
             })
             .collect())
     }
 
-    /// The internal forces and spatial moments at nodal displacements `u` and rotations `q`, and
-    /// the symmetric tangent (6 per node, node by node, in global axes) when `tangent`.
-    pub fn response(&self, u: &[Vec3], q: &[Mat3], tangent: bool) -> Result<FiniteResponse> {
-        self.check(u, q)?;
-        let size = PER_NODE * self.nodes;
+    /// The work, but for the nodes' own halves ([`FiniteBeam::half_load`]), of the force per length `load` along an element
+    /// with released ends.
+    fn work<T: Real>(&self, motion: &Motion<T>, load: &Vec3) -> T {
+        let mut sum = T::cst(0.0);
+        for (((slid, turned), axes), sign) in motion.slid.iter().zip(&motion.turned).zip(&self.ends).zip([1.0, -1.0]) {
+            let tangent = applied(turned, &axes[0].map(T::cst));
+            let (half, end) = (0.5 * self.length, sign * self.length * self.length / 12.0);
+            for ((slid, tangent), q) in slid.iter().zip(tangent).zip(load) {
+                sum = sum + *slid * (half * q) + tangent * (end * q);
+            }
+        }
+        sum
+    }
+
+    /// The derivatives of the strain energy less that work along the nodes' degrees of freedom, then the released ends';
+    /// the second ones when `tangent`.
+    fn potential(&self, u: &[Vec3], q: &[Mat3], own: &[f64], load: &Vec3, tangent: bool) -> Result<(Vec<f64>, Option<Matrix>)> {
+        let size = PER_NODE * self.nodes + self.released.len();
+        let loaded = !self.released.is_empty() && load.iter().any(|v| *v != 0.0);
         let mut force = vec![0.0; size];
         let mut k = tangent.then(|| Matrix::zeros(size));
         if let Some(k) = &mut k {
-            for (p, strains) in self.points.iter().zip(self.strains(u, q, Hyper::var)?) {
+            let motion = self.motion(u, q, own, Hyper::var)?;
+            for (p, strains) in self.points.iter().zip(self.strains(&motion)?) {
                 for (e, c) in strains.iter().zip(self.stiffness) {
                     let (w, stress) = (p.length * c, p.length * c * e.v);
                     for i in 0..size {
@@ -317,13 +456,34 @@ impl FiniteBeam {
                     }
                 }
             }
+            if loaded {
+                let w = self.work(&motion, load);
+                for i in 0..size {
+                    if let Some(f) = force.get_mut(i) {
+                        *f -= w.g[i];
+                    }
+                    for j in i..size {
+                        let v = -w.hessian(i, j);
+                        k.add(i, j, v);
+                        if i != j {
+                            k.add(j, i, v);
+                        }
+                    }
+                }
+            }
         } else {
-            for (p, strains) in self.points.iter().zip(self.strains(u, q, Dual::var)?) {
+            let motion = self.motion(u, q, own, Dual::var)?;
+            for (p, strains) in self.points.iter().zip(self.strains(&motion)?) {
                 for (e, c) in strains.iter().zip(self.stiffness) {
                     let stress = p.length * c * e.v;
                     for (f, g) in force.iter_mut().zip(e.g) {
                         *f += stress * g;
                     }
+                }
+            }
+            if loaded {
+                for (f, g) in force.iter_mut().zip(self.work(&motion, load).g) {
+                    *f -= g;
                 }
             }
         }
@@ -333,7 +493,145 @@ impl FiniteBeam {
         if k.iter().flat_map(|k| &k.data).any(|v| !v.is_finite()) {
             return Err(Error::Degenerate("a beam element's stiffness is not finite".into()));
         }
-        Ok(FiniteResponse { force, tangent: k })
+        Ok((force, k))
+    }
+
+    /// The force per length of the force per volume `body`.
+    fn per_length(&self, body: Vec3) -> Vec3 {
+        body.map(|b| b * self.area)
+    }
+
+    /// Where Newton's method starts for the released motions: each released end swung onto the chord, as far as its free
+    /// axes let it. Nothing of it stays in the result but which of several equilibria it is, the one nearest straight.
+    fn guess(&self, u: &[Vec3], q: &[Mat3]) -> Vec<f64> {
+        let at = |i: usize, c: usize| {
+            let of = |v: &[Vec3]| v.get(i).map_or(0.0, |v| v[c]);
+            of(u) + of(&self.xyz)
+        };
+        let chord: Vec3 = std::array::from_fn(|c| at(1, c) - at(0, c));
+        let swings = [0, 1].map(|end| {
+            let free = |which: usize| self.released.contains(&(end, which));
+            let (Some(q), Some(axes)) = (q.get(end), self.ends.get(end)) else { return [0.0; 2] };
+            let [x, y, z] = along(axes, &transposed_apply(q, &chord));
+            match (free(4), free(5)) {
+                (true, true) => {
+                    let across = libm::hypot(y, z);
+                    if across > 0.0 {
+                        let angle = libm::atan2(across, x);
+                        [-z / across * angle, y / across * angle]
+                    } else {
+                        [0.0; 2]
+                    }
+                }
+                (true, false) => [libm::atan2(-z, x), 0.0],
+                (false, true) => [0.0, libm::atan2(y, x)],
+                (false, false) => [0.0; 2],
+            }
+        });
+        self.released.iter().map(|&(end, which)| which.checked_sub(4).and_then(|k| swings.get(end)?.get(k).copied()).unwrap_or(0.0)).collect()
+    }
+
+    /// K_pp of the released motions, its unknowns scaled to a unit diagonal: translations and rotations differ in units.
+    fn own_stiffness(&self, k: &Matrix) -> Result<(Cholesky, Vec<f64>)> {
+        let first = PER_NODE * self.nodes;
+        let n = self.released.len();
+        let scale: Vec<f64> = (0..n).map(|i| 1.0 / k.get(first + i, first + i).sqrt()).collect();
+        let unstable = || Error::Degenerate("a beam with a released end buckles between its two nodes; use shorter elements".into());
+        if scale.iter().any(|s| !s.is_finite()) {
+            return Err(unstable());
+        }
+        let mut own = Matrix::zeros(n);
+        for (i, a) in scale.iter().enumerate() {
+            for (j, b) in scale.iter().enumerate() {
+                own.add(i, j, a * b * k.get(first + i, first + j));
+            }
+        }
+        Ok((Cholesky::new(&own).map_err(|_| unstable())?, scale))
+    }
+
+    /// The released motions in equilibrium with the nodes at `u` and `q` under `load` per length.
+    fn settle(&self, u: &[Vec3], q: &[Mat3], load: &Vec3) -> Result<Vec<f64>> {
+        if self.released.is_empty() {
+            return Ok(Vec::new());
+        }
+        let first = PER_NODE * self.nodes;
+        let mut own = self.guess(u, q);
+        for _ in 0..SETTLING {
+            let (force, k) = self.potential(u, q, &own, load, true)?;
+            let Some(k) = k else { break };
+            let (factor, scale) = self.own_stiffness(&k)?;
+            let mut step: Vec<f64> = force.iter().skip(first).zip(&scale).map(|(f, s)| -f * s).collect();
+            factor.solve(&mut step);
+            step.iter_mut().zip(&scale).for_each(|(v, s)| *v *= s);
+            let measure = |(v, (_, which)): (&f64, &(usize, usize))| if *which < 3 { (v / self.length).abs() } else { v.abs() };
+            let size = step.iter().zip(&self.released).map(measure).fold(0.0, f64::max);
+            let share = if size > STRIDE { STRIDE / size } else { 1.0 };
+            own.iter_mut().zip(&step).for_each(|(v, s)| *v += share * s);
+            if size <= SETTLED {
+                return Ok(own);
+            }
+        }
+        Err(Error::Degenerate("a beam's released ends did not come to equilibrium with its nodes; use shorter elements".into()))
+    }
+
+    /// The nodes' part of `force`, less what its part at the released ends passes on through them.
+    fn condensed(&self, force: &[f64], k: &Matrix) -> Result<Vec<f64>> {
+        let first = PER_NODE * self.nodes;
+        let (factor, scale) = self.own_stiffness(k)?;
+        let mut own: Vec<f64> = force.iter().skip(first).zip(&scale).map(|(f, s)| f * s).collect();
+        factor.solve(&mut own);
+        let through = |i: usize| -> f64 { own.iter().zip(&scale).enumerate().map(|(j, (v, s))| k.get(i, first + j) * v * s).sum() };
+        Ok(force.iter().take(first).enumerate().map(|(i, f)| f - through(i)).collect())
+    }
+
+    /// The internal forces and spatial moments at nodal displacements `u` and rotations `q`, and
+    /// the symmetric tangent (6 per node, node by node, in global axes) when `tangent`.
+    pub fn response(&self, u: &[Vec3], q: &[Mat3], tangent: bool) -> Result<FiniteResponse> {
+        self.response_under(u, q, [0.0; 3], tangent)
+    }
+
+    /// [`FiniteBeam::response`] of an element with released ends under the force per volume `body`, less the part of that
+    /// load the nodes do not take as dead halves. Without released ends the load is the nodes' alone, and not looked at.
+    pub fn response_under(&self, u: &[Vec3], q: &[Mat3], body: Vec3, tangent: bool) -> Result<FiniteResponse> {
+        self.check(u, q)?;
+        let load = self.per_length(body);
+        let own = self.settle(u, q, &load)?;
+        let (mut force, k) = self.potential(u, q, &own, &load, tangent)?;
+        let size = PER_NODE * self.nodes;
+        force.truncate(size);
+        let tangent = match k {
+            Some(k) if !own.is_empty() => {
+                let mut out = Matrix::zeros(size);
+                for j in 0..size {
+                    let column: Vec<f64> = (0..k.n).map(|i| k.get(i, j)).collect();
+                    for (i, v) in self.condensed(&column, &k)?.into_iter().enumerate().take(j + 1) {
+                        out.add(i, j, v);
+                        if i != j {
+                            out.add(j, i, v);
+                        }
+                    }
+                }
+                Some(out)
+            }
+            k => k,
+        };
+        Ok(FiniteResponse { force, tangent })
+    }
+
+    /// How the nodal loads beside the dead halves grow with the share of the force per volume `body`, at `u` and `q` under
+    /// the share `factor` of it: what an arc length needs of an element with released ends.
+    pub fn load_rate(&self, u: &[Vec3], q: &[Mat3], body: Vec3, factor: f64) -> Result<Vec<f64>> {
+        self.check(u, q)?;
+        let load = self.per_length(body);
+        if self.released.is_empty() {
+            return Ok(vec![0.0; PER_NODE * self.nodes]);
+        }
+        let now = load.map(|v| factor * v);
+        let own = self.settle(u, q, &now)?;
+        let (_, k) = self.potential(u, q, &own, &now, true)?;
+        let k = k.ok_or_else(|| Error::Invalid("a beam without its stiffness".into()))?;
+        let work = self.work(&self.motion(u, q, &own, Dual::var)?, &load);
+        self.condensed(work.g.get(..k.n).unwrap_or_default(), &k)
     }
 
     /// The section forces at the two ends, along the section's axes there as they have turned.
@@ -352,6 +650,22 @@ impl FiniteBeam {
             out.ends[i] = [n[0], n[1], n[2], m[0], m[1], m[2]];
         }
         Ok(out)
+    }
+
+    /// [`FiniteBeam::forces`] of an element with released ends under the force per volume `body`: those of its own ends.
+    pub fn released_forces(&self, u: &[Vec3], q: &[Mat3], body: Vec3) -> Result<BeamForces> {
+        self.check(u, q)?;
+        let load = self.per_length(body);
+        let own = self.settle(u, q, &load)?;
+        let motion = self.motion(u, q, &own, |v, _| v)?;
+        let moved: Vec<Vec3> = u.iter().zip(&motion.slid).map(|(u, s)| std::array::from_fn(|c| u[c] + s[c])).collect();
+        let mut loads = Vec::with_capacity(2 * PER_NODE);
+        for ((turned, axes), sign) in motion.turned.iter().zip(&self.ends).zip([1.0, -1.0]) {
+            let moment = cross(&applied(turned, &axes[0]), &load);
+            loads.extend(load.map(|v| 0.5 * self.length * v));
+            loads.extend(moment.map(|v| sign * self.length * self.length / 12.0 * v));
+        }
+        FiniteBeam { released: Vec::new(), ..self.clone() }.forces(&moved, &motion.turned, &loads)
     }
 }
 
@@ -510,6 +824,187 @@ mod tests {
         }
     }
 
+    fn released(at: [[usize; 6]; 2]) -> BeamReleases {
+        BeamReleases(at.map(|end| end.map(|v| v == 1)))
+    }
+
+    /// A hinge about either axis, both, torsion too, and an end that slides.
+    fn releases() -> [BeamReleases; 5] {
+        [
+            BeamReleases([BeamReleases::PINNED; 2]),
+            released([[0; 6], [0, 0, 0, 0, 0, 1]]),
+            released([[0, 0, 0, 0, 1, 0], [0, 0, 0, 0, 1, 1]]),
+            released([[0, 0, 0, 1, 1, 1], [0; 6]]),
+            released([[0; 6], [1, 0, 1, 0, 0, 0]]),
+        ]
+    }
+
+    /// At rest the released ends condense to the linear element's, and its loads with them.
+    #[test]
+    fn released_ends_at_rest_are_the_linear_elements() {
+        let (kind, xyz) = (ElementKind::Beam2, [[0.0; 3], [4.0, 1.0, 2.0]]);
+        let (rest, body) = (([[0.0; 3]; 2], [IDENTITY; 2]), [2e-4, -5e-4, 3e-4]);
+        for r in releases() {
+            let e = element(kind, &xyz).with_releases(r).unwrap();
+            let linear = Beam::new(&xyz, ORIENTATION, section(BeamTheory::Timoshenko)).unwrap().with_releases(r).unwrap();
+            let (k, k0) = (e.response(&rest.0, &rest.1, true).unwrap().tangent.unwrap(), linear.stiffness());
+            let scale = largest(&k0);
+            assert!(k.data.iter().zip(&k0.data).all(|(a, b)| (a - b).abs() < 1e-10 * scale), "{r:?}");
+            // The dead halves and what the element adds are the condensed consistent loads, to the first order in them.
+            let own = e.response_under(&rest.0, &rest.1, body, false).unwrap().force;
+            let rate = e.load_rate(&rest.0, &rest.1, body, 0.0).unwrap();
+            let want = linear.body_force(body);
+            let size = want.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            for (i, w) in want.iter().enumerate() {
+                let half = if i % 6 < 3 { e.half_load(body)[i % 6] } else { 0.0 };
+                assert!((half - own[i] - w).abs() < 1e-5 * size, "{r:?} {i}: {} {w}", half - own[i]);
+                assert!((half + rate[i] - w).abs() < 1e-9 * size, "{r:?} {i}: {} {w}", half + rate[i]);
+            }
+        }
+    }
+
+    /// Loaded along it between a pin and a ball joint, which takes no torque either, one element carries no end moment and
+    /// half the load at each end.
+    #[test]
+    fn a_pinned_element_hangs_between_its_nodes() {
+        let (kind, l) = (ElementKind::Beam2, 10.0);
+        let joints = BeamReleases([BeamReleases::PINNED, [false, false, false, true, true, true]]);
+        let e = element(kind, &[[0.0; 3], [l, 0.0, 0.0]]).with_releases(joints).unwrap();
+        // The nodes have turned, each its own way; that is nothing to a pinned end.
+        let q = [exp_so3([0.0, 0.4, -0.7]), exp_so3([0.0, -0.9, 0.2])];
+        let body = [0.0, 0.0, -1e-3];
+        let f = e.released_forces(&[[0.0; 3]; 2], &q, body).unwrap();
+        let half = 0.5 * 1e-3 * 15.0 * l;
+        for end in f.ends {
+            let shear = libm::hypot(end[1], end[2]);
+            assert!((shear - half).abs() < 1e-3 * half, "{end:?} {half}");
+            assert!(end[3..].iter().all(|m| m.abs() < 1e-3 * half * l), "{end:?}");
+        }
+    }
+
+    /// A bar 1 m long and 10 mm square between two pins, drawn or pressed to N = `share` · 12 E I/L²: its response, N and
+    /// E I/L.
+    fn tie(joints: BeamReleases, share: f64, load: f64) -> (Result<FiniteResponse>, Result<BeamForces>, f64, f64) {
+        let (l, a) = (1.0, 0.01);
+        let steel = Elastic::Isotropic { young: 210e9, poisson: 0.3 };
+        let bar = BeamSection::new(&BeamProfile::Rectangle { width: a, height: a }, &steel, BeamTheory::EulerBernoulli).unwrap();
+        let bending = bar.young * bar.properties.iy / l;
+        let n = share * 12.0 * bending / l;
+        let u = [[0.0; 3], [n * l / (bar.young * bar.properties.area), 0.0, 0.0]];
+        let e = FiniteBeam::new(ElementKind::Beam2, &[[0.0; 3], [l, 0.0, 0.0]], [0.0, 0.0, 1.0], bar).unwrap().with_releases(joints).unwrap();
+        let body = [0.0, 0.0, load * n.abs() / (bar.properties.area * l)];
+        (e.response_under(&u, &[IDENTITY; 2], body, true), e.released_forces(&u, &[IDENTITY; 2], body), n, bending)
+    }
+
+    /// Tension keeps a pinned tie straight however slender it is, and no more than its own force acts on its nodes; a strut
+    /// buckles between its pins at 12 E I/L².
+    #[test]
+    fn a_pinned_tie_is_stable_and_a_strut_buckles() {
+        let pins = BeamReleases([BeamReleases::PINNED; 2]);
+        for share in [-0.95, 0.1, 0.95, 1.05, 20.0, 50.0] {
+            let (response, forces, n, _) = tie(pins, share, 0.0);
+            let (k, f) = (response.unwrap().tangent.unwrap(), forces.unwrap());
+            assert!((f.ends[1][0] - n).abs() < 1e-9 * n.abs(), "{share}: {f:?} {n}");
+            // Across it, only N/L of a string.
+            for dof in [1, 2] {
+                assert!((k.get(dof, dof) - n).abs() < 1e-2 * n.abs(), "{share}: {} {n}", k.get(dof, dof));
+            }
+        }
+        for share in [-1.05, -3.0] {
+            assert!(matches!(tie(pins, share, 0.0).0, Err(Error::Degenerate(_))), "{share}");
+        }
+    }
+
+    /// Drawn to N, the end that is not released turns as stiffly as the beam-column does, E I/L μ² tanh μ/(μ − tanh μ) with
+    /// μ² = N L²/(E I) (S. P. Timoshenko, J. M. Gere, *Theory of Elastic Stability*, 2nd ed., McGraw-Hill 1961, ch. 1).
+    #[test]
+    fn tension_stiffens_a_propped_end() {
+        let prop = BeamReleases([[false; 6], BeamReleases::PINNED]);
+        for (share, off) in [(0.01, 1e-3), (0.5, 0.03), (1.0, 0.07)] {
+            let (response, _, n, bending) = tie(prop, share, 0.0);
+            let k = response.unwrap().tangent.unwrap();
+            let mu = (n / bending).sqrt();
+            let want = bending * mu * mu * libm::tanh(mu) / (mu - libm::tanh(mu));
+            for dof in [4, 5] {
+                assert!((k.get(dof, dof) / want - 1.0).abs() < off, "{share}: {} {want}", k.get(dof, dof));
+            }
+        }
+    }
+
+    /// A bent joint passes a torque T on about the axis halfway between its sides, so each side also bends by T tan(θ/2),
+    /// θ the angle between them.
+    #[test]
+    fn a_bent_joint_passes_its_torque_on_halfway() {
+        let l = 10.0;
+        let e = element(ElementKind::Beam2, &[[0.0; 3], [l, 0.0, 0.0]]).with_releases(BeamReleases([BeamReleases::PINNED; 2])).unwrap();
+        // The first node has turned across the element, the second about it.
+        let (angle, twist) = (0.8, 1e-4);
+        let f = e.released_forces(&[[0.0; 3]; 2], &[exp_so3([0.0, angle, 0.0]), exp_so3([twist, 0.0, 0.0])], [0.0; 3]).unwrap();
+        let torque = f.ends[0][3].abs();
+        let want = torque * libm::tan(0.5 * angle);
+        let bent = libm::hypot(f.ends[0][4], f.ends[0][5]);
+        assert!(torque > 0.0 && (bent - want).abs() < 1e-3 * want, "{:?} {want}", f.ends);
+    }
+
+    /// A bar on a hinge swings by a radian without a force; about the axis that is not released it bends.
+    #[test]
+    fn a_hinge_turns_freely() {
+        let l = 10.0;
+        let hinge = released([[0, 0, 0, 0, 0, 1], [0; 6]]);
+        let e = FiniteBeam::new(ElementKind::Beam2, &[[0.0; 3], [l, 0.0, 0.0]], [0.0, 1.0, 0.0], section(BeamTheory::Timoshenko))
+            .unwrap()
+            .with_releases(hinge)
+            .unwrap();
+        let scale = largest(&e.response(&[[0.0; 3]; 2], &[IDENTITY; 2], true).unwrap().tangent.unwrap());
+        // The section's z is the global Z.
+        let swing = |axis: Vec3| {
+            let r = exp_so3(axis);
+            let to = apply(&r, &[l, 0.0, 0.0]);
+            e.response(&[[0.0; 3], [to[0] - l, to[1], to[2]]], &[IDENTITY, r], false).unwrap().force
+        };
+        assert!(swing([0.0, 0.0, 1.0]).iter().all(|f| f.abs() < 1e-11 * scale));
+        assert!(swing([0.0, 0.1, 0.0]).iter().any(|f| f.abs() > 1e-4 * scale));
+        // Past a third of a turn the increment is cut back.
+        assert!(matches!(e.response(&[[0.0; 3], [-1.9 * l, 0.1, 0.0]], &[IDENTITY, exp_so3([0.0, 0.0, 3.0])], false), Err(Error::Degenerate(_))));
+    }
+
+    /// As [`the_tangent_matches_central_differences`], past the released ends and under a load.
+    #[test]
+    fn the_released_tangent_matches_central_differences() {
+        let (kind, xyz) = (ElementKind::Beam2, [[0.0; 3], [4.0, 1.0, 2.0]]);
+        let body = [2.0, -5.0, 3.0];
+        let (u, q) = ([[0.05, -0.03, 0.08], [0.02, 0.07, -0.04]], [exp_so3([0.3, -0.2, 0.1]), exp_so3([0.25, -0.1, 0.35])]);
+        for release in releases() {
+            let e = element(kind, &xyz).with_releases(release).unwrap();
+            let r = e.response_under(&u, &q, body, true).unwrap();
+            let k = r.tangent.unwrap();
+            let (scale, h) = (largest(&k), 1e-5);
+            for dof in 0..12 {
+                let moved = |sign: f64| {
+                    let (mut u, mut q) = (u, q);
+                    let (node, c) = (dof / 6, dof % 6);
+                    if c < 3 {
+                        u[node][c] += sign * h;
+                    } else {
+                        let mut t = [0.0; 3];
+                        t[c - 3] = sign * h;
+                        q[node] = mul(&exp_so3(t), &q[node]);
+                    }
+                    e.response_under(&u, &q, body, false).unwrap().force
+                };
+                let (plus, minus) = (moved(1.0), moved(-1.0));
+                for row in 0..12 {
+                    let mut want = (plus[row] - minus[row]) / (2.0 * h);
+                    if row / 6 == dof / 6 && row % 6 >= 3 && dof % 6 >= 3 {
+                        let i = 6 * (row / 6) + 3;
+                        want += 0.5 * skew(&[r.force[i], r.force[i + 1], r.force[i + 2]])[row % 6 - 3][dof % 6 - 3];
+                    }
+                    assert!((k.get(row, dof) - want).abs() < 1e-6 * scale, "{release:?} ({row}, {dof}): {} vs {want}", k.get(row, dof));
+                }
+            }
+        }
+    }
+
     /// Small elements a million lengths from the origin, moved without turning: round-off only.
     #[test]
     fn a_distant_origin_strains_nothing() {
@@ -543,6 +1038,10 @@ mod tests {
         let wide = BeamSection::new(&BeamProfile::Rectangle { width: 0.3, height: 0.3 }, &stiff, BeamTheory::Timoshenko).unwrap();
         let short = FiniteBeam::new(kind, &[[0.0; 3], [1e-3, 0.0, 0.0]], ORIENTATION, wide);
         assert!(short.and_then(|e| e.response(&[[0.0; 3]; 2], &[IDENTITY; 2], true)).is_err());
+        let loose = released([[1, 0, 0, 0, 0, 0], [1, 0, 0, 0, 0, 0]]);
+        assert!(element(kind, &xyz).with_releases(loose).is_err(), "it slides along itself");
+        let (three, bowed) = (ElementKind::Beam3, [[0.0; 3], [8.0, 1.0, 2.0], [4.2, 1.5, 0.5]]);
+        assert!(element(three, &bowed).with_releases(BeamReleases([BeamReleases::PINNED; 2])).is_err());
         assert!(FiniteBeam::new(ElementKind::Rod2, &xyz, ORIENTATION, section(BeamTheory::Timoshenko)).is_err());
         assert!(FiniteBeam::new(ElementKind::Beam3, &xyz, ORIENTATION, section(BeamTheory::Timoshenko)).is_err());
     }
