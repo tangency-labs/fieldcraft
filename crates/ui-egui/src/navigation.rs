@@ -330,12 +330,13 @@ fn style_segments(app: &mut ModelApp, ui: &mut egui::Ui) {
 }
 
 /// The mouse mapping's row, `label` and its presets, each with its help on hover; choosing one
-/// does what [`choose_preset`] does. The display menu and Settings › Navigation share it.
+/// does what [`choose_preset`] does. The display menu and Settings › Navigation share it, the
+/// dropdown filling the menu's narrow row.
 pub(crate) fn preset_row(ui: &mut egui::Ui, app: &mut ModelApp, label: &str) {
     let current = preset(&app.ui.nav_preset);
     let labels: Vec<&str> = NAV_PRESETS.iter().map(|p| p.label).collect();
     let mut selected = NAV_PRESETS.iter().position(|p| p.id == current.id).unwrap_or(0);
-    kit::choice_row(ui, label, "fc_nav_preset", &mut selected, &labels).backing_on_hover_text(current.help);
+    kit::row(ui, label, |ui| crate::settings::dropdown(ui, "fc_nav_preset", &mut selected, &labels).backing_on_hover_text(current.help));
     if let Some(p) = NAV_PRESETS.get(selected).filter(|p| p.id != current.id) {
         choose_preset(&mut app.ui.nav_preset, &mut app.ui.reverse_zoom, &mut app.ui.navigation, p);
     }

@@ -11,12 +11,13 @@
 use serde_json::Value;
 use solidcraft_ui_kit as kit;
 use solidcraft_ui_kit::BackingTooltipExt as _;
+use solidcraft_ui_kit::settings_search as search;
 use solidcraft_ui_text::tr;
 
 use crate::navigation::{
     self, MiddleDoubleClick, NAV_PRESETS, NavButton, NavChoice, NavKeys, NavSettings, OrbitAround, OrbitKey, TrackpadZoomModifier, WHEEL_ZOOM_SPEED,
 };
-use crate::settings::{check, note};
+use crate::settings::{check, dropdown_sized, note};
 use crate::{ModelApp, NavMode};
 
 /// What the page changes, as Cancel puts it back and `ui.settings` reports it.
@@ -89,11 +90,11 @@ fn word(m: &str) -> &str {
     if m.starts_with("settings.") { tr(m) } else { m }
 }
 
-/// A dropdown row over `options` (value, message id), with its hover.
-fn choose<T: Copy + PartialEq>(ui: &mut egui::Ui, id: &str, label: &str, hint: &str, value: &mut T, options: &[(T, &str)]) {
+/// A dropdown row over `options` (value, message id), `width` wide, with its hover.
+fn choose<T: Copy + PartialEq>(ui: &mut egui::Ui, width: f32, id: &str, label: &str, hint: &str, value: &mut T, options: &[(T, &str)]) {
     let labels: Vec<&str> = options.iter().map(|(_, m)| word(m)).collect();
     let mut selected = options.iter().position(|(v, _)| v == value).unwrap_or(0);
-    kit::row(ui, tr(label), |ui| kit::dropdown(ui, id, &mut selected, &labels).backing_on_hover_text(tr(hint)));
+    kit::row(ui, tr(label), |ui| dropdown_sized(ui, width, id, &mut selected, &labels).backing_on_hover_text(tr(hint)));
     if let Some((v, _)) = options.get(selected) {
         *value = *v;
     }
@@ -174,6 +175,7 @@ fn mapping_rows(app: &ModelApp) -> Vec<(Vec<String>, String)> {
 }
 
 fn mouse(ui: &mut egui::Ui, app: &mut ModelApp) {
+    let t = solidcraft_theme::Tokens::get();
     kit::settings_section(ui, "mouse", tr("settings.nav.mouse"), |ui| {
         let rows = mapping_rows(app);
         kit::settings_mouse_mapping(ui, &rows, |ui| {
@@ -192,6 +194,7 @@ fn mouse(ui: &mut egui::Ui, app: &mut ModelApp) {
         check(ui, "settings.nav.mark_orbit_point", "settings.nav.mark_orbit_point_hint", &mut nav.mark_orbit_point);
         choose(
             ui,
+            t.space_24 * 9.0 + t.space_4,
             "fc_nav_middle_double_click",
             "settings.nav.middle_double_click",
             "settings.nav.middle_double_click_hint",
@@ -222,8 +225,15 @@ fn action_index(choice: Option<NavChoice>) -> usize {
     }
 }
 
-/// One row per mouse button: what dragging it does (the preset's binding, or the user's own
-/// orbit, pan, zoom or nothing), with a key held.
+/// Publishes where a box of the mouse buttons' table is, unless a search of the settings hides its row.
+fn publish(ui: &egui::Ui, name: String, rect: egui::Rect) {
+    if ui.is_visible() {
+        solidcraft_ui_registry::publish_target(&name, rect);
+    }
+}
+
+/// The mouse buttons' table: a row per button with what dragging it does (the preset's binding, or
+/// the user's own orbit, pan, zoom or nothing) and, for a drag of the user's own, the key held.
 fn button_rows(ui: &mut egui::Ui, nav: &mut NavSettings) {
     kit::settings_inline_note(ui, tr("settings.nav.buttons_hint"));
     // The action menu: the preset's (no choice), then the user's own.
@@ -235,28 +245,71 @@ fn button_rows(ui: &mut egui::Ui, nav: &mut NavSettings) {
         (Some(None), "settings.nav.nothing"),
     ];
     let action_labels: Vec<&str> = actions.iter().map(|(_, m)| tr(*m)).collect();
-    for button in NavButton::ALL {
-        let choice = nav.choice(button);
-        let mut action = action_index(choice);
-        // Keys the list doesn't hold (`ctrl+alt+zoom`, set through the control channel) are shown
-        // as one more entry after it, so the row shows them and keeps them until it is changed.
-        let other = choice.map(|c| c.keys).filter(|k| !KEYS.iter().any(|(held, _)| held == k));
-        let other_label = other.map(|k| key_names(k).join("+"));
-        let mut key_labels: Vec<&str> = KEYS.iter().map(|(_, m)| word(m)).collect();
-        key_labels.extend(other_label.as_deref());
-        // A key combination the list lacks is the entry after it (`other_label`).
-        let mut key = choice.map_or(0, |c| KEYS.iter().position(|(k, _)| *k == c.keys).unwrap_or(KEYS.len()));
-        kit::row(ui, tr(button_label(button)), |ui| {
-            ui.horizontal(|ui| {
-                kit::dropdown(ui, &format!("fc_nav_button_{}", button.id()), &mut action, &action_labels);
-                ui.add_enabled_ui(action != 0, |ui| kit::dropdown(ui, &format!("fc_nav_key_{}", button.id()), &mut key, &key_labels));
-            });
-        });
-        let keys = KEYS.get(key).map(|k| k.0).or(other).unwrap_or(NavKeys::NONE);
-        let chosen = actions.get(action).and_then(|(a, _)| *a).map(|mode| NavChoice { keys, mode });
-        if chosen != choice {
-            nav.set_choice(button, chosen);
+    let key_labels: Vec<&str> = KEYS.iter().map(|(_, m)| word(m)).collect();
+    let names = NavButton::ALL.iter().map(|b| kit::ContentWidth::label(ui, tr(button_label(*b)))).fold(0.0, f32::max);
+    let columns = [
+        kit::Column::new(tr("settings.nav.button"), 1.0).flex().min_content_width(names),
+        kit::Column::new(tr("settings.nav.action"), 1.5).flex().min_content_width(kit::ContentWidth::dropdown(ui, &action_labels)),
+        kit::Column::new(tr("settings.nav.held_key"), 1.0).flex().min_content_width(kit::ContentWidth::dropdown(ui, &key_labels)),
+    ];
+    // The rows a search of the settings shows: each is found by its button's name, as the kit's own
+    // rows are by their label.
+    let mut shown = Vec::new();
+    kit::table_custom(ui, "fc_nav_buttons", &columns, "", |ui, table| {
+        if !search::suppress_chrome(ui) {
+            table.headers(ui, |_, _| false);
         }
+        for button in NavButton::ALL {
+            let name = tr(button_label(button));
+            let choice = nav.choice(button);
+            let mut action = action_index(choice);
+            // Keys the list doesn't hold (`ctrl+alt+zoom`, set through the control channel) are shown
+            // as one more entry after it, so the row shows them and keeps them until it is changed.
+            let other = choice.map(|c| c.keys).filter(|k| !KEYS.iter().any(|(held, _)| held == k));
+            let other_label = other.map(|k| key_names(k).join("+"));
+            let mut labels = key_labels.clone();
+            labels.extend(other_label.as_deref());
+            let mut key = choice.map_or(0, |c| KEYS.iter().position(|(k, _)| *k == c.keys).unwrap_or(KEYS.len()));
+            search::set_control(ui, name);
+            let show = search::visible(ui, &[name]);
+            let draw = |ui: &mut egui::Ui| {
+                table.row(ui, button.id(), false, |row| {
+                    row.cell(|ui| kit::text(ui, name, kit::Text::Cell));
+                    row.cell(|ui| {
+                        let shown = kit::named_control(ui, name, |ui| {
+                            kit::dropdown(ui, &format!("fc_nav_button_{}", button.id()), &mut action, &action_labels)
+                        });
+                        publish(ui, format!("settings:nav_button_{}", button.id()), shown.rect);
+                    });
+                    row.cell(|ui| {
+                        if choice.is_some_and(|c| c.mode.is_some()) {
+                            let shown =
+                                kit::named_control(ui, name, |ui| kit::dropdown(ui, &format!("fc_nav_key_{}", button.id()), &mut key, &labels));
+                            publish(ui, format!("settings:nav_key_{}", button.id()), shown.rect);
+                        }
+                    });
+                })
+            };
+            if show {
+                search::push_passthrough(ui);
+                let row = kit::named_control(ui, name, draw);
+                search::pop_passthrough(ui);
+                shown.push((name, row.rect));
+            } else {
+                search::run_hidden(ui, name, draw);
+                search::recheck(ui, &[name]);
+            }
+            let keys = KEYS.get(key).map(|k| k.0).or(other).unwrap_or(NavKeys::NONE);
+            let chosen = actions.get(action).and_then(|(a, _)| *a).map(|mode| NavChoice { keys, mode });
+            if chosen != choice {
+                nav.set_choice(button, chosen);
+            }
+        }
+    });
+    // Here and not in the table: a result scrolls the page, which is around the table.
+    for (name, rect) in shown {
+        search::remember(ui, name, rect);
+        search::follow(ui, name, rect);
     }
 }
 
@@ -307,12 +360,21 @@ fn orbit(ui: &mut egui::Ui, app: &mut ModelApp) {
             check(ui, "settings.nav.free_orbit_upright", "settings.nav.free_orbit_upright_hint", &mut nav.free_orbit_upright)
         });
         check(ui, "settings.nav.upright_orbit_unrolls", "settings.nav.upright_orbit_unrolls_hint", &mut nav.upright_orbit_unrolls);
+        let key_width = solidcraft_theme::Tokens::get().space_24 * 4.0;
         let keys = [(OrbitKey::None, "settings.nav.no_key"), (OrbitKey::Alt, "Alt/Option"), (OrbitKey::Ctrl, "Ctrl/Cmd")];
-        choose(ui, "fc_nav_free_orbit_key", "settings.nav.free_orbit_key", "settings.nav.free_orbit_key_hint", &mut nav.free_orbit_key, &keys);
+        choose(
+            ui,
+            key_width,
+            "fc_nav_free_orbit_key",
+            "settings.nav.free_orbit_key",
+            "settings.nav.free_orbit_key_hint",
+            &mut nav.free_orbit_key,
+            &keys,
+        );
         // The Roll key's choices less the key free orbit already uses.
         let taken = nav.free_orbit_key;
         let roll: Vec<(OrbitKey, &str)> = keys.into_iter().filter(|(k, _)| *k == OrbitKey::None || *k != taken).collect();
-        choose(ui, "fc_nav_roll_key", "settings.nav.roll_key", "settings.nav.roll_key_hint", &mut nav.roll_key, &roll);
+        choose(ui, key_width, "fc_nav_roll_key", "settings.nav.roll_key", "settings.nav.roll_key_hint", &mut nav.roll_key, &roll);
         if nav.roll_key == nav.free_orbit_key {
             nav.roll_key = OrbitKey::None;
         }
@@ -320,6 +382,7 @@ fn orbit(ui: &mut egui::Ui, app: &mut ModelApp) {
 }
 
 fn wheel(ui: &mut egui::Ui, app: &mut ModelApp) {
+    let t = solidcraft_theme::Tokens::get();
     kit::settings_section(ui, "wheel_trackpad", tr("settings.nav.wheel"), |ui| {
         check(ui, "settings.nav.zoom_to_cursor", "settings.nav.zoom_to_cursor_hint", &mut app.ui.navigation.zoom_to_cursor);
         check(ui, "settings.nav.reverse_zoom", "settings.nav.reverse_zoom_hint", &mut app.ui.reverse_zoom);
@@ -341,6 +404,7 @@ fn wheel(ui: &mut egui::Ui, app: &mut ModelApp) {
             check(ui, "settings.nav.orbit_reverse", "settings.nav.orbit_reverse_hint", &mut nav.orbit_reverse);
             choose(
                 ui,
+                t.space_24 * 7.0 + t.space_12,
                 "fc_nav_trackpad_zoom_modifier",
                 "settings.nav.trackpad_zoom_modifier",
                 "settings.nav.trackpad_zoom_modifier_hint",

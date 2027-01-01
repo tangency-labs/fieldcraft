@@ -172,7 +172,15 @@ mod tests {
     fn french_catalog_covers_all_english_and_workspace_keys() {
         assert_catalog_covers_english(
             FRENCH,
-            &["ui.calendar.weekday_6", "ui.navigation", "ui.ok", "settings.navigation", "settings.mouse3d_zoom", "settings.mouse3d_zoom_axis"],
+            &[
+                "ui.calendar.weekday_6",
+                "ui.navigation",
+                "ui.ok",
+                "settings.nav.action",
+                "settings.navigation",
+                "settings.mouse3d_zoom",
+                "settings.mouse3d_zoom_axis",
+            ],
         );
     }
 

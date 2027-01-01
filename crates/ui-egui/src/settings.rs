@@ -724,6 +724,19 @@ fn unit_picker(units: &DisplaySystem, q: Quantity) -> (Vec<Option<String>>, Vec<
     (values, labels, selected)
 }
 
+/// A settings row's dropdown, 220 pt wide as SolidCraft's settings pages have them, or wider when
+/// an option needs it.
+pub(crate) fn dropdown(ui: &mut egui::Ui, id: &str, selected: &mut usize, labels: &[&str]) -> egui::Response {
+    let t = solidcraft_theme::Tokens::get();
+    dropdown_sized(ui, t.space_24 * 9.0 + t.space_4, id, selected, labels)
+}
+
+/// [`dropdown`] at `width`, or wider when an option needs it.
+pub(crate) fn dropdown_sized(ui: &mut egui::Ui, width: f32, id: &str, selected: &mut usize, labels: &[&str]) -> egui::Response {
+    let width = kit::ContentWidth::dropdown(ui, labels).max(width);
+    kit::settings_control_width(ui, width, |ui| kit::dropdown(ui, id, selected, labels))
+}
+
 /// One row per quantity with a picker over the units it can be shown in ([`unit_picker`]), the
 /// first being the system's own (#1592); the display system with the unit picked, if one was.
 fn quantity_units(ui: &mut egui::Ui, units: &DisplaySystem) -> Option<DisplaySystem> {
@@ -733,7 +746,7 @@ fn quantity_units(ui: &mut egui::Ui, units: &DisplaySystem) -> Option<DisplaySys
         let shown: Vec<&str> = labels.iter().map(String::as_str).collect();
         let mut selected = initial;
         let id = format!("fc_settings_unit_{}", q.name());
-        kit::row(ui, &quantity_label(q), |ui| kit::dropdown(ui, &id, &mut selected, &shown));
+        kit::row(ui, &quantity_label(q), |ui| dropdown(ui, &id, &mut selected, &shown));
         if selected != initial {
             match values.get(selected) {
                 Some(None) => changed = Some(units.clone().without_override(q)),
@@ -758,7 +771,7 @@ fn general(ui: &mut egui::Ui, app: &mut ModelApp) {
             let current = app.prefs.units.preset();
             let mut selected = Preset::ALL.iter().position(|p| *p == current).unwrap_or(0);
             kit::row(ui, tr("settings.units_display"), |ui| {
-                kit::dropdown(ui, "fc_settings_units", &mut selected, &labels).backing_on_hover_text(tr("settings.units_display_hint"))
+                dropdown(ui, "fc_settings_units", &mut selected, &labels).backing_on_hover_text(tr("settings.units_display_hint"))
             });
             if let Some(preset) = Preset::ALL.get(selected).copied().filter(|p| *p != current) {
                 app.set_default_units(with_preset(&app.prefs.units, preset));
@@ -783,7 +796,7 @@ fn general(ui: &mut egui::Ui, app: &mut ModelApp) {
             let labels: Vec<&str> = choices.iter().map(|c| c.label.as_str()).collect();
             let mut selected = initial;
             kit::row(ui, tr("settings.language"), |ui| {
-                kit::dropdown(ui, "fc_settings_language", &mut selected, &labels).backing_on_hover_text(tr("settings.language_hint"))
+                dropdown(ui, "fc_settings_language", &mut selected, &labels).backing_on_hover_text(tr("settings.language_hint"))
             });
             if selected != initial
                 && let Some(choice) = choices.get(selected)
