@@ -2,6 +2,7 @@
 
 mod block;
 pub(crate) mod bond_find;
+mod bone;
 mod cells;
 mod contact;
 mod cyclic;
@@ -50,6 +51,7 @@ mod fluid_forces;
 mod fluid_load;
 mod fluid_measure;
 mod fluid_region;
+mod fracture;
 mod library;
 mod mass;
 mod midsurface;
@@ -324,6 +326,8 @@ pub static ALL: &[CommandSpec] = &[
     solve::FREQUENCY,
     solve::HARMONIC,
     psd::PSD,
+    fracture::FRACTURE,
+    bone::BONE_REMODELLING,
     solve::CAVITY,
     solve::DRIVEN,
     solve::MAGNETOSTATIC,

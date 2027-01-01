@@ -681,6 +681,28 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     ("solve.cavity", &[("/modes/*/frequency", Dim::Hertz)]),
+    (
+        "solve.bone_remodelling",
+        &[
+            ("/start_mass", Dim::Of(Quantity::Mass)),
+            ("/increments/*/mass", Dim::Of(Quantity::Mass)),
+            ("/increments/*/largest_change", Dim::Density),
+            ("/lowest/density", Dim::Density),
+            ("/highest/density", Dim::Density),
+            ("/nodes/*/density", Dim::Density),
+        ],
+    ),
+    (
+        "solve.fracture",
+        &[
+            ("/increments/*/stored_energy", Dim::Of(Quantity::Energy)),
+            ("/increments/*/crack_energy", Dim::Of(Quantity::Energy)),
+            ("/increments/*/reaction", Dim::Force),
+            ("/increments/*/displacement", Dim::Length),
+            ("/peak/reaction", Dim::Force),
+            ("/nodes/*/displacement", Dim::Length),
+        ],
+    ),
     ("solve.harmonic", &[("/frequencies", Dim::Hertz), ("/peak/frequency", Dim::Hertz), ("/peak/amplitude", Dim::Length)]),
     (
         "solve.driven",

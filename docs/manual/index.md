@@ -10,13 +10,16 @@ algorithm, output, verification, limitations, implementation and references.
 ## Analyses
 
 A step's procedure decides which solver runs it. `solve.run` solves every step in order; each
-`solve.*` command solves one.
+`solve.*` command solves one. The fracture and bone remodelling commands run only when named:
+`solve.run` does not run them.
 
 | Procedure | Command | Solver | Precision | Page |
 |---|---|---|---|---|
 | `static` | `solve.static` | Sparse direct, `crates/solver` | f64, CPU | [Linear static](structural/linear-static.md) |
 | `static`, a body with no mesh | `solve.static.grid` | Finite cell method, `crates/fcm` | f64, CPU | [Static on a grid](structural/grid-static.md) |
 | `coupled_temperature_displacement` | `solve.static` | Sparse direct, `crates/solver` | f64, CPU | [Heat transfer](structural/heat-transfer.md) |
+| `static` (run only by its command) | `solve.fracture` | Sparse direct, `crates/solver` | f64, CPU | [Brittle fracture](structural/fracture.md) |
+| `static` (run only by its command) | `solve.bone_remodelling` | Sparse direct, `crates/solver` | f64, CPU | [Bone remodelling](structural/bone-remodelling.md) |
 | `frequency` | `solve.frequency` | Eigenvalue solver, `crates/solver` | f64, CPU | [Natural frequencies](structural/frequency.md) |
 | `harmonic` | `solve.harmonic` | Sparse direct (complex LDLᵀ), `crates/solver` | complex f64, CPU | [Harmonic response](structural/harmonic.md) |
 | `buckle` | `solve.buckle` | Eigenvalue solver, `crates/solver` | f64, CPU | [Linear buckling](structural/buckling.md) |
@@ -29,6 +32,9 @@ A step's procedure decides which solver runs it. `solve.run` solves every step i
 
 Before a solve, `model.mass` gives the mass, centre and inertia of the model from its mesh, sections
 and densities: [Mass properties](structural/mass.md).
+
+`solve.run` does not run `solve.fracture` or `solve.bone_remodelling`: invoke each command explicitly for its steps.
+
 The fatigue of a linear static step is post-processing of its stress: [Fatigue (stress-life)](structural/fatigue.md).
 The structural pages that apply to several procedures: [elements](structural/elements.md),
 [materials](structural/materials.md), [contact](structural/contact.md),

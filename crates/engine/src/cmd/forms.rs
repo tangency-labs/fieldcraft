@@ -4323,6 +4323,73 @@ pub const SOLVE_FREQUENCY: &[Field] = &[
     int("max_iterations", "Max Lanczos vectors", 1, 3000).help("Cap on the Lanczos vectors.").hint("3000"),
     THREADS,
 ];
+pub const SOLVE_BONE_REMODELLING: &[Field] = &[
+    reference("set", "Bone", C::Set)
+        .help("The elements of bone: solids or 2D elements of one isotropic material. An implant is left out of it.")
+        .req(),
+    rows(
+        "cases",
+        "Load cases",
+        &[
+            reference("step", "Step", C::Step).help("A static step: its loads and boundary conditions.").req(),
+            above_zero("weight", "Weight", D::None).help("How often these loads come, against the other cases.").def("1"),
+        ],
+    )
+    .help("The loads of daily life the bone answers to.")
+    .req(),
+    above_zero("reference_density", "Reference density", D::Density)
+        .help("The apparent density at which the bone has its material's Young's modulus.")
+        .req(),
+    above_zero("exponent", "Stiffness exponent", D::None).help("Young's modulus grows with the density to this power.").def("3"),
+    above_zero("start_density", "Start density", D::Density).help("The apparent density at the start.").hint("the reference density"),
+    above_zero("least_density", "Least density", D::Density).help("The bone withers no further than this.").hint("10 kg/m³"),
+    above_zero("most_density", "Most density", D::Density).help("The bone grows no denser than this, cortical bone.").hint("1740 kg/m³"),
+    above_zero("stimulus", "Balance stimulus (J/kg)", D::None)
+        .help("The strain energy per mass at which the bone stays as it is; 0.004 J/g is 4 J/kg.")
+        .req(),
+    num("lazy_zone", "Lazy zone", D::None)
+        .help("The share of the balance stimulus, on either side of it, within which nothing happens; from 0 up to 1.")
+        .def("0"),
+    above_zero("rate", "Rate (kg/m³ per day and J/kg)", D::None)
+        .help("How fast the density changes per J/kg of stimulus off balance. It only sets the pace: the bone in balance is the same.")
+        .req(),
+    above_zero("days", "Days", D::None).help("How long the bone remodels.").req(),
+    int("increments", "Time increments", 1, 1000).help("Equal increments of the time.").def("100"),
+    labels("nodes", "Nodes", LabelOf::Node).help("Nodes whose density and stimulus the reply gives."),
+    MAX_DOFS,
+    MAX_FACTOR,
+    THREADS,
+];
+pub const SOLVE_FRACTURE: &[Field] = &[
+    STEP,
+    rows(
+        "regions",
+        "Brittle regions",
+        &[
+            reference("set", "Elements", C::Set)
+                .help("The elements that can crack: solids or 2D elements of an isotropic material. Everything else stays whole.")
+                .req(),
+            above_zero("toughness", "Toughness", D::Of(Quantity::ForcePerLength))
+                .help("The energy a crack takes per area, Gc; 1 N/m is 1 J/m². From the fracture toughness K_Ic it is K_Ic²(1 − ν²)/E.")
+                .req(),
+        ],
+    )
+    .help("The parts of the structure that can crack.")
+    .req(),
+    above_zero("length", "Crack width", D::Length)
+        .help("The length a crack is smeared over. Elements where it may run are at most half as long; the strength in tension falls as it grows.")
+        .req(),
+    reference("crack", "Starting crack", C::Set).help("Faces, edges or nodes that are cracked from the start."),
+    reference("watch", "Watched set", C::Set).help("A set whose reaction and mean displacement to give at every increment, such as the pulled end."),
+    int("increments", "Load increments", 1, 1000).help("Equal increments from no load to the step's.").def("50"),
+    int("max_passes", "Max passes", 1, 100_000)
+        .help("Cap on the turns between displacements and damage in one increment; a crack that runs takes about one per element it crosses.")
+        .hint("2000"),
+    labels("nodes", "Nodes", LabelOf::Node).help("Nodes whose displacement and damage the reply gives."),
+    MAX_DOFS,
+    MAX_FACTOR,
+    THREADS,
+];
 pub const SOLVE_HARMONIC: &[Field] = &[
     STEP,
     choice("mass", "Mass matrix", &[("consistent", "Consistent"), ("lumped", "Lumped")])

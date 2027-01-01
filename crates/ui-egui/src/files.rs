@@ -263,6 +263,8 @@ fn fresh(command: &str) -> bool {
 
 /// Commands a form runs in the background: they can take a while on a large part.
 pub const BACKGROUND: &[&str] = &[
+    "solve.fracture",
+    "solve.bone_remodelling",
     "results.import.vtu",
     "mesh.import.orphan",
     "deck.read",
@@ -1868,7 +1870,9 @@ impl ModelApp {
         session.origin = self.session.origin;
         session.usage = self.session.usage.clone();
         // The window's preferences outlive a background job that started before a change.
+        let began_in = session.units().clone();
         session.default_units = self.session.default_units.clone();
+        let same_units = began_in == *session.units();
         session.spacemouse = self.session.spacemouse;
         let result = self.result_on_show();
         let old = std::mem::replace(&mut self.session, session);
@@ -1921,7 +1925,13 @@ impl ModelApp {
         }
         // A reply that needs the user's attention (Line Mesh's crossings, unjoined ends, skipped
         // curves) shows whole in the context panel, as when it runs on the window's thread.
-        if crate::message::keeps_report(o.command, &o.reply) {
+        // A solver's job shows its whole reply too, as it does when it runs on the window's thread, but
+        // not when the units shown changed meanwhile: its numbers are in the old ones.
+        let solved = o.command.starts_with("solve.") && crate::reply::is_rich(&o.reply);
+        if solved && !same_units {
+            done.push_str(" — the units changed while it ran: run it again for its details");
+        }
+        if (solved && same_units) || crate::message::keeps_report(o.command, &o.reply) {
             crate::context::opened(self, crate::context::Opened::Reply);
             self.reply = Some(crate::reply::Reply {
                 command: o.command.into(),
@@ -3848,6 +3858,28 @@ pub(crate) mod tests {
         let text = std::fs::read_to_string(format!("{target}.inp")).unwrap();
         assert!(text.contains("*NODE") || text.contains("*Node"), "{}", &text[..text.len().min(200)]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A solver's job leaves its whole reply in the panel, except when the units shown changed while it ran: its numbers
+    /// would read in the new ones.
+    #[test]
+    fn a_solver_job_keeps_its_reply_in_its_own_units() {
+        for change in [false, true] {
+            let mut app = ModelApp::new(Session::default());
+            app.open_sample("cantilever");
+            app.wait_loaded();
+            app.session.model.set_display_units(None);
+            app.reply = None;
+            assert!(app.begin_job("solve.static", json!({}), "Solving".into(), "Solved".into(), None));
+            if change {
+                let si = fieldcraft_model::DisplaySystem::new(fieldcraft_model::units::Preset::MKgS);
+                assert_ne!(si, *app.session.units());
+                app.set_default_units(si);
+            }
+            app.wait_loaded();
+            assert!(app.session.solved_steps().next().is_some());
+            assert_eq!(app.reply.as_ref().map(|r| r.command.as_str()), (!change).then_some("solve.static"));
+        }
     }
 
     /// Export CSV… asks the picker for `<model>-<step>-reactions.csv` and writes it; without a

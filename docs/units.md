@@ -88,6 +88,10 @@ confirmation.
   step's steady-state monitor history follows its monitors, so `solve.fluid` converts it per
   monitor (velocity, temperature change, mass flow, force, heat, mean temperature) and names
   each one's unit in `stop.units`.
+  Two replies keep their own units and are not in `units::REPLIES`: a bone remodelling reply's
+  `increments[].day` counts days (its input `days` is days too), and its `stimulus` is a specific
+  energy in J/kg, as its input is. Neither follows the display system; a reply that must show
+  them in another unit needs its own rule, not a bare conversion of the day count.
 - **Forms, panels, legends, probes, XY plots**: the UI reads the model and results in SI and
   shows them through the display system (`describe.rs`, `results.rs`, `results_panel.rs`); an
   edit form is filled with the definition converted to the display system, so OK without a
