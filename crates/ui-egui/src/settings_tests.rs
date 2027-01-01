@@ -207,6 +207,10 @@ fn the_comma_shortcut_waits_its_turn() {
         kit::Menu::record_open(ctx, egui::Id::unique("a menu"), egui::Rect::EVERYTHING, egui::LayerId::background());
     };
     assert!(!press(root, Modifiers::COMMAND, &menu).0, "an open menu keeps its keys");
+    for name in ["file", "help"] {
+        let bar = |app: &mut ModelApp, _: &egui::Context| app.ui.menu = Some(name.into());
+        assert!(!press(root, Modifiers::COMMAND, &bar).0, "so does the app bar's {name} menu");
+    }
     let drag = |app: &mut ModelApp, _: &egui::Context| {
         app.node_drag = Some(crate::node_move::Drag { start: crate::Vec3::ZERO, normal: crate::Vec3::Z });
     };

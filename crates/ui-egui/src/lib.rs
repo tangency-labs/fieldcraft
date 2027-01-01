@@ -4251,7 +4251,9 @@ impl ModelApp {
     /// Ctrl/Cmd+, opens Settings; returns whether it did. Not over a prompt, the first start's question,
     /// an open menu or a Move Nodes drag: each ends first, as it does for a click on the gear.
     fn settings_shortcut(&mut self, ctx: &egui::Context) -> bool {
-        if self.prompt.is_some() || self.node_drag.is_some() || self.asks_workspace_mode() || solidcraft_ui_kit::Menu::any_open(ctx) {
+        // The app bar's menus are in `ui.menu`, the kit's own in its registry.
+        let menu = self.ui.menu.is_some() || solidcraft_ui_kit::Menu::any_open(ctx);
+        if menu || self.prompt.is_some() || self.node_drag.is_some() || self.asks_workspace_mode() {
             return false;
         }
         // Exactly this chord: `consume_shortcut` takes Ctrl+Alt+, too, which AltGr sends on Windows.
