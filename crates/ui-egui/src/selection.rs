@@ -28,9 +28,12 @@ use fieldcraft_render::{DisplayMesh, Rgb, Scene, SceneLine, ScenePoint, SceneTri
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub mod area;
 pub mod tools;
 
-/// Most items a selection holds; a box or a list beyond it is cut there (and says so).
+use area::Area;
+
+/// Most items a selection holds; a box, a lasso or a list beyond it is cut there (and says so).
 pub const MAX_SELECTION: usize = 100_000;
 /// How far (pixels) from a node or vertex, and from an edge, a click still picks it.
 const POINT_RADIUS: f64 = 8.0;
@@ -867,11 +870,20 @@ impl Picker<'_> {
     /// centre, in front of every drawn face). ([`Selection::apply`] keeps at most
     /// [`MAX_SELECTION`].)
     pub fn pick_box(&self, proj: &Projector, rect: [f64; 4], filter: Filter, through: bool) -> Vec<Item> {
-        if !rect.iter().all(|v| v.is_finite()) {
-            return Vec::new();
-        }
-        let (x0, x1, y0, y1) = (rect[0].min(rect[2]), rect[0].max(rect[2]), rect[1].min(rect[3]), rect[1].max(rect[3]));
-        let inside = |p: Vec3| proj.screen(p).is_some_and(|s| (x0..=x1).contains(&s[0]) && (y0..=y1).contains(&s[1]));
+        Area::of_box(rect).map_or_else(Vec::new, |area| self.pick_area(proj, &area, filter, through))
+    }
+
+    /// What `filter` picks inside `area`, a box or a free-hand outline, as [`Picker::pick_box`] says.
+    pub fn pick_area(&self, proj: &Projector, area: &Area, filter: Filter, through: bool) -> Vec<Item> {
+        // Nothing drawn has more than three corners.
+        let inside = |points: &[Vec3]| {
+            let mut at = [[0.0; 2]; 3];
+            for (slot, p) in at.iter_mut().zip(points) {
+                let Some(s) = proj.screen(*p) else { return false };
+                *slot = [s[0], s[1]];
+            }
+            at.get(..points.len()).is_some_and(|piece| area.holds(piece))
+        };
         let depth = if through { None } else { DepthMap::new(proj, self.drawn()) };
         if !through && depth.is_none() {
             return Vec::new();
@@ -884,7 +896,7 @@ impl Picker<'_> {
         // Callers pass only drawn pieces: clipped triangles and segments, kept points.
         let mut piece = |item: Item, points: &[Vec3], centre: Vec3| {
             let e = found.entry(item).or_insert((true, false));
-            e.0 &= points.iter().all(|p| inside(*p));
+            e.0 = e.0 && inside(points);
             e.1 |= seen(centre);
         };
         let tri_centre = |p: &[Vec3; 3]| (p[0] + p[1] + p[2]) * (1.0 / 3.0);
@@ -2096,6 +2108,27 @@ pub(crate) mod tests {
         assert_eq!(p.pick_box(&proj, [0.0, 0.0, 400.0, 300.0], Filter::Faces, false), vec![Item::Geometry(GeometryRef::face("Bar", "end").unwrap())]);
         assert_eq!(p.pick_box(&proj, [5.0, 5.0, 6.0, 6.0], Filter::Nodes, false), vec![]);
         assert_eq!(p.pick_box(&proj, [f64::NAN, 0.0, 1.0, 1.0], Filter::Nodes, false), vec![]);
+    }
+
+    /// A lasso round three of the end's four cells, an L, takes those three and their eight nodes. The
+    /// end face reaches over its notch, and is not taken.
+    #[test]
+    fn a_lasso_takes_what_is_wholly_inside_it() {
+        let s = Scene3::new(bar(4, 2, 2));
+        let p = s.picker();
+        let proj = end_view(&s.display);
+        let at = |y: f64, z: f64| pixel(&proj, Vec3::new(4.0, y, z));
+        let l = [at(-0.2, -0.2), at(2.2, -0.2), at(2.2, 1.2), at(1.2, 1.2), at(1.2, 2.2), at(-0.2, 2.2)];
+        let area = Area::Outline(area::Outline::new(&l).unwrap());
+        // Elements 4 and 8 are the lower row of the end, 12 and 16 the upper.
+        assert_eq!(p.pick_area(&proj, &area, Filter::Elements, false), vec![Item::Element(4), Item::Element(8), Item::Element(12)]);
+        assert_eq!(p.pick_area(&proj, &area, Filter::ElementFaces, false).len(), 3);
+        assert_eq!(p.pick_area(&proj, &area, Filter::Nodes, false).len(), 8);
+        assert_eq!(p.pick_area(&proj, &area, Filter::Nodes, true).len(), 8 * 5, "through the bar");
+        assert_eq!(p.pick_area(&proj, &area, Filter::Faces, false), vec![]);
+        let around = [at(-0.2, -0.2), at(2.2, -0.2), at(2.2, 2.2), at(-0.2, 2.2)];
+        let area = Area::Outline(area::Outline::new(&around).unwrap());
+        assert_eq!(p.pick_area(&proj, &area, Filter::Faces, false), vec![Item::Geometry(GeometryRef::face("Bar", "end").unwrap())]);
     }
 
     #[test]

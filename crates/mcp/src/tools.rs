@@ -363,12 +363,13 @@ pub fn tool_definitions() -> Vec<Value> {
              bodies, nodes, element_faces, elements), `on_geometry` (with a mesh filter, pick that geometry kind and \
              select the mesh on it; null turns it off), `mode` (replace, add, remove, toggle), `clear`, items by name and \
              label as model.set.create takes them (`geometry`, `nodes`, `elements`, `faces`), a pick at a window point \
-             `at` [x, y] or the visible items in a box `box` [x0, y0, x1, y1]. Returns the selection; its `params` are \
-             a set's members.",
+             `at` [x, y], or the visible items in a box `box` [x0, y0, x1, y1] or in a closed outline `lasso` \
+             [[x, y], …]. Returns the selection; its `params` are a set's members.",
             obj(
                 json!({
                     "filter": {"type": "string", "enum": ["faces", "edges", "vertices", "bodies", "nodes", "element_faces", "elements"]},
                     "box_mode": {"type": "boolean", "description": "Box selection on or off in the window"},
+                    "lasso_mode": {"type": "boolean", "description": "Lasso selection on or off in the window"},
                     "on_geometry": {"type": ["string", "null"], "enum": ["faces", "edges", "vertices", "bodies", null], "description": "Select on geometry: with a mesh filter, picks are of this geometry kind and select the mesh on it; null turns it off"},
                     "mode": {"type": "string", "enum": ["replace", "add", "remove", "toggle"]},
                     "clear": {"type": "boolean", "description": "Empty the selection first"},
@@ -378,6 +379,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "faces": {"type": "array", "items": {"type": "object"}, "description": "[{element, face}]"},
                     "at": {"type": "array", "items": {"type": "number"}, "description": "Window point [x, y] to pick at"},
                     "box": {"type": "array", "items": {"type": "number"}, "description": "Window box [x0, y0, x1, y1]"},
+                    "lasso": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}, "description": "Window points [x, y] of a closed outline, 3 to 4096"},
                 }),
                 &[],
             ),
@@ -485,12 +487,15 @@ fn pick(a: &Map<String, Value>, keys: &[&str]) -> Value {
 /// The `ui.select` parameters of a `select` call. `on_geometry: null` is kept: it turns
 /// picking on geometry off, where leaving the key out keeps the window's setting.
 pub(crate) fn select_params(a: &Map<String, Value>) -> Result<Value, String> {
-    let mut p = pick(a, &["filter", "box_mode", "on_geometry", "mode", "clear", "geometry", "nodes", "elements", "faces", "at", "box"]);
+    let mut p = pick(
+        a,
+        &["filter", "box_mode", "lasso_mode", "on_geometry", "mode", "clear", "geometry", "nodes", "elements", "faces", "at", "box", "lasso"],
+    );
     if let (Some(Value::Null), Some(o)) = (a.get("on_geometry"), p.as_object_mut()) {
         o.insert("on_geometry".into(), Value::Null);
     }
     if p.as_object().is_none_or(|o| o.is_empty()) {
-        return Err("select: give `filter`, `mode`, `clear`, items, `at` or `box`".into());
+        return Err("select: give `filter`, `mode`, `clear`, items, `at`, `box` or `lasso`".into());
     }
     Ok(p)
 }

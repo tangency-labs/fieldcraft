@@ -14,7 +14,7 @@ use fieldcraft_render::Vec3;
 
 use super::{BodyNames, Filter, Item, MAX_SELECTION, Picker, edge_key};
 
-/// The milestone the planned pick methods and filters (Lasso, Facing) are scheduled for.
+/// The milestone the planned pick filter (Facing) is scheduled for.
 pub const PLANNED: &str = "M9";
 
 /// Grow's angle until one is chosen (degrees, the New Set design's "Grow ≤ 20°"): blends and
@@ -29,7 +29,7 @@ pub enum By {
     Click,
     /// A left drag picks what lies inside the box.
     Box,
-    /// A free-hand outline (planned).
+    /// A left drag draws a free-hand outline and picks what lies inside it.
     Lasso,
     /// Mesh labels typed in a field.
     Ids,
@@ -50,7 +50,6 @@ impl By {
     /// Why this method cannot pick `filter`'s kind, if it cannot.
     pub fn unavailable(self, filter: Filter) -> Option<String> {
         match self {
-            By::Lasso => Some(format!("Lasso selection is planned ({PLANNED})")),
             By::Ids if filter.geometry() => Some("Ids pick mesh nodes, elements, element faces and element edges".into()),
             _ => None,
         }
@@ -68,7 +67,7 @@ pub struct Part {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tool {
     pub by: By,
-    /// A box picks through the model (else only what is visible).
+    /// A box or a lasso picks through the model (else only what is visible).
     pub through: bool,
     /// Only items on this part.
     pub part: Option<Part>,
@@ -119,7 +118,7 @@ pub fn grows(filter: Filter) -> bool {
 }
 
 impl Tool {
-    /// The kind a click or a box picks with `filter`: the geometry kind of Select on geometry
+    /// The kind a click, a box or a lasso picks with `filter`: the geometry kind of Select on geometry
     /// while the filter is a mesh kind, else the filter's own. Grow follows this kind, as
     /// [`Tool::refine`] is given it.
     pub fn picks(&self, filter: Filter) -> Filter {
