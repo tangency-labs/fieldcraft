@@ -345,6 +345,16 @@ impl BeamPlot {
         BeamPlot::new(model, r, &BeamView::von_mises(), bands, units).ok()
     }
 
+    /// The same diagrams with the legend `view` gives: a stress's over its range, where one is set.
+    pub fn in_view(mut self, view: &crate::results::ResultsView, units: &DisplaySystem) -> BeamPlot {
+        if self.view.quantity.is_stress() && (view.range_min.is_some() || view.range_max.is_some()) {
+            let quantity = self.view.quantity.quantity();
+            let shown = |v: f64| quantity.map_or(v, |q| crate::results::shown(q, v, units));
+            self.bands = Bands::clamped(self.bands.min, self.bands.max, view.range_min.map(shown), view.range_max.map(shown), self.bands.count);
+        }
+        self
+    }
+
     /// The same diagrams times `factor`, in the same bands (a proportional load, animated).
     pub fn scaled(&self, factor: f64) -> BeamPlot {
         let mut out = self.clone();
@@ -1119,6 +1129,46 @@ mod tests {
         assert!(axis(&scene) > 0);
     }
 
+    /// A stress's legend is clamped to a range as a field's is: in display units, kept while the stress shows and with
+    /// saved views, the values themselves left as they are. Forces have none, as their diagrams' size follows the legend.
+    #[test]
+    fn a_stress_legend_can_be_limited() {
+        let mut s = frame();
+        s.execute("model.material.strength", &json!({"name": "Steel", "yield": 235})).unwrap();
+        let free = s.execute("results.contour", &json!({"field": "von_mises"})).unwrap();
+        let most = free["beams"]["range"]["max"]["value"].as_f64().unwrap();
+        let limit = (0.6 * most).round();
+        let near = |v: &Value, want: f64| (v.as_f64().unwrap() - want).abs() <= 1e-9 * most;
+        let r = s.execute("results.contour", &json!({"field": "von_mises", "range": {"max": limit}})).unwrap();
+        assert!(near(&r["beams"]["legend"]["max"], limit) && near(&r["beams"]["legend"]["min"], 0.0), "{r}");
+        assert_eq!(r["beams"]["range"], free["beams"]["range"], "the values are what they were");
+        assert!((s.results_view.as_ref().unwrap().range_max.unwrap() - limit * 1e6).abs() < 1.0, "kept in Pa");
+        let p = plot(&s).in_view(s.results_view.as_ref().unwrap(), s.units());
+        assert!(p.bands.over && p.bands.is_over(p.bands.band(p.max.value).unwrap()), "{:?}", p.bands);
+        // Kept with the other settings, and told apart from a change of quantity.
+        let r = s.execute("results.beam.show", &json!({"labels": false})).unwrap();
+        assert!(near(&r["beams"]["legend"]["max"], limit), "{r}");
+        let r = s.execute("results.beam.show", &json!({"range": {"min": 2, "max": "auto"}})).unwrap();
+        assert!(near(&r["beams"]["legend"]["min"], 2.0) && near(&r["beams"]["legend"]["max"], most), "{r}");
+        let r = s.execute("results.beam.show", &json!({"quantity": "stress"})).unwrap();
+        assert_eq!(s.results_view.as_ref().map(|v| (v.range_min, v.range_max)), Some((None, None)), "{r}");
+        let r = s.execute("results.beam.show", &json!({"quantity": "utilisation", "range": {"max": 0.5}})).unwrap();
+        assert!(near(&r["beams"]["legend"]["max"], 0.5), "{r}");
+        let r = s.execute("results.beam.show", &json!({"range": "auto"})).unwrap();
+        assert!(!near(&r["beams"]["legend"]["max"], 0.5), "{r}");
+        for (params, about) in [
+            (json!({"quantity": "M_y", "range": {"max": 5}}), "stress"),
+            (json!({"quantity": "von_mises", "range": {"min": 5, "max": 5}}), "below"),
+            (json!({"quantity": "von_mises", "range": 5}), "range"),
+            (json!({"quantity": "von_mises", "range": {"max": "high"}}), "range"),
+        ] {
+            let e = s.execute("results.beam.show", &params).unwrap_err().to_string();
+            assert!(e.contains(about), "{params}: {e}");
+        }
+        let e = s.execute("results.contour", &json!({"field": "safety_factor", "range": {"max": 4}})).unwrap_err().to_string();
+        assert!(e.contains("utilisation"), "{e}");
+    }
+
     /// A saved view keeps the diagrams as they were set, and one saved without them shows none.
     #[test]
     fn a_saved_view_keeps_the_diagrams() {
@@ -1172,9 +1222,6 @@ mod tests {
         s.execute("results.contour", &json!({"field": "displacement"})).unwrap();
         assert!(s.results_report().get("beams").is_none() && s.results_report()["view"].get("beams").is_none());
         assert_eq!(s.execute("results.contour", &json!({"field": "von_mises"})).unwrap(), first);
-        assert!(
-            s.execute("results.contour", &json!({"field": "von_mises", "range": {"max": 10}})).unwrap_err().to_string().contains("not supported yet")
-        );
         let r = s.execute("results.beam.show", &json!({"quantity": "V_z"})).unwrap();
         assert!(r["view"]["contour"].is_null() && r["beams"]["quantity"] == "V_z" && r["beams"]["unit"] == "N", "{r}");
         // What is left out stays.

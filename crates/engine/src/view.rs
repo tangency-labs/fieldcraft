@@ -854,6 +854,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
     if let (Some(beams), Kind::Static(solved)) = (&view.beams, result.kind())
         && let Ok(plot) = crate::beam_plot::BeamPlot::new(&s.model, solved, beams, view.bands, s.units())
     {
+        let plot = plot.in_view(view, s.units());
         let size = Show::DEFAULT.extent(base).diagonal();
         let color = |band: Option<u32>| band.map_or(p.no_result, |k| bands_color(&p.contour, p.contour_over, &plot.bands, k));
         scene.lighting = Lighting::Contour;

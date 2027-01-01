@@ -1688,10 +1688,11 @@ impl Session {
             }
         }
         if let (Some(view), Kind::Static(solved)) = (&v.beams, r.kind()) {
-            match crate::beam_plot::BeamPlot::new(&self.model, solved, view, v.bands, display) {
+            match crate::beam_plot::BeamPlot::new(&self.model, solved, view, v.bands, display).map(|p| p.in_view(v, display)) {
                 Ok(plot) => {
+                    let legend = &plot.bands;
                     let end = |p: &crate::beam_plot::Peak| json!({"value": p.value, "element": p.element, "node": p.node});
-                    out["beams"] = json!({"quantity": view.quantity, "label": view.quantity.label(), "unit": plot.unit, "convention": view.quantity.convention(view.diagram).join("; "), "range": {"min": end(&plot.min), "max": end(&plot.max)}, "legend": {"min": plot.bands.min, "max": plot.bands.max}});
+                    out["beams"] = json!({"quantity": view.quantity, "label": view.quantity.label(), "unit": plot.unit, "convention": view.quantity.convention(view.diagram).join("; "), "range": {"min": end(&plot.min), "max": end(&plot.max)}, "legend": {"min": legend.min, "max": legend.max}});
                     if !plot.notes.is_empty() {
                         out["beams"]["notes"] = json!(plot.notes);
                     }

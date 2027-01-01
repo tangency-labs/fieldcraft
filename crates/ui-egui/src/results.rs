@@ -465,9 +465,9 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
         None => (None, None),
     };
     let beams = match (&view.beams, result.kind()) {
-        (Some(v), Kind::Static(r)) => {
-            Some(BeamPlot::new(&session.model, r, v, view.bands, units).map(Arc::new).map_err(|e| Arc::from(e.to_string())))
-        }
+        (Some(v), Kind::Static(r)) => Some(
+            BeamPlot::new(&session.model, r, v, view.bands, units).map(|b| Arc::new(b.in_view(view, units))).map_err(|e| Arc::from(e.to_string())),
+        ),
         _ => beside.filter(|_| contour.is_some()).map(Ok),
     };
     Some(Prepared { scale: scale(session, view, result, pick, base), contour, flow, unavailable, waiting, flow_error, beams })

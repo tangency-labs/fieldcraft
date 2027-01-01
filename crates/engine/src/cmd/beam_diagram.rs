@@ -48,7 +48,7 @@ pub const DIAGRAM: CommandSpec = CommandSpec {
 pub const SHOW: CommandSpec = CommandSpec {
     id: "results.beam.show",
     label: "Beam Diagrams",
-    params: r#"{"step": "Load", "quantity": "M_y" (N, V_y, V_z, T, M_y, M_z, von_mises, stress, utilisation, or "none" to stop), "set": "girders" (default every beam; null for every beam again), "diagram": true, "members": false, "labels": true, "size": 0.1, "bands": 12} — draws a static step's section forces on its beams, in place of a contour: `diagram` the curve along each member, `members` the members themselves in the legend's colours (grey without it), `labels` each member's largest and smallest value (in the window the largest first, as far as there is room: zoom in for more). Values and signs are results.beam.diagram's. Bending moments are drawn on the side they pull on (M_y > 0 towards the section's +z, M_z > 0 towards −y), the others towards +z (V_y: +y) where positive. `von_mises` colours the sections' surfaces by von Mises' stress from all six section forces, each point of the profile by its own value, `utilisation` by it over the yield strength (at its largest one over results.beam.stress's safety factor) and `stress` by the normal stress from axial force and bending alone, which the legend says; they have no diagram. `size` is the height of the largest value as a share of the model's size (0.01 to 1, default 0.1). What is left out stays as shown. results.contour shows a field again"#,
+    params: r#"{"step": "Load", "quantity": "M_y" (N, V_y, V_z, T, M_y, M_z, von_mises, stress, utilisation, or "none" to stop), "set": "girders" (default every beam; null for every beam again), "diagram": true, "members": false, "labels": true, "size": 0.1, "bands": 12, "range": {"min"?: 0, "max"?: 200} | "auto"} — draws a static step's section forces on its beams, in place of a contour: `diagram` the curve along each member, `members` the members themselves in the legend's colours (grey without it), `labels` each member's largest and smallest value (in the window the largest first, as far as there is room: zoom in for more). Values and signs are results.beam.diagram's. Bending moments are drawn on the side they pull on (M_y > 0 towards the section's +z, M_z > 0 towards −y), the others towards +z (V_y: +y) where positive. `von_mises` colours the sections' surfaces by von Mises' stress from all six section forces, each point of the profile by its own value, `utilisation` by it over the yield strength (at its largest one over results.beam.stress's safety factor) and `stress` by the normal stress from axial force and bending alone, which the legend says; they have no diagram. `size` is the height of the largest value as a share of the model's size (0.01 to 1, default 0.1). What is left out stays as shown. results.contour shows a field again; `range` limits a stress's legend: what is above `max` is drawn in the over colour, what is below `min` in the lowest, each end following the values when left out or "auto", and another quantity starts without one"#,
     form: Some(super::forms::RESULTS_BEAM_SHOW),
     kind: CommandKind::Session,
     requires: &[crate::requirement::Requirement::Result],
@@ -290,6 +290,23 @@ pub(crate) fn show(s: &mut Session, p: &Value) -> Result<Value> {
     if bands.is_some_and(|b| !(MIN_BANDS..=MAX_BANDS).contains(&b)) {
         return Err(EngineError::invalid("bands", format!("must be a whole number from {MIN_BANDS} to {MAX_BANDS}")));
     }
+    // A stress's legend is kept in SI, as a field's.
+    let range = match p.get("range") {
+        Some(r) if !r.is_null() && r != "auto" && !quantity.is_stress() => {
+            return Err(EngineError::invalid("range", "is for a stress: a force's legend follows its values, as the size of its diagrams does"));
+        }
+        Some(r) => {
+            let input = s.input_units().clone();
+            Some(super::results::legend_range(r, &|k, v| match quantity.quantity() {
+                Some(q) if v.is_number() => {
+                    v.as_f64().map(|x| input.to_si(q, x).map_err(|e| EngineError::invalid(format!("range/{k}"), e.to_string())))
+                }
+                Some(q) => crate::units::read(v, q, &input).map(|x| x.map_err(|e| EngineError::invalid(format!("range/{k}"), e.to_string()))),
+                None => v.as_f64().filter(|x| x.is_finite()).map(Ok),
+            })?)
+        }
+        None => None,
+    };
     // Refused here, not left to the picture.
     let (result, _) = s.latest_result(&step).ok_or_else(|| EngineError::Params(format!("step `{step}` has no result")))?;
     let Kind::Static(r) = result.kind() else {
@@ -297,7 +314,14 @@ pub(crate) fn show(s: &mut Session, p: &Value) -> Result<Value> {
     };
     BeamPlot::new(&s.model, r, &view, MIN_BANDS, s.units())?;
     let v = super::results::view_of(s, &step)?;
-    (v.contour, v.range_min, v.range_max) = (None, None, None);
+    // The range is of the quantity shown: another follows its own values.
+    if v.beams.as_ref().is_none_or(|b| b.quantity != quantity) {
+        (v.range_min, v.range_max) = (None, None);
+    }
+    if let Some(range) = range {
+        (v.range_min, v.range_max) = range;
+    }
+    v.contour = None;
     if let Some(b) = bands {
         v.bands = b;
     }

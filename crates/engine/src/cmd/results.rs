@@ -283,10 +283,14 @@ fn contour(s: &mut Session, p: &Value) -> Result<Value> {
         _ => None,
     };
     if let Some(quantity) = on_sections.filter(|_| s.latest_result(&step).is_some_and(|(r, _)| crate::results::beams_alone(r, &s.model))) {
-        if p.get("range").is_some_and(|r| !r.is_null() && r != "auto") {
-            return Err(EngineError::invalid("range", "not supported yet for a stress on beam sections: its legend follows the values"));
-        }
         let mut show = json!({"step": step, "quantity": quantity, "set": null});
+        if let Some(range) = p.get("range") {
+            if field == Some(Field::SafetyFactor) && !range.is_null() && range != "auto" {
+                let why = "beams show a safety factor as its inverse, the utilisation: give its range with results.beam.show";
+                return Err(EngineError::invalid("range", why));
+            }
+            show["range"] = range.clone();
+        }
         if let Some(bands) = bands {
             show["bands"] = json!(bands);
         }
@@ -384,7 +388,7 @@ fn contour(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// `results.contour`'s `range`: `"auto"` or null (follow the field), or `{min?, max?}`, each a
 /// value `value` reads (to SI; `None`: not a value), null or `"auto"`; `min` below `max`.
-fn legend_range(r: &Value, value: &dyn Fn(&str, &Value) -> Option<Result<f64>>) -> Result<(Option<f64>, Option<f64>)> {
+pub(super) fn legend_range(r: &Value, value: &dyn Fn(&str, &Value) -> Option<Result<f64>>) -> Result<(Option<f64>, Option<f64>)> {
     let bound = |k: &str| -> Result<Option<f64>> {
         match r.get(k) {
             None | Some(Value::Null) => Ok(None),

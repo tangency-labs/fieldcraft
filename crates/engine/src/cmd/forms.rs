@@ -4867,6 +4867,15 @@ pub const RESULTS_BEAM_SHOW: &[Field] = &[
     flag("labels", "Peak values").help("Write each member's largest and smallest value.").def("true"),
     num("size", "Size", D::None).help("Height of the largest value as a share of the model's size, 0.01 to 1.").def("0.1"),
     int("bands", "Bands", 2, 24).help("Number of colour bands.").def("12"),
+    group(
+        "range",
+        "Legend range",
+        &[
+            num("min", "Min", D::None).help("Values below it take the lowest colour.").hint("the smallest value"),
+            num("max", "Max", D::None).help("Values above it are drawn in the over colour.").hint("the largest value"),
+        ],
+    )
+    .help("Limit a stress's legend, in the display units; empty follows the values."),
 ];
 pub const RESULTS_FATIGUE: &[Field] = &[
     SOLVED,

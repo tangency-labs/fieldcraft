@@ -308,6 +308,10 @@ fn legend_layout(plot: &Plot, painter: &egui::Painter, view: Rect, rect: Rect, a
         let scale = l.max.1.abs().max(l.min.1.abs());
         lines.push((format!("Legend clamped to {} … {}", number_in(l.bands.min, scale), number_in(l.bands.max, scale)), t.warm));
     }
+    if let Some(b) = plot.beams.as_ref().filter(|b| plot.contour.is_none() && (b.bands.over || b.bands.clipped_below)) {
+        let scale = b.max.value.abs().max(b.min.value.abs());
+        lines.push((format!("Legend clamped to {} … {}", number_in(b.bands.min, scale), number_in(b.bands.max, scale)), t.warm));
+    }
     if let Some((lo, hi)) = plot.contour.as_ref().and_then(|l| l.wall) {
         let scale = lo.abs().max(hi.abs());
         lines.push((format!("Wall layer beyond range: {} … {}", number_in(lo, scale), number_in(hi, scale)), t.text_dim));
@@ -387,7 +391,8 @@ fn legend(plot: &Plot, painter: &egui::Painter, layout: Legend, t: &Tokens) -> V
     let swatch_bottom = y + bands.count as f32 * band_height + (rows - bands.count) as f32 * SWATCH.y;
     let mut last_label = y;
     // The values are right-aligned on their widest, so their decimal points line up.
-    let highest = if bands.over { max } else { bands.level(bands.count) };
+    // A moment of an animation may stay within the limits its full values go beyond: the end bands then have no value.
+    let highest = if bands.over { max.max(bands.max) } else { bands.level(bands.count) };
     let value_w = (0..=bands.count)
         .map(|k| bands.level(k))
         .chain([highest])
@@ -406,7 +411,7 @@ fn legend(plot: &Plot, painter: &egui::Painter, layout: Legend, t: &Tokens) -> V
         let r = Rect::from_min_size(pos2(origin.x + 10.0, y), vec2(SWATCH.x, h));
         let c = fieldcraft_render::contour::bands_color(&stops, over, bands, k);
         painter.rect_filled(r, 0.0, Color32::from_rgb(c.0, c.1, c.2));
-        if top_row {
+        if top_row && (!bands.is_over(k) || max > bands.max) {
             let top = if bands.is_over(k) { max } else { bands.level(k + 1) };
             painter.text(pos2(r.right() + 6.0 + value_w, r.top()), Align2::RIGHT_CENTER, number_in(top, scale), font.clone(), t.overlay_text);
         }
@@ -415,7 +420,15 @@ fn legend(plot: &Plot, painter: &egui::Painter, layout: Legend, t: &Tokens) -> V
         let bottom_row = row == 0;
         if bottom_row || (r.bottom() - last_label >= SWATCH.y && swatch_bottom - r.bottom() >= SWATCH.y) {
             let level = if bands.is_under(k) { min } else { bands.level(k) };
-            painter.text(pos2(r.right() + 6.0 + value_w, r.bottom()), Align2::RIGHT_CENTER, number_in(level, scale), font.clone(), t.overlay_text);
+            if !bands.is_under(k) || min < bands.min {
+                painter.text(
+                    pos2(r.right() + 6.0 + value_w, r.bottom()),
+                    Align2::RIGHT_CENTER,
+                    number_in(level, scale),
+                    font.clone(),
+                    t.overlay_text,
+                );
+            }
             last_label = r.bottom();
         }
         y = r.bottom();
@@ -544,6 +557,35 @@ fn legend_params(plot: &Plot, key: &str, value: Value) -> Value {
     let mut range = json!({"min": plot.view.range_min, "max": plot.view.range_max});
     range[key] = value;
     json!({"step": plot.view.step, "field": field, "range": range})
+}
+
+/// The ends of the legend of a stress on the beams' sections: each follows the values (Auto) or is clamped.
+fn beam_legend_rows(plot: &Plot, ui: &mut egui::Ui, run: &mut Vec<(&'static str, Value)>) {
+    let Some(b) = plot.beams.as_ref().filter(|b| plot.contour.is_none() && b.view.quantity.is_stress()) else { return };
+    let legend = &b.bands;
+    let unit = if b.unit.is_empty() { String::new() } else { format!(" {}", b.unit) };
+    for (label, key, set, value) in [("Legend max", "max", plot.view.range_max, legend.max), ("Legend min", "min", plot.view.range_min, legend.min)] {
+        kit::row(ui, label, |ui| {
+            let mut auto = set.is_none();
+            let tip = format!("Follow the {} stress; untick to clamp the legend", if key == "max" { "largest" } else { "smallest" });
+            if kit::checkbox(ui, "Auto", &mut auto).backing_on_hover_text(tip).changed() {
+                run.push(("results.beam.show", beam_range(plot, legend.min, legend.max, key, if auto { json!("auto") } else { json!(value) })));
+            }
+            let mut v = value;
+            let speed = (b.max.value - b.min.value).abs().max(MIN_DRAG_SPAN) * 0.005;
+            if ui.add_enabled_ui(set.is_some(), |ui| column_number_field(ui, &mut v, f64::MIN..=f64::MAX, speed, &unit)).inner.changed() {
+                run.push(("results.beam.show", beam_range(plot, legend.min, legend.max, key, json!(v))));
+            }
+        });
+    }
+}
+
+/// `results.beam.show`'s parameters that change one end of a stress's legend (`key` `min` or `max`), drawn from `min` to
+/// `max` in the display units, keeping the other end.
+fn beam_range(plot: &Plot, min: f64, max: f64, key: &str, value: Value) -> Value {
+    let mut range = json!({"min": plot.view.range_min.map(|_| min), "max": plot.view.range_max.map(|_| max)});
+    range[key] = value;
+    json!({"step": plot.view.step, "range": range})
 }
 
 /// The probed node: a marker on it, and where its card goes beside it, inside the viewport and
@@ -743,6 +785,7 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
             });
         }
     }
+    beam_legend_rows(plot, ui, &mut run);
     // A finite-volume vorticity range is saved into the step (results.view.save), as the multiple of U/D its bound is.
     if plot.view.contour == Some(Field::Vorticity) && matches!(plot.result.kind(), Kind::FluidFv(_)) {
         kit::row(ui, "Saved range", |ui| {
