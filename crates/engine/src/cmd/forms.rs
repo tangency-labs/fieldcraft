@@ -4842,6 +4842,17 @@ pub const RESULTS_BEAM_STRESS: &[Field] = &[
     path("path", "CSV file", true)
         .help("Optional table in display units, a row per point: member,element,s,x,y,z,stress_max,stress_min,von_mises,safety_factor."),
 ];
+pub const RESULTS_BEAM_SECTION: &[Field] = &[
+    SOLVED,
+    int("element", "Element", 1, u32::MAX as i64).help("A beam element: the cut goes through the member it is in.").req(),
+    num("s", "Distance", D::Length)
+        .help("Of the cut from the member's start; where its von Mises stress is largest when empty.")
+        .hint("the worst cut"),
+    choice("side", "Side", &[("after", "After"), ("before", "Before")]).help("At a joint between two elements: of which one.").def("\"after\""),
+    choice("quantity", "Stress", &[("von_mises", "Von Mises"), ("normal", "Normal"), ("shear", "Shear"), ("utilisation", "Utilisation")])
+        .help("The stress shown over the section.")
+        .def("\"von_mises\""),
+];
 pub const RESULTS_BEAM_SHOW: &[Field] = &[
     SOLVED,
     choice(

@@ -82,6 +82,7 @@ pub fn known(command: &str, v: &Value, units: &DisplaySystem) -> Option<String> 
     }
     let count = |key: &str| v.get(key).map_or(0, |x| x.as_array().map(Vec::len).or_else(|| x.as_object().map(Map::len)).unwrap_or(0));
     let line = match command {
+        crate::beam_section::COMMAND => crate::beam_section::summary(v, units),
         "model.check" => {
             let (e, w) = (v["errors"].as_u64().unwrap_or(0), v["warnings"].as_u64().unwrap_or(0));
             Some(if e + w == 0 { "ready to solve, no issues".to_string() } else { format!("{}, {}", plural(e, "error"), plural(w, "warning")) })
@@ -307,6 +308,8 @@ enum Act {
     Start(&'static str),
     Tab(Tab),
     Rerun,
+    /// Run the reply's command again with other parameters (a cut moved along its beam).
+    With(Value),
     /// Pick a design entity in the viewport (a body, face or edge from the Bodies list).
     Pick(fieldcraft_model::GeometryRef),
     /// Open or close a Feature Graph row's details: (body, feature id).
@@ -372,6 +375,9 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
             "mesh.check.duplicates" => duplicates(ui, t, &reply.value),
             "results.sparameters" => crate::sparameters::show(ui, t, &reply.value, app.session.units()),
             "results.beam.diagram" => beam_forces(ui, t, &reply.value, app.session.units()),
+            crate::beam_section::COMMAND => {
+                acts.extend(crate::beam_section::show(ui, t, &reply.params, &reply.value, app.session.units()).map(Act::With));
+            }
             "model.fluid_region.check" => fluid_check(ui, t, &reply.value),
             "geometry.defeature.propose" => defeature_list(ui, t, &reply.value, app.session.units(), &mut acts),
             "geometry.features" => {
@@ -408,6 +414,9 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
             }
             Act::Rerun => {
                 let _ = app.run(&reply.command, reply.params.clone());
+            }
+            Act::With(params) => {
+                let _ = app.run(&reply.command, params);
             }
             Act::Pick(g) => app.select([crate::selection::Item::Geometry(g)], crate::selection::Mode::Replace),
             Act::Open(key) => {
@@ -1584,10 +1593,14 @@ fn beam_member(m: &Value, units: &DisplaySystem) -> (String, Vec<(String, String
         let q = if matches!(name, "T" | "M_y" | "M_z") { Quantity::Moment } else { Quantity::Force };
         let end = |side: &str| {
             let e = &m["extremes"][name][side];
-            Some((e["value"].as_f64()?, e["s"].as_f64()?))
+            Some((e["value"].as_f64()?, e["s"].as_f64()?, e["element"].as_u64()))
         };
         let (low, high) = (end("min")?, end("max")?);
-        let at = |(value, s): (f64, f64)| format!("{} at {}", shown(value, q), shown(s, Quantity::Length));
+        // With the element: at a joint the forces jump between two.
+        let at = |(value, s, element): (f64, f64, Option<u64>)| {
+            let of = element.map_or(String::new(), |e| format!(" in element {e}"));
+            format!("{} at {}{of}", shown(value, q), shown(s, Quantity::Length))
+        };
         let text = if low.0 == high.0 { shown(low.0, q) } else { format!("{}, {}", at(low), at(high)) };
         Some((name.to_string(), text))
     });
@@ -2387,8 +2400,8 @@ mod tests {
         let (title, rows) = beam_member(&v["members"][0], units);
         assert_eq!(title, "3 elements, node 1 to node 4, 1,200 mm");
         let row = |name: &str| rows.iter().find(|(k, _)| k == name).unwrap().1.clone();
-        assert_eq!(row("V_z"), "−900 N at 0 mm, 900 N at 1,200 mm");
-        assert_eq!(row("M_y"), "−270,000 N·mm at 600 mm, 0 N·mm at 0 mm");
+        assert_eq!(row("V_z"), "−900 N at 0 mm in element 1, 900 N at 1,200 mm in element 3");
+        assert_eq!(row("M_y"), "−270,000 N·mm at 600 mm in element 2, 0 N·mm at 0 mm in element 1");
         assert_eq!((rows.len(), row("T")), (7, "0 N·mm".to_string()));
         assert_eq!(row("Section axes"), "y (0, 1, 0), z (0, 0, 1)");
         let mut bent = v["members"][0].clone();

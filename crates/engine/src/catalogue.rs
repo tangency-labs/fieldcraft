@@ -1035,6 +1035,7 @@ pub static CATALOGUE: &[Capability] = &[
     ),
     ready_more("results.reactions", "Reactions", Evaluate, "Values", "Reaction force and moment sums per set", &[]),
     ready("results.beam.diagram", "Beam Forces", Evaluate, "Values", "Axial, shear, torque and bending moments along beam members, with CSV export"),
+    ready("results.beam.section", "Inspect Beam", Evaluate, "Values", "The stress over a beam's cross-section, at a cut that slides along the member"),
     ready("results.beam.stress", "Beam Stress", Evaluate, "Values", "Von Mises and normal stress in beam sections from all six section forces, with a yield safety factor"),
     soon("results.free_body", "Free Body", Evaluate, "Values", "M9", "Free-body forces across a cut"),
     ready("results.difference", "Difference", Evaluate, "Values", "A nodal field of one result less that of another, node by node: load cases or frames"),

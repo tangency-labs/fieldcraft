@@ -27,6 +27,7 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods, clippy::disallowed_types))]
 
 pub mod appbar;
+mod beam_section;
 pub mod browser;
 pub mod capture;
 pub mod components;
@@ -1164,7 +1165,7 @@ impl ModelApp {
         // The reaction sums and the forces show in the results panel, not the context panel.
         let in_panel = matches!(id, "results.reactions" | "results.fluid.forces");
         // The S-parameters and the beam forces are queries shown in their reply's card, not a change of view.
-        let query = matches!(id, "results.sparameters" | "results.beam.diagram" | "results.beam.stress");
+        let query = matches!(id, "results.sparameters" | "results.beam.diagram" | "results.beam.stress" | beam_section::COMMAND);
         let display = (id.starts_with("results.") && !in_panel && !query) || id == "solve.run";
         // A command of the Evaluate tab is asked for its values, which only its reply shows.
         let evaluates = catalogue::stage_tab(id) == Some(Tab::Evaluate);
@@ -1373,6 +1374,14 @@ impl ModelApp {
         if self.file_action(spec.id, &preset, interactive) {
             self.dialog = None;
             return Ok(());
+        }
+        // A beam picked before the button is the one to inspect.
+        if spec.id == beam_section::COMMAND
+            && let [selection::Item::Element(e)] = self.pick.selection.items().iter().collect::<Vec<_>>().as_slice()
+            && self.session.model.element(*e).is_some_and(|e| e.kind.is_beam())
+        {
+            self.dialog = None;
+            return self.run(spec.id, json!({"element": e})).map(|_| ());
         }
         // No fields in the schema: nothing to fill in, so it runs (its doc may still explain it).
         if spec.form.is_some_and(<[_]>::is_empty) {

@@ -176,6 +176,8 @@ pub enum Action {
     RebuildSet,
     /// The quality of the mesh, or of the picked elements (`mesh.quality`).
     InspectQuality,
+    /// The stress over the cross-section of the picked beam, at a cut that moves along it (`results.beam.section`).
+    InspectBeam,
     /// A set of the picked entities (`model.set.create`).
     CreateSet,
     /// A section on the picked entities (`model.section.create`).
@@ -282,6 +284,7 @@ pub fn tip(target: &Target, action: &Action) -> Option<String> {
         (Action::InspectQuality, Target::MeshEntity(..) | Target::MultiSelection { .. }) => {
             format!("Element quality of the elements of this {noun}")
         }
+        (Action::InspectBeam, _) => "The stress over this beam's cross-section, at a cut that moves along the member".to_string(),
         (Action::CreateSet, Target::Body(_) | Target::SubGeometry(_) | Target::MeshEntity(..)) => {
             format!("Make a set whose members are this {noun}")
         }
@@ -330,6 +333,16 @@ fn target_name(target: &Target) -> Option<&str> {
 /// Whether command `id` can run in the session: an entry that opens its form is offered only then.
 fn runnable(app: &ModelApp, id: &str) -> bool {
     fieldcraft_engine::find_command(id).is_some_and(|spec| app.availability(spec).is_ok())
+}
+
+/// Whether `element` is a beam with section forces in the static result shown.
+fn solved_beam(app: &ModelApp, element: u32) -> bool {
+    let step = app.session.results_view.as_ref().map(|v| v.step.as_str());
+    let solved = step.and_then(|step| app.session.latest_result(step)).filter(|(_, current)| *current);
+    solved.is_some_and(|(r, _)| match r.kind() {
+        fieldcraft_engine::results::Kind::Static(r) => r.beams.iter().any(|b| b.label == element),
+        _ => false,
+    })
 }
 
 /// Whether the model has a material for a section to name: the set a section covers is made by
@@ -436,6 +449,11 @@ pub fn items(app: &ModelApp, target: &Target) -> Vec<kit::Item> {
             let node = matches!(entity, Item::Node(_));
             if !node {
                 push_entry(&mut items, target, true, "inspect_quality", "Inspect Quality…", Action::InspectQuality);
+            }
+            if let Item::Element(e) = entity
+                && solved_beam(app, *e)
+            {
+                push_entry(&mut items, target, true, "inspect_beam", "Inspect Beam", Action::InspectBeam);
             }
             push_entry(&mut items, target, true, "create_set", "Create Set…", Action::CreateSet);
             if matches!(entity, Item::Element(_)) && has_material(app) {
@@ -600,6 +618,7 @@ pub fn picked(item: &kit::Item) -> Option<Action> {
         "verify_set" => Action::VerifySet,
         "rebuild_set" => Action::RebuildSet,
         "inspect_quality" => Action::InspectQuality,
+        "inspect_beam" => Action::InspectBeam,
         "create_set" => Action::CreateSet,
         "assign_material" => Action::AssignMaterial,
         "seed_geom" => Action::SeedGeometry,
@@ -836,6 +855,10 @@ pub fn apply(app: &mut ModelApp, target: Target, action: Action) {
             }
             Ok(Value::Null)
         }
+        Action::InspectBeam => match &target {
+            Target::MeshEntity(Item::Element(e), _) => app.run("results.beam.section", json!({"element": e})),
+            _ => Ok(Value::Null),
+        },
         Action::InspectQuality => {
             let elements = match &target {
                 Target::MeshEntity(Item::Element(e), _) => vec![json!(e)],
@@ -1231,6 +1254,7 @@ mod tests {
             Action::VerifySet,
             Action::RebuildSet,
             Action::InspectQuality,
+            Action::InspectBeam,
             Action::CreateSet,
             Action::AssignMaterial,
             Action::SeedGeometry,

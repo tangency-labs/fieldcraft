@@ -10,7 +10,7 @@ of threads.
 
 | | |
 |---|---|
-| **Commands** | `solve.static` (and `solve.run`); `solve.probe`, `results.contour`, `results.reactions`, `results.beam.diagram`, `results.beam.show`, `results.beam.stress`, `results.export.vtu`, `results.export.csv` |
+| **Commands** | `solve.static` (and `solve.run`); `solve.probe`, `results.contour`, `results.reactions`, `results.beam.diagram`, `results.beam.show`, `results.beam.stress`, `results.beam.section`, `results.export.vtu`, `results.export.csv` |
 | **Step procedure** | `{"type": "static"}`; `{"type": "coupled_temperature_displacement"}` is solved by the same command ([Heat transfer](heat-transfer.md)) |
 | **Solver** | `crates/solver` (CPU, f64) |
 | **Method** | isoparametric displacement elements (Zienkiewicz, Taylor & Zhu 2013; Hughes 2000); master–slave elimination of constraints (Cook et al. 2002, §9.2); nested dissection (George 1973); supernodal Cholesky (Ng & Peyton 1993) |
@@ -404,12 +404,25 @@ load raises near itself. Replies and the legend say so.
 - **After an edit** the stress is withheld until the step is solved again: it is of the sections and the
   materials of the solve. The section forces stay, as the displacements do.
 
+**One cut.** `results.beam.section` (Evaluate › Inspect Beam, or right-click a beam of the result)
+cuts the member an `element` is in at the distance `s` from its start, at its largest von Mises
+stress when `s` is left out, and gives the six section forces there, the largest stresses with their
+points, the safety factor and the stress over the whole section, inside and out, as a mesh of
+triangles. The window draws it to scale: a slider moves the cut along the member, *Go to the largest*
+returns to the worst one, the pointer reads the stress at any point, and a frame in the view shows
+where the cut is. The colours of von Mises and the utilisation run to the member's largest value, so
+they mean the same at every cut. Where a load acts on a node inside the member the forces differ on
+its two sides, and `side` says which is meant. The signs are those of `results.beam.diagram`; what is
+not in the stress is the same as above.
+
 The shear stresses are checked to add up to their forces, to cross no free surface, and against
 textbook peaks; for rectangles, boxes and I sections, slender and stocky, the largest one of each
 force is at most 3 % below a numerical solution of the section, away from its re-entrant corners, and the
 largest von Mises stress of all six together at most 3 % in ordinary sections and 8 % in an I whose web is 0.3 to 0.5 of
 its flanges' width (36 such sections, 100 high, 30 to 300 wide, flanges of 3 to 35, ν = 0.3). The
-normal stress is checked against each section's hand formula and a solid model of the same bar (tests in `crates/fem/src/beam_stress.rs` and `crates/engine/src/cmd/beam_stress.rs`).
+normal stress is checked against each section's hand formula and a solid model of the same bar (tests in
+`crates/fem/src/beam_stress.rs` and `crates/engine/src/cmd/beam_stress.rs`), and the cuts against the tables of the
+other two commands (`crates/engine/src/cmd/beam_section.rs`).
 
 ## Worked example
 

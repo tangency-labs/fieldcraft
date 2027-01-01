@@ -89,6 +89,56 @@ struct Point {
 /// Shear stresses per unit force: τ_xy and τ_xz, each of V_y, V_z and T.
 type Unit = [[f64; 3]; 2];
 
+/// A section's material cut into triangles, to draw a stress over it. Each straight piece of a wall is meshed by
+/// itself: where two meet, the thin-wall shear flow changes abruptly and each side keeps its own points.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SectionMesh {
+    /// The corners (y, z).
+    pub points: Vec<[f64; 2]>,
+    /// Where the stress of each corner is taken: in its own piece, by a hair.
+    pub inside: Vec<[f64; 2]>,
+    pub triangles: Vec<[u32; 3]>,
+}
+
+impl SectionMesh {
+    /// A grid of `n` by `m` cells, `at` giving the place of its corner from the shares along both directions.
+    fn grid(&mut self, n: usize, m: usize, at: impl Fn(f64, f64) -> [f64; 2]) {
+        let first = self.points.len();
+        let inward = |t: f64| t + (0.5 - t) * INWARD;
+        for j in 0..=m {
+            for i in 0..=n {
+                let (s, t) = (i as f64 / n as f64, j as f64 / m as f64);
+                self.points.push(at(s, t));
+                self.inside.push(at(s, inward(t)));
+            }
+        }
+        for j in 0..m {
+            for i in 0..n {
+                let k = (first + j * (n + 1) + i) as u32;
+                let up = k + n as u32 + 1;
+                self.triangles.extend([[k, k + 1, up + 1], [k, up + 1, up]]);
+            }
+        }
+    }
+
+    /// The rectangle from (y0, z0) to (y1, z1), in cells of about `size`.
+    fn rectangle(&mut self, [y0, z0]: [f64; 2], [y1, z1]: [f64; 2], size: f64) {
+        let cells = |long: f64| ((long / size).ceil() as usize).clamp(THROUGH, 2 * ACROSS);
+        let inward = |t: f64| t + (0.5 - t) * INWARD;
+        let from = self.inside.len();
+        self.grid(cells((y1 - y0).abs()), cells((z1 - z0).abs()), |s, t| [y0 + (y1 - y0) * s, z0 + (z1 - z0) * t]);
+        for p in self.inside.iter_mut().skip(from) {
+            p[0] = y0 + (y1 - y0) * inward((p[0] - y0) / (y1 - y0));
+        }
+    }
+}
+
+/// Cells of a section's mesh across its larger side, the fewest through a wall, and how far inside its piece a corner's
+/// stress is taken, as a share of the piece.
+const ACROSS: usize = 40;
+const THROUGH: usize = 4;
+const INWARD: f64 = 1e-6; // unit-factors: a share of the section
+
 /// What the stress in a section needs of it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fibres {
@@ -230,6 +280,46 @@ impl Fibres {
                 for r in self.rings() {
                     out.extend((0..AROUND).map(|k| k as f64 / AROUND as f64 * std::f64::consts::TAU).map(|a| [r * libm::cos(a), r * libm::sin(a)]));
                 }
+            }
+            BeamProfile::General { .. } => {}
+        }
+        out
+    }
+
+    /// The section cut into triangles.
+    pub fn mesh(&self) -> SectionMesh {
+        let mut out = SectionMesh::default();
+        let size = |width: f64, height: f64| width.max(height) / ACROSS as f64;
+        match self.profile {
+            BeamProfile::Rectangle { width, height } => {
+                let (y, z) = (0.5 * width, 0.5 * height);
+                out.rectangle([-y, -z], [y, z], size(width, height));
+            }
+            BeamProfile::I { height, width, web, flange } => {
+                let (y, z, half, size) = (0.5 * width, 0.5 * height, 0.5 * web, size(width, height));
+                for [low, high] in [[-z, flange - z], [z - flange, z]] {
+                    for [from, to] in [[-y, -half], [-half, half], [half, y]] {
+                        out.rectangle([from, low], [to, high], size);
+                    }
+                }
+                out.rectangle([-half, flange - z], [half, z - flange], size);
+            }
+            BeamProfile::Box { width, height, thickness: t } => {
+                let (y, z, size) = (0.5 * width, 0.5 * height, size(width, height));
+                let (across, up) = ([[-y, t - y], [t - y, y - t], [y - t, y]], [[-z, t - z], [t - z, z - t], [z - t, z]]);
+                for (i, [y0, y1]) in across.into_iter().enumerate() {
+                    for (_, [z0, z1]) in up.into_iter().enumerate().filter(|(j, _)| (i, *j) != (1, 1)) {
+                        out.rectangle([y0, z0], [y1, z1], size);
+                    }
+                }
+            }
+            BeamProfile::Circle { .. } | BeamProfile::Pipe { .. } => {
+                let [outer, inner] = self.radii();
+                let through = (((outer - inner) * ACROSS as f64 / (2.0 * outer)).ceil() as usize).clamp(THROUGH, ACROSS);
+                out.grid(AROUND, through, |s, t| {
+                    let (a, r) = (s * std::f64::consts::TAU, inner + (outer - inner) * t);
+                    [r * libm::cos(a), r * libm::sin(a)]
+                });
             }
             BeamProfile::General { .. } => {}
         }
@@ -761,6 +851,37 @@ mod tests {
                     assert!((got - want).abs() < tolerance * scale, "{profile:?}: force {c} gives {sum:?}");
                 }
             }
+        }
+    }
+
+    /// The mesh to draw covers the material once, and its stresses are those of the section: the largest is no more than
+    /// the largest found, and comes near it.
+    #[test]
+    fn the_mesh_covers_the_section_and_has_its_stress() {
+        let forces = [4e3, -2e3, 5e3, 3e4, 2e5, -1e5];
+        for profile in [
+            BeamProfile::Rectangle { width: 30.0, height: 50.0 },
+            BeamProfile::Circle { radius: 20.0 },
+            BeamProfile::Pipe { radius: 20.0, thickness: 2.0 },
+            BeamProfile::I { height: 80.0, width: 46.0, web: 3.8, flange: 5.2 },
+            BeamProfile::Box { width: 40.0, height: 60.0, thickness: 3.0 },
+        ] {
+            let f = Fibres::new(&profile, 0.3).unwrap();
+            let m = f.mesh();
+            assert_eq!(m.points.len(), m.inside.len());
+            let area: f64 = m
+                .triangles
+                .iter()
+                .map(|t| {
+                    let [a, b, c] = t.map(|k| m.points[k as usize]);
+                    ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2.0
+                })
+                .sum();
+            // A polygon of 72 sides has 0.13 % less than its circle.
+            assert!((area.abs() / f.area - 1.0).abs() < 2e-3, "{profile:?}: {area}, not {}", f.area);
+            let most = m.inside.iter().map(|[y, z]| f.von_mises(forces, *y, *z)).fold(0.0, f64::max);
+            let found = f.worst(forces).stress;
+            assert!(most <= found * 1.003 && most > 0.97 * found, "{profile:?}: {most}, not {found}");
         }
     }
 

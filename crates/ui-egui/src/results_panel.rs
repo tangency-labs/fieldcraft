@@ -64,6 +64,7 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, rect: Rect, t: &Tokens) {
     let extremes = legend(&plot, &painter, layout, t);
     // A clean capture is the picture alone: no pins and no probe card over it.
     let placed = if app.chrome_drawn() { markers(app, &plot, &painter, rect, covered, t) } else { Vec::new() };
+    crate::beam_section::mark(app, &plot, &painter, t);
     // The probe card keeps clear of the cards and the controls over the viewport, so its close
     // button can be hit.
     let avoid: Vec<Rect> = placed.iter().chain(&app.viewport.overlays).copied().collect();
@@ -478,7 +479,7 @@ fn legend(plot: &Plot, painter: &egui::Painter, layout: Legend, t: &Tokens) -> V
 }
 
 /// `r` filled from its bottom edge (share 0) to its top (1) with the colours of a smooth scale.
-fn gradient(r: Rect, color: &impl Fn(f64) -> fieldcraft_render::Rgb) -> egui::Shape {
+pub(crate) fn gradient(r: Rect, color: &impl Fn(f64) -> fieldcraft_render::Rgb) -> egui::Shape {
     // At least as fine as the scale's own steps, for the fewest intervals.
     const PIECES: u32 = 20;
     let mut mesh = egui::Mesh::default();
