@@ -8,8 +8,8 @@ use crate::Session;
 use crate::results::{Field, Pick, field_values};
 
 /// σ_f′ = 1000 MPa, b = −0.1: an illustrative curve in round numbers (not a real material's).
-const SIGMA_F: f64 = 1000.0;
-const B: f64 = -0.1;
+pub(super) const SIGMA_F: f64 = 1000.0;
+pub(super) const B: f64 = -0.1;
 
 /// Basquin's life N = ½ (σ_ar/σ_f′)^(1/b).
 fn basquin(amplitude: f64) -> f64 {
@@ -268,6 +268,7 @@ fn the_life_at_a_hole_follows_its_stress_concentration() {
     ]);
     s.run_script(&script).unwrap();
     let r = s.execute("results.fatigue", &json!({"step": "Tension"})).unwrap();
+    assert!(!super::corner_tests::corner_warned(&r));
     // The least life is at the top of the hole, (0, 1).
     let xyz = r["min_life"]["xyz"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect::<Vec<_>>();
     assert!(xyz[0].abs() < 1e-9 && (xyz[1] - 1.0).abs() < 1e-9, "{r}");

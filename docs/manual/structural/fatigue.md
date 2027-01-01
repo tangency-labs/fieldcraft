@@ -97,6 +97,23 @@ resolves already has its stress concentration in the solved stress: do not count
 | `step` | a solved step with an assessment | the step shown | |
 | `set` | set name | every node | summarise over the set's nodes only, for example to leave out the singular stress at a point support |
 
+**Sharp inner corners.** Where the free surface turns inwards without a fillet, the exact elastic
+stress is infinite (Williams 1952), so the life there gets shorter with every finer mesh. The reply
+warns when the shortest life (or the largest damage) is read in such a corner and the damage there is
+more than 1.5 times that at every node away from the corners, about 4 % of stress. A corner is sharp when more than 225° of material lies around
+its edge: a hole or fillet meshed with at least eight linear elements to the full circle is not, and
+quadratic elements count with their curved sides. Point supports, point loads, corners between parts
+that are only tied, and corners cut by a symmetry plane are not recognised.
+
+**A mesh too coarse for a life.** A life follows the stress with a power of about ten, so a few per cent
+of stress matter. Linear elements with four to a quarter of a hole can read the stress 20 % too low, and
+the life is then several times too long, or infinite where it is not. The reply warns when the solid or 2D
+elements around the node that decides (the shortest life, the largest damage, or the least safety factor where
+nothing wears out) disagree about the stress by more than 5 % of it, on average: the von Mises stress of the
+difference between each element's stress and the nodal average (Zienkiewicz & Zhu 1987), over the nodes of
+those elements. Within one material the exact stress has no such steps. At the edge of a support and under a
+point load no mesh is fine enough, and the warning stays. Shells are not checked.
+
 ## Theory
 
 ### Proportional loading
@@ -373,3 +390,5 @@ them: they assess the load as the assessment gives it, not the illustrative defo
 - J. A. Bannantine, J. J. Comer, J. L. Handrock. *Fundamentals of Metal Fatigue Analysis.* Prentice Hall, 1990 (chapters 2 and 5).
 - R. G. Budynas, J. K. Nisbett. *Shigley's Mechanical Engineering Design*, 10th ed. McGraw-Hill, 2015 (the chapter on fatigue failure resulting from variable loading; section numbers not checked).
 - G. Kirsch. *Die Theorie der Elastizität und die Bedürfnisse der Festigkeitslehre.* Z. VDI 42:797–807, 1898.
+- M. L. Williams. *Stress singularities resulting from various boundary conditions in angular corners of plates in extension.* J. Appl. Mech. 19:526–528, 1952.
+- O. C. Zienkiewicz, J. Z. Zhu. *A simple error estimator and adaptive procedure for practical engineering analysis.* Int. J. Numer. Meth. Eng. 24:337–357, 1987.
