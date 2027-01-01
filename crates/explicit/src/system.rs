@@ -9,7 +9,7 @@ use fieldcraft_fem::constitutive::MaterialModel;
 use fieldcraft_fem::dense::inverse3;
 use fieldcraft_fem::material::Elasticity;
 use fieldcraft_fem::plane::Theory;
-use fieldcraft_fem::plasticity::J2;
+use fieldcraft_fem::plasticity::{J2, Overstress};
 use fieldcraft_fem::rotation::Mat3;
 use fieldcraft_fem::shell::{ExplicitShell, ShellSection};
 use fieldcraft_fem::uniform::{Hex8, Quad4, Tet4, Tri3, modulus_bound, modulus_bound_2d};
@@ -437,7 +437,9 @@ fn material(model: &Model, name: &str) -> Result<Material> {
     // The model keeps plasticity, damage and erosion to isotropic materials.
     let j2 = match *elastic {
         Elastic::Isotropic { .. } => {
-            Some(J2::from_model(elastic, m.plastic.as_ref(), m.damage.as_ref()).map_err(|e| invalid(format!("material `{name}`: {e}")))?)
+            let overstress = m.rate_dependence.map(|r| Overstress { reference: r.reference_strain_rate, exponent: r.exponent });
+            let j2 = J2::from_model(elastic, m.plastic.as_ref(), m.damage.as_ref()).map_err(|e| invalid(format!("material `{name}`: {e}")))?;
+            Some(j2.with_overstress(overstress).with_fracture_energy(m.fracture_energy))
         }
         Elastic::EngineeringConstants { .. } => None,
     };

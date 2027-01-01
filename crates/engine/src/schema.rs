@@ -32,6 +32,9 @@ pub struct Field {
     /// An edited text box sends an empty string when cleared. Untouched optional fields
     /// still omit the key, which patch commands use to preserve the current selection.
     pub clearable: bool,
+    /// A required field whose value may be null: null clears it (a removal, such as a material's rate dependence),
+    /// where an omitted key is still refused.
+    pub nullable: bool,
     /// The value the form starts with, as JSON text; `None` leaves the field empty.
     pub default: Option<&'static str>,
     /// What an empty field means ("every body", "1/25 of the diagonal"), or a short note.
@@ -665,6 +668,7 @@ const fn field(key: &'static str, label: &'static str, kind: Kind) -> Field {
         kind,
         required: false,
         clearable: false,
+        nullable: false,
         default: None,
         hint: "",
         help: "",
@@ -684,6 +688,11 @@ const fn field(key: &'static str, label: &'static str, kind: Kind) -> Field {
 impl Field {
     pub const fn clearable(self) -> Field {
         Field { clearable: true, ..self }
+    }
+
+    /// Accepts null, which clears the field.
+    pub const fn nullable(self) -> Field {
+        Field { nullable: true, ..self }
     }
 
     /// Required.
@@ -1398,8 +1407,9 @@ fn check(fields: &'static [Field], obj: &Map<String, Value>, prefix: &str, out: 
             continue;
         }
         let path = join(prefix, f.key);
+        let cleared = f.nullable && obj.get(f.key) == Some(&Value::Null);
         match obj.get(f.key) {
-            None | Some(Value::Null) if f.required => out.push(Problem::new(path, f, ProblemKind::Required)),
+            None | Some(Value::Null) if f.required && !cleared => out.push(Problem::new(path, f, ProblemKind::Required)),
             None | Some(Value::Null) => {}
             Some(v) => {
                 if let Some(kind) = value_problem(f, v, &path, out, depth) {
@@ -1638,7 +1648,8 @@ fn object_schema(fields: &[Field], depth: usize) -> Value {
             }
             continue;
         }
-        properties.insert(f.key.into(), field_schema(f, depth));
+        let schema = field_schema(f, depth);
+        properties.insert(f.key.into(), if f.nullable { json!({"oneOf": [schema, {"type": "null"}]}) } else { schema });
         if f.required {
             required.push(json!(f.key));
         }

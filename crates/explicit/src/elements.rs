@@ -15,7 +15,7 @@
 //! the Cayley transform of the spin increment (Jaumann rate, Hughes & Winget 1980) or the
 //! increment of the polar rotation (Green–Naghdi rate, D. P. Flanagan, L. M. Taylor, CMAME
 //! 62(3):305–320, 1987), see [`fieldcraft_fem::rotation`] — then the constitutive increment is
-//! added: hypoelastic, or J2 radial return with Johnson–Cook damage
+//! added: hypoelastic, or J2 radial return with Johnson–Cook or Lemaitre damage
 //! ([`fieldcraft_fem::plasticity`]). Orthotropic elasticity is updated in the polar frame (its
 //! axes turn with the material) whichever rate the step names.
 //!
@@ -74,7 +74,7 @@
 //! moduli of plastic flow, so the bound holds for the inelastic materials too.
 //!
 //! **Erosion** (G. R. Johnson, R. A. Stryk, Int. J. Impact Eng. 5:411–421, 1987; T. Belytschko,
-//! J. I. Lin, ibid. 5:111–127, 1987): an element whose material point fails (damage 1) or
+//! J. I. Lin, ibid. 5:111–127, 1987): an element whose material point fails (its critical damage) or
 //! reaches its material's erosion plastic strain is removed: it carries no stress from then on,
 //! its nodes keep their mass and momentum, and its internal energy at that moment is reported.
 
@@ -181,6 +181,23 @@ pub struct State {
 
 impl State {
     pub fn new(sys: &System) -> State {
+        // The size a crack's opening is spread over: the edge of the cube, or in a plane the square, as large as the element.
+        let mut sizes = vec![0.0f64; sys.elements.len()];
+        let solids = sys.hexes.iter().map(|h| (h.index, h.kinematics.volume)).chain(sys.tets.iter().map(|t| (t.index, t.kinematics.volume)));
+        let section = |theory: Theory, thickness: f64, around: f64| if theory == Theory::Axisymmetric { around } else { thickness };
+        let quads = sys.quads.iter().map(|q| {
+            let k = &q.kinematics;
+            (q.index, k.volume / section(q.theory, q.thickness, k.axisym_effective_thickness()))
+        });
+        let tris = sys.tris.iter().map(|t| {
+            let k = &t.kinematics;
+            (t.index, k.volume / section(t.theory, t.thickness, k.axisym_effective_thickness()))
+        });
+        for (index, size) in solids.map(|(i, v)| (i, libm::cbrt(v))).chain(quads.chain(tris).map(|(i, a)| (i, a.sqrt()))) {
+            if let Some(slot) = sizes.get_mut(index) {
+                *slot = size;
+            }
+        }
         let mut info = vec![(usize::MAX, 1.0f64); sys.elements.len()];
         for (index, m, t) in sys
             .hexes
@@ -197,12 +214,13 @@ impl State {
         }
         let elements = info
             .into_iter()
-            .map(|(m, thickness)| {
+            .zip(sizes)
+            .map(|((m, thickness), size)| {
                 let j2 = sys.materials.get(m).and_then(|m| m.j2.as_ref());
                 let temperature = j2.map_or(0.0, |j| j.initial_temperature());
                 ElementState {
                     has_temperature: j2.is_some_and(|j| j.is_temperature_dependent()),
-                    point: PointState::new(temperature),
+                    point: PointState { size, ..PointState::new(temperature) },
                     strain: [0.0; 6],
                     polar: Polar::default(),
                     hourglass: [[0.0; 3]; 4],
@@ -363,7 +381,7 @@ fn rotate_state(es: &mut ElementState, q: &Mat3) {
 
 fn check_erosion(mat: &Material, es: &mut ElementState) {
     if es.failed.is_none() {
-        if es.point.damage >= 1.0 {
+        if es.point.damage >= mat.j2.as_ref().map_or(1.0, |j| j.critical_damage()) {
             es.failed = Some(Failure::Damage);
         } else if mat.erosion.is_some_and(|e| es.point.plastic_strain >= e) {
             es.failed = Some(Failure::PlasticStrain);

@@ -1054,7 +1054,7 @@ fn plastic_cantilever(p: fieldcraft_model::Plastic) -> Model {
 /// erosion, failure models of Abaqus/Explicit, are reported.
 #[test]
 fn plasticity_is_written_and_failure_reported() {
-    use fieldcraft_model::{Damage, Erosion, Hardening, HardeningPoint, Plastic};
+    use fieldcraft_model::{ArcLength, Damage, Erosion, Hardening, HardeningPoint, NonlinearStatic, Plastic, RateDependence};
     let section = |deck: &str| deck.split("*MATERIAL, NAME=Steel").nth(1).and_then(|s| s.split("*SOLID SECTION").next()).unwrap().to_string();
     let deck =
         abaqus::write(&plastic_cantilever(Plastic::Bilinear { yield_stress: 250.0, hardening_modulus: 1000.0, hardening: Hardening::Isotropic }))
@@ -1065,8 +1065,27 @@ fn plasticity_is_written_and_failure_reported() {
             .unwrap();
     assert!(section(&deck).contains("*PLASTIC, HARDENING=KINEMATIC\n250.0, 0.0\n1250.0, 1.0\n"), "{}", section(&deck));
     let table = Plastic::Table { points: vec![HardeningPoint { strain: 0.0, stress: 200.0 }, HardeningPoint { strain: 0.1, stress: 300.0 }] };
-    let deck = abaqus::write(&plastic_cantilever(table)).unwrap();
+    let deck = abaqus::write(&plastic_cantilever(table.clone())).unwrap();
     assert!(section(&deck).contains("*PLASTIC\n200.0, 0.0\n300.0, 0.1\n"), "{}", section(&deck));
+    let quick = |p: Plastic| {
+        let mut m = plastic_cantilever(p);
+        let mut steel = m.material("Steel").unwrap().clone();
+        steel.rate_dependence = Some(RateDependence { reference_strain_rate: 40.4, exponent: 5.0 });
+        m.replace_material("Steel", steel).unwrap();
+        m
+    };
+    let deck = abaqus::write(&quick(table)).unwrap();
+    assert!(section(&deck).contains("300.0, 0.1\n*RATE DEPENDENT, TYPE=POWER LAW\n40.4, 5.0\n"), "{}", section(&deck));
+    // A static step applies rate-dependent yield by default in Abaqus: the deck switches it off, as FieldCraft's solve does.
+    assert!(deck.contains("*STATIC, RATE DEPENDENCE=OFF\n"), "{deck}");
+    // So does an arc-length step, whose arc stands for no time.
+    let mut snap = quick(Plastic::Bilinear { yield_stress: 250.0, hardening_modulus: 1000.0, hardening: Hardening::Isotropic });
+    let riks = NonlinearStatic { arc_length: Some(ArcLength::default()), ..NonlinearStatic::default() };
+    snap.replace_step(step("Bend", Procedure::NonlinearStatic(riks), &["clamp"], &["end"])).unwrap();
+    assert!(abaqus::write(&snap).unwrap().contains("*STATIC, RIKS, RATE DEPENDENCE=OFF\n"));
+    let moving = Plastic::Bilinear { yield_stress: 250.0, hardening_modulus: 1000.0, hardening: Hardening::Kinematic };
+    let Err(Error::Unsupported { what, .. }) = abaqus::write(&quick(moving)) else { panic!("its kinematic hardening has no rate") };
+    assert!(what.contains("rate dependence"), "{what}");
     let jc = Plastic::JohnsonCook {
         a: 90.0,
         b: 292.0,
