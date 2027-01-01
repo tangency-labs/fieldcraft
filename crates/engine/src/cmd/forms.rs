@@ -4390,6 +4390,138 @@ pub const SOLVE_EXPLICIT: &[Field] = &[
     int("max_contact_faces", "Max contact faces", 1, 10_000_000).help("Cap on the faces in contact search.").hint("10000000"),
     THREADS,
 ];
+const TUBE_STATE: &[Field] = &[
+    above_zero("density", "Density", D::Density).help("The gas's density.").req(),
+    above_zero("pressure", "Pressure", D::Stress).help("The gas's absolute pressure.").req(),
+    xyz("velocity", "Velocity", D::Velocity).help("The gas's velocity, X along the tube.").hint("at rest"),
+    xyz("magnetic_field", "Magnetic field", D::Of(Quantity::MagneticFluxDensity))
+        .help("Makes the gas a plasma that conducts perfectly. The field along the tube, X, is the same on both sides.")
+        .hint("none"),
+];
+const TUBE_GAUGE: Field = num("", "Position", D::Length).help("Its distance from the left end.");
+pub const SOLVE_SHOCK_TUBE: &[Field] = &[
+    group("left", "Left of the diaphragm", TUBE_STATE).help("The gas on the left at the start.").req(),
+    group("right", "Right of the diaphragm", TUBE_STATE).help("The gas on the right at the start.").req(),
+    above("heat_ratio", "Ratio of specific heats", D::None, 1.0, 10.0)
+        .help("cp/cv of the gas, above 1: 1.4 for air, 5/3 for a monatomic gas or a plasma.")
+        .def("1.4"),
+    above_zero("length", "Length", D::Length).help("The tube's length.").req(),
+    above_zero("diaphragm", "Diaphragm", D::Length).help("Its distance from the left end.").hint("the middle"),
+    above_zero("duration", "Duration", D::Time).help("The time to follow the gas for after the diaphragm bursts.").req(),
+    choice("ends", "Ends", &[("open", "Open"), ("closed", "Closed")])
+        .help("The gas flows on through open ends; closed ones are walls that send shocks back.")
+        .def("\"open\""),
+    choice("symmetry", "Symmetry", &[("plane", "Plane: a tube"), ("cylinder", "Cylinder: from an axis"), ("sphere", "Sphere: from a centre")])
+        .help("The gas moves along a tube, or away from an axis or a centre: left is then inside and positions are radii.")
+        .def("\"plane\""),
+    list("gauges", "Gauges", &TUBE_GAUGE, fieldcraft_solver::shock_tube::MAX_GAUGES)
+        .help("Places in the tube whose pressure, density and velocity the reply gives over time.")
+        .hint("none"),
+    int("history_points", "Gauge readings", 2, 10_000).help("About how many readings each gauge gives, evenly spread.").def("100"),
+    int("cells", "Cells", 10, 100_000).help("Cells along the tube. A shock is two or three cells wide.").def("1000"),
+    int("points", "Points", 2, 10_000).help("Most places along the tube at which the reply gives the final state.").def("200"),
+];
+const PLASMA_SHAPE: &[Variant] = &[
+    variant(
+        "circle",
+        "Circle",
+        &[
+            vector("center", "Centre", D::Length, &["x", "y"]).help("The circle's centre.").req(),
+            above_zero("radius", "Radius", D::Length).help("The circle's radius.").req(),
+        ],
+    ),
+    variant(
+        "rectangle",
+        "Rectangle",
+        &[
+            vector("corner", "Lower left corner", D::Length, &["x", "y"]).help("The rectangle's corner of least x and y.").req(),
+            vector("size", "Size", D::Length, &["x", "y"]).help("Its width and height.").req(),
+        ],
+    ),
+];
+const PERIODS: i64 = fieldcraft_solver::plasma::MAX_PERIODS as i64;
+const PERIODS_X: Field = int("periods_x", "Periods along X", -PERIODS, PERIODS).help("How many waves fit along the width.").def("0");
+const PERIODS_Y: Field = int("periods_y", "Periods along Y", -PERIODS, PERIODS).help("How many waves fit along the height.").def("0");
+const WAVE_PHASE: Field = num("phase", "Phase", D::Degree).help("The sine's phase at the lower left corner.").def("0");
+const PLASMA_SIDES: &[(&str, &str)] = &[("open", "Open"), ("periodic", "Periodic")];
+pub const SOLVE_PLASMA: &[Field] = &[
+    vector("size", "Size", D::Length, &["x", "y"]).help("The plane's width and height; its lower left corner is at 0.").req(),
+    int("cells", "Cells along X", 4, 4000)
+        .help("Square cells along the width, and as many along the height as fit. A shock is two or three cells wide.")
+        .def("200"),
+    above("heat_ratio", "Ratio of specific heats", D::None, 1.0, 10.0)
+        .help("cp/cv of the gas, above 1: 1.4 for air, 5/3 for a monatomic gas or a plasma.")
+        .hint("5/3"),
+    group(
+        "background",
+        "Gas",
+        &[
+            above_zero("density", "Density", D::Density).help("The gas's density.").req(),
+            above_zero("pressure", "Pressure", D::Stress).help("The gas's absolute pressure.").req(),
+            xyz("velocity", "Velocity", D::Velocity).help("The gas's velocity.").hint("at rest"),
+            xyz("magnetic_field", "Magnetic field", D::Of(Quantity::MagneticFluxDensity))
+                .help("Makes the gas a plasma that conducts perfectly. At the start it is the same everywhere.")
+                .hint("none"),
+        ],
+    )
+    .help("The gas at the start, outside the regions.")
+    .req(),
+    rows_up_to(
+        "regions",
+        "Regions",
+        &[
+            variants("shape", "Shape", PLASMA_SHAPE).help("The region's outline.").req(),
+            above_zero("density", "Density", D::Density).help("The density in the region.").req(),
+            above_zero("pressure", "Pressure", D::Stress).help("The absolute pressure in the region.").req(),
+            xyz("velocity", "Velocity", D::Velocity).help("The velocity in the region.").hint("at rest"),
+        ],
+        fieldcraft_solver::plasma::MAX_REGIONS,
+    )
+    .help("Parts of the plane where the gas starts in another state; later ones cover earlier ones.")
+    .hint("none"),
+    rows_up_to(
+        "velocity_waves",
+        "Velocity waves",
+        &[xyz("amplitude", "Amplitude", D::Velocity).help("The sine's largest velocity.").req(), PERIODS_X, PERIODS_Y, WAVE_PHASE],
+        fieldcraft_solver::plasma::MAX_WAVES,
+    )
+    .help("Sine waves added to the velocity at the start, in the regions too.")
+    .hint("none"),
+    rows_up_to(
+        "field_waves",
+        "Magnetic field waves",
+        &[
+            vector("amplitude", "Amplitude", D::Of(Quantity::MagneticFluxDensity), &["in plane", "along Z"])
+                .help("The sine's largest field: in the plane, across the way the wave goes, and along Z.")
+                .req(),
+            PERIODS_X,
+            PERIODS_Y,
+            WAVE_PHASE,
+        ],
+        fieldcraft_solver::plasma::MAX_WAVES,
+    )
+    .help("Sine waves added to the magnetic field at the start.")
+    .hint("none"),
+    group(
+        "sides",
+        "Sides",
+        &[
+            choice("x", "Left and right", PLASMA_SIDES).help("The sides across X.").def("\"open\""),
+            choice("y", "Bottom and top", PLASMA_SIDES).help("The sides across Y.").def("\"open\""),
+        ],
+    )
+    .help("The gas flows on through open sides; what leaves by a periodic one comes back by the opposite one."),
+    above_zero("duration", "Duration", D::Time).help("The time to follow the plasma for.").req(),
+    table("gauges", "Gauges", D::Length, &["x", "y"], fieldcraft_solver::plasma::MAX_GAUGES)
+        .help("Points whose pressure, density, velocity and field the reply gives over time.")
+        .hint("none"),
+    int("history_points", "Readings", 2, 10_000).help("About how many readings of the energies and each gauge, evenly spread.").def("100"),
+    int("field", "Field points", 0, super::plasma::MAX_FIELD as i64)
+        .help("Most points each way of the final state in the reply; none at 0.")
+        .def("0"),
+    path("path", "Image file", true).help("Writes the final state of every cell as a VTK image (.vti), in display units."),
+    THREADS,
+];
 pub const SOLVE_IMPLICIT_DYNAMIC: &[Field] = &[
     STEP,
     choice("mass", "Mass matrix", &[("consistent", "Consistent"), ("lumped", "Lumped")])
