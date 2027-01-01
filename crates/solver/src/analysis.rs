@@ -690,7 +690,7 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
     };
     let (reaction, reaction_moment, point_reaction) = split(&reactions, mesh);
     let (mut applied_total, mut reaction_total) = ([0.0; 3], [0.0; 3]);
-    let mut largest_load = 0.0f64;
+    let (mut largest_load, mut largest_moment) = (0.0f64, 0.0f64);
     for (dof, (fv, rv)) in f.iter().zip(&reactions).enumerate() {
         let Some(d) = mesh.kind(dof).and_then(DofKind::direction) else { continue };
         if let (Some(a), Some(r)) = (applied_total.get_mut(d), reaction_total.get_mut(d)) {
@@ -699,8 +699,12 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
         }
         if mesh.balances(d) {
             largest_load = largest_load.max(fv.abs());
+        } else if d > 2 {
+            largest_moment = largest_moment.max(fv.abs()).max(rv.abs());
         }
     }
+    // Moments alone, as at the end of a pipe, leave only rounding for the forces.
+    largest_load = largest_load.max(mesh.force_of_moment(largest_moment));
     let reference_points = mesh
         .points
         .iter()

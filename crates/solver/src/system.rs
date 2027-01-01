@@ -622,6 +622,17 @@ impl Mesh {
         d < 3 && (d == 1 || self.theory != Some(Theory::Axisymmetric))
     }
 
+    /// The force that a moment `m` at a node stands for in the balance: over the model's whole size, the longest
+    /// lever there is in it, so the smallest force and the strictest check.
+    pub(crate) fn force_of_moment(&self, m: f64) -> f64 {
+        let extent = |d: usize| {
+            let (lo, hi) = self.xyz.iter().filter_map(|x| x.get(d)).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(*x), hi.max(*x)));
+            hi - lo
+        };
+        let size = (0..3).map(|d| extent(d).powi(2)).sum::<f64>().sqrt();
+        if size > 0.0 && size.is_finite() { m.abs() / size } else { 0.0 }
+    }
+
     pub fn node(&self, label: u32) -> Option<usize> {
         self.labels.binary_search(&label).ok()
     }
