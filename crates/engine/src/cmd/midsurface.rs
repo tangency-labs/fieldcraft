@@ -329,6 +329,57 @@ mod tests {
         uses(s).into_iter().filter(|((a, b), _)| on(a) && on(b)).map(|(_, n)| n).collect()
     }
 
+    /// Two ribs on a plate (#2193): the midsurface gives the plate in three strips and the ribs,
+    /// sheets that meet three at each rib's foot with only two of them sharing the edge. The shell
+    /// mesh joins all three there: every node along the foot is one node, and the junction's
+    /// element edges have three elements each.
+    #[test]
+    fn a_ribs_foot_joins_both_plate_strips() {
+        // Through STEP, as imported parts come: the sheets then share less.
+        let (_d, mut native) = scripted(prism(
+            "Cover",
+            json!([[0, 0], [200, 0], [200, 3], [150, 3], [150, 18], [147, 18], [147, 3], [53, 3], [53, 18], [50, 18], [50, 3], [0, 3]]),
+            120.0,
+        ));
+        let dir = crate::tests::TempDir::new();
+        let path = dir.path().join("cover.step");
+        native.execute("geometry.export.step", &json!({"path": path.to_str().unwrap()})).unwrap();
+        let mut s = Session::default();
+        s.execute("geometry.open", &json!({"path": path.to_str().unwrap()})).unwrap();
+        let body = s.design.as_deref().unwrap().bodies[0].name.clone();
+        let mid = s.execute("geometry.midsurface", &json!({"name": "Mid", "body": body})).unwrap();
+        assert_eq!(mid["sheets"].as_array().map(Vec::len), Some(5), "{mid}");
+        let r = s.execute("mesh.shell", &json!({"size": 3, "kind": "quad4"})).unwrap();
+        assert!(r["junction_edges"].as_u64().is_some_and(|j| j > 0), "{r}");
+        let foot: Vec<[f64; 3]> = s
+            .model
+            .nodes()
+            .values()
+            .map(|n| n.xyz.map(fieldcraft_model::units::to_geometry_length))
+            .filter(|p| (p[0] - 51.5).abs() < 1e-6 && (p[1] - 1.5).abs() < 1e-6)
+            .collect();
+        assert!(foot.len() > 10, "{foot:?}");
+        for (i, p) in foot.iter().enumerate() {
+            assert!(foot.iter().skip(i + 1).all(|q| (q[2] - p[2]).abs() > 1e-6), "two nodes at z = {}", p[2]);
+        }
+        // An edge set on any B-rep edge along the foot still finds the nodes along it.
+        let mid_body = s.design.as_deref().unwrap().bodies.iter().find(|b| b.name.ends_with("/Mid")).unwrap().clone();
+        let foot_edges: Vec<String> = mid_body
+            .edges()
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.points.iter().all(|p| (p[0] - 51.5).abs() < 1e-6 && (p[1] - 1.5).abs() < 1e-6))
+            .map(|e| e.name)
+            .collect();
+        assert!(foot_edges.len() >= 2, "{foot_edges:?}");
+        for (k, e) in foot_edges.iter().enumerate() {
+            let set = format!("foot{k}");
+            s.execute("model.set.create", &json!({"name": set, "geometry": [{"body": mid_body.name, "edge": e}]})).unwrap();
+            let r = s.execute("model.set.resolve", &json!({"name": set})).unwrap();
+            assert!(r["nodes"]["count"].as_u64().is_some_and(|n| n > 10), "{e}: {r}");
+        }
+    }
+
     /// A 40 × 30 × 2 plate: one wall proposed, its surface 40 · 30 halfway up in the solid's
     /// place, meshed with shells on a set that the reply's faces make; undone and redone, saved
     /// and built again on open, and deleted.
