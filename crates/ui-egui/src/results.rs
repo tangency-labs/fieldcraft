@@ -92,6 +92,9 @@ pub struct Plot {
     /// A harmonic step's animation angle ωt (radians), while it plays: the drawn shape is
     /// X cos ωt − Y sin ωt, the motion at that point of the cycle.
     pub cycle: Option<f64>,
+    /// A stress contour of a static step with shells, which shows their top surfaces: the largest
+    /// von Mises stress on their top and on their bottom surface, in the display unit.
+    pub shell_faces: Option<[f64; 2]>,
 }
 
 /// The part of a plot that does not change with the animation frame.
@@ -517,6 +520,14 @@ pub fn plot(session: &Session, base: &DisplayMesh, bodies: &[&str], frame: Optio
     for t in &mut display.tris {
         t.wire = false;
     }
+    // Over the shells drawn (a hidden body's are not), and swinging with the contour when it does.
+    let drawn = |label: u32| session.model.element(label).is_some_and(|e| e.nodes.iter().all(|n| base.node_position(*n).is_some()));
+    let swing = view.contour.and_then(|f| amplitude.filter(|_| follows_the_swing(f))).map_or(1.0, f64::abs);
+    let shell_faces = view
+        .contour
+        .filter(|f| f.is_stress() || *f == Field::SafetyFactor)
+        .and_then(|_| fieldcraft_engine::results::shell_surface_peaks_of(result, drawn))
+        .map(|p| p.map(|v| fieldcraft_engine::results::shown(fieldcraft_model::units::Quantity::Pressure, v * swing, session.units())));
     Some(Plot {
         view: view.clone(),
         result: result.clone(),
@@ -532,6 +543,7 @@ pub fn plot(session: &Session, base: &DisplayMesh, bodies: &[&str], frame: Optio
         flow_error: prepared.flow_error.clone(),
         units: session.units().clone(),
         cycle,
+        shell_faces,
     })
 }
 

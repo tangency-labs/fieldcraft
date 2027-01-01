@@ -221,6 +221,9 @@ fn frame_text(increments: bool, k: usize, n: usize, at: f64, time_unit: Option<&
 
 /// The legend's text and frame: top left (below the selection bar when they would meet), as wide
 /// as its longest line. All bands fit above navigation; short plots thin their tick labels.
+/// How much higher the underside must be to be called higher: round-off between the two peaks.
+const HIGHER: f64 = 1e-6; // unit-factors: a relative margin, not a conversion
+
 fn legend_layout(plot: &Plot, painter: &egui::Painter, view: Rect, rect: Rect, avoid: &[Rect], anchor: LegendAnchor, t: &Tokens) -> Legend {
     let mut lines: Vec<(String, Color32)> = Vec::new();
     let title = title(plot);
@@ -276,6 +279,19 @@ fn legend_layout(plot: &Plot, painter: &egui::Painter, view: Rect, rect: Rect, a
     }
     if plot.stale {
         lines.push(("Stale: the model changed since this step was solved".into(), t.warm));
+    }
+    if let (Some([top, bottom]), Some(l)) = (plot.shell_faces, plot.contour.as_ref()) {
+        // The field is the shells' top surface: said, with the underside's von Mises peak, so a
+        // higher underside is not read as the largest stress (#1937).
+        let unit = unit_of(Quantity::Pressure, &plot.units);
+        let scale = top.abs().max(bottom.abs());
+        let text = |v: f64| with_unit(number_in(v, scale), unit.as_deref());
+        let what = if l.field == Field::VonMises { String::new() } else { format!(" (von Mises: top {})", text(top)) };
+        if bottom > top * (1.0 + HIGHER) {
+            lines.push((format!("Shells: top surface shown; the underside reaches {} von Mises{what}", text(bottom)), t.warm));
+        } else {
+            lines.push((format!("Shells: top surface shown (underside up to {} von Mises){what}", text(bottom)), t.text_dim));
+        }
     }
     let k = solidcraft_theme::Tokens::get();
     let font = FontId::proportional(k.font_body);
@@ -2102,6 +2118,75 @@ mod tests {
         assert_eq!(extreme_drawn(&app, &plot, node), None);
         app.session.section = fieldcraft_render::section::Plane::new(at + normal * 1e-6, normal);
         assert!(extreme_drawn(&app, &plot, node).is_some());
+    }
+
+    /// A shell's stress contour is its top surface: the legend says so, with the underside's
+    /// von Mises peak, in warning colours when the underside is higher (#1937); a solid's says
+    /// nothing of surfaces.
+    #[test]
+    fn a_shell_legend_names_its_surface_and_the_underside_peak() {
+        let shell = |lift: f64| {
+            let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+            let script = json!([
+                {"command": "model.units", "params": {"system": "mm-t-s-N-MPa"}},
+                {"command": "mesh.block", "params": {"body": "P", "kind": "quad4", "corners": [[0, 0, 0], [100, 0, 0], [100, 20, 0], [0, 20, 0]], "divisions": [10, 2], "edges": [{"corners": [4, 1], "name": "root"}, {"corners": [2, 3], "name": "tip"}]}},
+                {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "P"}]}},
+                {"command": "model.set.create", "params": {"name": "root", "geometry": [{"body": "P", "edge": "root"}]}},
+                {"command": "model.set.create", "params": {"name": "tip", "geometry": [{"body": "P", "edge": "tip"}]}},
+                {"command": "model.material.create", "params": {"name": "S", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}}},
+                {"command": "model.section.create", "params": {"name": "s", "set": "all", "material": "S", "kind": {"type": "shell", "thickness": 2}}},
+                {"command": "model.boundary_condition.create", "params": {"name": "f", "type": "fixed", "target": {"set": "root"}}},
+                {"command": "model.load.create", "params": {"name": "p", "type": "force", "distribution": "total", "target": {"set": "tip"}, "vector": [-2000, 0, lift]}},
+                {"command": "model.step.create", "params": {"name": "s", "procedure": {"type": "static"}, "boundary_conditions": ["f"], "loads": ["p"]}},
+                {"command": "solve.static", "params": {"step": "s"}},
+                {"command": "results.contour", "params": {"step": "s", "field": "von_mises"}}
+            ]);
+            for c in script.as_array().unwrap() {
+                app.run(c["command"].as_str().unwrap(), c["params"].clone()).unwrap();
+            }
+            let plot = app.plot().unwrap();
+            let [top, bottom] = plot.shell_faces.expect("shells");
+            let painter = egui::Context::default().debug_painter();
+            let view = Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0));
+            let layout = legend_layout(&plot, &painter, view, view, &[], LegendAnchor::default(), &Tokens::dark());
+            let line = layout.lines.iter().find(|(t, _)| t.starts_with("Shells: top surface shown")).cloned().expect("the surface is named");
+            (top, bottom, line)
+        };
+        // Pressed and bent one way, then the other: the underside is the higher once.
+        let (up, down) = (shell(20.0), shell(-20.0));
+        for (top, bottom, (text, color)) in [&up, &down] {
+            assert!((top - bottom).abs() > 1e-3 * top, "{top} {bottom}");
+            assert_eq!(*color == Tokens::dark().warm, bottom > top, "{text} {top} {bottom}");
+            assert_eq!(text.contains("the underside reaches"), bottom > top, "{text}");
+        }
+        assert!((up.1 > up.0) != (down.1 > down.0), "one of the two has the higher underside");
+        let mut hidden = ModelApp::new(fieldcraft_engine::Session::default());
+        for c in [
+            json!({"command": "model.units", "params": {"system": "mm-t-s-N-MPa"}}),
+            json!({"command": "mesh.block", "params": {"body": "P", "kind": "quad4", "corners": [[0, 0, 0], [100, 0, 0], [100, 20, 0], [0, 20, 0]], "divisions": [10, 2], "edges": [{"corners": [4, 1], "name": "root"}, {"corners": [2, 3], "name": "tip"}]}}),
+            json!({"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "P"}]}}),
+            json!({"command": "model.set.create", "params": {"name": "root", "geometry": [{"body": "P", "edge": "root"}]}}),
+            json!({"command": "model.set.create", "params": {"name": "tip", "geometry": [{"body": "P", "edge": "tip"}]}}),
+            json!({"command": "model.material.create", "params": {"name": "S", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}}}),
+            json!({"command": "model.section.create", "params": {"name": "s", "set": "all", "material": "S", "kind": {"type": "shell", "thickness": 2}}}),
+            json!({"command": "model.boundary_condition.create", "params": {"name": "f", "type": "fixed", "target": {"set": "root"}}}),
+            json!({"command": "model.load.create", "params": {"name": "p", "type": "force", "distribution": "total", "target": {"set": "tip"}, "vector": [0, 0, 20]}}),
+            json!({"command": "model.step.create", "params": {"name": "s", "procedure": {"type": "static"}, "boundary_conditions": ["f"], "loads": ["p"]}}),
+            json!({"command": "solve.static", "params": {"step": "s"}}),
+            json!({"command": "results.contour", "params": {"step": "s", "field": "von_mises"}}),
+        ] {
+            hidden.run(c["command"].as_str().unwrap(), c["params"].clone()).unwrap();
+        }
+        // Over the shells drawn only: none drawn (the body hidden), no surfaces to name.
+        let result = hidden.session.result("s").expect("solved");
+        assert_eq!(fieldcraft_engine::results::shell_surface_peaks_of(result, |_| false), None);
+        assert_eq!(fieldcraft_engine::results::shell_surface_peaks_of(result, |_| true), fieldcraft_engine::results::shell_surface_peaks(result));
+        // A solid's legend says nothing of surfaces.
+        let mut solid = ModelApp::new(fieldcraft_engine::Session::default());
+        solid.run("file.sample", json!({"name": "cantilever"})).unwrap();
+        solid.run("solve.run", json!({})).unwrap();
+        solid.run("results.contour", json!({"field": "von_mises"})).unwrap();
+        assert_eq!(solid.plot().unwrap().shell_faces, None);
     }
 
     /// A3-14: the Results rows share one control column: the drop-downs and the number fields
