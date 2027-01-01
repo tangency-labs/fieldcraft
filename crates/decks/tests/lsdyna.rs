@@ -953,6 +953,41 @@ fn plasticity_is_written_as_plastic_materials() {
     };
     let Err(Error::Unsupported { what, .. }) = lsdyna::write(&with(jc, None)) else { panic!() };
     assert!(what.contains("Johnson–Cook"), "{what}");
+    let cone = fieldcraft_model::Plastic::DruckerPrager {
+        cohesion: 1.0,
+        friction_angle: 30.0,
+        dilation_angle: None,
+        hardening_modulus: 0.0,
+        cone: fieldcraft_model::Cone::Compression,
+    };
+    let Err(Error::Unsupported { what, .. }) = lsdyna::write(&with(cone, None)) else { panic!() };
+    assert!(what.contains("Drucker–Prager"), "{what}");
+    let soil = fieldcraft_model::Plastic::MohrCoulomb { cohesion: 5.0, friction_angle: 30.0, dilation_angle: None };
+    let Err(Error::Unsupported { what, .. }) = lsdyna::write(&with(soil, None)) else { panic!() };
+    assert!(what.contains("Mohr–Coulomb"), "{what}");
+    let foam = fieldcraft_model::Plastic::CrushableFoam {
+        points: vec![fieldcraft_model::HardeningPoint { strain: 0.0, stress: 5.0 }],
+        plastic_poisson: 0.0,
+    };
+    let Err(Error::Unsupported { what, .. }) = lsdyna::write(&with(foam, None)) else { panic!() };
+    assert!(what.contains("crushable foam"), "{what}");
+    let sheet = fieldcraft_model::Plastic::Hill {
+        points: vec![fieldcraft_model::HardeningPoint { strain: 0.0, stress: 200.0 }],
+        lankford: Some([1.8, 1.4, 2.2]),
+        yield_ratios: None,
+        rolling: [1.0, 0.0, 0.0],
+        normal: [0.0, 0.0, 1.0],
+    };
+    let Err(Error::Unsupported { what, .. }) = lsdyna::write(&with(sheet, None)) else { panic!() };
+    assert!(what.contains("Hill"), "{what}");
+    let cyclic = fieldcraft_model::Plastic::Chaboche {
+        yield_stress: 200.0,
+        saturation: 0.0,
+        rate: 0.0,
+        back_stresses: vec![fieldcraft_model::BackStress { modulus: 60_000.0, recovery: 600.0 }],
+    };
+    let Err(Error::Unsupported { what, .. }) = lsdyna::write(&with(cyclic, None)) else { panic!() };
+    assert!(what.contains("Chaboche"), "{what}");
 }
 
 /// A nonlinear static step: the ramped implicit run with full Newton and automatic increments;

@@ -99,7 +99,14 @@ impl Quantities for Material {
                 f(Q::Pressure, yield_stress);
                 f(Q::Pressure, hardening_modulus);
             }
-            Some(Plastic::Table { points }) => {
+            Some(Plastic::Chaboche { yield_stress, saturation, rate: _, back_stresses }) => {
+                f(Q::Pressure, yield_stress);
+                f(Q::Pressure, saturation);
+                for BackStress { modulus, recovery: _ } in back_stresses {
+                    f(Q::Pressure, modulus);
+                }
+            }
+            Some(Plastic::Table { points } | Plastic::Hill { points, .. } | Plastic::CrushableFoam { points, plastic_poisson: _ }) => {
                 for HardeningPoint { strain: _, stress } in points {
                     f(Q::Pressure, stress);
                 }
@@ -124,6 +131,12 @@ impl Quantities for Material {
                 if let Some(c) = specific_heat {
                     f(Q::SpecificHeat, c);
                 }
+            }
+            // The angles are in degrees in every unit system.
+            Some(Plastic::MohrCoulomb { cohesion, friction_angle: _, dilation_angle: _ }) => f(Q::Pressure, cohesion),
+            Some(Plastic::DruckerPrager { cohesion, friction_angle: _, dilation_angle: _, hardening_modulus, cone: _ }) => {
+                f(Q::Pressure, cohesion);
+                f(Q::Pressure, hardening_modulus);
             }
             None => {}
         }

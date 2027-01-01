@@ -1,7 +1,7 @@
 //! Implicit J2 plasticity in nonlinear static steps against closed forms: uniaxial tension at
 //! finite strain (Kirchhoff stress against the logarithmic strain) and at small strain in every
 //! element kind, the Bauschinger effect of linear kinematic hardening on a load path that comes
-//! back, Newton's quadratic rate with the consistent tangent, and what plastic steps refuse or
+//! back, Drucker–Prager's uniaxial curve and plane strain collapse, Mohr–Coulomb's uniaxial strengths and a thick cylinder's limit pressure, a crushed foam, a rolled sheet pulled along each of its axes, Chaboche's cycles and ratcheting, Newton's quadratic rate with the consistent tangent, and what plastic steps refuse or
 //! stop at. Run with `--nocapture` to see the residuals.
 
 mod common;
@@ -37,8 +37,15 @@ fn cube(kind: ElementKind, formulation: Formulation, step: NonlinearStatic, p: P
     g
 }
 
+/// The step's result. Every element is plastic here, so each has points and a plastic strain at every
+/// one of them: a loop over them is never over nothing.
 fn solve(g: &Grid) -> StaticResult {
-    solve_nonlinear(&g.model, Some("Step"), &Limits::default()).unwrap()
+    let r = solve_nonlinear(&g.model, Some("Step"), &Limits::default()).unwrap();
+    assert!(!r.elements.is_empty());
+    for e in &r.elements {
+        assert!(!e.points.is_empty() && e.points.len() == e.plastic_strain.len(), "{}: {} and {}", e.label, e.points.len(), e.plastic_strain.len());
+    }
+    r
 }
 
 /// The uniaxial stress of linear hardening at strain ε past yield: σ_y + E_t (ε − σ_y/E).
@@ -242,6 +249,546 @@ fn plastic_newton_converges_quadratically() {
             assert!(best > 1.8, "nonlinear geometry {nonlinear_geometry}: no quadratic convergence (best order {best})");
         }
     }
+}
+
+const COHESION: f64 = 10.0;
+
+fn drucker_prager(friction_angle: f64, dilation_angle: Option<f64>, hardening_modulus: f64, cone: Cone) -> Plastic {
+    Plastic::DruckerPrager { cohesion: COHESION, friction_angle, dilation_angle, hardening_modulus, cone }
+}
+
+/// A Drucker–Prager bar pressed and pulled: with q = σ and p = ∓σ/3, σ (1 ∓ a/3) = b (c + H ε_p),
+/// and of the plastic strain the axial share is 1 ∓ ā/3 and each side's ½ ± ā/3 (the upper sign in
+/// compression). The compressive yield is Mohr–Coulomb's 2c cos φ/(1 − sin φ).
+#[test]
+fn drucker_prager_follows_its_uniaxial_closed_form() {
+    let (young, nu, h, phi) = (20_000.0, 0.2, 200.0, 30.0_f64);
+    let small = NonlinearStatic { nonlinear_geometry: false, ..NonlinearStatic::default() };
+    for (dilation, kind, formulation) in
+        [(None, ElementKind::Hex8, full()), (Some(0.0), ElementKind::Hex20, reduced()), (Some(10.0), ElementKind::Tet10, full())]
+    {
+        for sign in [-1.0, 1.0] {
+            let strain = 0.01;
+            let plastic = drucker_prager(phi, dilation, h, Cone::Compression);
+            let mut g = cube(kind, formulation, small.clone(), plastic.clone(), sign * strain);
+            g.model.replace_material("Mat", Material { elastic: Some(iso(young, nu)), plastic: Some(plastic), ..Material::default() }).unwrap();
+            let (a, b) = Cone::Compression.constants(phi);
+            let (swell, _) = Cone::Compression.constants(dilation.unwrap_or(phi));
+            // σ = (b c + b H ε_p)/k and strain = σ/E + ε_p share.
+            let (k, share) = (1.0 + sign * a / 3.0, 1.0 + sign * swell / 3.0);
+            let ep = (strain * young * k - b * COHESION) / (b * h + young * share * k);
+            let sigma = (b * COHESION + b * h * ep) / k;
+            let sideways = sign * (-nu * sigma / young) + ep * (swell / 3.0 - sign * 0.5);
+            let r = solve(&g);
+            // The zip below stops at the shorter list: the sizes are checked first, so missing output fails.
+            assert!(!r.elements.is_empty());
+            for e in &r.elements {
+                assert!(!e.points.is_empty() && e.points.len() == e.plastic_strain.len(), "{kind:?}: {} points", e.points.len());
+                for (p, got) in e.points.iter().zip(&e.plastic_strain) {
+                    assert!((p.stress[0] / (sign * sigma) - 1.0).abs() < 1e-5, "{kind:?} {dilation:?}: {} vs {sigma}", p.stress[0]);
+                    assert!((got / ep - 1.0).abs() < 1e-5, "{got} vs {ep}");
+                    assert!((p.strain[1] - sideways).abs() < 1e-5 * strain, "{} vs {sideways}", p.strain[1]);
+                }
+            }
+            if sign < 0.0 {
+                let mohr = 2.0 * COHESION * phi.to_radians().cos() / (1.0 - phi.to_radians().sin());
+                assert!((b * COHESION / k / mohr - 1.0).abs() < 1e-12);
+            }
+        }
+    }
+}
+
+/// A perfectly plastic block pressed between frictionless plates in plane strain. Its collapse has
+/// no elastic strain rate, so with associated flow the plane strain cone gives Mohr–Coulomb's
+/// 2c cos φ/(1 − sin φ) (E. A. de Souza Neto, D. Perić, D. R. J. Owen, *Computational Methods for
+/// Plasticity*, Wiley 2008, §6.4.4). Flow without dilation keeps the plane's stress midway between
+/// the other two, q = √3/2 σ and p = −σ/2, and it gives way at σ = b c/(√3/2 − a/2).
+#[test]
+fn drucker_prager_collapses_in_plane_strain_at_mohr_coulombs_load() {
+    let phi = 30.0_f64;
+    let (a, b) = Cone::PlaneStrain.constants(phi);
+    let mohr = 2.0 * COHESION * phi.to_radians().cos() / (1.0 - phi.to_radians().sin());
+    let isochoric = b * COHESION / (0.75_f64.sqrt() - 0.5 * a);
+    for (dilation, want) in [(None, mohr), (Some(0.0), isochoric)] {
+        let mut step = NonlinearStatic { nonlinear_geometry: false, initial_increment: 0.05, max_increment: 0.05, ..NonlinearStatic::default() };
+        step.tolerances.force = 1e-8;
+        step.tolerances.displacement = 1e-8;
+        let mut g = grid([1, 1, 1], ElementKind::Hex8, |x| x);
+        g.define(iso(20_000.0, 0.2), None, full(), Procedure::NonlinearStatic(step));
+        let plastic = drucker_prager(phi, dilation, 0.0, Cone::PlaneStrain);
+        g.model.replace_material("Mat", Material { elastic: Some(iso(20_000.0, 0.2)), plastic: Some(plastic), ..Material::default() }).unwrap();
+        g.symmetry("x0", Symmetry::X, |x| near(x[0], 0.0));
+        g.symmetry("y0", Symmetry::Y, |x| near(x[1], 0.0));
+        g.symmetry("planes", Symmetry::Z, |_| true);
+        g.node_set("y1", |x| near(x[1], 1.0));
+        g.bc("press", BoundaryCondition::Displacement { target: Target::Set("y1".into()), values: [None, Some(-0.03), None, None, None, None] });
+        for p in &solve(&g).elements[0].points {
+            assert!((p.stress[1] / -want - 1.0).abs() < 1e-4, "{dilation:?}: {} vs {want}", p.stress[1]);
+        }
+    }
+}
+
+fn mohr_coulomb(friction_angle: f64, dilation_angle: Option<f64>) -> Material {
+    let plastic = Plastic::MohrCoulomb { cohesion: COHESION, friction_angle, dilation_angle };
+    Material { elastic: Some(iso(20_000.0, 0.2)), plastic: Some(plastic), ..Material::default() }
+}
+
+/// Steps close enough to equilibrium for a strength that does not harden.
+fn close(nonlinear_geometry: bool) -> NonlinearStatic {
+    let mut step = NonlinearStatic { nonlinear_geometry, initial_increment: 0.05, max_increment: 0.05, ..NonlinearStatic::default() };
+    step.tolerances.force = 1e-8;
+    step.tolerances.displacement = 1e-8;
+    step
+}
+
+/// A Mohr–Coulomb block pressed and pulled gives way at 2c cos φ/(1 ∓ sin φ), on an edge of the pyramid. The flow
+/// of its two planes is shared by the free sides, each of which takes ½ (1 + sin ψ)/(1 − sin ψ) of the axial
+/// plastic strain when pressed, and −½ (1 − sin ψ)/(1 + sin ψ) when pulled. Without friction it is Tresca's 2c.
+/// With ψ below φ only on an element with no middle nodes: on others the symmetric part of the tangent lets uneven
+/// strains grow from round-off here, where the material resists them by nothing.
+#[test]
+fn mohr_coulomb_follows_its_uniaxial_closed_form() {
+    let (young, nu, strain) = (20_000.0, 0.2, 0.01);
+    for (phi, dilation, kind, formulation) in [
+        (30.0_f64, None, ElementKind::Hex8, full()),
+        (30.0, None, ElementKind::Hex20, reduced()),
+        (30.0, Some(10.0), ElementKind::Hex8, full()),
+        (30.0, Some(0.0), ElementKind::Hex8, full()),
+        (0.0, None, ElementKind::Tet10, full()),
+    ] {
+        for sign in [-1.0, 1.0] {
+            let mut g = grid([1, 1, 1], kind, |x| x);
+            g.define(iso(young, nu), None, formulation, Procedure::NonlinearStatic(close(false)));
+            g.model.replace_material("Mat", mohr_coulomb(phi, dilation)).unwrap();
+            g.symmetry("x0", Symmetry::X, |x| near(x[0], 0.0));
+            g.symmetry("y0", Symmetry::Y, |x| near(x[1], 0.0));
+            g.symmetry("z0", Symmetry::Z, |x| near(x[2], 0.0));
+            g.node_set("x1", |x| near(x[0], 1.0));
+            let pull = [Some(sign * strain), None, None, None, None, None];
+            g.bc("pull", BoundaryCondition::Displacement { target: Target::Set("x1".into()), values: pull });
+            let swell = sign * dilation.unwrap_or(phi).to_radians().sin();
+            let strength = 2.0 * COHESION * phi.to_radians().cos() / (1.0 + sign * phi.to_radians().sin());
+            let sideways = -sign * (nu * strength / young + 0.5 * (1.0 - swell) / (1.0 + swell) * (strain - strength / young));
+            for e in &solve(&g).elements {
+                assert!(e.plastic_strain.iter().all(|p| *p > 0.5 * strain));
+                for p in &e.points {
+                    let what = format!("{kind:?}, φ = {phi}, ψ = {dilation:?}, {sign}");
+                    assert!((p.stress[0] / (sign * strength) - 1.0).abs() < 1e-6, "{what}: {} vs {strength}", p.stress[0]);
+                    assert!(p.stress[1..].iter().all(|s| s.abs() < 1e-6 * strength), "{what}: {:?}", p.stress);
+                    for k in [1, 2] {
+                        assert!((p.strain[k] - sideways).abs() < 1e-5 * strain, "{what}: {} vs {sideways}", p.strain[k]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The limit pressure of a thick cylinder held at its ends: all of it yields with the hoop stress the largest and the
+/// radial one the smallest, (1 + sin φ) σ_θ − (1 − sin φ) σ_r = 2c cos φ, so that with r dσ_r/dr = σ_θ − σ_r and
+/// a free outside p = c cot φ [(b/a)^(2 sin φ/(1 + sin φ)) − 1], and Tresca's 2c ln(b/a) without friction,
+/// whatever the dilation.
+#[test]
+fn a_mohr_coulomb_cylinder_bears_its_limit_pressure() {
+    let (a, b, height, n) = (1.0, 2.0, 0.5, 8_u32);
+    for (phi, dilation) in [(30.0_f64, None), (30.0, Some(10.0)), (0.0, None)] {
+        let mut m = Model::default();
+        let label = |i: u32, j: u32| 1 + i + (2 * n + 1) * j;
+        for i in 0..=2 * n {
+            for j in (0..3).filter(|j| i % 2 == 0 || *j != 1) {
+                m.set_node(label(i, j), [a + (b - a) * f64::from(i) / f64::from(2 * n), 0.5 * height * f64::from(j), 0.0]).unwrap();
+            }
+        }
+        for e in 0..n {
+            let i = 2 * e;
+            let corners = [label(i, 0), label(i + 2, 0), label(i + 2, 2), label(i, 2)];
+            let middles = [label(i + 1, 0), label(i + 2, 1), label(i + 1, 2), label(i, 1)];
+            m.set_element(e + 1, ElementKind::Quad8, corners.into_iter().chain(middles).collect()).unwrap();
+        }
+        m.add_set("all", Set { elements: (1..=n).collect(), ..Set::default() }).unwrap();
+        m.add_set("every", Set { nodes: m.nodes().keys().copied().collect(), ..Set::default() }).unwrap();
+        m.add_set("bore", Set { nodes: (0..3).map(|j| label(0, j)).collect(), ..Set::default() }).unwrap();
+        m.add_material("Mat", mohr_coulomb(phi, dilation)).unwrap();
+        let kind = SectionKind::Axisymmetric { twist: false };
+        let section = Section { set: "all".into(), material: "Mat".into(), kind, formulation: full(), reference_point: None };
+        m.add_section("s", section).unwrap();
+        m.add_step(Step::new("Step", Procedure::NonlinearStatic(close(false))), None).unwrap();
+        let held = BoundaryCondition::Displacement { target: Target::Set("every".into()), values: [None, Some(0.0), None, None, None, None] };
+        let pushed = BoundaryCondition::Displacement { target: Target::Set("bore".into()), values: [Some(0.02), None, None, None, None, None] };
+        for (name, bc) in [("ends", held), ("push", pushed)] {
+            m.add_boundary_condition(name, bc).unwrap();
+            m.set_boundary_condition_active("Step", name, true).unwrap();
+        }
+        let r = solve_nonlinear(&m, Some("Step"), &Limits::default()).unwrap();
+        // The reaction is that of the whole circumference.
+        let force: f64 = (0..3).map(|j| r.reaction[r.nodes.binary_search(&label(0, j)).unwrap()][0]).sum();
+        let pressure = force / (std::f64::consts::TAU * a * height);
+        let sine = phi.to_radians().sin();
+        let want = if phi > 0.0 {
+            COHESION / phi.to_radians().tan() * ((b / a).powf(2.0 * sine / (1.0 + sine)) - 1.0)
+        } else {
+            2.0 * COHESION * (b / a).ln()
+        };
+        eprintln!("φ = {phi}, ψ = {dilation:?}: p = {pressure:.6} (closed form {want:.6}), {} iterations", r.nonlinear.as_ref().unwrap().iterations);
+        assert!((pressure / want - 1.0).abs() < 1e-4, "φ = {phi}, ψ = {dilation:?}: {pressure} vs {want}");
+    }
+}
+
+/// A foam pressed and pulled follows its curve, the force over the current area against the logarithmic plastic strain, and
+/// its sides move by νₚ of it, at small and at finite strain. At finite strain the elastic part is Hencky's, of the
+/// Kirchhoff stress τ = Eεₑ = Y(ε̂) e^(−(1 − 2νₚ)ε̂).
+#[test]
+fn a_crushable_foam_follows_its_curve() {
+    let (young, nu) = (1000.0, 0.1);
+    let curve = [(0.0, 5.0), (0.3, 6.0), (0.6, 9.0), (0.8, 40.0)].map(|(strain, stress)| HardeningPoint { strain, stress });
+    let at = |e: f64| {
+        let w = curve.windows(2).find(|w| e < w[1].strain).unwrap();
+        w[0].stress + (w[1].stress - w[0].stress) * (e - w[0].strain) / (w[1].strain - w[0].strain)
+    };
+    for (plastic_poisson, kind, formulation, finite, strain) in [
+        (0.0, ElementKind::Hex8, full(), false, -0.5),
+        (0.3, ElementKind::Tet10, full(), false, 0.4),
+        (0.0, ElementKind::Hex20, reduced(), true, -0.7),
+        (0.25, ElementKind::Hex8, full(), true, -0.65),
+        (0.0, ElementKind::Hex8, full(), true, 0.2),
+    ] {
+        let mut g = grid([1, 1, 1], kind, |x| x);
+        g.define(iso(young, nu), None, formulation, Procedure::NonlinearStatic(close(finite)));
+        let plastic = Plastic::CrushableFoam { points: curve.to_vec(), plastic_poisson };
+        g.model.replace_material("Mat", Material { elastic: Some(iso(young, nu)), plastic: Some(plastic), ..Material::default() }).unwrap();
+        g.symmetry("x0", Symmetry::X, |x| near(x[0], 0.0));
+        g.symmetry("y0", Symmetry::Y, |x| near(x[1], 0.0));
+        g.symmetry("z0", Symmetry::Z, |x| near(x[2], 0.0));
+        g.node_set("x1", |x| near(x[0], 1.0));
+        let moved = |e: f64| if finite { e.exp_m1() } else { e };
+        let push = [Some(moved(strain)), None, None, None, None, None];
+        g.bc("push", BoundaryCondition::Displacement { target: Target::Set("x1".into()), values: push });
+        // The plastic strain that leaves its stress the elastic one: by halves.
+        let loss = if finite { 1.0 - 2.0 * plastic_poisson } else { 0.0 };
+        let stress = |e: f64| at(e) * (-loss * e).exp();
+        let (mut low, mut high) = (0.0, strain.abs());
+        for _ in 0..100 {
+            let e = 0.5 * (low + high);
+            if stress(e) / young + e < strain.abs() { low = e } else { high = e }
+        }
+        let sideways = -strain.signum() * (nu * stress(low) / young + plastic_poisson * low);
+        let volume = if finite { (strain + 2.0 * sideways).exp() } else { 1.0 };
+        let want = strain.signum() * stress(low) / volume;
+        // The volume that a pressed foam loses is the curve's own, but for the elastic part.
+        if strain < 0.0 {
+            assert!((want.abs() / at(low) - 1.0).abs() < 0.03, "{want} vs {}", at(low));
+        }
+        let r = solve(&g);
+        let what = format!("{kind:?}, νₚ = {plastic_poisson}, {strain}, finite {finite}");
+        assert!(!r.elements.is_empty(), "{what}");
+        for e in &r.elements {
+            assert!(!e.points.is_empty() && e.points.len() == e.plastic_strain.len(), "{what}: {} points", e.points.len());
+            for (p, got) in e.points.iter().zip(&e.plastic_strain) {
+                assert!((got / low - 1.0).abs() < 1e-6, "{what}: {got} vs {low}");
+                assert!((p.stress[0] / want - 1.0).abs() < 1e-6, "{what}: {} vs {want}", p.stress[0]);
+                assert!(p.stress[1..].iter().all(|s| s.abs() < 1e-6 * want.abs()), "{what}: {:?}", p.stress);
+            }
+        }
+        for (label, u) in r.nodes.iter().zip(&r.displacement) {
+            assert!((u[1] - moved(sideways) * g.param[label][1]).abs() < 1e-7, "{what}: {u:?}");
+        }
+    }
+}
+
+/// At finite strain the strength holds for the Kirchhoff stress, J times the Cauchy one; hybrid elements are
+/// refused, and with less dilation than friction the solver says that it takes the symmetric part of the tangent.
+#[test]
+fn mohr_coulomb_at_finite_strain_and_what_it_refuses() {
+    let block = |formulation: Formulation, dilation: Option<f64>| {
+        let mut g = grid([1, 1, 1], ElementKind::Hex8, |x| x);
+        g.define(iso(20_000.0, 0.2), None, formulation, Procedure::NonlinearStatic(close(true)));
+        g.model.replace_material("Mat", mohr_coulomb(30.0, dilation)).unwrap();
+        g.symmetry("x0", Symmetry::X, |x| near(x[0], 0.0));
+        g.symmetry("y0", Symmetry::Y, |x| near(x[1], 0.0));
+        g.symmetry("z0", Symmetry::Z, |x| near(x[2], 0.0));
+        g.node_set("x1", |x| near(x[0], 1.0));
+        let press = [Some(-0.1), None, None, None, None, None];
+        g.bc("press", BoundaryCondition::Displacement { target: Target::Set("x1".into()), values: press });
+        g
+    };
+    let strength = 2.0 * COHESION * 3f64.sqrt();
+    for dilation in [None, Some(10.0)] {
+        let r = solve(&block(full(), dilation));
+        assert_eq!(r.warnings.iter().any(|w| w.contains("symmetric part")), dilation.is_some(), "{:?}", r.warnings);
+        // The corner that moves in every direction.
+        let volume = r
+            .displacement
+            .iter()
+            .map(|u| u.map(|u| 1.0 + u))
+            .fold([1.0; 3], |m, u| std::array::from_fn(|k| if (u[k] - 1.0).abs() > f64::abs(m[k] - 1.0) { u[k] } else { m[k] }));
+        let j = volume[0] * volume[1] * volume[2];
+        assert!(j > 1.01, "it swells: {j}");
+        for p in &r.elements[0].points {
+            assert!((p.stress[0] * j / -strength - 1.0).abs() < 1e-6, "{dilation:?}: {} vs {strength}", p.stress[0] * j);
+        }
+    }
+    let err = solve_nonlinear(&block(hybrid(), None).model, None, &Limits::default()).unwrap_err().to_string();
+    assert!(err.contains("hybrid") && err.contains("Mohr–Coulomb"), "{err}");
+}
+
+/// A cantilever of a cohesive material bent into plastic flow at finite strain: hybrid elements are
+/// refused, and with less dilation than friction the solver says that it takes the symmetric part of
+/// the tangent.
+#[test]
+fn drucker_prager_bends_at_finite_strain_and_refuses_hybrid_elements() {
+    let bar = |formulation: Formulation, dilation: Option<f64>, deflection: f64| {
+        let mut g = grid([8, 1, 2], ElementKind::Hex20, |q| [10.0 * q[0], q[1], q[2]]);
+        g.define(iso(20_000.0, 0.2), None, formulation, Procedure::NonlinearStatic(NonlinearStatic::default()));
+        let plastic = drucker_prager(25.0, dilation, 500.0, Cone::Compression);
+        g.model.replace_material("Mat", Material { elastic: Some(iso(20_000.0, 0.2)), plastic: Some(plastic), ..Material::default() }).unwrap();
+        g.fixed("root", |q| near(q[0], 0.0));
+        g.node_set("tip", |q| near(q[0], 1.0));
+        g.bc(
+            "push",
+            BoundaryCondition::Displacement { target: Target::Set("tip".into()), values: [None, None, Some(-deflection), None, None, None] },
+        );
+        g
+    };
+    for (dilation, deflection, least) in [(None, 0.2, 1e-3), (Some(15.0), 0.1, 1e-4)] {
+        let r = solve(&bar(full(), dilation, deflection));
+        assert!(r.elements.iter().flat_map(|e| &e.plastic_strain).any(|p| *p > least), "plastic");
+        assert_eq!(r.warnings.iter().any(|w| w.contains("symmetric part")), dilation.is_some(), "{:?}", r.warnings);
+        let h = r.nonlinear.unwrap();
+        eprintln!("{dilation:?}: {} increments, {} iterations", h.increments.len(), h.iterations);
+    }
+    let err = solve_nonlinear(&bar(hybrid(), None, 0.2).model, None, &Limits::default()).unwrap_err().to_string();
+    assert!(err.contains("hybrid") && err.contains("Drucker–Prager"), "{err}");
+}
+
+/// A rolled sheet (Hill 1948) of r-values 1.8, 1.4 and 2.3 pulled along its rolling, transverse and normal
+/// directions, turned to the global X in turn. With R the yield ratio of that direction the stress is
+/// R (σ_y + H ε̄) and the plastic strain ε̄/R, which the r-value splits between the sides.
+#[test]
+fn a_rolled_sheet_yields_and_thins_by_its_r_values() {
+    let r = [1.8, 1.4, 2.3];
+    let ratios = lankford_ratios(&r);
+    let small = NonlinearStatic { nonlinear_geometry: false, ..NonlinearStatic::default() };
+    let finite = NonlinearStatic::default();
+    let points = vec![HardeningPoint { strain: 0.0, stress: Y0 }, HardeningPoint { strain: 1.0, stress: Y0 + H }];
+    // The direction along X, the rolling direction and the normal, and Y's share of the sideways strain.
+    for (axis, rolling, normal, share) in [
+        (0, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], r[0] / (1.0 + r[0])),
+        (1, [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], r[2] / (1.0 + r[2])),
+        (2, [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], r[2] / (r[0] + r[2])),
+    ] {
+        let ratio = ratios[axis];
+        for (step, kind, formulation, strain) in [
+            (small.clone(), ElementKind::Hex8, full(), 0.01),
+            (small.clone(), ElementKind::Hex20, hybrid(), 0.01),
+            (finite.clone(), ElementKind::Hex20, reduced(), 0.15),
+            (finite.clone(), ElementKind::Tet10, hybrid(), 0.15),
+        ] {
+            let stretch = if step.nonlinear_geometry { f64::exp(strain) - 1.0 } else { strain };
+            let sheet = Plastic::Hill { points: points.clone(), lankford: Some(r), yield_ratios: None, rolling, normal };
+            let result = solve(&cube(kind, formulation, step.clone(), sheet, stretch));
+            let equivalent = (strain - ratio * Y0 / E) / (ratio * H / E + 1.0 / ratio);
+            let tau = ratio * (Y0 + H * equivalent);
+            let sideways = -NU * tau / E - share * equivalent / ratio;
+            for e in &result.elements {
+                for (p, ep) in e.points.iter().zip(&e.plastic_strain) {
+                    let j = if step.nonlinear_geometry { (p.strain[0] + p.strain[1] + p.strain[2]).exp() } else { 1.0 };
+                    assert!((p.stress[0] * j / tau - 1.0).abs() < 1e-5, "{axis} {kind:?}: {} vs {tau}", p.stress[0] * j);
+                    assert!((ep / equivalent - 1.0).abs() < 1e-5, "{axis} {kind:?}: {ep} vs {equivalent}");
+                    assert!((p.strain[1] - sideways).abs() < 1e-5 * strain, "{axis} {kind:?}: {} vs {sideways}", p.strain[1]);
+                }
+            }
+        }
+    }
+}
+
+/// A square in a 2D section takes a rolled sheet with one of its axes along Z, and no other: the shear it would flow
+/// in out of the plane has nothing to balance it.
+#[test]
+fn a_2d_section_needs_an_axis_of_the_sheet_along_z() {
+    let square = |kind: SectionKind, rolling: [f64; 3], normal: [f64; 3]| {
+        let mut m = Model::default();
+        for (l, x, y) in [(1, 1.0, 0.0), (2, 2.0, 0.0), (3, 2.0, 1.0), (4, 1.0, 1.0)] {
+            m.set_node(l, [x, y, 0.0]).unwrap();
+        }
+        m.set_element(1, ElementKind::Quad4, vec![1, 2, 3, 4]).unwrap();
+        for (name, nodes) in [("all", vec![1, 2, 3, 4]), ("low", vec![1, 2]), ("high", vec![3, 4]), ("left", vec![1, 4])] {
+            m.add_set(name, Set { elements: if name == "all" { vec![1] } else { Vec::new() }, nodes, ..Set::default() }).unwrap();
+        }
+        let points = vec![HardeningPoint { strain: 0.0, stress: Y0 }, HardeningPoint { strain: 1.0, stress: Y0 + H }];
+        let sheet = Plastic::Hill { points, lankford: Some([1.8, 1.4, 2.3]), yield_ratios: None, rolling, normal };
+        let elastic = Some(Elastic::Isotropic { young: E, poisson: NU });
+        m.add_material("Mat", Material { elastic, plastic: Some(sheet), ..Material::default() }).unwrap();
+        m.add_section("Square", Section { set: "all".into(), material: "Mat".into(), kind, formulation: full(), reference_point: None }).unwrap();
+        let mut step = Step::new("Pull", Procedure::NonlinearStatic(NonlinearStatic { nonlinear_geometry: false, ..NonlinearStatic::default() }));
+        for (name, set, values) in [
+            ("floor", "low", [None, Some(0.0), None, None, None, None]),
+            ("side", "left", [Some(0.0), None, None, None, None, None]),
+            ("pull", "high", [None, Some(0.005), None, None, None, None]),
+        ] {
+            m.add_boundary_condition(name, BoundaryCondition::Displacement { target: Target::Set(set.into()), values }).unwrap();
+            step.boundary_conditions.insert(name.into());
+        }
+        m.add_step(step, None).unwrap();
+        solve_nonlinear(&m, None, &Limits::default())
+    };
+    for kind in [SectionKind::PlaneStrain { thickness: 1.0 }, SectionKind::Axisymmetric { twist: false }] {
+        for (rolling, normal) in [([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]), ([0.0, 0.0, 1.0], [1.0, 1.0, 0.0]), ([1.0, 2.0, 0.0], [2.0, -1.0, 0.0])] {
+            let r = square(kind, rolling, normal).unwrap();
+            assert_eq!(r.elements.len(), 1, "{kind:?} {normal:?}");
+            for e in &r.elements {
+                assert!(!e.points.is_empty() && e.points.len() == e.plastic_strain.len(), "{kind:?} {normal:?}: {} points", e.points.len());
+                assert!(e.plastic_strain.iter().all(|p| *p > 0.0), "{kind:?} {normal:?} yields");
+            }
+        }
+        let e = square(kind, [1.0, 0.0, 0.0], [0.0, 1.0, 1.0]).unwrap_err().to_string();
+        assert!(e.contains("material `Mat`") && e.contains("along Z"), "{e}");
+    }
+}
+
+/// With r-values of 1 a sheet is a von Mises material: the same cantilever bent into plastic flow.
+#[test]
+fn an_isotropic_sheet_bends_as_von_mises_says() {
+    let points = vec![HardeningPoint { strain: 0.0, stress: Y0 }, HardeningPoint { strain: 0.1, stress: 400.0 }];
+    let bend = |p: Plastic| {
+        let mut g = grid([8, 1, 2], ElementKind::Hex20, |q| [10.0 * q[0], q[1], q[2]]);
+        let mut step = NonlinearStatic { nonlinear_geometry: false, ..NonlinearStatic::default() };
+        step.tolerances.force = 1e-9;
+        step.tolerances.displacement = 1e-9;
+        g.define(iso(E, NU), None, reduced(), Procedure::NonlinearStatic(step));
+        plastic(&mut g, p);
+        g.fixed("root", |q| near(q[0], 0.0));
+        g.node_set("tip", |q| near(q[0], 1.0));
+        g.bc("push", BoundaryCondition::Displacement { target: Target::Set("tip".into()), values: [None, None, Some(-0.4), None, None, None] });
+        solve(&g)
+    };
+    let mises = bend(Plastic::Table { points: points.clone() });
+    let sheet = bend(Plastic::Hill { points, lankford: Some([1.0; 3]), yield_ratios: None, rolling: [1.0, 1.0, 0.0], normal: [0.0, 0.0, 1.0] });
+    let mut most = 0.0f64;
+    for (a, b) in mises.elements.iter().zip(&sheet.elements) {
+        for (p, q) in a.points.iter().zip(&b.points) {
+            for (x, y) in p.stress.iter().zip(&q.stress) {
+                assert!((x - y).abs() < 1e-5 * Y0, "{:?} vs {:?}", p.stress, q.stress);
+            }
+        }
+        for (x, y) in a.plastic_strain.iter().zip(&b.plastic_strain) {
+            assert!((x - y).abs() < 1e-8, "{x} vs {y}");
+            most = most.max(*x);
+        }
+    }
+    assert!(most > 1e-3, "plastic: {most}");
+}
+
+const BACKS: [[f64; 2]; 2] = [[60_000.0, 600.0], [8000.0, 50.0]];
+
+fn chaboche(yield_stress: f64, saturation: f64, rate: f64, backs: &[[f64; 2]]) -> Plastic {
+    let back_stresses = backs.iter().map(|&[modulus, recovery]| BackStress { modulus, recovery }).collect();
+    Plastic::Chaboche { yield_stress, saturation, rate, back_stresses }
+}
+
+/// The uniaxial stress and the equivalent plastic strain of a Chaboche bar (σ₀ = 200, Q = 60, b = 8, [`BACKS`]) at the
+/// turns of a strain cycle: along each leg, in the direction ν, α = νC/γ + (α₀ − νC/γ) e^(−γ Δε̄).
+fn cycled(turns: &[f64]) -> Vec<(f64, f64)> {
+    let (mut total, mut plastic, mut backs, mut last) = (0.0, 0.0, [0.0; 2], 0.0);
+    let mut out = Vec::new();
+    for &turn in turns {
+        let way = if turn > last { 1.0 } else { -1.0 };
+        last = turn;
+        let at = |d: f64| {
+            let x: [f64; 2] = std::array::from_fn(|k| {
+                let most = way * BACKS[k][0] / BACKS[k][1];
+                most + (backs[k] - most) * (-BACKS[k][1] * d).exp()
+            });
+            (way * (200.0 + 60.0 * (1.0 - (-8.0 * (total + d)).exp())) + x[0] + x[1], x)
+        };
+        let (mut low, mut high) = (0.0, 0.1);
+        for _ in 0..100 {
+            let d = 0.5 * (low + high);
+            if way * (E * (turn - plastic - way * d) - at(d).0) > 0.0 { low = d } else { high = d }
+        }
+        let (stress, x) = at(low);
+        backs = x;
+        total += low;
+        plastic += way * low;
+        out.push((stress, total));
+    }
+    out
+}
+
+/// A Chaboche bar pulled, pressed and pulled again ends on the closed form of its hysteresis loop, at small strain and,
+/// in the logarithmic strain and the Kirchhoff stress, at finite strain. The return is first order in the increment:
+/// 40 of them a leg leave a quarter of a per cent.
+#[test]
+fn a_chaboche_bar_follows_its_hysteresis_loop() {
+    let reach: f64 = 0.01;
+    for (nonlinear_geometry, formulation) in [(false, full()), (false, hybrid()), (true, full()), (true, hybrid())] {
+        let step = NonlinearStatic {
+            nonlinear_geometry,
+            initial_increment: 0.01,
+            max_increment: 0.01,
+            max_increments: 1000,
+            load_path: Some(vec![[0.0, 0.0], [0.2, 1.0], [0.6, -1.0], [1.0, 1.0]]),
+            ..NonlinearStatic::default()
+        };
+        let r = solve(&cube(ElementKind::Hex8, formulation, step, chaboche(200.0, 60.0, 8.0, &BACKS), reach));
+        let turns = [reach, -reach, reach].map(|e| if nonlinear_geometry { (1.0 + e).ln() } else { e });
+        let (stress, total) = cycled(&turns)[2];
+        assert!(!r.elements.is_empty());
+        for e in &r.elements {
+            assert!(!e.points.is_empty() && e.points.len() == e.plastic_strain.len(), "{nonlinear_geometry}: {} points", e.points.len());
+            for (p, plastic) in e.points.iter().zip(&e.plastic_strain) {
+                let j = if nonlinear_geometry { (p.strain[0] + p.strain[1] + p.strain[2]).exp() } else { 1.0 };
+                assert!((p.stress[0] * j / stress - 1.0).abs() < 5e-3, "{nonlinear_geometry}: {} vs {stress}", p.stress[0] * j);
+                assert!(p.stress[1].abs() < 1e-5 * stress, "{nonlinear_geometry}: {:?}", p.stress);
+                assert!((plastic / total - 1.0).abs() < 2e-3, "{nonlinear_geometry}: {plastic} vs {total}");
+            }
+        }
+        let h = r.nonlinear.unwrap();
+        eprintln!("{nonlinear_geometry}: {} increments, {} iterations", h.increments.len(), h.iterations);
+    }
+}
+
+/// Cycled between two stresses about a mean one, a bar of one back stress grows by
+/// ln[((C/γ)² − (σ_min + σ₀)²)/((C/γ)² − (σ_max − σ₀)²)]/γ with every cycle (J. Lemaitre, J.-L. Chaboche, *Mechanics
+/// of Solid Materials*, Cambridge 1990, ch. 5): the plastic strains of the two legs' closed forms. The error is first
+/// order in the increment, so two solutions extrapolate it away.
+#[test]
+fn a_chaboche_bar_ratchets_about_a_mean_stress() {
+    let (most, least) = (300.0, -250.0);
+    let (modulus, recovery) = (40_000.0, 200.0);
+    let grown = |legs: f64| {
+        let turn = least / most;
+        let step = NonlinearStatic {
+            nonlinear_geometry: false,
+            initial_increment: 0.25 / legs,
+            max_increment: 0.25 / legs,
+            max_increments: 1000,
+            load_path: Some(vec![[0.0, 0.0], [0.25, 1.0], [0.5, turn], [0.75, 1.0], [1.0, turn]]),
+            ..NonlinearStatic::default()
+        };
+        let mut g = grid([2, 2, 2], ElementKind::Hex8, |x| x);
+        g.define(iso(E, NU), None, full(), Procedure::NonlinearStatic(step));
+        plastic(&mut g, chaboche(200.0, 0.0, 0.0, &[[modulus, recovery]]));
+        g.symmetry("x0", Symmetry::X, |x| near(x[0], 0.0));
+        g.symmetry("y0", Symmetry::Y, |x| near(x[1], 0.0));
+        g.symmetry("z0", Symmetry::Z, |x| near(x[2], 0.0));
+        g.face_set("end", |x| near(x[0], 1.0));
+        g.load("pull", Load::Pressure { set: "end".into(), magnitude: -most });
+        let r = solve(&g);
+        let frames = &r.nonlinear.as_ref().unwrap().frames;
+        let end = r.nodes.iter().position(|l| near(g.param[l][0], 1.0)).unwrap();
+        // How far the bar's end has moved at the two ends of a cycle.
+        let ends: Vec<f64> = frames.iter().filter(|f| (f.load_factor - turn).abs() < 1e-9).map(|f| f.displacement[end][0]).collect();
+        assert_eq!(ends.len(), 2, "{ends:?}");
+        ends[1] - ends[0]
+    };
+    let (coarse, fine) = (grown(20.0), grown(40.0));
+    let limit = modulus / recovery;
+    let squares = |x: f64| limit * limit - x * x;
+    let want = (squares(least + 200.0) / squares(most - 200.0)).ln() / recovery;
+    let got = 2.0 * fine - coarse;
+    eprintln!("ratchet strain per cycle: {coarse:.6e}, {fine:.6e}, extrapolated {got:.6e} (closed form {want:.6e})");
+    assert!((got / want - 1.0).abs() < 0.01, "{got} vs {want}");
+    assert!((fine / want - 1.0).abs() < 0.6 * (coarse / want - 1.0).abs(), "first order: {coarse}, {fine} vs {want}");
 }
 
 /// What a static step cannot take is refused by name; a material that softens faster than it

@@ -300,6 +300,7 @@ fn material_behavior(keyword: &str) -> bool {
             | "DENSITY"
             | "HYPERELASTIC"
             | "PLASTIC"
+            | "CYCLICHARDENING"
             | "POTENTIAL"
             | "RATEDEPENDENT"
             | "SPECIFICHEAT"
