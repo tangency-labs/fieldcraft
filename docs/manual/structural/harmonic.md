@@ -121,7 +121,7 @@ supernodes) is done once, as every frequency's matrix has the same pattern.
 | `warnings` | mesh, material and initial-condition warnings, "undamped: …" when the step has no α, β or η and the model no dashpots, and the worst relative backward error of the solves when it is above 10⁻¹² |
 
 The stored result keeps a frame per frequency. Its displacement fields show the real part X (the
-deformed shape at phase 0, near resonance a small part of the amplitude; their label says so); the contour fields `amplitude`, `amplitude_x`/`y`/`z`, `phase_x`/`y`/`z`
+deformed shape at phase 0; near resonance, for loads at phase 0, a small part of the amplitude: their label says so); the contour fields `amplitude`, `amplitude_x`/`y`/`z`, `phase_x`/`y`/`z`
 (radians) and `displacement_imag_x`/`y`/`z` show the rest. `results.frame` picks a frequency by
 `frame` (from 0); `results.xy` plots a node's field against frequency, a frequency response;
 `solve.probe` with `frame` gives X, Y, the amplitudes and phases at nodes and reference points.

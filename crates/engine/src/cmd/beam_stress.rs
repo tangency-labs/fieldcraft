@@ -97,9 +97,9 @@ impl Assessed {
     /// The stress along `part`, at `stations` points and the peaks between them.
     pub(crate) fn along(&self, model: &Model, part: &Part<'_>, stations: usize) -> Result<Vec<Sample>> {
         let Some(fibres) = &self.fibres else { return Ok(Vec::new()) };
-        let (forces, long, strength, equivalent) = (part.forces(), part.length(model)?, self.strength(part.beam), self.equivalent(part.beam));
+        let (cuts, strength, equivalent) = (part.cuts(model)?, self.strength(part.beam), self.equivalent(part.beam));
         let sample = |t: f64| {
-            let forces = forces.along(long, t);
+            let forces = cuts.along(t);
             let [max, min] = fibres.extremes(forces);
             let von_mises = equivalent.then(|| fibres.equivalents(forces));
             Sample { t, max, min, von_mises, factor: von_mises.and_then(|[most, _]| Some(strength? / most.stress)) }
@@ -156,7 +156,8 @@ pub(crate) fn shear_note(model: &Model, beams: &[&BeamResult], sections: &BTreeM
         let Some(fibres) = &own.fibres else { continue };
         normal = own.along(model, part, 2)?.iter().fold(normal, |m, q| m.max(q.max.stress.abs()).max(q.min.stress.abs()));
         // Along an element shear and torque are lines: largest at an end.
-        for forces in part.forces().ends {
+        let cuts = part.cuts(model)?;
+        for forces in [0.0, 1.0].map(|t| cuts.along(t)) {
             let v = fibres.shear_measure(forces);
             if shear.is_none_or(|(s, _)| v > s) {
                 shear = Some((v, part.beam.label));
@@ -262,8 +263,9 @@ fn stress(s: &mut Session, p: &Value) -> Result<Value> {
             let (label, long) = (part.beam.label, part.length(&s.model)?);
             let samples = sections.get(&label).map(|a| a.along(&s.model, part, STATIONS)).transpose()?.unwrap_or_default();
             let ends = part.ends.map(|n| s.model.node(n).map(|n| Vec3::from(n.xyz)).unwrap_or(Vec3::ZERO));
+            let cuts = part.cuts(&s.model)?;
             for q in samples {
-                let [_, y, z] = part.forces().axes[usize::from(q.t > 0.5)].map(Vec3::from);
+                let [_, y, z] = cuts.axes(q.t).map(Vec3::from);
                 let point = |p: Vec3| [p.x, p.y, p.z];
                 let axis = ends[0] + (ends[1] - ends[0]) * q.t;
                 let place =

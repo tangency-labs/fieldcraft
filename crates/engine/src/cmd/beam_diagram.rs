@@ -13,10 +13,15 @@
 //! **Between the nodes** of a two-node beam the diagrams follow from equilibrium under its uniform
 //! load ([`fieldcraft_fem::beam::BeamForces::along`]): exact, not interpolated. Three-node beams
 //! give their end values.
+//!
+//! **Curves** of straight beams are cut square to the curve, not to each chord
+//! ([`fieldcraft_model::beam_joints`]): either side of a node that carries nothing the forces are then the same, and
+//! an arc's torque does not jump at each of its elements. Between an element's two cuts the section turns evenly.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use fieldcraft_fem::beam::BeamForces;
+use fieldcraft_fem::frame::Axes;
 use fieldcraft_model::Model;
 use fieldcraft_solver::BeamResult;
 use serde_json::{Value, json};
@@ -38,7 +43,7 @@ const NAMES: [&str; 6] = ["N", "V_y", "V_z", "T", "M_y", "M_z"];
 pub const DIAGRAM: CommandSpec = CommandSpec {
     id: "results.beam.diagram",
     label: "Beam Forces",
-    params: r#"{"step": "Load", "elements": [1, 2, 3] | "set": "girder" (default every beam), "stations": 5, "path": "girder.csv"} — axial force N, shears V_y and V_z, torque T and bending moments M_y and M_z along the members the beam elements make (static steps). Elements join into a member where exactly two of the chosen ones meet at a node; it runs in the direction of its lowest-labelled element. Signs: the forces on the cut whose outward normal points along the member, in the section's axes `axes` (x along it, y the profile's width direction, z its height direction): N positive in tension, σ = N/A + M_y z/I_y − M_z y/I_z, and on a straight member with one direction of its axes dM_y/dx = V_z, dM_z/dx = −V_y. Each member lists its `elements`, the labels of its two end nodes, `length`, and per point `s` (the distance along it), `element` and the six forces: at `stations` points per element (2 to 101, both ends included, so a point load's jump shows as two values at one `s`), and where a bending moment peaks between them. `extremes` gives each force's `min` and `max` with `s` and `element`. Between nodes the values follow from equilibrium under the element's uniform load, exactly; three-node beams give their ends only. `axes_turn` says that the axes change along the member (a bend or a turned section): the forces are in each element's own at that point, and `axes` are those at the start. `path` also writes a CSV file, a row per point: member,element,s,x,y,z,N,V_y,V_z,T,M_y,M_z"#,
+    params: r#"{"step": "Load", "elements": [1, 2, 3] | "set": "girder" (default every beam), "stations": 5, "path": "girder.csv"} — axial force N, shears V_y and V_z, torque T and bending moments M_y and M_z along the members the beam elements make (static steps). Elements join into a member where exactly two of the chosen ones meet at a node; it runs in the direction of its lowest-labelled element. Signs: the forces on the cut whose outward normal points along the member, in the section's axes `axes` (x along it, y the profile's width direction, z its height direction): N positive in tension, σ = N/A + M_y z/I_y − M_z y/I_z, and on a straight member with one direction of its axes dM_y/dx = V_z, dM_z/dx = −V_y. Each member lists its `elements`, the labels of its two end nodes, `length`, and per point `s` (the distance along it), `element` and the six forces: at `stations` points per element (2 to 101, both ends included, so a point load's jump shows as two values at one `s`), and where a bending moment peaks between them. `extremes` gives each force's `min` and `max` with `s` and `element`. Between nodes the values follow from equilibrium under the element's uniform load, exactly; three-node beams give their ends only. Where one element continues another at a turn of up to 15° (an arc of two-node beams), both are cut square to the curve there, so the forces jump only under a load or at a joint. `axes_turn` says that the axes change along the member (a bend or a turned section): the forces are in the section's own at that point, and `axes` are those at the start. `path` also writes a CSV file, a row per point: member,element,s,x,y,z,N,V_y,V_z,T,M_y,M_z"#,
     form: Some(super::forms::RESULTS_BEAM_DIAGRAM),
     kind: CommandKind::Session,
     requires: &[crate::requirement::Requirement::Result],
@@ -61,12 +66,66 @@ pub(crate) struct Part<'a> {
     /// Its end nodes, first the one the member meets first.
     pub(crate) ends: [u32; 2],
     reversed: bool,
+    /// How the cuts at its ends turn from its own section, where the member curves on.
+    turns: [[f64; 3]; 2],
+}
+
+/// The section forces along an element, on cuts square to the member.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Cuts {
+    forces: BeamForces,
+    length: f64,
+    turns: [[f64; 3]; 2],
+}
+
+impl Cuts {
+    /// Whether the cuts turn along the element.
+    pub(crate) fn turn(&self) -> bool {
+        self.turns != [[0.0; 3]; 2]
+    }
+
+    /// The element's own axes, those the cuts turn from: of the nearer end, where a three-node beam has two.
+    fn own(&self, t: f64) -> Axes {
+        self.forces.axes[usize::from(t > 0.5)]
+    }
+
+    /// The section's axes at the fraction `t`.
+    pub(crate) fn axes(&self, t: f64) -> Axes {
+        if !self.turn() {
+            return self.own(t);
+        }
+        let [a, b] = self.turns;
+        let turn = [0, 1, 2].map(|k| a[k] * (1.0 - t) + b[k] * t);
+        self.own(t).map(|v| fieldcraft_model::beam_joints::turned(v, turn))
+    }
+
+    /// N, V_y, V_z, T, M_y, M_z at the fraction `t`.
+    pub(crate) fn along(&self, t: f64) -> [f64; 6] {
+        let forces = self.forces.along(self.length, t);
+        if !self.turn() {
+            return forces;
+        }
+        // The same force and moment, in the turned axes.
+        let (from, to) = (self.own(t), self.axes(t));
+        let [n, vy, vz, tx, my, mz] = forces;
+        let read = |v: [f64; 3]| {
+            let global = [0, 1, 2].map(|k| from[0][k] * v[0] + from[1][k] * v[1] + from[2][k] * v[2]);
+            to.map(|axis| axis[0] * global[0] + axis[1] * global[1] + axis[2] * global[2])
+        };
+        let ([n, vy, vz], [tx, my, mz]) = (read([n, vy, vz]), read([tx, my, mz]));
+        [n, vy, vz, tx, my, mz]
+    }
 }
 
 impl Part<'_> {
     /// Its section forces, read along the member.
     pub(crate) fn forces(&self) -> BeamForces {
         if self.reversed { self.beam.forces.reversed() } else { self.beam.forces }
+    }
+
+    /// Its section forces on cuts square to the member.
+    pub(crate) fn cuts(&self, model: &Model) -> Result<Cuts> {
+        Ok(Cuts { forces: self.forces(), length: self.length(model)?, turns: self.turns })
     }
 
     /// The fractions of its length to look at: `stations` evenly spaced on a two-node element,
@@ -120,6 +179,7 @@ pub(crate) fn members<'a>(model: &Model, beams: &[&'a BeamResult]) -> Result<Vec
             at.entry(*n).or_default().push(i);
         }
     }
+    let turns = fieldcraft_model::beam_joints::beam_turns(model);
     let mut left: BTreeSet<usize> = (0..beams.len()).collect();
     // The chain from element `i`'s end `node` on, taking its elements from `left`.
     let walk = |mut node: u32, left: &mut BTreeSet<usize>| {
@@ -143,7 +203,9 @@ pub(crate) fn members<'a>(model: &Model, beams: &[&'a BeamResult]) -> Result<Vec
         chain.extend(ahead);
         let part = |(i, pair): (usize, [u32; 2])| {
             let (beam, own) = (*beams.get(i)?, *ends.get(i)?);
-            Some(Part { beam, ends: pair, reversed: own != pair })
+            let [a, b] = turns.get(&beam.label).copied().unwrap_or_default();
+            let reversed = own != pair;
+            Some(Part { beam, ends: pair, reversed, turns: if reversed { [b, a] } else { [a, b] } })
         };
         out.push(chain.into_iter().filter_map(part).collect());
     }
@@ -174,11 +236,11 @@ fn points(model: &Model, member: &[Part<'_>], stations: usize) -> Result<(Vec<Po
         let long = part.length(model)?;
         let at = |n: u32| model.node(n).map(|n| n.xyz).ok_or_else(gone);
         let [from, to] = [at(part.ends[0])?, at(part.ends[1])?];
-        let forces = part.forces();
+        let cuts = part.cuts(model)?;
         let ts = part.fractions(model, stations, |f, long| f.moment_peaks(long).into_iter().flatten().collect())?;
         for t in ts {
             let xyz = [0, 1, 2].map(|k| from[k] * (1.0 - t) + to[k] * t);
-            out.push(Point { element: label, s: start + t * long, xyz, forces: forces.along(long, t) });
+            out.push(Point { element: label, s: start + t * long, xyz, forces: cuts.along(t) });
         }
         start += long;
     }
@@ -664,6 +726,51 @@ mod tests {
             // As on the straight cantilever: −P_z times what is left to the tip.
             assert!((v + p * (radius - at(node)[0])).abs() < 1e-9 * p * radius, "{k}: {m}");
         }
+    }
+
+    /// A quarter arc of straight beams, numbered either way, pushed out of its plane at its tip: at each node the
+    /// forces either side are one cut's, those of the arc itself (statics on the cut square to it). Square to the
+    /// chords the torque would jump by the bending moment times the sine of the 10° turn. At a sharp corner it does.
+    #[test]
+    fn an_arc_of_straight_beams_is_cut_square_to_the_arc() {
+        let (radius, p) = (400.0, 60.0);
+        let at = |k: u32| {
+            let a = f64::from(k) * std::f64::consts::FRAC_PI_2 / 9.0;
+            [radius * a.sin(), 0.0, radius * (1.0 - a.cos())]
+        };
+        let nodes: Vec<(u32, [f64; 3])> = (0..=9).map(|k| (k + 1, at(k))).collect();
+        let beams: Vec<(u32, [u32; 2])> = (1..=9).map(|e| (e, if e % 3 == 0 { [e + 1, e] } else { [e, e + 1] })).collect();
+        let rest = json!([support(1, json!(FIXED)), load("P", "force", 10, [0.0, p, 0.0]), step(&["s1"], &["P"])]);
+        let mut s = frame(&nodes, &beams, rest);
+        let r = s.execute("results.beam.diagram", &json!({"stations": 2})).unwrap();
+        let m = &r["members"][0];
+        assert_eq!((r["members"].as_array().unwrap().len(), m["s"].as_array().unwrap().len()), (1, 18), "{r}");
+        let rows = NAMES.map(|name| numbers(&m[name]));
+        let size = p * radius;
+        for node in 2..=9u32 {
+            let a = f64::from(node - 1) * std::f64::consts::FRAC_PI_2 / 9.0;
+            let (here, tip) = (at(node - 1), at(9));
+            // (tip − here) × P e_y, along the tangent and along z = x × y.
+            let moment = [-(tip[2] - here[2]) * p, 0.0, (tip[0] - here[0]) * p];
+            let (x, z) = ([a.cos(), 0.0, a.sin()], [-a.sin(), 0.0, a.cos()]);
+            let dot = |u: [f64; 3], v: [f64; 3]| u.iter().zip(v).map(|(u, v)| u * v).sum::<f64>();
+            let want = [0.0, p, 0.0, dot(moment, x), 0.0, dot(moment, z)];
+            for side in [2 * node as usize - 3, 2 * node as usize - 2] {
+                for ((row, want), name) in rows.iter().zip(want).zip(NAMES) {
+                    assert!((row[side] - want).abs() < 1e-9 * size, "{name} at node {node}: {}, not {want}", row[side]);
+                }
+            }
+        }
+        // Largest stress: its table's place is in the section, and the cut there reads the same.
+        let table = s.execute("results.beam.stress", &json!({})).unwrap();
+        assert!(table["members"][0].is_object(), "{table}");
+
+        let bent = [(1, [0.0; 3]), (2, [400.0, 0.0, 0.0]), (3, [400.0, 0.0, 300.0])];
+        let rest = json!([support(1, json!(FIXED)), load("P", "force", 3, [0.0, p, 0.0]), step(&["s1"], &["P"])]);
+        let mut s = frame(&bent, &[(1, [1, 2]), (2, [2, 3])], rest);
+        let r = s.execute("results.beam.diagram", &json!({"stations": 2})).unwrap();
+        let t = numbers(&r["members"][0]["T"]);
+        assert!((t[1] + 300.0 * p).abs() < 1e-9 * size && t[2].abs() < 1e-9 * size, "a corner keeps its jump: {t:?}");
     }
 
     /// A closed ring has no end: one member, from its lowest element round to it again.

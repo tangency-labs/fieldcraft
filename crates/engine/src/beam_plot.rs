@@ -15,7 +15,6 @@
 
 use std::sync::{Arc, Mutex};
 
-use fieldcraft_fem::beam::BeamForces;
 use fieldcraft_fem::beam_stress::{Fibre, Fibres};
 use fieldcraft_model::units::Quantity;
 use fieldcraft_model::{DisplaySystem, Model};
@@ -24,7 +23,7 @@ use fieldcraft_render::{Aabb3, DisplayMesh, DisplayTri, Rgb, Scene, SceneLabel, 
 use fieldcraft_solver::{BeamResult, StaticResult};
 use serde::{Deserialize, Serialize};
 
-use crate::cmd::beam_diagram::{Part, members};
+use crate::cmd::beam_diagram::{Cuts, Part, members};
 use crate::cmd::beam_stress::{Assessed, BEYOND, LEFT_OUT, assessed, notes, shear_note};
 use crate::{EngineError, Result};
 
@@ -218,8 +217,7 @@ struct Curve {
 #[derive(Clone, Debug, PartialEq)]
 struct Surface {
     fibres: Fibres,
-    forces: BeamForces,
-    length: f64,
+    cuts: Cuts,
     /// Von Mises' stress, not the normal one.
     equivalent: bool,
     /// Shown units per Pa (over the yield strength, for a utilisation).
@@ -240,8 +238,8 @@ impl Surface {
 
     /// [`Surface::at`] under the solved load.
     fn solved(&self, t: f64, from: Vec3) -> f64 {
-        let [_, y, z] = self.forces.axes[0].map(Vec3::from);
-        let forces = self.forces.along(self.length, t);
+        let [_, y, z] = self.cuts.axes(t).map(Vec3::from);
+        let forces = self.cuts.along(t);
         let at = if self.equivalent { Fibres::von_mises } else { Fibres::at };
         self.unit * at(&self.fibres, forces, from.dot(y), from.dot(z))
     }
@@ -779,7 +777,7 @@ fn split(corners: [Corner; 3], value: &impl Fn(&Corner) -> f64, band: f64, left:
 /// One element's curve of `quantity` along its member.
 fn curve(model: &Model, part: &Part<'_>, quantity: BeamQuantity, units: &DisplaySystem) -> Result<Curve> {
     let label = part.beam.label;
-    let (forces, long) = (part.forces(), part.length(model)?);
+    let (forces, long, cuts) = (part.forces(), part.length(model)?, part.cuts(model)?);
     let element = model.element(label).ok_or_else(|| EngineError::Params(format!("beam element {label} is no longer in the model")))?;
     let [a, b] = part.ends;
     let c = quantity.index();
@@ -794,7 +792,7 @@ fn curve(model: &Model, part: &Part<'_>, quantity: BeamQuantity, units: &Display
                 _ => None,
             };
             let curved = shear.is_some_and(|k| forces.ends[0].get(k) != forces.ends[1].get(k));
-            let pieces = if curved { CURVE } else { 1 };
+            let pieces = if curved || cuts.turn() { CURVE } else { 1 };
             let mut ts: Vec<f64> = (0..=pieces).map(|k| k as f64 / pieces as f64).collect();
             let [peak_y, peak_z] = forces.moment_peaks(long);
             ts.extend(if quantity == BeamQuantity::My { peak_y } else { peak_z }.filter(|_| curved));
@@ -806,7 +804,7 @@ fn curve(model: &Model, part: &Part<'_>, quantity: BeamQuantity, units: &Display
     let samples = ts
         .into_iter()
         .map(|t| {
-            let v = forces.along(long, t).get(c).copied().unwrap_or(f64::NAN);
+            let v = cuts.along(t).get(c).copied().unwrap_or(f64::NAN);
             Ok((t, quantity.shown(v, units)?))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -830,10 +828,12 @@ fn stress_curve(
         Some(&middle) => vec![a, middle, b],
         None => vec![a, b],
     };
-    let forces = part.forces();
-    let [_, y, z] = forces.axes[0].map(Vec3::from);
-    let place = |f: &Fibre| y * f.y + z * f.z;
-    let side = quantity.side(forces.axes[0]);
+    let cuts = part.cuts(model)?;
+    let place = |t: f64, f: &Fibre| {
+        let [_, y, z] = cuts.axes(t).map(Vec3::from);
+        y * f.y + z * f.z
+    };
+    let side = quantity.side(part.forces().axes[0]);
     // What a pascal shows as.
     let unit = if quantity == BeamQuantity::Utilisation {
         let Some(strength) = own.strength(part.beam) else { return Ok(None) };
@@ -849,13 +849,12 @@ fn stress_curve(
     let Some(ends) = ends else { return Ok(None) };
     let surface = Surface {
         fibres,
-        forces,
-        length: part.length(model)?,
         equivalent: quantity.is_equivalent(),
         unit,
         load: 1.0,
         low: ends.iter().map(|(_, [_, least])| unit * least.stress).collect(),
-        places: ends.iter().map(|(_, [most, least])| [place(most), place(least)]).collect(),
+        places: ends.iter().map(|(t, [most, least])| [place(*t, most), place(*t, least)]).collect(),
+        cuts,
     };
     let samples = ends.iter().map(|(t, [most, _])| (*t, unit * most.stress)).collect();
     Ok(Some(Curve { element: label, nodes, side, samples, stress: Some(surface) }))

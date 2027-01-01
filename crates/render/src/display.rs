@@ -109,6 +109,31 @@ fn turn_onto(v: Vec3, from: Vec3, to: Vec3) -> Option<Vec3> {
     (c > -0.5).then(|| v + w.cross(v) + w.cross(w.cross(v)) * (1.0 / (1.0 + c)))
 }
 
+/// Two points of a section, from its axis, at the share `u` of the way from `a`, their places at one end of a beam, to
+/// `b`, where the turned section at the other end has them: turned by that share of the turn between the ends, as one.
+fn between(a: [Vec3; 2], b: [Vec3; 2], u: f64) -> [Vec3; 2] {
+    let near = 1e-9 * a[0].len().max(a[1].len()); // unit-factors: a share of the distance
+    if a[0].dist(b[0]) <= near && a[1].dist(b[1]) <= near {
+        return a;
+    }
+    let frame = |[p, q]: [Vec3; 2]| {
+        let (x, z) = (p.normalized()?, p.cross(q).normalized()?);
+        Some([x, z.cross(x), z])
+    };
+    // The turn that takes one frame to the other: its axis times its sine, and its cosine (Euler's theorem).
+    let turn = frame(a).zip(frame(b)).and_then(|(f, g)| {
+        let (mut sine, mut trace) = (Vec3::ZERO, 0.0);
+        for (f, g) in f.into_iter().zip(g) {
+            sine = sine + f.cross(g) * 0.5;
+            trace += f.dot(g);
+        }
+        Some((sine.normalized()?, sine.len().atan2(0.5 * (trace - 1.0))))
+    });
+    let Some((axis, angle)) = turn else { return [0, 1].map(|k| a[k] * (1.0 - u) + b[k] * u) };
+    let (s, c) = (u * angle).sin_cos();
+    a.map(|v| v * c + axis.cross(v) * s + axis * (axis.dot(v) * (1.0 - c)))
+}
+
 /// How the lines and sections of a [`DisplayMesh`] with bent beams lie along them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BentBeams {
@@ -937,14 +962,16 @@ impl DisplayMesh {
             }
             let place = |span: [f64; 2]| {
                 let (_, _, points) = stations.as_ref().filter(|(of, on, _)| (*of, *on) == (element, span))?;
-                let ([a0, a1], b0) = ([offset(one.p[0], nodes[0])?, offset(one.p[1], nodes[0])?], offset(two.p[2], nodes[1])?);
-                // The same section at both ends of the drawn segment.
+                let [a0, a1] = [offset(one.p[0], nodes[0])?, offset(one.p[1], nodes[0])?];
+                let [b0, b1] = [offset(two.p[2], nodes[1])?, offset(one.p[2], nodes[1])?];
+                // The same section at both ends of the drawn segment, or turning a little between them along a curve.
                 let ring = |(t, p): &(f64, AxisPoint)| {
-                    let on = [across(*t, a0), across(*t, a1)];
+                    let u = (t - span[0]) / (span[1] - span[0]);
+                    let on = between([a0, a1], [b0, b1], u).map(|o| across(*t, o));
                     (*t, on.map(|o| p.carries(o)), on)
                 };
                 let rings: Vec<_> = points.iter().map(ring).collect();
-                Some(rings).filter(|r| r.iter().all(|(_, p, _)| p.iter().all(|p| p.is_finite())) && b0.is_finite())
+                Some(rings).filter(|r| r.iter().all(|(_, p, _)| p.iter().all(|p| p.is_finite())))
             };
             let Some((span, rings)) = span.and_then(|s| Some((s, place(s)?))) else {
                 for (t, b) in drawn.iter().zip(flat) {
@@ -1288,6 +1315,21 @@ mod tests {
         assert_eq!(d.lines[0].b, Vec3::new(1.0, 0.5, 0.0));
     }
 
+    /// Between two cuts turned against each other a section keeps its shape: a 2 × 4 one with its ends turned 20° each way.
+    #[test]
+    fn a_section_keeps_its_shape_between_turned_cuts() {
+        let (s, c) = 20f64.to_radians().sin_cos();
+        let turned = |v: Vec3, s: f64| Vec3::new(v.x * c - v.y * s, v.x * s + v.y * c, v.z);
+        let corners = [Vec3::new(0.0, 1.0, 2.0), Vec3::new(0.0, -1.0, 2.0), Vec3::new(0.0, -1.0, -2.0)];
+        for w in corners.windows(2) {
+            let side = [w[0], w[1]];
+            for (u, want) in [(0.0, side.map(|v| turned(v, -s))), (0.5, side), (1.0, side.map(|v| turned(v, s)))] {
+                let got = between(side.map(|v| turned(v, -s)), side.map(|v| turned(v, s)), u);
+                assert!(got.iter().zip(want).all(|(g, w)| g.dist(w) < 1e-12), "{u}: {got:?}, not {want:?}");
+            }
+        }
+    }
+
     /// Bent, it runs on from its first end over the middle node to the second, each half once: straight, curved
     /// and with its middle node off the middle.
     #[test]
@@ -1521,7 +1563,7 @@ mod tests {
     }
 
     /// An arc of straight beams is one tube: at each node within it the sections of the two beams there are the same,
-    /// undeformed and displaced, and a beam that branches off keeps its own square end.
+    /// undeformed and bent, and a beam that branches off keeps its own square end.
     #[test]
     fn an_arc_of_straight_beams_has_no_gaps() {
         use fieldcraft_model::{BeamProfile, Elastic, Material, Section, SectionKind, Set};
@@ -1544,21 +1586,27 @@ mod tests {
         )
         .unwrap();
         let flat = DisplayMesh::from_model(&m);
-        let moved = flat.displaced(|_| Some(Vec3::Z));
+        let mut bent = flat.displaced(|_| Some(Vec3::Z));
         let at = |n: u32| Vec3::from(m.node(n).unwrap().xyz);
         // Each triangle is lit by its own normal, the ends' turns included.
         for t in &flat.beam_tris {
             let own = (t.p[1] - t.p[0]).cross(t.p[2] - t.p[0]).normalized().unwrap();
             assert!(own.dot(t.normal) > 1.0 - 1e-9, "element {}: {own:?}, not {:?}", t.element, t.normal);
         }
-        for (mesh, lift) in [(&flat, Vec3::ZERO), (&moved, Vec3::Z)] {
-            // The corners of a beam's section at a node, in space.
+        bent.bend(&flat, 4, &|e, t| {
+            let n = &m.element(e)?.nodes;
+            let (a, b) = (at(n[0]), at(n[1]));
+            Some(AxisPoint { at: a + (b - a) * t, shift: Vec3::Z, turn: Vec3::ZERO })
+        });
+        for (mesh, lift) in [(&flat, Vec3::ZERO), (&bent, Vec3::Z)] {
+            // The corners of a beam's section at a node, in space: each is on one of the section's upright edges, and a
+            // bent beam's edges along it are level.
             let corners = |n: u32| {
                 let axis = at(n) + lift;
                 let mut p: Vec<[i64; 3]> = mesh
                     .beam_edges
                     .iter()
-                    .filter(|b| b.nodes == [n, n])
+                    .filter(|b| b.nodes == [n, n] && (b.p[0] - b.p[1]).normalized().is_some_and(|d| d.z.abs() > 0.5))
                     .flat_map(|b| b.p)
                     .filter(|p| p.dist(axis) < 0.5)
                     .map(|p| [p.x, p.y, p.z].map(|v| (v * 1e9).round() as i64))
@@ -1571,6 +1619,12 @@ mod tests {
             for n in 2..=6u32 {
                 assert_eq!(corners(n), if n == 4 { 24 } else { 12 }, "node {n}");
             }
+        }
+        // As thick between its nodes as at them.
+        let on = &bent.bent.as_ref().unwrap().tris;
+        for (_, from) in on.iter().flatten() {
+            let corner = [(0.1f64, 0.15f64), (0.01, 0.12), (0.1, 0.12)].map(|(y, z)| y.hypot(z));
+            assert!(corner.iter().any(|c| (from.len() - c).abs() < 1e-9), "{from:?}");
         }
     }
 
