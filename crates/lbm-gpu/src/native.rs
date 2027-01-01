@@ -795,6 +795,9 @@ impl GpuFlow {
                 "radiation from conducting solids is not on the GPU backend yet: solve on the CPU (`backend: \"cpu\"`)".into(),
             ));
         }
+        if flow.eddy_viscosity_held() {
+            return Err(Error::Invalid("an eddy viscosity held at a given field (a test mode) is not on the GPU backend: solve on the CPU".into()));
+        }
         let sa_faces = match flow.spalart_allmaras() {
             None => None,
             Some(field) => {

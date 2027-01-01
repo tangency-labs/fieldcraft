@@ -915,6 +915,8 @@ pub struct Flow {
     /// With Van Driest's damping or the wall model: the wall cells (and with damping every
     /// cell's wall distance and the friction velocities).
     walls: Option<Walls>,
+    /// An eddy viscosity held in every cell in place of the model's ([`Flow::hold_eddy_viscosity`]).
+    held_nu_t: Option<Vec<f64>>,
     /// Whether the wall cells relax with the wall model's viscosity.
     wall_model: bool,
     /// Whether the wall-function bounce gives the walls their stress (`spalding_bounce_halfway`).
@@ -1963,6 +1965,7 @@ impl Flow {
             eddy_ratio: 0.0,
             sa,
             walls,
+            held_nu_t: None,
             wall_model: setup.wall_model == Some(WallModel::Musker),
             wall_bounce: setup.wall_model == Some(WallModel::SpaldingBounceHalfway),
             #[cfg(test)]
@@ -2345,6 +2348,7 @@ impl Flow {
             + bytes(&self.cell_force)
             + bytes(&self.cell_u)
             + bytes(&self.cell_nu_t)
+            + self.held_nu_t.as_ref().map_or(0, bytes)
             + bytes(&self.gradient_u)
             + self.sa.as_ref().map_or(0, |s| {
                 s.field.heap_bytes() + bytes(&s.vorticity) + s.held.as_ref().map_or(0, bytes) + size_of_val(s.distance.as_slice()) as u64
@@ -2576,6 +2580,27 @@ impl Flow {
     /// turbulence model).
     pub fn eddy_viscosity_ratio(&self) -> f64 {
         self.eddy_ratio
+    }
+
+    /// With Smagorinsky's model and a fixed σ: hold the eddy viscosity at `values` (lattice units, one finite value
+    /// ≥ 0 per cell) in place of the model's, for verification against a closed form. A cell to which a wall model
+    /// gives its own rate keeps that rate. Refused in a checkpoint and on the GPU.
+    #[doc(hidden)]
+    pub fn hold_eddy_viscosity(&mut self, values: Vec<f64>) -> Result<()> {
+        if !(self.smagorinsky > 0.0) || self.dynamic {
+            return Err(Error::Invalid("a held eddy viscosity needs Smagorinsky's model with a fixed σ".into()));
+        }
+        if values.len() != self.fluid.len() || !values.iter().all(|v| v.is_finite() && *v >= 0.0) {
+            return Err(Error::Invalid("a held eddy viscosity needs one finite value ≥ 0 per cell".into()));
+        }
+        self.held_nu_t = Some(values);
+        Ok(())
+    }
+
+    /// Whether the eddy viscosity is held at a given field ([`Flow::hold_eddy_viscosity`]).
+    #[doc(hidden)]
+    pub fn eddy_viscosity_held(&self) -> bool {
+        self.held_nu_t.is_some()
     }
 
     /// With the Spalart–Allmaras model: take exactly `n` equal sub-steps of ν̃ per lattice step
@@ -3484,7 +3509,9 @@ impl Flow {
         let l_max = self.grid.cells.iter().copied().min().unwrap_or(1) as f64;
         let (wp, wm) = (self.omega_plus, self.omega_minus);
         let (sp, sm) = (1.0 - 0.5 * wp, 1.0 - 0.5 * wm);
-        let (smagorinsky, vreman) = (self.smagorinsky, self.vreman);
+        // A held eddy viscosity takes the place of Smagorinsky's.
+        let held = self.held_nu_t.as_deref();
+        let (smagorinsky, vreman) = (if held.is_some() { 0.0 } else { self.smagorinsky }, self.vreman);
         let sa = self.sa.as_ref().map(|s| &s.field);
         let turbulent = self.turbulent();
         // Dynamic σ (set only with the hybrid collision), and the fluid's own viscosity (lattice
@@ -3622,6 +3649,7 @@ impl Flow {
                     _ if wall_rate.is_some() => 0.0,
                     (Some(g), _) if vreman > 0.0 => crate::vreman::eddy_viscosity(g, vreman),
                     (_, Some(field)) => field.nu_t(b * block + i, nu0),
+                    _ if held.is_some() => held.and_then(|v| v.get(b * block + i)).copied().unwrap_or(0.0),
                     _ => 0.0,
                 };
                 // Only the first link's override (ν + ν_t > 0) is ever below 0.
@@ -4141,6 +4169,9 @@ impl crate::backend::Backend for Flow {
         if self.sa_nu_tilde_held() {
             return Err(Error::Invalid("not supported yet: a checkpoint with ν̃ held at a given field".into()));
         }
+        if self.eddy_viscosity_held() {
+            return Err(Error::Invalid("not supported yet: a checkpoint with the eddy viscosity held at a given field".into()));
+        }
         if self.sa_first_link() {
             return Err(Error::Invalid("not supported yet: a checkpoint with the Spalart–Allmaras first link on".into()));
         }
@@ -4168,6 +4199,8 @@ impl crate::backend::Backend for Flow {
             eddy_ratio,
             sa,
             walls,
+            // Refused above.
+            held_nu_t: _,
             wall_model,
             wall_bounce,
             #[cfg(test)]
