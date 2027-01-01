@@ -702,6 +702,13 @@ pub struct ModelApp {
     shown_units: String,
     /// The reaction sums asked for last in the results panel.
     pub reactions: Option<Value>,
+    /// The parameters the reaction sums were asked with (sets, moment point, frame), to read them
+    /// again with; only their step when the units changed since, as the point is in the old ones.
+    reactions_query: Option<Value>,
+    /// The model or its results changed since the probe and the reaction sums were read: they are
+    /// read again before the next frame ([`Self::settle_readouts`]), once a finished job's display
+    /// data is in place.
+    readouts_stale: bool,
     /// The finite-volume forces asked for last, with the step they are for (`None` reply: the read failed).
     pub fluid_forces: Option<(String, Option<Value>)>,
     /// The XY plot, while it is open in the results panel.
@@ -957,6 +964,8 @@ impl ModelApp {
             probe: None,
             shown_units: String::new(),
             reactions: None,
+            reactions_query: None,
+            readouts_stale: false,
             fluid_forces: None,
             xy: None,
             path_editor: None,
@@ -1127,6 +1136,7 @@ impl ModelApp {
     fn run_command(&mut self, id: &str, params: Value, invocation: Invocation) -> Result<Value, Failure> {
         self.ensure_idle().map_err(|message| Failure { message, refused: None })?;
         let (revision, view, result) = (self.session.revision(), self.session.view.clone(), self.result_on_show());
+        let results_before = self.results_key();
         let wireframe = self.session.wireframe.clone();
         let spec = fieldcraft_engine::find_command(id);
         let label = spec.map_or(id, |c| c.label);
@@ -1156,7 +1166,13 @@ impl ModelApp {
         // does.
         if changed || self.session.view != view || self.session.wireframe != wireframe {
             self.model_changed();
+        } else if self.results_key() != results_before {
+            // A solve on the window's thread (a script, the control channel) leaves the model as it
+            // was but its results new: the probe and the reaction sums are of the new ones too. A
+            // query (a probe, the sums themselves) changes no result and reads nothing again.
+            self.readouts_stale = true;
         }
+        self.settle_readouts();
         if changed && id != "edit.journal.step" && self.dialog.as_ref().is_some_and(|d| d.edit_index.is_some()) {
             self.dialog = None;
         }
@@ -1172,6 +1188,15 @@ impl ModelApp {
             && let Ok(v) = &r
         {
             self.reactions = Some(v.clone());
+            // Saved with the step the engine chose when none was named, so a refresh keeps the
+            // query's sets and moment point.
+            let mut query = params.clone();
+            if query.get("step").is_none_or(Value::is_null)
+                && let (Some(step), Some(o)) = (v.get("step").cloned(), query.as_object_mut())
+            {
+                o.insert("step".into(), step);
+            }
+            self.reactions_query = Some(query);
             self.shown_units = self.session.units().label();
         }
         if id == "results.fluid.forces"
@@ -1908,6 +1933,7 @@ impl ModelApp {
             files::off_thread("fieldcraft drop".into(), move || drop(stale));
         }
         self.frame_new_document();
+        self.readouts_stale = true;
         self.follow_units();
         self.reread_reply();
         // The Line Mesh preview's bounds were measured on the design before (a design opened
@@ -1932,14 +1958,41 @@ impl ModelApp {
 
     /// Read the probe, the reaction sums and the XY series again when the display units changed
     /// (`model.units`, Settings › General): they are kept as shown, in the units they were read in.
-    #[allow(clippy::disallowed_methods, reason = "reads one probed node and one step's reaction sums again")]
     fn follow_units(&mut self) {
-        let units = self.session.units().label();
-        if units == self.shown_units {
-            return;
+        if self.session.units().label() != self.shown_units {
+            self.reread_readouts();
         }
+    }
+
+    /// Read the probe and the reaction sums again if the model or its results changed since
+    /// ([`Self::readouts_stale`]).
+    pub(crate) fn settle_readouts(&mut self) {
+        if std::mem::take(&mut self.readouts_stale) {
+            self.reread_readouts();
+        }
+    }
+
+    /// Each step's result on hand and whether it is current: a new solve changes it, a query does not.
+    fn results_key(&self) -> Vec<(usize, bool)> {
+        self.session
+            .model
+            .steps()
+            .iter()
+            .filter_map(|step| self.session.latest_result(&step.name))
+            .map(|(r, current)| (Arc::as_ptr(r) as usize, current))
+            .collect()
+    }
+
+    /// Read the probe, the reaction sums and the XY series again: after any change of the model or
+    /// its results, not only of the units, so a solve again (a changed load, a new mesh) shows its
+    /// own numbers and not the last solve's beside a legend that has the new ones. A probe whose
+    /// result is out of date closes; the reaction sums say that they are (`stale`).
+    #[allow(clippy::disallowed_methods, reason = "reads one probed node and one step's reaction sums again")]
+    fn reread_readouts(&mut self) {
+        let units = self.session.units().label();
+        let units_changed = units != self.shown_units;
         self.shown_units = units;
-        if self.dialog.as_ref().is_some_and(|d| d.edit_index.is_some()) {
+        if units_changed && self.dialog.as_ref().is_some_and(|d| d.edit_index.is_some()) {
             self.dialog = None;
         }
         if let Some(old) = self.probe.take() {
@@ -1953,12 +2006,20 @@ impl ModelApp {
                 self.probe = Some(self.read_probe(&reply, old.node, old.step, pick));
             }
         }
-        self.fluid_forces = None;
-        if let Some(step) = self.reactions.as_ref().and_then(|r| r["step"].as_str()).map(str::to_string) {
-            self.reactions = self.session.execute("results.reactions", &json!({"step": step})).ok();
+        // The saved query, asked again after each change (its sets, moment point and frame),
+        // unless its numbers are in old units. A reread that fails (a set renamed, say) clears the
+        // table but keeps the query, so the table comes back once the query holds again.
+        let step = self.reactions_query.as_ref().and_then(|q| q["step"].as_str()).map(str::to_string);
+        if let Some(step) = step {
+            let query = self.reactions_query.clone().filter(|_| !units_changed).unwrap_or_else(|| json!({"step": step}));
+            self.reactions = self.session.execute("results.reactions", &query).ok();
+            self.reactions_query = Some(query);
         }
-        if let Some(xy) = self.xy.as_mut() {
-            (xy.key, xy.series) = (None, None);
+        if units_changed {
+            self.fluid_forces = None;
+            if let Some(xy) = self.xy.as_mut() {
+                (xy.key, xy.series) = (None, None);
+            }
         }
     }
 
@@ -3969,6 +4030,8 @@ impl ModelApp {
         if self.poll_loading() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
+        // After a finished job's session and display data are both in place.
+        self.settle_readouts();
         if self.poll_picker() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
@@ -7503,6 +7566,71 @@ mod tests {
         draw(&mut app, vec![]);
         assert!(!app.start_shown(), "one Esc goes Back");
         assert!(!app.pick.selection.is_empty(), "the hidden selection is still there");
+    }
+
+    /// The probe and the reaction sums follow the model (case 70 of the course readers): after the
+    /// load is halved, the probe of the old result closes and the reactions say they are stale;
+    /// solved again, the reactions are the new ones. Before, both kept the first solve's numbers
+    /// beside a legend that had the new ones.
+    #[test]
+    fn the_probe_and_the_reactions_follow_a_new_solve() {
+        let mut app = ModelApp::new(Session::default());
+        app.open_sample("cantilever");
+        app.wait_loaded();
+        app.run("solve.run", json!({})).unwrap();
+        app.run("results.contour", json!({"step": "Load", "field": "displacement"})).unwrap();
+        let tip = node_at(&app, [100.0, 0.0, 0.0]);
+        app.probe_node(tip).unwrap();
+        // Asked about the tip, not the default origin: read again as asked.
+        app.run("results.reactions", json!({"step": "Load", "about": [100, 0, 0]})).unwrap();
+        let z = |app: &ModelApp| app.reactions.as_ref().and_then(|r| r["total"]["force"][2].as_f64()).unwrap();
+        let about = |app: &ModelApp| app.reactions.as_ref().map(|r| r["about"].clone());
+        let asked = about(&app);
+        let first = z(&app);
+        assert!((first - 1000.0).abs() < 1e-6, "{first}");
+        // A probe is a query: the sums stay as they were read, options and all.
+        let kept = app.reactions.clone();
+        app.probe_node(tip).unwrap();
+        assert_eq!(app.reactions, kept, "a probe reads nothing again");
+        app.run("model.load.edit", json!({"name": "Push", "type": "force", "target": {"set": "tip"}, "vector": [0, 0, -500]})).unwrap();
+        assert!(app.probe.is_none(), "the probe of the old result closes");
+        assert_eq!(app.reactions.as_ref().map(|r| r["stale"].clone()), Some(json!(true)), "the old reactions say they are stale");
+        app.run("solve.run", json!({})).unwrap();
+        let again = z(&app);
+        assert!((again - 500.0).abs() < 1e-6 && app.reactions.as_ref().is_some_and(|r| r["stale"] == json!(false)), "{again}");
+        assert_eq!(about(&app), asked, "read again about the point it was asked about");
+        // As the window solves, off its thread: a job that hands back the session. The probe kept
+        // through it reads the new result, and the reactions too.
+        app.probe_node(tip).unwrap();
+        let before = app.probe.as_ref().map(|p| p.rows.clone()).unwrap_or_default();
+        app.run("model.load.edit", json!({"name": "Push", "type": "force", "target": {"set": "tip"}, "vector": [0, 0, -250]})).unwrap();
+        app.probe_node(tip).unwrap_err();
+        app.start_job("solve.run", json!({})).unwrap();
+        app.wait_loaded();
+        assert!((z(&app) - 250.0).abs() < 1e-6, "{}", z(&app));
+        app.probe_node(tip).unwrap();
+        let after = app.probe.as_ref().map(|p| p.rows.clone()).unwrap_or_default();
+        assert!(!after.is_empty() && after != before, "{before:?} {after:?}");
+    }
+
+    /// A reaction query asked without a step keeps its moment point when it is read again, and a
+    /// query that fails once (its set renamed) is kept and read again once it holds.
+    #[test]
+    fn a_reaction_query_keeps_its_options_and_comes_back_after_a_failure() {
+        let mut app = ModelApp::new(Session::default());
+        app.open_sample("cantilever");
+        app.wait_loaded();
+        app.run("solve.run", json!({})).unwrap();
+        app.run("results.reactions", json!({"sets": ["tip"], "about": [100, 0, 0]})).unwrap();
+        let asked = app.reactions.as_ref().map(|r| (r["about"].clone(), r["sets"].clone()));
+        app.run("model.load.edit", json!({"name": "Push", "type": "force", "target": {"set": "tip"}, "vector": [0, 0, -500]})).unwrap();
+        app.run("solve.run", json!({})).unwrap();
+        assert_eq!(app.reactions.as_ref().map(|r| (r["about"].clone(), r["sets"].clone())), asked, "no step named, its options kept");
+        // The set renamed: the reread fails and the table goes, the query stays.
+        app.run("model.rename", json!({"kind": "set", "from": "tip", "to": "end"})).unwrap();
+        assert!(app.reactions.is_none() && app.reactions_query.is_some(), "{:?}", app.reactions_query);
+        app.run("model.rename", json!({"kind": "set", "from": "end", "to": "tip"})).unwrap();
+        assert_eq!(app.reactions.as_ref().map(|r| (r["about"].clone(), r["sets"].clone())), asked, "the table is back as asked");
     }
 
     /// The results probe closes: Esc, a click on its close button and Clear selection close it,

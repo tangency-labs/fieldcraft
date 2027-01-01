@@ -72,6 +72,8 @@ impl ModelApp {
             // The units the probe was read in, followed by [`ModelApp::follow_units`].
             shown_units: _,
             reactions,
+            reactions_query,
+            readouts_stale,
             fluid_forces,
             xy,
             path_editor,
@@ -204,6 +206,8 @@ impl ModelApp {
         }
         *probe = None;
         *reactions = None;
+        *reactions_query = None;
+        *readouts_stale = false;
         *fluid_forces = None;
         *xy = None;
         *path_editor = None;

@@ -1875,6 +1875,8 @@ impl ModelApp {
         off_thread("fieldcraft drop".into(), move || drop(old));
         self.model_changed();
         self.prebuilt = Some(*o.prebuilt);
+        // The probe and the reaction sums of the new session, read with its display data in place.
+        self.settle_readouts();
         if let Some(p) = &o.recent {
             self.recent.add(p);
         }
