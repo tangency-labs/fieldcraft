@@ -17,11 +17,13 @@ mod native_crash;
 mod terminate;
 mod update;
 mod usage;
+mod window_place;
 
 use eframe::{egui_wgpu, wgpu};
 use fieldcraft_engine::autosave::{self, Autosaver};
 use fieldcraft_engine::{Session, crash, logfile};
 use fieldcraft_ui_egui::{FilePicker, ModelApp, Services};
+use window_place::WindowPlace;
 
 const USAGE: &str = "usage: fieldcraft [--sample [NAME]] [--control PORT] [FILE…]  (NAME: a sample, docs/examples.md; FILE: a .fc (or .fieldcraft) model, a SolidCraft design, a CAD file (STEP, IGES, FreeCAD, Rhino), a triangle mesh (3MF, STL, OBJ, PLY, glTF) or .msh)";
 const DEPTH_BITS: u8 = 24;
@@ -101,6 +103,8 @@ struct App {
     global_coords_ok: Option<bool>,
     /// Sends the anonymous usage events, when this run may (docs/privacy.md).
     usage: Option<usage::Sender>,
+    /// The window's size and place, kept between runs.
+    place: WindowPlace,
 }
 
 impl App {
@@ -151,18 +155,24 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        if self.frames < 2 {
-            if self.frames == 0 {
+        let starting = self.frames < 2;
+        if starting {
+            if self.frames == 0 && !frame.winit_window().is_some_and(|w| self.place.restore(ctx, w)) {
                 fit_first_window(ctx);
             }
             self.frames += 1;
             // A second frame right away, which means the first was presented: the app is up.
             ctx.request_repaint();
             if self.frames == 2 {
+                self.place.restore_fullscreen(ctx);
                 crash::phase(crash::RUNNING);
             }
         }
         if let Some(window) = frame.winit_window() {
+            // Once it is shown, and the first frames have placed it.
+            if !starting {
+                self.place.follow(ctx, window);
+            }
             let outer_ok = if ctx.input(|i| i.viewport().outer_rect.is_some()) {
                 self.global_coords_ok = Some(true);
                 true
@@ -208,6 +218,7 @@ impl eframe::App for App {
         }
     }
     fn on_exit(&mut self) {
+        self.place.save();
         self.app.mark_exiting();
         if let Some(a) = self.autosaver.take()
             && let Err(e) = a.close(&self.app.session)
@@ -430,29 +441,36 @@ fn main() -> eframe::Result {
     #[cfg(windows)]
     native_crash::install();
     crash::phase("window");
-    match eframe::run_native("FieldCraft", options(MSAA), creator(args.clone(), crashed.clone(), MSAA)) {
+    match eframe::run_native("FieldCraft", options(MSAA, window_place(&args).size()), creator(args.clone(), crashed.clone(), MSAA)) {
         // No adapter draws the window at 4x: once, the same process starts it at 1x on whichever
         // adapter egui-wgpu picks, OpenGL and CPU renderers among them. eframe keeps its event
         // loop for a second `run_native` (`NativeOptions::run_and_return`, on by default).
         Err(eframe::Error::Wgpu(egui_wgpu::WgpuError::CustomNativeAdapterSelectionError(e))) => {
             log::warn!("graphics: {e}; starting at 1x");
             crash::phase("window (1x)");
-            eframe::run_native("FieldCraft", options(1), creator(args, crashed, 1))
+            eframe::run_native("FieldCraft", options(1, window_place(&args).size()), creator(args, crashed, 1))
         }
         result => result,
     }
 }
 
+/// The window the last run left, beside the recovery folder in the per-user data folder; none in a run
+/// driven by automation.
+fn window_place(args: &Args) -> WindowPlace {
+    let dir = fieldcraft_io::recovery::default_dir().filter(|_| args.control.is_none());
+    WindowPlace::load(dir.and_then(|d| d.parent().map(|p| p.join("window.json"))), MIN_WINDOW_SIZE)
+}
+
 /// The window's options, drawn at `samples` per pixel: at [`MSAA`], on the adapter
 /// [`msaa_adapter`] picks. The crash journal names the adapter and the device creation step, so a
-/// crash inside the driver says where it happened (#299).
-fn options(samples: u16) -> eframe::NativeOptions {
+/// crash inside the driver says where it happened (#299). It opens at `size`, if the last run left one.
+fn options(samples: u16, size: Option<egui::Vec2>) -> eframe::NativeOptions {
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("FieldCraft")
             .with_app_id(APP_ID)
             .with_icon(app_icon())
-            .with_inner_size(WINDOW_SIZE)
+            .with_inner_size(size.unwrap_or(WINDOW_SIZE))
             .with_min_inner_size(MIN_WINDOW_SIZE)
             .with_drag_and_drop(true)
             // The app bar is the title bar (as in the other Craft apps): on macOS under the
@@ -465,6 +483,7 @@ fn options(samples: u16) -> eframe::NativeOptions {
         // system's own placement can put it past the work area (Windows cascades each new window,
         // and at 125 % a few cascades put the bottom of a 1400 × 900 window under the taskbar,
         // #632), and the fit above needs to know which monitor the window is on.
+        // Later runs then move it to where the last one left it ([`WindowPlace::restore`]).
         centered: true,
         depth_buffer: DEPTH_BITS,
         multisampling: samples,
@@ -490,6 +509,7 @@ fn options(samples: u16) -> eframe::NativeOptions {
 
 /// The app, made once the window and its graphics device are up, its viewport drawn at `samples`.
 fn creator(args: Args, crashed: Vec<crash::Summary>, samples: u16) -> eframe::AppCreator<'static> {
+    let place = window_place(&args);
     Box::new(move |cc| {
         crash::phase("app setup");
         let mut session = Session::default();
@@ -563,7 +583,7 @@ fn creator(args: Args, crashed: Vec<crash::Summary>, samples: u16) -> eframe::Ap
         });
         app.announce_crashes(&crashed);
         crash::phase("first frame");
-        Ok(Box::new(App { app, autosaver, autosaved_at: 0.0, told_loss: None, frames: 0, global_coords_ok: None, usage }))
+        Ok(Box::new(App { app, autosaver, autosaved_at: 0.0, told_loss: None, frames: 0, global_coords_ok: None, usage, place }))
     })
 }
 
