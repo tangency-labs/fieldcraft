@@ -151,6 +151,32 @@ a general step (Abaqus would buckle from that step's loaded state) and one with 
 SOL 105 and LS-DYNA refuse it by name. Abaqus and LS-DYNA decks refuse an imperfection by name
 (their imperfection reads a results file).
 
+## Checking a pinned column by hand
+
+`model.check.column` gives Euler's load of a pinned column, π²EI/L², before you solve, and with a
+`shear_factor` κ the shear-corrected P/(1 + P/(κGA)):
+
+```json
+{"command": "model.check.column", "params": {"step": "Buckle", "midspan": "middle",
+  "end": "pinned", "full_length": 240, "shear_factor": 0.8333}}
+```
+
+The model is one half of the column: a solid bar of rectangular section from the plane of symmetry
+at midspan, held along the axis only, to a pinned end, held across the axis and pressed evenly.
+You enter the full length L. It has to be twice the mesh's, because the mesh's own length would make
+the load four times too large without any warning.
+
+The reply keeps the load factor, the force and the pressure apart. Doubling the applied pressure
+halves the load factor and leaves the critical force as it was. `axes` has one entry for each
+direction the column can bend in, the weaker first. After the solve each entry shows the first solved
+mode that is one half-wave in its direction, and its error against both estimates. `notes` says that
+the symmetry leaves out the modes of an even number of half-waves, and whether a shift passed the
+first load factor.
+
+Another support, a load that is not an even push on the end, or another section gives `reasons` and
+no estimate. This is the elastic load of a perfect column: imperfections, yielding and local
+buckling lower what a real one carries.
+
 ## Worked example
 
 A steel column of square section, clamped at its base and free at its top, under an axial end

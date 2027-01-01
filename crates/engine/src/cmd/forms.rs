@@ -559,6 +559,42 @@ pub const FATIGUE_SET: &[Field] = &[
         .help("Multiplies the whole stress history, amplitude and mean alike (the result is linear in the load): a stress concentration the mesh does not hold, or 1/k for a surface or size factor k. One number for both; a fatigue notch factor is usually applied to the amplitude and, where the notch does not yield, the mean too. 1 leaves the stresses as solved.")
         .def("1"),
 ];
+pub const CHECK_BAR: &[Field] = &[
+    reference("step", "Step", C::Step).help("The linear static step of the bar.").req(),
+    reference("root", "Root", C::Set).help("The whole end face that is held.").req(),
+    reference("end", "End", C::Set).help("The whole opposite face, which the axial load acts on.").req(),
+    num("expected_load", "Expected load", D::Force)
+        .help(
+            "The axial force you expect, positive from the root towards the end. It replaces the model's load in the prediction, and both are shown.",
+        )
+        .hint("the model's load"),
+];
+pub const CHECK_CANTILEVER: &[Field] = &[
+    reference("step", "Step", C::Step).help("The linear static step of the cantilever.").req(),
+    reference("root", "Root", C::Set).help("The whole end face that is held.").req(),
+    reference("end", "End", C::Set).help("The whole opposite face, which the transverse force is spread over.").req(),
+    above("shear_factor", "Shear factor", D::None, 0.0, 1.0)
+        .help("The share of the section that carries the shear; 5/6 is the common value of a rectangle.")
+        .hint("bending only"),
+];
+pub const CHECK_COLUMN: &[Field] = &[
+    reference("step", "Step", C::Step).help("The buckling step of the column.").req(),
+    reference("midspan", "Midspan", C::Set).help("The whole face in the plane of symmetry, halfway along the column.").req(),
+    reference("end", "Pinned end", C::Set).help("The whole opposite face: held across the axis, free along it, and pressed.").req(),
+    above_zero("full_length", "Full length", D::Length)
+        .help(
+            "The length of the whole column between its two pins: twice the mesh's. The mesh's own length would make the load four times too large.",
+        )
+        .req(),
+    above("shear_factor", "Shear factor", D::None, 0.0, 1.0)
+        .help("The share of the section that carries the shear; 5/6 is the common value of a rectangle.")
+        .hint("Euler only"),
+];
+pub const CHECK_SLAB: &[Field] = &[
+    reference("step", "Step", C::Step).help("The steady heat transfer step of the slab.").req(),
+    reference("root", "Root", C::Set).help("The whole face the heat flux is counted from.").req(),
+    reference("end", "End", C::Set).help("The whole opposite face.").req(),
+];
 pub const FATIGUE_DELETE: &[Field] = &[reference("step", "Step", C::Step).help("The step whose fatigue assessment is removed.").req()];
 pub const MATERIAL_DAMAGE: &[Field] = &[
     reference("name", "Material", C::Material).help("The material to change.").req(),

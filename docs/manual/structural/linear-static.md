@@ -288,6 +288,43 @@ nodes to points `at`) with the principal stresses, and with `elements` per eleme
 and moments over sets about a point; `results.export.vtu` writes displacement, rotation, reaction,
 stress and von Mises for ParaView.
 
+## Checking a uniform bar by hand
+
+`model.check.bar` gives the closed-form answer of a straight bar pulled or pushed along its axis,
+before you solve: σ = F/A, u = F L/(E A) at the loaded end and the support reaction R = −F, signed
+along the axis from the root to the end. After the solve it puts the computed values beside them.
+
+```json
+{"command": "model.check.bar", "params": {"step": "Load", "root": "left", "end": "right"}}
+```
+
+The formulas are for one problem only, so the model must be that problem: a linear static step of
+one solid bar with a constant rectangular section, held over its whole root face, with uniform axial
+loads on its whole opposite face, one isotropic material with ν = 0, and no other load, support or
+connection. The section is read from every free face of the mesh. Otherwise `applies` is false and
+`reasons` lists what does not fit. With ν ≠ 0, for instance, the held root stops the section from
+contracting and the bar is stiffer than the formula says.
+
+`inputs` lists each number used and where it was read. Give `expected_load` to predict from the
+force you worked out yourself: the model's load is shown beside it, so a load applied twice or with
+the wrong sign stands out in the reaction. Doubling both the load and E leaves the displacement
+unchanged; the stress and the reaction show it.
+
+## Checking a cantilever by hand
+
+`model.check.cantilever {"step", "root", "end", "shear_factor"?}` estimates the end displacement of
+a solid cantilever under a transverse end force: P L³/(3 E I) in bending, and with a shear factor κ
+(5/6 is common for a rectangle) the shear term P L/(κ G A) too. After the solve it compares them
+with the area-weighted mean displacement of the end face, not with the largest displacement
+anywhere. Balanced reactions do not show that a mesh bends too stiffly; this does: a 120 × 6 × 12 mm
+steel cantilever with two hex8 elements through its depth moves less than half the estimate, and
+quadratic elements come within about a percent. The estimates are a beam's, so a small gap remains
+on any mesh.
+
+The model must be one straight solid bar of rectangular section with one isotropic material, held
+over its whole root face, with the force spread over the whole opposite face along one side of the
+section. Otherwise `applies` is false and `reasons` says why.
+
 ## Worked example
 
 The `bracket-hex` sample: the filleted steel L-bracket meshed all-hex in 30 mapped blocks,
