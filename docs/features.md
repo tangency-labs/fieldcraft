@@ -86,7 +86,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
 | Panel | Capability | Status | Command |
 |---|---|---|---|
-| Materials | Material — Elastic (isotropic, orthotropic) material with density; hyperelasticity for nonlinear steps; temperature tables; Tait PVT behaviour; a fluid's viscosity, and latent heat where it melts and freezes | ready | `model.material.create`, `model.material.edit`, `model.material.delete`, `model.material.pvt`, `model.material.specific_volume`, `model.material.phase_change` |
+| Materials | Material — Elastic (isotropic, orthotropic) material with density; hyperelasticity for nonlinear steps; temperature tables; Tait PVT behaviour; a fluid's viscosity, and latent heat where it melts and freezes; yield stress that rises with the strain rate | ready | `model.material.create`, `model.material.edit`, `model.material.delete`, `model.material.pvt`, `model.material.specific_volume`, `model.material.phase_change`, `model.material.rate_dependence` |
 | Materials | Material strength — Explicit yield and ultimate tensile strengths | ready | `model.material.strength` |
 | Materials | Plasticity — Von Mises plasticity: bilinear, hardening table or Johnson–Cook | ready | `model.material.plasticity` |
 | Materials | Fatigue Data — Stress-life (S-N) data: a Basquin or tabulated curve and endurance limit, for fatigue post-processing | ready | `model.material.fatigue` |

@@ -31,6 +31,7 @@ impl Quantities for Material {
             density,
             fluid,
             plastic,
+            rate_dependence,
             damage,
             erosion,
             thermal,
@@ -126,6 +127,9 @@ impl Quantities for Material {
                 }
             }
             None => {}
+        }
+        if let Some(RateDependence { reference_strain_rate, exponent: _ }) = rate_dependence {
+            f(Q::StrainRate, reference_strain_rate);
         }
         // Johnson–Cook damage constants and the erosion strain are dimensionless.
         let _: (&mut Option<Damage>, &mut Option<Erosion>) = (damage, erosion);

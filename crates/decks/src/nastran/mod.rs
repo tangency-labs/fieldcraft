@@ -442,6 +442,9 @@ impl<'m> Deck<'m> {
                     Some(Plastic::Table { .. }) => ids.table = Some(next_id(&mut self.next_sid)?),
                     _ => {}
                 }
+                if m.rate_dependence.is_some() {
+                    self.problems.insert(format!("material `{name}`: its rate dependence (MATS1 has no rate-dependent flow stress)"));
+                }
                 if m.damage.is_some() || m.erosion.is_some() {
                     self.problems
                         .insert(format!("material `{name}`: damage and erosion (Nastran's linear and implicit solutions have no element failure)"));

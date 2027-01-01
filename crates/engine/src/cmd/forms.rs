@@ -213,6 +213,20 @@ const PLASTIC: Field = variants(
     ],
 ).help("Permanent deformation once the stress passes the yield stress: bilinear, a table of points, or Johnson–Cook.");
 
+const RATE_DEPENDENCE: Field = group(
+    "rate_dependence",
+    "Rate Dependence",
+    &[
+        above_zero("reference_strain_rate", "Reference strain rate D", D::StrainRate)
+            .help("The plastic strain rate that doubles the yield stress. Mild steel ≈ 40 1/s, aluminium ≈ 6500 1/s.")
+            .req(),
+        range("exponent", "Exponent n", D::None, 1.0, 100.0)
+            .help("The yield stress rises by the factor 1 + (rate/D)^(1/n). Mild steel ≈ 5, aluminium ≈ 4.")
+            .req(),
+    ],
+)
+.help("How the yield stress of a bilinear or tabulated metal rises with the strain rate, in explicit dynamics (Cowper–Symonds). The hardening curve is that of a slow test.");
+
 const DAMAGE: Field = variants(
     "damage",
     "Damage",
@@ -421,6 +435,7 @@ pub const MATERIAL: &[Field] = &[
     positive("density", "Density", D::Density)
         .help("Mass per volume; needed for dynamics, frequencies and gravity. Steel ≈ 7850 kg/m³, aluminium ≈ 2700 kg/m³. Type a value with its unit (7850 kg/m³) to give it in another unit than the field's."),
     PLASTIC.adds(BEHAVIOUR),
+    RATE_DEPENDENCE.adds(BEHAVIOUR),
     HYPERELASTIC.adds(BEHAVIOUR),
     DAMAGE.adds(BEHAVIOUR),
     EROSION.adds(BEHAVIOUR),
@@ -495,6 +510,8 @@ pub const MATERIAL: &[Field] = &[
 
 pub const MATERIAL_PLASTICITY: &[Field] =
     &[reference("name", "Material", C::Material).help("The material to change.").req(), PLASTIC.req().def(r#"{"type": "bilinear"}"#)];
+pub const MATERIAL_RATE_DEPENDENCE: &[Field] =
+    &[reference("name", "Material", C::Material).help("The material to change.").req(), RATE_DEPENDENCE.req().nullable()];
 pub const MATERIAL_PVT: &[Field] =
     &[reference("name", "Material", C::Material).help("The material to change.").req(), PVT.req().def(r#"{"type": "tait"}"#)];
 pub const MATERIAL_SPECIFIC_VOLUME: &[Field] = &[
