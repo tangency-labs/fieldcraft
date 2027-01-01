@@ -747,26 +747,41 @@ struct Dropped {
     /// The prescribed degrees of freedom of the row and their coefficients.
     terms: Vec<(usize, f64)>,
     /// The row's right-hand side as `ordered` used it: the row's value less the constants of the
-    /// dependent degrees of freedom it names (a support holding a component at a value).
+    /// dependent degrees of freedom it names (a support holding a component at a value), and less
+    /// what the row's free degrees of freedom already moved where the step starts.
     rhs: f64,
+    /// The prescribed degrees of freedom and the sizes of all the coefficients that were added up to
+    /// give `terms`, whose round-off is in them: where those cancel, little else may be left.
+    gross: Vec<(usize, f64)>,
+    /// The size of the starting displacements' part in `rhs`, for the same reason.
+    started: f64,
 }
 
 impl Dropped {
-    fn new(row: &Row<'_>, terms: &[(usize, f64)], rhs: f64, state: &[State]) -> Dropped {
+    /// `expanded`: the row's terms before those of one degree of freedom were added up.
+    /// `start`: the displacements the step's values and rows are measured from. A row dropped while
+    /// free degrees of freedom are left in it does not hold them, so it was off by their motion and
+    /// stays so: that is not a value the prescribed ones must make up for.
+    fn new(row: &Row<'_>, terms: &[(usize, f64)], expanded: &[(usize, f64)], rhs: f64, state: &[State], start: Option<&[f64]>) -> Dropped {
+        let held = |t: &&(usize, f64)| state.get(t.0) == Some(&State::Fixed);
+        let moved = |t: &(usize, f64)| t.1 * start.and_then(|u| u.get(t.0)).copied().unwrap_or(0.0);
+        let free: f64 = terms.iter().filter(|t| state.get(t.0) != Some(&State::Fixed)).map(moved).sum();
         Dropped {
             what: row.source.what(),
             coupling: row.coupling.to_string(),
-            terms: terms.iter().filter(|t| state.get(t.0) == Some(&State::Fixed)).copied().collect(),
-            rhs,
+            terms: terms.iter().filter(held).copied().collect(),
+            rhs: rhs + free,
+            gross: combine(expanded.iter().filter(held).map(|t| (t.0, t.1.abs())).collect()),
+            started: expanded.iter().chain(&row.terms).map(|t| moved(t).abs()).sum(),
         }
     }
 
     /// Whether `value` (per degree of freedom) breaks the row beyond round-off: Σ c·value − rhs
-    /// against the size of its terms and of rhs, as `ordered` checked it.
+    /// against the size of what was added up to give them, as `ordered` checked it.
     fn broken_by(&self, value: impl Fn(usize) -> f64) -> bool {
         let part = |t: &(usize, f64)| t.1 * value(t.0);
         let residual: f64 = self.terms.iter().map(part).sum::<f64>() - self.rhs;
-        let size: f64 = self.terms.iter().map(|t| part(t).abs()).sum::<f64>() + self.rhs.abs();
+        let size: f64 = self.gross.iter().map(|t| part(t).abs()).sum::<f64>() + self.rhs.abs() + self.started;
         residual.abs() > CONSISTENT * size.max(f64::MIN_POSITIVE) && residual.abs() > 0.0
     }
 }
@@ -1234,7 +1249,23 @@ impl Reduction {
         prescribed: impl FnOnce(&[bool]) -> Result<Vec<Option<f64>>>,
         budget: Budget,
     ) -> Result<Reduction> {
-        Self::build_with_order(layout, extra, rows, prescribed, budget, |state, exprs| {
+        Self::continued(layout, extra, graph, xyz, rows, prescribed, None, budget)
+    }
+
+    /// [`Reduction::ordered`] of a step that starts from the displacements `start`: `rows` and
+    /// `prescribed` give what is left to move from there.
+    #[allow(clippy::too_many_arguments)]
+    pub fn continued(
+        layout: &DofLayout,
+        extra: impl Iterator<Item = usize>,
+        graph: &NodeGraph,
+        xyz: &[[f64; 3]],
+        rows: &[Row],
+        prescribed: impl FnOnce(&[bool]) -> Result<Vec<Option<f64>>>,
+        start: Option<&[f64]>,
+        budget: Budget,
+    ) -> Result<Reduction> {
+        Self::build_with_order(layout, extra, rows, prescribed, start, budget, |state, exprs| {
             post_elimination_order(layout, graph, xyz, state, exprs, budget)
         })
     }
@@ -1248,7 +1279,7 @@ impl Reduction {
         prescribed: impl FnOnce(&[bool]) -> Result<Vec<Option<f64>>>,
         budget: Budget,
     ) -> Result<Reduction> {
-        Self::build_with_order(layout, extra, rows, prescribed, budget, |_, _| Ok(order.iter().copied().chain(0..layout.slots()).collect()))
+        Self::build_with_order(layout, extra, rows, prescribed, None, budget, |_, _| Ok(order.iter().copied().chain(0..layout.slots()).collect()))
     }
 
     fn build_with_order(
@@ -1256,6 +1287,7 @@ impl Reduction {
         extra: impl Iterator<Item = usize>,
         rows: &[Row],
         prescribed: impl FnOnce(&[bool]) -> Result<Vec<Option<f64>>>,
+        start: Option<&[f64]>,
         budget: Budget,
         slot_order_fn: impl FnOnce(&[State], &[Vec<(usize, f64)>]) -> Result<Vec<usize>>,
     ) -> Result<Reduction> {
@@ -1360,7 +1392,7 @@ impl Reduction {
                 expanded.push((n + support_rows.len(), -1.0));
                 support_rows.push(row.terms.clone());
             }
-            let terms = combine(expanded);
+            let terms = combine(expanded.clone());
             let candidate = |t: &&(usize, f64)| state.get(t.0) == Some(&State::Free) && t.1.abs() > NEGLIGIBLE * scale;
             let intended = terms.iter().filter(candidate).find(|t| t.0 == row.pivot);
             let largest = terms.iter().filter(candidate).fold(None, |best: Option<&(usize, f64)>, t| match best {
@@ -1384,17 +1416,15 @@ impl Reduction {
             // tie and a coupling) is a real conflict and still refused (#389).
             if nearly_repeated && state.get(row.pivot) == Some(&State::Fixed) {
                 // Still consistent with the prescribed values, or a contradiction.
-                let value = |t: &(usize, f64)| t.1 * values.get(t.0).copied().unwrap_or(0.0);
-                let residual = terms.iter().filter(|t| state.get(t.0) == Some(&State::Fixed)).map(value).sum::<f64>() - rhs;
-                let size = terms.iter().map(|t| value(t).abs()).sum::<f64>() + rhs.abs();
-                if residual.abs() > CONSISTENT * size.max(f64::MIN_POSITIVE) && residual.abs() > 0.0 {
+                let left = Dropped::new(row, &terms, &expanded, rhs, &state, start);
+                if left.broken_by(|d| values.get(d).copied().unwrap_or(0.0)) {
                     return Err(Error::Invalid(format!(
                         "{} `{}` contradicts the prescribed values (boundary conditions or couplings hold its nodes in a way it cannot follow)",
                         row.source.what(),
                         row.coupling
                     )));
                 }
-                dropped.push(Dropped::new(row, &terms, rhs, &state));
+                dropped.push(left);
                 continue;
             }
             if nearly_repeated {
@@ -1417,17 +1447,15 @@ impl Reduction {
             }
             let Some(&(pivot, cp)) = intended.or(largest) else {
                 // Only prescribed degrees of freedom (or round-off) are left.
-                let value = |t: &(usize, f64)| t.1 * values.get(t.0).copied().unwrap_or(0.0);
-                let residual = terms.iter().filter(|t| state.get(t.0) == Some(&State::Fixed)).map(value).sum::<f64>() - rhs;
-                let size = terms.iter().map(|t| value(t).abs()).sum::<f64>() + rhs.abs();
-                if residual.abs() > CONSISTENT * size.max(f64::MIN_POSITIVE) && residual.abs() > 0.0 {
+                let left = Dropped::new(row, &terms, &expanded, rhs, &state, start);
+                if left.broken_by(|d| values.get(d).copied().unwrap_or(0.0)) {
                     return Err(Error::Invalid(format!(
                         "{} `{}` contradicts the prescribed values (boundary conditions or couplings hold its nodes in a way it cannot follow)",
                         row.source.what(),
                         row.coupling
                     )));
                 }
-                dropped.push(Dropped::new(row, &terms, rhs, &state));
+                dropped.push(left);
                 continue;
             };
             let expr: Vec<(usize, f64)> = terms.iter().filter(|t| t.0 != pivot).map(|t| (t.0, -t.1 / cp)).collect();
@@ -2235,6 +2263,45 @@ mod tests {
         let rows = [tie(vec![(0, 1.0), (2, -0.5), (3, -0.5)], 0), tie(vec![(1, 1.0), (0, -1.0), (2, 0.5), (3, 0.5 - 1e-7)], 1)];
         let r = reduce(&rows, &[1, 2], 0.0).unwrap();
         assert_eq!(r.neq(), 3, "dofs 3, 4, 5 free");
+    }
+
+    /// The same rows in a step that starts where dof 3 moved by 1 and dof 0 followed it by a half, which leaves the
+    /// dropped row off by 1e-7. With the same dofs held it is dropped again and not called a contradiction; with dof 3
+    /// brought back to zero too, every row holds at the end; and dof 1 moved away from what it follows is refused.
+    #[test]
+    fn a_dropped_tie_row_is_no_contradiction_in_the_next_step() {
+        let rows = [tie(vec![(0, 1.0), (2, -0.5), (3, -0.5)], 0), tie(vec![(1, 1.0), (0, -1.0), (2, 0.5), (3, 0.5 - 1e-7)], 1)];
+        let start = [0.5, 0.0, 0.0, 1.0, 0.0, 0.0];
+        let next = |ends: &[(usize, f64)]| {
+            let rows: Vec<Row> = rows.iter().map(|r| Row { value: -r.terms.iter().map(|(d, c)| c * start[*d]).sum::<f64>(), ..r.clone() }).collect();
+            let layout = DofLayout::uniform(0..2, DofSet::TRANSLATIONS);
+            let graph = NodeGraph::new(layout.nodes(), std::iter::empty::<&[usize]>());
+            let budget = Budget { max_bytes: usize::MAX, pattern_entries: 0, matrices: 1 };
+            let held = |active: &[bool]| Ok((0..active.len()).map(|d| ends.iter().find(|e| e.0 == d).map(|e| e.1 - start[d])).collect());
+            Reduction::continued(&layout, std::iter::empty(), &graph, &[[0.0; 3]; 2], &rows, held, Some(&start), budget)
+        };
+        assert_eq!(next(&[(1, 0.0), (2, 0.0)]).unwrap().neq(), 3, "dofs 3, 4, 5 free");
+        let back = next(&[(1, 0.0), (2, 0.0), (3, 0.0)]).unwrap().expand_scaled(&[0.0; 2], 1.0);
+        assert!(back.iter().zip(start).all(|(u, s)| (u + s).abs() < 1e-15), "{back:?}");
+        let e = next(&[(1, 0.1), (2, 0.0), (3, 0.0)]).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(e.contains("contradicts"), "{e}");
+    }
+
+    /// A tie row whose nodes a stiff plate moves together (dofs 0 and 1 follow dof 2, which is moved): what is left of it
+    /// is the round-off of its weights, 0.1 + 0.2 - 0.3, times the movement. That is no contradiction; 0.1 more in one
+    /// weight is.
+    #[test]
+    fn round_off_left_of_a_tie_row_is_no_contradiction() {
+        for (more, fits) in [(0.0, true), (0.1, false)] {
+            let plate = |d: usize| Row { terms: vec![(d, 1.0), (2, -1.0)], pivot: d, value: 0.0, coupling: "plate", source: Source::Coupling };
+            let rows = [plate(0), plate(1), tie(vec![(0, 0.1), (1, 0.2 + more), (2, -0.3)], 0)];
+            let layout = DofLayout::uniform(0..2, DofSet::TRANSLATIONS);
+            let graph = NodeGraph::new(layout.nodes(), std::iter::empty::<&[usize]>());
+            let budget = Budget { max_bytes: usize::MAX, pattern_entries: 0, matrices: 1 };
+            let moved = |active: &[bool]| Ok((0..active.len()).map(|d| (d == 2).then_some(-4e-5)).collect());
+            let r = Reduction::ordered(&layout, std::iter::empty(), &graph, &[[0.0; 3]; 2], &rows, moved, budget);
+            assert_eq!(r.is_ok(), fits, "{:?}", r.err().map(|e| e.to_string()));
+        }
     }
 
     /// Nearly repeated but inconsistent: on a secondary degree of freedom another tie already

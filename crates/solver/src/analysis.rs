@@ -587,7 +587,7 @@ pub(crate) fn reduction_from(
             row.value -= current;
         }
     }
-    Reduction::ordered(
+    Reduction::continued(
         &s.mesh.layout,
         s.mesh.extra_dofs(),
         graph,
@@ -604,6 +604,7 @@ pub(crate) fn reduction_from(
             }
             Ok(p)
         },
+        u0,
         budget,
     )
 }
