@@ -1,9 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Hardened-runtime entitlements for FieldCraft. Deliberately empty: the app is pure Rust, loads
-     no unsigned code, needs no JIT and is not sandboxed (it opens files by path, from the command
+<!-- Hardened-runtime entitlements for FieldCraft. The app is pure Rust,
+     needs no JIT and is not sandboxed (it opens files by path, from the command
      line and drag-and-drop). Add an exception here only with a reason in a comment. -->
 <plist version="1.0">
 <dict>
+	<!-- The 3Dconnexion driver's framework, loaded when it is installed, is signed by 3Dconnexion
+	     and not by us; without this it does not load (crates/spacemouse-hid/src/driver.rs). -->
+	<key>com.apple.security.cs.disable-library-validation</key>
+	<true/>
 </dict>
 </plist>

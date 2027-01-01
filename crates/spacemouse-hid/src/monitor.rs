@@ -337,6 +337,7 @@ impl SpaceMouse {
     /// Starts the reader thread on the system's HID devices. Fails only when the operating
     /// system refuses to create a thread.
     pub fn start() -> std::io::Result<Self> {
+        crate::driver::register();
         Self::spawn(crate::hid::HidSource::new(), RESCAN, AFTER_LOSS, None)
     }
 
@@ -345,6 +346,7 @@ impl SpaceMouse {
     /// `move || ctx.request_repaint()`) instead of polling on a timer while the cap rests. It
     /// must be cheap and must not call back into this handle.
     pub fn start_with_notify(notify: impl Fn() + Send + Sync + 'static) -> std::io::Result<Self> {
+        crate::driver::register();
         Self::spawn(crate::hid::HidSource::new(), RESCAN, AFTER_LOSS, Some(Box::new(notify)))
     }
 

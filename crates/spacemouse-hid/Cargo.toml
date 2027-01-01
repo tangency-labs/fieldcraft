@@ -19,5 +19,10 @@ log = { workspace = true }
 # nothing else of the kit.
 solidcraft-ui-kit = { workspace = true }
 
+# The 3Dconnexion driver, which holds the device open exclusively on macOS while it runs
+# (src/driver.rs). It loads the driver's framework at run time, when it is installed.
+[target.'cfg(target_os = "macos")'.dependencies]
+solidcraft-3dx-client = { workspace = true }
+
 [dev-dependencies]
 serde_json = { workspace = true }

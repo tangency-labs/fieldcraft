@@ -138,8 +138,9 @@ pub const SOLIDCRAFT_UI_KIT: (&str, &[&str]) = (
 /// docs/adr/0001-libraries.md): it reads HID report descriptors, buttons and calibration with
 /// SolidCraft's shared 3D mouse crate, which it reaches only through the UI kit
 /// (`solidcraft_ui_kit::space_mouse`, so FieldCraft and SolidCraft read devices the same way), and
-/// uses nothing else of SolidCraft's. Short crate name, then the one SolidCraft crate it may use.
-pub const SOLIDCRAFT_SPACE_MOUSE: (&str, &str) = ("spacemouse-hid", "solidcraft-ui-kit");
+/// uses nothing else of SolidCraft's but its client of the 3Dconnexion driver on macOS
+/// (`solidcraft-3dx-client`). Short crate name, then the SolidCraft crates it may use.
+pub const SOLIDCRAFT_SPACE_MOUSE: (&str, &[&str]) = ("spacemouse-hid", &["solidcraft-ui-kit", "solidcraft-3dx-client"]);
 
 /// SolidCraft's shared 3D mouse crate: reached only through the UI kit (`space_mouse`), never as a
 /// direct dependency of any FieldCraft crate, the geometry gateway and the UI included.
@@ -151,7 +152,7 @@ fn may_use_solidcraft(krate: &str, dep: &str) -> bool {
     dep != SOLIDCRAFT_SPACE_MOUSE_CRATE
         && (krate == SOLIDCRAFT_GATEWAY
             || (krate == SOLIDCRAFT_UI_KIT.0 && SOLIDCRAFT_UI_KIT.1.contains(&dep))
-            || (krate, dep) == SOLIDCRAFT_SPACE_MOUSE)
+            || (krate == SOLIDCRAFT_SPACE_MOUSE.0 && SOLIDCRAFT_SPACE_MOUSE.1.contains(&dep)))
 }
 
 /// First layer allowed to use UI crates.

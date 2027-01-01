@@ -2220,6 +2220,7 @@ dependencies = [
  "fieldcraft-io",
  "fieldcraft-lbm-gpu",
  "fieldcraft-mesh-gpu",
+ "fieldcraft-spacemouse-hid",
  "fieldcraft-ui-egui",
  "fieldcraft-update",
  "getrandom 0.4.3",
@@ -2555,6 +2556,7 @@ dependencies = [
  "futures-lite",
  "log",
  "serde_json",
+ "solidcraft-3dx-client",
  "solidcraft-ui-kit",
 ]
 
@@ -6541,6 +6543,11 @@ dependencies = [
 [[package]]
 name = "solidcore-weld-values"
 version = "0.1.0"
+source = "git+https://github.com/tangency-labs/solidcraft?tag=v0.72.0#6300d9e68c0b2c1c155bb7494e0ecd9bbcc7e45b"
+
+[[package]]
+name = "solidcraft-3dx-client"
+version = "0.72.0"
 source = "git+https://github.com/tangency-labs/solidcraft?tag=v0.72.0#6300d9e68c0b2c1c155bb7494e0ecd9bbcc7e45b"
 
 [[package]]

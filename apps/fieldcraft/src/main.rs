@@ -218,6 +218,8 @@ impl eframe::App for App {
         if let Some(u) = self.usage.take() {
             u.finish();
         }
+        // Before an update starts the next program, which registers itself.
+        fieldcraft_spacemouse_hid::driver::stop();
         // An update the user chose to install: swapped in now that the window has closed.
         if let Some(staged) = self.app.take_staged_update() {
             update::finish(&staged);
@@ -429,6 +431,9 @@ fn main() -> eframe::Result {
     // module on Windows, and on every system the startup step the app was in.
     #[cfg(windows)]
     native_crash::install();
+    // The 3Dconnexion driver holds the 3D mouse on macOS, so its reader registers with it. Left
+    // when `main` ends, also without a window.
+    let _driver = fieldcraft_spacemouse_hid::driver::Registration::allow("FieldCraft");
     crash::phase("window");
     match eframe::run_native("FieldCraft", options(MSAA), creator(args.clone(), crashed.clone(), MSAA)) {
         // No adapter draws the window at 4x: once, the same process starts it at 1x on whichever
