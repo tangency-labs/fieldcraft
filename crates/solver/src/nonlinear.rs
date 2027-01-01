@@ -1780,12 +1780,17 @@ fn chain_results(
     }
     chain.reverse();
     let start_idx = predecessor.and_then(|p| chain.iter().position(|(_, ns)| ns.continues_from.as_deref() == Some(p.step.as_str()))).unwrap_or(0);
-    let root_imperfection = chain.first().and_then(|(_, ns)| ns.imperfection.as_ref());
-    let (perturbed, root_note) = match root_imperfection {
-        Some(imperfection) => {
-            let (m, note) = imperfect(model, imperfection, limits)?;
-            (Some(m), vec![note])
+    let root = chain.first().map(|(_, ns)| *ns);
+    let moved = match (root.and_then(|ns| ns.imperfection.as_ref()), root.and_then(|ns| ns.initial_shape.as_deref())) {
+        (Some(imperfection), _) => Some(imperfect(model, imperfection, limits)?),
+        (None, Some(shape)) => {
+            let (m, note) = crate::initial_shape::shaped(model, shape)?;
+            Some((m, vec![note]))
         }
+        (None, None) => None,
+    };
+    let (perturbed, root_note) = match moved {
+        Some((m, notes)) => (Some(m), notes),
         None => (None, Vec::new()),
     };
     let work_model = perturbed.as_ref().unwrap_or(model);
@@ -1802,29 +1807,105 @@ fn chain_results(
     Ok(out)
 }
 
-/// The model with a buckling mode, scaled to a largest translation of `scale`, added to its node
-/// coordinates (the buckling step solved first), and a note saying so.
-fn imperfect(model: &Model, imperfection: &Imperfection, limits: &Limits) -> Result<(Model, String)> {
-    let Imperfection { step, mode, scale } = imperfection;
-    if !matches!(model.step(step).map(|s| &s.procedure), Some(Procedure::Buckle { .. })) {
-        return Err(Error::Invalid(format!("the imperfection names step `{step}`, which is not a buckling step")));
-    }
-    let buckled = crate::buckle::solve_buckle(model, Some(step), limits)?;
-    let shape =
-        usize::try_from(*mode).ok().and_then(|m| m.checked_sub(1)).and_then(|m| buckled.modes.get(m)).ok_or_else(|| {
-            Error::Invalid(format!("the imperfection takes mode {mode} of step `{step}`, which found {} modes", buckled.modes.len()))
-        })?;
+/// A mode's component below this share of its largest is rounding: it tells no sign.
+const NO_SIGN: f64 = 1e-6; // unit-factors: a ratio of two displacements
+
+/// Two eigenvalues closer than this, relatively, are one repeated eigenvalue.
+const REPEATED: f64 = 1e-6; // unit-factors: a ratio of two eigenvalues
+
+/// The model with modes of a buckling or frequency step, each scaled to a largest translation of
+/// its `scale`, added to its node coordinates (that step solved first), and notes saying so.
+fn imperfect(model: &Model, imperfection: &Imperfection, limits: &Limits) -> Result<(Model, Vec<String>)> {
+    let step = &imperfection.step;
+    let (nodes, modes, kind) = match model.step(step).map(|s| &s.procedure) {
+        Some(Procedure::Buckle { .. }) => {
+            let r = crate::buckle::solve_buckle(model, Some(step), limits)?;
+            (r.nodes, r.modes, "buckling")
+        }
+        Some(Procedure::Frequency { .. }) => {
+            let r = crate::analysis::solve_frequency(model, Some(step), &crate::FrequencyOptions::default(), limits)?;
+            (r.nodes, r.modes, "frequency")
+        }
+        _ => return Err(Error::Invalid(format!("the imperfection names step `{step}`, which is neither a buckling nor a frequency step"))),
+    };
+    let shapes: Vec<(f64, &[[f64; 3]])> = modes.iter().map(|m| (m.eigenvalue, m.shape.as_slice())).collect();
+    // A buckling mode is scaled already, with its reference points counted, which the nodes' offsets leave out.
+    let (offsets, mut notes) = sum_modes(&nodes, &shapes, kind == "buckling", imperfection)?;
     let mut out = model.clone();
-    for (label, u) in buckled.nodes.iter().zip(&shape.shape) {
+    for (label, u) in nodes.iter().zip(&offsets) {
         let node = model.node(*label).ok_or_else(|| Error::Internal(format!("node {label}")))?;
-        let xyz: [f64; 3] = std::array::from_fn(|k| node.xyz[k] + scale * u[k]);
-        out.set_node(*label, xyz)?;
+        out.set_node(*label, std::array::from_fn(|k| node.xyz[k] + u[k]))?;
     }
-    let note = format!(
-        "solved on an imperfect geometry: mode {mode} of buckling step `{step}` (load factor {:.6e}) scaled to {scale} added to the node coordinates",
-        shape.eigenvalue
-    );
-    Ok((out, note))
+    let taken: Vec<String> = imperfection
+        .modes()
+        .map(|(mode, scale)| {
+            let eigenvalue = (mode as usize).checked_sub(1).and_then(|m| modes.get(m)).map_or(f64::NAN, |m| m.eigenvalue);
+            let what = if kind == "buckling" { "load factor" } else { "ω²" };
+            format!("mode {mode} ({what} {eigenvalue:.6e}) scaled to {scale}")
+        })
+        .collect();
+    notes.insert(0, format!("solved on an imperfect geometry: of {kind} step `{step}`, {} added to the node coordinates", taken.join(" and ")));
+    Ok((out, notes))
+}
+
+/// The sum of the `imperfection`'s modes at `nodes`, each made positive at its `sign_at` and
+/// scaled so its largest component is its scale; `modes` holds the source step's eigenvalues and
+/// shapes, and `scaled` tells that their largest component is 1 as they are. Notes name the modes of a repeated
+/// eigenvalue, whose shapes are one choice of many.
+fn sum_modes(nodes: &[u32], modes: &[(f64, &[[f64; 3]])], scaled: bool, imperfection: &Imperfection) -> Result<(Vec<[f64; 3]>, Vec<String>)> {
+    let step = &imperfection.step;
+    let at = match imperfection.sign_at {
+        Some(at) => {
+            let slot = nodes.iter().position(|n| *n == at.node);
+            Some((
+                at,
+                slot.ok_or_else(|| {
+                    Error::Invalid(format!("the imperfection's sign is read at node {}, which step `{step}` does not have", at.node))
+                })?,
+            ))
+        }
+        None => None,
+    };
+    let mut sum = vec![[0.0; 3]; nodes.len()];
+    let mut notes = Vec::new();
+    for (mode, scale) in imperfection.modes() {
+        let index = usize::try_from(mode).ok().and_then(|m| m.checked_sub(1));
+        let (eigenvalue, shape) = index
+            .and_then(|m| modes.get(m))
+            .ok_or_else(|| Error::Invalid(format!("the imperfection takes mode {mode} of step `{step}`, which found {} modes", modes.len())))?;
+        let largest = shape.iter().flatten().fold(0.0f64, |m, v| m.max(v.abs()));
+        if !(largest > 0.0 && largest.is_finite()) {
+            return Err(Error::Invalid(format!("mode {mode} of step `{step}` moves no node: it cannot be scaled to an imperfection")));
+        }
+        let mut factor = if scaled { scale } else { scale / largest };
+        if let Some((at, slot)) = at {
+            let direction = usize::from(at.direction).saturating_sub(1);
+            let c = shape.get(slot).and_then(|u| u.get(direction)).copied().unwrap_or(0.0);
+            if c.abs() <= NO_SIGN * largest {
+                return Err(Error::Invalid(format!(
+                    "mode {mode} of step `{step}` does not move node {} along direction {}, so its sign cannot be read there: choose another node",
+                    at.node, at.direction
+                )));
+            }
+            if c < 0.0 {
+                factor = -factor;
+            }
+        }
+        let same = |other: &(f64, &[[f64; 3]])| (other.0 - eigenvalue).abs() <= REPEATED * other.0.abs().max(eigenvalue.abs());
+        let twin = modes.iter().enumerate().find(|(k, m)| Some(*k) != index && same(m));
+        if let Some((k, _)) = twin {
+            notes.push(format!(
+                "modes {mode} and {} of step `{step}` have the same eigenvalue: any combination of them is a mode, and the imperfection's direction among them is the solver's choice",
+                k + 1
+            ));
+        }
+        for (s, u) in sum.iter_mut().zip(*shape) {
+            for (s, u) in s.iter_mut().zip(u) {
+                *s += factor * u;
+            }
+        }
+    }
+    Ok((sum, notes))
 }
 
 fn check_end_state_dofs(es: &EndState, ndofs: usize, nodes: usize) -> Result<()> {
@@ -2896,8 +2977,46 @@ mod tests {
     use crate::analysis::reduction;
     use fieldcraft_model::{
         Contact, ContactSurfaces, Coupling, CouplingKind, Directional, Distribution, Dofs, Elastic, ElementFace, ElementKind, Formulation, Hardening,
-        Material, ReferencePoint, Section, Set, Target, Thermal,
+        Material, ReferencePoint, ScaledMode, Section, Set, SignAt, Target, Thermal,
     };
+
+    /// #1891: 0.2 sin(πx/L) − 0.1 sin(2πx/L) of a pinned beam's first two modes is 0.2 at midspan and
+    /// 0.2/√2 − 0.1 at the quarter point, whatever sign and size the solver gave the modes.
+    #[test]
+    fn modes_add_up_with_the_signs_asked_for() {
+        let nodes: Vec<u32> = (1..=9).collect();
+        let sine = |waves: f64, size: f64| -> Vec<[f64; 3]> {
+            (0..=8).map(|i| [0.0, size * (waves * std::f64::consts::PI * f64::from(i) / 8.0).sin(), 0.0]).collect()
+        };
+        let quarter = SignAt { node: 3, direction: 2 };
+        let wanted = Imperfection { more: vec![ScaledMode { mode: 2, scale: -0.1 }], sign_at: Some(quarter), ..Imperfection::new("Buck", 1, 0.2) };
+        for (first, second) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -7.5), (-0.03, -2.0)] {
+            let (a, b) = (sine(1.0, first), sine(2.0, second));
+            let modes = [(1.0, a.as_slice()), (4.0, b.as_slice())];
+            let (sum, notes) = sum_modes(&nodes, &modes, false, &wanted).unwrap();
+            assert!((sum[4][1] - 0.2).abs() < 1e-12 && (sum[2][1] - (0.2 / 2f64.sqrt() - 0.1)).abs() < 1e-12, "{sum:?}");
+            assert!(notes.is_empty() && sum.iter().all(|u| u[0] == 0.0 && u[2] == 0.0));
+            // The second mode has no sign at midspan, no node moves along X, and there is no node 99.
+            for at in [SignAt { node: 5, direction: 2 }, SignAt { node: 3, direction: 1 }, SignAt { node: 99, direction: 2 }] {
+                assert!(sum_modes(&nodes, &modes, false, &Imperfection { sign_at: Some(at), ..wanted.clone() }).is_err(), "{at:?}");
+            }
+            assert!(sum_modes(&nodes, &modes, false, &Imperfection::new("Buck", 3, 0.1)).is_err());
+        }
+        // A buckling mode whose largest translation, of 1, is a reference point's: the nodes keep their share of it.
+        let a = sine(1.0, -0.25);
+        for (sign_at, middle) in [(None, -0.05), (Some(quarter), 0.05)] {
+            let (sum, _) = sum_modes(&nodes, &[(1.0, &a)], true, &Imperfection { sign_at, ..Imperfection::new("Buck", 1, 0.2) }).unwrap();
+            assert!((sum[4][1] - middle).abs() < 1e-15, "{sum:?}");
+        }
+        // A repeated eigenvalue is told.
+        let (a, b) = (sine(1.0, 1.0), sine(2.0, 1.0));
+        let (_, notes) = sum_modes(&nodes, &[(1.0, &a), (1.0 + 1e-9, &b)], true, &Imperfection::new("Buck", 1, 0.1)).unwrap();
+        assert!(notes.len() == 1 && notes[0].contains("modes 1 and 2"), "{notes:?}");
+        // One scale per mode, a direction of three.
+        let twice = Imperfection { more: vec![ScaledMode { mode: 1, scale: 0.1 }], ..Imperfection::new("Buck", 1, 0.2) };
+        let turned = Imperfection { sign_at: Some(SignAt { node: 1, direction: 4 }), ..Imperfection::new("Buck", 1, 0.2) };
+        assert!(twice.validate().is_err() && turned.validate().is_err() && wanted.validate().is_ok());
+    }
 
     fn coupled_cantilever_model(max_iterations: u32, force: [f64; 3], moment: [f64; 3]) -> Model {
         let mut model = Model::default();

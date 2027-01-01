@@ -146,6 +146,16 @@ the mode, scaled to a largest translation of `scale`, to the node coordinates; t
 and reported on that geometry, with a warning naming the mode ([Nonlinear
 static](nonlinear-static.md)).
 
+Several modes can be combined, each with its own signed size, and the step may be a frequency step
+too: `{"step": "Buckle", "mode": 1, "scale": 0.2, "more": [{"mode": 2, "scale": -0.1}], "sign_at":
+{"node": 12, "direction": 1}}`. A mode's own sign is arbitrary, so a signed size means something only
+with `sign_at`: every mode is first turned to move that node positively along that direction. A mode
+that does not move the node there (an antisymmetric one at midspan) is refused. When a mode's
+eigenvalue is repeated, as in a square section's two planes, any combination of its modes is a mode
+too, and a warning says the direction among them is the solver's choice. The warning compares only the modes that the step
+finds: ask it for one more than the last you use. The largest translation of a buckling mode counts reference points, so
+where one of them moves most the nodes move by less than `scale`.
+
 **Decks.** Abaqus writes a buckling step as `*BUCKLE, EIGENSOLVER=LANCZOS`, and refuses one after
 a general step (Abaqus would buckle from that step's loaded state) and one with a shift; Nastran
 SOL 105 and LS-DYNA refuse it by name. Abaqus and LS-DYNA decks refuse an imperfection by name
@@ -224,6 +234,7 @@ the column slightly. The verification case `buckle-euler-cantilever` uses ν = 0
 | Pin-ended rod2 strut braced by a spring at its top | theory: P_cr = k L, the rigid-bar model (Bažant & Cedolin 1991, §1.1) | < 10⁻¹⁰; pulled, the negative load factor −k L / P | 10⁻⁹ | `buckle-strut-spring`, `a_spring_supported_strut_buckles_at_k_l` |
 | Truss and shell K_σ on single elements | theory: the string stiffness N/L; the work A (N_x a² + 2 N_xy a b + N_y b²) of a uniform slope | 10⁻¹²; symmetric, no work in rigid translations | exact | `truss::tests::a_rod_in_tension_has_the_string_stiffness`, `shell::tests::geometric_stiffness_is_the_membrane_force_on_the_slopes` |
 | Euler columns; the square section's two planes; mode scaling | theory | < 0.5 %; second load factor equal to the first to 10⁻⁶; largest translation 1 to 10⁻¹² | as stated | `euler_columns` |
+| Two sine modes, 0.2 sin(πx/L) − 0.1 sin(2πx/L): 0.2 at midspan and 0.0414214 at the quarter point, whatever the signs and sizes the modes come in | by hand | 10⁻¹² | 10⁻¹² | `modes_add_up_with_the_signs_asked_for` |
 | Shift between the first and higher modes | the unshifted solution | `below_shift` = 2; the first mode above the shift equals the unshifted third to 10⁻⁷ | exact count | `euler_columns` |
 | Imperfection from the first mode under half the buckling load | theory: added deflection δ₀ α/(1 − α) (Timoshenko & Gere 1961, §1.12) | 2.8 % | 5 % | `an_imperfection_from_the_buckling_mode` |
 | Preload equals the static solution with loads, prescribed motion and temperature, on 1 and 3 threads | static solve | bit for bit | exact | `buckling_preloads_match_static_with_loads_motion_and_temperature` |

@@ -2059,11 +2059,17 @@ impl Deck {
                 Procedure::Fluid { .. } | Procedure::FluidFv(_) => return Err(crate::fluid_step(FORMAT, &step.name)),
                 Procedure::Static {} | Procedure::NonlinearStatic(_) => {
                     if let Procedure::NonlinearStatic(n) = &step.procedure {
+                        if n.initial_shape.is_some() {
+                            return Err(Error::Unsupported {
+                                format: FORMAT,
+                                what: format!("step `{}`: a measured initial shape (FieldCraft spreads it to the nodes when it solves)", step.name),
+                            });
+                        }
                         if n.imperfection.is_some() {
                             return Err(Error::Unsupported {
                                 format: FORMAT,
                                 what: format!(
-                                    "step `{}`: an imperfection from a buckling mode (FieldCraft computes the mode when it solves)",
+                                    "step `{}`: an imperfection from mode shapes (FieldCraft computes the modes when it solves)",
                                     step.name
                                 ),
                             });

@@ -50,7 +50,8 @@ the step.
 | `line_search` | bool | `false` | A line search along each Newton correction. Off by default: on large elastic rotations the full step converges in fewer iterations. |
 | `load_path` | `[[fraction, factor], …]`, 2 to 1000 points | none (factor = fraction) | Piecewise linear load factor against the step fraction, from `[0, 0]` to fraction 1, fractions increasing. Increments end at its points, and the extrapolated predictor scales with the change of the load factor, so it turns with the path. |
 | `arc_length` | `{"constraint": "cylindrical" \| "spherical", "max_load_factor": 1, "displacement_limit": {"node", "direction": 1–3, "displacement"}}` | none (load control) | Arc-length control: the load factor becomes an unknown. `max_load_factor` > 0; a displacement limit is non-zero. Takes no load path. |
-| `imperfection` | `{"step", "mode", "scale"}` | none | Mode `mode` (from 1) of buckling step `step`, scaled so its largest component is `scale` (a length), added to the node coordinates before the step is solved. |
+| `imperfection` | `{"step", "mode", "scale", "more"?, "sign_at"?}` | none | Mode `mode` (from 1) of buckling or frequency step `step`, scaled so its largest component is `scale` (a signed length), added to the node coordinates before the step is solved, stress-free. `more` adds other modes of the step, a list of `{"mode", "scale"}`; `sign_at` `{"node", "direction"}` turns every mode positive at that component first ([Buckling](buckling.md)). |
+| `initial_shape` | `{"points", "reach", "remove_rigid_motion"}` | none | The part's [measured shape](#a-measured-initial-shape), added to the node coordinates before the step is solved. Not together with an `imperfection`, and not in a step that continues another. |
 
 Command `solve.nonlinear`:
 
@@ -283,9 +284,41 @@ pressures with their current faces.
 
 ![Arc-length increment: the predictor along the tangent and the corrections on the cylindrical constraint, past a limit point on a snap-through path](../../media/manual/nonlinear-static-2.svg)
 
+## A measured initial shape
+
+A made part is not its nominal geometry: a column has a bow, a plate a waviness, and near a
+buckling load a small one decides the deflection. `initial_shape` starts the step on the part as it
+was measured. `points` are rows `[x, y, z, dx, dy, dz]`: a place on the nominal geometry and the
+measured offset from it, in the model's coordinates and length unit, so the scan is registered to
+the model first.
+
+- **Spreading.** Each node takes a moving least squares fit of a linear function to the points
+  within `reach` of it (Lancaster & Salkauskas 1981), weighted by Wendland's C² function of the
+  distance. The fit smooths the measured points, so it does not in general reproduce each one's offset (at a point with
+  neighbours within `reach`, the neighbours count), and it never extrapolates: past the last point, across a measured
+  centreline and through the thickness under a measured surface the linear function is read no farther out than the
+  points themselves reach. The offset there is a mean of theirs by weights that still change with the node's distance to
+  each, so it is not constant. A centreline therefore does not turn a section, and moves it nearly as a whole: the smoothing depends on a
+  node's own distance to the points, so where the line bends within `reach` nodes off it move a little differently. A longer
+  `reach` smooths more; two or three point spacings follow a smooth shape, and it must also span
+  the distance from the measured line or surface to the farthest node.
+- **Coverage.** A node with no point within `reach` is not covered, and the step is refused naming
+  it. So is a shape that inverts an element, or turns a triangle or quadrilateral over.
+- **Registration.** A shift of the whole part changes no stress and no bow. With
+  `remove_rigid_motion` the small rigid motion closest to the offsets (least squares) is taken out
+  first. It also takes out a real tilt: leave it off when the part leans against its load. An
+  axisymmetric part has one such motion, along its axis: a radial offset changes its radius and stays.
+- **Stress-free.** The step and its results are on the measured shape, with the same node, element
+  and set labels, and its displacements are measured from that shape: the offset is not in them.
+  A reference point does not move.
+
+`model.step.initial_shape {step}` checks a shape without solving: the nodes covered, the largest and
+RMS offset, the rigid motion taken out and the elements inverted
+(beams and rods: collapsed; axisymmetric elements: over the axis too, and shells on it). Decks refuse the shape by name.
+
 ## Algorithm
 
-1. **Set up.** Resolve the model, apply an `imperfection` if one is given, build the constraint
+1. **Set up.** Resolve the model, apply an `imperfection` or an `initial_shape` if one is given, build the constraint
    elimination (boundary conditions, couplings, inclined symmetry planes, ties) and the contact
    interfaces. Without a `load_path` the load factor equals the step fraction.
 2. **Predict.** An increment starts from the linear extrapolation of the last converged one (the
@@ -534,6 +567,11 @@ Tests:
   the linear and coupled solvers, tangents with a temperature field.
 - `crates/solver/tests/plasticity.rs`: includes `#1304` two-step 10×1×1 bar (`0.05 mm` then `0.02 mm`, matching single-step `load_path` `-209.74 N` reaction and `0.0048721` plastic strain bit-for-bit across threads), split `j2-bauschinger` (small and finite strain), and BC-release springback.
 - `crates/solver/tests/nonlinear.rs` and `crates/solver/tests/contact.rs`: continued step carryover for dead loads, follower pressures, and frictional contact preload + tangential slip.
+- `crates/solver/tests/buckle.rs`: a clamped–free column given its buckling shape as measured points,
+  under half its buckling load: the added top deflection within 5 % of δ₀ α/(1 − α) (Timoshenko &
+  Gere 1961, §1.12), the same with the points shifted as a whole
+  (`a_measured_bow_grows_as_theory_says`); `crates/solver/src/initial_shape.rs`: linear offsets
+  exact, no extrapolation, rigid motions found.
 - `crates/solver/tests/arc_length.rs`: the shallow arch's snap-through (path within 1.9 % of the
   closed form, both limit points, inertia 0 → 1 → 0) and the refusals.
 
@@ -591,7 +629,8 @@ Tests:
   dilatation.
 - `crates/fem/src/face.rs`: `follower_pressure`, `follower_edge_pressure`.
 - `crates/solver/src/ldlt.rs`: the indefinite factorization and inertia.
-- `crates/model/src/steps.rs`: `NonlinearStatic`, `Tolerances`, `ArcLength`, `Imperfection`,
+- `crates/solver/src/initial_shape.rs`: a measured initial shape spread to the nodes.
+- `crates/model/src/steps.rs`: `NonlinearStatic`, `Tolerances`, `ArcLength`, `Imperfection`, `InitialShape`,
   validation and `load_factor`.
 - `crates/engine/src/cmd/solve.rs`: `solve.nonlinear` (`run_nonlinear`), `solve.history`
   (`nonlinear_history`).
@@ -612,6 +651,7 @@ Tests:
 - P. Wriggers, S. Reese. *A note on enhanced strain methods for large deformations.* CMAME 135:201–209, 1996.
 - S. Glaser, F. Armero. *On the formulation of enhanced strain finite elements in finite deformations.* Engineering Computations 14(7):759–791, 1997.
 - S. Reese, P. Wriggers, B. D. Reddy. *A new locking-free brick element technique for large deformation problems in elasticity.* Computers & Structures 75(3):291–304, 2000.
+- P. Lancaster, K. Salkauskas. *Surfaces generated by moving least squares methods.* Math. Comp. 37:141–158, 1981; H. Wendland. *Piecewise polynomial, positive definite and compactly supported radial functions of minimal degree.* Adv. Comput. Math. 4:389–396, 1995 (a measured initial shape).
 - G. A. Holzapfel. *Nonlinear Solid Mechanics*, Wiley 2000 (eqs. 6.168, 6.193; §6.4–6.5 for the uniaxial closed forms).
 - R. S. Rivlin. *Large elastic deformations of isotropic materials V: the problem of flexure.* Proc. R. Soc. A 195:463–473, 1949; R. W. Ogden. *Non-linear Elastic Deformations.* Dover, 1997, §5.2.4.
 - T. J. R. Hughes. *The Finite Element Method*, Dover 2000 (§4.3–4.5).

@@ -1074,10 +1074,16 @@ fn write_step(d: &mut Deck, model: &Model, r: &Resolved, plan: &Plan, step: &Ste
             if n.arc_length.is_some() {
                 return Err(Error::Unsupported { format: FORMAT, what: format!("step `{}`: arc-length control", step.name) });
             }
+            if n.initial_shape.is_some() {
+                return Err(Error::Unsupported {
+                    format: FORMAT,
+                    what: format!("step `{}`: a measured initial shape (FieldCraft spreads it to the nodes when it solves)", step.name),
+                });
+            }
             if n.imperfection.is_some() {
                 return Err(Error::Unsupported {
                     format: FORMAT,
-                    what: format!("step `{}`: an imperfection from a buckling mode (FieldCraft computes the mode when it solves)", step.name),
+                    what: format!("step `{}`: an imperfection from mode shapes (FieldCraft computes the modes when it solves)", step.name),
                 });
             }
             if let Some(prev) = &n.continues_from {

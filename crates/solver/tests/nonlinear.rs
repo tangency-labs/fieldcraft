@@ -1101,7 +1101,7 @@ fn imperfect_chain_computes_buckling_once_and_continues() {
     let mut s1 = Step::new(
         "Preload",
         Procedure::NonlinearStatic(NonlinearStatic {
-            imperfection: Some(Imperfection { step: "Step".into(), mode: 1, scale: 1e-3 }),
+            imperfection: Some(Imperfection::new("Step", 1, 1e-3)),
             initial_increment: 0.5,
             max_increment: 0.5,
             ..NonlinearStatic::default()
