@@ -74,6 +74,23 @@ fn line(cells: [usize; 3], order: u8, eps: f64, resistances: [f64; 2], sweep: (f
     g
 }
 
+/// An element's centroid, as shares of the block's sides.
+fn centre(g: &Grid, element: u32) -> [f64; 3] {
+    let nodes = &g.model.elements()[&element].nodes;
+    [0, 1, 2].map(|k| nodes.iter().map(|n| g.param[n][k]).sum::<f64>() / nodes.len() as f64)
+}
+
+/// Fills the elements `inside` picks by their centroid with εᵣ, their set and material `name`.
+fn fill(g: &mut Grid, name: &str, eps: f64, inside: impl Fn([f64; 3]) -> bool) {
+    let (filled, rest): (Vec<u32>, Vec<u32>) = g.model.elements().keys().partition(|e| inside(centre(g, **e)));
+    let em = Electromagnetic { permittivity: eps, permeability: 1.0, magnetization: [0.0, 0.0] };
+    g.model.add_material(name, Material { electromagnetic: Some(em), ..Material::default() }).unwrap();
+    g.model.replace_set("all", Set { elements: rest, ..Set::default() }).unwrap();
+    g.model.add_set(name, Set { elements: filled, ..Set::default() }).unwrap();
+    let section = Section { set: name.into(), material: name.into(), kind: SectionKind::Solid {}, formulation: full(), reference_point: None };
+    g.model.add_section(name, section).unwrap();
+}
+
 fn solve(g: &Grid) -> DrivenResult {
     solve_driven(&g.model, None, &Limits::default()).unwrap()
 }
@@ -224,21 +241,8 @@ fn a_port_may_have_two_media_behind_it() {
     let (f, eps) = (0.2 * F, 3.0);
     let resistances = [50.0, 200.0];
     let mut g = line([2, 1, 6], 2, 1.0, resistances, (f, f, 1));
-    let half: Vec<u32> = g
-        .model
-        .elements()
-        .iter()
-        .filter(|(_, e)| e.nodes.iter().map(|n| g.param[n][0]).sum::<f64>() / (e.nodes.len() as f64) < 0.5)
-        .map(|(l, _)| *l)
-        .collect();
-    let rest: Vec<u32> = g.model.elements().keys().copied().filter(|l| !half.contains(l)).collect();
-    assert_eq!(half.len(), rest.len());
-    let em = Electromagnetic { permittivity: eps, permeability: 1.0, magnetization: [0.0, 0.0] };
-    g.model.add_material("board", Material { electromagnetic: Some(em), ..Material::default() }).unwrap();
-    g.model.replace_set("all", Set { elements: rest, ..Set::default() }).unwrap();
-    g.model.add_set("half", Set { elements: half, ..Set::default() }).unwrap();
-    let section = Section { set: "half".into(), material: "board".into(), kind: SectionKind::Solid {}, formulation: full(), reference_point: None };
-    g.model.add_section("board", section).unwrap();
+    fill(&mut g, "board", eps, |c| c[0] < 0.5);
+    assert_eq!(g.model.sets()["all"].elements.len(), g.model.sets()["board"].elements.len());
     let e = error(&solve(&g), 0, exact(f, (1.0 + eps) / 2.0, resistances));
     assert!(e < 1e-3, "{e:e}");
 }
@@ -259,13 +263,7 @@ fn extreme_resistances_never_give_a_number_that_is_not_finite() {
 #[test]
 fn a_port_on_the_matched_layer_is_refused() {
     let mut g = line([1, 1, 4], 1, 1.0, [50.0, 50.0], (F, F, 1));
-    let shell: Vec<u32> = g
-        .model
-        .elements()
-        .iter()
-        .filter(|(_, e)| e.nodes.iter().map(|n| g.param[n][2]).sum::<f64>() / (e.nodes.len() as f64) < 0.5)
-        .map(|(l, _)| *l)
-        .collect();
+    let shell = g.model.elements().keys().copied().filter(|e| centre(&g, *e)[2] < 0.5).collect();
     g.model.add_set("shell", Set { elements: shell, ..Set::default() }).unwrap();
     g.bc("layer", BoundaryCondition::MatchedLayer { target: Target::Set("shell".into()), reflection: 1e-6 });
     assert!(refused(&g).contains("lies on the matched layer"), "{}", refused(&g));
@@ -330,4 +328,87 @@ fn ports_that_are_no_gap_between_conductors_are_refused() {
     let mut g = fresh();
     g.bc("open", BoundaryCondition::Absorbing { target: Target::Set("port1".into()) });
     assert!(refused(&g).contains("absorbing boundary `open`: a face of it is also a conductor's or a port's"), "{}", refused(&g));
+}
+
+/// The line with each half filled with its own of `eps`, matched at both ends, and port 3 of `r` on
+/// a sheet across its middle, its faces named from the elements `on` lets through by their
+/// centroid's z.
+fn sheet(n: usize, order: u8, eps: [f64; 2], r: f64, on: impl Fn(f64) -> bool) -> Grid {
+    let mut g = line([n, n, 4 * n], order, eps[0], eps.map(line_impedance), (F, F, 1));
+    fill(&mut g, "far", eps[1], |c| c[2] > 0.5);
+    let faces: Vec<ElementFace> = g.faces_where(|p| p[2] == 0.5).into_iter().filter(|f| on(centre(&g, f.element)[2])).collect();
+    g.model.add_set("sheet", Set { faces, ..Set::default() }).unwrap();
+    g.bc("sheet", lumped("sheet", 3, r, UP));
+    g
+}
+
+/// The largest error of an S-parameter of [`sheet`]: three ports in shunt at one node, of reference
+/// admittances Y, have S_qp = 2 √(Y_q Y_p) / ΣY − δ_qp (Pozar §4.3: the same voltage on all three,
+/// the currents into the node adding to 0), and ports 1 and 2 the phase of their half of the line.
+fn shunt_error(r: &DrivenResult, eps: [f64; 2], resistance: f64) -> f64 {
+    let y = [1.0 / line_impedance(eps[0]), 1.0 / line_impedance(eps[1]), 1.0 / resistance];
+    let angle = [0.5 * eps[0].sqrt(), 0.5 * eps[1].sqrt(), 0.0];
+    let total: f64 = y.iter().sum();
+    let mut worst = 0.0f64;
+    for (q, p) in (0..3).flat_map(|q| (0..3).map(move |p| (q, p))) {
+        let junction = 2.0 * (y[q] * y[p]).sqrt() / total - if p == q { 1.0 } else { 0.0 };
+        let [re, im] = r.points[0].s[q][p];
+        worst = worst.max((Complex64::new(re, im) - Complex64::from_polar(junction, -angle[q] - angle[p])).norm());
+    }
+    worst
+}
+
+/// A port on a sheet inside the model, the field on both its sides, is a shunt port across the
+/// line: in one medium and between two, whichever side names its faces. The error falls as h⁴ at
+/// second order, as the end ports' does.
+#[test]
+fn a_sheet_inside_the_model_is_a_port_in_shunt() {
+    for (eps, r) in [([1.0, 1.0], 30.0), ([1.0, 1.0], 400.0), ([1.0, 2.25], 75.0)] {
+        for side in [|_| true, |z| z < 0.5, |z| z > 0.5] {
+            let [coarse, fine] = [1, 2].map(|n| {
+                let result = solve(&sheet(n, 2, eps, r, side));
+                assert!(result.points[0].absorbed.iter().all(|a| a.unwrap().abs() < 1e-5), "{:?}", result.points[0].absorbed);
+                shunt_error(&result, eps, r)
+            });
+            assert!(fine < 2e-5 && (coarse / fine).log2() > 3.4, "εᵣ {eps:?}, {r} Ω: {coarse:e} {fine:e}");
+        }
+    }
+}
+
+/// What lies on the far side of a sheet counts, whichever side names its faces: a slower medium in
+/// the warning of its size, and the matched layer.
+#[test]
+fn a_sheet_inside_the_model_answers_for_both_its_sides() {
+    for side in [|z: f64| z < 0.5, |z: f64| z > 0.5] {
+        // k w = 0.3 rad in vacuum and 0.9 rad in εᵣ = 9: (k w)² / 24 = 0.4 % and 3.4 %.
+        let r = solve(&sheet(1, 2, [1.0, 9.0], 50.0, side));
+        assert!(r.warnings.iter().any(|w| w.starts_with("lumped port 3 ")), "{:?}", r.warnings);
+        assert!(!r.warnings.iter().any(|w| w.starts_with("lumped port 1 ")), "{:?}", r.warnings);
+        let mut g = sheet(1, 1, [1.0, 1.0], 50.0, side);
+        g.model.set_boundary_condition_active("Step", "port2", false).unwrap();
+        g.bc("layer", BoundaryCondition::MatchedLayer { target: Target::Set("far".into()), reflection: 1e-6 });
+        assert!(refused(&g).contains("lumped port 3 lies on the matched layer"), "{}", refused(&g));
+    }
+}
+
+/// A sheet inside the model is held to the boundary's rules: its ends on conductors, no other
+/// edge on one, no face another port's or a conductor's.
+#[test]
+fn a_sheet_inside_the_model_that_is_no_gap_is_refused() {
+    let fresh = || sheet(2, 1, [1.0, 1.0], 50.0, |_| true);
+    let mut g = fresh();
+    g.face_set("half", |p| p[2] == 0.5 && p[1] <= 0.5);
+    g.model.replace_boundary_condition("sheet", lumped("half", 3, 50.0, UP)).unwrap();
+    assert!(refused(&g).contains("is not on a conductor"), "{}", refused(&g));
+    let pec = |set: &str| BoundaryCondition::PerfectConductor { target: Target::Set(set.into()) };
+    let mut g = fresh();
+    g.face_set("fin", |p| p[0] == 0.5 && p[2] >= 0.5);
+    g.bc("fin", pec("fin"));
+    assert!(refused(&g).contains("shorts the port"), "{}", refused(&g));
+    let mut g = fresh();
+    g.bc("plate", pec("sheet"));
+    assert!(refused(&g).contains("also a conductor's"), "{}", refused(&g));
+    let mut g = fresh();
+    g.bc("again", lumped("sheet", 4, 50.0, UP));
+    assert!(refused(&g).contains("share a face"), "{}", refused(&g));
 }

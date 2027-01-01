@@ -116,8 +116,8 @@ medium carries the line's TEM mode (Pozar §3.1). It needs no edge-element eigen
 
 Where a model is fed across a gap, such as a microstrip's end or an antenna's terminals, there is
 no guide or line whose mode could enter. A lumped port is a source of reference resistance R
-across a flat rectangle of the model's boundary, l long along the gap from one conductor to the
-other and w wide across it:
+across a flat rectangle, l long along the gap from one conductor to the other and w wide across
+it, on the model's boundary or inside the model:
 
 - **Condition:** the rectangle is a uniform resistive sheet of Z_s = R w / l, which between its
   ends is the resistor R, with an incident wave impressed on it. With the uniform field
@@ -125,6 +125,9 @@ other and w wide across it:
   the matrix term is that of §1.2, j k₀ η₀ / Z_s ∮ E_t · W_t dS, the source
   2 j k₀ η₀ / Z_s ∫ e · W dS, and b_q = c_qᵀ x − δ_qp. The matrix term is local to the port's faces, so
   the port adds no dense block to the factor.
+- **Inside the model:** with the field on both its sides, the sheet gives the same term and the same
+  source, over its faces once (derived in the module docs of `crates/solver/src/driven.rs`). A set
+  may name its faces from either side or both.
 - **Voltage and S:** V = (1/w) ∫ E · l̂ dS, the mean over the width of ∫ E · dl along the gap, is
   √(l/w) (a + b), and the power |a|² / (2 Z_s) is |V_inc|² / (2R). S is then the S-matrix of a network
   whose port has the reference R (Pozar §4.3), and with waveguide ports in the same step every
@@ -135,12 +138,13 @@ other and w wide across it:
   is in `absorbed`.
 - **Size:** the mean of a wave over a side d, its phase k d along it, is
   sin(k d / 2) / (k d / 2) ≈ 1 − (k d)² / 24 of the wave. The step warns where that loses more than
-  1 %, at d ≈ λ / 13, with the slowest medium's λ behind the port.
-- **Refused:** faces that are not a flat rectangle in a coordinate plane on the model's boundary; a
+  1 %, at d ≈ λ / 13, with the slowest medium's λ on the port's faces, on both sides of a
+  sheet inside the model.
+- **Refused:** faces that are not a flat rectangle in a coordinate plane; a
   direction that is not along one of its sides; an end of the gap off the conductors; a conductor
   along a side of the gap or across it, which shorts the port; a face on the matched layer; R not finite and positive. Both ends on
   one connected conductor are accepted: a loop fed across a gap is that.
-- **Not here:** a reactance beside R, a port inside the model, and faces on a curve.
+- **Not here:** a reactance beside R, and faces on a curve or off the coordinate planes.
 
 ## 4. Verification
 
@@ -155,6 +159,7 @@ other and w wide across it:
 | Coaxial line, lossy conductors | Pozar §2.2 | 1 − e^{−2αL} absorbed |
 | Dielectric bead in a coaxial line | Pozar ch. 2: the bead as a line section | S₁₁, S₂₁ in closed form |
 | Parallel-plate line between two lumped ports, PEC plates, open sides | Pozar §3.2 (Z₀ = η d / w), table 4.1 and §4.4 (the line's ABCD matrix and its S) | S matched and mismatched, equal and unequal R, in vacuum and a dielectric; the error's order in h |
+| Lumped port on a sheet across the middle of that line, between two media | Pozar §4.3 (a shunt junction of three ports) | the 3 × 3 S, whichever side names the sheet; the error's order in h |
 | Reciprocity, passivity | — | S = Sᵀ, Σ_q \|S_qp\|² ≤ 1 |
 
 ## 5. What this leaves to the owner

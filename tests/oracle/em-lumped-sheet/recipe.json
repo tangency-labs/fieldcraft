@@ -1,0 +1,17 @@
+[
+ {"command": "mesh.block", "params": {"body": "Near", "kind": "tet4", "corners": [[0, 0, 0], [3, 0, 0], [3, 0.5, 0], [0, 0.5, 0], [0, 0, 2.5], [3, 0, 2.5], [3, 0.5, 2.5], [0, 0.5, 2.5]], "divisions": [2, 1, 2], "faces": {"1": "end", "2": "sheet", "3": "y0", "5": "y1"}}},
+ {"command": "mesh.block", "params": {"body": "Far", "kind": "tet4", "corners": [[0, 0, 2.5], [3, 0, 2.5], [3, 0.5, 2.5], [0, 0.5, 2.5], [0, 0, 10], [3, 0, 10], [3, 0.5, 10], [0, 0.5, 10]], "divisions": [2, 1, 6], "faces": {"2": "end", "3": "y0", "5": "y1"}}},
+ {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Near"}, {"body": "Far"}]}},
+ {"command": "model.set.create", "params": {"name": "plates", "geometry": [{"body": "Near", "face": "y0"}, {"body": "Near", "face": "y1"}, {"body": "Far", "face": "y0"}, {"body": "Far", "face": "y1"}]}},
+ {"command": "model.set.create", "params": {"name": "in", "geometry": [{"body": "Near", "face": "end"}]}},
+ {"command": "model.set.create", "params": {"name": "out", "geometry": [{"body": "Far", "face": "end"}]}},
+ {"command": "model.set.create", "params": {"name": "sheet", "geometry": [{"body": "Near", "face": "sheet"}]}},
+ {"command": "model.material.create", "params": {"name": "Air", "electromagnetic": {"permittivity": 1.0, "permeability": 1.0}}},
+ {"command": "model.section.create", "params": {"name": "air", "set": "all", "material": "Air", "kind": {"type": "solid"}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "plates", "type": "perfect_conductor", "target": {"set": "plates"}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "port1", "type": "lumped_port", "target": {"set": "in"}, "port": 1, "resistance": 50, "direction": [0, 1, 0]}},
+ {"command": "model.boundary_condition.create", "params": {"name": "port2", "type": "lumped_port", "target": {"set": "out"}, "port": 2, "resistance": 100, "direction": [0, 1, 0]}},
+ {"command": "model.boundary_condition.create", "params": {"name": "port3", "type": "lumped_port", "target": {"set": "sheet"}, "port": 3, "resistance": 75, "direction": [0, 1, 0]}},
+ {"command": "model.step.create", "params": {"name": "Sweep", "procedure": {"type": "driven", "start_hz": 5e9, "stop_hz": 5e9, "points": 1, "order": 2}, "boundary_conditions": ["plates", "port1", "port2", "port3"]}},
+ {"command": "solve.driven", "params": {"step": "Sweep"}, "id": "sweep"}
+]

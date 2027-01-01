@@ -156,7 +156,7 @@ pub fn read_solved_noting<S: ReadStore + ?Sized>(
         cavity::KIND => Solved::Implicit(StepResult::Cavity(cavity::read(&r)?)),
         harmonic::KIND => Solved::Implicit(StepResult::Harmonic(harmonic::read(&r)?)),
         magnetostatic::KIND => Solved::Implicit(StepResult::Magnetostatic(magnetostatic::read(&r)?)),
-        driven::KIND => Solved::Implicit(StepResult::Driven(driven::read(&r)?)),
+        driven::KIND => Solved::Implicit(StepResult::Driven(driven::read(&r, schema)?)),
         explicit::EXPLICIT | explicit::IMPLICIT_DYNAMIC => Solved::Explicit(explicit::read(&r)?),
         lattice::KIND => Solved::Fluid(Box::new(lattice::read(&r)?)),
         fv::KIND => Solved::FluidFv(Box::new(fv::read(&r)?)),

@@ -304,6 +304,40 @@ struct PortModeV16 {
     next_cutoff: f64,
 }
 
+/// A direction of a far field as encoding 16 holds it: before the gains of a port-driven one.
+#[derive(serde::Deserialize)]
+struct PatternPointV16 {
+    theta: f64,
+    phi: f64,
+    e_theta: [f64; 2],
+    e_phi: [f64; 2],
+    directivity: Option<f64>,
+    cross_section: Option<f64>,
+}
+
+/// A far field as encoding 16 holds it.
+#[derive(serde::Deserialize)]
+struct FarFieldPointV16 {
+    power: f64,
+    pattern: Vec<PatternPointV16>,
+}
+
+impl FarFieldPointV16 {
+    fn into_result(self) -> fieldcraft_solver::FarFieldPoint {
+        let direction = |p: PatternPointV16| fieldcraft_solver::PatternPoint {
+            theta: p.theta,
+            phi: p.phi,
+            e_theta: p.e_theta,
+            e_phi: p.e_phi,
+            directivity: p.directivity,
+            cross_section: p.cross_section,
+            gain: None,
+            realized_gain: None,
+        };
+        fieldcraft_solver::FarFieldPoint { power: self.power, pattern: self.pattern.into_iter().map(direction).collect() }
+    }
+}
+
 /// One frequency of a driven result as encoding 16 holds it.
 #[derive(serde::Deserialize)]
 struct DrivenPointV16 {
@@ -312,7 +346,7 @@ struct DrivenPointV16 {
     beta: Vec<[f64; 2]>,
     absorbed: Vec<Option<f64>>,
     #[serde(default)]
-    far_field: Option<fieldcraft_solver::FarFieldPoint>,
+    far_field: Option<FarFieldPointV16>,
 }
 
 /// A driven result as encoding 16 holds it.
@@ -342,7 +376,8 @@ impl DrivenV16 {
             s: p.s,
             beta: p.beta.into_iter().map(Some).collect(),
             absorbed: p.absorbed,
-            far_field: p.far_field,
+            far_field: p.far_field.map(FarFieldPointV16::into_result),
+            port_far_fields: None,
         };
         fieldcraft_solver::DrivenResult {
             step: self.step,

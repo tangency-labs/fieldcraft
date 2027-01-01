@@ -8,14 +8,14 @@ use fieldcraft_io::results::SolvedRef;
 use fieldcraft_io::rstore::kinds::{check_solved, driven, kind_of};
 use fieldcraft_solver::StepResult;
 use fieldcraft_solver::analysis::Stats;
-use fieldcraft_solver::driven::{DrivenPoint, DrivenResult, FarFieldPoint, LUMPED, PatternPoint, PortMode};
+use fieldcraft_solver::driven::{DrivenPoint, DrivenResult, FarFieldPoint, LUMPED, PatternPoint, PortFarField, PortMode};
 
 fn port(port: u32) -> PortMode {
     PortMode { port, mode: "TE10".into(), width: 0.02286, height: 0.01016, cutoff: Some(6.557e9), next_cutoff: Some(1.3114e10), resistance: None }
 }
 
 fn direction(theta: f64, directivity: Option<f64>) -> PatternPoint {
-    PatternPoint { theta, phi: 0.25, e_theta: [1.0, -0.5], e_phi: [0.0, -0.0], directivity, cross_section: None }
+    PatternPoint { theta, phi: 0.25, e_theta: [1.0, -0.5], e_phi: [0.0, -0.0], directivity, cross_section: None, gain: None, realized_gain: None }
 }
 
 /// Two ports and three frequencies: the second has a port below cutoff (no absorbed share), the third a far field
@@ -27,6 +27,7 @@ fn result() -> DrivenResult {
         beta: vec![Some([150.0, 0.0]), Some([0.0, -3.5])],
         absorbed,
         far_field,
+        port_far_fields: None,
     };
     let far_field = FarFieldPoint { power: 1e-3, pattern: vec![direction(0.5, Some(1.5)), direction(1.0, None)] };
     DrivenResult {
@@ -48,7 +49,7 @@ fn driven_round_trips_bit_for_bit_with_every_array_read() {
     let empty = DrivenResult { ports: Vec::new(), points: Vec::new(), warnings: Vec::new(), ..result() };
     let unported = DrivenResult {
         ports: Vec::new(),
-        points: vec![DrivenPoint { frequency: 1e9, s: Vec::new(), beta: Vec::new(), absorbed: Vec::new(), far_field: None }],
+        points: vec![DrivenPoint { frequency: 1e9, s: Vec::new(), beta: Vec::new(), absorbed: Vec::new(), far_field: None, port_far_fields: None }],
         ..result()
     };
     for r in [result(), empty, unported] {
@@ -56,6 +57,43 @@ fn driven_round_trips_bit_for_bit_with_every_array_read() {
         assert_eq!(kind_of(SolvedRef::Implicit(&step)), driven::KIND);
         common::assert_bit_exact(SolvedRef::Implicit(&step));
     }
+}
+
+/// A driven result with a far field in `results.bin`, the encoding before format 7, opens as it was: the gains a
+/// port-driven far field adds to a direction are no part of those bytes.
+#[test]
+fn a_legacy_far_field_opens_as_it_was() {
+    use fieldcraft_io::results::legacy::{Decoded, decode};
+    use fieldcraft_io::results::{Solved, StoredRef};
+    let step = StepResult::Driven(result());
+    let bytes = common::legacy::encode(&[(step.step(), StoredRef { definition: [7; 32], result: SolvedRef::Implicit(&step) })]).unwrap();
+    let Ok(Decoded::Results(stored)) = decode(&bytes) else { panic!("{:?}", decode(&bytes).err()) };
+    let [stored] = stored.as_slice() else { panic!("one result") };
+    let Solved::Implicit(read) = &stored.result else { panic!("an implicit result") };
+    assert_eq!(read, &step);
+}
+
+/// Port 1 propagates with a field and gains; port 2 is below cutoff with no field; every frequency has both.
+fn port_far_fields() -> DrivenResult {
+    let mut r = result();
+    let port_field = |port, power, gain| PortFarField {
+        port,
+        far_field: Some(FarFieldPoint {
+            power,
+            pattern: vec![PatternPoint { gain: Some(gain), realized_gain: Some(gain * 0.75), ..direction(0.5, Some(1.5)) }],
+        }),
+    };
+    for point in &mut r.points {
+        point.far_field = None;
+        point.port_far_fields = Some(vec![port_field(1, 1e-3, 1.25), PortFarField { port: 2, far_field: None }]);
+    }
+    assert_eq!(driven::schema(&r), driven::SCHEMA);
+    r
+}
+
+#[test]
+fn port_far_fields_round_trip_with_gain_and_cutoff_absence() {
+    common::assert_bit_exact(SolvedRef::Implicit(&StepResult::Driven(port_far_fields())));
 }
 
 /// The result with port 2 a lumped one.
@@ -72,7 +110,7 @@ fn with_lumped() -> DrivenResult {
 /// knows modes only leaves the step out instead of misreading it; a result without one keeps schema 1.
 #[test]
 fn a_lumped_port_reads_back() {
-    assert_eq!((driven::schema(&result()), driven::schema(&with_lumped())), (1, driven::SCHEMA));
+    assert_eq!((driven::schema(&result()), driven::schema(&with_lumped())), (1, driven::LUMPED_SCHEMA));
     let step = StepResult::Driven(with_lumped());
     common::assert_bit_exact(SolvedRef::Implicit(&step));
 }
@@ -136,4 +174,89 @@ fn a_driven_result_readers_could_not_index_is_refused() {
     refused("far fields with different directions", &|r| {
         r.points[0].far_field = Some(FarFieldPoint { power: 1.0, pattern: vec![direction(0.5, None)] });
     });
+    // Its table has no column for them: refused, not dropped.
+    refused("a source far field with a gain", &|r| {
+        r.points[2].far_field.as_mut().unwrap().pattern[0].gain = Some(1.0);
+    });
+    refused("missing port far fields at a frequency", &|r| {
+        r.points[0].port_far_fields = Some(vec![
+            PortFarField { port: 1, far_field: Some(FarFieldPoint { power: 1.0, pattern: vec![direction(0.5, Some(1.0))] }) },
+            PortFarField { port: 2, far_field: None },
+        ]);
+    });
+    let refused_port = |what: &str, f: &dyn Fn(&mut DrivenResult)| {
+        let mut bad = port_far_fields();
+        f(&mut bad);
+        let step = StepResult::Driven(bad);
+        let e = check_solved(SolvedRef::Implicit(&step));
+        assert!(matches!(e, Err(Error::Invalid(_))), "{what}: {e:?}");
+        let e = common::round_trip(SolvedRef::Implicit(&step));
+        assert!(matches!(e, Err(Error::Invalid(_))), "{what} is written: {e:?}");
+    };
+    refused_port("port far fields out of port order", &|r| {
+        r.points[0].port_far_fields.as_mut().unwrap().swap(0, 1);
+    });
+    refused_port("a propagating port without a far field", &|r| {
+        r.points[0].port_far_fields.as_mut().unwrap()[0].far_field = None;
+    });
+    refused_port("a below-cutoff port with a far field", &|r| {
+        r.points[0].port_far_fields.as_mut().unwrap()[1].far_field = Some(FarFieldPoint { power: 1.0, pattern: vec![direction(0.5, Some(1.0))] });
+    });
+    refused_port("a port gain that is not a number", &|r| {
+        let Some(far_field) = r.points[0].port_far_fields.as_mut().unwrap()[0].far_field.as_mut() else {
+            return;
+        };
+        far_field.pattern[0].gain = Some(f64::NAN);
+    });
+    refused_port("an infinite realized gain", &|r| {
+        let Some(far_field) = r.points[0].port_far_fields.as_mut().unwrap()[0].far_field.as_mut() else {
+            return;
+        };
+        far_field.pattern[0].realized_gain = Some(f64::INFINITY);
+    });
+    refused_port("a source and a port far field at one frequency", &|r| {
+        r.points[2].far_field = Some(FarFieldPoint { power: 1.0, pattern: vec![direction(0.5, Some(1.5))] });
+    });
+    refused_port("a port far field with no ports", &|r| {
+        *r = DrivenResult {
+            ports: Vec::new(),
+            points: vec![DrivenPoint {
+                frequency: 1e9,
+                s: Vec::new(),
+                beta: Vec::new(),
+                absorbed: Vec::new(),
+                far_field: None,
+                port_far_fields: Some(Vec::new()),
+            }],
+            ..result()
+        };
+    });
+}
+
+/// A schema-3 result whose `port_points` table is missing or corrupt is refused when read, not indexed past.
+#[test]
+fn schema_three_port_tables_are_required_and_validated() {
+    use fieldcraft_io::rstore::kinds::{read_solved, write_solved};
+    use fieldcraft_io::rstore::{Encoding, ReadBudget};
+    use fieldcraft_io::store::{Key, MemoryStore, WriteStore};
+
+    const BUDGET: u64 = 1 << 30;
+    let r = port_far_fields();
+    let step = StepResult::Driven(r);
+    let stored = || {
+        let mut store = MemoryStore::new(BUDGET);
+        let w = write_solved(&mut store, Key::new("s-port").unwrap(), SolvedRef::Implicit(&step), driven::KIND, Encoding::LOSSLESS).unwrap();
+        assert_eq!((w.kind, w.schema), (driven::KIND, driven::SCHEMA));
+        store
+    };
+    let read = |store: &MemoryStore| read_solved(store, Key::new("s-port").unwrap(), driven::KIND, driven::SCHEMA, &ReadBudget::new(BUDGET));
+
+    let mut missing = stored();
+    missing.erase_prefix(&Key::new("s-port/tables/port_points").unwrap()).unwrap();
+    assert!(read(&missing).is_err(), "the port table is missing");
+
+    let mut garbage = stored();
+    let meta = Key::new("s-port/tables/port_points/far_field_present/zarr.json").unwrap();
+    garbage.set(&meta, b"not zarr metadata").unwrap();
+    assert!(read(&garbage).is_err(), "the port table metadata is garbage");
 }

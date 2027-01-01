@@ -121,3 +121,21 @@ fn small_spheres_scatter_as_rayleigh_says() {
     assert!((mie_efficiencies(x, &pec).0 / (10.0 / 3.0 * x.powi(4)) - 1.0).abs() < tol);
     assert!((sphere_rcs(&pec, k, PI, false) / (9.0 * PI * a * a * x.powi(4)) - 1.0).abs() < tol);
 }
+
+/// Hallén's equation gives the references of the oracle's `em-half-wave-dipole`: a square rod 0.02 λ
+/// across, as thick as a tube of radius 0.59 of its side (Balanis table 9.3). It settles as the
+/// pieces shrink, and a thinner wire comes nearer to the sinusoidal current's closed form.
+#[test]
+fn a_thick_half_wave_dipole_is_more_directive_than_a_thin_one() {
+    let angles = [PI / 2.0, PI / 4.0];
+    let tube = |radius: f64, segments| tube_dipole_directivity(0.5, radius, 2.0 * PI, segments, &angles);
+    let thin = angles.map(halfwave_directivity);
+    let (coarse, fine) = (tube(0.0118, 80), tube(0.0118, 160));
+    for ((c, f), reference) in coarse.iter().zip(&fine).zip([1.6705, 0.6260]) {
+        assert!((f / reference - 1.0).abs() < 3e-4 && (c / reference - 1.0).abs() < 1e-3, "{c} {f} {reference}");
+    }
+    let off = |radius| -> [f64; 2] { std::array::from_fn(|i| tube(radius, 160)[i] / thin[i] - 1.0) };
+    let [thick, thinner, thinnest] = [0.0118, 0.00118, 0.000118].map(off);
+    assert!(thick[0] > thinner[0] && thinner[0] > thinnest[0] && thinnest[0] > 0.0, "{thick:?} {thinner:?} {thinnest:?}");
+    assert!(thick[1] < thinner[1] && thinner[1] < thinnest[1] && thinnest[1] < 0.0, "{thick:?} {thinner:?} {thinnest:?}");
+}

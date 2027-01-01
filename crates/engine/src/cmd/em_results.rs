@@ -14,6 +14,7 @@
 
 use serde_json::{Value, json};
 
+use super::opt;
 use super::results::{Want, step_for};
 use crate::requirement::Requirement;
 use crate::results::Kind;
@@ -44,7 +45,7 @@ pub const PORT_MODES: CommandSpec = CommandSpec {
 pub const FAR_FIELD: CommandSpec = CommandSpec {
     id: "results.far_field",
     label: "Far Field",
-    params: r#"{"step": "Radiate"} — the far field a driven step's sources gave, as solve.driven computed it with `far_field`: per frequency the `power` out through the Huygens box and per direction `theta` and `phi` (degrees), `e_theta` and `e_phi` (r e^{jkr} E, [re, im], V), `directivity`, `directivity_db` (dBi) and, for one plane wave, the bistatic `cross_section`; `peak` is the direction of largest directivity among those asked for. Refused for a step solved without `far_field`. Replies {step, stale, points}"#,
+    params: r#"{"step": "Radiate", "port": 1} — the far field a driven step's sources gave, or the far field of one selected port when ports drive the step, as solve.driven computed it with `far_field`: per frequency the `power` out through the Huygens box and per direction `theta` and `phi` (degrees), `e_theta` and `e_phi` (r e^{jkr} E, [re, im], V), `directivity`, `directivity_db` (dBi) and, for one plane wave, the bistatic `cross_section`; port fields also give `gain`, `gain_db` (null when the port accepts no power), `realized_gain` and `realized_gain_db`. A port below cutoff has a null far field (`power`, `pattern` and `peak` all null). `peak` is the direction of largest directivity among those asked for. A port choice is required for port-driven steps; `port` is not accepted for source-driven steps. Refused for a step solved without `far_field`. Replies {step, stale, points}, with `port` added for a port-driven step"#,
     form: Some(super::forms::RESULTS_FAR_FIELD),
     kind: CommandKind::Session,
     requires: &[Requirement::Result],
@@ -124,41 +125,76 @@ fn port_modes(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn far_field(s: &mut Session, p: &Value) -> Result<Value> {
     let (step, r, current) = driven(s, p, false)?;
-    if r.points.iter().all(|pt| pt.far_field.is_none()) {
+    let port = opt::<u32>(p, "port")?;
+    if r.ports.is_empty() {
+        if port.is_some() {
+            return Err(EngineError::Params(format!("step `{step}` is driven by sources and has no port to select")));
+        }
+        if r.points.iter().all(|pt| pt.far_field.is_none()) {
+            return Err(EngineError::Params(format!("step `{step}` was solved without a far field; run solve.driven with `far_field`")));
+        }
+        let points: Vec<Value> = r.points.iter().filter_map(|pt| pt.far_field.as_ref().map(|f| far_field_point(pt.frequency, f, false))).collect();
+        return Ok(json!({"step": step, "stale": !current, "points": points}));
+    }
+    let Some(port) = port else {
+        return Err(EngineError::Params(format!("step `{step}` is driven by its ports; choose a port with `port`")));
+    };
+    if !r.ports.iter().any(|p| p.port == port) {
+        return Err(EngineError::Params(format!(
+            "step `{step}` has no port {port}; choose one of {}",
+            r.ports.iter().map(|p| p.port.to_string()).collect::<Vec<_>>().join(", ")
+        )));
+    }
+    if r.points.iter().all(|pt| pt.port_far_fields.is_none()) {
         return Err(EngineError::Params(format!("step `{step}` was solved without a far field; run solve.driven with `far_field`")));
     }
-    let db = |d: Option<f64>| d.filter(|d| *d > 0.0).map(|d| 10.0 * libm::log10(d));
     let points: Vec<Value> = r
         .points
         .iter()
-        .filter_map(|pt| pt.far_field.as_ref().map(|f| (pt.frequency, f)))
-        .map(|(frequency, f)| {
-            let pattern: Vec<Value> = f
-                .pattern
-                .iter()
-                .map(|d| {
-                    json!({
-                        "theta": radians_to_degrees(d.theta),
-                        "phi": radians_to_degrees(d.phi),
-                        "e_theta": d.e_theta,
-                        "e_phi": d.e_phi,
-                        "directivity": d.directivity,
-                        "directivity_db": db(d.directivity),
-                        "cross_section": d.cross_section,
-                    })
-                })
-                .collect();
-            // The first of equal largest directivities, so the reply is the same on every run.
-            let peak = f.pattern.iter().filter_map(|d| d.directivity.map(|v| (d, v))).reduce(|a, b| if b.1 > a.1 { b } else { a });
-            json!({
-                "frequency": frequency,
-                "power": f.power,
-                "pattern": pattern,
-                "peak": peak.map(|(d, v)| json!({"theta": radians_to_degrees(d.theta), "phi": radians_to_degrees(d.phi), "directivity": v, "directivity_db": db(Some(v))})),
-            })
+        .map(|pt| {
+            let far_field = pt.port_far_fields.as_ref().and_then(|fields| fields.iter().find(|f| f.port == port)).and_then(|f| f.far_field.as_ref());
+            match far_field {
+                Some(f) => far_field_point(pt.frequency, f, true),
+                None => json!({"frequency": pt.frequency, "power": null, "pattern": null, "peak": null}),
+            }
         })
         .collect();
-    Ok(json!({"step": step, "stale": !current, "points": points}))
+    Ok(json!({"step": step, "stale": !current, "port": port, "points": points}))
+}
+
+/// One frequency's far field as the reply gives it, with the gains when a `port` drove it.
+fn far_field_point(frequency: f64, f: &fieldcraft_solver::FarFieldPoint, port: bool) -> Value {
+    let db = |d: Option<f64>| d.filter(|d| *d > 0.0).map(|d| 10.0 * libm::log10(d));
+    let pattern: Vec<Value> = f
+        .pattern
+        .iter()
+        .map(|d| {
+            let mut point = json!({
+                "theta": radians_to_degrees(d.theta),
+                "phi": radians_to_degrees(d.phi),
+                "e_theta": d.e_theta,
+                "e_phi": d.e_phi,
+                "directivity": d.directivity,
+                "directivity_db": db(d.directivity),
+                "cross_section": d.cross_section,
+            });
+            if port {
+                point["gain"] = json!(d.gain);
+                point["gain_db"] = json!(db(d.gain));
+                point["realized_gain"] = json!(d.realized_gain);
+                point["realized_gain_db"] = json!(db(d.realized_gain));
+            }
+            point
+        })
+        .collect();
+    // The first of equal largest directivities, so the reply is the same on every run.
+    let peak = f.pattern.iter().filter_map(|d| d.directivity.map(|v| (d, v))).reduce(|a, b| if b.1 > a.1 { b } else { a });
+    json!({
+        "frequency": frequency,
+        "power": f.power,
+        "pattern": pattern,
+        "peak": peak.map(|(d, v)| json!({"theta": radians_to_degrees(d.theta), "phi": radians_to_degrees(d.phi), "directivity": v, "directivity_db": db(Some(v))})),
+    })
 }
 
 #[cfg(test)]
@@ -235,11 +271,22 @@ mod tests {
     #[test]
     fn the_far_field_is_read_from_the_stored_result() {
         let (mut s, _) = solved_guide();
-        let e = s.execute("results.far_field", &json!({})).unwrap_err().to_string();
+        let e = s.execute("results.far_field", &json!({"port": 1})).unwrap_err().to_string();
         assert!(e.contains("without a far field"), "{e}");
+        // An empty step is the shown or first solved driven step, as the params docs say.
+        for cmd in ["results.sparameters", "results.port_modes"] {
+            let named = s.execute(cmd, &json!({"step": "Sweep"})).unwrap();
+            assert_eq!(s.execute(cmd, &json!({"step": ""})).unwrap(), named, "{cmd}");
+        }
         let Some(crate::StepResult::Implicit(fieldcraft_solver::StepResult::Driven(mut r))) = s.result("Sweep").map(|r| r.as_ref().clone()) else {
             panic!("a driven result")
         };
+        r.ports.clear();
+        for point in &mut r.points {
+            point.s.clear();
+            point.beta.clear();
+            point.absorbed.clear();
+        }
         let direction = |theta: f64, directivity: f64| fieldcraft_solver::PatternPoint {
             theta: theta.to_radians(),
             phi: 0.0,
@@ -247,6 +294,8 @@ mod tests {
             e_phi: [0.0, 0.0],
             directivity: Some(directivity),
             cross_section: None,
+            gain: None,
+            realized_gain: None,
         };
         r.points[0].far_field =
             Some(fieldcraft_solver::FarFieldPoint { power: 2.0, pattern: vec![direction(45.0, 0.75), direction(90.0, 1.5), direction(135.0, 1.5)] });
@@ -259,11 +308,54 @@ mod tests {
         assert!((db - 10.0 * 1.5f64.log10()).abs() < 1e-12, "{reply}");
         assert!((point["peak"]["theta"].as_f64().unwrap() - 90.0).abs() < 1e-12, "the first of equal peaks: {reply}");
         assert!(point["power"].as_f64().is_some_and(|p| p > 0.0), "{reply}");
-        // An empty step is the shown or first solved driven step, as the params docs say.
-        for cmd in ["results.sparameters", "results.port_modes", "results.far_field"] {
-            let named = s.execute(cmd, &json!({"step": "Sweep"})).unwrap();
-            assert_eq!(s.execute(cmd, &json!({"step": ""})).unwrap(), named, "{cmd}");
-        }
+        let named = s.execute("results.far_field", &json!({"step": "Sweep"})).unwrap();
+        assert_eq!(s.execute("results.far_field", &json!({"step": ""})).unwrap(), named);
+        let port = s.execute("results.far_field", &json!({"step": "Sweep", "port": 1})).unwrap_err().to_string();
+        assert!(port.contains("driven by sources"), "{port}");
+    }
+
+    #[test]
+    fn the_port_far_field_requires_and_selects_a_port() {
+        let (mut s, _) = solved_guide();
+        let Some(crate::StepResult::Implicit(fieldcraft_solver::StepResult::Driven(mut r))) = s.result("Sweep").map(|r| r.as_ref().clone()) else {
+            panic!("a driven result")
+        };
+        let direction = fieldcraft_solver::PatternPoint {
+            theta: 0.5,
+            phi: 0.25,
+            e_theta: [1.0, -0.5],
+            e_phi: [0.0, 0.0],
+            directivity: Some(1.5),
+            cross_section: None,
+            gain: Some(1.25),
+            realized_gain: Some(0.75),
+        };
+        let far_field = fieldcraft_solver::FarFieldPoint { power: 2.0, pattern: vec![direction] };
+        r.points[0].port_far_fields = Some(vec![
+            fieldcraft_solver::PortFarField { port: 1, far_field: Some(far_field) },
+            fieldcraft_solver::PortFarField { port: 2, far_field: None },
+        ]);
+        r.points[0].beta[1] = Some([0.0, -1.0]);
+        s.store_result(crate::StepResult::Implicit(fieldcraft_solver::StepResult::Driven(r)));
+
+        let missing = s.execute("results.far_field", &json!({"step": "Sweep"})).unwrap_err().to_string();
+        assert!(missing.contains("choose a port"), "{missing}");
+        let selected = s.execute("results.far_field", &json!({"step": "Sweep", "port": 1})).unwrap();
+        assert_eq!(selected["port"], 1);
+        // The same flat point shape as a source-driven far field, with the gains added.
+        let point = &selected["points"][0];
+        assert!(point["power"].as_f64().is_some_and(|p| p > 0.0), "{selected}");
+        let direction = &point["pattern"][0];
+        assert_eq!(direction["gain"], 1.25);
+        assert_eq!(direction["realized_gain"], 0.75);
+        assert!(direction["gain_db"].as_f64().is_some(), "{selected}");
+        assert!(point["peak"]["directivity_db"].as_f64().is_some(), "{selected}");
+        let below_cutoff = s.execute("results.far_field", &json!({"step": "Sweep", "port": 2})).unwrap();
+        let point = &below_cutoff["points"][0];
+        assert_eq!(point["frequency"], selected["points"][0]["frequency"]);
+        assert!(point["power"].is_null() && point["pattern"].is_null() && point["peak"].is_null(), "{below_cutoff}");
+        let invalid = s.execute("results.far_field", &json!({"step": "Sweep", "port": 3})).unwrap_err().to_string();
+        assert!(invalid.contains("has no port 3"), "{invalid}");
     }
 
     /// What does not fit is refused, and nothing panics: no driven result, another kind of step,
@@ -293,6 +385,9 @@ mod tests {
             ("results.port_modes", json!({"step": []})),
             ("results.far_field", json!({"step": "Modes"})),
             ("results.far_field", json!({"step": {"a": 1}})),
+            ("results.far_field", json!({"step": "Sweep", "port": "1"})),
+            ("results.far_field", json!({"step": "Sweep", "port": -1})),
+            ("results.far_field", json!({"step": "Sweep", "port": 1.5})),
         ];
         for (cmd, p) in &refused {
             let mut t = s.clone();
