@@ -618,7 +618,14 @@ pub static CATALOGUE: &[Capability] = &[
         "Mesh a straight member between two nodes",
         &["mesh.member.array", "mesh.member.subdivide", "mesh.member.extrude"],
     ),
-    ready_more("mesh.element.add", "Element", Mesh, "Edit", "Add an element on existing nodes", &["mesh.element.remove", "mesh.clear"]).short("Add Element"),
+    ready(
+        "mesh.clear",
+        "Clear Mesh",
+        Mesh,
+        "Edit",
+        "Remove the meshes of chosen bodies (their elements and the nodes only they use), to mesh them again or leave them out; sets that named them are reported",
+    ),
+    ready_more("mesh.element.add", "Element", Mesh, "Edit", "Add an element on existing nodes", &["mesh.element.remove"]).short("Add Element"),
     ready("mesh.mirror", "Mirror Mesh", Mesh, "Edit", "Mirror a body's mesh across a plane, joined on the plane (mesh half a symmetric part)").short("Mirror"),
     ready_more(
         "mesh.node.merge",

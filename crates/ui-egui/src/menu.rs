@@ -803,6 +803,10 @@ pub fn apply(app: &mut ModelApp, target: Target, action: Action) {
                 _ => None,
             };
             if let Some(body) = body {
+                // The check's findings are drawn in the Mesh workspace, where the check is.
+                if app.ui.workspace != fieldcraft_engine::catalogue::Workspace::Mesh {
+                    app.ui.select_workspace(fieldcraft_engine::catalogue::Workspace::Mesh);
+                }
                 app.open_form("geometry.check", json!({"body": body}));
             }
             Ok(Value::Null)
@@ -2330,7 +2334,10 @@ mod tests {
         let (mut app, dir) = plate();
         let (body, face) = face_of(&mut app);
         for target in [Target::Body(body.clone()), Target::SubGeometry(face)] {
+            // Asked for from the Model workspace, it opens in Mesh, where its findings are drawn.
+            app.ui.select_workspace(fieldcraft_engine::catalogue::Workspace::Model);
             apply(&mut app, target, Action::CheckGeometry);
+            assert_eq!(app.ui.workspace, fieldcraft_engine::catalogue::Workspace::Mesh);
             assert_eq!(
                 open_form_of(&app),
                 (

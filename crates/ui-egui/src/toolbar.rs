@@ -160,6 +160,18 @@ fn button_width(painter: &egui::Painter, label: &str) -> f32 {
     width
 }
 
+/// The narrowest a button may be squeezed while its label still shows whole: the kit's minimum,
+/// widened only as far as the label needs, and never wider than [`button_width`]. On a narrow
+/// window the ribbon then hands buttons to their panel's drop-down before it cuts a label short
+/// ("Partiti…" names nothing a trainee can find).
+fn button_min_width(painter: &egui::Painter, label: &str, full: f32) -> f32 {
+    let mut width = ribbon::BUTTON_MIN_WIDTH.min(full);
+    while width < full && !label_whole(painter, label, width) {
+        width = (width + 2.0).min(full);
+    }
+    width
+}
+
 /// One entry as the ribbon shows it: can it run now, is its form open, and its hover text.
 struct State {
     enabled: bool,
@@ -268,6 +280,13 @@ pub fn toolbar(app: &mut ModelApp, ui: &mut egui::Ui) {
                 if has_more {
                     widths.push(button_width(&painter, MORE_LABEL));
                 }
+                let mins: Vec<f32> = shown
+                    .iter()
+                    .map(|c| c.button_label())
+                    .chain(has_more.then_some(MORE_LABEL))
+                    .zip(&widths)
+                    .map(|(label, full)| button_min_width(&painter, label, *full))
+                    .collect();
                 let k = solidcraft_theme::Tokens::get();
                 let label = painter.layout_no_wrap(panel.to_string(), kit::type_face::semibold(k.font_caption), k.text_dim).size().x;
                 let need = label + LABEL_ROOM;
@@ -280,14 +299,14 @@ pub fn toolbar(app: &mut ModelApp, ui: &mut egui::Ui) {
                     tip: panel,
                     buttons: shown
                         .iter()
-                        .zip(&widths)
-                        .map(|(c, width)| ribbon::Button {
+                        .zip(widths.iter().zip(&mins))
+                        .map(|(c, (width, min))| ribbon::Button {
                             id: c.id,
                             run: c.id,
                             label: c.button_label(),
                             name: c.label,
                             icon: icon_of(c),
-                            size: ribbon::ButtonSize { width: width + extra, min_width: ribbon::BUTTON_MIN_WIDTH + extra },
+                            size: ribbon::ButtonSize { width: width + extra, min_width: min + extra },
                             enabled: of(c).is_some_and(|s| s.enabled),
                             planned: false,
                             pressed: of(c).is_some_and(|s| s.running),
@@ -304,7 +323,7 @@ pub fn toolbar(app: &mut ModelApp, ui: &mut egui::Ui) {
                             icon: NO_ICON,
                             size: ribbon::ButtonSize {
                                 width: widths.last().copied().unwrap_or_default() + extra,
-                                min_width: ribbon::BUTTON_MIN_WIDTH + extra,
+                                min_width: mins.last().copied().unwrap_or(ribbon::BUTTON_MIN_WIDTH) + extra,
                             },
                             enabled: true,
                             planned: false,
@@ -724,6 +743,27 @@ mod tests {
         });
         out.textures_delta.clear();
         assert!(cut.is_empty(), "cut labels: {cut:?}");
+    }
+
+    /// A squeezed button keeps its label whole: one long word keeps its width, a short label
+    /// goes down to the kit's minimum.
+    #[test]
+    fn a_squeezed_button_keeps_its_label_whole() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, true);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter();
+            for c in catalogue::CATALOGUE.iter() {
+                let label = c.button_label();
+                let full = button_width(painter, label);
+                let min = button_min_width(painter, label, full);
+                assert!(min <= full && label_whole(painter, label, min), "{label}: {min} of {full}");
+            }
+            let partitioned = button_width(painter, "Partitioned");
+            assert!(button_min_width(painter, "Partitioned", partitioned) > ribbon::BUTTON_MIN_WIDTH, "a long word is not cut");
+            assert_eq!(button_min_width(painter, "Hex", button_width(painter, "Hex")), ribbon::BUTTON_MIN_WIDTH);
+        });
+        out.textures_delta.clear();
     }
 
     /// A panel's drop-down is the kit's menu hanging from the panel's label, a kit row for every

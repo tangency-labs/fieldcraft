@@ -2031,7 +2031,18 @@ impl ModelApp {
         let mut h = std::hash::DefaultHasher::new();
         let plot = self.plot.1.as_ref().map(|p| Arc::as_ptr(p) as usize);
         let marks = fieldcraft_engine::view::geometry_marks(&self.session).map(|m| m as *const _ as usize);
-        (self.revision, self.ui.style, self.ui.show(), self.ui.dark, theme::revision(), plot, self.selected_datum(), marks, monitor::revision(self))
+        (
+            self.revision,
+            self.ui.style,
+            self.ui.show(),
+            self.ui.dark,
+            theme::revision(),
+            plot,
+            self.selected_datum(),
+            marks,
+            monitor::revision(self),
+            self.ui.workspace,
+        )
             .hash(&mut h);
         self.session.section.map(|p| [p.origin.x, p.origin.y, p.origin.z, p.normal.x, p.normal.y, p.normal.z].map(f64::to_bits)).hash(&mut h);
         self.results_drawn().hash(&mut h);
@@ -2153,13 +2164,16 @@ impl ModelApp {
             }
             // Faces merged for meshing, each one face in the warm colour where geometry faces are
             // drawn; then what Check Geometry found, in the error colour: its faces, short edges
-            // and a dot at each finding over everything.
+            // and a dot at each finding over everything, in the Mesh workspace only (where the
+            // check is and the findings are worked on; they wait there while loads and results
+            // are set up and looked at).
             let faces = style != scene::Style::Wireframe && !(show.mesh && self.display.1.draws_mesh());
             let bodies: Vec<&str> = self.pick.names.iter().map(|n| n.name.as_str()).collect();
             if show.geometry && self.plot.1.is_none() && faces {
                 fieldcraft_engine::view::draw_merged_faces(&mut s, &self.display.1, &self.session, &bodies, theme::rgb(t.warm));
             }
-            if let Some(marks) = fieldcraft_engine::view::geometry_marks(&self.session).filter(|_| show.geometry && self.plot.1.is_none()) {
+            let checked = show.geometry && self.plot.1.is_none() && self.ui.workspace == Workspace::Mesh;
+            if let Some(marks) = fieldcraft_engine::view::geometry_marks(&self.session).filter(|_| checked) {
                 fieldcraft_engine::view::draw_geometry_marks(&mut s, &self.display.1, &bodies, marks, faces, theme::rgb(t.error));
             }
             let mut datums = Aabb3::EMPTY;
@@ -6106,7 +6120,7 @@ mod tests {
     }
 
     /// Check Geometry's findings draw in the error colour (faces, and a dot at each over
-    /// everything) until a check with `mark: false`.
+    /// everything) in the Mesh workspace, until a check with `mark: false`.
     #[test]
     fn geometry_check_findings_draw_in_the_error_colour() {
         let dir = std::env::temp_dir().join(format!("fieldcraft-ui-check-{}", std::process::id()));
@@ -6127,6 +6141,14 @@ mod tests {
         let (faces, dots) = red(&mut app);
         assert!(faces > 0, "{r}");
         assert_eq!(dots, r["findings"].as_array().unwrap().len());
+        // They stay in the Mesh workspace, where the check is: setting up loads or looking at
+        // results they are not drawn, and they are back on returning.
+        for w in [Workspace::Model, Workspace::Results] {
+            app.ui.select_workspace(w);
+            assert_eq!(red(&mut app), (0, 0), "{w:?}");
+        }
+        app.ui.select_workspace(Workspace::Mesh);
+        assert_eq!(red(&mut app), (faces, dots));
         app.run("geometry.check", json!({"size": 1000, "mark": false})).unwrap();
         assert_eq!(red(&mut app), (0, 0));
         std::fs::remove_dir_all(&dir).ok();

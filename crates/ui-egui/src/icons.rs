@@ -50,6 +50,7 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     ("geometry.partition", "split_body", ""),
     ("geometry.stitch", "stitch", ""),
     ("mesh.mirror", "mirror", ""),
+    ("mesh.clear", "delete", ACCENT),
     ("mesh.member.create", "frame_member", ""),
     ("mesh.member.array", "frame_member", ""),
     ("mesh.member.subdivide", "frame_member", ""),

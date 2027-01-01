@@ -65,7 +65,7 @@ pub const CENTRE: CommandSpec = CommandSpec {
 pub const CHECK: CommandSpec = CommandSpec {
     id: "geometry.check",
     label: "Check Geometry",
-    params: r#"{"body"?: "Body1" (default: every body of the open design), "size"?: length (the target element size; default a twentieth of the smallest checked body's bounding-box diagonal), "short_edge": 0.3, "small_face": 0.1, "sliver": 0.3, "gap": 0.3 (fractions of the size, 0..=10), "parallel_angle": 10 (degrees, 0..=60)} — before meshing, finds what is small against the size (read-only): `short_edge` edges shorter than short_edge × size, `small_face` faces with area below small_face × size², `sliver_face` faces narrower (2 × area / perimeter) than sliver × size, and `near_faces` pairs of faces within parallel_angle of parallel that are closer than gap × size without touching (a gap between bodies or cells, an overlap, or a wall thinner than the gap; faces within twice the tessellation tolerance touch). Replies `size`, `counts` per kind, `summary`, and `findings` (by kind, worst first, at most 1000; `truncated` says when more were found), each with `kind`, `body`, `edge`, `faces` (persistent names; near faces: the second on `other_body`), `value` (a length; an area for `small_face`), `limit` and `at` (a point on it). `mark` (default true): the viewport and pictures mark the findings in the marker colour (their faces, short edges as lines, and a dot at each `at`) until the design changes or a check with `mark: false` or nothing found"#,
+    params: r#"{"body"?: "Body1" (default: every body of the open design), "size"?: length (the target element size; default a twentieth of the smallest checked body's bounding-box diagonal, to two significant figures in the display unit), "short_edge": 0.3, "small_face": 0.1, "sliver": 0.3, "gap": 0.3 (fractions of the size, 0..=10), "parallel_angle": 10 (degrees, 0..=60)} — before meshing, finds what is small against the size (read-only): `short_edge` edges shorter than short_edge × size, `small_face` faces with area below small_face × size², `sliver_face` faces narrower (2 × area / perimeter) than sliver × size, and `near_faces` pairs of faces within parallel_angle of parallel that are closer than gap × size without touching (a gap between bodies or cells, an overlap, or a wall thinner than the gap; faces within twice the tessellation tolerance touch). Replies `size`, `counts` per kind, `summary`, and `findings` (by kind, worst first, at most 1000; `truncated` says when more were found), each with `kind`, `body`, `edge`, `faces` (persistent names; near faces: the second on `other_body`), `value` (a length; an area for `small_face`), `limit` and `at` (a point on it). `mark` (default true): the viewport and pictures mark the findings in the marker colour (their faces, short edges as lines, and a dot at each `at`) until the design changes or a check with `mark: false` or nothing found"#,
     form: Some(super::forms::GEOMETRY_CHECK),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -550,7 +550,7 @@ fn check(s: &mut Session, p: &Value) -> Result<Value> {
             for b in &shapes {
                 smallest = smallest.min(b.size()?);
             }
-            smallest / 20.0
+            rounded_length(s, smallest / 20.0)
         }
     };
     let fraction = |key: &str, default: f64| super::mesh::number_in(p, key, default, 0.0..=10.0);
@@ -628,6 +628,26 @@ fn check(s: &mut Session, p: &Value) -> Result<Value> {
         "truncated": findings.len() > MAX_FINDINGS,
     }))
 }
+
+/// A length of the geometry (mm) rounded to [`SIZE_FIGURES`] significant figures in the unit the
+/// user of `s` reads it in, so a size worked out from the geometry shows as `4.4 mm`, not
+/// `4.38748 mm`; unchanged when it cannot be shown.
+fn rounded_length(s: &Session, mm: f64) -> f64 {
+    let rounded = || -> Option<f64> {
+        let si = crate::units::geometry().to_si(Quantity::Length, mm).ok()?;
+        let (v, unit) = s.units().shown(Quantity::Length, si).ok()?;
+        if !(v > 0.0 && v.is_finite()) {
+            return None;
+        }
+        let scale = 10f64.powi(SIZE_FIGURES - 1 - libm::floor(libm::log10(v)) as i32);
+        let si = Quantity::Length.to_si(libm::round(v * scale) / scale, unit).ok()?;
+        crate::units::geometry().express(Quantity::Length, si).ok().filter(|x| *x > 0.0 && x.is_finite())
+    };
+    rounded().unwrap_or(mm)
+}
+
+/// Significant figures of the check size worked out from the geometry.
+const SIZE_FIGURES: i32 = 2;
 
 fn tessellate(s: &mut Session, p: &Value) -> Result<Value> {
     let (shape, mesh) = body_mesh(s, p)?;
@@ -1031,9 +1051,9 @@ END-ISO-10303-21;
         let bodies = [f["body"].as_str().unwrap(), f["other_body"].as_str().unwrap()];
         assert!(bodies.contains(&"A") && bodies.contains(&"B"), "{f}");
         assert!(s.execute("geometry.check", &json!({"size": 2.5, "gap": 0.1})).unwrap()["findings"].as_array().unwrap().is_empty());
-        // Without a size the default is a twentieth of the smaller diagonal.
+        // Without a size the default is a twentieth of the smaller diagonal (0.866 mm), to two figures.
         let d = s.execute("geometry.check", &json!({})).unwrap();
-        assert!((d["size"].as_f64().unwrap() - 300f64.sqrt() / 20.0).abs() < 1e-9, "{d}");
+        assert!((d["size"].as_f64().unwrap() - 0.87).abs() < 1e-9, "{d}");
     }
 
     #[test]
