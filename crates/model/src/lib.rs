@@ -37,6 +37,7 @@
 pub mod amplitudes;
 mod assembly_loads;
 pub mod bcs;
+pub mod beam_joints;
 pub mod bond;
 pub mod check;
 pub mod connector;
