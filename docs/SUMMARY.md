@@ -59,6 +59,7 @@
 # Verification
 
 - [Verification and validation](verification.md)
+  - [Acoustics: published results and references](verification/acoustics-references.md)
   - [Oracle results](oracle.md)
 - [Capability checklist](parity.md)
 - [Meshing test corpus](meshing/corpus.md)
@@ -79,6 +80,7 @@
 - [RFC 0002: Port WARP3D's fracture capabilities](rfc/0002-warp3d-fracture.md)
 - [RFC 0003: Lattice Boltzmann LES, where it stands and what comes next](rfc/0003-lbm-les-roadmap.md)
 - [RFC 0004: Low-frequency magnetostatics (machines)](rfc/0004-magnetostatics.md)
+- [RFC 0005: Acoustic boundary elements (Helmholtz BEM)](rfc/0005-acoustic-bem.md)
 
 # Literature
 
