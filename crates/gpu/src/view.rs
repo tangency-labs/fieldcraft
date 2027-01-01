@@ -51,11 +51,12 @@ impl GpuScene {
     pub fn from_scene(scene: &Scene, pixels_per_point: f32) -> GpuScene {
         let mut g = GpuScene { tris: Vec::with_capacity(scene.tris.len() * 3 * TRI_SIZE), lighting: scene.lighting, ..GpuScene::default() };
         for t in &scene.tris {
-            // A smooth face's corners carry their own normals; the shader interpolates them.
-            let normals = t.normals.unwrap_or([t.normal; 3]);
+            // A smooth face's corners carry their own normals, a smooth contour's their own colours; the shader
+            // interpolates them.
+            let (normals, colors) = (t.normals.unwrap_or([t.normal; 3]), t.colors.unwrap_or([t.color; 3]));
             let into = if t.plain && scene.lighting != Lighting::Lit { &mut g.plain } else { &mut g.tris };
-            for (p, n) in t.p.into_iter().zip(normals) {
-                push_vertex(into, p.to_f32(), n.to_f32(), t.color, 255);
+            for ((p, n), color) in t.p.into_iter().zip(normals).zip(colors) {
+                push_vertex(into, p.to_f32(), n.to_f32(), color, 255);
             }
         }
         for f in &scene.fills {

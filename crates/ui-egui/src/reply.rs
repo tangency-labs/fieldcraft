@@ -2286,7 +2286,7 @@ mod tests {
         // In the window the result is on show, and the summary's card is above the results card. The cards
         // take the heights of what they drew over a few frames; the summary's card gets what the results
         // card leaves of the column, which in a window this high is room for its first rows.
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1600.0, 1000.0));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1600.0, 1040.0));
         for _ in 0..8 {
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| app.ui(ui));
             out.textures_delta.clear();

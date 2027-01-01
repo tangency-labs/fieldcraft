@@ -133,6 +133,17 @@ impl Projector {
         s.iter().all(|v| v.is_finite()).then_some(s)
     }
 
+    /// The shares of corners `p` at the point of their triangle that projects to screen shares `w`: perspective-correct
+    /// as [`Projector::along`], and `w` itself in an orthographic view.
+    pub fn shares(&self, p: [Vec3; 3], w: [f64; 3]) -> [f64; 3] {
+        if !(self.cam.fov > 0.0) {
+            return w;
+        }
+        let near: [f64; 3] = std::array::from_fn(|k| w[k] / self.vp.apply(p[k])[3]);
+        let sum: f64 = near.iter().sum();
+        if sum.is_finite() && sum > 0.0 { near.map(|v| v / sum) } else { w }
+    }
+
     /// The point of segment `a`–`b` that projects to fraction `k` (0 at `a`, 1 at `b`) of the
     /// segment between their projections, as [`segment_distance`] gives it. Perspective-correct:
     /// on screen 1/w varies linearly along a segment, not the segment's own parameter (Heckbert

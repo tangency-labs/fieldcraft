@@ -416,12 +416,20 @@ impl BeamPlot {
         BeamPlot::new(s, r, &BeamView::von_mises(), bands, units).ok()
     }
 
-    /// The same diagrams with the legend `view` gives: a stress's over its range, where one is set.
+    /// The same diagrams with the legend `view` gives: a stress's over its range, where one is set, and smooth or in bands.
     pub fn in_view(mut self, view: &crate::results::ResultsView, units: &DisplaySystem) -> BeamPlot {
         if self.view.quantity.is_stress() && (view.range_min.is_some() || view.range_max.is_some()) {
             let quantity = self.view.quantity.quantity();
             let shown = |v: f64| quantity.map_or(v, |q| crate::results::shown(q, v, units));
             self.bands = Bands::clamped(self.bands.min, self.bands.max, view.range_min.map(shown), view.range_max.map(shown), self.bands.count);
+        }
+        self.with_smooth(view.smooth)
+    }
+
+    /// The same diagrams with their colours running into each other where `smooth`.
+    pub fn with_smooth(mut self, smooth: bool) -> BeamPlot {
+        if smooth {
+            self.bands = self.bands.smoothed();
         }
         self
     }
@@ -604,7 +612,7 @@ impl BeamPlot {
             Some(if c.nodes.first() == Some(first) { own } else { 1.0 - own })
         };
         let splits = splits(drawn.beam_tris.len());
-        let interval = bands.level(1) - bands.min;
+        let interval = bands.legend().level(1) - bands.min;
         // The curve a side belongs to and its corners' fractions along it.
         let place = |i: usize, tri: &DisplayTri| {
             let c: &Curve = at.get(&tri.element)?;
@@ -669,7 +677,7 @@ impl BeamPlot {
                     };
                     let corners = [0, 1, 2].map(|k| Corner { p: tri.p[k], t: t[k], from: from(k) });
                     let value = |c: &Corner| s.at(c.t, c.from);
-                    split(corners, &value, bands.level(1) - bands.level(0), splits, &mut |corners| {
+                    split(corners, &value, interval, splits, &mut |corners| {
                         banded(corners.map(|c| c.p), corners.map(|c| value(&c)), tri.normal, bands, color, &mut out);
                     });
                     continue;
@@ -1211,7 +1219,7 @@ mod tests {
         let most = table["von_mises"]["value"].as_f64().unwrap();
         assert!((p.max.value / most - 1.0).abs() < 1e-9 && p.max.element == 7, "{:?}, not {most}", p.max);
         assert!((solved["max_beam_von_mises"]["value"].as_f64().unwrap() / most - 1.0).abs() < 1e-9, "{solved}");
-        let (_, _, scene) = drawn(&s, &p);
+        let (mesh, _, scene) = drawn(&s, &p);
         // By hand at a cut x: bending 9 x' z/I_y with the shear flow of 9 kN, in MPa.
         let inertia = (100.0 * 8.0e6 - 94.0 * 5_832_000.0) / 12.0;
         let by_hand = |x: f64, y: f64, z: f64| {
@@ -1245,6 +1253,19 @@ mod tests {
             }
         }
         assert!(web.len() >= 4 && flange.iter().max() > web.iter().min(), "flange {flange:?}, web {web:?}");
+        // Smooth colours are the same plot blended: the same extremes and legend, every corner in its value's colour.
+        let smooth = p.clone().with_smooth(true);
+        assert_eq!((smooth.max, smooth.min, smooth.bands.legend()), (p.max, p.min, p.bands));
+        let blue = |b: Option<u32>| Rgb(b.map_or(0, |k| 7 * k as u8), 200, 100);
+        for t in smooth.sections(&mesh, &smooth.bands, &blue).iter().filter(|t| t.colors.is_some()) {
+            for (q, c) in t.p.iter().zip(t.colors.unwrap()) {
+                let m = *q * 1000.0;
+                if m.z.abs() < 89.0 {
+                    let want = smooth.bands.color_at(by_hand(m.x, m.y, m.z), &blue);
+                    assert!(c.0.abs_diff(want.0) <= 7, "{m:?}: {c:?}, not {want:?}");
+                }
+            }
+        }
         // The axis has one value a cut: over the section it would show a stress the web hasn't. Without it, it stays.
         let axis = |scene: &Scene| scene.lines.iter().filter(|l| l.color.1 == 200).count();
         assert_eq!(axis(&scene), 0);
@@ -1271,7 +1292,7 @@ mod tests {
         let p = plot(&s).in_view(s.results_view.as_ref().unwrap(), s.units());
         assert!(p.bands.over && p.bands.is_over(p.bands.band(p.max.value).unwrap()), "{:?}", p.bands);
         // Kept with the other settings, and told apart from a change of quantity.
-        let r = s.execute("results.beam.show", &json!({"labels": false})).unwrap();
+        let r = s.execute("results.beam.show", &json!({"smooth": true, "labels": false})).unwrap();
         assert!(near(&r["beams"]["legend"]["max"], limit), "{r}");
         let r = s.execute("results.beam.show", &json!({"range": {"min": 2, "max": "auto"}})).unwrap();
         assert!(near(&r["beams"]["legend"]["min"], 2.0) && near(&r["beams"]["legend"]["max"], most), "{r}");
@@ -1319,28 +1340,30 @@ mod tests {
         let plot = || BeamPlot::new(&s, r, &BeamView::von_mises(), 9, s.units()).unwrap();
         let (mesh, _) = bent(&s);
         let color = |b: Option<u32>| b.map_or(Rgb(9, 9, 9), |k| Rgb(k as u8, 200, 100));
-        let (still, moving) = (plot(), plot());
-        let kept = |p: &BeamPlot| p.kept.0.lock().unwrap().clone();
-        let direct = still.sections(&mesh, &still.bands, &color);
-        assert!(kept(&still).is_none(), "a still picture keeps nothing");
-        let half = moving.scaled(0.5);
-        half.sections(&mesh, &half.bands, &color);
-        let first = kept(&moving).unwrap();
-        let frames = [0.0, -0.5, 0.25].map(|f| moving.scaled(f).sections(&mesh, &moving.bands, &color).len());
-        assert!(frames.iter().all(|n| *n >= mesh.beam_tris.len()), "{frames:?}");
-        let full = moving.scaled(1.0).sections(&mesh, &moving.bands, &color);
-        assert!(Arc::ptr_eq(&first, &kept(&moving).unwrap()), "split once");
-        assert_eq!(full.len(), direct.len());
-        for (a, b) in full.iter().zip(&direct) {
-            assert!(a.p.iter().zip(b.p).all(|(p, q)| p.dist(q) < 1e-9) && a.color == b.color, "{a:?} {b:?}");
+        for smooth in [false, true] {
+            let (still, moving) = (plot().with_smooth(smooth), plot().with_smooth(smooth));
+            let kept = |p: &BeamPlot| p.kept.0.lock().unwrap().clone();
+            let direct = still.sections(&mesh, &still.bands, &color);
+            assert!(kept(&still).is_none(), "a still picture keeps nothing");
+            let half = moving.scaled(0.5);
+            half.sections(&mesh, &half.bands, &color);
+            let first = kept(&moving).unwrap();
+            let frames = [0.0, -0.5, 0.25].map(|f| moving.scaled(f).sections(&mesh, &moving.bands, &color).len());
+            assert!(frames.iter().all(|n| *n >= mesh.beam_tris.len()), "{frames:?}");
+            let full = moving.scaled(1.0).sections(&mesh, &moving.bands, &color);
+            assert!(Arc::ptr_eq(&first, &kept(&moving).unwrap()), "split once");
+            assert_eq!(full.len(), direct.len());
+            for (a, b) in full.iter().zip(&direct) {
+                assert!(a.p.iter().zip(b.p).all(|(p, q)| p.dist(q) < 1e-9) && a.color == b.color && a.colors == b.colors, "{a:?} {b:?}");
+            }
+            // Another mesh is split again.
+            let mut other = mesh.clone();
+            let bent = other.bent.as_mut().unwrap();
+            bent.tris.truncate(mesh.beam_tris.len() / 2);
+            other.beam_tris.truncate(mesh.beam_tris.len() / 2);
+            half.sections(&other, &half.bands, &color);
+            assert!(!Arc::ptr_eq(&first, &kept(&moving).unwrap()));
         }
-        // Another mesh is split again.
-        let mut other = mesh.clone();
-        let bent = other.bent.as_mut().unwrap();
-        bent.tris.truncate(mesh.beam_tris.len() / 2);
-        other.beam_tris.truncate(mesh.beam_tris.len() / 2);
-        half.sections(&other, &half.bands, &color);
-        assert!(!Arc::ptr_eq(&first, &kept(&moving).unwrap()));
     }
 
     /// The sides of a section stand on the same points of its axis, which are worked out once.

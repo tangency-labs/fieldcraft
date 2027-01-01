@@ -303,6 +303,7 @@ fn surface_scene_tris<'a>(display: &'a DisplayMesh, mesh_faces: bool, p: &'a Pal
         color: surface_color(display, d.body, mesh_faces, p),
         normals: d.normals,
         plain: false,
+        colors: None,
     })
 }
 
@@ -357,6 +358,7 @@ pub fn context_tris<'a>(display: &'a DisplayMesh, p: &'a Palette) -> impl Iterat
         color: display.context_color(d.body, p.geometry),
         normals: d.normals,
         plain: true,
+        colors: None,
     })
 }
 

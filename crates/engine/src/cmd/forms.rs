@@ -4620,6 +4620,7 @@ pub const CONTOUR: &[Field] = &[
     SOLVED,
     choice("field", "Field", CONTOUR_FIELDS).help("The result shown as colours.").req().def("\"von_mises\""),
     int("bands", "Bands", 2, 24).help("Number of colour bands.").def("12"),
+    flag("smooth", "Smooth colours").help("Let the colours run into each other instead of drawing bands. The values stay the same.").def("false"),
     group(
         "range",
         "Legend range",
@@ -4867,6 +4868,7 @@ pub const RESULTS_BEAM_SHOW: &[Field] = &[
     flag("labels", "Peak values").help("Write each member's largest and smallest value.").def("true"),
     num("size", "Size", D::None).help("Height of the largest value as a share of the model's size, 0.01 to 1.").def("0.1"),
     int("bands", "Bands", 2, 24).help("Number of colour bands.").def("12"),
+    flag("smooth", "Smooth colours").help("Let the colours run into each other instead of drawing bands. The values stay the same.").def("false"),
     group(
         "range",
         "Legend range",

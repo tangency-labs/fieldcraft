@@ -436,7 +436,7 @@ pub fn sizes(
                     });
                     if hit {
                         s.fills.push(SceneFill {
-                            tri: SceneTri { p: tri.p, normal: tri.normal, color, normals: tri.normals, plain: false },
+                            tri: SceneTri { p: tri.p, normal: tri.normal, color, normals: tri.normals, colors: None, plain: false },
                             alpha: 0.3,
                         });
                         sum = sum + (tri.p[0] + tri.p[1] + tri.p[2]) * (1.0 / 3.0);

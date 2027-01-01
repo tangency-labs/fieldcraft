@@ -445,7 +445,8 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
             _ => (lo, hi),
         };
         let bands = Bands::clamped(lo, hi, shown(view.range_min), shown(view.range_max), view.bands);
-        let mut bands = if field.is_signed() { bands.centred() } else { bands };
+        let bands = if field.is_signed() { bands.centred() } else { bands };
+        let mut bands = if view.smooth { bands.smoothed() } else { bands };
         let (min, max) = if field == Field::SafetyFactor {
             let extrema = fieldcraft_engine::results::safety_factor_extrema(result.nodes(), &values).unwrap_or((min, max));
             fieldcraft_engine::results::safety_factor_plot_values(&mut values, &mut bands);
@@ -958,6 +959,21 @@ pub(crate) mod tests {
         let hidden = super::scene(&p, Style::ShadedEdges, crate::scene::Show { mesh: false, ..crate::scene::Show::DEFAULT }, &t, None);
         assert_eq!(hidden.tris, scene.tris);
         assert!(hidden.lines.iter().all(|l| l.color != rgb(t.mesh_edge)), "no element edges");
+    }
+
+    /// Smooth colours reach the viewport and the legend, which keeps its intervals; off, the bands are back.
+    #[test]
+    fn smooth_colours_reach_the_viewport() {
+        let mut s = solved_cantilever();
+        let base = DisplayMesh::from_model(&s.model);
+        for (smooth, intervals) in [(true, Some(4)), (false, None)] {
+            s.execute("results.contour", &json!({"field": "von_mises", "bands": 4, "smooth": smooth})).unwrap();
+            let p = plot_at(&s, &base, None).unwrap();
+            let bands = p.contour.as_ref().unwrap().bands;
+            assert_eq!((bands.intervals, bands.legend().count), (intervals, 4));
+            let scene = scene(&p, Style::Shaded, crate::scene::Show::DEFAULT, &Tokens::dark(), None);
+            assert_eq!(scene.tris.iter().any(|t| t.colors.is_some()), smooth);
+        }
     }
 
     /// A 20 × 10 × 10 mm block of the open design, hanging from its end in gravity, with no mesh.

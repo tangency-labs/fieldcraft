@@ -986,6 +986,10 @@ pub struct ResultsView {
     /// Contours of this field; `None` draws the deformed shape in element colours.
     pub contour: Option<Field>,
     pub bands: u32,
+    /// Draw the colours running into each other, not in bands; the values are the same, and `bands` divides the
+    /// legend.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub smooth: bool,
     /// The legend's range, clamped below the field's smallest or above its largest value (each
     /// `None` follows the field): a singular peak no longer squeezes the field into one band.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1079,6 +1083,7 @@ impl ResultsView {
             // None for a result without the field (a driven step has no nodal field at all).
             contour: Field::available(r).any(|f| f == contour).then_some(contour).filter(|_| beams.is_none()),
             bands: DEFAULT_BANDS,
+            smooth: false,
             range_min: largest.map(|m| -m),
             range_max: largest,
             mode: 1,
@@ -1097,7 +1102,8 @@ impl ResultsView {
     pub fn bands(&self, min: f64, max: f64) -> fieldcraft_render::contour::Bands {
         let bands = fieldcraft_render::contour::Bands::clamped(min, max, self.range_min, self.range_max, self.bands);
         // A signed field has zero mid-band.
-        if self.contour.is_some_and(Field::is_signed) { bands.centred() } else { bands }
+        let bands = if self.contour.is_some_and(Field::is_signed) { bands.centred() } else { bands };
+        if self.smooth { bands.smoothed() } else { bands }
     }
 }
 
@@ -2025,6 +2031,7 @@ mod tests {
             scale: None,
             contour: Some(Field::Vorticity),
             bands: 12,
+            smooth: false,
             range_min: Some(-2.0),
             range_max: Some(2.0),
             mode: 1,
