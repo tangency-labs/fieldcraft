@@ -6600,7 +6600,8 @@ pub(crate) mod tests {
         let err = s.execute("solve.nonlinear", &json!({"step": "SmallNL"})).unwrap_err().to_string();
         assert!(err.contains("beams") && err.contains("large rotations"), "{err}");
         assert_eq!(s.model, before);
-        // Hostile parameter on solve.nonlinear with beams.
-        assert!(s.execute("solve.nonlinear", &json!({"step": "SmallNL", "max_dofs": 0})).is_err());
+        // Hostile parameter on solve.nonlinear with beams must refuse specifically on `max_dofs`.
+        let cap_err = s.execute("solve.nonlinear", &json!({"step": "SmallNL", "max_dofs": 0})).unwrap_err().to_string();
+        assert!(cap_err.contains("max_dofs"), "{cap_err}");
     }
 }

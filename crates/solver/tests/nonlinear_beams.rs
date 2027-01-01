@@ -969,7 +969,10 @@ fn continued_arc_length_beams_and_pipes_carry_predecessor_distributed_loads() {
     m_mid.set_boundary_condition_active("Ref3", "Clamp", true).unwrap();
     m_mid.set_load_active("Ref3", "GravRef3", true).unwrap();
     let r_ref3 = solve_static(&m_mid, Some("Ref3"), &Limits::default()).unwrap();
+    assert_eq!(r3.beams.len(), elems as usize, "Step3 beam result count");
+    assert_eq!(r_ref3.beams.len(), elems as usize, "Ref3 beam result count");
     for (a, b) in r3.beams.iter().zip(&r_ref3.beams) {
+        assert_eq!(a.label, b.label);
         for end in 0..2 {
             for c in 0..6 {
                 assert!((a.forces.ends[end][c] - b.forces.ends[end][c]).abs() < 1e-8 * (density * props.area * 30.0 * l * l));
@@ -1077,7 +1080,10 @@ fn continued_arc_length_beams_and_pipes_carry_predecessor_distributed_loads() {
     mp.set_load_active("PipeRef", "PRef", true).unwrap();
     mp.set_load_active("PipeRef", "FRef", true).unwrap();
     let rp_ref = solve_static(&mp, Some("PipeRef"), &Limits::default()).unwrap();
+    assert_eq!(rp2.beams.len(), elems as usize, "Pipe2 beam result count");
+    assert_eq!(rp_ref.beams.len(), elems as usize, "PipeRef beam result count");
     for (a, b) in rp2.beams.iter().zip(&rp_ref.beams) {
+        assert_eq!(a.label, b.label);
         assert!((a.forces.ends[0][0] - b.forces.ends[0][0]).abs() < 1e-6 * f_eff);
         let pa = a.pipe.unwrap();
         let pb = b.pipe.unwrap();
