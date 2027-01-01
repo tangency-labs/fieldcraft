@@ -21,7 +21,8 @@
 //!   orthotropic materials; von Mises plasticity as `*MAT_PLASTIC_KINEMATIC` (bilinear: the
 //!   tangent modulus E·H/(E + H) of the uniaxial curve, β = 1 isotropic or 0 kinematic, the
 //!   erosion plastic strain as its failure strain) or `*MAT_PIECEWISE_LINEAR_PLASTICITY` (a
-//!   hardening table as a `*DEFINE_CURVE` of yield stress against plastic strain, the erosion
+//!   hardening table as a `*DEFINE_CURVE` of yield stress against plastic strain, ended by a short
+//!   flat piece so the last stress holds beyond the table as in the model, the erosion
 //!   plastic strain as its failure strain). Johnson–Cook plasticity and damage are reported: their
 //!   LS-DYNA material needs an equation of state and belongs to explicit analyses, which this
 //!   writer does not write yet;
@@ -596,6 +597,12 @@ fn materials(d: &mut Deck, model: &Model, plan: &Plan) -> Result<()> {
     Ok(())
 }
 
+/// The flat piece that ends a hardening curve, as a fraction of its last plastic strain. LS-DYNA
+/// extends a curve with the slope of its last two points, after resampling a material's curve at
+/// equal steps, 100 by default (`LCINT`). A tail of nearly two such steps leaves the last one flat
+/// either way, and hardly coarsens the table itself.
+const CURVE_TAIL: f64 = 0.02;
+
 /// The plastic materials: `*MAT_PLASTIC_KINEMATIC` or `*MAT_PIECEWISE_LINEAR_PLASTICITY` with its
 /// curve, in place of `*MAT_ELASTIC`.
 fn plastic_material(d: &mut Deck, name: &str, mid: u32, rho: f64, young: f64, poisson: f64, m: &Material, plan: &Plan) -> Result<()> {
@@ -639,6 +646,20 @@ fn plastic_material(d: &mut Deck, name: &str, mid: u32, rho: f64, young: f64, po
             d.header(&["a1", "o1"]);
             for p in points {
                 d.card([Field::from(p.strain), Field::from(p.stress)]);
+            }
+            // The model holds the last stress; LS-DYNA would go on with the last slope.
+            if let Some(last) = points.last() {
+                let end = if last.strain > 0.0 { last.strain * (1.0 + CURVE_TAIL) } else { 1.0 };
+                if !(end.is_finite() && end > last.strain) {
+                    return Err(Error::Unsupported {
+                        format: FORMAT,
+                        what: format!(
+                            "material `{name}`: a hardening table that ends at plastic strain {:e} (its curve needs a point beyond)",
+                            last.strain
+                        ),
+                    });
+                }
+                d.card([Field::from(end), Field::from(last.stress)]);
             }
         }
         _ => return Err(broken(format!("material `{name}`: a plasticity LS-DYNA cannot take"))),

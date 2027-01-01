@@ -937,8 +937,22 @@ fn plasticity_is_written_as_plastic_materials() {
     let cards: Vec<&str> = mat.lines().filter(|l| !l.starts_with('$')).take(2).collect();
     assert_eq!(cards[1].split_whitespace().collect::<Vec<_>>(), ["2"], "the curve after the one step's ramp: {cards:?}");
     let curve = w.text.split("*DEFINE_CURVE_TITLE\nSteel hardening\n").nth(1).unwrap();
+    let rows: Vec<Vec<&str>> = curve.lines().filter(|l| !l.starts_with('$')).take(4).map(|l| l.split_whitespace().collect()).collect();
+    assert_eq!(rows[..3], [vec!["2"], vec!["0.0", "200.0"], vec!["0.1", "300.0"]]);
+    // LS-DYNA goes on with the slope of a curve's last two points: a flat end keeps the last
+    // stress, as the model does, also after resampling the curve at 100 equal steps.
+    let end: f64 = rows[3][0].parse().unwrap();
+    assert!(rows[3][1] == "300.0" && end * 0.99 > 0.1 && end < 0.103, "{rows:?}");
+    // A table of one point is perfect plasticity: a flat curve of two.
+    let w = lsdyna::write(&with(Plastic::Table { points: vec![HardeningPoint { strain: 0.0, stress: 200.0 }] }, None)).unwrap();
+    let curve = w.text.split("*DEFINE_CURVE_TITLE\nSteel hardening\n").nth(1).unwrap();
     let rows: Vec<Vec<&str>> = curve.lines().filter(|l| !l.starts_with('$')).take(3).map(|l| l.split_whitespace().collect()).collect();
-    assert_eq!(rows, [vec!["2"], vec!["0.0", "200.0"], vec!["0.1", "300.0"]]);
+    assert_eq!(rows, [vec!["2"], vec!["0.0", "200.0"], vec!["1.0", "200.0"]]);
+    // No curve with a repeated or an infinite strain, whatever the table's end.
+    for strain in [f64::MAX, f64::from_bits(1)] {
+        let points = vec![HardeningPoint { strain: 0.0, stress: 200.0 }, HardeningPoint { strain, stress: 300.0 }];
+        assert!(lsdyna::write(&with(Plastic::Table { points }, None)).is_err(), "{strain:e}");
+    }
     let jc = Plastic::JohnsonCook {
         a: 90.0,
         b: 292.0,
