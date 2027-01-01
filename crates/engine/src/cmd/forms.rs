@@ -4323,6 +4323,36 @@ pub const SOLVE_FREQUENCY: &[Field] = &[
     int("max_iterations", "Max Lanczos vectors", 1, 3000).help("Cap on the Lanczos vectors.").hint("3000"),
     THREADS,
 ];
+pub const SOLVE_FRACTURE: &[Field] = &[
+    STEP,
+    rows(
+        "regions",
+        "Brittle regions",
+        &[
+            reference("set", "Elements", C::Set)
+                .help("The elements that can crack: solids or 2D elements of an isotropic material. Everything else stays whole.")
+                .req(),
+            above_zero("toughness", "Toughness", D::Of(Quantity::ForcePerLength))
+                .help("The energy a crack takes per area, Gc; 1 N/m is 1 J/m². From the fracture toughness K_Ic it is K_Ic²(1 − ν²)/E.")
+                .req(),
+        ],
+    )
+    .help("The parts of the structure that can crack.")
+    .req(),
+    above_zero("length", "Crack width", D::Length)
+        .help("The length a crack is smeared over. Elements where it may run are at most half as long; the strength in tension falls as it grows.")
+        .req(),
+    reference("crack", "Starting crack", C::Set).help("Faces, edges or nodes that are cracked from the start."),
+    reference("watch", "Watched set", C::Set).help("A set whose reaction and mean displacement to give at every increment, such as the pulled end."),
+    int("increments", "Load increments", 1, 1000).help("Equal increments from no load to the step's.").def("50"),
+    int("max_passes", "Max passes", 1, 100_000)
+        .help("Cap on the turns between displacements and damage in one increment; a crack that runs takes about one per element it crosses.")
+        .hint("2000"),
+    labels("nodes", "Nodes", LabelOf::Node).help("Nodes whose displacement and damage the reply gives."),
+    MAX_DOFS,
+    MAX_FACTOR,
+    THREADS,
+];
 pub const SOLVE_HARMONIC: &[Field] = &[
     STEP,
     choice("mass", "Mass matrix", &[("consistent", "Consistent"), ("lumped", "Lumped")])

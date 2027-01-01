@@ -50,6 +50,7 @@ mod fluid_forces;
 mod fluid_load;
 mod fluid_measure;
 mod fluid_region;
+mod fracture;
 mod library;
 mod mass;
 mod midsurface;
@@ -324,6 +325,7 @@ pub static ALL: &[CommandSpec] = &[
     solve::FREQUENCY,
     solve::HARMONIC,
     psd::PSD,
+    fracture::FRACTURE,
     solve::CAVITY,
     solve::DRIVEN,
     solve::MAGNETOSTATIC,
