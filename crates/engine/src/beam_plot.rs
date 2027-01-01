@@ -13,12 +13,14 @@
 //! exactly along their boundaries on the drawn curve, which follows a parabola in
 //! [`CURVE`] pieces and meets its peak.
 
+use std::sync::{Arc, Mutex};
+
 use fieldcraft_fem::beam::BeamForces;
 use fieldcraft_fem::beam_stress::{Fibre, Fibres};
 use fieldcraft_model::units::Quantity;
 use fieldcraft_model::{DisplaySystem, Model};
 use fieldcraft_render::contour::{Bands, banded, clip};
-use fieldcraft_render::{Aabb3, DisplayMesh, Rgb, Scene, SceneLabel, SceneLine, SceneTri, Vec3};
+use fieldcraft_render::{Aabb3, DisplayMesh, DisplayTri, Rgb, Scene, SceneLabel, SceneLine, SceneTri, Vec3};
 use fieldcraft_solver::{BeamResult, StaticResult};
 use serde::{Deserialize, Serialize};
 
@@ -38,6 +40,8 @@ const STRAIGHT: f64 = 1.0 / 16.0;
 const SPLITS: u32 = 5;
 /// Most pieces the coloured sections are split into altogether, about: past it each side is split less often.
 const PIECES: usize = 2_000_000;
+/// Sides of sections one thread colours at a time.
+const BLOCK: usize = 512;
 /// Most elements drawn: more is a picture of nothing, and slow.
 pub const MAX_BEAMS: usize = 20_000;
 /// Most labels drawn, those of the largest values.
@@ -218,8 +222,10 @@ struct Surface {
     length: f64,
     /// Von Mises' stress, not the normal one.
     equivalent: bool,
-    /// Shown units per Pa (over the yield strength, for a utilisation), times the animated load.
+    /// Shown units per Pa (over the yield strength, for a utilisation).
     unit: f64,
+    /// The animated share of the load: 1 for the solved one.
+    load: f64,
     /// At each sample: the smallest value, and where the largest and the smallest are from the
     /// axis.
     low: Vec<f64>,
@@ -229,6 +235,11 @@ struct Surface {
 impl Surface {
     /// The shown stress at the fraction `t` and the offset `from` the axis.
     fn at(&self, t: f64, from: Vec3) -> f64 {
+        self.load * self.solved(t, from)
+    }
+
+    /// [`Surface::at`] under the solved load.
+    fn solved(&self, t: f64, from: Vec3) -> f64 {
         let [_, y, z] = self.forces.axes[0].map(Vec3::from);
         let forces = self.forces.along(self.length, t);
         let at = if self.equivalent { Fibres::von_mises } else { Fibres::at };
@@ -263,6 +274,55 @@ pub struct BeamPlot {
     /// The least yield strength over a von Mises stress.
     pub safety_factor: Option<f64>,
     curves: Vec<Curve>,
+    kept: Kept,
+}
+
+/// The coloured sections' pieces under the solved load, shared by a plot's [`BeamPlot::scaled`] copies: an animation
+/// splits them once, then only moves and recolours them. They are no part of what the plot says.
+#[derive(Clone, Debug, Default)]
+struct Kept(Arc<Mutex<Option<Arc<Pieces>>>>);
+
+impl PartialEq for Kept {
+    fn eq(&self, _: &Kept) -> bool {
+        true
+    }
+}
+
+/// How the sides of bent beams are split for their colours, and the stresses there.
+#[derive(Debug)]
+struct Pieces {
+    /// What they were split for: each side's element and its corners' places ([`fieldcraft_render::BentBeams::tris`]), and the width
+    /// of a colour band.
+    elements: Vec<u32>,
+    sides: Vec<[(f64, Vec3); 3]>,
+    interval: f64,
+    /// The pieces of each side, in blocks of [`BLOCK`] sides.
+    blocks: Vec<Vec<Vec<Piece>>>,
+}
+
+impl Pieces {
+    fn are_of(&self, drawn: &DisplayMesh, sides: &[[(f64, Vec3); 3]], interval: f64) -> bool {
+        self.interval == interval && self.sides == sides && self.elements.iter().copied().eq(drawn.beam_tris.iter().map(|t| t.element))
+    }
+
+    fn of(&self, side: usize) -> Option<&[Piece]> {
+        self.blocks.get(side / BLOCK)?.get(side % BLOCK).map(Vec::as_slice)
+    }
+}
+
+/// A piece of a side: how far its corners are along the side's first and last edge, from the corner they share, and the stresses
+/// there under the solved load.
+#[derive(Clone, Copy, Debug)]
+struct Piece {
+    at: [[f32; 2]; 3],
+    solved: [f64; 3],
+}
+
+impl Piece {
+    /// Its corners on the side drawn at `p`.
+    fn on(&self, [a, b, c]: [Vec3; 3]) -> [Vec3; 3] {
+        self.at.map(|[u, v]| a + (b - a) * f64::from(u) + (c - a) * f64::from(v))
+    }
 }
 
 impl BeamPlot {
@@ -334,7 +394,7 @@ impl BeamPlot {
         } else if stress {
             notes.splice(0..0, std::iter::once(LEFT_OUT.to_string()).chain(shear_note(model, &beams, &sections)?));
         }
-        Ok(BeamPlot { view: view.clone(), unit, bands, min, max, peaks: said, notes, safety_factor, curves })
+        Ok(BeamPlot { view: view.clone(), unit, bands, min, max, peaks: said, notes, safety_factor, curves, kept: Kept::default() })
     }
 
     /// The von Mises stress of a result's beams beside a contour of the other elements'; `None` when no beam has one.
@@ -363,7 +423,7 @@ impl BeamPlot {
                 *v *= factor;
             }
             if let Some(s) = &mut c.stress {
-                s.unit *= factor;
+                s.load *= factor;
                 s.low.iter_mut().for_each(|v| *v *= factor);
             }
         }
@@ -455,7 +515,7 @@ impl BeamPlot {
         drawn: &DisplayMesh,
         style: crate::view::Style,
         extent: f64,
-        color: &impl Fn(Option<u32>) -> Rgb,
+        color: &(impl Fn(Option<u32>) -> Rgb + Sync),
         edge: Rgb,
     ) -> Aabb3 {
         if self.diagram() {
@@ -497,7 +557,7 @@ impl BeamPlot {
     /// The members' extruded sections and lines in their bands' colours, or grey. A shaded scene's
     /// triangles start with the drawn element faces, then the beams' sections; its lines end
     /// with the line elements.
-    fn color_members(&self, scene: &mut Scene, drawn: &DisplayMesh, color: &impl Fn(Option<u32>) -> Rgb) {
+    fn color_members(&self, scene: &mut Scene, drawn: &DisplayMesh, color: &(impl Fn(Option<u32>) -> Rgb + Sync)) {
         let faces = drawn.tris.iter().filter(|t| !t.wire).count();
         let end = faces + drawn.beam_tris.len();
         let sections = !self.diagram() && scene.tris.len() >= end && !drawn.beam_tris.is_empty();
@@ -516,7 +576,7 @@ impl BeamPlot {
     }
 
     /// The members' extruded sections as `drawn`, in the colours of `bands`, or grey.
-    pub(crate) fn sections(&self, drawn: &DisplayMesh, bands: &Bands, color: &impl Fn(Option<u32>) -> Rgb) -> Vec<SceneTri> {
+    pub(crate) fn sections(&self, drawn: &DisplayMesh, bands: &Bands, color: &(impl Fn(Option<u32>) -> Rgb + Sync)) -> Vec<SceneTri> {
         let at = self.colored();
         let fraction = |c: &Curve, n: u32| {
             let k = c.nodes.iter().position(|m| *m == n)?;
@@ -529,25 +589,66 @@ impl BeamPlot {
             Some(if c.nodes.first() == Some(first) { own } else { 1.0 - own })
         };
         let splits = splits(drawn.beam_tris.len());
-        let mut out = Vec::with_capacity(drawn.beam_tris.len());
-        {
-            for (i, tri) in drawn.beam_tris.iter().enumerate() {
-                let on = bent.and_then(|b| b.tris.get(i));
-                let corners = at.get(&tri.element).and_then(|c| {
-                    if let Some([a, b, d]) = on.map(|on| on.map(|(own, _)| along(c, own))) {
-                        return Some((*c, [a?, b?, d?]));
-                    }
-                    let [a, b, d] = tri.nodes.map(|n| fraction(c, n));
-                    Some((*c, [a?, b?, d?]))
-                });
-                let Some((c, t)) = corners else {
+        let interval = bands.level(1) - bands.min;
+        // The curve a side belongs to and its corners' fractions along it.
+        let place = |i: usize, tri: &DisplayTri| {
+            let c: &Curve = at.get(&tri.element)?;
+            let [a, b, d] = match bent.and_then(|b| b.tris.get(i)) {
+                Some(on) => on.map(|(own, _)| along(c, own)),
+                None => tri.nodes.map(|n| fraction(c, n)),
+            };
+            Some((c, [a?, b?, d?]))
+        };
+        let blocks = drawn.beam_tris.len().div_ceil(BLOCK);
+        let block = |b: usize| (b * BLOCK..).zip(drawn.beam_tris.iter().skip(b * BLOCK).take(BLOCK));
+        // Under another share of the load the pieces stay straight enough: an animation's are split once.
+        let split_once = |sides: &[[(f64, Vec3); 3]]| {
+            let pieces_of = |i: usize, tri: &DisplayTri| {
+                let mut pieces = Vec::new();
+                if let Some(((c, t), on)) = place(i, tri).zip(sides.get(i))
+                    && let Some(s) = &c.stress
+                {
+                    let [a, b, d] = on.map(|(_, from)| from);
+                    let corners = [(Vec3::ZERO, t[0], a), (Vec3::X, t[1], b), (Vec3::Y, t[2], d)].map(|(p, t, from)| Corner { p, t, from });
+                    let value = |c: &Corner| s.solved(c.t, c.from);
+                    split(corners, &value, interval, splits, &mut |corners| {
+                        pieces.push(Piece { at: corners.map(|c| [c.p.x as f32, c.p.y as f32]), solved: corners.map(|c| value(&c)) });
+                    });
+                }
+                pieces
+            };
+            Pieces {
+                elements: drawn.beam_tris.iter().map(|t| t.element).collect(),
+                sides: sides.to_vec(),
+                interval,
+                blocks: fieldcraft_parallel::map(blocks, |b| block(b).map(|(i, tri)| pieces_of(i, tri)).collect()),
+            }
+        };
+        let animated = self.curves.iter().any(|c| c.stress.as_ref().is_some_and(|s| s.load != 1.0));
+        let kept = bent.and_then(|bent| {
+            let mut kept = self.kept.0.lock().ok()?;
+            if !kept.as_ref().is_some_and(|k| k.are_of(drawn, &bent.tris, interval)) {
+                *kept = animated.then(|| Arc::new(split_once(&bent.tris)));
+            }
+            kept.clone()
+        });
+        let colored = fieldcraft_parallel::map(blocks, |b| {
+            let mut out = Vec::with_capacity(BLOCK);
+            for (i, tri) in block(b) {
+                let Some((c, t)) = place(i, tri) else {
                     out.push(SceneTri::flat(tri.p, tri.normal, color(None)));
                     continue;
                 };
                 // A stress varies along the member and round the section.
                 if let Some(s) = &c.stress {
+                    if let Some(pieces) = kept.as_ref().and_then(|k| k.of(i)) {
+                        for piece in pieces {
+                            banded(piece.on(tri.p), piece.solved.map(|v| s.load * v), tri.normal, bands, color, &mut out);
+                        }
+                        continue;
+                    }
                     // Where a corner is in the undeformed section.
-                    let from = |k: usize| match on {
+                    let from = |k: usize| match bent.and_then(|b| b.tris.get(i)) {
                         Some(on) => on[k].1,
                         None => Self::at(c, drawn, t[k], 0.0, 0.0).map_or(Vec3::ZERO, |[axis, _]| tri.p[k] - axis),
                     };
@@ -570,8 +671,9 @@ impl BeamPlot {
                     }
                 }
             }
-        }
-        out
+            out
+        });
+        colored.into_iter().flatten().collect()
     }
 
     /// The members' axes among the line elements `drawn`, in the colours of `bands`, or grey. `own` is how each line
@@ -584,7 +686,7 @@ impl BeamPlot {
         own: impl Fn(usize) -> Option<SceneLine>,
         sections: bool,
         bands: &Bands,
-        color: &impl Fn(Option<u32>) -> Rgb,
+        color: &(impl Fn(Option<u32>) -> Rgb + Sync),
         out: &mut Vec<SceneLine>,
     ) {
         let at = self.colored();
@@ -751,6 +853,7 @@ fn stress_curve(
         length: part.length(model)?,
         equivalent: quantity.is_equivalent(),
         unit,
+        load: 1.0,
         low: ends.iter().map(|(_, [_, least])| unit * least.stress).collect(),
         places: ends.iter().map(|(_, [most, least])| [place(most), place(least)]).collect(),
     };
@@ -1167,6 +1270,64 @@ mod tests {
         }
         let e = s.execute("results.contour", &json!({"field": "safety_factor", "range": {"max": 4}})).unwrap_err().to_string();
         assert!(e.contains("utilisation"), "{e}");
+    }
+
+    /// The straight frame bent by nothing, its sections in pieces along it, and how often a beam's axis was asked for.
+    fn bent(s: &Session) -> (DisplayMesh, usize) {
+        let (base, _) = crate::view::display(s);
+        let asked = std::cell::Cell::new(0);
+        let axis = |label: u32, t: f64| {
+            asked.set(asked.get() + 1);
+            let nodes = &s.model.element(label)?.nodes;
+            let [a, b] = [nodes[0], nodes[1]].map(|n| base.node_position(n));
+            Some(fieldcraft_render::AxisPoint { at: a? + (b? - a?) * t, shift: Vec3::ZERO, turn: Vec3::ZERO })
+        };
+        let mut drawn = base.clone();
+        drawn.bend(&base, 16, &axis);
+        (drawn, asked.get())
+    }
+
+    /// An animation splits the coloured sections once: its frames move and recolour the same pieces, and at the solved
+    /// load they are those of a still picture.
+    #[test]
+    fn an_animation_splits_the_sections_once() {
+        let s = frame();
+        let (r, _) = s.latest_result("Load").unwrap();
+        let Kind::Static(r) = r.kind() else { panic!("static") };
+        let plot = || BeamPlot::new(&s.model, r, &BeamView::von_mises(), 9, s.units()).unwrap();
+        let (mesh, _) = bent(&s);
+        let color = |b: Option<u32>| b.map_or(Rgb(9, 9, 9), |k| Rgb(k as u8, 200, 100));
+        let (still, moving) = (plot(), plot());
+        let kept = |p: &BeamPlot| p.kept.0.lock().unwrap().clone();
+        let direct = still.sections(&mesh, &still.bands, &color);
+        assert!(kept(&still).is_none(), "a still picture keeps nothing");
+        let half = moving.scaled(0.5);
+        half.sections(&mesh, &half.bands, &color);
+        let first = kept(&moving).unwrap();
+        let frames = [0.0, -0.5, 0.25].map(|f| moving.scaled(f).sections(&mesh, &moving.bands, &color).len());
+        assert!(frames.iter().all(|n| *n >= mesh.beam_tris.len()), "{frames:?}");
+        let full = moving.scaled(1.0).sections(&mesh, &moving.bands, &color);
+        assert!(Arc::ptr_eq(&first, &kept(&moving).unwrap()), "split once");
+        assert_eq!(full.len(), direct.len());
+        for (a, b) in full.iter().zip(&direct) {
+            assert!(a.p.iter().zip(b.p).all(|(p, q)| p.dist(q) < 1e-9) && a.color == b.color, "{a:?} {b:?}");
+        }
+        // Another mesh is split again.
+        let mut other = mesh.clone();
+        let bent = other.bent.as_mut().unwrap();
+        bent.tris.truncate(mesh.beam_tris.len() / 2);
+        other.beam_tris.truncate(mesh.beam_tris.len() / 2);
+        half.sections(&other, &half.bands, &color);
+        assert!(!Arc::ptr_eq(&first, &kept(&moving).unwrap()));
+    }
+
+    /// The sides of a section stand on the same points of its axis, which are worked out once.
+    #[test]
+    fn a_bent_beams_axis_is_worked_out_once_for_its_sides() {
+        let s = frame();
+        let (mesh, asked) = bent(&s);
+        let beams = mesh.bent.as_ref().unwrap().axes.len();
+        assert!(asked <= beams * (2 * 17 + 2), "{asked} points for {beams} beams");
     }
 
     /// A saved view keeps the diagrams as they were set, and one saved without them shows none.

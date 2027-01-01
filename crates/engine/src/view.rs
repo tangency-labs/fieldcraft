@@ -317,7 +317,7 @@ pub fn contour_line_elements(
     field: crate::results::Field,
     at: &dyn Fn(u32) -> f64,
     bands: &Bands,
-    color: &impl Fn(Option<u32>) -> Rgb,
+    color: &(impl Fn(Option<u32>) -> Rgb + Sync),
     stress: Option<&crate::beam_plot::BeamPlot>,
 ) {
     let value = |kind: ElementKind, node: u32| if kind.is_beam() && !field.on_beams() { f64::NAN } else { at(node) };

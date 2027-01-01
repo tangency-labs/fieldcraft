@@ -901,6 +901,8 @@ impl DisplayMesh {
         // [`extrude_beam_profile`] gives each side of a section two triangles, (a₀, a₁, b₁) and
         // (a₀, b₁, b₀), and three edges: across each end, then along.
         let (mut tris, mut edges) = (Vec::new(), Vec::new());
+        // The axis of the beam whose sides are being drawn: they all stand on the same points of it.
+        let mut stations: Option<(u32, [f64; 2], Vec<(f64, AxisPoint)>)> = None;
         let sides = base.beam_tris.chunks(2).zip(base.beam_edges.chunks(3)).zip(self.beam_tris.chunks(2).zip(self.beam_edges.chunks(3)));
         for ((flat, rim), (drawn, drawn_rim)) in sides {
             let [one, two] = flat else { continue };
@@ -916,17 +918,21 @@ impl DisplayMesh {
                 };
                 chord.and_then(tangent).unwrap_or(offset)
             };
+            let span = spans.get(&(element, nodes)).copied();
+            if let Some(span) = span.filter(|s| stations.as_ref().is_none_or(|(of, on, _)| (*of, on) != (element, s))) {
+                stations = cuts(span).map(|t| Some((t, axis(element, t)?))).collect::<Option<Vec<_>>>().map(|points| (element, span, points));
+            }
             let place = |span: [f64; 2]| {
+                let (_, _, points) = stations.as_ref().filter(|(of, on, _)| (*of, *on) == (element, span))?;
                 let ([a0, a1], b0) = ([offset(one.p[0], nodes[0])?, offset(one.p[1], nodes[0])?], offset(two.p[2], nodes[1])?);
                 // The same section at both ends of the drawn segment.
-                let ring = |t: f64| {
-                    let (p, on) = (axis(element, t)?, [across(t, a0), across(t, a1)]);
-                    Some((t, on.map(|o| p.carries(o)), on))
+                let ring = |(t, p): &(f64, AxisPoint)| {
+                    let on = [across(*t, a0), across(*t, a1)];
+                    (*t, on.map(|o| p.carries(o)), on)
                 };
-                let rings: Option<Vec<_>> = cuts(span).map(ring).collect();
-                rings.filter(|r| r.iter().all(|(_, p, _)| p.iter().all(|p| p.is_finite())) && b0.is_finite())
+                let rings: Vec<_> = points.iter().map(ring).collect();
+                Some(rings).filter(|r| r.iter().all(|(_, p, _)| p.iter().all(|p| p.is_finite())) && b0.is_finite())
             };
-            let span = spans.get(&(element, nodes)).copied();
             let Some((span, rings)) = span.and_then(|s| Some((s, place(s)?))) else {
                 for (t, b) in drawn.iter().zip(flat) {
                     let span = span.unwrap_or([0.0, 1.0]);
