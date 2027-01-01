@@ -2251,6 +2251,42 @@ fn fluid_summary(app: &ModelApp) -> Option<String> {
     })
 }
 
+/// The notification over the view (the kit's Toast, whatever the workspace's layout): `text`, and while a job is `loading`
+/// its Cancel, with the kit's progress meter where the fraction is known. Returns whether Cancel was clicked.
+fn loading_card(ctx: &egui::Context, text: &str, loading: bool, fraction: Option<f64>) -> bool {
+    let k = solidcraft_theme::Tokens::get();
+    let host = kit::Container::new(ctx, kit::Surface::Toast);
+    let mut cancel = false;
+    host.area(egui::Id::unique("fc_loading")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| {
+        let frame = host.frame(ctx, k.panel, kit::frame::Side::Left).inner_margin(egui::Margin::symmetric(k.space_16 as i8, k.space_12 as i8));
+        let room = ctx.content_rect().width() - frame.total_margin().sum().x - 2.0 * kit::SHELL_GAP;
+        host.show_frame(ui, frame, ctx.content_rect(), |ui| match fraction.filter(|_| loading) {
+            Some(f) => {
+                // An area offers the width it had before, which would cut a line that grew: the row asks for its own, in
+                // steps, for the card not to change with every second counted.
+                let font = egui::FontId::proportional(k.font_label);
+                let wide = |t: &str| crate::elide::width(ui, t, &font).ceil();
+                let (meter, step) = (6.0 * k.space_24, 2.0 * k.space_24);
+                let row = wide(text) + meter + wide("Cancel") + 2.0 * ui.spacing().button_padding.x + 3.0 * ui.spacing().item_spacing.x;
+                ui.set_width(((row / step).ceil() * step).min(room).max(0.0));
+                cancel = kit::progress_action(ui, "fc_loading", text, "", f as f32, "Cancel").clicked();
+            }
+            None => {
+                ui.horizontal(|ui| {
+                    if loading {
+                        ui.add(egui::Spinner::new().size(k.space_14).color(k.text));
+                    }
+                    kit::text(ui, text, kit::Text::Inline);
+                    if loading {
+                        cancel = kit::button(ui, "Cancel", kit::Button::Normal).clicked();
+                    }
+                });
+            }
+        });
+    });
+    cancel
+}
+
 /// The prompts (unsaved changes, recover), the loading overlay and the drop hint.
 pub fn show(app: &mut ModelApp, ctx: &egui::Context) {
     let t = crate::theme::Tokens::get(app.ui.dark);
@@ -2290,33 +2326,7 @@ pub fn show(app: &mut ModelApp, ctx: &egui::Context) {
             Some(l) => l.line(),
             None => "Drop to open: .fc models, .sc/.solidcraft designs, STEP/IGES geometry, .3mf tagged meshes, .msh orphan meshes".into(),
         };
-        let mut cancel = false;
-        // A notification surface (the kit's Toast), independent of the workspace layout, with the
-        // kit's progress meter while the fraction is known.
-        let k = solidcraft_theme::Tokens::get();
-        let host = kit::Container::new(ctx, kit::Surface::Toast);
-        let loading = app.loading.is_some();
-        host.area(egui::Id::unique("fc_loading")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(
-            ctx,
-            |ui| {
-                let frame =
-                    host.frame(ctx, k.panel, kit::frame::Side::Left).inner_margin(egui::Margin::symmetric(k.space_16 as i8, k.space_12 as i8));
-                host.show_frame(ui, frame, ctx.content_rect(), |ui| match fraction.filter(|_| loading) {
-                    Some(f) => cancel = kit::progress_action(ui, "fc_loading", &text, "", f as f32, "Cancel").clicked(),
-                    None => {
-                        ui.horizontal(|ui| {
-                            if loading {
-                                ui.add(egui::Spinner::new().size(k.space_14).color(k.text));
-                            }
-                            kit::text(ui, &text, kit::Text::Inline);
-                            if loading {
-                                cancel = kit::button(ui, "Cancel", kit::Button::Normal).clicked();
-                            }
-                        });
-                    }
-                });
-            },
-        );
+        let cancel = loading_card(ctx, &text, app.loading.is_some(), fraction);
         if let Some(l) = app.loading.as_mut() {
             l.shown = true;
         }
@@ -3914,6 +3924,38 @@ pub(crate) mod tests {
         std::fs::write(&file, br#"["/x/a.fieldcraft", "/x/b.exe", "/x/c.fc", ""]"#).unwrap();
         assert_eq!(Recent::load(Some(file)).paths, vec!["/x/a.fieldcraft".to_string(), "/x/c.fc".to_string()]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The progress card grows with its line: what it says is whole from the first line to the longest, and the card stays
+    /// inside a window too narrow for it.
+    #[test]
+    fn the_progress_card_shows_its_whole_line() {
+        let lines = [
+            ("Solving… · 0.1 s", None),
+            ("Solving… · 0.4 s", Some(0.0)),
+            ("Solving… · Step 1/2 Load · Load factor 0.3 of 1 · 12 s", Some(0.3)),
+            ("Solving… · Step 2/2 A step with a long name · Increment 41 · Load factor 0.71 of 1 · 3 min 05 s", Some(0.9)),
+        ];
+        for (width, whole) in [(1400.0, true), (360.0, false)] {
+            let ctx = egui::Context::default();
+            crate::theme::apply(&ctx, true);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 700.0));
+            for (line, fraction) in lines {
+                let mut output = None;
+                for _ in 0..3 {
+                    let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+                    let mut frame = ctx.run_ui(input, |ui| {
+                        loading_card(ui.ctx(), line, true, fraction);
+                    });
+                    frame.textures_delta.clear();
+                    output = Some(frame);
+                }
+                let cut = output.unwrap().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.elided));
+                assert!(!(whole && cut), "{width}: `{line}` is cut");
+                let card = ctx.memory(|m| m.area_rect(egui::Id::unique("fc_loading"))).unwrap();
+                assert!(fraction.is_none() || screen.expand(1.0).contains_rect(card), "{width}: {card:?}");
+            }
+        }
     }
 
     /// A sample opens in the background with nothing to save (building and meshing one takes

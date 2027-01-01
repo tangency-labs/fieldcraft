@@ -696,6 +696,8 @@ pub struct ModelApp {
     glyphs: Glyphs,
     /// The results plot and what it was built for.
     plot: (Option<PlotKey>, Option<Arc<results::Plot>>),
+    /// Counts the plots built: what is drawn of one is told apart by it, as a new plot can take a freed one's address.
+    plots: u64,
     /// The node probed last (a click on a results plot).
     pub probe: Option<Probe>,
     /// The display units the probe, the reaction sums and the XY series were read in.
@@ -954,6 +956,7 @@ impl ModelApp {
             display: (None, DisplayMesh::default()),
             glyphs: Glyphs::default(),
             plot: (None, None),
+            plots: 0,
             probe: None,
             shown_units: String::new(),
             reactions: None,
@@ -2029,7 +2032,7 @@ impl ModelApp {
     /// the results plot shown.
     pub fn scene_key(&self) -> u64 {
         let mut h = std::hash::DefaultHasher::new();
-        let plot = self.plot.1.as_ref().map(|p| Arc::as_ptr(p) as usize);
+        let plot = self.plot.1.as_ref().map(|_| self.plots);
         let marks = fieldcraft_engine::view::geometry_marks(&self.session).map(|m| m as *const _ as usize);
         (self.revision, self.ui.style, self.ui.show(), self.ui.dark, theme::revision(), plot, self.selected_datum(), marks, monitor::revision(self))
             .hash(&mut h);
@@ -2111,6 +2114,7 @@ impl ModelApp {
             let frame = key.as_ref().and_then(|k| k.frame);
             let p = key.as_ref().and_then(|_| results::plot(&self.session, &self.display.1, &bodies, frame, &self.prepared.1));
             self.plot = (key, p.map(Arc::new));
+            self.plots = self.plots.wrapping_add(1);
         }
         self.plot.1.clone()
     }
@@ -2824,7 +2828,7 @@ impl ModelApp {
         let mut h = std::hash::DefaultHasher::new();
         let external = self.external_drawn().is_some();
         external.hash(&mut h);
-        let plot = self.plot.1.as_ref().map(|p| Arc::as_ptr(p) as usize);
+        let plot = self.plot.1.as_ref().map(|_| self.plots);
         let show = self.ui.show();
         (self.revision, show, self.ui.result_symbols, self.ui.dark, theme::revision(), plot, unit.map(|u| u.0), self.highlighted()).hash(&mut h);
         let key = h.finish();
@@ -7229,6 +7233,20 @@ mod tests {
         let root = pixel(results::tests::mm([2.5, 0.0, 12.5]));
         assert!(tip[2] > tip[0] + 60, "the free end is blue: {tip:?}");
         assert!(root[0] > root[2] + 60, "the clamped end is red: {root:?}");
+    }
+
+    /// A plot that is changed several times before the next picture is drawn again, whatever memory it lands in: the
+    /// scene of an earlier plot is never taken for it.
+    #[test]
+    fn every_new_plot_is_drawn() {
+        let mut app = solved_app();
+        app.run("results.contour", json!({"step": "Load", "field": "von_mises", "bands": 6})).unwrap();
+        let (drawn, _) = app.scene();
+        for k in 0..40 {
+            app.run("results.contour", json!({"step": "Load", "field": "displacement", "bands": 5 + k % 2})).unwrap();
+            app.plot().unwrap();
+            assert_ne!(app.scene_key(), drawn, "change {k}");
+        }
     }
 
     #[test]

@@ -68,6 +68,8 @@ impl ModelApp {
             display: _,
             glyphs: _,
             plot: _,
+            // Counts the plots built: never reused, or the last document's picture would stand for the new one's.
+            plots: _,
             probe,
             // The units the probe was read in, followed by [`ModelApp::follow_units`].
             shown_units: _,
