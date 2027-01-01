@@ -73,6 +73,7 @@ pub mod results;
 pub mod results_panel;
 pub mod samples;
 pub mod scene;
+pub mod section_key;
 pub mod selection;
 mod set_form;
 pub mod settings;
@@ -876,6 +877,8 @@ pub struct ModelApp {
     timeline: Option<((u64, usize, (usize, usize)), std::sync::Arc<Vec<timeline::Item>>)>,
     /// The browser's mesh rows, grouped by body and cached by model revision.
     mesh_rows: (Option<u64>, Arc<[browser::MeshRow]>),
+    /// The colour-by-section colours ([`section_key::colors`]), by the key they were made for.
+    pub(crate) section_colors: std::sync::Mutex<(Option<u64>, Option<Arc<fieldcraft_engine::section_colors::SectionColors>>)>,
     /// The selected definition's property rows and what they were read for.
     /// The selected definition's rows, by (revision, display units, kind, name).
     properties: Option<((u64, String, browser::Def, String), std::sync::Arc<Vec<(String, String)>>)>,
@@ -1040,6 +1043,7 @@ impl ModelApp {
             panel_rects: Vec::new(),
             timeline: None,
             mesh_rows: Default::default(),
+            section_colors: Default::default(),
             search: None,
             properties: None,
             mesh_made: None,
@@ -2040,6 +2044,7 @@ impl ModelApp {
                 .hash(&mut h);
         }
         format!("{:?}", self.datum_preview()).hash(&mut h);
+        (self.session.color_by, self.session.revision()).hash(&mut h);
         h.finish()
     }
 
@@ -2140,17 +2145,31 @@ impl ModelApp {
                 (None, Some(p)) => results::scene(p, style, show, &t, Some(&self.session)),
                 (None, None) => {
                     let mut s = scene::build(&self.display.1, style, show, &t);
+                    // Colour by section, then the elements Mark Bad Elements marked in the error
+                    // colour over it, both on the model's own faces before a cut changes them.
+                    let sections = section_key::colors(self, &t);
+                    if let Some(c) = &sections {
+                        fieldcraft_engine::section_colors::paint(&mut s, &self.display.1, c);
+                    }
+                    if show.mesh && style != scene::Style::Wireframe {
+                        let marked = fieldcraft_engine::view::marked(&self.session);
+                        fieldcraft_engine::view::mark(&mut s, &self.display.1, &marked, theme::rgb(t.error));
+                    }
                     if let Some(plane) = &self.session.section {
-                        fieldcraft_engine::view::cut_scene(&mut s, &self.session, &self.display.1, show, plane, None, &t.palette());
+                        fieldcraft_engine::view::cut_scene_with(
+                            &mut s,
+                            &self.session,
+                            &self.display.1,
+                            show,
+                            plane,
+                            None,
+                            &t.palette(),
+                            sections.as_deref(),
+                        );
                     }
                     s
                 }
             };
-            // The elements Mark Bad Elements marked, in the error colour over the element faces.
-            if self.plot.1.is_none() && show.mesh && style != scene::Style::Wireframe {
-                let marked = fieldcraft_engine::view::marked(&self.session);
-                fieldcraft_engine::view::mark(&mut s, &self.display.1, &marked, theme::rgb(t.error));
-            }
             // Faces merged for meshing, each one face in the warm colour where geometry faces are
             // drawn; then what Check Geometry found, in the error colour: its faces, short edges
             // and a dot at each finding over everything.
@@ -6103,6 +6122,35 @@ mod tests {
         assert!(marked > 0 && marked < app.scene().1.tris.len(), "{marked}");
         app.run("mesh.quality.mark", json!({})).unwrap();
         assert_eq!(red(&mut app), 0);
+    }
+
+    /// Coloured by section, the marked elements still draw in the error colour over their
+    /// section's, and the key and the colours go when the mesh is drawn as wireframe or hidden.
+    #[test]
+    fn section_colours_keep_marks_and_follow_what_is_drawn() {
+        let mut app = ModelApp::new(Session::default());
+        app.run_script(&fieldcraft_engine::sample::script()).unwrap();
+        let t = theme::Tokens::get(app.ui.dark);
+        let error = theme::rgb(t.error);
+        let all: Vec<u32> = app.session.model.elements().keys().copied().collect();
+        app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 2.1e11, "poisson": 0.3}})).unwrap();
+        app.run("model.set.create", json!({"name": "All", "elements": all})).unwrap();
+        app.run("model.section.create", json!({"name": "Solid", "set": "All", "material": "Steel", "kind": {"type": "solid"}})).unwrap();
+        app.run("view.color", json!({"by": "section"})).unwrap();
+        let c = section_key::colors(&app, &t).expect("painted by section");
+        assert_eq!(c.missing, 0, "every element has a section");
+        let red = |app: &mut ModelApp| app.scene().1.tris.iter().filter(|t| t.color == error).count();
+        assert_eq!(red(&mut app), 0);
+        let some = app.session.model.elements().keys().take(3).copied().collect::<Vec<_>>();
+        app.run("mesh.quality.mark", json!({"elements": some, "limits": {"scaled_jacobian": 1.5}})).unwrap();
+        assert!(red(&mut app) > 0, "marks over the section colours");
+        // The same colours, made once, while nothing changes.
+        assert!(Arc::ptr_eq(&section_key::colors(&app, &t).unwrap(), &section_key::colors(&app, &t).unwrap()));
+        app.ui.style = scene::Style::Wireframe;
+        assert!(section_key::colors(&app, &t).is_none(), "no key over a wireframe");
+        app.ui.style = scene::Style::ShadedEdges;
+        app.ui.show_mesh = false;
+        assert!(section_key::colors(&app, &t).is_none(), "no key with the mesh hidden");
     }
 
     /// Check Geometry's findings draw in the error colour (faces, and a dot at each over

@@ -163,6 +163,7 @@ impl ModelApp {
             timeline,
             // Keyed by the model revision they were read at.
             mesh_rows,
+            section_colors,
             properties: _,
             mesh_made: _,
             search,
@@ -231,6 +232,7 @@ impl ModelApp {
         *timeline_menu = None;
         *timeline = None;
         *mesh_rows = Default::default();
+        *section_colors = Default::default();
         *selected = None;
         *selected_seed = None;
         *selected_mesh = false;
