@@ -48,7 +48,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use fieldcraft_model::{BoundaryCondition, ContactSurfaces, ElementFace, Load, Model, Procedure, ResolvedSet, Target};
+use fieldcraft_model::{BoundaryCondition, ContactSurfaces, ElementFace, GeometryRef, Load, Model, Procedure, ResolvedSet, Target};
 
 use crate::display::{centre, polygon_normal};
 use crate::{Aabb3, DisplayMesh, Rgb, Scene, SceneFill, SceneLabel, SceneLine, ScenePoint, SceneTri, Vec3};
@@ -71,6 +71,9 @@ pub const MUTED: f64 = 0.55;
 /// Most nodes or faces of one set looked at when choosing where symbols go (a larger set is
 /// strided down to this first).
 const MAX_SCAN: usize = 200_000;
+/// Most divisions of a geometry face triangle's sides when spreading symbols over it before
+/// meshing.
+const MAX_FACE_SPLIT: f64 = 64.0;
 /// Segments of a curved arrow.
 const ARC_SEGMENTS: usize = 18;
 /// Steps a symbol unit is rounded to per doubling ([`quantise_unit`]).
@@ -224,7 +227,16 @@ pub fn quantise_unit(unit: f64) -> Option<(i32, f64)> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Anchor {
     Node(u32),
-    Point { label: u32, xyz: Vec3 },
+    Point {
+        label: u32,
+        xyz: Vec3,
+    },
+    /// A place on a geometry entity of a set not on the mesh yet: fixed, it never moves;
+    /// `rotates` as [`Located::rotates`].
+    Geometry {
+        xyz: Vec3,
+        rotates: bool,
+    },
 }
 
 impl Anchor {
@@ -232,6 +244,7 @@ impl Anchor {
         match self {
             Self::Node(n) => pos(n),
             Self::Point { label, xyz } => Some(pos(label).unwrap_or(xyz)),
+            Self::Geometry { xyz, .. } => Some(xyz),
         }
         .filter(|p| p.is_finite())
     }
@@ -245,6 +258,9 @@ struct Face {
     corners: [u32; 4],
     count: usize,
     outward: Vec3,
+    /// A place on a geometry face of a set not on the mesh yet (no corners): drawn there, along
+    /// `outward`.
+    at: Option<Vec3>,
 }
 
 /// A place a node symbol may go: its anchor, where it is on the undeformed model (for
@@ -430,6 +446,53 @@ struct Builder<'m> {
     marks: Vec<(usize, Mark)>,
     /// Free arrows placed so far (each beside the last).
     free: usize,
+    /// Where a geometry face is drawn: its surface and face tag in [`DisplayMesh::surface_tris`].
+    locate: Option<&'m Locate<'m>>,
+    /// The geometry entities the mesh's elements, element faces and edges, and nodes carry,
+    /// gathered once when symbols are first placed on geometry.
+    meshed: Option<(Vec<GeometryRef>, BTreeSet<String>)>,
+}
+
+/// Where a geometry entity of a set ([`GeometryRef`]) is, for symbols drawn before meshing.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Place {
+    /// A face of a drawn surface: the surface's index and the face's tag
+    /// ([`crate::display::SurfaceTri`]).
+    Face { surface: u32, face: u32 },
+    /// A whole drawn surface (a body).
+    Body(u32),
+    /// An edge: a polyline along it.
+    Edge(Vec<Vec3>),
+    /// A vertex.
+    Point(Vec3),
+}
+
+/// Where a geometry reference of a set is drawn: every piece it selects (a face split into
+/// `#k` pieces is all of them), and whether the nodes it will mesh into can rotate (a body with a
+/// shell or beam section), so a support's rotational constraints show on it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Located {
+    pub places: Vec<Place>,
+    pub rotates: bool,
+}
+
+/// Finds the geometry entities of a set ([`Located`]).
+pub type Locate<'a> = dyn Fn(&GeometryRef) -> Located + 'a;
+
+/// How many parts each side of a picked triangle is split into for its places: about a symbol
+/// unit apart (`step`), at most [`MAX_FACE_SPLIT`], and few enough that `triangles` of them stay
+/// within [`MAX_SCAN`] places (about n² each), so every picked face gets some.
+fn face_split(longest: f64, step: f64, triangles: usize) -> usize {
+    let want = if step > 0.0 && longest.is_finite() { (longest / step).ceil().clamp(1.0, MAX_FACE_SPLIT) } else { 1.0 };
+    let share = (MAX_SCAN as f64 / triangles.max(1) as f64).sqrt().floor().max(1.0);
+    want.min(share) as usize
+}
+
+/// A place on a set's geometry ([`Builder::geometry_places`]).
+struct GeometryPlace {
+    p: Vec3,
+    normal: Option<Vec3>,
+    rotates: bool,
 }
 
 impl Builder<'_> {
@@ -494,13 +557,124 @@ impl Builder<'_> {
                         }
                     }
                 }
-                let spots = at
+                let mut spots: Vec<Spot> = at
                     .into_iter()
                     .map(|(n, p)| Spot { at: Anchor::Node(n), p, normal: normals.get(&n).and_then(|v| v.normalized()), dofs: 0 })
                     .collect();
+                // The members not on the mesh yet (all of them before meshing, a body not meshed
+                // yet in a set across bodies) are drawn on their geometry.
+                let places = self.geometry_places(s);
+                let total = total + places.len();
+                spots.extend(places.into_iter().map(|g| Spot {
+                    at: Anchor::Geometry { xyz: g.p, rotates: g.rotates },
+                    p: g.p,
+                    normal: g.normal,
+                    dofs: 0,
+                }));
                 (spots, total)
             }
         }
+    }
+
+    /// The places on the geometry of set `name` that is not on the mesh yet (each of its faces,
+    /// edges and vertices whose own nodes are not meshed: all of them before meshing), with the
+    /// outward normal where it is on a face: points spread over the faces' display triangles and
+    /// along the edges, thinned when drawn like nodes are.
+    fn geometry_places(&mut self, name: &str) -> Vec<GeometryPlace> {
+        let (Some(locate), Some(set)) = (self.locate, self.model.set(name)) else { return Vec::new() };
+        let model = self.model;
+        // A reference is on the mesh when an entity the mesh carries is one it selects (a body:
+        // any of its entities); one pass over the classification serves every set.
+        let (meshed, meshed_bodies) = self.meshed.get_or_insert_with(|| {
+            let c = model.classification();
+            let mut tags: BTreeSet<u32> = c.nodes().values().copied().collect();
+            // A body is meshed when elements carry its region (nodes tagged with it may outlive its
+            // last element).
+            let mut regions: BTreeSet<u32> = BTreeSet::new();
+            for t in c.elements().values() {
+                regions.extend(t.region);
+                tags.extend(t.faces.values().copied());
+                tags.extend(t.edges.values().copied());
+            }
+            let bodies = regions.iter().filter_map(|t| c.entity(*t)).map(|e| e.body.clone()).collect();
+            tags.extend(regions);
+            (tags.into_iter().filter_map(|t| c.entity(t).cloned()).collect(), bodies)
+        });
+        let off_mesh = |g: &&GeometryRef| {
+            if g.entity == fieldcraft_model::geometry::Entity::Body { !meshed_bodies.contains(&g.body) } else { !meshed.iter().any(|e| g.selects(e)) }
+        };
+        let located: Vec<Located> = set.geometry.iter().filter(off_mesh).map(locate).filter(|l| !l.places.is_empty()).collect();
+        if located.is_empty() {
+            return Vec::new();
+        }
+        // Each face's or body's rotation, the first reference that names it.
+        let mut wanted: BTreeMap<(u32, u32), bool> = BTreeMap::new();
+        let mut bodies: BTreeMap<u32, bool> = BTreeMap::new();
+        for l in &located {
+            for p in &l.places {
+                match p {
+                    Place::Face { surface, face } => {
+                        wanted.entry((*surface, *face)).or_insert(l.rotates);
+                    }
+                    Place::Body(b) => {
+                        bodies.entry(*b).or_insert(l.rotates);
+                    }
+                    Place::Edge(_) | Place::Point(_) => {}
+                }
+            }
+        }
+        // Points spread over each triangle about a symbol unit apart at the model's own size (a
+        // face's display triangles can be few and long: a flat rectangle is two), which drawing
+        // then thins to the screen's density.
+        let step = 0.5 * model_unit(&self.display.visible_bounds(true, true, false));
+        let mut out: Vec<GeometryPlace> = Vec::new();
+        for l in &located {
+            for p in &l.places {
+                match p {
+                    Place::Point(q) => out.push(GeometryPlace { p: *q, normal: None, rotates: l.rotates }),
+                    Place::Edge(line) => {
+                        for w in line.windows(2) {
+                            let (Some(&a), Some(&b)) = (w.first(), w.get(1)) else { continue };
+                            let n = if step > 0.0 { ((b - a).len() / step).ceil().clamp(1.0, MAX_FACE_SPLIT) as usize } else { 1 };
+                            out.extend((0..n).map(|k| GeometryPlace {
+                                p: a + (b - a) * ((k as f64 + 0.5) / n as f64),
+                                normal: None,
+                                rotates: l.rotates,
+                            }));
+                        }
+                    }
+                    Place::Face { .. } | Place::Body(_) => {}
+                }
+            }
+        }
+        // The set's own triangles first, then a sample of them: a small face among a huge display
+        // keeps its places.
+        let picked: Vec<(&crate::display::SurfaceTri, bool)> =
+            self.display.surface_tris.iter().filter_map(|t| wanted.get(&(t.body, t.face)).or_else(|| bodies.get(&t.body)).map(|&r| (t, r))).collect();
+        // A set with a chosen shell side (Top, Bottom, towards a point): which way its faces point
+        // is known only on the mesh, so before meshing they carry no normal, and a pressure waits
+        // for the mesh rather than point the wrong way.
+        let sided = set.side.is_some();
+        for &(t, rotates) in scan(&picked) {
+            if !t.normal.is_finite() || out.len() >= MAX_SCAN {
+                continue;
+            }
+            let [a, b, c] = t.p;
+            let longest = (b - a).len().max((c - b).len()).max((a - c).len());
+            let n = face_split(longest, step, picked.len());
+            let at = |i: f64, j: f64| a + (b - a) * (i / n as f64) + (c - a) * (j / n as f64);
+            for i in 0..n {
+                for j in 0..n - i {
+                    out.push(GeometryPlace { p: at(i as f64 + 1.0 / 3.0, j as f64 + 1.0 / 3.0), normal: (!sided).then_some(t.normal), rotates });
+                    if i + j + 1 < n {
+                        out.push(GeometryPlace { p: at(i as f64 + 2.0 / 3.0, j as f64 + 2.0 / 3.0), normal: (!sided).then_some(t.normal), rotates });
+                    }
+                }
+            }
+        }
+        out.retain(|g| g.p.is_finite());
+        out.truncate(MAX_SCAN);
+        out
     }
 
     /// A thermal condition's symbol (`shape`, at nodes) at its target's nodes.
@@ -513,6 +687,22 @@ impl Builder<'_> {
     /// The faces of a set (its element faces, else the edges of its 2D elements) with their
     /// centres, and how many it has.
     fn faces(&mut self, set: &str) -> (Vec<(Face, Vec3)>, usize) {
+        // Members not on the mesh yet: the places on their faces (a face load has no direction on
+        // an edge), beside the element faces of those on it.
+        let geometry: Vec<(Face, Vec3)> = self
+            .geometry_places(set)
+            .into_iter()
+            .filter_map(|g| Some((Face { corners: [0; 4], count: 0, outward: g.normal?, at: Some(g.p) }, g.p)))
+            .collect();
+        let (mut found, total) = self.mesh_faces(set);
+        let total = total + geometry.len();
+        found.extend(geometry);
+        (found, total)
+    }
+
+    /// The element faces of a set (else the edges of its 2D elements) with their centres, and how
+    /// many it has.
+    fn mesh_faces(&mut self, set: &str) -> (Vec<(Face, Vec3)>, usize) {
         let model = self.model;
         let Some(r) = self.set(set) else { return (Vec::new(), 0) };
         let face = |labels: &[u32], outward: Vec3| {
@@ -520,7 +710,7 @@ impl Builder<'_> {
             for (slot, l) in corners.iter_mut().zip(labels) {
                 *slot = *l;
             }
-            Face { corners, count: labels.len().min(4), outward }
+            Face { corners, count: labels.len().min(4), outward, at: None }
         };
         let corners_at = |labels: &[u32]| -> Option<Vec<Vec3>> { labels.iter().map(|&n| xyz(model, n)).collect() };
         let mut found: Vec<(Face, Vec3)> = Vec::new();
@@ -612,6 +802,8 @@ impl Builder<'_> {
                 let rotates = match s.at {
                     Anchor::Node(n) => rotating.contains(&n),
                     Anchor::Point { .. } => true,
+                    // Geometry before meshing: its nodes rotate on a shell or beam section.
+                    Anchor::Geometry { rotates, .. } => rotates,
                 };
                 let dofs = if rotates { dofs } else { dofs & 0b000_111 };
                 (dofs != 0).then_some(Spot { dofs, ..s })
@@ -806,14 +998,24 @@ impl Glyphs {
     /// The symbols of `model`'s boundary conditions, loads, contact and tie surfaces, reference
     /// points, couplings and explicit steps' initial velocities and rigid walls.
     pub fn from_model(model: &Model) -> Glyphs {
-        Self::build(model, &DisplayMesh::from_model(model))
+        Self::build(model, &DisplayMesh::from_model(model), None)
     }
 
-    fn build(model: &Model, display: &DisplayMesh) -> Glyphs {
+    fn build(model: &Model, display: &DisplayMesh, locate: Option<&Locate>) -> Glyphs {
         let extent = display.visible_bounds(true, true, false);
         let unit = model_unit(&extent);
-        let mut b =
-            Builder { model, sets: BTreeMap::new(), rotating: None, display, owners: Vec::new(), groups: Vec::new(), marks: Vec::new(), free: 0 };
+        let mut b = Builder {
+            model,
+            sets: BTreeMap::new(),
+            rotating: None,
+            display,
+            owners: Vec::new(),
+            groups: Vec::new(),
+            marks: Vec::new(),
+            free: 0,
+            locate,
+            meshed: None,
+        };
         for (name, bc) in model.boundary_conditions() {
             b.boundary_condition(name, bc);
         }
@@ -834,7 +1036,19 @@ impl Glyphs {
 
     /// Build symbols at the extent of the displayed geometry, omitting hidden definitions.
     pub fn from_display_hiding(model: &Model, display: &DisplayMesh, hidden: &dyn Fn(Definition, &str) -> bool) -> Glyphs {
-        let mut g = Self::build(model, display);
+        Self::from_display_on_geometry(model, display, hidden, None)
+    }
+
+    /// [`Glyphs::from_display_hiding`], with the supports and loads of sets that are not on the
+    /// mesh yet drawn on their geometry faces, which `locate` finds among the drawn surfaces: what
+    /// is set up shows before meshing.
+    pub fn from_display_on_geometry(
+        model: &Model,
+        display: &DisplayMesh,
+        hidden: &dyn Fn(Definition, &str) -> bool,
+        locate: Option<&Locate>,
+    ) -> Glyphs {
+        let mut g = Self::build(model, display, locate);
         let gone: Vec<bool> = g.owners.iter().map(|(d, n)| hidden(*d, n)).collect();
         let kept = |owner: usize| !gone.get(owner).copied().unwrap_or(false);
         g.groups.retain(|x| kept(x.owner));
@@ -961,7 +1175,14 @@ impl Glyphs {
             drawn += kept;
             if kept < g.total && g.total > MAX_PER_DEFINITION {
                 let name = self.owners.get(g.owner).map_or("?", |(_, n)| n.as_str());
-                let what = if g.faces.is_empty() { "nodes" } else { "faces" };
+                let on_geometry = g.nodes.iter().any(|s| matches!(s.at, Anchor::Geometry { .. })) || g.faces.iter().any(|(f, _)| f.at.is_some());
+                let what = if on_geometry {
+                    "places"
+                } else if g.faces.is_empty() {
+                    "nodes"
+                } else {
+                    "faces"
+                };
                 notes.push(format!("{name}: {kept} of {} {what}", g.total));
             }
         }
@@ -1312,16 +1533,19 @@ impl Draw<'_> {
 
     /// The symbol of a face group's shape on `face` (at its corners' positions `pos`).
     fn face_symbol(&mut self, shape: Shape, face: &Face, pos: &impl Fn(u32) -> Option<Vec3>, u: f64) {
-        let mut p = [Vec3::ZERO; 4];
-        let corners = face.corners.iter().take(face.count).map(|&n| pos(n));
-        if face.count == 0 || corners.zip(p.iter_mut()).any(|(q, slot)| q.map(|q| *slot = q).is_none()) {
-            return;
-        }
-        let p = p.get(..face.count).unwrap_or(&[]);
-        let c = centre(p);
-        // The face's own normal now (it may be deformed), on the side it pointed.
-        let outward = if face.count >= 3 { polygon_normal(p).map(|n| if n.dot(face.outward) < 0.0 { -n } else { n }) } else { None };
-        let outward = outward.unwrap_or(face.outward);
+        let (c, outward) = if let Some(at) = face.at {
+            (at, face.outward)
+        } else {
+            let mut p = [Vec3::ZERO; 4];
+            let corners = face.corners.iter().take(face.count).map(|&n| pos(n));
+            if face.count == 0 || corners.zip(p.iter_mut()).any(|(q, slot)| q.map(|q| *slot = q).is_none()) {
+                return;
+            }
+            let p = p.get(..face.count).unwrap_or(&[]);
+            // The face's own normal now (it may be deformed), on the side it pointed.
+            let outward = if face.count >= 3 { polygon_normal(p).map(|n| if n.dot(face.outward) < 0.0 { -n } else { n }) } else { None };
+            (centre(p), outward.unwrap_or(face.outward))
+        };
         let (len, head) = (2.2 * u, 0.7 * u);
         match shape {
             Shape::Pressure { onto: true } => self.arrow(c + outward * len, -outward, len, head),
@@ -1399,6 +1623,19 @@ mod tests {
     use fieldcraft_model::{Coupling, CouplingKind, Dofs, ElementKind, ReferencePoint, Set};
 
     use super::*;
+
+    /// Many long picked triangles share the places: each is split only as far as keeps all of
+    /// them within the cap, so a face picked after them still gets places.
+    #[test]
+    fn long_triangles_share_the_place_budget() {
+        assert_eq!(face_split(1e3, 1e-3, 1), MAX_FACE_SPLIT as usize);
+        for triangles in [49, 128, 10_000, MAX_SCAN] {
+            let n = face_split(1e3, 1e-3, triangles);
+            assert!(n >= 1 && triangles * n * n <= MAX_SCAN, "{triangles}: {n}");
+        }
+        assert_eq!(face_split(1e3, 1e-3, 10 * MAX_SCAN), 1);
+        assert_eq!(face_split(f64::NAN, 1.0, 1), 1);
+    }
     use crate::{Camera, StandardView};
 
     const COLORS: GlyphColors = GlyphColors {
