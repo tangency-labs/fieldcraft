@@ -4208,8 +4208,8 @@ impl ModelApp {
     }
 
     /// Undo (Ctrl/Cmd+Z), redo (Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y), open (Ctrl/Cmd+O), save
-    /// (Ctrl/Cmd+S), save as (Ctrl/Cmd+Shift+S) and delete the browser's selection (Delete),
-    /// unless a text field has the keyboard (it undoes its own typing).
+    /// (Ctrl/Cmd+S), save as (Ctrl/Cmd+Shift+S), Settings (Ctrl/Cmd+,) and delete the browser's
+    /// selection (Delete), unless a text field has the keyboard (it undoes its own typing).
     pub(crate) fn shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.memory(|m| m.focused()).is_some_and(|id| !browser::has_keyboard_focus(ctx, id)) {
             return;
@@ -4238,11 +4238,40 @@ impl ModelApp {
         } else if new {
             self.new_model();
         }
+        if self.settings_shortcut(ctx) {
+            return;
+        }
         // The workspace's keys act on what it shows: the start page hides it, and Esc there is
         // the page's (Back).
         if !self.start_shown() {
             self.workspace_shortcuts(ctx);
         }
+    }
+
+    /// Ctrl/Cmd+, opens Settings; returns whether it did. Not over a prompt, the first start's question,
+    /// an open menu or a Move Nodes drag: each ends first, as it does for a click on the gear.
+    fn settings_shortcut(&mut self, ctx: &egui::Context) -> bool {
+        // The app bar's menus are in `ui.menu`, the kit's own in its registry.
+        let menu = self.ui.menu.is_some() || solidcraft_ui_kit::Menu::any_open(ctx);
+        if menu || self.prompt.is_some() || self.node_drag.is_some() || self.asks_workspace_mode() {
+            return false;
+        }
+        // Exactly this chord: `consume_shortcut` takes Ctrl+Alt+, too, which AltGr sends on Windows.
+        let pressed = ctx.input_mut(|i| {
+            let at = i.events.iter().position(|e| {
+                matches!(e, egui::Event::Key { key: egui::Key::Comma, pressed: true, modifiers, .. } if modifiers.matches_exact(egui::Modifiers::COMMAND))
+            });
+            at.map(|at| i.events.remove(at)).is_some()
+        });
+        if pressed {
+            self.open_settings();
+            // Settings shows in the main window; the key may come from a detached panel's.
+            if ctx.viewport_id() != egui::ViewportId::ROOT {
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            }
+        }
+        pressed
     }
 
     /// The keys of the model's workspace: Esc (a Move Nodes drag, then the selection and probe), undo and

@@ -174,7 +174,7 @@ fn contents<'a>(app: &'a ModelApp, ctx: &egui::Context, interactive: bool) -> Pa
         RailItem::Separator,
         entry("start:recover", "Recover", String::new(), section == Section::Recover, Action::Section(Section::Recover)),
         RailItem::Separator,
-        entry("start:settings", "Settings…", String::new(), false, Action::Settings),
+        entry("start:settings", "Settings…", key(","), false, Action::Settings),
         entry("start:crash_reports", "Crash Reports…", String::new(), false, Action::CrashReports),
         entry("start:report_bug", "Report a Bug…", String::new(), false, Action::ReportBug),
     ];

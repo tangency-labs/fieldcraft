@@ -414,7 +414,7 @@ impl Host for ModelApp {
 }
 
 impl ModelApp {
-    /// Open Settings at the page it last showed (the app bar's gear, Help › Settings…).
+    /// Open Settings at the page it last showed (the app bar's gear, Help › Settings…, Ctrl/Cmd+,).
     pub fn open_settings(&mut self) {
         let page = self.settings.section;
         self.settings.open_at(page, PAGES.len());

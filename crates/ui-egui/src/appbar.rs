@@ -118,6 +118,7 @@ fn bar(app: &mut ModelApp, ui: &mut egui::Ui, r: Rect, content: Rect) {
     let busy = app.busy().is_some();
     let (save_tip, undo_tip, redo_tip) =
         (format!("Save ({})", shortcut("S")), format!("Undo ({})", shortcut("Z")), format!("Redo ({})", shortcut("Shift+Z")));
+    let settings_tip = format!("Settings ({}): units, the window, privacy and updates", shortcut(","));
     let version = format!("v{}", crate::VERSION);
     let url = release_notes();
     let button = |id, icon, tip, enabled, wide_only| BarButton { id, icon, tip, enabled, narrow: true, wide_only };
@@ -138,7 +139,7 @@ fn bar(app: &mut ModelApp, ui: &mut egui::Ui, r: Rect, content: Rect) {
         ],
         quick: 1,
         help: chrome("help", "help", "Help: navigation, keys, updates, about"),
-        settings: chrome("settings", "settings", "Settings: units, the window, privacy and updates"),
+        settings: chrome("settings", "settings", &settings_tip),
         report: app_bar::Report {
             label: "Report a bug",
             tip: "Report a bug: draft a GitHub issue with the version, the OS and the last error; nothing is sent until you submit it",
@@ -503,7 +504,9 @@ fn help_menu(app: &mut ModelApp, ui: &mut egui::Ui) {
             row(ui, "help.reinstall", "Reinstall FieldCraft…", "Download this version again, verify it and swap it in, to repair a damaged install");
     }
     let crashes = row(ui, "help.crash_reports", "Crash Reports…", "The crash reports saved on this computer: report, copy or delete them");
-    let settings = row(ui, "help.settings", "Settings…", "Units, the window, privacy and updates");
+    let settings = crate::frame::menu_row(ui, "help.settings", "Settings…", Some(&shortcut(",")), true)
+        .backing_on_hover_text("Units, the window, privacy and updates")
+        .clicked();
     crate::frame::menu_separator(ui);
     note(ui, &format!("FieldCraft {}", crate::VERSION));
     // Everything the menu drew, down to the version (control channel, tests).

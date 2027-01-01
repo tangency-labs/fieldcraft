@@ -128,6 +128,95 @@ fn key(app: &mut ModelApp, ctx: &egui::Context, key: egui::Key) {
     frames(app, ctx, 2);
 }
 
+/// Ctrl/Cmd+, opens Settings at the page it last showed, over the model and over the start page;
+/// not over a prompt or the first start's question.
+#[test]
+fn the_comma_shortcut_opens_settings_at_its_last_page() {
+    let prefs = Temp::new("shortcut");
+    let ctx = egui::Context::default();
+    let mut app = app(&prefs);
+    frames(&mut app, &ctx, 3);
+    let press = |app: &mut ModelApp| {
+        let modifiers =
+            egui::Modifiers { command: true, ctrl: cfg!(not(target_os = "macos")), mac_cmd: cfg!(target_os = "macos"), ..Default::default() };
+        let event = |pressed| egui::Event::Key { key: egui::Key::Comma, physical_key: None, pressed, repeat: false, modifiers };
+        frame(app, &ctx, vec![event(true), event(false)]);
+        frames(app, &ctx, 2);
+    };
+
+    assert_eq!(app.prompt, Some(crate::files::Prompt::Consent), "the first run asks its question");
+    press(&mut app);
+    assert!(!app.settings.open, "a prompt is answered first");
+    app.prompt = None;
+
+    app.ask_workspace_mode = true;
+    frames(&mut app, &ctx, 2);
+    press(&mut app);
+    assert!(app.asks_workspace_mode(), "the first start's question stays up");
+    assert!(!app.settings.open, "the first start's question is answered first");
+    app.ask_workspace_mode = false;
+    frames(&mut app, &ctx, 2);
+
+    key(&mut app, &ctx, egui::Key::Comma);
+    assert!(!app.settings.open, "a comma alone is no shortcut");
+
+    app.settings.section = 2;
+    press(&mut app);
+    assert!(app.settings.open && registry::rect_of("prefs:window").is_some(), "it opens over the model");
+    assert_eq!(app.settings.section, 2, "at the page it last showed");
+    click(&mut app, &ctx, "prefs:cancel");
+    assert!(!app.settings.open);
+
+    app.open_start();
+    frames(&mut app, &ctx, 2);
+    press(&mut app);
+    assert!(app.settings.open && app.start_shown(), "it opens over the start page");
+}
+
+/// The comma shortcut is exactly Ctrl/Cmd+,, and waits for a text field, an open menu and a Move
+/// Nodes drag; from a detached panel's window it brings the main one, where Settings shows, forward.
+#[test]
+fn the_comma_shortcut_waits_its_turn() {
+    use egui::{Modifiers, ViewportCommand, ViewportId};
+    // One pass of the shortcuts alone in the window `viewport`, after `before`; whether Settings
+    // opened, and whether the main window was asked to the front.
+    let press = |viewport: ViewportId, modifiers: Modifiers, before: &dyn Fn(&mut ModelApp, &egui::Context)| {
+        let ctx = egui::Context::default();
+        let mut app = ModelApp::new(Session::default());
+        let event = egui::Event::Key { key: egui::Key::Comma, physical_key: None, pressed: true, repeat: false, modifiers };
+        let mut raw = egui::RawInput { viewport_id: viewport, events: vec![event], ..Default::default() };
+        raw.viewports.insert(viewport, Default::default());
+        let mut out = ctx.run_ui(raw, |ui| {
+            before(&mut app, ui.ctx());
+            app.shortcuts(ui.ctx());
+        });
+        out.textures_delta.clear();
+        let root = out.viewport_output.get(&ViewportId::ROOT);
+        (app.settings.open, root.is_some_and(|v| v.commands.iter().any(|c| matches!(c, ViewportCommand::Focus))))
+    };
+    let root = ViewportId::ROOT;
+    assert_eq!(press(root, Modifiers::COMMAND, &|_, _| {}), (true, false), "it opens");
+    assert_eq!(press(ViewportId::from_hash_of("panel"), Modifiers::COMMAND, &|_, _| {}), (true, true), "the main window comes forward");
+
+    for held in [Modifiers::ALT, Modifiers::SHIFT] {
+        assert!(!press(root, Modifiers::COMMAND | held, &|_, _| {}).0, "{held:?} makes it another chord");
+    }
+    let field = |_: &mut ModelApp, ctx: &egui::Context| ctx.memory_mut(|m| m.request_focus(egui::Id::unique("a text field")));
+    assert!(!press(root, Modifiers::COMMAND, &field).0, "a text field keeps its keys");
+    let menu = |_: &mut ModelApp, ctx: &egui::Context| {
+        kit::Menu::record_open(ctx, egui::Id::unique("a menu"), egui::Rect::EVERYTHING, egui::LayerId::background());
+    };
+    assert!(!press(root, Modifiers::COMMAND, &menu).0, "an open menu keeps its keys");
+    for name in ["file", "help"] {
+        let bar = |app: &mut ModelApp, _: &egui::Context| app.ui.menu = Some(name.into());
+        assert!(!press(root, Modifiers::COMMAND, &bar).0, "so does the app bar's {name} menu");
+    }
+    let drag = |app: &mut ModelApp, _: &egui::Context| {
+        app.node_drag = Some(crate::node_move::Drag { start: crate::Vec3::ZERO, normal: crate::Vec3::Z });
+    };
+    assert!(!press(root, Modifiers::COMMAND, &drag).0, "a drag ends first");
+}
+
 /// Every page is in the list and shows when its tab is clicked; a word from each page's settings
 /// finds it from another page, outlines the match, and Enter opens the page with the row outlined.
 #[test]
