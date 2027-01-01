@@ -651,6 +651,21 @@ pub const BEAM_ORIENTATION: &[Field] = &[
         .req()
         .def("[0, 0, 1]"),
 ];
+const BEAM_END: &[Field] = &[
+    int("element", "Element", 1, u32::MAX as i64).help("A beam element (beam2).").req(),
+    int("end", "End", 1, 2).help("1 at the element's first node, 2 at its second.").req(),
+];
+pub const BEAM_ENDS: &[Field] = &[
+    choice("release", "Joined", &[("fixed", "Fixed"), ("pinned", "Pinned"), ("custom", "Custom")])
+        .help("Fixed carries everything on to the joint; pinned carries no bending moment (it still carries torsion); custom frees the forces and moments you choose.")
+        .def("\"pinned\""),
+    multi("free", "Free", &[("N", "N"), ("V_y", "V_y"), ("V_z", "V_z"), ("T", "T"), ("M_y", "M_y"), ("M_z", "M_z")])
+        .help("With Custom: the section forces that are not carried, in the beam's own axes (x along it, y the profile's width, z its height)."),
+    rows_up_to("ends", "Beam ends", BEAM_END, super::beam_ends::MAX_ENDS)
+        .help("Click a half of a beam in the view: the end it is nearest to is set.")
+        .hint("pick beam ends"),
+    reference("set", "Set", C::Set).help("Instead of picked ends: both ends of every beam in a set."),
+];
 pub const BEAM_ORIENTATION_CLEAR: &[Field] =
     &[int("element", "Element", 1, u32::MAX as i64).help("Beam element whose per-element orientation override is cleared.").req()];
 

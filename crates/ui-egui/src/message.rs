@@ -262,6 +262,10 @@ fn line_mesh(v: &Value) -> Option<String> {
         let what = if v.get("frame").is_some_and(Value::is_string) { "member" } else { "curve" };
         out.push_str(&format!("; {} skipped", count(skipped, what)));
     }
+    let lost = v.pointer("/releases/lost/count").and_then(Value::as_u64).unwrap_or(0);
+    if lost > 0 {
+        out.push_str(&format!("; {} lost: now fixed", count(lost, "released beam end")));
+    }
     if v.get("checked") == Some(&Value::Bool(false)) {
         out.push_str("; the joint or crossing search stopped at its cap");
     }
@@ -269,7 +273,7 @@ fn line_mesh(v: &Value) -> Option<String> {
 }
 
 /// A model change whose reply needs the user's attention, so the desktop shows it whole: Line
-/// Mesh's crossings, unjoined ends, skipped curves and searches cut short, with every listed place
+/// Mesh's crossings, unjoined ends, skipped curves, lost beam end releases and searches cut short, with every listed place
 /// and reason, and a beam frame's members left without a section, each with why (a rod frame's
 /// members take none by design).
 pub(crate) fn keeps_report(command: &str, v: &Value) -> bool {
@@ -280,6 +284,7 @@ pub(crate) fn keeps_report(command: &str, v: &Value) -> bool {
             || some(&v["unjoined"]["count"])
             || v["checked"] == Value::Bool(false)
             || v["skipped"].as_array().is_some_and(|a| !a.is_empty())
+            || some(&v["releases"]["lost"]["count"])
             || (beams && v["frame"].is_string() && some(&v["unsectioned"])))
 }
 
@@ -528,6 +533,13 @@ mod tests {
             "crossings": {"count": 0, "listed": []}, "unjoined": {"count": 0, "listed": []}, "checked": true});
         assert_eq!(line("mesh.line.generate", skipped.clone()), "4 beam2 elements on 1 curve; 1 curve skipped");
         assert!(keeps_report("mesh.line.generate", &skipped));
+        // A released end with no place in the new mesh is fixed again: said, and the report stays.
+        let mut released = frame.clone();
+        released["releases"] = json!({"kept": 1, "lost": {"count": 0, "elements": []}});
+        assert!(!keeps_report("mesh.line.generate", &released));
+        released["releases"]["lost"] = json!({"count": 2, "elements": [3, 4]});
+        assert_eq!(line("mesh.line.generate", released.clone()), "15 beam2 elements on 4 curves; 2 released beam ends lost: now fixed");
+        assert!(keeps_report("mesh.line.generate", &released) && tone("mesh.line.generate", &released) == Tone::Warning);
         // More crossings than the reply lists.
         let listed: Vec<serde_json::Value> = (0..100).map(|_| json!({"curves": ["l1", "l2"], "at": [0.0, 0.0, 0.0]})).collect();
         let many = json!({"elements": 6, "kind": "beam2", "curves": 2, "units": {"length": "mm"},

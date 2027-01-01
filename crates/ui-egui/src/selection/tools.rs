@@ -120,11 +120,11 @@ pub fn grows(filter: Filter) -> bool {
 
 impl Tool {
     /// The kind a click or a box picks with `filter`: the geometry kind of Select on geometry
-    /// while the filter is a mesh kind, else the filter's own. Grow follows this kind, as
-    /// [`Tool::refine`] is given it.
+    /// while the filter is a mesh kind it finds on geometry (not the ends of beams), else the
+    /// filter's own. Grow follows this kind, as [`Tool::refine`] is given it.
     pub fn picks(&self, filter: Filter) -> Filter {
         match self.on_geometry {
-            Some(on) if on.geometry() && !filter.geometry() => on,
+            Some(on) if on.geometry() && !filter.geometry() && filter != Filter::BeamEnds => on,
             _ => filter,
         }
     }
@@ -141,7 +141,7 @@ impl Tool {
         if self.grow && grows(self.picks(filter)) {
             words.push(format!("≤ {}°", crate::fields::format_number(self.grow_angle.to_degrees())));
         }
-        if let Some(on) = self.on_geometry.filter(|_| !filter.geometry()) {
+        if let Some(on) = self.on_geometry.filter(|on| *on == self.picks(filter) && !filter.geometry()) {
             words.push(format!("on {}", on.label().to_lowercase()));
         }
         words.join(" · ")
@@ -183,6 +183,7 @@ pub fn on_bodies(model: &Model, items: Vec<Item>, bodies: &[String]) -> Vec<Item
             Item::Element(e) => elements.contains(e),
             Item::Face(f) => elements.contains(&f.element),
             Item::Edge(e) => elements.contains(&e.element),
+            Item::BeamEnd(e) => elements.contains(&e.element),
         })
         .collect()
 }
@@ -199,6 +200,7 @@ pub fn in_set(model: &Model, items: Vec<Item>, name: &str) -> Vec<Item> {
             Item::Element(e) => resolved.elements.binary_search(e).is_ok(),
             Item::Face(f) => resolved.faces.binary_search(f).is_ok(),
             Item::Edge(e) => resolved.edges.binary_search(e).is_ok(),
+            Item::BeamEnd(e) => resolved.elements.binary_search(&e.element).is_ok(),
         })
         .collect()
 }
@@ -688,5 +690,7 @@ mod tests {
         t.on_geometry = Some(Filter::Bodies);
         assert_eq!(t.summary(Filter::ElementFaces), "Through · Bracket · in Holes · on bodies");
         assert_eq!(t.picks(Filter::Faces), Filter::Faces, "a geometry filter picks its own kind");
+        assert_eq!(t.picks(Filter::BeamEnds), Filter::BeamEnds, "no geometry stands for the end of a beam");
+        assert_eq!(t.summary(Filter::BeamEnds), "Through · Bracket · in Holes");
     }
 }

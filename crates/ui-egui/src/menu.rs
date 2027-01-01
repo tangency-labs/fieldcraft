@@ -70,6 +70,8 @@ impl Target {
             Item::Geometry(g) => Target::SubGeometry(g.clone()),
             // One pass over the elements, once per menu opening.
             Item::Node(n) => Target::MeshEntity(item.clone(), !model.elements().values().any(|e| e.nodes.contains(n))),
+            // A beam's end is picked for its form; its menu is its element's.
+            Item::BeamEnd(e) => Target::MeshEntity(Item::Element(e.element), true),
             Item::Element(_) | Item::Face(_) | Item::Edge(_) => Target::MeshEntity(item.clone(), true),
         }
     }
@@ -508,6 +510,7 @@ pub fn items(app: &ModelApp, target: &Target) -> Vec<kit::Item> {
             Target::MeshEntity(Item::Element(e), _) => format!("Delete Element {e}"),
             Target::MeshEntity(Item::Face(f), _) => format!("Delete Element {}", f.element),
             Target::MeshEntity(Item::Edge(e), _) => format!("Delete Element {}", e.element),
+            Target::MeshEntity(Item::BeamEnd(e), _) => format!("Delete Element {}", e.element),
             Target::Seed(_) | Target::GlobalSize | Target::RigidWall { .. } => "Delete".to_string(),
             _ => "Delete…".to_string(),
         };
@@ -951,6 +954,7 @@ pub fn apply(app: &mut ModelApp, target: Target, action: Action) {
             Target::MeshEntity(Item::Element(e), _) => app.run("mesh.element.remove", json!({"label": e})),
             Target::MeshEntity(Item::Face(f), _) => app.run("mesh.element.remove", json!({"label": f.element})),
             Target::MeshEntity(Item::Edge(e), _) => app.run("mesh.element.remove", json!({"label": e.element})),
+            Target::MeshEntity(Item::BeamEnd(e), _) => app.run("mesh.element.remove", json!({"label": e.element})),
             Target::MeshEntity(Item::Geometry(_), _)
             | Target::Body(_)
             | Target::Surface(_)

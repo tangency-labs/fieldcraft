@@ -1,5 +1,6 @@
 //! The command registry. Each area has its own module; [`ALL`] lists every command.
 
+mod beam_ends;
 mod block;
 pub(crate) mod bond_find;
 mod cells;
@@ -28,6 +29,7 @@ mod linearize;
 pub(crate) mod mesh;
 mod step;
 
+pub use beam_ends::{BeamEnd, BeamMembers, MemberPiece};
 pub use datum::edit_params as datum_edit_params;
 pub use datum::preview as datum_preview;
 pub use fieldcraft_mesh::relax::{ElementChange, Moved as NodeMoved};
@@ -232,6 +234,7 @@ pub static ALL: &[CommandSpec] = &[
     define::SECTION_COMPUTE,
     define::BEAM_ORIENTATION,
     define::BEAM_ORIENTATION_CLEAR,
+    beam_ends::BEAM_ENDS,
     define::REFERENCE_POINT_CREATE,
     define::REFERENCE_POINT_EDIT,
     define::REFERENCE_POINT_DELETE,
