@@ -966,6 +966,52 @@ fn a_tie_s_supports_may_go_and_come_back_between_steps() {
     }
 }
 
+/// Two tied blocks between two symmetry planes, along the axes and turned by 45 degrees about Z, where the planes are
+/// inclined. In 20-node bricks the tie's rows nearly repeat on the planes either way. Pressed evenly, the blocks move
+/// by ν p x/E, ν p y/E and −p z/E. Pulled sideways too, everything turns with them but for what the tie gives up on
+/// the planes, below 0.3 % on these few elements.
+#[test]
+fn a_tie_between_inclined_symmetry_planes_turns_with_them() {
+    let solve = |cells: [usize; 2], follows: &str, turn: f64, side: f64| {
+        let (c, s) = (turn.cos(), turn.sin());
+        let mut b = Blocks::default();
+        let low = b.block(ElementKind::Hex20, [cells[0], cells[0], 1], |p| [c * p[0] - s * p[1], s * p[0] + c * p[1], p[2]]);
+        let up = b.block(ElementKind::Hex20, [cells[1], cells[1], 1], |p| [c * p[0] - s * p[1], s * p[0] + c * p[1], 1.0 + p[2]]);
+        b.define(1000.0, 0.3, NonlinearStatic { nonlinear_geometry: false, ..NonlinearStatic::default() });
+        b.face_set("lower_top", &low, |x| near(x[2], 1.0));
+        b.face_set("upper_bottom", &up, |x| near(x[2], 1.0));
+        b.face_set("top", &up, |x| near(x[2], 2.0));
+        let main = if follows == "lower_top" { "upper_bottom" } else { "lower_top" };
+        b.model.add_tie("glue", Tie::new(main, follows)).unwrap();
+        b.bc("foot", [None, None, Some(0.0)], |x| near(x[2], 0.0));
+        for (name, n) in [("one", [c, s, 0.0]), ("two", [-s, c, 0.0])] {
+            b.node_set(name, |x| near(x[0] * n[0] + x[1] * n[1], 0.0));
+            let plane = BoundaryCondition::Symmetry { target: Target::Set(name.into()), plane: Symmetry::Normal(n) };
+            b.model.add_boundary_condition(name, plane).unwrap();
+            b.model.set_boundary_condition_active("Step", name, true).unwrap();
+        }
+        b.model.add_load("push", Load::Traction { set: "top".into(), vector: [side * (2.0 * c - s), side * (2.0 * s + c), -5.0] }).unwrap();
+        b.model.set_load_active("Step", "push", true).unwrap();
+        let r = solve_nonlinear(&b.model, Some("Step"), &Limits::default()).unwrap();
+        let back = |u: [f64; 3]| [c * u[0] + s * u[1], c * u[1] - s * u[0], u[2]];
+        r.nodes.iter().zip(&r.displacement).map(|(l, u)| (back(b.xyz[l]), back([u[0], u[1], u[2]]))).collect::<Vec<_>>()
+    };
+    let turned = std::f64::consts::FRAC_PI_4;
+    for (cells, follows) in [([2, 3], "upper_bottom"), ([3, 2], "lower_top"), ([4, 6], "lower_top")] {
+        for turn in [0.0, turned] {
+            for (x, u) in solve(cells, follows, turn, 0.0) {
+                let want = [0.0015 * x[0], 0.0015 * x[1], -0.005 * x[2]];
+                assert!((0..3).all(|k| (u[k] - want[k]).abs() < 1e-12), "{cells:?} turned {turn}: {u:?}, not {want:?}");
+            }
+        }
+        let (along, turned) = (solve(cells, follows, 0.0, 1.0), solve(cells, follows, turned, 1.0));
+        let most = along.iter().flat_map(|(_, u)| u).fold(0.0f64, |m, v| m.max(v.abs()));
+        for ((_, u), (_, v)) in along.iter().zip(&turned) {
+            assert!((0..3).all(|k| (u[k] - v[k]).abs() < 3e-3 * most), "{cells:?}: {u:?}, turned {v:?}");
+        }
+    }
+}
+
 #[test]
 fn what_ties_refuse() {
     let (mut b, _) = tied(ElementKind::Hex8, ElementKind::Hex8, false, Procedure::Static {});

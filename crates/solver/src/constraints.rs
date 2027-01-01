@@ -70,7 +70,7 @@
 //! against the factorization's memory budget before anything is built, and every other reduction
 //! counts its entries (stopping at the budget) before it allocates them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use fieldcraft_fem::dense::inverse3;
 use fieldcraft_fem::{DofKind, DofLayout, DofSet};
@@ -737,6 +737,47 @@ fn combine(mut terms: Vec<(usize, f64)>) -> Vec<(usize, f64)> {
     out
 }
 
+/// The tie rows of nodes on inclined planes and frictionless supports, written along those: the row
+/// of the direction the plane takes becomes Σ cᵢ (row of uᵢ) for its Σ cᵢ uᵢ = v. Together with the
+/// node's other rows it says the same, but the secondary node drops out of it as it does on a plane
+/// along an axis, and what is left constrains main nodes across the plane only. One axis at a time
+/// the rows mix both, a main degree of freedom may be eliminated in the secondary one's place, and a
+/// turned model is no longer the same model. `None` when no tie meets a plane.
+fn along_planes<'m>(rows: &[Row<'m>], state: &[State], layout: &DofLayout) -> Option<Vec<Row<'m>>> {
+    let free = |d: usize| state.get(d) == Some(&State::Free);
+    let coefficient = |terms: &[(usize, f64)], d: usize| terms.iter().find(|t| t.0 == d).map_or(0.0, |t| t.1);
+    let ties: BTreeMap<usize, usize> = rows.iter().enumerate().filter(|(_, r)| r.source == Source::Tie).map(|(i, r)| (r.pivot, i)).collect();
+    // Per node, the planes so far: the degree of freedom each takes, and its terms without the earlier ones'.
+    let mut planes: BTreeMap<usize, Vec<(usize, Vec<(usize, f64)>)>> = BTreeMap::new();
+    let mut out: Option<Vec<Row<'m>>> = None;
+    for row in rows.iter().filter(|r| matches!(r.source, Source::Symmetry | Source::Support)) {
+        if !row.terms.iter().all(|t| !free(t.0) || ties.contains_key(&t.0)) {
+            continue;
+        }
+        let Some((node, _)) = layout.locate(row.pivot) else { continue };
+        let before = planes.entry(node).or_default();
+        let mut terms: Vec<(usize, f64)> = row.terms.iter().filter(|t| free(t.0)).copied().collect();
+        for (taken, earlier) in before.iter() {
+            let share = coefficient(&terms, *taken) / coefficient(earlier, *taken);
+            terms = combine(terms.into_iter().chain(earlier.iter().map(|t| (t.0, -share * t.1))).filter(|t| t.0 != *taken).collect());
+        }
+        // The one the elimination takes: the row's own, or the largest.
+        let scale = row.terms.iter().fold(0.0f64, |m, t| m.max(t.1.abs()));
+        terms.retain(|t| t.1.abs() > NEGLIGIBLE * scale);
+        let largest =
+            terms.iter().fold(None, |best: Option<&(usize, f64)>, t| if best.is_some_and(|b| b.1.abs() >= t.1.abs()) { best } else { Some(t) });
+        let Some(&(taken, c)) = terms.iter().find(|t| t.0 == row.pivot).or(largest) else { continue };
+        let parts: Vec<(f64, &Row)> = terms.iter().filter_map(|t| Some((t.1 / c, rows.get(*ties.get(&t.0)?)?))).collect();
+        let all = out.get_or_insert_with(|| rows.to_vec());
+        if let Some(tie) = ties.get(&taken).and_then(|i| all.get_mut(*i)) {
+            tie.terms = combine(parts.iter().flat_map(|(a, r)| r.terms.iter().map(move |t| (t.0, a * t.1))).collect());
+            tie.value = parts.iter().map(|(a, r)| a * r.value).sum();
+        }
+        before.push((taken, terms));
+    }
+    out
+}
+
 /// A constraint row that held only prescribed degrees of freedom when [`Reduction::ordered`] met
 /// it, so it was dropped after checking that the values satisfy it: [`Reduction::set_values`]
 /// checks it again for the values it sets.
@@ -753,16 +794,25 @@ struct Dropped {
     /// The prescribed degrees of freedom and the sizes of all the coefficients that were added up to
     /// give `terms`, whose round-off is in them: where those cancel, little else may be left.
     gross: Vec<(usize, f64)>,
-    /// The size of the starting displacements' part in `rhs`, for the same reason.
-    started: f64,
+    /// The size of what was added up to give `rhs`, for the same reason: the constants of the
+    /// dependent ones and the starting displacements' part.
+    carried: f64,
 }
 
 impl Dropped {
-    /// `expanded`: the row's terms before those of one degree of freedom were added up.
+    /// `expanded`: the row's terms before those of one degree of freedom were added up; `rhs`: its
+    /// right-hand side and the size of what gave it.
     /// `start`: the displacements the step's values and rows are measured from. A row dropped while
     /// free degrees of freedom are left in it does not hold them, so it was off by their motion and
     /// stays so: that is not a value the prescribed ones must make up for.
-    fn new(row: &Row<'_>, terms: &[(usize, f64)], expanded: &[(usize, f64)], rhs: f64, state: &[State], start: Option<&[f64]>) -> Dropped {
+    fn new(
+        row: &Row<'_>,
+        terms: &[(usize, f64)],
+        expanded: &[(usize, f64)],
+        (rhs, carried): (f64, f64),
+        state: &[State],
+        start: Option<&[f64]>,
+    ) -> Dropped {
         let held = |t: &&(usize, f64)| state.get(t.0) == Some(&State::Fixed);
         let moved = |t: &(usize, f64)| t.1 * start.and_then(|u| u.get(t.0)).copied().unwrap_or(0.0);
         let free: f64 = terms.iter().filter(|t| state.get(t.0) != Some(&State::Fixed)).map(moved).sum();
@@ -772,7 +822,7 @@ impl Dropped {
             terms: terms.iter().filter(held).copied().collect(),
             rhs: rhs + free,
             gross: combine(expanded.iter().filter(held).map(|t| (t.0, t.1.abs())).collect()),
-            started: expanded.iter().chain(&row.terms).map(|t| moved(t).abs()).sum(),
+            carried: carried + expanded.iter().chain(&row.terms).map(|t| moved(t).abs()).sum::<f64>(),
         }
     }
 
@@ -781,7 +831,7 @@ impl Dropped {
     fn broken_by(&self, value: impl Fn(usize) -> f64) -> bool {
         let part = |t: &(usize, f64)| t.1 * value(t.0);
         let residual: f64 = self.terms.iter().map(part).sum::<f64>() - self.rhs;
-        let size: f64 = self.gross.iter().map(|t| part(t).abs()).sum::<f64>() + self.rhs.abs() + self.started;
+        let size: f64 = self.gross.iter().map(|t| part(t).abs()).sum::<f64>() + self.rhs.abs() + self.carried;
         residual.abs() > CONSISTENT * size.max(f64::MIN_POSITIVE) && residual.abs() > 0.0
     }
 }
@@ -1303,6 +1353,8 @@ impl Reduction {
             })
             .collect();
         let values: Vec<f64> = (0..n).map(|d| prescribed.get(d).copied().flatten().unwrap_or(0.0)).collect();
+        let turned = along_planes(rows, &state, layout);
+        let rows = turned.as_deref().unwrap_or(rows);
         let mut dropped: Vec<Dropped> = Vec::new();
         // Dense blocks: the mesh degrees of freedom of the rows meant to eliminate a held
         // reference point, one block per coupling.
@@ -1351,6 +1403,8 @@ impl Reduction {
         // changes neither T_f nor T_p).
         let mut support_rows: Vec<Vec<(usize, f64)>> = Vec::new();
         let mut react_users: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        // The degrees of freedom of nodes on inclined planes and frictionless or cylindrical supports.
+        let mut planes: BTreeSet<usize> = BTreeSet::new();
         let mut held_by_grounded: Vec<bool> = Vec::new();
         for row in rows {
             let scale = row.terms.iter().fold(0.0f64, |m, t| m.max(t.1.abs()));
@@ -1365,6 +1419,8 @@ impl Reduction {
             let mut expanded = Vec::with_capacity(row.terms.len());
             let mut react_expanded = if react_leaf { Vec::new() } else { Vec::with_capacity(row.terms.len()) };
             let mut rhs = row.value;
+            // The size of what was added up to give it.
+            let mut carried = row.value.abs();
             let mut by_support = is_support_source;
             let mut by_grounded = matches!(row.source, Source::Connector { grounded: true });
             for &(dof, c) in &row.terms {
@@ -1380,14 +1436,22 @@ impl Reduction {
                         if !react_leaf {
                             react_expanded.extend(react_exprs.get(e).into_iter().flatten().map(|t| (t.0, c * t.1)));
                         }
-                        rhs -= c * constants.get(e).copied().unwrap_or(0.0);
+                        let constant = c * constants.get(e).copied().unwrap_or(0.0);
+                        rhs -= constant;
+                        carried += constant.abs();
                         by_support |= held_by_support.get(e).copied().unwrap_or(false);
                         by_grounded |= held_by_grounded.get(e).copied().unwrap_or(false);
                     }
                     Some(State::Inactive) | None => return Err(Error::Internal("a constraint on a missing degree of freedom".into())),
                 }
             }
-            let gross: f64 = expanded.iter().filter(|t| t.0 < n).map(|t| t.1.abs()).sum();
+            if matches!(row.source, Source::Symmetry | Source::Support) {
+                planes.extend(row.terms.iter().map(|t| t.0));
+            }
+            // Of the row as it was given, if that is more: a node on two planes has nothing left to
+            // expand to, and what its row leaves on the others is small beside the row all the same.
+            let given: f64 = row.terms.iter().map(|t| t.1.abs()).sum();
+            let gross = expanded.iter().filter(|t| t.0 < n).map(|t| t.1.abs()).sum::<f64>().max(given);
             if row.source == Source::Symmetry {
                 expanded.push((n + support_rows.len(), -1.0));
                 support_rows.push(row.terms.clone());
@@ -1411,12 +1475,20 @@ impl Reduction {
             // cancelled to give it where a tet face meets a symmetry plane, #540; round-off would
             // be ~1e-14 there). Eliminating it divides by that smallness; dropping it leaves the
             // tie off by that fraction at the crosspoint, below the discretization error. So it
-            // is dropped, with the same threshold that calls it a near repeat. A secondary degree
-            // of freedom another constraint already eliminated (a node secondary in two ties, a
-            // tie and a coupling) is a real conflict and still refused (#389).
-            if nearly_repeated && state.get(row.pivot) == Some(&State::Fixed) {
+            // is dropped, with the same threshold that calls it a near repeat. A node an inclined
+            // plane or a frictionless support holds is the same crosspoint ([`along_planes`]). A
+            // secondary degree of freedom another constraint already eliminated (a node secondary in
+            // two ties, a tie and a coupling) is a real conflict and still refused (#389).
+            let shared = |t: &(usize, f64)| match state.get(t.0) {
+                Some(State::Dependent(e)) => made_by
+                    .get(*e)
+                    .is_some_and(|(k, name)| !matches!(k, Source::Symmetry | Source::Support) && (*k, *name) != (row.source, row.coupling)),
+                _ => false,
+            };
+            let crosspoint = || state.get(row.pivot) == Some(&State::Fixed) || planes.contains(&row.pivot) && !row.terms.iter().any(shared);
+            if nearly_repeated && crosspoint() {
                 // Still consistent with the prescribed values, or a contradiction.
-                let left = Dropped::new(row, &terms, &expanded, rhs, &state, start);
+                let left = Dropped::new(row, &terms, &expanded, (rhs, carried), &state, start);
                 if left.broken_by(|d| values.get(d).copied().unwrap_or(0.0)) {
                     return Err(Error::Invalid(format!(
                         "{} `{}` contradicts the prescribed values (boundary conditions or couplings hold its nodes in a way it cannot follow)",
@@ -1447,7 +1519,7 @@ impl Reduction {
             }
             let Some(&(pivot, cp)) = intended.or(largest) else {
                 // Only prescribed degrees of freedom (or round-off) are left.
-                let left = Dropped::new(row, &terms, &expanded, rhs, &state, start);
+                let left = Dropped::new(row, &terms, &expanded, (rhs, carried), &state, start);
                 if left.broken_by(|d| values.get(d).copied().unwrap_or(0.0)) {
                     return Err(Error::Invalid(format!(
                         "{} `{}` contradicts the prescribed values (boundary conditions or couplings hold its nodes in a way it cannot follow)",
@@ -2300,6 +2372,26 @@ mod tests {
             let budget = Budget { max_bytes: usize::MAX, pattern_entries: 0, matrices: 1 };
             let moved = |active: &[bool]| Ok((0..active.len()).map(|d| (d == 2).then_some(-4e-5)).collect());
             let r = Reduction::ordered(&layout, std::iter::empty(), &graph, &[[0.0; 3]; 2], &rows, moved, budget);
+            assert_eq!(r.is_ok(), fits, "{:?}", r.err().map(|e| e.to_string()));
+        }
+    }
+
+    /// Three nodes moved by 0.01 and 0.02 by supports along (0.8, 0.6) and (0.6, 0.8), one tied to the mean of the two
+    /// others: nothing is left of the tie's rows but the round-off of those movements, which is no contradiction. With
+    /// the first node moved elsewhere it is one.
+    #[test]
+    fn round_off_of_moved_supports_is_no_contradiction_for_a_tie() {
+        for (first, fits) in [(0.020, true), (0.021, false)] {
+            let held = |node: usize| {
+                let (x, y) = (3 * node, 3 * node + 1);
+                [support(vec![(x, 0.8), (y, 0.6)], x, if node == 0 { first } else { 0.020 }), support(vec![(x, 0.6), (y, 0.8)], y, 0.022)]
+            };
+            let mut rows: Vec<Row> = (0..3).flat_map(held).collect();
+            rows.extend((0..2).map(|k| tie(vec![(k, 1.0), (3 + k, -0.5), (6 + k, -0.5)], k)));
+            let layout = DofLayout::uniform(0..3, DofSet::TRANSLATIONS);
+            let graph = NodeGraph::new(layout.nodes(), std::iter::empty::<&[usize]>());
+            let budget = Budget { max_bytes: usize::MAX, pattern_entries: 0, matrices: 1 };
+            let r = Reduction::ordered(&layout, std::iter::empty(), &graph, &[[0.0; 3]; 3], &rows, |active| Ok(vec![None; active.len()]), budget);
             assert_eq!(r.is_ok(), fits, "{:?}", r.err().map(|e| e.to_string()));
         }
     }
