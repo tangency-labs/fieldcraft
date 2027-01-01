@@ -48,6 +48,13 @@ pub const TRANSVERSE_ROUNDING: f64 = 16.0 * f64::EPSILON;
 /// (docs/rfc/0004-magnetostatics.md).
 pub const VACUUM_PERMEABILITY: f64 = 4.0 * std::f64::consts::PI * 1e-7;
 
+/// The speed of light in vacuum in m/s: exact, it defines the metre (SI Brochure, 9th ed., BIPM 2019).
+pub const SPEED_OF_LIGHT: f64 = 299_792_458.0;
+
+/// The vacuum permittivity ε₀ = 1/(μ₀c²) in F/m, 8.854 187 8176 × 10⁻¹², with the conventional μ₀
+/// ([`VACUUM_PERMEABILITY`]).
+pub const VACUUM_PERMITTIVITY: f64 = 1.0 / (VACUUM_PERMEABILITY * SPEED_OF_LIGHT * SPEED_OF_LIGHT);
+
 /// Radiation from a surface to its surroundings: a heat flux ε σ (T⁴ − T_amb⁴) out of it
 /// ([`STEFAN_BOLTZMANN`]). The surface sees only the surroundings: radiation between
 /// surfaces (view factors) is not modelled.

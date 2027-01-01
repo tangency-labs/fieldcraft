@@ -12,6 +12,7 @@ pub(crate) mod define;
 pub mod diagnostics;
 mod difference;
 pub(crate) mod edit;
+mod electrostatic;
 mod em_results;
 mod extrude;
 mod fatigue;
@@ -331,6 +332,7 @@ pub static ALL: &[CommandSpec] = &[
     solve::HEAT,
     solve::EXPLICIT,
     implicit_dynamic::IMPLICIT_DYNAMIC,
+    electrostatic::ELECTROSTATIC,
     solve::HISTORY,
     solve::SETTINGS,
     solve::FLUID,

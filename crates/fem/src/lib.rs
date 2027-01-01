@@ -78,6 +78,7 @@ pub mod dense;
 pub mod dof;
 pub mod dual;
 pub mod elastoplastic;
+pub mod electrostatic;
 pub mod element;
 pub mod face;
 pub mod fatigue;

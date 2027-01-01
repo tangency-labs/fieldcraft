@@ -103,6 +103,10 @@ quantities! {
     Magnetization = "magnetization", di(-1, 0, 0, 0, 1), "A/m";
     MagneticFluxDensity = "magnetic_flux_density", di(0, 1, -2, 0, -1), "T";
     MagneticVectorPotential = "magnetic_vector_potential", di(1, 1, -2, 0, -1), "T·m";
+    ElectricPotential = "electric_potential", di(2, 1, -3, 0, -1), "V";
+    ElectricField = "electric_field", di(1, 1, -3, 0, -1), "V/m";
+    ElectricCharge = "electric_charge", di(0, 0, 1, 0, 1), "C";
+    Capacitance = "capacitance", di(-2, -1, 4, 0, 2), "F";
 }
 
 impl Quantity {

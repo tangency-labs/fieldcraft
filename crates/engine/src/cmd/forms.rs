@@ -2370,6 +2370,10 @@ const UNIT_OVERRIDES: &[Field] = &[
     text("magnetic_vector_potential", "Magnetic vector potential")
         .help("Shows and takes magnetic vector potential values in this unit.")
         .hint("T·m in SI"),
+    text("electric_potential", "Electric potential").help("Shows and takes electric potential values in this unit.").hint("V in SI"),
+    text("electric_field", "Electric field").help("Shows and takes electric field values in this unit.").hint("V/m in SI"),
+    text("electric_charge", "Electric charge").help("Shows and takes electric charge values in this unit.").hint("C in SI"),
+    text("capacitance", "Capacitance").help("Shows and takes capacitance values in this unit.").hint("F in SI"),
 ];
 
 pub const UNITS: &[Field] = &[
@@ -4321,6 +4325,42 @@ pub const SOLVE_FREQUENCY: &[Field] = &[
     MAX_DOFS,
     MAX_FACTOR,
     int("max_iterations", "Max Lanczos vectors", 1, 3000).help("Cap on the Lanczos vectors.").hint("3000"),
+    THREADS,
+];
+pub const SOLVE_ELECTROSTATIC: &[Field] = &[
+    rows(
+        "conductors",
+        "Conductors",
+        &[
+            reference("set", "Set", C::Set).help("Faces, edges, nodes or elements, all at one potential.").req(),
+            num("potential", "Potential", D::Of(Quantity::ElectricPotential))
+                .help("The conductor's potential, 0 for the ground; or give its charge.")
+                .hint("from the charge"),
+            num("charge", "Charge", D::Of(Quantity::ElectricCharge))
+                .help("The total charge of a conductor that floats, 0 for one that is only insulated; or give its potential.")
+                .hint("from the potential"),
+        ],
+    )
+    .help("What holds the field; at least one has a potential.")
+    .req(),
+    rows(
+        "dielectrics",
+        "Dielectrics",
+        &[
+            reference("set", "Elements", C::Set).help("A set of elements.").req(),
+            reference("material", "Material", C::Material).help("A material with a relative permittivity.").req(),
+        ],
+    )
+    .help("What fills the space; every other element is vacuum.")
+    .hint("vacuum"),
+    choice("section", "Mesh", &[("solid", "Solid"), ("plane", "Plane section"), ("axisymmetric", "Axisymmetric section")])
+        .help("Whether the solid elements are solved or the 2D ones, as a section of a deep body or one that revolves about the Y axis.")
+        .def("\"solid\""),
+    above_zero("thickness", "Thickness", D::Length).help("The depth of a plane section.").hint("1 m"),
+    reference("set", "Region", C::Set).help("The elements that are solved; every one when empty.").hint("every element"),
+    labels("nodes", "Nodes", LabelOf::Node).help("Nodes whose potential and field the reply gives."),
+    MAX_DOFS,
+    MAX_FACTOR,
     THREADS,
 ];
 pub const SOLVE_HARMONIC: &[Field] = &[
