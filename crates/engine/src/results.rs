@@ -85,6 +85,57 @@ pub struct Modal<'a> {
 }
 
 impl<'a> Kind<'a> {
+    /// Convert the viewer's pick to the result's own state axis. A nonlinear frame
+    /// indexes a saved increment, independently of the number of attempted increments.
+    pub fn state(&self, pick: Pick) -> fieldcraft_solver::output::State {
+        use fieldcraft_solver::output::State;
+        match self {
+            Self::Frequency(_) | Self::Buckling(_) | Self::Cavity(_) => State::Mode(pick.mode),
+            Self::Static(_) => pick.frame.map_or(State::Final, State::Increment),
+            Self::Harmonic(_) | Self::Driven(_) => pick.frame.map_or(State::Final, State::Frequency),
+            _ => pick.frame.into(),
+        }
+    }
+
+    /// The physical coordinate on the requested axis. History samples have their
+    /// own clock. A buckling mode carries a load factor rather than a frequency.
+    pub fn coordinate(&self, state: fieldcraft_solver::output::State) -> Option<f64> {
+        use fieldcraft_solver::output::State;
+        match (self, state) {
+            (Self::Heat(h), State::Final) => Some(h.end_time),
+            (Self::Heat(h), State::Frame(k)) => h.times.get(k).copied(),
+            (Self::Static(s), State::Increment(k)) => Some(s.nonlinear.as_ref()?.frames.get(k)?.load_factor),
+            (Self::Explicit(e), State::Frame(k)) => Some(e.frames.get(k)?.time),
+            (Self::Explicit(e), State::History(k)) => e.history.time.get(k).copied(),
+            (Self::Fluid(f), State::Frame(k)) => Some(f.frames.get(k)?.time),
+            (Self::Fluid(f), State::History(k)) => f.history_times.get(k).copied(),
+            (Self::FluidFv(f), State::Frame(k)) => Some(f.frames.get(k)?.time),
+            (Self::FluidFv(f), State::History(k)) => f.history.times.get(k).copied(),
+            (Self::Harmonic(h), State::Frequency(k)) => Some(h.frames.get(k)?.frequency),
+            (Self::Driven(d), State::Frequency(k)) => Some(d.points.get(k)?.frequency),
+            (Self::Frequency(f), State::Mode(m)) => Some(f.modes.get(m.checked_sub(1)?)?.frequency),
+            (Self::Buckling(b), State::Mode(m)) => Some(b.modes.get(m.checked_sub(1)?)?.eigenvalue),
+            (Self::Cavity(c), State::Mode(m)) => Some(c.modes.get(m.checked_sub(1)?)?.frequency),
+            _ => None,
+        }
+    }
+
+    pub fn frame_count(&self) -> usize {
+        match self {
+            Self::Static(s) => s.nonlinear.as_ref().map_or(0, |h| h.frames.len()),
+            Self::Explicit(e) => e.frames.len(),
+            Self::Heat(h) => h.times.len(),
+            Self::Fluid(f) => f.frames.len(),
+            Self::FluidFv(f) => f.frames.len(),
+            Self::Harmonic(h) => h.frames.len(),
+            _ => 0,
+        }
+    }
+
+    pub fn frame_coordinate(&self, index: usize) -> Option<f64> {
+        self.coordinate(self.state(Pick { mode: 1, frame: Some(index) }))
+    }
+
     /// Whether it is a fluid flow (lattice or finite-volume): fields per cell, no displacements.
     pub fn is_flow(&self) -> bool {
         matches!(self, Kind::Fluid(_) | Kind::FluidFv(_))
@@ -767,8 +818,21 @@ impl Field {
     pub fn form_choices(s: &Session, step: Option<&str>) -> Option<(Vec<&'static str>, &'static str)> {
         let view = s.results_view.as_ref();
         let step = step.or(view.map(|v| v.step.as_str()))?;
-        let (result, _) = s.latest_result(step)?;
-        let mut ids: Vec<&'static str> = available_in(&s.model, result).into_iter().map(Field::id).collect();
+        let (result, current) = s.latest_result(step)?;
+        let pick = view.filter(|v| v.step == step).map_or_else(|| Pick { mode: 1, frame: None }, ResultsView::pick);
+        let mut ids: Vec<&'static str> = available_in(&s.model, result)
+            .into_iter()
+            .filter(|field| {
+                !matches!(field, Field::Published(_))
+                    || result.published().is_none()
+                    || match field.availability(result, pick) {
+                        Availability::Stored => true,
+                        Availability::Recoverable => current,
+                        Availability::Unavailable => false,
+                    }
+            })
+            .map(Field::id)
+            .collect();
         let shown = view.filter(|v| v.step == step).and_then(|v| v.contour).map(Field::id).filter(|id| ids.contains(id));
         let start = shown.or(ids.first().copied()).unwrap_or("none");
         ids.push("none");
@@ -778,7 +842,7 @@ impl Field {
     /// The availability query is independent of the current step definition.
     pub fn availability(self, r: &StepResult, pick: Pick) -> Availability {
         match (r.published(), self) {
-            (Some(source), Field::Published(view)) => source.availability(view.source, pick.frame),
+            (Some(source), Field::Published(view)) => source.availability_at(view.source, r.kind().state(pick)),
             _ => Availability::Unavailable,
         }
     }
@@ -787,7 +851,10 @@ impl Field {
     /// frames that kept them (mode shapes have no stress scale), velocity for explicit frames.
     pub fn available(r: &StepResult) -> impl Iterator<Item = Field> + '_ {
         if let Some(source) = r.published() {
-            return fieldcraft_solver::output::available_views(source, None).map(Field::Published).collect::<Vec<_>>().into_iter();
+            return fieldcraft_solver::output::available_views(source, fieldcraft_solver::output::State::Final)
+                .map(Field::Published)
+                .collect::<Vec<_>>()
+                .into_iter();
         }
         let contact = matches!(r.kind(), Kind::Static(s) if !s.contacts.is_empty());
         let plastic = match r.kind() {
@@ -1259,7 +1326,7 @@ pub fn field_values(model: &Model, r: &StepResult, field: Field, pick: Pick) -> 
         Field::WallHeatFlux => Err(unavailable()),
         Field::Published(view) => {
             if let Some(source) = r.published() {
-                Ok(source.read(view.source, pick.frame, Some(model))?.project(view.projection)?)
+                Ok(source.read_at(view.source, r.kind().state(pick), Some(model))?.project(view.projection)?)
             } else if let Kind::Static(StaticResult { temperature: Some(t), .. }) = r.kind()
                 && field == Field::Temperature
             {

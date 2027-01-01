@@ -318,6 +318,10 @@ fn warnings_with(warnings: &[String], ranges: &[fieldcraft_model::TableRange], d
 fn run_all(s: &mut Session, _: &Value) -> Result<Value> {
     use fieldcraft_model::Procedure;
     type Solve = fn(&mut Session, &Value) -> Result<Value>;
+    // Reject an invalid request before replacing any earlier step's result.
+    for step in s.model.steps() {
+        step.validate_output().map_err(|e| EngineError::Params(format!("step `{}`: {e}", step.name)))?;
+    }
     // Each solve with the command whose summary it gives (its units).
     let steps: Vec<(String, &'static str, Solve, &'static str)> = s
         .model
@@ -2271,26 +2275,32 @@ fn modal_parts(r: &ImplicitResult) -> (&[fieldcraft_solver::Mode], &[(String, u3
 /// Read each published quantity once per probe. The same reader supplies
 /// scalar contours, raw vectors and recovered data at the selected state.
 fn published_nodes(model: &Model, result: &ImplicitResult, nodes: &[u32], frame: Option<usize>) -> Result<Vec<Value>> {
-    use fieldcraft_solver::output::Values;
+    use fieldcraft_solver::output::{Location, State, Values};
     let source = result.published().ok_or_else(|| EngineError::Params("step has no published nodal results".into()))?;
+    let state = State::from(frame);
     let fields = source
         .fields()
         .iter()
-        .filter(|f| source.availability(f.id, frame) != fieldcraft_solver::Availability::Unavailable)
-        .map(|f| Ok((f.probe_key, source.read(f.id, frame, Some(model))?)))
+        .filter(|f| source.availability_at(f.id, state) != fieldcraft_solver::Availability::Unavailable)
+        .map(|f| Ok((f.probe_key, source.read_at(f.id, state, Some(model))?)))
         .collect::<Result<Vec<_>>>()?;
     nodes
         .iter()
         .map(|&label| {
-            let i = result
-                .nodes()
-                .binary_search(&label)
-                .map_err(|_| EngineError::Params(format!("node {label} is outside the domain of step `{}`", result.step())))?;
+            if result.nodes().binary_search(&label).is_err() {
+                return Err(EngineError::Params(format!("node {label} is outside the domain of step `{}`", result.step())));
+            }
             let mut row = json!({"node":label});
-            for (key, values) in &fields {
-                let value = match values {
+            for (key, samples) in &fields {
+                let i = samples.index(Location::Node(label))?;
+                let value = match &samples.values {
                     Values::Scalar(data) => data.get(i).map(|x| json!(x)),
                     Values::Vector(data) => data.get(i).map(|x| json!(x)),
+                    Values::Tensor(data) => data.get(i).map(|x| json!(x)),
+                    Values::Complex(data) => data.get(i).map(|x| json!(x)),
+                    Values::ComplexVector { real, imaginary } => {
+                        real.get(i).zip(imaginary.get(i)).map(|(re, im)| json!({"real": re, "imaginary": im}))
+                    }
                 };
                 row[*key] = value.ok_or_else(|| EngineError::Params(format!("incomplete {key} output for node {label}")))?;
             }
@@ -2307,6 +2317,9 @@ fn probe_implicit(model: &fieldcraft_model::Model, result: &ImplicitResult, step
             .locate(label)
             .ok_or_else(|| EngineError::Params(format!("node {label} has no result (it belongs to no solved element or coupled reference point)")))
     };
+    if result.published().is_some() && opt::<usize>(p, "mode")?.is_some() {
+        return Err(EngineError::invalid("mode", "this step has no modes"));
+    }
     // A frame of a nonlinear static step (from 0, the last by default) before its final state.
     if let ImplicitResult::Static(r) = result
         && let Some((k, f)) = nonlinear_frame(r, step, opt::<usize>(p, "frame")?)?
@@ -2418,16 +2431,19 @@ fn probe_implicit(model: &fieldcraft_model::Model, result: &ImplicitResult, step
         }
         ImplicitResult::Heat(r) => {
             let pick = crate::results::Pick { mode: 1, frame: opt(p, "frame")? };
-            let (frame, time) = if r.times.is_empty() && pick.frame.is_none() {
+            let (_, time) = if r.times.is_empty() && pick.frame.is_none() {
                 (0, r.end_time)
             } else {
                 crate::results::heat_state(r, pick)?
             };
-            let out = published_nodes(model, result, nodes, Some(frame))?;
+            let out = published_nodes(model, result, nodes, pick.frame)?;
             return Ok(json!({"step": step, "time": time, "nodes": out}));
         }
         ImplicitResult::Driven(_) => return Err(crate::results::no_nodal_field(step)),
         ImplicitResult::Magnetostatic(r) => {
+            if opt::<usize>(p, "frame")?.is_some() {
+                return Err(EngineError::invalid("frame", "magnetostatics has a single solution"));
+            }
             let out = published_nodes(model, result, nodes, None)?;
             let mut response = json!({"step": step, "nodes": out, "bodies": r.bodies});
             if !elements.is_empty() && r.b.is_empty() {
@@ -5339,6 +5355,13 @@ pub(crate) mod tests {
         }
         s.execute("solve.heat", &json!({"step": "Warm"})).unwrap();
         let last = s.execute("solve.probe", &json!({"step": "Warm", "nodes": [160], "frame": 10})).unwrap();
+        let result = s.result("Warm").unwrap().clone();
+        let mut changed = s.model.clone();
+        let mut steel = changed.material("Steel").unwrap().clone();
+        steel.thermal.as_mut().unwrap().conductivity = Some(fieldcraft_model::Directional::Isotropic(100.0));
+        changed.replace_material("Steel", steel).unwrap();
+        let error = result.published().unwrap().read_at("heat_flux", fieldcraft_solver::output::State::Frame(0), Some(&changed)).unwrap_err();
+        assert!(error.to_string().contains("original model"));
         let default = s.execute("solve.probe", &json!({"step": "Warm", "nodes": [160]})).unwrap();
         assert_eq!(last, default);
         assert!(last["nodes"][0]["reaction"].is_number());
@@ -5374,6 +5397,17 @@ pub(crate) mod tests {
         s.execute("model.step.edit", &json!({"name":"Warm","output":["temperature"]})).unwrap();
         let stale = s.results_report();
         assert_eq!(stale["contour"]["field"], "heat_flux");
+        let (result, current) = s.latest_result("Warm").unwrap();
+        assert!(!current);
+        let source = result.published().unwrap();
+        use fieldcraft_solver::output::State;
+        assert!(source.read_at("heat_flux", State::Frame(0), None).is_err());
+        let error = source.read_at("heat_flux", State::Frame(0), Some(&s.model)).unwrap_err();
+        assert!(error.to_string().contains("original model"));
+        assert!(source.read_at("heat_flux", State::Final, None).is_ok());
+        assert!(source.read_at("heat_flux", State::Mode(1), None).is_err());
+        assert_eq!(result.kind().coordinate(State::Frame(1)), Some(1.0));
+        assert_eq!(result.kind().coordinate(State::Frame(11)), None);
         let early = s.execute("results.frame", &json!({"step":"Warm","frame":0})).unwrap();
         assert!(early["contour_unavailable"].is_string());
         assert!(s.results_view.as_ref().unwrap().contour.is_none());
@@ -6511,6 +6545,21 @@ pub(crate) mod tests {
         assert!(s.execute("results.contour", &json!({"field": "von_mises"})).is_err());
         let all = s.execute("solve.run", &json!({})).unwrap();
         assert_eq!(all["steps"][0]["procedure"], "magnetostatic", "{all}");
+    }
+
+    #[test]
+    fn invalid_saved_output_is_rejected_by_direct_and_command_solves() {
+        let mut s = Session::default();
+        magnetostatic_plate(&mut s);
+        let mut step = s.model.step("Motor").unwrap().clone();
+        step.output.insert(fieldcraft_model::OutputVariable::ElectricField);
+        s.model.replace_step(step).unwrap();
+        let error = fieldcraft_solver::solve_magnetostatic(&s.model, Some("Motor"), &Default::default()).unwrap_err();
+        assert!(error.to_string().contains("magnetostatic does not support output `electric_field`"));
+        for command in ["solve.magnetostatic", "solve.run"] {
+            let error = s.execute(command, &json!({})).unwrap_err().to_string();
+            assert!(error.contains("electric_field") && error.contains("magnetic_potential"), "{command} {error}");
+        }
     }
 
     #[test]

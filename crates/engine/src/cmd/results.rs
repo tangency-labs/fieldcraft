@@ -438,15 +438,13 @@ fn animate(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn frame(s: &mut Session, p: &Value) -> Result<Value> {
     let step = step_for(s, p, Want::Frames)?;
-    let times: Vec<f64> = match s.latest_result(&step).map(|(r, _)| r.kind()) {
-        Some(Kind::Explicit(e)) => e.frames.iter().map(|f| f.time).collect(),
-        Some(Kind::Static(r)) => r.nonlinear.as_ref().map(|h| h.load_factors()).unwrap_or_default(),
-        Some(Kind::Fluid(f)) => f.frames.iter().map(|f| f.time).collect(),
-        Some(Kind::FluidFv(f)) => f.frames.iter().map(|f| f.time).collect(),
-        Some(Kind::Heat(h)) => h.times.clone(),
-        Some(Kind::Harmonic(h)) => h.frequencies(),
-        _ => Vec::new(),
-    };
+    let times: Vec<f64> = s
+        .latest_result(&step)
+        .map(|(r, _)| {
+            let kind = r.kind();
+            (0..kind.frame_count()).filter_map(|i| kind.frame_coordinate(i)).collect()
+        })
+        .unwrap_or_default();
     let last = times.len().checked_sub(1).ok_or_else(|| EngineError::Params(format!("step `{step}` has no field frames")))?;
     // A time (explicit, fluid) is in the display system; a nonlinear static step's is a load factor.
     let time_value = match (p.get("time"), s.latest_result(&step).map(|(r, _)| r.kind())) {
@@ -1579,6 +1577,7 @@ fn vtu_fields(r: &crate::StepResult, state: State, nodes: &[u32], elements: &[u3
                     match source.read(field.id, Some(k), None)? {
                         fieldcraft_solver::output::Values::Scalar(t) => add(field.id, point, 1, spread(nodes, &h.nodes, &scalars(t)), false),
                         fieldcraft_solver::output::Values::Vector(v) => add(field.id, point, 3, spread(nodes, &h.nodes, &v), false),
+                        _ => return Err(EngineError::Params(format!("unsupported VTU representation for {}", field.id))),
                     }
                 }
             }

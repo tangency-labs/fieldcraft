@@ -5290,6 +5290,16 @@ mod tests {
                 let declaration = fieldcraft_model::OutputSpec::for_tag(variant.tag).unwrap();
                 assert_eq!(specs[variant.tag], json!(declaration));
                 assert_eq!(declaration.options.iter().filter(|o| o.default).count(), declaration.defaults().len());
+                let mut ids = std::collections::BTreeSet::new();
+                for option in declaration.options {
+                    assert!(ids.insert(option.id), "{} repeats {}", variant.tag, option.id);
+                    for member in option.includes {
+                        assert!(ids.insert(member), "{} repeats {member}", variant.tag);
+                    }
+                }
+                for fixed in declaration.fixed {
+                    assert!(ids.insert(fixed.id), "{} repeats {}", variant.tag, fixed.id);
+                }
             }
             assert_eq!(output["items"]["type"], "string");
             assert!(output["items"].get("enum").is_none());

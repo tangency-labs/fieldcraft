@@ -17,16 +17,35 @@ The baseline covers the pilot nodal fields. Their fixed outputs and integration 
 
 ## Shared protocol
 
-Start with the data needed by the next procedure. Keep the existing nodal reader usable while extending the contract.
+The shared types are in [model output](../../crates/model/src/output.rs) and [solver output](../../crates/solver/src/output.rs). Each procedure migration still needs to use them for its own payload.
 
-- [ ] Audit each [procedure declaration](../../crates/model/src/output.rs) against the solver, command reply and saved payload. Record the selectable families, fixed outputs, internal prerequisites, defaults and restrictions. Resolve every advertised quantity that the solver cannot supply.
-- [ ] Make validation consistent for direct solves, individual commands and `solve.run`. Define how a supported quantity restricted by element family, material or settings reports its absence.
-- [ ] Describe fixed outputs and bundles in a form consumers can query. Keep labels, units, probe keys, view IDs and preference order with the provider. Define which summaries depend on each field.
-- [ ] Extend state selection beyond `Option<usize>`. Map [`Pick`](../../crates/engine/src/results.rs) and command arguments to single solutions, saved times, increments, modes and frequencies. Preserve physical coordinates, indexing conventions and independent history sampling.
-- [ ] Describe domains and ordering for nodes, reference points, elements, integration points, sections, cells, surfaces, bodies and ports. Include missing samples and per-location restrictions.
-- [ ] Support the value shapes the readers need, including tensors, complex pairs, histories and integrals. Keep physical quantities distinct from derived views such as von Mises stress and phase.
-- [ ] Make availability and reading use the same state, domain and recovery rules. Carry a reason for a failed explicit read. Check model compatibility before recovery and keep listing free of field computation.
-- [ ] Register each provider's descriptors for pre-solve discovery and saved views. Check ID collisions and preserve existing command keys. Keep dependencies within the [crate layers](../architecture.md).
+- [x] Compare all 14 procedure declarations with their solvers, replies and saved payloads. Remove unsupported choices and record the remaining retention work below.
+- [x] Validate requests at step selection and before `solve.run`. Keep incompatible saved selections inspectable. Describe restrictions in the declaration and report absent data at access time.
+- [x] Expose fixed outputs, bundle members, restrictions and field-dependent summary keys through the step schema. Keep probe keys, units and ordered views with the result provider.
+- [x] Map [`Pick`](../../crates/engine/src/results.rs) to typed states. Resolve time, load factor, mode and frequency coordinates independently of history sampling.
+- [x] Pair samples with their domain and sample order. Support location checks and missing samples independently of zero values.
+- [x] Support tensors, complex pairs, histories and integrals. Share von Mises and harmonic projections with the scalar view interface.
+- [x] Use the same access decision for listing and reading. Check the model before heat recovery and explain unavailable reads.
+- [x] Register the two current providers for discovery. Test procedure IDs, probe keys, view IDs and the existing command keys.
+
+### Declaration audit
+
+The table records the current selection and the retention rules that the next migrations need to address. The [typed codecs](../../crates/io/src/rstore/kinds) preserve the corresponding payloads.
+
+| Procedure | Selectable quantities and defaults | Fixed data, prerequisites and limitations |
+| --- | --- | --- |
+| `magnetostatic` | Potential and magnetic field, both on | Forces and torques use the working potential. The field includes integration points and controls the maximum field. |
+| `heat_transfer` | Temperature and heat flux, both on | Final reactions, load flows and balance remain. Early flux recovery requires both fields and the matching model. |
+| `static` | Displacement, reaction force, stress and strain, all on | The final result currently keeps all families. Prestress and buckling use the working equilibrium. |
+| `coupled_temperature_displacement` | Static defaults plus temperature | The thermal solution drives strain. The result has temperature and no flux payload. Older journals can still contain the former flux request. |
+| `nonlinear_static` | Static defaults plus optional plastic strain, off | Committed state and increments support continuation. Frame stress and plastic strain follow the selection. Final fields are still retained. |
+| `explicit_dynamic` | Displacement and stress on, strain and plastic strain off | Histories include constraint forces. Stress also retains plastic strain for inelastic elements. Section and damage data depend on the element and material. |
+| `implicit_dynamic` | Displacement and stress on, strain off | Motion is currently retained at every field frame. Stress and strain cover solids, 2D and truss elements. The engine stores the explicit result shape. |
+| `frequency`, `buckle` | Displacement on | The solvers currently retain normalized shapes. Frequencies and modal participation or buckling factors accompany them. Imperfections use a buckling mode. |
+| `harmonic` | Displacement on | The solver retains complex motion at each frequency. Views derive amplitude and phase from the same pair. |
+| `cavity` | Electric field on | Eigenfrequencies accompany the normalized mode fields. Field retention still needs to follow the request. |
+| `driven` | Empty list | Port matrices and modes are fixed. The solve command separately controls far-field sampling. |
+| `fluid`, `fluid_fv` | Empty list | Grid or cell fields and histories depend on the flow configuration. Thermal and free-surface fields depend on the lattice model. |
 
 ## Procedure migrations
 
@@ -40,7 +59,7 @@ Finish the pilot readers first, then migrate the shared structural results, mode
 ### Structural results
 
 - [ ] **Linear static** (`static`). In [`StaticResult`](../../crates/solver/src/analysis.rs), map motion and rotation, reactions and moments, stress, strain, derived measures, reference points, shells and beams. Verify independent stress and strain requests. Preserve the working solution used by prestress and buckling.
-- [ ] **Coupled temperature–displacement** (`coupled_temperature_displacement`). Reuse the static contract. Audit temperature and heat flux against the actual coupled calculation. Keep the temperature driving thermal strain available internally with either thermal output omitted.
+- [ ] **Coupled temperature–displacement** (`coupled_temperature_displacement`). Reuse the static contract. Keep the temperature driving thermal strain available internally when temperature output is omitted.
 - [ ] **Nonlinear static** (`nonlinear_static`). In [nonlinear analysis](../../crates/solver/src/nonlinear.rs), align final and increment fields, plastic strain and contact results. Distinguish omitted data from frames skipped under the storage budget. Test continuation with minimal public output.
 - [ ] **Explicit dynamics** (`explicit_dynamic`). In [integration](../../crates/explicit/src/integrate.rs), specify the motion bundle, stress, strain, plasticity, damage, section results and reactions. Resolve the current stress-or-plastic retention rule. Verify separate field and history intervals, energy accounting and output limits.
 - [ ] **Implicit dynamics** (`implicit_dynamic`). Cover [dynamic results](../../crates/solver/src/implicit_dynamic.rs) and the [conversion to explicit results](../../crates/engine/src/cmd/implicit_dynamic.rs). Check motion, reactions and stress or strain restrictions by element type. Preserve the original procedure's availability through conversion and reopening.
@@ -48,11 +67,11 @@ Finish the pilot readers first, then migrate the shared structural results, mode
 
 ### Modes and frequency response
 
-- [ ] **Frequency** (`frequency`). Separate eigenvalues, participation and effective mass from the normalized shapes in [modal analysis](../../crates/solver/src/analysis.rs). Audit the optional reaction, stress and strain choices against the available modal quantities. Check mode selection and normalization.
-- [ ] **Buckling** (`buckle`). Publish load factors and shapes from [buckling](../../crates/solver/src/buckle.rs). Verify the shared modal declaration for this procedure. Identify the shape required for an imperfection and report its absence explicitly.
+- [ ] **Frequency** (`frequency`). Separate eigenvalues, participation and effective mass from the normalized shapes in [modal analysis](../../crates/solver/src/analysis.rs). Apply the displacement selection to mode shapes. Check mode selection and normalization.
+- [ ] **Buckling** (`buckle`). Publish load factors and shapes from [buckling](../../crates/solver/src/buckle.rs). Check the buckling declaration against the modal payload. Identify the shape required for an imperfection and report its absence explicitly.
 - [ ] **Harmonic** (`harmonic`). In [harmonic response](../../crates/solver/src/harmonic.rs), bind real and imaginary motion, rotations and reference points to the same frequency. Derive amplitude and phase from the complex pair. Verify each representation against a known response.
 - [ ] **Cavity** (`cavity`). In [cavity modes](../../crates/solver/src/cavity.rs), distinguish eigenfrequency and quality from the normalized electric field. Check mode-specific probes and contours with and without field output.
-- [ ] **Driven electromagnetics** (`driven`). Split the shared electric declaration. [Driven results](../../crates/solver/src/driven.rs) have port matrices, port modes and optional far-field data by frequency. Define their selection and fixed data, expose an empty nodal list and verify the [port and far-field commands](../../crates/engine/src/cmd/em_results.rs).
+- [ ] **Driven electromagnetics** (`driven`). [Driven results](../../crates/solver/src/driven.rs) have port matrices, port modes and optional far-field data by frequency. Expose the fixed data and an empty nodal list and verify the [port and far-field commands](../../crates/engine/src/cmd/em_results.rs).
 
 ### Flow
 

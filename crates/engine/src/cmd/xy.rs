@@ -222,19 +222,18 @@ fn series<'a>(s: &'a Session, units: &'a DisplaySystem, step: &str, r: &'a StepR
         let value = move |pick: Pick| -> Result<f64> { Ok(field_values(model, r, field, pick)?.get(at).copied().unwrap_or(f64::NAN)) };
         let y_label = format!("{} at node {label}", field.title(r, units));
         let (len, frames, x): (usize, bool, Box<dyn Fn(usize) -> f64 + 'a>) = match r.kind() {
-            Kind::Static(st) => {
-                let h = st.nonlinear.as_ref().ok_or_else(|| {
-                    y_error(format!("step `{step}` is a linear static step: one state, nothing to plot against (a nonlinear static step keeps a frame per increment)"))
-                })?;
-                (h.frames.len(), true, Box::new(move |i| h.frames.get(i).map_or(f64::NAN, |f| f.load_factor)))
+            Kind::Static(st) if st.nonlinear.is_none() => {
+                return Err(y_error(format!(
+                    "step `{step}` is a linear static step: one state, nothing to plot against (a nonlinear static step keeps a frame per increment)"
+                )));
             }
-            Kind::Explicit(e) => (e.frames.len(), true, Box::new(move |i| e.frames.get(i).map_or(f64::NAN, |f| f.time))),
-            Kind::Heat(h) => (h.times.len(), true, Box::new(move |i| h.times.get(i).copied().unwrap_or(f64::NAN))),
+            Kind::Static(_) | Kind::Explicit(_) | Kind::Heat(_) | Kind::Harmonic(_) => {
+                (r.kind().frame_count(), true, Box::new(move |i| r.kind().frame_coordinate(i).unwrap_or(f64::NAN)))
+            }
             Kind::Frequency(FrequencyResult { modes, .. }) | Kind::Buckling(BucklingResult { modes, .. }) => {
                 (modes.len(), false, Box::new(|i| i as f64 + 1.0))
             }
             Kind::Cavity(c) => (c.modes.len(), false, Box::new(|i| i as f64 + 1.0)),
-            Kind::Harmonic(h) => (h.frames.len(), true, Box::new(move |i| h.frames.get(i).map_or(f64::NAN, |f| f.frequency))),
             Kind::Magnetostatic(_) => {
                 return Err(y_error(format!("step `{step}` is a magnetostatic step: one state, nothing to plot against")));
             }

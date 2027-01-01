@@ -1173,6 +1173,10 @@ fn step_create(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(o) = opt(p, "output")? {
         step.output = o;
         step.validate_output()?;
+    } else if s.legacy_replay && matches!(step.procedure, fieldcraft_model::Procedure::CoupledTemperatureDisplacement {}) {
+        // Pre-format-3 journals omitted the output list. Replay the original default
+        // so the journal and the stored model still describe the same request.
+        step.output.insert(fieldcraft_model::OutputVariable::HeatFlux);
     }
     step.boundary_conditions = opt(p, "boundary_conditions")?.unwrap_or_default();
     step.loads = opt(p, "loads")?.unwrap_or_default();

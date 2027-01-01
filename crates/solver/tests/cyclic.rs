@@ -678,7 +678,7 @@ fn other_analyses_refuse_a_sector() {
         let mut m = g.model.clone();
         let mut step = m.steps()[0].clone();
         step.name = "Other".into();
-        step.procedure = procedure;
+        step.set_procedure(procedure);
         m.add_step(step, None).unwrap();
         m
     };

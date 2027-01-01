@@ -85,22 +85,20 @@ impl HarmonicField {
     /// (frequency) `pick` shows.
     pub fn values(self, h: &HarmonicResult, pick: Pick) -> Result<Vec<f64>> {
         let f = frame(h, pick)?;
-        let of = |re: &[f64; 3], im: &[f64; 3]| {
-            let component = |c: usize| fieldcraft_solver::harmonic::amplitude_and_phase(re[c], im[c]);
-            match self {
-                HarmonicField::Amplitude => (0..3).map(|c| re[c] * re[c] + im[c] * im[c]).sum::<f64>().sqrt(),
-                HarmonicField::AmplitudeX => component(0).0,
-                HarmonicField::AmplitudeY => component(1).0,
-                HarmonicField::AmplitudeZ => component(2).0,
-                HarmonicField::PhaseX => component(0).1,
-                HarmonicField::PhaseY => component(1).1,
-                HarmonicField::PhaseZ => component(2).1,
-                HarmonicField::ImaginaryX => im[0],
-                HarmonicField::ImaginaryY => im[1],
-                HarmonicField::ImaginaryZ => im[2],
-            }
+        use fieldcraft_solver::output::{Projection, Values};
+        let projection = match self {
+            Self::Amplitude => Projection::Magnitude,
+            Self::AmplitudeX => Projection::AmplitudeComponent(0),
+            Self::AmplitudeY => Projection::AmplitudeComponent(1),
+            Self::AmplitudeZ => Projection::AmplitudeComponent(2),
+            Self::PhaseX => Projection::PhaseComponent(0),
+            Self::PhaseY => Projection::PhaseComponent(1),
+            Self::PhaseZ => Projection::PhaseComponent(2),
+            Self::ImaginaryX => Projection::ImaginaryComponent(0),
+            Self::ImaginaryY => Projection::ImaginaryComponent(1),
+            Self::ImaginaryZ => Projection::ImaginaryComponent(2),
         };
-        Ok(f.displacement.iter().zip(&f.displacement_imag).map(|(re, im)| of(re, im)).collect())
+        Ok(Values::ComplexVector { real: &f.displacement, imaginary: &f.displacement_imag }.project(projection)?)
     }
 }
 

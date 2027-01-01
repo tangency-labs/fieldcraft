@@ -82,11 +82,36 @@ pub struct OutputOption {
     pub id: &'static str,
     pub label: &'static str,
     pub default: bool,
+    /// Other physical outputs governed by this choice.
+    #[serde(skip_serializing_if = "slice_empty")]
+    pub includes: &'static [&'static str],
+    /// Solve reply keys that require this quantity.
+    #[serde(skip_serializing_if = "slice_empty")]
+    pub summaries: &'static [&'static str],
+    /// A supported output can still be absent for a particular model or state.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restriction: Option<&'static str>,
+}
+
+fn slice_empty(items: &[&str]) -> bool {
+    items.is_empty()
 }
 
 impl OutputOption {
     pub const fn new(id: &'static str, label: &'static str, default: bool) -> Self {
-        Self { id, label, default }
+        Self { id, label, default, includes: &[], summaries: &[], restriction: None }
+    }
+
+    pub const fn restricted_to(self, restriction: &'static str) -> Self {
+        Self { restriction: Some(restriction), ..self }
+    }
+
+    pub const fn with_members(self, includes: &'static [&'static str]) -> Self {
+        Self { includes, ..self }
+    }
+
+    pub const fn with_summaries(self, summaries: &'static [&'static str]) -> Self {
+        Self { summaries, ..self }
     }
 
     pub const fn variable(self) -> OutputVariable {
@@ -98,17 +123,35 @@ impl OutputOption {
     }
 }
 
+/// A physical output governed by the procedure and its settings.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct FixedOutput {
+    pub id: &'static str,
+    pub label: &'static str,
+}
+
+impl FixedOutput {
+    pub const fn new(id: &'static str, label: &'static str) -> Self {
+        Self { id, label }
+    }
+}
+
 /// The solver's declaration. The form and command schema transport the same
-/// labels, defaults and fixed-output description as the step constructor.
+/// labels, defaults and fixed outputs as the step constructor.
 #[derive(Debug, Clone, Copy, Default, Serialize)]
 pub struct OutputSpec {
     pub options: &'static [OutputOption],
-    pub fixed: Option<&'static str>,
+    pub fixed: &'static [FixedOutput],
 }
 
 impl OutputSpec {
-    pub const fn new(options: &'static [OutputOption], fixed: Option<&'static str>) -> Self {
+    pub const fn new(options: &'static [OutputOption], fixed: &'static [FixedOutput]) -> Self {
         Self { options, fixed }
+    }
+
+    /// The selection controlling a physical output, including a member of a bundle.
+    pub fn option(self, id: &str) -> Option<OutputOption> {
+        self.options.iter().copied().find(|o| o.id == id || o.includes.contains(&id))
     }
 
     pub fn defaults(self) -> BTreeSet<OutputVariable> {
@@ -134,13 +177,16 @@ impl OutputSpec {
         Some(match tag {
             "static" => structural::STATIC,
             "nonlinear_static" => structural::NONLINEAR,
-            "frequency" | "buckle" => structural::MODAL,
+            "frequency" => structural::FREQUENCY,
+            "buckle" => structural::BUCKLE,
             "harmonic" => structural::HARMONIC,
             "explicit_dynamic" => structural::EXPLICIT,
             "implicit_dynamic" => structural::IMPLICIT,
             "coupled_temperature_displacement" => structural::COUPLED,
-            "fluid" | "fluid_fv" => Self::default(),
-            "cavity" | "driven" => ELECTRIC,
+            "fluid" => LATTICE,
+            "fluid_fv" => FINITE_VOLUME,
+            "cavity" => CAVITY,
+            "driven" => DRIVEN,
             "heat_transfer" => heat::OUTPUT,
             "magnetostatic" => magnetostatic::OUTPUT,
             _ => return None,
@@ -148,43 +194,94 @@ impl OutputSpec {
     }
 }
 
-const ELECTRIC: OutputSpec = OutputSpec::new(&[OutputOption::new("electric_field", "Electric field", true)], None);
+const LATTICE: OutputSpec = OutputSpec::new(
+    &[],
+    &[
+        FixedOutput::new("velocity", "Lattice velocity"),
+        FixedOutput::new("pressure", "Pressure"),
+        FixedOutput::new("wall_forces", "Wall forces"),
+        FixedOutput::new("history", "Flow histories"),
+    ],
+);
+const FINITE_VOLUME: OutputSpec = OutputSpec::new(
+    &[],
+    &[
+        FixedOutput::new("velocity", "Cell velocity"),
+        FixedOutput::new("pressure", "Pressure"),
+        FixedOutput::new("vorticity", "Vorticity"),
+        FixedOutput::new("history", "Force and probe histories"),
+    ],
+);
+const CAVITY: OutputSpec =
+    OutputSpec::new(&[OutputOption::new("electric_field", "Electric field", true)], &[FixedOutput::new("frequency", "Eigenfrequencies")]);
+const DRIVEN: OutputSpec = OutputSpec::new(&[], &[FixedOutput::new("sparameters", "S-parameters"), FixedOutput::new("port_modes", "Port modes")]);
 
 pub mod heat {
-    use super::{OutputOption, OutputSpec};
+    use super::{FixedOutput, OutputOption, OutputSpec};
 
-    pub const TEMPERATURE: OutputOption = OutputOption::new("temperature", "Temperature", true);
-    pub const FLUX: OutputOption = OutputOption::new("heat_flux", "Heat flux", true);
-    pub const OUTPUT: OutputSpec = OutputSpec::new(&[TEMPERATURE, FLUX], Some("Final heat reactions and load flows are always kept."));
+    pub const TEMPERATURE: OutputOption = OutputOption::new("temperature", "Temperature", true).with_summaries(&[
+        "min_temperature",
+        "max_temperature",
+        "lowest_temperature",
+        "highest_temperature",
+    ]);
+    pub const FLUX: OutputOption = OutputOption::new("heat_flux", "Heat flux", true).with_members(&["element_heat_flux"]);
+    pub const REACTION: FixedOutput = FixedOutput::new("reaction", "Final heat reactions");
+    pub const OUTPUT: OutputSpec = OutputSpec::new(
+        &[TEMPERATURE, FLUX],
+        &[
+            REACTION,
+            FixedOutput::new("heat_flows", "Load flows"),
+            FixedOutput::new("heat_supplied", "Applied heat"),
+            FixedOutput::new("heat_removed", "Reaction heat"),
+        ],
+    );
 }
 
 pub mod magnetostatic {
-    use super::{OutputOption, OutputSpec};
+    use super::{FixedOutput, OutputOption, OutputSpec};
 
     pub const POTENTIAL: OutputOption = OutputOption::new("magnetic_potential", "Magnetic potential", true);
-    pub const FIELD: OutputOption = OutputOption::new("magnetic_field", "Magnetic field", true);
-    pub const OUTPUT: OutputSpec = OutputSpec::new(&[POTENTIAL, FIELD], Some("Body forces and torques are always kept."));
+    pub const FIELD: OutputOption =
+        OutputOption::new("magnetic_field", "Magnetic field", true).with_members(&["element_magnetic_field"]).with_summaries(&["max_b"]);
+    pub const OUTPUT: OutputSpec =
+        OutputSpec::new(&[POTENTIAL, FIELD], &[FixedOutput::new("body_force", "Body forces"), FixedOutput::new("body_torque", "Body torques")]);
 }
 
 mod structural {
-    use super::{OutputOption, OutputSpec, heat};
+    use super::{FixedOutput, OutputOption, OutputSpec, heat};
 
-    const MOTION: OutputOption = OutputOption::new("displacement", "Displacement", true);
-    const REACTION: OutputOption = OutputOption::new("reaction_force", "Reaction force", true);
-    const STRESS: OutputOption = OutputOption::new("stress", "Stress", true);
+    const MOTION: OutputOption =
+        OutputOption::new("displacement", "Displacement", true).with_members(&["rotation"]).with_summaries(&["max_displacement"]);
+    const REACTION: OutputOption = OutputOption::new("reaction_force", "Reaction force", true).with_members(&["reaction_moment"]);
+    const STRESS: OutputOption = OutputOption::new("stress", "Stress", true).with_summaries(&["max_von_mises"]);
     const STRAIN: OutputOption = OutputOption::new("strain", "Strain", true);
-    const PLASTIC: OutputOption = OutputOption::new("plastic_strain", "Plastic strain", false);
-    const OPTIONAL_REACTION: OutputOption = OutputOption { default: false, ..REACTION };
-    const OPTIONAL_STRESS: OutputOption = OutputOption { default: false, ..STRESS };
+    const PLASTIC: OutputOption = OutputOption::new("plastic_strain", "Plastic strain", false).restricted_to("Plastic materials only");
     const OPTIONAL_STRAIN: OutputOption = OutputOption { default: false, ..STRAIN };
+    const DYNAMIC_MOTION: OutputOption = MOTION.with_members(&["rotation", "velocity", "angular_velocity"]).with_summaries(&[]);
+    const MODAL_MOTION: OutputOption = MOTION.with_summaries(&[]);
+    const SOLIDS: &str = "Solid, 2D and truss elements only";
+    const HISTORY: FixedOutput = FixedOutput::new("history", "Energy, momentum and constraint histories");
+    const TOTALS: FixedOutput = FixedOutput::new("balance", "Applied and reaction totals");
 
-    pub const STATIC: OutputSpec = OutputSpec::new(&[MOTION, REACTION, STRESS, STRAIN], None);
-    pub const NONLINEAR: OutputSpec = OutputSpec::new(&[MOTION, REACTION, STRESS, STRAIN, PLASTIC], None);
-    pub const MODAL: OutputSpec = OutputSpec::new(&[MOTION, OPTIONAL_REACTION, OPTIONAL_STRESS, OPTIONAL_STRAIN], None);
-    pub const HARMONIC: OutputSpec = OutputSpec::new(&[MOTION], None);
-    pub const EXPLICIT: OutputSpec = OutputSpec::new(&[MOTION, OPTIONAL_REACTION, STRESS, OPTIONAL_STRAIN, PLASTIC], None);
-    pub const IMPLICIT: OutputSpec = OutputSpec::new(&[MOTION, OPTIONAL_REACTION, STRESS, OPTIONAL_STRAIN], None);
-    pub const COUPLED: OutputSpec = OutputSpec::new(&[MOTION, REACTION, STRESS, STRAIN, heat::TEMPERATURE, heat::FLUX], None);
+    pub const STATIC: OutputSpec = OutputSpec::new(&[MOTION, REACTION, STRESS, STRAIN], &[TOTALS]);
+    pub const NONLINEAR: OutputSpec = OutputSpec::new(
+        &[MOTION, REACTION, STRESS, STRAIN, PLASTIC.with_summaries(&["max_plastic_strain"])],
+        &[TOTALS, FixedOutput::new("increments", "Increment history")],
+    );
+    pub const FREQUENCY: OutputSpec = OutputSpec::new(
+        &[MODAL_MOTION],
+        &[FixedOutput::new("frequency", "Eigenfrequencies"), FixedOutput::new("participation", "Participation and effective mass")],
+    );
+    pub const BUCKLE: OutputSpec = OutputSpec::new(&[MODAL_MOTION], &[FixedOutput::new("load_factor", "Buckling load factors")]);
+    pub const HARMONIC: OutputSpec = OutputSpec::new(&[MODAL_MOTION], &[]);
+    pub const EXPLICIT: OutputSpec = OutputSpec::new(&[DYNAMIC_MOTION, STRESS.with_summaries(&[]), OPTIONAL_STRAIN, PLASTIC], &[HISTORY]);
+    pub const IMPLICIT: OutputSpec = OutputSpec::new(
+        &[MOTION.with_members(&["velocity"]), STRESS.with_summaries(&[]).restricted_to(SOLIDS), OPTIONAL_STRAIN.restricted_to(SOLIDS)],
+        &[HISTORY],
+    );
+    pub const COUPLED: OutputSpec =
+        OutputSpec::new(&[MOTION, REACTION, STRESS, STRAIN, OutputOption::new(heat::TEMPERATURE.id, heat::TEMPERATURE.label, true)], &[TOTALS]);
 }
 
 #[cfg(test)]
@@ -192,8 +289,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_produced_quantities_are_selectable() {
+        for (tag, id) in [
+            ("driven", "electric_field"),
+            ("coupled_temperature_displacement", "heat_flux"),
+            ("explicit_dynamic", "reaction_force"),
+            ("implicit_dynamic", "reaction_force"),
+            ("frequency", "stress"),
+            ("buckle", "strain"),
+        ] {
+            let spec = OutputSpec::for_tag(tag).unwrap();
+            assert!(!spec.supports(id), "{tag} advertises {id}");
+            assert!(spec.validate(tag, &[OutputVariable::new(id)].into_iter().collect()).is_err());
+        }
+        assert!(OutputSpec::for_tag("cavity").unwrap().supports("electric_field"));
+        assert!(OutputSpec::for_tag("driven").unwrap().defaults().is_empty());
+        assert_eq!(heat::OUTPUT.option("element_heat_flux").unwrap().id, heat::FLUX.id);
+        assert!(!heat::OUTPUT.supports("element_heat_flux"));
+        assert!(!heat::OUTPUT.supports(heat::REACTION.id));
+    }
+
+    #[test]
     fn a_new_quantity_needs_only_a_declaration() {
-        const SPEC: OutputSpec = OutputSpec::new(&[OutputOption::new("test.energy", "Energy", true)], None);
+        const SPEC: OutputSpec = OutputSpec::new(&[OutputOption::new("test.energy", "Energy", true)], &[]);
         let request = SPEC.defaults();
         assert_eq!(serde_json::to_value(&request).unwrap(), serde_json::json!(["test.energy"]));
         let read = serde_json::from_value(serde_json::json!(["test.energy"])).unwrap();

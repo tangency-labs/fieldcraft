@@ -1771,6 +1771,7 @@ fn chain_results(
         let Procedure::NonlinearStatic(settings) = &s.procedure else {
             return Err(Error::Invalid(format!("step `{name}` is not a nonlinear static step")));
         };
+        s.validate_output()?;
         settings.validate()?;
         chain.push((s, settings));
         if chain.len() > model.steps().len() {

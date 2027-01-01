@@ -2022,6 +2022,31 @@ impl Step {
     }
 }
 
+impl StepInputs<'_> {
+    /// Hash the serialized inputs with optional geometry source hashes, in file order.
+    /// The solver needs only the model part. File identity includes the geometry sources.
+    pub fn definition_hash<'a>(&self, sources: impl Iterator<Item = &'a str>) -> Option<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        struct HashWriter(Sha256);
+        impl std::io::Write for HashWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.update(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut h = HashWriter(Sha256::new());
+        serde_json::to_writer(&mut h, self).ok()?;
+        for source in sources {
+            h.0.update(b"\0");
+            h.0.update(source.as_bytes());
+        }
+        Some(h.0.finalize().into())
+    }
+}
+
 impl Model {
     /// What solving step `name` reads: the mesh, the materials, sections, interactions and every
     /// definition that acts in all steps, the step itself and the boundary conditions, loads and
@@ -2148,6 +2173,7 @@ impl Model {
         if !wanted(&step.procedure) {
             return Err(Error::Invalid(format!("step `{}` is a {} step, not a {what} one", step.name, step.procedure.name())));
         }
+        step.validate_output().map_err(|e| context("step", &step.name, e))?;
         Ok(step)
     }
 

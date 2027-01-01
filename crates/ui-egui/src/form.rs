@@ -1576,8 +1576,14 @@ impl Form<'_> {
                 self.touch(f.key);
             }
         }
-        if let Some(text) = spec.fixed {
-            fields::note(ui, &self.style, text, self.style.dim);
+        for option in spec.options {
+            if let Some(restriction) = option.restriction {
+                fields::note(ui, &self.style, &format!("{} — {restriction}", option.label), self.style.dim);
+            }
+        }
+        if !spec.fixed.is_empty() {
+            let labels: Vec<_> = spec.fixed.iter().map(|output| output.label).collect();
+            fields::note(ui, &self.style, &format!("Fixed outputs — {}", labels.join(", ")), self.style.dim);
         }
         self.problem_note(ui, f.key);
     }

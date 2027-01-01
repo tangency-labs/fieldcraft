@@ -66,7 +66,7 @@
 
 use std::borrow::Cow;
 
-use crate::output::{Access, NodalField, Projection, PublishedResult, Values, View};
+use crate::output::{Access, Domain, Field, Projection, Provider, PublishedResult, Samples, State, Values, View};
 use fieldcraft_fem::element::{Extrapolation, extrapolation};
 use fieldcraft_fem::frame::norm;
 use fieldcraft_fem::heat::{Conduction, PointFlux, face_film, face_radiation, face_weights};
@@ -313,6 +313,8 @@ pub struct HeatExtreme {
 /// The temperatures of a transient step over all its increments, and the bounds its conditions set.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HeatHistory {
+    /// For direct recovery from a live solve. Reopened results use the file's definition hash.
+    recovery_inputs: Option<[u8; 32]>,
     pub min: HeatExtreme,
     pub max: HeatExtreme,
     /// The lowest temperature the conditions allow, `None` when some heat leaves by a source or
@@ -470,6 +472,7 @@ impl<'m> HistoryRecord<'m> {
             frame,
         };
         HeatHistory {
+            recovery_inputs: None,
             min: extreme(self.min),
             max: extreme(self.max),
             lower: (!self.cooled).then_some(self.range[0]),
@@ -534,40 +537,62 @@ pub const TEMPERATURE: View =
     View::new(output::TEMPERATURE, Quantity::Temperature, output::TEMPERATURE.id, output::TEMPERATURE.label, Projection::Scalar);
 pub const FLUX: View = View::new(output::FLUX, Quantity::HeatFlux, output::FLUX.id, "Heat flux magnitude", Projection::Magnitude);
 
-pub const FIELDS: &[NodalField] = &[
-    NodalField { id: output::TEMPERATURE.id, probe_key: "temperature", unit: Quantity::Temperature, views: &[TEMPERATURE] },
-    NodalField { id: output::FLUX.id, probe_key: "heat_flux", unit: Quantity::HeatFlux, views: &[FLUX] },
-    NodalField { id: "reaction", probe_key: "reaction", unit: Quantity::Power, views: &[] },
+pub const FIELDS: &[Field] = &[
+    Field {
+        id: output::TEMPERATURE.id,
+        label: output::TEMPERATURE.label,
+        probe_key: "temperature",
+        unit: Quantity::Temperature,
+        views: &[TEMPERATURE],
+    },
+    Field { id: output::FLUX.id, label: output::FLUX.label, probe_key: "heat_flux", unit: Quantity::HeatFlux, views: &[FLUX] },
+    Field { id: output::REACTION.id, label: output::REACTION.label, probe_key: "reaction", unit: Quantity::Power, views: &[] },
 ];
 
+pub const PROVIDER: Provider = Provider { spec: output::OUTPUT, fields: FIELDS };
+
 impl PublishedResult for HeatResult {
-    fn fields(&self) -> &'static [NodalField] {
-        FIELDS
+    fn provider(&self) -> Provider {
+        PROVIDER
     }
 
-    fn access(&self, id: &str, frame: Option<usize>) -> Access<'_> {
+    fn access(&self, id: &str, state: State) -> Access<'_> {
         let last = self.times.len().saturating_sub(1);
-        let frame = frame.unwrap_or(last);
-        if id == "reaction" && frame == last && !self.reaction.is_empty() {
-            return Access::Stored(Values::Scalar(&self.reaction));
+        let frame = match state {
+            State::Final => last,
+            State::Frame(k) if k < self.times.len() => k,
+            State::Frame(_) => return Access::Unavailable("there is no such saved heat frame"),
+            _ => return Access::Unavailable("heat results use time frames"),
+        };
+        let domain = Domain::Nodes(&self.nodes);
+        if id == output::REACTION.id {
+            if frame != last {
+                return Access::Unavailable("reactions are kept only at the end of the step");
+            }
+            return Access::Stored(Samples::new(domain, Values::Scalar(&self.reaction)));
         }
-        if frame >= self.times.len() {
-            return Access::Unavailable;
+        if id == output::TEMPERATURE.id {
+            return match self.frames.get(frame) {
+                Some(t) => Access::Stored(Samples::new(domain, Values::Scalar(t))),
+                None => Access::Unavailable("temperature was not retained"),
+            };
         }
-        if id == output::TEMPERATURE.id
-            && let Some(t) = self.frames.get(frame)
-        {
-            return Access::Stored(Values::Scalar(t));
-        }
-        if id == output::FLUX.id && !self.flux.is_empty() {
+        if id == output::FLUX.id {
+            if self.flux.is_empty() {
+                return Access::Unavailable("heat flux was not retained");
+            }
             if frame == last {
-                return Access::Stored(Values::Vector(Cow::Borrowed(&self.flux)));
+                return Access::Stored(Samples::new(domain, Values::Vector(Cow::Borrowed(&self.flux))));
             }
             if let Some(t) = self.frames.get(frame) {
-                return Access::Recoverable(Box::new(move |model| self.recover_flux(model, frame, t).map(Values::Vector)));
+                return Access::Recoverable(Box::new(move |model| {
+                    let flux = self.recover_flux(model, frame, t)?;
+                    Ok(Samples::new(domain, Values::Vector(flux)))
+                }));
             }
+            return Access::Unavailable("recovery needs the temperature at this frame");
         }
-        Access::Unavailable
+        Access::Unavailable("unknown heat output")
     }
 }
 
@@ -585,13 +610,18 @@ impl HeatResult {
     pub fn flux_at(&self, model: &Model, frame: usize) -> Result<Cow<'_, [[f64; 3]]>> {
         match self.read(output::FLUX.id, Some(frame), Some(model))? {
             Values::Vector(flux) => Ok(flux),
-            Values::Scalar(_) => Err(Error::Invalid("heat flux must be a vector".into())),
+            _ => Err(Error::Invalid("heat flux must be a vector".into())),
         }
     }
 
     fn recover_flux(&self, model: &Model, frame: usize, t: &[f64]) -> Result<Cow<'_, [[f64; 3]]>> {
         if t.len() != self.nodes.len() || t.iter().any(|v| !v.is_finite()) {
             return Err(Error::Invalid(format!("step `{}` frame {frame} has invalid temperatures", self.step)));
+        }
+        if let Some(expected) = self.history.and_then(|h| h.recovery_inputs)
+            && model.step_inputs(&self.step).and_then(|inputs| inputs.definition_hash(std::iter::empty())) != Some(expected)
+        {
+            return Err(Error::Invalid(format!("recovering heat flux for step `{}` requires the original model", self.step)));
         }
         let mut mesh = HeatMesh::new(model, &model.resolve()?, self.nodes.len())?;
         if mesh.labels != self.nodes {
@@ -1318,6 +1348,12 @@ pub fn solve_heat(model: &Model, step: Option<&str>, limits: &Limits) -> Result<
         if flux.is_empty() {
             s.times.clear();
         }
+    }
+    if s.frames.len() > 1
+        && !flux.is_empty()
+        && let Some(history) = &mut s.history
+    {
+        history.recovery_inputs = model.step_inputs(&step.name).and_then(|inputs| inputs.definition_hash(std::iter::empty()));
     }
     Ok(HeatResult {
         step: step.name.clone(),

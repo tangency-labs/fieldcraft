@@ -87,6 +87,7 @@ pub fn case(model: &Model, step: &str, limits: &Limits) -> Result<FvCase> {
     let Procedure::FluidFv(flow) = &st.procedure else {
         return Err(params(format!("step `{step}` is not a finite-volume fluid step")));
     };
+    st.validate_output()?;
     let name = flow.domain.as_str();
     let region = model.fluid_region(name).ok_or_else(|| params(format!("step `{step}` names no fluid region `{name}`")))?;
     let material = model

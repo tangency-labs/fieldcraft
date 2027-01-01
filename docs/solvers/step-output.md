@@ -16,19 +16,21 @@ The analysis owns its declaration in the model crate. This lets the form describ
 
 ## Declaring a procedure
 
-Define one `OutputOption` per selectable quantity. Give it a stable wire ID, a label and a default flag. Reuse the option in the solver and field descriptors. Describe always-retained outputs in `OutputSpec.fixed`. A procedure with only fixed outputs can declare an empty option list.
+Define one `OutputOption` per selectable quantity. Give it a stable wire ID, a label and a default flag. Reuse the option in the solver and field descriptors. List fixed outputs by ID and label in `OutputSpec.fixed`. A procedure with only fixed outputs can declare an empty option list. A fixed output can depend on the model or solver settings.
 
-The heat declaration in [`model::output`](../../crates/model/src/output.rs) illustrates the pattern.
+The [heat declaration](../../crates/model/src/output.rs) groups the nodal and integration-point flux under one choice. The temperature option lists the summary keys that require temperature output.
 
 ```rust
-pub const TEMPERATURE: OutputOption = OutputOption::new("temperature", "Temperature", true);
-pub const FLUX: OutputOption = OutputOption::new("heat_flux", "Heat flux", true);
-pub const OUTPUT: OutputSpec = OutputSpec::new(&[TEMPERATURE, FLUX], Some("Final heat reactions and load flows are always kept."));
+pub const FLUX: OutputOption =
+    OutputOption::new("heat_flux", "Heat flux", true).with_members(&["element_heat_flux"]);
+pub const REACTION: FixedOutput = FixedOutput::new("reaction", "Final heat reactions");
 ```
+
+`OutputSpec::option(id)` finds the controlling option for a quantity or a bundle member. Only the option ID is a valid request. A restriction describes when the solver can supply the quantity. The result reports actual availability for this model and state.
 
 Register a new built-in procedure by tag in `OutputSpec::for_tag`. Adding a quantity to an existing procedure takes a local declaration. `OutputVariable` serializes as a string and the procedure validates membership. Keep existing IDs and their serialized order stable because the step inputs enter the [result definition hash](../../crates/io/src/results.rs). New IDs sort lexically after the historical group.
 
-The [step form](../../crates/ui-egui/src/form.rs) reads the declaration by tag. The [command schema](../../crates/engine/src/schema.rs) exposes the same options, defaults and fixed text under `properties.output["x-procedure-outputs"]`. Each deck writer maps the request to the capabilities of its format.
+The [step form](../../crates/ui-egui/src/form.rs) reads the declaration by tag. The [command schema](../../crates/engine/src/schema.rs) exposes the same options, defaults, restrictions, bundles, summary keys and fixed outputs under `properties.output["x-procedure-outputs"]`. Each deck writer maps the request to the capabilities of its format.
 
 ## Resolving the request
 
@@ -43,26 +45,42 @@ The [step commands](../../crates/engine/src/cmd/define.rs) resolve the request t
 | Supply `[]` | No selectable quantities |
 | Reset to defaults in the form | Explicit list of the current defaults |
 
-Reject unsupported IDs in new requests with the procedure and valid choices. Preserve old model selections on load and report incompatibilities through [model check](../../crates/model/src/check.rs). Direct callers constructing a step can use `Step::validate_output()` before solving.
+Reject unsupported IDs in new requests with the procedure and valid choices. Preserve old model selections on load and report incompatibilities through [model check](../../crates/model/src/check.rs). `Model::select_step` checks `Step::validate_output()` for direct and individual solves. `solve.run` checks all requests before replacing any results. A pre-format-3 journal that omitted coupled output replays its historical default, including heat flux. Edit the request to remove unsupported IDs before solving.
 
 Use `Step::requests(option)` where the solver allocates history, recovers a field or constructs the result. Keep working variables needed for the equations, convergence, diagnostics and fixed outputs. Gate field-specific summaries with the field. For continuation or coupled physics, identify the internal state that the next solve needs. A user explicitly importing a previous field needs a published value at the requested state.
 
 ## Publishing a typed result
 
-Implement `PublishedResult` on the result type. The current interface handles nodal scalars and three-component vectors in SI, ordered by the result's node labels. Keep the domain even when the selection is empty.
+Implement `PublishedResult` on the typed result. Return its `Provider` with the procedure spec and ordered field descriptors. Each `Field` names a physical quantity, its probe key, SI quantity and ordered scalar views. A probe can read a field with no contour views.
 
-- `fields()` returns the static descriptors. Each `NodalField` has a physical ID, a probe key, a `Quantity` and an ordered list of scalar views. A probe can read a field with no contour views.
-- `View` names a representation of a source field. `Values::project` implements scalar, magnitude and component projections. A vector probe reads the physical vector once. One selection controls all its representations.
-- `access(id, frame)` decides availability from the result. `None` selects the latest state. Heat accepts saved frame indices. Magnetostatics has a single unindexed state.
-- `availability` and `read` use the same access decision. `available_views` lists choices without computing values. `read` invokes deferred recovery only when the caller supplies the original model.
+### State and sample order
+
+The [engine](../../crates/engine/src/results.rs) maps `Pick` through `Kind::state`. Use `Kind::coordinate` to obtain a physical coordinate from the result. Indexing and physical coordinates are independent. In particular, load factors can repeat.
+
+| State | Interpretation |
+| --- | --- |
+| `Final` | Single solution or the default end state |
+| `Frame(k)` | Saved time frame from zero |
+| `Increment(k)` | Saved nonlinear frame from zero, with its load factor |
+| `Mode(m)` | One-based mode, with its frequency or buckling load factor |
+| `Frequency(k)` | Zero-based sweep sample, with its frequency in Hz |
+| `History(k)` | Independent history sample from zero, with its own time |
+
+`Samples` pairs ordered values with their domain. `Domain::Nodes` borrows sorted node labels. `Domain::Indexed` keys samples by reference point, element, integration point, section, cell, surface, body or port. Use `Domain::Global` for a whole-result integral and `Domain::History` for a series on its own time axis. Keep the domain when the selection is empty.
+
+`Samples::index` checks the location and any validity mask. Missing samples preserve their positions as NaN in a scalar projection. A physical zero is valid. `Values` supports scalars, vectors, symmetric tensors and complex pairs. `Projection` defines views such as magnitude, component, von Mises stress and phase. A probe reads the physical quantity once.
+
+### Access and recovery
+
+Implement `access(id, state)` once. `availability_at` and `read_at` use that decision. The frame-based `availability` and `read` remain available to existing nodal readers. Listing views never executes recovery.
 
 | Access | Meaning |
 | --- | --- |
-| `Stored` | The payload contains the values at this state. A physically zero field is present. |
-| `Recoverable` | The result permits recovery and holds the prerequisites. The reader needs a matching model. |
-| `Unavailable` | The field or state is absent. An explicit read returns an error. |
+| `Stored` | The result contains the samples at this state. |
+| `Recoverable` | The result permits deferred computation from saved prerequisites and the original model. |
+| `Unavailable(reason)` | A field, state or prerequisite is absent. An explicit read reports the reason. |
 
-Derive availability from the saved payload and recovery policy. Editing the step can make an old result stale. Its stored fields remain readable in the viewer. The [session reader](../../crates/engine/src/fatigue.rs) requires a current result for model-dependent recovery. Never substitute a different state for the one requested.
+Derive availability from the result and its recovery policy. Editing a step can make an old result stale. Its stored fields remain readable in the viewer. The [session reader](../../crates/engine/src/fatigue.rs) checks result identity before model-dependent recovery. Live transient heat solves also check the [step inputs](../../crates/model/src/steps.rs) before recovery, including changes to conductivity on an identical mesh. Reopened results use the file definition hash checked by the session.
 
 ### Example of a new scalar
 
@@ -71,24 +89,30 @@ The [energy test](../../crates/solver/src/output.rs) demonstrates an ID unknown 
 ```rust
 // Model declaration
 const ENERGY: OutputOption = OutputOption::new("test.energy", "Energy", true);
+const OUTPUT: OutputSpec = OutputSpec::new(&[ENERGY], &[]);
 
 // Solver descriptor and result
 const VIEW: View = View::new(ENERGY, Quantity::Energy, ENERGY.id, ENERGY.label, Projection::Scalar);
-const FIELDS: &[NodalField] = &[NodalField {
-    id: ENERGY.id, probe_key: ENERGY.id, unit: VIEW.unit, views: &[VIEW],
+const FIELDS: &[Field] = &[Field {
+    id: ENERGY.id, label: ENERGY.label, probe_key: ENERGY.id, unit: VIEW.unit, views: &[VIEW],
 }];
 
-struct Example(Option<Vec<f64>>);
+struct Example {
+    nodes: Vec<u32>,
+    energy: Option<Vec<f64>>,
+}
 
 impl PublishedResult for Example {
-    fn fields(&self) -> &'static [NodalField] {
-        FIELDS
+    fn provider(&self) -> Provider {
+        Provider { spec: OUTPUT, fields: FIELDS }
     }
 
-    fn access(&self, id: &str, frame: Option<usize>) -> Access<'_> {
-        match &self.0 {
-            Some(values) if id == ENERGY.id && frame.is_none() => Access::Stored(Values::Scalar(values)),
-            _ => Access::Unavailable,
+    fn access(&self, id: &str, state: State) -> Access<'_> {
+        match &self.energy {
+            Some(values) if id == ENERGY.id && state == State::Final => {
+                Access::Stored(Samples::new(Domain::Nodes(&self.nodes), Values::Scalar(values)))
+            }
+            _ => Access::Unavailable("no energy at this state"),
         }
     }
 }
@@ -98,13 +122,13 @@ Declare `ENERGY` in the procedure's model module and include it in its `OutputSp
 
 ### Registration and consumers
 
-Register the provider's descriptor slice once in [`output::views()`](../../crates/solver/src/output.rs) for pre-solve schemas and saved view IDs. The [engine field registry](../../crates/engine/src/results.rs) uses the result's available views for live choices. The first available view sets the initial contour. The [node probe](../../crates/engine/src/cmd/solve.rs) uses the physical fields and omits unavailable keys. Convert SI values at the display or command boundary using [units](../units.md).
+Register the provider once in [`output::PROVIDERS`](../../crates/solver/src/output.rs) for pre-solve schemas and saved view IDs. The [engine field registry](../../crates/engine/src/results.rs) uses the result's available views for live choices. The first available view sets the initial contour. The [node probe](../../crates/engine/src/cmd/solve.rs) uses the physical fields and omits unavailable keys. Convert SI values at the display or command boundary using [units](../units.md).
 
 For a new solver, register its result at the appropriate dispatch boundary and connect its [solve command](../../crates/engine/src/cmd/solve.rs) and typed storage. For a new quantity on a registered provider, extend its existing descriptor slice and reader. The form, command schema, contour and node probe derive their choices from the declarations.
 
 The [solver](../../crates/solver/src/analysis.rs) and [engine](../../crates/engine/src/lib.rs) each dispatch `StepResult::published()` to the typed implementation. **The optional return is temporary.** Both pilots return `Some` even for an empty selection and for older files. `None` selects the existing reader for an unmigrated result type. The target is exhaustive dispatch returning a required interface. A result with no nodal data can return an empty field list.
 
-The current trait covers the nodal portion. Element points, body integrals, histories, cells, modes, frequencies and ports still have dedicated paths. Extend the common contract for their actual domains and states before migrating those paths.
+The pilots currently implement nodal access. The shared contract describes other states, domains and value shapes. Their existing readers still need to adopt it. The harmonic viewer already uses the common complex projections.
 
 ## Storage and reopening
 

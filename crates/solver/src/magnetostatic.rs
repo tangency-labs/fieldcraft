@@ -11,7 +11,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::output::{Access, NodalField, Projection, PublishedResult, Values, View};
+use crate::output::{Access, Domain, Field, Projection, Provider, PublishedResult, Samples, State, Values, View};
 use fieldcraft_fem::element::{Extrapolation, extrapolation};
 use fieldcraft_fem::magnetostatic::{Magnetostatic, PointB};
 use fieldcraft_fem::{DofLayout, DofSet};
@@ -162,23 +162,34 @@ const COMPONENTS: &[View] = &[
     View::new(output::FIELD, Quantity::MagneticFluxDensity, "magnetic_field_z", "Magnetic field Z", Projection::Component(2)),
 ];
 
-pub const FIELDS: &[NodalField] = &[
-    NodalField { id: output::FIELD.id, probe_key: "magnetic_field", unit: Quantity::MagneticFluxDensity, views: COMPONENTS },
-    NodalField { id: output::POTENTIAL.id, probe_key: "potential", unit: Quantity::MagneticVectorPotential, views: &[POTENTIAL] },
+pub const FIELDS: &[Field] = &[
+    Field { id: output::FIELD.id, label: output::FIELD.label, probe_key: "magnetic_field", unit: Quantity::MagneticFluxDensity, views: COMPONENTS },
+    Field {
+        id: output::POTENTIAL.id,
+        label: output::POTENTIAL.label,
+        probe_key: "potential",
+        unit: Quantity::MagneticVectorPotential,
+        views: &[POTENTIAL],
+    },
 ];
 
+pub const PROVIDER: Provider = Provider { spec: output::OUTPUT, fields: FIELDS };
+
 impl PublishedResult for MagnetostaticResult {
-    fn fields(&self) -> &'static [NodalField] {
-        FIELDS
+    fn provider(&self) -> Provider {
+        PROVIDER
     }
 
-    fn access(&self, id: &str, frame: Option<usize>) -> Access<'_> {
-        match id {
-            _ if frame.is_some() => Access::Unavailable,
-            id if id == output::POTENTIAL.id && !self.potential.is_empty() => Access::Stored(Values::Scalar(&self.potential)),
-            id if id == output::FIELD.id && !self.b.is_empty() => Access::Stored(Values::Vector(std::borrow::Cow::Borrowed(&self.b))),
-            _ => Access::Unavailable,
+    fn access(&self, id: &str, state: State) -> Access<'_> {
+        if state != State::Final {
+            return Access::Unavailable("magnetostatics has a single solution");
         }
+        let values = match id {
+            id if id == output::POTENTIAL.id && !self.potential.is_empty() => Values::Scalar(&self.potential),
+            id if id == output::FIELD.id && !self.b.is_empty() => Values::Vector(std::borrow::Cow::Borrowed(&self.b)),
+            _ => return Access::Unavailable("the field was not retained"),
+        };
+        Access::Stored(Samples::new(Domain::Nodes(&self.nodes), values))
     }
 }
 

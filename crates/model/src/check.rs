@@ -922,6 +922,14 @@ impl Model {
         let idle: BTreeSet<&str> = self.idle_steps().map(|s| s.name.as_str()).collect();
         for s in &self.steps {
             let subject = format!("step `{}`", s.name);
+            if !s.procedure.output_spec().options.is_empty() {
+                if s.output.is_empty() {
+                    d.warning(&subject, "requests no selectable fields");
+                }
+                for v in s.output.iter().filter(|v| !v.computed_by(&s.procedure)) {
+                    d.warning(&subject, format!("requests {}, which a {} step does not compute", v.name(), s.procedure.name()));
+                }
+            }
             // A step that leaves every boundary condition and load out: named with what it leaves
             // out, rather than the singular stiffness the solver would meet (A4-3).
             if idle.contains(s.name.as_str()) {
@@ -944,15 +952,6 @@ impl Model {
             for set in s.procedure.sets() {
                 if set_of(set).nodes.is_empty() {
                     d.error(&subject, format!("set `{set}` has no nodes"));
-                }
-            }
-            // A fluid step writes its flow fields always and lists no output.
-            if !s.procedure.is_fluid() {
-                if s.output.is_empty() {
-                    d.warning(&subject, "requests no selectable fields");
-                }
-                for v in s.output.iter().filter(|v| !v.computed_by(&s.procedure)) {
-                    d.warning(&subject, format!("requests {}, which a {} step does not compute", v.name(), s.procedure.name()));
                 }
             }
             // Sources drive driven steps only (a cavity step says it ignores its loads).
