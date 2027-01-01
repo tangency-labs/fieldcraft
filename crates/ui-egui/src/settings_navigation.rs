@@ -255,59 +255,74 @@ fn button_rows(ui: &mut egui::Ui, nav: &mut NavSettings) {
     // The rows a search of the settings shows: each is found by its button's name, as the kit's own
     // rows are by their label.
     let mut shown = Vec::new();
-    kit::table_custom(ui, "fc_nav_buttons", &columns, "", |ui, table| {
-        if !search::suppress_chrome(ui) {
-            table.headers(ui, |_, _| false);
-        }
-        for button in NavButton::ALL {
-            let name = tr(button_label(button));
-            let choice = nav.choice(button);
-            let mut action = action_index(choice);
-            // Keys the list doesn't hold (`ctrl+alt+zoom`, set through the control channel) are shown
-            // as one more entry after it, so the row shows them and keeps them until it is changed.
-            let other = choice.map(|c| c.keys).filter(|k| !KEYS.iter().any(|(held, _)| held == k));
-            let other_label = other.map(|k| key_names(k).join("+"));
-            let mut labels = key_labels.clone();
-            labels.extend(other_label.as_deref());
-            let mut key = choice.map_or(0, |c| KEYS.iter().position(|(k, _)| *k == c.keys).unwrap_or(KEYS.len()));
-            search::set_control(ui, name);
-            let show = search::visible(ui, &[name]);
-            let draw = |ui: &mut egui::Ui| {
-                table.row(ui, button.id(), false, |row| {
-                    row.cell(|ui| kit::text(ui, name, kit::Text::Cell));
-                    row.cell(|ui| {
-                        let shown = kit::named_control(ui, name, |ui| {
-                            kit::dropdown(ui, &format!("fc_nav_button_{}", button.id()), &mut action, &action_labels)
+    // A search that finds none of the rows hides the table's card as well. Whether one is found is
+    // known only after the rows ran, as a box can match by its value: the last frame's answer.
+    let found = egui::Id::unique("fc_nav_buttons_found");
+    let card = !search::suppress_chrome(ui) || ui.data(|d| d.get_temp(found)).unwrap_or(false);
+    let table = |ui: &mut egui::Ui| {
+        kit::table_custom(ui, "fc_nav_buttons", &columns, "", |ui, table| {
+            if !search::suppress_chrome(ui) {
+                table.headers(ui, |_, _| false);
+            }
+            for button in NavButton::ALL {
+                let name = tr(button_label(button));
+                let choice = nav.choice(button);
+                let mut action = action_index(choice);
+                // Keys the list doesn't hold (`ctrl+alt+zoom`, set through the control channel) are shown
+                // as one more entry after it, so the row shows them and keeps them until it is changed.
+                let other = choice.map(|c| c.keys).filter(|k| !KEYS.iter().any(|(held, _)| held == k));
+                let other_label = other.map(|k| key_names(k).join("+"));
+                let mut labels = key_labels.clone();
+                labels.extend(other_label.as_deref());
+                let mut key = choice.map_or(0, |c| KEYS.iter().position(|(k, _)| *k == c.keys).unwrap_or(KEYS.len()));
+                search::set_control(ui, name);
+                let show = search::visible(ui, &[name]);
+                let draw = |ui: &mut egui::Ui| {
+                    table.row(ui, button.id(), false, |row| {
+                        row.cell(|ui| kit::text(ui, name, kit::Text::Cell));
+                        row.cell(|ui| {
+                            let shown = kit::named_control(ui, name, |ui| {
+                                kit::dropdown(ui, &format!("fc_nav_button_{}", button.id()), &mut action, &action_labels)
+                            });
+                            publish(ui, format!("settings:nav_button_{}", button.id()), shown.rect);
                         });
-                        publish(ui, format!("settings:nav_button_{}", button.id()), shown.rect);
-                    });
-                    row.cell(|ui| {
-                        if choice.is_some_and(|c| c.mode.is_some()) {
-                            let shown =
-                                kit::named_control(ui, name, |ui| kit::dropdown(ui, &format!("fc_nav_key_{}", button.id()), &mut key, &labels));
-                            publish(ui, format!("settings:nav_key_{}", button.id()), shown.rect);
-                        }
-                    });
-                })
-            };
-            if show {
-                search::push_passthrough(ui);
-                let row = kit::named_control(ui, name, draw);
-                search::pop_passthrough(ui);
-                shown.push((name, row.rect));
-            } else {
-                search::run_hidden(ui, name, draw);
-                search::recheck(ui, &[name]);
+                        row.cell(|ui| {
+                            if choice.is_some_and(|c| c.mode.is_some()) {
+                                let shown =
+                                    kit::named_control(ui, name, |ui| kit::dropdown(ui, &format!("fc_nav_key_{}", button.id()), &mut key, &labels));
+                                publish(ui, format!("settings:nav_key_{}", button.id()), shown.rect);
+                            }
+                        });
+                    })
+                };
+                if show {
+                    search::push_passthrough(ui);
+                    let row = kit::named_control(ui, name, draw);
+                    search::pop_passthrough(ui);
+                    shown.push((name, row.rect));
+                } else {
+                    search::run_hidden(ui, name, draw);
+                    search::recheck(ui, &[name]);
+                }
+                let keys = KEYS.get(key).map(|k| k.0).or(other).unwrap_or(NavKeys::NONE);
+                let chosen = actions.get(action).and_then(|(a, _)| *a).map(|mode| NavChoice { keys, mode });
+                if chosen != choice {
+                    nav.set_choice(button, chosen);
+                }
             }
-            let keys = KEYS.get(key).map(|k| k.0).or(other).unwrap_or(NavKeys::NONE);
-            let chosen = actions.get(action).and_then(|(a, _)| *a).map(|mode| NavChoice { keys, mode });
-            if chosen != choice {
-                nav.set_choice(button, chosen);
-            }
-        }
-    });
+        })
+    };
+    if card {
+        let drawn = ui.scope(table).response.rect;
+        publish(ui, "settings:nav_buttons".into(), drawn);
+    } else {
+        search::run_hidden(ui, "fc_nav_buttons", table);
+    }
+    if ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(found, false), !shown.is_empty())) == shown.is_empty() {
+        ui.ctx().request_repaint();
+    }
     // Here and not in the table: a result scrolls the page, which is around the table.
-    for (name, rect) in shown {
+    for (name, rect) in shown.into_iter().filter(|_| card) {
         search::remember(ui, name, rect);
         search::follow(ui, name, rect);
     }

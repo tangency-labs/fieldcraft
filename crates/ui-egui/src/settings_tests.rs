@@ -337,6 +337,22 @@ fn the_search_finds_a_mouse_buttons_row() {
     assert!(registry::handle_at("settings:nav_button_middle").is_none(), "the other rows are hidden");
 }
 
+/// A search that finds none of the mouse buttons' rows draws no empty table either.
+#[test]
+fn a_search_without_a_mouse_button_draws_no_table() {
+    let prefs = Temp::new("nav-buttons-no-hit");
+    let mut app = app(&prefs);
+    let ctx = egui::Context::default();
+    app.open_settings();
+    frames(&mut app, &ctx, 3);
+    for (filter, drawn) in [("Side button (back)", true), ("Mark the orbit point", false), ("Side button (back)", true)] {
+        app.settings.filter = filter.into();
+        frames(&mut app, &ctx, 4);
+        assert_eq!(registry::handle_at("settings:nav_buttons").is_some(), drawn, "{filter}");
+        assert_eq!(kit::settings_search::nav(&ctx).2.len(), 1, "{filter}: one result");
+    }
+}
+
 /// The window's gear and every page's icon have artwork in FieldCraft's set.
 #[test]
 fn the_window_and_its_pages_have_icons() {
