@@ -13,7 +13,7 @@ Use the [step output architecture](step-output.md) for the contract and the [two
 - [x] Exercise all four selections for Motor, steady Heat and transient Warm before and after reopening in `pilot_outputs_survive_reopening`. Check frame-specific flux in `transient_heat_probe_flux_follows_the_requested_frame`. [Engine tests](../../crates/engine/src/cmd/solve.rs)
 - [x] Version the partial heat and magnetic payloads and check their declarations against the arrays. [Format](../formats/results.md) · [Storage tests](../../crates/io/tests/rstore_harmonic_heat.rs)
 
-The baseline covers the pilot nodal fields. Their fixed outputs and integration points still need common access.
+The pilot readers use the same interface for nodal fields, integration points and fixed quantities.
 
 ## Shared protocol
 
@@ -53,8 +53,8 @@ Finish the pilot readers first, then migrate the shared structural results, mode
 
 ### Finish the pilots
 
-- [ ] **Magnetostatics** (`magnetostatic`). Expose integration-point $\mathbf B$ and fixed body force and torque through the common interface. Check the field-only case and potential-only case against the same working solution.
-- [ ] **Heat transfer** (`heat_transfer`). Expose final integration-point flux, reaction, load flows and balance. Check frame-specific access, empty selection, temperature import and the stored-only VTU policy. Keep the end time independent of the number of published frames.
+- [x] **Magnetostatics** (`magnetostatic`). Expose integration-point $\mathbf B$ and fixed body force and torque through the common interface. Check the field-only case and potential-only case against the same working solution.
+- [x] **Heat transfer** (`heat_transfer`). Expose final integration-point flux, reaction, load flows and balance. Check frame-specific access, empty selection, temperature import and the stored-only VTU policy. Keep the end time independent of the number of published frames.
 
 ### Structural results
 

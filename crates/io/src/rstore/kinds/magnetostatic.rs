@@ -151,6 +151,13 @@ pub fn check(m: &MagnetostaticResult) -> Result<()> {
     if m.nodes.is_empty() || m.b.is_empty() != m.elements.is_empty() || m.elements.iter().any(|e| e.points.is_empty()) {
         return Err(Error::Invalid("incomplete magnetic field or missing node domain".into()));
     }
+    if m.elements.windows(2).any(|w| matches!(w, [a, b] if a.label >= b.label)) {
+        return Err(Error::Invalid("invalid magnetic integration-point domain".into()));
+    }
+    let names: std::collections::BTreeSet<_> = m.bodies.iter().map(|body| &body.name).collect();
+    if names.len() != m.bodies.len() {
+        return Err(Error::Invalid("duplicate magnetic body name".into()));
+    }
     check_count("the magnetic potential", m.potential.len(), m.nodes.len(), true)?;
     check_count("the magnetic field", m.b.len(), m.nodes.len(), true)
 }

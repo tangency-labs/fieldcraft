@@ -781,14 +781,16 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
         });
         kit::status_line(ui, &format!("f = {f}"), kit::StatusTone::Dim);
     } else if let Kind::Heat(h) = plot.result.kind() {
-        kit::divider(ui, "fc_results_heat");
-        heat_flows(ui, &fieldcraft_engine::results::heat_flows(h, &plot.units), &plot.units);
+        let state = plot.result.kind().state(plot.pick);
+        if let Ok(flows) = fieldcraft_engine::results::heat_flows_at(h, &plot.units, state) {
+            kit::divider(ui, "fc_results_heat");
+            heat_flows(ui, &flows, &plot.units);
+        }
     } else if let Kind::Magnetostatic(m) = plot.result.kind() {
         kit::divider(ui, "fc_results_magnetostatic");
-        for b in &m.bodies {
-            let fx = shown_in(Quantity::ForcePerLength, b.force[0], &plot.units);
-            let fy = shown_in(Quantity::ForcePerLength, b.force[1], &plot.units);
-            let torque = shown_in(Quantity::Force, b.torque, &plot.units);
+        for b in fieldcraft_engine::results::magnetic_bodies(m, &plot.units).unwrap_or_default() {
+            let [fx, fy] = b.force;
+            let torque = b.torque;
             let force_unit = unit_of(Quantity::ForcePerLength, &plot.units);
             let torque_unit = unit_of(Quantity::Force, &plot.units);
             let text = format!(

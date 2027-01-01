@@ -1575,7 +1575,7 @@ fn vtu_fields(r: &crate::StepResult, state: State, nodes: &[u32], elements: &[u3
                         continue;
                     }
                     match source.read(field.id, Some(k), None)? {
-                        fieldcraft_solver::output::Values::Scalar(t) => add(field.id, point, 1, spread(nodes, &h.nodes, &scalars(t)), false),
+                        fieldcraft_solver::output::Values::Scalar(t) => add(field.id, point, 1, spread(nodes, &h.nodes, &scalars(&t)), false),
                         fieldcraft_solver::output::Values::Vector(v) => add(field.id, point, 3, spread(nodes, &h.nodes, &v), false),
                         _ => return Err(EngineError::Params(format!("unsupported VTU representation for {}", field.id))),
                     }
@@ -2034,6 +2034,25 @@ mod tests {
             assert_eq!(xml.contains(r#"Name="temperature""#), temperature);
             assert_eq!(xml.contains(r#"Name="heat_flux""#), flux);
         }
+        // Earlier heat flux can be recovered for a probe but is not a stored VTU array.
+        s.execute(
+            "model.material.edit",
+            &json!({"name":"Mat","elastic":{"type":"isotropic","young":1000,"poisson":0},"density":1,"thermal":{"conductivity":2,"specific_heat":3}}),
+        )
+        .unwrap();
+        s.execute("model.step.edit", &json!({"name":"Therm","procedure":{"type":"heat_transfer","transient":{"end_time":2,"increment":1}},"output":["temperature","heat_flux"]})).unwrap();
+        s.execute("solve.heat", &json!({"step":"Therm"})).unwrap();
+        let series = dir.join("warm.pvd");
+        s.execute("results.export.vtu", &json!({"step":"Therm","path":series})).unwrap();
+        for k in 0..=2 {
+            let xml = std::fs::read_to_string(dir.join(format!("warm_{k:04}.vtu"))).unwrap();
+            assert_eq!(vtu_array(&xml, "time"), [k as f64]);
+            assert!(xml.contains(r#"Name="temperature""#));
+            assert_eq!(xml.contains(r#"Name="heat_flux""#), k == 2);
+        }
+        s.execute("model.step.edit", &json!({"name":"Therm","output":[]})).unwrap();
+        s.execute("solve.heat", &json!({"step":"Therm"})).unwrap();
+        assert!(s.execute("results.export.vtu", &json!({"step":"Therm","path":heat})).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

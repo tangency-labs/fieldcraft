@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use fieldcraft_model::{Model, OutputOption, OutputSpec, units::Quantity};
+use fieldcraft_model::{ElementKind, Model, OutputOption, OutputSpec, units::Quantity};
 
 use crate::{Availability, Error, Result};
 
@@ -36,6 +36,7 @@ pub enum Location<'a> {
     Cell(u32),
     Surface { body: usize, point: u32 },
     Body(&'a str),
+    Load(&'a str),
     Port { input: usize, output: usize },
     Global,
     History(usize),
@@ -43,10 +44,10 @@ pub enum Location<'a> {
 
 /// Sample order is part of the payload. Nodal labels and history times can be borrowed
 /// directly. Indexed locations support sparse, mixed and ragged domains.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum Domain<'a> {
     Nodes(&'a [u32]),
-    Indexed(&'a [Location<'a>]),
+    Indexed(Cow<'a, [Location<'a>]>),
     History(&'a [f64]),
     Global,
 }
@@ -69,8 +70,15 @@ pub struct Field {
     pub id: &'static str,
     pub label: &'static str,
     pub probe_key: &'static str,
+    pub nodal: bool,
     pub unit: Quantity,
     pub views: &'static [View],
+}
+
+impl Field {
+    pub const fn fixed(output: fieldcraft_model::output::FixedOutput, probe_key: &'static str, unit: Quantity) -> Self {
+        Self { id: output.id, label: output.label, probe_key, nodal: false, unit, views: &[] }
+    }
 }
 
 /// All descriptors for a procedure, available before a solve and from the result.
@@ -106,7 +114,7 @@ pub enum Projection {
 /// an extra history in the result.
 #[derive(Debug)]
 pub enum Values<'a> {
-    Scalar(&'a [f64]),
+    Scalar(Cow<'a, [f64]>),
     Vector(Cow<'a, [[f64; 3]]>),
     /// Symmetric tensor in xx, yy, zz, xy, xz, yz order.
     Tensor(&'a [[f64; 6]]),
@@ -134,7 +142,7 @@ impl<'a> Samples<'a> {
     /// A missing sample has no scalar value. Keep its position in projections.
     pub fn project(&self, projection: Projection) -> Result<Vec<f64>> {
         let mut data = self.values.project(projection)?;
-        let count = match self.domain {
+        let count = match &self.domain {
             Domain::Nodes(labels) => labels.len(),
             Domain::Indexed(locations) => locations.len(),
             Domain::History(times) => times.len(),
@@ -214,6 +222,8 @@ impl Values<'_> {
 /// apply to discovery and reading.
 pub enum Access<'a> {
     Stored(Samples<'a>),
+    /// Stored quadrature rows in element order, streamed for sparse probes.
+    StoredPoints(Box<dyn Iterator<Item = (u32, ElementKind, usize, [f64; 3])> + 'a>),
     Recoverable(Box<dyn FnOnce(&Model) -> Result<Samples<'a>> + 'a>),
     Unavailable(&'static str),
 }
@@ -221,11 +231,21 @@ pub enum Access<'a> {
 impl Access<'_> {
     pub fn availability(&self) -> Availability {
         match self {
-            Self::Stored(_) => Availability::Stored,
+            Self::Stored(_) | Self::StoredPoints(_) => Availability::Stored,
             Self::Recoverable(_) => Availability::Recoverable,
             Self::Unavailable(_) => Availability::Unavailable,
         }
     }
+}
+
+/// Preserve element order and the local quadrature order of each ragged row.
+pub(crate) fn integration_points<'a, P: 'a>(
+    elements: impl Iterator<Item = (u32, ElementKind, &'a [P])> + 'a,
+    vector: impl Fn(&P) -> [f64; 3] + Copy + 'a,
+) -> Access<'a> {
+    Access::StoredPoints(Box::new(
+        elements.flat_map(move |(label, kind, points)| points.iter().enumerate().map(move |(point, p)| (label, kind, point, vector(p)))),
+    ))
 }
 
 /// The interface between a solved step and its consumers.
@@ -244,6 +264,10 @@ pub trait PublishedResult {
     fn read_at(&self, id: &str, state: State, model: Option<&Model>) -> Result<Samples<'_>> {
         match self.access(id, state) {
             Access::Stored(samples) => Ok(samples),
+            Access::StoredPoints(points) => {
+                let (locations, vectors) = points.map(|(element, _, point, value)| (Location::IntegrationPoint { element, point }, value)).unzip();
+                Ok(Samples::new(Domain::Indexed(Cow::Owned(locations)), Values::Vector(Cow::Owned(vectors))))
+            }
             Access::Recoverable(recover) => {
                 let model = model.ok_or_else(|| Error::Invalid(format!("recovering {id} requires the original model")))?;
                 recover(model)
@@ -304,8 +328,14 @@ mod tests {
                     assert!(view_ids.insert(view.id), "duplicate view {}", view.id);
                 }
             }
+            for fixed in provider.spec.fixed {
+                assert!(ids.contains(fixed.id), "missing reader for {}", fixed.id);
+            }
             for option in provider.spec.options {
                 assert!(ids.contains(option.id), "missing reader for {}", option.id);
+                for member in option.includes {
+                    assert!(ids.contains(member), "missing reader for {member}");
+                }
             }
         }
     }
@@ -314,14 +344,14 @@ mod tests {
     fn locations_and_views_preserve_missing_samples_and_zero_values() {
         let locations = [Location::IntegrationPoint { element: 7, point: 0 }, Location::IntegrationPoint { element: 7, point: 1 }];
         let stress = [[0.0; 6], [1.0; 6]];
-        let samples = Samples { domain: Domain::Indexed(&locations), values: Values::Tensor(&stress), valid: Some(&[true, false]) };
+        let samples = Samples { domain: Domain::Indexed(Cow::Borrowed(&locations)), values: Values::Tensor(&stress), valid: Some(&[true, false]) };
         assert_eq!(samples.index(locations[0]).unwrap(), 0);
         assert!(samples.index(locations[1]).is_err());
         assert!(samples.index(Location::Node(7)).is_err());
         let mises = samples.project(Projection::VonMises).unwrap();
         assert_eq!(mises[0], 0.0);
         assert!(mises[1].is_nan());
-        let history = Samples::new(Domain::History(&[0.0, 0.1]), Values::Scalar(&[1.0, 2.0]));
+        let history = Samples::new(Domain::History(&[0.0, 0.1]), Values::Scalar(Cow::Borrowed(&[1.0, 2.0])));
         assert_eq!(history.index(Location::History(1)).unwrap(), 1);
         assert!(history.index(Location::History(2)).is_err());
         let force = Samples::new(Domain::Global, Values::Vector(Cow::Borrowed(&[[3.0, 4.0, 0.0]])));
@@ -339,7 +369,7 @@ mod tests {
         const ENERGY: OutputOption = OutputOption::new("test.energy", "Energy", true);
         const SPEC: OutputSpec = OutputSpec::new(&[ENERGY], &[]);
         const VIEW: View = View::new(ENERGY, Quantity::Energy, ENERGY.id, ENERGY.label, Projection::Scalar);
-        const FIELDS: &[Field] = &[Field { id: ENERGY.id, label: ENERGY.label, probe_key: ENERGY.id, unit: VIEW.unit, views: &[VIEW] }];
+        const FIELDS: &[Field] = &[Field { id: ENERGY.id, label: ENERGY.label, probe_key: ENERGY.id, nodal: true, unit: VIEW.unit, views: &[VIEW] }];
         struct Example(Option<[f64; 2]>);
         impl PublishedResult for Example {
             fn provider(&self) -> Provider {
@@ -349,7 +379,7 @@ mod tests {
             fn access(&self, id: &str, state: State) -> Access<'_> {
                 match &self.0 {
                     Some(values) if id == ENERGY.id && state == State::Final => {
-                        Access::Stored(Samples::new(Domain::Nodes(&[1, 2]), Values::Scalar(values)))
+                        Access::Stored(Samples::new(Domain::Nodes(&[1, 2]), Values::Scalar(Cow::Borrowed(values))))
                     }
                     _ => Access::Unavailable("no energy at this state"),
                 }

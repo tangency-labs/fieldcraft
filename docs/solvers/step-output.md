@@ -51,7 +51,7 @@ Use `Step::requests(option)` where the solver allocates history, recovers a fiel
 
 ## Publishing a typed result
 
-Implement `PublishedResult` on the typed result. Return its `Provider` with the procedure spec and ordered field descriptors. Each `Field` names a physical quantity, its probe key, SI quantity and ordered scalar views. A probe can read a field with no contour views.
+Implement `PublishedResult` on the typed result. Return its `Provider` with the procedure spec and ordered field descriptors. Each `Field` names a physical quantity, its probe key, SI quantity and ordered scalar views. Set `nodal` for fields that belong in node probes. A probe can read a field with no contour views.
 
 ### State and sample order
 
@@ -66,7 +66,7 @@ The [engine](../../crates/engine/src/results.rs) maps `Pick` through `Kind::stat
 | `Frequency(k)` | Zero-based sweep sample, with its frequency in Hz |
 | `History(k)` | Independent history sample from zero, with its own time |
 
-`Samples` pairs ordered values with their domain. `Domain::Nodes` borrows sorted node labels. `Domain::Indexed` keys samples by reference point, element, integration point, section, cell, surface, body or port. Use `Domain::Global` for a whole-result integral and `Domain::History` for a series on its own time axis. Keep the domain when the selection is empty.
+`Samples` pairs ordered values with their domain. `Domain::Nodes` borrows sorted node labels. `Domain::Indexed` keys samples by reference point, element, integration point, section, cell, surface, body, load or port. Integration points use zero-based indices in each element’s quadrature order. Use `Domain::Global` for a whole-result integral and `Domain::History` for a series on its own time axis. Keep the domain when the selection is empty.
 
 `Samples::index` checks the location and any validity mask. Missing samples preserve their positions as NaN in a scalar projection. A physical zero is valid. `Values` supports scalars, vectors, symmetric tensors and complex pairs. `Projection` defines views such as magnitude, component, von Mises stress and phase. A probe reads the physical quantity once.
 
@@ -94,7 +94,7 @@ const OUTPUT: OutputSpec = OutputSpec::new(&[ENERGY], &[]);
 // Solver descriptor and result
 const VIEW: View = View::new(ENERGY, Quantity::Energy, ENERGY.id, ENERGY.label, Projection::Scalar);
 const FIELDS: &[Field] = &[Field {
-    id: ENERGY.id, label: ENERGY.label, probe_key: ENERGY.id, unit: VIEW.unit, views: &[VIEW],
+    id: ENERGY.id, label: ENERGY.label, probe_key: ENERGY.id, nodal: true, unit: VIEW.unit, views: &[VIEW],
 }];
 
 struct Example {
@@ -110,7 +110,7 @@ impl PublishedResult for Example {
     fn access(&self, id: &str, state: State) -> Access<'_> {
         match &self.energy {
             Some(values) if id == ENERGY.id && state == State::Final => {
-                Access::Stored(Samples::new(Domain::Nodes(&self.nodes), Values::Scalar(values)))
+                Access::Stored(Samples::new(Domain::Nodes(&self.nodes), Values::Scalar(values.as_slice().into())))
             }
             _ => Access::Unavailable("no energy at this state"),
         }
@@ -128,7 +128,7 @@ For a new solver, register its result at the appropriate dispatch boundary and c
 
 The [solver](../../crates/solver/src/analysis.rs) and [engine](../../crates/engine/src/lib.rs) each dispatch `StepResult::published()` to the typed implementation. **The optional return is temporary.** Both pilots return `Some` even for an empty selection and for older files. `None` selects the existing reader for an unmigrated result type. The target is exhaustive dispatch returning a required interface. A result with no nodal data can return an empty field list.
 
-The pilots currently implement nodal access. The shared contract describes other states, domains and value shapes. Their existing readers still need to adopt it. The harmonic viewer already uses the common complex projections.
+Both pilots publish nodal, integration-point and fixed quantities. The harmonic viewer already uses the common complex projections.
 
 ## Storage and reopening
 
@@ -151,6 +151,8 @@ The solver computes $A_z$ and uses the working solution for body forces and torq
 
 For example, `model.step.edit` with `{"name":"Motor","output":["magnetic_potential"]}` leaves only the potential contour after solving. The stored potential alone gives no permission to recover $\mathbf B$. Body forces, torques and solver statistics remain available in all four cases.
 
+At `State::Final`, `element_magnetic_field` supplies the vectors for an element probe’s `b` array. `body_force` and `body_torque` use `Location::Body` with the set name. Force is $[F_x,F_y,0]$ in N/m and torque is the signed moment about the origin in N, both per unit depth. A missing body has no sample.
+
 ## Heat transfer
 
 [Solver and recovery](../../crates/solver/src/heat.rs) · [Storage](../../crates/io/src/rstore/kinds/heat.rs) · [Initial field import](../../crates/engine/src/cmd/initial.rs)
@@ -167,5 +169,7 @@ The solver needs temperature for thermal balance, material checks and transient 
 A steady solve has only the end state. For transient heat with both fields selected, earlier nodal flux is recoverable from the selected temperature frame and matching model using $\mathbf q=-k(T)\nabla T$. The retained final flux establishes that flux was published. In a temperature-only run the same temperature data confer no flux access.
 
 For a transient Warm step, `{"name":"Warm","output":["heat_flux"]}` publishes frame 0 at the actual end time. There is no temperature history to import. With both fields selected, frame 0 instead selects the first saved temperature and its recovered flux. An empty selection retains the end time in metadata and publishes no field frames.
+
+At `State::Final` or the last published frame, `element_heat_flux` supplies the vectors for an element probe’s `flux` array. The fixed `reaction` is nodal, `heat_flows` uses `Location::Load` with the load name, and `heat_supplied` and `heat_removed` are signed global powers. The reaction total follows the same sign convention as the nodal reactions. These fixed quantities remain readable at `State::Final` with zero published frames.
 
 The [VTU series](../../crates/engine/src/cmd/results.rs) writes stored heat fields with views, so flux appears only at the end. Interactive probes and contours can also use deferred recovery. The fixed reaction has a probe key and no contour view.

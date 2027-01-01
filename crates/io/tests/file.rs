@@ -571,6 +571,36 @@ fn assert_encode_refused(step: &str, result: fieldcraft_io::results::SolvedRef<'
     assert!(message.contains(reason), "{message}");
 }
 
+#[test]
+fn legacy_heat_fields_follow_the_payload_even_with_a_narrower_request() {
+    use fieldcraft_io::results::{Solved, SolvedRef, StoredRef, definition_hash};
+    use fieldcraft_solver::output::{Location, PublishedResult, State};
+
+    let mut f = sample();
+    let mut step = Step::new("Heat", Procedure::HeatTransfer { transient: None });
+    step.output.clear();
+    f.model.add_step(step, None).unwrap();
+    let mut heat = heat_result();
+    heat.elements.push(fieldcraft_solver::heat::ElementFlux {
+        label: 7,
+        kind: ElementKind::Tet4,
+        points: vec![fieldcraft_fem::heat::PointFlux { xyz: [0.0; 3], flux: [1.0, 0.0, 0.0] }],
+    });
+    let result = fieldcraft_solver::StepResult::Heat(heat);
+    let definition = definition_hash(&f.model, "Heat", &f.geometry).unwrap();
+    let stored = [("Heat", StoredRef { definition, result: SolvedRef::Implicit(&result) })];
+    for bytes in [with_legacy_results(&f, &stored), with_results(&f, &stored)] {
+        let back = read(&bytes).unwrap();
+        assert!(back.model.step("Heat").unwrap().output.is_empty());
+        assert_eq!(back.results[0].definition, definition);
+        let Solved::Implicit(fieldcraft_solver::StepResult::Heat(h)) = &back.results[0].result else { panic!() };
+        assert!(h.read_at("temperature", State::Final, None).is_ok());
+        assert!(h.read_at("heat_flux", State::Final, None).is_ok());
+        let points = h.read_at("element_heat_flux", State::Final, None).unwrap();
+        assert_eq!(points.index(Location::IntegrationPoint { element: 7, point: 0 }).unwrap(), 0);
+    }
+}
+
 /// The results part: kept bit for bit with its definition hash, listed in the manifest, checked
 /// as hostile input; one of another results encoding leaves the file openable without it.
 #[test]

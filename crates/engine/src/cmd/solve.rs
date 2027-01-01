@@ -10,6 +10,7 @@ use fieldcraft_model::FluidDomain;
 use fieldcraft_model::units::Quantity;
 use fieldcraft_model::{BoxFace, DisplaySystem, Model, Procedure, SectionKind};
 use fieldcraft_parallel as parallel;
+use fieldcraft_solver::output::{PublishedResult, State};
 use fieldcraft_solver::{
     FrequencyOptions, HarmonicOptions, Limits, Location, MassKind, StaticResult, StepResult as ImplicitResult, solve_buckle, solve_cavity,
     solve_frequency, solve_harmonic, solve_heat, solve_magnetostatic, solve_nonlinear_chain, solve_static,
@@ -206,7 +207,7 @@ pub const FLUID: CommandSpec = CommandSpec {
 pub const PROBE: CommandSpec = CommandSpec {
     id: "solve.probe",
     label: "Probe Results",
-    params: r#"{"step": "Load", "nodes": [1, 2] (or "set": "fillet", a set's nodes), "mode": 1, "frame": 0} — the stored result at nodes (with `max_von_mises`, the largest among them, for static steps): displacement, rotation, reaction, reaction moment, stress, principal stresses (the values, largest first, without their directions) and von Mises (static, with `fatigue` per node when the step has a fatigue assessment (model.fatigue.set): life, log10_life, damage, safety_factor, material, stress_amplitude, mean_stress, equivalent_amplitude, static_failure, above_yield, extrapolated; with `elements` each element's results: solid, 2D and truss nodal stresses (and, in a nonlinear step, the equivalent plastic strain at the integration points of a plastic element), shell section forces (N, M, Q per length in the element's axes) and bottom, middle and top stresses, beam end forces (`ends`: N, V_y, V_z, T, M_y, M_z at each end in that end's `axes`, which differ along a curved beam3; a pipe under a pipe pressure also gives `pipe`: the wall's `radial` and `hoop` stresses at the bore and at the outside, and its `axial` stress N/A at the two ends)), with a plastic material each node's equivalent plastic strain (`plastic_strain`, averaged over the plastic elements at the node), a nonlinear static step's frame `frame` (one per converged increment, from 0; the last, the final state, by default; the reply's `frame` and `load_factor`): its displacements, reactions and contact states, and its nodal stress and plastic strain when the step's `output` requests them (null otherwise), with `elements` each element's equivalent plastic strain at its integration points in that frame (element stresses are kept for the final state only, so a frame before it refuses `elements` without plastic strain), the shape of mode `mode` with its rotations (frequency, from 1), a harmonic step's response at frame `frame` (one per frequency of its sweep, from 0, the last by default; the reply's `frequency`): the real (`displacement`) and imaginary (`displacement_imag`) parts and each component's `amplitude` and `phase` (radians; u = amplitude cos(ωt + phase)), or displacement and velocity in field frame `frame` (explicit, from 0; the last by default) at `nodes` (or at the nodes nearest to points: "at": [[x, y, z], ...], lowest label on a tie, each entry then giving its `xyz` and `distance`) and, with `elements` (explicit), each element's stress, von Mises stress, strain, equivalent plastic strain, damage, temperature and whether it has eroded; a coupled reference point's label gives its six displacements (translations, rotations) and reactions (forces, moments). Heat transfer steps: `frame` selects the published state (from 0, the last by default). The probe includes only the requested temperature and heat_flux fields. The end state always gives reaction. Magnetostatic steps give the requested potential and magnetic_field, with body forces and torques in every case. Fluid steps: {"step": "Flow", "points": [[x, y, z]], "frame": 10 (default the last)} gives velocity, pressure and (with heat) temperature in the cells at the points; {"step": "Flow", "forces": ["x_min", "F2:top", "Body1/F2:top"]} gives those walls' force histories and {"step": "Flow", "heat": ["y_min"]} the heat into them over time (power, positive into the wall); {"step": "Flow", "line": {"from": [x, y, z], "to": [x, y, z], "count": 65 (default one point per cell spacing), "field": "velocity_x|velocity_y|velocity_z|speed|pressure|temperature|fill|wall_heat_flux", "face": "x_min" (wall_heat_flux: the box wall the line lies on)}, "frame": 10} gives the field at `count` points evenly along the line (`xyz`; trilinear between the cell centres, null outside the fluid; within half a cell of a box face the nearest cell centre's value, so a temperature line run onto a held wall reads the first cell, not the wall) and its `max` and `min` with their `xyz`, located between the samples by the parabola through the extreme sample and its neighbours; `wall_heat_flux` is the heat per area into a box wall (positive into the wall): at a held temperature from the second-order one-sided difference through the wall and the two cell layers beside it, at a flux face its flux, at an adiabatic face zero; `fill` is a free surface's fill level, 1 liquid to 0 gas; {"step": "Flow", "front": {"axis": "x", "end": "max", "at": [[x, y, z], …]}} gives a free surface's liquid front: the liquid's extent along the axis at every history time (the `max` (default) or `min` face of the cells at least half full) and its `volume`, and per point in `at` the time the extent first reached the point's coordinate along the axis, coming or going (`arrivals`; between two samples by linear interpolation; null when it never did); {"step": "Flow", "depth": {"axis": "z", "at": [[x, y, z], …]}, "frame": 10} gives, per point, the liquid in the column of cells through it along the axis in that frame (the fill levels summed times the spacing: a wave gauge's depth, a collapsing column's height at its wall). Grid steps (solve.static.grid): the result at the points it is sampled at on the body's surface, those nearest the points of `at` or those of `nodes` (labels its replies give), each with its `face`; `set` and `elements` are refused. Finite-volume steps: {"step": "Flow", "points": [[x, y, z]], "frame": 10 (default the last)} gives per point the cell with the nearest centre (the mean of its nodes) with its label, `xyz` and `distance`, and its velocity, speed, pressure and vorticity"#,
+    params: r#"{"step": "Load", "nodes": [1, 2] (or "set": "fillet", a set's nodes), "mode": 1, "frame": 0} — the stored result at nodes (with `max_von_mises`, the largest among them, for static steps): displacement, rotation, reaction, reaction moment, stress, principal stresses (the values, largest first, without their directions) and von Mises (static, with `fatigue` per node when the step has a fatigue assessment (model.fatigue.set): life, log10_life, damage, safety_factor, material, stress_amplitude, mean_stress, equivalent_amplitude, static_failure, above_yield, extrapolated; with `elements` each element's results: solid, 2D and truss nodal stresses (and, in a nonlinear step, the equivalent plastic strain at the integration points of a plastic element), shell section forces (N, M, Q per length in the element's axes) and bottom, middle and top stresses, beam end forces (`ends`: N, V_y, V_z, T, M_y, M_z at each end in that end's `axes`, which differ along a curved beam3; a pipe under a pipe pressure also gives `pipe`: the wall's `radial` and `hoop` stresses at the bore and at the outside, and its `axial` stress N/A at the two ends)), with a plastic material each node's equivalent plastic strain (`plastic_strain`, averaged over the plastic elements at the node), a nonlinear static step's frame `frame` (one per converged increment, from 0; the last, the final state, by default; the reply's `frame` and `load_factor`): its displacements, reactions and contact states, and its nodal stress and plastic strain when the step's `output` requests them (null otherwise), with `elements` each element's equivalent plastic strain at its integration points in that frame (element stresses are kept for the final state only, so a frame before it refuses `elements` without plastic strain), the shape of mode `mode` with its rotations (frequency, from 1), a harmonic step's response at frame `frame` (one per frequency of its sweep, from 0, the last by default; the reply's `frequency`): the real (`displacement`) and imaginary (`displacement_imag`) parts and each component's `amplitude` and `phase` (radians; u = amplitude cos(ωt + phase)), or displacement and velocity in field frame `frame` (explicit, from 0; the last by default) at `nodes` (or at the nodes nearest to points: "at": [[x, y, z], ...], lowest label on a tie, each entry then giving its `xyz` and `distance`) and, with `elements` (explicit), each element's stress, von Mises stress, strain, equivalent plastic strain, damage, temperature and whether it has eroded; a coupled reference point's label gives its six displacements (translations, rotations) and reactions (forces, moments). Heat transfer steps: `frame` selects the published state (from 0, the last by default). The probe includes only the requested temperature and heat_flux fields. The end state always gives reaction. With `elements`, the end state gives `flux` at the integration points when heat_flux was requested. Magnetostatic steps give the requested potential and magnetic_field, with body forces and torques in every case. With `elements`, a magnetic_field request gives `b` at the integration points. Fluid steps: {"step": "Flow", "points": [[x, y, z]], "frame": 10 (default the last)} gives velocity, pressure and (with heat) temperature in the cells at the points; {"step": "Flow", "forces": ["x_min", "F2:top", "Body1/F2:top"]} gives those walls' force histories and {"step": "Flow", "heat": ["y_min"]} the heat into them over time (power, positive into the wall); {"step": "Flow", "line": {"from": [x, y, z], "to": [x, y, z], "count": 65 (default one point per cell spacing), "field": "velocity_x|velocity_y|velocity_z|speed|pressure|temperature|fill|wall_heat_flux", "face": "x_min" (wall_heat_flux: the box wall the line lies on)}, "frame": 10} gives the field at `count` points evenly along the line (`xyz`; trilinear between the cell centres, null outside the fluid; within half a cell of a box face the nearest cell centre's value, so a temperature line run onto a held wall reads the first cell, not the wall) and its `max` and `min` with their `xyz`, located between the samples by the parabola through the extreme sample and its neighbours; `wall_heat_flux` is the heat per area into a box wall (positive into the wall): at a held temperature from the second-order one-sided difference through the wall and the two cell layers beside it, at a flux face its flux, at an adiabatic face zero; `fill` is a free surface's fill level, 1 liquid to 0 gas; {"step": "Flow", "front": {"axis": "x", "end": "max", "at": [[x, y, z], …]}} gives a free surface's liquid front: the liquid's extent along the axis at every history time (the `max` (default) or `min` face of the cells at least half full) and its `volume`, and per point in `at` the time the extent first reached the point's coordinate along the axis, coming or going (`arrivals`; between two samples by linear interpolation; null when it never did); {"step": "Flow", "depth": {"axis": "z", "at": [[x, y, z], …]}, "frame": 10} gives, per point, the liquid in the column of cells through it along the axis in that frame (the fill levels summed times the spacing: a wave gauge's depth, a collapsing column's height at its wall). Grid steps (solve.static.grid): the result at the points it is sampled at on the body's surface, those nearest the points of `at` or those of `nodes` (labels its replies give), each with its `face`; `set` and `elements` are refused. Finite-volume steps: {"step": "Flow", "points": [[x, y, z]], "frame": 10 (default the last)} gives per point the cell with the nearest centre (the mean of its nodes) with its label, `xyz` and `distance`, and its velocity, speed, pressure and vorticity"#,
     form: Some(super::forms::SOLVE_PROBE),
     kind: CommandKind::Model,
     requires: &[Requirement::Result],
@@ -535,7 +536,7 @@ fn run_heat(s: &mut Session, p: &Value) -> Result<Value> {
         "temperature_bounds": r.history.as_ref().map(|h| json!({"lower": h.lower, "upper": h.upper})),
         "heat_supplied": r.applied_total,
         "heat_removed": r.reaction_total,
-        "heat_flows": crate::results::heat_flows(&r, crate::units::si()),
+        "heat_flows": crate::results::heat_flows_at(&r, crate::units::si(), State::Final)?,
         "warnings": warnings,
     });
     if !t.is_empty() {
@@ -652,11 +653,7 @@ fn run_magnetostatic(s: &mut Session, p: &Value) -> Result<Value> {
         "dofs": r.stats.dofs,
         "equations": r.stats.equations,
         "factor_entries": r.stats.factor_entries,
-        "bodies": r.bodies.iter().map(|b| json!({
-            "name": b.name,
-            "force": b.force,
-            "torque": b.torque,
-        })).collect::<Vec<_>>(),
+        "bodies": crate::results::magnetic_bodies(&r, crate::units::si())?,
         "warnings": r.warnings,
     });
     if !r.b.is_empty() {
@@ -2085,13 +2082,8 @@ fn probe_quantity(r: &StepResult, display: &fieldcraft_model::DisplaySystem, key
         return Some(Show::Quantity(field.unit));
     }
     let heat = matches!(r.kind(), crate::results::Kind::Heat(_));
-    let magnetostatic = matches!(r.kind(), crate::results::Kind::Magnetostatic(_));
     let (translation, rotation) = crate::results::mode_scale(r, display);
     let q = match key {
-        // A magnetostatic step's body forces are per unit depth, its torques about the origin per unit depth.
-        "force" if magnetostatic => Q::ForcePerLength,
-        "torque" if magnetostatic => Q::Force,
-        "b" if magnetostatic => Q::MagneticFluxDensity,
         // A natural mode, mass-normalised: translations (and a reference point's rotations).
         "shape" => return Some(Show::Factor(if index < 3 { translation } else { rotation })),
         // A harmonic step's frequency, and its response's phases (radians).
@@ -2281,7 +2273,7 @@ fn published_nodes(model: &Model, result: &ImplicitResult, nodes: &[u32], frame:
     let fields = source
         .fields()
         .iter()
-        .filter(|f| source.availability_at(f.id, state) != fieldcraft_solver::Availability::Unavailable)
+        .filter(|f| f.nodal && source.availability_at(f.id, state) != fieldcraft_solver::Availability::Unavailable)
         .map(|f| Ok((f.probe_key, source.read_at(f.id, state, Some(model))?)))
         .collect::<Result<Vec<_>>>()?;
     nodes
@@ -2307,6 +2299,32 @@ fn published_nodes(model: &Model, result: &ImplicitResult, nodes: &[u32], frame:
             Ok(row)
         })
         .collect()
+}
+
+/// Gather just the requested elements in the caller's order.
+fn integration_probe(source: &dyn PublishedResult, id: &str, state: State, labels: &[u32]) -> Result<Value> {
+    use fieldcraft_solver::output::Access;
+    let key = source.fields().iter().find(|f| f.id == id).ok_or_else(|| EngineError::Params(format!("unknown field {id}")))?.probe_key;
+    let points = match source.access(id, state) {
+        Access::StoredPoints(points) => points,
+        Access::Unavailable(reason) => return Err(EngineError::Params(format!("{id} is unavailable at {state:?}: {reason}"))),
+        _ => return Err(EngineError::Params(format!("{id} is not an integration-point field"))),
+    };
+    let mut selected: std::collections::BTreeMap<_, _> = labels.iter().map(|&label| (label, None)).collect();
+    for (element, kind, _, value) in points {
+        if let Some(row) = selected.get_mut(&element) {
+            row.get_or_insert_with(|| (kind, Vec::new())).1.push(value);
+        }
+    }
+    let mut rows = Vec::with_capacity(labels.len());
+    for label in labels {
+        let (kind, vectors) =
+            selected.get(label).and_then(Option::as_ref).ok_or_else(|| EngineError::Params(format!("element {label} has no result")))?;
+        let mut row = json!({"element": label, "kind": kind.name()});
+        row[key] = json!(vectors);
+        rows.push(row);
+    }
+    Ok(Value::Array(rows))
 }
 
 /// The result of an implicit step at nodes.
@@ -2431,13 +2449,13 @@ fn probe_implicit(model: &fieldcraft_model::Model, result: &ImplicitResult, step
         }
         ImplicitResult::Heat(r) => {
             let pick = crate::results::Pick { mode: 1, frame: opt(p, "frame")? };
-            let (_, time) = if r.times.is_empty() && pick.frame.is_none() {
-                (0, r.end_time)
-            } else {
-                crate::results::heat_state(r, pick)?
-            };
+            let time = pick.frame.map_or(Ok(r.end_time), |_| crate::results::heat_state(r, pick).map(|(_, time)| time))?;
             let out = published_nodes(model, result, nodes, pick.frame)?;
-            return Ok(json!({"step": step, "time": time, "nodes": out}));
+            let mut response = json!({"step": step, "time": time, "nodes": out});
+            if !elements.is_empty() {
+                response["elements"] = integration_probe(r, fieldcraft_model::output::heat::ELEMENT_FLUX, pick.frame.into(), &elements)?;
+            }
+            return Ok(response);
         }
         ImplicitResult::Driven(_) => return Err(crate::results::no_nodal_field(step)),
         ImplicitResult::Magnetostatic(r) => {
@@ -2445,22 +2463,9 @@ fn probe_implicit(model: &fieldcraft_model::Model, result: &ImplicitResult, step
                 return Err(EngineError::invalid("frame", "magnetostatics has a single solution"));
             }
             let out = published_nodes(model, result, nodes, None)?;
-            let mut response = json!({"step": step, "nodes": out, "bodies": r.bodies});
-            if !elements.is_empty() && r.b.is_empty() {
-                return Err(EngineError::Params(format!("step `{step}` has no magnetic field output for element probes")));
-            }
+            let mut response = json!({"step": step, "nodes": out, "bodies": crate::results::magnetic_bodies(r, crate::units::si())?});
             if !elements.is_empty() {
-                let found: Vec<Value> = elements
-                    .iter()
-                    .map(|&l| {
-                        r.elements
-                            .iter()
-                            .find(|e| e.label == l)
-                            .map(|e| json!({"element": l, "kind": e.kind.name(), "b": e.points.iter().map(|p| p.b).collect::<Vec<_>>()}))
-                            .ok_or_else(|| EngineError::Params(format!("element {l} has no result in step `{step}`")))
-                    })
-                    .collect::<Result<_>>()?;
-                response["elements"] = Value::Array(found);
+                response["elements"] = integration_probe(r, fieldcraft_model::output::magnetostatic::ELEMENT_FIELD, State::Final, &elements)?;
             }
             return Ok(response);
         }
@@ -5393,6 +5398,8 @@ pub(crate) mod tests {
         s.execute("results.contour", &json!({"step":"Warm","field":"heat_flux"})).unwrap();
         let early = s.execute("results.frame", &json!({"step":"Warm","frame":0})).unwrap();
         assert!(early["contour"]["range"]["max"]["value"].as_f64().unwrap().abs() < 1e-9);
+        assert!(early.get("heat_flows").is_none());
+        assert!(s.execute("solve.probe", &json!({"step":"Warm","frame":0,"elements":[1]})).is_err());
         s.execute("results.frame", &json!({"step":"Warm","frame":10})).unwrap();
         s.execute("model.step.edit", &json!({"name":"Warm","output":["temperature"]})).unwrap();
         let stale = s.results_report();
@@ -6567,14 +6574,17 @@ pub(crate) mod tests {
         use crate::results::{Field, Kind};
         let mut magnetic = Session::default();
         magnetostatic_plate(&mut magnetic);
+        magnetic.execute("model.set.create", &json!({"name":"wire","elements":[20]})).unwrap();
+        magnetic.execute("model.load.edit", &json!({"name":"coil","type":"current_density","set":"wire","density":1})).unwrap();
         let mut thermal = Session::default();
         cantilever(&mut thermal);
         thermal.run_script(&json!([
             {"command":"model.material.edit","params":{"name":"Mat","elastic":{"type":"isotropic","young":1000,"poisson":0},"density":1,"thermal":{"conductivity":2,"specific_heat":3}}},
             {"command":"model.boundary_condition.create","params":{"name":"cold","type":"temperature","target":{"set":"root"},"value":0}},
             {"command":"model.boundary_condition.create","params":{"name":"hot","type":"temperature","target":{"set":"tip"},"value":100}},
-            {"command":"model.step.create","params":{"name":"Heat","procedure":{"type":"heat_transfer"},"boundary_conditions":["cold","hot"]}},
-            {"command":"model.step.create","params":{"name":"Warm","procedure":{"type":"heat_transfer","transient":{"end_time":10,"increment":1}},"boundary_conditions":["cold","hot"]}}
+            {"command":"model.load.create","params":{"name":"source","type":"heat_source","set":"all","power":2}},
+            {"command":"model.step.create","params":{"name":"Heat","procedure":{"type":"heat_transfer"},"boundary_conditions":["cold","hot"],"loads":["source"]}},
+            {"command":"model.step.create","params":{"name":"Warm","procedure":{"type":"heat_transfer","transient":{"end_time":10,"increment":1}},"boundary_conditions":["cold","hot"],"loads":["source"]}}
         ])).unwrap();
         let path = std::env::temp_dir().join(format!("fieldcraft-step-output-{}.fieldcraft", std::process::id()));
         for (model, command, step, first, second, node) in [
@@ -6586,6 +6596,10 @@ pub(crate) mod tests {
             let full = reference.execute(command, &json!({"step":step})).unwrap();
             let params = json!({"step":step,"nodes":[node]});
             let original = reference.execute("solve.probe", &params).unwrap();
+            let point_params = json!({"step":step,"elements":[2,1]});
+            let original_points = reference.execute("solve.probe", &point_params).unwrap();
+            let full_result = reference.result(step).unwrap();
+            let full_source = full_result.published().unwrap();
             for (a, b) in [(true, true), (true, false), (false, true), (false, false)] {
                 let mut s = model.clone();
                 let output: Vec<_> = [(a, first), (b, second)].into_iter().filter_map(|(on, id)| on.then_some(id)).collect();
@@ -6607,6 +6621,11 @@ pub(crate) mod tests {
                     if a { Some(Field::Temperature) } else { b.then_some(Field::HeatFlux) }
                 };
                 assert_eq!(s.results_view.as_ref().unwrap().contour, expected);
+                let mut all = s.clone();
+                let batch = all.execute("solve.run", &json!({})).unwrap();
+                let solved = batch["steps"].as_array().unwrap().iter().find(|x| x["step"] == step).unwrap();
+                assert_eq!(solved["summary"], summary);
+                assert_eq!(all.execute("solve.probe", &params).unwrap(), s.execute("solve.probe", &params).unwrap());
                 s.execute("file.save_as", &json!({"path":path,"results":true})).unwrap();
                 let mut reopened = Session::default();
                 reopened.execute("file.open", &json!({"path":path})).unwrap();
@@ -6615,6 +6634,25 @@ pub(crate) mod tests {
                     let fields: Vec<_> = Field::available(result).collect();
                     let source = result.published().unwrap();
                     let declaration = session.model.step(step).unwrap().procedure.output_spec();
+                    use fieldcraft_solver::output::{Location, Projection};
+                    let selected = session.model.step(step).unwrap().output.iter().map(|id| id.name()).collect::<Vec<_>>();
+                    assert_eq!(selected.len(), output.len());
+                    assert!(output.iter().all(|id| selected.contains(id)));
+                    for field in source.fields() {
+                        let requested = declaration.option(field.id).is_none_or(|option| output.contains(&option.id));
+                        let read = source.read_at(field.id, State::Final, None);
+                        assert_eq!(read.is_ok(), requested, "{} {}", step, field.id);
+                        assert_eq!(source.availability_at(field.id, State::Final) == fieldcraft_solver::Availability::Stored, requested);
+                        if let Ok(samples) = read {
+                            let baseline = full_source.read_at(field.id, State::Final, None).unwrap();
+                            let projection = if matches!(samples.values, fieldcraft_solver::output::Values::Vector(_)) {
+                                Projection::Magnitude
+                            } else {
+                                Projection::Scalar
+                            };
+                            assert_eq!(samples.project(projection).unwrap(), baseline.project(projection).unwrap());
+                        }
+                    }
                     for option in declaration.options {
                         let field = source.fields().iter().find(|f| f.id == option.id).unwrap();
                         let requested = output.contains(&option.id);
@@ -6631,13 +6669,45 @@ pub(crate) mod tests {
                             assert_eq!(!h.elements.is_empty(), b);
                             assert_eq!(!h.flux.is_empty(), b);
                             assert_eq!(h.end_time, full["end_time"].as_f64().unwrap());
+                            assert_eq!(result.kind().coordinate(State::Final), Some(h.end_time));
+                            let loads = source.read_at("heat_flows", State::Final, None).unwrap();
+                            assert_eq!(loads.index(Location::Load("source")).unwrap(), 0);
+                            assert!(loads.index(Location::Body("source")).is_err());
+                            for key in ["heat_supplied", "heat_removed"] {
+                                assert_eq!(source.read_at(key, State::Final, None).unwrap().index(Location::Global).unwrap(), 0);
+                            }
+                            let last = h.times.len().checked_sub(1);
+                            assert!(source.read_at("reaction", State::Frame(h.times.len()), None).is_err());
+                            if let Some(k) = last {
+                                assert!(source.read_at("reaction", State::Frame(k), None).is_ok());
+                                assert_eq!(source.read_at("element_heat_flux", State::Frame(k), None).is_ok(), b);
+                            }
+                            if step == "Warm" && a {
+                                for id in ["reaction", "heat_flows", "heat_supplied", "heat_removed", "element_heat_flux"] {
+                                    assert!(source.read_at(id, State::Frame(0), None).is_err());
+                                }
+                                assert_eq!(source.read_at("heat_flux", State::Frame(0), Some(&session.model)).is_ok(), b);
+                            }
                         }
                         Kind::Magnetostatic(m) => {
                             assert_eq!(!m.potential.is_empty(), a);
                             assert_eq!(!m.b.is_empty(), b);
                             assert_eq!(!m.elements.is_empty(), b);
+                            for id in ["body_force", "body_torque"] {
+                                let samples = source.read_at(id, State::Final, None).unwrap();
+                                assert_eq!(samples.index(Location::Body("wire")).unwrap(), 0);
+                                assert!(samples.index(Location::Body("all")).is_err());
+                                assert!(source.read_at(id, State::Frame(0), None).is_err());
+                            }
                         }
                         _ => panic!("wrong result"),
+                    }
+                    if b {
+                        let id = if step == "Motor" { "element_magnetic_field" } else { "element_heat_flux" };
+                        let points = source.read_at(id, State::Final, None).unwrap();
+                        assert_eq!(points.index(Location::IntegrationPoint { element: 1, point: 0 }).unwrap(), 0);
+                        assert!(points.index(Location::IntegrationPoint { element: 1, point: usize::MAX }).is_err());
+                        assert!(points.index(Location::Node(1)).is_err());
                     }
                     let probe = session.execute("solve.probe", &params).unwrap();
                     let row = &probe["nodes"][0];
@@ -6647,16 +6717,23 @@ pub(crate) mod tests {
                             assert_eq!(row[key], original["nodes"][0][key]);
                         }
                     }
-                    if step == "Motor" {
-                        let points = session.execute("solve.probe", &json!({"step":step,"elements":[1]}));
-                        assert_eq!(points.is_ok(), b);
+                    let points = session.execute("solve.probe", &point_params);
+                    if b {
+                        assert_eq!(points.unwrap(), original_points);
+                        assert!(session.execute("solve.probe", &json!({"step":step,"elements":[9999]})).is_err());
                     } else {
+                        assert!(points.is_err());
+                    }
+                    if step == "Motor" {
+                        assert_eq!(probe["bodies"], original["bodies"]);
+                    } else {
+                        assert_eq!(probe["time"], full["end_time"]);
                         assert_eq!(row["reaction"], original["nodes"][0]["reaction"]);
-                        if !a {
-                            let error = session
-                                .execute("model.initial_field.map", &json!({"step":step,"quantity":"temperature","name":"Start"}))
-                                .unwrap_err();
-                            assert!(error.to_string().contains("temperature"), "{error}");
+                        let imported = session.execute("model.initial_field.map", &json!({"step":step,"quantity":"temperature","name":"Start"}));
+                        if a {
+                            assert_eq!(imported.unwrap()["unmapped"], 0);
+                        } else {
+                            assert!(imported.unwrap_err().to_string().contains("temperature"));
                         }
                     }
                 }

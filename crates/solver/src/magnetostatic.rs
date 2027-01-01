@@ -9,9 +9,10 @@
 //! Maxwell stress integrated over the layer of air elements around it (Coulomb 1983; Henrotte et
 //! al. 2004; Griffiths 2013, §8.2.2), per unit depth (docs/rfc/0004-magnetostatics.md).
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
-use crate::output::{Access, Domain, Field, Projection, Provider, PublishedResult, Samples, State, Values, View};
+use crate::output::{Access, Domain, Field, Location, Projection, Provider, PublishedResult, Samples, State, Values, View};
 use fieldcraft_fem::element::{Extrapolation, extrapolation};
 use fieldcraft_fem::magnetostatic::{Magnetostatic, PointB};
 use fieldcraft_fem::{DofLayout, DofSet};
@@ -163,14 +164,32 @@ const COMPONENTS: &[View] = &[
 ];
 
 pub const FIELDS: &[Field] = &[
-    Field { id: output::FIELD.id, label: output::FIELD.label, probe_key: "magnetic_field", unit: Quantity::MagneticFluxDensity, views: COMPONENTS },
+    Field {
+        id: output::FIELD.id,
+        label: output::FIELD.label,
+        probe_key: "magnetic_field",
+        nodal: true,
+        unit: Quantity::MagneticFluxDensity,
+        views: COMPONENTS,
+    },
     Field {
         id: output::POTENTIAL.id,
         label: output::POTENTIAL.label,
         probe_key: "potential",
+        nodal: true,
         unit: Quantity::MagneticVectorPotential,
         views: &[POTENTIAL],
     },
+    Field {
+        id: output::ELEMENT_FIELD,
+        label: "Magnetic field at integration points",
+        probe_key: "b",
+        nodal: false,
+        unit: Quantity::MagneticFluxDensity,
+        views: &[],
+    },
+    Field::fixed(output::FORCE, "force", Quantity::ForcePerLength),
+    Field::fixed(output::TORQUE, "torque", Quantity::Force),
 ];
 
 pub const PROVIDER: Provider = Provider { spec: output::OUTPUT, fields: FIELDS };
@@ -184,12 +203,26 @@ impl PublishedResult for MagnetostaticResult {
         if state != State::Final {
             return Access::Unavailable("magnetostatics has a single solution");
         }
-        let values = match id {
-            id if id == output::POTENTIAL.id && !self.potential.is_empty() => Values::Scalar(&self.potential),
-            id if id == output::FIELD.id && !self.b.is_empty() => Values::Vector(std::borrow::Cow::Borrowed(&self.b)),
-            _ => return Access::Unavailable("the field was not retained"),
-        };
-        Access::Stored(Samples::new(Domain::Nodes(&self.nodes), values))
+        let nodes = Domain::Nodes(&self.nodes);
+        match id {
+            id if id == output::POTENTIAL.id && !self.potential.is_empty() => {
+                Access::Stored(Samples::new(nodes, Values::Scalar(Cow::Borrowed(&self.potential))))
+            }
+            id if id == output::FIELD.id && !self.b.is_empty() => Access::Stored(Samples::new(nodes, Values::Vector(Cow::Borrowed(&self.b)))),
+            output::ELEMENT_FIELD if !self.elements.is_empty() => {
+                crate::output::integration_points(self.elements.iter().map(|e| (e.label, e.kind, e.points.as_slice())), |p| p.b)
+            }
+            id if id == output::FORCE.id || id == output::TORQUE.id => {
+                let domain = Domain::Indexed(Cow::Owned(self.bodies.iter().map(|b| Location::Body(&b.name)).collect()));
+                let values = if id == output::FORCE.id {
+                    Values::Vector(Cow::Owned(self.bodies.iter().map(|b| [b.force[0], b.force[1], 0.0]).collect()))
+                } else {
+                    Values::Scalar(Cow::Owned(self.bodies.iter().map(|b| b.torque).collect()))
+                };
+                Access::Stored(Samples::new(domain, values))
+            }
+            _ => Access::Unavailable("the field was not retained"),
+        }
     }
 }
 

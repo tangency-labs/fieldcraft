@@ -66,7 +66,7 @@
 
 use std::borrow::Cow;
 
-use crate::output::{Access, Domain, Field, Projection, Provider, PublishedResult, Samples, State, Values, View};
+use crate::output::{Access, Domain, Field, Location, Projection, Provider, PublishedResult, Samples, State, Values, View};
 use fieldcraft_fem::element::{Extrapolation, extrapolation};
 use fieldcraft_fem::frame::norm;
 use fieldcraft_fem::heat::{Conduction, PointFlux, face_film, face_radiation, face_weights};
@@ -542,11 +542,23 @@ pub const FIELDS: &[Field] = &[
         id: output::TEMPERATURE.id,
         label: output::TEMPERATURE.label,
         probe_key: "temperature",
+        nodal: true,
         unit: Quantity::Temperature,
         views: &[TEMPERATURE],
     },
-    Field { id: output::FLUX.id, label: output::FLUX.label, probe_key: "heat_flux", unit: Quantity::HeatFlux, views: &[FLUX] },
-    Field { id: output::REACTION.id, label: output::REACTION.label, probe_key: "reaction", unit: Quantity::Power, views: &[] },
+    Field { id: output::FLUX.id, label: output::FLUX.label, probe_key: "heat_flux", nodal: true, unit: Quantity::HeatFlux, views: &[FLUX] },
+    Field { id: output::REACTION.id, label: output::REACTION.label, probe_key: "reaction", nodal: true, unit: Quantity::Power, views: &[] },
+    Field {
+        id: output::ELEMENT_FLUX,
+        label: "Heat flux at integration points",
+        probe_key: "flux",
+        nodal: false,
+        unit: Quantity::HeatFlux,
+        views: &[],
+    },
+    Field::fixed(output::FLOWS, "heat", Quantity::Power),
+    Field::fixed(output::SUPPLIED, "heat_supplied", Quantity::Power),
+    Field::fixed(output::REMOVED, "heat_removed", Quantity::Power),
 ];
 
 pub const PROVIDER: Provider = Provider { spec: output::OUTPUT, fields: FIELDS };
@@ -565,15 +577,28 @@ impl PublishedResult for HeatResult {
             _ => return Access::Unavailable("heat results use time frames"),
         };
         let domain = Domain::Nodes(&self.nodes);
-        if id == output::REACTION.id {
-            if frame != last {
-                return Access::Unavailable("reactions are kept only at the end of the step");
+        if frame == last {
+            let global = |value| Access::Stored(Samples::new(Domain::Global, Values::Scalar(Cow::Borrowed(std::slice::from_ref(value)))));
+            match id {
+                id if id == output::REACTION.id && !self.reaction.is_empty() => {
+                    return Access::Stored(Samples::new(domain, Values::Scalar(Cow::Borrowed(&self.reaction))));
+                }
+                id if id == output::FLOWS.id => {
+                    let loads = Domain::Indexed(Cow::Owned(self.loads.iter().map(|l| Location::Load(&l.name)).collect()));
+                    let values = Values::Scalar(Cow::Owned(self.loads.iter().map(|l| l.heat).collect()));
+                    return Access::Stored(Samples::new(loads, values));
+                }
+                id if id == output::SUPPLIED.id => return global(&self.applied_total),
+                id if id == output::REMOVED.id => return global(&self.reaction_total),
+                output::ELEMENT_FLUX if !self.elements.is_empty() => {
+                    return crate::output::integration_points(self.elements.iter().map(|e| (e.label, e.kind, e.points.as_slice())), |p| p.flux);
+                }
+                _ => {}
             }
-            return Access::Stored(Samples::new(domain, Values::Scalar(&self.reaction)));
         }
         if id == output::TEMPERATURE.id {
             return match self.frames.get(frame) {
-                Some(t) => Access::Stored(Samples::new(domain, Values::Scalar(t))),
+                Some(t) => Access::Stored(Samples::new(domain, Values::Scalar(Cow::Borrowed(t)))),
                 None => Access::Unavailable("temperature was not retained"),
             };
         }
@@ -592,7 +617,13 @@ impl PublishedResult for HeatResult {
             }
             return Access::Unavailable("recovery needs the temperature at this frame");
         }
-        Access::Unavailable("unknown heat output")
+        if id == output::ELEMENT_FLUX && self.flux.is_empty() {
+            return Access::Unavailable("heat flux was not retained");
+        }
+        if frame != last {
+            return Access::Unavailable("this output is kept only at the end of the step");
+        }
+        Access::Unavailable("unknown or absent heat output")
     }
 }
 

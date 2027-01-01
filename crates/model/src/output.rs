@@ -225,27 +225,25 @@ pub mod heat {
         "lowest_temperature",
         "highest_temperature",
     ]);
-    pub const FLUX: OutputOption = OutputOption::new("heat_flux", "Heat flux", true).with_members(&["element_heat_flux"]);
+    pub const ELEMENT_FLUX: &str = "element_heat_flux";
+    pub const FLUX: OutputOption = OutputOption::new("heat_flux", "Heat flux", true).with_members(&[ELEMENT_FLUX]);
     pub const REACTION: FixedOutput = FixedOutput::new("reaction", "Final heat reactions");
-    pub const OUTPUT: OutputSpec = OutputSpec::new(
-        &[TEMPERATURE, FLUX],
-        &[
-            REACTION,
-            FixedOutput::new("heat_flows", "Load flows"),
-            FixedOutput::new("heat_supplied", "Applied heat"),
-            FixedOutput::new("heat_removed", "Reaction heat"),
-        ],
-    );
+    pub const FLOWS: FixedOutput = FixedOutput::new("heat_flows", "Load flows");
+    pub const SUPPLIED: FixedOutput = FixedOutput::new("heat_supplied", "Applied heat");
+    pub const REMOVED: FixedOutput = FixedOutput::new("heat_removed", "Reaction heat");
+    pub const OUTPUT: OutputSpec = OutputSpec::new(&[TEMPERATURE, FLUX], &[REACTION, FLOWS, SUPPLIED, REMOVED]);
 }
 
 pub mod magnetostatic {
     use super::{FixedOutput, OutputOption, OutputSpec};
 
     pub const POTENTIAL: OutputOption = OutputOption::new("magnetic_potential", "Magnetic potential", true);
+    pub const ELEMENT_FIELD: &str = "element_magnetic_field";
     pub const FIELD: OutputOption =
-        OutputOption::new("magnetic_field", "Magnetic field", true).with_members(&["element_magnetic_field"]).with_summaries(&["max_b"]);
-    pub const OUTPUT: OutputSpec =
-        OutputSpec::new(&[POTENTIAL, FIELD], &[FixedOutput::new("body_force", "Body forces"), FixedOutput::new("body_torque", "Body torques")]);
+        OutputOption::new("magnetic_field", "Magnetic field", true).with_members(&[ELEMENT_FIELD]).with_summaries(&["max_b"]);
+    pub const FORCE: FixedOutput = FixedOutput::new("body_force", "Body forces");
+    pub const TORQUE: FixedOutput = FixedOutput::new("body_torque", "Body torques");
+    pub const OUTPUT: OutputSpec = OutputSpec::new(&[POTENTIAL, FIELD], &[FORCE, TORQUE]);
 }
 
 mod structural {

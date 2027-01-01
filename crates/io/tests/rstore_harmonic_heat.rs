@@ -447,3 +447,23 @@ fn every_fixture_reads_back_with_every_array_read() {
         common::assert_bit_exact(SolvedRef::Implicit(r));
     }
 }
+#[test]
+fn pilot_domains_reject_ambiguous_or_incomplete_tables() {
+    let mut h = heat();
+    h.frames.clear();
+    h.times = vec![h.end_time];
+    h.elements.clear();
+    assert!(heat::check(&h).is_err());
+    let mut h = heat();
+    h.elements[0].points.clear();
+    assert!(heat::check(&h).is_err());
+    let mut h = heat();
+    h.loads[1].name = h.loads[0].name.clone();
+    assert!(heat::check(&h).is_err());
+    let mut m = magnetostatic();
+    m.elements[1].label = m.elements[0].label;
+    assert!(magnetostatic::check(&m).is_err());
+    let mut m = magnetostatic();
+    m.bodies[1].name = m.bodies[0].name.clone();
+    assert!(magnetostatic::check(&m).is_err());
+}

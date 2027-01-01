@@ -13,6 +13,7 @@ use fieldcraft_model::Model;
 use fieldcraft_model::units::DisplaySystem;
 pub use fieldcraft_model::units::Quantity;
 use fieldcraft_render::DisplayMesh;
+use fieldcraft_solver::output::{Domain, Location as SampleLocation, PublishedResult, State, Values};
 use fieldcraft_solver::{
     Availability, BucklingResult, CavityResult, DrivenResult, FrequencyResult, HarmonicResult, HeatResult, MagnetostaticResult, Mode, StaticResult,
 };
@@ -431,11 +432,12 @@ pub fn heat_state(r: &HeatResult, pick: Pick) -> Result<(usize, f64)> {
 
 /// The temperature frame of a heat result `pick` asks for.
 pub fn heat_frame(r: &HeatResult, pick: Pick) -> Result<(f64, &[f64])> {
-    if r.frames.is_empty() {
-        return Err(EngineError::Params(format!("step `{}` has no temperature output", r.step)));
-    }
-    let (k, time) = heat_state(r, pick)?;
-    r.frames.get(k).map(|t| (time, t.as_slice())).ok_or_else(|| EngineError::Params(format!("step `{}` has no temperature output", r.step)))
+    let samples = r.read_at(fieldcraft_model::output::heat::TEMPERATURE.id, pick.frame.into(), None)?;
+    let Values::Scalar(std::borrow::Cow::Borrowed(values)) = samples.values else {
+        return Err(EngineError::Params("expected nodal temperatures".into()));
+    };
+    let (_, time) = heat_state(r, pick)?;
+    Ok((time, values))
 }
 
 /// The field frame of an explicit result `pick` asks for.
@@ -1730,25 +1732,17 @@ impl Session {
                 }
             }
             Kind::Heat(h) => {
-                out["heat_flows"] = heat_flows(h, display);
                 out["frames"] = h.times.iter().map(|t| time(*t)).collect();
-                if let Ok((_, t)) = heat_state(h, v.pick()) {
+                let state = r.kind().state(v.pick());
+                if let Some(t) = r.kind().coordinate(state) {
                     out["time"] = json!(time(t));
+                }
+                if let Ok(flows) = heat_flows_at(h, display, state) {
+                    out["heat_flows"] = flows;
                 }
             }
             Kind::Magnetostatic(m) => {
-                out["bodies"] = serde_json::Value::Array(
-                    m.bodies
-                        .iter()
-                        .map(|b| {
-                            json!({
-                                "name": b.name,
-                                "force": shown_all(Quantity::ForcePerLength, b.force, display),
-                                "torque": shown(Quantity::Force, b.torque, display),
-                            })
-                        })
-                        .collect(),
-                );
+                out["bodies"] = json!(magnetic_bodies(m, display).unwrap_or_default());
             }
             Kind::Static(s) => {
                 if let Some(h) = &s.nonlinear {
@@ -1845,10 +1839,41 @@ pub fn fluid_ports(r: &FluidResult, frame: usize, display: &DisplaySystem) -> Va
 /// and `imbalance`, their sum: about 0 in a steady state, the heat stored per time in a
 /// transient one. Heat flows (powers) in `display`.
 pub fn heat_flows(h: &HeatResult, display: &DisplaySystem) -> Value {
+    heat_flows_at(h, display, State::Final).unwrap_or_else(|e| json!({"error":e.to_string()}))
+}
+
+pub fn heat_flows_at(h: &HeatResult, display: &DisplaySystem, state: State) -> Result<Value> {
+    use fieldcraft_model::output::heat;
     let power = |w: f64| shown(Quantity::Power, w, display);
-    let loads: Vec<Value> = h.loads.iter().map(|l| json!({"name": l.name, "type": l.kind, "heat": power(l.heat)})).collect();
-    let applied: f64 = h.loads.iter().map(|l| l.heat).sum();
-    json!({"loads": loads, "reactions": power(h.reaction_total), "imbalance": power(applied + h.reaction_total)})
+    let Values::Scalar(flows) = h.read_at(heat::FLOWS.id, state, None)?.values else {
+        return Err(EngineError::Params("expected scalar heat flows".into()));
+    };
+    let loads: Vec<Value> = h.loads.iter().zip(flows.iter()).map(|(l, &heat)| json!({"name": l.name, "type": l.kind, "heat": power(heat)})).collect();
+    let applied: f64 = flows.iter().sum();
+    let reaction = h.read_at(heat::REMOVED.id, state, None)?.project(fieldcraft_solver::output::Projection::Scalar)?;
+    let total = reaction.first().copied().ok_or_else(|| EngineError::Params("missing reaction total".into()))?;
+    Ok(json!({"loads": loads, "reactions": power(total), "imbalance": power(applied + total)}))
+}
+
+pub fn magnetic_bodies(m: &MagnetostaticResult, display: &DisplaySystem) -> Result<Vec<fieldcraft_solver::BodyForce>> {
+    use fieldcraft_model::output::magnetostatic;
+    let forces = m.read_at(magnetostatic::FORCE.id, State::Final, None)?;
+    let torques = m.read_at(magnetostatic::TORQUE.id, State::Final, None)?;
+    let (Domain::Indexed(names), Values::Vector(forces), Values::Scalar(torques)) = (forces.domain, forces.values, torques.values) else {
+        return Err(EngineError::Params("expected body forces and torques".into()));
+    };
+    let mut bodies = Vec::with_capacity(names.len());
+    for ((name, &[x, y, _]), &torque) in names.iter().zip(forces.iter()).zip(torques.iter()) {
+        let SampleLocation::Body(name) = name else {
+            return Err(EngineError::Params("expected a magnetic body".into()));
+        };
+        bodies.push(fieldcraft_solver::BodyForce {
+            name: (*name).to_owned(),
+            force: shown_all(Quantity::ForcePerLength, [x, y], display),
+            torque: shown(Quantity::Force, torque, display),
+        });
+    }
+    Ok(bodies)
 }
 
 /// A view as a reply shows it: its legend range in its field's unit, its slice position a

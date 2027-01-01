@@ -173,13 +173,22 @@ pub fn check(h: &HeatResult) -> Result<()> {
     if h.nodes.is_empty()
         || h.times.len() != states
         || !h.end_time.is_finite()
+        || !ascending(&h.times)
         || h.times.iter().any(|t| !t.is_finite())
         || h.times.last().is_some_and(|t| *t != h.end_time)
     {
         return Err(Error::Invalid("invalid heat domain or frame times".into()));
     }
-    if h.flux.is_empty() && !h.elements.is_empty() {
-        return Err(Error::Invalid("element flux without nodal heat flux".into()));
+    // Historical schema 1 results can have nodal flux without an element table.
+    if (h.flux.is_empty() && !h.elements.is_empty()) || (h.frames.is_empty() && !h.flux.is_empty() && h.elements.is_empty()) {
+        return Err(Error::Invalid("incomplete heat flux output".into()));
+    }
+    if h.elements.iter().any(|e| e.points.is_empty()) || h.elements.windows(2).any(|w| matches!(w, [a, b] if a.label >= b.label)) {
+        return Err(Error::Invalid("invalid heat integration-point domain".into()));
+    }
+    let names: std::collections::BTreeSet<_> = h.loads.iter().map(|load| &load.name).collect();
+    if names.len() != h.loads.len() {
+        return Err(Error::Invalid("duplicate heat load name".into()));
     }
     for f in &h.frames {
         check_count("a temperature frame", f.len(), h.nodes.len(), false)?;
