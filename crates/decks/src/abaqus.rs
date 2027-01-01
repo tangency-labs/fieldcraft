@@ -576,6 +576,9 @@ fn check_expressible(model: &Model) -> Result<()> {
         ));
     }
     for (name, m) in model.materials() {
+        if let Some(p @ (Plastic::DruckerPrager { .. } | Plastic::Hill { .. })) = &m.plastic {
+            bad.insert(format!("material `{name}`: {} (this writer writes von Mises plasticity so far)", p.name()));
+        }
         if m.damage.is_some() || m.erosion.is_some() {
             bad.insert(format!(
                 "material `{name}`: damage and erosion (Abaqus/Explicit failure models; this writer writes Abaqus/Standard procedures so far)"
@@ -1519,6 +1522,9 @@ impl Deck {
                     self.line("*INELASTIC HEAT FRACTION");
                     self.numbers_line("", &[*taylor_quinney])?;
                 }
+            }
+            Plastic::DruckerPrager { .. } | Plastic::Hill { .. } => {
+                return Err(Error::Model(fieldcraft_model::Error::Invalid(format!("{} was not planned for the deck", p.name()))));
             }
         }
         Ok(())

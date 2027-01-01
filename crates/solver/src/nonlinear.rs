@@ -1583,6 +1583,9 @@ fn check_supported(
     Ok(())
 }
 
+/// How far off Z, in radians, an axis of a rolled sheet may be in a 2D section: the rounding of typed directions.
+const ALONG_Z: f64 = 1e-6; // unit-factors: an angle's tolerance, not a conversion
+
 /// Refuse the plasticity a static step cannot take, and warn about what it leaves out, for the
 /// materials of the solid and 2D sections.
 fn plasticity(model: &Model, step: &Step, warnings: &mut Vec<String>) -> Result<()> {
@@ -1593,6 +1596,18 @@ fn plasticity(model: &Model, step: &Step, warnings: &mut Vec<String>) -> Result<
         .filter(|s| matches!(s.kind, SectionKind::Solid {}) || s.kind.is_continuum_2d())
         .map(|s| s.material.as_str())
         .collect();
+    // In a 2D section with no axis of a rolled sheet along Z, stretching in the plane makes the sheet flow in shear
+    // out of it, and the section has no force to balance that stress.
+    for s in model.sections().values().filter(|s| s.kind.is_continuum_2d()) {
+        let axes = model.material(&s.material).and_then(|m| m.plastic.as_ref()).and_then(Plastic::anisotropy).map(|(_, axes)| axes);
+        if axes.is_some_and(|rows| !rows.iter().any(|a| libm::hypot(a[0], a[1]) <= ALONG_Z)) {
+            return Err(at(format!(
+                "material `{}`: Hill plasticity in a {} section with none of its rolling, transverse and normal directions along Z",
+                s.material,
+                s.kind.name()
+            )));
+        }
+    }
     for name in used {
         let Some(m) = model.material(name) else { continue };
         if let Some(Plastic::JohnsonCook { c, specific_heat, .. }) = &m.plastic {
@@ -1606,6 +1621,13 @@ fn plasticity(model: &Model, step: &Step, warnings: &mut Vec<String>) -> Result<
                     "material `{name}`: a static step is isothermal, so plastic work does not heat it (adiabatic heating acts in explicit dynamics)"
                 ));
             }
+        }
+        if let Some(Plastic::DruckerPrager { friction_angle, dilation_angle: Some(dilation), .. }) = &m.plastic
+            && dilation < friction_angle
+        {
+            warnings.push(format!(
+                "material `{name}`: with a dilation angle ({dilation}°) below the friction angle ({friction_angle}°) the solver uses the symmetric part of the tangent, which converges more slowly the further apart they are, and may stop short of the full load once plastic flow spreads; if it does, raise the dilation angle or the hardening, or use explicit dynamics"
+            ));
         }
         if m.plastic.is_some() && (m.damage.is_some() || m.erosion.is_some()) {
             warnings.push(format!("material `{name}`: damage and erosion act in explicit dynamics; this static step leaves them out"));

@@ -46,6 +46,15 @@
 //! J the 1 + tr ε of small strain: J2 plasticity is pressure insensitive and isochoric, so the
 //! split is exact.
 //!
+//! **Drucker–Prager** (a yield stress that rises with the pressure) flows in volume too, so its
+//! return takes the whole logarithmic (or small) strain, not the deviator: [`finite_cone`] and
+//! [`small`] through [`J2::cone_return`], with the same principal frame, history and tangent map;
+//! det Cₚ then grows with the dilation. Its response does not split, so mixed elements refuse it.
+//!
+//! **Hill** ([`crate::hill`]) returns in the material's axes. They stay with the undeformed body, so at
+//! finite strain it is the additive return in the Lagrangian logarithmic strain, as for kinematic hardening
+//! (Miehe, Apel & Lambrecht 2002). It keeps the volume, so mixed elements take it.
+//!
 //! **History layout** per integration point ([`HISTORY`] values): 0–5 Cₚ⁻¹ − I (finite strain,
 //! isotropic hardening, tensor components) or Eₚ (finite kinematic hardening) / εₚ (small strain),
 //! with engineering shears in both additive cases; 6–11 the back stress α, 12 the equivalent
@@ -55,7 +64,7 @@ use fieldcraft_model::linalg::symmetric_eigen;
 
 use crate::constitutive::{Response, Tangent};
 use crate::dense::inverse3;
-use crate::plasticity::{J2, PointState, Return};
+use crate::plasticity::{ConeReturn, J2, PointState, Return};
 use crate::rotation::{IDENTITY, Mat3, mul, tensor, transpose, voigt};
 use crate::{Error, Result};
 
@@ -122,29 +131,87 @@ fn trial_deviator(j2: &J2, e: &[f64; 6]) -> [f64; 6] {
 /// the volumetric part with [`volumetric`] (or the mixed element's pressure) for the whole
 /// response.
 pub fn finite_isochoric(j2: &J2, f: &Mat3, temperature: Option<f64>, committed: &[f64], updated: &mut [f64]) -> Result<Response> {
-    if let Some(crate::plasticity::Flow::Linear { kinematic: true, .. }) = j2.flow {
+    if j2.hill().is_some() || matches!(j2.flow, Some(crate::plasticity::Flow::Linear { kinematic: true, .. })) {
         return logarithmic::isochoric(j2, f, temperature, committed, updated);
     }
-    let b = mul(&mul(f, &plastic_stretch(committed)), &transpose(f));
-    let (l, q) = symmetric_eigen(&b).filter(|(l, _)| l.iter().all(|x| *x > 0.0)).ok_or_else(|| {
-        Error::Degenerate(
-            "the elastic stretch of a plastic material point is not positive (the material is inverted) or its eigenproblem did not converge".into(),
-        )
-    })?;
+    if j2.is_pressure_dependent() {
+        return Err(Error::NotSupported("the isochoric–volumetric split of a Drucker–Prager material (hybrid elements)".into()));
+    }
+    let (l, q) = elastic_stretch(f, committed)?;
     let eps = l.map(|x| 0.5 * libm::log(x));
     let mut state = start(j2, committed, temperature);
     let mut trial = trial_deviator(j2, &[eps[0], eps[1], eps[2], 0.0, 0.0, 0.0]);
     let ret: Option<Return> = j2.radial_return(&mut state, &mut trial, 0.0);
     // Back to the global frame: τ = Σ τ_A q_A ⊗ q_A, n likewise.
-    let spectral = |v: [f64; 3]| -> Mat3 { std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|a| v[a] * q[i][a] * q[j][a]).sum())) };
+    let spectral = |v: [f64; 3]| spectral(&q, v);
     let tau = voigt(&spectral([trial[0], trial[1], trial[2]]));
     let global = ret.map(|r| Return { normal: voigt(&spectral([r.normal[0], r.normal[1], r.normal[2]])), ..r });
     let d = j2.tangent(global.as_ref(), false).ok_or_else(singular)?;
+    let c = spatial(&d, &l, &q, &tau);
+    if let Some(r) = ret {
+        // bₑ = Σ exp(2 εₑ,A) q_A ⊗ q_A with εₑ = ε − √(3/2) Δε̄ₚ n, and Cₚ⁻¹ = F⁻¹ bₑ F⁻ᵀ.
+        let dg = (1.5f64).sqrt() * r.plastic_strain;
+        let be = spectral(std::array::from_fn(|a| libm::exp(2.0 * (eps[a] - dg * r.normal[a]))));
+        store_elastic_stretch(f, &be, state.plastic_strain, updated)?;
+    }
+    Ok(Response { stress: tau, tangent: c })
+}
+
+/// The squared principal elastic stretches λ_A² of the trial bₑ = F Cₚ⁻¹ Fᵀ and their directions
+/// (columns).
+fn elastic_stretch(f: &Mat3, committed: &[f64]) -> Result<([f64; 3], Mat3)> {
+    let b = mul(&mul(f, &plastic_stretch(committed)), &transpose(f));
+    symmetric_eigen(&b).filter(|(l, _)| l.iter().all(|x| *x > 0.0)).ok_or_else(|| {
+        Error::Degenerate(
+            "the elastic stretch of a plastic material point is not positive (the material is inverted) or its eigenproblem did not converge".into(),
+        )
+    })
+}
+
+/// Σ v_A q_A ⊗ q_A.
+fn spectral(q: &Mat3, v: [f64; 3]) -> Mat3 {
+    std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|a| v[a] * q[i][a] * q[j][a]).sum()))
+}
+
+/// Write Cₚ⁻¹ = F⁻¹ bₑ F⁻ᵀ and the equivalent plastic strain to the history.
+fn store_elastic_stretch(f: &Mat3, be: &Mat3, plastic_strain: f64, updated: &mut [f64]) -> Result<()> {
+    let (inv, _) = inverse3(f).ok_or_else(|| Error::Degenerate("the deformation gradient is singular".into()))?;
+    store_plastic_stretch(&mul(&mul(&inv, be), &transpose(&inv)), updated);
+    if let Some(slot) = updated.get_mut(PLASTIC_STRAIN) {
+        *slot = plastic_strain;
+    }
+    Ok(())
+}
+
+/// Finite strain of a pressure-dependent material (Drucker–Prager): the whole Kirchhoff stress and
+/// its spatial tangent, as [`finite_isochoric`] with the volume in the return.
+pub fn finite_cone(j2: &J2, f: &Mat3, committed: &[f64], updated: &mut [f64]) -> Result<Response> {
+    let (l, q) = elastic_stretch(f, committed)?;
+    let eps = l.map(|x| 0.5 * libm::log(x));
+    let mut state = start(j2, committed, None);
+    let mut trial = trial_deviator(j2, &[eps[0], eps[1], eps[2], 0.0, 0.0, 0.0]);
+    let mut pressure = j2.bulk * (eps[0] + eps[1] + eps[2]);
+    let ret = j2.cone_return(&mut state, &mut trial, &mut pressure);
+    let global = ret.map(|r| ConeReturn { normal: voigt(&spectral(&q, [r.normal[0], r.normal[1], r.normal[2]])), ..r });
+    let tau = voigt(&spectral(&q, [trial[0] + pressure, trial[1] + pressure, trial[2] + pressure]));
+    let tangent = spatial(&j2.cone_tangent(global.as_ref()), &l, &q, &tau);
+    if ret.is_some() {
+        // The elastic strain the returned stress leaves: s/2G + p/3K.
+        let mean = pressure / (3.0 * j2.bulk);
+        let be = spectral(&q, std::array::from_fn(|a| libm::exp(2.0 * (trial[a] / (2.0 * j2.shear) + mean))));
+        store_elastic_stretch(f, &be, state.plastic_strain, updated)?;
+    }
+    Ok(Response { stress: tau, tangent })
+}
+
+/// The spatial tangent of L_v τ from the return's `d` in the logarithmic strain (the module docs),
+/// the principal frame `l`, `q` and the stress `tau`.
+fn spatial(d: &Tangent, l: &[f64; 3], q: &Mat3, tau: &[f64; 6]) -> Tangent {
     // θ_AB of the logarithm's derivative.
     let theta: Mat3 =
         std::array::from_fn(|a| std::array::from_fn(|bb| if a == bb { 1.0 } else { log_divided_difference((l[a] - l[bb]) / (l[a] + l[bb])) }));
-    let tau_m = tensor(&tau);
-    let qt = transpose(&q);
+    let tau_m = tensor(tau);
+    let qt = transpose(q);
     let mut c: Tangent = [[0.0; 6]; 6];
     for (col, &(i, j)) in crate::constitutive::PAIRS.iter().enumerate() {
         // The unit rate of deformation of this column (engineering shear 1: d_ij = d_ji = ½).
@@ -152,13 +219,13 @@ pub fn finite_isochoric(j2: &J2, f: &Mat3, temperature: Option<f64>, committed: 
         let half = if i == j { 1.0 } else { 0.5 };
         dm[i][j] = half;
         dm[j][i] = half;
-        let mut dp = mul(&mul(&qt, &dm), &q);
+        let mut dp = mul(&mul(&qt, &dm), q);
         for a in 0..3 {
             for bb in 0..3 {
                 dp[a][bb] *= theta[a][bb];
             }
         }
-        let de = voigt(&mul(&mul(&q, &dp), &qt));
+        let de = voigt(&mul(&mul(q, &dp), &qt));
         let de = [de[0], de[1], de[2], 2.0 * de[3], 2.0 * de[4], 2.0 * de[5]];
         let spin = voigt(&{
             let (x, y) = (mul(&dm, &tau_m), mul(&tau_m, &dm));
@@ -168,17 +235,7 @@ pub fn finite_isochoric(j2: &J2, f: &Mat3, temperature: Option<f64>, committed: 
             c[row][col] = (0..6).map(|k| d[row][k] * de[k]).sum::<f64>() - spin[row];
         }
     }
-    if let Some(r) = ret {
-        // bₑ = Σ exp(2 εₑ,A) q_A ⊗ q_A with εₑ = ε − √(3/2) Δε̄ₚ n, and Cₚ⁻¹ = F⁻¹ bₑ F⁻ᵀ.
-        let dg = (1.5f64).sqrt() * r.plastic_strain;
-        let be = spectral(std::array::from_fn(|a| libm::exp(2.0 * (eps[a] - dg * r.normal[a]))));
-        let (inv, _) = inverse3(f).ok_or_else(|| Error::Degenerate("the deformation gradient is singular".into()))?;
-        store_plastic_stretch(&mul(&mul(&inv, &be), &transpose(&inv)), updated);
-        if let Some(slot) = updated.get_mut(PLASTIC_STRAIN) {
-            *slot = state.plastic_strain;
-        }
-    }
-    Ok(Response { stress: tau, tangent: c })
+    c
 }
 
 /// U′(J) and U″(J) of the Hencky volumetric energy K/2 (ln J)² (finite strain), or of
@@ -196,8 +253,51 @@ pub fn volumetric(j2: &J2, j: f64, small: bool) -> Option<(f64, f64)> {
 /// `bulk` false only the deviatoric part (what a mixed element takes).
 pub fn small(j2: &J2, strain: &[f64; 6], temperature: Option<f64>, committed: &[f64], updated: &mut [f64], bulk: bool) -> Result<Response> {
     let elastic: [f64; 6] = std::array::from_fn(|k| strain[k] - value(committed, k));
+    if let Some(hill) = j2.hill() {
+        let r = hill.update(j2.shear, j2.bulk, &elastic, value(committed, PLASTIC_STRAIN))?;
+        let (mut stress, mut tangent) = (r.stress, r.tangent);
+        if !bulk {
+            // The flow keeps the volume, so the pressure is elastic.
+            let p = j2.bulk * (elastic[0] + elastic[1] + elastic[2]);
+            for k in 0..3 {
+                stress[k] -= p;
+                for c in tangent[k].iter_mut().take(3) {
+                    *c -= j2.bulk;
+                }
+            }
+        }
+        if let Some((strain, equivalent)) = r.flow {
+            for (k, slot) in updated.iter_mut().take(6).enumerate() {
+                *slot = value(committed, k) + strain[k];
+            }
+            if let Some(slot) = updated.get_mut(PLASTIC_STRAIN) {
+                *slot = value(committed, PLASTIC_STRAIN) + equivalent;
+            }
+        }
+        return Ok(Response { stress, tangent });
+    }
     let mut state = start(j2, committed, temperature);
     let mut stress = trial_deviator(j2, &elastic);
+    if j2.is_pressure_dependent() {
+        if !bulk {
+            return Err(Error::NotSupported("the deviatoric part alone of a Drucker–Prager material (hybrid elements)".into()));
+        }
+        let mut pressure = j2.bulk * (elastic[0] + elastic[1] + elastic[2]);
+        let ret = j2.cone_return(&mut state, &mut stress, &mut pressure);
+        if let Some(r) = &ret {
+            let dg = (1.5f64).sqrt() * r.plastic_strain;
+            for (k, slot) in updated.iter_mut().take(6).enumerate() {
+                *slot = value(committed, k) + if k < 3 { dg * r.normal[k] + r.volume / 3.0 } else { 2.0 * dg * r.normal[k] };
+            }
+            if let Some(slot) = updated.get_mut(PLASTIC_STRAIN) {
+                *slot = state.plastic_strain;
+            }
+        }
+        for s in stress.iter_mut().take(3) {
+            *s += pressure;
+        }
+        return Ok(Response { stress, tangent: j2.cone_tangent(ret.as_ref()) });
+    }
     let ret = j2.radial_return(&mut state, &mut stress, 0.0);
     if bulk {
         let p = j2.bulk * (elastic[0] + elastic[1] + elastic[2]);
@@ -249,8 +349,13 @@ mod tests {
     /// The pulled-back tangent C (dS = C : dE) against central differences of S along several
     /// directions of F, as `constitutive::tests::check_tangent` does, from fixed history.
     fn check_finite_tangent(m: &J2, f: &Mat3, committed: &[f64]) -> f64 {
+        tangent_error(&|f, c, u| finite(m, f, c, u), f, committed)
+    }
+
+    /// [`check_finite_tangent`] of any response.
+    fn tangent_error(response: &dyn Fn(&Mat3, &[f64], &mut [f64]) -> Response, f: &Mat3, committed: &[f64]) -> f64 {
         let mut scratch = vec![0.0; HISTORY];
-        let r = finite(m, f, committed, &mut scratch);
+        let r = response(f, committed, &mut scratch);
         let (inv, _) = inverse3(f).unwrap();
         let t = push_forward(&inv);
         let back: Tangent =
@@ -265,7 +370,7 @@ mod tests {
             let at = |s: f64| {
                 let fp: Mat3 = std::array::from_fn(|i| std::array::from_fn(|j| f[i][j] + s * df[i][j]));
                 let mut scratch = vec![0.0; HISTORY];
-                let tau = finite(m, &fp, committed, &mut scratch).stress;
+                let tau = response(&fp, committed, &mut scratch).stress;
                 crate::rotation::rotate(&inverse3(&fp).unwrap().0, &tau)
             };
             let (sp, sm) = (at(h), at(-h));
@@ -314,6 +419,149 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn cone(dilation_angle: Option<f64>, hardening_modulus: f64) -> J2 {
+        j2(Plastic::DruckerPrager {
+            cohesion: 200.0,
+            friction_angle: 30.0,
+            dilation_angle,
+            hardening_modulus,
+            cone: fieldcraft_model::Cone::Compression,
+        })
+    }
+
+    /// The cone's response is whole, not split: its tangent against differences of the stress. With
+    /// associated flow it is consistent; without, it is the symmetric part of the consistent one.
+    #[test]
+    fn hill_tangents_are_consistent() {
+        let points = vec![HardeningPoint { strain: 0.0, stress: 250.0 }, HardeningPoint { strain: 0.5, stress: 600.0 }];
+        let hill = |ratios: [f64; 6]| {
+            j2(Plastic::Hill {
+                points: points.clone(),
+                lankford: None,
+                yield_ratios: Some(ratios),
+                rolling: [1.0, 2.0, 0.5],
+                normal: [2.0, -1.0, 0.0],
+            })
+        };
+        let ratios = fieldcraft_model::lankford_ratios(&[1.8, 1.4, 2.3]);
+        for m in [hill(ratios), hill([1.0, 0.8, 1.2, 0.9, 1.1, 0.7])] {
+            let mut prior = vec![0.0; HISTORY];
+            finite(&m, &[[1.1, 0.12, 0.0], [0.0, 0.95, 0.03], [0.0, 0.0, 0.96]], &[0.0; HISTORY], &mut prior);
+            assert!(prior[PLASTIC_STRAIN] > 0.0 && (prior[0] + prior[1] + prior[2]).abs() < 1e-12, "{prior:?}");
+            for f in [
+                [[1.0001, 0.0002, 0.0], [0.0, 0.9999, 0.0], [0.0, 0.0, 1.0]],
+                [[1.3, 0.15, -0.05], [-0.1, 0.85, 0.2], [0.07, -0.12, 1.05]],
+                [[1.2, 0.0, 0.0], [0.0, 0.92, 0.0], [0.0, 0.0, 0.92]],
+            ] {
+                for committed in [&[0.0; HISTORY][..], &prior[..]] {
+                    let worst = check_finite_tangent(&m, &f, committed);
+                    assert!(worst < 1e-6, "{f:?}: {worst}");
+                }
+            }
+            // The same strain again changes nothing, and the pressure is elastic.
+            let e = [0.02, -0.011, 0.004, 0.03, -0.01, 0.006];
+            let (mut first, mut second) = ([0.0; HISTORY], [0.0; HISTORY]);
+            let a = small(&m, &e, None, &[0.0; HISTORY], &mut first, true).unwrap();
+            let b = small(&m, &e, None, &first, &mut second, true).unwrap();
+            assert!((a.stress[0] + a.stress[1] + a.stress[2] - 3.0 * m.bulk * 0.013).abs() < 1e-9 * E);
+            for k in 0..6 {
+                assert!((a.stress[k] - b.stress[k]).abs() < 1e-9 * E, "{:?} vs {:?}", a.stress, b.stress);
+            }
+        }
+        // With equal strengths it is von Mises.
+        let (mises, equal) = (j2(Plastic::Table { points: points.clone() }), hill([1.0; 6]));
+        for committed in [[0.0; HISTORY], std::array::from_fn(|k| if k == PLASTIC_STRAIN { 0.01 } else { 0.0 })] {
+            let e = [0.02, -0.011, 0.004, 0.03, -0.01, 0.006];
+            let (mut u, mut v) = (committed, committed);
+            let a = small(&mises, &e, None, &committed, &mut u, true).unwrap();
+            let b = small(&equal, &e, None, &committed, &mut v, true).unwrap();
+            for k in 0..6 {
+                assert!((a.stress[k] - b.stress[k]).abs() < 1e-9 * E, "{:?} vs {:?}", a.stress, b.stress);
+                for l in 0..6 {
+                    assert!((a.tangent[k][l] - b.tangent[k][l]).abs() < 1e-7 * E, "{k} {l}");
+                }
+            }
+            for k in 0..HISTORY {
+                assert!((u[k] - v[k]).abs() < 1e-12, "{u:?} vs {v:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn cone_tangents_are_consistent_in_small_strain() {
+        let strains = [
+            [-0.01, 0.002, -0.001, 0.004, -0.003, 0.006],
+            [0.004, -0.001, -0.002, 0.001, 0.0, 0.002],
+            // To the apex.
+            [0.01, 0.012, 0.009, 0.002, 0.0, 0.001],
+        ];
+        let mut apexes = 0;
+        for (dilation, h) in [(None, 2000.0), (None, 0.0), (Some(5.0), 1000.0)] {
+            let m = cone(dilation, h);
+            let mut prior = [0.0; HISTORY];
+            small(&m, &[-0.008, 0.003, 0.001, 0.002, 0.0, 0.0], None, &[0.0; HISTORY], &mut prior, true).unwrap();
+            assert!(prior[PLASTIC_STRAIN] > 0.0 && prior[0] + prior[1] + prior[2] > 0.0, "it swells: {prior:?}");
+            for e in &strains {
+                for committed in [&[0.0; HISTORY], &prior] {
+                    let at = |k: usize, by: f64| {
+                        let mut e = *e;
+                        e[k] += by;
+                        small(&m, &e, None, committed, &mut [0.0; HISTORY], true).unwrap().stress
+                    };
+                    let d = small(&m, e, None, committed, &mut [0.0; HISTORY], true).unwrap();
+                    apexes += usize::from(d.stress[3] == 0.0);
+                    let step = 1e-7;
+                    let columns: [[f64; 6]; 6] = std::array::from_fn(|k| {
+                        let (up, down) = (at(k, step), at(k, -step));
+                        std::array::from_fn(|r| (up[r] - down[r]) / (2.0 * step))
+                    });
+                    for a in 0..6 {
+                        for b in 0..6 {
+                            // Only the cone's flow is associated: the apex moves with the shear alone.
+                            let numeric = 0.5 * (columns[b][a] + columns[a][b]);
+                            assert!((d.tangent[a][b] - numeric).abs() < 1e-6 * E, "{e:?} [{a}][{b}]: {} vs {numeric}", d.tangent[a][b]);
+                            if dilation.is_none() && d.stress[3] != 0.0 {
+                                assert!((columns[b][a] - columns[a][b]).abs() < 1e-6 * E, "symmetric");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(apexes >= 6, "{apexes}");
+        // Mixed elements ask for the deviator alone.
+        assert!(small(&cone(None, 0.0), &strains[0], None, &[0.0; HISTORY], &mut [0.0; HISTORY], false).is_err());
+        assert!(finite_isochoric(&cone(None, 0.0), &IDENTITY, None, &[0.0; HISTORY], &mut [0.0; HISTORY]).is_err());
+    }
+
+    #[test]
+    fn cone_tangent_is_consistent_at_finite_strain() {
+        let m = cone(None, 2000.0);
+        let whole = |f: &Mat3, committed: &[f64], updated: &mut [f64]| finite_cone(&m, f, committed, updated).unwrap();
+        let mut prior = vec![0.0; HISTORY];
+        whole(&[[0.9, 0.02, 0.0], [0.0, 1.03, 0.03], [0.0, 0.0, 1.02]], &[0.0; HISTORY], &mut prior);
+        assert!(prior[PLASTIC_STRAIN] > 0.0);
+        for f in [
+            [[1.02, 0.015, -0.005], [-0.01, 0.99, 0.02], [0.007, -0.012, 1.005]],
+            [[0.7, 0.15, -0.05], [-0.1, 1.05, 0.2], [0.07, -0.12, 1.1]],
+            [[0.8, 0.0, 0.0], [0.0, 1.04, 0.0], [0.0, 0.0, 1.04]],
+        ] {
+            for committed in [&[0.0; HISTORY][..], &prior[..]] {
+                let worst = tangent_error(&whole, &f, committed);
+                assert!(worst < 1e-7, "{f:?}: {worst}");
+            }
+        }
+        // The history keeps what the stress leaves: the same F again changes nothing.
+        let f = [[0.7, 0.15, -0.05], [-0.1, 1.05, 0.2], [0.07, -0.12, 1.1]];
+        let (mut first, mut second) = (vec![0.0; HISTORY], vec![0.0; HISTORY]);
+        let a = whole(&f, &[0.0; HISTORY], &mut first);
+        let b = whole(&f, &first, &mut second);
+        for k in 0..6 {
+            assert!((a.stress[k] - b.stress[k]).abs() < 1e-9 * E, "{:?} vs {:?}", a.stress, b.stress);
+        }
+        assert!((second[PLASTIC_STRAIN] - first[PLASTIC_STRAIN]).abs() < 1e-9);
     }
 
     #[test]

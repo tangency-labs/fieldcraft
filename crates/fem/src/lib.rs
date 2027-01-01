@@ -84,6 +84,7 @@ pub mod fatigue;
 pub mod finite;
 pub mod frame;
 pub mod heat;
+pub mod hill;
 pub mod hybrid;
 pub mod jet;
 pub mod locate;
