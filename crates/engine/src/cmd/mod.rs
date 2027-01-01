@@ -23,6 +23,7 @@ mod image;
 mod implicit_dynamic;
 mod initial;
 mod instances;
+pub(crate) mod joule;
 mod line_mesh;
 mod linearize;
 pub(crate) mod mesh;
@@ -354,6 +355,7 @@ pub static ALL: &[CommandSpec] = &[
     em_results::SPARAMETERS,
     em_results::PORT_MODES,
     em_results::FAR_FIELD,
+    joule::JOULE_HEATING,
     external::IMPORT,
     external::VIEW,
     render::SAVE,

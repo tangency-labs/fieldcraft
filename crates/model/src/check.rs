@@ -809,6 +809,14 @@ impl Model {
                 Load::CurrentDensity { set, .. } if set_of(set).elements.is_empty() => {
                     d.error(&subject, format!("set `{set}` has no elements to carry the current"))
                 }
+                Load::JouleHeating { set, terminals } => {
+                    if set_of(set).elements.is_empty() {
+                        d.error(&subject, format!("set `{set}` has no elements to carry the current"));
+                    }
+                    for t in terminals.iter().filter(|t| set_of(&t.set).faces.is_empty()) {
+                        d.error(&subject, format!("terminal `{}` has no element faces to hold at a potential", t.set));
+                    }
+                }
                 Load::BodyForce { set, .. } if set_of(set).elements.is_empty() => d.error(&subject, format!("set `{set}` has no elements")),
                 Load::Gravity { acceleration, set } => {
                     let g = acceleration.iter().map(|c| c * c).sum::<f64>().sqrt();
@@ -1700,6 +1708,7 @@ impl Model {
             | Load::Convection { .. }
             | Load::Radiation { .. }
             | Load::HeatSource { .. }
+            | Load::JouleHeating { .. }
             | Load::CurrentDensity { .. }
             | Load::Temperature { .. }
             | Load::TemperatureField { .. } => true,

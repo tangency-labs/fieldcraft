@@ -803,6 +803,10 @@ pub struct Material {
     /// Relative permittivity and permeability, for electromagnetic steps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub electromagnetic: Option<Electromagnetic>,
+    /// Conductivity σ to a steady electric current, isotropic, S/m: read by the `joule_heating`
+    /// load only ([`crate::Load::JouleHeating`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub electrical_conductivity: Option<f64>,
     /// Large-strain behaviour in nonlinear steps, built on the isotropic elastic constants.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hyperelastic: Option<Hyperelastic>,
@@ -859,6 +863,9 @@ impl Material {
         }
         if let Some(em) = &self.electromagnetic {
             em.validate()?;
+        }
+        if let Some(v) = self.electrical_conductivity {
+            positive("electrical conductivity", v)?;
         }
         if let Some(f) = &self.fluid {
             f.validate()?;

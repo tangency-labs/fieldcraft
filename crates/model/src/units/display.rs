@@ -95,6 +95,7 @@ const TABLE: &[Row] = {
         // No preset has a current base unit (nothing electrical enters a deck), so electrical units
         // stay SI in every one: a bare conductivity is S/m whatever the system, as it always was.
         (Q::ElectricalConductivity, ["S/m", "S/m", "S/m", "S/m", "S/m"]),
+        (Q::ElectricPotential, ["V", "V", "V", "V", "V"]),
         (Q::ElectricalResistance, ["Ω", "Ω", "Ω", "Ω", "Ω"]),
         (Q::ElectricCurrentDensity, ["A/m²", "A/m²", "A/m²", "A/m²", "A/m²"]),
         (Q::Magnetization, ["A/m", "A/m", "A/m", "A/m", "A/m"]),

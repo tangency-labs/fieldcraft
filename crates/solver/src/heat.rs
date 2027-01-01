@@ -1,5 +1,6 @@
 //! Heat transfer: steady and transient conduction with prescribed temperatures, surface fluxes,
-//! convection, radiation to an ambient and internal heat sources.
+//! convection, radiation to an ambient, internal heat sources and the heat of a steady electric
+//! current ([`crate::joule`]).
 //!
 //! Every node of the solid elements carries one temperature ([`fieldcraft_fem::heat::HEAT_DOFS`]).
 //! The conductivity K (with the convection films) and capacity C are assembled on the node
@@ -150,7 +151,7 @@ pub struct HeatElem {
 }
 
 impl HeatElem {
-    fn kernel(&self) -> Result<Conduction<'_>> {
+    pub(crate) fn kernel(&self) -> Result<Conduction<'_>> {
         Conduction::new(self.kind, &self.xyz).map_err(|e| Error::element(self.label, e))
     }
 }
@@ -164,6 +165,9 @@ pub struct HeatMesh {
     pub layout: DofLayout,
     /// The materials with temperature tables (heat transfer is then nonlinear).
     pub variables: Vec<Variable>,
+    /// The heat of each Joule load of the step being solved, by node index ([`crate::joule`]): the
+    /// current does not follow the temperature, so it is solved once.
+    joule: std::collections::BTreeMap<String, Vec<(usize, f64)>>,
 }
 
 impl HeatMesh {
@@ -215,7 +219,7 @@ impl HeatMesh {
             .iter()
             .map(|l| model.node(*l).map(|n| n.xyz).ok_or_else(|| Error::Invalid(format!("node {l} is missing"))))
             .collect::<Result<_>>()?;
-        let mut mesh = HeatMesh { labels, xyz, elements: Vec::with_capacity(elements.len()), layout, variables };
+        let mut mesh = HeatMesh { labels, xyz, elements: Vec::with_capacity(elements.len()), layout, variables, joule: Default::default() };
         for (label, kind, nodes, conductivity, capacity, variable) in elements {
             let idx: Vec<usize> = nodes.iter().filter_map(|n| mesh.layout.node(*n)).collect();
             let xyz = idx.iter().filter_map(|i| mesh.xyz.get(*i).copied()).collect();
@@ -268,7 +272,7 @@ impl HeatMesh {
         self.layout.node(label).ok_or_else(|| Error::Invalid(format!("{what}: node {label} belongs to no solid element")))
     }
 
-    fn element(&self, label: u32) -> Option<&HeatElem> {
+    pub(crate) fn element(&self, label: u32) -> Option<&HeatElem> {
         self.elements.binary_search_by_key(&label, |e| e.label).ok().and_then(|i| self.elements.get(i))
     }
 }
@@ -404,7 +408,7 @@ impl<'m> HistoryRecord<'m> {
             let Some(load) = model.load(name) else { continue };
             // As [`assemble`] does: a flux, film or radiation acts on its set's faces, a source on its elements.
             let set = load.set().and_then(|s| resolved.sets.get(s));
-            let acts = if matches!(load, Load::HeatSource { .. }) {
+            let acts = if matches!(load, Load::HeatSource { .. } | Load::JouleHeating { .. }) {
                 set.is_some_and(|s| !s.elements.is_empty())
             } else {
                 set.is_some_and(|s| !s.faces.is_empty())
@@ -417,6 +421,8 @@ impl<'m> HistoryRecord<'m> {
                 Load::Radiation { ambient, .. } => surroundings.push((None, *ambient)),
                 Load::SurfaceFlux { flux, .. } => supplies.push((amplitude, *flux)),
                 Load::HeatSource { power, .. } => supplies.push((amplitude, *power)),
+                // A current only heats, whatever its size.
+                Load::JouleHeating { .. } => supplies.push((None, 1.0)),
                 _ => {}
             }
         }
@@ -480,7 +486,7 @@ impl<'m> HistoryRecord<'m> {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LoadFlow {
     pub name: String,
-    /// `surface_flux`, `convection`, `radiation` or `heat_source`.
+    /// `surface_flux`, `convection`, `radiation`, `heat_source` or `joule_heating`.
     pub kind: String,
     /// Heat per time into the body (negative: out of it).
     pub heat: f64,
@@ -695,6 +701,13 @@ fn assemble(model: &Model, resolved: &Resolved, mesh: &HeatMesh, graph: &NodeGra
                     add(supplied.as_mut_slice(), &e.nodes, &q);
                 }
             }
+            Load::JouleHeating { .. } => {
+                for (n, q) in mesh.joule.get(name).map(Vec::as_slice).unwrap_or_default() {
+                    if let Some(y) = supplied.get_mut(*n) {
+                        *y += q;
+                    }
+                }
+            }
             // Mechanical loads and temperature fields do not act on heat conduction.
             _ => {}
         }
@@ -754,6 +767,7 @@ fn load_flows(model: &Model, resolved: &Resolved, mesh: &HeatMesh, step: &Step, 
                     }
                 }
             }
+            Load::JouleHeating { .. } => heat += mesh.joule.get(name).into_iter().flatten().map(|(_, q)| q).sum::<f64>(),
             _ => continue,
         }
         out.push(LoadFlow { name: name.clone(), kind: load.kind().to_string(), heat });
@@ -906,6 +920,7 @@ fn run(model: &Model, resolved: &Resolved, step: &Step, limits: &Limits) -> Resu
     let mut mesh = HeatMesh::new(model, resolved, limits.max_dofs)?;
     let graph = NodeGraph::new(mesh.labels.len(), mesh.elements.iter().map(|e| e.nodes.as_slice()));
     let mut warnings = Vec::new();
+    mesh.joule = crate::joule::heat(model, resolved, &mesh, step, limits, &mut warnings)?;
     let rows = tie_rows(model, resolved, &mesh, &mut warnings)?;
     let fixed = prescribed(model, resolved, &mesh, step)?;
     let followed = prescribed_amplitudes(model, resolved, &mesh, step)?;

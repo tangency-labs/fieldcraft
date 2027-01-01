@@ -44,6 +44,7 @@ pub mod excitation;
 pub mod harmonic;
 pub mod heat;
 pub mod implicit_dynamic;
+pub mod joule;
 pub mod ldlt;
 pub mod magnetostatic;
 pub mod mass;
@@ -71,6 +72,7 @@ pub use driven::{
 pub use harmonic::{HarmonicFrame, HarmonicOptions, HarmonicResult, solve_harmonic};
 pub use heat::{HeatResult, solve_heat};
 pub use implicit_dynamic::{DynamicEnergy, DynamicFrame, DynamicHistory, DynamicResult, ImplicitDynamicOptions, solve_implicit_dynamic};
+pub use joule::{ElementCurrent, JouleHeating, TerminalFlow, joule_heating, joule_heating_of};
 pub use magnetostatic::{BodyForce, ElementB, MagnetostaticResult, solve_magnetostatic};
 pub use mass::{ElementGroup, MassBy, MissingMembers, ModelMass, PointMasses, Principal, RigidMass, model_mass};
 pub use nonlinear::{solve_nonlinear, solve_nonlinear_chain, solve_nonlinear_from};

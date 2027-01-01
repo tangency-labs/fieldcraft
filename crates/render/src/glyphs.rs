@@ -664,7 +664,7 @@ impl Builder<'_> {
                     self.group(owner, shape, Vec::new(), faces, total, 2.2);
                 }
             }
-            Load::HeatSource { set, .. } => self.thermal(owner, &Target::Set(set.clone()), Shape::Thermal),
+            Load::HeatSource { set, .. } | Load::JouleHeating { set, .. } => self.thermal(owner, &Target::Set(set.clone()), Shape::Thermal),
             // Inside the wall of line elements: no glyph yet.
             Load::PipePressure { .. } => {}
             Load::HydrostaticPressure { set, .. } => {

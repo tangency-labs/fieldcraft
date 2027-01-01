@@ -1462,6 +1462,8 @@ mod tests {
             json!({"name": "A", "type": "surface_flux", "set": "end", "flux": 0}),
             json!({"name": "A", "type": "convection", "set": "end", "film": -1, "sink": 1e308}),
             json!({"name": "A", "type": "heat_source", "set": "all", "power": -1e308}),
+            json!({"name": "A", "type": "joule_heating", "set": "all", "terminals": [{"set": "root", "potential": 1e308}, {"set": "end", "potential": -1e308}]}),
+            json!({"name": "A", "type": "joule_heating", "set": "end", "terminals": [{"set": "all", "potential": "x"}, 5]}),
             json!({"name": "A", "type": "radiation", "set": "end", "emissivity": 0, "ambient": 20}),
             json!({"name": "A", "type": "radiation", "set": "end", "emissivity": 1e308, "ambient": -1e308}),
             json!({"name": "A", "type": "radiation", "set": "end", "emissivity": -0.0, "ambient": "0 K"}),
@@ -1518,10 +1520,15 @@ mod tests {
             },
             ..Session::default()
         };
+        // A caught panic is `Internal`: the Joule-load inputs must be refused as ordinary errors, not caught panics.
+        let joule = |id: &str, p: &Value| id.contains("joule") || p.to_string().contains("joule_heating");
         for spec in commands() {
             for p in &hostile {
                 let mut s = capped();
-                let _ = s.execute(spec.id, &p.clone());
+                let r = s.execute(spec.id, &p.clone());
+                if joule(spec.id, p) {
+                    assert!(!matches!(r, Err(EngineError::Internal { .. })), "{} {p}: {r:?}", spec.id);
+                }
             }
         }
         assert!(capped().execute("no.such", &json!({})).is_err());
@@ -1533,7 +1540,11 @@ mod tests {
             for p in &hostile {
                 let mut s = defined.clone();
                 let before = s.model.clone();
-                if s.execute(spec.id, p).is_err() {
+                let r = s.execute(spec.id, p);
+                if joule(spec.id, p) {
+                    assert!(!matches!(r, Err(EngineError::Internal { .. })), "{} {p}: {r:?}", spec.id);
+                }
+                if r.is_err() {
                     assert_eq!(s.model, before, "{} {p}", spec.id);
                 }
             }

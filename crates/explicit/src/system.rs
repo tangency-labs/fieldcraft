@@ -1648,6 +1648,7 @@ impl System {
                 | Load::Convection { .. }
                 | Load::Radiation { .. }
                 | Load::HeatSource { .. }
+                | Load::JouleHeating { .. }
                 | Load::CurrentDensity { .. } => {
                     return Err(Error::NotSupported(format!("{} loads (`{name}`) in explicit dynamics", load.kind())));
                 }

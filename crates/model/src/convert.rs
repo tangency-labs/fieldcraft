@@ -28,6 +28,7 @@ impl Quantities for Material {
             strength,
             hyperelastic,
             electromagnetic,
+            electrical_conductivity,
             density,
             fluid,
             plastic,
@@ -64,6 +65,9 @@ impl Quantities for Material {
         if let Some(em) = electromagnetic {
             // The permittivity and permeability are ratios.
             each(&mut em.magnetization, Q::Magnetization, f);
+        }
+        if let Some(v) = electrical_conductivity {
+            f(Q::ElectricalConductivity, v);
         }
         if let Some(rho) = density {
             f(Q::Density, rho);
@@ -335,6 +339,7 @@ impl Quantities for Load {
             }
             Load::Radiation { set: _, emissivity: _, ambient } => f(Q::Temperature, ambient),
             Load::HeatSource { set: _, power } => f(Q::HeatGeneration, power),
+            Load::JouleHeating { set: _, terminals } => terminals.iter_mut().for_each(|t| f(Q::ElectricPotential, &mut t.potential)),
             Load::CurrentDensity { set: _, density } => f(Q::ElectricCurrentDensity, density),
             Load::Temperature { target: _, value } => f(Q::Temperature, value),
             // The expression names its own units, through which every evaluation converts.

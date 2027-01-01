@@ -1254,6 +1254,7 @@ impl<'m> Deck<'m> {
                 | Load::Convection { .. }
                 | Load::Radiation { .. }
                 | Load::HeatSource { .. }
+                | Load::JouleHeating { .. }
                 | Load::CurrentDensity { .. }
                 | Load::Temperature { .. }
                 | Load::TemperatureField { .. }
