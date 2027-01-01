@@ -61,10 +61,9 @@ fn the_set_form_has_the_selector_and_not_the_schema_rows() {
     app.start("model.set.create").unwrap();
     run(&mut app, &ctx, vec![]);
     let texts: Vec<String> = run(&mut app, &ctx, vec![]).into_iter().map(|t| t.0).collect();
-    for shown in ["Geometry", "Mesh", "By", "Filter", "Bodies", "El. edges", "Click", "Ids", "Visible only", "All parts", "Name"] {
+    for shown in ["Geometry", "Mesh", "By", "Filter", "Bodies", "El. edges", "Click", "Box", "Lasso", "Ids", "Visible only", "All parts", "Name"] {
         assert!(texts.iter().any(|t| t == shown), "`{shown}` is drawn: {texts:?}");
     }
-    assert!(texts.iter().any(|t| t.starts_with("Lasso") && t.contains(PLANNED)), "Lasso is greyed with its milestone: {texts:?}");
     assert!(texts.iter().any(|t| t.starts_with("Facing") && t.contains(PLANNED)), "Facing is greyed with its milestone: {texts:?}");
     for gone in [
         "Use selection",
@@ -242,6 +241,9 @@ fn the_selector_and_the_select_bar_stay_in_sync() {
     };
     press(&mut app, "selection_bar:by:box");
     assert_eq!(app.pick.tool.by, By::Box);
+    press(&mut app, "set_form:by:lasso");
+    assert_eq!(app.pick.tool.by, By::Lasso);
+    assert!(pick_hint(&app).starts_with("Drag an outline around nodes."), "{}", pick_hint(&app));
     press(&mut app, "set_form:by:ids");
     assert_eq!(app.pick.tool.by, By::Ids);
     press(&mut app, "set_form:by:click");

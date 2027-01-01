@@ -29,6 +29,8 @@ use crate::gpu::{Frame, GpuScene, ViewportCallback};
 use crate::menu::{self, Target};
 use crate::navigation::{self, NavButton};
 use crate::orbit;
+use crate::selection::area;
+use crate::selection::tools::By;
 use crate::selection::{Filter, Mode};
 use crate::theme::Tokens;
 use crate::{Drag, ModelApp, NavMode};
@@ -46,16 +48,18 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui) {
     // A resize that cuts off a model that was framed frames it again (a model already partly out
     // of view, zoomed in on purpose, is left as it is).
     let resized = app.viewport.rect.is_some_and(|old| (old.size() - rect.size()).length() > 0.5);
-    app.viewport.rect = Some(rect);
-    app.place("viewport", rect);
     let t = Tokens::get(app.ui.dark);
     // The view runs under the cards; its overlays keep to the part clear of them. A card that
     // takes or gives back room (a form docking in the left column) narrows the part as a resize
     // does, and a model that was framed is framed again if it is now cut off.
     let content = beside_card(app, rect);
     let narrowed = app.viewport.content.is_some_and(|old| (old.min - content.min).length() > 0.5 || (old.max - content.max).length() > 0.5);
+    // Asked of the last frame's view, whose overlays these still are, before it takes the new size.
+    let was_framed = (resized || narrowed) && app.framed();
+    app.viewport.rect = Some(rect);
+    app.place("viewport", rect);
     app.viewport.content = Some(content);
-    if (resized || narrowed) && app.framed() {
+    if was_framed {
         app.viewport.recheck = crate::framing::RECHECK_FRAMES;
     }
     // The selection bar (an area of its own) is laid out before the overlays are measured, so a
@@ -89,15 +93,15 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui) {
     crate::spacemouse::menu(app, ui);
     app.apply_reframe();
     let response = ui.allocate_rect(rect, Sense::click_and_drag());
-    let box_tool = !external && app.pick.tool.by == crate::selection::tools::By::Box;
+    let box_tool = !external && matches!(app.pick.tool.by, By::Box | By::Lasso);
     if !external {
         node_drag(app, ui, &response, box_tool);
     }
-    // The Box tool's drag, or Select's, draws a box; a Move Nodes drag that took the press does not.
+    // The Box or Lasso tool's drag, or Select's, draws a box or an outline; a Move Nodes drag that took the press does not.
     let boxing = box_tool || (!external && app.nav == crate::BarMode::Select && app.node_drag.is_none());
     navigate(app, ui, &response, rect, boxing);
     if boxing && app.viewport.drag.is_none() {
-        box_drag(app, ui, &response);
+        area_drag(app, ui, &response);
     }
     if !external
         && !app.viewport.chorded
@@ -125,7 +129,12 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui) {
         hover_label(app, &painter, &t);
     }
     pivot_marker(app, &painter, &t);
-    if let Some((a, b)) = app.pick.dragging {
+    if let (Some((_, b)), [first, ..]) = (app.pick.dragging, app.pick.outline.as_slice()) {
+        // To the pointer, and dashed back to the start, which the release joins.
+        let stroke = Stroke::new(1.0, t.pick_selected);
+        painter.extend(egui::Shape::dashed_line(&[b, *first], stroke, LASSO_DASH, LASSO_DASH));
+        painter.line(app.pick.outline.iter().copied().chain([b]).collect(), stroke);
+    } else if let Some((a, b)) = app.pick.dragging {
         let r = Rect::from_two_pos(a, b);
         painter.rect(r, 0.0, t.pick_selected.gamma_multiply(0.12), Stroke::new(1.0, t.pick_selected), egui::StrokeKind::Inside);
     }
@@ -311,12 +320,31 @@ fn mode(m: egui::Modifiers) -> Mode {
     }
 }
 
-/// Box selection: a left drag draws the box; on release, what is visible inside it is selected
-/// (with the release's modifier keys).
-fn box_drag(app: &mut ModelApp, ui: &egui::Ui, response: &egui::Response) {
+/// How far a drag goes before it encloses anything (points).
+const SMALLEST_DRAG: f32 = 3.0;
+
+/// The least distance between two points of a lasso's outline (points).
+const LASSO_STEP: f32 = 2.0;
+
+/// The dashes and gaps of the line that closes a lasso while it is drawn (points).
+const LASSO_DASH: f32 = 4.0;
+
+/// Box and lasso selection: a left drag draws the box, or the outline with the Lasso tool; on
+/// release, what is visible inside it is selected (with the release's modifier keys).
+fn area_drag(app: &mut ModelApp, ui: &egui::Ui, response: &egui::Response) {
     let pointer = response.interact_pointer_pos();
+    let lasso = app.pick.tool.by == By::Lasso;
+    // Every move since the last frame, not only where the pointer is now: a quick stroke is round.
+    if app.pick.dragging.is_some() && !app.pick.outline.is_empty() {
+        ui.input(|i| area::follow(&mut app.pick.outline, &i.events, LASSO_STEP));
+    }
     if response.drag_started_by(egui::PointerButton::Primary) {
         app.pick.dragging = pointer.map(|p| (p, p));
+        app.pick.outline.clear();
+        if lasso {
+            // A drag is one only once the pointer has gone some way: the outline starts at the press.
+            app.pick.outline = ui.input(|i| area::begin(&i.events, i.pointer.press_origin().or(pointer), LASSO_STEP));
+        }
     } else if let (Some((a, _)), Some(p)) = (app.pick.dragging, pointer)
         && response.dragged_by(egui::PointerButton::Primary)
     {
@@ -324,9 +352,17 @@ fn box_drag(app: &mut ModelApp, ui: &egui::Ui, response: &egui::Response) {
     }
     if response.drag_stopped_by(egui::PointerButton::Primary)
         && let Some((a, b)) = app.pick.dragging.take()
-        && a.distance(b) > 3.0
     {
-        app.select_box(a, b, mode(ui.input(|i| i.modifiers)));
+        let mode = mode(ui.input(|i| i.modifiers));
+        let outline = std::mem::take(&mut app.pick.outline);
+        if outline.is_empty() {
+            if a.distance(b) > SMALLEST_DRAG {
+                app.select_box(a, b, mode);
+            }
+        } else if outline.first().is_some_and(|start| outline.iter().any(|p| p.distance(*start) > SMALLEST_DRAG)) {
+            // A lasso ends near where it began: its size is how far it went.
+            app.select_lasso(&outline, mode);
+        }
     }
 }
 

@@ -133,14 +133,11 @@ fn kinds_row(app: &mut ModelApp, ui: &mut egui::Ui, kinds: [Filter; 4], targets:
     }
 }
 
-/// The pick method's segments (Click, Box, Lasso, and Ids when `with_ids`); the unavailable ones
-/// stay greyed with their reason.
+/// The pick method's segments (Click, Box, Lasso, and Ids when `with_ids`); one that cannot pick
+/// the kind stays greyed with its reason.
 pub(crate) fn by_segment(app: &mut ModelApp, ui: &mut egui::Ui, with_ids: bool) -> egui::Response {
     let methods: Vec<By> = By::ALL.into_iter().filter(|b| with_ids || *b != By::Ids).collect();
-    // A planned method carries its milestone.
-    let labels: Vec<String> =
-        methods.iter().map(|b| if *b == By::Lasso { format!("{} {PLANNED}", b.label()) } else { b.label().to_string() }).collect();
-    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let labels: Vec<&str> = methods.iter().map(|b| b.label()).collect();
     let reasons: Vec<Option<String>> = methods.iter().map(|b| b.unavailable(app.pick.filter)).collect();
     let reasons: Vec<Option<&str>> = reasons.iter().map(Option::as_deref).collect();
     let enabled: Vec<bool> = reasons.iter().map(Option::is_none).collect();
@@ -495,6 +492,7 @@ pub(crate) fn pick_hint(app: &ModelApp) -> String {
     };
     let how = match app.pick.tool.by {
         By::Box => format!("Drag a box around {what}."),
+        By::Lasso => format!("Drag an outline around {what}."),
         _ => format!("Click {what}."),
     };
     format!("{how} Shift adds, Cmd or Ctrl toggles; Esc clears the picks, then closes the form.")

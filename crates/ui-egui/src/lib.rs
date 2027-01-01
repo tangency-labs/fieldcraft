@@ -430,6 +430,8 @@ pub struct PickState {
     pub tool: selection::tools::Tool,
     /// The box being dragged (window points).
     pub dragging: Option<(egui::Pos2, egui::Pos2)>,
+    /// The outline that drag has drawn, with the Lasso tool (window points); empty with the Box tool.
+    pub outline: Vec<egui::Pos2>,
     /// Where the pointer was when the hover was worked out (window points).
     pub hover_at: Option<egui::Pos2>,
     /// The hover is a body whose row in a command form is under the pointer, not the viewport's.
@@ -3273,11 +3275,24 @@ impl ModelApp {
     /// Select what is visible inside the box between window points `a` and `b` (nodes, element
     /// faces or elements, with the filter); returns how many items it held.
     pub fn select_box(&mut self, a: egui::Pos2, b: egui::Pos2, mode: selection::Mode) -> usize {
-        let (Some(rect), Some(proj)) = (self.viewport.rect, self.projector()) else { return 0 };
-        let filter = self.pick_filter();
+        let Some(rect) = self.viewport.rect else { return 0 };
         let r = [a.x - rect.left(), a.y - rect.top(), b.x - rect.left(), b.y - rect.top()].map(f64::from);
+        self.select_area(selection::area::Area::of_box(r), mode)
+    }
+
+    /// [`ModelApp::select_box`] with the closed free-hand outline through the window points `points`.
+    pub fn select_lasso(&mut self, points: &[egui::Pos2], mode: selection::Mode) -> usize {
+        let Some(rect) = self.viewport.rect else { return 0 };
+        let local: Vec<[f64; 2]> = points.iter().map(|p| [p.x - rect.left(), p.y - rect.top()].map(f64::from)).collect();
+        self.select_area(selection::area::Outline::new(&local).map(selection::area::Area::Outline), mode)
+    }
+
+    /// Select what the filter picks inside `area`, in the viewport's points; nothing in no area.
+    fn select_area(&mut self, area: Option<selection::area::Area>, mode: selection::Mode) -> usize {
+        let Some(proj) = self.projector() else { return 0 };
+        let filter = self.pick_filter();
         let tool = self.pick.tool.clone();
-        let items = self.with_picker(|p| tool.refine(p, filter, p.pick_box(&proj, r, filter, tool.through)));
+        let items = area.map_or_else(Vec::new, |area| self.with_picker(|p| tool.refine(p, filter, p.pick_area(&proj, &area, filter, tool.through))));
         let n = items.len();
         if mode == selection::Mode::Replace {
             self.clear_browser_selection();

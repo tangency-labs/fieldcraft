@@ -340,6 +340,7 @@ impl PickState {
             feature_hover,
             tool,
             dragging,
+            outline,
             hover_at: _,
             form_hover,
             generation,
@@ -365,6 +366,7 @@ impl PickState {
         tool.part = None;
         tool.in_set = None;
         *dragging = None;
+        outline.clear();
         *form_hover = false;
         *hover_key = None;
     }

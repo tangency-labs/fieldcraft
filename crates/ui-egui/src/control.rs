@@ -99,7 +99,8 @@ fn render_dim(p: &Value, key: &str, default: usize) -> Result<usize, String> {
 
 /// The keys that make `ui.select` change the viewport's selection (without them it selects a
 /// definition in the browser, `{kind, name}`).
-pub const VIEWPORT_SELECT: [&str; 11] = ["filter", "box_mode", "on_geometry", "mode", "clear", "at", "box", "geometry", "nodes", "elements", "faces"];
+pub const VIEWPORT_SELECT: [&str; 13] =
+    ["filter", "box_mode", "lasso_mode", "on_geometry", "mode", "clear", "at", "box", "lasso", "geometry", "nodes", "elements", "faces"];
 
 /// The viewport's selection: the filter, the items, their set members and the hover.
 pub fn selection_json(app: &ModelApp) -> Value {
@@ -107,6 +108,7 @@ pub fn selection_json(app: &ModelApp) -> Value {
     json!({
         "filter": app.pick.filter,
         "box_mode": app.pick.tool.by == crate::selection::tools::By::Box,
+        "lasso_mode": app.pick.tool.by == crate::selection::tools::By::Lasso,
         "on_geometry": app.pick.tool.on_geometry,
         "count": s.len(),
         "capped": s.capped(),
@@ -131,10 +133,21 @@ fn points<const N: usize>(v: &Value, key: &str, what: &str) -> Result<[f32; N], 
     Ok(out)
 }
 
-/// `ui.select` on the viewport: set the filter and box mode, then pick by name and label
-/// (`geometry`, `nodes`, `elements`, `faces`), at a point (`at`) or in a box (`box`), changing
-/// the selection by `mode`; `clear` empties it first.
+/// The closed outline `v`, a list of window points [x, y].
+fn outline(v: &Value) -> Result<Vec<egui::Pos2>, String> {
+    use crate::selection::area::MAX_OUTLINE;
+    let list = v
+        .as_array()
+        .filter(|a| (3..=MAX_OUTLINE).contains(&a.len()))
+        .ok_or_else(|| format!("`lasso` must be 3 to {MAX_OUTLINE} points [x, y] in window points"))?;
+    list.iter().map(|p| points::<2>(p, "lasso", "a list of points [x, y]").map(|[x, y]| egui::pos2(x, y))).collect()
+}
+
+/// `ui.select` on the viewport: set the filter and the box or lasso mode, then pick by name and
+/// label (`geometry`, `nodes`, `elements`, `faces`), at a point (`at`), in a box (`box`) or in an
+/// outline (`lasso`), changing the selection by `mode`; `clear` empties it first.
 fn select(app: &mut ModelApp, p: &Value) -> Result<Value, String> {
+    use crate::selection::tools::By;
     use crate::selection::{Filter, Mode, items_from_params};
     // Every setting is read first and applied only once the whole request is valid: a refused
     // request leaves the filter, box mode and geometry picking as they were.
@@ -145,13 +158,14 @@ fn select(app: &mut ModelApp, p: &Value) -> Result<Value, String> {
                 .map_err(|_| format!("`filter` must be one of {}", Filter::ALL.map(|f| json!(f).as_str().unwrap_or_default().to_string()).join(", ")))
         })
         .transpose()?;
-    let by = p
-        .get("box_mode")
-        .map(|on| {
-            let on = on.as_bool().ok_or("`box_mode` must be true or false")?;
-            Ok::<_, String>(if on { crate::selection::tools::By::Box } else { crate::selection::tools::By::Click })
-        })
-        .transpose()?;
+    let on = |key: &str| p.get(key).map(|on| on.as_bool().ok_or_else(|| format!("`{key}` must be true or false"))).transpose();
+    let by = match (on("box_mode")?, on("lasso_mode")?) {
+        (None, None) => None,
+        (Some(true), Some(true)) => return Err("`box_mode` and `lasso_mode` cannot both be on".into()),
+        (Some(true), _) => Some(By::Box),
+        (_, Some(true)) => Some(By::Lasso),
+        _ => Some(By::Click),
+    };
     // Select on geometry: picks of a mesh kind are made on this geometry kind (null: off).
     let on_geometry = p
         .get("on_geometry")
@@ -170,7 +184,8 @@ fn select(app: &mut ModelApp, p: &Value) -> Result<Value, String> {
     };
     let at = p.get("at").map(|v| points::<2>(v, "at", "a point [x, y]")).transpose()?;
     let corners = p.get("box").map(|v| points::<4>(v, "box", "[x0, y0, x1, y1]")).transpose()?;
-    if (at.is_some() || corners.is_some()) && app.viewport.rect.is_none() {
+    let lasso = p.get("lasso").map(outline).transpose()?;
+    if (at.is_some() || corners.is_some() || lasso.is_some()) && app.viewport.rect.is_none() {
         return Err("the viewport has not been drawn yet".into());
     }
     let items = items_from_params(p)?;
@@ -194,6 +209,9 @@ fn select(app: &mut ModelApp, p: &Value) -> Result<Value, String> {
     }
     if let Some([x0, y0, x1, y1]) = corners {
         app.select_box(egui::pos2(x0, y0), egui::pos2(x1, y1), mode);
+    }
+    if let Some(points) = lasso {
+        app.select_lasso(&points, mode);
     }
     Ok(selection_json(app))
 }
@@ -2085,6 +2103,55 @@ mod tests {
         settle(&mut app, &ctx);
         assert_eq!(app.cam, cam, "no camera drag");
         assert!(!app.pick.selection.is_empty(), "the box selected the nodes in it");
+    }
+
+    /// With the Lasso tool a left drag draws an outline, of every move and not only each frame's
+    /// last, and its release selects what `ui.select` does with the same `lasso`.
+    #[test]
+    fn a_lasso_drag_selects_what_its_outline_holds() {
+        let ctx = egui::Context::default();
+        let (mut app, view) = drawn_sample(&ctx);
+        let r = call_in(&mut app, &ctx, "ui.select", json!({"filter": "nodes", "lasso_mode": true, "clear": true}));
+        assert_eq!((&r["result"]["lasso_mode"], &r["result"]["box_mode"]), (&json!(true), &json!(false)), "{r}");
+        let cam = app.cam;
+        let c = view.center();
+        // A triangle, its corners moved through within a frame.
+        let corners = [c + egui::vec2(-300.0, -200.0), c + egui::vec2(300.0, -200.0), c + egui::vec2(-300.0, 200.0)];
+        let press =
+            |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        frame_with(&mut app, &ctx, vec![egui::Event::PointerMoved(corners[0])]);
+        frame_with(&mut app, &ctx, vec![press(corners[0], true)]);
+        frame_with(&mut app, &ctx, vec![egui::Event::PointerMoved(corners[0] + egui::vec2(10.0, 0.0))]);
+        frame_with(&mut app, &ctx, vec![egui::Event::PointerMoved(corners[1]), egui::Event::PointerMoved(corners[2])]);
+        assert!(app.pick.outline.contains(&corners[1]), "{:?}", app.pick.outline);
+        let start = app.pick.outline[0];
+        frame_with(&mut app, &ctx, vec![press(corners[2], false)]);
+        settle(&mut app, &ctx);
+        assert_eq!(app.cam, cam, "no camera drag");
+        assert!(app.pick.outline.is_empty() && app.pick.dragging.is_none());
+        let drawn = app.pick.selection.items().clone();
+        assert!(!drawn.is_empty(), "the outline selected the nodes in it");
+
+        let point = |p: egui::Pos2| json!([p.x, p.y]);
+        let told = json!({"lasso": [point(start), point(corners[1]), point(corners[2])]});
+        let r = call_in(&mut app, &ctx, "ui.select", told);
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(app.pick.selection.items(), &drawn);
+        // The box round the triangle holds more.
+        let boxed = json!({"box": [c.x - 300.0, c.y - 200.0, c.x + 300.0, c.y + 200.0]});
+        call_in(&mut app, &ctx, "ui.select", boxed);
+        assert!(app.pick.selection.len() > drawn.len() && drawn.iter().all(|i| app.pick.selection.items().contains(i)));
+        for bad in [
+            json!({"lasso": [[0, 0], [1, 1]]}),
+            json!({"lasso": [[0, 0], [1, 1], [2]]}),
+            json!({"lasso": "round"}),
+            json!({"lasso": vec![[0, 0]; crate::selection::area::MAX_OUTLINE + 1]}),
+            json!({"lasso_mode": 1}),
+            json!({"box_mode": true, "lasso_mode": true}),
+        ] {
+            assert_eq!(call_in(&mut app, &ctx, "ui.select", bad.clone())["ok"], false, "{bad}");
+        }
+        assert!(app.pick.tool.by == crate::selection::tools::By::Lasso, "a refused request changes nothing");
     }
 
     /// NX: a middle drag with the right button held pans, whichever went down first, and no orbit
