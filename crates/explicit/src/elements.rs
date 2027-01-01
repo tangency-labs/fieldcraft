@@ -15,7 +15,7 @@
 //! the Cayley transform of the spin increment (Jaumann rate, Hughes & Winget 1980) or the
 //! increment of the polar rotation (Green–Naghdi rate, D. P. Flanagan, L. M. Taylor, CMAME
 //! 62(3):305–320, 1987), see [`fieldcraft_fem::rotation`] — then the constitutive increment is
-//! added: hypoelastic, or J2 radial return with Johnson–Cook damage
+//! added: hypoelastic, or J2 radial return with Johnson–Cook or Lemaitre damage
 //! ([`fieldcraft_fem::plasticity`]). Orthotropic elasticity is updated in the polar frame (its
 //! axes turn with the material) whichever rate the step names.
 //!
@@ -74,7 +74,7 @@
 //! moduli of plastic flow, so the bound holds for the inelastic materials too.
 //!
 //! **Erosion** (G. R. Johnson, R. A. Stryk, Int. J. Impact Eng. 5:411–421, 1987; T. Belytschko,
-//! J. I. Lin, ibid. 5:111–127, 1987): an element whose material point fails (damage 1) or
+//! J. I. Lin, ibid. 5:111–127, 1987): an element whose material point fails (its critical damage) or
 //! reaches its material's erosion plastic strain is removed: it carries no stress from then on,
 //! its nodes keep their mass and momentum, and its internal energy at that moment is reported.
 
@@ -363,7 +363,7 @@ fn rotate_state(es: &mut ElementState, q: &Mat3) {
 
 fn check_erosion(mat: &Material, es: &mut ElementState) {
     if es.failed.is_none() {
-        if es.point.damage >= 1.0 {
+        if es.point.damage >= mat.j2.as_ref().map_or(1.0, |j| j.critical_damage()) {
             es.failed = Some(Failure::Damage);
         } else if mat.erosion.is_some_and(|e| es.point.plastic_strain >= e) {
             es.failed = Some(Failure::PlasticStrain);

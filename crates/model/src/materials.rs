@@ -554,6 +554,58 @@ pub enum Damage {
         #[serde(default)]
         d5: f64,
     },
+    /// Lemaitre's ductile damage (J. Eng. Mater. Technol. 107(1):83–89, 1985): past a plastic strain the voids that grow take
+    /// their share of the stiffness and the strength, by the elastic energy release rate Y: Ḋ = (Y/S)^s ε̇_p.
+    Lemaitre {
+        /// S, a stress (energy per volume).
+        strength: f64,
+        /// s.
+        #[serde(default = "one")]
+        exponent: f64,
+        /// p_D, the plastic strain at which the damage starts.
+        #[serde(default)]
+        threshold: f64,
+        /// D_c, the damage at which the metal breaks.
+        critical: f64,
+    },
+}
+
+/// The largest exponent s of Lemaitre's damage.
+const MAX_DAMAGE_EXPONENT: f64 = 100.0;
+/// The largest critical damage: some of the metal is left when it breaks.
+const MAX_CRITICAL_DAMAGE: f64 = 0.99;
+
+/// The rise of the yield stress with the plastic strain rate ε̇: by the factor 1 + (ε̇/D)^(1/n) (G. R. Cowper, P. S. Symonds,
+/// Brown University, Div. Appl. Math. Report 28, 1957), the same as P. Perzyna's viscoplastic flow ε̇ = D (σ/σ_y − 1)ⁿ (Adv.
+/// Appl. Mech. 9:243–377, 1966). For bilinear and tabulated plasticity, whose curve is then the one of a slow test; it acts in
+/// explicit dynamics.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RateDependence {
+    /// D, the plastic strain rate that doubles the yield stress.
+    pub reference_strain_rate: f64,
+    /// n.
+    pub exponent: f64,
+}
+
+impl RateDependence {
+    /// The exponents n taken: from a linear viscosity to a material that hardly tells one rate from another.
+    pub const EXPONENTS: [f64; 2] = [1.0, 100.0];
+
+    fn validate(&self, plastic: Option<&Plastic>) -> Result<()> {
+        positive("reference strain rate", self.reference_strain_rate)?;
+        let [low, high] = Self::EXPONENTS;
+        if !(low..=high).contains(&self.exponent) {
+            return Err(Error::Invalid(format!("the exponent of a rate dependence is between {low} and {high}, got {}", self.exponent)));
+        }
+        match plastic {
+            Some(Plastic::Bilinear { .. } | Plastic::Table { .. }) => Ok(()),
+            Some(Plastic::JohnsonCook { .. }) => Err(Error::Invalid(
+                "Johnson–Cook plasticity has its own strain-rate term (C); a rate dependence is for bilinear and tabulated plasticity: remove one of them".into(),
+            )),
+            None => Err(Error::Invalid("a rate dependence needs bilinear or tabulated plasticity: remove the rate dependence first".into())),
+        }
+    }
 }
 
 /// When elements of the material are removed from the analysis (eroded), besides failing by
@@ -816,6 +868,9 @@ pub struct Material {
     /// the elastic constants alone).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plastic: Option<Plastic>,
+    /// How the yield stress rises with the strain rate (explicit dynamics).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_dependence: Option<RateDependence>,
     /// Damage to failure (explicit dynamics: a failed element erodes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage: Option<Damage>,
@@ -889,6 +944,9 @@ impl Material {
             }
             p.validate()?;
         }
+        if let Some(r) = &self.rate_dependence {
+            r.validate(self.plastic.as_ref())?;
+        }
         if let Some(Damage::JohnsonCook { d1, d2, d3, d4, d5 }) = self.damage {
             for (what, v) in [("D1", d1), ("D2", d2), ("D3", d3), ("D4", d4), ("D5", d5)] {
                 finite(what, v)?;
@@ -902,6 +960,20 @@ impl Material {
                     ));
                 }
                 Some(_) => {}
+            }
+        }
+        if let Some(Damage::Lemaitre { strength, exponent, threshold, critical }) = self.damage {
+            positive("damage strength S", strength)?;
+            nonnegative("damage threshold", threshold)?;
+            if !(exponent > 0.0 && exponent <= MAX_DAMAGE_EXPONENT) {
+                return Err(Error::Invalid(format!("the damage exponent is above 0 and up to {MAX_DAMAGE_EXPONENT}, got {exponent}")));
+            }
+            if !(critical > 0.0 && critical <= MAX_CRITICAL_DAMAGE) {
+                return Err(Error::Invalid(format!("the critical damage is above 0 and up to {MAX_CRITICAL_DAMAGE}, got {critical}")));
+            }
+            match &self.plastic {
+                Some(Plastic::Bilinear { .. } | Plastic::Table { .. } | Plastic::JohnsonCook { .. }) => {}
+                None => return Err(Error::Invalid("damage needs plasticity (it accumulates with the plastic strain)".into())),
             }
         }
         if let Some(e) = self.erosion {
@@ -1097,6 +1169,53 @@ mod tests {
 
     fn iso(young: f64, poisson: f64) -> Material {
         Material { elastic: Some(Elastic::Isotropic { young, poisson }), ..Material::default() }
+    }
+
+    #[test]
+    fn lemaitres_damage_has_limits() {
+        let read: Damage = serde_json::from_str(r#"{"type":"lemaitre","strength":2e6,"critical":0.3}"#).unwrap();
+        assert_eq!(read, Damage::Lemaitre { strength: 2e6, exponent: 1.0, threshold: 0.0, critical: 0.3 });
+        let m = Material {
+            elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }),
+            plastic: Some(Plastic::Bilinear { yield_stress: 2.5e8, hardening_modulus: 0.0, hardening: Hardening::Kinematic }),
+            damage: Some(read),
+            ..Material::default()
+        };
+        m.validate().unwrap();
+        assert!(Material { plastic: None, ..m.clone() }.validate().is_err());
+        for (strength, exponent, threshold, critical) in [
+            (0.0, 1.0, 0.0, 0.3),
+            (1e6, 0.0, 0.0, 0.3),
+            (1e6, 1e3, 0.0, 0.3),
+            (1e6, 1.0, -0.1, 0.3),
+            (1e6, 1.0, 0.0, 0.0),
+            (1e6, 1.0, 0.0, 1.0),
+            (1e6, 1.0, 0.0, f64::NAN),
+        ] {
+            let bad = Material { damage: Some(Damage::Lemaitre { strength, exponent, threshold, critical }), ..m.clone() };
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_rate_dependence_needs_a_static_curve() {
+        let m: Material = serde_json::from_value(serde_json::json!({
+            "elastic": {"type": "isotropic", "young": 2.1e11, "poisson": 0.3},
+            "plastic": {"type": "bilinear", "yield_stress": 2.5e8, "hardening_modulus": 1e9},
+            "rate_dependence": {"reference_strain_rate": 40.4, "exponent": 5}
+        }))
+        .unwrap();
+        m.validate().unwrap();
+        assert_eq!(serde_json::from_value::<Material>(serde_json::to_value(&m).unwrap()).unwrap(), m);
+        for (reference_strain_rate, exponent) in [(0.0, 5.0), (-1.0, 5.0), (f64::NAN, 5.0), (40.0, 0.5), (40.0, 101.0), (40.0, f64::NAN)] {
+            let bad = Material { rate_dependence: Some(RateDependence { reference_strain_rate, exponent }), ..m.clone() };
+            assert!(bad.validate().is_err(), "{reference_strain_rate} {exponent}");
+        }
+        assert!(Material { plastic: None, ..m.clone() }.validate().is_err());
+        let jc: Plastic =
+            serde_json::from_str(r#"{"type":"johnson_cook","a":1e8,"b":1e8,"n":0.3,"room_temperature":293,"melt_temperature":1300}"#).unwrap();
+        let err = Material { plastic: Some(jc), ..m }.validate().unwrap_err().to_string();
+        assert!(err.contains("strain-rate term"), "{err}");
     }
 
     #[test]
