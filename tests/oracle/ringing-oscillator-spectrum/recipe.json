@@ -1,0 +1,11 @@
+[
+ {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+ {"command": "model.set.create", "params": {"name": "n", "nodes": [1]}},
+ {"command": "model.mass.create", "params": {"name": "m", "target": {"set": "n"}, "mass": 1}},
+ {"command": "model.spring.create", "params": {"name": "k", "type": "spring", "first": {"set": "n"}, "direction": {"dof": 1}, "stiffness": 100}},
+ {"command": "model.boundary_condition.create", "params": {"name": "yz", "type": "displacement", "target": {"set": "n"}, "values": [null, 0, 0, null, null, null]}},
+ {"command": "model.load.create", "params": {"name": "F", "type": "force", "target": {"set": "n"}, "vector": [1, 0, 0]}},
+ {"command": "model.step.create", "params": {"name": "Shake", "procedure": {"type": "implicit_dynamic", "end_time": 5, "increment": 0.002, "history_interval": 0.002, "output_interval": 2.5, "history_nodes": "n"}, "boundary_conditions": ["yz"], "loads": ["F"]}},
+ {"command": "solve.implicit_dynamic", "params": {"step": "Shake"}},
+ {"command": "results.spectrum", "params": {"step": "Shake", "y": {"history_node": 1, "quantity": "displacement_x"}}, "id": "spectrum"}
+]
