@@ -260,6 +260,9 @@ pub struct Element {
     /// carry one ([`Model::set_beam_orientation`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub beam_orientation: Option<[f64; 3]>,
+    /// What a two-node beam's ends release ([`Model::set_beam_releases`]); `None` where both are joined in full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beam_releases: Option<crate::BeamReleases>,
 }
 
 /// Check that every coordinate is a finite number within ±[`MAX_COORD`] (the rule for nodes,
@@ -367,7 +370,14 @@ impl Model {
         self.classification.forget_element(label);
         // A beam replaced by a beam keeps its orientation; any other kind has none.
         let beam_orientation = self.elements.get(&label).and_then(|e| e.beam_orientation).filter(|_| kind.is_beam());
-        self.elements.insert(label, Element { kind, nodes, beam_orientation });
+        // Releases stay with the end at their node.
+        let old = self.elements.get(&label).filter(|_| kind == ElementKind::Beam2);
+        let beam_releases = old.and_then(|e| e.beam_releases.map(|r| (r, &e.nodes))).map(|(crate::BeamReleases(ends), at)| {
+            let end = |node: Option<&u32>| at.iter().zip(ends).find(|(n, _)| Some(*n) == node).map_or([false; 6], |(_, r)| r);
+            crate::BeamReleases([end(nodes.first()), end(nodes.last())])
+        });
+        let beam_releases = beam_releases.filter(|r| !r.is_none());
+        self.elements.insert(label, Element { kind, nodes, beam_orientation, beam_releases });
         Ok(())
     }
 
@@ -425,6 +435,7 @@ impl Model {
     pub fn split_element(&mut self, label: u32, chain: &[u32]) -> Result<Vec<u32>> {
         let element = self.elements.get(&label).ok_or_else(|| Error::NotFound(format!("element {label}")))?;
         let (kind, beam_orientation) = (element.kind, element.beam_orientation);
+        let releases = element.beam_releases.unwrap_or_default().0;
         let (Some(&[a, b]), 2) = (element.nodes.first_chunk::<2>(), element.nodes.len()) else {
             return Err(Error::Invalid(format!("element {label}: only a two-node element can be split")));
         };
@@ -447,7 +458,11 @@ impl Model {
         let labels: Vec<u32> = (largest + 1..=last).collect();
         for (&piece, ends) in labels.iter().zip(chain.windows(2)) {
             // The pieces run the same way: a beam's own orientation holds for each.
-            self.elements.insert(piece, Element { kind, nodes: ends.to_vec(), beam_orientation });
+            // The outer ends keep their releases; the new joints between the pieces are full ones.
+            let at = |end: usize, outer: bool| releases.get(end).copied().filter(|_| outer).unwrap_or_default();
+            let own = crate::BeamReleases([at(0, Some(&piece) == labels.first()), at(1, Some(&piece) == labels.last())]);
+            let beam_releases = Some(own).filter(|r| !r.is_none());
+            self.elements.insert(piece, Element { kind, nodes: ends.to_vec(), beam_orientation, beam_releases });
         }
         self.elements.remove(&label);
         self.classification.split_element(label, &labels);

@@ -674,10 +674,11 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
     if red.neq() == 0 {
         return Err(Error::Invalid("every degree of freedom is prescribed; there is nothing to solve".into()));
     }
-    let [kff] = red.reduce([&k])?;
+    let [mut kff] = red.reduce([&k])?;
+    let mut q = red.rhs(&f, &k);
+    crate::joint::hold_loose(mesh, &red, &mut kff, [None, None], &[&q])?;
     let chol = factor_raw(&kff, limits).map_err(|e| factor_error(e, mesh, &red))?;
     drop(kff);
-    let mut q = red.rhs(&f, &k);
     chol.solve(&mut q)?;
     let u = red.expand(&q, true);
     if u.iter().any(|x| !x.is_finite()) {
@@ -968,8 +969,9 @@ pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOpt
     if neq == 0 {
         return Err(Error::Invalid("every degree of freedom is held; there is nothing to vibrate".into()));
     }
-    let [kff, mff] = red.reduce([&k, &m])?;
+    let [mut kff, mff] = red.reduce([&k, &m])?;
     drop((k, m));
+    crate::joint::hold_loose(&mesh, &red, &mut kff, [Some(&mff), None], &[])?;
     let shifted = |s: f64| -> Result<Factor> { factor_raw(&kff.add_scaled(-s, &mff)?, limits).map_err(|e| factor_error(e, &mesh, &red)) };
     let (shift, chol) = match options.shift {
         Some(s) => (s, shifted(s)?),

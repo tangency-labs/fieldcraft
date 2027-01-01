@@ -67,6 +67,7 @@ pub mod nodal;
 pub mod progress;
 pub mod pvt;
 pub mod relaxations;
+pub mod releases;
 pub mod rename;
 pub mod sections;
 pub mod seeds;
@@ -121,6 +122,7 @@ pub use mesh::{
 pub use mesh_plans::{CutRole, MeshPlan, PlanCut, PlanFeature, PlanMesher, PlanRing, PlanUnmapped, RingKind};
 pub use pvt::{Pvt, PvtDomain, PvtState, TaitDomain};
 pub use relaxations::{Relaxation, RelaxationCell};
+pub use releases::{BeamReleases, SECTION_FORCES};
 pub use sections::{BeamProfile, BeamProperties, BeamTheory, Extent, Formulation, Integration, Section, SectionKind};
 pub use seeds::{Bias, BiasToward, Divisions, Seed, SeedConstraint};
 pub use sets::Set;
@@ -420,6 +422,9 @@ impl TryFrom<ModelData> for Model {
             m.set_element(label, e.kind, e.nodes)?;
             if let Some(v) = e.beam_orientation {
                 m.set_beam_orientation(label, v)?;
+            }
+            if let Some(r) = e.beam_releases {
+                m.set_beam_releases(label, r)?;
             }
         }
         for (i, entity) in d.classification.entities.iter().enumerate() {

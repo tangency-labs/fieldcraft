@@ -205,6 +205,12 @@ fn control_units(units: Preset) -> [&'static str; 4] {
 
 fn write_with(model: &Model, r: &Resolved, units: Preset) -> Result<Written> {
     crate::refuse_fluid(FORMAT, model)?;
+    if let Some((label, _)) = model.released_beams().next() {
+        return Err(Error::Unsupported {
+            format: FORMAT,
+            what: format!("element {label}: released beam ends (this writer does not write them yet)"),
+        });
+    }
     let estimate = (model.nodes().len() + model.reference_points().len()) * 130 + model.elements().len() * 260;
     if estimate > MAX_DECK_BYTES {
         return Err(Error::Limit(format!("the deck would be about {estimate} bytes; at most {MAX_DECK_BYTES} are written")));
