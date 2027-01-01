@@ -43,7 +43,8 @@
 //!   exponential return map in the principal logarithmic strains (isotropic hardening),
 //!   Lagrangian logarithmic-strain return (finite kinematic hardening), or the
 //!   additive radial return (small strain, [`MaterialModel::small_strain`]); decoupled too, the
-//!   return deviatoric and the Hencky volume K/2 (ln J)².
+//!   return deviatoric and the Hencky volume K/2 (ln J)². Hill's anisotropic yield and Drucker–Prager are the same material with
+//!   a cone in place of the cylinder; its flow changes the volume, so it does not split.
 
 use std::sync::Arc;
 
@@ -172,6 +173,12 @@ impl MaterialModel {
             MaterialModel::StVenantKirchhoff(_) => "St Venant–Kirchhoff",
             MaterialModel::NeoHookean { .. } => "neo-Hookean",
             MaterialModel::Polynomial { name, .. } => name,
+            MaterialModel::Plastic(j2) if j2.mohr().is_some() => "Mohr–Coulomb plastic",
+            MaterialModel::Plastic(j2) if j2.foam().is_some() => "crushable foam",
+            MaterialModel::Plastic(j2) if j2.porous().is_some() => "Gurson plastic",
+            MaterialModel::Plastic(j2) if j2.is_pressure_dependent() => "Drucker–Prager plastic",
+            MaterialModel::Plastic(j2) if j2.hill().is_some() => "Hill plastic",
+            MaterialModel::Plastic(j2) if j2.chaboche().is_some() => "Chaboche plastic",
             MaterialModel::Plastic(_) => "J2 plastic",
         }
     }
@@ -179,7 +186,7 @@ impl MaterialModel {
     /// History variables per integration point.
     pub fn history_len(&self) -> usize {
         match self {
-            MaterialModel::Plastic(_) => elastoplastic::HISTORY,
+            MaterialModel::Plastic(j2) => elastoplastic::history_len(j2),
             _ => 0,
         }
     }
@@ -201,7 +208,11 @@ impl MaterialModel {
     /// Whether the strain energy splits into isochoric and volumetric parts (what mixed
     /// elements need).
     pub fn is_decoupled(&self) -> bool {
-        !matches!(self, MaterialModel::StVenantKirchhoff(_))
+        match self {
+            MaterialModel::StVenantKirchhoff(_) => false,
+            MaterialModel::Plastic(j2) => !j2.is_pressure_dependent(),
+            _ => true,
+        }
     }
 
     /// The Kirchhoff stress and spatial tangent at deformation gradient `f` and (for
@@ -218,6 +229,7 @@ impl MaterialModel {
                 let t = push_forward(f);
                 Ok(Response { stress: std::array::from_fn(|a| (0..6).map(|b| t[a][b] * s[b]).sum()), tangent: sandwich(&t, d) })
             }
+            MaterialModel::Plastic(j2) if j2.is_pressure_dependent() => elastoplastic::finite_cone(j2, f, committed, updated),
             MaterialModel::NeoHookean { .. } | MaterialModel::Polynomial { .. } | MaterialModel::Plastic(_) => {
                 let iso = self.isochoric(f, temperature, committed, updated)?;
                 let (p, dp) = self.volumetric(j, false).ok_or_else(|| Error::Invalid("volumetric response".into()))?;

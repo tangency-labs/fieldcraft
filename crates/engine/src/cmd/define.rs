@@ -254,7 +254,7 @@ pub const MATERIAL_FATIGUE: CommandSpec = CommandSpec {
 pub const MATERIAL_PLASTICITY: CommandSpec = CommandSpec {
     id: "model.material.plasticity",
     label: "Plasticity",
-    params: r#"{"name": "Steel", "plastic": {"type": "bilinear", "yield_stress": 250, "hardening_modulus": 1000, "hardening": "isotropic|kinematic"} | {"type": "table", "points": [{"strain": 0, "stress": 250}, {"strain": 0.1, "stress": 300}]} | {"type": "johnson_cook", "a": 792, "b": 510, "n": 0.26, "c": 0.014, "m": 1.03, "reference_strain_rate": 1, "room_temperature": 294, "melt_temperature": 1793, "specific_heat": 4.77e8, "taylor_quinney": 0.9} | null} — von Mises plasticity of an isotropic material (null removes it); explicit dynamics uses it, the linear solver the elastic constants alone"#,
+    params: r#"{"name": "Steel", "plastic": {"type": "bilinear", "yield_stress": 250, "hardening_modulus": 1000, "hardening": "isotropic|kinematic"} | {"type": "table", "points": [{"strain": 0, "stress": 250}, {"strain": 0.1, "stress": 300}]} | {"type": "johnson_cook", "a": 792, "b": 510, "n": 0.26, "c": 0.014, "m": 1.03, "reference_strain_rate": 1, "room_temperature": 294, "melt_temperature": 1793, "specific_heat": 4.77e8, "taylor_quinney": 0.9} | {"type": "drucker_prager", "cohesion": 0.05, "friction_angle": 30, "dilation_angle"?: 10, "hardening_modulus"?: 0, "cone"?: "compression|extension|plane_strain"} | {"type": "mohr_coulomb", "cohesion": 0.05, "friction_angle": 30, "dilation_angle"?: 10} | {"type": "crushable_foam", "points": [{"strain": 0, "stress": 5}, {"strain": 0.6, "stress": 9}], "plastic_poisson"?: 0} | {"type": "chaboche", "yield_stress": 200, "saturation"?: 60, "rate"?: 8, "back_stresses": [{"modulus": 60000, "recovery": 600}, {"modulus": 8000, "recovery": 50}]} | {"type": "gurson", "points": [{"strain": 0, "stress": 250}, {"strain": 0.5, "stress": 600}], "initial_porosity": 0.01, "q1"?: 1.5, "q2"?: 1, "q3"?: q1²} | {"type": "hill", "points": [{"strain": 0, "stress": 200}, {"strain": 0.2, "stress": 330}], "lankford": [1.8, 1.4, 2.2] | "yield_ratios": [1, 1.04, 1.1, 1.05, 1, 1], "rolling"?: [1, 0, 0], "normal"?: [0, 0, 1]} | null} — von Mises plasticity of an isotropic material, or for soil, rock and concrete Drucker–Prager, whose yield stress rises with the pressure (angles in degrees; the dilation angle is the friction angle when left out; `cone` is the test whose Mohr–Coulomb strength it matches) or Mohr–Coulomb itself, perfectly plastic, which a friction angle of 0 makes Tresca's metal or undrained clay of the shear strength `cohesion`, or for metal and rigid polymer foam a crushable foam, which yields under pressure and loses volume: `points` is the curve of a pressed bar, its force over its current area against the logarithmic plastic strain, and `plastic_poisson` its sideways plastic strain over the axial one, 0 to below 0.5, or for a metal under cyclic loading Chaboche's combined hardening: its yield stress goes to `yield_stress` + `saturation` at the `rate` b, and its surface moves by one to three back stresses, each from the slope `modulus` C towards C/γ, γ its `recovery` (0 is linear), or for a ductile metal with pores (cast, sintered, or pulled towards fracture) Gurson's, whose pores grow with the plastic volume strain and take its strength: `points` is the curve of the metal between the pores, `initial_porosity` their share of the volume, and q1, q2 and q3 Tvergaard's factors (all 1 for Gurson's own surface), or for a rolled or extruded metal Hill 1948, whose yield stress and flow differ by direction: `points` is the hardening curve: along the `rolling` direction with `lankford` (R₁₁ is 1), or the reference curve with `yield_ratios` (the rolling-direction yield is then R₁₁ times it), and the anisotropy is either `lankford`, the r-values at 0°, 45° and 90° to the rolling direction, or `yield_ratios`, the yield stresses 11, 22, 33, 12, 13, 23 over the reference curve's (the shear ones over it divided by √3), axis 1 along `rolling` and 3 along `normal`, both in the global axes (null removes it); nonlinear static steps and explicit dynamics use it (Chaboche, Gurson, Hill and Mohr–Coulomb nonlinear static steps only), the linear solver the elastic constants alone"#,
     form: Some(super::forms::MATERIAL_PLASTICITY),
     kind: CommandKind::Model,
     requires: &[Requirement::Material],
@@ -1694,6 +1694,48 @@ pub(crate) mod tests {
         let bilinear = json!({"type": "bilinear", "yield_stress": 250, "hardening_modulus": 1000});
         s.execute("model.material.plasticity", &json!({"name": "Steel", "plastic": bilinear})).unwrap();
         assert!(s.model.material("Steel").unwrap().plastic.is_some());
+        // Drucker–Prager's stresses are in the units typed, its angles in degrees.
+        let cone = json!({"type": "drucker_prager", "cohesion": 5, "friction_angle": 30, "dilation_angle": 10, "cone": "plane_strain"});
+        s.execute("model.material.plasticity", &json!({"name": "Steel", "plastic": cone})).unwrap();
+        let read = s.model.material("Steel").unwrap().plastic.clone();
+        let Some(fieldcraft_model::Plastic::DruckerPrager { cohesion, friction_angle, dilation_angle, cone, .. }) = read else { panic!("{read:?}") };
+        assert!((cohesion / 5e6 - 1.0).abs() < 1e-12 && friction_angle == 30.0 && dilation_angle == Some(10.0));
+        assert_eq!(cone, fieldcraft_model::Cone::PlaneStrain);
+        let steep = json!({"type": "drucker_prager", "cohesion": 5, "friction_angle": 30, "dilation_angle": 40});
+        assert!(s.execute("model.material.plasticity", &json!({"name": "Steel", "plastic": steep})).is_err());
+        let soil = json!({"type": "mohr_coulomb", "cohesion": 0.05, "friction_angle": 25});
+        s.execute("model.material.plasticity", &json!({"name": "Steel", "plastic": soil})).unwrap();
+        let read = s.model.material("Steel").unwrap().plastic.clone();
+        let Some(fieldcraft_model::Plastic::MohrCoulomb { cohesion, friction_angle, dilation_angle: None }) = read else { panic!("{read:?}") };
+        assert!((cohesion / 5e4 - 1.0).abs() < 1e-12 && friction_angle == 25.0);
+        let foam = json!({"type": "crushable_foam", "points": [{"strain": 0, "stress": 5}, {"strain": 0.6, "stress": 9}]});
+        s.execute("model.material.plasticity", &json!({"name": "Steel", "plastic": foam})).unwrap();
+        let read = s.model.material("Steel").unwrap().plastic.clone().unwrap();
+        assert!((read.initial_yield() / 5e6 - 1.0).abs() < 1e-12 && read.name().contains("foam"), "{read:?}");
+        // Chaboche's stresses and moduli are in the units typed, its rates bare numbers.
+        let cyclic =
+            json!({"type": "chaboche", "yield_stress": 200, "saturation": -40, "rate": 8, "back_stresses": [{"modulus": 60000, "recovery": 600}]});
+        s.execute("model.material.plasticity", &json!({"name": "Steel", "plastic": cyclic})).unwrap();
+        let read = s.model.material("Steel").unwrap().plastic.clone();
+        let Some(fieldcraft_model::Plastic::Chaboche { yield_stress, saturation, rate, back_stresses }) = read else { panic!("{read:?}") };
+        assert!((yield_stress / 2e8 - 1.0).abs() < 1e-12 && (saturation / -4e7 - 1.0).abs() < 1e-12 && rate == 8.0);
+        assert!((back_stresses[0].modulus / 6e10 - 1.0).abs() < 1e-12 && back_stresses[0].recovery == 600.0);
+        // A porous metal's curve is in the units typed, its porosity and factors are bare numbers.
+        let porous = json!({"type": "gurson", "points": [{"strain": 0, "stress": 250}], "initial_porosity": 0.02, "q2": 0.9});
+        s.execute("model.material.plasticity", &json!({"name": "Steel", "plastic": porous})).unwrap();
+        let read = s.model.material("Steel").unwrap().plastic.clone().unwrap();
+        assert!((read.initial_yield() / 2.5e8 - 1.0).abs() < 1e-12, "{read:?}");
+        assert!(matches!(read, fieldcraft_model::Plastic::Gurson { initial_porosity: 0.02, q1: 1.5, q2: 0.9, q3: None, .. }), "{read:?}");
+        let hollow = json!({"type": "gurson", "points": [{"strain": 0, "stress": 250}], "initial_porosity": 0.7});
+        assert!(s.execute("model.material.plasticity", &json!({"name": "Steel", "plastic": hollow})).is_err());
+        // Hill's curve is in the units typed, its ratios and directions are bare numbers.
+        let sheet = json!({"type": "hill", "points": [{"strain": 0, "stress": 200}], "lankford": [1.8, 1.4, 2.2], "rolling": [0, 1, 0]});
+        s.execute("model.material.plasticity", &json!({"name": "Steel", "plastic": sheet})).unwrap();
+        let read = s.model.material("Steel").unwrap().plastic.clone().unwrap();
+        assert!((read.initial_yield() / 2e8 - 1.0).abs() < 1e-12 && read.anisotropy().unwrap().1[0] == [0.0, 1.0, 0.0], "{read:?}");
+        let both = json!({"type": "hill", "points": [{"strain": 0, "stress": 200}], "lankford": [1, 1, 1], "yield_ratios": [1, 1, 1, 1, 1, 1]});
+        assert!(s.execute("model.material.plasticity", &json!({"name": "Steel", "plastic": both})).is_err());
+        s.execute("model.material.plasticity", &json!({"name": "Steel", "plastic": bilinear})).unwrap();
         // Damage needs plasticity; D4 and D5 need Johnson–Cook: refused, the model unchanged.
         let before = s.model.clone();
         let jc_damage = json!({"type": "johnson_cook", "d1": 0.05, "d2": 3.44, "d3": -2.12, "d4": 0.002, "d5": 0.61});

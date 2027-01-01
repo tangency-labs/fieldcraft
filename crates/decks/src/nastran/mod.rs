@@ -439,6 +439,19 @@ impl<'m> Deck<'m> {
                         self.problems
                             .insert(format!("material `{name}`: Johnson–Cook plasticity (MATS1 has no rate- and temperature-dependent flow stress)"));
                     }
+                    Some(
+                        p @ (Plastic::DruckerPrager { .. }
+                        | Plastic::MohrCoulomb { .. }
+                        | Plastic::CrushableFoam { .. }
+                        | Plastic::Hill { .. }
+                        | Plastic::Chaboche { .. }
+                        | Plastic::Gurson { .. }),
+                    ) => {
+                        self.problems.insert(format!(
+                            "material `{name}`: {} (this writer writes von Mises plasticity with bilinear or tabulated hardening so far)",
+                            p.name()
+                        ));
+                    }
                     Some(Plastic::Table { .. }) => ids.table = Some(next_id(&mut self.next_sid)?),
                     _ => {}
                 }
@@ -1358,9 +1371,17 @@ fn plasticity(out: &mut String, name: &str, mid: u32, young: f64, plastic: &Plas
             let curve = std::iter::once([0.0, 0.0]).chain(points.iter().map(|p| [p.stress / young + p.strain, p.stress])).flatten();
             write_named(out, &format!("stress-strain curve of {name}"), tid, Card::new("TABLES1").int(tid).end_line().reals(curve).text("ENDT"))
         }
-        (Plastic::Table { .. }, None) | (Plastic::JohnsonCook { .. }, _) => {
-            Err(Error::Model(fieldcraft_model::Error::Invalid(format!("material `{name}`: its plasticity was not planned for MATS1"))))
-        }
+        (Plastic::Table { .. }, None)
+        | (
+            Plastic::JohnsonCook { .. }
+            | Plastic::DruckerPrager { .. }
+            | Plastic::MohrCoulomb { .. }
+            | Plastic::CrushableFoam { .. }
+            | Plastic::Hill { .. }
+            | Plastic::Chaboche { .. }
+            | Plastic::Gurson { .. },
+            _,
+        ) => Err(Error::Model(fieldcraft_model::Error::Invalid(format!("material `{name}`: its plasticity was not planned for MATS1")))),
     }
 }
 

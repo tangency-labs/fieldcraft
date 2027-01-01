@@ -65,7 +65,7 @@ Command `solve.nonlinear`:
 Material options that act in nonlinear steps (`model.material.create`): `"hyperelastic":
 {"type": "neo_hookean"}`, `{"type": "mooney_rivlin", "c01"}`, `{"type": "yeoh", "c20", "c30"}`
 on an isotropic elastic material, and `"plastic"` (bilinear isotropic or kinematic, `table`,
-`johnson_cook`). Sections take `"formulation": {"hybrid": true}`. See
+`johnson_cook`, `chaboche` and the others of [materials](materials.md)). Sections take `"formulation": {"hybrid": true}`. See
 [materials](materials.md) and [elements](elements.md).
 
 ## Theory
@@ -161,7 +161,8 @@ where H is a Green strain increment. Pushing S and C_mat forward gives the exist
 interface. Divided differences include coincident eigenvalues, without differentiating eigenvectors.
 History slots 0–5 hold additive plastic logarithmic strain (engineering shears), 6–11 the
 reference-frame back stress, and 12 the accumulated plastic strain; isotropic hardening keeps
-its existing multiplicative history and update. The volume and hybrid split are unchanged.
+its existing multiplicative history and update. Chaboche hardening goes the same way, with its second and third back
+stresses in six more slots each. The volume and hybrid split are unchanged.
 The uniaxial curve is expressed in logarithmic strain and Kirchhoff stress; reported Cauchy
 stress is τ/J. Simple-shear stress rises to a smooth peak and then decreases at large shear,
 as Hencky elasticity itself does; monotonicity to arbitrarily large shear is not implied.
