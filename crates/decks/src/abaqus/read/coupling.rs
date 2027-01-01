@@ -941,9 +941,18 @@ fn match_element_surface(
         if cand.has_off_face_nodes || cand.weights.contains_key(&ref_node) {
             continue;
         }
-        // Refuse face inference when `tol` is not strictly below the smallest nonzero weight that
-        // cannot be a zero-weight flat `tri6` corner; otherwise coordinate uncertainty on a small
-        // face far from the origin can hide a missing positive-weight node as zero.
+        // Accept complete, exact weight matches even when the minimum nonzero weight falls below
+        // `cand.tol` (e.g. a small quadratic face far from the origin written verbatim).
+        let exact_match = surf_weights.len() == cand.weights.len()
+            && cand.weights.iter().all(|(node, &w_cand)| surf_weights.get(node).is_some_and(|&w| w == w_cand));
+        if exact_match {
+            matched.push(cand_name.clone());
+            continue;
+        }
+        // Refuse tolerance-based face inference when `tol` is not strictly below the smallest
+        // nonzero weight that cannot be a zero-weight flat `tri6` corner; otherwise coordinate
+        // uncertainty on a small face far from the origin can hide a missing positive-weight node
+        // as zero.
         if !(cand.tol < cand.min_nonzero_weight && cand.min_nonzero_weight.is_finite()) {
             continue;
         }
