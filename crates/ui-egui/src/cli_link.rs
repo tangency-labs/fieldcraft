@@ -10,6 +10,7 @@ use std::sync::mpsc::TryRecvError;
 
 use crate::ModelApp;
 use crate::inbox::{Inbox, channel};
+use fieldcraft_engine::usage::Origin;
 
 const NAME: &str = "fieldcraft-cli";
 /// The folders a link goes in, best first.
@@ -19,7 +20,7 @@ const DIRS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin"];
 #[derive(Debug, PartialEq)]
 enum Slot {
     Empty,
-    /// A symbolic link, to this path.
+    /// A symbolic link, to this path (a relative one from the link's folder).
     Link(PathBuf),
     /// A file, a folder, or anything else: the user's.
     Other,
@@ -68,7 +69,7 @@ fn settled(cli: &Path) -> bool {
 fn slot(link: &Path) -> Slot {
     match std::fs::symlink_metadata(link) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Slot::Empty,
-        Ok(m) if m.file_type().is_symlink() => std::fs::read_link(link).map_or(Slot::Other, Slot::Link),
+        Ok(m) if m.file_type().is_symlink() => std::fs::read_link(link).map_or(Slot::Other, |to| Slot::Link(link.with_file_name("").join(to))),
         Err(_) | Ok(_) => Slot::Other,
     }
 }
@@ -202,9 +203,13 @@ fn admin_script(cli: &Path, link: &Path) -> Option<String> {
 
 impl ModelApp {
     /// Help › Install fieldcraft-cli command. Off the window's thread: the password question waits
-    /// for the user.
+    /// for the user. Not for a click the control channel sent, or a script or agent's request.
     pub(crate) fn install_cli(&mut self, ctx: &egui::Context) {
         self.ui.menu = None;
+        if self.driven || self.session.origin.is_some_and(Origin::automated) {
+            self.set_status(format!("{NAME} is installed only from a click in the window"), false);
+            return;
+        }
         if self.cli_link.is_some() {
             return;
         }
@@ -306,6 +311,10 @@ mod tests {
         std::os::unix::fs::symlink(&other, &in_a).unwrap();
         assert_eq!(link_in(&dirs, cli, false), Linked::OtherApp(in_a.clone()));
         assert_eq!(std::fs::read_link(&in_a).unwrap(), other);
+        // The same through a relative link, which starts from the link's folder.
+        std::fs::remove_file(&in_a).unwrap();
+        std::os::unix::fs::symlink("../Other.app/Contents/MacOS/fieldcraft-cli", &in_a).unwrap();
+        assert_eq!(link_in(&dirs, cli, false), Linked::OtherApp(in_a.clone()));
         assert_eq!(link_in(&dirs, cli, true), Linked::Here(in_a.clone()));
         assert_eq!(std::fs::read_link(&in_a).unwrap(), cli);
         // The user's own file or link, in either folder: no link that hides it or that it hides.
@@ -339,6 +348,15 @@ mod tests {
         for path in ["/Apps/It's.app", "/Apps/a\"b.app", "/Apps/a\\b.app", "/Apps/a\nb.app"] {
             assert_eq!(admin_script(&Path::new(path).join("Contents/MacOS/fieldcraft-cli"), link), None, "{path:?}");
         }
+    }
+
+    #[test]
+    fn automation_does_not_install() {
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        app.driven = true;
+        app.install_cli(&egui::Context::default());
+        assert!(app.cli_link.is_none(), "no install was started");
+        assert_eq!(app.status.as_ref().map(|s| s.text.as_str()), Some("fieldcraft-cli is installed only from a click in the window"));
     }
 
     #[test]
