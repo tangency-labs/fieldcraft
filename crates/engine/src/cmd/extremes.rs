@@ -100,13 +100,16 @@ struct NodeAdjacency {
     last_element: Option<u32>,
 }
 
-/// Neumaier compensated running mean over valid samples (finite + optional `+inf`).
+/// Power-of-two scaled Neumaier compensated running mean over valid samples (finite + optional
+/// `+inf`). Scaling by `2^(-scale_exp)` avoids overflow when accumulating extreme finite values
+/// such as two `1e308` samples while preserving exact cancellation for opposite signs.
 #[derive(Default)]
 struct RunningStats {
     count: u64,
     evaluated: u64,
     finite_count: u64,
     infinite_count: u64,
+    scale_exp: Option<i32>,
     sum: f64,
     compensation: f64,
 }
@@ -115,11 +118,29 @@ impl RunningStats {
     fn record_finite(&mut self, v: f64) {
         self.evaluated += 1;
         self.finite_count += 1;
-        let t = self.sum + v;
-        if self.sum.abs() >= v.abs() {
-            self.compensation += (self.sum - t) + v;
+        if v == 0.0 {
+            return;
+        }
+        let v_exp = libm::ilogb(v);
+        let scaled_v = match self.scale_exp {
+            None => {
+                self.scale_exp = Some(v_exp);
+                libm::scalbn(v, -v_exp)
+            }
+            Some(cur_exp) if v_exp > cur_exp => {
+                let shift = cur_exp.saturating_sub(v_exp);
+                self.sum = libm::scalbn(self.sum, shift);
+                self.compensation = libm::scalbn(self.compensation, shift);
+                self.scale_exp = Some(v_exp);
+                libm::scalbn(v, -v_exp)
+            }
+            Some(cur_exp) => libm::scalbn(v, -cur_exp),
+        };
+        let t = self.sum + scaled_v;
+        if self.sum.abs() >= scaled_v.abs() {
+            self.compensation += (self.sum - t) + scaled_v;
         } else {
-            self.compensation += (v - t) + self.sum;
+            self.compensation += (scaled_v - t) + self.sum;
         }
         self.sum = t;
     }
@@ -136,7 +157,9 @@ impl RunningStats {
         if self.infinite_count > 0 {
             return Some(f64::INFINITY);
         }
-        Some((self.sum + self.compensation) / self.finite_count as f64)
+        let Some(exp) = self.scale_exp else { return Some(0.0) };
+        let scaled_mean = (self.sum + self.compensation) / self.finite_count as f64;
+        Some(libm::scalbn(scaled_mean, exp))
     }
 }
 
@@ -1740,6 +1763,18 @@ mod tests {
         st.stress.fill([f64::NAN; 6]);
         s.store_result(r);
         assert!(s.execute("results.extremes", &json!({"step": "Bend", "field": "stress_xx"})).is_err());
+
+        // Extreme finite samples must not overflow RunningStats (both equal and opposite signs).
+        let mut same = RunningStats::default();
+        same.record_finite(1e308);
+        same.record_finite(1e308);
+        let m_same = same.mean_si().unwrap();
+        assert!(m_same.is_finite() && (m_same - 1e308).abs() <= 1e-12 * 1e308, "m_same={m_same}");
+
+        let mut opp = RunningStats::default();
+        opp.record_finite(1e308);
+        opp.record_finite(-1e308);
+        assert_eq!(opp.mean_si(), Some(0.0));
     }
 
     /// Hostile parameters and refusals: stale results, `set`+`body`, invalid `top`, negative
