@@ -394,6 +394,12 @@ impl Shape {
         found
     }
 
+    /// Whether the body is a surface (a sheet or a midsurface), not a solid or a triangle mesh.
+    pub fn is_surface(&self) -> Result<bool> {
+        let body = &self.body;
+        Ok(guard("surface", || Ok::<_, solidcraft_kernel::KernelError>(body.is_surface()))?)
+    }
+
     /// A characteristic size: the diagonal of the bounding box of the body's B-rep vertices
     /// (cached by the kernel; curved faces may bulge past it). For default tolerances and sizes.
     pub fn size(&self) -> Result<f64> {
