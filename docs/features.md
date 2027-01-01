@@ -163,6 +163,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Shape | Mode Shapes — Mode shapes and frequencies of a frequency step | ready | `results.modes` |
 | Shape | Animate — Animate the deformed shape, a mode or an explicit step's frames | ready | `results.animate`, `results.frame` |
 | Fringes | Contours — Contours of displacement and stress, with a legend | ready | `results.contour`, `results.view.save` |
+| Fringes | Beam Diagrams — Force and moment diagrams on the beams, and members coloured by them | ready | `results.beam.show` |
 | Fringes | Cut — Section cuts through the model | coming soon (M9) |  |
 | Fringes | Flow Slice — A fluid step's velocity, pressure, temperature or vorticity on a slice | ready | `results.slice` |
 | Fringes | Flow on Surfaces — Colour a fluid step's obstacles by a field | ready | `results.surface` |
@@ -192,6 +193,8 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 |---|---|---|---|
 | Values | Probe — Displacement, rotation, reaction and stress at nodes, element section forces, a mode shape, or an explicit field frame (or click the model) | ready | `solve.probe` |
 | Values | Reactions — Reaction force and moment sums per set | ready | `results.reactions` |
+| Values | Beam Forces — Axial, shear, torque and bending moments along beam members, with CSV export | ready | `results.beam.diagram` |
+| Values | Beam Stress — Normal stress in beam sections from axial force and bending (no shear or torsion) | ready | `results.beam.stress` |
 | Values | Free Body — Free-body forces across a cut | coming soon (M9) |  |
 | Values | Difference — A nodal field of one result less that of another, node by node: load cases or frames | ready | `results.difference` |
 | Values | Max / Min — The largest and smallest values of a field, located | coming soon (M9) |  |

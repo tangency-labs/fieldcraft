@@ -13,6 +13,8 @@
 #![forbid(unsafe_code)]
 
 pub mod autosave;
+pub mod beam_plot;
+pub mod beam_shape;
 pub mod bug_report;
 pub mod catalogue;
 pub mod cmd;
@@ -950,6 +952,9 @@ impl Session {
                 // A driven result has no nodal field to contour.
                 if matches!(result.kind(), results::Kind::Driven(_)) {
                     v.contour = None;
+                }
+                if !matches!(result.kind(), results::Kind::Static(r) if !r.beams.is_empty()) {
+                    v.beams = None;
                 }
             }
             Some(_) => {}

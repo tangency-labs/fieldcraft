@@ -923,11 +923,12 @@ pub fn deformation_unit(r: &StepResult, display: &DisplaySystem) -> f64 {
 
 /// The deformation scale `view` draws `r` with, as it is shown (the view's, or the automatic
 /// one, [`auto_scale`], for a model `size` across in metres): the displacement drawn is the SI
-/// one times this and [`deformation_unit`].
-pub fn shown_scale(view: &ResultsView, r: &StepResult, pick: Pick, size: f64, display: &DisplaySystem) -> f64 {
+/// one times this and [`deformation_unit`]. `model` has the beams, which can move most between their nodes: `None`
+/// for a stale result, whose beams are drawn straight.
+pub fn shown_scale(view: &ResultsView, model: Option<&Model>, r: &StepResult, pick: Pick, size: f64, display: &DisplaySystem) -> f64 {
     view.scale.unwrap_or_else(|| {
         let unit = deformation_unit(r, display);
-        if unit > 0.0 { auto_scale(r, pick, size) / unit } else { 0.0 }
+        if unit > 0.0 { auto_scale(r, pick, size, model.map_or(0.0, |m| crate::beam_shape::largest(m, r, pick))) / unit } else { 0.0 }
     })
 }
 
@@ -975,6 +976,9 @@ pub struct ResultsView {
     /// A fluid step's slice, surface colours and streamlines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<crate::flow::FlowView>,
+    /// A static step's beam diagrams, in place of a contour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beams: Option<crate::beam_plot::BeamView>,
 }
 
 /// A finite-volume step's saved vorticity range, from the model's step: its multiple of U/D and the bound it gives,
@@ -1053,6 +1057,7 @@ impl ResultsView {
             frame: None,
             animate: false,
             flow,
+            beams: None,
         }
     }
 
@@ -1094,8 +1099,9 @@ pub fn true_scale(r: &StepResult) -> bool {
 
 /// The automatic deformation scale of `r` at `pick` on a model `size` across (its bounding box
 /// diagonal): 1 for a [`true_scale`] result, else the factor that draws the largest
-/// displacement [`AUTO_FRACTION`] of the size; 0 when nothing moves.
-pub fn auto_scale(r: &StepResult, pick: Pick, size: f64) -> f64 {
+/// displacement [`AUTO_FRACTION`] of the size; 0 when nothing moves. `between` is the largest between
+/// the nodes ([`crate::beam_shape::largest`]).
+pub fn auto_scale(r: &StepResult, pick: Pick, size: f64, between: f64) -> f64 {
     if true_scale(r) {
         return 1.0;
     }
@@ -1105,6 +1111,7 @@ pub fn auto_scale(r: &StepResult, pick: Pick, size: f64) -> f64 {
         }
         _ => displacements(r, pick).map_or(0.0, |u| u.iter().map(|v| magnitude(*v)).filter(|m| m.is_finite()).fold(0.0, f64::max)),
     };
+    let largest = largest.max(between);
     if largest > 0.0 && size.is_finite() && size > 0.0 { AUTO_FRACTION * size / largest } else { 0.0 }
 }
 
@@ -1586,6 +1593,18 @@ impl Session {
                 Err(error) => out["contour_unavailable"] = json!(error.to_string()),
             }
         }
+        if let (Some(view), Kind::Static(solved)) = (&v.beams, r.kind()) {
+            match crate::beam_plot::BeamPlot::new(&self.model, solved, view, v.bands, display) {
+                Ok(plot) => {
+                    let end = |p: &crate::beam_plot::Peak| json!({"value": p.value, "element": p.element, "node": p.node});
+                    out["beams"] = json!({"quantity": view.quantity, "label": view.quantity.label(), "unit": plot.unit, "convention": view.quantity.convention(view.diagram).join("; "), "range": {"min": end(&plot.min), "max": end(&plot.max)}, "legend": {"min": plot.bands.min, "max": plot.bands.max}});
+                    if !plot.notes.is_empty() {
+                        out["beams"]["notes"] = json!(plot.notes);
+                    }
+                }
+                Err(e) => out["beams_unavailable"] = json!(e.to_string()),
+            }
+        }
         let time = |t: f64| shown(Quantity::Time, t, display);
         match r.kind() {
             Kind::Cavity(c) => {
@@ -1908,6 +1927,7 @@ mod tests {
             frame: None,
             animate: false,
             flow: None,
+            beams: None,
         };
         assert_eq!(view.bands(-5.0, 5.0).count, 13);
         view.contour = Some(Field::Velocity);
