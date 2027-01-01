@@ -462,6 +462,8 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
             _ => {}
         }
     }
+    let pick_filter = app.pick.filter;
+    let design_open = app.session.design.is_some();
     let can_save = app.has_save_picker();
     let can_open = app.has_open_picker();
     let mut browse = false;
@@ -567,6 +569,12 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
         )
     );
     let divides = crate::pick_form::divides(spec.id);
+    // A support's, load's or section's region is picked in the view: which kind of geometry the
+    // picks catch is chosen here too (a shell's support goes on its edges), as the set form does.
+    let kinds = (matches!(target, Some(selection::Target::Set | selection::Target::TargetSet)) && design_open)
+        // A mesh filter (nodes, elements) is none of them: none is lit, and any of them takes over.
+        .then(|| selection::Filter::GEOMETRY.iter().position(|f| *f == pick_filter).unwrap_or(usize::MAX));
+    let mut new_kind = None;
     let (mut invalid, mut create, mut hover_body, mut switch_step) = (0, None, None, None);
     let ctx = ui.ctx().clone();
     let side = kit::frame::Side::Left;
@@ -606,6 +614,11 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                 (Some(fields), Some(mut obj)) => {
                     // A one-of choice is a row of options, then the picks, then the fields.
                     let mut rows_changed = false;
+                    if let Some(kind) = kinds {
+                        let labels = selection::Filter::GEOMETRY.map(selection::Filter::label);
+                        let targets = ["form:pick:bodies", "form:pick:faces", "form:pick:edges", "form:pick:vertices"];
+                        new_kind = crate::pick_form::options_row(ui, "Pick", &labels, &targets, kind);
+                    }
                     if !editing {
                         material_side = crate::material_form::source_row(ui, spec_id);
                     }
@@ -932,6 +945,9 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     if let Some(command) = start_tool {
         let _ = app.start(command);
         return shown.map(|r| r.response.rect);
+    }
+    if let Some(kind) = new_kind.and_then(|i| selection::Filter::GEOMETRY.get(i)) {
+        crate::set_form::set_filter(app, *kind);
     }
     if cancel {
         app.close_dialog();

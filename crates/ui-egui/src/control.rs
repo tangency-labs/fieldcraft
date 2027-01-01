@@ -1202,7 +1202,10 @@ mod tests {
         assert_eq!(r["ok"], true, "{r}");
         let r = call_in(&mut app, &ctx, "engine.execute", json!({"command": "model.set.resolve", "params": {"name": "end"}}));
         assert_eq!((r["result"]["faces"]["count"].as_u64(), r["result"]["nodes"]["count"].as_u64()), (Some(8), Some(15)), "{r}");
-        // A boundary condition's Target row names the set that has exactly the selection.
+        // The new set took its picks; picked again, a boundary condition's Target row names the
+        // set that has exactly the selection.
+        assert_eq!(app.pick.selection.len(), 0, "the set took its picks");
+        call_in(&mut app, &ctx, "ui.select", json!({"box": corners}));
         call_in(&mut app, &ctx, "ui.start", json!({"command": "model.boundary_condition.create"}));
         let r = call_in(&mut app, &ctx, "ui.dialog", json!({"params": {"name": "Hold", "type": "fixed"}, "use_selection": true, "run": true}));
         assert_eq!(r["ok"], true, "{r}");
