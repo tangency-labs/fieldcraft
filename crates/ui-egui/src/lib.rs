@@ -57,6 +57,8 @@ mod mesher_form;
 mod message;
 mod midsurface_form;
 pub mod monitor;
+#[cfg(any(target_os = "macos", test))]
+pub mod native_menu;
 pub mod navigation;
 pub mod node_move;
 pub mod orbit;

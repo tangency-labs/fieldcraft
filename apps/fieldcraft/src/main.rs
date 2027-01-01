@@ -21,6 +21,8 @@ mod usage;
 use eframe::{egui_wgpu, wgpu};
 use fieldcraft_engine::autosave::{self, Autosaver};
 use fieldcraft_engine::{Session, crash, logfile};
+#[cfg(target_os = "macos")]
+use fieldcraft_ui_egui::native_menu::{self, EditState, MenuEdit, NativeMenu};
 use fieldcraft_ui_egui::{FilePicker, ModelApp, Services};
 
 const USAGE: &str = "usage: fieldcraft [--sample [NAME]] [--control PORT] [FILE…]  (NAME: a sample, docs/examples.md; FILE: a .fc (or .fieldcraft) model, a SolidCraft design, a CAD file (STEP, IGES, FreeCAD, Rhino), a triangle mesh (3MF, STL, OBJ, PLY, glTF) or .msh)";
@@ -101,6 +103,9 @@ struct App {
     global_coords_ok: Option<bool>,
     /// Sends the anonymous usage events, when this run may (docs/privacy.md).
     usage: Option<usage::Sender>,
+    /// The macOS menu bar (`None` when the system refused it).
+    #[cfg(target_os = "macos")]
+    menu: Option<NativeMenu>,
 }
 
 impl App {
@@ -194,6 +199,11 @@ impl eframe::App for App {
             );
         }
         self.app.logic(ctx);
+        #[cfg(target_os = "macos")]
+        if let Some(menu) = &mut self.menu {
+            menu.tick(&self.app);
+            set_edit_menu(&self.app, ctx);
+        }
         if let Some(message) = self.app.take_graphics_loss() {
             self.graphics_lost(ctx, &message);
         } else if self.told_loss.is_some_and(|told| told != self.loss_state()) {
@@ -226,10 +236,47 @@ impl eframe::App for App {
         crash::end_session();
     }
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        #[cfg(target_os = "macos")]
+        if let Some(menu) = &mut self.menu {
+            menu.run_chosen(&mut self.app, ctx);
+            run_edit_menu(&mut self.app, ctx, raw);
+        }
         self.app.raw_input_hook(ctx, raw);
     }
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.app.ui(ui);
+    }
+}
+
+/// Grey the Edit menu's entries that would do nothing.
+#[cfg(target_os = "macos")]
+fn set_edit_menu(app: &ModelApp, ctx: &egui::Context) {
+    let EditState { undo, redo, text, copy } = native_menu::edit_state(app, ctx);
+    winit::platform::macos::set_edit_actions(winit::platform::macos::EditActions {
+        undo,
+        redo,
+        cut: text,
+        copy,
+        paste: false,
+        paste_text: text,
+        select_all: text,
+    });
+}
+
+/// Do the Edit entries chosen with the mouse since the last frame.
+#[cfg(target_os = "macos")]
+fn run_edit_menu(app: &mut ModelApp, ctx: &egui::Context, raw: &mut egui::RawInput) {
+    use winit::platform::macos::EditAction;
+    for action in winit::platform::macos::take_chosen_edit_actions() {
+        let edit = match action {
+            EditAction::Undo => MenuEdit::Undo,
+            EditAction::Redo => MenuEdit::Redo,
+            EditAction::Cut => MenuEdit::Cut,
+            EditAction::Copy => MenuEdit::Copy,
+            EditAction::Paste => MenuEdit::Paste,
+            EditAction::SelectAll => MenuEdit::SelectAll,
+        };
+        native_menu::menu_edit(app, ctx, raw, edit);
     }
 }
 
@@ -562,8 +609,23 @@ fn creator(args: Args, crashed: Vec<crash::Summary>, samples: u16) -> eframe::Ap
             Autosaver::new(&dir).map_err(|e| log::warn!("autosave unavailable: {e}")).ok()
         });
         app.announce_crashes(&crashed);
+        #[cfg(target_os = "macos")]
+        let menu = NativeMenu::new(&app, &cc.egui_ctx).map_err(|e| log::warn!("menu bar: {e}")).ok();
+        // AppKit asks the key window which Edit entries are on: ours, or a file panel's name field.
+        #[cfg(target_os = "macos")]
+        winit::platform::macos::validate_edit_menus();
         crash::phase("first frame");
-        Ok(Box::new(App { app, autosaver, autosaved_at: 0.0, told_loss: None, frames: 0, global_coords_ok: None, usage }))
+        Ok(Box::new(App {
+            app,
+            autosaver,
+            autosaved_at: 0.0,
+            told_loss: None,
+            frames: 0,
+            global_coords_ok: None,
+            usage,
+            #[cfg(target_os = "macos")]
+            menu,
+        }))
     })
 }
 

@@ -49,6 +49,8 @@ signal-hook = "0.4"
 # not App Napped and the channel keeps answering (src/control_server.rs).
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+# The Edit menu's entries (src/main.rs): winit answers them for the window (the version in the workspace patch).
+winit = { version = "0.30", default-features = false }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo", "NSString"] }
 
 # The exception filter and minidump of a native crash (src/native_crash.rs).

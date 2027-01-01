@@ -332,6 +332,7 @@ is committed and listed here with its exports.
 | crates/solver/src/radiation.rs (the Huygens surface's far field, power and directivity, the polarisation of a far field, the dipole test) and crates/solver/tests/theory/open.rs (the dipoles' closed forms, the sine and cosine integrals, the Mie series) with crates/solver/tests/open_theory.rs | EMCraft `crates/theory/src/radiation.rs` and `crates/solver/src/radiation.rs` (https://github.com/jijinbei/emcraft, by the same author; porting it was approved in #971) | MIT OR Apache-2.0 |
 | crates/ui-egui/src/panels/native.rs, apps/fieldcraft/src/main.rs (desktop native panel viewport coordination, drag-out drop preview bridge, and winit monitor probing) | SolidCraft `crates/ui-egui/src/panel_runtime/app.rs`, `apps/solidcraft/src/main.rs` | MIT OR Apache-2.0 |
 | crates/fem/src/pml.rs (the perfectly matched layer's stretch, profile and tensors for a box's slabs and a sphere's shell, the tests) and the complex and point-by-point element matrices in crates/fem/src/nedelec.rs | EMCraft `crates/solver/src/driven/pml.rs` (https://github.com/jijinbei/emcraft, by the same author; porting it was approved in #971) | MIT OR Apache-2.0 |
+| crates/ui-egui/src/native_menu.rs, apps/fieldcraft/src/main.rs (the macOS menu bar: its layout, entry ids, recent files and Edit menu) | SolidCraft `apps/solidcraft/src/native_menu.rs`, `crates/ui-egui/src/edit_clipboard.rs` (`menu_edit`) | MIT OR Apache-2.0 |
 
 ## Dependencies under permission
 
