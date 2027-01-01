@@ -913,6 +913,9 @@ const MESHED: Numbers = &[
     ("/bodies/*/grid/narrowest_patch", Dim::Length),
     ("/cells/*/quality/volume", Dim::Of(Quantity::Volume)),
     ("/topology/*/corners", Dim::Length),
+    // How far faces joined as touching really stand apart, or reach into each other (#2289).
+    ("/interfaces/*/gap", Dim::Length),
+    ("/interfaces/*/overlap", Dim::Length),
 ];
 
 /// The meshes `mesh.plan.apply` made, under `mesh`, and what it decided.
