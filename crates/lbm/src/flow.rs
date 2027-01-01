@@ -160,6 +160,7 @@ use fieldcraft_model::{BoxFace, Collision, FaceCondition, Outflow, Profile, Ther
 
 use fieldcraft_parallel as parallel;
 
+use crate::absorb::Absorber;
 use crate::bounce::{MATCHING_ROWS, NodeLaw, WallNode, WallNodes};
 use crate::conduction::{Interface, Layout, SolidHeat};
 use crate::lattice::{C, Q, W, c, equilibrium, moving_wall, opposite};
@@ -1004,6 +1005,8 @@ pub struct Flow {
     characteristic: Vec<crate::outlet::Characteristic>,
     characteristic_rate: f64,
     characteristic_held: u64,
+    /// The absorbing layers next to open faces ([`crate::absorb`]).
+    absorber: Absorber,
     /// The free surface: which fluid cells hold liquid, with a free surface.
     pub(crate) surface: Option<Surface>,
 }
@@ -2011,12 +2014,16 @@ impl Flow {
             characteristic: Vec::new(),
             characteristic_rate: 0.0,
             characteristic_held: 0,
+            absorber: Absorber::default(),
             surface,
         };
         flow.outlets = Outlets::new(&flow.open, &View { flow: &flow, f: &flow.f });
         // A moving liquid/gas interface does not provide two fixed inner fluid samples.
         if setup.collision == Collision::Trt && flow.surface.is_none() && flow.open.iter().any(|oc| matches!(oc.target, Target::Velocity(_))) {
             flow.inlets = crate::inlet::Inlets::new(&grid, &flow.open, periodic, &flow.fluid)?;
+        }
+        if !setup.domain.layers.is_empty() {
+            flow.absorber = Absorber::new(setup, &grid, &flow.open, flow.collides())?;
         }
         if let Some((face, sigma)) = setup.domain.characteristic_outlet() {
             flow.characteristic_outlet(face, sigma)?;
@@ -2359,7 +2366,8 @@ impl Flow {
             + bytes(&self.link_terms)
             + self.zone_cells.iter().map(bytes).sum::<u64>()
             + self.outlets.heap_bytes()
-            + self.inlets.heap_bytes();
+            + self.inlets.heap_bytes()
+            + self.absorber.heap_bytes();
         if let Some(t) = &self.thermal {
             total += bytes(&t.g) + bytes(&t.g2) + bytes(&t.temperature) + bytes(&t.open) + bytes(&t.reset);
             total += t.phase.as_ref().map_or(0, |p| bytes(&p.liquid));
@@ -2797,6 +2805,7 @@ impl Flow {
                 max_u2.sqrt()
             )));
         }
+        self.absorb();
         self.stream();
         self.apply_stress();
         self.surface_stream();
@@ -2819,6 +2828,35 @@ impl Flow {
         }
         self.steps_done += 1;
         Ok(())
+    }
+
+    /// The cells of the absorbing layers moved toward their far field, after the collision.
+    fn absorb(&mut self) {
+        if self.absorber.is_empty() {
+            return;
+        }
+        let share = crate::inlet::ramp(self.steps_done + 1, self.inlet_ramp_steps);
+        let (absorber, open, from, block) = (&self.absorber, &self.open, self.inlet_from, self.block);
+        let mut blocks = cell_blocks(&mut self.f, self.stride, self.n, block);
+        parallel::for_each_mut(&mut blocks, |b, f| {
+            let start = b * block;
+            for c in absorber.between(start, start + block) {
+                let i = c.cell as usize - start;
+                let Some(far) = absorber.far(c, open, from, share) else { continue };
+                let mut fq: [f64; Q] = std::array::from_fn(|q| f.get(q).and_then(|d| d.get(i)).copied().unwrap_or(0.0));
+                c.absorb(&mut fq, far);
+                for (d, x) in f.iter_mut().zip(fq) {
+                    if let Some(slot) = d.get_mut(i) {
+                        *slot = x;
+                    }
+                }
+            }
+        });
+    }
+
+    /// The cells of the absorbing layers (0 without one).
+    pub fn absorbing_cells(&self) -> usize {
+        self.absorber.len()
     }
 
     /// Under an inlet ramp: every velocity face's target for this step, u(t) = u0 + r(t) (u − u0) with u0 the initial
@@ -4222,6 +4260,7 @@ impl crate::backend::Backend for Flow {
             characteristic: _,
             characteristic_rate: _,
             characteristic_held: _,
+            absorber,
             surface,
         } = self;
         let n = *n;
@@ -4256,6 +4295,9 @@ impl crate::backend::Backend for Flow {
         .chain(periodic.map(u64::from))
         {
             fixed(a, flag)?;
+        }
+        for v in absorber.fixed() {
+            fixed(a, v)?;
         }
         for v in fluid.iter() {
             fixed(a, u64::from(*v))?;
