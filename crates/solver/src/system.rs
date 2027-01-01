@@ -30,8 +30,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use fieldcraft_model::{
-    BeamTheory, Elastic, ElementKind, Hyperelastic, Integration, Load, Model, Resolved, SectionKind, Step, Target, centrifugal_acceleration,
-    step_temperatures,
+    BeamTheory, Elastic, ElementKind, Hyperelastic, Integration, Load, Model, Resolved, SectionKind, Step, StressSoftening, Target,
+    centrifugal_acceleration, step_temperatures,
 };
 
 use crate::analysis::MassKind;
@@ -60,6 +60,8 @@ pub struct Elem {
     pub expansion: Option<([f64; 3], f64)>,
     /// The large-strain option of the element's material (nonlinear steps).
     pub hyperelastic: Option<Hyperelastic>,
+    /// The stress softening of that option.
+    pub softening: Option<StressSoftening>,
     /// The element's material's plasticity (nonlinear steps), shared by the elements of a
     /// section.
     pub plastic: Option<Arc<J2>>,
@@ -390,6 +392,7 @@ struct SolidEntry {
     dofs: ElementDofs,
     expansion: Option<([f64; 3], f64)>,
     hyperelastic: Option<Hyperelastic>,
+    softening: Option<StressSoftening>,
     plastic: Option<Arc<J2>>,
 }
 
@@ -810,6 +813,7 @@ impl Mesh {
                     dofs,
                     expansion,
                     hyperelastic: material.hyperelastic,
+                    softening: material.stress_softening,
                     plastic: plastic.clone(),
                 });
             }
@@ -905,6 +909,7 @@ impl Mesh {
                 reference,
                 expansion: e.expansion,
                 hyperelastic: e.hyperelastic,
+                softening: e.softening,
                 plastic: e.plastic,
             });
         }

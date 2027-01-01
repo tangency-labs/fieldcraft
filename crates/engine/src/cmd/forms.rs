@@ -256,10 +256,38 @@ const HYPERELASTIC: Field = variants(
                 num("c30", "C30", D::Stress).help("Yeoh third-order constant.").req(),
             ],
         ),
+        variant(
+            "gent",
+            "Gent",
+            &[above_zero("limit", "Limit Jm", D::None)
+                .help("The value of I1 − 3 at which the chains are fully stretched; the stress grows without bound towards it.")
+                .req()],
+        ),
+        variant(
+            "arruda_boyce",
+            "Arruda–Boyce",
+            &[num("locking_stretch", "Locking stretch λm", D::None)
+                .help("The stretch, above 1, at which a molecular chain is fully extended.")
+                .req()],
+        ),
     ],
 )
 .help("A large-strain rubber model (nonlinear steps), built on the isotropic constants.")
 .hint("large strain in nonlinear steps, from the isotropic constants");
+
+const STRESS_SOFTENING: Field = group(
+    "stress_softening",
+    "Stress softening",
+    &[
+        num("ratio", "Ratio r", D::None).help("Above 1: the largest share of the stress that is lost is 1/r.").req(),
+        above_zero("energy", "Energy m", D::Stress)
+            .help("How far the strain energy per volume (the unit of a stress) falls below its largest for most of that loss.")
+            .req(),
+    ],
+)
+.help(
+    "The Mullins effect: rubber that has been stretched is softer until it is stretched further. Needs a hyperelastic law; nonlinear static steps.",
+);
 
 /// The material axes 1, 2, 3 (the global X, Y, Z until material orientations land).
 const AXES_123: &[&str] = &["1", "2", "3"];
@@ -422,6 +450,7 @@ pub const MATERIAL: &[Field] = &[
         .help("Mass per volume; needed for dynamics, frequencies and gravity. Steel ≈ 7850 kg/m³, aluminium ≈ 2700 kg/m³. Type a value with its unit (7850 kg/m³) to give it in another unit than the field's."),
     PLASTIC.adds(BEHAVIOUR),
     HYPERELASTIC.adds(BEHAVIOUR),
+    STRESS_SOFTENING.adds(BEHAVIOUR),
     DAMAGE.adds(BEHAVIOUR),
     EROSION.adds(BEHAVIOUR),
     THERMAL.adds(BEHAVIOUR),
@@ -5485,5 +5514,35 @@ mod tests {
     fn image_form_types_its_size() {
         assert!(matches!(field_of("view.image.save", "size").kind, Kind::Tuple { min_len: 2, whole: true, .. }));
         assert!(matches!(field_of("view.image.save", "path").kind, Kind::Path { save: true }));
+    }
+
+    /// The rubbers of chains with a limit are made and edited by commands, keep their numbers, which have
+    /// no units, when the display changes, and one out of range makes no material.
+    #[test]
+    fn rubbers_with_a_chain_limit_are_made_and_edited_by_commands() {
+        use fieldcraft_model::Hyperelastic;
+        let mut s = Session::default();
+        let elastic = json!({"type": "isotropic", "young": "1 MPa", "poisson": 0.49});
+        let give = |s: &mut Session, command: &str, name: &str, hyper: Value| {
+            s.execute(command, &json!({"name": name, "elastic": elastic, "hyperelastic": hyper}))
+        };
+        give(&mut s, "model.material.create", "Rubber", json!({"type": "gent", "limit": 50})).unwrap();
+        give(&mut s, "model.material.create", "Chain", json!({"type": "arruda_boyce", "locking_stretch": 2.5})).unwrap();
+        s.execute("model.units", &json!({"system": "m-kg-s-N-Pa"})).unwrap();
+        assert_eq!(s.model.material("Rubber").unwrap().hyperelastic, Some(Hyperelastic::Gent { limit: 50.0 }));
+        assert_eq!(s.model.material("Chain").unwrap().hyperelastic, Some(Hyperelastic::ArrudaBoyce { locking_stretch: 2.5 }));
+        give(&mut s, "model.material.edit", "Rubber", json!({"type": "gent", "limit": 60})).unwrap();
+        assert_eq!(s.model.material("Rubber").unwrap().hyperelastic, Some(Hyperelastic::Gent { limit: 60.0 }));
+        for hyper in [
+            json!({"type": "gent", "limit": 0}),
+            json!({"type": "gent", "limit": -1}),
+            json!({"type": "gent", "limit": 1e300}),
+            json!({"type": "gent"}),
+            json!({"type": "arruda_boyce", "locking_stretch": 1}),
+            json!({"type": "arruda_boyce", "locking_stretch": "2.5 mm"}),
+        ] {
+            assert!(give(&mut s, "model.material.create", "Refused", hyper.clone()).is_err(), "{hyper}");
+            assert!(s.model.material("Refused").is_none(), "{hyper}");
+        }
     }
 }

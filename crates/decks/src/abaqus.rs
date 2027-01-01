@@ -1441,6 +1441,8 @@ impl Deck {
             return Ok(());
         }
         self.comment("Materials");
+        // Every material this format cannot write is named, not only the first.
+        let mut refused = BTreeSet::new();
         for (name, m) in model.materials() {
             self.line(&format!("*MATERIAL, NAME={name}"));
             match m.elastic {
@@ -1448,6 +1450,12 @@ impl Deck {
                     if has_nonlinear_step(model)
                         && let Some(h) = m.hyperelastic =>
                 {
+                    if m.stress_softening.is_some() {
+                        return Err(Error::Unsupported {
+                            format: FORMAT,
+                            what: format!("material `{name}`: stress softening in a nonlinear step is not written yet"),
+                        });
+                    }
                     // The polynomial constants of the option and U = (J − 1)²/D1 with D1 = 2/κ.
                     let (shear, bulk) = Hyperelastic::moduli(young, poisson);
                     let [c10, c01, c20, c30] = h.constants(shear);
@@ -1455,6 +1463,15 @@ impl Deck {
                         Hyperelastic::NeoHookean {} => ("NEO HOOKE", vec![c10, 2.0 / bulk]),
                         Hyperelastic::MooneyRivlin { .. } => ("MOONEY-RIVLIN", vec![c10, c01, 2.0 / bulk]),
                         Hyperelastic::Yeoh { .. } => ("YEOH", vec![c10, c20, c30, 2.0 / bulk]),
+                        // Abaqus has no Gent model of its own, and its Arruda–Boyce one takes
+                        // another volumetric energy than κ/2 (J − 1)².
+                        Hyperelastic::Gent { .. } | Hyperelastic::ArrudaBoyce { .. } => {
+                            refused.insert(format!(
+                                "material `{name}`: the {} hyperelastic model in a nonlinear step (the format has none with the same energy; use neo-Hookean, Mooney–Rivlin or Yeoh)",
+                                h.name()
+                            ));
+                            continue;
+                        }
                     };
                     self.line(&format!("*HYPERELASTIC, {keyword}"));
                     self.numbers_line("", &values)?;
@@ -1480,7 +1497,7 @@ impl Deck {
                 self.plastic(p)?;
             }
         }
-        Ok(())
+        unsupported(FORMAT, refused)
     }
 
     /// Von Mises plasticity (see the module documentation for the mapping).

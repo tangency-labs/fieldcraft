@@ -423,6 +423,9 @@ fn invalid(m: impl Into<String>) -> Error {
 /// A material's constants for the explicit elements.
 fn material(model: &Model, name: &str) -> Result<Material> {
     let m = model.material(name).ok_or_else(|| invalid(format!("material `{name}` is missing")))?;
+    if m.stress_softening.is_some() {
+        return Err(Error::NotSupported(format!("stress softening (material `{name}`) in explicit dynamics")));
+    }
     let elastic = m.elastic.as_ref().ok_or_else(|| invalid(format!("material `{name}` has no elastic constants")))?;
     let density = m
         .density

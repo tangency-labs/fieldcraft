@@ -114,7 +114,13 @@ fn hyperelastic_uniaxial_strain_matches_the_material_point() {
     let stretch = 1.5;
     // Dilatational wave speed √((κ + 4μ/3)/ρ) ≈ 2.0: a pull over 400 transits of the cube.
     let end = 200.0;
-    let materials = [Hyperelastic::NeoHookean {}, Hyperelastic::MooneyRivlin { c01: 0.08 }, Hyperelastic::Yeoh { c20: -0.01, c30: 0.002 }];
+    let materials = [
+        Hyperelastic::NeoHookean {},
+        Hyperelastic::MooneyRivlin { c01: 0.08 },
+        Hyperelastic::Yeoh { c20: -0.01, c30: 0.002 },
+        Hyperelastic::Gent { limit: 2.0 },
+        Hyperelastic::ArrudaBoyce { locking_stretch: 1.5 },
+    ];
     for hyper in materials {
         let reference = closed_form(hyper, stretch);
         for tet in [false, true] {
@@ -140,6 +146,24 @@ fn hyperelastic_uniaxial_strain_matches_the_material_point() {
             assert!(r.energy.relative_error(r.initial_kinetic) < 0.01, "{:?}", r.energy);
         }
     }
+}
+
+/// Uniaxial strain λ = 1.5 has Ī₁ − 3 = (λ² + 2)/λ^(2/3) − 3 = 0.24: past a Gent limit of 0.1, which
+/// the run names instead of an inside-out element.
+#[test]
+fn a_gent_material_pulled_past_its_limit_says_so() {
+    let gent = Hyperelastic::Gent { limit: 0.1 };
+    let e = solve_explicit(&block(false, gent, 1.5, 20.0, true), None, &Limits::default()).unwrap_err().to_string();
+    assert!(e.contains("limit of its chains") && e.contains("element"), "{e}");
+}
+
+#[test]
+fn stress_softening_is_refused() {
+    let mut m = block(false, Hyperelastic::NeoHookean {}, 1.1, 1.0, true);
+    let rubber = Material { stress_softening: Some(StressSoftening { ratio: 2.0, energy: 0.1 }), ..m.material("Rubber").unwrap().clone() };
+    m.replace_material("Rubber", rubber).unwrap();
+    let e = solve_explicit(&m, None, &Limits::default()).unwrap_err().to_string();
+    assert!(e.contains("stress softening") && e.contains("Rubber"), "{e}");
 }
 
 #[test]

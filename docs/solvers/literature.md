@@ -1653,7 +1653,12 @@ update are written from (cited again in the module docs):
 - Mooney–Rivlin: M. Mooney, *A theory of large elastic deformation*, J. Appl. Phys.
   11(9):582–592, 1940; R. S. Rivlin, *Large elastic deformations of isotropic materials IV*,
   Phil. Trans. R. Soc. A 241:379–397, 1948. Yeoh: O. H. Yeoh, *Some forms of the strain energy
-  function for rubber*, Rubber Chem. Technol. 66(5):754–771, 1993.
+  function for rubber*, Rubber Chem. Technol. 66(5):754–771, 1993. Gent: A. N. Gent, *A new
+  constitutive relation for rubber*, Rubber Chem. Technol. 69(1):59–61, 1996. Arruda–Boyce: E. M.
+  Arruda, M. C. Boyce, *A three-dimensional constitutive model for the large stretch behavior of
+  rubber elastic materials*, J. Mech. Phys. Solids 41(2):389–412, 1993. Stress softening: R. W. Ogden,
+  D. G. Roxburgh, *A pseudo-elastic model for the Mullins effect in filled rubber*, Proc. R. Soc. Lond. A
+  455:2861–2877, 1999.
 - The homogeneous modes of rubber testing: L. R. G. Treloar, *The Physics of Rubber
   Elasticity*, 3rd ed., Oxford 1975, ch. 10; the inflation and extension of a tube: R. S. Rivlin,
   Phil. Trans. R. Soc. A 242:173–195, 1949, and R. W. Ogden, *Non-Linear Elastic Deformations*,
