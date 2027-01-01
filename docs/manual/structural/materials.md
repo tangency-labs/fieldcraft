@@ -81,6 +81,18 @@ for the Soderberg correction and its yield check.
 
 At least one of `conductivity`, `specific_heat`, `expansion` is required.
 
+### Electrical conductivity (`electrical_conductivity`)
+
+σ > 0 in S/m, none by default: the conductivity of an isotropic conductor to a steady current. Only
+the `joule_heating` load reads it ([Joule heating](heat-transfer.md#joule-heating)).
+
+### Seebeck coefficient (`seebeck_coefficient`)
+
+S in V/K (or µV/K), of either sign, none by default: the absolute thermopower. It needs an
+`electrical_conductivity`. A `joule_heating` load's current then follows the temperature gradient too
+and carries the heat S T J ([thermoelectric conductors](heat-transfer.md#thermoelectric-conductors)).
+Bismuth telluride alloys have about ±200 µV/K near room temperature.
+
 ### Plasticity (`plastic`, set by `model.material.plasticity`; `null` removes it)
 
 | Field | Value | Default | Meaning |

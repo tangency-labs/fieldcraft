@@ -1,5 +1,6 @@
 //! Heat transfer: steady and transient conduction with prescribed temperatures, surface fluxes,
-//! convection, radiation to an ambient and internal heat sources.
+//! convection, radiation to an ambient, internal heat sources and the heat of a steady electric
+//! current ([`crate::joule`]).
 //!
 //! Every node of the solid elements carries one temperature ([`fieldcraft_fem::heat::HEAT_DOFS`]).
 //! The conductivity K (with the convection films) and capacity C are assembled on the node
@@ -46,6 +47,11 @@
 //! analysis using finite element methods*, IJNME 19:1771–1782, 1983). The temperatures are never
 //! clipped; what lies outside the range is reported.
 //!
+//! **Thermoelectric conductors.** A current in a material with a Seebeck coefficient follows the
+//! temperature and carries heat ([`crate::joule`]): a steady step solves the two in turn until they
+//! agree, the heat problem above being that of the present current ([`MAX_CURRENT_PASSES`]). Its
+//! heat flux is S T J − k∇T. A transient step refuses them.
+//!
 //! The heat flux −k∇T is reported at the integration points and averaged at the nodes; the heat
 //! flow at prescribed temperatures is the reaction K T − f (C Ṫ included in transient steps).
 //!
@@ -65,6 +71,7 @@
 //! Jaeger, *Conduction of Heat in Solids*, 2nd ed., Oxford 1959, §1.7).
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 use fieldcraft_fem::element::{Extrapolation, extrapolation};
 use fieldcraft_fem::frame::norm;
@@ -79,6 +86,7 @@ use fieldcraft_model::{
 use crate::cholesky::{Factor, FactorError, UpperColumns};
 use crate::constraints::{Budget, Reduction, Row};
 use crate::contact::thickness;
+use crate::joule::{Circuit, MAX_CURRENT_PASSES, Settling};
 use crate::sparse::{Csr, ElementMatrix, NodeGraph, Scatter, add_block};
 use crate::system::hold;
 use crate::tie::{TieFace, TieNodes, rows_of};
@@ -150,7 +158,7 @@ pub struct HeatElem {
 }
 
 impl HeatElem {
-    fn kernel(&self) -> Result<Conduction<'_>> {
+    pub(crate) fn kernel(&self) -> Result<Conduction<'_>> {
         Conduction::new(self.kind, &self.xyz).map_err(|e| Error::element(self.label, e))
     }
 }
@@ -164,6 +172,11 @@ pub struct HeatMesh {
     pub layout: DofLayout,
     /// The materials with temperature tables (heat transfer is then nonlinear).
     pub variables: Vec<Variable>,
+    /// The heat J²/σ of each Joule load of the step being solved, by node index ([`crate::joule`]).
+    pub(crate) joule: BTreeMap<String, Vec<(usize, f64)>>,
+    /// The heat each Joule load's current carries per kelvin, S J, at the integration points of its
+    /// thermoelectric elements (by index in [`HeatMesh::elements`]).
+    pub(crate) carried: BTreeMap<String, Vec<(usize, Vec<[f64; 3]>)>>,
 }
 
 impl HeatMesh {
@@ -215,7 +228,15 @@ impl HeatMesh {
             .iter()
             .map(|l| model.node(*l).map(|n| n.xyz).ok_or_else(|| Error::Invalid(format!("node {l} is missing"))))
             .collect::<Result<_>>()?;
-        let mut mesh = HeatMesh { labels, xyz, elements: Vec::with_capacity(elements.len()), layout, variables };
+        let mut mesh = HeatMesh {
+            labels,
+            xyz,
+            elements: Vec::with_capacity(elements.len()),
+            layout,
+            variables,
+            joule: BTreeMap::new(),
+            carried: BTreeMap::new(),
+        };
         for (label, kind, nodes, conductivity, capacity, variable) in elements {
             let idx: Vec<usize> = nodes.iter().filter_map(|n| mesh.layout.node(*n)).collect();
             let xyz = idx.iter().filter_map(|i| mesh.xyz.get(*i).copied()).collect();
@@ -268,7 +289,7 @@ impl HeatMesh {
         self.layout.node(label).ok_or_else(|| Error::Invalid(format!("{what}: node {label} belongs to no solid element")))
     }
 
-    fn element(&self, label: u32) -> Option<&HeatElem> {
+    pub(crate) fn element(&self, label: u32) -> Option<&HeatElem> {
         self.elements.binary_search_by_key(&label, |e| e.label).ok().and_then(|i| self.elements.get(i))
     }
 }
@@ -404,7 +425,7 @@ impl<'m> HistoryRecord<'m> {
             let Some(load) = model.load(name) else { continue };
             // As [`assemble`] does: a flux, film or radiation acts on its set's faces, a source on its elements.
             let set = load.set().and_then(|s| resolved.sets.get(s));
-            let acts = if matches!(load, Load::HeatSource { .. }) {
+            let acts = if matches!(load, Load::HeatSource { .. } | Load::JouleHeating { .. }) {
                 set.is_some_and(|s| !s.elements.is_empty())
             } else {
                 set.is_some_and(|s| !s.faces.is_empty())
@@ -417,6 +438,8 @@ impl<'m> HistoryRecord<'m> {
                 Load::Radiation { ambient, .. } => surroundings.push((None, *ambient)),
                 Load::SurfaceFlux { flux, .. } => supplies.push((amplitude, *flux)),
                 Load::HeatSource { power, .. } => supplies.push((amplitude, *power)),
+                // A current only heats, whatever its size.
+                Load::JouleHeating { .. } => supplies.push((None, 1.0)),
                 _ => {}
             }
         }
@@ -480,7 +503,7 @@ impl<'m> HistoryRecord<'m> {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LoadFlow {
     pub name: String,
-    /// `surface_flux`, `convection`, `radiation` or `heat_source`.
+    /// `surface_flux`, `convection`, `radiation`, `heat_source` or `joule_heating`.
     pub kind: String,
     /// Heat per time into the body (negative: out of it).
     pub heat: f64,
@@ -562,7 +585,7 @@ struct HeatSystem {
     radiation: Vec<RadiatingFace>,
     /// The heat supplied by the loads following each amplitude (by amplitude name), apart from
     /// `f`: it acts times a(t).
-    scaled: std::collections::BTreeMap<String, Vec<f64>>,
+    scaled: BTreeMap<String, Vec<f64>>,
 }
 
 /// A face radiating to an ambient: its element, node indices and coordinates, ε σ, the
@@ -655,7 +678,7 @@ fn assemble(model: &Model, resolved: &Resolved, mesh: &HeatMesh, graph: &NodeGra
         }
     }
     let mut f = vec![0.0; layout.dofs()];
-    let mut scaled: std::collections::BTreeMap<String, Vec<f64>> = std::collections::BTreeMap::new();
+    let mut scaled: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     let mut radiation = Vec::new();
     let add = |f: &mut [f64], nodes: &[usize], v: &[f64]| {
         for (n, x) in nodes.iter().zip(v) {
@@ -695,6 +718,19 @@ fn assemble(model: &Model, resolved: &Resolved, mesh: &HeatMesh, graph: &NodeGra
                     add(supplied.as_mut_slice(), &e.nodes, &q);
                 }
             }
+            Load::JouleHeating { .. } => {
+                for (n, q) in mesh.joule.get(name).map(Vec::as_slice).unwrap_or_default() {
+                    if let Some(y) = supplied.get_mut(*n) {
+                        *y += q;
+                    }
+                }
+                for (i, flux) in mesh.carried.get(name).map(Vec::as_slice).unwrap_or_default() {
+                    let e = mesh.elements.get(*i).ok_or_else(|| Error::Internal("conductor element".into()))?;
+                    let mut p = e.kernel()?.carried(flux).map_err(|err| Error::element(e.label, err))?;
+                    p.data.iter_mut().for_each(|v| *v = -*v);
+                    add_block(&mut k, layout, &e.nodes, DofSet::TEMPERATURE, &p.data)?;
+                }
+            }
             // Mechanical loads and temperature fields do not act on heat conduction.
             _ => {}
         }
@@ -723,7 +759,7 @@ fn load_faces(model: &Model, resolved: &Resolved, mesh: &HeatMesh, name: &str, l
 }
 
 /// The heat each of the step's heat loads carries into the body at temperatures `t`: a flux
-/// ∫q dA, a source ∫Q dV, a convection h ∫(T∞ − T) dA, a radiation ε σ ∫(T_amb⁴ − T⁴) dA
+/// ∫q dA, a source ∫Q dV, a current its terminals' power, a convection h ∫(T∞ − T) dA, a radiation ε σ ∫(T_amb⁴ − T⁴) dA
 /// (negative where it carries heat away).
 fn load_flows(model: &Model, resolved: &Resolved, mesh: &HeatMesh, step: &Step, t: &[f64]) -> Result<Vec<LoadFlow>> {
     let mut out = Vec::new();
@@ -752,6 +788,16 @@ fn load_flows(model: &Model, resolved: &Resolved, mesh: &HeatMesh, step: &Step, 
                     if let Some(e) = mesh.element(*label) {
                         heat += e.kernel()?.source(*power).map_err(|err| Error::element(e.label, err))?.iter().sum::<f64>();
                     }
+                }
+            }
+            // J²/σ, and the S J·∇T a thermoelectric current converts.
+            Load::JouleHeating { .. } => {
+                heat += mesh.joule.get(name).into_iter().flatten().map(|(_, q)| q).sum::<f64>();
+                for (i, flux) in mesh.carried.get(name).into_iter().flatten() {
+                    let Some(e) = mesh.elements.get(*i) else { continue };
+                    let te: Vec<f64> = e.nodes.iter().map(|n| t.get(*n).copied().unwrap_or(0.0)).collect();
+                    let p = e.kernel()?.carried(flux).map_err(|err| Error::element(e.label, err))?;
+                    heat += p.mul_vec(&te).iter().sum::<f64>();
                 }
             }
             _ => continue,
@@ -893,6 +939,16 @@ fn tie_rows<'m>(model: &'m Model, resolved: &Resolved, mesh: &HeatMesh, warnings
     rows_of(model, &nodes, &[DofKind::T], dof, warnings)
 }
 
+/// Refuse a thermoelectric conductor in a transient step.
+pub(crate) fn refuse_transient(step: &Step) -> Result<()> {
+    if matches!(step.procedure, Procedure::HeatTransfer { transient: Some(_) }) {
+        return Err(Error::NotSupported(
+            "a thermoelectric conductor (a material with a Seebeck coefficient) in a transient heat transfer step; it takes a steady one".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Solve the step's temperatures (steady unless the step is transient).
 ///
 /// The prescribed temperatures and the ties are eliminated by transformation
@@ -906,6 +962,13 @@ fn run(model: &Model, resolved: &Resolved, step: &Step, limits: &Limits) -> Resu
     let mut mesh = HeatMesh::new(model, resolved, limits.max_dofs)?;
     let graph = NodeGraph::new(mesh.labels.len(), mesh.elements.iter().map(|e| e.nodes.as_slice()));
     let mut warnings = Vec::new();
+    let (circuits, ordinary): (Vec<_>, Vec<_>) =
+        crate::joule::circuits(model, resolved, &mesh, step, limits)?.into_iter().partition(Circuit::thermoelectric);
+    if !circuits.is_empty() {
+        refuse_transient(step)?;
+    }
+    // The currents that do not follow the temperature are solved once.
+    mesh.joule = crate::joule::heat(&ordinary, &mesh, &mut warnings)?;
     let rows = tie_rows(model, resolved, &mesh, &mut warnings)?;
     let fixed = prescribed(model, resolved, &mesh, step)?;
     let followed = prescribed_amplitudes(model, resolved, &mesh, step)?;
@@ -1036,7 +1099,7 @@ fn run(model: &Model, resolved: &Resolved, step: &Step, limits: &Limits) -> Resu
                 }
                 vec![start; n]
             };
-            let (t, radiated, settled) = p.settle(start, 1.0, |p: &Problem| Ok((Cow::Owned(p.k.clone()), p.f.clone())))?;
+            let (t, radiated, settled) = if circuits.is_empty() { p.settle_steady(start)? } else { p.settle_currents(&circuits, start)? };
             if !settled {
                 warnings.push(unsettled("the steady step", p.cap()));
             }
@@ -1118,6 +1181,39 @@ impl Problem<'_> {
             return Err(Error::Singular("the temperatures are not finite; the model is ill-conditioned".into()));
         }
         Ok(t)
+    }
+
+    /// The steady solve K T + r(T) = f from `start` ([`Problem::settle`]).
+    fn settle_steady(&mut self, start: Vec<f64>) -> Result<(Vec<f64>, Vec<f64>, bool)> {
+        self.settle(start, 1.0, |p: &Problem| Ok((Cow::Owned(p.k.clone()), p.f.clone())))
+    }
+
+    /// The steady solve with thermoelectric conductors ([`crate::joule`]): the temperatures of the
+    /// present currents and the currents of those temperatures in turn, from no current, at most
+    /// [`MAX_CURRENT_PASSES`] times. Returns as [`Problem::settle`] does.
+    fn settle_currents(&mut self, circuits: &[Circuit<'_>], mut start: Vec<f64>) -> Result<(Vec<f64>, Vec<f64>, bool)> {
+        let mut currents = Settling::new(circuits, &self.mesh)?;
+        for pass in 0..MAX_CURRENT_PASSES {
+            fieldcraft_model::progress::check()?;
+            currents.install(circuits, &mut self.mesh)?;
+            let HeatSystem { k, c, f, .. } = assemble(self.model, self.resolved, &self.mesh, &self.graph, self.step, self.c.is_some())?;
+            (self.k, self.c, self.f, self.factored) = (k, c, f, None);
+            match self.settle_steady(start.clone()) {
+                Ok(solved) => {
+                    if currents.accept(circuits, &self.mesh, &solved.0)? {
+                        return Ok(solved);
+                    }
+                    start = solved.0;
+                }
+                // Without any current the heat problem itself has no solution; with one, the
+                // current is too large.
+                Err(Error::Singular(_) | Error::NotConverged(_)) if pass > 0 => currents.reject(),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(Error::NotConverged(format!(
+            "the thermoelectric current and the temperatures did not settle in {MAX_CURRENT_PASSES} passes; the potentials may drive more heat into a part than it can conduct away: lower them, or hold or cool its hot side"
+        )))
     }
 
     /// Solve A(T) T + s r(T) = g(T) from `start`, `system` giving A and g of the properties last
@@ -1215,6 +1311,23 @@ pub(crate) fn temperatures_at(
     warnings: &mut Vec<String>,
     ranges: &mut Vec<TableRange>,
 ) -> Result<Vec<Option<f64>>> {
+    // Every temperature held and none following an amplitude: there is no thermal unknown, and the held values are the state.
+    let mesh = HeatMesh::new(model, resolved, limits.max_dofs)?;
+    let fixed = prescribed(model, resolved, &mesh, step)?;
+    let held = |label: &u32| mesh.layout.node(*label).and_then(|n| fixed.get(n)).copied().flatten();
+    if prescribed_amplitudes(model, resolved, &mesh, step)?.is_empty() && mesh.labels.iter().all(|l| held(l).is_some()) {
+        let mut own = Vec::new();
+        let rows = tie_rows(model, resolved, &mesh, &mut own)?;
+        if !rows.is_empty() {
+            // The elimination refuses ties whose two sides are held at different temperatures.
+            let graph = NodeGraph::new(mesh.labels.len(), mesh.elements.iter().map(|e| e.nodes.as_slice()));
+            let max_bytes = limits.max_store_entries().saturating_mul(8);
+            let budget = Budget { max_bytes, pattern_entries: graph.entries(&mesh.layout), matrices: 1 };
+            Reduction::ordered(&mesh.layout, std::iter::empty(), &graph, &mesh.xyz, &rows, |_| Ok(fixed.clone()), budget)?;
+        }
+        warnings.extend(own.into_iter().map(|w| format!("the step's heat conduction: {w}")));
+        return Ok(labels.iter().map(held).collect());
+    }
     let mut s = run(model, resolved, step, limits)?;
     warnings.extend(s.warnings.into_iter().map(|w| format!("the step's heat conduction: {w}")));
     ranges.append(&mut s.ranges);
@@ -1278,12 +1391,25 @@ fn fluxes(mesh: &HeatMesh, t: &[f64]) -> Result<(Vec<[f64; 3]>, Vec<ElementFlux>
     let mut sum = vec![[0.0; 3]; mesh.labels.len()];
     let mut count = vec![0u32; mesh.labels.len()];
     let mut out = Vec::with_capacity(mesh.elements.len());
+    let mut carried: BTreeMap<usize, Vec<&[[f64; 3]]>> = BTreeMap::new();
+    for (i, flux) in mesh.carried.values().flatten() {
+        carried.entry(*i).or_default().push(flux);
+    }
     let mut extrapolations: Vec<(ElementKind, Extrapolation)> = Vec::new();
-    for e in &mesh.elements {
+    for (i, e) in mesh.elements.iter().enumerate() {
         let kernel = e.kernel()?;
         let at = |err| Error::element(e.label, err);
         let te: Vec<f64> = e.nodes.iter().map(|n| t.get(*n).copied().unwrap_or(0.0)).collect();
-        let points = kernel.flux(e.conductivity, &te).map_err(at)?;
+        let mut points = kernel.flux(e.conductivity, &te).map_err(at)?;
+        // A thermoelectric current's S T J.
+        if let Some(currents) = carried.get(&i) {
+            let values = kernel.values(&te).map_err(at)?;
+            for flux in currents {
+                for ((p, v), t) in points.iter_mut().zip(*flux).zip(&values) {
+                    p.flux = [0, 1, 2].map(|k| p.flux[k] + t * v[k]);
+                }
+            }
+        }
         let padded: Vec<[f64; 6]> = points.iter().map(|p| [p.flux[0], p.flux[1], p.flux[2], 0.0, 0.0, 0.0]).collect();
         let index = match extrapolations.iter().position(|(k, _)| *k == e.kind) {
             Some(i) => i,

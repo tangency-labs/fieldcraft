@@ -426,6 +426,10 @@ pub const MATERIAL: &[Field] = &[
     EROSION.adds(BEHAVIOUR),
     THERMAL.adds(BEHAVIOUR),
     ELECTROMAGNETIC.adds(BEHAVIOUR),
+    above_zero("electrical_conductivity", "Electrical conductivity", D::Of(Quantity::ElectricalConductivity))
+        .help("Conductivity to a steady electric current, for Joule heating. Copper ≈ 5.8e7 S/m, aluminium ≈ 3.5e7 S/m."),
+    num("seebeck_coefficient", "Seebeck coefficient", D::Of(Quantity::SeebeckCoefficient))
+        .help("Absolute thermopower, of either sign; needs an electrical conductivity. A Joule heating load's current then also follows the temperature and carries heat (Peltier coolers, thermogenerators). Bismuth telluride ≈ ±200 µV/K."),
     PVT.adds(BEHAVIOUR),
     PHASE_CHANGE.adds(BEHAVIOUR),
     FATIGUE.adds(BEHAVIOUR),
@@ -1165,6 +1169,24 @@ pub const LOAD: &[Field] = &[
                 "heat_source",
                 "Heat source",
                 &[LOAD_SET, num("power", "Power per volume", D::HeatGeneration).help("Heat generated per unit volume.").req()],
+            ),
+            variant(
+                "joule_heating",
+                "Joule heating",
+                &[
+                    reference("set", "Conductor", C::Set).help("The solid elements that carry the current; their materials need an electrical conductivity.").req(),
+                    rows_up_to(
+                        "terminals",
+                        "Terminals",
+                        &[
+                            reference("set", "Faces", C::Set).help("The conductor's faces held at the potential.").req(),
+                            num("potential", "Potential", D::Of(Quantity::ElectricPotential)).help("The electric potential of the terminal.").req(),
+                        ],
+                        fieldcraft_model::MAX_TERMINALS,
+                    )
+                    .help("At least two, not all at one potential. No current passes any other surface.")
+                    .req(),
+                ],
             ),
             variant(
                 "current_density",
@@ -2361,7 +2383,9 @@ const UNIT_OVERRIDES: &[Field] = &[
     text("heat_flux", "Heat flux").help("Shows and takes heat flux values in this unit.").hint("W/m² in SI"),
     text("heat_generation", "Heat generation").help("Shows and takes heat generation values in this unit.").hint("W/m³ in SI"),
     text("electrical_conductivity", "Electrical conductivity").help("Shows and takes electrical conductivity values in this unit.").hint("S/m in SI"),
+    text("electric_potential", "Electric potential").help("Shows and takes electric potential values in this unit.").hint("V in SI"),
     text("electrical_resistance", "Electrical resistance").help("Shows and takes electrical resistance values in this unit.").hint("Ω in SI"),
+    text("seebeck_coefficient", "Seebeck coefficient").help("Shows and takes Seebeck coefficients in this unit.").hint("V/K in SI"),
     text("electric_current_density", "Electric current density")
         .help("Shows and takes electric current density values in this unit.")
         .hint("A/m² in SI"),
@@ -4927,6 +4951,16 @@ const DRIVEN_STEP: Field =
 pub const RESULTS_SPARAMETERS: &[Field] = &[DRIVEN_STEP];
 pub const RESULTS_PORT_MODES: &[Field] = &[DRIVEN_STEP];
 pub const RESULTS_FAR_FIELD: &[Field] = &[DRIVEN_STEP];
+pub const RESULTS_JOULE_HEATING: &[Field] = &[
+    reference("step", "Step", C::Step)
+        .help("The heat transfer or coupled step whose currents to solve; the only one when empty.")
+        .hint("the only one"),
+    reference("load", "Load", C::Load).help("One Joule heating load of the step; all when empty.").hint("all"),
+    labels("nodes", "Nodes", LabelOf::Node).help("Nodes of the conductor whose potential to read.").hint("none"),
+    labels("elements", "Elements", LabelOf::Element)
+        .help("Elements of the conductor whose field, current density and heat density to read at their integration points.")
+        .hint("none"),
+];
 pub const REACTIONS: &[Field] = &[
     SOLVED,
     references("sets", "Sets", C::Set)

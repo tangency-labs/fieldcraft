@@ -422,6 +422,7 @@ fn plan<'a>(model: &'a Model, r: &Resolved) -> Result<Plan<'a>> {
                 | Load::Convection { .. }
                 | Load::Radiation { .. }
                 | Load::HeatSource { .. }
+                | Load::JouleHeating { .. }
                 | Load::CurrentDensity { .. }
                 | Load::Temperature { .. }
                 | Load::TemperatureField { .. } => {}
@@ -1197,6 +1198,7 @@ fn write_step(d: &mut Deck, model: &Model, r: &Resolved, plan: &Plan, step: &Ste
                 | Load::Convection { .. }
                 | Load::Radiation { .. }
                 | Load::HeatSource { .. }
+                | Load::JouleHeating { .. }
                 | Load::CurrentDensity { .. }
                 | Load::Temperature { .. }
                 | Load::TemperatureField { .. } => {

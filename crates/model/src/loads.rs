@@ -140,6 +140,13 @@ pub enum Load {
     Radiation { set: String, emissivity: f64, ambient: f64 },
     /// Heat generated per volume in the set's elements.
     HeatSource { set: String, power: f64 },
+    /// The heat of a steady electric current in the set's elements, σ |∇φ|² per volume: the
+    /// potential φ solves ∇·(σ ∇φ) = 0 in them, held at each terminal's value and insulated
+    /// everywhere else, with σ the materials' [`crate::Material::electrical_conductivity`]. The
+    /// potentials are steady and σ does not follow the temperature. In materials with a
+    /// [`crate::Material::seebeck_coefficient`] the current also follows the temperature gradient and
+    /// carries heat (steady steps only).
+    JouleHeating { set: String, terminals: Vec<Terminal> },
     /// Uniform current density \(J_z\) (A/m²) in the set's elements, in a magnetostatic step
     /// (docs/rfc/0004-magnetostatics.md). The current the set carries is \(I=\int J_z\,dA\).
     CurrentDensity { set: String, density: f64 },
@@ -225,6 +232,19 @@ pub enum Load {
     /// Electromagnetics*, 3rd ed., Wiley 2014, ch. 9). V/m is given and stored as it is.
     PlaneWave { direction: [f64; 3], field: [f64; 3] },
 }
+
+/// A terminal of a conductor: element faces held at one electric potential.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Terminal {
+    /// The set of faces.
+    pub set: String,
+    /// The electric potential, V.
+    pub potential: f64,
+}
+
+/// The most terminals of one conductor.
+pub const MAX_TERMINALS: usize = 64;
 
 /// A `temperature_field` load ready to evaluate: its expression parsed and its units read, once.
 #[derive(Debug, Clone, PartialEq)]
@@ -351,6 +371,7 @@ impl Load {
             Load::Convection { .. } => "convection",
             Load::Radiation { .. } => "radiation",
             Load::HeatSource { .. } => "heat_source",
+            Load::JouleHeating { .. } => "joule_heating",
             Load::CurrentDensity { .. } => "current_density",
             Load::Temperature { .. } => "temperature",
             Load::TemperatureField { .. } => "temperature_field",
@@ -364,10 +385,13 @@ impl Load {
         }
     }
 
-    /// Whether it is a heat transfer load (flux, convection, radiation, heat source), active in
+    /// Whether it is a heat transfer load (flux, convection, radiation, heat source, Joule heating), active in
     /// heat transfer and coupled temperature–displacement steps.
     pub fn is_thermal(&self) -> bool {
-        matches!(self, Load::SurfaceFlux { .. } | Load::Convection { .. } | Load::Radiation { .. } | Load::HeatSource { .. })
+        matches!(
+            self,
+            Load::SurfaceFlux { .. } | Load::Convection { .. } | Load::Radiation { .. } | Load::HeatSource { .. } | Load::JouleHeating { .. }
+        )
     }
 
     /// Whether it is a temperature that strains the material in stress steps: `temperature` or
@@ -399,6 +423,7 @@ impl Load {
             | Load::Convection { set, .. }
             | Load::Radiation { set, .. }
             | Load::HeatSource { set, .. }
+            | Load::JouleHeating { set, .. }
             | Load::CurrentDensity { set, .. }
             | Load::PipePressure { set, .. }
             | Load::HydrostaticPressure { set, .. }
@@ -408,6 +433,13 @@ impl Load {
             Load::Gravity { set, .. } | Load::Centrifugal { set, .. } => set.as_deref(),
             Load::Dipole { .. } | Load::PlaneWave { .. } => None,
         }
+    }
+
+    /// Every set the load refers to: the one it acts on ([`Load::set`]) and a conductor's
+    /// terminals.
+    pub fn sets(&self) -> impl Iterator<Item = &str> {
+        let terminals = if let Load::JouleHeating { terminals, .. } = self { terminals.as_slice() } else { &[] };
+        self.set().into_iter().chain(terminals.iter().map(|t| t.set.as_str()))
     }
 
     /// The reference point the load acts on, if any.
@@ -446,6 +478,21 @@ impl Load {
             Load::SurfaceFlux { flux: v, .. } | Load::HeatSource { power: v, .. } | Load::CurrentDensity { density: v, .. } => {
                 if finite(self.kind(), *v)? == 0.0 {
                     return Err(Error::Invalid(format!("a {} must not be zero", self.kind())));
+                }
+                return Ok(());
+            }
+            Load::JouleHeating { terminals, .. } => {
+                if !(2..=MAX_TERMINALS).contains(&terminals.len()) {
+                    return Err(Error::Invalid(format!("Joule heating needs 2 to {MAX_TERMINALS} terminals, got {}", terminals.len())));
+                }
+                for (i, t) in terminals.iter().enumerate() {
+                    finite("terminal potential", t.potential)?;
+                    if terminals.iter().take(i).any(|other| other.set == t.set) {
+                        return Err(Error::Invalid(format!("set `{}` is a terminal twice", t.set)));
+                    }
+                }
+                if terminals.windows(2).all(|w| matches!(w, [a, b] if a.potential == b.potential)) {
+                    return Err(Error::Invalid("every terminal is at the same potential: no current flows".into()));
                 }
                 return Ok(());
             }
@@ -586,7 +633,7 @@ impl Model {
 
     fn check_load(&self, name: &str, load: &Load) -> Result<()> {
         load.validate().map_err(|e| context("load", name, e))?;
-        if let Some(s) = load.set() {
+        for s in load.sets() {
             require(&self.sets, "set", s).map_err(|e| context("load", name, e))?;
         }
         if let Some(r) = load.reference_point() {
@@ -651,6 +698,24 @@ mod tests {
         }
         let l = Load::Radiation { set: set(), emissivity: 0.9, ambient: 300.0 };
         assert!(l.is_thermal() && l.set() == Some("s") && l.kind() == "radiation");
+    }
+
+    #[test]
+    fn conductors_validate_their_terminals() {
+        let joule = |terminals: &[(&str, f64)]| Load::JouleHeating {
+            set: "s".into(),
+            terminals: terminals.iter().map(|(set, potential)| Terminal { set: (*set).into(), potential: *potential }).collect(),
+        };
+        let l = joule(&[("a", 0.1), ("b", 0.0), ("c", 0.0)]);
+        assert!(l.validate().is_ok() && l.is_thermal() && l.kind() == "joule_heating");
+        assert_eq!(l.sets().collect::<Vec<_>>(), ["s", "a", "b", "c"]);
+        assert_eq!(serde_json::from_str::<Load>(&serde_json::to_string(&l).unwrap()).unwrap(), l);
+        for bad in [&[("a", 0.1)][..], &[("a", 0.1), ("a", 0.0)], &[("a", 0.1), ("b", 0.1)], &[("a", f64::NAN), ("b", 0.0)], &[]] {
+            assert!(joule(bad).validate().is_err(), "{bad:?}");
+        }
+        let names: Vec<String> = (0..=MAX_TERMINALS).map(|i| i.to_string()).collect();
+        let many: Vec<(&str, f64)> = names.iter().enumerate().map(|(i, n)| (n.as_str(), i as f64)).collect();
+        assert!(joule(&many).validate().is_err() && joule(&many[1..]).validate().is_ok());
     }
 
     #[test]

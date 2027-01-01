@@ -11,6 +11,12 @@
 //! - on faces: a flux q into the body gives f = ∫ N q dA; convection with film coefficient h to a
 //!   sink at T∞ adds h ∫ N Nᵀ dA to K and h T∞ ∫ N dA to f.
 //!
+//! A thermoelectric conductor of Seebeck coefficient S carrying the current density J has the heat
+//! flux q = S T J − k∇T and the source J·E = J²/σ + S J·∇T (L. D. Landau, E. M. Lifshitz, *Electrodynamics
+//! of Continuous Media*, 2nd ed., Pergamon 1984, §26). Weighted by N, S T J and S J·∇T together give
+//! −P T with P = ∫ S J·∇(Nᵢ Nⱼ) dV, symmetric for any J ([`Conduction::carried`]), and J²/σ the source
+//! ([`Conduction::source_at`]).
+//!
 //! Faces are integrated on their own (possibly curved) geometry with the model's face rule
 //! (the one pressures use), exact for N Nᵀ on flat faces.
 
@@ -96,6 +102,79 @@ impl<'a> Conduction<'a> {
             }
         })?;
         Ok(f)
+    }
+
+    /// f = ∫ N ∇φ·k ∇φ dV for nodal potentials `t`: the heat a current driven by them dissipates, k
+    /// the electrical conductivity. At the points of [`Conduction::conductivity`], so that the
+    /// entries sum to tᵀ K t.
+    pub fn dissipation(&self, k: [f64; 3], t: &[f64]) -> Result<Vec<f64>> {
+        if t.len() != self.ty.nodes {
+            return Err(Error::Invalid(format!("{} potentials for a {}-node element", t.len(), self.ty.nodes)));
+        }
+        let mut f = vec![0.0; self.ty.nodes];
+        self.each(self.ty.full, |n, g, w| {
+            let mut grad = [0.0; 3];
+            for (gi, ti) in g.iter().zip(t) {
+                for c in 0..3 {
+                    grad[c] += gi[c] * ti;
+                }
+            }
+            let density = k[0] * grad[0] * grad[0] + k[1] * grad[1] * grad[1] + k[2] * grad[2] * grad[2];
+            for (fi, ni) in f.iter_mut().zip(n) {
+                *fi += w * density * ni;
+            }
+        })?;
+        Ok(f)
+    }
+
+    /// The temperatures `t` at the full rule's points.
+    pub fn values(&self, t: &[f64]) -> Result<Vec<f64>> {
+        if t.len() != self.ty.nodes {
+            return Err(Error::Invalid(format!("{} temperatures for a {}-node element", t.len(), self.ty.nodes)));
+        }
+        let mut out = Vec::new();
+        self.each(self.ty.full, |n, _, _| out.push(n.iter().zip(t).map(|(n, t)| n * t).sum::<f64>()))?;
+        Ok(out)
+    }
+
+    /// f = ∫ N Q dV for a heat source given at the full rule's points.
+    pub fn source_at(&self, q: &[f64]) -> Result<Vec<f64>> {
+        let mut f = vec![0.0; self.ty.nodes];
+        let mut q = q.iter();
+        let mut missing = false;
+        self.each(self.ty.full, |n, _, w| match q.next() {
+            Some(q) => f.iter_mut().zip(n).for_each(|(f, n)| *f += w * q * n),
+            None => missing = true,
+        })?;
+        if missing || q.next().is_some() {
+            return Err(Error::Invalid("a heat source needs one value per integration point".into()));
+        }
+        Ok(f)
+    }
+
+    /// P = ∫ v·∇(Nᵢ Nⱼ) dV, n × n and symmetric, for v given at the full rule's points: with v the
+    /// Peltier flux per kelvin S J, P T is the heat ∫ ∇N·(S J T) + N S J·∇T dV that a current
+    /// carries and converts ([`crate::heat`]).
+    pub fn carried(&self, v: &[[f64; 3]]) -> Result<Matrix> {
+        let mut m = Matrix::zeros(self.ty.nodes);
+        let mut v = v.iter();
+        let mut missing = false;
+        self.each(self.ty.full, |n, g, w| {
+            let Some(v) = v.next() else {
+                missing = true;
+                return;
+            };
+            let along: Vec<f64> = g.iter().map(|g| v[0] * g[0] + v[1] * g[1] + v[2] * g[2]).collect();
+            for (i, (ni, ai)) in n.iter().zip(&along).enumerate() {
+                for (j, (nj, aj)) in n.iter().zip(&along).enumerate() {
+                    m.add(i, j, w * (ni * aj + nj * ai));
+                }
+            }
+        })?;
+        if missing || v.next().is_some() {
+            return Err(Error::Invalid("a carried heat needs one flux per integration point".into()));
+        }
+        Ok(m)
     }
 
     /// The heat flux −k∇T at the full rule's points for nodal temperatures `t`.
@@ -220,6 +299,55 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The rows of P sum to ∫ S J·∇Nⱼ dV, so that Σ P T is the heat ∫ S J·∇T dV converted; P is
+    /// symmetric, and Tᵀ P T = ∫ v·∇(T²) dV: 2 v ΔT T̄ A for a T linear along v on a box.
+    #[test]
+    fn the_carried_heat_is_symmetric_and_sums_to_what_is_converted() {
+        for (corner, exact) in [([2.0, 1.0, 3.0], true), ([2.4, 1.3, 3.2], false)] {
+            let mut xyz = box_hex([2.0, 1.0, 3.0]);
+            xyz[6] = corner;
+            let e = Conduction::new(ElementKind::Hex8, &xyz).unwrap();
+            let points = e.flux([1.0; 3], &[0.0; 8]).unwrap();
+            let v: Vec<[f64; 3]> = points.iter().map(|_| [5.0, 0.0, 0.0]).collect();
+            let p = e.carried(&v).unwrap();
+            let t: Vec<f64> = xyz.iter().map(|x| 300.0 + 10.0 * x[0]).collect();
+            for i in 0..8 {
+                for j in 0..8 {
+                    assert!((p.data[8 * i + j] - p.data[8 * j + i]).abs() < 1e-12);
+                }
+            }
+            // ∫ v·∇T dV = 5 · 10 · V, with V the element's own volume.
+            let volume: f64 = e.source_at(&vec![1.0; points.len()]).unwrap().iter().sum();
+            let heat: f64 = p.mul_vec(&t).iter().sum();
+            assert!((heat - 50.0 * volume).abs() < 1e-9 * heat, "{heat} {volume}");
+            if exact {
+                let energy: f64 = p.mul_vec(&t).iter().zip(&t).map(|(a, b)| a * b).sum();
+                assert!((volume - 6.0).abs() < 1e-12 && (energy - 5.0 * 3.0 * (320.0 * 320.0 - 300.0 * 300.0)).abs() < 1e-9 * energy, "{energy}");
+            }
+            for (x, t) in points.iter().zip(e.values(&t).unwrap()) {
+                assert!((t - 300.0 - 10.0 * x.xyz[0]).abs() < 1e-10);
+            }
+            assert!(e.carried(&v[1..]).is_err() && e.source_at(&vec![1.0; points.len() + 1]).is_err() && e.values(&t[1..]).is_err());
+        }
+    }
+
+    /// The heat of a current sums to φᵀ K φ even on a distorted element, and is σ |∇φ|² V for a
+    /// uniform gradient.
+    #[test]
+    fn dissipation_sums_to_the_energy_of_the_conductance() {
+        let mut xyz = box_hex([2.0, 1.0, 3.0]);
+        let linear: Vec<f64> = xyz.iter().map(|x| 0.5 * x[0] - x[2]).collect();
+        let q = Conduction::new(ElementKind::Hex8, &xyz).unwrap().dissipation([4.0; 3], &linear).unwrap();
+        assert!((q.iter().sum::<f64>() - 4.0 * 1.25 * 6.0).abs() < 1e-12 && q.iter().all(|v| (v - 3.75).abs() < 1e-12), "{q:?}");
+        xyz[6] = [2.4, 1.3, 3.2];
+        let e = Conduction::new(ElementKind::Hex8, &xyz).unwrap();
+        let phi = [0.0, 1.0, -2.0, 0.5, 3.0, 0.1, 0.7, -1.0];
+        let energy: f64 = e.conductivity([4.0; 3]).unwrap().mul_vec(&phi).iter().zip(&phi).map(|(a, b)| a * b).sum();
+        let heat: f64 = e.dissipation([4.0; 3], &phi).unwrap().iter().sum();
+        assert!((heat - energy).abs() < 1e-12 * energy, "{heat} vs {energy}");
+        assert!(e.dissipation([4.0; 3], &phi[..3]).is_err());
     }
 
     #[test]

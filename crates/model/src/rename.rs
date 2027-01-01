@@ -212,6 +212,14 @@ impl Model {
                                 swap(s, from, to);
                             }
                         }
+                        L::JouleHeating { set: s, terminals } => {
+                            if set {
+                                swap(s, from, to);
+                                for t in terminals {
+                                    swap(&mut t.set, from, to);
+                                }
+                            }
+                        }
                         L::Gravity { set: s, .. } | L::Centrifugal { set: s, .. } => {
                             if set {
                                 swap_opt(s, from, to);
@@ -407,6 +415,18 @@ mod tests {
     }
 
     /// Hydrostatic, bearing and remote loads follow a renamed set.
+    #[test]
+    fn a_conductor_and_its_terminals_follow_renamed_sets() {
+        let mut m = model();
+        let terminals = [("s", 1.0), ("t", 0.0)].map(|(set, potential)| crate::Terminal { set: set.into(), potential }).to_vec();
+        m.add_load("j", Load::JouleHeating { set: "s".into(), terminals }).unwrap();
+        m.rename(Kind::Set, "s", "S2").unwrap();
+        m.rename(Kind::Set, "t", "T2").unwrap();
+        assert_eq!(m.load("j").unwrap().sets().collect::<Vec<_>>(), ["S2", "S2", "T2"]);
+        // A set that is only a terminal is in use too.
+        assert!(m.set_users("T2").contains(&"load `j`".to_string()));
+    }
+
     #[test]
     fn assembly_loads_follow_a_renamed_set() {
         let mut m = model();

@@ -1253,6 +1253,7 @@ pub fn loads(model: &Model, resolved: &Resolved, mesh: &Mesh, step: &Step, activ
             | Load::Convection { .. }
             | Load::Radiation { .. }
             | Load::HeatSource { .. }
+            | Load::JouleHeating { .. }
             | Load::CurrentDensity { .. }
             | Load::Temperature { .. }
             | Load::TemperatureField { .. } => {}
