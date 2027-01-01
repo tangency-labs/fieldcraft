@@ -429,6 +429,10 @@ fn main() -> eframe::Result {
     // module on Windows, and on every system the startup step the app was in.
     #[cfg(windows)]
     native_crash::install();
+    // A touchpad's two-finger scroll arrives as points and not as wheel notches, so the view can
+    // tell it from a wheel. Read when the event loop is built.
+    #[cfg(windows)]
+    winit::platform::windows::set_touchpad_wheels(true);
     crash::phase("window");
     match eframe::run_native("FieldCraft", options(MSAA), creator(args.clone(), crashed.clone(), MSAA)) {
         // No adapter draws the window at 4x: once, the same process starts it at 1x on whichever
