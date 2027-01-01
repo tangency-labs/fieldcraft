@@ -170,6 +170,18 @@ const ELASTIC: Field = variants(
 .def(r#"{"type": "isotropic"}"#);
 
 const HARDENING: &[(&str, &str)] = &[("isotropic", "Isotropic"), ("kinematic", "Kinematic")];
+const CONES: &[(&str, &str)] = &[("compression", "Compression"), ("extension", "Extension"), ("plane_strain", "Plane strain")];
+
+const HARDENING_POINTS: Field = rows(
+    "points",
+    "Hardening curve",
+    &[
+        positive("strain", "Plastic strain", D::None).help("Equivalent plastic strain of the point; the first point is 0.").req(),
+        positive("stress", "Stress", D::Stress).help("Yield stress at that plastic strain.").req(),
+    ],
+)
+.help("Points of yield stress against plastic strain, plastic strain rising from 0 at the initial yield.")
+.req();
 
 const PLASTIC: Field = variants(
     "plastic",
@@ -187,12 +199,7 @@ const PLASTIC: Field = variants(
         variant(
             "table",
             "Table",
-            &[rows(
-                "points",
-                "Hardening curve",
-                &[positive("strain", "Plastic strain", D::None).help("Equivalent plastic strain of the point; the first point is 0.").req(), positive("stress", "Stress", D::Stress).help("Yield stress at that plastic strain.").req()],
-            ).help("Points of yield stress against plastic strain, plastic strain rising from 0 at the initial yield.")
-            .req()],
+            &[HARDENING_POINTS],
         ),
         variant(
             "johnson_cook",
@@ -210,8 +217,45 @@ const PLASTIC: Field = variants(
                 range("taylor_quinney", "Taylor–Quinney", D::None, 0.0, 1.0).help("Fraction of plastic work turned into heat, 0 to 1; usually 0.9.").def("0.9"),
             ],
         ),
+        variant(
+            "drucker_prager",
+            "Drucker–Prager",
+            &[
+                above_zero("cohesion", "Cohesion", D::Stress).help("The shear strength at no pressure. Stiff clay ≈ 0.05–0.1 MPa, concrete ≈ 5–10 MPa; give sand a small one.").req(),
+                range("friction_angle", "Friction angle", D::Degree, 0.0, 90.0).help("How fast the strength rises with the pressure, below 90°. Clay ≈ 15–25°, sand ≈ 30–40°, concrete ≈ 35°.").req(),
+                range("dilation_angle", "Dilation angle", D::Degree, 0.0, 90.0).help("How much it swells as it shears, up to the friction angle. 0 keeps its volume; soils swell far less than their friction angle would give.").hint("the friction angle"),
+                num("hardening_modulus", "Hardening modulus", D::Stress).help("The rise of the cohesion with the plastic shear strain. 0 is perfectly plastic.").def("0"),
+                choice("cone", "Cone through", CONES).help("The Mohr–Coulomb strength the round cone matches: in triaxial compression, in triaxial extension, or in plane strain (with the dilation angle left empty).").def("\"compression\""),
+            ],
+        ),
+        variant(
+            "mohr_coulomb",
+            "Mohr–Coulomb",
+            &[
+                above_zero("cohesion", "Cohesion", D::Stress).help("The shear strength at no pressure. Stiff clay ≈ 0.05–0.1 MPa; give sand a small one. Without friction, half the strength of a pulled bar (Tresca).").req(),
+                range("friction_angle", "Friction angle", D::Degree, 0.0, 90.0).help("How fast the strength rises with the pressure, below 90°. Clay ≈ 15–25°, sand ≈ 30–40°; 0 for undrained clay or a metal (Tresca).").req(),
+                range("dilation_angle", "Dilation angle", D::Degree, 0.0, 90.0).help("How much it swells as it shears, up to the friction angle. 0 keeps its volume. Far below the friction angle the solver converges slowly.").hint("the friction angle"),
+            ],
+        ),
+        variant(
+            "hill",
+            "Hill (rolled metal)",
+            &[
+                HARDENING_POINTS,
+                vector("lankford", "r-values", D::None, &["r0", "r45", "r90"])
+                    .help("Width strain over thickness strain of strips pulled at 0°, 45° and 90° to the rolling direction. Deep-drawing steel ≈ 1.8, 1.4, 2.2; aluminium sheet ≈ 0.7, 0.5, 0.7; all 1 is isotropic. Or give the yield ratios.")
+                    .hint("from the yield ratios")
+                    .one_of("Anisotropy"),
+                vector("yield_ratios", "Yield ratios", D::None, &["11", "22", "33", "12", "13", "23"])
+                    .help("The yield stress in each direction over the hardening curve's, the shear ones over that divided by √3: 1 is along the rolling direction, 3 along the normal. Or give the r-values.")
+                    .hint("from the r-values")
+                    .one_of("Anisotropy"),
+                vector("rolling", "Rolling direction", D::None, XYZ).help("In the global axes.").hint("1, 0, 0"),
+                vector("normal", "Sheet normal", D::None, XYZ).help("In the global axes, at right angles to the rolling direction.").hint("0, 0, 1"),
+            ],
+        ),
     ],
-).help("Permanent deformation once the stress passes the yield stress: bilinear, a table of points, or Johnson–Cook.");
+).help("Permanent deformation once the stress passes the yield stress: bilinear, a table of points, Johnson–Cook, Drucker–Prager or Mohr–Coulomb for soil, rock and concrete, or Hill for a rolled metal that is stronger one way than another.");
 
 const DAMAGE: Field = variants(
     "damage",
