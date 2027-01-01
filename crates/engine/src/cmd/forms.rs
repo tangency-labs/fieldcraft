@@ -4323,6 +4323,42 @@ pub const SOLVE_FREQUENCY: &[Field] = &[
     int("max_iterations", "Max Lanczos vectors", 1, 3000).help("Cap on the Lanczos vectors.").hint("3000"),
     THREADS,
 ];
+pub const SOLVE_SOUND_BEAM: &[Field] = &[
+    above_zero("frequency", "Frequency", D::Hertz).help("The transducer's frequency.").req(),
+    above_zero("pressure", "Source pressure", D::Stress).help("The amplitude of the pressure at the transducer.").req(),
+    above_zero("radius", "Source radius", D::Length).help("The radius of the round transducer.").req(),
+    above_zero("focal_length", "Focal length", D::Length).help("The distance its lens or bowl focuses at.").hint("flat"),
+    choice("profile", "Profile", &[("uniform", "Uniform"), ("gaussian", "Gaussian")])
+        .help("The same pressure all over the source, or one that falls from its middle as e^(−(r/radius)²).")
+        .def("\"uniform\""),
+    rows_up_to(
+        "layers",
+        "Layers",
+        &[
+            above_zero("thickness", "Thickness", D::Length).help("Along the beam; the last layer goes on when empty.").hint("goes on"),
+            above_zero("density", "Density", D::Density).help("The fluid's density.").req(),
+            above_zero("sound_speed", "Speed of sound", D::Velocity).help("Water at 20 °C has 1482 m/s, soft tissue about 1540 m/s.").req(),
+            positive("b_over_a", "B/A", D::None).help("The parameter of nonlinearity: about 5 for water, 6 to 11 for tissues.").def("0"),
+            positive("absorption", "Absorption", D::InverseLength)
+                .help("How fast the pressure fades at the source's frequency, in nepers per length: 1 dB is 0.1151 Np.")
+                .def("0"),
+            range("absorption_power", "Absorption power", D::None, 0.0, 4.0)
+                .help("The absorption grows as the frequency to this power: 2 in a plain fluid, near 1.1 in tissue.")
+                .def("2"),
+        ],
+        fieldcraft_solver::sound_beam::MAX_LAYERS,
+    )
+    .help("The fluids the beam goes through, the nearest to the source first.")
+    .req()
+    .non_empty(),
+    above_zero("depth", "Depth", D::Length).help("How far to follow the beam.").req(),
+    int("harmonics", "Harmonics", 1, 256).help("They carry the steepened wave: more for a shock. The work grows with their square.").hint("16"),
+    int("stations", "Depths listed", 1, 2000).help("Even depths along the axis that the reply lists.").hint("40"),
+    above_zero("width", "Grid radius", D::Length).help("How far across the beam is followed.").hint("follows the beam"),
+    int("radial_points", "Radii across the source", 4, 200_000).help("The grid's radii from the axis to the source's rim.").hint("follows the focus"),
+    int("steps", "Steps", 1, 200_000).help("Full steps along the depth; those near the source are shorter.").hint("follows the focus"),
+    THREADS,
+];
 pub const SOLVE_HARMONIC: &[Field] = &[
     STEP,
     choice("mass", "Mass matrix", &[("consistent", "Consistent"), ("lumped", "Lumped")])

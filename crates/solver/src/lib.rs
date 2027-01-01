@@ -53,6 +53,7 @@ pub mod psd;
 pub mod radiation;
 pub mod scalar;
 pub mod section;
+pub mod sound_beam;
 pub mod sparse;
 pub mod system;
 mod tem;
@@ -75,6 +76,7 @@ pub use magnetostatic::{BodyForce, ElementB, MagnetostaticResult, solve_magnetos
 pub use mass::{ElementGroup, MassBy, MissingMembers, ModelMass, PointMasses, Principal, RigidMass, model_mass};
 pub use nonlinear::{solve_nonlinear, solve_nonlinear_chain, solve_nonlinear_from};
 pub use psd::{PsdDamping, PsdInput, PsdInterpolation, PsdResult, solve_psd};
+pub use sound_beam::{BeamInput, BeamLayer, BeamResult, BeamSource, solve_sound_beam};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum Error {

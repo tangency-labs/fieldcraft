@@ -74,6 +74,7 @@ mod shell;
 pub(crate) mod sizes;
 pub(crate) mod solve;
 mod solve_stop;
+mod sound_beam;
 mod spacemouse;
 pub mod spacemouse_driver;
 mod static_grid;
@@ -331,6 +332,7 @@ pub static ALL: &[CommandSpec] = &[
     solve::HEAT,
     solve::EXPLICIT,
     implicit_dynamic::IMPLICIT_DYNAMIC,
+    sound_beam::SOUND_BEAM,
     solve::HISTORY,
     solve::SETTINGS,
     solve::FLUID,
