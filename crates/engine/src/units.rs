@@ -774,6 +774,22 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     (
+        "solve.shock_tube",
+        &[
+            ("/position", Dim::Length),
+            ("/density", Dim::Density),
+            ("/pressure", Dim::Stress),
+            ("/velocity", Dim::Velocity),
+            ("/magnetic_field", Dim::Of(Quantity::MagneticFluxDensity)),
+            ("/speeds/*/*", Dim::Velocity),
+            ("/gauges/*/position", Dim::Length),
+            ("/gauges/*/time", Dim::Time),
+            ("/gauges/*/pressure", Dim::Stress),
+            ("/gauges/*/density", Dim::Density),
+            ("/gauges/*/velocity", Dim::Velocity),
+        ],
+    ),
+    (
         "solve.implicit_dynamic",
         &[
             ("/increment", Dim::Time),

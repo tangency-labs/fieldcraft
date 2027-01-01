@@ -4390,6 +4390,37 @@ pub const SOLVE_EXPLICIT: &[Field] = &[
     int("max_contact_faces", "Max contact faces", 1, 10_000_000).help("Cap on the faces in contact search.").hint("10000000"),
     THREADS,
 ];
+const TUBE_STATE: &[Field] = &[
+    above_zero("density", "Density", D::Density).help("The gas's density.").req(),
+    above_zero("pressure", "Pressure", D::Stress).help("The gas's absolute pressure.").req(),
+    xyz("velocity", "Velocity", D::Velocity).help("The gas's velocity, X along the tube.").hint("at rest"),
+    xyz("magnetic_field", "Magnetic field", D::Of(Quantity::MagneticFluxDensity))
+        .help("Makes the gas a plasma that conducts perfectly. The field along the tube, X, is the same on both sides.")
+        .hint("none"),
+];
+const TUBE_GAUGE: Field = num("", "Position", D::Length).help("Its distance from the left end.");
+pub const SOLVE_SHOCK_TUBE: &[Field] = &[
+    group("left", "Left of the diaphragm", TUBE_STATE).help("The gas on the left at the start.").req(),
+    group("right", "Right of the diaphragm", TUBE_STATE).help("The gas on the right at the start.").req(),
+    above("heat_ratio", "Ratio of specific heats", D::None, 1.0, 10.0)
+        .help("cp/cv of the gas, above 1: 1.4 for air, 5/3 for a monatomic gas or a plasma.")
+        .def("1.4"),
+    above_zero("length", "Length", D::Length).help("The tube's length.").req(),
+    above_zero("diaphragm", "Diaphragm", D::Length).help("Its distance from the left end.").hint("the middle"),
+    above_zero("duration", "Duration", D::Time).help("The time to follow the gas for after the diaphragm bursts.").req(),
+    choice("ends", "Ends", &[("open", "Open"), ("closed", "Closed")])
+        .help("The gas flows on through open ends; closed ones are walls that send shocks back.")
+        .def("\"open\""),
+    choice("symmetry", "Symmetry", &[("plane", "Plane: a tube"), ("cylinder", "Cylinder: from an axis"), ("sphere", "Sphere: from a centre")])
+        .help("The gas moves along a tube, or away from an axis or a centre: left is then inside and positions are radii.")
+        .def("\"plane\""),
+    list("gauges", "Gauges", &TUBE_GAUGE, fieldcraft_solver::shock_tube::MAX_GAUGES)
+        .help("Places in the tube whose pressure, density and velocity the reply gives over time.")
+        .hint("none"),
+    int("history_points", "Gauge readings", 2, 10_000).help("About how many readings each gauge gives, evenly spread.").def("100"),
+    int("cells", "Cells", 10, 100_000).help("Cells along the tube. A shock is two or three cells wide.").def("1000"),
+    int("points", "Points", 2, 10_000).help("Most places along the tube at which the reply gives the final state.").def("200"),
+];
 pub const SOLVE_IMPLICIT_DYNAMIC: &[Field] = &[
     STEP,
     choice("mass", "Mass matrix", &[("consistent", "Consistent"), ("lumped", "Lumped")])

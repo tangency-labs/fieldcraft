@@ -53,6 +53,7 @@ pub mod psd;
 pub mod radiation;
 pub mod scalar;
 pub mod section;
+pub mod shock_tube;
 pub mod sparse;
 pub mod system;
 mod tem;
