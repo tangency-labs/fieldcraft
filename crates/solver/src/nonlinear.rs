@@ -1607,6 +1607,11 @@ fn plasticity(model: &Model, step: &Step, warnings: &mut Vec<String>) -> Result<
                 ));
             }
         }
+        if m.rate_dependence.is_some() {
+            warnings.push(format!(
+                "material `{name}`: a static step has no time, so its yield stress is that of the slow curve (its rate dependence acts in explicit dynamics)"
+            ));
+        }
         if m.plastic.is_some() && (m.damage.is_some() || m.erosion.is_some()) {
             warnings.push(format!("material `{name}`: damage and erosion act in explicit dynamics; this static step leaves them out"));
         }

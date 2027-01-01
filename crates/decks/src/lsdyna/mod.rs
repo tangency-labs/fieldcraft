@@ -22,7 +22,8 @@
 //!   tangent modulus E·H/(E + H) of the uniaxial curve, β = 1 isotropic or 0 kinematic, the
 //!   erosion plastic strain as its failure strain) or `*MAT_PIECEWISE_LINEAR_PLASTICITY` (a
 //!   hardening table as a `*DEFINE_CURVE` of yield stress against plastic strain, the erosion
-//!   plastic strain as its failure strain). Johnson–Cook plasticity and damage are reported: their
+//!   plastic strain as its failure strain), a rate dependence as their Cowper–Symonds constants
+//!   on the plastic strain rate (VP = 1). Johnson–Cook plasticity and damage are reported: their
 //!   LS-DYNA material needs an equation of state and belongs to explicit analyses, which this
 //!   writer does not write yet;
 //! - `*ELEMENT_SOLID` (tetrahedra and wedges as degenerate hexahedra, 10-node tetrahedra),
@@ -99,7 +100,7 @@ mod elements;
 use std::collections::{BTreeMap, BTreeSet};
 
 use fieldcraft_model::{
-    BeamProfile, BeamProperties, BoundaryCondition, ContactSurfaces, CouplingKind, Diagnostic, Dofs, Elastic, Element, ElementKind, Extent,
+    BeamProfile, BeamProperties, BoundaryCondition, ContactSurfaces, CouplingKind, Damage, Diagnostic, Dofs, Elastic, Element, ElementKind, Extent,
     Hardening, InitialPenetration, Load, Material, Model, OutputVariable, Plastic, Procedure, Resolved, ResolvedDirection, Section, SectionKind,
     Step, Target,
 };
@@ -465,7 +466,15 @@ fn plan<'a>(model: &'a Model, r: &Resolved) -> Result<Plan<'a>> {
         if m.density.is_none() {
             refused.insert(format!("material `{name}` has no density, and LS-DYNA requires a mass density on every material"));
         }
-        if matches!(m.plastic, Some(Plastic::JohnsonCook { .. })) || m.damage.is_some() {
+        let law = match m.damage {
+            Some(Damage::Lemaitre { .. }) => Some("Lemaitre damage"),
+            Some(Damage::FractureTable { .. }) => Some("damage by a fracture strain table"),
+            Some(Damage::JohnsonCook { .. }) | None => None,
+        };
+        if let Some(law) = law {
+            refused.insert(format!("material `{name}`: {law} (this writer writes no damage law yet)"));
+        }
+        if matches!(m.plastic, Some(Plastic::JohnsonCook { .. })) || matches!(m.damage, Some(Damage::JohnsonCook { .. })) {
             refused.insert(format!(
                 "material `{name}`: Johnson–Cook plasticity and damage (LS-DYNA's Johnson–Cook material needs an equation of state and is for explicit analyses, which this writer does not write yet)"
             ));
@@ -600,6 +609,11 @@ fn materials(d: &mut Deck, model: &Model, plan: &Plan) -> Result<()> {
 /// curve, in place of `*MAT_ELASTIC`.
 fn plastic_material(d: &mut Deck, name: &str, mid: u32, rho: f64, young: f64, poisson: f64, m: &Material, plan: &Plan) -> Result<()> {
     let fail = m.erosion.map_or(Field::Blank, |e| Field::from(e.plastic_strain));
+    // The factor 1 + (ε̇/C)^(1/P) on the plastic strain rate (VP = 1), not the total one.
+    let (reference, exponent, viscoplastic) = match &m.rate_dependence {
+        Some(r) => (Field::from(r.reference_strain_rate), Field::from(r.exponent), Field::from(1.0)),
+        None => (Field::Blank, Field::Blank, Field::Blank),
+    };
     match &m.plastic {
         Some(Plastic::Bilinear { yield_stress, hardening_modulus, hardening }) => {
             d.line("*MAT_PLASTIC_KINEMATIC_TITLE");
@@ -616,18 +630,19 @@ fn plastic_material(d: &mut Deck, name: &str, mid: u32, rho: f64, young: f64, po
                 Field::from(tangent),
                 Field::from(beta),
             ]);
-            d.header(&["src", "srp", "fs"]);
-            d.card([Field::Blank, Field::Blank, fail]);
+            d.header(&["src", "srp", "fs", "vp"]);
+            d.card([reference, exponent, fail, viscoplastic]);
         }
         Some(Plastic::Table { points }) => {
             let lcid = plan.curves.get(name).copied().ok_or_else(|| broken(format!("material `{name}` has no curve")))?;
             d.line("*MAT_PIECEWISE_LINEAR_PLASTICITY_TITLE");
             d.line(name);
             d.header(&["mid", "ro", "e", "pr", "sigy", "etan", "fail"]);
-            let first = m.plastic.as_ref().map_or(0.0, Plastic::initial_yield);
+            // With VP = 1, a SIGY above zero is added to the rate term rather than multiplying the curve: the curve alone holds the yield.
+            let first = if m.rate_dependence.is_some() { 0.0 } else { m.plastic.as_ref().map_or(0.0, Plastic::initial_yield) };
             d.card([Field::from(mid), Field::from(rho), Field::from(young), Field::from(poisson), Field::from(first), Field::Blank, fail]);
-            d.header(&["c", "p", "lcss"]);
-            d.card([Field::Blank, Field::Blank, Field::from(lcid)]);
+            d.header(&["c", "p", "lcss", "lcsr", "vp"]);
+            d.card([reference, exponent, Field::from(lcid), Field::Blank, viscoplastic]);
             d.header(&["eps1"]);
             d.card([Field::Blank]);
             d.header(&["es1"]);
