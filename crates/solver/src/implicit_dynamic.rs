@@ -69,7 +69,10 @@
 //!
 //! The frames keep the mean stress and strain of the solid, 2D and truss elements; shells and
 //! beams (whose stresses are surface stresses and section forces, not one tensor per element)
-//! keep none, with a warning when the step's output asks for stress or strain.
+//! keep none, with a warning when the step's output asks for stress or strain. A mean hides how the
+//! stress varies inside its element: a plate one element thick that bends shows next to none. So
+//! the stress is also taken to the nodes as a static step does, and when that is [`HIDDEN`] times
+//! what the means show, the run says so.
 //!
 //! Every matrix product sums each row in a fixed order, the factor's operations run in a fixed
 //! order and the element stresses are one element per task, so the result is the same bit for bit
@@ -77,6 +80,9 @@
 
 use std::collections::BTreeSet;
 
+use fieldcraft_fem::element::{ElementType, Extrapolation, extrapolation};
+use fieldcraft_fem::material::von_mises;
+use fieldcraft_fem::quadrature::Rule;
 use fieldcraft_fem::{DofKind, PointStress};
 use fieldcraft_model::steps::{Damping, ImplicitDynamic};
 use fieldcraft_model::{Load, Model, OutputVariable, Procedure, Resolved};
@@ -93,6 +99,17 @@ use crate::{Error, Limits, Result};
 /// The most values an implicit dynamic step keeps over its frames and history samples (8 bytes
 /// each) unless the caller lowers it.
 pub const MAX_OUTPUT_VALUES: usize = 50_000_000;
+
+/// How many times the largest von Mises stress that the elements' means show at the nodes the one
+/// a static step would show there may be before the run says so. A choice: n equal elements
+/// through a bent plate show 1 − 1/n of its stress, so ten of them pass.
+const HIDDEN: f64 = 1.12;
+
+/// The round-off of a stress, over the stiffness times an element's largest displacement and over its
+/// shortest edge: a part that moves as a whole has no more, and its nodes show more of it than its
+/// means. Some thousand times what one sum over an element's nodes loses; steel of 20 mm elements that has flown a metre
+/// is judged from 10 Pa on.
+const ROUND_OFF: f64 = 1e-12; // unit-factors: relative round-off
 
 /// The numbers a history sample keeps besides its nodes': the time, five energies, the momentum
 /// and the constraint force.
@@ -332,6 +349,8 @@ pub fn solve_implicit_dynamic(model: &Model, step: Option<&str>, options: &Impli
         stressed: &stressed,
         want_stress,
         want_strain,
+        extrapolations: if want_stress { extrapolations(&mesh)? } else { Vec::new() },
+        largest: ([0.0; 2], 0),
         kinetic0,
         frames: Vec::new(),
         history: DynamicHistory { nodes: history_slots.iter().filter_map(|s| mesh.labels.get(*s)).copied().collect(), ..DynamicHistory::default() },
@@ -401,7 +420,14 @@ pub fn solve_implicit_dynamic(model: &Model, step: Option<&str>, options: &Impli
     }
     fieldcraft_model::progress::count(n as f64);
     let energy = rec.history.energies.last().copied().unwrap_or_default();
-    let Recorder { frames, history, .. } = rec;
+    let Recorder { frames, history, largest: ([nodal, shown], slot), .. } = rec;
+    if nodal > HIDDEN * shown && nodal.is_finite() {
+        let node = mesh.labels.get(slot).copied().unwrap_or_default();
+        let times = if shown > 0.0 { format!("{:.3} times", nodal / shown) } else { "far above".to_string() };
+        warnings.push(format!(
+            "the stresses of this step are too low: each frame keeps one mean stress per element, which hides how the stress varies inside it. In the frame with the highest stress, the largest von Mises stress at the nodes, taken as a static step takes it, is {times} the largest one shown, at node {node}. Put more elements where the stress changes fast: through the thickness of what bends (ten show about 90 % of its stress), or at the hole or notch"
+        ));
+    }
     Ok(DynamicResult {
         step: step.name.clone(),
         nodes: mesh.labels.clone(),
@@ -484,27 +510,104 @@ fn stressed_elements(mesh: &Mesh) -> Vec<(u32, Stressed)> {
     all
 }
 
-/// The mean stress and strain of each element's integration points under the nodal
-/// displacements `displacement` (with `u_full` supplying generalized plane strain reference motion).
-fn element_fields(mesh: &Mesh, stressed: &[(u32, Stressed)], u_full: &[f64], displacement: &[[f64; 3]]) -> Result<Vec<([f64; 6], [f64; 6])>> {
+/// An element type and rule with its map from integration points to nodes.
+type Nodal = (&'static ElementType, Rule, Extrapolation);
+
+/// The maps to the nodes of the solid and 2D elements, one per element type and rule.
+fn extrapolations(mesh: &Mesh) -> Result<Vec<Nodal>> {
+    let mut all: Vec<Nodal> = Vec::new();
+    for e in &mesh.elements {
+        let kernel = e.kernel()?;
+        let (ty, rule) = (kernel.ty(), kernel.rule());
+        if !all.iter().any(|(t, r, _)| std::ptr::eq(*t, ty) && *r == rule) {
+            all.push((ty, rule, extrapolation(ty, rule).map_err(|err| Error::element(e.label, err))?));
+        }
+    }
+    Ok(all)
+}
+
+/// The stress and strain of an element in a frame.
+struct Fields {
+    /// The means of its integration points.
+    stress: [f64; 6],
+    strain: [f64; 6],
+    /// Its stress at its nodes, extrapolated from the integration points as in a static step (none
+    /// without a map to them).
+    nodal: Vec<[f64; 6]>,
+    /// What of its stress may be round-off ([`ROUND_OFF`]).
+    round_off: f64,
+}
+
+/// The round-off of an element's stress: [`ROUND_OFF`] times `stiffness` times its largest
+/// displacement over the shortest distance between two of its nodes.
+fn round_off(stiffness: f64, u: &[[f64; 3]], xyz: &[[f64; 3]]) -> f64 {
+    let length = |v: [f64; 3]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let moved = u.iter().fold(0.0, |most, v| f64::max(most, length(*v)));
+    let pairs = xyz.iter().enumerate().flat_map(|(i, a)| xyz.iter().skip(i + 1).map(move |b| (a, b)));
+    let shortest = pairs.fold(f64::INFINITY, |least, (a, b)| least.min(length(std::array::from_fn(|k| a[k] - b[k]))));
+    ROUND_OFF * stiffness * moved / shortest
+}
+
+/// The stress and strain of each element under the nodal displacements `displacement` (with
+/// `u_full` supplying generalized plane strain reference motion).
+fn element_fields(mesh: &Mesh, stressed: &[(u32, Stressed)], maps: &[Nodal], u_full: &[f64], displacement: &[[f64; 3]]) -> Result<Vec<Fields>> {
     let at = |nodes: &[usize]| -> Vec<[f64; 3]> { nodes.iter().map(|n| displacement.get(*n).copied().unwrap_or_default()).collect() };
-    parallel::map_grained(stressed.len(), GRAIN, |i| -> Result<([f64; 6], [f64; 6])> {
+    parallel::map_grained(stressed.len(), GRAIN, |i| -> Result<Fields> {
         let Some((_, which)) = stressed.get(i) else { return Err(Error::Internal("element index".into())) };
-        let points = match *which {
+        let (points, nodal, round_off) = match *which {
             Stressed::Solid(k) => {
                 let e = mesh.elements.get(k).ok_or_else(|| Error::Internal("element index".into()))?;
                 let reference = e.reference_motion(&mesh.layout, u_full)?;
-                e.kernel()?.stresses_from(&e.d, &at(&e.nodes), &reference, None, None).map_err(|err| Error::element(e.label, err))?
+                let kernel = e.kernel()?;
+                let u = at(&e.nodes);
+                let points = kernel.stresses_from(&e.d, &u, &reference, None, None).map_err(|err| Error::element(e.label, err))?;
+                let map = maps.iter().find(|(t, r, _)| std::ptr::eq(*t, kernel.ty()) && *r == kernel.rule());
+                let nodal = map.map(|(_, _, x)| x.apply(&points.iter().map(|p| p.stress).collect::<Vec<_>>())).unwrap_or_default();
+                let stiffness = e.d.iter().flatten().fold(0.0, |most, d| f64::max(most, d.abs()));
+                (points, nodal, round_off(stiffness, &u, &e.xyz))
             }
             Stressed::Truss(k) => {
                 let t = mesh.trusses.get(k).ok_or_else(|| Error::Internal("truss index".into()))?;
-                t.truss()?.stresses_with(t.young, &at(&t.nodes), None).map_err(|err| Error::element(t.label, err))?
+                let (truss, bad) = (t.truss()?, |err| Error::element(t.label, err));
+                let u = at(&t.nodes);
+                let points = truss.stresses_with(t.young, &u, None).map_err(bad)?;
+                let nodal = truss.extrapolate(&points.iter().map(|p| p.stress).collect::<Vec<_>>()).map_err(bad)?;
+                (points, nodal, round_off(t.young, &u, &t.xyz))
             }
         };
-        Ok(mean_point(&points))
+        let (stress, strain) = mean_point(&points);
+        Ok(Fields { stress, strain, nodal, round_off })
     })
     .into_iter()
     .collect()
+}
+
+/// The largest von Mises stress at a node: of the elements' own stress there, averaged over the
+/// elements that share it as a static step does (not where that may be the round-off of an element at
+/// the node), and of their means, averaged alike; and the slot of the first's node.
+fn largest_at_nodes(mesh: &Mesh, stressed: &[(u32, Stressed)], fields: &[Fields]) -> ([f64; 2], usize) {
+    let mut sums = vec![([0.0; 6], [0.0; 6], 0.0f64, 0u32); mesh.labels.len()];
+    for ((_, which), f) in stressed.iter().zip(fields) {
+        let nodes = match *which {
+            Stressed::Solid(k) => mesh.elements.get(k).map(|e| e.nodes.as_slice()),
+            Stressed::Truss(k) => mesh.trusses.get(k).map(|t| t.nodes.as_slice()),
+        };
+        for (n, own) in nodes.unwrap_or_default().iter().zip(&f.nodal) {
+            let Some((nodal, means, round_off, count)) = sums.get_mut(*n) else { continue };
+            for (sum, x) in nodal.iter_mut().zip(own).chain(means.iter_mut().zip(&f.stress)) {
+                *sum += x;
+            }
+            *round_off = round_off.max(f.round_off);
+            *count += 1;
+        }
+    }
+    sums.iter().enumerate().filter(|(_, s)| s.3 > 0).fold(([0.0; 2], 0), |(most, at), (slot, (nodal, means, round_off, count))| {
+        let of = |sum: &[f64; 6]| von_mises(&sum.map(|x| x / f64::from(*count)));
+        let (nodal, means) = (of(nodal), of(means));
+        // The means are what is shown, round-off or not.
+        let own = nodal > *round_off && nodal > most[0];
+        ([if own { nodal } else { most[0] }, f64::max(most[1], means)], if own { slot } else { at })
+    })
 }
 
 /// The mean stress and strain of integration points (zero without any).
@@ -570,6 +673,11 @@ struct Recorder<'a> {
     stressed: &'a [(u32, Stressed)],
     want_stress: bool,
     want_strain: bool,
+    /// The maps from integration points to nodes, one per element type and rule of the mesh.
+    extrapolations: Vec<Nodal>,
+    /// The largest von Mises stress at the nodes, of the stress a static step would average there
+    /// and of the elements' means, in the frame where the first is largest, and that node's slot.
+    largest: ([f64; 2], usize),
     kinetic0: f64,
     frames: Vec<DynamicFrame>,
     history: DynamicHistory,
@@ -584,7 +692,14 @@ impl Recorder<'_> {
         let (stress, strain): (Vec<[f64; 6]>, Vec<[f64; 6]>) = if self.stressed.is_empty() {
             (Vec::new(), Vec::new())
         } else {
-            element_fields(self.mesh, self.stressed, &u_full, &displacement)?.into_iter().unzip()
+            let fields = element_fields(self.mesh, self.stressed, &self.extrapolations, &u_full, &displacement)?;
+            if self.want_stress {
+                let now = largest_at_nodes(self.mesh, self.stressed, &fields);
+                if now.0[0] > self.largest.0[0] {
+                    self.largest = now;
+                }
+            }
+            fields.into_iter().map(|f| (f.stress, f.strain)).unzip()
         };
         self.frames.push(DynamicFrame {
             time,
