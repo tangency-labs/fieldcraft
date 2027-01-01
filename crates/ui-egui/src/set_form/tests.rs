@@ -420,3 +420,31 @@ fn a_form_slims_the_bar_only_when_it_picks() {
     run(&mut app, &ctx, vec![]);
     assert_eq!(crate::viewport::picking_line(&app), None, "a material picks nothing");
 }
+
+/// A set made from typed Ids leaves neither for the next form (a newcomer's course run): the next
+/// set's Ids box starts empty, so typing "1" picks node 1 alone and not "1-41" after "1-4", and a
+/// support opened next names no set.
+#[test]
+fn a_new_set_leaves_no_ids_and_no_set_for_the_next_form() {
+    let ctx = egui::Context::default();
+    let mut app = app_with_bar();
+    app.start("model.set.create").unwrap();
+    app.pick.filter = Filter::Nodes;
+    app.pick.tool.by = By::Ids;
+    set_ids(&mut app, "1-4");
+    set_name(&mut app, "end");
+    run(&mut app, &ctx, vec![]);
+    click_target(&mut app, &ctx, "dialog:ok");
+    assert_eq!(app.session.model.set("end").map(|s| s.nodes.len()), Some(4), "the set is made");
+    assert!(app.pick.tool.ids.is_empty() && app.pick.selection.is_empty(), "{:?}", app.pick.tool.ids);
+    app.start("model.boundary_condition.create").unwrap();
+    run(&mut app, &ctx, vec![]);
+    let text = app.dialog.as_ref().map(|d| d.text.clone()).unwrap_or_default();
+    assert!(!text.contains("\"end\""), "the support names no set: {text}");
+    app.close_dialog();
+    app.start("model.set.create").unwrap();
+    run(&mut app, &ctx, vec![]);
+    let typed = format!("{}1", app.pick.tool.ids);
+    set_ids(&mut app, &typed);
+    assert_eq!(app.pick.selection.len(), 1, "typing 1 picks one node: {typed}");
+}
